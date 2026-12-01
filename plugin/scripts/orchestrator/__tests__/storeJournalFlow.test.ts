@@ -154,6 +154,53 @@ describe('store transactions through the CLI', () => {
     expect(d.all).not.toMatch(/doctor --fix finishes it now/);
   });
 
+  it('doctor says what --fix does for each plan: forward, remove only, and back with a removed file (fix round 1)', () => {
+    const journalOf = (data: string) => {
+      const dir = path.join(data, '.journal');
+      const name = fs.readdirSync(dir).find((n) => n.endsWith('.json'))!;
+      return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+    };
+    // Forward: the tmp files wait, the targets hold their content from before.
+    const f = project();
+    stopAfterJournal(f.data, ['owner-log', 'queue'], (tx) => {
+      tx.put('queue', queueWith(f.data, 'T-1'));
+      tx.put('owner-log', { version: 1, since: null, entries: [] });
+    });
+    const df = f.run(['doctor']).all;
+    expect(df).toMatch(/the rest of its renames are made/);
+    expect(df).toMatch(/doctor --fix makes the rest of its renames now/);
+
+    // Remove only: every rename landed, only the journal is left.
+    const d = project();
+    stopAfterJournal(d.data, ['owner-log', 'queue'], (tx) => {
+      tx.put('queue', queueWith(d.data, 'T-1'));
+      tx.put('owner-log', { version: 1, since: null, entries: [] });
+    });
+    for (const t of journalOf(d.data).targets) fs.renameSync(t.tmp, t.path);
+    const dd = d.run(['doctor']).all;
+    expect(dd).toMatch(/only the journal is left to remove/);
+    expect(dd).toMatch(/doctor --fix removes the journal now/);
+
+    // Back: the queue's tmp file is gone, and the commit had already moved a removed month file into .journal/.
+    const b = project();
+    fs.mkdirSync(path.join(b.data, 'handover-archive'));
+    fs.writeFileSync(path.join(b.data, 'handover-archive', '2026-10.md'), 'old\n');
+    stopAfterJournal(b.data, ['queue', 'handover-archive'], (tx) => {
+      tx.put('queue', queueWith(b.data, 'T-1'));
+      tx.remove('handover-archive', '2026-10.md');
+    });
+    for (const t of journalOf(b.data).targets) {
+      if (t.op === 'remove') fs.renameSync(t.path, t.trash);
+      else fs.rmSync(t.tmp);
+    }
+    const db = b.run(['doctor']).all;
+    expect(db).toMatch(/doctor --fix puts the state before it back from \.prev now/);
+    expect(db).toMatch(/moves handover-archive[\\/]2026-10\.md back from its copy in the journal folder \(\.journal\/\)/);
+    b.run(['doctor', '--fix']);
+    expect(fs.readFileSync(path.join(b.data, 'handover-archive', '2026-10.md'), 'utf8')).toBe('old\n');
+    expect(b.journal()).toEqual([]);
+  });
+
   it('receive checks the owner rows under the queue lock, after a stopped commit is finished (rest4)', () => {
     const p = project();
     // On disk: task X with an owner row the owner log does not hold yet. The stopped commit records it.

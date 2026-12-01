@@ -82,7 +82,9 @@ export function storeJournalRows(warn) {
       // The fix text says what --fix does for THIS plan (lib/store/index.js recover): a roll back is not a finish.
       const fix =
         j.plan === 'back'
-          ? `${CLI} doctor --fix puts the state before it back from .prev now (the commit's new content is lost: its tmp file is gone)`
+          ? `${CLI} doctor --fix puts the state before it back from .prev now${
+              j.removedBack?.length ? `, and moves ${j.removedBack.join(', ')} back from its copy in the journal folder (.journal/)` : ''
+            } (the commit's new content is lost: its tmp file is gone)`
           : j.plan === 'forward'
             ? `${CLI} doctor --fix makes the rest of its renames now`
             : `${CLI} doctor --fix removes the journal now`;

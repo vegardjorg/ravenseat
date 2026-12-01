@@ -408,8 +408,10 @@ function openStore({ folder, tree = null, lockWaitMs, now, pidAlive, io = null, 
   function journals() {
     return journalFiles().map((file) => {
       try {
-        const { targets: _t, states: _s, ...a } = analyse(file);
-        return a;
+        const { targets, states, ...a } = analyse(file);
+        // The removed files a roll back takes out of the journal folder (doctor's row names that copy, not .prev).
+        const removedBack = (targets ?? []).filter((t, i) => t.op === 'remove' && states?.[i] === 'done').map((t) => rel(t.path));
+        return { ...a, removedBack };
       } catch (e) {
         return { id: path.basename(file, '.json'), file, families: [], plan: 'failed', reason: e?.code ?? e?.message ?? String(e) };
       }
