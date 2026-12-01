@@ -43,9 +43,8 @@ async function main() {
   const TT = require('./lib/toolTrouble.js');
   const { dataFolder } = require('./lib/queueConfig.js');
   const folder = dataFolder();
-  const before = TT.read(folder);
-  const after = TT.record(before, input);
-  if (after !== before) TT.write(folder, after);
+  // Read, add and write under the store lock, so two agents failing at once both keep their rows (A4).
+  TT.update(folder, input);
 }
 
 main()
