@@ -87,7 +87,7 @@ function taskFor(input) {
     const TG = require('./trackGuard.js');
     const tp = TG.subagentTranscript(input);
     const id = tp ? require('./timeCost.js').trackFromText(TG.readHeader(tp)) : null;
-    return id ? id.replace(/-(?:r|round)d+$/i, '') : null;
+    return id ? id.replace(/-(?:r|round)\d+$/i, '') : null;
   } catch {
     return null;
   }

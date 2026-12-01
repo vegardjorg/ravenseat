@@ -120,3 +120,29 @@ describe('every merge override is counted', () => {
     ]);
   });
 });
+
+describe('the task a fix round works on', () => {
+  // taskFor reads the mission at the top of the subagent's transcript; the fix round's suffix (-r2, -round3) is cut so
+  // the round counts on the task it fixes. The regex once lacked the backslash before d and never cut anything.
+  /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  const TG = require('../trackGuard.js') as any;
+  /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  function taskFromMission(header: string) {
+    const keep = { t: TG.subagentTranscript, h: TG.readHeader };
+    TG.subagentTranscript = () => 'transcript.jsonl';
+    TG.readHeader = () => header;
+    try {
+      return GL.taskFor({ agent: { id: 'a1', type: 'ravenseat:track' } });
+    } finally {
+      TG.subagentTranscript = keep.t;
+      TG.readHeader = keep.h;
+    }
+  }
+
+  it('X-r2 and X-round3 map to X; a plain id stays as it is', () => {
+    expect(taskFromMission('Read C:\\tmp\\prompt-X-r2.md and follow it')).toBe('X');
+    expect(taskFromMission('Read C:\\tmp\\prompt-X-round3.md and follow it')).toBe('X');
+    expect(taskFromMission('Read C:\\tmp\\prompt-X.md and follow it')).toBe('X');
+    expect(taskFromMission('Read C:\\tmp\\prompt-BORD-2.md and follow it')).toBe('BORD-2');
+  });
+});
