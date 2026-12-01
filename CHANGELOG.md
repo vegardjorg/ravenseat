@@ -133,6 +133,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Settings marks the command palette (`board.palette`) as having no effect while `board.shortcuts` is off.**
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
+- **Receive and merge check the owner rows under the queue lock, and doctor's journal row says what `--fix` does for that journal.**
 - **A project without a queue file shows an empty board with the demo offer instead of "Could not read the queue (ENOENT)"; a broken file still errors.**
 - **A fix round's guard rows (`-r2`, `-round3`) count on the task it fixes.**
 - **CI: rerunning a failed Windows shard turns the shard check green again.** Each shard report carries its run attempt, and the check reads only the newest one per shard.

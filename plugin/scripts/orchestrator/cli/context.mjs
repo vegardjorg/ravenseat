@@ -384,6 +384,13 @@ export function withLock(fn) {
   }
 }
 /**
+ * Runs fn under the queue lock: the one this process holds already (withLock is not re-entrant), or a new take through
+ * withLock, which finishes a stopped store commit first. For a check that must read what such a commit wrote.
+ */
+export function underLock(fn) {
+  return held ? fn() : withLock(fn);
+}
+/**
  * Stops the command if it holds the lock no more (taken over, or released with ravenseat unlock): it must not publish.
  * The gap between this check and the rename: on one machine it is closed by the rule in lib/queueLock.js, not by the
  * check, because a live holder is never taken over, so a holder that gets here and still lives keeps the lock through

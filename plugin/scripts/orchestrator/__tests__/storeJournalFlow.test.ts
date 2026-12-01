@@ -142,6 +142,36 @@ describe('store transactions through the CLI', () => {
     expect(ids(p.data)).toEqual(['T-1']);
   });
 
+  it('doctor says what --fix does for the plan: a journal whose tmp file is gone is put back, not finished (rest4)', () => {
+    const p = project();
+    stopAfterJournal(p.data, ['owner-log', 'queue'], (tx) => {
+      tx.put('queue', queueWith(p.data, 'T-1'));
+      tx.put('owner-log', { version: 1, since: null, entries: [] });
+    });
+    for (const n of fs.readdirSync(p.data)) if (/\.tmp$/.test(n)) fs.rmSync(path.join(p.data, n));
+    const d = p.run(['doctor']);
+    expect(d.all).toMatch(/doctor --fix puts the state before it back/);
+    expect(d.all).not.toMatch(/doctor --fix finishes it now/);
+  });
+
+  it('receive checks the owner rows under the queue lock, after a stopped commit is finished (rest4)', () => {
+    const p = project();
+    // On disk: task X with an owner row the owner log does not hold yet. The stopped commit records it.
+    const q = JSON.parse(fs.readFileSync(path.join(p.data, 'queue.json'), 'utf8'));
+    q.tasks.push({ id: 'X', title: 'Task X', status: 'running', project: 'p', class: 'K', added_by: 'owner', added_at: '2026-11-30T10:00:00.000Z' });
+    fs.writeFileSync(path.join(p.data, 'queue.json'), JSON.stringify(q));
+    fs.writeFileSync(path.join(p.data, 'owner-log.json'), JSON.stringify({ version: 1, since: '2026-11-01T00:00:00.000Z', entries: [] }));
+    const rows = OL.rowsOf(q, 'X');
+    expect(rows.length).toBe(1);
+    stopAfterJournal(p.data, ['owner-log'], (tx) => {
+      tx.put('owner-log', { version: 1, since: '2026-11-01T00:00:00.000Z', entries: rows.map((r: any) => ({ key: r.key, task: 'X', kind: r.kind, at: '2026-11-30T10:00:00.000Z' })) });
+    });
+    const r = p.run(['receive', 'X']);
+    // Read before the lock, the half state stopped receive on a row the stopped commit records.
+    expect(r.all).not.toMatch(/owner log|owner row/i);
+    expect(p.journal()).toEqual([]);
+  });
+
   it('handover archive finishes a stopped commit of the note and its archive first', () => {
     const p = project();
     fs.writeFileSync(path.join(p.data, 'handover-ongoing.md'), '# Handover\n\n## Now\n- old note\n');

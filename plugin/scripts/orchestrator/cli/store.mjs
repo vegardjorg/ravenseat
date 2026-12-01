@@ -79,7 +79,18 @@ export function storeJournalRows(warn) {
           `look at the files it names (${path.relative(FOLDER, j.file)}); nothing tries it again. ${CLI} store journal drop ${j.id} sets it aside in .journal/failed/ (nothing is deleted)`,
         );
       const how = j.plan === 'back' ? `the state before it comes back from .prev (${j.reason})` : j.plan === 'forward' ? 'the rest of its renames are made' : 'only the journal is left to remove';
-      return warn('store journal', `${what}; a recovery finishes it: ${how}`, `${CLI} doctor --fix finishes it now (the next command on those families does it too; with store.journalRecover report, a write to them stops until then)`);
+      // The fix text says what --fix does for THIS plan (lib/store/index.js recover): a roll back is not a finish.
+      const fix =
+        j.plan === 'back'
+          ? `${CLI} doctor --fix puts the state before it back from .prev now (the commit's new content is lost: its tmp file is gone)`
+          : j.plan === 'forward'
+            ? `${CLI} doctor --fix makes the rest of its renames now`
+            : `${CLI} doctor --fix removes the journal now`;
+      return warn(
+        'store journal',
+        `${what}; a recovery settles it: ${how}`,
+        `${fix} (the next command on those families does it too; with store.journalRecover report, a write to them stops until then)`,
+      );
     });
 }
 
