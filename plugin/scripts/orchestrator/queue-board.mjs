@@ -195,6 +195,8 @@ let TIME_LOG = KK.timeLog();
 const REAL = Object.freeze({ FOLDER, FILE, CURSOR, PLAN_FILE, FOLLOW_FILE, BASE_HEALTH_FILE, SOURCE_ROOT, GIT_ROOT, TIME_LOG });
 const DEMO = require('./lib/demoMode.js');
 const DEMO_OFFER = require('./lib/demoOffer.js');
+// The board's read path: a missing queue.json is an empty queue, a broken one throws (lib/stateFile.js readQueueOrEmpty).
+const SF = require('./lib/stateFile.js');
 /** The demo folder's paths (always under the REAL data folder). */
 const DEMO_PATHS = DEMO.paths(REAL.FOLDER);
 /** Is demo mode on? In memory only: a restarted board always starts on the real queue. */
@@ -435,7 +437,7 @@ function mascotPhrases() {
  * queue.mjs, logs one line and answers with the guard rules' info texts (`c.info`, set by the handler first).
  */
 async function write(filePath, b) {
-  const queueNow = () => JSON.parse(fs.readFileSync(FILE, 'utf8'));
+  const queueNow = () => SF.readQueueOrEmpty(FILE);
   const c = {
     info: [],
     queueNow,
@@ -739,7 +741,7 @@ function demoNow(fresh) {
     let count = 0;
     let archived = 0;
     try {
-      count = (JSON.parse(fs.readFileSync(REAL.FILE, 'utf8')).tasks ?? []).length;
+      count = (SF.readQueueOrEmpty(REAL.FILE).tasks ?? []).length;
       archived = QARCH.load(REAL.FOLDER).tasks.length;
     } catch {
       // error-ignored: an unreadable queue offers nothing (the board shows its own error)
@@ -893,7 +895,7 @@ const server = http.createServer(async (req, res) => {
         if (!task || !OPEN_TASK.test(task)) return json(res, 400, { ok: false, message: 'not a task id' });
         let ids = [];
         try {
-          ids = (JSON.parse(fs.readFileSync(FILE, 'utf8')).tasks ?? []).map((o) => o?.id);
+          ids = (SF.readQueueOrEmpty(FILE).tasks ?? []).map((o) => o?.id);
         } catch {
           /* no queue file: no task either */
         }
@@ -1059,7 +1061,7 @@ server.listen(PORT, HOST, () => {
     MSAMPLE.startMachineSample({
       minutes: () => MSAMPLE.minutesFrom(KK.config({ fresh: true })),
       append: (row) => require('./lib/timeLogRows.js').appendRows(TIME_LOG, row),
-      running: () => (JSON.parse(fs.readFileSync(FILE, 'utf8')).tasks ?? []).filter((o) => o?.status === 'running').length,
+      running: () => (SF.readQueueOrEmpty(FILE).tasks ?? []).filter((o) => o?.status === 'running').length,
     });
   } catch (e) {
     console.error(`the machine sample could not start: ${e?.message ?? e}`); // measurement only, the board runs on

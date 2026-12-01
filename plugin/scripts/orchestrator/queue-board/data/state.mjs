@@ -33,6 +33,8 @@ const CATALOG = require('../../lib/catalog.js');
 const NOT_BUILDING = require('../../lib/notBuilding.js');
 const ZONES = require('../../lib/catalogZones.js');
 const DOOR = require('../../lib/doorShow.js');
+// A missing queue.json reads as an empty queue on the board (an empty board with the demo offer); a broken one throws.
+const SF = require('../../lib/stateFile.js');
 
 /** stateData(ctx): the builders bound to the server's context, with their caches in this closure. */
 export function stateData(ctx) {
@@ -137,7 +139,7 @@ export function stateData(ctx) {
   /** The Checks tab's switch. Unreadable queue: on, so the tab is not lost to a passing read error. */
   function checksPanelNow() {
     try {
-      return require('../../lib/guidance.js').checksPanelOn(JSON.parse(fs.readFileSync(ctx.FILE, 'utf8')));
+      return require('../../lib/guidance.js').checksPanelOn(SF.readQueueOrEmpty(ctx.FILE));
     } catch {
       return true;
     }
@@ -185,7 +187,7 @@ export function stateData(ctx) {
   let quick = null;
   function state() {
     const fresh = KK.config({ fresh: true }); // the gear changes it through the CLI, so the file is what counts
-    const mtime = fs.statSync(ctx.FILE).mtimeMs;
+    const mtime = SF.mtimeOrZero(ctx.FILE);
     const g = ctx.uncommitted();
     const logo = ctx.findLogo() != null;
     const mascotFile = MASCOT_MODE !== 'off' && ctx.isFile(MASCOT_FILE);
@@ -241,7 +243,7 @@ export function stateData(ctx) {
       quick.stat === stat
     )
       return quick;
-    const queue = DOOR.hideStored(JSON.parse(fs.readFileSync(ctx.FILE, 'utf8')), fresh);
+    const queue = DOOR.hideStored(SF.readQueueOrEmpty(ctx.FILE), fresh);
     const branches = {};
     for (const o of queue.tasks ?? []) {
       if (o.status !== 'picked') continue;

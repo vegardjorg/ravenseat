@@ -36,6 +36,8 @@ const P = require('../../lib/queuePlan.js');
 const KK = require('../../lib/queueConfig.js');
 const KAP = require('../../lib/queueCapacity.js');
 const DOOR = require('../../lib/doorShow.js');
+// A missing queue.json reads as an empty queue on the board; a broken one throws (lib/stateFile.js readQueueOrEmpty).
+const SF = require('../../lib/stateFile.js');
 const FC = require('../../lib/queueForecast.js');
 const DEC = require('../../lib/queueDecisions.js');
 const TA = require('../../lib/timeLogArchive.js');
@@ -246,10 +248,10 @@ export function statisticsData(ctx) {
     // plans.json is in the key too: a new finding with --cause changes the right-first-time figure. So are the quota
     // reading, the finding log and the settings files that set the context cap.
     const extra = [ctx.PLAN_FILE, RATE_FILE, FINDINGS_FILE, ...COMPACT_FILES.map((f) => f[1])].map(mtimeOf).join('|');
-    const key = `${log.key}|${fs.statSync(ctx.FILE).mtimeMs}|${archiveMtime()}|${extra}|${TK.dayFor(new Date().toISOString())}`;
+    const key = `${log.key}|${SF.mtimeOrZero(ctx.FILE)}|${archiveMtime()}|${extra}|${TK.dayFor(new Date().toISOString())}`;
     if (statCache?.key === key) return statCache;
     // With the archived tasks, so no figure changes when a task moves to the archive.
-    const queue = QARCH.withArchive(JSON.parse(fs.readFileSync(ctx.FILE, 'utf8')), ctx.FOLDER);
+    const queue = QARCH.withArchive(SF.readQueueOrEmpty(ctx.FILE), ctx.FOLDER);
     // The context cap follows the compaction window (roadmap B13) instead of a fixed 300k.
     const cap = SX.compactWindow(COMPACT_FILES.map(([name, file]) => ({ name, settings: jsonOrNull(file) })));
     const stat = S.statistics(queue, log.rows, { cap: cap.cap });
@@ -284,12 +286,12 @@ export function statisticsData(ctx) {
       const st = fs.statSync(ctx.FILE);
       stamp = `${st.mtimeMs}:${st.size}`;
     } catch {
-      /* no queue file: read below fails with its own error */
+      /* no queue file: read below gives an empty queue (a broken one fails with its own error) */
     }
     const now = Date.now();
     const key = QT.cacheKey({ queueStamp: stamp, settings, now });
     if (scheduleCache.key === key) return scheduleCache.data;
-    const queue = JSON.parse(fs.readFileSync(ctx.FILE, 'utf8'));
+    const queue = SF.readQueueOrEmpty(ctx.FILE);
     const caps = scheduleCaps(queue);
     // T-C (board.timelineUncertainty): the band is played up to 200 times (lib/scheduleUncertainty.js runsFor caps it by
     // the open tasks), so it is kept per queue stamp and BAND_MINUTES instead of per minute; the backtest only reads the
@@ -362,7 +364,7 @@ export function statisticsData(ctx) {
     const seen = SEEN.readSeen(ctx.FOLDER);
     const w = AWAY.resolveWindow({ choice: choice ?? setup.window, seen, from, now });
     // Decided for you carries a delivery's door and blast radius; hidden while mergeDanger.show is off (lib/doorShow.js).
-    const queue = DOOR.hideStored(QARCH.withArchive(JSON.parse(fs.readFileSync(ctx.FILE, 'utf8')), ctx.FOLDER), fresh);
+    const queue = DOOR.hideStored(QARCH.withArchive(SF.readQueueOrEmpty(ctx.FILE), ctx.FOLDER), fresh);
     const log = timeLogRows();
     // What waits on the owner now: the same count as "Waiting on you" (null when the state could not be built).
     let waiting = null;
