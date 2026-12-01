@@ -44,6 +44,34 @@ describe('readQueueOrEmpty (the board read path)', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('only ENOENT means empty: any other read or stat error throws (fix round 1, finding 1)', () => {
+    const file = path.join(os.tmpdir(), 'ravenseat-noqueue-injected', 'queue.json');
+    for (const code of ['EPERM', 'EBUSY', 'EACCES']) {
+      const fail = () => {
+        throw Object.assign(new Error(`injected ${code}`), { code });
+      };
+      const f = { readFileSync: fail, statSync: fail };
+      expect(() => SF.readQueueOrEmpty(file, f)).toThrow(new RegExp(`injected ${code}`));
+      expect(() => SF.mtimeOrZero(file, f)).toThrow(new RegExp(`injected ${code}`));
+    }
+    const enoent = () => {
+      throw Object.assign(new Error('injected ENOENT'), { code: 'ENOENT' });
+    };
+    expect(SF.readQueueOrEmpty(file, { readFileSync: enoent })).toEqual({ tasks: [] });
+    expect(SF.mtimeOrZero(file, { statSync: enoent })).toBe(0);
+  });
+
+  it('a directory at the queue file path throws, never an empty queue', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-noqueue-dir-'));
+    try {
+      const file = path.join(dir, 'queue.json');
+      fs.mkdirSync(file);
+      expect(() => SF.readQueueOrEmpty(file)).toThrow();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 let root = '';
