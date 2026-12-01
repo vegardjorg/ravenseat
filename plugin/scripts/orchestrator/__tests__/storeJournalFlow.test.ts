@@ -216,6 +216,8 @@ describe('store transactions through the CLI', () => {
     const r = p.run(['receive', 'X']);
     // Read before the lock, the half state stopped receive on a row the stopped commit records.
     expect(r.all).not.toMatch(/owner log|owner row/i);
+    // And it got past the owner check: the next thing receive asks for is the scratchpad (fix round 1, finding 4).
+    expect(r.all).toMatch(/receive needs --scratchpad/);
     expect(p.journal()).toEqual([]);
   });
 
