@@ -91,7 +91,9 @@ Without the plugin system you can copy everything into the project instead ("ven
 your project and say *Install Ravenseat from `<path-to-this-repo>`; follow its INSTALL.md*. See
 [INSTALL.md](https://github.com/vegardjorg/ravenseat/blob/main/INSTALL.md).
 
-Requirements: Node.js 20 or newer, git and Claude Code. No npm packages are needed at run time.
+Requirements: Node.js 20 or newer, git and Claude Code. No npm packages are needed at run time. The project must be a
+git repository with at least one commit (the agents work in git worktrees). For a new folder, run
+`git init` and then `git commit --allow-empty -m "Initial commit"` in it first.
 
 ## Lite mode in more detail
 
