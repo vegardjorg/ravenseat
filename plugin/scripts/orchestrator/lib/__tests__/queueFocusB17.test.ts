@@ -262,7 +262,8 @@ describe('one word on the board: step, never stage', () => {
   it('the docs say "step" for a focus step', () => {
     for (const f of ['board.md', 'queue.md', 'full-mode.md']) {
       const text = readFileSync(join(DOCS, f), 'utf8');
-      const hits = text.split('\n').filter((l) => /\bstages?\b/i.test(l));
+      // A finding's `stage` (where in the flow it was caught, GF-1) is another concept; those lines name the finding log.
+      const hits = text.split('\n').filter((l) => /\bstages?\b/i.test(l) && !/\bfinding\b/i.test(l));
       expect(hits, f).toEqual([]);
     }
   });
