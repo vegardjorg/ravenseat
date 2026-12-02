@@ -86,10 +86,33 @@ describe('the checks before a task starts, at add and start', () => {
 
   it('a task that owns what its mission names gets no path line', () => {
     const p = setup();
-    const r = p.run('add', '--json', JSON.stringify(dTask({ owned_files: ['lib/store.js', 'src/widgets/'], reads: ['README.md'], content_min: 40 })));
+    const r = p.run('add', '--json', JSON.stringify(dTask({ owned_files: ['lib/store.js', 'src/widgets/'], reads: ['README.md'], content_min: 40, acceptance: ['The store keeps one row'] })));
     expect(r.code, r.error).toBe(0);
     expect(r.out).not.toContain('WARNING: D1');
     expect(p.tasks()[0].content_min).toBe(40);
+  });
+
+  it('a D task without criteria gets the line at add and start; --no-criteria-reason is stored and quiets it (PS-7)', () => {
+    const p = setup();
+    const owned = { owned_files: ['lib/store.js', 'src/widgets/'], reads: ['README.md'], content_min: 40 };
+    const r = p.run('add', '--json', JSON.stringify(dTask(owned)));
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('WARNING: D1: class D with no acceptance and no done_when');
+    const s = p.run('start', 'D1', '--force');
+    expect(s.code, s.error).toBe(0);
+    expect(s.out).toContain('WARNING: D1: class D with no acceptance and no done_when');
+    const q = p.run('add', '--json', JSON.stringify(dTask({ ...owned, id: 'D2' })), '--no-criteria-reason', 'a spike: the report is the result');
+    expect(q.code, q.error).toBe(0);
+    expect(q.out, q.out).not.toContain('WARNING: D2');
+    expect(p.tasks().find((x) => x.id === 'D2')!.no_criteria_reason).toBe('a spike: the report is the result');
+  });
+
+  it('a task over the size limit gets the split line at add, and is added anyway (PS-6)', () => {
+    const p = setup();
+    const r = p.run('add', '--json', JSON.stringify(dTask({ owned_files: ['lib/store.js', 'src/widgets/'], reads: ['README.md'], content_min: 240, done_when: 'node -v' })));
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('WARNING: D1: content_min 240 is over the 180-minute task size');
+    expect(p.tasks()[0].content_min).toBe(240);
   });
 
   it('start repeats the warnings and marks the estimate as a guess', () => {
@@ -103,7 +126,7 @@ describe('the checks before a task starts, at add and start', () => {
   });
 
   it('with the settings off, add says nothing and stores 30 as before', () => {
-    const p = setup({ planChecks: { missionPaths: false, emptyOwnership: false, sizeNotSet: false } });
+    const p = setup({ planChecks: { missionPaths: false, emptyOwnership: false, sizeNotSet: false, criteriaClasses: [] } });
     const r = p.run('add', '--json', JSON.stringify(dTask()));
     expect(r.code, r.error).toBe(0);
     expect(r.out).not.toContain('WARNING: D1');

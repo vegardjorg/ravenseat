@@ -6,6 +6,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **A D or D+ task with no acceptance and no done_when gets one line at add and start, quiet with `--no-criteria-reason "<why>"`.** `planChecks.criteriaClasses` `["D", "D+"]`.
+- **A task over 180 content minutes gets one line at add and start suggesting a split, never a stop.** `planChecks.maxTaskMin` `180`.
 - **Every compaction in every session gets one short fixed focus (the user's own words, running work, verified on which sha, unpushed work); a typed `/compact <focus>` replaces it.** `compact.focus` `true`; the pasted line is plain `/compact`.
 - **A track that hits the same failure three times with edits between gets one neutral line saying what failed and how often, once per failure, never a stop.** `loopHint.enabled` on, `loopHint.repeats` `3`.
 - **`ravenseat handover write --from <file> [--append]` writes the handover note in a store transaction; the queue and parallel-wave skills use it.**

@@ -202,6 +202,20 @@ const ROWS = Object.freeze([
   row('links.doctor', 'plans', 'onoff', 'Task links in doctor',
     'Doctor shows one INFO row with counts for open tasks: dead links, anchors without a heading, gitignored sources ' +
     'and tasks with nothing to read. Counts only, never content. It stops nothing.'),
+  // PS-6 (lib/startChecks.js; here and not with the other planChecks rows, since Review and agents is at its cap of 25
+  // rows). Friction: one line at add and start for a task over the limit, never a stop, 0 tokens, so it is on. 180:
+  // three hours of work is already a long track to review and to redo; a well-cut task is far below it.
+  row('planChecks.maxTaskMin', 'plans', 'integer', 'Suggest splitting a big task',
+    'At add and start, a task whose content_min is over this many minutes gets one warning suggesting it be split ' +
+    'into smaller tasks. Never a stop. 0: no such line.', { fullWhy: 'lite runs small tasks without sizes' }),
+  // PS-7 (lib/startChecks.js, placed here for the same cap). Friction: one line at add and start for a task of a listed
+  // class with no acceptance and no done_when, never a stop, 0 tokens, so it is on. D and D+: the changes hardest to
+  // undo, where a track's own "DONE" is least enough; K is often a small fix whose diff says enough. A task that has no
+  // criteria on purpose says why once (--no-criteria-reason) and the line is quiet.
+  row('planChecks.criteriaClasses', 'plans', 'list', 'Warn about tasks without success criteria',
+    'At add and start, a task of these classes (default D and D+) with no acceptance and no done_when gets one ' +
+    'warning, unless it has a reason (add or edit --no-criteria-reason "<why>"). Never a stop. Add K to include it; ' +
+    'an empty list: no such line.'),
 
   // ---- 15. History and storage (private and sharing, 9, are in it) ----
   row('stateSnapshots.enabled', 'history', 'onoff', 'Snapshots of the queue',
