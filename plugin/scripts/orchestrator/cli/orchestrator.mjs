@@ -23,7 +23,7 @@ import { cloudPulseLines } from './cloud.mjs';
 import { deliveryWarning, findSilent, findSpinning, findWithoutAgent } from './tracks.mjs';
 import { findingsLineNow } from './finding.mjs';
 import { inboxLineNow } from './planInbox.mjs';
-import { baseHealthLine } from './baseHealth.mjs';
+import { baseHealthLine, heldPushLine } from './baseHealth.mjs';
 import { conflictLinesNow, ownershipLinesNow } from './conflicts.mjs';
 import { inspectionPulseLines } from './inspection.mjs';
 
@@ -346,6 +346,9 @@ export function cmdOrchestrator() {
     // The base branch's health (lib/baseHealth.js): one line every round, so a red base is never missed.
     const baseLine = baseHealthLine();
     if (baseLine) console.log(baseLine);
+    // IN-20 FL-4: what is merged and held for the owner's "push", once per new tip, never a question.
+    const held = heldPushLine();
+    if (held) console.log(held);
     // Predicted merge conflicts between the track tips and the base (lib/conflictPredict.js): cached per sha pair, so
     // a round where no tip moved costs one for-each-ref and no merge-tree.
     for (const l of conflictLinesNow()) console.log(l);

@@ -20,7 +20,7 @@ import { BASE, CLI, CONFIG, edit, FOLDER, G, git, GIT_ROOT, L, read, require, TK
 /** The cloud branch delete talks to the remote: a remote that does not answer must not hold the merge's last step. */
 const DELETE_TIMEOUT_MS = 60_000;
 import { mergeBlock, readTimeLog, reviewerFindingsLines } from '../tracks.mjs';
-import { BASE_SETUP, BH, HEALTH_FILE, treeOf } from '../baseHealth.mjs';
+import { BASE_SETUP, BH, HEALTH_FILE, heldPushLine, treeOf } from '../baseHealth.mjs';
 import { logEvent } from '../events.mjs';
 import { cleanupDetachedOf, cleanupWorktree } from '../../cleanup-worktree.mjs';
 import { tidyOptions } from '../tidy.mjs';
@@ -197,6 +197,9 @@ export function afterMerge({
       `PARTIAL: ${id} is merged, but ${id} stays in review, not done: the track delivered it PARTIAL, so the rest remains. ` +
         `Tasks that wait on it stay waiting. Next: ${restLine}.`,
     );
+  // IN-20 FL-4: the held-push line in push mode owner (once per new tip, never a question). A partial merge too.
+  const held = heldPushLine();
+  if (held) console.log(held);
   // When fill started tracks, the very last line says so (a background merge read with tail still shows it).
   const reminder = L.startReminderLine(res.filled);
   if (reminder) console.log(reminder);

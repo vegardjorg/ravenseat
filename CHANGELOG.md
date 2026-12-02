@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **After a merge and in `orchestrator pulse` (push mode owner): one line `N commits held on <base>, not pushed (say "push" when ready)`, once per new base tip, never a question.** Setting `push.heldLine` (on).
 - **`decide --apply-recommended --ids` takes the owner's words on the list `decide` printed last (`1-5,7`, `all`, `all except 4`, `explain 2`) and refuses numbers, naming the ids, when the list changed since.** No setting: runs only on the owner's answer.
 - **Reminder ladder: an owner question is shown in full once, later rounds give `N waiting on you: <ids>, I recommend "<answer>"` (when every open question has a recommendation).** Setting `ownerQuestions.reminder` (ladder).
 - **Review signal `loosening`: a delivery that makes a gate, check or guard less strict (a removed guard line, a changed comparison or limit, an added allow-list entry, a new early return or skip) lifts `reviewer-security` in, with `file:line` and the rule per hit in the receive line and the package.** Setting `review.signals.loosening.enabled` (on; one review only when it fires).
