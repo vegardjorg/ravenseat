@@ -5,8 +5,10 @@
 // The read guard and the measurement hooks keep no onFailure. guards.onHookFailure (block | allow, default block) picks
 // the value; allow writes the documented "continue".
 // =============================================================
-import { describe, it, expect } from 'vitest';
+import { afterAll, describe, it, expect } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const HF = require('../hookFailure.js');
@@ -97,5 +99,90 @@ describe('the doctor line', () => {
     const l = HF.doctorLine({ hooks: plugin, setting: 'allow', mode: 'plugin' });
     expect(l.status).toBe('INFO');
     expect(l.message).toMatch(/plugin/);
+  });
+});
+
+describe('the failure text (IN-0)', () => {
+  it('names Ravenseat and the guard, gives the first line of the cause and the way past (vendored)', () => {
+    const t = HF.failureText({ script: 'hook-write-guard.mjs', cause: new Error('boom\n    at x.js:1'), mode: 'vendored' });
+    expect(t).toMatch(/^Ravenseat's write guard \(hook-write-guard\.mjs\) failed: boom\. /);
+    expect(t).not.toMatch(/at x\.js/);
+    expect(t).toContain('node scripts/orchestrator/ravenseat.mjs doctor');
+    expect(t).toContain('guards.onHookFailure to "allow" in queue.config.json');
+  });
+
+  it('in a plugin install the way past is disabling the plugin (the setting cannot change its hooks)', () => {
+    const t = HF.failureText({ script: 'hook-push-guard.mjs', cause: 'gone', mode: 'plugin' });
+    expect(t).toMatch(/^Ravenseat's push guard \(hook-push-guard\.mjs\) failed: gone\. /);
+    expect(t).toContain('`ravenseat doctor`');
+    expect(t).toMatch(/disable the Ravenseat plugin/);
+    expect(t).not.toMatch(/onHookFailure to "allow"/);
+  });
+
+  it('stays short: one line, a long cause cut', () => {
+    const t = HF.failureText({ script: 'hook-write-guard.mjs', cause: 'x'.repeat(1000), mode: 'vendored' });
+    expect(t).not.toContain('\n');
+    expect(t.length).toBeLessThan(450);
+  });
+});
+
+describe('the write guard prints the failure text when it cannot load (IN-0)', () => {
+  const ORCH = path.resolve(__dirname, '..', '..');
+  const dirs: string[] = [];
+  afterAll(() => {
+    for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+  });
+
+  /** A copy of the scripts at <tmp>/plugin/scripts/orchestrator (with .claude-plugin when plugin). */
+  function copy({ plugin, esm }: { plugin: boolean; esm: boolean }) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-hookfail-'));
+    dirs.push(root);
+    const scripts = path.join(root, 'plugin', 'scripts', 'orchestrator');
+    fs.cpSync(ORCH, scripts, { recursive: true, filter: (src) => !['__tests__', 'queue-board'].includes(path.basename(src)) });
+    if (plugin) {
+      fs.mkdirSync(path.join(root, 'plugin', '.claude-plugin'));
+      fs.writeFileSync(path.join(root, 'plugin', '.claude-plugin', 'plugin.json'), '{"name":"ravenseat"}');
+    }
+    if (esm) {
+      // The finding #27 case: an ESM project around a copy without its own package.json, so no lib file loads.
+      fs.writeFileSync(path.join(root, 'package.json'), '{"type":"module"}');
+      fs.rmSync(path.join(scripts, 'package.json'));
+    }
+    return { root, scripts };
+  }
+
+  const runHook = (root: string, scripts: string) =>
+    spawnSync(process.execPath, [path.join(scripts, 'hook-write-guard.mjs')], {
+      cwd: root,
+      input: JSON.stringify({ tool_input: { file_path: 'a.txt' } }),
+      encoding: 'utf8',
+      timeout: 30000,
+      env: { ...process.env, QUEUE_ROOT: root },
+    });
+
+  it('a library that throws: the text from failureText on stderr, exit 1 (the block or allow choice stays Claude Code\'s)', () => {
+    const { root, scripts } = copy({ plugin: false, esm: false });
+    fs.writeFileSync(path.join(scripts, 'lib', 'projectRoot.js'), "throw new Error('broken on purpose');\n");
+    const r = runHook(root, scripts);
+    expect(r.status).toBe(1);
+    expect(r.stderr.trim()).toBe(HF.failureText({ script: 'hook-write-guard.mjs', cause: 'broken on purpose', mode: 'vendored' }));
+  });
+
+  it('a plugin copy names the plugin way past', () => {
+    const { root, scripts } = copy({ plugin: true, esm: false });
+    fs.writeFileSync(path.join(scripts, 'lib', 'projectRoot.js'), "throw new Error('broken on purpose');\n");
+    const r = runHook(root, scripts);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('disable the Ravenseat plugin');
+  });
+
+  it('when hookFailure.js cannot load either (an ESM project), a short Ravenseat line still names the guard and doctor', () => {
+    const { root, scripts } = copy({ plugin: false, esm: true });
+    const r = runHook(root, scripts);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/^Ravenseat's write guard \(hook-write-guard\.mjs\) failed: /);
+    expect(r.stderr).toMatch(/ES module scope/);
+    expect(r.stderr).toContain('doctor');
+    expect(r.stderr).toContain('guards.onHookFailure');
   });
 });

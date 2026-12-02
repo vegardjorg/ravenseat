@@ -27,8 +27,38 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
+
+/**
+ * The guard cannot load its libraries (IN-0, finding #27: an ESM project around a copy without its package.json): one
+ * line on stderr that says it is Ravenseat's write guard, the cause and the way past (lib/hookFailure.js failureText),
+ * then exit 1 as before, so Claude Code's onFailure still decides block or allow. When hookFailure.js will not load
+ * either, a shorter line built here says the same. Plugin or vendored: the plugin has .claude-plugin/ two folders up.
+ */
+function loadFailed(error) {
+  const HERE = path.dirname(fileURLToPath(import.meta.url));
+  const mode = fs.existsSync(path.join(HERE, '..', '..', '.claude-plugin', 'plugin.json')) ? 'plugin' : 'vendored';
+  let text;
+  try {
+    text = require('./lib/hookFailure.js').failureText({ script: 'hook-write-guard.mjs', cause: error, mode });
+  } catch {
+    const first = String(error?.message ?? error).split('\n')[0].slice(0, 120);
+    text = `Ravenseat's write guard (hook-write-guard.mjs) failed: ${first}. Run ravenseat doctor; guards.onHookFailure "allow" lets calls through.`;
+  }
+  try {
+    fs.writeSync(2, `${text}\n`);
+  } catch {
+    // error-ignored: no stderr to write to; the exit code below still reports the failure
+  }
+  process.exit(1);
+}
+
 // Not a queue project: do nothing. A plugin's hooks run in every project the user opens.
-const PR = require('./lib/projectRoot.js');
+let PR;
+try {
+  PR = require('./lib/projectRoot.js');
+} catch (e) {
+  loadFailed(e);
+}
 if (!PR.queueActive()) process.exit(0);
 
 // The slow path fails CLOSED (ARK-1 T1, architecture review B): hooks.json marks this hook `"onFailure": "block"` with a
@@ -67,9 +97,9 @@ const guard = setTimeout(() => {
   }
   if (mode === 'allow') process.exit(0);
   const reason =
-    `Write guard: the check did not finish in ${Math.round(BUDGET_MS / 1000)} s (a busy machine or a stalled hook), so the ` +
-    'write was stopped instead of let through unchecked. Nothing was written. Try the same write again; if it keeps ' +
-    'happening, run `ravenseat doctor`.';
+    `Ravenseat's write guard (hook-write-guard.mjs): the check did not finish in ${Math.round(BUDGET_MS / 1000)} s (a busy ` +
+    'machine or a stalled hook), so the write was stopped instead of let through unchecked. Nothing was written. Try the ' +
+    'same write again; if it keeps happening, run `ravenseat doctor` (guards.onHookFailure "allow" lets such writes through).';
   let text;
   try {
     // The deny shape comes from the client adapter, never written by hand here (clientCouplingGate).

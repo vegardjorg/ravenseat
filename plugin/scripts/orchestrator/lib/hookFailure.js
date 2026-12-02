@@ -23,6 +23,11 @@
 // Monitor, Write, Edit and NotebookEdit calls with the hook's error instead of letting them run, until the guard is
 // fixed. Owner exception to "can stop work = off" (23.11): a guard that fails open guards nothing.
 //
+// The failure text (failureText, IN-0): when the write guard cannot load its libraries it prints one short line on
+// stderr before it exits 1, so the block Claude Code shows says it is Ravenseat's guard, names it, and gives the way past
+// (`ravenseat doctor`, and guards.onHookFailure "allow" or, in a plugin install, disabling the plugin). Before, the block
+// showed only Node's stack trace. No new behavior: the exit code and the block or allow choice are unchanged.
+//
 // Pure functions, no I/O. Tested in lib/__tests__/hookFailure.test.ts and __tests__/setup.test.ts.
 // =============================================================
 'use strict';
@@ -110,4 +115,29 @@ function doctorLine({ hooks, setting, mode }) {
   };
 }
 
-module.exports = { GUARD_SCRIPTS, VALUES, DEFAULT, scriptOf, settingOf, onFailureFor, applyOnFailure, mismatches, doctorLine };
+/** The guards' short names in the failure text. */
+const LABELS = Object.freeze({ 'hook-push-guard.mjs': 'push guard', 'hook-write-guard.mjs': 'write guard' });
+
+/**
+ * The line a guard prints on stderr when it fails before it can decide (a library that does not load). Claude Code
+ * shows it with the block. Says it is Ravenseat's guard, names the script, gives the first line of the cause and the
+ * way past for the install mode: the doctor command, and the setting (vendored) or disabling the plugin (a plugin's
+ * hooks.json always blocks, see doctorLine).
+ * @param {{ script: string, cause?: unknown, mode: 'plugin'|'vendored' }} x
+ */
+function failureText({ script, cause, mode }) {
+  const name = LABELS[script] ?? 'hook';
+  const raw = cause && typeof cause === 'object' && 'message' in cause ? cause.message : cause;
+  const first = String(raw ?? 'unknown error').split('\n')[0].trim().slice(0, 120);
+  const doctor = mode === 'plugin' ? 'ravenseat doctor' : 'node scripts/orchestrator/ravenseat.mjs doctor';
+  const pass =
+    mode === 'plugin'
+      ? 'disable the Ravenseat plugin (a plugin install always blocks when this guard fails)'
+      : 'set guards.onHookFailure to "allow" in queue.config.json';
+  return (
+    `Ravenseat's ${name} (${script}) failed: ${first}. Claude Code stops the call when this guard fails. ` +
+    `Run \`${doctor}\` to find the cause. To let calls through while it is broken, ${pass}.`
+  );
+}
+
+module.exports = { GUARD_SCRIPTS, VALUES, DEFAULT, scriptOf, settingOf, onFailureFor, applyOnFailure, mismatches, doctorLine, failureText };
