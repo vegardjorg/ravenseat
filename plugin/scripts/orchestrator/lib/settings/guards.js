@@ -274,6 +274,18 @@ const ROWS = Object.freeze([
       changes: 'Both tasks can start, and the merge no longer stops on a shared_patch path another active task owns. ' +
         'Doctor will report it.',
     }),
+  // Friction: a protected path the task does not own stops the merge (exit 4) until --allow-guard per merge. Stop by
+  // default (hooks, settings and test configs run code or switch checks off). Warn merges with a WARNING block; the floor
+  // (lib/mergeGuard.js CORE_PROTECTED: the queue config, .claude/, git hooks, CLAUDE*.md) and migrations still stop.
+  row('mergeGuard.mode', 'files', 'choice', 'Merge stops on protected paths',
+    'A merge that changes a protected path the task does not own: stop (exit 4; --allow-guard goes past it once, logged) ' +
+    'or warn (a WARNING block in the merge output, and the merge goes on). The floor and migrations stop in both.', {
+      choices: ['stop', 'warn'],
+      weakens: rankWeakens(['stop', 'warn']),
+      protects: 'A track changing hooks, settings, agents or test configs that its task does not own.',
+      whyNot: 'These files run code with your rights or switch checks off, and a warning is easy to miss.',
+      changes: 'Such a change is merged with only a warning (the floor still stops). Doctor will report it.',
+    }),
   row('readGuard.agentTypes', 'files', 'list', 'More guarded agent types',
     'More agent types the read guard applies to (tracks and reviewers are always included).'),
   row('readGuard.autoLoaded', 'files', 'list', 'Auto-loaded files',

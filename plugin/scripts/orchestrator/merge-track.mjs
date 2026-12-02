@@ -245,7 +245,17 @@ function writeWithNewAttempt(file, text) {
     protectedPaths: G.withPaths(Array.isArray(K.protectedPaths) ? K.protectedPaths : undefined, helperPaths),
     allowGuard: ALLOW_GUARD,
     dependencyFiles: K.dependencyFiles,
+    // mergeGuard.mode "warn" (off switch, default "stop"): a protected path outside the floor is a warning (lib/mergeGuard.js).
+    mode: K.mergeGuard?.mode === 'warn' ? 'warn' : 'stop',
   });
+  if (guard.guardWarned.length > 0) {
+    console.log(
+      `WARNING protected path (${taskName ?? branch}): ${guard.guardWarned.length} file(s) the task does not own, merged ` +
+        `because mergeGuard.mode is "warn". Read the diff (git diff HEAD...${branch} -- <path>):`,
+    );
+    for (const b of guard.guardWarned.slice(0, 30)) console.log(`  ${b.path}  (${b.reason})`);
+    if (guard.guardWarned.length > 30) console.log(`  … and ${guard.guardWarned.length - 30} more`);
+  }
   if (guard.warned.length > 0) {
     console.log(
       `WARNING dependency file(s) changed (${taskName ?? branch}): ${guard.warned.join(', ')}. They can run code on install ` +
@@ -314,7 +324,12 @@ function writeWithNewAttempt(file, text) {
         'default). Turning it off is a confirmed weakening: ravenseat settings set ownership.sharedPatchCollides off\n' +
         '--i-understand --by owner.'
       : '';
-    if (!ALLOW_GUARD) {
+    // Friction: this stops the merge (exit 4) until --allow-guard per merge. ownership.foreignStop "warn" (default
+    // "stop"; a weakened guard doctor names) prints the files as one WARNING block, and the merge goes on.
+    const foreignWarn = K.ownership?.foreignStop === 'warn' && !ALLOW_GUARD;
+    if (foreignWarn)
+      console.log(`WARNING ownership (${taskName ?? branch}): ${foreign.length} file(s) another active task owns, merged because ownership.foreignStop is "warn":\n${list}`);
+    else if (!ALLOW_GUARD) {
       console.error(
         `\nOWNERSHIP: ${branch} changes file(s) that another active task owns:\n${list}\n\n` +
           'That task is building on them now, so this merge would change them under it. Read the diff\n' +
@@ -325,8 +340,9 @@ function writeWithNewAttempt(file, text) {
       );
       process.exit(4);
     }
-    console.log(`OWNERSHIP OVERRIDDEN (--allow-guard) for ${branch}:\n${list}`);
-    try {
+    // An override is the owner's flag, logged; the warn mode is a setting, so it writes no override row.
+    if (!foreignWarn) console.log(`OWNERSHIP OVERRIDDEN (--allow-guard) for ${branch}:\n${list}`);
+    if (!foreignWarn) try {
       require('./lib/timeLogArchive.js').appendText( // through the monthly rotation (B5)
         timeLog(),
         `${JSON.stringify({
