@@ -13,7 +13,8 @@
 //   - open owner questions (queueLogic.questionOverview, the ones not resolved),
 //   - number of unpushed commits: `git rev-list --count <remote>/<baseBranch>..<baseBranch>` in mainTree,
 //   - how many compactions the session has behind it, and the mode (limits.autocompact, `queue.mjs compact auto|manual`),
-//   - the "Now" part of the handover note (at most 40 lines, lib/queueHandover.js), never the whole note.
+//   - the "Now" part of the handover note (at most 40 lines, lib/queueHandover.js), never the whole note,
+//   - the "## Orchestrator rules" block of CLAUDE.queue.md, read at run time (one source; the skills are summarized away).
 // The text is built and trimmed (about 3k tokens) in lib/contextGuard.js (afterCompactText), with tests.
 //
 // Automatic resume: an automatic compaction
@@ -205,6 +206,13 @@ async function main() {
     mode: KV.compactMode(queue),
     g: KV.limits(process.env),
     now: handoverNow(),
+    // The "## Orchestrator rules" block, read now from its one source: the project's CLAUDE.queue.md (the file its
+    // CLAUDE.md imports), else the plugin's own copy. Bound orchestrator only (the return above).
+    ownerQuestions: K.ownerQuestions,
+    rules: KV.readOrchestratorRules([
+      path.join(MAIN_TREE, 'CLAUDE.queue.md'),
+      path.join(HERE, '..', '..', 'CLAUDE.queue.md'),
+    ]),
   });
   process.stdout.write(JSON.stringify(HK.context('SessionStart', text)));
 }

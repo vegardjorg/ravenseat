@@ -76,7 +76,12 @@ const KV = require('../contextGuard') as {
     mode?: Mode;
     g?: G;
     maxDraw?: number;
+    now?: string | null;
+    rules?: string | null;
+    ownerQuestions?: { mode?: string; format?: string };
   }) => string;
+  orchestratorRules: (text: string) => string | null;
+  readOrchestratorRules: (files: string[]) => string | null;
   withWindDown: (m: Cursor, input: { sessionId: string; n: number; now?: number }) => Cursor;
   hookOutput: (
     b: Decision,
@@ -442,6 +447,90 @@ describe('COMPACT: /compact with focus before wind-down', () => {
     expect(lang).toMatch(/automatic/i);
     expect(lang).toMatch(/RESUME/);
     expect(lang).toContain('No open owner questions');
+  });
+
+  // IN-17: the orchestrator rules come back after compaction from their one source, the "## Orchestrator rules"
+  // section of CLAUDE.queue.md, read at run time (the skills that carry them are summarized away).
+  describe('the orchestrator rules after compaction (IN-17)', () => {
+    const PLUGIN_QUEUE_MD = join(__dirname, '..', '..', '..', '..', 'CLAUDE.queue.md');
+    const realBlock = () => KV.orchestratorRules(readFileSync(PLUGIN_QUEUE_MD, 'utf8')) as string;
+
+    it('orchestratorRules takes the section from its heading to the next one; null without it', () => {
+      const md = '# T\n\n## Orchestrator rules\n- one\n- two\n\n## Next\n- not this\n';
+      expect(KV.orchestratorRules(md)).toBe('## Orchestrator rules\n- one\n- two');
+      expect(KV.orchestratorRules('# T\n## Other\n- x\n')).toBeNull();
+      expect(KV.orchestratorRules('## Orchestrator rules\r\n- last\r\n')).toBe('## Orchestrator rules\n- last');
+    });
+
+    it('the block of the real CLAUDE.queue.md is in the after-compact text, whole', () => {
+      const block = realBlock();
+      expect(block).toContain('**Owner questions never block:**');
+      const t = KV.afterCompactText({ show: 'ACTIVE (0)', question: [], unpushed: 0, compactions: 1, g, rules: block });
+      expect(t).toContain(block);
+    });
+
+    it('editing the source changes both: readOrchestratorRules reads the file at run time, first file that exists', () => {
+      const dir = mkdtempSync(join(tmpdir(), 'in17-rules-'));
+      try {
+        const own = join(dir, 'CLAUDE.queue.md');
+        const edited = readFileSync(PLUGIN_QUEUE_MD, 'utf8').replace('**One yes is enough:**', '**One yes is enough (edited):**');
+        writeFileSync(own, edited);
+        const rules = KV.readOrchestratorRules([join(dir, 'missing.md'), own, PLUGIN_QUEUE_MD]) as string;
+        expect(rules).toContain('(edited)');
+        expect(KV.afterCompactText({ show: '', question: [], unpushed: 0, compactions: 1, g, rules })).toContain('**One yes is enough (edited):**');
+        expect(KV.readOrchestratorRules([join(dir, 'missing.md')])).toBeNull();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('stays inside the existing cap (12,000 chars) with a full "Now", many questions and a long queue; the block is never cut', () => {
+      const block = realBlock();
+      const many = Array.from({ length: 40 }, (_, i) => ({ sp: `Q-${i}`, text: 'q'.repeat(120), recommendation: 'yes' }));
+      const t = KV.afterCompactText({ show: 'x'.repeat(50_000), question: many, unpushed: 3, compactions: 2, g, now: 'n'.repeat(5_000), rules: block });
+      expect(t.length).toBeLessThanOrEqual(12_000);
+      expect(t).toContain(block);
+      // The block comes before the "Now" part and the questions, so a cut at the cap never reaches it.
+      expect(t.indexOf(block)).toBeLessThan(t.indexOf('The handover note, "Now" part'));
+    });
+
+    it('no rules given (no file): no block, as before', () => {
+      const t = KV.afterCompactText({ show: '', question: [], unpushed: 0, compactions: 1, g });
+      expect(t).not.toContain('## Orchestrator rules');
+    });
+  });
+
+  // IN-17 #3: ownerQuestions.mode, remind (default) or dialog; the after-compact text names the active mode in one line.
+  describe('ownerQuestions.mode (IN-17)', () => {
+    const base = { show: '', question: [], unpushed: 0, compactions: 1, g };
+
+    it('remind is the default and says: one chat line, never a blocking dialog while anything can run', () => {
+      for (const t of [KV.afterCompactText(base), KV.afterCompactText({ ...base, ownerQuestions: { mode: 'remind' } })]) {
+        const line = t.split('\n').find((l) => l.startsWith('Owner questions (ownerQuestions.mode):')) ?? '';
+        expect(line).toContain('remind');
+        expect(line).toMatch(/never a blocking dialog/);
+      }
+    });
+
+    it('dialog names the dialog; an unknown value falls back to remind', () => {
+      const d = KV.afterCompactText({ ...base, ownerQuestions: { mode: 'dialog' } });
+      expect(d).toMatch(/^Owner questions \(ownerQuestions\.mode\): dialog\b.*\/ravenseat:decide/m);
+      const u = KV.afterCompactText({ ...base, ownerQuestions: { mode: 'shout' } });
+      expect(u).toMatch(/^Owner questions \(ownerQuestions\.mode\): remind\b/m);
+    });
+
+    it('the setting: STANDARD remind, a choice row remind|dialog, and the rule block names it', () => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { STANDARD } = require('../queueConfig.js');
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const R = require('../settingsRegistry.js');
+      expect(STANDARD.ownerQuestions.mode).toBe('remind');
+      const r = R.rowFor('ownerQuestions.mode');
+      expect(r?.type).toBe('choice');
+      expect(r?.choices).toEqual(['remind', 'dialog']);
+      const md = readFileSync(join(__dirname, '..', '..', '..', '..', 'CLAUDE.queue.md'), 'utf8');
+      expect(KV.orchestratorRules(md)).toContain('ownerQuestions.mode');
+    });
   });
 });
 

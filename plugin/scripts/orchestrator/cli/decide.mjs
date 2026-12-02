@@ -13,8 +13,10 @@
 // Used by: queue.mjs (dispatch). Tested in: lib/__tests__/queueDecide.test.ts.
 // =============================================================
 
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
 import { baseRedLine } from './baseHealth.mjs';
-import { a, branchFor, branchInfo, CLI, CONFIG, cut, FOLDER, L, PREFIX, read, require, S, uncommittedPaths, val, WIDTH } from './context.mjs';
+import { a, branchFor, branchInfo, CLI, CONFIG, cut, FOLDER, HERE, L, PREFIX, read, require, S, uncommittedPaths, val, WIDTH } from './context.mjs';
 import { findSilent, findSpinning, findWithoutAgent } from './tracks.mjs';
 
 const T = require('./lib/queueBoard.js');
@@ -84,8 +86,38 @@ export function decisionJson(inbox, { listening = false, ravenseat = CLI, baseRe
   };
 }
 
-/** The list as text lines (what `ravenseat decide` prints). */
-export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CLI } = {}) {
+/** The closing line of the brief format (IN-17): how the owner answers the whole list at once. */
+export const BULK_ANSWER_LINE = 'Answer "as recommended", or for example "all except 2; 2: <your answer>".';
+/** What the brief format says for an item with nothing recommended; such an item is never applied in bulk. */
+export const NO_RECOMMENDATION = 'none, needs your call';
+
+/**
+ * The three head lines of an item in the brief format (ownerQuestions.format "brief", IN-17), so the owner can answer
+ * in bulk and every answer maps to an id: "<n>. [<id>] <context>", "Question: …", "Recommendation: …". The context is
+ * what it is and why it is asked (for a question: its kind, the tasks waiting on it and what the answer unlocks).
+ */
+function briefHead(x) {
+  const recommendedOption = x.options.find((o) => o.recommended);
+  if (x.verb === 'decide')
+    return [
+      `${x.nr}. [${x.id}] ${x.kindName ?? 'Question'}${x.waiting?.length ? ` for ${x.waiting.join(', ')}` : ''}: ${x.impact_line}`,
+      `   Question: ${x.title}`,
+      `   Recommendation: ${x.recommendation ?? NO_RECOMMENDATION}`,
+    ];
+  return [
+    `${x.nr}. [${x.id}] ${x.heading ?? x.verb.toUpperCase()} ${x.title}: ${x.impact_line}`,
+    `   Question: ${x.options.map((o) => o.label).join(' or ')}?`,
+    `   Recommendation: ${recommendedOption?.label ?? x.recommendation ?? NO_RECOMMENDATION}`,
+  ];
+}
+
+/**
+ * The list as text lines (what `ravenseat decide` prints). `format`: "brief" (default, ownerQuestions.format) heads
+ * each item with briefHead and ends with BULK_ANSWER_LINE; "plain" is the output from before IN-17. Friction: brief
+ * stops nothing and adds a few lines per question.
+ */
+export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CLI, format = 'brief' } = {}) {
+  const brief = format !== 'plain';
   const out = [];
   if (j.base_red) out.push(j.base_red, '');
   if (j.held_back) out.push(...L.heldBackLines(j.held_back), '');
@@ -99,7 +131,8 @@ export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CL
     );
     for (const x of j.items.slice(0, max)) {
       out.push('');
-      out.push(cut(`${x.nr}. ${x.heading ?? x.verb.toUpperCase()}  ${x.id}  ${x.title}`, width));
+      if (brief) out.push(...briefHead(x).map((l) => cut(l, width)));
+      else out.push(cut(`${x.nr}. ${x.heading ?? x.verb.toUpperCase()}  ${x.id}  ${x.title}`, width));
       // The card fields (section 6.1 of plans/autonomi-nivaa-utredning.md), in the board's order: the category, the
       // recommendation, what each answer leads to, then why it is asked. An old post has none of the new lines.
       if (x.verb === 'decide' && x.categoryTitle) out.push(`   Category: ${x.categoryTitle}`);
@@ -109,11 +142,11 @@ export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CL
         out.push(cut(`   ${x.danger.badge ? `${x.danger.badge}. ` : ''}${x.danger.text}`, width));
         for (const d of x.danger.disagree) out.push(cut(`   ${d}`, width));
       }
-      if (x.verb === 'decide' && x.recommendation) out.push(cut(`   Recommendation: ${x.recommendation}`, width));
+      if (!brief && x.verb === 'decide' && x.recommendation) out.push(cut(`   Recommendation: ${x.recommendation}`, width));
       if (x.ifYes) out.push(cut(`   ${DEC.IF_YES_LABEL}: ${x.ifYes}`, width));
       if (x.ifNo) out.push(cut(`   ${DEC.IF_NO_LABEL}: ${x.ifNo}`, width));
       if (x.background) out.push(cut(`   Why: ${x.background}`, width));
-      out.push(`   ${x.impact_line}`);
+      if (!brief) out.push(`   ${x.impact_line}`); // brief: already in the head line
       for (const c of x.context) out.push(`   ${c}`);
       x.options.forEach((o, i) => {
         // "As recommended" already says it; a recommended choice of a question reads "As recommended: <choice>".
@@ -133,6 +166,7 @@ export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CL
       }
     }
     if (j.items.length > max) out.push('', `... and ${j.items.length - max} more (${ravenseat} decide --json for all).`);
+    if (brief) out.push('', BULK_ANSWER_LINE);
   }
   if (j.decided.length) out.push('', `Decided today: ${j.decided.length} (${ravenseat} decide --today).`);
   if (j.decided_for_you?.length) {
@@ -171,7 +205,67 @@ export function decidedForYouLines(list, { width = WIDTH } = {}) {
   return out;
 }
 
-/** `ravenseat decide [--json] [--max N] [--today]` (the usage is at the top of queue.mjs). */
+/**
+ * Which items of the list can get their recommendation in bulk (IN-17 #3c). An item qualifies when it has a recommended
+ * option, that option writes something with no text to fill in, and its command records the owner (`--by owner`): an
+ * owner question, an approval or a QA check. Anything else (no recommendation, an answer that needs text, a "Seen" or
+ * a requeue of stuck work) is refused by id with the reason. Ids not in the list are refused as not waiting.
+ * @returns {{ apply: Array<{ id: string, args: string[] }>, refused: Array<{ id: string, why: string }> }}
+ */
+export function bulkPlan(j, ids, except = []) {
+  const skip = new Set(except);
+  const apply = [];
+  const refused = [];
+  for (const id of [...new Set(ids)].filter((i) => !skip.has(i))) {
+    const x = j.items.find((it) => it.id === id);
+    if (!x) {
+      refused.push({ id, why: 'not waiting on you (not in ravenseat decide)' });
+      continue;
+    }
+    const o = x.options.find((op) => op.recommended);
+    const args = o && !(o.needsText && !o.optionalText) ? DEC.cliArgs(o.action) : null;
+    if (!o) refused.push({ id, why: `no recommendation, needs your call (${CLI} resolve ${id} --answer "…" --by owner)` });
+    else if (!args || !args.includes('owner'))
+      refused.push({ id, why: `its recommendation "${o.label}" is not an owner answer to apply in bulk; answer it on its own` });
+    else apply.push({ id, args });
+  }
+  return { apply, refused };
+}
+
+/**
+ * `ravenseat decide --apply-recommended --ids <id,...> [--except <id,...>] [--partial]`: records the recommended answer
+ * of each id by running the very command `ravenseat decide` prints for it (queue.mjs as a child, the same lock, log
+ * and --by owner), one at a time; one line per id applied. Any refused id stops it all unless --partial; exit 1 when
+ * anything was refused or failed. Ids, never list numbers: the orchestrator turns "all except 2" into ids.
+ * Friction: none; it only runs on the owner's own bulk answer and writes nothing the single commands would not.
+ */
+function applyRecommended(j) {
+  const list = (name) => (val(name) ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  const ids = list('--ids');
+  if (!ids.length) {
+    console.error(`Usage: ${CLI} decide --apply-recommended --ids <id,...> [--except <id,...>] [--partial]`);
+    process.exit(2);
+  }
+  const { apply, refused } = bulkPlan(j, ids, list('--except'));
+  for (const r of refused) console.error(`Refused ${r.id}: ${r.why}`);
+  if (refused.length && !a.includes('--partial')) {
+    console.error(`Nothing applied (${refused.length} refused). Answer those on their own, or add --partial to apply the rest.`);
+    process.exit(1);
+  }
+  let failed = 0;
+  for (const p of apply) {
+    try {
+      execFileSync(process.execPath, [path.join(HERE, 'queue.mjs'), ...p.args], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+      console.log(`Applied ${p.id}: ${DEC.cliText(p.args, CLI)}`);
+    } catch (e) {
+      failed += 1;
+      console.error(`Failed ${p.id}: ${DEC.cliText(p.args, CLI)}: ${String(e.stderr ?? e.message).trim().split('\n')[0]}`);
+    }
+  }
+  if (refused.length || failed) process.exit(1);
+}
+
+/** `ravenseat decide [--json] [--max N] [--today] [--apply-recommended ...]` (the usage is at the top of queue.mjs). */
 export function cmdDecide() {
   // mergeDanger.show off (lib/doorShow.js): a door and blast radius stored before is not shown.
   const queue = require('./lib/doorShow.js').hideStored(read(), CONFIG);
@@ -183,6 +277,10 @@ export function cmdDecide() {
     listening = false;
   }
   const j = decisionJson(inbox, { listening, baseRed: baseRedLine(), heldBack: L.uncommittedSkipped(queue, uncommittedPaths()), onCancelled: L.waitingOnCancelled(queue), decidedForYou: DEC.decidedForYou(queue, { ravenseat: CLI }) });
+  if (a.includes('--apply-recommended')) {
+    applyRecommended(j);
+    return;
+  }
   if (a.includes('--json')) {
     console.log(JSON.stringify(j, null, 2));
     return;
@@ -192,5 +290,6 @@ export function cmdDecide() {
     return;
   }
   const max = Number(val('--max'));
-  console.log(decisionLines(j, { max: Number.isInteger(max) && max > 0 ? max : Infinity }).join('\n'));
+  const format = CONFIG.ownerQuestions?.format === 'plain' ? 'plain' : 'brief';
+  console.log(decisionLines(j, { max: Number.isInteger(max) && max > 0 ? max : Infinity, format }).join('\n'));
 }

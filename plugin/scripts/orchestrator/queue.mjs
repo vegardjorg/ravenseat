@@ -132,6 +132,10 @@
 //                                                                  command (--by owner, the same commands the board runs);
 //                                                                  --today: what was decided today. The /ravenseat:decide skill
 //                                                                  walks it; lib/queueDecisions.js, cli/decide.mjs)
+//   node scripts/orchestrator/queue.mjs decide --apply-recommended --ids <id,...> [--except <id,...>] [--partial]
+//                                                                  (the owner's bulk answer "as recommended": runs each id's
+//                                                                  recommended command as printed above; refuses an id with no
+//                                                                  recommendation, applies the rest only with --partial)
 //   node scripts/orchestrator/queue.mjs board-setting [cloud on|off | blocked on|off]   (the board's own switches: without
 //                                                                  arguments both values; cloud on|off shows or hides the
 //                                                                  Cloud tab, queue.json board.showCloud; blocked on|off

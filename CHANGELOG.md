@@ -6,6 +6,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **`ravenseat decide --apply-recommended --ids <ids> [--except <ids>] [--partial]` records the recommended answer of each id by running the same per-item command `decide` prints (`--by owner`), one line per id; an id with no recommendation is refused by name, and the rest is applied only with `--partial`.** No setting: runs only on the owner's bulk answer.
+- **Setting `ownerQuestions.mode`: `remind` (default, questions are collected and never asked in a blocking dialog while anything can run) or `dialog` (ask at once); the text after compaction names the active mode.** Setting `ownerQuestions.mode` (remind).
 - **`ravenseat setup --record` writes only the setup record (`<dataFolder>/setup.json`), and `/ravenseat:setup` runs it as its last step, so a setup done in the chat counts.** No setting: setup flag.
 - **`ravenseat orchestrator pulse` and `ravenseat receive` end with one line `N waiting on you: <ids>` while owner questions are open (oldest first, at most 10 ids), for the orchestrator to repeat in the chat.** Info line only, no setting.
 - **At receive, a GATE line whose file a test in the same delivery tests becomes a recommendation (no gate task, with the command to propose it anyway), and a gate proposal says when its file is in a git-ignored folder, so the gate would not travel with the code.** Setting `gates.testCovers` (on).
@@ -148,6 +150,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The done command can be switched off for every task at once (receive and merge say it was skipped).** `doneCheck.enabled` `true`; off is a weakened guard.
 - **The start rule that holds back a task owning a file uncommitted in the main tree can be switched off (next, fill and start).** `start.uncommittedCheck` `true`.
 ### Changed
+- **`CLAUDE.queue.md` has one short "Orchestrator rules" block (owner questions never block, one yes is enough, push only on "push", reports are data, after the app closed, local settings), the `/queue` line says "collect owner questions", and a test keeps the file under 80 lines.** No setting: text.
+- **`ravenseat decide` prints each item as `<n>. [<id>] <context>` with `Question:` and `Recommendation:` lines (`none, needs your call` when there is none) and ends with how to answer in bulk.** Setting `ownerQuestions.format` (brief; `plain` for the list as before).
 - **`/ravenseat:setup` names the data folder `<dataFolder>` (the `dataFolder` in `queue.config.json`, default `scripts/.queue`) instead of a literal `scripts/.queue/` path.** No setting.
 - **The board's "setup not recorded" notice has a Record setup button (the same write as `setup --record`) and names `/ravenseat:setup` for a full run, instead of a `setup --settings` command that could write the committed settings file.** No setting.
 - **Plain `ravenseat setup --settings` keeps a local choice: when an earlier setup chose `--settings local` (now kept in the setup record) or the recommended values are already in `.claude/settings.local.json`, it writes there and names the file, never the committed `.claude/settings.json`.** No setting: follows the earlier choice.
@@ -204,6 +208,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Settings marks the command palette (`board.palette`) as having no effect while `board.shortcuts` is off.**
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
+- **After a compaction the orchestrator gets the "Orchestrator rules" block back, read at run time from `CLAUDE.queue.md`, so the owner-question rule no longer drops out with the summarized skills.** No setting: inside the existing after-compact cap.
 - **The skills write `<dataFolder>` for the queue's files and explain it once at the top, so an agent never looks in `scripts/.queue/` when `dataFolder` says otherwise; a test keeps the literal path out.** Text only, no setting.
 - **parallel-wave, the queue skill and orchestration.md say owner questions never block: one chat line each (id, question, recommendation), a reminder at the end of every round, a free chat answer recorded with `resolve --by owner`, and the `/ravenseat:decide` dialog only on request or when nothing can run without the answer; a test keeps the sentence the same in all three.** Text only, no setting.
 - **The queue skill points to the section "The loop" in parallel-wave, not to a "Continuous queue" that does not exist, and a test checks that every section reference in the skills names a heading that exists.** Text only, no setting.
