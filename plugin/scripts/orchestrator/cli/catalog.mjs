@@ -464,7 +464,7 @@ function accept() {
       if (old) tx.put('decisions', old.name, old.text);
     });
   } catch (e) {
-    if (e?.code === 'ESTOREJOURNAL') die(e.message.replace(/ravenseat (?=doctor)/g, `${CLI} `));
+    if (e?.code === 'ESTOREJOURNAL') die(e.message.replace(/\bravenseat (?=doctor)/g, `${CLI} `));
     throw e;
   }
   if (C.isNotBuilding(after.decision))
