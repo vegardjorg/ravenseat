@@ -449,6 +449,42 @@ describe('COMPACT: /compact with focus before wind-down', () => {
     expect(lang).toContain('No open owner questions');
   });
 
+  // IN-20 FL-7: in compact mode auto the compaction is silent: the orchestrator never tells the owner about context
+  // size, the handover note or a new session, and nothing it is given suggests it.
+  describe('compaction is silent in auto mode (IN-20 FL-7)', () => {
+    const OWNER_TALK = /tell the owner|ask the owner|start a new session|time for a new compaction/i;
+    const SILENT = /say nothing to the owner about (it|context size)/i;
+
+    it('the after-compact text in auto mode suggests nothing for the owner, and says so; manual keeps the cycle line', () => {
+      const auto = KV.afterCompactText({ show: '', question: [], unpushed: 0, compactions: 2, mode: 'auto', g });
+      expect(auto).not.toMatch(OWNER_TALK);
+      expect(auto).toMatch(SILENT);
+      const manual = KV.afterCompactText({ show: '', question: [], unpushed: 0, compactions: 2, mode: 'manual', g });
+      expect(manual).toContain('it is time for a new compaction');
+      expect(manual).not.toMatch(SILENT);
+    });
+
+    it('the orchestrator notice in auto mode shows the owner nothing and tells the model to stay silent', () => {
+      const n = KV.hookOutput({ action: 'notice', setWindDown: false }, { n: 200_000, orchestrator: true, g, mode: 'auto' }) as Record<string, any>;
+      expect(n.systemMessage).toBeUndefined();
+      expect(n.hookSpecificOutput.additionalContext).toMatch(SILENT);
+      const compact = KV.hookOutput({ action: 'compact', setWindDown: false }, { n: 300_000, orchestrator: true, g, mode: 'auto' }) as Record<string, any>;
+      expect(compact.hookSpecificOutput.additionalContext).toMatch(SILENT);
+      // Manual mode and other sessions keep their owner message.
+      expect((KV.hookOutput({ action: 'notice', setWindDown: false }, { n: 200_000, orchestrator: true, g, mode: 'manual' }) as any).systemMessage).toContain('Context about');
+      expect((KV.hookOutput({ action: 'notice', setWindDown: false }, { n: 200_000, orchestrator: false, g, mode: 'auto' }) as any).systemMessage).toContain('Context about');
+    });
+
+    it('the rule block carries the rule in one line', () => {
+      const md = readFileSync(join(__dirname, '..', '..', '..', '..', 'CLAUDE.queue.md'), 'utf8');
+      const line = (KV.orchestratorRules(md) as string).split('\n').filter((l: string) => l.includes('**Compaction is silent'));
+      expect(line.length).toBe(1);
+      expect(line[0]).toMatch(/auto/);
+      expect(line[0]).toMatch(/context size/);
+      expect(line[0]).toMatch(/new session/);
+    });
+  });
+
   // IN-17: the orchestrator rules come back after compaction from their one source, the "## Orchestrator rules"
   // section of CLAUDE.queue.md, read at run time (the skills that carry them are summarized away).
   describe('the orchestrator rules after compaction (IN-17)', () => {
@@ -963,9 +999,11 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     expect(out.systemMessage).toContain('/compact before the break');
     expect(hook('s1', 200_000, 'Add a pauseButton to the board')).toBeNull();
     expect(hook('s1', 120_000, 'pause now')).toBeNull(); // below 150k
-    // Above the notice limit the advice is merged into the notice.
+    // Above the notice limit the advice stays. The compact mode is auto by default, so the notice itself shows the owner
+    // nothing (IN-20 FL-7); the model's part of it is there.
     const v = hook('s1', 260_000, 'taking a break');
-    expect(v.systemMessage).toMatch(/Context about 260k/);
+    expect(v.systemMessage).not.toMatch(/Context about/);
+    expect(v.hookSpecificOutput.additionalContext).toMatch(/about 260k tokens/);
     expect(v.systemMessage).toContain('/compact before the break');
     // Not the orchestrator: no advice.
     expect(hook('s9', 200_000, 'pause', false)).toBeNull();
