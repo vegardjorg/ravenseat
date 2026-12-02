@@ -77,8 +77,32 @@ describe('setupLine', () => {
     expect(line).toContain('Nothing was changed');
   });
 
-  it('uses the free memory when it is given', () => {
-    expect(M.setupLine({ memGb: 32, cores: 8, freeGb: 7 })).toContain('about 2 parallel');
+  it('says capacity is the fixed estimate from RAM and CPU, and free memory never changes it (finding #17)', () => {
+    const line = M.setupLine({ memGb: 31.5, cores: 8, freePct: 8.7, allSlotsPct: 40 });
+    expect(line).toContain('capacity about 8 parallel track(s) (the fixed estimate from RAM and CPU)');
+    expect(line).not.toContain('\n');
+  });
+
+  it('adds the "now" part when free memory is below the all-slots line, naming other programs and the setting', () => {
+    const line = M.setupLine({ memGb: 31.5, cores: 8, freePct: 8.7, allSlotsPct: 40 });
+    expect(line).toContain('Now (what free memory allows at this moment): free memory 8.7 % is below the 40 % at which all slots open');
+    expect(line).toContain('other programs use the memory');
+    expect(line).toContain('allSlotsFreeMemoryPct');
+    expect(M.setupLine({ memGb: 31.5, cores: 8, freePct: 60, allSlotsPct: 40 })).not.toContain('Now (');
+  });
+});
+
+describe('the two words (finding #17): capacity and now', () => {
+  it('doctor says its number is capacity', () => {
+    expect(M.doctorAdvice({ memGb: 31.5, cores: 8, maxConcurrent: 5 }).message).toBe(
+      '8 cores, 31.5 GB: capacity about 8 parallel track(s), maxConcurrent is 5 (capacity: the fixed estimate from RAM and CPU; free memory now does not change it)',
+    );
+    expect(M.doctorAdvice({ memGb: 16, cores: 8, maxConcurrent: 5 }).message).toContain('above the capacity 4');
+  });
+
+  it('memoryNote names other programs (and running tracks when there are some) and the setting', () => {
+    expect(M.memoryNote('minFreeMemoryPct')).toBe('other programs use the memory; the setting is minFreeMemoryPct (ravenseat limit minFreeMemoryPct <percent|off>)');
+    expect(M.memoryNote('allSlotsFreeMemoryPct', 2)).toContain('the 2 running track(s) and other programs use the memory');
   });
 });
 

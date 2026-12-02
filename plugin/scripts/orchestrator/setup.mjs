@@ -835,8 +835,18 @@ if (isMain) {
   for (const n of log.notes) console.log(`  ${n}`);
   for (const n of log.tips) console.log(`  ${n}`);
   // An estimate from cores and memory, only said here; setup never sets maxConcurrent.
+  // The number is the capacity (RAM and CPU); a "now" part is added when free memory is below the all-slots line
+  // (finding #17), so setup and show/next do not seem to disagree.
   const MA = require('./lib/machineAdvice.js');
-  console.log(`  ${MA.setupLine(MA.readMachine())}`);
+  const LSL = require('./lib/loadSlots.js');
+  let allSlotsPct = null;
+  try {
+    allSlotsPct = LSL.settingsFrom(require('./lib/queueConfig.js').config().loadGuard).allSlotsFreeMemoryPct;
+  } catch {
+    allSlotsPct = LSL.DEFAULTS.allSlotsFreeMemoryPct; // no config readable yet: the default line
+  }
+  const freePct = process.platform === 'darwin' ? null : LSL.measure().freeMemoryPct;
+  console.log(`  ${MA.setupLine({ ...MA.readMachine(), freePct, allSlotsPct })}`);
   // A kept copy may be older than the plugin: the mission every agent gets is built from it.
   if (!flags.has('--overwrite') && !flags.has('--update')) {
     const PF = require('./lib/projectFiles.js');

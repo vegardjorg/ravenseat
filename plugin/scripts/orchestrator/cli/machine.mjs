@@ -1,9 +1,9 @@
 // =============================================================
 // cli/machine.mjs: `ravenseat machine [--measure]`: what this machine is, and how many parallel tracks probably fit.
 //
-//   ravenseat machine            cores, memory, free memory now and the suggestion (lib/machineAdvice.js, an estimate).
-//                                With no track running, the suggestion starts from the free memory now, which counts
-//                                what the system and open apps hold; otherwise from memory and cores.
+//   ravenseat machine            cores, memory, free memory now, the capacity (the fixed estimate from RAM and CPU,
+//                                lib/machineAdvice.js) as the suggestion, and "now": what the queue's load rule lets
+//                                start at this moment with the free memory measured (finding #17).
 //   ravenseat machine --measure  runs `gates.mjs --quick` once (when quick gates are set) and then `gates.mjs --full` once,
 //                                and shows the times, the lowest free memory and a suggestion for this project: the full
 //                                check counts once (the gate queue), the quick check plus the agent is the cost of a
@@ -135,9 +135,29 @@ export function cmdMachine() {
   console.log(`Memory:      ${machine.memGb} GB`);
   console.log(`Free memory: ${freeNow(free)}`);
   if (a.includes('--measure')) return measureRun(machine, gateQueue);
-  // Free memory counts the system and open apps, but only while no track runs; macOS counts the page cache as used.
-  const freeGb = free != null && process.platform !== 'darwin' && !runningTracks().length ? Math.round(machine.memGb * free) / 100 : null;
-  const from = freeGb == null ? '' : ` (from the ${Math.round(freeGb * 10) / 10} GB free now)`;
-  console.log(`Suggested maxConcurrent: ${M.suggestedTracks({ ...machine, freeGb, gateQueue })}${from}. ${M.WHY}`);
+  // Two words, the same as setup, show, next and doctor (finding #17): capacity is the fixed estimate from RAM and CPU,
+  // now is what free memory allows at this moment (the queue's own load rule, so `machine` and `next` agree).
+  const capacity = M.capacityTracks({ ...machine, gateQueue });
+  console.log(`Capacity:    ${capacity} parallel track(s) (${M.CAPACITY_WORDS}). ${M.WHY}`);
+  const now = nowLine(free, capacity);
+  if (now) console.log(`Now:         ${now}`);
+  console.log(`Suggested maxConcurrent: ${capacity} (the capacity).`);
   console.log(`Nothing was changed. ${CLI} limit maxConcurrent <n> sets it; ${CLI} machine --measure times one quick and one full check of this project.`);
+}
+
+/**
+ * The "now" line: the queue's load rule (lib/loadSlots.js and the load guard) on the measured free memory, with
+ * maxConcurrent from the queue (the capacity when there is no queue yet). null when nothing is measured.
+ */
+function nowLine(free, capacity) {
+  if (free == null) return null;
+  const L = require('./lib/queueLogic.js');
+  const queue = fs.existsSync(FILE) ? read() : { tasks: [], limits: { maxConcurrent: capacity } };
+  const load = { freeMemoryPct: free, cpuPct: null };
+  const running = L.spaceUse(queue).agents;
+  const guard = L.loadGuard(queue, load);
+  if (guard.stop) return `0 new tracks (${M.NOW_WORDS}): ${guard.reasons.join(', ')}; ${M.memoryNote('minFreeMemoryPct', running)}.`;
+  const ls = L.loadSlotsFor(queue, load);
+  if (!ls.limited) return `${ls.max} of ${ls.max} slots (${M.NOW_WORDS}): free memory ${free} %.`;
+  return `${ls.reason} (${M.NOW_WORDS}); ${ls.by === 'cpu' ? 'other programs use the CPU' : M.memoryNote('allSlotsFreeMemoryPct', running)}.`;
 }

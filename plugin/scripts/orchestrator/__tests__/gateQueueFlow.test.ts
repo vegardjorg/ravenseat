@@ -247,9 +247,11 @@ describe('ravenseat machine', () => {
     expect(r.stdout).toContain('8');
     expect(r.stdout).toContain('32 GB');
     expect(r.stdout).toContain('50 %');
-    // 50 % of 32 GB free and no track running: (16 - 3 - 2) / 0.7 = 15, capped by the 8 cores.
-    expect(r.stdout).toContain('Suggested maxConcurrent: 8');
-    expect(r.stdout).toContain('from the 16 GB free now');
+    // Capacity from RAM and CPU: (32 - 8 - 3 - 2) / 0.7 = 27, capped by the 8 cores. "Now" is the queue's load rule
+    // (finding #17): with no queue, maxConcurrent is the capacity, and 50 % free is above the 40 % all-slots line.
+    expect(r.stdout).toContain('Capacity:    8 parallel track(s) (the fixed estimate from RAM and CPU)');
+    expect(r.stdout).toContain('Suggested maxConcurrent: 8 (the capacity)');
+    expect(r.stdout).toMatch(/Now: +8 of 8 slots \(what free memory allows at this moment\)/);
     expect(r.stdout).toContain('Estimate');
     expect(fs.existsSync(path.join(p.data, 'queue.json'))).toBe(false);
   }, 60_000);

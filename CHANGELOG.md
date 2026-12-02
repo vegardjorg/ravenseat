@@ -189,6 +189,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Settings marks the command palette (`board.palette`) as having no effect while `board.shortcuts` is off.**
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
+- **Setup, `show`, `next`, `machine` and doctor say which number is "capacity" (the fixed estimate from RAM and CPU) and which is "now" (what free memory allows at this moment); when "now" is lower, they say other programs use the memory and name the setting.** No setting: texts only.
 - **`ravenseat checks` uses doctor's runnable check for gates: a gate whose script or program is missing reads "configured, but not runnable" with the reason, never "In place", and does not count as present for the suggestions.** No setting: same check as doctor.
 - **Links in the plugin docs to files outside the plugin (INSTALL.md, README.md, CHANGELOG.md) now go to GitHub, so they work in an installed plugin; a test fails on any relative markdown link in `plugin/` that leaves it.** Docs and a docs test, no setting.
 - **The hooks and the CLI work in a project whose package.json has `"type": "module"`, in a plugin copy and a vendored install, and a write guard that cannot load says it is Ravenseat's, names itself and gives the way past.** No setting: a bug fix and a clearer message, no new behavior.

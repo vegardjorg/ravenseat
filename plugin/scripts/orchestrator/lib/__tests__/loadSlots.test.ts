@@ -235,6 +235,15 @@ describe('queueLogic with the load', () => {
     expect(show).toMatch(/STARTABLE NOW \(2;/);
     expect(L.summaryView(four(), { load: { freeMemoryPct: 90 }, dailyUsage: 0 }).join('\n')).not.toContain('LOAD:');
   });
+
+  it('the LOAD line says it is "now", not capacity, that other programs use the memory, and names the setting (#17)', () => {
+    if (darwin) return;
+    const show = L.summaryView(four(), { load: { freeMemoryPct: 20 }, dailyUsage: 0 }).join('\n');
+    expect(show).toContain('\n  Now (what free memory allows at this moment), not capacity: other programs use the memory.\n');
+    expect(show).toContain('\n  Setting: allSlotsFreeMemoryPct (ravenseat limit allSlotsFreeMemoryPct <percent|off>).\n');
+    // Each line fits the 110 characters show cuts at, so nothing of the reason is lost.
+    expect(show.split('\n').filter((l) => l.endsWith('…'))).toEqual([]);
+  });
 });
 
 // ---- queue.mjs next and fill against a copy -----------------------------------------------------------------------

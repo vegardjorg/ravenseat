@@ -83,6 +83,13 @@ describe('loadGuard', () => {
     expect(L.loadGuard(queue, { freeMemoryPct: 15 }).stop).toBe(false);
   });
 
+  it('the full message says it is "now", not capacity, and that other programs use the memory (#17)', () => {
+    const low = L.loadGuard(queueWith({ minFreeMemoryPct: 15 }), { freeMemoryPct: 8.7 });
+    expect(low.message).toContain('THE MACHINE IS FULL now: free memory 8.7 % (below 15 %)');
+    expect(low.message).toContain('\n  Now (what free memory allows at this moment), not capacity: other programs use the memory.\n');
+    expect(low.message).toContain('\n  Setting: minFreeMemoryPct (ravenseat limit minFreeMemoryPct <percent|off>).');
+  });
+
   it('an unknown measurement (null) or no measurement never stops', () => {
     const queue = queueWith({ minFreeMemoryPct: 15 });
     expect(L.loadGuard(queue, { freeMemoryPct: null }).stop).toBe(false);

@@ -202,15 +202,21 @@ function loadGuard(queue, load) {
   const free = load.freeMemoryPct == null ? NaN : Number(load.freeMemoryPct);
   if (!(Number.isFinite(free) && free < min)) return { active: true, stop: false };
   const reasons = [`free memory ${Math.round(free * 10) / 10} % (below ${min} %)`];
+  // Finding #17: the message says its number is "now" (free memory at this moment), not the machine's capacity, and
+  // who uses the memory (lib/machineAdvice.js memoryNote).
+  const MA = require('../machineAdvice.js');
   return {
     active: true,
     stop: true,
     reasons,
     summary: `the machine is full: ${reasons.join(', ')}`,
-    message:
-      `THE MACHINE IS FULL: ${reasons.join(' and ')}. No new tracks are started until the load goes down; running ` +
-      'tracks finish, and delivered tracks are received and merged as usual. The owner can change the limit ' +
-      '(ravenseat limit minFreeMemoryPct <number|off>) or start one task with start <id> --force.',
+    // Short lines: `show` cuts each line at 110 characters, and the reason must survive that.
+    message: [
+      `THE MACHINE IS FULL now: ${reasons.join(' and ')}. No new tracks start until the load goes down.`,
+      ...MA.nowLines('minFreeMemoryPct', spaceUse(queue).agents).map((l) => `  ${l}`),
+      '  Running tracks finish, and delivered tracks are received and merged as usual. The owner can change the ' +
+        'limit or start one task with start <id> --force.',
+    ].join('\n'),
   };
 }
 

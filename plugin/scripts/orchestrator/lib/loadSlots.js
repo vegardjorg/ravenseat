@@ -150,6 +150,19 @@ function loadSlots({ maxSlots, running = 0, load = null, hardMinFreeMemoryPct = 
   };
 }
 
+/**
+ * The LOAD line for `show`, `next` and `fill` when the load limits the slots, or null. Two short lines under it say the
+ * number is "now", not the capacity (finding #17, lib/machineAdvice.js), who uses the memory and the setting.
+ * @param {ReturnType<typeof loadSlots>} ls
+ * @param {number} [running] agents that hold a slot now
+ */
+function loadLine(ls, running = 0) {
+  if (!ls?.limited) return null;
+  const MA = require('./machineAdvice.js');
+  const extra = ls.by === 'cpu' ? MA.nowLines('allSlotsCpuPct', running, 'CPU') : MA.nowLines('allSlotsFreeMemoryPct', running);
+  return [`LOAD: ${ls.reason}. Fewer tracks start until the load goes down.`, ...extra.map((l) => `  ${l}`)].join('\n');
+}
+
 /** Sum of the CPU times over all cores: { idle, total } (ms). Same method as bench/lib/loadSampler.js. */
 function cpuTimes() {
   let idle = 0;
@@ -214,4 +227,4 @@ function measure({ cpu = false, sampleMs = 200, env = process.env.QUEUE_LOAD } =
   return { freeMemoryPct, cpuPct };
 }
 
-module.exports = { DEFAULTS, settingsFrom, cpuOn, ramp, loadSlots, parseOverride, measure, cpuTimes };
+module.exports = { DEFAULTS, settingsFrom, cpuOn, ramp, loadSlots, loadLine, parseOverride, measure, cpuTimes };

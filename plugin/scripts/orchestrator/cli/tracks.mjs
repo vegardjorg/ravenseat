@@ -126,7 +126,8 @@ export function loadSlotsLine(queue, load) {
   if (!load) return null;
   try {
     const ls = L.loadSlotsFor(queue, load);
-    return ls.limited ? `LOAD: ${ls.reason}. Fewer tracks start until the load goes down.` : null;
+    // "now", not capacity, and who uses the memory (lib/loadSlots.js loadLine, finding #17).
+    return LS.loadLine(ls, L.spaceUse(queue).agents);
   } catch {
     return null; // never let the explanation stop a command
   }
