@@ -7,7 +7,8 @@
 // step with no receipt, so findings were lost at the fix round, at the merge and at every new orchestrator session. Now
 // they are data, in the same shape as the wiring items (lib/wiringItems.js):
 //   - the key is `<reviewer type>#<round>:<code>`, so two reviewers' L1 are two items and the same transcript read twice
-//     adds nothing (itemsFromReport, mergeItems);
+//     adds nothing (itemsFromReport, mergeItems); the same file:line and class from two reviewers in one round is one
+//     item whose `also` names the other key (IN-10 #36);
 //   - `merge` and `resume --reason fix` register them from the reviewer transcripts (cli/reviewItem.mjs);
 //   - `set <id> done` and the done step of `merge` refuse while one is open (refusalLines), unless reviewItems.stop is
 //     false or the queue is in lite mode (stopOn);
@@ -156,18 +157,44 @@ function greenDeltaCloses(o, reports) {
  * @returns {{ items: object[], added: object[] }}
  */
 function mergeItems(existing, parsed, { now } = {}) {
-  const items = Array.isArray(existing) ? existing.map((x) => ({ ...x })) : [];
-  const seen = new Set(items.map((x) => String(x.key).toLowerCase()));
+  const items = Array.isArray(existing) ? existing.map((x) => ({ ...x, ...(x.also ? { also: [...x.also] } : {}) })) : [];
+  const seen = new Set(items.flatMap((x) => [x.key, ...(x.also ?? [])].map((k) => String(k).toLowerCase())));
   const added = [];
   for (const p of parsed ?? []) {
     const k = String(p.key).toLowerCase();
     if (seen.has(k)) continue;
     seen.add(k);
+    // IN-10 #36: the same file:line and class from another reviewer in the same round is the same finding: it joins the
+    // item already there (`also` names its key) instead of becoming a second item to close. Friction: none (fewer items,
+    // no stop, no tokens). A later round is never joined: a finding reported again after a fix round was not fixed.
+    const same = sameFinding(items, p);
+    if (same) {
+      same.also = [...(same.also ?? []), p.key];
+      continue;
+    }
     const item = { ...p, added: now };
     items.push(item);
     added.push(item);
   }
   return { items, added };
+}
+
+/** The item that is the same finding as `p` from another reviewer: same round, file, line and class. */
+function sameFinding(items, p) {
+  if (!p?.file || p.line == null || p.invalid) return null;
+  const file = String(p.file).replace(/\\/g, '/').toLowerCase();
+  return (
+    items.find(
+      (x) =>
+        x.reviewer !== p.reviewer &&
+        x.round === p.round &&
+        !x.invalid &&
+        x.file &&
+        String(x.file).replace(/\\/g, '/').toLowerCase() === file &&
+        x.line === p.line &&
+        (x.class ?? 'other') === (p.class ?? 'other'),
+    ) ?? null
+  );
 }
 
 /** The open items of a task. */
@@ -204,7 +231,8 @@ function allowedKinds(x) {
 /** One item as a short line: key, severity and mark, place and the text. */
 function itemLine(x) {
   const where = x.file ? `${x.file}${x.line != null ? `:${x.line}` : ''}` : x.invalid ? `(not parsed: ${x.invalid})` : '-';
-  return `${x.key} ${x.severity}${x.mark ? ` ${x.mark}` : ''} ${where}: ${x.text}`;
+  const also = x.also?.length ? ` (also ${x.also.join(', ')})` : '';
+  return `${x.key}${also} ${x.severity}${x.mark ? ` ${x.mark}` : ''} ${where}: ${x.text}`;
 }
 
 /** The commands that close one item (only the kinds it allows). */
@@ -254,7 +282,10 @@ function findItem(o, ref) {
   const list = Array.isArray(o?.review_items) ? o.review_items : [];
   const want = String(ref ?? '').trim().toLowerCase();
   if (!want) return { error: 'no item given' };
-  const byKey = list.find((x) => String(x.key).toLowerCase() === want);
+  // The key of a finding that joined another item (IN-10 #36) finds that item.
+  const byKey =
+    list.find((x) => String(x.key).toLowerCase() === want) ??
+    list.find((x) => (x.also ?? []).some((k) => String(k).toLowerCase() === want));
   if (byKey) return { item: byKey };
   const byCode = list.filter((x) => String(x.code).toLowerCase() === want);
   if (byCode.length === 1) return { item: byCode[0] };

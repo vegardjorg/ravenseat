@@ -46,14 +46,37 @@ describe('itemsFromReport and mergeItems', () => {
     expect(items[2]).toMatchObject({ file: null, line: null, class: 'other', mark: 'before-merge' });
   });
 
-  it('two reviewers with L1 are two items; the same report twice adds nothing', () => {
+  it('two reviewers with L1 at different places are two items; the same report twice adds nothing', () => {
     const a = itemsOf(REPORT, 'reviewer', 1);
-    const b = itemsOf(REPORT, 'reviewer-security', 1);
+    const b = itemsOf(REPORT.replace(':42', ':43').replace(':17', ':18'), 'reviewer-security', 1);
     const first = R.mergeItems([], [...a, ...b], { now: NOW });
     expect(first.added).toHaveLength(6);
     const again = R.mergeItems(first.items, [...a, ...b], { now: NOW });
     expect(again.added).toHaveLength(0);
     expect(again.items).toHaveLength(6);
+  });
+
+  it('IN-10 #36: the same file:line and class from two reviewers is one item naming both, also when read again', () => {
+    const a = itemsOf(REPORT, 'reviewer', 1);
+    const b = itemsOf(REPORT, 'reviewer-security', 1);
+    const first = R.mergeItems([], [...a, ...b], { now: NOW });
+    // M1 and L1 share file, line and class; L2 has no file, so it is never merged.
+    expect(first.items.map((x: { key: string }) => x.key)).toEqual([
+      'reviewer#1:M1',
+      'reviewer#1:L1',
+      'reviewer#1:L2',
+      'reviewer-security#1:L2',
+    ]);
+    expect(first.items[0].also).toEqual(['reviewer-security#1:M1']);
+    expect(R.itemLine(first.items[0])).toContain('also reviewer-security#1:M1');
+    expect(R.findItem({ id: 'A', review_items: first.items }, 'reviewer-security#1:L1').item.key).toBe('reviewer#1:L1');
+    const again = R.mergeItems(first.items, [...a, ...b], { now: NOW });
+    expect(again.added).toHaveLength(0);
+    expect(again.items).toHaveLength(4);
+    expect(again.items[0].also).toEqual(['reviewer-security#1:M1']);
+    // A later round is not merged into an earlier one: a finding reported again after a fix round is a new item.
+    const later = R.mergeItems(first.items, itemsOf(REPORT, 'reviewer-security', 2), { now: NOW });
+    expect(later.added).toHaveLength(3);
   });
 
   it('counts with no FINDING lines give one summary item that only a rejection closes, with the worst severity', () => {
@@ -104,7 +127,7 @@ describe('closing an item', () => {
     const o = fresh();
     expect(R.findItem(o, 'REVIEWER#1:m1').item.code).toBe('M1');
     expect(R.findItem(o, 'L1').item.key).toBe('reviewer#1:L1');
-    o.review_items = R.mergeItems(o.review_items, itemsOf(REPORT, 'reviewer-security', 1), { now: NOW }).items;
+    o.review_items = R.mergeItems(o.review_items, itemsOf(REPORT.replace(':17', ':18'), 'reviewer-security', 1), { now: NOW }).items;
     expect(R.findItem(o, 'L1').error).toMatch(/2 items/);
   });
 
