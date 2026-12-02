@@ -94,13 +94,17 @@ Use `AskUserQuestion` with one question and these options:
 2. **Only receive what is delivered:** review and merge, but start no new tracks.
 3. **Do not start:** report only.
 
-EMPTY/UNCERTAIN tracks and owner-only questions go into the same call as extra questions (at most 4), recommendation
-first.
+EMPTY/UNCERTAIN tracks go into the same call as extra questions (at most 4), recommendation first. Owner-only
+questions go in only when nothing can run without the answer; otherwise they stay in the report (Phase 4 rule).
 
 ## Phase 4: When the owner has said yes
 
 Follow `parallel-wave` ("The loop") unchanged. Specific to taking over:
 
+- **Owner questions never block:** never ask one as a blocking dialog (AskUserQuestion) while anything else can run.
+  Name each in one chat line (id, question, recommendation) and remind at the end of every round; when the owner
+  answers freely in the chat, record it with `ravenseat resolve <id> --answer "…" --by owner` (or `--choice <n>`).
+  The dialog (`/ravenseat:decide`) only when the owner asks for it, or when nothing can run without the answer.
 - **Receive first:** `ravenseat receive <id> --scratchpad <scratch>` for DELIVERED tracks (sets review, builds the review
   package and reviewer prompts, prints the merge command). Start the reviewers `receive` prints (fixed for D and D+, plus the helper agents that hit) in the SAME turn.
   Then `ravenseat merge <id>` from Bash with a long timeout: merge with the right `--wave-base`, optional migration push,

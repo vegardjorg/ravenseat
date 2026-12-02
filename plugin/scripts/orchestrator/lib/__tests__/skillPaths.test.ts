@@ -7,6 +7,8 @@
 // The same goes for a section reference: "Read the section "X" in parallel-wave" with no heading "X" leaves the agent
 // guessing, so every reference from a skill to another skill, a plugin doc or its own text must name a heading that
 // exists (for its own text a bold lead-in counts too).
+// Last, the owner-question rule (#61): an orchestrator that asks an owner question as a blocking dialog stops the chat
+// while tracks could run. parallel-wave, the queue skill and orchestration.md carry the same rule word for word.
 // =============================================================
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -106,5 +108,23 @@ describe('section references in the skills (#31)', () => {
     // The forms above must keep finding the references that exist today, or the check would pass on nothing.
     expect(count).toBeGreaterThanOrEqual(5);
     expect(bad).toEqual([]);
+  });
+});
+
+/** The rule, as it stands in all three files (line breaks count as spaces). */
+const OWNER_RULE =
+  '**Owner questions never block:** never ask one as a blocking dialog (AskUserQuestion) while anything else can run. ' +
+  'Name each in one chat line (id, question, recommendation) and remind at the end of every round; when the owner ' +
+  'answers freely in the chat, record it with `ravenseat resolve <id> --answer "…" --by owner` (or `--choice <n>`). ' +
+  'The dialog (`/ravenseat:decide`) only when the owner asks for it, or when nothing can run without the answer.';
+
+describe('owner questions never block (#61)', () => {
+  const flat = (file: string) => fs.readFileSync(file, 'utf8').replace(/\s+/g, ' ');
+  it.each([
+    ['parallel-wave', path.join(SKILLS, 'parallel-wave', 'SKILL.md')],
+    ['queue', path.join(SKILLS, 'queue', 'SKILL.md')],
+    ['orchestration.md', path.join(DOCS, 'orchestration.md')],
+  ])('%s carries the rule word for word', (_n, file) => {
+    expect(flat(file)).toContain(OWNER_RULE);
   });
 });
