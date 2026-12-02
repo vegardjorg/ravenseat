@@ -1199,6 +1199,7 @@ board ("Protects against: ...") and in that view.
 | `trackEnd.gate` | `true` | The track end gate (SubagentStop): a track that stops with no own commit and no `RESULT`, `PARTIAL` or `REFUSE` line is sent back once to finish (one extra turn). `false` = off | Advanced |
 | `trackContext.partialK` | `280` | A track is told to finish, write `handover.md` and deliver `PARTIAL` at its second compaction or at this many thousand tokens of context. `0` = off: no PARTIAL message (the first compaction reminder stays). The `TRACK_CONTEXT_WARNING` variable (tokens) wins over the setting | Advanced |
 | `contextGuard.stopOrchestratorK` | `550` | The orchestrator's messages are blocked from this many thousand tokens of context until the session is compacted (`continue:` sends one anyway). `0` = off. The `CONTEXT_STOP_ORCHESTRATOR` variable (tokens) wins over the setting | Advanced |
+| `contextGuard.windDownK` | `350` | From this many thousand tokens the orchestrator is in wind-down: `start`, `fill` and `next` refuse new tasks (exit 6) until the session is compacted. `0` = off, and a wind-down set earlier no longer refuses. The `CONTEXT_WIND_DOWN` variable (tokens) wins over the setting | Advanced |
 
 ### Machine load
 

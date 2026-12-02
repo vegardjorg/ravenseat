@@ -143,6 +143,12 @@ const ROWS = Object.freeze([
     'The orchestrator\'s messages are blocked from this context size until the session is compacted ("continue:" sends ' +
     'one anyway). 0 = off. The CONTEXT_STOP_ORCHESTRATOR variable wins.',
     { protects: 'An orchestrator session that keeps going far past compaction, where every turn costs about three times as much.' }),
+  // Friction: start, fill and next refuse (exit 6) until the owner compacts. On by default at 350k (today's behavior):
+  // new tracks started that late report into the most expensive turns. CONTEXT_WIND_DOWN wins over the setting.
+  row('contextGuard.windDownK', 'limits', 'integer', 'Orchestrator wind-down (thousand tokens)',
+    'From this context size the orchestrator starts no new tasks (start, fill and next refuse with exit 6) until the ' +
+    'session is compacted. 0 = off, and a wind-down set earlier no longer refuses. The CONTEXT_WIND_DOWN variable wins.',
+    { protects: 'New tracks started from an orchestrator session so large that every turn costs about three times as much.' }),
 
   // ---- 3. Machine load ----
   row('limits.minFreeMemoryPct', 'load', 'integer', 'Minimum free memory (%)',

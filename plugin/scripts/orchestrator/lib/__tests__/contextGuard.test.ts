@@ -741,6 +741,23 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     expect(run('queue.mjs', ['next']).code).toBe(0);
   });
 
+  // contextGuard.windDownK 0 (off switch, owner request 02.12): no wind-down at 360k, and a wind-down set before the
+  // switch was turned off no longer refuses start, next or fill.
+  it('contextGuard.windDownK 0: no wind-down, and an old one no longer refuses (exit 0, not 6)', () => {
+    expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']).code).toBe(0);
+    hook('s1', 360_000, 'hello');
+    expect(readCursor().windDown).toBeDefined();
+    expect(run('queue.mjs', ['next']).code).toBe(6);
+    const configFile = join(folder, 'queue.config.json');
+    writeFileSync(configFile, JSON.stringify({ contextGuard: { windDownK: 0 } }));
+    extraEnv = { QUEUE_ROOT: folder, QUEUE_CONFIG: configFile };
+    expect(run('queue.mjs', ['next']).code).toBe(0);
+    expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue B']).code).toBe(0);
+    const out = hook('s2', 400_000, 'hello');
+    expect(JSON.stringify(out ?? {})).not.toMatch(/WIND_DOWN/);
+    expect(readCursor().windDown).toBeUndefined();
+  });
+
   it('COMPACT: 300k gives a /compact suggestion without wind-down, also after many compactions', () => {
     expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']).code).toBe(0);
     const out = hook('s1', 300_000, 'hello');

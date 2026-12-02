@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **The orchestrator wind-down at 350k (start, fill and next refuse with exit 6) has a setting, and 0 switches it off; `CONTEXT_WIND_DOWN` still wins.** `contextGuard.windDownK` `350`.
 - **The orchestrator message stop at 550k has a setting, and 0 switches it off; `CONTEXT_STOP_ORCHESTRATOR` still wins.** `contextGuard.stopOrchestratorK` `550`.
 - **The PARTIAL message to tracks (2nd compaction or 280k) has a setting, and 0 switches it off; `TRACK_CONTEXT_WARNING` still wins.** `trackContext.partialK` `280`.
 - **The track end gate (one extra turn for a track that stops with nothing delivered) can be switched off.** `trackEnd.gate` `true`.

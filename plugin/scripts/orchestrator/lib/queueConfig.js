@@ -900,8 +900,9 @@ const STANDARD = Object.freeze({
   // chats that are NOT the orchestrator. Default false: those chats only get the notice from 250k. The orchestrator's
   // own limits (compact, wind-down, hard stop) are not affected.
   // stopOrchestratorK: the orchestrator's message is blocked at this many thousand tokens ("continue:" sends it anyway);
-  // 0 = off. CONTEXT_STOP_ORCHESTRATOR (tokens) wins.
-  contextGuard: { blockOtherChats: false, stopOrchestratorK: 550 },
+  // 0 = off. CONTEXT_STOP_ORCHESTRATOR (tokens) wins. windDownK: from this many thousand tokens the orchestrator is in
+  // wind-down and start, fill and next refuse (exit 6) until it compacts; 0 = off. CONTEXT_WIND_DOWN (tokens) wins.
+  contextGuard: { blockOtherChats: false, stopOrchestratorK: 550, windDownK: 350 },
   // The track end gate (hook-track-end.mjs, SubagentStop): a track with no own commit and no end line is sent back once
   // (one extra turn). false = off.
   trackEnd: { gate: true },
