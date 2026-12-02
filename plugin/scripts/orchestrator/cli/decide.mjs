@@ -13,8 +13,10 @@
 // Used by: queue.mjs (dispatch). Tested in: lib/__tests__/queueDecide.test.ts.
 // =============================================================
 
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
 import { baseRedLine } from './baseHealth.mjs';
-import { a, branchFor, branchInfo, CLI, CONFIG, cut, FOLDER, L, PREFIX, read, require, S, uncommittedPaths, val, WIDTH } from './context.mjs';
+import { a, branchFor, branchInfo, CLI, CONFIG, cut, FOLDER, HERE, L, PREFIX, read, require, S, uncommittedPaths, val, WIDTH } from './context.mjs';
 import { findSilent, findSpinning, findWithoutAgent } from './tracks.mjs';
 
 const T = require('./lib/queueBoard.js');
@@ -203,7 +205,67 @@ export function decidedForYouLines(list, { width = WIDTH } = {}) {
   return out;
 }
 
-/** `ravenseat decide [--json] [--max N] [--today]` (the usage is at the top of queue.mjs). */
+/**
+ * Which items of the list can get their recommendation in bulk (IN-17 #3c). An item qualifies when it has a recommended
+ * option, that option writes something with no text to fill in, and its command records the owner (`--by owner`): an
+ * owner question, an approval or a QA check. Anything else (no recommendation, an answer that needs text, a "Seen" or
+ * a requeue of stuck work) is refused by id with the reason. Ids not in the list are refused as not waiting.
+ * @returns {{ apply: Array<{ id: string, args: string[] }>, refused: Array<{ id: string, why: string }> }}
+ */
+export function bulkPlan(j, ids, except = []) {
+  const skip = new Set(except);
+  const apply = [];
+  const refused = [];
+  for (const id of [...new Set(ids)].filter((i) => !skip.has(i))) {
+    const x = j.items.find((it) => it.id === id);
+    if (!x) {
+      refused.push({ id, why: 'not waiting on you (not in ravenseat decide)' });
+      continue;
+    }
+    const o = x.options.find((op) => op.recommended);
+    const args = o && !(o.needsText && !o.optionalText) ? DEC.cliArgs(o.action) : null;
+    if (!o) refused.push({ id, why: `no recommendation, needs your call (${CLI} resolve ${id} --answer "…" --by owner)` });
+    else if (!args || !args.includes('owner'))
+      refused.push({ id, why: `its recommendation "${o.label}" is not an owner answer to apply in bulk; answer it on its own` });
+    else apply.push({ id, args });
+  }
+  return { apply, refused };
+}
+
+/**
+ * `ravenseat decide --apply-recommended --ids <id,...> [--except <id,...>] [--partial]`: records the recommended answer
+ * of each id by running the very command `ravenseat decide` prints for it (queue.mjs as a child, the same lock, log
+ * and --by owner), one at a time; one line per id applied. Any refused id stops it all unless --partial; exit 1 when
+ * anything was refused or failed. Ids, never list numbers: the orchestrator turns "all except 2" into ids.
+ * Friction: none; it only runs on the owner's own bulk answer and writes nothing the single commands would not.
+ */
+function applyRecommended(j) {
+  const list = (name) => (val(name) ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  const ids = list('--ids');
+  if (!ids.length) {
+    console.error(`Usage: ${CLI} decide --apply-recommended --ids <id,...> [--except <id,...>] [--partial]`);
+    process.exit(2);
+  }
+  const { apply, refused } = bulkPlan(j, ids, list('--except'));
+  for (const r of refused) console.error(`Refused ${r.id}: ${r.why}`);
+  if (refused.length && !a.includes('--partial')) {
+    console.error(`Nothing applied (${refused.length} refused). Answer those on their own, or add --partial to apply the rest.`);
+    process.exit(1);
+  }
+  let failed = 0;
+  for (const p of apply) {
+    try {
+      execFileSync(process.execPath, [path.join(HERE, 'queue.mjs'), ...p.args], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+      console.log(`Applied ${p.id}: ${DEC.cliText(p.args, CLI)}`);
+    } catch (e) {
+      failed += 1;
+      console.error(`Failed ${p.id}: ${DEC.cliText(p.args, CLI)}: ${String(e.stderr ?? e.message).trim().split('\n')[0]}`);
+    }
+  }
+  if (refused.length || failed) process.exit(1);
+}
+
+/** `ravenseat decide [--json] [--max N] [--today] [--apply-recommended ...]` (the usage is at the top of queue.mjs). */
 export function cmdDecide() {
   // mergeDanger.show off (lib/doorShow.js): a door and blast radius stored before is not shown.
   const queue = require('./lib/doorShow.js').hideStored(read(), CONFIG);
@@ -215,6 +277,10 @@ export function cmdDecide() {
     listening = false;
   }
   const j = decisionJson(inbox, { listening, baseRed: baseRedLine(), heldBack: L.uncommittedSkipped(queue, uncommittedPaths()), onCancelled: L.waitingOnCancelled(queue), decidedForYou: DEC.decidedForYou(queue, { ravenseat: CLI }) });
+  if (a.includes('--apply-recommended')) {
+    applyRecommended(j);
+    return;
+  }
   if (a.includes('--json')) {
     console.log(JSON.stringify(j, null, 2));
     return;

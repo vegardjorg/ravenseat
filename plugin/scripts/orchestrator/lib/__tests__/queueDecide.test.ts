@@ -242,6 +242,85 @@ describe('ravenseat decide: the brief question format (IN-17)', () => {
   });
 });
 
+// IN-17 #3c: "as recommended" / "all except 2" in one command, by ids (never list numbers), through the same per-item
+// commands decide prints, so the queue and the logs get exactly what the single answers would write.
+describe('ravenseat decide --apply-recommended (IN-17)', () => {
+  const tryRun = (...args: string[]) => {
+    try {
+      return { code: 0, out: run(...args) };
+    } catch (e: any) {
+      return { code: e.status as number, out: `${e.stdout ?? ''}${e.stderr ?? ''}` };
+    }
+  };
+  const approved = (id: string) => queue().tasks.find((o: any) => o.id === id).approved_by ?? null;
+  const qaOk = (id: string) => queue().tasks.find((o: any) => o.id === id).qa_ok_by ?? null;
+  const resolvedIds = () => (queue().resolved ?? []).map((r: any) => (typeof r === 'string' ? r : r.sp ?? r.id));
+
+  it('applies the recommendation of every listed id, one line each', () => {
+    const r = tryRun('decide', '--apply-recommended', '--ids', 'Q-1,T-5,T-9');
+    expect(r.code).toBe(0);
+    expect(resolvedIds()).toContain('Q-1');
+    expect(approved('T-5')).toBe('owner');
+    expect(qaOk('T-9')).toBe('owner');
+    const applied = r.out.split('\n').filter((l) => /^Applied /.test(l));
+    expect(applied.length).toBe(3);
+    expect(applied.join('\n')).toContain('ravenseat resolve Q-1 --choice 2 --by owner');
+  });
+
+  it('all except one', () => {
+    expect(tryRun('decide', '--apply-recommended', '--ids', 'Q-1,T-5,T-9', '--except', 'T-5').code).toBe(0);
+    expect(approved('T-5')).toBeNull();
+    expect(resolvedIds()).toContain('Q-1');
+    expect(qaOk('T-9')).toBe('owner');
+  });
+
+  it('refuses a question without a recommendation and applies nothing; --partial applies the rest', () => {
+    const q = queue();
+    q.question['Q-1'] = { type: 'question', text: 'Which vendor?' };
+    writeFileSync(join(folder, 'queue.json'), JSON.stringify(q));
+    const r = tryRun('decide', '--apply-recommended', '--ids', 'Q-1,T-5');
+    expect(r.code).not.toBe(0);
+    expect(r.out).toMatch(/Q-1.*no recommendation/);
+    expect(approved('T-5')).toBeNull();
+    const p = tryRun('decide', '--apply-recommended', '--ids', 'Q-1,T-5', '--partial');
+    expect(p.code).not.toBe(0); // something was refused, so not a clean exit
+    expect(approved('T-5')).toBe('owner');
+    expect(resolvedIds()).not.toContain('Q-1');
+    // An id that is not waiting on the owner is refused by name too.
+    expect(tryRun('decide', '--apply-recommended', '--ids', 'T-404').out).toContain('T-404');
+  });
+
+  it('writes the same rows as the single commands (queue and time log)', () => {
+    const strip = (v: any): any =>
+      Array.isArray(v)
+        ? v.map(strip)
+        : v && typeof v === 'object'
+          ? Object.fromEntries(Object.entries(v).filter(([k]) => !/(^|_)(at|time|ts|pid)$|^(at|time|date|from|updated)$/i.test(k)).map(([k, x]) => [k, strip(x)]))
+          : typeof v === 'string'
+            ? v.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '<time>')
+            : v;
+    const snapshot = () => {
+      const log = (() => {
+        try {
+          return readFileSync(join(folder, 'times.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => strip(JSON.parse(l)));
+        } catch {
+          return [];
+        }
+      })();
+      const q = queue();
+      return strip({ resolved: q.resolved, tasks: q.tasks, question: q.question, log });
+    };
+    const start = readFileSync(join(folder, 'queue.json'), 'utf8');
+    run('resolve', 'Q-1', '--choice', '2', '--by', 'owner');
+    run('approve', 'T-5', '--by', 'owner');
+    const single = snapshot();
+    writeFileSync(join(folder, 'queue.json'), start);
+    rmSync(join(folder, 'times.jsonl'), { force: true });
+    run('decide', '--apply-recommended', '--ids', 'Q-1,T-5');
+    expect(snapshot()).toEqual(single);
+  });
+});
+
 describe('ravenseat decide: the card fields (section 6.1 of plans/autonomi-nivaa-utredning.md)', () => {
   it('a new-format question prints its category, both consequence lines and why, in the board order; an approval gets its lines from code', () => {
     const q = queue();
