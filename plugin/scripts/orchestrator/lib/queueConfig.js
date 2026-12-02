@@ -200,7 +200,9 @@ const STANDARD = Object.freeze({
   // ravenseat/batch-<date> (which must be in allowBranches; the main session pushes it through the push guard as any
   // other branch). "off" = the command refuses. Off by default: it sends data out. A separate key, not a push.mode value,
   // so the push guard's reading of push.mode does not change.
-  push: { mode: 'owner', minTasks: 10, warnTasks: 50, maxAgeHours: null, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, controlsWarning: true, ownerAsk: true, allowBranches: [], pr: 'off', irreversible: 'deny', unreadAsk: 'ask', fullGateAsk: true },
+  // heldLine (IN-20 FL-4): in mode owner, merge and the pulse print "N commits held on <base>, not pushed" once per
+  // new tip. A line, never a question; it stops nothing and costs no tokens beyond it, so it is on.
+  push: { mode: 'owner', minTasks: 10, warnTasks: 50, maxAgeHours: null, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, controlsWarning: true, ownerAsk: true, allowBranches: [], pr: 'off', irreversible: 'deny', unreadAsk: 'ask', fullGateAsk: true, heldLine: true },
   // The branch that goes live (production). null = unknown. `ravenseat doctor` warns when it is the same as baseBranch: every
   // batch push would then go straight to production. Nothing else reads it yet.
   productionBranch: null,
@@ -957,7 +959,9 @@ const STANDARD = Object.freeze({
   // the dialog as soon as a question appears. remind stops nothing, so it is the default. format: brief = `ravenseat
   // decide` prints "<n>. [<id>] <context>", Question:, Recommendation: and one bulk-answer line (cli/decide.mjs);
   // plain = the output from before. brief stops nothing and adds a few lines per question, so it is on.
-  ownerQuestions: { mode: 'remind', format: 'brief' },
+  // reminder (IN-20 FL-1): ladder = a question in full once, then the one line "N waiting on you: <ids>, I recommend
+  // ..."; full = in full every round; off = no reminder line. ladder stops nothing and saves tokens, so it is on.
+  ownerQuestions: { mode: 'remind', format: 'brief', reminder: 'ladder' },
   // The update check (lib/queueUpdate.js): a plain GET of the published plugin.json at most once per 24 hours, sending
   // nothing about you. The board shows a banner; `ravenseat show` and `ravenseat doctor` one line (cli/update.mjs; show
   // only reads the cache and refreshes it in the background). false turns it off, and so does the old name

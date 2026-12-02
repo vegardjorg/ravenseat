@@ -446,6 +446,18 @@ describe('the held-push line (IN-20 FL-4)', () => {
     expect(pulse()).toContain('6 commits held on main');
   }, 60_000);
 
+  it('the settings: ownerQuestions.reminder ladder|full|off and push.heldLine on, each a row and a docs table row', () => {
+    const QC = require('../queueConfig.js');
+    const R = require('../settingsRegistry.js');
+    expect(QC.STANDARD.ownerQuestions.reminder).toBe('ladder');
+    expect(QC.STANDARD.push.heldLine).toBe(true);
+    expect(R.rowFor('ownerQuestions.reminder')?.choices).toEqual(['ladder', 'full', 'off']);
+    expect(R.rowFor('push.heldLine')?.type).toBe('onoff');
+    const doc = fs.readFileSync(path.resolve(ORCH, '..', '..', 'docs', 'queue.md'), 'utf8');
+    expect(doc).toMatch(/^\| `ownerQuestions\.reminder` \| `ladder` \|/m);
+    expect(doc).toMatch(/^\| `push\.heldLine` \| `true` \|/m);
+  });
+
   it('push.heldLine false: no line', () => {
     const p = project({ minTasks: 5, heldLine: false });
     p.queueMerge('A-1');

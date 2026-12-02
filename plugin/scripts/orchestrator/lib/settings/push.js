@@ -27,6 +27,11 @@ const ROWS = Object.freeze([
       whyNot: 'Every push of the base branch runs the whole CI and may deploy; the orchestrator then decides when.',
       changes: 'The orchestrator pushes by itself when the batch is ready (never when blocked). Doctor will report it.',
     }),
+  // IN-20 FL-4. Friction: none; one line after a merge and in the pulse, once per new tip, never a question, and no
+  // tokens beyond it. On, so merged work held for your "push" is visible without anyone asking.
+  row('push.heldLine', 'push', 'onoff', 'Say what is held',
+    'In push mode owner, merge and the pulse print "N commits held on <base>, not pushed (say "push" when ready)" once ' +
+    'per new tip. Off: no line.'),
   row('push.minTasks', 'push', 'integer', 'Batch ready at (tasks)',
     'The batch is ready at this many merged tasks. A push below it asks first. 0 = no lower limit.'),
   row('push.warnTasks', 'push', 'integer', 'Large batch at (tasks)',
