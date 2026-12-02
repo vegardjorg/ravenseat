@@ -182,7 +182,13 @@ git commit -m "chore: set up the Ravenseat work queue" -- queue.config.json docs
 Add `CLAUDE.md` and `.claude/settings.json` to both lists when step 1 changed them (never the `local` files), and
 `.github/workflows/ravenseat-gates.yml` when `ravenseat setup --ci` wrote it. Do not push unless the user asks.
 
-## 6. Tell the user how to start
+## 6. Record the setup
+
+Last, run `ravenseat setup --record`. It writes only the setup record (the plugin version this setup was done for, in
+the gitignored data folder), never a settings file, so the board does not ask for setup again until the next plugin
+update. Without it a setup done here in the chat is not recorded.
+
+## 7. Tell the user how to start
 
 - `/ravenseat:queue` runs this chat as the orchestrator; `/ravenseat:add-to-queue` turns a request into queue tasks; `/ravenseat:plans`
   is plan work; `/ravenseat:pick` does one task by hand.

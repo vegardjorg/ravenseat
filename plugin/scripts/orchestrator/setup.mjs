@@ -5,6 +5,7 @@
 //
 // Usage:
 //   ravenseat setup [--dry] [--update | --overwrite] [--claude-md] [--settings] [--ci] [--data-folder <dir>] [--target <dir>]
+//   ravenseat setup --record [--dry] [--target <dir>]   only the setup record (step 7), nothing else (IN-13)
 //
 // First, the git prechecks (gitPrechecks): a missing repo, first commit or identity is named in one PRECHECK line that
 // asks the owner once; setup itself never runs git init, git config or git commit.
@@ -777,11 +778,34 @@ if (isMain) {
   const args = process.argv.slice(2);
   const flags = new Set(args.filter((a) => a.startsWith('--')));
   const i = args.indexOf('--target');
-  const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--ci', '--target', '--data-folder'];
+  const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--ci', '--target', '--data-folder', '--record'];
   const unknown = [...flags].filter((f) => !known.includes(f));
   if (unknown.length) {
-    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local]] [--ci] [--data-folder <dir>] [--target <dir>]`);
+    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local]] [--ci] [--data-folder <dir>] [--target <dir>], or ravenseat setup --record`);
     process.exit(2);
+  }
+  // --record (IN-13 #1): only the setup record (<dataFolder>/setup.json, recordSetupVersion), nothing else. The last step
+  // of /ravenseat:setup and the board's "Record setup" button run it, so a setup done in the chat counts and the
+  // "not recorded" notice goes away without `--settings`, which could write the committed settings.json.
+  // Friction: none; it writes one small file in the gitignored data folder. A setup flag, not a setting.
+  if (flags.has('--record')) {
+    const other = [...flags].filter((f) => !['--record', '--target', '--dry'].includes(f));
+    if (other.length) {
+      console.error(`setup: --record only writes the setup record; run ${other.join(' ')} without it.`);
+      process.exit(2);
+    }
+    const PRr = require('./lib/projectRoot.js');
+    if (i < 0 && PRr.noProjectFolder()) {
+      console.error('setup: this folder is not under git yet, so there is no project to record setup for.');
+      process.exit(2);
+    }
+    const note = recordSetupVersion(i >= 0 ? path.resolve(args[i + 1]) : PRr.roots().main, { dry: flags.has('--dry') });
+    if (!note) {
+      console.error('setup: --record needs a plugin install (no plugin manifest here), so there is nothing to record.');
+      process.exit(2);
+    }
+    console.log(`${flags.has('--dry') ? '[DRY] ' : ''}${note}`);
+    process.exit(note.includes('could not write') ? 1 : 0);
   }
   // --settings local and --claude-md local: the personal files instead of the shared ones (setupProject).
   const localOr = (flag) => (!flags.has(flag) ? false : args[args.indexOf(flag) + 1] === 'local' ? 'local' : true);

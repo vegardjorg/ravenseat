@@ -246,6 +246,37 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
     expect(log.notes.join(' | ')).toContain(`setup record: plugin ${version()} (scripts/.queue/setup.json)`);
   });
 
+  // IN-13 #1: a setup done in the chat (/ravenseat:setup) records itself with `ravenseat setup --record`, which writes
+  // setup.json and nothing else: no settings file, no config, no .gitignore, no copies.
+  it('--record writes only setup.json with the running version and touches no settings file', () => {
+    mkdirSync(join(target, '.claude'));
+    const settings = join(target, '.claude', 'settings.json');
+    writeFileSync(settings, '{ "own": 1 }\n');
+    const out = execFileSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'setup.mjs'), '--record', '--target', target], {
+      encoding: 'utf8',
+    });
+    const rec = JSON.parse(readFileSync(recordFile(), 'utf8'));
+    expect(rec.pluginVersion).toBe(version());
+    expect(typeof rec.at).toBe('string');
+    expect(out).toContain(`setup record: plugin ${version()} (scripts/.queue/setup.json)`);
+    expect(readFileSync(settings, 'utf8')).toBe('{ "own": 1 }\n');
+    expect(existsSync(join(target, '.claude', 'settings.local.json'))).toBe(false);
+    for (const f of ['queue.config.json', '.gitignore', 'CLAUDE.queue.md', 'docs']) expect(existsSync(join(target, f))).toBe(false);
+  });
+
+  it('--record with another write flag is refused (it records, nothing else)', () => {
+    const r = (() => {
+      try {
+        execFileSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'setup.mjs'), '--record', '--settings', '--target', target], { stdio: 'pipe' });
+        return 0;
+      } catch (e) {
+        return (e as { status: number }).status;
+      }
+    })();
+    expect(r).toBe(2);
+    expect(existsSync(recordFile())).toBe(false);
+  });
+
   it('.gitignore: git really ignores local secret files but not the example, and a second run adds nothing', () => {
     execFileSync('git', ['init', '-q'], { cwd: target });
     setupProject({ target });
