@@ -153,7 +153,7 @@ as a typo or a single wrong value, gets no line. `ravenseat receive` turns the l
 bug or a minimal reproduction (the commit before the fix, or a fixture kept next to the check) and passing on the
 fixed code. `track-result.md` has a "Red first" section with both runs: the command and its result line, red then green. A
 gate task without both runs is not DONE. When the track block has **Acceptance criteria (fixed, do not change)**, `track-result.md`
-says for each one how it is met (file:line or test); the gap reviewer checks them one by one.
+says for each one how it is met (file:line or test).
 **QA evidence:** when the task has a label that needs evidence (`qa.evidenceLabels` in `queue.config.json`, default
 `visual`; see `ravenseat info P1 --field labels`), `track-result.md` has one line `EVIDENCE <type>[=<ref>[,<ref>...]]` saying how
 the owner sees that the delivery works. The types are `qa.evidenceTypes` (default `screenshot=<route or screen>`,
