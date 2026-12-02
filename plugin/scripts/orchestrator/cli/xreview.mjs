@@ -16,6 +16,11 @@
 //        about where they came from, for `ravenseat resume <id> --reason fix --findings-file <file>`.
 //   ravenseat xreview judge <F-id> accepted|false-positive|duplicate
 //        the owner's verdict on an imported finding, a follow-up row in the finding log (lib/findingLog.js setVerdict).
+//   ravenseat xreview list --sources [--json]
+//        per review source: H/M findings, unique, overlap with other sources, false positives and duplicates from the
+//        verdicts, and the time and cost entered by hand (lib/xreview.js sourceStats). For the owner only.
+//   ravenseat xreview cost <source> --minutes N [--usd X]
+//        appends the owner's time (and money) for a run to <dataFolder>/xreview/costs.jsonl, never to the queue.
 //
 // pack, import and judge refuse inside a track worktree: the package and the finding log are the owner's. list only
 // reads. Friction note: all of it is manual, nothing runs on its own and nothing costs tokens, so there is no setting
@@ -125,8 +130,65 @@ function importCmd() {
   );
 }
 
+/** The owner's hand-entered time and cost per source (data folder, never the queue, so no agent reads it). */
+const costFile = () => path.join(FOLDER, 'xreview', 'costs.jsonl');
+
+function readCosts() {
+  try {
+    return fs
+      .readFileSync(costFile(), 'utf8')
+      .split('\n')
+      .filter((l) => l.trim())
+      .map((l) => {
+        try {
+          return JSON.parse(l);
+        } catch {
+          return null; // a broken line is skipped, the rest still counts
+        }
+      })
+      .filter(Boolean);
+  } catch {
+    return []; // no costs entered yet
+  }
+}
+
+/** `xreview cost <source> --minutes N [--usd X]`: the owner's time (and money) for one review run, appended. */
+function cost() {
+  const name = String(positional(2, ['--minutes', '--usd'])[0] ?? '').replace(/^external:/, '');
+  const minutes = Number(val('--minutes'));
+  const usdRaw = val('--usd');
+  const usd = usdRaw == null ? null : Number(usdRaw);
+  if (!name || !XR.NAME.test(name)) die(`Use: ${CLI} xreview cost <source> --minutes <n> [--usd <x>] (a short name: lower case letters, digits and dashes).`);
+  if (!Number.isFinite(minutes) || minutes <= 0) die('--minutes takes a number over 0.');
+  if (usd != null && !(Number.isFinite(usd) && usd >= 0)) die('--usd takes a number of 0 or more.');
+  fs.mkdirSync(path.dirname(costFile()), { recursive: true });
+  fs.appendFileSync(costFile(), `${JSON.stringify({ source: name, minutes, usd, time: new Date().toISOString() })}\n`);
+  console.log(`${name}: ${minutes} min${usd != null ? `, $${usd.toFixed(2)}` : ''} recorded.`);
+}
+
+/** `xreview list --sources [--json]`: the statistics per source, for the owner only. */
+function listSources() {
+  const stats = XR.sourceStats(FLOG.read(null, { includeArchive: true }).rows, readCosts());
+  if (a.includes('--json')) {
+    console.log(JSON.stringify(stats, null, 2));
+    return;
+  }
+  if (!stats.length) {
+    console.log('No review findings yet.');
+    return;
+  }
+  for (const s of stats) {
+    const spent = s.minutes == null ? 'no time entered' : `${s.minutes} min${s.usd != null ? `, $${s.usd.toFixed(2)}` : ''}`;
+    console.log(
+      `${s.source.padEnd(22)} H/M ${s.hm}: unique ${s.unique}, overlap ${s.overlap}, false-positive ${s.falsePositive}, duplicate ${s.duplicate}  (${spent})`,
+    );
+  }
+  console.log(`Overlap: the same file and class within ${XR.NEAR_LINES} lines from another source. Time: ${CLI} xreview cost <source> --minutes <n>.`);
+}
+
 /** `xreview list [<id>] [--json] [--fix-file <file>]`. */
 function list() {
+  if (a.includes('--sources')) return listSources();
   const id = positional(2, ['--fix-file'])[0];
   const tasks = (read().tasks ?? []).filter((o) => (id ? o.id === id : o.xreview));
   if (id && !tasks.length) die(`Unknown task ${id}.`);
@@ -173,10 +235,11 @@ function judge() {
 /** `ravenseat xreview` (the usage is at the top of queue.mjs). */
 export function cmdXreview() {
   const sub = a[1];
-  if (['pack', 'import', 'judge'].includes(sub)) refuseInTrack(`${CLI} xreview ${sub}`);
+  if (['pack', 'import', 'judge', 'cost'].includes(sub)) refuseInTrack(`${CLI} xreview ${sub}`);
   if (sub === 'pack') return pack();
   if (sub === 'import') return importCmd();
   if (sub === 'list') return list();
   if (sub === 'judge') return judge();
-  die(`Use: ${CLI} xreview pack|import|list|judge (${CLI} help xreview).`);
+  if (sub === 'cost') return cost();
+  die(`Use: ${CLI} xreview pack|import|list|judge|cost (${CLI} help xreview).`);
 }

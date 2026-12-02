@@ -14,6 +14,10 @@
 //   place     path, path:line or "-"; a path is checked like a WIRE path (lib/wiringItems.js checkPath).
 //   sentence  cut to 200 characters and masked with the secret rules (lib/secretScan.js matchLine).
 //
+// Optional last segment (GF-3): ` | catchable_by: gate|probe|test|instruction|no`, what could have caught the finding
+// before review. It becomes the item's `catchable_by` (lib/findingLog.js CATCHABLE); missing or unknown is no field and
+// never a stop (catchableWarning gives one warning line for H/M items without it when review.catchableBy is on).
+//
 // The report is written by an agent, so it is DATA: the length and the count are capped (20 lines; the rest becomes one
 // summary item), and a line that cannot be parsed still becomes an item, without a file and marked `invalid`, so it can
 // only be closed by rejecting it. A finding never vanishes because of its format. The same goes for a report with
@@ -96,7 +100,12 @@ function parsePlace(raw) {
  * One body (the part after FINDING) as an item, or the reason it is not one.
  * @returns {{ ok: object } | { error: string, severity: string|null }}
  */
-function parseBody(body, classes, seen) {
+function parseBody(raw, classes, seen) {
+  // GF-3: an optional last segment ` | catchable_by: <value>`. Taken off before the sentence is read; an unknown value
+  // is left out (never a stop: the finding itself is whole).
+  const cm = CATCHABLE_TAIL.exec(raw);
+  const body = cm ? raw.slice(0, cm.index) : raw;
+  const catchable = cm ? require('./findingLog.js').catchableOf(cm[1]) || null : null;
   const bar = body.indexOf('|');
   const head = (bar >= 0 ? body.slice(0, bar) : body).trim().split(/\s+/);
   const severity = /^[HML]$/.test(head[1] ?? '') ? head[1] : null;
@@ -125,8 +134,36 @@ function parseBody(body, classes, seen) {
       line: place.line,
       text,
       ...(place.error ? { place_error: place.error } : {}),
+      ...(catchable ? { catchable_by: catchable } : {}),
     },
   };
+}
+
+/** The optional last segment of a FINDING line (GF-3). */
+const CATCHABLE_TAIL = /\s*\|\s*catchable_by\s*[:=]\s*([A-Za-z-]{1,20})\s*$/i;
+
+/**
+ * The one line the reviewer prompt gets with review.catchableBy on (lib/logic/results.js reviewerPrompt). Neutral: it
+ * asks what could have caught the finding, never who found it or how hard to look.
+ */
+const CATCHABLE_LINE =
+  'On each H and M FINDING line, end with ` | catchable_by: gate|probe|test|instruction|no`: what could have caught it ' +
+  'before review (a gate, a probe, a test, a line in the mission instructions), or no.';
+
+/**
+ * Is review.catchableBy on? Off by default: the field costs a few tokens per finding in every reviewer answer, so the
+ * owner opts in. Only an explicit true turns it on.
+ */
+const catchableOn = (config) => config?.review?.catchableBy === true;
+
+/**
+ * One warning line for the valid H and M items without catchable_by, or null. Never a stop: a reviewer that leaves it
+ * out still delivers a whole finding, and the proposal path just has nothing to read for it.
+ */
+function catchableWarning(items) {
+  const missing = (Array.isArray(items) ? items : []).filter((x) => !x.invalid && (x.severity === 'H' || x.severity === 'M') && !x.catchable_by);
+  if (!missing.length) return null;
+  return `${missing.length} H/M finding(s) without catchable_by: ${missing.map((x) => x.key ?? x.code).join(', ')}`;
 }
 
 /** An item that can only be rejected: no file, class other, an X<n> code so it still has a key. */
@@ -248,4 +285,4 @@ function contractLines(classes = FC.coreClasses()) {
   ];
 }
 
-module.exports = { contractLines, MAX_LINES, MAX_TEXT, MARKS, maskText, parsePlace, parseFindingLines, findingsOf, deferrableOf, parseGateLine };
+module.exports = { contractLines, CATCHABLE_LINE, catchableOn, catchableWarning, MAX_LINES, MAX_TEXT, MARKS, maskText, parsePlace, parseFindingLines, findingsOf, deferrableOf, parseGateLine };

@@ -895,7 +895,15 @@ fix round, a reviewer prompt, a guard proposal, which holds class, area, task id
 (diff without private paths, masked and capped, the locked criteria, a report excerpt, the fixed answer format; it names
 no reviewer, model or tool), `import` brings the answer back as such rows with stage `review` and that sha, `judge`
 records the owner's verdict as a follow-up row, and `list <id> --fix-file` gives a fix round the findings as plain
-`file:line` lines with no source ([queue.md](queue.md#reviews-you-run-by-hand)).
+`file:line` lines with no source ([queue.md](queue.md#reviews-you-run-by-hand)). `xreview list --sources` compares the
+review sources for the owner (unique H/M, overlap, false positives, hand-entered time and cost in the data folder);
+it is the one place the names are shown together, and no agent reads it.
+
+**What could have caught it.** A row may carry `catchable_by` (`gate`, `probe`, `test`, `instruction` or `no`). An
+imported review writes it in its answer; the project's reviewers write it as a last ` | catchable_by: <value>` segment
+on an H or M `FINDING` line when `review.catchableBy` is on (off by default: the prompt line costs a few tokens per
+finding, and off leaves the prompts as they were). The prompt line asks only what could have caught the finding, never
+who found it, and a missing value is one warning line, never a stop.
 
 **The class comes from a rule first.** When a row is made, a rule register (`failure-rules.json` in the plugin) gives
 it a class from what the source already saw, with `class_source: rule`. No agent and no extra run is involved. The

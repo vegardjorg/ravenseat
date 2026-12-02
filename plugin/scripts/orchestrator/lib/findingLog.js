@@ -24,6 +24,8 @@
 //   - `where.area`: the module whose path prefix holds the files (a list passed in), else the common folder of the files;
 //   - `excerpt`: agent text is data, so code blocks become [code], secrets are masked (askBundle.redact, then every
 //     word and the whole line checked with secretScan.matchLine), and the text is one line of at most 200 characters.
+//   - `catchable_by` (GF-3, optional, only on rows that name it): gate, probe, test, instruction or no (CATCHABLE),
+//     the older XR-1 words read as the value they mean (catchableOf); an unknown value refuses the row.
 // The class arrives as an id and is normalized by a function passed in (the taxonomy, lib/failureClasses.js), or by
 // that module when it is there, else by normalizeClassFallback: kebab-case is kept, anything else is `other`.
 //
@@ -110,6 +112,26 @@ const CONFIDENCES = Object.freeze(['high', 'low']);
 const DISPOSITION_KINDS = Object.freeze(['fixed', 'task', 'batch', 'rejected']);
 /** The owner's verdicts on a finding (XR-1): a follow-up row, merged into the row as `verdict`. */
 const VERDICTS = Object.freeze(['accepted', 'false-positive', 'duplicate']);
+/**
+ * What could have caught the finding before a person looked (GF-3, `catchable_by`): a gate, a probe, a test, a line in
+ * the mission instructions, or nothing mechanical (no). The project's reviewers write it on a FINDING line
+ * (lib/findingLine.js) and an imported review in its answer (lib/xreview.js); both land here, on the row. gate, probe,
+ * test and instruction feed the proposal path (lib/findingRepeats.js catchableEntries, XR-3).
+ * Friction: none here, an optional field on rows that are written anyway (0 tokens, no stop).
+ */
+const CATCHABLE = Object.freeze(['gate', 'probe', 'test', 'instruction', 'no']);
+/** The words the XR-1 package asked for before GF-3, read as the value they mean. */
+const CATCHABLE_ALIASES = Object.freeze({ 'type-check': 'gate', lint: 'gate', review: 'no', none: 'no' });
+
+/** A catchable_by value normalized (case, the old words): the value, null for none, undefined for an unknown one. */
+function catchableOf(v) {
+  if (v == null) return null;
+  const s = String(v).trim().toLowerCase();
+  if (!s) return null;
+  const n = CATCHABLE_ALIASES[s] ?? s;
+  return CATCHABLE.includes(n) ? n : undefined;
+}
+
 /** The reason codes of a `rejected` disposition (section 3). */
 const REJECT_REASONS = Object.freeze(['false-positive', 'pre-existing', 'duplicate', 'wont-fix']);
 /** The red on base verdicts test_added may carry (lib/redOnBase.js verdict, plus `error` when it was not checked). */
@@ -351,6 +373,8 @@ function makeRow(input, { now = Date.now(), seq, normalizeClass, modules } = {})
   if (signature && !SIGNATURE_SOURCES.includes(caughtBy)) throw fail('signature', 'is filled only from gate and CI');
   const testAdded = testAddedOf(x.test_added);
   const fix = oneOf('fix', x.fix, FIX_KINDS, null);
+  const catchable = catchableOf(x.catchable_by);
+  if (catchable === undefined) throw fail('catchable_by', `must be one of ${CATCHABLE.join(', ')}`);
 
   return {
     id,
@@ -380,6 +404,8 @@ function makeRow(input, { now = Date.now(), seq, normalizeClass, modules } = {})
     commit: sha('commit', x.commit),
     // Derived only (section 5): L and `other` are logged but never count toward a repeat suggestion alone.
     counts: x.severity !== 'L' && cls !== 'other',
+    // GF-3: only when the source gave one, so a row without it is byte for byte the row from before.
+    ...(catchable ? { catchable_by: catchable } : {}),
   };
 }
 
@@ -636,6 +662,8 @@ module.exports = {
   SIGNATURE_SOURCES,
   REJECT_REASONS,
   VERDICTS,
+  CATCHABLE,
+  catchableOf,
   TEST_VERDICTS,
   FIXED_WITHOUT_TEST,
   normalizeClassFallback,

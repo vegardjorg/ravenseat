@@ -31,8 +31,12 @@
 
 /** The answer's fields, in the order the package asks for them. */
 const FIELDS = Object.freeze(['severity', 'class', 'file', 'line', 'summary', 'fix_hint', 'catchable_by']);
-/** What could have caught the finding before a person looked (catchable_by). */
-const CATCHABLE = Object.freeze(['test', 'type-check', 'lint', 'gate', 'review', 'none']);
+/**
+ * What could have caught the finding before a person looked (catchable_by): the same list the project's reviewers use
+ * (lib/findingLog.js CATCHABLE, GF-3). The words the package asked for before (type-check, lint, review, none) are still
+ * read, as the value they mean (findingLog.catchableOf).
+ */
+const CATCHABLE = require('./findingLog.js').CATCHABLE;
 /**
  * The diff's byte cap. Why 150 000: about 40k tokens, enough for a K track's whole diff (90 to 120 minutes of work), and
  * small enough to paste into any chat. `--max-bytes` changes it per package.
@@ -205,8 +209,8 @@ function parseFindings(text, { name, sha, task }) {
     const why = [];
     const sev = str(x.severity).toUpperCase();
     if (!str(x.file)) why.push('file is required (the path the finding is in)');
-    const cb = str(x.catchable_by).toLowerCase() || null;
-    if (cb && !CATCHABLE.includes(cb)) why.push(`catchable_by must be one of ${CATCHABLE.join(', ')}`);
+    const cb = require('./findingLog.js').catchableOf(x.catchable_by);
+    if (cb === undefined) why.push(`catchable_by must be one of ${CATCHABLE.join(', ')}`);
     const summary = str(x.summary);
     const hint = str(x.fix_hint);
     let input = null;
@@ -222,6 +226,8 @@ function parseFindings(text, { name, sha, task }) {
         line: x.line == null || x.line === '' ? null : /^\d+$/.test(str(x.line)) ? Number(str(x.line)) : x.line,
         commit: sha,
         task,
+        // GF-3: on the row too, not only in the task record.
+        ...(cb ? { catchable_by: cb } : {}),
       });
     } catch (e) {
       why.unshift(String(e?.message ?? e).slice(0, 160));
@@ -232,7 +238,7 @@ function parseFindings(text, { name, sha, task }) {
     if (why.length) errors.push(`line ${r.n}: ${why.join('; ')}`);
     else {
       inputs.push(input);
-      catchable.push(cb);
+      catchable.push(cb ?? null);
     }
   }
   return { inputs, errors, catchable };
@@ -288,4 +294,53 @@ function runs(tasks, rows) {
   });
 }
 
-module.exports = { FIELDS, CATCHABLE, DIFF_MAX_BYTES, REPORT_MAX, NAME, splitDiff, capBytes, packText, parseFindings, plainLines, sourceOf, runs };
+/** Two findings this many lines apart (or both without a line) in the same file and class are the same problem. */
+const NEAR_LINES = 3;
+
+/**
+ * The owner's statistics per review source (`xreview list --sources`): per source the H/M findings, how many of them no
+ * other source also found (unique) and how many another source found too (overlap: the same first file and class within
+ * NEAR_LINES lines), the owner's false-positive and duplicate verdicts, and the time and cost entered by hand
+ * (`xreview cost`). A false positive counts in neither unique nor overlap. Only review sources (review:<type> and
+ * review:external:<name>) are compared; the name is the reviewer type or the external name. For the owner only: no
+ * mission, prompt, proposal or fix file is built from it.
+ * @param {object[]} rows  finding log rows (read merges the verdicts)
+ * @param {{ source: string, minutes: number, usd?: number|null }[]} costs
+ */
+function sourceStats(rows, costs = []) {
+  const nameOf = (r) => {
+    const m = /^review:(?:external:)?(.+)$/.exec(String(r?.caught_by ?? ''));
+    return m ? m[1] : null;
+  };
+  const hm = (Array.isArray(rows) ? rows : []).filter((r) => nameOf(r) && (r.severity === 'H' || r.severity === 'M'));
+  const same = (a, b) => {
+    const fa = a.where?.files?.[0] ?? null;
+    if (!fa || fa !== (b.where?.files?.[0] ?? null) || a.class !== b.class) return false;
+    const la = a.where?.line ?? null;
+    const lb = b.where?.line ?? null;
+    return la == null || lb == null ? la === lb : Math.abs(la - lb) <= NEAR_LINES;
+  };
+  const real = hm.filter((r) => r.verdict !== 'false-positive');
+  const out = new Map();
+  const of = (name) => {
+    if (!out.has(name)) out.set(name, { source: name, hm: 0, unique: 0, overlap: 0, falsePositive: 0, duplicate: 0, minutes: null, usd: null });
+    return out.get(name);
+  };
+  for (const r of hm) {
+    const s = of(nameOf(r));
+    s.hm += 1;
+    if (r.verdict === 'false-positive') s.falsePositive += 1;
+    else if (real.some((x) => x !== r && nameOf(x) !== nameOf(r) && same(x, r))) s.overlap += 1;
+    else s.unique += 1;
+    if (r.verdict === 'duplicate') s.duplicate += 1;
+  }
+  for (const c of Array.isArray(costs) ? costs : []) {
+    if (!c || typeof c.source !== 'string' || !Number.isFinite(c.minutes)) continue;
+    const s = of(c.source);
+    s.minutes = (s.minutes ?? 0) + c.minutes;
+    if (Number.isFinite(c.usd)) s.usd = Math.round(((s.usd ?? 0) + c.usd) * 100) / 100;
+  }
+  return [...out.values()].sort((a, b) => b.hm - a.hm || a.source.localeCompare(b.source));
+}
+
+module.exports = { FIELDS, NEAR_LINES, sourceStats, CATCHABLE, DIFF_MAX_BYTES, REPORT_MAX, NAME, splitDiff, capBytes, packText, parseFindings, plainLines, sourceOf, runs };

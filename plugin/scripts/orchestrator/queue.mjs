@@ -822,6 +822,9 @@
 //   node scripts/orchestrator/queue.mjs xreview list [<id>] [--json] [--fix-file <file>]   (packages, imports and
 //        verdicts per task; --fix-file writes plain file:line findings for resume --findings-file)
 //   node scripts/orchestrator/queue.mjs xreview judge <F-id> accepted|false-positive|duplicate   (the owner's verdict)
+//   node scripts/orchestrator/queue.mjs xreview list --sources [--json]   (per review source: H/M, unique, overlap,
+//        false positives and duplicates, with the time and cost entered by hand; owner only)
+//   node scripts/orchestrator/queue.mjs xreview cost <source> --minutes N [--usd X]   (the owner's time for a run, in the data folder)
 //   node scripts/orchestrator/queue.mjs add --file <task.json> --plan <PL-id>   (links tasks without their own `plan` to
 //        the plan entry; an unknown or merged entry is refused, the project is taken from the entry when missing, and the entry
 //        becomes in-queue automatically. The field `plan` can also be in the file, and is set on existing tasks with edit-many.)

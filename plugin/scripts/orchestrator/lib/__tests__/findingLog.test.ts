@@ -331,3 +331,21 @@ describe('byClass and byArea', () => {
     expect(a.lib.total).toBe(1);
   });
 });
+
+describe('catchable_by on the row (GF-3)', () => {
+  it('is stored normalized when given, and left out when not', () => {
+    expect(FL.makeRow(review({ catchable_by: 'probe' })).catchable_by).toBe('probe');
+    expect(FL.makeRow(review({ catchable_by: 'type-check' })).catchable_by).toBe('gate');
+    expect(FL.makeRow(review({ catchable_by: 'review' })).catchable_by).toBe('no');
+    expect(FL.makeRow(review())).not.toHaveProperty('catchable_by');
+  });
+  it('an unknown value refuses the row, naming the field', () => {
+    expect(() => FL.makeRow(review({ catchable_by: 'luck' }))).toThrow(/catchable_by/);
+  });
+  it('the list and the reader', () => {
+    expect(FL.CATCHABLE).toEqual(['gate', 'probe', 'test', 'instruction', 'no']);
+    expect(FL.catchableOf(' Instruction ')).toBe('instruction');
+    expect(FL.catchableOf('')).toBeNull();
+    expect(FL.catchableOf('luck')).toBeUndefined();
+  });
+});

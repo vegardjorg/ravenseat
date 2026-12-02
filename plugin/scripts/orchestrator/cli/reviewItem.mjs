@@ -74,7 +74,7 @@ export function reviewReports(o) {
 export function registerReviewItems(id, reports) {
   const withReport = (reports ?? []).filter((r) => r.report);
   if (!withReport.length) return [];
-  return edit((queue) => {
+  const added = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) return [];
     const items = withReport.flatMap((r) =>
@@ -89,6 +89,11 @@ export function registerReviewItems(id, reports) {
     if (m.added.length) o.review_items = m.items;
     return m.added;
   });
+  // GF-3: with review.catchableBy on, one warning line for new H/M items without catchable_by. Never a stop.
+  const FL = require('./lib/findingLine.js');
+  const warn = FL.catchableOn(CONFIG) ? FL.catchableWarning(added) : null;
+  if (warn) console.log(`WARNING: ${id}: ${warn}.`);
+  return added;
 }
 
 /**

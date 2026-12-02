@@ -293,3 +293,38 @@ describe('recipe precision (0i step 9): accepted and declined per recipe, dampin
     expect((p.gates()[0] as unknown as { recipe: unknown }).recipe).toEqual({ id: 'unchecked-error-node', db: false });
   });
 });
+
+describe('catchable findings (XR-3)', () => {
+  const CATCHABLE = [row(1, { catchable_by: 'test' }), row(2, { catchable_by: 'instruction', class: 'null-undefined' })];
+  const lines = (p: ReturnType<typeof project>) => p.queue().tasks.filter((t) => t.labels?.includes('instruction'));
+
+  it('off (learning.proposals, the default): nothing is proposed', () => {
+    const p = project({ rows: CATCHABLE });
+    expect(p.q('inspection').code).toBe(0);
+    expect(p.gates()).toEqual([]);
+    expect(lines(p)).toEqual([]);
+  });
+
+  it('on: one gate task and one mission line proposal from single findings, proposed, not again, not after a cancel', () => {
+    const p = project({ rows: CATCHABLE, config: { learning: { proposals: true } } });
+    const r = p.q('inspection');
+    expect(r.code, r.out).toBe(0);
+    expect(p.gates()).toHaveLength(1);
+    expect(p.gates()[0]).toMatchObject({ status: 'proposed', title: 'Gate: Unchecked error or result in src/api' });
+    const [m] = lines(p);
+    expect(m).toMatchObject({ status: 'proposed', added_by: 'gate agent' });
+    expect(m.title).toMatch(/^Mission line: /);
+    p.q('inspection');
+    expect(p.queue().tasks).toHaveLength(2);
+    expect(p.q('cancel', m.id).code).toBe(0);
+    p.q('inspection');
+    expect(p.queue().tasks).toHaveLength(2);
+  });
+
+  it('a false-positive verdict keeps the finding out', () => {
+    const rows = [row(1, { catchable_by: 'test' }), { update: 'verdict', item: 'F-1', verdict: 'false-positive', time: row(1).time }];
+    const p = project({ rows, config: { learning: { proposals: true } } });
+    expect(p.q('inspection').code).toBe(0);
+    expect(p.gates()).toEqual([]);
+  });
+});

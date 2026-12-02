@@ -40,6 +40,12 @@
 // auto: proposals from the log are opt-in (learning.proposals, off by default) and share one cap of 3 with the
 // inspection queue and the GATE proposals (knownBugGate.sharedProposals).
 //
+// CATCHABLE FINDINGS (XR-3): an H or M row with catchable_by gate, probe or test (lib/findingLog.js CATCHABLE, GF-3) feeds
+// the same path as a due entry (catchableEntries, proposalTask; one finding is enough, the review already judged it
+// catchable); instruction proposes a mission line instead (instructionTask, label instruction, decided per kind). Both
+// ride on learning.proposals, share the cap, keep the decline per class and area, and skip rows judged false-positive
+// or duplicate (the owner's verdict, or a review item rejected for that reason).
+//
 // BUILD AS GATE (0i section 3.7 point 3): the button on the Checks tab's card ledger-recipes adds the same gate task by
 // the owner's click (buildTask, cli/checks.mjs build-gate), with the project's gate commands, CI files, test runner, the
 // recipe and the places (paths only) in the mission, and the criteria red on the reproduction, green on the fixed code,
@@ -379,9 +385,12 @@ function proposalTask(e, { id, classes, record = null, recipe = null } = {}) {
   const title = gateTitle(e, classes);
   const where = e.files?.length ? `${oneLine(e.files[0])}${e.line ? `:${e.line}` : ''}` : null;
   const tasks = Array.isArray(e.tasks) ? e.tasks : [];
-  const detail =
-    `the finding log has ${e.incidents} incident(s) of this class here in separate tasks (${tasks.join(', ') || 'no task'}), ` +
-    `from ${String(e.firstSeen).slice(0, 10)} to ${String(e.lastSeen).slice(0, 10)}`;
+  // A catchable entry (XR-3) says what the review judged could have caught it; never who found it.
+  const detail = Array.isArray(e.catchable)
+    ? `a review judged ${e.incidents} finding(s) of this class here could have been caught by a ${e.catchable.join(' or ')} ` +
+      `(${tasks.join(', ') || 'no task'}, ${String(e.lastSeen).slice(0, 10)})`
+    : `the finding log has ${e.incidents} incident(s) of this class here in separate tasks (${tasks.join(', ') || 'no task'}), ` +
+      `from ${String(e.firstSeen).slice(0, 10)} to ${String(e.lastSeen).slice(0, 10)}`;
   const task = G.gateTask({
     id,
     title,
@@ -494,6 +503,98 @@ function itemKey(v) {
   return /^[a-z0-9][a-z0-9-]{0,59}@(?![-\s])[^\u0000-\u001f\u007f]{1,200}$/u.test(v) && !/\s$/.test(v) ? v : null;
 }
 
+/** The catchable_by values that propose a gate task, and the one that proposes a mission line (XR-3). */
+const CATCHABLE_GATE = Object.freeze(['gate', 'probe', 'test']);
+const CATCHABLE_INSTRUCTION = 'instruction';
+/** The owner's verdicts and the rejection reasons that keep a finding out of every proposal. */
+const NOT_REAL = Object.freeze(['false-positive', 'duplicate']);
+/** The label of a mission line proposal (besides LABEL). */
+const INSTRUCTION_LABEL = 'instruction';
+/** Is the task a mission line proposal from the log? The `kind` for knownBugGate.decide. */
+const isInstruction = (o) => Array.isArray(o?.labels) && o.labels.includes(INSTRUCTION_LABEL) && o.labels.includes(LABEL);
+
+/** A finding that may feed a catchable proposal: it counts, it is H or M, and nobody judged it not real. */
+function catchableRow(r) {
+  if (!eligible(r) || (r.severity !== 'H' && r.severity !== 'M')) return false;
+  if (NOT_REAL.includes(r.verdict)) return false;
+  if (r.disposition?.kind === 'rejected' && NOT_REAL.includes(r.disposition.ref)) return false;
+  return CATCHABLE_GATE.includes(r.catchable_by) || r.catchable_by === CATCHABLE_INSTRUCTION;
+}
+
+/**
+ * The catchable entries (XR-3): H and M findings whose review said a gate, probe or test (kind gate) or a mission line
+ * (kind instruction) could have caught them, per kind, class and area (`*` without an area), in the window. One finding
+ * is enough: the review already judged it catchable, so no repeat is needed. Each entry is shaped like a scan entry
+ * (entryOf), always due, with `kind` and the `catchable` values, so the gate kind goes through proposalTask and the
+ * same title per class and area (one decline holds for repeats and catchable findings alike).
+ * Friction: none here (pure, 0 tokens); proposals ride on learning.proposals (off) and share the cap of three.
+ * @returns {object[]} gate entries first, then instruction ones, each sorted as scan sorts
+ */
+function catchableEntries(rows, { now = Date.now(), setup } = {}) {
+  const s = setup ?? setupOf({});
+  if (!s.repeats) return [];
+  const from = now - s.windowDays * DAY_MS;
+  const groups = new Map();
+  for (const r of (Array.isArray(rows) ? rows : []).filter(catchableRow)) {
+    if (ms(r.time) < from || ms(r.time) > now + DAY_MS) continue;
+    const kind = r.catchable_by === CATCHABLE_INSTRUCTION ? 'instruction' : 'gate';
+    const area = areaOf(r) ?? PROJECT;
+    const k = `${kind}\u0000${r.class}\u0000${area}`;
+    if (!groups.has(k)) groups.set(k, { kind, cls: r.class, area, rows: [] });
+    groups.get(k).rows.push(r);
+  }
+  const out = [];
+  for (const g of groups.values()) {
+    const e = entryOf(g.cls, g.area, g.area === PROJECT ? 'project' : 'area', incidentsOf(g.rows), null, s);
+    out.push({ ...e, due: true, kind: g.kind, catchable: [...new Set(g.rows.map((r) => r.catchable_by))].sort() });
+  }
+  const order = (a, b) =>
+    (a.kind === b.kind ? 0 : a.kind === 'gate' ? -1 : 1) || b.weight - a.weight || b.lastSeen.localeCompare(a.lastSeen) || a.key.localeCompare(b.key);
+  return out.sort(order);
+}
+
+/** The title of a mission line proposal, per class and area, so knownBugGate.decide (kind isInstruction) finds it again. */
+function instructionTitle(e, classes) {
+  const title = capital(FC.titleOf(e.class, classes));
+  return `Mission line: ${e.area === PROJECT || e.scope === 'project' ? `${title} across the project` : `${title} in ${e.area}`}`;
+}
+
+/**
+ * The mission line proposal for an instruction entry (XR-3), ready for `ravenseat add` (added_by makes it proposed).
+ * The track drafts the line and does not edit the template itself: the copy agents get is the owner's, so the owner adds
+ * it. Holds the class, the area, the task ids and one place; never an excerpt or where the finding came from.
+ */
+function instructionTask(e, { id, classes } = {}) {
+  const title = instructionTitle(e, classes);
+  const where = e.files?.length ? `${oneLine(e.files[0])}${e.line ? `:${e.line}` : ''}` : null;
+  const tasks = Array.isArray(e.tasks) ? e.tasks : [];
+  return {
+    id,
+    title,
+    class: 'K',
+    domain: 'ci',
+    feature: 'Known bugs',
+    value: 5,
+    content_min: 20,
+    labels: [INSTRUCTION_LABEL, LABEL],
+    added_by: 'gate agent',
+    own_track: 'a mission line for a known bug',
+    source: `finding-log-instruction ${e.key}`,
+    acceptance: ['track-result.md holds one proposed line for the mission template, where it goes, and the place it would have stopped.'],
+    mission: [
+      `A review judged that ${e.incidents} finding(s) of the class ${e.class} (${title.replace(/^Mission line: /, '')}) could have been stopped by one line in the mission template, the common protocol every track mission is built from.`,
+      `Seen in: ${[tasks.length ? `task ${tasks.join(', ')}` : null, where].filter(Boolean).join(': ') || 'no place recorded'}.`,
+      '',
+      'Read the place and the mission template, then write in track-result.md:',
+      '1. The proposed line: one short, neutral sentence an agent can follow, naming what to do, not who got it wrong.',
+      '2. Where in the template it goes (the section).',
+      '3. Why a gate, probe or test would not do instead, in one sentence.',
+      '',
+      'Do not edit the template yourself: the owner adds the line. If no line would have helped, say so in track-result.md.',
+    ].join('\n'),
+  };
+}
+
 /**
  * The guards for guard failed (see GUARD FAILED): active registry entries that name their class (against.class, and
  * against.area when one is given), and done gate tasks proposed from the log (their source names class and area).
@@ -533,4 +634,8 @@ module.exports = {
   buildTask,
   itemKey,
   guardsFrom,
+  catchableEntries,
+  instructionTitle,
+  instructionTask,
+  isInstruction,
 };

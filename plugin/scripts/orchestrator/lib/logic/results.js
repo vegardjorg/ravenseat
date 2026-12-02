@@ -624,7 +624,7 @@ function promptClasses(classes) {
  * task's acceptance criteria and done command (doneCheck.gapCriteriaBlock), when it has any. `classes`: the failure
  * classes to list (lib/failureClasses.js); by default the project's own (docs/queue/failure-classes.json), else the core.
  */
-function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = true }) {
+function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = true, catchable = false }) {
   const sep = String(folder).includes('\\') ? '\\' : '/';
   return [
     `You are ${type} for track ${o.id} (class ${o.class}, branch ${o.branch ?? queueBranch(o.id)}) in the work queue.`,
@@ -634,6 +634,9 @@ function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = 
     'Your answer is at most approx. 1,500 characters. Do not repeat the package.',
     // The finding format (lib/findingLine.js): the counts line, then one FINDING line per finding with a class id.
     ...require('../findingLine.js').contractLines(promptClasses(classes)),
+    // GF-3, review.catchableBy (off by default): one neutral line asking what could have caught each H and M finding.
+    // Off: nothing is added, so the prompt is the one from before byte for byte.
+    ...(catchable ? [require('../findingLine.js').CATCHABLE_LINE] : []),
     // A delta review after a fix round (lib/deltaReview.js): the package holds only the commits since the last review.
     ...(delta ? [require('../deltaReview.js').reviewerLine(delta)] : []),
     // reviewer-gap also gets the fixed criteria and the done command (lib/doneCheck.js), one verdict line per criterion.

@@ -81,6 +81,8 @@ function itemsFromReport(report, { reviewer, round }) {
     line: f.line ?? null,
     text: f.text,
     ...(f.invalid ? { invalid: f.invalid } : {}),
+    // GF-3: what could have caught it, when the reviewer said (lib/findingLine.js); goes to the finding log row.
+    ...(f.catchable_by ? { catchable_by: f.catchable_by } : {}),
     status: 'open',
     disposition: null,
     reviewer,
@@ -349,6 +351,7 @@ function logInput(o, x, { signalReviewers = null } = {}) {
     round: x.round ?? null,
     item: x.key,
     disposition: x.disposition,
+    ...(x.catchable_by ? { catchable_by: x.catchable_by } : {}),
   };
 }
 

@@ -164,3 +164,38 @@ describe('parseGateLine: the old and the new GATE line', () => {
     expect(F.parseGateLine(`GATE secret-leak @ a.js:1 | key ${key} in a test`).text).not.toContain(key);
   });
 });
+
+describe('catchable_by on a FINDING line (GF-3)', () => {
+  it('reads a trailing "| catchable_by: <value>" and keeps it off the sentence', () => {
+    const x = one('FINDING M1 M mechanical unchecked-error @ src/a.ts:4 | the result is ignored | catchable_by: test');
+    expect(x).toMatchObject({ code: 'M1', text: 'the result is ignored', catchable_by: 'test' });
+  });
+  it('normalizes the old XR-1 words and upper case', () => {
+    expect(one('FINDING H1 H fix-round injection @ a.js:3 | x | catchable_by: LINT').catchable_by).toBe('gate');
+    expect(one('FINDING H1 H fix-round injection @ a.js:3 | x | catchable_by: none').catchable_by).toBe('no');
+  });
+  it('a line without it has no field, and an unknown value is left out, never a stop', () => {
+    expect(one('FINDING M1 M mechanical unchecked-error @ src/a.ts:4 | y')).not.toHaveProperty('catchable_by');
+    const x = one('FINDING M1 M mechanical unchecked-error @ src/a.ts:4 | y | catchable_by: luck');
+    expect(x).not.toHaveProperty('catchable_by');
+    expect(x.invalid).toBeUndefined();
+    expect(x.text).toBe('y');
+  });
+  it('catchableWarning names the H and M items without it, L and invalid ones never', () => {
+    const r = F.parseFindingLines(
+      [
+        'FINDING H1 H fix-round injection @ a.js:3 | x | catchable_by: gate',
+        'FINDING M1 M mechanical unchecked-error @ src/a.ts:4 | y',
+        'FINDING L1 L defer time-zone @ src/day.ts | z',
+        'FINDING broken',
+      ].join('\n'),
+    );
+    expect(F.catchableWarning(r.items)).toMatch(/1 H\/M finding\(s\) without catchable_by: M1/);
+    expect(F.catchableWarning(r.items.slice(0, 1))).toBeNull();
+  });
+  it('the prompt line names every value and is the same each call', () => {
+    expect(F.CATCHABLE_LINE).toContain('catchable_by: gate|probe|test|instruction|no');
+    expect(F.catchableOn({ review: { catchableBy: true } })).toBe(true);
+    expect(F.catchableOn({})).toBe(false);
+  });
+});

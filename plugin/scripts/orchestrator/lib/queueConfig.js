@@ -400,7 +400,9 @@ const STANDARD = Object.freeze({
   // built-in). Empty = the built-ins as they are.
   // requireFindings: merge stops when a chosen reviewer for the class has no FINDINGS line after the review package,
   // or when one reports H>0. The owner overrides with `merge --allow-unreviewed` (logged as unreviewed-overridden).
-  review: { signals: {}, packs: [], requireFindings: true },
+  // catchableBy (GF-3): the reviewer prompts get one line asking for `catchable_by` on each H and M finding. Off: it
+  // costs a few tokens per finding in every reviewer answer, so the owner opts in (it feeds learning.proposals, XR-3).
+  review: { signals: {}, packs: [], requireFindings: true, catchableBy: false },
   // Model per agent: agent name (track, track-d, reviewer, reviewer-docs, a helper ...) -> "opus", "sonnet", "haiku"
   // or "fable". Empty (default) = the model in each agent's own file. A set model is printed on the start lines
   // (fill, start, resume, receive) as `model=<m>`, and the orchestrator passes it to the Agent tool, which overrides

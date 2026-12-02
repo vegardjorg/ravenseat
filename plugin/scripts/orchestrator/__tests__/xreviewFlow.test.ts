@@ -175,15 +175,41 @@ describe('xreview list and judge', () => {
   });
 });
 
+describe('statistics per source (item 3)', () => {
+  it('list --sources shows counts, verdicts and hand-entered cost; the name stays out of what agents read', () => {
+    const p = setup();
+    expect(p.run('xreview', 'pack', 'A-1', '--out', path.join(p.folder, 'out')).code).toBe(0);
+    const file = path.join(p.folder, 'answer.jsonl');
+    fs.writeFileSync(file, answer([good, { ...good, file: 'src/b.ts', summary: 'another one' }]));
+    expect(p.run('xreview', 'import', 'A-1', '--source', NAME, file).code).toBe(0);
+    expect(p.run('xreview', 'judge', 'F-2', 'false-positive').code).toBe(0);
+    const c = p.run('xreview', 'cost', NAME, '--minutes', '25', '--usd', '1.20');
+    expect(c.code, c.error + c.out).toBe(0);
+    expect(p.run('xreview', 'cost', NAME, '--minutes', 'lots').code).not.toBe(0);
+    expect(p.run('xreview', 'cost', 'Bad Name', '--minutes', '5').code).not.toBe(0);
+    const j = p.run('xreview', 'list', '--sources', '--json');
+    expect(j.code, j.error).toBe(0);
+    expect(JSON.parse(j.out)).toMatchObject([{ source: NAME, hm: 2, unique: 1, overlap: 0, falsePositive: 1, minutes: 25, usd: 1.2 }]);
+    const text = p.run('xreview', 'list', '--sources');
+    expect(text.out).toContain(NAME);
+    expect(text.out).toMatch(/25 min/);
+    // What an agent reads: the queue (task records, missions) and the fix-round file never hold the source name.
+    expect(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8')).not.toContain(NAME);
+    const fix = path.join(p.folder, 'fix.md');
+    expect(p.run('xreview', 'list', 'A-1', '--fix-file', fix).code).toBe(0);
+    expect(fs.readFileSync(fix, 'utf8')).not.toContain(NAME);
+  });
+});
+
 describe('inside a track worktree', () => {
-  it('pack, import and judge refuse; list still reads', () => {
+  it('pack, import, judge and cost refuse; list still reads', () => {
     const p = setup();
     const tree = path.join(p.folder, 'tree');
     fs.mkdirSync(tree);
     const g = (...args: string[]) => execFileSync('git', ['-C', tree, ...ID, ...args], { stdio: 'pipe' });
     g('init', '-q', '-b', 'queue/A-1');
     g('commit', '-q', '--allow-empty', '-m', 'start');
-    for (const args of [['pack', 'A-1'], ['import', 'A-1', '--source', NAME, 'x.jsonl'], ['judge', 'F-1', 'accepted']]) {
+    for (const args of [['pack', 'A-1'], ['import', 'A-1', '--source', NAME, 'x.jsonl'], ['judge', 'F-1', 'accepted'], ['cost', NAME, '--minutes', '5']]) {
       const r = p.runIn(tree, 'xreview', ...args);
       expect(r.code).not.toBe(0);
       expect(r.out + r.error).toMatch(/track worktree/);
