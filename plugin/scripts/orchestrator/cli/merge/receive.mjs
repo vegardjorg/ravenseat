@@ -177,7 +177,7 @@ export function receiveIntake() {
   }
   // A weakened setting no setting-weakened row explains: queue.config.json was edited outside the CLI (lib/guardLog.js).
   for (const l of outsideCliLines(`receive ${id}`)) console.log(l);
-  const claims = claimLines({ id, o0, branch, scope, result });
+  const claims = claimLines({ id, o0, branch, result });
   for (const l of claims) console.log(l);
   return {
     id, o0, scratch, branch, gi, openQuestion, scope, folder, stat, diff, copy, skipped, attemptLog, trackReply, files,
@@ -221,7 +221,7 @@ function fixRoundLines({ o0, branch, scope, gateCheck }) {
  * against the track's gate rows in the time log. Read here, before receive runs any gate itself. WARN lines, never a
  * stop; a read that fails gives none (receiveChecks.claims false: none either).
  */
-function claimLines({ id, o0, branch, scope, result }) {
+function claimLines({ id, o0, branch, result }) {
   const RC = require('./lib/receiveClaims.js');
   if (!RC.setupOf(CONFIG).claims) return [];
   try {
@@ -229,8 +229,9 @@ function claimLines({ id, o0, branch, scope, result }) {
     const fix = (o0.resumed ?? []).filter((r) => r?.reason === 'fix' && r.time).at(-1);
     const from = fix?.time ?? o0.started ?? o0.picked_at ?? null;
     const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
-    // The track's commits, newest first, with their committer time and files (a NUL byte starts each commit).
-    const commits = String(gitLarge(['log', '--format=%x00%H %cI', '--name-only', '--no-renames', scope]) ?? '')
+    // The track's commits, newest first, with their committer time and files (a NUL byte starts each commit). Two dots:
+    // for git log, BASE...branch is the symmetric difference and would bring in base commits made after the fork.
+    const commits = String(gitLarge(['log', '--format=%x00%H %cI', '--name-only', '--no-renames', `${BASE}..${branch}`]) ?? '')
       .split('\0')
       .map((c) => c.trim().split(/\r?\n/))
       .filter((c) => c[0])
