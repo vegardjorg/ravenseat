@@ -110,6 +110,10 @@ is being written, and a disk that fails in the middle of a rename.
   while it runs. The lock files of older versions (`merge.lock`, `wait.lock`, `key-<key>.lock`) are still honoured
   while their holder lives. `lib/gateQueue.js` keeps its own multi-slot semaphore (several gate runs at once is a
   different thing from one holder). `lib/__tests__/oneLock.test.ts`.
+- **Outside the journal, on purpose.** `merge-state` is a match-only family (`merge-state-<id>.json`, one per task)
+  written whole with one atomic rename, also from the merge's interrupt handler, so a store transaction and its journal
+  add nothing to it; the findings log (`findings.jsonl`) is append-only, one whole line per row, with its own crash rule
+  (a half line a dead writer left gets a newline first), so it is not journaled either.
 
 **Adding a state file.** Register it as a family in `lib/store/families.js` first, and write it through FileBackend
 or `openStore()`. A file the register does not know shows up in doctor's `store` row.
