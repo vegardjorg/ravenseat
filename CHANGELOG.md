@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **The test weakening warning names an added JS or TS test that returns before its first assertion or only logs, never a stop.** `testWeakening.silentSkip` `true`.
 - **A D or D+ task with no acceptance and no done_when gets one line at add and start, quiet with `--no-criteria-reason "<why>"`.** `planChecks.criteriaClasses` `["D", "D+"]`.
 - **A task over 180 content minutes gets one line at add and start suggesting a split, never a stop.** `planChecks.maxTaskMin` `180`.
 - **Receive holds the track's claims against the time log: `gates=OK`, `probe=red→green` and added tests with no logged run behind them are one WARN line each in the output and the review package, never a stop.** `receiveChecks.claims` `true`.

@@ -199,8 +199,9 @@ const ROWS = Object.freeze([
     'files, run time, exit, test and failed counts), read with node scripts/test-changed.mjs --stats. Off: no rows.'),
   // Friction: a 0.5 s CPU sample before vitest starts; on a busy machine the run gets fewer workers, so it can take
   // longer, but it stops nothing. On by default (roadmap 0s V9): under load the 60 s timeouts and worker RPC timeouts
-  // gave false reds, which cost a rerun each. Off: the vitest config's values always.
-  row('testChanged.adaptLoad', 'tests', 'onoff', 'Adapt test runs to load',
+  // gave false reds, which cost a rerun each. Off: the vitest config's values always. In Machine load (GF-4, 2026-12-02):
+  // it is about the machine, not about what a test proves, and Tests and evidence is at its cap of 25 rows.
+  row('testChanged.adaptLoad', 'load', 'onoff', 'Adapt test runs to load',
     'test:changed measures the load before it starts vitest. With CPU at least 70 % or free memory under 20 % it runs ' +
     'with a quarter of the cores and 120 s timeouts, and says so in one line. RAVENSEAT_TEST_LOAD=off turns it off for ' +
     'one run. Off: the vitest config\'s workers and timeouts always.'),
@@ -209,6 +210,13 @@ const ROWS = Object.freeze([
     'pattern rules as protectedPaths).'),
   row('testWeakening.markers', 'tests', 'list', 'More skip markers',
     'More regular expressions for an added line in a test file.'),
+  // GF-4 (lib/testWeakening.js silentTests). Friction: none. Text work on the added lines receive already has (0 tokens,
+  // no run), one more part of the same WARN line, never a stop. On by default: a test that returns before its first
+  // assertion or only logs is green whatever the code does. Off is less advice, not a weaker guard: no weakens, like
+  // testWeakening.findingLog (the deleted test, skip and focus checks are their own rows).
+  row('testWeakening.silentSkip', 'tests', 'onoff', 'Warn about an added test that cannot fail',
+    'An added JS or TS test (it or test) whose body returns before its first assertion, or only logs, is one more ' +
+    'part of the test weakening warning at receive. Never a stop. Off: no such part; the rest of the warning stays.'),
   row('qa.evidenceTypes', 'tests', 'list', 'Evidence types',
     'The kinds of QA evidence a track may report on an EVIDENCE line, such as a screenshot or a test run. Receive asks ' +
     'for evidence on the labels in qa.evidenceLabels.'),

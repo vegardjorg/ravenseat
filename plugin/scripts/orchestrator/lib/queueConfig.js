@@ -641,8 +641,9 @@ const STANDARD = Object.freeze({
   // focusStop: a focus marker (.only, fit, fdescribe) on an added line stops `merge` (--allow-focus overrides, logged);
   // false = only the warning. findingLog: what the check finds also becomes a row in the finding log (source
   // test-weakening, class test-weakening), so a weakened test counts when the same failure comes back. On by default: it
-  // prints nothing and stops nothing; false = no row.
-  testWeakening: { enabled: true, focusStop: true, findingLog: true, testPaths: [], markers: [] },
+  // prints nothing and stops nothing; false = no row. silentSkip (GF-4): an added JS/TS test whose body returns before its
+  // first assertion or only logs is one more part of the same warning. On: text only, 0 tokens, never a stop; false = off.
+  testWeakening: { enabled: true, focusStop: true, findingLog: true, silentSkip: true, testPaths: [], markers: [] },
   // Decision signals at receive (lib/decisionSignals.js, phase 1 of the question level study): a new package, a migration
   // or schema file, at least deleteMin deleted non-test files, and unstated choices (a change of at least bigDiffLines
   // lines without Assumptions, or owner question text with ownerQuestions=0). One SIGNALS line, a record on the task,
