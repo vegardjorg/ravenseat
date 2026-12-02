@@ -23,7 +23,7 @@ import {
   require, startCheckLines, readMission,
 } from './context.mjs';
 import { highestMigr } from './tracks.mjs';
-import { guardWeakening, logWeakened } from './settings.mjs';
+import { configSavedLine, guardWeakening, logWeakened } from './settings.mjs';
 import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
 import { notBuildingLines } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
@@ -188,7 +188,8 @@ export function cmdMode() {
   } catch (e) {
     die(`mode: could not write ${KK.configFile()} (${e.message}). Nothing changed.`);
   }
-  console.log(w.changed ? `Mode: ${want} (written to ${KK.configFile()}; remember to commit it).` : `Mode: ${want} already (nothing changed).`);
+  // "remember to commit" only when git tracks or would track the file (finding #20, cli/settings.mjs configSavedLine).
+  console.log(w.changed ? `Mode: ${want} (written to ${KK.configFile()}. ${configSavedLine(KK.configFile())}).` : `Mode: ${want} already (nothing changed).`);
   if (want === 'lite') console.log(LM.switchLine(CLI));
 }
 

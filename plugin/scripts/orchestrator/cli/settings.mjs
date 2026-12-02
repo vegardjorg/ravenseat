@@ -28,7 +28,24 @@
 
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import path from 'node:path';
 import { a, CLI, CONFIG, die, edit, FILE, GIT_ROOT, KK, PREFIX, read, require, TIME_LOG } from './context.mjs';
+import { gitWouldCommit } from '../setup.mjs';
+
+/**
+ * The line after queue.config.json was written: "remember to commit" only when git tracks or would track the file
+ * (finding #20, setup.mjs gitWouldCommit). Used by `settings set` and `mode`.
+ * @param {string} file the config file that was written
+ */
+export function configSavedLine(file) {
+  let committable = true;
+  try {
+    committable = gitWouldCommit(path.dirname(file), path.basename(file));
+  } catch {
+    committable = true; // git could not be asked: the old reminder
+  }
+  return require('./lib/settingsView.js').configSavedText(committable);
+}
 
 const R = require('./lib/settingsRegistry.js');
 const SV = require('./lib/settingsView.js');
@@ -211,7 +228,7 @@ function setSetting() {
   } catch (e) {
     die(`settings set: could not write ${file} (${e.message}).`);
   }
-  console.log(`${key} = ${SV.valueText(row, p.value)} (${SV.STORE_TEXT.config}).`);
+  console.log(`${key} = ${SV.valueText(row, p.value)} (${configSavedLine(file)}).`);
   // The agent push block follows its setting at once, not only at the next fill, start or resume (owner decision B1).
   if (key === 'agentPushBlock.enabled') {
     const r = require('./lib/agentPushBlock.js').ensure(GIT_ROOT, { agentPushBlock: { enabled: p.value } });

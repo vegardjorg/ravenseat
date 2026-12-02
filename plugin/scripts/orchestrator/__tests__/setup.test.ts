@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { basename, join } from 'path';
 // @ts-expect-error: plain ESM script without types
-import { fillConfigFromProject, gitPrechecks, mergeSettings, PLUGIN_ROOT, setupProject } from '../setup.mjs';
+import { fillConfigFromProject, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, setupProject } from '../setup.mjs';
 import * as PB from '../lib/pushBatch';
 
 type Hook = { type?: string; command: string; args?: string[]; timeout?: number };
@@ -705,5 +705,22 @@ describe('setup.mjs .gitignore: paths git already ignores are skipped', () => {
     writeFileSync(join(home, 'gitconfig'), `[core]\n\texcludesFile = ${join(home, 'ignore').split('\\').join('/')}\n`);
     setupProject({ target });
     expect(lines()).toContain('scripts/.queue/');
+  });
+
+  it('gitWouldCommit: a file the project ignores is not committed, a tracked or plain one is (finding #20)', () => {
+    writeFileSync(join(target, 'queue.config.json'), '{}');
+    expect(gitWouldCommit(target, 'queue.config.json')).toBe(true);
+    writeFileSync(join(target, '.gitignore'), 'queue.config.json\n');
+    expect(gitWouldCommit(target, 'queue.config.json')).toBe(false);
+    // Tracked although ignored: a change still needs a commit.
+    execFileSync('git', ['add', '-f', 'queue.config.json'], { cwd: target });
+    expect(gitWouldCommit(target, 'queue.config.json')).toBe(true);
+    // Not a git repo: no commit to remember.
+    const plain = mkdtempSync(join(tmpdir(), 'queue-setup-plain-'));
+    try {
+      expect(gitWouldCommit(plain, 'queue.config.json')).toBe(false);
+    } finally {
+      rmSync(plain, { recursive: true, force: true });
+    }
   });
 });

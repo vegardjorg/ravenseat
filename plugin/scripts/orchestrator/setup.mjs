@@ -147,6 +147,20 @@ export function alreadyIgnored(target, lines) {
   return new Set(plain.filter((l) => hit.has(probe(l))));
 }
 
+/**
+ * Does a change to this file need a commit? True when git tracks it, or when the project's rules would let git track
+ * it (alreadyIgnored, the same check-ignore as above). False outside a git repo. WHY (finding #20): `settings set`
+ * said "remember to commit" for a queue.config.json git ignores. Friction: none, a text only; no setting.
+ * @param {string} target the folder the file is in (or a parent of it)
+ * @param {string} rel the file, relative to `target`, with forward slashes
+ */
+export function gitWouldCommit(target, rel) {
+  const run = (args) => spawnSync('git', ['-C', target, ...args], { stdio: 'ignore', windowsHide: true }).status === 0;
+  if (!run(['rev-parse', '--is-inside-work-tree'])) return false;
+  if (run(['ls-files', '--error-unmatch', '--', rel])) return true;
+  return !alreadyIgnored(target, [rel]).has(rel);
+}
+
 /** Writes the project's .gitignore through gitignoreEdit (unless dry), skipping lines git already ignores. Returns the edit. */
 export function writeGitignore(target, cfg, { dry = false } = {}) {
   const file = path.join(target, '.gitignore');

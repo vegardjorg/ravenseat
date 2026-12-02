@@ -39,6 +39,14 @@ const STORE_TEXT = Object.freeze({
 });
 
 /**
+ * The line after a project setting was written (finding #20): "remember to commit" only when git tracks or would
+ * track queue.config.json (setup.mjs gitWouldCommit decides). The board and the help keep STORE_TEXT.config.
+ * @param {boolean} committable
+ */
+const configSavedText = (committable) =>
+  committable ? STORE_TEXT.config : 'Saved for the project (queue.config.json; git ignores it here, so there is nothing to commit)';
+
+/**
  * The segments of a key: walked through STANDARD, so a key under features keeps its dot ("features.plans.legal" gives
  * ["features", "plans.legal"]). A key STANDARD does not have (guidance, checksPanel.mode) is split on its dots.
  */
@@ -827,6 +835,7 @@ module.exports = {
   doctorRows,
   historyLines,
   STORE_TEXT,
+  configSavedText,
   pathOf,
   getPath,
   setPath,
