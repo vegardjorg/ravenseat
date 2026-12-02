@@ -102,7 +102,8 @@ output to that file, so read the log file of a red gate instead of running it ag
 - Precheck first, every time: `ravenseat gates --precheck` (the cheapest checks on your changed files, stops at the first red
   one, a few minutes). Only a green precheck goes on to the class's full gate below; on RED fix the first error and
   run the precheck again. TIMEOUT (exit 3) means a check was only slow: go on to the full gate.
-- While working: `ravenseat gates --quick`.
+- While working: `ravenseat gates --quick`; commit as soon as the quick gates are green, before any clean-up, so a
+  working state is never lost.
 - Before delivery, K and U: `ravenseat gates --quick --log "<folder>/gates.log"`. The orchestrator runs
   `--full` after merging.
 - Your own gate runs are informational: `ravenseat receive` runs the quick gates again on your delivered tip, so commit
@@ -113,8 +114,8 @@ one result line in a fixed format (the queue reads it with `ravenseat receive` a
 the values:
 `RESULT status=DONE|PARTIAL branch=<branch> commits=<n> migr=<first-last|-> gates=OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`,
 for example `RESULT status=DONE branch=queue/X commits=3 migr=- gates=OK probe=- ownerQuestions=0 edge=-`.
-The same line goes at the top of `track-result.md`. If the file is refused, do not try other names: put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say the file was refused. (`DONE` = done, `PARTIAL` = partial, `RED` = red, `ownerQuestions` = questions
-for the owner, `edge` = server functions that must be deployed.)
+The same line goes at the top of `track-result.md`. If the file is refused, do not try other names: put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say the file was refused. (`edge` = server functions that must be
+deployed.)
 **Report cap: the answer to the orchestrator is at most about 1,500 characters**: the RESULT line, then at most 5
 lines (owner questions with one sentence each, HIGH findings, what must be deployed, what the orchestrator must do
 while merging), then the path to `<folder>/track-result.md`. In `track-result.md`: status, branch and commits, the gate summary
