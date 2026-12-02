@@ -8,6 +8,7 @@
 //                                             that could not be read
 //   updateCommand(facts)                      how to update the copy that actually runs here (fix texts follow it)
 //   updateHow(facts)                          the same as data for the board's update steps: pin-local, scope or null
+//   scopeLines(facts)                         setup's PRECHECK line on the scope, and from user scope one INFO line
 //   setupOf(config)                           { on: doctor.installCheck, default true }
 //
 // What it reads, all under the Claude folder (lib/claudeFingerprint.js claudeDir: RAVENSEAT_CLAUDE_DIR for tests, then
@@ -233,6 +234,28 @@ function updateHow(f) {
   return null;
 }
 
+/**
+ * Setup's lines on where Ravenseat runs from (IN-4 item 1): one PRECHECK line that names the scope, and, from user scope,
+ * one INFO line that project scope is the recommended default (owner decision 2026-12-02: each project keeps its own
+ * version, and a project without a queue loads nothing) with the guide's section.
+ * Friction: none. Two lines of setup output: they cost 0 tokens, stop nothing and change nothing, so they are on, and
+ * there is no settings row (setup output, like the git prechecks).
+ * @returns {string[]}
+ */
+function scopeLines(f) {
+  const r = f?.running;
+  if (!r?.root) return [];
+  if (r.pinLocal) return [`PRECHECK: Ravenseat runs from the pinned copy in ${r.pinLocal} (ravenseat pin-local), only in this project.`];
+  if (!r.scope) return [`PRECHECK: Ravenseat runs from ${r.root}, not from an install Claude Code lists (for example --plugin-dir).`];
+  const line = `PRECHECK: Ravenseat runs from the ${r.scope}-scope install (${r.key})${r.scope === 'user' ? ', so it loads in every project' : ''}.`;
+  if (r.scope !== 'user') return [line];
+  return [
+    line,
+    'INFO: project scope is recommended: each project keeps its own version and a project without a queue loads nothing. ' +
+      'See "Which scope?" in docs/queue/guide.md for the commands. This stops nothing; setup goes on.',
+  ];
+}
+
 /** The settings line that turns one install off for this folder only. */
 const offLine = (key) => `"enabledPlugins": { "${key}": false } in .claude/settings.local.json`;
 
@@ -305,4 +328,4 @@ function doctorRows(f, { cli = 'ravenseat' } = {}) {
   return out;
 }
 
-module.exports = { SCOPES, setupOf, readFacts, updateCommand, pinnedUpdate, updateHow, doctorRows };
+module.exports = { SCOPES, setupOf, readFacts, updateCommand, pinnedUpdate, updateHow, scopeLines, doctorRows };

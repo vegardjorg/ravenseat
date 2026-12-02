@@ -24,18 +24,21 @@ instead, and the part that does it.
 
 ## Install
 
-As a Claude Code plugin (recommended). The easiest way: paste this into Claude Code and let it run the commands (it
-asks first): *"Install the Ravenseat plugin for me: run `claude plugin marketplace add vegardjorg/ravenseat` and then
-`claude plugin install ravenseat@ravenseat`, then `claude plugin marketplace update ravenseat` and
-`claude plugin update ravenseat@ravenseat`."* Or open a terminal yourself (Windows: Windows key, type `PowerShell`,
-Enter; Mac: Cmd+Space, type `Terminal`, Enter) and run these commands, one at a time:
+As a Claude Code plugin (recommended), in the project that uses it (project scope, the recommended default; see
+[Which scope?](#which-scope)). The easiest way: open Claude Code in the project, paste this and let it run the commands
+(it asks first): *"Install the Ravenseat plugin for this project: in this project's folder, run
+`claude plugin marketplace add vegardjorg/ravenseat --scope project` and then
+`claude plugin install ravenseat@ravenseat --scope project`, then `claude plugin marketplace update ravenseat` and
+`claude plugin update ravenseat@ravenseat --scope project`."* Or open a terminal yourself (Windows: Windows key, type
+`PowerShell`, Enter; Mac: Cmd+Space, type `Terminal`, Enter), go to the project's folder (`cd <your project folder>`)
+and run these commands, one at a time:
 
 ```
-claude plugin marketplace add vegardjorg/ravenseat
+claude plugin marketplace add vegardjorg/ravenseat --scope project
 ```
 
 ```
-claude plugin install ravenseat@ravenseat
+claude plugin install ravenseat@ravenseat --scope project
 ```
 
 Then these two, which fetch the newest marketplace copy and bring the plugin up to date:
@@ -45,7 +48,7 @@ claude plugin marketplace update ravenseat
 ```
 
 ```
-claude plugin update ravenseat@ravenseat
+claude plugin update ravenseat@ravenseat --scope project
 ```
 
 Had Ravenseat installed before? `install` says it is already installed and keeps the old version, and `marketplace add`
@@ -54,13 +57,57 @@ does not refresh the copy it already has. Run the two update commands.
 `marketplace add` adds this repository as a place to get plugins from; `install` installs Ravenseat. It then works in the
 terminal and in the Claude desktop app. `claude plugin list` shows it. After install or update, restart Claude Code in
 a terminal; in the desktop app, start a new session (or restart the app), since a running session keeps the old skills
-and agents. Inside
-Claude Code in a terminal, `/plugin marketplace add vegardjorg/ravenseat` and `/plugin install ravenseat@ravenseat` do
-the same; in the desktop app `/plugin` only opens the plugin settings page, so use the terminal there.
+and agents. Inside Claude Code in a terminal, `/plugin marketplace add vegardjorg/ravenseat` and
+`/plugin install ravenseat@ravenseat` do the same (pick "Install for all collaborators on this repository (project
+scope)"); in the desktop app `/plugin` only opens the plugin settings page, so use the terminal there.
 
-For one project only, run `claude plugin install ravenseat@ravenseat --scope project` in a terminal in that project. That limits
-the plugin. The marketplace entry still goes in your user settings unless `claude plugin marketplace add` also gets
-`--scope project`.
+### Which scope?
+
+Claude Code installs a plugin at one of three scopes. Your queue is per project whichever you pick
+(`queue.config.json` and the data folder live in the project), so the scope decides which Ravenseat version loads
+where, not which queue you get.
+
+| Scope | Who gets it | Written to | Committed |
+|---|---|---|---|
+| `project` (recommended) | everyone who works in this repository | `.claude/settings.json` | yes |
+| `local` | only you, only in this repository | `.claude/settings.local.json` | no (git-ignored) |
+| `user` | only you, in every project | `~/.claude/settings.json` | no |
+
+- **Project** is the default here: each project keeps its own version and updates when it is ready, and a project
+  without a queue pays nothing (no skill list in context, no hooks starting). `claude plugin marketplace add
+  vegardjorg/ravenseat --scope project` writes the marketplace under `extraKnownMarketplaces` in `.claude/settings.json`
+  and `install --scope project` turns the plugin on there, so a teammate who clones the repository is offered both.
+- **Local** suits a shared repository where your teammates do not use Ravenseat: project scope would commit the choice
+  for everyone. Use `--scope local` on both commands.
+- **User** is for someone who wants it everywhere: leave out `--scope` (user is Claude Code's default).
+
+**From a global install to project only.** Uninstall the user-scope copy first, then install per project:
+
+```
+claude plugin uninstall ravenseat@ravenseat --scope user
+```
+
+Then, in each project that uses it, the two `--scope project` commands above. Your queue data stays.
+
+**Keep the global copy, but turn it off in one project** (without uninstalling it): add this to that project's
+`.claude/settings.local.json`, then run `/reload-plugins` (or start a new session):
+
+```
+"enabledPlugins": { "ravenseat@ravenseat": false }
+```
+
+**A pinned copy kept inside the project** (its own version, read straight from a folder in the project):
+`ravenseat pin-local` copies the running plugin to `.ravenseat/plugin/` without Ravenseat's own tests and fixtures,
+writes a marketplace named `ravenseat-<folder>` (the name `ravenseat` is taken by your own marketplace), and prints the
+`claude plugin marketplace add ./.ravenseat --scope local` and `claude plugin install ravenseat@ravenseat-<folder>
+--scope local` commands to run. Both copies are named `ravenseat`, so turn a global copy off in that project with the
+`enabledPlugins` line above. `--yes` adds `/.ravenseat/` to `.git/info/exclude` (without it, the command prints the line;
+`.gitignore` is the alternative for everyone who clones). `--dir <folder>` picks another folder. To update it, run
+`pin-local --refresh` from the newer Ravenseat (the update banner gives the exact command); a refresh replaces
+`.ravenseat/plugin/` as a whole, so keep your own edits outside that folder.
+
+`ravenseat doctor` lists every install, says which are on in this folder, and warns when a user-scope install and a
+project- or local-scope one are both on here, with the line that removes or turns off one.
 
 Installed the old `cq` plugin? Swap it in a terminal (add `--scope project` to the first and last if you installed it for one
 project; your queue data stays). Then open Claude Code in the project, ask it to run `ravenseat setup --overwrite --settings`

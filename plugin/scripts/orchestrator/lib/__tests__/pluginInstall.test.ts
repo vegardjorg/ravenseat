@@ -261,6 +261,25 @@ describe('the plugin install section', () => {
     expect(PI.pinnedUpdate(facts)).toBe(cmd);
   });
 
+  // IN-4 item 1: setup's PRECHECK names the scope it runs from; from user scope one INFO line recommends project scope.
+  it('setup names the scope; from user scope one INFO line points to "Which scope?"', () => {
+    const u = fixture({ installs: [{ key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' }] });
+    const user = PI.scopeLines(u.facts('ravenseat@ravenseat:user'));
+    expect(user).toHaveLength(2);
+    expect(user[0]).toMatch(/^PRECHECK: Ravenseat runs from the user-scope install \(ravenseat@ravenseat\)/);
+    expect(user[1]).toMatch(/^INFO: project scope is recommended/);
+    expect(user[1]).toContain('Which scope?');
+    expect(user[1]).toContain('stops nothing');
+    for (const scope of ['project', 'local']) {
+      const f = fixture({ installs: [{ key: 'ravenseat@ravenseat', scope, version: '0.20.0', projectPath: 'HERE' }] });
+      const lines = PI.scopeLines(f.facts(`ravenseat@ravenseat:${scope}`));
+      expect(lines).toEqual([expect.stringMatching(new RegExp(`^PRECHECK: Ravenseat runs from the ${scope}-scope install`))]);
+    }
+    // A copy Claude Code does not list (for example --plugin-dir): named, no INFO.
+    const loose = PI.readFacts({ env: { RAVENSEAT_CLAUDE_DIR: u.dir, CLAUDE_PLUGIN_ROOT: pluginAt(path.join(u.dir, 'loose'), '0.20.0') }, projectDir: u.project });
+    expect(PI.scopeLines(loose)).toEqual([expect.stringContaining('not from an install Claude Code lists')]);
+  });
+
   it('missing files: one INFO, never WARN or FAIL', () => {
     const dir = tempDir('pi-empty-');
     const project = tempDir('pi-project-');

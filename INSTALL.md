@@ -3,9 +3,11 @@
 These instructions are written TO Claude Code. The user has downloaded this repository and asked you to install it
 into their project. Follow the steps in order, and ask the user where a step says ASK. Do not push anything.
 
-This is the vendored install: everything is copied into the project. The recommended way is the Claude Code plugin
-(in a terminal: `claude plugin marketplace add vegardjorg/ravenseat`, then `claude plugin install ravenseat@ravenseat`,
-then `/ravenseat:setup` in Claude Code).
+This is the vendored install: everything is copied into the project. The recommended way is the Claude Code plugin at
+project scope (in a terminal in the project's folder: `claude plugin marketplace add vegardjorg/ravenseat --scope project`,
+then `claude plugin install ravenseat@ravenseat --scope project`, then `/ravenseat:setup` in Claude Code). The other
+scopes, and a pinned copy kept in the project (`ravenseat pin-local`, git-ignored, nothing to commit), are in "Which
+scope?" in `plugin/docs/guide.md`.
 If the user has not chosen, ASK which they want before you copy anything.
 
 ## 0. Check the prerequisites

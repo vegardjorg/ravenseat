@@ -15,6 +15,9 @@ Extra instructions from the user: **$ARGUMENTS** (empty = none).
 - `ravenseat setup --dry` starts with a `PRECHECK:` line when the folder is not a git repo, has no commit, or has no
   git identity. ASK the owner once with that line, and on a yes run only what it names (`git init`, `git config
   user.name` and `user.email` in this repo, never `--global`, and a first commit). Setup never does these itself.
+- A `PRECHECK:` line also names the scope Ravenseat runs from. From user scope an `INFO:` line follows: project scope
+  is recommended (see "Which scope?" in `docs/queue/guide.md`). Tell the user in one sentence and go on; it stops
+  nothing, and you never run `claude plugin` commands for them.
 - `ravenseat help` works. If `ravenseat` is not found, the plugin's `bin/` folder is not on PATH in this shell: use
   `node "${CLAUDE_PLUGIN_ROOT}/scripts/orchestrator/ravenseat.mjs"` instead of `ravenseat` in every step below.
 - If `queue.config.json` already exists and `ravenseat setup --dry` does not say it is `still on the example values`,
