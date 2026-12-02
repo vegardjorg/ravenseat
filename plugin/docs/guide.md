@@ -86,7 +86,9 @@ project files older than the plugin, such as the mission template your agents ge
 [how it works](#how-it-works) says how to replace them). The board shows a banner when a new version is out, with the steps, and
 `ravenseat show` and `ravenseat doctor` say it in one line for those who do not use the board (`ravenseat update dismiss`
 hides a version; turn the check off with `"updates": { "check": false }`, see [board](board.md#update-banner)). To try it without installing:
-`claude --plugin-dir <path-to-this-repo>/plugin`.
+`claude --plugin-dir <path-to-this-repo>/plugin`. Keep that copy outside your project if you can; if it sits inside
+the project folder, add that folder (for example `ravenseat/`) to the excludes of your own vitest, jest, eslint and tsc
+(a wide `include`), or they pick up Ravenseat's own tests and can hang.
 
 Without the plugin system you can copy everything into the project instead ("vendored" install): open Claude Code in
 your project and say *Install Ravenseat from `<path-to-this-repo>`; follow its INSTALL.md*. See
