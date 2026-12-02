@@ -249,12 +249,14 @@ function logRun({ kind, ran, failed, durationSec, exit, timedOut = false, waitSe
     const FSRC = require('./lib/findingSources.js');
     const warn = (l) => console.error(l);
     const logFindings = kind !== 'precheck' && evidenceWanted().wanted;
-    if (row.failed.length && logFindings) FSRC.record(() => FSRC.fromTimeRow(row), { warn });
+    // The stage (GF-1): this run knows where it ran (a track's worktree, or the main checkout's quick gates at merge).
+    const stage = FSRC.gateStage({ mainTree: inMainTree(), kind });
+    if (row.failed.length && logFindings) FSRC.record(() => FSRC.fromTimeRow(row, { stage }), { warn });
     // A green run after a flaky rerun (lib/trackFlaky.js): the flakyGate row ravenseat cost Flow counts, with the track.
     if (exit === 0 && flaky.length && sha) {
       const flakyRow = require('./lib/eventRows.js').flakyGateRow({ tip: sha, commands: flaky, source: `track gate (${kind})`, task: track });
       TL.appendRows(file, flakyRow);
-      if (logFindings) FSRC.record(() => FSRC.fromTimeRow(flakyRow), { warn });
+      if (logFindings) FSRC.record(() => FSRC.fromTimeRow(flakyRow, { stage }), { warn });
     }
   } catch {
     // error-ignored: the time log is for measurement; the gate's result is what matters

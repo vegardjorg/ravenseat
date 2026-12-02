@@ -79,6 +79,23 @@ const SOURCES = Object.freeze([
   'post-merge',
   'test-weakening',
 ]);
+/**
+ * The stage of the pipeline that caught the finding (GF-1), in pipeline order. Each source in lib/findingSources.js sets
+ * the one it knows; a source that cannot tell writes null, never a guess. Old rows have no field and stay valid when read.
+ * Why: without a stage no catch funnel can be counted (which stage catches what, what only review caught, what slipped
+ * past green gates). Friction: none, it only adds a field to rows that are written anyway (0 tokens, no setting).
+ */
+const STAGES = Object.freeze([
+  'track-gate',
+  'pre-check',
+  'merge-gate',
+  'test-after-merge',
+  'ci',
+  'review',
+  'fix-round',
+  'qa',
+  'post-merge',
+]);
 /** The sources that have a failure signature (lib/failureSignature.js): the gates and CI. */
 const SIGNATURE_SOURCES = Object.freeze(['gate', 'ci', 'base-gate']);
 const SEVERITIES = Object.freeze(['H', 'M', 'L']);
@@ -263,7 +280,7 @@ function disposition(v) {
 
 /**
  * Builds and validates one row (see THE ROW in the header). Throws an Error naming the field on anything invalid.
- * @param {object} input  class, caught_by, severity, excerpt (required); files, line, task, round, item, cause_task,
+ * @param {object} input  class, caught_by, severity, excerpt (required); stage, files, line, task, round, item, cause_task,
  *   signature, disposition, fixed_by, test_added, fix, guard, class_source, confidence, time, id (optional)
  * @param {{ now?: number, seq?: number, normalizeClass?: (id: string) => string,
  *   modules?: { id: string, paths: string[] }[] }} [o]
@@ -329,6 +346,7 @@ function makeRow(input, { now = Date.now(), seq, normalizeClass, modules } = {})
     confidence: oneOf('confidence', x.confidence, CONFIDENCES, 'high'),
     where: { files, line, area: areaOf(files, modules) },
     caught_by: caughtBy,
+    stage: oneOf('stage', x.stage, STAGES, null),
     severity: x.severity,
     task: token('task', x.task),
     round,
@@ -542,6 +560,7 @@ module.exports = {
   FILE_NAME,
   EXCERPT_MAX,
   SOURCES,
+  STAGES,
   SIGNATURE_SOURCES,
   REJECT_REASONS,
   TEST_VERDICTS,

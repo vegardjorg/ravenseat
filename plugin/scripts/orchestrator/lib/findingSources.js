@@ -19,6 +19,14 @@
 // flaky command or an unproven test is L (logged, not counted), the rest M. A fix without a proven red test (step 6,
 // lib/fixTests.js) is M: its row carries the verdict on test_added and the status "fixed without test".
 //
+// The stage (GF-1, lib/findingLog.js STAGES) is set by each builder from what it already knows, never guessed:
+//   track-gate        what ravenseat checks on the delivered track tip at receive (its own gate run in the track's
+//                     worktree, the done command at receive, red on base, the secret scan, the test-weakening check);
+//   merge-gate        the merge's own gate run in the main checkout, the done command at merge, the base gate;
+//   test-after-merge  the quick gates rerun after a merge (the flaky check's source "quick gates after a merge");
+//   ci, qa, post-merge  the CI watch, a QA deviation, a fix link; review and fix-round are set by lib/reviewItems.js.
+// A gate or flaky row of the time log does not say where it ran, so its stage comes from the caller (gates.mjs knows,
+// gateStage) and is null without it. A GATE line and a `ravenseat finding` name no catching stage: null.
 // The builders are pure and return finding log inputs (or [] / null when there is nothing to log); record() is the only
 // part with I/O. Used by: gates.mjs, cli/ciWatch.mjs, cli/baseHealth.mjs, cli/merge.mjs, cli/finding.mjs, cli/tasks.mjs,
 // cli/taskEdit.mjs, cli/owner.mjs. Tested in lib/__tests__/findingSources.test.ts.
@@ -60,10 +68,26 @@ function place(where) {
   return m ? { files: [m[1]], line: Number(m[2]) } : { files: [s], line: null };
 }
 
+/** A stage the caller passed, or null (makeRow refuses anything outside the list). */
+const stageOf = (o) => (typeof o?.stage === 'string' && o.stage ? o.stage : null);
+
+/**
+ * The stage of a gate run from where it ran: a track's worktree is track-gate, the quick gates in the main checkout
+ * (the merge's gates step) merge-gate. The full gate before a batch push in the main checkout, or an unknown place, is
+ * null: no stage of the list fits it, and a guess would skew the funnel.
+ * @param {{ mainTree?: boolean|null, kind?: string|null }} x
+ */
+function gateStage({ mainTree = null, kind = null } = {}) {
+  if (mainTree === false) return 'track-gate';
+  if (mainTree === true && kind === 'quick') return 'merge-gate';
+  return null;
+}
+
 /** The rows for one red `gate` row of the time log: one per red command, with the inspection queue's signature. */
-function fromGateRow(row) {
+function fromGateRow(row, o2 = {}) {
   return FS.fromGateRow(row).map((o) => ({
     caught_by: 'gate',
+    stage: stageOf(o2),
     severity: SEVERITY.gate,
     class: 'other',
     signature: o.id,
@@ -74,13 +98,17 @@ function fromGateRow(row) {
 }
 
 /** The rows for one `flakyGate` row: one per command. The base gate's runs are `base-gate`, a track's are `gate`. */
-function fromFlakyRow(row) {
+function fromFlakyRow(row, o2 = {}) {
   if (row?.event !== 'flakyGate' || !Array.isArray(row.commands)) return [];
   const base = /^(base gate|quick gates after a merge)/.test(str(row.source));
+  // The base gate's two sources say where they ran; a track gate's label does not (gates.mjs passes the stage).
+  const stage =
+    stageOf(o2) ?? (/^base gate/.test(str(row.source)) ? 'merge-gate' : /^quick gates after a merge/.test(str(row.source)) ? 'test-after-merge' : null);
   return row.commands
     .filter((c) => str(c))
     .map((c) => ({
       caught_by: base ? 'base-gate' : 'gate',
+      stage,
       severity: SEVERITY.flaky,
       class: 'other',
       excerpt: `flaky: ${str(c)} was red, then green on a rerun on the same commit`,
@@ -97,6 +125,7 @@ function fromCiRow(row) {
   if (row?.event !== 'ciWatch' || row.verdict !== 'check') return [];
   return FS.fromCiRow(row).map((o) => ({
     caught_by: 'ci',
+    stage: 'ci',
     severity: SEVERITY.ci,
     class: 'other',
     signature: o.id,
@@ -107,10 +136,15 @@ function fromCiRow(row) {
   }));
 }
 
-/** The rows for a time log row the gates, CI or the flaky check wrote ([] for every other row). */
-function fromTimeRow(row) {
-  if (row?.event === 'gate') return fromGateRow(row);
-  if (row?.event === 'flakyGate') return fromFlakyRow(row);
+/**
+ * The rows for a time log row the gates, CI or the flaky check wrote ([] for every other row). `stage`: where the run
+ * was, when the caller knows (gateStage); CI and the base gate's flaky rows know their own.
+ * @param {object} row
+ * @param {{ stage?: string|null }} [o]
+ */
+function fromTimeRow(row, o = {}) {
+  if (row?.event === 'gate') return fromGateRow(row, o);
+  if (row?.event === 'flakyGate') return fromFlakyRow(row, o);
   if (row?.event === 'ciWatch') return fromCiRow(row);
   return [];
 }
@@ -125,6 +159,7 @@ function baseFix({ run, causeId = null, madeRedBy = null }) {
   const excerpt = FS.gateExcerpt({ command, output: (run?.tail ?? []).join('\n'), timedOut: !!run?.timedOut });
   return {
     caught_by: 'base-gate',
+    stage: 'merge-gate',
     severity: SEVERITY.baseGate,
     class: 'other',
     signature: FS.signatureId(command, excerpt),
@@ -138,16 +173,19 @@ function baseFix({ run, causeId = null, madeRedBy = null }) {
 /**
  * The row for a red done command (done_when) at receive or merge, or null when it was green. A tampered run is H: the
  * command changed the git hooks or the config.
- * @param {{ id: string, command: string, run: object, tamperReason?: string|null }} x
+ * `step` is where it ran (receive or merge, cli/merge/evidence.mjs runDoneCommand); without it the stage is null.
+ * @param {{ id: string, command: string, run: object, tamperReason?: string|null, step?: string|null }} x
  */
-function doneCheck({ id, command, run, tamperReason = null }) {
+function doneCheck({ id, command, run, tamperReason = null, step = null }) {
   if (run?.ok) return null;
+  const stage = step === 'receive' ? 'track-gate' : step === 'merge' ? 'merge-gate' : null;
   if (tamperReason) {
-    return { caught_by: 'done-check', severity: SEVERITY.tampered, class: 'other', excerpt: `tampered: ${tamperReason}`, task: id };
+    return { caught_by: 'done-check', stage, severity: SEVERITY.tampered, class: 'other', excerpt: `tampered: ${tamperReason}`, task: id };
   }
   const excerpt = FS.gateExcerpt({ command, output: (run?.tail ?? []).join('\n'), timedOut: !!run?.timedOut });
   return {
     caught_by: 'done-check',
+    stage,
     severity: SEVERITY.doneCheck,
     class: 'other',
     excerpt: excerpt ? `done command: ${excerpt}` : 'done command: red',
@@ -169,6 +207,7 @@ function redOnBase({ id, record, fix = null, task = null }) {
     const added = FT.testAdded(record);
     return {
       caught_by: 'red-on-base',
+      stage: 'track-gate',
       severity: SEVERITY.fixWithoutTest,
       class: 'other',
       excerpt: `fix without test: red on base says ${v}, so nothing shows the fix works`,
@@ -185,6 +224,7 @@ function redOnBase({ id, record, fix = null, task = null }) {
   const files = (record.files ?? []).map((f) => f?.path).filter(Boolean);
   return {
     caught_by: 'red-on-base',
+    stage: 'track-gate',
     severity: v === 'unproven' ? SEVERITY.redOnBaseUnproven : SEVERITY.redOnBaseTipRed,
     class: 'other',
     excerpt:
@@ -211,6 +251,7 @@ function secretFound({ id, found }) {
   const count = Number.isInteger(found.count) ? found.count : hits.length;
   return {
     caught_by: 'secret-scan',
+    stage: 'track-gate',
     severity: SEVERITY.secret,
     class: 'other',
     excerpt: `${count} secret hit(s) at receive${rules.length ? ` (rules: ${rules.join(', ')})` : ''}`,
@@ -268,6 +309,7 @@ function testWeakening({ id, weak }) {
   const files = [...new Set([...deleted, ...markers, ...emptied].map((x) => x?.path).filter((p) => typeof p === 'string' && p))];
   return {
     caught_by: 'test-weakening',
+    stage: 'track-gate',
     severity: SEVERITY.testWeakening,
     class: 'other',
     excerpt: `test weakening: ${parts.join(', ')}`,
@@ -301,6 +343,7 @@ function fixLinks({ id, fixes }) {
     .filter((c) => str(c) && c !== id)
     .map((c) => ({
       caught_by: 'post-merge',
+      stage: 'post-merge',
       severity: SEVERITY.fixes,
       class: 'other',
       excerpt: `fix task ${id} fixes ${c}, a defect after merge`,
@@ -313,6 +356,7 @@ function fixLinks({ id, fixes }) {
 function qaDeviation({ id, fixId }) {
   return {
     caught_by: 'qa',
+    stage: 'qa',
     severity: SEVERITY.qa,
     class: 'other',
     excerpt: `QA deviation on ${id}, fix task ${fixId}`,
@@ -393,6 +437,7 @@ function record(inputs, { root = null, warn = (l) => console.log(l), append = nu
 module.exports = {
   SEVERITY,
   WAIT_MS,
+  gateStage,
   fromGateRow,
   fromFlakyRow,
   fromCiRow,

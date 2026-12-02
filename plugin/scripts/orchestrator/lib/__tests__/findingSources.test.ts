@@ -206,6 +206,39 @@ describe('record', () => {
     }
   });
 
+  it('each source sets the stage it knows, and null where it cannot tell (GF-1)', () => {
+    const gate = { event: 'gate', track: 'A', failed: ['npm test'] };
+    // A gate row alone does not say where it ran: null. The caller that knows passes it.
+    expect(row(S.fromGateRow(gate)[0]).stage).toBeNull();
+    expect(row(S.fromTimeRow(gate, { stage: 'track-gate' })[0]).stage).toBe('track-gate');
+    expect(S.gateStage({ mainTree: false })).toBe('track-gate');
+    expect(S.gateStage({ mainTree: true, kind: 'quick' })).toBe('merge-gate');
+    // The full gate before a batch push in the main checkout is no stage of the list; a guess would be wrong.
+    expect(S.gateStage({ mainTree: true, kind: 'full' })).toBeNull();
+    expect(S.gateStage({})).toBeNull();
+    const flaky = (source: string) => row(S.fromFlakyRow({ event: 'flakyGate', commands: ['npm test'], source })[0]).stage;
+    expect(flaky('base gate')).toBe('merge-gate');
+    expect(flaky('quick gates after a merge')).toBe('test-after-merge');
+    expect(flaky('track gate (quick)')).toBeNull();
+    expect(row(S.fromFlakyRow({ event: 'flakyGate', commands: ['npm test'], source: 'track gate (quick)' }, { stage: 'track-gate' })[0]).stage).toBe('track-gate');
+    const ci = { event: 'ciWatch', verdict: 'check', sha: 'abc1234', failures: [{ name: 'ci: CI / test / Run', excerpt: 'FAIL' }] };
+    expect(row(S.fromCiRow(ci)[0]).stage).toBe('ci');
+    expect(row(S.baseFix({ run: { failed: 'npm test', tail: [] } })).stage).toBe('merge-gate');
+    const red = { ok: false, tail: ['Error: x'] };
+    expect(row(S.doneCheck({ id: 'A', command: 'npm test', run: red, step: 'receive' })).stage).toBe('track-gate');
+    expect(row(S.doneCheck({ id: 'A', command: 'npm test', run: red, step: 'merge' })).stage).toBe('merge-gate');
+    expect(row(S.doneCheck({ id: 'A', command: 'npm test', run: red })).stage).toBeNull();
+    expect(row(S.redOnBase({ id: 'A', record: { verdict: 'tip-red', files: [] } })).stage).toBe('track-gate');
+    expect(row(S.secretFound({ id: 'A', found: { hits: [{ file: 'a.ts', line: 1, rule: 'r' }] } })).stage).toBe('track-gate');
+    const weak = { deleted: [{ path: 'src/a.test.ts', movedTo: null }], markers: [], emptied: [] };
+    expect(row(S.testWeakening({ id: 'A', weak })).stage).toBe('track-gate');
+    // A GATE line names a bug fixed now that was caught at some earlier point; a finding is a track's own note.
+    expect(row(S.gateLine({ id: 'G', gate: { where: 'a.ts:1', class: 'x', text: 't' } })).stage).toBeNull();
+    expect(row(S.finding({ title: 't' })).stage).toBeNull();
+    expect(row(S.fixLinks({ id: 'F', fixes: ['A'] })[0]).stage).toBe('post-merge');
+    expect(row(S.qaDeviation({ id: 'A', fixId: 'A-QA1' })).stage).toBe('qa');
+  });
+
   it('a failed write or build gives one WARNING and never throws', () => {
     const warn: string[] = [];
     const boom = () => {

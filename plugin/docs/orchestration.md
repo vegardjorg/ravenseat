@@ -877,6 +877,14 @@ and runs in the main checkout. A track's own runs of `ravenseat gates` in its wo
 purpose before a fix, red while half done), so they add no row; the time log still counts every run. This was decided
 as recommended to keep the log quiet, and can be reversed.
 
+**The stage.** Every row also names the stage of the pipeline that caught it (`stage`): `track-gate` (what ravenseat
+checks on the delivered tip at receive: its gate run in the track's worktree, the done command, red on base, the
+secret scan, test weakening), `merge-gate` (the merge's quick gates in the main checkout, the done command at merge, the
+base gate), `test-after-merge` (the quick gates rerun after a merge), `ci`, `review` (round 1), `fix-round` (a later
+round), `qa` and `post-merge` (a `fixes` link); `pre-check` is in the list for rows logged from outside. A source that
+cannot tell writes null, never a guess: a GATE line, `ravenseat finding`, and a flaky track gate row read back without
+its run. Rows from before the field have none and are read as they are.
+
 **The class comes from a rule first.** When a row is made, a rule register (`failure-rules.json` in the plugin) gives
 it a class from what the source already saw, with `class_source: rule`. No agent and no extra run is involved. The
 rules are tried in this order, and the first that matches wins:

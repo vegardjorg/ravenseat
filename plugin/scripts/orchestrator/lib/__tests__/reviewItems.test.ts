@@ -208,6 +208,14 @@ describe('the round and the finding log row', () => {
     });
   });
 
+  it('the stage is review in round 1 and fix-round after a fix round (GF-1)', () => {
+    const first = { id: 'A', review_items: R.mergeItems([], itemsOf(REPORT, 'reviewer-security', 1), { now: NOW }).items };
+    expect(R.logInput(first, first.review_items[0]).stage).toBe('review');
+    const later = { id: 'A', review_items: R.mergeItems([], itemsOf(REPORT, 'reviewer-security', 2), { now: NOW }).items };
+    expect(R.logInput(later, later.review_items[0]).stage).toBe('fix-round');
+    expect(R.logInput(first, { ...first.review_items[0], round: null }).stage).toBeNull();
+  });
+
   it('the hints name only the signals that lifted this reviewer in (lib/failureRules.js)', () => {
     const o = { id: 'A', review_signals: { at: NOW, hits: ['raw-sql', 'mine'] }, review_items: R.mergeItems([], itemsOf(REPORT, 'reviewer-security', 2), { now: NOW }).items };
     const x = o.review_items[1];

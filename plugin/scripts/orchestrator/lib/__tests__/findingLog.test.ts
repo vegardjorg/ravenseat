@@ -54,6 +54,7 @@ describe('makeRow', () => {
       confidence: 'high',
       where: { files: ['src/api/save.ts'], line: 42, area: 'src/api' },
       caught_by: 'review:reviewer-security',
+      stage: null,
       severity: 'M',
       task: 'ARCH-7',
       round: 2,
@@ -90,6 +91,14 @@ describe('makeRow', () => {
     for (const c of ['gate', 'ci', 'base-gate', 'done-check', 'red-on-base', 'secret-scan', 'gate-line', 'finding', 'qa', 'owner', 'post-merge', 'test-weakening']) {
       expect(FL.makeRow({ class: '-', caught_by: c, severity: 'H', excerpt: 'x' }).caught_by).toBe(c);
     }
+  });
+
+  it('keeps the stage of the pipeline (GF-1): one of the fixed list or null, never a guess', () => {
+    for (const st of FL.STAGES) expect(FL.makeRow(review({ stage: st })).stage).toBe(st);
+    expect(FL.STAGES).toEqual(['track-gate', 'pre-check', 'merge-gate', 'test-after-merge', 'ci', 'review', 'fix-round', 'qa', 'post-merge']);
+    expect(FL.makeRow(review()).stage).toBeNull();
+    expect(FL.makeRow(review({ stage: null })).stage).toBeNull();
+    expect(() => FL.makeRow(review({ stage: 'somewhere' }))).toThrow(/stage/);
   });
 
   it('keeps item and round to review and signature to gate and CI', () => {
@@ -209,6 +218,18 @@ describe('append and read', () => {
   it('reads nothing, without an error, before the first write', () => {
     expect(FL.read(root)).toEqual({ rows: [], warnings: [] });
     expect(FL.read(root, { includeArchive: true })).toEqual({ rows: [], warnings: [] });
+  });
+
+  it('reads an old row without a stage as it is, with no warning (GF-1)', () => {
+    const old = { ...FL.makeRow(review(), { now: NOW, seq: 1 }) };
+    delete old.stage;
+    fs.mkdirSync(path.dirname(FL.fileOf(root)), { recursive: true });
+    fs.writeFileSync(FL.fileOf(root), `${JSON.stringify(old)}\n`);
+    const { rows, warnings } = FL.read(root);
+    expect(warnings).toEqual([]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].stage).toBeUndefined();
+    expect(FL.append(root, review({ stage: 'review' }), { now: NOW }).id).toBe('F-2');
   });
 
   it('skips a broken line with a warning and reads the rest', () => {

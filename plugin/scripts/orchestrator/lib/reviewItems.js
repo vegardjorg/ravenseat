@@ -337,6 +337,8 @@ function logInput(o, x, { signalReviewers = null } = {}) {
   return {
     rule_hints: { signals },
     caught_by: `review:${x.reviewer}`,
+    // The stage (GF-1): round 1 is the first review, a later round the review after a fix round; no round, no guess.
+    stage: Number.isInteger(x.round) ? (x.round > 1 ? 'fix-round' : 'review') : null,
     severity: x.severity,
     class: x.class ?? 'other',
     class_source: 'agent',
