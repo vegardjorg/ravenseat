@@ -134,6 +134,21 @@ describe('the drain is visible in one line (show, pulse-check, after-compact)', 
   });
 });
 
+describe('the board shows the drain as it shows a pause (read only)', () => {
+  it('"Next up" stops with the drain line and starts nothing', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const B = require('../lib/queueBoard.js');
+    const q = { limits: { maxConcurrent: 2 }, tasks: [task('T1')], drain: { since: '2026-12-02T10:00:00.000Z', reason: 'owner break' } };
+    const n = B.nextUp(q, {});
+    expect(n.stop).toBe('drain');
+    expect(n.text).toContain('Queue drained since 2026-12-02 10:00 UTC (owner break)');
+    expect(n.startable).toEqual([]);
+    expect(n.whenAvailable).toEqual([]);
+    const { drain: _d, ...open } = q;
+    expect(B.nextUp(open, {}).stop).toBeNull();
+  });
+});
+
 describe('ravenseat pause --drain and resume', () => {
   it('pause --drain stores the drain in the queue file; next, fill and start start nothing; start --force does', () => {
     const p = project([task('T1'), task('T2')]);
