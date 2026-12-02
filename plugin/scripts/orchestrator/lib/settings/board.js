@@ -146,6 +146,12 @@ const ROWS = Object.freeze([
     'remind: the orchestrator lists each owner question in the chat and ends each round with "N waiting on you", ' +
     'never a blocking dialog while anything can run. dialog: it asks with a dialog as soon as a question appears.',
     { choices: ['remind', 'dialog'] }),
+  // Owner requirement 2026-12-02 (IN-17 #3b). Friction: none; it only shapes the text of ravenseat decide and adds a few
+  // lines per question. brief by default, since the owner answers the list in bulk and each number must map to an id.
+  row('ownerQuestions.format', 'board', 'choice', 'Owner question format',
+    'brief: ravenseat decide numbers each item as "<n>. [<id>] <context>" with Question: and Recommendation: lines, ' +
+    'and ends with how to answer in bulk ("as recommended", "all except 2; 2: ..."). plain: the list as before.',
+    { choices: ['brief', 'plain'] }),
   row('board.port', 'board', 'integer', 'Board port',
     'The local port the board listens on (2000 by default). Change it when another program already uses that port.'),
   row('board.title', 'board', 'text', 'Board title', 'The title in the board\'s header and browser tab.'),

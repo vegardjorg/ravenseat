@@ -84,8 +84,38 @@ export function decisionJson(inbox, { listening = false, ravenseat = CLI, baseRe
   };
 }
 
-/** The list as text lines (what `ravenseat decide` prints). */
-export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CLI } = {}) {
+/** The closing line of the brief format (IN-17): how the owner answers the whole list at once. */
+export const BULK_ANSWER_LINE = 'Answer "as recommended", or for example "all except 2; 2: <your answer>".';
+/** What the brief format says for an item with nothing recommended; such an item is never applied in bulk. */
+export const NO_RECOMMENDATION = 'none, needs your call';
+
+/**
+ * The three head lines of an item in the brief format (ownerQuestions.format "brief", IN-17), so the owner can answer
+ * in bulk and every answer maps to an id: "<n>. [<id>] <context>", "Question: …", "Recommendation: …". The context is
+ * what it is and why it is asked (for a question: its kind, the tasks waiting on it and what the answer unlocks).
+ */
+function briefHead(x) {
+  const recommendedOption = x.options.find((o) => o.recommended);
+  if (x.verb === 'decide')
+    return [
+      `${x.nr}. [${x.id}] ${x.kindName ?? 'Question'}${x.waiting?.length ? ` for ${x.waiting.join(', ')}` : ''}: ${x.impact_line}`,
+      `   Question: ${x.title}`,
+      `   Recommendation: ${x.recommendation ?? NO_RECOMMENDATION}`,
+    ];
+  return [
+    `${x.nr}. [${x.id}] ${x.heading ?? x.verb.toUpperCase()} ${x.title}: ${x.impact_line}`,
+    `   Question: ${x.options.map((o) => o.label).join(' or ')}?`,
+    `   Recommendation: ${recommendedOption?.label ?? x.recommendation ?? NO_RECOMMENDATION}`,
+  ];
+}
+
+/**
+ * The list as text lines (what `ravenseat decide` prints). `format`: "brief" (default, ownerQuestions.format) heads
+ * each item with briefHead and ends with BULK_ANSWER_LINE; "plain" is the output from before IN-17. Friction: brief
+ * stops nothing and adds a few lines per question.
+ */
+export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CLI, format = 'brief' } = {}) {
+  const brief = format !== 'plain';
   const out = [];
   if (j.base_red) out.push(j.base_red, '');
   if (j.held_back) out.push(...L.heldBackLines(j.held_back), '');
@@ -99,7 +129,8 @@ export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CL
     );
     for (const x of j.items.slice(0, max)) {
       out.push('');
-      out.push(cut(`${x.nr}. ${x.heading ?? x.verb.toUpperCase()}  ${x.id}  ${x.title}`, width));
+      if (brief) out.push(...briefHead(x).map((l) => cut(l, width)));
+      else out.push(cut(`${x.nr}. ${x.heading ?? x.verb.toUpperCase()}  ${x.id}  ${x.title}`, width));
       // The card fields (section 6.1 of plans/autonomi-nivaa-utredning.md), in the board's order: the category, the
       // recommendation, what each answer leads to, then why it is asked. An old post has none of the new lines.
       if (x.verb === 'decide' && x.categoryTitle) out.push(`   Category: ${x.categoryTitle}`);
@@ -109,11 +140,11 @@ export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CL
         out.push(cut(`   ${x.danger.badge ? `${x.danger.badge}. ` : ''}${x.danger.text}`, width));
         for (const d of x.danger.disagree) out.push(cut(`   ${d}`, width));
       }
-      if (x.verb === 'decide' && x.recommendation) out.push(cut(`   Recommendation: ${x.recommendation}`, width));
+      if (!brief && x.verb === 'decide' && x.recommendation) out.push(cut(`   Recommendation: ${x.recommendation}`, width));
       if (x.ifYes) out.push(cut(`   ${DEC.IF_YES_LABEL}: ${x.ifYes}`, width));
       if (x.ifNo) out.push(cut(`   ${DEC.IF_NO_LABEL}: ${x.ifNo}`, width));
       if (x.background) out.push(cut(`   Why: ${x.background}`, width));
-      out.push(`   ${x.impact_line}`);
+      if (!brief) out.push(`   ${x.impact_line}`); // brief: already in the head line
       for (const c of x.context) out.push(`   ${c}`);
       x.options.forEach((o, i) => {
         // "As recommended" already says it; a recommended choice of a question reads "As recommended: <choice>".
@@ -133,6 +164,7 @@ export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CL
       }
     }
     if (j.items.length > max) out.push('', `... and ${j.items.length - max} more (${ravenseat} decide --json for all).`);
+    if (brief) out.push('', BULK_ANSWER_LINE);
   }
   if (j.decided.length) out.push('', `Decided today: ${j.decided.length} (${ravenseat} decide --today).`);
   if (j.decided_for_you?.length) {
@@ -192,5 +224,6 @@ export function cmdDecide() {
     return;
   }
   const max = Number(val('--max'));
-  console.log(decisionLines(j, { max: Number.isInteger(max) && max > 0 ? max : Infinity }).join('\n'));
+  const format = CONFIG.ownerQuestions?.format === 'plain' ? 'plain' : 'brief';
+  console.log(decisionLines(j, { max: Number.isInteger(max) && max > 0 ? max : Infinity, format }).join('\n'));
 }

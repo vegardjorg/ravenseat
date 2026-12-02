@@ -953,8 +953,10 @@ const STANDARD = Object.freeze({
   compact: { focus: true },
   // Owner questions (IN-17, CLAUDE.queue.md "Orchestrator rules", contextGuard.afterCompactText). mode: remind = one
   // chat line each and the "N waiting on you" line, never a blocking dialog while anything can run; dialog = ask with
-  // the dialog as soon as a question appears. remind stops nothing, so it is the default.
-  ownerQuestions: { mode: 'remind' },
+  // the dialog as soon as a question appears. remind stops nothing, so it is the default. format: brief = `ravenseat
+  // decide` prints "<n>. [<id>] <context>", Question:, Recommendation: and one bulk-answer line (cli/decide.mjs);
+  // plain = the output from before. brief stops nothing and adds a few lines per question, so it is on.
+  ownerQuestions: { mode: 'remind', format: 'brief' },
   // The update check (lib/queueUpdate.js): a plain GET of the published plugin.json at most once per 24 hours, sending
   // nothing about you. The board shows a banner; `ravenseat show` and `ravenseat doctor` one line (cli/update.mjs; show
   // only reads the cache and refreshes it in the background). false turns it off, and so does the old name

@@ -75,7 +75,9 @@ describe('ravenseat decide', () => {
     const before = readFileSync(join(folder, 'queue.json'), 'utf8');
     const out = run('decide');
     expect(out).toContain('Waiting on you: 3 decisions, most impact first');
-    expect(out).toContain('1. DECIDE  Q-1  Which vendor?');
+    // IN-17 #3b: the brief format is the default (ownerQuestions.format); the plain head line is tested below.
+    expect(out).toContain('1. [Q-1] ');
+    expect(out).toContain('   Question: Which vendor?');
     expect(out).toContain('As recommended: Vendor B');
     expect(out).not.toContain('(recommended) (recommended)');
     expect(out).toContain('ravenseat approve T-5 --by owner');
@@ -188,6 +190,55 @@ describe('the board switches (the Cloud tab comes with the module)', () => {
     run('board-setting', 'cloud', 'off');
     expect(queue().board.showCloud).toBe(false);
     expect(() => run('board-setting', 'cloud', 'maybe')).toThrow();
+  });
+});
+
+// IN-17 #3b: the owner answers in bulk ("as recommended", "all except 2; 2: ..."), so the text list is numbered with the
+// id next to the number, one context line, Question: and Recommendation:, and one closing line. ownerQuestions.format
+// plain gives the old output.
+describe('ravenseat decide: the brief question format (IN-17)', () => {
+  const lines = () => run('decide').split('\n');
+
+  it('brief (default): "<n>. [<id>] <context>", Question:, Recommendation:, and the closing line', () => {
+    const out = lines();
+    const head = out.findIndex((l) => l.startsWith('1. [Q-1] '));
+    expect(out[head]).toMatch(/^1\. \[Q-1\] .*T-1.*unlocks 2 tasks/);
+    expect(out[head + 1]).toBe('   Question: Which vendor?');
+    expect(out[head + 2]).toBe('   Recommendation: Vendor B');
+    // The other kinds of decision follow the same three lines, with their recommended option.
+    const two = out.findIndex((l) => l.startsWith('2. [T-5] '));
+    expect(out[two]).toContain('Add export');
+    expect(out[two + 1]).toBe('   Question: Approve or Decline?');
+    expect(out[two + 2]).toBe('   Recommendation: Approve');
+    // The recommendation is said once, and the per-option commands are still there.
+    expect(out.filter((l) => l.includes('Recommendation: Vendor B')).length).toBe(1);
+    expect(out.join('\n')).toContain('ravenseat resolve Q-1 --choice 2 --by owner');
+    expect(out).toContain('Answer "as recommended", or for example "all except 2; 2: <your answer>".');
+  });
+
+  it('a question with no recommendation says so (never applied in bulk)', () => {
+    const q = queue();
+    q.question['Q-1'] = { type: 'question', text: 'Which vendor?' };
+    writeFileSync(join(folder, 'queue.json'), JSON.stringify(q));
+    const out = lines();
+    const head = out.findIndex((l) => l.startsWith('1. [Q-1] '));
+    expect(out[head + 2]).toBe('   Recommendation: none, needs your call');
+  });
+
+  it('ownerQuestions.format plain: the output as before, no closing line', () => {
+    const cfg = join(folder, 'queue.config.json');
+    writeFileSync(cfg, JSON.stringify({ ownerQuestions: { format: 'plain' } }));
+    const out = execFileSync(process.execPath, [QUEUE, 'decide'], { env: { ...env(), QUEUE_CONFIG: cfg }, encoding: 'utf8' });
+    expect(out).toContain('1. DECIDE  Q-1  Which vendor?');
+    expect(out).not.toContain('Answer "as recommended"');
+    expect(out).not.toContain('[Q-1]');
+  });
+
+  it('the setting: STANDARD brief, a choice row brief|plain', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const R = require('../settingsRegistry.js');
+    expect(KK.STANDARD.ownerQuestions.format).toBe('brief');
+    expect(R.rowFor('ownerQuestions.format')?.choices).toEqual(['brief', 'plain']);
   });
 });
 
