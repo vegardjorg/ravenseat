@@ -40,6 +40,7 @@ const REQUIRES = Object.freeze({
   'testWeakening.focusStop': ['testWeakening.enabled'],
   'testWeakening.findingLog': ['testWeakening.enabled'],
   'testWeakening.markers': ['testWeakening.enabled'],
+  'testWeakening.silentSkip': ['testWeakening.enabled'],
   // cli/merge.mjs: no decision signal is read when off, so the thresholds have nothing to count.
   'decisionSignals.deleteMin': ['decisionSignals.enabled'],
   'decisionSignals.bigDiffLines': ['decisionSignals.enabled'],

@@ -153,6 +153,8 @@ const STANDARD = Object.freeze({
   // CI cards first when a guard's kind is not run in CI, and the INFO line names a gate guard with 0 runs after
   // idleGuardDays (0 is off). All on: none of them stops work or runs a command. The old switch idleGuardInfo is no key
   // here any more, but false in a file still turns the line off (resolveOwn, lib/findingRepeats.js LEGACY).
+  // fixtureCheck (GF-4): one doctor INFO row for active gate guards with no red fixture file (guards fixture <id> <path>).
+  // On: existence only, 0 tokens, never runs a fixture or stops anything. false = no row.
   learning: {
     repeats: true,
     windowDays: 90,
@@ -168,6 +170,7 @@ const STANDARD = Object.freeze({
     quickGateCard: true,
     ciParityLift: true,
     idleGuardDays: 7,
+    fixtureCheck: true,
   },
   // The batch push threshold (lib/pushBatch.js; `ravenseat push-check`, the push guard, the board). Every push of baseBranch
   // runs the whole CI, so pushes come in batches of MERGED TASKS (merges through ravenseat merge not yet on <remote>).
@@ -641,8 +644,9 @@ const STANDARD = Object.freeze({
   // focusStop: a focus marker (.only, fit, fdescribe) on an added line stops `merge` (--allow-focus overrides, logged);
   // false = only the warning. findingLog: what the check finds also becomes a row in the finding log (source
   // test-weakening, class test-weakening), so a weakened test counts when the same failure comes back. On by default: it
-  // prints nothing and stops nothing; false = no row.
-  testWeakening: { enabled: true, focusStop: true, findingLog: true, testPaths: [], markers: [] },
+  // prints nothing and stops nothing; false = no row. silentSkip (GF-4): an added JS/TS test whose body returns before its
+  // first assertion or only logs is one more part of the same warning. On: text only, 0 tokens, never a stop; false = off.
+  testWeakening: { enabled: true, focusStop: true, findingLog: true, silentSkip: true, testPaths: [], markers: [] },
   // Decision signals at receive (lib/decisionSignals.js, phase 1 of the question level study): a new package, a migration
   // or schema file, at least deleteMin deleted non-test files, and unstated choices (a change of at least bigDiffLines
   // lines without Assumptions, or owner question text with ownerQuestions=0). One SIGNALS line, a record on the task,

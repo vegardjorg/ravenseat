@@ -68,6 +68,8 @@ const FC = require('./failureClasses.js');
 // CI cards and never lights the red marker (section 3.9), and the idle line is INFO. 7 days is the plan's; 0 turns the
 // idle line off. idleGuardDays is the one row for it (0x L2): the old switch idleGuardInfo is no row any more, but false
 // in a file still turns the line off (LEGACY below), and setupOf still gives idleGuardInfo for the code that reads it.
+// fixtureCheck (GF-4): one doctor INFO row for active gate guards with no red fixture on disk (cli/inspection.mjs
+// fixtureDoctorLine). On: it reads the registry and checks files exist, 0 tokens, never runs a fixture, never a stop.
 const DEFAULTS = Object.freeze({
   repeats: true,
   windowDays: 90,
@@ -83,8 +85,9 @@ const DEFAULTS = Object.freeze({
   quickGateCard: true,
   ciParityLift: true,
   idleGuardDays: 7,
+  fixtureCheck: true,
 });
-const ONOFF = ['repeats', 'guardFailedMarker', 'proposals', 'dbProbes', 'recipeDamping', 'quickGateCard', 'ciParityLift'];
+const ONOFF = ['repeats', 'guardFailedMarker', 'proposals', 'dbProbes', 'recipeDamping', 'quickGateCard', 'ciParityLift', 'fixtureCheck'];
 const NUMBERS = ['windowDays', 'areaRepeats', 'projectRepeats', 'recipeMinProposals', 'recipeMinProposalsDb'];
 /** Whole numbers where 0 is off. */
 const ZERO_OFF = ['idleGuardDays'];

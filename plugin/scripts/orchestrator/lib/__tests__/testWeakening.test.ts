@@ -329,3 +329,36 @@ describe('a test file emptied of assertions (red team RT-08)', () => {
     expect(TW.assess(plain, {}, read({ base, tip })).emptied).toEqual([]);
   });
 });
+
+describe('an added test that cannot fail (silent skip, GF-4)', () => {
+  const file = 'src/a.test.ts';
+  const silent = (lines: string[], setup: object = {}, f = file, removed: string[] = []) =>
+    (TW.assess(patch(f, lines, removed), setup) as unknown as { silent?: { path: string; why: string; name: string }[] }).silent ?? [];
+
+  it('warns on a return before the first assertion, and on a body with only logging', () => {
+    expect(silent(["it('reads the row', () => {", '  if (!process.env.DB) return;', '  expect(read()).toBe(1);', '});'])).toEqual([
+      expect.objectContaining({ path: file, why: 'early return', name: 'reads the row' }),
+    ]);
+    expect(silent(["test('a block', async () => {", '  if (!ready) {', '    return;', '  }', '  expect(1).toBe(1);', '});'])).toHaveLength(1);
+    expect(silent(["it('one line', () => { return; });"])).toHaveLength(1);
+    expect(silent(["it('logs', () => {", '  console.log(read());', '  console.info(', '    "x",', '  );', '});'])).toEqual([
+      expect.objectContaining({ why: 'only logging', name: 'logs' }),
+    ]);
+    const r = TW.assess(patch(file, ["it('logs', () => {", '  console.log(read());', '});']));
+    expect(TW.summaryLine(r)).toBe('WARN test weakening: 1 silent test (returns or only logs before any assertion) (see 00-package.md)');
+    expect(TW.packageSection(r).join('\n')).toContain("- silent test (only logging) in `src/a.test.ts`: test 'logs'");
+  });
+
+  it('no warning for a return after an assertion, a guard clause in a helper, a nested callback or a moved test', () => {
+    expect(silent(["it('a', () => {", '  expect(f()).toBe(1);', '  if (x) return;', '});'])).toEqual([]);
+    expect(silent(['function setup() {', '  if (!db) return;', '  db.init();', '}'])).toEqual([]);
+    expect(silent(["it('b', () => {", '  [1].forEach((n) => { if (n) return; });', '  expect(1).toBe(1);', '});'])).toEqual([]);
+    expect(silent(["it('c', () => {", '  console.log(1);', '  run();', '});'])).toEqual([]);
+    expect(silent(["it('asserts nothing in its name', () => {", '  expect(1).toBe(1);', '});'])).toEqual([]);
+    // Moved (the head line was removed elsewhere), cut by a context line, outside a test file, or switched off.
+    expect(silent(["it('m', () => {", '  return;', '});'], {}, file, ["it('m', () => {"])).toEqual([]);
+    expect(silent(["it('open', () => {", '  return;'])).toEqual([]);
+    expect(silent(["it('d', () => {", '  return;', '});'], {}, 'src/a.ts')).toEqual([]);
+    expect(silent(["it('d', () => {", '  return;', '});'], { silentSkip: false })).toEqual([]);
+  });
+});

@@ -78,7 +78,7 @@ import { storeDoctorRows, storeJournalFix, storeJournalRows } from './store.mjs'
 import { cloudSetupFacts } from './cloud.mjs';
 import { BASELINE_CHECKS } from './doctorBaseline.mjs';
 import { REPO_CHECKS } from './doctorRepo.mjs';
-import { idleGuardLines } from './inspection.mjs';
+import { fixtureDoctorLine, idleGuardLines } from './inspection.mjs';
 import { checkTree } from './catalog.mjs';
 import { doctorNotBuilding } from './notBuilding.mjs';
 import { doctorDepsAudit } from './depsAudit.mjs';
@@ -824,6 +824,20 @@ function checkGuards() {
 }
 
 /**
+ * Gate guards with no red fixture that shows they fire (GF-4, learning.fixtureCheck; cli/inspection.mjs
+ * fixtureDoctorLine): one INFO row with the count, a few ids and the command, nothing while each has one. Only checks
+ * that the fixture file exists, never runs it. INFO only: it never stops anything.
+ */
+function checkGuardFixtures() {
+  try {
+    const line = fixtureDoctorLine({ tree: MAIN_TREE });
+    return line ? [info('fixtures', line.message, line.fix)] : [];
+  } catch {
+    return []; // error-ignored: a registry that cannot be read gives no row here (ravenseat guards shows it)
+  }
+}
+
+/**
  * The guards' own decisions (lib/guardLog.js): deny and ask per track in the last 7 days, and the overrides. And a
  * weakened setting no setting-weakened row explains (queue.config.json edited outside the CLI): shown here, logged by
  * receive. Reads only.
@@ -1006,7 +1020,7 @@ export async function cmdDoctor() {
     const journal = storeJournalFix();
     if (journal.length && !a.includes('--json')) console.log(`doctor --fix: ${journal.join('; ')}\n`);
   }
-  const every = [checkNode, checkHooks, checkConfig, checkIssues, checkState, checkStore, checkSurface, checkPushBlock, checkLock, checkWorktrees, checkBranches, checkTidy, checkProjectFiles, checkSettings, checkTaxonomy, checkCatalog, checkNotBuilding, checkDepsAudit, checkLinks, checkGuards, checkGuardDecisions, checkCanary, checkCodeMode, ...REPO_CHECKS, checkCloud, checkMachine, checkGateQueue, checkProcesses, checkBudget, checkTemp, checkCleanCopies, checkGit, checkCiCost, ...BASELINE_CHECKS, doctorKeyScan].flatMap((f) => {
+  const every = [checkNode, checkHooks, checkConfig, checkIssues, checkState, checkStore, checkSurface, checkPushBlock, checkLock, checkWorktrees, checkBranches, checkTidy, checkProjectFiles, checkSettings, checkTaxonomy, checkCatalog, checkNotBuilding, checkDepsAudit, checkLinks, checkGuards, checkGuardDecisions, checkCanary, checkCodeMode, ...REPO_CHECKS, checkCloud, checkMachine, checkGateQueue, checkProcesses, checkBudget, checkTemp, checkCleanCopies, checkGit, checkCiCost, ...BASELINE_CHECKS, doctorKeyScan, checkGuardFixtures].flatMap((f) => {
     try {
       return f();
     } catch (e) {

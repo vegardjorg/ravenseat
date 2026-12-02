@@ -127,11 +127,17 @@
   "testWeakening.markers": [
    "testWeakening.enabled"
   ],
+  "testWeakening.silentSkip": [
+   "testWeakening.enabled"
+  ],
   "decisionSignals.deleteMin": [
    "decisionSignals.enabled"
   ],
   "decisionSignals.bigDiffLines": [
    "decisionSignals.enabled"
+  ],
+  "loopHint.repeats": [
+   "loopHint.enabled"
   ],
   "gates.fixWithoutTestWarning": [
    "gates.redOnBase"
@@ -409,14 +415,18 @@
   ["testWeakening.focusStop","3b653feb2a8fca1c"],
   ["testWeakening.findingLog","48a82cf6bab41e51"],
   ["testRuns.log","da2ca560f95a7342"],
-  ["testChanged.adaptLoad","ed4cda5758533fbb"],
+  ["testChanged.adaptLoad","f6fd08ceeefca437"],
   ["testWeakening.testPaths","f76a2d3685cb6643"],
   ["testWeakening.markers","abe81a6a974d0469"],
+  ["testWeakening.silentSkip","f63a86eb4749502f"],
   ["qa.evidenceTypes","9a123ea187ddbe5a"],
   ["qa.autoTypes","9ee3dfaa4aa8e5e3"],
   ["qa.manualTypes","67edba71ac3a69eb"],
   ["qa.autoCommand","bcd28c48dd55f132"],
   ["qa.evidenceLabels","a962ae981aad2fca"],
+  ["receiveChecks.claims","7f76ab653b9c363b"],
+  ["receiveChecks.fixRoundLimits","0e1735d471629b8a"],
+  ["receiveChecks.fixRoundMaxLines","6e293ef061b58fbe"],
   ["checksPanel.mode","4f7729a0917b74d0"],
   ["checksPanel.marker","99254bcfbaca26ac"],
   ["gates.fromKnownBugs","864f5f8789cc98dd"],
@@ -442,6 +452,8 @@
   ["dependencyFiles","49c7878d55dd355d"],
   ["gitSurface","69be41ad787c7e2a"],
   ["secretScan.enabled","cd7be28599cdfa92"],
+  ["loopHint.enabled","1dedf00f218cdb60"],
+  ["loopHint.repeats","9e9d5f1400d7d73e"],
   ["injection.ownerMark","b0740262fccb9a4b"],
   ["secretScan.atReceive","f891509afb49f9fb"],
   ["secretScan.allowlist","3c43d604df6f9cf8"],
@@ -459,6 +471,7 @@
   ["guardLog.enabled","55c7bcbfb9bdeecb"],
   ["guards.secretReads","930e04410a735348"],
   ["guards.onHookFailure","3ed1761e4d0480f7"],
+  ["guards.unreadCommand","8ea0efe8a6ce9839"],
   ["redact.envValues","07453147fc4f0f15"],
   ["approvals.ask","96ace74648ceeb9a"],
   ["agentGuard.enabled","057096605c2f694f"],
@@ -562,6 +575,7 @@
   ["board.sinceLast","6e2ae0f3895cd0ee"],
   ["board.sinceLastWindow","43a278be4a3f162c"],
   ["limits.autocompact","02ef06de6154ee21"],
+  ["compact.focus","95a17b2c60651496"],
   ["board.port","7f7f8e279d7f5185"],
   ["board.title","c6631d2f52d5ae33"],
   ["board.hideKey","c3dc24a713861d82"],
@@ -619,8 +633,11 @@
   ["planBackup","d1d686cf3c16b39a"],
   ["links.addWarn","ebf0c47e4fff0784"],
   ["links.doctor","f212556b7e2983fd"],
+  ["planChecks.maxTaskMin","a3491b977d6caf75"],
+  ["planChecks.criteriaClasses","74eb6eb930110225"],
   ["stateSnapshots.enabled","3174ffdee42da3a2"],
   ["stateSnapshots.tiers","0ab2fef9122721e1"],
+  ["store.journalRecover","7465a0fa39bbe37e"],
   ["metrics.idleGapMin","647243b0cbdc05f2"],
   ["metrics.machineSampleMin","bd272cdaaa2d5775"],
   ["share.queueData","8a295ee0e9bb7b8c"],
