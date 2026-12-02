@@ -329,7 +329,12 @@ process.stdin.on('end', () => {
     const guardedTypes = agentType ? require('./lib/trackGuard.js').queueAgentTypes() : new Set();
     // Every subagent is guarded unless agentGuard excepts its type (owner decision B3, lib/agentGuard.js). agent_id is
     // only sent inside a subagent: a main session started with --agent has an agent_type and no agent_id.
-    const agentGuard = { ...require('./lib/agentGuard.js').policyOf(k), subagent: typeof p.agent.id === 'string' && p.agent.id !== '' };
+    // queueRules: agentGuard.queueRules (lib/agentGuard.js queueRulesOn), read by lib/pushGuard.js assess.
+    const agentGuard = {
+      ...require('./lib/agentGuard.js').policyOf(k),
+      queueRules: require('./lib/agentGuard.js').queueRulesOn(k),
+      subagent: typeof p.agent.id === 'string' && p.agent.id !== '',
+    };
     const guarded = isGuardedAgent(agentType, guardedTypes, agentGuard);
     // queue.config.json exists but does not parse (lib/configGuard.js, review H3): the project's base branch,
     // migration guard and deploy commands are unknown, so a push, migration or deploy shaped command gets ask (main
@@ -398,7 +403,8 @@ process.stdin.on('end', () => {
     const maybeOverride = approvalsOn && OVERRIDE_SHAPED.test(command);
     if (!gitContext && !guarded && !maybeOverride) quietExit();
     // Gate evidence (lib/gateEvidence.js): a queue agent may not record or touch it (deny; the orchestrator is free).
-    const tamper = guarded ? require('./lib/gateEvidence.js').tamperReason(command) : null;
+    // agentGuard.queueRules false lifts it with the other queue agent rules.
+    const tamper = guarded && agentGuard.queueRules ? require('./lib/gateEvidence.js').tamperReason(command) : null;
     if (tamper) answerWith('deny', `push-guard: ${tamper}`, 'state-file');
     // The main tree's control files (lib/controlFiles.js, controlFiles.guard): a queue agent's shell line that writes
     // one, or writes the git config, is denied. The plugin's own scripts are the folder this hook lives in.

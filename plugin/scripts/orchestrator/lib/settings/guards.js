@@ -255,6 +255,19 @@ const ROWS = Object.freeze([
       whyNot: 'A named type runs with the main session\'s rules: it can push and reach the network whatever it was told.',
       changes: 'The named agent types get no push, network or write guard. Doctor will list each one.',
     }),
+  // Friction: each queue agent rule of the push guard denies a call (a push, a git alias or non-builtin, a queue command
+  // outside the allow-list, a migration run, an unread or push-shaped line, a touch of the gate evidence) that the agent
+  // must rewrite or report. Default on: these are what keep a track from pushing or acting as the orchestrator. Off
+  // lifts them (lib/agentGuard.js queueRulesOn); the network and control file guards and the denial of config writers,
+  // overrides and --by owner stay, so an agent still cannot turn a guard off itself.
+  row('agentGuard.queueRules', 'guards', 'onoff', 'Queue agent rules',
+    'Queue agents never push, use no git aliases, run only the allowed queue commands, never run a migration and never ' +
+    'touch the gate evidence. Off: they get the main session\'s push rules instead.', {
+      weakens: offWeakens,
+      protects: 'A track pushing, merging or approving its own work, or running a migration, because a text told it to.',
+      whyNot: 'Off, any queue agent can push the base branch and run every queue command except the settings writers.',
+      changes: 'Queue agents are judged like the main session for pushes and queue commands. Doctor will report it.',
+    }),
   row('agentPushBlock.enabled', 'guards', 'onoff', 'Git push block in track worktrees',
     'A git pre-push hook stops a push from a track\'s worktree, also one the text guard never saw (a script the agent ran). ' +
     'It runs in front of any pre-push hook you have; your own pushes from the main checkout are not affected.', {

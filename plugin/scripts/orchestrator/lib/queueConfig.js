@@ -314,7 +314,7 @@ const STANDARD = Object.freeze({
   // decision B3): every subagent by default. except: agent types left out ("general-purpose", "myplugin:helper"; no
   // case). enabled false: only the queue's own types, as before. The queue's own types (track, track-d, the shipped
   // agents, the reviewers and helpers) are always guarded. Either change is a weakened guard (doctor names it).
-  agentGuard: { enabled: true, except: [] },
+  agentGuard: { enabled: true, except: [], queueRules: true },
   // The git pre-push hook that stops a push from a track's worktree even when the text guard never saw the command (a
   // script the agent ran; lib/agentPushBlock.js, owner decision B1). Installed by fill, start, resume and prepare-track
   // in front of any pre-push already there (husky, lefthook, your own), and removed again when this is false.
