@@ -71,18 +71,46 @@ function blockOthers(env = {}) {
   }
 }
 
-/** The thresholds, with overrides from the environment variables (invalid or empty values give the default). */
-function limits(env = {}) {
+/**
+ * The orchestrator's wind-down and hard stop from queue.config.json: contextGuard.windDownK and
+ * contextGuard.stopOrchestratorK in thousand tokens, 0 = off (Infinity: never reached). Anything else: the default.
+ * Friction: the wind-down refuses start, fill and next, and the stop blocks the owner's message; both are on by default
+ * (today's behavior) because a turn past them costs about three times one after a compaction.
+ */
+function orchestratorLimit(cfg, key, std) {
+  const v = cfg?.contextGuard?.[key];
+  if (v === 0) return Infinity;
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v * 1000 : std;
+}
+
+/** queue.config.json for limits(), or {} when there is none (never throws). */
+function configOrEmpty() {
+  try {
+    return require('./queueConfig.js').config();
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The thresholds, with overrides from the environment variables (invalid or empty values give the default). The
+ * variables win over the setting (cfg, default queue.config.json) for the wind-down and the orchestrator stop.
+ */
+function limits(env = {}, cfg = undefined) {
   const counts = (v, std) => {
     const n = Number(v);
     return Number.isFinite(n) && n > 0 ? n : std;
   };
+  const own = cfg === undefined ? configOrEmpty() : cfg;
   // No limit on the number of compactions; compaction is the default regardless of count.
   return {
     notice: counts(env.CONTEXT_WARNING, STANDARD.notice),
     stop: counts(env.CONTEXT_STOP, STANDARD.stop),
-    windDown: counts(env.CONTEXT_WIND_DOWN, STANDARD.windDown),
-    stopOrchestrator: counts(env.CONTEXT_STOP_ORCHESTRATOR, STANDARD.stopOrchestrator),
+    windDown: counts(env.CONTEXT_WIND_DOWN, orchestratorLimit(own, 'windDownK', STANDARD.windDown)),
+    stopOrchestrator: counts(
+      env.CONTEXT_STOP_ORCHESTRATOR,
+      orchestratorLimit(own, 'stopOrchestratorK', STANDARD.stopOrchestrator),
+    ),
     compact: counts(env.CONTEXT_COMPACT, STANDARD.compact),
     blockOthers: blockOthers(env),
   };
@@ -282,7 +310,8 @@ function withWindDown(cursor, { sessionId, n, now = Date.now() }) {
   };
 }
 
-const k = (n) => `${Math.round(n / 1000)}k`;
+// A limit switched off (Infinity, contextGuard.windDownK or stopOrchestratorK 0) reads "off" in the messages.
+const k = (n) => (Number.isFinite(n) ? `${Math.round(n / 1000)}k` : 'off');
 
 /** The UserPromptSubmit answer's context part, built by the client adapter (clientFor().hooks.context). */
 const promptContext = (text) => client().hooks.context('UserPromptSubmit', text);

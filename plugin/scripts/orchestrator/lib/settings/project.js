@@ -137,6 +137,12 @@ const ROWS = Object.freeze([
     'A track is told to deliver PARTIAL at its second compaction or at this context size. 0 = off (no PARTIAL message; ' +
     'the first compaction reminder stays). The TRACK_CONTEXT_WARNING variable wins.',
     { protects: 'A track that keeps going far past its context window, where every turn costs much more.' }),
+  // Friction: the block stops the owner's message (a "continue:" prefix sends it anyway). On by default at 550k (today's
+  // behavior): each turn there costs about three times one after a compaction. CONTEXT_STOP_ORCHESTRATOR wins.
+  row('contextGuard.stopOrchestratorK', 'limits', 'integer', 'Orchestrator stop (thousand tokens)',
+    'The orchestrator\'s messages are blocked from this context size until the session is compacted ("continue:" sends ' +
+    'one anyway). 0 = off. The CONTEXT_STOP_ORCHESTRATOR variable wins.',
+    { protects: 'An orchestrator session that keeps going far past compaction, where every turn costs about three times as much.' }),
 
   // ---- 3. Machine load ----
   row('limits.minFreeMemoryPct', 'load', 'integer', 'Minimum free memory (%)',

@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **The orchestrator message stop at 550k has a setting, and 0 switches it off; `CONTEXT_STOP_ORCHESTRATOR` still wins.** `contextGuard.stopOrchestratorK` `550`.
 - **The PARTIAL message to tracks (2nd compaction or 280k) has a setting, and 0 switches it off; `TRACK_CONTEXT_WARNING` still wins.** `trackContext.partialK` `280`.
 - **The track end gate (one extra turn for a track that stops with nothing delivered) can be switched off.** `trackEnd.gate` `true`.
 - **The read guard can be switched off as a whole (auto-loaded files, large and long files, the read hint); private paths closed to reading stay closed.** `readGuard.enabled` `true`.

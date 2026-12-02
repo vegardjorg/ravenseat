@@ -899,7 +899,9 @@ const STANDARD = Object.freeze({
   // Context guard (hook-context.mjs, lib/contextGuard.js). blockOtherChats: stop the message at 400k (CONTEXT_STOP) in
   // chats that are NOT the orchestrator. Default false: those chats only get the notice from 250k. The orchestrator's
   // own limits (compact, wind-down, hard stop) are not affected.
-  contextGuard: { blockOtherChats: false },
+  // stopOrchestratorK: the orchestrator's message is blocked at this many thousand tokens ("continue:" sends it anyway);
+  // 0 = off. CONTEXT_STOP_ORCHESTRATOR (tokens) wins.
+  contextGuard: { blockOtherChats: false, stopOrchestratorK: 550 },
   // The track end gate (hook-track-end.mjs, SubagentStop): a track with no own commit and no end line is sent back once
   // (one extra turn). false = off.
   trackEnd: { gate: true },

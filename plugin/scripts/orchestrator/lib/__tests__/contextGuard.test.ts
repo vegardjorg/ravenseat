@@ -196,6 +196,24 @@ describe('assess: the thresholds', () => {
     expect(KV.limits({ CONTEXT_MAX_COMPACT: '0' })).not.toHaveProperty('maxCompact');
   });
 
+  // contextGuard.stopOrchestratorK and contextGuard.windDownK (off switches, owner request 02.12): thousand tokens,
+  // 0 = off (never reached); the CONTEXT_* variables win over the setting.
+  it('stopOrchestratorK and windDownK: 0 switches the stop and the wind-down off, the env vars win', () => {
+    const L = (env: object, cfg: object) => (KV.limits as unknown as (e: object, c: object) => Record<string, number>)(env, cfg);
+    const off = L({}, { contextGuard: { stopOrchestratorK: 0, windDownK: 0 } });
+    expect(off.stopOrchestrator).toBe(Infinity);
+    expect(off.windDown).toBe(Infinity);
+    expect(L({}, { contextGuard: { stopOrchestratorK: 600, windDownK: 400 } })).toMatchObject({ stopOrchestrator: 600_000, windDown: 400_000 });
+    expect(L({}, {})).toMatchObject({ stopOrchestrator: 550_000, windDown: 350_000 });
+    expect(L({ CONTEXT_WIND_DOWN: '300000', CONTEXT_STOP_ORCHESTRATOR: '500000' }, { contextGuard: { stopOrchestratorK: 0, windDownK: 0 } }))
+      .toMatchObject({ stopOrchestrator: 500_000, windDown: 300_000 });
+    // With both off the orchestrator only gets the compact advice, never wind-down or a block.
+    const a = KV.assess({ n: 900_000, prompt: 'hello', orchestrator: true, g: off });
+    expect(a).toEqual({ action: 'compact', setWindDown: false });
+    const text = JSON.stringify(KV.hookOutput(a, { n: 900_000, orchestrator: true, g: off }));
+    expect(text).not.toMatch(/Infinity/);
+  });
+
   it('hookOutput: block only at stop; wind-down gives an instruction with the note path', () => {
     expect(
       KV.hookOutput({ action: 'none', setWindDown: false }, { n: 1, orchestrator: false }),
