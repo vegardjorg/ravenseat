@@ -144,6 +144,26 @@ describe('the finding log from the commands', () => {
     expect(p.rows()).toHaveLength(5);
   });
 
+  it('finding stats: the catch report per stage and source, text and --json, and --days (GF-2)', () => {
+    const p = setup();
+    const t = new Date(Date.now() - 86_400_000).toISOString();
+    const row = (id: string, caught_by: string, extra: object = {}) =>
+      JSON.stringify({ id, time: t, class: 'unchecked-error', caught_by, severity: 'M', excerpt: 'e', where: { files: [], line: null, area: null }, counts: true, task: 'D', ...extra });
+    fs.writeFileSync(p.logFile, [row('F-1', 'review:reviewer', { stage: 'review' }), row('F-2', 'ci')].join('\n') + '\n');
+    const gate = { time: t, event: 'gate', kind: 'quick', gates: ['lint'], failed: [], durations: { lint: 3 } };
+    fs.writeFileSync(path.join(p.folder, 'times.jsonl'), Array.from({ length: 5 }, () => JSON.stringify(gate)).join('\n') + '\n');
+    const text = p.run('finding', 'stats');
+    expect(text.code, text.error).toBe(0);
+    expect(text.out).toContain('By stage: review 1, unknown 1.');
+    expect(text.out).toContain('Only review caught (gate candidates): 1 H/M row(s): unchecked-error');
+    expect(text.out).toContain('lint: 5 runs, 15 s');
+    expect(text.out).toContain('Cannot see: 1 row(s) without a stage');
+    const json = p.run('finding', 'stats', '--json', '--days', '7');
+    expect(json.code, json.error).toBe(0);
+    expect(JSON.parse(json.out)).toMatchObject({ days: 7, total: 2, gates: { runs: 5 } });
+    expect(p.run('finding', 'stats', '--days', 'x').code).not.toBe(0);
+  });
+
   it('finding log: an external finding is one row; --from refuses a file with a half row and writes nothing (XR-2)', () => {
     const p = setup();
     const name = ['outside', 'tool'].join('-');

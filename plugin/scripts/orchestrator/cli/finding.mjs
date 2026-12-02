@@ -12,6 +12,8 @@
 //   ravenseat finding stages [--apply] [--json]
 //        the one-time stage import (GF-1): a dry run that counts the old finding log rows that can get a stage;
 //        --apply writes them as follow-up rows. Idempotent.
+//   ravenseat finding stats [--days N] [--json]
+//        the catch report (GF-2, lib/findingStats.js): per stage and source, only review, slipped past, silent gates.
 //   ravenseat finding log --source external:<name> --stage <s> --severity H|M|L --class <c> [--file] [--line] [--commit]
 //        [--task] "<summary>"   or   ravenseat finding log --from <file.jsonl>
 //        findings from a review run outside Ravenseat as finding log rows (XR-2); a half row refuses the call.
@@ -123,6 +125,36 @@ function findingStages() {
 }
 
 /**
+ * `ravenseat finding stats [--days N] [--json]` (GF-2): where problems are caught, per stage and source; which classes
+ * only review catches (gate candidates); what slipped past green track gates; which gate commands never catch anything
+ * and what they cost in time. The counting is lib/findingStats.js; this reads the finding log (with its archives), the
+ * time log's gate rows and the queue tasks (with the archive, for gate_check).
+ * Friction note: read only, 0 tokens, stops nothing, so no setting. --days defaults to 30 (lib/findingStats.js says why).
+ */
+function findingStatsCmd() {
+  const FST = require('./lib/findingStats.js');
+  const raw = val('--days');
+  const days = raw == null ? FST.DEFAULT_DAYS : Number(raw);
+  if (!Number.isInteger(days) || days < 1) die(`--days takes a whole number of days (1 or more); default ${FST.DEFAULT_DAYS}.`);
+  const now = Date.now();
+  const since = now - days * 86_400_000;
+  const { rows: findings, warnings } = require('./lib/findingLog.js').read(null, { since, includeArchive: true });
+  let gateRows = [];
+  try {
+    gateRows = require('./lib/failureSignature.js').rowsFromText(require('./lib/timeLogArchive.js').readText(TIME_LOG, { from: since }));
+  } catch {
+    // error-ignored: no time log yet; the gate part is then empty
+  }
+  const st = FST.stats({ findings, gateRows, tasks: readQueueForPlan().tasks ?? [], now, days });
+  if (a.includes('--json')) {
+    console.log(JSON.stringify({ ...st, warnings }, null, 2));
+    return;
+  }
+  for (const l of FST.lines(st)) console.log(l);
+  for (const w of warnings.slice(0, 5)) console.log(`WARNING: ${w}`);
+}
+
+/**
  * `ravenseat finding log --source external:<name> --stage <s> --severity H|M|L --class <c> [--file <f>] [--line <n>]
  * [--commit <sha>] [--task <id>] "<summary>"`, or `ravenseat finding log --from <file.jsonl>` (XR-2): findings from a
  * review run outside Ravenseat become finding log rows (lib/findingSources.js external), so repeats and statistics count
@@ -180,6 +212,7 @@ export function cmdFinding() {
   if (a[1] === 'log' || (a[1] === 'stages' && a.includes('--apply'))) refuseInTrack(`${CLI} finding ${a[1]}`);
   if (a[1] === 'list') return findingList();
   if (a[1] === 'stages') return findingStages();
+  if (a[1] === 'stats') return findingStatsCmd();
   if (a[1] === 'log') return findingLogCmd();
   const title = a[1];
   const usage = `${CLI} finding "<title>" [--detail "..."] [--task <id>] [--cause <id>[,<id>]] [--files a,b] [--project <pid>]`;
