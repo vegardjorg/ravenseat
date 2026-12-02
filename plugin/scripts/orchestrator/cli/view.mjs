@@ -88,6 +88,9 @@ export function cmdShowSummary() {
   // about 66,000 chars (about 20,000 tokens per call). `--summary` is also accepted. The full one: `show --full`.
   refuseJson();
   const queue = read();
+  // The owner's drain (IN-18), first of all: one line, so nobody starts new tracks while it is on.
+  const drain = L.drainLine(queue, CLI);
+  if (drain) console.log(drain);
   // First, so it survives when the after-compact hook trims the show output.
   const withoutAgent = L.withoutAgentLines(findWithoutAgent(queue));
   if (withoutAgent.length) console.log(`${withoutAgent.join('\n')}\n`);
@@ -143,6 +146,8 @@ export function cmdShowSummary() {
 export function cmdShow() {
   refuseJson();
   const queue = read();
+  const drain = L.drainLine(queue, CLI); // IN-18: the owner's drain, one line first (as in the short view)
+  if (drain) console.log(drain);
   const all = a.includes('--all');
   const register = queue.projects ?? {};
   const pid = val('--project');

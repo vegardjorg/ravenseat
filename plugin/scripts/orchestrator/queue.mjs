@@ -596,6 +596,10 @@
 //        focus steps and the plan entries; refuses a taken id; one changelog entry, undo takes it back)
 //   node scripts/orchestrator/queue.mjs project <pid> --delete   (only when the project has no tasks, or only cancelled
 //        ones, and no focus step or plan entry names it; otherwise it refuses with the count)
+//   node scripts/orchestrator/queue.mjs pause --drain [--reason "..."]   (IN-18: the queue-wide drain, stored in the
+//        queue file: fill, next and start start nothing new (exit 15; start --force on the owner's word passes it);
+//        receive, review, merge, fix rounds and continuations go on; pulse-check says "drained: nothing running" once)
+//   node scripts/orchestrator/queue.mjs resume   (no id: lifts the drain; resume <id> is the fix round below)
 //   node scripts/orchestrator/queue.mjs show [--all] [--project <pid>] [--grouped]   (--grouped: project → feature → tasks)
 //   node scripts/orchestrator/queue.mjs pickable [--label visual] [--project <pid>] [--max-min N]
 //   node scripts/orchestrator/queue.mjs pick <id> --by "<who>" [--force]   (a person/session does the task: own branch and, if any,
@@ -927,7 +931,7 @@
 // Exit codes: 0 ok, 1 error, 3 empty queue (state), 4 the daily budget is used up (next, start), 5 night pause (next,
 // start), 6 the orchestrator is in windDown (next, start, fill) or the queue has changed since the preview
 // (--expect-changed), 7 the machine is full (the load guard; next, start, fill), 10 TIMEOUT (wait), 13 ACTION
-// (pulse-check; 2 is its usage error).
+// (pulse-check; 2 is its usage error), 15 the queue is drained (pause --drain; next, start, fill; resume lifts it).
 //
 // Task fields (see queueLogic.validate): id, title, domain, class (K|D|D+|U), mission (path to a track description
 // or the text itself), value (1-10, default 5), content_min (min for a K track, default 30), migr_tens (number of
@@ -1133,8 +1137,13 @@ if (command === 'init') {
   (await import('./cli/orchestrator.mjs')).cmdOrchestrator();
 } else if (command === 'deliveries') {
   (await import('./cli/merge.mjs')).cmdDeliveries();
+} else if (command === 'resume' && a.length === 1) {
+  // Bare `resume` lifts the queue-wide drain (IN-18); `resume <id> ...` is the fix round or continuation below.
+  (await import('./cli/projects.mjs')).cmdResumeQueue();
 } else if (command === 'resume') {
   (await import('./cli/run.mjs')).cmdResume();
+} else if (command === 'pause') {
+  (await import('./cli/projects.mjs')).cmdPause();
 } else if (command === 'attempt') {
   (await import('./cli/attempt.mjs')).cmdAttempt();
 } else if (command === 'cloud-package') {
@@ -1201,7 +1210,7 @@ if (command === 'init') {
   die(
     'Use: ravenseat <init|add|approve|ask|show|next|start|set|edit|resolve|resolutions|question|limit|state|trackFile|' +
       'projects|project|edit-many|pickable|pick|deliver|release|qa|external|orchestrator|cloud|cloud-package|batch|' +
-      'area|areas|focus|park|continue|rank|undo|classify|plan|fill|receive|merge|info|explain|activeOnes|next-migr|migr|' +
+      'area|areas|focus|park|continue|pause|rank|undo|classify|plan|fill|receive|merge|info|explain|activeOnes|next-migr|migr|' +
       'capacity|schedule|compact|diagnose|doctor|instructions|machine|heavy|finding|cost|handover|deliveries|resume|attempt|follow|triage|wait|decide|unlock|surface|catalog|owner-log|settings|wiring|review-item|issues|pr|release-notes|pulse-check|since> ...  (see the top of the file)',
     command ? 1 : 0,
   );

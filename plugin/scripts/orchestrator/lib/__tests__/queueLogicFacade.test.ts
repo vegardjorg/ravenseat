@@ -70,6 +70,10 @@ const EXPORTS = [
   'addFocusStep', 'removeFocusStep',
   // Rename and delete of a project (IN-8: ravenseat project <pid> --rename / --delete).
   'renameProject', 'deleteProject',
+  // The queue-wide drain (IN-18: ravenseat pause --drain / resume).
+  'EXIT_DRAIN', 'drainOf', 'drainLine', 'drainGuard',
+  // The load guard's hard floor with no track running (IN-14 #51; the list missed it).
+  'idleFloorFor',
 ];
 
 describe('queueLogic.js facade', () => {

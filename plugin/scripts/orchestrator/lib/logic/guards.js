@@ -139,6 +139,9 @@ function startGuard(
   { now = Date.now(), force = false, cursor = null, load = null, usageLimit } = {},
 ) {
   if (force) return null;
+  // The owner's drain (IN-18) first: it is their explicit word, so it is the reason given when several stops apply.
+  const dr = drainGuard(queue);
+  if (dr) return dr;
   const ul = usageLimitGuard(now, usageLimit);
   if (ul) return ul;
   const b = budgetGuard(queue, dailyUsage);
@@ -151,6 +154,46 @@ function startGuard(
   const lg = loadGuard(queue, load);
   if (lg.stop) return { code: 7, stop: 'load', summary: lg.summary, message: lg.message, wait: lg.wait };
   return null;
+}
+
+// ---- Drain (IN-18) ---------------------------------------------------------------------------------------------
+//
+// `ravenseat pause --drain [--reason "..."]` stores { since, reason } as queue.drain (the queue file, the same store as
+// the project pause in queue.projects); `ravenseat resume` (no id) removes it. While it is set, fill, next and start
+// start nothing new (exit 15); receive, review, merge, fix rounds and continuations of running tracks go on.
+// Friction: draining stops nothing that runs, and it is off until the owner asks for it (a command, not a setting).
+
+/** The exit code while the queue is drained (0-7, 10-14, 16 and 75 are taken). */
+const EXIT_DRAIN = 15;
+
+/** The drain record, or null when the queue is not drained. */
+function drainOf(queue) {
+  const d = queue?.drain;
+  return d && typeof d === 'object' && d.since ? d : null;
+}
+
+/**
+ * The one line that says the queue is drained, or null: "Queue drained since <time> (<reason>); `ravenseat resume` to
+ * start new tracks." The time is UTC to the minute; the parentheses are left out without a reason.
+ */
+function drainLine(queue, cli = 'ravenseat') {
+  const d = drainOf(queue);
+  if (!d) return null;
+  const at = String(d.since).slice(0, 16).replace('T', ' ');
+  const why = d.reason ? ` (${d.reason})` : '';
+  return `Queue drained since ${at} UTC${why}; \`${cli} resume\` to start new tracks.`;
+}
+
+/** The start guard's stop while drained (exit 15), or null. --force passes it in startGuard, as for the project pause. */
+function drainGuard(queue, cli = 'ravenseat') {
+  const line = drainLine(queue, cli);
+  if (!line) return null;
+  return {
+    code: EXIT_DRAIN,
+    stop: 'drain',
+    summary: `the queue is drained (${cli} resume)`,
+    message: `${line} Nothing new starts (start <id> --force on the owner's word).`,
+  };
 }
 
 /**
@@ -456,6 +499,10 @@ function parseLimit(name, raw, current) {
 }
 
 module.exports = {
+  EXIT_DRAIN,
+  drainOf,
+  drainLine,
+  drainGuard,
   spaceUse,
   budgetGuard,
   parseNightWindow,

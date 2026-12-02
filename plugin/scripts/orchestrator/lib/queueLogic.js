@@ -102,6 +102,7 @@ const {
 const {
   spaceUse, budgetGuard, parseNightWindow, inNightWindow, nightGuard, startGuard, minFreeMemoryFor, idleFloorFor, loadGuard,
   allSlotsFreeMemoryFor, loadSlotsFor, loadWaitText, windDownGuard, usageLimitGuard, LIMIT_NAME, LIMIT_EXTRA, limitText, parseLimit,
+  EXIT_DRAIN, drainOf, drainLine, drainGuard,
 } = require('./logic/guards.js');
 const {
   BATCH_MEASURE, batchedError, SMALL_FIX_MIN, SMALL_LOW_VALUE, smallTaskError, batchGroups, batchId, batchSuggestion,
@@ -212,6 +213,10 @@ module.exports = {
   inNightWindow,
   nightGuard,
   startGuard,
+  EXIT_DRAIN,
+  drainOf,
+  drainLine,
+  drainGuard,
   windDownGuard,
   usageLimitGuard,
   loadGuard,
