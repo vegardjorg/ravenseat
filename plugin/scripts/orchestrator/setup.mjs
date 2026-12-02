@@ -20,7 +20,8 @@
 //   3. CLAUDE.queue.md (the queue's rules for Claude), when missing.
 //   4. .gitignore: the data folder (the configured dataFolder and timeLog too), the agents' worktrees, the personal
 //      settings and local secret files (requiredIgnores).
-//   5. --claude-md: adds the line @CLAUDE.queue.md to CLAUDE.md (creates the file when missing).
+//   5. --claude-md: adds the line @CLAUDE.queue.md to CLAUDE.md (creates the file when missing); --claude-md local
+//      to CLAUDE.local.md instead. --settings local below writes to .claude/settings.local.json the same way.
 //   6. --settings: adds the recommended settings to .claude/settings.json (1 h prompt cache for subagents, compaction
 //      at 300k, worktrees from HEAD, the status line statusline.mjs). A plugin cannot set these itself; without the flag
 //      they are only listed. A plugin install writes the status line with the plugin's absolute (versioned) path, so
@@ -299,19 +300,24 @@ export function setupProject(o) {
   // (requiredIgnores, through gitignoreEdit, which also takes out a line share on makes wrong).
   log.notes.push(gitignoreNote(writeGitignore(t, cfgNow(), { dry: o.dry })));
 
-  // 5: CLAUDE.md import line
-  const claudeMd = path.join(t, 'CLAUDE.md');
-  const hasImport =
-    fs.existsSync(claudeMd) && fs.readFileSync(claudeMd, 'utf8').split(/\r?\n/).some((l) => l.trim() === '@CLAUDE.queue.md');
-  if (hasImport) log.notes.push('CLAUDE.md: already imports CLAUDE.queue.md');
+  // 5: CLAUDE.md import line. --claude-md local (IN-2b) writes it to CLAUDE.local.md instead, for someone who keeps
+  // Ravenseat out of the shared files; either file counts as importing. A setup flag, not a setting.
+  const imports = (name) => {
+    const f = path.join(t, name);
+    return fs.existsSync(f) && fs.readFileSync(f, 'utf8').split(/\r?\n/).some((l) => l.trim() === '@CLAUDE.queue.md');
+  };
+  const importer = ['CLAUDE.md', 'CLAUDE.local.md'].find(imports);
+  if (importer) log.notes.push(`${importer}: already imports CLAUDE.queue.md`);
   else if (o.claudeMd) {
+    const name = o.claudeMd === 'local' ? 'CLAUDE.local.md' : 'CLAUDE.md';
+    const claudeMd = path.join(t, name);
     const old = fs.existsSync(claudeMd) ? fs.readFileSync(claudeMd, 'utf8') : '';
     write(claudeMd, `${old}${old && !old.endsWith('\n') ? '\n' : ''}${old ? '\n' : ''}@CLAUDE.queue.md\n`);
-    log.notes.push('CLAUDE.md: added @CLAUDE.queue.md');
-  } else log.notes.push('CLAUDE.md: does not import CLAUDE.queue.md (run again with --claude-md, or add the line yourself)');
+    log.notes.push(`${name}: added @CLAUDE.queue.md${o.claudeMd === 'local' ? ' (a personal file: setup does not add it to .gitignore)' : ''}`);
+  } else log.notes.push('CLAUDE.md: does not import CLAUDE.queue.md (run again with --claude-md, or --claude-md local for CLAUDE.local.md, or add the line yourself)');
 
   // 6: settings
-  log.notes.push(...mergeSettings(t, { dry: o.dry, keys: o.settings, hooks: o.hooks }));
+  log.notes.push(...mergeSettings(t, { dry: o.dry, keys: !!o.settings, local: o.settings === 'local', hooks: o.hooks }));
 
   // 7: --settings in a plugin install records the plugin version it set up, so the board can tell when setup has not
   // been run after a plugin update (lib/queueUpdate.js). It lives in the queue's data folder (gitignored).
@@ -565,13 +571,26 @@ export function recordSetupVersion(target, o = {}) {
  */
 export function mergeSettings(target, o = {}) {
   const fresh = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'settings.queue.json'), 'utf8'));
-  const settingsPath = path.join(target, '.claude', 'settings.json');
+  const localPath = path.join(target, '.claude', 'settings.local.json');
+  // --settings local (IN-2b, o.local; not for the vendored install, whose hooks belong in the shared file): every key
+  // goes to the personal settings.local.json, for someone who keeps Ravenseat out of the shared files. The shared
+  // settings.json is then only read, so a key it already sets is not added again. A setup flag, not a setting.
+  const inLocal = !!o.local && !o.hooks;
+  const settingsPath = inLocal ? localPath : path.join(target, '.claude', 'settings.json');
+  const fileName = inLocal ? '.claude/settings.local.json' : '.claude/settings.json';
+  const readJson = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {});
   let existing = {};
-  if (fs.existsSync(settingsPath)) {
+  try {
+    existing = readJson(settingsPath);
+  } catch (e) {
+    return [`${fileName}: could not read it as JSON (${e.message}); not changed`];
+  }
+  let sharedFile = {};
+  if (inLocal) {
     try {
-      existing = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-    } catch (e) {
-      return [`.claude/settings.json: could not read it as JSON (${e.message}); not changed`];
+      sharedFile = readJson(path.join(target, '.claude', 'settings.json'));
+    } catch {
+      // error-ignored: an unreadable shared file sets nothing, so every key is offered for the local file
     }
   }
   const changes = [];
@@ -583,14 +602,16 @@ export function mergeSettings(target, o = {}) {
   // else's is kept untouched (no subkeys merged into it).
   const isOurs = (s) => String(s?.command ?? '').includes('scripts/orchestrator/statusline.mjs');
   if (fresh.statusLine && !o.hooks) {
-    const localPath = path.join(target, '.claude', 'settings.local.json');
-    let local = null;
-    try {
-      local = fs.existsSync(localPath) ? JSON.parse(fs.readFileSync(localPath, 'utf8')) : {};
-    } catch (e) {
-      changes.push(`.claude/settings.local.json: could not read it as JSON (${e.message}); status line not set`);
+    // In local mode the local file is `existing` itself, written once at the end.
+    let local = inLocal ? existing : null;
+    if (!inLocal) {
+      try {
+        local = readJson(localPath);
+      } catch (e) {
+        changes.push(`.claude/settings.local.json: could not read it as JSON (${e.message}); status line not set`);
+      }
     }
-    const shared = existing.statusLine;
+    const shared = inLocal ? sharedFile.statusLine : existing.statusLine;
     const own = local?.statusLine;
     if (!local) {
       /* said above */
@@ -598,13 +619,18 @@ export function mergeSettings(target, o = {}) {
       changes.push('statusLine: kept your own (the queue status line is scripts/orchestrator/statusline.mjs)');
     } else {
       const command = `node "${path.join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'statusline.mjs').split(path.sep).join('/')}"`;
-      if (own?.command !== command || shared !== undefined) {
+      // In local mode the shared file is left as it is; the local status line wins over it.
+      if (own?.command !== command || (!inLocal && shared !== undefined)) {
         wanted.push(`statusLine=${command} (in .claude/settings.local.json)`);
         if (o.keys) {
           local.statusLine = { ...fresh.statusLine, ...shared, ...own, command };
-          delete existing.statusLine;
-          fs.mkdirSync(path.dirname(localPath), { recursive: true });
-          fs.writeFileSync(localPath, JSON.stringify(local, null, 2) + '\n');
+          if (!inLocal) {
+            delete existing.statusLine;
+            if (!o.dry) {
+              fs.mkdirSync(path.dirname(localPath), { recursive: true });
+              fs.writeFileSync(localPath, JSON.stringify(local, null, 2) + '\n');
+            }
+          }
         }
       }
     }
@@ -623,18 +649,20 @@ export function mergeSettings(target, o = {}) {
   }
   for (const [key, val] of Object.entries(fresh)) {
     if (key.startsWith('_') || key.startsWith('$') || key === 'hooks' || key === 'statusLine') continue; // comments; hooks below
-    if (existing[key] === undefined) {
+    // A key counts as set when this file or (local mode) the shared file sets it.
+    const set = existing[key] !== undefined ? existing[key] : sharedFile[key];
+    if (set === undefined) {
       wanted.push(`${key}=${JSON.stringify(val)}`);
       if (o.keys) existing[key] = val;
-    } else if (typeof val === 'object' && !Array.isArray(val) && typeof existing[key] === 'object') {
+    } else if (typeof val === 'object' && !Array.isArray(val) && typeof set === 'object') {
       for (const [k, v] of Object.entries(val))
-        if (existing[key][k] === undefined) {
+        if (existing[key]?.[k] === undefined && sharedFile[key]?.[k] === undefined) {
           wanted.push(`${key}.${k}=${JSON.stringify(v)}`);
-          if (o.keys) existing[key][k] = v;
+          if (o.keys) (existing[key] ??= {})[k] = v;
         }
     }
   }
-  if (wanted.length) changes.push(o.keys ? `added ${wanted.join(', ')}` : `recommended, not set (use --settings): ${wanted.join(', ')}`);
+  if (wanted.length) changes.push(o.keys ? `added ${wanted.join(', ')}` : `recommended, not set (use --settings, or --settings local for .claude/settings.local.json): ${wanted.join(', ')}`);
   if (o.hooks) {
     // A hook is identified by the queue script it runs (hook-x.mjs), whether it is written in shell form
     // (`command` is the whole command line) or in exec form (`command` is "node" and the script is in `args`).
@@ -692,7 +720,7 @@ export function mergeSettings(target, o = {}) {
     if (before == null || before.replace(/\r\n/g, '\n') !== next)
       fs.writeFileSync(settingsPath, before?.includes('\r\n') ? next.replace(/\n/g, '\r\n') : next);
   }
-  return [`.claude/settings.json: ${changes.length ? changes.join('; ') : 'nothing to add'}`];
+  return [`${fileName}: ${changes.length ? changes.join('; ') : 'nothing to add'}`];
 }
 
 // ---- command line (not when imported by install.mjs) ----
@@ -706,9 +734,11 @@ if (isMain) {
   const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--ci', '--target', '--data-folder'];
   const unknown = [...flags].filter((f) => !known.includes(f));
   if (unknown.length) {
-    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md] [--settings] [--ci] [--data-folder <dir>] [--target <dir>]`);
+    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local]] [--ci] [--data-folder <dir>] [--target <dir>]`);
     process.exit(2);
   }
+  // --settings local and --claude-md local: the personal files instead of the shared ones (setupProject).
+  const localOr = (flag) => (!flags.has(flag) ? false : args[args.indexOf(flag) + 1] === 'local' ? 'local' : true);
   if (flags.has('--update') && flags.has('--overwrite')) {
     console.error('setup: --update merges your copies with the plugin, --overwrite replaces them. Pick one.');
     process.exit(2);
@@ -745,8 +775,8 @@ if (isMain) {
       dry: flags.has('--dry'),
       overwrite: flags.has('--overwrite'),
       update: flags.has('--update'),
-      claudeMd: flags.has('--claude-md'),
-      settings: flags.has('--settings'),
+      claudeMd: localOr('--claude-md'),
+      settings: localOr('--settings'),
       ci: flags.has('--ci'),
     });
   } catch (e) {

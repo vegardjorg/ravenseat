@@ -31,6 +31,8 @@ Show the plan first: `ravenseat setup --dry`. Then ASK the user two things in on
   apply to the whole project, so it is the user's call.
 
 Then run `ravenseat setup` with `--claude-md` and/or `--settings` for what the user said yes to. Nothing existing is replaced.
+A user who keeps Ravenseat local (out of the shared files) gets `--claude-md local` (the line goes to `CLAUDE.local.md`)
+and `--settings local` (`.claude/settings.local.json`); offer that as the third answer.
 When the user wants the queue's data somewhere else than `scripts/.queue/` (for example `.ravenseat/data`), add
 `--data-folder <dir>` to both runs: a new `queue.config.json` gets it, and `.gitignore` and `setup-base/` use it at once.
 These are setup flags, not settings.
@@ -168,7 +170,7 @@ git add queue.config.json docs/queue CLAUDE.queue.md .gitignore
 git commit -m "chore: set up the Ravenseat work queue" -- queue.config.json docs/queue CLAUDE.queue.md .gitignore
 ```
 
-Add `CLAUDE.md` and `.claude/settings.json` to both lists when step 1 changed them, and
+Add `CLAUDE.md` and `.claude/settings.json` to both lists when step 1 changed them (never the `local` files), and
 `.github/workflows/ravenseat-gates.yml` when `ravenseat setup --ci` wrote it. Do not push unless the user asks.
 
 ## 6. Tell the user how to start

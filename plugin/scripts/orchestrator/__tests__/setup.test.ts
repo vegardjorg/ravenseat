@@ -605,3 +605,59 @@ describe('setup.mjs --data-folder and a config still on the example values', () 
     expect(readFileSync(join(target, 'queue.config.json'), 'utf8')).toBe(before);
   });
 });
+
+// IN-2b #15: someone who keeps Ravenseat local gets the settings in .claude/settings.local.json and the import line in
+// CLAUDE.local.md. The default (true) stays the shared files.
+describe('setup.mjs --settings local and --claude-md local', () => {
+  let target: string;
+  const before = process.env.QUEUE_FOLDER;
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-local-'));
+    delete process.env.QUEUE_FOLDER;
+  });
+  afterEach(() => {
+    rmSync(target, { recursive: true, force: true });
+    if (before === undefined) delete process.env.QUEUE_FOLDER;
+    else process.env.QUEUE_FOLDER = before;
+  });
+  const shared = () => join(target, '.claude', 'settings.json');
+  const local = () => join(target, '.claude', 'settings.local.json');
+
+  it('--settings local writes the keys and the status line to settings.local.json, and no settings.json', () => {
+    mkdirSync(join(target, '.claude'));
+    writeFileSync(local(), JSON.stringify({ permissions: { allow: ['Bash(ls)'] } }));
+    const notes = setupProject({ target, settings: 'local' }).notes.join(' | ');
+    expect(existsSync(shared())).toBe(false);
+    const l = JSON.parse(readFileSync(local(), 'utf8'));
+    expect(l.permissions).toEqual({ allow: ['Bash(ls)'] });
+    expect(l.statusLine.command).toContain('statusline.mjs');
+    expect(l.autoCompactWindow).toBeDefined();
+    expect(notes).toContain('.claude/settings.local.json: added');
+    // A second run has nothing to add.
+    expect(setupProject({ target, settings: 'local' }).notes.join(' | ')).toContain('.claude/settings.local.json: nothing to add');
+  });
+
+  it('--settings local leaves a key the shared settings.json already sets', () => {
+    mkdirSync(join(target, '.claude'));
+    writeFileSync(shared(), JSON.stringify({ autoCompactWindow: 123 }));
+    const before = readFileSync(shared(), 'utf8');
+    setupProject({ target, settings: 'local' });
+    expect(readFileSync(shared(), 'utf8')).toBe(before);
+    expect(JSON.parse(readFileSync(local(), 'utf8')).autoCompactWindow).toBeUndefined();
+  });
+
+  it('--settings (default) still writes settings.json', () => {
+    setupProject({ target, settings: true });
+    expect(JSON.parse(readFileSync(shared(), 'utf8')).autoCompactWindow).toBeDefined();
+  });
+
+  it('--claude-md local writes CLAUDE.local.md and leaves CLAUDE.md alone; either file counts as importing', () => {
+    writeFileSync(join(target, 'CLAUDE.md'), '# Project\n');
+    const notes = setupProject({ target, claudeMd: 'local' }).notes.join(' | ');
+    expect(readFileSync(join(target, 'CLAUDE.md'), 'utf8')).toBe('# Project\n');
+    expect(readFileSync(join(target, 'CLAUDE.local.md'), 'utf8')).toBe('@CLAUDE.queue.md\n');
+    expect(notes).toContain('CLAUDE.local.md: added @CLAUDE.queue.md');
+    expect(setupProject({ target, claudeMd: true }).notes.join(' | ')).toContain('CLAUDE.local.md: already imports CLAUDE.queue.md');
+    expect(readFileSync(join(target, 'CLAUDE.md'), 'utf8')).toBe('# Project\n');
+  });
+});
