@@ -54,6 +54,18 @@ const ROWS = Object.freeze([
       whyNot: 'A pushed secret stays in the remote\'s history and must be rotated, even after the commit is removed.',
       changes: 'Pushes go out without a secret scan. Doctor will report it.',
     }),
+  // Friction: none, it never stops, denies or asks: one additionalContext line to the track, once per failure signature,
+  // only after the same normalized failure came back `repeats` times with file edits between (a loop of fixes). On by
+  // default: the line costs about one line of tokens and fires only on a loop, which costs far more each round; the
+  // line mirrors what failed and how many times, with no judgement and no reviewer named. Off: no line and no edit
+  // count. A hint to the agent, not a guard: off weakens nothing.
+  row('loopHint.enabled', 'guards', 'onoff', 'Loop line to a track',
+    'When a track hits the same failure again and again with file edits between, it gets one neutral line saying ' +
+      'what failed and how many times, once per failure. Never a stop. Off: no line.'),
+  // Friction: none, a threshold for a hint. 3: one repeat after a fix is normal work, a third time is a pattern.
+  row('loopHint.repeats', 'guards', 'integer', 'Loop line after (same failures)',
+    'How many times the same failure must come back, with edits between, before the track gets the loop line (2 or ' +
+      'more, default 3).'),
   // Friction: none, it never stops work: one line in the mission frame, and a SUSPICIOUS CONTENT line at receive plus a
   // section in the review package. On by default (the owner's decision of 18.11.2026, roadmap 0æ N4): a file a track
   // reads must not be able to speak as the owner. A false hit costs one line; a report can always quote the mark.

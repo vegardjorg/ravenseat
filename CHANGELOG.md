@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **A track that hits the same failure three times with edits between gets one neutral line saying what failed and how often, once per failure, never a stop.** `loopHint.enabled` on, `loopHint.repeats` `3`.
 - **`ravenseat handover write --from <file> [--append]` writes the handover note in a store transaction; the queue and parallel-wave skills use it.**
 - **Doctor, the pulse check and the Checks tab name processes Ravenseat started that outlived their starter or their time budget, with the stop command, and tracks far over their estimate.** `processGuard.sweep` on, `processGuard.autoKill` `false`, `tracks.overtimeFactor` `2`.
 - **`ravenseat secrets scan [--history]` finds keys already in tracked files or old commits, names file, line, rule and a hash, never the value, and changes nothing.** `secretScan.historyDepth` `200`, `secretScan.rescanDays` `14`.

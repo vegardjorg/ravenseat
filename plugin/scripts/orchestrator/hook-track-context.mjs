@@ -31,6 +31,8 @@
 //   - A Bash/PowerShell result over about 15,000 characters (TRACK_BASH_WARNING overrides) gives a soft output hint
 //     (| head, grep -m, sed -n 'a,bp'; readHint.js, assessBashHint). At most BASH_HINT_MAX per agent: each hint
 //     adds the marker "bash" to the state file. Does not need the transcript. The effect is measured with context-measure.mjs.
+//   - A successful Write/Edit/MultiEdit/NotebookEdit bumps the agent's edit count for the loop line (lib/loopHint.js;
+//     hook-tool-trouble.mjs gives the line). Nothing is printed for it; loopHint.enabled false turns the count off.
 //   - A cost threshold per class is NOT included: the class (K/U, D/D+) cannot be read from the agent type without guessing
 //     (track = K or U, track-d = D or D+).
 // Fails OPEN: any internal error gives no output and exit 0.
@@ -68,7 +70,7 @@ if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
 const V = require('./lib/trackGuard.js');
 const KV = require('./lib/contextGuard.js');
 const H = require('./readHint.js');
-const { dataFolder, timeLog } = require('./lib/queueConfig.js');
+const { config, dataFolder, timeLog } = require('./lib/queueConfig.js');
 
 const guard = setTimeout(() => process.exit(0), 8000);
 guard.unref();
@@ -115,6 +117,14 @@ async function main() {
   const input = await readIn();
   const agentType = require('./lib/projectRoot.js').bareAgentType(input.agent.type); // "ravenseat:track" (plugin) -> "track"
   if (!agentType || !V.CONTEXT_TYPES.has(agentType) || !input.agent.id) return; // main session: no effect
+  // A successful edit counts toward the loop line (lib/loopHint.js, hook-tool-trouble.mjs): the same failure only
+  // counts again after an edit. One small file per agent; off with loopHint.enabled false.
+  try {
+    const LH = require('./lib/loopHint.js');
+    if (LH.isEdit(input.tool.name) && LH.setting(config()).on) LH.noteEdit(input.agent.id);
+  } catch {
+    // error-ignored: a lost edit count only delays the loop line
+  }
   const state = readState(input.agent.id);
   const triggered = state.triggered;
   let compact = state.compact;

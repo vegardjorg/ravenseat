@@ -42,6 +42,8 @@ const REQUIRES = Object.freeze({
   'testWeakening.markers': ['testWeakening.enabled'],
   // cli/merge.mjs: no decision signal is read when off, so the thresholds have nothing to count.
   'decisionSignals.deleteMin': ['decisionSignals.enabled'],
+  // lib/loopHint.js setting: enabled false gives no line and no edit count, so the threshold has nothing to count.
+  'loopHint.repeats': ['loopHint.enabled'],
   'decisionSignals.bigDiffLines': ['decisionSignals.enabled'],
   // lib/fixTests.js receiveLine: red on base off gives no verdict, so the default mode prints no fix line.
   'gates.fixWithoutTestWarning': ['gates.redOnBase'],
