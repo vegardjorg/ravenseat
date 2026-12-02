@@ -263,3 +263,45 @@ describe('catchable_by from the FINDING line to the finding log row (GF-3)', () 
     expect(R.logInput(o, items[1])).not.toHaveProperty('catchable_by');
   });
 });
+
+describe('after a fix round (IN-10 #45, #41)', () => {
+  it('lineChanged: a hunk over the line or an insertion right after it counts; no hunk never does', () => {
+    const x = { file: 'src/report/day.ts', line: 17 };
+    expect(R.lineChanged(x, '')).toBe(false);
+    expect(R.lineChanged(x, null)).toBe(false);
+    expect(R.lineChanged(x, '@@ -17 +17 @@\n-a\n+b')).toBe(true);
+    expect(R.lineChanged(x, '@@ -15,3 +15,4 @@')).toBe(true);
+    expect(R.lineChanged(x, '@@ -16,0 +17,2 @@')).toBe(true);
+    expect(R.lineChanged(x, '@@ -40,2 +40,2 @@')).toBe(false);
+    expect(R.lineChanged({ file: 'a.ts', line: null }, '@@ -40,2 +40,2 @@')).toBe(true);
+  });
+
+  it('reviewedSha: only a report after the last receive has the package tip', () => {
+    const o = { review_sha: 'abc123', review_at: NOW };
+    expect(R.reviewedSha(o, '2026-11-16T10:05:00.000Z')).toBe('abc123');
+    expect(R.reviewedSha(o, '2026-11-16T09:55:00.000Z')).toBeNull();
+  });
+
+  it('greenDeltaCloses: a round-2 report with H=0 and M=0 closes the earlier H and M of that reviewer, never the L', () => {
+    const items = R.mergeItems([], itemsOf(REPORT, 'reviewer', 1), { now: NOW }).items;
+    const o = {
+      id: 'A',
+      review_items: items,
+      resumed: [{ reason: 'fix', time: '2026-11-16T10:10:00.000Z' }],
+      review_sha: 'tip2',
+      review_at: '2026-11-16T10:20:00.000Z',
+    };
+    const green = { type: 'reviewer', time: '2026-11-16T10:30:00.000Z', report: RES.reportFindings('FINDINGS H=0 M=0 L=1') };
+    expect(R.greenDeltaCloses(o, [green])).toEqual([
+      { key: 'reviewer#1:M1', ref: 'tip2', note: 'green delta review by reviewer (round 2)' },
+    ]);
+    // A delta review with an M is not green; another reviewer's report closes nothing of this one's.
+    const red = { ...green, report: RES.reportFindings('FINDINGS H=0 M=1 L=0') };
+    expect(R.greenDeltaCloses(o, [red])).toEqual([]);
+    expect(R.greenDeltaCloses(o, [{ ...green, type: 'reviewer-security' }])).toEqual([]);
+    // The first review (no fix round before it) is not a delta review.
+    expect(R.greenDeltaCloses({ ...o, resumed: [] }, [green])).toEqual([]);
+    expect(R.deltaCloseOn({})).toBe(true);
+    expect(R.deltaCloseOn({ reviewItems: { deltaClose: false } })).toBe(false);
+  });
+});

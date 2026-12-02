@@ -78,21 +78,38 @@ export function reviewReports(o) {
 export function registerReviewItems(id, reports) {
   const withReport = (reports ?? []).filter((r) => r.report);
   if (!withReport.length) return [];
+  let deltaClosed = [];
+  let task = null;
   const added = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) return [];
+    const now = new Date().toISOString();
     const items = withReport.flatMap((r) =>
       RI.itemsFromReport(r.report, {
         reviewer: r.type,
         round: RI.roundOf(o.resumed, r.time),
+        sha: RI.reviewedSha(o, r.time),
       }),
     );
-    const m = RI.mergeItems(o.review_items, items, {
-      now: new Date().toISOString(),
-    });
+    const m = RI.mergeItems(o.review_items, items, { now });
     if (m.added.length) o.review_items = m.items;
+    // IN-10 #41: a green delta review closes the H and M items it was asked to check as "fixed <tip>". Friction: none
+    // (no stop, no tokens); it closes items the delta review confirmed, so the orchestrator does not run --commit per
+    // item. reviewItems.deltaClose false leaves them open, as before.
+    if (RI.deltaCloseOn(CONFIG))
+      deltaClosed = RI.greenDeltaCloses(o, withReport)
+        .map((c) => RI.closeItem(o, c.key, { kind: 'fixed', ref: c.ref, note: c.note, now, by: 'ravenseat' }).item)
+        .filter(Boolean)
+        .map((x) => ({ ...x }));
+    task = { ...o };
     return m.added;
   });
+  if (deltaClosed.length && task) {
+    logClosed(task, deltaClosed);
+    console.log(
+      `${id}: ${deltaClosed.length} review item(s) closed by a green delta review: ${deltaClosed.map((x) => `${x.key} fixed ${String(x.disposition?.ref).slice(0, 12)}`).join(', ')}.`,
+    );
+  }
   // GF-3: with review.catchableBy on, one warning line for new H/M items without catchable_by. Never a stop.
   const FL = require('./lib/findingLine.js');
   const warn = FL.catchableOn(CONFIG) ? FL.catchableWarning(added) : null;
@@ -349,11 +366,24 @@ function close(id, ref) {
 /** `ravenseat review-item <task> --defer-all-L`: every open, valid item marked defer, into one batch task. */
 function deferAll(id) {
   const o0 = read().tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
-  const keys = RI.openItems(o0)
-    .filter((x) => x.mark === 'defer' && !x.invalid)
-    .map((x) => x.key);
+  // IN-10 #45: a LOW whose line a commit on the track branch changed after the review was most likely fixed by the fix
+  // round: it is left open and named, so it is closed with --commit instead of sent to a batch task. Friction: none (one
+  // git diff per item with a file; it moves less, never stops). No setting: it only narrows what this command moves.
+  const branch = o0.branch ?? branchFor(id);
+  const skipped = [];
+  const keys = [];
+  for (const x of RI.openItems(o0).filter((y) => y.mark === 'defer' && !y.invalid)) {
+    const diff = x.file && x.sha ? git(['diff', '-U0', '--no-color', x.sha, `refs/heads/${branch}`, '--', x.file]) : null;
+    if (RI.lineChanged(x, diff)) skipped.push(x);
+    else keys.push(x.key);
+  }
+  for (const x of skipped)
+    console.log(
+      `${id}: skipped ${x.key} (${x.file}${x.line != null ? `:${x.line}` : ''} changed on ${branch} after the review): ` +
+        `if the fix is there, ${CLI} review-item ${id} ${x.key} --commit <sha> (git log ${String(x.sha).slice(0, 12)}..${branch} -- ${x.file}).`,
+    );
   if (!keys.length) {
-    console.log(`${id} has no open deferrable LOW findings.`);
+    console.log(`${id} has no open deferrable LOW findings${skipped.length ? ' left to defer' : ''}.`);
     return;
   }
   const r = toBatch(id, keys);

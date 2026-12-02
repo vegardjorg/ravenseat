@@ -350,6 +350,59 @@ describe('items before the merge (IN-10 #44)', () => {
   });
 });
 
+describe('a fix round after the review (IN-10 #45, #41)', () => {
+  it('--defer-all-L skips a LOW whose line a later branch commit changed, and a green delta review closes the fixed M', () => {
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    const reviewed = p.g(['rev-parse', 'queue/A']);
+    p.reviewer('rev1', 'reviewer', REVIEW, after(p.find().review_at, 1));
+    expect(p.run(['review-item', 'A']).code).toBe(0);
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:L1')).toMatchObject({ sha: reviewed });
+
+    // The fix round changes lib/A.ts:1 in a commit on the track branch.
+    expect(p.run(['resume', 'A', '--reason', 'fix']).code).toBe(0);
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = Number(1);\n');
+    p.g(['commit', '-q', '-am', 'fix: A'], p.worktree);
+    const fix = p.g(['rev-parse', 'queue/A']);
+
+    // L1 sits on the changed line: skipped and named, not moved to a batch task.
+    const d = p.run(['review-item', 'A', '--defer-all-L']);
+    expect(d.code, d.all).toBe(0);
+    expect(d.all).toMatch(/skipped reviewer#1:L1/);
+    expect(p.find('A-RV1')).toBeUndefined();
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:L1')?.status).toBe('open');
+
+    // The delta review after the fix round reports no H and no M: the M of round 1 is closed as fixed at the tip.
+    p.report(`${RES}\n\n# Report A, fix round\n`);
+    const r2 = p.run(['receive', 'A']);
+    expect(r2.code, r2.all).toBe(0);
+    p.reviewer('rev2', 'reviewer', 'FINDINGS H=0 M=0 L=0', after(p.find().review_at, 1));
+    const l = p.run(['review-item', 'A']);
+    expect(l.code, l.all).toBe(0);
+    const m1 = p.find().review_items?.find((x) => x.key === 'reviewer#1:M1');
+    expect(m1?.status).toBe('closed');
+    expect(m1?.disposition).toMatchObject({ kind: 'fixed', ref: fix });
+    // The LOWs are not the delta review's to judge: they stay open.
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:L1')?.status).toBe('open');
+  });
+
+  it('reviewItems.deltaClose false leaves the items of a green delta review open', () => {
+    const p = project({ reviewItems: { deltaClose: false } });
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    p.reviewer('rev1', 'reviewer', REVIEW, after(p.find().review_at, 1));
+    expect(p.run(['resume', 'A', '--reason', 'fix']).code).toBe(0);
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = Number(1);\n');
+    p.g(['commit', '-q', '-am', 'fix: A'], p.worktree);
+    p.report(`${RES}\n\n# Report A, fix round\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    p.reviewer('rev2', 'reviewer', 'FINDINGS H=0 M=0 L=0', after(p.find().review_at, 1));
+    expect(p.run(['review-item', 'A']).code).toBe(0);
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:M1')?.status).toBe('open');
+  });
+});
+
 describe('set done and the stop switch', () => {
   it('set done refuses with an open item; reviewItems.stop false lets it pass and says so', () => {
     for (const stop of [true, false]) {

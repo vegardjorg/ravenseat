@@ -194,6 +194,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Settings marks the command palette (`board.palette`) as having no effect while `board.shortcuts` is off.**
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
+- **A green delta review (no HIGH, no MEDIUM after a fix round) closes that reviewer's earlier HIGH and MEDIUM items as `fixed <tip>`, and `--defer-all-L` skips and names a LOW whose line a later commit on the track branch changed.** `reviewItems.deltaClose` `true`.
 - **`merge` stops on open review items before any git step, with the list and the command per item, also in `merge-<id>.log`; a fix commit on the task's branch closes an item, and a LOW marked before-merge can go to a task with `--note`.** Same stop, moved earlier: `reviewItems.stop` `true` (off in Lite).
 - **`review-item` reads the reviewers' FINDINGS in itself, so items can be listed, closed and deferred with `--defer-all-L` before merge; reading twice adds nothing.** No setting: the same registration merge runs, earlier.
 - **LOW PARALLELISM names the load guard (slots or a full machine, free memory and the setting) when the load was the limit, and pulse and receive no longer report it in a loop that has not run its first `fill` yet.** No setting: the cursor records the loop's first fill.

@@ -68,7 +68,7 @@ function worstOf(counts) {
  * @param {null | { counts: object, items: object[] }} report
  * @param {{ reviewer: string, round: number }} x
  */
-function itemsFromReport(report, { reviewer, round }) {
+function itemsFromReport(report, { reviewer, round, sha = null }) {
   if (!report || !Array.isArray(report.items)) return [];
   const worst = worstOf(report.counts) ?? 'M';
   return report.items.map((f) => ({
@@ -87,7 +87,67 @@ function itemsFromReport(report, { reviewer, round }) {
     disposition: null,
     reviewer,
     round,
+    // IN-10 #45: the commit the review package covered, so --defer-all-L can see a later branch commit on the line.
+    ...(sha ? { sha } : {}),
   }));
+}
+
+/**
+ * The commit a report reviewed: the package tip receive saved (review_sha), when the report ended after that receive
+ * (review_at). An older report belongs to an earlier package, whose tip is no longer known: null, so nothing guesses.
+ */
+function reviewedSha(o, time) {
+  const at = Date.parse(o?.review_at ?? '');
+  const t = Date.parse(time ?? '');
+  return o?.review_sha && Number.isFinite(at) && Number.isFinite(t) && t > at ? o.review_sha : null;
+}
+
+/**
+ * IN-10 #45: did a later commit change the item's line? `diff` is `git diff -U0 <item.sha> <branch tip> -- <item.file>`.
+ * A hunk whose old side covers the line, or an insertion right after it, counts; an item with a file but no line counts
+ * on any hunk. No diff text (nothing changed, or git could not tell) is false, so the item is deferred as before.
+ */
+function lineChanged(x, diff) {
+  const hunks = [...String(diff ?? '').matchAll(/^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@/gm)].map((m) => ({
+    start: Number(m[1]),
+    count: m[2] === undefined ? 1 : Number(m[2]),
+  }));
+  if (!hunks.length) return false;
+  if (x?.line == null) return true;
+  const n = Number(x.line);
+  return hunks.some((h) => (h.count === 0 ? n === h.start || n === h.start + 1 : n >= h.start && n < h.start + h.count));
+}
+
+/** Is the green delta close on (reviewItems.deltaClose, default true)? Only an explicit false turns it off. */
+const deltaCloseOn = (config) => config?.reviewItems?.deltaClose !== false;
+
+/**
+ * IN-10 #41: the items a green delta review closes. A delta review (round > 1) checks that each HIGH and MEDIUM of the
+ * last review is fixed (lib/deltaReview.js packageSection). When a reviewer's newest report is such a review with H=0
+ * and M=0, its open H and M items from earlier rounds were fixed: each is closed as "fixed <tip>", the tip that review
+ * covered. LOWs stay: the delta review is not asked about them. A report without a known tip closes nothing.
+ * @param {object} o the task (review_items, resumed, review_sha, review_at)
+ * @param {{ type: string, time: string, report: object|null }[]} reports
+ * @returns {{ key: string, ref: string, note: string }[]}
+ */
+function greenDeltaCloses(o, reports) {
+  const out = [];
+  const types = [...new Set((reports ?? []).map((r) => r?.type).filter(Boolean))];
+  for (const type of types) {
+    const last = (reports ?? [])
+      .filter((r) => r?.type === type && r.report)
+      .sort((p, q) => Date.parse(p.time) - Date.parse(q.time))
+      .at(-1);
+    if (!last) continue;
+    const round = roundOf(o?.resumed, last.time);
+    const tip = reviewedSha(o, last.time);
+    if (round < 2 || !tip) continue;
+    if (Number(last.report.counts?.H ?? 0) > 0 || Number(last.report.counts?.M ?? 0) > 0) continue;
+    for (const x of openItems(o))
+      if (x.reviewer === type && Number(x.round) < round && ['H', 'M'].includes(x.severity) && !x.invalid)
+        out.push({ key: x.key, ref: tip, note: `green delta review by ${type} (round ${round})` });
+  }
+  return out;
 }
 
 /**
@@ -451,6 +511,10 @@ module.exports = {
   REST_LABEL,
   keyOf,
   itemsFromReport,
+  reviewedSha,
+  lineChanged,
+  deltaCloseOn,
+  greenDeltaCloses,
   mergeItems,
   openItems,
   stopOn,
