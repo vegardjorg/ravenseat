@@ -152,7 +152,7 @@ function project(config: Record<string, unknown> = {}, { ci = false } = {}) {
       `${JSON.stringify({ time, wave: 'queue', track: 'A', event: 'done', agent_id: 'revA', agent_type: 'reviewer-light', tokens: { input: 1 }, model: 'claude-opus-5-5' })}\n`,
     );
   };
-  return { folder, run, push, task, card, reviewerAnswered };
+  return { folder, repo, worktree, g, run, push, task, card, reviewerAnswered };
 }
 
 describe('the push guard with a missing control', () => {
@@ -232,6 +232,46 @@ describe('receive and a known bug', () => {
       .map((l) => JSON.parse(l));
     expect(rows).toMatchObject([{ caught_by: 'gate-line', task: 'A', class: 'other', excerpt: 'a fetch result used without its error' }]);
   });
+  /** A commit on the track: lib/errors.js and its test lib/errors.test.js (the regression test for the GATE place). */
+  const withTest = (p: ReturnType<typeof project>) => {
+    fs.mkdirSync(path.join(p.worktree, 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'errors.js'), 'exports.cause = (e, d = 0) => d;\n');
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'errors.test.js'), "require('./errors.js');\n");
+    p.g(['add', '--', 'lib/errors.js', 'lib/errors.test.js'], p.worktree);
+    p.g(['commit', '-q', '-m', 'fix: cyclic cause, with a test'], p.worktree);
+  };
+  const LINE = 'GATE unbounded recursion @ lib/errors.js:1 | a cyclic cause chain recurses forever';
+
+  it('a GATE line whose place the delivery tests is a recommendation, not a proposal (IN-10b #54)', () => {
+    const p = project();
+    withTest(p);
+    report(p, LINE);
+    const r = p.run('receive', 'A');
+    expect(r.code, r.all).toBe(0);
+    expect(gateTasks(p)).toEqual([]);
+    expect(r.all).toMatch(/Gate: not proposed.*lib\/errors\.test\.js/);
+    expect(r.all).toMatch(/Recommendation: no gate task/);
+    expect(r.all).toContain('gate "unbounded recursion" --from A --where lib/errors.js:1');
+    // gates.testCovers false: proposed as before.
+    const off = project({ gates: { testCovers: false } });
+    withTest(off);
+    report(off, LINE);
+    expect(off.run('receive', 'A').all).toContain('GATE-1 proposed');
+  });
+
+  it('a gate whose registry file is git-ignored says it will not travel with the code (IN-10b #54)', () => {
+    const p = project();
+    fs.writeFileSync(path.join(p.repo, '.gitignore'), '.ravenseat/\n');
+    report(p, 'GATE a fetch result used without its error');
+    const r = p.run('receive', 'A');
+    expect(r.all).toContain('GATE-1 proposed');
+    expect(r.all).toMatch(/\.ravenseat\/guards\.json is in a git-ignored folder, so the gate will not travel with the code/);
+    // Not ignored: no such note.
+    const q = project();
+    report(q, 'GATE a fetch result used without its error');
+    expect(q.run('receive', 'A').all).not.toMatch(/git-ignored/);
+  });
+
   it('with the setting off the line does nothing, and the delivery goes on', () => {
     const p = project({ gates: { fromKnownBugs: 'off' } });
     report(p, 'GATE a fetch result used without its error');

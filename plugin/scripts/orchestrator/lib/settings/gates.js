@@ -285,6 +285,10 @@ const ROWS = Object.freeze([
       whyNot: 'Auto approves every proposed gate task at once; each one runs an agent and uses tokens without asking.',
       changes: 'Gate tasks from known bugs are approved by the queue itself. Doctor will report it.',
     }),
+  row('gates.testCovers', 'learning', 'onoff', 'A test in the delivery covers the known bug',
+    'When the track reports a known bug and the same delivery has a test for that file, receive recommends no gate ' +
+    'task (and prints the command to propose it anyway) instead of a proposal that waits for you. On by default, ' +
+    'since the regression test already guards the place. Off: such a bug is always proposed as a gate task.'),
   row('inspection.mode', 'learning', 'choice', 'Propose a guard for a failure that repeats',
     'When the same failure shows up in the gates or CI again and again, Ravenseat proposes one task to build a guard ' +
     'for it; you approve or decline. On by default, since a proposal only waits for your answer. Off: no such ' +

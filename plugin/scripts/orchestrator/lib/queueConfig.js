@@ -66,6 +66,10 @@ const STANDARD = Object.freeze({
     // A known bug that can happen again (lib/knownBugGate.js): 'propose' = a task the owner approves, 'auto' = approved at
     // once (it uses tokens without asking), 'off' = nothing.
     fromKnownBugs: 'propose',
+    // IN-10b #54: a GATE line whose file a test in the same delivery tests becomes a recommendation (no task, with the
+    // command to propose it anyway) instead of a proposal waiting on you. On: the regression test already guards the
+    // place, and a proposal costs your time. false = always propose.
+    testCovers: true,
     // Red on base (lib/redOnBase.js): at receive, the track's new or changed test files run on the tip (they must pass)
     // and, with the track's code change taken away, one at a time (at least one must fail: the FAIL_TO_PASS idea). A
     // warning, never a stop. null = off. "<command>" with {files} where the quoted files go (else at the end), e.g.
@@ -359,7 +363,9 @@ const STANDARD = Object.freeze({
   // says so. Lite turns it off unless the file sets it, since a first try should not meet a new hard stop.
   // deltaClose (IN-10 #41): a review after a fix round with H=0 and M=0 closes that reviewer's earlier H and M items as
   // "fixed <tip>"; false leaves them for review-item --commit.
-  reviewItems: { stop: true, deltaClose: true },
+  // ownFiles (IN-10b #48): a task that review items are placed in owns their files; a file another active task owns
+  // is named instead. false leaves owned_files as they were.
+  reviewItems: { stop: true, deltaClose: true, ownFiles: true },
   // Optional migration flow (e.g. database migrations that must be numbered and pushed after merge).
   // With folder = null everything to do with migrations is turned off (no number blocks, no push in merge).
   migrations: {

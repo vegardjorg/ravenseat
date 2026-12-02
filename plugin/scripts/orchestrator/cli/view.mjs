@@ -123,6 +123,9 @@ export function cmdShowSummary() {
     outlook: CE.budgetOutlook,
   }))
     console.log(l);
+  // IN-10b #46: when nothing but the batch queue is left, the next step in one line (lib/logic/batch.js).
+  const batchNext = require('./lib/logic/batch.js').batchOnlyLine(queue, { cli: CLI });
+  if (batchNext) console.log(batchNext);
   // Loose waits (free text or an unregistered question, or an answer that still blocks).
   for (const l of L.resolveWaitsLines(L.resolveWaits(queue), { max: 5 })) console.log(l);
   // Follow up: the active entries and TO REPORT. The resume text after a compaction has this view, so due entries are
@@ -265,6 +268,9 @@ export function cmdShow() {
         'not started alone, see ravenseat batch):',
     );
     for (const g of batchGr) console.log(cut(`  ${batchGroupLine(g)}`, WIDTH));
+    // IN-10b #46: when nothing but the batch queue is left, the next step in one line (lib/logic/batch.js).
+    const next = require('./lib/logic/batch.js').batchOnlyLine(queue, { pid, cli: CLI });
+    if (next) console.log(next);
   }
   // Work registered outside the queue (external add) separately; it owns files, but is not work in the queue.
   const registered = queue.tasks.filter((o) => L.isExternalRow(o) && o.status === 'external');

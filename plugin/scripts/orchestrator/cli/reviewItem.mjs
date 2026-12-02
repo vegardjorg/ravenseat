@@ -225,18 +225,25 @@ function toBatch(id, keys) {
   const o0 = q0.tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
   const items0 = keys.map((k) => RI.findItem(o0, k).item);
   const existing = RI.openRestTask(q0.tasks, o0);
+  const own = RI.ownFilesOn(CONFIG);
   let target = existing?.id ?? null;
+  let warnings = [];
   if (!target) {
+    // IN-10b #46: named after the project (or the feature), since it collects items from every track there.
     target = RI.nextBatchId(
-      id,
+      o0,
       q0.tasks.map((x) => x.id),
     );
+    // IN-10b #48: the new task owns the items' files, except one another active task owns (named, the owner decides).
+    const plan = own ? RI.ownedPlan({ id: target, status: 'waiting', owned_files: [] }, items0, q0.tasks, id) : null;
+    if (plan) warnings = RI.ownedLines(target, plan, CLI);
     const r = addTask(
       RI.batchTask({
         source: o0,
         items: items0,
         id: target,
         lite: LM.isLite(CONFIG),
+        ...(plan ? { owned: plan.add } : {}),
       }),
     );
     if (!r.ok) die(`Not closed: the batch task ${target} could not be added:\n${r.output}`);
@@ -245,6 +252,10 @@ function toBatch(id, keys) {
     const o = queue.tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
     if (existing) {
       const t = queue.tasks.find((x) => x.id === target);
+      // IN-10b #48: an extended rest task gains the new items' files (the first track's files were all it owned).
+      if (t && own) warnings = ownItemFiles(t, keys.map((k) => RI.findItem(o, k).item), queue.tasks, id);
+      // IN-10b #46: the title and source name this track too, so the task does not read as the first track's alone.
+      if (t) RI.addRestSource(t, id);
       const err = t
         ? L.addToBonus(
             t,
@@ -268,7 +279,18 @@ function toBatch(id, keys) {
       return { ...r.item };
     });
   });
+  for (const w of warnings) console.log(w);
   return { closed, target, made: !existing };
+}
+
+/**
+ * Adds the items' files to the task's owned_files (inside a queue edit; IN-10b #48, lib/reviewItems.js ownedPlan) and
+ * returns the warning lines for the files left out (owned by another active task, or the task has started).
+ */
+function ownItemFiles(t, items, tasks, source) {
+  const plan = RI.ownedPlan(t, items, tasks, source);
+  if (plan.add.length) t.owned_files = [...(Array.isArray(t.owned_files) ? t.owned_files : []), ...plan.add];
+  return RI.ownedLines(t.id, plan, CLI);
 }
 
 /** `ravenseat review-item <task>`: the items, open first, with the commands for the open ones. */
@@ -338,6 +360,7 @@ function close(id, ref) {
       die(`Not closed: ${refValue} is ${t.status}; place the finding in an unfinished task.`);
   }
   if (kind === 'rejected') refValue = String(val('--reject') ?? '');
+  let warnings = [];
   const closed = editLogged('review-item', (queue) => {
     const o = queue.tasks.find((y) => y.id === id) ?? die(`Unknown task ${id}`);
     const r = RI.closeItem(o, x0.key, {
@@ -352,9 +375,11 @@ function close(id, ref) {
       const t = queue.tasks.find((y) => y.id === refValue);
       const err = L.addToBonus(t, RI.bonusText(id, [r.item]), new Date().toISOString());
       if (err) die(`Not closed: could not add to ${refValue} (${err}).`);
+      if (RI.ownFilesOn(CONFIG)) warnings = ownItemFiles(t, [r.item], queue.tasks, id);
     }
     return { ...r.item };
   });
+  for (const w of warnings) console.log(w);
   logClosed(o0, [closed]);
   const d = closed.disposition;
   console.log(

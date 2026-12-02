@@ -350,6 +350,49 @@ describe('items before the merge (IN-10 #44)', () => {
   });
 });
 
+describe('the follow-up task owns the files of its items (IN-10b #48)', () => {
+  it('items from a second track add their files to the open rest task; a file another active task owns is named, not added', () => {
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    p.reviewer('rev1', 'reviewer', REVIEW, after(p.find().review_at, 1));
+    const d1 = p.run(['review-item', 'A', '--defer-all-L']);
+    expect(d1.code, d1.all).toBe(0);
+    const restId = /placed in (\S+) \(new review-rest task\)/.exec(d1.all)?.[1] ?? '';
+    expect(p.find(restId).owned_files).toEqual(['lib/A.ts']);
+
+    // A second track B with two deferrable LOWs, and a running task C that owns one of their files.
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const low = (code: string, at: string) => ({
+      key: `reviewer#1:${code}`,
+      code,
+      severity: 'L',
+      mark: 'defer',
+      class: 'other',
+      file: at.split(':')[0],
+      line: Number(at.split(':')[1]),
+      text: `a low at ${at}`,
+      status: 'open',
+      disposition: null,
+      reviewer: 'reviewer',
+      round: 1,
+    });
+    q.tasks.push(
+      { ...q.tasks[0], id: 'B', branch: 'queue/B', status: 'review', owned_files: ['lib/B.ts'], review_items: [low('L1', 'lib/B.ts:3'), low('L2', 'src/c.ts:1')] },
+      { ...q.tasks[0], id: 'C', branch: 'queue/C', status: 'running', owned_files: ['src/c.ts'], review_items: [] },
+    );
+    fs.writeFileSync(file, JSON.stringify(q));
+    const d2 = p.run(['review-item', 'B', '--defer-all-L']);
+    expect(d2.code, d2.all).toBe(0);
+    expect(d2.all).toContain(`placed in ${restId}`);
+    expect(p.find(restId).owned_files).toEqual(['lib/A.ts', 'lib/B.ts']);
+    expect(d2.all).toMatch(/src\/c\.ts is owned by C/);
+    // IN-10b #46: the title names both source tracks.
+    expect(p.find(restId).title).toBe('Review rest from A, B: deferred findings');
+  });
+});
+
 describe('a fix round after the review (IN-10 #45, #41)', () => {
   it('--defer-all-L skips a LOW whose line a later branch commit changed, and a green delta review closes the fixed M', () => {
     const p = project();

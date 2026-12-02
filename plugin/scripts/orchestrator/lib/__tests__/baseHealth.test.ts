@@ -92,6 +92,18 @@ describe('the state, the verdict and the guard', () => {
     expect(s.history.length).toBe(BH.HISTORY_MAX);
     expect(s.current?.tip).toBe(String(BH.HISTORY_MAX + 4));
   });
+
+  it('recordedGreen: the current green record for the tip or the same tree; red or another tree is none (IN-10b #53)', () => {
+    const green = { current: { tip: T1, status: 'green', at: 'now' }, history: [] } as unknown as State;
+    const tree = (sha: string) => (sha === T1 || sha === T2 ? 'tree-1' : 'tree-2');
+    const R = BH as unknown as { recordedGreen: (s: State, tip: string, t?: (x: string) => string | null) => object | null };
+    expect(R.recordedGreen(green, T1)).toMatchObject({ tip: T1 });
+    expect(R.recordedGreen(green, T2)).toBeNull();
+    expect(R.recordedGreen(green, T2, tree)).toMatchObject({ tip: T1 });
+    expect(R.recordedGreen(green, 'c'.repeat(40), tree)).toBeNull();
+    const red = { current: { tip: T1, status: 'red' }, history: [] } as unknown as State;
+    expect(R.recordedGreen(red, T1, tree)).toBeNull();
+  });
 });
 
 describe('skipEvidence', () => {

@@ -144,6 +144,21 @@ function verdict(state, tip) {
 }
 
 /**
+ * IN-10b #53: the green record for this base tip, or for a tip with the same tree (the current record only, so an older
+ * green never hides a newer red). `merge --resume` reads it when the first run settled the base before it stopped, so
+ * it does not say "not checked yet" about a tip the first run called green. treeOf(sha) -> tree sha or null. Pure.
+ * @returns {object|null} the record ({ tip, at, skipped? }) or null
+ */
+function recordedGreen(state, tip, treeOf = null) {
+  const c = state?.current;
+  if (!c || !tip || c.status !== 'green' || !c.tip) return null;
+  if (c.tip === tip) return c;
+  if (typeof treeOf !== 'function') return null;
+  const t = treeOf(tip);
+  return t && treeOf(c.tip) === t ? c : null;
+}
+
+/**
  * May `ravenseat merge <id>` go on? Only after the verdict is known (the caller runs the check first when it is unknown).
  * Allowed: green; red for the open base fix task itself (it is what makes the base green again); red with --force-red-base.
  * @returns {{ allow: boolean, forced: boolean, fixTask: string|null }}
@@ -388,6 +403,7 @@ module.exports = {
   writeState,
   record,
   verdict,
+  recordedGreen,
   mergeAllowed,
   gateRows,
   skipEvidence,
