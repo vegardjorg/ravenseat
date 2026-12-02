@@ -806,6 +806,8 @@
 //         deduplicated on the normalized title (the same title again adds the task and files and counts it). New until
 //         triaged; `orchestrator pulse`, `show` and `state` (the field findings) show how many. lib/queueFindings.js)
 //   node scripts/orchestrator/queue.mjs finding list [--all] [--json]   (the findings nobody has triaged yet; --all: every one)
+//   node scripts/orchestrator/queue.mjs finding stages [--apply] [--json]   (the one-time stage import of old finding log
+//        rows, GF-1: a dry run by default, --apply writes follow-up rows; idempotent)
 //   node scripts/orchestrator/queue.mjs add --file <task.json> --plan <PL-id>   (links tasks without their own `plan` to
 //        the plan entry; an unknown or merged entry is refused, the project is taken from the entry when missing, and the entry
 //        becomes in-queue automatically. The field `plan` can also be in the file, and is set on existing tasks with edit-many.)

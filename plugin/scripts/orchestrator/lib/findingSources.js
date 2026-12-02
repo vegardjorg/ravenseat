@@ -365,6 +365,69 @@ function qaDeviation({ id, fixId }) {
   };
 }
 
+/** How far a gate finding row may be from its time log gate row: the row is written right after the run. */
+const GATE_MATCH_MS = 120_000;
+
+/** The stage of a time log gate row, read from its branch: the task's queue branch, or the base branch's quick gates. */
+function stageOfGateRow(g, { prefix, base }) {
+  if (g.track && g.branch === `${prefix}${g.track}`) return gateStage({ mainTree: false });
+  if (g.branch === base) return gateStage({ mainTree: true, kind: g.kind });
+  return null;
+}
+
+/**
+ * The stage of an old row without one (GF-1 import), or null when it is not certain. Only what the source or the time
+ * log proves: CI, QA and post-merge rows name their stage; red on base, the secret scan and the test-weakening check run
+ * only at receive; a review row's round says review or fix round; a base gate row that is not a flaky one is a base fix
+ * (the flaky base rows come from before and after a merge alike, so they stay null); a gate row is matched to the one
+ * time log gate row of its task that holds its signature within GATE_MATCH_MS. Everything else stays null.
+ */
+function stageForOld(r, gateRows, setup) {
+  const c = String(r.caught_by ?? '');
+  if (c === 'ci') return 'ci';
+  if (c === 'qa') return 'qa';
+  if (c === 'post-merge') return 'post-merge';
+  if (c === 'red-on-base' || c === 'secret-scan' || c === 'test-weakening') return 'track-gate';
+  if (/^review:/.test(c) && !/^review:external:/.test(c)) {
+    return Number.isInteger(r.round) && r.round >= 1 ? (r.round > 1 ? 'fix-round' : 'review') : null;
+  }
+  if (c === 'base-gate') return /^flaky:/.test(str(r.excerpt)) ? null : 'merge-gate';
+  if (c === 'gate' && r.signature && r.task && !/^flaky:/.test(str(r.excerpt))) {
+    const t = Date.parse(r.time ?? '');
+    if (!Number.isFinite(t)) return null;
+    const stages = new Set();
+    for (const g of gateRows) {
+      if (g?.event !== 'gate' || g.track !== r.task) continue;
+      const gt = Date.parse(g.time ?? '');
+      if (!Number.isFinite(gt) || t < gt - 5000 || t > gt + GATE_MATCH_MS) continue;
+      if (!FS.fromGateRow(g).some((o) => o.id === r.signature)) continue;
+      stages.add(stageOfGateRow(g, setup));
+    }
+    return stages.size === 1 ? [...stages][0] : null;
+  }
+  return null;
+}
+
+/**
+ * The one-time stage import (GF-1, `ravenseat finding stages`): which rows without a stage can get one. Pure; the
+ * command writes `placed` through findingLog.setStages. A row that has a stage (written so, or by an earlier import) is
+ * never in the plan, so a second run places nothing.
+ * @param {object[]} rows  findingLog.read rows (follow-ups merged)
+ * @param {object[]} timeRows  the time log rows (only `gate` rows are read)
+ * @param {{ prefix: string, base: string }} setup  the queue branch prefix and the base branch
+ * @returns {{ without: number, placed: { id: string, stage: string }[], unplaced: number }}
+ */
+function stagePlan(rows, timeRows, setup) {
+  const gateRows = (Array.isArray(timeRows) ? timeRows : []).filter((g) => g?.event === 'gate');
+  const without = (Array.isArray(rows) ? rows : []).filter((r) => r && r.stage == null);
+  const placed = [];
+  for (const r of without) {
+    const stage = stageForOld(r, gateRows, setup ?? {});
+    if (stage) placed.push({ id: r.id, stage });
+  }
+  return { without: without.length, placed, unplaced: without.length - placed.length };
+}
+
 /** The key that makes two rows the same report: the source, the task, the places and the (cleaned) excerpt. */
 const sameKey = (r) => JSON.stringify([r.caught_by, r.task, r.where?.files ?? [], r.where?.line ?? null, r.excerpt]);
 
@@ -451,5 +514,6 @@ module.exports = {
   finding,
   fixLinks,
   qaDeviation,
+  stagePlan,
   record,
 };

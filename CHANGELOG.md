@@ -7,6 +7,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Added
 - **Every finding log row names the stage of the pipeline that caught it (`stage`: track-gate, merge-gate, ci, review, fix-round and so on), or null where the source cannot tell.** Passive, no setting.
+- **`ravenseat finding stages [--apply]` fills the stage on older finding log rows where the source or the time log makes it certain: a dry run count first, follow-up rows on apply, idempotent.**
 - **A D or D+ task with no acceptance and no done_when gets one line at add and start, quiet with `--no-criteria-reason "<why>"`.** `planChecks.criteriaClasses` `["D", "D+"]`.
 - **A task over 180 content minutes gets one line at add and start suggesting a split, never a stop.** `planChecks.maxTaskMin` `180`.
 - **Receive holds the track's claims against the time log: `gates=OK`, `probe=red→green` and added tests with no logged run behind them are one WARN line each in the output and the review package, never a stop.** `receiveChecks.claims` `true`.

@@ -124,6 +124,25 @@ describe('the finding log from the commands', () => {
     expect(fs.readFileSync(p.logFile, 'utf8')).not.toContain('Kari');
   });
 
+  it('finding stages: a dry run first, --apply writes follow-ups, a second run changes nothing (GF-1)', () => {
+    const p = setup();
+    const old = (id: string, caught_by: string, extra: object = {}) =>
+      JSON.stringify({ id, time: '2026-11-16T10:00:00Z', class: 'other', caught_by, severity: 'M', excerpt: 'e', where: { files: [], line: null, area: null }, counts: false, ...extra });
+    fs.writeFileSync(p.logFile, [old('F-1', 'ci'), old('F-2', 'review:reviewer', { round: 2 }), old('F-3', 'gate-line')].join('\n') + '\n');
+    const dry = p.run('finding', 'stages');
+    expect(dry.code, dry.error).toBe(0);
+    expect(dry.out).toContain('3 row(s) without a stage: 2 can be placed (ci 1, fix-round 1), 1 stay(s) null.');
+    expect(dry.out).toContain('Dry run: nothing written');
+    expect(p.rows()).toHaveLength(3);
+    const apply = p.run('finding', 'stages', '--apply');
+    expect(apply.code, apply.error).toBe(0);
+    expect(apply.out).toContain('Wrote the stage on 2 row(s)');
+    expect(p.rows()).toHaveLength(5);
+    const again = p.run('finding', 'stages', '--apply');
+    expect(again.out).toContain('1 row(s) without a stage: 0 can be placed');
+    expect(p.rows()).toHaveLength(5);
+  });
+
   it('a log that cannot be written gives one WARNING; the command goes on', () => {
     const p = setup();
     // A folder where the file should be: every append fails.

@@ -287,6 +287,24 @@ describe('setFixedBy and the merged state', () => {
   });
 });
 
+describe('setStages (GF-1 import)', () => {
+  it('appends follow-ups, never rewrites, fills only a row without a stage, and the reader merges them', () => {
+    FL.append(root, { class: 'other', caught_by: 'ci', severity: 'M', excerpt: 'x' }, { now: NOW });
+    FL.append(root, review({ stage: 'review' }), { now: NOW });
+    const before = fs.readFileSync(FL.fileOf(root), 'utf8');
+    expect(FL.setStages(root, [{ id: 'F-1', stage: 'ci' }, { id: 'F-2', stage: 'fix-round' }], { now: NOW })).toBe(2);
+    expect(fs.readFileSync(FL.fileOf(root), 'utf8').startsWith(before)).toBe(true);
+    const { rows, warnings } = FL.read(root);
+    expect(warnings).toEqual([]);
+    // A stage the row was written with is never replaced by a follow-up.
+    expect(rows.map((r: { stage: string }) => r.stage)).toEqual(['ci', 'review']);
+    expect(rows).toHaveLength(2);
+    expect(FL.setStages(root, [], { now: NOW })).toBe(0);
+    expect(() => FL.setStages(root, [{ id: 'F-1', stage: 'nowhere' }])).toThrow(/stage/);
+    expect(() => FL.setStages(root, [{ id: 'x', stage: 'ci' }])).toThrow(/id/);
+  });
+});
+
 describe('byClass and byArea', () => {
   it('groups rows with a total and the counted number', () => {
     const rows = [

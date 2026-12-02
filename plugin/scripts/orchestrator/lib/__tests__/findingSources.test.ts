@@ -239,6 +239,53 @@ describe('record', () => {
     expect(row(S.qaDeviation({ id: 'A', fixId: 'A-QA1' })).stage).toBe('qa');
   });
 
+  it('the one-time import places old rows only where the source or the time log makes it certain (GF-1)', () => {
+    const at = (s: number) => new Date(Date.parse('2026-11-16T10:00:00Z') + s * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const gate = (branch: string, kind: string, t: number) => ({ event: 'gate', time: at(t), track: 'A', branch, kind, failed: ['npm test'], errors: { 'npm test': 'FAIL x' } });
+    const sig = FSIG.fromGateRow(gate('queue/A', 'quick', 0))[0].id;
+    const old = (id: string, x: object) => {
+      const r = { ...FL.makeRow({ class: 'other', severity: 'M', excerpt: 'e', ...x }, { now: Date.parse(at(1)) }), id };
+      delete r.stage;
+      return r;
+    };
+    const rows = [
+      old('F-1', { caught_by: 'ci' }),
+      old('F-2', { caught_by: 'review:reviewer', round: 1 }),
+      old('F-3', { caught_by: 'review:reviewer', round: 3 }),
+      old('F-4', { caught_by: 'review:reviewer' }),
+      old('F-5', { caught_by: 'gate', task: 'A', signature: sig }),
+      old('F-6', { caught_by: 'gate', task: 'B', signature: sig }),
+      old('F-7', { caught_by: 'base-gate', severity: 'H', excerpt: 'npm test: red' }),
+      old('F-8', { caught_by: 'base-gate', severity: 'L', excerpt: 'flaky: npm test was red, then green' }),
+      old('F-9', { caught_by: 'gate-line' }),
+      old('F-10', { caught_by: 'secret-scan' }),
+      old('F-11', { caught_by: 'done-check' }),
+      { ...old('F-12', { caught_by: 'qa' }), stage: 'qa' },
+      old('F-13', { caught_by: 'post-merge' }),
+    ];
+    const timeRows = [gate('queue/A', 'quick', 0), { event: 'gate', time: at(0), track: 'B', branch: 'develop', kind: 'full', failed: ['npm test'], errors: { 'npm test': 'FAIL x' } }];
+    const plan = S.stagePlan(rows, timeRows, { prefix: 'queue/', base: 'develop' });
+    expect(plan.placed).toEqual([
+      { id: 'F-1', stage: 'ci' },
+      { id: 'F-2', stage: 'review' },
+      { id: 'F-3', stage: 'fix-round' },
+      { id: 'F-5', stage: 'track-gate' },
+      { id: 'F-7', stage: 'merge-gate' },
+      { id: 'F-10', stage: 'track-gate' },
+      { id: 'F-13', stage: 'post-merge' },
+    ]);
+    // F-12 has a stage already; the rest stay null: no round, a full gate in the main checkout, a flaky base row, a
+    // GATE line, a done command without its step.
+    expect(plan.without).toBe(12);
+    expect(plan.unplaced).toBe(5);
+    // A merge gate in the main checkout on the base branch.
+    const merge = S.stagePlan([old('F-1', { caught_by: 'gate', task: 'A', signature: sig })], [gate('develop', 'quick', 0)], { prefix: 'queue/', base: 'develop' });
+    expect(merge.placed).toEqual([{ id: 'F-1', stage: 'merge-gate' }]);
+    // Too far apart in time, or two gate rows that disagree: no stage.
+    expect(S.stagePlan([old('F-1', { caught_by: 'gate', task: 'A', signature: sig })], [gate('queue/A', 'quick', -900)], { prefix: 'queue/', base: 'develop' }).placed).toEqual([]);
+    expect(S.stagePlan([old('F-1', { caught_by: 'gate', task: 'A', signature: sig })], [gate('queue/A', 'quick', 0), gate('develop', 'quick', 0)], { prefix: 'queue/', base: 'develop' }).placed).toEqual([]);
+  });
+
   it('a failed write or build gives one WARNING and never throws', () => {
     const warn: string[] = [];
     const boom = () => {

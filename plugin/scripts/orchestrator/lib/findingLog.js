@@ -42,6 +42,9 @@
 // follow-up row { update: 'fixed_by', item, fixed_by, time }, and read merges the latest follow-up per item (the review
 // item key, or the row id for sources without one) into the row.
 //
+// The stage of an old row (GF-1 import, setStages) is a follow-up too: { update: 'stage', item: <row id>, stage, time },
+// merged only into a row that has no stage of its own.
+//
 // READING (read): the current file, or the archives too with includeArchive. A line that is not JSON or not a row is
 // skipped and named in `warnings`; the reader never throws on the file's content. No file yet = no rows.
 //
@@ -408,6 +411,8 @@ function parseFile(file, out) {
     }
     if (v && typeof v === 'object' && !Array.isArray(v) && v.update === 'fixed_by' && typeof v.item === 'string') {
       out.updates.push(v);
+    } else if (v && typeof v === 'object' && !Array.isArray(v) && v.update === 'stage' && typeof v.item === 'string') {
+      out.stages.push(v);
     } else if (v && typeof v === 'object' && !Array.isArray(v) && ID.test(String(v.id)) && typeof v.caught_by === 'string') {
       out.rows.push(v);
     } else {
@@ -426,18 +431,23 @@ function parseFile(file, out) {
 function read(root, { since = null, includeArchive = false } = {}) {
   const file = fileOf(root);
   const sinceMs = since == null ? null : typeof since === 'number' ? since : Date.parse(String(since));
-  const out = { rows: [], updates: [], warnings: [] };
+  const out = { rows: [], updates: [], stages: [], warnings: [] };
+  // A follow-up is always written after its row, so it sits in the row's file or a newer one: both are read here.
   for (const f of filesToRead(file, { includeArchive, sinceMs: Number.isFinite(sinceMs) ? sinceMs : null })) {
     parseFile(f, out);
   }
   // The latest follow-up per key wins (the file order is the write order).
   const latest = new Map();
   for (const u of out.updates) latest.set(u.item, u);
+  // The stage follow-ups (GF-1 import) by row id; a stage the row was written with is never replaced.
+  const stageOf = new Map();
+  for (const u of out.stages) if (STAGES.includes(u.stage)) stageOf.set(u.item, u.stage);
   const rows = out.rows
     .filter((r) => sinceMs == null || !Number.isFinite(sinceMs) || Date.parse(r.time) >= sinceMs)
     .map((r) => {
       const u = (r.item != null && latest.get(r.item)) || latest.get(r.id);
-      return u ? { ...r, fixed_by: u.fixed_by } : r;
+      const merged = u ? { ...r, fixed_by: u.fixed_by } : r;
+      return merged.stage == null && stageOf.has(r.id) ? { ...merged, stage: stageOf.get(r.id) } : merged;
     });
   return { rows, warnings: out.warnings };
 }
@@ -462,7 +472,7 @@ function highestId(file) {
 function highestIdByScan(file) {
   const files = [file, ...TA.archives(file).map((a) => a.file).reverse()];
   for (const f of files) {
-    const out = { rows: [], updates: [], warnings: [] };
+    const out = { rows: [], updates: [], stages: [], warnings: [] };
     parseFile(f, out);
     if (out.rows.length) return Math.max(...out.rows.map((r) => Number(ID.exec(r.id)[1])));
   }
@@ -538,6 +548,31 @@ function setFixedBy(root, item, commit, o = {}) {
   return row;
 }
 
+/**
+ * Records the stage of old rows (the GF-1 import, lib/findingSources.js stagePlan) as follow-up rows
+ * { update: 'stage', item: <row id>, stage, time }, all under one lock. Old lines are never rewritten; read merges a
+ * follow-up only into a row without a stage. Throws on an invalid id or stage before anything is written.
+ * @param {string} [root]
+ * @param {{ id: string, stage: string }[]} list
+ * @param {{ now?: number, waitMs?: number }} [o]
+ * @returns {number} the follow-ups written
+ */
+function setStages(root, list, o = {}) {
+  const now = o.now ?? Date.now();
+  const rows = (Array.isArray(list) ? list : []).map((x) => {
+    if (!ID.test(String(x?.id ?? ''))) throw fail('id', 'must be F-<n>');
+    if (!STAGES.includes(x.stage)) throw fail('stage', `must be one of ${STAGES.join(', ')}`);
+    return { update: 'stage', item: String(x.id), stage: x.stage, time: utc(now) };
+  });
+  if (!rows.length) return 0;
+  const file = fileOf(root);
+  const LB = require('./store/logBackend.js');
+  withLock(file, () => {
+    for (const r of rows) LB.append(file, r, { rotate: 'monthly', now });
+  }, o.waitMs);
+  return rows.length;
+}
+
 /** Groups rows by a key: { [key]: { total, counts, rows } } (counts = the rows with counts true). */
 function groupBy(rows, keyOf) {
   const out = {};
@@ -573,6 +608,7 @@ module.exports = {
   read,
   append,
   setFixedBy,
+  setStages,
   byClass,
   byArea,
 };
