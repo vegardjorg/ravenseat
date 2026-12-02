@@ -8,6 +8,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Added
 - **The main session's forced push, --all/--mirror, --tags and base delete can ask or be judged as a plain push instead of a deny; agents stay denied.** `push.irreversible` `deny`.
 - **A push in the main session the guard cannot read (unknown target, send-pack, run-time subcommand, encoded PowerShell) can run without the question.** `push.unreadAsk` `ask`.
+- **The push question about a missing or red full gate can be turned off on its own.** `push.fullGateAsk` `true`.
 - **Doctor names active gate guards with no red fixture that shows they fire, and `ravenseat guards fixture <G-n> <path>` records one; doctor only checks the file exists.** `learning.fixtureCheck` `true`.
 - **The test weakening warning names an added JS or TS test that returns before its first assertion or only logs, never a stop.** `testWeakening.silentSkip` `true`.
 - **Every finding log row names the stage of the pipeline that caught it (`stage`: track-gate, merge-gate, ci, review, fix-round and so on), or null where the source cannot tell.** Passive, no setting.
@@ -109,6 +110,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **test:changed gives vitest fewer workers and 120 s timeouts on a busy machine, so load gives fewer false reds.** `testChanged.adaptLoad` `true`.
 - **`ravenseat store` lists the data folder's state files from one register, doctor names unknown entries and orphaned tmp files, and `store sweep --tmp [--dry]` removes the orphans on request.** Display and an explicit command, no setting.
 ### Changed
+- **`gateEvidence.mode` `off` now also means no full gate is required for a push: the push guard no longer asks and push-check no longer blocks on a missing one.**
 - **Missions and fix rounds state requirements, not who checks them: the acceptance block no longer names the gap reviewer, and a test keeps reviewer framing and pressure phrases out of agent-facing texts.** No setting (a repo test).
 - **The mission tells a track to commit as soon as the quick gates are green, before any clean-up, so a working state is never lost.** Mission text only.
 - **Shorter mission template and track agents: repeated protected-path lists, a tautological glossary and stale rationale are cut; every binding rule stays.** Text only.

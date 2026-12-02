@@ -91,6 +91,17 @@ const ROWS = Object.freeze([
       whyNot: 'The other push rules only see what they can read; such a line could do anything they would stop.',
       changes: 'The main session runs these lines without a question. Doctor will report it.',
     }),
+  // Friction: one question per plain push of the base until `ravenseat gates --full` ran green on the tip. Default on:
+  // the full gate is what CI would run, and a push without it is where a red CI costs the most. false drops only this
+  // question (lib/pushBatch.js fullGateAskOn); gateEvidence.mode off already makes the full gate not required.
+  row('push.fullGateAsk', 'push', 'onoff', 'Ask on push without a green full gate',
+    'A plain push of the base asks first when no green full gate is recorded on the tip (or it is red). Off: no such ' +
+    'question; the red base and the batch count still ask. gateEvidence.mode off also stops it.', {
+      weakens: offWeakens,
+      protects: 'Pushing a tip the full gate never passed on, so CI is the first to find it red.',
+      whyNot: 'The quick gates are a subset: what only the full gate checks goes out unchecked.',
+      changes: 'Pushes go out without the full gate question. Doctor will report it.',
+    }),
   row('wiring.stop', 'push', 'onoff', 'Done waits for the wiring spec',
     'Each WIRE line in a track\'s report becomes an open item on the task, and done (set done, the done step of merge) ' +
     'waits until each is closed with a commit or rejected with a reason. On in full mode. Off in lite, the same as ' +

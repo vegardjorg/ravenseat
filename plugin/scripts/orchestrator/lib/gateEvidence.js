@@ -450,13 +450,15 @@ function fullGateVerdict({ folder, sha, cfg }) {
 }
 
 /**
- * The full-gate verdict from entries for the config: the full commands, the current setup hash, legacy allowed, and in
- * mode external an external CI entry with every name of gateEvidence.external counts as well (never in own or off, never
+ * The full-gate verdict from entries for the config ('off' in gateEvidence.mode off): the full commands, the current
+ * setup hash, legacy allowed, and in mode external an external CI entry with every name of gateEvidence.external counts as well (never in own or off, never
  * with an empty list). Pure.
  */
 function verdictFor(entries, { sha, cfg }) {
   const commands = commandList(cfg?.gates?.full);
-  if (!commands.length) return 'off';
+  // Mode off (the track's word counts) requires no full gate either: 'off', so the push guard's question and push-check's
+  // BLOCKED no longer come from a missing entry (off switches, owner request 02.12.2026).
+  if (!commands.length || modeOf(cfg) === 'off') return 'off';
   return verdict(entries, {
     sha,
     kinds: ['full'],

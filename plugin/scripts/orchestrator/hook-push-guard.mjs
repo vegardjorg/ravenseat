@@ -146,7 +146,7 @@ function batchQuestion(cwd, k) {
     const health = BH.verdict(BH.readState(path.join(dataFolder(), 'base-health.json')), batch.tip);
     // The full gate on exactly the tip being pushed, from the trusted gate evidence (lib/gateEvidence.js).
     const fullGate = require('./lib/gateEvidence.js').fullGateVerdict({ folder: dataFolder(), sha: batch.tip, cfg: k });
-    return PB.guardQuestion({ batch, setup, health, fullGate });
+    return PB.guardQuestion({ batch, setup, health, fullGate, fullGateAsk: PB.fullGateAskOn(k) });
   } catch {
     return null;
   }

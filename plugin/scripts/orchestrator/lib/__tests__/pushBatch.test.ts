@@ -188,6 +188,17 @@ describe('the guard question', () => {
     expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'green', now })).toBeNull();
     expect(PB.guardQuestion({ batch: fake(0), setup: SETUP, fullGate: 'missing', now })).toBeNull();
   });
+  it('push.fullGateAsk false (off switch, owner request 02.12) drops the full gate question; on by default', () => {
+    expect(PB.fullGateAskOn({})).toBe(true);
+    expect(PB.fullGateAskOn({ push: { fullGateAsk: false } })).toBe(false);
+    expect(PB.fullGateAskOn({ push: { fullGateAsk: 'no' } })).toBe(true); // malformed reads as on, never weaker
+    expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'missing', fullGateAsk: true, now })).toMatch(/^no green full gate/);
+    expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'missing', fullGateAsk: false, now })).toBeNull();
+    expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'red', fullGateAsk: false, now })).toBeNull();
+    // The red base and the count question stay.
+    expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, health: 'red', fullGateAsk: false, now })).toMatch(/^base is red/);
+    expect(PB.guardQuestion({ batch: fake(4), setup: SETUP, fullGate: 'missing', fullGateAsk: false, now })).toMatch(/^4 of 10/);
+  });
   it('minTasks 0 turns the count question off but keeps the red-base one; maxAgeHours counts', () => {
     const zero = { ...SETUP, minTasks: 0 };
     expect(PB.guardQuestion({ batch: fake(1), setup: zero, now })).toBeNull();

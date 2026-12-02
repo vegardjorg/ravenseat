@@ -74,9 +74,12 @@ describe('an external entry as evidence', () => {
     const store = { entries: [e] };
     const v = (k: ReturnType<typeof cfg>) => GE.verdictFor(store.entries, { sha: SHA, cfg: k });
     expect(v(c)).toBe('green');
-    // own and off: an external entry is never evidence.
+    // own: an external entry is never evidence. off: no full gate is required at all (the track's word counts), so the
+    // push guard and push-check no longer ask or block for it (off switches, owner request 02.12).
     expect(v(cfg('own'))).toBe('missing');
-    expect(v(cfg('off'))).toBe('missing');
+    expect(v(cfg('off'))).toBe('off');
+    expect(GE.verdictFor([], { sha: SHA, cfg: cfg('off') })).toBe('off');
+    expect(GE.verdictFor([], { sha: SHA, cfg: cfg('own') })).toBe('missing');
     // A name added to the list since: the old entry does not cover it.
     expect(v(cfg('external', ['ci', 'e2e']))).toBe('missing');
     // The empty list: nothing counts.
