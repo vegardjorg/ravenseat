@@ -113,8 +113,8 @@ const ROWS = Object.freeze([
       changes: 'Done passes with open wiring items; it says so, and the items stay open on the task. Doctor will report it.',
     }),
   row('reviewItems.stop', 'push', 'onoff', 'Done waits for the review findings',
-    "Each finding on a reviewer's FINDINGS line becomes an item on the task, and done (set done, the done step of " +
-    'merge) waits until each is fixed, moved to a task or a batch, or rejected with a reason.', {
+    "Each finding on a reviewer's FINDINGS line becomes an item on the task, and merge (before any git step), set done " +
+    'and the done step of merge wait until each is fixed, moved to a task or a batch, or rejected with a reason.', {
       weakens: offWeakens,
       protects: 'A reviewer finding that is read once and then forgotten after the merge.',
       whyNot: 'The findings are only text in a transcript then, and nothing reminds anyone of them.',

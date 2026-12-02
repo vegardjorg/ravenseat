@@ -35,6 +35,7 @@ import { spawnSync } from 'node:child_process';
 import {
   a,
   BASE,
+  branchFor,
   byName,
   CLI,
   CONFIG,
@@ -161,18 +162,21 @@ function logClosed(o, items) {
 }
 
 /** The commit for --commit, checked against the item (lib/reviewItems.js commitError); dies with the reason. */
-function commitFor(x) {
+function commitFor(o, x) {
   const sha = String(val('--commit') ?? '');
   const SHA = /^[0-9a-f]{4,40}$/i;
   const full = SHA.test(sha) ? git(['rev-parse', '-q', '--verify', `${sha}^{commit}`]) : null;
   const inBase = !!full && git(['merge-base', '--is-ancestor', full, `refs/heads/${BASE}`]) !== null;
+  // The task's own branch (IN-10 #38): the fix round's commit is there until the merge, which now waits for the items.
+  const branch = o.branch ?? branchFor(o.id);
+  const inBranch = !!full && !inBase && git(['merge-base', '--is-ancestor', full, `refs/heads/${branch}`]) !== null;
   // -m: a merge commit lists what it changes against each parent; --no-renames: a rename shows both paths.
   const touched = full
     ? String(git(['diff-tree', '--no-commit-id', '--name-only', '-r', '-m', '--no-renames', full]) ?? '')
         .split(/\r?\n/)
         .filter(Boolean)
     : [];
-  const error = RI.commitError(x, { sha, full, inBase, touched, base: BASE });
+  const error = RI.commitError(x, { sha, full, inBase, inBranch, branch, touched, base: BASE });
   if (error) die(`Not closed: ${error}.`);
   return full;
 }
@@ -306,7 +310,7 @@ function close(id, ref) {
     return after(id);
   }
   let refValue = null;
-  if (kind === 'fixed') refValue = commitFor(x0);
+  if (kind === 'fixed') refValue = commitFor(o0, x0);
   if (kind === 'task') {
     refValue = String(val('--task') ?? '').trim();
     const t = read().tasks.find((y) => y.id === refValue);

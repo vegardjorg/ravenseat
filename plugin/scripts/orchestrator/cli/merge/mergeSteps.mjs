@@ -415,6 +415,8 @@ export async function mergeSteps({
         const off = RI.offLine(now, CLI);
         if (off) console.log(off);
       } else refusals.push(...(RI.refusalLines(now, { cli: CLI }) ?? []));
+      // IN-10 #41: the open list goes into merge-<id>.log too, not only to the terminal.
+      if (refusals.length) writeLog(`===== done: open items =====\n${refusals.join('\n')}`);
       return refusals.length
         ? `${refusals.join('\n')}\n(${CLI} merge ${id} --resume runs done and fill once they are closed.)`
         : null;

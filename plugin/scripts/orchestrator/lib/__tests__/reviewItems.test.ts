@@ -76,10 +76,18 @@ describe('closing an item', () => {
     const o = fresh();
     const [m1, l1, l2] = o.review_items;
     expect(R.allowedKinds(m1)).toEqual(['fixed', 'rejected']);
-    expect(R.allowedKinds(l2)).toEqual(['fixed', 'rejected']);
+    // IN-10 #38: a LOW marked before-merge may also go to a task, with a reason; never to the batch.
+    expect(R.allowedKinds(l2)).toEqual(['fixed', 'task', 'rejected']);
     expect(R.allowedKinds(l1)).toEqual(['fixed', 'task', 'batch', 'rejected']);
     expect(R.closeItem(o, m1.key, { kind: 'task', ref: 'B', now: NOW }).error).toMatch(/mechanical.*fixed or rejected|only/);
     expect(R.closeItem(o, l2.key, { kind: 'batch', ref: 'B', now: NOW }).error).toMatch(/before-merge/);
+    expect(R.closeItem(o, l2.key, { kind: 'task', ref: 'B', now: NOW }).error).toMatch(/--note/);
+    expect(R.closeItem(o, l2.key, { kind: 'task', ref: 'B', note: 'a docs line, it can wait', now: NOW }).item).toMatchObject({
+      status: 'closed',
+      disposition: { kind: 'task', ref: 'B', note: 'a docs line, it can wait' },
+    });
+    // A MEDIUM before-merge still takes only fixed or rejected.
+    expect(R.allowedKinds({ ...l2, severity: 'M' })).toEqual(['fixed', 'rejected']);
   });
 
   it('a rejection needs a reason code from the list and a sentence', () => {
@@ -107,6 +115,9 @@ describe('closing an item', () => {
     expect(R.commitError(x, { sha: 'abcd', full: 'abcd1234', inBase: false, touched: [] })).toMatch(/not in/);
     expect(R.commitError(x, { sha: 'abcd', full: 'abcd1234', inBase: true, touched: ['src/other.ts'] })).toMatch(/does not change/);
     expect(R.commitError(x, { sha: 'abcd', full: 'abcd1234', inBase: true, touched: ['src/api/save.ts'] })).toBeNull();
+    // IN-10 #38/#45: a commit on the task's own branch counts before the merge.
+    expect(R.commitError(x, { sha: 'abcd', full: 'abcd1234', inBase: false, inBranch: true, touched: ['src/api/save.ts'] })).toBeNull();
+    expect(R.commitError(x, { sha: 'abcd', full: 'abcd1234', inBase: false, inBranch: false, branch: 'queue/A', touched: [] })).toMatch(/or on queue\/A/);
     const noFile = fresh().review_items[2];
     expect(R.commitError(noFile, { sha: 'abcd', full: 'abcd1234', inBase: true, touched: [] })).toBeNull();
   });

@@ -126,9 +126,17 @@ function stopOn(config) {
 /** Is the merge gate on (review.requireFindings, default true)? Only an explicit false turns it off. */
 const requireOn = (config) => config?.review?.requireFindings !== false;
 
+/**
+ * A LOW the reviewer marked before-merge may still go to a task, with a reason (IN-10 #38): the reviewer's own LOW can
+ * often wait, and the only ways out were a commit or a rejection. The reason is required (closeItem), so the move is
+ * an explicit call with a receipt, never a bulk move: --batch and --defer-all-L leave it alone.
+ */
+const lowBeforeMerge = (x) => x?.mark === 'before-merge' && x?.severity === 'L' && !x?.invalid;
+
 /** The kinds that may close this item. */
 function allowedKinds(x) {
   if (x?.invalid) return ['rejected'];
+  if (lowBeforeMerge(x)) return ['fixed', 'task', 'rejected'];
   if (THIS_MERGE.includes(x?.mark)) return ['fixed', 'rejected'];
   return [...KINDS];
 }
@@ -144,7 +152,7 @@ function closeCommands(taskId, x, cli = 'ravenseat') {
   const base = `${cli} review-item ${taskId} ${x.key}`;
   const all = {
     fixed: `${base} --commit <sha>`,
-    task: `${base} --task <id>`,
+    task: lowBeforeMerge(x) ? `${base} --task <id> --note "<why it can wait>"` : `${base} --task <id>`,
     batch: `${base} --batch`,
     rejected: `${base} --reject <${REJECT_REASONS.join('|')}> --note "<one sentence>"`,
   };
@@ -199,13 +207,18 @@ const SHA = /^[0-9a-f]{4,40}$/i;
 
 /**
  * The reason a commit cannot close the item, or null. The caller asks git: `full` (the resolved commit or null),
- * `inBase` (it is in the base branch) and `touched` (the paths it changes). An item with a file needs a commit that
- * changes that file; one without a file needs only a commit in the base.
+ * `inBase` (it is in the base branch), `inBranch` (it is on the task's own track branch, so this merge brings it) and
+ * `touched` (the paths it changes). An item with a file needs a commit that changes that file; one without a file needs
+ * only a commit in the base or on the branch.
+ * IN-10 #38/#45: a commit on the track branch counts, since merge now stops on open items before the merge itself, and
+ * the fix round's commit is on the branch until then. Merge stops before git on an open item, so the commit is checked
+ * once more by the merge of the very branch it is on.
  */
-function commitError(x, { sha, full, inBase, touched, base = 'the base branch' }) {
+function commitError(x, { sha, full, inBase, inBranch = false, branch = null, touched, base = 'the base branch' }) {
   if (!SHA.test(String(sha ?? ''))) return `--commit needs a commit sha (4 to 40 hex characters), got "${plain(sha, 60)}"`;
   if (!full) return `no commit ${sha} in this repo`;
-  if (!inBase) return `commit ${full.slice(0, 12)} is not in ${base}: a fix counts only once it is on the base branch`;
+  if (!inBase && !inBranch)
+    return `commit ${full.slice(0, 12)} is not in ${base}${branch ? ` or on ${branch}` : ''}: a fix counts once it is on the base or on the task's branch`;
   if (!x.file) return null;
   const want = x.file.toLowerCase();
   if (!(touched ?? []).some((p) => String(p).replace(/\\/g, '/').toLowerCase() === want))
@@ -227,7 +240,9 @@ function closeItem(o, ref, { kind, ref: what, note = null, now, by = null }) {
   if (!allowedKinds(x).includes(kind)) {
     const why = x.invalid
       ? `${x.key} could not be parsed (${x.invalid}): read the report, act on it, and close it with --reject`
-      : `${x.key} is ${x.mark}: the reviewer said it belongs to this merge, so only fixed or rejected (--commit or --reject) close it`;
+      : lowBeforeMerge(x)
+        ? `${x.key} is a LOW marked before-merge: --commit, --reject or --task <id> --note "<why it can wait>" close it`
+        : `${x.key} is ${x.mark}: the reviewer said it belongs to this merge, so only fixed or rejected (--commit or --reject) close it`;
     return { error: why };
   }
   const r = plain(what, 120);
@@ -237,6 +252,8 @@ function closeItem(o, ref, { kind, ref: what, note = null, now, by = null }) {
     if (!REJECT_REASONS.includes(r)) return { error: `--reject needs one of ${REJECT_REASONS.join(', ')}` };
     if (!n) return { error: '--reject needs one sentence: --note "<why>"' };
   }
+  if (kind === 'task' && lowBeforeMerge(x) && !n)
+    return { error: `${x.key} is a LOW marked before-merge: moving it to a task needs one sentence, --note "<why it can wait>"` };
   x.status = 'closed';
   x.disposition = { kind, ref: r, ...(n ? { note: n } : {}) };
   x.closed = now;
