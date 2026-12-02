@@ -25,7 +25,9 @@
 // a fix round (`resumed` reason fix since the last review), its own diff (the delta review's range, lib/deltaReview.js;
 // with no clean delta only the gate part runs and one NOTE says why) is checked, each breach one WARN line in the same
 // section, never a stop:
-//   - the quick gates and the done command were not green at receive (off counts: nothing proved the fix);
+//   - the quick gates were not green at receive (receive's own run, gateCheck; the done command is not read here). A
+//     project with no quick gates configured (status off) gets no line: it has nothing to run, and the receive output
+//     already says that nothing automatic checked the delivery (lib/controls.js noChecksLine);
 //   - a file outside the task's owned_files, shared_patch and migration block (lib/mergeGuard.js assessGuard drift; a
 //     task that owns nothing has nothing to hold the diff to, so that part is skipped);
 //   - a contract change: what the queue calls a contract is a protected path (config().protectedPaths, the floor of
@@ -138,7 +140,7 @@ function fixRoundWarnings({ task, gates, changes = [], lines = 0, noDelta = null
   if (!set.fixRoundLimits || !isFixRound(task)) return [];
   const id = task.id;
   const out = [];
-  if (gates !== 'green')
+  if (gates !== 'green' && gates !== 'off')
     out.push(`WARN fix round (${id}): the gates were not green at receive (${gates ?? 'not run'}), so nothing proved the fix.`);
   // No clean delta (lib/deltaReview.js deltaScope gave the whole package): the round's own diff is not known, and the
   // range since the reviewed tip would hold base changes or the whole track. A guess there gives false lines, so the
