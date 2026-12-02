@@ -198,7 +198,7 @@ export function cmdAdd() {
   // Lite: `add "<title>" [--mission ...] [--priority N] [--files a,b] [--depends a,b] [--id X] [--by ...]` builds the task from the flags.
   const quickTitle = val('--title') ?? positional(1, [
     '--file', '--json', '--title', '--mission', '--priority', '--files', '--depends', '--id', '--by', '--plan', '--accept',
-    '--description', '--issue', '--risk-first',
+    '--description', '--issue', '--risk-first', '--no-criteria-reason',
   ])[0];
   let source = val('--file') ? fs.readFileSync(val('--file'), 'utf8') : val('--json');
   if (!source && quickTitle != null) {
@@ -269,6 +269,15 @@ export function cmdAdd() {
     if (newOnes[0]?.risk_first != null) die('--risk-first and "risk_first" in the task both set it; use one');
     const r = String(val('--risk-first') ?? '').trim();
     if (r) newOnes[0].risk_first = r;
+  }
+  // --no-criteria-reason "<why>": the ONE task has no acceptance and no done_when on purpose (PS-7, lib/startChecks.js),
+  // stored on the task as no_criteria_reason so the missing-criteria warning is quiet and the reason stays readable.
+  if (a.includes('--no-criteria-reason')) {
+    if (newOnes.length !== 1)
+      die('--no-criteria-reason explains one task; with several, put "no_criteria_reason" in each task');
+    if (newOnes[0]?.no_criteria_reason != null) die('--no-criteria-reason and "no_criteria_reason" in the task both set it; use one');
+    const r = String(val('--no-criteria-reason') ?? '').trim();
+    if (r) newOnes[0].no_criteria_reason = r;
   }
   // --issue 12 | owner/name#12 (GH-2, lib/issueLink.js): the ONE task's link to a GitHub issue, the same rule as
   // --description. A bare number takes the repo from the origin remote.

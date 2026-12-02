@@ -99,6 +99,26 @@ describe('PS-6: a task over the maximum size', () => {
   });
 });
 
+describe('PS-7: D or D+ without success criteria', () => {
+  const crit = (extra: Record<string, unknown> = {}) => task({ class: 'D', content_min: 60, owned_files: ['a.js'], ...extra });
+  it('warns for a D or D+ with neither acceptance nor done_when, not for K by default', () => {
+    expect(SC.noCriteriaLine(crit(), {})).toMatch(/^WARNING: T1: class D with no acceptance and no done_when.*--no-criteria-reason/);
+    expect(SC.noCriteriaLine(crit({ class: 'D+', acceptance: [], done_when: '  ' }), {})).toMatch(/class D\+/);
+    expect(SC.noCriteriaLine(crit({ class: 'K' }), {})).toBeNull();
+  });
+  it('is quiet with acceptance, a done command or a stated reason', () => {
+    expect(SC.noCriteriaLine(crit({ acceptance: ['The list shows 3 rows'] }), {})).toBeNull();
+    expect(SC.noCriteriaLine(crit({ done_when: 'npm test' }), {})).toBeNull();
+    expect(SC.noCriteriaLine(crit({ no_criteria_reason: 'a spike, the report is the result' }), {})).toBeNull();
+    expect(SC.noCriteriaLine(crit({ no_criteria_reason: ' ' }), {})).toMatch(/WARNING/);
+  });
+  it('follows planChecks.criteriaClasses: K when listed, [] is off', () => {
+    expect(SC.warningLines(crit({ class: 'K' }), { config: { planChecks: { criteriaClasses: ['K', 'D', 'D+'] } } })).toHaveLength(1);
+    expect(SC.warningLines(crit(), { config: { planChecks: { criteriaClasses: [] } } })).toEqual([]);
+    expect(SC.warningLines(crit(), { config: {} })).toHaveLength(1);
+  });
+});
+
 describe('PS-4: ownerQuestions against the report', () => {
   const report = (body: string) => `# Report\n\n## Owner questions\n\n${body}\n\n## Tests\n\n- ok`;
   it('notes a count that does not match the items', () => {
@@ -122,18 +142,19 @@ describe('PS-4: ownerQuestions against the report', () => {
 
 describe('the settings', () => {
   it('every check is on by default and off by its own key', () => {
-    expect(SC.setup({})).toEqual({ missionPaths: true, emptyOwnership: true, sizeNotSet: true, ownerQuestionCount: true, maxTaskMin: 180 });
+    expect(SC.setup({})).toEqual({ missionPaths: true, emptyOwnership: true, sizeNotSet: true, ownerQuestionCount: true, maxTaskMin: 180, criteriaClasses: ['D', 'D+'] });
     const off = SC.setup({ planChecks: { missionPaths: false, emptyOwnership: false, sizeNotSet: false, ownerQuestionCount: false } });
-    const { maxTaskMin, ...flags } = off;
+    const { maxTaskMin, criteriaClasses, ...flags } = off;
     expect(maxTaskMin).toBe(180);
+    expect(criteriaClasses).toEqual(['D', 'D+']);
     expect(Object.values(flags).every((v) => v === false)).toBe(true);
   });
   it('warningLines gives nothing for a check that is off', () => {
     const t = task({ class: 'D', mission: 'Change lib/z.js' });
     const on = SC.warningLines(t, { config: {}, exists: () => false, ravenseat: 'ravenseat' });
-    expect(on).toHaveLength(3);
+    expect(on).toHaveLength(4);
     const off = SC.warningLines(t, {
-      config: { planChecks: { missionPaths: false, emptyOwnership: false, sizeNotSet: false } },
+      config: { planChecks: { missionPaths: false, emptyOwnership: false, sizeNotSet: false, criteriaClasses: [] } },
       exists: () => false,
       ravenseat: 'ravenseat',
     });

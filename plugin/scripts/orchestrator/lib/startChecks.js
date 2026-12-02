@@ -16,11 +16,14 @@
 //   PS-6 maxTaskMin         a task whose content_min is over the limit (default 180): one line suggesting a split. A
 //                           big task is a long track that is hard to review and costly to redo; split, the parts can
 //                           run in parallel and a failure costs one part. Full mode only (lite runs small tasks).
+//   PS-7 criteriaClasses    a task of a listed class (default D and D+) with both acceptance and done_when empty and
+//                           no no_criteria_reason (ravenseat add --no-criteria-reason "<why>"): nothing testable says
+//                           when it is done, so "DONE" is the track's own word. [] turns it off.
 //   PS-4 ownerQuestionCount at `receive`: ownerQuestions=<n> on the RESULT line against the items under the report's
 //                           owner question heading. A mismatch is a NOTE, so a question the count left out is still read.
 //
 // Settings: planChecks.missionPaths, .emptyOwnership, .sizeNotSet, .ownerQuestionCount (all on by default, since none
-// can stop work) and .maxTaskMin (180, 0 = off). Friction: one line per task at add and start, only when the check finds something.
+// can stop work), .maxTaskMin (180, 0 = off) and .criteriaClasses (["D", "D+"], [] = off). Friction: one line per task at add and start, only when the check finds something.
 //
 // Pure logic: the caller passes `exists` (does a repo-relative path exist in the tree). Used by cli/tasks.mjs (add),
 // cli/run.mjs (start, fill) and cli/merge.mjs (receive). Tested in lib/__tests__/startChecks.test.ts.
@@ -39,6 +42,8 @@ const SIZE_CLASSES = new Set(['D', 'D+']);
 const SIZE_NOT_SET = 'size not set';
 /** PS-6: the content minutes a task may have before the split line (three hours of work is already a long track). */
 const MAX_TASK_MIN = 180;
+/** PS-7: the classes whose missing success criteria are worth a line (K is often a small fix whose diff says enough). */
+const CRITERIA_CLASSES = Object.freeze(['D', 'D+']);
 
 /** The four switches, each on unless the config says false. */
 function setup(config) {
@@ -51,6 +56,8 @@ function setup(config) {
     ownerQuestionCount: on('ownerQuestionCount'),
     // PS-6: a number of minutes, 0 = off; anything else (missing, negative, text) is the default.
     maxTaskMin: Number.isFinite(own.maxTaskMin) && own.maxTaskMin >= 0 ? own.maxTaskMin : MAX_TASK_MIN,
+    // PS-7: a list of classes, [] = off; anything that is not a list is the default.
+    criteriaClasses: Array.isArray(own.criteriaClasses) ? own.criteriaClasses : [...CRITERIA_CLASSES],
   };
 }
 
@@ -167,6 +174,21 @@ function tooBigLine(task, { ravenseat = 'ravenseat', max = MAX_TASK_MIN } = {}) 
   );
 }
 
+const filled = (v) => (Array.isArray(v) ? v.some((x) => String(x ?? '').trim()) : String(v ?? '').trim() !== '');
+
+/**
+ * PS-7: the line for a task of a listed class with neither acceptance nor done_when and no no_criteria_reason, or null.
+ */
+function noCriteriaLine(task, { ravenseat = 'ravenseat', classes = CRITERIA_CLASSES } = {}) {
+  if (!classes.includes(task?.class)) return null;
+  if (filled(task?.acceptance) || filled(task?.done_when) || filled(task?.no_criteria_reason)) return null;
+  return (
+    `WARNING: ${task.id}: class ${task.class} with no acceptance and no done_when: nothing testable says when it is ` +
+    `done. Add criteria (${ravenseat} edit ${task.id} --accept "<criterion>", or a done_when command), or say why ` +
+    `there are none (${ravenseat} edit ${task.id} --no-criteria-reason "<why>").`
+  );
+}
+
 /** "60 min", or "60 min (size not set, a guess)" for a D or D+ without its own size. */
 function estimateText(task, minutes) {
   return `${minutes} min${sizeNotSet(task) ? ` (${SIZE_NOT_SET}, a guess)` : ''}`;
@@ -185,6 +207,7 @@ function warningLines(task, { config = {}, exists = () => false, skip = [], rave
   if (on.emptyOwnership && !lite) lines.push(emptyOwnershipLine(task, { ravenseat }));
   if (on.sizeNotSet) lines.push(sizeNotSetLine(task, { ravenseat }));
   if (!lite) lines.push(tooBigLine(task, { ravenseat, max: on.maxTaskMin }));
+  lines.push(noCriteriaLine(task, { ravenseat, classes: on.criteriaClasses }));
   return lines.filter(Boolean);
 }
 
@@ -231,6 +254,7 @@ module.exports = {
   sizeNotSet,
   sizeNotSetLine,
   tooBigLine,
+  noCriteriaLine,
   estimateText,
   warningLines,
   questionItems,

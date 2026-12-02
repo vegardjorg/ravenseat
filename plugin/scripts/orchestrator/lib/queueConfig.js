@@ -436,8 +436,16 @@ const STANDARD = Object.freeze({
   // K, D or D+ with no owned_files (add and start), sizeNotSet = a D or D+ without content_min is stored as null and
   // shown as "size not set" (the estimate still counts 30), ownerQuestionCount = at receive, ownerQuestions=<n> against
   // the items in the report's owner question section, maxTaskMin = a task whose content_min is over this many minutes
-  // gets one line suggesting a split (PS-6, full mode, 0 = off).
-  planChecks: { missionPaths: true, emptyOwnership: true, sizeNotSet: true, ownerQuestionCount: true, maxTaskMin: 180 },
+  // gets one line suggesting a split (PS-6, full mode, 0 = off), criteriaClasses = a task of these classes with no
+  // acceptance, no done_when and no no_criteria_reason gets one line (PS-7, [] = off).
+  planChecks: {
+    missionPaths: true,
+    emptyOwnership: true,
+    sizeNotSet: true,
+    ownerQuestionCount: true,
+    maxTaskMin: 180,
+    criteriaClasses: ['D', 'D+'],
+  },
   // When a focus has ended (every stage done, or its period `to` is over; lib/logic/ranking.js "When the focus has
   // ended"): continueWhenEmpty false (the default) pauses the queue (fill starts nothing) and asks the owner one
   // question in "Waiting on you": set a new focus or continue the regular queue. true = the queue continues by itself
