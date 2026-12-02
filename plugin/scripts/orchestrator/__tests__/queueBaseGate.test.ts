@@ -612,6 +612,31 @@ describe('the base gate and the trust rules', () => {
     expect(p.find('A')?.status).toBe('done');
   });
 
+  it('merge --resume reads the recorded green base verdict instead of saying "not checked yet" (IN-10b #53)', () => {
+    const p = project({ gates: { quick: [CHECK] } });
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    // The runner fails the done step once (a marker file), so the first run stops after the base verdict.
+    const runner = path.join(p.folder, 'runner.mjs');
+    const marker = path.join(p.folder, 'fail-done-once');
+    fs.writeFileSync(marker, '1');
+    const original = fs.readFileSync(runner, 'utf8');
+    fs.writeFileSync(
+      runner,
+      original.replace(
+        'export default ({ step, cmd, args }) => {',
+        `export default ({ step, cmd, args }) => {\n  if (step === 'done' && fs.existsSync(${JSON.stringify(marker)})) { fs.rmSync(${JSON.stringify(marker)}); return { code: 1, out: 'done failed once' }; }`,
+      ),
+    );
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code).not.toBe(0);
+    expect(m.out).toMatch(/BASE GREEN: develop at/);
+    const r = p.run('merge', 'A', '--resume', '--without-fill');
+    expect(r.code, r.out + r.error).toBe(0);
+    expect(r.out).not.toMatch(/is not checked yet/);
+    expect(r.out).toMatch(new RegExp(`BASE GREEN: develop at ${p.tip().slice(0, 12)} \\(recorded`));
+    expect(p.find('A')?.status).toBe('done');
+  });
+
   it('a base gate that changes the executing git config is an owner stop, with no flaky rerun and no fix task', () => {
     const p = project({ gates: { quick: [CHECK] }, baseGate: { commands: ['git config core.pager cat'] } });
     p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });

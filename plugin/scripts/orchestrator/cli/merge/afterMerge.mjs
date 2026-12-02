@@ -20,7 +20,7 @@ import { BASE, CLI, CONFIG, edit, FOLDER, G, git, GIT_ROOT, L, read, require, TK
 /** The cloud branch delete talks to the remote: a remote that does not answer must not hold the merge's last step. */
 const DELETE_TIMEOUT_MS = 60_000;
 import { mergeBlock, readTimeLog, reviewerFindingsLines } from '../tracks.mjs';
-import { BASE_SETUP, BH, HEALTH_FILE } from '../baseHealth.mjs';
+import { BASE_SETUP, BH, HEALTH_FILE, treeOf } from '../baseHealth.mjs';
 import { logEvent } from '../events.mjs';
 import { cleanupDetachedOf, cleanupWorktree } from '../../cleanup-worktree.mjs';
 import { tidyOptions } from '../tidy.mjs';
@@ -53,7 +53,14 @@ export function afterMerge({
   }
   // A flow that stopped after the merge but before any verdict (the migration push): the tip is unknown, so the next
   // merge checks it first. Said here; the red or green verdict lines come last, where they are read.
-  if (BASE_SETUP.enabled && mergeCommit && !baseSettled)
+  // IN-10b #53: a resume whose first run settled the base green (the same tip, or the same tree) reads that record, as
+  // the first run did, instead of calling the tip unchecked. Friction: none (one file read, no stop, no tokens).
+  const recorded = BASE_SETUP.enabled && mergeCommit && !baseSettled ? BH.recordedGreen(BH.readState(HEALTH_FILE), mergeCommit, treeOf) : null;
+  if (recorded)
+    baseLines.push(
+      `BASE GREEN: ${BASE} at ${short(mergeCommit)} (recorded at ${recorded.at ?? '?'}${recorded.tip !== mergeCommit ? ` on ${short(recorded.tip)}, the same tree` : ''}${recorded.skipped ? `; ${recorded.skipped}` : ''}).`,
+    );
+  else if (BASE_SETUP.enabled && mergeCommit && !baseSettled)
     console.log(`BASE: ${BASE} at ${short(mergeCommit)} is not checked yet (the flow stopped first); the next ${CLI} merge checks it first.`);
   const printBase = () => {
     for (const l of baseLines) console.log(l);
