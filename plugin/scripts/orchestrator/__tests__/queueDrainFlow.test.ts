@@ -1,0 +1,191 @@
+// =============================================================
+// queueDrainFlow.test.ts: the queue-wide drain (IN-18), `ravenseat pause --drain [--reason "..."]` and `ravenseat resume`.
+//
+// Why: the owner said "stop the queue after this, let the running ones finish". Ravenseat had only a per-project pause,
+// so the stop lived in the handover note and the orchestrator's memory, and it was lost on compaction. The drain is
+// stored in the queue file (queue.drain, next to the project register), so every command and the after-compact text
+// read it from there.
+//
+// Locks: (1) the guard (startGuard) stops new starts while drained, with exit 15 and one line naming `ravenseat resume`;
+// --force (the owner's word) passes it, like the project pause; (2) next, fill and start start nothing while drained,
+// start --force still starts; (3) resume (a fix round or continuation of a running track) is not touched; (4) bare
+// `ravenseat resume` lifts the drain and the queue starts again; (5) pulse-check says "drained: nothing running" once,
+// when the last running track is gone.
+// Runs ravenseat.mjs (which runs queue commands in-process) against a temporary queue and repo. Never the main repo.
+// =============================================================
+import { afterAll, describe, expect, it } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const RAVENSEAT = path.resolve(__dirname, '..', 'ravenseat.mjs');
+const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
+const OLD_ISO = new Date(Date.now() - 3 * 3600_000).toISOString();
+const EXIT_DRAIN = 15;
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const L = require('../lib/queueLogic.js');
+
+const temporary: string[] = [];
+afterAll(() => {
+  for (const m of temporary) fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+});
+
+type Task = Record<string, unknown> & { id: string; status: string };
+
+/** A task with the fields the queue needs; `extra` overrides. */
+const task = (id: string, extra: Partial<Task> = {}): Task => ({
+  id,
+  title: `Task ${id}`,
+  domain: `dom-${id}`,
+  class: 'K',
+  status: 'waiting',
+  mission: `The mission for ${id}.`,
+  value: 5,
+  content_min: 60,
+  migr_tens: 0,
+  depends_on: [],
+  waiting_on: [],
+  owned_files: [`lib/${id}.ts`],
+  added_by: 'owner',
+  added_at: new Date().toISOString(),
+  ...extra,
+});
+
+/** A temporary project: a queue folder, a repo on main with one commit, and the run helper. */
+function project(tasks: Task[] = [], queueExtra: object = {}) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-drain-'));
+  temporary.push(folder);
+  const repo = path.join(folder, 'repo');
+  const scratch = path.join(folder, 'scratch');
+  fs.mkdirSync(repo);
+  fs.mkdirSync(scratch);
+  const g = (args: string[]) =>
+    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  g(['init', '-q', '-b', 'main']);
+  fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
+  g(['add', '--', 'README.md']);
+  g(['commit', '-q', '-m', 'start']);
+  const queueFile = path.join(folder, 'queue.json');
+  fs.writeFileSync(
+    queueFile,
+    JSON.stringify({ created: OLD_ISO, limits: {}, next_migr: 3600, resolved: [], tasks, ...queueExtra }, null, 2),
+  );
+  const configFile = path.join(folder, 'queue.config.json');
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
+  const env = {
+    ...process.env,
+    QUEUE_FOLDER: folder,
+    QUEUE_CONFIG: configFile,
+    QUEUE_ROOT: folder,
+    QUEUE_GIT: repo,
+    QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+    QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+  } as NodeJS.ProcessEnv;
+  delete env.QUEUE_SCRATCHPAD;
+  delete env.QUEUE_SESSION;
+  const run = (...args: string[]) => {
+    const r = spawnSync(process.execPath, [RAVENSEAT, ...args], { encoding: 'utf8', env, cwd: folder });
+    return { code: r.status, out: r.stdout ?? '', err: r.stderr ?? '', all: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+  };
+  const queue = () => JSON.parse(fs.readFileSync(queueFile, 'utf8'));
+  return { folder, repo, scratch, g, run, queue };
+}
+
+describe('the drain guard (pure)', () => {
+  const drained = { tasks: [], drain: { since: '2026-12-02T10:00:00.000Z', reason: 'owner break' } };
+
+  it('stops new starts with exit 15 and one line naming ravenseat resume; --force passes it', () => {
+    const g = L.startGuard(drained, 0, {});
+    expect(g?.stop).toBe('drain');
+    expect(g?.code).toBe(EXIT_DRAIN);
+    expect(g?.message).not.toContain('\n');
+    expect(g?.message).toContain('ravenseat resume');
+    expect(L.startGuard(drained, 0, { force: true })).toBeNull();
+    expect(L.drainGuard({ tasks: [] })).toBeNull();
+  });
+});
+
+describe('ravenseat pause --drain and resume', () => {
+  it('pause --drain stores the drain in the queue file; next, fill and start start nothing; start --force does', () => {
+    const p = project([task('T1'), task('T2')]);
+    const r = p.run('pause', '--drain', '--reason', 'owner break');
+    expect(r.code).toBe(0);
+    expect(p.queue().drain?.reason).toBe('owner break');
+    expect(typeof p.queue().drain?.since).toBe('string');
+
+    const n = p.run('next');
+    expect(n.code).toBe(EXIT_DRAIN);
+    expect(n.all).toContain('ravenseat resume');
+
+    const f = p.run('fill', '--scratchpad', p.scratch);
+    expect(f.code).toBe(EXIT_DRAIN);
+    expect(f.all).toContain('ravenseat resume');
+    expect(p.queue().tasks.every((o: Task) => o.status === 'waiting')).toBe(true);
+
+    const fi = p.run('fill', '--ids', 'T1', '--scratchpad', p.scratch);
+    expect(fi.code).toBe(EXIT_DRAIN);
+    expect(p.queue().tasks.find((o: Task) => o.id === 'T1').status).toBe('waiting');
+
+    const s = p.run('start', 'T1');
+    expect(s.code).toBe(EXIT_DRAIN);
+    expect(s.all).toContain('ravenseat resume');
+    expect(p.queue().tasks.find((o: Task) => o.id === 'T1').status).toBe('waiting');
+
+    const sf = p.run('start', 'T1', '--force');
+    expect(sf.code).toBe(0);
+    expect(p.queue().tasks.find((o: Task) => o.id === 'T1').status).toBe('running');
+    // Still drained after the owner's forced start.
+    expect(p.queue().drain).toBeTruthy();
+  });
+
+  it('pause without --drain is a usage error and changes nothing', () => {
+    const p = project([task('T1')]);
+    const r = p.run('pause');
+    expect(r.code).not.toBe(0);
+    expect(r.all).toContain('pause --drain');
+    expect(p.queue().drain).toBeUndefined();
+  });
+
+  it('bare resume lifts the drain; the queue starts again', () => {
+    const p = project([task('T1')]);
+    p.run('pause', '--drain');
+    expect(p.run('next').code).toBe(EXIT_DRAIN);
+    const r = p.run('resume');
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/resumed|lifted/i);
+    expect(p.queue().drain).toBeUndefined();
+    const n = p.run('next');
+    expect(n.code).toBe(0);
+    expect(n.out).toContain('T1');
+    // resume with nothing drained says so and changes nothing.
+    expect(p.run('resume').out).toMatch(/not drained/i);
+  });
+
+  it('resume <id> (a fix round or continuation) is not stopped by the drain', () => {
+    const p = project([task('A', { status: 'running', branch: 'queue/A', started: OLD_ISO, migr_block: null })]);
+    p.g(['branch', 'queue/A']);
+    p.run('pause', '--drain');
+    const r = p.run('resume', 'A', '--reason', 'context', '--scratchpad', p.scratch);
+    expect(r.all).not.toContain('drained');
+    expect(r.code).toBe(0);
+  });
+
+  it('pulse-check says "drained: nothing running" once, when nothing runs any more', () => {
+    const p = project([task('A', { status: 'review', branch: 'queue/A', started: OLD_ISO, migr_block: null }), task('T1')]);
+    p.run('pause', '--drain');
+    // A track still in review: not drained yet, and START is held by the guard.
+    const busy = p.run('pulse-check');
+    expect(busy.out).not.toMatch(/drained: nothing running/i);
+    expect(busy.out).not.toContain('START');
+    // The last one is merged (here: set done).
+    const q = p.queue();
+    q.tasks[0].status = 'done';
+    fs.writeFileSync(path.join(p.folder, 'queue.json'), JSON.stringify(q, null, 2));
+    const first = p.run('pulse-check');
+    expect(first.out).toMatch(/drained: nothing running/i);
+    const second = p.run('pulse-check');
+    expect(second.out).not.toMatch(/drained: nothing running/i);
+  });
+});

@@ -18,6 +18,7 @@
 //   PROCESS <pid>  a process Ravenseat started that outlived its starter or its time budget (lib/processGuard.js,
 //                  processGuard.sweep), with the command that stops it and what it started
 //   WIRING <id>    open wiring items on a task whose merge ran (done, or a merge state with the merge step done)
+//   DRAINED        the queue is drained (pause --drain, IN-18) and nothing runs any more; said once (drain.idle_said)
 // And what only `orchestrator pulse` acts on, so a loop that runs only this command loses none of it:
 //   CLOUD <id>     a cloud track that finished (collect auto or off), stopped, or has a tip this repo has not read
 //                  (cloud.mjs cloudPulseItems: one ls-remote, no fetch, no cloud-check.json)
@@ -34,7 +35,7 @@
 // read as hung. Display only: never an item, never the exit code, and a plain SILENT stays exactly one line.
 //
 // Read-only apart from the orchestrator marker (the same update `orchestrator pulse` makes, so the session counts as
-// active) and, on SILENT with no running track, one queue-idle time log row when a queue session is open (AW-5,
+// active), the drain's idle_said mark (once, when DRAINED is said) and, on SILENT with no running track, one queue-idle time log row when a queue session is open (AW-5,
 // cli/events.mjs logQueueSession). It never starts, receives, merges, accepts, collects, deletes or marks anything, and
 // writes no cache the pulse keeps. Runs in-process through ravenseat.mjs like every queue command.
 // Exit codes: 0 SILENT, 13 ACTION, 2 usage error (nothing is written then).
@@ -48,7 +49,7 @@ import path from 'node:path';
 import { cloudPulseItems } from './cloud.mjs';
 import { logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
-import { a, autoAcceptIn, CLI, CONFIG, FOLDER, L, pulseCursor, read, readCursor, require, uncommittedPaths } from './context.mjs';
+import { a, autoAcceptIn, CLI, CONFIG, edit, FOLDER, L, pulseCursor, read, readCursor, require, uncommittedPaths } from './context.mjs';
 import { inspectionDue } from './inspection.mjs';
 import { dailyUsageFor, findDeliveries, findSilent, findSpinning, findWithoutAgent, measureLoad } from './tracks.mjs';
 import { triageState } from './triage.mjs';
@@ -137,6 +138,22 @@ function startItems(queue, scratch) {
   if (startable.length) parts.push(`${startable.length} task(s) can start (${startable.join(', ')})`);
   if (triageDue.length) parts.push(`${triageDue.length} need an intake triage first (${triageDue.join(', ')})`);
   return [`START ${parts.join(', ')}. Next: ${CLI} fill --scratchpad ${scratch}`];
+}
+
+/**
+ * The drain (IN-18): when the queue is drained and the last running track is merged or parked (nothing running, in
+ * review or picked), one DRAINED item, said once. `drain.idle_said` in the queue file records that it was said (the only
+ * queue write pulse-check makes), so the next tick is silent again; `pause --drain` again or `resume` clears it.
+ */
+function drainedItems(queue) {
+  const d = L.drainOf(queue);
+  if (!d || d.idle_said) return [];
+  const busy = (queue.tasks ?? []).some((o) => ['running', 'review', 'picked'].includes(o.status) && !L.isExternalRow(o));
+  if (busy) return [];
+  edit((q) => {
+    if (L.drainOf(q)) q.drain.idle_said = new Date().toISOString();
+  });
+  return [`DRAINED: nothing running. ${L.drainLine(queue, CLI)} Next: tell the owner the queue has drained.`];
 }
 
 /** Finished wait-mode runs whose output nobody has collected (lib/waitMode.js): the next command is `--wait <id>`. */
@@ -288,6 +305,7 @@ export function cmdPulseCheck() {
     ...autoAcceptItems(queue),
     ...inspectionItems(),
     ...startItems(queue, scratch),
+    ...drainedItems(queue),
   ];
   const lines = items.length ? [`ACTION: ${items.length}`, ...items] : ['SILENT'];
   if (items.length || args.includeOwner) {

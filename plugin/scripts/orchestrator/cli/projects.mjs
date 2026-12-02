@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 
 import {
-  a, byName, checkExpect, cut, die, edit, editLogged, hasLock, L, lastEntry, LOCK, P, positional, read, readPlans,
+  a, byName, checkExpect, CLI, cut, die, edit, editLogged, hasLock, L, lastEntry, LOCK, P, positional, read, readPlans,
   uncommittedPaths, undoHint, val, values, WIDTH, withLock, write, writePlans,
 } from './context.mjs';
 
@@ -548,6 +548,39 @@ export function cmdContinue() {
   if (r.still.length) console.log(`Off hold: ${r.still.join(', ')}`);
   if (r.notParked.length) console.log(`Was not parked: ${r.notParked.join(', ')}`);
   if (undoHint()) console.log(undoHint());
+}
+
+/**
+ * `ravenseat pause --drain [--reason "..."]` (IN-18): the queue-wide drain. Stored as queue.drain { since, reason, by }
+ * in the queue file (the store the project pause uses), so it survives a compaction and a new orchestrator session.
+ * fill, next and start then start nothing new (logic/guards.js drainGuard, exit 15; start --force passes it); receive,
+ * review, merge, fix rounds and continuations go on. Friction note: it stops nothing that runs, and it is off until the
+ * owner asks (no setting: it is a command). Pausing again keeps the first `since` and takes the new reason.
+ */
+export function cmdPause() {
+  if (!a.includes('--drain'))
+    die(`pause --drain [--reason "..."]: stop starting new tracks and let the running ones finish (${CLI} resume lifts it).`);
+  const reason = a.includes('--reason') ? String(val('--reason') ?? '').trim() || null : null;
+  const d = edit((queue) => {
+    const was = L.drainOf(queue);
+    queue.drain = { since: was?.since ?? new Date().toISOString(), reason: reason ?? was?.reason ?? null, by: byName() };
+    return queue.drain;
+  });
+  const running = read().tasks.filter((o) => ['running', 'review', 'picked'].includes(o.status)).length;
+  console.log(
+    `${L.drainLine({ drain: d }, CLI)} Nothing new starts; ${running} running track(s) go on (receive, review, merge, fix rounds).`,
+  );
+}
+
+/** `ravenseat resume` with no id (IN-18): lifts the drain. `resume <id>` is the fix round or continuation (cli/run.mjs). */
+export function cmdResumeQueue() {
+  const was = edit((queue) => {
+    const d = L.drainOf(queue);
+    delete queue.drain;
+    return d;
+  });
+  if (!was) console.log('The queue is not drained; nothing changed. (resume <id> continues a track.)');
+  else console.log(`Drain lifted (it was on since ${String(was.since).slice(0, 16).replace('T', ' ')} UTC). Queue resumed: ${CLI} fill starts new tracks again.`);
 }
 
 /** `ravenseat rank` (the usage is at the top of queue.mjs). */

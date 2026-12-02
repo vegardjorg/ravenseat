@@ -340,6 +340,9 @@ export function cmdFill() {
               `ravenseat triage ${id} --prompt --scratchpad <dir>, or start --force on the owner's word. Nothing was started.`,
           );
         else if (o.status === 'waiting' && can.includes(id)) {
+          // The owner's drain (IN-18) also stops new starts via --ids; start <id> --force is the owner's way past it.
+          const dr = L.drainGuard(queue, CLI);
+          if (dr) die(`${dr.message} Nothing was started.`, dr.code);
           // The wind-down also stops new starts via --ids (new prompt files for running ones still work).
           const by = L.windDownGuard(readCursor());
           if (by.stop) die(`${by.message} Nothing was started.`, 6);
