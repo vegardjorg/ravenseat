@@ -17,8 +17,9 @@ Extra instructions from the user: **$ARGUMENTS** (empty = none).
   user.name` and `user.email` in this repo, never `--global`, and a first commit). Setup never does these itself.
 - `ravenseat help` works. If `ravenseat` is not found, the plugin's `bin/` folder is not on PATH in this shell: use
   `node "${CLAUDE_PLUGIN_ROOT}/scripts/orchestrator/ravenseat.mjs"` instead of `ravenseat` in every step below.
-- If `queue.config.json` already exists, the project is set up: say so, run `ravenseat show`, and stop unless the user asks
-  for more.
+- If `queue.config.json` already exists and `ravenseat setup --dry` does not say it is `still on the example values`,
+  the project is set up: say so, run `ravenseat show`, and stop unless the user asks for more. Otherwise go on: setup
+  fills in only the fields still on the example's values and names them.
 
 ## 1. Write the project files
 
@@ -30,6 +31,9 @@ Show the plan first: `ravenseat setup --dry`. Then ASK the user two things in on
   apply to the whole project, so it is the user's call.
 
 Then run `ravenseat setup` with `--claude-md` and/or `--settings` for what the user said yes to. Nothing existing is replaced.
+When the user wants the queue's data somewhere else than `scripts/.queue/` (for example `.ravenseat/data`), add
+`--data-folder <dir>` to both runs: a new `queue.config.json` gets it, and `.gitignore` and `setup-base/` use it at once.
+These are setup flags, not settings.
 
 ## 2. Configure `queue.config.json`
 

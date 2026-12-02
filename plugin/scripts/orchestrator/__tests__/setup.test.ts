@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync
 import { tmpdir } from 'os';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { join } from 'path';
+import { basename, join } from 'path';
 // @ts-expect-error: plain ESM script without types
 import { fillConfigFromProject, gitPrechecks, mergeSettings, PLUGIN_ROOT, setupProject } from '../setup.mjs';
 import * as PB from '../lib/pushBatch';
@@ -532,5 +532,76 @@ describe('setup.mjs prechecks: git repo, first commit and identity', () => {
     git('commit', '-q', '--allow-empty', '-m', 'first');
     expect(gitPrechecks(target)).toEqual({ missing: [], line: null });
     expect(setupProject({ target, dry: true }).precheck.missing).toEqual([]);
+  });
+});
+
+// IN-2b #14: --data-folder puts the queue's data where the owner wants it from the first run, and a queue.config.json
+// copied by hand from the example gets the project's own values for the fields still on the example's.
+describe('setup.mjs --data-folder and a config still on the example values', () => {
+  let target: string;
+  const before = process.env.QUEUE_FOLDER;
+  const example = readFileSync(join(PLUGIN_ROOT, 'queue.config.example.json'), 'utf8');
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-df-'));
+    execFileSync('git', ['init', '-q'], { cwd: target });
+    delete process.env.QUEUE_FOLDER;
+  });
+  afterEach(() => {
+    rmSync(target, { recursive: true, force: true });
+    if (before === undefined) delete process.env.QUEUE_FOLDER;
+    else process.env.QUEUE_FOLDER = before;
+  });
+  const config = () => JSON.parse(readFileSync(join(target, 'queue.config.json'), 'utf8'));
+  const ignoreLines = () => readFileSync(join(target, '.gitignore'), 'utf8').split(/\r?\n/);
+
+  it('a new config gets the data folder, and .gitignore and setup-base use it', () => {
+    const log = setupProject({ target, dataFolder: '.ravenseat/data' });
+    expect(config().dataFolder).toBe('.ravenseat/data');
+    expect(config().timeLog).toBe('.ravenseat/data/times.jsonl');
+    expect(ignoreLines()).toContain('.ravenseat/data/');
+    expect(existsSync(join(target, '.ravenseat', 'data', 'setup-base'))).toBe(true);
+    expect(existsSync(join(target, 'scripts', '.queue'))).toBe(false);
+    expect(log.notes.join(' | ')).toContain('queue.config.json: dataFolder .ravenseat/data');
+  });
+
+  it('--dry names the data folder in the .gitignore note and writes nothing', () => {
+    const log = setupProject({ target, dataFolder: '.ravenseat/data', dry: true });
+    expect(log.notes.join(' | ')).toMatch(/\.gitignore: added .*\.ravenseat\/data\//);
+    expect(existsSync(join(target, 'queue.config.json'))).toBe(false);
+    expect(existsSync(join(target, '.ravenseat'))).toBe(false);
+  });
+
+  it('refuses a data folder outside the project, and keeps the one of an existing config', () => {
+    expect(() => setupProject({ target, dataFolder: '../elsewhere' })).toThrow(/inside the project/);
+    writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ dataFolder: 'own-data' }));
+    const log = setupProject({ target, dataFolder: '.ravenseat/data' });
+    expect(config().dataFolder).toBe('own-data');
+    expect(log.notes.join(' | ')).toMatch(/--data-folder not used: queue\.config\.json already has dataFolder own-data/);
+  });
+
+  it('an existing config on the example values: gates, name and areas get project values, the rest is kept', () => {
+    writeFileSync(join(target, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
+    writeFileSync(join(target, 'queue.config.json'), example.replace('"dataFolder": "scripts/.queue"', '"dataFolder": ".ravenseat/data"'));
+    const log = setupProject({ target });
+    const c = config();
+    expect(c.gates.quick).toEqual(['npm test']);
+    expect(c.gates.full).toEqual(['npm test']);
+    expect(c.projectName).toBe(basename(target));
+    expect(c.modules.map((m: { oid: string }) => m.oid)).toEqual(['without-module']);
+    expect(c.projectModuleSuggestion).toEqual({});
+    expect(c.dataFolder).toBe('.ravenseat/data');
+    expect(c._baseGate).toBeTruthy();
+    const notes = log.notes.join(' | ');
+    expect(notes).toMatch(/queue\.config\.json: still on the example values, filled in: projectName, gates, modules/);
+    // A second run finds nothing left on the example values.
+    expect(setupProject({ target }).notes.join(' | ')).not.toContain('still on the example values');
+  });
+
+  it('an existing config with its own gates, name and areas is not touched', () => {
+    const own = { projectName: 'mine', gates: { quick: ['make check'], full: ['make all'] }, modules: [{ oid: 'api', title: 'API' }] };
+    writeFileSync(join(target, 'queue.config.json'), JSON.stringify(own));
+    const before = readFileSync(join(target, 'queue.config.json'), 'utf8');
+    setupProject({ target });
+    expect(readFileSync(join(target, 'queue.config.json'), 'utf8')).toBe(before);
   });
 });

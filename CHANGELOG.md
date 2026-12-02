@@ -7,6 +7,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Added
 - **`ravenseat setup` (also `--dry`) first names a missing git repo, first commit or git identity in one PRECHECK line that asks once; it never runs git init, git config or a commit itself.** No setting: setup output.
+- **`ravenseat setup --data-folder <dir>` writes the data folder into a new queue.config.json and uses it for .gitignore and setup-base in the same run; a config copied from the example gets project values for the name, gates and areas still on the example's, and the note names them.** No setting: setup flag.
 - **Reviewer FINDING lines can end with `| catchable_by: gate|probe|test|instruction|no`, stored on the finding log row like an imported review's value; a missing one on H/M is a warning only.** `review.catchableBy` `false` (off: prompts unchanged).
 - **An H/M finding marked catchable by a gate, probe or test proposes the gate task for its class and area, and one marked instruction proposes a mission line, under the shared cap and the remembered declines; false-positive and duplicate never count.** Rides on `learning.proposals` `false`.
 - **`ravenseat xreview list --sources` shows per review source the unique H/M findings, the overlap with other sources and the false positives, beside the time and cost you enter with `xreview cost <source> --minutes N [--usd X]`; source names reach no agent.** No setting: manual.
