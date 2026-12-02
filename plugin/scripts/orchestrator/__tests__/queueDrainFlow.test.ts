@@ -154,12 +154,22 @@ describe('plain phrases: "stop new tasks" means pause --drain', () => {
   // had about 50 chars left, and the budget is not raised. So the phrases live in plugin/docs/queue.md.
   it('docs/queue.md maps the owner phrases to pause --drain and names resume', () => {
     const doc = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', 'docs', 'queue.md'), 'utf8');
-    const bullet = doc.split('\n').findIndex((l) => l.includes('pause --drain'));
+    const bullet = doc.split('\n').findIndex((l) => l.startsWith('- The drain:') && l.includes('pause --drain'));
     expect(bullet).toBeGreaterThan(-1);
     const near = doc.split('\n').slice(bullet, bullet + 8).join('\n');
     expect(near).toMatch(/stop new tasks/);
     expect(near).toMatch(/let them finish/);
     expect(near).toContain('ravenseat resume');
+  });
+});
+
+describe('help and the command table name the drain', () => {
+  it('ravenseat help pause prints the usage; docs/queue.md has a row for pause --drain and for bare resume', () => {
+    const p = project();
+    const h = p.run('help', 'pause');
+    expect(h.out).toContain('pause --drain');
+    const doc = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', 'docs', 'queue.md'), 'utf8');
+    expect(doc).toMatch(/^\| `pause --drain \[--reason "…"\]` \/ `resume` \|/m);
   });
 });
 

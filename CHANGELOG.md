@@ -6,6 +6,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **`ravenseat pause --drain [--reason "…"]` stops new starts for the whole queue (fill, next, start: exit 15, `start --force` passes) while running tracks finish; bare `ravenseat resume` lifts it, and pulse-check says `DRAINED: nothing running` once.** No setting: a command, off until the owner asks.
+- **While drained, `show`, `pulse-check`, the after-compact text and the board's "Next up" carry one line: "Queue drained since <time> (<reason>); `ravenseat resume` to start new tracks."** Display only, no setting.
+- **docs/queue.md maps the owner phrases "stop new tasks" and "let them finish" to `pause --drain` (CLAUDE.queue.md had no room under its char budget).** No setting.
 - **`ravenseat decide --apply-recommended --ids <ids> [--except <ids>] [--partial]` records the recommended answer of each id by running the same per-item command `decide` prints (`--by owner`), one line per id; an id with no recommendation is refused by name, and the rest is applied only with `--partial`.** No setting: runs only on the owner's bulk answer.
 - **Setting `ownerQuestions.mode`: `remind` (default, questions are collected and never asked in a blocking dialog while anything can run) or `dialog` (ask at once); the text after compaction names the active mode.** Setting `ownerQuestions.mode` (remind).
 - **`ravenseat setup --record` writes only the setup record (`<dataFolder>/setup.json`), and `/ravenseat:setup` runs it as its last step, so a setup done in the chat counts.** No setting: setup flag.
