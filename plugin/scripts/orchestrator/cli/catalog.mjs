@@ -77,8 +77,7 @@ export const catalogDir = (root) => path.join(root, ...C.DIR.split('/'));
 // and the D id scheme. propose reserves its id with store.nextId and accept writes under the store lock, so two at once
 // never share an id or lose a record.
 const ST = require('./lib/store/index.js');
-const FB = require('./lib/store/fileBackend.js');
-const storeAt = (folder = FOLDER) => ST.openStore({ folder, tree: MAIN_TREE });
+const storeAt = (folder = FOLDER) => ST.openStore({ folder, tree: MAIN_TREE, journalRecover: CONFIG.store?.journalRecover });
 
 /** The owner's record of the accepted design choices; a missing or broken file reads as empty. */
 export function readLedger(folder = FOLDER) {
@@ -91,9 +90,13 @@ export function readLedger(folder = FOLDER) {
   }
 }
 
-/** Atomic, keeping catalog-accepted.json.prev of the last good record (the family's backup 'prev'). */
-function writeLedger(ledger) {
-  storeAt().writeJson('ledger', ledger);
+/** The ledger from its text inside a transaction: missing or broken reads as empty, as readLedger does. */
+function ledgerOf(text) {
+  try {
+    return text == null ? C.emptyLedger() : C.parseLedger(text);
+  } catch {
+    return C.emptyLedger();
+  }
 }
 
 /** The tracked paths of a tree, or null when git cannot list them (the path checks are then skipped). */
@@ -449,14 +452,21 @@ function accept() {
       old = { ...old, text: s.text };
     } else old = null; // already superseded: nothing to write
   }
-  // Under the store lock, so two accepts at once keep both records: the ledger is read inside the lock, the record is
-  // added and written, then the files. The record first: a file that says accepted with no record reads as unconfirmed,
-  // which is the safe side. The decision files are written atomically (a tmp file and a rename), never half.
-  storeAt().withLock(() => {
-    writeLedger(C.recordAccept(readLedger(), after.decision, { by }));
-    FB.writeText(path.join(catalogDir(MAIN_TREE), 'decisions', hit.name), r.text);
-    if (old) FB.writeText(path.join(catalogDir(MAIN_TREE), 'decisions', old.name), old.text);
-  });
+  // One store transaction (rest6), so two accepts at once keep both records: the ledger is read inside it, the record
+  // is added, and the record and the decision files are committed together, through the store's journal. The record
+  // first: the ledger family is commitFirst (lib/store/families.js), so a file that says accepted with no record reads
+  // as unconfirmed, which is the safe side. A commit that stopped part way on these families is finished first, or
+  // (store.journalRecover report) the accept refuses with the doctor --fix line instead of writing past it.
+  try {
+    storeAt().transaction(['decisions', 'ledger'], (tx) => {
+      tx.put('ledger', C.recordAccept(ledgerOf(tx.text('ledger')), after.decision, { by }));
+      tx.put('decisions', hit.name, r.text);
+      if (old) tx.put('decisions', old.name, old.text);
+    });
+  } catch (e) {
+    if (e?.code === 'ESTOREJOURNAL') die(e.message.replace(/ravenseat (?=doctor)/g, `${CLI} `));
+    throw e;
+  }
   if (C.isNotBuilding(after.decision))
     console.log(
       `Accepted ${id} as not building (${after.decision.title}). The file says status: not-building; a new proposal with ` +

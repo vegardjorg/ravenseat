@@ -80,7 +80,7 @@ function project(config: object = {}) {
       return [];
     }
   };
-  return { data, run, journal };
+  return { data, repo, run, journal };
 }
 
 /** Runs a transaction on the data folder whose process "crashes" right after its journal is written. */
@@ -234,6 +234,32 @@ describe('store transactions through the CLI', () => {
     expect(fs.readFileSync(path.join(p.data, 'handover-archive', '2026-11.md'), 'utf8')).toContain('moved line');
     expect(p.journal()).toEqual([]);
   });
+
+  // rest6 item 2: catalog accept writes the ledger and the decision file in one transaction, so a stopped commit on
+  // the ledger (store.journalRecover report) makes it refuse instead of writing a record past the kept journal.
+  it('catalog accept refuses past a stopped commit on the ledger (store.journalRecover report); doctor --fix lets it through', () => {
+    const p = project({ store: { journalRecover: 'report' } });
+    const prop = p.run(['catalog', 'propose', '--title', 'One rule', '--invariant', 'Rule for one.', '--paths', 'lib/**', '--json']);
+    expect(prop.code, prop.all).toBe(0);
+    stopAfterJournal(p.data, ['ledger'], (tx) => {
+      tx.put('ledger', { version: 1, decisions: {} });
+    });
+    expect(p.journal().length).toBe(1);
+    const dir = path.join(p.repo, 'docs', 'queue', 'catalog', 'decisions');
+    const file = fs.readdirSync(dir).find((n) => n.startsWith('D-0001-')) as string;
+    const before = fs.readFileSync(path.join(dir, file), 'utf8');
+    const r = p.run(['catalog', 'accept', 'D-0001', '--by', 'owner']);
+    expect(r.code, r.all).not.toBe(0);
+    expect(r.all).toMatch(/doctor --fix/);
+    expect(fs.readFileSync(path.join(dir, file), 'utf8')).toBe(before);
+    expect(p.journal().length).toBe(1);
+    p.run(['doctor', '--fix']);
+    expect(p.journal()).toEqual([]);
+    const ok = p.run(['catalog', 'accept', 'D-0001', '--by', 'owner']);
+    expect(ok.code, ok.all).toBe(0);
+    expect(Object.keys(JSON.parse(fs.readFileSync(path.join(p.data, 'catalog-accepted.json'), 'utf8')).decisions)).toEqual(['D-0001']);
+    expect(fs.readFileSync(path.join(dir, file), 'utf8')).toMatch(/status: accepted/);
+  }, 120_000);
 });
 
 // ---- The real write, killed (fix round jrn-r1) ------------------------------------------------------------------------
