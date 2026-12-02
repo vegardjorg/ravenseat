@@ -499,6 +499,39 @@ describe('COMPACT: /compact with focus before wind-down', () => {
       expect(t).not.toContain('## Orchestrator rules');
     });
   });
+
+  // IN-17 #3: ownerQuestions.mode, remind (default) or dialog; the after-compact text names the active mode in one line.
+  describe('ownerQuestions.mode (IN-17)', () => {
+    const base = { show: '', question: [], unpushed: 0, compactions: 1, g };
+
+    it('remind is the default and says: one chat line, never a blocking dialog while anything can run', () => {
+      for (const t of [KV.afterCompactText(base), KV.afterCompactText({ ...base, ownerQuestions: { mode: 'remind' } })]) {
+        const line = t.split('\n').find((l) => l.startsWith('Owner questions (ownerQuestions.mode):')) ?? '';
+        expect(line).toContain('remind');
+        expect(line).toMatch(/never a blocking dialog/);
+      }
+    });
+
+    it('dialog names the dialog; an unknown value falls back to remind', () => {
+      const d = KV.afterCompactText({ ...base, ownerQuestions: { mode: 'dialog' } });
+      expect(d).toMatch(/^Owner questions \(ownerQuestions\.mode\): dialog\b.*\/ravenseat:decide/m);
+      const u = KV.afterCompactText({ ...base, ownerQuestions: { mode: 'shout' } });
+      expect(u).toMatch(/^Owner questions \(ownerQuestions\.mode\): remind\b/m);
+    });
+
+    it('the setting: STANDARD remind, a choice row remind|dialog, and the rule block names it', () => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { STANDARD } = require('../queueConfig.js');
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const R = require('../settingsRegistry.js');
+      expect(STANDARD.ownerQuestions.mode).toBe('remind');
+      const r = R.rowFor('ownerQuestions.mode');
+      expect(r?.type).toBe('choice');
+      expect(r?.choices).toEqual(['remind', 'dialog']);
+      const md = readFileSync(join(__dirname, '..', '..', '..', '..', 'CLAUDE.queue.md'), 'utf8');
+      expect(KV.orchestratorRules(md)).toContain('ownerQuestions.mode');
+    });
+  });
 });
 
 describe('orchestratorBinding: who is the orchestrator', () => {

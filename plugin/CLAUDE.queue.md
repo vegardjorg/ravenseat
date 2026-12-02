@@ -19,7 +19,7 @@ Import this file from your project's `CLAUDE.md` with a line `@CLAUDE.queue.md`.
 - **Owner questions never block:** never a blocking dialog (AskUserQuestion) while anything else can run. List them
   as `ravenseat decide` prints them (`<n>. [<id>]`, `Question:`, `Recommendation:`); end each round with
   `N waiting on you: <ids>`. The dialog (`/ravenseat:decide`) only when the owner asks for it, or when nothing can run
-  without the answer.
+  without the answer. (`ownerQuestions.mode: "dialog"`: ask with the dialog at once.)
 - **One yes is enough:** record a chat answer with `ravenseat resolve <id> --answer "…" --by owner` (or `--choice <n>`);
   "as recommended" or "all except 2" with `ravenseat decide --apply-recommended --ids <ids> --except <ids>` (ids,
   never list numbers). Never ask again.

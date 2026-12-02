@@ -208,6 +208,7 @@ async function main() {
     now: handoverNow(),
     // The "## Orchestrator rules" block, read now from its one source: the project's CLAUDE.queue.md (the file its
     // CLAUDE.md imports), else the plugin's own copy. Bound orchestrator only (the return above).
+    ownerQuestions: K.ownerQuestions,
     rules: KV.readOrchestratorRules([
       path.join(MAIN_TREE, 'CLAUDE.queue.md'),
       path.join(HERE, '..', '..', 'CLAUDE.queue.md'),

@@ -503,6 +503,21 @@ function readOrchestratorRules(files) {
 }
 
 /**
+ * The one line that names the active ownerQuestions.mode (IN-17). remind (the default, also for an unknown value):
+ * collect, never a blocking dialog while anything can run. dialog: ask with the dialog as soon as a question appears.
+ * Friction: remind stops nothing (the questions wait in the chat and on the board), so it is the default; dialog is
+ * for owners who want to answer at once and accept that the round waits on them.
+ * @param {{ mode?: string }} [ownerQuestions]
+ */
+function ownerQuestionsModeLine(ownerQuestions) {
+  return ownerQuestions?.mode === 'dialog'
+    ? 'Owner questions (ownerQuestions.mode): dialog. Ask each new owner question with the dialog (/ravenseat:decide) ' +
+        'as soon as it appears.'
+    : 'Owner questions (ownerQuestions.mode): remind. One chat line each, never a blocking dialog while anything ' +
+        'can run; /ravenseat:decide only when the owner asks or nothing can run.';
+}
+
+/**
  * additionalContext after /compact (SessionStart, matcher compact): a short queue state that the summary might otherwise
  * lose, and the resume instruction. The order is chosen so the most important comes first; the queue view is cut if
  * the cap is reached.
@@ -516,6 +531,7 @@ function readOrchestratorRules(files) {
  *   `rules` = the "## Orchestrator rules" block (readOrchestratorRules), placed right after the resume instruction and
  *   before the "Now" part and the questions, so a cut at the cap never reaches it; null/undefined = no block. The
  *   skills that carry the rules are summarized away by compaction, so the bound orchestrator gets them back here.
+ *   `ownerQuestions` = config().ownerQuestions; its mode is named in one line (ownerQuestionsModeLine).
  */
 function afterCompactText({
   show,
@@ -529,6 +545,7 @@ function afterCompactText({
   maxDraw = AFTER_COMPACT_MAX_DRAW,
   now = undefined,
   rules = null,
+  ownerQuestions = undefined,
 }) {
   const header = [
     `[hook-after-compact] The session has been compacted (compaction no. ${compactions} in the session; mode: ` +
@@ -541,6 +558,7 @@ function afterCompactText({
     );
   header.push(resumeText(mode));
   if (typeof rules === 'string' && rules.trim()) header.push(rules.trimEnd());
+  header.push(ownerQuestionsModeLine(ownerQuestions));
   if (now === null)
     header.push(
       'The handover note has no "## Now" section. Add one at the top (current state, active tracks, next step, at ' +

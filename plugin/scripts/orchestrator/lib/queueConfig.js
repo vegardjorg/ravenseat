@@ -951,6 +951,10 @@ const STANDARD = Object.freeze({
   // to every compaction in every session, unless the user typed /compact <focus>. About 175 tokens once per
   // compaction, never a block. false = Claude Code's own summary instruction alone.
   compact: { focus: true },
+  // Owner questions (IN-17, CLAUDE.queue.md "Orchestrator rules", contextGuard.afterCompactText). mode: remind = one
+  // chat line each and the "N waiting on you" line, never a blocking dialog while anything can run; dialog = ask with
+  // the dialog as soon as a question appears. remind stops nothing, so it is the default.
+  ownerQuestions: { mode: 'remind' },
   // The update check (lib/queueUpdate.js): a plain GET of the published plugin.json at most once per 24 hours, sending
   // nothing about you. The board shows a banner; `ravenseat show` and `ravenseat doctor` one line (cli/update.mjs; show
   // only reads the cache and refreshes it in the background). false turns it off, and so does the old name
