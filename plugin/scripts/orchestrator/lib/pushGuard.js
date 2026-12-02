@@ -519,6 +519,12 @@ function agentQueueReason(call, where = {}) {
 
 /** Does the command line look like a push (git and the word push / send-pack)? Used when it cannot be read. */
 const pushShaped = (command) => /git/i.test(command) && /\bpush\b|send-pack/i.test(command);
+/**
+ * The push verb as a word of its own (rest5 fix round 1), for a line whose program is built at run time: at the start, or
+ * after a space, a quote, a backtick, = or a separator, and followed by the end, a space, a quote, a backtick or a
+ * separator. Not part of a file name (`push.md`, `hook-push-guard.mjs`).
+ */
+const PUSH_WORD = /(^|[\s"'`=;|&(])(push|send-pack)(?=$|[\s"'`;|&)])/i;
 /** Does the command line mention the queue CLI? Used when it cannot be read (queue agents only). */
 const QUEUE_SHAPED = new RegExp(
   `(^|[\\s"'\`(;&|\\\\/])((?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs|merge-track\\.mjs)\\b`,
@@ -676,7 +682,7 @@ function assess(command, context = {}) {
         decision: 'ask', rule: 'push-unread-form',
         reason: `\`git ${g.sub}\` may push in a form the push guard does not assess. Confirm the target is baseBranch (${baseBranch}).`,
       });
-    } else if (g && /^[$@]/.test(String(g.sub))) {
+    } else if (g && SC.isBuiltWord(g.sub)) {
       // A variable or a $( ) as the subcommand (`git $s origin x`, MC-3): the guard cannot tell a push from a status, so
       // the main session confirms, as for a target it cannot determine (a queue agent is denied above, git-not-builtin).
       findings.push({
@@ -727,11 +733,13 @@ function assess(command, context = {}) {
   // A part the reading could not see into (lib/shellCommands.js): when the line looks like a push (or, for a queue
   // agent, a queue CLI call), the main session confirms and a queue agent is stopped.
   // A variable or $( ) as the command word hides the program (MC-3): `$x$y push origin b` with x=gi, y=t has no "git"
-  // in the line, so the word push is enough there.
-  const hiddenProgram = read.commands.some((c) => c.opaque && /^[$@]/.test(c.t[c.i0]));
+  // in the line, so the word push is enough there. rest5 fix round 1: also a command word built in part (`gi$t`, a
+  // backtick command, `& (gcm git)`), and the push word counts only as a word of its own (PUSH_WORD), so
+  // `$EDITOR push.md` and a path like hook-push-guard.mjs are no push.
+  const hiddenProgram = read.commands.some((c) => c.built);
   if (unread.length) {
     const why = [...new Set(unread)].join('; ');
-    if (pushShaped(command) || (hiddenProgram && /\bpush\b|send-pack/i.test(command)))
+    if (pushShaped(command) || (hiddenProgram && PUSH_WORD.test(command)))
       findings.push(
         guarded
           ? {

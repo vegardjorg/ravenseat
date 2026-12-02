@@ -73,6 +73,9 @@ const GIT = ['g', 'it'].join('');
 const PUSH = ['pu', 'sh'].join('');
 const PUSH_ARGS = 'origin feature-x';
 const pushLine = `${GIT} ${PUSH} ${PUSH_ARGS}`;
+// A push with no refspec: the branch is the current one, which the guard cannot know here (no git repo), so a read
+// push gets the main session's question (push-unknown-branch) and an unread one the unread-push question.
+const unknownPush = `${GIT} ${PUSH} origin`;
 // A protected path of the main tree (lib/controlFiles.js): the project's own Claude settings.
 const CLAUDE_DIR = ['.cla', 'ude'].join('');
 const settings = path.join(root, CLAUDE_DIR, 'settings.json').replace(/\\/g, '/');
@@ -118,12 +121,21 @@ describe('a push the guard cannot read is never let through', () => {
   it.each(cases)('a queue agent is denied (%s)', (_name, line) => {
     expect(shellHook(line, 'agent'), line).toBe('deny');
   });
-  it.each(cases)('the main session is denied or asked (%s)', (_name, line) => {
-    expect(['deny', 'ask'], line).toContain(shellHook(line, 'main'));
+  // The main session with a push whose branch the guard cannot know (no refspec, no git repo here): every form, read or
+  // unread, gets exactly the question (push-unknown-branch, unread-push, git-unread-subcommand or unread-encoded), never
+  // a silent run. A read push of another branch is denied by push-branch, which the agent case above already covers.
+  const unknownCases: [string, string][] = [
+    ...forms(unknownPush),
+    ['git $s', `s=${PUSH}; ${GIT} $s origin`],
+    ['git ${s}', `s=${PUSH}; ${GIT} \${s} origin`],
+    ['git $(echo)', `${GIT} $(echo ${PUSH}) origin`],
+  ];
+  it.each(unknownCases)('the main session is asked (%s)', (_name, line) => {
+    expect(shellHook(line, 'main'), line).toBe('ask');
   });
   it('the same from the PowerShell tool', () => {
     expect(shellHook(`Invoke-Expression "${pushLine}"`, 'agent', 'PowerShell')).toBe('deny');
-    expect(shellHook(`$c = "${pushLine}"; & $c`, 'main', 'PowerShell')).not.toBeNull();
+    expect(shellHook(`$c = "${pushLine}"; & $c`, 'main', 'PowerShell')).toBe('ask');
   });
 });
 
@@ -145,6 +157,9 @@ describe('a program built from pieces in variables', () => {
       // A plain command is not touched by the setting.
       expect(shellHook(`${GIT} status`, 'agent')).toBeNull();
       expect(shellHook('ls -la', 'main')).toBeNull();
+      // The documented friction of the setting: any program in a variable is refused, also a harmless one.
+      expect(shellHook('"$NODE" x.js', 'agent')).toBe('deny');
+      expect(shellHook('"$NODE" x.js', 'main')).toBe('ask');
     } finally {
       fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
     }
@@ -165,6 +180,112 @@ describe('the write guard (file tools) on the same protected paths', () => {
     expect(writeHook(settings, 'agent')).toBe('deny');
     expect(writeHook(path.join(root, 'docs', '..', CLAUDE_DIR, 'settings.json'), 'agent')).toBe('deny');
     expect(writeHook(path.join(root, EVIDENCE), 'agent')).toBe('deny');
+  });
+});
+
+/** Runs fn with guards.unreadCommand set as given, and puts the plain config back after. */
+function withUnreadCommand(on: boolean, fn: () => void) {
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', ...(on ? { guards: { unreadCommand: true } } : {}) }));
+  try {
+    fn();
+  } finally {
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
+  }
+}
+
+// Fix round 1 of rest5: the ways around the reading that were still open. Each one is a push whose branch the guard
+// cannot know (unknownPush), so the main session gets exactly the question and a queue agent the deny.
+describe('fix round 1: keywords, runners, built command words, encoded forms, env -S and escaped quotes', () => {
+  const P = unknownPush;
+  const [GI, T] = [GIT.slice(0, 2), GIT.slice(2)];
+  const [PU, SH] = [PUSH.slice(0, 2), PUSH.slice(2)];
+  const BT = '`';
+  const b64 = encoded(P);
+  const bash: [string, string][] = [
+    // 1. Shell keywords and runners before the command word.
+    ['then', `if true; then ${P}; fi`],
+    ['do', `while false; do ${P}; done`],
+    ['else', `if false; then :; else ${P}; fi`],
+    ['elif', `if false; then :; elif ${P}; then :; fi`],
+    ['if', `if ${P}; then :; fi`],
+    ['!', `! ${P}`],
+    ['{', `{ ${P}; }`],
+    ['(', `( ${P} )`],
+    ['coproc', `coproc ${P}`],
+    ['setsid', `setsid -f ${P}`],
+    ['nohup', `nohup ${P}`],
+    ['time -p', `time -p ${P}`],
+    ['command -p', `command -p ${P}`],
+    ['exec -a', `exec -a name ${P}`],
+    ['builtin', `builtin ${P}`],
+    ['sudo -u', `sudo -u root ${P}`],
+    ['sudo -E --', `sudo -E -- ${P}`],
+    ['doas -u', `doas -u root ${P}`],
+    ['an unknown leading keyword', `select x in ${P}`],
+    // 1. A command word built at run time, next to the push word.
+    ['backticks as the command word', `${BT}printf ${GI}${BT}${T} ${PUSH} origin`],
+    ['$( ) inside the command word', `${GI}$(printf ${T}) ${PUSH} origin`],
+    ['a variable inside the command word', `g=${GI}; \${g}${T} ${PUSH} origin`],
+    ['backticks as the subcommand', `${GIT} ${PU}${BT}printf ${SH}${BT} origin`],
+    ['$( ) inside the subcommand', `${GIT} ${PU}$(printf ${SH}) origin`],
+    // 2. Encoded PowerShell in the forms the flag allows.
+    ['powershell -en', `powershell -en ${b64}`],
+    ['pwsh -ec', `pwsh -ec ${b64}`],
+    ['powershell.exe -e', `powershell.exe -e ${b64}`],
+    ['pwsh --EncodedCommand', `pwsh --EncodedCommand ${b64}`],
+    ['powershell /EncodedCommand', `powershell /EncodedCommand ${b64}`],
+    ['pwsh -enc:<b64>', `pwsh -enc:${b64}`],
+    // 3. env -S in the other ways of writing it.
+    ['env -iS', `env -iS "${P}"`],
+    ['env -S glued', `env -S"${P}"`],
+    ['env --split-string=', `env --split-string="${P}"`],
+    // 4. An escaped quote outside quotes opens no quote.
+    ['\\"', `echo \\"; ${P}; echo \\"`],
+    ["\\'", `echo \\'; ${P}; echo \\'`],
+  ];
+  it.each(bash)('a queue agent is denied (%s)', (_name, line) => {
+    expect(shellHook(line, 'agent'), line).toBe('deny');
+  });
+  it.each(bash)('the main session is asked (%s)', (_name, line) => {
+    expect(shellHook(line, 'main'), line).toBe('ask');
+  });
+  // 1. PowerShell's call operator on a command lookup.
+  const ps: [string, string][] = [
+    ['& (gcm git)', `& (gcm ${GIT}) ${PUSH} origin`],
+    ['& (Get-Command git)', `& (Get-Command ${GIT}) ${PUSH} origin`],
+  ];
+  it.each(ps)('a queue agent is denied from the PowerShell tool (%s)', (_name, line) => {
+    expect(shellHook(line, 'agent', 'PowerShell'), line).toBe('deny');
+  });
+  it.each(ps)('the main session is asked from the PowerShell tool (%s)', (_name, line) => {
+    expect(shellHook(line, 'main', 'PowerShell'), line).toBe('ask');
+  });
+});
+
+// 5 and 7: lines that must run, with guards.unreadCommand off and on. A file name with "push" in it is no push.
+describe('fix round 1: safe lines pass with guards.unreadCommand off and on', () => {
+  const both = [
+    `${GIT} diff $(${GIT} merge-base HEAD main)`,
+    `${GIT} log $(${GIT} merge-base a b)..HEAD`,
+    'env NODE_OPTIONS=x npx vitest run',
+    'echo $HOME',
+    `${GIT} add plugin/scripts/orchestrator/hook-${PUSH}-guard.mjs`,
+  ];
+  // A program in a variable: free while the setting is off. With it on it is the documented friction (see above).
+  const offOnly = [`$EDITOR ${PUSH}.md`, `$EDITOR plugin/scripts/orchestrator/hook-${PUSH}-guard.mjs`];
+  for (const on of [false, true]) {
+    const lines = on ? both : [...both, ...offOnly];
+    it.each(lines)(`a queue agent runs %s (unreadCommand ${on ? 'on' : 'off'})`, (line) => {
+      withUnreadCommand(on, () => expect(shellHook(line, 'agent'), line).toBeNull());
+    });
+    it.each(lines)(`the main session runs %s (unreadCommand ${on ? 'on' : 'off'})`, (line) => {
+      withUnreadCommand(on, () => expect(shellHook(line, 'main'), line).toBeNull());
+    });
+  }
+  it('the narrowed push word still catches a hidden program next to push', () => {
+    const line = `x=${GIT.slice(0, 2)}; y=${GIT.slice(2)}; $x$y "${PUSH}" origin`;
+    expect(shellHook(line, 'agent')).toBe('deny');
+    expect(shellHook(line, 'main')).toBe('ask');
   });
 });
 

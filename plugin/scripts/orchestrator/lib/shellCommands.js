@@ -58,8 +58,9 @@ function tokens(chunk) {
  * An & that is part of a redirection (2>&1, >&2, &>file) does not split. Each segment gets { text, afterPipe }
  * (afterPipe = the segment comes right after a single "|").
  * @param {string} command
+ * @param {boolean} [escapes] read a backslash outside quotes as an escape (bash); off by default (PowerShell, cmd)
  */
-function segments(command) {
+function segments(command, escapes = false) {
   const s = String(command || '');
   const out = [];
   let buf = '';
@@ -75,6 +76,20 @@ function segments(command) {
     if (quote) {
       buf += c;
       if (c === quote) quote = null;
+      continue;
+    }
+    // With escapes (the POSIX reading, rest5 fix round 1): outside quotes a backslash escapes the next character, so
+    // `\"` and `\'` open no quote and `echo \"; git push; echo \"` is three commands, as bash reads it. A backslash
+    // before a newline joins the lines. PowerShell and cmd read no backslash escape, so commandList reads such a line
+    // both ways and keeps every command of both readings (fail closed).
+    if (escapes && c === '\\' && i + 1 < s.length) {
+      if (s[i + 1] === '\n' || (s[i + 1] === '\r' && s[i + 2] === '\n')) {
+        buf += ' ';
+        i += s[i + 1] === '\r' ? 2 : 1;
+      } else {
+        buf += c + s[i + 1];
+        i++;
+      }
       continue;
     }
     if (c === '"' || c === "'") {
@@ -162,16 +177,80 @@ const ENV_SPLIT = /^(-S|--split-string)$/;
 
 /**
  * The index after env's own options, from j (MC-3). Before, only the word `env` was skipped, so in `env -i git push`
- * the option was taken for the command and the push was not seen. `-S` is left in place: innerCommand reads the word
- * after it as a command line.
+ * the option was taken for the command and the push was not seen. The split-string option is left as a plain `-S` with
+ * its value as the next word, whatever way it was written (rest5 fix round 1): `-S "…"`, inside combined short flags
+ * (`-iS "…"`), glued to its value (`-S"…"`, which the tokens read as one word) and `--split-string=…`. innerCommand then
+ * reads the word after `-S` as a command line. The token list is changed in place for that.
  * @param {string[]} t @param {number} j
  */
 function afterEnvOptions(t, j) {
-  while (j < t.length && t[j].startsWith('-') && !ENV_SPLIT.test(t[j])) {
-    if (t[j] === '--') return j + 1;
-    j += ENV_VALUE_OPTIONS.has(t[j]) ? 2 : 1;
+  while (j < t.length && t[j].startsWith('-')) {
+    const o = t[j];
+    if (o === '--') return j + 1;
+    if (ENV_SPLIT.test(o)) return j + 1;
+    if (o.startsWith('--split-string=')) {
+      t.splice(j, 1, '-S', o.slice('--split-string='.length));
+      return j + 1;
+    }
+    if (o.startsWith('--')) {
+      j += ENV_VALUE_OPTIONS.has(o) ? 2 : 1;
+      continue;
+    }
+    // Combined short flags (`-iu NAME`, `-iS "…"`, `-uNAME`): -u and -C take a value (the rest of the word, or the next
+    // word); -S makes the rest of the word, or the next word, the command line.
+    let next = j + 1;
+    for (let k = 1; k < o.length; k++) {
+      const ch = o[k];
+      if (ch === 'S') {
+        const rest = o.slice(k + 1);
+        if (rest) t.splice(j, 1, '-S', rest);
+        else t[j] = '-S';
+        return j + 1;
+      }
+      if (ch === 'u' || ch === 'C') {
+        if (k === o.length - 1) next = j + 2;
+        break;
+      }
+    }
+    j = next;
   }
-  return ENV_SPLIT.test(t[j] ?? '') ? j + 1 : j;
+  return j;
+}
+
+/**
+ * Shell keywords and plain runners that come before the real command word (rest5 fix round 1): `if true; then git push`
+ * has the segment `then git push`, and `then` is no program. `!`, `{` and `(` are included for a line that reaches here
+ * without being split on them.
+ */
+const PREFIX_KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', '{', '(', 'coproc', 'builtin', 'nohup']);
+/**
+ * Runners before the command word, with the options that take a value (the next word, or the rest of a short flag
+ * cluster that ends in that letter). Any other option is skipped as one word.
+ */
+const PREFIX_RUNNERS = {
+  command: '',
+  exec: 'a',
+  time: 'fo',
+  setsid: '',
+  sudo: 'ugpCDrtUTRh',
+  doas: 'uCa',
+};
+const PREFIX_LONG_VALUE = new Set(['--user', '--group', '--host', '--prompt', '--close-from', '--chdir', '--role', '--type', '--other-user', '--command-timeout', '--chroot', '--format', '--output']);
+/**
+ * Shell keywords whose words are no command the reading follows (`for x in …`, `case … in`, `select x in …`,
+ * `function f`): a segment that starts with one and has more words is unread (rest5 fix round 1).
+ */
+const UNREAD_KEYWORDS = new Set(['for', 'case', 'select', 'function', 'in', 'esac', 'fi', 'done', '}', ']]']);
+
+/** The index after a runner's own options (sudo, doas, exec, time, command, setsid), from j. */
+function afterRunnerOptions(t, j, valueLetters) {
+  while (j < t.length && t[j].startsWith('-') && t[j] !== '-') {
+    const o = t[j];
+    if (o === '--') return j + 1;
+    if (o.startsWith('--')) j += !o.includes('=') && PREFIX_LONG_VALUE.has(o) ? 2 : 1;
+    else j += valueLetters.includes(o[o.length - 1]) ? 2 : 1;
+  }
+  return j;
 }
 
 function firstWordIndex(t) {
@@ -179,12 +258,21 @@ function firstWordIndex(t) {
   for (;;) {
     if (i < t.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(t[i])) i++;
     else if (i < t.length && t[i] === 'env') i = afterEnvOptions(t, i + 1);
-    else if (i < t.length && ['command', 'exec', 'sudo', 'nohup', 'time', 'builtin'].includes(t[i])) i++;
+    else if (i < t.length && PREFIX_KEYWORDS.has(t[i])) i++;
+    else if (i < t.length && Object.hasOwn(PREFIX_RUNNERS, t[i])) i = afterRunnerOptions(t, i + 1, PREFIX_RUNNERS[t[i]]);
     else if (i + 1 < t.length && /^\$[A-Za-z_][\w:]*$/.test(t[i]) && t[i + 1] === '=') i += 2;
     else if (i < t.length && /^\$[A-Za-z_][\w:]*=$/.test(t[i])) i++;
     else return i;
   }
 }
+
+/**
+ * A command word (or git subcommand) built at run time (rest5 fix round 1): a variable or a substitution anywhere in it
+ * (`$x$y`, `gi$t`, `g${x}t`, `gi$(…)`, and backticks, which liftSubstitutions turns into SUBSTITUTION_WORD), or a
+ * PowerShell splat (`@args`). Its value is not known here.
+ * @param {string} word
+ */
+const isBuiltWord = (word) => /\$|^@/.test(String(word ?? ''));
 
 /** Shells whose -c / -Command / /c argument is a command line of its own. */
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'cmd']);
@@ -223,8 +311,11 @@ const INLINE_CODE = {
 };
 /** The -c / -Command / /c flags (PowerShell accepts any prefix of -Command, from -c). */
 const SHELL_FLAG = /^(-c|-co|-com|-comm|-comma|-comman|-command|\/c|\/k|\/r)$/i;
-/** PowerShell's encoded command flag (any prefix of -EncodedCommand from -e, and -ec). */
-const ENCODED_FLAG = /^-(e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$/i;
+/**
+ * PowerShell's encoded command flag: any prefix of -EncodedCommand from -e, and -ec, written with -, -- or / and with
+ * its value glued after a colon (`-enc:<b64>`; rest5 fix round 1). hook-push-guard.mjs canHit uses it too.
+ */
+const ENCODED_FLAG = /^(--?|\/)(e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(:.*)?$/is;
 
 /**
  * What a simple command runs inside itself: { text } (a command line to read too), { opaque } (a reason the reading
@@ -236,8 +327,9 @@ function innerCommand(t, i0, afterPipe) {
   const word = commandWord(raw);
   // `env -S "<line>"` splits the word into a command line of its own (afterEnvOptions stops after -S).
   if (i0 > 0 && ENV_SPLIT.test(t[i0 - 1])) return { text: t.slice(i0).join(' ') };
-  // A variable or expression as the command word: `& $g push`, `$cmd`, `${x}`. The value is not known here.
-  if (/^[$@]/.test(raw)) return { opaque: `the command word ${raw} is a variable` };
+  // A variable, expression or substitution in the command word: `& $g push`, `$cmd`, `${x}`, `gi$t`, a backtick
+  // command (lifted to SUBSTITUTION_WORD). The value is not known here.
+  if (isBuiltWord(raw)) return { opaque: `the command word ${raw} is a variable or built at run time` };
   if (SHELLS.has(word)) {
     const ps = word === 'pwsh' || word === 'powershell';
     for (let j = i0 + 1; j < t.length; j++) {
@@ -347,9 +439,10 @@ function innerSubstitutions(word) {
 
 /**
  * Every simple command a command line runs, nested ones included.
- * Returns { commands: [{ t, i0, word, afterPipe, opaque }], unsure: [reason] }:
+ * Returns { commands: [{ t, i0, word, afterPipe, opaque, built }], unsure: [reason] }:
  *   t        the tokens (redirections removed), i0 the index of the command word, word its commandWord;
  *   opaque   null, or the reason the reading cannot see what this command runs;
+ *   built    the command word is only known at run time (isBuiltWord);
  *   unsure   reasons the line as a whole could not be read (nesting deeper than MAX_DEPTH).
  * @param {string} command
  * @param {number} [depth]
@@ -376,11 +469,34 @@ function withoutWrittenHeredocs(command) {
   return out.join('\n');
 }
 
-/** A brace list the shell expands, outside quotes: `{git,push}`, `git {push,-f}`. `HEAD@{1}` has no comma and is not one. */
-const hasBraceList = (command) => /\{[^{}\s]*,[^{}\s]*\}/.test(String(command || '').replace(/"[^"]*"|'[^']*'/g, '""'));
+/**
+ * A brace list the shell expands, outside quotes: `{git,push}`, `git {push,-f}`. `HEAD@{1}` has no comma and is not one.
+ * With escapes (the POSIX reading) an escaped character is dropped first, so `\"` opens no quote that hides a list.
+ */
+const hasBraceList = (command, escapes = false) => {
+  const s = String(command || '');
+  return /\{[^{}\s]*,[^{}\s]*\}/.test((escapes ? s.replace(/\\./g, '') : s).replace(/"[^"]*"|'[^']*'/g, '""'));
+};
 
 /** The word an unquoted `$( … )` leaves in the outer command: a variable, since its value is known only at run time. */
 const SUBSTITUTION_WORD = '$SUBSTITUTION';
+
+/** The index of the `)` that closes the `(` at s[open], with quotes inside respected; -1 when there is none. */
+function closingParen(s, open) {
+  let depth = 0;
+  let q = null;
+  for (let j = open; j < s.length; j++) {
+    const d = s[j];
+    if (q) {
+      if (d === q) q = null;
+      continue;
+    }
+    if (d === '"' || d === "'") q = d;
+    else if (d === '(') depth++;
+    else if (d === ')' && --depth === 0) return j;
+  }
+  return -1;
+}
 
 /**
  * Lifts each unquoted `$( … )` out of a command line (MC-3): the inner text is a command line of its own, and the outer
@@ -388,10 +504,14 @@ const SUBSTITUTION_WORD = '$SUBSTITUTION';
  * read as three commands (git with no subcommand, echo, and `origin x`) and `$(echo git push …)` as a plain echo: the
  * output that becomes the command or its subcommand was lost. Quoted text is left alone (innerSubstitutions reads a
  * double-quoted one; a single-quoted one is literal). An unbalanced `$(` is left as it was.
+ * rest5 fix round 1: unquoted backticks are lifted the same way (`` `echo gi`t push `` has a command word built at run
+ * time), and so is PowerShell's call operator on an expression (`& (gcm git) push`: the program is the expression's
+ * value). With escapes (the POSIX reading) a backslash outside quotes keeps the next character as it is.
  * @param {string} s
+ * @param {boolean} [escapes]
  * @returns {{ text: string, inners: string[] }}
  */
-function liftSubstitutions(s) {
+function liftSubstitutions(s, escapes = false) {
   const inners = [];
   let text = '';
   let quote = null;
@@ -402,31 +522,38 @@ function liftSubstitutions(s) {
       if (c === quote) quote = null;
       continue;
     }
+    if (escapes && c === '\\' && i + 1 < s.length) {
+      text += c + s[i + 1];
+      i++;
+      continue;
+    }
     if (c === '"' || c === "'") {
       quote = c;
       text += c;
       continue;
     }
-    if (c === '$' && s[i + 1] === '(') {
-      // Find the matching `)`, with quotes inside the substitution respected.
-      let depth = 0;
-      let q = null;
+    const callOperator = c === '(' && /(^|[\s;|{(])&\s*$/.test(text);
+    if ((c === '$' && s[i + 1] === '(') || callOperator) {
+      const open = c === '$' ? i + 1 : i;
+      const end = closingParen(s, open);
+      if (end > 0) {
+        inners.push(s.slice(open + 1, end));
+        text += SUBSTITUTION_WORD;
+        i = end;
+        continue;
+      }
+    }
+    if (c === '`') {
       let end = -1;
       for (let j = i + 1; j < s.length; j++) {
-        const d = s[j];
-        if (q) {
-          if (d === q) q = null;
-          continue;
-        }
-        if (d === '"' || d === "'") q = d;
-        else if (d === '(') depth++;
-        else if (d === ')' && --depth === 0) {
+        if (escapes && s[j] === '\\') j++;
+        else if (s[j] === '`') {
           end = j;
           break;
         }
       }
       if (end > 0) {
-        inners.push(s.slice(i + 2, end));
+        inners.push(s.slice(i + 1, end));
         text += SUBSTITUTION_WORD;
         i = end;
         continue;
@@ -437,9 +564,24 @@ function liftSubstitutions(s) {
   return { text, inners };
 }
 
+/**
+ * Every simple command a command line runs (see the comment above withoutWrittenHeredocs). A line with a backslash is
+ * read twice (rest5 fix round 1): once as bash does (a backslash escapes the next character, so `\"` opens no quote)
+ * and once as PowerShell and cmd do (no escape), and the commands and reasons of both readings are kept. A second
+ * reading can only add commands, so this fails closed whichever shell runs the line.
+ * @param {string} command @param {number} [depth]
+ */
 function commandList(command, depth = 0) {
+  if (!/\\/.test(String(command || ''))) return readCommands(command, depth, false);
+  const a = readCommands(command, depth, true);
+  const b = readCommands(command, depth, false);
+  return { commands: [...a.commands, ...b.commands], unsure: [...a.unsure, ...b.unsure] };
+}
+
+/** One reading of commandList, with or without backslash escapes. */
+function readCommands(command, depth, escapes) {
   const out = { commands: [], unsure: [] };
-  if (hasBraceList(withoutWrittenHeredocs(command))) out.unsure.push('a brace list the shell expands');
+  if (hasBraceList(withoutWrittenHeredocs(command), escapes)) out.unsure.push('a brace list the shell expands');
   const nested = (text) => {
     if (depth >= MAX_DEPTH) {
       out.unsure.push(`nested more than ${MAX_DEPTH} levels`);
@@ -449,15 +591,20 @@ function commandList(command, depth = 0) {
     out.commands.push(...r.commands);
     out.unsure.push(...r.unsure);
   };
-  const lifted = liftSubstitutions(withoutWrittenHeredocs(command));
+  const lifted = liftSubstitutions(withoutWrittenHeredocs(command), escapes);
   for (const inner of lifted.inners) if (inner.trim()) nested(inner);
-  for (const seg of segments(lifted.text)) {
+  for (const seg of segments(lifted.text, escapes)) {
     const t = stripRedirects(tokens(seg.text));
     // Before the command word is found: a segment that is only an assignment (`export GIT_EDITOR=…`) has none.
     const env = execEnvAssignment(t);
     if (env) out.unsure.push(env);
     const i0 = firstWordIndex(t);
     if (i0 >= t.length) continue;
+    // A shell keyword whose words are no command the reading follows (`for x in …`, `select …`): unread.
+    if (UNREAD_KEYWORDS.has(t[i0]) && t.length > i0 + 1) {
+      out.unsure.push(`a shell keyword the reading does not follow (${t[i0]})`);
+      continue;
+    }
     // $( ) and backticks inside double quotes run too (outside quotes segments() has already split them off); a
     // single-quoted word is literal in bash, so it is skipped.
     for (const raw of seg.text.match(/"[^"]*"|'[^']*'|\S+/g) || [])
@@ -467,7 +614,15 @@ function commandList(command, depth = 0) {
       nested(inner.text);
       continue;
     }
-    out.commands.push({ t, i0, word: commandWord(t[i0]), afterPipe: seg.afterPipe, opaque: inner?.opaque ?? null });
+    // built: the command word is only known at run time (a variable or substitution in it), see isBuiltWord.
+    out.commands.push({
+      t,
+      i0,
+      word: commandWord(t[i0]),
+      afterPipe: seg.afterPipe,
+      opaque: inner?.opaque ?? null,
+      built: isBuiltWord(t[i0]),
+    });
   }
   return out;
 }
@@ -620,6 +775,8 @@ module.exports = {
   stripRedirects,
   commandWord,
   firstWordIndex,
+  isBuiltWord,
+  ENCODED_FLAG,
   commandList,
   gitInvocation,
   isGitPush,

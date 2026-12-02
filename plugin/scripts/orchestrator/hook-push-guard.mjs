@@ -270,10 +270,15 @@ function canHit(raw, k) {
   // Without quotes and backslashes, so `g"i"t` and `g\it` reach the reading in lib/pushGuard.js too.
   const command = raw.replace(/["'\\]/g, '');
   if (/\bgit\b/.test(command)) return true;
-  // An encoded PowerShell command hides every word, the push words too (MC-3): lib/pushGuard.js asks for it.
-  if (/\s-e(c|nc\w*)?\s/i.test(` ${command} `) && /\b(pwsh|powershell)(\.exe)?\b/i.test(command)) return true;
-  // A program only known at run time (`$x$y push`, or any with guards.unreadCommand on): lib/pushGuard.js decides.
-  if (/[$@]/.test(command) && (/\bpush\b/.test(command) || k.guards?.unreadCommand === true)) return true;
+  // git glued to an option before it (`env -S"git push"` loses its quotes above): read when the push word is there too.
+  if (/git\b/.test(command) && /\bpush\b/.test(command)) return true;
+  // An encoded PowerShell command hides every word, the push words too (MC-3): lib/pushGuard.js asks for it. Any word
+  // the reading takes for the encoded flag counts (-e, -ec, -en, --, / and -enc:<b64>; rest5 fix round 1).
+  const { ENCODED_FLAG } = require('./lib/shellCommands.js');
+  if (/\b(pwsh|powershell)(\.exe)?\b/i.test(command) && command.split(/\s+/).some((w) => ENCODED_FLAG.test(w))) return true;
+  // A program only known at run time (`$x$y push`, a backtick command, `& (gcm git) push`, or any with
+  // guards.unreadCommand on): lib/pushGuard.js decides.
+  if (/[$@`(]/.test(command) && (/\bpush\b/.test(command) || k.guards?.unreadCommand === true)) return true;
   const deploys = Array.isArray(k.deployCommands) ? k.deployCommands : [];
   if (deploys.some((d) => String(d || '').trim() && command.includes(String(d).trim().split(/\s+/)[0]))) return true;
   const word = String(k.migrations?.pushCommand || '')
