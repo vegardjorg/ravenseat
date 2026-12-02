@@ -21,8 +21,9 @@
 // hide it without saving anything.
 //
 // LN-2, the hard limits of a fix round: a fix round should stay small and inside its lane. When the delivery comes from
-// a fix round (`resumed` reason fix since the last review), its own diff (the commits since the reviewed tip, else the
-// whole track) is checked, each breach one WARN line in the same section, never a stop:
+// a fix round (`resumed` reason fix since the last review), its own diff (the delta review's range, lib/deltaReview.js;
+// with no clean delta only the gate part runs and one NOTE says why) is checked, each breach one WARN line in the same
+// section, never a stop:
 //   - the quick gates and the done command were not green at receive (off counts: nothing proved the fix);
 //   - a file outside the task's owned_files, shared_patch and migration block (lib/mergeGuard.js assessGuard drift; a
 //     task that owns nothing has nothing to hold the diff to, so that part is skipped);
@@ -117,16 +118,24 @@ function isFixRound(task) {
 /**
  * The warning lines of a fix round (LN-2), [] when it is not a fix round or it kept to the limits.
  * @param {{ task: object, gates: string|null, changes: Array<{ status: string, paths: string[] }>, lines: number,
- *   protectedPaths?: string[], migrations?: object|null, config?: object }} x  changes: lib/mergeGuard.js readDiff of
- *   the round's diff; lines: its added + removed lines; gates: the quick gate status at receive (green, red, off)
+ *   noDelta?: string|null, protectedPaths?: string[], migrations?: object|null, config?: object }} x  changes:
+ *   lib/mergeGuard.js readDiff of the round's diff; lines: its added + removed lines; gates: the quick gate status at
+ *   receive (green, red, off); noDelta: why there is no clean delta (then only the gate part and one NOTE)
  */
-function fixRoundWarnings({ task, gates, changes = [], lines = 0, protectedPaths, migrations = null, config = null }) {
+function fixRoundWarnings({ task, gates, changes = [], lines = 0, noDelta = null, protectedPaths, migrations = null, config = null }) {
   const set = setupOf(config);
   if (!set.fixRoundLimits || !isFixRound(task)) return [];
   const id = task.id;
   const out = [];
   if (gates !== 'green')
     out.push(`WARN fix round (${id}): the gates were not green at receive (${gates ?? 'not run'}), so nothing proved the fix.`);
+  // No clean delta (lib/deltaReview.js deltaScope gave the whole package): the round's own diff is not known, and the
+  // range since the reviewed tip would hold base changes or the whole track. A guess there gives false lines, so the
+  // file and line parts are skipped and the reason is said once.
+  if (noDelta) {
+    out.push(`NOTE fix round (${id}): no clean diff of the round's own (${noDelta}), so the owned files, contract and line limits were not checked.`);
+    return out;
+  }
   const MG = require('./mergeGuard.js');
   const g = MG.assessGuard({
     changes,

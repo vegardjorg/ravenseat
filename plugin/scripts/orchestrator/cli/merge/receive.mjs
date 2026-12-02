@@ -186,27 +186,31 @@ export function receiveIntake() {
 }
 
 /**
- * LN-2 (lib/receiveClaims.js fixRoundWarnings): a fix round's own diff (since the reviewed tip, else the whole track)
- * against the gates at receive, the task's owned files, the protected paths and the line limit. WARN lines, never a
- * stop; a read that fails gives none (receiveChecks.fixRoundLimits false: none either).
+ * LN-2 (lib/receiveClaims.js fixRoundWarnings): a fix round's own diff against the gates at receive, the task's owned
+ * files, the protected paths and the line limit. The diff is the delta review's (lib/deltaReview.js deltaScope,
+ * `picked`): with no clean delta (the base merged into the branch, a rewritten history, ...) review_sha..branch would
+ * hold base changes or the whole track, so only the gate part runs and one NOTE says why. WARN lines, never a stop; a
+ * read that fails gives none (receiveChecks.fixRoundLimits false: none either).
  */
-function fixRoundLines({ o0, branch, scope, gateCheck }) {
+function fixRoundLines({ o0, picked, gateCheck }) {
   const RC = require('./lib/receiveClaims.js');
   if (!RC.setupOf(CONFIG).fixRoundLimits || !RC.isFixRound(o0)) return [];
   try {
-    const reviewed = o0.review_sha && git(['merge-base', '--is-ancestor', o0.review_sha, branch]) != null;
-    const range = reviewed ? `${o0.review_sha}..${branch}` : scope;
+    const delta = picked?.delta ?? null;
+    const range = delta ? `${delta.from}..${delta.to}` : null;
     const MG = require('./lib/mergeGuard.js');
     let lines = 0;
-    for (const l of String(gitLarge(['diff', '--numstat', '--no-renames', range]) ?? '').split(/\r?\n/)) {
-      const [add, del] = l.split('\t');
-      lines += (Number(add) || 0) + (Number(del) || 0);
-    }
+    if (range)
+      for (const l of String(gitLarge(['diff', '--numstat', '--no-renames', range]) ?? '').split(/\r?\n/)) {
+        const [add, del] = l.split('\t');
+        lines += (Number(add) || 0) + (Number(del) || 0);
+      }
     return RC.fixRoundWarnings({
       task: o0,
       gates: gateCheck?.status ?? null,
-      changes: MG.readDiff(gitLarge(['diff', '--name-status', '-M', range]) ?? ''),
+      changes: range ? MG.readDiff(gitLarge(['diff', '--name-status', '-M', range]) ?? '') : [],
       lines,
+      noDelta: range ? null : (picked?.why ?? 'no delta'),
       protectedPaths: Array.isArray(CONFIG.protectedPaths) ? CONFIG.protectedPaths : undefined,
       migrations: CONFIG.migrations ?? null,
       config: CONFIG,
@@ -502,7 +506,7 @@ export function receivePackage({
     (x) => x.status === 'proposed' && String(x.added_by ?? '').replace(/-(?:r|round)\d+$/i, '') === id,
   );
   for (const l of notBuildingLines(fromTrack.map((x) => ({ id: x.id, text: [x.title, x.description].filter(Boolean).join(' ') })))) console.log(l);
-  const fixLimits = result?.status === 'PARTIAL' ? [] : fixRoundLines({ o0, branch, scope, gateCheck });
+  const fixLimits = result?.status === 'PARTIAL' ? [] : fixRoundLines({ o0, picked, gateCheck });
   for (const l of fixLimits) console.log(l);
   const ruleSection = CC.packageSection(catalogCheck.result);
   fs.writeFileSync(
