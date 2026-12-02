@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **The track end gate (one extra turn for a track that stops with nothing delivered) can be switched off.** `trackEnd.gate` `true`.
 - **The read guard can be switched off as a whole (auto-loaded files, large and long files, the read hint); private paths closed to reading stay closed.** `readGuard.enabled` `true`.
 - **The state file write guard can be switched off; queue.config.json stays closed to queue agents either way.** `guards.stateFiles` `true`, off is a weakened guard.
 - **Doctor names active gate guards with no red fixture that shows they fire, and `ravenseat guards fixture <G-n> <path>` records one; doctor only checks the file exists.** `learning.fixtureCheck` `true`.

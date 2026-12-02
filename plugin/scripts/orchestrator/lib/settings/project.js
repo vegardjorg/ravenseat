@@ -124,6 +124,13 @@ const ROWS = Object.freeze([
     'List prices per model for the cost measurement, in USD per million tokens. Empty = the built-in table.'),
   row('cost.contextThresholdK', 'limits', 'integer', 'Context threshold (thousand tokens)',
     'In ravenseat cost, the share of cost from turns whose context is above this many thousand tokens. A measurement only.'),
+  // ---- swb: the context and end guards' off switches (owner request 02.12) ----
+  // Friction: one extra turn for a track that stops with no commit and no RESULT line, once per agent. On by default
+  // (today's behavior): an empty delivery otherwise costs a whole new agent.
+  row('trackEnd.gate', 'limits', 'onoff', 'Track end gate',
+    'A track that stops with no own commit and no RESULT, PARTIAL or REFUSE line is sent back once to finish. Off: it ' +
+    'stops as it is and the orchestrator sees the empty delivery.',
+    { protects: 'A track that loses the thread after a compaction and stops with nothing delivered.' }),
 
   // ---- 3. Machine load ----
   row('limits.minFreeMemoryPct', 'load', 'integer', 'Minimum free memory (%)',

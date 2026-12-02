@@ -1196,6 +1196,7 @@ board ("Protects against: ...") and in that view.
 | `models` | `{}` (each agent file's model, opus) | Model per agent, e.g. `{ "reviewer-docs": "sonnet" }`: printed as `model=<m>` on the start lines and passed to the Agent tool (opus, sonnet, haiku, fable; an unknown value is ignored) | Advanced |
 | `prices` | `null` (the built-in list prices) | List prices per model in USD per million tokens, for the cost measurement | Advanced |
 | `cost.contextThresholdK` | `200` | In `ravenseat cost` ("Turns and tools"), the share of cost from turns whose context is above this many thousand tokens; a measurement only | Advanced |
+| `trackEnd.gate` | `true` | The track end gate (SubagentStop): a track that stops with no own commit and no `RESULT`, `PARTIAL` or `REFUSE` line is sent back once to finish (one extra turn). `false` = off | Advanced |
 
 ### Machine load
 

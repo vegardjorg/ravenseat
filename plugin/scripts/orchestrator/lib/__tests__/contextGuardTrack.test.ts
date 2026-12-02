@@ -131,6 +131,9 @@ describe('the SubagentStop end gate', () => {
     expect(KV.assessEndGate({ ...empty, commits: null })).toBeNull();
     expect(KV.assessEndGate({ ...empty, agentType: 'general-purpose' })).toBeNull();
   });
+  it('trackEnd.gate false: no block', () => {
+    expect(KV.assessEndGate({ ...empty, enabled: false } as never)).toBeNull();
+  });
   it('hasEndLine: the last message, the text or the SubagentHandback call', () => {
     expect(KV.hasEndLine({ lastMessage: 'RESULT status=DONE branch=queue/X' })).toBe(true);
     expect(KV.hasEndLine({ lastMessage: 'REFUSE X: the base branch is missing' })).toBe(true);
@@ -333,5 +336,10 @@ describe('the track hooks as processes (echoed payload)', () => {
     // Fails open: an unknown base branch makes git fail, so nothing is blocked.
     writeFileSync(join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'no-such-branch' }));
     expect(run('hook-track-end.mjs', input('b5', 'T-EMPTY'), env)).toBe('');
+    // trackEnd.gate false (off switch, owner request 02.12): the empty track is not blocked, so no extra turn.
+    writeFileSync(join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'trunk', trackEnd: { gate: false } }));
+    expect(run('hook-track-end.mjs', input('b9', 'T-EMPTY'), env)).toBe('');
+    writeFileSync(join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'trunk', trackEnd: { gate: true } }));
+    expect(JSON.parse(run('hook-track-end.mjs', input('b10', 'T-EMPTY'), env)).decision).toBe('block');
   });
 });

@@ -900,6 +900,9 @@ const STANDARD = Object.freeze({
   // chats that are NOT the orchestrator. Default false: those chats only get the notice from 250k. The orchestrator's
   // own limits (compact, wind-down, hard stop) are not affected.
   contextGuard: { blockOtherChats: false },
+  // The track end gate (hook-track-end.mjs, SubagentStop): a track with no own commit and no end line is sent back once
+  // (one extra turn). false = off.
+  trackEnd: { gate: true },
   // The compaction focus (hook-after-compact.mjs as PreCompact, contextGuard.COMPACT_FOCUS): one fixed short text added
   // to every compaction in every session, unless the user typed /compact <focus>. About 175 tokens once per
   // compaction, never a block. false = Claude Code's own summary instruction alone.

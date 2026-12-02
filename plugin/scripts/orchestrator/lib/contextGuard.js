@@ -671,11 +671,15 @@ function hasEndLine({ lastMessage = null, text = null, maxRows = 3 } = {}) {
 /**
  * Should the gate stop the agent (SubagentStop, decision: block)?
  * @param {{ agentType?: string|null, commits: number|null, hasEndLine: boolean, alreadyBlocked: boolean,
- *   stopHookActive?: boolean }} a  commits = the track's own commits on its branch since head_start (null = unknown).
+ *   stopHookActive?: boolean, enabled?: boolean }} a  commits = the track's own commits on its branch since head_start
+ *   (null = unknown); enabled = trackEnd.gate (default true).
  * @returns {null | { decision: 'block', reason: string }}
  * Fails open: an unknown agent type, an unknown commit count or a block already given gives null.
+ * Friction: the block costs the track one extra turn, once per agent. On by default (today's behavior): an empty
+ * delivery costs a whole new agent. trackEnd.gate false lets the track stop without it.
  */
-function assessEndGate({ agentType, commits, hasEndLine: ended, alreadyBlocked, stopHookActive = false }) {
+function assessEndGate({ agentType, commits, hasEndLine: ended, alreadyBlocked, stopHookActive = false, enabled = true }) {
+  if (enabled === false) return null;
   if (!agentType || !TRACK_AGENT_TYPES.has(agentType)) return null;
   if (alreadyBlocked || stopHookActive) return null; // once per agent: no loop
   if (typeof commits !== 'number' || !Number.isFinite(commits)) return null;
