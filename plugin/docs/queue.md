@@ -404,6 +404,7 @@ show nothing.
 | `finding "<title>" [--detail] [--task] [--cause <id>] [--files a,b]` / `finding list [--all]` | A track reports something outside its scope: an idea in the plan register, linked to the task and deduplicated on the title ([plan-register.md](plan-register.md#findings)). `--cause` names the merged task it is a defect of. Pulse and `show` count the new ones |
 | `finding stages [--apply] [--json]` | Once, by hand: fills the stage on finding log rows written before the field, only where the source (CI, QA, a fix link, a review round, the receive checks) or the time log's gate row of the run makes it certain; the rest keep null. A dry run that counts them by default; `--apply` writes follow-up rows (old lines never change). A second run places nothing. No setting: it changes nothing unless asked |
 | `finding log --source external:<name> --stage <s> --severity H\|M\|L --class <c> [--file] [--line] [--commit] [--task] "<summary>"` / `finding log --from <file.jsonl>` | Findings from a review run outside Ravenseat become finding log rows (`review:external:<name>`), masked and capped like any row, so repeats and statistics count them. The file has one object per line with the same fields (`source`, `stage`, `severity`, `class`, `summary`, optional `file`, `line`, `commit`, `task`). Every row is checked first: one half row refuses the call with one line per bad row and writes nothing. The name is kept for your statistics and never put in text an agent reads. No setting: it writes only what you give it |
+| `xreview pack <id>` / `xreview import <id> --source <name> <file>` / `xreview list [<id>] [--json] [--fix-file <file>]` / `xreview judge <F-id> accepted\|false-positive\|duplicate` | A neutral package for a review you run by hand, its findings back as finding log rows, and your verdict per finding ([Reviews you run by hand](#reviews-you-run-by-hand)). No setting: every step is a command you type |
 | `doctor [--json]` | Read-only health check, one OK/WARN/FAIL line each with a fix hint: Node and the `node` the hooks find on PATH, the hooks file and its scripts, `queue.config.json` keys and types, the state files, a stale lock, half-deleted worktree folders under `.claude/worktrees/` and git worktrees whose folder is gone, branches of finished tasks, CI cost, and the safety baseline (secret files in git or not ignored, empty gates or gates that check nothing (`exit 0`, `true`, an `echo`, also behind an npm script), a gate whose program is not found on PATH (`pytest -q` without pytest; a warning, the gate is never run), no CI config, a manifest without its lockfile, `productionBranch` equal to `baseBranch`, tracked files over `largeFileMb`; offline), no daily budget set (a WARN that only recommends `limit dailyBudget <usd>`; quiet guidance hides it), and the temp folder's entries per prefix. The `settings` row names in one WARN line every guard weaker than its default (the registry's weakening rule, the same list as the banner of `ravenseat settings`), with an INFO line for what lite softens (`gitSurface`, `dependencyFiles`) and one per `protectedPaths.remove` entry; quiet guidance never hides it. The row about `disableAllHooks` in a Claude Code settings file is called `hooks-off`. Exit 1 on any FAIL |
 | `tidy [--execute [--yes]] [--demo] [--json]` | Merged worktrees and branches left behind. Read only by default: every worktree `git worktree list` knows, wherever it lives (not only `.claude/worktrees/`), with merged or not, clean or not, locked, and the active task that uses it; the merged `<branchPrefix>` branches with no worktree; the demo folders (`*-demo`, `*-shots` next to the worktrees); counts and size per group. `--execute` removes only worktrees that are merged, clean, not locked, used by no active task and older than `tidy.minAgeHours`, plus the merged branches with no worktree, after a y/N question (`--yes` skips it; no terminal and no `--yes` deletes nothing). Per worktree: the shared links (`sharedLinks`) are removed as links, a folder with any other link inside is skipped and named, then the folder, `git worktree prune` and `git branch -d` (never `-D`, never `git worktree remove`). Never the main checkout or the worktree it runs in. `--demo --execute` removes the demo folders by the same rules. Clean-gate copies (GOS-1) are not built yet, so they are only counted |
 | `issues list [--label <name>] [--limit <n>]` / `issues import <n...> [--as task\|plan] [--project <pid>] [--dry]` | GitHub issues through your `gh` login, read only and on command only: list shows open issues and where an import would put each; import proposes each as a plan in the Inbox or a proposed task, with the issue link ([GitHub issues](#github-issues)). Main session only |
@@ -745,6 +746,31 @@ The inspection scan makes them (`ravenseat inspection` and the pulse, hourly; th
 share one cap with the inspection queue and the GATE lines: at most 3 proposals of the three kinds wait for the owner at
 a time. The same class and area again extends the open task, a done one is a guard from then on, and a cancelled one is
 not proposed again.
+
+### Reviews you run by hand
+
+Sometimes you want a delivered track looked at by another tool or a separate session. `ravenseat xreview` gives you a
+clean package to hand over and a fixed way to bring the findings back. Nothing here runs on its own and it costs
+Ravenseat no tokens.
+
+1. `ravenseat xreview pack <id> [--out <dir>] [--max-bytes <n>]` writes `<id>-<sha12>.md` (default
+   `<dataFolder>/xreview/`). It is bound to the branch tip's sha and holds the diff against the base (no file under
+   `privatePaths`, secrets masked with the same redaction as stored agent text, cut at 150,000 bytes by default), the
+   task's locked `acceptance` and `done_when`, an excerpt of track-result.md, and a header that marks all of it as
+   untrusted data. It names no reviewer, model, tool or person, and asks for nothing but the fixed answer format at the
+   end: one JSON object per line (`severity`, `class`, `file`, `line`, `summary`, `fix_hint`, `catchable_by`), or the
+   same columns as a markdown table, or `NONE`.
+2. `ravenseat xreview import <id> --source <name> <file>` reads that answer against the newest package of the task.
+   Every row is checked as `finding log` checks it; one half row refuses the call with one line per bad row and writes
+   nothing. Whole rows become finding log rows with the source `review:external:<name>`, stage `review` and the
+   package's sha as the commit. The name is kept for you only: the task records the run without it.
+3. `ravenseat xreview list [<id>] [--json]` shows per task the packages and imports (source, date, sha, H/M/L) and your
+   verdict per finding; `ravenseat xreview judge <F-id> accepted|false-positive|duplicate` records one.
+4. `ravenseat xreview list <id> --fix-file <file>` writes the findings you did not reject as plain `file:line` lines,
+   with nothing about where they came from, for `ravenseat resume <id> --reason fix --findings-file <file>`.
+
+`pack`, `import` and `judge` refuse inside a track worktree; `list` only reads. No setting: there is no switch, since
+every step is a command you type.
 
 ### Flaky gate commands
 
