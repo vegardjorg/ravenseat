@@ -290,6 +290,63 @@ describe('ravenseat decide --apply-recommended (IN-17)', () => {
     expect(tryRun('decide', '--apply-recommended', '--ids', 'T-404').out).toContain('T-404');
   });
 
+  // IN-20 FL-2: the owner answers by list position ("1-5,7", "all except 4", "explain 2"). The positions map through the
+  // ids of the list `decide` printed last, and a list that changed since is refused by id.
+  describe('list positions from the list just printed (IN-20 FL-2)', () => {
+    it('a range: "2-3" applies the second and third item only', () => {
+      run('decide');
+      const r = tryRun('decide', '--apply-recommended', '--ids', '2-3');
+      expect(r.code, r.out).toBe(0);
+      expect(resolvedIds()).not.toContain('Q-1');
+      expect(approved('T-5')).toBe('owner');
+      expect(qaOk('T-9')).toBe('owner');
+    });
+
+    it('"all except 2" applies every item but the second; positions and ids mix', () => {
+      run('decide', '--json');
+      expect(tryRun('decide', '--apply-recommended', '--ids', 'all except 2').code).toBe(0);
+      expect(approved('T-5')).toBeNull();
+      expect(resolvedIds()).toContain('Q-1');
+      expect(qaOk('T-9')).toBe('owner');
+    });
+
+    it('"explain 2" prints item 2 in full and applies nothing', () => {
+      run('decide');
+      const before = readFileSync(join(folder, 'queue.json'), 'utf8');
+      const r = tryRun('decide', '--apply-recommended', '--ids', 'explain 2');
+      expect(r.code).toBe(0);
+      expect(r.out).toContain('2. [T-5] ');
+      expect(r.out).toContain('Question: Approve or Decline?');
+      expect(r.out).toContain('ravenseat approve T-5 --by owner');
+      expect(r.out).not.toContain('[Q-1]');
+      expect(r.out).not.toMatch(/^Applied /m);
+      expect(readFileSync(join(folder, 'queue.json'), 'utf8')).toBe(before);
+    });
+
+    it('a stale list is refused, naming the ids that changed; nothing is applied', () => {
+      run('decide');
+      const q = queue();
+      q.question['Q-2'] = { type: 'question', text: 'Which port?', recommendation: '8080', choices: ['80', '8080'] };
+      q.tasks.push({ id: 'T-3', title: 'Port', status: 'waiting', class: 'K', value: 5, waiting_on: ['Q-2'] });
+      writeFileSync(join(folder, 'queue.json'), JSON.stringify(q));
+      const r = tryRun('decide', '--apply-recommended', '--ids', '1-2');
+      expect(r.code).not.toBe(0);
+      expect(r.out).toMatch(/changed since/);
+      expect(r.out).toContain('Q-2');
+      expect(resolvedIds()).toEqual([]);
+      expect(approved('T-5')).toBeNull();
+      // Plain ids need no printed list and still work.
+      expect(tryRun('decide', '--apply-recommended', '--ids', 'T-5').code).toBe(0);
+    });
+
+    it('positions with no list printed yet are refused', () => {
+      const r = tryRun('decide', '--apply-recommended', '--ids', '1');
+      expect(r.code).not.toBe(0);
+      expect(r.out).toMatch(/ravenseat decide/);
+      expect(approved('T-5')).toBeNull();
+    });
+  });
+
   it('writes the same rows as the single commands (queue and time log)', () => {
     const strip = (v: any): any =>
       Array.isArray(v)
