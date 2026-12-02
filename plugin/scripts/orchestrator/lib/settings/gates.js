@@ -127,6 +127,18 @@ const ROWS = Object.freeze([
   row('gateEvidence.external', 'gates', 'list', 'External checks that count',
     'The GitHub check names (workflow or job) whose green run on the same commit counts as the full gate in mode ' +
     'external. Empty = none counts, and the full gate runs here.'),
+  // Friction: an owner row the owner log does not know stops receive and merge (cli/merge/evidence.mjs) until
+  // `owner-log accept`. On by default (a track could write an owner answer it never got). Off skips only that check;
+  // before, the only way out was gateEvidence.mode off, which also drops the gate evidence. Here, not under Tests and
+  // evidence (at its cap of 25 rows): it sits next to gateEvidence.mode, which also switches it off.
+  row('ownerLog.check', 'gates', 'onoff', 'Check owner rows against the owner log',
+    'Receive and merge stop when a task relies on an owner row (an answer, edit or approval) that no ravenseat command ' +
+    'recorded; ravenseat owner-log accept <id> --by owner confirms it. Off: no check; the gates still run.', {
+      weakens: offWeakens,
+      protects: 'A track writing an owner answer or approval into queue.json that you never gave.',
+      whyNot: 'Without the check, a row in the queue file counts as your word whoever wrote it.',
+      changes: 'Owner rows in queue.json are believed as they are at receive and merge. Doctor will report it.',
+    }),
   row('baseGate.enabled', 'gates', 'choice', 'Base gate after merge',
     'After a merge the base branch\'s new tip is checked; a red base stops further merges until it is green again.', {
       choices: ['auto', true, false],

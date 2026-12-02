@@ -384,6 +384,23 @@ describe('owner rows against the owner log', () => {
     off.report('A', `${RES}\n\n# Report A\n`);
     expect(off.run('receive', 'A').code).toBe(0);
   });
+
+  it('ownerLog.check false: a forged owner row stops neither receive nor merge, and the gates still run (off switch)', () => {
+    const p = project({ gates: { quick: [GATE] }, ownerLog: { check: false } });
+    p.commitOk();
+    expect(p.run('edit', 'A', '--json', JSON.stringify({ value: 6 }), '--by', 'owner').code).toBe(0);
+    const q = p.queue();
+    forge(q);
+    p.setQueue(q);
+    p.report('A', `${RES}\n\n# Report A\n`);
+    const r = p.run('receive', 'A');
+    expect(r.error).toBe('');
+    expect(r.code).toBe(0);
+    // Unlike gateEvidence.mode off, receive still runs the quick gates itself.
+    expect(r.out).toContain('GATES (receive)');
+    const m = p.run('merge', 'A', '--without-fill', '--force');
+    expect(m.error).not.toContain('edit by owner');
+  });
 });
 
 describe('gateEvidence.mode external: gates.mjs --full', () => {

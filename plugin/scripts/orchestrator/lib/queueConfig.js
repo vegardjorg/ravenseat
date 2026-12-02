@@ -114,6 +114,9 @@ const STANDARD = Object.freeze({
   // rows are not checked. external: the check names (workflow or job names) that count; [] = none counts.
   // A project with empty gates.quick and gates.full runs nothing under own anyway; off then only drops the owner row check.
   gateEvidence: { mode: 'own', external: [] },
+  // The owner row check alone (lib/ownerLog.js, cli/merge/evidence.mjs): true = receive and merge stop on an owner row
+  // the owner log does not know; false = no check, the gates still run. gateEvidence.mode off also skips it. A weakened guard.
+  ownerLog: { check: true },
   // The done command (task field `done_when`, lib/doneCheck.js): `receive` and `merge` run it in the track's worktree.
   // timeoutSec = the time budget per run (a run over it is red); tailLines = how many of the last output lines are kept
   // for the fix brief (only the tail, so a secret printed early in a long run is not copied around).

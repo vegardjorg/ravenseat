@@ -49,7 +49,10 @@ export const GE_MODE = require('./lib/gateEvidence.js').modeOf(CONFIG);
  * accepts it or takes it out. The first use records the rows there are as the baseline. Mode off does not check.
  */
 export function stopOnOwnerRows(id, again) {
-  if (GE_MODE === 'off') return;
+  // Friction: a row the owner log does not know stops receive and merge until `owner-log accept` (exit 1). Before
+  // ownerLog.check, the only way out was gateEvidence.mode off, which also drops ravenseat's own gate evidence.
+  // ownerLog.check false (default true; a weakened guard doctor names) skips only this check, the gates still run.
+  if (GE_MODE === 'off' || CONFIG.ownerLog?.check === false) return;
   const OL = require('./lib/ownerLog.js');
   // The first use's baseline goes through the store (saveOwnerLog), never past an open store journal (fix round jrn-r2).
   // Read under the queue lock (rest4): a store commit that stopped part way is finished first, so the check never reads
