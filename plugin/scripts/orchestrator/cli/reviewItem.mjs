@@ -20,6 +20,9 @@
 // to its mission), or make one with `ravenseat add` (class K, low value, the batch queue in full mode). One call, one
 // task, however many LOWs: the step the orchestrator used to do by hand.
 //
+// Every `review-item` call (outside a track worktree) first reads the reviewers' answers in (IN-10 #44), so the items
+// exist before merge and can be closed or deferred there.
+//
 // Used by: queue.mjs (dispatch), cli/merge.mjs (register, gate), cli/run.mjs (resume --reason fix registers).
 // Tested in: __tests__/reviewItemsFlow.test.ts.
 // =============================================================
@@ -32,6 +35,7 @@ import { spawnSync } from 'node:child_process';
 import {
   a,
   BASE,
+  branchFor,
   byName,
   CLI,
   CONFIG,
@@ -74,21 +78,38 @@ export function reviewReports(o) {
 export function registerReviewItems(id, reports) {
   const withReport = (reports ?? []).filter((r) => r.report);
   if (!withReport.length) return [];
+  let deltaClosed = [];
+  let task = null;
   const added = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) return [];
+    const now = new Date().toISOString();
     const items = withReport.flatMap((r) =>
       RI.itemsFromReport(r.report, {
         reviewer: r.type,
         round: RI.roundOf(o.resumed, r.time),
+        sha: RI.reviewedSha(o, r.time),
       }),
     );
-    const m = RI.mergeItems(o.review_items, items, {
-      now: new Date().toISOString(),
-    });
+    const m = RI.mergeItems(o.review_items, items, { now });
     if (m.added.length) o.review_items = m.items;
+    // IN-10 #41: a green delta review closes the H and M items it was asked to check as "fixed <tip>". Friction: none
+    // (no stop, no tokens); it closes items the delta review confirmed, so the orchestrator does not run --commit per
+    // item. reviewItems.deltaClose false leaves them open, as before.
+    if (RI.deltaCloseOn(CONFIG))
+      deltaClosed = RI.greenDeltaCloses(o, withReport)
+        .map((c) => RI.closeItem(o, c.key, { kind: 'fixed', ref: c.ref, note: c.note, now, by: 'ravenseat' }).item)
+        .filter(Boolean)
+        .map((x) => ({ ...x }));
+    task = { ...o };
     return m.added;
   });
+  if (deltaClosed.length && task) {
+    logClosed(task, deltaClosed);
+    console.log(
+      `${id}: ${deltaClosed.length} review item(s) closed by a green delta review: ${deltaClosed.map((x) => `${x.key} fixed ${String(x.disposition?.ref).slice(0, 12)}`).join(', ')}.`,
+    );
+  }
   // GF-3: with review.catchableBy on, one warning line for new H/M items without catchable_by. Never a stop.
   const FL = require('./lib/findingLine.js');
   const warn = FL.catchableOn(CONFIG) ? FL.catchableWarning(added) : null;
@@ -158,18 +179,21 @@ function logClosed(o, items) {
 }
 
 /** The commit for --commit, checked against the item (lib/reviewItems.js commitError); dies with the reason. */
-function commitFor(x) {
+function commitFor(o, x) {
   const sha = String(val('--commit') ?? '');
   const SHA = /^[0-9a-f]{4,40}$/i;
   const full = SHA.test(sha) ? git(['rev-parse', '-q', '--verify', `${sha}^{commit}`]) : null;
   const inBase = !!full && git(['merge-base', '--is-ancestor', full, `refs/heads/${BASE}`]) !== null;
+  // The task's own branch (IN-10 #38): the fix round's commit is there until the merge, which now waits for the items.
+  const branch = o.branch ?? branchFor(o.id);
+  const inBranch = !!full && !inBase && git(['merge-base', '--is-ancestor', full, `refs/heads/${branch}`]) !== null;
   // -m: a merge commit lists what it changes against each parent; --no-renames: a rename shows both paths.
   const touched = full
     ? String(git(['diff-tree', '--no-commit-id', '--name-only', '-r', '-m', '--no-renames', full]) ?? '')
         .split(/\r?\n/)
         .filter(Boolean)
     : [];
-  const error = RI.commitError(x, { sha, full, inBase, touched, base: BASE });
+  const error = RI.commitError(x, { sha, full, inBase, inBranch, branch, touched, base: BASE });
   if (error) die(`Not closed: ${error}.`);
   return full;
 }
@@ -257,7 +281,7 @@ function list(id) {
   const items = Array.isArray(o.review_items) ? o.review_items : [];
   if (!items.length) {
     console.log(
-      `${id} has no review items (merge and resume --reason fix record them from the reviewers' FINDING lines).`,
+      `${id} has no review items (no reviewer answer with FINDING lines yet; review-item, merge and resume --reason fix read them in).`,
     );
     return;
   }
@@ -303,7 +327,7 @@ function close(id, ref) {
     return after(id);
   }
   let refValue = null;
-  if (kind === 'fixed') refValue = commitFor(x0);
+  if (kind === 'fixed') refValue = commitFor(o0, x0);
   if (kind === 'task') {
     refValue = String(val('--task') ?? '').trim();
     const t = read().tasks.find((y) => y.id === refValue);
@@ -342,11 +366,24 @@ function close(id, ref) {
 /** `ravenseat review-item <task> --defer-all-L`: every open, valid item marked defer, into one batch task. */
 function deferAll(id) {
   const o0 = read().tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
-  const keys = RI.openItems(o0)
-    .filter((x) => x.mark === 'defer' && !x.invalid)
-    .map((x) => x.key);
+  // IN-10 #45: a LOW whose line a commit on the track branch changed after the review was most likely fixed by the fix
+  // round: it is left open and named, so it is closed with --commit instead of sent to a batch task. Friction: none (one
+  // git diff per item with a file; it moves less, never stops). No setting: it only narrows what this command moves.
+  const branch = o0.branch ?? branchFor(id);
+  const skipped = [];
+  const keys = [];
+  for (const x of RI.openItems(o0).filter((y) => y.mark === 'defer' && !y.invalid)) {
+    const diff = x.file && x.sha ? git(['diff', '-U0', '--no-color', x.sha, `refs/heads/${branch}`, '--', x.file]) : null;
+    if (RI.lineChanged(x, diff)) skipped.push(x);
+    else keys.push(x.key);
+  }
+  for (const x of skipped)
+    console.log(
+      `${id}: skipped ${x.key} (${x.file}${x.line != null ? `:${x.line}` : ''} changed on ${branch} after the review): ` +
+        `if the fix is there, ${CLI} review-item ${id} ${x.key} --commit <sha> (git log ${String(x.sha).slice(0, 12)}..${branch} -- ${x.file}).`,
+    );
   if (!keys.length) {
-    console.log(`${id} has no open deferrable LOW findings.`);
+    console.log(`${id} has no open deferrable LOW findings${skipped.length ? ' left to defer' : ''}.`);
     return;
   }
   const r = toBatch(id, keys);
@@ -362,12 +399,16 @@ export function cmdReviewItem() {
   const [id, ref] = positional(1, ['--commit', '--task', '--reject', '--note', '--by']);
   if (!id) die(USE);
   const closing = ['--commit', '--task', '--batch', '--reject', '--defer-all-L'].some((f) => a.includes(f));
-  if (closing) {
-    const branch = trackBranchHere();
-    if (branch)
-      die(
-        `A review item cannot be closed from inside a track worktree (branch ${branch}); the orchestrator closes it.`,
-      );
+  const branch = trackBranchHere();
+  if (closing && branch)
+    die(`A review item cannot be closed from inside a track worktree (branch ${branch}); the orchestrator closes it.`);
+  // IN-10 #44: the reviewers' FINDINGS are read in here too, not only at merge and resume --reason fix, so an item can
+  // be listed, closed or deferred before merge (the order fix or place, then merge). The same registration merge runs:
+  // keys already there are left alone, so reading twice adds nothing. Friction: none, it reads the transcripts only
+  // (no tokens, no stop); a failed read is one WARNING line. Not from a track worktree: a track does not write the queue.
+  if (!branch) {
+    const o = read().tasks.find((x) => x.id === id);
+    if (o) registerQuietly(o);
   }
   if (a.includes('--defer-all-L')) {
     if (ref) die(`--defer-all-L takes no item. ${USE}`);

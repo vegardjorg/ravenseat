@@ -15,6 +15,9 @@
 //   __tests__/reviewItemsFlow.test.ts, __tests__/catalogChecksFlow.test.ts, __tests__/redteam/rt13-outside-files.test.ts.
 // =============================================================
 
+import fs from 'node:fs';
+import path from 'node:path';
+
 import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, L, positional, read, require } from '../context.mjs';
 import { gitLarge, logTime, scratchpadFor } from '../tracks.mjs';
 import { guardBeforeMerge } from '../baseHealth.mjs';
@@ -336,6 +339,23 @@ export async function mergeChecks() {
         const what = [...gate.missing.map((t) => `${t} missing`), ...gate.high.map((h) => `${h.type} H=${h.H}`)].join(', ');
         logTime(id, 'unreviewed-overridden', `tip ${String(trackTip).slice(0, 12)}: ${what}`);
         console.log(`WARNING: --allow-unreviewed: merging ${id} past the review gate (${what}); logged as "unreviewed-overridden".`);
+      }
+    }
+    // IN-10 #38/#41: the open review items stop the merge HERE, before any git step, instead of in the done step after
+    // the merge. Friction: this is the stop done always had (reviewItems.stop, off in lite), moved earlier so the order
+    // is fix or place, then merge; no new stop and no new setting. The list also goes into merge-<id>.log.
+    if (RI.stopOn(CONFIG)) {
+      const lines = RI.refusalLines(read().tasks.find((x) => x.id === id) ?? o, { cli: CLI });
+      if (lines) {
+        const text = [...lines.slice(0, -1), `Nothing was merged: close them first (a fix commit on ${branch} counts), then ${CLI} merge ${id} again. ${lines.at(-1).replace(/^Then run the step again\. /, '')}`].join('\n');
+        try {
+          const folder = scratch ?? FOLDER;
+          fs.mkdirSync(folder, { recursive: true });
+          fs.writeFileSync(path.join(folder, `merge-${id}.log`), `===== review items open before the merge =====\n${text}\n`);
+        } catch {
+          // error-ignored: the log is an aid; the stop below says the same in the terminal
+        }
+        die(text);
       }
     }
   } else registerQuietly(o); // a resume: the merge is in, but done still needs the items

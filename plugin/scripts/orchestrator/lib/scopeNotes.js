@@ -339,6 +339,23 @@ function newFolderFacts(files, { dirExists, depth = DEFAULTS.folderDepth } = {})
   return out;
 }
 
+/**
+ * IN-10 #36: was the new folder planned? Yes when the task's owned_files, shared_patch or reads hold the folder, a path
+ * in it or a folder above it, or the title or mission names the folder or a path in it. Then the "was it an owner
+ * question?" note is noise: the mission asked for it. Friction: none, it only drops a NOTE line.
+ */
+function plannedFolder(folder, task) {
+  if (!task || !folder) return false;
+  const d = String(folder).toLowerCase();
+  const clean = (p) => String(p ?? '').trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/+$/, '').toLowerCase();
+  const covers = (p) => !!p && (p === d || p.startsWith(`${d}/`) || d.startsWith(`${p}/`));
+  const lists = [...(task.owned_files ?? []), ...(task.shared_patch ?? []), ...(task.reads ?? [])].map(clean);
+  if (lists.some(covers)) return true;
+  // The text: a token that is the folder or a path in it (never a folder above it: "src/" in prose plans nothing).
+  const words = `${task.title ?? ''}\n${task.mission ?? ''}`.split(/[\s,;()`'"<>[\]{}*]+/);
+  return words.map((w) => clean(w.replace(/[.:!?]+$/, ''))).some((p) => p === d || p.startsWith(`${d}/`));
+}
+
 // ---- V3: a new dependency with the same purpose ---------------------------------------------------------------------
 
 /**
@@ -505,7 +522,8 @@ function assess({ diff, changedPaths = [], task = null, setup = setupOf({}), io 
     }
   };
   if (setup.reuse) part('reuse', () => (r.reuse = reuseFacts(files, { findDefinitions: io.findDefinitions, ignoreNames: setup.ignoreNames })));
-  if (setup.newFolders) part('new folders', () => (r.folders = newFolderFacts(files, { dirExists: io.dirExists, depth: setup.folderDepth })));
+  if (setup.newFolders)
+    part('new folders', () => (r.folders = newFolderFacts(files, { dirExists: io.dirExists, depth: setup.folderDepth }).filter((f) => !plannedFolder(f.folder, task))));
   if (setup.dependencies)
     part('dependencies', () => {
       const manifests = files

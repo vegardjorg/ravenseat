@@ -304,8 +304,19 @@ describe('the lines and the package section', () => {
   const task = { id: 'A', owned_files: ['newmod/b.js'] };
   const changedPaths = ['newmod/b.js', 'package.json'];
 
+  it('IN-10 #36: no new folder note when owned_files or the mission covers the folder; a folder neither names gets it', () => {
+    const owned = SN.assess({ diff, changedPaths, task, setup: SN.setupOf({}), io });
+    expect(owned.folders).toEqual([]);
+    const named = SN.assess({ diff, changedPaths, task: { id: 'A', mission: 'Make the module in `newmod/`.' }, setup: SN.setupOf({}), io });
+    expect(named.folders).toEqual([]);
+    const other = SN.assess({ diff, changedPaths, task: { id: 'A', owned_files: ['lib/x.js'], mission: 'Work in newmodule/.' }, setup: SN.setupOf({}), io });
+    expect(other.folders).toEqual([{ folder: 'newmod', files: 1 }]);
+  });
+
   it('one NOTE line per fact, never a stop', () => {
-    const r = SN.assess({ diff, changedPaths, task, setup: SN.setupOf({}), io });
+    // The task owns newmod/b.js, so assess leaves the folder out (IN-10 #36); the line is checked on the fact itself.
+    const r0 = SN.assess({ diff, changedPaths, task, setup: SN.setupOf({}), io });
+    const r = { ...r0, folders: [{ folder: 'newmod', files: 1 }] };
     const lines = SN.noteLines(r, { id: 'A' });
     expect(lines).toEqual([
       'NOTE reuse (A): isObject (new in newmod/b.js) is already defined in lib/a.js:3. Reuse it, or say in the report why it differs.',
@@ -352,7 +363,8 @@ describe('the lines and the package section', () => {
     expect(SN.packageSection(r).filter((l: string) => l.startsWith('- reuse:')).length).toBe(7);
   });
   it('M4: at receive the facts are one NOTE scope line with the counts and where the details are', () => {
-    const r = SN.assess({ diff, changedPaths, task, setup: SN.setupOf({}), io });
+    // The folder fact is set by hand: the task owns newmod/b.js, so assess leaves the folder out (IN-10 #36).
+    const r = { ...SN.assess({ diff, changedPaths, task, setup: SN.setupOf({}), io }), folders: [{ folder: 'newmod', files: 1 }] };
     expect(SN.receiveLines(r, { id: 'A', cli: 'ravenseat' })).toEqual([
       "NOTE scope (A): 1 name the base already defines (reuse), 1 new folder, 1 dependency for a job the project already covers, 1 of 2 changed files outside the task's files (drift). " +
         'Facts for the reviewer, never a stop: each is in 00-package.md (Reuse and scope), or ravenseat receive A --all prints them.',
@@ -441,7 +453,8 @@ describe('queue.mjs receive with the scope notes', () => {
       content_min: 60,
       depends_on: [],
       waiting_on: [],
-      owned_files: ['newmod/b.js'],
+      // package.json, not newmod/b.js: a task that owns a file in newmod/ planned the folder, so it gets no note (IN-10).
+      owned_files: ['package.json'],
       started: '2026-01-01T00:00:00.000Z',
       branch: 'queue/A',
       migr_block: null,

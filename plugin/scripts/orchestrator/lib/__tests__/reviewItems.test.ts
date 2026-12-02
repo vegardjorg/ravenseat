@@ -46,14 +46,37 @@ describe('itemsFromReport and mergeItems', () => {
     expect(items[2]).toMatchObject({ file: null, line: null, class: 'other', mark: 'before-merge' });
   });
 
-  it('two reviewers with L1 are two items; the same report twice adds nothing', () => {
+  it('two reviewers with L1 at different places are two items; the same report twice adds nothing', () => {
     const a = itemsOf(REPORT, 'reviewer', 1);
-    const b = itemsOf(REPORT, 'reviewer-security', 1);
+    const b = itemsOf(REPORT.replace(':42', ':43').replace(':17', ':18'), 'reviewer-security', 1);
     const first = R.mergeItems([], [...a, ...b], { now: NOW });
     expect(first.added).toHaveLength(6);
     const again = R.mergeItems(first.items, [...a, ...b], { now: NOW });
     expect(again.added).toHaveLength(0);
     expect(again.items).toHaveLength(6);
+  });
+
+  it('IN-10 #36: the same file:line and class from two reviewers is one item naming both, also when read again', () => {
+    const a = itemsOf(REPORT, 'reviewer', 1);
+    const b = itemsOf(REPORT, 'reviewer-security', 1);
+    const first = R.mergeItems([], [...a, ...b], { now: NOW });
+    // M1 and L1 share file, line and class; L2 has no file, so it is never merged.
+    expect(first.items.map((x: { key: string }) => x.key)).toEqual([
+      'reviewer#1:M1',
+      'reviewer#1:L1',
+      'reviewer#1:L2',
+      'reviewer-security#1:L2',
+    ]);
+    expect(first.items[0].also).toEqual(['reviewer-security#1:M1']);
+    expect(R.itemLine(first.items[0])).toContain('also reviewer-security#1:M1');
+    expect(R.findItem({ id: 'A', review_items: first.items }, 'reviewer-security#1:L1').item.key).toBe('reviewer#1:L1');
+    const again = R.mergeItems(first.items, [...a, ...b], { now: NOW });
+    expect(again.added).toHaveLength(0);
+    expect(again.items).toHaveLength(4);
+    expect(again.items[0].also).toEqual(['reviewer-security#1:M1']);
+    // A later round is not merged into an earlier one: a finding reported again after a fix round is a new item.
+    const later = R.mergeItems(first.items, itemsOf(REPORT, 'reviewer-security', 2), { now: NOW });
+    expect(later.added).toHaveLength(3);
   });
 
   it('counts with no FINDING lines give one summary item that only a rejection closes, with the worst severity', () => {
@@ -76,10 +99,18 @@ describe('closing an item', () => {
     const o = fresh();
     const [m1, l1, l2] = o.review_items;
     expect(R.allowedKinds(m1)).toEqual(['fixed', 'rejected']);
-    expect(R.allowedKinds(l2)).toEqual(['fixed', 'rejected']);
+    // IN-10 #38: a LOW marked before-merge may also go to a task, with a reason; never to the batch.
+    expect(R.allowedKinds(l2)).toEqual(['fixed', 'task', 'rejected']);
     expect(R.allowedKinds(l1)).toEqual(['fixed', 'task', 'batch', 'rejected']);
     expect(R.closeItem(o, m1.key, { kind: 'task', ref: 'B', now: NOW }).error).toMatch(/mechanical.*fixed or rejected|only/);
     expect(R.closeItem(o, l2.key, { kind: 'batch', ref: 'B', now: NOW }).error).toMatch(/before-merge/);
+    expect(R.closeItem(o, l2.key, { kind: 'task', ref: 'B', now: NOW }).error).toMatch(/--note/);
+    expect(R.closeItem(o, l2.key, { kind: 'task', ref: 'B', note: 'a docs line, it can wait', now: NOW }).item).toMatchObject({
+      status: 'closed',
+      disposition: { kind: 'task', ref: 'B', note: 'a docs line, it can wait' },
+    });
+    // A MEDIUM before-merge still takes only fixed or rejected.
+    expect(R.allowedKinds({ ...l2, severity: 'M' })).toEqual(['fixed', 'rejected']);
   });
 
   it('a rejection needs a reason code from the list and a sentence', () => {
@@ -96,7 +127,7 @@ describe('closing an item', () => {
     const o = fresh();
     expect(R.findItem(o, 'REVIEWER#1:m1').item.code).toBe('M1');
     expect(R.findItem(o, 'L1').item.key).toBe('reviewer#1:L1');
-    o.review_items = R.mergeItems(o.review_items, itemsOf(REPORT, 'reviewer-security', 1), { now: NOW }).items;
+    o.review_items = R.mergeItems(o.review_items, itemsOf(REPORT.replace(':17', ':18'), 'reviewer-security', 1), { now: NOW }).items;
     expect(R.findItem(o, 'L1').error).toMatch(/2 items/);
   });
 
@@ -107,6 +138,9 @@ describe('closing an item', () => {
     expect(R.commitError(x, { sha: 'abcd', full: 'abcd1234', inBase: false, touched: [] })).toMatch(/not in/);
     expect(R.commitError(x, { sha: 'abcd', full: 'abcd1234', inBase: true, touched: ['src/other.ts'] })).toMatch(/does not change/);
     expect(R.commitError(x, { sha: 'abcd', full: 'abcd1234', inBase: true, touched: ['src/api/save.ts'] })).toBeNull();
+    // IN-10 #38/#45: a commit on the task's own branch counts before the merge.
+    expect(R.commitError(x, { sha: 'abcd', full: 'abcd1234', inBase: false, inBranch: true, touched: ['src/api/save.ts'] })).toBeNull();
+    expect(R.commitError(x, { sha: 'abcd', full: 'abcd1234', inBase: false, inBranch: false, branch: 'queue/A', touched: [] })).toMatch(/or on queue\/A/);
     const noFile = fresh().review_items[2];
     expect(R.commitError(noFile, { sha: 'abcd', full: 'abcd1234', inBase: true, touched: [] })).toBeNull();
   });
@@ -250,5 +284,47 @@ describe('catchable_by from the FINDING line to the finding log row (GF-3)', () 
     const o = { id: 'A', review_items: items };
     expect(R.logInput(o, items[0]).catchable_by).toBe('test');
     expect(R.logInput(o, items[1])).not.toHaveProperty('catchable_by');
+  });
+});
+
+describe('after a fix round (IN-10 #45, #41)', () => {
+  it('lineChanged: a hunk over the line or an insertion right after it counts; no hunk never does', () => {
+    const x = { file: 'src/report/day.ts', line: 17 };
+    expect(R.lineChanged(x, '')).toBe(false);
+    expect(R.lineChanged(x, null)).toBe(false);
+    expect(R.lineChanged(x, '@@ -17 +17 @@\n-a\n+b')).toBe(true);
+    expect(R.lineChanged(x, '@@ -15,3 +15,4 @@')).toBe(true);
+    expect(R.lineChanged(x, '@@ -16,0 +17,2 @@')).toBe(true);
+    expect(R.lineChanged(x, '@@ -40,2 +40,2 @@')).toBe(false);
+    expect(R.lineChanged({ file: 'a.ts', line: null }, '@@ -40,2 +40,2 @@')).toBe(true);
+  });
+
+  it('reviewedSha: only a report after the last receive has the package tip', () => {
+    const o = { review_sha: 'abc123', review_at: NOW };
+    expect(R.reviewedSha(o, '2026-11-16T10:05:00.000Z')).toBe('abc123');
+    expect(R.reviewedSha(o, '2026-11-16T09:55:00.000Z')).toBeNull();
+  });
+
+  it('greenDeltaCloses: a round-2 report with H=0 and M=0 closes the earlier H and M of that reviewer, never the L', () => {
+    const items = R.mergeItems([], itemsOf(REPORT, 'reviewer', 1), { now: NOW }).items;
+    const o = {
+      id: 'A',
+      review_items: items,
+      resumed: [{ reason: 'fix', time: '2026-11-16T10:10:00.000Z' }],
+      review_sha: 'tip2',
+      review_at: '2026-11-16T10:20:00.000Z',
+    };
+    const green = { type: 'reviewer', time: '2026-11-16T10:30:00.000Z', report: RES.reportFindings('FINDINGS H=0 M=0 L=1') };
+    expect(R.greenDeltaCloses(o, [green])).toEqual([
+      { key: 'reviewer#1:M1', ref: 'tip2', note: 'green delta review by reviewer (round 2)' },
+    ]);
+    // A delta review with an M is not green; another reviewer's report closes nothing of this one's.
+    const red = { ...green, report: RES.reportFindings('FINDINGS H=0 M=1 L=0') };
+    expect(R.greenDeltaCloses(o, [red])).toEqual([]);
+    expect(R.greenDeltaCloses(o, [{ ...green, type: 'reviewer-security' }])).toEqual([]);
+    // The first review (no fix round before it) is not a delta review.
+    expect(R.greenDeltaCloses({ ...o, resumed: [] }, [green])).toEqual([]);
+    expect(R.deltaCloseOn({})).toBe(true);
+    expect(R.deltaCloseOn({ reviewItems: { deltaClose: false } })).toBe(false);
   });
 });

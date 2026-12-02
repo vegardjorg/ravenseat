@@ -113,14 +113,19 @@ const ROWS = Object.freeze([
       changes: 'Done passes with open wiring items; it says so, and the items stay open on the task. Doctor will report it.',
     }),
   row('reviewItems.stop', 'push', 'onoff', 'Done waits for the review findings',
-    "Each finding on a reviewer's FINDINGS line becomes an item on the task, and done (set done, the done step of " +
-    'merge) waits until each is fixed, moved to a task or a batch, or rejected with a reason.', {
+    "Each finding on a reviewer's FINDINGS line becomes an item on the task, and merge (before any git step), set done " +
+    'and the done step of merge wait until each is fixed, moved to a task or a batch, or rejected with a reason.', {
       weakens: offWeakens,
       protects: 'A reviewer finding that is read once and then forgotten after the merge.',
       whyNot: 'The findings are only text in a transcript then, and nothing reminds anyone of them.',
       changes: 'Done passes with open review items; it says so, and the items stay open on the task.',
       defaultByMode: { lite: false, full: true },
     }),
+  // IN-10 #41: on by default, since it stops nothing and costs no tokens; it saves one --commit per fixed item.
+  row('reviewItems.deltaClose', 'push', 'onoff', 'A green delta review closes the fixed items',
+    'When the review after a fix round reports no HIGH and no MEDIUM, that reviewer\'s open HIGH and MEDIUM items from ' +
+    'earlier rounds are closed as fixed at the tip it reviewed, with a finding log row each. LOWs stay open. Off: they ' +
+    'stay open until review-item --commit closes them.'),
   row('review.requireFindings', 'push', 'onoff', 'Merge needs the chosen reviews',
     'Merge stops when a reviewer chosen for the class has not reported FINDINGS after the review package, or reports H>0. ' +
     'The owner can merge past it with --allow-unreviewed, which is logged.', {

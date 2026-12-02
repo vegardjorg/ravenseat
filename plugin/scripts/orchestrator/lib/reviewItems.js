@@ -7,7 +7,8 @@
 // step with no receipt, so findings were lost at the fix round, at the merge and at every new orchestrator session. Now
 // they are data, in the same shape as the wiring items (lib/wiringItems.js):
 //   - the key is `<reviewer type>#<round>:<code>`, so two reviewers' L1 are two items and the same transcript read twice
-//     adds nothing (itemsFromReport, mergeItems);
+//     adds nothing (itemsFromReport, mergeItems); the same file:line and class from two reviewers in one round is one
+//     item whose `also` names the other key (IN-10 #36);
 //   - `merge` and `resume --reason fix` register them from the reviewer transcripts (cli/reviewItem.mjs);
 //   - `set <id> done` and the done step of `merge` refuse while one is open (refusalLines), unless reviewItems.stop is
 //     false or the queue is in lite mode (stopOn);
@@ -68,7 +69,7 @@ function worstOf(counts) {
  * @param {null | { counts: object, items: object[] }} report
  * @param {{ reviewer: string, round: number }} x
  */
-function itemsFromReport(report, { reviewer, round }) {
+function itemsFromReport(report, { reviewer, round, sha = null }) {
   if (!report || !Array.isArray(report.items)) return [];
   const worst = worstOf(report.counts) ?? 'M';
   return report.items.map((f) => ({
@@ -87,7 +88,67 @@ function itemsFromReport(report, { reviewer, round }) {
     disposition: null,
     reviewer,
     round,
+    // IN-10 #45: the commit the review package covered, so --defer-all-L can see a later branch commit on the line.
+    ...(sha ? { sha } : {}),
   }));
+}
+
+/**
+ * The commit a report reviewed: the package tip receive saved (review_sha), when the report ended after that receive
+ * (review_at). An older report belongs to an earlier package, whose tip is no longer known: null, so nothing guesses.
+ */
+function reviewedSha(o, time) {
+  const at = Date.parse(o?.review_at ?? '');
+  const t = Date.parse(time ?? '');
+  return o?.review_sha && Number.isFinite(at) && Number.isFinite(t) && t > at ? o.review_sha : null;
+}
+
+/**
+ * IN-10 #45: did a later commit change the item's line? `diff` is `git diff -U0 <item.sha> <branch tip> -- <item.file>`.
+ * A hunk whose old side covers the line, or an insertion right after it, counts; an item with a file but no line counts
+ * on any hunk. No diff text (nothing changed, or git could not tell) is false, so the item is deferred as before.
+ */
+function lineChanged(x, diff) {
+  const hunks = [...String(diff ?? '').matchAll(/^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@/gm)].map((m) => ({
+    start: Number(m[1]),
+    count: m[2] === undefined ? 1 : Number(m[2]),
+  }));
+  if (!hunks.length) return false;
+  if (x?.line == null) return true;
+  const n = Number(x.line);
+  return hunks.some((h) => (h.count === 0 ? n === h.start || n === h.start + 1 : n >= h.start && n < h.start + h.count));
+}
+
+/** Is the green delta close on (reviewItems.deltaClose, default true)? Only an explicit false turns it off. */
+const deltaCloseOn = (config) => config?.reviewItems?.deltaClose !== false;
+
+/**
+ * IN-10 #41: the items a green delta review closes. A delta review (round > 1) checks that each HIGH and MEDIUM of the
+ * last review is fixed (lib/deltaReview.js packageSection). When a reviewer's newest report is such a review with H=0
+ * and M=0, its open H and M items from earlier rounds were fixed: each is closed as "fixed <tip>", the tip that review
+ * covered. LOWs stay: the delta review is not asked about them. A report without a known tip closes nothing.
+ * @param {object} o the task (review_items, resumed, review_sha, review_at)
+ * @param {{ type: string, time: string, report: object|null }[]} reports
+ * @returns {{ key: string, ref: string, note: string }[]}
+ */
+function greenDeltaCloses(o, reports) {
+  const out = [];
+  const types = [...new Set((reports ?? []).map((r) => r?.type).filter(Boolean))];
+  for (const type of types) {
+    const last = (reports ?? [])
+      .filter((r) => r?.type === type && r.report)
+      .sort((p, q) => Date.parse(p.time) - Date.parse(q.time))
+      .at(-1);
+    if (!last) continue;
+    const round = roundOf(o?.resumed, last.time);
+    const tip = reviewedSha(o, last.time);
+    if (round < 2 || !tip) continue;
+    if (Number(last.report.counts?.H ?? 0) > 0 || Number(last.report.counts?.M ?? 0) > 0) continue;
+    for (const x of openItems(o))
+      if (x.reviewer === type && Number(x.round) < round && ['H', 'M'].includes(x.severity) && !x.invalid)
+        out.push({ key: x.key, ref: tip, note: `green delta review by ${type} (round ${round})` });
+  }
+  return out;
 }
 
 /**
@@ -96,18 +157,44 @@ function itemsFromReport(report, { reviewer, round }) {
  * @returns {{ items: object[], added: object[] }}
  */
 function mergeItems(existing, parsed, { now } = {}) {
-  const items = Array.isArray(existing) ? existing.map((x) => ({ ...x })) : [];
-  const seen = new Set(items.map((x) => String(x.key).toLowerCase()));
+  const items = Array.isArray(existing) ? existing.map((x) => ({ ...x, ...(x.also ? { also: [...x.also] } : {}) })) : [];
+  const seen = new Set(items.flatMap((x) => [x.key, ...(x.also ?? [])].map((k) => String(k).toLowerCase())));
   const added = [];
   for (const p of parsed ?? []) {
     const k = String(p.key).toLowerCase();
     if (seen.has(k)) continue;
     seen.add(k);
+    // IN-10 #36: the same file:line and class from another reviewer in the same round is the same finding: it joins the
+    // item already there (`also` names its key) instead of becoming a second item to close. Friction: none (fewer items,
+    // no stop, no tokens). A later round is never joined: a finding reported again after a fix round was not fixed.
+    const same = sameFinding(items, p);
+    if (same) {
+      same.also = [...(same.also ?? []), p.key];
+      continue;
+    }
     const item = { ...p, added: now };
     items.push(item);
     added.push(item);
   }
   return { items, added };
+}
+
+/** The item that is the same finding as `p` from another reviewer: same round, file, line and class. */
+function sameFinding(items, p) {
+  if (!p?.file || p.line == null || p.invalid) return null;
+  const file = String(p.file).replace(/\\/g, '/').toLowerCase();
+  return (
+    items.find(
+      (x) =>
+        x.reviewer !== p.reviewer &&
+        x.round === p.round &&
+        !x.invalid &&
+        x.file &&
+        String(x.file).replace(/\\/g, '/').toLowerCase() === file &&
+        x.line === p.line &&
+        (x.class ?? 'other') === (p.class ?? 'other'),
+    ) ?? null
+  );
 }
 
 /** The open items of a task. */
@@ -126,9 +213,17 @@ function stopOn(config) {
 /** Is the merge gate on (review.requireFindings, default true)? Only an explicit false turns it off. */
 const requireOn = (config) => config?.review?.requireFindings !== false;
 
+/**
+ * A LOW the reviewer marked before-merge may still go to a task, with a reason (IN-10 #38): the reviewer's own LOW can
+ * often wait, and the only ways out were a commit or a rejection. The reason is required (closeItem), so the move is
+ * an explicit call with a receipt, never a bulk move: --batch and --defer-all-L leave it alone.
+ */
+const lowBeforeMerge = (x) => x?.mark === 'before-merge' && x?.severity === 'L' && !x?.invalid;
+
 /** The kinds that may close this item. */
 function allowedKinds(x) {
   if (x?.invalid) return ['rejected'];
+  if (lowBeforeMerge(x)) return ['fixed', 'task', 'rejected'];
   if (THIS_MERGE.includes(x?.mark)) return ['fixed', 'rejected'];
   return [...KINDS];
 }
@@ -136,7 +231,8 @@ function allowedKinds(x) {
 /** One item as a short line: key, severity and mark, place and the text. */
 function itemLine(x) {
   const where = x.file ? `${x.file}${x.line != null ? `:${x.line}` : ''}` : x.invalid ? `(not parsed: ${x.invalid})` : '-';
-  return `${x.key} ${x.severity}${x.mark ? ` ${x.mark}` : ''} ${where}: ${x.text}`;
+  const also = x.also?.length ? ` (also ${x.also.join(', ')})` : '';
+  return `${x.key}${also} ${x.severity}${x.mark ? ` ${x.mark}` : ''} ${where}: ${x.text}`;
 }
 
 /** The commands that close one item (only the kinds it allows). */
@@ -144,7 +240,7 @@ function closeCommands(taskId, x, cli = 'ravenseat') {
   const base = `${cli} review-item ${taskId} ${x.key}`;
   const all = {
     fixed: `${base} --commit <sha>`,
-    task: `${base} --task <id>`,
+    task: lowBeforeMerge(x) ? `${base} --task <id> --note "<why it can wait>"` : `${base} --task <id>`,
     batch: `${base} --batch`,
     rejected: `${base} --reject <${REJECT_REASONS.join('|')}> --note "<one sentence>"`,
   };
@@ -186,7 +282,10 @@ function findItem(o, ref) {
   const list = Array.isArray(o?.review_items) ? o.review_items : [];
   const want = String(ref ?? '').trim().toLowerCase();
   if (!want) return { error: 'no item given' };
-  const byKey = list.find((x) => String(x.key).toLowerCase() === want);
+  // The key of a finding that joined another item (IN-10 #36) finds that item.
+  const byKey =
+    list.find((x) => String(x.key).toLowerCase() === want) ??
+    list.find((x) => (x.also ?? []).some((k) => String(k).toLowerCase() === want));
   if (byKey) return { item: byKey };
   const byCode = list.filter((x) => String(x.code).toLowerCase() === want);
   if (byCode.length === 1) return { item: byCode[0] };
@@ -199,13 +298,18 @@ const SHA = /^[0-9a-f]{4,40}$/i;
 
 /**
  * The reason a commit cannot close the item, or null. The caller asks git: `full` (the resolved commit or null),
- * `inBase` (it is in the base branch) and `touched` (the paths it changes). An item with a file needs a commit that
- * changes that file; one without a file needs only a commit in the base.
+ * `inBase` (it is in the base branch), `inBranch` (it is on the task's own track branch, so this merge brings it) and
+ * `touched` (the paths it changes). An item with a file needs a commit that changes that file; one without a file needs
+ * only a commit in the base or on the branch.
+ * IN-10 #38/#45: a commit on the track branch counts, since merge now stops on open items before the merge itself, and
+ * the fix round's commit is on the branch until then. Merge stops before git on an open item, so the commit is checked
+ * once more by the merge of the very branch it is on.
  */
-function commitError(x, { sha, full, inBase, touched, base = 'the base branch' }) {
+function commitError(x, { sha, full, inBase, inBranch = false, branch = null, touched, base = 'the base branch' }) {
   if (!SHA.test(String(sha ?? ''))) return `--commit needs a commit sha (4 to 40 hex characters), got "${plain(sha, 60)}"`;
   if (!full) return `no commit ${sha} in this repo`;
-  if (!inBase) return `commit ${full.slice(0, 12)} is not in ${base}: a fix counts only once it is on the base branch`;
+  if (!inBase && !inBranch)
+    return `commit ${full.slice(0, 12)} is not in ${base}${branch ? ` or on ${branch}` : ''}: a fix counts once it is on the base or on the task's branch`;
   if (!x.file) return null;
   const want = x.file.toLowerCase();
   if (!(touched ?? []).some((p) => String(p).replace(/\\/g, '/').toLowerCase() === want))
@@ -227,7 +331,9 @@ function closeItem(o, ref, { kind, ref: what, note = null, now, by = null }) {
   if (!allowedKinds(x).includes(kind)) {
     const why = x.invalid
       ? `${x.key} could not be parsed (${x.invalid}): read the report, act on it, and close it with --reject`
-      : `${x.key} is ${x.mark}: the reviewer said it belongs to this merge, so only fixed or rejected (--commit or --reject) close it`;
+      : lowBeforeMerge(x)
+        ? `${x.key} is a LOW marked before-merge: --commit, --reject or --task <id> --note "<why it can wait>" close it`
+        : `${x.key} is ${x.mark}: the reviewer said it belongs to this merge, so only fixed or rejected (--commit or --reject) close it`;
     return { error: why };
   }
   const r = plain(what, 120);
@@ -237,6 +343,8 @@ function closeItem(o, ref, { kind, ref: what, note = null, now, by = null }) {
     if (!REJECT_REASONS.includes(r)) return { error: `--reject needs one of ${REJECT_REASONS.join(', ')}` };
     if (!n) return { error: '--reject needs one sentence: --note "<why>"' };
   }
+  if (kind === 'task' && lowBeforeMerge(x) && !n)
+    return { error: `${x.key} is a LOW marked before-merge: moving it to a task needs one sentence, --note "<why it can wait>"` };
   x.status = 'closed';
   x.disposition = { kind, ref: r, ...(n ? { note: n } : {}) };
   x.closed = now;
@@ -434,6 +542,10 @@ module.exports = {
   REST_LABEL,
   keyOf,
   itemsFromReport,
+  reviewedSha,
+  lineChanged,
+  deltaCloseOn,
+  greenDeltaCloses,
   mergeItems,
   openItems,
   stopOn,

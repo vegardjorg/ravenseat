@@ -230,17 +230,23 @@ describe('the merge gate and the review items', () => {
     expect(m1.all).toMatch(/HIGH finding\(s\) in the newest review: reviewer H=1/);
     expect(p.g(['rev-parse', 'develop'])).toBe(tip);
 
-    // A newer review without H: the merge goes in, the items are recorded, and the done step refuses.
+    // A newer review without H: the items are recorded, and merge stops on the open ones BEFORE any git step
+    // (IN-10 #38/#41), with the list and the command per item, also in the merge log.
     p.reviewer('rev2', 'reviewer', REVIEW, after(at, 2));
     const m2 = p.run(['merge', 'A', '--without-fill']);
+    expect(m2.code).not.toBe(0);
     expect(m2.all).toMatch(/NOT DONE: A has \d+ open review item/);
+    expect(m2.all).toMatch(/Nothing was merged/);
     expect(m2.all).toContain('review-item A reviewer#1:M1 --commit <sha>');
     expect(m2.all).toContain('review-item A --defer-all-L');
+    expect(p.g(['rev-parse', 'develop'])).toBe(tip);
     expect(p.find().status).toBe('review');
+    const mergeLog = fs.readFileSync(path.join(p.folder, 'scratch', 'merge-A.log'), 'utf8');
+    expect(mergeLog).toContain('review-item A reviewer#1:M1 --commit <sha>');
     const keys = (p.find().review_items ?? []).map((x) => x.key);
     expect(keys).toEqual(expect.arrayContaining(['reviewer#1:H1', 'reviewer#1:M1', 'reviewer#1:L1', 'reviewer#1:L2']));
-    // Registered again on the next merge call: nothing new.
-    const mergeSha = p.g(['rev-parse', 'develop']);
+    // The fix is a commit on the track branch, not yet on the base: it closes the item before merge.
+    const fixSha = p.g(['rev-parse', 'queue/A']);
 
     // (4) The mechanical one cannot go to a task; a rejection needs a sentence.
     expect(p.run(['review-item', 'A', 'reviewer#1:M1', '--task', 'A']).all).toMatch(/mechanical.*--commit or --reject/);
@@ -250,18 +256,20 @@ describe('the merge gate and the review items', () => {
       /track worktree/,
     );
 
-    const c1 = p.run(['review-item', 'A', 'reviewer#1:M1', '--commit', mergeSha]);
+    const c1 = p.run(['review-item', 'A', 'reviewer#1:M1', '--commit', fixSha]);
     expect(c1.code, c1.all).toBe(0);
-    const c0 = p.run(['review-item', 'A', 'reviewer#1:H1', '--commit', mergeSha]);
+    const c0 = p.run(['review-item', 'A', 'reviewer#1:H1', '--commit', fixSha]);
     expect(c0.code, c0.all).toBe(0);
-    const c2 = p.run(['review-item', 'A', 'L2', '--reject', 'false-positive', '--note', 'the table has it already']);
-    expect(c2.code, c2.all).toBe(0);
     const c3 = p.run(['review-item', 'A', '--defer-all-L']);
     expect(c3.code, c3.all).toBe(0);
     expect(c3.all).toMatch(/placed in A-RV1 \(new review-rest task\)/);
     const rest = p.find('A-RV1');
     expect(rest).toMatchObject({ batched: true, labels: ['review-rest'] });
     expect(String(rest.mission)).toContain('reviewer#1:L1 lib/A.ts:1: the day boundary uses local time');
+    // A LOW before-merge item can go to a task, with a required reason (IN-10 #38).
+    expect(p.run(['review-item', 'A', 'L2', '--task', 'A-RV1']).all).toMatch(/--note/);
+    const c2 = p.run(['review-item', 'A', 'L2', '--task', 'A-RV1', '--note', 'a docs line, it can wait for the rest task']);
+    expect(c2.code, c2.all).toBe(0);
 
     const items = p.find().review_items ?? [];
     expect(items.every((x) => x.status === 'closed')).toBe(true);
@@ -269,6 +277,7 @@ describe('the merge gate and the review items', () => {
       kind: 'batch',
       ref: 'A-RV1',
     });
+    expect(items.find((x) => x.key === 'reviewer#1:L2')?.disposition).toMatchObject({ kind: 'task', ref: 'A-RV1' });
 
     // (6) One finding log row per close; L does not count.
     const rows = p.findingRows();
@@ -285,11 +294,11 @@ describe('the merge gate and the review items', () => {
     });
     expect(rows.find((r) => r.item === 'reviewer#1:L2')).toMatchObject({
       counts: false,
-      disposition: { kind: 'rejected', ref: 'false-positive' },
+      disposition: { kind: 'task', ref: 'A-RV1' },
     });
 
-    // (5) merge --resume runs done now.
-    const m3 = p.run(['merge', 'A', '--resume', '--without-fill']);
+    // (5) merge now runs every step to done.
+    const m3 = p.run(['merge', 'A', '--without-fill']);
     expect(m3.code, m3.all).toBe(0);
     expect(p.find().status).toBe('done');
   });
@@ -312,6 +321,85 @@ describe('the merge gate and the review items', () => {
     const m = p.run(['merge', 'A', '--without-fill']);
     expect(m.code, m.all).toBe(0);
     expect(p.find().status).toBe('done');
+  });
+});
+
+describe('items before the merge (IN-10 #44)', () => {
+  it('review-item reads the reviewers in, so items can be listed and closed before merge, and reading twice adds nothing', () => {
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    p.reviewer('rev1', 'reviewer', REVIEW, after(p.find().review_at, 1));
+    const tip = p.g(['rev-parse', 'develop']);
+    // No merge has run: the list reads the reviewer's answer in.
+    const l1 = p.run(['review-item', 'A']);
+    expect(l1.code, l1.all).toBe(0);
+    expect(l1.all).toMatch(/A: 3 open of 3 review item/);
+    // Read again: the same three, no duplicates.
+    expect(p.run(['review-item', 'A']).all).toMatch(/A: 3 open of 3 review item/);
+    expect((p.find().review_items ?? []).length).toBe(3);
+    // Closed before merge: a rejection and the deferrable LOW.
+    const c = p.run(['review-item', 'A', 'L2', '--reject', 'false-positive', '--note', 'the table has it already']);
+    expect(c.code, c.all).toBe(0);
+    const d = p.run(['review-item', 'A', '--defer-all-L']);
+    expect(d.code, d.all).toBe(0);
+    expect(d.all).toMatch(/placed in A-RV1/);
+    expect(p.find().review_items?.filter((x) => x.status === 'open').map((x) => x.key)).toEqual(['reviewer#1:M1']);
+    // Nothing of this touched git.
+    expect(p.g(['rev-parse', 'develop'])).toBe(tip);
+  });
+});
+
+describe('a fix round after the review (IN-10 #45, #41)', () => {
+  it('--defer-all-L skips a LOW whose line a later branch commit changed, and a green delta review closes the fixed M', () => {
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    const reviewed = p.g(['rev-parse', 'queue/A']);
+    p.reviewer('rev1', 'reviewer', REVIEW, after(p.find().review_at, 1));
+    expect(p.run(['review-item', 'A']).code).toBe(0);
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:L1')).toMatchObject({ sha: reviewed });
+
+    // The fix round changes lib/A.ts:1 in a commit on the track branch.
+    expect(p.run(['resume', 'A', '--reason', 'fix']).code).toBe(0);
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = Number(1);\n');
+    p.g(['commit', '-q', '-am', 'fix: A'], p.worktree);
+    const fix = p.g(['rev-parse', 'queue/A']);
+
+    // L1 sits on the changed line: skipped and named, not moved to a batch task.
+    const d = p.run(['review-item', 'A', '--defer-all-L']);
+    expect(d.code, d.all).toBe(0);
+    expect(d.all).toMatch(/skipped reviewer#1:L1/);
+    expect(p.find('A-RV1')).toBeUndefined();
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:L1')?.status).toBe('open');
+
+    // The delta review after the fix round reports no H and no M: the M of round 1 is closed as fixed at the tip.
+    p.report(`${RES}\n\n# Report A, fix round\n`);
+    const r2 = p.run(['receive', 'A']);
+    expect(r2.code, r2.all).toBe(0);
+    p.reviewer('rev2', 'reviewer', 'FINDINGS H=0 M=0 L=0', after(p.find().review_at, 1));
+    const l = p.run(['review-item', 'A']);
+    expect(l.code, l.all).toBe(0);
+    const m1 = p.find().review_items?.find((x) => x.key === 'reviewer#1:M1');
+    expect(m1?.status).toBe('closed');
+    expect(m1?.disposition).toMatchObject({ kind: 'fixed', ref: fix });
+    // The LOWs are not the delta review's to judge: they stay open.
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:L1')?.status).toBe('open');
+  });
+
+  it('reviewItems.deltaClose false leaves the items of a green delta review open', () => {
+    const p = project({ reviewItems: { deltaClose: false } });
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    p.reviewer('rev1', 'reviewer', REVIEW, after(p.find().review_at, 1));
+    expect(p.run(['resume', 'A', '--reason', 'fix']).code).toBe(0);
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = Number(1);\n');
+    p.g(['commit', '-q', '-am', 'fix: A'], p.worktree);
+    p.report(`${RES}\n\n# Report A, fix round\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    p.reviewer('rev2', 'reviewer', 'FINDINGS H=0 M=0 L=0', after(p.find().review_at, 1));
+    expect(p.run(['review-item', 'A']).code).toBe(0);
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:M1')?.status).toBe('open');
   });
 });
 

@@ -44,6 +44,37 @@ describe('PS-1: paths the mission names outside the task files', () => {
     expect(SC.missionPaths(t, { exists: (p: string) => p === 'docs' })).toEqual([]);
   });
 
+  it('IN-10 #33/#49: paths under a "Read also" or "Do NOT touch" heading are skipped, in both languages and forms', () => {
+    const t = task({
+      mission: [
+        'Change lib/a.js and lib/b.js.',
+        '',
+        '## Read also',
+        'src/config/configKey.ts and tsconfig.json',
+        '',
+        '## Ikke rør',
+        '- src/channels/meta/index.ts',
+        '- src/config/',
+        '',
+        '## Steps',
+        'Then src/later.ts.',
+        '',
+        'Do NOT touch: `lib/pluginInstall.js`, `lib/queueUpdate.js`,',
+        'and `cli/update.mjs`.',
+        '',
+        '**Les også:** docs/x.md',
+        '',
+        'After that docs/y.md.',
+      ].join('\n'),
+      owned_files: ['lib/a.js'],
+    });
+    expect(SC.missionPaths(t, { exists: (p: string) => p === 'tsconfig.json' })).toEqual([
+      'lib/b.js',
+      'src/later.ts',
+      'docs/y.md',
+    ]);
+  });
+
   it('one line lists at most 5 paths plus "and N more"', () => {
     const paths = ['a/1.js', 'a/2.js', 'a/3.js', 'a/4.js', 'a/5.js', 'a/6.js', 'a/7.js'];
     const t = task({ mission: paths.join(' '), owned_files: ['b/x.js'] });
