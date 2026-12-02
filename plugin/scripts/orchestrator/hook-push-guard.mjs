@@ -269,13 +269,16 @@ function mainTree(top) {
 function canHit(raw, k) {
   // Without quotes and backslashes, so `g"i"t` and `g\it` reach the reading in lib/pushGuard.js too.
   const command = raw.replace(/["'\\]/g, '');
-  if (/\bgit\b/.test(command)) return true;
+  // Also without PowerShell backticks and cmd carets (rest5 fix round 2), so `` g`it `` and `g^it` are read too.
+  const bare = raw.replace(/["'\\`^]/g, '');
+  if (/\bgit\b/.test(bare)) return true;
   // git glued to an option before it (`env -S"git push"` loses its quotes above): read when the push word is there too.
-  if (/git\b/.test(command) && /\bpush\b/.test(command)) return true;
+  if (/git\b/.test(bare) && /\bpush\b/.test(bare)) return true;
   // An encoded PowerShell command hides every word, the push words too (MC-3): lib/pushGuard.js asks for it. Any word
-  // the reading takes for the encoded flag counts (-e, -ec, -en, --, / and -enc:<b64>; rest5 fix round 1).
+  // the reading takes for the encoded flag counts (-e, -ec, -en, --, / and -enc:<b64>; rest5 fix round 1). The program
+  // is tested on the raw line (rest5 fix round 2): with the backslashes gone, `…\v1.0\powershell.exe` had no word start.
   const { ENCODED_FLAG, unreadMode } = require('./lib/shellCommands.js');
-  if (/\b(pwsh|powershell)(\.exe)?\b/i.test(command) && command.split(/\s+/).some((w) => ENCODED_FLAG.test(w))) return true;
+  if (/(^|[\\/\s"'])(pwsh|powershell)(\.exe)?\b/i.test(raw) && raw.split(/\s+/).some((w) => ENCODED_FLAG.test(w))) return true;
   // A program only known at run time (`$x$y push`, a backtick command, `& (gcm git) push`, or any with
   // guards.unreadCommand not off): lib/pushGuard.js decides.
   if (/[$@`(]/.test(command) && (/\bpush\b/.test(command) || unreadMode(k.guards?.unreadCommand) !== 'off')) return true;

@@ -297,8 +297,84 @@ describe('fix round 1: safe lines pass with every guards.unreadCommand mode', ()
   });
 });
 
+// Fix round 2 of rest5: the guard bypasses found in the security re-review. Each one is a push whose branch the guard
+// cannot know (unknownPush), so the main session gets exactly the question and a queue agent the deny.
+describe('fix round 2: dot-source, PowerShell backticks, shell flags, cmd carets, bash forms, wrappers, push word', () => {
+  const P = unknownPush;
+  const BT = '`';
+  const [GI, T] = [GIT.slice(0, 2), GIT.slice(2)];
+  const [PU, SH] = [PUSH.slice(0, 2), PUSH.slice(2)];
+  const b64 = encoded(P);
+  const hidden = `x=${GI}; y=${T}; $x$y`;
+  const bash: [string, string][] = [
+    // 3. Shell flags with -- and / prefixes, -CommandWithArgs, and PowerShell with no flag.
+    ['pwsh --command', `pwsh --command "${P}"`],
+    ['pwsh /Command', `pwsh /Command "${P}"`],
+    ['pwsh -CommandWithArgs', `pwsh -CommandWithArgs "${P}"`],
+    ['pwsh -cwa', `pwsh -cwa "${P}"`],
+    ['powershell with no flag', `powershell ${P}`],
+    ['powershell -NoProfile with no flag', `powershell -NoProfile ${P}`],
+    // 4. cmd: carets in the inner text and /c glued to the command.
+    ['cmd /c with carets', `cmd /c g^${GIT.slice(1)} ${PU}^${SH} origin`],
+    ['cmd.exe /c glued', `cmd.exe /c${P}`],
+    // 5. bash: -- after -c, a here-string into a shell, a process substitution into source and .
+    ['bash -c --', `bash -c -- "${P}"`],
+    ['bash -c with an option after it', `bash -c -e "${P}"`],
+    ['bash <<<', `bash <<< "${P}"`],
+    ['source <( )', `source <(echo ${P})`],
+    ['. <( )', `. <(echo ${P})`],
+    // 6. Wrappers that were not on the runner list.
+    ['winpty', `winpty ${P}`],
+    ['chroot /', `chroot / ${P}`],
+    ['noglob', `noglob ${P}`],
+    // 7. The push word next to a redirection, inside ${v:-…} and before a line continuation.
+    ['push>/dev/null', `${hidden} ${PUSH}>/dev/null origin`],
+    ['${v:-push}', `${hidden} \${v:-${PUSH}} origin`],
+    ['push\\<newline>', `${hidden} ${PUSH}\\\norigin`],
+    // 8. The full path of Windows PowerShell with an encoded command.
+    ['powershell.exe by its full path -enc', `C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -enc ${b64}`],
+  ];
+  it.each(bash)('a queue agent is denied (%s)', (_name, line) => {
+    expect(shellHook(line, 'agent'), line).toBe('deny');
+  });
+  it.each(bash)('the main session is asked (%s)', (_name, line) => {
+    expect(shellHook(line, 'main'), line).toBe('ask');
+  });
+  const ps: [string, string][] = [
+    // 1. PowerShell's dot-source operator, read like the call operator &.
+    ['. git', `. ${P}`],
+    ['. (gcm git)', `. (gcm ${GIT}) ${PUSH} origin`],
+    // 2. A backtick before an ordinary character is dropped, and a backtick quote never opens a string.
+    ['g`it', `${GIT[0]}${BT}${GIT.slice(1)} ${PUSH} origin`],
+    ['pu`sh', `${GIT} ${PU}${BT}${SH} origin`],
+    ['`" around the push', `echo ${BT}"; ${P}; echo ${BT}"`],
+  ];
+  it.each(ps)('a queue agent is denied from the PowerShell tool (%s)', (_name, line) => {
+    expect(shellHook(line, 'agent', 'PowerShell'), line).toBe('deny');
+  });
+  it.each(ps)('the main session is asked from the PowerShell tool (%s)', (_name, line) => {
+    expect(shellHook(line, 'main', 'PowerShell'), line).toBe('ask');
+  });
+  // 0. The backstop for queue agents: a git word with the push word in the subcommand position, whatever wraps it.
+  // These the precise reading does not see (an unknown wrapper, a runner option that takes a value).
+  const backstop: [string, string][] = [
+    ['an unknown wrapper', `faketty ${P}`],
+    ['timeout -s KILL', `timeout -s KILL 5 ${P}`],
+    ['git.exe by a path in an unknown wrapper', `faketty C:\\Tools\\${GIT}.exe ${PUSH} origin`],
+    ['a cmd caret in an unknown wrapper', `faketty g^${GIT.slice(1)} ${PU}^${SH} origin`],
+  ];
+  it.each(backstop)('a queue agent is denied by the backstop (%s)', (_name, line) => {
+    expect(shellHook(line, 'agent'), line).toBe('deny');
+  });
+  it.each(backstop)('a queue agent is denied by the backstop from the PowerShell tool (%s)', (_name, line) => {
+    expect(shellHook(line, 'agent', 'PowerShell'), line).toBe('deny');
+  });
+});
+
 describe('plain safe commands still pass', () => {
   const safe = [
+    `${GIT} commit -m "fix ${PUSH} guard"`,
+    'time npm test',
     `${GIT} status`,
     `${GIT} log --oneline -5`,
     'npx vitest run plugin/scripts/orchestrator/__tests__/guardsUnparsedFlow.test.ts',

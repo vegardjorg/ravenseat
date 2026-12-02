@@ -523,8 +523,10 @@ const pushShaped = (command) => /git/i.test(command) && /\bpush\b|send-pack/i.te
  * The push verb as a word of its own (rest5 fix round 1), for a line whose program is built at run time: at the start, or
  * after a space, a quote, a backtick, = or a separator, and followed by the end, a space, a quote, a backtick or a
  * separator. Not part of a file name (`push.md`, `hook-push-guard.mjs`).
+ * rest5 fix round 2: also inside a parameter expansion (`${v:-push}`, `{push}`) and before a redirection, a closing
+ * brace or a line continuation (`push>/dev/null`, `push}`, `push\`), which round 1 had let through.
  */
-const PUSH_WORD = /(^|[\s"'`=;|&(])(push|send-pack)(?=$|[\s"'`;|&)])/i;
+const PUSH_WORD = /(^|[\s"'`=;|&({]|:[-=+?])(push|send-pack)(?=$|[\s"'`;|&)<>\\}])/i;
 /** Does the command line mention the queue CLI? Used when it cannot be read (queue agents only). */
 const QUEUE_SHAPED = new RegExp(
   `(^|[\\s"'\`(;&|\\\\/])((?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs|merge-track\\.mjs)\\b`,
@@ -780,6 +782,16 @@ function assess(command, context = {}) {
           (guarded ? '.' : `, or confirm it does not push, or only baseBranch (${baseBranch}), never forced.`),
       });
   }
+  // The backstop for queue agents (rest5 fix round 2, point 0): a git word with the push verb in the subcommand position,
+  // whatever wraps it (an unknown wrapper, a runner option the reading takes for the command, an escape it does not
+  // know). The precise reading above still gives the main session its question; an agent is stopped here as well.
+  if (guarded && SC.looksLikePush(command))
+    findings.push({
+      decision: 'deny', rule: 'agent-push-shape',
+      reason:
+        `The line has git with the push verb after it. ${AGENT_PUSH_REASON} (A commit message that names a push is fine ` +
+        'after -m; elsewhere, rephrase the words.)',
+    });
   // The network guard applies to the queue's agents: tracks, reviewers and helper agents (never the orchestrator).
   if (guarded) findings.push(...assessNetwork(command, context));
   // The main session's overrides (lib/approvalAsk.js, approvals.ask): merge with --allow-* or --force*, --i-understand,

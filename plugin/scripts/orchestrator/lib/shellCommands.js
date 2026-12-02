@@ -136,7 +136,8 @@ function segments(command, escapes = false) {
 /** A redirection on its own (`>`, `2>`, `>>`, `2>&1`, `&>`, `*>`); with an fd target (&1) it takes no file word. */
 const REDIRECT_ALONE = /^(\d*|&|\*)(>>?|<|>\|)(&\d*-?)?$/;
 /** A redirection glued to its file (`>out.txt`, `2>/dev/null`, `&>log`). */
-const REDIRECT_GLUED = /^(\d*|&|\*)(>>?|<)[^&>\s]\S*$/;
+// A here-string (`<<<word`) is no file redirection: a shell reads the word as its script (rest5 fix round 2).
+const REDIRECT_GLUED = /^(\d*|&|\*)(>>?|<(?!<<))[^&>\s]\S*$/;
 
 /** The tokens without redirections and their file words. */
 function stripRedirects(t) {
@@ -222,7 +223,9 @@ function afterEnvOptions(t, j) {
  * has the segment `then git push`, and `then` is no program. `!`, `{` and `(` are included for a line that reaches here
  * without being split on them.
  */
-const PREFIX_KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', '{', '(', 'coproc', 'builtin', 'nohup']);
+// rest5 fix round 2: PowerShell's dot-source operator `.` runs the program after it as `&` does (`. git push …`; in bash
+// `.` sources a file, so reading the word after it as the command fails closed), and zsh's `noglob` runs the command.
+const PREFIX_KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', '{', '(', 'coproc', 'builtin', 'nohup', '.', 'noglob']);
 /**
  * Runners before the command word, with the options that take a value (the next word, or the rest of a short flag
  * cluster that ends in that letter). Any other option is skipped as one word.
@@ -279,7 +282,8 @@ const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'pow
 /** eval and its PowerShell forms: the rest of the words is a command line. */
 const EVALS = new Set(['eval', 'iex', 'invoke-expression']);
 /** Runners whose remaining words (after their options and a duration) are a command: `timeout 10 git push`. */
-const RUNNERS = new Set(['timeout', 'nice', 'ionice', 'wsl', 'doas', 'stdbuf', 'chronic', 'unbuffer', 'caffeinate']);
+// rest5 fix round 2: winpty (Git Bash's console wrapper) and chroot (after its new root) run a command too.
+const RUNNERS = new Set(['timeout', 'nice', 'ionice', 'wsl', 'doas', 'stdbuf', 'chronic', 'unbuffer', 'caffeinate', 'winpty', 'chroot']);
 /** Programs that run a command the reading cannot follow (their arguments are built at run time). */
 const OPAQUE_RUNNERS = new Set([
   'xargs',
@@ -309,8 +313,16 @@ const INLINE_CODE = {
   php: /^-r$/,
   osascript: /^-e$/,
 };
-/** The -c / -Command / /c flags (PowerShell accepts any prefix of -Command, from -c). */
-const SHELL_FLAG = /^(-c|-co|-com|-comm|-comma|-comman|-command|\/c|\/k|\/r)$/i;
+/**
+ * PowerShell's command flags: any prefix of -Command from -c, -CommandWithArgs and -cwa, written with -, -- or /
+ * (rest5 fix round 2; before, only a single dash was read).
+ */
+const PS_COMMAND_FLAG = /^(--?|\/)(c|co|com|comm|comma|comman|command|commandw|commandwi|commandwit|commandwith|commandwitha|commandwithar|commandwitharg|commandwithargs|cwa)$/i;
+/** PowerShell's options that take a value (prefixes as PowerShell reads them); -File runs a script instead. */
+const PS_VALUE_OPTION = /^(--?|\/)(ex|ep|executionpolicy|w|windowstyle|v|version|config|configurationname|wd|wo|workingdirectory|o|of|outputformat|in|if|inputformat|psconsolefile|settingsfile|custompipename)$/i;
+const PS_FILE_OPTION = /^(--?|\/)(f|fi|fil|file)$/i;
+/** cmd's run flags: /c, /k and /r, also glued to the command (`/cgit …`, rest5 fix round 2). */
+const CMD_FLAG = /^\/[ckr](.*)$/is;
 /**
  * PowerShell's encoded command flag: any prefix of -EncodedCommand from -e, and -ec, written with -, -- or / and with
  * its value glued after a colon (`-enc:<b64>`; rest5 fix round 1). hook-push-guard.mjs canHit uses it too.
@@ -334,17 +346,48 @@ function innerCommand(t, i0, afterPipe) {
     const ps = word === 'pwsh' || word === 'powershell';
     for (let j = i0 + 1; j < t.length; j++) {
       if (ps && ENCODED_FLAG.test(t[j])) return { opaque: `an encoded PowerShell command (${t[j]})` };
-      // bash/sh take -c also combined with other one-letter flags (-lc, -ec); cmd takes /c and /k; PowerShell any
-      // prefix of -Command.
-      const flag = ps || word === 'cmd' ? SHELL_FLAG.test(t[j]) : /^-[A-Za-z]*c[A-Za-z]*$/.test(t[j]);
-      if (flag) {
-        const rest = t.slice(j + 1);
+      // A here-string into the shell (`bash <<< "…"`, rest5 fix round 2): the word is the script it runs.
+      if (t[j] === '<<<' || t[j].startsWith('<<<')) {
+        const text = t[j] === '<<<' ? t[j + 1] : t[j].slice(3);
+        return text ? { text } : { opaque: `${raw} <<< without a word` };
+      }
+      if (word === 'cmd') {
+        // cmd takes /c, /k and /r, also glued to the command (`/cgit …`); a caret escapes the next character in its
+        // text (`g^it`), so the carets are dropped (rest5 fix round 2).
+        const m = CMD_FLAG.exec(t[j]);
+        if (!m) continue;
+        const rest = [m[1], ...t.slice(j + 1)].filter(Boolean).join(' ').replace(/\^(.)/gs, '$1');
+        return rest.trim() ? { text: rest } : { opaque: `${raw} ${t[j]} without a command` };
+      }
+      if (ps) {
+        // PowerShell: any prefix of -Command, -CommandWithArgs or -cwa, with -, -- or / (rest5 fix round 2). With no
+        // such flag the first plain word starts the command (powershell.exe reads it so; pwsh would take it for a
+        // script file, so reading it as a command fails closed). -File runs a script the reading cannot see.
+        if (PS_COMMAND_FLAG.test(t[j])) {
+          const rest = t.slice(j + 1);
+          return rest.length ? { text: rest.join(' ') } : { opaque: `${raw} ${t[j]} without a command` };
+        }
+        if (PS_FILE_OPTION.test(t[j])) return null;
+        if (PS_VALUE_OPTION.test(t[j])) j++;
+        else if (!/^(--?|\/)/.test(t[j])) return { text: t.slice(j).join(' ') };
+        continue;
+      }
+      // bash/sh take -c also combined with other one-letter flags (-lc, -ec). The command line is the first word after
+      // it that is no option (`bash -c -- "…"`, `bash -c -e "…"`; rest5 fix round 2).
+      if (/^-[A-Za-z]*c[A-Za-z]*$/.test(t[j])) {
+        let k = j + 1;
+        while (k < t.length && /^[-+]/.test(t[k])) k++;
+        const rest = t.slice(k);
         return rest.length ? { text: rest.join(' ') } : { opaque: `${raw} ${t[j]} without a command` };
       }
     }
     if (afterPipe) return { opaque: `a pipe into a shell (${raw})` };
     return null;
   }
+  // `source` of a file known only at run time (a process substitution `<(…)`, a variable): the reading cannot see the
+  // script (rest5 fix round 2). `.` is skipped by firstWordIndex, so its file word is the command word (built).
+  if (word === 'source' && t.slice(i0 + 1).some((x) => isBuiltWord(x)))
+    return { opaque: `${raw} runs a script only known at run time` };
   if (EVALS.has(word)) {
     const rest = t.slice(i0 + 1);
     return rest.length ? { text: rest.join(' ') } : { opaque: `${raw} without arguments (it reads the pipe)` };
@@ -352,6 +395,7 @@ function innerCommand(t, i0, afterPipe) {
   if (RUNNERS.has(word)) {
     let j = i0 + 1;
     while (j < t.length && (t[j].startsWith('-') || /^\d+(\.\d+)?[smhd]?$/.test(t[j]))) j++;
+    if (word === 'chroot') j++; // the new root
     return j < t.length ? { text: t.slice(j).join(' ') } : null;
   }
   // The queue's own runner (cli/heavy.mjs, roadmap 0s V10): `ravenseat heavy -- <command>` runs <command> through the
@@ -532,9 +576,12 @@ function liftSubstitutions(s, escapes = false) {
       text += c;
       continue;
     }
-    const callOperator = c === '(' && /(^|[\s;|{(])&\s*$/.test(text);
-    if ((c === '$' && s[i + 1] === '(') || callOperator) {
-      const open = c === '$' ? i + 1 : i;
+    // rest5 fix round 2: PowerShell's dot-source operator on an expression (`. (gcm git) push`) as the call operator, and
+    // a process substitution (`<( … )`, `>( … )`), whose file name is known only at run time (`source <(…)` runs it).
+    const callOperator = c === '(' && /(^|[\s;|{(])[&.]\s*$/.test(text);
+    const processSubstitution = (c === '<' || c === '>') && s[i + 1] === '(';
+    if ((c === '$' && s[i + 1] === '(') || callOperator || processSubstitution) {
+      const open = c === '$' || processSubstitution ? i + 1 : i;
       const end = closingParen(s, open);
       if (end > 0) {
         inners.push(s.slice(open + 1, end));
@@ -572,10 +619,42 @@ function liftSubstitutions(s, escapes = false) {
  * @param {string} command @param {number} [depth]
  */
 function commandList(command, depth = 0) {
-  if (!/\\/.test(String(command || ''))) return readCommands(command, depth, false);
-  const a = readCommands(command, depth, true);
-  const b = readCommands(command, depth, false);
-  return { commands: [...a.commands, ...b.commands], unsure: [...a.unsure, ...b.unsure] };
+  const s = String(command || '');
+  const readings = [readCommands(s, depth, false)];
+  if (/\\/.test(s)) readings.push(readCommands(s, depth, true));
+  // rest5 fix round 2: a line with a backtick is also read as PowerShell does, where the backtick is the escape
+  // character (see powershellEscapes), not a substitution.
+  if (s.includes('`')) readings.push(readCommands(powershellEscapes(s), depth, false));
+  return { commands: readings.flatMap((r) => r.commands), unsure: readings.flatMap((r) => r.unsure) };
+}
+
+/**
+ * The line as PowerShell reads its backtick escapes (rest5 fix round 2): outside single quotes a backtick and the next
+ * character become that character, so `` g`it `` is git, and an escaped quote (`` `" ``, `` `' ``) is a literal that
+ * never opens or closes a string, so it is dropped. A backtick before a newline joins the lines. Single-quoted text is
+ * literal in PowerShell and stays as written.
+ * @param {string} s
+ */
+function powershellEscapes(s) {
+  let out = '';
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote === "'") {
+      out += c;
+      if (c === "'") quote = null;
+      continue;
+    }
+    if (c === '`' && i + 1 < s.length) {
+      const d = s[++i];
+      if (d === '\r' && s[i + 1] === '\n') i++;
+      out += d === '\n' || d === '\r' ? ' ' : d === '"' || d === "'" ? '' : d;
+      continue;
+    }
+    if (c === '"' || c === "'") quote = quote === c ? null : quote ?? c;
+    out += c;
+  }
+  return out;
 }
 
 /** One reading of commandList, with or without backslash escapes. */
@@ -701,6 +780,47 @@ const GIT_SUBCOMMANDS = new Set(
   ).split(' '),
 );
 
+/**
+ * The backstop for queue agents (rest5 fix round 2, point 0): does the line hold a git word with the push verb in the
+ * subcommand position, whatever wraps it? Defence in depth beside the precise reading above: it does not follow any
+ * shell, it only drops what hides a word (quotes, a backslash, a PowerShell backtick, a cmd caret) and looks at the
+ * words. A git word is `git`, `git.exe` or a path ending in one of them (also written `g\it`, `g^it`, `` g`it ``,
+ * `g"i"t`); the push verb is push or send-pack after git's global options (`-C dir`, `-c k=v` …), `git-push` as a
+ * program, or `subtree push`. Only that position counts, so `git commit -m "fix push guard"` is no push. A quoted
+ * message after -m, -am or --message is dropped first, so `git commit -m "… git push …"` is none either, and so are
+ * the quoted words of a program that only prints or searches text (echo, printf, grep, rg without --pre, Write-Output,
+ * Select-String): `grep -n "git push" x.js`. A pipe from such a program into a shell is the precise reading's case.
+ * The cost is friction for an agent that names a push in any other program's quoted words: it rephrases.
+ * @param {string} command
+ */
+function looksLikePush(command) {
+  const s = String(command || '')
+    .replace(/(^|\s)(-m|-am|--message)(\s+|=)("[^"]*"|'[^']*')/g, '$1$2$3MSG')
+    .replace(
+      /(^|[;&|\n(]\s*)(echo|printf|grep|egrep|fgrep|rg|write-output|write-host|select-string|sls)(\s[^;&|\n]*|$)/gi,
+      (m, a, b, rest) => (/--pre\b/.test(rest) ? m : a + b + rest.replace(/"[^"]*"|'[^']*'/g, 'TEXT')),
+    )
+    // A line continuation in bash (\), PowerShell (`) or cmd (^) joins the lines.
+    .replace(/[\\`^]\r?\n/g, ' ')
+    .replace(/["'`^]/g, '');
+  const clean = (w) => w.replace(/\\/g, '').toLowerCase();
+  const isGit = (w) => [w.split(/[\\/]/).pop(), w.replace(/\\/g, '')].some((x) => /^git(\.exe|\.cmd)?$/i.test(String(x)));
+  const isVerb = (w) => ['push', 'send-pack'].includes(clean(w));
+  for (const part of s.split(/[;&|\r\n(){}<>,]+/)) {
+    const w = part.split(/\s+/).filter(Boolean);
+    for (let k = 0; k < w.length; k++) {
+      if (/^git-(push|send-pack)(\.exe)?$/.test(clean(w[k]).split('/').pop())) return true;
+      if (!isGit(w[k])) continue;
+      let j = k + 1;
+      while (j < w.length && w[j].startsWith('-')) j += GIT_VALUE_OPTIONS.has(w[j]) ? 2 : 1;
+      if (j >= w.length) continue;
+      if (isVerb(w[j])) return true;
+      if (clean(w[j]) === 'subtree' && isVerb(w.slice(j + 1).find((x) => !x.startsWith('-')) ?? '')) return true;
+    }
+  }
+  return false;
+}
+
 /** Is this git call a push in some form (push, send-pack, `subtree push`)? */
 function isGitPush(g) {
   if (!g) return false;
@@ -792,6 +912,7 @@ module.exports = {
   commandList,
   gitInvocation,
   isGitPush,
+  looksLikePush,
   GIT_SUBCOMMANDS,
   queueCall,
   SHELLS,

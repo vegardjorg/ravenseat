@@ -162,6 +162,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Checks: suggestion groups with one card sit side by side and use the width instead of one narrow column.**
 - **A deleted or concurrent `catalog propose` no longer reuses or shares a D-id, concurrent `catalog accept`s keep every record, and two branches never get the same G-id from `guards add`.**
 ### Hardened
+- **The push guard reads PowerShell's `.` and backtick escapes, `--command`/`/Command`/`-cwa`, a bare `powershell <command>`, `cmd /c` with carets or glued, `bash -c --`, `bash <<<`, `source <( )`, `winpty`, `chroot` and `noglob`, and a queue agent is also stopped by any git word with the push verb after it.**
 - **The push guard reads past shell keywords and runners (`then`, `do`, `sudo -u`, `setsid` ...), backticks, `& (gcm git)`, every `-EncodedCommand` spelling, `env -iS`/`-S"…"`/`--split-string=` and escaped quotes, and no longer takes `push.md` for a push.**
 - **The push guard reads `$( )` as a command word or git subcommand, `env -i`/`-u`/`-S`, `git $s`, a program in variables next to a push word and an encoded PowerShell command, and asks or denies them.** `guards.unreadCommand` `false` also stops a hidden program with no push word.
 - **A regression test runs the guards, the context hook, `state`, `show`, `doctor` and `add` with a space and a non-ASCII letter in the project path, HOME, USERPROFILE and TEMP.** Nothing broke.
