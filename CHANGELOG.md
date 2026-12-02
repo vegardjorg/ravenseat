@@ -188,6 +188,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Checks: suggestion groups with one card sit side by side and use the width instead of one narrow column.**
 - **A deleted or concurrent `catalog propose` no longer reuses or shares a D-id, concurrent `catalog accept`s keep every record, and two branches never get the same G-id from `guards add`.**
 ### Hardened
+- **`ravenseat finding log` and `finding stages --apply` refuse inside a track worktree, like closing a review item; a track still reports with `ravenseat finding "<title>"`.**
 - **ARCHITECTURE says why the merge state and the findings log stay outside the store journal.**
 - **`catalog accept` writes the record and the decision files in one store transaction, record first, and refuses past a commit that stopped part way.**
 - **The push guard reads PowerShell's `.` and backtick escapes, `--command`/`/Command`/`-cwa`, a bare `powershell <command>`, `cmd /c` with carets or glued, `bash -c --`, `bash <<<`, `source <( )`, `winpty`, `chroot` and `noglob`, and a queue agent is also stopped by any git word with the push verb after it.**
