@@ -331,6 +331,13 @@ const ROWS = Object.freeze([
     'A class that keeps coming back in one area becomes one proposed gate task (you approve it). It shares one cap ' +
     'of three open proposals with the inspection queue and the gate lines. Off by default, like every opt-in check, ' +
     'since each proposal asks for your time.'),
+  // GF-3 (in this group, beside the proposals it feeds, XR-3). Friction: one more line in every reviewer prompt and a few
+  // tokens per H/M finding in each answer; a missing field is one warning line at merge, never a stop. Off by default
+  // because it costs tokens on every review; on, the findings say what could have caught them.
+  row('review.catchableBy', 'learning', 'onoff', 'Ask reviewers what could have caught a finding',
+    'Each reviewer prompt gets one line asking for `catchable_by: gate|probe|test|instruction|no` on every H and M ' +
+    'finding; the value is stored on the finding log row. A finding without it gives a warning line, never a stop. ' +
+    'With learning.proposals on, gate, probe, test and instruction become proposals for you. Off: the prompts are as before.'),
   // The database probe recipes (0i section 3.8). Off by default: a probe gate is heavy, needs a running database, and
   // is the one kind of gate that can change data elsewhere when it points at the wrong host. On, it only shows a recipe;
   // building one still takes the owner's click and approve, and the mission demands the host check and the rollback.

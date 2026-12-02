@@ -90,6 +90,18 @@ describe('the answer read back', () => {
     expect(String(r.inputs[0].excerpt)).toContain('the result is ignored');
     expect(String(r.inputs[0].excerpt)).toContain('check it');
     expect(r.catchable).toEqual(['test', null]);
+    // GF-3: the value lands on the row too, in the same field the reviewers' FINDING lines use.
+    expect(r.inputs[0].catchable_by).toBe('test');
+    expect(r.inputs[1]).not.toHaveProperty('catchable_by');
+  });
+
+  it('takes the reviewers\' values and the old XR-1 words, normalized on the row (GF-3)', () => {
+    const rows = ['probe', 'instruction', 'no', 'lint', 'none'].map((c) =>
+      JSON.stringify({ severity: 'M', class: 'x', file: 'src/a.ts', summary: 'odd', catchable_by: c }),
+    );
+    const r = XR.parseFindings(rows.join('\n'), o);
+    expect(r.errors).toEqual([]);
+    expect(r.inputs.map((x) => x.catchable_by)).toEqual(['probe', 'instruction', 'no', 'gate', 'no']);
   });
 
   it('reads the markdown table the package asks for', () => {

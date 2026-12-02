@@ -558,9 +558,11 @@ export function receivePackage({
     const fromReport = WI.parseWiring(reportText);
     return fromReport.lines ? { ...fromReport, source: 'report' } : { ...WI.parseWiring(trackReply), source: 'reply' };
   })();
+  // review.catchableBy (GF-3, off by default): one more line in each reviewer prompt asking for catchable_by.
+  const catchable = require('./lib/findingLine.js').catchableOn(CONFIG);
   const prompts = reviewers.map((type) => {
     const file = path.join(folder, `reviewer-${type}.md`);
-    fs.writeFileSync(file, L.reviewerPrompt({ o: o0, type, folder, base: BASE, delta, door: doorOn }) + '\n');
+    fs.writeFileSync(file, L.reviewerPrompt({ o: o0, type, folder, base: BASE, delta, door: doorOn, catchable }) + '\n');
     return { type, file };
   });
   return {

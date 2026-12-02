@@ -897,6 +897,12 @@ no reviewer, model or tool), `import` brings the answer back as such rows with s
 records the owner's verdict as a follow-up row, and `list <id> --fix-file` gives a fix round the findings as plain
 `file:line` lines with no source ([queue.md](queue.md#reviews-you-run-by-hand)).
 
+**What could have caught it.** A row may carry `catchable_by` (`gate`, `probe`, `test`, `instruction` or `no`). An
+imported review writes it in its answer; the project's reviewers write it as a last ` | catchable_by: <value>` segment
+on an H or M `FINDING` line when `review.catchableBy` is on (off by default: the prompt line costs a few tokens per
+finding, and off leaves the prompts as they were). The prompt line asks only what could have caught the finding, never
+who found it, and a missing value is one warning line, never a stop.
+
 **The class comes from a rule first.** When a row is made, a rule register (`failure-rules.json` in the plugin) gives
 it a class from what the source already saw, with `class_source: rule`. No agent and no extra run is involved. The
 rules are tried in this order, and the first that matches wins:

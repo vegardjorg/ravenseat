@@ -236,3 +236,19 @@ describe('the batch mission', () => {
     expect(R.batchTask({ source: { id: 'A' }, items, id: 'A-RV1', lite: true }).batched).toBeUndefined();
   });
 });
+
+describe('catchable_by from the FINDING line to the finding log row (GF-3)', () => {
+  it('the item and the log input carry it; an item without it has none', () => {
+    const text = [
+      'FINDINGS H=0 M=2 L=0',
+      'FINDING M1 M mechanical unchecked-error @ src/api/save.ts:42 | the write result is ignored | catchable_by: test',
+      'FINDING M2 M mechanical unchecked-error @ src/api/load.ts:7 | the read result is ignored',
+    ].join('\n');
+    const items = itemsOf(text, 'reviewer', 1);
+    expect(items[0].catchable_by).toBe('test');
+    expect(items[1]).not.toHaveProperty('catchable_by');
+    const o = { id: 'A', review_items: items };
+    expect(R.logInput(o, items[0]).catchable_by).toBe('test');
+    expect(R.logInput(o, items[1])).not.toHaveProperty('catchable_by');
+  });
+});

@@ -401,6 +401,8 @@ function external(x) {
     line: o.line ?? null,
     commit: o.commit ?? null,
     task: o.task ?? null,
+    // GF-3: what could have caught it (lib/findingLog.js CATCHABLE), checked by the row form below.
+    ...(o.catchable_by != null && o.catchable_by !== '' ? { catchable_by: o.catchable_by } : {}),
   };
   // The rest (line, commit, task, the paths) is checked by the row form itself; its message names the field.
   try {

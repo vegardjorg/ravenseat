@@ -71,3 +71,21 @@ describe('reviewerPrompt asks for the new contract', () => {
     expect(p).toContain('unchecked-error');
   });
 });
+
+describe('reviewerPrompt and review.catchableBy (GF-3)', () => {
+  const x = { o: { id: 'A', class: 'D' }, type: 'reviewer', folder: '/x' };
+  it('off (the default): the prompt is unchanged byte for byte', () => {
+    const before = L.reviewerPrompt(x);
+    expect(L.reviewerPrompt({ ...x, catchable: false })).toBe(before);
+    expect(before).not.toContain('catchable_by');
+  });
+  it('on: exactly one more line, neutral, asking for the field', () => {
+    const off = L.reviewerPrompt(x).split('\n');
+    const on = L.reviewerPrompt({ ...x, catchable: true }).split('\n');
+    expect(on.length).toBe(off.length + 1);
+    const added = on.filter((l: string) => !off.includes(l));
+    expect(added).toHaveLength(1);
+    expect(added[0]).toContain('catchable_by: gate|probe|test|instruction|no');
+    expect(added[0]).not.toMatch(/external|strict|other tool|who found/i);
+  });
+});

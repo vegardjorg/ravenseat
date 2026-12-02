@@ -31,8 +31,12 @@
 
 /** The answer's fields, in the order the package asks for them. */
 const FIELDS = Object.freeze(['severity', 'class', 'file', 'line', 'summary', 'fix_hint', 'catchable_by']);
-/** What could have caught the finding before a person looked (catchable_by). */
-const CATCHABLE = Object.freeze(['test', 'type-check', 'lint', 'gate', 'review', 'none']);
+/**
+ * What could have caught the finding before a person looked (catchable_by): the same list the project's reviewers use
+ * (lib/findingLog.js CATCHABLE, GF-3). The words the package asked for before (type-check, lint, review, none) are still
+ * read, as the value they mean (findingLog.catchableOf).
+ */
+const CATCHABLE = require('./findingLog.js').CATCHABLE;
 /**
  * The diff's byte cap. Why 150 000: about 40k tokens, enough for a K track's whole diff (90 to 120 minutes of work), and
  * small enough to paste into any chat. `--max-bytes` changes it per package.
@@ -205,8 +209,8 @@ function parseFindings(text, { name, sha, task }) {
     const why = [];
     const sev = str(x.severity).toUpperCase();
     if (!str(x.file)) why.push('file is required (the path the finding is in)');
-    const cb = str(x.catchable_by).toLowerCase() || null;
-    if (cb && !CATCHABLE.includes(cb)) why.push(`catchable_by must be one of ${CATCHABLE.join(', ')}`);
+    const cb = require('./findingLog.js').catchableOf(x.catchable_by);
+    if (cb === undefined) why.push(`catchable_by must be one of ${CATCHABLE.join(', ')}`);
     const summary = str(x.summary);
     const hint = str(x.fix_hint);
     let input = null;
@@ -222,6 +226,8 @@ function parseFindings(text, { name, sha, task }) {
         line: x.line == null || x.line === '' ? null : /^\d+$/.test(str(x.line)) ? Number(str(x.line)) : x.line,
         commit: sha,
         task,
+        // GF-3: on the row too, not only in the task record.
+        ...(cb ? { catchable_by: cb } : {}),
       });
     } catch (e) {
       why.unshift(String(e?.message ?? e).slice(0, 160));
@@ -232,7 +238,7 @@ function parseFindings(text, { name, sha, task }) {
     if (why.length) errors.push(`line ${r.n}: ${why.join('; ')}`);
     else {
       inputs.push(input);
-      catchable.push(cb);
+      catchable.push(cb ?? null);
     }
   }
   return { inputs, errors, catchable };
