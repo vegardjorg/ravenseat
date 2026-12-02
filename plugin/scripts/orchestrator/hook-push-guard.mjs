@@ -460,6 +460,12 @@ process.stdin.on('end', () => {
       // Off switches (owner request 02.12): lib/pushGuard.js reads each value and falls back to the default when malformed.
       irreversible: k.push?.irreversible,
       unreadPush: k.push?.unreadAsk,
+      // share.trackingGuard warn: the tracking reason goes back as context (with the heavy run line, if any) and the
+      // push runs; stop (the default) denies it.
+      trackingGuard: k.share?.trackingGuard,
+      warn: (text) => {
+        heavyNote = heavyNote ? `${heavyNote} ${text}` : text;
+      },
     });
     if (!answer) quietExit();
     // An approval ask (lib/approvalAsk.js) is a deny in dontAsk and bypassPermissions, where no one sees the dialog.

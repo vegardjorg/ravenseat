@@ -13,7 +13,7 @@
 // =============================================================
 'use strict';
 
-const { row, BASIC, onWeakens, WHY_PLANS } = require('./rowKit.js');
+const { row, BASIC, onWeakens, rankWeakens, WHY_PLANS } = require('./rowKit.js');
 
 /** The rows of this area, in the order they are shown. */
 const ROWS = Object.freeze([
@@ -254,6 +254,18 @@ const ROWS = Object.freeze([
   row('share.publicOk', 'private', 'onoff', 'Sharing confirmed for a public repo',
     'Set by share on --public-ok: the owner confirmed sharing in a repo that is public or of unknown visibility. Without it the push guard refuses a commit with the shared files once the repo is no longer known to be private.',
     { edit: 'read' }),
+  // Friction: a push (and, in lib/merge, a merge) whose commits carry a data folder file, a private path or a shared file
+  // in a repo not known to be private is refused, even with share off and with no override. Default stop: once pushed,
+  // the file is on the remote for good. warn lets the push run with the reason as a warning (off switches, 02.12.2026).
+  row('share.trackingGuard', 'private', 'choice', 'Private files in a push or merge',
+    'A push or merge whose commits carry a queue data folder file, a private path, or a shared file in a repo not known ' +
+    'to be private: stop (refused), or warn (it runs, and the reason is shown).', {
+      choices: ['stop', 'warn'],
+      weakens: rankWeakens(['stop', 'warn']),
+      protects: 'Your private files, the time log or the owner log reaching the remote, where they stay for good.',
+      whyNot: 'A git add -f or a missing .gitignore line is enough to carry such a file into a commit.',
+      changes: 'Such a push or merge goes on with a warning. Doctor will report it.',
+    }),
   row('privatePaths', 'private', 'list', 'Private paths',
     'Folders (trailing /) and files of your own that stay out of git: the .gitignore, the push and merge guard and the cloud\'s hidden paths all read this list. { "path": ..., "read": false } also keeps the queue\'s agents from reading it. ravenseat private add|remove|list.',
     { protects: 'Your own private files reaching git, a push or the cloud.' }),

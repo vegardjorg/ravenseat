@@ -520,6 +520,19 @@ describe('push.unreadAsk (main session: a push the guard cannot read)', () => {
   });
 });
 
+describe('share.trackingGuard (a push that carries a private or data folder file)', () => {
+  const deny = () => 'carries scripts/.queue/queue.json';
+  it('stop (the default) denies the push', () => {
+    expect(decision('git push origin main', { trackingDeny: deny })).toBe('deny');
+    expect(decision('git push origin main', { trackingDeny: deny, trackingGuard: 'stop' })).toBe('deny');
+  });
+  it('warn lets the push through and hands the reason to the warning', () => {
+    const notes: string[] = [];
+    expect(decision('git push origin main', { trackingDeny: deny, trackingGuard: 'warn', warn: (t: string) => notes.push(t) })).toBeNull();
+    expect(notes.join(' ')).toMatch(/queue\.json/);
+  });
+});
+
 describe('hook-push-guard.mjs (network guard per agent type)', () => {
   const hook = path.resolve(__dirname, '..', '..', 'hook-push-guard.mjs');
   const run = (env: NodeJS.ProcessEnv, payload: object) => {

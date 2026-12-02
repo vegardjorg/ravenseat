@@ -571,6 +571,8 @@ const queueShaped = (command) => QUEUE_SHAPED.test(command);
  *                                  overrideFinding; tipOf gives the short tip of a track branch for the reason),
  *   ownerPushQuestion?: () => string|null  push mode "owner": the question every plain push of baseBranch by the main
  *                                  session gets (lib/pushBatch.js ownerQuestion); an approval, see approvalAsk.forMode,
+ *   trackingGuard?: 'stop'|'warn'  share.trackingGuard: stop (default) denies on a trackingDeny reason; warn passes it
+ *                                  to context.warn(text) and the push goes on,
  *   unreadPush?: 'ask'|'off'        push.unreadAsk: a push the guard cannot read asks the main session (default) or
  *                                  passes (off); a queue agent is denied either way,
  *   irreversible?: 'deny'|'ask'|'off'  push.irreversible: the main session's forced push, --all/--mirror, --tags and
@@ -828,7 +830,11 @@ function assess(command, context = {}) {
   if ((basePush || allowedPushes.length) && noDeny() && !context.agentType && typeof context.trackingDeny === 'function') {
     const names = [...(basePush ? [baseBranch] : []), ...allowedPushes];
     const reasons = [...new Set(names.map((name) => context.trackingDeny(name)).filter(Boolean))];
-    if (reasons.length) findings.push({ decision: 'deny', rule: 'tracking', reason: reasons.join(' Also: ') });
+    // share.trackingGuard warn (off switch, owner request 02.12): the push goes on and the reason is a warning the hook
+    // hands back as context. stop (the default, and any other value) denies.
+    if (reasons.length && context.trackingGuard === 'warn') {
+      if (typeof context.warn === 'function') context.warn(`share.trackingGuard is warn, so this push is not stopped: ${reasons.join(' Also: ')}`);
+    } else if (reasons.length) findings.push({ decision: 'deny', rule: 'tracking', reason: reasons.join(' Also: ') });
   }
   // The secret precheck, the missing controls and the batch threshold: only for the orchestrator (no agent_type; tracks
   // never push) and only when nothing is denied. All the questions go in one dialog. In push mode "owner" the push asks
