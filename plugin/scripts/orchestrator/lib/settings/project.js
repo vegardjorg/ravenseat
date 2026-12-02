@@ -167,6 +167,11 @@ const ROWS = Object.freeze([
   // ---- 3. Machine load ----
   row('limits.minFreeMemoryPct', 'load', 'integer', 'Minimum free memory (%)',
     'No new starts while free memory is below this share. Overrides loadGuard.minFreeMemoryPct for this queue.', QUEUE),
+  // Finding #40: the all-slots line could not be seen or set with `ravenseat limit`. Friction: none, the default is
+  // unchanged (empty here = the project's loadGuard.allSlotsFreeMemoryPct, 40 by default, off on macOS).
+  row('limits.allSlotsFreeMemoryPct', 'load', 'integer', 'Free memory for all slots (%), this queue',
+    'At or above this much free memory every slot is open. Overrides loadGuard.allSlotsFreeMemoryPct for this queue; ' +
+    'set it with ravenseat limit allSlotsFreeMemoryPct <percent|off>.', QUEUE),
   row('loadGuard.minFreeMemoryPct', 'load', 'integer', 'Minimum free memory (%), project',
     'The project default for the hard load limit. Empty = off (the default on macOS, which counts the cache as used).'),
   row('loadGuard.adaptive', 'load', 'onoff', 'Load-aware slots',

@@ -95,7 +95,7 @@ function ramp(value, bad, good, floor, max) {
  *   maxSlots: maxConcurrent. running: agents that already hold a slot. hardMinFreeMemoryPct: the load guard's limit
  *   (null = off; then the memory ramp starts at 0 %). settings: settingsFrom().
  * @returns {{ active: boolean, slots: number, max: number, newSlots: number, limited: boolean,
- *   by: 'memory'|'cpu'|null, reason: string|null, text: string }}
+ *   by: 'memory'|'cpu'|null, reason: string|null, detail?: string, text: string }}
  *   active: the adaptive rule applies (on, and a measurement given). limited: fewer than max. reason: why (only when
  *   limited), e.g. "2 of 5 slots: free memory 18 % (all slots from 40 %)". text: always a short line.
  */
@@ -138,6 +138,11 @@ function loadSlots({ maxSlots, running = 0, load = null, hardMinFreeMemoryPct = 
       ? `free memory ${round1(free)} % (all slots from ${good} %)`
       : `CPU ${round1(busy)} % busy (all slots at or below ${s.allSlotsCpuPct} %)`;
   const reason = `${slots} of ${max} slots: ${why}`;
+  // The same facts as one phrase for a waiting task's marking (finding #40): "free memory 18 %, all slots from 40 %".
+  const detail =
+    by === 'memory'
+      ? `free memory ${round1(free)} %, all slots from ${good} %`
+      : `CPU ${round1(busy)} % busy, all slots at or below ${s.allSlotsCpuPct} %`;
   return {
     active: true,
     slots,
@@ -146,6 +151,7 @@ function loadSlots({ maxSlots, running = 0, load = null, hardMinFreeMemoryPct = 
     limited: true,
     by,
     reason,
+    detail,
     text: reason,
   };
 }

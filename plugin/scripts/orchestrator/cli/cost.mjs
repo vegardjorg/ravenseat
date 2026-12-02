@@ -92,6 +92,9 @@ export function cmdLimit() {
   console.log(`  ${'parallelThreshold'.padEnd(14)} ${D.thresholdFor(queue)}`);
   // The load limit (machine memory; the queue's value, otherwise queue.config.json) and the measurement now.
   console.log(`  ${'minFreeMemoryPct'.padEnd(14)} ${L.limitText('minFreeMemoryPct', L.minFreeMemoryFor(queue))}`);
+  // The free memory at which all slots open (finding #40): the queue's value, otherwise queue.config.json, otherwise 40.
+  const allSlots = require('./lib/settingsView.js').valueOf({ key: 'limits.allSlotsFreeMemoryPct' }, { config: CONFIG, queue });
+  console.log(`  ${'allSlotsFreeMemoryPct'.padEnd(14)} ${L.limitText('allSlotsFreeMemoryPct', allSlots)}`);
   // The silence limit for running tracks (SILENT; 0 = off).
   const silentMin = L.silentMinFor(queue);
   console.log(`  ${'silentMin'.padEnd(14)} ${silentMin > 0 ? `${silentMin} min` : 'off'}`);

@@ -13,7 +13,7 @@
 
 const { cfg, WEIGHT, costLabel, ageText, isExternalRow, isBatched } = require('./base.js');
 const { stepText } = require('./ranking.js');
-const { budgetGuard, nightGuard, startGuard, loadSlotsFor, spaceUse } = require('./guards.js');
+const { budgetGuard, nightGuard, startGuard, loadSlotsFor, loadWaitText, spaceUse } = require('./guards.js');
 const { batchGroups } = require('./batch.js');
 const { selectNext, state } = require('./select.js');
 // The reviewers (fixed per class and the helper agents) are worked out in ONE place: lib/queueHelpers.js.
@@ -134,9 +134,12 @@ function summaryView(
     );
   }
   // A guard message can have several lines (the load guard's now/not capacity lines); each is cut on its own.
-  if (guard) for (const l of guard.message.split('\n')) out.push(cut(`  ${l}`));
-
   const t = state(queue, dailyUsage, { uncommitted, now, cursor, load });
+  // Ready tasks held back only by the load, by name (finding #40: "STARTABLE NOW (0)" alone gave no reason).
+  const loadWait = loadWaitText(guard, ls, startable.length);
+  const onLoad = loadWait ? t.blocked.filter((b) => b.blockers.length === 1 && b.blockers[0] === loadWait).map((b) => b.id) : [];
+  if (onLoad.length) out.push(cut(`  ${loadWait}: ${onLoad.join(', ')}`));
+  if (guard) for (const l of guard.message.split('\n')) out.push(cut(`  ${l}`));
   // The focus line and the warning (only when a focus is set).
   if (t.focus) {
     out.push(cut(`FOCUS${t.focus.name ? ` "${t.focus.name}"` : ''}: ${t.focus.text}`));

@@ -149,7 +149,7 @@ function startGuard(
   if (by.stop) return { code: 6, stop: 'windDown', summary: by.summary, message: by.message };
   // The machine is full (exit 7). Only with a measurement (`load`); without it the guard is off.
   const lg = loadGuard(queue, load);
-  if (lg.stop) return { code: 7, stop: 'load', summary: lg.summary, message: lg.message };
+  if (lg.stop) return { code: 7, stop: 'load', summary: lg.summary, message: lg.message, wait: lg.wait };
   return null;
 }
 
@@ -186,6 +186,19 @@ function minFreeMemoryFor(queue) {
 }
 
 /**
+ * The free memory at which all slots open (lib/loadSlots.js): `limits.allSlotsFreeMemoryPct` in the queue file when it
+ * is set there ("off" is stored as null: no ramp, all slots), otherwise loadGuard.allSlotsFreeMemoryPct in
+ * queue.config.json, otherwise the default. WHY (finding #40): the owner could see and set the hard limit with
+ * `ravenseat limit`, but not this line, which on a machine at about 15 % free memory gave 1 of 3 slots. Friction:
+ * none; the default (40, off on macOS) is unchanged, so the queue starts as many tracks as before unless set.
+ * Returns undefined when the queue does not set it (then the config and the default apply).
+ */
+function allSlotsFreeMemoryFor(queue) {
+  if (queue?.limits && Object.hasOwn(queue.limits, 'allSlotsFreeMemoryPct')) return queue.limits.allSlotsFreeMemoryPct;
+  return undefined;
+}
+
+/**
  * Is the machine too full to start another track? When many tracks run at once, gates can go red from timeouts and
  * lack of memory, not from code errors. With a limit set (minFreeMemoryFor: percent free memory, os.freemem /
  * os.totalmem), no new start happens while free memory is below the limit. A measurement that is null (unknown)
@@ -210,6 +223,8 @@ function loadGuard(queue, load) {
     stop: true,
     reasons,
     summary: `the machine is full: ${reasons.join(', ')}`,
+    // The marking of a ready task that waits only on this guard (finding #40, state() blockers, show).
+    wait: `ready, waiting on the load guard (free memory ${Math.round(free * 10) / 10} %, below the minimum ${min} %: the machine is full)`,
     // Short lines: `show` cuts each line at 110 characters, and the reason must survive that.
     message: [
       `THE MACHINE IS FULL now: ${reasons.join(' and ')}. No new tracks start until the load goes down.`,
@@ -235,13 +250,30 @@ function loadSlotsFor(queue, load) {
   } catch {
     lg = {}; // no config: the defaults
   }
+  // The queue's own all-slots line (`ravenseat limit allSlotsFreeMemoryPct`) wins over the config's.
+  const own = allSlotsFreeMemoryFor(queue);
   return LS.loadSlots({
     maxSlots: use.limits.maxConcurrent,
     running: use.agents,
     load,
     hardMinFreeMemoryPct: minFreeMemoryFor(queue),
-    settings: LS.settingsFrom(lg),
+    settings: LS.settingsFrom(own === undefined ? lg : { ...lg, allSlotsFreeMemoryPct: own }),
   });
+}
+
+/**
+ * The marking for a ready task (no blockers of its own) that is not started only because of the load (finding #40):
+ * "ready, waiting on the load guard (free memory X %, all slots from Y %)", or the hard guard's own wording. null when
+ * the load is not what holds it back.
+ * @param {object|null} guard startGuard's answer
+ * @param {ReturnType<typeof loadSlotsFor>|null} ls the slots now
+ * @param {number} canStart how many tasks start now
+ */
+function loadWaitText(guard, ls, canStart) {
+  if (guard?.stop === 'load') return guard.wait ?? null;
+  if (guard || !ls?.limited) return null;
+  // Every slot the load leaves open is taken: the rest would start with more memory.
+  return canStart >= ls.newSlots ? `ready, waiting on the load guard (${ls.detail})` : null;
 }
 
 /** Interprets the load limit: integer 1-100 (percent free memory), "off"/0 = null. */
@@ -330,7 +362,7 @@ const LIMIT_NAME = [
  * minutes before a track marked running with no agent is NO AGENT (startedWithoutAgent); default 15, 0 = off. spinMin:
  * the minutes without real work before a busy track is SPINNING (lib/trackSpin.js); default 15, 0 = off.
  */
-const LIMIT_EXTRA = ['parallelThreshold', 'minFreeMemoryPct', 'silentMin', 'noAgentMin', 'spinMin'];
+const LIMIT_EXTRA = ['parallelThreshold', 'minFreeMemoryPct', 'allSlotsFreeMemoryPct', 'silentMin', 'noAgentMin', 'spinMin'];
 
 /** A limit value as text: null = "off", true/false = "on"/"off". */
 function limitText(name, v) {
@@ -353,7 +385,7 @@ function parseLimit(name, raw, current) {
   // Interpreted in queueDiagnose (loaded here, not at the top, because queueDiagnose itself uses this file).
   if (name === 'parallelThreshold') return require('../queueDiagnose.js').parseThreshold(raw);
   const s = String(raw ?? '').trim();
-  if (name === 'minFreeMemoryPct') return parseLoadLimit(name, s);
+  if (name === 'minFreeMemoryPct' || name === 'allSlotsFreeMemoryPct') return parseLoadLimit(name, s);
   if (name === 'dailyBudget') {
     if (['off', 'none', 'null'].includes(s.toLowerCase())) return { val: null };
     const v = Number(s.replace(',', '.'));
@@ -399,8 +431,10 @@ module.exports = {
   nightGuard,
   startGuard,
   minFreeMemoryFor,
+  allSlotsFreeMemoryFor,
   loadGuard,
   loadSlotsFor,
+  loadWaitText,
   windDownGuard,
   usageLimitGuard,
   LIMIT_NAME,

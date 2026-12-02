@@ -148,10 +148,16 @@ export function cmdShow() {
   // Shared ranking (focusStep, then score); parked and the blockers "outside focus"/"parked" from the same source.
   const rk = L.rankingContext(queue);
   // A pending task without other blockers that owns an uncommitted file is skipped by `next`; say why.
+  // A ready task that does not start now gets the reason state() gives it: the load guard ("ready, waiting on the
+  // load guard (...)", finding #40) or another start guard. Without this the row had no reason at all.
+  const held = new Map(
+    L.state(queue, dailyUsageFor(queue), { uncommitted, load: measureLoad(), cursor: readCursor() }).blocked.map((b) => [b.id, b.blockers]),
+  );
   const blockersFor = (o) => {
     const h = L.blockersWithPause(o, queue, rk);
     const u = h.length ? null : L.uncommittedCollision(o, uncommitted);
-    return u ? [`file ${u.path} is uncommitted in the main tree`] : h;
+    if (u) return [`file ${u.path} is uncommitted in the main tree`];
+    return h.length ? h : (held.get(o.id) ?? []);
   };
   const withStep = rk.applies || queue.tasks.some((o) => L.parkedNow(o, rk.now));
   // The calibrated cost estimate (~$x) next to the minute estimate (lib/costEstimate.js); the order is unchanged.

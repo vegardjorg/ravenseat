@@ -165,6 +165,18 @@ describe('queue.mjs: the load guard', () => {
     expect(run(['limit', 'maxConcurrent', '3'], 'free=50').out.split('\n')[0]).toBe('maxConcurrent: 3 (unchanged)');
   });
 
+  it('limit shows and sets allSlotsFreeMemoryPct, and the queue value moves the slot ramp (finding #40)', () => {
+    expect(run(['limit'], 'free=50').out).toMatch(/allSlotsFreeMemoryPct +(\d+|off)/);
+    expect(run(['limit', 'allSlotsFreeMemoryPct', '15'], 'free=50').out.split('\n')[0]).toMatch(/^allSlotsFreeMemoryPct: (\d+|off) -> 15$/);
+    expect(readQueue().limits?.allSlotsFreeMemoryPct).toBe(15);
+    expect(run(['limit'], 'free=50').out).toMatch(/allSlotsFreeMemoryPct +15/);
+    expect(run(['limit', 'allSlotsFreeMemoryPct', '101'], 'free=50').code).not.toBe(0);
+    // At 16 % free with all slots from 15 %, every slot is open.
+    const q = queueWith({ minFreeMemoryPct: 10, allSlotsFreeMemoryPct: 15 });
+    expect(L.loadSlotsFor(q, { freeMemoryPct: 16 }).limited).toBe(false);
+    expect(L.loadSlotsFor(queueWith({ minFreeMemoryPct: 10, allSlotsFreeMemoryPct: 40 }), { freeMemoryPct: 16 }).limited).toBe(process.platform !== 'darwin');
+  });
+
   it('on: next and start give exit 7, show shows the reason, start --force starts', () => {
     expect(run(['limit', 'minFreeMemoryPct', '15'], 'free=50').code).toBe(0);
     expect(readQueue().limits?.minFreeMemoryPct).toBe(15);

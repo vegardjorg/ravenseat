@@ -103,6 +103,8 @@ function setPath(o, segs, value) {
 function limitStandard(name, config) {
   if (Object.hasOwn(L.DEFAULT_LIMITS, name)) return L.DEFAULT_LIMITS[name];
   if (name === 'minFreeMemoryPct') return config?.loadGuard?.minFreeMemoryPct ?? null;
+  // The config's line, or the built-in default (lib/loadSlots.js), never QUEUE_LOAD_ADAPTIVE (env left out).
+  if (name === 'allSlotsFreeMemoryPct') return require('./loadSlots.js').settingsFrom(config?.loadGuard ?? {}, {}).allSlotsFreeMemoryPct;
   if (name === 'parallelThreshold') return require('./queueDiagnose.js').DEFAULT_THRESHOLD;
   if (name === 'silentMin') return L.SILENT_DEFAULT_MIN;
   if (name === 'noAgentMin') return L.NO_AGENT_GRACE_MIN;
