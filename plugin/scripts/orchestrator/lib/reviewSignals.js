@@ -115,6 +115,19 @@ const BUILTIN = Object.freeze({
       '\\.html_safe\\b',
     ]),
   }),
+  // IN-19. Friction: it costs one security review, and only when it fires; it stops nothing by itself. On by default:
+  // in a real run a track made a check less strict, and only an ad hoc security review found the hole (then another,
+  // across three fix rounds). False positives cost one review, a miss costs a hole.
+  loosening: Object.freeze({
+    reviewer: 'reviewer-security',
+    text: 'A gate, check or guard made less strict: a guard line removed, a comparison changed, an allow-list entry added, a new early return or skip.',
+    // Gate, check and guard files by name (plus the files the project's gates.quick and gates.full run). A path alone
+    // never hits: the diff must also loosen something there (loosening() below).
+    paths: Object.freeze(['*gate*', '*guard*', '*check*', '*policy*', '*policies*', '*allow*', '*verify*']),
+    // review.signals.loosening.words: more guard-line words (a removed line with one counts as a removed guard).
+    words: Object.freeze([]),
+    check: 'loosening',
+  }),
 });
 
 /** The names of the built-in signals. */
@@ -222,6 +235,174 @@ function urlFromData(text) {
   return false;
 }
 
+// ---- The loosening check (IN-19) ----
+//
+// The other signals read what a diff ADDS. A loosening is mostly what it REMOVES or narrows, so this check reads the
+// removed and context lines too, only in gate, check and guard files. Four small rules, each one explainable:
+//   1. removed a guard line: a removed line with if/throw/raise/assert/return false/exit(1) whose shape (names, strings
+//      and numbers blanked) is not added back elsewhere in the file (a rename or a move is not a hit);
+//   2. comparison changed: a removed and an added line equal except for a comparison operator or a number in a
+//      comparison, and the change is not plainly stricter (== to ===, != to !==, || to &&);
+//   3. allow-list entry added: more string entries added than removed in an allow, skip, ignore, exempt or trusted list;
+//   4. early return or skip: an added `return;`, `return true`, `continue`, `exit(0)` or a skip word.
+// Comment lines never count. Each hit names file:line (the line in the new file) and the rule.
+
+/** Rows of a unified diff per file: [{ file, rows: [{ kind: ' '|'-'|'+', text, line }], context: [hunk header text] }]. */
+function diffFiles(diff) {
+  const out = [];
+  let cur = null;
+  let oldName = null;
+  let inHunk = false;
+  let line = 0;
+  for (const raw of String(diff ?? '').split(/\r?\n/)) {
+    if (raw.startsWith('diff --git ')) {
+      cur = null;
+      inHunk = false;
+      continue;
+    }
+    if (!inHunk && raw.startsWith('--- ')) {
+      oldName = raw.slice(4).trim().replace(/^a\//, '');
+      continue;
+    }
+    if (!inHunk && raw.startsWith('+++ ')) {
+      const p = raw.slice(4).trim();
+      // A deleted file keeps its old name: deleting a whole check removes its guards.
+      cur = { file: norm(p === '/dev/null' ? oldName : p.replace(/^b\//, '')), rows: [], context: [] };
+      out.push(cur);
+      continue;
+    }
+    const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(raw);
+    if (h) {
+      inHunk = true;
+      line = Number(h[1]);
+      if (cur && h[2].trim()) cur.rows.push({ kind: ' ', text: h[2], line: Math.max(1, line - 1), header: true });
+      continue;
+    }
+    if (!inHunk || !cur) continue;
+    const k = raw[0];
+    if (k === ' ' || k === '+') cur.rows.push({ kind: k, text: raw.slice(1), line: line++ });
+    else if (k === '-') cur.rows.push({ kind: k, text: raw.slice(1), line });
+  }
+  return out;
+}
+
+const GUARD_LINE = /\b(?:if|unless|elif|throw|raise|assert|abort|deny)\b|\breturn\s+false\b|\bexit\s*\(\s*[1-9]|\bexitCode\s*=\s*[1-9]|\bexit\s+[1-9]/;
+const EARLY = /\breturn\s*(?:true|null|undefined|0)?\s*;?\s*\}?\s*$|\bcontinue\s*;?\s*\}?\s*$|\bexit\s*\(\s*0\s*\)|\bexit\s+0\b/;
+// Narrow on purpose: `skipped.length` or a deny list ("disallowed", "untrusted") is not a hit.
+const SKIP = /\.skip\b|\bskip\w*\s*\(|\bSKIP_\w+|\bskip\w*\s*[:=]\s*true\b|\bxit\s*\(|\bxdescribe\s*\(/i;
+const ALLOW_WORD = /(?<!dis|un)(?:allow|whitelist|safelist|trust|exempt|ignore|bypass|permit)/i;
+const BARE_ENTRY = /^\s*(['"`])[^'"`]*\1\s*[,\]]?\s*$/;
+const COMPARE = /===|!==|==|!=|<=|>=|&&|\|\||<|>/g;
+const KEEP_WORDS = new Set(
+  'if else unless elif return throw raise assert true false null undefined none exit continue break new await not and or typeof'.split(' '),
+);
+
+/** A line without its strings and its trailing comment. */
+function code(text) {
+  return String(text).replace(/(['"`])(?:\\.|(?!\1).)*\1/g, 's').replace(/\s\/\/.*$|\s#.*$/, '');
+}
+
+/** The shape of a line: names, strings and numbers blanked, spaces gone (a rename keeps the shape). */
+const shape = (text) => code(text).replace(/\b\d+(?:\.\d+)?\b/g, '0').replace(/[A-Za-z_$][\w$]*/g, (w) => (KEEP_WORDS.has(w) ? w : 'x')).replace(/\s+/g, '');
+
+/** The line with its comparison operators and numbers blanked: two lines with the same key differ only there. */
+const compareKey = (text) => code(text).replace(/\b\d+(?:\.\d+)?\b/g, '0').replace(COMPARE, '~').replace(/\s+/g, '');
+
+/** Is the change from one comparison operator to another plainly stricter (never a hit)? */
+const STRICTER = new Set(['==>===', '!=>!==', '||>&&']);
+
+/** The loosening hits in one file's rows: [{ line, what }]. */
+function looseningIn(f, extraWords) {
+  const isGuard = (t) => GUARD_LINE.test(code(t)) || extraWords.some((re) => re.test(t));
+  const rows = f.rows.filter((r) => !r.header && !isCommentLine(r.text) && r.text.trim());
+  const removed = rows.filter((r) => r.kind === '-');
+  const added = rows.filter((r) => r.kind === '+');
+  const used = new Set();
+  const out = [];
+  // Rule 2: a comparison changed. Pairs a removed and an added line that differ only in operators or numbers.
+  const paired = new Set();
+  for (const r of removed) {
+    const a = added.find((x) => !used.has(x) && compareKey(x.text) === compareKey(r.text) && code(x.text).replace(/\s+/g, '') !== code(r.text).replace(/\s+/g, ''));
+    if (!a) continue;
+    used.add(a);
+    paired.add(r);
+    const from = code(r.text).match(COMPARE) ?? [];
+    const to = code(a.text).match(COMPARE) ?? [];
+    const i = from.findIndex((op, n) => op !== to[n]);
+    if (i >= 0 && from.length === to.length) {
+      if (!STRICTER.has(`${from[i]}>${to[i]}`)) out.push({ line: a.line, what: `comparison ${from[i]} to ${to[i]}` });
+      continue;
+    }
+    const nf = code(r.text).match(/\b\d+(?:\.\d+)?\b/g) ?? [];
+    const nt = code(a.text).match(/\b\d+(?:\.\d+)?\b/g) ?? [];
+    const j = nf.findIndex((x, n) => x !== nt[n]);
+    if (j >= 0 && /[<>]/.test(code(a.text))) out.push({ line: a.line, what: `comparison limit ${nf[j]} to ${nt[j]}` });
+  }
+  // Rule 1: a removed guard line that is not added back (same shape) anywhere in the file.
+  for (const r of removed) {
+    if (paired.has(r) || !isGuard(r.text)) continue;
+    const back = added.find((x) => !used.has(x) && shape(x.text) === shape(r.text));
+    if (back) used.add(back);
+    else out.push({ line: r.line, what: 'removed a guard line' });
+  }
+  // Rule 3: more allow-list entries added than removed.
+  const allowCtx = /allow/i.test(f.file.split('/').pop());
+  const entries = (kind) => {
+    const hits = [];
+    for (let n = 0; n < f.rows.length; n++) {
+      const r = f.rows[n];
+      if (r.kind !== kind || isCommentLine(r.text)) continue;
+      const strings = (r.text.match(/(['"`])(?:\\.|(?!\1).)*\1/g) ?? []).length;
+      if (!strings) continue;
+      if (ALLOW_WORD.test(code(r.text))) hits.push({ r, strings });
+      else if (BARE_ENTRY.test(r.text)) {
+        let ctx = allowCtx;
+        for (let m = n - 1; m >= 0 && !ctx; m--) {
+          const p = f.rows[m];
+          if (p.kind === (kind === '+' ? '-' : '+')) continue;
+          if (ALLOW_WORD.test(code(p.text))) ctx = true;
+          else if (!BARE_ENTRY.test(p.text) && !isCommentLine(p.text)) break;
+        }
+        if (ctx) hits.push({ r, strings });
+      }
+    }
+    return hits;
+  };
+  const plus = entries('+');
+  const minus = entries('-');
+  const count = (l) => l.reduce((s, x) => s + x.strings, 0);
+  if (plus.length && count(plus) > count(minus)) out.push({ line: plus[0].r.line, what: 'allow-list entry added' });
+  // Rule 4: a new early return or skip (an added line not matched to a removed one above).
+  for (const a of added) {
+    if (used.has(a)) continue;
+    const t = code(a.text);
+    if (SKIP.test(t)) out.push({ line: a.line, what: 'skip added' });
+    else if (EARLY.test(t)) out.push({ line: a.line, what: 'early return added' });
+  }
+  return out.sort((x, y) => x.line - y.line);
+}
+
+/** The files the project's gates run (gates.quick and gates.full): path-like code tokens in the commands. */
+function gateFiles(config) {
+  const out = new Set();
+  for (const key of ['quick', 'full'])
+    for (const g of Array.isArray(config?.gates?.[key]) ? config.gates[key] : []) {
+      const cmd = typeof g === 'string' ? g : typeof g?.command === 'string' ? g.command : '';
+      for (const tok of cmd.split(/\s+/)) {
+        const p = norm(tok.replace(/^['"]|['"]$/g, ''));
+        if (isCodePath(p)) out.add(p.toLowerCase());
+      }
+    }
+  return out;
+}
+
+/** The loosening hits of a diff: [{ file, line, what }], only in gate, check and guard files (`inScope`). */
+function loosening(diff, inScope, extraWords = []) {
+  const out = [];
+  for (const f of diffFiles(diff)) if (inScope(f.file)) for (const h of looseningIn(f, extraWords)) out.push({ file: f.file, ...h });
+  return out;
+}
+
 // ---- The setup ----
 
 /** A word as a regular expression, or a problem text. */
@@ -310,8 +491,21 @@ function signalHits({ config, changedPaths = [], diff = null, packs = undefined 
   const paths = list(changedPaths).map(norm).filter(product);
   const lines = addedLines(diff).filter((l) => product(l.file) && !isCommentLine(l.text));
   const out = [];
+  let gates = null;
   for (const s of Object.values(setup)) {
     if (!s.enabled || s.broken || !s.reviewer) continue;
+    if (s.check === 'loosening') {
+      // A path alone never hits: the diff must loosen something in a gate, check or guard file. Up to three places,
+      // each file:line with its rule, so the reviewer knows where to look.
+      gates = gates ?? gateFiles(config);
+      const inScope = (p) => product(p) && (matchesAny(p, s.paths) || gates.has(norm(p).toLowerCase()));
+      const hits = loosening(diff, inScope, s.words);
+      if (!hits.length) continue;
+      const shown = hits.slice(0, 3).map((h) => `${h.file}:${h.line} ${h.what}`).join('; ');
+      const more = hits.length > 3 ? ` and ${hits.length - 3} more` : '';
+      out.push({ name: s.name, reviewer: s.reviewer, reason: `signal ${s.name}: ${shown}${more}` });
+      continue;
+    }
     const why = [];
     if (s.paths.length) {
       const hit = paths.find((p) => matchesAny(p, s.paths));
@@ -384,6 +578,7 @@ module.exports = {
   isCommentLine,
   addedLines,
   urlFromData,
+  loosening,
   signalSetup,
   signalHits,
   signalStatistics,
