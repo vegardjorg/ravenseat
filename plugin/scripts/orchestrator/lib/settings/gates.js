@@ -227,6 +227,15 @@ const ROWS = Object.freeze([
     'At receive, gates=OK, probe red then green and newly added tests on the RESULT line are held against the ' +
     "track's gate runs in the time log; each claim with no run behind it is one warning line in the output and the " +
     'review package. Never a stop. Off: none of it.'),
+  // LN-2 (lib/receiveClaims.js fixRoundWarnings). Friction: none. The numstat and name-status of the round's diff (0
+  // tokens); WARN lines, never a stop. On: a fix round that grows or leaves its lane is what a delta review can miss.
+  row('receiveChecks.fixRoundLimits', 'tests', 'onoff', 'Hold a fix round to its limits',
+    "At receive of a fix round, its own diff is checked: gates green, only the task's owned files, no protected " +
+    'path (a contract change) and at most the line limit below. Each breach is one warning line in the output and ' +
+    'the review package. Never a stop. Off: none of it.'),
+  // Friction: none, a threshold for a warning. 200: a fix is a few dozen lines; past 200 it is new work.
+  row('receiveChecks.fixRoundMaxLines', 'tests', 'integer', 'Fix round line limit',
+    'Changed lines (added plus removed) a fix round may have before receive warns. A warning only.'),
 
   // ---- 6. Checks tab and learning ----
   // The Checks tab and everything that suggests a guard: the inspection queue, known bugs and the learning loop over the

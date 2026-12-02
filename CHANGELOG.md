@@ -7,6 +7,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Added
 - **Receive holds the track's claims against the time log: `gates=OK`, `probe=red→green` and added tests with no logged run behind them are one WARN line each in the output and the review package, never a stop.** `receiveChecks.claims` `true`.
+- **Receive holds a fix round to hard limits: gates green, only the task's owned files, no protected path and at most 200 changed lines; each breach is one WARN line, never a stop.** `receiveChecks.fixRoundLimits` `true`, `fixRoundMaxLines` `200`.
 - **Every compaction in every session gets one short fixed focus (the user's own words, running work, verified on which sha, unpushed work); a typed `/compact <focus>` replaces it.** `compact.focus` `true`; the pasted line is plain `/compact`.
 - **A track that hits the same failure three times with edits between gets one neutral line saying what failed and how often, once per failure, never a stop.** `loopHint.enabled` on, `loopHint.repeats` `3`.
 - **`ravenseat handover write --from <file> [--append]` writes the handover note in a store transaction; the queue and parallel-wave skills use it.**

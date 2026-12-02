@@ -72,6 +72,34 @@ describe('claimWarnings (RA-1)', () => {
   });
 });
 
+describe('fixRoundWarnings (LN-2)', () => {
+  const task = { id: 'T1', owned_files: ['src/'], resumed: [{ reason: 'fix', round: 1 }] };
+  const ok = { task, gates: 'green', changes: [{ status: 'M', paths: ['src/a.js'] }], lines: 40, protectedPaths: ['.claude/'] };
+  it('a small fix inside its files with green gates gives nothing', () => {
+    expect(RC.fixRoundWarnings(ok)).toEqual([]);
+  });
+  it('not a fix round gives nothing', () => {
+    expect(RC.fixRoundWarnings({ ...ok, task: { ...task, resumed: [{ reason: 'context' }] }, lines: 900 })).toEqual([]);
+  });
+  it('each breach is one line', () => {
+    const w = RC.fixRoundWarnings({
+      ...ok,
+      gates: 'off',
+      lines: 250,
+      changes: [{ status: 'M', paths: ['lib/b.js'] }, { status: 'M', paths: ['.claude/settings.json'] }],
+    });
+    expect(w).toHaveLength(4);
+    expect(w.join('\n')).toMatch(/250 changed lines/);
+    expect(w.join('\n')).toMatch(/lib\/b\.js/);
+    expect(w.join('\n')).toMatch(/\.claude\/settings\.json/);
+    expect(w.join('\n')).toMatch(/gates/);
+  });
+  it('the line limit is a setting, and the switch turns it all off', () => {
+    expect(RC.fixRoundWarnings({ ...ok, lines: 250, config: { receiveChecks: { fixRoundMaxLines: 300 } } })).toEqual([]);
+    expect(RC.fixRoundWarnings({ ...ok, gates: 'off', config: { receiveChecks: { fixRoundLimits: false } } })).toEqual([]);
+  });
+});
+
 describe('packageSection', () => {
   it('is empty without warnings and a section with them', () => {
     expect(RC.packageSection([])).toEqual([]);

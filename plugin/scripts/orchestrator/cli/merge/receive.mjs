@@ -186,6 +186,37 @@ export function receiveIntake() {
 }
 
 /**
+ * LN-2 (lib/receiveClaims.js fixRoundWarnings): a fix round's own diff (since the reviewed tip, else the whole track)
+ * against the gates at receive, the task's owned files, the protected paths and the line limit. WARN lines, never a
+ * stop; a read that fails gives none (receiveChecks.fixRoundLimits false: none either).
+ */
+function fixRoundLines({ o0, branch, scope, gateCheck }) {
+  const RC = require('./lib/receiveClaims.js');
+  if (!RC.setupOf(CONFIG).fixRoundLimits || !RC.isFixRound(o0)) return [];
+  try {
+    const reviewed = o0.review_sha && git(['merge-base', '--is-ancestor', o0.review_sha, branch]) != null;
+    const range = reviewed ? `${o0.review_sha}..${branch}` : scope;
+    const MG = require('./lib/mergeGuard.js');
+    let lines = 0;
+    for (const l of String(gitLarge(['diff', '--numstat', '--no-renames', range]) ?? '').split(/\r?\n/)) {
+      const [add, del] = l.split('\t');
+      lines += (Number(add) || 0) + (Number(del) || 0);
+    }
+    return RC.fixRoundWarnings({
+      task: o0,
+      gates: gateCheck?.status ?? null,
+      changes: MG.readDiff(gitLarge(['diff', '--name-status', '-M', range]) ?? ''),
+      lines,
+      protectedPaths: Array.isArray(CONFIG.protectedPaths) ? CONFIG.protectedPaths : undefined,
+      migrations: CONFIG.migrations ?? null,
+      config: CONFIG,
+    });
+  } catch {
+    return [];
+  }
+}
+
+/**
  * RA-1 (lib/receiveClaims.js): the RESULT line's gates=OK and probe red then green, and the tests the round added, held
  * against the track's gate rows in the time log. Read here, before receive runs any gate itself. WARN lines, never a
  * stop; a read that fails gives none (receiveChecks.claims false: none either).
@@ -470,6 +501,8 @@ export function receivePackage({
     (x) => x.status === 'proposed' && String(x.added_by ?? '').replace(/-(?:r|round)\d+$/i, '') === id,
   );
   for (const l of notBuildingLines(fromTrack.map((x) => ({ id: x.id, text: [x.title, x.description].filter(Boolean).join(' ') })))) console.log(l);
+  const fixLimits = result?.status === 'PARTIAL' ? [] : fixRoundLines({ o0, branch, scope, gateCheck });
+  for (const l of fixLimits) console.log(l);
   const ruleSection = CC.packageSection(catalogCheck.result);
   fs.writeFileSync(
     path.join(folder, '00-package.md'),
@@ -493,7 +526,7 @@ export function receivePackage({
       zeroTests: ZT.packageSection(zeroTests),
       suspicious: OM.packageSection(suspicious),
       // RA-1 claims against the time log (lib/receiveClaims.js packageSection); [] when there is nothing to say.
-      claims: require('./lib/receiveClaims.js').packageSection(claims),
+      claims: require('./lib/receiveClaims.js').packageSection([...claims, ...fixLimits]),
       // No rule hit: the section is exactly as before (the package stays byte for byte without a catalog).
       scopeNotes: ruleSection ? [...(scopeFacts.section ?? []), ...ruleSection] : scopeFacts.section,
       // The part of the project catalog that meets the task's files (lib/catalogExcerpt.js, bolk B4), read from the main

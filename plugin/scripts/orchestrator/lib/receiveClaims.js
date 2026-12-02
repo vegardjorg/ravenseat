@@ -20,6 +20,19 @@
 // default (receiveChecks.claims): a claim with nothing behind it is what a reviewer most needs to know, and off would
 // hide it without saving anything.
 //
+// LN-2, the hard limits of a fix round: a fix round should stay small and inside its lane. When the delivery comes from
+// a fix round (`resumed` reason fix since the last review), its own diff (the commits since the reviewed tip, else the
+// whole track) is checked, each breach one WARN line in the same section, never a stop:
+//   - the quick gates and the done command were not green at receive (off counts: nothing proved the fix);
+//   - a file outside the task's owned_files, shared_patch and migration block (lib/mergeGuard.js assessGuard drift; a
+//     task that owns nothing has nothing to hold the diff to, so that part is skipped);
+//   - a contract change: what the queue calls a contract is a protected path (config().protectedPaths, the floor of
+//     lib/mergeGuard.js included), so a touched protected path the task does not own is one line;
+//   - more than receiveChecks.fixRoundMaxLines changed lines (added + removed, default 200: a fix is a few dozen lines;
+//     past 200 it is new work that wants its own review, and binary files count 0).
+// Friction: none. The numstat and name-status receive reads anyway (0 tokens), a warning only. On
+// (receiveChecks.fixRoundLimits): a fix round that grows or leaves its lane is exactly what the delta review can miss.
+//
 // Pure, no I/O: cli/merge/receive.mjs reads the log and the commits. Tested in lib/__tests__/receiveClaims.test.ts.
 // =============================================================
 'use strict';
@@ -35,7 +48,12 @@ const ms = (t) => {
 /** The settings (receiveChecks in queue.config.json), with the defaults of STANDARD. */
 function setupOf(config) {
   const s = config?.receiveChecks ?? {};
-  return { claims: s.claims !== false };
+  const max = Number(s.fixRoundMaxLines);
+  return {
+    claims: s.claims !== false,
+    fixRoundLimits: s.fixRoundLimits !== false,
+    fixRoundMaxLines: Number.isInteger(max) && max > 0 ? max : 200,
+  };
 }
 
 /** The gate rows of this track in the round, without the orchestrator's evidence runs. */
@@ -88,6 +106,46 @@ function claimWarnings({ id, branch, tip, result, rows, commits = [], from = nul
   return out;
 }
 
+/** Is this delivery from a fix round: a `resumed` entry with reason fix, after the last review when there was one? */
+function isFixRound(task) {
+  const since = ms(task?.review_at);
+  return (Array.isArray(task?.resumed) ? task.resumed : []).some(
+    (r) => r?.reason === 'fix' && (since == null || (ms(r.time) ?? Infinity) > since),
+  );
+}
+
+/**
+ * The warning lines of a fix round (LN-2), [] when it is not a fix round or it kept to the limits.
+ * @param {{ task: object, gates: string|null, changes: Array<{ status: string, paths: string[] }>, lines: number,
+ *   protectedPaths?: string[], migrations?: object|null, config?: object }} x  changes: lib/mergeGuard.js readDiff of
+ *   the round's diff; lines: its added + removed lines; gates: the quick gate status at receive (green, red, off)
+ */
+function fixRoundWarnings({ task, gates, changes = [], lines = 0, protectedPaths, migrations = null, config = null }) {
+  const set = setupOf(config);
+  if (!set.fixRoundLimits || !isFixRound(task)) return [];
+  const id = task.id;
+  const out = [];
+  if (gates !== 'green')
+    out.push(`WARN fix round (${id}): the gates were not green at receive (${gates ?? 'not run'}), so nothing proved the fix.`);
+  const MG = require('./mergeGuard.js');
+  const g = MG.assessGuard({
+    changes,
+    ownedFiles: task.owned_files ?? [],
+    sharedPatch: task.shared_patch ?? [],
+    migrBlock: task.migr_block ?? null,
+    migrations,
+    ...(protectedPaths ? { protectedPaths: MG.withPaths(protectedPaths) } : {}),
+    dependencyFiles: 'stop',
+  });
+  const list = (xs) => `${xs.slice(0, 10).join(', ')}${xs.length > 10 ? ` and ${xs.length - 10} more` : ''}`;
+  if (g.drift.length) out.push(`WARN fix round (${id}): ${g.drift.length} file(s) outside the task's owned files: ${list(g.drift)}.`);
+  if (g.violations.length)
+    out.push(`WARN fix round (${id}): a contract change, ${g.violations.length} protected path(s) the task does not own: ${list(g.violations.map((v) => v.path))}.`);
+  if (Number(lines) > set.fixRoundMaxLines)
+    out.push(`WARN fix round (${id}): ${lines} changed lines, over the limit of ${set.fixRoundMaxLines} (receiveChecks.fixRoundMaxLines).`);
+  return out;
+}
+
 /** The section of 00-package.md, as lines; [] when there is nothing to say. */
 function packageSection(lines) {
   const l = (lines ?? []).filter(Boolean);
@@ -102,4 +160,4 @@ function packageSection(lines) {
   ];
 }
 
-module.exports = { setupOf, trackRows, claimWarnings, packageSection };
+module.exports = { setupOf, trackRows, claimWarnings, isFixRound, fixRoundWarnings, packageSection };
