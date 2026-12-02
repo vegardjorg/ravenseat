@@ -152,6 +152,12 @@ const ROWS = Object.freeze([
     'brief: ravenseat decide numbers each item as "<n>. [<id>] <context>" with Question: and Recommendation: lines, ' +
     'and ends with how to answer in bulk ("as recommended", "all except 2; 2: ..."). plain: the list as before.',
     { choices: ['brief', 'plain'] }),
+  // IN-20 FL-1. Friction: none of the three stops work. ladder (default) shows a question in full once and then one
+  // reminder line, so it saves tokens and owner reading every round; full repeats the whole question; off drops the line.
+  row('ownerQuestions.reminder', 'board', 'choice', 'Owner question reminders',
+    'ladder: a question is shown in full once (again after compaction, on new facts or when you ask); later rounds give ' +
+    'one line, "N waiting on you: <ids>, I recommend ...". full: in full every round. off: no reminder line.',
+    { choices: ['ladder', 'full', 'off'] }),
   row('board.port', 'board', 'integer', 'Board port',
     'The local port the board listens on (2000 by default). Change it when another program already uses that port.'),
   row('board.title', 'board', 'text', 'Board title', 'The title in the board\'s header and browser tab.'),

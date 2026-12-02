@@ -45,7 +45,7 @@ const W = require('../ownerWait.js') as {
   tracksLine: (keys: string[]) => string;
   pidAlive: (pid: unknown) => boolean;
   heartbeatState: (folder: string, now?: number) => { listening: boolean; beatAt: string | null };
-  waitingOnYouLine: (q: Queue, o?: { max?: number }) => string | null;
+  waitingOnYouLine: (q: Queue, o?: { max?: number; reminder?: string }) => string | null;
 };
 
 const T0 = '2026-10-01T00:00:00.000Z';
@@ -424,6 +424,52 @@ describe('waitingOnYouLine: the reminder the orchestrator repeats in the chat', 
     expect(W.waitingOnYouLine(q(), { max: 1 })).toBe('2 waiting on you: Q-1 (+1 more)');
   });
 
+  // IN-20 FL-1: the reminder ladder. The question comes in full once; later rounds give this one line, with the answer
+  // the owner can type when every open question has a recommendation.
+  describe('the reminder ladder (IN-20 FL-1)', () => {
+    const rec = (a: string | null, b: string | null): Queue =>
+      q({
+        question: {
+          'Q-1': { type: 'question', text: 'One?', added_at: T0, ...(a ? { recommendation: a } : {}) },
+          'Q-2': { type: 'question', text: 'Two?', added_at: T1, ...(b ? { recommendation: b } : {}) },
+        },
+      });
+
+    it('one question with a recommendation: the line names it', () => {
+      expect(W.waitingOnYouLine(rec('Vendor B', 'yes'), {}) ?? '').toContain('waiting on you');
+      expect(W.waitingOnYouLine({ ...rec('Vendor B', null), resolved: ['Q-2'] })).toBe(
+        '1 waiting on you: Q-1, I recommend "Vendor B"',
+      );
+    });
+
+    it('several, each with a recommendation: "as recommended"; one without: ids only', () => {
+      expect(W.waitingOnYouLine(rec('Vendor B', 'yes'))).toBe('2 waiting on you: Q-1, Q-2, I recommend "as recommended"');
+      expect(W.waitingOnYouLine(rec('Vendor B', null))).toBe('2 waiting on you: Q-1, Q-2');
+    });
+
+    it('a long recommendation is cut so the line stays one line', () => {
+      const line = W.waitingOnYouLine({ ...rec('x'.repeat(200), null), resolved: ['Q-2'] }) ?? '';
+      expect(line.length).toBeLessThan(100);
+      expect(line).toMatch(/I recommend "x+…"$/);
+    });
+
+    it('ownerQuestions.reminder: ladder and full give the line, off gives none', () => {
+      expect(W.waitingOnYouLine(rec('a', 'b'), { reminder: 'ladder' })).toContain('I recommend');
+      expect(W.waitingOnYouLine(rec('a', 'b'), { reminder: 'full' })).toContain('I recommend');
+      expect(W.waitingOnYouLine(rec('a', 'b'), { reminder: 'off' })).toBeNull();
+      // An unknown value is the default (ladder).
+      expect(W.waitingOnYouLine(rec('a', 'b'), { reminder: 'shout' })).toContain('2 waiting on you');
+    });
+
+    it('the rule block in CLAUDE.queue.md names the ladder and the setting', () => {
+      const md = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'CLAUDE.queue.md'), 'utf8');
+      const block = /^## Orchestrator rules\r?\n([\s\S]*?)(?=^## )/m.exec(md)?.[1].replace(/\s+/g, ' ') ?? '';
+      expect(block).toContain('`ownerQuestions.reminder`');
+      expect(block).toMatch(/in full once/);
+      expect(block).toMatch(/after compaction/);
+    });
+  });
+
   it('queue.mjs orchestrator pulse prints the line every round, and none without open questions', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-waiting-'));
     try {
@@ -443,6 +489,10 @@ describe('waitingOnYouLine: the reminder the orchestrator repeats in the chat', 
       fs.writeFileSync(path.join(root, 'queue.json'), JSON.stringify(q()));
       expect(pulse()).toContain('2 waiting on you: Q-1, Q-2');
       fs.writeFileSync(path.join(root, 'queue.json'), JSON.stringify(q({ resolved: ['Q-1', 'Q-2'] })));
+      expect(pulse()).not.toContain('waiting on you');
+      // IN-20 FL-1: ownerQuestions.reminder off takes the line away.
+      fs.writeFileSync(path.join(root, 'queue.json'), JSON.stringify(q()));
+      fs.writeFileSync(path.join(root, 'no-config.json'), JSON.stringify({ ownerQuestions: { reminder: 'off' } }));
       expect(pulse()).not.toContain('waiting on you');
     } finally {
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

@@ -8,6 +8,7 @@ disable-model-invocation: true
 
 You set up the CURRENT project. Ask the user where a step says ASK. Do not push anything.
 Extra instructions from the user: **$ARGUMENTS** (empty = none).
+`<dataFolder>` is the `dataFolder` in `queue.config.json`, default `scripts/.queue`.
 
 ## 0. Check
 
@@ -37,8 +38,7 @@ Then run `ravenseat setup` with `--claude-md` and/or `--settings` for what the u
 A user who keeps Ravenseat local (out of the shared files) gets `--claude-md local` (the line goes to `CLAUDE.local.md`)
 and `--settings local` (`.claude/settings.local.json`); offer that as the third answer. A later plain `--settings`
 keeps that choice and names the file it used.
-The queue's data lives in `<dataFolder>` (the `dataFolder` in `queue.config.json`, default `scripts/.queue`). When the
-user wants it somewhere else (for example `.ravenseat/data`), add
+The queue's data lives in `<dataFolder>`. When the user wants it somewhere else (for example `.ravenseat/data`), add
 `--data-folder <dir>` to both runs: a new `queue.config.json` gets it, and `.gitignore` and `setup-base/` use it at once.
 These are setup flags, not settings.
 
@@ -196,3 +196,8 @@ update. Without it a setup done here in the chat is not recorded.
   is plan work; `/ravenseat:pick` does one task by hand.
 - `/ravenseat:board` starts the board and gives the link; `ravenseat help` lists every command.
 - `ravenseat doctor` checks the setup and the project's safety baseline any time.
+
+End with these three short lines, the answers that work in the chat:
+- "as recommended", or "all except 2; 2: …": answers every waiting question at once.
+- "stop new tasks": running tracks finish, nothing new starts.
+- "push": sends the merged work; nothing is pushed before you say it.

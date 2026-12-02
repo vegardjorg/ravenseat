@@ -3,7 +3,7 @@
 //
 // Why: an agent follows a skill word for word. A skill that writes `scripts/.queue/mission/<id>.md` sends it to the wrong
 // folder in a project whose `dataFolder` (queue.config.json) is something else, so every skill writes `<dataFolder>` and
-// explains it once near the top. The setup skill is left out here: it talks about choosing the folder itself.
+// explains it once near the top. The setup skill too (IN-20), though it also talks about choosing the folder itself.
 // The same goes for a section reference: "Read the section "X" in parallel-wave" with no heading "X" leaves the agent
 // guessing, so every reference from a skill to another skill, a plugin doc or its own text must name a heading that
 // exists (for its own text a bold lead-in counts too).
@@ -22,7 +22,12 @@ const skill = (name: string) => fs.readFileSync(path.join(SKILLS, name, 'SKILL.m
 const EXPLAIN = /`<dataFolder>` is the `dataFolder` in `queue\.config\.json`, default `scripts\/\.queue`/;
 
 describe('the data folder in the skills (#30)', () => {
-  const checked = skillNames.filter((n) => n !== 'setup');
+  // IN-20: the setup skill is checked too (IN-17 left it out because it went red); it explains <dataFolder> like the rest.
+  const checked = skillNames;
+
+  it('the setup skill is among the checked ones', () => {
+    expect(checked).toContain('setup');
+  });
 
   it('no skill names scripts/.queue literally, except in the explanation line', () => {
     const bad: string[] = [];
@@ -43,6 +48,19 @@ describe('the data folder in the skills (#30)', () => {
       if (at.length !== 1 || at[0] > 25) bad.push(`${name}: explanation at ${at.map((i) => i + 1).join(',') || 'none'}`);
     }
     expect(bad).toEqual([]);
+  });
+});
+
+// IN-20 FL-11: a new user learns the answers that keep the flow calm where setup ends, in three short lines.
+describe('the setup skill ends with the answers that work (IN-20 FL-11)', () => {
+  it('its last section ends with three short lines naming the four answers', () => {
+    const text = skill('setup').replace(/\r\n/g, '\n').trimEnd();
+    const last = text.slice(text.lastIndexOf('\n## '));
+    const tail = last.split('\n').filter((l) => l.trim()).slice(-3);
+    expect(tail.length).toBe(3);
+    for (const l of tail) expect(l.length, l).toBeLessThanOrEqual(120);
+    const t = tail.join(' ');
+    for (const w of ['"as recommended"', '"all except 2; 2: …"', '"stop new tasks"', '"push"']) expect(t, w).toContain(w);
   });
 });
 
@@ -170,6 +188,15 @@ describe('the "Orchestrator rules" block in CLAUDE.queue.md (IN-17)', () => {
   // notice. The budget: 71 lines before IN-17, 77 with the rule block, plus 3 lines of room. Raise it on purpose only.
   it('the always-loaded file stays under its line budget (80 lines)', () => {
     expect(text().split(/\r?\n/).filter((l, i, all) => i < all.length - 1 || l !== '').length).toBeLessThanOrEqual(80);
+  });
+
+  // IN-20 FL-8: a notification that changes nothing for the owner gets no text, a repeated "still waiting" included.
+  // The existing line is reworded, not joined by a second one.
+  it('the no-status-text rule covers notifications that change nothing, in one line', () => {
+    const t = text().replace(/\s+/g, ' ');
+    expect(t.split('No status text').length - 1).toBe(1);
+    expect(t).toMatch(/No status text between tool calls,? or after a notification that changes nothing for the owner/);
+    expect(t).toMatch(/"still waiting"/);
   });
 
   it('the /queue line says collect owner questions, not ask', () => {

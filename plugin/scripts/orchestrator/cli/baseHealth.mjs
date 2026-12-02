@@ -88,6 +88,35 @@ export function baseHealthLine() {
   }
 }
 
+/** The tip the held-push line was last said for (IN-20 FL-4): the line comes once per new tip, not every round. */
+const HELD_FILE = path.join(FOLDER, 'held-line.json');
+
+/**
+ * The held-push line for the merge and the pulse (pushBatch.heldLine), counted the way push-check counts
+ * (pushBatch.readBatch on <remote>/<base>..<base>), or null: nothing held, mode threshold, push.heldLine false, no
+ * remote branch yet, or already said for this tip. Never throws.
+ */
+export function heldPushLine() {
+  try {
+    const PB = require('./lib/pushBatch.js');
+    if (!PB.heldLine({ commits: 1, base: BASE, cfg: CONFIG })) return null; // off: no git call at all
+    const batch = PB.readBatch(git, { from: `${CONFIG.remote}/${BASE}`, to: BASE, prefix: CONFIG.branchPrefix });
+    const line = batch ? PB.heldLine({ commits: batch.commits, base: BASE, cfg: CONFIG }) : null;
+    if (!line) return null;
+    let said = null;
+    try {
+      said = JSON.parse(fs.readFileSync(HELD_FILE, 'utf8'))?.tip ?? null;
+    } catch {
+      /* never said */
+    }
+    if (said === batch.tip) return null;
+    fs.writeFileSync(HELD_FILE, JSON.stringify({ tip: batch.tip, at: new Date().toISOString() }));
+    return line;
+  } catch {
+    return null;
+  }
+}
+
 /** The tracked changes in the main checkout (`git status` without untracked files), as text. */
 function trackedChanges() {
   const r = spawnSync('git', ['-C', GIT_ROOT, 'status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8' });

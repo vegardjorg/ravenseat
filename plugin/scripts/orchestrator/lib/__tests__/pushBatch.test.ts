@@ -419,6 +419,55 @@ describe('push-check batch status', () => {
   }, 60_000);
 });
 
+// IN-20 FL-4: after a merge and in the pulse, one quiet line on what is held, once per new base tip, never a question.
+describe('the held-push line (IN-20 FL-4)', () => {
+  it('heldLine: the count and the base in owner mode; nothing for 0 commits, threshold mode or the setting off', () => {
+    expect(PB.heldLine({ commits: 3, base: 'main', cfg: {} })).toBe('3 commits held on main, not pushed (say "push" when ready)');
+    expect(PB.heldLine({ commits: 1, base: 'main', cfg: {} })).toBe('1 commit held on main, not pushed (say "push" when ready)');
+    expect(PB.heldLine({ commits: 0, base: 'main', cfg: {} })).toBeNull();
+    expect(PB.heldLine({ commits: 3, base: 'main', cfg: { push: { mode: 'threshold' } } })).toBeNull();
+    expect(PB.heldLine({ commits: 3, base: 'main', cfg: { push: { heldLine: false } } })).toBeNull();
+    expect(PB.heldLine({ commits: 3, base: 'main', cfg: { push: { heldLine: true } } })).toContain('3 commits held');
+  });
+
+  it('orchestrator pulse prints it once per new tip, never as a question', () => {
+    const p = project({ minTasks: 5 });
+    const pulse = () =>
+      spawnSync(process.execPath, [path.join(ORCH, 'queue.mjs'), 'orchestrator', 'pulse', '--session', 't'], {
+        encoding: 'utf8', env: { ...p.env, DISABLE_UPDATES: '1' }, cwd: p.dir,
+      }).stdout;
+    p.queueMerge('A-1');
+    const first = pulse();
+    expect(first).toContain('3 commits held on main, not pushed (say "push" when ready)');
+    expect(first).not.toMatch(/held on main.*\?/);
+    // The same tip: said once, not again every round.
+    expect(pulse()).not.toContain('held on main');
+    p.queueMerge('A-2');
+    expect(pulse()).toContain('6 commits held on main');
+  }, 60_000);
+
+  it('the settings: ownerQuestions.reminder ladder|full|off and push.heldLine on, each a row and a docs table row', () => {
+    const QC = require('../queueConfig.js');
+    const R = require('../settingsRegistry.js');
+    expect(QC.STANDARD.ownerQuestions.reminder).toBe('ladder');
+    expect(QC.STANDARD.push.heldLine).toBe(true);
+    expect(R.rowFor('ownerQuestions.reminder')?.choices).toEqual(['ladder', 'full', 'off']);
+    expect(R.rowFor('push.heldLine')?.type).toBe('onoff');
+    const doc = fs.readFileSync(path.resolve(ORCH, '..', '..', 'docs', 'queue.md'), 'utf8');
+    expect(doc).toMatch(/^\| `ownerQuestions\.reminder` \| `ladder` \|/m);
+    expect(doc).toMatch(/^\| `push\.heldLine` \| `true` \|/m);
+  });
+
+  it('push.heldLine false: no line', () => {
+    const p = project({ minTasks: 5, heldLine: false });
+    p.queueMerge('A-1');
+    const out = spawnSync(process.execPath, [path.join(ORCH, 'queue.mjs'), 'orchestrator', 'pulse', '--session', 't'], {
+      encoding: 'utf8', env: { ...p.env, DISABLE_UPDATES: '1' }, cwd: p.dir,
+    }).stdout;
+    expect(out).not.toContain('held on main');
+  }, 60_000);
+});
+
 describe('the workflow scan (ravenseat doctor ci-cost)', () => {
   it('push trigger, concurrency, path filter', () => {
     const full = [

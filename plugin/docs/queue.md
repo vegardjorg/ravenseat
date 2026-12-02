@@ -357,7 +357,8 @@ show nothing.
 |---|---|
 | `init` | Creates an empty queue (run once per project) |
 | `add --file task.json` / `add --json '{…}'` [`--description "…"`] [`--answer-json`] | Adds one task or a list. One `WARNING: task links` line names a dead link, an anchor without a heading or a gitignored source (the task is added anyway; see [Task links](#task-links)). `--description` sets the [description](#the-description) of the one task added, `--risk-first "…"` its [riskiest assumption](#riskiest-assumption-first). `--answer-json`: one JSON line instead of the text, with `linkProblems` (and `descriptionWarning` when a description is over the soft limit) |
-| `decide [--json] [--max N]` / `decide --today` | Everything waiting on the owner (questions, QA, proposals, stuck work) as one list, most impact first, each answer with its exact `ravenseat` command; read only. `/ravenseat:decide` walks it one decision at a time / what was decided today, and [Decided for you](#decided-for-you) |
+| `decide [--json] [--max N]` / `decide --today` | Everything waiting on the owner (questions, QA, proposals, stuck work) as one list, most impact first, each answer with its exact `ravenseat` command; read only (it remembers which id each number is). `/ravenseat:decide` walks it one decision at a time / what was decided today, and [Decided for you](#decided-for-you) |
+| `decide --apply-recommended --ids <ids\|words> [--except <ids>] [--partial]` | The owner's bulk answer: the recommended answer of each item, through the same commands `decide` prints (`--by owner`). `--ids` takes ids, or the owner's words on the list `decide` printed last: `1-5,7`, `all`, `all except 4`; `explain 2` prints item 2 in full and applies nothing. Numbers are refused, naming the ids, when the list changed since it was printed |
 | `approve <id> [--by owner]` | Approves a proposal (`--by` records who) |
 | `proposals [auto [on\|off] …]` / `proposals log` / `proposals undo <id>` | Lists the proposals waiting, and auto-accept of proposals by the owner's rules (default off) / what was auto-accepted / back to proposed (see below) |
 | `forecast [--project <pid>] [--days 28] [--json]` | When the remaining tasks are done at 50, 85 and 95 % (Monte Carlo, see below) |
@@ -933,6 +934,13 @@ reviewer checks against the same text ([the excerpt](catalog.md#the-excerpt-in-t
   and continuations go on. `show`, `pulse-check`, the after-compact text and the board's "Next up" carry one line:
   "Queue drained since <time> (<reason>); `ravenseat resume` to start new tracks." When the last running track is
   merged or parked, `pulse-check` says `DRAINED: nothing running` once. No setting: it is off until the owner asks.
+- Plain phrases: the owner talks, the orchestrator acts and answers short (guidance, not a setting).
+  - "I'm leaving", "I'm offline", "going to bed": update the "Now" part of the handover note
+    (`ravenseat handover write`) and answer one line, "all saved". Keep running tracks going.
+  - "back", "I'm back": `ravenseat since`, told in at most 8 lines (what was done, what is stuck, what waits on you).
+  - "cut to <n> tracks": `ravenseat limit maxConcurrent <n>`, after noting the value it had; "back to normal": set
+    that value again. Running tracks are never stopped for it.
+  - "stop new tasks", "let them finish": `ravenseat pause --drain` (above); "push": push-check, then the push.
 - Heavy gate runs take turns on the whole machine: [the queue for heavy gates](#the-queue-for-heavy-gates).
 - With a migration flow, `start`, `fill` and `pick` skip taken blocks: a migration file, the block of a task that is
   not finished, or a block named on a "migration block" line in an active prompt file (a move by hand).
@@ -1415,6 +1423,7 @@ opt-in checks. The main switch is `agentGuard.enabled`.
 | Key | Default | Used for | Marks |
 |---|---|---|---|
 | `push.mode` | `"owner"` | `owner` = push only on the owner's word; `threshold` = the orchestrator may push on READY or LARGE, never BLOCKED (`ravenseat push-check` prints READY, NOT YET, BLOCKED or LARGE) | Basic |
+| `push.heldLine` | `true` | In push mode `owner`, merge and the pulse print `N commits held on <base>, not pushed (say "push" when ready)` once per new tip; never a question, it stops nothing. `false` drops the line | Advanced |
 | `push.minTasks`, `push.warnTasks`, `push.maxAgeHours` | `10`, `50`, `null` | Batch push threshold, counted in merged tasks since the last push. Below `minTasks` (0 = off) or on a red base the push guard asks before a plain push of the base branch; never denies. `warnTasks` makes a batch LARGE; `maxAgeHours` makes old work ready below `minTasks`. `threshold` with 10 and 50 for projects with expensive CI (see orchestration.md, Batch push) | Advanced |
 | `push.allowBranches` | `[]` | Branches the main session may push besides the base, for pull request flows: `["feat/*"]`, where `*` is any text. A forced push of such a branch asks first. Queue agents never push, a forced push of the base or a delete stays denied, and the secret scan runs on these too. Without it, you can also point `baseBranch` at an integration branch and open the pull request from that | Advanced |
 | `push.pr` | `"off"` | `draft`: `ravenseat pr` opens one draft pull request per batch from `ravenseat/batch-<date>`, after a preview and your yes; the branch must be in `push.allowBranches`. Off by default: it posts on GitHub | Advanced |
@@ -1509,6 +1518,7 @@ opt-in checks. The main switch is `agentGuard.enabled`.
 | `board.blockedColumn`, `limits.autocompact` | `false`, `true` | A Blocked column right after In queue for the tasks with an open blocker that needs action (see board.md, What it shows; `ravenseat board-setting blocked on\|off`); Claude Code compacts the orchestrator session itself and the queue continues | queue.json |
 | `compact.focus` | `true` | Every compaction in every session gets one short fixed focus from the PreCompact hook (`hook-after-compact.mjs`): the user's own words and decisions, running work, done versus verified on which sha, and what is not committed, pushed or merged. About 175 tokens once per compaction, never a block; a typed `/compact <focus>` is used instead. `false`: Claude Code's own summary alone | Advanced |
 | `ownerQuestions.mode` | `remind` | How the orchestrator asks owner questions (CLAUDE.queue.md, "Orchestrator rules"; the text after compaction names the mode): `remind` lists each in the chat and ends each round with `N waiting on you: <ids>`, never a blocking dialog while anything can run; `dialog` asks with a dialog (`/ravenseat:decide`) as soon as a question appears. `remind` stops nothing, so it is the default | Advanced |
+| `ownerQuestions.reminder` | `ladder` | `ladder`: each owner question in full once (again after compaction, on new facts or when asked), later rounds one line `N waiting on you: <ids>, I recommend ...`; `full`: in full every round; `off`: no reminder line. It stops nothing and saves tokens | Advanced |
 | `ownerQuestions.format` | `brief` | How `ravenseat decide` prints the list: `brief` numbers each item `<n>. [<id>] <context>` with `Question:` and `Recommendation:` lines (`none, needs your call` when there is none, never applied in bulk) and ends with `Answer "as recommended", or for example "all except 2; 2: <your answer>".`; `plain` is the list as before. It stops nothing and adds a few lines per question | Advanced |
 | `board.port`, `board.title` | `2000`, `Queue board` | The board's local port and title | Advanced |
 | `board.hideKey` | `true` | The board opens itself in your browser with its key and prints the link without it (`ravenseat board open` opens it again); a write without the board's Origin is refused. `false` prints the link with the key, as before, and is a weakened guard (see board.md) | Advanced |

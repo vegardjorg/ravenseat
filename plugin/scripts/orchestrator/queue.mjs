@@ -135,7 +135,9 @@
 //   node scripts/orchestrator/queue.mjs decide --apply-recommended --ids <id,...> [--except <id,...>] [--partial]
 //                                                                  (the owner's bulk answer "as recommended": runs each id's
 //                                                                  recommended command as printed above; refuses an id with no
-//                                                                  recommendation, applies the rest only with --partial)
+//                                                                  recommendation, applies the rest only with --partial;
+//                                                                  --ids also takes the numbers of the list decide printed
+//                                                                  last: 1-5,7, all, "all except 4", "explain 2")
 //   node scripts/orchestrator/queue.mjs board-setting [cloud on|off | blocked on|off]   (the board's own switches: without
 //                                                                  arguments both values; cloud on|off shows or hides the
 //                                                                  Cloud tab, queue.json board.showCloud; blocked on|off

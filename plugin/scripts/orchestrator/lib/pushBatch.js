@@ -331,7 +331,20 @@ function workflowCost(text) {
 
 
 
+/**
+ * The held-push line (IN-20 FL-4): "N commits held on <base>, not pushed (say "push" when ready)", printed after a merge
+ * and by the pulse in push mode owner, so the owner sees what waits without being asked. null for 0 commits, in mode
+ * threshold (the orchestrator pushes there) and with push.heldLine false. Friction: none; one line, never a question,
+ * no tokens beyond it, so it is on by default.
+ * @param {{ commits: number, base: string, cfg?: object }} o
+ */
+function heldLine({ commits, base, cfg = {} }) {
+  if (!(commits > 0) || cfg?.push?.heldLine === false || pushSetup(cfg).mode !== 'owner') return null;
+  return `${commits} ${commits === 1 ? 'commit' : 'commits'} held on ${base}, not pushed (say "push" when ready)`;
+}
+
 module.exports = {
+  heldLine,
   DEFAULTS,
   MODES,
   pushSetup,

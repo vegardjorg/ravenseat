@@ -5,7 +5,8 @@
 // (what each answer unlocks, the focus stages first), each with its options and the exact `ravenseat` command per option.
 // The /ravenseat:decide skill reads `ravenseat decide --json` and walks the list with the owner; the commands it runs are the ones
 // printed here, the same queue.mjs commands (and --by owner) the board runs, so the log and the actor are the same.
-// Read only: this command never writes.
+// Read only for the queue: the list alone writes one small file, the ids in the order they were numbered
+// (decide-last-list.json, IN-20), so an answer by number maps to the ids the owner saw.
 //
 // The list is built like the board's state: queueBoard.board (the inbox, the aging limits, the old picks) on the queue
 // with done focus stages taken out, then lib/queueDecisions.js (sorting, impact, options, writes).
@@ -14,6 +15,7 @@
 // =============================================================
 
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { baseRedLine } from './baseHealth.mjs';
 import { a, branchFor, branchInfo, CLI, CONFIG, cut, FOLDER, HERE, L, PREFIX, read, require, S, uncommittedPaths, val, WIDTH } from './context.mjs';
@@ -111,6 +113,45 @@ function briefHead(x) {
   ];
 }
 
+/** One item of the list in full: its head, the card fields, each option with its command (also `explain <n>`, IN-20). */
+function itemLines(x, { width = WIDTH, brief = true } = {}) {
+  const out = [];
+  if (brief) out.push(...briefHead(x).map((l) => cut(l, width)));
+  else out.push(cut(`${x.nr}. ${x.heading ?? x.verb.toUpperCase()}  ${x.id}  ${x.title}`, width));
+  // The card fields (section 6.1 of plans/autonomi-nivaa-utredning.md), in the board's order: the category, the
+  // recommendation, what each answer leads to, then why it is asked. An old post has none of the new lines.
+  if (x.verb === 'decide' && x.categoryTitle) out.push(`   Category: ${x.categoryTitle}`);
+  if (x.notFilled) out.push(`   ${DEC.NOT_FILLED}`);
+  // A delivery's door and blast radius (MS-1): the track's call, a reviewer who disagrees beside it. Never a guard.
+  if (x.danger) {
+    out.push(cut(`   ${x.danger.badge ? `${x.danger.badge}. ` : ''}${x.danger.text}`, width));
+    for (const d of x.danger.disagree) out.push(cut(`   ${d}`, width));
+  }
+  if (!brief && x.verb === 'decide' && x.recommendation) out.push(cut(`   Recommendation: ${x.recommendation}`, width));
+  if (x.ifYes) out.push(cut(`   ${DEC.IF_YES_LABEL}: ${x.ifYes}`, width));
+  if (x.ifNo) out.push(cut(`   ${DEC.IF_NO_LABEL}: ${x.ifNo}`, width));
+  if (x.background) out.push(cut(`   Why: ${x.background}`, width));
+  if (!brief) out.push(`   ${x.impact_line}`); // brief: already in the head line
+  for (const c of x.context) out.push(`   ${c}`);
+  x.options.forEach((o, i) => {
+    // "As recommended" already says it; a recommended choice of a question reads "As recommended: <choice>".
+    const text =
+      o.label === DEC.AS_RECOMMENDED
+        ? o.label
+        : o.recommended && x.verb === 'decide'
+          ? `${DEC.AS_RECOMMENDED}: ${o.label}`
+          : `${o.label}${o.recommended ? ' (recommended)' : ''}`;
+    const label = `${i + 1}) ${text}`;
+    out.push(`   ${label.padEnd(34)} ${o.cli ?? '(writes nothing)'}`);
+  });
+  // The same word as the board (QUESTION_WORDS): a question in your own words, an owner task "mark done".
+  if (x.free) {
+    const freeWord = x.kind === 'question' || !x.free.label ? 'or in your own words:' : `or ${x.free.label.toLowerCase()}:`;
+    out.push(`   ${freeWord.padEnd(34)} ${x.free.cli}`);
+  }
+  return out;
+}
+
 /**
  * The list as text lines (what `ravenseat decide` prints). `format`: "brief" (default, ownerQuestions.format) heads
  * each item with briefHead and ends with BULK_ANSWER_LINE; "plain" is the output from before IN-17. Friction: brief
@@ -129,42 +170,7 @@ export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CL
       `Waiting on you: ${j.count} ${j.count === 1 ? 'decision' : 'decisions'}, most impact first ` +
         `(${j.listening ? 'the orchestrator is listening' : 'answers are picked up the next time the orchestrator runs'}).`,
     );
-    for (const x of j.items.slice(0, max)) {
-      out.push('');
-      if (brief) out.push(...briefHead(x).map((l) => cut(l, width)));
-      else out.push(cut(`${x.nr}. ${x.heading ?? x.verb.toUpperCase()}  ${x.id}  ${x.title}`, width));
-      // The card fields (section 6.1 of plans/autonomi-nivaa-utredning.md), in the board's order: the category, the
-      // recommendation, what each answer leads to, then why it is asked. An old post has none of the new lines.
-      if (x.verb === 'decide' && x.categoryTitle) out.push(`   Category: ${x.categoryTitle}`);
-      if (x.notFilled) out.push(`   ${DEC.NOT_FILLED}`);
-      // A delivery's door and blast radius (MS-1): the track's call, a reviewer who disagrees beside it. Never a guard.
-      if (x.danger) {
-        out.push(cut(`   ${x.danger.badge ? `${x.danger.badge}. ` : ''}${x.danger.text}`, width));
-        for (const d of x.danger.disagree) out.push(cut(`   ${d}`, width));
-      }
-      if (!brief && x.verb === 'decide' && x.recommendation) out.push(cut(`   Recommendation: ${x.recommendation}`, width));
-      if (x.ifYes) out.push(cut(`   ${DEC.IF_YES_LABEL}: ${x.ifYes}`, width));
-      if (x.ifNo) out.push(cut(`   ${DEC.IF_NO_LABEL}: ${x.ifNo}`, width));
-      if (x.background) out.push(cut(`   Why: ${x.background}`, width));
-      if (!brief) out.push(`   ${x.impact_line}`); // brief: already in the head line
-      for (const c of x.context) out.push(`   ${c}`);
-      x.options.forEach((o, i) => {
-        // "As recommended" already says it; a recommended choice of a question reads "As recommended: <choice>".
-        const text =
-          o.label === DEC.AS_RECOMMENDED
-            ? o.label
-            : o.recommended && x.verb === 'decide'
-              ? `${DEC.AS_RECOMMENDED}: ${o.label}`
-              : `${o.label}${o.recommended ? ' (recommended)' : ''}`;
-        const label = `${i + 1}) ${text}`;
-        out.push(`   ${label.padEnd(34)} ${o.cli ?? '(writes nothing)'}`);
-      });
-      // The same word as the board (QUESTION_WORDS): a question in your own words, an owner task "mark done".
-      if (x.free) {
-        const freeWord = x.kind === 'question' || !x.free.label ? 'or in your own words:' : `or ${x.free.label.toLowerCase()}:`;
-        out.push(`   ${freeWord.padEnd(34)} ${x.free.cli}`);
-      }
-    }
+    for (const x of j.items.slice(0, max)) out.push('', ...itemLines(x, { width, brief }));
     if (j.items.length > max) out.push('', `... and ${j.items.length - max} more (${ravenseat} decide --json for all).`);
     if (brief) out.push('', BULK_ANSWER_LINE);
   }
@@ -233,20 +239,113 @@ export function bulkPlan(j, ids, except = []) {
 }
 
 /**
+ * The ids of the list `ravenseat decide` printed last, in order (IN-20 FL-2), in the data folder. List positions in an
+ * answer ("1-5,7", "all except 4") map through it, so a number always means what the owner saw. The only file decide
+ * writes; a write that fails costs only the positions (ids still work).
+ */
+const LAST_LIST_FILE = 'decide-last-list.json';
+function saveLastList(j) {
+  try {
+    fs.writeFileSync(path.join(FOLDER, LAST_LIST_FILE), JSON.stringify({ at: new Date().toISOString(), ids: j.items.map((x) => x.id) }));
+  } catch {
+    /* no positions next time; ids still work */
+  }
+}
+function readLastList() {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(FOLDER, LAST_LIST_FILE), 'utf8'));
+    return Array.isArray(v?.ids) ? v.ids.map(String) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The owner's words for --ids and --except as ids (IN-20 FL-2). A word is an id, a list position (`3`), a range
+ * (`1-5`) or `all`; `--ids` also takes "all except 4" and "explain 2". Positions map through `printed` (the list decide
+ * printed last) and are refused when it is missing or differs from `current` (the list now), naming the ids that came
+ * or went, so a bulk answer never lands on an item the owner did not see. Plain ids need no printed list.
+ * @param {string} idsText  @param {string} exceptText
+ * @param {{ current: string[], printed: string[]|null }} lists
+ * @returns {{ ids: string[], except: string[], explain: boolean, error: string|null }}
+ */
+export function pickIds(idsText, exceptText, { current, printed }) {
+  let words = String(idsText ?? '').trim();
+  let exceptWords = String(exceptText ?? '').trim();
+  const explain = /^explain\s+/i.test(words);
+  if (explain) words = words.replace(/^explain\s+/i, '');
+  const all = /^all(?:\s+except\s+(.+))?$/i.exec(words);
+  if (all) {
+    words = 'all';
+    if (all[1]) exceptWords = [exceptWords, all[1]].filter(Boolean).join(',');
+  }
+  const split = (s) => s.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+  const tokens = [...split(words), ...split(exceptWords)];
+  const positional = (t) => /^\d+(?:-\d+)?$/.test(t) || t.toLowerCase() === 'all';
+  const out = { ids: [], except: [], explain, error: null };
+  if (tokens.some(positional)) {
+    if (!printed) {
+      out.error = `List numbers need the list they came from: run ${CLI} decide first and answer by its numbers, or give ids.`;
+      return out;
+    }
+    if (printed.join(',') !== current.join(',')) {
+      const came = current.filter((id) => !printed.includes(id));
+      const went = printed.filter((id) => !current.includes(id));
+      const what = [came.length ? `new: ${came.join(', ')}` : '', went.length ? `gone: ${went.join(', ')}` : ''].filter(Boolean);
+      out.error =
+        `The list changed since it was printed (${what.join('; ') || `new order: ${current.join(', ')}`}). Nothing applied; ` +
+        `run ${CLI} decide again and answer by the new numbers, or give ids.`;
+      return out;
+    }
+  }
+  const map = (list) => {
+    const ids = [];
+    for (const t of list) {
+      if (t.toLowerCase() === 'all') ids.push(...printed);
+      else if (/^\d+(?:-\d+)?$/.test(t)) {
+        const [from, to = from] = t.split('-').map(Number);
+        if (from < 1 || to > printed.length || from > to) {
+          out.error = `"${t}" is not in the list (1-${printed.length}). Nothing applied.`;
+          return [];
+        }
+        for (let n = from; n <= to; n++) ids.push(printed[n - 1]);
+      } else ids.push(t);
+    }
+    return ids;
+  };
+  out.ids = map(split(words));
+  if (!out.error) out.except = map(split(exceptWords));
+  return out;
+}
+
+/**
  * `ravenseat decide --apply-recommended --ids <id,...> [--except <id,...>] [--partial]`: records the recommended answer
  * of each id by running the very command `ravenseat decide` prints for it (queue.mjs as a child, the same lock, log
  * and --by owner), one at a time; one line per id applied. Any refused id stops it all unless --partial; exit 1 when
- * anything was refused or failed. Ids, never list numbers: the orchestrator turns "all except 2" into ids.
+ * anything was refused or failed. --ids and --except take ids, or the owner's words on the list decide printed last
+ * (pickIds: "1-5,7", "all", "all except 4"); `--ids "explain 2"` prints item 2 in full and applies nothing.
  * Friction: none; it only runs on the owner's own bulk answer and writes nothing the single commands would not.
  */
 function applyRecommended(j) {
-  const list = (name) => (val(name) ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-  const ids = list('--ids');
-  if (!ids.length) {
-    console.error(`Usage: ${CLI} decide --apply-recommended --ids <id,...> [--except <id,...>] [--partial]`);
+  if (!String(val('--ids') ?? '').trim()) {
+    console.error(`Usage: ${CLI} decide --apply-recommended --ids <id,...|1-5,7|all|"all except 4"|"explain 2"> [--except <id,...>] [--partial]`);
     process.exit(2);
   }
-  const { apply, refused } = bulkPlan(j, ids, list('--except'));
+  const pick = pickIds(val('--ids'), val('--except'), { current: j.items.map((x) => x.id), printed: readLastList() });
+  if (pick.error) {
+    console.error(pick.error);
+    process.exit(1);
+  }
+  if (pick.explain) {
+    // Explain: the item in full, the same lines decide prints for it; nothing is applied.
+    const format = CONFIG.ownerQuestions?.format === 'plain' ? 'plain' : 'brief';
+    for (const id of pick.ids) {
+      const x = j.items.find((it) => it.id === id);
+      console.log(x ? itemLines(x, { brief: format === 'brief' }).join('\n') : `${id}: not waiting on you (not in ${CLI} decide).`);
+    }
+    return;
+  }
+  const { apply, refused } = bulkPlan(j, pick.ids, pick.except);
   for (const r of refused) console.error(`Refused ${r.id}: ${r.why}`);
   if (refused.length && !a.includes('--partial')) {
     console.error(`Nothing applied (${refused.length} refused). Answer those on their own, or add --partial to apply the rest.`);
@@ -281,12 +380,14 @@ export function cmdDecide() {
     applyRecommended(j);
     return;
   }
-  if (a.includes('--json')) {
-    console.log(JSON.stringify(j, null, 2));
-    return;
-  }
   if (a.includes('--today')) {
     console.log([...decidedLines(j.decided), ...decidedForYouLines(j.decided_for_you)].join('\n'));
+    return;
+  }
+  // The numbered list is shown (text or --json, both carry the numbers): remember which id each number is.
+  saveLastList(j);
+  if (a.includes('--json')) {
+    console.log(JSON.stringify(j, null, 2));
     return;
   }
   const max = Number(val('--max'));

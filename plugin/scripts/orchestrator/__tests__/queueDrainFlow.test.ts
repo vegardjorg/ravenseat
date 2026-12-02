@@ -161,6 +161,29 @@ describe('plain phrases: "stop new tasks" means pause --drain', () => {
     expect(near).toMatch(/let them finish/);
     expect(near).toContain('ravenseat resume');
   });
+
+  // IN-20 FL-6: the other plain phrases of a calm flow, as guidance in docs/queue.md and one pointer line in CLAUDE.queue.md.
+  it('docs/queue.md maps leaving, back, cut to n tracks and back to normal; CLAUDE.queue.md points there in one line', () => {
+    const doc = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', 'docs', 'queue.md'), 'utf8');
+    const lines = doc.split('\n');
+    const at = lines.findIndex((l) => l.startsWith('- Plain phrases:'));
+    expect(at).toBeGreaterThan(-1);
+    const near = lines.slice(at, at + 10).join('\n');
+    expect(near).toMatch(/I'm leaving/);
+    expect(near).toMatch(/"Now"/);
+    expect(near).toMatch(/all saved/);
+    expect(near).toMatch(/"back"/);
+    expect(near).toMatch(/ravenseat since/);
+    expect(near).toMatch(/8 lines/);
+    expect(near).toMatch(/cut to <n> tracks/);
+    expect(near).toContain('ravenseat limit maxConcurrent');
+    expect(near).toMatch(/back to normal/);
+    expect(near).toContain('pause --drain');
+    const md = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', 'CLAUDE.queue.md'), 'utf8');
+    const pointer = md.split(/\r?\n/).filter((l) => l.includes('"Plain phrases"'));
+    expect(pointer.length).toBe(1);
+    expect(pointer[0]).toMatch(/I'm leaving/);
+  });
 });
 
 describe('help and the command table name the drain', () => {

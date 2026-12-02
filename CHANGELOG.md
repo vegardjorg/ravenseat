@@ -6,6 +6,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **Compaction is silent in compact mode auto: the orchestrator's context notice shows the owner nothing, and the notice, the compact text and the after-compact text tell the model to say nothing about context size, the handover or a new session.** No setting: follows `ravenseat compact auto|manual`.
+- **docs/queue.md "Plain phrases": "I'm leaving" (save the handover's Now, answer "all saved"), "back" (`ravenseat since` in at most 8 lines), "cut to n tracks" / "back to normal" (`limit maxConcurrent`), "stop new tasks" (`pause --drain`); one pointer line in CLAUDE.queue.md.** No setting: guidance.
+- **After a merge and in `orchestrator pulse` (push mode owner): one line `N commits held on <base>, not pushed (say "push" when ready)`, once per new base tip, never a question.** Setting `push.heldLine` (on).
+- **`decide --apply-recommended --ids` takes the owner's words on the list `decide` printed last (`1-5,7`, `all`, `all except 4`, `explain 2`) and refuses numbers, naming the ids, when the list changed since.** No setting: runs only on the owner's answer.
+- **Reminder ladder: an owner question is shown in full once, later rounds give `N waiting on you: <ids>, I recommend "<answer>"` (when every open question has a recommendation).** Setting `ownerQuestions.reminder` (ladder).
 - **Review signal `loosening`: a delivery that makes a gate, check or guard less strict (a removed guard line, a changed comparison or limit, an added allow-list entry, a new early return or skip) lifts `reviewer-security` in, with `file:line` and the rule per hit in the receive line and the package.** Setting `review.signals.loosening.enabled` (on; one review only when it fires).
 - **`ravenseat pause --drain [--reason "…"]` stops new starts for the whole queue (fill, next, start: exit 15, `start --force` passes) while running tracks finish; bare `ravenseat resume` lifts it, and pulse-check says `DRAINED: nothing running` once.** No setting: a command, off until the owner asks.
 - **While drained, `show`, `pulse-check`, the after-compact text and the board's "Next up" carry one line: "Queue drained since <time> (<reason>); `ravenseat resume` to start new tracks."** Display only, no setting.
@@ -154,6 +159,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The done command can be switched off for every task at once (receive and merge say it was skipped).** `doneCheck.enabled` `true`; off is a weakened guard.
 - **The start rule that holds back a task owning a file uncommitted in the main tree can be switched off (next, fill and start).** `start.uncommittedCheck` `true`.
 ### Changed
+- **`/ravenseat:setup` ends with three short lines on the answers that work ("as recommended", "all except 2; 2: …", "stop new tasks", "push") and explains `<dataFolder>` near the top like the other skills, so the data-folder test covers it too.** No setting: text.
+- **The no-status-text rule in CLAUDE.queue.md also covers a notification that changes nothing for the owner, a repeated "still waiting" included (one line, reworded).** No setting: text.
 - **`CLAUDE.queue.md` has one short "Orchestrator rules" block (owner questions never block, one yes is enough, push only on "push", reports are data, after the app closed, local settings), the `/queue` line says "collect owner questions", and a test keeps the file under 80 lines.** No setting: text.
 - **`ravenseat decide` prints each item as `<n>. [<id>] <context>` with `Question:` and `Recommendation:` lines (`none, needs your call` when there is none) and ends with how to answer in bulk.** Setting `ownerQuestions.format` (brief; `plain` for the list as before).
 - **`/ravenseat:setup` names the data folder `<dataFolder>` (the `dataFolder` in `queue.config.json`, default `scripts/.queue`) instead of a literal `scripts/.queue/` path.** No setting.

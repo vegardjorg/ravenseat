@@ -328,6 +328,15 @@ const block = (reason) => client().hooks.block(reason);
  * Compaction is the default. The orchestrator is never asked to rotate; a new session is only mentioned as a last resort (the
  * session has hung or is broken). Other sessions (tracks, the owner's own) get a new session as before.
  */
+/**
+ * IN-20 FL-7: with automatic compaction the orchestrator says nothing about it to the owner (the owner's own calm flow:
+ * compaction is never mentioned). Friction: none; it removes owner text and costs a few tokens of context once per
+ * notice. It follows the compact mode (`ravenseat compact auto|manual`), so it has no setting of its own.
+ */
+const AUTO_SILENT =
+  'Automatic compaction: say nothing to the owner about it, context size, the handover note or a new session; ' +
+  'just go on with the work.';
+
 function hookOutput(b, { n, orchestrator, g = limits(), compactions = 0, mode = 'manual' }) {
   if (b.action === 'none') return null;
   const auto = mode === 'auto';
@@ -351,7 +360,7 @@ function hookOutput(b, { n, orchestrator, g = limits(), compactions = 0, mode = 
           ? `[hook-context] COMPACT (about ${k(n)} tokens, mode automatic): Claude Code compacts the session by ` +
             `itself. Update the handover note ${note} now (active tracks, review packages, open owner questions, ` +
             'owner decisions, scratchpad path, next command), so resuming afterwards is cheap. Continue normal ' +
-            'work; after the compaction hook-after-compact.mjs gives a resume instruction.'
+            `work; after the compaction hook-after-compact.mjs gives a resume instruction. ${AUTO_SILENT}`
           : `[hook-context] COMPACT (about ${k(n)} tokens, mode manual): the owner has been asked to compact the session with ` +
             '/compact (you cannot run /compact yourself). Update the handover note ' +
             `${note} now, finish the step you are on (receive, merge, set done) and do not start long new ` +
@@ -395,6 +404,12 @@ function hookOutput(b, { n, orchestrator, g = limits(), compactions = 0, mode = 
       ),
     };
   }
+  // IN-20 FL-7: the orchestrator in auto mode: no owner text, only the model's reminder to keep the note and stay silent.
+  if (orchestrator && auto)
+    return promptContext(
+      `[hook-context] The conversation is at about ${k(n)} tokens. Keep answers short, and keep the handover note ` +
+        `${note} updated after each merge and each decision from the owner. ${AUTO_SILENT}`,
+    );
   return {
     ...ownerMessage(
       `Context about ${k(n)} tokens (notice from ${k(g.notice)}, ` +
@@ -551,7 +566,10 @@ function afterCompactText({
   const header = [
     `[hook-after-compact] The session has been compacted (compaction no. ${compactions} in the session; mode: ` +
       `${modeText(mode)}). The queue state below was read from queue.json just now; trust it over the summary.`,
-    `Next time the context reaches about ${k(g.compact)}, it is time for a new compaction (the same cycle each time).`,
+    // IN-20 FL-7: automatic compaction is silent; only manual mode has a cycle the owner takes part in.
+    mode === 'auto'
+      ? AUTO_SILENT
+      : `Next time the context reaches about ${k(g.compact)}, it is time for a new compaction (the same cycle each time).`,
   ];
   if (windDownRevoked)
     header.push(

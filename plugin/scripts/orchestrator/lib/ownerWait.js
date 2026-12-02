@@ -173,8 +173,18 @@ function heartbeatState(folder, now = Date.now()) {
  * Friction: one line in the output of pulse and receive, only while a question is open; it stops nothing and costs no
  * tokens beyond the line itself, so it has no setting. Default: on, since a decision nobody is reminded of holds tasks.
  * Past `max` ids the rest is a count, so the line stays one line.
+ *
+ * The reminder ladder (IN-20 FL-1): a question is shown in full once (again after compaction, on new facts or when the
+ * owner asks); later rounds give only this line. When every open question has a recommendation, the line ends with
+ * the answer the owner can type: `, I recommend "<recommendation>"` for one, `, I recommend "as recommended"` for
+ * several. `reminder` is ownerQuestions.reminder: ladder (default) and full print the line (full only changes what the
+ * orchestrator repeats in the chat, a rule in CLAUDE.queue.md), off gives null. Friction: none; one line, no tokens
+ * beyond it, and it never stops work, so the default is on.
  */
-function waitingOnYouLine(queue, { max = 10 } = {}) {
+const REMINDERS = ['ladder', 'full', 'off'];
+const RECOMMEND_MAX = 40;
+function waitingOnYouLine(queue, { max = 10, reminder = 'ladder' } = {}) {
+  if (reminder === 'off') return null;
   // Lazy: statisticsSections pulls in queueLogic, which wait.mjs and the board's heartbeat reader do not need.
   const open = require('./statisticsSections.js').openQuestions(queue);
   if (!open.length) return null;
@@ -182,11 +192,17 @@ function waitingOnYouLine(queue, { max = 10 } = {}) {
     .sort((x, y) => (x.since ?? Infinity) - (y.since ?? Infinity) || String(x.id).localeCompare(String(y.id)))
     .map((x) => x.id);
   const shown = ids.slice(0, max).join(', ');
-  return `${ids.length} waiting on you: ${shown}${ids.length > max ? ` (+${ids.length - max} more)` : ''}`;
+  const line = `${ids.length} waiting on you: ${shown}${ids.length > max ? ` (+${ids.length - max} more)` : ''}`;
+  // The recommendation only when every open one has one; otherwise the owner must look, so ids only.
+  const recs = ids.map((id) => String(queue?.question?.[id]?.recommendation ?? '').replace(/\s+/g, ' ').trim());
+  if (recs.some((r) => !r)) return line;
+  const answer = ids.length > 1 ? 'as recommended' : recs[0].length > RECOMMEND_MAX ? `${recs[0].slice(0, RECOMMEND_MAX - 1)}…` : recs[0];
+  return `${line}, I recommend "${answer}"`;
 }
 
 module.exports = {
   waitingOnYouLine,
+  REMINDERS,
   OWNER_BY,
   HEARTBEAT_FILE,
   LISTENING_MAX_AGE_MS,
