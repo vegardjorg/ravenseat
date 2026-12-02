@@ -300,7 +300,9 @@ const STANDARD = Object.freeze({
   // guard nothing. Setup writes it into a vendored install; the plugin's hooks.json always blocks.
   // unreadCommand (MC-3): a program only known at run time ($x$y as the command word) with no push word left. 'agents'
   // (owner decision 02.12.2026) denies it for queue agents only; 'all' also asks in the main session; 'off'.
-  guards: { secretReads: 'log', onHookFailure: 'block', unreadCommand: 'agents' },
+  // stateFiles (lib/writeGuard.js): a queue agent's Write/Edit on the queue's state files (queue.json, gate-evidence.json,
+  // base-health.json ...) is denied. false = let through, a weakened guard; queue.config.json stays closed (controlFiles.guard).
+  guards: { secretReads: 'log', onHookFailure: 'block', unreadCommand: 'agents', stateFiles: true },
   // The values of the project's own .env files (main tree; never .env.example and the like) removed as literals from
   // everything Ravenseat stores from transcripts and commands (lib/secretLiterals.js, SP-1): held in memory only. It
   // only removes text, stops nothing, so it is on. false = the pattern redaction alone (a weakened setting).

@@ -149,6 +149,17 @@ const ROWS = Object.freeze([
       whyNot: 'Every override flag is denied to the agents, but a direct write to these files gets around all of them.',
       changes: 'Queue agents can write the main tree\'s control files again. Doctor will report it.',
     }),
+  // Friction: the deny stops a direct Write or Edit of the queue's state files that the agent should make through the
+  // CLI; it costs nothing when the agent follows the mission. On by default (today's behavior); off is a weakened guard.
+  // It never opens queue.config.json or the other control files to the agents (controlFiles.guard stays separate).
+  row('guards.stateFiles', 'files', 'onoff', 'State file write guard',
+    'Queue agents may not write the queue\'s state files (queue.json, gate-evidence.json, base-health.json, the owner log ' +
+    'and the catalog records) with Write or Edit; they change them through the ravenseat commands.', {
+      weakens: offWeakens,
+      protects: 'A track forging gate evidence, a queue status or the owner log by writing the file directly.',
+      whyNot: 'Push-check, receive and merge trust these files; a direct write would make a red gate look green.',
+      changes: 'Queue agents can write the state files with Write and Edit again. Doctor will report it.',
+    }),
   row('controlFiles.fingerprint', 'files', 'onoff', 'Control file fingerprint',
     'Fill and start record a short hash of each main tree control file; receive warns (CONTROL FILES CHANGED) about a ' +
     'change that no commit explains. Only hashes are stored.', {
