@@ -1356,7 +1356,18 @@ function modulePlan(queue, { link = false, list = modules(), proposed = projectM
       // A suggestion of the old `without-module` means "no area": nothing to link.
       if (oid && oid !== 'without-module' && !p?.area) out.push({ pid, oid });
     }
-  return { newOnes, exists, link: out };
+  // IN-8 (finding #26): areas in the queue that the config no longer lists, with the projects that point at each. Only
+  // listed here; `plan areas --prune` deletes the ones no project points at.
+  const listed = new Set(list.map((m) => m.oid));
+  const stale = Object.keys(areas)
+    .filter((oid) => !listed.has(oid))
+    .map((oid) => ({
+      oid,
+      users: Object.entries(queue?.projects ?? {})
+        .filter(([, p]) => p?.area === oid)
+        .map(([pid]) => pid),
+    }));
+  return { newOnes, exists, link: out, stale };
 }
 
 // ---- The project phase ----------------------------------------------------------------------------------------

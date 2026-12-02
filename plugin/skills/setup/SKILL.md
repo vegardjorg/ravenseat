@@ -107,7 +107,7 @@ ravenseat project example --delete
 `EX-`), and the smoke test cleans up after itself: it cancels EX-1 and deletes `example`, so no example project or task
 is left behind. Before the last line, ASK whether the user wants to keep it as their first project; on yes, run
 `ravenseat project example --rename <their-id>` and `ravenseat project <their-id> --title "..." --prefix <PREFIX->`
-instead of `--delete`. If `ravenseat areas` still lists an `example` area, `ravenseat area example --delete` removes it.
+instead of `--delete`. If `ravenseat areas` still lists an `example` area the config no longer has, `ravenseat plan areas --prune` removes it.
 If `next` prints THE MACHINE IS FULL, the load limit works as it should on a busy machine; setup did not fail. In lite
 mode the project is `tasks` (ids `T-001`, `T-002` ...) and stays. Then tell the user they can open the board with `/ravenseat:board` (Claude starts it in the background
 and gives a URL with an access key; never stop it by killing node by name).

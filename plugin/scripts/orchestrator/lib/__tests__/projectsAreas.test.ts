@@ -247,3 +247,37 @@ describe('one word for areas (#24, #25)', () => {
     expect(e.some((c: { status: string }) => c.status === 'INFO')).toBe(false);
   });
 });
+
+describe('plan areas --prune (#26)', () => {
+  it('lists areas the config no longer has, and --prune deletes only the unused ones', () => {
+    writeConfig({ mode: 'full', areas: [{ oid: 'billing', title: 'Billing' }] });
+    const q = readQueue();
+    q.areas.old = { title: 'Old' };
+    writeQueue(q);
+    const r = run(['plan', 'areas']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toMatch(/Not in the config: demo \(used by example\), old/);
+    expect(r.out).toMatch(/--prune/);
+    expect(Object.keys(readQueue().areas).sort()).toEqual(['billing', 'demo', 'old']);
+    const dry = run(['plan', 'areas', '--prune', '--dry']);
+    expect(dry.out).toMatch(/Preview \(nothing written\): Deleted areas no longer in the config: old/);
+    expect(Object.keys(readQueue().areas).sort()).toEqual(['billing', 'demo', 'old']);
+    const p = run(['plan', 'areas', '--prune']);
+    expect(p.code, p.error).toBe(0);
+    expect(p.out).toMatch(/Deleted areas no longer in the config: old/);
+    expect(p.out).toMatch(/Kept \(a project points at it\): demo/);
+    expect(Object.keys(readQueue().areas).sort()).toEqual(['billing', 'demo']);
+  });
+
+  it('--prune keeps an unused area the focus names, with the reason', () => {
+    writeConfig({ mode: 'full', areas: [] });
+    const q = readQueue();
+    q.areas.old = { title: 'Old' };
+    q.focus.order = ['area:old'];
+    writeQueue(q);
+    const p = run(['plan', 'areas', '--prune']);
+    expect(p.code, p.error).toBe(0);
+    expect(p.out).toMatch(/Kept old: .*in the focus/);
+    expect(readQueue().areas.old).toBeDefined();
+  });
+});

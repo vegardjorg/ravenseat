@@ -27,6 +27,7 @@ undo. Each write keeps the previous good copy in `plans.json.prev`; when `plans.
   the entry to queue tasks in the same project. The area comes from the project: `ravenseat project <pid>
   --area <oid>`, with the areas from `areas` in `queue.config.json` (`ravenseat plan areas` creates them; the old
   names `modules` and `plan modules` still work). A project with no area is in the built-in `without-area` group.
+  `plan areas` also lists the areas the config no longer has; `plan areas --prune` deletes the ones no project points at.
 - `priority`: `now`, `owner` (the owner must decide), `later` or `drop` (dropped). Categories such as
   `security`, `for-prod` (before production) and `important` explain why.
 - `maturity`: from `idea` to a plan that is ready to become queue tasks.
