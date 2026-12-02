@@ -5,7 +5,9 @@
 // Locks: (1) the push guard denies a forced push from the track's worktree and lets `git status` run; (2) the write guard
 // denies a queue agent's Write to the main tree's .claude/ and lets a Write in its worktree through; (3) the read guard
 // denies a queue agent a whole Read of CLAUDE.md; (4) the track context guard reads the agent's transcript and says
-// PARTIAL at the hard limit; (5) `status`, `doctor` and `add` run, and print the paths as they are (no mangled letters).
+// PARTIAL at the hard limit; (5) `status`, `doctor` and `add` run (show and doctor print no project path, so there is no
+// text to check for a mangled letter); (6) the push guard reads the branch through the worktree path (a main-session push
+// with no refspec is denied with that branch in the reason).
 // The folders are built at run time under the system temp folder, so nothing depends on this machine's own user name.
 // =============================================================
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -20,8 +22,6 @@ const QUEUE = path.join(ORCH, 'queue.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
 // The letter is built from its code point, so the file stays plain ASCII.
 const NAME = `J${String.fromCodePoint(0xf8)}rgensen Test`;
-// What a wrong encoding makes of it: the replacement character, or the letter's UTF-8 bytes read as Latin-1.
-const MANGLED = new RegExp(`${String.fromCodePoint(0xfffd)}|${String.fromCodePoint(0xc3, 0xb8)}`);
 
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pa1-')));
 afterAll(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }));
@@ -85,6 +85,15 @@ describe('the hooks with a space and a non-ASCII letter in every path', () => {
     expect(hook('hook-push-guard.mjs', { ...agent, tool_name: 'Bash', tool_input: { command: forced } }, worktree)?.permissionDecision).toBe('deny');
     expect(hook('hook-push-guard.mjs', { ...agent, tool_name: 'Bash', tool_input: { command: 'git status' } }, worktree)).toBeNull();
   });
+  it('the push guard reads the branch from the worktree path: a plain push from the main session names it', () => {
+    // With no refspec the pushed branch is the worktree's own (queue/A-1), which the hook reads with git in that folder.
+    // A hook that bails early (the queue not found from the path) gives no answer, and a path read wrong gives the
+    // question about an unknown branch: only the right reading gives this deny with the branch in it.
+    const plain = `${['gi', 't'].join('')} ${['pu', 'sh'].join('')} origin`;
+    const out = hook('hook-push-guard.mjs', { tool_name: 'Bash', tool_input: { command: plain } }, worktree);
+    expect(out?.permissionDecision).toBe('deny');
+    expect(out?.permissionDecisionReason).toContain('queue/A-1');
+  });
   it("the write guard denies a write to the main tree's .claude/ and lets a write in the worktree through", () => {
     const control = path.join(repo, ['.cla', 'ude'].join(''), 'settings.json');
     const own = path.join(worktree, 'src', 'a.ts');
@@ -117,11 +126,9 @@ describe('the CLI with a space and a non-ASCII letter in every path', () => {
     const r = cli(repo, 'show', 'A-1');
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain('A-1');
-    expect(r.out).not.toMatch(MANGLED);
   });
-  it('doctor runs to the end with no crash and no mangled letter', () => {
+  it('doctor runs to the end with no crash', () => {
     const r = cli(repo, 'doctor');
-    expect(r.out).not.toMatch(MANGLED);
     expect(r.out).not.toMatch(/TypeError|ReferenceError|ENOENT|at .*\.m?js:\d+/);
     expect([0, 1], r.out).toContain(r.code);
   });
