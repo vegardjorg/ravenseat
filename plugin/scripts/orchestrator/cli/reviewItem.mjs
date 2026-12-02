@@ -20,6 +20,9 @@
 // to its mission), or make one with `ravenseat add` (class K, low value, the batch queue in full mode). One call, one
 // task, however many LOWs: the step the orchestrator used to do by hand.
 //
+// Every `review-item` call (outside a track worktree) first reads the reviewers' answers in (IN-10 #44), so the items
+// exist before merge and can be closed or deferred there.
+//
 // Used by: queue.mjs (dispatch), cli/merge.mjs (register, gate), cli/run.mjs (resume --reason fix registers).
 // Tested in: __tests__/reviewItemsFlow.test.ts.
 // =============================================================
@@ -257,7 +260,7 @@ function list(id) {
   const items = Array.isArray(o.review_items) ? o.review_items : [];
   if (!items.length) {
     console.log(
-      `${id} has no review items (merge and resume --reason fix record them from the reviewers' FINDING lines).`,
+      `${id} has no review items (no reviewer answer with FINDING lines yet; review-item, merge and resume --reason fix read them in).`,
     );
     return;
   }
@@ -362,12 +365,16 @@ export function cmdReviewItem() {
   const [id, ref] = positional(1, ['--commit', '--task', '--reject', '--note', '--by']);
   if (!id) die(USE);
   const closing = ['--commit', '--task', '--batch', '--reject', '--defer-all-L'].some((f) => a.includes(f));
-  if (closing) {
-    const branch = trackBranchHere();
-    if (branch)
-      die(
-        `A review item cannot be closed from inside a track worktree (branch ${branch}); the orchestrator closes it.`,
-      );
+  const branch = trackBranchHere();
+  if (closing && branch)
+    die(`A review item cannot be closed from inside a track worktree (branch ${branch}); the orchestrator closes it.`);
+  // IN-10 #44: the reviewers' FINDINGS are read in here too, not only at merge and resume --reason fix, so an item can
+  // be listed, closed or deferred before merge (the order fix or place, then merge). The same registration merge runs:
+  // keys already there are left alone, so reading twice adds nothing. Friction: none, it reads the transcripts only
+  // (no tokens, no stop); a failed read is one WARNING line. Not from a track worktree: a track does not write the queue.
+  if (!branch) {
+    const o = read().tasks.find((x) => x.id === id);
+    if (o) registerQuietly(o);
   }
   if (a.includes('--defer-all-L')) {
     if (ref) die(`--defer-all-L takes no item. ${USE}`);

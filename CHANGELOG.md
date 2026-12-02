@@ -194,6 +194,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Settings marks the command palette (`board.palette`) as having no effect while `board.shortcuts` is off.**
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
+- **`review-item` reads the reviewers' FINDINGS in itself, so items can be listed, closed and deferred with `--defer-all-L` before merge; reading twice adds nothing.** No setting: the same registration merge runs, earlier.
 - **LOW PARALLELISM names the load guard (slots or a full machine, free memory and the setting) when the load was the limit, and pulse and receive no longer report it in a loop that has not run its first `fill` yet.** No setting: the cursor records the loop's first fill.
 - **`ravenseat limit` shows and sets `allSlotsFreeMemoryPct` for the queue, and `show` and `show --full` mark a ready task held back only by the load as "ready, waiting on the load guard (free memory X %, all slots from Y %)".** `limits.allSlotsFreeMemoryPct` empty (the project's `loadGuard.allSlotsFreeMemoryPct`, default unchanged).
 - **`ravenseat limit <key> <value>` prints the change first ("maxConcurrent: 5 -> 3", or "(unchanged)"), then the limits and the load, so a full machine no longer hides whether the limit was set.** No setting: output order.

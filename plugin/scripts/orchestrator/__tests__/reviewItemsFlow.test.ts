@@ -315,6 +315,32 @@ describe('the merge gate and the review items', () => {
   });
 });
 
+describe('items before the merge (IN-10 #44)', () => {
+  it('review-item reads the reviewers in, so items can be listed and closed before merge, and reading twice adds nothing', () => {
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    p.reviewer('rev1', 'reviewer', REVIEW, after(p.find().review_at, 1));
+    const tip = p.g(['rev-parse', 'develop']);
+    // No merge has run: the list reads the reviewer's answer in.
+    const l1 = p.run(['review-item', 'A']);
+    expect(l1.code, l1.all).toBe(0);
+    expect(l1.all).toMatch(/A: 3 open of 3 review item/);
+    // Read again: the same three, no duplicates.
+    expect(p.run(['review-item', 'A']).all).toMatch(/A: 3 open of 3 review item/);
+    expect((p.find().review_items ?? []).length).toBe(3);
+    // Closed before merge: a rejection and the deferrable LOW.
+    const c = p.run(['review-item', 'A', 'L2', '--reject', 'false-positive', '--note', 'the table has it already']);
+    expect(c.code, c.all).toBe(0);
+    const d = p.run(['review-item', 'A', '--defer-all-L']);
+    expect(d.code, d.all).toBe(0);
+    expect(d.all).toMatch(/placed in A-RV1/);
+    expect(p.find().review_items?.filter((x) => x.status === 'open').map((x) => x.key)).toEqual(['reviewer#1:M1']);
+    // Nothing of this touched git.
+    expect(p.g(['rev-parse', 'develop'])).toBe(tip);
+  });
+});
+
 describe('set done and the stop switch', () => {
   it('set done refuses with an open item; reviewItems.stop false lets it pass and says so', () => {
     for (const stop of [true, false]) {
