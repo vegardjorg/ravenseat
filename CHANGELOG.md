@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **Reminder ladder: an owner question is shown in full once, later rounds give `N waiting on you: <ids>, I recommend "<answer>"` (when every open question has a recommendation).** Setting `ownerQuestions.reminder` (ladder).
 - **Review signal `loosening`: a delivery that makes a gate, check or guard less strict (a removed guard line, a changed comparison or limit, an added allow-list entry, a new early return or skip) lifts `reviewer-security` in, with `file:line` and the rule per hit in the receive line and the package.** Setting `review.signals.loosening.enabled` (on; one review only when it fires).
 - **`ravenseat pause --drain [--reason "…"]` stops new starts for the whole queue (fill, next, start: exit 15, `start --force` passes) while running tracks finish; bare `ravenseat resume` lifts it, and pulse-check says `DRAINED: nothing running` once.** No setting: a command, off until the owner asks.
 - **While drained, `show`, `pulse-check`, the after-compact text and the board's "Next up" carry one line: "Queue drained since <time> (<reason>); `ravenseat resume` to start new tracks."** Display only, no setting.

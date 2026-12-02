@@ -354,7 +354,7 @@ export function cmdOrchestrator() {
     // The pulse runs every loop round, so low parallelism is checked now and then even without fill and receive.
     parallelWarning();
     // IN-9 #61: the open owner questions in one line the orchestrator repeats in the chat (never a blocking dialog).
-    const waiting = require('./lib/ownerWait.js').waitingOnYouLine(read());
+    const waiting = require('./lib/ownerWait.js').waitingOnYouLine(read(), { reminder: CONFIG.ownerQuestions?.reminder });
     if (waiting) console.log(waiting);
   } else if (under === 'stop') {
     fs.rmSync(CURSOR, { force: true });
