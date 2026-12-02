@@ -1174,6 +1174,7 @@ board ("Protects against: ...") and in that view.
 | `productionBranch` | `null` (unknown) | The branch that goes live; `ravenseat doctor` warns when it equals `baseBranch` (every batch push would go to production) | Advanced |
 | `sharedLinks` | `["node_modules"]` | Folders linked into each worktree instead of reinstalled | Advanced |
 | `excludeBranches` | `["main","master"]` | Branches never treated as external work | Advanced |
+| `start.uncommittedCheck` | `true` | A task that owns a file with uncommitted changes in the main tree (another session is working in it) is skipped by `next` and `fill`, and `start` refuses it (`start --force` goes past it). `false` = git status is not read for this, and such a task starts like any other. Not a guard: it protects unsaved work in the main tree | Advanced |
 | `identity.allow` | `[]` | Addresses the identity guard accepts although they look like a test identity (`ci@example.com`). Exact, not case sensitive | Advanced |
 | `dataFolder`, `timeLog` | `scripts/.queue`, `scripts/.queue/times.jsonl` | Where the queue, the plan register and the logs live (gitignored), and the file the time hook writes usage per agent to | Advanced |
 | `largeFileMb` | `5` | `ravenseat doctor` warns about tracked files larger than this | Advanced |

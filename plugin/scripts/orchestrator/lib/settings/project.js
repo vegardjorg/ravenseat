@@ -47,6 +47,14 @@ const ROWS = Object.freeze([
     'Folders linked into each agent worktree instead of being installed again (node_modules by default).'),
   row('excludeBranches', 'project', 'list', 'Branches outside the queue',
     'Branches never counted as queue branches, in addition to the base branch.'),
+  // Friction: a task that owns a file uncommitted in the main tree is skipped by next and fill and refused by start
+  // (cli/run.mjs; only --force). On by default: another session is working in that file. Not a guard (no weakens): it
+  // protects unsaved work in the main tree, which the merge would meet as a conflict, not a security risk.
+  row('start.uncommittedCheck', 'project', 'onoff', 'Hold back tasks on uncommitted files',
+    'A task that owns a file with uncommitted changes in the main tree is skipped by next and fill, and start refuses ' +
+    'it (start --force goes past it). Off: git status is not read for this, and such a task starts like any other.', {
+      protects: 'A track building on a file another session in the main tree is still changing.',
+    }),
   row('identity.allow', 'project', 'list', 'Accepted test-like identities',
     'Git addresses the identity guard accepts although they look like a test identity. A missing identity is refused.'),
   row('dataFolder', 'project', 'text', 'Data folder',

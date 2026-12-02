@@ -112,6 +112,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The merge stop on a file another active task owns can warn instead; receive still names the files.** `ownership.foreignStop` `stop`; warn is a weakened guard.
 - **The owner row check at receive and merge has its own switch, so it can be turned off without dropping the gate evidence.** `ownerLog.check` `true`; off is a weakened guard.
 - **The done command can be switched off for every task at once (receive and merge say it was skipped).** `doneCheck.enabled` `true`; off is a weakened guard.
+- **The start rule that holds back a task owning a file uncommitted in the main tree can be switched off (next, fill and start).** `start.uncommittedCheck` `true`.
 ### Changed
 - **Missions and fix rounds state requirements, not who checks them: the acceptance block no longer names the gap reviewer, and a test keeps reviewer framing and pressure phrases out of agent-facing texts.** No setting (a repo test).
 - **The mission tells a track to commit as soon as the quick gates are green, before any clean-up, so a working state is never lost.** Mission text only.

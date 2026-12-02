@@ -337,6 +337,9 @@ const STANDARD = Object.freeze({
   // The merge guard's protected path stop (lib/mergeGuard.js assessGuard): mode "stop" = exit 4 until --allow-guard;
   // "warn" = a WARNING block and the merge goes on. The floor (CORE_PROTECTED) and migrations stop in both. A weakened guard.
   mergeGuard: { mode: 'stop' },
+  // A task that owns a file uncommitted in the main tree (cli/run.mjs): uncommittedCheck true = next and fill skip it and
+  // start refuses it (only --force); false = git status is not read for this. Not a guard.
+  start: { uncommittedCheck: true },
   // Shared config blocks parallel tracks break each other on (routes, registries, DI, i18n, feature flags), with the
   // protectedPaths rules. No task owns one; an agreed change goes in the task field hotspot_patch (one task at a time),
   // otherwise the track writes a wiring spec and the orchestrator makes the change. The merge guard stops an unagreed
