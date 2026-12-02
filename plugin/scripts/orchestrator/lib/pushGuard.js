@@ -551,6 +551,8 @@ const queueShaped = (command) => QUEUE_SHAPED.test(command);
  *                                  data folder, privatePaths, a shared file in a repo not known to be private). A
  *                                  reason is a deny, never a question: the file would leave the machine for good.
  *   deployCommands?: string[]      default config().deployCommands,
+ *   unreadCommand?: boolean        guards.unreadCommand: a variable or $( ) as the program, with no push word left,
+ *                                  is denied for a queue agent and asked in the main session (off by default),
  *   branchPrefix?: string          config().branchPrefix: a queue agent's `ravenseat add` must run on such a branch,
  *   mainSession?: boolean          the call came from the main session (no agent_id); default: no agentType,
  *   approvals?: { ask, boardPort?, tipOf? }  approvals.ask on: the main session's overrides ask (lib/approvalAsk.js
@@ -674,6 +676,13 @@ function assess(command, context = {}) {
         decision: 'ask', rule: 'push-unread-form',
         reason: `\`git ${g.sub}\` may push in a form the push guard does not assess. Confirm the target is baseBranch (${baseBranch}).`,
       });
+    } else if (g && /^[$@]/.test(String(g.sub))) {
+      // A variable or a $( ) as the subcommand (`git $s origin x`, MC-3): the guard cannot tell a push from a status, so
+      // the main session confirms, as for a target it cannot determine (a queue agent is denied above, git-not-builtin).
+      findings.push({
+        decision: 'ask', rule: 'git-unread-subcommand',
+        reason: `The git subcommand ${g.sub} is only known at run time, so the push guard cannot read it. Confirm it does not push, or only baseBranch (${baseBranch}), never forced.`,
+      });
     }
 
     if (guarded) {
@@ -717,9 +726,12 @@ function assess(command, context = {}) {
   }
   // A part the reading could not see into (lib/shellCommands.js): when the line looks like a push (or, for a queue
   // agent, a queue CLI call), the main session confirms and a queue agent is stopped.
+  // A variable or $( ) as the command word hides the program (MC-3): `$x$y push origin b` with x=gi, y=t has no "git"
+  // in the line, so the word push is enough there.
+  const hiddenProgram = read.commands.some((c) => c.opaque && /^[$@]/.test(c.t[c.i0]));
   if (unread.length) {
     const why = [...new Set(unread)].join('; ');
-    if (pushShaped(command))
+    if (pushShaped(command) || (hiddenProgram && /\bpush\b|send-pack/i.test(command)))
       findings.push(
         guarded
           ? {
@@ -733,10 +745,29 @@ function assess(command, context = {}) {
                 `(only baseBranch ${baseBranch}, never forced).`,
             },
       );
+    else if (unread.some((x) => /encoded PowerShell/.test(x)))
+      // An encoded PowerShell command hides the whole line, the push words too (MC-3): nothing can be read, so it fails
+      // closed, as an unknown target does.
+      findings.push({
+        decision: guarded ? 'deny' : 'ask', rule: 'unread-encoded',
+        reason: guarded
+          ? `The push guard cannot read this command (${why}). Queue agents run their commands as plain text.`
+          : `The push guard cannot read this command (${why}). Confirm it does not push, or only baseBranch (${baseBranch}), never forced.`,
+      });
     else if (guarded && queueShaped(command))
       findings.push({
         decision: 'deny', rule: 'unread-queue',
         reason: `The push guard cannot read this command (${why}) and it calls the queue CLI. Run ravenseat directly; allowed for queue agents: ${AGENT_QUEUE_LIST}.`,
+      });
+    // guards.unreadCommand (off by default, it can stop work): a program that is only known at run time, with no push
+    // word left in the line (`$x$y $p$q origin b`), is denied for a queue agent and asked in the main session.
+    else if (context.unreadCommand === true && hiddenProgram)
+      findings.push({
+        decision: guarded ? 'deny' : 'ask', rule: 'unread-command',
+        reason:
+          `The push guard cannot read this command (${why}): the program is only known at run time ` +
+          '(guards.unreadCommand). Write the program by name' +
+          (guarded ? '.' : `, or confirm it does not push, or only baseBranch (${baseBranch}), never forced.`),
       });
   }
   // The network guard applies to the queue's agents: tracks, reviewers and helper agents (never the orchestrator).

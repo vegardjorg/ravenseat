@@ -270,6 +270,10 @@ function canHit(raw, k) {
   // Without quotes and backslashes, so `g"i"t` and `g\it` reach the reading in lib/pushGuard.js too.
   const command = raw.replace(/["'\\]/g, '');
   if (/\bgit\b/.test(command)) return true;
+  // An encoded PowerShell command hides every word, the push words too (MC-3): lib/pushGuard.js asks for it.
+  if (/\s-e(c|nc\w*)?\s/i.test(` ${command} `) && /\b(pwsh|powershell)(\.exe)?\b/i.test(command)) return true;
+  // A program only known at run time (`$x$y push`, or any with guards.unreadCommand on): lib/pushGuard.js decides.
+  if (/[$@]/.test(command) && (/\bpush\b/.test(command) || k.guards?.unreadCommand === true)) return true;
   const deploys = Array.isArray(k.deployCommands) ? k.deployCommands : [];
   if (deploys.some((d) => String(d || '').trim() && command.includes(String(d).trim().split(/\s+/)[0]))) return true;
   const word = String(k.migrations?.pushCommand || '')
@@ -418,6 +422,7 @@ process.stdin.on('end', () => {
       allowedBranchQuestion: (name) => secretQuestion(cwd, k, name),
       migrations: k.migrations,
       deployCommands: k.deployCommands,
+      unreadCommand: k.guards?.unreadCommand === true,
       agentType,
       guardedTypes,
       agentGuard,

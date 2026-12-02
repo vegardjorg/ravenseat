@@ -11,7 +11,9 @@
 //     time) skipped (firstWordIndex);
 //   - recursion (at most MAX_DEPTH levels) into the inner command of a shell (bash/sh/zsh/dash -c, pwsh/powershell
 //     -Command, cmd /c|/k), eval/iex/Invoke-Expression, runners that take a command (timeout, nice, wsl, doas),
-//     `$( … )` and backticks inside a double-quoted word, and a git shell alias (`-c alias.x=!…`);
+//     `$( … )` and backticks inside a double-quoted word, and a git shell alias (`-c alias.x=!…`); an unquoted
+//     `$( … )` is read on its own and leaves a variable word in the outer command (liftSubstitutions), so a
+//     substitution as the command word or the git subcommand counts as unread;
 //   - quotes inside a word and a backslash in a command word are read as the shell does (`g"i"t`, `g\it`, `git pu"s"h`);
 //   - a brace list outside quotes (`{git,push}`, `git {push,-f}`) is expanded by the shell, so the line counts as unread;
 //   - a command the reading cannot see into is marked `opaque` with a reason: an encoded PowerShell command, a
@@ -153,11 +155,31 @@ const commandWord = (t) =>
     .toLowerCase();
 
 /** Skip env prefixes (FOO=bar), "command", "exec", "env", "sudo" and PowerShell assignment ($x = …). */
+/** env's options that take a separate value (`env -u NAME`, `env -C DIR`). */
+const ENV_VALUE_OPTIONS = new Set(['-u', '--unset', '-C', '--chdir']);
+/** env's split-string option: the next word is a command line of its own (`env -S "git push …"`). */
+const ENV_SPLIT = /^(-S|--split-string)$/;
+
+/**
+ * The index after env's own options, from j (MC-3). Before, only the word `env` was skipped, so in `env -i git push`
+ * the option was taken for the command and the push was not seen. `-S` is left in place: innerCommand reads the word
+ * after it as a command line.
+ * @param {string[]} t @param {number} j
+ */
+function afterEnvOptions(t, j) {
+  while (j < t.length && t[j].startsWith('-') && !ENV_SPLIT.test(t[j])) {
+    if (t[j] === '--') return j + 1;
+    j += ENV_VALUE_OPTIONS.has(t[j]) ? 2 : 1;
+  }
+  return ENV_SPLIT.test(t[j] ?? '') ? j + 1 : j;
+}
+
 function firstWordIndex(t) {
   let i = 0;
   for (;;) {
     if (i < t.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(t[i])) i++;
-    else if (i < t.length && ['command', 'exec', 'env', 'sudo', 'nohup', 'time', 'builtin'].includes(t[i])) i++;
+    else if (i < t.length && t[i] === 'env') i = afterEnvOptions(t, i + 1);
+    else if (i < t.length && ['command', 'exec', 'sudo', 'nohup', 'time', 'builtin'].includes(t[i])) i++;
     else if (i + 1 < t.length && /^\$[A-Za-z_][\w:]*$/.test(t[i]) && t[i + 1] === '=') i += 2;
     else if (i < t.length && /^\$[A-Za-z_][\w:]*=$/.test(t[i])) i++;
     else return i;
@@ -212,6 +234,8 @@ const ENCODED_FLAG = /^-(e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedc
 function innerCommand(t, i0, afterPipe) {
   const raw = t[i0];
   const word = commandWord(raw);
+  // `env -S "<line>"` splits the word into a command line of its own (afterEnvOptions stops after -S).
+  if (i0 > 0 && ENV_SPLIT.test(t[i0 - 1])) return { text: t.slice(i0).join(' ') };
   // A variable or expression as the command word: `& $g push`, `$cmd`, `${x}`. The value is not known here.
   if (/^[$@]/.test(raw)) return { opaque: `the command word ${raw} is a variable` };
   if (SHELLS.has(word)) {
@@ -355,6 +379,64 @@ function withoutWrittenHeredocs(command) {
 /** A brace list the shell expands, outside quotes: `{git,push}`, `git {push,-f}`. `HEAD@{1}` has no comma and is not one. */
 const hasBraceList = (command) => /\{[^{}\s]*,[^{}\s]*\}/.test(String(command || '').replace(/"[^"]*"|'[^']*'/g, '""'));
 
+/** The word an unquoted `$( … )` leaves in the outer command: a variable, since its value is known only at run time. */
+const SUBSTITUTION_WORD = '$SUBSTITUTION';
+
+/**
+ * Lifts each unquoted `$( … )` out of a command line (MC-3): the inner text is a command line of its own, and the outer
+ * command keeps SUBSTITUTION_WORD in its place. Before, the line was cut at `$(` and `)`, so `git $(echo push) origin x`
+ * read as three commands (git with no subcommand, echo, and `origin x`) and `$(echo git push …)` as a plain echo: the
+ * output that becomes the command or its subcommand was lost. Quoted text is left alone (innerSubstitutions reads a
+ * double-quoted one; a single-quoted one is literal). An unbalanced `$(` is left as it was.
+ * @param {string} s
+ * @returns {{ text: string, inners: string[] }}
+ */
+function liftSubstitutions(s) {
+  const inners = [];
+  let text = '';
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote) {
+      text += c;
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+      text += c;
+      continue;
+    }
+    if (c === '$' && s[i + 1] === '(') {
+      // Find the matching `)`, with quotes inside the substitution respected.
+      let depth = 0;
+      let q = null;
+      let end = -1;
+      for (let j = i + 1; j < s.length; j++) {
+        const d = s[j];
+        if (q) {
+          if (d === q) q = null;
+          continue;
+        }
+        if (d === '"' || d === "'") q = d;
+        else if (d === '(') depth++;
+        else if (d === ')' && --depth === 0) {
+          end = j;
+          break;
+        }
+      }
+      if (end > 0) {
+        inners.push(s.slice(i + 2, end));
+        text += SUBSTITUTION_WORD;
+        i = end;
+        continue;
+      }
+    }
+    text += c;
+  }
+  return { text, inners };
+}
+
 function commandList(command, depth = 0) {
   const out = { commands: [], unsure: [] };
   if (hasBraceList(withoutWrittenHeredocs(command))) out.unsure.push('a brace list the shell expands');
@@ -367,7 +449,9 @@ function commandList(command, depth = 0) {
     out.commands.push(...r.commands);
     out.unsure.push(...r.unsure);
   };
-  for (const seg of segments(withoutWrittenHeredocs(command))) {
+  const lifted = liftSubstitutions(withoutWrittenHeredocs(command));
+  for (const inner of lifted.inners) if (inner.trim()) nested(inner);
+  for (const seg of segments(lifted.text)) {
     const t = stripRedirects(tokens(seg.text));
     // Before the command word is found: a segment that is only an assignment (`export GIT_EDITOR=…`) has none.
     const env = execEnvAssignment(t);

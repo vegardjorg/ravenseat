@@ -295,7 +295,9 @@ const STANDARD = Object.freeze({
   // itself fails (onFailure "block" on those two hooks); "allow" = the call runs ("continue"). Block is the default by
   // owner exception (23.11): since v2.1.329 a call from Code Mode runs after a hook failure, so a broken guard would
   // guard nothing. Setup writes it into a vendored install; the plugin's hooks.json always blocks.
-  guards: { secretReads: 'log', onHookFailure: 'block' },
+  // unreadCommand (MC-3): a program only known at run time ($x$y as the command word) with no push word left is denied
+  // for agents and asked in the main session. Off, because it can stop work.
+  guards: { secretReads: 'log', onHookFailure: 'block', unreadCommand: false },
   // The values of the project's own .env files (main tree; never .env.example and the like) removed as literals from
   // everything Ravenseat stores from transcripts and commands (lib/secretLiterals.js, SP-1): held in memory only. It
   // only removes text, stops nothing, so it is on. false = the pattern redaction alone (a weakened setting).
