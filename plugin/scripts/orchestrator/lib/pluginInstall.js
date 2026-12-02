@@ -4,8 +4,11 @@
 //
 //   readFacts({ env, projectDir, codeRoot })  the facts (below); never throws
 //   doctorRows(facts, { cli })                the doctor section "plugin": the running version, every install, two active
-//                                             installs, files that could not be read
+//                                             installs, the same name at user and project or local scope (IN-4), files
+//                                             that could not be read
 //   updateCommand(facts)                      how to update the copy that actually runs here (fix texts follow it)
+//   updateHow(facts)                          the same as data for the board's update steps: pin-local, scope or null
+//   scopeLines(facts)                         setup's PRECHECK line on the scope, and from user scope one INFO line
 //   setupOf(config)                           { on: doctor.installCheck, default true }
 //
 // What it reads, all under the Claude folder (lib/claudeFingerprint.js claudeDir: RAVENSEAT_CLAUDE_DIR for tests, then
@@ -148,13 +151,16 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
   const knownFile = path.join(dir, 'plugins', 'known_marketplaces.json');
   const kr = readJson(knownFile);
   note(knownFile, kr);
+  /** The plugin folder in a marketplace clone (its marketplace.json names the source; ./plugin when it does not). */
+  const pluginDirOf = (loc) => {
+    const mr = readJson(path.join(loc, '.claude-plugin', 'marketplace.json'));
+    const p = Array.isArray(mr.value?.plugins) ? mr.value.plugins.find((x) => x?.name === PLUGIN) : null;
+    return path.resolve(loc, typeof p?.source === 'string' ? p.source : 'plugin');
+  };
   const entry = kr.value?.[mk];
   if (entry && typeof entry.installLocation === 'string') {
     const loc = entry.installLocation;
-    const mr = readJson(path.join(loc, '.claude-plugin', 'marketplace.json'));
-    const p = Array.isArray(mr.value?.plugins) ? mr.value.plugins.find((x) => x?.name === PLUGIN) : null;
-    const pluginDir = path.resolve(loc, typeof p?.source === 'string' ? p.source : 'plugin');
-    const manifest = path.join(pluginDir, '.claude-plugin', 'plugin.json');
+    const manifest = path.join(pluginDirOf(loc), '.claude-plugin', 'plugin.json');
     const pr = readJson(manifest);
     note(manifest, pr);
     offered = {
@@ -163,7 +169,15 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
       directory: entry.source?.source === 'directory' ? loc : null,
     };
   }
-  return { dir, projectDir, running, installs, offered, unread };
+  // A copy `ravenseat pin-local` made (IN-4): pin-local.json next to the plugin folder, read straight from the project
+  // (CLAUDE_PLUGIN_ROOT is <dir>/plugin) or through its directory marketplace (<dir> itself).
+  const pinDirs = [root ? path.dirname(root) : null, offered?.directory ?? null].filter(Boolean);
+  const pinDir = pinDirs.find((d) => !!projectDir && within(d, projectDir) && fs.existsSync(path.join(d, 'pin-local.json')));
+  running.pinLocal = pinDir ? path.relative(projectDir, pinDir).split(path.sep).join('/') : null;
+  // The plugin folder in the user's ravenseat marketplace clone: the newer copy a pinned one is refreshed from.
+  const global = kr.value?.[MARKETPLACE];
+  const globalPlugin = global && typeof global.installLocation === 'string' ? pluginDirOf(global.installLocation) : null;
+  return { dir, projectDir, running, installs, offered, unread, globalPlugin };
 }
 
 /**
@@ -172,6 +186,13 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
  */
 function updateCommand(f) {
   const r = f?.running;
+  // IN-4 item 4: a pin-local copy is refreshed from the newer Ravenseat; a project or local install updates at its own
+  // scope (without --scope, Claude Code's update guesses the scope); a user install keeps the plain command.
+  const how = updateHow(f);
+  if (how?.kind === 'pin-local')
+    return `claude plugin marketplace update ${MARKETPLACE} (or git pull in your Ravenseat clone), then ${how.refresh}, then /reload-plugins ` +
+      `(this folder runs the pinned copy in ${r.pinLocal}; claude plugin update ${PLUGIN}@${MARKETPLACE} updates the global install instead)`;
+  if (how?.kind === 'scope') return `claude plugin update ${how.key} --scope ${how.scope}, then /reload-plugins`;
   if (r?.marketplace && r.marketplace !== MARKETPLACE) {
     const dirNote = f.offered?.marketplace === r.marketplace && f.offered.directory ? `update the copy in ${f.offered.directory}, then ` : '';
     return `${dirNote}claude plugin update ${PLUGIN}@${r.marketplace}, then /reload-plugins (this folder runs the pinned copy ${r.key}; ` +
@@ -186,9 +207,53 @@ function updateCommand(f) {
  * The update command for the fix texts of other rows (canary, update) when the copy that runs here is pinned, or null:
  * the global install keeps those rows' own wording.
  */
+// IN-4: also for a project or local install, whose command carries its scope; only a user install keeps the plain text.
 function pinnedUpdate(f) {
   const r = f?.running;
-  return (r?.marketplace && r.marketplace !== MARKETPLACE) || r?.inProject ? updateCommand(f) : null;
+  return (r?.marketplace && r.marketplace !== MARKETPLACE) || r?.inProject || r?.pinLocal || updateHow(f) ? updateCommand(f) : null;
+}
+
+/**
+ * Where the plugin was read from, for the board's update steps (lib/queueUpdate.js steps), or null for a user install
+ * and anything unknown (the steps keep today's text):
+ *   { kind: 'pin-local', refresh }   a copy `ravenseat pin-local` made; refresh is the command run from the newer copy
+ *   { kind: 'scope', key, scope }    a project or local install of the ravenseat marketplace
+ * Friction: none, text only. No setting: it follows the install, as the doctor rows do.
+ */
+function updateHow(f) {
+  const r = f?.running;
+  if (!r) return null;
+  if (r.pinLocal) {
+    const script = f.globalPlugin
+      ? path.join(f.globalPlugin, 'scripts', 'orchestrator', 'ravenseat.mjs')
+      : '<your Ravenseat clone>/plugin/scripts/orchestrator/ravenseat.mjs';
+    return { kind: 'pin-local', refresh: `node "${script}" pin-local --refresh${r.pinLocal === '.ravenseat' ? '' : ` --dir ${r.pinLocal}`}` };
+  }
+  // Only the ravenseat marketplace: a copy pinned under another name keeps updateCommand's own text (its folder first).
+  if ((r.scope === 'project' || r.scope === 'local') && r.marketplace === MARKETPLACE) return { kind: 'scope', key: r.key, scope: r.scope };
+  return null;
+}
+
+/**
+ * Setup's lines on where Ravenseat runs from (IN-4 item 1): one PRECHECK line that names the scope, and, from user scope,
+ * one INFO line that project scope is the recommended default (owner decision 2026-12-02: each project keeps its own
+ * version, and a project without a queue loads nothing) with the guide's section.
+ * Friction: none. Two lines of setup output: they cost 0 tokens, stop nothing and change nothing, so they are on, and
+ * there is no settings row (setup output, like the git prechecks).
+ * @returns {string[]}
+ */
+function scopeLines(f) {
+  const r = f?.running;
+  if (!r?.root) return [];
+  if (r.pinLocal) return [`PRECHECK: Ravenseat runs from the pinned copy in ${r.pinLocal} (ravenseat pin-local), only in this project.`];
+  if (!r.scope) return [`PRECHECK: Ravenseat runs from ${r.root}, not from an install Claude Code lists (for example --plugin-dir).`];
+  const line = `PRECHECK: Ravenseat runs from the ${r.scope}-scope install (${r.key})${r.scope === 'user' ? ', so it loads in every project' : ''}.`;
+  if (r.scope !== 'user') return [line];
+  return [
+    line,
+    'INFO: project scope is recommended: each project keeps its own version and a project without a queue loads nothing. ' +
+      'See "Which scope?" in docs/queue/guide.md for the commands. This stops nothing; setup goes on.',
+  ];
 }
 
 /** The settings line that turns one install off for this folder only. */
@@ -213,20 +278,48 @@ function doctorRows(f, { cli = 'ravenseat' } = {}) {
     else out.push(row('OK', text));
   }
   for (const i of f.installs) {
-    const mark = i.shadowedBy ? `turned off here (the ${i.shadowedBy} install of the same name is used)` : i.mark;
+    // A same-name install at a more specific scope: which of the two Claude Code loads is not claimed here (IN-4); the
+    // WARN on two scopes below says how to find out and how to keep one.
+    const mark = i.shadowedBy ? `also installed at scope ${i.shadowedBy} for this folder (see the WARN on two scopes)` : i.mark;
     // Every row that is not OK has a fix (the doctor contract); here it says that nothing needs doing in this folder.
     const fix =
       i.mark === 'other project'
         ? `nothing to do here; if that folder no longer uses it, run claude plugin uninstall ${i.key} there`
-        : 'nothing to do: Claude Code does not load it in this folder';
+        : i.shadowedBy
+          ? 'see the WARN on two scopes'
+          : 'nothing to do: Claude Code does not load it in this folder';
     out.push(i.mark === 'active here' ? row('OK', `${installText(i)}: ${mark}`) : row('INFO', `${installText(i)}: ${mark}`, fix));
   }
+  // IN-4 item 2: the uninstall line for a user install that is on here next to a project or local one. Moving to
+  // project scope means taking the user install away (or turning it off here, the enabledPlugins line).
+  const userOn = f.installs.filter((i) => i.scope === 'user' && (i.mark === 'active here' || i.shadowedBy));
+  const ownOn = f.installs.filter((i) => (i.scope === 'project' || i.scope === 'local') && i.mark === 'active here');
   const active = [...new Set(f.installs.filter((i) => i.mark === 'active here').map((i) => i.key))];
   if (active.length > 1) {
     const off = r.key && active.includes(r.key) ? active.filter((k) => k !== r.key) : active;
+    const userKeys = ownOn.length ? [...new Set(userOn.filter((i) => off.includes(i.key)).map((i) => i.key))] : [];
+    const uninstall = userKeys.map((k) => `, or remove the user install: claude plugin uninstall ${k} --scope user (every folder loses it)`).join('');
     out.push(
       row('WARN', `${active.length} Ravenseat installs are on for this folder (${active.join(', ')}): their ravenseat:* skills and agents collide`,
-        `turn one off for this folder: ${off.map(offLine).join(', or ')}, then /reload-plugins (${cli} doctor never writes it)`),
+        `turn one off for this folder: ${off.map(offLine).join(', or ')}, then /reload-plugins (${cli} doctor never writes it)${uninstall}`),
+    );
+  }
+  // The same name at user scope and at project or local scope for this folder (IN-4 item 2). One enabledPlugins key
+  // covers both, so only an uninstall keeps one. Which one this session runs is known only when CLAUDE_PLUGIN_ROOT
+  // names one install path; otherwise /plugin shows it (the precedence rule of Claude Code is not verified here).
+  // Friction: none, a WARN that stops nothing and costs 0 tokens, under doctor.installCheck like the rest of the section.
+  for (const own of ownOn) {
+    const u = userOn.find((i) => i.key === own.key);
+    if (!u) continue;
+    const here = [u, own];
+    const byRoot = r.root ? here.filter((i) => i.installPath && norm(i.installPath) === norm(r.root)) : [];
+    const which = byRoot.length === 1 ? `this session runs the ${byRoot[0].scope} one (CLAUDE_PLUGIN_ROOT)` : 'check which one is loaded with /plugin';
+    out.push(
+      row('WARN',
+        `${own.key} is installed at scope user and at scope ${own.scope} for this folder (${u.version ?? '(no version)'} at ${u.installPath ?? '(no path)'}, ` +
+          `${own.version ?? '(no version)'} at ${own.installPath ?? '(no path)'}): ${which}`,
+        `keep one: claude plugin uninstall ${own.key} --scope user (every folder loses it), or claude plugin uninstall ${own.key} --scope ${own.scope} ` +
+          `in this folder; an enabledPlugins line cannot turn off only one of them (they share the name), then /reload-plugins`),
     );
   }
   if (f.unread.length)
@@ -235,4 +328,4 @@ function doctorRows(f, { cli = 'ravenseat' } = {}) {
   return out;
 }
 
-module.exports = { SCOPES, setupOf, readFacts, updateCommand, pinnedUpdate, doctorRows };
+module.exports = { SCOPES, setupOf, readFacts, updateCommand, pinnedUpdate, updateHow, scopeLines, doctorRows };

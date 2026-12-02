@@ -139,6 +139,27 @@ describe('notice and visible', () => {
     ]);
     expect(n.setup).toBeNull();
   });
+  // IN-4 item 4: the steps follow where the plugin was read from (lib/pluginInstall.js updateHow).
+  const commands = (how: unknown) =>
+    U.notice({ mode: 'plugin', installed: '0.3.0', latest: '0.4.0', setupVersion: '0.3.0', how }).newVersion.steps.map((s: { command: string }) => s.command);
+  it('a project or local install gets its own scope in the update command', () => {
+    expect(commands({ kind: 'scope', key: 'ravenseat@ravenseat', scope: 'project' })).toEqual([
+      'claude plugin update ravenseat@ravenseat --scope project',
+      '/reload-plugins',
+      'ravenseat setup --settings',
+    ]);
+    expect(commands({ kind: 'scope', key: 'ravenseat@ravenseat', scope: 'local' })[0]).toBe('claude plugin update ravenseat@ravenseat --scope local');
+  });
+  it('a pinned copy (pin-local) gets the refresh from the newer copy, never claude plugin update ravenseat@ravenseat', () => {
+    const refresh = 'node "C:/rs/plugin/scripts/orchestrator/ravenseat.mjs" pin-local --refresh';
+    const c = commands({ kind: 'pin-local', refresh });
+    expect(c).toEqual(['claude plugin marketplace update ravenseat', refresh, '/reload-plugins', 'ravenseat setup --settings']);
+    expect(c.join('\n')).not.toContain('claude plugin update ravenseat@ravenseat');
+  });
+  it('a user install (or nothing known) keeps today\'s steps', () => {
+    for (const how of [null, undefined, { kind: 'user' }])
+      expect(commands(how)).toEqual(['claude plugin update ravenseat@ravenseat', '/reload-plugins', 'ravenseat setup --settings']);
+  });
   it('the same or an older published version gives nothing', () => {
     expect(U.notice({ mode: 'plugin', installed: '0.3.0', latest: '0.3.0', setupVersion: '0.3.0' })).toBeNull();
     expect(U.notice({ mode: 'plugin', installed: '0.4.0', latest: '0.3.0', setupVersion: '0.4.0' })).toBeNull();

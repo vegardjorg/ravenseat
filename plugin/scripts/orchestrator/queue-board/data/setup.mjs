@@ -39,7 +39,16 @@ export function setupData(ctx) {
     } catch {
       version = null;
     }
-    return { mode: src.mode, version };
+    // Where the plugin was read from (IN-4 item 4, lib/pluginInstall.js updateHow), so the banner's steps update that
+    // copy: a pin-local copy, a project or local install; null keeps the plain steps. Read once, like the version.
+    let how = null;
+    try {
+      const PI = require('../../lib/pluginInstall.js');
+      if (src.mode === 'plugin') how = PI.updateHow(PI.readFacts({ env: process.env, projectDir: MAIN_TREE, codeRoot: src.pluginRoot ?? HERE }));
+    } catch {
+      how = null; // error-ignored: the plain steps
+    }
+    return { mode: src.mode, version, how };
   })();
   const UPDATE_CACHE = path.join(REAL.FOLDER, 'update-check.json');
   const SETUP_RECORD = path.join(REAL.FOLDER, 'setup.json');
@@ -66,6 +75,7 @@ export function setupData(ctx) {
       latest: latestPublished,
       setupVersion: U.readSetupRecord(fs, SETUP_RECORD),
       projectFolder: MAIN_TREE,
+      how: INSTALL.how,
       // The version closed on the board or with `ravenseat update dismiss` (the same file as the cache).
       dismissed: U.dismissedVersion(fs, UPDATE_CACHE),
     });

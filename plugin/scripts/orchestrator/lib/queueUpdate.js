@@ -323,14 +323,26 @@
    * Vendored: pull this repo and run the installer again (INSTALL.md).
    * @param {'plugin'|'vendored'} mode
    * @param {string} [projectFolder] the project's main tree (for the vendored installer command)
+   * @param {object|null} [how] where the plugin was read from (lib/pluginInstall.js updateHow, IN-4): a pin-local copy
+   *   gets the refresh from the newer copy, a project or local install its own scope; null (a user install) keeps the text
    */
-  function steps(mode, projectFolder) {
-    if (mode === 'plugin')
-      return [
-        { text: 'Update the plugin in a terminal:', command: `claude plugin update ${PLUGIN}@${MARKETPLACE}` },
-        { text: 'Run /reload-plugins in Claude Code, or start a new session.', command: '/reload-plugins' },
-        { text: 'Refresh the project settings (the status line path holds the version). It also names the project files older than the plugin:', command: 'ravenseat setup --settings' },
-      ];
+  function steps(mode, projectFolder, how = null) {
+    if (mode === 'plugin') {
+      const reload = { text: 'Run /reload-plugins in Claude Code, or start a new session.', command: '/reload-plugins' };
+      const setup = { text: 'Refresh the project settings (the status line path holds the version). It also names the project files older than the plugin:', command: 'ravenseat setup --settings' };
+      if (how?.kind === 'pin-local' && how.refresh)
+        return [
+          { text: 'Get the new version: update the Ravenseat marketplace clone (or git pull in your own clone of the repo):', command: `claude plugin marketplace update ${MARKETPLACE}` },
+          { text: 'From that newer copy, replace the pinned copy in this project (claude plugin update does not change it):', command: String(how.refresh) },
+          reload,
+          setup,
+        ];
+      const first =
+        how?.kind === 'scope' && how.key && how.scope
+          ? { text: `Update the plugin in a terminal in this project (it is installed at ${how.scope} scope):`, command: `claude plugin update ${how.key} --scope ${how.scope}` }
+          : { text: 'Update the plugin in a terminal:', command: `claude plugin update ${PLUGIN}@${MARKETPLACE}` };
+      return [first, reload, setup];
+    }
     const target = projectFolder ? `"${String(projectFolder).split('\\').join('/')}"` : '<your project folder>';
     return [
       { text: 'In your Ravenseat folder, get the new version:', command: 'git pull' },
@@ -356,13 +368,14 @@
    * @param {string|null} [o.latest]       the published version (latestVersion), null when unknown or off
    * @param {string|null} [o.setupVersion] the version setup --settings recorded last
    * @param {string} [o.projectFolder]
+   * @param {object|null} [o.how]          where the plugin was read from (steps, IN-4)
    * @returns {null | { installed: string|null, newVersion: null|{ latest, changelog, steps }, setup: null|'run'|'restart' }}
    */
   function notice(o) {
     const installed = parse(o.installed) ? String(o.installed) : null;
     let newVersion = null;
     if (installed && o.latest && compare(o.latest, installed) === 1)
-      newVersion = { latest: String(o.latest), changelog: CHANGELOG_URL, steps: steps(o.mode, o.projectFolder) };
+      newVersion = { latest: String(o.latest), changelog: CHANGELOG_URL, steps: steps(o.mode, o.projectFolder, o.how) };
     // Setup: only for a plugin install (the vendored installer writes the settings itself). An older or missing record
     // means setup was not run after the update. A NEWER record means the plugin was updated and set up while this
     // board still runs the old version: then the board itself must be restarted.

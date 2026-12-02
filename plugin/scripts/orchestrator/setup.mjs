@@ -831,6 +831,16 @@ if (isMain) {
   }
   console.log(`${flags.has('--dry') ? '[DRY] ' : ''}Set up the work queue in ${target}`);
   if (log.precheck.line) console.log(`  ${log.precheck.line}`);
+  // The scope it runs from, and from user scope one INFO line that project scope is recommended (IN-4,
+  // lib/pluginInstall.js scopeLines). Only for a plugin; a vendored copy has no scope. Never stops setup.
+  try {
+    if (fs.existsSync(path.join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'))) {
+      const PI = require('./lib/pluginInstall.js');
+      for (const l of PI.scopeLines(PI.readFacts({ env: process.env, projectDir: target, codeRoot: PLUGIN_ROOT }))) console.log(`  ${l}`);
+    }
+  } catch {
+    // error-ignored: the scope line is information only
+  }
   console.log(`  copied: ${log.copied.join(', ') || '-'}`);
   if (log.replaced.length) console.log(`  ${flags.has('--dry') ? 'would replace (new content)' : 'replaced'}: ${log.replaced.join(', ')}`);
   if (log.same.length) console.log(`  already up to date: ${log.same.length} file(s)`);

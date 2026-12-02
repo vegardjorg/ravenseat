@@ -46,6 +46,21 @@ export function installInfo() {
   }
 }
 
+/**
+ * The update command of the copy that runs here when it is not the plain one (IN-4 item 4, lib/pluginInstall.js
+ * pinnedUpdate): a pin-local copy, a project or local install, or another pinned copy. undefined for a user install,
+ * which keeps today's line. Reads local files only; never throws.
+ */
+export function installHow() {
+  try {
+    const src = require('./lib/queueBoard.js').setupSources(HERE, MAIN_TREE, (f) => fs.existsSync(f));
+    const PI = require('./lib/pluginInstall.js');
+    return PI.pinnedUpdate(PI.readFacts({ env: process.env, projectDir: MAIN_TREE, codeRoot: src.pluginRoot ?? HERE })) ?? undefined;
+  } catch {
+    return undefined; // error-ignored: the plain command
+  }
+}
+
 /** Why this run keeps quiet (json, agent, ci, hook), or null. A worktree is an agent's (tracks run in one). */
 const quiet = () => U.quietReason({ argv: a, env: process.env, inWorktree: ROOT !== MAIN_TREE });
 
@@ -65,6 +80,7 @@ export function showUpdateLine() {
       installed: inst.version,
       mode: inst.mode,
       quiet: quiet(),
+      how: inst.mode === 'plugin' ? installHow() : undefined,
     });
     if (n.refresh && U.networkAllowed(process.env))
       U.startRefresh({ spawn, execPath: process.execPath, script: path.join(HERE, 'queue.mjs'), fs, cacheFile: UPDATE_FILE });

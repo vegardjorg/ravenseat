@@ -55,13 +55,15 @@ Ravenseat doesn't replace Claude Code. It provides the persistent coordination l
 so a conflicting merge can stop half done in your checkout), and Windows or Linux. macOS has not been tested yet. If
 you try it, reports of what works and what doesn't are welcome.
 
-**1. Install.** Pick one of these three ways. They do the same thing.
+**1. Install** it in your project (project scope, the recommended default: each project keeps its own version, and a
+project without a queue loads nothing). Pick one of these three ways. They do the same thing.
 
-- **Easiest: let Claude do it.** Paste this into Claude Code (the desktop app or a terminal):
+- **Easiest: let Claude do it.** Open Claude Code in your project (the desktop app or a terminal) and paste this:
 
-  > Install the Ravenseat plugin for me: run `claude plugin marketplace add vegardjorg/ravenseat` and then
-  > `claude plugin install ravenseat@ravenseat`, then `claude plugin marketplace update ravenseat` and
-  > `claude plugin update ravenseat@ravenseat`.
+  > Install the Ravenseat plugin for this project: in this project's folder, run
+  > `claude plugin marketplace add vegardjorg/ravenseat --scope project` and then
+  > `claude plugin install ravenseat@ravenseat --scope project`, then `claude plugin marketplace update ravenseat` and
+  > `claude plugin update ravenseat@ravenseat --scope project`.
 
   Claude shows you the commands and asks before it runs them. You never need to open a terminal yourself.
 
@@ -70,14 +72,15 @@ you try it, reports of what works and what doesn't are welcome.
   - Mac: press Cmd+Space, type `Terminal`, press Enter.
   - Linux: open your Terminal app.
 
-  Paste the first command, press Enter and wait until it is done. Then do the same with each of the others:
+  Go to your project's folder (`cd <your project folder>`). Paste the first command, press Enter and wait until it is
+  done. Then do the same with each of the others:
 
   ```
-  claude plugin marketplace add vegardjorg/ravenseat
+  claude plugin marketplace add vegardjorg/ravenseat --scope project
   ```
 
   ```
-  claude plugin install ravenseat@ravenseat
+  claude plugin install ravenseat@ravenseat --scope project
   ```
 
   ```
@@ -85,16 +88,21 @@ you try it, reports of what works and what doesn't are welcome.
   ```
 
   ```
-  claude plugin update ravenseat@ravenseat
+  claude plugin update ravenseat@ravenseat --scope project
   ```
 
 - **Already in Claude Code in a terminal:** type `/plugin marketplace add vegardjorg/ravenseat`, then
-  `/plugin install ravenseat@ravenseat`. (In the desktop app, `/plugin` only opens the settings page, so use one of
-  the ways above there.)
+  `/plugin install ravenseat@ravenseat` and pick "Install for all collaborators on this repository (project scope)".
+  (In the desktop app, `/plugin` only opens the settings page, so use one of the ways above there.)
 
-What the commands do: the first tells Claude Code where Ravenseat lives (this GitHub repository), the second
-installs it, and the last two fetch the newest copy and update to it. Restart Claude Code if it was open. In the desktop app, start a new session (or restart the app) after
-install or update; a running session keeps the old skills and agents.
+What the commands do: the first tells Claude Code where Ravenseat lives (this GitHub repository) and writes that into
+the project's `.claude/settings.json`, so a teammate who clones the repo is offered it too; the second installs it for
+this project, and the last two fetch the newest copy and update to it. Commit `.claude/settings.json`. Restart Claude
+Code if it was open. In the desktop app, start a new session (or restart the app) after install or update; a running
+session keeps the old skills and agents.
+
+Want it in every project, or only for yourself in a shared repo? See
+[Which scope?](plugin/docs/guide.md#which-scope) in the guide (user and local scope, and moving from a global install).
 
 Had Ravenseat installed before? `install` says it is already installed and keeps the old version. Run the two update
 commands. To check that it worked, `claude plugin list` shows `ravenseat`.

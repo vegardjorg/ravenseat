@@ -6,6 +6,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **The install lines in the README, the guide and INSTALL.md use project scope, the recommended default, and the guide has "Which scope?" (who gets it, which file, committed or not; moving from a global install; turning the global copy off in one project). `ravenseat setup` names the scope it runs from, and from user scope says in one INFO line that project scope is recommended.** No setting: setup output, stops nothing.
+- **The update banner, `ravenseat show` and `ravenseat doctor` build the update command from where the plugin was read: a pin-local copy gets `pin-local --refresh` from the newer copy, a project or local install `--scope project|local`; a user install keeps the plain command.** No setting: it follows the install.
+- **`ravenseat pin-local [--dir .ravenseat] [--refresh] [--yes]` keeps a pinned copy of the running plugin in the project without Ravenseat's tests and fixtures, writes a marketplace named `ravenseat-<folder>`, and prints the local-scope commands and the line that turns a global copy off; `.git/info/exclude` only with `--yes`.** No setting: manual.
+- **`ravenseat doctor` warns when a user-scope install and a project- or local-scope install are both on for this folder, with both and the exact uninstall or `enabledPlugins` off line.** Rides on `doctor.installCheck` `true`.
 - **`ravenseat plan areas` lists the areas the config no longer has, and `--prune` deletes those no project points at (one the focus names is kept, with the reason).** No setting: manual flag.
 - **`ravenseat project <pid> --rename <new>` moves a project id everywhere (tasks, focus steps, plan entries) and refuses a taken id; `project <pid> --delete` removes one with no tasks, or only cancelled ones, and otherwise refuses with the count.** No setting: manual, undo takes it back.
 - **`ravenseat setup` (also `--dry`) first names a missing git repo, first commit or git identity in one PRECHECK line that asks once; it never runs git init, git config or a commit itself.** No setting: setup output.
