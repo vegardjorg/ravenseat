@@ -13,7 +13,7 @@
 // =============================================================
 'use strict';
 
-const { row, BASIC, onWeakens, WHY_PLANS } = require('./rowKit.js');
+const { row, BASIC, onWeakens, rankWeakens, WHY_PLANS } = require('./rowKit.js');
 
 /** The rows of this area, in the order they are shown. */
 const ROWS = Object.freeze([
@@ -254,6 +254,18 @@ const ROWS = Object.freeze([
   row('share.publicOk', 'private', 'onoff', 'Sharing confirmed for a public repo',
     'Set by share on --public-ok: the owner confirmed sharing in a repo that is public or of unknown visibility. Without it the push guard refuses a commit with the shared files once the repo is no longer known to be private.',
     { edit: 'read' }),
+  // Friction: a commit that tracks a data folder file not shared, or a private path, stops the push and the merge with no
+  // override flag. Stop by default (it keeps your own files out of git); warn prints the same reason and goes on.
+  // The same key as the push side (track swa); the merge side reads it in cli/merge/mergeChecks.mjs.
+  row('share.trackingGuard', 'private', 'choice', 'Stop on queue or private files in git',
+    'A push or merge whose commits track a queue data folder file that is not shared, or a file under privatePaths: stop ' +
+    '(the default, nothing goes in) or warn (the same reason as a warning, and it goes on).', {
+      choices: ['stop', 'warn'],
+      weakens: rankWeakens(['stop', 'warn']),
+      protects: 'Your private files or the queue\'s own files reaching git and then the remote.',
+      whyNot: 'Once pushed, a file stays in the remote\'s history even after the commit is removed.',
+      changes: 'Such a commit is merged or pushed with only a warning. Doctor will report it.',
+    }),
   row('privatePaths', 'private', 'list', 'Private paths',
     'Folders (trailing /) and files of your own that stay out of git: the .gitignore, the push and merge guard and the cloud\'s hidden paths all read this list. { "path": ..., "read": false } also keeps the queue\'s agents from reading it. ravenseat private add|remove|list.',
     { protects: 'Your own private files reaching git, a push or the cloud.' }),

@@ -107,6 +107,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **test:changed gives vitest fewer workers and 120 s timeouts on a busy machine, so load gives fewer false reds.** `testChanged.adaptLoad` `true`.
 - **`ravenseat store` lists the data folder's state files from one register, doctor names unknown entries and orphaned tmp files, and `store sweep --tmp [--dry]` removes the orphans on request.** Display and an explicit command, no setting.
 - **Merge on a PARTIAL delivery can warn instead of stop (the task still stays in review).** `merge.partialStop` `true`; off is a weakened guard.
+- **The merge stop on a commit that tracks a queue data folder file or a private path can warn instead.** `share.trackingGuard` `stop` (the same key as the push side); warn is a weakened guard.
 ### Changed
 - **Missions and fix rounds state requirements, not who checks them: the acceptance block no longer names the gap reviewer, and a test keeps reviewer framing and pressure phrases out of agent-facing texts.** No setting (a repo test).
 - **The mission tells a track to commit as soon as the quick gates are green, before any clean-up, so a working state is never lost.** Mission text only.

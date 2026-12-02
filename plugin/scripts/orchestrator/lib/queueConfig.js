@@ -230,7 +230,7 @@ const STANDARD = Object.freeze({
   // missions, reports, transcript extracts, the owner's answers, locks, evidence, the board key, setup-tips.json).
   // publicOk: the owner confirmed sharing in a public repo or one of unknown visibility (share on --public-ok); without
   // it the push guard refuses while the repo is not known to be private (lib/repoVisibility.js, cached 24 h).
-  share: { queueData: false, include: ['queue.json', 'plans.json'], publicOk: false },
+  share: { queueData: false, include: ['queue.json', 'plans.json'], publicOk: false, trackingGuard: 'stop' },
   // The project's own private folders and files (lib/privatePaths.js, H4): "docs/notes/" or { "path": "...", "read": false }.
   // One list for the .gitignore (setup), the push and merge guard (a commit that tracks something under one is refused),
   // the read guard (read: false: the queue's agents may not read there) and cloudHidden. An empty list is off.

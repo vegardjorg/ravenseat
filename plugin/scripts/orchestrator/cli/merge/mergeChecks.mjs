@@ -260,7 +260,11 @@ export async function mergeChecks() {
         }
       }
       const refused = QS.denyReason({ files: changed, cfg: CONFIG, cache, cli: CLI });
-      if (refused)
+      // Friction: this stops the merge with no override flag. share.trackingGuard "warn" (default "stop", the same key the
+      // push guard reads; a weakened guard doctor names) prints the same reason as one WARNING line and the merge goes on.
+      if (refused && CONFIG.share?.trackingGuard === 'warn')
+        console.log(`WARNING: share.trackingGuard warn: ${id} is merged anyway. ${refused}`);
+      else if (refused)
         die(
           `STOP: ${id} is not merged. ${refused} The commits are the track's: a fix round takes the file out of its branch ` +
             `(${CLI} resume ${id} --reason fix), then ${CLI} receive ${id}. Nothing was done.`,
