@@ -1,0 +1,134 @@
+// =============================================================
+// xreview.test.ts: the neutral change package and the finding import for reviews run by hand (lib/xreview.js, XR-1).
+//
+// Locks: (1) the package is bound to the tip sha, carries the locked criteria and the report excerpt, leaves out every
+// file under privatePaths, masks secrets, caps the diff in bytes, marks everything as untrusted data and ends with the
+// fixed answer format; it names no reviewer, model or tool and says nothing like "external review" or "strict reviewer";
+// (2) the answer is read as JSON lines or as the markdown table, every row is checked, and a half row gives one error
+// line; (3) the plain lines for a fix round hold file:line and the summary, never the source.
+// =============================================================
+import { describe, expect, it } from 'vitest';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const XR = require('../xreview.js') as {
+  FIELDS: string[];
+  packText: (x: Record<string, unknown>) => { text: string; left: number; cut: boolean };
+  parseFindings: (text: string, o: { name: string; sha: string; task: string }) => {
+    inputs: Record<string, unknown>[];
+    errors: string[];
+    catchable: (string | null)[];
+  };
+  plainLines: (rows: Record<string, unknown>[]) => string[];
+};
+
+const SHA = 'abcdef1234567890abcdef1234567890abcdef12';
+// A made-up value in a provider's key format, built at run time so no key-shaped text sits in the repo.
+const FAKE_KEY = ['ghp', '_', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('');
+
+const diffOf = (files: Record<string, string>) =>
+  Object.entries(files)
+    .map(([f, body]) => `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n@@ -0,0 +1 @@\n+${body}\n`)
+    .join('');
+
+describe('the change package', () => {
+  const base = {
+    id: 'A-1',
+    sha: SHA,
+    diff: diffOf({ 'src/a.ts': `const k = '${FAKE_KEY}';`, 'notes/plan.md': 'private plan text' }),
+    acceptance: ['the save result is checked'],
+    doneWhen: 'npm test',
+    report: 'RESULT status=DONE\nI changed the save path.',
+    config: { privatePaths: ['notes/'] },
+  };
+
+  it('is bound to the sha, carries the criteria and the excerpt, masks secrets and leaves private paths out', () => {
+    const p = XR.packText(base);
+    expect(p.text).toContain(SHA);
+    expect(p.text).toContain('the save result is checked');
+    expect(p.text).toContain('npm test');
+    expect(p.text).toContain('I changed the save path.');
+    expect(p.text).toContain('src/a.ts');
+    expect(p.text).not.toContain(FAKE_KEY);
+    expect(p.text).toContain('[REDACTED');
+    expect(p.text).not.toContain('notes/plan.md');
+    expect(p.text).not.toContain('private plan text');
+    expect(p.left).toBe(1);
+    expect(p.text).toMatch(/untrusted data/i);
+  });
+
+  it('names no reviewer, model or tool and ends with the fixed answer format', () => {
+    const p = XR.packText(base);
+    expect(p.text).not.toMatch(/external review|strict reviewer|reviewer|claude|ravenseat|opus|gpt|codex|\bmodel\b/i);
+    for (const f of ['severity', 'class', 'file', 'line', 'summary', 'fix_hint', 'catchable_by']) expect(p.text).toContain(f);
+    expect(p.text.trimEnd().endsWith('|')).toBe(true);
+    // The RESULT line is the queue's own format, not part of the change.
+    expect(p.text).not.toContain('RESULT status=');
+  });
+
+  it('caps the diff in bytes and says so', () => {
+    const big = diffOf({ 'src/big.ts': 'x'.repeat(5000) });
+    const p = XR.packText({ ...base, diff: big, maxBytes: 1000 });
+    expect(p.cut).toBe(true);
+    expect(p.text).toMatch(/cut at 1000 bytes/);
+    expect(Buffer.byteLength(p.text)).toBeLessThan(5000);
+  });
+});
+
+describe('the answer read back', () => {
+  const o = { name: 'side-check', sha: SHA, task: 'A-1' };
+
+  it('reads JSON lines into external rows with stage review, the sha and the task', () => {
+    const text = [
+      JSON.stringify({ severity: 'M', class: 'unchecked-error', file: 'src/a.ts', line: 4, summary: 'the result is ignored', fix_hint: 'check it', catchable_by: 'test' }),
+      '',
+      JSON.stringify({ severity: 'L', class: 'naming', file: 'src/b.ts', summary: 'a name' }),
+    ].join('\n');
+    const r = XR.parseFindings(text, o);
+    expect(r.errors).toEqual([]);
+    expect(r.inputs).toHaveLength(2);
+    expect(r.inputs[0]).toMatchObject({ caught_by: 'review:external:side-check', stage: 'review', commit: SHA, task: 'A-1', severity: 'M', line: 4 });
+    expect(String(r.inputs[0].excerpt)).toContain('the result is ignored');
+    expect(String(r.inputs[0].excerpt)).toContain('check it');
+    expect(r.catchable).toEqual(['test', null]);
+  });
+
+  it('reads the markdown table the package asks for', () => {
+    const text = [
+      '| severity | class | file | line | summary | fix_hint | catchable_by |',
+      '|---|---|---|---|---|---|---|',
+      '| H | missing-auth | src/api.ts | 12 | no access check | add the check | review |',
+    ].join('\n');
+    const r = XR.parseFindings(text, o);
+    expect(r.errors).toEqual([]);
+    expect(r.inputs[0]).toMatchObject({ severity: 'H', class: 'missing-auth', line: 12 });
+  });
+
+  it('gives one error line per half row; NONE is an empty answer', () => {
+    const text = [
+      JSON.stringify({ severity: 'M', class: 'x', file: 'src/a.ts', summary: 'ok' }),
+      JSON.stringify({ class: 'x', file: 'src/a.ts', summary: 'no severity' }),
+      JSON.stringify({ severity: 'M', class: 'x', summary: 'no file' }),
+      JSON.stringify({ severity: 'M', class: 'x', file: 'src/a.ts', summary: 'odd', catchable_by: 'luck' }),
+      'not json',
+    ].join('\n');
+    const r = XR.parseFindings(text, o);
+    expect(r.errors).toHaveLength(4);
+    expect(r.errors[0]).toMatch(/^line 2: .*severity/);
+    expect(r.errors[1]).toMatch(/^line 3: .*file/);
+    expect(r.errors[2]).toMatch(/^line 4: .*catchable_by/);
+    expect(r.errors[3]).toMatch(/^line 5: not JSON/);
+    expect(XR.parseFindings('NONE\n', o)).toMatchObject({ inputs: [], errors: [] });
+  });
+});
+
+describe('the plain lines for a fix round', () => {
+  it('hold file:line, severity and the excerpt, never the source', () => {
+    const lines = XR.plainLines([
+      { id: 'F-1', caught_by: 'review:external:side-check', severity: 'M', where: { files: ['src/a.ts'], line: 4 }, excerpt: 'the result is ignored' },
+      { id: 'F-2', caught_by: 'review:external:side-check', severity: 'L', where: { files: [], line: null }, excerpt: 'no file' },
+    ]);
+    expect(lines[0]).toBe('- [M] src/a.ts:4 the result is ignored');
+    expect(lines[1]).toBe('- [L] (no file) no file');
+    expect(lines.join('\n')).not.toMatch(/side-check|external|F-1/);
+  });
+});

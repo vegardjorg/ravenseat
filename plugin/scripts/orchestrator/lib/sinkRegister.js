@@ -42,6 +42,7 @@ const SINKS = Object.freeze([
   row('log-time.mjs', 'storeText', 'storeText(', "the time log's remark (any agent can pass one)"),
   row('lib/askBundle.js', 'redact', 'redact(', 'the ask bundle: mission, report, handover, transcript tail'),
   row('cli/ask.mjs', 'redact', 'buildBundle(', 'writes the bundle lib/askBundle.js built and redacted'),
+  row('cli/xreview.mjs', 'storeText', 'forStore', 'the change package for a review run by hand: diff and report excerpt, through lib/xreview.js packText'),
   row('lib/findingLog.js', 'redact', 'redact(', 'the finding excerpt (redact plus the secret scan per word; withheld on a hit)'),
   row('lib/failureSignature.js', 'redact', 'redact(', 'the short first error line per red command and CI job'),
   row('lib/ciWatch.js', 'redact', 'redact(', 'the failed CI jobs\' log tail'),

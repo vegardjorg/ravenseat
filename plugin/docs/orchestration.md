@@ -891,6 +891,11 @@ line, or many with `--from <file.jsonl>`) as rows with the source `review:extern
 class and the severity, through the same row form (masking, caps, the rule class). The repeat count and the statistics
 count them like any other row. The name is kept for the owner's statistics only: no text an agent reads (a mission, a
 fix round, a reviewer prompt, a guard proposal, which holds class, area, task ids and paths) is built from the source.
+`ravenseat xreview` wraps this for a review the owner runs by hand: `pack` writes a neutral package bound to the tip sha
+(diff without private paths, masked and capped, the locked criteria, a report excerpt, the fixed answer format; it names
+no reviewer, model or tool), `import` brings the answer back as such rows with stage `review` and that sha, `judge`
+records the owner's verdict as a follow-up row, and `list <id> --fix-file` gives a fix round the findings as plain
+`file:line` lines with no source ([queue.md](queue.md#reviews-you-run-by-hand)).
 
 **The class comes from a rule first.** When a row is made, a rule register (`failure-rules.json` in the plugin) gives
 it a class from what the source already saw, with `class_source: rule`. No agent and no extra run is involved. The

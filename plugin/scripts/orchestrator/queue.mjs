@@ -814,6 +814,14 @@
 //   node scripts/orchestrator/queue.mjs finding log --source external:<name> --stage <s> --severity H|M|L --class <c>
 //        [--file <f>] [--line <n>] [--commit <sha>] [--task <id>] "<summary>"  |  finding log --from <file.jsonl>
 //        (findings from a review run outside Ravenseat, XR-2; a half row refuses the call, nothing written)
+//   node scripts/orchestrator/queue.mjs xreview pack <id> [--out <dir>] [--max-bytes <n>]   (a neutral change package
+//        bound to the branch tip for a review run by hand: diff without privatePaths, masked and capped, the locked
+//        criteria, a report excerpt and the fixed answer format; XR-1, cli/xreview.mjs)
+//   node scripts/orchestrator/queue.mjs xreview import <id> --source <name> <file>   (the answer as finding log rows,
+//        review:external:<name>, stage review, the package's sha; a half row refuses the call, nothing written)
+//   node scripts/orchestrator/queue.mjs xreview list [<id>] [--json] [--fix-file <file>]   (packages, imports and
+//        verdicts per task; --fix-file writes plain file:line findings for resume --findings-file)
+//   node scripts/orchestrator/queue.mjs xreview judge <F-id> accepted|false-positive|duplicate   (the owner's verdict)
 //   node scripts/orchestrator/queue.mjs add --file <task.json> --plan <PL-id>   (links tasks without their own `plan` to
 //        the plan entry; an unknown or merged entry is refused, the project is taken from the entry when missing, and the entry
 //        becomes in-queue automatically. The field `plan` can also be in the file, and is set on existing tasks with edit-many.)
@@ -1024,6 +1032,8 @@ if (command === 'init') {
   (await import('./cli/conflicts.mjs')).cmdConflicts();
 } else if (command === 'finding') {
   (await import('./cli/finding.mjs')).cmdFinding();
+} else if (command === 'xreview') {
+  (await import('./cli/xreview.mjs')).cmdXreview();
 } else if (command === 'trackFile') {
   (await import('./cli/run.mjs')).cmdTrackFile();
 } else if (command === 'fill') {

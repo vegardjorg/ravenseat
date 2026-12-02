@@ -45,6 +45,9 @@
 // The stage of an old row (GF-1 import, setStages) is a follow-up too: { update: 'stage', item: <row id>, stage, time },
 // merged only into a row that has no stage of its own.
 //
+// The owner's verdict on a finding (XR-1, `ravenseat xreview judge`) is a follow-up too: { update: 'verdict', item:
+// <row id>, verdict, time }, the latest one per row merged in as `verdict` (accepted, false-positive or duplicate).
+//
 // READING (read): the current file, or the archives too with includeArchive. A line that is not JSON or not a row is
 // skipped and named in `warnings`; the reader never throws on the file's content. No file yet = no rows.
 //
@@ -105,6 +108,8 @@ const SEVERITIES = Object.freeze(['H', 'M', 'L']);
 const CLASS_SOURCES = Object.freeze(['agent', 'rule', 'signal']);
 const CONFIDENCES = Object.freeze(['high', 'low']);
 const DISPOSITION_KINDS = Object.freeze(['fixed', 'task', 'batch', 'rejected']);
+/** The owner's verdicts on a finding (XR-1): a follow-up row, merged into the row as `verdict`. */
+const VERDICTS = Object.freeze(['accepted', 'false-positive', 'duplicate']);
 /** The reason codes of a `rejected` disposition (section 3). */
 const REJECT_REASONS = Object.freeze(['false-positive', 'pre-existing', 'duplicate', 'wont-fix']);
 /** The red on base verdicts test_added may carry (lib/redOnBase.js verdict, plus `error` when it was not checked). */
@@ -421,6 +426,8 @@ function parseFile(file, out) {
       out.updates.push(v);
     } else if (v && typeof v === 'object' && !Array.isArray(v) && v.update === 'stage' && typeof v.item === 'string') {
       out.stages.push(v);
+    } else if (v && typeof v === 'object' && !Array.isArray(v) && v.update === 'verdict' && typeof v.item === 'string') {
+      out.verdicts.push(v);
     } else if (v && typeof v === 'object' && !Array.isArray(v) && ID.test(String(v.id)) && typeof v.caught_by === 'string') {
       out.rows.push(v);
     } else {
@@ -439,7 +446,7 @@ function parseFile(file, out) {
 function read(root, { since = null, includeArchive = false } = {}) {
   const file = fileOf(root);
   const sinceMs = since == null ? null : typeof since === 'number' ? since : Date.parse(String(since));
-  const out = { rows: [], updates: [], stages: [], warnings: [] };
+  const out = { rows: [], updates: [], stages: [], verdicts: [], warnings: [] };
   // A follow-up is always written after its row, so it sits in the row's file or a newer one: both are read here.
   for (const f of filesToRead(file, { includeArchive, sinceMs: Number.isFinite(sinceMs) ? sinceMs : null })) {
     parseFile(f, out);
@@ -450,11 +457,15 @@ function read(root, { since = null, includeArchive = false } = {}) {
   // The stage follow-ups (GF-1 import) by row id; a stage the row was written with is never replaced.
   const stageOf = new Map();
   for (const u of out.stages) if (STAGES.includes(u.stage)) stageOf.set(u.item, u.stage);
+  // The owner's verdicts (XR-1) by row id; the latest wins.
+  const verdictOf = new Map();
+  for (const u of out.verdicts) if (VERDICTS.includes(u.verdict)) verdictOf.set(u.item, u.verdict);
   const rows = out.rows
     .filter((r) => sinceMs == null || !Number.isFinite(sinceMs) || Date.parse(r.time) >= sinceMs)
     .map((r) => {
       const u = (r.item != null && latest.get(r.item)) || latest.get(r.id);
-      const merged = u ? { ...r, fixed_by: u.fixed_by } : r;
+      let merged = u ? { ...r, fixed_by: u.fixed_by } : r;
+      if (verdictOf.has(r.id)) merged = { ...merged, verdict: verdictOf.get(r.id) };
       return merged.stage == null && stageOf.has(r.id) ? { ...merged, stage: stageOf.get(r.id) } : merged;
     });
   return { rows, warnings: out.warnings };
@@ -480,7 +491,7 @@ function highestId(file) {
 function highestIdByScan(file) {
   const files = [file, ...TA.archives(file).map((a) => a.file).reverse()];
   for (const f of files) {
-    const out = { rows: [], updates: [], stages: [], warnings: [] };
+    const out = { rows: [], updates: [], stages: [], verdicts: [], warnings: [] };
     parseFile(f, out);
     if (out.rows.length) return Math.max(...out.rows.map((r) => Number(ID.exec(r.id)[1])));
   }
@@ -581,6 +592,24 @@ function setStages(root, list, o = {}) {
   return rows.length;
 }
 
+/**
+ * Records the owner's verdict on one finding as a follow-up row (XR-1, `ravenseat xreview judge`); read merges the latest
+ * one per row as `verdict`. Throws on an invalid id or verdict before anything is written.
+ * @param {string} [root]
+ * @param {string} id  the row id (F-<n>)
+ * @param {string} verdict  accepted, false-positive or duplicate
+ * @param {{ now?: number, waitMs?: number }} [o]
+ */
+function setVerdict(root, id, verdict, o = {}) {
+  if (!ID.test(String(id ?? ''))) throw fail('id', 'must be F-<n>');
+  if (!VERDICTS.includes(verdict)) throw fail('verdict', `must be one of ${VERDICTS.join(', ')}`);
+  const now = o.now ?? Date.now();
+  const row = { update: 'verdict', item: String(id), verdict, time: utc(now) };
+  const file = fileOf(root);
+  withLock(file, () => require('./store/logBackend.js').append(file, row, { rotate: 'monthly', now }), o.waitMs);
+  return row;
+}
+
 /** Groups rows by a key: { [key]: { total, counts, rows } } (counts = the rows with counts true). */
 function groupBy(rows, keyOf) {
   const out = {};
@@ -606,6 +635,7 @@ module.exports = {
   STAGES,
   SIGNATURE_SOURCES,
   REJECT_REASONS,
+  VERDICTS,
   TEST_VERDICTS,
   FIXED_WITHOUT_TEST,
   normalizeClassFallback,
@@ -617,6 +647,7 @@ module.exports = {
   append,
   setFixedBy,
   setStages,
+  setVerdict,
   byClass,
   byArea,
 };
