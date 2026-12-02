@@ -30,8 +30,9 @@ const ROWS = Object.freeze([
       protects: 'Broken code merged into the base branch, since receive and merge run these commands before it goes in.',
     }),
   row('maxFixRounds', 'gates', 'integer', 'Fix rounds before an owner question',
-    'At this many fix rounds a task becomes an owner question instead of another round.',
-    { protects: 'A task that loops through fix rounds without end instead of coming to you.' }),
+    'At this many fix rounds a task becomes an owner question instead of another round. none = no cap, never asks.',
+    // Friction: the cap stops the rounds with an owner question (exit 8). none (null) turns it off; not a guard, so no weakens.
+    { protects: 'A task that loops through fix rounds without end instead of coming to you.', nullable: true }),
   row('fixPlateau', 'gates', 'onoff', 'Ask when a fix round stalls',
     'Before a fix round, ask when the previous one committed nothing or the check fails the same way.'),
   row('fixRound.continueWithinMin', 'gates', 'integer', 'Continue the agent for a fix round (minutes)',

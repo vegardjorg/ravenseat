@@ -265,6 +265,7 @@ const STANDARD = Object.freeze({
   identity: { allow: [] },
   // The fix-round cap per task (`resume --reason fix`, also the one receive starts after a red done command). At the cap
   // the task becomes an owner question instead of another round. The task field `max_fix_rounds` overrides it.
+  // null (settings set maxFixRounds none) = no cap: the queue never asks (lib/doneCheck.js maxFixRoundsFor).
   maxFixRounds: 3,
   // The fix-round plateau (lib/fixPlateau.js): before a fix round, the owner is asked when the previous fix round
   // committed nothing or the check fails the same way as before it. false = off (only the cap stops the rounds).

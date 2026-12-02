@@ -692,7 +692,8 @@ export function cmdResume() {
         `FIX-ROUND CAP: ${id} has had ${cap.used} fix round(s) (cap ${cap.max}); no new round is started by the queue.\n` +
           `Owner question ${cap.questionId} registered (ravenseat question; blocker owner-question). Ask the owner at the end of the ` +
           `round. The owner's answer allows one more round: ravenseat resolve ${cap.questionId} --answer "…", then ` +
-          `ravenseat resume ${id} --reason fix again. A higher cap: ravenseat edit ${id} --json '{"max_fix_rounds": N}'.`,
+          `ravenseat resume ${id} --reason fix again. A higher cap: ravenseat edit ${id} --json '{"max_fix_rounds": N}'; ` +
+          'no cap for any task: ravenseat settings set maxFixRounds none.',
       );
       process.exit(8);
     }
