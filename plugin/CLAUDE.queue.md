@@ -3,14 +3,13 @@
 Import this file from your project's `CLAUDE.md` with a line `@CLAUDE.queue.md`.
 
 ## Queue and plans
-- Work that is ready to run lives in the queue: `ravenseat show` (start of every session).
-  Plans, ideas and decisions live in the plan register: `ravenseat plan show`.
-- New plan or investigation document: register it in the plan register in the SAME session (`plan new` or add it as a
-  source with `plan edit`).
+- Ready work is in the queue (`ravenseat show`, start of every session); plans, ideas and decisions are in the plan
+  register (`ravenseat plan show`). A new plan or investigation document goes there in the SAME session
+  (`plan new`, or as a source with `plan edit`).
 - Agents only ADD proposals (`ravenseat add`); approving, merging and pushing belong to the orchestrator and the owner.
-- When everything waits on the owner and no agent runs, the orchestrator starts `ravenseat wait` in the background: it exits
-  when the owner acts on the board, which starts the next round, and with exit 11 when a track never started or went
-  silent (`ravenseat show` says what to do). Only while the session is open (also via Remote Control); no tokens while it waits.
+- When everything waits on the owner and no agent runs, start `ravenseat wait` in the background: it exits when the
+  owner acts on the board (the next round), or with exit 11 when a track never started or went silent (`ravenseat show`
+  says what to do). Only while the session is open (Remote Control too); no tokens while it waits.
 - The orchestrator writes no status text between tool calls or after a background notification unless something needs
   the owner; it goes on with the next call (on a pulse tick: `SILENT` gets one line, then stop).
 - Docs in `docs/queue/`: `queue.md`, `plan-register.md`, `orchestration.md`, `board.md`, `mission-template.md`.
@@ -37,8 +36,8 @@ matching skill:
 - "I'll do one myself", "give me something from the queue" → `pick`; "show the board" → `board`.
 - "what about plan X", "update the plan" → `plans`.
 - "add this as a helper agent", "legg til denne som hjelpeagent", "review the helper agent X" → `add-helper`.
-- When a task has been planned and agreed in this chat, offer to add it to the queue in the same turn (one short
-  question), and add it on yes. If the owner has said to always queue planned work, add it without asking and say so.
+- A task planned and agreed in this chat: offer to queue it in the same turn (one short question), add it on yes; if
+  the owner said to always queue planned work, add it without asking and say so.
 Run the `ravenseat` commands yourself; show the owner the result, not the command.
 
 ## Skills
