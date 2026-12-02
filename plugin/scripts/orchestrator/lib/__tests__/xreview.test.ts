@@ -133,6 +133,51 @@ describe('the answer read back', () => {
   });
 });
 
+describe('statistics per source for the owner (item 3)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const S = XR as any;
+  let n = 0;
+  const r = (caught_by: string, o: Record<string, unknown> = {}) => {
+    n += 1;
+    const { file = 'src/a.ts', line = 10, ...rest } = o;
+    return { id: `F-${n}`, caught_by, severity: 'M', class: 'unchecked-error', where: { files: [file], line }, ...rest };
+  };
+
+  it('per source: unique H/M, overlap with another source (same file and class within a few lines), verdicts', () => {
+    const rows = [
+      r('review:external:side-check', { line: 10 }),
+      r('review:reviewer', { line: 12 }),
+      r('review:external:side-check', { file: 'src/b.ts' }),
+      r('review:external:side-check', { file: 'src/c.ts', verdict: 'false-positive' }),
+      r('review:external:side-check', { file: 'src/d.ts', verdict: 'duplicate' }),
+      r('review:external:side-check', { file: 'src/e.ts', severity: 'L' }),
+      r('review:reviewer', { line: 40 }),
+      r('review:reviewer', { class: 'naming', line: 10 }),
+      r('gate'),
+    ];
+    const stats = S.sourceStats(rows, []);
+    const side = stats.find((x: { source: string }) => x.source === 'side-check');
+    const own = stats.find((x: { source: string }) => x.source === 'reviewer');
+    expect(side).toMatchObject({ hm: 4, unique: 2, overlap: 1, falsePositive: 1, duplicate: 1, minutes: null, usd: null });
+    expect(own).toMatchObject({ hm: 3, unique: 2, overlap: 1, falsePositive: 0 });
+    // Only review sources are compared; a gate row is not a source here.
+    expect(stats.map((x: { source: string }) => x.source).sort()).toEqual(['reviewer', 'side-check']);
+  });
+
+  it('time and cost entered by hand are summed beside the counts', () => {
+    const rows = [r('review:external:side-check')];
+    const costs = [
+      { source: 'side-check', minutes: 20, usd: 1.5 },
+      { source: 'side-check', minutes: 10, usd: null },
+      { source: 'other', minutes: 5 },
+    ];
+    const stats = S.sourceStats(rows, costs);
+    expect(stats.find((x: { source: string }) => x.source === 'side-check')).toMatchObject({ minutes: 30, usd: 1.5 });
+    // A source with cost but no findings still shows, with zero counts.
+    expect(stats.find((x: { source: string }) => x.source === 'other')).toMatchObject({ hm: 0, minutes: 5, usd: null });
+  });
+});
+
 describe('the plain lines for a fix round', () => {
   it('hold file:line, severity and the excerpt, never the source', () => {
     const lines = XR.plainLines([

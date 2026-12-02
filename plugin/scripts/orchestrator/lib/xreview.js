@@ -294,4 +294,53 @@ function runs(tasks, rows) {
   });
 }
 
-module.exports = { FIELDS, CATCHABLE, DIFF_MAX_BYTES, REPORT_MAX, NAME, splitDiff, capBytes, packText, parseFindings, plainLines, sourceOf, runs };
+/** Two findings this many lines apart (or both without a line) in the same file and class are the same problem. */
+const NEAR_LINES = 3;
+
+/**
+ * The owner's statistics per review source (`xreview list --sources`): per source the H/M findings, how many of them no
+ * other source also found (unique) and how many another source found too (overlap: the same first file and class within
+ * NEAR_LINES lines), the owner's false-positive and duplicate verdicts, and the time and cost entered by hand
+ * (`xreview cost`). A false positive counts in neither unique nor overlap. Only review sources (review:<type> and
+ * review:external:<name>) are compared; the name is the reviewer type or the external name. For the owner only: no
+ * mission, prompt, proposal or fix file is built from it.
+ * @param {object[]} rows  finding log rows (read merges the verdicts)
+ * @param {{ source: string, minutes: number, usd?: number|null }[]} costs
+ */
+function sourceStats(rows, costs = []) {
+  const nameOf = (r) => {
+    const m = /^review:(?:external:)?(.+)$/.exec(String(r?.caught_by ?? ''));
+    return m ? m[1] : null;
+  };
+  const hm = (Array.isArray(rows) ? rows : []).filter((r) => nameOf(r) && (r.severity === 'H' || r.severity === 'M'));
+  const same = (a, b) => {
+    const fa = a.where?.files?.[0] ?? null;
+    if (!fa || fa !== (b.where?.files?.[0] ?? null) || a.class !== b.class) return false;
+    const la = a.where?.line ?? null;
+    const lb = b.where?.line ?? null;
+    return la == null || lb == null ? la === lb : Math.abs(la - lb) <= NEAR_LINES;
+  };
+  const real = hm.filter((r) => r.verdict !== 'false-positive');
+  const out = new Map();
+  const of = (name) => {
+    if (!out.has(name)) out.set(name, { source: name, hm: 0, unique: 0, overlap: 0, falsePositive: 0, duplicate: 0, minutes: null, usd: null });
+    return out.get(name);
+  };
+  for (const r of hm) {
+    const s = of(nameOf(r));
+    s.hm += 1;
+    if (r.verdict === 'false-positive') s.falsePositive += 1;
+    else if (real.some((x) => x !== r && nameOf(x) !== nameOf(r) && same(x, r))) s.overlap += 1;
+    else s.unique += 1;
+    if (r.verdict === 'duplicate') s.duplicate += 1;
+  }
+  for (const c of Array.isArray(costs) ? costs : []) {
+    if (!c || typeof c.source !== 'string' || !Number.isFinite(c.minutes)) continue;
+    const s = of(c.source);
+    s.minutes = (s.minutes ?? 0) + c.minutes;
+    if (Number.isFinite(c.usd)) s.usd = Math.round(((s.usd ?? 0) + c.usd) * 100) / 100;
+  }
+  return [...out.values()].sort((a, b) => b.hm - a.hm || a.source.localeCompare(b.source));
+}
+
+module.exports = { FIELDS, NEAR_LINES, sourceStats, CATCHABLE, DIFF_MAX_BYTES, REPORT_MAX, NAME, splitDiff, capBytes, packText, parseFindings, plainLines, sourceOf, runs };

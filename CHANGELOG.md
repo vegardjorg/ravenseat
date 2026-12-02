@@ -8,6 +8,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Added
 - **Reviewer FINDING lines can end with `| catchable_by: gate|probe|test|instruction|no`, stored on the finding log row like an imported review's value; a missing one on H/M is a warning only.** `review.catchableBy` `false` (off: prompts unchanged).
 - **An H/M finding marked catchable by a gate, probe or test proposes the gate task for its class and area, and one marked instruction proposes a mission line, under the shared cap and the remembered declines; false-positive and duplicate never count.** Rides on `learning.proposals` `false`.
+- **`ravenseat xreview list --sources` shows per review source the unique H/M findings, the overlap with other sources and the false positives, beside the time and cost you enter with `xreview cost <source> --minutes N [--usd X]`; source names reach no agent.** No setting: manual.
 - **`ravenseat xreview pack <id>` writes a neutral change package for a review you run by hand: bound to the tip sha, private paths left out, secrets masked, diff capped, the locked criteria and the fixed answer format.** No setting: manual.
 - **`ravenseat xreview import <id> --source <name> <file>` brings that answer back as finding log rows (stage review, the package's sha); one half row refuses the whole file.** No setting: manual.
 - **`ravenseat xreview list` shows packages, imports and H/M/L per task, and `xreview judge <F-id>` records your verdict on each finding.** No setting: manual.
