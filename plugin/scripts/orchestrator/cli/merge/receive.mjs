@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, git, HELP, L, MAIN_TREE, MIGR, positional, read, require, val } from '../context.mjs';
-import { attemptRows, gitLarge, gitShowAt, lastTrackReply, missionMark, scratchpadFor, taskAgents, trackReport } from '../tracks.mjs';
+import { attemptRows, gitLarge, gitShowAt, lastTrackReply, missionMark, readTimeLog, scratchpadFor, taskAgents, trackReport } from '../tracks.mjs';
 import { notBuildingLines } from '../notBuilding.mjs';
 import { stopOnDrift, stopOnOwnerRows } from './evidence.mjs';
 import {
@@ -177,10 +177,43 @@ export function receiveIntake() {
   }
   // A weakened setting no setting-weakened row explains: queue.config.json was edited outside the CLI (lib/guardLog.js).
   for (const l of outsideCliLines(`receive ${id}`)) console.log(l);
+  const claims = claimLines({ id, o0, branch, scope, result });
+  for (const l of claims) console.log(l);
   return {
     id, o0, scratch, branch, gi, openQuestion, scope, folder, stat, diff, copy, skipped, attemptLog, trackReply, files,
-    trackFound, reportText, result, asked, suspicious, assumptions,
+    trackFound, reportText, result, asked, suspicious, assumptions, claims,
   };
+}
+
+/**
+ * RA-1 (lib/receiveClaims.js): the RESULT line's gates=OK and probe red then green, and the tests the round added, held
+ * against the track's gate rows in the time log. Read here, before receive runs any gate itself. WARN lines, never a
+ * stop; a read that fails gives none (receiveChecks.claims false: none either).
+ */
+function claimLines({ id, o0, branch, scope, result }) {
+  const RC = require('./lib/receiveClaims.js');
+  if (!RC.setupOf(CONFIG).claims) return [];
+  try {
+    // The round: from the newest fix round's start, else the task's start.
+    const fix = (o0.resumed ?? []).filter((r) => r?.reason === 'fix' && r.time).at(-1);
+    const from = fix?.time ?? o0.started ?? o0.picked_at ?? null;
+    const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+    // The track's commits, newest first, with their committer time and files (a NUL byte starts each commit).
+    const commits = String(gitLarge(['log', '--format=%x00%H %cI', '--name-only', '--no-renames', scope]) ?? '')
+      .split('\0')
+      .map((c) => c.trim().split(/\r?\n/))
+      .filter((c) => c[0])
+      .map(([head, ...files]) => {
+        const [sha, time] = head.split(' ');
+        return { sha, time, files: files.map((f) => f.trim()).filter(Boolean) };
+      });
+    return RC.claimWarnings({
+      id, branch, tip, result, commits, from, to: new Date().toISOString(),
+      rows: readTimeLog({ from }), testPaths: CONFIG.testWeakening?.testPaths ?? [], config: CONFIG,
+    });
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -189,7 +222,7 @@ export function receiveIntake() {
  */
 export function receivePackage({
   id, o0, scratch, branch, scope, folder, stat, diff, copy, skipped, trackReply, files, reportText, result, suspicious,
-  assumptions, gateCheck, doneCheck,
+  assumptions, gateCheck, doneCheck, claims = [],
 }) {
   const OM = require('./lib/ownerMark.js');
   // Nothing automatic looked at this delivery (lib/controls.js). A warning, never a stop; a PARTIAL track runs nothing anyway.
@@ -459,6 +492,8 @@ export function receivePackage({
       // Green, but no tests ran (lib/zeroTests.js packageSection); [] when every green command ran tests.
       zeroTests: ZT.packageSection(zeroTests),
       suspicious: OM.packageSection(suspicious),
+      // RA-1 claims against the time log (lib/receiveClaims.js packageSection); [] when there is nothing to say.
+      claims: require('./lib/receiveClaims.js').packageSection(claims),
       // No rule hit: the section is exactly as before (the package stays byte for byte without a catalog).
       scopeNotes: ruleSection ? [...(scopeFacts.section ?? []), ...ruleSection] : scopeFacts.section,
       // The part of the project catalog that meets the task's files (lib/catalogExcerpt.js, bolk B4), read from the main

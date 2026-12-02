@@ -220,6 +220,13 @@ const ROWS = Object.freeze([
     'The command `qa auto --run` runs, with {refs} and {id}. Empty = qa auto only lists.'),
   row('qa.evidenceLabels', 'tests', 'list', 'Labels that need evidence',
     'Receive warns when a task with one of these labels delivers without evidence.'),
+  // RA-1 (lib/receiveClaims.js). Friction: none. Reads the time log and git log receive already has (0 tokens); WARN
+  // lines and a package section, never a stop. On: a claim with nothing logged behind it is what the reviewer should
+  // see first, and off saves nothing. A display only, so off weakens no guard (receive runs the gates itself anyway).
+  row('receiveChecks.claims', 'tests', 'onoff', "Check the track's claims against the log",
+    'At receive, gates=OK, probe red then green and newly added tests on the RESULT line are held against the ' +
+    "track's gate runs in the time log; each claim with no run behind it is one warning line in the output and the " +
+    'review package. Never a stop. Off: none of it.'),
 
   // ---- 6. Checks tab and learning ----
   // The Checks tab and everything that suggests a guard: the inspection queue, known bugs and the learning loop over the

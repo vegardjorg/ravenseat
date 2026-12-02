@@ -235,7 +235,8 @@ function logRun({ kind, ran, failed, durationSec, exit, timedOut = false, waitSe
     const attempt = TL.gateAttempt(text, { kind, track, branch });
     // A commit made during the run means the run checked neither commit exactly: no sha then.
     const sha = START.sha && head.sha === START.sha ? START.sha : null;
-    const row = TL.gateRow({ track, branch, kind, gates: ran, failed, durationSec, exit, timedOut, attempt, sha, clean: START.clean, waitSec, minFreeMemoryPct, startFreeMemoryPct, flaky, durations, errors });
+    const evidence = evidenceWanted().wanted;
+    const row = TL.gateRow({ track, branch, kind, gates: ran, failed, durationSec, exit, timedOut, attempt, sha, clean: START.clean, waitSec, minFreeMemoryPct, startFreeMemoryPct, flaky, durations, errors, evidence });
     TL.appendRows(file, row);
     // The finding log (lib/findingSources.js): one row per red command, from the row just built (no extra run). A
     // failed write is one warning on stderr, so the gate's own output and exit code stay as they are. The precheck is

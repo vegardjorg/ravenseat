@@ -527,6 +527,8 @@ function reviewPackageIndex({
   zeroTests = null,
   // Suspicious owner claims in the report (lib/ownerMark.js packageSection), as lines; null = none.
   suspicious = null,
+  // The track's claims against the time log and the fix round limits (lib/receiveClaims.js packageSection); [] = none.
+  claims = null,
   // The reuse and scope facts (lib/scopeNotes.js packageSection), as lines; null = every part is off.
   scopeNotes = null,
   // The excerpt of the project catalog the track's mission had (lib/catalogExcerpt.js, form review), as lines; null =
@@ -577,6 +579,7 @@ function reviewPackageIndex({
   if (Array.isArray(flaky)) lines.push(...flaky);
   if (Array.isArray(zeroTests)) lines.push(...zeroTests);
   if (Array.isArray(suspicious)) lines.push(...suspicious);
+  if (Array.isArray(claims)) lines.push(...claims);
   if (Array.isArray(scopeNotes)) lines.push(...scopeNotes);
   if (Array.isArray(catalog)) lines.push(...catalog);
   if (assumptions)
