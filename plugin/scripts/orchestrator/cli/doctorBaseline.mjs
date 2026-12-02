@@ -498,16 +498,23 @@ export function checkGates() {
   const n = (Array.isArray(g.quick) ? g.quick.length : 0) + (Array.isArray(g.full) ? g.full.length : 0);
   if (!n) return gateLines(g, n);
   const commands = [...new Set([...(g.quick ?? []), ...(g.full ?? [])].filter((c) => typeof c === 'string'))];
-  return [...gateLines(g, n), ...gateProgramLines(commands)];
+  const unrunnable = unrunnableGates(commands);
+  return [...gateLines(g, n, unrunnable), ...gateProgramLines(unrunnable)];
 }
 
 /**
- * A gate whose program is not installed (red team scenario 14): `pytest -q` without pytest on PATH is red on every run.
- * WARN, not FAIL: the agents run the gates with Claude Code's PATH, which may differ from this shell's. Cheap: only a
- * file lookup per program (lib/kickstart.js gatePrograms, programFound); the gate is never run.
+ * The gate commands that cannot run here, with the reason (lib/kickstart.js unrunnableGates). Doctor's gates row and
+ * `ravenseat checks` both read this, so they never disagree about a gate (finding #16). Cheap: package.json and a file
+ * lookup per program; no gate is run.
+ * @param {string[]} commands
  */
-export function gateProgramLines(commands) {
-  const KS = require('./lib/kickstart.js');
+export function unrunnableGates(commands) {
+  let text = null;
+  try {
+    text = fs.readFileSync(path.join(MAIN_TREE, 'package.json'), 'utf8');
+  } catch {
+    /* no package.json: every npm script counts as missing */
+  }
   const isFile = (f) => {
     try {
       return fs.statSync(f).isFile();
@@ -524,7 +531,17 @@ export function gateProgramLines(commands) {
     resolve: path.resolve,
     delimiter: path.delimiter,
   };
-  const missing = KS.gatePrograms(commands).filter((p) => !KS.programFound(p, o));
+  return require('./lib/kickstart.js').unrunnableGates(commands, text, o);
+}
+
+/**
+ * A gate whose program is not installed (red team scenario 14): `pytest -q` without pytest on PATH is red on every run.
+ * WARN, not FAIL: the agents run the gates with Claude Code's PATH, which may differ from this shell's.
+ * @param {{ kind: string, program?: string, command: string, path?: boolean }[]} unrunnable  from unrunnableGates
+ */
+export function gateProgramLines(unrunnable) {
+  const seen = new Set();
+  const missing = unrunnable.filter((u) => u.kind === 'program' && !seen.has(u.program) && seen.add(u.program));
   if (!missing.length) return [];
   const named = missing.slice(0, 5).map((p) => `${p.program} (in "${p.command}")`);
   return [
@@ -537,7 +554,7 @@ export function gateProgramLines(commands) {
 }
 
 /** The gates line itself: empty lists, a missing package script, or gates that check nothing. */
-function gateLines(g, n) {
+function gateLines(g, n, unrunnable = []) {
   if (n) {
     // A gate that names a script the project does not have is red on every run, so every delivery would look broken.
     const commands = [...new Set([...(g.quick ?? []), ...(g.full ?? [])].filter((c) => typeof c === 'string'))];
@@ -545,9 +562,9 @@ function gateLines(g, n) {
     try {
       text = fs.readFileSync(path.join(MAIN_TREE, 'package.json'), 'utf8');
     } catch {
-      /* no package.json: every npm script counts as missing */
+      /* no package.json: the noOp check below reads no scripts */
     }
-    const missing = require('./lib/kickstart.js').missingScripts(commands, text);
+    const missing = unrunnable.filter((u) => u.kind === 'script').map((u) => u.command);
     if (missing.length)
       return [
         fail(

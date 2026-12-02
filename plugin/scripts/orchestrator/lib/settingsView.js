@@ -39,6 +39,14 @@ const STORE_TEXT = Object.freeze({
 });
 
 /**
+ * The line after a project setting was written (finding #20): "remember to commit" only when git tracks or would
+ * track queue.config.json (setup.mjs gitWouldCommit decides). The board and the help keep STORE_TEXT.config.
+ * @param {boolean} committable
+ */
+const configSavedText = (committable) =>
+  committable ? STORE_TEXT.config : 'Saved for the project (queue.config.json; git ignores it here, so there is nothing to commit)';
+
+/**
  * The segments of a key: walked through STANDARD, so a key under features keeps its dot ("features.plans.legal" gives
  * ["features", "plans.legal"]). A key STANDARD does not have (guidance, checksPanel.mode) is split on its dots.
  */
@@ -95,6 +103,8 @@ function setPath(o, segs, value) {
 function limitStandard(name, config) {
   if (Object.hasOwn(L.DEFAULT_LIMITS, name)) return L.DEFAULT_LIMITS[name];
   if (name === 'minFreeMemoryPct') return config?.loadGuard?.minFreeMemoryPct ?? null;
+  // The config's line, or the built-in default (lib/loadSlots.js), never QUEUE_LOAD_ADAPTIVE (env left out).
+  if (name === 'allSlotsFreeMemoryPct') return require('./loadSlots.js').settingsFrom(config?.loadGuard ?? {}, {}).allSlotsFreeMemoryPct;
   if (name === 'parallelThreshold') return require('./queueDiagnose.js').DEFAULT_THRESHOLD;
   if (name === 'silentMin') return L.SILENT_DEFAULT_MIN;
   if (name === 'noAgentMin') return L.NO_AGENT_GRACE_MIN;
@@ -827,6 +837,7 @@ module.exports = {
   doctorRows,
   historyLines,
   STORE_TEXT,
+  configSavedText,
   pathOf,
   getPath,
   setPath,

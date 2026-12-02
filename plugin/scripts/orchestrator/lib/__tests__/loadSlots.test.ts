@@ -235,6 +235,31 @@ describe('queueLogic with the load', () => {
     expect(show).toMatch(/STARTABLE NOW \(2;/);
     expect(L.summaryView(four(), { load: { freeMemoryPct: 90 }, dailyUsage: 0 }).join('\n')).not.toContain('LOAD:');
   });
+
+  it('the LOAD line says it is "now", not capacity, that other programs use the memory, and names the setting (#17)', () => {
+    if (darwin) return;
+    const show = L.summaryView(four(), { load: { freeMemoryPct: 20 }, dailyUsage: 0 }).join('\n');
+    expect(show).toContain('\n  Now (what free memory allows at this moment), not capacity: other programs use the memory.\n');
+    expect(show).toContain('\n  Setting: allSlotsFreeMemoryPct (ravenseat limit allSlotsFreeMemoryPct <percent|off>).\n');
+    // Each line fits the 110 characters show cuts at, so nothing of the reason is lost.
+    expect(show.split('\n').filter((l) => l.endsWith('…'))).toEqual([]);
+  });
+
+  it('a ready task that waits only on the load gets that as its blocker, in state and show (finding #40)', () => {
+    if (darwin) return;
+    const WAIT = 'ready, waiting on the load guard (free memory 20 %, all slots from 40 %)';
+    // 2 running, 2 of 4 slots at 20 %: no new slot, so every ready task waits on the load.
+    const t = L.state(four(2), 0, { load: { freeMemoryPct: 20 } });
+    expect(t.canStart).toBe(0);
+    expect(t.blocked.map((b: { blockers: string[] }) => b.blockers)).toEqual([[WAIT], [WAIT], [WAIT], [WAIT]]);
+    // One new slot: the task that starts is not blocked, the other three wait on the load.
+    expect(L.state(four(1), 0, { load: { freeMemoryPct: 20 } }).blocked.map((b: { blockers: string[] }) => b.blockers[0])).toEqual([WAIT, WAIT, WAIT]);
+    const show = L.summaryView(four(2), { load: { freeMemoryPct: 20 }, dailyUsage: 0 }).join('\n');
+    expect(show).toContain(`STARTABLE NOW (0):\n  ${WAIT}: A, B, C, D`);
+    // The hard load guard says it too.
+    const full = L.state(four(), 0, { load: { freeMemoryPct: 5 } });
+    expect(full.blocked[0].blockers[0]).toBe('ready, waiting on the load guard (free memory 5 %, below the minimum 10 %: the machine is full)');
+  });
 });
 
 // ---- queue.mjs next and fill against a copy -----------------------------------------------------------------------

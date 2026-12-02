@@ -13,7 +13,7 @@
 
 const { cfg, WEIGHT, costLabel, ageText, isExternalRow, isBatched } = require('./base.js');
 const { stepText } = require('./ranking.js');
-const { budgetGuard, nightGuard, startGuard, loadSlotsFor } = require('./guards.js');
+const { budgetGuard, nightGuard, startGuard, loadSlotsFor, loadWaitText, spaceUse } = require('./guards.js');
 const { batchGroups } = require('./batch.js');
 const { selectNext, state } = require('./select.js');
 // The reviewers (fixed per class and the helper agents) are worked out in ONE place: lib/queueHelpers.js.
@@ -118,7 +118,8 @@ function summaryView(
   const startable = guard ? [] : selectNext(queue, now, { uncommitted, load });
   // Load-aware slots: say why fewer tracks start (only when the load limits them).
   const ls = load && !guard ? loadSlotsFor(queue, load) : null;
-  if (ls?.limited) out.push(cut(`LOAD: ${ls.reason}. Fewer tracks start until the load goes down.`));
+  // Several short lines (LOAD, now/not capacity, setting), each cut on its own (finding #17).
+  if (ls?.limited) for (const l of require('../loadSlots.js').loadLine(ls, spaceUse(queue).agents).split('\n')) out.push(cut(l));
   out.push(
     `STARTABLE NOW (${startable.length}${startable.length ? '; ravenseat fill starts them' : ''}):`,
   );
@@ -132,9 +133,13 @@ function summaryView(
       ),
     );
   }
-  if (guard) out.push(cut(`  ${guard.message}`));
-
+  // A guard message can have several lines (the load guard's now/not capacity lines); each is cut on its own.
   const t = state(queue, dailyUsage, { uncommitted, now, cursor, load });
+  // Ready tasks held back only by the load, by name (finding #40: "STARTABLE NOW (0)" alone gave no reason).
+  const loadWait = loadWaitText(guard, ls, startable.length);
+  const onLoad = loadWait ? t.blocked.filter((b) => b.blockers.length === 1 && b.blockers[0] === loadWait).map((b) => b.id) : [];
+  if (onLoad.length) out.push(cut(`  ${loadWait}: ${onLoad.join(', ')}`));
+  if (guard) for (const l of guard.message.split('\n')) out.push(cut(`  ${l}`));
   // The focus line and the warning (only when a focus is set).
   if (t.focus) {
     out.push(cut(`FOCUS${t.focus.name ? ` "${t.focus.name}"` : ''}: ${t.focus.text}`));

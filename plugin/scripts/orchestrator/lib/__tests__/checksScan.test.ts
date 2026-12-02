@@ -86,6 +86,13 @@ describe('scan', () => {
     expect(placesOf(r, 'dep-updates')).toEqual(['config']);
     expect(placesOf(r, 'hooks')).toEqual(['hook']);
   });
+  it('marks a gate that cannot run, with the reason, and never as in place (finding #16)', () => {
+    const pkg = { 'package.json': JSON.stringify({ scripts: { build: 'vite build' } }) };
+    const unrunnable = [{ command: 'npm test', reason: 'the script is not in package.json' }];
+    const s = scan({ ...fsLike(pkg), gates: { quick: ['npm test', 'npm run lint'] }, unrunnable });
+    const test = s.kinds.find((k: { key: string }) => k.key === 'test');
+    expect(test.places).toEqual([{ where: 'gate', file: 'queue.config.json', job: null, command: 'npm test', notRunnable: 'the script is not in package.json' }]);
+  });
   it('counts `npm run check` as what the script does', () => {
     expect(placesOf(r, 'types')).toContain('ci');
     expect(placesOf(r, 'lint')).toContain('ci');

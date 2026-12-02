@@ -65,9 +65,15 @@ export function cmdLimit() {
   }
   if (name) {
     // Validated under the lock against the limits as they are now (maxDPlus at most maxConcurrent).
+    // The value before (the same one the listing shows), so the change is the first line (finding #21: under load only
+    // THE MACHINE IS FULL and the load history were seen, not whether the limit was set).
+    const SV = require('./lib/settingsView.js');
+    const shown = (queue) => SV.valueOf({ key: `limits.${name}` }, { config: CONFIG, queue });
+    let before;
     const t = edit((queue) => {
       const r = L.parseLimit(name, raw, { ...L.DEFAULT_LIMITS, ...(queue.limits ?? {}) });
       if ('error' in r) die(r.error);
+      before = shown(queue);
       // The weakening rule of `settings set` (cli/settings.mjs): no limit row weakens a guard today, so this passes
       // through, but a limit that gets `weakens` in the registry needs --i-understand --by owner here too.
       const g = guardWeakening(`limits.${name}`, r.val, { queue, raw, confirmWith: `${CLI} limit ${name} ${raw}` });
@@ -75,7 +81,9 @@ export function cmdLimit() {
       queue.limits = { ...(queue.limits ?? {}), [name]: r.val };
       return r;
     });
-    console.log(`${name} = ${L.limitText(name, t.val)}`);
+    const was = L.limitText(name, before);
+    const now = L.limitText(name, t.val);
+    console.log(was === now ? `${name}: ${now} (unchanged)` : `${name}: ${was} -> ${now}`);
   }
   const queue = read();
   const g = { ...L.DEFAULT_LIMITS, ...(queue.limits ?? {}) };
@@ -84,6 +92,9 @@ export function cmdLimit() {
   console.log(`  ${'parallelThreshold'.padEnd(14)} ${D.thresholdFor(queue)}`);
   // The load limit (machine memory; the queue's value, otherwise queue.config.json) and the measurement now.
   console.log(`  ${'minFreeMemoryPct'.padEnd(14)} ${L.limitText('minFreeMemoryPct', L.minFreeMemoryFor(queue))}`);
+  // The free memory at which all slots open (finding #40): the queue's value, otherwise queue.config.json, otherwise 40.
+  const allSlots = require('./lib/settingsView.js').valueOf({ key: 'limits.allSlotsFreeMemoryPct' }, { config: CONFIG, queue });
+  console.log(`  ${'allSlotsFreeMemoryPct'.padEnd(14)} ${L.limitText('allSlotsFreeMemoryPct', allSlots)}`);
   // The silence limit for running tracks (SILENT; 0 = off).
   const silentMin = L.silentMinFor(queue);
   console.log(`  ${'silentMin'.padEnd(14)} ${silentMin > 0 ? `${silentMin} min` : 'off'}`);

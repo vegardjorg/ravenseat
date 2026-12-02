@@ -41,7 +41,7 @@ import { fileURLToPath } from 'node:url';
 import { a, CONFIG, CLI, die, edit, FILE, FOLDER, KK, LM, MAIN_TREE, read, require } from './context.mjs';
 import { addTask, ensureProject, PROJECT, readFacts } from './kickstart.mjs';
 import { ciParityFacts, guardById, guardRecord, guardsBoard, ledgerScan } from './inspection.mjs';
-import { allowlistFacts, broadFacts, gitignoreFacts, lockfileFacts, mcpFacts } from './doctorBaseline.mjs';
+import { allowlistFacts, broadFacts, gitignoreFacts, lockfileFacts, mcpFacts, unrunnableGates } from './doctorBaseline.mjs';
 import { guardWeakening, trackBranchHere } from './settings.mjs';
 import { enableShare } from './share.mjs';
 import { keepAsNotBuilding, keepRefused } from './notBuilding.mjs';
@@ -252,7 +252,10 @@ function makeReport(queue) {
   const packs = packFacts({ exists, read: readFile, list });
   const catalog = CATALOG.loadCatalog({ builtin: BUILTIN, own: OWN });
   const precision = precisionFacts(queue, catalog);
-  const found = SCAN.scan({ exists, read: readFile, list, gates: CONFIG.gates, checks: facts.checks, migrationsFolder: CONFIG.migrations?.folder ?? null });
+  // Doctor's runnable check (cli/doctorBaseline.mjs unrunnableGates): a gate that cannot run is never "In place" (#16).
+  const g = CONFIG.gates ?? {};
+  const gateCommands = [...(Array.isArray(g.quick) ? g.quick : []), ...(Array.isArray(g.full) ? g.full : [])];
+  const found = SCAN.scan({ exists, read: readFile, list, gates: CONFIG.gates, checks: facts.checks, migrationsFolder: CONFIG.migrations?.folder ?? null, unrunnable: unrunnableGates(gateCommands) });
   const report = CATALOG.buildReport({
     facts: {
       ...facts,
@@ -416,7 +419,7 @@ function printOverview(report) {
     const runs = [c.triggers.length ? `on ${c.triggers.join(', ')}` : '', c.jobs.length ? `jobs: ${c.jobs.join(', ')}` : ''].filter(Boolean).join('; ');
     console.log(`  CI  ${c.host}, ${c.file}${runs ? ` (${runs})` : ''}`);
   }
-  for (const k of report.found.kinds) console.log(`  ${k.title}: ${[...new Set(k.places.map((p) => WHERE[p.where] ?? p.where))].join(', ')}`);
+  for (const line of CATALOG.overviewFound(report.found.kinds, WHERE)) console.log(line);
   const open = report.suggestions.filter((s) => s.state !== 'dismissed');
   console.log('\nSuggestions, most important first');
   if (!open.length) console.log('  None right now.');

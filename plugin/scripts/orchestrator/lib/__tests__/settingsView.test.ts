@@ -43,6 +43,11 @@ describe('the grouping', () => {
     expect(r('push.mode').storeText).toBe('Saved for the project (queue.config.json, remember to commit)');
   });
 
+  it('the saved line says "remember to commit" only when git tracks or would track the file (finding #20)', () => {
+    expect(SV.configSavedText(true)).toBe('Saved for the project (queue.config.json, remember to commit)');
+    expect(SV.configSavedText(false)).toBe('Saved for the project (queue.config.json; git ignores it here, so there is nothing to commit)');
+  });
+
   it('maxDb is left out without a migrations folder', () => {
     expect(keysOf(view({ migrations: false }), 'limits')).not.toContain('limits.maxDb');
     expect(keysOf(view({ migrations: true }), 'limits')).toContain('limits.maxDb');

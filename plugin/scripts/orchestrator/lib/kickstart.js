@@ -225,6 +225,31 @@ function programFound(p, { pathValue = '', pathExt = '', platform = process.plat
     .some((dir) => tryAll(join(dir.replace(/^"|"$/g, ''), p.program)));
 }
 
+/**
+ * The gate commands that cannot run, with the reason: the one runnable check that doctor's gates row and `checks` share
+ * (finding #16: `checks` said "In place" for a gate doctor failed). A command is not runnable when it names a package
+ * script the project does not have (missingScripts) or starts a program that is not found (gatePrograms, programFound).
+ * Pure apart from the injected `isFile` in `programOpts`; nothing is run.
+ * @param {string[]} commands
+ * @param {string|null} packageJson the text of package.json, or null
+ * @param {object} programOpts the options programFound takes
+ * @returns {{ command: string, kind: 'script'|'program', reason: string, program?: string, path?: boolean }[]}
+ */
+function unrunnableGates(commands, packageJson, programOpts) {
+  const list = [...new Set((commands ?? []).filter((c) => typeof c === 'string').map((c) => c.trim()).filter(Boolean))];
+  const scripts = new Set(missingScripts(list, packageJson));
+  const out = [];
+  for (const command of list) {
+    if (scripts.has(command)) {
+      out.push({ command, kind: 'script', reason: 'the script is not in package.json' });
+      continue;
+    }
+    const gone = gatePrograms([command]).find((p) => !programFound(p, programOpts));
+    if (gone) out.push({ command, kind: 'program', reason: `${gone.program} is not found${gone.path ? '' : ' on PATH'}`, program: gone.program, path: gone.path });
+  }
+  return out;
+}
+
 const NEVER_PUSH ='Never push, deploy or change settings on the git host. Report what the owner must do by hand.';
 
 /** The files a first-check task may touch, for the stack that was found (the merge guard protects these otherwise). */
@@ -383,4 +408,4 @@ function steps({ facts, tasks = [] }) {
 /** The first step the owner can act on now, or null when nothing waits. */
 const nextStep = (list) => list.find((s) => s.state === 'next') ?? null;
 
-module.exports = { STATES, detectChecks, gateLists, missingScripts, noOpCommands, gatePrograms, programFound, steps, nextStep, taskFor };
+module.exports = { STATES, detectChecks, gateLists, missingScripts, noOpCommands, gatePrograms, programFound, unrunnableGates, steps, nextStep, taskFor };

@@ -95,7 +95,7 @@ function ramp(value, bad, good, floor, max) {
  *   maxSlots: maxConcurrent. running: agents that already hold a slot. hardMinFreeMemoryPct: the load guard's limit
  *   (null = off; then the memory ramp starts at 0 %). settings: settingsFrom().
  * @returns {{ active: boolean, slots: number, max: number, newSlots: number, limited: boolean,
- *   by: 'memory'|'cpu'|null, reason: string|null, text: string }}
+ *   by: 'memory'|'cpu'|null, reason: string|null, detail?: string, text: string }}
  *   active: the adaptive rule applies (on, and a measurement given). limited: fewer than max. reason: why (only when
  *   limited), e.g. "2 of 5 slots: free memory 18 % (all slots from 40 %)". text: always a short line.
  */
@@ -138,6 +138,11 @@ function loadSlots({ maxSlots, running = 0, load = null, hardMinFreeMemoryPct = 
       ? `free memory ${round1(free)} % (all slots from ${good} %)`
       : `CPU ${round1(busy)} % busy (all slots at or below ${s.allSlotsCpuPct} %)`;
   const reason = `${slots} of ${max} slots: ${why}`;
+  // The same facts as one phrase for a waiting task's marking (finding #40): "free memory 18 %, all slots from 40 %".
+  const detail =
+    by === 'memory'
+      ? `free memory ${round1(free)} %, all slots from ${good} %`
+      : `CPU ${round1(busy)} % busy, all slots at or below ${s.allSlotsCpuPct} %`;
   return {
     active: true,
     slots,
@@ -146,8 +151,22 @@ function loadSlots({ maxSlots, running = 0, load = null, hardMinFreeMemoryPct = 
     limited: true,
     by,
     reason,
+    detail,
     text: reason,
   };
+}
+
+/**
+ * The LOAD line for `show`, `next` and `fill` when the load limits the slots, or null. Two short lines under it say the
+ * number is "now", not the capacity (finding #17, lib/machineAdvice.js), who uses the memory and the setting.
+ * @param {ReturnType<typeof loadSlots>} ls
+ * @param {number} [running] agents that hold a slot now
+ */
+function loadLine(ls, running = 0) {
+  if (!ls?.limited) return null;
+  const MA = require('./machineAdvice.js');
+  const extra = ls.by === 'cpu' ? MA.nowLines('allSlotsCpuPct', running, 'CPU') : MA.nowLines('allSlotsFreeMemoryPct', running);
+  return [`LOAD: ${ls.reason}. Fewer tracks start until the load goes down.`, ...extra.map((l) => `  ${l}`)].join('\n');
 }
 
 /** Sum of the CPU times over all cores: { idle, total } (ms). Same method as bench/lib/loadSampler.js. */
@@ -214,4 +233,4 @@ function measure({ cpu = false, sampleMs = 200, env = process.env.QUEUE_LOAD } =
   return { freeMemoryPct, cpuPct };
 }
 
-module.exports = { DEFAULTS, settingsFrom, cpuOn, ramp, loadSlots, parseOverride, measure, cpuTimes };
+module.exports = { DEFAULTS, settingsFrom, cpuOn, ramp, loadSlots, loadLine, parseOverride, measure, cpuTimes };

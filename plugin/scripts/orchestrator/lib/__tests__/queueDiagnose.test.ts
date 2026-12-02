@@ -57,7 +57,10 @@ type Diagnose = {
 /* eslint-disable @typescript-eslint/no-require-imports */
 const D = require('../queueDiagnose') as {
   DEFAULT_THRESHOLD: number;
-  parallelDiagnose: (queue: Queue, option?: { now?: number }) => Diagnose;
+  parallelDiagnose: (
+    queue: Queue,
+    option?: { now?: number; load?: { freeMemoryPct: number | null; cpuPct: number | null } | null },
+  ) => Diagnose;
   diagnoseLines: (d: Diagnose, option?: { max?: number }) => string[];
   diagnoseFull: (d: Diagnose) => string[];
   parseThreshold: (raw: string) => { val?: number; error?: string };
@@ -424,5 +427,32 @@ describe('parallelDiagnose when nothing can start', () => {
     };
     expect(d.idle).toBe(false);
     expect(d.low).toBe(true);
+  });
+});
+
+// ---- Finding #34: LOW PARALLELISM names the load guard when the load was the limit ----------------------------------
+describe('the load guard as the limit (finding #34)', () => {
+  // The hard limit and the all-slots line in the queue's own limits, so the test never reads queue.config.json.
+  const limits = { maxConcurrent: 3, minFreeMemoryPct: 10, allSlotsFreeMemoryPct: 40 };
+  const q = (): Queue => ({ tasks: [...runningOnes(1), up('B-1'), up('B-2')], limits });
+
+  it('names the load guard (slots and free memory) instead of "no mechanical errors"', () => {
+    const d = D.parallelDiagnose(q(), { now: NOW, load: { freeMemoryPct: 16.5, cpuPct: null } });
+    expect(d.low).toBe(true);
+    const lines = D.diagnoseLines(d).join('\n');
+    expect(lines).toMatch(/load guard is the limit now: 1 of 3 slots \(free memory 16\.5 %, all slots from 40 %\)/);
+    expect(lines).not.toMatch(/No mechanical errors/);
+    expect(D.diagnoseFull(d).join('\n')).toMatch(/load guard is the limit now/);
+  });
+
+  it('names the hard guard when the machine is full', () => {
+    const d = D.parallelDiagnose(q(), { now: NOW, load: { freeMemoryPct: 5, cpuPct: null } });
+    expect(D.diagnoseLines(d).join('\n')).toMatch(/load guard is the limit now: the machine is full, free memory 5 % \(below 10 %\)/);
+  });
+
+  it('says nothing about the load when memory allows all slots, or without a measurement', () => {
+    const free = D.diagnoseLines(D.parallelDiagnose(q(), { now: NOW, load: { freeMemoryPct: 60, cpuPct: null } }));
+    expect(free.join('\n')).not.toMatch(/load guard/);
+    expect(D.diagnoseLines(D.parallelDiagnose(q(), { now: NOW })).join('\n')).not.toMatch(/load guard/);
   });
 });

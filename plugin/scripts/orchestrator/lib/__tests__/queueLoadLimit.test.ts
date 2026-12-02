@@ -83,6 +83,13 @@ describe('loadGuard', () => {
     expect(L.loadGuard(queue, { freeMemoryPct: 15 }).stop).toBe(false);
   });
 
+  it('the full message says it is "now", not capacity, and that other programs use the memory (#17)', () => {
+    const low = L.loadGuard(queueWith({ minFreeMemoryPct: 15 }), { freeMemoryPct: 8.7 });
+    expect(low.message).toContain('THE MACHINE IS FULL now: free memory 8.7 % (below 15 %)');
+    expect(low.message).toContain('\n  Now (what free memory allows at this moment), not capacity: other programs use the memory.\n');
+    expect(low.message).toContain('\n  Setting: minFreeMemoryPct (ravenseat limit minFreeMemoryPct <percent|off>).');
+  });
+
   it('an unknown measurement (null) or no measurement never stops', () => {
     const queue = queueWith({ minFreeMemoryPct: 15 });
     expect(L.loadGuard(queue, { freeMemoryPct: null }).stop).toBe(false);
@@ -148,6 +155,26 @@ describe('queue.mjs: the load guard', () => {
     const off = run(['next'], 'free=1');
     expect(off.code).toBe(0);
     expect(off.out).toContain('A');
+  });
+
+  it('limit <key> <value> prints the change first, also when the machine is full (finding #21)', () => {
+    expect(run(['limit', 'minFreeMemoryPct', '15'], 'free=50').out.split('\n')[0]).toMatch(/^minFreeMemoryPct: (\d+|off) -> 15$/);
+    const r = run(['limit', 'maxConcurrent', '3'], 'free=4');
+    expect(r.code).toBe(0);
+    expect(r.out.split('\n')[0]).toMatch(/^maxConcurrent: \d+ -> 3$/);
+    expect(run(['limit', 'maxConcurrent', '3'], 'free=50').out.split('\n')[0]).toBe('maxConcurrent: 3 (unchanged)');
+  });
+
+  it('limit shows and sets allSlotsFreeMemoryPct, and the queue value moves the slot ramp (finding #40)', () => {
+    expect(run(['limit'], 'free=50').out).toMatch(/allSlotsFreeMemoryPct +(\d+|off)/);
+    expect(run(['limit', 'allSlotsFreeMemoryPct', '15'], 'free=50').out.split('\n')[0]).toMatch(/^allSlotsFreeMemoryPct: (\d+|off) -> 15$/);
+    expect(readQueue().limits?.allSlotsFreeMemoryPct).toBe(15);
+    expect(run(['limit'], 'free=50').out).toMatch(/allSlotsFreeMemoryPct +15/);
+    expect(run(['limit', 'allSlotsFreeMemoryPct', '101'], 'free=50').code).not.toBe(0);
+    // At 16 % free with all slots from 15 %, every slot is open.
+    const q = queueWith({ minFreeMemoryPct: 10, allSlotsFreeMemoryPct: 15 });
+    expect(L.loadSlotsFor(q, { freeMemoryPct: 16 }).limited).toBe(false);
+    expect(L.loadSlotsFor(queueWith({ minFreeMemoryPct: 10, allSlotsFreeMemoryPct: 40 }), { freeMemoryPct: 16 }).limited).toBe(process.platform !== 'darwin');
   });
 
   it('on: next and start give exit 7, show shows the reason, start --force starts', () => {

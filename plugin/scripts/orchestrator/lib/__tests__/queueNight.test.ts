@@ -248,7 +248,7 @@ describe('queue.mjs: nightPause and limit', () => {
     expect(run(['limit', 'nightWindow', windowNow]).code).toBe(0);
     const off = run(['limit', 'nightRun', 'off']);
     expect(off.code).toBe(0);
-    expect(off.out).toContain('nightRun = off');
+    expect(off.out).toContain('nightRun: on -> off');
     const next = run(['next']);
     expect(next.code).toBe(5);
     expect(next.error).toMatch(/Night pause until \d\d:00/);

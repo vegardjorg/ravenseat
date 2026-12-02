@@ -288,7 +288,7 @@ describe('queue.mjs show, state and pulse warn about SILENT (against a temporary
 
     // The limit is shown and can be turned off.
     expect(run('limit').out).toMatch(/silentMin\s+20 min/);
-    expect(run('limit', 'silentMin', '0').out).toContain('silentMin = 0');
+    expect(run('limit', 'silentMin', '0').out).toContain('silentMin: 20 -> 0');
     expect(run('show').out).not.toContain('SILENT');
     run('limit', 'silentMin', '20');
 

@@ -17,7 +17,7 @@ const { conflict, blockers } = require('./conflicts.js');
 const { blockersWithPause, parkedNow, rankingContext, ranking, compareRanking } = require('./ranking.js');
 const { migrBlockText, questionHidden } = require('./questions.js');
 const { uncommittedCollision } = require('./commits.js');
-const { spaceUse, startGuard, loadSlotsFor } = require('./guards.js');
+const { spaceUse, startGuard, loadSlotsFor, loadWaitText } = require('./guards.js');
 const { focusStatus } = require('./focus.js');
 
 /**
@@ -286,7 +286,9 @@ function state(
   const canStart = guard ? [] : selectNext(queue, now, { uncommitted, load });
   // Load-aware slots: why fewer slots are open (only when a measurement was given and the adaptive rule applies).
   const ls = load && !guard ? loadSlotsFor(queue, load) : null;
-  const guardBlocker = guard?.stop === 'dailyBudget' ? 'the daily budget is used up' : guard?.summary;
+  // A ready task held back only by the load says so (finding #40: show --full gave no reason at the waiting task).
+  const loadWait = loadWaitText(guard, ls, canStart.length);
+  const guardBlocker = guard?.stop === 'dailyBudget' ? 'the daily budget is used up' : (loadWait ?? guard?.summary);
   const rk = rankingContext(queue, now);
   const blocked = waiting
     .filter((o) => !canStart.some((k) => k.id === o.id))
@@ -294,9 +296,10 @@ function state(
       const h = blockersWithPause(o, queue, rk);
       const u = h.length ? null : uncommittedCollision(o, uncommitted);
       if (u) h.push(`file ${u.path} is uncommitted in the main tree`);
+      const own = guard ? guardBlocker : loadWait;
       return {
         id: o.id,
-        blockers: guard && !h.length ? [guardBlocker] : h,
+        blockers: own && !h.length ? [own] : h,
       };
     });
   const parked = waiting.filter((o) => parkedNow(o, now)).length;

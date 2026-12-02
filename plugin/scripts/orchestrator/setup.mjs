@@ -147,6 +147,20 @@ export function alreadyIgnored(target, lines) {
   return new Set(plain.filter((l) => hit.has(probe(l))));
 }
 
+/**
+ * Does a change to this file need a commit? True when git tracks it, or when the project's rules would let git track
+ * it (alreadyIgnored, the same check-ignore as above). False outside a git repo. WHY (finding #20): `settings set`
+ * said "remember to commit" for a queue.config.json git ignores. Friction: none, a text only; no setting.
+ * @param {string} target the folder the file is in (or a parent of it)
+ * @param {string} rel the file, relative to `target`, with forward slashes
+ */
+export function gitWouldCommit(target, rel) {
+  const run = (args) => spawnSync('git', ['-C', target, ...args], { stdio: 'ignore', windowsHide: true }).status === 0;
+  if (!run(['rev-parse', '--is-inside-work-tree'])) return false;
+  if (run(['ls-files', '--error-unmatch', '--', rel])) return true;
+  return !alreadyIgnored(target, [rel]).has(rel);
+}
+
 /** Writes the project's .gitignore through gitignoreEdit (unless dry), skipping lines git already ignores. Returns the edit. */
 export function writeGitignore(target, cfg, { dry = false } = {}) {
   const file = path.join(target, '.gitignore');
@@ -836,8 +850,18 @@ if (isMain) {
   for (const n of log.notes) console.log(`  ${n}`);
   for (const n of log.tips) console.log(`  ${n}`);
   // An estimate from cores and memory, only said here; setup never sets maxConcurrent.
+  // The number is the capacity (RAM and CPU); a "now" part is added when free memory is below the all-slots line
+  // (finding #17), so setup and show/next do not seem to disagree.
   const MA = require('./lib/machineAdvice.js');
-  console.log(`  ${MA.setupLine(MA.readMachine())}`);
+  const LSL = require('./lib/loadSlots.js');
+  let allSlotsPct = null;
+  try {
+    allSlotsPct = LSL.settingsFrom(require('./lib/queueConfig.js').config().loadGuard).allSlotsFreeMemoryPct;
+  } catch {
+    allSlotsPct = LSL.DEFAULTS.allSlotsFreeMemoryPct; // no config readable yet: the default line
+  }
+  const freePct = process.platform === 'darwin' ? null : LSL.measure().freeMemoryPct;
+  console.log(`  ${MA.setupLine({ ...MA.readMachine(), freePct, allSlotsPct })}`);
   // A kept copy may be older than the plugin: the mission every agent gets is built from it.
   if (!flags.has('--overwrite') && !flags.has('--update')) {
     const PF = require('./lib/projectFiles.js');

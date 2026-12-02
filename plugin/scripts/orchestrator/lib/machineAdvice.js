@@ -62,28 +62,73 @@ function suggestedTracks({ memGb, cores, freeGb = null, gateQueue = true }) {
 /** The machine as a short phrase: "8 cores, 31.5 GB". */
 const machineText = ({ memGb, cores }) => `${cores} cores, ${memGb} GB`;
 
+// The two words for a parallelism number (finding #17: setup, show, next, machine and doctor said three different
+// things within minutes). Every place that shows such a number says which one it is:
+//   capacity: the fixed estimate from RAM and CPU (suggestedTracks without free memory). It does not move with load.
+//   now:      what free memory allows at this moment (lib/loadSlots.js and the load guard in lib/logic/guards.js).
+// When "now" is lower because of free memory, the text says other programs use the memory and names the setting.
+const CAPACITY_WORDS = 'the fixed estimate from RAM and CPU';
+const NOW_WORDS = 'what free memory allows at this moment';
 /**
- * The row for `ravenseat doctor`: never FAIL, WARN only when maxConcurrent is above the suggestion. It uses memory and
+ * Who uses the memory, and the setting that moves the line, on one line (setup, machine). No setting of its own.
+ * @param {string} setting minFreeMemoryPct or allSlotsFreeMemoryPct
+ * @param {number} [running] agents that hold a slot now; they use memory too
+ */
+function memoryNote(setting, running = 0) {
+  const who = Number(running) > 0 ? `the ${running} running track(s) and other programs use` : 'other programs use';
+  return `${who} the memory; the setting is ${setting} (ravenseat limit ${setting} <percent|off>)`;
+}
+
+/**
+ * The same as two short lines for the LOAD line and the load guard message, which `show` cuts at 110 characters per
+ * line: "Now (...), not capacity: other programs use the memory." and "Setting: <name> (ravenseat limit ...)".
+ * @param {string} setting
+ * @param {number} [running]
+ * @param {string} [what] "memory" or "CPU"
+ */
+function nowLines(setting, running = 0, what = 'memory') {
+  const who = Number(running) > 0 ? 'tracks and other programs use' : 'other programs use';
+  const how = setting === 'allSlotsCpuPct' ? 'loadGuard.allSlotsCpuPct in queue.config.json' : `ravenseat limit ${setting} <percent|off>`;
+  return [`Now (${NOW_WORDS}), not capacity: ${who} the ${what}.`, `Setting: ${setting} (${how}).`];
+}
+
+/** The capacity: the fixed estimate from RAM and CPU, never from free memory. */
+const capacityTracks = ({ memGb, cores, gateQueue = true }) => suggestedTracks({ memGb, cores, gateQueue });
+
+/**
+ * The row for `ravenseat doctor`: never FAIL, WARN only when maxConcurrent is above the capacity. It uses memory and
  * cores, not the free memory, so the row does not change with what runs at the moment.
  * @returns {{ status: 'OK'|'WARN', suggested: number, message: string, fix: string|null }}
  */
 function doctorAdvice({ memGb, cores, maxConcurrent, gateQueue = true, ravenseat = 'ravenseat' }) {
-  const suggested = suggestedTracks({ memGb, cores, gateQueue });
+  const suggested = capacityTracks({ memGb, cores, gateQueue });
   const on = machineText({ memGb, cores });
   if (Number(maxConcurrent) > suggested)
     return {
       status: 'WARN',
       suggested,
-      message: `maxConcurrent ${maxConcurrent} is above the suggested ${suggested} for ${on}. ${WHY}`,
+      message: `maxConcurrent ${maxConcurrent} is above the capacity ${suggested} (${CAPACITY_WORDS}) for ${on}. ${WHY}`,
       fix: `${ravenseat} limit maxConcurrent ${suggested}, or keep it if the load stays fine; ${ravenseat} machine --measure gives a figure for this project`,
     };
-  return { status: 'OK', suggested, message: `${on}: about ${suggested} parallel track(s) fit, maxConcurrent is ${maxConcurrent} (estimate)`, fix: null };
+  return {
+    status: 'OK',
+    suggested,
+    message: `${on}: capacity about ${suggested} parallel track(s), maxConcurrent is ${maxConcurrent} (capacity: ${CAPACITY_WORDS}; free memory now does not change it)`,
+    fix: null,
+  };
 }
 
-/** The line for `ravenseat setup`. freeGb: free memory now (no track runs during setup). */
-function setupLine({ memGb, cores, freeGb = null, gateQueue = true, ravenseat = 'ravenseat' }) {
-  const suggested = suggestedTracks({ memGb, cores, freeGb, gateQueue });
-  return `Machine: ${machineText({ memGb, cores })}: about ${suggested} parallel track(s) fit. ${WHY} Nothing was changed; ${ravenseat} limit maxConcurrent ${suggested} sets it.`;
+/**
+ * The line for `ravenseat setup`: the capacity, and a "now" part when free memory (freePct) is below the line at
+ * which all slots open (allSlotsPct, loadGuard.allSlotsFreeMemoryPct), so fewer tracks start than the capacity says.
+ */
+function setupLine({ memGb, cores, freePct = null, allSlotsPct = null, gateQueue = true, ravenseat = 'ravenseat' }) {
+  const suggested = capacityTracks({ memGb, cores, gateQueue });
+  const low = Number.isFinite(freePct) && Number.isFinite(allSlotsPct) && freePct < allSlotsPct;
+  const now = low
+    ? ` Now (${NOW_WORDS}): free memory ${freePct} % is below the ${allSlotsPct} % at which all slots open, so fewer tracks start now: ${memoryNote('allSlotsFreeMemoryPct')}.`
+    : '';
+  return `Machine: ${machineText({ memGb, cores })}: capacity about ${suggested} parallel track(s) (${CAPACITY_WORDS}). ${WHY}${now} Nothing was changed; ${ravenseat} limit maxConcurrent ${suggested} sets it.`;
 }
 
 /**
@@ -125,4 +170,4 @@ function readMachine(env = process.env.QUEUE_MACHINE) {
   return { memGb: Math.round((os.totalmem() / 1024 ** 3) * 10) / 10, cores };
 }
 
-module.exports = { WHY, suggestedTracks, machineText, doctorAdvice, setupLine, measuredAdvice, parseOverride, readMachine };
+module.exports = { WHY, CAPACITY_WORDS, NOW_WORDS, memoryNote, nowLines, capacityTracks, suggestedTracks, machineText, doctorAdvice, setupLine, measuredAdvice, parseOverride, readMachine };

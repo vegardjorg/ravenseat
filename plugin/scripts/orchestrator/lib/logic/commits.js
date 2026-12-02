@@ -204,9 +204,13 @@ function newCursor(previous, { session, event, now = new Date().toISOString() } 
     if (previous.session_id) m.session_id = previous.session_id;
     if (previous.session_id_time != null) m.session_id_time = previous.session_id_time;
     if (previous.windDown) m.windDown = previous.windDown;
+    if (previous.filled) m.filled = previous.filled;
   } else if (previous) {
     m.session_id_time = Date.parse(now);
   }
+  // Finding #34: the time of the loop's first fill. Before it, pulse and receive do not report LOW PARALLELISM (a loop
+  // that has not filled yet is low by definition, so the paragraph was noise). Kept for the session, reset with it.
+  if (!m.filled && /^fill\b/.test(String(event ?? ''))) m.filled = now;
   return m;
 }
 

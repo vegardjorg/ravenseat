@@ -20,7 +20,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 import {
-  branchFor, CE, CONFIG, CLI, die, edit, FOLDER, G, GIT_ROOT, gitRead, HERE, L, LS, MAIN_TREE, MIGR, missionFile, read, require,
+  branchFor, CE, CONFIG, CLI, die, edit, FOLDER, G, GIT_ROOT, gitRead, HERE, L, LS, MAIN_TREE, measureLoadNow, MIGR, missionFile, read, require,
   TIME_LOG, TK, val, values,
 } from './context.mjs';
 import { missionLinkLines } from './taskLinksCheck.mjs';
@@ -113,20 +113,16 @@ export const blockList = (list) => [...new Set(list.map((h) => `${h.from}–${h.
  * @returns {{ freeMemoryPct: number|null, cpuPct: number|null }}
  */
 export function measureLoad() {
-  let cpu = false;
-  try {
-    cpu = LS.cpuOn(LS.settingsFrom(require('./lib/queueConfig.js').config().loadGuard));
-  } catch {
-    cpu = false;
-  }
-  return LS.measure({ cpu });
+  // The body lives in context.mjs (measureLoadNow), so parallelWarning there can measure without importing this module.
+  return measureLoadNow();
 }
 /** One line when the load limits the slots ("LOAD: 2 of 5 slots: free memory 18 % (all slots from 40 %)."), or null. */
 export function loadSlotsLine(queue, load) {
   if (!load) return null;
   try {
     const ls = L.loadSlotsFor(queue, load);
-    return ls.limited ? `LOAD: ${ls.reason}. Fewer tracks start until the load goes down.` : null;
+    // "now", not capacity, and who uses the memory (lib/loadSlots.js loadLine, finding #17).
+    return LS.loadLine(ls, L.spaceUse(queue).agents);
   } catch {
     return null; // never let the explanation stop a command
   }

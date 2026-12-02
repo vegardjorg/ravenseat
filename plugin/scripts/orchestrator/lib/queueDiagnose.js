@@ -218,7 +218,9 @@ function bottleneckRecommendation(o, queue) {
 /**
  * The diagnosis for low parallelism. Pure: reads the queue, never writes.
  * @param {object} queue the queue
- * @param {{ now?: number }} [option] now = the time (ms) the focus and parking are evaluated against
+ * @param {{ now?: number, load?: { freeMemoryPct?: number|null, cpuPct?: number|null } | null }} [option] now = the
+ * time (ms) the focus and parking are evaluated against; load = the measured load (tracks.mjs measureLoad), which gives
+ * `loadLimit` (finding #34: the load guard's text when the load is what keeps the tracks few, else null)
  * `empty` = no task is waiting to run; then `low` is always false (an empty queue is not an alarm).
  * `idle` = tasks are waiting, but none can start now and no finding would release one (they wait on running work, a
  * limit or a pause); then `low` is false too.
@@ -228,7 +230,7 @@ function bottleneckRecommendation(o, queue) {
  *   command?: string, option?: Array<{ text: string, command?: string }>, recommendation?: string, dep?: string,
  *   sp?: string }> }}
  */
-function parallelDiagnose(queue, { now = Date.now() } = {}) {
+function parallelDiagnose(queue, { now = Date.now(), load = null } = {}) {
   const tasks = (queue?.tasks ?? []).filter((o) => !L.isExternalRow(o));
   const register = queue?.projects ?? {};
   const use = L.spaceUse(queue ?? {});
@@ -498,7 +500,32 @@ function parallelDiagnose(queue, { now = Date.now() } = {}) {
   );
   // Nothing could run: no task can start now and no finding would release one (see RELEASING).
   const idle = !empty && !tasks.some(canStart) && !findings.some((f) => RELEASING.has(f.type));
-  return { activeOnes, max, threshold, share, low: low && !idle, empty, idle, focus: k.applies, findings };
+  return {
+    activeOnes,
+    max,
+    threshold,
+    share,
+    low: low && !idle,
+    empty,
+    idle,
+    focus: k.applies,
+    findings,
+    loadLimit: loadLimitText(queue, load, activeOnes, max),
+  };
+}
+
+/**
+ * Finding #34: when the load guard is what keeps the tracks few, the paragraph says so instead of "no mechanical
+ * errors". The hard guard (minFreeMemoryPct, the machine is full) or the adaptive slots (allSlotsFreeMemoryPct) when
+ * every slot the load leaves open is taken. null without a measurement or when the load is not the limit.
+ */
+function loadLimitText(queue, load, activeOnes, max) {
+  if (!load) return null;
+  const lg = L.loadGuard(queue, load);
+  if (lg.stop) return { text: `the machine is full, ${lg.reasons.join(', ')}`, setting: 'minFreeMemoryPct' };
+  const ls = L.loadSlotsFor(queue, load);
+  if (!ls?.limited || activeOnes < ls.slots) return null;
+  return { text: `${ls.slots} of ${max} slots (${ls.detail})`, setting: 'allSlotsFreeMemoryPct' };
 }
 
 const pst = (x) => `${Math.round(x * 100)} %`;
@@ -512,6 +539,11 @@ function heading(d) {
     `(${pst(d.share)}, threshold ${pst(d.threshold)}).${d.low ? ' Quick diagnosis:' : ''}`
   );
 }
+
+/** The load line (finding #34): the load guard was the limit, not the dependencies. */
+const loadLimitLine = (d) =>
+  `  The load guard is the limit now: ${d.loadLimit.text}. ` +
+  `More tracks start when memory frees up (setting: ravenseat limit ${d.loadLimit.setting}).`;
 
 /** One line for a finding (short paragraph). */
 function findingsLine(f) {
@@ -529,7 +561,9 @@ function diagnoseLines(d, { max = 12 } = {}) {
   if (!d?.low) return [];
   const important = d.findings.filter((f) => !isCleanup(f));
   const out = [heading(d)];
+  if (d.loadLimit) out.push(loadLimitLine(d));
   if (!important.length) {
+    if (d.loadLimit) return out;
     out.push(
       '  No mechanical errors in dependencies or waits. See ravenseat show (limits, conflicts, focus that is waiting).',
     );
@@ -559,6 +593,7 @@ function diagnoseFull(d) {
           ? 'Below the threshold: the paragraph is shown in fill, receive, orchestrator pulse and state (the field parallel).'
           : 'Above the threshold: the paragraph is not shown in fill, receive and pulse.',
   );
+  if (d.loadLimit) out.push(loadLimitLine(d).trim());
   if (!d.findings.length) {
     out.push('No findings.');
     return out;
