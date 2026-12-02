@@ -174,6 +174,11 @@ const ROWS = Object.freeze([
     'set it with ravenseat limit allSlotsFreeMemoryPct <percent|off>.', QUEUE),
   row('loadGuard.minFreeMemoryPct', 'load', 'integer', 'Minimum free memory (%), project',
     'The project default for the hard load limit. Empty = off (the default on macOS, which counts the cache as used).'),
+  // IN-14 (finding #51): the guard stopped everything at 8 % free on a Windows machine with no track running. Friction:
+  // none added, it only lets one track through; default 5 (why: lib/logic/guards.js idleFloorFor).
+  row('loadGuard.idleFloorFreeMemoryPct', 'load', 'integer', 'Free memory floor with no track running (%)',
+    'With no track running, one track may start even below the minimum free memory, unless free memory is below this ' +
+    'floor. Empty = no exception: the minimum stops also when nothing runs.'),
   row('loadGuard.adaptive', 'load', 'onoff', 'Load-aware slots',
     'Above the hard limit, the number of parallel slots follows the load instead of always being the maximum.'),
   row('loadGuard.minSlots', 'load', 'integer', 'Slots at the load limit',

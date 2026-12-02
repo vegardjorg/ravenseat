@@ -256,9 +256,9 @@ describe('queueLogic with the load', () => {
     expect(L.state(four(1), 0, { load: { freeMemoryPct: 20 } }).blocked.map((b: { blockers: string[] }) => b.blockers[0])).toEqual([WAIT, WAIT, WAIT]);
     const show = L.summaryView(four(2), { load: { freeMemoryPct: 20 }, dailyUsage: 0 }).join('\n');
     expect(show).toContain(`STARTABLE NOW (0):\n  ${WAIT}: A, B, C, D`);
-    // The hard load guard says it too.
-    const full = L.state(four(), 0, { load: { freeMemoryPct: 5 } });
-    expect(full.blocked[0].blockers[0]).toBe('ready, waiting on the load guard (free memory 5 %, below the minimum 10 %: the machine is full)');
+    // The hard load guard says it too (4 %: below the idle floor of 5 %, so it stops also with none running, IN-14).
+    const full = L.state(four(), 0, { load: { freeMemoryPct: 4 } });
+    expect(full.blocked[0].blockers[0]).toBe('ready, waiting on the load guard (free memory 4 %, below the minimum 10 %: the machine is full)');
   });
 });
 

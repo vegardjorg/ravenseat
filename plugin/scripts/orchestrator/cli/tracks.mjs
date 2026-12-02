@@ -120,6 +120,9 @@ export function measureLoad() {
 export function loadSlotsLine(queue, load) {
   if (!load) return null;
   try {
+    // IN-14 (#51): below the hard limit with no track running, the guard lets one through; its note says why.
+    const idle = L.loadGuard(queue, load).note;
+    if (idle) return idle;
     const ls = L.loadSlotsFor(queue, load);
     // "now", not capacity, and who uses the memory (lib/loadSlots.js loadLine, finding #17).
     return LS.loadLine(ls, L.spaceUse(queue).agents);

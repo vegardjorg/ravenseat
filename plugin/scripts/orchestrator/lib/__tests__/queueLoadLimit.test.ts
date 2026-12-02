@@ -36,6 +36,8 @@ const L = require('../queueLogic') as {
     load: Load,
   ) => { active: boolean; stop: boolean; reasons?: string[]; summary?: string; message?: string };
   minFreeMemoryFor: (queue: Queue) => number | null;
+  idleFloorFor: () => number | null;
+  loadSlotsFor: (queue: Queue, load: Load) => { limited: boolean; newSlots: number };
   startGuard: (
     queue: Queue,
     dailyUsage?: number,
@@ -62,6 +64,12 @@ const queueWith = (limits: Record<string, number | null> = {}): Queue => ({
   tasks: [task('A')],
   limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 5, ...limits },
 });
+/** The same queue with one track already running (IN-14: the guard only lets one through when none runs). */
+const queueRunning = (limits: Record<string, number | null> = {}): Queue => {
+  const q = queueWith(limits);
+  q.tasks.push({ ...task('R'), status: 'running' });
+  return q;
+};
 
 describe('loadGuard', () => {
   it('default 10 (off on macOS): little memory stops, 10 % or more does not', () => {
@@ -75,7 +83,7 @@ describe('loadGuard', () => {
   });
 
   it('free memory below the limit stops; equal to the limit does not', () => {
-    const queue = queueWith({ minFreeMemoryPct: 15 });
+    const queue = queueRunning({ minFreeMemoryPct: 15 });
     const low = L.loadGuard(queue, { freeMemoryPct: 9.44 });
     expect(low.stop).toBe(true);
     expect(low.message).toContain('THE MACHINE IS FULL');
@@ -83,9 +91,38 @@ describe('loadGuard', () => {
     expect(L.loadGuard(queue, { freeMemoryPct: 15 }).stop).toBe(false);
   });
 
+  // IN-14 (#51): with no track running, the guard lets one through unless free memory is below the idle floor
+  // (loadGuard.idleFloorFreeMemoryPct, default 5).
+  it('8 % free and none running gives one slot, and the note says why (#51)', () => {
+    const queue = queueWith({ minFreeMemoryPct: 10 });
+    const load = { freeMemoryPct: 8 };
+    const g = L.loadGuard(queue, load) as { stop: boolean; note?: string };
+    expect(g.stop).toBe(false);
+    expect(g.note).toContain('no track is running, so one may start');
+    expect(L.startGuard(queue, 0, { load })).toBeNull();
+    expect(L.loadSlotsFor(queue, load).newSlots).toBe(1);
+    expect(L.state(queue, 0, { load }).canStart).toBe(1);
+  });
+
+  it('8 % free with one running gives none (#51)', () => {
+    const queue = queueRunning({ minFreeMemoryPct: 10 });
+    const load = { freeMemoryPct: 8 };
+    expect(L.loadGuard(queue, load).stop).toBe(true);
+    expect(L.startGuard(queue, 0, { load })?.code).toBe(7);
+    expect(L.state(queue, 0, { load }).canStart).toBe(0);
+  });
+
+  it('below the idle floor nothing starts, also with none running (#51)', () => {
+    const queue = queueWith({ minFreeMemoryPct: 10 });
+    expect(L.idleFloorFor()).toBe(5);
+    expect(L.loadGuard(queue, { freeMemoryPct: 4.9 }).stop).toBe(true);
+    expect(L.loadGuard(queue, { freeMemoryPct: 5 }).stop).toBe(false);
+  });
+
   it('the full message says it is "now", not capacity, and that other programs use the memory (#17)', () => {
-    const low = L.loadGuard(queueWith({ minFreeMemoryPct: 15 }), { freeMemoryPct: 8.7 });
-    expect(low.message).toContain('THE MACHINE IS FULL now: free memory 8.7 % (below 15 %)');
+    // 3.7 %: below the idle floor (5 %), so the guard stops with no track running (IN-14).
+    const low = L.loadGuard(queueWith({ minFreeMemoryPct: 15 }), { freeMemoryPct: 3.7 });
+    expect(low.message).toContain('THE MACHINE IS FULL now: free memory 3.7 % (below 15 %)');
     expect(low.message).toContain('\n  Now (what free memory allows at this moment), not capacity: other programs use the memory.\n');
     expect(low.message).toContain('\n  Setting: minFreeMemoryPct (ravenseat limit minFreeMemoryPct <percent|off>).');
   });
@@ -175,6 +212,15 @@ describe('queue.mjs: the load guard', () => {
     const q = queueWith({ minFreeMemoryPct: 10, allSlotsFreeMemoryPct: 15 });
     expect(L.loadSlotsFor(q, { freeMemoryPct: 16 }).limited).toBe(false);
     expect(L.loadSlotsFor(queueWith({ minFreeMemoryPct: 10, allSlotsFreeMemoryPct: 40 }), { freeMemoryPct: 16 }).limited).toBe(process.platform !== 'darwin');
+  });
+
+  it('none running at 8 % free: next proposes one and says why (#51)', () => {
+    expect(run(['limit', 'minFreeMemoryPct', '10'], 'free=50').code).toBe(0);
+    const next = run(['next'], 'free=8');
+    expect(next.code).toBe(0);
+    expect(next.out).toContain('A');
+    expect(next.out).toContain('no track is running, so one may start');
+    expect(run(['next'], 'free=2').code).toBe(7);
   });
 
   it('on: next and start give exit 7, show shows the reason, start --force starts', () => {
