@@ -63,4 +63,18 @@ function filterDoctor(rows, quiet, { all = false } = {}) {
   return { rows: shown, hidden: asked.length - shown.length };
 }
 
-module.exports = { MODES, QUIET_HELPERS, ADVICE_CHECKS, ON_REQUEST_CHECKS, modeOf, isQuiet, readQuiet, checksPanelOn, filterDoctor };
+/**
+ * The doctor rows as text lines, after filterDoctor. A "fix:" line is printed only directly under the row it belongs to
+ * and only for a row that is not OK (finding #29: `OK gates` seemed to carry the CI advice of the `ci` row); a message
+ * with line breaks stays on its row's line, so no text can sit between a row and its fix.
+ */
+function doctorLines(rows) {
+  const out = [];
+  for (const c of rows) {
+    out.push(`${String(c.status).padEnd(4)}  ${String(c.name).padEnd(9)}  ${String(c.message ?? '').replace(/\s*\r?\n\s*/g, ' ')}`);
+    if (c.fix && c.status !== 'OK') out.push(`${' '.repeat(17)}fix: ${String(c.fix).replace(/\s*\r?\n\s*/g, ' ')}`);
+  }
+  return out;
+}
+
+module.exports = { MODES, QUIET_HELPERS, ADVICE_CHECKS, ON_REQUEST_CHECKS, modeOf, isQuiet, readQuiet, checksPanelOn, filterDoctor, doctorLines };

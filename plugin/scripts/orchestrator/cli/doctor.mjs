@@ -1073,10 +1073,8 @@ export async function cmdDoctor() {
   const failed = checks.some((c) => c.status === 'FAIL');
   if (a.includes('--json')) console.log(JSON.stringify({ ok: !failed, checks, advice_hidden: hidden, ...(fixed ? { fixed } : {}) }, null, 2));
   else {
-    for (const c of checks) {
-      console.log(`${c.status.padEnd(4)}  ${c.name.padEnd(9)}  ${c.message}`);
-      if (c.fix) console.log(`${' '.repeat(17)}fix: ${c.fix}`);
-    }
+    // A fix line only under its own row, never under an OK row (lib/guidance.js doctorLines, finding #29).
+    for (const l of require('./lib/guidance.js').doctorLines(checks)) console.log(l);
     const n = (s) => checks.filter((c) => c.status === s).length;
     console.log(`\n${n('OK')} OK, ${n('WARN')} WARN, ${n('INFO')} INFO, ${n('FAIL')} FAIL${failed ? ' (exit 1)' : ''}. ${fixed ? `Changed: ${fixed}.` : 'Nothing was changed.'}`);
     if (hidden) console.log(`${hidden} advice line(s) not shown: guidance is quiet (${CLI} doctor --all shows them).`);
