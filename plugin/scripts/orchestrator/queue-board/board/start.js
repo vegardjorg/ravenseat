@@ -77,14 +77,39 @@ function drawUpdateBanner() {
         }),
       );
     else
+      // IN-13: one action that records setup (POST /api/setup-record, the same write as `ravenseat setup --record`),
+      // and /ravenseat:setup named for a full run. No `setup --settings` here: it could write the committed
+      // settings.json of an owner who keeps Ravenseat local.
       parts.push(
         el('p', {
           class: 'update-banner-title',
           text: n.setupVersion
-            ? `ravenseat ${n.installed} is installed, but the project was last set up for ravenseat ${n.setupVersion}. Run setup again in Claude Code:`
-            : `ravenseat ${n.installed} is installed, but setup has not been recorded for it. Run setup again in Claude Code:`,
+            ? `ravenseat ${n.installed} is installed, but the project was last set up for ravenseat ${n.setupVersion}.`
+            : `ravenseat ${n.installed} is installed, but setup has not been recorded for it.`,
         }),
-        el('ol', { class: 'update-steps' }, updateStep({ text: '', command: 'ravenseat setup --settings' })),
+        el(
+          'ol',
+          { class: 'update-steps' },
+          updateStep({ text: 'For a full run, use this in Claude Code:', command: '/ravenseat:setup' }),
+          el(
+            'li',
+            { class: 'update-step' },
+            el('span', { text: 'Setup already done (for example in the chat)? ' }),
+            el('button', {
+              type: 'button',
+              class: 'button button-outline update-setup-record',
+              text: 'Record setup',
+              title: `Record that this project is set up for ravenseat ${n.installed} (only the setup record; no settings file changes)`,
+              onclick: () =>
+                api('/api/setup-record', {})
+                  .then((r) => {
+                    message(r?.message ?? 'Setup recorded.');
+                    update(true);
+                  })
+                  .catch((e) => message(e.message, true)),
+            }),
+          ),
+        ),
       );
   }
   if (!parts.length) {

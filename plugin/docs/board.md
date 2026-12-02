@@ -804,9 +804,10 @@ directly when the cache is old. The line stays out of `--json` output, agents (t
 (`CI=true`) and hooks, and out of every other command, so agent output stays clean.
 
 Setup after an update (local, no network, also with the check off): `ravenseat setup --settings` records the plugin version
-it set up in `<dataFolder>/setup.json`. When the installed plugin differs from that record, the banner says to run
-`ravenseat setup --settings` again (the status line path holds the plugin version). This notice cannot be closed; it goes
-away once setup has run. If setup was run for a newer plugin than the running board, it says to restart the board.
+it set up in `<dataFolder>/setup.json`, and so does `ravenseat setup --record` (only that file), the last step of
+`/ravenseat:setup`. When the installed plugin differs from that record, the banner names `/ravenseat:setup` for a full run
+and has a **Record setup** button for a setup already done (the same write as `--record`; no settings file changes).
+This notice cannot be closed; it goes away once setup is recorded. If setup was run for a newer plugin than the running board, it says to restart the board.
 
 ## Logo
 

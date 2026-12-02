@@ -204,3 +204,28 @@ describe('the marketplace name', () => {
     expect(market.plugins.map((p: { name: string }) => p.name)).toContain(U.PLUGIN);
   });
 });
+
+// IN-13 #3: the board's "Record setup" (POST /api/setup-record) writes only the setup record, as `ravenseat setup --record`.
+describe('POST /api/setup-record (queue-board/api/settings.mjs)', () => {
+  it('writes <dataFolder>/setup.json with the running version and no settings file', async () => {
+    const target = mkdtempSync(join(tmpdir(), 'queue-setup-record-'));
+    const before = process.env.QUEUE_FOLDER;
+    delete process.env.QUEUE_FOLDER;
+    try {
+      // @ts-expect-error: plain ESM module without types
+      const { settingRoutes } = await import('../../queue-board/api/settings.mjs');
+      let cleared = 0;
+      const routes = settingRoutes({ MAIN_TREE: target, clearQuick: () => cleared++ });
+      const r = routes.setupRecord({}, { no: (message: string) => ({ status: 400, answer: { ok: false, message } }) });
+      const version = JSON.parse(readFileSync(join(__dirname, '..', '..', '..', '..', '.claude-plugin', 'plugin.json'), 'utf8')).version;
+      expect(r.status).toBe(200);
+      expect(r.answer.message).toContain(version);
+      expect(JSON.parse(readFileSync(join(target, 'scripts', '.queue', 'setup.json'), 'utf8')).pluginVersion).toBe(version);
+      expect(existsSync(join(target, '.claude'))).toBe(false);
+      expect(cleared).toBe(1);
+    } finally {
+      if (before !== undefined) process.env.QUEUE_FOLDER = before;
+      rmSync(target, { recursive: true, force: true });
+    }
+  });
+});

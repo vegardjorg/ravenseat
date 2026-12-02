@@ -100,7 +100,7 @@ const ROUTE_CLASS = {
   'GET /api/cloudPackage': 'start', 'GET /api/cloud-bundles': 'start',
   'POST /api/limit': 'settings', 'POST /api/setting': 'settings', 'POST /api/guidance': 'settings',
   'POST /api/helper': 'settings', 'POST /api/helper-add': 'settings', 'POST /api/proposals': 'settings',
-  'POST /api/proposals-undo': 'settings', 'POST /api/update-dismiss': 'settings',
+  'POST /api/proposals-undo': 'settings', 'POST /api/update-dismiss': 'settings', 'POST /api/setup-record': 'settings',
   'GET /api/checks': 'gates', 'POST /api/checks': 'gates', 'GET /api/plan-check': 'gates',
   'POST /api/plan-new': 'project', 'POST /api/plan-source': 'project', 'POST /api/lawyerPackage': 'project',
   'POST /api/plan-capture': 'project', 'POST /api/plan-proposal': 'project',
