@@ -6,6 +6,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **A track that hits the same failure three times with edits between gets one neutral line saying what failed and how often, once per failure, never a stop.** `loopHint.enabled` on, `loopHint.repeats` `3`.
+- **`ravenseat handover write --from <file> [--append]` writes the handover note in a store transaction; the queue and parallel-wave skills use it.**
 - **Doctor, the pulse check and the Checks tab name processes Ravenseat started that outlived their starter or their time budget, with the stop command, and tracks far over their estimate.** `processGuard.sweep` on, `processGuard.autoKill` `false`, `tracks.overtimeFactor` `2`.
 - **`ravenseat secrets scan [--history]` finds keys already in tracked files or old commits, names file, line, rule and a hash, never the value, and changes nothing.** `secretScan.historyDepth` `200`, `secretScan.rescanDays` `14`.
 - **Doctor says when Claude Code's Code Mode is on, and `ravenseat cost` counts REPL calls and the tools inside them on one line.** `codeMode.policy` `warn`; read only, never sets the flag.
@@ -162,6 +164,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Checks: suggestion groups with one card sit side by side and use the width instead of one narrow column.**
 - **A deleted or concurrent `catalog propose` no longer reuses or shares a D-id, concurrent `catalog accept`s keep every record, and two branches never get the same G-id from `guards add`.**
 ### Hardened
+- **ARCHITECTURE says why the merge state and the findings log stay outside the store journal.**
+- **`catalog accept` writes the record and the decision files in one store transaction, record first, and refuses past a commit that stopped part way.**
 - **Two agents whose tools fail at the same moment both keep their row in `tool-trouble.json` (written under the store lock).**
 - **The queue write and `handover archive` commit their files through a journal, so a crash midway is finished or put back by the next command.** `store.journalRecover` `auto`; `store journal drop <id>` sets a failed one aside.
 - **Gate, done and base runs register themselves while they run and carry `RAVENSEAT_TRACK`, and can run at below normal priority.** `processGuard.register` on, `processGuard.lowerPriority` off.

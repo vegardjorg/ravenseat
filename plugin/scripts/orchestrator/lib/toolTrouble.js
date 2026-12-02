@@ -11,6 +11,8 @@
 // THE FILE: <dataFolder>/tool-trouble.json, { "<agent_id>": { denied: [{at, tool}], failed: [{at, tool}] } }. Only the
 // agent id, the tool name and the time are kept: never the reason, the tool input or the error text (they can hold
 // anything the agent read). Events older than WINDOW_MS drop off, and each list keeps the last MAX_EVENTS.
+// THE LOOP (A1, lib/loopHint.js): an agent may also have loop: { "<signature id>": { n, edits, at, hinted } }, the same
+// normalized failure counted with edits between; only the 12-hex id of the signature is kept, not its text.
 //
 // Kept apart from queueLogic.js, so the hook loads next to nothing. Used by: hook-tool-trouble.mjs, queue-board.mjs.
 // Tested in __tests__/queueToolTrouble.test.ts.
@@ -31,6 +33,9 @@ const FAIL_CARD = 3;
 /** The most agents kept in the file (the newest). */
 const MAX_AGENTS = 60;
 
+/** lib/loopHint.js, loaded when first needed. */
+const LH = () => require('./loopHint.js');
+
 const recent = (list, now) =>
   (Array.isArray(list) ? list : []).filter((e) => {
     const t = Date.parse(e?.at ?? '');
@@ -41,8 +46,12 @@ const recent = (list, now) =>
  * The state with one hook event added. Anything that is not a subagent's refusal or failure leaves it as it is.
  * @param {Record<string, {denied?: {at:string,tool:string}[], failed?: {at:string,tool:string}[]}>} state
  * @param {object} input the hook's stdin as sent (read through the adapter's hooks.read)
+ * @param {number} [now]
+ * @param {{ id: string, edits: number, repeats: number }|null} [loop] a failure's signature id with the agent's edit
+ *   count and the threshold (lib/loopHint.js): the agent's `loop` entry for that id is stepped. Only the id, the counts
+ *   and the times are kept, never the error text. Entries go with the agent's events (the same window).
  */
-function record(state, input, now = Date.now()) {
+function record(state, input, now = Date.now(), loop = null) {
   // The payload in the core's names (lib/clients/claude/hookInput.js, through the adapter).
   const h = require('./clients/index.js').clientFor().hooks.read(input);
   const id = h?.agent.id;
@@ -54,10 +63,21 @@ function record(state, input, now = Date.now()) {
   for (const [id, x] of Object.entries(state ?? {})) {
     const d = recent(x?.denied, now);
     const f = recent(x?.failed, now);
-    if (d.length || f.length) out[id] = { denied: d, failed: f };
+    if (!d.length && !f.length) continue;
+    out[id] = { denied: d, failed: f };
+    const lp = LH().prune(x?.loop, now, WINDOW_MS);
+    if (Object.keys(lp).length) out[id].loop = lp;
   }
   const cur = out[agent] ?? { denied: [], failed: [] };
-  cur[kind] = [...cur[kind], { at: new Date(now).toISOString(), tool }].slice(-MAX_EVENTS);
+  const at = new Date(now).toISOString();
+  cur[kind] = [...cur[kind], { at, tool }].slice(-MAX_EVENTS);
+  if (kind === 'failed' && loop && /^[0-9a-f]{12}$/.test(String(loop.id))) {
+    const lp = { ...(cur.loop ?? {}) };
+    const entry = LH().step(lp[loop.id], Number(loop.edits) || 0, loop.repeats, at);
+    delete lp[loop.id];
+    lp[loop.id] = entry; // the newest last, so the cap keeps the newest signatures
+    cur.loop = LH().prune(lp, now, WINDOW_MS);
+  }
   delete out[agent];
   out[agent] = cur; // last written goes last, so the cap keeps the newest agents
   const ids = Object.keys(out);
@@ -93,14 +113,14 @@ const LOCK_WAIT_MS = 4000;
  * as before, without it. Returns the state written, or the one read when nothing changed.
  * @param {string} folder the data folder
  * @param {object} input the hook's stdin as sent
- * @param {{ now?: number, lockWaitMs?: number }} [o]
+ * @param {{ now?: number, lockWaitMs?: number, loop?: { id: string, edits: number, repeats: number }|null }} [o] loop: see record
  */
-function update(folder, input, { now = Date.now(), lockWaitMs = LOCK_WAIT_MS } = {}) {
+function update(folder, input, { now = Date.now(), lockWaitMs = LOCK_WAIT_MS, loop = null } = {}) {
   let ran = false;
   const step = () => {
     ran = true;
     const before = read(folder);
-    const after = record(before, input, now);
+    const after = record(before, input, now, loop);
     if (after !== before) write(folder, after);
     return after;
   };
@@ -158,4 +178,10 @@ function troubleTasks(state, { agentTask, taskOf = () => null, now = Date.now() 
   return out.sort((a, b) => a.id.localeCompare(b.id));
 }
 
-module.exports = { FILE, WINDOW_MS, MAX_EVENTS, FAIL_CARD, record, read, write, update, troubleTasks };
+/** True when this failure crossed the loop threshold just now (the entry's hinted is its own time): give the line once. */
+function loopHintDue(state, agent, id) {
+  const e = state?.[agent]?.loop?.[id];
+  return Boolean(e?.hinted) && e.hinted === e.at;
+}
+
+module.exports = { FILE, WINDOW_MS, MAX_EVENTS, FAIL_CARD, record, read, write, update, troubleTasks, loopHintDue };

@@ -88,7 +88,7 @@ const LIST = [
   { name: 'owner-log', file: 'owner-log.json', writers: ['main'], onCorrupt: 'broken', share: 'never', owner: 'lib/ownerLog.js', lock: 'queue', commitFirst: true, note: 'owner rows the queue recorded (lib/ownerLog.js)' },
   { name: 'owner-mark-key', file: 'owner-mark.key', kind: 'cache', onCorrupt: 'skip', share: 'never', owner: 'lib/ownerMark.js', note: 'the key of the owner mark (lib/ownerMark.js)' },
   // ---- Catalog, ids and guards ---------------------------------------------------------------------------------------
-  { name: 'ledger', file: 'catalog-accepted.json', writers: ['main', 'board'], backup: 'prev', onCorrupt: 'empty', empty: { version: 1, decisions: {} }, note: "the owner's record of accepted design choices (cli/catalog.mjs)" },
+  { name: 'ledger', file: 'catalog-accepted.json', writers: ['main', 'board'], backup: 'prev', onCorrupt: 'empty', empty: { version: 1, decisions: {} }, commitFirst: true, note: "the owner's record of accepted design choices (cli/catalog.mjs)" },
   { name: 'catalog-index', file: 'catalog-index.json', kind: 'cache', writers: ['main', 'track'], note: 'the code index (lib/catalogIndex.js)' },
   { name: 'id-reservations', file: 'id-reservations.json', writers: ['main', 'track'], backup: 'prev', onCorrupt: 'restorePrev', empty: { version: 1, ids: {} }, note: 'the highest id each scheme handed out (store.nextId), so a deleted record never frees its id' },
   { name: 'decisions', root: 'tree', dir: 'docs/queue/catalog/decisions', kind: 'collection', backend: 'file-only', idScheme: 'D', onCorrupt: 'skip', note: 'design choices D-NNNN-<slug>.md, git-tracked' },

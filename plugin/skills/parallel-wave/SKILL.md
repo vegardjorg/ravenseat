@@ -172,7 +172,7 @@ The orchestrator session is compacted instead of rotated: the token cost is abou
 owner work, and running agents belong to the session that started them. At about 300k context `hook-context.mjs`
 offers a ready `/compact keep: …` line. Finish the current step first. After compaction `hook-after-compact.mjs`
 injects a resume instruction and the queue state; resume without waiting. Keep `scripts/.queue/handover-ongoing.md`
-updated after every merge and decision: decisions go to a file at once, that is the quality guard for compaction. At
+updated after every merge and decision with `ravenseat handover write --from <file> [--append]`: decisions go to a file at once, that is the quality guard for compaction. At
 about 350k the hook sets wind-down (no new starts, exit 6) until the owner compacts.
 
 **Emergency rotation** (the session has hung or is broken) needs no quiet window. The new session adopts the tracks

@@ -125,7 +125,8 @@ Follow `parallel-wave` ("Continuous queue") unchanged. Specific to taking over:
   uncommitted.
 - **Running handover note:** keep `scripts/.queue/handover-ongoing.md` up to date after every merge and every owner
   decision (active tasks with branch, worktree and prompt; review packages; open owner questions in plain language;
-  decisions; scratchpad path; next command). Then both compaction and an emergency rotation are cheap. The note has
+  decisions; scratchpad path; next command), with `ravenseat handover write --from <file>` (the whole note) or
+  `--append` (a log entry) rather than editing the file by hand. Then both compaction and an emergency rotation are cheap. The note has
   two parts: a `## Now` section at the top (the current state, at most 40 lines, rewritten in place) and a dated log
   below it. `ravenseat handover archive` moves log entries older than 24 h to `handover-archive/<year-month>.md`; run it
   at every compaction. After compaction only the "Now" part is injected.

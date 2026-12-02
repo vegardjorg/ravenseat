@@ -51,14 +51,17 @@ function usageLimitLines() {
 
 // ---- queue.mjs handover: the ongoing note in two parts ---------------------------------------------------------
 /**
- * `handover archive [--dry]` and `handover now`. The orchestrator edits the note by hand (not under the queue lock); the
- * archive writes the note and its month files in one store transaction (lib/store/index.js), so a crash midway leaves
- * the lines in exactly one place once the journal is finished. The rules live in lib/queueHandover.js.
+ * `handover archive [--dry]`, `handover now` and `handover write --from <file> [--append]`. The orchestrator writes the
+ * note with `handover write` (rest6), through a store transaction on the note, so a write never lands past a commit of
+ * the note that stopped part way; the archive writes the note and its month files in one store transaction
+ * (lib/store/index.js), so a crash midway leaves the lines in exactly one place once the journal is finished. The rules
+ * live in lib/queueHandover.js.
  */
 export function handoverCommand() {
   const sub = a[1];
   const note = path.join(FOLDER, 'handover-ongoing.md');
-  if (sub !== 'archive' && sub !== 'now') die('Use: ravenseat handover <archive [--dry]|now>');
+  if (sub === 'write') return handoverWrite();
+  if (sub !== 'archive' && sub !== 'now') die('Use: ravenseat handover <archive [--dry]|now|write --from <file> [--append]>');
   let text = '';
   try {
     text = fs.readFileSync(note, 'utf8');
@@ -102,6 +105,39 @@ export function handoverCommand() {
       `; the note ${before} -> ${after} lines; "Now" ${r.nowLines ?? '-'} lines (limit ${HO.NOW_MAX_LINES}).`,
   );
   for (const w of r.warnings) console.log(`WARNING: ${w}`);
+}
+/**
+ * `handover write --from <file> [--append]`: the note replaced by the file's text, or the text added at the end on a
+ * line of its own. One store transaction on the 'handover' family, so a commit of the note that stopped part way is
+ * finished first, or (store.journalRecover report) the write refuses with the doctor --fix line. An empty file without
+ * --append is refused: it would empty the note.
+ */
+function handoverWrite() {
+  const from = val('--from');
+  const append = a.includes('--append');
+  if (!from || from.startsWith('--')) die('Use: ravenseat handover write --from <file> [--append]');
+  let add;
+  try {
+    add = fs.readFileSync(path.resolve(from), 'utf8');
+  } catch (e) {
+    die(`Could not read ${from} (${e?.code ?? e?.message ?? e}). Nothing was written.`);
+  }
+  if (!add.trim()) die(`${from} is empty${append ? '' : ': it would empty the note'}. Nothing was written.`);
+  const withEnd = (t) => (t.endsWith('\n') ? t : `${t}\n`);
+  let lines = 0;
+  try {
+    ST.openStore({ folder: FOLDER, journalRecover: CONFIG.store?.journalRecover }).transaction(['handover'], (tx) => {
+      const cur = tx.text('handover') ?? '';
+      const sep = cur && !cur.endsWith('\n') ? '\n' : '';
+      const next = append ? `${cur}${sep}${withEnd(add)}` : withEnd(add);
+      lines = next.replace(/\r\n/g, '\n').split('\n').length - 1;
+      tx.put('handover', next);
+    });
+  } catch (e) {
+    if (e?.code === 'ESTOREJOURNAL') die(e.message.replace(/\bravenseat (?=doctor)/g, `${CLI} `));
+    throw e;
+  }
+  console.log(`handover write: the note ${append ? 'appended to' : 'replaced'} from ${from}; it has ${lines} lines now.`);
 }
 // ---- queue.mjs follow: the "Follow up" entries in <dataFolder>/follow.json under the queue's lock ------------------
 // (FOLLOW_FILE and FOLLOW_REPORTS are defined at the top with the other paths: the dispatch above runs before this line.)

@@ -632,6 +632,11 @@ const STANDARD = Object.freeze({
   // one time log row per delivery and rows in "Decided for you". On by default: read from the diff receive already has,
   // no tokens, never a stop. false = none of it.
   decisionSignals: { enabled: true, deleteMin: 3, bigDiffLines: 300 },
+  // The loop line in a track (A1, lib/loopHint.js, hook-tool-trouble.mjs): the same normalized failure `repeats` times
+  // with file edits between gives the track one neutral additionalContext line, once per failure signature. On by
+  // default: about one line of tokens, only on a loop that costs far more, and it never stops or denies. false = no
+  // line and no edit count.
+  loopHint: { enabled: true, repeats: 3 },
   // The local test run log (scripts/test-runs.mjs, TC-1): one row per `npm run test:changed` and plain `npm test` run in
   // <dataFolder>/test-runs.jsonl (time, mode, picked and total files, run time, exit, test and failed counts), read with
   // `node scripts/test-changed.mjs --stats`. It never leaves the machine and is capped in size; a failure to log never

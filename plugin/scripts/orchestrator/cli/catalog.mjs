@@ -77,8 +77,7 @@ export const catalogDir = (root) => path.join(root, ...C.DIR.split('/'));
 // and the D id scheme. propose reserves its id with store.nextId and accept writes under the store lock, so two at once
 // never share an id or lose a record.
 const ST = require('./lib/store/index.js');
-const FB = require('./lib/store/fileBackend.js');
-const storeAt = (folder = FOLDER) => ST.openStore({ folder, tree: MAIN_TREE });
+const storeAt = (folder = FOLDER) => ST.openStore({ folder, tree: MAIN_TREE, journalRecover: CONFIG.store?.journalRecover });
 
 /** The owner's record of the accepted design choices; a missing or broken file reads as empty. */
 export function readLedger(folder = FOLDER) {
@@ -91,9 +90,13 @@ export function readLedger(folder = FOLDER) {
   }
 }
 
-/** Atomic, keeping catalog-accepted.json.prev of the last good record (the family's backup 'prev'). */
-function writeLedger(ledger) {
-  storeAt().writeJson('ledger', ledger);
+/** The ledger from its text inside a transaction: missing or broken reads as empty, as readLedger does. */
+function ledgerOf(text) {
+  try {
+    return text == null ? C.emptyLedger() : C.parseLedger(text);
+  } catch {
+    return C.emptyLedger();
+  }
 }
 
 /** The tracked paths of a tree, or null when git cannot list them (the path checks are then skipped). */
@@ -421,6 +424,30 @@ function check() {
   if (r.errors.length) process.exit(1);
 }
 
+/**
+ * Finishes a store commit that stopped part way on these families (store.journalRecover auto), then refuses with the
+ * doctor --fix line while one is still open (report, or a recovery that did not get through), as cli/context.mjs does
+ * right after it takes the queue lock (finishStoppedCommits, refuseOpenJournal). A journal nothing can finish any more
+ * lets the command go on (the store warns). Only the check itself failing lets it go on too, with a warning.
+ */
+function settleJournal(families) {
+  const st = storeAt();
+  try {
+    if (CONFIG.store?.journalRecover !== 'report') {
+      for (const x of st.recover(families).results) {
+        const what = `journal ${x.id} (${(x.families ?? []).join(', ')})`;
+        if (x.outcome === 'failed')
+          console.error(`WARNING: a store commit that stopped part way could not be finished (${x.reason}): ${what}. It is kept; ${CLI} doctor shows it.`);
+        else console.error(`NOTE: finished a store commit that stopped part way (${x.outcome === 'back' ? 'put back the state before it' : 'completed'}): ${what}.`);
+      }
+    }
+    st.refuseOpen(families);
+  } catch (e) {
+    if (e?.code === 'ESTOREJOURNAL') die(e.message.replace(/\bravenseat (?=doctor)/g, `${CLI} `));
+    console.error(`WARNING: the store journal could not be checked (${e?.message ?? e}).`);
+  }
+}
+
 function accept() {
   const id = a[2];
   if (!id || id.startsWith('--')) die(USAGE);
@@ -428,6 +455,11 @@ function accept() {
   if (!C.OWNER_BY.has(by))
     die(`${CLI} catalog accept needs --by owner: accepting a design choice is the owner's decision. Nothing was changed.`);
   notFromTrack('accept');
+  // A commit that stopped part way on the ledger or the decision files is settled BEFORE the reads below (fix round 1,
+  // finding 2): the accept text is computed from the decision file read here, so a recovery inside the transaction
+  // would land first and then be written over with content from the half state. Finished here (journalRecover auto),
+  // or the accept refuses here with the doctor --fix line; the transaction then only refuses (pending 'refuse').
+  settleJournal(['decisions', 'ledger']);
   const cat = C.readCatalog(catalogDir(MAIN_TREE));
   const hit = cat.decisions.find((x) => x.decision?.id === id);
   if (!hit) die(`${id} is not in ${C.DIR}/decisions. Nothing was changed.`);
@@ -449,14 +481,21 @@ function accept() {
       old = { ...old, text: s.text };
     } else old = null; // already superseded: nothing to write
   }
-  // Under the store lock, so two accepts at once keep both records: the ledger is read inside the lock, the record is
-  // added and written, then the files. The record first: a file that says accepted with no record reads as unconfirmed,
-  // which is the safe side. The decision files are written atomically (a tmp file and a rename), never half.
-  storeAt().withLock(() => {
-    writeLedger(C.recordAccept(readLedger(), after.decision, { by }));
-    FB.writeText(path.join(catalogDir(MAIN_TREE), 'decisions', hit.name), r.text);
-    if (old) FB.writeText(path.join(catalogDir(MAIN_TREE), 'decisions', old.name), old.text);
-  });
+  // One store transaction (rest6), so two accepts at once keep both records: the ledger is read inside it, the record
+  // is added, and the record and the decision files are committed together, through the store's journal. The record
+  // first: the ledger family is commitFirst (lib/store/families.js), so a file that says accepted with no record reads
+  // as unconfirmed, which is the safe side. A commit that stopped part way on these families is finished first, or
+  // (store.journalRecover report) the accept refuses with the doctor --fix line instead of writing past it.
+  try {
+    storeAt().transaction(['decisions', 'ledger'], (tx) => {
+      tx.put('ledger', C.recordAccept(ledgerOf(tx.text('ledger')), after.decision, { by }));
+      tx.put('decisions', hit.name, r.text);
+      if (old) tx.put('decisions', old.name, old.text);
+    }, { pending: 'refuse' });
+  } catch (e) {
+    if (e?.code === 'ESTOREJOURNAL') die(e.message.replace(/\bravenseat (?=doctor)/g, `${CLI} `));
+    throw e;
+  }
   if (C.isNotBuilding(after.decision))
     console.log(
       `Accepted ${id} as not building (${after.decision.title}). The file says status: not-building; a new proposal with ` +
