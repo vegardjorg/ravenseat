@@ -178,7 +178,7 @@ function updateCommand(f) {
       `claude plugin update ${PLUGIN}@${MARKETPLACE} updates the global install instead)`;
   }
   if (r?.inProject)
-    return `update the copy in ${r.root} (it is read from inside the project; claude plugin update ${PLUGIN}@${MARKETPLACE} updates the global install instead)`;
+    return `update the copy in ${r.root}, which is read from inside the project (claude plugin update ${PLUGIN}@${MARKETPLACE} updates the global install instead)`;
   return `claude plugin update ${PLUGIN}@${MARKETPLACE}, then /reload-plugins`;
 }
 
