@@ -535,6 +535,9 @@ const STANDARD = Object.freeze({
   zones: { detect: true },
   // Read guard (hook-read-guard.mjs): in addition to the built-in lists.
   readGuard: {
+    // false = no read denials at all (auto-loaded files, large and long files) and no read hint; privatePaths read:false
+    // is separate and stays on. On by default: today's behavior.
+    enabled: true,
     agentTypes: [], // more agent types the guard applies to (track, track-d and the reviewers are already included)
     autoLoaded: [], // files Claude Code loads itself and that must never be read with Read
     largeFiles: [], // glob patterns for files that must always be read in excerpts

@@ -350,6 +350,9 @@ function readRules(readGuard, migrations) {
   const largeOnes = list(lv.largeFiles);
   if (migrations?.folder) largeOnes.push(`${norm(migrations.folder).replace(/\/+$/, '')}/*.sql`);
   return {
+    // readGuard.enabled (default true). Friction: the denials cost an agent a Grep round and an excerpt read; false lets
+    // every read through (no auto-loaded floor, no line limits). privatePaths read:false is separate and stays on.
+    enabled: lv.enabled !== false,
     types: new Set([...queueAgentTypes(), ...list(lv.agentTypes)]),
     autoLoaded: [...AUTO_LOADED, ...list(lv.autoLoaded)],
     largeFiles: largeOnes.map(globToRegex),
@@ -386,7 +389,7 @@ const NOT_TEXT = /\.(png|jpe?g|gif|webp|bmp|pdf|ipynb)$/i;
 function assessReading({ agentType, filePath, offset, limit, countLines, maxLines, rules } = {}) {
   if (!agentType || !filePath) return null;
   const r = rules ?? readRules();
-  if (!r.types.has(agentType)) return null;
+  if (r.enabled === false || !r.types.has(agentType)) return null;
   const excerpt = limit != null || offset != null;
   if (isAutoLoaded(filePath, r)) {
     // An excerpt is allowed: a track that will edit the file must have read it (Edit requires that).

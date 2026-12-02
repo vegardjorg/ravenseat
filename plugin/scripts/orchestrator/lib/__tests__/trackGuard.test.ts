@@ -172,6 +172,16 @@ describe('readGuard', () => {
     expect(v({ agentType: 'track', filePath: '/r/a.ts', countLines: 600 })).not.toBeNull();
     expect(v({ agentType: 'track', filePath: '/r/a.ts', countLines: 400 })).toBeNull();
   });
+  // readGuard.enabled (off switch, owner request 02.12): false lets auto-loaded, large and long files through; the
+  // default (no key) still denies them.
+  it('readGuard.enabled false lets every read through, the default still denies', () => {
+    const off = readRules({ enabled: false }, { folder: 'db/migrations' });
+    const v = (a: Record<string, unknown>) => assessReading({ rules: off, ...a });
+    expect(v({ agentType: 'track', filePath: '/r/CLAUDE.md' })).toBeNull();
+    expect(v({ agentType: 'track', filePath: mig, countLines: 900 })).toBeNull();
+    expect(v({ agentType: 'track', filePath: '/r/a.ts', countLines: 5000 })).toBeNull();
+    expect(read({ agentType: 'track', filePath: '/r/a.ts', countLines: 5000 })).not.toBeNull();
+  });
 });
 
 describe('the hooks (smoke test)', () => {
@@ -250,5 +260,21 @@ describe('the hooks (smoke test)', () => {
     });
     expect(s.status).toBe(0);
     expect(s.stdout).toBe('');
+  });
+
+  it('readGuard.enabled false: CLAUDE.md goes through, a privatePaths read:false entry is still denied', () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'trackGuard-off-'));
+    try {
+      const cfg = path.join(d, 'queue.config.json');
+      fs.writeFileSync(cfg, JSON.stringify({ readGuard: { enabled: false }, privatePaths: [{ path: 'secret/', read: false }] }));
+      fs.mkdirSync(path.join(d, 'secret'));
+      fs.writeFileSync(path.join(d, 'secret', 'a.txt'), 'x\n');
+      const env = { QUEUE_ROOT: d, QUEUE_CONFIG: cfg };
+      expect(run('hook-read-guard.mjs', { agent_type: 'track', tool_input: { file_path: path.join(d, 'CLAUDE.md') } }, env).stdout).toBe('');
+      const p = run('hook-read-guard.mjs', { agent_type: 'track', tool_input: { file_path: path.join(d, 'secret', 'a.txt') } }, env);
+      expect(JSON.parse(p.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
+    } finally {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
   });
 });

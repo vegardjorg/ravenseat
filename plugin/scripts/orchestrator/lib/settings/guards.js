@@ -285,6 +285,13 @@ const ROWS = Object.freeze([
       changes: 'Both tasks can start, and the merge no longer stops on a shared_patch path another active task owns. ' +
         'Doctor will report it.',
     }),
+  // Friction: a denial costs the agent a Grep round and an excerpt read instead of one whole Read, and the floor (the
+  // auto-loaded files) and the limits can otherwise only be raised. On by default (today's behavior): it saves context.
+  // Off lets every read through; privatePaths read:false is a separate rule and stays on.
+  row('readGuard.enabled', 'files', 'onoff', 'Read guard',
+    'Track and review agents may not read auto-loaded files again, or large and long files whole. Off: no read denial ' +
+    'and no read hint; private paths closed with "read": false stay closed.',
+    { protects: 'One agent filling its context with a file it already has or a file read whole.' }),
   row('readGuard.agentTypes', 'files', 'list', 'More guarded agent types',
     'More agent types the read guard applies to (tracks and reviewers are always included).'),
   row('readGuard.autoLoaded', 'files', 'list', 'Auto-loaded files',
