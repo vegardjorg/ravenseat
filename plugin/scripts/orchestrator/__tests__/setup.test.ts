@@ -683,6 +683,40 @@ describe('setup.mjs --settings local and --claude-md local', () => {
     expect(JSON.parse(readFileSync(shared(), 'utf8')).autoCompactWindow).toBeDefined();
   });
 
+  // IN-13 #2: plain --settings respects a local choice: the values already in settings.local.json, or local chosen in an
+  // earlier setup (the record), keep it out of the committed settings.json, and the output names the file used.
+  const record = () => join(target, 'scripts', '.queue', 'setup.json');
+
+  it('--settings with the recommended values already in settings.local.json writes no settings.json and says so', () => {
+    mkdirSync(join(target, '.claude'));
+    writeFileSync(local(), JSON.stringify({ worktree: { baseRef: 'head' }, subagentPromptCacheTtl: '1h', autoCompactWindow: 300000, env: { CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '1' } }));
+    const notes = setupProject({ target, settings: true }).notes.join(' | ');
+    expect(existsSync(shared())).toBe(false);
+    expect(notes).toContain('settings: .claude/settings.local.json (the recommended settings are already there)');
+    expect(notes).not.toContain('.claude/settings.json:');
+  });
+
+  it('--settings after local was chosen in an earlier setup writes to settings.local.json, also with nothing set yet', () => {
+    mkdirSync(join(target, 'scripts', '.queue'), { recursive: true });
+    writeFileSync(record(), JSON.stringify({ pluginVersion: '0.1.0', at: '2026-01-01T00:00:00.000Z', settings: 'local' }));
+    const notes = setupProject({ target, settings: true }).notes.join(' | ');
+    expect(existsSync(shared())).toBe(false);
+    expect(JSON.parse(readFileSync(local(), 'utf8')).autoCompactWindow).toBeDefined();
+    expect(notes).toContain('settings: .claude/settings.local.json (local was chosen in an earlier setup)');
+    expect(JSON.parse(readFileSync(record(), 'utf8')).settings).toBe('local');
+  });
+
+  it('--settings local is remembered in the record, and the default path stays the shared file and says so', () => {
+    setupProject({ target, settings: 'local' });
+    expect(JSON.parse(readFileSync(record(), 'utf8')).settings).toBe('local');
+    rmSync(join(target, 'scripts'), { recursive: true, force: true });
+    rmSync(join(target, '.claude'), { recursive: true, force: true });
+    const notes = setupProject({ target, settings: true }).notes.join(' | ');
+    expect(JSON.parse(readFileSync(shared(), 'utf8')).autoCompactWindow).toBeDefined();
+    expect(notes).toContain('.claude/settings.json: added');
+    expect(JSON.parse(readFileSync(record(), 'utf8')).settings).toBe('shared');
+  });
+
   it('--claude-md local writes CLAUDE.local.md and leaves CLAUDE.md alone; either file counts as importing', () => {
     writeFileSync(join(target, 'CLAUDE.md'), '# Project\n');
     const notes = setupProject({ target, claudeMd: 'local' }).notes.join(' | ');

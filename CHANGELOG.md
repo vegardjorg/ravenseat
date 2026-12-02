@@ -147,6 +147,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The done command can be switched off for every task at once (receive and merge say it was skipped).** `doneCheck.enabled` `true`; off is a weakened guard.
 - **The start rule that holds back a task owning a file uncommitted in the main tree can be switched off (next, fill and start).** `start.uncommittedCheck` `true`.
 ### Changed
+- **Plain `ravenseat setup --settings` keeps a local choice: when an earlier setup chose `--settings local` (now kept in the setup record) or the recommended values are already in `.claude/settings.local.json`, it writes there and names the file, never the committed `.claude/settings.json`.** No setting: follows the earlier choice.
 - **Area is the one word: the config keys are `areas` and `projectAreaSuggestion` (the old `modules` and `projectModuleSuggestion` are still read, and doctor names the new key in one INFO row), `plan areas` is the command (`plan modules` still works), and messages say "has no area".** Rows `areas`, `projectAreaSuggestion`; no new switch.
 - **`ravenseat areas` shows one `without-area` entry: an old `without-module` area counts as that group, `plan areas` never creates it, and the stored area and links are kept.** No setting.
 - **The setup smoke test cleans up after itself: it cancels EX-1 and deletes the example project unless you keep it under your own id (`project example --rename`), and says that THE MACHINE IS FULL there means the load limit works.** No setting: setup text.

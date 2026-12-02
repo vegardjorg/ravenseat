@@ -244,7 +244,9 @@ stopped at 400k so a long chat does not keep paying for its whole history; compa
 the message with `continue:` to send it anyway. The limits can be changed with environment
 variables ([orchestration](orchestration.md)).
 
-**After a plugin update.** Run `ravenseat setup --settings` (it refreshes the status line path) and `ravenseat doctor`. The docs and
+**After a plugin update.** Run `ravenseat setup --settings` (it refreshes the status line path) and `ravenseat doctor`. If you keep
+the settings in `.claude/settings.local.json` (an earlier `--settings local`, or the values already there), `--settings` writes
+there too and says so; the committed `.claude/settings.json` is not touched. The docs and
 the mission template in `docs/queue/` are your project's own copies, so an update leaves them as they are, and agents
 keep getting the old instructions. Doctor and setup name the ones that differ. `ravenseat setup --update` merges them three
 ways: a copy you never edited takes the plugin's text, your own edits stay, and edits on both sides in different places are
