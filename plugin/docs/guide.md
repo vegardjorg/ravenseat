@@ -52,8 +52,9 @@ Had Ravenseat installed before? `install` says it is already installed and keeps
 does not refresh the copy it already has. Run the two update commands.
 
 `marketplace add` adds this repository as a place to get plugins from; `install` installs Ravenseat. It then works in the
-terminal and in the Claude desktop app (restart Claude Code if it was open). `claude plugin list` shows it. In the desktop app, start a new session (or restart the app) after install or update;
-a running session keeps the old skills and agents. Inside
+terminal and in the Claude desktop app. `claude plugin list` shows it. After install or update, restart Claude Code in
+a terminal; in the desktop app, start a new session (or restart the app), since a running session keeps the old skills
+and agents. Inside
 Claude Code in a terminal, `/plugin marketplace add vegardjorg/ravenseat` and `/plugin install ravenseat@ravenseat` do
 the same; in the desktop app `/plugin` only opens the plugin settings page, so use the terminal there.
 
@@ -87,7 +88,7 @@ project files older than the plugin, such as the mission template your agents ge
 `ravenseat show` and `ravenseat doctor` say it in one line for those who do not use the board (`ravenseat update dismiss`
 hides a version; turn the check off with `"updates": { "check": false }`, see [board](board.md#update-banner)). To try it without installing:
 `claude --plugin-dir <path-to-this-repo>/plugin`. Keep that copy outside your project if you can; if it sits inside
-the project folder, add that folder (for example `ravenseat/`) to the excludes of your own vitest, jest, eslint and tsc
+the project folder, add that folder (for example `.ravenseat/`) to the excludes of your own vitest, jest, eslint and tsc
 (a wide `include`), or they pick up Ravenseat's own tests and can hang.
 
 Without the plugin system you can copy everything into the project instead ("vendored" install): open Claude Code in
