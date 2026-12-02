@@ -520,6 +520,22 @@ const TRACK_AGENT_TYPES = new Set(['track', 'track-d']);
  */
 const TRACK_HARD_LIMIT = 280_000;
 
+/**
+ * The PARTIAL setting for hook-track-context.mjs: TRACK_CONTEXT_WARNING (tokens) wins; else trackContext.partialK in
+ * queue.config.json (thousand tokens, 0 = off: no PARTIAL at the 2nd compaction or at a hard limit); else 280k.
+ * Friction: PARTIAL ends a track early and costs a resume round; on by default (today's behavior) because a track far
+ * past its window costs much more per turn than a fresh one.
+ * @returns {{ off: boolean, hardLimit: number }}
+ */
+function trackPartial(env = {}, cfg = {}) {
+  const fromEnv = Number(env.TRACK_CONTEXT_WARNING);
+  if (Number.isFinite(fromEnv) && fromEnv > 0) return { off: false, hardLimit: fromEnv };
+  const k = cfg?.trackContext?.partialK;
+  if (k === 0) return { off: true, hardLimit: TRACK_HARD_LIMIT };
+  if (typeof k === 'number' && Number.isFinite(k) && k > 0) return { off: false, hardLimit: k * 1000 };
+  return { off: false, hardLimit: TRACK_HARD_LIMIT };
+}
+
 /** The markers in hook-track-context.mjs's state file (the triggered list). */
 const KEY_COMPACT1 = 'compact1';
 const KEY_PARTIAL = 'partial';
@@ -545,13 +561,15 @@ function assessTrackContext({
   context = null,
   hardLimit = TRACK_HARD_LIMIT,
   triggered = [],
+  partialOff = false,
 } = {}) {
   if (!agentType || !TRACK_AGENT_TYPES.has(agentType)) return null;
   if (partialSaid(triggered)) return null; // PARTIAL is given once; after it no reminder is needed
   const n = Number.isFinite(compactions) && compactions > 0 ? compactions : 0;
   const over =
     typeof context === 'number' && Number.isFinite(context) && hardLimit > 0 && context >= hardLimit;
-  if (n >= 2 || over) {
+  // partialOff (trackContext.partialK 0): never PARTIAL; the first compaction reminder below stays.
+  if (!partialOff && (n >= 2 || over)) {
     const why =
       n >= 2
         ? `You have been compacted ${n} times`
@@ -694,6 +712,7 @@ module.exports = {
   KEY_PARTIAL,
   COMPACT1_MESSAGE,
   partialSaid,
+  trackPartial,
   assessTrackContext,
   PAUSE_THRESHOLD,
   PAUSE_TIP,

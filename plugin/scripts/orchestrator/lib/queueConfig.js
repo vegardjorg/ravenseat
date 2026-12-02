@@ -903,6 +903,9 @@ const STANDARD = Object.freeze({
   // The track end gate (hook-track-end.mjs, SubagentStop): a track with no own commit and no end line is sent back once
   // (one extra turn). false = off.
   trackEnd: { gate: true },
+  // Track PARTIAL (hook-track-context.mjs, contextGuard.trackPartial): at the 2nd compaction or this many thousand
+  // tokens a track is told to deliver PARTIAL. 0 = off. TRACK_CONTEXT_WARNING (tokens) wins.
+  trackContext: { partialK: 280 },
   // The compaction focus (hook-after-compact.mjs as PreCompact, contextGuard.COMPACT_FOCUS): one fixed short text added
   // to every compaction in every session, unless the user typed /compact <focus>. About 175 tokens once per
   // compaction, never a block. false = Claude Code's own summary instruction alone.

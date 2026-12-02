@@ -131,6 +131,12 @@ const ROWS = Object.freeze([
     'A track that stops with no own commit and no RESULT, PARTIAL or REFUSE line is sent back once to finish. Off: it ' +
     'stops as it is and the orchestrator sees the empty delivery.',
     { protects: 'A track that loses the thread after a compaction and stops with nothing delivered.' }),
+  // Friction: PARTIAL ends a track early and costs a resume round. On by default at 280k (today's behavior): a track far
+  // past its window costs much more per turn than a fresh one. TRACK_CONTEXT_WARNING (tokens) wins over the setting.
+  row('trackContext.partialK', 'limits', 'integer', 'Track PARTIAL at (thousand tokens)',
+    'A track is told to deliver PARTIAL at its second compaction or at this context size. 0 = off (no PARTIAL message; ' +
+    'the first compaction reminder stays). The TRACK_CONTEXT_WARNING variable wins.',
+    { protects: 'A track that keeps going far past its context window, where every turn costs much more.' }),
 
   // ---- 3. Machine load ----
   row('limits.minFreeMemoryPct', 'load', 'integer', 'Minimum free memory (%)',

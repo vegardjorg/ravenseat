@@ -244,6 +244,28 @@ describe('the hooks (smoke test)', () => {
     fs.rmSync(d, { recursive: true, force: true });
   });
 
+  it('trackContext.partialK 0: no PARTIAL past the hard limit', () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'trackGuard-p0-'));
+    try {
+      const session = 's2';
+      const tp = path.join(d, `${session}.jsonl`);
+      fs.writeFileSync(tp, '');
+      fs.mkdirSync(path.join(d, session, 'subagents'), { recursive: true });
+      const sub = path.join(d, session, 'subagents', 'agent-a2.jsonl');
+      fs.writeFileSync(sub, '{"type":"user","message":{"content":"read prompt-TEST-2.md"}}\n' + useLine(300_000) + '\n');
+      const cfg = path.join(d, 'queue.config.json');
+      fs.writeFileSync(cfg, JSON.stringify({ trackContext: { partialK: 0 } }));
+      const env = { TRACK_CONTEXT_STATE: path.join(d, 'state'), QUEUE_TIME_LOG: path.join(d, 'log.jsonl'), QUEUE_CONFIG: cfg };
+      const input = { hook_event_name: 'PostToolUse', session_id: session, transcript_path: tp, agent_id: 'a2', agent_type: 'track' };
+      expect(run('hook-track-context.mjs', input, env).stdout).not.toMatch(/PARTIAL/);
+      fs.writeFileSync(cfg, JSON.stringify({}));
+      fs.copyFileSync(sub, path.join(d, session, 'subagents', 'agent-a3.jsonl'));
+      expect(run('hook-track-context.mjs', { ...input, agent_id: 'a3' }, env).stdout).toMatch(/PARTIAL/);
+    } finally {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
+  });
+
   it('readGuard denies CLAUDE.md for track and fails open on garbage input', () => {
     const r = run('hook-read-guard.mjs', {
       agent_type: 'track',
