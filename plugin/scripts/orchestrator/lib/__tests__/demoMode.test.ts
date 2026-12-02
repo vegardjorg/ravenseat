@@ -82,7 +82,7 @@ describe('the allow-list (lib/demoMode.js refusal)', () => {
   });
 
   it('refuses every settings write (settings stay view only)', () => {
-    for (const route of ['/api/limit', '/api/setting', '/api/guidance', '/api/helper', '/api/helper-add', '/api/proposals', '/api/proposals-undo', '/api/update-dismiss'])
+    for (const route of ['/api/limit', '/api/setting', '/api/guidance', '/api/helper', '/api/helper-add', '/api/proposals', '/api/proposals-undo', '/api/update-dismiss', '/api/setup-record'])
       expect(no('POST', route).refused).toBe('settings');
     for (const type of ['board-switch', 'cloud-switch', 'cloud-setting'])
       expect(no('POST', '/api/action', { type }).refused).toBe('settings');

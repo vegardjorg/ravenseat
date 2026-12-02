@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **`ravenseat setup --record` writes only the setup record (`<dataFolder>/setup.json`), and `/ravenseat:setup` runs it as its last step, so a setup done in the chat counts.** No setting: setup flag.
 - **At receive, a GATE line whose file a test in the same delivery tests becomes a recommendation (no gate task, with the command to propose it anyway), and a gate proposal says when its file is in a git-ignored folder, so the gate would not travel with the code.** Setting `gates.testCovers` (on).
 - **The install lines in the README, the guide and INSTALL.md use project scope, the recommended default, and the guide has "Which scope?" (who gets it, which file, committed or not; moving from a global install; turning the global copy off in one project). `ravenseat setup` names the scope it runs from, and from user scope says in one INFO line that project scope is recommended.** No setting: setup output, stops nothing.
 - **The update banner, `ravenseat show` and `ravenseat doctor` build the update command from where the plugin was read: a pin-local copy gets `pin-local --refresh` from the newer copy, a project or local install `--scope project|local`; a user install keeps the plain command.** No setting: it follows the install.
@@ -146,6 +147,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The done command can be switched off for every task at once (receive and merge say it was skipped).** `doneCheck.enabled` `true`; off is a weakened guard.
 - **The start rule that holds back a task owning a file uncommitted in the main tree can be switched off (next, fill and start).** `start.uncommittedCheck` `true`.
 ### Changed
+- **`/ravenseat:setup` names the data folder `<dataFolder>` (the `dataFolder` in `queue.config.json`, default `scripts/.queue`) instead of a literal `scripts/.queue/` path.** No setting.
+- **The board's "setup not recorded" notice has a Record setup button (the same write as `setup --record`) and names `/ravenseat:setup` for a full run, instead of a `setup --settings` command that could write the committed settings file.** No setting.
+- **Plain `ravenseat setup --settings` keeps a local choice: when an earlier setup chose `--settings local` (now kept in the setup record) or the recommended values are already in `.claude/settings.local.json`, it writes there and names the file, never the committed `.claude/settings.json`.** No setting: follows the earlier choice.
 - **Area is the one word: the config keys are `areas` and `projectAreaSuggestion` (the old `modules` and `projectModuleSuggestion` are still read, and doctor names the new key in one INFO row), `plan areas` is the command (`plan modules` still works), and messages say "has no area".** Rows `areas`, `projectAreaSuggestion`; no new switch.
 - **`ravenseat areas` shows one `without-area` entry: an old `without-module` area counts as that group, `plan areas` never creates it, and the stored area and links are kept.** No setting.
 - **The setup smoke test cleans up after itself: it cancels EX-1 and deletes the example project unless you keep it under your own id (`project example --rename`), and says that THE MACHINE IS FULL there means the load limit works.** No setting: setup text.

@@ -50,3 +50,17 @@ describe('/ravenseat:setup: parallel tracks and the daily budget', () => {
     expect(text).not.toMatch(/Skip this if the user chose "my own setup"/);
   });
 });
+
+// IN-13 #4: the data folder is configurable (dataFolder in queue.config.json), so the skill names it `<dataFolder>`
+// and gives `scripts/.queue` only as the default, never as a literal path to look in.
+describe('/ravenseat:setup: the data folder is <dataFolder>', () => {
+  it('has no literal scripts/.queue/ path, and names <dataFolder> with its default', () => {
+    expect(SKILL).not.toContain('scripts/.queue/');
+    expect(SKILL).toContain('<dataFolder>');
+    expect(SKILL).toMatch(/default `scripts\/\.queue`/);
+  });
+
+  it('ends with the setup record (ravenseat setup --record, IN-13 #1)', () => {
+    expect(SKILL).toContain('ravenseat setup --record');
+  });
+});

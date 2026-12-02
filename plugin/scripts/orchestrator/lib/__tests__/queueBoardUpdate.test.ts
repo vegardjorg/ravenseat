@@ -123,7 +123,15 @@ describe('the update banner', () => {
     await refetch();
     expect(banner().hidden).toBe(false);
     expect(banner().textContent).toContain('last set up for ravenseat 0.3.0');
-    expect([...banner().querySelectorAll('code')].map((c) => c.textContent)).toEqual(['ravenseat setup --settings']);
+    // IN-13 #3: no `setup --settings` to copy (it could write the committed settings.json); one action that records
+    // setup (the same as `ravenseat setup --record`), and /ravenseat:setup named for a full run.
+    expect([...banner().querySelectorAll('code')].map((c) => c.textContent)).toEqual(['/ravenseat:setup']);
+    expect(banner().textContent).not.toContain('setup --settings');
+    const record = banner().querySelector('.update-setup-record') as HTMLButtonElement;
+    expect(record.textContent).toBe('Record setup');
+    record.click();
+    await flush();
+    expect(posts).toContainEqual({ path: '/api/setup-record', body: {} });
     expect(banner().querySelector('.update-banner-close')).toBeNull();
     setUpdate(U.notice({ mode: 'plugin', installed: '0.5.0', latest: null, setupVersion: '0.5.0' }));
     await refetch();

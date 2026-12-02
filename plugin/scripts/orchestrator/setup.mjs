@@ -5,6 +5,7 @@
 //
 // Usage:
 //   ravenseat setup [--dry] [--update | --overwrite] [--claude-md] [--settings] [--ci] [--data-folder <dir>] [--target <dir>]
+//   ravenseat setup --record [--dry] [--target <dir>]   only the setup record (step 7), nothing else (IN-13)
 //
 // First, the git prechecks (gitPrechecks): a missing repo, first commit or identity is named in one PRECHECK line that
 // asks the owner once; setup itself never runs git init, git config or git commit.
@@ -26,7 +27,9 @@
 //   6. --settings: adds the recommended settings to .claude/settings.json (1 h prompt cache for subagents, compaction
 //      at 300k, worktrees from HEAD, the status line statusline.mjs). A plugin cannot set these itself; without the flag
 //      they are only listed. A plugin install writes the status line with the plugin's absolute (versioned) path, so
-//      run --settings again after a plugin update; a status line of your own is kept.
+//      run --settings again after a plugin update; a status line of your own is kept. Plain --settings writes the
+//      personal settings.local.json instead when the owner chose local earlier or the values are already there
+//      (settingsChoice, IN-13), and says which file it used.
 //   7. --settings in a plugin install records the plugin version in <dataFolder>/setup.json, so the board can show
 //      that setup must be run again after an update (lib/queueUpdate.js).
 //   8. --ci: writes the GitHub Actions template <plugin>/templates/ci-github.yml to .github/workflows/ravenseat-gates.yml (it
@@ -361,13 +364,23 @@ export function setupProject(o) {
     log.notes.push(`${name}: added @CLAUDE.queue.md${o.claudeMd === 'local' ? ' (a personal file: setup does not add it to .gitignore)' : ''}`);
   } else log.notes.push('CLAUDE.md: does not import CLAUDE.queue.md (run again with --claude-md, or --claude-md local for CLAUDE.local.md, or add the line yourself)');
 
-  // 6: settings
-  log.notes.push(...mergeSettings(t, { dry: o.dry, keys: !!o.settings, local: o.settings === 'local', hooks: o.hooks }));
+  // 6: settings. Plain --settings respects a local choice (IN-13, settingsChoice): it then writes the personal file as
+  // --settings local does, and a note names the file and why.
+  let settings = o.settings;
+  if (settings === true && !o.hooks) {
+    const choice = settingsChoice(t);
+    if (choice.local) {
+      settings = 'local';
+      log.notes.push(`settings: .claude/settings.local.json (${choice.why}); the shared .claude/settings.json is not touched`);
+    }
+  }
+  log.notes.push(...mergeSettings(t, { dry: o.dry, keys: !!settings, local: settings === 'local', hooks: o.hooks }));
 
   // 7: --settings in a plugin install records the plugin version it set up, so the board can tell when setup has not
-  // been run after a plugin update (lib/queueUpdate.js). It lives in the queue's data folder (gitignored).
-  if (o.settings && !o.hooks) {
-    const note = recordSetupVersion(t, { dry: o.dry });
+  // been run after a plugin update (lib/queueUpdate.js). It lives in the queue's data folder (gitignored). The record
+  // also keeps which settings file was used, so the next plain --settings stays local (settingsChoice).
+  if (settings && !o.hooks) {
+    const note = recordSetupVersion(t, { dry: o.dry, settings: settings === 'local' ? 'local' : 'shared' });
     if (note) log.notes.push(note);
   }
 
@@ -586,9 +599,48 @@ export function setupRecordFile(target, dataFolder) {
   return path.join(folder, 'setup.json');
 }
 
+/** The setup record as an object, or {} when it is missing or unreadable. */
+function readSetupRecordObject(target) {
+  try {
+    const r = JSON.parse(fs.readFileSync(setupRecordFile(target), 'utf8'));
+    return r && typeof r === 'object' && !Array.isArray(r) ? r : {};
+  } catch {
+    return {}; // error-ignored: no record yet
+  }
+}
+
 /**
- * Writes { pluginVersion, at } to setupRecordFile(target). Only when the plugin manifest exists (a plugin install).
- * Returns a note for the log, or null.
+ * Should plain `--settings` write the personal .claude/settings.local.json? (IN-13 #2.) Yes when an earlier setup
+ * chose local (the record's `settings: 'local'`), or when settings.local.json already holds a recommended key and the
+ * shared settings.json holds none. WHY: an owner who kept Ravenseat local ran the chat setup, and the board's
+ * `setup --settings` would have written the same values into the committed settings.json.
+ * Friction: none; the shared file stays the default when neither holds, and the note names the file used. No setting:
+ * it follows the owner's own earlier choice (`--settings local` stays the explicit way to choose it).
+ * @returns {{ local: boolean, why: string|null }}
+ */
+export function settingsChoice(target) {
+  if (readSetupRecordObject(target).settings === 'local') return { local: true, why: 'local was chosen in an earlier setup' };
+  const read = (name) => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(target, '.claude', name), 'utf8')) ?? {};
+    } catch {
+      return {}; // error-ignored: missing or unreadable counts as setting nothing; mergeSettings names a broken file
+    }
+  };
+  const fresh = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'settings.queue.json'), 'utf8'));
+  // The status line always goes to the local file, so it says nothing about the choice.
+  const keys = Object.keys(fresh).filter((k) => !k.startsWith('_') && !k.startsWith('$') && k !== 'hooks' && k !== 'statusLine');
+  const local = read('settings.local.json');
+  const shared = read('settings.json');
+  if (keys.some((k) => local[k] !== undefined) && !keys.some((k) => shared[k] !== undefined))
+    return { local: true, why: 'the recommended settings are already there' };
+  return { local: false, why: null };
+}
+
+/**
+ * Writes { pluginVersion, at, settings? } to setupRecordFile(target). Only when the plugin manifest exists (a plugin
+ * install). `o.settings` ('local' | 'shared') is the settings file this setup used; without it (`--record`) the
+ * earlier value is kept. Returns a note for the log, or null.
  */
 export function recordSetupVersion(target, o = {}) {
   let version = null;
@@ -602,8 +654,10 @@ export function recordSetupVersion(target, o = {}) {
   const rel = path.relative(target, file).split(path.sep).join('/');
   if (!o.dry) {
     try {
+      const settings = o.settings ?? readSetupRecordObject(target).settings;
+      const rec = { pluginVersion: version, at: new Date().toISOString(), ...(settings === 'local' || settings === 'shared' ? { settings } : {}) };
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, JSON.stringify({ pluginVersion: version, at: new Date().toISOString() }, null, 2) + '\n');
+      fs.writeFileSync(file, JSON.stringify(rec, null, 2) + '\n');
     } catch (e) {
       return `setup record: could not write ${rel} (${e.message})`;
     }
@@ -777,11 +831,34 @@ if (isMain) {
   const args = process.argv.slice(2);
   const flags = new Set(args.filter((a) => a.startsWith('--')));
   const i = args.indexOf('--target');
-  const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--ci', '--target', '--data-folder'];
+  const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--ci', '--target', '--data-folder', '--record'];
   const unknown = [...flags].filter((f) => !known.includes(f));
   if (unknown.length) {
-    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local]] [--ci] [--data-folder <dir>] [--target <dir>]`);
+    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local]] [--ci] [--data-folder <dir>] [--target <dir>], or ravenseat setup --record`);
     process.exit(2);
+  }
+  // --record (IN-13 #1): only the setup record (<dataFolder>/setup.json, recordSetupVersion), nothing else. The last step
+  // of /ravenseat:setup and the board's "Record setup" button run it, so a setup done in the chat counts and the
+  // "not recorded" notice goes away without `--settings`, which could write the committed settings.json.
+  // Friction: none; it writes one small file in the gitignored data folder. A setup flag, not a setting.
+  if (flags.has('--record')) {
+    const other = [...flags].filter((f) => !['--record', '--target', '--dry'].includes(f));
+    if (other.length) {
+      console.error(`setup: --record only writes the setup record; run ${other.join(' ')} without it.`);
+      process.exit(2);
+    }
+    const PRr = require('./lib/projectRoot.js');
+    if (i < 0 && PRr.noProjectFolder()) {
+      console.error('setup: this folder is not under git yet, so there is no project to record setup for.');
+      process.exit(2);
+    }
+    const note = recordSetupVersion(i >= 0 ? path.resolve(args[i + 1]) : PRr.roots().main, { dry: flags.has('--dry') });
+    if (!note) {
+      console.error('setup: --record needs a plugin install (no plugin manifest here), so there is nothing to record.');
+      process.exit(2);
+    }
+    console.log(`${flags.has('--dry') ? '[DRY] ' : ''}${note}`);
+    process.exit(note.includes('could not write') ? 1 : 0);
   }
   // --settings local and --claude-md local: the personal files instead of the shared ones (setupProject).
   const localOr = (flag) => (!flags.has(flag) ? false : args[args.indexOf(flag) + 1] === 'local' ? 'local' : true);

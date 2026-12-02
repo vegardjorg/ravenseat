@@ -133,7 +133,7 @@
 //   planEdits.mjs   POST /api/plan-capture, plan-proposal, plan-bulk, plan-undo, lawyerPackage
 //   actions.mjs     POST /api/action; GET /api/cloudPackage, cloud-bundles
 //   settings.mjs    POST /api/limit, setting, guidance, checks, helper, helper-add, proposals, proposals-undo,
-//                   update-dismiss; GET /api/settings, checks
+//                   update-dismiss, setup-record; GET /api/settings, checks
 // Every data module and handler gets `ctx` (built once, just above the server) and a write also the per-call tools
 // write() builds. Both folders run only on the server and are never served (STATIC is an allow list).
 // =============================================================
@@ -479,6 +479,8 @@ async function write(filePath, b) {
   if (filePath === '/api/seen') return seen(b, c);
   // The update banner's X: the same dismissal as `ravenseat update dismiss`.
   if (filePath === '/api/update-dismiss') return updateDismiss(b, c);
+  // The setup notice's "Record setup": the same write as `ravenseat setup --record` (IN-13).
+  if (filePath === '/api/setup-record') return setupRecord(b, c);
   // A card dragged on the board, and a project lane (tasks.mjs).
   if (filePath === '/api/move') return move(b, c);
   // The gear, the Checks tab, the helper agents and auto-accept (settings.mjs).
@@ -861,7 +863,7 @@ const { focus, area } = focusRoutes(ctx);
 const { planPrioritize, planNew, planSource, getPlans, getPlanSearch, getDoc, getPlanCheck } = planRoutes(ctx);
 const { planCapture, planProposal, planBulk, planUndo, lawyerPackageWrite } = planEditRoutes(ctx);
 const { action, getCloudPackage, getCloudBundles } = actionRoutes(ctx);
-const { updateDismiss, limit, setting, guidance, checks, helper, proposals, proposalsUndo, helperAdd, getChecks, getSettings } =
+const { updateDismiss, setupRecord, limit, setting, guidance, checks, helper, proposals, proposalsUndo, helperAdd, getChecks, getSettings } =
   settingRoutes(ctx);
 
 const server = http.createServer(async (req, res) => {

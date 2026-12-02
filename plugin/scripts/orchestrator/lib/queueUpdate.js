@@ -10,7 +10,7 @@
 //   - THE CLI LINE (cli/update.mjs, roadmap 0u3): `ravenseat show` and `ravenseat doctor` say the same in one line
 //     (cliNotice). show only reads the cache and starts a detached refresh when it is old (startRefresh); at most once a
 //     day per version (`shown`); quiet in --json, agents, CI and hooks (quietReason).
-//   - SETUP NOT RUN (local, no network, also with the check off): `ravenseat setup --settings` records the plugin version it set
+//   - SETUP NOT RUN (local, no network, also with the check off): `ravenseat setup --settings` or `--record` records the plugin version it set
 //     up in <dataFolder>/setup.json. A plugin install whose version differs from that record (or has none) shows that
 //     setup must be run again (the status line holds the plugin's versioned path).
 // Closing the banner hides the new-version part for that version until a newer one is out (localStorage in board.js,
