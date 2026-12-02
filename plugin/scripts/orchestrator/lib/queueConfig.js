@@ -153,6 +153,8 @@ const STANDARD = Object.freeze({
   // CI cards first when a guard's kind is not run in CI, and the INFO line names a gate guard with 0 runs after
   // idleGuardDays (0 is off). All on: none of them stops work or runs a command. The old switch idleGuardInfo is no key
   // here any more, but false in a file still turns the line off (resolveOwn, lib/findingRepeats.js LEGACY).
+  // fixtureCheck (GF-4): one doctor INFO row for active gate guards with no red fixture file (guards fixture <id> <path>).
+  // On: existence only, 0 tokens, never runs a fixture or stops anything. false = no row.
   learning: {
     repeats: true,
     windowDays: 90,
@@ -168,6 +170,7 @@ const STANDARD = Object.freeze({
     quickGateCard: true,
     ciParityLift: true,
     idleGuardDays: 7,
+    fixtureCheck: true,
   },
   // The batch push threshold (lib/pushBatch.js; `ravenseat push-check`, the push guard, the board). Every push of baseBranch
   // runs the whole CI, so pushes come in batches of MERGED TASKS (merges through ravenseat merge not yet on <remote>).

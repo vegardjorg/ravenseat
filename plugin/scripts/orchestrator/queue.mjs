@@ -475,6 +475,7 @@
 //   node scripts/orchestrator/queue.mjs guards add [--from-task <id>] --kind gate|instruction|review|none --title "..." --explain "..."
 //        [--command "..."] [--against "<lesson>"] [--signature <id>]   (an entry in the registry file in this tree)
 //   node scripts/orchestrator/queue.mjs guards retire <id>          (marks an entry retired; it stays in the file)
+//   node scripts/orchestrator/queue.mjs guards fixture <id> <path>  (names a gate entry's red fixture; doctor checks it exists)
 //   node scripts/orchestrator/queue.mjs kickstart [--json]          (which controls the project has and one next step, in plain words;
 //                                                                  read-only, works before init and without git)
 //   node scripts/orchestrator/queue.mjs kickstart gates [--apply]   (the project's own checks as gates; --apply writes them to

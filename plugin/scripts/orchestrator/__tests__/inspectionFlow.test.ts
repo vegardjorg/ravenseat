@@ -201,6 +201,30 @@ describe('the inspection queue', () => {
     expect(JSON.parse(fs.readFileSync(file, 'utf8')).guards[0].status).toBe('retired');
   });
 
+  it('doctor names a gate guard with no red fixture (INFO), guards fixture records one, and the setting turns the row off', () => {
+    const fixtureRow = (p: ReturnType<typeof project>) => {
+      const r = p.q('doctor', '--json', '--all');
+      return (JSON.parse(r.out.slice(r.out.indexOf('{'))).checks as { name: string; status: string; message: string; fix: string }[]).find(
+        (c) => c.name === 'fixtures',
+      );
+    };
+    const p = project();
+    const added = p.q('guards', 'add', '--kind', 'gate', '--title', 'Sample', '--explain', 'Keeps the sample value.', '--against', 'sample missing', '--command', 'node fail.cjs');
+    expect(added.code, added.out).toBe(0);
+    const row = fixtureRow(p);
+    expect(row).toMatchObject({ status: 'INFO', message: '1 active gate guard(s) with no red fixture that shows they fire: G-1' });
+    expect(row?.fix).toContain('guards fixture <G-n>');
+    const set = p.q('guards', 'fixture', 'G-1', 'fail.cjs');
+    expect(set.code, set.out).toBe(0);
+    expect(JSON.parse(fs.readFileSync(path.join(p.repo, '.ravenseat', 'guards.json'), 'utf8')).guards[0].fixture).toBe('fail.cjs');
+    expect(fixtureRow(p)).toBeUndefined();
+    expect(p.q('guards', 'fixture', 'G-1', '../outside.js').code).not.toBe(0);
+
+    const off = project({ learning: { fixtureCheck: false } });
+    off.q('guards', 'add', '--kind', 'gate', '--title', 'Sample', '--explain', 'Keeps the sample value.', '--against', 'sample missing');
+    expect(fixtureRow(off)).toBeUndefined();
+  }, 120_000);
+
   it('the pulse proposes by itself, at most once an hour; mode off scans nothing', () => {
     const p = project();
     p.gate('A-1');

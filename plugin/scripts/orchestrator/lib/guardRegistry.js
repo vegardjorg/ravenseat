@@ -20,6 +20,9 @@
 //              tracked, so an entry holds the class, the area and its one sentence only, never an excerpt (0i 3.11).
 //              class and area are written only when a class is given, so an older entry keeps its shape.
 //   command    the gate command, for kind gate (optional): the measures match it against the gate rows
+//   fixture    for kind gate (optional, GF-4): a repo-relative path to a test file (or script) that is red without the
+//              guard, the proof that the gate fires. Only written when given, so an older entry keeps its shape. Doctor
+//              checks that the file exists and never runs it (withoutFixture, fixtureLine; learning.fixtureCheck).
 //   task       the task that built it (an inspection proposal INSP-<n>, or any task), or null
 //   built      the date (YYYY-MM-DD, UTC)
 //   status     active | retired (a retired entry stays, so the history is kept)
@@ -55,6 +58,18 @@ const AREA_MAX = 200;
 const PROJECT_AREA = '*';
 /** The source a gate task proposed from the finding log carries (lib/findingRepeats.js proposalTask). */
 const LOG_SOURCE = /^finding-log ([a-z0-9-]+)@(.+)$/;
+
+/** A fixture path: one plain line, relative, inside the repo (no drive, no leading slash, no .. part). */
+const FIXTURE_MAX = 200;
+function fixtureError(v) {
+  if (v == null || v === '') return null;
+  if (typeof v !== 'string' || /[\r\n\u0000-\u001f\u007f]/.test(v) || !v.trim() || v.trim().length > FIXTURE_MAX)
+    return `fixture must be one line of at most ${FIXTURE_MAX} characters`;
+  const t = v.trim().replace(/\\/g, '/');
+  if (/^(?:\/|[A-Za-z]:)/.test(t) || t.split('/').includes('..') || t.startsWith('-'))
+    return 'fixture must be a path inside the repo, relative to its root (no leading /, no drive, no ..)';
+  return null;
+}
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v) => (typeof v === 'string' ? v.trim() : '');
@@ -148,6 +163,8 @@ function entryErrors(input, registry, { classes } = {}) {
     error.push('say what it guards against: a failure class (--class <id>), a failure signature (--signature) or a lesson (--against "...")');
   if (against.lesson != null && /[\r\n]/.test(String(against.lesson))) error.push('against must be one line');
   error.push(...classErrors(against, classes));
+  const fx = fixtureError(input?.fixture);
+  if (fx) error.push(fx);
   if (input?.command != null && input.command !== '' && (typeof input.command !== 'string' || /[\r\n]/.test(input.command)))
     error.push('command must be one line');
   if (input?.task != null && input.task !== '') {
@@ -192,6 +209,8 @@ function addGuard(registry, input, { now = new Date().toISOString(), classes, id
       ...(cls ? { class: cls, area: area && area !== PROJECT_AREA ? area : null } : {}),
     },
     command: text(input.command) || null,
+    // Only when given (see the header), with forward slashes.
+    ...(text(input.fixture) ? { fixture: text(input.fixture).replace(/\\/g, '/') } : {}),
     task: text(input.task) || null,
     built: /^\d{4}-\d{2}-\d{2}/.test(String(input.built ?? '')) ? String(input.built).slice(0, 10) : String(now).slice(0, 10),
     status: 'active',
@@ -207,6 +226,55 @@ function retire(registry, id) {
   if (!g) return `no guard ${id} in the registry (ravenseat guards lists them)`;
   g.status = 'retired';
   return null;
+}
+
+/**
+ * Sets the red fixture of a gate entry (mutates `registry`); the error text or null.
+ * @param {object} registry @param {string} id @param {string} fixture a repo-relative path
+ */
+function setFixture(registry, id, fixture) {
+  const g = (registry?.guards ?? []).find((x) => x?.id === id);
+  if (!g) return `no guard ${id} in the registry (ravenseat guards lists them)`;
+  if (g.kind !== 'gate') return `${id} is not a gate guard: only a gate has a red fixture`;
+  const e = fixtureError(fixture) ?? (text(fixture) ? null : 'a fixture path is needed');
+  if (e) return e;
+  g.fixture = text(fixture).replace(/\\/g, '/');
+  return null;
+}
+
+/**
+ * The active gate entries with no red fixture that shows they fire (GF-4): no `fixture`, or one whose file `exists`
+ * says is gone. Never runs anything; `exists` is the caller's file check (doctor: fs.existsSync under the tree).
+ * @returns {{ id: string, title: string, fixture: string|null, missing: boolean }[]}
+ */
+function withoutFixture(registry, { exists = () => false } = {}) {
+  const out = [];
+  for (const g of registry?.guards ?? []) {
+    if (g?.kind !== 'gate' || g.status === 'retired') continue;
+    const f = text(g.fixture);
+    let there = false;
+    try {
+      there = !!f && !!exists(f);
+    } catch {
+      there = false; // error-ignored: a check that throws counts as not there, so the entry is listed
+    }
+    if (!there) out.push({ id: g.id, title: g.title ?? '', fixture: f || null, missing: !!f });
+  }
+  return out;
+}
+
+/**
+ * The doctor line for withoutFixture's list: the count, up to `max` ids (a gone file named) and the command; null for
+ * none.
+ */
+function fixtureLine(list, { cli = 'ravenseat', max = 3 } = {}) {
+  if (!Array.isArray(list) || !list.length) return null;
+  const shown = list.slice(0, max).map((g) => `${g.id}${g.missing ? ' (fixture file gone)' : ''}`);
+  const more = list.length > max ? ` and ${list.length - max} more` : '';
+  return {
+    message: `${list.length} active gate guard(s) with no red fixture that shows they fire: ${shown.join(', ')}${more}`,
+    fix: `${cli} guards fixture <G-n> <test file that is red without the guard>`,
+  };
 }
 
 /**
@@ -306,6 +374,7 @@ function boardData(registry, rows) {
       built: g.built,
       task: g.task ?? null,
       command: g.command ?? null,
+      fixture: g.fixture ?? null,
       against: g.against ?? null,
       measures: g.measures,
     })),
@@ -323,6 +392,9 @@ module.exports = {
   duplicateIds,
   addGuard,
   retire,
+  setFixture,
+  withoutFixture,
+  fixtureLine,
   fromTask,
   measuresFor,
   withMeasures,

@@ -351,6 +351,14 @@ const ROWS = Object.freeze([
     'many days after it was built. 7 by default, since a guard that never runs protects nothing. It is INFO only and ' +
     'never stops anything. 0 turns it off: no line (the registry still shows 0 runs), and no guard is weaker. The old ' +
     'learning.idleGuardInfo false in queue.config.json still turns it off.'),
+  // GF-4 (lib/guardRegistry.js withoutFixture, cli/inspection.mjs fixtureDoctorLine). Friction: none. Doctor reads the
+  // registry and checks that each named file exists (0 tokens), never runs a fixture and never stops anything. On by
+  // default: a gate never shown red may never fire, so it looks like protection and is not. Off is less advice, not a
+  // weaker guard: no weakens, like learning.idleGuardDays.
+  row('learning.fixtureCheck', 'learning', 'onoff', 'Note a gate guard with no red fixture',
+    'ravenseat doctor gives one INFO row for active gate guards in the registry with no red fixture: a test file that ' +
+    'is red without the guard, named with ravenseat guards fixture <G-n> <path>. Doctor only checks that the file ' +
+    'exists and never runs it. On by default, since it stops nothing. Off: no row, and no guard is weaker.'),
 ]);
 
 module.exports = { ROWS };

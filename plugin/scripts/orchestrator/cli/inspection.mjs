@@ -21,6 +21,10 @@
 //                                                 --class is checked against this tree's failure classes (the core ones
 //                                                 and docs/queue/failure-classes.json); --area '*' is the whole project.
 //   ravenseat guards retire <id>                  marks an entry retired (it stays in the file)
+//   ravenseat guards fixture <id> <path>          names the red fixture of a gate entry (GF-4): a test file, relative
+//                                                 to the repo root, that is red without the guard. Doctor checks only
+//                                                 that it exists (learning.fixtureCheck); nothing runs it. Also
+//                                                 --fixture <path> on guards add.
 //
 // The pulse (cli/orchestrator.mjs) runs the same scan at most once an hour (inspectionPulseLines). Nothing here builds,
 // approves or runs anything: a proposal waits for the owner like any other. Tested in __tests__/inspectionFlow.test.ts.
@@ -382,6 +386,7 @@ function cmdGuardsAdd() {
     kind: val('--kind'),
     explain: val('--explain'),
     command: val('--command'),
+    ...(val('--fixture') != null ? { fixture: val('--fixture') } : {}),
     ...(val('--title') != null ? { title: val('--title') } : {}),
     ...(val('--task') != null ? { task: val('--task') } : {}),
     against: { ...from, ...(lesson != null ? { lesson } : {}), ...(signature != null ? { signature } : {}), ...classPart },
@@ -415,6 +420,34 @@ function cmdGuardsRetire() {
   console.log(`${id}: retired (the entry stays in the registry). Commit the file.`);
 }
 
+function cmdGuardsFixture() {
+  const id = a[2];
+  const fixture = a[3];
+  if (!id || id.startsWith('--') || !fixture || fixture.startsWith('--')) die('guards fixture <id> <path of a test file that is red without the guard>');
+  store().withLock(() => {
+    const { file, registry, error } = readRegistry(ROOT);
+    if (error) die(`${file}: ${error}. Fix the file first; nothing was written.`);
+    const problem = GR.setFixture(registry, id, fixture);
+    if (problem) die(problem);
+    writeAtomic(file, GR.serialize(registry));
+  });
+  const there = fs.existsSync(path.join(ROOT, fixture));
+  console.log(`${id}: red fixture ${fixture}${there ? '' : ' (no such file in this tree yet)'}. Commit the file with the fixture.`);
+}
+
+/**
+ * The doctor row for active gate guards with no red fixture on disk (GF-4, learning.fixtureCheck): null when off, when
+ * there are none, or when the registry cannot be read (ravenseat guards shows that). Only checks that the file exists.
+ * @param {{ tree?: string }} [opts]
+ * @returns {{ message: string, fix: string }|null}
+ */
+export function fixtureDoctorLine({ tree = ROOT } = {}) {
+  if (!FR.setupOf(CONFIG).fixtureCheck) return null;
+  const { registry, error } = readRegistry(tree);
+  if (error) return null;
+  return GR.fixtureLine(GR.withoutFixture(registry, { exists: (p) => fs.existsSync(path.join(tree, p)) }), { cli: CLI });
+}
+
 /** WARN lines for ids that appear more than once (a merge or a hand edit before ids were reserved). */
 function duplicateLines(registry, rel) {
   return GR.duplicateIds(registry).map(
@@ -425,7 +458,8 @@ function duplicateLines(registry, rel) {
 export function cmdGuards() {
   if (a[1] === 'add') return cmdGuardsAdd();
   if (a[1] === 'retire') return cmdGuardsRetire();
-  if (a[1] && !a[1].startsWith('--')) die('guards [--json] | guards add ... | guards retire <id>');
+  if (a[1] === 'fixture') return cmdGuardsFixture();
+  if (a[1] && !a[1].startsWith('--')) die('guards [--json] | guards add ... | guards retire <id> | guards fixture <id> <path>');
   const { file, registry, error } = readRegistry(ROOT);
   const rows = timeRows(null);
   const rel = path.relative(ROOT, file).replace(/\\/g, '/');

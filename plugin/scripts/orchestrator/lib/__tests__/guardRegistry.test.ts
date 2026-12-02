@@ -174,3 +174,45 @@ describe('measures from the gate rows', () => {
     expect(GR.boardData(reg, rows).guards[0]).toMatchObject({ id: 'G-1', kind: 'gate', task: 'INSP-1', measures: { caughtSince: 2 } });
   });
 });
+
+describe('a gate guard without a red fixture (GF-4)', () => {
+  /** Three active gates (one with a fixture that exists, one with a fixture that is gone, one with none), a retired gate
+   *  and an instruction: only the two gates without a fixture on disk are listed. */
+  const registry = () => {
+    const reg = GR.empty();
+    GR.addGuard(reg, { ...base, fixture: 'tests/scan.red.test.ts' }, { now: NOW });
+    GR.addGuard(reg, { ...base, title: 'Gone', fixture: 'tests/gone.test.ts' }, { now: NOW });
+    GR.addGuard(reg, { ...base, title: 'None' }, { now: NOW });
+    GR.addGuard(reg, { ...base, title: 'Retired' }, { now: NOW });
+    GR.retire(reg, 'G-4');
+    GR.addGuard(reg, { title: 'Rule', explain: 'A rule.', kind: 'instruction', against: { lesson: 'x' } }, { now: NOW });
+    return reg;
+  };
+  const exists = (p: string) => p === 'tests/scan.red.test.ts';
+
+  it('stores the fixture only when given, checks it is one relative line, and sets it on an entry', () => {
+    const reg = registry();
+    expect(reg.guards[0].fixture).toBe('tests/scan.red.test.ts');
+    expect('fixture' in reg.guards[2]).toBe(false);
+    for (const bad of ['/etc/x', '../x.test.ts', 'a\nb', 'C:\\x.test.ts'])
+      expect(GR.addGuard(GR.empty(), { ...base, fixture: bad }, { now: NOW }).error.join(' '), bad).toMatch(/fixture/);
+    expect(GR.setFixture(reg, 'G-3', 'tests/none.red.test.ts')).toBeNull();
+    expect(reg.guards[2].fixture).toBe('tests/none.red.test.ts');
+    expect(GR.setFixture(reg, 'G-9', 'tests/x.test.ts')).toMatch(/no guard G-9/);
+    expect(GR.setFixture(reg, 'G-5', 'tests/x.test.ts')).toMatch(/gate/);
+    expect(GR.setFixture(reg, 'G-3', '../x')).toMatch(/fixture/);
+  });
+
+  it('lists the active gates with no fixture on disk, and one line with the count, a few ids and the command', () => {
+    const list = GR.withoutFixture(registry(), { exists });
+    expect(list.map((g: { id: string }) => g.id)).toEqual(['G-2', 'G-3']);
+    expect(list[0]).toMatchObject({ fixture: 'tests/gone.test.ts', missing: true });
+    expect(list[1]).toMatchObject({ fixture: null, missing: false });
+    const line = GR.fixtureLine(list, { cli: 'ravenseat' });
+    expect(line.message).toBe('2 active gate guard(s) with no red fixture that shows they fire: G-2 (fixture file gone), G-3');
+    expect(line.fix).toBe('ravenseat guards fixture <G-n> <test file that is red without the guard>');
+    const many = Array.from({ length: 5 }, (_, i) => ({ id: `G-${i + 1}`, fixture: null, missing: false }));
+    expect(GR.fixtureLine(many, { cli: 'ravenseat' }).message).toMatch(/G-1, G-2, G-3 and 2 more$/);
+    expect(GR.fixtureLine([], { cli: 'ravenseat' })).toBeNull();
+  });
+});
