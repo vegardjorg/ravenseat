@@ -135,6 +135,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The done command can be switched off for every task at once (receive and merge say it was skipped).** `doneCheck.enabled` `true`; off is a weakened guard.
 - **The start rule that holds back a task owning a file uncommitted in the main tree can be switched off (next, fill and start).** `start.uncommittedCheck` `true`.
 ### Changed
+- **The install commands in the README and guide end with `claude plugin marketplace update ravenseat` and `claude plugin update ravenseat@ravenseat`, since `install` keeps an older version that is already installed.** Docs only, no setting.
 - **`gateEvidence.mode` `off` now also means no full gate is required for a push: the push guard no longer asks and push-check no longer blocks on a missing one.**
 - **The fix-round cap can be switched off: `maxFixRounds` none (null) means the queue never turns a task into an owner question; a task's own `max_fix_rounds` still wins.**
 - **Missions and fix rounds state requirements, not who checks them: the acceptance block no longer names the gap reviewer, and a test keeps reviewer framing and pressure phrases out of agent-facing texts.** No setting (a repo test).

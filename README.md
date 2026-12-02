@@ -60,16 +60,17 @@ you try it, reports of what works and what doesn't are welcome.
 - **Easiest: let Claude do it.** Paste this into Claude Code (the desktop app or a terminal):
 
   > Install the Ravenseat plugin for me: run `claude plugin marketplace add vegardjorg/ravenseat` and then
-  > `claude plugin install ravenseat@ravenseat`.
+  > `claude plugin install ravenseat@ravenseat`, then `claude plugin marketplace update ravenseat` and
+  > `claude plugin update ravenseat@ravenseat`.
 
-  Claude shows you both commands and asks before it runs them. You never need to open a terminal yourself.
+  Claude shows you the commands and asks before it runs them. You never need to open a terminal yourself.
 
 - **In a terminal yourself.** Open one:
   - Windows: press the Windows key, type `PowerShell`, press Enter.
   - Mac: press Cmd+Space, type `Terminal`, press Enter.
   - Linux: open your Terminal app.
 
-  Paste the first command, press Enter and wait until it is done. Then do the same with the second:
+  Paste the first command, press Enter and wait until it is done. Then do the same with each of the others:
 
   ```
   claude plugin marketplace add vegardjorg/ravenseat
@@ -79,12 +80,23 @@ you try it, reports of what works and what doesn't are welcome.
   claude plugin install ravenseat@ravenseat
   ```
 
+  ```
+  claude plugin marketplace update ravenseat
+  ```
+
+  ```
+  claude plugin update ravenseat@ravenseat
+  ```
+
 - **Already in Claude Code in a terminal:** type `/plugin marketplace add vegardjorg/ravenseat`, then
   `/plugin install ravenseat@ravenseat`. (In the desktop app, `/plugin` only opens the settings page, so use one of
   the ways above there.)
 
-What the two commands do: the first tells Claude Code where Ravenseat lives (this GitHub repository), the second
-installs it. Restart Claude Code if it was open. To check that it worked, `claude plugin list` shows `ravenseat`.
+What the commands do: the first tells Claude Code where Ravenseat lives (this GitHub repository), the second
+installs it, and the last two fetch the newest copy and update to it. Restart Claude Code if it was open.
+
+Had Ravenseat installed before? `install` says it is already installed and keeps the old version. Run the two update
+commands. To check that it worked, `claude plugin list` shows `ravenseat`.
 
 **2. Set up your project.** *"Set up the queue."* or `/ravenseat:setup`. The guided setup fills in your project's
 checks with you and asks before changing settings. Not sure yet? *"Run ravenseat doctor."* reports what it finds
