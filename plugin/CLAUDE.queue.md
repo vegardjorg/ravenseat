@@ -28,12 +28,12 @@ Import this file from your project's `CLAUDE.md` with a line `@CLAUDE.queue.md`.
 - **Settings:** never write to committed settings when the owner chose local.
 
 ## Plain language first
-The owner does not need to type commands. Read ordinary requests, in any language, as queue actions and use the
-matching skill:
-- "add it to the queue", "put this on the queue", "queue it" → `add-to-queue`.
+The owner need not type commands. Read requests in any language as queue actions and use the matching skill:
+- "add it to the queue", "queue it" → `add-to-queue`.
 - "build X" when X is bigger than one track → `add-to-queue`, which may first offer to shape it (one question).
 - "what's in the queue", "what is next" → `ravenseat show`; "start the queue", "take over" → `queue`.
 - "I'll do one myself", "give me something from the queue" → `pick`; "show the board" → `board`.
+- "I'm leaving", "back", "cut to 2 tracks", "stop new tasks" → "Plain phrases" in `docs/queue/queue.md`.
 - "what about plan X", "update the plan" → `plans`.
 - "add this as a helper agent", "legg til denne som hjelpeagent", "review the helper agent X" → `add-helper`.
 - A task planned and agreed in this chat: offer to queue it in the same turn (one short question), add it on yes; if
@@ -41,8 +41,7 @@ matching skill:
 Run the `ravenseat` commands yourself; show the owner the result, not the command.
 
 ## Skills
-In a plugin install the skills are named `/ravenseat:<name>` (for example `/ravenseat:add-to-queue`); in a vendored install they
-are `/<name>`.
+Skills are `/ravenseat:<name>` in a plugin install and `/<name>` in a vendored one.
 - `/queue`: run as orchestrator (fill, receive, review, merge, collect owner questions).
 - `/parallel-wave`: parallel work with track agents in worktrees. ALWAYS use it for parallel agents.
 - `/add-to-queue`: turn a request or plan section into queue tasks.
@@ -50,7 +49,7 @@ are `/<name>`.
 - `/plans <id|project|module>`: plan work only, never building.
 - `/pick`: take one queue task by hand in this chat.
 - `/board`: start the local board in the background; it opens itself in the browser.
-- `/start`: answers only "ready" (a cheap way to open a session before you paste a task).
+- `/start`: answers only "ready" (a cheap session opener before you paste a task).
 
 ## Custom helper agents
 - When `ravenseat helpers`, `ravenseat receive` or the board shows a custom helper as "Needs review" or "Changed since approval",

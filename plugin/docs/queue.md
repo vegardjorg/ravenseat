@@ -934,6 +934,13 @@ reviewer checks against the same text ([the excerpt](catalog.md#the-excerpt-in-t
   and continuations go on. `show`, `pulse-check`, the after-compact text and the board's "Next up" carry one line:
   "Queue drained since <time> (<reason>); `ravenseat resume` to start new tracks." When the last running track is
   merged or parked, `pulse-check` says `DRAINED: nothing running` once. No setting: it is off until the owner asks.
+- Plain phrases: the owner talks, the orchestrator acts and answers short (guidance, not a setting).
+  - "I'm leaving", "I'm offline", "going to bed": update the "Now" part of the handover note
+    (`ravenseat handover write`) and answer one line, "all saved". Keep running tracks going.
+  - "back", "I'm back": `ravenseat since`, told in at most 8 lines (what was done, what is stuck, what waits on you).
+  - "cut to <n> tracks": `ravenseat limit maxConcurrent <n>`, after noting the value it had; "back to normal": set
+    that value again. Running tracks are never stopped for it.
+  - "stop new tasks", "let them finish": `ravenseat pause --drain` (above); "push": push-check, then the push.
 - Heavy gate runs take turns on the whole machine: [the queue for heavy gates](#the-queue-for-heavy-gates).
 - With a migration flow, `start`, `fill` and `pick` skip taken blocks: a migration file, the block of a task that is
   not finished, or a block named on a "migration block" line in an active prompt file (a move by hand).
