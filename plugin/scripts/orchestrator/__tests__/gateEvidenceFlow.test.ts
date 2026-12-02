@@ -293,6 +293,21 @@ describe('the done command at merge (B2 follow-up): done_check in queue.json is 
     expect(r2.code, r2.error).toBe(0);
   });
 
+  it('doneCheck.enabled false: a red done command runs neither at receive nor at merge (off switch)', () => {
+    const p = project({ doneCheck: { enabled: false } });
+    // No lib/OK.ts on the branch: the command would be red. Receive and merge must not run it.
+    const q = p.queue();
+    q.tasks[0].done_when = DONE;
+    p.setQueue(q);
+    p.report('A', `${RES}\n\n# Report A\n`);
+    const rc = p.run('receive', 'A');
+    expect(rc.out).not.toContain('DONE COMMAND');
+    expect(rc.out).toContain('doneCheck.enabled is off');
+    const m = p.run('merge', 'A', '--without-fill', '--force-red-gate');
+    expect(m.out).not.toContain('DONE COMMAND');
+    expect(p.find().done_check).toBeUndefined();
+  });
+
   it('off: the old rule, a green done_check on the same tip and command skips the run', () => {
     const p = project({ gateEvidence: { mode: 'off' } });
     forged(p);

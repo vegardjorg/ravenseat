@@ -108,6 +108,12 @@ export function runDoneCommand(o, { branch, scratch, step }) {
   const GX = require('./lib/gitExecSurface.js');
   const command = typeof o.done_when === 'string' ? o.done_when.trim() : '';
   if (!command) return null;
+  // Friction: the done command runs at receive and again before merge (wall time; red = a fix round). doneCheck.enabled
+  // false (default true; a weakened guard doctor names) runs it nowhere, for every task; one line says it was skipped.
+  if (CONFIG.doneCheck?.enabled === false) {
+    console.log(`Done command of ${o.id} not run at ${step}: doneCheck.enabled is off.`);
+    return null;
+  }
   const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
   const cwd = val('--done-cwd')
     ? path.resolve(val('--done-cwd'))

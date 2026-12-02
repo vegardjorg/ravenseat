@@ -370,15 +370,18 @@ export async function mergeChecks() {
     if (skip) console.log(`Done command green at ${String(tipNow).slice(0, 12)} (${skip}); not run again.`);
     else {
       const check = runDoneCommand(o, { branch, scratch, step: 'merge' });
-      if (check.record.tampered)
-        die(GB.tamperedMessage({ what: 'the done command', reason: check.record.tamper_reason, ravenseat: CLI, again: `${CLI} merge ${id}` }));
-      edit((queue) => {
-        const x = queue.tasks.find((y) => y.id === id);
-        x.done_check = check.record;
-        if (!check.ok) L.openBlock(x, 'gate-red', { note: `done command red before merge (exit ${check.run.exit ?? '?'})` });
-        return null;
-      });
-      if (!check.ok) doneCommandRed(id, check, { scratch });
+      // null: doneCheck.enabled is off (runDoneCommand said so); nothing ran, nothing to record.
+      if (check) {
+        if (check.record.tampered)
+          die(GB.tamperedMessage({ what: 'the done command', reason: check.record.tamper_reason, ravenseat: CLI, again: `${CLI} merge ${id}` }));
+        edit((queue) => {
+          const x = queue.tasks.find((y) => y.id === id);
+          x.done_check = check.record;
+          if (!check.ok) L.openBlock(x, 'gate-red', { note: `done command red before merge (exit ${check.run.exit ?? '?'})` });
+          return null;
+        });
+        if (!check.ok) doneCommandRed(id, check, { scratch });
+      }
     }
   }
   return {

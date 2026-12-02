@@ -120,7 +120,8 @@ const STANDARD = Object.freeze({
   // The done command (task field `done_when`, lib/doneCheck.js): `receive` and `merge` run it in the track's worktree.
   // timeoutSec = the time budget per run (a run over it is red); tailLines = how many of the last output lines are kept
   // for the fix brief (only the tail, so a secret printed early in a long run is not copied around).
-  doneCheck: { timeoutSec: 600, tailLines: 40 },
+  // enabled false = the done command runs nowhere (a weakened guard); receive and merge say so in one line.
+  doneCheck: { enabled: true, timeoutSec: 600, tailLines: 40 },
   // The base gate (lib/baseHealth.js): after `ravenseat merge` the base branch's new tip is checked in the main checkout and the
   // verdict recorded per tip; a red base stops further merges until a fix task makes it green. enabled: "auto" (on when
   // there are commands), true or false. commands: null = the quick gates (then the merge step's own gates run is the

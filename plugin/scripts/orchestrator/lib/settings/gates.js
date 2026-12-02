@@ -42,6 +42,16 @@ const ROWS = Object.freeze([
     'A run of the task\'s done command that takes longer is red.'),
   row('doneCheck.tailLines', 'gates', 'integer', 'Done command output lines kept',
     'How many of the last output lines are kept for the fix brief (only the tail, so early secrets are not copied).'),
+  // Friction: the done command runs at receive and again before merge (wall time; red = a fix round). On by default: a
+  // task's done_when is its own acceptance test. Off runs it nowhere, for every task (before, only per task done_when).
+  row('doneCheck.enabled', 'gates', 'onoff', 'Run the done command',
+    'Receive and merge run a task\'s done command (done_when) in the track\'s worktree; red is a fix round. Off: it is ' +
+    'not run anywhere, and receive and merge say so in one line.', {
+      weakens: offWeakens,
+      protects: 'A task merged as done although its own done command fails.',
+      whyNot: 'The done command is the task\'s acceptance test; without it a track\'s DONE is taken at its word.',
+      changes: 'No done command runs at receive or merge. Doctor will report it.',
+    }),
   row('gates.precheck', 'gates', 'list', 'Precheck',
     'The fail-fast checks before the full gate. Empty = the standard checks the project has; [] = no precheck.'),
   row('gates.precheckBudgetSec', 'gates', 'integer', 'Precheck budget (seconds)',
