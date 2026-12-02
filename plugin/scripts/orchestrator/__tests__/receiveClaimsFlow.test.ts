@@ -1,0 +1,153 @@
+// =============================================================
+// receiveClaimsFlow.test.ts: the wiring of RA-1 (claimLines) and LN-2 (fixRoundLines) in `ravenseat receive`, end to
+// end against a temporary queue and git repo (as queueGateEvidence.test.ts; never the main repo or the real queue).
+//
+// Locks: (1) the claims read only the track's own commits (BASE..branch): a test file another track merged to the base
+//   after the fork gives no "adds or changes tests" line; (2) receive's own gate run (gates.mjs --evidence) writes its
+//   time log row with evidence: true, so a second receive still warns on gates=OK; (3) a fix round after the base was
+//   merged into the branch has no clean delta: one NOTE line with the reason, no drift line for the base's files, and the
+//   gate part stays (green here, so no gate line).
+// =============================================================
+import { afterAll, describe, expect, it } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+type Task = Record<string, unknown> & { id: string; status: string };
+
+const ROOT = path.resolve(__dirname, '..', '..', '..');
+const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
+const RES = 'RESULT status=DONE branch=queue/A commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-';
+const GATE = 'node -e "process.exit(0)"';
+const temporary: string[] = [];
+afterAll(() => {
+  for (const m of temporary) {
+    try {
+      fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    } catch {
+      /* left for the OS */
+    }
+  }
+});
+
+describe('receive: claims and fix round limits, wired', () => {
+  it('ignores a foreign base commit, ignores evidence rows, and gives a NOTE for a fix round after a base merge', () => {
+    const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-claims-flow-')));
+    temporary.push(folder);
+    const repo = path.join(folder, 'repo');
+    const scratch = path.join(folder, 'scratch');
+    const wt = path.join(folder, 'wt-A');
+    fs.mkdirSync(repo);
+    fs.mkdirSync(scratch);
+    const g = (args: string[], cwd = repo) =>
+      execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    g(['init', '-q', '-b', 'develop']);
+    fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
+    g(['add', '--', 'README.md']);
+    g(['commit', '-q', '-m', 'start']);
+    g(['branch', 'queue/A']);
+    g(['worktree', 'add', '-q', wt, 'queue/A']);
+    fs.mkdirSync(path.join(wt, 'src'));
+    fs.writeFileSync(path.join(wt, 'src', 'a.ts'), 'export const a = 1;\n');
+    g(['add', '--', 'src/a.ts'], wt);
+    g(['commit', '-q', '-m', 'feat: A'], wt);
+    // Another track's test file, merged to the base after A forked.
+    fs.mkdirSync(path.join(repo, 'other', '__tests__'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'other', '__tests__', 'x.test.ts'), 'export {};\n');
+    g(['add', '--', 'other/__tests__/x.test.ts']);
+    g(['commit', '-q', '-m', 'other track: tests']);
+
+    const task: Task = {
+      id: 'A',
+      title: 'Task A',
+      domain: 'dom-A',
+      class: 'K',
+      status: 'running',
+      mission: 'The mission for A.',
+      value: 5,
+      content_min: 60,
+      migr_tens: 0,
+      depends_on: [],
+      waiting_on: [],
+      owned_files: ['src/a.ts', 'src/b.ts'],
+      started: new Date(Date.now() - 3_600_000).toISOString(),
+      branch: 'queue/A',
+      migr_block: null,
+      scratchpad: scratch,
+    };
+    fs.writeFileSync(
+      path.join(folder, 'queue.json'),
+      JSON.stringify({ created: task.started, limits: {}, next_migr: 3600, resolved: [], tasks: [task] }),
+    );
+    const configFile = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop', reviewers: { K: ['reviewer'] }, gates: { quick: [GATE] } }));
+    fs.mkdirSync(path.join(folder, 'docs'));
+    fs.copyFileSync(path.join(ROOT, 'docs', 'mission-template.md'), path.join(folder, 'docs', 'mission-template.md'));
+    const timeLog = path.join(folder, 'times.jsonl');
+    const env = {
+      ...process.env,
+      QUEUE_FOLDER: folder,
+      QUEUE_CONFIG: configFile,
+      QUEUE_ROOT: folder,
+      QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: timeLog,
+      QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+    } as NodeJS.ProcessEnv;
+    delete env.QUEUE_SCRATCHPAD;
+    delete env.QUEUE_SESSION;
+    const run = (...args: string[]) => {
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], {
+        encoding: 'utf8',
+        env,
+        cwd: folder,
+      });
+      return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
+    };
+    let n = 0;
+    const report = (text: string) => {
+      fs.mkdirSync(path.join(scratch, 'A'), { recursive: true });
+      const f = path.join(scratch, 'A', 'track-result.md');
+      fs.writeFileSync(f, text);
+      const later = Date.now() / 1000 + 60 * ++n;
+      fs.utimesSync(f, later, later);
+    };
+
+    // 1. The base's test commit is not the track's: no tests line. gates=OK with no run of the track's own: one line.
+    report(`${RES}\n\n# Report A\n`);
+    const r1 = run('receive', 'A');
+    expect(r1.error).toBe('');
+    expect(r1.code).toBe(0);
+    expect(r1.out).toMatch(/WARN claim \(A\): the RESULT line says gates=OK/);
+    expect(r1.out).not.toMatch(/adds or changes tests/);
+    expect(r1.out).toContain('Gates GREEN');
+
+    // 2. Receive's own green run on the tip is in the time log, marked as evidence, so it never stands behind the claim.
+    const rows = fs
+      .readFileSync(timeLog, 'utf8')
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(rows.filter((r) => r.event === 'gate')).toEqual([expect.objectContaining({ evidence: true, ok: true, track: 'A' })]);
+    report(`${RES}\n\n# Report A again\n`);
+    const r2 = run('receive', 'A');
+    expect(r2.code).toBe(0);
+    expect(r2.out).toMatch(/WARN claim \(A\): the RESULT line says gates=OK/);
+
+    // 3. A fix round, the base merged into the branch (the documented conflict path), then the fix itself.
+    fs.writeFileSync(path.join(scratch, 'findings.md'), 'FINDINGS H=1 M=0 L=0\n- H1 src/a.ts:1 the value');
+    const res = run('resume', 'A', '--reason', 'fix', '--findings-file', path.join(scratch, 'findings.md'), '--new-agent');
+    expect(res.code).toBe(0);
+    g(['merge', '-q', '--no-edit', 'develop'], wt);
+    fs.writeFileSync(path.join(wt, 'src', 'b.ts'), 'export const b = 2;\n');
+    g(['add', '--', 'src/b.ts'], wt);
+    g(['commit', '-q', '-m', 'fix: A finding H1'], wt);
+    report(`${RES.replace('commits=1', 'commits=3')}\n\n# Report A, fix round 1\n`);
+    const r3 = run('receive', 'A');
+    expect(r3.error).toBe('');
+    expect(r3.code).toBe(0);
+    expect(r3.out).toMatch(/NOTE fix round \(A\):.*base was merged into the branch/);
+    expect(r3.out).not.toMatch(/WARN fix round \(A\)/);
+    expect(r3.out).not.toMatch(/adds or changes tests/);
+  }, 120_000);
+});

@@ -11,6 +11,8 @@
 //                 same kind for the same track (or the same branch when the track is unknown): 1 is the first run, so
 //                 attempt > 1 is a rerun. `timed_out: true` only when a check went over its time budget. `sha` (the
 //                 HEAD commit when the run started) and `clean` (no uncommitted tracked changes then), when known.
+//                 `evidence: true` for the orchestrator's own run (receive, merge, the main checkout), so the claim
+//                 check at receive (lib/receiveClaims.js) can tell it from the track's runs.
 //                 `wait_sec` (seconds in the gate queue, lib/gateQueue.js; only for a run that needed a slot; `duration_s`
 //                 does not include it), `min_free_memory_pct` (the lowest free memory during the run, lib/gateLoad.js)
 //                 and `start_free_memory_pct` (the free memory when the run started, the sampler's first sample).
@@ -111,6 +113,9 @@ function gateRow(r) {
   // commit). No decision reads them; the trusted copy is the gate evidence store (lib/gateEvidence.js).
   if (typeof r.sha === 'string' && r.sha) row.sha = r.sha;
   if (typeof r.clean === 'boolean') row.clean = r.clean;
+  // The orchestrator's own run (--evidence from receive and merge, or the main checkout): the claim check at receive
+  // (lib/receiveClaims.js) leaves it out, so receive's own gate run never stands behind the track's gates=OK.
+  if (r.evidence === true) row.evidence = true;
   if (Number.isFinite(r.waitSec)) row.wait_sec = r.waitSec;
   if (Number.isFinite(r.minFreeMemoryPct)) row.min_free_memory_pct = r.minFreeMemoryPct;
   if (Number.isFinite(r.startFreeMemoryPct)) row.start_free_memory_pct = r.startFreeMemoryPct;

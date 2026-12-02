@@ -8,6 +8,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Added
 - **A D or D+ task with no acceptance and no done_when gets one line at add and start, quiet with `--no-criteria-reason "<why>"`.** `planChecks.criteriaClasses` `["D", "D+"]`.
 - **A task over 180 content minutes gets one line at add and start suggesting a split, never a stop.** `planChecks.maxTaskMin` `180`.
+- **Receive holds the track's claims against the time log: `gates=OK`, `probe=red→green` and added tests with no logged run behind them are one WARN line each in the output and the review package, never a stop.** `receiveChecks.claims` `true`.
+- **Receive holds a fix round to hard limits: gates green, only the task's owned files, no protected path and at most 200 changed lines; each breach is one WARN line, never a stop.** `receiveChecks.fixRoundLimits` `true`, `fixRoundMaxLines` `200`.
 - **Every compaction in every session gets one short fixed focus (the user's own words, running work, verified on which sha, unpushed work); a typed `/compact <focus>` replaces it.** `compact.focus` `true`; the pasted line is plain `/compact`.
 - **A track that hits the same failure three times with edits between gets one neutral line saying what failed and how often, once per failure, never a stop.** `loopHint.enabled` on, `loopHint.repeats` `3`.
 - **`ravenseat handover write --from <file> [--append]` writes the handover note in a store transaction; the queue and parallel-wave skills use it.**
@@ -142,6 +144,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Settings marks the command palette (`board.palette`) as having no effect while `board.shortcuts` is off.**
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
+- **Receive's claims read only the track's own commits (`BASE..branch`), so a test another track merged to the base gives no line.**
+- **A fix round's limits read the delta review's diff; with no clean delta (base merged in) only the gate part runs and one NOTE says why.**
+- **One claim line, not two, when the gates ran before a test commit.**
+- **No fix round gate line when no quick gates are set.**
 - **Receive and merge check the owner rows under the queue lock, and doctor's journal row says what `--fix` does for that journal.**
 - **A project without a queue file shows an empty board with the demo offer instead of "Could not read the queue (ENOENT)"; a broken file still errors.**
 - **A fix round's guard rows (`-r2`, `-round3`) count on the task it fixes.**

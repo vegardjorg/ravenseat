@@ -58,6 +58,11 @@ describe('gateAttempt', () => {
 });
 
 describe('gateRow', () => {
+  it('marks an evidence run (the orchestrator\'s own) with evidence: true, and leaves it out otherwise (RA-1)', () => {
+    const r = { kind: 'quick', durationSec: 1, exit: 0 };
+    expect(TL.gateRow({ ...r, evidence: true }).evidence).toBe(true);
+    expect('evidence' in TL.gateRow(r)).toBe(false);
+  });
   it('has the fixed fields, ok from the exit code, and timed_out only on a timeout', () => {
     const row = TL.gateRow({
       time: T,

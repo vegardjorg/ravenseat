@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, git, HELP, L, MAIN_TREE, MIGR, positional, read, require, val } from '../context.mjs';
-import { attemptRows, gitLarge, gitShowAt, lastTrackReply, missionMark, scratchpadFor, taskAgents, trackReport } from '../tracks.mjs';
+import { attemptRows, gitLarge, gitShowAt, lastTrackReply, missionMark, readTimeLog, scratchpadFor, taskAgents, trackReport } from '../tracks.mjs';
 import { notBuildingLines } from '../notBuilding.mjs';
 import { stopOnDrift, stopOnOwnerRows } from './evidence.mjs';
 import {
@@ -177,10 +177,79 @@ export function receiveIntake() {
   }
   // A weakened setting no setting-weakened row explains: queue.config.json was edited outside the CLI (lib/guardLog.js).
   for (const l of outsideCliLines(`receive ${id}`)) console.log(l);
+  const claims = claimLines({ id, o0, branch, result });
+  for (const l of claims) console.log(l);
   return {
     id, o0, scratch, branch, gi, openQuestion, scope, folder, stat, diff, copy, skipped, attemptLog, trackReply, files,
-    trackFound, reportText, result, asked, suspicious, assumptions,
+    trackFound, reportText, result, asked, suspicious, assumptions, claims,
   };
+}
+
+/**
+ * LN-2 (lib/receiveClaims.js fixRoundWarnings): a fix round's own diff against the gates at receive, the task's owned
+ * files, the protected paths and the line limit. The diff is the delta review's (lib/deltaReview.js deltaScope,
+ * `picked`): with no clean delta (the base merged into the branch, a rewritten history, ...) review_sha..branch would
+ * hold base changes or the whole track, so only the gate part runs and one NOTE says why. WARN lines, never a stop; a
+ * read that fails gives none (receiveChecks.fixRoundLimits false: none either).
+ */
+function fixRoundLines({ o0, picked, gateCheck }) {
+  const RC = require('./lib/receiveClaims.js');
+  if (!RC.setupOf(CONFIG).fixRoundLimits || !RC.isFixRound(o0)) return [];
+  try {
+    const delta = picked?.delta ?? null;
+    const range = delta ? `${delta.from}..${delta.to}` : null;
+    const MG = require('./lib/mergeGuard.js');
+    let lines = 0;
+    if (range)
+      for (const l of String(gitLarge(['diff', '--numstat', '--no-renames', range]) ?? '').split(/\r?\n/)) {
+        const [add, del] = l.split('\t');
+        lines += (Number(add) || 0) + (Number(del) || 0);
+      }
+    return RC.fixRoundWarnings({
+      task: o0,
+      gates: gateCheck?.status ?? null,
+      changes: range ? MG.readDiff(gitLarge(['diff', '--name-status', '-M', range]) ?? '') : [],
+      lines,
+      noDelta: range ? null : (picked?.why ?? 'no delta'),
+      protectedPaths: Array.isArray(CONFIG.protectedPaths) ? CONFIG.protectedPaths : undefined,
+      migrations: CONFIG.migrations ?? null,
+      config: CONFIG,
+    });
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * RA-1 (lib/receiveClaims.js): the RESULT line's gates=OK and probe red then green, and the tests the round added, held
+ * against the track's gate rows in the time log. Read here, before receive runs any gate itself. WARN lines, never a
+ * stop; a read that fails gives none (receiveChecks.claims false: none either).
+ */
+function claimLines({ id, o0, branch, result }) {
+  const RC = require('./lib/receiveClaims.js');
+  if (!RC.setupOf(CONFIG).claims) return [];
+  try {
+    // The round: from the newest fix round's start, else the task's start.
+    const fix = (o0.resumed ?? []).filter((r) => r?.reason === 'fix' && r.time).at(-1);
+    const from = fix?.time ?? o0.started ?? o0.picked_at ?? null;
+    const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+    // The track's commits, newest first, with their committer time and files (a NUL byte starts each commit). Two dots:
+    // for git log, BASE...branch is the symmetric difference and would bring in base commits made after the fork.
+    const commits = String(gitLarge(['log', '--format=%x00%H %cI', '--name-only', '--no-renames', `${BASE}..${branch}`]) ?? '')
+      .split('\0')
+      .map((c) => c.trim().split(/\r?\n/))
+      .filter((c) => c[0])
+      .map(([head, ...files]) => {
+        const [sha, time] = head.split(' ');
+        return { sha, time, files: files.map((f) => f.trim()).filter(Boolean) };
+      });
+    return RC.claimWarnings({
+      id, branch, tip, result, commits, from, to: new Date().toISOString(),
+      rows: readTimeLog({ from }), testPaths: CONFIG.testWeakening?.testPaths ?? [], config: CONFIG,
+    });
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -189,7 +258,7 @@ export function receiveIntake() {
  */
 export function receivePackage({
   id, o0, scratch, branch, scope, folder, stat, diff, copy, skipped, trackReply, files, reportText, result, suspicious,
-  assumptions, gateCheck, doneCheck,
+  assumptions, gateCheck, doneCheck, claims = [],
 }) {
   const OM = require('./lib/ownerMark.js');
   // Nothing automatic looked at this delivery (lib/controls.js). A warning, never a stop; a PARTIAL track runs nothing anyway.
@@ -437,6 +506,8 @@ export function receivePackage({
     (x) => x.status === 'proposed' && String(x.added_by ?? '').replace(/-(?:r|round)\d+$/i, '') === id,
   );
   for (const l of notBuildingLines(fromTrack.map((x) => ({ id: x.id, text: [x.title, x.description].filter(Boolean).join(' ') })))) console.log(l);
+  const fixLimits = result?.status === 'PARTIAL' ? [] : fixRoundLines({ o0, picked, gateCheck });
+  for (const l of fixLimits) console.log(l);
   const ruleSection = CC.packageSection(catalogCheck.result);
   fs.writeFileSync(
     path.join(folder, '00-package.md'),
@@ -459,6 +530,8 @@ export function receivePackage({
       // Green, but no tests ran (lib/zeroTests.js packageSection); [] when every green command ran tests.
       zeroTests: ZT.packageSection(zeroTests),
       suspicious: OM.packageSection(suspicious),
+      // RA-1 claims against the time log (lib/receiveClaims.js packageSection); [] when there is nothing to say.
+      claims: require('./lib/receiveClaims.js').packageSection([...claims, ...fixLimits]),
       // No rule hit: the section is exactly as before (the package stays byte for byte without a catalog).
       scopeNotes: ruleSection ? [...(scopeFacts.section ?? []), ...ruleSection] : scopeFacts.section,
       // The part of the project catalog that meets the task's files (lib/catalogExcerpt.js, bolk B4), read from the main
