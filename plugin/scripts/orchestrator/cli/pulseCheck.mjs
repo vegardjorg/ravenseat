@@ -18,7 +18,8 @@
 //   PROCESS <pid>  a process Ravenseat started that outlived its starter or its time budget (lib/processGuard.js,
 //                  processGuard.sweep), with the command that stops it and what it started
 //   WIRING <id>    open wiring items on a task whose merge ran (done, or a merge state with the merge step done)
-//   DRAINED        the queue is drained (pause --drain, IN-18) and nothing runs any more; said once (drain.idle_said)
+//   DRAINED        the queue is drained (pause --drain, IN-18) and nothing runs any more; said once (drain.idle_said).
+//                  While drained, the line "Queue drained since ..." follows the first line (display only).
 // And what only `orchestrator pulse` acts on, so a loop that runs only this command loses none of it:
 //   CLOUD <id>     a cloud track that finished (collect auto or off), stopped, or has a tip this repo has not read
 //                  (cloud.mjs cloudPulseItems: one ls-remote, no fetch, no cloud-check.json)
@@ -153,7 +154,7 @@ function drainedItems(queue) {
   edit((q) => {
     if (L.drainOf(q)) q.drain.idle_said = new Date().toISOString();
   });
-  return [`DRAINED: nothing running. ${L.drainLine(queue, CLI)} Next: tell the owner the queue has drained.`];
+  return [`DRAINED: nothing running. Next: tell the owner the queue has drained (${CLI} resume starts new tracks).`];
 }
 
 /** Finished wait-mode runs whose output nobody has collected (lib/waitMode.js): the next command is `--wait <id>`. */
@@ -308,6 +309,10 @@ export function cmdPulseCheck() {
     ...drainedItems(queue),
   ];
   const lines = items.length ? [`ACTION: ${items.length}`, ...items] : ['SILENT'];
+  // IN-18: while the queue is drained, one display line after the first (never an item, never the exit code), so a
+  // pulse after a compaction still knows not to start new tracks. A plain SILENT is two lines only while drained.
+  const drain = L.drainLine(queue, CLI);
+  if (drain) lines.push(drain);
   if (items.length || args.includeOwner) {
     const gq = gateQueueLine();
     if (gq) lines.push(gq);

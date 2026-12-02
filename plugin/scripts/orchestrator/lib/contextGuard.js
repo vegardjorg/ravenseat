@@ -546,6 +546,7 @@ function afterCompactText({
   now = undefined,
   rules = null,
   ownerQuestions = undefined,
+  drain = null,
 }) {
   const header = [
     `[hook-after-compact] The session has been compacted (compaction no. ${compactions} in the session; mode: ` +
@@ -557,6 +558,8 @@ function afterCompactText({
       'The wind-down for this session is revoked (the owner compacted), so ravenseat fill works again.',
     );
   header.push(resumeText(mode));
+  // IN-18: the owner's drain (queueLogic.drainLine), in the header so a trimmed show cannot lose it.
+  if (typeof drain === 'string' && drain) header.push(drain);
   if (typeof rules === 'string' && rules.trim()) header.push(rules.trimEnd());
   header.push(ownerQuestionsModeLine(ownerQuestions));
   if (now === null)

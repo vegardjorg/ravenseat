@@ -107,6 +107,33 @@ describe('the drain guard (pure)', () => {
   });
 });
 
+describe('the drain is visible in one line (show, pulse-check, after-compact)', () => {
+  const LINE = /^Queue drained since \d{4}-\d\d-\d\d \d\d:\d\d UTC \(owner break\); `ravenseat resume` to start new tracks\.$/m;
+
+  it('show and pulse-check carry the line while drained, and not after resume', () => {
+    const p = project([task('A', { status: 'review', branch: 'queue/A', started: OLD_ISO, migr_block: null })]);
+    p.run('pause', '--drain', '--reason', 'owner break');
+    expect(p.run('show').out).toMatch(LINE);
+    const pc = p.run('pulse-check');
+    expect(pc.out).toMatch(LINE);
+    p.run('resume');
+    expect(p.run('show').out).not.toContain('Queue drained');
+    expect(p.run('pulse-check').out).not.toContain('Queue drained');
+  });
+
+  it('afterCompactText puts the line in the header, so a trimmed show cannot lose it', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const KV = require('../lib/contextGuard.js');
+    const line = L.drainLine({ drain: { since: '2026-12-02T10:00:00.000Z', reason: 'owner break' } });
+    const base = { show: 'x'.repeat(20_000), question: [], unpushed: 0, compactions: 1 };
+    const t = KV.afterCompactText({ ...base, drain: line });
+    expect(t).toMatch(LINE);
+    expect(t.indexOf(line)).toBeLessThan(t.indexOf('The queue (ravenseat show):'));
+    expect(t.length).toBeLessThanOrEqual(12_000);
+    expect(KV.afterCompactText(base)).not.toContain('Queue drained');
+  });
+});
+
 describe('ravenseat pause --drain and resume', () => {
   it('pause --drain stores the drain in the queue file; next, fill and start start nothing; start --force does', () => {
     const p = project([task('T1'), task('T2')]);
