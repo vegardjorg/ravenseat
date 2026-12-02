@@ -73,6 +73,7 @@ claude plugin install ravenseat@ravenseat
 
 Then open your own project and run `/ravenseat:setup`. It:
 - creates `queue.config.json`, `docs/queue/` and `CLAUDE.queue.md`, and adds the queue's data, the agents' worktrees, your personal settings and `.env` files to `.gitignore`;
+- keeps the queue's data in `scripts/.queue/`, the `dataFolder` setting ([project and git settings](queue.md#project-and-git));
 - asks before it changes `CLAUDE.md` or `.claude/settings.json`;
 - fills in your checks (type check, lint, tests) and your project's areas with you;
 - creates the empty queue and runs a short smoke test;
