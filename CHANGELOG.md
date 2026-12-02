@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **`ravenseat project <pid> --rename <new>` moves a project id everywhere (tasks, focus steps, plan entries) and refuses a taken id; `project <pid> --delete` removes one with no tasks, or only cancelled ones, and otherwise refuses with the count.** No setting: manual, undo takes it back.
 - **`ravenseat setup` (also `--dry`) first names a missing git repo, first commit or git identity in one PRECHECK line that asks once; it never runs git init, git config or a commit itself.** No setting: setup output.
 - **`ravenseat setup --data-folder <dir>` writes the data folder into a new queue.config.json and uses it for .gitignore and setup-base in the same run; a config copied from the example gets project values for the name, gates and areas still on the example's, and the note names them.** No setting: setup flag.
 - **`ravenseat setup --settings local` writes the recommended settings to `.claude/settings.local.json` (keys the shared file sets are left out), and `--claude-md local` the import line to `CLAUDE.local.md`; the plain flags work as before.** No setting: setup flags.

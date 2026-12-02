@@ -14,8 +14,8 @@
 import fs from 'node:fs';
 
 import {
-  a, byName, checkExpect, cut, die, edit, editLogged, hasLock, L, lastEntry, LOCK, positional, read, uncommittedPaths,
-  undoHint, val, values, WIDTH,
+  a, byName, checkExpect, cut, die, edit, editLogged, hasLock, L, lastEntry, LOCK, P, positional, read, readPlans,
+  uncommittedPaths, undoHint, val, values, WIDTH, withLock, write, writePlans,
 } from './context.mjs';
 
 /** `ravenseat projects` (the usage is at the top of queue.mjs). */
@@ -64,13 +64,62 @@ export function cmdProjects() {
   }
 }
 
+/** The plan entries (not the archive) that point at a project, from the plan register. */
+const planEntriesFor = (reg, pid) => (reg.entries ?? []).filter((p) => p?.project === pid);
+
+/**
+ * `project <pid> --rename <new>` and `project <pid> --delete` (IN-8, finding #23). One lock for the queue and the plan
+ * register, so no other command sees half a rename. The queue side is one changelog entry (tasks, register and the focus
+ * order as a `focus: true` change), which `ravenseat undo` takes back; the plan entries are one entry in the plan
+ * register's own changelog (`ravenseat plan undo`). Archived plan entries are a frozen record and keep the old id.
+ */
+function renameOrDelete(pid, to) {
+  const action = to == null ? 'project delete' : 'project rename';
+  const r = withLock(() => {
+    const queue = read();
+    checkExpect(queue);
+    const reg = readPlans();
+    const was = L.cloneJson({ tasks: queue.tasks ?? [], projects: queue.projects ?? {}, order: queue.focus?.order ?? null });
+    const s =
+      to == null
+        ? L.deleteProject(queue, pid, { planEntries: planEntriesFor(reg, pid).length })
+        : L.renameProject(queue, pid, to);
+    if (s.error.length) die(`Nothing changed:\n  ${s.error.join('\n  ')}`);
+    const changes = L.bulkDiff({ tasks: was.tasks, projects: was.projects }, queue);
+    if (queue.focus && !L.equalValue(was.order, queue.focus.order ?? null))
+      changes.push({ focus: true, field: 'order', before: was.order, after: L.cloneJson(queue.focus.order) });
+    const entry = L.logChange(queue, { by: byName(), action, changes, now: new Date().toISOString() });
+    write(queue);
+    let plans = 0;
+    if (to != null && planEntriesFor(reg, pid).length) {
+      const before = L.cloneJson({ entries: reg.entries, documents: reg.documents });
+      for (const p of planEntriesFor(reg, pid)) p.project = to;
+      plans = P.planDiff(before, reg).length;
+      if (P.logChange(reg, { by: byName(), action, changes: P.planDiff(before, reg) })) writePlans(reg);
+    }
+    return { ...s, plans, entry };
+  });
+  if (to == null) console.log(`Deleted project ${pid}${r.cancelled ? ` (its ${r.cancelled} cancelled task(s) keep the old id as history)` : ''}.`);
+  else
+    console.log(
+      `Renamed project ${pid} to ${to}: ${r.tasks} task(s), ${r.steps} focus step(s), ${r.plans} plan entr${r.plans === 1 ? 'y' : 'ies'}.`,
+    );
+  if (r.entry) console.log(`Changelog no. ${r.entry.nr}; undo: ravenseat undo${r.plans ? ' (plan entries: ravenseat plan undo)' : ''}`);
+}
+
 /** `ravenseat project` (the usage is at the top of queue.mjs). */
 export function cmdProject() {
   const pid = a[1];
   if (!pid || pid.startsWith('--'))
     die(
-      'project <pid> [--title ..] [--plan ..] [--prefix EX- ...] [--pause | --continue] [--priority N] [--area <oid|none>] [--file-root <path ...>] [--phase plan|none]',
+      'project <pid> [--title ..] [--plan ..] [--prefix EX- ...] [--pause | --continue] [--priority N] [--area <oid|none>] [--file-root <path ...>] [--phase plan|none] | project <pid> --rename <new> | project <pid> --delete',
     );
+  if (a.includes('--rename') || a.includes('--delete')) {
+    if (a.includes('--rename') && a.includes('--delete')) die('choose one of --rename and --delete');
+    const to = a.includes('--rename') ? val('--rename') : null;
+    if (a.includes('--rename') && !to) die('project <pid> --rename <new id>');
+    return renameOrDelete(pid, to);
+  }
   if (a.includes('--pause') && a.includes('--continue')) die('choose one of --pause and --continue');
   const field = {};
   if (val('--title') != null) field.title = val('--title');

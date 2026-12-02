@@ -581,6 +581,10 @@
 //        [--priority N] [--area <oid|none>] [--file-root <path …>] [--phase plan|none]
 //        (creates or changes; --prefix replaces the list. --phase plan = exists in the planning work, no queue tasks
 //         yet; removed automatically when add gives the project tasks)
+//   node scripts/orchestrator/queue.mjs project <pid> --rename <new>   (moves the id everywhere: tasks' project, the
+//        focus steps and the plan entries; refuses a taken id; one changelog entry, undo takes it back)
+//   node scripts/orchestrator/queue.mjs project <pid> --delete   (only when the project has no tasks, or only cancelled
+//        ones, and no focus step or plan entry names it; otherwise it refuses with the count)
 //   node scripts/orchestrator/queue.mjs show [--all] [--project <pid>] [--grouped]   (--grouped: project → feature → tasks)
 //   node scripts/orchestrator/queue.mjs pickable [--label visual] [--project <pid>] [--max-min N]
 //   node scripts/orchestrator/queue.mjs pick <id> --by "<who>" [--force]   (a person/session does the task: own branch and, if any,

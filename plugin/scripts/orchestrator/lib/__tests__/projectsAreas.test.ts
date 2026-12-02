@@ -1,0 +1,159 @@
+// =============================================================
+// projectsAreas.test.ts: project rename and delete, the smoke test's clean-up, one word for areas, and plan modules
+// --prune (IN-8, findings #23 to #26 from a test install in a new project).
+//
+// Why: `project` only changed title and prefix, so the example project could never be renamed or removed; `areas`
+// showed the example config's `without-module` area next to the built-in `without-area` group; the config said
+// `modules` where the CLI says area; and `plan modules` never offered to remove an area the config no longer lists.
+// Runs queue.mjs against a copy in a temporary folder (QUEUE_FOLDER), like queueFocus.test.ts.
+// =============================================================
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { execFileSync } from 'child_process';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+const L = require('../queueLogic.js') as any;
+const QC = require('../queueConfig.js') as any;
+/* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+
+const QUEUE_MJS = join(__dirname, '..', '..', 'queue.mjs');
+
+const task = (id: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  title: `Task ${id}`,
+  domain: 'demo',
+  class: 'U',
+  feature: 'Demo',
+  mission: 'x',
+  value: 5,
+  content_min: 60,
+  status: 'waiting',
+  ...extra,
+});
+
+let folder: string;
+let configFile: string;
+
+function run(args: string[]): { code: number; out: string; error: string } {
+  try {
+    const out = execFileSync(process.execPath, [QUEUE_MJS, ...args], {
+      env: {
+        ...process.env,
+        QUEUE_FOLDER: folder,
+        QUEUE_GIT: folder,
+        QUEUE_CONFIG: configFile,
+        QUEUE_TIME_LOG: join(folder, 'times.jsonl'),
+      },
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return { code: 0, out, error: '' };
+  } catch (e) {
+    const x = e as { status: number; stdout: string; stderr: string };
+    return { code: x.status, out: x.stdout ?? '', error: x.stderr ?? '' };
+  }
+}
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const readQueue = (): any => JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8'));
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const readPlans = (): any => JSON.parse(readFileSync(join(folder, 'plans.json'), 'utf8'));
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const writeQueue = (q: any) => writeFileSync(join(folder, 'queue.json'), JSON.stringify(q, null, 2));
+const writeConfig = (c: Record<string, unknown>) => writeFileSync(configFile, JSON.stringify(c, null, 2));
+
+beforeEach(() => {
+  folder = mkdtempSync(join(tmpdir(), 'queue-in8-'));
+  configFile = join(folder, 'queue.config.json');
+  writeConfig({ mode: 'full' });
+  writeQueue({
+    next_migr: 1000,
+    projects: {
+      example: { title: 'Example', prefixes: ['EX-'], area: 'demo' },
+      shop: { title: 'Shop', prefixes: ['SH-'] },
+    },
+    areas: { demo: { title: 'Demo' } },
+    tasks: [
+      task('EX-1', { project: 'example' }),
+      task('EX-2'),
+      task('SH-1', { project: 'shop', status: 'cancelled' }),
+    ],
+    focus: { from: '2026-12-01T00:00:00.000Z', order: ['project:example', 'feature:example/Demo'], rest: 'fill' },
+  });
+});
+afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+describe('project <pid> --rename <new> (#23)', () => {
+  it('rewrites the id in the register, the tasks, the focus and the plan entries, and logs it', () => {
+    writeFileSync(
+      join(folder, 'plans.json'),
+      JSON.stringify({ version: 1, entries: [{ id: 'PL-1', title: 'A plan', project: 'example' }], archive: {}, changelog: [] }),
+    );
+    const r = run(['project', 'example', '--rename', 'webshop']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toMatch(/Renamed project example to webshop/);
+    const q = readQueue();
+    expect(Object.keys(q.projects)).toEqual(['webshop', 'shop']);
+    expect(q.projects.webshop).toEqual({ title: 'Example', prefixes: ['EX-'], area: 'demo' });
+    expect(q.tasks.find((o: { id: string }) => o.id === 'EX-1').project).toBe('webshop');
+    // EX-2 belongs to the project through its prefix only, so it needs no change.
+    expect(q.tasks.find((o: { id: string }) => o.id === 'EX-2').project).toBeUndefined();
+    expect(q.focus.order).toEqual(['project:webshop', 'feature:webshop/Demo']);
+    expect(q.changelog.at(-1).action).toBe('project rename');
+    expect(readPlans().entries[0].project).toBe('webshop');
+    expect(readPlans().changelog.at(-1).action).toBe('project rename');
+    // undo takes the queue side back in one step.
+    expect(run(['undo']).code).toBe(0);
+    const u = readQueue();
+    expect(Object.keys(u.projects).sort()).toEqual(['example', 'shop']);
+    expect(u.tasks.find((o: { id: string }) => o.id === 'EX-1').project).toBe('example');
+    expect(u.focus.order).toEqual(['project:example', 'feature:example/Demo']);
+  });
+
+  it('refuses a taken id, an unknown project and a bad id, and changes nothing', () => {
+    const before = readFileSync(join(folder, 'queue.json'), 'utf8');
+    const taken = run(['project', 'example', '--rename', 'shop']);
+    expect(taken.code).toBe(1);
+    expect(taken.error).toMatch(/shop is taken/);
+    expect(run(['project', 'nope', '--rename', 'other']).error).toMatch(/unknown project nope/);
+    expect(run(['project', 'example', '--rename', 'Bad Id']).code).toBe(1);
+    expect(readFileSync(join(folder, 'queue.json'), 'utf8')).toBe(before);
+  });
+});
+
+describe('project <pid> --delete (#23)', () => {
+  it('refuses while the project has tasks that are not cancelled, with the count', () => {
+    const r = run(['project', 'example', '--delete']);
+    expect(r.code).toBe(1);
+    expect(r.error).toMatch(/example has 2 task\(s\) that are not cancelled/);
+    expect(readQueue().projects.example).toBeDefined();
+  });
+
+  it('deletes a project with only cancelled tasks, and projects no longer lists it', () => {
+    const r = run(['project', 'shop', '--delete']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toMatch(/Deleted project shop/);
+    expect(readQueue().projects.shop).toBeUndefined();
+    // The cancelled task keeps its project field (history), and the overview shows no empty ghost row.
+    expect(readQueue().tasks.find((o: { id: string }) => o.id === 'SH-1').project).toBe('shop');
+    expect(run(['projects']).out).not.toMatch(/^shop/m);
+    expect(run(['undo']).code).toBe(0);
+    expect(readQueue().projects.shop).toEqual({ title: 'Shop', prefixes: ['SH-'] });
+  });
+
+  it('refuses while the focus or a plan entry names the project', () => {
+    const q = readQueue();
+    q.tasks = q.tasks.map((o: { status: string }) => ({ ...o, status: 'cancelled' }));
+    writeQueue(q);
+    expect(run(['project', 'example', '--delete']).error).toMatch(/example is in the focus/);
+    q.focus = null;
+    writeQueue(q);
+    writeFileSync(
+      join(folder, 'plans.json'),
+      JSON.stringify({ version: 1, entries: [{ id: 'PL-1', title: 'A plan', project: 'example' }], archive: {}, changelog: [] }),
+    );
+    expect(run(['project', 'example', '--delete']).error).toMatch(/1 plan entr/);
+    expect(readQueue().projects.example).toBeDefined();
+  });
+});

@@ -68,6 +68,8 @@ const EXPORTS = [
   'missionNamesTask',
   // One focus step added or taken out in place (B20: ravenseat focus add / focus remove).
   'addFocusStep', 'removeFocusStep',
+  // Rename and delete of a project (IN-8: ravenseat project <pid> --rename / --delete).
+  'renameProject', 'deleteProject',
 ];
 
 describe('queueLogic.js facade', () => {

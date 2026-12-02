@@ -70,6 +70,7 @@ const {
 } = require('./logic/base.js');
 const {
   projectFor, longestPrefix, projectPaused, hasLabel, counterAsAgent, groups, projectOverview, newRegister, withIndex,
+  renameProject, deleteProject,
 } = require('./logic/projects.js');
 const {
   qaConfig, validateEvidence, parseEvidence, evidenceRequired, evidenceWarning, evidenceText, qaSplit,
@@ -243,6 +244,8 @@ module.exports = {
   groups,
   projectOverview,
   newRegister,
+  renameProject,
+  deleteProject,
   editMany,
   // Areas, focus period, pulled along and parking
   WITHOUT_AREA,

@@ -153,7 +153,10 @@ function projectOverview(queue) {
   for (const pid of Object.keys(register)) row(pid);
   // Records outside the queue (external add) are not work in any project.
   for (const o of (queue.tasks ?? []).filter((x) => !isExternalRow(x))) {
-    const r = row(projectFor(o, register));
+    const pid = projectFor(o, register);
+    // A deleted project's cancelled tasks keep their `project` as history (deleteProject): no empty row for them.
+    if (o.status === 'cancelled' && !Object.hasOwn(register, pid) && !rows.has(pid)) continue;
+    const r = row(pid);
     if (o.status === 'cancelled') continue;
     if (o.status === 'proposed') {
       r.proposed += 1;
@@ -274,6 +277,82 @@ function newRegister(register, changes, areas = {}) {
   return { register: fresh, error };
 }
 
+/** A focus step that names the project: `project:<pid>` or `feature:<pid>/<name>`. */
+const stepNamesProject = (stage, pid) =>
+  stage === `project:${pid}` || String(stage).startsWith(`feature:${pid}/`);
+
+/**
+ * `ravenseat project <pid> --rename <new>` (IN-8, finding #23): moves the project to a new id everywhere the queue names
+ * it. The register entry keeps its place and fields, tasks with `project: <pid>` get the new id (tasks that belong to it
+ * by prefix only need nothing), and focus steps `project:<pid>` and `feature:<pid>/<name>` follow. Areas need nothing:
+ * the link is the project's own `area` field, which moves with the entry. Plan entries live in the plan register; the
+ * CLI renames those in the same lock (cli/projects.mjs). Refuses an unknown project, a bad id, and a taken id (in the
+ * register, or used as `project` by a task). Changes `queue` in place only when there is no error.
+ * WHY: `project` changed only title and prefix, so a new user could never get rid of the example id. Friction: none, it
+ * runs only on the command, and `ravenseat undo` takes the queue side back.
+ * @returns {{ error: string[], tasks?: number, steps?: number }}
+ */
+function renameProject(queue, pid, to) {
+  const register = queue.projects ?? {};
+  const error = [];
+  if (!Object.hasOwn(register, pid)) return { error: [`unknown project ${pid}`] };
+  if (!PID_PATTERN.test(String(to ?? '')) || to === WITHOUT_PROJECT)
+    return { error: [`the new id ${to} must be short kebab-case (and not ${WITHOUT_PROJECT})`] };
+  if (to === pid) return { error: [`${pid} already has that id`] };
+  const used = (queue.tasks ?? []).some((o) => o.project === to);
+  if (Object.hasOwn(register, to) || used)
+    error.push(`${to} is taken (${Object.hasOwn(register, to) ? 'a project in the register' : 'tasks use it as project'})`);
+  if (error.length) return { error };
+  // Rebuilt in the same key order, so the project keeps its place (projectOrder follows the register).
+  queue.projects = Object.fromEntries(Object.entries(register).map(([k, v]) => [k === pid ? to : k, v]));
+  let tasks = 0;
+  for (const o of queue.tasks ?? []) {
+    if (o.project !== pid) continue;
+    o.project = to;
+    tasks += 1;
+  }
+  let steps = 0;
+  if (Array.isArray(queue.focus?.order)) {
+    queue.focus.order = queue.focus.order.map((s) => {
+      if (!stepNamesProject(s, pid)) return s;
+      steps += 1;
+      return s === `project:${pid}` ? `project:${to}` : `feature:${to}/${s.slice(`feature:${pid}/`.length)}`;
+    });
+  }
+  return { error: [], tasks, steps };
+}
+
+/**
+ * `ravenseat project <pid> --delete` (IN-8, finding #23): removes a project from the register, only when nothing still
+ * depends on it. Refuses while the project has tasks that are not cancelled (with the count), while a focus step names
+ * it, or while plan entries point at it (`planEntries`, counted by the CLI from the plan register). Cancelled tasks keep
+ * their `project` field as history; projectOverview shows no row for such a project. Changes `queue` only without error.
+ * WHY: the smoke test's example project stayed in the register for good. Friction: none; it refuses rather than moves
+ * anything, and `ravenseat undo` brings the entry back.
+ * @param {{ planEntries?: number }} [o]
+ * @returns {{ error: string[], cancelled?: number }}
+ */
+function deleteProject(queue, pid, { planEntries = 0 } = {}) {
+  const register = queue.projects ?? {};
+  if (!Object.hasOwn(register, pid)) return { error: [`unknown project ${pid}`] };
+  const mine = (queue.tasks ?? []).filter((o) => !isExternalRow(o) && projectFor(o, register) === pid);
+  const open = mine.filter((o) => o.status !== 'cancelled').length;
+  const error = [];
+  if (open)
+    error.push(
+      `${pid} has ${open} task(s) that are not cancelled (cancel or move them first: ravenseat set <id> cancelled, or rename the project)`,
+    );
+  if ((queue.focus?.order ?? []).some((s) => stepNamesProject(s, pid)))
+    error.push(`${pid} is in the focus (edit the focus first: ravenseat focus remove … or focus off)`);
+  if (planEntries)
+    error.push(`${planEntries} plan entr${planEntries === 1 ? 'y points' : 'ies point'} at ${pid} (move them first: ravenseat plan edit)`);
+  if (error.length) return { error };
+  const rest = { ...register };
+  delete rest[pid];
+  queue.projects = rest;
+  return { error: [], cancelled: mine.length };
+}
+
 // ---- The fast index ------------------------------------------------------------------------------------------------
 // blockerParts, successors and score were called once per card, and each call built the lookups for the WHOLE queue
 // again (the id map, the active ones, childrenMap and the transitive successor list). With 3 000 tasks the board was
@@ -323,6 +402,8 @@ module.exports = {
   groups,
   projectOverview,
   newRegister,
+  renameProject,
+  deleteProject,
   withIndex,
   indexFor,
 };
