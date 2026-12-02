@@ -76,3 +76,42 @@ describe('a plugin copy inside an ESM project', () => {
     expect(r.stdout.length).toBeGreaterThan(0);
   });
 });
+
+describe('the vendored install into an ESM project', () => {
+  const install = (target: string, ...flags: string[]) =>
+    spawnSync(process.execPath, [path.join(REPO, 'scripts', 'install.mjs'), target, ...flags], { encoding: 'utf8', timeout: 60000 });
+  const copied = (out: string) => Number(/copied: (\d+)/.exec(out)?.[1]);
+  let project = '';
+  let dry = '';
+  beforeAll(() => {
+    project = esmProject();
+    fs.rmSync(path.join(project, 'queue.config.json')); // install.mjs writes its own
+    const d = install(project, '--dry');
+    expect(d.status, d.stderr).toBe(0);
+    dry = d.stdout;
+    const r = install(project);
+    expect(r.status, r.stderr).toBe(0);
+    // The real run's summary, next to the dry one.
+    dry = `${dry}\n---\n${r.stdout}`;
+  });
+
+  it('copies the shipped package.json (the copy of the folder, nothing written beside it)', () => {
+    const shipped = fs.readFileSync(path.join(ORCH, 'package.json'), 'utf8');
+    expect(fs.readFileSync(path.join(project, 'scripts', 'orchestrator', 'package.json'), 'utf8')).toBe(shipped);
+  });
+
+  it('the dry run counts the same files as the real run (package.json once)', () => {
+    const [d, r] = dry.split('\n---\n');
+    expect(copied(d)).toBe(copied(r));
+  });
+
+  it('the installed write guard and a ravenseat command run', () => {
+    const scripts = path.join(project, 'scripts', 'orchestrator');
+    const hook = run(project, path.join(scripts, 'hook-write-guard.mjs'), [], WRITE);
+    expect(hook.stderr).not.toMatch(/ES module scope/);
+    expect(hook.status).toBe(0);
+    const cli = run(project, path.join(scripts, 'ravenseat.mjs'), ['help']);
+    expect(cli.stderr).not.toMatch(/ES module scope/);
+    expect(cli.status).toBe(0);
+  });
+});

@@ -102,18 +102,8 @@ copyFolder(
   path.join(TARGET, 'scripts', 'orchestrator'),
   (name) => !WITH_TESTS && name === '__tests__',
 );
-// The libraries are CommonJS (.js with require). A package.json with "type": "commonjs" in the folder makes them work
-// also when the target project itself has "type": "module".
-{
-  const pj = path.join(TARGET, 'scripts', 'orchestrator', 'package.json');
-  if (!fs.existsSync(pj)) {
-    log.copied.push(path.relative(TARGET, pj));
-    if (!DRY) {
-      makeFolder(path.dirname(pj));
-      fs.writeFileSync(pj, JSON.stringify({ type: 'commonjs' }, null, 2) + '\n');
-    }
-  }
-}
+// The libraries are CommonJS (.js with require). The folder's own package.json ("type": "commonjs") comes with the copy
+// above, so they work also when the target project itself has "type": "module" (__tests__/esmProject.test.ts).
 // The installed version (the board compares it with the published one, lib/queueUpdate.js). A vendored install has no
 // .claude-plugin/plugin.json, so the version is written next to the scripts. Same rule as the other files: kept
 // unless --overwrite, so it always matches the scripts that are there.
