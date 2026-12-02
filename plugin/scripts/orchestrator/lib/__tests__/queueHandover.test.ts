@@ -9,7 +9,7 @@
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { createRequire } from 'module';
@@ -226,6 +226,28 @@ describe('queue.mjs handover, hook-after-compact and statusline.mjs (against a t
 
   it('now prints only the "Now" part', () => {
     expect(ravenseat('now').trim()).toBe('## Now\n- active: A');
+  });
+
+  // rest6 item 4: the note is written through the store (transaction(['handover'])), not by hand.
+  it('write --from replaces the note; --append adds to the end on a new line; leaves no journal', () => {
+    const src = join(folder, 'new-note.md');
+    writeFileSync(src, '# Note\n\n## Now\n- active: B\n');
+    expect(ravenseat('write', '--from', src)).toMatch(/handover write: .*replaced/);
+    expect(readFileSync(note(), 'utf8')).toBe('# Note\n\n## Now\n- active: B\n');
+    writeFileSync(src, '- 2026-12-02: merged B');
+    expect(ravenseat('write', '--from', src, '--append')).toMatch(/handover write: .*appended/);
+    expect(readFileSync(note(), 'utf8')).toBe('# Note\n\n## Now\n- active: B\n- 2026-12-02: merged B\n');
+    expect(existsSync(join(folder, '.journal')) ? readdirSync(join(folder, '.journal')).filter((n) => n.endsWith('.json')) : []).toEqual([]);
+  });
+
+  it('write refuses a missing --from file and an empty one without --append, and changes nothing', () => {
+    const before = readFileSync(note(), 'utf8');
+    expect(() => ravenseat('write')).toThrow(/--from/);
+    expect(() => ravenseat('write', '--from', join(folder, 'missing.md'))).toThrow(/Could not read/);
+    const empty = join(folder, 'empty.md');
+    writeFileSync(empty, '  \n');
+    expect(() => ravenseat('write', '--from', empty)).toThrow(/empty/);
+    expect(readFileSync(note(), 'utf8')).toBe(before);
   });
 
   it('hook-after-compact adds only the "Now" part, not the log', () => {

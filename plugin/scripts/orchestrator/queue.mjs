@@ -868,6 +868,9 @@
 //                                                                  compaction and at takeover; lib/queueHandover.js)
 //   node scripts/orchestrator/queue.mjs handover now               (prints only the "Now" part of the note; the archive is
 //                                                                  read with grep when needed)
+//   node scripts/orchestrator/queue.mjs handover write --from <file> [--append]
+//                                                                  (writes the note, or adds the file to its end, in a store
+//                                                                  transaction; an empty file without --append is refused)
 //
 // "Follow up" entries (observations with a start, an end, goals, a log and a fixed report template; <dataFolder>/follow.json,
 // the same lock as the queue; the rules in lib/queueFollow.js). `show` and `orchestrator pulse` show the active ones and

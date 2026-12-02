@@ -92,6 +92,7 @@ ravenseat board open --task <id>    # the same, on that card (--no-open prints t
 ravenseat board-setting             # the board's own switches; `cloud on|off` (the Cloud tab), `blocked on|off` (the Blocked column, off by default)
 ravenseat follow                    # follow-up entries
 ravenseat handover now              # the "Now" part of the handover note
+ravenseat handover write --from <file> [--append]  # write the note, or add to its end, through the store
 ravenseat help                      # all commands
 ravenseat --version                 # the plugin's version
 ```

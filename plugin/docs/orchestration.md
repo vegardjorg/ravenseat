@@ -335,7 +335,9 @@ context size. The system keeps both small:
 - **Handover note in two parts.** `<dataFolder>/handover-ongoing.md` has a `## Now` section at the top (the current
   state, at most 40 lines, rewritten in place) and a dated log below it. `ravenseat handover archive [--dry]` moves log
   entries older than 24 h to `handover-archive/<year-month>.md` (an active trial or follow-up section stays) and warns
-  when "Now" is too long or missing; run it at every compaction. `ravenseat handover now` prints only the "Now" part. After
+  when "Now" is too long or missing; run it at every compaction. `ravenseat handover now` prints only the "Now" part.
+  `ravenseat handover write --from <file> [--append]` writes the note (or adds the file to its end) in a store
+  transaction, so a write never lands past a commit of the note that stopped part way. After
   compaction `hook-after-compact.mjs` injects only that part, and `/ravenseat:queue` reads only that part at takeover; the
   rest is read with grep when needed.
 - **Status line.** `statusline.mjs` shows `ctx 142k 71% | $3.21 | 5h 23% 7d 41% | tracks 2 (+1 review)`: context,
