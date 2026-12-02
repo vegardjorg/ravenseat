@@ -661,3 +661,49 @@ describe('setup.mjs --settings local and --claude-md local', () => {
     expect(readFileSync(join(target, 'CLAUDE.md'), 'utf8')).toBe('# Project\n');
   });
 });
+
+// IN-2b #19: a line is added to .gitignore only when the project's own rules do not ignore the path yet (git
+// check-ignore, not the text). A path only the global gitignore ignores still gets its line: a clone has no global file.
+describe('setup.mjs .gitignore: paths git already ignores are skipped', () => {
+  let target: string;
+  let home: string;
+  const saved: Record<string, string | undefined> = {};
+  const KEYS = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'QUEUE_FOLDER'];
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-ci-'));
+    home = mkdtempSync(join(tmpdir(), 'queue-setup-ci-home-'));
+    for (const k of KEYS) saved[k] = process.env[k];
+    writeFileSync(join(home, 'gitconfig'), '');
+    process.env.GIT_CONFIG_GLOBAL = join(home, 'gitconfig');
+    process.env.GIT_CONFIG_NOSYSTEM = '1';
+    delete process.env.QUEUE_FOLDER;
+    execFileSync('git', ['init', '-q'], { cwd: target });
+  });
+  afterEach(() => {
+    rmSync(target, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+    for (const k of KEYS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  });
+  const lines = () => readFileSync(join(target, '.gitignore'), 'utf8').split(/\r?\n/);
+
+  it('a parent folder already ignored: the data folder line is not added', () => {
+    writeFileSync(join(target, '.gitignore'), '.ravenseat/\n');
+    writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ dataFolder: '.ravenseat/data' }));
+    const log = setupProject({ target });
+    expect(lines()).not.toContain('.ravenseat/data/');
+    expect(log.notes.join(' | ')).not.toMatch(/\.gitignore: added [^|]*\.ravenseat\/data\//);
+    // The negation is never skipped, and the rest is added as before.
+    expect(lines()).toContain('!.env.example');
+    expect(lines()).toContain('scripts/.queue/');
+  });
+
+  it('a path only the global gitignore ignores still gets its line', () => {
+    writeFileSync(join(home, 'ignore'), 'scripts/.queue/\n');
+    writeFileSync(join(home, 'gitconfig'), `[core]\n\texcludesFile = ${join(home, 'ignore').split('\\').join('/')}\n`);
+    setupProject({ target });
+    expect(lines()).toContain('scripts/.queue/');
+  });
+});

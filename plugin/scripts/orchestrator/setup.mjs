@@ -19,7 +19,8 @@
 //   2. <plugin>/docs/*.md -> docs/queue/ (the mission template there is the project's own copy and may be edited).
 //   3. CLAUDE.queue.md (the queue's rules for Claude), when missing.
 //   4. .gitignore: the data folder (the configured dataFolder and timeLog too), the agents' worktrees, the personal
-//      settings and local secret files (requiredIgnores).
+//      settings and local secret files (requiredIgnores). A line whose path the project's own rules already ignore is
+//      not added (alreadyIgnored, git check-ignore).
 //   5. --claude-md: adds the line @CLAUDE.queue.md to CLAUDE.md (creates the file when missing); --claude-md local
 //      to CLAUDE.local.md instead. --settings local below writes to .claude/settings.local.json the same way.
 //   6. --settings: adds the recommended settings to .claude/settings.json (1 h prompt cache for subagents, compaction
@@ -105,23 +106,53 @@ export function requiredIgnores(cfg = {}) {
  * @param {string} text  the file now ('' when missing)
  * @param {object} cfg   the project's configuration
  */
-export function gitignoreEdit(text, cfg) {
+export function gitignoreEdit(text, cfg, { skip = () => false } = {}) {
   const QS = require('./lib/queueShare.js');
   const s = QS.shareOf(cfg);
   const data = projectPath(cfg?.dataFolder);
+  const present = new Set(String(text ?? '').split(/\r?\n/).map((l) => l.trim()));
   return QS.editGitignore(text, {
-    required: requiredIgnores(cfg),
+    // A line already in the file stays required (so it is never taken out); a missing one the project's rules already
+    // cover is not added (`skip`, writeGitignore).
+    required: requiredIgnores(cfg).filter((l) => present.has(l) || !skip(l)),
     remove: s.on && data ? [`${data}/`, data] : [],
     keepExceptions: s.on ? s.include : [],
     dataFolder: data,
   });
 }
 
-/** Writes the project's .gitignore through gitignoreEdit (unless dry). Returns the edit. */
+/**
+ * The required lines (plain paths, no pattern or negation) whose path the project's own rules already ignore, by
+ * `git check-ignore` with the global excludes file switched off (as doctor's gitignore check does). WHY (IN-2b #19):
+ * setup added `.ravenseat/data/` although `.ravenseat/` was ignored, as it compared the file's text. A path only the
+ * global gitignore ignores still gets its line: a teammate's clone or CI has no global file.
+ * Friction: none; not a git repo, or git failing, skips nothing (the line is added as before). No setting.
+ * @returns {Set<string>}
+ */
+export function alreadyIgnored(target, lines) {
+  const plain = lines.filter((l) => !l.startsWith('!') && !/[*?[\]]/.test(l));
+  // A folder line is tested with a file in it, as doctor's probes do.
+  const probe = (l) => (l.endsWith('/') ? `${l}probe` : l);
+  if (!plain.length) return new Set();
+  const noGlobal = path.join(target, '.git', 'ravenseat-no-global-excludes');
+  const r = spawnSync('git', ['-C', target, '-c', `core.excludesFile=${noGlobal}`, 'check-ignore', '--no-index', '-z', '--stdin'], {
+    input: `${plain.map(probe).join('\0')}\0`,
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'ignore'],
+    windowsHide: true,
+  });
+  // Exit 0: some are ignored; 1: none; anything else (not a repo): none counted.
+  if (r.status !== 0) return new Set();
+  const hit = new Set(String(r.stdout).split('\0').filter(Boolean));
+  return new Set(plain.filter((l) => hit.has(probe(l))));
+}
+
+/** Writes the project's .gitignore through gitignoreEdit (unless dry), skipping lines git already ignores. Returns the edit. */
 export function writeGitignore(target, cfg, { dry = false } = {}) {
   const file = path.join(target, '.gitignore');
   const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  const r = gitignoreEdit(text, cfg);
+  const covered = alreadyIgnored(target, requiredIgnores(cfg));
+  const r = gitignoreEdit(text, cfg, { skip: (l) => covered.has(l) });
   if (!dry && r.text !== text) fs.writeFileSync(file, r.text);
   return r;
 }
