@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **Review signal `loosening`: a delivery that makes a gate, check or guard less strict (a removed guard line, a changed comparison or limit, an added allow-list entry, a new early return or skip) lifts `reviewer-security` in, with `file:line` and the rule per hit in the receive line and the package.** Setting `review.signals.loosening.enabled` (on; one review only when it fires).
 - **`ravenseat decide --apply-recommended --ids <ids> [--except <ids>] [--partial]` records the recommended answer of each id by running the same per-item command `decide` prints (`--by owner`), one line per id; an id with no recommendation is refused by name, and the rest is applied only with `--partial`.** No setting: runs only on the owner's bulk answer.
 - **Setting `ownerQuestions.mode`: `remind` (default, questions are collected and never asked in a blocking dialog while anything can run) or `dialog` (ask at once); the text after compaction names the active mode.** Setting `ownerQuestions.mode` (remind).
 - **`ravenseat setup --record` writes only the setup record (`<dataFolder>/setup.json`), and `/ravenseat:setup` runs it as its last step, so a setup done in the chat counts.** No setting: setup flag.
