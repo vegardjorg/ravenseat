@@ -9,7 +9,7 @@ Base branch: `main`. Quick gate: none set up in queue.config.json. Full gate: no
 
 **Setup (first call):** `ravenseat prepare-track K1 --branch queue/K1 --scratchpad
 "<ROOT>/scratch"`, run from the worktree. It links shared folders (for example `node_modules`) from the main tree,
-creates `<ROOT>/scratch/K1/` (`<folder>` below) and sets the branch. Answer: `READY …` (ready) or `DENIES …`
+creates `<ROOT>/scratch/K1/` (`<folder>` below) and sets the branch. Answer: `READY …` or `DENIES …`
 (refused: stop and report).
 - NEVER `npm install` or `npm ci` in the worktree (it writes into the main tree through the link), never `rm -rf` on
   the links, and do not commit them.
@@ -45,10 +45,9 @@ names the file, so the owner can add it to the task.
   `show`, `info`, `help`, `blockers`, `finding`, `question`, `block`, `deliver` and `plan show|get` (no `merge`, `set`,
   `edit`, `approve`, `resolve`, `undo`, `--allow-guard`, `--force` or `--by owner`). Your ownership (`owned_files`,
   `shared_patch`) is fixed at the start: a path you need beyond it goes in the report.
-- `merge-track.mjs` stops the merge when the branch touches protected paths that the task does not own: the agent
-  and CI setup (`.claude/`, `.github/` …), the orchestrator scripts, hooks, agents, `queue.config.json`,
-  `package.json`, and the test, lint and type configs (`vitest.config.*`, `tsconfig*.json`, eslint configs …). The
-  full list is `protectedPaths` (`queue.config.json`, default in `scripts/orchestrator/lib/queueConfig.js`).
+- `merge-track.mjs` stops the merge when the branch touches a protected path the task does not own: agent and CI
+  setup, orchestrator scripts, hooks, agents, `queue.config.json`, `package.json`, and test, lint and type configs. The full list is
+  `protectedPaths` (`queue.config.json`, default in `scripts/orchestrator/lib/queueConfig.js`).
 
 **Decide or ask:**
 - Fix technical failures yourself, without asking: red tests, lint and type errors, a red precheck or gate, and
@@ -107,7 +106,8 @@ output to that file, so read the log file of a red gate instead of running it ag
 - Precheck first, every time: `ravenseat gates --precheck` (the cheapest checks on your changed files, stops at the first red
   one, a few minutes). Only a green precheck goes on to the class's full gate below; on RED fix the first error and
   run the precheck again. TIMEOUT (exit 3) means a check was only slow: go on to the full gate.
-- While working: `ravenseat gates --quick`.
+- While working: `ravenseat gates --quick`; commit as soon as the quick gates are green, before any clean-up, so a
+  working state is never lost.
 - Before delivery, K and U: `ravenseat gates --quick --log "<folder>/gates.log"`. The orchestrator runs
   `--full` after merging.
 - Your own gate runs are informational: `ravenseat receive` runs the quick gates again on your delivered tip, so commit
@@ -118,8 +118,8 @@ one result line in a fixed format (the queue reads it with `ravenseat receive` a
 the values:
 `RESULT status=DONE|PARTIAL branch=<branch> commits=<n> migr=<first-last|-> gates=OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`,
 for example `RESULT status=DONE branch=queue/X commits=3 migr=- gates=OK probe=- ownerQuestions=0 edge=-`.
-The same line goes at the top of `track-result.md`. If the file is refused, do not try other names: put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say the file was refused. (`DONE` = done, `PARTIAL` = partial, `RED` = red, `ownerQuestions` = questions
-for the owner, `edge` = server functions that must be deployed.)
+The same line goes at the top of `track-result.md`. If the file is refused, do not try other names: put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say the file was refused. (`edge` = server functions that must be
+deployed.)
 **Report cap: the answer to the orchestrator is at most about 1,500 characters**: the RESULT line, then at most 5
 lines (owner questions with one sentence each, HIGH findings, what must be deployed, what the orchestrator must do
 while merging), then the path to `<folder>/track-result.md`. In `track-result.md`: status, branch and commits, the gate summary
@@ -136,7 +136,7 @@ as a typo or a single wrong value, gets no line. `ravenseat receive` turns the l
 bug or a minimal reproduction (the commit before the fix, or a fixture kept next to the check) and passing on the
 fixed code. `track-result.md` has a "Red first" section with both runs: the command and its result line, red then green. A
 gate task without both runs is not DONE. When the track block has **Acceptance criteria (fixed, do not change)**, `track-result.md`
-says for each one how it is met (file:line or test); the gap reviewer checks them one by one.
+says for each one how it is met (file:line or test).
 **QA evidence:** when the task has a label that needs evidence (`qa.evidenceLabels` in `queue.config.json`, default
 `visual`; see `ravenseat info K1 --field labels`), `track-result.md` has one line `EVIDENCE <type>[=<ref>[,<ref>...]]` saying how
 the owner sees that the delivery works. The types are `qa.evidenceTypes` (default `screenshot=<route or screen>`,

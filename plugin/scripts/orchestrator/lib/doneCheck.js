@@ -138,9 +138,9 @@ function acceptanceBlock(o) {
   return [
     `**${ACCEPTANCE_TITLE}:**`,
     ...list.map((c, i) => `${i + 1}. ${c}`),
-    'The owner set these before the start, and `ravenseat edit` refuses to change them from your worktree. The gap reviewer',
-    'checks each one (MET / NOT MET / UNCLEAR) against the delivery, so say in track-result.md how each is met (file:line or',
-    'test). One that is wrong or impossible: say so in the report (or SendMessage); never work around it.',
+    'The owner set these before the start, and `ravenseat edit` refuses to change them from your worktree. Each one is',
+    'MET, NOT MET or UNCLEAR on the delivery: say in track-result.md how each is met (file:line or test). One that is',
+    'wrong or impossible: say so in the report (or SendMessage); never work around it.',
   ].join('\n');
 }
 

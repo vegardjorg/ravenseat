@@ -60,6 +60,8 @@ const REQUIREMENT: [string, string[]][] = [
   ['offset`/`limit', ALL],
   ['NEVER write your own check script', ALL],
   ['ravenseat gates --quick', ALL],
+  // FR-2: a green quick gate is committed before any clean-up, so a working state is never lost
+  ['commit as soon as the quick gates are green, before any clean-up', ALL],
   ['RESULT status=DONE|PARTIAL', ALL],
   ['at most about 1,500 characters', ALL],
   ['track-result.md', ALL],

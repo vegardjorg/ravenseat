@@ -361,7 +361,7 @@ function trackBlock(o, queue, { text, warning = null, cloud = false, addendum = 
   const bonus = bonusBlock(o, { mark });
   // The done command (lib/doneCheck.js): the track runs it itself before it reports, the orchestrator runs it again.
   const done = require('../doneCheck.js').doneWhenBlock(o);
-  // The acceptance criteria (fixed before the start; the gap reviewer checks each one).
+  // The acceptance criteria (fixed before the start; the mission states them as requirements, not who checks them).
   const accept = require('../doneCheck.js').acceptanceBlock(o);
   return [
     `## TRACK ${o.id} (${o.title}; source: ${o.source ?? 'see the mission'}; class ${o.class}, estimate ${estimate(o)} min)`,
