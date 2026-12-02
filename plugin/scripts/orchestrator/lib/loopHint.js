@@ -8,9 +8,13 @@
 //
 // THE PIECES:
 //   - signature(h): the failure as { id, tool, excerpt }: the tool name plus the normalized first error line of the
-//     error text (gateExcerpt, with the Bash/PowerShell command picking the line rule). Only the id (12 hex) is stored.
+//     error text (gateExcerpt, with the Bash/PowerShell command picking the line rule). For a command tool the id also
+//     takes the command head (commandHead: the program and a subcommand word, never an argument), so two different
+//     commands that both fail with only "Exit code 1" are two signatures, not one loop. Only the id (12 hex) is stored.
 //   - noteEdit / edits: a per-agent counter of successful edits (Write, Edit, MultiEdit, NotebookEdit), one small file per
 //     agent in <tmp>/queue-loop-hint (LOOP_HINT_STATE overrides). hook-track-context.mjs bumps it; only tracks get it.
+//     The first edit of an agent with no file yet also removes the files untouched for STALE_MS (a day): agents end,
+//     their files would otherwise stay in tmp for good.
 //   - step(entry, edits, repeats, at): one failure added to a signature's entry { n, edits, at, hinted }. A repeat counts
 //     only when the edit counter moved since the last time (a plain rerun of the same command is not a loop of fixes).
 //     The entry reaching `repeats` sets hinted to the failure's time, once per signature.
@@ -18,7 +22,7 @@
 // toolTrouble.record keeps the entries per agent in tool-trouble.json (under the store lock), and hook-tool-trouble.mjs
 // gives the line when the entry's hinted equals its at (the failure that crossed the threshold).
 //
-// Settings: loopHint.enabled (on) and loopHint.repeats (3), lib/settings/review.js.
+// Settings: loopHint.enabled (on) and loopHint.repeats (3), lib/settings/guards.js.
 // Used by: lib/toolTrouble.js, hook-tool-trouble.mjs, hook-track-context.mjs. Tested in lib/__tests__/loopHint.test.ts.
 // =============================================================
 'use strict';
@@ -33,6 +37,8 @@ const EDIT_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const REPEATS = 3;
 /** The most signatures kept per agent (the newest). */
 const MAX_SIGNATURES = 10;
+/** An agent's edit count file untouched this long is removed (by the next new agent's first edit). */
+const STALE_MS = 24 * 60 * 60 * 1000;
 
 const isEdit = (tool) => EDIT_TOOLS.has(String(tool ?? ''));
 
@@ -56,12 +62,51 @@ function edits(agent) {
   }
 }
 
+/** Removes the agents' files untouched for STALE_MS. Best effort: a file another process holds stays for the next time. */
+function pruneStale(now = Date.now()) {
+  let names = [];
+  try {
+    names = fs.readdirSync(stateDir());
+  } catch {
+    return;
+  }
+  for (const n of names) {
+    const f = path.join(stateDir(), n);
+    try {
+      if (now - fs.statSync(f).mtimeMs > STALE_MS) fs.rmSync(f, { force: true });
+    } catch {
+      /* gone or held: the next prune tries again */
+    }
+  }
+}
+
 /** One successful edit by the agent. Best effort: a lost count only delays the line. */
 function noteEdit(agent) {
   fs.mkdirSync(stateDir(), { recursive: true });
+  // A new agent (no file yet) is rare enough to pay for one look at the folder.
+  if (!fs.existsSync(fileOf(agent))) pruneStale();
   const tmp = `${fileOf(agent)}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify({ edits: edits(agent) + 1 }));
   fs.renameSync(tmp, fileOf(agent));
+}
+
+/**
+ * The head of a shell command: the program and, when the next word looks like a subcommand, that word ("npm run",
+ * "git status", "npx tsc"). Leading VAR=value words and a leading `cd <dir> &&` step are skipped. Anything that could be
+ * an argument (a flag, a path, a value with = or quotes) ends the head, so no secret given as an argument gets in; and
+ * the head only goes into the hashed id, never into the stored state or the line. Lowercase; '' when none.
+ */
+function commandHead(command) {
+  const WORD = /^[A-Za-z][\w.:-]{0,39}$/;
+  const steps = String(command ?? '').split(/&&|\|\||;|\|/).map((x) => x.trim()).filter(Boolean);
+  const step = steps.find((x) => !/^(?:cd|Set-Location|pushd)(?:\s|$)/i.test(x)) ?? '';
+  const words = step.split(/\s+/).filter((w) => !/^[A-Za-z_]\w*=/.test(w));
+  const head = [];
+  for (const w of words.slice(0, 2)) {
+    if (!WORD.test(w)) break;
+    head.push(w.toLowerCase());
+  }
+  return head.join(' ');
 }
 
 /**
@@ -74,10 +119,12 @@ function signature(h) {
   const error = h?.error;
   if (typeof error !== 'string' || !error.trim()) return null;
   const FS = require('./failureSignature.js');
-  const command = typeof h?.tool?.input?.command === 'string' ? h.tool.input.command : tool;
-  const excerpt = FS.gateExcerpt({ command, output: error });
+  const given = typeof h?.tool?.input?.command === 'string' ? h.tool.input.command : null;
+  const excerpt = FS.gateExcerpt({ command: given ?? tool, output: error });
   if (!excerpt) return null;
-  return { id: FS.signatureId(tool, excerpt), tool, excerpt };
+  // A command tool: the head goes into the key, so "Exit code <n>" from two different commands is two signatures.
+  const head = given !== null ? commandHead(given) : '';
+  return { id: FS.signatureId(head ? `${tool} ${head}` : tool, excerpt), tool, excerpt };
 }
 
 /**
@@ -110,4 +157,4 @@ function text(sig, n) {
   return `Loop note: the same ${sig.tool} failure ("${what}") has now come back ${n} times, with file edits between the tries.`;
 }
 
-module.exports = { EDIT_TOOLS, REPEATS, MAX_SIGNATURES, isEdit, setting, edits, noteEdit, signature, step, prune, text };
+module.exports = { EDIT_TOOLS, REPEATS, MAX_SIGNATURES, STALE_MS, isEdit, setting, edits, noteEdit, pruneStale, commandHead, signature, step, prune, text };

@@ -97,10 +97,11 @@ describe('the hooks', () => {
     } as NodeJS.ProcessEnv;
     const run = (script: string, input: unknown) =>
       spawnSync(process.execPath, [script], { input: JSON.stringify(input), encoding: 'utf8', env, cwd: folder });
-    const fail = (agent: string, error: string) => run(HOOK, failure(agent, error));
+    const fail = (agent: string, error: string, command?: string) => run(HOOK, failure(agent, error, command));
+    const interrupted = (agent: string, error: string) => run(HOOK, { ...failure(agent, error), is_interrupt: true });
     const edited = (agent: string) => run(TRACK_HOOK, edit(agent));
     const saved = () => JSON.parse(fs.readFileSync(path.join(folder, TT.FILE), 'utf8'));
-    return { folder, fail, edited, saved };
+    return { folder, fail, interrupted, edited, saved, state: env.LOOP_HINT_STATE as string };
   }
   const line = (stdout: string) => (stdout ? JSON.parse(stdout).hookSpecificOutput : null);
 
@@ -135,5 +136,89 @@ describe('the hooks', () => {
       off.edited('ag3');
     }
     expect(off.saved().ag3.loop).toBeUndefined();
+    // Off: the edits are not counted either, so no loop state file is written (fix round 1, finding 11).
+    expect(fs.existsSync(off.state)).toBe(false);
   }, 60_000);
+
+  // Fix round 1, finding 1: "Exit code 1" alone from two different commands is two signatures, not one loop.
+  it('two different commands that both fail with only an exit code give no line', () => {
+    const p = project();
+    const outs: string[] = [];
+    for (const command of ['npx tsc --noEmit', 'npm run lint', 'npx tsc --noEmit', 'npm run lint']) {
+      outs.push(p.fail('ag4', 'Exit code 1', command).stdout);
+      p.edited('ag4');
+    }
+    expect(outs.join('')).toBe('');
+    expect(Object.keys(p.saved().ag4.loop)).toHaveLength(2);
+  }, 60_000);
+
+  // Fix round 1, finding 7: the count is per signature, not per agent.
+  it('failures A, B, A, B with edits between give no line until one signature reaches the threshold on its own', () => {
+    const p = project();
+    const A = 'Exit code 1\nError: alpha broke';
+    const B = 'Exit code 1\nError: beta broke';
+    const outs: string[] = [];
+    for (const err of [A, B, A, B]) {
+      outs.push(p.fail('ag5', err).stdout);
+      p.edited('ag5');
+    }
+    expect(outs.join('')).toBe('');
+    const third = line(p.fail('ag5', A).stdout);
+    expect(third.additionalContext).toMatch(/alpha broke.* 3 times/);
+  }, 60_000);
+
+  // Fix round 1, finding 8: the threshold comes from loopHint.repeats.
+  it('loopHint.repeats 2 gives the line on the second failure', () => {
+    const p = project({ loopHint: { repeats: 2 } });
+    expect(p.fail('ag6', 'Exit code 1\nError: gamma broke').stdout).toBe('');
+    p.edited('ag6');
+    expect(line(p.fail('ag6', 'Exit code 1\nError: gamma broke').stdout).additionalContext).toMatch(/gamma broke.* 2 times/);
+  }, 60_000);
+
+  // Fix round 1, finding 11: an interrupted call (the user pressed stop) is not a failure of the track's own making.
+  it('an is_interrupt failure adds no loop entry', () => {
+    const p = project();
+    for (let i = 0; i < 3; i++) {
+      expect(p.interrupted('ag7', 'Exit code 1\nError: delta broke').stdout).toBe('');
+      p.edited('ag7');
+    }
+    const file = path.join(p.folder, TT.FILE);
+    expect(fs.existsSync(file) ? p.saved().ag7?.loop : undefined).toBeUndefined();
+    // The hook does not key an interrupt, and record() drops one even when a loop key is given (two guards; this pins
+    // the second, the hook flow above the first).
+    const interrupt = { ...failure('ag7', 'Exit code 1\nError: delta broke'), is_interrupt: true };
+    const s = TT.record({}, interrupt, Date.now(), { id: 'abcdef012345', edits: 1, repeats: 3 });
+    expect(s.ag7?.loop).toBeUndefined();
+  }, 60_000);
+});
+
+describe('loopHint: the command head and the state folder', () => {
+  it('the head is the program and a subcommand word, never an argument', () => {
+    expect(LH.commandHead('npx tsc --noEmit')).toBe('npx tsc');
+    expect(LH.commandHead('cd /x && npm run lint')).toBe('npm run');
+    expect(LH.commandHead('TOKEN=abc123 node ./a.js secret')).toBe('node');
+    expect(LH.commandHead('curl -H "Authorization: x"')).toBe('curl');
+    const a = LH.signature({ tool: { name: 'Bash', input: { command: 'npx tsc' } }, error: 'Exit code 1' });
+    const b = LH.signature({ tool: { name: 'Bash', input: { command: 'npm run lint' } }, error: 'Exit code 1' });
+    expect(a.id).not.toBe(b.id);
+  });
+
+  // Fix round 1, finding 5: per-agent files of agents long gone are removed.
+  it("a new agent's first edit removes the files untouched for a day, and keeps the fresh ones", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-loop-state-'));
+    temporary.push(dir);
+    const before = process.env.LOOP_HINT_STATE;
+    process.env.LOOP_HINT_STATE = dir;
+    try {
+      fs.writeFileSync(path.join(dir, 'old.json'), '{"edits":4}');
+      fs.writeFileSync(path.join(dir, 'fresh.json'), '{"edits":1}');
+      const old = (Date.now() - LH.STALE_MS - 60_000) / 1000;
+      fs.utimesSync(path.join(dir, 'old.json'), old, old);
+      LH.noteEdit('newcomer');
+      expect(fs.readdirSync(dir).sort()).toEqual(['fresh.json', 'newcomer.json']);
+    } finally {
+      if (before === undefined) delete process.env.LOOP_HINT_STATE;
+      else process.env.LOOP_HINT_STATE = before;
+    }
+  });
 });
