@@ -61,6 +61,8 @@ function project({ config = {}, hooks = null }: { config?: object | string; hook
     QUEUE_TIME_LOG: path.join(data, 'times.jsonl'),
     // The format canary reads the newest transcript: keep it inside the test (empty unless a test writes one).
     QUEUE_TRANSCRIPTS: path.join(data, 'transcripts'),
+    // The plugin install section reads the Claude folder: an empty one inside the test, never the real ~/.claude.
+    RAVENSEAT_CLAUDE_DIR: path.join(data, 'claude'),
   };
   const run = (...args: string[]) => {
     const r = spawnSync(process.execPath, [QUEUE, 'doctor', ...args], { encoding: 'utf8', env, cwd: root });

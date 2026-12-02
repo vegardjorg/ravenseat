@@ -46,6 +46,11 @@
 //               reads as expected, so it is no gap), WARN for rows read differently (unknown row types, turns without
 //               usage, unknown API errors); never FAIL, no row without a transcript or with client.canary off. Type
 //               names and counts only, never content
+//   plugin      the Ravenseat installs Claude Code lists (lib/pluginInstall.js, IN-2, read only and offline): the running
+//               copy (WARN when older than its marketplace clone, with the update commands for that copy), every install
+//               marked active here, other project or turned off here, a WARN when two are on for this folder (with the
+//               enabledPlugins line, never written), an INFO for files that cannot be read; never FAIL; off with
+//               doctor.installCheck false
 //   code mode   only while Claude Code's Code Mode is on (CLAUDE_CODE_EXPERIMENTAL_CODE_MODE in the environment or in
 //               ~/.claude/settings.json, read only, lib/codeMode.js): one INFO row on what it means for the guards and
 //               the cost figures; never WARN or FAIL, none with codeMode.policy off
@@ -104,7 +109,7 @@ const MIN_NODE = 20;
 /** A lock older than this was left by a process that died (the same limit as withLock in cli/context.mjs). */
 const STALE_LOCK_MS = 60_000;
 /** The config objects whose keys are fixed: an unknown key in them is a typo. The others are open maps. */
-const CLOSED = ['identity', 'cloud', 'gates', 'migrations', 'readGuard', 'loadGuard', 'qa', 'capacity', 'board', 'contextGuard', 'features', 'documents', 'proposals', 'push', 'secretScan', 'gitignoreCheck', 'permissionsCheck', 'dbGuard', 'testWeakening', 'focus', 'gateQueue', 'gateTemp', 'usageLimit', 'stateSnapshots', 'reads', 'agentGuard', 'agentPushBlock', 'controlFiles', 'guardLog', 'gateEvidence', 'ownership', 'history', 'share', 'client', 'updates', 'notBuilding', 'deps', 'tidy', 'issues', 'codeMode', 'processGuard', 'tracks'];
+const CLOSED = ['identity', 'cloud', 'gates', 'migrations', 'readGuard', 'loadGuard', 'qa', 'capacity', 'board', 'contextGuard', 'features', 'documents', 'proposals', 'push', 'secretScan', 'gitignoreCheck', 'permissionsCheck', 'dbGuard', 'testWeakening', 'focus', 'gateQueue', 'gateTemp', 'usageLimit', 'stateSnapshots', 'reads', 'agentGuard', 'agentPushBlock', 'controlFiles', 'guardLog', 'gateEvidence', 'ownership', 'history', 'share', 'client', 'updates', 'notBuilding', 'deps', 'tidy', 'issues', 'codeMode', 'processGuard', 'tracks', 'doctor'];
 
 const ok = (name, message) => ({ status: 'OK', name, message, fix: null });
 const warn = (name, message, fix) => ({ status: 'WARN', name, message, fix });
@@ -895,10 +900,37 @@ function checkCodeMode() {
   return CM.doctorRows({ state: CM.readState(), policy: CM.policyOf(CONFIG) }).map((r) => info(r.name, r.message, r.fix));
 }
 
+/**
+ * The plugin install facts (lib/pluginInstall.js, IN-2), read once per run: the section below and the fix texts of the
+ * canary and update rows, which follow the copy that actually runs here. null on any error (the fix texts then use the
+ * plain command).
+ */
+let installFacts;
+function pluginFacts() {
+  if (installFacts !== undefined) return installFacts;
+  try {
+    const src = BOARD.setupSources(HERE, MAIN_TREE, (p) => fs.existsSync(p));
+    installFacts = require('./lib/pluginInstall.js').readFacts({ env: process.env, projectDir: MAIN_TREE, codeRoot: src.pluginRoot ?? HERE });
+  } catch {
+    installFacts = null; // error-ignored: no facts, the plain update command
+  }
+  return installFacts;
+}
+
+/** The plugin install section (doctor.installCheck, on by default). Read only and offline; never FAIL. */
+function checkPluginInstall() {
+  const PI = require('./lib/pluginInstall.js');
+  if (!PI.setupOf(CONFIG).on) return [];
+  const f = pluginFacts();
+  return f ? PI.doctorRows(f, { cli: CLI }) : [];
+}
+
 function checkCanary() {
   const CC = require('./lib/clientCanary.js');
   if (!CC.setupOf(CONFIG).on) return [];
-  const row = CC.doctorRow(CC.readLatest(MAIN_TREE), { cli: CLI });
+  // The fix names the update of the copy that runs here (finding #18), not always ravenseat@ravenseat.
+  const pinned = require('./lib/pluginInstall.js').pinnedUpdate(pluginFacts());
+  const row = CC.doctorRow(CC.readLatest(MAIN_TREE), { cli: CLI, ...(pinned ? { update: pinned } : {}) });
   return row ? [row] : [];
 }
 
@@ -1020,7 +1052,7 @@ export async function cmdDoctor() {
     const journal = storeJournalFix();
     if (journal.length && !a.includes('--json')) console.log(`doctor --fix: ${journal.join('; ')}\n`);
   }
-  const every = [checkNode, checkHooks, checkConfig, checkIssues, checkState, checkStore, checkSurface, checkPushBlock, checkLock, checkWorktrees, checkBranches, checkTidy, checkProjectFiles, checkSettings, checkTaxonomy, checkCatalog, checkNotBuilding, checkDepsAudit, checkLinks, checkGuards, checkGuardDecisions, checkCanary, checkCodeMode, ...REPO_CHECKS, checkCloud, checkMachine, checkGateQueue, checkProcesses, checkBudget, checkTemp, checkCleanCopies, checkGit, checkCiCost, ...BASELINE_CHECKS, doctorKeyScan, checkGuardFixtures].flatMap((f) => {
+  const every = [checkNode, checkHooks, checkConfig, checkIssues, checkState, checkStore, checkSurface, checkPushBlock, checkLock, checkWorktrees, checkBranches, checkTidy, checkProjectFiles, checkPluginInstall, checkSettings, checkTaxonomy, checkCatalog, checkNotBuilding, checkDepsAudit, checkLinks, checkGuards, checkGuardDecisions, checkCanary, checkCodeMode, ...REPO_CHECKS, checkCloud, checkMachine, checkGateQueue, checkProcesses, checkBudget, checkTemp, checkCleanCopies, checkGit, checkCiCost, ...BASELINE_CHECKS, doctorKeyScan, checkGuardFixtures].flatMap((f) => {
     try {
       return f();
     } catch (e) {
@@ -1030,7 +1062,8 @@ export async function cmdDoctor() {
   });
   // A newer ravenseat (cli/update.mjs): one INFO row, never WARN or FAIL. It may check GitHub with a 3 s timeout when
   // the cache is old; quiet in --json and in agent or CI context.
-  every.push(...(await doctorUpdateRows()));
+  // A pinned copy gets its own update command in the row (finding #18); the global install keeps the plain one.
+  every.push(...(await doctorUpdateRows({ how: require('./lib/pluginInstall.js').pinnedUpdate(pluginFacts()) ?? undefined })));
   // The GitHub CLI (TH-1, lib/ghStatus.js): only when a gh feature is in use; never FAIL.
   every.push(...(await doctorGhRows()));
   // Quiet guidance (lib/guidance.js) drops the advice rows, never a FAIL, and says how many went. --all shows everything.
@@ -1040,10 +1073,8 @@ export async function cmdDoctor() {
   const failed = checks.some((c) => c.status === 'FAIL');
   if (a.includes('--json')) console.log(JSON.stringify({ ok: !failed, checks, advice_hidden: hidden, ...(fixed ? { fixed } : {}) }, null, 2));
   else {
-    for (const c of checks) {
-      console.log(`${c.status.padEnd(4)}  ${c.name.padEnd(9)}  ${c.message}`);
-      if (c.fix) console.log(`${' '.repeat(17)}fix: ${c.fix}`);
-    }
+    // A fix line only under its own row, never under an OK row (lib/guidance.js doctorLines, finding #29).
+    for (const l of require('./lib/guidance.js').doctorLines(checks)) console.log(l);
     const n = (s) => checks.filter((c) => c.status === s).length;
     console.log(`\n${n('OK')} OK, ${n('WARN')} WARN, ${n('INFO')} INFO, ${n('FAIL')} FAIL${failed ? ' (exit 1)' : ''}. ${fixed ? `Changed: ${fixed}.` : 'Nothing was changed.'}`);
     if (hidden) console.log(`${hidden} advice line(s) not shown: guidance is quiet (${CLI} doctor --all shows them).`);

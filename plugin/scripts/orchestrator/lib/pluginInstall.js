@@ -1,0 +1,238 @@
+// =============================================================
+// lib/pluginInstall.js: which Ravenseat installs Claude Code knows of, which one runs here, and how to update it
+// (IN-2). Read only and offline: it reads files in the Claude folder and the project's settings, and writes nothing.
+//
+//   readFacts({ env, projectDir, codeRoot })  the facts (below); never throws
+//   doctorRows(facts, { cli })                the doctor section "plugin": the running version, every install, two active
+//                                             installs, files that could not be read
+//   updateCommand(facts)                      how to update the copy that actually runs here (fix texts follow it)
+//   setupOf(config)                           { on: doctor.installCheck, default true }
+//
+// What it reads, all under the Claude folder (lib/claudeFingerprint.js claudeDir: RAVENSEAT_CLAUDE_DIR for tests, then
+// CLAUDE_CONFIG_DIR, then ~/.claude) unless named otherwise:
+//   plugins/installed_plugins.json   version 2: plugins["<name>@<marketplace>"] = [{ scope, version, installPath, projectPath? }]
+//   plugins/known_marketplaces.json  { "<marketplace>": { source, installLocation } }
+//   <installLocation>/.claude-plugin/marketplace.json and the plugin's .claude-plugin/plugin.json in that clone
+//   enabledPlugins in settings.json (user), <project>/.claude/settings.json and <project>/.claude/settings.local.json
+//
+// Why: Claude Code can hold several Ravenseat installs at once (an old project install made in another folder, a
+// pinned local copy under another marketplace name next to the global one), and nothing said which one runs, that an
+// old one belongs elsewhere, or that two are on together (their ravenseat:* skills and agents then collide).
+// Friction: none. It reads local files only, costs 0 tokens and stops nothing; a WARN never changes the exit code.
+// Default on for that reason. doctor.installCheck off exists because it reads files outside the project.
+//
+// Used by: cli/doctor.mjs (checkPluginInstall, and the fix texts of the canary and update rows).
+// Tested in: lib/__tests__/pluginInstall.test.ts.
+// =============================================================
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { claudeDir } = require('./claudeFingerprint.js');
+const { compare, MARKETPLACE, PLUGIN } = require('./queueUpdate.js');
+
+/** The scopes from the most specific to the least: a more specific install of the same name is the one used. */
+const SCOPES = ['local', 'project', 'user'];
+
+/** The setting (lib/queueConfig.js STANDARD.doctor.installCheck). */
+function setupOf(config) {
+  return { on: config?.doctor?.installCheck !== false };
+}
+
+/** A path made comparable: resolved, without a trailing separator, lower case on Windows. */
+function norm(p) {
+  if (!p || typeof p !== 'string') return null;
+  const r = path.resolve(p).replace(/[\\/]+$/, '');
+  return process.platform === 'win32' ? r.toLowerCase() : r;
+}
+
+/** Is `child` the folder `parent` or inside it? */
+function within(child, parent) {
+  const c = norm(child);
+  const p = norm(parent);
+  return !!c && !!p && (c === p || c.startsWith(p + path.sep));
+}
+
+/** One JSON file: { value } or { missing: true } or { error }. */
+function readJson(file) {
+  try {
+    return { value: JSON.parse(fs.readFileSync(file, 'utf8')) };
+  } catch (e) {
+    return e?.code === 'ENOENT' ? { missing: true } : { error: e?.code ?? 'does not parse' };
+  }
+}
+
+/** The version in a plugin folder's .claude-plugin/plugin.json, or null. */
+function versionAt(root) {
+  const r = readJson(path.join(root, '.claude-plugin', 'plugin.json'));
+  return typeof r.value?.version === 'string' ? r.value.version : null;
+}
+
+/**
+ * The facts, read from disk. `codeRoot` is the plugin folder this code runs from (or, vendored, the scripts folder);
+ * CLAUDE_PLUGIN_ROOT wins over it, since that is where Claude Code read the plugin from.
+ * @returns {{ dir, projectDir, running, installs, offered, unread }}
+ */
+function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
+  const dir = claudeDir(env);
+  const unread = [];
+  const note = (file, r) => {
+    if (r.missing) unread.push({ file, why: 'missing' });
+    else if (r.error) unread.push({ file, why: r.error === 'does not parse' ? 'does not parse' : `unreadable (${r.error})` });
+  };
+
+  // enabledPlugins: user, then project, then local; the last file that names a key decides.
+  const enabled = {};
+  const settingsFiles = [
+    path.join(dir, 'settings.json'),
+    ...(projectDir ? [path.join(projectDir, '.claude', 'settings.json'), path.join(projectDir, '.claude', 'settings.local.json')] : []),
+  ];
+  for (const file of settingsFiles) {
+    const r = readJson(file);
+    if (r.error) note(file, r); // a missing settings file is normal: no row
+    const map = r.value?.enabledPlugins;
+    if (map && typeof map === 'object' && !Array.isArray(map)) Object.assign(enabled, map);
+  }
+
+  const installedFile = path.join(dir, 'plugins', 'installed_plugins.json');
+  const ir = readJson(installedFile);
+  note(installedFile, ir);
+  const installs = [];
+  for (const [key, list] of Object.entries(ir.value?.plugins ?? {})) {
+    const [name, marketplace] = key.split('@');
+    if (name !== PLUGIN || !Array.isArray(list)) continue;
+    for (const x of list)
+      if (x && typeof x === 'object')
+        installs.push({
+          key,
+          marketplace: marketplace ?? null,
+          scope: SCOPES.includes(x.scope) ? x.scope : String(x.scope ?? 'user'),
+          version: typeof x.version === 'string' ? x.version : null,
+          installPath: typeof x.installPath === 'string' ? x.installPath : null,
+          projectPath: typeof x.projectPath === 'string' ? x.projectPath : null,
+        });
+  }
+
+  // Where each install stands for this folder. A user install counts everywhere; a project or local one only in its
+  // own folder. Of two of the same name here, the more specific scope is the one used.
+  const appliesHere = (i) => i.scope === 'user' || (!!projectDir && !!i.projectPath && norm(i.projectPath) === norm(projectDir));
+  for (const i of installs) {
+    if (!appliesHere(i)) i.mark = 'other project';
+    else if (enabled[i.key] !== true) i.mark = 'turned off here';
+    else {
+      const better = installs.find((o) => o !== i && o.key === i.key && appliesHere(o) && SCOPES.indexOf(o.scope) < SCOPES.indexOf(i.scope));
+      i.mark = better ? 'turned off here' : 'active here';
+      if (better) i.shadowedBy = better.scope;
+    }
+  }
+
+  // The copy that runs: CLAUDE_PLUGIN_ROOT, or the folder this code runs from.
+  const root = env.CLAUDE_PLUGIN_ROOT || codeRoot || null;
+  const match = root ? installs.find((i) => i.installPath && norm(i.installPath) === norm(root)) : null;
+  // A copy in the plugin cache without an entry still names its marketplace: <dir>/plugins/cache/<marketplace>/<name>/<version>.
+  const cache = path.join(dir, 'plugins', 'cache');
+  let marketplace = match?.marketplace ?? null;
+  if (!marketplace && root && within(root, cache)) marketplace = path.relative(cache, root).split(/[\\/]/)[0] || null;
+  const running = {
+    root,
+    version: root ? versionAt(root) : null,
+    key: match?.key ?? (marketplace ? `${PLUGIN}@${marketplace}` : null),
+    marketplace,
+    scope: match?.scope ?? null,
+    inProject: !!root && !marketplace && !!projectDir && within(root, projectDir),
+  };
+
+  // What the running copy's marketplace clone offers (the global one when the copy names none).
+  let offered = null;
+  const mk = marketplace ?? MARKETPLACE;
+  const knownFile = path.join(dir, 'plugins', 'known_marketplaces.json');
+  const kr = readJson(knownFile);
+  note(knownFile, kr);
+  const entry = kr.value?.[mk];
+  if (entry && typeof entry.installLocation === 'string') {
+    const loc = entry.installLocation;
+    const mr = readJson(path.join(loc, '.claude-plugin', 'marketplace.json'));
+    const p = Array.isArray(mr.value?.plugins) ? mr.value.plugins.find((x) => x?.name === PLUGIN) : null;
+    const pluginDir = path.resolve(loc, typeof p?.source === 'string' ? p.source : 'plugin');
+    const manifest = path.join(pluginDir, '.claude-plugin', 'plugin.json');
+    const pr = readJson(manifest);
+    note(manifest, pr);
+    offered = {
+      marketplace: mk,
+      version: typeof pr.value?.version === 'string' ? pr.value.version : null,
+      directory: entry.source?.source === 'directory' ? loc : null,
+    };
+  }
+  return { dir, projectDir, running, installs, offered, unread };
+}
+
+/**
+ * How to update the copy that runs here. A pinned copy (another marketplace, or a copy inside the project) is never
+ * told to update ravenseat@ravenseat: that updates the global install, which may be off here (finding #18).
+ */
+function updateCommand(f) {
+  const r = f?.running;
+  if (r?.marketplace && r.marketplace !== MARKETPLACE) {
+    const dirNote = f.offered?.marketplace === r.marketplace && f.offered.directory ? `update the copy in ${f.offered.directory}, then ` : '';
+    return `${dirNote}claude plugin update ${PLUGIN}@${r.marketplace}, then /reload-plugins (this folder runs the pinned copy ${r.key}; ` +
+      `claude plugin update ${PLUGIN}@${MARKETPLACE} updates the global install instead)`;
+  }
+  if (r?.inProject)
+    return `update the copy in ${r.root} (it is read from inside the project; claude plugin update ${PLUGIN}@${MARKETPLACE} updates the global install instead)`;
+  return `claude plugin update ${PLUGIN}@${MARKETPLACE}, then /reload-plugins`;
+}
+
+/**
+ * The update command for the fix texts of other rows (canary, update) when the copy that runs here is pinned, or null:
+ * the global install keeps those rows' own wording.
+ */
+function pinnedUpdate(f) {
+  const r = f?.running;
+  return (r?.marketplace && r.marketplace !== MARKETPLACE) || r?.inProject ? updateCommand(f) : null;
+}
+
+/** The settings line that turns one install off for this folder only. */
+const offLine = (key) => `"enabledPlugins": { "${key}": false } in .claude/settings.local.json`;
+
+/** One install as text: name, version, scope, folder and where it lives. */
+const installText = (i) =>
+  `${i.key} ${i.version ?? '(no version)'} (scope ${i.scope}${i.projectPath ? `, ${i.projectPath}` : ''}) at ${i.installPath ?? '(no path)'}`;
+
+/** The doctor rows (name "plugin"). Never FAIL. */
+function doctorRows(f, { cli = 'ravenseat' } = {}) {
+  const row = (status, message, fix = null) => ({ status, name: 'plugin', message, fix });
+  const out = [];
+  const r = f.running;
+  if (r.root) {
+    const what = r.key ? `${r.key}${r.scope ? `, scope ${r.scope}` : ''}` : r.inProject ? 'a copy inside the project' : 'not from an install Claude Code lists';
+    const text = `running ravenseat ${r.version ?? '(version unknown)'} from ${r.root} (${what})`;
+    const older = r.version && f.offered?.version ? compare(r.version, f.offered.version) === -1 : false;
+    if (older)
+      out.push(row('WARN', `${text}; the ${f.offered.marketplace} marketplace clone offers ${f.offered.version}`,
+        `${updateCommand(f)}; then ${cli} setup --settings`));
+    else out.push(row('OK', text));
+  }
+  for (const i of f.installs) {
+    const mark = i.shadowedBy ? `turned off here (the ${i.shadowedBy} install of the same name is used)` : i.mark;
+    // Every row that is not OK has a fix (the doctor contract); here it says that nothing needs doing in this folder.
+    const fix =
+      i.mark === 'other project'
+        ? `nothing to do here; if that folder no longer uses it, run claude plugin uninstall ${i.key} there`
+        : 'nothing to do: Claude Code does not load it in this folder';
+    out.push(i.mark === 'active here' ? row('OK', `${installText(i)}: ${mark}`) : row('INFO', `${installText(i)}: ${mark}`, fix));
+  }
+  const active = [...new Set(f.installs.filter((i) => i.mark === 'active here').map((i) => i.key))];
+  if (active.length > 1) {
+    const off = r.key && active.includes(r.key) ? active.filter((k) => k !== r.key) : active;
+    out.push(
+      row('WARN', `${active.length} Ravenseat installs are on for this folder (${active.join(', ')}): their ravenseat:* skills and agents collide`,
+        `turn one off for this folder: ${off.map(offLine).join(', or ')}, then /reload-plugins (${cli} doctor never writes it)`),
+    );
+  }
+  if (f.unread.length)
+    out.push(row('INFO', `could not read ${f.unread.map((u) => `${u.file} (${u.why})`).join(', ')}: the rows that need it are left out`,
+      `${cli} settings set doctor.installCheck off hides this section`));
+  return out;
+}
+
+module.exports = { SCOPES, setupOf, readFacts, updateCommand, pinnedUpdate, doctorRows };

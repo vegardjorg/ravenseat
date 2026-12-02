@@ -71,6 +71,13 @@ describe('cliNotice: the cache only, never the network', () => {
     expect(n.version).toBe('0.4.0');
     expect(n.refresh).toBe(false);
   });
+  it('a pinned copy gets its own update command, never ravenseat@ravenseat (IN-2, finding #18)', () => {
+    writeCache({ checkedAt: NOW - HOUR, latest: '0.4.0' });
+    const n = notice({ how: 'claude plugin update ravenseat@ravenseat-pinned, then /reload-plugins' });
+    expect(n.line).toBe(
+      'ravenseat 0.4.0 is out (you have 0.3.0): claude plugin update ravenseat@ravenseat-pinned, then /reload-plugins, then ravenseat setup --settings',
+    );
+  });
   it('is synchronous: it returns the answer, not a promise', () => {
     writeCache({ checkedAt: NOW, latest: '0.4.0' });
     expect(notice()).not.toBeInstanceOf(Promise);

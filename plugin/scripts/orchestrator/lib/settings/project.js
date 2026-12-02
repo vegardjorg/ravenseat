@@ -69,6 +69,12 @@ const ROWS = Object.freeze([
   row('tidy.doctor', 'project', 'onoff', 'Tidy row in doctor',
     'Doctor shows one INFO row with how many merged, clean worktrees and merged branches ravenseat tidy --execute would ' +
     'remove, their size and the command. Only when there is something; it never warns or stops anything.'),
+  // Friction: none. The plugin install section reads local files only, warns, costs 0 tokens and stops nothing, so on;
+  // the off switch exists because it reads files outside the project (IN-2, lib/pluginInstall.js).
+  row('doctor.installCheck', 'project', 'onoff', 'Plugin installs in doctor',
+    'Doctor shows which Ravenseat installs Claude Code lists (scope, version, folder), which one runs here, a WARN when ' +
+    'the running copy is older than its marketplace clone or two installs are on for this folder, with the line that ' +
+    'turns one off. Reads the plugin lists in the Claude folder and the settings files only, never writes. Off: no section.'),
   row('tidy.afterMerge', 'project', 'onoff', 'Tidy after merge',
     'After a merge, the task\'s worktrees anywhere on disk (not only .claude/worktrees) are removed by the tidy rules: ' +
     'merged, clean, not locked, links first, then the folder, git worktree prune, git branch -d. Off by default, ' +

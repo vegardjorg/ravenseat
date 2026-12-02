@@ -783,6 +783,13 @@ const STANDARD = Object.freeze({
     afterMerge: false,
     minAgeHours: 3,
   },
+  // Doctor's own sections (cli/doctor.mjs). installCheck (IN-2, lib/pluginInstall.js): the "plugin" section, which
+  // Ravenseat installs Claude Code lists, which one runs here, two on at once, a running copy older than its marketplace
+  // clone. Reads local files only, warns, costs 0 tokens and stops nothing, so on; off exists because it reads files
+  // outside the project (the Claude folder's plugin lists and user settings).
+  doctor: {
+    installCheck: true,
+  },
   // GitHub issues (GH-1 and GH-2: cli/issues.mjs, lib/githubIssues.js, lib/issueLink.js). refsTrailer: a task linked to
   // an issue gets "Refs: #12" in its merge commit; local, no network, and it never closes the issue, so on. labelMap:
   // `ravenseat issues import` routes an issue by its labels ({ "ready-for-agent": "task", "needs-info": "plan",

@@ -52,11 +52,22 @@ function readLatest(mainTree, { env = process.env, home } = {}) {
 /** The version part of a line: "Claude Code 2.1.330" or nothing when the rows carry no version. */
 const versionText = (s) => (s.newest ? `Claude Code ${s.newest}` : 'Claude Code (no version in the rows)');
 
-/** The doctor row, or null without a summary. */
-function doctorRow(s, { cli = 'ravenseat' } = {}) {
+/**
+ * The doctor row, or null without a summary. `update` is how to update the copy that runs here (lib/pluginInstall.js
+ * updateCommand, IN-2): a pinned copy must not be told to update the global install.
+ */
+function doctorRow(s, { cli = 'ravenseat', update = UPDATE } = {}) {
   if (!s) return null;
   const C = adapter().canary;
   const name = 'canary';
+  // Only row types that carry no cost (session metadata): INFO, nothing is counted short (IN-2).
+  if (C.costFreeOnly(s))
+    return {
+      status: 'INFO',
+      name,
+      message: `the newest transcript (${versionText(s)}) has row types Ravenseat does not read that carry no cost: ${s.unknownTypes.map((u) => `${u.type} (${u.count})`).join(', ')}. Nothing is counted short`,
+      fix: null,
+    };
   if (C.hasSignal(s)) {
     const rows = C.news(s).filter((l) => !l.startsWith('Claude Code '));
     const newer = s.newer ? `, newer than the formats the fixtures cover (${s.covered})` : '';
@@ -64,7 +75,7 @@ function doctorRow(s, { cli = 'ravenseat' } = {}) {
       status: 'WARN',
       name,
       message: `the newest transcript (${versionText(s)}${newer}) has rows Ravenseat reads differently than expected: ${rows.join('; ')}. Costs or limits may be counted short; nothing is stopped`,
-      fix: `update Ravenseat (${UPDATE}); if it stays after an update, report the version and these row types (no content) at ${REPORT}. ${cli} settings set client.canary off hides this row`,
+      fix: `update Ravenseat (${update}); if it stays after an update, report the version and these row types (no content) at ${REPORT}. ${cli} settings set client.canary off hides this row`,
     };
   }
   // A newer version alone happens with nearly every Claude Code update and reads as expected, so it is no gap: the row
@@ -85,7 +96,7 @@ function doctorRow(s, { cli = 'ravenseat' } = {}) {
 function facts(s) {
   if (!s) return { signal: false };
   const C = adapter().canary;
-  return { signal: C.hasSignal(s), version: s.newest, newer: s.newer, covered: s.covered, lines: C.news(s) };
+  return { signal: C.hasSignal(s) && !C.costFreeOnly(s), version: s.newest, newer: s.newer, covered: s.covered, lines: C.news(s) };
 }
 
 /** The lines already in the shape log, or an empty list. */

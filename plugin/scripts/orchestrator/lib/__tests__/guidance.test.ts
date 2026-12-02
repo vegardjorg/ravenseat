@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { verificationLine, noChecksLine } from '../controls';
-import { filterDoctor, isQuiet, modeOf } from '../guidance';
+import { doctorLines, filterDoctor, isQuiet, modeOf } from '../guidance';
 import { assess } from '../pushGuard';
 import { helperSetup } from '../queueHelpers';
 import { STANDARD } from '../queueConfig';
@@ -81,5 +81,24 @@ describe('guidance', () => {
     expect(helperSetup(STANDARD, {})['reviewer-light'].enabled).toBe(true);
     const own = helperSetup(STANDARD, { guidance: 'quiet', helpers: { 'reviewer-light': { enabled: true } } });
     expect(own['reviewer-light'].enabled).toBe(true);
+  });
+});
+
+describe('doctorLines: a fix line only under its own row (IN-2, finding #29)', () => {
+  const rows = [
+    { status: 'OK', name: 'gates', message: '3 gate command(s) set', fix: 'should not show' },
+    { status: 'INFO', name: 'ci', message: 'no CI config found', fix: 'set up CI on your git host' },
+    { status: 'WARN', name: 'plugin', message: 'two lines\nin one message', fix: 'turn one off' },
+  ];
+  it('an OK row never prints a fix, and each fix follows its own row directly', () => {
+    const lines = doctorLines(rows);
+    expect(lines).toEqual([
+      'OK    gates      3 gate command(s) set',
+      'INFO  ci         no CI config found',
+      `${' '.repeat(17)}fix: set up CI on your git host`,
+      'WARN  plugin     two lines in one message',
+      `${' '.repeat(17)}fix: turn one off`,
+    ]);
+    expect(lines.join('\n')).not.toContain('should not show');
   });
 });
