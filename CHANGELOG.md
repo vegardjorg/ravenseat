@@ -9,6 +9,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **`ravenseat xreview pack <id>` writes a neutral change package for a review you run by hand: bound to the tip sha, private paths left out, secrets masked, diff capped, the locked criteria and the fixed answer format.** No setting: manual.
 - **`ravenseat xreview import <id> --source <name> <file>` brings that answer back as finding log rows (stage review, the package's sha); one half row refuses the whole file.** No setting: manual.
 - **`ravenseat xreview list` shows packages, imports and H/M/L per task, and `xreview judge <F-id>` records your verdict on each finding.** No setting: manual.
+- **The task panel on the board shows a task's reviews run by hand: packages, imports with source and H/M/L, the verdict per finding and the judge command to copy.** Read-only, no setting.
 - **`ravenseat xreview list <id> --fix-file <file>` gives a fix round the imported findings as plain file:line lines with no source.** No setting: manual.
 - **The orchestrator wind-down at 350k (start, fill and next refuse with exit 6) has a setting, and 0 switches it off; `CONTEXT_WIND_DOWN` still wins.** `contextGuard.windDownK` `350`.
 - **The orchestrator message stop at 550k has a setting, and 0 switches it off; `CONTEXT_STOP_ORCHESTRATOR` still wins.** `contextGuard.stopOrchestratorK` `550`.

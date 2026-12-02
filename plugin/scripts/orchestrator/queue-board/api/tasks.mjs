@@ -20,6 +20,8 @@ import { idOrNull, pidOrNull, cleanText, spaceArgs, errorText } from './writeToo
 const require = createRequire(import.meta.url);
 const CATALOG = require('../../lib/catalog.js');
 const DESC = require('../../lib/taskDescription.js');
+const FLOG = require('../../lib/findingLog.js');
+const XR = require('../../lib/xreview.js');
 const KK = require('../../lib/queueConfig.js');
 const L = require('../../lib/queueLogic.js');
 const QARCH = require('../../lib/queueArchive.js');
@@ -338,7 +340,26 @@ function getTask(ctx, req, res, url) {
     ...archived,
     // J5: the card's History (lib/taskHistory.js), ids, codes, counts and times only; null = could not be built.
     history: historyFor(o, queue),
+    // XR-1: the task's reviews run by hand (lib/xreview.js runs), or null without a pack or import; read-only.
+    xreview: xreviewFor(o),
   });
+}
+
+/** The task's xreview runs with the finding log's sources and verdicts, null when there is none or it cannot be read. */
+function xreviewFor(o) {
+  const rec = o?.xreview;
+  if (!rec || !(rec.packs?.length || rec.imports?.length)) return null;
+  let rows = [];
+  try {
+    rows = FLOG.read(null, { includeArchive: true }).rows;
+  } catch {
+    rows = []; // error-ignored: no finding log yet; the packs still show, the imports with 0 findings
+  }
+  try {
+    return XR.runs([o], rows)[0] ?? null;
+  } catch {
+    return null; // error-ignored: the block is left out, the rest of the panel is unchanged
+  }
 }
 
 // The archived tasks (lib/queueArchive.js) for the board's history and search: ?q= matches id, title, project and

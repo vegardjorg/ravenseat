@@ -436,6 +436,63 @@ function historySection(d) {
   return box;
 }
 
+// "Reviews run by hand" (XR-1 board view): the task's `ravenseat xreview` runs from /api/task's `xreview`
+// (lib/xreview.js runs): packs, imports with their source and H/M/L, and the owner's verdict per finding. Read-only:
+// the verdict is set with the judge command shown here, never from the board. Shown only when the task has a run, so
+// a task without one carries no empty block. Friction note: pure display, 0 tokens, stops nothing, so no setting.
+const XREVIEW_JUDGE = 'ravenseat xreview judge <F-id> accepted|false-positive|duplicate';
+
+/** The block, or null when the task has no pack and no import. */
+function xreviewSection(d) {
+  const x = d?.xreview;
+  const packs = Array.isArray(x?.packs) ? x.packs : [];
+  const imports = Array.isArray(x?.imports) ? x.imports : [];
+  const findings = Array.isArray(x?.findings) ? x.findings : [];
+  if (!packs.length && !imports.length) return null;
+  const sha = (s) => el('code', { text: String(s ?? '').slice(0, 12) });
+  const when = (iso) => el('time', { datetime: String(iso ?? ''), text: iso ? localTime(iso) : '?' });
+  const sev = (s) => `H ${s?.H ?? 0}, M ${s?.M ?? 0}, L ${s?.L ?? 0}`;
+  return el(
+    'section',
+    { class: 'panel-details panel-xreview', 'aria-label': 'Reviews run by hand' },
+    el('h3', { class: 'panel-xreview-title', text: 'Reviews run by hand' }),
+    el(
+      'ul',
+      { class: 'history-list' },
+      packs.map((p) => el('li', { class: 'history-step' }, when(p.time), el('span', { class: 'history-text' }, 'Package at ', sha(p.sha)))),
+      imports.map((i) =>
+        el(
+          'li',
+          { class: 'history-step' },
+          when(i.time),
+          el('span', { class: 'history-text' }, `Import from ${i.source ?? '?'} at `, sha(i.sha), `: ${sev(i.severity)}`),
+        ),
+      ),
+    ),
+    findings.length
+      ? el(
+          'ul',
+          { class: 'history-list' },
+          findings.map((f) =>
+            el(
+              'li',
+              { class: 'history-step xreview-finding' },
+              el('span', { class: 'history-gap', text: `${f.id} ${f.severity ?? '?'}` }),
+              el(
+                'span',
+                { class: 'history-text' },
+                f.file ? el('code', { text: `${f.file}${Number.isInteger(f.line) ? `:${f.line}` : ''}` }) : null,
+                ` ${String(f.excerpt ?? '')}`,
+              ),
+              el('span', { class: 'history-gap', text: f.verdict ?? 'open' }),
+            ),
+          ),
+        )
+      : null,
+    el('p', { class: 'panel-details-hint' }, 'Set a verdict: ', el('code', { class: 'xreview-command', text: XREVIEW_JUDGE })),
+  );
+}
+
 function drawPanel(fresh) {
   const found = t.perId.get(t.selected);
   if (!found) return closePanel();
@@ -642,6 +699,7 @@ function drawPanel(fresh) {
     store.setItem(PANEL_DETAILS_STORAGE, details.open ? 'open' : 'closed');
   });
   const history = historySection(d);
+  const xreview = xreviewSection(d);
 
   // replaceChildren writes a null part as the text "null" (seen while the task is fetched, with no description or
   // summary yet), so the parts are put through a list without the empty ones.
@@ -680,6 +738,7 @@ function drawPanel(fresh) {
     ),
     details,
     history,
+    xreview,
   ];
   panel.replaceChildren(...parts.filter((p) => p != null && p !== false));
   if (focusAgain && !panel.contains(document.activeElement)) panel.querySelector(focusAgain)?.focus({ preventScroll: true });
