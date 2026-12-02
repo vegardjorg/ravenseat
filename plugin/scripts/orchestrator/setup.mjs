@@ -6,6 +6,8 @@
 // Usage:
 //   ravenseat setup [--dry] [--update | --overwrite] [--claude-md] [--settings] [--ci] [--target <dir>]
 //
+// First, the git prechecks (gitPrechecks): a missing repo, first commit or identity is named in one PRECHECK line that
+// asks the owner once; setup itself never runs git init, git config or git commit.
 // What it does (everything is "add to"; existing files are kept unless --overwrite, and queue.config.json is never replaced):
 //   --update merges the docs and CLAUDE.queue.md three ways instead (your edits kept, the plugin's changes taken, a
 //   conflict saved for you and the copy left as it is; lib/setupMerge.js). Every copy setup writes records its base in
@@ -130,7 +132,42 @@ export function gitignoreNote(r) {
 }
 
 /**
- * Sets up `target`. Returns a log { copied, replaced, skipped, notes } and writes nothing when `dry`.
+ * The git prechecks (IN-2b): is `target` a git repo, does HEAD exist, and do user.name and user.email resolve (local,
+ * global or system config). WHY: a project without a repo, a first commit or an identity set up fine, and the first
+ * commit then failed with "Author identity unknown"; the agents' worktrees need a commit too.
+ * Friction: none. It is one PRECHECK line that names what is missing and asks once (git init, a local identity, a first
+ * commit); setup runs none of these steps and goes on, so the line stops nothing and costs 0 tokens. On by default and
+ * no settings row: it is part of setup's own output, not a guard that runs later.
+ * @param {string} target
+ * @returns {{ missing: ('repo'|'commit'|'identity')[], line: string|null }}
+ */
+export function gitPrechecks(target) {
+  const git = (...a) => spawnSync('git', ['-C', target, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+  const inside = git('rev-parse', '--is-inside-work-tree');
+  const missing = [];
+  if (inside.status !== 0 || inside.stdout.trim() !== 'true') missing.push('repo', 'commit');
+  else if (git('rev-parse', '--verify', '-q', 'HEAD').status !== 0) missing.push('commit');
+  const set = (key) => git('config', '--get', key).stdout?.trim();
+  if (!set('user.name') || !set('user.email')) missing.push('identity');
+  if (!missing.length) return { missing, line: null };
+  const what = {
+    repo: ['no git repo', '`git init`'],
+    commit: ['no commit yet', 'a first commit (the agents work in worktrees made from it)'],
+    identity: [
+      'no git identity (user.name and user.email)',
+      '`git config user.name "<name>"` and `git config user.email "<email>"` in this repo only, never --global',
+    ],
+  };
+  return {
+    missing,
+    line:
+      `PRECHECK: ${missing.map((m) => what[m][0]).join(', ')}. Ask the owner once before going on: may Claude run ` +
+      `${missing.map((m) => what[m][1]).join(', then ')}? Setup does none of this itself.`,
+  };
+}
+
+/**
+ * Sets up `target`. Returns a log { copied, replaced, skipped, notes, precheck } and writes nothing when `dry`.
  * @param {object} o
  * @param {string} o.target                 the project's main tree
  * @param {boolean} [o.dry]                 only report
@@ -145,6 +182,8 @@ export function gitignoreNote(r) {
 export function setupProject(o) {
   const log = { copied: [], replaced: [], same: [], skipped: [], notes: [], updated: [], merged: [], ownEdits: [], conflicts: [], noBase: [], tips: [] };
   const t = path.resolve(o.target);
+  // 0: the git prechecks come first, so the output names them before anything else (gitPrechecks).
+  log.precheck = gitPrechecks(t);
   const rel = (p) => path.relative(t, p).split(path.sep).join('/');
   const write = (to, text) => {
     if (o.dry) return;
@@ -588,6 +627,7 @@ if (isMain) {
     ci: flags.has('--ci'),
   });
   console.log(`${flags.has('--dry') ? '[DRY] ' : ''}Set up the work queue in ${target}`);
+  if (log.precheck.line) console.log(`  ${log.precheck.line}`);
   console.log(`  copied: ${log.copied.join(', ') || '-'}`);
   if (log.replaced.length) console.log(`  ${flags.has('--dry') ? 'would replace (new content)' : 'replaced'}: ${log.replaced.join(', ')}`);
   if (log.same.length) console.log(`  already up to date: ${log.same.length} file(s)`);

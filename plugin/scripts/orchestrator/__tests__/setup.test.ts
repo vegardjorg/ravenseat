@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { join } from 'path';
 // @ts-expect-error: plain ESM script without types
-import { fillConfigFromProject, mergeSettings, PLUGIN_ROOT, setupProject } from '../setup.mjs';
+import { fillConfigFromProject, gitPrechecks, mergeSettings, PLUGIN_ROOT, setupProject } from '../setup.mjs';
 import * as PB from '../lib/pushBatch';
 
 type Hook = { type?: string; command: string; args?: string[]; timeout?: number };
@@ -469,5 +469,68 @@ describe('kickstart missingScripts', () => {
     const pkg = JSON.stringify({ scripts: { test: 'x', lint: 'y' } });
     expect(K.missingScripts(['npm test', 'npm run lint', 'npm run build', 'npx tsc', 'pytest', 'yarn lint'], pkg)).toEqual(['npm run build']);
     expect(K.missingScripts(['npm test'], null)).toEqual(['npm test']);
+  });
+});
+
+// IN-2b #12: setup names a missing git repo, first commit or identity before anything else, in one ask, and runs none
+// of the git steps itself. The global and system git config are switched off for these tests (env only, never written).
+describe('setup.mjs prechecks: git repo, first commit and identity', () => {
+  let target: string;
+  let globalFile: string;
+  const saved: Record<string, string | undefined> = {};
+  const KEYS = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'QUEUE_FOLDER'];
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-pre-'));
+    globalFile = join(mkdtempSync(join(tmpdir(), 'queue-setup-gc-')), 'gitconfig');
+    writeFileSync(globalFile, '');
+    for (const k of KEYS) saved[k] = process.env[k];
+    process.env.GIT_CONFIG_GLOBAL = globalFile;
+    process.env.GIT_CONFIG_NOSYSTEM = '1';
+    delete process.env.QUEUE_FOLDER;
+  });
+  afterEach(() => {
+    rmSync(target, { recursive: true, force: true });
+    for (const k of KEYS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  });
+  const git = (...a: string[]) => execFileSync('git', ['-C', target, ...a], { stdio: 'ignore' });
+  const identity = () => {
+    git('config', 'user.name', 'Test Person');
+    git('config', 'user.email', 'test@example.invalid');
+  };
+
+  it('no repo: names the repo, the first commit and the identity in one line, and runs no git step', () => {
+    const r = gitPrechecks(target);
+    expect(r.missing).toEqual(['repo', 'commit', 'identity']);
+    expect(r.line).toMatch(/^PRECHECK: /);
+    expect(r.line).toContain('git init');
+    expect(r.line).toContain('first commit');
+    expect(r.line).toMatch(/never --global/);
+    const log = setupProject({ target, dry: true });
+    expect(log.precheck.missing).toEqual(['repo', 'commit', 'identity']);
+    expect(existsSync(join(target, '.git'))).toBe(false);
+  });
+
+  it('a repo without a commit: names the first commit only when the identity resolves', () => {
+    git('init', '-q');
+    identity();
+    const r = gitPrechecks(target);
+    expect(r.missing).toEqual(['commit']);
+    expect(r.line).not.toContain('git init');
+    expect(r.line).not.toContain('user.name');
+  });
+
+  it('no identity: names user.name and user.email (local only); a full setup has nothing to say', () => {
+    git('init', '-q');
+    const r = gitPrechecks(target);
+    expect(r.missing).toEqual(['commit', 'identity']);
+    expect(r.line).toContain('git config user.name');
+    expect(r.line).toContain('git config user.email');
+    identity();
+    git('commit', '-q', '--allow-empty', '-m', 'first');
+    expect(gitPrechecks(target)).toEqual({ missing: [], line: null });
+    expect(setupProject({ target, dry: true }).precheck.missing).toEqual([]);
   });
 });

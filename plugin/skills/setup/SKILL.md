@@ -11,8 +11,10 @@ Extra instructions from the user: **$ARGUMENTS** (empty = none).
 
 ## 0. Check
 
-- `node --version` is 20 or newer, and the project is a git repository with at least one commit. Note the main
-  integration branch (often `main`, sometimes `develop` or `staging`).
+- `node --version` is 20 or newer. Note the main integration branch (often `main`, sometimes `develop` or `staging`).
+- `ravenseat setup --dry` starts with a `PRECHECK:` line when the folder is not a git repo, has no commit, or has no
+  git identity. ASK the owner once with that line, and on a yes run only what it names (`git init`, `git config
+  user.name` and `user.email` in this repo, never `--global`, and a first commit). Setup never does these itself.
 - `ravenseat help` works. If `ravenseat` is not found, the plugin's `bin/` folder is not on PATH in this shell: use
   `node "${CLAUDE_PLUGIN_ROOT}/scripts/orchestrator/ravenseat.mjs"` instead of `ravenseat` in every step below.
 - If `queue.config.json` already exists, the project is set up: say so, run `ravenseat show`, and stop unless the user asks
