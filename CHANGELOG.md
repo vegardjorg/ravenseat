@@ -133,6 +133,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Settings marks the command palette (`board.palette`) as having no effect while `board.shortcuts` is off.**
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
+- **Receive and merge check the owner rows under the queue lock, and doctor's journal row says what `--fix` does for that journal.**
+- **A project without a queue file shows an empty board with the demo offer instead of "Could not read the queue (ENOENT)"; a broken file still errors.**
+- **A fix round's guard rows (`-r2`, `-round3`) count on the task it fixes.**
 - **CI: rerunning a failed Windows shard turns the shard check green again.** Each shard report carries its run attempt, and the check reads only the newest one per shard.
 - **No more hangs on a silent remote or tool: `cloud done`'s fetch, the cloud branch delete, `gh` in gates and the CI watch, and `qa auto --run` now have time limits.** QA uses `gates.timeoutSec` (null = `baseGate.timeoutSec`, 900 s).
 - **`undo <id>` finds the merge on a base log over 1 MB, and says when the log cannot be read instead of "merge not found".**
@@ -159,6 +162,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Checks: suggestion groups with one card sit side by side and use the width instead of one narrow column.**
 - **A deleted or concurrent `catalog propose` no longer reuses or shares a D-id, concurrent `catalog accept`s keep every record, and two branches never get the same G-id from `guards add`.**
 ### Hardened
+- **Two agents whose tools fail at the same moment both keep their row in `tool-trouble.json` (written under the store lock).**
 - **The queue write and `handover archive` commit their files through a journal, so a crash midway is finished or put back by the next command.** `store.journalRecover` `auto`; `store journal drop <id>` sets a failed one aside.
 - **Gate, done and base runs register themselves while they run and carry `RAVENSEAT_TRACK`, and can run at below normal priority.** `processGuard.register` on, `processGuard.lowerPriority` off.
 - **The key scan's hash is salted per data folder, so a short password cannot be guessed back from `secret-scan.json`, and a false alarm stays set aside by that hash.**

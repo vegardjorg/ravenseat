@@ -83,6 +83,42 @@ function write(folder, state) {
   renameWithRetry(tmp, path.join(folder, FILE));
 }
 
+/** How long a hook waits for the store lock before it writes without it (under the hook's own 8 s guard). */
+const LOCK_WAIT_MS = 4000;
+
+/**
+ * One hook event, read, added and written under the store lock (lib/store/index.js withLock, the one lock
+ * implementation), so two agents whose tools fail at the same moment both keep their rows (A4: a plain read, record and
+ * write lost one of them). The hook must never stand in the way: when the lock cannot be had in LOCK_WAIT_MS, it writes
+ * as before, without it. Returns the state written, or the one read when nothing changed.
+ * @param {string} folder the data folder
+ * @param {object} input the hook's stdin as sent
+ * @param {{ now?: number, lockWaitMs?: number }} [o]
+ */
+function update(folder, input, { now = Date.now(), lockWaitMs = LOCK_WAIT_MS } = {}) {
+  let ran = false;
+  const step = () => {
+    ran = true;
+    const before = read(folder);
+    const after = record(before, input, now);
+    if (after !== before) write(folder, after);
+    return after;
+  };
+  let locked;
+  try {
+    locked = require('./store/index.js').openStore({ folder, lockWaitMs });
+  } catch {
+    return step();
+  }
+  try {
+    return locked.withLock(step);
+  } catch (e) {
+    // The lock was not had (a holder for longer than the wait): write as before rather than drop the row.
+    if (!ran) return step();
+    throw e;
+  }
+}
+
 /**
  * The tasks with tool trouble now. The agent is mapped to its task as for approval waits (lib/approvalWait.js).
  * @returns {{ id: string, denied: {count:number,tool:string,last:string}|null,
@@ -122,4 +158,4 @@ function troubleTasks(state, { agentTask, taskOf = () => null, now = Date.now() 
   return out.sort((a, b) => a.id.localeCompare(b.id));
 }
 
-module.exports = { FILE, WINDOW_MS, MAX_EVENTS, FAIL_CARD, record, read, write, troubleTasks };
+module.exports = { FILE, WINDOW_MS, MAX_EVENTS, FAIL_CARD, record, read, write, update, troubleTasks };

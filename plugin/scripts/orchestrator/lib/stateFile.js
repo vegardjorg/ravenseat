@@ -118,4 +118,47 @@ function recoveryHint(file, o = {}) {
   );
 }
 
-module.exports = { RETRY_CODES, renameWithRetry, prevPath, parses, keepPrevious, writeState, recoveryHint };
+/**
+ * The board's read path: a queue file that does not exist (no `ravenseat init` yet) is an empty queue, so the board
+ * shows an empty state with the demo offer. A file that exists but does not parse, or cannot be read for any other
+ * reason, still throws: a real fault must never look like an empty board. The CLI keeps its own rule (context.mjs read).
+ * @param {string} file
+ * @param {typeof nodeFs} [f]
+ * @returns {any}
+ */
+function readQueueOrEmpty(file, f = nodeFs) {
+  let text;
+  try {
+    text = f.readFileSync(file, 'utf8');
+  } catch (e) {
+    if (e?.code === 'ENOENT') return { tasks: [] };
+    throw e;
+  }
+  return JSON.parse(text);
+}
+
+/**
+ * The file's mtime for a cache key, 0 when it does not exist (other errors throw, as with readQueueOrEmpty).
+ * @param {string} file
+ * @param {typeof nodeFs} [f]
+ */
+function mtimeOrZero(file, f = nodeFs) {
+  try {
+    return f.statSync(file).mtimeMs;
+  } catch (e) {
+    if (e?.code === 'ENOENT') return 0;
+    throw e;
+  }
+}
+
+module.exports = {
+  RETRY_CODES,
+  renameWithRetry,
+  prevPath,
+  parses,
+  keepPrevious,
+  writeState,
+  recoveryHint,
+  readQueueOrEmpty,
+  mtimeOrZero,
+};

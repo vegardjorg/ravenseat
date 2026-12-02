@@ -73,3 +73,44 @@ describe('the instructions say how to wait', () => {
     }
   });
 });
+
+describe('a wait ends as soon as the run is done (rest4 item 8)', () => {
+  // A wait on a run that is already done, or that becomes done while waiting, ends at once with its exit code, never
+  // at the block budget. The budget here is 60 s; the test fails long before that if the wait sits it out.
+  const os = require('node:os');
+  const sink = { write: (_s: string, cb?: () => void) => (cb?.(), true) };
+  const plant = (id: string) => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-wait-done-'));
+    fs.writeFileSync(path.join(folder, `${id}.json`), JSON.stringify({ startedAt: new Date().toISOString(), what: 'gates' }));
+    fs.writeFileSync(path.join(folder, `${id}.out`), 'out\n');
+    fs.writeFileSync(path.join(folder, `${id}.pid`), String(process.pid));
+    return folder;
+  };
+
+  it('already done: returns at once with the exit code', async () => {
+    const folder = plant('gates-aaaa');
+    try {
+      fs.writeFileSync(path.join(folder, 'gates-aaaa.done.json'), JSON.stringify({ exit: 3 }));
+      // Record what the wait prints, so the final read of the output after done is checked too.
+      let printed = '';
+      const out = { write: (s: string, cb?: () => void) => ((printed += s), cb?.(), true) };
+      const t0 = Date.now();
+      const r = await W.waitFor({ folder, id: 'gates-aaaa', blockSec: 60, stdout: out, stderr: sink });
+      expect(r).toEqual({ done: true, exit: 3 });
+      expect(Date.now() - t0).toBeLessThan(5000);
+      expect(printed).toContain('out\n');
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('done while waiting: returns within a poll, not at the budget', async () => {
+    const folder = plant('gates-bbbb');
+    setTimeout(() => fs.writeFileSync(path.join(folder, 'gates-bbbb.done.json'), JSON.stringify({ exit: 0 })), 300);
+    const t0 = Date.now();
+    const r = await W.waitFor({ folder, id: 'gates-bbbb', blockSec: 60, stdout: sink, stderr: sink });
+    expect(r).toEqual({ done: true, exit: 0 });
+    expect(Date.now() - t0).toBeLessThan(10_000);
+    fs.rmSync(folder, { recursive: true, force: true });
+  }, 20_000);
+});

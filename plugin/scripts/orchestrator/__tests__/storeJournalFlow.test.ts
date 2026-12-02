@@ -142,6 +142,85 @@ describe('store transactions through the CLI', () => {
     expect(ids(p.data)).toEqual(['T-1']);
   });
 
+  it('doctor says what --fix does for the plan: a journal whose tmp file is gone is put back, not finished (rest4)', () => {
+    const p = project();
+    stopAfterJournal(p.data, ['owner-log', 'queue'], (tx) => {
+      tx.put('queue', queueWith(p.data, 'T-1'));
+      tx.put('owner-log', { version: 1, since: null, entries: [] });
+    });
+    for (const n of fs.readdirSync(p.data)) if (/\.tmp$/.test(n)) fs.rmSync(path.join(p.data, n));
+    const d = p.run(['doctor']);
+    expect(d.all).toMatch(/doctor --fix puts the state before it back/);
+    expect(d.all).not.toMatch(/doctor --fix finishes it now/);
+  });
+
+  it('doctor says what --fix does for each plan: forward, remove only, and back with a removed file (fix round 1)', () => {
+    const journalOf = (data: string) => {
+      const dir = path.join(data, '.journal');
+      const name = fs.readdirSync(dir).find((n) => n.endsWith('.json'))!;
+      return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+    };
+    // Forward: the tmp files wait, the targets hold their content from before.
+    const f = project();
+    stopAfterJournal(f.data, ['owner-log', 'queue'], (tx) => {
+      tx.put('queue', queueWith(f.data, 'T-1'));
+      tx.put('owner-log', { version: 1, since: null, entries: [] });
+    });
+    const df = f.run(['doctor']).all;
+    expect(df).toMatch(/the rest of its renames are made/);
+    expect(df).toMatch(/doctor --fix makes the rest of its renames now/);
+
+    // Remove only: every rename landed, only the journal is left.
+    const d = project();
+    stopAfterJournal(d.data, ['owner-log', 'queue'], (tx) => {
+      tx.put('queue', queueWith(d.data, 'T-1'));
+      tx.put('owner-log', { version: 1, since: null, entries: [] });
+    });
+    for (const t of journalOf(d.data).targets) fs.renameSync(t.tmp, t.path);
+    const dd = d.run(['doctor']).all;
+    expect(dd).toMatch(/only the journal is left to remove/);
+    expect(dd).toMatch(/doctor --fix removes the journal now/);
+
+    // Back: the queue's tmp file is gone, and the commit had already moved a removed month file into .journal/.
+    const b = project();
+    fs.mkdirSync(path.join(b.data, 'handover-archive'));
+    fs.writeFileSync(path.join(b.data, 'handover-archive', '2026-10.md'), 'old\n');
+    stopAfterJournal(b.data, ['queue', 'handover-archive'], (tx) => {
+      tx.put('queue', queueWith(b.data, 'T-1'));
+      tx.remove('handover-archive', '2026-10.md');
+    });
+    for (const t of journalOf(b.data).targets) {
+      if (t.op === 'remove') fs.renameSync(t.path, t.trash);
+      else fs.rmSync(t.tmp);
+    }
+    const db = b.run(['doctor']).all;
+    expect(db).toMatch(/doctor --fix puts the state before it back from \.prev now/);
+    expect(db).toMatch(/moves handover-archive[\\/]2026-10\.md back from its copy in the journal folder \(\.journal\/\)/);
+    b.run(['doctor', '--fix']);
+    expect(fs.readFileSync(path.join(b.data, 'handover-archive', '2026-10.md'), 'utf8')).toBe('old\n');
+    expect(b.journal()).toEqual([]);
+  });
+
+  it('receive checks the owner rows under the queue lock, after a stopped commit is finished (rest4)', () => {
+    const p = project();
+    // On disk: task X with an owner row the owner log does not hold yet. The stopped commit records it.
+    const q = JSON.parse(fs.readFileSync(path.join(p.data, 'queue.json'), 'utf8'));
+    q.tasks.push({ id: 'X', title: 'Task X', status: 'running', project: 'p', class: 'K', added_by: 'owner', added_at: '2026-11-30T10:00:00.000Z' });
+    fs.writeFileSync(path.join(p.data, 'queue.json'), JSON.stringify(q));
+    fs.writeFileSync(path.join(p.data, 'owner-log.json'), JSON.stringify({ version: 1, since: '2026-11-01T00:00:00.000Z', entries: [] }));
+    const rows = OL.rowsOf(q, 'X');
+    expect(rows.length).toBe(1);
+    stopAfterJournal(p.data, ['owner-log'], (tx) => {
+      tx.put('owner-log', { version: 1, since: '2026-11-01T00:00:00.000Z', entries: rows.map((r: any) => ({ key: r.key, task: 'X', kind: r.kind, at: '2026-11-30T10:00:00.000Z' })) });
+    });
+    const r = p.run(['receive', 'X']);
+    // Read before the lock, the half state stopped receive on a row the stopped commit records.
+    expect(r.all).not.toMatch(/owner log|owner row/i);
+    // And it got past the owner check: the next thing receive asks for is the scratchpad (fix round 1, finding 4).
+    expect(r.all).toMatch(/receive needs --scratchpad/);
+    expect(p.journal()).toEqual([]);
+  });
+
   it('handover archive finishes a stopped commit of the note and its archive first', () => {
     const p = project();
     fs.writeFileSync(path.join(p.data, 'handover-ongoing.md'), '# Handover\n\n## Now\n- old note\n');
