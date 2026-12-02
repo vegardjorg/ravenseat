@@ -100,13 +100,43 @@ function covered(p, lists) {
 }
 
 /**
+ * A heading whose paths are named on purpose (IN-10 #33/#49): "Read also" / "Les også" (to read) and "Do NOT touch" /
+ * "Ikke rør" (to keep off). As a markdown heading, or a line that starts with the label (bold or plain). A lookahead
+ * instead of \b, since \b does not see the end of "også" or "rør".
+ */
+const LISTED_HEADING = /^\s*(#{1,6}\s+)?(?:\*\*|__)?\s*(?:read also|les også|do not touch|ikke rør)(?=[\s:*_.]|$)/i;
+const MD_HEADING = /^\s*#{1,6}\s/;
+
+/**
+ * The mission without the sections under a LISTED_HEADING, so PS-1 does not warn about the paths the mission template
+ * asks to be named there. Friction: none, it only drops warnings that said "Only mentioned: nothing to do". A markdown
+ * heading's section runs to the next markdown heading; a label line's paragraph runs to the next blank line.
+ */
+function withoutListedSections(text) {
+  const out = [];
+  let skip = null;
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const m = line.match(LISTED_HEADING);
+    if (m) {
+      skip = m[1] ? 'section' : 'paragraph';
+      continue;
+    }
+    if (skip === 'section' && MD_HEADING.test(line)) skip = null;
+    else if (skip === 'paragraph' && (!line.trim() || MD_HEADING.test(line))) skip = null;
+    if (!skip) out.push(line);
+  }
+  return out.join('\n');
+}
+
+/**
  * PS-1: the repo paths the title or mission names that the task does not own, share or read, in the order they appear.
+ * Paths under a "Read also" or "Do NOT touch" heading are left out (withoutListedSections).
  * @param {object} task `mission` is the text (the caller reads a mission file first)
  * @param {{ exists: (p: string) => boolean, skip?: string[] }} o
  * @returns {string[]}
  */
 function missionPaths(task, { exists = () => false, skip = [] } = {}) {
-  const text = `${task?.title ?? ''}\n${task?.mission ?? ''}`;
+  const text = `${task?.title ?? ''}\n${withoutListedSections(task?.mission ?? '')}`;
   const lists = [
     ...(task?.owned_files ?? []),
     ...(task?.shared_patch ?? []),
@@ -249,6 +279,7 @@ module.exports = {
   MAX_TASK_MIN,
   setup,
   missionPaths,
+  withoutListedSections,
   missionPathLine,
   emptyOwnershipLine,
   sizeNotSet,
