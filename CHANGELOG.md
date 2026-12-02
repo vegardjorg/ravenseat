@@ -200,6 +200,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
 - **The skills write `<dataFolder>` for the queue's files and explain it once at the top, so an agent never looks in `scripts/.queue/` when `dataFolder` says otherwise; a test keeps the literal path out.** Text only, no setting.
+- **The queue skill points to the section "The loop" in parallel-wave, not to a "Continuous queue" that does not exist, and a test checks that every section reference in the skills names a heading that exists.** Text only, no setting.
 - **The load guard lets one track start when none is running, unless free memory is below a hard floor, and the LOAD line says why.** `loadGuard.idleFloorFreeMemoryPct` `5`.
 - **`start <id> --force --scratchpad <dir>` writes the mission prompt and the SAME turn agent line with the same code as `fill --ids`, and the load guard's message names that command.** No setting: it only writes files.
 - **`add`, `fill` and start no longer warn about mission paths under a "Read also"/"Les også" or "Do NOT touch"/"Ikke rør" heading, and receive drops the new folder note when `owned_files`, `shared_patch`, `reads` or the mission covers the folder.** No setting: fewer notes, nothing stops.

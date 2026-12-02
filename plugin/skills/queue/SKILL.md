@@ -41,7 +41,7 @@ Run these in parallel where possible:
    (`show --full`) only when you need the blockers per waiting task. Also `ravenseat projects`, `ravenseat qa` and
    `ravenseat external` (commits on the base branch from other sessions that are not pushed, branches outside `queue/*`,
    uncommitted files in the main tree, and collisions with owned files).
-3. Read the section "Continuous queue" in `${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md`. It is the protocol you follow.
+3. Read the section "The loop" in `${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md`. It is the protocol you follow.
 4. **Is the previous orchestrator alive?** ACTIVE marker and queue changed less than 15 min ago: probably alive.
    ACTIVE but no change for a long time: it may have hung. Two orchestrators at the same time give double starts and
    double merges. If unclear, say so and recommend that the owner stops the old one first.
@@ -99,7 +99,7 @@ first.
 
 ## Phase 4: When the owner has said yes
 
-Follow `parallel-wave` ("Continuous queue") unchanged. Specific to taking over:
+Follow `parallel-wave` ("The loop") unchanged. Specific to taking over:
 
 - **Receive first:** `ravenseat receive <id> --scratchpad <scratch>` for DELIVERED tracks (sets review, builds the review
   package and reviewer prompts, prints the merge command). Start the reviewers `receive` prints (fixed for D and D+, plus the helper agents that hit) in the SAME turn.
