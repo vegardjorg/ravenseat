@@ -407,12 +407,13 @@ const STANDARD = Object.freeze({
   reviewers: { K: [], U: [], D: ['reviewer'], 'D+': ['reviewer', 'reviewer-security'] },
   // Review signals (lib/reviewSignals.js): what a diff ADDS lifts a reviewer in on top of the class (built-ins auth,
   // secret, url-from-data, html-sink lift reviewer-security). Per signal: enabled, reviewer, paths and words (added to a
-  // built-in). Empty = the built-ins as they are.
+  // built-in). Empty = the built-ins as they are. loosening (IN-19) is listed so its switch has a default and a row: on,
+  // it costs one security review only when a gate, check or guard is made less strict.
   // requireFindings: merge stops when a chosen reviewer for the class has no FINDINGS line after the review package,
   // or when one reports H>0. The owner overrides with `merge --allow-unreviewed` (logged as unreviewed-overridden).
   // catchableBy (GF-3): the reviewer prompts get one line asking for `catchable_by` on each H and M finding. Off: it
   // costs a few tokens per finding in every reviewer answer, so the owner opts in (it feeds learning.proposals, XR-3).
-  review: { signals: {}, packs: [], requireFindings: true, catchableBy: false },
+  review: { signals: { loosening: { enabled: true } }, packs: [], requireFindings: true, catchableBy: false },
   // Model per agent: agent name (track, track-d, reviewer, reviewer-docs, a helper ...) -> "opus", "sonnet", "haiku"
   // or "fable". Empty (default) = the model in each agent's own file. A set model is printed on the start lines
   // (fill, start, resume, receive) as `model=<m>`, and the orchestrator passes it to the Agent tool, which overrides

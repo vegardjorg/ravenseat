@@ -193,8 +193,10 @@ and on the receive output (`signal auth: src/Login.tsx, words signOut(`).
 | `secret` | `reviewer-security` | A service-role key, `*SECRET_KEY`, `*PRIVATE_KEY`, `*CLIENT_SECRET`, a PEM private key |
 | `url-from-data` | `reviewer-security` | A request (`fetch`, `axios`, `got`, `requests`, `urlopen` ...) whose URL is not a literal. A fixed scheme, host and `/` (or a same-site path) before the first variable part is a literal; a call that cannot be read on its line is a hit |
 | `html-sink` | `reviewer-security` | `innerHTML`/`outerHTML` assignment, `dangerouslySetInnerHTML`, `insertAdjacentHTML`, `document.write`, `v-html`, `{@html`, `mark_safe`, `html_safe` |
+| `loosening` | `reviewer-security` | A gate, check or guard made less strict, in a file whose name holds `gate`, `guard`, `check`, `policy`, `allow` or `verify` (or one `gates.quick`/`gates.full` runs): a removed guard line not added back, a changed comparison or limit, an added allow-list entry, a new early return or skip. It reads removed lines too, and names `file:line` and the rule per hit (`signal loosening: scripts/check-names.mjs:2 removed a guard line`) |
 
-The rules are the same for every signal: only added lines, only code files, never test files, comment lines or docs.
+The rules are the same for every signal: only added lines, only code files, never test files, comment lines or docs
+(`loosening` is the exception that reads removed and context lines, and still never tests or comment lines).
 Narrow on purpose: the word "auth" alone, `useAuth()` or `getUser()` in a screen is reading the signed-in user, not
 changing the flow, and is no hit. A signal that fires on everything gets ignored, and every review costs.
 

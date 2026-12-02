@@ -167,6 +167,19 @@ const ROWS = Object.freeze([
     'The output lines kept for the fix task. Empty = the done command\'s value.'),
   row('baseGate.flakyRerun', 'gates', 'onoff', 'Rerun a red base gate once',
     'A red base gate reruns only the failed commands once on the same commit; green then is a flaky finding.'),
+  // IN-19 (a review signal, lib/reviewSignals.js; under Gates since Review and agents is full and it is about gates).
+  // Friction: one security review, only when the signal fires; it stops nothing by itself and costs 0 tokens when it
+  // does not fire. On: in a real run a track loosened a check and only an ad hoc security review found the hole (then
+  // another, across three fix rounds). paths and words extend it under review.signals.loosening.
+  row('review.signals.loosening.enabled', 'gates', 'onoff', 'Security review for a loosened gate or check',
+    'A delivery that makes a gate, check or guard less strict (a guard line removed, a comparison changed, an ' +
+    'allow-list entry added, a new early return or skip) lifts reviewer-security in, with file:line per hit. Off: ' +
+    'only the class and the other review signals decide.', {
+      weakens: offWeakens,
+      protects: 'A class K or U delivery that quietly loosens a gate or guard, merged without a security review.',
+      whyNot: 'A loosened check is a hole that the check itself can no longer catch; only a reviewer sees it.',
+      changes: 'A loosened gate, check or guard gets no extra reviewer for it. Doctor will report it.',
+    }),
 
   // ---- 5. Tests and evidence ----
   // What makes a green gate worth something: the tests a track adds or removes, red on base and the QA evidence. Split
