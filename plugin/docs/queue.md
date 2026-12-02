@@ -316,10 +316,11 @@ field (and outside a zone) the mission is unchanged.
 after a track: a repo path the mission names that the task does not own, share or read (at most five named, plus "and
 N more"; only real paths with an extension or in the tree, never links or prose), a K, D or D+ task with no
 `owned_files`, and a D or D+ task without `content_min`. Such a task is stored with `content_min: null`: the estimate
-still counts 30 minutes for planning, and `show`, `info`, `start`, `fill` and the board say "size not set". At
+still counts 30 minutes for planning, and `show`, `info`, `start`, `fill` and the board say "size not set". A task
+whose `content_min` is over `planChecks.maxTaskMin` (180 minutes) gets one line suggesting it be split. At
 `receive`, an `ownerQuestions=<n>` on the RESULT line that does not match the items under the report's owner question
 heading gives one NOTE. None of these ever stops a task; each has its own `planChecks.*` setting (all on). Lite mode
-skips the two ownership checks.
+skips the two ownership checks and the size limit.
 
 ### Decided for you
 
@@ -1468,6 +1469,7 @@ opt-in checks. The main switch is `agentGuard.enabled`.
 | `documents.vendors`, `documents.secretsManifest`, `documents.vendorSwitches` | `[]`, `null`, `[]` | Vendors checked against documents, the file listing the vendors in use, and planned vendor switches | Advanced, Full mode only |
 | `links.addWarn` | `true` | `add` and `edit` print one `WARNING: task links` line when a task link (plan sources, `sources`, a path in `source`) is dead, its anchor finds no heading, or the file is gitignored. The task is added anyway; see [Task links](#task-links). It stops nothing, so `false` weakens no guard | Advanced |
 | `links.doctor` | `true` | `ravenseat doctor` shows one INFO row `links` with counts for open tasks: dead links, anchors without a heading, gitignored sources, private links and tasks that link to a plan or sources but have nothing to read. Only when there is a finding; counts only, never content. It stops nothing, so `false` weakens no guard | Advanced |
+| `planChecks.maxTaskMin` | `180` | A task whose `content_min` is over this many minutes gets one line at add and start suggesting it be split; never a stop, `0` turns it off ([checks before a task starts](#checks-before-a-task-starts)) | Advanced, Full mode only |
 
 ### History and storage
 

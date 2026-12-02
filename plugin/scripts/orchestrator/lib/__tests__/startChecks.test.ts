@@ -85,6 +85,20 @@ describe('PS-3: D or D+ without content_min', () => {
   });
 });
 
+describe('PS-6: a task over the maximum size', () => {
+  it('warns over 180 minutes by default, suggests a split, and never at or under the limit', () => {
+    expect(SC.tooBigLine(task({ content_min: 240 }), {})).toMatch(/^WARNING: T1: content_min 240 .*180.*split/);
+    expect(SC.tooBigLine(task({ content_min: 180 }), {})).toBeNull();
+    expect(SC.tooBigLine(task({ content_min: null }), {})).toBeNull();
+  });
+  it('follows planChecks.maxTaskMin, 0 is off, and lite mode says nothing', () => {
+    const t = task({ content_min: 100, owned_files: ['a.js'] });
+    expect(SC.warningLines(t, { config: { planChecks: { maxTaskMin: 90 } } })).toHaveLength(1);
+    expect(SC.warningLines(t, { config: { planChecks: { maxTaskMin: 0 } } })).toEqual([]);
+    expect(SC.warningLines(task({ content_min: 300 }), { config: {}, lite: true })).toEqual([]);
+  });
+});
+
 describe('PS-4: ownerQuestions against the report', () => {
   const report = (body: string) => `# Report\n\n## Owner questions\n\n${body}\n\n## Tests\n\n- ok`;
   it('notes a count that does not match the items', () => {
@@ -108,9 +122,11 @@ describe('PS-4: ownerQuestions against the report', () => {
 
 describe('the settings', () => {
   it('every check is on by default and off by its own key', () => {
-    expect(SC.setup({})).toEqual({ missionPaths: true, emptyOwnership: true, sizeNotSet: true, ownerQuestionCount: true });
+    expect(SC.setup({})).toEqual({ missionPaths: true, emptyOwnership: true, sizeNotSet: true, ownerQuestionCount: true, maxTaskMin: 180 });
     const off = SC.setup({ planChecks: { missionPaths: false, emptyOwnership: false, sizeNotSet: false, ownerQuestionCount: false } });
-    expect(Object.values(off).every((v) => v === false)).toBe(true);
+    const { maxTaskMin, ...flags } = off;
+    expect(maxTaskMin).toBe(180);
+    expect(Object.values(flags).every((v) => v === false)).toBe(true);
   });
   it('warningLines gives nothing for a check that is off', () => {
     const t = task({ class: 'D', mission: 'Change lib/z.js' });

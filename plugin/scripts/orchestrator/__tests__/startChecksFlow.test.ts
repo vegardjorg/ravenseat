@@ -92,6 +92,14 @@ describe('the checks before a task starts, at add and start', () => {
     expect(p.tasks()[0].content_min).toBe(40);
   });
 
+  it('a task over the size limit gets the split line at add, and is added anyway (PS-6)', () => {
+    const p = setup();
+    const r = p.run('add', '--json', JSON.stringify(dTask({ owned_files: ['lib/store.js', 'src/widgets/'], reads: ['README.md'], content_min: 240 })));
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('WARNING: D1: content_min 240 is over the 180-minute task size');
+    expect(p.tasks()[0].content_min).toBe(240);
+  });
+
   it('start repeats the warnings and marks the estimate as a guess', () => {
     const p = setup();
     expect(p.run('add', '--json', JSON.stringify(dTask())).code).toBe(0);

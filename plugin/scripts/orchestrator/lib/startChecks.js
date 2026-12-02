@@ -13,11 +13,14 @@
 //                           drift and parallel tracks are not kept off its files.
 //   PS-3 sizeNotSet         a D or D+ task without content_min. `add` stores null instead of 30 (the estimate still
 //                           counts 30 for planning, queueLogic.estimate), and where the size is shown it says it is a guess.
+//   PS-6 maxTaskMin         a task whose content_min is over the limit (default 180): one line suggesting a split. A
+//                           big task is a long track that is hard to review and costly to redo; split, the parts can
+//                           run in parallel and a failure costs one part. Full mode only (lite runs small tasks).
 //   PS-4 ownerQuestionCount at `receive`: ownerQuestions=<n> on the RESULT line against the items under the report's
 //                           owner question heading. A mismatch is a NOTE, so a question the count left out is still read.
 //
 // Settings: planChecks.missionPaths, .emptyOwnership, .sizeNotSet, .ownerQuestionCount (all on by default, since none
-// can stop work). Friction: one line per task at add and start, only when the check finds something.
+// can stop work) and .maxTaskMin (180, 0 = off). Friction: one line per task at add and start, only when the check finds something.
 //
 // Pure logic: the caller passes `exists` (does a repo-relative path exist in the tree). Used by cli/tasks.mjs (add),
 // cli/run.mjs (start, fill) and cli/merge.mjs (receive). Tested in lib/__tests__/startChecks.test.ts.
@@ -34,6 +37,8 @@ const OWNERSHIP_CLASSES = new Set(['K', 'D', 'D+']);
 const SIZE_CLASSES = new Set(['D', 'D+']);
 /** The word the size views use (lib/queueProposals.js SIZE_NOT_SET says the same). */
 const SIZE_NOT_SET = 'size not set';
+/** PS-6: the content minutes a task may have before the split line (three hours of work is already a long track). */
+const MAX_TASK_MIN = 180;
 
 /** The four switches, each on unless the config says false. */
 function setup(config) {
@@ -44,6 +49,8 @@ function setup(config) {
     emptyOwnership: on('emptyOwnership'),
     sizeNotSet: on('sizeNotSet'),
     ownerQuestionCount: on('ownerQuestionCount'),
+    // PS-6: a number of minutes, 0 = off; anything else (missing, negative, text) is the default.
+    maxTaskMin: Number.isFinite(own.maxTaskMin) && own.maxTaskMin >= 0 ? own.maxTaskMin : MAX_TASK_MIN,
   };
 }
 
@@ -149,6 +156,17 @@ function sizeNotSetLine(task, { ravenseat = 'ravenseat' } = {}) {
   );
 }
 
+/** PS-6: the line for a task whose content_min is over `max` minutes (0 = off), or null. */
+function tooBigLine(task, { ravenseat = 'ravenseat', max = MAX_TASK_MIN } = {}) {
+  const min = task?.content_min;
+  if (!max || typeof min !== 'number' || min <= max) return null;
+  return (
+    `WARNING: ${task.id}: content_min ${min} is over the ${max}-minute task size (planChecks.maxTaskMin): consider ` +
+    `splitting it into smaller tasks (${ravenseat} add one per part, with depends_on), so each part is reviewed and ` +
+    'redone on its own.'
+  );
+}
+
 /** "60 min", or "60 min (size not set, a guess)" for a D or D+ without its own size. */
 function estimateText(task, minutes) {
   return `${minutes} min${sizeNotSet(task) ? ` (${SIZE_NOT_SET}, a guess)` : ''}`;
@@ -166,6 +184,7 @@ function warningLines(task, { config = {}, exists = () => false, skip = [], rave
   if (on.missionPaths && !lite) lines.push(missionPathLine(task, missionPaths(task, { exists, skip }), { ravenseat }));
   if (on.emptyOwnership && !lite) lines.push(emptyOwnershipLine(task, { ravenseat }));
   if (on.sizeNotSet) lines.push(sizeNotSetLine(task, { ravenseat }));
+  if (!lite) lines.push(tooBigLine(task, { ravenseat, max: on.maxTaskMin }));
   return lines.filter(Boolean);
 }
 
@@ -204,12 +223,14 @@ function ownerQuestionNote({ result, reportText = null, reply = null, config = {
 module.exports = {
   MAX_NAMED,
   SIZE_NOT_SET,
+  MAX_TASK_MIN,
   setup,
   missionPaths,
   missionPathLine,
   emptyOwnershipLine,
   sizeNotSet,
   sizeNotSetLine,
+  tooBigLine,
   estimateText,
   warningLines,
   questionItems,
