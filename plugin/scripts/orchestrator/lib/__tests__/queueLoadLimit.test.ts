@@ -157,6 +157,14 @@ describe('queue.mjs: the load guard', () => {
     expect(off.out).toContain('A');
   });
 
+  it('limit <key> <value> prints the change first, also when the machine is full (finding #21)', () => {
+    expect(run(['limit', 'minFreeMemoryPct', '15'], 'free=50').out.split('\n')[0]).toMatch(/^minFreeMemoryPct: (\d+|off) -> 15$/);
+    const r = run(['limit', 'maxConcurrent', '3'], 'free=4');
+    expect(r.code).toBe(0);
+    expect(r.out.split('\n')[0]).toMatch(/^maxConcurrent: \d+ -> 3$/);
+    expect(run(['limit', 'maxConcurrent', '3'], 'free=50').out.split('\n')[0]).toBe('maxConcurrent: 3 (unchanged)');
+  });
+
   it('on: next and start give exit 7, show shows the reason, start --force starts', () => {
     expect(run(['limit', 'minFreeMemoryPct', '15'], 'free=50').code).toBe(0);
     expect(readQueue().limits?.minFreeMemoryPct).toBe(15);
