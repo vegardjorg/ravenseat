@@ -465,7 +465,7 @@ function xreviewSection(d) {
           'li',
           { class: 'history-step' },
           when(i.time),
-          el('span', { class: 'history-text' }, `Import from ${i.source ?? '?'} at `, sha(i.sha), `: ${sev(i.severity)}`),
+          el('span', { class: 'history-text' }, `Import from ${i.source ?? '?'} at `, sha(i.sha), ': ', el('span', { class: 'xreview-count', text: sev(i.severity) })),
         ),
       ),
     ),
