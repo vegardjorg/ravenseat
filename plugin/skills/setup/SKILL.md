@@ -35,8 +35,10 @@ Show the plan first: `ravenseat setup --dry`. Then ASK the user two things in on
 
 Then run `ravenseat setup` with `--claude-md` and/or `--settings` for what the user said yes to. Nothing existing is replaced.
 A user who keeps Ravenseat local (out of the shared files) gets `--claude-md local` (the line goes to `CLAUDE.local.md`)
-and `--settings local` (`.claude/settings.local.json`); offer that as the third answer.
-When the user wants the queue's data somewhere else than `scripts/.queue/` (for example `.ravenseat/data`), add
+and `--settings local` (`.claude/settings.local.json`); offer that as the third answer. A later plain `--settings`
+keeps that choice and names the file it used.
+The queue's data lives in `<dataFolder>` (the `dataFolder` in `queue.config.json`, default `scripts/.queue`). When the
+user wants it somewhere else (for example `.ravenseat/data`), add
 `--data-folder <dir>` to both runs: a new `queue.config.json` gets it, and `.gitignore` and `setup-base/` use it at once.
 These are setup flags, not settings.
 
@@ -106,7 +108,7 @@ ravenseat set EX-1 cancelled
 ravenseat project example --delete
 ```
 
-`init` creates the queue in `scripts/.queue/` (gitignored). In full mode it has one example project `example` (prefix
+`init` creates the queue in `<dataFolder>` (gitignored). In full mode it has one example project `example` (prefix
 `EX-`), and the smoke test cleans up after itself: it cancels EX-1 and deletes `example`, so no example project or task
 is left behind. Before the last line, ASK whether the user wants to keep it as their first project; on yes, run
 `ravenseat project example --rename <their-id>` and `ravenseat project <their-id> --title "..." --prefix <PREFIX->`
@@ -185,7 +187,7 @@ Add `CLAUDE.md` and `.claude/settings.json` to both lists when step 1 changed th
 ## 6. Record the setup
 
 Last, run `ravenseat setup --record`. It writes only the setup record (the plugin version this setup was done for, in
-the gitignored data folder), never a settings file, so the board does not ask for setup again until the next plugin
+`<dataFolder>/setup.json`), never a settings file, so the board does not ask for setup again until the next plugin
 update. Without it a setup done here in the chat is not recorded.
 
 ## 7. Tell the user how to start

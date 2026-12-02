@@ -147,6 +147,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The done command can be switched off for every task at once (receive and merge say it was skipped).** `doneCheck.enabled` `true`; off is a weakened guard.
 - **The start rule that holds back a task owning a file uncommitted in the main tree can be switched off (next, fill and start).** `start.uncommittedCheck` `true`.
 ### Changed
+- **`/ravenseat:setup` names the data folder `<dataFolder>` (the `dataFolder` in `queue.config.json`, default `scripts/.queue`) instead of a literal `scripts/.queue/` path.** No setting.
 - **The board's "setup not recorded" notice has a Record setup button (the same write as `setup --record`) and names `/ravenseat:setup` for a full run, instead of a `setup --settings` command that could write the committed settings file.** No setting.
 - **Plain `ravenseat setup --settings` keeps a local choice: when an earlier setup chose `--settings local` (now kept in the setup record) or the recommended values are already in `.claude/settings.local.json`, it writes there and names the file, never the committed `.claude/settings.json`.** No setting: follows the earlier choice.
 - **Area is the one word: the config keys are `areas` and `projectAreaSuggestion` (the old `modules` and `projectModuleSuggestion` are still read, and doctor names the new key in one INFO row), `plan areas` is the command (`plan modules` still works), and messages say "has no area".** Rows `areas`, `projectAreaSuggestion`; no new switch.
