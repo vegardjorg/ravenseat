@@ -11,8 +11,8 @@
 //     orchestrator cursor (<dataFolder>/orchestrator.json); `queue.mjs next/start/fill` then refuse (exit 6), while receive,
 //     review, fix rounds, merge and `set done` work as before. The message is "compact now".
 //   - STOP_ORCHESTRATOR 550k (CONTEXT_STOP_ORCHESTRATOR): hard stop for the orchestrator too.
-//   - COMPACT 280k (CONTEXT_COMPACT): the active orchestrator gets a suggestion to compact (/compact with focus,
-//     a ready line in COMPACT_COMMAND that the owner pastes). Compaction is the default: there is no fixed limit
+//   - COMPACT 280k (CONTEXT_COMPACT): the active orchestrator gets a suggestion to compact (plain /compact in
+//     COMPACT_COMMAND that the owner pastes; the PreCompact hook adds the focus, COMPACT_FOCUS). Compaction is the default: there is no fixed limit
 //     on the number of compactions, and the cycle starts again after each compaction. WIND_DOWN and STOP_ORCHESTRATOR are
 //     the emergency brake when the owner has not compacted. After a compaction hook-after-compact.mjs adds the queue state and
 //     a resume instruction again (afterCompactText) and lifts the wind-down for the session (withoutWindDown). A new session
@@ -190,10 +190,11 @@ function notePath() {
 }
 const HANDOVER_NOTE = notePath();
 
-/** The line the owner pastes (the model cannot run /compact itself). The focus is what would otherwise be lost. */
-const COMPACT_COMMAND =
-  `/compact keep: everything in ${HANDOVER_NOTE}, active tracks (id, status, branch, HEAD at start), open owner questions, ` +
-  'unpushed commits, scratchpad path, next command';
+/**
+ * The line the owner pastes (the model cannot run /compact itself). Plain: the PreCompact hook adds COMPACT_FOCUS, a
+ * typed focus would replace it, and the queue state comes back after compaction through SessionStart (afterCompactText).
+ */
+const COMPACT_COMMAND = '/compact';
 
 /**
  * How the owner turns Claude Code's own compaction on and off. Two separate settings: autoCompactEnabled (on/off,
@@ -218,16 +219,30 @@ function modeText(mode) {
 }
 
 /**
- * Focus for the summary when the session is compacted. The PreCompact hook (hook-after-compact.mjs) writes it to stdout, and
- * Claude Code adds it to the compaction instruction, also for automatic compaction where no line is pasted.
+ * The compaction focus (owner decision 02.12.2026): one fixed, general text for every compaction in every session.
+ * The PreCompact hook (hook-after-compact.mjs) writes it to stdout, and Claude Code adds it to the summary instruction,
+ * also on automatic compaction. Fixed and worded for "the user", since the hook cannot tell a subagent from a main
+ * session. It names only what the default summary tends to lose; CLAUDE.md, memory and the queue state come back
+ * from disk after compaction (SessionStart compact), so they are only kept as a path. About 175 tokens.
  */
-function forCompactInstruction() {
-  return (
-    'The queue orchestrator session is being compacted. Keep: everything in ' +
-    `${HANDOVER_NOTE} (the path, and that it must be read first), active tracks (id, status, branch, HEAD at start, ` +
-    'agent id), review packages and reviewers, open owner questions with recommendation, owner decisions from this session, unpushed ' +
-    'commits, scratchpad path and next command. Details that are in queue.json or in the note can be shortened.'
-  );
+const COMPACT_FOCUS = [
+  'Compaction focus. Beyond the usual summary, keep:',
+  '1. Instructions, decisions and rejections the user gave in this conversation, in their own words, unless already in CLAUDE.md or memory.',
+  '2. Work still running or waiting: id, worktree, branch, last commit sha, and what it waits on (including a permission prompt).',
+  '3. Done versus verified: which tests or checks ran on which sha, with the result; known flaky ones.',
+  '4. Changes not committed, not pushed or not merged.',
+  '5. Your last message to the user and any open question, with your recommendation.',
+  'Shorten to a path or one line: file contents, tool output, dead ends, and anything re-read from disk after compaction (CLAUDE.md, memory, handover note, queue file).',
+].join('\n');
+
+/**
+ * What the PreCompact hook prints: the focus, or '' when the user typed their own /compact <focus>
+ * (custom_instructions not blank) or compact.focus is off.
+ */
+function compactFocus({ customInstructions, on }) {
+  if (!on) return '';
+  if (typeof customInstructions === 'string' && customInstructions.trim() !== '') return '';
+  return COMPACT_FOCUS;
 }
 
 /**
@@ -236,7 +251,7 @@ function forCompactInstruction() {
  *   (a `compactions` field is accepted, but no longer affects the decision; the count is only shown in the messages)
  * @returns {{ action: 'none'|'notice'|'compact'|'windDown'|'stop', setWindDown: boolean, limit?: number }}
  *
- * Orchestrator: from COMPACT (280k) /compact with focus is suggested, again after each compaction (no
+ * Orchestrator: from COMPACT (280k) /compact is suggested, again after each compaction (no
  * fixed limit that triggers rotation). WIND_DOWN (350k) and STOP_ORCHESTRATOR (550k) are the emergency brake when the owner does not compact.
  */
 function assess({ n, prompt, orchestrator, inWindDown: already = false, g = limits() }) {
@@ -690,7 +705,8 @@ module.exports = {
   AUTOCOMPACT_FILE,
   compactMode,
   modeText,
-  forCompactInstruction,
+  COMPACT_FOCUS,
+  compactFocus,
   countCompactions,
   afterCompactBound,
   withoutWindDown,

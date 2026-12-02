@@ -61,7 +61,8 @@ const KV = require('../contextGuard') as {
   COMPACT_COMMAND: string;
   HANDOVER_NOTE: string;
   compactMode: (queue: unknown) => Mode;
-  forCompactInstruction: () => string;
+  COMPACT_FOCUS: string;
+  compactFocus: (input: { customInstructions: unknown; on: boolean }) => string;
   countCompactions: (text: string) => number;
   afterCompactBound: (input: { cursor: Cursor | null; sessionId: string | null }) => boolean;
   withoutWindDown: (m: Cursor | null, s: string) => { cursor: Cursor | null; changed: boolean };
@@ -287,8 +288,8 @@ describe('COMPACT: /compact with focus before wind-down', () => {
   it('hookOutput for compact (manual): ready /compact line, the note, no rotation, no block', () => {
     const u = out(300_000, 1);
     expect(u).not.toHaveProperty('decision');
-    expect(KV.COMPACT_COMMAND).toMatch(/^\/compact keep: /);
-    expect(KV.COMPACT_COMMAND).toContain(KV.HANDOVER_NOTE);
+    // Plain /compact: the PreCompact hook adds the focus (COMPACT_FOCUS), and a typed focus would replace it.
+    expect(KV.COMPACT_COMMAND).toBe('/compact');
     expect(u.systemMessage).toContain(KV.COMPACT_COMMAND);
     expect(u.systemMessage).toMatch(/compaction no\. 2/);
     expect(u.systemMessage).toMatch(/manual/);
@@ -332,7 +333,7 @@ describe('COMPACT: /compact with focus before wind-down', () => {
       g: gB,
     }) as HookOut;
     expect(others.reason).toMatch(/new session/i);
-    expect(others.reason).not.toContain('/compact keep');
+    expect(others.reason).not.toContain('/compact');
   });
 
   it('compactMode: limits.autocompact in the queue file, default auto', () => {
@@ -347,11 +348,20 @@ describe('COMPACT: /compact with focus before wind-down', () => {
     expect(L.parseLimit('autocompact', 'maybe')).toHaveProperty('error');
   });
 
-  it('forCompactInstruction: focus for the summary (PreCompact), with the note', () => {
-    const t = KV.forCompactInstruction();
-    expect(t).toContain(KV.HANDOVER_NOTE);
-    expect(t).toMatch(/active tracks/);
-    expect(t).toMatch(/owner questions/);
+  it('COMPACT_FOCUS: one short general text for every session, without orchestrator words', () => {
+    const t = KV.COMPACT_FOCUS;
+    expect(t.length).toBeLessThanOrEqual(1_000);
+    for (const w of ['own words', 'sha', 'not pushed', 'permission prompt']) expect(t, w).toContain(w);
+    expect(t).not.toMatch(/orchestrator/i);
+    expect(t).not.toContain('handover-ongoing');
+    expect(t).not.toContain('—');
+  });
+
+  it('compactFocus: the text unless the user typed a focus or the setting is off', () => {
+    expect(KV.compactFocus({ customInstructions: undefined, on: true })).toBe(KV.COMPACT_FOCUS);
+    expect(KV.compactFocus({ customInstructions: '  ', on: true })).toBe(KV.COMPACT_FOCUS);
+    expect(KV.compactFocus({ customInstructions: 'keep X', on: true })).toBe('');
+    expect(KV.compactFocus({ customInstructions: undefined, on: false })).toBe('');
   });
 
   it('afterCompactBound: only the session the cursor is bound to', () => {
@@ -717,14 +727,14 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']).code).toBe(0);
     const out = hook('s1', 300_000, 'hello');
     expect(out).not.toHaveProperty('decision');
-    expect(out.systemMessage).toContain('/compact keep:');
+    expect(out.systemMessage).toMatch(/paste:\n\/compact$/);
     expect(readCursor().windDown).toBeUndefined();
     expect(run('queue.mjs', ['next']).code).toBe(0);
     // Not orchestrator at 300k: only a notice, never a compact suggestion.
     expect(hook('s9', 300_000, 'hello', false).systemMessage).not.toContain('/compact');
     // The same session after three compactions: still only a compact suggestion, no wind-down.
     const left = hook('s1', 300_000, 'hello', true, 3);
-    expect(left.systemMessage).toContain('/compact keep:');
+    expect(left.systemMessage).toMatch(/paste:\n\/compact$/);
     expect(left.hookSpecificOutput.additionalContext).not.toMatch(/WIND_DOWN/);
     expect(readCursor().windDown).toBeUndefined();
     expect(run('queue.mjs', ['next']).code).toBe(0);
@@ -779,20 +789,26 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     expect(run('queue.mjs', ['next']).code).toBe(0);
   });
 
-  it('hook-after-compact as PreCompact: focus on stdout only for the bound session', () => {
-    const forCompact = (sessionId: string) =>
-      run(
+  it('hook-after-compact as PreCompact: the focus for every session, nothing after a typed focus or when off', () => {
+    const forCompact = (extra: Record<string, unknown> = {}) => {
+      const r = run(
         'hook-after-compact.mjs',
         [],
-        JSON.stringify({ session_id: sessionId, hook_event_name: 'PreCompact', trigger: 'auto' }),
+        JSON.stringify({ session_id: 's7', hook_event_name: 'PreCompact', trigger: 'auto', ...extra }),
       );
-    expect(forCompact('s1').out).toBe('');
-    expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']).code).toBe(0);
-    hook('s1', 100_000, 'hello');
-    const r = forCompact('s1');
-    expect(r.code).toBe(0);
-    expect(r.out).toContain('handover-ongoing.md');
-    expect(forCompact('s2').out).toBe('');
+      expect(r.code).toBe(0);
+      return r.out;
+    };
+    // No cursor at all: an unbound session still gets the focus.
+    expect(forCompact()).toBe(KV.COMPACT_FOCUS);
+    expect(forCompact({ trigger: 'manual', custom_instructions: '' })).toBe(KV.COMPACT_FOCUS);
+    // The user's own /compact <focus> wins: nothing is added.
+    expect(forCompact({ trigger: 'manual', custom_instructions: 'keep X' })).toBe('');
+    // compact.focus false in queue.config.json: nothing.
+    const configFile = join(folder, 'queue.config.json');
+    writeFileSync(configFile, JSON.stringify({ compact: { focus: false } }));
+    extraEnv = { QUEUE_ROOT: folder, QUEUE_CONFIG: configFile };
+    expect(forCompact()).toBe('');
   });
 
   it('orchestrator stop removes the cursor and with it the wind-down', () => {

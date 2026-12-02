@@ -130,8 +130,8 @@ Follow `parallel-wave` ("Continuous queue") unchanged. Specific to taking over:
   two parts: a `## Now` section at the top (the current state, at most 40 lines, rewritten in place) and a dated log
   below it. `ravenseat handover archive` moves log entries older than 24 h to `handover-archive/<year-month>.md`; run it
   at every compaction. After compaction only the "Now" part is injected.
-- **Compaction is the default:** at about 300k context `hook-context.mjs` gives the owner a ready `/compact keep: …`
-  line to paste (you cannot run `/compact` yourself). Update the note, finish the step you are in, and do not start
+- **Compaction is the default:** at about 300k context `hook-context.mjs` gives the owner a ready `/compact`
+  line to paste (the PreCompact hook adds the focus) (you cannot run `/compact` yourself). Update the note, finish the step you are in, and do not start
   long new operations in the middle. After compaction `hook-after-compact.mjs` injects a resume instruction and the
   queue state; trust it over the summary and resume without waiting for the owner. Mode: `ravenseat compact auto|manual`
   (auto = Claude Code compacts itself at 300k: `autoCompactEnabled` on, the default, and `autoCompactWindow` 300000;

@@ -5,7 +5,8 @@
 //
 // read(raw)    the hook payload as the core reads it:
 //   { event, session, cwd, effort, permissionMode, transcript, agent: { id, type, transcript },
-//     tool: { name, input, response, interrupted }, lastMessage, stopActive, notification, source, reason, error, prompt, raw }
+//     tool: { name, input, response, interrupted }, lastMessage, stopActive, notification, source, reason, error, prompt,
+//     customInstructions, raw }
 // status(raw)  the status line payload: { session, cwd, workspace, model, context, cost, limits, raw }
 // decision(event, decision, reason), deny(event, reason), ask(event, reason), context(event, text), contextOf(answer)
 //              the hookSpecificOutput answers (PreToolUse allow/deny/ask with a reason, additionalContext). ask is
@@ -50,6 +51,7 @@ function read(raw) {
     reason: raw.reason, // SessionEnd
     error: raw.error, // StopFailure: rate_limit ...
     prompt: raw.prompt, // UserPromptSubmit
+    customInstructions: raw.custom_instructions, // PreCompact: the text after /compact, '' when none
     raw,
   };
 }

@@ -3,7 +3,7 @@
 // hook-after-compact.mjs: SessionStart hook (matcher `compact`) that adds the queue state and a resume instruction
 // back after the orchestrator session has been compacted. See docs/orchestration.md.
 //
-// Why: compaction is the default for the orchestrator session (hook-context.mjs proposes /compact with focus at about 280k,
+// Why: compaction is the default for the orchestrator session (hook-context.mjs proposes /compact at about 280k,
 // every time; a new session is only an emergency measure). The summary loses details and drifts more with every compaction.
 // This hook therefore adds the most fragile parts back as additionalContext, read from the source and not from the
 // summary:
@@ -21,13 +21,16 @@
 // a new turn after a manual /compact (initialUserMessage is read only at startup), so then the instruction applies to the
 // reply to the first message.
 //
-// PreCompact (same file, hook_event_name = PreCompact): writes the focus for the summary
-// (contextGuard.forCompactInstruction) to stdout for the bound orchestrator session. Claude Code adds stdout from a
-// PreCompact hook to the compaction instruction, also on automatic compaction. The hook NEVER blocks a
-// compaction (exit 2 would stop it, and with a small autocompact window the session could then lock up). Requires that
-// PreCompact is registered in .claude/settings.json.
+// PreCompact (same file, hook_event_name = PreCompact): writes one fixed, general focus for the summary
+// (contextGuard.COMPACT_FOCUS, about 175 tokens) to stdout for EVERY session, with no binding check: the user's own
+// words, running work, done versus verified on which sha, and what is not committed, pushed or merged. Claude Code adds
+// stdout from a PreCompact hook to the compaction instruction, also on automatic compaction. Nothing when the user
+// typed /compact <focus> (custom_instructions not blank) or compact.focus is false. Static on purpose: live state
+// comes back through SessionStart below, read from source. The hook NEVER blocks a compaction (exit 2 would stop it,
+// and with a small autocompact window the session could then lock up). Requires that PreCompact is registered in
+// .claude/settings.json.
 //
-// Only the active orchestrator: the cursor <dataFolder>/orchestrator.json must be bound to this session (session_id =
+// SessionStart only for the active orchestrator: the cursor <dataFolder>/orchestrator.json must be bound to this session (session_id =
 // session_id, see contextGuard.orchestratorBinding). All other sessions (tracks, reviewers, the owner's own) get nothing.
 // If the orchestrator had gone into wind-down (the emergency brake at 350k), it is lifted for the session regardless of
 // the number of compactions: compaction is the normal way out of wind-down, and queue.mjs next/start/fill must then work again.
@@ -160,9 +163,9 @@ async function main() {
   const input = HK.read(await readIn());
   const sessionId = input.session ?? null;
   if (input.event === 'PreCompact') {
-    // Focus for the summary, only for the bound orchestrator session. Never blocks (always exit 0).
-    if (KV.afterCompactBound({ cursor: readJson(CURSOR), sessionId }))
-      process.stdout.write(KV.forCompactInstruction());
+    // The fixed focus for the summary, for every session (compact.focus). Never blocks (always exit 0).
+    const text = KV.compactFocus({ customInstructions: input.customInstructions, on: K.compact?.focus !== false });
+    if (text) process.stdout.write(text);
     return;
   }
   // The matcher in settings.json is `compact`; the check here makes the hook safe also without a matcher.
