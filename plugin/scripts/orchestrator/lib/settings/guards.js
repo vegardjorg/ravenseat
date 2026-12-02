@@ -286,6 +286,18 @@ const ROWS = Object.freeze([
       whyNot: 'These files run code with your rights or switch checks off, and a warning is easy to miss.',
       changes: 'Such a change is merged with only a warning (the floor still stops). Doctor will report it.',
     }),
+  // Friction: a merge that changes a file another active task owns stops (exit 4) until --allow-guard per merge
+  // (merge-track.mjs; ownership.sharedPatchCollides only decides what shared_patch covers). Stop by default: that task
+  // builds on the file now. Warn merges with a WARNING block; receive still names the files (OWNERSHIP line).
+  row('ownership.foreignStop', 'files', 'choice', 'Merge stops on files another task owns',
+    'A merge that changes a file another active task (running, in review or picked) owns: stop (exit 4; --allow-guard ' +
+    'goes past it once, logged) or warn (a WARNING block in the merge output, and the merge goes on).', {
+      choices: ['stop', 'warn'],
+      weakens: rankWeakens(['stop', 'warn']),
+      protects: 'A merge changing a file under a task that is building on it right now.',
+      whyNot: 'The other task then works on a file that changed under it, and its own merge may undo this change.',
+      changes: 'Such a change is merged with only a warning. Doctor will report it.',
+    }),
   row('readGuard.agentTypes', 'files', 'list', 'More guarded agent types',
     'More agent types the read guard applies to (tracks and reviewers are always included).'),
   row('readGuard.autoLoaded', 'files', 'list', 'Auto-loaded files',

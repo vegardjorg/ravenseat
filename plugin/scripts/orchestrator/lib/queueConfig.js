@@ -324,7 +324,9 @@ const STANDARD = Object.freeze({
   // task waiting and the merge's ownership check (lib/mergeGuard.js foreignOwners) stops a patch of a file another
   // active task owns. false = as before: shared_patch is compared only with shared_patch, and a task's own shared_patch
   // covers the path at merge. Turning it off is a weakened guard (doctor names it).
-  ownership: { sharedPatchCollides: true },
+  // foreignStop: a merge that changes a file another active task owns: "stop" (exit 4 until --allow-guard) or "warn"
+  // (a WARNING block in the merge output, merge-track.mjs). Warn is a weakened guard.
+  ownership: { sharedPatchCollides: true, foreignStop: 'stop' },
   // Merge on a PARTIAL delivery (cli/merge/mergeChecks.mjs): partialStop true = stop until a finished receive or
   // --allow-partial; false = merge with a WARNING, the task stays in review. Turning it off is a weakened guard.
   merge: { partialStop: true },
