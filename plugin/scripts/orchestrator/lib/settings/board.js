@@ -131,6 +131,14 @@ const ROWS = Object.freeze([
     'On: Claude Code compacts the orchestrator session itself and the queue continues. Off: a ready /compact line; ' +
     'then also turn off auto-compaction in Claude Code ("autoCompactEnabled": false), or it compacts anyway.',
     { ...BASIC, ...QUEUE }),
+  // Compaction focus (owner decision 02.12.2026). Friction: none; the PreCompact hook always exits 0 and never blocks a
+  // compaction. It costs about 175 tokens once per compaction and should make the summary shorter and keep what is
+  // lost most often (the user's own words, done versus verified on which sha, unpushed work). On, since it pays for
+  // itself on the first compaction; a typed /compact <focus> already replaces it. Advice, not a guard: off weakens nothing.
+  row('compact.focus', 'board', 'onoff', 'Compaction focus',
+    'Every compaction, in every session, gets one short fixed focus: keep the user\'s own words, running work, what ' +
+    'was verified on which sha and what is not committed or pushed. About 175 tokens once per compaction. A typed ' +
+    '/compact <focus> is used instead. Off: Claude Code\'s own summary alone.'),
   row('board.port', 'board', 'integer', 'Board port',
     'The local port the board listens on (2000 by default). Change it when another program already uses that port.'),
   row('board.title', 'board', 'text', 'Board title', 'The title in the board\'s header and browser tab.'),

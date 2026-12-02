@@ -874,6 +874,10 @@ const STANDARD = Object.freeze({
   // chats that are NOT the orchestrator. Default false: those chats only get the notice from 250k. The orchestrator's
   // own limits (compact, wind-down, hard stop) are not affected.
   contextGuard: { blockOtherChats: false },
+  // The compaction focus (hook-after-compact.mjs as PreCompact, contextGuard.COMPACT_FOCUS): one fixed short text added
+  // to every compaction in every session, unless the user typed /compact <focus>. About 175 tokens once per
+  // compaction, never a block. false = Claude Code's own summary instruction alone.
+  compact: { focus: true },
   // The update check (lib/queueUpdate.js): a plain GET of the published plugin.json at most once per 24 hours, sending
   // nothing about you. The board shows a banner; `ravenseat show` and `ravenseat doctor` one line (cli/update.mjs; show
   // only reads the cache and refreshes it in the background). false turns it off, and so does the old name
