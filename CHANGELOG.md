@@ -139,6 +139,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The README and guide say that in the desktop app you start a new session (or restart the app) after install or update, since a running session keeps the old skills and agents.** Docs only, no setting.
 - **The guide's requirements say the project must be a git repository with at least one commit, with the two commands for a new folder.** Docs only, no setting.
 - **The guide's list of what setup creates names the data folder (`dataFolder`, default `scripts/.queue/`) with a link to its setting.** Docs only, no setting.
+- **The README and guide say you type `/ravenseat:setup` yourself, since Claude cannot start the setup skill for you; the README no longer suggests asking for it in words.** Docs only, no setting.
 - **`gateEvidence.mode` `off` now also means no full gate is required for a push: the push guard no longer asks and push-check no longer blocks on a missing one.**
 - **The fix-round cap can be switched off: `maxFixRounds` none (null) means the queue never turns a task into an owner question; a task's own `max_fix_rounds` still wins.**
 - **Missions and fix rounds state requirements, not who checks them: the acceptance block no longer names the gap reviewer, and a test keeps reviewer framing and pressure phrases out of agent-facing texts.** No setting (a repo test).

@@ -99,7 +99,7 @@ install or update; a running session keeps the old skills and agents.
 Had Ravenseat installed before? `install` says it is already installed and keeps the old version. Run the two update
 commands. To check that it worked, `claude plugin list` shows `ravenseat`.
 
-**2. Set up your project.** *"Set up the queue."* or `/ravenseat:setup`. The guided setup fills in your project's
+**2. Set up your project.** Type `/ravenseat:setup` yourself; Claude cannot start the setup skill for you. The guided setup fills in your project's
 checks with you and asks before changing settings. Not sure yet? *"Run ravenseat doctor."* reports what it finds
 without making changes.
 
