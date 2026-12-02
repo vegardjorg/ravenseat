@@ -52,7 +52,8 @@ Had Ravenseat installed before? `install` says it is already installed and keeps
 does not refresh the copy it already has. Run the two update commands.
 
 `marketplace add` adds this repository as a place to get plugins from; `install` installs Ravenseat. It then works in the
-terminal and in the Claude desktop app (restart Claude Code if it was open). `claude plugin list` shows it. Inside
+terminal and in the Claude desktop app (restart Claude Code if it was open). `claude plugin list` shows it. In the desktop app, start a new session (or restart the app) after install or update;
+a running session keeps the old skills and agents. Inside
 Claude Code in a terminal, `/plugin marketplace add vegardjorg/ravenseat` and `/plugin install ravenseat@ravenseat` do
 the same; in the desktop app `/plugin` only opens the plugin settings page, so use the terminal there.
 

@@ -93,7 +93,8 @@ you try it, reports of what works and what doesn't are welcome.
   the ways above there.)
 
 What the commands do: the first tells Claude Code where Ravenseat lives (this GitHub repository), the second
-installs it, and the last two fetch the newest copy and update to it. Restart Claude Code if it was open.
+installs it, and the last two fetch the newest copy and update to it. Restart Claude Code if it was open. In the desktop app, start a new session (or restart the app) after
+install or update; a running session keeps the old skills and agents.
 
 Had Ravenseat installed before? `install` says it is already installed and keeps the old version. Run the two update
 commands. To check that it worked, `claude plugin list` shows `ravenseat`.
