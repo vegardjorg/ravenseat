@@ -7,6 +7,7 @@
 //                                             installs, the same name at user and project or local scope (IN-4), files
 //                                             that could not be read
 //   updateCommand(facts)                      how to update the copy that actually runs here (fix texts follow it)
+//   updateHow(facts)                          the same as data for the board's update steps: pin-local, scope or null
 //   setupOf(config)                           { on: doctor.installCheck, default true }
 //
 // What it reads, all under the Claude folder (lib/claudeFingerprint.js claudeDir: RAVENSEAT_CLAUDE_DIR for tests, then
@@ -149,13 +150,16 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
   const knownFile = path.join(dir, 'plugins', 'known_marketplaces.json');
   const kr = readJson(knownFile);
   note(knownFile, kr);
+  /** The plugin folder in a marketplace clone (its marketplace.json names the source; ./plugin when it does not). */
+  const pluginDirOf = (loc) => {
+    const mr = readJson(path.join(loc, '.claude-plugin', 'marketplace.json'));
+    const p = Array.isArray(mr.value?.plugins) ? mr.value.plugins.find((x) => x?.name === PLUGIN) : null;
+    return path.resolve(loc, typeof p?.source === 'string' ? p.source : 'plugin');
+  };
   const entry = kr.value?.[mk];
   if (entry && typeof entry.installLocation === 'string') {
     const loc = entry.installLocation;
-    const mr = readJson(path.join(loc, '.claude-plugin', 'marketplace.json'));
-    const p = Array.isArray(mr.value?.plugins) ? mr.value.plugins.find((x) => x?.name === PLUGIN) : null;
-    const pluginDir = path.resolve(loc, typeof p?.source === 'string' ? p.source : 'plugin');
-    const manifest = path.join(pluginDir, '.claude-plugin', 'plugin.json');
+    const manifest = path.join(pluginDirOf(loc), '.claude-plugin', 'plugin.json');
     const pr = readJson(manifest);
     note(manifest, pr);
     offered = {
@@ -164,7 +168,15 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
       directory: entry.source?.source === 'directory' ? loc : null,
     };
   }
-  return { dir, projectDir, running, installs, offered, unread };
+  // A copy `ravenseat pin-local` made (IN-4): pin-local.json next to the plugin folder, read straight from the project
+  // (CLAUDE_PLUGIN_ROOT is <dir>/plugin) or through its directory marketplace (<dir> itself).
+  const pinDirs = [root ? path.dirname(root) : null, offered?.directory ?? null].filter(Boolean);
+  const pinDir = pinDirs.find((d) => !!projectDir && within(d, projectDir) && fs.existsSync(path.join(d, 'pin-local.json')));
+  running.pinLocal = pinDir ? path.relative(projectDir, pinDir).split(path.sep).join('/') : null;
+  // The plugin folder in the user's ravenseat marketplace clone: the newer copy a pinned one is refreshed from.
+  const global = kr.value?.[MARKETPLACE];
+  const globalPlugin = global && typeof global.installLocation === 'string' ? pluginDirOf(global.installLocation) : null;
+  return { dir, projectDir, running, installs, offered, unread, globalPlugin };
 }
 
 /**
@@ -173,6 +185,13 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
  */
 function updateCommand(f) {
   const r = f?.running;
+  // IN-4 item 4: a pin-local copy is refreshed from the newer Ravenseat; a project or local install updates at its own
+  // scope (without --scope, Claude Code's update guesses the scope); a user install keeps the plain command.
+  const how = updateHow(f);
+  if (how?.kind === 'pin-local')
+    return `claude plugin marketplace update ${MARKETPLACE} (or git pull in your Ravenseat clone), then ${how.refresh}, then /reload-plugins ` +
+      `(this folder runs the pinned copy in ${r.pinLocal}; claude plugin update ${PLUGIN}@${MARKETPLACE} updates the global install instead)`;
+  if (how?.kind === 'scope') return `claude plugin update ${how.key} --scope ${how.scope}, then /reload-plugins`;
   if (r?.marketplace && r.marketplace !== MARKETPLACE) {
     const dirNote = f.offered?.marketplace === r.marketplace && f.offered.directory ? `update the copy in ${f.offered.directory}, then ` : '';
     return `${dirNote}claude plugin update ${PLUGIN}@${r.marketplace}, then /reload-plugins (this folder runs the pinned copy ${r.key}; ` +
@@ -187,9 +206,31 @@ function updateCommand(f) {
  * The update command for the fix texts of other rows (canary, update) when the copy that runs here is pinned, or null:
  * the global install keeps those rows' own wording.
  */
+// IN-4: also for a project or local install, whose command carries its scope; only a user install keeps the plain text.
 function pinnedUpdate(f) {
   const r = f?.running;
-  return (r?.marketplace && r.marketplace !== MARKETPLACE) || r?.inProject ? updateCommand(f) : null;
+  return (r?.marketplace && r.marketplace !== MARKETPLACE) || r?.inProject || r?.pinLocal || updateHow(f) ? updateCommand(f) : null;
+}
+
+/**
+ * Where the plugin was read from, for the board's update steps (lib/queueUpdate.js steps), or null for a user install
+ * and anything unknown (the steps keep today's text):
+ *   { kind: 'pin-local', refresh }   a copy `ravenseat pin-local` made; refresh is the command run from the newer copy
+ *   { kind: 'scope', key, scope }    a project or local install of the ravenseat marketplace
+ * Friction: none, text only. No setting: it follows the install, as the doctor rows do.
+ */
+function updateHow(f) {
+  const r = f?.running;
+  if (!r) return null;
+  if (r.pinLocal) {
+    const script = f.globalPlugin
+      ? path.join(f.globalPlugin, 'scripts', 'orchestrator', 'ravenseat.mjs')
+      : '<your Ravenseat clone>/plugin/scripts/orchestrator/ravenseat.mjs';
+    return { kind: 'pin-local', refresh: `node "${script}" pin-local --refresh${r.pinLocal === '.ravenseat' ? '' : ` --dir ${r.pinLocal}`}` };
+  }
+  // Only the ravenseat marketplace: a copy pinned under another name keeps updateCommand's own text (its folder first).
+  if ((r.scope === 'project' || r.scope === 'local') && r.marketplace === MARKETPLACE) return { kind: 'scope', key: r.key, scope: r.scope };
+  return null;
 }
 
 /** The settings line that turns one install off for this folder only. */
@@ -264,4 +305,4 @@ function doctorRows(f, { cli = 'ravenseat' } = {}) {
   return out;
 }
 
-module.exports = { SCOPES, setupOf, readFacts, updateCommand, pinnedUpdate, doctorRows };
+module.exports = { SCOPES, setupOf, readFacts, updateCommand, pinnedUpdate, updateHow, doctorRows };

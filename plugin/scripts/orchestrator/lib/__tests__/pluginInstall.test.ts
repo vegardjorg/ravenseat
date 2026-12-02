@@ -232,6 +232,35 @@ describe('the plugin install section', () => {
     expect(statuses(PI.doctorRows(f.facts('ravenseat@ravenseat-pinned:local')))).not.toContain('WARN');
   });
 
+  // IN-4 item 4: the update command follows where the plugin was read from.
+  it('a project or local install is told to update at its own scope; a user install keeps today\'s text', () => {
+    for (const scope of ['project', 'local']) {
+      const f = fixture({ installs: [{ key: 'ravenseat@ravenseat', scope, version: '0.20.0', projectPath: 'HERE' }] });
+      const facts = f.facts(`ravenseat@ravenseat:${scope}`);
+      expect(PI.updateCommand(facts)).toBe(`claude plugin update ravenseat@ravenseat --scope ${scope}, then /reload-plugins`);
+      expect(PI.pinnedUpdate(facts)).toBe(`claude plugin update ravenseat@ravenseat --scope ${scope}, then /reload-plugins`);
+      expect(PI.updateHow(facts)).toEqual({ kind: 'scope', key: 'ravenseat@ravenseat', scope });
+    }
+    const u = fixture({ installs: [{ key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' }] });
+    expect(PI.updateHow(u.facts('ravenseat@ravenseat:user'))).toBeNull();
+    expect(PI.pinnedUpdate(u.facts('ravenseat@ravenseat:user'))).toBeNull();
+  });
+
+  it('a pin-local copy is told to refresh with pin-local from the newer copy', () => {
+    const f = fixture({ installs: [{ key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' }] });
+    // The copy pin-local writes: <project>/.ravenseat/plugin with pin-local.json next to it, read straight from there.
+    const copy = pluginAt(path.join(f.project, '.ravenseat', 'plugin'), '0.19.0');
+    writeJson(path.join(f.project, '.ravenseat', 'pin-local.json'), { version: '0.19.0', marketplace: 'ravenseat-pinned' });
+    const facts = PI.readFacts({ env: { RAVENSEAT_CLAUDE_DIR: f.dir, CLAUDE_PLUGIN_ROOT: copy }, projectDir: f.project });
+    const clonePlugin = path.join(f.dir, 'plugins', 'marketplaces', 'ravenseat', 'plugin');
+    const refresh = `node "${path.join(clonePlugin, 'scripts', 'orchestrator', 'ravenseat.mjs')}" pin-local --refresh`;
+    expect(PI.updateHow(facts)).toEqual({ kind: 'pin-local', refresh });
+    const cmd = PI.updateCommand(facts);
+    expect(cmd).toContain(refresh);
+    expect(cmd).not.toMatch(/^claude plugin update ravenseat@ravenseat/);
+    expect(PI.pinnedUpdate(facts)).toBe(cmd);
+  });
+
   it('missing files: one INFO, never WARN or FAIL', () => {
     const dir = tempDir('pi-empty-');
     const project = tempDir('pi-project-');

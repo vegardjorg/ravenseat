@@ -190,6 +190,22 @@ describe('ravenseat show', () => {
     expect(calls().filter((argv) => argv[0] === 'show')).toEqual([]);
   }, 30_000);
 
+  // IN-4 item 4: the line follows where the plugin was read from (CLAUDE_PLUGIN_ROOT and the install record).
+  it('a project-scope install gets its own scope in the line', () => {
+    const p = project();
+    p.writeCache({ checkedAt: Date.now(), latest: NEWER });
+    const claude = path.join(p.root, 'claude-home');
+    const installPath = path.join(claude, 'plugins', 'cache', 'ravenseat', 'ravenseat', INSTALLED);
+    fs.mkdirSync(path.join(installPath, '.claude-plugin'), { recursive: true });
+    fs.writeFileSync(path.join(installPath, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'ravenseat', version: INSTALLED }));
+    fs.writeFileSync(
+      path.join(claude, 'plugins', 'installed_plugins.json'),
+      JSON.stringify({ version: 2, plugins: { 'ravenseat@ravenseat': [{ scope: 'project', version: INSTALLED, installPath, projectPath: p.root }] } }),
+    );
+    const out = p.run(['show'], { RAVENSEAT_CLAUDE_DIR: claude, CLAUDE_PLUGIN_ROOT: installPath }).out;
+    expect(out).toContain(`ravenseat ${NEWER} is out (you have ${INSTALLED}): claude plugin update ravenseat@ravenseat --scope project, then /reload-plugins, then ravenseat setup --settings`);
+  });
+
   // Lite mode (lib/settingsRegistry.js: modes both, no defaultByMode): the check is on in lite as in full. A new user is
   // the one who most needs to hear about a fix, and the line never stops any work.
   it('prints the line in lite mode as in full', () => {
