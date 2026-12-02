@@ -16,7 +16,8 @@
 //   - machine: per day the fills and starts the load guard limited or stopped, the lowest free memory, the gate queue
 //     wait p50/p95, and the gate time p50 against how many tracks ran at the same time (1, 2, 3, 4+);
 //   - quality: the gate health (lib/gateHealth.js) and the finding log per source and severity, with how many deferred
-//     findings were fixed;
+//     findings were fixed, and the top lines of the catch report (GF-2, lib/findingStats.js: per stage, only review,
+//     slipped past, silent gates; `ravenseat finding stats` has the whole report);
 //   - plans (PG-6, only when the server passes the register): the built plans' estimate against the outcome and the
 //     accuracy record per size (lib/planPostCheck.js section).
 // The context cap is the compaction window from Claude Code's settings files (`compactWindow`), 300k when none sets it.
@@ -27,6 +28,7 @@
 const TK = require('./timeCost.js');
 const CE = require('./costEstimate.js');
 const GH = require('./gateHealth.js');
+const FST = require('./findingStats.js');
 const S = require('./queueStatistics.js');
 const L = require('./queueLogic.js');
 
@@ -41,6 +43,8 @@ const WAIT_WARN_OLDEST_MIN = 24 * 60;
 const QUOTA_MIN_ELAPSED_PCT = 5;
 /** The most expensive tasks shown. */
 const EXPENSIVE = 5;
+/** The lines of the catch report the tab shows (the command prints them all). */
+const CATCH_LINES = 4;
 /** The gate commands shown in the gate health table (slowest p95 first). */
 const GATE_ROWS = 8;
 
@@ -293,7 +297,7 @@ function machineSection({ queue, gateRows, loadRows, days, tz, now }) {
 }
 
 /** Section C: gate health and the finding log. */
-function qualitySection({ gateRows, findings, from }) {
+function qualitySection({ gateRows, findings, from, tasks = [], now = Date.now() }) {
   const h = GH.gateHealth(gateRows ?? []);
   const sources = new Map();
   let deferred = 0;
@@ -329,6 +333,11 @@ function qualitySection({ gateRows, findings, from }) {
       deferred,
       deferredFixed,
     },
+    // GF-2: the catch report over the tab's window; read only, 0 tokens (lib/findingStats.js has the friction note).
+    catches: {
+      days: Math.round((now - from) / DAY_MS),
+      lines: FST.lines(FST.stats({ findings, gateRows, tasks, now, days: Math.round((now - from) / DAY_MS) }), { top: CATCH_LINES }),
+    },
   };
 }
 
@@ -340,7 +349,8 @@ function slimGateRow(r) {
   if (r?.event === 'flakyGate') return { time: r.time, event: r.event, source: r.source ?? null, commands: r.commands ?? [] };
   const out = { time: r.time, event: 'gate', gates: r.gates ?? [], failed: r.failed ?? [], duration_s: r.duration_s };
   // sha: the commit the run checked, so "Gates run twice" (CI-1) finds the merge step's quick gates on a merge commit.
-  for (const k of ['durations', 'wait_sec', 'min_free_memory_pct', 'start_free_memory_pct', 'flaky', 'timed_out', 'sha'])
+  // reused: a gate result reuse mark, so the catch report (lib/findingStats.js) counts those runs apart.
+  for (const k of ['durations', 'wait_sec', 'min_free_memory_pct', 'start_free_memory_pct', 'flaky', 'timed_out', 'sha', 'reused'])
     if (r[k] != null) out[k] = r[k];
   return out;
 }
@@ -358,7 +368,7 @@ function sections({ queue, rows, gateRows = [], loadRows = [], findings = [], ob
     top: topFigures({ queue, events, inOutPerDay: statistics?.inOutPerDay, responseTime: statistics?.keyFigures?.responseTime, observed, now }),
     cost: costSection({ queue, rows, events, days, cap, tz, now }),
     machine: machineSection({ queue, gateRows, loadRows, days, tz, now }),
-    quality: qualitySection({ gateRows, findings, from: now - S.WINDOW_DAYS * DAY_MS }),
+    quality: qualitySection({ gateRows, findings, from: now - S.WINDOW_DAYS * DAY_MS, tasks: queue?.tasks ?? [], now }),
     // PG-6 (lib/planPostCheck.js): the built plans against their estimates. Only when the caller passes the register
     // ({ entries, measureFor }) with plans.postCheck on; all time, not the window, since a plan spans weeks.
     ...(plans ? { plans: require('./planPostCheck.js').section({ entries: plans.entries ?? [], queue, events, measureFor: plans.measureFor }) } : {}),

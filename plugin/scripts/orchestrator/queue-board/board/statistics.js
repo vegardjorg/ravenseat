@@ -1202,6 +1202,8 @@ function qualitySectionOf(d) {
         el('h4', { id: 'findings-stat-title', class: 'stat-card-title', text: 'Do the controls catch anything?' }),
         scrollBox(metricsTableOf(['Caught by', 'H', 'M', 'L'], q.findings.sources.map((x) => [x.source, String(x.H), String(x.M), String(x.L)]))),
         el('p', { class: 'graph-remark', text: `Deferred findings fixed: ${q.findings.deferredFixed} of ${q.findings.deferred}.` }),
+        // GF-2: the top lines of the catch report (lib/findingStats.js); `ravenseat finding stats` prints all of it.
+        ...(q.catches?.lines ?? []).map((t) => el('p', { class: 'graph-remark', text: t })),
         adviceLine('A reviewer type without a fix in 20 runs can be turned off.', ['reviewers']),
       ),
     );

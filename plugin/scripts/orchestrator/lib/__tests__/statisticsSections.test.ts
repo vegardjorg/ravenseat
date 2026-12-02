@@ -200,4 +200,15 @@ describe('quality section', () => {
     expect(out.quality.gates.commands[0]).toMatchObject({ command: 'lint', runs: 1, flaky: 1, p50: 10 });
     expect(out.quality.gates.flaky).toBe(1);
   });
+
+  it('has the top lines of the catch report (GF-2, lib/findingStats.js) over the same window', () => {
+    expect(out.quality.catches.days).toBe(S.WINDOW_DAYS);
+    expect(out.quality.catches.lines.length).toBeLessThanOrEqual(4);
+    expect(out.quality.catches.lines[0]).toBe('Findings in the last 14 days: 3. By stage: unknown 3.');
+    expect(out.quality.catches.lines.join('\n')).toContain('Only review caught (gate candidates): 0 H/M row(s).');
+  });
+
+  it('the slim gate row keeps the reuse mark, so reused runs are counted apart', () => {
+    expect(X.slimGateRow({ time: iso(1), event: 'gate', gates: ['lint'], failed: [], duration_s: 1, reused: ['lint'] }).reused).toEqual(['lint']);
+  });
 });
