@@ -12,7 +12,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..');
-const letters = (f: string) => [...fs.readFileSync(f, 'utf8')].length;
+// CRLF counts as one line break, so a Windows checkout (core.autocrlf) measures the same as CI.
+const letters = (f: string) => [...fs.readFileSync(f, 'utf8').replace(/\r\n/g, '\n')].length;
 
 /** The description in a SKILL.md front matter (a folded or indented value counts with its continuation lines). */
 function description(file: string): string {
