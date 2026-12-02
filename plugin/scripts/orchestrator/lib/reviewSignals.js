@@ -9,6 +9,10 @@
 // the ADDED lines of the diff). It counts only product code: code files (CODE_EXT), never test files, comment lines,
 // removed lines or docs. The hit lifts the signal's reviewer in with one line of reason
 // ("signal auth: src/Login.tsx, words auth.signOut"). The class stays the floor: a signal only adds, never removes.
+// The one exception to "added lines only" is `loosening` (IN-19): it reads what a diff removes or narrows in gate,
+// check and guard files, and its reason names file:line per hit ("signal loosening: scripts/check-x.mjs:12 removed a
+// guard line"). The reason reaches the receive line ("Review signal: reviewer-security for signal loosening: ...")
+// and the Reviewers section of the package, like every other signal.
 //
 // Narrow on purpose. A signal that fires on nearly every task gets ignored, and every review costs: no hit on the word
 // "auth" alone or on reading the signed-in user (useAuth(), getUser()). The hit rate per signal is measured from the

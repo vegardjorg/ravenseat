@@ -395,6 +395,13 @@ describe('the loosening signal (IN-19)', () => {
     expect(sec.reasons.join(' ')).toMatch(/signal loosening: scripts\/check-names\.mjs:1/);
   });
 
+  it('is named in the review package like the other signals, with file:line (IN-19 #4)', () => {
+    const file = 'scripts/check-names.mjs';
+    const reviewers = HELP.reviewersForTask({ id: 'A', class: 'K' }, { config: {}, changedPaths: [file], diff: diffRows(file, ["-  if (!n) throw new Error('empty');"]) });
+    const pkg = require('../logic/results.js').reviewPackageIndex({ o: { id: 'A', class: 'K' }, branch: 'queue/A', stat: '', base: 'main', migrFolder: null, reviewers });
+    expect(pkg).toContain('- `reviewer-security`: review signal. why: signal loosening: scripts/check-names.mjs:1 removed a guard line');
+  });
+
   it('is a built-in, and the setting row and default are there', () => {
     expect(RS.BUILTIN_NAMES).toContain('loosening');
     const row = REG.rowFor('review.signals.loosening.enabled');
