@@ -2,7 +2,7 @@
 
 Lite is the loop. Full mode is the same loop plus answers to the problems that show up once a project and its queue
 grow. Switch with `ravenseat mode full` (`ravenseat mode lite` goes back), and run `/ravenseat:setup` to fill in your checks and areas
-([first run in full mode](guide.md#first-run-in-full-mode)). The [README](../../README.md) has the short version.
+([first run in full mode](guide.md#first-run-in-full-mode)). The [README](https://github.com/vegardjorg/ravenseat/blob/main/README.md) has the short version.
 
 ## Lite and full side by side
 

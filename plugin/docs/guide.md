@@ -2,7 +2,7 @@
 
 Install options, lite mode in detail, the first run in full mode, daily use, how the loop works, cloud sessions, the
 board's detail panel and settings, the full safety baseline, guarantees and limits, and what is not included. The
-[README](../../README.md) has the short version and links here. What full mode adds and why: [full mode](full-mode.md).
+[README](https://github.com/vegardjorg/ravenseat/blob/main/README.md) has the short version and links here. What full mode adds and why: [full mode](full-mode.md).
 
 ## What it solves
 
@@ -26,8 +26,9 @@ instead, and the part that does it.
 
 As a Claude Code plugin (recommended). The easiest way: paste this into Claude Code and let it run the commands (it
 asks first): *"Install the Ravenseat plugin for me: run `claude plugin marketplace add vegardjorg/ravenseat` and then
-`claude plugin install ravenseat@ravenseat`."* Or open a terminal yourself (Windows: Windows key, type `PowerShell`,
-Enter; Mac: Cmd+Space, type `Terminal`, Enter) and run these two commands, one at a time:
+`claude plugin install ravenseat@ravenseat`, then `claude plugin marketplace update ravenseat` and
+`claude plugin update ravenseat@ravenseat`."* Or open a terminal yourself (Windows: Windows key, type `PowerShell`,
+Enter; Mac: Cmd+Space, type `Terminal`, Enter) and run these commands, one at a time:
 
 ```
 claude plugin marketplace add vegardjorg/ravenseat
@@ -37,8 +38,22 @@ claude plugin marketplace add vegardjorg/ravenseat
 claude plugin install ravenseat@ravenseat
 ```
 
-The first adds this repository as a place to get plugins from; the second installs Ravenseat. It then works in the
-terminal and in the Claude desktop app (restart Claude Code if it was open). `claude plugin list` shows it. Inside
+Then these two, which fetch the newest marketplace copy and bring the plugin up to date:
+
+```
+claude plugin marketplace update ravenseat
+```
+
+```
+claude plugin update ravenseat@ravenseat
+```
+
+Had Ravenseat installed before? `install` says it is already installed and keeps the old version, and `marketplace add`
+does not refresh the copy it already has. Run the two update commands.
+
+`marketplace add` adds this repository as a place to get plugins from; `install` installs Ravenseat. It then works in the
+terminal and in the Claude desktop app (restart Claude Code if it was open). `claude plugin list` shows it. In the desktop app, start a new session (or restart the app) after install or update;
+a running session keeps the old skills and agents. Inside
 Claude Code in a terminal, `/plugin marketplace add vegardjorg/ravenseat` and `/plugin install ravenseat@ravenseat` do
 the same; in the desktop app `/plugin` only opens the plugin settings page, so use the terminal there.
 
@@ -56,8 +71,9 @@ claude plugin marketplace update ravenseat
 claude plugin install ravenseat@ravenseat
 ```
 
-Then open your own project and run `/ravenseat:setup`. It:
+Then open your own project and type `/ravenseat:setup` yourself; Claude cannot start the setup skill for you. It:
 - creates `queue.config.json`, `docs/queue/` and `CLAUDE.queue.md`, and adds the queue's data, the agents' worktrees, your personal settings and `.env` files to `.gitignore`;
+- keeps the queue's data in `scripts/.queue/`, the `dataFolder` setting ([project and git settings](queue.md#project-and-git));
 - asks before it changes `CLAUDE.md` or `.claude/settings.json`;
 - fills in your checks (type check, lint, tests) and your project's areas with you;
 - creates the empty queue and runs a short smoke test;
@@ -65,18 +81,22 @@ Then open your own project and run `/ravenseat:setup`. It:
 
 The plugin's hooks do nothing in projects without a `queue.config.json`, so it is safe to keep installed.
 
-Update with `/plugin update`, then run `ravenseat setup --settings` in the project: it refreshes the settings and names the
+Update with the two update commands above (or `/plugin update` in Claude Code in a terminal), then run `ravenseat setup --settings` in the project: it refreshes the settings and names the
 project files older than the plugin, such as the mission template your agents get (**After a plugin update** under
 [how it works](#how-it-works) says how to replace them). The board shows a banner when a new version is out, with the steps, and
 `ravenseat show` and `ravenseat doctor` say it in one line for those who do not use the board (`ravenseat update dismiss`
 hides a version; turn the check off with `"updates": { "check": false }`, see [board](board.md#update-banner)). To try it without installing:
-`claude --plugin-dir <path-to-this-repo>/plugin`.
+`claude --plugin-dir <path-to-this-repo>/plugin`. Keep that copy outside your project if you can; if it sits inside
+the project folder, add that folder (for example `ravenseat/`) to the excludes of your own vitest, jest, eslint and tsc
+(a wide `include`), or they pick up Ravenseat's own tests and can hang.
 
 Without the plugin system you can copy everything into the project instead ("vendored" install): open Claude Code in
 your project and say *Install Ravenseat from `<path-to-this-repo>`; follow its INSTALL.md*. See
-[INSTALL.md](../../INSTALL.md).
+[INSTALL.md](https://github.com/vegardjorg/ravenseat/blob/main/INSTALL.md).
 
-Requirements: Node.js 20 or newer, git and Claude Code. No npm packages are needed at run time.
+Requirements: Node.js 20 or newer, git and Claude Code. No npm packages are needed at run time. The project must be a
+git repository with at least one commit (the agents work in git worktrees). For a new folder, run
+`git init` and then `git commit --allow-empty -m "Initial commit"` in it first.
 
 ## Lite mode in more detail
 

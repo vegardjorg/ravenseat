@@ -135,6 +135,12 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The done command can be switched off for every task at once (receive and merge say it was skipped).** `doneCheck.enabled` `true`; off is a weakened guard.
 - **The start rule that holds back a task owning a file uncommitted in the main tree can be switched off (next, fill and start).** `start.uncommittedCheck` `true`.
 ### Changed
+- **The install commands in the README and guide end with `claude plugin marketplace update ravenseat` and `claude plugin update ravenseat@ravenseat`, since `install` keeps an older version that is already installed.** Docs only, no setting.
+- **The README and guide say that in the desktop app you start a new session (or restart the app) after install or update, since a running session keeps the old skills and agents.** Docs only, no setting.
+- **The guide's requirements say the project must be a git repository with at least one commit, with the two commands for a new folder.** Docs only, no setting.
+- **The guide's list of what setup creates names the data folder (`dataFolder`, default `scripts/.queue/`) with a link to its setting.** Docs only, no setting.
+- **The README and guide say you type `/ravenseat:setup` yourself, since Claude cannot start the setup skill for you; the README no longer suggests asking for it in words.** Docs only, no setting.
+- **The guide says to exclude a copy of the plugin inside the project folder from the project's own vitest, jest, eslint and tsc, which otherwise pick up Ravenseat's tests and can hang.** Docs only, no setting.
 - **`gateEvidence.mode` `off` now also means no full gate is required for a push: the push guard no longer asks and push-check no longer blocks on a missing one.**
 - **The fix-round cap can be switched off: `maxFixRounds` none (null) means the queue never turns a task into an owner question; a task's own `max_fix_rounds` still wins.**
 - **Missions and fix rounds state requirements, not who checks them: the acceptance block no longer names the gap reviewer, and a test keeps reviewer framing and pressure phrases out of agent-facing texts.** No setting (a repo test).
@@ -179,6 +185,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Settings marks the command palette (`board.palette`) as having no effect while `board.shortcuts` is off.**
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
+- **Links in the plugin docs to files outside the plugin (INSTALL.md, README.md, CHANGELOG.md) now go to GitHub, so they work in an installed plugin; a test fails on any relative markdown link in `plugin/` that leaves it.** Docs and a docs test, no setting.
 - **The catch report no longer says "Silent gates: none" when no gate command has enough runs to judge; it says there are too few runs to tell.**
 - **Receive's claims read only the track's own commits (`BASE..branch`), so a test another track merged to the base gives no line.**
 - **A fix round's limits read the delta review's diff; with no clean delta (base merged in) only the gate part runs and one NOTE says why.**
