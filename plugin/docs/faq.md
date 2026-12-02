@@ -372,7 +372,7 @@ Young. It has been public since late October 2026, with frequent releases, and i
 claude-code-queue to `cq` to Ravenseat). It was built over several months inside the author's own project, where it
 has run for long stretches; the cost figures and that experience come from there, not from the plugin's public life. The
 red team suite and the round with real agents are the author's own tests. So start as the previous answer says: lite
-mode, one agent at a time, a project with tests you trust, and read the [CHANGELOG](../../CHANGELOG.md) before you update.
+mode, one agent at a time, a project with tests you trust, and read the [CHANGELOG](https://github.com/vegardjorg/ravenseat/blob/main/CHANGELOG.md) before you update.
 
 **Verified by:** nothing; this is a statement about age, not a test.
 
@@ -404,7 +404,7 @@ The board shows a banner when a new version is out, with the steps: update the p
 `ravenseat setup --settings`. The docs and the mission template in your project are your own copies, so
 `ravenseat setup --update` merges them three ways and keeps your edits; a conflict leaves the copy as it is and saves the
 merge for you. `queue.config.json` and your queue data are not touched. The exception so far was the rename from `cq`,
-which needed an uninstall and a new install, and the hooks were off until that was done; the [CHANGELOG](../../CHANGELOG.md)
+which needed an uninstall and a new install, and the hooks were off until that was done; the [CHANGELOG](https://github.com/vegardjorg/ravenseat/blob/main/CHANGELOG.md)
 says so at the top of that release.
 
 **Verified by:** [`setupMerge`](../scripts/orchestrator/lib/__tests__/setupMerge.test.ts),

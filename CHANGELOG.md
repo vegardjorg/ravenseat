@@ -179,6 +179,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Settings marks the command palette (`board.palette`) as having no effect while `board.shortcuts` is off.**
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
+- **Links in the plugin docs to files outside the plugin (INSTALL.md, README.md, CHANGELOG.md) now go to GitHub, so they work in an installed plugin; a test fails on any relative markdown link in `plugin/` that leaves it.** Docs and a docs test, no setting.
 - **The catch report no longer says "Silent gates: none" when no gate command has enough runs to judge; it says there are too few runs to tell.**
 - **Receive's claims read only the track's own commits (`BASE..branch`), so a test another track merged to the base gives no line.**
 - **A fix round's limits read the delta review's diff; with no clean delta (base merged in) only the gate part runs and one NOTE says why.**

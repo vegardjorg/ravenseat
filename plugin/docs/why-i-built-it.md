@@ -1,6 +1,6 @@
 # Why I built it
 
-The [README](../../README.md) has the short version. This is the longer one, with how I use it day to day.
+The [README](https://github.com/vegardjorg/ravenseat/blob/main/README.md) has the short version. This is the longer one, with how I use it day to day.
 
 ## The problem
 

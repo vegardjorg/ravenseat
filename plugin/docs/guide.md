@@ -2,7 +2,7 @@
 
 Install options, lite mode in detail, the first run in full mode, daily use, how the loop works, cloud sessions, the
 board's detail panel and settings, the full safety baseline, guarantees and limits, and what is not included. The
-[README](../../README.md) has the short version and links here. What full mode adds and why: [full mode](full-mode.md).
+[README](https://github.com/vegardjorg/ravenseat/blob/main/README.md) has the short version and links here. What full mode adds and why: [full mode](full-mode.md).
 
 ## What it solves
 
@@ -74,7 +74,7 @@ hides a version; turn the check off with `"updates": { "check": false }`, see [b
 
 Without the plugin system you can copy everything into the project instead ("vendored" install): open Claude Code in
 your project and say *Install Ravenseat from `<path-to-this-repo>`; follow its INSTALL.md*. See
-[INSTALL.md](../../INSTALL.md).
+[INSTALL.md](https://github.com/vegardjorg/ravenseat/blob/main/INSTALL.md).
 
 Requirements: Node.js 20 or newer, git and Claude Code. No npm packages are needed at run time.
 
