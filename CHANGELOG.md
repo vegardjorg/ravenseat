@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **`ravenseat pin-local [--dir .ravenseat] [--refresh] [--yes]` keeps a pinned copy of the running plugin in the project without Ravenseat's tests and fixtures, writes a marketplace named `ravenseat-<folder>`, and prints the local-scope commands and the line that turns a global copy off; `.git/info/exclude` only with `--yes`.** No setting: manual.
 - **`ravenseat doctor` warns when a user-scope install and a project- or local-scope install are both on for this folder, with both and the exact uninstall or `enabledPlugins` off line.** Rides on `doctor.installCheck` `true`.
 - **`ravenseat plan areas` lists the areas the config no longer has, and `--prune` deletes those no project points at (one the focus names is kept, with the reason).** No setting: manual flag.
 - **`ravenseat project <pid> --rename <new>` moves a project id everywhere (tasks, focus steps, plan entries) and refuses a taken id; `project <pid> --delete` removes one with no tasks, or only cancelled ones, and otherwise refuses with the count.** No setting: manual, undo takes it back.

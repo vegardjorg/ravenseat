@@ -1227,6 +1227,10 @@ board ("Protects against: ...") and in that view.
 | `issues.labelMap` | `{}` | Routes `ravenseat issues import` by label (`task`, `plan`, `K`, `U`, `D`, `D+`). Empty = off: every import is a plan in the Inbox; an imported task is still proposed. A wrong shape is a `doctor` WARN with the fix | Advanced |
 | `issues.onPush` | `"off"` | What `ravenseat issues report --post` does to linked issues after a push: `off`, `comment` or `close`, with a fixed template, after a preview and your yes. Off by default: it posts on GitHub, often in public | Advanced |
 
+`ravenseat pin-local [--dir .ravenseat] [--refresh] [--yes]` (a pinned copy of the plugin kept in the project, see
+[Which scope?](guide.md#which-scope)) has no settings row: it is a manual command that runs only when you type it and
+writes only under its folder (and one line in `.git/info/exclude` with `--yes`).
+
 ### Limits and cost
 
 | Key | Default | Used for | Marks |

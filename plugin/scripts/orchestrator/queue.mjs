@@ -213,6 +213,11 @@
 //                                                                  doctor and the board's banner for that version (default:
 //                                                                  the newest known) until a newer one is out. show and
 //                                                                  doctor print the line; updates.check false turns it off)
+//   node scripts/orchestrator/queue.mjs pin-local [--dir .ravenseat] [--refresh] [--yes]   (a pinned copy of the running
+//                                                                  plugin in <dir>/plugin without its tests, a marketplace
+//                                                                  named ravenseat-<folder>, and the claude plugin commands to
+//                                                                  run; --yes adds /<dir>/ to .git/info/exclude, --refresh
+//                                                                  replaces the copy. cli/pinLocal.mjs)
 //   node scripts/orchestrator/queue.mjs instructions [--json] [--plan]   (read-only: what Claude Code loads as instructions at
 //                                                                  the start of every session, track and subagent, per file and
 //                                                                  per scope (project, ~/.claude, Ravenseat), the files loaded on
@@ -1028,6 +1033,8 @@ if (command === 'init') {
   (await import('./cli/view.mjs')).cmdDiagnose();
 } else if (command === 'update') {
   await (await import('./cli/update.mjs')).cmdUpdate();
+} else if (command === 'pin-local') {
+  (await import('./cli/pinLocal.mjs')).cmdPinLocal();
 } else if (command === 'doctor') {
   await (await import('./cli/doctor.mjs')).cmdDoctor();
 } else if (command === 'instructions') {
