@@ -10,8 +10,8 @@ Import this file from your project's `CLAUDE.md` with a line `@CLAUDE.queue.md`.
 - When everything waits on the owner and no agent runs, start `ravenseat wait` in the background: it exits when the
   owner acts on the board (the next round), or with exit 11 when a track never started or went silent (`ravenseat show`
   says what to do). Only while the session is open (Remote Control too); no tokens while it waits.
-- The orchestrator writes no status text between tool calls or after a background notification unless something needs
-  the owner; it goes on with the next call (on a pulse tick: `SILENT` gets one line, then stop).
+- No status text between tool calls, or after a notification that changes nothing for the owner (a repeated "still
+  waiting" too): go on with the next call (on a pulse tick: `SILENT` gets one line, then stop).
 - Docs in `docs/queue/`: `queue.md`, `plan-register.md`, `orchestration.md`, `board.md`, `mission-template.md`.
 
 ## Orchestrator rules

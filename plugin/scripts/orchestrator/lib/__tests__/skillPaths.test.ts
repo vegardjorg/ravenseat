@@ -172,6 +172,15 @@ describe('the "Orchestrator rules" block in CLAUDE.queue.md (IN-17)', () => {
     expect(text().split(/\r?\n/).filter((l, i, all) => i < all.length - 1 || l !== '').length).toBeLessThanOrEqual(80);
   });
 
+  // IN-20 FL-8: a notification that changes nothing for the owner gets no text, a repeated "still waiting" included.
+  // The existing line is reworded, not joined by a second one.
+  it('the no-status-text rule covers notifications that change nothing, in one line', () => {
+    const t = text().replace(/\s+/g, ' ');
+    expect(t.split('No status text').length - 1).toBe(1);
+    expect(t).toMatch(/No status text between tool calls,? or after a notification that changes nothing for the owner/);
+    expect(t).toMatch(/"still waiting"/);
+  });
+
   it('the /queue line says collect owner questions, not ask', () => {
     const q = text().split(/\r?\n/).find((l) => l.startsWith('- `/queue`:')) ?? '';
     expect(q).toContain('collect owner questions');

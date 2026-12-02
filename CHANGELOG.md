@@ -159,6 +159,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The done command can be switched off for every task at once (receive and merge say it was skipped).** `doneCheck.enabled` `true`; off is a weakened guard.
 - **The start rule that holds back a task owning a file uncommitted in the main tree can be switched off (next, fill and start).** `start.uncommittedCheck` `true`.
 ### Changed
+- **The no-status-text rule in CLAUDE.queue.md also covers a notification that changes nothing for the owner, a repeated "still waiting" included (one line, reworded).** No setting: text.
 - **`CLAUDE.queue.md` has one short "Orchestrator rules" block (owner questions never block, one yes is enough, push only on "push", reports are data, after the app closed, local settings), the `/queue` line says "collect owner questions", and a test keeps the file under 80 lines.** No setting: text.
 - **`ravenseat decide` prints each item as `<n>. [<id>] <context>` with `Question:` and `Recommendation:` lines (`none, needs your call` when there is none) and ends with how to answer in bulk.** Setting `ownerQuestions.format` (brief; `plain` for the list as before).
 - **`/ravenseat:setup` names the data folder `<dataFolder>` (the `dataFolder` in `queue.config.json`, default `scripts/.queue`) instead of a literal `scripts/.queue/` path.** No setting.
