@@ -283,6 +283,128 @@ describe('the hit rate per signal', () => {
   });
 });
 
+// IN-19: a delivery that loosens a gate, check or guard gets the security reviewer. What matters is what the diff
+// REMOVES or narrows in gate, check and guard files, so this signal reads removed lines and context too. Neutral names
+// only: the fixtures are plain checks, never real attack strings.
+describe('the loosening signal (IN-19)', () => {
+  /** A unified diff of one hunk from rows prefixed ' ' (context), '-' (removed) or '+' (added), starting at line 1. */
+  function diffRows(file: string, rows: string[]) {
+    const oldN = rows.filter((r) => r[0] !== '+').length;
+    const newN = rows.filter((r) => r[0] !== '-').length;
+    return [`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, `@@ -1,${oldN} +1,${newN} @@`, ...rows, ''].join('\n');
+  }
+  const loose = (file: string, rows: string[], config: object = {}) =>
+    RS.signalHits({ config, changedPaths: [file], diff: diffRows(file, rows) }).find((h: { name: string }) => h.name === 'loosening');
+
+  it('a removed guard line fires, with file:line and the reason', () => {
+    const h = loose('scripts/check-names.mjs', [
+      ' function checkName(n) {',
+      "-  if (!n) throw new Error('empty name');",
+      '   return true;',
+      ' }',
+    ]);
+    expect(h).toBeTruthy();
+    expect(h.reviewer).toBe('reviewer-security');
+    expect(h.reason).toMatch(/^signal loosening: scripts\/check-names\.mjs:2 removed a guard line/);
+  });
+
+  it.each([
+    ['>', '>='],
+    ['===', '!=='],
+    ['===', '=='],
+    ['&&', '||'],
+  ])('a comparison changed from %s to %s fires', (from, to) => {
+    const h = loose('lib/guard.js', [' function fits(size, limit, a, b) {', `-  if (size ${from} limit) return false;`, `+  if (size ${to} limit) return false;`, ' }']);
+    expect(h).toBeTruthy();
+    expect(h.reason).toMatch(/lib\/guard\.js:2 comparison/);
+  });
+
+  it('a changed limit in a comparison fires', () => {
+    const h = loose('lib/guard.js', ['-  if (items.length > 10) return false;', '+  if (items.length > 50) return false;']);
+    expect(h?.reason).toMatch(/lib\/guard\.js:1 comparison/);
+  });
+
+  it('an added allow-list entry fires', () => {
+    const h = loose('scripts/check-imports.mjs', [' const ALLOWED = [', "   'first-name',", "+  'neutral-name',", ' ];']);
+    expect(h?.reason).toMatch(/scripts\/check-imports\.mjs:3 allow-list entry added/);
+  });
+
+  it('a check wrapped in a new early return or skip fires', () => {
+    const early = loose('lib/policy.js', [' function enforce(opts, ok) {', '+  if (opts.fast) return;', "   if (!ok) throw new Error('denied');", ' }']);
+    expect(early?.reason).toMatch(/lib\/policy\.js:2 early return/);
+    const skip = loose('lib/verify.js', [' function verifyAll(env) {', '+  if (env.SKIP_VERIFY) return true;', ' }']);
+    expect(skip?.reason).toMatch(/lib\/verify\.js:2 (early return|skip)/);
+  });
+
+  it('names up to three places, so the reviewer knows where to look', () => {
+    const h = loose('scripts/gate-run.mjs', [
+      "-  if (!a) throw new Error('a');",
+      "-  if (!b) throw new Error('b');",
+      "-  if (!c) throw new Error('c');",
+      "-  if (!d) throw new Error('d');",
+      '+  const done = true;',
+    ]);
+    expect(h.reason.match(/scripts\/gate-run\.mjs:\d+/g)).toHaveLength(3);
+    expect(h.reason).toMatch(/and 1 more/);
+  });
+
+  it('a pure rename does not fire', () => {
+    expect(loose('lib/guard.js', ["-  if (count > max) throw new Error('too many');", "+  if (total > max) throw new Error('too many');"])).toBeUndefined();
+  });
+
+  it('a comment change does not fire', () => {
+    expect(loose('lib/guard.js', ['-  // the old note', '+  // the new note', "   if (!ok) throw new Error('denied');"])).toBeUndefined();
+  });
+
+  it('a guard moved inside the file does not fire', () => {
+    expect(loose('lib/guard.js', ["-  if (!ok) throw new Error('denied');", '   const x = 1;', "+  if (!ok) throw new Error('denied');"])).toBeUndefined();
+  });
+
+  it('a change outside gate, check and guard files does not fire', () => {
+    expect(loose('src/util.js', [' function f(n) {', "-  if (!n) throw new Error('empty');", ' }'])).toBeUndefined();
+  });
+
+  it('a test file does not fire', () => {
+    expect(loose('lib/__tests__/guard.test.js', ["-  if (!n) throw new Error('empty');"])).toBeUndefined();
+  });
+
+  it('a stricter change (a condition added, == to ===) does not fire', () => {
+    expect(loose('lib/guard.js', [' function fits(input, size, limit) {', "+  if (!input) throw new Error('missing');", '+  if (size > limit) return false;', ' }'])).toBeUndefined();
+    expect(loose('lib/guard.js', ['-  if (a == b) return false;', '+  if (a === b) return false;'])).toBeUndefined();
+  });
+
+  it('a project gate file named in gates.quick or gates.full counts too', () => {
+    const config = { gates: { quick: ['node tools/lint-rules.mjs --strict'], full: [] } };
+    expect(loose('tools/lint-rules.mjs', ["-  if (!n) throw new Error('empty');"], config)).toBeTruthy();
+    expect(loose('tools/lint-rules.mjs', ["-  if (!n) throw new Error('empty');"])).toBeUndefined();
+  });
+
+  it('review.signals.loosening: switched off, more paths, more guard words', () => {
+    const rows = ["-  if (!n) throw new Error('empty');"];
+    expect(loose('lib/guard.js', rows, { review: { signals: { loosening: { enabled: false } } } })).toBeUndefined();
+    expect(loose('src/rules/a.js', rows, { review: { signals: { loosening: { paths: ['src/rules/**'] } } } })).toBeTruthy();
+    expect(loose('lib/guard.js', ['-  denyAccess(user);'])).toBeUndefined();
+    expect(loose('lib/guard.js', ['-  denyAccess(user);'], { review: { signals: { loosening: { words: ['\\bdenyAccess\\('] } } } })).toBeTruthy();
+  });
+
+  it('a class K task that loosens a check gets reviewer-security with the reason', () => {
+    const file = 'scripts/check-names.mjs';
+    const r = HELP.reviewersForTask({ id: 'A', class: 'K' }, { config: {}, changedPaths: [file], diff: diffRows(file, ["-  if (!n) throw new Error('empty');"]) });
+    const sec = r.find((x: { type: string }) => x.type === 'reviewer-security');
+    expect(sec?.signal).toBe(true);
+    expect(sec.reasons.join(' ')).toMatch(/signal loosening: scripts\/check-names\.mjs:1/);
+  });
+
+  it('is a built-in, and the setting row and default are there', () => {
+    expect(RS.BUILTIN_NAMES).toContain('loosening');
+    const row = REG.rowFor('review.signals.loosening.enabled');
+    expect(row).toBeTruthy();
+    expect(row.weakens(false, true)).toBe(true);
+    expect(require('../queueConfig.js').STANDARD.review.signals.loosening.enabled).toBe(true);
+    expect(RS.weakens({ loosening: { enabled: false } })).toBe(true);
+  });
+});
+
 describe('the setting', () => {
   it('review.signals is a registered setting, and switching a built-in off weakens it', () => {
     const row = REG.rowFor('review.signals');
