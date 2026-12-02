@@ -20,7 +20,7 @@ const on = (extra: Record<string, unknown> = {}) => ({ ...KK.STANDARD, share: { 
 
 describe('share: the defaults', () => {
   it('off, with queue.json and the plan register as the list, and no private paths', () => {
-    expect(KK.STANDARD.share).toEqual({ queueData: false, include: ['queue.json', 'plans.json'], publicOk: false });
+    expect(KK.STANDARD.share).toEqual({ queueData: false, include: ['queue.json', 'plans.json'], publicOk: false, trackingGuard: 'stop' });
     expect(KK.STANDARD.privatePaths).toEqual([]);
     expect(QS.shareOf(KK.STANDARD)).toMatchObject({ on: false, include: ['queue.json', 'plans.json'] });
     expect(QS.ignoreLines(KK.STANDARD)).toEqual([]);
