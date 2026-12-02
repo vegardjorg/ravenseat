@@ -65,7 +65,9 @@
 //   node scripts/orchestrator/queue.mjs start <id> [--agent <name>] [--force]   (marks running, assigns branch and, if any,
 //                                                                  migration block; --force = the owner wants it first,
 //                                                                  also overrides the daily budget, the night pause and
-//                                                                  the load guard)
+//                                                                  the load guard; with --scratchpad it also writes
+//                                                                  prompt-<id>.md and the SAME turn agent line, as
+//                                                                  fill --ids does)
 //   node scripts/orchestrator/queue.mjs set <id> <proposed|waiting|running|review|done|cancelled> [--remark "..."]
 //   node scripts/orchestrator/queue.mjs edit <id> --json '{"value":8,"priority_bonus":50}' [--by "..."] [--answer-json]
 //        (logged in the changelog, so `undo` rolls it back; --answer-json: the answer as JSON with the changelog no.)

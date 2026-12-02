@@ -199,13 +199,34 @@ function allSlotsFreeMemoryFor(queue) {
 }
 
 /**
+ * The idle floor (IN-14, finding #51): with no track running, the load guard still lets one track start unless free
+ * memory is below this percent. `loadGuard.idleFloorFreeMemoryPct` in queue.config.json; null or 0 = no exception (the
+ * guard stops at minFreeMemoryPct also with nothing running, as before IN-14).
+ * WHY: on an ordinary Windows machine with only the owner's own programs open, free memory sat at 8-9 %, below the
+ * default limit of 10 %, and the queue could start nothing at all, though no track of its own used the memory. The
+ * guard exists to keep parallel tracks from starving each other's gates; with none running there is nothing to protect
+ * but the machine itself. Default 5: about 1.6 GB on a 32 GB machine and 0.8 GB on a 16 GB one, near the least one
+ * track's gate run needs without heavy paging; below it the machine is in real trouble and one track would only add
+ * red gates from timeouts. Friction: none added; it only lets one track through where the guard stopped everything.
+ */
+function idleFloorFor() {
+  try {
+    const v = cfg().loadGuard?.idleFloorFreeMemoryPct;
+    return v == null || !Number.isFinite(Number(v)) || Number(v) <= 0 ? null : Number(v);
+  } catch {
+    return 5; // no config: the default
+  }
+}
+
+/**
  * Is the machine too full to start another track? When many tracks run at once, gates can go red from timeouts and
  * lack of memory, not from code errors. With a limit set (minFreeMemoryFor: percent free memory, os.freemem /
  * os.totalmem), no new start happens while free memory is below the limit. A measurement that is null (unknown)
  * never stops. Running tracks finish; only new starts wait. `start --force` and `fill --over-load` override.
+ * With no track running, one may start down to the idle floor (idleFloorFor, IN-14); `note` then says so.
  * @param {object} queue the queue
  * @param {{ freeMemoryPct: number|null } | null} load the measurement (queue.mjs measureLoad)
- * @returns {{ active: boolean, stop: boolean, reasons?: string[], summary?: string, message?: string }}
+ * @returns {{ active: boolean, stop: boolean, reasons?: string[], summary?: string, message?: string, note?: string }}
  */
 function loadGuard(queue, load) {
   const raw = minFreeMemoryFor(queue);
@@ -214,7 +235,17 @@ function loadGuard(queue, load) {
   if (!load || !on) return { active: on, stop: false };
   const free = load.freeMemoryPct == null ? NaN : Number(load.freeMemoryPct);
   if (!(Number.isFinite(free) && free < min)) return { active: true, stop: false };
-  const reasons = [`free memory ${Math.round(free * 10) / 10} % (below ${min} %)`];
+  const shown = Math.round(free * 10) / 10;
+  const floor = idleFloorFor();
+  if (floor != null && free >= floor && spaceUse(queue).agents === 0)
+    return {
+      active: true,
+      stop: false,
+      note:
+        `LOAD: free memory ${shown} % is below the minimum ${min} %, but no track is running, so one may start ` +
+        `(it stops below ${floor} %, loadGuard.idleFloorFreeMemoryPct).`,
+    };
+  const reasons = [`free memory ${shown} % (below ${min} %)`];
   // Finding #17: the message says its number is "now" (free memory at this moment), not the machine's capacity, and
   // who uses the memory (lib/machineAdvice.js memoryNote).
   const MA = require('../machineAdvice.js');
@@ -224,13 +255,14 @@ function loadGuard(queue, load) {
     reasons,
     summary: `the machine is full: ${reasons.join(', ')}`,
     // The marking of a ready task that waits only on this guard (finding #40, state() blockers, show).
-    wait: `ready, waiting on the load guard (free memory ${Math.round(free * 10) / 10} %, below the minimum ${min} %: the machine is full)`,
+    wait: `ready, waiting on the load guard (free memory ${shown} %, below the minimum ${min} %: the machine is full)`,
     // Short lines: `show` cuts each line at 110 characters, and the reason must survive that.
     message: [
       `THE MACHINE IS FULL now: ${reasons.join(' and ')}. No new tracks start until the load goes down.`,
       ...MA.nowLines('minFreeMemoryPct', spaceUse(queue).agents).map((l) => `  ${l}`),
-      '  Running tracks finish, and delivered tracks are received and merged as usual. The owner can change the ' +
-        'limit or start one task with start <id> --force.',
+      '  Running tracks finish, and delivered tracks are received and merged as usual. The owner can change the limit.',
+      // IN-14 (#52): the one command that starts a task past the guard AND writes its prompt and agent line.
+      '  Or start one task: ravenseat start <id> --force --scratchpad <dir> (writes the prompt and agent line).',
     ].join('\n'),
   };
 }
@@ -431,6 +463,7 @@ module.exports = {
   nightGuard,
   startGuard,
   minFreeMemoryFor,
+  idleFloorFor,
   allSlotsFreeMemoryFor,
   loadGuard,
   loadSlotsFor,

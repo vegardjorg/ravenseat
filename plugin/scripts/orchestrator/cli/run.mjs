@@ -235,11 +235,27 @@ export function cmdStart() {
   console.log(
     `Started ${id}: branch ${r.branch}${r.migr_block ? `, migration block ${r.migr_block}` : ''}, estimate ${SC.estimateText(r, L.estimate(r))}.`,
   );
+  // IN-14 (#52): `start --force` is the owner's way past a guard, so it does what `fill --ids <id>` does: the mission
+  // prompt file and the same-turn agent line, from the shared writeMissionFiles. It needs a scratchpad (--scratchpad
+  // or QUEUE_SCRATCHPAD) and a base commit; without them it says the one command that writes them. A plain start keeps
+  // its one agent line (its output is locked in claudeDispatchCompat.test.ts). Friction: none, it only writes files.
+  const scratch = a.includes('--force') ? scratchpadFor() : null;
+  if (scratch && r.head_start) {
+    const descriptors = writeMissionFiles(read(), [{ id, new: true }], { scratch, head: r.head_start });
+    for (const l of startCheckLines(r)) console.log(l);
+    for (const l of readsWarningLines(r, read().tasks)) console.log(l);
+    for (const l of CL.sameTurnLines(descriptors, [])) console.log(l);
+    pulseCursor(`start ${id}`);
+    writeExternalWarning(r);
+    return;
+  }
   // The checks before a task starts (PS-1..3, lib/startChecks.js), as at add: warnings only, the task has started.
   for (const l of startCheckLines(r)) console.log(l);
   // The agent line from the descriptor: the effort by class (K and U medium, D and D+ high) and the adapter's agent.
   const d = MD.missionDescriptor(r, { client: adapterFor(r).id, baseSha: r.head_start ?? null, attemptId: AT.current(r)?.id });
   console.log(CL.clientFor(d.client).startLine(d));
+  if (a.includes('--force'))
+    console.log(`Next: ravenseat fill --ids ${id} --scratchpad <dir> writes the mission prompt and the agent line.`);
   for (const l of readsWarningLines(r, read().tasks)) console.log(l);
   // Only the orchestrator starts tasks: the cursor says it is active.
   pulseCursor(`start ${id}`);
@@ -435,6 +451,31 @@ export function cmdFill() {
   for (const v of selected.filter((x) => x.new)) logStart(queue.tasks.find((x) => x.id === v.id));
   for (const v of selected) for (const l of readsWarningLines(queue.tasks.find((x) => x.id === v.id), queue.tasks)) console.log(l);
   pulseCursor(`fill ${selected.map((v) => v.id).join(' ')}`);
+  const descriptors = writeMissionFiles(queue, selected, { scratch, head });
+  // The checks before a task starts (PS-1..3, lib/startChecks.js) for the new starts: warnings only, as at add. After
+  // the FILLED line and the track lines, so merge's fill excerpt (lib/logic/merge.js fillExcerpt) still shows them.
+  for (const v of selected.filter((x) => x.new)) for (const l of startCheckLines(queue.tasks.find((x) => x.id === v.id))) console.log(l);
+  for (const l of triageOut.lines) console.log(l);
+  if (waitLine) console.log(waitLine);
+  resolveWarning();
+  // Tracks that were just started count as active (they are running in the queue file now).
+  parallelWarning({ fill: true });
+  // All the agents are started in the SAME turn (parallel Agent calls), not one per turn: the tracks and the triage
+  // helpers.
+  for (const l of CL.sameTurnLines(descriptors, triageOut.agents)) console.log(l);
+}
+
+/**
+ * The mission files for tasks that hold a slot (fill, and start --force since IN-14 #52): the track blocks, the common
+ * protocol, prompt-<id>.md per task (make-mission.mjs), queue-fill.json, the FILLED line and one line per track.
+ * Returns the mission descriptors, so the caller prints the "Start these in the SAME turn" lines from them.
+ * WHY shared: `start --force` (the way past a guard) marked the task running but wrote no prompt and no agent line, so
+ * the owner had to find `fill --ids` in the code. Both now run this one function, so the files cannot drift apart.
+ * @param {object} queue the queue after the start
+ * @param {{ id: string, new: boolean }[]} selected
+ * @param {{ scratch: string, head: string }} o
+ */
+function writeMissionFiles(queue, selected, { scratch, head }) {
   fs.mkdirSync(scratch, { recursive: true });
   const trackFile = path.join(scratch, 'queue-track-fill.md');
   const commonFile = path.join(scratch, 'queue-common.md');
@@ -523,17 +564,7 @@ export function cmdFill() {
         `Catalog excerpt in the mission (tokens, cap ${sizes[0].cap}): ${sizes.map((s) => `${s.id} ${s.tokens}`).join(', ')}.`,
       );
   }
-  // The checks before a task starts (PS-1..3, lib/startChecks.js) for the new starts: warnings only, as at add. After
-  // the FILLED line and the track lines, so merge's fill excerpt (lib/logic/merge.js fillExcerpt) still shows them.
-  for (const v of selected.filter((x) => x.new)) for (const l of startCheckLines(queue.tasks.find((x) => x.id === v.id))) console.log(l);
-  for (const l of triageOut.lines) console.log(l);
-  if (waitLine) console.log(waitLine);
-  resolveWarning();
-  // Tracks that were just started count as active (they are running in the queue file now).
-  parallelWarning({ fill: true });
-  // All the agents are started in the SAME turn (parallel Agent calls), not one per turn: the tracks and the triage
-  // helpers.
-  for (const l of CL.sameTurnLines(descriptors, triageOut.agents)) console.log(l);
+  return descriptors;
 }
 
 /** `ravenseat pickable` (the usage is at the top of queue.mjs). */

@@ -817,8 +817,11 @@ const STANDARD = Object.freeze({
   // linear in between. CPU is optional: both allSlotsCpuPct and minSlotsCpuPct set (e.g. 60 and 95) turns it on; it
   // costs a ~200 ms sample per call. adaptive false (or QUEUE_LOAD_ADAPTIVE=off) = the fixed maxConcurrent as before.
   // On macOS the memory part is off by default for the same reason as the hard limit.
+  // idleFloorFreeMemoryPct (IN-14, finding #51): with no track running, the hard limit still lets one track start
+  // unless free memory is below this floor. Default 5 (why: logic/guards.js idleFloorFor); null = no exception.
   loadGuard: {
     minFreeMemoryPct: process.platform === 'darwin' ? null : 10,
+    idleFloorFreeMemoryPct: 5,
     adaptive: true,
     minSlots: 1,
     allSlotsFreeMemoryPct: process.platform === 'darwin' ? null : 40,

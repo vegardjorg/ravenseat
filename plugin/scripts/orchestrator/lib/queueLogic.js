@@ -100,7 +100,7 @@ const {
   newCursor,
 } = require('./logic/commits.js');
 const {
-  spaceUse, budgetGuard, parseNightWindow, inNightWindow, nightGuard, startGuard, minFreeMemoryFor, loadGuard,
+  spaceUse, budgetGuard, parseNightWindow, inNightWindow, nightGuard, startGuard, minFreeMemoryFor, idleFloorFor, loadGuard,
   allSlotsFreeMemoryFor, loadSlotsFor, loadWaitText, windDownGuard, usageLimitGuard, LIMIT_NAME, LIMIT_EXTRA, limitText, parseLimit,
 } = require('./logic/guards.js');
 const {
@@ -222,6 +222,7 @@ module.exports = {
   modelPart,
   AGENT_MODELS,
   minFreeMemoryFor,
+  idleFloorFor,
   limitText,
   parseLimit,
   MAX_OPEN_PER_TRACK,

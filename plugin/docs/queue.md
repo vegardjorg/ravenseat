@@ -897,7 +897,8 @@ reviewer checks against the same text ([the excerpt](catalog.md#the-excerpt-in-t
 - The load guard (`limit minFreeMemoryPct 15`, or `loadGuard.minFreeMemoryPct` in the config) stops new starts with
   exit 7 ("THE MACHINE IS FULL") while free memory is below the limit. Default 10 % (off on macOS, which counts the page cache as used; set a number
   there to turn it on). Running tracks finish;
-  `start --force` and `fill --over-load` override.
+  `start --force` and `fill --over-load` override. With no track running, one track may still start unless free
+  memory is below `loadGuard.idleFloorFreeMemoryPct` (default 5 %), and the LOAD line says so.
 - The usage limit: when a turn ends because the subscription's limit is reached, new tracks and fix rounds stop with
   exit 12 ("USAGE LIMIT") until the reset, since they would only fail and use up fix rounds. Running tracks are left
   alone, and delivered tracks can still be received and merged. The StopFailure hook (Claude Code 2.1.78 or newer) reads
@@ -1256,6 +1257,7 @@ writes only under its folder (and one line in `.git/info/exclude` with `--yes`).
 | `limits.minFreeMemoryPct` | `10` | The queue's own load limit: no new starts while free memory (percent) is below it; overrides `loadGuard.minFreeMemoryPct` | Advanced, queue.json |
 | `limits.allSlotsFreeMemoryPct` | empty (the project's `loadGuard.allSlotsFreeMemoryPct`) | The queue's own free memory for all slots; overrides `loadGuard.allSlotsFreeMemoryPct`; `ravenseat limit allSlotsFreeMemoryPct <percent\|off>` | Advanced, queue.json |
 | `loadGuard.minFreeMemoryPct` | `10` (off on macOS) | The project default for the load limit above | Advanced |
+| `loadGuard.idleFloorFreeMemoryPct` | `5` | With no track running, one track may start below the load limit unless free memory is below this floor; empty = the limit stops also when nothing runs | Advanced |
 | `loadGuard.adaptive`, `loadGuard.minSlots`, `loadGuard.allSlotsFreeMemoryPct` | `true`, `1`, `40` (off on macOS) | Load-aware slots: fewer than `maxConcurrent` slots while free memory is below `allSlotsFreeMemoryPct`, at least `minSlots`; `QUEUE_LOAD_ADAPTIVE=off` turns it off | Advanced |
 | `loadGuard.allSlotsCpuPct`, `loadGuard.minSlotsCpuPct` | `null`, `null` | Optional CPU part of the load-aware slots (both set, e.g. `60` and `95`) | Advanced |
 | `gateQueue.enabled`, `gateQueue.slots`, `gateQueue.heavyAfterSec`, `gateQueue.agingMin` | `true`, `1`, `120`, `10` | [The queue for heavy gates](#the-queue-for-heavy-gates): how many heavy `--quick`/`--full` runs may run at once on the machine, from how many seconds (the last run of the same kind) a run counts as heavy, and after how many minutes of waiting a run counts as a base run | Advanced |
