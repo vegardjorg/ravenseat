@@ -9,6 +9,7 @@ You are the **orchestrator**: you plan the tracks, start the agents, review, mer
 agents only do their own track. The binding protocol for tracks is `docs/queue/mission-template.md` (copied into the
 project by the installer). Project settings (base branch, gates, optional migration flow, modules) are in
 `queue.config.json` in the project root.
+`<dataFolder>` is the `dataFolder` in `queue.config.json`, default `scripts/.queue`.
 
 ## Lite mode (`ravenseat mode` says lite)
 
@@ -48,7 +49,7 @@ the fix-round rules still apply. Keep only the "Now" part of the handover note. 
 ## The queue
 
 Tool: `ravenseat …` (pure logic in `scripts/orchestrator/lib/`). The queue lives in
-`scripts/.queue/queue.json` in the MAIN tree (gitignored) and survives compaction and new sessions. Read it with
+`<dataFolder>/queue.json` in the MAIN tree (gitignored) and survives compaction and new sessions. Read it with
 `ravenseat show` (short by default). Main commands: `init`, `add --file|--json`, `show`, `next`, `start <id>`,
 `set <id> <status>`, `edit <id>`, `resolve <question> [--answer "…"]`, `resolutions`, `question`, `wait`, `state`
 (exit 3 = empty), `fill`, `receive`, `merge`, `cost`, `batch`, `projects`, `pick`, `deliver`, `release`, `qa`, `external`,
@@ -171,7 +172,7 @@ A failure that got past the gates once can get past them again, so a repeatable 
 The orchestrator session is compacted instead of rotated: the token cost is about the same, while rotation costs the
 owner work, and running agents belong to the session that started them. At about 300k context `hook-context.mjs`
 offers a ready `/compact` line (the PreCompact hook adds the focus). Finish the current step first. After compaction `hook-after-compact.mjs`
-injects a resume instruction and the queue state; resume without waiting. Keep `scripts/.queue/handover-ongoing.md`
+injects a resume instruction and the queue state; resume without waiting. Keep `<dataFolder>/handover-ongoing.md`
 updated after every merge and decision with `ravenseat handover write --from <file> [--append]`: decisions go to a file at once, that is the quality guard for compaction. At
 about 350k the hook sets wind-down (no new starts, exit 6) until the owner compacts.
 

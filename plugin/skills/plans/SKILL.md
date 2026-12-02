@@ -1,6 +1,6 @@
 ---
 name: plans
-description: Fetch and work with plans in the plan register (scripts/.queue/plans.json, ravenseat plan). Fetches a plan entry, a project or an area, checks status against the code with read-only Explore agents, gives a short report and waits for the owner's instruction. Saves the plan work (document, plan entry, owner questions, verification). Never builds. Use when the user types "/plans …", pastes a copy line from the board, or wants to look at, prioritise or verify a plan.
+description: Fetch and work with plans in the plan register (plans.json in the queue data folder, ravenseat plan). Fetches a plan entry, a project or an area, checks status against the code with read-only Explore agents, gives a short report and waits for the owner's instruction. Saves the plan work (document, plan entry, owner questions, verification). Never builds. Use when the user types "/plans …", pastes a copy line from the board, or wants to look at, prioritise or verify a plan.
 ---
 
 # /plans: work with plans in the plan register
@@ -10,9 +10,10 @@ Argument: **$ARGUMENTS**. The form is `<id|project|module>`, optionally with an 
 `/plans jur <J-id>` and `/plans owner <Q-id>` go straight to a legal point or an owner question. Empty argument: run
 `ravenseat plan show` and ask what the owner wants to work on.
 
-Background: `docs/queue/plan-register.md`. The register lives in the main tree's `scripts/.queue/plans.json` and is written
+Background: `docs/queue/plan-register.md`. The register lives in the main tree's `<dataFolder>/plans.json` and is written
 ONLY through `ravenseat plan …` (same lock, atomic writes, change log and `plan undo` as the
 queue). Never `node -e` or Write against `plans.json` or `queue.json`.
+`<dataFolder>` is the `dataFolder` in `queue.config.json`, default `scripts/.queue`.
 
 **You only do plan work.** Do not build, do not change code or tests, do not start tracks and do not run
 `ravenseat start`, `set` or `fill`. If something is to be built, the next step is `/add-to-queue <plan entry>`.
