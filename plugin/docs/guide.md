@@ -417,7 +417,11 @@ run on, and use Claude Code's permission rules or sandbox when you need a real b
 
 Known gaps in the command guard: it does not read the contents of script files an agent runs (`bash x.sh`, an
 `npm run` script), or commands built from string pieces inside an interpreter. Treat it as a strong default, not
-as isolation.
+as isolation. Within a command line it reads through shell keywords, wrappers (`env`, `sudo`, `bash -c`, `iex` and the
+like) and escaped quotes; a command word built at run time (a variable, `$( )`, backticks, `& (gcm git)`) next to a
+push word, and an encoded PowerShell command, are treated as a push, and any other part it cannot read in a line that
+may push fails closed:
+the main session is asked, a queue agent is denied.
 
 Known gaps in the secret scan: it finds known patterns, not every secret, and it fails open on an internal error inside
 the hook (the push guard still denies a forced push, a branch delete and `--mirror` then). If the guard process itself

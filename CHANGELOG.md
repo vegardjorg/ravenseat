@@ -167,6 +167,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Hardened
 - **ARCHITECTURE says why the merge state and the findings log stay outside the store journal.**
 - **`catalog accept` writes the record and the decision files in one store transaction, record first, and refuses past a commit that stopped part way.**
+- **The push guard reads PowerShell's `.` and backtick escapes, `--command`/`/Command`/`-cwa`, a bare `powershell <command>`, `cmd /c` with carets or glued, `bash -c --`, `bash <<<`, `source <( )`, `winpty`, `chroot` and `noglob`, and a queue agent is also stopped by any git word with the push verb after it.**
+- **The push guard reads past shell keywords and runners (`then`, `do`, `sudo -u`, `setsid` ...), backticks, `& (gcm git)`, every `-EncodedCommand` spelling, `env -iS`/`-S"…"`/`--split-string=` and escaped quotes, and no longer takes `push.md` for a push.**
+- **The push guard reads `$( )` as a command word or git subcommand, `env -i`/`-u`/`-S`, `git $s`, a program in variables next to a push word and an encoded PowerShell command, and asks or denies them.** `guards.unreadCommand` (`agents` by default) also denies a queue agent a hidden program with no push word.
+- **A regression test runs the guards, the context hook, `state`, `show`, `doctor` and `add` with a space and a non-ASCII letter in the project path, HOME, USERPROFILE and TEMP.** Nothing broke.
 - **Two agents whose tools fail at the same moment both keep their row in `tool-trouble.json` (written under the store lock).**
 - **The queue write and `handover archive` commit their files through a journal, so a crash midway is finished or put back by the next command.** `store.journalRecover` `auto`; `store journal drop <id>` sets a failed one aside.
 - **Gate, done and base runs register themselves while they run and carry `RAVENSEAT_TRACK`, and can run at below normal priority.** `processGuard.register` on, `processGuard.lowerPriority` off.

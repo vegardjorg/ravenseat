@@ -519,6 +519,14 @@ function agentQueueReason(call, where = {}) {
 
 /** Does the command line look like a push (git and the word push / send-pack)? Used when it cannot be read. */
 const pushShaped = (command) => /git/i.test(command) && /\bpush\b|send-pack/i.test(command);
+/**
+ * The push verb as a word of its own (rest5 fix round 1), for a line whose program is built at run time: at the start, or
+ * after a space, a quote, a backtick, = or a separator, and followed by the end, a space, a quote, a backtick or a
+ * separator. Not part of a file name (`push.md`, `hook-push-guard.mjs`).
+ * rest5 fix round 2: also inside a parameter expansion (`${v:-push}`, `{push}`) and before a redirection, a closing
+ * brace or a line continuation (`push>/dev/null`, `push}`, `push\`), which round 1 had let through.
+ */
+const PUSH_WORD = /(^|[\s"'`=;|&({]|:[-=+?])(push|send-pack)(?=$|[\s"'`;|&)<>\\}])/i;
 /** Does the command line mention the queue CLI? Used when it cannot be read (queue agents only). */
 const QUEUE_SHAPED = new RegExp(
   `(^|[\\s"'\`(;&|\\\\/])((?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs|merge-track\\.mjs)\\b`,
@@ -551,6 +559,9 @@ const queueShaped = (command) => QUEUE_SHAPED.test(command);
  *                                  data folder, privatePaths, a shared file in a repo not known to be private). A
  *                                  reason is a deny, never a question: the file would leave the machine for good.
  *   deployCommands?: string[]      default config().deployCommands,
+ *   unreadCommand?: string|boolean guards.unreadCommand (lib/shellCommands.js unreadMode): a variable or $( ) as the
+ *                                  program, with no push word left, is denied for a queue agent ('agents', the
+ *                                  default) and also asked in the main session ('all'),
  *   branchPrefix?: string          config().branchPrefix: a queue agent's `ravenseat add` must run on such a branch,
  *   mainSession?: boolean          the call came from the main session (no agent_id); default: no agentType,
  *   approvals?: { ask, boardPort?, tipOf? }  approvals.ask on: the main session's overrides ask (lib/approvalAsk.js
@@ -674,6 +685,13 @@ function assess(command, context = {}) {
         decision: 'ask', rule: 'push-unread-form',
         reason: `\`git ${g.sub}\` may push in a form the push guard does not assess. Confirm the target is baseBranch (${baseBranch}).`,
       });
+    } else if (g && SC.isBuiltWord(g.sub)) {
+      // A variable or a $( ) as the subcommand (`git $s origin x`, MC-3): the guard cannot tell a push from a status, so
+      // the main session confirms, as for a target it cannot determine (a queue agent is denied above, git-not-builtin).
+      findings.push({
+        decision: 'ask', rule: 'git-unread-subcommand',
+        reason: `The git subcommand ${g.sub} is only known at run time, so the push guard cannot read it. Confirm it does not push, or only baseBranch (${baseBranch}), never forced.`,
+      });
     }
 
     if (guarded) {
@@ -717,9 +735,14 @@ function assess(command, context = {}) {
   }
   // A part the reading could not see into (lib/shellCommands.js): when the line looks like a push (or, for a queue
   // agent, a queue CLI call), the main session confirms and a queue agent is stopped.
+  // A variable or $( ) as the command word hides the program (MC-3): `$x$y push origin b` with x=gi, y=t has no "git"
+  // in the line, so the word push is enough there. rest5 fix round 1: also a command word built in part (`gi$t`, a
+  // backtick command, `& (gcm git)`), and the push word counts only as a word of its own (PUSH_WORD), so
+  // `$EDITOR push.md` and a path like hook-push-guard.mjs are no push.
+  const hiddenProgram = read.commands.some((c) => c.built);
   if (unread.length) {
     const why = [...new Set(unread)].join('; ');
-    if (pushShaped(command))
+    if (pushShaped(command) || (hiddenProgram && PUSH_WORD.test(command)))
       findings.push(
         guarded
           ? {
@@ -733,12 +756,42 @@ function assess(command, context = {}) {
                 `(only baseBranch ${baseBranch}, never forced).`,
             },
       );
+    else if (unread.some((x) => /encoded PowerShell/.test(x)))
+      // An encoded PowerShell command hides the whole line, the push words too (MC-3): nothing can be read, so it fails
+      // closed, as an unknown target does.
+      findings.push({
+        decision: guarded ? 'deny' : 'ask', rule: 'unread-encoded',
+        reason: guarded
+          ? `The push guard cannot read this command (${why}). Queue agents run their commands as plain text.`
+          : `The push guard cannot read this command (${why}). Confirm it does not push, or only baseBranch (${baseBranch}), never forced.`,
+      });
     else if (guarded && queueShaped(command))
       findings.push({
         decision: 'deny', rule: 'unread-queue',
         reason: `The push guard cannot read this command (${why}) and it calls the queue CLI. Run ravenseat directly; allowed for queue agents: ${AGENT_QUEUE_LIST}.`,
       });
+    // guards.unreadCommand: a program that is only known at run time, with no push word left in the line
+    // (`$x$y $p$q origin b`), is denied for a queue agent ('agents', the default by the owner's decision of 02.12.2026)
+    // and also asked in the main session ('all').
+    else if (hiddenProgram && (SC.unreadMode(context.unreadCommand) === 'all' || (SC.unreadMode(context.unreadCommand) === 'agents' && guarded)))
+      findings.push({
+        decision: guarded ? 'deny' : 'ask', rule: 'unread-command',
+        reason:
+          `The push guard cannot read this command (${why}): the program is only known at run time ` +
+          '(guards.unreadCommand). Write the program by name' +
+          (guarded ? '.' : `, or confirm it does not push, or only baseBranch (${baseBranch}), never forced.`),
+      });
   }
+  // The backstop for queue agents (rest5 fix round 2, point 0): a git word with the push verb in the subcommand position,
+  // whatever wraps it (an unknown wrapper, a runner option the reading takes for the command, an escape it does not
+  // know). The precise reading above still gives the main session its question; an agent is stopped here as well.
+  if (guarded && SC.looksLikePush(command))
+    findings.push({
+      decision: 'deny', rule: 'agent-push-shape',
+      reason:
+        `The line has git with the push verb after it. ${AGENT_PUSH_REASON} (A commit message that names a push is fine ` +
+        'after -m; elsewhere, rephrase the words.)',
+    });
   // The network guard applies to the queue's agents: tracks, reviewers and helper agents (never the orchestrator).
   if (guarded) findings.push(...assessNetwork(command, context));
   // The main session's overrides (lib/approvalAsk.js, approvals.ask): merge with --allow-* or --force*, --i-understand,
