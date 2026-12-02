@@ -33,18 +33,15 @@ branch, merging and pushing; you only do your track.
   gate instead of running it again.
 - The done command and the acceptance criteria in the mission are fixed: never change them (`ravenseat edit` refuses from
   your worktree). One that is wrong or impossible goes in the report (or SendMessage), so the owner decides.
-- **Decide or ask:** fix technical failures yourself without asking (red tests, lint, type errors, a red gate, bugs
-  in your own changes). Ask the owner by registering the question with `ravenseat question` and every card field
-  (`--category`, `--context`, `--if-yes`, `--if-no`, `--recommendation`, `--choice`; see the mission), not as free text,
-  then list its id in the "Owner questions" section of `track-result.md` and count it in `ownerQuestions=<n>`. Ask
-  only on unclear product requirements, hard-to-reverse choices (data model, public API, new dependencies, deleting
-  data or features), architecture (a new module boundary, a pattern other modules will follow, moving responsibility
-  between layers) and security or legal tradeoffs. Everything else you decide, and each non-trivial assumption
-  goes in the "Assumptions" section of `track-result.md`. The mission has the full rule.
-- **Door and blast radius:** `track-result.md` has two lines, `Door: one-way` or `Door: two-way` (one-way: hard to
-  undo once merged or used, such as a data, schema or public API change) and `Blast radius: <one word>` (what breaks if
-  it is wrong, such as `local`, `module`, `users` or `data`). The owner sees them on the delivery; they never block or
-  approve anything. Leave them out when the mission says door and blast radius are off.
+- **Decide or ask:** fix technical failures yourself (red tests, lint, type errors, a red gate, bugs in your own
+  changes). Ask the owner only on unclear product requirements, hard-to-reverse choices (data model, public API, new
+  dependencies, deleting data or features), architecture and security or legal tradeoffs: register the question with
+  `ravenseat question` and every card field (see the mission), never as free text, list its id under "Owner questions"
+  in `track-result.md` and count it in `ownerQuestions=<n>`. Everything else you decide; each non-trivial assumption
+  goes under "Assumptions" in `track-result.md`.
+- **Door and blast radius:** `track-result.md` has `Door: one-way` or `Door: two-way` (one-way: hard to undo once
+  merged or used, such as a schema or public API change) and `Blast radius: <one word>` (what breaks if it is wrong:
+  `local`, `module`, `users`, `data`). Display only, never a block. Leave them out when the mission says they are off.
 - Commit only on your own branch with `git commit -- <files>`. NEVER push, merge your branch into the base branch, run
   migration commands (write the file; the owner decides when it runs), start dev servers or previews.
 - Your answer to the orchestrator (last answer) is at most about 1,500 characters: the RESULT line first, at most 5

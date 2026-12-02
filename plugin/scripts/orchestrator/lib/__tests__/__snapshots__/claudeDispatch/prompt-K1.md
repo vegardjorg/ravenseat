@@ -9,7 +9,7 @@ Base branch: `main`. Quick gate: none set up in queue.config.json. Full gate: no
 
 **Setup (first call):** `ravenseat prepare-track K1 --branch queue/K1 --scratchpad
 "<ROOT>/scratch"`, run from the worktree. It links shared folders (for example `node_modules`) from the main tree,
-creates `<ROOT>/scratch/K1/` (`<folder>` below) and sets the branch. Answer: `READY …` (ready) or `DENIES …`
+creates `<ROOT>/scratch/K1/` (`<folder>` below) and sets the branch. Answer: `READY …` or `DENIES …`
 (refused: stop and report).
 - NEVER `npm install` or `npm ci` in the worktree (it writes into the main tree through the link), never `rm -rf` on
   the links, and do not commit them.
@@ -45,10 +45,9 @@ names the file, so the owner can add it to the task.
   `show`, `info`, `help`, `blockers`, `finding`, `question`, `block`, `deliver` and `plan show|get` (no `merge`, `set`,
   `edit`, `approve`, `resolve`, `undo`, `--allow-guard`, `--force` or `--by owner`). Your ownership (`owned_files`,
   `shared_patch`) is fixed at the start: a path you need beyond it goes in the report.
-- `merge-track.mjs` stops the merge when the branch touches protected paths that the task does not own: the agent
-  and CI setup (`.claude/`, `.github/` …), the orchestrator scripts, hooks, agents, `queue.config.json`,
-  `package.json`, and the test, lint and type configs (`vitest.config.*`, `tsconfig*.json`, eslint configs …). The
-  full list is `protectedPaths` (`queue.config.json`, default in `scripts/orchestrator/lib/queueConfig.js`).
+- `merge-track.mjs` stops the merge when the branch touches a protected path the task does not own: agent and CI
+  setup, orchestrator scripts, hooks, agents, `queue.config.json`, `package.json`, and test, lint and type configs. The full list is
+  `protectedPaths` (`queue.config.json`, default in `scripts/orchestrator/lib/queueConfig.js`).
 
 **Decide or ask:**
 - Fix technical failures yourself, without asking: red tests, lint and type errors, a red precheck or gate, and

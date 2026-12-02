@@ -100,6 +100,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Changed
 - **Missions and fix rounds state requirements, not who checks them: the acceptance block no longer names the gap reviewer, and a test keeps reviewer framing and pressure phrases out of agent-facing texts.** No setting (a repo test).
 - **The mission tells a track to commit as soon as the quick gates are green, before any clean-up, so a working state is never lost.** Mission text only.
+- **Shorter mission template and track agents: repeated protected-path lists, a tautological glossary and stale rationale are cut; every binding rule stays.** Text only.
 - **Install instructions in plain words, three ways: paste one sentence and let Claude run the two commands, run them in a terminal (with how to open one), or `/plugin` in Claude Code.** In the desktop app `/plugin` only opens the settings page.
 - **Ready for the Claude plugin directory: the plugin has a listing icon (the raven seat logo), the README lists what Ravenseat runs, sends and fetches, and the Windows `.cmd` shim is stored with CRLF as is (`-text`), since the directory refuses `eol=crlf`.**
 - **The settings registry's rows live in one file per settings area (`lib/settings/`), put together by `lib/settingsRegistry.js` in the same order.** Internal structure only; no setting or output changes.

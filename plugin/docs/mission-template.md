@@ -46,11 +46,8 @@ Before starting tracks:
 - **Ownership and the merge guard:** if a protected path is in the mission, it must be in the task's `owned_files`
   or `shared_patch`. The list is `protectedPaths` in `queue.config.json` (a list there REPLACES the default); the
   default is `STANDARD.protectedPaths` in `scripts/orchestrator/lib/queueConfig.js`, so read it there instead of
-  trusting a copy. In short it covers the agent and CI setup (`.claude/`, `.githooks/`, `.github/`, `.mcp.json`), the
-  queue's own scripts, hooks, agents, skills and config files, `package.json` and its lockfile, and the test, lint and
-  type configs in any folder (`vitest.config.*`, `jest.config.*`, `tsconfig*.json`, the eslint configs,
-  `pyproject.toml`, `Makefile` and similar), so a track cannot get green by switching a check off. Otherwise `merge-track.mjs` stops (exit
-  4, before the merge). `ravenseat merge <ID> --allow-guard` overrides after the diff has been read, and is logged as
+  trusting a copy (it covers the check configs too, so a track cannot get green by switching a check off). Otherwise
+  `merge-track.mjs` stops (exit 4, before the merge). `ravenseat merge <ID> --allow-guard` overrides after the diff has been read, and is logged as
   `guard-overridden` in the time log. A file that ANOTHER active task owns (running, in review or picked) stops the
   merge the same way: leave it alone, and write in your report what you would have needed changed there. Other files
   outside the ownership only give a warning (ownership drift).
@@ -65,8 +62,7 @@ After tracks:
 
 A fix round first goes to the agent that delivered, with SendMessage and only the fix brief, when `ravenseat resume
 --reason fix` prints `CONTINUE` (it was active within `fixRound.continueWithinMin` minutes and its context is small).
-Otherwise, and for a track that delivered PARTIAL (partial), a NEW `track` agent continues it (an old agent can hold
-300k to 900k of context, and its cache has expired). A fix round's mission is short: the fix list, the gates and a pointer
+Otherwise, and for a track that delivered PARTIAL, a NEW `track` agent continues it. A fix round's mission is short: the fix list, the gates and a pointer
 to the original mission (`mission-<ID>.md`) instead of its text. The mission is
 made with `make-mission.mjs` as usual, with a track block `=====<ID>-r<N>=====`, `BRANCH: queue/<ID>` and the same `BLOCK:`,
 and with this content:
@@ -86,7 +82,7 @@ and with this content:
 
 **Setup (first call):** `ravenseat prepare-track <TRACK> --branch <BRANCH> --scratchpad
 "<scratchpad-root>"`, run from the worktree. It links shared folders (for example `node_modules`) from the main tree,
-creates `<scratchpad>\<TRACK>\` (`<folder>` below) and sets the branch. Answer: `READY …` (ready) or `DENIES …`
+creates `<scratchpad>\<TRACK>\` (`<folder>` below) and sets the branch. Answer: `READY …` or `DENIES …`
 (refused: stop and report).
 - NEVER `npm install` or `npm ci` in the worktree (it writes into the main tree through the link), never `rm -rf` on
   the links, and do not commit them.
@@ -106,10 +102,9 @@ settings, agent definitions or CI unless the mission owns the file. If the missi
 it, do not change it and do not spend the round on it: deliver at once with status=PARTIAL and an owner question that
 names the file, so the owner can add it to the task.
 <CLIENT_GUARDS>
-- `merge-track.mjs` stops the merge when the branch touches protected paths that the task does not own: the agent
-  and CI setup (`.claude/`, `.github/` …), the orchestrator scripts, hooks, agents, `queue.config.json`,
-  `package.json`, and the test, lint and type configs (`vitest.config.*`, `tsconfig*.json`, eslint configs …). The
-  full list is `protectedPaths` (`queue.config.json`, default in `scripts/orchestrator/lib/queueConfig.js`).
+- `merge-track.mjs` stops the merge when the branch touches a protected path the task does not own: agent and CI
+  setup, orchestrator scripts, hooks, agents, `queue.config.json`, `package.json`, and test, lint and type configs. The full list is
+  `protectedPaths` (`queue.config.json`, default in `scripts/orchestrator/lib/queueConfig.js`).
 
 **Decide or ask:**
 - Fix technical failures yourself, without asking: red tests, lint and type errors, a red precheck or gate, and
