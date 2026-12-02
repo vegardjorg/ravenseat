@@ -227,8 +227,9 @@ describe('not building: the INFO line and doctor', () => {
     const p = project();
     p.run(['catalog', 'init']);
     decided(p, 'Rename queue.config.json', 'queue.config.json', ['--revisit', 'when a second config file appears']);
-    expect(p.run(['doctor']).out).not.toMatch(/not-building/);
-    expect(p.run(['doctor', '--all']).out).not.toMatch(/not-building/);
+    // The row label only: the temp project's own path (queue-not-building-…) shows in other doctor rows.
+    expect(p.run(['doctor']).out).not.toMatch(/^(OK|INFO|WARN|FAIL)\s+not-building/m);
+    expect(p.run(['doctor', '--all']).out).not.toMatch(/^(OK|INFO|WARN|FAIL)\s+not-building/m);
   });
 
   it('reopening: a design choice that supersedes the entry sets it superseded on accept, and it stops matching', () => {

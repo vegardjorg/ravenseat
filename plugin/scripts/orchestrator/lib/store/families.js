@@ -100,6 +100,7 @@ const LIST = [
   { name: 'collect', dir: 'collect', kind: 'blob', backend: 'file-only', note: 'cloud track results, per task' },
   { name: 'clean-gate', dir: 'clean-gate', kind: 'cache', note: 'clean copies for the gate (lib/gateClean.js)' },
   { name: 'base-health', file: 'base-health.json', kind: 'cache', match: [/^base-health-.+\.md$/], note: 'the base branch health (lib/baseHealth.js)' },
+  { name: 'held-line', file: 'held-line.json', kind: 'cache', note: 'the tip the held-push line was last said for, so it comes once per new tip (cli/baseHealth.mjs, IN-20 FL-4)' },
   // ---- Logs -------------------------------------------------------------------------------------------------------
   { name: 'time-log', file: 'times.jsonl', kind: 'log', writers: ['main', 'track', 'hook'], onCorrupt: 'skip', share: 'never', match: [MONTH_ARCHIVE('times')], note: 'the time log and its monthly archives (lib/timeLogArchive.js)' },
   { name: 'findings', file: 'findings.jsonl', kind: 'log', writers: ['main', 'track'], onCorrupt: 'skip', match: [MONTH_ARCHIVE('findings')], note: 'the finding log and its monthly archives (lib/findingLog.js)' },

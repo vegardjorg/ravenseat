@@ -1139,7 +1139,10 @@ describe('answering what a track asked (test round 3: N12, N22)', () => {
     expect(item.options[0].recommended).toBe(true);
     expect(item.options[0].cli).toContain('--answer');
     expect(item.options[1].recommended).toBe(false);
-    expect(p.run(['decide']).out).toMatch(/ANSWER {2}A /);
+    // IN-17 #3b: the default brief format numbers each card with its id and names the recommended answer.
+    const out = p.run(['decide']).out;
+    expect(out).toMatch(/^\d+\. \[A\] /m);
+    expect(out).toMatch(/Recommendation: .*answer/i);
   });
   it('resume --answer puts it first in the brief, keeps it for later rounds and closes the card', () => {
     const p = asked();
