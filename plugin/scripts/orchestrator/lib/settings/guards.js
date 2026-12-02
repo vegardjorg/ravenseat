@@ -149,6 +149,17 @@ const ROWS = Object.freeze([
       whyNot: 'Every override flag is denied to the agents, but a direct write to these files gets around all of them.',
       changes: 'Queue agents can write the main tree\'s control files again. Doctor will report it.',
     }),
+  // Friction: the deny stops a direct Write or Edit of the queue's state files that the agent should make through the
+  // CLI; it costs nothing when the agent follows the mission. On by default (today's behavior); off is a weakened guard.
+  // It never opens queue.config.json or the other control files to the agents (controlFiles.guard stays separate).
+  row('guards.stateFiles', 'files', 'onoff', 'State file write guard',
+    'Queue agents may not write the queue\'s state files (queue.json, gate-evidence.json, base-health.json, the owner log ' +
+    'and the catalog records) with Write or Edit; they change them through the ravenseat commands.', {
+      weakens: offWeakens,
+      protects: 'A track forging gate evidence, a queue status or the owner log by writing the file directly.',
+      whyNot: 'Push-check, receive and merge trust these files; a direct write would make a red gate look green.',
+      changes: 'Queue agents can write the state files with Write and Edit again. Doctor will report it.',
+    }),
   row('controlFiles.fingerprint', 'files', 'onoff', 'Control file fingerprint',
     'Fill and start record a short hash of each main tree control file; receive warns (CONTROL FILES CHANGED) about a ' +
     'change that no commit explains. Only hashes are stored.', {
@@ -274,6 +285,13 @@ const ROWS = Object.freeze([
       changes: 'Both tasks can start, and the merge no longer stops on a shared_patch path another active task owns. ' +
         'Doctor will report it.',
     }),
+  // Friction: a denial costs the agent a Grep round and an excerpt read instead of one whole Read, and the floor (the
+  // auto-loaded files) and the limits can otherwise only be raised. On by default (today's behavior): it saves context.
+  // Off lets every read through; privatePaths read:false is a separate rule and stays on.
+  row('readGuard.enabled', 'files', 'onoff', 'Read guard',
+    'Track and review agents may not read auto-loaded files again, or large and long files whole. Off: no read denial ' +
+    'and no read hint; private paths closed with "read": false stay closed.',
+    { protects: 'One agent filling its context with a file it already has or a file read whole.' }),
   row('readGuard.agentTypes', 'files', 'list', 'More guarded agent types',
     'More agent types the read guard applies to (tracks and reviewers are always included).'),
   row('readGuard.autoLoaded', 'files', 'list', 'Auto-loaded files',

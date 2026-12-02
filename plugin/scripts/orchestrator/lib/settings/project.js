@@ -124,6 +124,31 @@ const ROWS = Object.freeze([
     'List prices per model for the cost measurement, in USD per million tokens. Empty = the built-in table.'),
   row('cost.contextThresholdK', 'limits', 'integer', 'Context threshold (thousand tokens)',
     'In ravenseat cost, the share of cost from turns whose context is above this many thousand tokens. A measurement only.'),
+  // ---- swb: the context and end guards' off switches (owner request 02.12) ----
+  // Friction: one extra turn for a track that stops with no commit and no RESULT line, once per agent. On by default
+  // (today's behavior): an empty delivery otherwise costs a whole new agent.
+  row('trackEnd.gate', 'limits', 'onoff', 'Track end gate',
+    'A track that stops with no own commit and no RESULT, PARTIAL or REFUSE line is sent back once to finish. Off: it ' +
+    'stops as it is and the orchestrator sees the empty delivery.',
+    { protects: 'A track that loses the thread after a compaction and stops with nothing delivered.' }),
+  // Friction: PARTIAL ends a track early and costs a resume round. On by default at 280k (today's behavior): a track far
+  // past its window costs much more per turn than a fresh one. TRACK_CONTEXT_WARNING (tokens) wins over the setting.
+  row('trackContext.partialK', 'limits', 'integer', 'Track PARTIAL at (thousand tokens)',
+    'A track is told to deliver PARTIAL at its second compaction or at this context size. 0 = off (no PARTIAL message; ' +
+    'the first compaction reminder stays). The TRACK_CONTEXT_WARNING variable wins.',
+    { protects: 'A track that keeps going far past its context window, where every turn costs much more.' }),
+  // Friction: the block stops the owner's message (a "continue:" prefix sends it anyway). On by default at 550k (today's
+  // behavior): each turn there costs about three times one after a compaction. CONTEXT_STOP_ORCHESTRATOR wins.
+  row('contextGuard.stopOrchestratorK', 'limits', 'integer', 'Orchestrator stop (thousand tokens)',
+    'The orchestrator\'s messages are blocked from this context size until the session is compacted ("continue:" sends ' +
+    'one anyway). 0 = off. The CONTEXT_STOP_ORCHESTRATOR variable wins.',
+    { protects: 'An orchestrator session that keeps going far past compaction, where every turn costs about three times as much.' }),
+  // Friction: start, fill and next refuse (exit 6) until the owner compacts. On by default at 350k (today's behavior):
+  // new tracks started that late report into the most expensive turns. CONTEXT_WIND_DOWN wins over the setting.
+  row('contextGuard.windDownK', 'limits', 'integer', 'Orchestrator wind-down (thousand tokens)',
+    'From this context size the orchestrator starts no new tasks (start, fill and next refuse with exit 6) until the ' +
+    'session is compacted. 0 = off, and a wind-down set earlier no longer refuses. The CONTEXT_WIND_DOWN variable wins.',
+    { protects: 'New tracks started from an orchestrator session so large that every turn costs about three times as much.' }),
 
   // ---- 3. Machine load ----
   row('limits.minFreeMemoryPct', 'load', 'integer', 'Minimum free memory (%)',

@@ -135,10 +135,18 @@ async function main() {
   } catch {
     policy = {}; // an unreadable config: the default, every subagent guarded
   }
+  // guards.stateFiles (lib/writeGuard.js): false switches the state file rule off (a weakened guard); an unreadable config
+  // keeps it on. The control file rule below is separate (controlFiles.guard) and keeps queue.config.json closed.
+  let stateFiles = true;
+  try {
+    stateFiles = require('./lib/queueConfig.js').config().guards?.stateFiles !== false;
+  } catch {
+    stateFiles = true;
+  }
   const agentGuard = { ...policy, subagent: typeof input.agent.id === 'string' && input.agent.id !== '' };
   // The queue's state files first, then the main tree's control files (lib/controlFiles.js, controlFiles.guard).
   const answer =
-    WG.assessWrite({ agentType: input.agent.type, filePath: abs, folder, guardedTypes, agentGuard }) ??
+    WG.assessWrite({ agentType: input.agent.type, filePath: abs, folder, guardedTypes, agentGuard, enabled: stateFiles }) ??
     controlAnswer(input.agent.type, abs, guardedTypes, agentGuard);
   if (answer) {
     reply(HK.deny('PreToolUse', answer.reason));

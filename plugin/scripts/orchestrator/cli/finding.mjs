@@ -30,6 +30,7 @@ import {
   val, WIDTH,
 } from './context.mjs';
 import { editPlans, planAnswer } from './planShared.mjs';
+import { trackBranchHere } from './taskEdit.mjs';
 
 const FSRC = require('./lib/findingSources.js');
 
@@ -164,8 +165,19 @@ function findingLogCmd() {
   console.log(`${ids.length} external finding row(s) written: ${ids.join(', ')}.`);
 }
 
+/**
+ * The finding log is the owner's record: `finding log` and `finding stages --apply` write it directly, so they refuse
+ * inside a track worktree, the same way closing a review item does (cli/reviewItem.mjs). A track reports with
+ * `ravenseat finding "<title>"`, and the stages dry run only reads. No setting: it stops nothing a track needs.
+ */
+function refuseInTrack(what) {
+  const branch = trackBranchHere();
+  if (branch) die(`${what} cannot run from inside a track worktree (branch ${branch}); the orchestrator or the owner runs it.`);
+}
+
 /** `ravenseat finding` (the usage is at the top of queue.mjs). */
 export function cmdFinding() {
+  if (a[1] === 'log' || (a[1] === 'stages' && a.includes('--apply'))) refuseInTrack(`${CLI} finding ${a[1]}`);
   if (a[1] === 'list') return findingList();
   if (a[1] === 'stages') return findingStages();
   if (a[1] === 'log') return findingLogCmd();

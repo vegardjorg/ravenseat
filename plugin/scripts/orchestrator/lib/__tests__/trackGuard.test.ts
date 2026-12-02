@@ -172,6 +172,16 @@ describe('readGuard', () => {
     expect(v({ agentType: 'track', filePath: '/r/a.ts', countLines: 600 })).not.toBeNull();
     expect(v({ agentType: 'track', filePath: '/r/a.ts', countLines: 400 })).toBeNull();
   });
+  // readGuard.enabled (off switch, owner request 02.12): false lets auto-loaded, large and long files through; the
+  // default (no key) still denies them.
+  it('readGuard.enabled false lets every read through, the default still denies', () => {
+    const off = readRules({ enabled: false }, { folder: 'db/migrations' });
+    const v = (a: Record<string, unknown>) => assessReading({ rules: off, ...a });
+    expect(v({ agentType: 'track', filePath: '/r/CLAUDE.md' })).toBeNull();
+    expect(v({ agentType: 'track', filePath: mig, countLines: 900 })).toBeNull();
+    expect(v({ agentType: 'track', filePath: '/r/a.ts', countLines: 5000 })).toBeNull();
+    expect(read({ agentType: 'track', filePath: '/r/a.ts', countLines: 5000 })).not.toBeNull();
+  });
 });
 
 describe('the hooks (smoke test)', () => {
@@ -234,6 +244,28 @@ describe('the hooks (smoke test)', () => {
     fs.rmSync(d, { recursive: true, force: true });
   });
 
+  it('trackContext.partialK 0: no PARTIAL past the hard limit', () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'trackGuard-p0-'));
+    try {
+      const session = 's2';
+      const tp = path.join(d, `${session}.jsonl`);
+      fs.writeFileSync(tp, '');
+      fs.mkdirSync(path.join(d, session, 'subagents'), { recursive: true });
+      const sub = path.join(d, session, 'subagents', 'agent-a2.jsonl');
+      fs.writeFileSync(sub, '{"type":"user","message":{"content":"read prompt-TEST-2.md"}}\n' + useLine(300_000) + '\n');
+      const cfg = path.join(d, 'queue.config.json');
+      fs.writeFileSync(cfg, JSON.stringify({ trackContext: { partialK: 0 } }));
+      const env = { TRACK_CONTEXT_STATE: path.join(d, 'state'), QUEUE_TIME_LOG: path.join(d, 'log.jsonl'), QUEUE_CONFIG: cfg };
+      const input = { hook_event_name: 'PostToolUse', session_id: session, transcript_path: tp, agent_id: 'a2', agent_type: 'track' };
+      expect(run('hook-track-context.mjs', input, env).stdout).not.toMatch(/PARTIAL/);
+      fs.writeFileSync(cfg, JSON.stringify({}));
+      fs.copyFileSync(sub, path.join(d, session, 'subagents', 'agent-a3.jsonl'));
+      expect(run('hook-track-context.mjs', { ...input, agent_id: 'a3' }, env).stdout).toMatch(/PARTIAL/);
+    } finally {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
+  });
+
   it('readGuard denies CLAUDE.md for track and fails open on garbage input', () => {
     const r = run('hook-read-guard.mjs', {
       agent_type: 'track',
@@ -250,5 +282,21 @@ describe('the hooks (smoke test)', () => {
     });
     expect(s.status).toBe(0);
     expect(s.stdout).toBe('');
+  });
+
+  it('readGuard.enabled false: CLAUDE.md goes through, a privatePaths read:false entry is still denied', () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'trackGuard-off-'));
+    try {
+      const cfg = path.join(d, 'queue.config.json');
+      fs.writeFileSync(cfg, JSON.stringify({ readGuard: { enabled: false }, privatePaths: [{ path: 'secret/', read: false }] }));
+      fs.mkdirSync(path.join(d, 'secret'));
+      fs.writeFileSync(path.join(d, 'secret', 'a.txt'), 'x\n');
+      const env = { QUEUE_ROOT: d, QUEUE_CONFIG: cfg };
+      expect(run('hook-read-guard.mjs', { agent_type: 'track', tool_input: { file_path: path.join(d, 'CLAUDE.md') } }, env).stdout).toBe('');
+      const p = run('hook-read-guard.mjs', { agent_type: 'track', tool_input: { file_path: path.join(d, 'secret', 'a.txt') } }, env);
+      expect(JSON.parse(p.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
+    } finally {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
   });
 });

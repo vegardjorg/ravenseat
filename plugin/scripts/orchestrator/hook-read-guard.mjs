@@ -130,6 +130,8 @@ async function main() {
     logDeny(input, 'private-path');
     return;
   }
+  // readGuard.enabled false (lib/trackGuard.js readRules): no denial and no read hint; the private paths above still hold.
+  if (rules.enabled === false) return;
   // The line count is needed when limit is missing (large files, the block limit and the read hint).
   const countLines = ti.limit == null ? tallyLines(abs) : null;
   const answer = V.assessReading({

@@ -22,6 +22,7 @@
 //   - Only once per agent: the state lives in <Temp>/queue-track-end/<agent_id>.json (TRACK_END_STATE overrides the
 //     folder), and stop_hook_active always passes. The gate can therefore not loop.
 //   - Kept apart from hook-time.mjs on purpose: the time log never blocks, this gate may.
+//   - trackEnd.gate false in queue.config.json switches the gate off (no block, no extra turn).
 // Fails OPEN: an unknown track, branch or head_start, a git error or any other internal error gives no output and exit 0.
 // Smoke test: echo '{"hook_event_name":"SubagentStop","agent_type":"track","agent_id":"x","agent_transcript_path":"<file>"}'
 //   | node scripts/orchestrator/hook-track-end.mjs
@@ -81,6 +82,8 @@ async function main() {
   if (input.event && input.event !== 'SubagentStop') return;
   const agentType = require('./lib/projectRoot.js').bareAgentType(input.agent.type); // "ravenseat:track" -> "track"
   if (!agentType || !KV.TRACK_AGENT_TYPES.has(agentType) || !input.agent.id) return;
+  // trackEnd.gate false: the gate is off (no extra turn); checked before any git call.
+  if (config().trackEnd?.gate === false) return;
   const alreadyBlocked = fs.existsSync(stateFile(input.agent.id));
   if (alreadyBlocked || input.stopActive) return;
   const tp = V.subagentTranscript(input);

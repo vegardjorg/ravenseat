@@ -71,18 +71,46 @@ function blockOthers(env = {}) {
   }
 }
 
-/** The thresholds, with overrides from the environment variables (invalid or empty values give the default). */
-function limits(env = {}) {
+/**
+ * The orchestrator's wind-down and hard stop from queue.config.json: contextGuard.windDownK and
+ * contextGuard.stopOrchestratorK in thousand tokens, 0 = off (Infinity: never reached). Anything else: the default.
+ * Friction: the wind-down refuses start, fill and next, and the stop blocks the owner's message; both are on by default
+ * (today's behavior) because a turn past them costs about three times one after a compaction.
+ */
+function orchestratorLimit(cfg, key, std) {
+  const v = cfg?.contextGuard?.[key];
+  if (v === 0) return Infinity;
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v * 1000 : std;
+}
+
+/** queue.config.json for limits(), or {} when there is none (never throws). */
+function configOrEmpty() {
+  try {
+    return require('./queueConfig.js').config();
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The thresholds, with overrides from the environment variables (invalid or empty values give the default). The
+ * variables win over the setting (cfg, default queue.config.json) for the wind-down and the orchestrator stop.
+ */
+function limits(env = {}, cfg = undefined) {
   const counts = (v, std) => {
     const n = Number(v);
     return Number.isFinite(n) && n > 0 ? n : std;
   };
+  const own = cfg === undefined ? configOrEmpty() : cfg;
   // No limit on the number of compactions; compaction is the default regardless of count.
   return {
     notice: counts(env.CONTEXT_WARNING, STANDARD.notice),
     stop: counts(env.CONTEXT_STOP, STANDARD.stop),
-    windDown: counts(env.CONTEXT_WIND_DOWN, STANDARD.windDown),
-    stopOrchestrator: counts(env.CONTEXT_STOP_ORCHESTRATOR, STANDARD.stopOrchestrator),
+    windDown: counts(env.CONTEXT_WIND_DOWN, orchestratorLimit(own, 'windDownK', STANDARD.windDown)),
+    stopOrchestrator: counts(
+      env.CONTEXT_STOP_ORCHESTRATOR,
+      orchestratorLimit(own, 'stopOrchestratorK', STANDARD.stopOrchestrator),
+    ),
     compact: counts(env.CONTEXT_COMPACT, STANDARD.compact),
     blockOthers: blockOthers(env),
   };
@@ -282,7 +310,8 @@ function withWindDown(cursor, { sessionId, n, now = Date.now() }) {
   };
 }
 
-const k = (n) => `${Math.round(n / 1000)}k`;
+// A limit switched off (Infinity, contextGuard.windDownK or stopOrchestratorK 0) reads "off" in the messages.
+const k = (n) => (Number.isFinite(n) ? `${Math.round(n / 1000)}k` : 'off');
 
 /** The UserPromptSubmit answer's context part, built by the client adapter (clientFor().hooks.context). */
 const promptContext = (text) => client().hooks.context('UserPromptSubmit', text);
@@ -520,6 +549,22 @@ const TRACK_AGENT_TYPES = new Set(['track', 'track-d']);
  */
 const TRACK_HARD_LIMIT = 280_000;
 
+/**
+ * The PARTIAL setting for hook-track-context.mjs: TRACK_CONTEXT_WARNING (tokens) wins; else trackContext.partialK in
+ * queue.config.json (thousand tokens, 0 = off: no PARTIAL at the 2nd compaction or at a hard limit); else 280k.
+ * Friction: PARTIAL ends a track early and costs a resume round; on by default (today's behavior) because a track far
+ * past its window costs much more per turn than a fresh one.
+ * @returns {{ off: boolean, hardLimit: number }}
+ */
+function trackPartial(env = {}, cfg = {}) {
+  const fromEnv = Number(env.TRACK_CONTEXT_WARNING);
+  if (Number.isFinite(fromEnv) && fromEnv > 0) return { off: false, hardLimit: fromEnv };
+  const k = cfg?.trackContext?.partialK;
+  if (k === 0) return { off: true, hardLimit: TRACK_HARD_LIMIT };
+  if (typeof k === 'number' && Number.isFinite(k) && k > 0) return { off: false, hardLimit: k * 1000 };
+  return { off: false, hardLimit: TRACK_HARD_LIMIT };
+}
+
 /** The markers in hook-track-context.mjs's state file (the triggered list). */
 const KEY_COMPACT1 = 'compact1';
 const KEY_PARTIAL = 'partial';
@@ -545,13 +590,15 @@ function assessTrackContext({
   context = null,
   hardLimit = TRACK_HARD_LIMIT,
   triggered = [],
+  partialOff = false,
 } = {}) {
   if (!agentType || !TRACK_AGENT_TYPES.has(agentType)) return null;
   if (partialSaid(triggered)) return null; // PARTIAL is given once; after it no reminder is needed
   const n = Number.isFinite(compactions) && compactions > 0 ? compactions : 0;
   const over =
     typeof context === 'number' && Number.isFinite(context) && hardLimit > 0 && context >= hardLimit;
-  if (n >= 2 || over) {
+  // partialOff (trackContext.partialK 0): never PARTIAL; the first compaction reminder below stays.
+  if (!partialOff && (n >= 2 || over)) {
     const why =
       n >= 2
         ? `You have been compacted ${n} times`
@@ -671,11 +718,15 @@ function hasEndLine({ lastMessage = null, text = null, maxRows = 3 } = {}) {
 /**
  * Should the gate stop the agent (SubagentStop, decision: block)?
  * @param {{ agentType?: string|null, commits: number|null, hasEndLine: boolean, alreadyBlocked: boolean,
- *   stopHookActive?: boolean }} a  commits = the track's own commits on its branch since head_start (null = unknown).
+ *   stopHookActive?: boolean, enabled?: boolean }} a  commits = the track's own commits on its branch since head_start
+ *   (null = unknown); enabled = trackEnd.gate (default true).
  * @returns {null | { decision: 'block', reason: string }}
  * Fails open: an unknown agent type, an unknown commit count or a block already given gives null.
+ * Friction: the block costs the track one extra turn, once per agent. On by default (today's behavior): an empty
+ * delivery costs a whole new agent. trackEnd.gate false lets the track stop without it.
  */
-function assessEndGate({ agentType, commits, hasEndLine: ended, alreadyBlocked, stopHookActive = false }) {
+function assessEndGate({ agentType, commits, hasEndLine: ended, alreadyBlocked, stopHookActive = false, enabled = true }) {
+  if (enabled === false) return null;
   if (!agentType || !TRACK_AGENT_TYPES.has(agentType)) return null;
   if (alreadyBlocked || stopHookActive) return null; // once per agent: no loop
   if (typeof commits !== 'number' || !Number.isFinite(commits)) return null;
@@ -690,6 +741,7 @@ module.exports = {
   KEY_PARTIAL,
   COMPACT1_MESSAGE,
   partialSaid,
+  trackPartial,
   assessTrackContext,
   PAUSE_THRESHOLD,
   PAUSE_TIP,

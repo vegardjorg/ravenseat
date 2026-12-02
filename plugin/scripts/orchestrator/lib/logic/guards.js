@@ -267,10 +267,13 @@ function handoverNote() {
  * Applies only as long as the cursor is active (not expired). The normal way out is compaction:
  * hook-after-compact.mjs lifts the wind-down. Also reset when a new session takes the cursor (emergency rotation:
  * `orchestrator pulse --session "<new name>"`, or the hook binds the cursor to another session) and with `orchestrator stop`.
+ * contextGuard.windDownK 0 switches it off (windDownOff): a wind-down set earlier no longer refuses; a valid
+ * CONTEXT_WIND_DOWN wins over the setting, as in contextGuard.limits.
+ * Friction: exit 6 stops new starts until the owner compacts. On by default at 350k (today's behavior).
  * @returns {{ active: boolean, stop: boolean, summary?: string, message?: string }}
  */
-function windDownGuard(cursor, now = Date.now()) {
-  if (!cursor?.windDown || !orchestratorStatus(cursor, now).active)
+function windDownGuard(cursor, now = Date.now(), { off = windDownOff() } = {}) {
+  if (off || !cursor?.windDown || !orchestratorStatus(cursor, now).active)
     return { active: false, stop: false };
   const from = cursor.windDown.from ?? '?';
   const context = cursor.windDown.context
@@ -288,6 +291,17 @@ function windDownGuard(cursor, now = Date.now()) {
       'a last resort (the session has hung): `ravenseat orchestrator pulse --session "<new name>"` resets the wind-down. ' +
       "Owner's word: start <id> --force.",
   };
+}
+
+/** Is the wind-down switched off (contextGuard.windDownK 0, no valid CONTEXT_WIND_DOWN)? Never throws. */
+function windDownOff(env = process.env) {
+  const n = Number(env.CONTEXT_WIND_DOWN);
+  if (Number.isFinite(n) && n > 0) return false;
+  try {
+    return cfg().contextGuard?.windDownK === 0;
+  } catch {
+    return false; // no config: the default, on
+  }
 }
 
 /** The limits that can be set with `queue.mjs limit <name> <val>`. */

@@ -54,12 +54,14 @@ function targetPath(toolInput) {
  * @param {{ agentType: string|null, filePath: string, folder: string, guardedTypes?: Set<string>,
  *   agentGuard?: { enabled?: boolean, except?: string[], subagent?: boolean } }} x
  *   agentGuard: the setting (lib/agentGuard.js policyOf) and whether the payload came from a subagent; default: every
- *   subagent is guarded; platform: the case rule (lib/pathKey.js), default this process's
+ *   subagent is guarded; platform: the case rule (lib/pathKey.js), default this process's; enabled: guards.stateFiles
+ *   (default true). Friction: the deny stops a direct write the agent should make through the CLI; false lets it through
+ *   and is a weakened guard (doctor reports it). It never opens queue.config.json: that is controlFiles.guard.
  * @returns {{ reason: string } | null}
  */
-function assessWrite({ agentType, filePath, folder, guardedTypes = new Set(), agentGuard, platform = process.platform }) {
+function assessWrite({ agentType, filePath, folder, guardedTypes = new Set(), agentGuard, platform = process.platform, enabled = true }) {
   const type = bare(agentType);
-  if (!type || !filePath) return null;
+  if (!type || !filePath || enabled === false) return null;
   const AG = require('./agentGuard.js');
   const queueTypes = new Set([...ALWAYS, ...guardedTypes]);
   if (!AG.isGuarded(agentType, { queueTypes, policy: agentGuard ?? AG.DEFAULTS, subagent: agentGuard?.subagent })) return null;

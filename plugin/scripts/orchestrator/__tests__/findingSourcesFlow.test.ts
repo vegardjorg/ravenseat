@@ -73,20 +73,21 @@ function setup() {
   } as NodeJS.ProcessEnv;
   delete env.QUEUE_SCRATCHPAD;
   delete env.QUEUE_SESSION;
-  const run = (...args: string[]) => {
+  const runIn = (cwd: string, ...args: string[]) => {
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], {
       encoding: 'utf8',
       env,
-      cwd: folder,
+      cwd,
     });
     return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
   };
+  const run = (...args: string[]) => runIn(folder, ...args);
   const logFile = path.join(folder, 'findings.jsonl');
   const rows = () =>
     fs.existsSync(logFile) && fs.statSync(logFile).isFile()
       ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>)
       : [];
-  return { run, rows, logFile };
+  return { run, runIn, rows, logFile, folder };
 }
 
 describe('the finding log from the commands', () => {
@@ -162,6 +163,25 @@ describe('the finding log from the commands', () => {
     expect(ok.code, ok.error + ok.out).toBe(0);
     expect(ok.out).toContain('2 external finding row(s) written');
     expect(p.rows()).toHaveLength(3);
+  });
+
+  // Like closing a review item: the finding log is the owner's record, so a track worktree may not write it directly.
+  it('finding log and finding stages --apply refuse inside a track worktree and write nothing; the dry run still works', () => {
+    const p = setup();
+    const tree = path.join(p.folder, 'tree');
+    fs.mkdirSync(tree);
+    const g = (...args: string[]) => execFileSync('git', ['-C', tree, ...ID, ...args], { stdio: 'pipe' });
+    g('init', '-q', '-b', 'queue/A-1');
+    g('commit', '-q', '--allow-empty', '-m', 'start');
+    const name = ['outside', 'tool'].join('-');
+    const log = p.runIn(tree, 'finding', 'log', '--source', `external:${name}`, '--stage', 'review', '--severity', 'M', '--class', 'x', 'a row');
+    expect(log.code).not.toBe(0);
+    expect(log.error + log.out).toMatch(/track worktree/);
+    const apply = p.runIn(tree, 'finding', 'stages', '--apply');
+    expect(apply.code).not.toBe(0);
+    expect(apply.error + apply.out).toMatch(/track worktree/);
+    expect(p.rows()).toEqual([]);
+    expect(p.runIn(tree, 'finding', 'stages').code).toBe(0);
   });
 
   it('a log that cannot be written gives one WARNING; the command goes on', () => {

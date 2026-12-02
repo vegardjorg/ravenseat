@@ -75,8 +75,15 @@ const { config, dataFolder, timeLog } = require('./lib/queueConfig.js');
 const guard = setTimeout(() => process.exit(0), 8000);
 guard.unref();
 
-// Hard limit: only triggers when autoCompactWindow is raised above it.
-const THRESHOLD = Number(process.env.TRACK_CONTEXT_WARNING) || KV.TRACK_HARD_LIMIT;
+// Hard limit: only triggers when autoCompactWindow is raised above it. TRACK_CONTEXT_WARNING wins, then
+// trackContext.partialK (0 = no PARTIAL at all; lib/contextGuard.js trackPartial). An unreadable config: the default.
+let PARTIAL = { off: false, hardLimit: KV.TRACK_HARD_LIMIT };
+try {
+  PARTIAL = KV.trackPartial(process.env, config());
+} catch {
+  PARTIAL = KV.trackPartial(process.env, {});
+}
+const THRESHOLD = PARTIAL.hardLimit;
 const REPORT_THRESHOLD = Number(process.env.TRACK_REPORT_WARNING) || H.REPORT_THRESHOLD;
 const REPORT_KEY = 'report'; // marker in the triggered list for the report reminder
 const BASH_THRESHOLD = Number(process.env.TRACK_BASH_WARNING) || H.BASH_THRESHOLD;
@@ -160,6 +167,7 @@ async function main() {
         context,
         hardLimit: THRESHOLD,
         triggered,
+        partialOff: PARTIAL.off,
       });
       // One reminder about the report cap at about 200k (readHint.js), independent of the context guard.
       reportHint = H.assessReportHint({

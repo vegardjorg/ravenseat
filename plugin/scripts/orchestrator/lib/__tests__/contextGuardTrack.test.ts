@@ -75,6 +75,19 @@ describe('assessTrackContext', () => {
     expect(KV.TRACK_HARD_LIMIT).toBe(280_000);
     expect(KV.assessTrackContext({ agentType: 'track', context: 290_000, triggered: [280_000] })).toBeNull();
   });
+  // trackContext.partialK (off switch, owner request 02.12): 0 = no PARTIAL at all (neither the 2nd compaction nor the
+  // hard limit); the first compaction reminder stays. TRACK_CONTEXT_WARNING wins over the setting.
+  it('trackContext.partialK: 0 is off, a number sets the hard limit, the env var wins', () => {
+    const P = (KV as unknown as { trackPartial: (env: object, cfg: object) => { off: boolean; hardLimit: number } }).trackPartial;
+    expect(P({}, {})).toEqual({ off: false, hardLimit: 280_000 });
+    expect(P({}, { trackContext: { partialK: 0 } })).toEqual({ off: true, hardLimit: 280_000 });
+    expect(P({}, { trackContext: { partialK: 150 } })).toEqual({ off: false, hardLimit: 150_000 });
+    expect(P({ TRACK_CONTEXT_WARNING: '200000' }, { trackContext: { partialK: 0 } })).toEqual({ off: false, hardLimit: 200_000 });
+    const off = { agentType: 'track', partialOff: true } as never;
+    expect(KV.assessTrackContext({ ...(off as object), compactions: 2, context: 400_000 } as never)).toBeNull();
+    expect(KV.assessTrackContext({ ...(off as object), compactions: 1 } as never)).toMatchObject({ key: 'compact1' });
+    expect(KV.assessTrackContext({ agentType: 'track', compactions: 2 })).toMatchObject({ key: 'partial' });
+  });
   it('other agent types and the main session: no effect', () => {
     expect(KV.assessTrackContext({ agentType: 'reviewer', compactions: 2 })).toBeNull();
     expect(KV.assessTrackContext({ agentType: null, compactions: 2 })).toBeNull();
@@ -130,6 +143,9 @@ describe('the SubagentStop end gate', () => {
     expect(KV.assessEndGate({ ...empty, hasEndLine: true })).toBeNull();
     expect(KV.assessEndGate({ ...empty, commits: null })).toBeNull();
     expect(KV.assessEndGate({ ...empty, agentType: 'general-purpose' })).toBeNull();
+  });
+  it('trackEnd.gate false: no block', () => {
+    expect(KV.assessEndGate({ ...empty, enabled: false } as never)).toBeNull();
   });
   it('hasEndLine: the last message, the text or the SubagentHandback call', () => {
     expect(KV.hasEndLine({ lastMessage: 'RESULT status=DONE branch=queue/X' })).toBe(true);
@@ -333,5 +349,10 @@ describe('the track hooks as processes (echoed payload)', () => {
     // Fails open: an unknown base branch makes git fail, so nothing is blocked.
     writeFileSync(join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'no-such-branch' }));
     expect(run('hook-track-end.mjs', input('b5', 'T-EMPTY'), env)).toBe('');
+    // trackEnd.gate false (off switch, owner request 02.12): the empty track is not blocked, so no extra turn.
+    writeFileSync(join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'trunk', trackEnd: { gate: false } }));
+    expect(run('hook-track-end.mjs', input('b9', 'T-EMPTY'), env)).toBe('');
+    writeFileSync(join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'trunk', trackEnd: { gate: true } }));
+    expect(JSON.parse(run('hook-track-end.mjs', input('b10', 'T-EMPTY'), env)).decision).toBe('block');
   });
 });

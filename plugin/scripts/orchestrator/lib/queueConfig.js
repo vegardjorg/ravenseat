@@ -300,7 +300,9 @@ const STANDARD = Object.freeze({
   // guard nothing. Setup writes it into a vendored install; the plugin's hooks.json always blocks.
   // unreadCommand (MC-3): a program only known at run time ($x$y as the command word) with no push word left. 'agents'
   // (owner decision 02.12.2026) denies it for queue agents only; 'all' also asks in the main session; 'off'.
-  guards: { secretReads: 'log', onHookFailure: 'block', unreadCommand: 'agents' },
+  // stateFiles (lib/writeGuard.js): a queue agent's Write/Edit on the queue's state files (queue.json, gate-evidence.json,
+  // base-health.json ...) is denied. false = let through, a weakened guard; queue.config.json stays closed (controlFiles.guard).
+  guards: { secretReads: 'log', onHookFailure: 'block', unreadCommand: 'agents', stateFiles: true },
   // The values of the project's own .env files (main tree; never .env.example and the like) removed as literals from
   // everything Ravenseat stores from transcripts and commands (lib/secretLiterals.js, SP-1): held in memory only. It
   // only removes text, stops nothing, so it is on. false = the pattern redaction alone (a weakened setting).
@@ -533,6 +535,9 @@ const STANDARD = Object.freeze({
   zones: { detect: true },
   // Read guard (hook-read-guard.mjs): in addition to the built-in lists.
   readGuard: {
+    // false = no read denials at all (auto-loaded files, large and long files) and no read hint; privatePaths read:false
+    // is separate and stays on. On by default: today's behavior.
+    enabled: true,
     agentTypes: [], // more agent types the guard applies to (track, track-d and the reviewers are already included)
     autoLoaded: [], // files Claude Code loads itself and that must never be read with Read
     largeFiles: [], // glob patterns for files that must always be read in excerpts
@@ -894,7 +899,16 @@ const STANDARD = Object.freeze({
   // Context guard (hook-context.mjs, lib/contextGuard.js). blockOtherChats: stop the message at 400k (CONTEXT_STOP) in
   // chats that are NOT the orchestrator. Default false: those chats only get the notice from 250k. The orchestrator's
   // own limits (compact, wind-down, hard stop) are not affected.
-  contextGuard: { blockOtherChats: false },
+  // stopOrchestratorK: the orchestrator's message is blocked at this many thousand tokens ("continue:" sends it anyway);
+  // 0 = off. CONTEXT_STOP_ORCHESTRATOR (tokens) wins. windDownK: from this many thousand tokens the orchestrator is in
+  // wind-down and start, fill and next refuse (exit 6) until it compacts; 0 = off. CONTEXT_WIND_DOWN (tokens) wins.
+  contextGuard: { blockOtherChats: false, stopOrchestratorK: 550, windDownK: 350 },
+  // The track end gate (hook-track-end.mjs, SubagentStop): a track with no own commit and no end line is sent back once
+  // (one extra turn). false = off.
+  trackEnd: { gate: true },
+  // Track PARTIAL (hook-track-context.mjs, contextGuard.trackPartial): at the 2nd compaction or this many thousand
+  // tokens a track is told to deliver PARTIAL. 0 = off. TRACK_CONTEXT_WARNING (tokens) wins.
+  trackContext: { partialK: 280 },
   // The compaction focus (hook-after-compact.mjs as PreCompact, contextGuard.COMPACT_FOCUS): one fixed short text added
   // to every compaction in every session, unless the user typed /compact <focus>. About 175 tokens once per
   // compaction, never a block. false = Claude Code's own summary instruction alone.

@@ -6,6 +6,12 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **The orchestrator wind-down at 350k (start, fill and next refuse with exit 6) has a setting, and 0 switches it off; `CONTEXT_WIND_DOWN` still wins.** `contextGuard.windDownK` `350`.
+- **The orchestrator message stop at 550k has a setting, and 0 switches it off; `CONTEXT_STOP_ORCHESTRATOR` still wins.** `contextGuard.stopOrchestratorK` `550`.
+- **The PARTIAL message to tracks (2nd compaction or 280k) has a setting, and 0 switches it off; `TRACK_CONTEXT_WARNING` still wins.** `trackContext.partialK` `280`.
+- **The track end gate (one extra turn for a track that stops with nothing delivered) can be switched off.** `trackEnd.gate` `true`.
+- **The read guard can be switched off as a whole (auto-loaded files, large and long files, the read hint); private paths closed to reading stay closed.** `readGuard.enabled` `true`.
+- **The state file write guard can be switched off; queue.config.json stays closed to queue agents either way.** `guards.stateFiles` `true`, off is a weakened guard.
 - **Doctor names active gate guards with no red fixture that shows they fire, and `ravenseat guards fixture <G-n> <path>` records one; doctor only checks the file exists.** `learning.fixtureCheck` `true`.
 - **The test weakening warning names an added JS or TS test that returns before its first assertion or only logs, never a stop.** `testWeakening.silentSkip` `true`.
 - **Every finding log row names the stage of the pipeline that caught it (`stage`: track-gate, merge-gate, ci, review, fix-round and so on), or null where the source cannot tell.** Passive, no setting.
@@ -182,6 +188,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Checks: suggestion groups with one card sit side by side and use the width instead of one narrow column.**
 - **A deleted or concurrent `catalog propose` no longer reuses or shares a D-id, concurrent `catalog accept`s keep every record, and two branches never get the same G-id from `guards add`.**
 ### Hardened
+- **`ravenseat finding log` and `finding stages --apply` refuse inside a track worktree, like closing a review item; a track still reports with `ravenseat finding "<title>"`.**
 - **ARCHITECTURE says why the merge state and the findings log stay outside the store journal.**
 - **`catalog accept` writes the record and the decision files in one store transaction, record first, and refuses past a commit that stopped part way.**
 - **The push guard reads PowerShell's `.` and backtick escapes, `--command`/`/Command`/`-cwa`, a bare `powershell <command>`, `cmd /c` with carets or glued, `bash -c --`, `bash <<<`, `source <( )`, `winpty`, `chroot` and `noglob`, and a queue agent is also stopped by any git word with the push verb after it.**
