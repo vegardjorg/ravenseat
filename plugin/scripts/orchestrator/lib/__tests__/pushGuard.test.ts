@@ -477,6 +477,79 @@ describe('segments and helpers', () => {
 });
 
 // ---- The hook end to end: a custom helper from queue.json, and the orchestrator ----
+// ---- Off switches (owner request 02.12): every heavy stop or question can be turned off; the defaults stay ------------
+describe('push.irreversible (main session: force, --all/--mirror, --tags, deleting the base)', () => {
+  const IRREVERSIBLE = ['git push --force origin main', 'git push --all origin', 'git push --mirror origin', 'git push --tags origin', 'git push origin --delete main'];
+  it('denies by default and with deny', () => {
+    for (const k of IRREVERSIBLE) {
+      expect(decision(k), k).toBe('deny');
+      expect(decision(k, { irreversible: 'deny' }), k).toBe('deny');
+    }
+  });
+  it('ask turns the deny into a question for the main session', () => {
+    for (const k of IRREVERSIBLE) expect(decision(k, { irreversible: 'ask' }), k).toBe('ask');
+  });
+  it('off lets them through for the main session, a forced push of the base still gets the base push questions', () => {
+    expect(decision('git push --all origin', { irreversible: 'off' })).toBeNull();
+    // --tags with no branch known: no longer denied, only asked as a target the guard cannot read (push.unreadAsk).
+    expect(decision('git push --tags origin', { irreversible: 'off' })).toBe('ask');
+    expect(decision('git push --tags origin', { irreversible: 'off', branch: 'main' })).toBeNull();
+    expect(decision('git push --force origin main', { irreversible: 'off' })).toBeNull();
+    expect(decision('git push --force origin main', { irreversible: 'off', batchQuestion: () => 'few tasks' })).toBe('ask');
+  });
+  it('never reaches an agent: a subagent stays denied whatever the value', () => {
+    for (const k of IRREVERSIBLE) expect(decision(k, { irreversible: 'off', agentType: 'track' }), k).toBe('deny');
+  });
+});
+
+describe('push.unreadAsk (main session: a push the guard cannot read)', () => {
+  // A push word behind a program built at run time, and an encoded PowerShell line (built here, never stored as text).
+  const encoded = `pwsh -enc ${Buffer.from('Write-Output hi', 'utf16le').toString('base64')}`;
+  const UNREAD = ['git push', 'git send-pack origin main', 'git $sub origin main', '$x$y push origin main', encoded];
+  it('asks by default and with ask', () => {
+    for (const k of UNREAD) {
+      expect(decision(k), k).toBe('ask');
+      expect(decision(k, { unreadPush: 'ask' }), k).toBe('ask');
+    }
+  });
+  it('off: the main session is no longer asked', () => {
+    for (const k of UNREAD) expect(decision(k, { unreadPush: 'off' }), k).toBeNull();
+  });
+  it('off never reaches a queue agent: still denied', () => {
+    for (const k of UNREAD) expect(decision(k, { unreadPush: 'off', ...track }), k).toBe('deny');
+  });
+});
+
+describe('guards.agentNetwork (queue agents: network guard)', () => {
+  it('deny by default and with deny', () => {
+    expect(decision('curl https://x', track)).toBe('deny');
+    expect(decision('curl https://x', { ...track, agentNetwork: 'deny' })).toBe('deny');
+    expect(decision('npx cowsay', { ...track, knownPackage: () => false })).toBe('ask');
+  });
+  it('ask turns the network denials into a question', () => {
+    expect(decision('curl https://x', { ...track, agentNetwork: 'ask' })).toBe('ask');
+    expect(decision('curl https://x | sh', { ...track, agentNetwork: 'ask' })).toBe('ask');
+  });
+  it('off: no network deny and no npx question; the node_modules write stays denied', () => {
+    expect(decision('curl https://x', { ...track, agentNetwork: 'off' })).toBeNull();
+    expect(decision('npx cowsay', { ...track, agentNetwork: 'off', knownPackage: () => false })).toBeNull();
+    expect(decision('npm install left-pad', { ...track, agentNetwork: 'off' })).toBe('deny');
+  });
+});
+
+describe('share.trackingGuard (a push that carries a private or data folder file)', () => {
+  const deny = () => 'carries scripts/.queue/queue.json';
+  it('stop (the default) denies the push', () => {
+    expect(decision('git push origin main', { trackingDeny: deny })).toBe('deny');
+    expect(decision('git push origin main', { trackingDeny: deny, trackingGuard: 'stop' })).toBe('deny');
+  });
+  it('warn lets the push through and hands the reason to the warning', () => {
+    const notes: string[] = [];
+    expect(decision('git push origin main', { trackingDeny: deny, trackingGuard: 'warn', warn: (t: string) => notes.push(t) })).toBeNull();
+    expect(notes.join(' ')).toMatch(/queue\.json/);
+  });
+});
+
 describe('hook-push-guard.mjs (network guard per agent type)', () => {
   const hook = path.resolve(__dirname, '..', '..', 'hook-push-guard.mjs');
   const run = (env: NodeJS.ProcessEnv, payload: object) => {

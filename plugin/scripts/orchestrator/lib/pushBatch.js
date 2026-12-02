@@ -214,15 +214,28 @@ const verdictWord = (v) => (v === 'NOT_YET' ? 'NOT YET' : v);
  * red full gate on the tip (`fullGate`, lib/gateEvidence.js) asks too, with the hint to run it.
  * @param {{ batch: object|null, setup: object, health?: string, fullGate?: string, now?: number }} x
  */
-function guardQuestion({ batch, setup, health = 'unknown', fullGate = 'off', now = Date.now() }) {
+function guardQuestion({ batch, setup, health = 'unknown', fullGate = 'off', fullGateAsk = true, now = Date.now() }) {
   if (!batch || batch.firstParent === 0) return null;
   if (health === 'red') return `base is red at ${String(batch.tip ?? '').slice(0, 7)}; push anyway?`;
-  const gateText = fullGateText(fullGate, batch.tip);
+  // push.fullGateAsk false (fullGateAskOn): no question for a missing or red full gate; the red base and count stay.
+  const gateText = fullGateAsk === false ? null : fullGateText(fullGate, batch.tip);
   if (gateText) return `${gateText}; push anyway?`;
   if (setup.minTasks === 0) return null;
   const v = batchVerdict({ batch, setup, health, now });
   if (v.verdict !== 'NOT_YET') return null;
   return `${batch.taskCount} of ${setup.minTasks} merged tasks since the last push (${batch.firstParent} commit(s) on the first-parent line); push anyway?`;
+}
+
+/**
+ * Does a plain push of the base branch ask when no green full gate is recorded on the tip (push.fullGateAsk, default
+ * true)? Friction: one question per push until `ravenseat gates --full` ran on the tip. Off switch by the owner's request of
+ * 02.12.2026: false drops only that question (a weakened guard); the red base and the batch count still ask, and
+ * gateEvidence.mode off already makes the full gate not required (lib/gateEvidence.js verdictFor gives 'off').
+ * @param {object} cfg the configuration
+ */
+function fullGateAskOn(cfg = {}) {
+  const own = isObject(cfg?.push) ? cfg.push : {};
+  return own.fullGateAsk !== false;
 }
 
 /**
@@ -334,6 +347,7 @@ module.exports = {
   ownerAskOn,
   ownerQuestion,
   fullGateText,
+  fullGateAskOn,
   ageText,
   boardBatch,
   triggerBlock,

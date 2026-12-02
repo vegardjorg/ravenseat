@@ -482,6 +482,9 @@ function agentAddReason(call, { branch, branchPrefix, moved }) {
   return null;
 }
 
+/** The queue commands that write queue.config.json: denied to an agent even with agentGuard.queueRules off. */
+const CONFIG_WRITERS = Object.freeze(['settings', 'share', 'private', 'checks', 'cloud', 'kickstart', 'doctor']);
+
 /** The deny reason for a queue agent's call of the queue CLI, or null (allowed). */
 function agentQueueReason(call, where = {}) {
   const name = String(call.name);
@@ -503,6 +506,12 @@ function agentQueueReason(call, where = {}) {
     if (['owner', 'theboard'].includes(String(who ?? '').trim().toLowerCase()))
       return `A queue agent never acts as the owner (\`--by ${who}\`); ask the owner with ravenseat question.`;
   }
+  // agentGuard.queueRules false (relaxed): the allow-list is off, but an agent still never changes a setting (the queue
+  // config writers below) and never passes an override or --by owner (above), so it cannot switch a guard off itself.
+  if (where.relaxed)
+    return CONFIG_WRITERS.includes(name) && (name !== 'doctor' || call.args.includes('--fix'))
+      ? `\`${shown}\` writes queue.config.json, which only the owner changes (agentGuard.queueRules off does not cover it).`
+      : null;
   if (name === 'add') return agentAddReason(call, where);
   const rule = Object.hasOwn(AGENT_QUEUE_COMMANDS, name) ? AGENT_QUEUE_COMMANDS[name] : false;
   if (rule === true) return null;
@@ -516,6 +525,9 @@ function agentQueueReason(call, where = {}) {
     `orchestrator and the owner. Allowed: ${AGENT_QUEUE_LIST}. Put what you need in track-result.md or ask with ravenseat question.`
   );
 }
+
+/** A setting's choice: the value when it is one of `list`, else the default (a malformed value never weakens). */
+const choice = (v, list, dflt) => (list.includes(v) ? v : dflt);
 
 /** Does the command line look like a push (git and the word push / send-pack)? Used when it cannot be read. */
 const pushShaped = (command) => /git/i.test(command) && /\bpush\b|send-pack/i.test(command);
@@ -568,6 +580,14 @@ const queueShaped = (command) => QUEUE_SHAPED.test(command);
  *                                  overrideFinding; tipOf gives the short tip of a track branch for the reason),
  *   ownerPushQuestion?: () => string|null  push mode "owner": the question every plain push of baseBranch by the main
  *                                  session gets (lib/pushBatch.js ownerQuestion); an approval, see approvalAsk.forMode,
+ *   agentNetwork?: 'deny'|'ask'|'off'  guards.agentNetwork: the network guard for guarded agents (default deny; the
+ *                                  node_modules write stays denied),
+ *   trackingGuard?: 'stop'|'warn'  share.trackingGuard: stop (default) denies on a trackingDeny reason; warn passes it
+ *                                  to context.warn(text) and the push goes on,
+ *   unreadPush?: 'ask'|'off'        push.unreadAsk: a push the guard cannot read asks the main session (default) or
+ *                                  passes (off); a queue agent is denied either way,
+ *   irreversible?: 'deny'|'ask'|'off'  push.irreversible: the main session's forced push, --all/--mirror, --tags and
+ *                                  base delete (default deny; a subagent is always denied),
  * }
  * The command line is read with lib/shellCommands.js (nested shells, eval, $( ), subshells and inline git aliases
  * included). A part it cannot see into, in a line that looks like a push (or, for a queue agent, a queue CLI call),
@@ -578,6 +598,16 @@ const queueShaped = (command) => QUEUE_SHAPED.test(command);
 function assess(command, context = {}) {
   const { baseBranch, migrations, deployCommands } = values(context);
   const guarded = isGuardedAgent(context.agentType, context.guardedTypes, context.agentGuard);
+  // push.irreversible (owner request 02.12, off switches): the main session's forced push, --all/--mirror, --tags and
+  // deleting the base: deny (default), ask or off. Any subagent stays at deny whatever the value.
+  // agentGuard.queueRules (off switch, owner request 02.12): false lifts the queue agent rules (never push, no git
+  // aliases or non-builtins, only the allowed queue commands, no migration run, unread push and push-shaped lines
+  // denied); the agent then gets the main session's push rules. The network guard has its own switch, and the config
+  // writers, override flags and --by owner stay denied (agentQueueReason relaxed).
+  const agentRules = guarded && context.agentGuard?.queueRules !== false;
+  const irreversible = context.agentType ? 'deny' : choice(context.irreversible, ['deny', 'ask', 'off'], 'deny');
+  // push.unreadAsk: a push the guard cannot read asks the main session (default) or, off, passes. Never a queue agent's.
+  const unreadAsk = agentRules || choice(context.unreadPush, ['ask', 'off'], 'ask') === 'ask';
   const findings = [];
   let basePush = false;
   const allowedPushes = [];
@@ -591,7 +621,7 @@ function assess(command, context = {}) {
 
     const g = SC.gitInvocation(t, i0);
     const sub = g ? String(g.sub).toLowerCase() : null;
-    if (g && guarded) {
+    if (g && agentRules) {
       if (SC.isGitPush(g)) findings.push({ decision: 'deny', rule: 'agent-push', reason: AGENT_PUSH_REASON });
       else if (g.aliasFromEnv)
         findings.push({
@@ -641,27 +671,35 @@ function assess(command, context = {}) {
             ...secrets,
           ].join(' Also: '),
         });
-      } else if (force) {
-        findings.push({
-          decision: 'deny', rule: 'force-push',
-          reason:
-            'Forced push is forbidden: shared history is never rewritten. Merge instead, and push normally. For your own pull request branch, the owner can add it to push.allowBranches in queue.config.json; then a forced push asks first.',
-        });
-      } else if (all) {
-        findings.push({
-          decision: 'deny', rule: 'push-all',
-          reason: `\`git push --all/--mirror\` pushes all branches. Only baseBranch (${baseBranch}) is pushed.`,
-        });
-      } else if (deletes.includes(baseBranch)) {
-        findings.push({
-          decision: 'deny', rule: 'delete-base',
-          reason: `Deleting baseBranch (${baseBranch}) on the remote is blocked (\`--delete\` or \`:${baseBranch}\`).`,
-        });
-      } else if (tags) {
-        findings.push({
-          decision: 'deny', rule: 'push-tags',
-          reason: `\`git push --tags\` is blocked: only baseBranch (${baseBranch}) is pushed. Tags go by name, from your own terminal or with the owner's yes to a pattern in push.allowBranches.`,
-        });
+      } else if ((force || all || tags || deletes.includes(baseBranch)) && irreversible !== 'off') {
+        // push.irreversible (main session only; a subagent is always denied): deny (default), ask, or off (below: the
+        // push is judged as a plain one, so a forced push of the base still gets the tracking check and its questions).
+        const decision = irreversible === 'ask' ? 'ask' : 'deny';
+        const blocked = decision === 'ask' ? 'needs your yes (push.irreversible ask)' : 'is blocked';
+        if (force)
+          findings.push({
+            decision, rule: 'force-push',
+            reason:
+              decision === 'ask'
+                ? `Forced push rewrites the remote's history and ${blocked}. Confirm that this is meant.`
+                : 'Forced push is forbidden: shared history is never rewritten. Merge instead, and push normally. For your own pull request branch, the owner can add it to push.allowBranches in queue.config.json; then a forced push asks first.',
+          });
+        else if (all)
+          findings.push({
+            decision, rule: 'push-all',
+            reason: `\`git push --all/--mirror\` pushes all branches and ${blocked}. Only baseBranch (${baseBranch}) is pushed.`,
+          });
+        else if (deletes.includes(baseBranch))
+          findings.push({
+            decision, rule: 'delete-base',
+            reason: `Deleting baseBranch (${baseBranch}) on the remote ${blocked} (\`--delete\` or \`:${baseBranch}\`).`,
+          });
+        else
+          findings.push({
+            decision, rule: 'push-tags',
+            reason: `\`git push --tags\` ${blocked}: only baseBranch (${baseBranch}) is pushed. Tags go by name, from your own terminal or with the owner's yes to a pattern in push.allowBranches.`,
+          });
+        if (decision === 'ask' && template.includes(baseBranch) && !deletes.includes(baseBranch)) basePush = true;
       } else {
         const named = template.filter((m) => m !== baseBranch && m !== '<unknown>');
         const allowed = named.filter((m) => !deletes.includes(m) && allowedBranch(m, context.allowBranches));
@@ -673,22 +711,22 @@ function assess(command, context = {}) {
             reason: `Push of ${others.join(', ')} is blocked: only baseBranch (${baseBranch}) is pushed, and in batches. Track branches are merged locally. For pull requests, the owner can allow branches with push.allowBranches in queue.config.json; ask them first.`,
           });
         } else if (template.includes('<unknown>')) {
-          findings.push({
+          if (unreadAsk) findings.push({
             decision: 'ask', rule: 'push-unknown-branch',
             reason: `Could not determine which branch is pushed. Confirm that it is baseBranch (${baseBranch}).`,
           });
         } else if (template.includes(baseBranch)) basePush = true;
       }
     } else if (g && (SC.isGitPush(g) || (g.aliasFromEnv && pushShaped(command)))) {
-      // send-pack, `subtree push`, or an alias the guard cannot see: the main session confirms.
-      findings.push({
+      // send-pack, `subtree push`, or an alias the guard cannot see: the main session confirms (push.unreadAsk).
+      if (unreadAsk) findings.push({
         decision: 'ask', rule: 'push-unread-form',
         reason: `\`git ${g.sub}\` may push in a form the push guard does not assess. Confirm the target is baseBranch (${baseBranch}).`,
       });
     } else if (g && SC.isBuiltWord(g.sub)) {
       // A variable or a $( ) as the subcommand (`git $s origin x`, MC-3): the guard cannot tell a push from a status, so
       // the main session confirms, as for a target it cannot determine (a queue agent is denied above, git-not-builtin).
-      findings.push({
+      if (unreadAsk) findings.push({
         decision: 'ask', rule: 'git-unread-subcommand',
         reason: `The git subcommand ${g.sub} is only known at run time, so the push guard cannot read it. Confirm it does not push, or only baseBranch (${baseBranch}), never forced.`,
       });
@@ -696,10 +734,10 @@ function assess(command, context = {}) {
 
     if (guarded) {
       const call = SC.queueCall(t, i0);
-      const reason = call ? agentQueueReason(call, { branch: context.branch, branchPrefix: context.branchPrefix, moved }) : null;
+      const reason = call ? agentQueueReason(call, { branch: context.branch, branchPrefix: context.branchPrefix, moved, relaxed: !agentRules }) : null;
       if (['cd', 'pushd', 'popd', 'chdir', 'set-location', 'push-location', 'pop-location', 'sl'].includes(String(SC.commandWord(t[i0])).toLowerCase())) moved = true;
       if (reason) findings.push({ decision: 'deny', rule: 'queue-command', reason });
-      const migration = migrationMatch(t, migrations);
+      const migration = agentRules ? migrationMatch(t, migrations) : null;
       if (migration)
         findings.push({
           decision: 'deny', rule: 'migration-run',
@@ -742,9 +780,9 @@ function assess(command, context = {}) {
   const hiddenProgram = read.commands.some((c) => c.built);
   if (unread.length) {
     const why = [...new Set(unread)].join('; ');
-    if (pushShaped(command) || (hiddenProgram && PUSH_WORD.test(command)))
-      findings.push(
-        guarded
+    if (pushShaped(command) || (hiddenProgram && PUSH_WORD.test(command))) {
+      if (unreadAsk) findings.push(
+        agentRules
           ? {
               decision: 'deny', rule: 'unread-push',
               reason: `The push guard cannot read this command (${why}) and it looks like a push. ${AGENT_PUSH_REASON}`,
@@ -756,16 +794,16 @@ function assess(command, context = {}) {
                 `(only baseBranch ${baseBranch}, never forced).`,
             },
       );
-    else if (unread.some((x) => /encoded PowerShell/.test(x)))
+    } else if (unread.some((x) => /encoded PowerShell/.test(x))) {
       // An encoded PowerShell command hides the whole line, the push words too (MC-3): nothing can be read, so it fails
-      // closed, as an unknown target does.
-      findings.push({
-        decision: guarded ? 'deny' : 'ask', rule: 'unread-encoded',
-        reason: guarded
+      // closed, as an unknown target does (the main session's question: push.unreadAsk).
+      if (unreadAsk) findings.push({
+        decision: agentRules ? 'deny' : 'ask', rule: 'unread-encoded',
+        reason: agentRules
           ? `The push guard cannot read this command (${why}). Queue agents run their commands as plain text.`
           : `The push guard cannot read this command (${why}). Confirm it does not push, or only baseBranch (${baseBranch}), never forced.`,
       });
-    else if (guarded && queueShaped(command))
+    } else if (agentRules && queueShaped(command))
       findings.push({
         decision: 'deny', rule: 'unread-queue',
         reason: `The push guard cannot read this command (${why}) and it calls the queue CLI. Run ravenseat directly; allowed for queue agents: ${AGENT_QUEUE_LIST}.`,
@@ -785,7 +823,7 @@ function assess(command, context = {}) {
   // The backstop for queue agents (rest5 fix round 2, point 0): a git word with the push verb in the subcommand position,
   // whatever wraps it (an unknown wrapper, a runner option the reading takes for the command, an escape it does not
   // know). The precise reading above still gives the main session its question; an agent is stopped here as well.
-  if (guarded && SC.looksLikePush(command))
+  if (agentRules && SC.looksLikePush(command))
     findings.push({
       decision: 'deny', rule: 'agent-push-shape',
       reason:
@@ -793,7 +831,15 @@ function assess(command, context = {}) {
         'after -m; elsewhere, rephrase the words.)',
     });
   // The network guard applies to the queue's agents: tracks, reviewers and helper agents (never the orchestrator).
-  if (guarded) findings.push(...assessNetwork(command, context));
+  // guards.agentNetwork (off switch, owner request 02.12): deny (default), ask (each network finding becomes a question)
+  // or off (none). The node_modules write is not a network call and stays denied: it changes the main tree.
+  if (guarded) {
+    const network = choice(context.agentNetwork, ['deny', 'ask', 'off'], 'deny');
+    for (const f of assessNetwork(command, context))
+      if (f.rule === 'node-modules') findings.push(f);
+      else if (network === 'ask') findings.push({ ...f, decision: 'ask' });
+      else if (network === 'deny') findings.push(f);
+  }
   // The main session's overrides (lib/approvalAsk.js, approvals.ask): merge with --allow-* or --force*, --i-understand,
   // --by owner, the owner's own acceptances and the board's API get Claude Code's permission dialog. Never for a
   // subagent: a queue agent is denied all of them above, and the ordinary commands never match.
@@ -805,10 +851,15 @@ function assess(command, context = {}) {
   // The later steps run while nothing is denied; an ask before them shares their dialog.
   const noDeny = () => !findings.some((f) => f.decision === 'deny');
   // What must stay out of git (H3, H4): a deny before any question, for the base branch and the allowed ones alike.
-  if ((basePush || allowedPushes.length) && noDeny() && !context.agentType && typeof context.trackingDeny === 'function') {
+  // An agent with agentGuard.queueRules off can push the base, so its push is checked too.
+  if ((basePush || allowedPushes.length) && noDeny() && (!context.agentType || (guarded && !agentRules)) && typeof context.trackingDeny === 'function') {
     const names = [...(basePush ? [baseBranch] : []), ...allowedPushes];
     const reasons = [...new Set(names.map((name) => context.trackingDeny(name)).filter(Boolean))];
-    if (reasons.length) findings.push({ decision: 'deny', rule: 'tracking', reason: reasons.join(' Also: ') });
+    // share.trackingGuard warn (off switch, owner request 02.12): the push goes on and the reason is a warning the hook
+    // hands back as context. stop (the default, and any other value) denies.
+    if (reasons.length && context.trackingGuard === 'warn') {
+      if (typeof context.warn === 'function') context.warn(`share.trackingGuard is warn, so this push is not stopped: ${reasons.join(' Also: ')}`);
+    } else if (reasons.length) findings.push({ decision: 'deny', rule: 'tracking', reason: reasons.join(' Also: ') });
   }
   // The secret precheck, the missing controls and the batch threshold: only for the orchestrator (no agent_type; tracks
   // never push) and only when nothing is denied. All the questions go in one dialog. In push mode "owner" the push asks

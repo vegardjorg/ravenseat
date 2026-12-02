@@ -197,7 +197,7 @@ describe('B3: the hooks end to end read the setting', () => {
 
 describe('B3: the setting', () => {
   it('STANDARD holds the defaults', () => {
-    expect(QC.STANDARD.agentGuard).toEqual({ enabled: true, except: [] });
+    expect(QC.STANDARD.agentGuard).toEqual({ enabled: true, except: [], queueRules: true });
   });
   it('registry rows in Command and secret guards, both modes, weakening when off or with an exception', () => {
     const enabled = R.rowFor('agentGuard.enabled');

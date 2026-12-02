@@ -192,7 +192,7 @@ const STANDARD = Object.freeze({
   // ravenseat/batch-<date> (which must be in allowBranches; the main session pushes it through the push guard as any
   // other branch). "off" = the command refuses. Off by default: it sends data out. A separate key, not a push.mode value,
   // so the push guard's reading of push.mode does not change.
-  push: { mode: 'owner', minTasks: 10, warnTasks: 50, maxAgeHours: null, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, controlsWarning: true, ownerAsk: true, allowBranches: [], pr: 'off' },
+  push: { mode: 'owner', minTasks: 10, warnTasks: 50, maxAgeHours: null, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, controlsWarning: true, ownerAsk: true, allowBranches: [], pr: 'off', irreversible: 'deny', unreadAsk: 'ask', fullGateAsk: true },
   // The branch that goes live (production). null = unknown. `ravenseat doctor` warns when it is the same as baseBranch: every
   // batch push would then go straight to production. Nothing else reads it yet.
   productionBranch: null,
@@ -230,7 +230,7 @@ const STANDARD = Object.freeze({
   // missions, reports, transcript extracts, the owner's answers, locks, evidence, the board key, setup-tips.json).
   // publicOk: the owner confirmed sharing in a public repo or one of unknown visibility (share on --public-ok); without
   // it the push guard refuses while the repo is not known to be private (lib/repoVisibility.js, cached 24 h).
-  share: { queueData: false, include: ['queue.json', 'plans.json'], publicOk: false },
+  share: { queueData: false, include: ['queue.json', 'plans.json'], publicOk: false, trackingGuard: 'stop' },
   // The project's own private folders and files (lib/privatePaths.js, H4): "docs/notes/" or { "path": "...", "read": false }.
   // One list for the .gitignore (setup), the push and merge guard (a commit that tracks something under one is refused),
   // the read guard (read: false: the queue's agents may not read there) and cloudHidden. An empty list is off.
@@ -302,7 +302,7 @@ const STANDARD = Object.freeze({
   // (owner decision 02.12.2026) denies it for queue agents only; 'all' also asks in the main session; 'off'.
   // stateFiles (lib/writeGuard.js): a queue agent's Write/Edit on the queue's state files (queue.json, gate-evidence.json,
   // base-health.json ...) is denied. false = let through, a weakened guard; queue.config.json stays closed (controlFiles.guard).
-  guards: { secretReads: 'log', onHookFailure: 'block', unreadCommand: 'agents', stateFiles: true },
+  guards: { secretReads: 'log', onHookFailure: 'block', unreadCommand: 'agents', stateFiles: true, agentNetwork: 'deny' },
   // The values of the project's own .env files (main tree; never .env.example and the like) removed as literals from
   // everything Ravenseat stores from transcripts and commands (lib/secretLiterals.js, SP-1): held in memory only. It
   // only removes text, stops nothing, so it is on. false = the pattern redaction alone (a weakened setting).
@@ -316,7 +316,7 @@ const STANDARD = Object.freeze({
   // decision B3): every subagent by default. except: agent types left out ("general-purpose", "myplugin:helper"; no
   // case). enabled false: only the queue's own types, as before. The queue's own types (track, track-d, the shipped
   // agents, the reviewers and helpers) are always guarded. Either change is a weakened guard (doctor names it).
-  agentGuard: { enabled: true, except: [] },
+  agentGuard: { enabled: true, except: [], queueRules: true },
   // The git pre-push hook that stops a push from a track's worktree even when the text guard never saw the command (a
   // script the agent ran; lib/agentPushBlock.js, owner decision B1). Installed by fill, start, resume and prepare-track
   // in front of any pre-push already there (husky, lefthook, your own), and removed again when this is false.

@@ -374,3 +374,62 @@ describe('hook-push-guard.mjs: queue agents', () => {
     }
   }, 60_000);
 });
+
+// ---- agentGuard.queueRules (off switch, owner request 02.12) -----------------------------------------------------------
+describe('agentGuard.queueRules: the queue agent rules can be turned off', () => {
+  const off = { agentType: 'track', branch: 'queue/A', agentGuard: { queueRules: false } };
+  const on = { agentType: 'track', branch: 'queue/A' };
+  it('reads true unless it is false', () => {
+    const AG = require('../agentGuard.js');
+    expect(AG.queueRulesOn({})).toBe(true);
+    expect(AG.queueRulesOn({ agentGuard: { queueRules: 'no' } })).toBe(true);
+    expect(AG.queueRulesOn({ agentGuard: { queueRules: false } })).toBe(false);
+  });
+  it('default: push, git alias, queue CLI, migration run and a push-shaped line are denied', () => {
+    expect(verdict('git push origin staging', on)?.rule).toBe('agent-push');
+    expect(decision('git config alias.p push', on)).toBe('deny');
+    expect(decision('ravenseat merge A', on)).toBe('deny');
+    expect(decision('supabase db push', { ...on, migrations: { pushCommand: 'supabase db push' } })).toBe('deny');
+  });
+  it('off: those rules are gone, the agent gets the main session push rules', () => {
+    expect(decision('git push origin staging', off)).toBeNull();
+    expect(decision('git config alias.p push', off)).toBeNull();
+    expect(decision('ravenseat merge A', off)).toBeNull();
+    expect(decision('supabase db push', { ...off, migrations: { pushCommand: 'supabase db push' } })).toBeNull();
+    // A push of another branch is still denied, by the rule every session has.
+    expect(verdict('git push origin queue/A', off)?.rule).toBe('push-branch');
+  });
+  it('off never lets an agent change a setting or act as the owner', () => {
+    expect(decision('ravenseat settings set controlFiles.guard off', off)).toBe('deny');
+    expect(decision('ravenseat merge A --by owner', off)).toBe('deny');
+    expect(decision('ravenseat merge A --allow-guard', off)).toBe('deny');
+    expect(decision('ravenseat share on --yes', off)).toBe('deny');
+  });
+  it('off leaves the network guard to its own switch', () => {
+    expect(decision('curl https://x', off)).toBe('deny');
+  });
+});
+
+describe('agentGuard.queueRules in the hook: gate evidence', () => {
+  it('a track touching the gate evidence is denied by default and passes with queueRules off', () => {
+    const hook = path.resolve(__dirname, '..', '..', 'hook-push-guard.mjs');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-queuerules-'));
+    try {
+      const folder = path.join(root, 'q');
+      fs.mkdirSync(folder);
+      fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+      const run = (config: object) => {
+        const file = path.join(root, 'queue.config.json');
+        fs.writeFileSync(file, JSON.stringify(config));
+        const env: NodeJS.ProcessEnv = { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: file };
+        const payload = { agent_type: 'track', agent_id: 'a1', tool_input: { command: 'cat q/gate-evidence.json' }, cwd: root };
+        const r = spawnSync(process.execPath, [hook], { input: JSON.stringify(payload), encoding: 'utf8', env });
+        return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput?.permissionDecision ?? null : null;
+      };
+      expect(run({})).toBe('deny');
+      expect(run({ agentGuard: { queueRules: false } })).toBeNull();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+});

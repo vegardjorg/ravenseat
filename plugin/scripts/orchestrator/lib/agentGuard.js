@@ -77,6 +77,20 @@ function isGuarded(agentType, { queueTypes, policy, subagent } = {}) {
 }
 
 /**
+ * agentGuard.queueRules (off switch, owner request 02.12.2026): do the queue agent rules of the push guard apply (never
+ * push, no git aliases or non-builtin subcommands, only the allowed queue commands, no migration run, no unread or
+ * push-shaped line, no gate evidence touched)? true unless it is exactly false; malformed reads as on, never weaker.
+ * Friction: each rule denies a call the agent then rewrites or reports; off lifts them for every guarded agent, which
+ * then gets the main session's push rules. The network guard (guards.agentNetwork), the control file write guard and
+ * the denial of config writers, override flags and --by owner stay (lib/pushGuard.js agentQueueReason relaxed).
+ * @param {object} k config()
+ */
+function queueRulesOn(k) {
+  const g = k && typeof k === 'object' ? k.agentGuard : null;
+  return !(g && typeof g === 'object' && g.queueRules === false);
+}
+
+/**
  * The doctor lines for the setting (lib/settingsView.js doctorRows): a WARN when it is off, an INFO per exception.
  * @param {object} k config()
  * @returns {{ status: 'WARN'|'INFO', message: string, fix: string|null }[]}
@@ -102,4 +116,4 @@ function doctorLines(k, cli = 'ravenseat') {
   return out;
 }
 
-module.exports = { DEFAULTS, TRACK_TYPES, bare, policyOf, isExcepted, isGuarded, doctorLines };
+module.exports = { DEFAULTS, TRACK_TYPES, bare, policyOf, isExcepted, isGuarded, queueRulesOn, doctorLines };

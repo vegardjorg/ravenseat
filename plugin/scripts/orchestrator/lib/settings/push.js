@@ -67,6 +67,41 @@ const ROWS = Object.freeze([
       whyNot: 'Without the question "only on your word" is an instruction: a ready batch with a green gate goes out unasked.',
       changes: 'In owner mode a ready batch is pushed without a question when the orchestrator decides to. Doctor will report it.',
     }),
+  // Friction: a deny (default) stops the main session's forced push, --all/--mirror, --tags and a delete of the base
+  // until the owner does it from their own terminal. Default deny: each one rewrites or removes what others pull, and
+  // cannot be undone. ask makes it one question, off judges it as a plain push (lib/pushGuard.js). Subagents stay denied.
+  row('push.irreversible', 'push', 'choice', 'Irreversible pushes',
+    'The main session\'s forced push, git push --all/--mirror, --tags and deleting the base branch on the remote: deny ' +
+    '(push from your own terminal), ask (one question), or off (judged as a plain push). Agents are always denied.', {
+      choices: ['deny', 'ask', 'off'],
+      weakens: rankWeakens(['deny', 'ask', 'off']),
+      protects: 'A push that rewrites or deletes history on the remote that others already pulled.',
+      whyNot: 'A forced push or a deleted base cannot be undone from the remote, and a model can mistake it for a fix.',
+      changes: 'Ask: the main session may do it after your yes. Off: only the plain push rules apply. Doctor will report it.',
+    }),
+  // Friction: one question in the main session for a push the guard cannot read (a target it cannot determine,
+  // send-pack or subtree push, a git subcommand or program known only at run time, an encoded PowerShell line). Default
+  // ask: the guard cannot tell such a line from a forced push. off lets them run; queue agents are denied either way.
+  row('push.unreadAsk', 'push', 'choice', 'Pushes the guard cannot read',
+    'A push in the main session the guard cannot read (no branch it can determine, send-pack, subtree push, a ' +
+    'subcommand or program known only at run time, encoded PowerShell): ask, or off (it runs). Queue agents are denied.', {
+      choices: ['ask', 'off'],
+      weakens: rankWeakens(['ask', 'off']),
+      protects: 'A forced push or a push of another branch written in a form the push guard cannot read.',
+      whyNot: 'The other push rules only see what they can read; such a line could do anything they would stop.',
+      changes: 'The main session runs these lines without a question. Doctor will report it.',
+    }),
+  // Friction: one question per plain push of the base until `ravenseat gates --full` ran green on the tip. Default on:
+  // the full gate is what CI would run, and a push without it is where a red CI costs the most. false drops only this
+  // question (lib/pushBatch.js fullGateAskOn); gateEvidence.mode off already makes the full gate not required.
+  row('push.fullGateAsk', 'push', 'onoff', 'Ask on push without a green full gate',
+    'A plain push of the base asks first when no green full gate is recorded on the tip (or it is red). Off: no such ' +
+    'question; the red base and the batch count still ask. gateEvidence.mode off also stops it.', {
+      weakens: offWeakens,
+      protects: 'Pushing a tip the full gate never passed on, so CI is the first to find it red.',
+      whyNot: 'The quick gates are a subset: what only the full gate checks goes out unchecked.',
+      changes: 'Pushes go out without the full gate question. Doctor will report it.',
+    }),
   row('wiring.stop', 'push', 'onoff', 'Done waits for the wiring spec',
     'Each WIRE line in a track\'s report becomes an open item on the task, and done (set done, the done step of merge) ' +
     'waits until each is closed with a commit or rejected with a reason. On in full mode. Off in lite, the same as ' +
