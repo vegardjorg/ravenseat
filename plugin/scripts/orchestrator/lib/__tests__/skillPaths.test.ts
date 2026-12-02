@@ -166,6 +166,12 @@ describe('the "Orchestrator rules" block in CLAUDE.queue.md (IN-17)', () => {
     expect(t.split(/Push only (?:in batches|when the owner)/).length - 1).toBe(1);
   });
 
+  // IN-17 #4: CLAUDE.queue.md is loaded in every session of every project that imports it, so it may not grow without
+  // notice. The budget: 71 lines before IN-17, 77 with the rule block, plus 3 lines of room. Raise it on purpose only.
+  it('the always-loaded file stays under its line budget (80 lines)', () => {
+    expect(text().split(/\r?\n/).filter((l, i, all) => i < all.length - 1 || l !== '').length).toBeLessThanOrEqual(80);
+  });
+
   it('the /queue line says collect owner questions, not ask', () => {
     const q = text().split(/\r?\n/).find((l) => l.startsWith('- `/queue`:')) ?? '';
     expect(q).toContain('collect owner questions');
