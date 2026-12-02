@@ -11,6 +11,8 @@
 //   - TIMEOUT exits 10,
 //   - one waiter at a time (ALREADY WAITING), a stale lock is taken over, the lock and the heartbeat are removed on exit,
 //   - the heartbeat file is written, and the board's heartbeatState reads it.
+// And the reminder line (IN-9 #61): waitingOnYouLine gives "N waiting on you: <ids>" for the open owner questions, and
+// `orchestrator pulse` prints it every round, so the orchestrator can repeat it in the chat instead of a blocking dialog.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -43,6 +45,7 @@ const W = require('../ownerWait.js') as {
   tracksLine: (keys: string[]) => string;
   pidAlive: (pid: unknown) => boolean;
   heartbeatState: (folder: string, now?: number) => { listening: boolean; beatAt: string | null };
+  waitingOnYouLine: (q: Queue, o?: { max?: number }) => string | null;
 };
 
 const T0 = '2026-10-01T00:00:00.000Z';
@@ -394,5 +397,55 @@ describe('queue.mjs wait', () => {
     expect(r.out).toContain('OWNER ACTED: edit T-1');
     expect(fs.existsSync(lockFile())).toBe(false);
     expect(fs.existsSync(legacyLock())).toBe(false);
+  });
+});
+
+describe('waitingOnYouLine: the reminder the orchestrator repeats in the chat', () => {
+  const q = (x: Partial<Queue> = {}): Queue => ({
+    tasks: [task('T-1', { waiting_on: ['Q-1'], added_at: T0 })],
+    question: {
+      'Q-1': { type: 'question', text: 'One?', added_at: T0 },
+      'Q-2': { type: 'question', text: 'Two?', added_at: T1 },
+    },
+    ...x,
+  });
+
+  it('names the open owner questions, oldest first', () => {
+    expect(W.waitingOnYouLine(q())).toBe('2 waiting on you: Q-1, Q-2');
+  });
+
+  it('leaves out answered ones, and says nothing when none is open', () => {
+    expect(W.waitingOnYouLine(q({ resolved: ['Q-1'] }))).toBe('1 waiting on you: Q-2');
+    expect(W.waitingOnYouLine(q({ resolved: ['Q-1', 'Q-2'] }))).toBeNull();
+    expect(W.waitingOnYouLine({ tasks: [] })).toBeNull();
+  });
+
+  it('keeps the line short: past max, the rest is a count', () => {
+    expect(W.waitingOnYouLine(q(), { max: 1 })).toBe('2 waiting on you: Q-1 (+1 more)');
+  });
+
+  it('queue.mjs orchestrator pulse prints the line every round, and none without open questions', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-waiting-'));
+    try {
+      const env = {
+        ...process.env,
+        QUEUE_ROOT: root,
+        QUEUE_FOLDER: root,
+        QUEUE_CONFIG: path.join(root, 'no-config.json'),
+        QUEUE_TIME_LOG: path.join(root, 'times.jsonl'),
+        QUEUE_GIT: root,
+        DISABLE_UPDATES: '1',
+      };
+      const pulse = () =>
+        execFileSync(process.execPath, [path.resolve(__dirname, '..', '..', 'queue.mjs'), 'orchestrator', 'pulse', '--session', 't'], {
+          cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      fs.writeFileSync(path.join(root, 'queue.json'), JSON.stringify(q()));
+      expect(pulse()).toContain('2 waiting on you: Q-1, Q-2');
+      fs.writeFileSync(path.join(root, 'queue.json'), JSON.stringify(q({ resolved: ['Q-1', 'Q-2'] })));
+      expect(pulse()).not.toContain('waiting on you');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   });
 });

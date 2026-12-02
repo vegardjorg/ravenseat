@@ -1,6 +1,6 @@
 ---
 name: add-to-queue
-description: Add saved-up or new work to the work queue (scripts/.queue, `ravenseat`) as tracks of the right size (K 90-120 min, D about 40, D+ 25-30, U about 60; small non-blocking tasks in the batch queue), with risk class, project and feature, ownership, dependencies and owner questions. Also takes a plan entry from the plan register (`/add-to-queue PL-…`) and sets the plan field. Use when the user says "add to the queue", "/add-to-queue …", or wants to send work to the continuous queue. Builds nothing itself.
+description: Add saved-up or new work to the work queue (`ravenseat`) as tracks of the right size (K 90-120 min, D about 40, D+ 25-30, U about 60; small non-blocking tasks in the batch queue), with risk class, project and feature, ownership, dependencies and owner questions. Also takes a plan entry from the plan register (`/add-to-queue PL-…`) and sets the plan field. Use when the user says "add to the queue", "/add-to-queue …", or wants to send work to the continuous queue. Builds nothing itself.
 ---
 
 # Add to the work queue
@@ -9,6 +9,7 @@ What goes in: **$ARGUMENTS** (if empty, ask what to add, or use the tasks the us
 
 You only ADD work. Do not build, do not start agents, do not run `ravenseat start`/`set`; the orchestrator does that.
 Background: `${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md` and `docs/queue/queue.md`.
+`<dataFolder>` is the `dataFolder` in `queue.config.json`, default `scripts/.queue`.
 
 **Lite mode:** run `ravenseat mode` first. If it says `lite`, skip steps 0 to 5: add one task per thing the user asked for
 with `ravenseat add "<short title>" --mission "<self-contained mission: what, why, where, how to check it>"` (add
@@ -58,7 +59,7 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
      batch queue (`"batched": true`). Unsure value: ask with a recommended value. Deliberate own track:
      `"own_track": "<reason>"`. Not for D+, for tasks others depend on, or for tasks with open owner questions.
    `content_min` = the time the content would take as a K track (estimate = content_min × weight).
-2. **Write one self-contained track description per track** to `scripts/.queue/mission/<id>.md`: what and why, "Read
+2. **Write one self-contained track description per track** to `<dataFolder>/mission/<id>.md`: what and why, "Read
    also" (exact repo-relative paths, one per line, with `:line`, `:a-b` or `§ N` when only part matters; no globs or
    folders: the mission starts with these as a read-in-one-turn list), numbered content, tests (red first), review
    needs and "Do NOT touch".
@@ -74,11 +75,11 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
    `ravenseat project <pid> --title "<clear title>" --prefix <PREFIX>- [--plan docs/<plan>.md] [--area <oid>]`.
 4b. **Cloud or local:** set `requires` (list) when the task needs something a cloud session lacks: `db`, `web`,
    `local-files`, `unit`. Class D/D+ and DB ownership keep a task local anyway.
-5. **Make one JSON file** (e.g. `scripts/.queue/mission/<prefix>-in.json`):
+5. **Make one JSON file** (e.g. `<dataFolder>/mission/<prefix>-in.json`):
    ```json
    { "tasks": [{ "id": "EX-1a", "title": "short title", "domain": "web",
        "project": "example", "feature": "Login page", "labels": ["visual"],
-       "class": "K", "mission": "scripts/.queue/mission/EX-1a.md", "value": 7, "content_min": 90,
+       "class": "K", "mission": "<dataFolder>/mission/EX-1a.md", "value": 7, "content_min": 90,
        "migr_tens": 0, "depends_on": [], "waiting_on": ["Q-EX-1"], "owned_files": ["src/login/"], "reads": ["src/api/session.ts"],
        "owner_db": [], "shared_patch": [], "requires": [], "plan": "PL-EX-1", "source": "docs/plan.md § 3",
        "added_by": "<session>" }],
@@ -96,7 +97,7 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
 6. **Add and check:** `ravenseat add --file <file.json>` and `ravenseat show --project <pid>`.
    `add` rejects the whole file on error: fix and retry.
 7. **Report briefly:** the ids added, project and feature, dependencies, and owner questions (with recommendation).
-   No commit needed: `scripts/.queue/` is gitignored.
+   No commit needed: `<dataFolder>/` is gitignored.
 8. **Investigations and proposals become plan entries:** if it is an idea or proposal not ready to build, register it
    with `ravenseat plan new --file <json>` (`"priority": "owner"`, `"maturity": "idea"`, `"priority_set_by": "agent"`, a
    reason, and a linked owner question). Mention the entry id in the report.

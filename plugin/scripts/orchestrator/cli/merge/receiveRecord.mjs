@@ -220,4 +220,7 @@ export function receiveRecord({
   );
   // The end of a track is a natural checkpoint for the parallelism.
   parallelWarning();
+  // IN-9 #61: the open owner questions in one line the orchestrator repeats in the chat (never a blocking dialog).
+  const waiting = require('./lib/ownerWait.js').waitingOnYouLine(read());
+  if (waiting) console.log(waiting);
 }

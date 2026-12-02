@@ -7,7 +7,8 @@ description: Pick a task from the work queue (`ravenseat`) and do it yourself in
 
 Argument: **$ARGUMENTS** (empty = suggestions; an id = pick it; "visual" = suggestions with visible UI).
 The protocol is the same as for queue tracks (`${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md`). The queue lives in the main
-tree's `scripts/.queue/queue.json`: touch it only through `ravenseat`.
+tree's `<dataFolder>/queue.json`: touch it only through `ravenseat`.
+`<dataFolder>` is the `dataFolder` in `queue.config.json`, default `scripts/.queue`.
 
 ## Without id: suggest
 

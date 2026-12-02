@@ -7,8 +7,8 @@ description: Take over the work queue (`ravenseat`) as a new orchestrator sessio
 
 You are a NEW orchestrator session for the continuous queue. The normal path for a long orchestrator session is
 compaction (see "Compaction" below). A new session is the fallback when the previous orchestrator has hung or is
-broken, or when the queue is started for the first time. The queue state lives in `<dataFolder>/queue.json` (default
-`scripts/.queue/queue.json`) in the main tree and survives session changes.
+broken, or when the queue is started for the first time. The queue state lives in `<dataFolder>/queue.json` in the main tree and survives session changes.
+`<dataFolder>` is the `dataFolder` in `queue.config.json`, default `scripts/.queue`.
 
 **Phase 1 (this skill) is READ-ONLY.** Do not run `ravenseat start`/`set`, do not merge, do not start agents and do not
 touch files before the owner has answered in phase 3.
@@ -28,7 +28,7 @@ Run these in parallel where possible:
 
 1. `ravenseat takeover`: one status picture with
    - at the TOP: the wind-down flag (the previous orchestrator passed about 350k context) and the newest handover note
-     `scripts/.queue/handover-*.md` (normally the running `handover-ongoing.md`). If a note is newer than the last
+     `<dataFolder>/handover-*.md` (normally the running `handover-ongoing.md`). If a note is newer than the last
      pulse of the previous session, run `ravenseat handover archive` and then `ravenseat handover now` before the report: the
      "Now" part has active tasks, review packages, open owner questions and the next command. Never read the whole note
      or `handover-archive/`; grep them only when you need an old detail.
@@ -36,12 +36,12 @@ Run these in parallel where possible:
    - branch, HEAD, commits ahead of the remote, and any leftover `index.lock`
    - every active task with commits on `queue/<id>` and an assessment: DELIVERED, WORKING, EMPTY, NO AGENT or UNCERTAIN
    - what can start now, and which owner questions unlock the most tasks
-   - the orchestrator marker (`scripts/.queue/orchestrator.json`): who was orchestrator last, ACTIVE or expired (2 h)
+   - the orchestrator marker (`<dataFolder>/orchestrator.json`): who was orchestrator last, ACTIVE or expired (2 h)
 2. `ravenseat show` (SHORT: active, startable now, counts, about 1-3k characters). The full table
    (`show --full`) only when you need the blockers per waiting task. Also `ravenseat projects`, `ravenseat qa` and
    `ravenseat external` (commits on the base branch from other sessions that are not pushed, branches outside `queue/*`,
    uncommitted files in the main tree, and collisions with owned files).
-3. Read the section "Continuous queue" in `${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md`. It is the protocol you follow.
+3. Read the section "The loop" in `${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md`. It is the protocol you follow.
 4. **Is the previous orchestrator alive?** ACTIVE marker and queue changed less than 15 min ago: probably alive.
    ACTIVE but no change for a long time: it may have hung. Two orchestrators at the same time give double starts and
    double merges. If unclear, say so and recommend that the owner stops the old one first.
@@ -94,13 +94,17 @@ Use `AskUserQuestion` with one question and these options:
 2. **Only receive what is delivered:** review and merge, but start no new tracks.
 3. **Do not start:** report only.
 
-EMPTY/UNCERTAIN tracks and owner-only questions go into the same call as extra questions (at most 4), recommendation
-first.
+EMPTY/UNCERTAIN tracks go into the same call as extra questions (at most 4), recommendation first. Owner-only
+questions go in only when nothing can run without the answer; otherwise they stay in the report (Phase 4 rule).
 
 ## Phase 4: When the owner has said yes
 
-Follow `parallel-wave` ("Continuous queue") unchanged. Specific to taking over:
+Follow `parallel-wave` ("The loop") unchanged. Specific to taking over:
 
+- **Owner questions never block:** never ask one as a blocking dialog (AskUserQuestion) while anything else can run.
+  Name each in one chat line (id, question, recommendation) and remind at the end of every round; when the owner
+  answers freely in the chat, record it with `ravenseat resolve <id> --answer "…" --by owner` (or `--choice <n>`).
+  The dialog (`/ravenseat:decide`) only when the owner asks for it, or when nothing can run without the answer.
 - **Receive first:** `ravenseat receive <id> --scratchpad <scratch>` for DELIVERED tracks (sets review, builds the review
   package and reviewer prompts, prints the merge command). Start the reviewers `receive` prints (fixed for D and D+, plus the helper agents that hit) in the SAME turn.
   Then `ravenseat merge <id>` from Bash with a long timeout: merge with the right `--wave-base`, optional migration push,
@@ -123,7 +127,7 @@ Follow `parallel-wave` ("Continuous queue") unchanged. Specific to taking over:
   `--trailer "Queue: orchestrator"`.
 - **Shared working tree:** always commit with `git commit -- <files>`, and never touch files another session has
   uncommitted.
-- **Running handover note:** keep `scripts/.queue/handover-ongoing.md` up to date after every merge and every owner
+- **Running handover note:** keep `<dataFolder>/handover-ongoing.md` up to date after every merge and every owner
   decision (active tasks with branch, worktree and prompt; review packages; open owner questions in plain language;
   decisions; scratchpad path; next command), with `ravenseat handover write --from <file>` (the whole note) or
   `--append` (a log entry) rather than editing the file by hand. Then both compaction and an emergency rotation are cheap. The note has
@@ -147,7 +151,7 @@ Follow `parallel-wave` ("Continuous queue") unchanged. Specific to taking over:
 ## Follow-up entries
 
 What we follow over time lives in the queue with a start, an end and a fixed report template, not only in the
-memory or the handover note (`scripts/.queue/follow.json`, the same lock as the queue; the rules in
+memory or the handover note (`<dataFolder>/follow.json`, the same lock as the queue; the rules in
 `lib/queueFollow.js`).
 - **Add an entry** (`ravenseat follow add --file <json>`, id `F-…`) for internal tests, variables to watch over time and
   trial periods after an owner decision (for example automatic compaction). The entry has `why`, `start` and `end`,
@@ -156,7 +160,7 @@ memory or the handover note (`scripts/.queue/follow.json`, the same lock as the 
   `ravenseat follow show <id>` and `ravenseat follow` (the list). Need more time: `ravenseat follow extend <id> --to <date>`.
 - **When the end date is reached** (the local calendar day), `ravenseat show` and `ravenseat orchestrator pulse` print "TO REPORT",
   and the pulse repeats it every round until the report is written. **Never ignore that notice:** run
-  `ravenseat follow report <id>` (writes `scripts/.queue/follow/<id>-report.md` from the template: Question, Setup,
+  `ravenseat follow report <id>` (writes `<dataFolder>/follow/<id>-report.md` from the template: Question, Setup,
   Measurements, Findings, Deviations and losses, Recommendation, Owner decision), fill in the assessment, and present
   it to the owner at the end of the round with a recommendation.
 - **The owner decision:** `ravenseat follow close <id> --decision "…"` (or `--cancelled`). The command prints the close

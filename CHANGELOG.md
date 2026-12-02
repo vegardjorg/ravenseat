@@ -7,6 +7,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Added
 - **`ravenseat setup --record` writes only the setup record (`<dataFolder>/setup.json`), and `/ravenseat:setup` runs it as its last step, so a setup done in the chat counts.** No setting: setup flag.
+- **`ravenseat orchestrator pulse` and `ravenseat receive` end with one line `N waiting on you: <ids>` while owner questions are open (oldest first, at most 10 ids), for the orchestrator to repeat in the chat.** Info line only, no setting.
 - **At receive, a GATE line whose file a test in the same delivery tests becomes a recommendation (no gate task, with the command to propose it anyway), and a gate proposal says when its file is in a git-ignored folder, so the gate would not travel with the code.** Setting `gates.testCovers` (on).
 - **The install lines in the README, the guide and INSTALL.md use project scope, the recommended default, and the guide has "Which scope?" (who gets it, which file, committed or not; moving from a global install; turning the global copy off in one project). `ravenseat setup` names the scope it runs from, and from user scope says in one INFO line that project scope is recommended.** No setting: setup output, stops nothing.
 - **The update banner, `ravenseat show` and `ravenseat doctor` build the update command from where the plugin was read: a pin-local copy gets `pin-local --refresh` from the newer copy, a project or local install `--scope project|local`; a user install keeps the plain command.** No setting: it follows the install.
@@ -203,6 +204,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Settings marks the command palette (`board.palette`) as having no effect while `board.shortcuts` is off.**
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
+- **The skills write `<dataFolder>` for the queue's files and explain it once at the top, so an agent never looks in `scripts/.queue/` when `dataFolder` says otherwise; a test keeps the literal path out.** Text only, no setting.
+- **parallel-wave, the queue skill and orchestration.md say owner questions never block: one chat line each (id, question, recommendation), a reminder at the end of every round, a free chat answer recorded with `resolve --by owner`, and the `/ravenseat:decide` dialog only on request or when nothing can run without the answer; a test keeps the sentence the same in all three.** Text only, no setting.
+- **The queue skill points to the section "The loop" in parallel-wave, not to a "Continuous queue" that does not exist, and a test checks that every section reference in the skills names a heading that exists.** Text only, no setting.
 - **The load guard lets one track start when none is running, unless free memory is below a hard floor, and the LOAD line says why.** `loadGuard.idleFloorFreeMemoryPct` `5`.
 - **`start <id> --force --scratchpad <dir>` writes the mission prompt and the SAME turn agent line with the same code as `fill --ids`, and the load guard's message names that command.** No setting: it only writes files.
 - **`add`, `fill` and start no longer warn about mission paths under a "Read also"/"Les også" or "Do NOT touch"/"Ikke rør" heading, and receive drops the new folder note when `owned_files`, `shared_patch`, `reads` or the mission covers the folder.** No setting: fewer notes, nothing stops.

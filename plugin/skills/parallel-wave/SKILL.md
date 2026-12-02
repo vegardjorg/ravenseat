@@ -9,14 +9,15 @@ You are the **orchestrator**: you plan the tracks, start the agents, review, mer
 agents only do their own track. The binding protocol for tracks is `docs/queue/mission-template.md` (copied into the
 project by the installer). Project settings (base branch, gates, optional migration flow, modules) are in
 `queue.config.json` in the project root.
+`<dataFolder>` is the `dataFolder` in `queue.config.json`, default `scripts/.queue`.
 
 ## Lite mode (`ravenseat mode` says lite)
 
 The owner chose the core loop only. Every task is class K (one `track` agent, no fixed reviewer), and the order is
 the order added (`--priority` moves a task). The loop is: `ravenseat fill --scratchpad <scratch>` and start every agent it
-lists in the same turn; on a delivery `ravenseat receive <id>`, then `ravenseat merge <id>`; owner questions as usual (present them
-with a recommendation; `ravenseat resolve`). Skip the batch queue check, reprioritising, plan entries, focus, follow-up
-entries, `external` and cost reports. The fixed rules below (push in batches, pathspec commits, no dev servers) and
+lists in the same turn; on a delivery `ravenseat receive <id>`, then `ravenseat merge <id>`; owner questions as in
+"Fixed rules" (one chat line each with a recommendation, never a blocking dialog; `ravenseat resolve`). Skip the batch
+queue check, reprioritising, plan entries, focus, follow-up entries, `external` and cost reports. The fixed rules below (push in batches, pathspec commits, no dev servers) and
 the fix-round rules still apply. Keep only the "Now" part of the handover note. New work from tracks goes in with
 `ravenseat add "<title>" --mission "<text>"`. When a round ends with only owner items left and no agent running, start
 `ravenseat wait` in the background (step 7 of the loop below) so a board answer starts the next round.
@@ -43,12 +44,17 @@ the fix-round rules still apply. Keep only the "Now" part of the handover note. 
   another session has uncommitted. The orchestrator's own commits on the base branch (not the merges) get the trailer
   `--trailer "Queue: orchestrator"` so `push-check` can tell them from other sessions' commits.
 - **No dev servers or previews from tracks.** Visual QA is the owner's; deliver a QA list.
-- **Owner questions** are collected and presented with context, pros and cons, and a clear recommendation.
+- **Owner questions never block:** never ask one as a blocking dialog (AskUserQuestion) while anything else can run.
+  Name each in one chat line (id, question, recommendation) and remind at the end of every round; when the owner
+  answers freely in the chat, record it with `ravenseat resolve <id> --answer "…" --by owner` (or `--choice <n>`).
+  The dialog (`/ravenseat:decide`) only when the owner asks for it, or when nothing can run without the answer.
+  Each one gets context, pros and cons, and a clear recommendation. `orchestrator pulse` and `receive` end with the
+  line `N waiting on you: <ids>` while questions are open: repeat it as the reminder.
 
 ## The queue
 
 Tool: `ravenseat …` (pure logic in `scripts/orchestrator/lib/`). The queue lives in
-`scripts/.queue/queue.json` in the MAIN tree (gitignored) and survives compaction and new sessions. Read it with
+`<dataFolder>/queue.json` in the MAIN tree (gitignored) and survives compaction and new sessions. Read it with
 `ravenseat show` (short by default). Main commands: `init`, `add --file|--json`, `show`, `next`, `start <id>`,
 `set <id> <status>`, `edit <id>`, `resolve <question> [--answer "…"]`, `resolutions`, `question`, `wait`, `state`
 (exit 3 = empty), `fill`, `receive`, `merge`, `cost`, `batch`, `projects`, `pick`, `deliver`, `release`, `qa`, `external`,
@@ -171,7 +177,7 @@ A failure that got past the gates once can get past them again, so a repeatable 
 The orchestrator session is compacted instead of rotated: the token cost is about the same, while rotation costs the
 owner work, and running agents belong to the session that started them. At about 300k context `hook-context.mjs`
 offers a ready `/compact` line (the PreCompact hook adds the focus). Finish the current step first. After compaction `hook-after-compact.mjs`
-injects a resume instruction and the queue state; resume without waiting. Keep `scripts/.queue/handover-ongoing.md`
+injects a resume instruction and the queue state; resume without waiting. Keep `<dataFolder>/handover-ongoing.md`
 updated after every merge and decision with `ravenseat handover write --from <file> [--append]`: decisions go to a file at once, that is the quality guard for compaction. At
 about 350k the hook sets wind-down (no new starts, exit 6) until the owner compacts.
 

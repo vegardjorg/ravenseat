@@ -1,0 +1,130 @@
+// =============================================================
+// skillPaths.test.ts: the skills name the queue's data folder and their section references the way an agent can follow.
+//
+// Why: an agent follows a skill word for word. A skill that writes `scripts/.queue/mission/<id>.md` sends it to the wrong
+// folder in a project whose `dataFolder` (queue.config.json) is something else, so every skill writes `<dataFolder>` and
+// explains it once near the top. The setup skill is left out here: it talks about choosing the folder itself.
+// The same goes for a section reference: "Read the section "X" in parallel-wave" with no heading "X" leaves the agent
+// guessing, so every reference from a skill to another skill, a plugin doc or its own text must name a heading that
+// exists (for its own text a bold lead-in counts too).
+// Last, the owner-question rule (#61): an orchestrator that asks an owner question as a blocking dialog stops the chat
+// while tracks could run. parallel-wave, the queue skill and orchestration.md carry the same rule word for word.
+// =============================================================
+import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const SKILLS = path.resolve(__dirname, '..', '..', '..', '..', 'skills');
+const skillNames = fs.readdirSync(SKILLS).filter((n) => fs.existsSync(path.join(SKILLS, n, 'SKILL.md')));
+const skill = (name: string) => fs.readFileSync(path.join(SKILLS, name, 'SKILL.md'), 'utf8');
+
+/** The one explanation line: "`<dataFolder>` is the `dataFolder` in `queue.config.json`, default `scripts/.queue`". */
+const EXPLAIN = /`<dataFolder>` is the `dataFolder` in `queue\.config\.json`, default `scripts\/\.queue`/;
+
+describe('the data folder in the skills (#30)', () => {
+  const checked = skillNames.filter((n) => n !== 'setup');
+
+  it('no skill names scripts/.queue literally, except in the explanation line', () => {
+    const bad: string[] = [];
+    for (const name of checked) {
+      skill(name).split(/\r?\n/).forEach((line, i) => {
+        if (line.includes('scripts/.queue') && !EXPLAIN.test(line)) bad.push(`${name}:${i + 1}`);
+      });
+    }
+    expect(bad).toEqual([]);
+  });
+
+  it('a skill that writes <dataFolder> explains it once, near the top', () => {
+    const bad: string[] = [];
+    for (const name of checked) {
+      const lines = skill(name).split(/\r?\n/);
+      if (!lines.some((l) => l.includes('<dataFolder>'))) continue;
+      const at = lines.map((l, i) => (EXPLAIN.test(l) ? i : -1)).filter((i) => i >= 0);
+      if (at.length !== 1 || at[0] > 25) bad.push(`${name}: explanation at ${at.map((i) => i + 1).join(',') || 'none'}`);
+    }
+    expect(bad).toEqual([]);
+  });
+});
+
+const DOCS = path.resolve(SKILLS, '..', 'docs');
+
+/** The headings of a markdown file, without the #s; with `bold` also the bold lead-ins of list items and paragraphs. */
+function headings(text: string, bold = false) {
+  const out: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const h = /^#{1,6}\s+(.*?)\s*$/.exec(line);
+    if (h) out.push(h[1].replace(/`/g, ''));
+    const b = bold ? /^\s*(?:[-*]\s+|\d+\.\s+)?\*\*([^*]+)\*\*/.exec(line) : null;
+    if (b) out.push(b[1]);
+  }
+  return out;
+}
+/** A heading "names" X when it is X, or X followed by more words ("The loop (event driven, never polling)"). */
+const names = (list: string[], x: string) => list.some((h) => h === x || h.startsWith(`${x} `) || h.startsWith(`${x}:`));
+
+/** The file a target token points to: a skill (`parallel-wave`, `/ravenseat:review`, `.../skills/x/SKILL.md`) or a
+ *  plugin doc (`docs/x.md`, `${CLAUDE_PLUGIN_ROOT}/docs/x.md`). Null for anything else (a field name, a project path). */
+function targetFile(token: string): string | null {
+  const s = /skills\/([a-z-]+)\/SKILL\.md$/.exec(token) || /^\/?(?:ravenseat:)?([a-z-]+)$/.exec(token);
+  if (s && skillNames.includes(s[1])) return path.join(SKILLS, s[1], 'SKILL.md');
+  const d = /(?:^|\/)docs\/([a-z-]+\.md)$/.exec(token);
+  if (d && !token.includes('docs/queue/') && fs.existsSync(path.join(DOCS, d[1]))) return path.join(DOCS, d[1]);
+  return null;
+}
+
+/** Every section reference in one skill: [quoted name, target file]. The forms, on text with line breaks as spaces:
+ *  - section "X" in `<target>`            - `<target>` ("X") and `<target>` ("X" in its SKILL.md)
+ *  - `<target>`, "X"                       - ("X" below), see "X" above (the skill's own text) */
+function references(name: string): Array<[string, string, boolean]> {
+  const own = path.join(SKILLS, name, 'SKILL.md');
+  const text = skill(name).replace(/\s+/g, ' ');
+  const out: Array<[string, string, boolean]> = [];
+  for (const m of text.matchAll(/section "([^"]+)" in `([^`]+)`/g)) {
+    const file = targetFile(m[2]);
+    out.push([m[1], file ?? `unresolved target ${m[2]}`, false]);
+  }
+  for (const m of text.matchAll(/`([^`]+)`(?: \(|, )"([^"]+)"/g)) {
+    const file = targetFile(m[1]);
+    if (file) out.push([m[2], file, false]);
+  }
+  // Only ("X" below), see "X" below and section "X" above: "the user chose "my own setup" above" is an answer, not a section.
+  for (const m of text.matchAll(/(?:\(|see |section )"([^"]+)" (?:below|above)\b/g)) out.push([m[1], own, true]);
+  return out;
+}
+
+describe('section references in the skills (#31)', () => {
+  it('every section reference names a heading that exists', () => {
+    const bad: string[] = [];
+    let count = 0;
+    for (const name of skillNames) {
+      for (const [x, file, sameFile] of references(name)) {
+        count++;
+        if (!fs.existsSync(file)) { bad.push(`${name}: "${x}" -> ${file}`); continue; }
+        if (!names(headings(fs.readFileSync(file, 'utf8'), sameFile), x)) {
+          bad.push(`${name}: "${x}" not a heading in ${path.relative(SKILLS, file)}`);
+        }
+      }
+    }
+    // The forms above must keep finding the references that exist today, or the check would pass on nothing.
+    expect(count).toBeGreaterThanOrEqual(5);
+    expect(bad).toEqual([]);
+  });
+});
+
+/** The rule, as it stands in all three files (line breaks count as spaces). */
+const OWNER_RULE =
+  '**Owner questions never block:** never ask one as a blocking dialog (AskUserQuestion) while anything else can run. ' +
+  'Name each in one chat line (id, question, recommendation) and remind at the end of every round; when the owner ' +
+  'answers freely in the chat, record it with `ravenseat resolve <id> --answer "…" --by owner` (or `--choice <n>`). ' +
+  'The dialog (`/ravenseat:decide`) only when the owner asks for it, or when nothing can run without the answer.';
+
+describe('owner questions never block (#61)', () => {
+  const flat = (file: string) => fs.readFileSync(file, 'utf8').replace(/\s+/g, ' ');
+  it.each([
+    ['parallel-wave', path.join(SKILLS, 'parallel-wave', 'SKILL.md')],
+    ['queue', path.join(SKILLS, 'queue', 'SKILL.md')],
+    ['orchestration.md', path.join(DOCS, 'orchestration.md')],
+  ])('%s carries the rule word for word', (_n, file) => {
+    expect(flat(file)).toContain(OWNER_RULE);
+  });
+});

@@ -11,6 +11,7 @@ Argument: **$ARGUMENTS**. The form is `<area> [<lens>]`: the area is a path, a f
 **You review and register; you never fix.** Do not change code or tests, do not start tracks, do not run `ravenseat start`,
 `set` or `fill`. Nothing is added to the queue or the plan register before the owner has answered the question in
 step 4. Background: `docs/queue/plan-register.md` (findings and plan entries) and `/ravenseat:add-to-queue` (task fields).
+`<dataFolder>` is the `dataFolder` in `queue.config.json`, default `scripts/.queue`.
 
 ## Growing your gates
 
@@ -73,7 +74,7 @@ findings numbered and take the owner's numbers. A "no" ends the review here: rec
 Run `ravenseat mode` first. Use `--by review-<YYYY-MM-DD>` (or `"added_by"` in the file) so new tasks are `proposed`; add
 `--approved` only when the owner said to approve them. Make the record entry (step 6) first, and give every task
 `"plan": "<record id>"`, so the review keeps its tasks together in `ravenseat plan get`. One JSON file for all tasks
-(`scripts/.queue/mission/review-<date>-in.json`) and `ravenseat add --file <file>`. In full mode follow `/ravenseat:add-to-queue`
+(`<dataFolder>/mission/review-<date>-in.json`) and `ravenseat add --file <file>`. In full mode follow `/ravenseat:add-to-queue`
 for class, size, `project`, `feature`, `value` and `owned_files` (a small fix can land in the batch queue; related
 one-off fixes in the same files are packed into one task). In lite mode title, mission, labels, acceptance and
 `done_when` are enough.
