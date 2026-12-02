@@ -26,8 +26,8 @@ const EXAMPLE_VALUES: Record<string, string> = {
   'gates.quick': 'shows the form of a gate list; setup fills in the project\'s own checks',
   'gates.full': 'shows the form of a gate list; setup fills in the project\'s own checks',
   architectureRules: 'one sample rule to show the form',
-  modules: 'the sample areas, worded for a new user',
-  projectModuleSuggestion: 'one sample link to show the form',
+  areas: 'the sample area, worded for a new user',
+  projectAreaSuggestion: 'one sample link to show the form',
   'loadGuard.minFreeMemoryPct': 'the default outside macOS (STANDARD is null on macOS, see queueConfig.js)',
   'loadGuard.allSlotsFreeMemoryPct': 'the default outside macOS (STANDARD is null on macOS, see queueConfig.js)',
 };

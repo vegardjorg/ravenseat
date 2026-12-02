@@ -72,11 +72,18 @@ const PARKED_STEP = 2_000_000;
 /** Longest free text in focus name and parking reason. */
 const FOCUS_MAX_TEXT = 200;
 
+/**
+ * The old example config's "no area yet" area (`modules` had { oid: 'without-module' }), which `plan modules` created as
+ * a real area. It means the same as the built-in `without-area` group, so areaFor and areaOverview read it as that
+ * (IN-8, finding #24: `areas` showed both). The stored area and the projects' links are left as they are (no data loss).
+ */
+const OLD_WITHOUT_AREA = 'without-module';
+
 /** The area a task belongs to: the project's `area`, otherwise `without-area`. Tasks never have their own area field. */
 function areaFor(o, queue) {
   const register = queue?.projects ?? {};
   const oid = register[projectFor(o, register)]?.area;
-  return typeof oid === 'string' && oid ? oid : WITHOUT_AREA;
+  return typeof oid === 'string' && oid && oid !== OLD_WITHOUT_AREA ? oid : WITHOUT_AREA;
 }
 
 /**
@@ -518,6 +525,7 @@ function scoreParts(o, tasks, now = Date.now(), register) {
 module.exports = {
   blockersWithPause,
   WITHOUT_AREA,
+  OLD_WITHOUT_AREA,
   FOCUS_REST,
   FOCUS_MAX_TEXT,
   areaFor,

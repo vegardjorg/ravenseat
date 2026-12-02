@@ -187,3 +187,63 @@ describe('the smoke test cleans up after itself (#23)', () => {
     expect(run(['projects']).out).not.toMatch(/smoke/);
   });
 });
+
+describe('one word for areas (#24, #25)', () => {
+  it('the old without-module area is the without-area group: one entry in areas', () => {
+    const q = readQueue();
+    q.areas['without-module'] = { title: 'No area yet', description: 'Projects that do not belong to an area yet' };
+    q.projects.shop.area = 'without-module';
+    writeQueue(q);
+    const out = run(['areas']).out;
+    expect(out).not.toMatch(/without-module/);
+    expect(out.match(/^without-area/gm)).toHaveLength(1);
+    // No data loss: the stored area and the project's link are left as they were.
+    expect(readQueue().areas['without-module']).toBeDefined();
+    expect(readQueue().projects.shop.area).toBe('without-module');
+    expect(L.areaFor({ project: 'shop' }, readQueue())).toBe('without-area');
+  });
+
+  it('config: areas is the key, modules is still read as the old name', () => {
+    expect(QC.STANDARD.areas.map((m: { oid: string }) => m.oid)).toEqual(['example']);
+    const k = QC.resolveOwn(QC.merge(QC.STANDARD, { modules: [{ oid: 'old', title: 'Old' }] }), {
+      modules: [{ oid: 'old', title: 'Old' }],
+    });
+    expect(k.areas).toEqual([{ oid: 'old', title: 'Old' }]);
+    const both = QC.resolveOwn(QC.merge(QC.STANDARD, { areas: [{ oid: 'new', title: 'New' }], modules: [] }), {
+      areas: [{ oid: 'new', title: 'New' }],
+      modules: [],
+    });
+    expect(both.areas).toEqual([{ oid: 'new', title: 'New' }]);
+    const sugg = QC.resolveOwn(QC.merge(QC.STANDARD, { projectModuleSuggestion: { a: 'b' } }), {
+      projectModuleSuggestion: { a: 'b' },
+    });
+    expect(sugg.projectAreaSuggestion).toEqual({ a: 'b' });
+  });
+
+  it('the example config uses areas and has no without-module area', () => {
+    const ex = JSON.parse(
+      readFileSync(join(__dirname, '..', '..', '..', '..', 'queue.config.example.json'), 'utf8'),
+    );
+    expect(ex.modules).toBeUndefined();
+    expect(ex.areas.map((m: { oid: string }) => m.oid)).toEqual(['example']);
+    expect(ex.projectAreaSuggestion).toBeDefined();
+  });
+
+  it('plan modules (old name) and plan areas never create a without-module area from an old config', () => {
+    writeConfig({ mode: 'full', modules: [{ oid: 'billing', title: 'Billing' }, { oid: 'without-module', title: 'No area yet' }] });
+    const r = run(['plan', 'modules']);
+    expect(r.code, r.error).toBe(0);
+    expect(Object.keys(readQueue().areas).sort()).toEqual(['billing', 'demo']);
+    expect(run(['plan', 'areas']).out).toMatch(/all areas exist/);
+  });
+
+  it('doctor: one INFO row naming the new key when only the old name is used', () => {
+    writeConfig({ mode: 'full', modules: [{ oid: 'billing', title: 'Billing' }] });
+    const d = run(['doctor', '--json']);
+    const rows = JSON.parse(d.out).checks.filter((c: { name: string }) => c.name === 'config');
+    expect(rows.find((c: { status: string }) => c.status === 'INFO')?.message).toMatch(/modules \(now areas\)/);
+    writeConfig({ mode: 'full', areas: [{ oid: 'billing', title: 'Billing' }] });
+    const e = JSON.parse(run(['doctor', '--json']).out).checks.filter((c: { name: string }) => c.name === 'config');
+    expect(e.some((c: { status: string }) => c.status === 'INFO')).toBe(false);
+  });
+});

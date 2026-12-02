@@ -55,8 +55,9 @@ Open `queue.config.json` in the target and fill in, asking the user where you ar
   scripts (or the equivalent for the stack) and propose them; empty lists are allowed (gates then pass trivially).
 - `migrations`: only if the project has database migrations (folder and file name pattern). Otherwise leave `folder`
   as `null`.
-- `modules`: ASK the user which areas the product has (for example "auth", "billing",
-  "mobile"). Use their answer for `modules` and `projectModuleSuggestion`.
+- `areas`: ASK the user which areas the product has (for example "auth", "billing",
+  "mobile"). Use their answer for `areas` and `projectAreaSuggestion` (old names, still read: `modules` and
+  `projectModuleSuggestion`). A project with no area needs no entry.
 - `reviewers`: reviewer agents per class. The default (`reviewer` for D, `reviewer` + `reviewer-security` for D+)
   is a good start.
 - `board.port` and `board.title`: the board's port (default 2000) and title.
@@ -87,7 +88,7 @@ node scripts/orchestrator/ravenseat.mjs plan show
 `init` creates the queue in `scripts/.queue/` (gitignored) with one example project `example` (prefix `EX-`). The smoke
 test below deletes it again; to keep it as your first project instead, run
 `node scripts/orchestrator/ravenseat.mjs project example --rename <your-id>` (it moves the id everywhere). The plan register file is created on the first `plan` write. Then run
-`node scripts/orchestrator/ravenseat.mjs plan modules` to create the modules from `queue.config.json`.
+`node scripts/orchestrator/ravenseat.mjs plan areas` to create the areas from `queue.config.json`.
 
 ## 5. Smoke test
 

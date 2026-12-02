@@ -371,13 +371,15 @@ const STANDARD = Object.freeze({
   },
   // Architecture rules written into cloud missions and the mission text (short lines, the project's own).
   architectureRules: [],
-  // The plan register modules (areas). Created with `queue.mjs plan modules`.
-  modules: [
-    { oid: 'example', title: 'Example', description: 'Example area, give it a new name or delete it' },
-    { oid: 'without-module', title: 'No fixed area', description: 'Projects that do not belong to an area yet' },
-  ],
-  // Suggested module per project id (used by `plan modules --link`).
-  projectModuleSuggestion: {},
+  // The areas of the product in the plan register. Created with `ravenseat plan areas` (old name: plan modules).
+  // Projects with no area need no entry here: they form the built-in `without-area` group (IN-8, finding #24).
+  areas: [{ oid: 'example', title: 'Example', description: 'Example area, give it a new name or delete it' }],
+  // Suggested area per project id (used by `plan areas --link`).
+  projectAreaSuggestion: {},
+  // The old names of the two keys above (IN-8, finding #25: the config said module, the CLI said area). Still read when
+  // the file has no `areas` / `projectAreaSuggestion` (resolveOwn); doctor names the new key in one INFO row.
+  modules: null,
+  projectModuleSuggestion: null,
   // Optional path to a script that backs up the plan register (`queue.mjs plan backup`).
   planBackup: null,
   // The document register: optional list of vendors/subprocessors checked against documents.
@@ -1119,6 +1121,10 @@ function resolveOwn(k, own = {}) {
   }
   // learning.idleGuardDays is the one row for the idle guard line (0x L2); the old switch off still means off.
   if (own.learning?.idleGuardInfo === false) k.learning = { ...k.learning, idleGuardDays: 0 };
+  // The old key names for the areas (IN-8): `modules` and `projectModuleSuggestion` still count when the new key is not set.
+  if (own.areas === undefined && own.modules != null) k.areas = own.modules;
+  if (own.projectAreaSuggestion === undefined && own.projectModuleSuggestion != null)
+    k.projectAreaSuggestion = own.projectModuleSuggestion;
   if (own.protectedPaths !== undefined && !Array.isArray(own.protectedPaths))
     k.protectedPaths = require('./mergeGuard.js').resolveProtectedPaths(own.protectedPaths, STANDARD.protectedPaths).list;
   return k;

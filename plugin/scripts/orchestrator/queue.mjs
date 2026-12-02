@@ -835,9 +835,9 @@
 //   node scripts/orchestrator/queue.mjs plan check [--json] [--max N]   (unregistered documents, dead paths, stale,
 //        statusDeviation, ruleDeviation, gaps, possible duplicates and capacity, and INDEX drift against the register
 //        (make-index.mjs --check, the field `index` in --json); read-only)
-//   node scripts/orchestrator/queue.mjs plan modules [--link] [--dry] [--json]   (creates modules from
-//        config().modules that are missing in areas; --link gives projects without a module the proposal in
-//        config().projectModuleSuggestion)
+//   node scripts/orchestrator/queue.mjs plan areas [--link] [--dry] [--json]   (old name: plan modules; creates the areas
+//        in config().areas (old name modules) that are missing in the queue; --link gives projects without an area the
+//        proposal in config().projectAreaSuggestion (old name projectModuleSuggestion))
 //   node scripts/orchestrator/queue.mjs plan backup [--push] [--dry]   (runs the script in config().planBackup, with
 //        QUEUE_ROOT = the project root; QUEUE_PLAN_BACKUP overrides the path. Not set up = explanation and exit 1)
 // Documents and agreements: the register `documents` in plans.json (metadata only; the text stays where it is), with

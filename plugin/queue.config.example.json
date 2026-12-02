@@ -98,12 +98,11 @@
   "architectureRules": [
     "Example rule: the UI layer never calls the database directly."
   ],
-  "_modules": "Areas of the product for the plan register (queue.mjs plan modules).",
-  "modules": [
-    { "oid": "example", "title": "Example", "description": "Example module, rename or delete it" },
-    { "oid": "without-module", "title": "No area yet", "description": "Projects that do not belong to an area yet" }
+  "_areas": "Areas of the product for the plan register (ravenseat plan areas creates them). Projects with no area need no entry: they show as without-area. Old names, still read: modules and projectModuleSuggestion.",
+  "areas": [
+    { "oid": "example", "title": "Example", "description": "Example area, rename or delete it" }
   ],
-  "projectModuleSuggestion": { "example": "example" },
+  "projectAreaSuggestion": { "example": "example" },
   "reviewers": { "K": [], "U": [], "D": ["reviewer"], "D+": ["reviewer", "reviewer-security"] },
   "_review": "Review signals: what a diff ADDS (code files only, never tests, comment lines or docs) lifts a reviewer in on top of the class. The built-ins auth, secret, url-from-data and html-sink lift reviewer-security. Per signal: enabled, reviewer, paths (helper path patterns) and words (regular expressions, case ignored), added to a built-in; a name of your own is a new signal, e.g. { \"payments\": { \"reviewer\": \"reviewer\", \"words\": [\"\\\\bstripe\\\\.charges\\\\.\"] } }. Switching a built-in off is a weakening (doctor). ravenseat helpers shows the hit rate per signal.",
   "review": { "signals": {} },

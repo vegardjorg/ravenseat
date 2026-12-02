@@ -365,7 +365,7 @@ function validateEntry(entry, ctx = {}) {
     );
   else if (!ctx.projects[entry.project]?.area)
     adv(
-      `the project ${entry.project} has no module (ravenseat project ${entry.project} --area <oid>)`,
+      `the project ${entry.project} has no area (ravenseat project ${entry.project} --area <oid>)`,
     );
 
   // Priority, category, reason and who set it.
@@ -1315,18 +1315,21 @@ function parseFieldArg(list) {
 // `queue.mjs plan modules` creates the missing ones; an existing area is never changed (the owner may have given it
 // another title). The order in the list is the order the modules are shown in.
 
-/** Modules from the configuration (an empty or invalid list gives no modules). */
+/**
+ * Areas (modules) from the configuration: `areas`, or the old name `modules` (resolveOwn in lib/queueConfig.js). An
+ * empty or invalid list gives none.
+ */
 function modules() {
-  const m = config().modules;
+  const m = config().areas;
   return Array.isArray(m) ? m.filter((x) => x && typeof x.oid === 'string') : [];
 }
 
 /**
- * Suggested module per project id (queue.config.json `projectModuleSuggestion`: { <pid>: <oid> }). Only used with
- * `queue.mjs plan modules --link`, and only for projects that do not have a module yet.
+ * Suggested area per project id (queue.config.json `projectAreaSuggestion`, old name `projectModuleSuggestion`:
+ * { <pid>: <oid> }). Only used with `plan areas --link`, and only for projects that do not have an area yet.
  */
 function projectModuleSuggestion() {
-  const f = config().projectModuleSuggestion;
+  const f = config().projectAreaSuggestion;
   return isObject(f) ? f : {};
 }
 
@@ -1338,6 +1341,9 @@ function projectModuleSuggestion() {
  */
 function modulePlan(queue, { link = false, list = modules(), proposed = projectModuleSuggestion() } = {}) {
   const areas = queue?.areas ?? {};
+  // An old config's `without-module` is the built-in `without-area` group (lib/logic/ranking.js OLD_WITHOUT_AREA): never
+  // created as an area of its own (IN-8, finding #24).
+  list = list.filter((m) => m.oid !== 'without-module');
   const newOnes = list.filter((m) => !Object.hasOwn(areas, m.oid)).map((m) => ({ ...m }));
   const exists = list.filter((m) => Object.hasOwn(areas, m.oid)).map((m) => ({
     oid: m.oid,
@@ -1347,7 +1353,8 @@ function modulePlan(queue, { link = false, list = modules(), proposed = projectM
   if (link)
     for (const [pid, p] of Object.entries(queue?.projects ?? {})) {
       const oid = Object.hasOwn(proposed, pid) ? proposed[pid] : null;
-      if (oid && !p?.area) out.push({ pid, oid });
+      // A suggestion of the old `without-module` means "no area": nothing to link.
+      if (oid && oid !== 'without-module' && !p?.area) out.push({ pid, oid });
     }
   return { newOnes, exists, link: out };
 }
@@ -1792,7 +1799,7 @@ function check(reg, queue, ctx = {}) {
         });
     }
     if (p.project && Object.hasOwn(projects, p.project) && !projects[p.project]?.area)
-      gaps.push({ id: p.id, reason: `the project ${p.project} has no module` });
+      gaps.push({ id: p.id, reason: `the project ${p.project} has no area` });
     else if (p.project && !Object.hasOwn(projects, p.project))
       gaps.push({ id: p.id, reason: `unknown project ${p.project}` });
   }
@@ -3359,7 +3366,7 @@ function lawyerPackage(reg, queue, { date = null, now = new Date() } = {}) {
     (x) => x.status === 'to-lawyer' && x.entry_priority !== 'drop',
   );
   const moduleName = (m) =>
-    queue?.areas?.[m]?.title ?? modules().find((x) => x.oid === m)?.title ?? m ?? 'No module';
+    queue?.areas?.[m]?.title ?? modules().find((x) => x.oid === m)?.title ?? m ?? 'No area';
   const l = [];
   l.push(`# Lawyer package ${day}`, '');
   l.push(

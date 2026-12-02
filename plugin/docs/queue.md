@@ -1181,7 +1181,7 @@ turns it off.
 ## Configuration
 
 Project-specific values live in `queue.config.json` at the project root (see `queue.config.example.json`): base branch,
-branch prefix, gate commands, migration folder (optional), areas (`modules`) for the plan register, board port and title,
+branch prefix, gate commands, migration folder (optional), areas (`areas`) for the plan register, board port and title,
 reviewer agents per class. Missing values fall back to safe defaults. `ravenseat settings` lists every setting by
 category with its value and default, and `ravenseat settings set <key> <value>` changes one (see Everyday commands).
 
@@ -1539,7 +1539,7 @@ hidden without a run, so it has no setting ([Reviews you run by hand](#reviews-y
 | `add.largeBatchWarn` | `5` | `ravenseat add` with at least this many tasks without a plan entry (or fewer, whose estimate is over a week at the measured pace) prints one WARNING to consider `/plans` first; tasks with `shaped` set do not count. Friction: one line. It stops nothing; `0` is off | Advanced |
 | `focus.continueWhenEmpty` | `false` | Off: the queue pauses and asks you when a focus has ended. On: it continues with the regular queue | Advanced, Full mode only |
 | `focus.restDefault` | `fill` | Outside focus: what happens to tasks outside a new focus. `fill`: they start when the focus leaves a slot free. `wait`: they do not start until the focus changes, so slots can stay empty. Only a new focus reads it (`focus set` without `--rest`, a new focus on the Focus tab); an existing focus keeps its value. `fill` is the default because `wait` can stop work without anything saying so; with `wait`, "What happens now" always says how many tasks outside the focus wait | Advanced, Full mode only |
-| `modules`, `projectModuleSuggestion`, `priorityRules`, `documentFolders`, `indexFile`, `planBackup` | see `queue.config.example.json` | Plan register structure: areas, the module link suggestion, the priority rules, document folders, the index file and the backup script (see `plan-register.md`) | Advanced, Full mode only |
+| `areas`, `projectAreaSuggestion`, `priorityRules`, `documentFolders`, `indexFile`, `planBackup` | see `queue.config.example.json` | Plan register structure: areas, the area link suggestion (old names modules and projectModuleSuggestion, still read; doctor names the new key in an INFO row), the priority rules, document folders, the index file and the backup script (see `plan-register.md`) | Advanced, Full mode only |
 | `documents.vendors`, `documents.secretsManifest`, `documents.vendorSwitches` | `[]`, `null`, `[]` | Vendors checked against documents, the file listing the vendors in use, and planned vendor switches | Advanced, Full mode only |
 | `links.addWarn` | `true` | `add` and `edit` print one `WARNING: task links` line when a task link (plan sources, `sources`, a path in `source`) is dead, its anchor finds no heading, or the file is gitignored. The task is added anyway; see [Task links](#task-links). It stops nothing, so `false` weakens no guard | Advanced |
 | `links.doctor` | `true` | `ravenseat doctor` shows one INFO row `links` with counts for open tasks: dead links, anchors without a heading, gitignored sources, private links and tasks that link to a plan or sources but have nothing to read. Only when there is a finding; counts only, never content. It stops nothing, so `false` weakens no guard | Advanced |

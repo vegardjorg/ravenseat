@@ -354,6 +354,20 @@ function checkConfig() {
   if (unknown.length)
     out.push(warn('config', `unknown key(s) ignored: ${unknown.join(', ')}`, 'check the spelling against queue.config.example.json'));
   if (!out.length) out.push(ok('config', `${path.basename(file)} parses, keys and types valid`));
+  // IN-8 (finding #25): `modules` and `projectModuleSuggestion` are the old names of `areas` and projectAreaSuggestion.
+  // Still read, so only an INFO row that names the new key; never WARN, it stops nothing.
+  const oldNames = [
+    ['modules', 'areas'],
+    ['projectModuleSuggestion', 'projectAreaSuggestion'],
+  ].filter(([old, now]) => own[old] !== undefined && own[now] === undefined);
+  if (oldNames.length)
+    out.push(
+      info(
+        'config',
+        `old key name(s) still read: ${oldNames.map(([old, now]) => `${old} (now ${now})`).join(', ')}`,
+        `rename the key(s) in ${path.basename(file)}; the value stays the same`,
+      ),
+    );
   return out;
 }
 

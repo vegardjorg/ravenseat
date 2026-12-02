@@ -150,9 +150,10 @@ export function planCheck(json) {
   }
 }
 /**
- * `plan modules [--link] [--dry] [--json]`: creates modules (config().modules) that are missing in `areas`;
- * existing ones are not changed. With --link, projects without a module get the proposal in config().projectModuleSuggestion (logged, undone
- * with queue.mjs undo). --dry shows what would have happened.
+ * `plan areas [--link] [--dry] [--json]` (old name `plan modules`): creates the areas in config().areas (old key
+ * `modules`) that are missing in the queue's `areas`; existing ones are not changed. With --link, projects without an
+ * area get the proposal in config().projectAreaSuggestion (logged, undone with queue.mjs undo). --dry shows what would
+ * have happened.
  */
 export function planModules(json) {
   const link = a.includes('--link');
@@ -199,7 +200,7 @@ export function planModules(json) {
   if (!dry && !empty && undoHint()) console.log(undoHint());
   if (!link)
     console.log(
-      'Projects are linked with ravenseat plan modules --link (proposed) or ravenseat project <pid> --area <oid>.',
+      'Projects are linked with ravenseat plan areas --link (proposed) or ravenseat project <pid> --area <oid>.',
     );
 }
 /**

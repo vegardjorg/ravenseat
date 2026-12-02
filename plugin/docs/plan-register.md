@@ -25,7 +25,8 @@ undo. Each write keeps the previous good copy in `plans.json.prev`; when `plans.
 
 - `project` (required): must exist (`ravenseat projects`; create with `ravenseat project <pid> --title "…"`). It links
   the entry to queue tasks in the same project. The area comes from the project: `ravenseat project <pid>
-  --area <oid>`, with the areas from `modules` in `queue.config.json` (`ravenseat plan modules` creates them).
+  --area <oid>`, with the areas from `areas` in `queue.config.json` (`ravenseat plan areas` creates them; the old
+  names `modules` and `plan modules` still work). A project with no area is in the built-in `without-area` group.
 - `priority`: `now`, `owner` (the owner must decide), `later` or `drop` (dropped). Categories such as
   `security`, `for-prod` (before production) and `important` explain why.
 - `maturity`: from `idea` to a plan that is ready to become queue tasks.

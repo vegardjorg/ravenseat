@@ -57,8 +57,12 @@ const SECTION_UNLINKED = { oid: 'unlinked', title: 'Not linked to a plan entry' 
  * @param {{ oid: string, title: string }[]} [modules] default: queuePlan.modules()
  */
 function sections(modules = P.modules()) {
+  // Entries whose project has no area land in `without-module` (sectionFor). The config no longer lists that area
+  // (IN-8), so the section is added when it is missing; an empty section is never written.
+  const noArea = modules.some((m) => m.oid === 'without-module') ? [] : [{ oid: 'without-module', title: 'No area yet' }];
   return [
     ...modules.map((m) => ({ oid: m.oid, title: m.title })),
+    ...noArea,
     SECTION_CROSS_CUTTING,
     SECTION_UNLINKED,
   ];

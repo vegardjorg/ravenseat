@@ -36,8 +36,8 @@
 //                  (lib/settingsView.js); it is never hidden, and no default or behavior follows from it. A parent in
 //                  another group is named in the explanation (the registry test checks it, and that there are no cycles).
 //
-// INTERNAL lists keys in STANDARD that are not settings a person changes (today only board.updateCheck, the old name of
-// updates.check that is still read). QUEUE_ONLY lists the queue.json
+// INTERNAL lists keys in STANDARD that are not settings a person changes (old names that are still read:
+// board.updateCheck for updates.check, modules and projectModuleSuggestion for areas and projectAreaSuggestion). QUEUE_ONLY lists the queue.json
 // keys that have no counterpart in STANDARD. The coverage test (lib/__tests__/settingsRegistry.test.ts) fails when a key
 // in STANDARD, a limit, a cloud setting, a board switch or a module has no row.
 //
@@ -120,7 +120,9 @@ const CATEGORIES = Object.freeze([
 /** Keys in STANDARD that are not settings (none today; a key goes here only with a comment saying why). */
 // board.updateCheck: the old name of updates.check (0u3). Still read (false turns the check off), but not shown as a
 // setting of its own, so the board and `ravenseat settings` show one switch.
-const INTERNAL = Object.freeze(['board.updateCheck']);
+// modules and projectModuleSuggestion: the old names of areas and projectAreaSuggestion (IN-8). Still read when the new
+// key is not set (lib/queueConfig.js resolveOwn), and doctor names the new key in an INFO row; one row each, the new name.
+const INTERNAL = Object.freeze(['board.updateCheck', 'modules', 'projectModuleSuggestion']);
 
 /** queue.json keys with no counterpart in STANDARD (the limits are checked against LIMIT_NAME and LIMIT_EXTRA instead). */
 const QUEUE_ONLY = Object.freeze(['guidance', 'checksPanel.mode', 'checksPanel.marker']);
