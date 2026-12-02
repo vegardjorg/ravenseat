@@ -126,6 +126,12 @@ const ROWS = Object.freeze([
     'When the review after a fix round reports no HIGH and no MEDIUM, that reviewer\'s open HIGH and MEDIUM items from ' +
     'earlier rounds are closed as fixed at the tip it reviewed, with a finding log row each. LOWs stay open. Off: they ' +
     'stay open until review-item --commit closes them.'),
+  // IN-10b #48: on by default, since it stops nothing and costs no tokens; without it the follow-up track returns the
+  // items in files it does not own as "not my file".
+  row('reviewItems.ownFiles', 'push', 'onoff', 'A follow-up task owns its items\' files',
+    'When review items are placed in a task (--task, --batch, --defer-all-L), each file their file:line names is added ' +
+    'to its owned_files. A file another active task owns is not added but named, and a started task gets a line ' +
+    'instead. Off: owned_files stay as they were.'),
   row('review.requireFindings', 'push', 'onoff', 'Merge needs the chosen reviews',
     'Merge stops when a reviewer chosen for the class has not reported FINDINGS after the review package, or reports H>0. ' +
     'The owner can merge past it with --allow-unreviewed, which is logged.', {

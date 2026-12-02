@@ -468,13 +468,76 @@ function findingLines(items) {
   return items.map((x) => `- ${x.key} ${x.file ? `${x.file}${x.line != null ? `:${x.line}` : ''}` : '(no file)'}: ${x.text}`);
 }
 
+/** An item's file as a repo-relative path (slashes, no "./"), or null for none, an absolute path or one with "..". */
+function itemFile(x) {
+  const f = String(x?.file ?? '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^(\.\/)+/, '');
+  if (!f || f === '-' || /^([a-z]:)?\//i.test(f) || f.split('/').includes('..')) return null;
+  return f;
+}
+
+/** Does an owned_files entry cover the path (a folder ends with "/")? The merge guard's rule (lib/mergeGuard.js). */
+const coversPath = (entry, p) => {
+  const e = String(entry ?? '').trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+  return !!e && (e.endsWith('/') ? p.startsWith(e) : p === e);
+};
+
+/** Is the files-to-owned_files step on (reviewItems.ownFiles, default true)? Only an explicit false turns it off. */
+const ownFilesOn = (config) => config?.reviewItems?.ownFiles !== false;
+
+/**
+ * IN-10b #48: what to add to a task's owned_files when review items are placed in it (a new or extended batch task,
+ * or --task). Every file the items name that the task does not own yet is `missing`; of those, a file another ACTIVE
+ * task owns (running, review or picked: lib/mergeGuard.js foreignOwners) is left out and named in `foreign`, since two
+ * tasks owning one file is the owner's call. A started task's owned_files are locked (lib/doneCheck.js lockStarted):
+ * nothing is added (`locked`), and the line names the files for the owner. The task the items came from (`source`)
+ * does not count as another owner: it is in review with the very files its reviewers named. Pure.
+ * Why: the follow-up task owned only the first track's files, and its track returned the other items as "not my file",
+ * one of them a real bug. Friction: none (no stop, no tokens); a warning line when a file is left out.
+ * @returns {{ add: string[], missing: string[], foreign: { path: string, owner: string }[], locked: boolean }}
+ */
+function ownedPlan(target, items, tasks, source = null) {
+  const owned = Array.isArray(target?.owned_files) ? target.owned_files : [];
+  const missing = [...new Set((items ?? []).map(itemFile).filter(Boolean))].filter((p) => !owned.some((e) => coversPath(e, p)));
+  const locked = missing.length > 0 && require('./doneCheck.js').lockStarted(target);
+  const foreign = locked
+    ? []
+    : require('./mergeGuard.js').foreignOwners(
+        missing,
+        { id: target?.id, owned_files: owned },
+        (tasks ?? []).filter((t) => t?.id !== source),
+        { sharedPatchCollides: true },
+      );
+  const out = new Set(foreign.map((f) => f.path));
+  return { add: locked ? [] : missing.filter((p) => !out.has(p)), missing, foreign, locked };
+}
+
+/** The warning lines for a plan (empty when every file was added). */
+function ownedLines(targetId, plan, cli = 'ravenseat') {
+  const lines = [];
+  if (plan?.locked && plan.missing?.length)
+    lines.push(
+      `WARNING: ${targetId} has started, so its owned_files are locked and the items' files were not added: ` +
+        `${plan.missing.join(', ')}. The owner can widen them: ${cli} edit ${targetId} --json '{"owned_files":[...]}' --by owner.`,
+    );
+  for (const f of plan?.foreign ?? [])
+    lines.push(
+      `WARNING: ${f.path} is owned by ${f.owner} (active), so it was not added to ${targetId}'s owned_files. ` +
+        `The owner decides: add it after ${f.owner} is merged, or move the item.`,
+    );
+  return lines;
+}
+
 /**
  * The batch task for findings from one task (--batch, --defer-all-L): class K, low value, in the batch queue in full
- * mode (lite has none), owning the files the findings name. The text is the reviewers', so the mission says it is data.
- * @param {{ source: object, items: object[], id: string, lite: boolean }} x
+ * mode (lite has none), owning the files the findings name (`owned`, from ownedPlan, when the caller checked them
+ * against the other tasks). The text is the reviewers', so the mission says it is data.
+ * @param {{ source: object, items: object[], id: string, lite: boolean, owned?: string[] }} x
  */
-function batchTask({ source, items, id, lite }) {
-  const files = [...new Set(items.map((x) => x.file).filter(Boolean))];
+function batchTask({ source, items, id, lite, owned = null }) {
+  const files = Array.isArray(owned) ? owned : [...new Set(items.map(itemFile).filter(Boolean))];
   return {
     id,
     title: plain(`Review rest from ${source.id}: ${items.length} deferred finding(s)`, 100),
@@ -565,6 +628,10 @@ module.exports = {
   reportsOf,
   gateLines,
   logInput,
+  itemFile,
+  ownFilesOn,
+  ownedPlan,
+  ownedLines,
   batchTask,
   bonusText,
   nextBatchId,

@@ -359,7 +359,9 @@ const STANDARD = Object.freeze({
   // says so. Lite turns it off unless the file sets it, since a first try should not meet a new hard stop.
   // deltaClose (IN-10 #41): a review after a fix round with H=0 and M=0 closes that reviewer's earlier H and M items as
   // "fixed <tip>"; false leaves them for review-item --commit.
-  reviewItems: { stop: true, deltaClose: true },
+  // ownFiles (IN-10b #48): a task that review items are placed in owns their files; a file another active task owns
+  // is named instead. false leaves owned_files as they were.
+  reviewItems: { stop: true, deltaClose: true, ownFiles: true },
   // Optional migration flow (e.g. database migrations that must be numbered and pushed after merge).
   // With folder = null everything to do with migrations is turned off (no number blocks, no push in merge).
   migrations: {

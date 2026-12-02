@@ -271,6 +271,45 @@ describe('the batch mission', () => {
   });
 });
 
+describe('the files of the items in owned_files (IN-10b #48)', () => {
+  const item = (file: string | null, line: number | null = 1) => ({ key: `k-${file}`, file, line });
+
+  it('items from two tracks give both files, deduplicated and repo-relative; a file already owned is not added again', () => {
+    const target = { id: 'A-RV1', status: 'waiting', owned_files: ['lib/A.ts'] };
+    const plan = R.ownedPlan(target, [item('lib/A.ts'), item('lib\\B.ts', 3), item('./lib/B.ts', 9), item(null), item('/abs/x.ts')], []);
+    expect(plan).toEqual({ add: ['lib/B.ts'], missing: ['lib/B.ts'], foreign: [], locked: false });
+    expect(R.ownedLines('A-RV1', plan)).toEqual([]);
+    // A folder the task owns covers the file under it.
+    expect(R.ownedPlan({ ...target, owned_files: ['lib/'] }, [item('lib/B.ts')], []).add).toEqual([]);
+  });
+
+  it('a file another active task owns is left out and named; a started task gains nothing and says so', () => {
+    const tasks = [
+      { id: 'C', status: 'running', owned_files: ['src/c.ts'] },
+      { id: 'W', status: 'waiting', owned_files: ['lib/w.ts'] },
+    ];
+    const target = { id: 'A-RV1', status: 'waiting', owned_files: [] };
+    const plan = R.ownedPlan(target, [item('src/c.ts'), item('lib/w.ts')], tasks);
+    expect(plan.add).toEqual(['lib/w.ts']);
+    expect(plan.foreign).toEqual([{ path: 'src/c.ts', owner: 'C' }]);
+    const lines = R.ownedLines('A-RV1', plan);
+    expect(lines.join('\n')).toMatch(/src\/c\.ts is owned by C/);
+    expect(lines.join('\n')).toMatch(/owner/);
+    // A started task's owned_files are locked (lib/doneCheck.js): nothing is added, and the line says which files.
+    const started = R.ownedPlan({ ...target, status: 'running' }, [item('lib/w.ts')], tasks);
+    expect(started).toMatchObject({ add: [], locked: true, missing: ['lib/w.ts'] });
+    expect(R.ownedLines('A-RV1', started).join('\n')).toMatch(/started.*lib\/w\.ts/);
+    // The task the items came from is in review with its own files: it is not another owner.
+    expect(R.ownedPlan(target, [item('src/c.ts')], tasks, 'C')).toMatchObject({ add: ['src/c.ts'], foreign: [] });
+  });
+
+  it('a new batch task owns the files the planner left in', () => {
+    const items = [item('lib/A.ts'), item('src/c.ts')];
+    const t = R.batchTask({ source: { id: 'A' }, items, id: 'A-RV1', lite: false, owned: ['lib/A.ts'] });
+    expect(t.owned_files).toEqual(['lib/A.ts']);
+  });
+});
+
 describe('catchable_by from the FINDING line to the finding log row (GF-3)', () => {
   it('the item and the log input carry it; an item without it has none', () => {
     const text = [
