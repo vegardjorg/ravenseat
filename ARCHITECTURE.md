@@ -186,7 +186,11 @@ The hooks are in `plugin/hooks/hooks.json`. They decide only on what Claude Code
 
 **Where it only helps.** The command guard reads a command string. `plugin/docs/guide.md` ("Guarantees and limits")
 lists what it cannot read: the contents of a script an agent runs (`bash x.sh`, an `npm run` script), and commands built
-from string pieces inside an interpreter. A blocked command can often be written another way. The write guard covers the
+from string pieces inside an interpreter. A blocked command can often be written another way. Inside a command line
+the guard (`lib/shellCommands.js`) reads through shell keywords, wrappers and escaped quotes, treats a command word built
+at run time (a variable, `$( )`, backticks, `& (gcm git)`) next to a push word and an encoded PowerShell command as a
+push, and fails closed on any other part it cannot read in a line that may push (ask in the main session, deny for a
+queue agent). The write guard covers the
 file tools, not a Bash redirect. Failures have two levels. An internal error inside a hook (a module that does not
 load, a rule that throws) fails open, because a bug in a guard must not stop normal work; the push guard still denies a
 forced push, a branch delete and `--mirror` through `lib/pushGuardFallback.js`. When the guard process itself fails
