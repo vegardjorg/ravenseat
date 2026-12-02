@@ -849,8 +849,11 @@ ravenseat review-item <id> --defer-all-L                   # every open LOW that
 A rejection takes one of the codes `false-positive`, `pre-existing`, `duplicate` or `wont-fix`, plus one sentence. A
 finding marked `mechanical` or `before-merge` belongs to this merge, so it can only be fixed or rejected; a line that
 could not be read can only be rejected, after reading the report. `--batch` and `--defer-all-L` add to an open task
-labelled `review-rest` in the same project, or make one (`<id>-RV<n>`, class K, low value, the batch queue in Full
-mode). The finding text goes into that task as data, never as instructions.
+labelled `review-rest` in the same project, or make one (`<project>-RV<n>`, or `<feature>-RV<n>` without a project,
+`<id>-RV<n>` without either; class K, low value, the batch queue in Full mode). Its title names every source track, and
+it owns the files the items name (`reviewItems.ownFiles`). The finding text goes into that task as data, never as
+instructions. When only the batch queue is left, `show` names the next step (`batch pack`, or `edit <id> --json
+'{"batched":false}'` to start one alone).
 
 Each close writes one row in the finding log (`findings.jsonl`) with the disposition, so the log can count
 what reviewers find and what is done about it; a LOW or an `other` finding is logged but not counted. Closing is logged

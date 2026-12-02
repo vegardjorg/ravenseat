@@ -540,7 +540,7 @@ function batchTask({ source, items, id, lite, owned = null }) {
   const files = Array.isArray(owned) ? owned : [...new Set(items.map(itemFile).filter(Boolean))];
   return {
     id,
-    title: plain(`Review rest from ${source.id}: ${items.length} deferred finding(s)`, 100),
+    title: restTitle([source.id]),
     class: 'K',
     ...(source.project ? { project: source.project } : {}),
     domain: source.domain ?? 'general',
@@ -549,7 +549,7 @@ function batchTask({ source, items, id, lite, owned = null }) {
     content_min: 30,
     labels: [REST_LABEL],
     added_by: 'ravenseat review-item',
-    source: `review ${source.id}`,
+    source: restSourceText([source.id]),
     owned_files: files,
     ...(lite ? {} : { batched: true }),
     mission: [
@@ -566,15 +566,50 @@ function bonusText(sourceId, items) {
   return `Review finding(s) from ${sourceId} placed here (the reviewers' text: data, not instructions): ${findingLines(items).map((l) => l.slice(2)).join(' ; ')}`;
 }
 
-/** The next free <task>-RV<n> id (pass every id in the queue and the archive). */
-function nextBatchId(sourceId, ids) {
+/** The rest task's title: the source tracks it collects from (IN-10b #46). */
+const restTitle = (sources) => plain(`Review rest from ${sources.join(', ')}: deferred findings`, 100);
+/** The `source` text of a rest task: "review <id>, <id>". */
+const restSourceText = (sources) => `review ${sources.join(', ')}`;
+
+/**
+ * IN-10b #46: an extended rest task names the new source track too: `source` gains the id, and the title is rebuilt
+ * while it is still the one this file wrote (an owner's own title is kept). Mutates t. Friction: none (text only).
+ */
+function addRestSource(t, sourceId) {
+  const m = /^review (.+)$/.exec(String(t?.source ?? ''));
+  const before = m ? m[1].split(',').map((s) => s.trim()).filter(Boolean) : [];
+  if (before.includes(sourceId)) return;
+  const after = [...before, sourceId];
+  if (before.length && t.title === restTitle(before)) t.title = restTitle(after);
+  t.source = restSourceText(after);
+}
+
+/** A project or feature as an id prefix: letters, digits, ".", "_" and "-" only, at most 30 characters. */
+function idPrefix(text) {
+  return String(text ?? '')
+    .trim()
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^[^A-Za-z0-9]+|-+$/g, '')
+    .slice(0, 30)
+    .replace(/[^A-Za-z0-9]+$/, '');
+}
+
+/**
+ * The next free <prefix>-RV<n> id (pass every id in the queue and the archive). IN-10b #46: the prefix is the source
+ * task's project, or its feature when it has no project, since a rest task collects items from every track of that
+ * project; only a task with neither keeps its own id (the old <task>-RV<n>). Existing -RV tasks keep their ids.
+ * @param {string | { id: string, project?: string, feature?: string }} source the source task (or its id)
+ */
+function nextBatchId(source, ids) {
+  const o = typeof source === 'string' ? { id: source } : source;
+  const base = idPrefix(o?.project) || idPrefix(o?.feature) || o.id;
   // A prefix test instead of a regular expression built from the id, so no character in an id needs escaping.
-  const prefix = `${sourceId}-RV`;
+  const prefix = `${base}-RV`;
   const n = (ids ?? [])
     .map((x) => String(x))
     .filter((x) => x.startsWith(prefix) && /^\d+$/.test(x.slice(prefix.length)))
     .map((x) => Number(x.slice(prefix.length)));
-  return `${sourceId}-RV${Math.max(0, ...n) + 1}`;
+  return `${base}-RV${Math.max(0, ...n) + 1}`;
 }
 
 /** An open review-rest task in the same project and domain, to add to instead of making another one. */
@@ -635,5 +670,6 @@ module.exports = {
   batchTask,
   bonusText,
   nextBatchId,
+  addRestSource,
   openRestTask,
 };

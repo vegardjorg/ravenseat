@@ -229,8 +229,9 @@ function toBatch(id, keys) {
   let target = existing?.id ?? null;
   let warnings = [];
   if (!target) {
+    // IN-10b #46: named after the project (or the feature), since it collects items from every track there.
     target = RI.nextBatchId(
-      id,
+      o0,
       q0.tasks.map((x) => x.id),
     );
     // IN-10b #48: the new task owns the items' files, except one another active task owns (named, the owner decides).
@@ -253,6 +254,8 @@ function toBatch(id, keys) {
       const t = queue.tasks.find((x) => x.id === target);
       // IN-10b #48: an extended rest task gains the new items' files (the first track's files were all it owned).
       if (t && own) warnings = ownItemFiles(t, keys.map((k) => RI.findItem(o, k).item), queue.tasks, id);
+      // IN-10b #46: the title and source name this track too, so the task does not read as the first track's alone.
+      if (t) RI.addRestSource(t, id);
       const err = t
         ? L.addToBonus(
             t,

@@ -556,6 +556,24 @@ describe('the board and the statistics', () => {
   });
 });
 
+describe('the next step when only the batch queue is left (IN-10b #46)', () => {
+  /* eslint-disable-next-line @typescript-eslint/no-require-imports */
+  const B = require('../logic/batch.js') as { batchOnlyLine: (q: Queue, o?: { pid?: string | null }) => string | null };
+
+  it('names batch pack or edit --json batched false, and says nothing while other work is left', () => {
+    const one = { tasks: [up('A-RV1', { batched: true }), up('A', { status: 'done' })] };
+    expect(B.batchOnlyLine(one)).toMatch(/edit A-RV1 --json '\{"batched":false\}'/);
+    expect(B.batchOnlyLine(one)).not.toMatch(/batch pack/);
+    const two = { tasks: [up('A-RV1', { batched: true }), up('B-RV1', { batched: true })] };
+    expect(B.batchOnlyLine(two)).toMatch(/batch pack A-RV1 B-RV1 --id <new-id>/);
+    const ready = { tasks: [up('X', { batched: true, content_min: 50 }), up('Y', { batched: true, content_min: 45 })] };
+    expect(B.batchOnlyLine(ready)).toMatch(/batch pack --auto --execute/);
+    // Other work waiting or running: the loop has something to start, so no line.
+    expect(B.batchOnlyLine({ tasks: [...one.tasks, up('W')] })).toBeNull();
+    expect(B.batchOnlyLine({ tasks: [up('W')] })).toBeNull();
+  });
+});
+
 describe('queue.mjs batch (against a copy of the queue)', () => {
   const QUEUE_MJS = join(__dirname, '..', '..', 'queue.mjs');
   let folder: string;
@@ -607,6 +625,16 @@ describe('queue.mjs batch (against a copy of the queue)', () => {
     expect(r.out).toMatch(/BATCH_QUEUE: 2 task\(s\), 95 content minutes/);
     expect(r.out).toMatch(/K +95 \/ 90–120 min .*READY FOR PACKING/);
     expect(r.out).toContain('VA-1');
+  });
+
+  it('show names the next step when only the batch queue is left (IN-10b #46)', () => {
+    expect(run(['show']).out).not.toMatch(/only the batch queue is left/);
+    const q = readQueue();
+    for (const o of q.tasks) if (!o.batched) o.status = 'done';
+    writeFileSync(join(folder, 'queue.json'), JSON.stringify(q));
+    const r = run(['show']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toMatch(/NEXT: only the batch queue is left.*batch pack --auto --execute/);
   });
 
   it('add rejects batched for D+ and for an open owner question; the whole file is rejected', () => {

@@ -210,6 +210,37 @@ function batchGroups(queue) {
   return out;
 }
 
+/** The statuses of work the loop still has outside the batch queue (something to start, build or merge). */
+const LIVE_STATUSES = ['waiting', 'running', 'review', 'picked'];
+
+/**
+ * IN-10b #46: the next step for `show` when only the batch queue is left (null otherwise). A batched task never starts
+ * alone, so a lone review-rest task sat there with nothing saying what to do. A ready group: `batch pack --auto
+ * --execute`; two or more in one class: `batch pack <ids> --id <new-id>`; and always `edit <id> --json
+ * '{"batched":false}'` to start one alone. Friction: none (one line in show, no stop, no tokens), so no setting.
+ * @param {object} queue
+ * @param {{ pid?: string|null, cli?: string }} [opt] pid: only that project (show --project)
+ */
+function batchOnlyLine(queue, { pid = null, cli = 'ravenseat' } = {}) {
+  const groups = batchGroups(queue).filter((g) => !pid || g.pid === pid);
+  if (!groups.length) return null;
+  const register = queue?.projects ?? {};
+  const live = (queue?.tasks ?? []).some(
+    (o) =>
+      LIVE_STATUSES.includes(o.status) &&
+      !inBatchQueue(o) &&
+      !isExternalRow(o) &&
+      (!pid || projectFor(o, register) === pid),
+  );
+  if (live) return null;
+  if (groups.some((g) => g.ready))
+    return `NEXT: only the batch queue is left: ${cli} batch pack --auto --execute packs the ready group(s) into tracks.`;
+  const packable = groups.find((g) => !g.invalid && g.count >= 2);
+  const first = groups[0].tasks[0].id;
+  const pack = packable ? `${cli} batch pack ${packable.tasks.map((t) => t.id).join(' ')} --id <new-id> packs them into one track, or ` : '';
+  return `NEXT: only the batch queue is left, and it does not start alone: ${pack}${cli} edit ${first} --json '{"batched":false}' starts ${first} alone.`;
+}
+
 /** A new, free id for a package: the project's first prefix + "S<n>" (A-S1), otherwise BATCH-<n>. */
 function batchId(pid, register, used) {
   const pre = register?.[pid]?.prefixes?.[0];
@@ -433,6 +464,7 @@ module.exports = {
   SMALL_LOW_VALUE,
   smallTaskError,
   batchGroups,
+  batchOnlyLine,
   batchId,
   batchSuggestion,
   batchPack,

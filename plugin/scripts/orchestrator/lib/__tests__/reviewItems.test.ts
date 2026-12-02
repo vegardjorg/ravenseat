@@ -310,6 +310,29 @@ describe('the files of the items in owned_files (IN-10b #48)', () => {
   });
 });
 
+describe('the follow-up task name (IN-10b #46)', () => {
+  it('a new rest task is named after the project, or the feature without one, and the source id only without either', () => {
+    expect(R.nextBatchId({ id: 'GM-2', project: 'GM' }, ['GM-2', 'GM-RV1'])).toBe('GM-RV2');
+    expect(R.nextBatchId({ id: 'X-1', feature: 'Error handling' }, [])).toBe('Error-handling-RV1');
+    expect(R.nextBatchId({ id: 'A' }, ['A-RV1'])).toBe('A-RV2');
+    // The old call with an id string still works.
+    expect(R.nextBatchId('A', [])).toBe('A-RV1');
+  });
+
+  it('the title names the source tracks, and an extension adds the new one; a title the owner changed is kept', () => {
+    const t = R.batchTask({ source: { id: 'GM-2', project: 'GM' }, items: [], id: 'GM-RV1', lite: false });
+    expect(t.title).toBe('Review rest from GM-2: deferred findings');
+    const ext = { ...t };
+    R.addRestSource(ext, 'GM-3');
+    R.addRestSource(ext, 'GM-3');
+    expect(ext.title).toBe('Review rest from GM-2, GM-3: deferred findings');
+    expect(ext.source).toBe('review GM-2, GM-3');
+    const own = { ...t, title: 'My own title' };
+    R.addRestSource(own, 'GM-4');
+    expect(own).toMatchObject({ title: 'My own title', source: 'review GM-2, GM-4' });
+  });
+});
+
 describe('catchable_by from the FINDING line to the finding log row (GF-3)', () => {
   it('the item and the log input carry it; an item without it has none', () => {
     const text = [

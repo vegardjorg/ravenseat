@@ -388,6 +388,8 @@ describe('the follow-up task owns the files of its items (IN-10b #48)', () => {
     expect(d2.all).toContain(`placed in ${restId}`);
     expect(p.find(restId).owned_files).toEqual(['lib/A.ts', 'lib/B.ts']);
     expect(d2.all).toMatch(/src\/c\.ts is owned by C/);
+    // IN-10b #46: the title names both source tracks.
+    expect(p.find(restId).title).toBe('Review rest from A, B: deferred findings');
   });
 });
 
