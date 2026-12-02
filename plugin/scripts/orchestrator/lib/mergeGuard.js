@@ -333,8 +333,13 @@ const isDependencyFile = (p) => isDependencyName(norm(p).toLowerCase().split('/'
  * Assess a diff against the task's ownership.
  * @param {{ changes: { status: string, paths: string[] }[], ownedFiles?: string[], sharedPatch?: string[],
  *           migrBlock?: string | null, migrations?: { folder?: string|null, filePattern?: string } | null,
- *           protectedPaths?: string[], allowGuard?: boolean, dependencyFiles?: string }} input
- * @returns {{ violations: { path: string, reason: string }[], drift: string[], unlisted: string[], warned: string[], stop: boolean, overridden: boolean }}
+ *           protectedPaths?: string[], allowGuard?: boolean, dependencyFiles?: string, mode?: string }} input
+ *   mode: config().mergeGuard.mode. "stop" (default) stops on every protected path; "warn" puts a protected path outside
+ *   the floor in guardWarned instead (a warning, no stop). Friction: the stop needs --allow-guard per merge; warn is the
+ *   off switch, a weakened guard doctor names. The floor (CORE_PROTECTED) and the migration rule stop in both modes: the
+ *   floor carries the switches themselves, so a track can never merge a change to them on a warning.
+ * @returns {{ violations: { path: string, reason: string }[], drift: string[], unlisted: string[], warned: string[],
+ *   guardWarned: { path: string, reason: string }[], stop: boolean, overridden: boolean }}
  */
 function assessGuard({
   changes,
@@ -345,6 +350,7 @@ function assessGuard({
   protectedPaths = defaultProtected(),
   allowGuard = false,
   dependencyFiles = 'stop',
+  mode = 'stop',
 }) {
   const owned = [...(ownedFiles || []), ...(sharedPatch || [])].map(norm).filter(Boolean);
   const hasOwnership = owned.length > 0 || Boolean(migrBlock);
@@ -354,6 +360,7 @@ function assessGuard({
   const drift = [];
   const unlisted = [];
   const warned = [];
+  const guardWarned = [];
   const seen = new Set();
   for (const e of changes || []) {
     const move = (e.status === 'R' || e.status === 'C') && e.paths.length === 2;
@@ -369,7 +376,7 @@ function assessGuard({
         let reason = "protected path, not in the task's owned_files/shared_patch";
         if (move && e.status === 'R')
           reason += i === 1 ? ` (renamed from ${e.paths[0]})` : ` (renamed to ${e.paths[1]})`;
-        violations.push({ path: p, reason });
+        (mode === 'warn' && !isProtected(p, []) ? guardWarned : violations).push({ path: p, reason });
       } else if (!migrBlock && (protectedPaths || []).length > 0 && isMigrationPath(p, migrations)) {
         // A migration changes a database, so it never goes in with an ordinary task. An empty list turns the guard off.
         violations.push({ path: p, reason: 'migration file, and the task has no migration block and does not own it' });
@@ -381,6 +388,7 @@ function assessGuard({
     drift,
     unlisted,
     warned,
+    guardWarned,
     stop: violations.length > 0 && !allowGuard,
     overridden: violations.length > 0 && Boolean(allowGuard),
   };
@@ -394,7 +402,7 @@ function ownerNotes(out) {
   const notes = [];
   let inNote = false;
   for (const line of String(out ?? '').split(/\r?\n/)) {
-    if (/^(WARNING (ownership drift|dependency file)|NOTE )/.test(line)) {
+    if (/^(WARNING (ownership|dependency file|protected path)|NOTE )/.test(line)) {
       notes.push(line);
       inNote = true;
     } else if (inNote && line.startsWith('  ')) notes.push(line);

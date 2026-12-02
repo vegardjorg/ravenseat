@@ -129,6 +129,16 @@ const ROWS = Object.freeze([
       whyNot: 'The review becomes optional, and a forgotten reviewer is not noticed.',
       changes: 'Merge goes on without checking for the reviews; the findings that exist are still recorded.',
     }),
+  // Friction: a PARTIAL delivery stops the merge (cli/merge/mergeChecks.mjs) until a finished receive or --allow-partial
+  // per merge. On by default: the track itself said it is unfinished. Off merges it with a WARNING; the task stays in review.
+  row('merge.partialStop', 'push', 'onoff', 'Merge stops on a PARTIAL delivery',
+    'Merge stops when the last receive was a PARTIAL delivery; --allow-partial goes past it once, logged. Off: merge ' +
+    'goes on with a WARNING line, and the task stays in review until a finished delivery.', {
+      weakens: offWeakens,
+      protects: 'Unfinished work going into the base branch without anyone deciding it should.',
+      whyNot: 'The track said the work is not done, and no gates ran on a PARTIAL delivery at receive.',
+      changes: 'A PARTIAL delivery is merged with only a warning. Doctor will report it.',
+    }),
   row('push.ciWatch', 'push', 'choice', 'CI watch after push',
     'off, or github: after a batch push the CI runs are followed, and a failure gives a fix task.',
     { choices: ['off', 'github'] }),

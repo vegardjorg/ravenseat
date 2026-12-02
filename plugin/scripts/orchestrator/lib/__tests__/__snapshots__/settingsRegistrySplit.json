@@ -381,7 +381,7 @@
   ["limits.spinMin","8f2da07368ae87eb"],
   ["gates.quick","412336febb3f1f15"],
   ["gates.full","500019442999acc2"],
-  ["maxFixRounds","bf46aac26c0c0e5e"],
+  ["maxFixRounds","1f9b9ef463156cea"],
   ["fixPlateau","653f89671d59afa6"],
   ["fixRound.continueWithinMin","3bd586c7c25b80ef"],
   ["fixRound.continueMaxContextK","60a961d8c8081b9a"],

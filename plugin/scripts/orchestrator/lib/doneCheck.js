@@ -248,10 +248,16 @@ function doneCheckReport({ id, command, cwd, step, run, tip = null }) {
   ].join('\n');
 }
 
-/** The cap for the task: its own max_fix_rounds, else config().maxFixRounds, else 3. */
+/**
+ * The cap for the task: its own max_fix_rounds, else config().maxFixRounds, else 3.
+ * Friction: at the cap the task becomes an owner question (exit 8). maxFixRounds null (`settings set maxFixRounds none`;
+ * "off" is read the same way) is no cap, Infinity: the queue never asks. The default stays 3; a task's own
+ * max_fix_rounds still wins. Not a guard (it bounds cost, it protects no file), so no weakens.
+ */
 function maxFixRoundsFor(o, cfg = {}) {
   if (Number.isInteger(o?.max_fix_rounds) && o.max_fix_rounds >= 0) return o.max_fix_rounds;
   const c = cfg?.maxFixRounds;
+  if (c === null || c === 'off') return Infinity;
   return Number.isInteger(c) && c >= 0 ? c : DEFAULT_MAX_FIX_ROUNDS;
 }
 

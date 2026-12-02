@@ -211,14 +211,19 @@ export async function mergeChecks() {
     // The owner rows the task relies on, against the owner log (owner decision B2): a row written into queue.json some
     // other way stops here, before any step.
     stopOnOwnerRows(id, `${CLI} merge ${id} again`);
-    if (o.delivered_partial && !a.includes('--allow-partial'))
+    // Friction: a PARTIAL delivery stops the merge until a finished receive or --allow-partial per merge.
+    // merge.partialStop false (default true, a weakened guard doctor names) merges it with one WARNING line instead; the
+    // task still stays in review (afterMerge reads delivered_partial), so nothing of the task is marked done.
+    const partialStop = CONFIG.merge?.partialStop !== false;
+    if (o.delivered_partial && partialStop && !a.includes('--allow-partial'))
       die(
         `STOP: ${id} is not merged. Its last receive was a PARTIAL delivery: unfinished, and no gates ran on it. Next: ${CLI} resume ${id} --reason context${L.openBlockOf(o)?.code === 'track-question' ? ' --answer "<text>"' : ''}, then ${CLI} receive ${id}. ` +
           `On the owner's word only: ${CLI} merge ${id} --allow-partial (logged as "partial-overridden"). Nothing was done.`,
       );
     if (o.delivered_partial) {
       logTime(id, 'partial-overridden', `tip ${String(trackTip).slice(0, 12)}`);
-      console.log(`WARNING: --allow-partial: merging ${id}, which the track itself called unfinished; logged as "partial-overridden".`);
+      const why = partialStop ? '--allow-partial' : 'merge.partialStop off';
+      console.log(`WARNING: ${why}: merging ${id}, which the track itself called unfinished; logged as "partial-overridden".`);
     }
     // The secret scan at receive (H5): a hit stops the merge until a clean receive. The record on the task decides (an
     // open secret-found block too, when the record was removed by hand); --allow-secret is the owner's, logged.
@@ -255,7 +260,11 @@ export async function mergeChecks() {
         }
       }
       const refused = QS.denyReason({ files: changed, cfg: CONFIG, cache, cli: CLI });
-      if (refused)
+      // Friction: this stops the merge with no override flag. share.trackingGuard "warn" (default "stop", the same key the
+      // push guard reads; a weakened guard doctor names) prints the same reason as one WARNING line and the merge goes on.
+      if (refused && CONFIG.share?.trackingGuard === 'warn')
+        console.log(`WARNING: share.trackingGuard warn: ${id} is merged anyway. ${refused}`);
+      else if (refused)
         die(
           `STOP: ${id} is not merged. ${refused} The commits are the track's: a fix round takes the file out of its branch ` +
             `(${CLI} resume ${id} --reason fix), then ${CLI} receive ${id}. Nothing was done.`,
@@ -361,15 +370,18 @@ export async function mergeChecks() {
     if (skip) console.log(`Done command green at ${String(tipNow).slice(0, 12)} (${skip}); not run again.`);
     else {
       const check = runDoneCommand(o, { branch, scratch, step: 'merge' });
-      if (check.record.tampered)
-        die(GB.tamperedMessage({ what: 'the done command', reason: check.record.tamper_reason, ravenseat: CLI, again: `${CLI} merge ${id}` }));
-      edit((queue) => {
-        const x = queue.tasks.find((y) => y.id === id);
-        x.done_check = check.record;
-        if (!check.ok) L.openBlock(x, 'gate-red', { note: `done command red before merge (exit ${check.run.exit ?? '?'})` });
-        return null;
-      });
-      if (!check.ok) doneCommandRed(id, check, { scratch });
+      // null: doneCheck.enabled is off (runDoneCommand said so); nothing ran, nothing to record.
+      if (check) {
+        if (check.record.tampered)
+          die(GB.tamperedMessage({ what: 'the done command', reason: check.record.tamper_reason, ravenseat: CLI, again: `${CLI} merge ${id}` }));
+        edit((queue) => {
+          const x = queue.tasks.find((y) => y.id === id);
+          x.done_check = check.record;
+          if (!check.ok) L.openBlock(x, 'gate-red', { note: `done command red before merge (exit ${check.run.exit ?? '?'})` });
+          return null;
+        });
+        if (!check.ok) doneCommandRed(id, check, { scratch });
+      }
     }
   }
   return {

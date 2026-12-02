@@ -49,7 +49,10 @@ export const GE_MODE = require('./lib/gateEvidence.js').modeOf(CONFIG);
  * accepts it or takes it out. The first use records the rows there are as the baseline. Mode off does not check.
  */
 export function stopOnOwnerRows(id, again) {
-  if (GE_MODE === 'off') return;
+  // Friction: a row the owner log does not know stops receive and merge until `owner-log accept` (exit 1). Before
+  // ownerLog.check, the only way out was gateEvidence.mode off, which also drops ravenseat's own gate evidence.
+  // ownerLog.check false (default true; a weakened guard doctor names) skips only this check, the gates still run.
+  if (GE_MODE === 'off' || CONFIG.ownerLog?.check === false) return;
   const OL = require('./lib/ownerLog.js');
   // The first use's baseline goes through the store (saveOwnerLog), never past an open store journal (fix round jrn-r2).
   // Read under the queue lock (rest4): a store commit that stopped part way is finished first, so the check never reads
@@ -105,6 +108,12 @@ export function runDoneCommand(o, { branch, scratch, step }) {
   const GX = require('./lib/gitExecSurface.js');
   const command = typeof o.done_when === 'string' ? o.done_when.trim() : '';
   if (!command) return null;
+  // Friction: the done command runs at receive and again before merge (wall time; red = a fix round). doneCheck.enabled
+  // false (default true; a weakened guard doctor names) runs it nowhere, for every task; one line says it was skipped.
+  if (CONFIG.doneCheck?.enabled === false) {
+    console.log(`Done command of ${o.id} not run at ${step}: doneCheck.enabled is off.`);
+    return null;
+  }
   const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
   const cwd = val('--done-cwd')
     ? path.resolve(val('--done-cwd'))

@@ -46,6 +46,7 @@ function setup(config: Record<string, unknown> = {}) {
     QUEUE_GIT: repo,
     QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
     QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+    QUEUE_LOAD: 'free=100,cpu=5', // a free machine, so a start without --force is not stopped by the load guard
   } as NodeJS.ProcessEnv;
   delete env.QUEUE_SCRATCHPAD;
   delete env.QUEUE_SESSION;
@@ -58,7 +59,7 @@ function setup(config: Record<string, unknown> = {}) {
     return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
   };
   const tasks = () => (JSON.parse(fs.readFileSync(queueFile, 'utf8')) as { tasks: Record<string, unknown>[] }).tasks;
-  return { run, tasks };
+  return { run, tasks, repo };
 }
 
 const dTask = (extra: Record<string, unknown> = {}) => ({
@@ -123,6 +124,23 @@ describe('the checks before a task starts, at add and start', () => {
     expect(r.out).toMatch(/estimate \d+ min \(size not set, a guess\)/);
     expect(r.out).toContain('WARNING: D1: the mission names paths');
     expect(r.out).toContain('WARNING: D1: class D with no owned_files');
+  });
+
+  it('start.uncommittedCheck: an owned file uncommitted in the main tree refuses start by default; false starts it (off switch)', () => {
+    const k = { id: 'K1', title: 'A small task', domain: 'docs', class: 'K', value: 5, content_min: 90, mission: 'Edit README.md.', owned_files: ['README.md'] };
+    for (const off of [false, true]) {
+      const p = setup(off ? { start: { uncommittedCheck: false } } : {});
+      expect(p.run('add', '--json', JSON.stringify(k)).code).toBe(0);
+      fs.writeFileSync(path.join(p.repo, 'README.md'), 'changed by another session\n');
+      const r = p.run('start', 'K1');
+      if (off) {
+        expect(r.error).not.toContain('uncommitted in the main tree');
+        expect(r.code, r.error).toBe(0);
+      } else {
+        expect(r.code).not.toBe(0);
+        expect(r.error).toContain('file README.md is uncommitted in the main tree');
+      }
+    }
   });
 
   it('with the settings off, add says nothing and stores 30 as before', () => {

@@ -68,6 +68,15 @@ function adapterFor(o) {
 }
 
 /** `ravenseat next` (the usage is at the top of queue.mjs). */
+/**
+ * The main tree's uncommitted paths for the start rules (next, start, fill). Friction: a task that owns such a file is
+ * skipped by next and fill and refused by start (only --force goes past it). start.uncommittedCheck false (default true;
+ * not a guard, it only protects another session's unsaved work) gives an empty list, so nothing is skipped or refused.
+ */
+function uncommittedForStart() {
+  return CONFIG.start?.uncommittedCheck === false ? [] : uncommittedPaths();
+}
+
 export function cmdNext() {
   const queue = read();
   // Budget guard: over the daily budget nothing is proposed (exit 4, so a loop does not take it for "empty queue").
@@ -83,7 +92,7 @@ export function cmdNext() {
   if (guard) die(guard.message, guard.code);
   const b = L.budgetGuard(queue, usage);
   // Tasks that own an uncommitted file in the main tree are skipped (another session is working in the file).
-  const uncommitted = uncommittedPaths();
+  const uncommitted = uncommittedForStart();
   // Tasks waiting on an intake triage verdict (lib/queueTriage.js) are left out; fill prints their triage step.
   const triage = triageState(queue, { uncommitted });
   // With the load: fewer slots under load (lib/loadSlots.js), and the line says why.
@@ -152,7 +161,7 @@ export function cmdStart() {
   // The usage is read before the lock (the log is large enough that this should not happen with the queue file locked). The same applies to
   // git status (uncommitted files in the main tree).
   const usage = dailyUsageFor(read());
-  const uncommitted = uncommittedPaths();
+  const uncommitted = uncommittedForStart();
   const load = a.includes('--force') ? null : measureLoad();
   // One load row per start (cli/events.mjs), before the guards can stop it, so a stop (exit 7) is recorded too.
   logLoad({ command: 'start', queue: read(), load });
@@ -280,7 +289,7 @@ export function cmdFill() {
   if (identity.refused)
     console.log(`WARNING: ravenseat merge will refuse this git identity (${identity.ident || 'none'}): a test or missing address would end up in every merge commit. Fix it now: ${GI.IDENTITY_FIX}`);
   const usage = dailyUsageFor(read());
-  const uncommitted = uncommittedPaths();
+  const uncommitted = uncommittedForStart();
   // Measured before the lock; --over-load (the owner's word) overrides the load guard.
   const load = a.includes('--over-load') ? null : measureLoad();
   // One load row per fill (before the load guard can stop it with exit 7), and the pushes made since the last fill
@@ -683,7 +692,8 @@ export function cmdResume() {
         `FIX-ROUND CAP: ${id} has had ${cap.used} fix round(s) (cap ${cap.max}); no new round is started by the queue.\n` +
           `Owner question ${cap.questionId} registered (ravenseat question; blocker owner-question). Ask the owner at the end of the ` +
           `round. The owner's answer allows one more round: ravenseat resolve ${cap.questionId} --answer "…", then ` +
-          `ravenseat resume ${id} --reason fix again. A higher cap: ravenseat edit ${id} --json '{"max_fix_rounds": N}'.`,
+          `ravenseat resume ${id} --reason fix again. A higher cap: ravenseat edit ${id} --json '{"max_fix_rounds": N}'; ` +
+          'no cap for any task: ravenseat settings set maxFixRounds none.',
       );
       process.exit(8);
     }

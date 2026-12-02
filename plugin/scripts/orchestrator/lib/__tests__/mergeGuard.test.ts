@@ -185,6 +185,26 @@ describe('protected paths (the default list)', () => {
   });
 });
 
+describe('assessGuard mode (mergeGuard.mode, off switch)', () => {
+  it('warn: a protected path outside the floor is a warning, no stop; the default still stops', () => {
+    const changes = changed('vitest.config.ts', 'src/x.ts');
+    expect(assessGuard({ changes, ownedFiles: ['src/x.ts'] }).stop).toBe(true);
+    const r = assessGuard({ changes, ownedFiles: ['src/x.ts'], mode: 'warn' });
+    expect(r.stop).toBe(false);
+    expect(r.violations).toEqual([]);
+    expect(r.guardWarned.map((b) => b.path)).toEqual(['vitest.config.ts']);
+  });
+  it('warn: the floor (the files that carry the switches) still stops', () => {
+    const r = assessGuard({ changes: changed('.claude/settings.json', 'queue.config.json'), mode: 'warn' });
+    expect(r.violations.map((b) => b.path)).toEqual(['.claude/settings.json', 'queue.config.json']);
+    expect(r.stop).toBe(true);
+  });
+  it('ownerNotes keeps the warn lines of both guards', () => {
+    const out = 'WARNING protected path (A): 1 file(s)\n  x\nWARNING ownership (A): 1 file(s)\n  y\nother';
+    expect(ownerNotes(out)).toEqual(['WARNING protected path (A): 1 file(s)', '  x', 'WARNING ownership (A): 1 file(s)', '  y']);
+  });
+});
+
 describe('assessGuard', () => {
   it('stops a settings.json change without ownership', () => {
     const r = assessGuard({ changes: changed('.claude/settings.json', 'src/x.ts'), ownedFiles: ['src/x.ts'] });
@@ -455,6 +475,54 @@ describe('merge-track.mjs in a temporary repo', () => {
       const ok = run();
       expect(ok.status, ok.stderr).toBe(0);
       expect(ok.stdout + ok.stderr).not.toContain('OWNERSHIP');
+      expect(g('rev-parse', 'HEAD')).not.toBe(head);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('ownership.foreignStop warn: a file another active task owns is a WARNING line, and the merge goes on', () => {
+    const { repo, g, data, run } = setup();
+    try {
+      fs.writeFileSync(
+        path.join(data, 'queue.json'),
+        JSON.stringify({
+          tasks: [
+            { id: 'A', status: 'review', branch: 'queue/A', owned_files: ['.claude/'], shared_patch: [] },
+            { id: 'B', status: 'running', branch: 'queue/B', owned_files: ['a.txt'] },
+          ],
+        }),
+      );
+      fs.writeFileSync(path.join(repo, 'no-config.json'), JSON.stringify({ ownership: { foreignStop: 'warn' } }));
+      const head = g('rev-parse', 'HEAD');
+      const ok = run();
+      expect(ok.status, ok.stderr).toBe(0);
+      expect(ok.stdout).toMatch(/WARNING ownership \(A\): 1 file\(s\) another active task owns/);
+      expect(ok.stdout).toMatch(/a\.txt\s+\(owned by B\)/);
+      expect(g('rev-parse', 'HEAD')).not.toBe(head);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('mergeGuard.mode warn: a protected path outside the floor is a WARNING line; a floor path still stops', () => {
+    const { repo, g, data, run } = setup();
+    try {
+      // The track's .claude/settings.json is in the floor: it still stops with exit 4 under warn.
+      fs.writeFileSync(path.join(repo, 'no-config.json'), JSON.stringify({ mergeGuard: { mode: 'warn' } }));
+      const head = g('rev-parse', 'HEAD');
+      expect(run().status).toBe(4);
+      expect(g('rev-parse', 'HEAD')).toBe(head);
+      // a.txt made protected by the project list (not the floor), .claude/ owned: a warning, and the merge goes on.
+      fs.writeFileSync(
+        path.join(data, 'queue.json'),
+        JSON.stringify({ tasks: [{ id: 'A', branch: 'queue/A', owned_files: ['.claude/'], shared_patch: [] }] }),
+      );
+      fs.writeFileSync(path.join(repo, 'no-config.json'), JSON.stringify({ protectedPaths: ['a.txt'], mergeGuard: { mode: 'warn' } }));
+      const ok = run();
+      expect(ok.status, ok.stderr).toBe(0);
+      expect(ok.stdout).toMatch(/WARNING protected path \(A\): 1 file\(s\)/);
+      expect(ok.stdout).toMatch(/^ {2}a\.txt/m);
       expect(g('rev-parse', 'HEAD')).not.toBe(head);
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });

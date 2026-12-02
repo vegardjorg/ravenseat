@@ -118,8 +118,16 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Doctor and `pulse-check --include-owner` show who holds a gate queue slot and who waits.** Display only, no setting.
 - **test:changed gives vitest fewer workers and 120 s timeouts on a busy machine, so load gives fewer false reds.** `testChanged.adaptLoad` `true`.
 - **`ravenseat store` lists the data folder's state files from one register, doctor names unknown entries and orphaned tmp files, and `store sweep --tmp [--dry]` removes the orphans on request.** Display and an explicit command, no setting.
+- **Merge on a PARTIAL delivery can warn instead of stop (the task still stays in review).** `merge.partialStop` `true`; off is a weakened guard.
+- **The merge stop on a commit that tracks a queue data folder file or a private path can warn instead.** `share.trackingGuard` `stop` (the same key as the push side); warn is a weakened guard.
+- **The merge stop on a protected path the task does not own can warn instead; the floor (queue config, `.claude/`, git hooks, `CLAUDE*.md`) and migrations still stop.** `mergeGuard.mode` `stop`; warn is a weakened guard.
+- **The merge stop on a file another active task owns can warn instead; receive still names the files.** `ownership.foreignStop` `stop`; warn is a weakened guard.
+- **The owner row check at receive and merge has its own switch, so it can be turned off without dropping the gate evidence.** `ownerLog.check` `true`; off is a weakened guard.
+- **The done command can be switched off for every task at once (receive and merge say it was skipped).** `doneCheck.enabled` `true`; off is a weakened guard.
+- **The start rule that holds back a task owning a file uncommitted in the main tree can be switched off (next, fill and start).** `start.uncommittedCheck` `true`.
 ### Changed
 - **`gateEvidence.mode` `off` now also means no full gate is required for a push: the push guard no longer asks and push-check no longer blocks on a missing one.**
+- **The fix-round cap can be switched off: `maxFixRounds` none (null) means the queue never turns a task into an owner question; a task's own `max_fix_rounds` still wins.**
 - **Missions and fix rounds state requirements, not who checks them: the acceptance block no longer names the gap reviewer, and a test keeps reviewer framing and pressure phrases out of agent-facing texts.** No setting (a repo test).
 - **The mission tells a track to commit as soon as the quick gates are green, before any clean-up, so a working state is never lost.** Mission text only.
 - **Shorter mission template and track agents: repeated protected-path lists, a tautological glossary and stale rationale are cut; every binding rule stays.** Text only.

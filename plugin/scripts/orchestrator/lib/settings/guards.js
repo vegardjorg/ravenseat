@@ -318,6 +318,30 @@ const ROWS = Object.freeze([
     'Track and review agents may not read auto-loaded files again, or large and long files whole. Off: no read denial ' +
     'and no read hint; private paths closed with "read": false stay closed.',
     { protects: 'One agent filling its context with a file it already has or a file read whole.' }),
+  // Friction: a protected path the task does not own stops the merge (exit 4) until --allow-guard per merge. Stop by
+  // default (hooks, settings and test configs run code or switch checks off). Warn merges with a WARNING block; the floor
+  // (lib/mergeGuard.js CORE_PROTECTED: the queue config, .claude/, git hooks, CLAUDE*.md) and migrations still stop.
+  row('mergeGuard.mode', 'files', 'choice', 'Merge stops on protected paths',
+    'A merge that changes a protected path the task does not own: stop (exit 4; --allow-guard goes past it once, logged) ' +
+    'or warn (a WARNING block in the merge output, and the merge goes on). The floor and migrations stop in both.', {
+      choices: ['stop', 'warn'],
+      weakens: rankWeakens(['stop', 'warn']),
+      protects: 'A track changing hooks, settings, agents or test configs that its task does not own.',
+      whyNot: 'These files run code with your rights or switch checks off, and a warning is easy to miss.',
+      changes: 'Such a change is merged with only a warning (the floor still stops). Doctor will report it.',
+    }),
+  // Friction: a merge that changes a file another active task owns stops (exit 4) until --allow-guard per merge
+  // (merge-track.mjs; ownership.sharedPatchCollides only decides what shared_patch covers). Stop by default: that task
+  // builds on the file now. Warn merges with a WARNING block; receive still names the files (OWNERSHIP line).
+  row('ownership.foreignStop', 'files', 'choice', 'Merge stops on files another task owns',
+    'A merge that changes a file another active task (running, in review or picked) owns: stop (exit 4; --allow-guard ' +
+    'goes past it once, logged) or warn (a WARNING block in the merge output, and the merge goes on).', {
+      choices: ['stop', 'warn'],
+      weakens: rankWeakens(['stop', 'warn']),
+      protects: 'A merge changing a file under a task that is building on it right now.',
+      whyNot: 'The other task then works on a file that changed under it, and its own merge may undo this change.',
+      changes: 'Such a change is merged with only a warning. Doctor will report it.',
+    }),
   row('readGuard.agentTypes', 'files', 'list', 'More guarded agent types',
     'More agent types the read guard applies to (tracks and reviewers are always included).'),
   row('readGuard.autoLoaded', 'files', 'list', 'Auto-loaded files',

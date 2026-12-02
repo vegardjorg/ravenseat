@@ -463,4 +463,43 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
     expect(p.run('merge', 'C', '--without-fill').code).toBe(0);
     expect(p.find('C')?.status).toBe('done');
   });
+
+  it('merge.partialStop false: no stop, the merge goes in with a WARNING and the task stays in review (off switch)', () => {
+    const p = project();
+    const tip = p.track('A', { 'a.txt': 'from A\n' });
+    patch(p.folder, 'A', markPartial);
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', merge: { partialStop: false } }));
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.error).toBe('');
+    expect(m.code).toBe(0);
+    expect(p.contains(tip)).toBe(true);
+    expect(m.out).toMatch(/WARNING: merge\.partialStop off/);
+    expect(p.find('A')).toMatchObject({ status: 'review', delivered_partial: true });
+  });
+});
+
+describe('share.trackingGuard: the merge side of the data folder and private file stop (off switch)', () => {
+  const config = (p: { folder: string }, extra: Record<string, unknown>) =>
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', privatePaths: ['notes.md'], ...extra }));
+
+  it('default stop: a track that commits a private file is not merged', () => {
+    const p = project();
+    const tip = p.track('A', { 'notes.md': 'mine\n' });
+    config(p, {});
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code).not.toBe(0);
+    expect(m.error).toContain('notes.md');
+    expect(p.contains(tip)).toBe(false);
+  });
+
+  it('warn: the merge goes on and the same reason is one WARNING line', () => {
+    const p = project();
+    const tip = p.track('A', { 'notes.md': 'mine\n' });
+    config(p, { share: { trackingGuard: 'warn' } });
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.error).toBe('');
+    expect(m.code).toBe(0);
+    expect(m.out).toMatch(/WARNING: share\.trackingGuard warn: .*notes\.md/);
+    expect(p.contains(tip)).toBe(true);
+  });
 });

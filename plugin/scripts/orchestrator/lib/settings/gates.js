@@ -30,8 +30,9 @@ const ROWS = Object.freeze([
       protects: 'Broken code merged into the base branch, since receive and merge run these commands before it goes in.',
     }),
   row('maxFixRounds', 'gates', 'integer', 'Fix rounds before an owner question',
-    'At this many fix rounds a task becomes an owner question instead of another round.',
-    { protects: 'A task that loops through fix rounds without end instead of coming to you.' }),
+    'At this many fix rounds a task becomes an owner question instead of another round. none = no cap, never asks.',
+    // Friction: the cap stops the rounds with an owner question (exit 8). none (null) turns it off; not a guard, so no weakens.
+    { protects: 'A task that loops through fix rounds without end instead of coming to you.', nullable: true }),
   row('fixPlateau', 'gates', 'onoff', 'Ask when a fix round stalls',
     'Before a fix round, ask when the previous one committed nothing or the check fails the same way.'),
   row('fixRound.continueWithinMin', 'gates', 'integer', 'Continue the agent for a fix round (minutes)',
@@ -42,6 +43,16 @@ const ROWS = Object.freeze([
     'A run of the task\'s done command that takes longer is red.'),
   row('doneCheck.tailLines', 'gates', 'integer', 'Done command output lines kept',
     'How many of the last output lines are kept for the fix brief (only the tail, so early secrets are not copied).'),
+  // Friction: the done command runs at receive and again before merge (wall time; red = a fix round). On by default: a
+  // task's done_when is its own acceptance test. Off runs it nowhere, for every task (before, only per task done_when).
+  row('doneCheck.enabled', 'gates', 'onoff', 'Run the done command',
+    'Receive and merge run a task\'s done command (done_when) in the track\'s worktree; red is a fix round. Off: it is ' +
+    'not run anywhere, and receive and merge say so in one line.', {
+      weakens: offWeakens,
+      protects: 'A task merged as done although its own done command fails.',
+      whyNot: 'The done command is the task\'s acceptance test; without it a track\'s DONE is taken at its word.',
+      changes: 'No done command runs at receive or merge. Doctor will report it.',
+    }),
   row('gates.precheck', 'gates', 'list', 'Precheck',
     'The fail-fast checks before the full gate. Empty = the standard checks the project has; [] = no precheck.'),
   row('gates.precheckBudgetSec', 'gates', 'integer', 'Precheck budget (seconds)',
@@ -127,6 +138,18 @@ const ROWS = Object.freeze([
   row('gateEvidence.external', 'gates', 'list', 'External checks that count',
     'The GitHub check names (workflow or job) whose green run on the same commit counts as the full gate in mode ' +
     'external. Empty = none counts, and the full gate runs here.'),
+  // Friction: an owner row the owner log does not know stops receive and merge (cli/merge/evidence.mjs) until
+  // `owner-log accept`. On by default (a track could write an owner answer it never got). Off skips only that check;
+  // before, the only way out was gateEvidence.mode off, which also drops the gate evidence. Here, not under Tests and
+  // evidence (at its cap of 25 rows): it sits next to gateEvidence.mode, which also switches it off.
+  row('ownerLog.check', 'gates', 'onoff', 'Check owner rows against the owner log',
+    'Receive and merge stop when a task relies on an owner row (an answer, edit or approval) that no ravenseat command ' +
+    'recorded; ravenseat owner-log accept <id> --by owner confirms it. Off: no check; the gates still run.', {
+      weakens: offWeakens,
+      protects: 'A track writing an owner answer or approval into queue.json that you never gave.',
+      whyNot: 'Without the check, a row in the queue file counts as your word whoever wrote it.',
+      changes: 'Owner rows in queue.json are believed as they are at receive and merge. Doctor will report it.',
+    }),
   row('baseGate.enabled', 'gates', 'choice', 'Base gate after merge',
     'After a merge the base branch\'s new tip is checked; a red base stops further merges until it is green again.', {
       choices: ['auto', true, false],

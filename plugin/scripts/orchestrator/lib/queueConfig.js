@@ -114,10 +114,14 @@ const STANDARD = Object.freeze({
   // rows are not checked. external: the check names (workflow or job names) that count; [] = none counts.
   // A project with empty gates.quick and gates.full runs nothing under own anyway; off then only drops the owner row check.
   gateEvidence: { mode: 'own', external: [] },
+  // The owner row check alone (lib/ownerLog.js, cli/merge/evidence.mjs): true = receive and merge stop on an owner row
+  // the owner log does not know; false = no check, the gates still run. gateEvidence.mode off also skips it. A weakened guard.
+  ownerLog: { check: true },
   // The done command (task field `done_when`, lib/doneCheck.js): `receive` and `merge` run it in the track's worktree.
   // timeoutSec = the time budget per run (a run over it is red); tailLines = how many of the last output lines are kept
   // for the fix brief (only the tail, so a secret printed early in a long run is not copied around).
-  doneCheck: { timeoutSec: 600, tailLines: 40 },
+  // enabled false = the done command runs nowhere (a weakened guard); receive and merge say so in one line.
+  doneCheck: { enabled: true, timeoutSec: 600, tailLines: 40 },
   // The base gate (lib/baseHealth.js): after `ravenseat merge` the base branch's new tip is checked in the main checkout and the
   // verdict recorded per tip; a red base stops further merges until a fix task makes it green. enabled: "auto" (on when
   // there are commands), true or false. commands: null = the quick gates (then the merge step's own gates run is the
@@ -261,6 +265,7 @@ const STANDARD = Object.freeze({
   identity: { allow: [] },
   // The fix-round cap per task (`resume --reason fix`, also the one receive starts after a red done command). At the cap
   // the task becomes an owner question instead of another round. The task field `max_fix_rounds` overrides it.
+  // null (settings set maxFixRounds none) = no cap: the queue never asks (lib/doneCheck.js maxFixRoundsFor).
   maxFixRounds: 3,
   // The fix-round plateau (lib/fixPlateau.js): before a fix round, the owner is asked when the previous fix round
   // committed nothing or the check fails the same way as before it. false = off (only the cap stops the rounds).
@@ -326,7 +331,18 @@ const STANDARD = Object.freeze({
   // task waiting and the merge's ownership check (lib/mergeGuard.js foreignOwners) stops a patch of a file another
   // active task owns. false = as before: shared_patch is compared only with shared_patch, and a task's own shared_patch
   // covers the path at merge. Turning it off is a weakened guard (doctor names it).
-  ownership: { sharedPatchCollides: true },
+  // foreignStop: a merge that changes a file another active task owns: "stop" (exit 4 until --allow-guard) or "warn"
+  // (a WARNING block in the merge output, merge-track.mjs). Warn is a weakened guard.
+  ownership: { sharedPatchCollides: true, foreignStop: 'stop' },
+  // Merge on a PARTIAL delivery (cli/merge/mergeChecks.mjs): partialStop true = stop until a finished receive or
+  // --allow-partial; false = merge with a WARNING, the task stays in review. Turning it off is a weakened guard.
+  merge: { partialStop: true },
+  // The merge guard's protected path stop (lib/mergeGuard.js assessGuard): mode "stop" = exit 4 until --allow-guard;
+  // "warn" = a WARNING block and the merge goes on. The floor (CORE_PROTECTED) and migrations stop in both. A weakened guard.
+  mergeGuard: { mode: 'stop' },
+  // A task that owns a file uncommitted in the main tree (cli/run.mjs): uncommittedCheck true = next and fill skip it and
+  // start refuses it (only --force); false = git status is not read for this. Not a guard.
+  start: { uncommittedCheck: true },
   // Shared config blocks parallel tracks break each other on (routes, registries, DI, i18n, feature flags), with the
   // protectedPaths rules. No task owns one; an agreed change goes in the task field hotspot_patch (one task at a time),
   // otherwise the track writes a wiring spec and the orchestrator makes the change. The merge guard stops an unagreed

@@ -174,6 +174,17 @@ describe('the fix-round cap', () => {
     expect(DC.maxFixRoundsFor({ max_fix_rounds: 0 }, { maxFixRounds: 5 })).toBe(0);
   });
 
+  it('maxFixRounds none (null) is no cap, the owner question never comes; the task field still wins (off switch)', () => {
+    expect(DC.maxFixRoundsFor({}, { maxFixRounds: null })).toBe(Infinity);
+    expect(DC.fixCap({ id: 'A', resumed: fix(12) }, { resolved: [] }, { maxFixRounds: null })).toMatchObject({
+      reached: false,
+      allowed: true,
+    });
+    expect(DC.maxFixRoundsFor({ max_fix_rounds: 2 }, { maxFixRounds: null })).toBe(2);
+    // The default is still the cap of 3.
+    expect(DC.fixCap({ id: 'A', resumed: fix(3) }, { resolved: [] }, {})).toMatchObject({ reached: true, allowed: false });
+  });
+
   it('below the cap a round is allowed; at the cap only with the resolved question for that round', () => {
     expect(DC.fixCap({ id: 'A', resumed: fix(2) }, {}, {})).toMatchObject({ used: 2, max: 3, reached: false, allowed: true });
     const at = DC.fixCap({ id: 'A', resumed: fix(3) }, { resolved: [] }, {});
