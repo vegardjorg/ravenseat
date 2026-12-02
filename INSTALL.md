@@ -84,8 +84,9 @@ node scripts/orchestrator/ravenseat.mjs show
 node scripts/orchestrator/ravenseat.mjs plan show
 ```
 
-`init` creates the queue in `scripts/.queue/` (gitignored) with one example project `example` (prefix `EX-`); rename it
-with `node scripts/orchestrator/ravenseat.mjs project`. The plan register file is created on the first `plan` write. Then run
+`init` creates the queue in `scripts/.queue/` (gitignored) with one example project `example` (prefix `EX-`). The smoke
+test below deletes it again; to keep it as your first project instead, run
+`node scripts/orchestrator/ravenseat.mjs project example --rename <your-id>` (it moves the id everywhere). The plan register file is created on the first `plan` write. Then run
 `node scripts/orchestrator/ravenseat.mjs plan modules` to create the modules from `queue.config.json`.
 
 ## 5. Smoke test
@@ -98,8 +99,10 @@ node scripts/orchestrator/ravenseat.mjs board
 ```
 
 Open the board URL it prints (it contains an access key), check that EX-1 is shown, then stop the board (the pid it printed, or Ctrl+C in
-its terminal; never kill node by name). Remove the demo task with
-`node scripts/orchestrator/ravenseat.mjs set EX-1 cancelled`.
+its terminal; never kill node by name). Clean up: cancel the demo task with
+`node scripts/orchestrator/ravenseat.mjs set EX-1 cancelled`, then remove the example project with
+`node scripts/orchestrator/ravenseat.mjs project example --delete` (skip that if you renamed it). If `next` says THE MACHINE IS
+FULL, the load limit works on a busy machine; the install did not fail.
 
 ## 6. Bring in the user's own work
 

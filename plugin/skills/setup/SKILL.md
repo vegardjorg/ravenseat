@@ -100,10 +100,16 @@ ravenseat add --json '{"id":"EX-1","title":"Demo task","domain":"demo","class":"
 ravenseat show
 ravenseat next
 ravenseat set EX-1 cancelled
+ravenseat project example --delete
 ```
 
 `init` creates the queue in `scripts/.queue/` (gitignored). In full mode it has one example project `example` (prefix
-`EX-`); offer to rename it with `ravenseat project`. In lite mode the project is `tasks` (ids `T-001`, `T-002` ...). Then tell the user they can open the board with `/ravenseat:board` (Claude starts it in the background
+`EX-`), and the smoke test cleans up after itself: it cancels EX-1 and deletes `example`, so no example project or task
+is left behind. Before the last line, ASK whether the user wants to keep it as their first project; on yes, run
+`ravenseat project example --rename <their-id>` and `ravenseat project <their-id> --title "..." --prefix <PREFIX->`
+instead of `--delete`. If `ravenseat areas` still lists an `example` area, `ravenseat area example --delete` removes it.
+If `next` prints THE MACHINE IS FULL, the load limit works as it should on a busy machine; setup did not fail. In lite
+mode the project is `tasks` (ids `T-001`, `T-002` ...) and stays. Then tell the user they can open the board with `/ravenseat:board` (Claude starts it in the background
 and gives a URL with an access key; never stop it by killing node by name).
 
 ### Parallel tracks and spending (one question)

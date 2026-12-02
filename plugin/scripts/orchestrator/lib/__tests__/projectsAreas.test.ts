@@ -157,3 +157,33 @@ describe('project <pid> --delete (#23)', () => {
     expect(readQueue().projects.example).toBeDefined();
   });
 });
+
+describe('the smoke test cleans up after itself (#23)', () => {
+  const ROOT = join(__dirname, '..', '..', '..', '..', '..');
+  const skill = readFileSync(join(ROOT, 'plugin', 'skills', 'setup', 'SKILL.md'), 'utf8');
+  const install = readFileSync(join(ROOT, 'INSTALL.md'), 'utf8');
+
+  it('the full smoke test cancels EX-1 and deletes the example project unless the owner keeps it', () => {
+    const full = skill.slice(skill.indexOf('ravenseat init --full'));
+    expect(full.indexOf('ravenseat set EX-1 cancelled')).toBeGreaterThan(-1);
+    expect(full.indexOf('ravenseat project example --delete')).toBeGreaterThan(full.indexOf('ravenseat set EX-1 cancelled'));
+    expect(skill).toMatch(/project example --rename/);
+    // "machine full" in the smoke test is the load limit working, not a failed setup.
+    expect(skill).toMatch(/MACHINE IS FULL.*load limit/s);
+  });
+
+  it('INSTALL.md names the real rename and the clean-up', () => {
+    expect(install).toMatch(/project example --rename/);
+    expect(install).toMatch(/project example --delete/);
+  });
+
+  it('a project created and deleted again leaves nothing in projects', () => {
+    expect(run(['project', 'smoke', '--title', 'Smoke test', '--prefix', 'SMOKE-']).code).toBe(0);
+    const q = readQueue();
+    q.tasks.push(task('SMOKE-1', { project: 'smoke' }));
+    writeQueue(q);
+    expect(run(['set', 'SMOKE-1', 'cancelled']).code).toBe(0);
+    expect(run(['project', 'smoke', '--delete']).code).toBe(0);
+    expect(run(['projects']).out).not.toMatch(/smoke/);
+  });
+});
