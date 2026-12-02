@@ -190,6 +190,27 @@ describe('Claude dispatch output (locked before the adapter refactor)', () => {
     await expect(norm(r.out)).toMatchFileSnapshot(snap('start.stdout.txt'));
   }, 60_000);
 
+  // IN-14 (#52): start --force (the way past a guard) writes the same mission prompt and the same agent lines as
+  // fill --ids, from one shared function. Two copies of the same queue, one started each way.
+  it('start --force writes the same prompt file and SAME turn lines as fill --ids', () => {
+    const one = setup();
+    const two = setup();
+    const forced = one.run(['start', 'S1', '--force', '--scratchpad', one.scratch]);
+    expect(forced.error).toBe('');
+    expect(forced.code).toBe(0);
+    const filled = two.run(['fill', '--ids', 'S1', '--scratchpad', two.scratch]);
+    expect(filled.error).toBe('');
+    expect(filled.code).toBe(0);
+    const prompt = (s: { scratch: string; norm: (t: string) => string }) =>
+      s.norm(fs.readFileSync(path.join(s.scratch, 'prompt-S1.md'), 'utf8'));
+    expect(prompt(one)).toBe(prompt(two));
+    const sameTurn = (out: string, norm: (t: string) => string) => norm(out.slice(out.indexOf('Start these in the SAME turn:')));
+    const lines = sameTurn(forced.out, one.norm);
+    expect(lines).toContain('Start these in the SAME turn:');
+    expect(lines).toContain('prompt-S1.md');
+    expect(lines).toBe(sameTurn(filled.out, two.norm));
+  }, 120_000);
+
   it('resume: a fix round writes a round prompt and prints the agent line', async () => {
     const { scratch, run, norm, branch } = setup();
     expect(run(['fill', '--scratchpad', scratch]).code).toBe(0);

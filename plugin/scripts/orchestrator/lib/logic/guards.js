@@ -260,8 +260,9 @@ function loadGuard(queue, load) {
     message: [
       `THE MACHINE IS FULL now: ${reasons.join(' and ')}. No new tracks start until the load goes down.`,
       ...MA.nowLines('minFreeMemoryPct', spaceUse(queue).agents).map((l) => `  ${l}`),
-      '  Running tracks finish, and delivered tracks are received and merged as usual. The owner can change the ' +
-        'limit or start one task with start <id> --force.',
+      '  Running tracks finish, and delivered tracks are received and merged as usual. The owner can change the limit.',
+      // IN-14 (#52): the one command that starts a task past the guard AND writes its prompt and agent line.
+      '  Or start one task: ravenseat start <id> --force --scratchpad <dir> (writes the prompt and agent line).',
     ].join('\n'),
   };
 }

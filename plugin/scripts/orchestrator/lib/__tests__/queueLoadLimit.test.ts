@@ -223,6 +223,13 @@ describe('queue.mjs: the load guard', () => {
     expect(run(['next'], 'free=2').code).toBe(7);
   });
 
+  it('the full message points to the one command that starts a task and writes its prompt (#52)', () => {
+    expect(run(['limit', 'minFreeMemoryPct', '10'], 'free=50').code).toBe(0);
+    const full = run(['next'], 'free=2');
+    expect(full.code).toBe(7);
+    expect(full.error).toContain('ravenseat start <id> --force --scratchpad <dir> (writes the prompt and agent line)');
+  });
+
   it('on: next and start give exit 7, show shows the reason, start --force starts', () => {
     expect(run(['limit', 'minFreeMemoryPct', '15'], 'free=50').code).toBe(0);
     expect(readQueue().limits?.minFreeMemoryPct).toBe(15);

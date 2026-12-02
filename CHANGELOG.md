@@ -199,6 +199,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
 - **The load guard lets one track start when none is running, unless free memory is below a hard floor, and the LOAD line says why.** `loadGuard.idleFloorFreeMemoryPct` `5`.
+- **`start <id> --force --scratchpad <dir>` writes the mission prompt and the SAME turn agent line with the same code as `fill --ids`, and the load guard's message names that command.** No setting: it only writes files.
 - **`add`, `fill` and start no longer warn about mission paths under a "Read also"/"Les også" or "Do NOT touch"/"Ikke rør" heading, and receive drops the new folder note when `owned_files`, `shared_patch`, `reads` or the mission covers the folder.** No setting: fewer notes, nothing stops.
 - **The same file:line and class from two reviewers in one round is one review item that names both keys, and either key finds it.** No setting: fewer items, nothing stops.
 - **A green delta review (no HIGH, no MEDIUM after a fix round) closes that reviewer's earlier HIGH and MEDIUM items as `fixed <tip>`, and `--defer-all-L` skips and names a LOW whose line a later commit on the track branch changed.** `reviewItems.deltaClose` `true`.
