@@ -159,6 +159,13 @@ describe('findingStats.lines', () => {
     expect(text).toMatch(/Cannot see: 1 row\(s\) without a stage \(written before GF-1\)/);
   });
 
+  it('says there are too few runs, not "none", when no command has minRuns runs (seen on the board, wcb)', () => {
+    const few = FS.stats({ findings, gateRows: [{ event: 'gate', time: at(1), gates: ['npm test'], failed: [] }], tasks, now: NOW });
+    const t = FS.lines(few).join('\n');
+    expect(t).not.toMatch(/Silent gates: none/);
+    expect(t).toMatch(/Silent gates: too few runs to tell \(no gate command has 5\+ runs yet\)/);
+  });
+
   it('top keeps the first lines only', () => {
     expect(FS.lines(st, { top: 3 })).toHaveLength(3);
   });

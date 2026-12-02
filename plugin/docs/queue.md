@@ -1480,6 +1480,10 @@ opt-in checks. The main switch is `agentGuard.enabled`.
 | `client.canary`, `client.shapeLog` | `true`, `false` | The format canary: `ravenseat doctor` reads the tail of the project's newest Claude Code transcript and gives one `canary` row (OK, INFO when the version is newer than the formats Ravenseat's fixtures cover, shown only by `ravenseat doctor --all` since it reads as expected, WARN when rows read differently: new row types, assistant turns without token usage, API errors of an unknown kind; never FAIL), and the Checks tab shows one medium card while such rows are seen. Type names and counts only, never content, and it stops nothing; `false` hides both. `shapeLog` lets `ravenseat checks` write the shape of each new API error form (keys, value types and short codes, no text) to `client-shapes.jsonl` in the data folder, so it can be reported | Advanced |
 | `codeMode.policy` | `"warn"` | Claude Code's experimental Code Mode: `warn` = `ravenseat doctor` shows one `code mode` INFO row while `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE` is on in the environment or in `~/.claude/settings.json` (a `0` in either place keeps it off), saying that every call inside the code still passes the guards and that `ravenseat cost` counts the REPL calls apart. `off` = no row. Ravenseat only reads the flag, never sets it, and there is no deny. It stops nothing and costs no tokens | Advanced |
 
+The task panel shows "Reviews run by hand" for a task with `ravenseat xreview` runs: packages (date, short sha), imports
+(source, date, H/M/L) and your verdict per finding, with the `xreview judge` command to copy. It is read-only and
+hidden without a run, so it has no setting ([Reviews you run by hand](#reviews-you-run-by-hand)).
+
 ### Cloud
 
 | Key | Default | Used for | Marks |

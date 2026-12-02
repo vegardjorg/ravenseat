@@ -1499,6 +1499,32 @@ a.badge.issue-badge:hover {
   color: var(--color-error);
 }
 
+/* XR-1: "Reviews run by hand", read-only; reuses the History rows. The judge command selects as one piece. */
+.panel-xreview-title {
+  margin: 0;
+  padding: var(--distance-xs) 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-on-surface);
+}
+
+.panel-xreview .panel-details-hint {
+  margin: var(--distance-sm) 0 0;
+}
+
+.xreview-finding {
+  grid-template-columns: 4.5em 1fr auto;
+}
+
+.xreview-count {
+  white-space: nowrap;
+}
+
+.xreview-command {
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 480px) {
   .history-step {
     grid-template-columns: 1fr auto;

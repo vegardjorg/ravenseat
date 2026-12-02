@@ -185,7 +185,10 @@ function lines(st, { top } = {}) {
       `Silent gates (${g.minRuns}+ runs, never red; simplify or speed up, never removed automatically): ` +
         `${g.silent.slice(0, 5).map((c) => `${c.command}: ${c.runs} runs, ${c.seconds} s`).join('; ')}.`,
     );
-  else if (g.runs) out.push(`Silent gates: none (every command with ${g.minRuns}+ runs was red at least once).`);
+  // "none" only when some command has enough runs to judge; otherwise the claim would be empty (seen on the board).
+  else if (g.commands.some((c) => c.runs >= g.minRuns))
+    out.push(`Silent gates: none (every command with ${g.minRuns}+ runs was red at least once).`);
+  else if (g.runs) out.push(`Silent gates: too few runs to tell (no gate command has ${g.minRuns}+ runs yet).`);
   if (st.total) out.push(`By source: ${st.sources.slice(0, 8).map((s) => `${s.source} ${s.n}`).join(', ')}.`);
   const paying = g.commands.filter((c) => c.catches).slice(0, 5);
   if (paying.length) out.push(`Time per catch: ${paying.map((c) => `${c.command} ${c.secondsPerCatch} s (${c.catches} red)`).join('; ')}.`);
