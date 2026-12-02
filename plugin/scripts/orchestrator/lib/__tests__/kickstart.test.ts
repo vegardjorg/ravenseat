@@ -104,6 +104,26 @@ describe('the steps', () => {
   });
 });
 
+describe('unrunnableGates (finding #16: one runnable check for doctor and checks)', () => {
+  const files = new Set(['/bin/pytest']);
+  const posix = { pathValue: '/bin', platform: 'linux', root: '/repo', isFile: (f: string) => files.has(f), join: (...a: string[]) => a.join('/'), resolve: (r: string, f: string) => `${r}/${f}`, delimiter: ':' };
+  const pkg = JSON.stringify({ scripts: { test: 'vitest run' } });
+
+  it('names a missing package script and a missing program, with the reason, and passes the rest', () => {
+    const r = K.unrunnableGates(['npm test', 'npm run lint', 'pytest -q', 'cargo test', 'npm test'], pkg, posix);
+    expect(r.map((x: { command: string; kind: string }) => [x.command, x.kind])).toEqual([
+      ['npm run lint', 'script'],
+      ['cargo test', 'program'],
+    ]);
+    expect(r[0].reason).toBe('the script is not in package.json');
+    expect(r[1].reason).toBe('cargo is not found on PATH');
+  });
+
+  it('counts every npm script as missing without a package.json', () => {
+    expect(K.unrunnableGates(['npm test'], null, posix).map((x: { kind: string }) => x.kind)).toEqual(['script']);
+  });
+});
+
 describe('gatePrograms and programFound (doctor: a gate whose program is not installed, red team 14)', () => {
   const names = (cmds: string[]) => K.gatePrograms(cmds).map((p: { program: string }) => p.program);
 

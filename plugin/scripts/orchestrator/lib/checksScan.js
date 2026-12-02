@@ -276,11 +276,13 @@ function withScriptBody(command, scripts) {
 /**
  * What the project has. Everything comes in as a value, so the rules can be tested without a disk.
  * @param {{ exists: (f: string) => boolean, read: (f: string) => string|null, list: (dir: string) => string[],
- *   gates?: { quick?: string[], full?: string[] }, checks?: { kind: string, command: string, source: string }[] }} input
- *   `checks` is what lib/kickstart.js detectChecks found (the project's own commands).
+ *   gates?: { quick?: string[], full?: string[] }, checks?: { kind: string, command: string, source: string }[],
+ *   unrunnable?: { command: string, reason: string }[] }} input
+ *   `checks` is what lib/kickstart.js detectChecks found (the project's own commands); `unrunnable` the gates that cannot
+ *   run (lib/kickstart.js unrunnableGates).
  * @returns {{ ci: object[], kinds: { key: string, title: string, places: object[] }[] }}
  */
-function scan({ exists, read, list, gates = {}, checks = [], migrationsFolder = null }) {
+function scan({ exists, read, list, gates = {}, checks = [], migrationsFolder = null, unrunnable = [] }) {
   const pkg = parseJson(read('package.json') ?? '');
   const scripts = pkg && typeof pkg.scripts === 'object' && pkg.scripts ? pkg.scripts : {};
   const places = new Map();
@@ -321,8 +323,12 @@ function scan({ exists, read, list, gates = {}, checks = [], migrationsFolder = 
     add(c.kind, { where: 'script', file: c.source, job: null, command: short(c.command) });
   }
   const gateList = [...(Array.isArray(gates.quick) ? gates.quick : []), ...(Array.isArray(gates.full) ? gates.full : [])];
+  // A gate that cannot run (lib/kickstart.js unrunnableGates, the check doctor's gates row uses) carries the reason, so
+  // it is shown as "configured, but not runnable" and never counts as in place (finding #16).
+  const notRunnable = new Map((Array.isArray(unrunnable) ? unrunnable : []).map((u) => [String(u.command ?? '').trim(), u.reason]));
   for (const c of new Set(gateList.map((g) => String(g ?? '').trim()).filter(Boolean)))
-    for (const kind of classify(withScriptBody(c, scripts))) add(kind, { where: 'gate', file: 'queue.config.json', job: null, command: short(c) });
+    for (const kind of classify(withScriptBody(c, scripts)))
+      add(kind, { where: 'gate', file: 'queue.config.json', job: null, command: short(c), ...(notRunnable.has(c) ? { notRunnable: notRunnable.get(c) } : {}) });
   for (const [kind, file] of MARKER_FILES) if (exists(file) || list(file).length > 0) add(kind, { where: kind === 'hooks' ? 'hook' : 'config', file, job: null, command: null });
   const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) };
   for (const [kind, name] of PACKAGE_MARKERS) if (Object.hasOwn(deps, name)) add(kind, { where: 'config', file: 'package.json', job: null, command: name });

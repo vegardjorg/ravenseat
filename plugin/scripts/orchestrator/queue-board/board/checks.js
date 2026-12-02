@@ -117,7 +117,8 @@ async function checksWrite(body, done) {
 
 function checksFoundCard(k) {
   const places = k.places.map((p) => {
-    const where = CHECKS_WHERE[p.where] ?? p.where;
+    // A gate that cannot run (doctor's runnable check, finding #16) says so, with the reason, instead of looking in place.
+    const where = `${CHECKS_WHERE[p.where] ?? p.where}${p.notRunnable ? ` (configured, but not runnable: ${p.notRunnable})` : ''}`;
     const from = [p.file, p.job ? `job ${p.job}` : null].filter(Boolean).join(', ');
     return el(
       'li',

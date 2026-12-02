@@ -517,3 +517,27 @@ describe('quiet cards: low ideas with no signal in the project (M6)', () => {
     expect(byKey(r, 'b')?.quiet).toBeFalsy();
   });
 });
+
+describe('a gate that cannot run is never "In place" (finding #16)', () => {
+  const kinds = [
+    { key: 'test', title: 'Tests', places: [{ where: 'gate', command: 'npm test', notRunnable: 'the script is not in package.json' }] },
+    { key: 'lint', title: 'Lint', places: [{ where: 'script', command: 'lint: eslint .' }, { where: 'gate', command: 'npm run lint', notRunnable: 'the script is not in package.json' }] },
+  ];
+
+  it('lists it as configured, but not runnable, with the reason', () => {
+    const lines = C.overviewFound(kinds, { gate: 'gate', script: 'script' });
+    expect(lines).toEqual([
+      '  Lint: script',
+      'Configured, but not runnable (the same check as the gates row in ravenseat doctor)',
+      '  Tests: gate "npm test" is configured, but not runnable: the script is not in package.json',
+      '  Lint: gate "npm run lint" is configured, but not runnable: the script is not in package.json',
+    ]);
+    expect(lines.some((l) => l.includes('Tests: gate') && !l.includes('not runnable'))).toBe(false);
+  });
+
+  it('does not count it as a place for the suggestions', () => {
+    const cat = { categories: [{ key: 'ci', title: 'CI' }], recipes: [], errors: [], templates: [C.parseTemplate(file('title: A\ncategory: ci\npriority: low\nwhen: missing:test\nwhy: W.'), 'a')] };
+    const r = C.buildReport({ facts: { kinds }, catalog: cat, now: 'x' });
+    expect(r.suggestions.find((s: { key: string }) => s.key === 'a')?.applies).toBe(true);
+  });
+});

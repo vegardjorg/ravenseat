@@ -60,8 +60,8 @@ const RECENT_MIN = 3;
 
 const anyKind = (arg, test) => arg.split('|').some((k) => test(k));
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-/** Where a kind of check was found: Set of ci, gate, script, hook, config. */
-const placesOf = (facts, kind) => new Set((facts.kinds?.find((k) => k.key === kind)?.places ?? []).map((p) => p.where));
+/** Where a kind of check was found: Set of ci, gate, script, hook, config. A gate that cannot run does not count (#16). */
+const placesOf = (facts, kind) => new Set((facts.kinds?.find((k) => k.key === kind)?.places ?? []).filter((p) => !p.notRunnable).map((p) => p.where));
 
 /** What a template's `when` may say. Comma = all must hold. `missing:a|b` = at least one of a and b. */
 const CONDITIONS = {
@@ -780,9 +780,29 @@ function buildReport({ facts, catalog, tasks = [], dismissed = [], knownBugs = n
   };
 }
 
+/**
+ * The `checks` overview's "In place" lines per kind, then the gates that are set but cannot run (finding #16): those read
+ * "configured, but not runnable" with doctor's reason, never "In place". A kind with only such gates has no In place line.
+ * @param {{ title: string, places: { where: string, command?: string|null, notRunnable?: string }[] }[]} kinds
+ * @param {Record<string, string>} where  display names per place
+ */
+function overviewFound(kinds, where = {}) {
+  const out = [];
+  const broken = [];
+  for (const k of kinds ?? []) {
+    const runs = k.places.filter((p) => !p.notRunnable);
+    if (runs.length) out.push(`  ${k.title}: ${[...new Set(runs.map((p) => where[p.where] ?? p.where))].join(', ')}`);
+    for (const p of k.places.filter((x) => x.notRunnable)) broken.push(`  ${k.title}: gate "${p.command}" is configured, but not runnable: ${p.notRunnable}`);
+  }
+  if (broken.length) out.push('Configured, but not runnable (the same check as the gates row in ravenseat doctor)', ...new Set(broken));
+  return out;
+}
+
 /** One line per kind, so the agent starts from what was found. */
 function foundLines(found) {
-  const lines = found.kinds.map((k) => `- ${k.title}: ${[...new Set(k.places.map((p) => (p.where === 'ci' ? `CI (${p.file})` : p.where)))].join(', ')}`);
+  const lines = found.kinds.map(
+    (k) => `- ${k.title}: ${[...new Set(k.places.map((p) => (p.notRunnable ? `${p.where} (configured, but not runnable: ${p.notRunnable})` : p.where === 'ci' ? `CI (${p.file})` : p.where)))].join(', ')}`,
+  );
   return lines.length ? lines.join('\n') : '- No checks found.';
 }
 
@@ -814,4 +834,4 @@ function planTask(s, found, tasks) {
   };
 }
 
-module.exports = { DEP_AUDIT_CARD, PRIORITIES, ACTIONS, CONDITIONS, holds, parseTemplate, mergeCatalog, loadCatalog, buildReport, planTask, planTasks, recipeFor, dampedFor, recipeExampleProblems };
+module.exports = { DEP_AUDIT_CARD, PRIORITIES, ACTIONS, CONDITIONS, holds, parseTemplate, mergeCatalog, loadCatalog, buildReport, overviewFound, planTask, planTasks, recipeFor, dampedFor, recipeExampleProblems };
