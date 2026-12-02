@@ -66,6 +66,10 @@ const STANDARD = Object.freeze({
     // A known bug that can happen again (lib/knownBugGate.js): 'propose' = a task the owner approves, 'auto' = approved at
     // once (it uses tokens without asking), 'off' = nothing.
     fromKnownBugs: 'propose',
+    // IN-10b #54: a GATE line whose file a test in the same delivery tests becomes a recommendation (no task, with the
+    // command to propose it anyway) instead of a proposal waiting on you. On: the regression test already guards the
+    // place, and a proposal costs your time. false = always propose.
+    testCovers: true,
     // Red on base (lib/redOnBase.js): at receive, the track's new or changed test files run on the tip (they must pass)
     // and, with the track's code change taken away, one at a time (at least one must fail: the FAIL_TO_PASS idea). A
     // warning, never a stop. null = off. "<command>" with {files} where the quoted files go (else at the end), e.g.

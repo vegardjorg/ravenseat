@@ -1327,6 +1327,7 @@ Three sources can propose a task that builds a new guard: a failure that keeps r
 | `checksPanel.mode` | follows `guidance` | The Checks tab with suggested checks (`ravenseat checks on\|off`) | queue.json |
 | `checksPanel.marker` | `true` | A small red dot on the Checks tab while an important (high) suggestion is open (`ravenseat checks marker on\|off`). Off hides only the dot | queue.json |
 | `gates.fromKnownBugs` | `propose` | What a known bug becomes: `propose` (a task you approve), `auto` (approved at once, uses tokens without asking) or `off` | Advanced |
+| `gates.testCovers` | `true` | A known bug whose file a test in the same delivery tests: receive recommends no gate task and prints the command to propose it anyway. `false` always proposes | Advanced |
 | `inspection.mode` | `on` | The inspection queue (see orchestration.md, "Repeated failures and the guard registry"): the same failure signature in the gates or CI, in at least `inspection.minRepeats` incidents within `inspection.windowDays` days, becomes one proposal to build a guard. `off` = no scan and no proposals | Basic |
 | `inspection.minRepeats`, `inspection.windowDays` | `2`, `30` | The threshold: incidents (separate tasks, a branch and a day without a task, or CI commits), not runs, so one track's reruns count once | Advanced |
 | `inspection.registryFile` | `.ravenseat/guards.json` | The guard registry, a tracked file in the project (`ravenseat guards`) | Advanced |

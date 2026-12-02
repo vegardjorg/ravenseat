@@ -9,6 +9,30 @@ const G = require('../knownBugGate.js');
 
 const gate = (id: string, title: string, status: string) => ({ id, title, status, labels: ['gate'] });
 
+describe('a regression test in the delivery covers the GATE place (IN-10b #54)', () => {
+  const isTest = (p: string) => /\.test\.|__tests__\//.test(p);
+  const block = (file: string, added: string[]) =>
+    [`diff --git a/${file} b/${file}`, 'index 1..2 100644', `--- a/${file}`, `+++ b/${file}`, '@@ -0,0 +1 @@', ...added.map((l) => `+${l}`)].join('\n');
+
+  it('a test file named after the GATE file, or one whose added lines name it, covers it', () => {
+    const named = block('src/errors.test.ts', ['it("stops a cyclic chain", () => {})']);
+    expect(G.coveringTest('src/errors.ts:72', named, isTest)).toBe('src/errors.test.ts');
+    const imports = block('test/cause.spec.ts', ["import { sanitizeCause } from '../src/errors';"]);
+    expect(G.coveringTest('src/errors.ts:72', `${block('src/errors.ts', ['x'])}\n${imports}`, (p: string) => p.startsWith('test/'))).toBe(
+      'test/cause.spec.ts',
+    );
+  });
+
+  it('no test, a test about another file, a gate without a place or a too short name is not covered', () => {
+    expect(G.coveringTest('src/errors.ts:72', block('src/errors.ts', ['x']), isTest)).toBeNull();
+    expect(G.coveringTest('src/errors.ts:72', block('src/other.test.ts', ['other()']), isTest)).toBeNull();
+    expect(G.coveringTest(null, block('src/errors.test.ts', ['x']), isTest)).toBeNull();
+    expect(G.coveringTest('src/a.ts:1', block('src/a.test.ts', ['x']), isTest)).toBeNull();
+    expect(G.testCoversOn({})).toBe(true);
+    expect(G.testCoversOn({ gates: { testCovers: false } })).toBe(false);
+  });
+});
+
 describe('parseGateLine', () => {
   it('reads the line, also as a list item or in backticks', () => {
     expect(G.parseGateLine('Done.\nGATE a fetch result used without its error\nMore')).toBe('a fetch result used without its error');

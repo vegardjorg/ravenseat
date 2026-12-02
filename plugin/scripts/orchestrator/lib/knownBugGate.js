@@ -196,4 +196,41 @@ function summary(tasks = [], mode = 'propose') {
   };
 }
 
-module.exports = { MODES, MAX_OPEN, SHARED_MAX, sharedProposals, isGate, modeOf, classKey, cleanTitle, plainLine, parseGateLine, parseGate, gateWithoutPlace, decide, nextId, gateTask, extendedMission, summary };
+/** Is the test check on (gates.testCovers, default true)? Only an explicit false turns it off. */
+const testCoversOn = (config) => config?.gates?.testCovers !== false;
+
+/**
+ * IN-10b #54: the test file in the delivery that covers the GATE line's place, or null. "The same place", kept simple:
+ * a test file (isTest, lib/testWeakening.js isTestFile) the delivery's diff changes whose name holds the GATE file's
+ * name stem (errors.ts -> errors.test.ts), or whose added lines name that stem as a word (an import of ./errors). A stem
+ * shorter than 3 characters, a place without a file or no test file is never covered. `diff` is the whole delivery
+ * (BASE...branch), so a red-first test from an earlier commit of the same track counts too.
+ * Why: a GATE line for a bug the track already pinned with a regression test made a gate task wait on the owner at
+ * once, for a check that is hard to make precise. Friction: fewer proposals (no stop, no tokens).
+ * @param {string|null} where the GATE line's place (file:line or file)
+ * @param {string} diff the unified diff of the delivery
+ * @param {(p: string) => boolean} isTest
+ */
+function coveringTest(where, diff, isTest) {
+  const file = String(where ?? '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/:\d+(?::\d+)?$/, '');
+  if (!file || file === '-') return null;
+  const stem = file.split('/').pop().replace(/\..*$/, '');
+  if (stem.length < 3) return null;
+  const word = new RegExp(`\\b${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+  for (const part of String(diff ?? '').split(/^diff --git /m).slice(1)) {
+    const head = /^a\/(\S+) b\/(\S+)/.exec(part);
+    const p = head?.[2];
+    if (!p || p === file || typeof isTest !== 'function' || !isTest(p)) continue;
+    const added = part
+      .split('\n')
+      .filter((l) => l.startsWith('+') && !l.startsWith('+++'))
+      .join('\n');
+    if (p.split('/').pop().toLowerCase().includes(stem.toLowerCase()) || word.test(added)) return p;
+  }
+  return null;
+}
+
+module.exports = { MODES, MAX_OPEN, SHARED_MAX, sharedProposals, isGate, modeOf, classKey, cleanTitle, plainLine, parseGateLine, parseGate, gateWithoutPlace, decide, nextId, gateTask, extendedMission, summary, testCoversOn, coveringTest };

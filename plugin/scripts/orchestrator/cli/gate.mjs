@@ -10,7 +10,7 @@
 
 import fs from 'node:fs';
 
-import { a, CONFIG, CLI, die, edit, FILE, read, require, val } from './context.mjs';
+import { a, CONFIG, CLI, die, edit, FILE, git, read, require, val } from './context.mjs';
 import { addTask, ensureProject } from './kickstart.mjs';
 import { guardRecord } from './inspection.mjs';
 
@@ -46,9 +46,38 @@ export function proposeGate({ title: raw, from, where, detail, class: cls = null
   const task = { ...G.gateTask({ id: G.nextId([...queue.tasks, ...Object.keys(queue.archived ?? {}).map((id) => ({ id }))]), title, whole: G.plainLine(raw), from, where, detail, record: { ...guardRecord(), class: cls } }), ...projectField() };
   const r = addTask(task, { approved: mode === 'auto' });
   if (!r.ok) return `Gate: could not add the task: ${r.output}`;
-  return mode === 'auto'
-    ? `Gate: ${task.id} added and approved (gates.fromKnownBugs is auto). About ${task.content_min} min of agent work: ${title}.`
-    : `Gate: ${task.id} proposed: ${title}. About ${task.content_min} min of agent work. ${CLI} approve ${task.id} (or Approve on the board) lets it run; ${CLI} set ${task.id} cancelled declines it.`;
+  const note = ignoredNote(task.owned_files);
+  return (
+    (mode === 'auto'
+      ? `Gate: ${task.id} added and approved (gates.fromKnownBugs is auto). About ${task.content_min} min of agent work: ${title}.`
+      : `Gate: ${task.id} proposed: ${title}. About ${task.content_min} min of agent work. ${CLI} approve ${task.id} (or Approve on the board) lets it run; ${CLI} set ${task.id} cancelled declines it.`) +
+    (note ? ` ${note}` : '')
+  );
+}
+
+/**
+ * IN-10b #54: the note when a gate task's file would be git-ignored (the guard registry in a local data folder): the
+ * gate is recorded there, so it would not travel with the code to other clones or CI. null when nothing is ignored or
+ * git cannot tell. Friction: none (part of the proposal line, one git call per file).
+ */
+export function ignoredNote(files) {
+  const ignored = (Array.isArray(files) ? files : []).filter((f) => f && git(['check-ignore', '-q', '--', f]) !== null);
+  if (!ignored.length) return null;
+  return `NB: ${ignored.join(', ')} is in a git-ignored folder, so the gate will not travel with the code (other clones and CI do not get it); commit the file, or move the registry (inspection.registryFile).`;
+}
+
+/**
+ * IN-10b #54: the line for a GATE line whose place the delivery already tests (lib/knownBugGate.js coveringTest): a
+ * recommendation instead of a proposal waiting on the owner, with the command that proposes it anyway.
+ */
+export function coveredLine({ title, where, from, test }) {
+  const t = G.cleanTitle(title);
+  const note = ignoredNote([guardRecord().registryFile]);
+  return (
+    `Gate: not proposed for "${t}" @ ${where}: ${test} in this delivery tests that file. Recommendation: no gate task; ` +
+    `the regression test guards this place. To propose it anyway: ${CLI} gate "${t}" --from ${from} --where ${where}.` +
+    (note ? ` ${note}` : '')
+  );
 }
 
 /** The project for a full-mode task (lite fills its own). */

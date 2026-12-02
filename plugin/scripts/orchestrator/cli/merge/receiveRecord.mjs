@@ -16,7 +16,7 @@ import path from 'node:path';
 import { autoCleanFocus, BASE, CLI, CONFIG, die, edit, focusCleanOut, git, HERE, L, MAIN_TREE, parallelWarning, pulseCursor, read, require } from '../context.mjs';
 import { logTime, minutes } from '../tracks.mjs';
 import { logEvent } from '../events.mjs';
-import { proposeGate } from '../gate.mjs';
+import { coveredLine, proposeGate } from '../gate.mjs';
 import { proposeRuleGates } from '../catalog.mjs';
 import { secretWhere } from './receiveChecks.mjs';
 
@@ -29,7 +29,7 @@ export function receiveRecord({
   id, o0, gi, folder, scratch, branch, result, asked, openQuestion, trackFound, trackReply, files, reportText,
   gateCheck, doneCheck, recordAttempt, secretScan, evidenceRead, evidenceWarn, reviewerList, reviewers, reviewTip,
   reviewBase, picked, delta, copied, customReviewers, dbObjects, weak, signalRecord, signalNew, dangerValues, redBase,
-  fixKind, catalogCheck, wiringRead, prompts,
+  fixKind, catalogCheck, wiringRead, prompts, diff,
 }) {
   const DSIG = require('./lib/decisionSignals.js');
   const MDG = require('./lib/mergeDanger.js');
@@ -178,7 +178,16 @@ export function receiveRecord({
   if (knownBug) FSRC.record(() => FSRC.gateLine({ id, gate: knownBug, record: redBase }), { once: true });
   if (knownBug) {
     try {
-      const line = GUIDANCE.isQuiet(read()) ? null : proposeGate({ title: knownBug.title, where: knownBug.where, from: id, class: knownBug.class ?? null });
+      // IN-10b #54: a regression test in this delivery that tests the GATE file makes it a recommendation, not a
+      // proposal waiting on the owner (gates.testCovers, on by default; nothing stops either way).
+      const TW = require('./lib/testWeakening.js');
+      const isTest = (p) => TW.isTestFile(p, CONFIG.testWeakening?.testPaths ?? []);
+      const test = KB.testCoversOn(CONFIG) && KB.modeOf(CONFIG) !== 'off' ? KB.coveringTest(knownBug.where, diff ?? '', isTest) : null;
+      const line = GUIDANCE.isQuiet(read())
+        ? null
+        : test
+          ? coveredLine({ title: knownBug.title, where: knownBug.where, from: id, test })
+          : proposeGate({ title: knownBug.title, where: knownBug.where, from: id, class: knownBug.class ?? null });
       if (line) console.log(line);
     } catch (e) {
       console.log(`Gate: could not propose "${knownBug.title}" (${e.message}).`);
