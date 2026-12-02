@@ -25,6 +25,7 @@ type Cursor = {
   session_id?: string;
   session_id_time?: number;
   windDown?: { from: string; context: number | null; session_id: string };
+  filled?: string;
 };
 type Decision = { action: string; setWindDown: boolean; limit?: number };
 type G = {
@@ -584,6 +585,18 @@ describe('queueLogic: wind-down guard and cursor', () => {
         now: NOW + 2 * MIN,
       }).orchestrator,
     ).toBe(false);
+  });
+
+  it('newCursor: the first fill of a loop is recorded and kept; a new session starts without it (finding #34)', () => {
+    const now = iso(NOW + MIN);
+    const start = L.newCursor(null, { session: 'queue A', event: 'pulse', now });
+    expect(start.filled).toBeUndefined();
+    const filled = L.newCursor(start, { event: 'fill A-1 A-2', now });
+    expect(filled.filled).toBe(now);
+    const later = L.newCursor(filled, { event: 'pulse', now: iso(NOW + 2 * MIN) });
+    expect(later.filled).toBe(now);
+    const fresh = L.newCursor(later, { session: 'queue B', event: 'pulse', now: iso(NOW + 3 * MIN) });
+    expect(fresh.filled).toBeUndefined();
   });
 });
 

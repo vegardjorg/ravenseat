@@ -423,8 +423,11 @@ export function cmdFill() {
     for (const l of triageOut.lines) console.log(l);
     if (waitLine) console.log(waitLine);
     if (triageOut.agents.length) pulseCursor(`fill triage ${triageOut.agents.map((x) => x.id).join(' ')}`);
+    // A fill that started nothing still counts as the loop's first fill (finding #34: pulse and receive report low
+    // parallelism from now on). Only in a running loop, so a manual fill never creates an orchestrator marker.
+    else if (L.orchestratorStatus(readCursor()).active) pulseCursor('fill (nothing to start)');
     resolveWarning();
-    parallelWarning();
+    parallelWarning({ fill: true });
     for (const l of CL.sameTurnLines([], triageOut.agents)) console.log(l);
     process.exit(0);
   }
@@ -527,7 +530,7 @@ export function cmdFill() {
   if (waitLine) console.log(waitLine);
   resolveWarning();
   // Tracks that were just started count as active (they are running in the queue file now).
-  parallelWarning();
+  parallelWarning({ fill: true });
   // All the agents are started in the SAME turn (parallel Agent calls), not one per turn: the tracks and the triage
   // helpers.
   for (const l of CL.sameTurnLines(descriptors, triageOut.agents)) console.log(l);

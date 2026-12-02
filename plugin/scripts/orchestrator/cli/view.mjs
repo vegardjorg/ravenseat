@@ -325,7 +325,8 @@ export function cmdState() {
   // SPINNING tracks: busy without real work (lib/trackSpin.js; always included, empty when all is well).
   t.spinning = findSpinning(queue, { silent: t.silent });
   // The parallelism (active ones, max, share, threshold, low) always; the findings only when it is low.
-  const par = D.parallelDiagnose(queue);
+  // With the load, so `parallel.loadLimit` says when the load guard is the limit (finding #34).
+  const par = D.parallelDiagnose(queue, { load: measureLoad() });
   t.parallel = { ...par, findings: par.low ? par.findings : [] };
   // Open fix tasks and the task(s) they fix (`fixes`, lib/fixLinks.js; always included, empty when there are none).
   t.fixLinks = FX.openFixLinks(queue.tasks);
@@ -340,7 +341,7 @@ export function cmdState() {
 /** `ravenseat diagnose` (the usage is at the top of queue.mjs). */
 export function cmdDiagnose() {
   // ---- The whole queue diagnosis, regardless of parallelism (read-only) ----
-  const d = D.parallelDiagnose(read());
+  const d = D.parallelDiagnose(read(), { load: measureLoad() });
   if (a.includes('--json')) console.log(JSON.stringify(d, null, 2));
   else console.log(D.diagnoseFull(d).join('\n'));
 }

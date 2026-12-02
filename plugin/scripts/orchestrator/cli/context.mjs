@@ -428,9 +428,36 @@ export function read() {
 // The short diagnosis paragraph when parallelism is low (fill, receive, orchestrator pulse). Reads the queue
 // again, so tracks that were just started or received are counted. Prints nothing when parallelism is not low, and an
 // error in the diagnosis never stops the command it is attached to.
-export function parallelWarning() {
+/**
+ * The load now for the load guard (queueLogic.loadGuard) and the adaptive slots (lib/loadSlots.js): free memory in
+ * percent, and CPU busy in percent only when the CPU thresholds are set (a ~200 ms sample). tracks.mjs measureLoad is
+ * the name the commands use. QUEUE_LOAD="free=<pct>,cpu=<pct>" replaces it (tests).
+ */
+export function measureLoadNow() {
+  let cpu = false;
   try {
-    for (const l of D.diagnoseLines(D.parallelDiagnose(read()))) console.log(l);
+    cpu = LS.cpuOn(LS.settingsFrom(KK.config().loadGuard));
+  } catch {
+    cpu = false;
+  }
+  return LS.measure({ cpu });
+}
+// Finding #34: `fill` always reports; pulse and receive stay quiet in an orchestrator loop that has not filled yet (the
+// cursor's `filled`, lib/logic/commits.js newCursor), since a loop before its first fill is low by definition. Outside a
+// loop (no active cursor) nothing changes. The load is measured so the paragraph can name the load guard as the limit.
+export function parallelWarning({ fill = false } = {}) {
+  try {
+    if (!fill) {
+      const c = readCursor();
+      if (L.orchestratorStatus(c).active && !c.filled) return;
+    }
+    let load = null;
+    try {
+      load = measureLoadNow();
+    } catch {
+      load = null; // no measurement: the paragraph without the load line
+    }
+    for (const l of D.diagnoseLines(D.parallelDiagnose(read(), { load }))) console.log(l);
   } catch (e) {
     console.log(`(The queue diagnosis failed: ${e?.message ?? e}. Run ravenseat diagnose.)`);
   }
