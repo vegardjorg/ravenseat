@@ -247,7 +247,18 @@ describe('queue.mjs handover, hook-after-compact and statusline.mjs (against a t
     const empty = join(folder, 'empty.md');
     writeFileSync(empty, '  \n');
     expect(() => ravenseat('write', '--from', empty)).toThrow(/empty/);
+    // --append with an empty file is refused too: nothing to add (fix round 1, finding 11).
+    expect(() => ravenseat('write', '--from', empty, '--append')).toThrow(/is empty\. Nothing was written/);
     expect(readFileSync(note(), 'utf8')).toBe(before);
+  });
+
+  // Fix round 1, finding 11: the appended text starts on a line of its own when the note has no trailing newline.
+  it('write --append onto a note without a trailing newline starts a new line', () => {
+    writeFileSync(note(), '# Note\n\n## Now\n- active: A');
+    const src = join(folder, 'add.md');
+    writeFileSync(src, '- 2026-12-02: merged A\n');
+    expect(ravenseat('write', '--from', src, '--append')).toMatch(/appended.* 5 lines now/);
+    expect(readFileSync(note(), 'utf8')).toBe('# Note\n\n## Now\n- active: A\n- 2026-12-02: merged A\n');
   });
 
   it('hook-after-compact adds only the "Now" part, not the log', () => {
