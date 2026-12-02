@@ -178,7 +178,7 @@ export function runDoneCommand(o, { branch, scratch, step }) {
   if (tamperReason) console.log(`TAMPERED: ${tamperReason}. ${GX.INSPECT}.`);
   // The finding log (lib/findingSources.js): a red run is one row, built from the tail already kept (each run is a
   // new run, so no `once`). Green gives nothing.
-  if (!run.ok) FSRC.record(() => FSRC.doneCheck({ id: o.id, command, run, tamperReason }));
+  if (!run.ok) FSRC.record(() => FSRC.doneCheck({ id: o.id, command, run, tamperReason, step }));
   return { ok: run.ok, run, record, file, cwd };
 }
 

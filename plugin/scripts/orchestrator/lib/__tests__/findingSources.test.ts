@@ -206,6 +206,105 @@ describe('record', () => {
     }
   });
 
+  it('each source sets the stage it knows, and null where it cannot tell (GF-1)', () => {
+    const gate = { event: 'gate', track: 'A', failed: ['npm test'] };
+    // A gate row alone does not say where it ran: null. The caller that knows passes it.
+    expect(row(S.fromGateRow(gate)[0]).stage).toBeNull();
+    expect(row(S.fromTimeRow(gate, { stage: 'track-gate' })[0]).stage).toBe('track-gate');
+    expect(S.gateStage({ mainTree: false })).toBe('track-gate');
+    expect(S.gateStage({ mainTree: true, kind: 'quick' })).toBe('merge-gate');
+    // The full gate before a batch push in the main checkout is no stage of the list; a guess would be wrong.
+    expect(S.gateStage({ mainTree: true, kind: 'full' })).toBeNull();
+    expect(S.gateStage({})).toBeNull();
+    const flaky = (source: string) => row(S.fromFlakyRow({ event: 'flakyGate', commands: ['npm test'], source })[0]).stage;
+    expect(flaky('base gate')).toBe('merge-gate');
+    expect(flaky('quick gates after a merge')).toBe('test-after-merge');
+    expect(flaky('track gate (quick)')).toBeNull();
+    expect(row(S.fromFlakyRow({ event: 'flakyGate', commands: ['npm test'], source: 'track gate (quick)' }, { stage: 'track-gate' })[0]).stage).toBe('track-gate');
+    const ci = { event: 'ciWatch', verdict: 'check', sha: 'abc1234', failures: [{ name: 'ci: CI / test / Run', excerpt: 'FAIL' }] };
+    expect(row(S.fromCiRow(ci)[0]).stage).toBe('ci');
+    expect(row(S.baseFix({ run: { failed: 'npm test', tail: [] } })).stage).toBe('merge-gate');
+    const red = { ok: false, tail: ['Error: x'] };
+    expect(row(S.doneCheck({ id: 'A', command: 'npm test', run: red, step: 'receive' })).stage).toBe('track-gate');
+    expect(row(S.doneCheck({ id: 'A', command: 'npm test', run: red, step: 'merge' })).stage).toBe('merge-gate');
+    expect(row(S.doneCheck({ id: 'A', command: 'npm test', run: red })).stage).toBeNull();
+    expect(row(S.redOnBase({ id: 'A', record: { verdict: 'tip-red', files: [] } })).stage).toBe('track-gate');
+    expect(row(S.secretFound({ id: 'A', found: { hits: [{ file: 'a.ts', line: 1, rule: 'r' }] } })).stage).toBe('track-gate');
+    const weak = { deleted: [{ path: 'src/a.test.ts', movedTo: null }], markers: [], emptied: [] };
+    expect(row(S.testWeakening({ id: 'A', weak })).stage).toBe('track-gate');
+    // A GATE line names a bug fixed now that was caught at some earlier point; a finding is a track's own note.
+    expect(row(S.gateLine({ id: 'G', gate: { where: 'a.ts:1', class: 'x', text: 't' } })).stage).toBeNull();
+    expect(row(S.finding({ title: 't' })).stage).toBeNull();
+    expect(row(S.fixLinks({ id: 'F', fixes: ['A'] })[0]).stage).toBe('post-merge');
+    expect(row(S.qaDeviation({ id: 'A', fixId: 'A-QA1' })).stage).toBe('qa');
+  });
+
+  it('the one-time import places old rows only where the source or the time log makes it certain (GF-1)', () => {
+    const at = (s: number) => new Date(Date.parse('2026-11-16T10:00:00Z') + s * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const gate = (branch: string, kind: string, t: number) => ({ event: 'gate', time: at(t), track: 'A', branch, kind, failed: ['npm test'], errors: { 'npm test': 'FAIL x' } });
+    const sig = FSIG.fromGateRow(gate('queue/A', 'quick', 0))[0].id;
+    const old = (id: string, x: object) => {
+      const r = { ...FL.makeRow({ class: 'other', severity: 'M', excerpt: 'e', ...x }, { now: Date.parse(at(1)) }), id };
+      delete r.stage;
+      return r;
+    };
+    const rows = [
+      old('F-1', { caught_by: 'ci' }),
+      old('F-2', { caught_by: 'review:reviewer', round: 1 }),
+      old('F-3', { caught_by: 'review:reviewer', round: 3 }),
+      old('F-4', { caught_by: 'review:reviewer' }),
+      old('F-5', { caught_by: 'gate', task: 'A', signature: sig }),
+      old('F-6', { caught_by: 'gate', task: 'B', signature: sig }),
+      old('F-7', { caught_by: 'base-gate', severity: 'H', excerpt: 'npm test: red' }),
+      old('F-8', { caught_by: 'base-gate', severity: 'L', excerpt: 'flaky: npm test was red, then green' }),
+      old('F-9', { caught_by: 'gate-line' }),
+      old('F-10', { caught_by: 'secret-scan' }),
+      old('F-11', { caught_by: 'done-check' }),
+      { ...old('F-12', { caught_by: 'qa' }), stage: 'qa' },
+      old('F-13', { caught_by: 'post-merge' }),
+    ];
+    const timeRows = [gate('queue/A', 'quick', 0), { event: 'gate', time: at(0), track: 'B', branch: 'develop', kind: 'full', failed: ['npm test'], errors: { 'npm test': 'FAIL x' } }];
+    const plan = S.stagePlan(rows, timeRows, { prefix: 'queue/', base: 'develop' });
+    expect(plan.placed).toEqual([
+      { id: 'F-1', stage: 'ci' },
+      { id: 'F-2', stage: 'review' },
+      { id: 'F-3', stage: 'fix-round' },
+      { id: 'F-5', stage: 'track-gate' },
+      { id: 'F-7', stage: 'merge-gate' },
+      { id: 'F-10', stage: 'track-gate' },
+      { id: 'F-13', stage: 'post-merge' },
+    ]);
+    // F-12 has a stage already; the rest stay null: no round, a full gate in the main checkout, a flaky base row, a
+    // GATE line, a done command without its step.
+    expect(plan.without).toBe(12);
+    expect(plan.unplaced).toBe(5);
+    // A merge gate in the main checkout on the base branch.
+    const merge = S.stagePlan([old('F-1', { caught_by: 'gate', task: 'A', signature: sig })], [gate('develop', 'quick', 0)], { prefix: 'queue/', base: 'develop' });
+    expect(merge.placed).toEqual([{ id: 'F-1', stage: 'merge-gate' }]);
+    // Too far apart in time, or two gate rows that disagree: no stage.
+    expect(S.stagePlan([old('F-1', { caught_by: 'gate', task: 'A', signature: sig })], [gate('queue/A', 'quick', -900)], { prefix: 'queue/', base: 'develop' }).placed).toEqual([]);
+    expect(S.stagePlan([old('F-1', { caught_by: 'gate', task: 'A', signature: sig })], [gate('queue/A', 'quick', 0), gate('develop', 'quick', 0)], { prefix: 'queue/', base: 'develop' }).placed).toEqual([]);
+  });
+
+  it('an external finding becomes a review:external row; a half row is refused with one line (XR-2)', () => {
+    const x = S.external({ source: 'external:other-tool', stage: 'review', severity: 'M', class: 'unchecked-error', file: 'src/a.ts', line: 4, commit: 'abcdef1', summary: 'the result is ignored' });
+    expect(row(x)).toMatchObject({ caught_by: 'review:external:other-tool', stage: 'review', severity: 'M', class: 'unchecked-error', class_source: 'agent', commit: 'abcdef1', where: { files: ['src/a.ts'], line: 4 }, excerpt: 'the result is ignored' });
+    const half = { source: 'external:other-tool', stage: 'review', severity: 'M', class: 'x', summary: 's' };
+    expect(() => S.external({ ...half, source: 'other-tool' })).toThrow(/source/);
+    expect(() => S.external({ ...half, stage: undefined })).toThrow(/stage/);
+    expect(() => S.external({ ...half, stage: 'somewhere' })).toThrow(/stage/);
+    expect(() => S.external({ ...half, severity: 'X' })).toThrow(/severity/);
+    expect(() => S.external({ ...half, class: '' })).toThrow(/class/);
+    expect(() => S.external({ ...half, summary: ' ' })).toThrow(/summary/);
+    expect(() => S.external({ ...half, commit: 'zz' })).toThrow(/commit/);
+    const text = [JSON.stringify(half), '{not json', JSON.stringify({ ...half, severity: 'X' }), '', JSON.stringify({ ...half, summary: 'b' })].join('\n');
+    const many = S.externalRows(text);
+    expect(many.inputs).toHaveLength(2);
+    expect(many.errors).toHaveLength(2);
+    expect(many.errors[0]).toMatch(/^line 2: /);
+    expect(many.errors[1]).toMatch(/^line 3: .*severity/);
+  });
+
   it('a failed write or build gives one WARNING and never throws', () => {
     const warn: string[] = [];
     const boom = () => {

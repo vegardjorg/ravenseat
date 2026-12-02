@@ -54,6 +54,7 @@ describe('makeRow', () => {
       confidence: 'high',
       where: { files: ['src/api/save.ts'], line: 42, area: 'src/api' },
       caught_by: 'review:reviewer-security',
+      stage: null,
       severity: 'M',
       task: 'ARCH-7',
       round: 2,
@@ -67,8 +68,18 @@ describe('makeRow', () => {
       fix: null,
       status: null,
       guard: null,
+      commit: null,
       counts: true,
     });
+  });
+
+  it('takes an external review as review:external:<name>, with the commit it was run on (XR-2)', () => {
+    const r = FL.makeRow({ class: 'unchecked-error', caught_by: 'review:external:other-tool', stage: 'review', severity: 'M', excerpt: 'x', commit: 'ABCDEF1' });
+    expect(r).toMatchObject({ caught_by: 'review:external:other-tool', stage: 'review', commit: 'abcdef1', class_source: 'agent', counts: true });
+    for (const bad of ['review:external:', 'review:external:Bad Name', 'review:external:a:b', `review:external:${'a'.repeat(41)}`]) {
+      expect(() => FL.makeRow({ class: '-', caught_by: bad, severity: 'M', excerpt: 'x' })).toThrow(/caught_by/);
+    }
+    expect(() => FL.makeRow(review({ commit: 'not-a-sha' }))).toThrow(/commit/);
   });
 
   it('leaves the id to append when no seq is given, and refuses a malformed one', () => {
@@ -90,6 +101,14 @@ describe('makeRow', () => {
     for (const c of ['gate', 'ci', 'base-gate', 'done-check', 'red-on-base', 'secret-scan', 'gate-line', 'finding', 'qa', 'owner', 'post-merge', 'test-weakening']) {
       expect(FL.makeRow({ class: '-', caught_by: c, severity: 'H', excerpt: 'x' }).caught_by).toBe(c);
     }
+  });
+
+  it('keeps the stage of the pipeline (GF-1): one of the fixed list or null, never a guess', () => {
+    for (const st of FL.STAGES) expect(FL.makeRow(review({ stage: st })).stage).toBe(st);
+    expect(FL.STAGES).toEqual(['track-gate', 'pre-check', 'merge-gate', 'test-after-merge', 'ci', 'review', 'fix-round', 'qa', 'post-merge']);
+    expect(FL.makeRow(review()).stage).toBeNull();
+    expect(FL.makeRow(review({ stage: null })).stage).toBeNull();
+    expect(() => FL.makeRow(review({ stage: 'somewhere' }))).toThrow(/stage/);
   });
 
   it('keeps item and round to review and signature to gate and CI', () => {
@@ -211,6 +230,18 @@ describe('append and read', () => {
     expect(FL.read(root, { includeArchive: true })).toEqual({ rows: [], warnings: [] });
   });
 
+  it('reads an old row without a stage as it is, with no warning (GF-1)', () => {
+    const old = { ...FL.makeRow(review(), { now: NOW, seq: 1 }) };
+    delete old.stage;
+    fs.mkdirSync(path.dirname(FL.fileOf(root)), { recursive: true });
+    fs.writeFileSync(FL.fileOf(root), `${JSON.stringify(old)}\n`);
+    const { rows, warnings } = FL.read(root);
+    expect(warnings).toEqual([]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].stage).toBeUndefined();
+    expect(FL.append(root, review({ stage: 'review' }), { now: NOW }).id).toBe('F-2');
+  });
+
   it('skips a broken line with a warning and reads the rest', () => {
     FL.append(root, review(), { now: NOW });
     fs.appendFileSync(FL.fileOf(root), '{"id": "F-2", half a li\n["not a row"]\n');
@@ -263,6 +294,24 @@ describe('setFixedBy and the merged state', () => {
     expect(FL.read(root).rows[0].fixed_by).toBe('abcdef1');
     expect(() => FL.setFixedBy(root, 'F-1', 'nope')).toThrow(/sha/);
     expect(() => FL.setFixedBy(root, '', 'abcdef1')).toThrow(/item/);
+  });
+});
+
+describe('setStages (GF-1 import)', () => {
+  it('appends follow-ups, never rewrites, fills only a row without a stage, and the reader merges them', () => {
+    FL.append(root, { class: 'other', caught_by: 'ci', severity: 'M', excerpt: 'x' }, { now: NOW });
+    FL.append(root, review({ stage: 'review' }), { now: NOW });
+    const before = fs.readFileSync(FL.fileOf(root), 'utf8');
+    expect(FL.setStages(root, [{ id: 'F-1', stage: 'ci' }, { id: 'F-2', stage: 'fix-round' }], { now: NOW })).toBe(2);
+    expect(fs.readFileSync(FL.fileOf(root), 'utf8').startsWith(before)).toBe(true);
+    const { rows, warnings } = FL.read(root);
+    expect(warnings).toEqual([]);
+    // A stage the row was written with is never replaced by a follow-up.
+    expect(rows.map((r: { stage: string }) => r.stage)).toEqual(['ci', 'review']);
+    expect(rows).toHaveLength(2);
+    expect(FL.setStages(root, [], { now: NOW })).toBe(0);
+    expect(() => FL.setStages(root, [{ id: 'F-1', stage: 'nowhere' }])).toThrow(/stage/);
+    expect(() => FL.setStages(root, [{ id: 'x', stage: 'ci' }])).toThrow(/id/);
   });
 });
 

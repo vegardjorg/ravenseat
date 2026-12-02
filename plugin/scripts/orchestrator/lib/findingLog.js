@@ -42,6 +42,9 @@
 // follow-up row { update: 'fixed_by', item, fixed_by, time }, and read merges the latest follow-up per item (the review
 // item key, or the row id for sources without one) into the row.
 //
+// The stage of an old row (GF-1 import, setStages) is a follow-up too: { update: 'stage', item: <row id>, stage, time },
+// merged only into a row that has no stage of its own.
+//
 // READING (read): the current file, or the archives too with includeArchive. A line that is not JSON or not a row is
 // skipped and named in `warnings`; the reader never throws on the file's content. No file yet = no rows.
 //
@@ -79,6 +82,23 @@ const SOURCES = Object.freeze([
   'post-merge',
   'test-weakening',
 ]);
+/**
+ * The stage of the pipeline that caught the finding (GF-1), in pipeline order. Each source in lib/findingSources.js sets
+ * the one it knows; a source that cannot tell writes null, never a guess. Old rows have no field and stay valid when read.
+ * Why: without a stage no catch funnel can be counted (which stage catches what, what only review caught, what slipped
+ * past green gates). Friction: none, it only adds a field to rows that are written anyway (0 tokens, no setting).
+ */
+const STAGES = Object.freeze([
+  'track-gate',
+  'pre-check',
+  'merge-gate',
+  'test-after-merge',
+  'ci',
+  'review',
+  'fix-round',
+  'qa',
+  'post-merge',
+]);
 /** The sources that have a failure signature (lib/failureSignature.js): the gates and CI. */
 const SIGNATURE_SOURCES = Object.freeze(['gate', 'ci', 'base-gate']);
 const SEVERITIES = Object.freeze(['H', 'M', 'L']);
@@ -97,6 +117,12 @@ const UNTESTED = Object.freeze(['no-tests', 'unproven']);
 const FIXED_WITHOUT_TEST = 'fixed-without-test';
 
 const REVIEW = /^review:([a-z0-9][a-z0-9-]{0,59})$/;
+/**
+ * A review run outside Ravenseat (XR-2, `ravenseat finding log`): review:external:<name>. The name is kept for the owner's
+ * statistics only; no text an agent reads is built from caught_by (a guard proposal holds class, area, task ids and
+ * paths), so it never reaches a mission, a fix round or a reviewer prompt.
+ */
+const EXTERNAL = /^review:external:([a-z0-9][a-z0-9-]{0,39})$/;
 const KEBAB = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ID = /^F-([1-9][0-9]*)$/;
 const SHA = /^[0-9a-f]{7,40}$/;
@@ -263,7 +289,7 @@ function disposition(v) {
 
 /**
  * Builds and validates one row (see THE ROW in the header). Throws an Error naming the field on anything invalid.
- * @param {object} input  class, caught_by, severity, excerpt (required); files, line, task, round, item, cause_task,
+ * @param {object} input  class, caught_by, severity, excerpt (required); stage, commit, files, line, task, round, item, cause_task,
  *   signature, disposition, fixed_by, test_added, fix, guard, class_source, confidence, time, id (optional)
  * @param {{ now?: number, seq?: number, normalizeClass?: (id: string) => string,
  *   modules?: { id: string, paths: string[] }[] }} [o]
@@ -281,9 +307,9 @@ function makeRow(input, { now = Date.now(), seq, normalizeClass, modules } = {})
   }
 
   const caughtBy = String(x.caught_by ?? '');
-  const isReview = REVIEW.test(caughtBy);
+  const isReview = REVIEW.test(caughtBy) || EXTERNAL.test(caughtBy);
   if (!isReview && !SOURCES.includes(caughtBy)) {
-    throw fail('caught_by', `must be review:<type> or one of ${SOURCES.join(', ')}`);
+    throw fail('caught_by', `must be review:<type>, review:external:<name> or one of ${SOURCES.join(', ')}`);
   }
   if (!SEVERITIES.includes(x.severity)) throw fail('severity', 'must be H, M or L');
   if (x.class == null || x.class === '') throw fail('class', "is required (an id from the taxonomy, or '-')");
@@ -329,6 +355,7 @@ function makeRow(input, { now = Date.now(), seq, normalizeClass, modules } = {})
     confidence: oneOf('confidence', x.confidence, CONFIDENCES, 'high'),
     where: { files, line, area: areaOf(files, modules) },
     caught_by: caughtBy,
+    stage: oneOf('stage', x.stage, STAGES, null),
     severity: x.severity,
     task: token('task', x.task),
     round,
@@ -344,6 +371,8 @@ function makeRow(input, { now = Date.now(), seq, normalizeClass, modules } = {})
     // mark a row it has no verdict for.
     status: fix && testAdded && UNTESTED.includes(testAdded.verdict) ? FIXED_WITHOUT_TEST : null,
     guard: x.guard == null ? null : oneLine(x.guard).slice(0, 120) || null,
+    // The commit the finding was seen on, when the source names one (an external review, XR-2).
+    commit: sha('commit', x.commit),
     // Derived only (section 5): L and `other` are logged but never count toward a repeat suggestion alone.
     counts: x.severity !== 'L' && cls !== 'other',
   };
@@ -390,6 +419,8 @@ function parseFile(file, out) {
     }
     if (v && typeof v === 'object' && !Array.isArray(v) && v.update === 'fixed_by' && typeof v.item === 'string') {
       out.updates.push(v);
+    } else if (v && typeof v === 'object' && !Array.isArray(v) && v.update === 'stage' && typeof v.item === 'string') {
+      out.stages.push(v);
     } else if (v && typeof v === 'object' && !Array.isArray(v) && ID.test(String(v.id)) && typeof v.caught_by === 'string') {
       out.rows.push(v);
     } else {
@@ -408,18 +439,23 @@ function parseFile(file, out) {
 function read(root, { since = null, includeArchive = false } = {}) {
   const file = fileOf(root);
   const sinceMs = since == null ? null : typeof since === 'number' ? since : Date.parse(String(since));
-  const out = { rows: [], updates: [], warnings: [] };
+  const out = { rows: [], updates: [], stages: [], warnings: [] };
+  // A follow-up is always written after its row, so it sits in the row's file or a newer one: both are read here.
   for (const f of filesToRead(file, { includeArchive, sinceMs: Number.isFinite(sinceMs) ? sinceMs : null })) {
     parseFile(f, out);
   }
   // The latest follow-up per key wins (the file order is the write order).
   const latest = new Map();
   for (const u of out.updates) latest.set(u.item, u);
+  // The stage follow-ups (GF-1 import) by row id; a stage the row was written with is never replaced.
+  const stageOf = new Map();
+  for (const u of out.stages) if (STAGES.includes(u.stage)) stageOf.set(u.item, u.stage);
   const rows = out.rows
     .filter((r) => sinceMs == null || !Number.isFinite(sinceMs) || Date.parse(r.time) >= sinceMs)
     .map((r) => {
       const u = (r.item != null && latest.get(r.item)) || latest.get(r.id);
-      return u ? { ...r, fixed_by: u.fixed_by } : r;
+      const merged = u ? { ...r, fixed_by: u.fixed_by } : r;
+      return merged.stage == null && stageOf.has(r.id) ? { ...merged, stage: stageOf.get(r.id) } : merged;
     });
   return { rows, warnings: out.warnings };
 }
@@ -444,7 +480,7 @@ function highestId(file) {
 function highestIdByScan(file) {
   const files = [file, ...TA.archives(file).map((a) => a.file).reverse()];
   for (const f of files) {
-    const out = { rows: [], updates: [], warnings: [] };
+    const out = { rows: [], updates: [], stages: [], warnings: [] };
     parseFile(f, out);
     if (out.rows.length) return Math.max(...out.rows.map((r) => Number(ID.exec(r.id)[1])));
   }
@@ -520,6 +556,31 @@ function setFixedBy(root, item, commit, o = {}) {
   return row;
 }
 
+/**
+ * Records the stage of old rows (the GF-1 import, lib/findingSources.js stagePlan) as follow-up rows
+ * { update: 'stage', item: <row id>, stage, time }, all under one lock. Old lines are never rewritten; read merges a
+ * follow-up only into a row without a stage. Throws on an invalid id or stage before anything is written.
+ * @param {string} [root]
+ * @param {{ id: string, stage: string }[]} list
+ * @param {{ now?: number, waitMs?: number }} [o]
+ * @returns {number} the follow-ups written
+ */
+function setStages(root, list, o = {}) {
+  const now = o.now ?? Date.now();
+  const rows = (Array.isArray(list) ? list : []).map((x) => {
+    if (!ID.test(String(x?.id ?? ''))) throw fail('id', 'must be F-<n>');
+    if (!STAGES.includes(x.stage)) throw fail('stage', `must be one of ${STAGES.join(', ')}`);
+    return { update: 'stage', item: String(x.id), stage: x.stage, time: utc(now) };
+  });
+  if (!rows.length) return 0;
+  const file = fileOf(root);
+  const LB = require('./store/logBackend.js');
+  withLock(file, () => {
+    for (const r of rows) LB.append(file, r, { rotate: 'monthly', now });
+  }, o.waitMs);
+  return rows.length;
+}
+
 /** Groups rows by a key: { [key]: { total, counts, rows } } (counts = the rows with counts true). */
 function groupBy(rows, keyOf) {
   const out = {};
@@ -542,6 +603,7 @@ module.exports = {
   FILE_NAME,
   EXCERPT_MAX,
   SOURCES,
+  STAGES,
   SIGNATURE_SOURCES,
   REJECT_REASONS,
   TEST_VERDICTS,
@@ -554,6 +616,7 @@ module.exports = {
   read,
   append,
   setFixedBy,
+  setStages,
   byClass,
   byArea,
 };

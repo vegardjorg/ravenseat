@@ -289,3 +289,20 @@ describe('the gate proposal and the shared cap', () => {
     expect(R.guardsFrom({ tasks: [], registry: reg })).toEqual([{ id: 'G-2', class: 'null-undefined', area: null, since: Date.parse('2026-10-01') }]);
   });
 });
+
+describe('external findings (XR-2)', () => {
+  it('one external row and one internal row are a repeat like any two, and the proposal never names the source', () => {
+    // Built at run time, so the name is not a fixed string the mission could happen to contain.
+    const name = ['outside', 'tool'].join('-');
+    const ext = row({ caught_by: `review:external:${name}`, task: null, stage: 'review' });
+    const own = row({ caught_by: 'gate', stage: 'track-gate' });
+    expect(scan([ext]).due).toEqual([]);
+    const r = scan([ext, own]);
+    expect(keys(r.due)).toEqual(['unchecked-error@src/api']);
+    expect(r.due[0]).toMatchObject({ incidents: 2 });
+    const t = R.proposalTask(r.due[0], { id: 'GATE-1' });
+    const text = JSON.stringify(t);
+    expect(text).not.toContain(name);
+    expect(text).not.toMatch(/external/i);
+  });
+});

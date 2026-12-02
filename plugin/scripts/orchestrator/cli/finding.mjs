@@ -9,6 +9,12 @@
 //        merged task(s) the finding is a defect of (a post-merge defect in the right-first-time figure).
 //   ravenseat finding list [--all] [--json]
 //        the findings nobody has triaged yet (--all: every finding)
+//   ravenseat finding stages [--apply] [--json]
+//        the one-time stage import (GF-1): a dry run that counts the old finding log rows that can get a stage;
+//        --apply writes them as follow-up rows. Idempotent.
+//   ravenseat finding log --source external:<name> --stage <s> --severity H|M|L --class <c> [--file] [--line] [--commit]
+//        [--task] "<summary>"   or   ravenseat finding log --from <file.jsonl>
+//        findings from a review run outside Ravenseat as finding log rows (XR-2); a half row refuses the call.
 // The rules (where it lands, dedup, when it stops being new) are in lib/queueFindings.js. The write goes through
 // cli/planShared.mjs editPlans: the same lock, changelog and `ravenseat plan undo` as every plan command.
 //
@@ -16,7 +22,13 @@
 // Tested in: lib/__tests__/queueFindings.test.ts.
 // =============================================================
 
-import { a, CLI, cut, die, editLogged, L, queueBranchId, readPlans, readQueueForPlan, require, val, WIDTH } from './context.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import {
+  a, BASE, CLI, cut, die, editLogged, L, positional, PREFIX, queueBranchId, readPlans, readQueueForPlan, require, TIME_LOG,
+  val, WIDTH,
+} from './context.mjs';
 import { editPlans, planAnswer } from './planShared.mjs';
 
 const FSRC = require('./lib/findingSources.js');
@@ -74,9 +86,89 @@ function findingList() {
   );
 }
 
+/**
+ * `ravenseat finding stages [--apply] [--json]`: the one-time stage import (GF-1). Fills `stage` on finding log rows
+ * written before the field, where the source or the time log's gate rows make it certain (lib/findingSources.js
+ * stagePlan); the rest keep null. A dry run by default: it says how many rows would get a stage, and only --apply writes
+ * them, as follow-up rows (old lines never change). A second run finds nothing to place.
+ * Friction note: run by hand, once; no setting, since it changes nothing unless asked and costs no tokens.
+ */
+function findingStages() {
+  const FLOG = require('./lib/findingLog.js');
+  const { rows, warnings } = FLOG.read(null, { includeArchive: true });
+  let timeRows = [];
+  try {
+    timeRows = require('./lib/failureSignature.js').rowsFromText(require('./lib/timeLogArchive.js').readText(TIME_LOG));
+  } catch {
+    // error-ignored: no time log; the gate rows then stay null, the other sources are placed as usual
+  }
+  const plan = FSRC.stagePlan(rows, timeRows, { prefix: PREFIX, base: BASE });
+  const apply = a.includes('--apply');
+  const written = apply ? FLOG.setStages(null, plan.placed) : 0;
+  if (a.includes('--json')) {
+    console.log(JSON.stringify({ ...plan, applied: apply, written, warnings }, null, 2));
+    return;
+  }
+  const per = {};
+  for (const p of plan.placed) per[p.stage] = (per[p.stage] ?? 0) + 1;
+  const parts = Object.entries(per).map(([s, n]) => `${s} ${n}`);
+  console.log(
+    `${plan.without} row(s) without a stage: ${plan.placed.length} can be placed${parts.length ? ` (${parts.join(', ')})` : ''}, ` +
+      `${plan.unplaced} stay(s) null.`,
+  );
+  for (const w of warnings.slice(0, 5)) console.log(`WARNING: ${w}`);
+  if (apply) console.log(`Wrote the stage on ${written} row(s) as follow-up rows; old lines are unchanged.`);
+  else if (plan.placed.length) console.log(`Dry run: nothing written. ${CLI} finding stages --apply writes them.`);
+}
+
+/**
+ * `ravenseat finding log --source external:<name> --stage <s> --severity H|M|L --class <c> [--file <f>] [--line <n>]
+ * [--commit <sha>] [--task <id>] "<summary>"`, or `ravenseat finding log --from <file.jsonl>` (XR-2): findings from a
+ * review run outside Ravenseat become finding log rows (lib/findingSources.js external), so repeats and statistics count
+ * them like any other. Every row is checked first; one half row refuses the whole call with one line per bad row, and
+ * nothing is written (so a corrected file can be run again without doubles).
+ * Friction note: run by the owner by hand; it writes only what is given and costs no tokens, so no setting.
+ */
+function findingLogCmd() {
+  const from = val('--from');
+  let parsed;
+  if (from) {
+    let text;
+    try {
+      text = fs.readFileSync(path.resolve(from), 'utf8');
+    } catch (e) {
+      die(`Cannot read ${from} (${e?.code ?? e?.message ?? e}).`);
+    }
+    parsed = FSRC.externalRows(text);
+    if (!parsed.inputs.length && !parsed.errors.length) die(`No rows in ${from}.`);
+  } else {
+    const summary = positional(2, ['--source', '--stage', '--severity', '--class', '--file', '--line', '--commit', '--task'])[0];
+    parsed = { inputs: [], errors: [] };
+    try {
+      parsed.inputs.push(
+        FSRC.external({
+          source: val('--source'), stage: val('--stage'), severity: val('--severity'), class: val('--class'), summary,
+          file: val('--file'), line: val('--line'), commit: val('--commit'), task: val('--task'),
+        }),
+      );
+    } catch (e) {
+      parsed.errors.push(String(e?.message ?? e));
+    }
+  }
+  if (parsed.errors.length) {
+    for (const e of parsed.errors) console.log(`REJECTED ${e}`);
+    die(`Nothing written: ${parsed.errors.length} row(s) are not whole. Use: ${CLI} finding log --source external:<name> --stage review --severity M --class <c> [--file <f> --line <n> --commit <sha>] "<summary>", or --from <file.jsonl>.`);
+  }
+  const FLOG = require('./lib/findingLog.js');
+  const ids = parsed.inputs.map((x) => FLOG.append(null, x).id);
+  console.log(`${ids.length} external finding row(s) written: ${ids.join(', ')}.`);
+}
+
 /** `ravenseat finding` (the usage is at the top of queue.mjs). */
 export function cmdFinding() {
   if (a[1] === 'list') return findingList();
+  if (a[1] === 'stages') return findingStages();
+  if (a[1] === 'log') return findingLogCmd();
   const title = a[1];
   const usage = `${CLI} finding "<title>" [--detail "..."] [--task <id>] [--cause <id>[,<id>]] [--files a,b] [--project <pid>]`;
   if (!title || title.startsWith('--')) die(`Use: ${usage}`);
