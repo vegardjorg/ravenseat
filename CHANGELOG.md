@@ -163,6 +163,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **A deleted or concurrent `catalog propose` no longer reuses or shares a D-id, concurrent `catalog accept`s keep every record, and two branches never get the same G-id from `guards add`.**
 ### Hardened
 - **The push guard reads `$( )` as a command word or git subcommand, `env -i`/`-u`/`-S`, `git $s`, a program in variables next to a push word and an encoded PowerShell command, and asks or denies them.** `guards.unreadCommand` `false` also stops a hidden program with no push word.
+- **A regression test runs the guards, the context hook, `state`, `show`, `doctor` and `add` with a space and a non-ASCII letter in the project path, HOME, USERPROFILE and TEMP.** Nothing broke.
 - **Two agents whose tools fail at the same moment both keep their row in `tool-trouble.json` (written under the store lock).**
 - **The queue write and `handover archive` commit their files through a journal, so a crash midway is finished or put back by the next command.** `store.journalRecover` `auto`; `store journal drop <id>` sets a failed one aside.
 - **Gate, done and base runs register themselves while they run and carry `RAVENSEAT_TRACK`, and can run at below normal priority.** `processGuard.register` on, `processGuard.lowerPriority` off.
