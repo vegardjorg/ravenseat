@@ -4,7 +4,8 @@
 //
 //   readFacts({ env, projectDir, codeRoot })  the facts (below); never throws
 //   doctorRows(facts, { cli })                the doctor section "plugin": the running version, every install, two active
-//                                             installs, files that could not be read
+//                                             installs, the same name at user and project or local scope (IN-4), files
+//                                             that could not be read
 //   updateCommand(facts)                      how to update the copy that actually runs here (fix texts follow it)
 //   setupOf(config)                           { on: doctor.installCheck, default true }
 //
@@ -213,20 +214,48 @@ function doctorRows(f, { cli = 'ravenseat' } = {}) {
     else out.push(row('OK', text));
   }
   for (const i of f.installs) {
-    const mark = i.shadowedBy ? `turned off here (the ${i.shadowedBy} install of the same name is used)` : i.mark;
+    // A same-name install at a more specific scope: which of the two Claude Code loads is not claimed here (IN-4); the
+    // WARN on two scopes below says how to find out and how to keep one.
+    const mark = i.shadowedBy ? `also installed at scope ${i.shadowedBy} for this folder (see the WARN on two scopes)` : i.mark;
     // Every row that is not OK has a fix (the doctor contract); here it says that nothing needs doing in this folder.
     const fix =
       i.mark === 'other project'
         ? `nothing to do here; if that folder no longer uses it, run claude plugin uninstall ${i.key} there`
-        : 'nothing to do: Claude Code does not load it in this folder';
+        : i.shadowedBy
+          ? 'see the WARN on two scopes'
+          : 'nothing to do: Claude Code does not load it in this folder';
     out.push(i.mark === 'active here' ? row('OK', `${installText(i)}: ${mark}`) : row('INFO', `${installText(i)}: ${mark}`, fix));
   }
+  // IN-4 item 2: the uninstall line for a user install that is on here next to a project or local one. Moving to
+  // project scope means taking the user install away (or turning it off here, the enabledPlugins line).
+  const userOn = f.installs.filter((i) => i.scope === 'user' && (i.mark === 'active here' || i.shadowedBy));
+  const ownOn = f.installs.filter((i) => (i.scope === 'project' || i.scope === 'local') && i.mark === 'active here');
   const active = [...new Set(f.installs.filter((i) => i.mark === 'active here').map((i) => i.key))];
   if (active.length > 1) {
     const off = r.key && active.includes(r.key) ? active.filter((k) => k !== r.key) : active;
+    const userKeys = ownOn.length ? [...new Set(userOn.filter((i) => off.includes(i.key)).map((i) => i.key))] : [];
+    const uninstall = userKeys.map((k) => `, or remove the user install: claude plugin uninstall ${k} --scope user (every folder loses it)`).join('');
     out.push(
       row('WARN', `${active.length} Ravenseat installs are on for this folder (${active.join(', ')}): their ravenseat:* skills and agents collide`,
-        `turn one off for this folder: ${off.map(offLine).join(', or ')}, then /reload-plugins (${cli} doctor never writes it)`),
+        `turn one off for this folder: ${off.map(offLine).join(', or ')}, then /reload-plugins (${cli} doctor never writes it)${uninstall}`),
+    );
+  }
+  // The same name at user scope and at project or local scope for this folder (IN-4 item 2). One enabledPlugins key
+  // covers both, so only an uninstall keeps one. Which one this session runs is known only when CLAUDE_PLUGIN_ROOT
+  // names one install path; otherwise /plugin shows it (the precedence rule of Claude Code is not verified here).
+  // Friction: none, a WARN that stops nothing and costs 0 tokens, under doctor.installCheck like the rest of the section.
+  for (const own of ownOn) {
+    const u = userOn.find((i) => i.key === own.key);
+    if (!u) continue;
+    const here = [u, own];
+    const byRoot = r.root ? here.filter((i) => i.installPath && norm(i.installPath) === norm(r.root)) : [];
+    const which = byRoot.length === 1 ? `this session runs the ${byRoot[0].scope} one (CLAUDE_PLUGIN_ROOT)` : 'check which one is loaded with /plugin';
+    out.push(
+      row('WARN',
+        `${own.key} is installed at scope user and at scope ${own.scope} for this folder (${u.version ?? '(no version)'} at ${u.installPath ?? '(no path)'}, ` +
+          `${own.version ?? '(no version)'} at ${own.installPath ?? '(no path)'}): ${which}`,
+        `keep one: claude plugin uninstall ${own.key} --scope user (every folder loses it), or claude plugin uninstall ${own.key} --scope ${own.scope} ` +
+          `in this folder; an enabledPlugins line cannot turn off only one of them (they share the name), then /reload-plugins`),
     );
   }
   if (f.unread.length)

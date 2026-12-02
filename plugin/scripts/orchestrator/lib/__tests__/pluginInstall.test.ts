@@ -54,7 +54,9 @@ function fixture({ installs = [] as Install[], userEnabled = {}, localEnabled = 
     const [, mk] = i.key.split('@');
     const installPath = pluginAt(path.join(dir, 'plugins', 'cache', mk, 'ravenseat', i.version), i.version);
     paths[`${i.key}:${i.scope}`] = installPath;
-    (plugins[i.key] ??= []).push({ scope: i.scope, version: i.version, installPath, ...(i.projectPath ? { projectPath: i.projectPath } : {}) });
+    // projectPath 'HERE' names the fixture's own project folder (made above, so a test cannot name it beforehand).
+    const projectPath = i.projectPath === 'HERE' ? project : i.projectPath;
+    (plugins[i.key] ??= []).push({ scope: i.scope, version: i.version, installPath, ...(projectPath ? { projectPath } : {}) });
   }
   writeJson(path.join(dir, 'plugins', 'installed_plugins.json'), { version: 2, plugins });
   const clone = path.join(dir, 'plugins', 'marketplaces', 'ravenseat');
@@ -163,6 +165,71 @@ describe('the plugin install section', () => {
     expect(PI.pinnedUpdate(h.facts('ravenseat@ravenseat:user'))).toBeNull();
     expect(PI.pinnedUpdate(f.facts('ravenseat@ravenseat-pinned:local'))).toContain('ravenseat@ravenseat-pinned');
     expect(PI.pinnedUpdate(g)).toMatch(/^update the copy in /);
+  });
+
+  // IN-4 item 2: a user install and a project or local install for this folder at the same time.
+  it('the same name at user and project scope here: one WARN with both and the uninstall lines, and the running one named', () => {
+    const f = fixture({
+      installs: [
+        { key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' },
+        { key: 'ravenseat@ravenseat', scope: 'project', version: '0.19.0', projectPath: 'HERE' },
+      ],
+      userEnabled: { 'ravenseat@ravenseat': true },
+      offered: '0.19.0', // the running copy is not behind, so the only WARN is the one on two scopes
+    });
+    const rows = PI.doctorRows(f.facts('ravenseat@ravenseat:project'));
+    const w = rows.filter((r: { status: string }) => r.status === 'WARN');
+    expect(w).toHaveLength(1);
+    expect(w[0].message).toContain('ravenseat@ravenseat is installed at scope user and at scope project for this folder');
+    expect(w[0].message).toContain('0.20.0');
+    expect(w[0].message).toContain('0.19.0');
+    // CLAUDE_PLUGIN_ROOT names one of them, so the session's own copy is known.
+    expect(w[0].message).toContain('this session runs the project one');
+    expect(w[0].fix).toContain('claude plugin uninstall ravenseat@ravenseat --scope user');
+    expect(w[0].fix).toContain('claude plugin uninstall ravenseat@ravenseat --scope project');
+    // The rule for which one Claude Code loads is not claimed in the install rows.
+    expect(rows.map((r: { message: string }) => r.message).join('\n')).not.toContain('is used)');
+  });
+
+  it('the same name and version at user and local scope: the WARN says to check with /plugin', () => {
+    const f = fixture({
+      installs: [
+        { key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' },
+        { key: 'ravenseat@ravenseat', scope: 'local', version: '0.20.0', projectPath: 'HERE' },
+      ],
+      userEnabled: { 'ravenseat@ravenseat': true },
+    });
+    const w = PI.doctorRows(f.facts('ravenseat@ravenseat:user')).filter((r: { status: string }) => r.status === 'WARN');
+    expect(w).toHaveLength(1);
+    expect(w[0].message).toContain('check which one is loaded with /plugin');
+    expect(w[0].fix).toContain('claude plugin uninstall ravenseat@ravenseat --scope local');
+  });
+
+  it('a user install and a pinned local install both on: the WARN also names the uninstall of the user one', () => {
+    const f = fixture({
+      installs: [
+        { key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' },
+        { key: 'ravenseat@ravenseat-pinned', scope: 'local', version: '0.20.0', projectPath: 'HERE' },
+      ],
+      userEnabled: { 'ravenseat@ravenseat': true },
+      localEnabled: { 'ravenseat@ravenseat-pinned': true },
+    });
+    const w = PI.doctorRows(f.facts('ravenseat@ravenseat-pinned:local')).filter((r: { status: string }) => r.status === 'WARN');
+    expect(w).toHaveLength(1);
+    expect(w[0].fix).toContain('"enabledPlugins": { "ravenseat@ravenseat": false } in .claude/settings.local.json');
+    expect(w[0].fix).toContain('claude plugin uninstall ravenseat@ravenseat --scope user');
+  });
+
+  it('a user install turned off here next to a local one: no WARN', () => {
+    const f = fixture({
+      installs: [
+        { key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' },
+        { key: 'ravenseat@ravenseat-pinned', scope: 'local', version: '0.20.0', projectPath: 'HERE' },
+      ],
+      userEnabled: { 'ravenseat@ravenseat': true },
+      localEnabled: { 'ravenseat@ravenseat': false, 'ravenseat@ravenseat-pinned': true },
+    });
+    expect(statuses(PI.doctorRows(f.facts('ravenseat@ravenseat-pinned:local')))).not.toContain('WARN');
   });
 
   it('missing files: one INFO, never WARN or FAIL', () => {
