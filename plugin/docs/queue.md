@@ -924,6 +924,14 @@ reviewer checks against the same text ([the excerpt](catalog.md#the-excerpt-in-t
   `state` has `loadSlots`, and `ravenseat limit` shows the load and the slots now. The floor of 1 means this rule alone
   never stops the queue; only the hard guard does. Turn it off with `loadGuard.adaptive: false` in the config or
   `QUEUE_LOAD_ADAPTIVE=off`; `fill --over-load` and `start --force` skip it for one call.
+- The drain: `ravenseat pause --drain [--reason "…"]` stops new starts for the whole queue and lets the running
+  tracks finish. When the owner says "stop new tasks", "let them finish" or "stop the queue after this", the
+  orchestrator runs it; `ravenseat resume` (no id) lifts it. It is stored in the queue file, so it survives a
+  compaction and a new orchestrator session. While drained, `fill`, `next` and `start` start nothing (exit 15, one line
+  naming `ravenseat resume`; `start --force` on the owner's word still starts one); receive, review, merge, fix rounds
+  and continuations go on. `show`, `pulse-check`, the after-compact text and the board's "Next up" carry one line:
+  "Queue drained since <time> (<reason>); `ravenseat resume` to start new tracks." When the last running track is
+  merged or parked, `pulse-check` says `DRAINED: nothing running` once. No setting: it is off until the owner asks.
 - Heavy gate runs take turns on the whole machine: [the queue for heavy gates](#the-queue-for-heavy-gates).
 - With a migration flow, `start`, `fill` and `pick` skip taken blocks: a migration file, the block of a task that is
   not finished, or a block named on a "migration block" line in an active prompt file (a move by hand).

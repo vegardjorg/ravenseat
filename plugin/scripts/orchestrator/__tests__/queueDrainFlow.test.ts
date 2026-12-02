@@ -149,6 +149,20 @@ describe('the board shows the drain as it shows a pause (read only)', () => {
   });
 });
 
+describe('plain phrases: "stop new tasks" means pause --drain', () => {
+  // The line did not fit CLAUDE.queue.md: it is under 80 lines, but its 6,000-char budget (ownInstructionBudget.test.ts)
+  // had about 50 chars left, and the budget is not raised. So the phrases live in plugin/docs/queue.md.
+  it('docs/queue.md maps the owner phrases to pause --drain and names resume', () => {
+    const doc = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', 'docs', 'queue.md'), 'utf8');
+    const bullet = doc.split('\n').findIndex((l) => l.includes('pause --drain'));
+    expect(bullet).toBeGreaterThan(-1);
+    const near = doc.split('\n').slice(bullet, bullet + 8).join('\n');
+    expect(near).toMatch(/stop new tasks/);
+    expect(near).toMatch(/let them finish/);
+    expect(near).toContain('ravenseat resume');
+  });
+});
+
 describe('ravenseat pause --drain and resume', () => {
   it('pause --drain stores the drain in the queue file; next, fill and start start nothing; start --force does', () => {
     const p = project([task('T1'), task('T2')]);
