@@ -469,6 +469,7 @@ process.stdin.on('end', () => {
       // share.trackingGuard warn: the tracking reason goes back as context (with the heavy run line, if any) and the
       // push runs; stop (the default) denies it.
       trackingGuard: k.share?.trackingGuard,
+      agentNetwork: k.guards?.agentNetwork,
       warn: (text) => {
         heavyNote = heavyNote ? `${heavyNote} ${text}` : text;
       },

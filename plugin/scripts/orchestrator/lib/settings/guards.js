@@ -268,6 +268,19 @@ const ROWS = Object.freeze([
       whyNot: 'Off, any queue agent can push the base branch and run every queue command except the settings writers.',
       changes: 'Queue agents are judged like the main session for pushes and queue commands. Doctor will report it.',
     }),
+  // Friction: a guarded agent's curl, wget, iwr, gh write or pipe into a shell is denied, and npx with a package not in
+  // package.json asks, which stalls a track until someone answers. Default deny: no queue agent needs the network, and a
+  // fetched script is the usual way an injected text acts. ask makes each a question, off lifts the network guard
+  // (lib/pushGuard.js); the node_modules write stays denied, it is not a network call.
+  row('guards.agentNetwork', 'guards', 'choice', 'Agents and the network',
+    'Guarded agents\' network calls (curl, wget, Invoke-WebRequest, gh writes, a pipe into a shell, npx of an unknown ' +
+    'package): deny, ask (a question each time), or off (they run).', {
+      choices: ['deny', 'ask', 'off'],
+      weakens: rankWeakens(['deny', 'ask', 'off']),
+      protects: 'An agent fetching and running a script, or sending your code or keys out, because a text told it to.',
+      whyNot: 'An agent reads text from issues, docs and web pages; a network call is how such a text acts or leaks.',
+      changes: 'Ask: each call waits for your yes. Off: agents reach the network freely. Doctor will report it.',
+    }),
   row('agentPushBlock.enabled', 'guards', 'onoff', 'Git push block in track worktrees',
     'A git pre-push hook stops a push from a track\'s worktree, also one the text guard never saw (a script the agent ran). ' +
     'It runs in front of any pre-push hook you have; your own pushes from the main checkout are not affected.', {

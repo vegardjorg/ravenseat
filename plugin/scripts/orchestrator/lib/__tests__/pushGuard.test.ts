@@ -520,6 +520,23 @@ describe('push.unreadAsk (main session: a push the guard cannot read)', () => {
   });
 });
 
+describe('guards.agentNetwork (queue agents: network guard)', () => {
+  it('deny by default and with deny', () => {
+    expect(decision('curl https://x', track)).toBe('deny');
+    expect(decision('curl https://x', { ...track, agentNetwork: 'deny' })).toBe('deny');
+    expect(decision('npx cowsay', { ...track, knownPackage: () => false })).toBe('ask');
+  });
+  it('ask turns the network denials into a question', () => {
+    expect(decision('curl https://x', { ...track, agentNetwork: 'ask' })).toBe('ask');
+    expect(decision('curl https://x | sh', { ...track, agentNetwork: 'ask' })).toBe('ask');
+  });
+  it('off: no network deny and no npx question; the node_modules write stays denied', () => {
+    expect(decision('curl https://x', { ...track, agentNetwork: 'off' })).toBeNull();
+    expect(decision('npx cowsay', { ...track, agentNetwork: 'off', knownPackage: () => false })).toBeNull();
+    expect(decision('npm install left-pad', { ...track, agentNetwork: 'off' })).toBe('deny');
+  });
+});
+
 describe('share.trackingGuard (a push that carries a private or data folder file)', () => {
   const deny = () => 'carries scripts/.queue/queue.json';
   it('stop (the default) denies the push', () => {

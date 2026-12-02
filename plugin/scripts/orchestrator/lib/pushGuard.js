@@ -580,6 +580,8 @@ const queueShaped = (command) => QUEUE_SHAPED.test(command);
  *                                  overrideFinding; tipOf gives the short tip of a track branch for the reason),
  *   ownerPushQuestion?: () => string|null  push mode "owner": the question every plain push of baseBranch by the main
  *                                  session gets (lib/pushBatch.js ownerQuestion); an approval, see approvalAsk.forMode,
+ *   agentNetwork?: 'deny'|'ask'|'off'  guards.agentNetwork: the network guard for guarded agents (default deny; the
+ *                                  node_modules write stays denied),
  *   trackingGuard?: 'stop'|'warn'  share.trackingGuard: stop (default) denies on a trackingDeny reason; warn passes it
  *                                  to context.warn(text) and the push goes on,
  *   unreadPush?: 'ask'|'off'        push.unreadAsk: a push the guard cannot read asks the main session (default) or
@@ -829,7 +831,15 @@ function assess(command, context = {}) {
         'after -m; elsewhere, rephrase the words.)',
     });
   // The network guard applies to the queue's agents: tracks, reviewers and helper agents (never the orchestrator).
-  if (guarded) findings.push(...assessNetwork(command, context));
+  // guards.agentNetwork (off switch, owner request 02.12): deny (default), ask (each network finding becomes a question)
+  // or off (none). The node_modules write is not a network call and stays denied: it changes the main tree.
+  if (guarded) {
+    const network = choice(context.agentNetwork, ['deny', 'ask', 'off'], 'deny');
+    for (const f of assessNetwork(command, context))
+      if (f.rule === 'node-modules') findings.push(f);
+      else if (network === 'ask') findings.push({ ...f, decision: 'ask' });
+      else if (network === 'deny') findings.push(f);
+  }
   // The main session's overrides (lib/approvalAsk.js, approvals.ask): merge with --allow-* or --force*, --i-understand,
   // --by owner, the owner's own acceptances and the board's API get Claude Code's permission dialog. Never for a
   // subagent: a queue agent is denied all of them above, and the ordinary commands never match.

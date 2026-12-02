@@ -11,6 +11,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The push question about a missing or red full gate can be turned off on its own.** `push.fullGateAsk` `true`.
 - **A push that carries a data folder or private file can warn instead of stop.** `share.trackingGuard` `stop`.
 - **The queue agent rules of the push guard (no push, no aliases, allowed queue commands, no migration run, no gate evidence touch) can be turned off; config writers and owner overrides stay denied.** `agentGuard.queueRules` `true`.
+- **The network guard for agents can ask instead of deny, or be off; the npx question goes with it.** `guards.agentNetwork` `deny`.
 - **Doctor names active gate guards with no red fixture that shows they fire, and `ravenseat guards fixture <G-n> <path>` records one; doctor only checks the file exists.** `learning.fixtureCheck` `true`.
 - **The test weakening warning names an added JS or TS test that returns before its first assertion or only logs, never a stop.** `testWeakening.silentSkip` `true`.
 - **Every finding log row names the stage of the pipeline that caught it (`stage`: track-gate, merge-gate, ci, review, fix-round and so on), or null where the source cannot tell.** Passive, no setting.
