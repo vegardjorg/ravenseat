@@ -883,7 +883,14 @@ secret scan, test weakening), `merge-gate` (the merge's quick gates in the main 
 base gate), `test-after-merge` (the quick gates rerun after a merge), `ci`, `review` (round 1), `fix-round` (a later
 round), `qa` and `post-merge` (a `fixes` link); `pre-check` is in the list for rows logged from outside. A source that
 cannot tell writes null, never a guess: a GATE line, `ravenseat finding`, and a flaky track gate row read back without
-its run. Rows from before the field have none and are read as they are.
+its run. Rows from before the field have none and are read as they are; `ravenseat finding stages` fills them once
+where it is certain (a dry run first, `--apply` writes follow-up rows).
+
+**External findings.** `ravenseat finding log` takes findings from a review run outside Ravenseat (one on the command
+line, or many with `--from <file.jsonl>`) as rows with the source `review:external:<name>`, the stage, the commit, the
+class and the severity, through the same row form (masking, caps, the rule class). The repeat count and the statistics
+count them like any other row. The name is kept for the owner's statistics only: no text an agent reads (a mission, a
+fix round, a reviewer prompt, a guard proposal, which holds class, area, task ids and paths) is built from the source.
 
 **The class comes from a rule first.** When a row is made, a rule register (`failure-rules.json` in the plugin) gives
 it a class from what the source already saw, with `class_source: rule`. No agent and no extra run is involved. The

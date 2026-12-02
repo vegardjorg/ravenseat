@@ -365,6 +365,81 @@ function qaDeviation({ id, fixId }) {
   };
 }
 
+/** The external source as given on the command line or in a file: external:<name>. */
+const EXTERNAL_SOURCE = /^external:([a-z0-9][a-z0-9-]{0,39})$/;
+
+/**
+ * The input for a finding from a review run outside Ravenseat (XR-2, `ravenseat finding log`): caught_by
+ * review:external:<name>, the stage, the commit, the class and the severity, written through findingLog.append like any
+ * row (masking, caps, rule class). Every field the row needs is checked here first, so a half row is refused with one
+ * line naming the field and never written. The name is for the owner's statistics only (see findingLog.js EXTERNAL).
+ * Friction note: an explicit command the owner runs; it writes only what is given, so no setting.
+ * @param {{ source: string, stage: string, severity: string, class: string, summary?: string, excerpt?: string,
+ *   file?: string, files?: string[], line?: number|string, commit?: string, task?: string }} x
+ */
+function external(x) {
+  const FLOG = require('./findingLog.js');
+  const need = (field, why) => {
+    throw new Error(`${field} ${why}`);
+  };
+  const o = x && typeof x === 'object' && !Array.isArray(x) ? x : {};
+  const m = EXTERNAL_SOURCE.exec(str(o.source));
+  if (!m) need('source', 'must be external:<name> (lower case letters, digits and dashes, at most 40)');
+  if (!FLOG.STAGES.includes(o.stage)) need('stage', `must be one of ${FLOG.STAGES.join(', ')}`);
+  if (!['H', 'M', 'L'].includes(o.severity)) need('severity', 'must be H, M or L');
+  if (!str(o.class)) need('class', 'is required (a class id, or other)');
+  const summary = str(o.summary) || str(o.excerpt);
+  if (!summary) need('summary', 'is required (one sentence)');
+  const input = {
+    caught_by: `review:external:${m[1]}`,
+    stage: o.stage,
+    severity: o.severity,
+    class: str(o.class),
+    class_source: 'agent',
+    excerpt: summary,
+    files: o.files ?? o.file ?? [],
+    line: o.line ?? null,
+    commit: o.commit ?? null,
+    task: o.task ?? null,
+  };
+  // The rest (line, commit, task, the paths) is checked by the row form itself; its message names the field.
+  try {
+    FLOG.makeRow(input);
+  } catch (e) {
+    throw new Error(String(e?.message ?? e).replace(/^finding row: /, ''));
+  }
+  return input;
+}
+
+/**
+ * The inputs from a JSONL file of external findings (one object per line, the fields of `external`), and one error line
+ * per line that is not JSON or not a whole row. Blank lines are skipped.
+ * @param {string} text
+ * @returns {{ inputs: object[], errors: string[] }}
+ */
+function externalRows(text) {
+  const inputs = [];
+  const errors = [];
+  String(text ?? '')
+    .split(/\r?\n/)
+    .forEach((line, i) => {
+      if (!line.trim()) return;
+      let v;
+      try {
+        v = JSON.parse(line);
+      } catch {
+        errors.push(`line ${i + 1}: not JSON`);
+        return;
+      }
+      try {
+        inputs.push(external(v));
+      } catch (e) {
+        errors.push(`line ${i + 1}: ${String(e?.message ?? e).slice(0, 160)}`);
+      }
+    });
+  return { inputs, errors };
+}
+
 /** How far a gate finding row may be from its time log gate row: the row is written right after the run. */
 const GATE_MATCH_MS = 120_000;
 
@@ -514,6 +589,8 @@ module.exports = {
   finding,
   fixLinks,
   qaDeviation,
+  external,
+  externalRows,
   stagePlan,
   record,
 };

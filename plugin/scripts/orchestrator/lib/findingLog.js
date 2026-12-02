@@ -117,6 +117,12 @@ const UNTESTED = Object.freeze(['no-tests', 'unproven']);
 const FIXED_WITHOUT_TEST = 'fixed-without-test';
 
 const REVIEW = /^review:([a-z0-9][a-z0-9-]{0,59})$/;
+/**
+ * A review run outside Ravenseat (XR-2, `ravenseat finding log`): review:external:<name>. The name is kept for the owner's
+ * statistics only; no text an agent reads is built from caught_by (a guard proposal holds class, area, task ids and
+ * paths), so it never reaches a mission, a fix round or a reviewer prompt.
+ */
+const EXTERNAL = /^review:external:([a-z0-9][a-z0-9-]{0,39})$/;
 const KEBAB = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ID = /^F-([1-9][0-9]*)$/;
 const SHA = /^[0-9a-f]{7,40}$/;
@@ -283,7 +289,7 @@ function disposition(v) {
 
 /**
  * Builds and validates one row (see THE ROW in the header). Throws an Error naming the field on anything invalid.
- * @param {object} input  class, caught_by, severity, excerpt (required); stage, files, line, task, round, item, cause_task,
+ * @param {object} input  class, caught_by, severity, excerpt (required); stage, commit, files, line, task, round, item, cause_task,
  *   signature, disposition, fixed_by, test_added, fix, guard, class_source, confidence, time, id (optional)
  * @param {{ now?: number, seq?: number, normalizeClass?: (id: string) => string,
  *   modules?: { id: string, paths: string[] }[] }} [o]
@@ -301,9 +307,9 @@ function makeRow(input, { now = Date.now(), seq, normalizeClass, modules } = {})
   }
 
   const caughtBy = String(x.caught_by ?? '');
-  const isReview = REVIEW.test(caughtBy);
+  const isReview = REVIEW.test(caughtBy) || EXTERNAL.test(caughtBy);
   if (!isReview && !SOURCES.includes(caughtBy)) {
-    throw fail('caught_by', `must be review:<type> or one of ${SOURCES.join(', ')}`);
+    throw fail('caught_by', `must be review:<type>, review:external:<name> or one of ${SOURCES.join(', ')}`);
   }
   if (!SEVERITIES.includes(x.severity)) throw fail('severity', 'must be H, M or L');
   if (x.class == null || x.class === '') throw fail('class', "is required (an id from the taxonomy, or '-')");
@@ -365,6 +371,8 @@ function makeRow(input, { now = Date.now(), seq, normalizeClass, modules } = {})
     // mark a row it has no verdict for.
     status: fix && testAdded && UNTESTED.includes(testAdded.verdict) ? FIXED_WITHOUT_TEST : null,
     guard: x.guard == null ? null : oneLine(x.guard).slice(0, 120) || null,
+    // The commit the finding was seen on, when the source names one (an external review, XR-2).
+    commit: sha('commit', x.commit),
     // Derived only (section 5): L and `other` are logged but never count toward a repeat suggestion alone.
     counts: x.severity !== 'L' && cls !== 'other',
   };

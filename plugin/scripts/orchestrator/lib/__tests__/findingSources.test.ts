@@ -286,6 +286,25 @@ describe('record', () => {
     expect(S.stagePlan([old('F-1', { caught_by: 'gate', task: 'A', signature: sig })], [gate('queue/A', 'quick', 0), gate('develop', 'quick', 0)], { prefix: 'queue/', base: 'develop' }).placed).toEqual([]);
   });
 
+  it('an external finding becomes a review:external row; a half row is refused with one line (XR-2)', () => {
+    const x = S.external({ source: 'external:other-tool', stage: 'review', severity: 'M', class: 'unchecked-error', file: 'src/a.ts', line: 4, commit: 'abcdef1', summary: 'the result is ignored' });
+    expect(row(x)).toMatchObject({ caught_by: 'review:external:other-tool', stage: 'review', severity: 'M', class: 'unchecked-error', class_source: 'agent', commit: 'abcdef1', where: { files: ['src/a.ts'], line: 4 }, excerpt: 'the result is ignored' });
+    const half = { source: 'external:other-tool', stage: 'review', severity: 'M', class: 'x', summary: 's' };
+    expect(() => S.external({ ...half, source: 'other-tool' })).toThrow(/source/);
+    expect(() => S.external({ ...half, stage: undefined })).toThrow(/stage/);
+    expect(() => S.external({ ...half, stage: 'somewhere' })).toThrow(/stage/);
+    expect(() => S.external({ ...half, severity: 'X' })).toThrow(/severity/);
+    expect(() => S.external({ ...half, class: '' })).toThrow(/class/);
+    expect(() => S.external({ ...half, summary: ' ' })).toThrow(/summary/);
+    expect(() => S.external({ ...half, commit: 'zz' })).toThrow(/commit/);
+    const text = [JSON.stringify(half), '{not json', JSON.stringify({ ...half, severity: 'X' }), '', JSON.stringify({ ...half, summary: 'b' })].join('\n');
+    const many = S.externalRows(text);
+    expect(many.inputs).toHaveLength(2);
+    expect(many.errors).toHaveLength(2);
+    expect(many.errors[0]).toMatch(/^line 2: /);
+    expect(many.errors[1]).toMatch(/^line 3: .*severity/);
+  });
+
   it('a failed write or build gives one WARNING and never throws', () => {
     const warn: string[] = [];
     const boom = () => {

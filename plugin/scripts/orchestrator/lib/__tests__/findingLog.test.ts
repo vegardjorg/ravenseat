@@ -68,8 +68,18 @@ describe('makeRow', () => {
       fix: null,
       status: null,
       guard: null,
+      commit: null,
       counts: true,
     });
+  });
+
+  it('takes an external review as review:external:<name>, with the commit it was run on (XR-2)', () => {
+    const r = FL.makeRow({ class: 'unchecked-error', caught_by: 'review:external:other-tool', stage: 'review', severity: 'M', excerpt: 'x', commit: 'ABCDEF1' });
+    expect(r).toMatchObject({ caught_by: 'review:external:other-tool', stage: 'review', commit: 'abcdef1', class_source: 'agent', counts: true });
+    for (const bad of ['review:external:', 'review:external:Bad Name', 'review:external:a:b', `review:external:${'a'.repeat(41)}`]) {
+      expect(() => FL.makeRow({ class: '-', caught_by: bad, severity: 'M', excerpt: 'x' })).toThrow(/caught_by/);
+    }
+    expect(() => FL.makeRow(review({ commit: 'not-a-sha' }))).toThrow(/commit/);
   });
 
   it('leaves the id to append when no seq is given, and refuses a malformed one', () => {

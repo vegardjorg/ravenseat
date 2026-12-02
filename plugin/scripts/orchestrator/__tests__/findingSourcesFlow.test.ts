@@ -143,6 +143,27 @@ describe('the finding log from the commands', () => {
     expect(p.rows()).toHaveLength(5);
   });
 
+  it('finding log: an external finding is one row; --from refuses a file with a half row and writes nothing (XR-2)', () => {
+    const p = setup();
+    const name = ['outside', 'tool'].join('-');
+    const one = p.run('finding', 'log', '--source', `external:${name}`, '--stage', 'review', '--severity', 'M', '--class', 'unchecked-error', '--file', 'src/a.ts', '--line', '4', '--commit', 'abcdef1', 'the save result is ignored');
+    expect(one.code, one.error + one.out).toBe(0);
+    expect(p.rows()).toMatchObject([{ id: 'F-1', caught_by: `review:external:${name}`, stage: 'review', severity: 'M', class: 'unchecked-error', commit: 'abcdef1', excerpt: 'the save result is ignored', where: { files: ['src/a.ts'], line: 4 } }]);
+    expect(p.run('finding', 'log', '--source', `external:${name}`, '--severity', 'M', '--class', 'x', 'no stage').code).not.toBe(0);
+    const file = path.join(path.dirname(p.logFile), 'ext.jsonl');
+    const good = { source: `external:${name}`, stage: 'review', severity: 'L', class: 'naming', summary: 'a name' };
+    fs.writeFileSync(file, [JSON.stringify(good), JSON.stringify({ ...good, severity: undefined })].join('\n'));
+    const bad = p.run('finding', 'log', '--from', file);
+    expect(bad.code).not.toBe(0);
+    expect(bad.out + bad.error).toMatch(/line 2: .*severity/);
+    expect(p.rows()).toHaveLength(1);
+    fs.writeFileSync(file, [JSON.stringify(good), JSON.stringify({ ...good, summary: 'another name' })].join('\n'));
+    const ok = p.run('finding', 'log', '--from', file);
+    expect(ok.code, ok.error + ok.out).toBe(0);
+    expect(ok.out).toContain('2 external finding row(s) written');
+    expect(p.rows()).toHaveLength(3);
+  });
+
   it('a log that cannot be written gives one WARNING; the command goes on', () => {
     const p = setup();
     // A folder where the file should be: every append fails.
