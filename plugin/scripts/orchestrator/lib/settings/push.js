@@ -79,6 +79,18 @@ const ROWS = Object.freeze([
       whyNot: 'A forced push or a deleted base cannot be undone from the remote, and a model can mistake it for a fix.',
       changes: 'Ask: the main session may do it after your yes. Off: only the plain push rules apply. Doctor will report it.',
     }),
+  // Friction: one question in the main session for a push the guard cannot read (a target it cannot determine,
+  // send-pack or subtree push, a git subcommand or program known only at run time, an encoded PowerShell line). Default
+  // ask: the guard cannot tell such a line from a forced push. off lets them run; queue agents are denied either way.
+  row('push.unreadAsk', 'push', 'choice', 'Pushes the guard cannot read',
+    'A push in the main session the guard cannot read (no branch it can determine, send-pack, subtree push, a ' +
+    'subcommand or program known only at run time, encoded PowerShell): ask, or off (it runs). Queue agents are denied.', {
+      choices: ['ask', 'off'],
+      weakens: rankWeakens(['ask', 'off']),
+      protects: 'A forced push or a push of another branch written in a form the push guard cannot read.',
+      whyNot: 'The other push rules only see what they can read; such a line could do anything they would stop.',
+      changes: 'The main session runs these lines without a question. Doctor will report it.',
+    }),
   row('wiring.stop', 'push', 'onoff', 'Done waits for the wiring spec',
     'Each WIRE line in a track\'s report becomes an open item on the task, and done (set done, the done step of merge) ' +
     'waits until each is closed with a commit or rejected with a reason. On in full mode. Off in lite, the same as ' +

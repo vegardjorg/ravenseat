@@ -571,6 +571,8 @@ const queueShaped = (command) => QUEUE_SHAPED.test(command);
  *                                  overrideFinding; tipOf gives the short tip of a track branch for the reason),
  *   ownerPushQuestion?: () => string|null  push mode "owner": the question every plain push of baseBranch by the main
  *                                  session gets (lib/pushBatch.js ownerQuestion); an approval, see approvalAsk.forMode,
+ *   unreadPush?: 'ask'|'off'        push.unreadAsk: a push the guard cannot read asks the main session (default) or
+ *                                  passes (off); a queue agent is denied either way,
  *   irreversible?: 'deny'|'ask'|'off'  push.irreversible: the main session's forced push, --all/--mirror, --tags and
  *                                  base delete (default deny; a subagent is always denied),
  * }
@@ -586,6 +588,8 @@ function assess(command, context = {}) {
   // push.irreversible (owner request 02.12, off switches): the main session's forced push, --all/--mirror, --tags and
   // deleting the base: deny (default), ask or off. Any subagent stays at deny whatever the value.
   const irreversible = context.agentType ? 'deny' : choice(context.irreversible, ['deny', 'ask', 'off'], 'deny');
+  // push.unreadAsk: a push the guard cannot read asks the main session (default) or, off, passes. Never a queue agent's.
+  const unreadAsk = guarded || choice(context.unreadPush, ['ask', 'off'], 'ask') === 'ask';
   const findings = [];
   let basePush = false;
   const allowedPushes = [];
@@ -689,22 +693,22 @@ function assess(command, context = {}) {
             reason: `Push of ${others.join(', ')} is blocked: only baseBranch (${baseBranch}) is pushed, and in batches. Track branches are merged locally. For pull requests, the owner can allow branches with push.allowBranches in queue.config.json; ask them first.`,
           });
         } else if (template.includes('<unknown>')) {
-          findings.push({
+          if (unreadAsk) findings.push({
             decision: 'ask', rule: 'push-unknown-branch',
             reason: `Could not determine which branch is pushed. Confirm that it is baseBranch (${baseBranch}).`,
           });
         } else if (template.includes(baseBranch)) basePush = true;
       }
     } else if (g && (SC.isGitPush(g) || (g.aliasFromEnv && pushShaped(command)))) {
-      // send-pack, `subtree push`, or an alias the guard cannot see: the main session confirms.
-      findings.push({
+      // send-pack, `subtree push`, or an alias the guard cannot see: the main session confirms (push.unreadAsk).
+      if (unreadAsk) findings.push({
         decision: 'ask', rule: 'push-unread-form',
         reason: `\`git ${g.sub}\` may push in a form the push guard does not assess. Confirm the target is baseBranch (${baseBranch}).`,
       });
     } else if (g && SC.isBuiltWord(g.sub)) {
       // A variable or a $( ) as the subcommand (`git $s origin x`, MC-3): the guard cannot tell a push from a status, so
       // the main session confirms, as for a target it cannot determine (a queue agent is denied above, git-not-builtin).
-      findings.push({
+      if (unreadAsk) findings.push({
         decision: 'ask', rule: 'git-unread-subcommand',
         reason: `The git subcommand ${g.sub} is only known at run time, so the push guard cannot read it. Confirm it does not push, or only baseBranch (${baseBranch}), never forced.`,
       });
@@ -758,8 +762,8 @@ function assess(command, context = {}) {
   const hiddenProgram = read.commands.some((c) => c.built);
   if (unread.length) {
     const why = [...new Set(unread)].join('; ');
-    if (pushShaped(command) || (hiddenProgram && PUSH_WORD.test(command)))
-      findings.push(
+    if (pushShaped(command) || (hiddenProgram && PUSH_WORD.test(command))) {
+      if (unreadAsk) findings.push(
         guarded
           ? {
               decision: 'deny', rule: 'unread-push',
@@ -772,16 +776,16 @@ function assess(command, context = {}) {
                 `(only baseBranch ${baseBranch}, never forced).`,
             },
       );
-    else if (unread.some((x) => /encoded PowerShell/.test(x)))
+    } else if (unread.some((x) => /encoded PowerShell/.test(x))) {
       // An encoded PowerShell command hides the whole line, the push words too (MC-3): nothing can be read, so it fails
-      // closed, as an unknown target does.
-      findings.push({
+      // closed, as an unknown target does (the main session's question: push.unreadAsk).
+      if (unreadAsk) findings.push({
         decision: guarded ? 'deny' : 'ask', rule: 'unread-encoded',
         reason: guarded
           ? `The push guard cannot read this command (${why}). Queue agents run their commands as plain text.`
           : `The push guard cannot read this command (${why}). Confirm it does not push, or only baseBranch (${baseBranch}), never forced.`,
       });
-    else if (guarded && queueShaped(command))
+    } else if (guarded && queueShaped(command))
       findings.push({
         decision: 'deny', rule: 'unread-queue',
         reason: `The push guard cannot read this command (${why}) and it calls the queue CLI. Run ravenseat directly; allowed for queue agents: ${AGENT_QUEUE_LIST}.`,

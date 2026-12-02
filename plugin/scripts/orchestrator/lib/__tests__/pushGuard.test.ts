@@ -502,6 +502,24 @@ describe('push.irreversible (main session: force, --all/--mirror, --tags, deleti
   });
 });
 
+describe('push.unreadAsk (main session: a push the guard cannot read)', () => {
+  // A push word behind a program built at run time, and an encoded PowerShell line (built here, never stored as text).
+  const encoded = `pwsh -enc ${Buffer.from('Write-Output hi', 'utf16le').toString('base64')}`;
+  const UNREAD = ['git push', 'git send-pack origin main', 'git $sub origin main', '$x$y push origin main', encoded];
+  it('asks by default and with ask', () => {
+    for (const k of UNREAD) {
+      expect(decision(k), k).toBe('ask');
+      expect(decision(k, { unreadPush: 'ask' }), k).toBe('ask');
+    }
+  });
+  it('off: the main session is no longer asked', () => {
+    for (const k of UNREAD) expect(decision(k, { unreadPush: 'off' }), k).toBeNull();
+  });
+  it('off never reaches a queue agent: still denied', () => {
+    for (const k of UNREAD) expect(decision(k, { unreadPush: 'off', ...track }), k).toBe('deny');
+  });
+});
+
 describe('hook-push-guard.mjs (network guard per agent type)', () => {
   const hook = path.resolve(__dirname, '..', '..', 'hook-push-guard.mjs');
   const run = (env: NodeJS.ProcessEnv, payload: object) => {
