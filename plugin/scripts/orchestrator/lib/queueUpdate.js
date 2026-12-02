@@ -177,10 +177,12 @@
   }
 
   /** The one CLI line: what is out, what you have, and how to update. */
-  function cliLine({ mode, installed, latest }) {
+  // `update` (IN-2, lib/pluginInstall.js updateCommand): how to update the copy that actually runs, so a pinned copy is
+  // never told to update the global install.
+  function cliLine({ mode, installed, latest, update }) {
     const how =
       mode === 'plugin'
-        ? `claude plugin update ${PLUGIN}@${MARKETPLACE}, then ravenseat setup --settings`
+        ? `${update || `claude plugin update ${PLUGIN}@${MARKETPLACE}`}, then ravenseat setup --settings`
         : 'git pull in your Ravenseat folder, then node scripts/install.mjs <your project folder> --overwrite';
     return `ravenseat ${latest} is out (you have ${installed}): ${how}`;
   }
@@ -214,7 +216,7 @@
         const since = s && typeof s.at === 'number' ? now - s.at : -1;
         if (s?.version === cache.latest && since >= 0 && since < MAX_AGE_MS) return { ...none, refresh };
       }
-      return { line: cliLine({ mode: o.mode, installed, latest: cache.latest }), version: cache.latest, refresh };
+      return { line: cliLine({ mode: o.mode, installed, latest: cache.latest, update: o.how }), version: cache.latest, refresh };
     } catch {
       return none;
     }

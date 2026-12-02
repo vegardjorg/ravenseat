@@ -46,6 +46,25 @@ const COVERED_VERSION = '2.1.317';
  */
 const QUIET_TYPES = Object.freeze(['api-request', 'api-request-blob', 'api-request-shape', 'file-history-snapshot', 'summary']);
 
+/**
+ * Row types that are still named (the queue does not read them) but carry no cost: session metadata, never a turn or
+ * its usage, so the cost and limit figures are not counted short by them (IN-2: they made the canary WARN on day one).
+ *   custom-title  the title a user gives the session; agent-name  the name of the agent the session runs as
+ * lib/clientCanary.js shows them as INFO instead of WARN, and the Checks card leaves them out.
+ */
+const COST_FREE_TYPES = Object.freeze(['custom-title', 'agent-name']);
+
+/** Is the only signal row types that carry no cost? (No turns without usage, no unknown API errors.) */
+function costFreeOnly(s) {
+  return (
+    !!s &&
+    (s.unknownTypes?.length ?? 0) > 0 &&
+    s.unknownTypes.every((u) => COST_FREE_TYPES.includes(u.type)) &&
+    !(s.missingUsage ?? 0) &&
+    !(s.otherErrors?.length ?? 0)
+  );
+}
+
 /** A short code: lowercase letters, digits, underscore and hyphen, at most 40 characters. Anything else is content. */
 const CODE = /^[a-z][a-z0-9_-]{0,39}$/;
 const codeOr = (x, other = '<other>') => (typeof x === 'string' && CODE.test(x) ? x : other);
@@ -188,4 +207,4 @@ function readFile(file, { bytes = TAIL_BYTES, maxRows = TAIL_ROWS } = {}) {
   return summarize(fromText(tail.text, { fromStart: tail.fromStart, maxRows }));
 }
 
-module.exports = { COVERED_VERSION, QUIET_TYPES, TAIL_ROWS, TAIL_BYTES, compareVersions, shapeOf, summarize, hasSignal, news, fromText, readFile };
+module.exports = { COVERED_VERSION, QUIET_TYPES, COST_FREE_TYPES, costFreeOnly, TAIL_ROWS, TAIL_BYTES, compareVersions, shapeOf, summarize, hasSignal, news, fromText, readFile };

@@ -77,6 +77,26 @@ describe('the doctor row', () => {
     expect(r.fix).toContain('rs settings set client.canary off');
     expect(JSON.stringify(r)).not.toContain(SECRET);
   });
+
+  it('row types that carry no cost (custom-title, agent-name) are INFO, not WARN on day one (IN-2)', () => {
+    const titled = [...ok, { type: 'custom-title', customTitle: SECRET }, { type: 'agent-name', agentName: SECRET }];
+    const r = CC.doctorRow(K.summarize(titled));
+    expect(r.status).toBe('INFO');
+    expect(r.message).toContain('custom-title (1), agent-name (1)');
+    expect(r.message).toContain('carry no cost');
+    expect(r.onRequest).toBeFalsy();
+    expect(JSON.stringify(r)).not.toContain(SECRET);
+    // With a row type that may carry cost as well it stays WARN.
+    expect(CC.doctorRow(K.summarize([...titled, { type: 'brand-new-row' }])).status).toBe('WARN');
+    // No card on the Checks tab for them alone.
+    expect(CC.facts(K.summarize(titled)).signal).toBe(false);
+  });
+
+  it('the fix follows where the plugin was read from: a pinned copy is never told to update ravenseat@ravenseat (IN-2)', () => {
+    const r = CC.doctorRow(K.summarize(changed), { update: 'claude plugin update ravenseat@ravenseat-pinned, then /reload-plugins' });
+    expect(r.fix).toContain('update Ravenseat (claude plugin update ravenseat@ravenseat-pinned, then /reload-plugins)');
+    expect(r.fix).not.toContain('ravenseat@ravenseat,');
+  });
 });
 
 describe('readLatest', () => {

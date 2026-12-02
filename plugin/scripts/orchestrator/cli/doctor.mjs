@@ -928,7 +928,9 @@ function checkPluginInstall() {
 function checkCanary() {
   const CC = require('./lib/clientCanary.js');
   if (!CC.setupOf(CONFIG).on) return [];
-  const row = CC.doctorRow(CC.readLatest(MAIN_TREE), { cli: CLI });
+  // The fix names the update of the copy that runs here (finding #18), not always ravenseat@ravenseat.
+  const pinned = require('./lib/pluginInstall.js').pinnedUpdate(pluginFacts());
+  const row = CC.doctorRow(CC.readLatest(MAIN_TREE), { cli: CLI, ...(pinned ? { update: pinned } : {}) });
   return row ? [row] : [];
 }
 
@@ -1060,7 +1062,8 @@ export async function cmdDoctor() {
   });
   // A newer ravenseat (cli/update.mjs): one INFO row, never WARN or FAIL. It may check GitHub with a 3 s timeout when
   // the cache is old; quiet in --json and in agent or CI context.
-  every.push(...(await doctorUpdateRows()));
+  // A pinned copy gets its own update command in the row (finding #18); the global install keeps the plain one.
+  every.push(...(await doctorUpdateRows({ how: require('./lib/pluginInstall.js').pinnedUpdate(pluginFacts()) ?? undefined })));
   // The GitHub CLI (TH-1, lib/ghStatus.js): only when a gh feature is in use; never FAIL.
   every.push(...(await doctorGhRows()));
   // Quiet guidance (lib/guidance.js) drops the advice rows, never a FAIL, and says how many went. --all shows everything.

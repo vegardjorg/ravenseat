@@ -159,6 +159,10 @@ describe('the plugin install section', () => {
     // The global install keeps the plain command.
     const h = fixture({ installs: [{ key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' }] });
     expect(PI.updateCommand(h.facts('ravenseat@ravenseat:user'))).toBe('claude plugin update ravenseat@ravenseat, then /reload-plugins');
+    // The other rows' fix texts (canary, update) get a command only for a pinned copy.
+    expect(PI.pinnedUpdate(h.facts('ravenseat@ravenseat:user'))).toBeNull();
+    expect(PI.pinnedUpdate(f.facts('ravenseat@ravenseat-pinned:local'))).toContain('ravenseat@ravenseat-pinned');
+    expect(PI.pinnedUpdate(g)).toMatch(/^update the copy in /);
   });
 
   it('missing files: one INFO, never WARN or FAIL', () => {

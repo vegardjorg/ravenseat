@@ -182,6 +182,15 @@ function updateCommand(f) {
   return `claude plugin update ${PLUGIN}@${MARKETPLACE}, then /reload-plugins`;
 }
 
+/**
+ * The update command for the fix texts of other rows (canary, update) when the copy that runs here is pinned, or null:
+ * the global install keeps those rows' own wording.
+ */
+function pinnedUpdate(f) {
+  const r = f?.running;
+  return (r?.marketplace && r.marketplace !== MARKETPLACE) || r?.inProject ? updateCommand(f) : null;
+}
+
 /** The settings line that turns one install off for this folder only. */
 const offLine = (key) => `"enabledPlugins": { "${key}": false } in .claude/settings.local.json`;
 
@@ -226,4 +235,4 @@ function doctorRows(f, { cli = 'ravenseat' } = {}) {
   return out;
 }
 
-module.exports = { SCOPES, setupOf, readFacts, updateCommand, doctorRows };
+module.exports = { SCOPES, setupOf, readFacts, updateCommand, pinnedUpdate, doctorRows };

@@ -79,12 +79,13 @@ export function showUpdateLine() {
  * doctor's rows: one INFO row when a newer version is out and not dismissed, otherwise none. With an old cache it
  * checks directly first (the board's latestVersion, 3 s timeout). Never WARN or FAIL, never throws.
  */
-export async function doctorUpdateRows() {
+// how: the update command of the copy that runs here (lib/pluginInstall.js updateCommand, IN-2), from doctor.
+export async function doctorUpdateRows({ how } = {}) {
   try {
     const q = quiet();
     if (q) return [];
     const inst = installInfo();
-    const o = { surface: 'doctor', config: CONFIG, env: process.env, fs, cacheFile: UPDATE_FILE, installed: inst.version, mode: inst.mode };
+    const o = { surface: 'doctor', config: CONFIG, env: process.env, fs, cacheFile: UPDATE_FILE, installed: inst.version, mode: inst.mode, how };
     if (U.cliNotice(o).refresh && U.networkAllowed(process.env) && typeof globalThis.fetch === 'function')
       await U.latestVersion({ ...o, fetch: globalThis.fetch, url: U.manifestUrl(process.env) });
     const n = U.cliNotice(o);
