@@ -155,7 +155,7 @@ describe('the plugin install section', () => {
     const inside = pluginAt(path.join(f.project, 'vendor', 'ravenseat'), '0.19.0');
     const g = PI.readFacts({ env: { RAVENSEAT_CLAUDE_DIR: f.dir, CLAUDE_PLUGIN_ROOT: inside }, projectDir: f.project });
     expect(g.running.inProject).toBe(true);
-    expect(PI.updateCommand(g)).toMatch(/^update the copy in .*vendor.ravenseat \(it is read from inside the project/);
+    expect(PI.updateCommand(g)).toMatch(/^update the copy in .*vendor.ravenseat, which is read from inside the project/);
     // The global install keeps the plain command.
     const h = fixture({ installs: [{ key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' }] });
     expect(PI.updateCommand(h.facts('ravenseat@ravenseat:user'))).toBe('claude plugin update ravenseat@ravenseat, then /reload-plugins');
