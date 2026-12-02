@@ -460,6 +460,20 @@ describe('the weakening rows from the design', () => {
     expect(QC.STANDARD.instructionSize).toEqual({ mode: 'warn', maxLines: 200, maxChars: 40000 });
   });
 
+  // Compaction focus (owner decision 02.12.2026): one fixed focus text per compaction, Advanced, next to autocompact.
+  it('compact.focus: on by default, Advanced in Board and advice, names its token cost, no weakening', () => {
+    const r = ROWS.find((x) => x.key === 'compact.focus') as Row;
+    expect(r).toBeTruthy();
+    expect(r.type).toBe('onoff');
+    expect(QC.STANDARD.compact).toEqual({ focus: true });
+    expect(r.level).toBe('advanced');
+    expect(r.category).toBe('board');
+    expect(r.weakens).toBe(null);
+    expect(r.explanation).toMatch(/tokens/);
+    const keys = ROWS.map((x) => x.key);
+    expect(keys.indexOf('compact.focus')).toBe(keys.indexOf('limits.autocompact') + 1);
+  });
+
   it('owner decision 2026-11-12: guidance quiet and kickstart gates are no weakenings', () => {
     const row = (k: string) => ROWS.find((x) => x.key === k) as Row;
     expect(row('guidance').weakens).toBe(null);

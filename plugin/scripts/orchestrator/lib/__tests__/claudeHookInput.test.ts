@@ -33,6 +33,7 @@ describe('hooks.read: the hook payload', () => {
       reason: 'clear',
       error: 'rate_limit',
       prompt: 'hello',
+      custom_instructions: 'keep X',
     };
     const h = H.read(raw);
     expect(h).toEqual({
@@ -51,6 +52,7 @@ describe('hooks.read: the hook payload', () => {
       reason: 'clear',
       error: 'rate_limit',
       prompt: 'hello',
+      customInstructions: 'keep X',
       raw,
     });
     expect(h.raw).toBe(raw);

@@ -170,7 +170,7 @@ A failure that got past the gates once can get past them again, so a repeatable 
 
 The orchestrator session is compacted instead of rotated: the token cost is about the same, while rotation costs the
 owner work, and running agents belong to the session that started them. At about 300k context `hook-context.mjs`
-offers a ready `/compact keep: …` line. Finish the current step first. After compaction `hook-after-compact.mjs`
+offers a ready `/compact` line (the PreCompact hook adds the focus). Finish the current step first. After compaction `hook-after-compact.mjs`
 injects a resume instruction and the queue state; resume without waiting. Keep `scripts/.queue/handover-ongoing.md`
 updated after every merge and decision with `ravenseat handover write --from <file> [--append]`: decisions go to a file at once, that is the quality guard for compaction. At
 about 350k the hook sets wind-down (no new starts, exit 6) until the owner compacts.
