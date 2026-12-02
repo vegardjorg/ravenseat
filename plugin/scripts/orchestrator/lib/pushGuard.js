@@ -517,6 +517,9 @@ function agentQueueReason(call, where = {}) {
   );
 }
 
+/** A setting's choice: the value when it is one of `list`, else the default (a malformed value never weakens). */
+const choice = (v, list, dflt) => (list.includes(v) ? v : dflt);
+
 /** Does the command line look like a push (git and the word push / send-pack)? Used when it cannot be read. */
 const pushShaped = (command) => /git/i.test(command) && /\bpush\b|send-pack/i.test(command);
 /**
@@ -568,6 +571,8 @@ const queueShaped = (command) => QUEUE_SHAPED.test(command);
  *                                  overrideFinding; tipOf gives the short tip of a track branch for the reason),
  *   ownerPushQuestion?: () => string|null  push mode "owner": the question every plain push of baseBranch by the main
  *                                  session gets (lib/pushBatch.js ownerQuestion); an approval, see approvalAsk.forMode,
+ *   irreversible?: 'deny'|'ask'|'off'  push.irreversible: the main session's forced push, --all/--mirror, --tags and
+ *                                  base delete (default deny; a subagent is always denied),
  * }
  * The command line is read with lib/shellCommands.js (nested shells, eval, $( ), subshells and inline git aliases
  * included). A part it cannot see into, in a line that looks like a push (or, for a queue agent, a queue CLI call),
@@ -578,6 +583,9 @@ const queueShaped = (command) => QUEUE_SHAPED.test(command);
 function assess(command, context = {}) {
   const { baseBranch, migrations, deployCommands } = values(context);
   const guarded = isGuardedAgent(context.agentType, context.guardedTypes, context.agentGuard);
+  // push.irreversible (owner request 02.12, off switches): the main session's forced push, --all/--mirror, --tags and
+  // deleting the base: deny (default), ask or off. Any subagent stays at deny whatever the value.
+  const irreversible = context.agentType ? 'deny' : choice(context.irreversible, ['deny', 'ask', 'off'], 'deny');
   const findings = [];
   let basePush = false;
   const allowedPushes = [];
@@ -641,27 +649,35 @@ function assess(command, context = {}) {
             ...secrets,
           ].join(' Also: '),
         });
-      } else if (force) {
-        findings.push({
-          decision: 'deny', rule: 'force-push',
-          reason:
-            'Forced push is forbidden: shared history is never rewritten. Merge instead, and push normally. For your own pull request branch, the owner can add it to push.allowBranches in queue.config.json; then a forced push asks first.',
-        });
-      } else if (all) {
-        findings.push({
-          decision: 'deny', rule: 'push-all',
-          reason: `\`git push --all/--mirror\` pushes all branches. Only baseBranch (${baseBranch}) is pushed.`,
-        });
-      } else if (deletes.includes(baseBranch)) {
-        findings.push({
-          decision: 'deny', rule: 'delete-base',
-          reason: `Deleting baseBranch (${baseBranch}) on the remote is blocked (\`--delete\` or \`:${baseBranch}\`).`,
-        });
-      } else if (tags) {
-        findings.push({
-          decision: 'deny', rule: 'push-tags',
-          reason: `\`git push --tags\` is blocked: only baseBranch (${baseBranch}) is pushed. Tags go by name, from your own terminal or with the owner's yes to a pattern in push.allowBranches.`,
-        });
+      } else if ((force || all || tags || deletes.includes(baseBranch)) && irreversible !== 'off') {
+        // push.irreversible (main session only; a subagent is always denied): deny (default), ask, or off (below: the
+        // push is judged as a plain one, so a forced push of the base still gets the tracking check and its questions).
+        const decision = irreversible === 'ask' ? 'ask' : 'deny';
+        const blocked = decision === 'ask' ? 'needs your yes (push.irreversible ask)' : 'is blocked';
+        if (force)
+          findings.push({
+            decision, rule: 'force-push',
+            reason:
+              decision === 'ask'
+                ? `Forced push rewrites the remote's history and ${blocked}. Confirm that this is meant.`
+                : 'Forced push is forbidden: shared history is never rewritten. Merge instead, and push normally. For your own pull request branch, the owner can add it to push.allowBranches in queue.config.json; then a forced push asks first.',
+          });
+        else if (all)
+          findings.push({
+            decision, rule: 'push-all',
+            reason: `\`git push --all/--mirror\` pushes all branches and ${blocked}. Only baseBranch (${baseBranch}) is pushed.`,
+          });
+        else if (deletes.includes(baseBranch))
+          findings.push({
+            decision, rule: 'delete-base',
+            reason: `Deleting baseBranch (${baseBranch}) on the remote ${blocked} (\`--delete\` or \`:${baseBranch}\`).`,
+          });
+        else
+          findings.push({
+            decision, rule: 'push-tags',
+            reason: `\`git push --tags\` ${blocked}: only baseBranch (${baseBranch}) is pushed. Tags go by name, from your own terminal or with the owner's yes to a pattern in push.allowBranches.`,
+          });
+        if (decision === 'ask' && template.includes(baseBranch) && !deletes.includes(baseBranch)) basePush = true;
       } else {
         const named = template.filter((m) => m !== baseBranch && m !== '<unknown>');
         const allowed = named.filter((m) => !deletes.includes(m) && allowedBranch(m, context.allowBranches));

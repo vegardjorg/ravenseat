@@ -477,6 +477,31 @@ describe('segments and helpers', () => {
 });
 
 // ---- The hook end to end: a custom helper from queue.json, and the orchestrator ----
+// ---- Off switches (owner request 02.12): every heavy stop or question can be turned off; the defaults stay ------------
+describe('push.irreversible (main session: force, --all/--mirror, --tags, deleting the base)', () => {
+  const IRREVERSIBLE = ['git push --force origin main', 'git push --all origin', 'git push --mirror origin', 'git push --tags origin', 'git push origin --delete main'];
+  it('denies by default and with deny', () => {
+    for (const k of IRREVERSIBLE) {
+      expect(decision(k), k).toBe('deny');
+      expect(decision(k, { irreversible: 'deny' }), k).toBe('deny');
+    }
+  });
+  it('ask turns the deny into a question for the main session', () => {
+    for (const k of IRREVERSIBLE) expect(decision(k, { irreversible: 'ask' }), k).toBe('ask');
+  });
+  it('off lets them through for the main session, a forced push of the base still gets the base push questions', () => {
+    expect(decision('git push --all origin', { irreversible: 'off' })).toBeNull();
+    // --tags with no branch known: no longer denied, only asked as a target the guard cannot read (push.unreadAsk).
+    expect(decision('git push --tags origin', { irreversible: 'off' })).toBe('ask');
+    expect(decision('git push --tags origin', { irreversible: 'off', branch: 'main' })).toBeNull();
+    expect(decision('git push --force origin main', { irreversible: 'off' })).toBeNull();
+    expect(decision('git push --force origin main', { irreversible: 'off', batchQuestion: () => 'few tasks' })).toBe('ask');
+  });
+  it('never reaches an agent: a subagent stays denied whatever the value', () => {
+    for (const k of IRREVERSIBLE) expect(decision(k, { irreversible: 'off', agentType: 'track' }), k).toBe('deny');
+  });
+});
+
 describe('hook-push-guard.mjs (network guard per agent type)', () => {
   const hook = path.resolve(__dirname, '..', '..', 'hook-push-guard.mjs');
   const run = (env: NodeJS.ProcessEnv, payload: object) => {

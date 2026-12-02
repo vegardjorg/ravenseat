@@ -67,6 +67,18 @@ const ROWS = Object.freeze([
       whyNot: 'Without the question "only on your word" is an instruction: a ready batch with a green gate goes out unasked.',
       changes: 'In owner mode a ready batch is pushed without a question when the orchestrator decides to. Doctor will report it.',
     }),
+  // Friction: a deny (default) stops the main session's forced push, --all/--mirror, --tags and a delete of the base
+  // until the owner does it from their own terminal. Default deny: each one rewrites or removes what others pull, and
+  // cannot be undone. ask makes it one question, off judges it as a plain push (lib/pushGuard.js). Subagents stay denied.
+  row('push.irreversible', 'push', 'choice', 'Irreversible pushes',
+    'The main session\'s forced push, git push --all/--mirror, --tags and deleting the base branch on the remote: deny ' +
+    '(push from your own terminal), ask (one question), or off (judged as a plain push). Agents are always denied.', {
+      choices: ['deny', 'ask', 'off'],
+      weakens: rankWeakens(['deny', 'ask', 'off']),
+      protects: 'A push that rewrites or deletes history on the remote that others already pulled.',
+      whyNot: 'A forced push or a deleted base cannot be undone from the remote, and a model can mistake it for a fix.',
+      changes: 'Ask: the main session may do it after your yes. Off: only the plain push rules apply. Doctor will report it.',
+    }),
   row('wiring.stop', 'push', 'onoff', 'Done waits for the wiring spec',
     'Each WIRE line in a track\'s report becomes an open item on the task, and done (set done, the done step of merge) ' +
     'waits until each is closed with a commit or rejected with a reason. On in full mode. Off in lite, the same as ' +

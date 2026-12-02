@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **The main session's forced push, --all/--mirror, --tags and base delete can ask or be judged as a plain push instead of a deny; agents stay denied.** `push.irreversible` `deny`.
 - **Doctor names active gate guards with no red fixture that shows they fire, and `ravenseat guards fixture <G-n> <path>` records one; doctor only checks the file exists.** `learning.fixtureCheck` `true`.
 - **The test weakening warning names an added JS or TS test that returns before its first assertion or only logs, never a stop.** `testWeakening.silentSkip` `true`.
 - **Every finding log row names the stage of the pipeline that caught it (`stage`: track-gate, merge-gate, ci, review, fix-round and so on), or null where the source cannot tell.** Passive, no setting.
