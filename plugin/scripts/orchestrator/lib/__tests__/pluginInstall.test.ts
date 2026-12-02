@@ -1,0 +1,209 @@
+// =============================================================
+// pluginInstall.test.ts: the doctor section "plugin" (lib/pluginInstall.js, IN-2): which Ravenseat installs Claude Code
+// knows of, which one runs here, two on at once, a running copy older than the marketplace clone, and files that
+// cannot be read.
+//
+// Locks: never FAIL; a missing file is INFO; an old project install of another folder is INFO "other project"; two
+// installs on here is one WARN with the enabledPlugins line and nothing is written; a pinned copy is never told to run
+// `claude plugin update ravenseat@ravenseat`; doctor.installCheck off hides the section. Fixture Claude folders only
+// (RAVENSEAT_CLAUDE_DIR), never the real ~/.claude.
+// =============================================================
+import { describe, expect, it, afterAll } from 'vitest';
+import { spawnSync, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+const PI = require('../pluginInstall.js') as any;
+const QC = require('../queueConfig.js') as any;
+/* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+
+const temporary: string[] = [];
+afterAll(() => {
+  for (const d of temporary) fs.rmSync(d, { recursive: true, force: true });
+});
+const tempDir = (prefix: string) => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  temporary.push(d);
+  return d;
+};
+const writeJson = (file: string, value: unknown) => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(value));
+};
+
+/** A plugin folder with a manifest of the given version. */
+const pluginAt = (dir: string, version: string) => {
+  writeJson(path.join(dir, '.claude-plugin', 'plugin.json'), { name: 'ravenseat', version });
+  return dir;
+};
+
+type Install = { key: string; scope: string; version: string; projectPath?: string };
+
+/**
+ * A fixture Claude folder and a project folder. Each install gets a plugin folder in the cache; the ravenseat
+ * marketplace clone offers `offered`.
+ */
+function fixture({ installs = [] as Install[], userEnabled = {}, localEnabled = {}, offered = '0.20.0' } = {}) {
+  const dir = tempDir('pi-claude-');
+  const project = tempDir('pi-project-');
+  const paths: Record<string, string> = {};
+  const plugins: Record<string, object[]> = {};
+  for (const i of installs) {
+    const [, mk] = i.key.split('@');
+    const installPath = pluginAt(path.join(dir, 'plugins', 'cache', mk, 'ravenseat', i.version), i.version);
+    paths[`${i.key}:${i.scope}`] = installPath;
+    (plugins[i.key] ??= []).push({ scope: i.scope, version: i.version, installPath, ...(i.projectPath ? { projectPath: i.projectPath } : {}) });
+  }
+  writeJson(path.join(dir, 'plugins', 'installed_plugins.json'), { version: 2, plugins });
+  const clone = path.join(dir, 'plugins', 'marketplaces', 'ravenseat');
+  writeJson(path.join(clone, '.claude-plugin', 'marketplace.json'), { name: 'ravenseat', plugins: [{ name: 'ravenseat', source: './plugin' }] });
+  pluginAt(path.join(clone, 'plugin'), offered);
+  const pinned = path.join(project, '.ravenseat');
+  writeJson(path.join(dir, 'plugins', 'known_marketplaces.json'), {
+    ravenseat: { source: { source: 'github', repo: 'example/ravenseat' }, installLocation: clone },
+    'ravenseat-pinned': { source: { source: 'directory', path: pinned }, installLocation: pinned },
+  });
+  writeJson(path.join(dir, 'settings.json'), { enabledPlugins: userEnabled });
+  writeJson(path.join(project, '.claude', 'settings.local.json'), { enabledPlugins: localEnabled });
+  const facts = (running: string) => PI.readFacts({ env: { RAVENSEAT_CLAUDE_DIR: dir, CLAUDE_PLUGIN_ROOT: paths[running] }, projectDir: project });
+  return { dir, project, paths, facts };
+}
+
+const statuses = (rows: { status: string }[]) => rows.map((r) => r.status);
+
+describe('the plugin install section', () => {
+  it('one install: the running version and the install, both OK', () => {
+    const f = fixture({ installs: [{ key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' }], userEnabled: { 'ravenseat@ravenseat': true } });
+    const rows = PI.doctorRows(f.facts('ravenseat@ravenseat:user'));
+    expect(statuses(rows)).toEqual(['OK', 'OK']);
+    expect(rows[0].message).toContain('running ravenseat 0.20.0 from');
+    expect(rows[0].message).toContain('ravenseat@ravenseat, scope user');
+    expect(rows[1].message).toMatch(/ravenseat@ravenseat 0\.20\.0 \(scope user\) at .*: active here$/);
+    expect(rows.every((r: { name: string }) => r.name === 'plugin')).toBe(true);
+  });
+
+  it('an old project install for another folder is INFO "other project", never a WARN', () => {
+    const f = fixture({
+      installs: [
+        { key: 'ravenseat@ravenseat', scope: 'project', version: '0.8.25', projectPath: path.join(os.tmpdir(), 'some-other-folder') },
+        { key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' },
+      ],
+      userEnabled: { 'ravenseat@ravenseat': true },
+    });
+    const rows = PI.doctorRows(f.facts('ravenseat@ravenseat:user'));
+    expect(statuses(rows)).toEqual(['OK', 'INFO', 'OK']);
+    expect(rows[1].message).toContain('0.8.25 (scope project, ');
+    expect(rows[1].message).toMatch(/some-other-folder\) at .*: other project$/);
+  });
+
+  it('two installs on here: one WARN with the enabledPlugins line for the one that does not run, and nothing is written', () => {
+    const f = fixture({
+      installs: [
+        { key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' },
+        { key: 'ravenseat@ravenseat-pinned', scope: 'local', version: '0.20.0', projectPath: '' },
+      ],
+      userEnabled: { 'ravenseat@ravenseat': true },
+      localEnabled: { 'ravenseat@ravenseat-pinned': true },
+    });
+    // The local install names this project folder.
+    const file = path.join(f.dir, 'plugins', 'installed_plugins.json');
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    data.plugins['ravenseat@ravenseat-pinned'][0].projectPath = f.project;
+    fs.writeFileSync(file, JSON.stringify(data));
+    const before = fs.readFileSync(path.join(f.project, '.claude', 'settings.local.json'), 'utf8');
+    const rows = PI.doctorRows(f.facts('ravenseat@ravenseat-pinned:local'));
+    const w = rows.filter((r: { status: string }) => r.status === 'WARN');
+    expect(w).toHaveLength(1);
+    expect(w[0].message).toContain('2 Ravenseat installs are on for this folder (ravenseat@ravenseat, ravenseat@ravenseat-pinned)');
+    expect(w[0].fix).toContain('"enabledPlugins": { "ravenseat@ravenseat": false } in .claude/settings.local.json');
+    expect(w[0].fix).not.toContain('"ravenseat@ravenseat-pinned": false');
+    expect(w[0].fix).toContain('never writes it');
+    expect(fs.readFileSync(path.join(f.project, '.claude', 'settings.local.json'), 'utf8')).toBe(before);
+  });
+
+  it('one turned off here is INFO "turned off here", and no WARN', () => {
+    const f = fixture({
+      installs: [
+        { key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' },
+        { key: 'ravenseat@ravenseat-pinned', scope: 'local', version: '0.20.0' },
+      ],
+      userEnabled: { 'ravenseat@ravenseat': true },
+      localEnabled: { 'ravenseat@ravenseat': false },
+    });
+    const rows = PI.doctorRows(f.facts('ravenseat@ravenseat:user'));
+    expect(statuses(rows)).not.toContain('WARN');
+    expect(rows[1].message).toMatch(/: turned off here$/);
+  });
+
+  it('a running copy older than the marketplace clone offers: WARN with the exact update commands', () => {
+    const f = fixture({ installs: [{ key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' }], userEnabled: { 'ravenseat@ravenseat': true }, offered: '0.21.0' });
+    const rows = PI.doctorRows(f.facts('ravenseat@ravenseat:user'), { cli: 'rs' });
+    expect(rows[0]).toMatchObject({ status: 'WARN', name: 'plugin' });
+    expect(rows[0].message).toContain('running ravenseat 0.20.0');
+    expect(rows[0].message).toContain('the ravenseat marketplace clone offers 0.21.0');
+    expect(rows[0].fix).toBe('claude plugin update ravenseat@ravenseat, then /reload-plugins; then rs setup --settings');
+  });
+
+  it('a pinned copy is never told to update ravenseat@ravenseat (finding #18)', () => {
+    const f = fixture({ installs: [{ key: 'ravenseat@ravenseat-pinned', scope: 'local', version: '0.20.0' }] });
+    const cmd = PI.updateCommand(f.facts('ravenseat@ravenseat-pinned:local'));
+    expect(cmd.startsWith(`update the copy in ${path.join(f.project, '.ravenseat')}, then claude plugin update ravenseat@ravenseat-pinned`)).toBe(true);
+    expect(cmd).not.toMatch(/^claude plugin update ravenseat@ravenseat,/);
+    // A copy inside the project with no install entry.
+    const inside = pluginAt(path.join(f.project, 'vendor', 'ravenseat'), '0.19.0');
+    const g = PI.readFacts({ env: { RAVENSEAT_CLAUDE_DIR: f.dir, CLAUDE_PLUGIN_ROOT: inside }, projectDir: f.project });
+    expect(g.running.inProject).toBe(true);
+    expect(PI.updateCommand(g)).toMatch(/^update the copy in .*vendor.ravenseat \(it is read from inside the project/);
+    // The global install keeps the plain command.
+    const h = fixture({ installs: [{ key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' }] });
+    expect(PI.updateCommand(h.facts('ravenseat@ravenseat:user'))).toBe('claude plugin update ravenseat@ravenseat, then /reload-plugins');
+  });
+
+  it('missing files: one INFO, never WARN or FAIL', () => {
+    const dir = tempDir('pi-empty-');
+    const project = tempDir('pi-project-');
+    const rows = PI.doctorRows(PI.readFacts({ env: { RAVENSEAT_CLAUDE_DIR: dir }, projectDir: project }));
+    expect(statuses(rows)).toEqual(['INFO']);
+    expect(rows[0].message).toContain('installed_plugins.json (missing)');
+    // A file that does not parse is INFO too.
+    writeJson(path.join(dir, 'plugins', 'known_marketplaces.json'), {});
+    fs.writeFileSync(path.join(dir, 'plugins', 'installed_plugins.json'), '{ not json');
+    const again = PI.doctorRows(PI.readFacts({ env: { RAVENSEAT_CLAUDE_DIR: dir }, projectDir: project }));
+    expect(statuses(again)).toEqual(['INFO']);
+    expect(again[0].message).toContain('installed_plugins.json (does not parse)');
+  });
+});
+
+describe('the switch doctor.installCheck', () => {
+  it('is on by default', () => {
+    expect(QC.STANDARD.doctor).toEqual({ installCheck: true });
+    expect(PI.setupOf({})).toEqual({ on: true });
+    expect(PI.setupOf({ doctor: { installCheck: false } })).toEqual({ on: false });
+  });
+
+  it('doctor shows the section, and none with the switch off', () => {
+    const QUEUE = path.resolve(__dirname, '..', '..', 'queue.mjs');
+    const root = tempDir('pi-doctor-');
+    const g = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'pipe' });
+    g('init', '-q', '-b', 'main');
+    fs.writeFileSync(path.join(root, 'README.md'), 'x\n');
+    g('add', 'README.md');
+    g('commit', '-q', '-m', 'start');
+    const data = path.join(root, 'data');
+    writeJson(path.join(data, 'queue.json'), { tasks: [], projects: {} });
+    const run = (config: object) => {
+      writeJson(path.join(root, 'queue.config.json'), config);
+      const env = { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: data, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_GIT: root,
+        QUEUE_TIME_LOG: path.join(data, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(data, 'transcripts'), RAVENSEAT_CLAUDE_DIR: path.join(root, 'no-claude') };
+      delete (env as Record<string, string | undefined>).CLAUDE_PLUGIN_ROOT;
+      const r = spawnSync(process.execPath, [QUEUE, 'doctor', '--json'], { encoding: 'utf8', env, cwd: root });
+      return (JSON.parse(r.stdout).checks as { name: string; status: string }[]).filter((c) => c.name === 'plugin');
+    };
+    const on = run({ baseBranch: 'main' });
+    expect(on.length).toBeGreaterThan(0);
+    expect(on.map((c) => c.status)).not.toContain('FAIL');
+    expect(run({ baseBranch: 'main', doctor: { installCheck: false } })).toEqual([]);
+  }, 60_000);
+});

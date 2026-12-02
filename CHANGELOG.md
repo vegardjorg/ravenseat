@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **`ravenseat doctor` has a `plugin` section: the running copy and its path, every Ravenseat install with scope, version and folder marked active here, other project or turned off here, and a WARN for an older copy than its marketplace clone or two installs on at once, with the `enabledPlugins` line to turn one off.** Read only, offline. `doctor.installCheck` `true`.
 - **Reviewer FINDING lines can end with `| catchable_by: gate|probe|test|instruction|no`, stored on the finding log row like an imported review's value; a missing one on H/M is a warning only.** `review.catchableBy` `false` (off: prompts unchanged).
 - **An H/M finding marked catchable by a gate, probe or test proposes the gate task for its class and area, and one marked instruction proposes a mission line, under the shared cap and the remembered declines; false-positive and duplicate never count.** Rides on `learning.proposals` `false`.
 - **`ravenseat xreview list --sources` shows per review source the unique H/M findings, the overlap with other sources and the false positives, beside the time and cost you enter with `xreview cost <source> --minutes N [--usd X]`; source names reach no agent.** No setting: manual.
