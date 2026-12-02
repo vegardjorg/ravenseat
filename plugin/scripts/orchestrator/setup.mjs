@@ -4,19 +4,25 @@
 // scripts/install.mjs (vendored install), so both install paths write the same project files.
 //
 // Usage:
-//   ravenseat setup [--dry] [--update | --overwrite] [--claude-md] [--settings] [--ci] [--target <dir>]
+//   ravenseat setup [--dry] [--update | --overwrite] [--claude-md] [--settings] [--ci] [--data-folder <dir>] [--target <dir>]
 //
+// First, the git prechecks (gitPrechecks): a missing repo, first commit or identity is named in one PRECHECK line that
+// asks the owner once; setup itself never runs git init, git config or git commit.
 // What it does (everything is "add to"; existing files are kept unless --overwrite, and queue.config.json is never replaced):
 //   --update merges the docs and CLAUDE.queue.md three ways instead (your edits kept, the plugin's changes taken, a
 //   conflict saved for you and the copy left as it is; lib/setupMerge.js). Every copy setup writes records its base in
 //   <dataFolder>/setup-base/.
 //   1. queue.config.json from <plugin>/queue.config.example.json, when missing, with the current branch and the checks
-//      the project's files show (fillConfigFromProject).
+//      the project's files show (fillConfigFromProject), and --data-folder <dir> as its dataFolder (also used for
+//      .gitignore and setup-base in the same run). An existing one keeps every field the owner changed; projectName,
+//      the gates and the areas still on the example's values get the project's own (fillExampleFields).
 //   2. <plugin>/docs/*.md -> docs/queue/ (the mission template there is the project's own copy and may be edited).
 //   3. CLAUDE.queue.md (the queue's rules for Claude), when missing.
 //   4. .gitignore: the data folder (the configured dataFolder and timeLog too), the agents' worktrees, the personal
-//      settings and local secret files (requiredIgnores).
-//   5. --claude-md: adds the line @CLAUDE.queue.md to CLAUDE.md (creates the file when missing).
+//      settings and local secret files (requiredIgnores). A line whose path the project's own rules already ignore is
+//      not added (alreadyIgnored, git check-ignore).
+//   5. --claude-md: adds the line @CLAUDE.queue.md to CLAUDE.md (creates the file when missing); --claude-md local
+//      to CLAUDE.local.md instead. --settings local below writes to .claude/settings.local.json the same way.
 //   6. --settings: adds the recommended settings to .claude/settings.json (1 h prompt cache for subagents, compaction
 //      at 300k, worktrees from HEAD, the status line statusline.mjs). A plugin cannot set these itself; without the flag
 //      they are only listed. A plugin install writes the status line with the plugin's absolute (versioned) path, so
@@ -100,23 +106,53 @@ export function requiredIgnores(cfg = {}) {
  * @param {string} text  the file now ('' when missing)
  * @param {object} cfg   the project's configuration
  */
-export function gitignoreEdit(text, cfg) {
+export function gitignoreEdit(text, cfg, { skip = () => false } = {}) {
   const QS = require('./lib/queueShare.js');
   const s = QS.shareOf(cfg);
   const data = projectPath(cfg?.dataFolder);
+  const present = new Set(String(text ?? '').split(/\r?\n/).map((l) => l.trim()));
   return QS.editGitignore(text, {
-    required: requiredIgnores(cfg),
+    // A line already in the file stays required (so it is never taken out); a missing one the project's rules already
+    // cover is not added (`skip`, writeGitignore).
+    required: requiredIgnores(cfg).filter((l) => present.has(l) || !skip(l)),
     remove: s.on && data ? [`${data}/`, data] : [],
     keepExceptions: s.on ? s.include : [],
     dataFolder: data,
   });
 }
 
-/** Writes the project's .gitignore through gitignoreEdit (unless dry). Returns the edit. */
+/**
+ * The required lines (plain paths, no pattern or negation) whose path the project's own rules already ignore, by
+ * `git check-ignore` with the global excludes file switched off (as doctor's gitignore check does). WHY (IN-2b #19):
+ * setup added `.ravenseat/data/` although `.ravenseat/` was ignored, as it compared the file's text. A path only the
+ * global gitignore ignores still gets its line: a teammate's clone or CI has no global file.
+ * Friction: none; not a git repo, or git failing, skips nothing (the line is added as before). No setting.
+ * @returns {Set<string>}
+ */
+export function alreadyIgnored(target, lines) {
+  const plain = lines.filter((l) => !l.startsWith('!') && !/[*?[\]]/.test(l));
+  // A folder line is tested with a file in it, as doctor's probes do.
+  const probe = (l) => (l.endsWith('/') ? `${l}probe` : l);
+  if (!plain.length) return new Set();
+  const noGlobal = path.join(target, '.git', 'ravenseat-no-global-excludes');
+  const r = spawnSync('git', ['-C', target, '-c', `core.excludesFile=${noGlobal}`, 'check-ignore', '--no-index', '-z', '--stdin'], {
+    input: `${plain.map(probe).join('\0')}\0`,
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'ignore'],
+    windowsHide: true,
+  });
+  // Exit 0: some are ignored; 1: none; anything else (not a repo): none counted.
+  if (r.status !== 0) return new Set();
+  const hit = new Set(String(r.stdout).split('\0').filter(Boolean));
+  return new Set(plain.filter((l) => hit.has(probe(l))));
+}
+
+/** Writes the project's .gitignore through gitignoreEdit (unless dry), skipping lines git already ignores. Returns the edit. */
 export function writeGitignore(target, cfg, { dry = false } = {}) {
   const file = path.join(target, '.gitignore');
   const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  const r = gitignoreEdit(text, cfg);
+  const covered = alreadyIgnored(target, requiredIgnores(cfg));
+  const r = gitignoreEdit(text, cfg, { skip: (l) => covered.has(l) });
   if (!dry && r.text !== text) fs.writeFileSync(file, r.text);
   return r;
 }
@@ -130,7 +166,44 @@ export function gitignoreNote(r) {
 }
 
 /**
- * Sets up `target`. Returns a log { copied, replaced, skipped, notes } and writes nothing when `dry`.
+ * The git prechecks (IN-2b): is `target` a git repo, does HEAD exist, and do user.name and user.email resolve (local,
+ * global or system config). WHY: a project without a repo, a first commit or an identity set up fine, and the first
+ * commit then failed with "Author identity unknown"; the agents' worktrees need a commit too.
+ * Friction: none. It is one PRECHECK line that names what is missing and asks once (git init, a local identity, a first
+ * commit); setup runs none of these steps and goes on, so the line stops nothing and costs 0 tokens. On by default and
+ * no settings row: it is part of setup's own output, not a guard that runs later.
+ * @param {string} target
+ * @returns {{ missing: ('repo'|'commit'|'identity')[], line: string|null }}
+ */
+export function gitPrechecks(target) {
+  const git = (...a) => spawnSync('git', ['-C', target, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+  const inside = git('rev-parse', '--is-inside-work-tree');
+  const missing = [];
+  if (inside.status !== 0 || inside.stdout.trim() !== 'true') missing.push('repo', 'commit');
+  else if (git('rev-parse', '--verify', '-q', 'HEAD').status !== 0) missing.push('commit');
+  const set = (key) => git('config', '--get', key).stdout?.trim();
+  if (!set('user.name') || !set('user.email')) missing.push('identity');
+  if (!missing.length) return { missing, line: null };
+  const what = {
+    repo: ['no git repo', '`git init`'],
+    commit: ['no commit yet', 'a first commit (the agents work in worktrees made from it)'],
+    identity: [
+      'no git identity (user.name and user.email)',
+      '`git config user.name "<name>"` and `git config user.email "<email>"` in this repo only, never --global',
+    ],
+  };
+  return {
+    missing,
+    line:
+      `PRECHECK: ${missing.map((m) => what[m][0]).join(', ')}. Ask the owner once before going on: may Claude run ` +
+      // The steps in the order they must run: the first commit needs the identity.
+      `${['repo', 'identity', 'commit'].filter((m) => missing.includes(m)).map((m) => what[m][1]).join(', then ')}? ` +
+      'Setup does none of this itself.',
+  };
+}
+
+/**
+ * Sets up `target`. Returns a log { copied, replaced, skipped, notes, precheck } and writes nothing when `dry`.
  * @param {object} o
  * @param {string} o.target                 the project's main tree
  * @param {boolean} [o.dry]                 only report
@@ -145,6 +218,23 @@ export function gitignoreNote(r) {
 export function setupProject(o) {
   const log = { copied: [], replaced: [], same: [], skipped: [], notes: [], updated: [], merged: [], ownEdits: [], conflicts: [], noBase: [], tips: [] };
   const t = path.resolve(o.target);
+  // 0: the git prechecks come first, so the output names them before anything else (gitPrechecks).
+  log.precheck = gitPrechecks(t);
+  // --data-folder (IN-2b): only for a new queue.config.json, which gets it as dataFolder (and the time log in it). It is
+  // used for setup-base and .gitignore in this same run, also with --dry, when the file is not written yet.
+  // Friction: none; it is a setup flag, not a setting (dataFolder itself is the setting, and its row exists).
+  const configTo = path.join(t, 'queue.config.json');
+  const configIsNew = !fs.existsSync(configTo);
+  let dataFolder = null;
+  if (o.dataFolder != null) {
+    const p = projectPath(o.dataFolder);
+    if (!p) throw new Error(`setup: --data-folder "${o.dataFolder}" is not a folder inside the project`);
+    if (configIsNew) dataFolder = p;
+    else {
+      const own = require('./lib/queueConfig.js').config({ root: t }).dataFolder;
+      log.notes.push(`--data-folder not used: queue.config.json already has dataFolder ${own} (change it there)`);
+    }
+  }
   const rel = (p) => path.relative(t, p).split(path.sep).join('/');
   const write = (to, text) => {
     if (o.dry) return;
@@ -154,7 +244,7 @@ export function setupProject(o) {
   // The base of each copy (lib/setupMerge.js): the plugin text setup last wrote, so --update can tell the owner's
   // edits from the plugin's changes.
   const SM = require('./lib/setupMerge.js');
-  const data = path.dirname(setupRecordFile(t));
+  const data = path.dirname(setupRecordFile(t, dataFolder ?? undefined));
   const recordBaseOf = (to, text) => {
     if (!o.dry) SM.writeBase(data, rel(to), text);
   };
@@ -211,35 +301,54 @@ export function setupProject(o) {
 
   // 1-3: files. queue.config.json holds the project's own options and is never replaced. A new one gets the project's
   // own branch and checks, so a first run does not start on the example's values.
-  const configTo = path.join(t, 'queue.config.json');
-  const configIsNew = !fs.existsSync(configTo);
+  const exampleText = fs.readFileSync(path.join(PLUGIN_ROOT, 'queue.config.example.json'), 'utf8');
   copy(path.join(PLUGIN_ROOT, 'queue.config.example.json'), configTo, false, false);
   if (configIsNew) {
-    const filled = fillConfigFromProject(fs.readFileSync(path.join(PLUGIN_ROOT, 'queue.config.example.json'), 'utf8'), t);
-    write(configTo, filled.text);
+    const filled = fillConfigFromProject(exampleText, t);
+    let text = filled.text;
+    if (dataFolder) {
+      text = setJsonValue(setJsonValue(text, 'dataFolder', dataFolder), 'timeLog', `${dataFolder}/times.jsonl`);
+      filled.notes.push(`queue.config.json: dataFolder ${dataFolder} (--data-folder; the time log is in it)`);
+    }
+    write(configTo, text);
+    log.notes.push(...filled.notes);
+  } else {
+    // A config copied by hand from the example (IN-2b): the fields still on the example's values get the project's own.
+    const filled = fillExampleFields(fs.readFileSync(configTo, 'utf8'), exampleText, t);
+    if (filled.fields.length) write(configTo, filled.text);
     log.notes.push(...filled.notes);
   }
+  // The configuration the later steps use: with --dry the new config is not on disk, so the data folder is laid over.
+  const cfgNow = () => {
+    const k = require('./lib/queueConfig.js').config({ root: t });
+    return dataFolder ? { ...k, dataFolder, timeLog: `${dataFolder}/times.jsonl` } : k;
+  };
   for (const f of fs.readdirSync(path.join(PLUGIN_ROOT, 'docs')).filter((f) => f.endsWith('.md')).sort())
     copy(path.join(PLUGIN_ROOT, 'docs', f), path.join(t, 'docs', 'queue', f));
   copy(path.join(PLUGIN_ROOT, 'CLAUDE.queue.md'), path.join(t, 'CLAUDE.queue.md'));
 
   // 4: .gitignore: the fixed lines, the configured dataFolder and timeLog, the share pattern and the private paths
   // (requiredIgnores, through gitignoreEdit, which also takes out a line share on makes wrong).
-  log.notes.push(gitignoreNote(writeGitignore(t, require('./lib/queueConfig.js').config({ root: t }), { dry: o.dry })));
+  log.notes.push(gitignoreNote(writeGitignore(t, cfgNow(), { dry: o.dry })));
 
-  // 5: CLAUDE.md import line
-  const claudeMd = path.join(t, 'CLAUDE.md');
-  const hasImport =
-    fs.existsSync(claudeMd) && fs.readFileSync(claudeMd, 'utf8').split(/\r?\n/).some((l) => l.trim() === '@CLAUDE.queue.md');
-  if (hasImport) log.notes.push('CLAUDE.md: already imports CLAUDE.queue.md');
+  // 5: CLAUDE.md import line. --claude-md local (IN-2b) writes it to CLAUDE.local.md instead, for someone who keeps
+  // Ravenseat out of the shared files; either file counts as importing. A setup flag, not a setting.
+  const imports = (name) => {
+    const f = path.join(t, name);
+    return fs.existsSync(f) && fs.readFileSync(f, 'utf8').split(/\r?\n/).some((l) => l.trim() === '@CLAUDE.queue.md');
+  };
+  const importer = ['CLAUDE.md', 'CLAUDE.local.md'].find(imports);
+  if (importer) log.notes.push(`${importer}: already imports CLAUDE.queue.md`);
   else if (o.claudeMd) {
+    const name = o.claudeMd === 'local' ? 'CLAUDE.local.md' : 'CLAUDE.md';
+    const claudeMd = path.join(t, name);
     const old = fs.existsSync(claudeMd) ? fs.readFileSync(claudeMd, 'utf8') : '';
     write(claudeMd, `${old}${old && !old.endsWith('\n') ? '\n' : ''}${old ? '\n' : ''}@CLAUDE.queue.md\n`);
-    log.notes.push('CLAUDE.md: added @CLAUDE.queue.md');
-  } else log.notes.push('CLAUDE.md: does not import CLAUDE.queue.md (run again with --claude-md, or add the line yourself)');
+    log.notes.push(`${name}: added @CLAUDE.queue.md${o.claudeMd === 'local' ? ' (a personal file: setup does not add it to .gitignore)' : ''}`);
+  } else log.notes.push('CLAUDE.md: does not import CLAUDE.queue.md (run again with --claude-md, or --claude-md local for CLAUDE.local.md, or add the line yourself)');
 
   // 6: settings
-  log.notes.push(...mergeSettings(t, { dry: o.dry, keys: o.settings, hooks: o.hooks }));
+  log.notes.push(...mergeSettings(t, { dry: o.dry, keys: !!o.settings, local: o.settings === 'local', hooks: o.hooks }));
 
   // 7: --settings in a plugin install records the plugin version it set up, so the board can tell when setup has not
   // been run after a plugin update (lib/queueUpdate.js). It lives in the queue's data folder (gitignored).
@@ -311,7 +420,6 @@ export function setupTips(target, o = {}) {
  * @returns {{ text: string, notes: string[] }}
  */
 export function fillConfigFromProject(text, target) {
-  const K = require('./lib/kickstart.js');
   const notes = [];
   let out = text;
   let branch = null;
@@ -328,6 +436,98 @@ export function fillConfigFromProject(text, target) {
     out = out.replace(/("baseBranch":\s*)"[^"]*"/, (_, key) => `${key}${JSON.stringify(branch)}`);
     notes.push(`queue.config.json: baseBranch ${branch} (the current branch)`);
   }
+  const { checks, lists } = projectGates(target);
+  out = setJsonValue(setJsonValue(out, 'quick', lists.quick), 'full', lists.full);
+  notes.push(
+    checks.length
+      ? `queue.config.json: gates.quick ${lists.quick.join(', ') || 'empty'}; gates.full ${lists.full.join(', ') || 'empty'} (found in the project; change them if they are wrong)`
+      : 'queue.config.json: no check commands found, so the gates are empty and agents run no checks. Add your own, or see ravenseat kickstart.',
+  );
+  return { text: out, notes };
+}
+
+/**
+ * The config text with the first `"key": <value>` set to `value`, the rest of the text (comments, order, layout) kept.
+ * A key that is not there leaves the text as it is. A list of strings is written on one line as the example does.
+ */
+export function setJsonValue(text, key, value) {
+  const m = new RegExp(`(?<!\\\\)"${key}"\\s*:\\s*`).exec(text);
+  if (!m) return text;
+  const start = m.index + m[0].length;
+  // The end of the JSON value at `start`: a string, or a list or object (brackets counted outside strings), or a literal.
+  let i = start;
+  let depth = 0;
+  let inString = false;
+  for (; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (c === '\\') i++;
+      else if (c === '"') {
+        inString = false;
+        if (depth === 0) {
+          i++;
+          break;
+        }
+      }
+    } else if (c === '"') inString = true;
+    else if (c === '[' || c === '{') depth++;
+    else if (c === ']' || c === '}') {
+      if (depth === 0) break;
+      if (--depth === 0) {
+        i++;
+        break;
+      }
+    } else if (depth === 0 && (c === ',' || c === '\n' || c === '\r')) break;
+  }
+  let end = i;
+  while (end > start && /\s/.test(text[end - 1])) end--;
+  const json = Array.isArray(value) && value.every((v) => typeof v === 'string') ? JSON.stringify(value).replace(/","/g, '", "') : JSON.stringify(value);
+  return `${text.slice(0, start)}${json}${text.slice(end)}`;
+}
+
+/**
+ * A queue.config.json copied by hand from the example (IN-2b #14): projectName, the gates and the areas (modules and
+ * projectModuleSuggestion) that still hold the example's values get the project's own (the folder name, the checks the
+ * project's files show, and only the "no area yet" area; setup asks the owner for the areas). Every other field is
+ * kept. WHY: setup skipped fillConfigFromProject for an existing file, so the example gates stayed and doctor failed.
+ * Friction: none; a field the owner changed is never touched, and the note names what was filled in.
+ * @returns {{ text: string, fields: string[], notes: string[] }}
+ */
+export function fillExampleFields(text, exampleText, target) {
+  let own;
+  let ex;
+  try {
+    own = require('./lib/queueConfig.js').parseConfigText(text);
+    ex = JSON.parse(exampleText);
+  } catch {
+    return { text, fields: [], notes: [] }; // error-ignored: an unreadable config is doctor's to name
+  }
+  const same = (a, b) => a !== undefined && JSON.stringify(a) === JSON.stringify(b);
+  let out = text;
+  const fields = [];
+  if (same(own.projectName, ex.projectName)) {
+    out = setJsonValue(out, 'projectName', path.basename(path.resolve(target)));
+    fields.push('projectName');
+  }
+  if (same(own.gates?.quick, ex.gates.quick) && same(own.gates?.full, ex.gates.full)) {
+    const lists = projectGates(target).lists;
+    out = setJsonValue(setJsonValue(out, 'quick', lists.quick), 'full', lists.full);
+    fields.push('gates');
+  }
+  if (same(own.modules, ex.modules)) {
+    out = setJsonValue(out, 'modules', ex.modules.filter((m) => m.oid === 'without-module'));
+    if (same(own.projectModuleSuggestion, ex.projectModuleSuggestion)) out = setJsonValue(out, 'projectModuleSuggestion', {});
+    fields.push('modules');
+  }
+  const notes = fields.length
+    ? [`queue.config.json: still on the example values, filled in: ${fields.join(', ')} (the rest is kept; check them, and ask the owner for the areas)`]
+    : [];
+  return { text: out, fields, notes };
+}
+
+/** The gate lists the project's files show (lib/kickstart.js, the same detector as ravenseat kickstart). */
+function projectGates(target) {
+  const K = require('./lib/kickstart.js');
   const { checks } = K.detectChecks({
     exists: (f) => fs.existsSync(path.join(target, f)),
     read: (f) => {
@@ -338,18 +538,7 @@ export function fillConfigFromProject(text, target) {
       }
     },
   });
-  const lists = K.gateLists(checks);
-  const list = (name) => {
-    out = out.replace(new RegExp(`("${name}":\\s*)\\[[^\\]]*\\]`), (_, key) => `${key}${JSON.stringify(lists[name]).replace(/","/g, '", "')}`);
-  };
-  list('quick');
-  list('full');
-  notes.push(
-    checks.length
-      ? `queue.config.json: gates.quick ${lists.quick.join(', ') || 'empty'}; gates.full ${lists.full.join(', ') || 'empty'} (found in the project; change them if they are wrong)`
-      : 'queue.config.json: no check commands found, so the gates are empty and agents run no checks. Add your own, or see ravenseat kickstart.',
-  );
-  return { text: out, notes };
+  return { checks, lists: K.gateLists(checks) };
 }
 
 /** Writes the CI template to <target>/CI_WORKFLOW unless it exists. Returns a note for the log. */
@@ -376,9 +565,9 @@ export function writeCiTemplate(target, o = {}) {
 }
 
 /** The record setup --settings writes: <dataFolder>/setup.json. QUEUE_FOLDER overrides the folder, as for queue.mjs. */
-export function setupRecordFile(target) {
+export function setupRecordFile(target, dataFolder) {
   const KK = require('./lib/queueConfig.js');
-  const folder = process.env.QUEUE_FOLDER ?? path.join(target, KK.config({ root: target }).dataFolder);
+  const folder = process.env.QUEUE_FOLDER ?? path.join(target, dataFolder ?? KK.config({ root: target }).dataFolder);
   return path.join(folder, 'setup.json');
 }
 
@@ -413,13 +602,26 @@ export function recordSetupVersion(target, o = {}) {
  */
 export function mergeSettings(target, o = {}) {
   const fresh = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'settings.queue.json'), 'utf8'));
-  const settingsPath = path.join(target, '.claude', 'settings.json');
+  const localPath = path.join(target, '.claude', 'settings.local.json');
+  // --settings local (IN-2b, o.local; not for the vendored install, whose hooks belong in the shared file): every key
+  // goes to the personal settings.local.json, for someone who keeps Ravenseat out of the shared files. The shared
+  // settings.json is then only read, so a key it already sets is not added again. A setup flag, not a setting.
+  const inLocal = !!o.local && !o.hooks;
+  const settingsPath = inLocal ? localPath : path.join(target, '.claude', 'settings.json');
+  const fileName = inLocal ? '.claude/settings.local.json' : '.claude/settings.json';
+  const readJson = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {});
   let existing = {};
-  if (fs.existsSync(settingsPath)) {
+  try {
+    existing = readJson(settingsPath);
+  } catch (e) {
+    return [`${fileName}: could not read it as JSON (${e.message}); not changed`];
+  }
+  let sharedFile = {};
+  if (inLocal) {
     try {
-      existing = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-    } catch (e) {
-      return [`.claude/settings.json: could not read it as JSON (${e.message}); not changed`];
+      sharedFile = readJson(path.join(target, '.claude', 'settings.json'));
+    } catch {
+      // error-ignored: an unreadable shared file sets nothing, so every key is offered for the local file
     }
   }
   const changes = [];
@@ -431,14 +633,16 @@ export function mergeSettings(target, o = {}) {
   // else's is kept untouched (no subkeys merged into it).
   const isOurs = (s) => String(s?.command ?? '').includes('scripts/orchestrator/statusline.mjs');
   if (fresh.statusLine && !o.hooks) {
-    const localPath = path.join(target, '.claude', 'settings.local.json');
-    let local = null;
-    try {
-      local = fs.existsSync(localPath) ? JSON.parse(fs.readFileSync(localPath, 'utf8')) : {};
-    } catch (e) {
-      changes.push(`.claude/settings.local.json: could not read it as JSON (${e.message}); status line not set`);
+    // In local mode the local file is `existing` itself, written once at the end.
+    let local = inLocal ? existing : null;
+    if (!inLocal) {
+      try {
+        local = readJson(localPath);
+      } catch (e) {
+        changes.push(`.claude/settings.local.json: could not read it as JSON (${e.message}); status line not set`);
+      }
     }
-    const shared = existing.statusLine;
+    const shared = inLocal ? sharedFile.statusLine : existing.statusLine;
     const own = local?.statusLine;
     if (!local) {
       /* said above */
@@ -446,13 +650,18 @@ export function mergeSettings(target, o = {}) {
       changes.push('statusLine: kept your own (the queue status line is scripts/orchestrator/statusline.mjs)');
     } else {
       const command = `node "${path.join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'statusline.mjs').split(path.sep).join('/')}"`;
-      if (own?.command !== command || shared !== undefined) {
+      // In local mode the shared file is left as it is; the local status line wins over it.
+      if (own?.command !== command || (!inLocal && shared !== undefined)) {
         wanted.push(`statusLine=${command} (in .claude/settings.local.json)`);
         if (o.keys) {
           local.statusLine = { ...fresh.statusLine, ...shared, ...own, command };
-          delete existing.statusLine;
-          fs.mkdirSync(path.dirname(localPath), { recursive: true });
-          fs.writeFileSync(localPath, JSON.stringify(local, null, 2) + '\n');
+          if (!inLocal) {
+            delete existing.statusLine;
+            if (!o.dry) {
+              fs.mkdirSync(path.dirname(localPath), { recursive: true });
+              fs.writeFileSync(localPath, JSON.stringify(local, null, 2) + '\n');
+            }
+          }
         }
       }
     }
@@ -471,18 +680,20 @@ export function mergeSettings(target, o = {}) {
   }
   for (const [key, val] of Object.entries(fresh)) {
     if (key.startsWith('_') || key.startsWith('$') || key === 'hooks' || key === 'statusLine') continue; // comments; hooks below
-    if (existing[key] === undefined) {
+    // A key counts as set when this file or (local mode) the shared file sets it.
+    const set = existing[key] !== undefined ? existing[key] : sharedFile[key];
+    if (set === undefined) {
       wanted.push(`${key}=${JSON.stringify(val)}`);
       if (o.keys) existing[key] = val;
-    } else if (typeof val === 'object' && !Array.isArray(val) && typeof existing[key] === 'object') {
+    } else if (typeof val === 'object' && !Array.isArray(val) && typeof set === 'object') {
       for (const [k, v] of Object.entries(val))
-        if (existing[key][k] === undefined) {
+        if (existing[key]?.[k] === undefined && sharedFile[key]?.[k] === undefined) {
           wanted.push(`${key}.${k}=${JSON.stringify(v)}`);
-          if (o.keys) existing[key][k] = v;
+          if (o.keys) (existing[key] ??= {})[k] = v;
         }
     }
   }
-  if (wanted.length) changes.push(o.keys ? `added ${wanted.join(', ')}` : `recommended, not set (use --settings): ${wanted.join(', ')}`);
+  if (wanted.length) changes.push(o.keys ? `added ${wanted.join(', ')}` : `recommended, not set (use --settings, or --settings local for .claude/settings.local.json): ${wanted.join(', ')}`);
   if (o.hooks) {
     // A hook is identified by the queue script it runs (hook-x.mjs), whether it is written in shell form
     // (`command` is the whole command line) or in exec form (`command` is "node" and the script is in `args`).
@@ -540,7 +751,7 @@ export function mergeSettings(target, o = {}) {
     if (before == null || before.replace(/\r\n/g, '\n') !== next)
       fs.writeFileSync(settingsPath, before?.includes('\r\n') ? next.replace(/\n/g, '\r\n') : next);
   }
-  return [`.claude/settings.json: ${changes.length ? changes.join('; ') : 'nothing to add'}`];
+  return [`${fileName}: ${changes.length ? changes.join('; ') : 'nothing to add'}`];
 }
 
 // ---- command line (not when imported by install.mjs) ----
@@ -551,12 +762,14 @@ if (isMain) {
   const args = process.argv.slice(2);
   const flags = new Set(args.filter((a) => a.startsWith('--')));
   const i = args.indexOf('--target');
-  const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--ci', '--target'];
+  const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--ci', '--target', '--data-folder'];
   const unknown = [...flags].filter((f) => !known.includes(f));
   if (unknown.length) {
-    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md] [--settings] [--ci] [--target <dir>]`);
+    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local]] [--ci] [--data-folder <dir>] [--target <dir>]`);
     process.exit(2);
   }
+  // --settings local and --claude-md local: the personal files instead of the shared ones (setupProject).
+  const localOr = (flag) => (!flags.has(flag) ? false : args[args.indexOf(flag) + 1] === 'local' ? 'local' : true);
   if (flags.has('--update') && flags.has('--overwrite')) {
     console.error('setup: --update merges your copies with the plugin, --overwrite replaces them. Pick one.');
     process.exit(2);
@@ -567,27 +780,42 @@ if (isMain) {
     process.exit(2);
   }
   const target = i >= 0 ? path.resolve(args[i + 1]) : PR.roots().main;
+  // --data-folder <dir>: the data folder of a new queue.config.json (setupProject).
+  const d = args.indexOf('--data-folder');
+  const dataFolder = d >= 0 ? projectPath(args[d + 1]) : undefined;
+  if (d >= 0 && (!dataFolder || args[d + 1].startsWith('--'))) {
+    console.error('setup: --data-folder needs a folder inside the project, e.g. --data-folder .ravenseat/data');
+    process.exit(2);
+  }
   // The repo's visibility, so the share tip is given only in a private repo: asked once a day (cached in the data
   // folder, lib/repoVisibility.js), with a short time limit; another host or no network is unknown, and no tip.
   if (!flags.has('--dry')) {
     try {
       const RV = require('./lib/repoVisibility.js');
       const k = require('./lib/queueConfig.js').config({ root: target });
-      if (k.share?.queueData !== true) await RV.current({ folder: path.dirname(setupRecordFile(target)), remoteUrl: RV.remoteUrlOf(target, k.remote) });
+      if (k.share?.queueData !== true) await RV.current({ folder: path.dirname(setupRecordFile(target, fs.existsSync(path.join(target, 'queue.config.json')) ? undefined : dataFolder)), remoteUrl: RV.remoteUrlOf(target, k.remote) });
     } catch {
       // error-ignored: without an answer there is simply no share tip
     }
   }
-  const log = setupProject({
-    target,
-    dry: flags.has('--dry'),
-    overwrite: flags.has('--overwrite'),
-    update: flags.has('--update'),
-    claudeMd: flags.has('--claude-md'),
-    settings: flags.has('--settings'),
-    ci: flags.has('--ci'),
-  });
+  let log;
+  try {
+    log = setupProject({
+      target,
+      dataFolder,
+      dry: flags.has('--dry'),
+      overwrite: flags.has('--overwrite'),
+      update: flags.has('--update'),
+      claudeMd: localOr('--claude-md'),
+      settings: localOr('--settings'),
+      ci: flags.has('--ci'),
+    });
+  } catch (e) {
+    console.error(e.message);
+    process.exit(2);
+  }
   console.log(`${flags.has('--dry') ? '[DRY] ' : ''}Set up the work queue in ${target}`);
+  if (log.precheck.line) console.log(`  ${log.precheck.line}`);
   console.log(`  copied: ${log.copied.join(', ') || '-'}`);
   if (log.replaced.length) console.log(`  ${flags.has('--dry') ? 'would replace (new content)' : 'replaced'}: ${log.replaced.join(', ')}`);
   if (log.same.length) console.log(`  already up to date: ${log.same.length} file(s)`);

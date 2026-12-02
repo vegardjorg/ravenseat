@@ -6,6 +6,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **`ravenseat setup` (also `--dry`) first names a missing git repo, first commit or git identity in one PRECHECK line that asks once; it never runs git init, git config or a commit itself.** No setting: setup output.
+- **`ravenseat setup --data-folder <dir>` writes the data folder into a new queue.config.json and uses it for .gitignore and setup-base in the same run; a config copied from the example gets project values for the name, gates and areas still on the example's, and the note names them.** No setting: setup flag.
+- **`ravenseat setup --settings local` writes the recommended settings to `.claude/settings.local.json` (keys the shared file sets are left out), and `--claude-md local` the import line to `CLAUDE.local.md`; the plain flags work as before.** No setting: setup flags.
 - **Reviewer FINDING lines can end with `| catchable_by: gate|probe|test|instruction|no`, stored on the finding log row like an imported review's value; a missing one on H/M is a warning only.** `review.catchableBy` `false` (off: prompts unchanged).
 - **An H/M finding marked catchable by a gate, probe or test proposes the gate task for its class and area, and one marked instruction proposes a mission line, under the shared cap and the remembered declines; false-positive and duplicate never count.** Rides on `learning.proposals` `false`.
 - **`ravenseat xreview list --sources` shows per review source the unique H/M findings, the overlap with other sources and the false positives, beside the time and cost you enter with `xreview cost <source> --minutes N [--usd X]`; source names reach no agent.** No setting: manual.
@@ -187,6 +190,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Fixed
 - **Links in the plugin docs to files outside the plugin (INSTALL.md, README.md, CHANGELOG.md) now go to GitHub, so they work in an installed plugin; a test fails on any relative markdown link in `plugin/` that leaves it.** Docs and a docs test, no setting.
 - **The hooks and the CLI work in a project whose package.json has `"type": "module"`, in a plugin copy and a vendored install, and a write guard that cannot load says it is Ravenseat's, names itself and gives the way past.** No setting: a bug fix and a clearer message, no new behavior.
+- **Setup (and `doctor --fix`, `share`, `private add`) no longer adds a .gitignore line for a path the project's own rules already ignore, such as `.ravenseat/data/` under an ignored `.ravenseat/`; it asks `git check-ignore`, not the file's text.**
 - **The catch report no longer says "Silent gates: none" when no gate command has enough runs to judge; it says there are too few runs to tell.**
 - **Receive's claims read only the track's own commits (`BASE..branch`), so a test another track merged to the base gives no line.**
 - **A fix round's limits read the delta review's diff; with no clean delta (base merged in) only the gate part runs and one NOTE says why.**
