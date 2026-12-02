@@ -897,7 +897,7 @@ const server = http.createServer(async (req, res) => {
         try {
           ids = (SF.readQueueOrEmpty(FILE).tasks ?? []).map((o) => o?.id);
         } catch {
-          /* no queue file: no task either */
+          /* broken queue file: no task either (a missing file already reads as empty) */
         }
         if (!ids.includes(task)) return json(res, 404, { ok: false, message: `There is no task ${task} in the queue.` });
         route = `view=flat&task=${encodeURIComponent(task)}`;

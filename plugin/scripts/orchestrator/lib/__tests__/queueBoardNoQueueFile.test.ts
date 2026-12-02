@@ -143,6 +143,8 @@ describe('a board without a queue file', () => {
     expect(r.body.data.demo).toMatchObject({ on: false, offer: true });
     const s = await get('/api/statistics');
     expect(s.status, JSON.stringify(s.body)).toBe(200);
+    const since = await get('/api/since');
+    expect(since.status, JSON.stringify(since.body)).toBe(200);
     // Nothing was created: reading is not init.
     expect(fs.existsSync(path.join(folder, 'queue.json'))).toBe(false);
   });

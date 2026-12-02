@@ -89,12 +89,19 @@ describe('a wait ends as soon as the run is done (rest4 item 8)', () => {
 
   it('already done: returns at once with the exit code', async () => {
     const folder = plant('gates-aaaa');
-    fs.writeFileSync(path.join(folder, 'gates-aaaa.done.json'), JSON.stringify({ exit: 3 }));
-    const t0 = Date.now();
-    const r = await W.waitFor({ folder, id: 'gates-aaaa', blockSec: 60, stdout: sink, stderr: sink });
-    expect(r).toEqual({ done: true, exit: 3 });
-    expect(Date.now() - t0).toBeLessThan(5000);
-    fs.rmSync(folder, { recursive: true, force: true });
+    try {
+      fs.writeFileSync(path.join(folder, 'gates-aaaa.done.json'), JSON.stringify({ exit: 3 }));
+      // Record what the wait prints, so the final read of the output after done is checked too.
+      let printed = '';
+      const out = { write: (s: string, cb?: () => void) => ((printed += s), cb?.(), true) };
+      const t0 = Date.now();
+      const r = await W.waitFor({ folder, id: 'gates-aaaa', blockSec: 60, stdout: out, stderr: sink });
+      expect(r).toEqual({ done: true, exit: 3 });
+      expect(Date.now() - t0).toBeLessThan(5000);
+      expect(printed).toContain('out\n');
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   it('done while waiting: returns within a poll, not at the budget', async () => {
