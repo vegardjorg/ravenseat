@@ -48,7 +48,8 @@ the fix-round rules still apply. Keep only the "Now" part of the handover note. 
   Name each in one chat line (id, question, recommendation) and remind at the end of every round; when the owner
   answers freely in the chat, record it with `ravenseat resolve <id> --answer "…" --by owner` (or `--choice <n>`).
   The dialog (`/ravenseat:decide`) only when the owner asks for it, or when nothing can run without the answer.
-  Each one gets context, pros and cons, and a clear recommendation.
+  Each one gets context, pros and cons, and a clear recommendation. `orchestrator pulse` and `receive` end with the
+  line `N waiting on you: <ids>` while questions are open: repeat it as the reminder.
 
 ## The queue
 

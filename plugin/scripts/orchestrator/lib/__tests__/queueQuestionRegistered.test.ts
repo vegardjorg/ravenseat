@@ -138,5 +138,13 @@ describe('queue.mjs receive with owner questions', () => {
     expect(r.status).toBe(0);
     expect(r.stdout).not.toContain('as free text');
     expect(block(m.task0())).toMatchObject({ unfilled: 0, registered: ['Q-X'] });
+    // IN-9 #61: the reminder line the orchestrator repeats in the chat, for every open owner question.
+    expect(r.stdout).toContain('1 waiting on you: Q-X');
+  });
+
+  it('no open owner question: no reminder line', () => {
+    const r = setup(0, {}).receive();
+    expect(r.status).toBe(0);
+    expect(r.stdout).not.toContain('waiting on you');
   });
 });

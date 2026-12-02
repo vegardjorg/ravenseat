@@ -19,8 +19,13 @@
 // `ravenseat set` writes no `by` and is not detected. Agent and orchestrator writes (by a task id, "ravenseat", or no --by) do not
 // count. Only ids are returned, never answer or note text.
 //
+// The reminder line (IN-9 #61): waitingOnYouLine gives "N waiting on you: <ids>" for the open owner questions, which
+// `orchestrator pulse` and `receive` print so the orchestrator repeats it in the chat instead of asking in a blocking
+// dialog. Ids only, never question text.
+//
 // Everything here is pure (queue in, list out) apart from the heartbeat reader, which the board calls.
-// Used by: cli/wait.mjs and queue-board.mjs (the "Orchestrator listening" line in "Waiting on you").
+// Used by: cli/wait.mjs and queue-board.mjs (the "Orchestrator listening" line in "Waiting on you"); cli/orchestrator.mjs
+// and cli/merge/receiveRecord.mjs (waitingOnYouLine).
 // Tested in: lib/__tests__/ownerWait.test.ts.
 // =============================================================
 'use strict';
@@ -161,7 +166,27 @@ function heartbeatState(folder, now = Date.now()) {
   }
 }
 
+/**
+ * "N waiting on you: <ids>" for the open owner questions (oldest first), or null when none is open.
+ * Open is what the Statistics tab counts (statisticsSections.openQuestions: registered or waited on, not resolved, a
+ * checkpoint whose stage is not done left out), so the line and the board never disagree.
+ * Friction: one line in the output of pulse and receive, only while a question is open; it stops nothing and costs no
+ * tokens beyond the line itself, so it has no setting. Default: on, since a decision nobody is reminded of holds tasks.
+ * Past `max` ids the rest is a count, so the line stays one line.
+ */
+function waitingOnYouLine(queue, { max = 10 } = {}) {
+  // Lazy: statisticsSections pulls in queueLogic, which wait.mjs and the board's heartbeat reader do not need.
+  const open = require('./statisticsSections.js').openQuestions(queue);
+  if (!open.length) return null;
+  const ids = [...open]
+    .sort((x, y) => (x.since ?? Infinity) - (y.since ?? Infinity) || String(x.id).localeCompare(String(y.id)))
+    .map((x) => x.id);
+  const shown = ids.slice(0, max).join(', ');
+  return `${ids.length} waiting on you: ${shown}${ids.length > max ? ` (+${ids.length - max} more)` : ''}`;
+}
+
 module.exports = {
+  waitingOnYouLine,
   OWNER_BY,
   HEARTBEAT_FILE,
   LISTENING_MAX_AGE_MS,
