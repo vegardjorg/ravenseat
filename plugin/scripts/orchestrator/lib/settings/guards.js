@@ -185,15 +185,19 @@ const ROWS = Object.freeze([
       whyNot: 'With allow, a guard that crashes or does not start lets every push and protected write through unchecked.',
       changes: 'A call the push or write guard could not check runs anyway. Doctor will report it.',
     }),
-  // Friction: it can stop work (MC-3), so it is off: an agent that runs a program through a variable (`"$NODE" x.js`,
-  // PowerShell `& $exe`) is denied and must write the program by name; the main session gets a dialog. With it off, a
-  // hidden program is still stopped when the line has a push word in it (lib/pushGuard.js, rule unread-push).
-  row('guards.unreadCommand', 'guards', 'onoff', 'Commands with a hidden program',
+  // Friction: a queue agent that runs a program through a variable (`"$NODE" x.js`, PowerShell `& $exe`) is denied and
+  // must write the program by name. Default 'agents' by the owner's decision of 02.12.2026 (exception to "can stop work =
+  // off"): an agent rewrites the line at once, and the main session is never asked. 'all' also asks the main session.
+  // With 'off', a hidden program is still stopped when the line has a push word in it (lib/pushGuard.js, unread-push).
+  row('guards.unreadCommand', 'guards', 'choice', 'Commands with a hidden program',
     'A shell line whose program is only known at run time (a variable or $( ) as the command word, for example ' +
-    '$x$y built from pieces) and has no push word left: denied for agents, a question in the main session. Off: such ' +
-    'a line runs, and only one with the word push in it is stopped.', {
+    '$x$y built from pieces) and has no push word left: agents (denied for queue agents, the main session runs it), ' +
+    'all (also a question in the main session), or off (such a line runs; only one with the word push in it is ' +
+    'stopped).', {
       level: 'advanced',
-      weakens: offWeakens,
+      choices: ['all', 'agents', 'off'],
+      // The old on/off form counts too: false is off and weakens; true is all.
+      weakens: (v, std) => rankWeakens(['all', 'agents', 'off'])(require('../shellCommands.js').unreadMode(v), std),
       protects: 'A push written in pieces ($x$y $p$q) that the push guard cannot read.',
       whyNot: 'Off leaves a push built from pieces in variables unread; the other guards still read every plain push.',
       changes: 'Lines with a hidden program and no push word run unchecked again.',

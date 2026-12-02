@@ -557,8 +557,9 @@ const queueShaped = (command) => QUEUE_SHAPED.test(command);
  *                                  data folder, privatePaths, a shared file in a repo not known to be private). A
  *                                  reason is a deny, never a question: the file would leave the machine for good.
  *   deployCommands?: string[]      default config().deployCommands,
- *   unreadCommand?: boolean        guards.unreadCommand: a variable or $( ) as the program, with no push word left,
- *                                  is denied for a queue agent and asked in the main session (off by default),
+ *   unreadCommand?: string|boolean guards.unreadCommand (lib/shellCommands.js unreadMode): a variable or $( ) as the
+ *                                  program, with no push word left, is denied for a queue agent ('agents', the
+ *                                  default) and also asked in the main session ('all'),
  *   branchPrefix?: string          config().branchPrefix: a queue agent's `ravenseat add` must run on such a branch,
  *   mainSession?: boolean          the call came from the main session (no agent_id); default: no agentType,
  *   approvals?: { ask, boardPort?, tipOf? }  approvals.ask on: the main session's overrides ask (lib/approvalAsk.js
@@ -767,9 +768,10 @@ function assess(command, context = {}) {
         decision: 'deny', rule: 'unread-queue',
         reason: `The push guard cannot read this command (${why}) and it calls the queue CLI. Run ravenseat directly; allowed for queue agents: ${AGENT_QUEUE_LIST}.`,
       });
-    // guards.unreadCommand (off by default, it can stop work): a program that is only known at run time, with no push
-    // word left in the line (`$x$y $p$q origin b`), is denied for a queue agent and asked in the main session.
-    else if (context.unreadCommand === true && hiddenProgram)
+    // guards.unreadCommand: a program that is only known at run time, with no push word left in the line
+    // (`$x$y $p$q origin b`), is denied for a queue agent ('agents', the default by the owner's decision of 02.12.2026)
+    // and also asked in the main session ('all').
+    else if (hiddenProgram && (SC.unreadMode(context.unreadCommand) === 'all' || (SC.unreadMode(context.unreadCommand) === 'agents' && guarded)))
       findings.push({
         decision: guarded ? 'deny' : 'ask', rule: 'unread-command',
         reason:

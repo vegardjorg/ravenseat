@@ -768,7 +768,19 @@ function queueCall(t, i0) {
   return { name: script, args: rest };
 }
 
+/**
+ * guards.unreadCommand as one of 'all' | 'agents' | 'off' (owner decision 02.12.2026: agents by default). The old
+ * on/off form still reads: true = 'all', false = 'off'. Anything else (missing, a typo) is the default, 'agents', so a
+ * broken value never turns the check off.
+ */
+function unreadMode(v) {
+  if (v === true || v === 'all') return 'all';
+  if (v === false || v === 'off') return 'off';
+  return 'agents';
+}
+
 module.exports = {
+  unreadMode,
   MAX_DEPTH,
   tokens,
   segments,

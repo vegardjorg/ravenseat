@@ -148,22 +148,26 @@ describe('a program built from pieces in variables', () => {
     expect(shellHook(programHidden, 'agent')).toBe('deny');
     expect(shellHook(programHidden, 'main')).toBe('ask');
   });
-  it('with no push word left it runs while guards.unreadCommand is off (the default), and is stopped when it is on', () => {
-    expect(shellHook(allHidden, 'agent')).toBeNull();
-    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', guards: { unreadCommand: true } }));
-    try {
-      expect(shellHook(allHidden, 'agent')).toBe('deny');
-      expect(shellHook(allHidden, 'main')).toBe('ask');
-      // A plain command is not touched by the setting.
-      expect(shellHook(`${GIT} status`, 'agent')).toBeNull();
-      expect(shellHook('ls -la', 'main')).toBeNull();
-      // The documented friction of the setting: any program in a variable is refused, also a harmless one.
-      expect(shellHook('"$NODE" x.js', 'agent')).toBe('deny');
-      expect(shellHook('"$NODE" x.js', 'main')).toBe('ask');
-    } finally {
-      fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
-    }
+  it('with no push word left: by default (agents) a queue agent is denied and the main session runs it', () => {
+    expect(shellHook(allHidden, 'agent')).toBe('deny');
+    expect(shellHook(allHidden, 'main')).toBeNull();
+    // The documented friction of the default: an agent's program in a variable is refused, also a harmless one.
+    expect(shellHook('"$NODE" x.js', 'agent')).toBe('deny');
+    expect(shellHook('"$NODE" x.js', 'main')).toBeNull();
+    // A plain command is not touched by the setting.
+    expect(shellHook(`${GIT} status`, 'agent')).toBeNull();
   });
+  it.each([['all', 'deny', 'ask'], [true, 'deny', 'ask'], ['agents', 'deny', null], ['off', null, null], [false, null, null], ['typo', 'deny', null]])(
+    'guards.unreadCommand %s: agent %s, main session %s (the old true/false read as all/off, anything else as agents)',
+    (mode, agent, main) => {
+      withUnreadCommand(mode, () => {
+        expect(shellHook(allHidden, 'agent')).toBe(agent);
+        expect(shellHook(allHidden, 'main')).toBe(main);
+        expect(shellHook('"$NODE" x.js', 'agent')).toBe(agent);
+        expect(shellHook('ls -la', 'main')).toBeNull();
+      });
+    },
+  );
 });
 
 describe("a queue agent's shell write to a protected path the guard cannot read is denied", () => {
@@ -183,9 +187,9 @@ describe('the write guard (file tools) on the same protected paths', () => {
   });
 });
 
-/** Runs fn with guards.unreadCommand set as given, and puts the plain config back after. */
-function withUnreadCommand(on: boolean, fn: () => void) {
-  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', ...(on ? { guards: { unreadCommand: true } } : {}) }));
+/** Runs fn with guards.unreadCommand set as given (undefined = not set, the default), and puts the plain config back. */
+function withUnreadCommand(mode: unknown, fn: () => void) {
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', ...(mode === undefined ? {} : { guards: { unreadCommand: mode } }) }));
   try {
     fn();
   } finally {
@@ -262,8 +266,8 @@ describe('fix round 1: keywords, runners, built command words, encoded forms, en
   });
 });
 
-// 5 and 7: lines that must run, with guards.unreadCommand off and on. A file name with "push" in it is no push.
-describe('fix round 1: safe lines pass with guards.unreadCommand off and on', () => {
+// 5 and 7: lines that must run, with every guards.unreadCommand mode. A file name with "push" in it is no push.
+describe('fix round 1: safe lines pass with every guards.unreadCommand mode', () => {
   const both = [
     `${GIT} diff $(${GIT} merge-base HEAD main)`,
     `${GIT} log $(${GIT} merge-base a b)..HEAD`,
@@ -271,17 +275,21 @@ describe('fix round 1: safe lines pass with guards.unreadCommand off and on', ()
     'echo $HOME',
     `${GIT} add plugin/scripts/orchestrator/hook-${PUSH}-guard.mjs`,
   ];
-  // A program in a variable: free while the setting is off. With it on it is the documented friction (see above).
-  const offOnly = [`$EDITOR ${PUSH}.md`, `$EDITOR plugin/scripts/orchestrator/hook-${PUSH}-guard.mjs`];
-  for (const on of [false, true]) {
-    const lines = on ? both : [...both, ...offOnly];
-    it.each(lines)(`a queue agent runs %s (unreadCommand ${on ? 'on' : 'off'})`, (line) => {
-      withUnreadCommand(on, () => expect(shellHook(line, 'agent'), line).toBeNull());
+  // A program in a variable: free for an agent only with the setting off, and for the main session unless it is all.
+  // Otherwise it is the documented friction (see above): the agent writes the program by name.
+  const hidden = [`$EDITOR ${PUSH}.md`, `$EDITOR plugin/scripts/orchestrator/hook-${PUSH}-guard.mjs`];
+  for (const mode of [undefined, 'off', 'agents', 'all']) {
+    const name = mode ?? 'default';
+    it.each([...both, ...(mode === 'off' ? hidden : [])])(`a queue agent runs %s (unreadCommand ${name})`, (line) => {
+      withUnreadCommand(mode, () => expect(shellHook(line, 'agent'), line).toBeNull());
     });
-    it.each(lines)(`the main session runs %s (unreadCommand ${on ? 'on' : 'off'})`, (line) => {
-      withUnreadCommand(on, () => expect(shellHook(line, 'main'), line).toBeNull());
+    it.each([...both, ...(mode === 'all' ? [] : hidden)])(`the main session runs %s (unreadCommand ${name})`, (line) => {
+      withUnreadCommand(mode, () => expect(shellHook(line, 'main'), line).toBeNull());
     });
   }
+  it.each(hidden)('a queue agent is denied %s by default', (line) => {
+    withUnreadCommand(undefined, () => expect(shellHook(line, 'agent'), line).toBe('deny'));
+  });
   it('the narrowed push word still catches a hidden program next to push', () => {
     const line = `x=${GIT.slice(0, 2)}; y=${GIT.slice(2)}; $x$y "${PUSH}" origin`;
     expect(shellHook(line, 'agent')).toBe('deny');

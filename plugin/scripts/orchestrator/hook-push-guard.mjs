@@ -274,11 +274,11 @@ function canHit(raw, k) {
   if (/git\b/.test(command) && /\bpush\b/.test(command)) return true;
   // An encoded PowerShell command hides every word, the push words too (MC-3): lib/pushGuard.js asks for it. Any word
   // the reading takes for the encoded flag counts (-e, -ec, -en, --, / and -enc:<b64>; rest5 fix round 1).
-  const { ENCODED_FLAG } = require('./lib/shellCommands.js');
+  const { ENCODED_FLAG, unreadMode } = require('./lib/shellCommands.js');
   if (/\b(pwsh|powershell)(\.exe)?\b/i.test(command) && command.split(/\s+/).some((w) => ENCODED_FLAG.test(w))) return true;
   // A program only known at run time (`$x$y push`, a backtick command, `& (gcm git) push`, or any with
-  // guards.unreadCommand on): lib/pushGuard.js decides.
-  if (/[$@`(]/.test(command) && (/\bpush\b/.test(command) || k.guards?.unreadCommand === true)) return true;
+  // guards.unreadCommand not off): lib/pushGuard.js decides.
+  if (/[$@`(]/.test(command) && (/\bpush\b/.test(command) || unreadMode(k.guards?.unreadCommand) !== 'off')) return true;
   const deploys = Array.isArray(k.deployCommands) ? k.deployCommands : [];
   if (deploys.some((d) => String(d || '').trim() && command.includes(String(d).trim().split(/\s+/)[0]))) return true;
   const word = String(k.migrations?.pushCommand || '')
@@ -427,7 +427,7 @@ process.stdin.on('end', () => {
       allowedBranchQuestion: (name) => secretQuestion(cwd, k, name),
       migrations: k.migrations,
       deployCommands: k.deployCommands,
-      unreadCommand: k.guards?.unreadCommand === true,
+      unreadCommand: require('./lib/shellCommands.js').unreadMode(k.guards?.unreadCommand),
       agentType,
       guardedTypes,
       agentGuard,
