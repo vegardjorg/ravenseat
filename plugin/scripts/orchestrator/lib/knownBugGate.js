@@ -31,9 +31,15 @@ const isClosed = (o) => o.status === 'done' || o.status === 'cancelled';
 const SHARED_MAX = 3;
 const INSP_ID = /^INSP-\d+$/;
 
-/** The proposals that wait for the owner: inspection proposals and gate tasks (from GATE lines or the finding log). */
+/** A task proposed from the finding log (gate tasks and, XR-3, mission line proposals both carry this label). */
+const fromLog = (o) => Array.isArray(o?.labels) && o.labels.includes('finding-log');
+
+/**
+ * The proposals that wait for the owner: inspection proposals, gate tasks (from GATE lines or the finding log) and the
+ * finding log's mission line proposals (XR-3).
+ */
 const sharedProposals = (tasks = []) =>
-  (Array.isArray(tasks) ? tasks : []).filter((o) => o?.status === 'proposed' && (INSP_ID.test(String(o.id ?? '')) || isGate(o))).length;
+  (Array.isArray(tasks) ? tasks : []).filter((o) => o?.status === 'proposed' && (INSP_ID.test(String(o.id ?? '')) || isGate(o) || fromLog(o))).length;
 
 /** The setting; anything else counts as the default. */
 const modeOf = (config) => (MODES.includes(config?.gates?.fromKnownBugs) ? config.gates.fromKnownBugs : 'propose');
@@ -74,11 +80,13 @@ function gateWithoutPlace(o) {
 
 /**
  * What to do with a failure class.
+ * `kind` picks the tasks of the same kind (gate tasks by default; the finding log's mission lines pass their own, XR-3),
+ * so a cancelled one is remembered per kind and title; the shared cap is the same for every kind.
  * @returns {{ action: 'off'|'add'|'extend'|'exists'|'declined'|'full', task?: object }}
  */
-function decide({ title, tasks = [], mode = 'propose' }) {
+function decide({ title, tasks = [], mode = 'propose', kind = isGate }) {
   if (mode === 'off') return { action: 'off' };
-  const gates = tasks.filter(isGate);
+  const gates = tasks.filter(kind);
   const same = gates.filter((o) => classKey(o.title) === classKey(title));
   const open = same.find((o) => !isClosed(o));
   if (open) return { action: 'extend', task: open };

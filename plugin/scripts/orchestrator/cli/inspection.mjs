@@ -178,19 +178,25 @@ function ledgerPropose({ now = Date.now() } = {}) {
   const out = { added: [], errors: [] };
   try {
     if (!FR.setupOf(CONFIG).proposals || !fs.existsSync(FILE)) return out;
-    const { result, classes } = ledgerScan({ now });
-    if (!result.due.length) return out;
+    const { result, classes, rows, setup } = ledgerScan({ now });
+    // XR-3: the H/M findings a review judged catchable (gate, probe, test, instruction) ride on the same switch and the
+    // same cap, after the repeats. The gate kind has the same title per class and area, so a repeat proposed above
+    // is extended, not doubled, and one decline holds for both.
+    const entries = [...result.due, ...FR.catchableEntries(rows, { now, setup })];
+    if (!entries.length) return out;
     if (!LM.isLite(CONFIG)) ensureProject();
-    for (const entry of result.due) {
+    for (const entry of entries) {
       const queue = read();
       const known = [...(queue.tasks ?? []), ...Object.values(allTasks().archived)];
-      const title = FR.gateTitle(entry, classes);
-      const d = KBG.decide({ title, tasks: known, mode: 'propose' });
+      const line = entry.kind === 'instruction';
+      const title = line ? FR.instructionTitle(entry, classes) : FR.gateTitle(entry, classes);
+      const d = KBG.decide({ title, tasks: known, mode: 'propose', ...(line ? { kind: FR.isInstruction } : {}) });
       // full: wait for a free slot (the next scan tries again); extend, exists, declined: nothing new to add.
       if (d.action !== 'add') continue;
       const id = KBG.nextId(known);
-      const recipe = lastRecipeFor(entry.key);
-      const task = { ...FR.proposalTask(entry, { id, classes, record: guardRecord(), recipe }), ...(queue.projects?.cicd ? { project: 'cicd' } : {}) };
+      const recipe = line ? null : lastRecipeFor(entry.key);
+      const made = line ? FR.instructionTask(entry, { id, classes }) : FR.proposalTask(entry, { id, classes, record: guardRecord(), recipe });
+      const task = { ...made, ...(queue.projects?.cicd ? { project: 'cicd' } : {}) };
       const r = addTask(task);
       if (!r.ok) {
         out.errors.push(`${entry.key}: ${r.output}`);

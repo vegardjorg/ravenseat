@@ -306,3 +306,69 @@ describe('external findings (XR-2)', () => {
     expect(text).not.toMatch(/external/i);
   });
 });
+
+describe('catchable findings feed the same proposal path (XR-3)', () => {
+  const cat = (rows: object[]) => R.catchableEntries(rows, { now: NOW, setup: R.setupOf({}) });
+
+  it('one H or M finding marked gate, probe or test is a gate entry per class and area; instruction is its own kind', () => {
+    const [g] = cat([row({ catchable_by: 'test', task: 'A-1' })]);
+    expect(g).toMatchObject({ kind: 'gate', key: 'unchecked-error@src/api', class: 'unchecked-error', area: 'src/api', incidents: 1, catchable: ['test'], due: true });
+    const both = cat([row({ catchable_by: 'probe' }), row({ catchable_by: 'gate' }), row({ catchable_by: 'instruction' })]);
+    expect(both.map((e: { kind: string }) => e.kind)).toEqual(['gate', 'instruction']);
+    expect(both[0]).toMatchObject({ incidents: 2, catchable: ['gate', 'probe'] });
+  });
+
+  it('no, none, L, other, low confidence and rows outside the window never feed it', () => {
+    expect(cat([row({ catchable_by: 'no' }), row()])).toEqual([]);
+    expect(cat([row({ catchable_by: 'test', severity: 'L', counts: false })])).toEqual([]);
+    expect(cat([row({ catchable_by: 'test', class: 'other', counts: false })])).toEqual([]);
+    expect(cat([row({ catchable_by: 'test', confidence: 'low' })])).toEqual([]);
+    expect(cat([row({ catchable_by: 'test', daysAgo: 91 })])).toEqual([]);
+  });
+
+  it('a finding judged false-positive or duplicate never feeds a proposal; accepted does', () => {
+    expect(cat([row({ catchable_by: 'test', verdict: 'false-positive' })])).toEqual([]);
+    expect(cat([row({ catchable_by: 'test', verdict: 'duplicate' })])).toEqual([]);
+    expect(cat([row({ catchable_by: 'test', disposition: { kind: 'rejected', ref: 'false-positive' } })])).toEqual([]);
+    expect(cat([row({ catchable_by: 'test', verdict: 'accepted' })])).toHaveLength(1);
+  });
+
+  it('the gate kind is the same gate task as a repeat, so a decline per class and area holds for both, red test first', () => {
+    const [g] = cat([row({ catchable_by: 'test', task: 'A-1' })]);
+    const t = R.proposalTask(g, { id: 'GATE-1' });
+    expect(t.title).toBe('Gate: Unchecked error or result in src/api');
+    expect(t.acceptance[0]).toMatch(/fails on the original bug/);
+    expect(t.mission).toMatch(/could have been caught by a test/);
+    expect(t).not.toHaveProperty('approved');
+    expect(G.decide({ title: R.gateTitle(g), tasks: [{ ...t, status: 'cancelled' }] }).action).toBe('declined');
+  });
+
+  it('the instruction kind proposes a line for the mission template, under the shared cap and its own decline memory', () => {
+    const [e] = cat([row({ catchable_by: 'instruction', task: 'A-1' })]);
+    const t = R.instructionTask(e, { id: 'GATE-2' });
+    expect(t).toMatchObject({ id: 'GATE-2', added_by: 'gate agent', labels: ['instruction', 'finding-log'], class: 'K' });
+    expect(t.title).toBe('Mission line: Unchecked error or result in src/api');
+    expect(t.mission).toMatch(/mission template/);
+    expect(t.mission).toContain('src/api/save.ts:4');
+    expect(t).not.toHaveProperty('approved');
+    const title = R.instructionTitle(e);
+    const kind = R.isInstruction;
+    expect(G.decide({ title, tasks: [{ ...t, status: 'cancelled' }], kind }).action).toBe('declined');
+    expect(G.decide({ title, tasks: [{ ...t, status: 'proposed' }], kind }).action).toBe('extend');
+    // It counts toward the shared cap of three, with the gate and inspection proposals.
+    expect(G.sharedProposals([{ ...t, status: 'proposed' }, { id: 'INSP-1', status: 'proposed' }])).toBe(2);
+    const full = [1, 2, 3].map((i) => ({ id: `INSP-${i}`, status: 'proposed' }));
+    expect(G.decide({ title, tasks: full, kind }).action).toBe('full');
+    // A done mission line is no gate guard: guardsFrom reads only gate tasks.
+    expect(R.guardsFrom({ tasks: [{ ...t, status: 'done', done: at(1) }] })).toEqual([]);
+  });
+
+  it('no proposal names where a finding came from', () => {
+    const name = ['outside', 'tool'].join('-');
+    const rows = [row({ catchable_by: 'test', caught_by: `review:external:${name}` }), row({ catchable_by: 'instruction', caught_by: `review:external:${name}` })];
+    const [g, i] = cat(rows);
+    const text = JSON.stringify([R.proposalTask(g, { id: 'GATE-1' }), R.instructionTask(i, { id: 'GATE-2' })]);
+    expect(text).not.toContain(name);
+    expect(text).not.toMatch(/external|reviewer/i);
+  });
+});

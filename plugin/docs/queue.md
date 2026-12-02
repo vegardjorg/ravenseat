@@ -748,6 +748,14 @@ share one cap with the inspection queue and the GATE lines: at most 3 proposals 
 a time. The same class and area again extends the open task, a done one is a guard from then on, and a cancelled one is
 not proposed again.
 
+**Catchable findings** ride on the same switch (`learning.proposals`; there is no switch of their own). An H or M finding
+whose `catchable_by` is `gate`, `probe` or `test` proposes the same gate task for its class and area after a single
+finding, red test first; `instruction` proposes a `Mission line: <class> in <area>` task that drafts one line for the
+mission template in its report (you add the line). Both are proposals under the same cap of 3, a cancelled one is not
+proposed again for that class and area, and a finding you judged `false-positive` or `duplicate` (or a review item
+rejected for that reason) never feeds one. The values come from your reviewers with `review.catchableBy` on, or from an
+imported review.
+
 ### Reviews you run by hand
 
 Sometimes you want a delivered track looked at by another tool or a separate session. `ravenseat xreview` gives you a
@@ -1312,7 +1320,7 @@ Three sources can propose a task that builds a new guard: a failure that keeps r
 | `learning.repeats` | `true` | [Repeats on class and area](#repeats-on-class-and-area): the finding log is counted per class and area. It prints nothing and stops nothing; the Checks tab and the proposals read it. `false` = no count, no guard failed card and no proposals from the log (doctor reports it as a weakened guard) | Advanced |
 | `learning.windowDays`, `learning.areaRepeats`, `learning.projectRepeats` | `90`, `2`, `3` | The threshold: incidents (separate tasks) of a class within the window, in one area or across the project. A fix without a proven red test weighs twice | Advanced |
 | `learning.guardFailedMarker` | `true` | A class back where a guard for it was in place lights the red marker on the Checks tab. `false` = the card stays at medium, without the marker | Advanced |
-| `learning.proposals` | `false` | A due class and area becomes one proposed gate task, under the cap of 3 shared with the inspection queue and the GATE lines. Off by default, with one setup tip and one Checks card | Advanced |
+| `learning.proposals` | `false` | A due class and area becomes one proposed gate task, under the cap of 3 shared with the inspection queue and the GATE lines. An H/M finding with `catchable_by` gate, probe or test does too, and `instruction` proposes a mission line (XR-3, no switch of its own). Off by default, with one setup tip and one Checks card | Advanced |
 | `review.catchableBy` | `false` | Each reviewer prompt gets one neutral line asking for `catchable_by: gate\|probe\|test\|instruction\|no` at the end of every H and M `FINDING` line (what could have caught it before review); the value is stored on the finding log row, as an imported review's is. A missing field is one warning line at merge, never a stop. Off by default since it costs a few tokens per finding; off, the prompts are unchanged byte for byte. Gate, probe, test and instruction feed the proposals (`learning.proposals`) | Advanced |
 | `learning.dbProbes` | `false` | The [database probe recipes](checks.md#database-probe-recipes) for access control and migration failures that keep coming back (pgTAP, `supabase test db`, testcontainers), shown only when a local or throwaway database is found. A gate built from one checks that its database host is local before it writes, and rolls back. Off by default: a probe gate is heavy and needs a running database | Advanced |
 | `learning.recipeDamping` | `true` | [Recipe precision](checks.md#recipe-precision): a recipe whose gate proposals are seldom accepted is listed on the Checks tab with its numbers, but no longer offered on the card. It stops nothing; `ravenseat checks recipe <id> show` offers one again. `false` = every recipe whose `when` holds is offered | Advanced |
