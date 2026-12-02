@@ -10,7 +10,8 @@
 //   - gates=OK with no green quick or full gate row on the tip: a row with `sha` equal to the tip, or a row without sha
 //     (HEAD moved during the run) written after the tip commit;
 //   - probe=red...green (or any probe value naming red) with no red gate row (any kind, the precheck too) in the round;
-//   - a commit that adds or changes a test file with no gate row (any kind, red or green) after that commit.
+//   - a commit that adds or changes a test file with no gate row (any kind, red or green) after that commit; with the
+//     gates=OK line too (gates run, then the commit), the two are one line, since they have one cause.
 // Rows that count: event "gate", this track (the track id, or the branch when the row has no track), written in the
 // round (from the task's start, the newest fix round's start when there is one) and not by an evidence run (the
 // orchestrator's own run at receive or merge has `evidence: true`). What the log cannot show is skipped: a targeted
@@ -82,6 +83,7 @@ function claimWarnings({ id, branch, tip, result, rows, commits = [], from = nul
   const mine = trackRows(rows, { id, branch, from, to });
   const out = [];
   const tipTime = ms(commits.find((c) => c.sha === tip)?.time ?? commits[0]?.time);
+  let gatesLine = null;
   if (/^ok$/i.test(String(result?.gates ?? '').trim())) {
     const onTip = mine.some(
       (r) =>
@@ -89,8 +91,10 @@ function claimWarnings({ id, branch, tip, result, rows, commits = [], from = nul
         (r.kind === 'quick' || r.kind === 'full') &&
         (r.sha ? r.sha === tip : tipTime != null && ms(r.time) != null && ms(r.time) >= tipTime),
     );
-    if (!onTip)
-      out.push(`WARN claim (${id}): the RESULT line says gates=OK, but the time log has no green quick or full gate run on the tip ${short(tip)}.`);
+    if (!onTip) {
+      gatesLine = `WARN claim (${id}): the RESULT line says gates=OK, but the time log has no green quick or full gate run on the tip ${short(tip)}.`;
+      out.push(gatesLine);
+    }
   }
   if (/red/i.test(String(result?.probe ?? '')) && !mine.some((r) => r.ok === false))
     out.push(`WARN claim (${id}): the RESULT line says probe=${result.probe} (red then green), but the time log has no red gate run for the track.`);
@@ -101,8 +105,15 @@ function claimWarnings({ id, branch, tip, result, rows, commits = [], from = nul
   );
   if (testCommit) {
     const at = ms(testCommit.time);
-    if (at != null && !mine.some((r) => ms(r.time) != null && ms(r.time) >= at))
-      out.push(`WARN claim (${id}): commit ${short(testCommit.sha)} adds or changes tests, and the time log has no gate run after it.`);
+    if (at != null && !mine.some((r) => ms(r.time) != null && ms(r.time) >= at)) {
+      const line = `WARN claim (${id}): commit ${short(testCommit.sha)} adds or changes tests, and the time log has no gate run after it.`;
+      // One cause, one line: with no gate run after the test commit there is none on the tip either (the honest
+      // "gates --quick, then commit" order), so the gates=OK line is folded into this one.
+      if (gatesLine)
+        out[out.indexOf(gatesLine)] =
+          `WARN claim (${id}): the RESULT line says gates=OK, but the time log has no gate run after commit ${short(testCommit.sha)} (it adds or changes tests), so none on the tip ${short(tip)} either.`;
+      else out.push(line);
+    }
   }
   return out;
 }

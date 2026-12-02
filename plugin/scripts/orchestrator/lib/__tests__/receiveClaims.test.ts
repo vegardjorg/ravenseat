@@ -66,6 +66,13 @@ describe('claimWarnings (RA-1)', () => {
     const after = gate({ time: '2026-12-02T09:40:00Z', ok: false });
     expect(RC.claimWarnings({ ...base, commits, result: null, rows: [after] })).toEqual([]);
   });
+  it('gates run, then a test commit: one line for the one cause', () => {
+    const commits = [{ sha: TIP, time: '2026-12-02T10:00:00Z', files: ['src/__tests__/a.test.ts'] }];
+    const w = RC.claimWarnings({ ...base, commits, result: { gates: 'OK' }, rows: [gate({ sha: OLD, time: '2026-12-02T09:50:00Z' })] });
+    expect(w).toHaveLength(1);
+    expect(w[0]).toMatch(/gates=OK/);
+    expect(w[0]).toMatch(/tests/);
+  });
   it('a PARTIAL delivery and the setting off give nothing', () => {
     expect(RC.claimWarnings({ ...base, result: { status: 'PARTIAL', gates: 'OK' }, rows: [] })).toEqual([]);
     expect(RC.claimWarnings({ ...base, result: { gates: 'OK' }, rows: [], config: { receiveChecks: { claims: false } } })).toEqual([]);
@@ -78,13 +85,16 @@ describe('fixRoundWarnings (LN-2)', () => {
   it('a small fix inside its files with green gates gives nothing', () => {
     expect(RC.fixRoundWarnings(ok)).toEqual([]);
   });
+  it('no quick gates configured (off) gives no gate line', () => {
+    expect(RC.fixRoundWarnings({ ...ok, gates: 'off' })).toEqual([]);
+  });
   it('not a fix round gives nothing', () => {
     expect(RC.fixRoundWarnings({ ...ok, task: { ...task, resumed: [{ reason: 'context' }] }, lines: 900 })).toEqual([]);
   });
   it('each breach is one line', () => {
     const w = RC.fixRoundWarnings({
       ...ok,
-      gates: 'off',
+      gates: 'red',
       lines: 250,
       changes: [{ status: 'M', paths: ['lib/b.js'] }, { status: 'M', paths: ['.claude/settings.json'] }],
     });
