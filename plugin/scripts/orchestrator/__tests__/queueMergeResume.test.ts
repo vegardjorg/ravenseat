@@ -463,4 +463,17 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
     expect(p.run('merge', 'C', '--without-fill').code).toBe(0);
     expect(p.find('C')?.status).toBe('done');
   });
+
+  it('merge.partialStop false: no stop, the merge goes in with a WARNING and the task stays in review (off switch)', () => {
+    const p = project();
+    const tip = p.track('A', { 'a.txt': 'from A\n' });
+    patch(p.folder, 'A', markPartial);
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', merge: { partialStop: false } }));
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.error).toBe('');
+    expect(m.code).toBe(0);
+    expect(p.contains(tip)).toBe(true);
+    expect(m.out).toMatch(/WARNING: merge\.partialStop off/);
+    expect(p.find('A')).toMatchObject({ status: 'review', delivered_partial: true });
+  });
 });
