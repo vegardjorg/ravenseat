@@ -485,7 +485,9 @@ export function receivePackage({
     console.log(
       `OWNERSHIP: ${id} changes ${foreign.length} file(s) that another active task owns: ` +
         `${foreign.slice(0, 10).map((f) => `${f.path} (${f.owner}${f.via === 'shared_patch' ? ', via shared_patch' : ''})`).join(', ')}${foreign.length > 10 ? ', …' : ''}. ` +
-        `The merge stops on them. A fix round that leaves them alone, or merge the owner task first (${CLI} merge --allow-guard overrides, logged).`,
+        (CONFIG.ownership?.foreignStop === 'warn'
+          ? 'The merge goes on with a warning (ownership.foreignStop is "warn").'
+          : `The merge stops on them. A fix round that leaves them alone, or merge the owner task first (${CLI} merge --allow-guard overrides, logged).`),
     );
   // The reuse and scope facts (lib/scopeNotes.js, bolk B1 of the scope drift plan): a name the base already defines, a
   // new folder, a second library for the same job, drift in numbers. NOTE lines and a package section, never a stop.
