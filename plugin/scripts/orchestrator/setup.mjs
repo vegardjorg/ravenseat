@@ -486,9 +486,9 @@ export function setJsonValue(text, key, value) {
 }
 
 /**
- * A queue.config.json copied by hand from the example (IN-2b #14): projectName, the gates and the areas (modules and
- * projectModuleSuggestion) that still hold the example's values get the project's own (the folder name, the checks the
- * project's files show, and only the "no area yet" area; setup asks the owner for the areas). Every other field is
+ * A queue.config.json copied by hand from the example (IN-2b #14): projectName, the gates and the areas (areas and
+ * projectAreaSuggestion) that still hold the example's values get the project's own (the folder name, the checks the
+ * project's files show, and no areas; setup asks the owner for the areas). Every other field is
  * kept. WHY: setup skipped fillConfigFromProject for an existing file, so the example gates stayed and doctor failed.
  * Friction: none; a field the owner changed is never touched, and the note names what was filled in.
  * @returns {{ text: string, fields: string[], notes: string[] }}
@@ -514,10 +514,11 @@ export function fillExampleFields(text, exampleText, target) {
     out = setJsonValue(setJsonValue(out, 'quick', lists.quick), 'full', lists.full);
     fields.push('gates');
   }
-  if (same(own.modules, ex.modules)) {
-    out = setJsonValue(out, 'modules', ex.modules.filter((m) => m.oid === 'without-module'));
-    if (same(own.projectModuleSuggestion, ex.projectModuleSuggestion)) out = setJsonValue(out, 'projectModuleSuggestion', {});
-    fields.push('modules');
+  // IN-8: the key is `areas` (old name modules), and a project with no area needs no entry, so none is kept.
+  if (same(own.areas, ex.areas)) {
+    out = setJsonValue(out, 'areas', []);
+    if (same(own.projectAreaSuggestion, ex.projectAreaSuggestion)) out = setJsonValue(out, 'projectAreaSuggestion', {});
+    fields.push('areas');
   }
   const notes = fields.length
     ? [`queue.config.json: still on the example values, filled in: ${fields.join(', ')} (the rest is kept; check them, and ask the owner for the areas)`]

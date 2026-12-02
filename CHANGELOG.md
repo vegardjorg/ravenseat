@@ -6,6 +6,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **`ravenseat plan areas` lists the areas the config no longer has, and `--prune` deletes those no project points at (one the focus names is kept, with the reason).** No setting: manual flag.
+- **`ravenseat project <pid> --rename <new>` moves a project id everywhere (tasks, focus steps, plan entries) and refuses a taken id; `project <pid> --delete` removes one with no tasks, or only cancelled ones, and otherwise refuses with the count.** No setting: manual, undo takes it back.
 - **`ravenseat setup` (also `--dry`) first names a missing git repo, first commit or git identity in one PRECHECK line that asks once; it never runs git init, git config or a commit itself.** No setting: setup output.
 - **`ravenseat setup --data-folder <dir>` writes the data folder into a new queue.config.json and uses it for .gitignore and setup-base in the same run; a config copied from the example gets project values for the name, gates and areas still on the example's, and the note names them.** No setting: setup flag.
 - **`ravenseat setup --settings local` writes the recommended settings to `.claude/settings.local.json` (keys the shared file sets are left out), and `--claude-md local` the import line to `CLAUDE.local.md`; the plain flags work as before.** No setting: setup flags.
@@ -139,6 +141,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The done command can be switched off for every task at once (receive and merge say it was skipped).** `doneCheck.enabled` `true`; off is a weakened guard.
 - **The start rule that holds back a task owning a file uncommitted in the main tree can be switched off (next, fill and start).** `start.uncommittedCheck` `true`.
 ### Changed
+- **Area is the one word: the config keys are `areas` and `projectAreaSuggestion` (the old `modules` and `projectModuleSuggestion` are still read, and doctor names the new key in one INFO row), `plan areas` is the command (`plan modules` still works), and messages say "has no area".** Rows `areas`, `projectAreaSuggestion`; no new switch.
+- **`ravenseat areas` shows one `without-area` entry: an old `without-module` area counts as that group, `plan areas` never creates it, and the stored area and links are kept.** No setting.
+- **The setup smoke test cleans up after itself: it cancels EX-1 and deletes the example project unless you keep it under your own id (`project example --rename`), and says that THE MACHINE IS FULL there means the load limit works.** No setting: setup text.
 - **The install commands in the README and guide end with `claude plugin marketplace update ravenseat` and `claude plugin update ravenseat@ravenseat`, since `install` keeps an older version that is already installed.** Docs only, no setting.
 - **The README and guide say that in the desktop app you start a new session (or restart the app) after install or update, since a running session keeps the old skills and agents.** Docs only, no setting.
 - **The guide's requirements say the project must be a git repository with at least one commit, with the two commands for a new folder.** Docs only, no setting.

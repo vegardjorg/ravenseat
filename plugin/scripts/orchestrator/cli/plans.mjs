@@ -561,7 +561,8 @@ function planSubcommand() {
         );
   } else if (under === 'check') {
     planCheck(json);
-  } else if (under === 'modules') {
+  } else if (under === 'areas' || under === 'modules') {
+    // `plan areas` is the name (IN-8: area is the one word the user reads); `plan modules` stays as the old name.
     planModules(json);
   } else if (under === 'backup') {
     planBackup();
@@ -577,7 +578,7 @@ function planSubcommand() {
     planChallenge(json);
   } else {
     die(
-      'Use: ravenseat plan <show|get|new|edit|prioritize|prioritize-many|combine|verify|undo|capture|inbox|propose|accept|decline|merge|active|rules|check|modules|backup|doc|shape|checkpoint|postcheck|challenge> ...  (see the top of the file)',
+      'Use: ravenseat plan <show|get|new|edit|prioritize|prioritize-many|combine|verify|undo|capture|inbox|propose|accept|decline|merge|active|rules|check|areas|backup|doc|shape|checkpoint|postcheck|challenge> ...  (see the top of the file)',
       under ? 1 : 0,
     );
   }

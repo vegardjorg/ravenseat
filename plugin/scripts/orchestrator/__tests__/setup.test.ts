@@ -587,12 +587,13 @@ describe('setup.mjs --data-folder and a config still on the example values', () 
     expect(c.gates.quick).toEqual(['npm test']);
     expect(c.gates.full).toEqual(['npm test']);
     expect(c.projectName).toBe(basename(target));
-    expect(c.modules.map((m: { oid: string }) => m.oid)).toEqual(['without-module']);
-    expect(c.projectModuleSuggestion).toEqual({});
+    // IN-8: no example area is left, and no without-module area (projects with no area are the without-area group).
+    expect(c.areas).toEqual([]);
+    expect(c.projectAreaSuggestion).toEqual({});
     expect(c.dataFolder).toBe('.ravenseat/data');
     expect(c._baseGate).toBeTruthy();
     const notes = log.notes.join(' | ');
-    expect(notes).toMatch(/queue\.config\.json: still on the example values, filled in: projectName, gates, modules/);
+    expect(notes).toMatch(/queue\.config\.json: still on the example values, filled in: projectName, gates, areas/);
     // A second run finds nothing left on the example values.
     expect(setupProject({ target }).notes.join(' | ')).not.toContain('still on the example values');
   });

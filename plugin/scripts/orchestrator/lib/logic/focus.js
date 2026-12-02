@@ -15,7 +15,7 @@ const { PID_PATTERN, estimate, utcText, isExternalRow, isBatched, openTask, open
 const { projectFor, projectPaused, projectOverview, withIndex } = require('./projects.js');
 const { blockerParts, blockers } = require('./conflicts.js');
 const {
-  WITHOUT_AREA, FOCUS_REST, FOCUS_MAX_TEXT, areaFor, parseStep, stepMatch, ownStep, parkedNow, rankingContext,
+  WITHOUT_AREA, OLD_WITHOUT_AREA, FOCUS_REST, FOCUS_MAX_TEXT, areaFor, parseStep, stepMatch, ownStep, parkedNow, rankingContext,
   focusSpace, parseToDate, stepTitle, focusText, focusApplies, focusRanEmpty, focusContinues, focusEndQuestionId,
   FOCUS_END_CHOICES, focusRestDefault,
 } = require('./ranking.js');
@@ -923,7 +923,9 @@ function areaOverview(queue, now = Date.now()) {
       });
     return rows.get(oid);
   };
-  for (const oid of Object.keys(areas)) row(oid);
+  // The old `without-module` area is the `without-area` group (areaFor): no row of its own, so `areas` lists one entry.
+  const inRegister = Object.keys(areas).filter((oid) => oid !== OLD_WITHOUT_AREA);
+  for (const oid of inRegister) row(oid);
   for (const p of projectOverview(queue)) {
     const oid = areaFor({ project: p.pid }, queue);
     row(oid).projects.push(p.pid);
@@ -938,7 +940,6 @@ function areaOverview(queue, now = Date.now()) {
     if (parkedNow(o, now)) r.parked += 1;
     else if (blockers(o, queue.tasks ?? [], queue.resolved).length === 0) r.readyOnes += 1;
   }
-  const inRegister = Object.keys(areas);
   const unknown = [...rows.keys()]
     .filter((x) => !inRegister.includes(x) && x !== WITHOUT_AREA)
     .sort((x, y) => x.localeCompare(y, 'en'));

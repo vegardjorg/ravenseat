@@ -176,10 +176,14 @@ const ROWS = Object.freeze([
     'What happens to tasks outside a new focus. fill (default): they start when the focus leaves a slot free. ' +
     'wait: they do not start until the focus changes, so slots can stay empty.',
     { fullWhy: 'lite has no focus steps', choices: ['fill', 'wait'] }),
-  row('modules', 'plans', 'list', 'Areas', 'The areas of the product in the plan register.', { fullWhy: WHY_PLANS }),
-  row('projectModuleSuggestion', 'plans', 'object', 'Suggested area per project',
-    'A suggested area for each project id ({ "<project>": "<area>" }), used only by `plan modules --link` for projects ' +
-    'that have no area yet. Empty = no suggestions.', { fullWhy: WHY_PLANS }),
+  // IN-8 (finding #25): renamed from modules and projectModuleSuggestion, so the config says area like the CLI and the
+  // board. The old names are still read (INTERNAL in lib/settingsRegistry.js); doctor names the new key. No new switch.
+  row('areas', 'plans', 'list', 'Areas',
+    'The areas of the product in the plan register. Projects with no area need no entry: they show as without-area. ' +
+    'The old name modules still works.', { fullWhy: WHY_PLANS }),
+  row('projectAreaSuggestion', 'plans', 'object', 'Suggested area per project',
+    'A suggested area for each project id ({ "<project>": "<area>" }), used only by `plan areas --link` for projects ' +
+    'that have no area yet. Empty = no suggestions. The old name projectModuleSuggestion still works.', { fullWhy: WHY_PLANS }),
   row('priorityRules', 'plans', 'object', 'Priority rules',
     'The priority rules in the plan register. Empty = the generic default rules.', { fullWhy: WHY_PLANS }),
   row('documents.vendors', 'plans', 'list', 'Vendors',

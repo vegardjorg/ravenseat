@@ -274,5 +274,5 @@ export function cmdFinding() {
       'Do not fix it in this track; the orchestrator triages it.',
   );
   // A project without a module is for the owner to sort out, not for the agent reporting a finding.
-  for (const x of r.warnings ?? []) if (!x.includes('has no module')) console.log(`WARNING: ${x}`);
+  for (const x of r.warnings ?? []) if (!x.includes('has no area')) console.log(`WARNING: ${x}`);
 }

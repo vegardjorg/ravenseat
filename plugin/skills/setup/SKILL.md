@@ -42,7 +42,7 @@ These are setup flags, not settings.
 ASK first: **lite (recommended for a first run)** or full? Lite is the core loop only: add a task with just a title,
 the agents do it, you merge; questions for the user still wait on the board. Full adds classes, value, focus, the
 batch queue, the plan register and helper agents. Lite: fill in only `projectName`, `baseBranch` and the gates below,
-skip `modules`, and in step 3 run `ravenseat init --lite` with the lite smoke test. Full: `ravenseat init --full`, and everything
+skip `areas`, and in step 3 run `ravenseat init --lite` with the lite smoke test. Full: `ravenseat init --full`, and everything
 below. The user can switch later with `ravenseat mode full` or `ravenseat mode lite`.
 
 Fill in, asking the user where you are not sure:
@@ -51,8 +51,8 @@ Fill in, asking the user where you are not sure:
   scripts (or the equivalent for the stack) and propose them; empty lists are allowed (gates then pass trivially, and the
   push guard, `ravenseat receive` and `ravenseat merge` say that no checks ran).
 - `migrations`: only if the project has numbered database migrations. Otherwise leave `folder` as `null`.
-- `modules`: ASK which areas the product has (for example "auth", "billing", "mobile"); use the answer for `modules`
-  and `projectModuleSuggestion`.
+- `areas`: ASK which areas the product has (for example "auth", "billing", "mobile"); use the answer for `areas`
+  and `projectAreaSuggestion`. A project with no area needs no entry (it shows as `without-area`).
 - `reviewers`, `board.port`, `board.title`: the defaults are fine to start with.
 
 Keys starting with `_` or `$` are comments.
@@ -95,15 +95,21 @@ Full:
 
 ```
 ravenseat init --full
-ravenseat plan modules
+ravenseat plan areas
 ravenseat add --json '{"id":"EX-1","title":"Demo task","domain":"demo","class":"U","project":"example","feature":"Demo","mission":"Write a one-paragraph note about the repository layout.","value":5,"content_min":60}'
 ravenseat show
 ravenseat next
 ravenseat set EX-1 cancelled
+ravenseat project example --delete
 ```
 
 `init` creates the queue in `scripts/.queue/` (gitignored). In full mode it has one example project `example` (prefix
-`EX-`); offer to rename it with `ravenseat project`. In lite mode the project is `tasks` (ids `T-001`, `T-002` ...). Then tell the user they can open the board with `/ravenseat:board` (Claude starts it in the background
+`EX-`), and the smoke test cleans up after itself: it cancels EX-1 and deletes `example`, so no example project or task
+is left behind. Before the last line, ASK whether the user wants to keep it as their first project; on yes, run
+`ravenseat project example --rename <their-id>` and `ravenseat project <their-id> --title "..." --prefix <PREFIX->`
+instead of `--delete`. If `ravenseat areas` still lists an `example` area the config no longer has, `ravenseat plan areas --prune` removes it.
+If `next` prints THE MACHINE IS FULL, the load limit works as it should on a busy machine; setup did not fail. In lite
+mode the project is `tasks` (ids `T-001`, `T-002` ...) and stays. Then tell the user they can open the board with `/ravenseat:board` (Claude starts it in the background
 and gives a URL with an access key; never stop it by killing node by name).
 
 ### Parallel tracks and spending (one question)

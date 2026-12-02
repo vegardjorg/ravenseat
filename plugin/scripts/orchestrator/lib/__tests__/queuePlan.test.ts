@@ -954,7 +954,9 @@ describe('queuePlan: modules from the configuration', () => {
       },
     };
     const r = P2.modulePlan(queue, { link: true });
-    expect(r.newOnes).toHaveLength(4);
+    // IN-8: the old without-module is the built-in without-area group, never created as an area.
+    expect(r.newOnes).toHaveLength(3);
+    expect(r.newOnes.map((m: { oid: string }) => m.oid)).not.toContain('without-module');
     expect(r.exists).toEqual([{ oid: 'alpha', title: 'Alpha-area' }]);
     expect(r.link).toEqual([{ pid: 'setup', oid: 'example' }]);
     expect(P2.modulePlan(queue).link).toEqual([]);
@@ -1116,7 +1118,7 @@ describe('queuePlan: plan check', () => {
     ]);
     const gaps = r.gaps.map((h) => `${h.id}: ${h.reason}`).join('\n');
     expect(gaps).toContain('PL-S-3: all the owner questions are resolved');
-    expect(gaps).toContain('PL-S-4: the project solved has no module');
+    expect(gaps).toContain('PL-S-4: the project solved has no area');
     expect(r.count).toBeGreaterThan(8);
   });
 });
@@ -1404,7 +1406,7 @@ describe('queue.mjs: add --plan, edit-many, project --phase, plan check, modules
     const s = JSON.parse(r.out) as CheckAnswer & { ok: boolean };
     expect(s.ok).toBe(true);
     expect(s.unregistered).toEqual(['docs/unregistered.md']);
-    expect(s.gaps).toEqual([{ id: 'PL-N-1', reason: 'the project fresh has no module' }]);
+    expect(s.gaps).toEqual([{ id: 'PL-N-1', reason: 'the project fresh has no area' }]);
     expect(readFileSync(join(folder, 'queue.json'), 'utf8')).toBe(queueFor);
     expect(run(['plan', 'check']).out).toContain(
       'Unregistered (no entry points to the document) (1)',
@@ -1417,7 +1419,8 @@ describe('queue.mjs: add --plan, edit-many, project --phase, plan check, modules
     expect(Object.keys(readQueue().areas ?? {})).toEqual(['alpha', 'gamma']);
     expect(run(['plan', 'modules']).code).toBe(0);
     const ar = readQueue().areas ?? {};
-    expect(Object.keys(ar)).toHaveLength(5);
+    // IN-8: four, since the config's old without-module is the without-area group and is not created.
+    expect(Object.keys(ar)).toHaveLength(4);
     expect(ar.alpha.title).toBe('Alpha');
     expect(run(['plan', 'modules']).out).toContain('all areas exist');
   });

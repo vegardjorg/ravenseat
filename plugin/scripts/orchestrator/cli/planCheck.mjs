@@ -150,12 +150,18 @@ export function planCheck(json) {
   }
 }
 /**
- * `plan modules [--link] [--dry] [--json]`: creates modules (config().modules) that are missing in `areas`;
- * existing ones are not changed. With --link, projects without a module get the proposal in config().projectModuleSuggestion (logged, undone
- * with queue.mjs undo). --dry shows what would have happened.
+ * `plan areas [--link] [--dry] [--json]` (old name `plan modules`): creates the areas in config().areas (old key
+ * `modules`) that are missing in the queue's `areas`; existing ones are not changed. With --link, projects without an
+ * area get the proposal in config().projectAreaSuggestion (logged, undone with queue.mjs undo). --dry shows what would
+ * have happened.
+ * IN-8 (finding #26): it also lists the areas the config no longer has, and --prune deletes those no project points at
+ * (an area the focus names is kept, with the reason). Friction: none by default, the list is one line and changes
+ * nothing; --prune is the owner's explicit choice. An area made by hand with `ravenseat area` and never put in the config
+ * is listed too, so the line says what --prune would do before anyone runs it.
  */
 export function planModules(json) {
   const link = a.includes('--link');
+  const prune = a.includes('--prune');
   const perform = (queue) => {
     const plan = P.modulePlan(queue, { link });
     const error = [];
@@ -168,11 +174,23 @@ export function planModules(json) {
       if (reg.error.length) error.push(...reg.error);
       else queue.projects = reg.register;
     }
-    return { ...plan, error };
+    const pruned = [];
+    const kept = [];
+    for (const st of plan.stale) {
+      if (!prune) continue;
+      if (st.users.length) {
+        kept.push({ oid: st.oid, reason: `used by ${st.users.join(', ')}` });
+        continue;
+      }
+      const s = L.setArea(queue, st.oid, { delete: true });
+      if (s.error.length) kept.push({ oid: st.oid, reason: s.error.join('; ') });
+      else pruned.push(st.oid);
+    }
+    return { ...plan, pruned, kept, error };
   };
   const preview = perform(L.cloneJson(read()));
   if (preview.error.length) die(`Nothing changed:\n  ${preview.error.join('\n  ')}`);
-  const empty = !preview.newOnes.length && !preview.link.length;
+  const empty = !preview.newOnes.length && !preview.link.length && !preview.pruned.length;
   const dry = a.includes('--dry');
   const r =
     dry || empty
@@ -183,7 +201,9 @@ export function planModules(json) {
           return s;
         });
   if (json) {
-    console.log(JSON.stringify({ ok: true, dry, newOnes: r.newOnes, exists: r.exists, link: r.link }));
+    console.log(
+      JSON.stringify({ ok: true, dry, newOnes: r.newOnes, exists: r.exists, link: r.link, stale: r.stale, pruned: r.pruned, kept: r.kept }),
+    );
     return;
   }
   const pre = dry ? 'Preview (nothing written): ' : '';
@@ -196,10 +216,21 @@ export function planModules(json) {
     console.log(
       `${pre}projects linked to area: ${r.link.map((k) => `${k.pid} → ${k.oid}`).join(', ')}`,
     );
+  if (prune) {
+    if (r.pruned.length) console.log(`${pre}Deleted areas no longer in the config: ${r.pruned.join(', ')}`);
+    const byUse = r.kept.filter((k) => k.reason.startsWith('used by'));
+    if (byUse.length) console.log(`Kept (a project points at it): ${byUse.map((k) => k.oid).join(', ')}`);
+    for (const k of r.kept.filter((x) => !x.reason.startsWith('used by'))) console.log(`Kept ${k.oid}: ${k.reason}`);
+  } else if (r.stale.length) {
+    console.log(
+      `Not in the config: ${r.stale.map((s) => (s.users.length ? `${s.oid} (used by ${s.users.join(', ')})` : s.oid)).join(', ')}. ` +
+        'ravenseat plan areas --prune deletes the ones no project points at.',
+    );
+  }
   if (!dry && !empty && undoHint()) console.log(undoHint());
   if (!link)
     console.log(
-      'Projects are linked with ravenseat plan modules --link (proposed) or ravenseat project <pid> --area <oid>.',
+      'Projects are linked with ravenseat plan areas --link (proposed) or ravenseat project <pid> --area <oid>.',
     );
 }
 /**
