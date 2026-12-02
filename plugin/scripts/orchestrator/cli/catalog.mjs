@@ -424,6 +424,30 @@ function check() {
   if (r.errors.length) process.exit(1);
 }
 
+/**
+ * Finishes a store commit that stopped part way on these families (store.journalRecover auto), then refuses with the
+ * doctor --fix line while one is still open (report, or a recovery that did not get through), as cli/context.mjs does
+ * right after it takes the queue lock (finishStoppedCommits, refuseOpenJournal). A journal nothing can finish any more
+ * lets the command go on (the store warns). Only the check itself failing lets it go on too, with a warning.
+ */
+function settleJournal(families) {
+  const st = storeAt();
+  try {
+    if (CONFIG.store?.journalRecover !== 'report') {
+      for (const x of st.recover(families).results) {
+        const what = `journal ${x.id} (${(x.families ?? []).join(', ')})`;
+        if (x.outcome === 'failed')
+          console.error(`WARNING: a store commit that stopped part way could not be finished (${x.reason}): ${what}. It is kept; ${CLI} doctor shows it.`);
+        else console.error(`NOTE: finished a store commit that stopped part way (${x.outcome === 'back' ? 'put back the state before it' : 'completed'}): ${what}.`);
+      }
+    }
+    st.refuseOpen(families);
+  } catch (e) {
+    if (e?.code === 'ESTOREJOURNAL') die(e.message.replace(/\bravenseat (?=doctor)/g, `${CLI} `));
+    console.error(`WARNING: the store journal could not be checked (${e?.message ?? e}).`);
+  }
+}
+
 function accept() {
   const id = a[2];
   if (!id || id.startsWith('--')) die(USAGE);
@@ -431,6 +455,11 @@ function accept() {
   if (!C.OWNER_BY.has(by))
     die(`${CLI} catalog accept needs --by owner: accepting a design choice is the owner's decision. Nothing was changed.`);
   notFromTrack('accept');
+  // A commit that stopped part way on the ledger or the decision files is settled BEFORE the reads below (fix round 1,
+  // finding 2): the accept text is computed from the decision file read here, so a recovery inside the transaction
+  // would land first and then be written over with content from the half state. Finished here (journalRecover auto),
+  // or the accept refuses here with the doctor --fix line; the transaction then only refuses (pending 'refuse').
+  settleJournal(['decisions', 'ledger']);
   const cat = C.readCatalog(catalogDir(MAIN_TREE));
   const hit = cat.decisions.find((x) => x.decision?.id === id);
   if (!hit) die(`${id} is not in ${C.DIR}/decisions. Nothing was changed.`);
@@ -462,7 +491,7 @@ function accept() {
       tx.put('ledger', C.recordAccept(ledgerOf(tx.text('ledger')), after.decision, { by }));
       tx.put('decisions', hit.name, r.text);
       if (old) tx.put('decisions', old.name, old.text);
-    });
+    }, { pending: 'refuse' });
   } catch (e) {
     if (e?.code === 'ESTOREJOURNAL') die(e.message.replace(/\bravenseat (?=doctor)/g, `${CLI} `));
     throw e;

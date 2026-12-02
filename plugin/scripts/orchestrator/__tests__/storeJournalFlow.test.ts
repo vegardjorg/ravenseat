@@ -84,7 +84,7 @@ function project(config: object = {}) {
 }
 
 /** Runs a transaction on the data folder whose process "crashes" right after its journal is written. */
-function stopAfterJournal(data: string, fams: string[], stage: (tx: any) => void) {
+function stopAfterJournal(data: string, fams: string[], stage: (tx: any) => void, tree?: string) {
   let crashed = false;
   const crashFs: any = new Proxy(fs, {
     get(target: any, key: string) {
@@ -98,7 +98,7 @@ function stopAfterJournal(data: string, fams: string[], stage: (tx: any) => void
       };
     },
   });
-  expect(() => ST.openStore({ folder: data, lockWaitMs: 0, io: { fs: crashFs } }).transaction(fams, stage)).toThrow(/ECRASH/);
+  expect(() => ST.openStore({ folder: data, ...(tree ? { tree } : {}), lockWaitMs: 0, io: { fs: crashFs } }).transaction(fams, stage)).toThrow(/ECRASH/);
   // The crashed process is gone: its locks go the way a dead holder's would.
   for (const d of Object.values(ST.LOCK_DIRS) as string[]) fs.rmSync(path.join(data, d), { recursive: true, force: true });
 }
@@ -250,7 +250,9 @@ describe('store transactions through the CLI', () => {
     const before = fs.readFileSync(path.join(dir, file), 'utf8');
     const r = p.run(['catalog', 'accept', 'D-0001', '--by', 'owner']);
     expect(r.code, r.all).not.toBe(0);
-    expect(r.all).toMatch(/doctor --fix/);
+    // The refusal names the command to run (the CLI, here ravenseat), as one line, not a stack trace (fix round 1, 11).
+    expect(r.all).toMatch(/Run ravenseat doctor --fix to finish it/);
+    expect(r.all).not.toMatch(/\n\s+at /);
     expect(fs.readFileSync(path.join(dir, file), 'utf8')).toBe(before);
     expect(p.journal().length).toBe(1);
     p.run(['doctor', '--fix']);
@@ -259,6 +261,59 @@ describe('store transactions through the CLI', () => {
     expect(ok.code, ok.all).toBe(0);
     expect(Object.keys(JSON.parse(fs.readFileSync(path.join(p.data, 'catalog-accepted.json'), 'utf8')).decisions)).toEqual(['D-0001']);
     expect(fs.readFileSync(path.join(dir, file), 'utf8')).toMatch(/status: accepted/);
+  }, 120_000);
+
+  // Fix round 1, finding 2: the accept reads the decision file before its transaction, so a stopped commit on the
+  // decision files is finished BEFORE that read (journalRecover auto). Recovered only inside the transaction, the
+  // journal's text landed first and was then written over with the accept of the old text.
+  it('catalog accept finishes a stopped commit on a decision file before it reads it (journalRecover auto)', () => {
+    const p = project();
+    const prop = p.run(['catalog', 'propose', '--title', 'One rule', '--invariant', 'Rule for one.', '--paths', 'lib/**', '--json']);
+    expect(prop.code, prop.all).toBe(0);
+    const dir = path.join(p.repo, 'docs', 'queue', 'catalog', 'decisions');
+    const file = fs.readdirSync(dir).find((n) => n.startsWith('D-0001-')) as string;
+    const before = fs.readFileSync(path.join(dir, file), 'utf8');
+    expect(before).toContain('Rule for one.');
+    stopAfterJournal(p.data, ['decisions'], (tx) => tx.put('decisions', file, before.replace('Rule for one.', 'Rule for one, revised.')), p.repo);
+    expect(p.journal().length).toBe(1);
+    const r = p.run(['catalog', 'accept', 'D-0001', '--by', 'owner']);
+    expect(r.code, r.all).toBe(0);
+    const after = fs.readFileSync(path.join(dir, file), 'utf8');
+    expect(after).toContain('Rule for one, revised.');
+    expect(after).toMatch(/status: accepted/);
+    expect(p.journal()).toEqual([]);
+  }, 120_000);
+
+  // Fix round 1, finding 9: the ledger family is commitFirst, so a crash after the first rename of the accept's commit
+  // leaves the record written and the decision file not (unconfirmed, the safe side), never the other way round.
+  it('catalog accept killed after its first rename: the ledger record is written, the decision file is not', () => {
+    const p = project();
+    const prop = p.run(['catalog', 'propose', '--title', 'One rule', '--invariant', 'Rule for one.', '--paths', 'lib/**', '--json']);
+    expect(prop.code, prop.all).toBe(0);
+    const dir = path.join(p.repo, 'docs', 'queue', 'catalog', 'decisions');
+    const file = fs.readdirSync(dir).find((n) => n.startsWith('D-0001-')) as string;
+    const before = fs.readFileSync(path.join(dir, file), 'utf8');
+    const r = p.run(['catalog', 'accept', 'D-0001', '--by', 'owner'], 'rename:1');
+    expect(r.code, r.all).not.toBe(0);
+    expect(p.journal().length).toBe(1);
+    expect(Object.keys(JSON.parse(fs.readFileSync(path.join(p.data, 'catalog-accepted.json'), 'utf8')).decisions)).toEqual(['D-0001']);
+    expect(fs.readFileSync(path.join(dir, file), 'utf8')).toBe(before);
+  }, 120_000);
+
+  // Fix round 1, finding 10: handover write goes through the store, so past a stopped commit of the note (report) it
+  // refuses with the doctor --fix line and leaves the note as it is.
+  it('handover write refuses past a stopped commit of the note (store.journalRecover report)', () => {
+    const p = project({ store: { journalRecover: 'report' } });
+    fs.writeFileSync(path.join(p.data, 'handover-ongoing.md'), '# Handover\n\n## Now\n- old note\n');
+    stopAfterJournal(p.data, ['handover'], (tx) => tx.put('handover', '# Handover\n\n## Now\n- journal note\n'));
+    const src = path.join(p.data, 'new-note.md');
+    fs.writeFileSync(src, '# Handover\n\n## Now\n- written note\n');
+    const r = p.run(['handover', 'write', '--from', src]);
+    expect(r.code, r.all).not.toBe(0);
+    expect(r.all).toMatch(/Run ravenseat doctor --fix to finish it/);
+    expect(r.all).not.toMatch(/\n\s+at /);
+    expect(fs.readFileSync(path.join(p.data, 'handover-ongoing.md'), 'utf8')).toBe('# Handover\n\n## Now\n- old note\n');
+    expect(p.journal().length).toBe(1);
   }, 120_000);
 });
 
