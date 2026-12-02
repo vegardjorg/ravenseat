@@ -809,6 +809,8 @@
 //   node scripts/orchestrator/queue.mjs finding list [--all] [--json]   (the findings nobody has triaged yet; --all: every one)
 //   node scripts/orchestrator/queue.mjs finding stages [--apply] [--json]   (the one-time stage import of old finding log
 //        rows, GF-1: a dry run by default, --apply writes follow-up rows; idempotent)
+//   node scripts/orchestrator/queue.mjs finding stats [--days N] [--json]   (the catch report, GF-2: per stage and source,
+//        what only review caught, what slipped past green track gates, silent gate commands; read only)
 //   node scripts/orchestrator/queue.mjs finding log --source external:<name> --stage <s> --severity H|M|L --class <c>
 //        [--file <f>] [--line <n>] [--commit <sha>] [--task <id>] "<summary>"  |  finding log --from <file.jsonl>
 //        (findings from a review run outside Ravenseat, XR-2; a half row refuses the call, nothing written)

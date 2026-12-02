@@ -22,6 +22,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The test weakening warning names an added JS or TS test that returns before its first assertion or only logs, never a stop.** `testWeakening.silentSkip` `true`.
 - **Every finding log row names the stage of the pipeline that caught it (`stage`: track-gate, merge-gate, ci, review, fix-round and so on), or null where the source cannot tell.** Passive, no setting.
 - **`ravenseat finding stages [--apply]` fills the stage on older finding log rows where the source or the time log makes it certain: a dry run count first, follow-up rows on apply, idempotent.**
+- **`ravenseat finding stats [--days N] [--json]` shows where findings are caught per stage and source, which classes only review caught (gate candidates), what slipped past green track gates and which gate commands never go red, with their time; the Statistics tab has the top lines.** Read only, no setting.
 - **`ravenseat finding log` records findings from a review run outside Ravenseat (`review:external:<name>`, one row or `--from <file.jsonl>`); a half row refuses the call, and repeats count these rows like any other.**
 - **A D or D+ task with no acceptance and no done_when gets one line at add and start, quiet with `--no-criteria-reason "<why>"`.** `planChecks.criteriaClasses` `["D", "D+"]`.
 - **A task over 180 content minutes gets one line at add and start suggesting a split, never a stop.** `planChecks.maxTaskMin` `180`.
