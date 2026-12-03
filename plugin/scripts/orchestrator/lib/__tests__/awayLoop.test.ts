@@ -216,3 +216,17 @@ describe('the away loop settings (FL-5 item 3)', () => {
     expect(md).toContain('| `awayLoop.maxHours` | `10` |');
   });
 });
+
+// Item 6: one line in the rule block for both (CLAUDE.queue.md, "## Orchestrator rules"), inside its budget.
+describe('the rule block names the away loop and the digest in one line (FL-5, FL-3)', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  const KV = require('../contextGuard.js') as any;
+  /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  it('one line with pulse-check --until and ravenseat since', () => {
+    const md = readFileSync(join(__dirname, '..', '..', '..', '..', 'CLAUDE.queue.md'), 'utf8');
+    const lines = (KV.orchestratorRules(md) as string).split('\n').filter((l: string) => l.includes('--until'));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/owner's next message/);
+    expect(lines[0]).toMatch(/ravenseat since/);
+  });
+});
