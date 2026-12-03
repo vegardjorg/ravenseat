@@ -226,6 +226,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Settings marks the command palette (`board.palette`) as having no effect while `board.shortcuts` is off.**
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
+- **`batch pack` (also `--auto --execute`) keeps the packed tasks' bonus findings: the new mission lists them, owned files gain their files, title and minutes (5 per finding) count them, and the answer says "N bonuses taken along" (IN-10c).** No setting.
 - **After a compaction the orchestrator gets the "Orchestrator rules" block back, read at run time from `CLAUDE.queue.md`, so the owner-question rule no longer drops out with the summarized skills.** No setting: inside the existing after-compact cap.
 - **The skills write `<dataFolder>` for the queue's files and explain it once at the top, so an agent never looks in `scripts/.queue/` when `dataFolder` says otherwise; a test keeps the literal path out.** Text only, no setting.
 - **parallel-wave, the queue skill and orchestration.md say owner questions never block: one chat line each (id, question, recommendation), a reminder at the end of every round, a free chat answer recorded with `resolve --by owner`, and the `/ravenseat:decide` dialog only on request or when nothing can run without the answer; a test keeps the sentence the same in all three.** Text only, no setting.

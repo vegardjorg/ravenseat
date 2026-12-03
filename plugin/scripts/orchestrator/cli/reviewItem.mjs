@@ -292,7 +292,7 @@ function toBatch(id, keys) {
         ? 'gone'
         : RI.addRestSource(t, id, items).inMission
           ? null
-          : L.addToBonus(t, RI.bonusText(id, items), new Date().toISOString());
+          : L.addToBonus(t, RI.bonusText(id, items), new Date().toISOString(), bonusFacts(items));
       if (err) die(`Not closed: could not add to ${target} (${err}).`);
     }
     return keys.map((k) => {
@@ -465,13 +465,16 @@ function closeRound(id) {
   after(id);
 }
 
+/** The files and count a bonus line keeps, so batch pack can own and count them (IN-10c #4). */
+const bonusFacts = (items) => ({ files: items.map(RI.itemFile).filter(Boolean), findings: items.length });
+
 /**
  * Places items in an existing task inside a queue edit: the bonus line on the task and, with reviewItems.ownFiles on,
  * the items' files in its owned_files. Returns the warning lines. Dies (inside the edit, so nothing is written) when the
  * bonus cannot be added.
  */
 function placeInTask(queue, t, sourceId, items) {
-  const err = L.addToBonus(t, RI.bonusText(sourceId, items), new Date().toISOString());
+  const err = L.addToBonus(t, RI.bonusText(sourceId, items), new Date().toISOString(), bonusFacts(items));
   if (err) die(`Not closed: could not add to ${t.id} (${err}).`);
   return RI.ownFilesOn(CONFIG) ? ownItemFiles(t, items, queue.tasks, sourceId) : [];
 }

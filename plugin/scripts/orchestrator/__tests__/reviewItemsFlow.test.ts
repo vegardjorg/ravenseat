@@ -429,6 +429,8 @@ describe('many findings placed in one call (IN-10c #3)', () => {
     expect(kind('reviewer#1:L1')).toMatchObject({ kind: 'task', ref: 'T' });
     expect(kind('reviewer#1:L3')?.kind).toBe('batch');
     expect(JSON.stringify(p.find('T').bonus)).toContain('reviewer#1:L1');
+    // IN-10c #4: the bonus keeps the file and the count, for batch pack.
+    expect((p.find('T').bonus as object[])[0]).toMatchObject({ files: ['lib/A.ts'], findings: 1 });
     expect(ok.all).toMatch(/no open review items/);
     expect(p.findingRows()).toHaveLength(4);
   });
