@@ -15,7 +15,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 import {
   a, autoCleanFocus, BASE, branchFor, branchInfo, CE, CH, CONFIG, CLI, cut, die, edit, focusCleanOut, FOLDER, git, GIT_ROOT, HERE, L, MIGR,
@@ -23,8 +23,8 @@ import {
   WIDTH, writeExternalWarning,
 } from './context.mjs';
 import {
-  attemptRows, dailyUsageFor, findTranscript, loadSlotsLine, logStart, makeTrackBlocks, markStarted, measureLoad, readTimeLog,
-  missionMark, reserveAttempt, runningAttempt, scratchpadFor, takenForMigr, trackReport, trackRoots,
+  attemptRows, dailyUsageFor, findGone, findTranscript, loadSlotsLine, logStart, makeTrackBlocks, markStarted, measureLoad, readTimeLog,
+  missionMark, reserveAttempt, runningAttempt, scratchpadFor, syncAttempts, takenForMigr, trackReport, trackRoots,
 } from './tracks.mjs';
 import { askedLine, triageReason, triageState, writeTriageSteps } from './triage.mjs';
 import { detectPushes, logEvent, logLoad, logQueueSession } from './events.mjs';
@@ -644,6 +644,37 @@ export function cmdPick() {
   );
 }
 
+/**
+ * IN-16: saves what a gone agent left uncommitted in its worktree as ONE WIP commit on the branch checked out there.
+ * Only the paths git status lists in that worktree (tracked changes and untracked files; ignored files are never listed),
+ * passed as a pathspec from stdin (never `add -A`, never a path outside the worktree, no command-line length limit).
+ * Friction: it changes the track's branch, so it is a setting, resume.saveUncommitted, on by default: without it the new
+ * agent starts from the branch without that work, and it stays stranded in the old worktree (the RT-24 warning).
+ * @returns {{ files: number, sha?: string, error?: string }}
+ */
+function saveUncommitted(where, id) {
+  const run = (args, input) => spawnSync('git', ['--literal-pathspecs', '-C', where, ...args], { encoding: 'utf8', input, maxBuffer: 1 << 26 });
+  const st = run(['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+  if (st.status !== 0) return { files: 0, error: `git status failed: ${String(st.stderr).trim()}` };
+  // -z entries: "XY path", and for a rename or copy the next entry is the old path (both go into the commit).
+  const entries = String(st.stdout).split('\0').filter(Boolean);
+  const paths = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const e = entries[i];
+    paths.push(e.slice(3));
+    if (/^[RC]/.test(e)) paths.push(entries[(i += 1)]);
+  }
+  const list = [...new Set(paths.filter(Boolean))];
+  if (!list.length) return { files: 0 };
+  const spec = `${list.join('\0')}\0`;
+  const add = run(['add', '--pathspec-from-file=-', '--pathspec-file-nul'], spec);
+  if (add.status !== 0) return { files: 0, error: `git add failed: ${String(add.stderr).trim()}` };
+  const message = `wip: ${id} (agent gone; uncommitted work saved by resume)`;
+  const commit = run(['commit', '-q', '-m', message, '--pathspec-from-file=-', '--pathspec-file-nul'], spec);
+  if (commit.status !== 0) return { files: 0, error: `git commit failed: ${String(commit.stderr || commit.stdout).trim()}` };
+  return { files: list.length, sha: String(run(['rev-parse', 'HEAD']).stdout).trim() };
+}
+
 /** `ravenseat resume` (the usage is at the top of queue.mjs). */
 export function cmdResume() {
   // ---- Adoption: the mission for a NEW agent that continues a track on the same branch (fix round or continuation) ----
@@ -682,8 +713,13 @@ export function cmdResume() {
   if (usageStop) die(usageStop.message, usageStop.code);
   adapterFor(o); // an unknown client stops before any round file is written
   // A running attempt stops the round before any file is written; the reservation at the end checks again under the lock.
-  const running = runningAttempt(o, attemptRows([o]));
-  if (running) die(AT.blockMessage(id, running, CLI));
+  // IN-16: unless the queue can show its agent is gone (findGone: quiet for limits.silentMin and its session ended or
+  // replaced, the same rule as the GONE line). Then the attempt is ended before the new one is reserved, and the work the
+  // agent left uncommitted is saved first (resume.saveUncommitted). A live attempt is refused as before.
+  const resumeRows = attemptRows([o]);
+  const running = runningAttempt(o, resumeRows);
+  const dead = running ? (findGone(queue, [o], resumeRows).find((x) => x.id === id) ?? null) : null;
+  if (running && !dead) die(AT.blockMessage(id, running, CLI));
   const scratch = scratchpadFor(o.scratchpad ?? null);
   if (!scratch) die(`${use}\nNeeds --scratchpad <folder> (or QUEUE_SCRATCHPAD).`);
   const branch = o.branch ?? branchFor(id);
@@ -863,7 +899,8 @@ export function cmdResume() {
     worktree: holder && holder !== worktrees[0] ? holderPath : null,
     canContinue: typeof adapter.continueLine === 'function',
     cloud: !!o.cloud,
-    newAgent: a.includes('--new-agent'),
+    // A gone agent cannot be continued.
+    newAgent: a.includes('--new-agent') || !!dead,
     setup: FR.fixRoundSetup(CONFIG),
     now: Date.now(),
   });
@@ -982,10 +1019,24 @@ export function cmdResume() {
   const prompt = path.join(scratch, `prompt-${trackId}.md`);
   const adjusted = L.resumePromptAdjust(fs.readFileSync(prompt, 'utf8'), { trackId, branch, base: BASE });
   fs.writeFileSync(prompt, adjusted.text);
+  // IN-16: the gone agent's uncommitted work goes on the branch BEFORE its attempt ends, so a failed commit changes nothing.
+  const deadWorktree = dead && holder && holder !== worktrees[0] ? holderPath : null;
+  if (dead && deadWorktree && CONFIG.resume?.saveUncommitted !== false) {
+    const saved = saveUncommitted(deadWorktree, id);
+    if (saved.error) die(`${id}: could not save the gone agent's uncommitted work in ${deadWorktree}: ${saved.error}. Nothing changed.`);
+    if (saved.files)
+      console.log(`Saved ${saved.files} uncommitted file(s) in ${deadWorktree} as one WIP commit on ${branch} (${saved.sha.slice(0, 12)}).`);
+  }
   // The report that exists now has already been reported; only a NEW report from the new agent is reported by pulse.
   const attemptLog = attemptRows([read().tasks.find((y) => y.id === id)]);
   const attempt = edit((q) => {
     const x = q.tasks.find((y) => y.id === id);
+    if (dead) {
+      // The gone agent wrote no stop row: end its attempt here, as `attempt close --outcome interrupted` would.
+      syncAttempts(x, attemptLog);
+      const c = AT.close(x.attempts, { outcome: 'interrupted', now: new Date().toISOString() });
+      if (c.attempts) x.attempts = c.attempts;
+    }
     const reserved = reserveAttempt(x, { round, head, scratch, rows: attemptLog });
     if (found.report) x.report_seen = Math.max(Number(x.report_seen ?? 0), found.report.mtimeMs);
     // The new round is the answer to what the track asked.
@@ -1008,6 +1059,11 @@ export function cmdResume() {
     else if (answer) Object.assign(x.resumed.at(-1), answerFields);
     return reserved;
   });
+  if (dead)
+    console.log(
+      `${id}: attempt ${dead.attempt}'s agent is gone (${dead.sign === 'session-ended' ? 'its session ended' : 'a new session took over the queue'}): ` +
+        'ended it (interrupted), so the new agent can start.',
+    );
   // The fixRound row (lib/eventRows.js): the same round as `resumed`, countable per week (fail open).
   if (!again) logEvent(ER.fixRoundRow({ task: id, reason, round, from: fromList }));
   else console.log(`Round ${round} was made but never started, so this is the same round (it counts once).`);
@@ -1034,8 +1090,9 @@ export function cmdResume() {
     // Only the continuation of a PARTIAL delivery: that agent has stopped and said so, and with a clean worktree nothing
     // can be lost (the branch keeps the commits and no file moves). Not a fix round: it may be fixed right there, and a
     // commit on a detached HEAD would miss the branch. Never the main checkout (the first in the list).
+    // IN-16: an agent the queue showed is gone has stopped too, whatever the reason.
     const freed =
-      reason === 'context' && o.delivered_partial && holder !== worktrees[0] && git(['-C', where, 'status', '--porcelain']) === '' &&
+      (dead || (reason === 'context' && o.delivered_partial)) && holder !== worktrees[0] && git(['-C', where, 'status', '--porcelain']) === '' &&
       git(['-C', where, 'switch', '--detach']) != null;
     console.log(
       freed

@@ -1579,6 +1579,72 @@ describe('the agent died with the app (IN-16)', () => {
     expect(takeover(q)).not.toMatch(/GONE/);
   });
 
+  /** The identity the WIP commit is made with (the test machine may have none). */
+  const identity = (p: ReturnType<typeof project>) =>
+    Object.assign(p.env, { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' });
+
+  it('resume of a dead attempt with uncommitted work: ends it and saves the work as one WIP commit (pathspec, no ignored file)', () => {
+    const p = project([task('A')]);
+    identity(p);
+    const wt = died(p, 'end');
+    const tip = p.g(['rev-parse', 'queue/A']);
+    fs.writeFileSync(path.join(wt, 'A.txt'), 'more work\n');
+    fs.mkdirSync(path.join(wt, 'src'));
+    fs.writeFileSync(path.join(wt, 'src', 'new file.ts'), 'export {};\n');
+    fs.appendFileSync(path.join(p.repo, '.git', 'info', 'exclude'), 'ignored.log\n');
+    fs.writeFileSync(path.join(wt, 'ignored.log'), 'noise\n');
+    const r = p.run(['resume', 'A', '--reason', 'context']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toMatch(/A: attempt a1's agent is gone \(its session ended\): ended it/);
+    expect(r.out).toMatch(/Saved 2 uncommitted file\(s\) in .+ as one WIP commit on queue\/A/);
+    expect(p.g(['rev-parse', 'queue/A~1'])).toBe(tip);
+    expect(p.g(['log', '-1', '--format=%s', 'queue/A'])).toMatch(/^wip: A/);
+    expect(p.g(['show', '--name-only', '--format=', 'queue/A']).split('\n').sort()).toEqual(['A.txt', 'src/new file.ts']);
+    expect(fs.existsSync(path.join(wt, 'ignored.log'))).toBe(true);
+    expect(p.find('A').attempts?.map((x) => [x.id, x.state, x.outcome ?? null])).toEqual([
+      ['a1', 'ended', 'interrupted'],
+      ['a2', 'reserved', null],
+    ]);
+  });
+
+  it('resume of a dead attempt with nothing uncommitted: ends it, no commit', () => {
+    const p = project([task('A')]);
+    identity(p);
+    died(p, 'cursor');
+    const tip = p.g(['rev-parse', 'queue/A']);
+    const r = p.run(['resume', 'A', '--reason', 'context']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toMatch(/ended it/);
+    expect(r.out).not.toMatch(/Saved \d+ uncommitted/);
+    expect(p.g(['rev-parse', 'queue/A'])).toBe(tip);
+    expect(p.find('A').attempts![0]).toMatchObject({ state: 'ended', outcome: 'interrupted' });
+  });
+
+  it('resume.saveUncommitted false: the dead attempt is ended, the work stays in the worktree with the warning', () => {
+    const p = project([task('A')], { resume: { saveUncommitted: false } });
+    identity(p);
+    const wt = died(p, 'end');
+    const tip = p.g(['rev-parse', 'queue/A']);
+    fs.writeFileSync(path.join(wt, 'A.txt'), 'more work\n');
+    const r = p.run(['resume', 'A', '--reason', 'context']);
+    expect(r.code, r.error).toBe(0);
+    expect(p.g(['rev-parse', 'queue/A'])).toBe(tip);
+    expect(r.out).toMatch(/uncommitted change\(s\) the old agent left/);
+  });
+
+  it('resume of a live attempt is still refused, and nothing is committed', () => {
+    const p = project([task('A')]);
+    identity(p);
+    const wt = died(p, 'end');
+    fs.utimesSync(path.join(p.folder, 'transcripts', 'session', 'subagents', 'agent-agent1.jsonl'), new Date(), new Date());
+    fs.writeFileSync(path.join(wt, 'A.txt'), 'more work\n');
+    const tip = p.g(['rev-parse', 'queue/A']);
+    const r = p.run(['resume', 'A', '--reason', 'context']);
+    expect(r.code).toBe(1);
+    expect(r.error).toMatch(/a1 is running/);
+    expect(p.g(['rev-parse', 'queue/A'])).toBe(tip);
+  });
+
   it('no transcript known: says nothing', () => {
     const p = project([task('A')]);
     died(p, 'end');
