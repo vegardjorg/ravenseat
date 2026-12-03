@@ -836,6 +836,11 @@ const STANDARD = Object.freeze({
     allSlotsFreeMemoryPct: process.platform === 'darwin' ? null : 40,
     allSlotsCpuPct: null,
     minSlotsCpuPct: null,
+    // labelOutside (FL-10): the LOAD line and the load guard say whose load it is, the queue's tracks or other
+    // programs (lib/loadSlots.js loadAttribution, an estimate), with a hint that fits. Default on: it only reads, stops
+    // nothing and costs no tokens beyond one clause. Friction: two short lines more under a LOAD line; false = the
+    // line of before exactly.
+    labelOutside: true,
   },
   // The queue for heavy gate runs (lib/gateQueue.js): a gates.mjs --quick/--full whose last run of the same kind took at
   // least heavyAfterSec waits for one of `slots` slots shared by the whole machine (a folder under the temp folder), across

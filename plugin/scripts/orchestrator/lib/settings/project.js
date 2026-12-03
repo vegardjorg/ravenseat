@@ -179,6 +179,11 @@ const ROWS = Object.freeze([
   row('loadGuard.idleFloorFreeMemoryPct', 'load', 'integer', 'Free memory floor with no track running (%)',
     'With no track running, one track may start even below the minimum free memory, unless free memory is below this ' +
     'floor. Empty = no exception: the minimum stops also when nothing runs.'),
+  // FL-10: the orchestrator blamed the queue's tracks for load from other programs. Friction: two short lines under a
+  // LOAD line; default on, as it only reads, stops nothing and costs no tokens beyond one clause.
+  row('loadGuard.labelOutside', 'load', 'onoff', 'Say whose load it is',
+    'Under a LOAD line, an estimate of how much memory the queue tracks use and how much is outside the queue, with ' +
+    'a hint: wait for a track, or close other programs. Off = the LOAD line without it.'),
   row('loadGuard.adaptive', 'load', 'onoff', 'Load-aware slots',
     'Above the hard limit, the number of parallel slots follows the load instead of always being the maximum.'),
   row('loadGuard.minSlots', 'load', 'integer', 'Slots at the load limit',

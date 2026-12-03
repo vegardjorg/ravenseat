@@ -758,10 +758,14 @@ function isPauseMessage(prompt) {
 /**
  * The pause advice as hook output (advice only, never block), or null. The shape is the cost guard's
  * ({ systemMessage, additionalContext }), so hook-context.mjs merges it the same way.
- * @param {{ prompt: string, n: number|null, orchestrator: boolean, threshold?: number }} a
+ * FL-7: in auto compact mode (compactMode(queue) === 'auto') the queue rule is to never mention context size or
+ * compaction to the owner, so there is no tip; the caller (hook-context.mjs) passes the mode. Manual keeps the tip.
+ * Friction: none added, it only leaves out a line in auto mode.
+ * @param {{ prompt: string, n: number|null, orchestrator: boolean, threshold?: number, mode?: 'auto'|'manual' }} a
  */
-function pauseAdvice({ prompt, n, orchestrator, threshold = PAUSE_THRESHOLD }) {
+function pauseAdvice({ prompt, n, orchestrator, threshold = PAUSE_THRESHOLD, mode = 'manual' }) {
   if (!orchestrator) return null;
+  if (mode === 'auto') return null;
   if (typeof n !== 'number' || !Number.isFinite(n) || n <= threshold) return null;
   if (!isPauseMessage(prompt)) return null;
   return { ...ownerMessage(PAUSE_TIP), additionalContext: PAUSE_TIP };

@@ -153,11 +153,13 @@ function nowLine(free, capacity) {
   if (free == null) return null;
   const L = require('./lib/queueLogic.js');
   const queue = fs.existsSync(FILE) ? read() : { tasks: [], limits: { maxConcurrent: capacity } };
-  const load = { freeMemoryPct: free, cpuPct: null };
+  // The total memory lets the slot line say whose load it is (FL-10, lib/loadSlots.js loadAttribution).
+  const load = { freeMemoryPct: free, cpuPct: null, memGb: M.readMachine().memGb };
   const running = L.spaceUse(queue).agents;
   const guard = L.loadGuard(queue, load);
   if (guard.stop) return `0 new tracks (${M.NOW_WORDS}): ${guard.reasons.join(', ')}; ${M.memoryNote('minFreeMemoryPct', running)}.`;
   const ls = L.loadSlotsFor(queue, load);
   if (!ls.limited) return `${ls.max} of ${ls.max} slots (${M.NOW_WORDS}): free memory ${free} %.`;
-  return `${ls.reason} (${M.NOW_WORDS}); ${ls.by === 'cpu' ? 'other programs use the CPU' : M.memoryNote('allSlotsFreeMemoryPct', running)}.`;
+  const whose = ls.whose ? ` Whose: ${ls.whose}: ${ls.whoseHint}.` : '';
+  return `${ls.reason} (${M.NOW_WORDS}); ${ls.by === 'cpu' ? 'other programs use the CPU' : M.memoryNote('allSlotsFreeMemoryPct', running)}.${whose}`;
 }
