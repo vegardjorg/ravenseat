@@ -12,7 +12,11 @@
 //   - isLoopPrompt: the loop's own scheduled prompt (it names pulse-check --until) is not the owner.
 // The pulse-check flow is in __tests__/pulseCheckFlow.test.ts, the hook in the hook section below.
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const W = require('../ownerWait.js') as any;
@@ -88,4 +92,91 @@ describe('isLoopPrompt', () => {
     expect(W.isLoopPrompt('I am back, what happened?')).toBe(false);
     expect(W.isLoopPrompt('run pulse-check')).toBe(false);
   });
+});
+
+// ---- The hook (hook-context.mjs) run as a process against a temporary data folder, never the real one ----
+const ORCHESTRATOR = join(__dirname, '..', '..');
+const BACK = /The owner is back: stop the away loop now \(CronDelete \/ end the \/loop\), then answer them\./;
+const OFFER = /pulse-check --until/;
+
+describe('hook-context.mjs: the owner is back (FL-5 item 2) and the offer (item 3)', () => {
+  let folder: string;
+  let config: object;
+  const env = () => {
+    const configFile = join(folder, 'queue.config.json');
+    writeFileSync(configFile, JSON.stringify(config));
+    return {
+      ...process.env,
+      RAVENSEAT_CLAUDE_DIR: join(folder, 'claude'),
+      RAVENSEAT_MANAGED_CLAUDE_MD: '',
+      RAVENSEAT_INSTRUCTIONS_TOP: folder,
+      QUEUE_FOLDER: folder,
+      QUEUE_ROOT: folder,
+      QUEUE_CONFIG: configFile,
+      QUEUE_GIT: folder,
+      QUEUE_TIME_LOG: join(folder, 'times.jsonl'),
+      CONTEXT_PAUSE: '',
+      COST_GUARD_BY: '1',
+    };
+  };
+  const run = (file: string, args: string[], input?: string) =>
+    execFileSync(process.execPath, [join(ORCHESTRATOR, file), ...args], {
+      env: env(),
+      encoding: 'utf8',
+      input,
+      stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+    });
+  /** A transcript with an orchestrator call now (binds the session) and a small context. */
+  const transcript = (withCall: boolean) => {
+    const now = new Date().toISOString();
+    const call = { type: 'assistant', timestamp: now, message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'node scripts/orchestrator/queue.mjs orchestrator pulse' } }] } };
+    const usage = { type: 'assistant', timestamp: now, message: { content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 1, cache_read_input_tokens: 50_000 } } };
+    const p = join(folder, `t-${withCall}.jsonl`);
+    writeFileSync(p, [withCall ? JSON.stringify(call) : '{}', JSON.stringify(usage)].join('\n') + '\n');
+    return p;
+  };
+  const hook = (prompt: string, orchestrator = true) => {
+    const out = run('hook-context.mjs', [], JSON.stringify({ session_id: 's1', transcript_path: transcript(orchestrator), prompt }));
+    return out ? JSON.parse(out) : null;
+  };
+  const ctx = (out: any) => String(out?.hookSpecificOutput?.additionalContext ?? '');
+  const loop = () => JSON.parse(readFileSync(join(folder, 'away-loop.json'), 'utf8'));
+  const startLoop = () => writeFileSync(join(folder, 'away-loop.json'), JSON.stringify({ started: new Date().toISOString(), until: new Date(Date.now() + 3600_000).toISOString(), max_ticks: null, ticks: 2 }));
+
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'queue-away-loop-'));
+    config = {};
+    writeFileSync(join(folder, 'queue.json'), JSON.stringify({ tasks: [], limits: {}, next_migr: 100 }));
+    run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']);
+  });
+  afterEach(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+
+  it('a loop running and a message from the owner: one line to stop it, and the loop is recorded as ended', () => {
+    startLoop();
+    const out = hook('I am back, what happened?');
+    expect(out).not.toHaveProperty('decision');
+    expect(ctx(out)).toMatch(BACK);
+    expect(loop().ended).toMatchObject({ why: 'the owner is back' });
+    // Said once: the loop is ended now, so the next message gets no line.
+    expect(ctx(hook('and the push?'))).not.toMatch(BACK);
+  });
+
+  it('no loop: no line, and no state file is written', () => {
+    expect(ctx(hook('I am back'))).not.toMatch(BACK);
+    expect(existsSync(join(folder, 'away-loop.json'))).toBe(false);
+  });
+
+  it("the loop's own scheduled prompt and a system message are not the owner", () => {
+    startLoop();
+    expect(ctx(hook('Run `ravenseat pulse-check --until 07:00` and act on it.'))).not.toMatch(BACK);
+    expect(ctx(hook('<task-notification><task-id>x</task-id>'))).not.toMatch(BACK);
+    expect(loop().ended).toBeUndefined();
+  });
+
+  it('not the orchestrator session: nothing', () => {
+    startLoop();
+    expect(ctx(hook('I am back', false))).not.toMatch(BACK);
+    expect(loop().ended).toBeUndefined();
+  });
+
 });

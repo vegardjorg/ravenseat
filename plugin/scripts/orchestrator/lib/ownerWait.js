@@ -273,6 +273,19 @@ const awayLoopRunning = (state) => !!(state && typeof state === 'object' && stat
  */
 const isLoopPrompt = (prompt) => /pulse-check\b[^\n]*--until\b/.test(String(prompt ?? ''));
 
+/** The line hook-context.mjs adds when the owner is back while an away loop runs. */
+const OWNER_BACK_LINE = 'The owner is back: stop the away loop now (CronDelete / end the /loop), then answer them.';
+
+/**
+ * Is this message the owner coming back while an away loop runs (FL-5 item 2)? Only in the orchestrator session, only
+ * with a running loop, and never for the loop's own prompt or a system message (`isSystem`: contextGuard.isSystemMessage).
+ * Advice only: the hook adds OWNER_BACK_LINE and records the loop as ended, never a block.
+ */
+function ownerBack({ state, prompt, orchestrator, isSystem = false }) {
+  if (!orchestrator || isSystem || !awayLoopRunning(state)) return false;
+  return !isLoopPrompt(prompt);
+}
+
 /** The away loop's state, or null (missing or broken: no loop). */
 function readAwayLoop(folder) {
   try {
@@ -302,6 +315,8 @@ module.exports = {
   loopEndLine,
   awayLoopRunning,
   isLoopPrompt,
+  OWNER_BACK_LINE,
+  ownerBack,
   readAwayLoop,
   writeAwayLoop,
   waitingOnYouLine,

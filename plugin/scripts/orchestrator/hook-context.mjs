@@ -54,7 +54,11 @@
 // "pause" and so on, whole words, English and Norwegian) and the active orchestrator session is over 150k
 // (CONTEXT_PAUSE overrides), one line is added: run /compact before the break (a pause longer than the cache lifetime,
 // 1 h on a subscription main session and 5 min with an API key, writes the whole context to the cache again). Advice only, never block. The rules: contextGuard.pauseAdvice/isPauseMessage, with tests.
-
+//
+// AWAY LOOP (FL-5): while an away loop is recorded as running (<dataFolder>/away-loop.json, `pulse-check --until`), a
+// message from the owner in the orchestrator session adds one line, "The owner is back: stop the away loop now ...",
+// and records the loop as ended. The loop's own scheduled prompt (it names `pulse-check --until`) and system messages
+// do not count. Advice only, never block. The rules: lib/ownerWait.js ownerBack, tested in lib/__tests__/awayLoop.test.ts.
 //
 // INSTRUCTION NOTICE: when Claude's always-loaded instructions (CLAUDE.md, rules without paths:, their imports) first pass
 // instructionSize.maxChars, the owner gets one systemMessage that explains why that costs and points to `ravenseat
@@ -254,6 +258,24 @@ function costGuard(now) {
   return COST.hookText(v.notices);
 }
 
+/**
+ * The away loop advice (FL-5): when the owner writes while a loop runs, one context line to stop it, and the loop is
+ * recorded as ended (so pulse-check's next tick says LOOP END even if the model missed the line). Null otherwise.
+ * Friction: none; it reads one small file per orchestrator message and adds one line only when a loop runs.
+ */
+function awayLoopAdvice({ prompt, orchestrator }) {
+  if (!orchestrator) return null;
+  try {
+    const OW = require('./lib/ownerWait.js');
+    const state = OW.readAwayLoop(QUEUE_FOLDER);
+    if (!OW.ownerBack({ state, prompt, orchestrator, isSystem: KV.isSystemMessage(prompt) })) return null;
+    OW.writeAwayLoop(QUEUE_FOLDER, { ...state, ended: { at: new Date().toISOString(), why: 'the owner is back' } });
+    return { additionalContext: OW.OWNER_BACK_LINE };
+  } catch {
+    return null; // error-ignored: advice only, the hook fails open
+  }
+}
+
 /** Adds an advice's text (cost guard, pause advice) to the context hook's output (a block stands alone). */
 function merge(out, cost) {
   if (!cost) return out;
@@ -303,6 +325,9 @@ async function main() {
     threshold: Number(process.env.CONTEXT_PAUSE) || KV.PAUSE_THRESHOLD,
     mode: bind.orchestrator && KV.isPauseMessage(pausePrompt) ? KV.compactMode(readJson(QUEUE_FILE)) : 'manual',
   });
+  // The away loop (FL-5, lib/ownerWait.js): the owner writes in the orchestrator session while a loop is recorded as
+  // running, so the loop is recorded as ended and the model is told to stop it. Advice only; an error never blocks.
+  const away = awayLoopAdvice({ prompt: pausePrompt, orchestrator: bind.orchestrator });
   // The instruction notice goes to the owner only (systemMessage); an error in it must never take down the context guard.
   let instructions = null;
   try {
@@ -320,7 +345,7 @@ async function main() {
   }
   if (n == null || n < Math.min(g.notice, g.windDown, g.compact)) {
     if (bind.changed) writeCursor(bind.cursor);
-    const out = merge(merge(merge(null, cost), pause), instructions);
+    const out = merge(merge(merge(merge(null, cost), pause), away), instructions);
     if (out) process.stdout.write(JSON.stringify(out));
     return;
   }
@@ -341,7 +366,7 @@ async function main() {
   if (bind.changed || b.setWindDown) writeCursor(cursor);
 
   const out = merge(
-    merge(merge(KV.hookOutput(b, { n, orchestrator: bind.orchestrator, g, compactions, mode }), cost), pause),
+    merge(merge(merge(KV.hookOutput(b, { n, orchestrator: bind.orchestrator, g, compactions, mode }), cost), pause), away),
     instructions,
   );
   if (out) process.stdout.write(JSON.stringify(out));
