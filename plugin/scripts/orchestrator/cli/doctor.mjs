@@ -353,6 +353,17 @@ function checkConfig() {
   if (wrong.length) out.push(fail('config', `wrong type in ${path.basename(file)}: ${wrong.join('; ')}`, 'compare with queue.config.example.json'));
   if (unknown.length)
     out.push(warn('config', `unknown key(s) ignored: ${unknown.join(', ')}`, 'check the spelling against queue.config.example.json'));
+  // IN-12 #1: a top-level key written twice. JSON keeps the last one in silence, so an edit to the first did nothing.
+  for (const d of KK.duplicateTopLevelKeys(text)) {
+    const lines = d.lines.length === 2 ? `${d.lines[0]} and ${d.lines[1]}` : `${d.lines.slice(0, -1).join(', ')} and ${d.lines.at(-1)}`;
+    out.push(
+      warn(
+        'config',
+        `"${d.key}" is written ${d.lines.length === 2 ? 'twice' : `${d.lines.length} times`} (lines ${lines}) in ${path.basename(file)}; only the last one (line ${d.lines.at(-1)}) is used`,
+        `merge them into one and delete the other; to change one value in place use ${CLI} settings set <key> <value>`,
+      ),
+    );
+  }
   if (!out.length) out.push(ok('config', `${path.basename(file)} parses, keys and types valid`));
   // IN-8 (finding #25): `modules` and `projectModuleSuggestion` are the old names of `areas` and projectAreaSuggestion.
   // Still read, so only an INFO row that names the new key; never WARN, it stops nothing.

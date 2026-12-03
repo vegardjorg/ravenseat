@@ -1207,6 +1207,9 @@ Project-specific values live in `queue.config.json` at the project root (see `qu
 branch prefix, gate commands, migration folder (optional), areas (`areas`) for the plan register, board port and title,
 reviewer agents per class. Missing values fall back to safe defaults. `ravenseat settings` lists every setting by
 category with its value and default, and `ravenseat settings set <key> <value>` changes one (see Everyday commands).
+A top-level key written twice in the file (a block added at the top of a config copied from the example, which already
+has it lower down) is a `ravenseat doctor` WARN with the key and both line numbers: JSON keeps only the last one, so
+the first did nothing. Merge them into one, or change one value in place with `ravenseat settings set`.
 
 The tables below follow the same sixteen categories as `ravenseat settings` and the board's gear (one row per setting in
 the settings registry, `lib/settingsRegistry.js`, which puts together one file per area under `lib/settings/`, where a

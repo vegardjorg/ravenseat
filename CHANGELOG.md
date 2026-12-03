@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **`ravenseat doctor` WARNs on a top-level key written twice in queue.config.json, with the key, both lines and `settings set` to change one value in place (IN-12).** No setting: a warning.
 - **The LOAD line and the load guard say whose load it is: the queue's running tracks times about 0.7 GB per track (an estimate) against the memory in use, "most is outside the queue" or "most is the queue's", with no process listing.** Setting `loadGuard.labelOutside` (on).
 - **Under that line, a hint that fits the cause: "Close other programs or wait." when the load is mostly outside the queue, "Wait for a track to finish." when it is mostly the queue's.** Rides on `loadGuard.labelOutside`.
 - **`review-item <task> --map "<item>=<task|batch|fixed:sha>,..."` places many findings in one call, all or nothing: one unknown item or task changes nothing (IN-10c).** No setting.
