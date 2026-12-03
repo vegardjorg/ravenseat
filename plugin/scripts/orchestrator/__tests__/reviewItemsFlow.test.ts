@@ -350,6 +350,40 @@ describe('items before the merge (IN-10 #44)', () => {
   });
 });
 
+describe('a whole round with one commit (IN-10c #1)', () => {
+  it('--round <n> --commit <sha> closes every open item of the round it can, one line each, and names the rest', () => {
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    p.reviewer('rev1', 'reviewer', REVIEW, after(p.find().review_at, 1));
+    expect(p.run(['review-item', 'A']).code).toBe(0);
+    // A commit that changes another file: only the item without a file closes; the two on lib/A.ts are named.
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'other.ts'), 'export const o = 1;\n');
+    p.g(['add', '--', 'lib/other.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'chore: other'], p.worktree);
+    const other = p.g(['rev-parse', 'queue/A']);
+    const r1 = p.run(['review-item', 'A', '--round', '1', '--commit', other]);
+    expect(r1.code, r1.all).toBe(0);
+    expect(r1.all).toMatch(/A reviewer#1:L2 closed: fixed/);
+    expect(r1.all).toMatch(/not closed: reviewer#1:M1 .*does not change lib\/A\.ts/);
+    expect(r1.all).toMatch(/not closed: reviewer#1:L1 /);
+    expect(r1.all).toMatch(/1 of 3 open item\(s\) of round 1 closed/);
+    // The fix commit on lib/A.ts closes the other two in the same call.
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = Number(1);\n');
+    p.g(['commit', '-q', '-am', 'fix: A'], p.worktree);
+    const fix = p.g(['rev-parse', 'queue/A']);
+    const r2 = p.run(['review-item', 'A', '--round', '1', '--commit', fix]);
+    expect(r2.code, r2.all).toBe(0);
+    expect(r2.all).toMatch(/A reviewer#1:M1 closed: fixed/);
+    expect(r2.all).toMatch(/A reviewer#1:L1 closed: fixed/);
+    expect(r2.all).toMatch(/no open review items/);
+    expect(p.findingRows().map((r) => r.item)).toEqual(['reviewer#1:L2', 'reviewer#1:M1', 'reviewer#1:L1']);
+    // A round with nothing open, and a round that is not a number, are said.
+    expect(p.run(['review-item', 'A', '--round', '1', '--commit', fix]).all).toMatch(/no open review items in round 1/);
+    expect(p.run(['review-item', 'A', '--round', 'x', '--commit', fix]).code).not.toBe(0);
+  });
+});
+
 describe('a fix in another file (IN-10c #2)', () => {
   it('--commit refuses without evidence, accepts the key in the message and --fixed-elsewhere, and logs them as fixed', () => {
     const p = project();

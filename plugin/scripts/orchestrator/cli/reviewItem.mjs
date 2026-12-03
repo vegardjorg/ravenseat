@@ -10,6 +10,7 @@
 //   ravenseat review-item <task> <item> --reject <code> --note "<why>"    rejected: false-positive, pre-existing,
 //                                                                          duplicate or wont-fix, and one sentence
 //   ravenseat review-item <task> --defer-all-L                            every open deferrable LOW into one batch task
+//   ravenseat review-item <task> --round <n> --commit <sha>               every open item of round n that commit fixed
 //
 // <item> is the key (reviewer-security#2:M1) or a code only one item has. Every close is logged in the changelog (so
 // `ravenseat undo` takes it back), keeps the time and --by on the item, and writes one row to the finding log
@@ -61,7 +62,8 @@ const LM = require('./lib/liteMode.js');
 
 const USE =
   'review-item <task> [--json] | review-item <task> <item> --commit <sha> [--fixed-elsewhere "<why>"] | --task <id> | --batch | ' +
-  '--reject <false-positive|pre-existing|duplicate|wont-fix> --note "<one sentence>" [--by "..."] | review-item <task> --defer-all-L';
+  '--reject <false-positive|pre-existing|duplicate|wont-fix> --note "<one sentence>" [--by "..."] | review-item <task> --defer-all-L | ' +
+  'review-item <task> --round <n> --commit <sha>';
 
 /**
  * The reviewer reports of a task: one per reviewer transcript, with the type, the time its last done row was written
@@ -421,6 +423,56 @@ function close(id, ref) {
   after(id);
 }
 
+/**
+ * `ravenseat review-item <task> --round <n> --commit <sha>` (IN-10c #1): every open item of review round n that the
+ * commit can close (lib/reviewItems.js commitCheck, with the evidence rules of --commit) is closed as fixed in one queue
+ * write, one line each; the ones it cannot close are named with the reason and stay open. Why: a fix round fixes every
+ * finding of round 1 in one commit, and closing them one by one cost the orchestrator a command per item (15 to 27 per
+ * track). Friction: none (no stop, no tokens); it removes commands. --fixed-elsewhere is refused here: that reason is
+ * one finding's, so a whole round never closes on one blanket line. No setting: the same checks as one --commit.
+ */
+function closeRound(id) {
+  const n = Number(val('--round'));
+  if (!Number.isInteger(n) || n < 1) die(`--round needs a review round (1, 2, ...). ${USE}`);
+  if (!a.includes('--commit')) die(`--round <n> goes with --commit <sha>. ${USE}`);
+  if (a.includes('--fixed-elsewhere'))
+    die('--fixed-elsewhere is one finding\'s reason: close that finding alone (review-item <task> <item> --commit <sha> --fixed-elsewhere "...").');
+  const o0 = read().tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
+  const open = RI.openItems(o0).filter((x) => Number(x.round) === n);
+  if (!open.length) {
+    console.log(`${id}: no open review items in round ${n}.`);
+    return;
+  }
+  const sha = val('--commit');
+  const plan = [];
+  const refused = [];
+  for (const x of open) {
+    if (!RI.allowedKinds(x).includes('fixed')) {
+      refused.push({ x, why: `${x.key} could not be parsed (${x.invalid}); close it with --reject` });
+      continue;
+    }
+    const c = checkCommit(o0, x, sha);
+    if (c.error) refused.push({ x, why: c.error });
+    else plan.push({ key: x.key, full: c.full, note: c.note });
+  }
+  const closed = plan.length
+    ? editLogged('review-item', (queue) => {
+        const o = queue.tasks.find((y) => y.id === id) ?? die(`Unknown task ${id}`);
+        const now = new Date().toISOString();
+        return plan.map((p) => {
+          const r = RI.closeItem(o, p.key, { kind: 'fixed', ref: p.full, note: joinNotes(p.note, val('--note')), now, by: byName() });
+          if (r.error) die(`Nothing closed: ${r.error}.`);
+          return { ...r.item };
+        });
+      })
+    : [];
+  logClosed(o0, closed);
+  for (const x of closed) console.log(`${id} ${x.key} closed: fixed ${x.disposition.ref.slice(0, 12)}${x.disposition.note ? ` (${x.disposition.note})` : ''}.`);
+  for (const r of refused) console.log(`${id}: not closed: ${r.x.key} (${r.why}).`);
+  console.log(`${id}: ${closed.length} of ${open.length} open item(s) of round ${n} closed with ${String(sha).slice(0, 12)}.`);
+  after(id);
+}
+
 /** `ravenseat review-item <task> --defer-all-L`: every open, valid item marked defer, into one batch task. */
 function deferAll(id) {
   const o0 = read().tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
@@ -454,7 +506,7 @@ function deferAll(id) {
 
 /** `ravenseat review-item` (the usage is at the top of queue.mjs). */
 export function cmdReviewItem() {
-  const [id, ref] = positional(1, ['--commit', '--task', '--reject', '--note', '--by', '--fixed-elsewhere']);
+  const [id, ref] = positional(1, ['--commit', '--task', '--reject', '--note', '--by', '--fixed-elsewhere', '--round']);
   if (!id) die(USE);
   if (a.includes('--fixed-elsewhere') && !a.includes('--commit'))
     die(`--fixed-elsewhere "<one line why>" goes with --commit <sha>. ${USE}`);
@@ -473,6 +525,10 @@ export function cmdReviewItem() {
   if (a.includes('--defer-all-L')) {
     if (ref) die(`--defer-all-L takes no item. ${USE}`);
     return deferAll(id);
+  }
+  if (a.includes('--round')) {
+    if (ref) die(`--round closes a whole round and takes no item. ${USE}`);
+    return closeRound(id);
   }
   if (!ref) {
     if (closing) die(USE);
