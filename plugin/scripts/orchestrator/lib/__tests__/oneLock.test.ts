@@ -25,7 +25,16 @@ const { createMemory } = require('../store/memoryBackend.js');
 
 const temporary: string[] = [];
 afterAll(() => {
-  for (const d of temporary) fs.rmSync(d, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 }); // the wait-mode runner may still be ending
+  // The wait-mode runners may still be writing their done and log files: on an overloaded CI runner that took over the
+  // 4 s of retries (CI weekly 2026-11-30, ENOTEMPTY on runs/). A temp folder left behind is harmless; failing the suite
+  // over it after every assertion passed is not, so a cleanup error is ignored.
+  for (const d of temporary) {
+    try {
+      fs.rmSync(d, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 });
+    } catch {
+      // left for the OS temp cleanup
+    }
+  }
 });
 const tmp = () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'one-lock-'));
