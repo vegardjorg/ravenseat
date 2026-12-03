@@ -87,7 +87,10 @@
 //                                                                  the field stop says which)
 //   node scripts/orchestrator/queue.mjs trackFile <id> [...] --out <file> (track blocks in make-mission.mjs format; running or picked)
 //   node scripts/orchestrator/queue.mjs pulse-check [--session "<name>"] [--scratchpad <dir>] [--include-owner]
-//        (the pulse in one read-only call, for a repeated or scheduled pulse: exactly SILENT (exit 0) when nothing needs
+//                                      [--until <HH:MM|ISO> [--max-ticks <n>]]
+//        (--until, for an away loop (FL-5): once the time has passed, the tick count is passed or the owner came back,
+//         it prints only "LOOP END: <why>. Stop the recurring check." and the loop is deleted; ticks in away-loop.json.
+//         the pulse in one read-only call, for a repeated or scheduled pulse: exactly SILENT (exit 0) when nothing needs
 //         the orchestrator, otherwise ACTION: <n> (exit 13) and one line per item with the exact next command: RECEIVE (a
 //         delivered track), NO AGENT and SILENT (the same checks and silentMin as show), START (free slots and startable
 //         tasks after the start guards), RUN (a wait-mode run that finished with nobody waiting), WIRING (open wiring

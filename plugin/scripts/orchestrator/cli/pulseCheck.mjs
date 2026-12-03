@@ -1,7 +1,12 @@
 // =============================================================
 // cli/pulseCheck.mjs: `ravenseat pulse-check`, the orchestrator's pulse in one read-only call.
 //
-//   ravenseat pulse-check [--session "<name>"] [--scratchpad <dir>] [--include-owner]
+//   ravenseat pulse-check [--session "<name>"] [--scratchpad <dir>] [--include-owner] [--until <HH:MM|ISO> [--max-ticks <n>]]
+//
+// The away loop (FL-5): a recurring check the orchestrator sets up while the owner is away passes --until (and maybe
+// --max-ticks). Each tick is counted in <dataFolder>/away-loop.json (lib/ownerWait.js); when the time has passed, the
+// tick count is passed or the owner came back (hook-context.mjs ends the loop on their next message), the command
+// prints exactly `LOOP END: <why>. Stop the recurring check.` and nothing else (exit 0), and the session deletes the loop.
 //
 // Why: a repeated pulse (a scheduled or looped prompt, for example overnight) used to run `orchestrator pulse`, `state`
 // and maybe `next` on every tick, each a turn with the whole context, also when nothing needed doing. This command
@@ -64,24 +69,49 @@ export const EXIT_ACTION = 13;
 /** The exit code of a usage error. */
 export const EXIT_USAGE = 2;
 
-const USE = 'Use: ravenseat pulse-check [--session "<name>"] [--scratchpad <dir>] [--include-owner]';
-const WITH_VALUE = ['--session', '--scratchpad'];
+const OW = require('./lib/ownerWait.js');
+
+const USE = 'Use: ravenseat pulse-check [--session "<name>"] [--scratchpad <dir>] [--include-owner] [--until <HH:MM|ISO> [--max-ticks <n>]]';
+const WITH_VALUE = { '--session': 'session', '--scratchpad': 'scratchpad', '--until': 'until', '--max-ticks': 'maxTicks' };
 const FLAGS = ['--include-owner'];
 
 /** The arguments after the command word, or the reason they are wrong. */
 function parseArgs(args) {
-  const out = { session: null, scratchpad: null, includeOwner: false };
+  const out = { session: null, scratchpad: null, includeOwner: false, until: null, maxTicks: null };
   for (let i = 0; i < args.length; i += 1) {
     const x = args[i];
-    if (WITH_VALUE.includes(x)) {
+    if (Object.hasOwn(WITH_VALUE, x)) {
       const v = args[i + 1];
       if (v == null || v.startsWith('--')) return { error: `${x} needs a value` };
-      out[x === '--session' ? 'session' : 'scratchpad'] = v;
+      out[WITH_VALUE[x]] = v;
       i += 1;
     } else if (FLAGS.includes(x)) out.includeOwner = true;
     else return { error: x.startsWith('-') ? `unknown flag ${x}` : `unexpected argument "${x}"` };
   }
+  // FL-5: the away loop's end. --until is HH:MM (the next such local time) or an ISO time; --max-ticks needs --until.
+  if (out.until != null) {
+    const t = OW.parseUntil(out.until);
+    if (t == null) return { error: '--until is HH:MM or an ISO time (2026-12-05T07:00)' };
+    out.until = t;
+  }
+  if (out.maxTicks != null) {
+    if (out.until == null) return { error: '--max-ticks needs --until' };
+    if (!/^[1-9]\d*$/.test(out.maxTicks)) return { error: '--max-ticks is a whole number from 1' };
+    out.maxTicks = Number(out.maxTicks);
+  }
   return out;
+}
+
+/**
+ * The away loop's tick (FL-5, lib/ownerWait.js awayLoopTick): counts the tick in <dataFolder>/away-loop.json and
+ * returns the LOOP END line when the time has passed, the tick count is reached or the owner came back (the hook ended
+ * it), else null. Friction: one small file write per tick; only with --until, which the loop's own prompt passes.
+ */
+function awayLoopEnd(args) {
+  if (args.until == null) return null;
+  const r = OW.awayLoopTick(OW.readAwayLoop(FOLDER), { until: args.until, maxTicks: args.maxTicks });
+  OW.writeAwayLoop(FOLDER, r.state);
+  return r.end ? OW.loopEndLine(r.end) : null;
 }
 
 /** The scratchpad to name in the commands: --scratchpad, QUEUE_SCRATCHPAD, or a placeholder. */
@@ -298,6 +328,13 @@ export function cmdPulseCheck() {
   if (args.error) {
     console.error(`ravenseat pulse-check: ${args.error}. ${USE}`);
     process.exit(EXIT_USAGE);
+  }
+  // The away loop has ended: one line and nothing else (no marker, no items), so the session stops the loop.
+  const end = awayLoopEnd(args);
+  if (end) {
+    console.log(end);
+    process.exitCode = 0;
+    return;
   }
   const queue = read();
   // The marker, as orchestrator pulse writes it (--session, otherwise QUEUE_SESSION, otherwise the previous name).

@@ -200,7 +200,110 @@ function waitingOnYouLine(queue, { max = 10, reminder = 'ladder' } = {}) {
   return `${line}, I recommend "${answer}"`;
 }
 
+// ---- The away loop (FL-5) ------------------------------------------------------------------------------------------
+// Why: when the owner leaves, an orchestrator may set up its own recurring check (CronCreate or /loop) so the queue
+// keeps moving. Such a loop had a 7-day limit and nothing stopped it when the owner came back, so it kept firing (and
+// costing tokens) next to the owner's own conversation. `ravenseat pulse-check --until <HH:MM|ISO> [--max-ticks <n>]`
+// gives the loop an end, and hook-context.mjs ends it on the owner's next message.
+// The state (<dataFolder>/away-loop.json, family away-loop): { started, until, max_ticks, ticks, last_tick,
+// ended?: { at, why } }. Friction: none by itself; --until is opt-in per loop, a tick costs one small file write, and an
+// ended loop only prints its one LOOP END line.
+
+/** The away loop's state file in the data folder (lib/store/families.js). */
+const AWAY_LOOP_FILE = require('./store/families.js').family('away-loop').file;
+
+/**
+ * The end time of `--until`: HH:MM is the next such local time (today, or tomorrow when it has passed), otherwise an
+ * ISO time (it must name a date). Null for anything else.
+ */
+function parseUntil(text, now = Date.now()) {
+  const s = String(text ?? '').trim();
+  const hm = /^(\d{1,2}):(\d{2})$/.exec(s);
+  if (hm) {
+    const h = Number(hm[1]);
+    const m = Number(hm[2]);
+    if (h > 23 || m > 59) return null;
+    const d = new Date(now);
+    d.setHours(h, m, 0, 0);
+    if (d.getTime() <= now) d.setDate(d.getDate() + 1);
+    return d.getTime();
+  }
+  if (!/^\d{4}-\d{2}-\d{2}/.test(s)) return null;
+  const t = Date.parse(s);
+  return Number.isFinite(t) ? t : null;
+}
+
+/** HH:MM in local time. */
+function clockText(ms) {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+/**
+ * One tick of the away loop. The same --until and --max-ticks continue the recorded loop; anything else starts a new
+ * one at tick 1. The end: the time has passed, or this tick is past max ticks (so --max-ticks 3 runs three real
+ * pulses and the fourth tick ends it), or the loop was already ended (the owner came back). `end` is the reason or null.
+ * @param {object|null} state  @param {{ until: number, maxTicks?: number|null, now?: number }} o
+ * @returns {{ state: object, end: string|null }}
+ */
+function awayLoopTick(state, { until, maxTicks = null, now = Date.now() }) {
+  const untilIso = new Date(until).toISOString();
+  const nowIso = new Date(now).toISOString();
+  const same = state && typeof state === 'object' && state.until === untilIso && (state.max_ticks ?? null) === maxTicks;
+  const base = same ? state : { started: nowIso, until: untilIso, max_ticks: maxTicks, ticks: 0 };
+  if (base.ended) return { state: base, end: String(base.ended.why ?? 'the loop has ended') };
+  const next = { ...base, ticks: (Number(base.ticks) || 0) + 1, last_tick: nowIso };
+  let why = null;
+  if (now >= until) why = `the time ${clockText(until)} has passed`;
+  else if (maxTicks != null && next.ticks > maxTicks) why = `${maxTicks} ticks reached`;
+  if (why) next.ended = { at: nowIso, why };
+  return { state: next, end: why };
+}
+
+/** The one line pulse-check prints when the loop has ended. */
+const loopEndLine = (why) => `LOOP END: ${why}. Stop the recurring check.`;
+
+/** Is an away loop recorded as running (started and not ended)? */
+const awayLoopRunning = (state) => !!(state && typeof state === 'object' && state.until && !state.ended);
+
+/**
+ * Is this message the loop's own scheduled prompt? The prompt must run `pulse-check --until`, so it names both. The
+ * owner's own words do not. Friction: a loop whose prompt does not name the command is read as the owner, which only
+ * ends the loop early (no tokens lost).
+ */
+const isLoopPrompt = (prompt) => /pulse-check\b[^\n]*--until\b/.test(String(prompt ?? ''));
+
+/** The away loop's state, or null (missing or broken: no loop). */
+function readAwayLoop(folder) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(folder, AWAY_LOOP_FILE), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** Writes the state atomically (tmp + renameWithRetry). False when it could not be written. */
+function writeAwayLoop(folder, state) {
+  const file = path.join(folder, AWAY_LOOP_FILE);
+  try {
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n');
+    require('./stateFile.js').renameWithRetry(tmp, file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 module.exports = {
+  AWAY_LOOP_FILE,
+  parseUntil,
+  awayLoopTick,
+  loopEndLine,
+  awayLoopRunning,
+  isLoopPrompt,
+  readAwayLoop,
+  writeAwayLoop,
   waitingOnYouLine,
   REMINDERS,
   OWNER_BY,
