@@ -277,6 +277,13 @@ const ROWS = Object.freeze([
     'The most one SILENT snapshot may hold; the oldest transcript rows are left out first (64 by default).'),
   row('limits.noAgentMin', 'load', 'integer', 'No agent after (minutes)',
     'Minutes before a track marked running, with no agent on its branch and no report, counts as NO AGENT. 0 = off.', QUEUE),
+  // Friction: IN-16. When `resume` ends an attempt whose agent the queue showed is gone (the GONE line), it first commits
+  // what that agent left uncommitted in its worktree as one WIP commit on the track's branch. That changes a branch, so it
+  // is a setting; on by default, since without it the new agent starts without that work and it stays stranded in the old
+  // worktree. Off: the attempt is still ended, the work stays where it is and resume names it.
+  row('resume.saveUncommitted', 'load', 'onoff', 'Save a gone agent\'s uncommitted work on resume',
+    'When resume ends an attempt whose agent is gone (the app closed), the files it left uncommitted in its worktree go ' +
+    'on the branch as one WIP commit first. Off: they stay in the old worktree and resume names them.'),
   // Friction: none, it never stops work: a line in show and the pulse, and after an hour a Decisions card with the
   // same choices as SILENT. On by default (the owner's decision of 18.11.2026, roadmap 0æ N3): a track that burns
   // tokens without progress is the costliest quiet failure, and SILENT cannot see it.

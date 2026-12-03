@@ -11,6 +11,8 @@
 // The items, each from the same check the other commands use (nothing is measured a second way here):
 //   RECEIVE <id>   a track delivered (track-result.md with a RESULT line, not received yet; cli/tracks.mjs findDeliveries)
 //   NO AGENT <id>  a track marked running (or a round prepared) that no agent took (findWithoutAgent, limits.noAgentMin grace, 15 min)
+//   GONE <id>      a running attempt whose agent is gone: quiet for limits.silentMin and its session ended or another
+//                  session took over (findGone, IN-16); replaces that task's SILENT line; resume --reason context recovers it
 //   SILENT <id>    a running track with no sign of life for limits.silentMin minutes (findSilent; 0 = off)
 //   START <n>      free slots and tasks that can start now (selectNext, after the start guards: budget, night pause,
 //                  wind-down, load, usage limit; tasks waiting on an intake triage verdict count when its step is due)
@@ -52,8 +54,10 @@ import { logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
 import { a, autoAcceptIn, CLI, CONFIG, edit, FOLDER, L, pulseCursor, read, readCursor, require, uncommittedPaths } from './context.mjs';
 import { inspectionDue } from './inspection.mjs';
-import { dailyUsageFor, findDeliveries, findSilent, findSpinning, findWithoutAgent, measureLoad } from './tracks.mjs';
+import { dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findWithoutAgent, measureLoad } from './tracks.mjs';
 import { triageState } from './triage.mjs';
+
+const AT = require('./lib/logic/attempt.js');
 
 /** The exit code when something needs the orchestrator (0-7, 10-12 and 75 are taken; see the usage in queue.mjs). */
 export const EXIT_ACTION = 13;
@@ -106,7 +110,12 @@ function hungItems(queue, scratch) {
         `Next: ${CLI} set ${x.id} waiting, then ${CLI} fill --ids ${x.id} --scratchpad ${scratch}`,
   );
   const limit = L.silentMinFor(queue);
-  const silentList = findSilent(queue);
+  // GONE (IN-16, lib/logic/attempt.js goneAgent): a running attempt quiet for the SILENT limit whose session is over.
+  // More precise than SILENT, so it replaces that task's SILENT and SPINNING lines. Read only, never a stop.
+  const goneList = findGone(queue);
+  const goneIds = new Set(goneList.map((x) => x.id));
+  const gone = goneList.map((x) => AT.goneLine(x.id, x, CLI, L.ageText));
+  const silentList = findSilent(queue).filter((x) => !goneIds.has(x.id));
   const silent = silentList.map(
     (x) =>
       `SILENT ${x.id}: no sign of life for ${L.ageText(x.silent_ms)} (limit ${limit} min). ` +
@@ -114,12 +123,12 @@ function hungItems(queue, scratch) {
       (x.snapshot ? `. Evidence: ${x.snapshot}` : ''),
   );
   // SPINNING (lib/trackSpin.js): busy without real work for limits.spinMin minutes. A line to look at, never a stop.
-  const spinning = findSpinning(queue, { silent: silentList }).map(
+  const spinning = findSpinning(queue, { silent: silentList }).filter((x) => !goneIds.has(x.id)).map(
     (x) =>
       `SPINNING ${x.id}: no real work for ${L.ageText(x.spinning_ms)} (${x.empty_calls} calls of bookkeeping, waiting or repeated reads). ` +
       `Next: ${CLI} explain ${x.id}; if it is stuck, ${CLI} resume ${x.id} --reason context`,
   );
-  return [...none, ...silent, ...spinning];
+  return [...none, ...gone, ...silent, ...spinning];
 }
 
 /** Free slots with tasks that can start, as at most one line. Nothing while a start guard stops new starts. */

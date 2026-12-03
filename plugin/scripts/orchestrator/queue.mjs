@@ -343,6 +343,9 @@
 //   node scripts/orchestrator/queue.mjs resume <id> [--reason fix|context] [--round N] [--findings-file <file>]
 //                                                [--from <reviewer,...>] [--answer "<text>"] [--new-agent] [--scratchpad <folder>]
 //        (--answer: the owner's answer to what the track asked; first in the brief, and kept as an addition to the mission.)
+//        (a running attempt is refused, unless its agent is gone (the GONE line: quiet for limits.silentMin and its session
+//         ended or replaced): then resume ends it (interrupted) and, with resume.saveUncommitted (on), first commits the
+//         agent's uncommitted work in its worktree as one WIP commit on the branch, naming how many files.)
 //        (--from: the reviewer types whose findings caused the fix round, saved in `resumed[].from` and the fixRound
 //         row; the reviewer hit rate in ravenseat cost and the board's Flow box counts them.)
 //        (fix-round cap: at max_fix_rounds (task) or config().maxFixRounds (default 3) fix rounds, --reason fix registers

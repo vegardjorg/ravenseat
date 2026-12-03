@@ -21,7 +21,7 @@ import {
 } from '../context.mjs';
 import { controlWhere, gitLarge, gitShowAt, logTime, readTimeLog, syncAttempts } from '../tracks.mjs';
 import { catalogRules, stackChoicesNow } from '../catalog.mjs';
-import { brokenGate, doneCommandRed, GE_MODE, receiveGates, runDoneCommand, trackWordGates } from './evidence.mjs';
+import { brokenGate, doneCommandRed, GE_MODE, receiveGates, runDoneCommand, trackCwd, trackWordGates } from './evidence.mjs';
 
 const AT = require('./lib/logic/attempt.js');
 const GB = require('./lib/gitSurfaceBaseline.js');
@@ -167,7 +167,7 @@ export function redOnBaseCheck(o, { branch }) {
   const at = new Date().toISOString();
   const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
   const fail = (reason) => ({ verdict: 'error', reason, command: set.command, tip, at, files: [], skipped: [] });
-  const cwd = val('--done-cwd') ? path.resolve(val('--done-cwd')) : DC.worktreeFor(git(['worktree', 'list', '--porcelain']), branch);
+  const cwd = trackCwd(branch, tip);
   if (!cwd || !fs.existsSync(cwd)) return fail(`no worktree has ${branch} checked out`);
   const g = (args) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', maxBuffer: 1 << 26 });
   if ((g(['rev-parse', 'HEAD']).stdout ?? '').trim() !== tip) return fail(`${cwd} is not at the tip of ${branch}`);

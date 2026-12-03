@@ -20,6 +20,8 @@
 //      picked for over 72 h without commits (never released automatically; ask the owner). Plus the count in the QA list.
 //   6. Orchestrator cursor (<dataFolder>/orchestrator.json): who was last orchestrator and when; expired after 2 h
 //      without an update.
+//   6d. GONE: a running attempt whose agent is gone (quiet for limits.silentMin, its session ended or replaced), one line
+//      per task under the active tasks, with `resume <id> --reason context` (IN-16; read only).
 //   7. Work outside the queue (the short version of `queue.mjs external`): external commits that are not pushed, branches
 //      outside the queue's branchPrefix, uncommitted in mainTree, registrations (external add), consistency and collisions.
 //
@@ -213,6 +215,27 @@ try {
   /* no cursor */
 }
 const orchestrator = L.orchestratorStatus(cursor, NOW);
+
+// ---- 6d. Agents that are gone (IN-16, lib/logic/attempt.js goneAgent): a running attempt quiet for limits.silentMin
+// whose session ended or was replaced (the app closed or restarted). One line per task with the command; read only.
+let gone = [];
+try {
+  const TR = require('./lib/clients/index.js').clientFor().transcripts;
+  const dir = TR.transcriptsDir(MAIN_TREE);
+  gone = require('./lib/trackActivity.js').goneAttempts({
+    tasks,
+    rows: TK.readRows(require('./lib/timeLogArchive.js').readText(timeLog())),
+    cursor,
+    find: (agent) => TR.findAgentTranscript(dir, agent),
+    sessionOf: (p) => TR.sessionOfTranscript(p),
+    now: NOW,
+    quietMin: L.silentMinFor(queue),
+  });
+} catch {
+  gone = []; // error-ignored: no time log or transcripts, nothing to say
+}
+const CLI_WORD = require('./lib/projectRoot.js').cliCommand();
+const goneLines = gone.map((x) => require('./lib/logic/attempt.js').goneLine(x.id, x, CLI_WORD, age));
 // Under 15 min since the last change, and an orchestrator has checked in within its 2 hours or a task is running: another
 // orchestrator is probably alive. Two at once give double starts and double merges, so the skill stops then and asks the owner. Without
 // either one, the change was setup or someone adding tasks, as on the first run in a new project.
@@ -293,6 +316,7 @@ const report = {
   git: { branch, head, ahead_origin: ahead, back_origin: back, index_lock_age: indexLock },
   migrationEnvironment: environmentFile ? { file: environmentFile, environment, allowed: environment != null && allowedEnvironment.includes(environment) } : null,
   activeOnes,
+  gone: goneLines,
   picked,
   qa_list: t.qa,
   waiting: t.waiting,
@@ -357,6 +381,7 @@ if (AS_JSON) {
     );
   }
   if (!activeOnes.length) out.push('  (none)');
+  for (const l of goneLines) out.push(`  ${l}`);
   out.push('');
   // Picked tasks take no agent slot, but own their files; an "old" one is never released automatically (ask the owner).
   out.push('Picked (a person/session is doing them; no agent slot):');

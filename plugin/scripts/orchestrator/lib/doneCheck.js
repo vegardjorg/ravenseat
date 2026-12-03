@@ -348,7 +348,29 @@ function worktreeFor(porcelain, branch) {
   return null;
 }
 
+/**
+ * IN-16: the worktree for a track's checks. The one with the branch checked out; when none has it, a worktree (never the
+ * main one, the first block) whose HEAD is detached at exactly the branch's tip `tip`, which holds the same files (an
+ * agent that ran `git checkout <sha>` leaves this). A detached HEAD at any other commit is not used: that tree is not
+ * the delivery. Friction: none, it only finds a folder where the refusal used to stop (no setting).
+ * @returns {{ path: string, detached: boolean } | null}
+ */
+function trackWorktree(porcelain, branch, tip) {
+  const checkedOut = worktreeFor(porcelain, branch);
+  if (checkedOut) return { path: checkedOut, detached: false };
+  if (!tip) return null;
+  const blocks = String(porcelain ?? '').split(/\r?\n\r?\n/).filter((b) => b.trim());
+  for (const block of blocks.slice(1)) {
+    const lines = block.split(/\r?\n/);
+    if (!lines.includes('detached') || !lines.includes(`HEAD ${tip}`)) continue;
+    const w = lines.find((l) => l.startsWith('worktree '));
+    if (w) return { path: w.slice('worktree '.length), detached: true };
+  }
+  return null;
+}
+
 module.exports = {
+  trackWorktree,
   DONE_WHEN_MAX,
   MAX_FIX_ROUNDS_LIMIT,
   DEFAULT_TIMEOUT_SEC,

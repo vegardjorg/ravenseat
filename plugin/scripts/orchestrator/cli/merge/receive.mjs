@@ -12,6 +12,7 @@
 //   __tests__/redteam/rt08-weakened-test.test.ts, __tests__/queueFixContinue.test.ts, __tests__/redteam/rt16-changed-helper.test.ts.
 // =============================================================
 
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -24,7 +25,9 @@ import {
   secretScanLines,
 } from './receiveChecks.mjs';
 
+const AT = require('./lib/logic/attempt.js');
 const CONTROLS = require('./lib/controls.js');
+const DC = require('./lib/doneCheck.js');
 const GUIDANCE = require('./lib/guidance.js');
 // The wiring spec as open items that stop done (receive records them, merge's done step checks them).
 const WI = require('./lib/wiringItems.js');
@@ -179,10 +182,33 @@ export function receiveIntake() {
   for (const l of outsideCliLines(`receive ${id}`)) console.log(l);
   const claims = claimLines({ id, o0, branch, result });
   for (const l of claims) console.log(l);
+  // IN-16: a missing report is not an unfinished track; uncommitted files in the worktree are named (lines only).
+  for (const l of reportMissing({ id, branch, commits: gi.commits, hasReport: !!files.report, status: result?.status ?? null }))
+    console.log(l);
   return {
     id, o0, scratch, branch, gi, openQuestion, scope, folder, stat, diff, copy, skipped, attemptLog, trackReply, files,
     trackFound, reportText, result, asked, suspicious, assumptions, claims,
   };
+}
+
+/**
+ * IN-16 (lib/logic/attempt.js reportMissingLines): the REPORT MISSING and UNCOMMITTED lines. The worktree is the one
+ * with the branch checked out; none, or a git command that fails, gives no UNCOMMITTED line (lines only, never a stop).
+ */
+function reportMissing({ id, branch, commits, hasReport, status }) {
+  if (hasReport && status !== 'PARTIAL') return [];
+  let where = null;
+  let uncommitted = [];
+  try {
+    where = DC.worktreeFor(git(['worktree', 'list', '--porcelain']), branch);
+    if (where) {
+      const st = spawnSync('git', ['-C', where, 'status', '--porcelain=v1', '-z', '--untracked-files=all'], { encoding: 'utf8' });
+      if (st.status === 0) uncommitted = AT.porcelainPaths(st.stdout);
+    }
+  } catch {
+    where = null;
+  }
+  return AT.reportMissingLines({ id, branch, base: BASE, commits, hasReport, status, where, uncommitted, ravenseat: CLI });
 }
 
 /**

@@ -281,6 +281,10 @@ const STANDARD = Object.freeze({
   // continueWithinMin minutes ago (its prompt cache is still warm; 0 = always a new agent) and its context at the last
   // stop is at most continueMaxContextK thousand tokens (0 = no cap). Otherwise a new agent with a short fix mission.
   fixRound: { continueWithinMin: 60, continueMaxContextK: 200 },
+  // IN-16: `resume <id>` of an attempt whose agent is gone (quiet for limits.silentMin and its session over) ends that
+  // attempt instead of refusing, and with saveUncommitted first commits the work the agent left uncommitted in its
+  // worktree as one WIP commit on the branch (pathspec, never ignored files). On: otherwise that work is stranded.
+  resume: { saveUncommitted: true },
   // Evidence snapshot when a track turns SILENT (lib/silentSnapshot.js, roadmap 0y Y4): one local, redacted, capped
   // file per silence in <dataFolder>/silent-snapshots/, the newest `keep` kept. It never stops work, so it is on.
   silentSnapshot: { enabled: true, keep: 20, maxKB: 64 },

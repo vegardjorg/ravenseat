@@ -24,6 +24,27 @@ const CONTROLS = require('./lib/controls.js');
 // What receive and merge catch, as rows in the finding log (passive: at most a warning when a write fails).
 const FSRC = require('./lib/findingSources.js');
 
+// ---- The track's worktree (IN-16) ----------------------------------------------------------------------------------
+
+/** Branches whose detached-HEAD worktree was named already in this run (the line comes once, not per check). */
+const toldDetached = new Set();
+
+/**
+ * Where receive and merge run a track's checks: --done-cwd, else the worktree with the branch checked out, else a
+ * worktree whose HEAD is detached at exactly the branch's tip (lib/doneCheck.js trackWorktree), named in one line.
+ * Null when there is none (the callers keep their refusal; a detached HEAD at another commit is not used).
+ */
+export function trackCwd(branch, tip) {
+  if (val('--done-cwd')) return path.resolve(val('--done-cwd'));
+  const DC = require('./lib/doneCheck.js');
+  const found = DC.trackWorktree(git(['worktree', 'list', '--porcelain']), branch, tip);
+  if (found?.detached && !toldDetached.has(branch)) {
+    toldDetached.add(branch);
+    console.log(`No worktree has ${branch} checked out; using ${found.path}, whose HEAD is detached at its tip ${String(tip).slice(0, 12)}.`);
+  }
+  return found?.path ?? null;
+}
+
 // ---- The git hooks and config against the accepted baseline (lib/gitSurfaceBaseline.js) -------------------------------
 
 /**
@@ -115,9 +136,7 @@ export function runDoneCommand(o, { branch, scratch, step }) {
     return null;
   }
   const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
-  const cwd = val('--done-cwd')
-    ? path.resolve(val('--done-cwd'))
-    : DC.worktreeFor(git(['worktree', 'list', '--porcelain']), branch);
+  const cwd = trackCwd(branch, tip);
   if (!cwd || !fs.existsSync(cwd))
     die(
       `${o.id}: the done command cannot run: no worktree has ${branch} checked out` +
@@ -274,9 +293,7 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
     );
     return { status: 'green', record };
   }
-  const cwd = val('--done-cwd')
-    ? path.resolve(val('--done-cwd'))
-    : DC.worktreeFor(git(['worktree', 'list', '--porcelain']), branch);
+  const cwd = trackCwd(branch, tip);
   if (!cwd || !fs.existsSync(cwd))
     die(
       `${o.id}: the quick gates cannot run: no worktree has ${branch} checked out${cwd ? ` (${cwd} is gone)` : ''}. ` +

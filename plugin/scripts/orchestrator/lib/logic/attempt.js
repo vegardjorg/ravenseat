@@ -222,6 +222,86 @@ function close(attempts, { outcome, now }) {
 }
 
 /**
+ * Is a running attempt's agent gone (IN-16)? An agent dies with the app that ran it, and then writes no stop row, so its
+ * attempt stays running and blocks a new one. Gone takes BOTH of:
+ *   1. quiet: no transcript write and no time log row for `quietMin` minutes (the SILENT clock, limits.silentMin; there
+ *      is no second clock), and
+ *   2. a sign its session is over, where the queue can see one: a SessionEnd row for the session the transcript belongs
+ *      to (`ended`), or the orchestrator cursor bound to another session after the agent's last sign of life (the app
+ *      restarted and a new session took over).
+ * No transcript known, quiet off (0) or only one of the two: null, so nothing is said. Read only: never ends anything.
+ * Friction: none. A line in the pulse check and the takeover (0 tokens, never a stop), so on with no setting; it uses
+ * limits.silentMin, whose 0 turns it off with SILENT.
+ * @param {{ attempt: object|null, transcript: { session: string|null, mtimeMs: number|null }|null, lastRowMs?: number|null,
+ *   ended?: Iterable<string>, cursor?: { session_id?: string, session_id_time?: number }|null, now: number, quietMin: number }} x
+ * @returns {null | { agent: string|null, quietMs: number, sign: 'session-ended'|'new-session' }}
+ */
+function goneAgent({ attempt, transcript, lastRowMs = null, ended = [], cursor = null, now, quietMin }) {
+  if (attempt?.state !== 'running' || !(quietMin > 0) || !transcript?.session) return null;
+  const last = Math.max(Number(transcript.mtimeMs) || -Infinity, Number(lastRowMs) || -Infinity);
+  if (!Number.isFinite(last) || now - last < quietMin * 60_000) return null;
+  const base = { agent: attempt.session_id ?? null, quietMs: now - last };
+  if (new Set(ended).has(transcript.session)) return { ...base, sign: 'session-ended' };
+  const bound = cursor?.session_id;
+  if (bound && bound !== transcript.session && Number(cursor.session_id_time) > last) return { ...base, sign: 'new-session' };
+  return null;
+}
+
+/** The one line for a gone agent, with the command that recovers the track (`ravenseat` is the command word). */
+function goneLine(taskId, x, ravenseat, ageText) {
+  const why = x.sign === 'session-ended' ? 'its session ended' : 'a new session took over the queue';
+  return (
+    `GONE ${taskId}: attempt ${x.attempt}'s agent${x.agent ? ` ${x.agent}` : ''} has written nothing for ${ageText(x.quietMs)} ` +
+    `and ${why} (the app closed or restarted). Next: ${ravenseat} resume ${taskId} --reason context ` +
+    '(ends the attempt and saves uncommitted work as one WIP commit)'
+  );
+}
+
+/**
+ * IN-16: the paths in `git status --porcelain=v1 -z` output. A rename or copy entry is followed by its old path, which
+ * is listed too (a WIP commit needs both). Ignored files are never in the output.
+ * @param {string} stdout the -z output
+ * @returns {string[]} unique paths, in git's order
+ */
+function porcelainPaths(stdout) {
+  const entries = String(stdout ?? '').split('\0').filter(Boolean);
+  const paths = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const e = entries[i];
+    paths.push(e.slice(3));
+    if (/^[RC]/.test(e)) paths.push(entries[(i += 1)]);
+  }
+  return [...new Set(paths.filter(Boolean))];
+}
+
+/**
+ * IN-16: receive's lines about a delivery whose report is missing, and the files the agent left uncommitted.
+ * "Commits on the branch, no track-result.md and no PARTIAL" is a missing report, not an unfinished track: the work may
+ * be done, so the next step is the report (from the agent, or written from the commits), not a new agent. PARTIAL stays
+ * "unfinished" (receive's own PARTIAL line says resume). The UNCOMMITTED line comes in both cases, so work the agent left
+ * outside a commit is not lost by either next step. Friction: none, these are lines only (no setting).
+ * @param {{ id: string, branch: string, base: string, commits: number, hasReport: boolean, status: string|null,
+ *   where?: string|null, uncommitted?: string[], ravenseat: string }} p
+ * @returns {string[]}
+ */
+function reportMissingLines({ id, branch, base, commits, hasReport, status, where = null, uncommitted = [], ravenseat }) {
+  const lines = [];
+  const partial = status === 'PARTIAL';
+  if (!hasReport && !partial && commits > 0)
+    lines.push(
+      `REPORT MISSING: ${id} has ${commits} commit(s) on ${branch}; only track-result.md is missing, not an unfinished track. ` +
+        `Next: ask the agent for its report, or write it from the commits (git log ${base}..${branch}), then receive again; ` +
+        `not ${ravenseat} resume ${id} --reason context.`,
+    );
+  if ((partial || !hasReport) && where && uncommitted.length) {
+    const shown = uncommitted.slice(0, 10).join(', ');
+    const more = uncommitted.length > 10 ? ` and ${uncommitted.length - 10} more` : '';
+    lines.push(`UNCOMMITTED in ${where}: ${shown}${more} (not in the branch: commit it there, or it is lost with the worktree).`);
+  }
+  return lines;
+}
+
+/**
  * How a delivery ended, as receive saw it. A red check goes first; otherwise the RESULT status (a signal, not a verdict:
  * the evidence the attempt points to is the verdict). No RESULT line: receive only runs on a branch with commits.
  */
@@ -269,6 +349,10 @@ module.exports = {
   deriveRunning,
   relabelRows,
   close,
+  goneAgent,
+  goneLine,
+  porcelainPaths,
+  reportMissingLines,
   receiveOutcome,
   recordReceive,
 };
