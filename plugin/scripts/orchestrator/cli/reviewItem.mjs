@@ -286,17 +286,13 @@ function toBatch(id, keys) {
       // IN-10b #48: an extended rest task gains the new items' files (the first track's files were all it owned).
       if (t && own) warnings = ownItemFiles(t, keys.map((k) => RI.findItem(o, k).item), queue.tasks, id);
       // IN-10b #46: the title and source name this track too, so the task does not read as the first track's alone.
-      if (t) RI.addRestSource(t, id);
-      const err = t
-        ? L.addToBonus(
-            t,
-            RI.bonusText(
-              id,
-              keys.map((k) => RI.findItem(o, k).item),
-            ),
-            new Date().toISOString(),
-          )
-        : 'gone';
+      // IN-10c #5: the findings go into its mission and the title's count; a mission kept in a file gets the bonus line.
+      const items = keys.map((k) => RI.findItem(o, k).item);
+      const err = !t
+        ? 'gone'
+        : RI.addRestSource(t, id, items).inMission
+          ? null
+          : L.addToBonus(t, RI.bonusText(id, items), new Date().toISOString());
       if (err) die(`Not closed: could not add to ${target} (${err}).`);
     }
     return keys.map((k) => {

@@ -507,8 +507,12 @@ describe('the follow-up task owns the files of its items (IN-10b #48)', () => {
     expect(d2.all).toContain(`placed in ${restId}`);
     expect(p.find(restId).owned_files).toEqual(['lib/A.ts', 'lib/B.ts']);
     expect(d2.all).toMatch(/src\/c\.ts is owned by C/);
-    // IN-10b #46: the title names both source tracks.
-    expect(p.find(restId).title).toBe('Review rest from A, B: deferred findings');
+    // IN-10b #46: the title names both source tracks; IN-10c #5: and counts the findings its mission now holds.
+    expect(p.find(restId).title).toBe('Review rest from A, B: 3 deferred finding(s)');
+    const mission = String(p.find(restId).mission);
+    expect(mission).toContain('reviewer#1:L1 lib/B.ts:3');
+    expect(mission).toContain('reviewer#1:L2 src/c.ts:1');
+    expect(p.find(restId).bonus).toBeUndefined();
   });
 });
 
