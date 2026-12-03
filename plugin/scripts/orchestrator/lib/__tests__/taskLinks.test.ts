@@ -135,6 +135,18 @@ describe('taskLinks: source is origin only', () => {
     expect(TL.sourcePaths('owner 18.11, C:/x/y.md and ../up.md')).toEqual([]);
     expect(TL.sourcePaths(undefined)).toEqual([]);
   });
+
+  // IN-12 #5: a bare file name in free text ("adapter.ts:241") is a mention, not a link; only a path with a folder is.
+  it('skips a bare file name in free text and names the expected format when a path is missing', () => {
+    const text = 'Review of X (adapter.ts:241) and src/lib/adapter.ts:241, see docs/review.md';
+    expect(TL.sourcePaths(text)).toEqual([
+      { path: 'src/lib/adapter.ts', anchor: null },
+      { path: 'docs/review.md', anchor: null },
+    ]);
+    const line = TL.warningLine([{ id: 'A', problems: [{ kind: 'dead', path: 'docs/review.md', anchor: null, from: 'source' }] }]);
+    expect(line).toContain('A: source text docs/review.md is missing');
+    expect(line).toMatch(/source checks only paths with a folder \(docs\/<file> or a full repo path such as src\/lib\/a\.ts\); a bare file name is not checked/);
+  });
 });
 
 describe('taskLinks: the checks', () => {

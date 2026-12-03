@@ -81,7 +81,9 @@ A task's reading material is its plan entry's sources (`plan`, roles `plan`, `in
   register, for every task that links to it.
 - `sources` is for the task that needs another part than the rest of the plan ("of PL-AUTH-1, read only § 2"). When
   it is set, it replaces the entry's sources in the mission; without it, the task reads the entry's sources.
-- `source` says where the task came from. It is never read, so it can name a review, a chat or a decision.
+- `source` says where the task came from. It is never read, so it can name a review, a chat or a decision. Only a
+  path with a folder in it is checked (`docs/review.md`, `src/lib/adapter.ts`); a bare file name such as
+  `adapter.ts:241` in a review note is free text and is not checked.
 
 ```json
 { "id": "AUTH-3", "plan": "PL-AUTH-1", "sources": [{ "path": "docs/auth-plan.md", "anchor": "§ 2" }],
