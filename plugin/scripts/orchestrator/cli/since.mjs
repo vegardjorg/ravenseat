@@ -12,14 +12,18 @@
 // The window: since last seen (default; the seen mark in <dataFolder>/seen.json, lib/seenMark.js), 24h or 7d. Without a
 // mark, or one older than 7 days, it shows the last 24 hours and says so. --mark sets the mark to now AFTER printing,
 // so the next run starts here (the board's "Mark seen" does the same). Without --mark nothing is written.
-// --json: { window, counts, events, total_events, more, empty, seen }. --max: how many events (default 20; 0 = all).
+// What waits on the owner is grouped (FL-3, lib/awaySummary.js digestGroups) in this order: Decide before build, You
+// must do yourself, Before release, Small findings to batch, Operations, numbered 1..n once with the [id] after each
+// number, so the owner can answer "1, 3 as recommended". Empty groups are left out.
+// --json: { window, counts, events, total_events, more, empty, seen, groups }. --max: how many events (default 20; 0 = all).
 // Exit codes: 0, 2 on a usage error (nothing is written then).
 //
 // Used by: queue.mjs (dispatch). Tested in: __tests__/sinceFlow.test.ts.
 // =============================================================
 
 import { a, CLI, FOLDER, read, require, TIME_LOG, TK } from './context.mjs';
-import { currentInbox } from './decide.mjs';
+import { baseRedLine, heldBatch } from './baseHealth.mjs';
+import { currentInbox, decisionJson } from './decide.mjs';
 
 const AWAY = require('./lib/awaySummary.js');
 const SEEN = require('./lib/seenMark.js');
@@ -53,6 +57,38 @@ export function parseSinceArgs(args) {
   return out;
 }
 
+/**
+ * The grouped digest of what waits (FL-3, lib/awaySummary.js digestGroups): decide's items, plus what is no decision:
+ * a held push (Before release), the batch queue (Small findings to batch) and a red base (Operations). The group of an
+ * owner question comes from its `kind` field when that names a group. Each extra part that cannot be read is left out.
+ */
+function digest(queue, inbox) {
+  const items = decisionJson(inbox).items;
+  const kinds = {};
+  for (const [id, q] of Object.entries(queue.question ?? {})) if (q?.kind) kinds[id] = String(q.kind);
+  const extra = [];
+  try {
+    const held = heldBatch();
+    if (held) extra.push({ group: 'release', id: 'push', text: held.line });
+  } catch {
+    /* no git or no remote: no held push line */
+  }
+  const batched = (queue.tasks ?? []).filter((o) => o.batched === true && o.status === 'waiting').map((o) => o.id);
+  if (batched.length)
+    extra.push({
+      group: 'batch',
+      id: 'batch',
+      text: `${batched.length} small ${batched.length === 1 ? 'task waits' : 'tasks wait'} in the batch queue (${batched.join(', ')})`,
+    });
+  try {
+    const red = baseRedLine();
+    if (red) extra.push({ group: 'ops', id: 'base', text: red });
+  } catch {
+    /* the base health cache could not be read */
+  }
+  return AWAY.digestGroups({ items, extra, kinds });
+}
+
 export function cmdSince() {
   const o = parseSinceArgs(a.slice(1));
   if (o.error) {
@@ -74,14 +110,19 @@ export function cmdSince() {
   }
   // What waits on the owner now, the same list as `ravenseat decide` and the board (null: it could not be built).
   let waiting = null;
+  let groups = null;
   try {
-    waiting = currentInbox(read(), { now }).count;
+    const live = read();
+    const inbox = currentInbox(live, { now });
+    waiting = inbox.count;
+    groups = digest(live, inbox);
   } catch {
     waiting = null;
+    groups = null;
   }
   const s = AWAY.awaySummary({ queue, rows, from: w.from, to: w.to, waiting, max: o.max });
-  if (o.json) console.log(JSON.stringify({ window: { ...w, text: AWAY.windowText(w) }, seen, ...s }, null, 2));
-  else for (const line of AWAY.summaryLines(s, w, { ravenseat: CLI })) console.log(line);
+  if (o.json) console.log(JSON.stringify({ window: { ...w, text: AWAY.windowText(w) }, seen, ...s, ...(groups ? { groups } : {}) }, null, 2));
+  else for (const line of AWAY.summaryLines(s, w, { ravenseat: CLI, groups })) console.log(line);
   if (o.mark) {
     const m = SEEN.writeSeen(FOLDER, { by: 'cli', now });
     if (!o.json) console.log(m.ok ? `Seen mark set to ${AWAY.whenText(now, now)}.` : `The seen mark was not set (${m.error}).`);

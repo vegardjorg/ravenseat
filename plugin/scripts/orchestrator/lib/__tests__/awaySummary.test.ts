@@ -204,3 +204,52 @@ describe('the CLI lines', () => {
     expect(lines.join('\n')).toMatch(/no seen mark/);
   });
 });
+
+// FL-3: the grouped digest on return. What waits is grouped by what the owner must do, in a fixed order, and numbered
+// 1..n once across the groups, so "1, 3 as recommended" maps to ids. Empty groups are left out.
+describe('digestGroups and digestLines (FL-3)', () => {
+  const item = (verb: string, kind: string, id: string, x: object = {}) => ({ verb, kind, id, title: `Title ${id}`, kindName: kind, options: [], ...x });
+  const items = [
+    item('unstick', 'stuck-silent', 'T-3', { kindName: 'Silent' }),
+    item('decide', 'question', 'Q-1', { recommendation: 'Vendor B' }),
+    item('check', 'qa', 'T-9', { kindName: 'QA' }),
+    item('decide', 'owner-task', 'Q-2', { kindName: 'Owner task' }),
+    item('approve', 'proposed', 'T-5', { kindName: 'Proposed', options: [{ label: 'Approve', recommended: true }] }),
+    item('decide', 'question', 'Q-7'),
+  ];
+  const extra = [
+    { group: 'release', id: 'push', text: '12 commits held on main, not pushed' },
+    { group: 'batch', id: 'batch', text: '2 small tasks wait in the batch queue (T-11, T-12)' },
+  ];
+
+  it('groups in the fixed order, numbers 1..n once, and a kind on the question wins', () => {
+    const g = AW.digestGroups({ items, extra, kinds: { 'Q-7': 'release' } });
+    expect(g.map((x: { title: string }) => x.title)).toEqual([
+      'Decide before build',
+      'You must do yourself',
+      'Before release',
+      'Small findings to batch',
+      'Operations',
+    ]);
+    const flat = g.flatMap((x: { items: { nr: number; id: string }[] }) => x.items.map((i) => `${i.nr}:${i.id}`));
+    expect(flat).toEqual(['1:Q-1', '2:T-5', '3:T-9', '4:Q-2', '5:Q-7', '6:push', '7:batch', '8:T-3']);
+  });
+
+  it('empty groups are left out; nothing waiting is no group', () => {
+    const g = AW.digestGroups({ items: [item('unstick', 'stuck-silent', 'T-3')], extra: [] });
+    expect(g.map((x: { key: string }) => x.key)).toEqual(['ops']);
+    expect(AW.digestGroups({ items: [], extra: [] })).toEqual([]);
+    expect(AW.digestLines([])).toEqual([]);
+  });
+
+  it('the lines: a header, each group with its numbered items and [id], the recommendation, one answer line', () => {
+    const lines = AW.digestLines(AW.digestGroups({ items, extra }), { ravenseat: 'rs' });
+    expect(lines[0]).toBe('Waiting on you: 8, grouped by what you do');
+    expect(lines).toContain('Decide before build');
+    expect(lines).toContain('  1. [Q-1] Title Q-1 (recommended: Vendor B)');
+    expect(lines).toContain('  2. [T-5] Proposed: Title T-5 (recommended: Approve)');
+    expect(lines).toContain('  6. [push] 12 commits held on main, not pushed');
+    expect(lines.at(-1)).toMatch(/^Answer by number, for example "1, 3 as recommended"/);
+    expect(lines.indexOf('Operations')).toBeGreaterThan(lines.indexOf('Small findings to batch'));
+  });
+});

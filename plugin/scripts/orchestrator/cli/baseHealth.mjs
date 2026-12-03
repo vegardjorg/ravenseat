@@ -92,17 +92,28 @@ export function baseHealthLine() {
 const HELD_FILE = path.join(FOLDER, 'held-line.json');
 
 /**
+ * The held batch and its line ({ line, batch }), every time it is asked (no once-per-tip rule), or null: nothing held,
+ * mode threshold, push.heldLine false or no remote branch. Used by heldPushLine and by `ravenseat since` (FL-3, the
+ * "Before release" group). Throws on a git error; the callers catch.
+ */
+export function heldBatch() {
+  const PB = require('./lib/pushBatch.js');
+  if (!PB.heldLine({ commits: 1, base: BASE, cfg: CONFIG })) return null; // off: no git call at all
+  const batch = PB.readBatch(git, { from: `${CONFIG.remote}/${BASE}`, to: BASE, prefix: CONFIG.branchPrefix });
+  const line = batch ? PB.heldLine({ commits: batch.commits, base: BASE, cfg: CONFIG }) : null;
+  return line ? { line, batch } : null;
+}
+
+/**
  * The held-push line for the merge and the pulse (pushBatch.heldLine), counted the way push-check counts
  * (pushBatch.readBatch on <remote>/<base>..<base>), or null: nothing held, mode threshold, push.heldLine false, no
  * remote branch yet, or already said for this tip. Never throws.
  */
 export function heldPushLine() {
   try {
-    const PB = require('./lib/pushBatch.js');
-    if (!PB.heldLine({ commits: 1, base: BASE, cfg: CONFIG })) return null; // off: no git call at all
-    const batch = PB.readBatch(git, { from: `${CONFIG.remote}/${BASE}`, to: BASE, prefix: CONFIG.branchPrefix });
-    const line = batch ? PB.heldLine({ commits: batch.commits, base: BASE, cfg: CONFIG }) : null;
-    if (!line) return null;
+    const held = heldBatch();
+    if (!held) return null;
+    const { line, batch } = held;
     let said = null;
     try {
       said = JSON.parse(fs.readFileSync(HELD_FILE, 'utf8'))?.tip ?? null;
