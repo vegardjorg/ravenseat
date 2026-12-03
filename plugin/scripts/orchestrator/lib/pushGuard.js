@@ -538,6 +538,21 @@ const pushShaped = (command) => /git/i.test(command) && /\bpush\b|send-pack/i.te
  * rest5 fix round 2: also inside a parameter expansion (`${v:-push}`, `{push}`) and before a redirection, a closing
  * brace or a line continuation (`push>/dev/null`, `push}`, `push\`), which round 1 had let through.
  */
+// IN-12 #10: commands that only read. find, awk and sed are left out (they can run a program or write a file).
+const READ_WORDS = new Set([
+  'wc', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'less', 'more', 'ls', 'sort', 'uniq', 'cut', 'tr',
+  'echo', 'printf', 'true', 'false', 'test', '[', '[[', 'read', 'basename', 'dirname', 'stat', 'file', 'diff',
+  'done', 'fi', 'esac', 'then', 'else', 'do', 'get-content', 'select-string', 'measure-object', 'select-object',
+]);
+const READ_GIT = new Set(['show', 'log', 'diff', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'shortlog', 'cat-file']);
+function readOnlyCommand(c) {
+  if (c.opaque || c.built) return false;
+  const g = SC.gitInvocation(c.t, c.i0);
+  // A -c or --config-env before the subcommand can set a pager or a diff program: not a plain read.
+  if (g) return !g.aliasFromEnv && !g.shell && READ_GIT.has(String(g.sub).toLowerCase()) &&
+    !c.t.slice(c.i0 + 1).some((x) => /^(-c|--config-env)/.test(x));
+  return READ_WORDS.has(String(c.t[c.i0] || '').toLowerCase());
+}
 const PUSH_WORD = /(^|[\s"'`=;|&({]|:[-=+?])(push|send-pack)(?=$|[\s"'`;|&)<>\\}])/i;
 /** Does the command line mention the queue CLI? Used when it cannot be read (queue agents only). */
 const QUEUE_SHAPED = new RegExp(
@@ -778,7 +793,14 @@ function assess(command, context = {}) {
   // backtick command, `& (gcm git)`), and the push word counts only as a word of its own (PUSH_WORD), so
   // `$EDITOR push.md` and a path like hook-push-guard.mjs are no push.
   const hiddenProgram = read.commands.some((c) => c.built);
-  if (unread.length) {
+  // IN-12 #10: a loop of reads (`for f in …; do wc -l "$f"; grep -c "git push" "$f"; done`) is unread only because of
+  // its keyword header. When every command the reading did follow is a read and nothing else is unsure, the push word
+  // is in a pattern or a file name, not a push: no question.
+  const onlyReads =
+    read.commands.length > 0 &&
+    read.commands.every(readOnlyCommand) &&
+    unread.every((x) => /^a shell keyword the reading does not follow /.test(x));
+  if (unread.length && !onlyReads) {
     const why = [...new Set(unread)].join('; ');
     if (pushShaped(command) || (hiddenProgram && PUSH_WORD.test(command))) {
       if (unreadAsk) findings.push(
