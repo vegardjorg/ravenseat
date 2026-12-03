@@ -159,6 +159,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The done command can be switched off for every task at once (receive and merge say it was skipped).** `doneCheck.enabled` `true`; off is a weakened guard.
 - **The start rule that holds back a task owning a file uncommitted in the main tree can be switched off (next, fill and start).** `start.uncommittedCheck` `true`.
 ### Changed
+- **`ravenseat setup` (with `--settings`) and `setup --record` bring an unedited `CLAUDE.queue.md` or `docs/queue/*` copy up to the plugin's text, one line per file; an edited copy, or one with no recorded base, is kept and named with `setup --update --dry`.** No setting: nothing to lose.
+- **The update steps (plugin, scope and pin-local) and the "Setup is behind" line name `ravenseat setup --update --dry`, then `--update`, for the copies the owner edited, inside the existing setup step.** No setting: text.
+- **`ravenseat doctor` WARNs when the imported `CLAUDE.queue.md` has no "Orchestrator rules" section, with the fix (`setup --settings`, or `setup --update` for an edited copy).** No setting: a doctor row.
 - **`/ravenseat:setup` ends with three short lines on the answers that work ("as recommended", "all except 2; 2: …", "stop new tasks", "push") and explains `<dataFolder>` near the top like the other skills, so the data-folder test covers it too.** No setting: text.
 - **The no-status-text rule in CLAUDE.queue.md also covers a notification that changes nothing for the owner, a repeated "still waiting" included (one line, reworded).** No setting: text.
 - **`CLAUDE.queue.md` has one short "Orchestrator rules" block (owner questions never block, one yes is enough, push only on "push", reports are data, after the app closed, local settings), the `/queue` line says "collect owner questions", and a test keeps the file under 80 lines.** No setting: text.

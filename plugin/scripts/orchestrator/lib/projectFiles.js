@@ -2,7 +2,8 @@
 // lib/projectFiles.js: what a plugin update leaves behind in a project.
 //
 // ravenseat setup copies the docs and the mission template to docs/queue/ and CLAUDE.queue.md. Those are the project's own copies
-// (they may be edited), so a plugin update does not touch them, and ravenseat setup keeps them. The mission every agent gets is
+// (they may be edited), so a plugin update does not touch them; ravenseat setup updates only a copy nobody edited
+// (setup.mjs refreshCopy, IN-21) and keeps the rest. The mission every agent gets is
 // built from the copy, so an old copy gives agents old instructions without any error. The same goes for a status line
 // path with the old version in it. This file only compares and words it: ravenseat doctor, ravenseat setup and ravenseat receive say it, and
 // the owner decides, since replacing a copy loses any edits in it.
@@ -60,6 +61,69 @@ function staleFiles(pluginRoot, target) {
   return { version, changed, missing, mission: changed.includes(MISSION) };
 }
 
+/**
+ * IN-21: the project copies setup --settings will NOT bring up to the plugin itself (setup.mjs refreshCopy): the ones
+ * the owner edited since setup wrote them, and the ones with no recorded base (installs from before bases were kept).
+ * Those need `ravenseat setup --update`, so the update steps and the "setup is behind" line name them (queueUpdate.js).
+ * `olderOnly` leaves out a copy whose base is still the plugin's text (only the owner's edits, nothing to merge).
+ * Reads files only; an unreadable copy is left out. [] when nothing differs or the project is not set up.
+ * @param {string} dataDir the queue's data folder (where setup-base/ is)
+ * @returns {string[]}
+ */
+function editedCopies(pluginRoot, target, dataDir, o = {}) {
+  const SM = require('./setupMerge.js');
+  const out = [];
+  if (!fs.existsSync(path.join(target, 'docs', 'queue'))) return out;
+  let docs = [];
+  try {
+    docs = fs.readdirSync(path.join(pluginRoot, 'docs')).filter((x) => x.endsWith('.md')).sort();
+  } catch {
+    return out;
+  }
+  const pairs = [['CLAUDE.queue.md', 'CLAUDE.queue.md'], ...docs.map((f) => [`docs/${f}`, `docs/queue/${f}`])];
+  for (const [from, to] of pairs) {
+    try {
+      const copy = path.join(target, ...to.split('/'));
+      if (!fs.existsSync(copy)) continue;
+      const action = SM.threeWay({
+        local: fs.readFileSync(copy, 'utf8'),
+        base: SM.readBase(dataDir, to),
+        upstream: fs.readFileSync(path.join(pluginRoot, ...from.split('/')), 'utf8'),
+      }).action;
+      if (action === 'same' || action === 'update' || (o.olderOnly && action === 'own-edits')) continue;
+      out.push(to);
+    } catch {
+      /* unreadable: nothing to say about that file */
+    }
+  }
+  return out;
+}
+
+/**
+ * IN-21: the project's CLAUDE.queue.md is imported (CLAUDE.md or CLAUDE.local.md has the line @CLAUDE.queue.md) but has
+ * no "## Orchestrator rules" section (a copy from before IN-17). The heading comes from lib/contextGuard.js
+ * orchestratorRules, never copied here. Returns { importer } or null (not imported, no copy, or the section is there).
+ * WHY: the always-loaded file then lacks the rules, and they came back only after the first compaction.
+ * Friction: none; ravenseat doctor shows one WARN with the fix, 0 tokens, stops nothing. No settings row: a doctor row.
+ */
+function rulesMissing(target) {
+  const read = (name) => {
+    try {
+      return fs.readFileSync(path.join(target, name), 'utf8');
+    } catch {
+      return null;
+    }
+  };
+  const importer = ['CLAUDE.md', 'CLAUDE.local.md'].find((n) => (read(n) ?? '').split(/\r?\n/).some((l) => l.trim() === '@CLAUDE.queue.md'));
+  const copy = importer ? read('CLAUDE.queue.md') : null;
+  if (copy == null || require('./contextGuard.js').orchestratorRules(copy)) return null;
+  return { importer };
+}
+
+const RULES_FIX =
+  'ravenseat setup --settings brings a copy you never edited up to the plugin; an edited one: ravenseat setup --update --dry, ' +
+  'then ravenseat setup --update (your edits kept), then commit CLAUDE.queue.md.';
+
 /** One sentence about the copies, or null when they match. The mission template comes first: it changes what agents do. */
 function staleMessage(s) {
   if (!s || (!s.changed.length && !s.missing.length)) return null;
@@ -97,4 +161,4 @@ function staleStatusLines(pluginRoot, target) {
   return out;
 }
 
-module.exports = { pluginVersion, staleFiles, staleMessage, staleStatusLines, STALE_FIX, MISSION };
+module.exports = { pluginVersion, staleFiles, editedCopies, rulesMissing, RULES_FIX, staleMessage, staleStatusLines, STALE_FIX, MISSION };

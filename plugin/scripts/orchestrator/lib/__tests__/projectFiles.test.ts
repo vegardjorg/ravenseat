@@ -59,6 +59,21 @@ describe('staleFiles', () => {
     expect(PF.STALE_FIX).toMatch(/edits .* lost/);
     expect(PF.STALE_FIX).toMatch(/commit/);
   });
+  // IN-21 #2: the copies setup --settings will not update itself (the owner edited them, or no base was recorded).
+  it('editedCopies names edited copies and copies without a base, never an unedited one', () => {
+    const { plugin, project } = pair();
+    const data = path.join(project, 'scripts', '.queue');
+    put(data, 'setup-base/CLAUDE.queue.md', 'old rules\n');
+    put(project, 'CLAUDE.queue.md', 'old rules\n'); // unedited: setup updates it
+    put(data, 'setup-base/docs/queue/guide.md', 'old guide\n');
+    put(project, 'docs/queue/guide.md', 'old guide\nmine\n'); // edited, and the plugin moved on
+    put(project, 'docs/queue/mission-template.md', 'no base\n'); // no base recorded
+    expect(PF.editedCopies(plugin, project, data)).toEqual(['docs/queue/guide.md', 'docs/queue/mission-template.md']);
+    // olderOnly leaves out a copy with only the owner's edits (the plugin text is still its base).
+    put(data, 'setup-base/docs/queue/guide.md', 'new guide\n');
+    expect(PF.editedCopies(plugin, project, data, { olderOnly: true })).toEqual(['docs/queue/mission-template.md']);
+    expect(PF.editedCopies(plugin, project, data)).toEqual(['docs/queue/guide.md', 'docs/queue/mission-template.md']);
+  });
   it('other files differing and new files missing are named too', () => {
     const { plugin, project } = pair();
     put(project, 'docs/queue/guide.md', 'old guide\n');
@@ -124,6 +139,29 @@ describe('through the commands', () => {
     expect(status?.status).toBe('WARN');
     expect(status?.message).toContain('0.0.1');
     expect(status?.fix).toContain('ravenseat setup --settings');
+  });
+  // IN-21 #3: an imported CLAUDE.queue.md from before IN-17 has no rule block, and the rules came back only after the
+  // first compaction (the plugin's copy). Doctor warns with the fix; a project that does not import the file is quiet.
+  it('rulesMissing and ravenseat doctor: an imported CLAUDE.queue.md without the orchestrator rules is a WARN', () => {
+    const root = project();
+    put(root, 'CLAUDE.queue.md', '# Queue\n\nold rules only\n');
+    expect(PF.rulesMissing(root)).toBeNull();
+    put(root, 'CLAUDE.md', 'Mine\n\n@CLAUDE.queue.md\n');
+    expect(PF.rulesMissing(root)).toEqual({ importer: 'CLAUDE.md' });
+    const data = path.join(root, 'data');
+    put(data, 'queue.json', JSON.stringify({ tasks: [], projects: {} }));
+    put(root, 'queue.config.json', JSON.stringify({ baseBranch: 'main' }));
+    const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), 'doctor', '--json'], {
+      encoding: 'utf8',
+      env: { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: data, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_GIT: root },
+    });
+    const checks = JSON.parse(r.stdout).checks as { name: string; status: string; message: string; fix?: string }[];
+    const rules = checks.find((c) => c.name === 'project files' && /Orchestrator rules/.test(c.message));
+    expect(rules?.status).toBe('WARN');
+    expect(rules?.fix).toContain('ravenseat setup --update --dry');
+    // The plugin's own file has the block, so a current copy is quiet.
+    put(root, 'CLAUDE.queue.md', fs.readFileSync(path.join(PLUGIN, 'CLAUDE.queue.md'), 'utf8'));
+    expect(PF.rulesMissing(root)).toBeNull();
   });
   it('ravenseat setup names a kept file that differs, and says nothing about it after --overwrite', () => {
     const root = project();

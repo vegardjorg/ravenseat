@@ -48,7 +48,7 @@ export function setupData(ctx) {
     } catch {
       how = null; // error-ignored: the plain steps
     }
-    return { mode: src.mode, version, how };
+    return { mode: src.mode, version, how, pluginRoot: src.pluginRoot };
   })();
   const UPDATE_CACHE = path.join(REAL.FOLDER, 'update-check.json');
   const SETUP_RECORD = path.join(REAL.FOLDER, 'setup.json');
@@ -76,6 +76,8 @@ export function setupData(ctx) {
       setupVersion: U.readSetupRecord(fs, SETUP_RECORD),
       projectFolder: MAIN_TREE,
       how: INSTALL.how,
+      // IN-21: the copies the owner edited, read only when the steps are built (lib/projectFiles.js editedCopies).
+      edited: () => (INSTALL.pluginRoot ? require('../../lib/projectFiles.js').editedCopies(INSTALL.pluginRoot, MAIN_TREE, REAL.FOLDER) : []),
       // The version closed on the board or with `ravenseat update dismiss` (the same file as the cache).
       dismissed: U.dismissedVersion(fs, UPDATE_CACHE),
     });

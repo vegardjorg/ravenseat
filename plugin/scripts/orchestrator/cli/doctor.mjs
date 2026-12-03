@@ -579,6 +579,10 @@ function checkProjectFiles() {
   const message = PF.staleMessage(stale);
   // Only the mission template changes what agents do; the rest is reading matter, and a file that is merely new is added by ravenseat setup.
   if (message) out.push((stale.mission ? warn : info)('project files', message, stale.changed.length ? PF.STALE_FIX : 'ravenseat setup adds the new files and keeps the rest'));
+  // IN-21: the imported CLAUDE.queue.md has no orchestrator rule block (lib/projectFiles.js rulesMissing).
+  const noRules = PF.rulesMissing(MAIN_TREE);
+  if (noRules)
+    out.push(warn('project files', `CLAUDE.queue.md (imported by ${noRules.importer}) has no "Orchestrator rules" section, so the orchestrator starts without those rules until the first compaction`, PF.RULES_FIX));
   for (const s of PF.staleStatusLines(plugin, MAIN_TREE))
     out.push(warn('project files', `the status line in ${s.file} runs plugin version ${s.version}, not ${PF.pluginVersion(plugin)}`, 'ravenseat setup --settings'));
   return out;

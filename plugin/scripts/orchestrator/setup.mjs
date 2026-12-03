@@ -19,6 +19,8 @@
 //      the gates and the areas still on the example's values get the project's own (fillExampleFields).
 //   2. <plugin>/docs/*.md -> docs/queue/ (the mission template there is the project's own copy and may be edited).
 //   3. CLAUDE.queue.md (the queue's rules for Claude), when missing.
+//   2-3: an existing copy that still equals its base (nobody edited it) gets the plugin's new text, one line per file;
+//   an edited copy, or one with no base, is kept and named with --update (refreshCopy, IN-21). --record does the same.
 //   4. .gitignore: the data folder (the configured dataFolder and timeLog too), the agents' worktrees, the personal
 //      settings and local secret files (requiredIgnores). A line whose path the project's own rules already ignore is
 //      not added (alreadyIgnored, git check-ignore).
@@ -219,6 +221,61 @@ export function gitPrechecks(target) {
   };
 }
 
+/** The project copies setup manages, as [plugin file, project file]: docs/*.md to docs/queue/, then CLAUDE.queue.md. */
+export function copyPairs(target) {
+  const docs = fs.readdirSync(path.join(PLUGIN_ROOT, 'docs')).filter((f) => f.endsWith('.md')).sort();
+  return [
+    ...docs.map((f) => [path.join(PLUGIN_ROOT, 'docs', f), path.join(target, 'docs', 'queue', f)]),
+    [path.join(PLUGIN_ROOT, 'CLAUDE.queue.md'), path.join(target, 'CLAUDE.queue.md')],
+  ];
+}
+
+/**
+ * IN-21: one existing project copy against the plugin's text, outside --update. A copy that still equals the base (the
+ * plugin text setup last wrote, lib/setupMerge.js) is replaced with the plugin's text and its base moves on; the same
+ * text only records the base; anything else (the owner's edits, or no base recorded, as in installs from before bases
+ * were kept) is 'edited' and never touched. `dry` writes nothing.
+ * WHY: after a plugin update the old CLAUDE.queue.md and docs/queue/* stayed, so the always-loaded rules lacked the
+ * newest blocks until the first compaction, and only --update (which nothing told the owner to run) brought them.
+ * Friction: none. A copy nobody edited has nothing to lose, it is said in one line per file, and an edited one is only
+ * named (with ravenseat setup --update --dry, then --update). On, with no settings row: it is part of setup's own copy
+ * step, which already keeps or writes these files.
+ * @returns {'same'|'refreshed'|'edited'}
+ */
+export function refreshCopy(dataDir, name, to, text, dry) {
+  const SM = require('./lib/setupMerge.js');
+  const r = SM.threeWay({ local: fs.readFileSync(to, 'utf8'), base: SM.readBase(dataDir, name), upstream: text });
+  if (r.action === 'same') {
+    if (!dry) SM.writeBase(dataDir, name, text);
+    return 'same';
+  }
+  if (r.action !== 'update') return 'edited';
+  if (!dry) {
+    fs.writeFileSync(to, text);
+    SM.writeBase(dataDir, name, text);
+  }
+  return 'refreshed';
+}
+
+/** refreshCopy for every existing copy (the --record path, which copies nothing else). */
+export function refreshCopies(target, o = {}) {
+  const t = path.resolve(target);
+  const dataDir = path.dirname(setupRecordFile(t));
+  const out = { refreshed: [], edited: [] };
+  for (const [from, to] of copyPairs(t)) {
+    if (!fs.existsSync(to)) continue;
+    const name = path.relative(t, to).split(path.sep).join('/');
+    const r = refreshCopy(dataDir, name, to, fs.readFileSync(from, 'utf8'), o.dry);
+    if (r !== 'same') out[r].push(name);
+  }
+  return out;
+}
+
+/** The one line per copy refreshCopy brought up to the plugin's text. */
+export function refreshedLines(names, dry) {
+  return names.map((n) => `${dry ? 'would be ' : ''}updated ${n} (you had not edited it since setup wrote it; now the plugin's text)`);
+}
+
 /**
  * Sets up `target`. Returns a log { copied, replaced, skipped, notes, precheck } and writes nothing when `dry`.
  * @param {object} o
@@ -233,7 +290,7 @@ export function gitPrechecks(target) {
  * @param {(text: string) => string} [o.transformMd]  rewrites the Markdown on the way (install.mjs: ravenseat -> node form)
  */
 export function setupProject(o) {
-  const log = { copied: [], replaced: [], same: [], skipped: [], notes: [], updated: [], merged: [], ownEdits: [], conflicts: [], noBase: [], tips: [] };
+  const log = { copied: [], replaced: [], same: [], skipped: [], notes: [], updated: [], merged: [], ownEdits: [], conflicts: [], noBase: [], tips: [], refreshed: [], edited: [] };
   const t = path.resolve(o.target);
   // 0: the git prechecks come first, so the output names them before anything else (gitPrechecks).
   log.precheck = gitPrechecks(t);
@@ -276,8 +333,11 @@ export function setupProject(o) {
     const recordBase = managed ? recordBaseOf : () => {};
     if (fs.existsSync(to) && !overwrite) {
       if (o.update && managed) return void mergeCopy(to, text);
-      // The same content needs no update; recording it as the base lets a later --update tell edits apart.
-      if (SM.threeWay({ local: fs.readFileSync(to, 'utf8'), base: null, upstream: text }).action === 'same') recordBase(to, text);
+      if (!managed) return void log.skipped.push(rel(to));
+      // An unedited copy follows the plugin; the same content records its base; an edited one is kept (refreshCopy).
+      const r = refreshCopy(data, rel(to), to, text, o.dry);
+      if (r === 'refreshed') return void log.refreshed.push(rel(to));
+      if (r === 'edited') log.edited.push(rel(to));
       return void log.skipped.push(rel(to));
     }
     if (fs.existsSync(to)) {
@@ -340,9 +400,7 @@ export function setupProject(o) {
     const k = require('./lib/queueConfig.js').config({ root: t });
     return dataFolder ? { ...k, dataFolder, timeLog: `${dataFolder}/times.jsonl` } : k;
   };
-  for (const f of fs.readdirSync(path.join(PLUGIN_ROOT, 'docs')).filter((f) => f.endsWith('.md')).sort())
-    copy(path.join(PLUGIN_ROOT, 'docs', f), path.join(t, 'docs', 'queue', f));
-  copy(path.join(PLUGIN_ROOT, 'CLAUDE.queue.md'), path.join(t, 'CLAUDE.queue.md'));
+  for (const [from, to] of copyPairs(t)) copy(from, to);
 
   // 4: .gitignore: the fixed lines, the configured dataFolder and timeLog, the share pattern and the private paths
   // (requiredIgnores, through gitignoreEdit, which also takes out a line share on makes wrong).
@@ -823,6 +881,14 @@ export function mergeSettings(target, o = {}) {
   return [`${fileName}: ${changes.length ? changes.join('; ') : 'nothing to add'}`];
 }
 
+/** The NOTE about copies that still differ from the plugin (the edited ones), with the --update fix (lib/projectFiles.js). */
+function staleNote(target) {
+  const PF = require('./lib/projectFiles.js');
+  const stale = PF.staleFiles(PLUGIN_ROOT, target);
+  const message = PF.staleMessage(stale);
+  if (message) console.log(`  NOTE: ${message}.\n  ${stale.changed.length ? PF.STALE_FIX : 'Run ravenseat setup again to add the new files.'}`);
+}
+
 // ---- command line (not when imported by install.mjs) ----
 const started = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : '';
 const isMain =
@@ -858,6 +924,14 @@ if (isMain) {
       process.exit(2);
     }
     console.log(`${flags.has('--dry') ? '[DRY] ' : ''}${note}`);
+    // IN-21: the board's and the skill's last step also brings the unedited copies up to the plugin (refreshCopy).
+    const recTarget = i >= 0 ? path.resolve(args[i + 1]) : PRr.roots().main;
+    try {
+      for (const l of refreshedLines(refreshCopies(recTarget, { dry: flags.has('--dry') }).refreshed, flags.has('--dry'))) console.log(`  ${l}`);
+    } catch (e) {
+      console.log(`  project copies: not checked (${e.message})`);
+    }
+    staleNote(recTarget);
     process.exit(note.includes('could not write') ? 1 : 0);
   }
   // --settings local and --claude-md local: the personal files instead of the shared ones (setupProject).
@@ -919,6 +993,7 @@ if (isMain) {
     // error-ignored: the scope line is information only
   }
   console.log(`  copied: ${log.copied.join(', ') || '-'}`);
+  for (const l of refreshedLines(log.refreshed, flags.has('--dry'))) console.log(`  ${l}`);
   if (log.replaced.length) console.log(`  ${flags.has('--dry') ? 'would replace (new content)' : 'replaced'}: ${log.replaced.join(', ')}`);
   if (log.same.length) console.log(`  already up to date: ${log.same.length} file(s)`);
   if (log.skipped.length) console.log(`  kept (already there): ${log.skipped.join(', ')}`);
@@ -950,12 +1025,7 @@ if (isMain) {
   const freePct = process.platform === 'darwin' ? null : LSL.measure().freeMemoryPct;
   console.log(`  ${MA.setupLine({ ...MA.readMachine(), freePct, allSlotsPct })}`);
   // A kept copy may be older than the plugin: the mission every agent gets is built from it.
-  if (!flags.has('--overwrite') && !flags.has('--update')) {
-    const PF = require('./lib/projectFiles.js');
-    const stale = PF.staleFiles(PLUGIN_ROOT, target);
-    const message = PF.staleMessage(stale);
-    if (message) console.log(`  NOTE: ${message}.\n  ${stale.changed.length ? PF.STALE_FIX : 'Run ravenseat setup again to add the new files.'}`);
-  }
+  if (!flags.has('--overwrite') && !flags.has('--update')) staleNote(target);
   if (!flags.has('--dry')) {
     // A task that owns an uncommitted file is held back, and these are the files setup just wrote.
     const status = spawnSync('git', ['-C', target, 'status', '--porcelain'], { encoding: 'utf8' });

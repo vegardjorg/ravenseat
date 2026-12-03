@@ -247,8 +247,10 @@ variables ([orchestration](orchestration.md)).
 **After a plugin update.** Run `ravenseat setup --settings` (it refreshes the status line path) and `ravenseat doctor`. If you keep
 the settings in `.claude/settings.local.json` (an earlier `--settings local`, or the values already there), `--settings` writes
 there too and says so; the committed `.claude/settings.json` is not touched. The docs and
-the mission template in `docs/queue/` are your project's own copies, so an update leaves them as they are, and agents
-keep getting the old instructions. Doctor and setup name the ones that differ. `ravenseat setup --update` merges them three
+the mission template in `docs/queue/` are your project's own copies, so an update leaves them as they are. `ravenseat setup
+--settings` (and `setup --record`) brings a copy you never edited up to the plugin's text and says so per file; an edited
+one is kept, and doctor and setup name it. Doctor also warns when the imported `CLAUDE.queue.md` has no "Orchestrator
+rules" section. `ravenseat setup --update` merges the edited ones three
 ways: a copy you never edited takes the plugin's text, your own edits stay, and edits on both sides in different places are
 merged. An edit of yours and the plugin's in the same place is a conflict: the copy stays as it is, and the merge with markers
 is saved in `scripts/.queue/setup-merge/` for you. `--update --dry` shows it first. A copy from before setup recorded what it
