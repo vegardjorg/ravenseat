@@ -249,6 +249,20 @@ describe('loadAttribution and the LOAD line (FL-10)', () => {
     for (const l of line.split('\n')) expect(l.length).toBeLessThanOrEqual(110);
   });
 
+  it('a hint that fits the cause: one short clause, never a question (FL-10 item 2)', () => {
+    const out = at(2) as unknown as { hint: string };
+    const queue = at(30) as unknown as { hint: string };
+    const none = at(0) as unknown as { hint: string };
+    expect(out.hint).toBe('close other programs or wait');
+    expect(none.hint).toBe('close other programs or wait');
+    expect(queue.hint).toBe('wait for a track to finish');
+    for (const h of [out.hint, queue.hint]) expect(h).not.toContain('?');
+    const ls = LA.loadSlots({ maxSlots: 5, running: 2, load: { freeMemoryPct: 18, memGb: 32 }, hardMinFreeMemoryPct: 10, settings: S() });
+    const line = LA.loadLine(ls, 2)!;
+    expect(line).toContain('\n  Close other programs or wait.');
+    for (const l of line.split('\n')) expect(l.length).toBeLessThanOrEqual(110);
+  });
+
   it('the hard load guard ("THE MACHINE IS FULL") says whose load it is too, and not without the total memory', () => {
     const G = require('../queueLogic') as { loadGuard: (q: unknown, l: unknown) => { stop: boolean; message?: string } }; // eslint-disable-line @typescript-eslint/no-require-imports
     const q = {

@@ -98,7 +98,9 @@ function ramp(value, bad, good, floor, max) {
  * used the memory, blamed the tracks for load from other programs, and the owner corrected it five times in 15 minutes.
  * The owner needs one line that says which it is: wait for a track, or close a program.
  * @param {{ running?: number, freeMemoryPct?: number|null, memGb?: number|null, trackGb?: number|null }} x
- * @returns {{ queueGb: number, usedGb: number, mostly: 'queue'|'outside', text: string } | null}
+ * @returns {{ queueGb: number, usedGb: number, mostly: 'queue'|'outside', text: string, hint: string } | null}
+ *   hint: one short clause that fits the cause (never a question): mostly outside, close other programs or wait;
+ *   mostly the queue, wait for a track to finish.
  *   null when any figure is unknown (then the line stays as it was).
  */
 function loadAttribution({ running = 0, freeMemoryPct = null, memGb = null, trackGb = null } = {}) {
@@ -116,7 +118,8 @@ function loadAttribution({ running = 0, freeMemoryPct = null, memGb = null, trac
       ? `no queue track runs, so all ${usedGb} GB in use is outside the queue (estimate)`
       : `the queue's ${run} ${run === 1 ? 'track uses' : 'tracks use'} about ${queueGb} GB of ${usedGb} GB in use (estimate); ` +
         (mostly === 'queue' ? "most is the queue's" : 'most is outside the queue');
-  return { queueGb, usedGb, mostly, text };
+  const hint = mostly === 'queue' ? 'wait for a track to finish' : 'close other programs or wait';
+  return { queueGb, usedGb, mostly, text, hint };
 }
 
 /**
@@ -179,7 +182,7 @@ function loadSlots({ maxSlots, running = 0, load = null, hardMinFreeMemoryPct = 
   const per = trackGb === undefined ? require('./machineAdvice.js').TRACK_GB : trackGb;
   const who = by === 'memory' ? loadAttribution({ running: run, freeMemoryPct: free, memGb: load.memGb, trackGb: per }) : null;
   return {
-    ...(who ? { whose: who.text } : {}),
+    ...(who ? { whose: who.text, whoseHint: who.hint } : {}),
     active: true,
     slots,
     max,
@@ -203,7 +206,8 @@ function loadLine(ls, running = 0) {
   const MA = require('./machineAdvice.js');
   const extra = ls.by === 'cpu' ? MA.nowLines('allSlotsCpuPct', running, 'CPU') : MA.nowLines('allSlotsFreeMemoryPct', running);
   // FL-10: whose load it is, on its own line so `show`'s 110-character cut keeps it whole.
-  const whose = ls.whose ? [`Whose: ${ls.whose}.`] : [];
+  const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+  const whose = ls.whose ? [`Whose: ${ls.whose}.`, ...(ls.whoseHint ? [`${cap(ls.whoseHint)}.`] : [])] : [];
   return [`LOAD: ${ls.reason}. Fewer tracks start until the load goes down.`, ...[...extra, ...whose].map((l) => `  ${l}`)].join('\n');
 }
 

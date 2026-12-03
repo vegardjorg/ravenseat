@@ -160,6 +160,6 @@ function nowLine(free, capacity) {
   if (guard.stop) return `0 new tracks (${M.NOW_WORDS}): ${guard.reasons.join(', ')}; ${M.memoryNote('minFreeMemoryPct', running)}.`;
   const ls = L.loadSlotsFor(queue, load);
   if (!ls.limited) return `${ls.max} of ${ls.max} slots (${M.NOW_WORDS}): free memory ${free} %.`;
-  const whose = ls.whose ? ` Whose: ${ls.whose}.` : '';
+  const whose = ls.whose ? ` Whose: ${ls.whose}: ${ls.whoseHint}.` : '';
   return `${ls.reason} (${M.NOW_WORDS}); ${ls.by === 'cpu' ? 'other programs use the CPU' : M.memoryNote('allSlotsFreeMemoryPct', running)}.${whose}`;
 }
