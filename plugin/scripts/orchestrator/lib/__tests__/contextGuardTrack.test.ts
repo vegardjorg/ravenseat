@@ -36,6 +36,7 @@ const KV = require('../contextGuard') as {
     n: number | null;
     orchestrator: boolean;
     threshold?: number;
+    mode?: 'auto' | 'manual';
   }) => null | { systemMessage: string };
   hasEndLine: (a: { lastMessage?: string | null; text?: string | null }) => boolean;
   assessEndGate: (a: {
@@ -122,6 +123,10 @@ describe('pause words and pause advice', () => {
     expect(KV.pauseAdvice({ prompt: 'pause', n: 150_000, orchestrator: true })).toBeNull();
     expect(KV.pauseAdvice({ prompt: 'pause', n: 300_000, orchestrator: false })).toBeNull();
     expect(KV.pauseAdvice({ prompt: 'pause', n: null, orchestrator: true })).toBeNull();
+  });
+  it('auto compact mode gives no tip (never mention context size or compaction to the owner); manual keeps it (FL-7)', () => {
+    expect(KV.pauseAdvice({ prompt: 'pause', n: 151_000, orchestrator: true, mode: 'auto' })).toBeNull();
+    expect(KV.pauseAdvice({ prompt: 'pause', n: 151_000, orchestrator: true, mode: 'manual' })?.systemMessage).toBe(KV.PAUSE_TIP);
   });
   it('the tip names both cache lifetimes: 1 h on a subscription main session, 5 min otherwise', () => {
     expect(KV.PAUSE_TIP).toMatch(/1 h/);

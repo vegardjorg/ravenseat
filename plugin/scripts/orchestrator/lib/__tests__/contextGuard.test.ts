@@ -994,17 +994,20 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
 
   it('pause advice: for the orchestrator over 150k, never block, not for "pauseButton"', () => {
     expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']).code).toBe(0);
+    // The compact mode is auto by default: never a word to the owner about context size or compaction (FL-7), so no
+    // tip, and the notice above its limit shows the owner nothing either; the model's part of it is there.
+    expect(hook('s1', 200_000, 'I have to go, back later')).toBeNull();
+    const v = hook('s1', 260_000, 'taking a break');
+    expect(v.systemMessage ?? '').not.toMatch(/Context about/);
+    expect(v.systemMessage ?? '').not.toContain('/compact before the break');
+    expect(v.hookSpecificOutput.additionalContext).toMatch(/about 260k tokens/);
+    // Manual mode keeps the tip.
+    expect(run('queue.mjs', ['limit', 'autocompact', 'manual']).code).toBe(0);
     const out = hook('s1', 200_000, 'I have to go, back later');
     expect(out).not.toHaveProperty('decision');
     expect(out.systemMessage).toContain('/compact before the break');
     expect(hook('s1', 200_000, 'Add a pauseButton to the board')).toBeNull();
     expect(hook('s1', 120_000, 'pause now')).toBeNull(); // below 150k
-    // Above the notice limit the advice stays. The compact mode is auto by default, so the notice itself shows the owner
-    // nothing (IN-20 FL-7); the model's part of it is there.
-    const v = hook('s1', 260_000, 'taking a break');
-    expect(v.systemMessage).not.toMatch(/Context about/);
-    expect(v.hookSpecificOutput.additionalContext).toMatch(/about 260k tokens/);
-    expect(v.systemMessage).toContain('/compact before the break');
     // Not the orchestrator: no advice.
     expect(hook('s9', 200_000, 'pause', false)).toBeNull();
   });

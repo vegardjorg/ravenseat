@@ -293,11 +293,15 @@ async function main() {
     }
   }
   // Pause advice: the owner says they are leaving, and the orchestrator session is over 150k. Advice only, never block.
+  // The compact mode (FL-7): in auto mode the tip is never given. queue.json is read only when the tip would be given
+  // (orchestrator, a pause message), not on every message.
+  const pausePrompt = String(input.prompt || '');
   const pause = KV.pauseAdvice({
-    prompt: String(input.prompt || ''),
+    prompt: pausePrompt,
     n,
     orchestrator: bind.orchestrator,
     threshold: Number(process.env.CONTEXT_PAUSE) || KV.PAUSE_THRESHOLD,
+    mode: bind.orchestrator && KV.isPauseMessage(pausePrompt) ? KV.compactMode(readJson(QUEUE_FILE)) : 'manual',
   });
   // The instruction notice goes to the owner only (systemMessage); an error in it must never take down the context guard.
   let instructions = null;
