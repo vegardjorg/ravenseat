@@ -27,7 +27,9 @@ const CHECK_JS =
 
 // The budget: the count after TT-3 (48 on 2026-11-21: 31 in queue.mjs, 14 in gates.mjs, the runner's merge and the
 // child queue.mjs's `set done`) plus a small margin for a platform difference. Raise it only for a call the merge needs.
-const BUDGET = 52;
+// 54 (2026-12-03): the held-push line after a merge (IN-20 FL-4) counts the unpushed commits with one git call; CI on
+// Windows counted 53 against 52.
+const BUDGET = 54;
 
 // One line per git child process: the script that started it and the subcommand. Patches the exported functions
 // (execFileSync and execSync call the module's own spawnSync, so nothing is counted twice).
