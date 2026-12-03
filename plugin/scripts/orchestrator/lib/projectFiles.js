@@ -2,7 +2,8 @@
 // lib/projectFiles.js: what a plugin update leaves behind in a project.
 //
 // ravenseat setup copies the docs and the mission template to docs/queue/ and CLAUDE.queue.md. Those are the project's own copies
-// (they may be edited), so a plugin update does not touch them, and ravenseat setup keeps them. The mission every agent gets is
+// (they may be edited), so a plugin update does not touch them; ravenseat setup updates only a copy nobody edited
+// (setup.mjs refreshCopy, IN-21) and keeps the rest. The mission every agent gets is
 // built from the copy, so an old copy gives agents old instructions without any error. The same goes for a status line
 // path with the old version in it. This file only compares and words it: ravenseat doctor, ravenseat setup and ravenseat receive say it, and
 // the owner decides, since replacing a copy loses any edits in it.

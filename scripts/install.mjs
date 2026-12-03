@@ -133,7 +133,7 @@ const project = setupProject({
   transformMd: vendoredCommands,
 });
 log.copied.push(...project.copied);
-log.replaced.push(...project.replaced);
+log.replaced.push(...project.replaced, ...project.refreshed);
 log.skippedOver.push(...project.skipped);
 
 // ---- Summary ----

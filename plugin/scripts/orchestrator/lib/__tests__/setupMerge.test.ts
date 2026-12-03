@@ -123,6 +123,71 @@ describe('setup --update in a project', () => {
     expect(both.status).toBe(2);
   });
 
+  // IN-21 #1: a plain setup (--settings, the step after a plugin update) and --record bring an unedited copy up to the
+  // plugin's text, so the always-loaded CLAUDE.queue.md does not keep old rules until the owner finds --update.
+  it('plain setup updates an unedited old copy and says so; the base moves on', () => {
+    setupProject({ target });
+    fs.writeFileSync(copy(), 'old text\n');
+    fs.writeFileSync(base(), 'old text\n');
+    const log = setupProject({ target, settings: true });
+    expect(log.refreshed).toEqual(['CLAUDE.queue.md']);
+    expect(fs.readFileSync(copy(), 'utf8')).toBe(plugin());
+    expect(fs.readFileSync(base(), 'utf8')).toBe(plugin());
+  });
+
+  it('plain setup never touches an edited copy, and names it', () => {
+    setupProject({ target });
+    fs.writeFileSync(base(), 'old text\n');
+    fs.writeFileSync(copy(), 'old text\nOur own rule.\n');
+    const log = setupProject({ target });
+    expect(log.refreshed).toEqual([]);
+    expect(log.edited).toEqual(['CLAUDE.queue.md']);
+    expect(fs.readFileSync(copy(), 'utf8')).toBe('old text\nOur own rule.\n');
+    expect(fs.readFileSync(base(), 'utf8')).toBe('old text\n');
+  });
+
+  it('plain setup treats a copy without a recorded base as edited', () => {
+    setupProject({ target });
+    fs.writeFileSync(copy(), 'from before bases were kept\n');
+    fs.rmSync(base());
+    const log = setupProject({ target });
+    expect(log.edited).toEqual(['CLAUDE.queue.md']);
+    expect(fs.readFileSync(copy(), 'utf8')).toBe('from before bases were kept\n');
+    expect(fs.existsSync(base())).toBe(false);
+  });
+
+  it('plain setup --dry names the unedited copy and writes nothing', () => {
+    setupProject({ target });
+    fs.writeFileSync(copy(), 'old text\n');
+    fs.writeFileSync(base(), 'old text\n');
+    const log = setupProject({ target, dry: true });
+    expect(log.refreshed).toEqual(['CLAUDE.queue.md']);
+    expect(fs.readFileSync(copy(), 'utf8')).toBe('old text\n');
+    expect(fs.readFileSync(base(), 'utf8')).toBe('old text\n');
+  });
+
+  it('the command line: plain setup and --record say one line per updated copy and name the edited ones', () => {
+    setupProject({ target });
+    const SETUP = path.resolve(__dirname, '..', '..', 'setup.mjs');
+    const env = { ...process.env } as NodeJS.ProcessEnv;
+    delete env.QUEUE_FOLDER;
+    const queueMd = path.join(target, 'docs', 'queue', 'queue.md');
+    const queueBase = path.join(target, 'scripts', '.queue', 'setup-base', 'docs', 'queue', 'queue.md');
+    for (const args of [['--dry'], ['--record']]) {
+      fs.writeFileSync(copy(), 'old text\n');
+      fs.writeFileSync(base(), 'old text\n');
+      fs.writeFileSync(queueBase, 'old queue\n');
+      fs.writeFileSync(queueMd, 'old queue\nmine\n');
+      const r = spawnSync(process.execPath, [SETUP, ...args, '--target', target], { encoding: 'utf8', env });
+      expect(r.stdout).toMatch(/updated CLAUDE\.queue\.md \(you had not edited it/);
+      expect(r.stdout).toContain('docs/queue/queue.md');
+      expect(r.stdout).toContain('ravenseat setup --update --dry');
+      expect(fs.readFileSync(queueMd, 'utf8')).toBe('old queue\nmine\n');
+    }
+    // --record wrote the unedited copy; the dry run before it did not.
+    expect(fs.readFileSync(copy(), 'utf8')).toBe(plugin());
+  });
+
   it('a copy without a recorded base is never touched by --update, and --dry writes nothing', () => {
     setupProject({ target });
     fs.writeFileSync(copy(), 'from before bases were kept\n');
