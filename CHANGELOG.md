@@ -164,6 +164,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The done command can be switched off for every task at once (receive and merge say it was skipped).** `doneCheck.enabled` `true`; off is a weakened guard.
 - **The start rule that holds back a task owning a file uncommitted in the main tree can be switched off (next, fill and start).** `start.uncommittedCheck` `true`.
 ### Changed
+- **The SIGNALS line says what counted as an owner question (text under the report's "Owner questions" heading against ownerQuestions=<n> on the RESULT line) and where "Decided for you" is (`decide --today`, the board Decisions tab) (IN-12).** No setting: text.
 - **The light review line at receive says what VERIFIED needs (a passing quick gate or done command), what AUDITED holds back (board badge, push question) and that /ravenseat:kickstart is the way there (IN-12).** No setting: text.
 - **`review-item --batch` to an existing review-rest task writes the findings into its mission (a mission file still gets a bonus line), and the title says "N deferred finding(s)" (IN-10c).** No setting.
 - **`review-item --commit` accepts a fix in another file with evidence (a docs change for a docs finding, a file the finding names, the key in the commit message) or `--fixed-elsewhere "<why>"`, logged as fixed (IN-10c).** No setting: the plain refusal stays.

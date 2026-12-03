@@ -147,7 +147,11 @@ describe('unstated choices', () => {
 
   it('owner question text with ownerQuestions=0', () => {
     const r = DS.detect({ diff: '', report: { questionText: 'Which library?', ownerQuestions: 0 } });
-    expect(r.signals.map((s: any) => [s.category, s.what])).toEqual([['unstated', 'owner questions written, but ownerQuestions=0']]);
+    // IN-12 #4: what counted as an owner question, in plain words.
+    expect(r.signals.map((s: any) => [s.category, s.what])).toEqual([
+      ['unstated', 'the report has text under an "Owner questions" heading, but its RESULT line says ownerQuestions=0'],
+    ]);
+    expect(r.signals[0].what.length).toBeLessThanOrEqual(DS.WHAT_MAX);
     expect(kinds(DS.detect({ diff: '', report: { questionText: 'Which library?', ownerQuestions: 1 } }))).toEqual([]);
   });
 });
@@ -212,7 +216,7 @@ describe('record, row and line', () => {
   it('one receive line, which says it never stops', () => {
     const rec = DS.record(DS.detect({ diff: pkgDiff }), { tip: 'a', at: 'b' });
     expect(DS.receiveLine('T-1', rec)).toBe(
-      'SIGNALS: T-1: 2 new packages: date-fns, vitest. Not asked: new package. Shown in Decided for you; never a stop.',
+      'SIGNALS: T-1: 2 new packages: date-fns, vitest. Not asked: new package. Shown under "Decided for you" in `ravenseat decide --today` and in the board Decisions tab; never a stop.',
     );
     expect(DS.receiveLine('T-1', null)).toBeNull();
   });

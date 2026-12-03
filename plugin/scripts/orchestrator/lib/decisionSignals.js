@@ -209,7 +209,13 @@ function detect({ diff = '', migrations = null, testPaths = [], read = null, set
   if (lines >= bigDiffLines && !assumptions.trim())
     signals.push({ category: 'unstated', what: `a big change (${lines} lines) with no Assumptions`, items: [] });
   if (questionText.trim() && !(Number(report?.ownerQuestions) > 0))
-    signals.push({ category: 'unstated', what: 'owner questions written, but ownerQuestions=0', items: [] });
+    // IN-12 #4: in plain words what counted (text under the report's "Owner questions" heading, lib/logic/results.js
+    // ownerQuestionSection) against which number (ownerQuestions=<n> on the RESULT line). At most WHAT_MAX characters.
+    signals.push({
+      category: 'unstated',
+      what: 'the report has text under an "Owner questions" heading, but its RESULT line says ownerQuestions=0',
+      items: [],
+    });
 
   for (const s of signals) {
     const words = WORDS[s.category];
@@ -259,7 +265,8 @@ function receiveLine(id, rec) {
   if (!rec?.signals?.length) return null;
   const what = rec.signals.map((s) => s.what).join('; ');
   const notAsked = rec.not_asked?.length ? ` Not asked: ${rec.not_asked.map(lower).join(', ')}.` : '';
-  return `SIGNALS: ${id}: ${what}.${notAsked} Shown in Decided for you; never a stop.`;
+  // IN-12 #4: where "Decided for you" is, so the owner can find it (cli/decide.mjs and the board's Decisions room).
+  return `SIGNALS: ${id}: ${what}.${notAsked} Shown under "Decided for you" in \`ravenseat decide --today\` and in the board Decisions tab; never a stop.`;
 }
 
 module.exports = { DEFAULTS, ITEMS_MAX, ITEM_MAX, WHAT_MAX, LABELS, WORDS, parseFiles, detect, record, row, isNewDelivery, receiveLine };
