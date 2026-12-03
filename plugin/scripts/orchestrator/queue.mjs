@@ -330,7 +330,16 @@
 //        (closes one: fixed in a commit in baseBranch that changes the item's file, placed in an unfinished task or in the
 //         review-rest batch task, or rejected. mechanical and before-merge take only --commit or --reject. Each close
 //         writes a finding log row with the disposition. Refused inside a track worktree; logged, so undo takes it back.)
+//        A fix in another file closes it with evidence: a docs change for a finding that asks for docs, a file the
+//        finding text names, or the key in the commit message; otherwise --fixed-elsewhere "<one line why>" (logged as
+//        fixed, never rejected). Without any of these the plain refusal stays.
 //   node scripts/orchestrator/queue.mjs review-item <id> --defer-all-L   (every open deferrable LOW into one batch task)
+//   node scripts/orchestrator/queue.mjs review-item <id> --round <n> --commit <sha>
+//        (every open item of review round n that the commit fixed, one line each, the same checks as --commit; the ones
+//         it cannot close are named and stay open)
+//   node scripts/orchestrator/queue.mjs review-item <id> --map "<item>=<task>|batch|fixed:<sha>,..."
+//        (many items placed in one call: a task id as --task, batch as --batch, fixed:<sha> as --commit. All or
+//         nothing: an unknown item or task, or an item the target does not allow, changes nothing)
 //   node scripts/orchestrator/queue.mjs resume <id> [--reason fix|context] [--round N] [--findings-file <file>]
 //                                                [--from <reviewer,...>] [--answer "<text>"] [--new-agent] [--scratchpad <folder>]
 //        (--answer: the owner's answer to what the track asked; first in the brief, and kept as an addition to the mission.)
@@ -696,7 +705,9 @@
 //        (one new track: same class, never D+, same open owner question; content_min summed, value/migr_tens max,
 //         depends_on union minus the parts, ownership/requires/labels union, project/feature shared or the first,
 //         merged_from; mission file <dataFolder>/mission/<new-id>.md with the parts' missions in full; the parts
-//         cancelled with the remark "merged into <new-id>"; depends_on in other tasks repointed. All or nothing.)
+//         cancelled with the remark "merged into <new-id>"; depends_on in other tasks repointed. All or nothing.
+//         The parts' bonus findings go along: in the mission under each part, their files owned, 5 min each, counted
+//         in the default title, and the answer says "N bonuses taken along".)
 //   node scripts/orchestrator/queue.mjs batch pack --auto [--execute]   (proposals for the ready groups, with id <prefix>S<n>;
 //                                                                  --execute packs all of them in one write)
 //
