@@ -799,7 +799,8 @@
 //        [--search "..."] [--all] [--json]          (dropped ones are hidden without --all or --priority drop)
 //   node scripts/orchestrator/queue.mjs plan get <id|project|module> [--json]   (entries, sources, queue status, owner questions
 //                                                                             and copy line)
-//   node scripts/orchestrator/queue.mjs plan new --file <json> (one entry or a list)
+//   node scripts/orchestrator/queue.mjs plan new --file <json> [--asked-in-chat] (one entry or a list; --asked-in-chat
+//        records that the owner questions were asked in the chat, so a priority owner entry needs no linked question)
 //   node scripts/orchestrator/queue.mjs plan edit <id> [--field name=val ...] [--set '{"field":...}']   (null or name=
 //        removes the field)
 //        --skip-decision "<reason>" records that a large plan skips its decision section (decision_skip, lib/planGate.js);

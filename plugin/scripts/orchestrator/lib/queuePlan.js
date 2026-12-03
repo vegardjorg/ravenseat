@@ -100,6 +100,9 @@ const FIELD = [
   // The owner's recorded skip of the decision section (PG-3, lib/planGate.js): { reason, at, by }, set with
   // `plan edit <id> --skip-decision "<reason>"` and shown in `plan get`.
   'decision_skip',
+  // IN-12 #6: true when the owner questions behind a priority "owner" were asked in the chat (`plan new
+  // --asked-in-chat`); quiets "owner without a linked owner question", so the board does not ask the same thing twice.
+  'asked_in_chat',
 ];
 /** Fields the tool owns: cannot be set with `plan new` or `plan edit` (inbox can only be removed, with null). */
 const TOOL_FIELD = new Set(['id', 'created', 'agent_boost', 'merged_from', 'finding', 'inbox', 'proposal', 'original_text']);
@@ -386,8 +389,9 @@ function validateEntry(entry, ctx = {}) {
     f('drop requires one sentence as the reason (drop_reason)');
   if (entry.priority !== 'drop' && entry.drop_reason != null)
     f('drop_reason is only used when priority is drop');
-  if (entry.priority === 'owner' && !(entry.ownerQuestions ?? []).length)
-    adv('owner without a linked owner question (ownerQuestions)');
+  if (entry.asked_in_chat != null && typeof entry.asked_in_chat !== 'boolean') f('asked_in_chat must be true or false');
+  if (entry.priority === 'owner' && !(entry.ownerQuestions ?? []).length && entry.asked_in_chat !== true)
+    adv('owner without a linked owner question (ownerQuestions; plan new --asked-in-chat when they were asked in the chat)');
   if (!SET_BY.includes(entry.priority_set_by))
     f(`priority_set_by must be ${SET_BY.join(' or ')}`);
   if (entry.priority_reason != null && typeof entry.priority_reason !== 'string')
@@ -1802,8 +1806,9 @@ function check(reg, queue, ctx = {}) {
       gaps.push({ id: p.id, reason: 'now without a category' });
     if (p.priority === 'owner') {
       const question = p.ownerQuestions ?? [];
-      if (!question.length) gaps.push({ id: p.id, reason: 'owner without a linked owner question' });
-      else if (question.every((s) => resolved.has(s)))
+      if (!question.length) {
+        if (p.asked_in_chat !== true) gaps.push({ id: p.id, reason: 'owner without a linked owner question' });
+      } else if (question.every((s) => resolved.has(s)))
         gaps.push({
           id: p.id,
           reason: `all the owner questions are resolved (${question.join(', ')}); set a new priority`,
