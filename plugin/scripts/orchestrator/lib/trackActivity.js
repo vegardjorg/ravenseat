@@ -149,4 +149,37 @@ function lastActivity({
   return best;
 }
 
-module.exports = { newestMtime, agentsByTask, transcriptsRoot, findTranscript, lastActivity, SKIP_DIRS };
+/**
+ * The running attempts whose agent is gone (IN-16, lib/logic/attempt.js goneAgent): per task in running or review, the
+ * current attempt after the rows, its agent's transcript (mtime and session), the agent's newest row, the sessions with a
+ * SessionEnd row and the orchestrator cursor. Read only; a source that cannot be read gives nothing, so nothing is said.
+ * @param {{ tasks: object[], rows: object[], cursor?: object|null, find: (agentId: string) => string|null,
+ *   sessionOf: (p: string) => string|null, now?: number, quietMin: number }} x
+ * @returns {{ id: string, attempt: string, agent: string|null, quietMs: number, sign: string }[]}
+ */
+function goneAttempts({ tasks, rows, cursor = null, find, sessionOf, now = Date.now(), quietMin }) {
+  const AT = require('./logic/attempt.js');
+  if (!(quietMin > 0)) return [];
+  const ended = (rows ?? []).filter((r) => r?.event === 'session' && r.trigger === 'end' && r.session_id).map((r) => r.session_id);
+  const out = [];
+  for (const o of tasks ?? []) {
+    if (!['running', 'review'].includes(o?.status) || o.cloud || !AT.hasOpen(o.attempts)) continue;
+    const x = AT.current({ attempts: AT.deriveRunning(o.attempts, rows ?? [], { taskId: o.id }).attempts });
+    if (x?.state !== 'running' || !x.session_id) continue;
+    let transcript = null;
+    try {
+      const p = find(x.session_id);
+      if (p) transcript = { session: sessionOf(p), mtimeMs: fs.statSync(p).mtimeMs };
+    } catch {
+      transcript = null; // error-ignored: no transcript known, nothing is said
+    }
+    const lastRowMs = (rows ?? [])
+      .filter((r) => r?.agent_id === x.session_id)
+      .reduce((m, r) => Math.max(m, Date.parse(r.time ?? '') || -Infinity), -Infinity);
+    const gone = AT.goneAgent({ attempt: x, transcript, lastRowMs, ended, cursor, now, quietMin });
+    if (gone) out.push({ id: o.id, attempt: x.id, ...gone });
+  }
+  return out;
+}
+
+module.exports = { newestMtime, agentsByTask, transcriptsRoot, findTranscript, lastActivity, goneAttempts, SKIP_DIRS };

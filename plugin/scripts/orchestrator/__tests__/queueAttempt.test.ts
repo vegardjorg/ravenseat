@@ -1520,3 +1520,73 @@ describe('test round 4, P1', () => {
     expect(p.run(['edit', 'A']).error + p.run(['edit', 'A']).out).toContain('Nothing changed: edit A needs');
   });
 });
+
+describe('the agent died with the app (IN-16)', () => {
+  const OLD = Date.now() - 3 * 3_600_000;
+  const OLD_ISO = new Date(OLD).toISOString();
+  /** A running attempt whose agent wrote its last row and transcript line three hours ago, in a worktree of its own. */
+  function died(p: ReturnType<typeof project>, sign: 'end' | 'cursor' | 'none') {
+    p.run(['start', 'A']);
+    p.branch('A');
+    const wt = p.worktree('A');
+    p.patch('A', (o) => {
+      o.attempts![0].reserved = new Date(OLD - 60_000).toISOString();
+      o.started = new Date(OLD - 60_000).toISOString();
+    });
+    const t = p.transcript('agent1', 'A');
+    fs.utimesSync(t, OLD / 1000, OLD / 1000);
+    const rows = [{ time: OLD_ISO, wave: 'queue', track: 'A', event: 'start', agent_id: 'agent1', agent_type: 'track' }];
+    if (sign === 'end') rows.push({ time: new Date(OLD + 60_000).toISOString(), event: 'session', session_id: 'session', trigger: 'end' } as never);
+    fs.appendFileSync(p.timeLog, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    if (sign === 'cursor')
+      fs.writeFileSync(
+        path.join(p.folder, 'orchestrator.json'),
+        JSON.stringify({ session: 'new', updated: new Date().toISOString(), event: 'pulse', session_id: 'other', session_id_time: Date.now() - 60_000 }),
+      );
+    return wt;
+  }
+  const takeover = (p: ReturnType<typeof project>) =>
+    spawnSync(process.execPath, [path.join(SCRIPTS, 'queue-takeover.mjs')], { encoding: 'utf8', env: p.env, cwd: p.folder }).stdout;
+
+  it('pulse-check and takeover say GONE, one line with the command, when its session ended', () => {
+    const p = project([task('A')]);
+    died(p, 'end');
+    const r = p.run(['pulse-check']);
+    expect(r.out).toMatch(/^GONE A: attempt a1's agent agent1 has written nothing for .+ and its session ended/m);
+    expect(r.out).toContain('Next: ravenseat resume A --reason context');
+    // GONE replaces the task's SILENT line.
+    expect(r.out).not.toMatch(/^SILENT A:/m);
+    expect(takeover(p)).toMatch(/GONE A: .*its session ended.*resume A --reason context/);
+    // Read only: the attempt is still running.
+    expect(p.find('A').attempts![0].state).not.toBe('ended');
+  });
+
+  it('and when a new session took over the queue after the agent went quiet', () => {
+    const p = project([task('A')]);
+    died(p, 'cursor');
+    expect(p.run(['pulse-check']).out).toMatch(/^GONE A: .*a new session took over the queue/m);
+  });
+
+  it('still working (a fresh transcript write) or no sign the session is over: no GONE line', () => {
+    const p = project([task('A')]);
+    died(p, 'end');
+    const t = path.join(p.folder, 'transcripts', 'session', 'subagents', 'agent-agent1.jsonl');
+    fs.utimesSync(t, new Date(), new Date());
+    expect(p.run(['pulse-check']).out).not.toMatch(/GONE/);
+    const q = project([task('A')]);
+    died(q, 'none');
+    expect(q.run(['pulse-check']).out).not.toMatch(/GONE/);
+    expect(takeover(q)).not.toMatch(/GONE/);
+  });
+
+  it('no transcript known: says nothing', () => {
+    const p = project([task('A')]);
+    died(p, 'end');
+    fs.rmSync(path.join(p.folder, 'transcripts'), { recursive: true, force: true });
+    // The attempt was synced to running already when the row was read with the transcript: keep it running in the file.
+    p.patch('A', (o) => {
+      Object.assign(o.attempts![0], { state: 'running', session_id: 'agent1', started: OLD_ISO });
+    });
+    expect(p.run(['pulse-check']).out).not.toMatch(/GONE/);
+  });
+});

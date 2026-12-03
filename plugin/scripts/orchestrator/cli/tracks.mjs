@@ -20,8 +20,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 import {
-  branchFor, CE, CONFIG, CLI, die, edit, FOLDER, G, GIT_ROOT, gitRead, HERE, L, LS, MAIN_TREE, measureLoadNow, MIGR, missionFile, read, require,
-  TIME_LOG, TK, val, values,
+  branchFor, CE, CONFIG, CLI, die, edit, FOLDER, G, GIT_ROOT, gitRead, HERE, L, LS, MAIN_TREE, measureLoadNow, MIGR, missionFile, read, readCursor,
+  require, TIME_LOG, TK, val, values,
 } from './context.mjs';
 import { missionLinkLines } from './taskLinksCheck.mjs';
 
@@ -585,6 +585,30 @@ export function syncAttempts(o, rows) {
 /** Would a new attempt be refused? The running attempt that blocks it, after the rows, or null. Changes nothing on disk. */
 export function runningAttempt(o, rows) {
   return AT.startBlock(AT.deriveRunning(o.attempts, rows, { taskId: o.id }).attempts);
+}
+/**
+ * The running attempts whose agent is gone (IN-16, lib/trackActivity.js goneAttempts): quiet for limits.silentMin and
+ * its session over. `rows` from attemptRows (read here when not given). Read only; an error gives an empty list.
+ */
+export function findGone(queue, tasks = queue?.tasks ?? [], rows = null) {
+  try {
+    const quietMin = L.silentMinFor(queue);
+    if (!(quietMin > 0)) return [];
+    const open = tasks.filter((o) => ['running', 'review'].includes(o?.status) && AT.hasOpen(o.attempts));
+    if (!open.length) return [];
+    // The session rows (SessionEnd) are in the same log; attemptRows reads from the oldest open reservation.
+    const list = rows ?? attemptRows(open);
+    return require('./lib/trackActivity.js').goneAttempts({
+      tasks: open,
+      rows: list,
+      cursor: readCursor(),
+      find: findTranscript,
+      sessionOf: (p) => CL.clientFor().transcripts.sessionOfTranscript(p),
+      quietMin,
+    });
+  } catch {
+    return []; // error-ignored: a warning that cannot be read is no warning
+  }
 }
 /**
  * Reserves the attempt for a start or a round on the task (the caller holds the lock; `rows` from attemptRows). The

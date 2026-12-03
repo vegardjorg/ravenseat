@@ -222,6 +222,42 @@ function close(attempts, { outcome, now }) {
 }
 
 /**
+ * Is a running attempt's agent gone (IN-16)? An agent dies with the app that ran it, and then writes no stop row, so its
+ * attempt stays running and blocks a new one. Gone takes BOTH of:
+ *   1. quiet: no transcript write and no time log row for `quietMin` minutes (the SILENT clock, limits.silentMin; there
+ *      is no second clock), and
+ *   2. a sign its session is over, where the queue can see one: a SessionEnd row for the session the transcript belongs
+ *      to (`ended`), or the orchestrator cursor bound to another session after the agent's last sign of life (the app
+ *      restarted and a new session took over).
+ * No transcript known, quiet off (0) or only one of the two: null, so nothing is said. Read only: never ends anything.
+ * Friction: none. A line in the pulse check and the takeover (0 tokens, never a stop), so on with no setting; it uses
+ * limits.silentMin, whose 0 turns it off with SILENT.
+ * @param {{ attempt: object|null, transcript: { session: string|null, mtimeMs: number|null }|null, lastRowMs?: number|null,
+ *   ended?: Iterable<string>, cursor?: { session_id?: string, session_id_time?: number }|null, now: number, quietMin: number }} x
+ * @returns {null | { agent: string|null, quietMs: number, sign: 'session-ended'|'new-session' }}
+ */
+function goneAgent({ attempt, transcript, lastRowMs = null, ended = [], cursor = null, now, quietMin }) {
+  if (attempt?.state !== 'running' || !(quietMin > 0) || !transcript?.session) return null;
+  const last = Math.max(Number(transcript.mtimeMs) || -Infinity, Number(lastRowMs) || -Infinity);
+  if (!Number.isFinite(last) || now - last < quietMin * 60_000) return null;
+  const base = { agent: attempt.session_id ?? null, quietMs: now - last };
+  if (new Set(ended).has(transcript.session)) return { ...base, sign: 'session-ended' };
+  const bound = cursor?.session_id;
+  if (bound && bound !== transcript.session && Number(cursor.session_id_time) > last) return { ...base, sign: 'new-session' };
+  return null;
+}
+
+/** The one line for a gone agent, with the command that recovers the track (`ravenseat` is the command word). */
+function goneLine(taskId, x, ravenseat, ageText) {
+  const why = x.sign === 'session-ended' ? 'its session ended' : 'a new session took over the queue';
+  return (
+    `GONE ${taskId}: attempt ${x.attempt}'s agent${x.agent ? ` ${x.agent}` : ''} has written nothing for ${ageText(x.quietMs)} ` +
+    `and ${why} (the app closed or restarted). Next: ${ravenseat} resume ${taskId} --reason context ` +
+    '(ends the attempt and saves uncommitted work as one WIP commit)'
+  );
+}
+
+/**
  * How a delivery ended, as receive saw it. A red check goes first; otherwise the RESULT status (a signal, not a verdict:
  * the evidence the attempt points to is the verdict). No RESULT line: receive only runs on a branch with commits.
  */
@@ -269,6 +305,8 @@ module.exports = {
   deriveRunning,
   relabelRows,
   close,
+  goneAgent,
+  goneLine,
   receiveOutcome,
   recordReceive,
 };

@@ -23,6 +23,8 @@ const AT = require('../logic/attempt.js') as {
   deriveRunning: (attempts: Attempt[] | undefined, rows: Row[], o: { taskId: string }) => { attempts: Attempt[]; changed: boolean };
   relabelRows: (rows: Row[], lookup: (agent: string) => string | null, o: { from: number }) => Row[];
   close: (attempts: Attempt[], o: Row) => { attempts?: Attempt[]; closed?: Attempt; error?: string };
+  goneAgent: (o: Row) => { agent: string | null; quietMs: number; sign: string } | null;
+  goneLine: (taskId: string, x: Row, ravenseat: string, ageText: (ms: number) => string) => string;
   receiveOutcome: (o: Row) => string;
   recordReceive: (attempts: Attempt[] | undefined, o: Row) => Attempt[] | undefined;
 };
@@ -309,6 +311,42 @@ describe('findTrackReport and the attempt folder', () => {
       expect(r.report?.round).toBe(1);
       expect(r.nextRound).toBe(2);
     }
+  });
+});
+
+describe('goneAgent: the agent died with the app (IN-16)', () => {
+  const NOW = Date.parse('2026-11-03T12:00:00.000Z');
+  const OLD = NOW - 60 * 60_000; // an hour quiet, over the 20 min SILENT clock
+  const running = { id: 'a1', state: 'running', round: 0, session_id: 'agent1' } as Attempt;
+  const quiet = { session: 'sess1', mtimeMs: OLD };
+
+  it('gone: quiet and its session ended, or quiet and another session bound the cursor since', () => {
+    const ended = AT.goneAgent({ attempt: running, transcript: quiet, lastRowMs: OLD, ended: ['sess1'], now: NOW, quietMin: 20 });
+    expect(ended).toMatchObject({ agent: 'agent1', sign: 'session-ended', quietMs: 60 * 60_000 });
+    const replaced = AT.goneAgent({
+      attempt: running, transcript: quiet, lastRowMs: OLD, cursor: { session_id: 'sess2', session_id_time: OLD + 60_000 }, now: NOW, quietMin: 20,
+    });
+    expect(replaced).toMatchObject({ sign: 'new-session' });
+    const line = AT.goneLine('A', { attempt: 'a1', ...ended! }, 'ravenseat', () => '1 h');
+    expect(line).toMatch(/^GONE A: attempt a1's agent agent1 has written nothing for 1 h and its session ended/);
+    expect(line).toContain('Next: ravenseat resume A --reason context');
+  });
+
+  it('still working: a recent transcript write or row, or no sign the session is over, says nothing', () => {
+    expect(AT.goneAgent({ attempt: running, transcript: { session: 'sess1', mtimeMs: NOW - 60_000 }, ended: ['sess1'], now: NOW, quietMin: 20 })).toBeNull();
+    expect(AT.goneAgent({ attempt: running, transcript: quiet, lastRowMs: NOW - 60_000, ended: ['sess1'], now: NOW, quietMin: 20 })).toBeNull();
+    // Quiet, but its own session is still the bound one and has not ended: SILENT's business, not GONE.
+    expect(AT.goneAgent({ attempt: running, transcript: quiet, cursor: { session_id: 'sess1', session_id_time: NOW }, now: NOW, quietMin: 20 })).toBeNull();
+    // Another session bound the cursor BEFORE the agent's last sign of life: the agent outlived it.
+    expect(AT.goneAgent({ attempt: running, transcript: quiet, cursor: { session_id: 'sess2', session_id_time: OLD - 60_000 }, now: NOW, quietMin: 20 })).toBeNull();
+    // Not running, or the clock off.
+    expect(AT.goneAgent({ attempt: { ...running, state: 'reserved' }, transcript: quiet, ended: ['sess1'], now: NOW, quietMin: 20 })).toBeNull();
+    expect(AT.goneAgent({ attempt: running, transcript: quiet, ended: ['sess1'], now: NOW, quietMin: 0 })).toBeNull();
+  });
+
+  it('no transcript known: says nothing', () => {
+    expect(AT.goneAgent({ attempt: running, transcript: null, lastRowMs: OLD, ended: ['sess1'], now: NOW, quietMin: 20 })).toBeNull();
+    expect(AT.goneAgent({ attempt: running, transcript: { session: null, mtimeMs: OLD }, ended: ['sess1'], now: NOW, quietMin: 20 })).toBeNull();
   });
 });
 
