@@ -6,6 +6,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **The LOAD line and the load guard say whose load it is: the queue's running tracks times about 0.7 GB per track (an estimate) against the memory in use, "most is outside the queue" or "most is the queue's", with no process listing.** Setting `loadGuard.labelOutside` (on).
+- **Under that line, a hint that fits the cause: "Close other programs or wait." when the load is mostly outside the queue, "Wait for a track to finish." when it is mostly the queue's.** Rides on `loadGuard.labelOutside`.
 - **Compaction is silent in compact mode auto: the orchestrator's context notice shows the owner nothing, and the notice, the compact text and the after-compact text tell the model to say nothing about context size, the handover or a new session.** No setting: follows `ravenseat compact auto|manual`.
 - **docs/queue.md "Plain phrases": "I'm leaving" (save the handover's Now, answer "all saved"), "back" (`ravenseat since` in at most 8 lines), "cut to n tracks" / "back to normal" (`limit maxConcurrent`), "stop new tasks" (`pause --drain`); one pointer line in CLAUDE.queue.md.** No setting: guidance.
 - **After a merge and in `orchestrator pulse` (push mode owner): one line `N commits held on <base>, not pushed (say "push" when ready)`, once per new base tip, never a question.** Setting `push.heldLine` (on).
@@ -222,6 +224,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Settings marks the command palette (`board.palette`) as having no effect while `board.shortcuts` is off.**
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
+- **In compact mode auto the pause advice no longer tells the orchestrator to run /compact before a break; manual mode keeps the tip.** No setting: follows `ravenseat compact auto|manual`.
 - **After a compaction the orchestrator gets the "Orchestrator rules" block back, read at run time from `CLAUDE.queue.md`, so the owner-question rule no longer drops out with the summarized skills.** No setting: inside the existing after-compact cap.
 - **The skills write `<dataFolder>` for the queue's files and explain it once at the top, so an agent never looks in `scripts/.queue/` when `dataFolder` says otherwise; a test keeps the literal path out.** Text only, no setting.
 - **parallel-wave, the queue skill and orchestration.md say owner questions never block: one chat line each (id, question, recommendation), a reminder at the end of every round, a free chat answer recorded with `resolve --by owner`, and the `/ravenseat:decide` dialog only on request or when nothing can run without the answer; a test keeps the sentence the same in all three.** Text only, no setting.
