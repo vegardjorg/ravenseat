@@ -1683,3 +1683,35 @@ describe('the agent died with the app (IN-16)', () => {
     expect(r.out).toMatch(/^UNCOMMITTED in .*wt-A: A\.txt/m);
   });
 });
+
+describe('receive: a worktree detached at the branch tip (IN-16)', () => {
+  const GREEN = { gates: { quick: ['node -e "process.exit(0)"'] } };
+
+  it('no worktree has the branch, one is detached at exactly its tip: receive uses it and says so in one line', () => {
+    const p = project([task('A')], GREEN);
+    p.run(['start', 'A']);
+    p.branch('A');
+    const wt = p.worktree('A');
+    p.g(['checkout', '-q', '--detach'], wt);
+    p.report('A', RESULT('A'));
+    const r = p.run(['receive', 'A']);
+    expect(r.code, r.error + r.out).toBe(0);
+    const told = r.out.split(/\r?\n/).filter((l) => /whose HEAD is detached at its tip/.test(l));
+    expect(told).toHaveLength(1);
+    expect(told[0]).toMatch(/^No worktree has queue\/A checked out; using .*wt-A/);
+    expect(p.find('A').gate_check).toMatchObject({ ok: true });
+  });
+
+  it('detached at another commit: the refusal stays', () => {
+    const p = project([task('A')], GREEN);
+    p.run(['start', 'A']);
+    p.branch('A');
+    const wt = p.worktree('A');
+    p.g(['checkout', '-q', '--detach', 'main'], wt);
+    p.report('A', RESULT('A'));
+    const r = p.run(['receive', 'A']);
+    expect(r.code).toBe(1);
+    expect(r.error).toMatch(/no worktree has queue\/A checked out/);
+    expect(r.out).not.toMatch(/whose HEAD is detached/);
+  });
+});
