@@ -76,6 +76,11 @@ function parseWiring(text) {
   for (const m of String(text ?? '').matchAll(LINE)) {
     const body = m[2].trim();
     if (!body || /^(none|n\/a|no|-)$/i.test(body)) continue;
+    // IN-12 #8: a sentence wrapped so a line starts with the word ("... not as a\nWIRE line, since ...") is prose: no
+    // " | " and a first word that is no path (no slash, no file extension). A path first still makes an item, so a
+    // malformed spec stops done instead of vanishing.
+    const first = body.split(/\s+/)[0].replace(/^`|`$/g, '');
+    if (!body.includes('|') && !/[\\/]/.test(first) && !/\.[A-Za-z][A-Za-z0-9]*$/.test(first)) continue;
     lines += 1;
     if (items.length >= MAX_ITEMS) continue;
     const bar = body.indexOf('|');
