@@ -40,7 +40,7 @@ export function installInfo() {
   try {
     const src = require('./lib/queueBoard.js').setupSources(HERE, MAIN_TREE, (f) => fs.existsSync(f));
     const file = src.manifest ?? path.join(HERE, 'ravenseat-version.json');
-    return { mode: src.mode, version: JSON.parse(fs.readFileSync(file, 'utf8')).version ?? null };
+    return { mode: src.mode, version: JSON.parse(fs.readFileSync(file, 'utf8')).version ?? null, pluginRoot: src.pluginRoot };
   } catch {
     return { mode: 'plugin', version: null };
   }

@@ -319,6 +319,24 @@
   }
 
   /**
+   * IN-21: the words for the project copies the owner edited (lib/projectFiles.js editedCopies): setup --settings keeps
+   * them, so they need setup --update. `edited` is a list or a function giving one (called only here, so the board
+   * reads the copies only when a step or line is shown). '' when there are none or the list cannot be read.
+   * WHY: after an update the always-loaded CLAUDE.queue.md kept old rules, and nothing named the command that merges it.
+   * Friction: none; a few words in a step that is already shown, 0 tokens, stops nothing. No settings row: it is text.
+   */
+  function editedTail(edited) {
+    let list = [];
+    try {
+      list = typeof edited === 'function' ? edited() : edited;
+    } catch {
+      list = [];
+    }
+    if (!Array.isArray(list) || !list.length) return '';
+    return `; the ones you edited (${list.join(', ')}) need ravenseat setup --update --dry, then ravenseat setup --update`;
+  }
+
+  /**
    * The steps to update, as { text, command } (command may be null). Plugin: claude plugin update, reload, setup.
    * Vendored: pull this repo and run the installer again (INSTALL.md).
    * @param {'plugin'|'vendored'} mode
@@ -326,10 +344,13 @@
    * @param {object|null} [how] where the plugin was read from (lib/pluginInstall.js updateHow, IN-4): a pin-local copy
    *   gets the refresh from the newer copy, a project or local install its own scope; null (a user install) keeps the text
    */
-  function steps(mode, projectFolder, how = null) {
+  function steps(mode, projectFolder, how = null, edited = null) {
     if (mode === 'plugin') {
       const reload = { text: 'Run /reload-plugins in Claude Code, or start a new session.', command: '/reload-plugins' };
-      const setup = { text: 'Refresh the project settings (the status line path holds the version). It also names the project files older than the plugin:', command: 'ravenseat setup --settings' };
+      const setup = {
+        text: `Refresh the project settings (the status line path holds the version). It also updates the project files you have not edited${editedTail(edited)}:`,
+        command: 'ravenseat setup --settings',
+      };
       if (how?.kind === 'pin-local' && how.refresh)
         return [
           { text: 'Get the new version: update the Ravenseat marketplace clone (or git pull in your own clone of the repo):', command: `claude plugin marketplace update ${MARKETPLACE}` },
@@ -354,10 +375,10 @@
    * The same news as the board's setup banner, for ravenseat show. Only when setup HAS been recorded and is older than the
    * running version: a project that never ran setup has not asked to hear about it on every show.
    */
-  function setupBehindLine({ mode, installed, setupVersion }) {
+  function setupBehindLine({ mode, installed, setupVersion, edited = null }) {
     if (!setupVersion) return null;
     if (notice({ mode, installed, setupVersion })?.setup !== 'run') return null;
-    return `Setup is behind: ravenseat ${installed} is installed, the project was set up for ravenseat ${setupVersion}. Run: ravenseat setup --settings`;
+    return `Setup is behind: ravenseat ${installed} is installed, the project was set up for ravenseat ${setupVersion}. Run: ravenseat setup --settings${editedTail(edited)}`;
   }
 
   /**
@@ -375,7 +396,7 @@
     const installed = parse(o.installed) ? String(o.installed) : null;
     let newVersion = null;
     if (installed && o.latest && compare(o.latest, installed) === 1)
-      newVersion = { latest: String(o.latest), changelog: CHANGELOG_URL, steps: steps(o.mode, o.projectFolder, o.how) };
+      newVersion = { latest: String(o.latest), changelog: CHANGELOG_URL, steps: steps(o.mode, o.projectFolder, o.how, o.edited) };
     // Setup: only for a plugin install (the vendored installer writes the settings itself). An older or missing record
     // means setup was not run after the update. A NEWER record means the plugin was updated and set up while this
     // board still runs the old version: then the board itself must be restarted.

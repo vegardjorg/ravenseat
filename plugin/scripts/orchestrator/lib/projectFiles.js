@@ -61,6 +61,44 @@ function staleFiles(pluginRoot, target) {
   return { version, changed, missing, mission: changed.includes(MISSION) };
 }
 
+/**
+ * IN-21: the project copies setup --settings will NOT bring up to the plugin itself (setup.mjs refreshCopy): the ones
+ * the owner edited since setup wrote them, and the ones with no recorded base (installs from before bases were kept).
+ * Those need `ravenseat setup --update`, so the update steps and the "setup is behind" line name them (queueUpdate.js).
+ * `olderOnly` leaves out a copy whose base is still the plugin's text (only the owner's edits, nothing to merge).
+ * Reads files only; an unreadable copy is left out. [] when nothing differs or the project is not set up.
+ * @param {string} dataDir the queue's data folder (where setup-base/ is)
+ * @returns {string[]}
+ */
+function editedCopies(pluginRoot, target, dataDir, o = {}) {
+  const SM = require('./setupMerge.js');
+  const out = [];
+  if (!fs.existsSync(path.join(target, 'docs', 'queue'))) return out;
+  let docs = [];
+  try {
+    docs = fs.readdirSync(path.join(pluginRoot, 'docs')).filter((x) => x.endsWith('.md')).sort();
+  } catch {
+    return out;
+  }
+  const pairs = [['CLAUDE.queue.md', 'CLAUDE.queue.md'], ...docs.map((f) => [`docs/${f}`, `docs/queue/${f}`])];
+  for (const [from, to] of pairs) {
+    try {
+      const copy = path.join(target, ...to.split('/'));
+      if (!fs.existsSync(copy)) continue;
+      const action = SM.threeWay({
+        local: fs.readFileSync(copy, 'utf8'),
+        base: SM.readBase(dataDir, to),
+        upstream: fs.readFileSync(path.join(pluginRoot, ...from.split('/')), 'utf8'),
+      }).action;
+      if (action === 'same' || action === 'update' || (o.olderOnly && action === 'own-edits')) continue;
+      out.push(to);
+    } catch {
+      /* unreadable: nothing to say about that file */
+    }
+  }
+  return out;
+}
+
 /** One sentence about the copies, or null when they match. The mission template comes first: it changes what agents do. */
 function staleMessage(s) {
   if (!s || (!s.changed.length && !s.missing.length)) return null;
@@ -98,4 +136,4 @@ function staleStatusLines(pluginRoot, target) {
   return out;
 }
 
-module.exports = { pluginVersion, staleFiles, staleMessage, staleStatusLines, STALE_FIX, MISSION };
+module.exports = { pluginVersion, staleFiles, editedCopies, staleMessage, staleStatusLines, STALE_FIX, MISSION };

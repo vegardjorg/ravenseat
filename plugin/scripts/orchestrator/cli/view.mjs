@@ -71,6 +71,8 @@ function setupBehindLine() {
       mode: inst.mode,
       installed: inst.version,
       setupVersion: U.readSetupRecord(fs, path.join(FOLDER, 'setup.json')),
+      // IN-21: edited copies older than the plugin need setup --update (read only when the line is shown).
+      edited: () => (inst.pluginRoot ? require('./lib/projectFiles.js').editedCopies(inst.pluginRoot, MAIN_TREE, FOLDER, { olderOnly: true }) : []),
     });
   } catch {
     return null;

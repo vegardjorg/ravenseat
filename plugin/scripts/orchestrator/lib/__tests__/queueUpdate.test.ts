@@ -160,6 +160,28 @@ describe('notice and visible', () => {
     for (const how of [null, undefined, { kind: 'user' }])
       expect(commands(how)).toEqual(['claude plugin update ravenseat@ravenseat', '/reload-plugins', 'ravenseat setup --settings']);
   });
+  // IN-21 #2: setup --settings updates the unedited copies itself; edited ones need setup --update, named in the same
+  // step (one step, not a new chain) in every plugin mode, and only when there are such copies.
+  it('the setup step names setup --update when the project has edited copies, in every plugin mode', () => {
+    const edited = ['CLAUDE.queue.md'];
+    for (const how of [null, { kind: 'scope', key: 'ravenseat@ravenseat', scope: 'project' }, { kind: 'pin-local', refresh: 'x --refresh' }]) {
+      const plain = U.notice({ mode: 'plugin', installed: '0.3.0', latest: '0.4.0', setupVersion: '0.3.0', how }).newVersion.steps;
+      const withEdits = U.notice({ mode: 'plugin', installed: '0.3.0', latest: '0.4.0', setupVersion: '0.3.0', how, edited: () => edited }).newVersion.steps;
+      expect(withEdits.length).toBe(plain.length);
+      expect(withEdits.map((s: { command: string }) => s.command)).toEqual(plain.map((s: { command: string }) => s.command));
+      const last = withEdits[withEdits.length - 1].text;
+      expect(last).toContain('ravenseat setup --update --dry');
+      expect(last).toContain('CLAUDE.queue.md');
+      expect(plain[plain.length - 1].text).not.toContain('--update');
+    }
+  });
+  it('the setup-is-behind line names setup --update for edited copies older than the plugin', () => {
+    const line = U.setupBehindLine({ mode: 'plugin', installed: '0.4.0', setupVersion: '0.3.0', edited: () => ['docs/queue/queue.md'] });
+    expect(line).toContain('Run: ravenseat setup --settings');
+    expect(line).toContain('ravenseat setup --update');
+    expect(line).toContain('docs/queue/queue.md');
+    expect(U.setupBehindLine({ mode: 'plugin', installed: '0.4.0', setupVersion: '0.3.0', edited: () => [] })).not.toContain('--update');
+  });
   it('the same or an older published version gives nothing', () => {
     expect(U.notice({ mode: 'plugin', installed: '0.3.0', latest: '0.3.0', setupVersion: '0.3.0' })).toBeNull();
     expect(U.notice({ mode: 'plugin', installed: '0.4.0', latest: '0.3.0', setupVersion: '0.4.0' })).toBeNull();

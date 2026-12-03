@@ -59,6 +59,21 @@ describe('staleFiles', () => {
     expect(PF.STALE_FIX).toMatch(/edits .* lost/);
     expect(PF.STALE_FIX).toMatch(/commit/);
   });
+  // IN-21 #2: the copies setup --settings will not update itself (the owner edited them, or no base was recorded).
+  it('editedCopies names edited copies and copies without a base, never an unedited one', () => {
+    const { plugin, project } = pair();
+    const data = path.join(project, 'scripts', '.queue');
+    put(data, 'setup-base/CLAUDE.queue.md', 'old rules\n');
+    put(project, 'CLAUDE.queue.md', 'old rules\n'); // unedited: setup updates it
+    put(data, 'setup-base/docs/queue/guide.md', 'old guide\n');
+    put(project, 'docs/queue/guide.md', 'old guide\nmine\n'); // edited, and the plugin moved on
+    put(project, 'docs/queue/mission-template.md', 'no base\n'); // no base recorded
+    expect(PF.editedCopies(plugin, project, data)).toEqual(['docs/queue/guide.md', 'docs/queue/mission-template.md']);
+    // olderOnly leaves out a copy with only the owner's edits (the plugin text is still its base).
+    put(data, 'setup-base/docs/queue/guide.md', 'new guide\n');
+    expect(PF.editedCopies(plugin, project, data, { olderOnly: true })).toEqual(['docs/queue/mission-template.md']);
+    expect(PF.editedCopies(plugin, project, data)).toEqual(['docs/queue/guide.md', 'docs/queue/mission-template.md']);
+  });
   it('other files differing and new files missing are named too', () => {
     const { plugin, project } = pair();
     put(project, 'docs/queue/guide.md', 'old guide\n');
