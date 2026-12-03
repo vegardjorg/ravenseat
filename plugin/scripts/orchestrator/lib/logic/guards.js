@@ -293,7 +293,13 @@ function loadGuard(queue, load) {
   // who uses the memory (lib/machineAdvice.js memoryNote).
   const MA = require('../machineAdvice.js');
   // FL-10: whose load it is (lib/loadSlots.js loadAttribution), when the total memory is known.
-  const who = LS.loadAttribution({ running: spaceUse(queue).agents, freeMemoryPct: free, memGb: load.memGb, trackGb: MA.TRACK_GB });
+  let label = true;
+  try {
+    label = cfg().loadGuard?.labelOutside !== false;
+  } catch {
+    label = true; // no config: the default
+  }
+  const who = label && LS.loadAttribution({ running: spaceUse(queue).agents, freeMemoryPct: free, memGb: load.memGb, trackGb: MA.TRACK_GB });
   return {
     active: true,
     stop: true,

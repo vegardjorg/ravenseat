@@ -39,6 +39,7 @@ const DEFAULTS = Object.freeze({
   allSlotsFreeMemoryPct: 40,
   allSlotsCpuPct: null,
   minSlotsCpuPct: null,
+  labelOutside: true,
 });
 
 /** A finite number, or null. */
@@ -71,6 +72,8 @@ function settingsFrom(lg = {}, env = process.env) {
     allSlotsFreeMemoryPct: pick('allSlotsFreeMemoryPct'),
     allSlotsCpuPct: pick('allSlotsCpuPct'),
     minSlotsCpuPct: pick('minSlotsCpuPct'),
+    // FL-10: say whose load it is under the LOAD line (loadAttribution). Off = the line of before exactly.
+    labelOutside: g.labelOutside !== false,
   };
 }
 
@@ -180,7 +183,7 @@ function loadSlots({ maxSlots, running = 0, load = null, hardMinFreeMemoryPct = 
       ? `free memory ${round1(free)} %, all slots from ${good} %`
       : `CPU ${round1(busy)} % busy, all slots at or below ${s.allSlotsCpuPct} %`;
   const per = trackGb === undefined ? require('./machineAdvice.js').TRACK_GB : trackGb;
-  const who = by === 'memory' ? loadAttribution({ running: run, freeMemoryPct: free, memGb: load.memGb, trackGb: per }) : null;
+  const who = by === 'memory' && s.labelOutside !== false ? loadAttribution({ running: run, freeMemoryPct: free, memGb: load.memGb, trackGb: per }) : null;
   return {
     ...(who ? { whose: who.text, whoseHint: who.hint } : {}),
     active: true,

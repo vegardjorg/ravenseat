@@ -263,6 +263,20 @@ describe('loadAttribution and the LOAD line (FL-10)', () => {
     for (const l of line.split('\n')) expect(l.length).toBeLessThanOrEqual(110);
   });
 
+  it('loadGuard.labelOutside: on by default; off gives the line of before exactly (FL-10 item 3)', () => {
+    const SA = (over: Record<string, unknown>) => ({ ...LS.settingsFrom(over as never, {}), allSlotsFreeMemoryPct: 40 });
+    expect((LS.settingsFrom({}, {}) as unknown as { labelOutside: boolean }).labelOutside).toBe(true);
+    expect((LS.settingsFrom({ labelOutside: false } as never, {}) as unknown as { labelOutside: boolean }).labelOutside).toBe(false);
+    const input = { maxSlots: 5, running: 2, hardMinFreeMemoryPct: 10 };
+    const off = LA.loadSlots({ ...input, load: { freeMemoryPct: 18, memGb: 32 }, settings: SA({ labelOutside: false }) });
+    const before = LA.loadSlots({ ...input, load: { freeMemoryPct: 18 }, settings: SA({}) });
+    expect(off.whose).toBeUndefined();
+    expect(off).toEqual(before);
+    expect(LA.loadLine(off, 2)).toBe(LA.loadLine(before, 2));
+    const STD = (require('../queueConfig') as { STANDARD: { loadGuard: Record<string, unknown> } }).STANDARD; // eslint-disable-line @typescript-eslint/no-require-imports
+    expect(STD.loadGuard.labelOutside).toBe(true);
+  });
+
   it('the hard load guard ("THE MACHINE IS FULL") says whose load it is too, and not without the total memory', () => {
     const G = require('../queueLogic') as { loadGuard: (q: unknown, l: unknown) => { stop: boolean; message?: string } }; // eslint-disable-line @typescript-eslint/no-require-imports
     const q = {
