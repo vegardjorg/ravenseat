@@ -198,7 +198,7 @@ export function receiveRecord({
   for (const x of reviewerList.filter((y) => !y.fixed))
     console.log(
       x.type === 'reviewer-light'
-        ? `Light review: ${x.reasons.join(', ')}. The task becomes AUDITED, never VERIFIED. ${CLI} helpers shows what it has cost; ${CLI} helpers off reviewer-light turns it off.`
+        ? require('./lib/controls.js').lightReviewLine(x.reasons, CLI)
         : x.signal
           ? `Review signal: ${x.type} for ${x.reasons.join('; ')} (review.signals in queue.config.json; ${CLI} helpers shows the hit rate).`
           : `Helper agent ${x.type}: ${x.reasons.join(', ')} (ravenseat helpers off ${x.type} turns it off).`,

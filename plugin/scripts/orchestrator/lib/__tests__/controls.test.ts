@@ -143,3 +143,15 @@ describe('the light review as a helper', () => {
     expect(prompt('reviewer')).toContain('approx. 40 turns');
   });
 });
+
+// IN-12 #3: the light review line says what VERIFIED needs, what AUDITED holds back and how to get to VERIFIED.
+describe('the light review line at receive', () => {
+  it('names the reasons, what VERIFIED needs, what AUDITED holds back and the step to VERIFIED', () => {
+    const line = C.lightReviewLine(['no CI config'], 'ravenseat');
+    expect(line).toMatch(/^Light review: no CI config\. The task becomes AUDITED, never VERIFIED\./);
+    expect(line).toMatch(/VERIFIED needs a check that ran and passed: the quick gates \(gates\.quick\) or the task's done command/);
+    expect(line).toMatch(/AUDITED shows as "Audited" on the board, and the push guard and push-check ask before a push/);
+    expect(line).toMatch(/\/ravenseat:kickstart/);
+    expect(line).toContain('ravenseat helpers off reviewer-light');
+  });
+});
