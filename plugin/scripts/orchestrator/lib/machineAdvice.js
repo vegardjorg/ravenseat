@@ -30,6 +30,8 @@ const HEAVY_GB = 2;
 const AGENT_GB = 0.1;
 const QUICK_GB = 0.6;
 const CORES_PER_TRACK_NO_GATE_QUEUE = 1.5;
+/** One track's memory: the agent plus its quick check. lib/loadSlots.js loadAttribution reuses it (FL-10). */
+const TRACK_GB = AGENT_GB + QUICK_GB;
 /** The one sentence that goes with the number everywhere it is shown. */
 const WHY =
   'Estimate for a light project: about 0.1 GB per agent plus about 0.6 GB for its quick check, one heavy check of about 2 GB at a time (the gate queue), a 3 GB margin and at most one track per core. ' +
@@ -56,7 +58,7 @@ function byMemory(freeGb, heavyGb, trackGb) {
  */
 function suggestedTracks({ memGb, cores, freeGb = null, gateQueue = true }) {
   const free = Number.isFinite(freeGb) ? freeGb : Number(memGb) - SYSTEM_GB;
-  return Math.max(1, Math.min(byMemory(free, HEAVY_GB, AGENT_GB + QUICK_GB), coreCap(cores, gateQueue)));
+  return Math.max(1, Math.min(byMemory(free, HEAVY_GB, TRACK_GB), coreCap(cores, gateQueue)));
 }
 
 /** The machine as a short phrase: "8 cores, 31.5 GB". */
@@ -170,4 +172,4 @@ function readMachine(env = process.env.QUEUE_MACHINE) {
   return { memGb: Math.round((os.totalmem() / 1024 ** 3) * 10) / 10, cores };
 }
 
-module.exports = { WHY, CAPACITY_WORDS, NOW_WORDS, memoryNote, nowLines, capacityTracks, suggestedTracks, machineText, doctorAdvice, setupLine, measuredAdvice, parseOverride, readMachine };
+module.exports = { WHY, TRACK_GB,CAPACITY_WORDS, NOW_WORDS, memoryNote, nowLines, capacityTracks, suggestedTracks, machineText, doctorAdvice, setupLine, measuredAdvice, parseOverride, readMachine };

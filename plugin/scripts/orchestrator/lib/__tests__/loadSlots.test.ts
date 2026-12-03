@@ -180,6 +180,96 @@ describe('settingsFrom and the measurement', () => {
   });
 });
 
+// ---- FL-10: whose load it is (the queue's tracks or other programs), an estimate from what the queue knows ----------
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+const LA = require('../loadSlots') as {
+  loadAttribution: (x: { running?: number; freeMemoryPct?: number | null; memGb?: number | null; trackGb?: number | null }) => {
+    queueGb: number;
+    usedGb: number;
+    mostly: 'queue' | 'outside';
+    text: string;
+  } | null;
+  loadSlots: (input: Record<string, unknown>) => Slots & { whose?: string };
+  loadLine: (ls: unknown, running?: number) => string | null;
+};
+const MA = require('../machineAdvice') as { TRACK_GB: number };
+/* eslint-enable @typescript-eslint/no-require-imports */
+
+describe('loadAttribution and the LOAD line (FL-10)', () => {
+  // 32 GB, 18 % free: about 26.2 GB in use.
+  const at = (running: number, extra: Record<string, unknown> = {}) =>
+    LA.loadAttribution({ running, freeMemoryPct: 18, memGb: 32, trackGb: 0.7, ...extra });
+
+  it('reuses the per-track estimate from machineAdvice (0.1 GB agent + 0.6 GB quick check)', () => {
+    expect(MA.TRACK_GB).toBeCloseTo(0.7);
+  });
+
+  it('load mostly from outside the queue: 2 tracks of about 0.7 GB against 26 GB in use', () => {
+    const a = at(2)!;
+    expect(a.mostly).toBe('outside');
+    expect(a.queueGb).toBeCloseTo(1.4);
+    expect(a.usedGb).toBeCloseTo(26.2);
+    expect(a.text).toContain("the queue's 2 tracks use about 1.4 GB of 26.2 GB in use");
+    expect(a.text).toContain('most is outside the queue');
+    expect(a.text.match(/estimate/g)?.length).toBe(1);
+  });
+
+  it('load mostly from the queue: 30 tracks of 0.7 GB on a 32 GB machine', () => {
+    const a = at(30)!;
+    expect(a.mostly).toBe('queue');
+    expect(a.text).toContain("most is the queue's");
+  });
+
+  it('no track running: all of it is outside the queue', () => {
+    const a = at(0)!;
+    expect(a.mostly).toBe('outside');
+    expect(a.queueGb).toBe(0);
+    expect(a.text).toContain('no queue track runs');
+    expect(a.text).toContain('outside the queue');
+  });
+
+  it('the estimate unknown (no total memory or no per-track figure): no attribution, the line unchanged', () => {
+    expect(at(2, { memGb: null })).toBeNull();
+    expect(at(2, { trackGb: null })).toBeNull();
+    expect(at(2, { freeMemoryPct: null })).toBeNull();
+    const plain = LA.loadSlots({ maxSlots: 5, running: 2, load: { freeMemoryPct: 18 }, hardMinFreeMemoryPct: 10, settings: S() });
+    expect(plain.whose).toBeUndefined();
+    expect(plain.reason).toBe('2 of 5 slots: free memory 18 % (all slots from 40 %)');
+    expect(LA.loadLine(plain, 2)).not.toContain('Whose');
+  });
+
+  it('loadSlots and the LOAD line carry the attribution when total memory is known', () => {
+    const ls = LA.loadSlots({ maxSlots: 5, running: 2, load: { freeMemoryPct: 18, memGb: 32 }, hardMinFreeMemoryPct: 10, settings: S() });
+    expect(ls.reason).toBe('2 of 5 slots: free memory 18 % (all slots from 40 %)');
+    expect(ls.whose).toContain("the queue's 2 tracks use about 1.4 GB");
+    const line = LA.loadLine(ls, 2)!;
+    expect(line).toContain(`\n  Whose: ${ls.whose}`);
+    // show cuts each line at 110 characters; the attribution must survive that.
+    for (const l of line.split('\n')) expect(l.length).toBeLessThanOrEqual(110);
+  });
+
+  it('the hard load guard ("THE MACHINE IS FULL") says whose load it is too, and not without the total memory', () => {
+    const G = require('../queueLogic') as { loadGuard: (q: unknown, l: unknown) => { stop: boolean; message?: string } }; // eslint-disable-line @typescript-eslint/no-require-imports
+    const q = {
+      tasks: [{ id: 'R0', title: 'R', domain: 'd', class: 'K', status: 'running', mission: 'm' }],
+      limits: { maxConcurrent: 4, maxDPlus: 2, maxPerDomain: 7, maxDb: 6, minFreeMemoryPct: 10 },
+      resolved: [],
+    };
+    const full = G.loadGuard(q, { freeMemoryPct: 4, memGb: 32 });
+    expect(full.stop).toBe(true);
+    expect(full.message).toContain("\n  Whose: the queue's 1 track uses about 0.7 GB of 30.7 GB in use (estimate)");
+    expect(G.loadGuard(q, { freeMemoryPct: 4 }).message).not.toContain('Whose');
+  });
+
+  it('QUEUE_LOAD can give the total memory (mem=<GB>); without it the override stays as before', () => {
+    expect(LS.parseOverride('free=18,mem=32')).toEqual({ freeMemoryPct: 18, cpuPct: null, memGb: 32 });
+    expect(LS.parseOverride('free=18')).toEqual({ freeMemoryPct: 18, cpuPct: null });
+    const m = LS.measure({ env: '' }) as { memGb?: number | null };
+    expect(m.memGb).toBeGreaterThan(0);
+  });
+});
+
 // ---- queueLogic: selectNext, state and show use the slot count when a measurement is given ----------------------
 
 const task = (id: string, extra: Partial<Task> = {}): Task => ({

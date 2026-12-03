@@ -22,7 +22,8 @@
 //
 // Settings: `loadGuard` in queue.config.json (adaptive, minSlots, allSlotsFreeMemoryPct, allSlotsCpuPct,
 // minSlotsCpuPct). QUEUE_LOAD_ADAPTIVE=off|on overrides `adaptive`. `fill --over-load` and `start --force` skip it.
-// QUEUE_LOAD="free=<pct>,cpu=<pct>" replaces the measurement (tests; vitest.config.mjs sets free=100).
+// FL-10: when memory limits the slots, `whose` (loadAttribution) estimates whose load it is: the queue's tracks or
+// other programs. QUEUE_LOAD="free=<pct>,cpu=<pct>,mem=<GB>" replaces the measurement (tests; vitest.config.mjs sets free=100).
 //
 // loadSlots() is pure. measure() is the only I/O (os.freemem/os.totalmem, and os.cpus() twice for CPU).
 // Tested in lib/__tests__/loadSlots.test.ts.
@@ -89,17 +90,49 @@ function ramp(value, bad, good, floor, max) {
 }
 
 /**
+ * Whose load it is (FL-10): the queue's running tracks or other programs. Pure, an ESTIMATE from what the queue already
+ * knows: running tracks times the per-track memory (machineAdvice TRACK_GB, the agent plus its quick check) against
+ * the memory in use (total memory times the used share). No process listing: that is slow on Windows and costs a
+ * process start per check.
+ * WHY: when the load held a track back, the orchestrator could not tell whether the queue's tracks or other programs
+ * used the memory, blamed the tracks for load from other programs, and the owner corrected it five times in 15 minutes.
+ * The owner needs one line that says which it is: wait for a track, or close a program.
+ * @param {{ running?: number, freeMemoryPct?: number|null, memGb?: number|null, trackGb?: number|null }} x
+ * @returns {{ queueGb: number, usedGb: number, mostly: 'queue'|'outside', text: string } | null}
+ *   null when any figure is unknown (then the line stays as it was).
+ */
+function loadAttribution({ running = 0, freeMemoryPct = null, memGb = null, trackGb = null } = {}) {
+  const total = num(memGb);
+  const free = num(freeMemoryPct);
+  const per = num(trackGb);
+  if (total == null || total <= 0 || free == null || per == null || per <= 0) return null;
+  const run = Math.max(0, Math.floor(num(running) ?? 0));
+  const usedGb = round1((total * Math.max(0, 100 - free)) / 100);
+  // The estimate can be above what is in use (a heavy check counted per track); never more than all of it.
+  const queueGb = round1(Math.min(usedGb, run * per));
+  const mostly = queueGb * 2 > usedGb ? 'queue' : 'outside';
+  const text =
+    run === 0
+      ? `no queue track runs, so all ${usedGb} GB in use is outside the queue (estimate)`
+      : `the queue's ${run} ${run === 1 ? 'track uses' : 'tracks use'} about ${queueGb} GB of ${usedGb} GB in use (estimate); ` +
+        (mostly === 'queue' ? "most is the queue's" : 'most is outside the queue');
+  return { queueGb, usedGb, mostly, text };
+}
+
+/**
  * The effective slot count now. Pure.
  * @param {{ maxSlots: number, running?: number, load?: { freeMemoryPct?: number|null, cpuPct?: number|null } | null,
- *   hardMinFreeMemoryPct?: number|null, settings?: object }} input
+ *   hardMinFreeMemoryPct?: number|null, settings?: object, trackGb?: number|null }} input
  *   maxSlots: maxConcurrent. running: agents that already hold a slot. hardMinFreeMemoryPct: the load guard's limit
- *   (null = off; then the memory ramp starts at 0 %). settings: settingsFrom().
+ *   (null = off; then the memory ramp starts at 0 %). settings: settingsFrom(). trackGb: the per-track memory estimate
+ *   (default machineAdvice TRACK_GB; null = unknown, no attribution).
  * @returns {{ active: boolean, slots: number, max: number, newSlots: number, limited: boolean,
- *   by: 'memory'|'cpu'|null, reason: string|null, detail?: string, text: string }}
+ *   by: 'memory'|'cpu'|null, reason: string|null, detail?: string, text: string, whose?: string }}
  *   active: the adaptive rule applies (on, and a measurement given). limited: fewer than max. reason: why (only when
- *   limited), e.g. "2 of 5 slots: free memory 18 % (all slots from 40 %)". text: always a short line.
+ *   limited), e.g. "2 of 5 slots: free memory 18 % (all slots from 40 %)". text: always a short line. whose: whose
+ *   load it is (loadAttribution), only when limited by memory and the total memory (load.memGb) is known.
  */
-function loadSlots({ maxSlots, running = 0, load = null, hardMinFreeMemoryPct = null, settings } = {}) {
+function loadSlots({ maxSlots, running = 0, load = null, hardMinFreeMemoryPct = null, settings, trackGb } = {}) {
   const s = settings ?? settingsFrom({}, {});
   const max = Math.max(0, Math.floor(num(maxSlots) ?? 0));
   const run = Math.max(0, Math.floor(num(running) ?? 0));
@@ -143,7 +176,10 @@ function loadSlots({ maxSlots, running = 0, load = null, hardMinFreeMemoryPct = 
     by === 'memory'
       ? `free memory ${round1(free)} %, all slots from ${good} %`
       : `CPU ${round1(busy)} % busy, all slots at or below ${s.allSlotsCpuPct} %`;
+  const per = trackGb === undefined ? require('./machineAdvice.js').TRACK_GB : trackGb;
+  const who = by === 'memory' ? loadAttribution({ running: run, freeMemoryPct: free, memGb: load.memGb, trackGb: per }) : null;
   return {
+    ...(who ? { whose: who.text } : {}),
     active: true,
     slots,
     max,
@@ -166,7 +202,9 @@ function loadLine(ls, running = 0) {
   if (!ls?.limited) return null;
   const MA = require('./machineAdvice.js');
   const extra = ls.by === 'cpu' ? MA.nowLines('allSlotsCpuPct', running, 'CPU') : MA.nowLines('allSlotsFreeMemoryPct', running);
-  return [`LOAD: ${ls.reason}. Fewer tracks start until the load goes down.`, ...extra.map((l) => `  ${l}`)].join('\n');
+  // FL-10: whose load it is, on its own line so `show`'s 110-character cut keeps it whole.
+  const whose = ls.whose ? [`Whose: ${ls.whose}.`] : [];
+  return [`LOAD: ${ls.reason}. Fewer tracks start until the load goes down.`, ...[...extra, ...whose].map((l) => `  ${l}`)].join('\n');
 }
 
 /** Sum of the CPU times over all cores: { idle, total } (ms). Same method as bench/lib/loadSampler.js. */
@@ -187,7 +225,7 @@ function pause(ms) {
 }
 
 /**
- * Parses QUEUE_LOAD ("free=<pct>,cpu=<pct>") into a measurement, or null when it is not set. Unknown keys are ignored.
+ * Parses QUEUE_LOAD ("free=<pct>,cpu=<pct>,mem=<GB>") into a measurement, or null when it is not set. Unknown keys are ignored.
  */
 function parseOverride(env) {
   if (!env) return null;
@@ -197,6 +235,8 @@ function parseOverride(env) {
     if (v === '' || !Number.isFinite(Number(v))) continue;
     if (k === 'free') out.freeMemoryPct = Number(v);
     if (k === 'cpu') out.cpuPct = Number(v);
+    // The total memory in GB (FL-10, the attribution); only present when given, so older overrides read as before.
+    if (k === 'mem') out.memGb = Number(v);
   }
   return out;
 }
@@ -206,16 +246,19 @@ function parseOverride(env) {
  * twice, `sampleMs` apart; os.loadavg() is always 0 on Windows, so the delta is the method that works everywhere).
  * An error gives null for that part, and null never limits or stops. QUEUE_LOAD replaces the measurement.
  * @param {{ cpu?: boolean, sampleMs?: number, env?: string }} [opt]
- * @returns {{ freeMemoryPct: number|null, cpuPct: number|null }}
+ * @returns {{ freeMemoryPct: number|null, cpuPct: number|null, memGb?: number|null }}
  */
 function measure({ cpu = false, sampleMs = 200, env = process.env.QUEUE_LOAD } = {}) {
   const override = parseOverride(env);
   if (override) return override;
   let freeMemoryPct = null;
   let cpuPct = null;
+  // The total memory in GB: the attribution (loadAttribution, FL-10) turns the used share into GB with it.
+  let memGb = null;
   try {
     const total = os.totalmem();
     freeMemoryPct = total > 0 ? round1((os.freemem() / total) * 100) : null;
+    memGb = total > 0 ? round1(total / 1024 ** 3) : null;
   } catch {
     freeMemoryPct = null;
   }
@@ -230,7 +273,7 @@ function measure({ cpu = false, sampleMs = 200, env = process.env.QUEUE_LOAD } =
       cpuPct = null;
     }
   }
-  return { freeMemoryPct, cpuPct };
+  return { freeMemoryPct, cpuPct, memGb };
 }
 
-module.exports = { DEFAULTS, settingsFrom, cpuOn, ramp, loadSlots, loadLine, parseOverride, measure, cpuTimes };
+module.exports = { DEFAULTS, settingsFrom, cpuOn, ramp, loadAttribution, loadSlots, loadLine, parseOverride, measure, cpuTimes };

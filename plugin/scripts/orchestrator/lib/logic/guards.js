@@ -292,6 +292,8 @@ function loadGuard(queue, load) {
   // Finding #17: the message says its number is "now" (free memory at this moment), not the machine's capacity, and
   // who uses the memory (lib/machineAdvice.js memoryNote).
   const MA = require('../machineAdvice.js');
+  // FL-10: whose load it is (lib/loadSlots.js loadAttribution), when the total memory is known.
+  const who = LS.loadAttribution({ running: spaceUse(queue).agents, freeMemoryPct: free, memGb: load.memGb, trackGb: MA.TRACK_GB });
   return {
     active: true,
     stop: true,
@@ -303,6 +305,7 @@ function loadGuard(queue, load) {
     message: [
       `THE MACHINE IS FULL now: ${reasons.join(' and ')}. No new tracks start until the load goes down.`,
       ...MA.nowLines('minFreeMemoryPct', spaceUse(queue).agents).map((l) => `  ${l}`),
+      ...(who ? [`  Whose: ${who.text}.`] : []),
       '  Running tracks finish, and delivered tracks are received and merged as usual. The owner can change the limit.',
       // IN-14 (#52): the one command that starts a task past the guard AND writes its prompt and agent line.
       '  Or start one task: ravenseat start <id> --force --scratchpad <dir> (writes the prompt and agent line).',
