@@ -157,6 +157,13 @@ describe('ravenseat since', () => {
     expect(JSON.parse(p.run('--json').out)).not.toHaveProperty('groups');
   });
 
+  it('the help names the groups and the setting', () => {
+    const p = project([]);
+    const r = spawnSync(process.execPath, [RAVENSEAT, 'help', 'since'], { encoding: 'utf8', env: { ...process.env, QUEUE_FOLDER: p.folder, QUEUE_ROOT: p.folder, QUEUE_CONFIG: path.join(p.folder, 'queue.config.json') }, cwd: p.folder });
+    expect(r.stdout).toMatch(/Decide before build/);
+    expect(r.stdout).toMatch(/report\.groupQuestions/);
+  });
+
   it('report.groupQuestions is on by default, with a registry row and a queue.md row', () => {
     /* eslint-disable @typescript-eslint/no-require-imports */
     const KK = require('../lib/queueConfig.js');

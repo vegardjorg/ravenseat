@@ -943,7 +943,8 @@ reviewer checks against the same text ([the excerpt](catalog.md#the-excerpt-in-t
 - Plain phrases: the owner talks, the orchestrator acts and answers short (guidance, not a setting).
   - "I'm leaving", "I'm offline", "going to bed": update the "Now" part of the handover note
     (`ravenseat handover write`) and answer one line, "all saved". Keep running tracks going.
-  - "back", "I'm back": `ravenseat since`, told in at most 8 lines (what was done, what is stuck, what waits on you).
+  - "back", "I'm back": stop an away loop if one runs (the context hook says so), then `ravenseat since`: what was
+    done and what is stuck, and what waits on you grouped and numbered, so the owner answers "1, 3 as recommended".
   - "cut to <n> tracks": `ravenseat limit maxConcurrent <n>`, after noting the value it had; "back to normal": set
     that value again. Running tracks are never stopped for it.
   - "stop new tasks", "let them finish": `ravenseat pause --drain` (above); "push": push-check, then the push.

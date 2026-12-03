@@ -6,6 +6,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **`pulse-check --until <HH:MM|ISO> [--max-ticks <n>]` gives an away loop an end: past the time or the tick count it prints only `LOOP END: <why>. Stop the recurring check.` (FL-5).** No setting: a flag; ticks in `away-loop.json`.
+- **The context hook tells the orchestrator "The owner is back: stop the away loop now" when the owner writes while a loop runs, and records the loop as ended; the loop's own prompt does not count (FL-5).** No setting: advice only, a line only while a loop runs.
+- **With `awayLoop.offer` on, a leaving phrase gives one question about an away loop with `pulse-check --until <now + awayLoop.maxHours>` (FL-5).** Settings `awayLoop.offer` (off: a loop costs tokens) and `awayLoop.maxHours` (10).
+- **`ravenseat since` groups what waits on you (Decide before build, You must do yourself, Before release, Small findings to batch, Operations), numbered once with the [id] so "1, 3 as recommended" maps to ids (FL-3).** Setting `report.groupQuestions` (on; off is the one count line).
 - **`plan new --asked-in-chat` records on the entry that the owner questions were asked in the chat and quiets "owner without a linked owner question" (IN-12).** No setting: a flag.
 - **`ravenseat doctor` WARNs on a top-level key written twice in queue.config.json, with the key, both lines and `settings set` to change one value in place (IN-12).** No setting: a warning.
 - **`pulse-check` and the takeover say `GONE <id>` when a running attempt's agent is gone: quiet for `limits.silentMin` and its session ended or another session took over the queue, one line with `resume <id> --reason context` (IN-16).** No setting: read only, 0 tokens; `limits.silentMin 0` turns it off with SILENT.
