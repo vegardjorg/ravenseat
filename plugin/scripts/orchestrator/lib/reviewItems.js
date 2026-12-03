@@ -305,16 +305,70 @@ const SHA = /^[0-9a-f]{4,40}$/i;
  * the fix round's commit is on the branch until then. Merge stops before git on an open item, so the commit is checked
  * once more by the merge of the very branch it is on.
  */
-function commitError(x, { sha, full, inBase, inBranch = false, branch = null, touched, base = 'the base branch' }) {
-  if (!SHA.test(String(sha ?? ''))) return `--commit needs a commit sha (4 to 40 hex characters), got "${plain(sha, 60)}"`;
-  if (!full) return `no commit ${sha} in this repo`;
+function commitError(x, ctx) {
+  return commitCheck(x, ctx).error ?? null;
+}
+
+/** A documentation path: a README anywhere, or a file under a docs/ folder. */
+const isDocPath = (p) => /(^|\/)readme[^/]*$/i.test(p) || /(^|\/)docs\//i.test(p);
+/** Does the finding ask for documentation (its text names docs, a README or the changelog)? */
+const asksForDocs = (x) => /\b(docs?|documentation|documented|undocumented|document|readme|changelog)\b/i.test(String(x?.text ?? ''));
+/** A path as compared here: forward slashes, lower case. */
+const normPath = (p) => String(p ?? '').replace(/\\/g, '/').toLowerCase();
+
+/**
+ * IN-10c #2: the commit check with the evidence that let it pass. `{ error }` when the commit cannot close the item;
+ * otherwise `{ evidence }`: 'file' (it changes the item's file, or the item has none), 'docs' (it changes a README or
+ * docs/ file and the finding asks for documentation), 'named-file' (it changes a file the finding text names),
+ * 'message' (the commit message names the finding key) or 'elsewhere' (none of these, but the caller gave
+ * --fixed-elsewhere "<why>"). Why: a fix in another file (a README paragraph for a finding on service.ts, the real fix
+ * in vite.config.ts for a finding on index.html) was refused, so the orchestrator rejected fixed findings, which made
+ * the rejection statistics wrong. Friction: none (no stop added, no tokens); it removes the wrong rejections. No
+ * setting: the plain refusal stays when no evidence holds, so nothing is weakened.
+ * @param {object} x the item
+ * @param {{ sha, full, inBase, inBranch?, branch?, touched, base?, message?: string, elsewhere?: string|null }} ctx
+ * @returns {{ error: string } | { evidence: 'file'|'docs'|'named-file'|'message'|'elsewhere' }}
+ */
+function commitCheck(x, { sha, full, inBase, inBranch = false, branch = null, touched, base = 'the base branch', message = '', elsewhere = null }) {
+  if (!SHA.test(String(sha ?? ''))) return { error: `--commit needs a commit sha (4 to 40 hex characters), got "${plain(sha, 60)}"` };
+  if (!full) return { error: `no commit ${sha} in this repo` };
   if (!inBase && !inBranch)
-    return `commit ${full.slice(0, 12)} is not in ${base}${branch ? ` or on ${branch}` : ''}: a fix counts once it is on the base or on the task's branch`;
-  if (!x.file) return null;
-  const want = x.file.toLowerCase();
-  if (!(touched ?? []).some((p) => String(p).replace(/\\/g, '/').toLowerCase() === want))
-    return `commit ${full.slice(0, 12)} does not change ${x.file}`;
-  return null;
+    return {
+      error: `commit ${full.slice(0, 12)} is not in ${base}${branch ? ` or on ${branch}` : ''}: a fix counts once it is on the base or on the task's branch`,
+    };
+  if (!x.file) return { evidence: 'file' };
+  const paths = (touched ?? []).map(normPath).filter(Boolean);
+  if (paths.includes(normPath(x.file))) return { evidence: 'file' };
+  if (asksForDocs(x) && paths.some(isDocPath)) return { evidence: 'docs' };
+  const text = String(x.text ?? '').toLowerCase();
+  // A touched path the text names: the whole path, or its file name when that has an extension (so "a" is no match).
+  const named = (p) => text.includes(p) || (/\.[a-z0-9]+$/.test(p.split('/').pop()) && text.includes(p.split('/').pop()));
+  if (paths.some(named)) return { evidence: 'named-file' };
+  const msg = String(message ?? '').toLowerCase();
+  if ([x.key, ...(x.also ?? [])].some((k) => k && msg.includes(String(k).toLowerCase()))) return { evidence: 'message' };
+  if (plain(elsewhere ?? '', 300)) return { evidence: 'elsewhere' };
+  return {
+    error:
+      `commit ${full.slice(0, 12)} does not change ${x.file}, and nothing shows it fixes ${x.key ?? 'the finding'} elsewhere ` +
+      '(a docs change for a docs finding, a file the finding names, or the key in the commit message). ' +
+      'If it is fixed elsewhere, add --fixed-elsewhere "<one line why>"',
+  };
+}
+
+/** The disposition note for the evidence (null for the item's own file): kept on the item and in the finding log. */
+function evidenceNote(check, why = null) {
+  switch (check?.evidence) {
+    case 'docs':
+      return 'fixed in the docs (the finding asks for documentation)';
+    case 'named-file':
+      return 'fixed in a file the finding names';
+    case 'message':
+      return 'the commit message names the finding';
+    case 'elsewhere':
+      return `fixed elsewhere: ${plain(why ?? '', 240)}`;
+    default:
+      return null;
+  }
 }
 
 /**
@@ -656,6 +710,8 @@ module.exports = {
   offLine,
   findItem,
   commitError,
+  commitCheck,
+  evidenceNote,
   closeItem,
   roundOf,
   reviewGate,

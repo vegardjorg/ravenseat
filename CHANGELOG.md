@@ -159,6 +159,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The done command can be switched off for every task at once (receive and merge say it was skipped).** `doneCheck.enabled` `true`; off is a weakened guard.
 - **The start rule that holds back a task owning a file uncommitted in the main tree can be switched off (next, fill and start).** `start.uncommittedCheck` `true`.
 ### Changed
+- **`review-item --commit` accepts a fix in another file with evidence (a docs change for a docs finding, a file the finding names, the key in the commit message) or `--fixed-elsewhere "<why>"`, logged as fixed (IN-10c).** No setting: the plain refusal stays.
 - **`ravenseat setup` (with `--settings`) and `setup --record` bring an unedited `CLAUDE.queue.md` or `docs/queue/*` copy up to the plugin's text, one line per file; an edited copy, or one with no recorded base, is kept and named with `setup --update --dry`.** No setting: nothing to lose.
 - **The update steps (plugin, scope and pin-local) and the "Setup is behind" line name `ravenseat setup --update --dry`, then `--update`, for the copies the owner edited, inside the existing setup step.** No setting: text.
 - **`ravenseat doctor` WARNs when the imported `CLAUDE.queue.md` has no "Orchestrator rules" section, with the fix (`setup --settings`, or `setup --update` for an edited copy).** No setting: a doctor row.

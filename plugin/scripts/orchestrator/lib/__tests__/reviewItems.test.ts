@@ -144,6 +144,35 @@ describe('closing an item', () => {
     const noFile = fresh().review_items[2];
     expect(R.commitError(noFile, { sha: 'abcd', full: 'abcd1234', inBase: true, touched: [] })).toBeNull();
   });
+
+  // IN-10c #2: a fix in another file closes the item when there is evidence, and counts as fixed (never rejected).
+  it('accepts a fix in another file with evidence: docs for a docs finding, a named file, the id in the message, or --fixed-elsewhere', () => {
+    const base = { sha: 'abcd', full: 'abcd1234', inBase: true };
+    const item = (file: string, text: string) => ({ key: 'reviewer#1:L3', code: 'L3', file, text });
+    // A docs finding on a source file, fixed by a README paragraph.
+    const docs = item('src/service.ts', 'the new option is not documented anywhere');
+    expect(R.commitCheck(docs, { ...base, touched: ['README.md'] })).toMatchObject({ evidence: 'docs' });
+    expect(R.commitCheck(docs, { ...base, touched: ['plugin/docs/queue.md'] })).toMatchObject({ evidence: 'docs' });
+    // A docs change is no evidence for a finding that does not ask for docs.
+    const bug = item('src/service.ts', 'the write result is ignored');
+    expect(R.commitCheck(bug, { ...base, touched: ['README.md'] }).error).toMatch(/does not change src\/service\.ts/);
+    // The finding text names the file the commit changes.
+    const named = item('index.html', 'the script tag needs the base path from vite.config.ts');
+    expect(R.commitCheck(named, { ...base, touched: ['vite.config.ts'] })).toMatchObject({ evidence: 'named-file' });
+    // The commit message names the finding id.
+    expect(R.commitCheck(bug, { ...base, touched: ['src/other.ts'], message: 'fix: reviewer#1:L3, check the result' })).toMatchObject({ evidence: 'message' });
+    // None holds: the plain refusal, with the way out named; --fixed-elsewhere accepts it with the reason.
+    const plain = R.commitCheck(bug, { ...base, touched: ['src/other.ts'], message: 'fix: something' });
+    expect(plain.error).toMatch(/does not change src\/service\.ts.*--fixed-elsewhere/);
+    expect(R.commitCheck(bug, { ...base, touched: ['src/other.ts'], elsewhere: 'the check moved to the caller' })).toMatchObject({ evidence: 'elsewhere' });
+    // The note says how it was accepted; the kind stays fixed.
+    expect(R.evidenceNote({ evidence: 'elsewhere' }, 'the check moved to the caller')).toBe('fixed elsewhere: the check moved to the caller');
+    expect(R.evidenceNote({ evidence: 'docs' })).toMatch(/fixed in the docs/);
+    expect(R.evidenceNote({ evidence: 'file' })).toBeNull();
+    // The own file is still evidence 'file', and the base checks come first.
+    expect(R.commitCheck(bug, { ...base, touched: ['src/service.ts'] })).toMatchObject({ evidence: 'file' });
+    expect(R.commitCheck(bug, { ...base, inBase: false, touched: ['README.md'], elsewhere: 'x' }).error).toMatch(/not in/);
+  });
 });
 
 describe('the done refusal', () => {

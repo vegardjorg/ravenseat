@@ -4,6 +4,7 @@
 //
 //   ravenseat review-item <task> [--json]                                 the items, open first, with the commands
 //   ravenseat review-item <task> <item> --commit <sha>                    fixed in a commit on the base branch
+//                                       [--fixed-elsewhere "<why>"]      ... that fixed it in another file (IN-10c #2)
 //   ravenseat review-item <task> <item> --task <id>                       placed in another (unfinished) task
 //   ravenseat review-item <task> <item> --batch                           placed in the review-rest batch task
 //   ravenseat review-item <task> <item> --reject <code> --note "<why>"    rejected: false-positive, pre-existing,
@@ -59,7 +60,7 @@ const FLOG = require('./lib/findingLog.js');
 const LM = require('./lib/liteMode.js');
 
 const USE =
-  'review-item <task> [--json] | review-item <task> <item> --commit <sha> | --task <id> | --batch | ' +
+  'review-item <task> [--json] | review-item <task> <item> --commit <sha> [--fixed-elsewhere "<why>"] | --task <id> | --batch | ' +
   '--reject <false-positive|pre-existing|duplicate|wont-fix> --note "<one sentence>" [--by "..."] | review-item <task> --defer-all-L';
 
 /**
@@ -178,9 +179,14 @@ function logClosed(o, items) {
   }
 }
 
-/** The commit for --commit, checked against the item (lib/reviewItems.js commitError); dies with the reason. */
-function commitFor(o, x) {
-  const sha = String(val('--commit') ?? '');
+/**
+ * What git says about a commit for the item checks: the full sha, whether it is on the base or the task's branch, the
+ * paths it changes and its message. Asked once per sha, so a round or a map with one commit costs one set of git calls.
+ */
+const commitFacts = new Map();
+function factsOf(o, sha) {
+  const key = `${o.id}\u0000${sha}`;
+  if (commitFacts.has(key)) return commitFacts.get(key);
   const SHA = /^[0-9a-f]{4,40}$/i;
   const full = SHA.test(sha) ? git(['rev-parse', '-q', '--verify', `${sha}^{commit}`]) : null;
   const inBase = !!full && git(['merge-base', '--is-ancestor', full, `refs/heads/${BASE}`]) !== null;
@@ -193,10 +199,32 @@ function commitFor(o, x) {
         .split(/\r?\n/)
         .filter(Boolean)
     : [];
-  const error = RI.commitError(x, { sha, full, inBase, inBranch, branch, touched, base: BASE });
-  if (error) die(`Not closed: ${error}.`);
-  return full;
+  // IN-10c #2: the message, so a commit that names the finding key closes it even when it changes another file.
+  const message = full ? String(git(['log', '-1', '--format=%B', full]) ?? '') : '';
+  const facts = { sha, full, inBase, inBranch, branch, touched, message, base: BASE };
+  commitFacts.set(key, facts);
+  return facts;
 }
+
+/**
+ * The commit `sha` checked against the item (lib/reviewItems.js commitCheck), never a stop: { full, error } or
+ * { full, note } with the evidence note for the disposition (null for the item's own file).
+ */
+function checkCommit(o, x, sha, elsewhere = null) {
+  const facts = factsOf(o, String(sha ?? ''));
+  const c = RI.commitCheck(x, { ...facts, elsewhere });
+  return c.error ? { full: facts.full, error: c.error } : { full: facts.full, note: RI.evidenceNote(c, elsewhere) };
+}
+
+/** The commit for --commit, checked against the item; dies with the reason. */
+function commitFor(o, x) {
+  const c = checkCommit(o, x, val('--commit'), val('--fixed-elsewhere'));
+  if (c.error) die(`Not closed: ${c.error}.`);
+  return c;
+}
+
+/** The note of a fixed item: the evidence note and the caller's --note, joined. */
+const joinNotes = (...notes) => notes.filter((n) => n && String(n).trim()).join('; ') || null;
 
 /** Adds a task through `ravenseat add --file --approved`, under its own lock and checks. { ok, output } */
 function addTask(task) {
@@ -349,7 +377,12 @@ function close(id, ref) {
     return after(id);
   }
   let refValue = null;
-  if (kind === 'fixed') refValue = commitFor(o0, x0);
+  let note = val('--note');
+  if (kind === 'fixed') {
+    const c = commitFor(o0, x0);
+    refValue = c.full;
+    note = joinNotes(c.note, note);
+  }
   if (kind === 'task') {
     refValue = String(val('--task') ?? '').trim();
     const t = read().tasks.find((y) => y.id === refValue);
@@ -366,7 +399,7 @@ function close(id, ref) {
     const r = RI.closeItem(o, x0.key, {
       kind,
       ref: refValue,
-      note: val('--note'),
+      note,
       now: new Date().toISOString(),
       by: byName(),
     });
@@ -421,8 +454,10 @@ function deferAll(id) {
 
 /** `ravenseat review-item` (the usage is at the top of queue.mjs). */
 export function cmdReviewItem() {
-  const [id, ref] = positional(1, ['--commit', '--task', '--reject', '--note', '--by']);
+  const [id, ref] = positional(1, ['--commit', '--task', '--reject', '--note', '--by', '--fixed-elsewhere']);
   if (!id) die(USE);
+  if (a.includes('--fixed-elsewhere') && !a.includes('--commit'))
+    die(`--fixed-elsewhere "<one line why>" goes with --commit <sha>. ${USE}`);
   const closing = ['--commit', '--task', '--batch', '--reject', '--defer-all-L'].some((f) => a.includes(f));
   const branch = trackBranchHere();
   if (closing && branch)

@@ -350,6 +350,41 @@ describe('items before the merge (IN-10 #44)', () => {
   });
 });
 
+describe('a fix in another file (IN-10c #2)', () => {
+  it('--commit refuses without evidence, accepts the key in the message and --fixed-elsewhere, and logs them as fixed', () => {
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    p.reviewer('rev1', 'reviewer', REVIEW, after(p.find().review_at, 1));
+    expect(p.run(['review-item', 'A']).code).toBe(0);
+    // A commit on the track branch that changes another file and names no finding.
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'other.ts'), 'export const o = 1;\n');
+    p.g(['add', '--', 'lib/other.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'fix: check in the caller'], p.worktree);
+    const other = p.g(['rev-parse', 'queue/A']);
+    const refused = p.run(['review-item', 'A', 'reviewer#1:M1', '--commit', other]);
+    expect(refused.code).not.toBe(0);
+    expect(refused.all).toMatch(/does not change lib\/A\.ts.*--fixed-elsewhere/);
+    const ok = p.run(['review-item', 'A', 'reviewer#1:M1', '--commit', other, '--fixed-elsewhere', 'the check moved to the caller']);
+    expect(ok.code, ok.all).toBe(0);
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:M1')?.disposition).toMatchObject({
+      kind: 'fixed',
+      ref: other,
+      note: 'fixed elsewhere: the check moved to the caller',
+    });
+    // A commit whose message names the key closes the LOW on lib/A.ts without touching it.
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'other.ts'), 'export const o = 2;\n');
+    p.g(['commit', '-q', '-am', 'fix: reviewer#1:L1 day boundary in UTC'], p.worktree);
+    const named = p.g(['rev-parse', 'queue/A']);
+    const c = p.run(['review-item', 'A', 'reviewer#1:L1', '--commit', named]);
+    expect(c.code, c.all).toBe(0);
+    const rows = p.findingRows();
+    expect(rows.map((r) => r.disposition?.kind)).toEqual(['fixed', 'fixed']);
+    expect(rows[0].disposition.note).toBe('fixed elsewhere: the check moved to the caller');
+    expect(rows[1].disposition.note).toBe('the commit message names the finding');
+  });
+});
+
 describe('the follow-up task owns the files of its items (IN-10b #48)', () => {
   it('items from a second track add their files to the open rest task; a file another active task owns is named, not added', () => {
     const p = project();
