@@ -21,7 +21,7 @@
 // Used by: queue.mjs (dispatch). Tested in: __tests__/sinceFlow.test.ts.
 // =============================================================
 
-import { a, CLI, FOLDER, read, require, TIME_LOG, TK } from './context.mjs';
+import { a, CLI, CONFIG, FOLDER, read, require, TIME_LOG, TK } from './context.mjs';
 import { baseRedLine, heldBatch } from './baseHealth.mjs';
 import { currentInbox, decisionJson } from './decide.mjs';
 
@@ -115,7 +115,8 @@ export function cmdSince() {
     const live = read();
     const inbox = currentInbox(live, { now });
     waiting = inbox.count;
-    groups = digest(live, inbox);
+    // report.groupQuestions false: no groups, the output of before exactly.
+    if (CONFIG.report?.groupQuestions !== false) groups = digest(live, inbox);
   } catch {
     waiting = null;
     groups = null;

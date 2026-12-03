@@ -975,6 +975,10 @@ const STANDARD = Object.freeze({
   // leaving, the orchestrator gets one line to ask ONE question: a recurring check with `pulse-check --until <now +
   // maxHours>`. Off by default, since a loop costs tokens every tick. maxHours (10, one night) is where it ends itself.
   awayLoop: { offer: false, maxHours: 10 },
+  // The grouped digest on return (FL-3, cli/since.mjs, lib/awaySummary.js digestGroups): groupQuestions = `ravenseat
+  // since` groups what waits by what the owner does and numbers it once. On, since it replaces a longer catch-up and
+  // stops nothing; false = the one "Waiting on you: N" line of before.
+  report: { groupQuestions: true },
   // The update check (lib/queueUpdate.js): a plain GET of the published plugin.json at most once per 24 hours, sending
   // nothing about you. The board shows a banner; `ravenseat show` and `ravenseat doctor` one line (cli/update.mjs; show
   // only reads the cache and refreshes it in the background). false turns it off, and so does the old name

@@ -149,6 +149,22 @@ describe('ravenseat since', () => {
     expect(out).not.toMatch(/Before release|Operations/);
     const j = JSON.parse(p.run('--json').out);
     expect(j.groups.map((g: { key: string }) => g.key)).toEqual(['decide', 'do', 'batch']);
+    // report.groupQuestions false: the output from before exactly (one line, no groups in --json).
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', report: { groupQuestions: false } }));
+    const off = p.run();
+    expect(off.out).toMatch(/^Waiting on you: 3 \(ravenseat decide\)$/m);
+    expect(off.out).not.toMatch(/grouped|Decide before build|\[Q-1\]/);
+    expect(JSON.parse(p.run('--json').out)).not.toHaveProperty('groups');
+  });
+
+  it('report.groupQuestions is on by default, with a registry row and a queue.md row', () => {
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const KK = require('../lib/queueConfig.js');
+    const R = require('../lib/settingsRegistry.js');
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    expect(KK.STANDARD.report.groupQuestions).toBe(true);
+    expect(R.rowFor('report.groupQuestions')?.type).toBe('onoff');
+    expect(fs.readFileSync(path.resolve(__dirname, '..', '..', '..', 'docs', 'queue.md'), 'utf8')).toContain('| `report.groupQuestions` | `true` |');
   });
 
   it('a usage error is exit 2 and writes nothing', () => {
