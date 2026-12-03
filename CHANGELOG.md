@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **`review-item <task> --map "<item>=<task|batch|fixed:sha>,..."` places many findings in one call, all or nothing: one unknown item or task changes nothing (IN-10c).** No setting.
 - **`review-item <task> --round <n> --commit <sha>` closes every open item of that review round the commit fixed, one line each, and names the ones it could not close (IN-10c).** No setting: same checks as `--commit`.
 - **Compaction is silent in compact mode auto: the orchestrator's context notice shows the owner nothing, and the notice, the compact text and the after-compact text tell the model to say nothing about context size, the handover or a new session.** No setting: follows `ravenseat compact auto|manual`.
 - **docs/queue.md "Plain phrases": "I'm leaving" (save the handover's Now, answer "all saved"), "back" (`ravenseat since` in at most 8 lines), "cut to n tracks" / "back to normal" (`limit maxConcurrent`), "stop new tasks" (`pause --drain`); one pointer line in CLAUDE.queue.md.** No setting: guidance.

@@ -384,6 +384,56 @@ describe('a whole round with one commit (IN-10c #1)', () => {
   });
 });
 
+describe('many findings placed in one call (IN-10c #3)', () => {
+  it('--map places each finding in a task, the batch queue or a commit, and an unknown key or task changes nothing', () => {
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    p.reviewer('rev1', 'reviewer', REVIEW, after(p.find().review_at, 1));
+    expect(p.run(['review-item', 'A']).code).toBe(0);
+    // A second deferrable LOW, and an unfinished task T to place one in.
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const a = q.tasks[0];
+    a.review_items.push({ ...a.review_items.find((x: Item) => x.key === 'reviewer#1:L1'), key: 'reviewer#1:L3', code: 'L3', file: 'lib/c.ts', line: 2, text: 'a low in c' });
+    q.tasks.push({ ...a, id: 'T', title: 'Task T', status: 'waiting', branch: undefined, started: undefined, owned_files: ['lib/t.ts'], review_items: [] });
+    fs.writeFileSync(file, JSON.stringify(q));
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = Number(1);\n');
+    p.g(['commit', '-q', '-am', 'fix: A'], p.worktree);
+    const fix = p.g(['rev-parse', 'queue/A']);
+    // The registration each call makes rewrites the file in the queue's own form: compare the tasks from here on.
+    expect(p.run(['review-item', 'A']).code).toBe(0);
+    const tasks = () => JSON.stringify(JSON.parse(fs.readFileSync(file, 'utf8')).tasks);
+    const before = tasks();
+
+    // All or nothing: an unknown key, an unknown task, or a mechanical item sent to a task refuses the whole map.
+    for (const bad of [
+      `reviewer#1:M1=fixed:${fix},reviewer#1:Z9=batch`,
+      `reviewer#1:M1=fixed:${fix},reviewer#1:L1=NOPE`,
+      `reviewer#1:M1=T,reviewer#1:L1=batch`,
+    ]) {
+      const r = p.run(['review-item', 'A', '--map', bad]);
+      expect(r.code, bad).not.toBe(0);
+      expect(r.all).toMatch(/Nothing changed/);
+      expect(tasks()).toBe(before);
+    }
+    expect(p.run(['review-item', 'A', '--map', 'reviewer#1:Z9=batch']).all).toMatch(/Z9/);
+    expect(p.run(['review-item', 'A', '--map', 'reviewer#1:L1=NOPE']).all).toMatch(/no task NOPE/);
+
+    const ok = p.run(['review-item', 'A', '--map', `reviewer#1:M1=fixed:${fix}, reviewer#1:L1=T, reviewer#1:L3=batch, reviewer#1:L2=fixed:${fix}`]);
+    expect(ok.code, ok.all).toBe(0);
+    const items = p.find().review_items ?? [];
+    const kind = (k: string) => items.find((x) => x.key === k)?.disposition;
+    expect(kind('reviewer#1:M1')).toMatchObject({ kind: 'fixed', ref: fix });
+    expect(kind('reviewer#1:L2')).toMatchObject({ kind: 'fixed', ref: fix });
+    expect(kind('reviewer#1:L1')).toMatchObject({ kind: 'task', ref: 'T' });
+    expect(kind('reviewer#1:L3')?.kind).toBe('batch');
+    expect(JSON.stringify(p.find('T').bonus)).toContain('reviewer#1:L1');
+    expect(ok.all).toMatch(/no open review items/);
+    expect(p.findingRows()).toHaveLength(4);
+  });
+});
+
 describe('a fix in another file (IN-10c #2)', () => {
   it('--commit refuses without evidence, accepts the key in the message and --fixed-elsewhere, and logs them as fixed', () => {
     const p = project();
