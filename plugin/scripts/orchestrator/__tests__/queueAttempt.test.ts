@@ -1655,4 +1655,31 @@ describe('the agent died with the app (IN-16)', () => {
     });
     expect(p.run(['pulse-check']).out).not.toMatch(/GONE/);
   });
+  it('receive: commits without track-result.md is a missing report, not an unfinished track, and names uncommitted files', () => {
+    const p = project([task('A')]);
+    p.run(['start', 'A']);
+    p.branch('A');
+    const wt = p.worktree('A');
+    fs.writeFileSync(path.join(wt, 'left behind.ts'), 'x\n');
+    const r = p.run(['receive', 'A']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toMatch(/^REPORT MISSING: A has 1 commit\(s\) on queue\/A; only track-result\.md is missing/m);
+    expect(r.out).toMatch(/ask the agent for its report, or write it from the commits \(git log main\.\.queue\/A\)/);
+    expect(r.out).toMatch(/not ravenseat resume A --reason context/);
+    expect(r.out).toMatch(/^UNCOMMITTED in .*wt-A: left behind\.ts/m);
+  });
+
+  it('receive: a PARTIAL report is unfinished (no REPORT MISSING line) and still names uncommitted files', () => {
+    const p = project([task('A')]);
+    p.run(['start', 'A']);
+    p.branch('A');
+    const wt = p.worktree('A');
+    p.report('A', RESULT('A', 'PARTIAL'));
+    fs.writeFileSync(path.join(wt, 'A.txt'), 'more work\n');
+    const r = p.run(['receive', 'A']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).not.toMatch(/REPORT MISSING/);
+    expect(r.out).toMatch(/delivered PARTIAL/);
+    expect(r.out).toMatch(/^UNCOMMITTED in .*wt-A: A\.txt/m);
+  });
 });

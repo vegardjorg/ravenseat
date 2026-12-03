@@ -656,15 +656,8 @@ function saveUncommitted(where, id) {
   const run = (args, input) => spawnSync('git', ['--literal-pathspecs', '-C', where, ...args], { encoding: 'utf8', input, maxBuffer: 1 << 26 });
   const st = run(['status', '--porcelain=v1', '-z', '--untracked-files=all']);
   if (st.status !== 0) return { files: 0, error: `git status failed: ${String(st.stderr).trim()}` };
-  // -z entries: "XY path", and for a rename or copy the next entry is the old path (both go into the commit).
-  const entries = String(st.stdout).split('\0').filter(Boolean);
-  const paths = [];
-  for (let i = 0; i < entries.length; i += 1) {
-    const e = entries[i];
-    paths.push(e.slice(3));
-    if (/^[RC]/.test(e)) paths.push(entries[(i += 1)]);
-  }
-  const list = [...new Set(paths.filter(Boolean))];
+  // A rename or copy also lists the old path (both go into the commit).
+  const list = AT.porcelainPaths(st.stdout);
   if (!list.length) return { files: 0 };
   const spec = `${list.join('\0')}\0`;
   const add = run(['add', '--pathspec-from-file=-', '--pathspec-file-nul'], spec);
