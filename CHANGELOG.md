@@ -229,6 +229,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Settings marks the command palette (`board.palette`) as having no effect while `board.shortcuts` is off.**
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
+- **`takeover` and `external` count commits from before the queue was set up as the baseline, not as external work, and a repo with no remote says "no remote yet" (IN-12).** No setting.
 - **In compact mode auto the pause advice no longer tells the orchestrator to run /compact before a break; manual mode keeps the tip.** No setting: follows `ravenseat compact auto|manual`.
 - **The owned-files lock (and the other finish-line fields) starts with the agent's start record, not with `fill` marking the task: a task no agent picked up stays editable, also after `set <id> waiting`; no record keeps the old lock (IN-10c).** No setting.
 - **`batch pack` (also `--auto --execute`) keeps the packed tasks' bonus findings: the new mission lists them, owned files gain their files, title and minutes (5 per finding) count them, and the answer says "N bonuses taken along" (IN-10c).** No setting.

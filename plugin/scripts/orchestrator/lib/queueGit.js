@@ -251,14 +251,33 @@ function externalSources(git, { window = {}, base = baseBranch(), prefix, exclud
 }
 
 /**
+ * Whether the repo has a remote by that name at all (a new repo has none yet): `external` and `takeover` then say
+ * "no remote yet" instead of a window that reads like a warning (IN-12 #2).
+ * @param {(args: string[]) => string|null} git
+ * @param {string} [remote]
+ */
+function hasRemote(git, remote = remoteName()) {
+  return String(git(['remote']) ?? '')
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .includes(remote);
+}
+
+/**
  * The whole picture for `queue.mjs external`: the sources, consistency (external commits that mention a task), collisions with
  * the owned files (queueLogic.externalCollisions) and tasks without a project or feature.
  */
 function externalImage(git, queue, { window = {}, base = baseBranch(), prefix, exclude } = {}) {
-  const k = externalSources(git, { window, base, prefix, exclude });
+  const found = externalSources(git, { window, base, prefix, exclude });
+  // IN-12 #2: commits made before the queue was set up (queue.created, written by init) are the owner's own starting
+  // point, a baseline, not work outside the queue. Without this, a new repo listed its first commits as external.
+  const created = Date.parse(queue.created ?? '');
+  const before = (c) => Number.isFinite(created) && c.date && Date.parse(c.date) <= created;
+  const k = { ...found, externalOnes: found.externalOnes.filter((c) => !before(c)) };
   const tasks = queue.tasks ?? [];
   return {
     ...k,
+    baseline: found.externalOnes.length - k.externalOnes.length,
     consistency: L.consistency(k.externalOnes, tasks),
     collisions: L.externalCollisions(tasks, {
       commits: k.externalOnes,
@@ -328,5 +347,6 @@ module.exports = {
   readOtherBranches,
   externalSources,
   externalImage,
+  hasRemote,
   externalForTasks,
 };

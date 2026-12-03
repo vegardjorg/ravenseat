@@ -259,8 +259,12 @@ const eb = G.externalImage(gitRead, queue, {
     ? { from: REMOVE }
     : { since: new Date(NOW - 86_400_000).toISOString() },
 });
+// IN-12 #2: a new repo has no remote yet; that is normal, so the window says so instead of reading like a warning.
+const remoteYet = hasOrigin || G.hasRemote(gitRead, K.remote);
 const outside = {
-  window: hasOrigin ? 'not pushed' : 'last 24 h',
+  window: hasOrigin ? 'not pushed' : remoteYet ? 'last 24 h' : 'no remote yet, last 24 h',
+  remote: remoteYet,
+  baseline: eb.baseline,
   external_commits: eb.externalOnes.map((c) => `${c.summary} ${c.subject}`),
   branches: eb.branches.map((g) => `${g.name} (${g.count})`),
   uncommitted_changed: eb.uncommitted.filter((u) => !u.untracked).length,
@@ -381,6 +385,8 @@ if (AS_JSON) {
       `${outside.registered.length} registered (external add)`,
   );
   for (const c of outside.external_commits.slice(0, 5)) out.push(`    ${c.slice(0, 100)}`);
+  if (outside.baseline)
+    out.push(`    ${outside.baseline} commit(s) from before the queue was set up count as the baseline, not as external work`);
   if (outside.branches.length) out.push(`    branches: ${outside.branches.join(', ')}`);
   for (const r of outside.registered) out.push(`    registered: ${r}`);
   for (const s of outside.consistency) out.push(`    consistency: ${s}`);
@@ -390,6 +396,10 @@ if (AS_JSON) {
     out.push(
       `    ${outside.collisions_pending} collision(s) with pending tasks (ravenseat external)`,
     );
-  out.push('  Push: run push-check.mjs first; it names commits outside the queue, and nothing goes out without the owner.');
+  out.push(
+    outside.remote
+      ? '  Push: run push-check.mjs first; it names commits outside the queue, and nothing goes out without the owner.'
+      : `  Push: no remote yet, so nothing to push to (git remote add ${K.remote} <url> when you want one).`,
+  );
   console.log(out.join('\n'));
 }

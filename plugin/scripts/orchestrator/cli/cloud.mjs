@@ -493,9 +493,10 @@ function externalWindow(queue) {
       window: { from: `${REMOTE}/${BASE}` },
       text: `not pushed (${REMOTE}/${BASE}..${BASE})`,
     };
+  // IN-12 #2: a new repo with no remote at all is normal, not a lookup that failed.
   return {
     window: { since: new Date(Date.now() - 86_400_000).toISOString() },
-    text: `last 24 h (could not find ${REMOTE}/${BASE})`,
+    text: G.hasRemote(gitRead, REMOTE) ? `last 24 h (could not find ${REMOTE}/${BASE})` : 'last 24 h (no remote yet)',
   };
 }
 function externalScan() {
@@ -569,6 +570,7 @@ function externalScan() {
       out.push(`            mentions: ${mentions.map((s) => `${s.id} (${s.status})`).join(', ')}`);
   }
   if (b.externalOnes.length > max) out.push(`  ... and ${b.externalOnes.length - max} older (--max N)`);
+  if (b.baseline) out.push(`  ${b.baseline} commit(s) from before the queue was set up count as the baseline, not as external work`);
 
   // (b) Branches and worktrees outside the queue branches.
   out.push('');
