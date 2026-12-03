@@ -268,7 +268,17 @@ function awayLoopAdvice({ prompt, orchestrator }) {
   try {
     const OW = require('./lib/ownerWait.js');
     const state = OW.readAwayLoop(QUEUE_FOLDER);
-    if (!OW.ownerBack({ state, prompt, orchestrator, isSystem: KV.isSystemMessage(prompt) })) return null;
+    if (!OW.ownerBack({ state, prompt, orchestrator, isSystem: KV.isSystemMessage(prompt) })) {
+      // The offer (awayLoop.offer, off by default): a leaving phrase and no loop running gives one question to ask.
+      const offer = OW.awayOfferLine({
+        cfg: config(),
+        orchestrator,
+        isPause: KV.isPauseMessage(prompt),
+        state,
+        cli: require('./lib/projectRoot.js').cliCommand(),
+      });
+      return offer ? { additionalContext: offer } : null;
+    }
     OW.writeAwayLoop(QUEUE_FOLDER, { ...state, ended: { at: new Date().toISOString(), why: 'the owner is back' } });
     return { additionalContext: OW.OWNER_BACK_LINE };
   } catch {

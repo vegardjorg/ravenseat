@@ -286,6 +286,26 @@ function ownerBack({ state, prompt, orchestrator, isSystem = false }) {
   return !isLoopPrompt(prompt);
 }
 
+/**
+ * The away loop offer (FL-5 item 3, setting awayLoop.offer, off by default): when the owner's message is a leaving
+ * phrase (`isPause`: contextGuard.isPauseMessage) in the orchestrator session and no loop runs, one line telling the
+ * model to ask ONE question: a recurring check with `pulse-check --until <now + maxHours>`. Null otherwise.
+ * Friction: one line and one question; a yes costs a turn per tick until the loop ends itself.
+ * @param {{ cfg: object, orchestrator: boolean, isPause: boolean, state: object|null, now?: number, cli?: string }} o
+ */
+function awayOfferLine({ cfg, orchestrator, isPause, state, now = Date.now(), cli = 'ravenseat' }) {
+  const a = cfg?.awayLoop ?? {};
+  if (a.offer !== true || !orchestrator || !isPause || awayLoopRunning(state)) return null;
+  const hours = Number.isFinite(Number(a.maxHours)) && Number(a.maxHours) > 0 ? Number(a.maxHours) : 10;
+  const end = now + hours * 3600_000;
+  const until = hours < 24 ? clockText(end) : new Date(end).toISOString();
+  return (
+    `Away loop offer (awayLoop.offer): ask the owner ONE question: keep the queue moving while they are away with a ` +
+    `recurring check (CronCreate or /loop) whose prompt runs \`${cli} pulse-check --until ${until}\` (${hours} h, it ` +
+    `ends itself then or when they write again)? Set it up only on a yes.`
+  );
+}
+
 /** The away loop's state, or null (missing or broken: no loop). */
 function readAwayLoop(folder) {
   try {
@@ -317,6 +337,7 @@ module.exports = {
   isLoopPrompt,
   OWNER_BACK_LINE,
   ownerBack,
+  awayOfferLine,
   readAwayLoop,
   writeAwayLoop,
   waitingOnYouLine,

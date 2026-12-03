@@ -179,4 +179,40 @@ describe('hook-context.mjs: the owner is back (FL-5 item 2) and the offer (item 
     expect(loop().ended).toBeUndefined();
   });
 
+  it('the offer is off by default: a leaving phrase gives no loop line', () => {
+    expect(ctx(hook('good night'))).not.toMatch(OFFER);
+  });
+
+  it('the offer on: a leaving phrase gives one question with pulse-check --until now + maxHours; other words nothing', () => {
+    config = { awayLoop: { offer: true, maxHours: 2 } };
+    const hhmm = (ms: number) => {
+      const d = new Date(ms + 2 * 3600_000);
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    };
+    const before = hhmm(Date.now());
+    const text = ctx(hook('good night'));
+    const after = hhmm(Date.now());
+    expect(text).toMatch(OFFER);
+    expect(text).toMatch(/ONE question/);
+    expect([before, after]).toContain(/--until (\d{2}:\d{2})/.exec(text)?.[1]);
+    expect(ctx(hook('what is next?'))).not.toMatch(OFFER);
+    // A loop already running: no new offer.
+    startLoop();
+    expect(ctx(hook('good night'))).not.toMatch(OFFER);
+  });
+});
+
+describe('the away loop settings (FL-5 item 3)', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  const KK = require('../queueConfig.js') as any;
+  const R = require('../settingsRegistry.js') as any;
+  /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  it('offer is off (it costs tokens) and maxHours is 10, each with a registry row and a queue.md row', () => {
+    expect(KK.STANDARD.awayLoop).toEqual({ offer: false, maxHours: 10 });
+    expect(R.rowFor('awayLoop.offer')?.type).toBe('onoff');
+    expect(R.rowFor('awayLoop.maxHours')?.type).toBe('integer');
+    const md = readFileSync(join(__dirname, '..', '..', '..', '..', 'docs', 'queue.md'), 'utf8');
+    expect(md).toContain('| `awayLoop.offer` | `false` |');
+    expect(md).toContain('| `awayLoop.maxHours` | `10` |');
+  });
 });
