@@ -107,8 +107,27 @@ function acceptanceList(o) {
     .map((c) => c.trim());
 }
 
-/** Has the task started (the lock applies)? Status running or later, or a `started` time (kept after a release). */
-const lockStarted = (o) => !BEFORE_START.has(o?.status) || !!o?.started;
+/** The statuses where an agent may not have picked the task up yet: before the start, or marked running by fill. */
+const MAYBE_UNPICKED = new Set([...BEFORE_START, 'running']);
+
+/**
+ * Has the task started (the lock applies)? IN-10c #6: the lock starts with the agent, read from the attempt records
+ * (lib/logic/attempt.js; an attempt gets `started` from the agent's start row in the time log). A task `fill` marked
+ * running, or released with `set <id> waiting`, whose attempts never started (reserved, superseded, expired) is still
+ * editable, so a task no agent picked up can get its owned files fixed instead of being cancelled. Status review or later
+ * means the agent ran, and a task with no attempt record at all (pick, cloud, a queue from before attempts) keeps the
+ * old rule: status running, or a `started` time. Friction: none (it removes a lock that held nothing back, no stop, no
+ * tokens), so no setting; the safe side holds whenever the record is missing. The caller passes the attempts after the
+ * time log rows (cli/taskEdit.mjs), so an agent that started a moment ago is seen. The prompt file fill wrote may still
+ * name the old files: `fill --ids <id>` writes it again.
+ */
+const lockStarted = (o) => {
+  if (BEFORE_START.has(o?.status) && !o?.started) return false;
+  if (!MAYBE_UNPICKED.has(o?.status)) return true;
+  const attempts = Array.isArray(o?.attempts) ? o.attempts : [];
+  if (!attempts.length) return true;
+  return attempts.some((x) => !!x?.started || x?.state === 'running');
+};
 
 /**
  * The lock on the finish line: the error text when `changes` (the new values per field an edit writes) touches a

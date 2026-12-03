@@ -140,6 +140,27 @@ describe('doneLockError (pure)', () => {
     expect(D.doneLockError(r, { owned_files: ['lib/R.ts'] }, { by: 'ravenseat' })).toBeNull();
   });
 
+  // IN-10c #6: the lock starts with the agent (the attempt's start record), not with fill marking the task.
+  it('a task fill marked but no agent picked up stays editable; a started attempt or no record at all locks', () => {
+    const reserved = { id: 'a1', state: 'reserved', reserved: '2026-01-01T00:00:00.000Z' };
+    const marked = { id: 'S', status: 'running', started: '2026-01-01T00:00:00.000Z', owned_files: ['lib/S.ts'] };
+    const change = { owned_files: ['lib/S.ts', 'lib/T.ts'] };
+    // Marked by fill, only a reservation: editable, also after `set S waiting`.
+    expect(D.doneLockError({ ...marked, attempts: [reserved] }, change)).toBeNull();
+    expect(D.doneLockError({ ...marked, status: 'waiting', attempts: [{ ...reserved, state: 'ended', outcome: 'superseded' }] }, change)).toBeNull();
+    // The agent started (the attempt has a start time or runs): locked.
+    expect(D.doneLockError({ ...marked, attempts: [{ ...reserved, state: 'running', started: '2026-01-01T00:01:00.000Z' }] }, change)).toBe(
+      `owned_files is ${LOCKED}`,
+    );
+    expect(D.doneLockError({ ...marked, status: 'waiting', attempts: [{ ...reserved, state: 'ended', started: '2026-01-01T00:01:00.000Z' }] }, change)).toBe(
+      `owned_files is ${LOCKED}`,
+    );
+    // No record (pick, cloud, an old queue): the safe side, as before.
+    expect(D.doneLockError(marked, change)).toBe(`owned_files is ${LOCKED}`);
+    // Delivered (review or later): locked whatever the records say.
+    expect(D.doneLockError({ ...marked, status: 'review', attempts: [reserved] }, change)).toBe(`owned_files is ${LOCKED}`);
+  });
+
   it('validates the acceptance shape', () => {
     expect(D.acceptanceErrors({ acceptance: ['ok'] })).toEqual([]);
     expect(D.acceptanceErrors({ acceptance: [] })[0]).toMatch(/list of 1 to 10/);
@@ -259,6 +280,29 @@ describe('queue.mjs edit, undo, add and trackFile with the done lock', () => {
     expect(u1.error).toContain(`owned_files is ${LOCKED}`);
     expect(run(['undo', '--by', 'owner']).code).toBe(0);
     expect(find('R').owned_files).toEqual(['lib/R.ts']);
+  });
+
+  it('edit --files works on a task fill marked that no agent picked up, and is locked once the agent start row is in the log (IN-10c #6)', () => {
+    const { run, find, folder } = setup();
+    const file = path.join(folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const reserved = '2026-01-01T00:00:00.000Z';
+    q.tasks.push(
+      base('S', 'waiting', { started: reserved, attempts: [{ id: 'a1', client: 'claude', round: 0, state: 'reserved', reserved }] }),
+    );
+    fs.writeFileSync(file, JSON.stringify(q));
+    const ok = run(['edit', 'S', '--files', 'lib/S.ts,lib/S2.ts']);
+    expect(ok.code, ok.error).toBe(0);
+    expect(find('S').owned_files).toEqual(['lib/S.ts', 'lib/S2.ts']);
+    // The agent's start row (hook-time.mjs) is in the time log, not yet on the attempt: edit reads it and locks.
+    fs.appendFileSync(
+      path.join(folder, 'times.jsonl'),
+      `${JSON.stringify({ time: '2026-01-01T00:02:00.000Z', wave: 'queue', track: 'S', event: 'start', agent_id: 'ag-1', agent_type: 'track' })}\n`,
+    );
+    const r = run(['edit', 'S', '--files', 'lib/S.ts,lib/S3.ts']);
+    expect(r.code).toBe(1);
+    expect(r.error).toContain(`owned_files is ${LOCKED}`);
+    expect(find('S').owned_files).toEqual(['lib/S.ts', 'lib/S2.ts']);
   });
 
   it('round-trips acceptance through add, edit and info, and copies it into the mission', () => {

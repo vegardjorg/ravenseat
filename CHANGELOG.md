@@ -226,6 +226,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Settings marks the command palette (`board.palette`) as having no effect while `board.shortcuts` is off.**
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
+- **The owned-files lock (and the other finish-line fields) starts with the agent's start record, not with `fill` marking the task: a task no agent picked up stays editable, also after `set <id> waiting`; no record keeps the old lock (IN-10c).** No setting.
 - **`batch pack` (also `--auto --execute`) keeps the packed tasks' bonus findings: the new mission lists them, owned files gain their files, title and minutes (5 per finding) count them, and the answer says "N bonuses taken along" (IN-10c).** No setting.
 - **After a compaction the orchestrator gets the "Orchestrator rules" block back, read at run time from `CLAUDE.queue.md`, so the owner-question rule no longer drops out with the summarized skills.** No setting: inside the existing after-compact cap.
 - **The skills write `<dataFolder>` for the queue's files and explain it once at the top, so an agent never looks in `scripts/.queue/` when `dataFolder` says otherwise; a test keeps the literal path out.** Text only, no setting.

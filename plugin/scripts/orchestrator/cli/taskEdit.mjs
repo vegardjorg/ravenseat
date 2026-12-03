@@ -19,7 +19,7 @@ import {
   a, autoCleanFocus, branchFor, branchInfo, byName, checkExpect, die, edit, editLogged, focusCleanOut, FX, hasLock, L, lastEntry, LOCK, P,
   missionMovedJson, missionMovedLine, moveLongMission, PREFIX, pulseCursor, read, readCursor, readPlans, require, undoHint, val, values, CONFIG, CLI, G, git,
 } from './context.mjs';
-import { logTime, measurementLine, measureTask, minutes, saveMeasurement, turnWarningLines } from './tracks.mjs';
+import { attemptRows, logTime, measurementLine, measureTask, minutes, saveMeasurement, turnWarningLines } from './tracks.mjs';
 import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
 import { keepAsNotBuilding, keepRefused, remarkReason } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
@@ -61,11 +61,27 @@ export function trackBranchHere() {
   return trackBranchCache;
 }
 /** doneLockError for this caller: --by and, only when a locked field is in `changes`, the cwd's track branch. */
-const lockError = (o, changes) =>
-  D.doneLockError(o, changes, {
+const lockError = (o, changes) => {
+  const locked = D.LOCKED_FIELDS.some((f) => Object.hasOwn(changes, f));
+  return D.doneLockError(locked ? withAgentStart(o) : o, changes, {
     by: byName(),
-    inTrack: D.LOCKED_FIELDS.some((f) => Object.hasOwn(changes, f)) ? trackBranchHere() : null,
+    inTrack: locked ? trackBranchHere() : null,
   });
+};
+/**
+ * The task with its attempts brought up to date with the time log (IN-10c #6): the lock starts with the agent's start
+ * row, which reaches the attempt only at the next fill or start. Read only when a locked field is changed; never written
+ * here. A failed read keeps the attempts as they are.
+ */
+function withAgentStart(o) {
+  if (!Array.isArray(o?.attempts) || !o.attempts.some((x) => x?.state !== 'ended')) return o;
+  try {
+    const AT = require('./lib/logic/attempt.js');
+    return { ...o, attempts: AT.deriveRunning(o.attempts, attemptRows([o]), { taskId: o.id }).attempts };
+  } catch {
+    return o; // error-ignored: the attempts on the task still decide
+  }
+}
 
 /**
  * The success question for the plan of task `id` (PG-6), or null: plans.postCheck off, no plan, no decision section
