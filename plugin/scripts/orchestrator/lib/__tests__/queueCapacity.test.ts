@@ -217,6 +217,20 @@ describe('the quota cap in fill is soft', () => {
     expect(CH.quotaCap(p, 5).limit).toBe(Math.max(0, (p.suggestionTrack ?? 0) - 5));
     expect(CH.quotaCap(p, 0).limit).toBeGreaterThanOrEqual(1);
   });
+  // IN-12 #7: the owner's numbers: 1 % used, empty months away, 1 running, but "At most 0 concurrent tracks". The
+  // track hours were 3 minutes, so the cost per track hour was mostly the orchestrator's: noise, not a limit.
+  it('never says "at most 0" while the pace so far lasts until the reset', () => {
+    const q = {
+      capacity: { usd_per_100: 60_000 },
+      tasks: [{ id: 'B', class: 'D', status: 'running', started: '2026-10-23T04:57:00Z', content_min: 40 }],
+    };
+    const p = CH.forecast({ queue: q, events: h, now: NOW });
+    expect(p.pct).toBeCloseTo(1, 5);
+    expect(p.holds).toBe(true);
+    expect(p.suggestionTrack).toBeGreaterThanOrEqual(1);
+    expect(CH.quotaCap(p, 1)).toEqual({ limit: null, message: null });
+    expect(CH.quotaCap(p, 3).message ?? '').not.toMatch(/At most 0 /);
+  });
   it('off: nothing', () => {
     const p = CH.forecast({ queue: queue({ mode: 'off' }), events: h, now: NOW });
     expect(CH.quotaCap(p, 5)).toEqual({ limit: null, message: null });

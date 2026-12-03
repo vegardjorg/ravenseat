@@ -260,7 +260,12 @@ function forecast({ queue, events, now = Date.now(), reset: n = reset() }) {
   // The floor (not rounding): a suggestion should rather let the quota last a little longer than empty it before the reset.
   const trackSustainable =
     pctPerTrackHour && pctPerTrackHour > 0 ? sustainablePace / pctPerTrackHour : null;
-  const suggestionTrack = trackSustainable == null ? null : Math.max(0, Math.floor(trackSustainable));
+  // IN-12 #7: 0 only when the quota really cannot carry one track. When the pace so far (tracks included) lasts until
+  // the reset, it carries at least the one track that ran; a 0 there came from a few track minutes whose cost was mostly
+  // the orchestrator's ("1 % used, empty in months ... at most 0 concurrent tracks"). No setting: a forecast text.
+  const holdsAverage = emptyAverage == null || emptyAverage >= to;
+  const suggestionTrack =
+    trackSustainable == null ? null : Math.max(holdsAverage ? 1 : 0, Math.floor(trackSustainable));
   const costOfQueue = queueCost(queue, now);
   return {
     from,
@@ -280,7 +285,7 @@ function forecast({ queue, events, now = Date.now(), reset: n = reset() }) {
     tempo24: rate24,
     emptyAverage,
     empty24,
-    holds: emptyAverage == null || emptyAverage >= to,
+    holds: holdsAverage,
     trackHours: st,
     parallelAverage,
     pctPerTrackHour,
