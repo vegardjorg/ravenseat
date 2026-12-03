@@ -24,6 +24,12 @@ describe('parseWiring', () => {
     expect(W.parseWiring('Wiring: none\nwire src/a.ts | x\nThe WIRE line below\nWIRE none\nWIRE -').items).toEqual([]);
     expect(W.parseWiring(null).items).toEqual([]);
   });
+  // IN-12 #8: the owner's sentence, wrapped so the second line starts with the word. Prose, not a WIRE line.
+  it('a sentence that only starts with the word WIRE (no " | ", no path first) is prose, not an item', () => {
+    const report = ['The missing index is logged as a finding, not as a', 'WIRE line, since nothing needs wiring.', '- WIRE lines are not needed here'].join('\n');
+    expect(W.parseWiring(report)).toEqual({ items: [], lines: 0 });
+    expect(W.parseWiring(`${report}\nWIRE src/a.ts | add A`).items).toEqual([{ file: 'src/a.ts', text: 'add A' }]);
+  });
   it('a line that is not file | text still becomes an item, without a file, so it is not lost', () => {
     const r = W.parseWiring(['WIRE src/a.ts add it', 'WIRE src/a.ts |', 'WIRE ../x.ts | y', 'WIRE /etc/x | y', 'WIRE C:/x | y', 'WIRE a;rm -rf b | y'].join('\n'));
     expect(r.items).toHaveLength(6);

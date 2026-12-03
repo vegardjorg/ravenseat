@@ -679,6 +679,19 @@ describe('queue.mjs plan …: against a copy in a temporary folder', () => {
     expect(existsSync(join(folder, 'plans.json'))).toBe(false);
   });
 
+  // IN-12 #6: the owner questions were asked in the chat; a board question too would ask twice.
+  it('plan new --asked-in-chat records it on the entry and quiets "owner without a linked owner question"', () => {
+    const owner = { priority: 'owner', priority_reason: 'Rule 6: the owner decides the price.' };
+    const plain = run(['plan', 'new', '--file', file('o1.json', entry('PL-C-1', owner)), '--set-by', 'owner']);
+    expect(plain.code).toBe(0);
+    expect(`${plain.out}${plain.error}`).toContain('owner without a linked owner question');
+    const chat = run(['plan', 'new', '--file', file('o2.json', entry('PL-C-2', owner)), '--set-by', 'owner', '--asked-in-chat']);
+    expect(chat.code).toBe(0);
+    expect(`${chat.out}${chat.error}`).not.toContain('owner without a linked owner question');
+    expect(readReg().entries.find((p: { id: string }) => p.id === 'PL-C-2')).toMatchObject({ asked_in_chat: true });
+    expect(readReg().entries.find((p: { id: string }) => p.id === 'PL-C-1')).not.toHaveProperty('asked_in_chat');
+  });
+
   it('prioritize with the owner limit, --expect-changed and undo', () => {
     run(['plan', 'new', '--file', file('a.json', entry('PL-P-1')), '--set-by', 'owner']);
     const deny = run(['plan', 'prioritize', 'PL-P-1', 'drop', '--reason', 'Rule 7: low value.']);

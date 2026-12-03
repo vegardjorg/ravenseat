@@ -121,6 +121,22 @@ function verificationLine({ status, checks }, { quiet = false } = {}) {
   return 'MERGED, NOT VERIFIED: no gates, no done command and no agent review ran. /ravenseat:kickstart adds checks one step at a time.';
 }
 
+/**
+ * The line `ravenseat receive` prints when the light review starts (IN-12 #3): the reasons, then in plain words what
+ * VERIFIED needs, what AUDITED holds back, and the step to VERIFIED. Text only, no setting.
+ * @param {string[]} reasons what is missing (missing() above)
+ * @param {string} [cli]
+ */
+function lightReviewLine(reasons, cli = 'ravenseat') {
+  return (
+    `Light review: ${reasons.join(', ')}. The task becomes AUDITED, never VERIFIED. ` +
+    "VERIFIED needs a check that ran and passed: the quick gates (gates.quick) or the task's done command. " +
+    'AUDITED shows as "Audited" on the board, and the push guard and push-check ask before a push while checks are missing. ' +
+    '/ravenseat:kickstart adds checks one step at a time; the next merge after that is VERIFIED. ' +
+    `${cli} helpers shows what it has cost; ${cli} helpers off reviewer-light turns it off.`
+  );
+}
+
 /** The line ravenseat receive prints when neither a gate nor a done command ran on the delivery. */
 const noChecksLine = (id, { quiet = false } = {}) =>
   quiet ? `${id}: no checks ran.` : `${id}: NO CHECKS RAN: gates.quick is empty and the task has no done command. /ravenseat:kickstart adds checks one step at a time.`;
@@ -138,6 +154,7 @@ module.exports = {
   readDismissal,
   covers,
   dismissedLine,
+  lightReviewLine,
   verification,
   verificationLine,
   noChecksLine,

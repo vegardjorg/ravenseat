@@ -631,3 +631,43 @@ describe('against a temporary git repo', () => {
     expect(run('queue.mjs', ['orchestrator'], env).out).toContain('NO ACTIVE ORCHESTRATOR');
   }, 120_000);
 });
+
+// IN-12 #2: the owner's own first commits, made before the queue was set up, are a baseline, not "external".
+describe('commits from before the queue was set up', () => {
+  it('externalImage leaves out commits older than queue.created and counts them as the baseline', () => {
+    const r = makeRepo(); // the first commit is 2026-09-01T10:01Z
+    r.commit('src/app.ts', 'feat: owner work before the queue');
+    const after = r.commit('docs/later.md', 'docs: after the queue');
+    const queue = { created: '2026-09-01T10:02:30.000Z', tasks: [] } as Queue & { created: string };
+    const b = G.externalImage(r.git, queue, { window: { from: 'origin/main' } }) as ReturnType<typeof G.externalImage> & { baseline: number };
+    expect(b.externalOnes.map((c) => c.sha)).toEqual([after]);
+    expect(b.baseline).toBe(1);
+  }, 60_000);
+
+  it('takeover in a new repo without a remote: no external commits, "no remote yet" instead of the warning', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-noremote-'));
+    repos.push(dir);
+    const g = (args: string[]) => execFileSync('git', ['-C', dir, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    g(['init', '-q', '-b', 'main']);
+    fs.writeFileSync(path.join(dir, 'a.md'), 'a\n');
+    g(['add', '--', 'a.md']);
+    g(['commit', '-q', '-m', 'first commit']);
+    fs.writeFileSync(path.join(dir, 'b.md'), 'b\n');
+    g(['add', '--', 'b.md']);
+    g(['commit', '-q', '-m', 'second commit']);
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-folder-'));
+    repos.push(folder);
+    fs.writeFileSync(
+      path.join(folder, 'queue.json'),
+      JSON.stringify({ created: new Date(Date.now() + 1000).toISOString(), limits: {}, resolved: [], tasks: [] }),
+    );
+    const t = run('queue-takeover.mjs', [], { QUEUE_FOLDER: folder, QUEUE_GIT: dir, QUEUE_ROOT: dir });
+    expect(t.out).toMatch(/Work outside the queue \(no remote yet/);
+    expect(t.out).toMatch(/ 0 external commit\(s\) on main/);
+    expect(t.out).toMatch(/2 commit\(s\) from before the queue was set up count as the baseline/);
+    expect(t.out).not.toContain('first commit');
+    const e = run('queue.mjs', ['external'], { QUEUE_FOLDER: folder, QUEUE_GIT: dir, QUEUE_ROOT: dir });
+    expect(e.out).toMatch(/no remote yet/);
+    expect(e.out).toMatch(/do not come from the queue: 0 /);
+  }, 120_000);
+});

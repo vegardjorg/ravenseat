@@ -579,3 +579,22 @@ describe('hook-push-guard.mjs (network guard per agent type)', () => {
     }
   });
 });
+
+// IN-12 #10: the guard asked on a read-only line that named CLAUDE.queue.md (a loop the reading does not follow, with
+// the push word in a grep pattern). A line of reads never asks; a loop that runs git push still does.
+describe('read-only lines never ask', () => {
+  it('wc, cat, head, tail, grep and git show/log/diff in a loop with the push word are no question', () => {
+    for (const c of [
+      'for f in CLAUDE.queue.md docs/queue/*.md; do wc -l "$f"; grep -c "git push" "$f"; done',
+      'for f in CLAUDE.queue.md; do cat "$f" | head -5 | tail -2; done # the git push rules',
+      'for r in HEAD HEAD~1; do git show "$r":CLAUDE.queue.md | grep -n push; git log -1 "$r"; git diff "$r" -- CLAUDE.queue.md; done',
+    ]) {
+      expect(decision(c, { mainSession: true }), c).toBeNull();
+    }
+  });
+  it('a loop that pushes, or runs a program it cannot name, still asks', () => {
+    expect(decision('for f in a; do git push origin "$f"; done', { mainSession: true })).not.toBeNull();
+    expect(decision('for f in a; do sh -c "$f"; done # git push', { mainSession: true })).toBe('ask');
+    expect(decision('for r in a; do git -c core.pager=x log "$r"; done # git push', { mainSession: true })).toBe('ask');
+  });
+});

@@ -6,6 +6,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **`plan new --asked-in-chat` records on the entry that the owner questions were asked in the chat and quiets "owner without a linked owner question" (IN-12).** No setting: a flag.
+- **`ravenseat doctor` WARNs on a top-level key written twice in queue.config.json, with the key, both lines and `settings set` to change one value in place (IN-12).** No setting: a warning.
 - **The LOAD line and the load guard say whose load it is: the queue's running tracks times about 0.7 GB per track (an estimate) against the memory in use, "most is outside the queue" or "most is the queue's", with no process listing.** Setting `loadGuard.labelOutside` (on).
 - **Under that line, a hint that fits the cause: "Close other programs or wait." when the load is mostly outside the queue, "Wait for a track to finish." when it is mostly the queue's.** Rides on `loadGuard.labelOutside`.
 - **`review-item <task> --map "<item>=<task|batch|fixed:sha>,..."` places many findings in one call, all or nothing: one unknown item or task changes nothing (IN-10c).** No setting.
@@ -163,6 +165,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The done command can be switched off for every task at once (receive and merge say it was skipped).** `doneCheck.enabled` `true`; off is a weakened guard.
 - **The start rule that holds back a task owning a file uncommitted in the main tree can be switched off (next, fill and start).** `start.uncommittedCheck` `true`.
 ### Changed
+- **The SIGNALS line says what counted as an owner question (text under the report's "Owner questions" heading against ownerQuestions=<n> on the RESULT line) and where "Decided for you" is (`decide --today`, the board Decisions tab) (IN-12).** No setting: text.
+- **The light review line at receive says what VERIFIED needs (a passing quick gate or done command), what AUDITED holds back (board badge, push question) and that /ravenseat:kickstart is the way there (IN-12).** No setting: text.
 - **`review-item --batch` to an existing review-rest task writes the findings into its mission (a mission file still gets a bonus line), and the title says "N deferred finding(s)" (IN-10c).** No setting.
 - **`review-item --commit` accepts a fix in another file with evidence (a docs change for a docs finding, a file the finding names, the key in the commit message) or `--fixed-elsewhere "<why>"`, logged as fixed (IN-10c).** No setting: the plain refusal stays.
 - **`ravenseat setup` (with `--settings`) and `setup --record` bring an unedited `CLAUDE.queue.md` or `docs/queue/*` copy up to the plugin's text, one line per file; an edited copy, or one with no recorded base, is kept and named with `setup --update --dry`.** No setting: nothing to lose.
@@ -228,6 +232,12 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Settings marks the command palette (`board.palette`) as having no effect while `board.shortcuts` is off.**
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
+- **The push guard no longer asks on a line of reads (wc, cat, head, tail, grep, git show/log/diff) inside a loop that names push, such as a grep for "git push" over CLAUDE.queue.md (IN-12).** No setting: a loop that runs a program it cannot name, or git with -c, still asks.
+- **`CLAUDE SETUP CHANGED` no longer fires when only a timestamp field such as `lastUpdated` changed, and it names the changed fields (never values) (IN-12).** No setting.
+- **A sentence wrapped onto a line that starts with the word WIRE (no ` | `, no path first) is no longer read as a wiring item that holds done (IN-12).** No setting.
+- **The quota forecast no longer says "at most 0 concurrent tracks" while the pace so far lasts until the reset; a few track minutes made it 0 (IN-12).** No setting.
+- **`add` and `edit` check only paths with a folder in a task's free-text `source`, so "adapter.ts:241" in a review note is no "missing" link, and the warning names the format (IN-12).** No setting.
+- **`takeover` and `external` count commits from before the queue was set up as the baseline, not as external work, and a repo with no remote says "no remote yet" (IN-12).** No setting.
 - **In compact mode auto the pause advice no longer tells the orchestrator to run /compact before a break; manual mode keeps the tip.** No setting: follows `ravenseat compact auto|manual`.
 - **The owned-files lock (and the other finish-line fields) starts with the agent's start record, not with `fill` marking the task: a task no agent picked up stays editable, also after `set <id> waiting`; no record keeps the old lock (IN-10c).** No setting.
 - **`batch pack` (also `--auto --execute`) keeps the packed tasks' bonus findings: the new mission lists them, owned files gain their files, title and minutes (5 per finding) count them, and the answer says "N bonuses taken along" (IN-10c).** No setting.

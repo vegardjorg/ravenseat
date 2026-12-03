@@ -83,7 +83,7 @@ const SOURCE_PATH =
 
 /**
  * The repo-relative file paths in a source text, in order, each with its anchor (or null). A URL, an absolute path,
- * a ".." escape and plain text give nothing. Never throws.
+ * a ".." escape, a bare file name without a folder and plain text give nothing. Never throws.
  * @param {unknown} text
  * @returns {{ path: string, anchor: string|null }[]}
  */
@@ -97,8 +97,9 @@ function sourcePaths(text) {
     if (/[\\/.:]$/.test(text.slice(0, start))) continue;
     const p = PP.projectPath(m[2]);
     if (!p || p !== m[2].replace(/^\.\//, '')) continue;
-    // A version number or a date ("18.11") is not a file: it needs a folder or a letter in the extension.
-    if (!p.includes('/') && !/\.[A-Za-z][A-Za-z0-9]*$/.test(p)) continue;
+    // IN-12 #5: only a path with a folder is a link (docs/a.md, src/lib/a.ts). A bare name ("adapter.ts:241" in a
+    // review note) is a mention, and a version number or a date ("18.11") is no file either.
+    if (!p.includes('/')) continue;
     out.push({ path: p, anchor: m[3] ? `#${m[3]}` : m[4] ? `§ ${m[4]}` : null });
   }
   return out;
@@ -311,8 +312,13 @@ function warningLine(rows, { verb = 'added', cli = 'ravenseat' } = {}) {
   if (!all.length) return null;
   const shown = all.slice(0, WARNING_MAX).join('; ');
   const more = all.length > WARNING_MAX ? `; and ${all.length - WARNING_MAX} more` : '';
+  // IN-12 #5: a path in the free-text `source` is checked only when it has a folder; say the format once.
+  const fromSource = (Array.isArray(rows) ? rows : []).some((r) => (r?.problems ?? []).some((p) => p?.from === 'source'));
+  const format = fromSource
+    ? ' (source checks only paths with a folder (docs/<file> or a full repo path such as src/lib/a.ts); a bare file name is not checked.)'
+    : '';
   return (
-    `WARNING: task links: ${shown}${more}. The task was ${verb} anyway; fix a plan source with ${cli} plan edit, ` +
+    `WARNING: task links: ${shown}${more}.${format} The task was ${verb} anyway; fix a plan source with ${cli} plan edit, ` +
     `a task link with ${cli} edit <id>.`
   );
 }

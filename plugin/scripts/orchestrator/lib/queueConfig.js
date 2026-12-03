@@ -1096,6 +1096,50 @@ function parseErrorPosition(message, text) {
 }
 
 /**
+ * The top-level keys written more than once in the text of queue.config.json, with the line of each (IN-12 #1).
+ * JSON.parse keeps the last one in silence, so a block added at the top of a config copied from the example did
+ * nothing. A small scanner: it walks the text once, skips strings, and records a string as a key only at depth 1
+ * when a colon follows it. Text that is not JSON gives [] (readConfigFile reports the parse error instead).
+ * Friction: a WARN in `ravenseat doctor` only, it stops nothing and costs no tokens, so no setting.
+ * @param {string} text
+ * @returns {{ key: string, lines: number[] }[]}
+ */
+function duplicateTopLevelKeys(text) {
+  const src = String(text ?? '').replace(/^﻿/, '');
+  const seen = new Map();
+  let depth = 0;
+  let line = 1;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (c === '\n') line++;
+    else if (c === '{' || c === '[') depth++;
+    else if (c === '}' || c === ']') depth--;
+    else if (c === '"') {
+      const start = i;
+      i++;
+      while (i < src.length && src[i] !== '"') {
+        if (src[i] === '\\') i++;
+        else if (src[i] === '\n') line++;
+        i++;
+      }
+      if (depth !== 1) continue;
+      let j = i + 1;
+      while (j < src.length && /\s/.test(src[j])) j++;
+      if (src[j] !== ':') continue;
+      let key;
+      try {
+        key = JSON.parse(src.slice(start, i + 1));
+      } catch {
+        return [];
+      }
+      if (!seen.has(key)) seen.set(key, []);
+      seen.get(key).push(line);
+    }
+  }
+  return [...seen].filter(([, lines]) => lines.length > 1).map(([key, lines]) => ({ key, lines }));
+}
+
+/**
  * Reads and parses queue.config.json. A missing file is no error (the defaults apply, as before); a file that exists
  * but cannot be read or parsed IS one (H3 in plans/review-2026-11-02.md): running on the defaults would silently drop
  * the project's base branch, gates, migration guard and deploy commands.
@@ -1113,7 +1157,9 @@ function readConfigFile(file) {
   try {
     const own = parseConfigText(text);
     if (!isObject(own)) return { own: {}, error: { file, message: 'the file must hold one JSON object ({ ... })', line: null, column: null } };
-    return { own, error: null };
+    // IN-12 #1: JSON.parse keeps the last of two equal keys in silence; `duplicates` names them (only when there are any).
+    const duplicates = duplicateTopLevelKeys(text);
+    return duplicates.length ? { own, error: null, duplicates } : { own, error: null };
   } catch (e) {
     const at = parseErrorPosition(e?.message, text);
     return { own: {}, error: { file, message: String(e?.message ?? e), line: at?.line ?? null, column: at?.column ?? null } };
@@ -1389,6 +1435,7 @@ module.exports = {
   parseConfigText,
   parseErrorPosition,
   readConfigFile,
+  duplicateTopLevelKeys,
   configErrorText,
   stopIfConfigUnreadable,
   dataFolder,

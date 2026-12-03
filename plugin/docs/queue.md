@@ -65,7 +65,7 @@ a track adding a proposal) cannot corrupt the file. `ravenseat undo` undoes the 
 | `max_fix_rounds` | Optional: this task's fix-round cap, a whole number 0 to 20 (0 = no fix round without the owner); overrides `maxFixRounds` in `queue.config.json` (default 3). `null` in `edit` removes it |
 | `fixes` | Optional: the task id (or a list of ids) this task fixes. `add` and `edit` refuse an id that is not in the queue (or in the same add) and a task naming itself; stored as a list, and `[]` or `null` in `edit` removes it. `ravenseat info <id>` shows `fixes` and `fixed by`, and `ravenseat state` lists the open fix tasks as `fixLinks`. `qa deviation` sets it on the fix task it creates. The benchmark (`bench/`) counts it as a defect after merge |
 | `gate_check` | Written by `receive`, never by hand: ravenseat's own quick gate run on the delivered tip (`ok`, `kind`, `tip`, `at`, `ran`, and `evidence_at` when a green gate evidence entry for that exact tip was reused; `flaky` and `flaky_times` when a command was green only on the rerun, see [Flaky gate commands](#flaky-gate-commands); `zeroTests` when a green command ran no test, see [Green, but no tests ran](#green-but-no-tests-ran)). The track's own `RESULT gates=` is informational only; a red `gate_check` opens the blocker `gate-red` and a fix round (see orchestration.md, The gate evidence) |
-| `wiring` | Written by `receive`, never by hand: the wiring spec's items, one per `WIRE <file> \| <what>` line in `track-result.md` (`id` W1, W2 ..., `file`, `text`, `status` open, done or rejected, `added`, and when closed `commit` or `reason`, `closed`, `by`). `set <id> done` and the done step of `merge` refuse while one is open; `wiring` closes them (see orchestration.md, "The wiring spec stops done") |
+| `wiring` | Written by `receive`, never by hand: the wiring spec's items, one per `WIRE <file> \| <what>` line in `track-result.md` (a line counts only when it starts with `WIRE `, after an optional list marker, and has a ` \| ` or a path first; a sentence that wraps onto a line starting with the word is prose) (`id` W1, W2 ..., `file`, `text`, `status` open, done or rejected, `added`, and when closed `commit` or `reason`, `closed`, `by`). `set <id> done` and the done step of `merge` refuse while one is open; `wiring` closes them (see orchestration.md, "The wiring spec stops done") |
 
 `add` warns about a field that is neither in this table nor one the queue writes itself, and names the nearest known
 field (`WARNING: T1: unknown field "owns"; the queue does not read it (did you mean owned_files?).`). The task is added
@@ -81,7 +81,9 @@ A task's reading material is its plan entry's sources (`plan`, roles `plan`, `in
   register, for every task that links to it.
 - `sources` is for the task that needs another part than the rest of the plan ("of PL-AUTH-1, read only § 2"). When
   it is set, it replaces the entry's sources in the mission; without it, the task reads the entry's sources.
-- `source` says where the task came from. It is never read, so it can name a review, a chat or a decision.
+- `source` says where the task came from. It is never read, so it can name a review, a chat or a decision. Only a
+  path with a folder in it is checked (`docs/review.md`, `src/lib/adapter.ts`); a bare file name such as
+  `adapter.ts:241` in a review note is free text and is not checked.
 
 ```json
 { "id": "AUTH-3", "plan": "PL-AUTH-1", "sources": [{ "path": "docs/auth-plan.md", "anchor": "§ 2" }],
@@ -1198,7 +1200,9 @@ record a hash of each entry on a short list: `settings.json`, `settings.local.js
 the folders `agents/`, `commands/`, `skills/` and `hooks/`. `receive` compares and prints
 `CLAUDE SETUP CHANGED <id>: <entries>` when one changed while the track ran, with the other tracks that ran at the same
 time. It only warns, since you may have changed the setup yourself. Only hashes are stored on the task (`claude_fp`),
-never content. Transcripts and the plugin cache are left out: they change all the time. `"claudeFingerprint": false`
+never content. In a JSON file, timestamp-style keys (`lastUpdated`, `updatedAt` and the like, which Claude Code
+rewrites on a restart) are left out, and a change names the fields that changed (`plugins/known_marketplaces.json
+(changed: market.source)`), never their values. Transcripts and the plugin cache are left out: they change all the time. `"claudeFingerprint": false`
 turns it off.
 
 ## Configuration
@@ -1207,6 +1211,9 @@ Project-specific values live in `queue.config.json` at the project root (see `qu
 branch prefix, gate commands, migration folder (optional), areas (`areas`) for the plan register, board port and title,
 reviewer agents per class. Missing values fall back to safe defaults. `ravenseat settings` lists every setting by
 category with its value and default, and `ravenseat settings set <key> <value>` changes one (see Everyday commands).
+A top-level key written twice in the file (a block added at the top of a config copied from the example, which already
+has it lower down) is a `ravenseat doctor` WARN with the key and both line numbers: JSON keeps only the last one, so
+the first did nothing. Merge them into one, or change one value in place with `ravenseat settings set`.
 
 The tables below follow the same sixteen categories as `ravenseat settings` and the board's gear (one row per setting in
 the settings registry, `lib/settingsRegistry.js`, which puts together one file per area under `lib/settings/`, where a

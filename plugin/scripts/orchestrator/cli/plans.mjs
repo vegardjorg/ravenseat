@@ -347,9 +347,14 @@ function planSubcommand() {
     }
   } else if (under === 'new') {
     const file = val('--file');
-    if (!file) die('plan new --file <json> [--dry] [--json] [--set-by agent|owner]');
+    if (!file) die('plan new --file <json> [--dry] [--json] [--set-by agent|owner] [--asked-in-chat]');
     const content = JSON.parse(fs.readFileSync(file, 'utf8'));
-    const list = Array.isArray(content) ? content : [content];
+    // IN-12 #6: --asked-in-chat records that the owner questions were asked in the chat (asked_in_chat on each entry).
+    // Friction: none, it only quiets an advisory line; no setting.
+    const chat = a.includes('--asked-in-chat');
+    const list = (Array.isArray(content) ? content : [content]).map((x) =>
+      chat && x && typeof x === 'object' && !Array.isArray(x) ? { ...x, asked_in_chat: true } : x,
+    );
     const role = planRole();
     const ids = linkIds();
     const r = editPlans('plan new', (reg, queue) => {
