@@ -4,11 +4,14 @@
 //
 //   ravenseat review-item <task> [--json]                                 the items, open first, with the commands
 //   ravenseat review-item <task> <item> --commit <sha>                    fixed in a commit on the base branch
+//                                       [--fixed-elsewhere "<why>"]      ... that fixed it in another file (IN-10c #2)
 //   ravenseat review-item <task> <item> --task <id>                       placed in another (unfinished) task
 //   ravenseat review-item <task> <item> --batch                           placed in the review-rest batch task
 //   ravenseat review-item <task> <item> --reject <code> --note "<why>"    rejected: false-positive, pre-existing,
 //                                                                          duplicate or wont-fix, and one sentence
 //   ravenseat review-item <task> --defer-all-L                            every open deferrable LOW into one batch task
+//   ravenseat review-item <task> --round <n> --commit <sha>               every open item of round n that commit fixed
+//   ravenseat review-item <task> --map "<item>=<task|batch|fixed:sha>,..."  many items placed in one call, all or nothing
 //
 // <item> is the key (reviewer-security#2:M1) or a code only one item has. Every close is logged in the changelog (so
 // `ravenseat undo` takes it back), keeps the time and --by on the item, and writes one row to the finding log
@@ -59,8 +62,9 @@ const FLOG = require('./lib/findingLog.js');
 const LM = require('./lib/liteMode.js');
 
 const USE =
-  'review-item <task> [--json] | review-item <task> <item> --commit <sha> | --task <id> | --batch | ' +
-  '--reject <false-positive|pre-existing|duplicate|wont-fix> --note "<one sentence>" [--by "..."] | review-item <task> --defer-all-L';
+  'review-item <task> [--json] | review-item <task> <item> --commit <sha> [--fixed-elsewhere "<why>"] | --task <id> | --batch | ' +
+  '--reject <false-positive|pre-existing|duplicate|wont-fix> --note "<one sentence>" [--by "..."] | review-item <task> --defer-all-L | ' +
+  'review-item <task> --round <n> --commit <sha> | review-item <task> --map "<item>=<task|batch|fixed:sha>,..."';
 
 /**
  * The reviewer reports of a task: one per reviewer transcript, with the type, the time its last done row was written
@@ -178,9 +182,14 @@ function logClosed(o, items) {
   }
 }
 
-/** The commit for --commit, checked against the item (lib/reviewItems.js commitError); dies with the reason. */
-function commitFor(o, x) {
-  const sha = String(val('--commit') ?? '');
+/**
+ * What git says about a commit for the item checks: the full sha, whether it is on the base or the task's branch, the
+ * paths it changes and its message. Asked once per sha, so a round or a map with one commit costs one set of git calls.
+ */
+const commitFacts = new Map();
+function factsOf(o, sha) {
+  const key = `${o.id}\u0000${sha}`;
+  if (commitFacts.has(key)) return commitFacts.get(key);
   const SHA = /^[0-9a-f]{4,40}$/i;
   const full = SHA.test(sha) ? git(['rev-parse', '-q', '--verify', `${sha}^{commit}`]) : null;
   const inBase = !!full && git(['merge-base', '--is-ancestor', full, `refs/heads/${BASE}`]) !== null;
@@ -193,10 +202,32 @@ function commitFor(o, x) {
         .split(/\r?\n/)
         .filter(Boolean)
     : [];
-  const error = RI.commitError(x, { sha, full, inBase, inBranch, branch, touched, base: BASE });
-  if (error) die(`Not closed: ${error}.`);
-  return full;
+  // IN-10c #2: the message, so a commit that names the finding key closes it even when it changes another file.
+  const message = full ? String(git(['log', '-1', '--format=%B', full]) ?? '') : '';
+  const facts = { sha, full, inBase, inBranch, branch, touched, message, base: BASE };
+  commitFacts.set(key, facts);
+  return facts;
 }
+
+/**
+ * The commit `sha` checked against the item (lib/reviewItems.js commitCheck), never a stop: { full, error } or
+ * { full, note } with the evidence note for the disposition (null for the item's own file).
+ */
+function checkCommit(o, x, sha, elsewhere = null) {
+  const facts = factsOf(o, String(sha ?? ''));
+  const c = RI.commitCheck(x, { ...facts, elsewhere });
+  return c.error ? { full: facts.full, error: c.error } : { full: facts.full, note: RI.evidenceNote(c, elsewhere) };
+}
+
+/** The commit for --commit, checked against the item; dies with the reason. */
+function commitFor(o, x) {
+  const c = checkCommit(o, x, val('--commit'), val('--fixed-elsewhere'));
+  if (c.error) die(`Not closed: ${c.error}.`);
+  return c;
+}
+
+/** The note of a fixed item: the evidence note and the caller's --note, joined. */
+const joinNotes = (...notes) => notes.filter((n) => n && String(n).trim()).join('; ') || null;
 
 /** Adds a task through `ravenseat add --file --approved`, under its own lock and checks. { ok, output } */
 function addTask(task) {
@@ -255,17 +286,13 @@ function toBatch(id, keys) {
       // IN-10b #48: an extended rest task gains the new items' files (the first track's files were all it owned).
       if (t && own) warnings = ownItemFiles(t, keys.map((k) => RI.findItem(o, k).item), queue.tasks, id);
       // IN-10b #46: the title and source name this track too, so the task does not read as the first track's alone.
-      if (t) RI.addRestSource(t, id);
-      const err = t
-        ? L.addToBonus(
-            t,
-            RI.bonusText(
-              id,
-              keys.map((k) => RI.findItem(o, k).item),
-            ),
-            new Date().toISOString(),
-          )
-        : 'gone';
+      // IN-10c #5: the findings go into its mission and the title's count; a mission kept in a file gets the bonus line.
+      const items = keys.map((k) => RI.findItem(o, k).item);
+      const err = !t
+        ? 'gone'
+        : RI.addRestSource(t, id, items).inMission
+          ? null
+          : L.addToBonus(t, RI.bonusText(id, items), new Date().toISOString(), bonusFacts(items));
       if (err) die(`Not closed: could not add to ${target} (${err}).`);
     }
     return keys.map((k) => {
@@ -349,7 +376,12 @@ function close(id, ref) {
     return after(id);
   }
   let refValue = null;
-  if (kind === 'fixed') refValue = commitFor(o0, x0);
+  let note = val('--note');
+  if (kind === 'fixed') {
+    const c = commitFor(o0, x0);
+    refValue = c.full;
+    note = joinNotes(c.note, note);
+  }
   if (kind === 'task') {
     refValue = String(val('--task') ?? '').trim();
     const t = read().tasks.find((y) => y.id === refValue);
@@ -366,17 +398,12 @@ function close(id, ref) {
     const r = RI.closeItem(o, x0.key, {
       kind,
       ref: refValue,
-      note: val('--note'),
+      note,
       now: new Date().toISOString(),
       by: byName(),
     });
     if (r.error) die(`Not closed: ${r.error}.`);
-    if (kind === 'task') {
-      const t = queue.tasks.find((y) => y.id === refValue);
-      const err = L.addToBonus(t, RI.bonusText(id, [r.item]), new Date().toISOString());
-      if (err) die(`Not closed: could not add to ${refValue} (${err}).`);
-      if (RI.ownFilesOn(CONFIG)) warnings = ownItemFiles(t, [r.item], queue.tasks, id);
-    }
+    if (kind === 'task') warnings = placeInTask(queue, queue.tasks.find((y) => y.id === refValue), id, [r.item]);
     return { ...r.item };
   });
   for (const w of warnings) console.log(w);
@@ -385,6 +412,176 @@ function close(id, ref) {
   console.log(
     `${id} ${closed.key} closed: ${d.kind} ${d.kind === 'fixed' ? d.ref.slice(0, 12) : d.ref}${d.note ? ` (${d.note})` : ''}.`,
   );
+  after(id);
+}
+
+/**
+ * `ravenseat review-item <task> --round <n> --commit <sha>` (IN-10c #1): every open item of review round n that the
+ * commit can close (lib/reviewItems.js commitCheck, with the evidence rules of --commit) is closed as fixed in one queue
+ * write, one line each; the ones it cannot close are named with the reason and stay open. Why: a fix round fixes every
+ * finding of round 1 in one commit, and closing them one by one cost the orchestrator a command per item (15 to 27 per
+ * track). Friction: none (no stop, no tokens); it removes commands. --fixed-elsewhere is refused here: that reason is
+ * one finding's, so a whole round never closes on one blanket line. No setting: the same checks as one --commit.
+ */
+function closeRound(id) {
+  const n = Number(val('--round'));
+  if (!Number.isInteger(n) || n < 1) die(`--round needs a review round (1, 2, ...). ${USE}`);
+  if (!a.includes('--commit')) die(`--round <n> goes with --commit <sha>. ${USE}`);
+  if (a.includes('--fixed-elsewhere'))
+    die('--fixed-elsewhere is one finding\'s reason: close that finding alone (review-item <task> <item> --commit <sha> --fixed-elsewhere "...").');
+  const o0 = read().tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
+  const open = RI.openItems(o0).filter((x) => Number(x.round) === n);
+  if (!open.length) {
+    console.log(`${id}: no open review items in round ${n}.`);
+    return;
+  }
+  const sha = val('--commit');
+  const plan = [];
+  const refused = [];
+  for (const x of open) {
+    if (!RI.allowedKinds(x).includes('fixed')) {
+      refused.push({ x, why: `${x.key} could not be parsed (${x.invalid}); close it with --reject` });
+      continue;
+    }
+    const c = checkCommit(o0, x, sha);
+    if (c.error) refused.push({ x, why: c.error });
+    else plan.push({ key: x.key, full: c.full, note: c.note });
+  }
+  const closed = plan.length
+    ? editLogged('review-item', (queue) => {
+        const o = queue.tasks.find((y) => y.id === id) ?? die(`Unknown task ${id}`);
+        const now = new Date().toISOString();
+        return plan.map((p) => {
+          const r = RI.closeItem(o, p.key, { kind: 'fixed', ref: p.full, note: joinNotes(p.note, val('--note')), now, by: byName() });
+          if (r.error) die(`Nothing closed: ${r.error}.`);
+          return { ...r.item };
+        });
+      })
+    : [];
+  logClosed(o0, closed);
+  for (const x of closed) console.log(`${id} ${x.key} closed: fixed ${x.disposition.ref.slice(0, 12)}${x.disposition.note ? ` (${x.disposition.note})` : ''}.`);
+  for (const r of refused) console.log(`${id}: not closed: ${r.x.key} (${r.why}).`);
+  console.log(`${id}: ${closed.length} of ${open.length} open item(s) of round ${n} closed with ${String(sha).slice(0, 12)}.`);
+  after(id);
+}
+
+/** The files and count a bonus line keeps, so batch pack can own and count them (IN-10c #4). */
+const bonusFacts = (items) => ({ files: items.map(RI.itemFile).filter(Boolean), findings: items.length });
+
+/**
+ * Places items in an existing task inside a queue edit: the bonus line on the task and, with reviewItems.ownFiles on,
+ * the items' files in its owned_files. Returns the warning lines. Dies (inside the edit, so nothing is written) when the
+ * bonus cannot be added.
+ */
+function placeInTask(queue, t, sourceId, items) {
+  const err = L.addToBonus(t, RI.bonusText(sourceId, items), new Date().toISOString(), bonusFacts(items));
+  if (err) die(`Not closed: could not add to ${t.id} (${err}).`);
+  return RI.ownFilesOn(CONFIG) ? ownItemFiles(t, items, queue.tasks, sourceId) : [];
+}
+
+/**
+ * `ravenseat review-item <task> --map "<key>=<target>,..."` (IN-10c #3): many findings placed in one call. A target is a
+ * task id (the finding goes to that task, as --task), `batch` (the review-rest batch task, as --batch) or
+ * `fixed:<sha>` (closed by that commit with the evidence rules of --commit). ALL OR NOTHING: every entry is checked
+ * first (the key, the target task, the kinds the item allows, the commit), and one bad entry refuses the whole map with
+ * nothing changed. Why: placing the findings of one review took a command each. Friction: none (no stop, no tokens).
+ * No setting: the checks are the ones the single commands make.
+ */
+function closeMap(id) {
+  const spec = String(val('--map') ?? '');
+  const entries = spec
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => {
+      const i = s.indexOf('=');
+      return i < 0 ? { raw: s, key: s, target: '' } : { raw: s, key: s.slice(0, i).trim(), target: s.slice(i + 1).trim() };
+    });
+  if (!entries.length || spec.startsWith('--')) die(`--map needs "<item>=<task|batch|fixed:sha>,...". ${USE}`);
+  const q0 = read();
+  const o0 = q0.tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
+  const dry = structuredClone(o0);
+  const errors = [];
+  const plan = [];
+  const seen = new Set();
+  for (const e of entries) {
+    if (!e.target) {
+      errors.push(`${e.raw}: no target (give <item>=<task|batch|fixed:sha>)`);
+      continue;
+    }
+    const found = RI.findItem(o0, e.key);
+    if (found.error) {
+      errors.push(found.error);
+      continue;
+    }
+    const x = found.item;
+    if (seen.has(x.key)) {
+      errors.push(`${x.key} is in the map twice`);
+      continue;
+    }
+    seen.add(x.key);
+    let step;
+    if (e.target === 'batch') step = { key: x.key, kind: 'batch', ref: 'batch' };
+    else if (e.target.startsWith('fixed:')) {
+      const c = checkCommit(o0, x, e.target.slice('fixed:'.length));
+      if (c.error) {
+        errors.push(`${x.key}: ${c.error}`);
+        continue;
+      }
+      step = { key: x.key, kind: 'fixed', ref: c.full, note: c.note };
+    } else {
+      const t = q0.tasks.find((y) => y.id === e.target);
+      const why = !t
+        ? `there is no task ${e.target}`
+        : t.id === id
+          ? 'a finding cannot be placed in the task it was found in'
+          : ['done', 'cancelled'].includes(t.status)
+            ? `${t.id} is ${t.status}`
+            : null;
+      if (why) {
+        errors.push(`${x.key}: ${why}`);
+        continue;
+      }
+      step = { key: x.key, kind: 'task', ref: t.id };
+    }
+    // The item's own rules (the kinds it allows, a reason it needs), on a copy so nothing is changed yet.
+    const r = RI.closeItem(dry, x.key, { kind: step.kind, ref: step.ref, note: step.note, now: 'dry' });
+    if (r.error) errors.push(r.error);
+    else plan.push(step);
+  }
+  if (errors.length) die(`Nothing changed: the map has ${errors.length} problem(s):\n  ${errors.join('\n  ')}`);
+  const batchKeys = plan.filter((s) => s.kind === 'batch').map((s) => s.key);
+  const rest = plan.filter((s) => s.kind !== 'batch');
+  const lines = [];
+  let closed = [];
+  if (batchKeys.length) {
+    const r = toBatch(id, batchKeys);
+    closed = [...r.closed];
+    for (const x of r.closed) lines.push(`${id} ${x.key} placed in ${r.target}${r.made ? ' (new review-rest task)' : ''}.`);
+  }
+  let warnings = [];
+  if (rest.length) {
+    const done = editLogged('review-item', (queue) => {
+      const o = queue.tasks.find((y) => y.id === id) ?? die(`Unknown task ${id}`);
+      const now = new Date().toISOString();
+      const out = [];
+      for (const s of rest) {
+        const r = RI.closeItem(o, s.key, { kind: s.kind, ref: s.ref, note: joinNotes(s.note), now, by: byName() });
+        if (r.error) die(`Not closed: ${r.error}.`);
+        if (s.kind === 'task') warnings = [...warnings, ...placeInTask(queue, queue.tasks.find((y) => y.id === s.ref), id, [r.item])];
+        out.push({ ...r.item });
+      }
+      return out;
+    });
+    closed = [...closed, ...done];
+    for (const x of done) {
+      const d = x.disposition;
+      lines.push(`${id} ${x.key} closed: ${d.kind} ${d.kind === 'fixed' ? d.ref.slice(0, 12) : d.ref}${d.note ? ` (${d.note})` : ''}.`);
+    }
+  }
+  for (const w of warnings) console.log(w);
+  logClosed(o0, closed);
+  for (const l of lines) console.log(l);
   after(id);
 }
 
@@ -421,9 +618,11 @@ function deferAll(id) {
 
 /** `ravenseat review-item` (the usage is at the top of queue.mjs). */
 export function cmdReviewItem() {
-  const [id, ref] = positional(1, ['--commit', '--task', '--reject', '--note', '--by']);
+  const [id, ref] = positional(1, ['--commit', '--task', '--reject', '--note', '--by', '--fixed-elsewhere', '--round', '--map']);
   if (!id) die(USE);
-  const closing = ['--commit', '--task', '--batch', '--reject', '--defer-all-L'].some((f) => a.includes(f));
+  if (a.includes('--fixed-elsewhere') && !a.includes('--commit'))
+    die(`--fixed-elsewhere "<one line why>" goes with --commit <sha>. ${USE}`);
+  const closing = ['--commit', '--task', '--batch', '--reject', '--defer-all-L', '--map'].some((f) => a.includes(f));
   const branch = trackBranchHere();
   if (closing && branch)
     die(`A review item cannot be closed from inside a track worktree (branch ${branch}); the orchestrator closes it.`);
@@ -438,6 +637,14 @@ export function cmdReviewItem() {
   if (a.includes('--defer-all-L')) {
     if (ref) die(`--defer-all-L takes no item. ${USE}`);
     return deferAll(id);
+  }
+  if (a.includes('--map')) {
+    if (ref) die('--map names the items itself and takes no item. ' + USE);
+    return closeMap(id);
+  }
+  if (a.includes('--round')) {
+    if (ref) die(`--round closes a whole round and takes no item. ${USE}`);
+    return closeRound(id);
   }
   if (!ref) {
     if (closing) die(USE);

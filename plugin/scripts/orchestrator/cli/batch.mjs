@@ -104,6 +104,8 @@ function batchExecutedLine(p) {
     `Packed ${p.new.id} (${p.new.class}, ${p.sum} min, status ${p.new.status}) from ${p.cancelled.join(', ')} ` +
     `(cancelled); mission ${p.new.mission}` +
     (p.redirected.length ? `; depends_on repointed in ${p.redirected.join(', ')}` : '') +
+    // IN-10c #4: the parts' bonus findings are in the new mission, owned files, title and minutes.
+    (p.bonuses ? `; ${p.bonuses} bonuses taken along` : '') +
     '.'
   );
 }

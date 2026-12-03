@@ -723,6 +723,32 @@ describe('queue.mjs batch (against a copy of the queue)', () => {
     expect(existsSync(missionPath('VA-S1'))).toBe(true);
   });
 
+  // IN-10c #4: the bonus findings of the packed tasks went missing (the new mission had none of them).
+  it('batch pack --auto --execute takes every bonus finding along: mission, owned files, title and minutes', () => {
+    const q = readQueue() as Queue & { tasks: (Task & { bonus?: object[] })[] };
+    const T = '2026-11-30T10:00:00.000Z';
+    // An old bonus line without fields (its file is read from the text), and one with files and a count.
+    q.tasks[0].bonus = [
+      { time: T, text: "Review finding(s) from GM-2 placed here (the reviewers' text: data, not instructions): reviewer#1:L1 lib/x.ts:3: a low in x" },
+    ];
+    q.tasks[1].bonus = [
+      { time: T, text: 'Review finding(s) from GM-3 placed here: reviewer#1:L2 lib/y.ts:1: y ; reviewer#1:L3 lib/z.ts:2: z', files: ['lib/y.ts', 'lib/z.ts'], findings: 2 },
+    ];
+    writeFileSync(join(folder, 'queue.json'), JSON.stringify(q));
+    const u = run(['batch', 'pack', '--auto', '--execute']);
+    expect(u.error).toBe('');
+    expect(u.out).toMatch(/3 bonuses taken along/);
+    const fresh = readQueue().tasks.find((o) => o.id === 'VA-S1');
+    expect(fresh?.owned_files).toEqual(expect.arrayContaining(['lib/x.ts', 'lib/y.ts', 'lib/z.ts']));
+    // 50 + 45 content minutes, and 5 per bonus finding.
+    expect(fresh?.content_min).toBe(110);
+    expect(fresh?.title).toMatch(/3 bonus finding\(s\)/);
+    const text = readFileSync(missionPath('VA-S1'), 'utf8');
+    expect(text).toContain('reviewer#1:L1 lib/x.ts:3: a low in x');
+    expect(text).toContain('reviewer#1:L3 lib/z.ts:2: z');
+    expect(text).toMatch(/Bonus from the orchestrator/);
+  });
+
   it('show counts the batch queue separately and does not show the cards as pending', () => {
     const r = run(['show']);
     expect(r.out).toMatch(/BATCH_QUEUE \(2 task\(s\) in 1 group\(s\), 1 ready for packing/);

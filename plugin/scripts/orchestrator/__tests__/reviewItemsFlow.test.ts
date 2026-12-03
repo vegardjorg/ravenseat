@@ -350,6 +350,127 @@ describe('items before the merge (IN-10 #44)', () => {
   });
 });
 
+describe('a whole round with one commit (IN-10c #1)', () => {
+  it('--round <n> --commit <sha> closes every open item of the round it can, one line each, and names the rest', () => {
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    p.reviewer('rev1', 'reviewer', REVIEW, after(p.find().review_at, 1));
+    expect(p.run(['review-item', 'A']).code).toBe(0);
+    // A commit that changes another file: only the item without a file closes; the two on lib/A.ts are named.
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'other.ts'), 'export const o = 1;\n');
+    p.g(['add', '--', 'lib/other.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'chore: other'], p.worktree);
+    const other = p.g(['rev-parse', 'queue/A']);
+    const r1 = p.run(['review-item', 'A', '--round', '1', '--commit', other]);
+    expect(r1.code, r1.all).toBe(0);
+    expect(r1.all).toMatch(/A reviewer#1:L2 closed: fixed/);
+    expect(r1.all).toMatch(/not closed: reviewer#1:M1 .*does not change lib\/A\.ts/);
+    expect(r1.all).toMatch(/not closed: reviewer#1:L1 /);
+    expect(r1.all).toMatch(/1 of 3 open item\(s\) of round 1 closed/);
+    // The fix commit on lib/A.ts closes the other two in the same call.
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = Number(1);\n');
+    p.g(['commit', '-q', '-am', 'fix: A'], p.worktree);
+    const fix = p.g(['rev-parse', 'queue/A']);
+    const r2 = p.run(['review-item', 'A', '--round', '1', '--commit', fix]);
+    expect(r2.code, r2.all).toBe(0);
+    expect(r2.all).toMatch(/A reviewer#1:M1 closed: fixed/);
+    expect(r2.all).toMatch(/A reviewer#1:L1 closed: fixed/);
+    expect(r2.all).toMatch(/no open review items/);
+    expect(p.findingRows().map((r) => r.item)).toEqual(['reviewer#1:L2', 'reviewer#1:M1', 'reviewer#1:L1']);
+    // A round with nothing open, and a round that is not a number, are said.
+    expect(p.run(['review-item', 'A', '--round', '1', '--commit', fix]).all).toMatch(/no open review items in round 1/);
+    expect(p.run(['review-item', 'A', '--round', 'x', '--commit', fix]).code).not.toBe(0);
+  });
+});
+
+describe('many findings placed in one call (IN-10c #3)', () => {
+  it('--map places each finding in a task, the batch queue or a commit, and an unknown key or task changes nothing', () => {
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    p.reviewer('rev1', 'reviewer', REVIEW, after(p.find().review_at, 1));
+    expect(p.run(['review-item', 'A']).code).toBe(0);
+    // A second deferrable LOW, and an unfinished task T to place one in.
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const a = q.tasks[0];
+    a.review_items.push({ ...a.review_items.find((x: Item) => x.key === 'reviewer#1:L1'), key: 'reviewer#1:L3', code: 'L3', file: 'lib/c.ts', line: 2, text: 'a low in c' });
+    q.tasks.push({ ...a, id: 'T', title: 'Task T', status: 'waiting', branch: undefined, started: undefined, owned_files: ['lib/t.ts'], review_items: [] });
+    fs.writeFileSync(file, JSON.stringify(q));
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = Number(1);\n');
+    p.g(['commit', '-q', '-am', 'fix: A'], p.worktree);
+    const fix = p.g(['rev-parse', 'queue/A']);
+    // The registration each call makes rewrites the file in the queue's own form: compare the tasks from here on.
+    expect(p.run(['review-item', 'A']).code).toBe(0);
+    const tasks = () => JSON.stringify(JSON.parse(fs.readFileSync(file, 'utf8')).tasks);
+    const before = tasks();
+
+    // All or nothing: an unknown key, an unknown task, or a mechanical item sent to a task refuses the whole map.
+    for (const bad of [
+      `reviewer#1:M1=fixed:${fix},reviewer#1:Z9=batch`,
+      `reviewer#1:M1=fixed:${fix},reviewer#1:L1=NOPE`,
+      `reviewer#1:M1=T,reviewer#1:L1=batch`,
+    ]) {
+      const r = p.run(['review-item', 'A', '--map', bad]);
+      expect(r.code, bad).not.toBe(0);
+      expect(r.all).toMatch(/Nothing changed/);
+      expect(tasks()).toBe(before);
+    }
+    expect(p.run(['review-item', 'A', '--map', 'reviewer#1:Z9=batch']).all).toMatch(/Z9/);
+    expect(p.run(['review-item', 'A', '--map', 'reviewer#1:L1=NOPE']).all).toMatch(/no task NOPE/);
+
+    const ok = p.run(['review-item', 'A', '--map', `reviewer#1:M1=fixed:${fix}, reviewer#1:L1=T, reviewer#1:L3=batch, reviewer#1:L2=fixed:${fix}`]);
+    expect(ok.code, ok.all).toBe(0);
+    const items = p.find().review_items ?? [];
+    const kind = (k: string) => items.find((x) => x.key === k)?.disposition;
+    expect(kind('reviewer#1:M1')).toMatchObject({ kind: 'fixed', ref: fix });
+    expect(kind('reviewer#1:L2')).toMatchObject({ kind: 'fixed', ref: fix });
+    expect(kind('reviewer#1:L1')).toMatchObject({ kind: 'task', ref: 'T' });
+    expect(kind('reviewer#1:L3')?.kind).toBe('batch');
+    expect(JSON.stringify(p.find('T').bonus)).toContain('reviewer#1:L1');
+    // IN-10c #4: the bonus keeps the file and the count, for batch pack.
+    expect((p.find('T').bonus as object[])[0]).toMatchObject({ files: ['lib/A.ts'], findings: 1 });
+    expect(ok.all).toMatch(/no open review items/);
+    expect(p.findingRows()).toHaveLength(4);
+  });
+});
+
+describe('a fix in another file (IN-10c #2)', () => {
+  it('--commit refuses without evidence, accepts the key in the message and --fixed-elsewhere, and logs them as fixed', () => {
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    p.reviewer('rev1', 'reviewer', REVIEW, after(p.find().review_at, 1));
+    expect(p.run(['review-item', 'A']).code).toBe(0);
+    // A commit on the track branch that changes another file and names no finding.
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'other.ts'), 'export const o = 1;\n');
+    p.g(['add', '--', 'lib/other.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'fix: check in the caller'], p.worktree);
+    const other = p.g(['rev-parse', 'queue/A']);
+    const refused = p.run(['review-item', 'A', 'reviewer#1:M1', '--commit', other]);
+    expect(refused.code).not.toBe(0);
+    expect(refused.all).toMatch(/does not change lib\/A\.ts.*--fixed-elsewhere/);
+    const ok = p.run(['review-item', 'A', 'reviewer#1:M1', '--commit', other, '--fixed-elsewhere', 'the check moved to the caller']);
+    expect(ok.code, ok.all).toBe(0);
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:M1')?.disposition).toMatchObject({
+      kind: 'fixed',
+      ref: other,
+      note: 'fixed elsewhere: the check moved to the caller',
+    });
+    // A commit whose message names the key closes the LOW on lib/A.ts without touching it.
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'other.ts'), 'export const o = 2;\n');
+    p.g(['commit', '-q', '-am', 'fix: reviewer#1:L1 day boundary in UTC'], p.worktree);
+    const named = p.g(['rev-parse', 'queue/A']);
+    const c = p.run(['review-item', 'A', 'reviewer#1:L1', '--commit', named]);
+    expect(c.code, c.all).toBe(0);
+    const rows = p.findingRows();
+    expect(rows.map((r) => r.disposition?.kind)).toEqual(['fixed', 'fixed']);
+    expect(rows[0].disposition.note).toBe('fixed elsewhere: the check moved to the caller');
+    expect(rows[1].disposition.note).toBe('the commit message names the finding');
+  });
+});
+
 describe('the follow-up task owns the files of its items (IN-10b #48)', () => {
   it('items from a second track add their files to the open rest task; a file another active task owns is named, not added', () => {
     const p = project();
@@ -388,8 +509,12 @@ describe('the follow-up task owns the files of its items (IN-10b #48)', () => {
     expect(d2.all).toContain(`placed in ${restId}`);
     expect(p.find(restId).owned_files).toEqual(['lib/A.ts', 'lib/B.ts']);
     expect(d2.all).toMatch(/src\/c\.ts is owned by C/);
-    // IN-10b #46: the title names both source tracks.
-    expect(p.find(restId).title).toBe('Review rest from A, B: deferred findings');
+    // IN-10b #46: the title names both source tracks; IN-10c #5: and counts the findings its mission now holds.
+    expect(p.find(restId).title).toBe('Review rest from A, B: 3 deferred finding(s)');
+    const mission = String(p.find(restId).mission);
+    expect(mission).toContain('reviewer#1:L1 lib/B.ts:3');
+    expect(mission).toContain('reviewer#1:L2 src/c.ts:1');
+    expect(p.find(restId).bonus).toBeUndefined();
   });
 });
 

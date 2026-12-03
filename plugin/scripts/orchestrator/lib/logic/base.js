@@ -213,15 +213,35 @@ function cutText(s, n) {
  * Adds a bonus to the mission: in `bonus` (the track block shows it, so the prompt file gets it at the next fill/trackFile)
  * and in the remarks, both with a timestamp. Mutates the task; returns the error text or null.
  */
-function addToBonus(o, text, now) {
+function addToBonus(o, text, now, { files = null, findings = null } = {}) {
   const t = String(text ?? '').trim();
   if (!t) return 'the addition is empty';
-  o.bonus = [...(Array.isArray(o.bonus) ? o.bonus : []), { time: now, text: t }];
+  // IN-10c #4: review findings placed here keep their files and count, so batch pack can own the files and count them.
+  const f = Array.isArray(files) ? [...new Set(files.filter((x) => typeof x === 'string' && x))] : [];
+  const n = Number.isInteger(findings) && findings > 0 ? findings : null;
+  o.bonus = [...(Array.isArray(o.bonus) ? o.bonus : []), { time: now, text: t, ...(f.length ? { files: f } : {}), ...(n ? { findings: n } : {}) }];
   o.remarks = [
     ...(Array.isArray(o.remarks) ? o.remarks : []),
     `${now} bonus to the mission: ${t}`,
   ];
   return null;
+}
+/** A review finding's key in a bonus line, then its file (`<reviewer>#<round>:<code> <file>[:<line>]:`). */
+const BONUS_FINDING = /\S+#\d+:\S+ ([^\s(][^\s]*?)(?::\d+)?: /g;
+/**
+ * IN-10c #4: how many review findings one bonus entry carries (its `findings`, else the keys in a review-item line,
+ * else 1: any other bonus is one piece of work), and their files (its `files`, else read from a review-item line).
+ */
+function bonusFindings(entry) {
+  if (Number.isInteger(entry?.findings) && entry.findings > 0) return entry.findings;
+  const keys = String(entry?.text ?? '').match(/\S+#\d+:\S+ /g);
+  return keys?.length || 1;
+}
+function bonusFiles(entry) {
+  if (Array.isArray(entry?.files)) return entry.files.filter((x) => typeof x === 'string' && x);
+  const text = String(entry?.text ?? '');
+  if (!/^Review finding\(s\) from /.test(text)) return [];
+  return [...new Set([...text.matchAll(BONUS_FINDING)].map((m) => m[1]).filter((f) => f !== '-' && !f.includes('..') && !/^([a-z]:)?[\\/]/i.test(f)))];
 }
 /** The additions as a separate section in the track block (null when there are none); `mark` = the owner mark (N4). */
 function bonusBlock(o, { mark = null } = {}) {
@@ -313,4 +333,6 @@ module.exports = {
   cutText,
   addToBonus,
   bonusBlock,
+  bonusFindings,
+  bonusFiles,
 };

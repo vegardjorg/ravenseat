@@ -8,6 +8,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Added
 - **The LOAD line and the load guard say whose load it is: the queue's running tracks times about 0.7 GB per track (an estimate) against the memory in use, "most is outside the queue" or "most is the queue's", with no process listing.** Setting `loadGuard.labelOutside` (on).
 - **Under that line, a hint that fits the cause: "Close other programs or wait." when the load is mostly outside the queue, "Wait for a track to finish." when it is mostly the queue's.** Rides on `loadGuard.labelOutside`.
+- **`review-item <task> --map "<item>=<task|batch|fixed:sha>,..."` places many findings in one call, all or nothing: one unknown item or task changes nothing (IN-10c).** No setting.
+- **`review-item <task> --round <n> --commit <sha>` closes every open item of that review round the commit fixed, one line each, and names the ones it could not close (IN-10c).** No setting: same checks as `--commit`.
 - **Compaction is silent in compact mode auto: the orchestrator's context notice shows the owner nothing, and the notice, the compact text and the after-compact text tell the model to say nothing about context size, the handover or a new session.** No setting: follows `ravenseat compact auto|manual`.
 - **docs/queue.md "Plain phrases": "I'm leaving" (save the handover's Now, answer "all saved"), "back" (`ravenseat since` in at most 8 lines), "cut to n tracks" / "back to normal" (`limit maxConcurrent`), "stop new tasks" (`pause --drain`); one pointer line in CLAUDE.queue.md.** No setting: guidance.
 - **After a merge and in `orchestrator pulse` (push mode owner): one line `N commits held on <base>, not pushed (say "push" when ready)`, once per new base tip, never a question.** Setting `push.heldLine` (on).
@@ -161,6 +163,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The done command can be switched off for every task at once (receive and merge say it was skipped).** `doneCheck.enabled` `true`; off is a weakened guard.
 - **The start rule that holds back a task owning a file uncommitted in the main tree can be switched off (next, fill and start).** `start.uncommittedCheck` `true`.
 ### Changed
+- **`review-item --batch` to an existing review-rest task writes the findings into its mission (a mission file still gets a bonus line), and the title says "N deferred finding(s)" (IN-10c).** No setting.
+- **`review-item --commit` accepts a fix in another file with evidence (a docs change for a docs finding, a file the finding names, the key in the commit message) or `--fixed-elsewhere "<why>"`, logged as fixed (IN-10c).** No setting: the plain refusal stays.
 - **`ravenseat setup` (with `--settings`) and `setup --record` bring an unedited `CLAUDE.queue.md` or `docs/queue/*` copy up to the plugin's text, one line per file; an edited copy, or one with no recorded base, is kept and named with `setup --update --dry`.** No setting: nothing to lose.
 - **The update steps (plugin, scope and pin-local) and the "Setup is behind" line name `ravenseat setup --update --dry`, then `--update`, for the copies the owner edited, inside the existing setup step.** No setting: text.
 - **`ravenseat doctor` WARNs when the imported `CLAUDE.queue.md` has no "Orchestrator rules" section, with the fix (`setup --settings`, or `setup --update` for an edited copy).** No setting: a doctor row.
@@ -225,6 +229,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
 - **In compact mode auto the pause advice no longer tells the orchestrator to run /compact before a break; manual mode keeps the tip.** No setting: follows `ravenseat compact auto|manual`.
+- **The owned-files lock (and the other finish-line fields) starts with the agent's start record, not with `fill` marking the task: a task no agent picked up stays editable, also after `set <id> waiting`; no record keeps the old lock (IN-10c).** No setting.
+- **`batch pack` (also `--auto --execute`) keeps the packed tasks' bonus findings: the new mission lists them, owned files gain their files, title and minutes (5 per finding) count them, and the answer says "N bonuses taken along" (IN-10c).** No setting.
 - **After a compaction the orchestrator gets the "Orchestrator rules" block back, read at run time from `CLAUDE.queue.md`, so the owner-question rule no longer drops out with the summarized skills.** No setting: inside the existing after-compact cap.
 - **The skills write `<dataFolder>` for the queue's files and explain it once at the top, so an agent never looks in `scripts/.queue/` when `dataFolder` says otherwise; a test keeps the literal path out.** Text only, no setting.
 - **parallel-wave, the queue skill and orchestration.md say owner questions never block: one chat line each (id, question, recommendation), a reminder at the end of every round, a free chat answer recorded with `resolve --by owner`, and the `/ravenseat:decide` dialog only on request or when nothing can run without the answer; a test keeps the sentence the same in all three.** Text only, no setting.
