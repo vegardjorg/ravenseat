@@ -33,6 +33,8 @@ const ENTRIES = [
 ];
 /** A folder with more files than this gets the marker "too-many" instead of a hash (a hook folder is small). */
 const MAX_FILES = 2000;
+/** The fingerprint's version: 2 hashes JSON without timestamp keys and adds `fields` (IN-12 #9). */
+const FP_VERSION = 2;
 
 /** The Claude folder: RAVENSEAT_CLAUDE_DIR (tests), then Claude Code's own CLAUDE_CONFIG_DIR, then ~/.claude. */
 function claudeDir(env = process.env) {
@@ -40,6 +42,52 @@ function claudeDir(env = process.env) {
 }
 
 const sha = (data) => crypto.createHash('sha256').update(data).digest('hex');
+
+// IN-12 #9: Claude Code rewrites timestamp fields by itself (the app restarting set `lastUpdated` in
+// plugins/known_marketplaces.json, and receive warned). In a JSON file, a key with a timestamp-style name is left out
+// before hashing, at any depth. Friction: none, it only removes a false warning; no setting.
+const TIMESTAMP_KEY = /^(last[A-Z_]\w*|\w*(At|_at|Time|_time|Timestamp|timestamp)|updated|modified|timestamp)$/;
+
+/** A parsed JSON value without its timestamp-style keys (lists keep their order). */
+function withoutTimestamps(v) {
+  if (Array.isArray(v)) return v.map(withoutTimestamps);
+  if (!v || typeof v !== 'object') return v;
+  const out = {};
+  for (const [k, x] of Object.entries(v)) if (!TIMESTAMP_KEY.test(k)) out[k] = withoutTimestamps(x);
+  return out;
+}
+
+/** The parsed JSON of a .json file without timestamp keys, or undefined when it is no JSON. */
+function parsedJson(name, buf) {
+  if (!name.endsWith('.json')) return undefined;
+  try {
+    return withoutTimestamps(JSON.parse(String(buf).replace(/^﻿/, '')));
+  } catch {
+    return undefined;
+  }
+}
+
+/** The bytes to hash: a JSON file without its timestamp keys, anything else as it is. */
+function hashable(name, buf) {
+  const j = parsedJson(name, buf);
+  return j === undefined ? buf : JSON.stringify(j);
+}
+
+/**
+ * A short hash per field of a JSON file, two levels deep ("market.source"), so a warning can name what changed. Only
+ * key names and hashes, never values (the settings can hold tokens). null for a file that is not a JSON object.
+ */
+function fieldHashes(name, buf) {
+  const j = parsedJson(name, buf);
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return null;
+  const out = {};
+  for (const [k, v] of Object.entries(j)) {
+    if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length)
+      for (const [n, w] of Object.entries(v)) out[`${k}.${n}`] = sha(JSON.stringify(w) ?? 'undefined').slice(0, 16);
+    else out[k] = sha(JSON.stringify(v) ?? 'undefined').slice(0, 16);
+  }
+  return out;
+}
 
 /** The files under a folder, as sorted relative paths with "/" (symlinks are not followed). */
 function filesUnder(root) {
@@ -66,7 +114,7 @@ function filesUnder(root) {
 function entryHash(dir, name) {
   const full = path.join(dir, name);
   try {
-    if (!name.endsWith('/')) return fs.statSync(full).isFile() ? sha(fs.readFileSync(full)) : null;
+    if (!name.endsWith('/')) return fs.statSync(full).isFile() ? sha(hashable(name, fs.readFileSync(full))) : null;
     if (!fs.statSync(full).isDirectory()) return null;
   } catch {
     return null;
@@ -81,7 +129,7 @@ function entryHash(dir, name) {
     } catch {
       content = Buffer.from('unreadable');
     }
-    h.update(`${f}\0${sha(content)}\n`);
+    h.update(`${f}\0${sha(hashable(f, content))}\n`);
   }
   return h.digest('hex');
 }
@@ -92,8 +140,21 @@ function entryHash(dir, name) {
  */
 function fingerprint({ dir = claudeDir(), now = new Date() } = {}) {
   const entries = {};
-  for (const name of ENTRIES) entries[name] = entryHash(dir, name);
-  return { dir, at: now.toISOString(), entries };
+  const fields = {};
+  for (const name of ENTRIES) {
+    entries[name] = entryHash(dir, name);
+    if (entries[name] && name.endsWith('.json')) {
+      let f = null;
+      try {
+        f = fieldHashes(name, fs.readFileSync(path.join(dir, name)));
+      } catch {
+        f = null;
+      }
+      if (f) fields[name] = f;
+    }
+  }
+  // v 2 (IN-12 #9): JSON is hashed without its timestamp keys, so a v 1 fingerprint is not comparable.
+  return { v: FP_VERSION, dir, at: now.toISOString(), entries, fields };
 }
 
 /**
@@ -103,13 +164,23 @@ function fingerprint({ dir = claudeDir(), now = new Date() } = {}) {
  */
 function compare(before, after) {
   if (!before?.entries || !after?.entries || before.dir !== after.dir) return [];
+  // A fingerprint from before IN-12 #9 hashed timestamps too: comparing it would warn on a timestamp. Nothing then.
+  if ((before.v ?? 1) !== (after.v ?? 1)) return [];
   const out = [];
   for (const name of ENTRIES) {
     if (!(name in before.entries) || !(name in after.entries)) continue;
     const a = before.entries[name];
     const b = after.entries[name];
     if (a === b) continue;
-    out.push({ name, change: a == null ? 'added' : b == null ? 'removed' : 'changed' });
+    const change = a == null ? 'added' : b == null ? 'removed' : 'changed';
+    // The fields that changed (names only), when both sides have them.
+    const fa = before.fields?.[name];
+    const fb = after.fields?.[name];
+    const fields =
+      change === 'changed' && fa && fb
+        ? [...new Set([...Object.keys(fa), ...Object.keys(fb)])].filter((k) => fa[k] !== fb[k])
+        : [];
+    out.push(fields.length ? { name, change, fields } : { name, change });
   }
   return out;
 }
@@ -117,7 +188,13 @@ function compare(before, after) {
 /** The receive lines for the changes. `others` = the tracks that ran at the same time (they could have done it too). */
 function warningLines(id, changes, { dir, others = [] } = {}) {
   if (!changes?.length) return [];
-  const what = changes.map((c) => `${c.name} (${c.change})`).join(', ');
+  const what = changes
+    .map((c) => {
+      const f = c.fields ?? [];
+      const named = f.length ? `: ${f.slice(0, 5).join(', ')}${f.length > 5 ? ` and ${f.length - 5} more` : ''}` : '';
+      return `${c.name} (${c.change}${named})`;
+    })
+    .join(', ');
   const lines = [
     `CLAUDE SETUP CHANGED ${id}: ${what} in ${dir} since the track started. git does not see this folder, so no merge guard catches it. ` +
       'If you did not change it yourself, look at it before you merge: a track must never change your own setup.',

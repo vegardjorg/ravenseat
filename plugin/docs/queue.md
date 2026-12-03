@@ -1200,7 +1200,9 @@ record a hash of each entry on a short list: `settings.json`, `settings.local.js
 the folders `agents/`, `commands/`, `skills/` and `hooks/`. `receive` compares and prints
 `CLAUDE SETUP CHANGED <id>: <entries>` when one changed while the track ran, with the other tracks that ran at the same
 time. It only warns, since you may have changed the setup yourself. Only hashes are stored on the task (`claude_fp`),
-never content. Transcripts and the plugin cache are left out: they change all the time. `"claudeFingerprint": false`
+never content. In a JSON file, timestamp-style keys (`lastUpdated`, `updatedAt` and the like, which Claude Code
+rewrites on a restart) are left out, and a change names the fields that changed (`plugins/known_marketplaces.json
+(changed: market.source)`), never their values. Transcripts and the plugin cache are left out: they change all the time. `"claudeFingerprint": false`
 turns it off.
 
 ## Configuration

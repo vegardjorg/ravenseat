@@ -232,6 +232,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Settings marks the command palette (`board.palette`) as having no effect while `board.shortcuts` is off.**
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
+- **`CLAUDE SETUP CHANGED` no longer fires when only a timestamp field such as `lastUpdated` changed, and it names the changed fields (never values) (IN-12).** No setting.
 - **A sentence wrapped onto a line that starts with the word WIRE (no ` | `, no path first) is no longer read as a wiring item that holds done (IN-12).** No setting.
 - **The quota forecast no longer says "at most 0 concurrent tracks" while the pace so far lasts until the reset; a few track minutes made it 0 (IN-12).** No setting.
 - **`add` and `edit` check only paths with a folder in a task's free-text `source`, so "adapter.ts:241" in a review note is no "missing" link, and the warning names the format (IN-12).** No setting.

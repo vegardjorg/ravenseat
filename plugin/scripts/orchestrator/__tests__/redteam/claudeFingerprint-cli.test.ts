@@ -30,7 +30,7 @@ describe('the Claude setup fingerprint', () => {
     expect(fp?.entries['settings.json']).toMatch(/^[0-9a-f]{64}$/);
     fs.writeFileSync(path.join(claude, 'settings.json'), '{"hooks":{"Stop":[]}}');
     const r = p.run('receive', 'A');
-    expect(r.out).toContain(`CLAUDE SETUP CHANGED A: settings.json (changed) in ${claude} since the track started`);
+    expect(r.out).toContain(`CLAUDE SETUP CHANGED A: settings.json (changed: hooks.Stop) in ${claude} since the track started`);
   }, 240_000);
 
   it('nothing changed: no warning', () => {

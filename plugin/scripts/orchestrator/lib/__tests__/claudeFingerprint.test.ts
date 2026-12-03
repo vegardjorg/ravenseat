@@ -52,7 +52,8 @@ describe('the fingerprint', () => {
     fs.rmSync(path.join(d, 'plugins', 'installed_plugins.json'));
     fs.writeFileSync(path.join(d, 'projects', 'x', 'b.jsonl'), 'row');
     expect(FP.compare(before, FP.fingerprint({ dir: d }))).toEqual([
-      { name: 'settings.json', change: 'changed' },
+      // IN-12 #9: the changed fields by name (never their values).
+      { name: 'settings.json', change: 'changed', fields: ['env.TOKEN', 'hooks.PreToolUse'] },
       { name: 'settings.local.json', change: 'added' },
       { name: 'plugins/installed_plugins.json', change: 'removed' },
     ]);
@@ -84,5 +85,33 @@ describe('the fingerprint', () => {
     expect(FP.claudeDir({ RAVENSEAT_CLAUDE_DIR: '/a', CLAUDE_CONFIG_DIR: '/b' })).toBe('/a');
     expect(FP.claudeDir({ CLAUDE_CONFIG_DIR: '/b' })).toBe('/b');
     expect(FP.claudeDir({})).toBe(path.join(os.homedir(), '.claude'));
+  });
+});
+
+// IN-12 #9: the app restarting rewrote only lastUpdated in known_marketplaces.json, and receive warned.
+describe('timestamp fields', () => {
+  const market = (lastUpdated: string, repo = 'owner/market') =>
+    JSON.stringify({ market: { source: { source: 'github', repo }, installLocation: '/m', lastUpdated } }, null, 2);
+
+  it('a change only to lastUpdated-style fields is no change', () => {
+    const d = claudeDir();
+    const file = path.join(d, 'plugins', 'known_marketplaces.json');
+    fs.writeFileSync(file, market('2026-12-01T10:00:00.000Z'));
+    const before = FP.fingerprint({ dir: d });
+    fs.writeFileSync(file, market('2026-12-03T08:00:00.000Z'));
+    expect(FP.compare(before, FP.fingerprint({ dir: d }))).toEqual([]);
+  });
+
+  it('a real change names the fields that changed, never their values', () => {
+    const d = claudeDir();
+    const file = path.join(d, 'plugins', 'known_marketplaces.json');
+    fs.writeFileSync(file, market('2026-12-01T10:00:00.000Z'));
+    const before = FP.fingerprint({ dir: d });
+    fs.writeFileSync(file, market('2026-12-03T08:00:00.000Z', 'someone/else'));
+    const after = FP.fingerprint({ dir: d });
+    expect(JSON.stringify(after)).not.toContain('someone/else');
+    const changes = FP.compare(before, after);
+    expect(changes).toEqual([{ name: 'plugins/known_marketplaces.json', change: 'changed', fields: ['market.source'] }]);
+    expect(FP.warningLines('A', changes, { dir: d })[0]).toContain('plugins/known_marketplaces.json (changed: market.source)');
   });
 });
