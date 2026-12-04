@@ -146,7 +146,7 @@ describe('missionText.readFirstList: links first, then the mission paths, one ca
  *   untracked: docs/fresh.md (exists only in the main tree, not ignored, not committed)
  * and a plan register with PL-A (every kind of source) and PL-CAP (eleven tracked documents).
  */
-function project() {
+function project(queueRules: 'none' | 'ignored' | 'untracked' | 'tracked' = 'none') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-mission-links-'));
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-mission-links-home-'));
   temporary.push(root, home);
@@ -158,7 +158,11 @@ function project() {
     }).trim();
   g('init', '-q', '-b', 'main');
   for (const d of ['docs/internal', 'docs/private', 'src']) fs.mkdirSync(path.join(root, d), { recursive: true });
-  fs.writeFileSync(path.join(root, '.gitignore'), 'docs/internal/\ndocs/private/\ndata/\nout/\n');
+  fs.writeFileSync(
+    path.join(root, '.gitignore'),
+    `docs/internal/\ndocs/private/\ndata/\nout/\n${queueRules === 'ignored' ? 'CLAUDE.queue.md\n' : ''}`,
+  );
+  if (queueRules !== 'none') fs.writeFileSync(path.join(root, 'CLAUDE.queue.md'), '# Queue rules\n');
   const tracked = ['docs/plan.md', 'docs/spec.md', 'docs/history.md'];
   for (let i = 0; i <= 10; i++) tracked.push(`docs/d${i}.md`);
   for (const f of tracked) fs.writeFileSync(path.join(root, f), DOC);
@@ -168,6 +172,7 @@ function project() {
   }
   for (const f of ['docs/internal/notes.md', 'docs/private/secret.md', 'docs/fresh.md'])
     fs.writeFileSync(path.join(root, f), DOC);
+  if (queueRules === 'tracked') tracked.push('CLAUDE.queue.md');
   g('add', '.gitignore', ...tracked);
   g('commit', '-q', '-m', 'start');
   const head = g('rev-parse', 'HEAD');
@@ -362,5 +367,27 @@ describe('make-mission: the task links in the read-first list (queue -> trackFil
     expect(list).toHaveLength(O.READ_FIRST_MAX);
     expect(list.slice(0, 11)).toEqual(Array.from({ length: 11 }, (_, i) => `- docs/d${i}.md:3-4`));
     expect(list[11]).toBe('- src/a.js');
+  });
+});
+
+// IN-5 item 1 (IN-3 owner question 2): a CLAUDE.queue.md the agent's worktree will not have (gitignored, or never
+// committed) is named by its absolute main-tree path at the top of the read-first list, as an ignored plan file is.
+// A tracked one changes nothing (the worktree has it, and CLAUDE.md imports it).
+describe('make-mission: a CLAUDE.queue.md the worktree lacks is named by its main-tree path', () => {
+  const absIn = (root: string) => path.join(root, 'CLAUDE.queue.md').replace(/\\/g, '/');
+
+  it('a gitignored CLAUDE.queue.md comes first with its absolute path', () => {
+    const p = project('ignored');
+    expect(readFirstOf(p.missionFor('T-NONE').text)[0]).toBe(`- ${absIn(p.root)}`);
+  });
+
+  it('an untracked (never committed) one gets the same line', () => {
+    const p = project('untracked');
+    expect(readFirstOf(p.missionFor('T-NONE').text)[0]).toBe(`- ${absIn(p.root)}`);
+  });
+
+  it('a tracked one changes nothing: the mission is byte-identical to the golden one', () => {
+    const p = project('tracked');
+    expect(p.missionFor('T-NONE').mission).toBe(GOLDEN_NONE);
   });
 });
