@@ -305,6 +305,53 @@ describe('ravenseat pulse-check', () => {
     const h = p.run('help', 'pulse-check');
     expect(h.code).toBe(0);
     expect(h.out).toContain('ravenseat pulse-check');
+    expect(h.out).toContain('--until');
+    expect(h.out).toContain('--max-ticks');
+  });
+});
+
+// FL-5: the away loop has an end. With --until (and --max-ticks), the tick after the end prints one LOOP END line and
+// nothing else; the tick count lives in <dataFolder>/away-loop.json.
+describe('ravenseat pulse-check --until (FL-5)', () => {
+  const END = /^LOOP END: .+\. Stop the recurring check\.\n$/;
+  const later = () => new Date(Date.now() + 3600_000).toISOString();
+
+  it('before the time: the usual pulse, and the tick is counted', () => {
+    const p = project();
+    const r = p.run('pulse-check', '--until', later());
+    expect(r.out).toBe('SILENT\n');
+    expect(r.code).toBe(0);
+    const s = JSON.parse(fs.readFileSync(path.join(p.folder, 'away-loop.json'), 'utf8'));
+    expect(s.ticks).toBe(1);
+  });
+
+  it('a time that has passed: exactly one LOOP END line, nothing else, and the marker is not written', () => {
+    const p = project([task('T1')]);
+    const r = p.run('pulse-check', '--until', new Date(Date.now() - 60_000).toISOString());
+    expect(r.out).toMatch(END);
+    expect(r.out).toMatch(/has passed/);
+    expect(r.code).toBe(0);
+    expect(fs.existsSync(path.join(p.folder, 'orchestrator.json'))).toBe(false);
+  });
+
+  it('--max-ticks: the tick after the last one ends the loop', () => {
+    const p = project();
+    const until = later();
+    expect(p.run('pulse-check', '--until', until, '--max-ticks', '2').out).toBe('SILENT\n');
+    expect(p.run('pulse-check', '--until', until, '--max-ticks', '2').out).toBe('SILENT\n');
+    const end = p.run('pulse-check', '--until', until, '--max-ticks', '2');
+    expect(end.out).toMatch(END);
+    expect(end.out).toMatch(/2 ticks/);
+  });
+
+  it('usage errors: a bad time, --max-ticks without --until or not a whole number; nothing written', () => {
+    const p = project();
+    const before = snapshot(p.folder);
+    expect(p.run('pulse-check', '--until', 'soon').code).toBe(2);
+    expect(p.run('pulse-check', '--max-ticks', '3').code).toBe(2);
+    expect(p.run('pulse-check', '--until', later(), '--max-ticks', 'x').code).toBe(2);
+    expect(p.run('pulse-check', '--until').code).toBe(2);
+    expect(changed(before, snapshot(p.folder))).toEqual([]);
   });
 });
 

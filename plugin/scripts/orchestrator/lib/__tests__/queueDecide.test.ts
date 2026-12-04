@@ -339,6 +339,32 @@ describe('ravenseat decide --apply-recommended (IN-17)', () => {
       expect(tryRun('decide', '--apply-recommended', '--ids', 'T-5').code).toBe(0);
     });
 
+    // FL-3: `ravenseat since` numbers its grouped digest 1..n in its own order. An answer by those numbers right after
+    // `since` must map through the list since printed, not decide's, and a number that is no decision is refused.
+    it('numbers from the since digest map through the list since printed', () => {
+      const groups = JSON.parse(run('since', '--json')).groups as { items: { nr: number; id: string }[] }[];
+      const nrOf = (id: string) => groups.flatMap((g) => g.items).find((i) => i.id === id)!.nr;
+      const r = tryRun('decide', '--apply-recommended', '--ids', String(nrOf('T-9')));
+      expect(r.code, r.out).toBe(0);
+      expect(qaOk('T-9')).toBe('owner');
+      expect(approved('T-5')).toBeNull();
+      expect(resolvedIds()).not.toContain('Q-1');
+    });
+
+    it('a since number that is no decision (the batch queue) is refused by id; nothing is applied', () => {
+      const q = queue();
+      q.tasks.push({ id: 'B-1', title: 'Small', status: 'waiting', class: 'K', value: 3, batched: true });
+      writeFileSync(join(folder, 'queue.json'), JSON.stringify(q));
+      const groups = JSON.parse(run('since', '--json')).groups as { items: { nr: number; id: string }[] }[];
+      const all = groups.flatMap((g) => g.items);
+      const batchNr = all.find((i) => i.id === 'batch')!.nr;
+      const r = tryRun('decide', '--apply-recommended', '--ids', all.map((i) => i.nr).join(','));
+      expect(r.code).not.toBe(0);
+      expect(r.out).toContain(`${batchNr} is [batch]`);
+      expect(approved('T-5')).toBeNull();
+      expect(qaOk('T-9')).toBeNull();
+    });
+
     it('positions with no list printed yet are refused', () => {
       const r = tryRun('decide', '--apply-recommended', '--ids', '1');
       expect(r.code).not.toBe(0);

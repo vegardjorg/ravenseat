@@ -158,6 +158,18 @@ const ROWS = Object.freeze([
     'ladder: a question is shown in full once (again after compaction, on new facts or when you ask); later rounds give ' +
     'one line, "N waiting on you: <ids>, I recommend ...". full: in full every round. off: no reminder line.',
     { choices: ['ladder', 'full', 'off'] }),
+  // FL-5. Friction: the offer is one line and one question to the owner when they say they are leaving; a yes starts a
+  // loop that costs a turn per tick. Off by default for that cost. Advice, not a guard: off weakens nothing.
+  row('awayLoop.offer', 'board', 'onoff', 'Offer an away loop',
+    'When you say you are leaving, the orchestrator asks once whether to keep the queue moving with a recurring check ' +
+    '(ravenseat pulse-check --until <now + hours>). It ends itself then, or when you write again. Off: no offer.'),
+  // FL-5. Friction: none; it only sets the end time the offer names. 10 hours covers a night away.
+  row('awayLoop.maxHours', 'board', 'integer', 'Away loop hours',
+    'How long an offered away loop runs before it ends itself (10 by default, one night).'),
+  // FL-3. Friction: none; it stops nothing and replaces a longer catch-up with a few grouped lines, so it is on.
+  row('report.groupQuestions', 'board', 'onoff', 'Group what waits on return',
+    'ravenseat since groups what waits on you (Decide before build, You must do yourself, Before release, Small ' +
+    'findings to batch, Operations) and numbers it once, so you can answer "1, 3 as recommended". Off: one count line.'),
   row('board.port', 'board', 'integer', 'Board port',
     'The local port the board listens on (2000 by default). Change it when another program already uses that port.'),
   row('board.title', 'board', 'text', 'Board title', 'The title in the board\'s header and browser tab.'),

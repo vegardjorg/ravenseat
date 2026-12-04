@@ -87,7 +87,10 @@
 //                                                                  the field stop says which)
 //   node scripts/orchestrator/queue.mjs trackFile <id> [...] --out <file> (track blocks in make-mission.mjs format; running or picked)
 //   node scripts/orchestrator/queue.mjs pulse-check [--session "<name>"] [--scratchpad <dir>] [--include-owner]
-//        (the pulse in one read-only call, for a repeated or scheduled pulse: exactly SILENT (exit 0) when nothing needs
+//                                      [--until <HH:MM|ISO> [--max-ticks <n>]]
+//        (--until, for an away loop (FL-5): once the time has passed, --max-ticks is passed or the owner came back, it
+//         prints only "LOOP END: <why>. Stop the recurring check." and the session deletes the loop; ticks are kept in
+//         away-loop.json. Otherwise: the pulse in one read-only call, for a repeated or scheduled pulse: exactly SILENT (exit 0) when nothing needs
 //         the orchestrator, otherwise ACTION: <n> (exit 13) and one line per item with the exact next command: RECEIVE (a
 //         delivered track), NO AGENT and SILENT (the same checks and silentMin as show), START (free slots and startable
 //         tasks after the start guards), RUN (a wait-mode run that finished with nobody waiting), WIRING (open wiring
@@ -100,6 +103,8 @@
 //        (what happened while you were away: Done, Stuck, Waiting on you and Spend, one line each, and the latest events
 //         with failures marked; the same numbers as the board's "Since you left" band (lib/awaySummary.js). The window is
 //         since the seen mark (<dataFolder>/seen.json), 24 hours without one; --mark sets the mark to now after printing.
+//         What waits on you is grouped (FL-3): Decide before build, You must do yourself, Before release, Small findings
+//         to batch, Operations, numbered 1..n once with the [id] (report.groupQuestions false: one count line).
 //         Read only without --mark. Exit 2 on a usage error. cli/since.mjs)
 //
 // Owner questions:

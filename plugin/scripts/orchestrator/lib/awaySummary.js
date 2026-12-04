@@ -29,6 +29,9 @@
 //   base-red, conflict, push, ci-red (time log rows), blocked (a stuck blocker opened), question (added_at), answered
 //   (resolutions).
 //
+// THE DIGEST (FL-3, digestGroups/digestLines): what waits on the owner, grouped by what they must do and numbered once
+// across the groups; `ravenseat since` prints it where the "Waiting on you" line was.
+//
 // Tested in lib/__tests__/awaySummary.test.ts.
 // =============================================================
 'use strict';
@@ -231,19 +234,23 @@ function awaySummary({ queue, rows, from, to, waiting = null, max = 10 }) {
  * The terminal text for `ravenseat since`: the window line, four parts (Done, Stuck, Waiting on you, Spend) of one
  * line each, and the event list. A part that could not be read says `not read: <what> -> <why>` instead of a zero.
  */
-function summaryLines(s, w, { ravenseat = 'ravenseat' } = {}) {
+function summaryLines(s, w, { ravenseat = 'ravenseat', groups = null } = {}) {
   const lines = [];
   const note = w.note ? ` (${w.note})` : '';
+  // FL-3: with groups (report.groupQuestions), the grouped digest stands where the "Waiting on you" line was.
+  const digest = Array.isArray(groups) ? digestLines(groups) : [];
   if (s.empty) {
     lines.push(`Nothing ran since ${whenText(w.from, w.to)}.${note}`);
-    if (s.counts.waiting) lines.push(`Waiting on you: ${s.counts.waiting} (${ravenseat} decide)`);
+    if (digest.length) lines.push(...digest);
+    else if (s.counts.waiting) lines.push(`Waiting on you: ${s.counts.waiting} (${ravenseat} decide)`);
     return lines;
   }
   const c = s.counts;
   lines.push(`Since you left: ${windowText(w)}${note}`);
   lines.push(`Done: ${c.merged} merged, ${c.recovered} recovered without you, longest stretch without you ${c.longest_stretch_h} h`);
   lines.push(`Stuck: ${c.blocked} blocked now`);
-  lines.push(c.waiting == null ? 'not read: waiting on you -> the decision list could not be built' : `Waiting on you: ${c.waiting}${c.waiting ? ` (${ravenseat} decide)` : ''}`);
+  if (digest.length) lines.push(...digest);
+  else lines.push(c.waiting == null ? 'not read: waiting on you -> the decision list could not be built' : `Waiting on you: ${c.waiting}${c.waiting ? ` (${ravenseat} decide)` : ''}`);
   lines.push(c.spend_usd == null ? 'not read: spend -> no session cost rows in the window' : `Spend: $${c.spend_usd.toFixed(2)} (main sessions with their agents)`);
   lines.push('', 'Events, newest first:');
   for (const e of s.events) lines.push(`  ${whenText(Date.parse(e.time), w.to).padEnd(16)} ${e.fail ? 'x' : '-'} ${e.text}`);
@@ -251,4 +258,69 @@ function summaryLines(s, w, { ravenseat = 'ravenseat' } = {}) {
   return lines;
 }
 
-module.exports = { WINDOWS, SEEN_MAX_MS, resolveWindow, durationText, whenText, windowText, collectEvents, awaySummary, summaryLines };
+// ---- The grouped digest (FL-3) --------------------------------------------------------------------------------------
+// Why: back after hours away, the owner got a long ungrouped catch-up. They want what waits grouped by what they must
+// do, with numbers they can answer by ("1, 3 as recommended"). Friction: none; it replaces the one "Waiting on you: N"
+// line with a few lines per item and saves the owner a `decide` call. setting report.groupQuestions (false: as before).
+
+/** The groups, in the order they are shown. */
+const DIGEST_GROUPS = Object.freeze([
+  Object.freeze({ key: 'decide', title: 'Decide before build' }),
+  Object.freeze({ key: 'do', title: 'You must do yourself' }),
+  Object.freeze({ key: 'release', title: 'Before release' }),
+  Object.freeze({ key: 'batch', title: 'Small findings to batch' }),
+  Object.freeze({ key: 'ops', title: 'Operations' }),
+]);
+const GROUP_KEYS = new Set(DIGEST_GROUPS.map((g) => g.key));
+
+/**
+ * The group of a decision item (cli/decide.mjs decisionJson): an explicit `kind` on the owner question when it names a
+ * group, otherwise from what the item is: a plain question or a proposed task = decide; an owner task, a condition, a
+ * lawyer's word or a QA check = do yourself; stuck work = operations.
+ */
+function groupOf(x, explicit) {
+  if (GROUP_KEYS.has(explicit)) return explicit;
+  if (x.verb === 'approve') return 'decide';
+  if (x.verb === 'decide') return (x.kind ?? 'question') === 'question' ? 'decide' : 'do';
+  if (x.verb === 'check') return 'do';
+  return 'ops';
+}
+
+/**
+ * What waits, grouped and numbered 1..n once across the groups (in group order, each group in the order given).
+ * @param {{ items?: object[], extra?: { group: string, id: string, text: string }[], kinds?: Record<string, string> }} o
+ *   items = decide's items (most impact first), extra = items that are no decision (a held push, the batch queue),
+ *   kinds = the `kind` field of owner questions by id
+ * @returns {{ key: string, title: string, items: { nr: number, id: string, text: string, recommendation: string|null }[] }[]}
+ */
+function digestGroups({ items = [], extra = [], kinds = {} } = {}) {
+  const by = new Map(DIGEST_GROUPS.map((g) => [g.key, []]));
+  for (const x of items) {
+    const rec = x.recommendation ?? (x.options ?? []).find((o) => o.recommended)?.label ?? null;
+    const plain = x.verb === 'decide' && (x.kind ?? 'question') === 'question';
+    const text = plain || !x.kindName ? String(x.title ?? x.id) : `${x.kindName}: ${x.title ?? x.id}`;
+    by.get(groupOf(x, kinds?.[x.id])).push({ id: String(x.id), text, recommendation: rec });
+  }
+  for (const e of extra) if (by.has(e.group)) by.get(e.group).push({ id: String(e.id), text: String(e.text), recommendation: null });
+  let nr = 0;
+  return DIGEST_GROUPS.filter((g) => by.get(g.key).length).map((g) => ({
+    key: g.key,
+    title: g.title,
+    items: by.get(g.key).map((i) => ({ nr: ++nr, ...i })),
+  }));
+}
+
+/** The digest as text lines (nothing when nothing waits). */
+function digestLines(groups) {
+  const n = groups.reduce((s, g) => s + g.items.length, 0);
+  if (!n) return [];
+  const lines = [`Waiting on you: ${n}, grouped by what you do`];
+  for (const g of groups) {
+    lines.push(g.title);
+    for (const i of g.items) lines.push(`  ${i.nr}. [${i.id}] ${i.text}${i.recommendation ? ` (recommended: ${i.recommendation})` : ''}`);
+  }
+  lines.push('Answer by number, for example "1, 3 as recommended"; each number is the [id] after it.');
+  return lines;
+}
+
+module.exports = { DIGEST_GROUPS, digestGroups, digestLines, WINDOWS, SEEN_MAX_MS, resolveWindow, durationText, whenText, windowText, collectEvents, awaySummary, summaryLines };

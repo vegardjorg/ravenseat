@@ -123,6 +123,57 @@ describe('ravenseat since', () => {
     expect(next.out.trim().split('\n')).toHaveLength(1);
   });
 
+  // FL-3: what waits on the owner is grouped and numbered (lib/awaySummary.js digestGroups).
+  it('what waits is grouped by what you do, numbered 1..n once; --json carries the groups', () => {
+    const p = project([
+      task('T-1', { waiting_on: ['Q-1'] }),
+      task('T-4', { waiting_on: ['Q-2'] }),
+      task('T-5', { status: 'proposed' }),
+      task('T-11', { batched: true, class: 'U', content_min: 15 }),
+    ]);
+    const q = JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8'));
+    q.question = {
+      'Q-1': { type: 'question', text: 'Which vendor?', recommendation: 'Vendor B', choices: ['Vendor A', 'Vendor B'] },
+      'Q-2': { type: 'owner-task', text: 'Renew the certificate' },
+    };
+    fs.writeFileSync(path.join(p.folder, 'queue.json'), JSON.stringify(q));
+    const r = p.run();
+    expect(r.code).toBe(0);
+    const out = r.out;
+    expect(out).toMatch(/^Waiting on you: 4, grouped by what you do$/m);
+    expect(out.indexOf('Decide before build')).toBeLessThan(out.indexOf('You must do yourself'));
+    expect(out.indexOf('You must do yourself')).toBeLessThan(out.indexOf('Small findings to batch'));
+    expect(out).toMatch(/^ {2}1\. \[Q-1\] Which vendor\? \(recommended: Vendor B\)$/m);
+    expect(out).toMatch(/^ {2}3\. \[Q-2\] Owner task: Renew the certificate$/m);
+    expect(out).toMatch(/^ {2}4\. \[batch\] 1 small task waits in the batch queue \(T-11\)$/m);
+    expect(out).not.toMatch(/Before release|Operations/);
+    const j = JSON.parse(p.run('--json').out);
+    expect(j.groups.map((g: { key: string }) => g.key)).toEqual(['decide', 'do', 'batch']);
+    // report.groupQuestions false: the output from before exactly (one line, no groups in --json).
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', report: { groupQuestions: false } }));
+    const off = p.run();
+    expect(off.out).toMatch(/^Waiting on you: 3 \(ravenseat decide\)$/m);
+    expect(off.out).not.toMatch(/grouped|Decide before build|\[Q-1\]/);
+    expect(JSON.parse(p.run('--json').out)).not.toHaveProperty('groups');
+  });
+
+  it('the help names the groups and the setting', () => {
+    const p = project([]);
+    const r = spawnSync(process.execPath, [RAVENSEAT, 'help', 'since'], { encoding: 'utf8', env: { ...process.env, QUEUE_FOLDER: p.folder, QUEUE_ROOT: p.folder, QUEUE_CONFIG: path.join(p.folder, 'queue.config.json') }, cwd: p.folder });
+    expect(r.stdout).toMatch(/Decide before build/);
+    expect(r.stdout).toMatch(/report\.groupQuestions/);
+  });
+
+  it('report.groupQuestions is on by default, with a registry row and a queue.md row', () => {
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const KK = require('../lib/queueConfig.js');
+    const R = require('../lib/settingsRegistry.js');
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    expect(KK.STANDARD.report.groupQuestions).toBe(true);
+    expect(R.rowFor('report.groupQuestions')?.type).toBe('onoff');
+    expect(fs.readFileSync(path.resolve(__dirname, '..', '..', '..', 'docs', 'queue.md'), 'utf8')).toContain('| `report.groupQuestions` | `true` |');
+  });
+
   it('a usage error is exit 2 and writes nothing', () => {
     const p = night();
     for (const args of [['--window', 'week'], ['--window'], ['--max', 'x'], ['--what']]) {
