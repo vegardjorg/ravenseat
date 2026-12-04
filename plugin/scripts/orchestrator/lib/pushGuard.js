@@ -533,6 +533,19 @@ const choice = (v, list, dflt) => (list.includes(v) ? v : dflt);
 // The push word followed by "-" is PowerShell's Push-Location (04.12), never git's verb (git has no push-* subcommand).
 const pushShaped = (command) => /git/i.test(command) && /\bpush\b(?!-)|send-pack/i.test(command);
 /**
+ * pg2 R1 (04.12), the main session only: git and the push verb close together, so prose, a JS `.push(` and a YAML
+ * `push:` far from any git word in a line with an unread part ask no more (19 of 44 false asks in a replay of 6,314
+ * main-session commands). Kept: the precise shape (looksLikePush), send-pack, and git within 40 characters of push on
+ * one line, either order, `.push(` included, so `require('simple-git')().push()`, `spawnSync('git',['push'])`,
+ * `'git '+'push'` and `{args:['push'],bin:'git'}` still ask. Checked against those and the attack tests in
+ * pushGuard.test.ts (pg2). Left: a push built from a git word more than 40 characters away (or on another line) in
+ * inline code; queue agents keep pushShaped and the looksLikePush backstop.
+ */
+const pushShapedMain = (command) =>
+  SC.looksLikePush(command) ||
+  /send-pack/i.test(command) ||
+  /\bgit\b[^\n]{0,40}?\bpush\b(?!-)|\bpush\b(?!-)[^\n]{0,40}?\bgit\b/i.test(command);
+/**
  * The push verb as a word of its own (rest5 fix round 1), for a line whose program is built at run time: at the start, or
  * after a space, a quote, a backtick, = or a separator, and followed by the end, a space, a quote, a backtick or a
  * separator. Not part of a file name (`push.md`, `hook-push-guard.mjs`).
@@ -569,6 +582,32 @@ function psLoopHeader(commands, i) {
   return plain && !t.slice(2).some((x) => PUSH_WORD.test(x) || /^\$\(|`/.test(x));
 }
 const PUSH_WORD = /(^|[\s"'`=;|&({]|:[-=+?])(push|send-pack)(?=$|[\s"'`;|&)<>\\}])/i;
+/**
+ * pg2 R1, the main session only: the line without the text of heredocs that no shell reads, for the hidden program
+ * test (a built command word and the push word). JS or markdown sent to `node -`, `python -` or written with
+ * `cat > "$S/x.mjs"` holds `${…}` and prose such as "the push guard", which read as a built command and a push word
+ * (10 of the 19 R1 false asks). Only a quoted delimiter counts (an unquoted one runs $( ) in the text) and only when the
+ * delimiter ends the line (a pipe after it could feed a shell); `bash <<'EOF'` and any other receiver keep the text.
+ * The precise reading of the whole line is unchanged: a `git push` in such a text is still found, and git within 40
+ * characters of push still asks (pushShapedMain). Left: a `$g push` line in a script written with cat and run later,
+ * which the guard cannot see either when the script already exists.
+ */
+const READER_HEREDOC = /^(?:cat\s[^|]*>|(?:node|python3?|py|bun|deno)(?:\s+\S+)*\s+-|git\s+commit\s.*\s-F\s*-)(?:\s[^|]*)?$/i;
+function withoutReaderHeredocs(command) {
+  const lines = String(command || '').split(/\r?\n/);
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    out.push(lines[i]);
+    const m = /^(.*?)<<(-?)\s*(['"])([A-Za-z_][\w-]*)\3\s*$/.exec(lines[i]);
+    if (!m) continue;
+    const receiver = m[1].split(/;|&&|\|\|/).pop().trim();
+    if (receiver.includes('|') || !READER_HEREDOC.test(receiver)) continue;
+    const isEnd = (l) => (m[2] ? l.replace(/^\t+/, '') : l) === m[4];
+    const end = lines.findIndex((l, n) => n > i && isEnd(l));
+    if (end > i) i = end;
+  }
+  return out.join('\n');
+}
 /** Does the command line mention the queue CLI? Used when it cannot be read (queue agents only). */
 const QUEUE_SHAPED = new RegExp(
   `(^|[\\s"'\`(;&|\\\\/])((?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs|merge-track\\.mjs)\\b`,
@@ -638,6 +677,9 @@ function assess(command, context = {}) {
   const irreversible = context.agentType ? 'deny' : choice(context.irreversible, ['deny', 'ask', 'off'], 'deny');
   // push.unreadAsk: a push the guard cannot read asks the main session (default) or, off, passes. Never a queue agent's.
   const unreadAsk = agentRules || choice(context.unreadPush, ['ask', 'off'], 'ask') === 'ask';
+  // pg2: the narrowed readings (R1 pushShapedMain, R2 PowerShell expressions) are for the main session only. Any
+  // subagent, guarded or not, keeps today's readings.
+  const mainOnly = !guarded && (context.mainSession ?? !context.agentType);
   const findings = [];
   let basePush = false;
   const allowedPushes = [];
@@ -819,7 +861,14 @@ function assess(command, context = {}) {
     unread.every((x) => /^a shell keyword the reading does not follow /.test(x) || headers.some((c) => c.opaque === x));
   if (unread.length && !onlyReads) {
     const why = [...new Set(unread)].join('; ');
-    if (pushShaped(command) || (hiddenProgram && PUSH_WORD.test(command))) {
+    // pg2 R1: the main session reads the push shape near git, and the hidden program without the reader heredocs.
+    const hiddenPush = mainOnly
+      ? (() => {
+          const view = withoutReaderHeredocs(command);
+          return PUSH_WORD.test(view) && (view === command ? hiddenProgram : SC.commandList(view).commands.some((c) => c.built));
+        })()
+      : hiddenProgram && PUSH_WORD.test(command);
+    if ((mainOnly ? pushShapedMain(command) : pushShaped(command)) || hiddenPush) {
       if (unreadAsk) findings.push(
         agentRules
           ? {
