@@ -374,6 +374,48 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
     expect(sorted(out?.hits)).toEqual([f]);
     expect(out?.testFakes).toEqual([]);
   });
+  it('a real JWT glued straight after a fake one stops: the prefix must be followed by exactly one JWT (round 2 M1)', () => {
+    // The fake JWT's signature part would swallow the real JWT's header, so the real one is not seen as its own JWT.
+    const glued = `fake-${FAKE_JWT}${JWT}`;
+    expect(isTestFake('tests/a.ts', line(glued), FAKE_JWT, 'fake-')).toBe(false);
+    // Two fakes glued, or text glued after one, is no single JWT either: stops.
+    expect(isTestFake('tests/a.ts', line(`fake-${FAKE_JWT}${FAKE_JWT}`), FAKE_JWT, 'fake-')).toBe(false);
+    expect(isTestFake('tests/a.ts', line(`fake-${FAKE_JWT}.more`), FAKE_JWT, 'fake-')).toBe(false);
+    // The plain fake still passes.
+    expect(isTestFake('tests/a.ts', line(FAKE), FAKE_JWT, 'fake-')).toBe(true);
+    const r = repo({ 'tests/glued.ts': line(glued) });
+    const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'fake-' });
+    expect(sorted(out?.hits)).toEqual(['tests/glued.ts']);
+    expect(out?.testFakes).toEqual([]);
+  });
+  it('a provider-looking prefix (ghp_, xoxb-, glpat-, npm_) is unsafe, and the whole token is tested too (round 2 L1)', () => {
+    // Real-format tokens built at run time from a filler, never written out in this file.
+    const fill = (n: number) => 'a1B2c3D4e5'.repeat(10).slice(0, n);
+    const tokens: Record<string, string> = {
+      ghp_: `ghp_${fill(36)}`,
+      'xoxb-': `xoxb-${fill(24)}`,
+      'glpat-': `glpat-${fill(20)}`,
+      npm_: `npm_${fill(36)}`,
+    };
+    for (const [p, tok] of Object.entries(tokens)) {
+      expect(safeTestPrefix(p), p).toBe(false);
+      expect(isTestFake('tests/a.ts', line(tok), tok, p), p).toBe(false);
+    }
+    // A prefix the probe does not catch: the whole token (prefix included) is still tested, so a real one stops.
+    const doTok = `dop_v1_${'a0'.repeat(32)}`;
+    expect(isTestFake('tests/a.ts', line(doTok), doTok, 'dop_')).toBe(false);
+    // The ordinary prefixes stay safe.
+    for (const p of ['fake-', 'test_', 'dummy_']) expect(safeTestPrefix(p), p).toBe(true);
+  });
+  it('the fake token ends at &, = and :, so a real value glued after them is seen by the rest-of-line check (round 2 L2)', () => {
+    const f = 'src/auth.test.config.js';
+    const real = GENERIC_VALUE.split('').reverse().join('');
+    expect(isTestFake(f, `url = "fake-a1&api_key=${real}"`, real, 'fake-')).toBe(false);
+    expect(isTestFake(f, `secret_token="fake-u:${real}"`, `fake-u:${real}`, 'fake-')).toBe(false);
+    expect(isTestFake(f, `secret_token="fake-u=${real}"`, `fake-u=${real}`, 'fake-')).toBe(false);
+    // A plain fake value still passes.
+    expect(isTestFake(f, `secret_token="fake-${real}"`, `fake-${real}`, 'fake-')).toBe(true);
+  });
   it('the gitleaks findings: same rule on the matched secret and its added line, never kept in the answer', () => {
     const secret = `fake-${GENERIC_VALUE}`;
     const c = 'c'.repeat(40);

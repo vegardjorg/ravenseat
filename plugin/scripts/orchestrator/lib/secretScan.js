@@ -148,15 +148,21 @@ function isTestPath(file) {
 
 /** The jwt pattern, global: every JWT in a token. */
 const JWT_ALL = new RegExp(PATTERNS.find((p) => p.id === 'jwt').re.source, 'g');
+/** Exactly one JWT and nothing else (review round 2 M1): header.payload.signature, anchored at both ends. */
+const ONE_JWT = /^eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/;
 
 /**
  * Does every JWT in `s` carry `prefix` in its payload (review M2)? A real JWT copied behind the prefix would otherwise
  * pass, so a fake one must say so inside too (a `sub` of `fake-user`). The payload is decoded in memory (base64url,
  * then JSON) and never printed, returned or stored; one that does not decode to JSON counts as real.
- * True when `s` holds no JWT.
+ * True when `s` holds no JWT. When it holds one, `s` must be exactly that one JWT (review round 2 M1): the greedy
+ * signature part would swallow the header of a real JWT glued straight after a fake one, so anything around it is real.
  */
 function jwtsCarry(s, prefix) {
-  for (const m of String(s).matchAll(JWT_ALL)) {
+  const text = String(s);
+  const found = [...text.matchAll(JWT_ALL)];
+  if (found.length > 0 && !ONE_JWT.test(text)) return false;
+  for (const m of found) {
     try {
       const payload = Buffer.from(m[0].split('.')[1], 'base64url').toString('utf8');
       JSON.parse(payload);
