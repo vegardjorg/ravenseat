@@ -597,4 +597,20 @@ describe('read-only lines never ask', () => {
     expect(decision('for f in a; do sh -c "$f"; done # git push', { mainSession: true })).toBe('ask');
     expect(decision('for r in a; do git -c core.pager=x log "$r"; done # git push', { mainSession: true })).toBe('ask');
   });
+  // FL-9 #2: PowerShell's foreach header `($f in ls)` reads as a command with the variable $f as its word, so a loop of
+  // Get-Content and Select-String with the push word in the pattern asked like a hidden program.
+  it('a PowerShell foreach of reads with the push word is no question (FL-9 #2)', () => {
+    for (const c of [
+      'foreach ($f in ls) { Get-Content $f | Select-String "git push" }',
+      'foreach ($f in $files) { Select-String -Path $f -Pattern "git push" }',
+      'foreach ($f in Get-ChildItem docs) { Get-Content $f | Select-String "push" }',
+    ]) {
+      expect(decision(c, { mainSession: true }), c).toBeNull();
+    }
+  });
+  it('a PowerShell foreach that pushes, or whose list runs a push, still asks', () => {
+    expect(decision('foreach ($b in $branches) { git push origin $b }', { mainSession: true })).not.toBeNull();
+    expect(decision('foreach ($f in git push) { Get-Content $f }', { mainSession: true })).not.toBeNull();
+    expect(decision('foreach ($f in $x) { & $f push }', { mainSession: true })).not.toBeNull();
+  });
 });

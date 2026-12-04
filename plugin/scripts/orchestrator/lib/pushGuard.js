@@ -553,6 +553,20 @@ function readOnlyCommand(c) {
     !c.t.slice(c.i0 + 1).some((x) => /^(-c|--config-env)/.test(x));
   return READ_WORDS.has(String(c.t[c.i0] || '').toLowerCase());
 }
+// FL-9 #2: PowerShell's `foreach ($f in <list>) { … }` reads as a command `foreach` and a command `$f in <list>` whose
+// word is a variable (opaque). It is a loop header, not a hidden program, when the list is a variable or a read
+// (ls, dir, Get-ChildItem or a READ_WORDS command) and has no push word. The body is judged as before.
+const LIST_WORDS = new Set(['ls', 'dir', 'gci', 'get-childitem']);
+function psLoopHeader(commands, i) {
+  const c = commands[i];
+  const p = commands[i - 1];
+  if (!c || !p || p.t.length !== p.i0 + 1 || String(p.t[p.i0]).toLowerCase() !== 'foreach') return false;
+  const t = c.t.slice(c.i0);
+  if (t.length < 3 || !/^\$\w+$/.test(t[0]) || String(t[1]).toLowerCase() !== 'in') return false;
+  const list = String(t[2]).toLowerCase();
+  const plain = (t.length === 3 && /^\$\w+$/.test(t[2])) || LIST_WORDS.has(list) || READ_WORDS.has(list);
+  return plain && !t.slice(2).some((x) => PUSH_WORD.test(x) || /^\$\(|`/.test(x));
+}
 const PUSH_WORD = /(^|[\s"'`=;|&({]|:[-=+?])(push|send-pack)(?=$|[\s"'`;|&)<>\\}])/i;
 /** Does the command line mention the queue CLI? Used when it cannot be read (queue agents only). */
 const QUEUE_SHAPED = new RegExp(
@@ -796,10 +810,12 @@ function assess(command, context = {}) {
   // IN-12 #10: a loop of reads (`for f in …; do wc -l "$f"; grep -c "git push" "$f"; done`) is unread only because of
   // its keyword header. When every command the reading did follow is a read and nothing else is unsure, the push word
   // is in a pattern or a file name, not a push: no question.
+  // FL-9 #2: also PowerShell's foreach header (psLoopHeader), whose variable word is the only thing left unread.
+  const headers = read.commands.filter((c, i) => psLoopHeader(read.commands, i));
   const onlyReads =
     read.commands.length > 0 &&
-    read.commands.every(readOnlyCommand) &&
-    unread.every((x) => /^a shell keyword the reading does not follow /.test(x));
+    read.commands.every((c, i) => readOnlyCommand(c) || headers.includes(c) || headers.includes(read.commands[i + 1])) &&
+    unread.every((x) => /^a shell keyword the reading does not follow /.test(x) || headers.some((c) => c.opaque === x));
   if (unread.length && !onlyReads) {
     const why = [...new Set(unread)].join('; ');
     if (pushShaped(command) || (hiddenProgram && PUSH_WORD.test(command))) {
