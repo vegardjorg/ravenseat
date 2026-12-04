@@ -16,6 +16,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The context notice and stop in a session that is not the orchestrator point to compaction, and the model is told not to suggest a new session or a handover note: the project state lives outside the chat, so compaction is safe.**
 
 ### Fixed
+- **A track gate command stopped at the time budget now says `TIMEOUT` (its line, the flaky verdict and the closing line) instead of a red "failed" or "red again", and gets no flaky rerun, since a second full budget usually stops again; the run stays not green (GT-1).**
 - **A git-ignored or never-committed `CLAUDE.queue.md` is named by its main-tree path first in the mission (IN-5).**
 - **`pin-local --yes` excludes only the copy, its marketplace and record, so a tracked `.ravenseat/guards.json` stays in git; an old `/.ravenseat/` line is named, never rewritten (IN-5).**
 - **`catalog check`, `show` and `find`, failure classes and rules read the main tree from a worktree, so an ignored `docs/queue/` no longer gives "No catalog" or core classes only (IN-5).**

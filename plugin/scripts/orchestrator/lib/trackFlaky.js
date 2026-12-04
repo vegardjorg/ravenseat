@@ -15,6 +15,8 @@
 //     the time log and the evidence entry (lib/gateEvidence.js) carry `flaky`, and a `flakyGate` row with the track's id
 //     goes to the time log (ravenseat cost Flow counts them). Red again, or a moved HEAD or a dirty tree after the rerun:
 //     red as before.
+//   - A time-out (GT-1) is said as one: a command the budget stopped on the first run is not rerun (rerunPlan), and one
+//     stopped on the rerun gives "stopped at the time budget on the rerun", never "red again". Still not green.
 //   - ravenseat receive reads `flaky` from the trusted evidence entry for the delivered tip, keeps it in gate_check
 //     (`flaky`, and `flaky_times`: how often each command has been flaky on this track, this time included), files a
 //     finding per command (the same title as the base gate's, so it is deduplicated on the command and its count goes up)
@@ -40,15 +42,22 @@ function setup(cfg = {}) {
 
 /**
  * Which commands a red run may run once more: the red ones, each once, in their order. None (with the reason) when the
- * switch is off, in the main checkout, without a known commit or when the tree had uncommitted tracked changes at the
- * start. Nothing red: nothing to rerun and no reason.
- * @param {{ enabled: boolean, mainTree: boolean|null, failed: string[], startSha: string|null, startClean: boolean|undefined }} x
+ * switch is off, in the main checkout, without a known commit, when the tree had uncommitted tracked changes at the
+ * start, or when a command stopped at the time budget (`timedOut`). Nothing red: nothing to rerun and no reason.
+ * @param {{ enabled: boolean, mainTree: boolean|null, failed: string[], startSha: string|null, startClean: boolean|undefined, timedOut?: string[] }} x
  * @returns {{ commands: string[], reason: string|null }}
  */
-function rerunPlan({ enabled, mainTree, failed, startSha, startClean }) {
+function rerunPlan({ enabled, mainTree, failed, startSha, startClean, timedOut = [] }) {
   const red = [...new Set(commandList(failed))];
   if (!red.length) return { commands: [], reason: null };
   if (!enabled) return { commands: [], reason: 'gates.flakyRerun is false' };
+  // A time-out gets no rerun (GT-1, incident 04.12): the rerun gets a fresh full budget, so under the same load it
+  // usually stops again and doubles the wait (900 s, then 902 s, for a run where nothing had failed). The safe choice
+  // either way: the run is not green, so skipping the rerun can never turn anything green, it only saves the second
+  // budget. Not even the other red commands are rerun: a green rerun of them must not leave the timed-out one behind.
+  const stopped = commandList(timedOut);
+  if (stopped.length)
+    return { commands: [], reason: `${stopped.join(' ; ')} stopped at the time budget, and a rerun with a fresh budget would usually stop again` };
   if (mainTree === true)
     return { commands: [], reason: "a run in the main checkout is the base gate's to rerun (baseGate.flakyRerun)" };
   if (!startSha) return { commands: [], reason: 'the commit the run checked is not known' };
@@ -59,14 +68,23 @@ function rerunPlan({ enabled, mainTree, failed, startSha, startClean }) {
 
 /**
  * The outcome of the rerun. `first`: the first run's red commands and duration; `rerun`: the commands still red on the
- * rerun and its duration; `after`: HEAD and the cleanliness after the rerun. Green only when nothing is red any more AND
+ * rerun (`failed`), those of them the time budget stopped (`timedOut`) and its duration; `after`: HEAD and the cleanliness after the rerun. Green only when nothing is red any more AND
  * HEAD is still `startSha` AND the tree is clean. Uses lib/baseHealth.js flakyResult for the verdict.
  * @returns {{ ok: boolean, flaky?: string[], durationSec: number, reason: string|null }}
  */
 function outcome({ first, rerun, startSha, after }) {
   const stillRed = commandList(rerun?.failed);
+  // A command the budget stopped on the rerun timed out; it did not fail again (GT-1): the reason says which.
+  const stopped = commandList(rerun?.timedOut).filter((c) => stillRed.includes(c));
+  const red = stillRed.filter((c) => !stopped.includes(c));
   let reason = null;
-  if (stillRed.length) reason = `red again on the rerun: ${stillRed.join(' ; ')}`;
+  if (stillRed.length)
+    reason = [
+      red.length ? `red again on the rerun: ${red.join(' ; ')}` : null,
+      stopped.length ? `stopped at the time budget on the rerun: ${stopped.join(' ; ')}` : null,
+    ]
+      .filter(Boolean)
+      .join('; ');
   else if (!after?.sha || after.sha !== startSha) reason = 'the commit moved during the rerun, so the rerun proves nothing about it';
   else if (after.clean !== true) reason = 'the rerun left uncommitted tracked changes, so it is not bound to the commit';
   const r = BH.flakyResult({

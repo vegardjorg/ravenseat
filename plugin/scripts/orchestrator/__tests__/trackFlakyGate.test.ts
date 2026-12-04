@@ -10,7 +10,7 @@
 // on the command, its count going up when the command is flaky on the same track again), the FLAKY line and a section in
 // the review package; red twice is a fix round as before.
 // (7) the time budget (gates.timeoutSec, default baseGate.timeoutSec): a track's own run without --timeout-sec turns a
-// hanging gate red within it.
+// hanging gate not green within it, said as TIMEOUT (never RED or "red again") and not rerun (GT-1).
 // Runs against a temporary queue (QUEUE_FOLDER) and git repo (QUEUE_GIT) with a worktree for the track branch, as
 // queueGateEvidence.test.ts. Never the main repo or the real queue. The gate is a tiny `node gate.js <name> <mode>` that
 // counts its runs in a file and, in the flaky modes, is red the first time and green the second (a marker file).
@@ -42,6 +42,7 @@ const GATE_JS = [
   "if (mode === 'hang') { console.log(name + ' hangs'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120000); }",
   "const marker = process.env.MARK_DIR + '/' + name;",
   "if (!fs.existsSync(marker)) { fs.writeFileSync(marker, '1'); console.log(name + ' red the first time'); process.exit(1); }",
+  "if (mode === 'flakyhang') { console.log(name + ' hangs'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120000); }",
   "if (mode === 'dirty') fs.appendFileSync('README.md', 'changed by the gate\\n');",
   "if (mode === 'commit') cp.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'moved']);",
   'process.exit(0);',
@@ -338,9 +339,45 @@ describe('the time budget of a track gate (gates.timeoutSec)', () => {
     const t0 = Date.now();
     const r = p.gates();
     expect(r.code, r.out).toBe(1);
-    expect(r.out).toMatch(/RED/);
+    expect(r.out).toMatch(/TIMEOUT/);
     expect(r.out).toContain('time budget of 2 s');
     expect(Date.now() - t0).toBeLessThan(30_000);
+  }, 60_000);
+
+  // Incident 04.12: two time-outs were reported as "RED ... Not flaky: red again" while nothing had failed.
+  it('a time-out is reported as a time-out, never as a red; not green, and with the rerun on it is not rerun', () => {
+    const p = project({ gates: { quick: [HANG], full: [], timeoutSec: 2 } });
+    const r = p.gates();
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/hang hang\s+TIMEOUT \d+ s/);
+    expect(r.out).toContain('TIMEOUT: 1 of 1 gate(s) --quick stopped at the time budget (2 s');
+    expect(r.out).not.toMatch(/RED/);
+    expect(r.out).not.toContain('red again');
+    expect(r.out).toMatch(/No flaky rerun: .*time budget/);
+    expect(p.counts()).toEqual({ hang: 1 });
+    // Every machine-read field still says "not green".
+    expect(p.rows('gate').at(-1)).toMatchObject({ ok: false, exit: 1, failed: [HANG], timed_out: true });
+  }, 60_000);
+
+  it('red first, then stopped at the time budget on the rerun: the verdict says time-out, not "red again"', () => {
+    const SLOW = gate('slow', 'flakyhang');
+    const p = project({ gates: { quick: [SLOW], full: [], timeoutSec: 2 } });
+    const r = p.gates();
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/slow flakyhang\s+RED \d+ s/);
+    expect(r.out).toMatch(/slow flakyhang \(rerun\)\s+TIMEOUT \d+ s/);
+    expect(r.out).toContain('Not flaky: stopped at the time budget on the rerun');
+    expect(r.out).not.toContain('red again');
+    expect(r.out).toContain('TIMEOUT: 1 of 1 gate(s) --quick stopped at the time budget (2 s');
+    expect(p.counts()).toEqual({ slow: 2 });
+    expect(p.rows('gate').at(-1)).toMatchObject({ ok: false, exit: 1, failed: [SLOW], timed_out: true });
+  }, 60_000);
+
+  it('a red command beside a time-out: the closing line names both', () => {
+    const p = project({ gates: { quick: [gate('test', 'red'), HANG], full: [], timeoutSec: 2 } });
+    const r = p.gates();
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain('RED: 1 of 2 gate(s) --quick failed and 1 stopped at the time budget (2 s');
   }, 60_000);
 
   it('without gates.timeoutSec the budget is baseGate.timeoutSec', () => {

@@ -990,6 +990,9 @@ const width = Math.min(60, Math.max(...gates.map((g) => g.length)) + 2);
 const start = Date.now();
 let failedCount = 0;
 const failedGates = [];
+// The commands the time budget stopped (GT-1): still in failedGates (not green, so every reader that means "not green"
+// stays as it is), but their result line says TIMEOUT and the closing line counts them apart from a real failure.
+const timedOutGates = new Set();
 
 // --timeout-sec <n>: one time budget for the whole list (ravenseat receive and merge always pass config().baseGate.timeoutSec,
 // so a hanging gate cannot hold them forever). Each gate gets what is left; a gate over
@@ -1047,7 +1050,10 @@ for (const command of gates) {
   // The first run's time per command (a flaky rerun's time is not added: the health view compares like with like).
   durations[command] = sec;
   const timedOut = r.timedOut;
-  if (timedOut) timedOutAny = true;
+  if (timedOut) {
+    timedOutAny = true;
+    timedOutGates.add(command);
+  }
   const out = `${r.out}${timedOut ? `\n(stopped after the time budget of ${budgetSec} s: ${budgetSource})` : ''}`;
   const green = r.status === 0 && !timedOut;
   if (!green) {
@@ -1063,7 +1069,7 @@ for (const command of gates) {
     resultLine(
       {
         name: command,
-        status: green ? 'GREEN' : 'RED',
+        status: green ? 'GREEN' : timedOut ? 'TIMEOUT' : 'RED',
         sec,
         first: green ? '' : firstErrorLine(gateType(command), out, runCwd),
       },
@@ -1089,6 +1095,8 @@ const RERUN = TF.rerunPlan({
   failed: failedGates.some((c) => dbRefusal(c)) ? [] : failedGates,
   startSha: START.sha,
   startClean: START.clean,
+  // A time-out is not rerun (lib/trackFlaky.js rerunPlan says why): a second full budget usually stops again.
+  timedOut: [...timedOutGates],
 });
 // Said only where a rerun was possible but not allowed: off and the main checkout are quiet (the base gate speaks there).
 if (RERUN.reason && TF.setup(K).enabled && WANT.mainTree !== true) console.log(`No flaky rerun: ${RERUN.reason}.`);
@@ -1102,19 +1110,24 @@ if (RERUN.commands.length) {
   // A fresh budget for the rerun, as the base gate's rerun gets (lib/baseHealth.js runBaseGate).
   const rerunDeadline = GQ.budgetDeadline(t1, budgetSec);
   const stillRed = [];
+  const stoppedOnRerun = [];
   let rerunTimedOut = false;
   for (const command of RERUN.commands) {
     const t0 = Date.now();
     const r = await runShell(command, { timeoutMs: rerunDeadline ? Math.max(1000, rerunDeadline - t0) : null });
     const sec = (Date.now() - t0) / 1000;
-    if (r.timedOut) rerunTimedOut = true;
+    if (r.timedOut) {
+      rerunTimedOut = true;
+      timedOutGates.add(command);
+      stoppedOnRerun.push(command);
+    } else timedOutGates.delete(command);
     const out = `${r.out}${r.timedOut ? `\n(stopped after the time budget of ${budgetSec} s: ${budgetSource})` : ''}`;
     const green = r.status === 0 && !r.timedOut;
     if (!green) stillRed.push(command);
     else noteZeroTests(command, r.out);
     console.log(
       resultLine(
-        { name: `${command} (rerun)`, status: green ? 'GREEN' : 'RED', sec, first: green ? '' : firstErrorLine(gateType(command), out, runCwd) },
+        { name: `${command} (rerun)`, status: green ? 'GREEN' : r.timedOut ? 'TIMEOUT' : 'RED', sec, first: green ? '' : firstErrorLine(gateType(command), out, runCwd) },
         width,
       ),
     );
@@ -1123,7 +1136,7 @@ if (RERUN.commands.length) {
   }
   const result = TF.outcome({
     first: { failed: failedGates, durationSec: firstSec },
-    rerun: { failed: stillRed, durationSec: (Date.now() - t1) / 1000 },
+    rerun: { failed: stillRed, timedOut: stoppedOnRerun, durationSec: (Date.now() - t1) / 1000 },
     startSha: START.sha,
     after: startState(),
   });
@@ -1135,7 +1148,9 @@ if (RERUN.commands.length) {
     for (const c of flakyGates)
       console.log(`FLAKY: \`${c}\` was red, then green on a rerun on the same commit ${String(START.sha).slice(0, 12)}; counted as green.`);
   } else {
-    const text = `Not flaky: ${result.reason}. The run stays red.`;
+    // A time-out on the rerun is still a time-out in the row and the evidence entry (timed_out), as on the first run.
+    if (rerunTimedOut) timedOutAny = true;
+    const text = `Not flaky: ${result.reason}. The run stays ${stillRed.every((c) => stoppedOnRerun.includes(c)) && stillRed.length ? 'not green' : 'red'}.`;
     console.log(text);
     if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
   }
@@ -1219,6 +1234,24 @@ else
   console.log(
     failedCount === 0
       ? `ALL GREEN: ${gates.length} gate(s) --${mode} in ${total} s${flakyGates.length ? ` (flaky: green on a rerun of ${flakyGates.join(' ; ')})` : ''}`
-      : `RED: ${failedCount} of ${gates.length} gate(s) --${mode} failed (${total} s)${logFile ? `, full log: ${logFile}` : ''}`,
+      : closingLine(),
   );
 process.exit(exitCode);
+
+/**
+ * The closing line of a run that is not green (GT-1): a time-out is said as one. `TIMEOUT: n of m gate(s) --quick
+ * stopped at the time budget (900 s)` when only time-outs kept it from green; `RED: x of m gate(s) --quick failed and
+ * y stopped at the time budget (900 s)` beside a real failure. Only the words change: the exit code and the recorded
+ * fields stay "not green" (a time-out says nothing about the code, but nothing proved it green either).
+ */
+function closingLine() {
+  const stopped = failedGates.filter((c) => timedOutGates.has(c)).length;
+  const red = failedCount - stopped;
+  const budget = `the time budget (${budgetSec} s, ${budgetSource})`;
+  const log = logFile ? `, full log: ${logFile}` : '';
+  if (!stopped) return `RED: ${failedCount} of ${gates.length} gate(s) --${mode} failed (${total} s)${log}`;
+  if (!red)
+    return `TIMEOUT: ${stopped} of ${gates.length} gate(s) --${mode} stopped at ${budget}; not green, but nothing failed before the stop (${total} s)${log}`;
+  return `RED: ${red} of ${gates.length} gate(s) --${mode} failed and ${stopped} stopped at ${budget} (${total} s)${log}`;
+}
+

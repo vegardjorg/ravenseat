@@ -43,6 +43,14 @@ describe('rerunPlan', () => {
     expect(TF.rerunPlan({ ...base, startClean: false })).toMatchObject({ commands: [], reason: expect.stringContaining('uncommitted') });
     expect(TF.rerunPlan({ ...base, startClean: undefined })).toMatchObject({ commands: [] });
   });
+
+  it('a command stopped at the time budget: no rerun at all (a fresh full budget would usually stop again)', () => {
+    const r = TF.rerunPlan({ ...base, timedOut: ['test'] });
+    expect(r.commands).toEqual([]);
+    expect(r.reason).toContain('time budget');
+    // Only red commands that did not time out: the rerun goes on as before.
+    expect(TF.rerunPlan({ ...base, timedOut: [] })).toEqual({ commands: ['lint', 'test'], reason: null });
+  });
 });
 
 describe('outcome', () => {
@@ -59,6 +67,17 @@ describe('outcome', () => {
     expect(r.ok).toBe(false);
     expect(r.flaky).toBeUndefined();
     expect(r.reason).toContain('red again');
+  });
+
+  it('stopped at the time budget on the rerun: not green, and the reason says time-out, never "red again"', () => {
+    const r = TF.outcome({ first, rerun: { failed: ['test'], timedOut: ['test'], durationSec: 9 }, startSha: SHA, after: { sha: SHA, clean: true } });
+    expect(r.ok).toBe(false);
+    expect(r.flaky).toBeUndefined();
+    expect(r.reason).toContain('stopped at the time budget on the rerun: test');
+    expect(r.reason).not.toContain('red again');
+    const mixed = TF.outcome({ first: { failed: ['lint', 'test'], durationSec: 2 }, rerun: { failed: ['lint', 'test'], timedOut: ['test'], durationSec: 9 }, startSha: SHA, after: { sha: SHA, clean: true } });
+    expect(mixed.reason).toContain('red again on the rerun: lint');
+    expect(mixed.reason).toContain('stopped at the time budget on the rerun: test');
   });
 
   it('a green rerun on another commit or a dirty tree is red', () => {

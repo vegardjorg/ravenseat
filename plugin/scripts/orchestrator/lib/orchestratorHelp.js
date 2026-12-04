@@ -92,12 +92,15 @@ function firstErrorLine(type, text, root) {
   return summary(notEmpty[notEmpty.length - 1] || '(no output)');
 }
 
-/** Formats the result line for one gate: `name  GREEN 12 s` / `name  RED 40 s: first error line`. */
+/**
+ * Formats the result line for one gate: `name  GREEN 12 s` / `name  RED 40 s: first error line`, and
+ * `name  TIMEOUT 900 s: ...` for a command the time budget stopped (gates.mjs, GT-1: a time-out is not a failure).
+ */
 function resultLine(r, width = 34) {
   const name = r.name.padEnd(width);
   const s = `${Math.round(r.sec)} s`;
   if (r.status === 'GREEN') return `${name} GREEN ${s}`;
-  return `${name} RED ${s}${r.first ? `: ${r.first}` : ''}`;
+  return `${name} ${r.status === 'TIMEOUT' ? 'TIMEOUT' : 'RED'} ${s}${r.first ? `: ${r.first}` : ''}`;
 }
 
 /**
