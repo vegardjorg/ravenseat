@@ -20,6 +20,9 @@ const { PLUGIN_NAMES } = require('./productNames.js');
 
 const MISSION = 'docs/queue/mission-template.md';
 
+/** EM-2: the values of communication.mode (lib/settings/board.js row, STANDARD coworker), lightest first. */
+const MODES = ['default', 'coworker', 'engineer'];
+
 /**
  * Where the copies lie, relative to the project in / form (IN-5): lib/projectRoot.js configHome decides, so the root
  * layout gives docs/queue/ and CLAUDE.queue.md, the opt-in folder layout .ravenseat/queue/ and .ravenseat/CLAUDE.queue.md.
@@ -178,4 +181,4 @@ function staleStatusLines(pluginRoot, target) {
   return out;
 }
 
-module.exports = { pluginVersion, staleFiles, editedCopies, rulesMissing, RULES_FIX, staleMessage, staleStatusLines, STALE_FIX, MISSION };
+module.exports = { pluginVersion, staleFiles, editedCopies, rulesMissing, RULES_FIX, staleMessage, staleStatusLines, STALE_FIX, MISSION, MODES };

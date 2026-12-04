@@ -981,6 +981,12 @@ const STANDARD = Object.freeze({
   // reminder (IN-20 FL-1): ladder = a question in full once, then the one line "N waiting on you: <ids>, I recommend
   // ..."; full = in full every round; off = no reminder line. ladder stops nothing and saves tokens, so it is on.
   ownerQuestions: { mode: 'remind', format: 'brief', reminder: 'ladder' },
+  // How the orchestrator writes to the owner (EM-2, lib/projectFiles.js forMode): which style lines the project's
+  // CLAUDE.queue.md carries in "Orchestrator rules". default = none (Claude's own writing, 0 tokens); engineer = the
+  // engineer rules (answer first, length by kind, measured vs assumed); coworker = those plus one voice line. coworker
+  // is the default as an owner-approved exception (2026-12-04) to "costs tokens means off": about 150 tokens of
+  // always-loaded text (as cache reads) that should shorten the closings. It stops nothing.
+  communication: { mode: 'coworker' },
   // The away loop offer (FL-5, hook-context.mjs, lib/ownerWait.js awayOfferLine): offer = when the owner says they are
   // leaving, the orchestrator gets one line to ask ONE question: a recurring check with `pulse-check --until <now +
   // maxHours>`. Off by default, since a loop costs tokens every tick. maxHours (10, one night) is where it ends itself.

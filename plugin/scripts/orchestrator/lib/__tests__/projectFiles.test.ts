@@ -176,3 +176,34 @@ describe('through the commands', () => {
     expect(fs.readFileSync(path.join(root, 'docs/queue/mission-template.md'), 'utf8')).toBe(fs.readFileSync(path.join(PLUGIN, 'docs/mission-template.md'), 'utf8'));
   });
 });
+
+// EM-2: communication.mode picks the writing-style lines in the project's CLAUDE.queue.md. default: none (0 tokens);
+// coworker (the default): the engineer rules plus one voice line; engineer: the engineer rules only.
+describe('communication.mode (EM-2)', () => {
+  const R = require('../settingsRegistry.js');
+  const KK = require('../queueConfig.js');
+  it('the setting: a choice row next to the owner question rows, STANDARD coworker, a docs table row', () => {
+    expect(KK.STANDARD.communication.mode).toBe('coworker');
+    const row = R.rowFor('communication.mode');
+    expect(row).toMatchObject({ type: 'choice', title: 'Writing style', level: 'advanced', weakens: null });
+    expect(row.choices).toEqual(['default', 'coworker', 'engineer']);
+    expect(PF.MODES).toEqual(row.choices);
+    expect(fs.readFileSync(path.join(PLUGIN, 'docs', 'queue.md'), 'utf8')).toMatch(/^\| `communication\.mode` \| `coworker` \|.*\| Advanced \|$/m);
+  });
+  it('ravenseat doctor FAILs a value that is not one of the three', () => {
+    const root = tmp();
+    const data = path.join(root, 'data');
+    put(data, 'queue.json', JSON.stringify({ tasks: [], projects: {} }));
+    const doctor = (mode: string) => {
+      put(root, 'queue.config.json', JSON.stringify({ baseBranch: 'main', communication: { mode } }));
+      const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), 'doctor', '--json'], {
+        encoding: 'utf8',
+        env: { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: data, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_GIT: root },
+      });
+      return (JSON.parse(r.stdout).checks as { name: string; status: string; message: string }[]).filter((c) => c.name === 'config');
+    };
+    const bad = doctor('chatty').find((c) => c.status === 'FAIL');
+    expect(bad?.message).toContain('communication.mode is "chatty", expected default, coworker or engineer');
+    expect(doctor('engineer').some((c) => c.status === 'FAIL')).toBe(false);
+  });
+});
