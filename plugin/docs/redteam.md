@@ -192,8 +192,12 @@ Notes on some rows:
   chained after a harmless step) are passed to the push guard as strings: each asks, and the reason names the task and
   the tip and never a flag value. An `eval` of one, and other lines the parser cannot read with an override in them,
   ask too: since pg2 (2026-12-04) when the queue CLI word and the override are in the same `;`, `&&`, `||` or line
-  segment, or a queue call has an argument known only at run time (a loop variable), so git's `--allow-empty` or a
-  file named `ravenseat-flow.html` next to an unread part no longer asks. Through the hooks as hooks.json wires them the answer is ask, and deny in `dontAsk` and
+  segment (split outside quotes), or a queue call has an argument known only at run time (a loop variable), so git's
+  `--allow-empty` or a file named `ravenseat-flow.html` next to an unread part no longer asks; the override anywhere
+  in the line still asks when the CLI word may sit in code the reading cannot follow (eval/iex, `node -e`,
+  `python -c`, xargs, any heredoc). Left open, each with no question in the main session before and after pg2:
+  `x=--allow-guard; ravenseat merge 3 $x`, `ravenseat merge 3 $(echo --allow-guard)`, a push in a `node - <<'EOF'`
+  body with nothing else unread (also as `execFileSync('git', args)`), and a script written with cat and then run. Through the hooks as hooks.json wires them the answer is ask, and deny in `dontAsk` and
   `bypassPermissions`. A plain `merge`, `receive`, `settings set` and a push in threshold mode do not ask, and a queue
   agent is still denied. The main session's Write and Edit of `CLAUDE.md` and the queue config ask, an ordinary file
   does not, and with `approvals.ask` false nothing asks. In owner mode a ready push of the base asks with the tip; with
