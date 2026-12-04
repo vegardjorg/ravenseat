@@ -77,6 +77,22 @@ describe('timeLog follows dataFolder', () => {
     expect(QC.timeLogLeftBehind({ timeLog: 'scripts/.queue/times.jsonl' })).toBeNull();
   });
 
+  it('timeLogLeftBehind names an unset timeLog whose old file is still there after dataFolder moved (review M1)', () => {
+    // An existing project with no timeLog key: before item 4 its rows went to scripts/.queue/times.jsonl, now they go
+    // to <dataFolder>/times.jsonl, so the old file is split off in silence unless doctor names it.
+    const root = project({ dataFolder: '.ravenseat/data' });
+    expect(QC.timeLogLeftBehind({ dataFolder: '.ravenseat/data' }, root)).toBeNull();
+    fs.mkdirSync(path.join(root, 'scripts', '.queue'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'scripts', '.queue', 'times.jsonl'), '{}\n');
+    expect(QC.timeLogLeftBehind({ dataFolder: '.ravenseat/data' }, root)).toMatch(
+      /scripts\/\.queue\/times\.jsonl.*\.ravenseat\/data\/times\.jsonl/,
+    );
+    // The default folder: the same file, nothing to name. An explicit timeLog is a choice.
+    expect(QC.timeLogLeftBehind({}, root)).toBeNull();
+    expect(QC.timeLogLeftBehind({ dataFolder: 'scripts/.queue' }, root)).toBeNull();
+    expect(QC.timeLogLeftBehind({ dataFolder: '.ravenseat/data', timeLog: 'logs/t.jsonl' }, root)).toBeNull();
+  });
+
   it('the example config has no timeLog key, so a new project follows its dataFolder', () => {
     const example = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'queue.config.example.json'), 'utf8'));
     expect(example).not.toHaveProperty('timeLog');

@@ -1286,14 +1286,23 @@ function timeLogIn(folder) {
 /**
  * Doctor's line for a timeLog left behind (IN-5 item 4): the project's config sets timeLog to the old default
  * scripts/.queue/times.jsonl (the example used to write it) while dataFolder points elsewhere, so the time rows go to
- * a folder the project no longer uses. Null otherwise: an unset timeLog follows dataFolder, any other value is a choice.
+ * a folder the project no longer uses. Review M1: with `root`, also an UNSET timeLog whose old file still exists while
+ * dataFolder moved: such a project wrote its rows to the old default before item 4 and writes to <dataFolder>/times.jsonl
+ * now, so the log is split. Null otherwise: any other explicit value is a choice. Friction: a WARN line only, 0 tokens.
  * @param {object} own the parsed config file
+ * @param {string} [root] the project root (main tree); without it only the explicit case is checked
  * @returns {string|null}
  */
-function timeLogLeftBehind(own) {
+function timeLogLeftBehind(own, root) {
   const log = own?.timeLog;
   const folder = own?.dataFolder;
-  if (log !== STANDARD.timeLog || typeof folder !== 'string' || !folder || timeLogIn(folder) === log) return null;
+  if (typeof folder !== 'string' || !folder) return null;
+  const follows = timeLogIn(folder);
+  if (log === undefined) {
+    if (!root || follows === STANDARD.timeLog || !fs.existsSync(path.join(root, STANDARD.timeLog))) return null;
+    return `the old time log ${STANDARD.timeLog} still exists while the unset timeLog now follows dataFolder to ${follows}: the time rows are split over two files`;
+  }
+  if (log !== STANDARD.timeLog || follows === log) return null;
   return `timeLog is still ${log} while dataFolder is ${folder}: the time rows go to a folder the project no longer uses`;
 }
 

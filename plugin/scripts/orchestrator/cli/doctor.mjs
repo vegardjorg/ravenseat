@@ -365,8 +365,18 @@ function checkConfig() {
     );
   }
   // IN-5 item 4: a timeLog left at the old default after dataFolder moved. WARN stops nothing and costs no tokens.
-  const leftBehind = KK.timeLogLeftBehind(own);
-  if (leftBehind) out.push(warn('config', leftBehind, `delete the timeLog key in ${path.basename(file)} (it then follows dataFolder), or set it yourself`));
+  // Review M1: also an unset timeLog whose old file is still there (the log split when the default started to follow).
+  const leftBehind = KK.timeLogLeftBehind(own, MAIN_TREE);
+  if (leftBehind)
+    out.push(
+      warn(
+        'config',
+        leftBehind,
+        own.timeLog === undefined
+          ? `set "timeLog": "${KK.STANDARD.timeLog}" in ${path.basename(file)} to keep the old file, or move it to ${KK.timeLogIn(own.dataFolder)}`
+          : `delete the timeLog key in ${path.basename(file)} (it then follows dataFolder), or set it yourself`,
+      ),
+    );
   // IN-5 item 6: both layouts at once. The root file wins (projectRoot.configHome); the folder one is ignored.
   if (require('./lib/projectRoot.js').configHome(MAIN_TREE).both)
     out.push(
