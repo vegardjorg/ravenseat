@@ -347,7 +347,7 @@ describe('COMPACT: /compact with focus before wind-down', () => {
     expect(out(360_000, 0, 'auto').systemMessage).toMatch(/automatic/i);
   });
 
-  it('hookOutput for stop: the orchestrator is asked to compact, other sessions get a new session', () => {
+  it('hookOutput for stop: every session is asked to compact, never to start a new session', () => {
     const orch = KV.hookOutput(v(560_000, 0), { n: 560_000, orchestrator: true, g }) as HookOut;
     expect(orch.reason).toContain(KV.COMPACT_COMMAND);
     expect(orch.reason).toMatch(/last resort/);
@@ -356,8 +356,24 @@ describe('COMPACT: /compact with focus before wind-down', () => {
       orchestrator: false,
       g: gB,
     }) as HookOut;
-    expect(others.reason).toMatch(/new session/i);
-    expect(others.reason).not.toContain('/compact');
+    expect(others.reason).toContain(KV.COMPACT_COMMAND);
+    expect(others.reason).not.toMatch(/new session/i);
+  });
+
+  // 04.12 (owner): a Ravenseat session is compacted, never rotated. The project state lives outside the chat (the
+  // queue, the handover note) and the compaction focus keeps open work, so no session, orchestrator or not, is told
+  // to suggest a handover note and a new session.
+  it('hookOutput for notice in a session that is not the orchestrator: compaction, never a new session', () => {
+    for (const mode of ['auto', 'manual'] as const) {
+      const u = KV.hookOutput({ action: 'notice', setWindDown: false }, { n: 254_000, orchestrator: false, g, mode }) as Record<string, any>;
+      expect(u.systemMessage).toContain('Context about');
+      expect(u.systemMessage).toMatch(/compact/i);
+      expect(u.systemMessage).not.toMatch(/new session/i);
+      const ctx = u.hookSpecificOutput.additionalContext;
+      expect(ctx).not.toMatch(/suggest a handover note|a new session when/i);
+      expect(ctx).toMatch(/do not suggest a new session/i);
+      expect(ctx).toMatch(/compact/i);
+    }
   });
 
   it('compactMode: limits.autocompact in the queue file, default auto', () => {

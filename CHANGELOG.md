@@ -11,6 +11,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **`ravenseat stats comms [--days n] [--transcript <path>] [--json]` shows per day how the orchestrator writes to you: closing length, early recommendations, non-technical share, re-asks, idle closings and the "as recommended" share; counts only, no text (EM-1).** No setting: read-only, 0 tokens unless run. Reads the transcript as a stream, so a main session of hundreds of MB works.
 - **Gate rows record `tree`, `setup_hash` and `toolchain`, and `ravenseat gates --health` shows how many runs an earlier green run on the same tree would have spared (GF-6 step 1, measurement only).** No setting: it skips nothing and costs 0 tokens.
 
+### Changed
+- **The context notice and stop in a session that is not the orchestrator point to compaction, and the model is told not to suggest a new session or a handover note: the project state lives outside the chat, so compaction is safe.**
+
 ### Fixed
 - **A git-ignored or never-committed `CLAUDE.queue.md` is named by its main-tree path first in the mission (IN-5).**
 - **`pin-local --yes` excludes only the copy, its marketplace and record, so a tracked `.ravenseat/guards.json` stays in git; an old `/.ravenseat/` line is named, never rewritten (IN-5).**

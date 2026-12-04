@@ -377,8 +377,9 @@ function hookOutput(b, { n, orchestrator, g = limits(), compactions = 0, mode = 
           `(it keeps the running agents). ${lastResort} To send the message anyway, for example to ask for ` +
           `an updated handover note, start it with "continue:".\n${COMPACT_COMMAND}`
         : `The conversation is at about ${k(n)} tokens (stop at ${k(b.limit ?? g.stop)}). Each message now costs ` +
-          'almost three times as much as in a new session. Start a new session. To send the message anyway, for ' +
-          'example to ask for a handover note, start it with "continue:".',
+          'almost three times as much as after a compaction. Compact the chat now with the line below; the project ' +
+          'state lives outside the chat and the compaction keeps the open work. To send the message anyway, start it ' +
+          `with "continue:".\n${COMPACT_COMMAND}`,
     );
   }
   if (b.action === 'windDown') {
@@ -416,14 +417,17 @@ function hookOutput(b, { n, orchestrator, g = limits(), compactions = 0, mode = 
         (orchestrator
           ? `compaction at ${k(g.compact)}, wind-down at ${k(g.windDown)}, stop at ${k(g.stopOrchestrator)}; ` +
             `mode: ${modeText(mode)}). Avoid long pauses in this session.`
-          : `${g.blockOthers ? `stop at ${k(g.stop)}` : 'no stop'}). Compact the chat or start a new session with a ` +
-            'handover note soon; avoid long pauses in this session.'),
+          : `${g.blockOthers ? `stop at ${k(g.stop)}` : 'no stop'}). Claude Code compacts the chat when it fills up; ` +
+            'the project state lives outside the chat, so compaction is safe. Avoid long pauses in this session.'),
     ),
+    // 04.12 (owner): compact, never rotate, in every session. The state is in the queue and the handover note, and the
+    // compaction focus keeps open work, so the model is told not to offer the owner a new session.
     ...promptContext(
       `[hook-context] The conversation is at about ${k(n)} tokens. Keep answers short` +
         (orchestrator
           ? `, and keep the handover note ${note} updated after each merge and each decision from the owner.`
-          : ', and suggest a handover note and a new session when it fits (not in the middle of a receive).'),
+          : '. Do not suggest a new session or a handover note to the owner: the chat is compacted when it fills up ' +
+            '(the project state lives outside the chat), so just finish the step you are on.'),
     ),
   };
 }
