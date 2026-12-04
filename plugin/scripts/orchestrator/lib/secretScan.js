@@ -209,7 +209,9 @@ function jwtsCarry(s, prefix) {
 function isTestFake(file, text, value, prefix) {
   if (!safeTestPrefix(prefix) || !value || !isTestPath(file)) return false;
   const esc = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const token = new RegExp(`(?<![A-Za-z0-9_-])${esc}[^\\s"'\`,;()<>{}\\[\\]]*`, 'g');
+  // The token ends at &, = and : too (review round 2 L2): `fake-a1&api_key=<real>` or `fake-u:<real>` is a fake
+  // followed by something else, and the rest-of-line check below must see that something.
+  const token = new RegExp(`(?<![A-Za-z0-9_-])${esc}[^\\s"'\`,;()<>{}\\[\\]&=:]*`, 'g');
   let holds = false;
   let real = false;
   const rest = String(text ?? '').replace(token, (t) => {
