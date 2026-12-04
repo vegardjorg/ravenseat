@@ -716,10 +716,13 @@ describe('pg2: main session false asks narrowed, attacks and agents unchanged', 
     ];
     for (const c of both) {
       expect(answer(c, MAIN), c).not.toBeNull();
-      expect(answer(c, PS), `PowerShell tool: ${c}`).not.toBeNull();
+      // `p=git; $p push …` and a bash heredoc (`<<`) are parse errors in PowerShell, so nothing runs there; the
+      // PowerShell form of a variable as the program is below.
+      if (!c.startsWith('p=') && !/^(bash|cat) <</.test(c)) expect(answer(c, PS), `PowerShell tool: ${c}`).not.toBeNull();
     }
     // Only a call operator or eval runs a variable in PowerShell; those stay unread for the PowerShell tool too.
     for (const c of [
+      `$p='${G}'; & $p ${P} -f origin x`,
       `& $c ${P} origin x`,
       `&$c ${P} origin x`,
       `. $c ${P} origin x`,

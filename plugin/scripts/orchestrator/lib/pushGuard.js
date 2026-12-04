@@ -645,6 +645,8 @@ const queueShaped = (command) => QUEUE_SHAPED.test(command);
  *                                  default) and also asked in the main session ('all'),
  *   branchPrefix?: string          config().branchPrefix: a queue agent's `ravenseat add` must run on such a branch,
  *   mainSession?: boolean          the call came from the main session (no agent_id); default: no agentType,
+ *   tool?: string                  the hook's tool_name (Bash, PowerShell, Monitor); 'PowerShell' reads expression
+ *                                  statements as PowerShell does, for the main session only (pg2 R2),
  *   approvals?: { ask, boardPort?, tipOf? }  approvals.ask on: the main session's overrides ask (lib/approvalAsk.js
  *                                  overrideFinding; tipOf gives the short tip of a track branch for the reason),
  *   ownerPushQuestion?: () => string|null  push mode "owner": the question every plain push of baseBranch by the main
@@ -683,7 +685,10 @@ function assess(command, context = {}) {
   const findings = [];
   let basePush = false;
   const allowedPushes = [];
-  const read = SC.commandList(command);
+  // pg2 R2: the PowerShell tool's expression statements (`$id=$null`, `"$($_.x)"`) are no call, for the main session
+  // only (context.tool is the hook's tool_name). Bash, a subagent and `pwsh -c` text are read strictly.
+  const readOpts = { powershell: mainOnly && context.tool === 'PowerShell' };
+  const read = SC.commandList(command, 0, readOpts);
   const unread = [...read.unsure];
   // A queue agent's `ravenseat add` is judged by the branch where it runs: a line that moves or repoints it first is not that branch.
   let moved = /\bQUEUE_[A-Z_]+\s*=/.test(command);
@@ -865,7 +870,7 @@ function assess(command, context = {}) {
     const hiddenPush = mainOnly
       ? (() => {
           const view = withoutReaderHeredocs(command);
-          return PUSH_WORD.test(view) && (view === command ? hiddenProgram : SC.commandList(view).commands.some((c) => c.built));
+          return PUSH_WORD.test(view) && (view === command ? hiddenProgram : SC.commandList(view, 0, readOpts).commands.some((c) => c.built));
         })()
       : hiddenProgram && PUSH_WORD.test(command);
     if ((mainOnly ? pushShapedMain(command) : pushShaped(command)) || hiddenPush) {

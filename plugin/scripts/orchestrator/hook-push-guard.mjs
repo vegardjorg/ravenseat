@@ -459,6 +459,8 @@ process.stdin.on('end', () => {
       controlsQuestion: () => controlsQuestion(cwd, k),
       trackingDeny: (name) => trackingDeny(cwd, k, name),
       mainSession,
+      // pg2 R2: the PowerShell tool's expression statements are no call (main session only, lib/pushGuard.js).
+      tool: typeof p.tool?.name === 'string' ? p.tool.name : null,
       // The track branch's tip in the reason: one git call, only when an override of a merge is found.
       approvals: approvalsOn
         ? {

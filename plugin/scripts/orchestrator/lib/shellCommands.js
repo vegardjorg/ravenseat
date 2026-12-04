@@ -66,10 +66,13 @@ function segments(command, escapes = false) {
   let buf = '';
   let quote = null;
   let afterPipe = false;
-  const cut = (nextAfterPipe) => {
-    if (buf.trim()) out.push({ text: buf.trim(), afterPipe });
+  // afterAmp: the segment follows a single `&` (PowerShell's call operator, or bash's background), pg2 R2.
+  let afterAmp = false;
+  const cut = (nextAfterPipe, nextAfterAmp = false) => {
+    if (buf.trim()) out.push({ text: buf.trim(), afterPipe, ...(afterAmp ? { afterAmp } : {}) });
     buf = '';
     afterPipe = nextAfterPipe;
+    afterAmp = nextAfterAmp;
   };
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
@@ -114,8 +117,10 @@ function segments(command, escapes = false) {
         buf += c;
         continue;
       }
-      if (s[i + 1] === '&') i++;
-      cut(false);
+      if (s[i + 1] === '&') {
+        i++;
+        cut(false);
+      } else cut(false, true);
       continue;
     }
     if (c === '$' && s[i + 1] === '(') {
@@ -618,16 +623,38 @@ function liftSubstitutions(s, escapes = false) {
  * read twice (rest5 fix round 1): once as bash does (a backslash escapes the next character, so `\"` opens no quote)
  * and once as PowerShell and cmd do (no escape), and the commands and reasons of both readings are kept. A second
  * reading can only add commands, so this fails closed whichever shell runs the line.
- * @param {string} command @param {number} [depth]
+ * opts.powershell (pg2 R2): the line comes from the PowerShell tool, so a statement that starts with a variable is an
+ * expression (psExpression), not a call. The caller sets it for the main session only.
+ * @param {string} command @param {number} [depth] @param {{ powershell?: boolean }} [opts]
  */
-function commandList(command, depth = 0) {
+function commandList(command, depth = 0, opts = {}) {
   const s = String(command || '');
-  const readings = [readCommands(s, depth, false)];
-  if (/\\/.test(s)) readings.push(readCommands(s, depth, true));
+  // A line that builds code from text (a script block, .Invoke(), Add-Type …) keeps every variable unread.
+  const ps = Boolean(opts.powershell) && !PS_BUILDS_CODE.test(s);
+  const readings = [readCommands(s, depth, false, ps)];
+  if (/\\/.test(s)) readings.push(readCommands(s, depth, true, ps));
   // rest5 fix round 2: a line with a backtick is also read as PowerShell does, where the backtick is the escape
   // character (see powershellEscapes), not a substitution.
-  if (s.includes('`')) readings.push(readCommands(powershellEscapes(s), depth, false));
+  if (s.includes('`')) readings.push(readCommands(powershellEscapes(s), depth, false, ps));
   return { commands: readings.flatMap((r) => r.commands), unsure: readings.flatMap((r) => r.unsure) };
+}
+
+/**
+ * pg2 R2 (04.12): in PowerShell a statement that starts with a variable (`$n`, `$_.databaseId`, `$id=$null`) or with a
+ * double-quoted string (`"$($_.x) …"`) is an expression: PowerShell prints its value and runs nothing; a variable runs
+ * only through `&`, `.` or Invoke-Expression, and `$g push origin x` is a parse error. Read as a built command word it
+ * gave 3 false asks in the main session's replay. Only the statement's first word at the start of its segment counts:
+ * after `&` (afterAmp), `.` (a prefix word, i0 > 0) or a pipe it stays unread; `$x=git …` stays unread (the right side
+ * runs); a method call (`$sb.Invoke(`) is cut at `(` and caught by PS_BUILDS_CODE. Bash, `pwsh -c` text and eval text
+ * are read strictly (no opts there). Checked against `& $c push`, `. $c push`, `iex $c`, `$c | iex`, `[scriptblock]`.
+ */
+const PS_BUILDS_CODE = /scriptblock|\.invoke|invokescript|invokecommand|newscriptblock|scriptproperty|scriptmethod|add-type|\$executioncontext/i;
+const PS_VARIABLE = String.raw`\$[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*`;
+const PS_EXPRESSION = new RegExp(`^${PS_VARIABLE}(?:=(?:${PS_VARIABLE}|-?\\d+|'[^']*'))?$`);
+function psExpression(t, i0, seg) {
+  if (i0 !== 0 || seg.afterAmp || seg.afterPipe || String(t[0]).includes(SUBSTITUTION_WORD)) return false;
+  if (seg.text.startsWith('"')) return isBuiltWord(t[0]);
+  return PS_EXPRESSION.test(t[0]);
 }
 
 /**
@@ -660,20 +687,21 @@ function powershellEscapes(s) {
 }
 
 /** One reading of commandList, with or without backslash escapes. */
-function readCommands(command, depth, escapes) {
+function readCommands(command, depth, escapes, ps = false) {
   const out = { commands: [], unsure: [] };
   if (hasBraceList(withoutWrittenHeredocs(command), escapes)) out.unsure.push('a brace list the shell expands');
-  const nested = (text) => {
+  // keepPs: a substitution's text is PowerShell too; the text of eval, a shell or a runner is read strictly.
+  const nested = (text, keepPs = false) => {
     if (depth >= MAX_DEPTH) {
       out.unsure.push(`nested more than ${MAX_DEPTH} levels`);
       return;
     }
-    const r = commandList(text, depth + 1);
+    const r = commandList(text, depth + 1, { powershell: ps && keepPs });
     out.commands.push(...r.commands);
     out.unsure.push(...r.unsure);
   };
   const lifted = liftSubstitutions(withoutWrittenHeredocs(command), escapes);
-  for (const inner of lifted.inners) if (inner.trim()) nested(inner);
+  for (const inner of lifted.inners) if (inner.trim()) nested(inner, true);
   for (const seg of segments(lifted.text, escapes)) {
     const t = stripRedirects(tokens(seg.text));
     // Before the command word is found: a segment that is only an assignment (`export GIT_EDITOR=…`) has none.
@@ -689,7 +717,9 @@ function readCommands(command, depth, escapes) {
     // $( ) and backticks inside double quotes run too (outside quotes segments() has already split them off); a
     // single-quoted word is literal in bash, so it is skipped.
     for (const raw of seg.text.match(/"[^"]*"|'[^']*'|\S+/g) || [])
-      if (!raw.startsWith("'")) for (const s of innerSubstitutions(raw)) nested(s);
+      if (!raw.startsWith("'")) for (const s of innerSubstitutions(raw)) nested(s, true);
+    // pg2 R2: a PowerShell expression statement runs nothing (psExpression); its substitutions were read just above.
+    if (ps && psExpression(t, i0, seg)) continue;
     const inner = innerCommand(t, i0, seg.afterPipe);
     if (inner && inner.text != null) {
       nested(inner.text);
