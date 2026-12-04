@@ -227,6 +227,16 @@ describe('the repeat hint on a guard ask (FL-9)', () => {
     expect(fs.readFileSync(f, 'utf8')).not.toContain('abcdef123456');
   });
 
+  it('guards.askRepeatHint is a setting: default 3 in STANDARD, a number row in the guards category (FL-9 #3)', () => {
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    expect(require('../queueConfig.js').STANDARD.guards.askRepeatHint).toBe(3);
+    const r = require('../settingsRegistry.js').rowFor('guards.askRepeatHint');
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    expect(r?.type).toBe('number');
+    expect(r?.category).toBe('files');
+    expect(GL.askRepeatEvery(require('../queueConfig.js').STANDARD)).toBe(3); // eslint-disable-line @typescript-eslint/no-require-imports
+  });
+
   it('through the push guard hook: the third deploy ask in a session carries the hint, still an ask', () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'fl9-hook-'));
     const env = {
