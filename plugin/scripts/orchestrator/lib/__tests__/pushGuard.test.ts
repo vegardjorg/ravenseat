@@ -883,3 +883,49 @@ describe('pg2 fix round 2: a line the reading did not fully see keeps the a23dc0
     }
   });
 });
+
+// pg2 fix round 3 (final review, fail closed): a PowerShell string with `$(` is no expression, and fullyRead refuses a
+// pipe into an interpreter, a here-string, trap, awk with system(, alias / Set-Alias / New-Alias / function, `.` or
+// source, and a glob or a path as a command word next to a written heredoc.
+describe('pg2 fix round 3: code the reading cannot follow keeps the a23dc05c answer', () => {
+  const G = 'gi' + 't';
+  const P = 'pu' + 'sh';
+  const R = 'raven' + 'seat';
+  const H = 'EO' + 'F';
+  const pad = 'a'.repeat(44);
+  const MAIN = { mainSession: true, branch: 'main', tool: 'Bash', approvals: { ask: true, boardPort: 2000 } };
+  const PS = { ...MAIN, tool: 'PowerShell' };
+  const TRACK = { agentType: 'track', branch: 'main', tool: 'Bash' };
+  const answer = (c: string, ctx: object) => assess(c, { ...STD, ...ctx })?.decision ?? null;
+  const code = `const c=require('child_process');const g='${G}';/*${pad}*/c.execFileSync(g,['${P}','-f','origin','main'])`;
+  const script = `cat > zq.sh <<'${H}'\nG=${G}\n$G ${P} -f origin main\n${H}\n`;
+  it('H: a PowerShell string statement with a subexpression is read (PowerShell tool)', () => {
+    for (const c of [
+      `"$(${G} ${P} -f origin ('main'))"`,
+      `"$((${G} ${P} -f origin main))"`,
+      `"$(& ('${G}') ${P} -f origin main)"`,
+      `$x = 1; "$(${G} ${P} -f origin ('main'))"`,
+      `"$(if (1) { ${G} ${P} -f origin main })"`,
+      `$a\n"$((${G} ${P} -f origin main))"`,
+    ]) {
+      expect(answer(c, PS), c).toBe('ask');
+      expect(answer(c, { ...TRACK, tool: 'PowerShell' }), `track: ${c}`).toBe('deny');
+    }
+  });
+  it('M: stdin code, here-strings, trap, alias, awk system( and sourcing a written script still ask', () => {
+    for (const c of [
+      `for i in 1; do printf '%s' "${code}" | node; done`,
+      `for i in 1; do node <<< "${code}"; done`,
+      `trap '${G} -c http.extraHeader=${pad} -c alias.zz=${P} zz -f origin main' EXIT; for i in 1; do :; done`,
+      `alias zz='${G} -c http.extraHeader=${pad} ${P} -f origin main'\nfor i in 1; do zz; done`,
+      `${script}for i in 1; do . ./zq*; done`,
+      `${script}for i in 1; do . ./ZQ.SH; done`,
+      `for i in 1; do awk 'BEGIN{g="${G}"; s=" -c x=${pad} "; system(g s "${P} -f origin main")}'; done`,
+      `function zz { 1 }; Set-Alias m ${R}; m merge 3 --allow-guard`,
+      `alias m='${R} merge 3'\nfor i in 1; do m --allow-guard; done`,
+    ]) {
+      expect(answer(c, MAIN), c).toBe('ask');
+      expect(answer(c, TRACK), `track: ${c}`).toBe('deny');
+    }
+  });
+});
