@@ -446,7 +446,9 @@ export function setupProject(o) {
   // Ravenseat out of the shared files; either file counts as importing. A setup flag, not a setting.
   // The line points at the rules file where configHome puts it: @CLAUDE.queue.md, or @.ravenseat/CLAUDE.queue.md
   // (Claude Code resolves it relative to CLAUDE.md). Only that line counts (review L1): the other layout's loads nothing.
-  const importLine = require('./lib/projectRoot.js').importLine(t);
+  // Built from setupHome's rulesFile, not projectRoot.importLine (delta review L1): with --root on a new project, and
+  // --dry, no config exists yet, so configHome would still name the root layout's line.
+  const importLine = `@${rel(home.rulesFile)}`;
   const imports = (name) => {
     const f = path.join(t, name);
     return fs.existsSync(f) && fs.readFileSync(f, 'utf8').split(/\r?\n/).some((l) => l.trim() === importLine);
