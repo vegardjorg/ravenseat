@@ -11,7 +11,8 @@
 // worktree), otherwise in the project root. Each gate is a shell command; it is green when the exit code is 0.
 //
 // Output: one line per gate (GREEN/RED + duration, and the first error line for red ones) and a final line.
-// Exit 0 when all are green (or no gates are set up), 1 otherwise.
+// Exit 0 when all are green (or no gates are set up), 1 otherwise, and 4 (NOT RUN) for a track's own --quick/--full run
+// where a command ran nothing on purpose and nothing was red (GT-1 item 4, see "NOT RUN" at the run loop).
 //   --log <file>  writes the whole output of each gate to the file (for debugging without filling the context).
 //   --timeout-sec <n>  (--quick/--full) one time budget for the whole list; a gate over it is red (ravenseat merge passes the
 //                 base gate's budget when the quick gates are the base gate, lib/baseHealth.js). The budget starts when the
@@ -220,7 +221,7 @@ let cleanRun = null;
  * Appends this run's `gate` row to the time log (lib/timeLogRows.js). Fail open: every error is swallowed, so the log
  * can never change the gate's result or exit code.
  */
-function logRun({ kind, ran, failed, durationSec, exit, timedOut = false, waitSec = null, minFreeMemoryPct = null, startFreeMemoryPct = null, flaky = [], durations = null, errors = null }) {
+function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = false, waitSec = null, minFreeMemoryPct = null, startFreeMemoryPct = null, flaky = [], durations = null, errors = null }) {
   try {
     const head = headNow();
     const branch = head.branch;
@@ -237,7 +238,7 @@ function logRun({ kind, ran, failed, durationSec, exit, timedOut = false, waitSe
     // A commit made during the run means the run checked neither commit exactly: no sha then.
     const sha = START.sha && head.sha === START.sha ? START.sha : null;
     const evidence = evidenceWanted().wanted;
-    const row = TL.gateRow({ track, branch, kind, gates: ran, failed, durationSec, exit, timedOut, attempt, sha, clean: START.clean, tree: sha ? START.tree : null, ...reuseKeys(), waitSec, minFreeMemoryPct, startFreeMemoryPct, flaky, durations, errors, evidence });
+    const row = TL.gateRow({ track, branch, kind, gates: ran, notRun, failed, durationSec, exit, timedOut, attempt, sha, clean: START.clean, tree: sha ? START.tree : null, ...reuseKeys(), waitSec, minFreeMemoryPct, startFreeMemoryPct, flaky, durations, errors, evidence });
     TL.appendRows(file, row);
     // The finding log (lib/findingSources.js): one row per red command, from the row just built (no extra run). A
     // failed write is one warning on stderr, so the gate's own output and exit code stay as they are. The precheck is
@@ -361,7 +362,12 @@ function gateCommandEnv() {
   // QUEUE_GATE_BASE (lib/trackDiff.js gateBase): the commit a --quick/--full command can diff against, so a gate such as
   // `node scripts/test-changed.mjs --gate` runs only what the change can reach. Never the caller's value: set here or not at all.
   delete gateEnvNow.QUEUE_GATE_BASE;
+  // QUEUE_GATE_RUN (lib/trackDiff.js gateRunKind, GT-1 item 4): 'own' for a track's own run, 'evidence' otherwise, so
+  // a command may skip a whole-suite run only where nothing records it. Never the caller's value either.
+  delete gateEnvNow[require('./lib/trackDiff.js').GATE_RUN_ENV];
   if (quick || full) {
+    const TDK = require('./lib/trackDiff.js');
+    gateEnvNow[TDK.GATE_RUN_ENV] = TDK.gateRunKind(evidenceWanted());
     const gb = require('./lib/trackDiff.js').gateBase({ git, trackBase: option('--track-base'), head: START.sha, baseBranch: K.baseBranch, remote: K.remote });
     if (gb) gateEnvNow.QUEUE_GATE_BASE = gb;
   }
@@ -990,6 +996,17 @@ const width = Math.min(60, Math.max(...gates.map((g) => g.length)) + 2);
 const start = Date.now();
 let failedCount = 0;
 const failedGates = [];
+// The commands the time budget stopped (GT-1): still in failedGates (not green, so every reader that means "not green"
+// stays as it is), but their result line says TIMEOUT and the closing line counts them apart from a real failure.
+const timedOutGates = new Set();
+// NOT RUN (GT-1 item 4): in a track's own run (QUEUE_GATE_RUN=own) a command that exits with lib/trackDiff.js
+// NOT_RUN_EXIT ran nothing on purpose (scripts/test-changed.mjs --gate with a FULL pick: a median 52 min against the
+// 900 s budget, so it could only time out). Neither green nor red: not in failedGates (no rerun, no fix brief), and
+// the run ends NOT RUN with exit 4 when nothing else was red. In any run that records evidence the same exit code is a
+// plain red, so it can never stand in for a green run there. Friction: none added; it only replaces a sure time-out.
+const NOT_RUN_EXIT = require('./lib/trackDiff.js').NOT_RUN_EXIT;
+const OWN_RUN = require('./lib/trackDiff.js').gateRunKind(WANT) === 'own';
+const notRunGates = [];
 
 // --timeout-sec <n>: one time budget for the whole list (ravenseat receive and merge always pass config().baseGate.timeoutSec,
 // so a hanging gate cannot hold them forever). Each gate gets what is left; a gate over
@@ -1047,10 +1064,15 @@ for (const command of gates) {
   // The first run's time per command (a flaky rerun's time is not added: the health view compares like with like).
   durations[command] = sec;
   const timedOut = r.timedOut;
-  if (timedOut) timedOutAny = true;
+  if (timedOut) {
+    timedOutAny = true;
+    timedOutGates.add(command);
+  }
   const out = `${r.out}${timedOut ? `\n(stopped after the time budget of ${budgetSec} s: ${budgetSource})` : ''}`;
   const green = r.status === 0 && !timedOut;
-  if (!green) {
+  const notRun = !green && !timedOut && OWN_RUN && r.status === NOT_RUN_EXIT;
+  if (notRun) notRunGates.push(command);
+  if (!green && !notRun) {
     failedCount++;
     failedGates.push(command);
     try {
@@ -1063,9 +1085,9 @@ for (const command of gates) {
     resultLine(
       {
         name: command,
-        status: green ? 'GREEN' : 'RED',
+        status: green ? 'GREEN' : timedOut ? 'TIMEOUT' : notRun ? 'NOT RUN' : 'RED',
         sec,
-        first: green ? '' : firstErrorLine(gateType(command), out, runCwd),
+        first: green || notRun ? '' : firstErrorLine(gateType(command), out, runCwd),
       },
       width,
     ),
@@ -1089,6 +1111,8 @@ const RERUN = TF.rerunPlan({
   failed: failedGates.some((c) => dbRefusal(c)) ? [] : failedGates,
   startSha: START.sha,
   startClean: START.clean,
+  // A time-out is not rerun (lib/trackFlaky.js rerunPlan says why): a second full budget usually stops again.
+  timedOut: [...timedOutGates],
 });
 // Said only where a rerun was possible but not allowed: off and the main checkout are quiet (the base gate speaks there).
 if (RERUN.reason && TF.setup(K).enabled && WANT.mainTree !== true) console.log(`No flaky rerun: ${RERUN.reason}.`);
@@ -1102,19 +1126,25 @@ if (RERUN.commands.length) {
   // A fresh budget for the rerun, as the base gate's rerun gets (lib/baseHealth.js runBaseGate).
   const rerunDeadline = GQ.budgetDeadline(t1, budgetSec);
   const stillRed = [];
+  const stoppedOnRerun = [];
   let rerunTimedOut = false;
   for (const command of RERUN.commands) {
     const t0 = Date.now();
     const r = await runShell(command, { timeoutMs: rerunDeadline ? Math.max(1000, rerunDeadline - t0) : null });
     const sec = (Date.now() - t0) / 1000;
-    if (r.timedOut) rerunTimedOut = true;
+    // A rerun only follows a real red (a time-out is never rerun), so a stop here leaves the command red: the first run
+    // failed. Only the verdict line names the stop; timedOutGates (the closing line's TIMEOUT count) stays first-run only.
+    if (r.timedOut) {
+      rerunTimedOut = true;
+      stoppedOnRerun.push(command);
+    }
     const out = `${r.out}${r.timedOut ? `\n(stopped after the time budget of ${budgetSec} s: ${budgetSource})` : ''}`;
     const green = r.status === 0 && !r.timedOut;
     if (!green) stillRed.push(command);
     else noteZeroTests(command, r.out);
     console.log(
       resultLine(
-        { name: `${command} (rerun)`, status: green ? 'GREEN' : 'RED', sec, first: green ? '' : firstErrorLine(gateType(command), out, runCwd) },
+        { name: `${command} (rerun)`, status: green ? 'GREEN' : r.timedOut ? 'TIMEOUT' : 'RED', sec, first: green ? '' : firstErrorLine(gateType(command), out, runCwd) },
         width,
       ),
     );
@@ -1123,7 +1153,7 @@ if (RERUN.commands.length) {
   }
   const result = TF.outcome({
     first: { failed: failedGates, durationSec: firstSec },
-    rerun: { failed: stillRed, durationSec: (Date.now() - t1) / 1000 },
+    rerun: { failed: stillRed, timedOut: stoppedOnRerun, durationSec: (Date.now() - t1) / 1000 },
     startSha: START.sha,
     after: startState(),
   });
@@ -1135,6 +1165,8 @@ if (RERUN.commands.length) {
     for (const c of flakyGates)
       console.log(`FLAKY: \`${c}\` was red, then green on a rerun on the same commit ${String(START.sha).slice(0, 12)}; counted as green.`);
   } else {
+    // A time-out on the rerun is still a time-out in the row and the evidence entry (timed_out), as on the first run.
+    if (rerunTimedOut) timedOutAny = true;
     const text = `Not flaky: ${result.reason}. The run stays red.`;
     console.log(text);
     if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
@@ -1164,10 +1196,13 @@ const recorded = recordEvidence({
   zeroTests,
 });
 // The store or the git surface changed while the gate commands ran: the run is red whatever the gates said.
-const exitCode = failedCount === 0 && !recorded.tampered && !surfaceChange ? 0 : 1;
+// Nothing red but a command that ran nothing (NOT RUN): 4, never 0.
+const exitCode = failedCount === 0 && !recorded.tampered && !surfaceChange ? (notRunGates.length ? 4 : 0) : 1;
 logRun({
   kind: mode,
-  ran: gates,
+  // A NOT RUN command is left out of `gates` (and named in not_run), so the health view never counts it as a run.
+  ran: gates.filter((c) => !notRunGates.includes(c)),
+  notRun: notRunGates,
   failed: failedGates,
   durationSec: (Date.now() - start) / 1000,
   exit: exitCode,
@@ -1217,8 +1252,30 @@ if (surfaceChange) {
   );
 else
   console.log(
-    failedCount === 0
+    failedCount === 0 && notRunGates.length
+      ? `NOT RUN: ${notRunGates.length} of ${gates.length} gate(s) --${mode} ran no tests (${notRunGates.join(' ; ')}): the change ` +
+        `reaches most of the suite, so the full run is left to ${require('./lib/projectRoot.js').cliCommand()} receive and ` +
+        `the full suite before push. Not green and not red (${total} s)`
+      : failedCount === 0
       ? `ALL GREEN: ${gates.length} gate(s) --${mode} in ${total} s${flakyGates.length ? ` (flaky: green on a rerun of ${flakyGates.join(' ; ')})` : ''}`
-      : `RED: ${failedCount} of ${gates.length} gate(s) --${mode} failed (${total} s)${logFile ? `, full log: ${logFile}` : ''}`,
+      : closingLine(),
   );
 process.exit(exitCode);
+
+/**
+ * The closing line of a run that is not green (GT-1): a time-out is said as one. `TIMEOUT: n of m gate(s) --quick
+ * stopped at the time budget (900 s)` when only time-outs kept it from green; `RED: x of m gate(s) --quick failed and
+ * y stopped at the time budget (900 s)` beside a real failure. Only the words change: the exit code and the recorded
+ * fields stay "not green" (a time-out says nothing about the code, but nothing proved it green either).
+ */
+function closingLine() {
+  const stopped = failedGates.filter((c) => timedOutGates.has(c)).length;
+  const red = failedCount - stopped;
+  const budget = `the time budget (${budgetSec} s, ${budgetSource})`;
+  const log = logFile ? `, full log: ${logFile}` : '';
+  if (!stopped) return `RED: ${failedCount} of ${gates.length} gate(s) --${mode} failed (${total} s)${log}`;
+  if (!red)
+    return `TIMEOUT: ${stopped} of ${gates.length} gate(s) --${mode} stopped at ${budget}; not green, but nothing failed before the stop (${total} s)${log}`;
+  return `RED: ${red} of ${gates.length} gate(s) --${mode} failed and ${stopped} stopped at ${budget} (${total} s)${log}`;
+}
+

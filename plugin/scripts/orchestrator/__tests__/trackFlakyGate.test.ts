@@ -10,7 +10,7 @@
 // on the command, its count going up when the command is flaky on the same track again), the FLAKY line and a section in
 // the review package; red twice is a fix round as before.
 // (7) the time budget (gates.timeoutSec, default baseGate.timeoutSec): a track's own run without --timeout-sec turns a
-// hanging gate red within it.
+// hanging gate not green within it, said as TIMEOUT (never RED or "red again") and not rerun (GT-1).
 // Runs against a temporary queue (QUEUE_FOLDER) and git repo (QUEUE_GIT) with a worktree for the track branch, as
 // queueGateEvidence.test.ts. Never the main repo or the real queue. The gate is a tiny `node gate.js <name> <mode>` that
 // counts its runs in a file and, in the flaky modes, is red the first time and green the second (a marker file).
@@ -40,8 +40,10 @@ const GATE_JS = [
   "if (mode === 'green') process.exit(0);",
   "if (mode === 'red') { console.log(name + ' red'); process.exit(1); }",
   "if (mode === 'hang') { console.log(name + ' hangs'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120000); }",
+  "if (mode === 'probe') { fs.appendFileSync(process.env.MARK_DIR + '/probe.txt', String(process.env.QUEUE_GATE_RUN) + '\\n'); process.exit(process.env.QUEUE_GATE_RUN === 'own' ? 78 : 0); }",
   "const marker = process.env.MARK_DIR + '/' + name;",
   "if (!fs.existsSync(marker)) { fs.writeFileSync(marker, '1'); console.log(name + ' red the first time'); process.exit(1); }",
+  "if (mode === 'flakyhang') { console.log(name + ' hangs'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120000); }",
   "if (mode === 'dirty') fs.appendFileSync('README.md', 'changed by the gate\\n');",
   "if (mode === 'commit') cp.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'moved']);",
   'process.exit(0);',
@@ -186,7 +188,12 @@ function project(config: Record<string, unknown>) {
     if (!fs.existsSync(file)) return [];
     return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
   };
-  return { folder, repo, worktree, scratch, g, run, gates, find, report, evidence, rows, counts, resetCounts, unmark, findings, findingRows, tip, env };
+  /** The QUEUE_GATE_RUN each run of the probe gate saw, in order (GT-1 item 4). */
+  const probes = () => {
+    const f = path.join(marks, 'probe.txt');
+    return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean) : [];
+  };
+  return { folder, repo, worktree, scratch, g, run, gates, find, report, evidence, rows, counts, resetCounts, unmark, findings, findingRows, tip, env, probes };
 }
 
 describe('the flaky check on a track gate (gates.mjs)', () => {
@@ -338,9 +345,47 @@ describe('the time budget of a track gate (gates.timeoutSec)', () => {
     const t0 = Date.now();
     const r = p.gates();
     expect(r.code, r.out).toBe(1);
-    expect(r.out).toMatch(/RED/);
+    expect(r.out).toMatch(/TIMEOUT/);
     expect(r.out).toContain('time budget of 2 s');
     expect(Date.now() - t0).toBeLessThan(30_000);
+  }, 60_000);
+
+  // Incident 04.12: two time-outs were reported as "RED ... Not flaky: red again" while nothing had failed.
+  it('a time-out is reported as a time-out, never as a red; not green, and with the rerun on it is not rerun', () => {
+    const p = project({ gates: { quick: [HANG], full: [], timeoutSec: 2 } });
+    const r = p.gates();
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/hang hang\s+TIMEOUT \d+ s/);
+    expect(r.out).toContain('TIMEOUT: 1 of 1 gate(s) --quick stopped at the time budget (2 s');
+    expect(r.out).not.toMatch(/RED/);
+    expect(r.out).not.toContain('red again');
+    expect(r.out).toMatch(/No flaky rerun: .*time budget/);
+    expect(p.counts()).toEqual({ hang: 1 });
+    // Every machine-read field still says "not green".
+    expect(p.rows('gate').at(-1)).toMatchObject({ ok: false, exit: 1, failed: [HANG], timed_out: true });
+  }, 60_000);
+
+  it('red first, then stopped at the time budget on the rerun: the verdict names the stop, and the run counts as red', () => {
+    const SLOW = gate('slow', 'flakyhang');
+    const p = project({ gates: { quick: [SLOW], full: [], timeoutSec: 2 } });
+    const r = p.gates();
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/slow flakyhang\s+RED \d+ s/);
+    expect(r.out).toMatch(/slow flakyhang \(rerun\)\s+TIMEOUT \d+ s/);
+    expect(r.out).toContain('Not flaky: stopped at the time budget on the rerun');
+    expect(r.out).not.toContain('red again');
+    // The first run failed: a red, never "TIMEOUT ... nothing failed before the stop".
+    expect(r.out).toContain('RED: 1 of 1 gate(s) --quick failed');
+    expect(r.out).not.toContain('nothing failed');
+    expect(p.counts()).toEqual({ slow: 2 });
+    expect(p.rows('gate').at(-1)).toMatchObject({ ok: false, exit: 1, failed: [SLOW], timed_out: true });
+  }, 60_000);
+
+  it('a red command beside a time-out: the closing line names both', () => {
+    const p = project({ gates: { quick: [gate('test', 'red'), HANG], full: [], timeoutSec: 2 } });
+    const r = p.gates();
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain('RED: 1 of 2 gate(s) --quick failed and 1 stopped at the time budget (2 s');
   }, 60_000);
 
   it('without gates.timeoutSec the budget is baseGate.timeoutSec', () => {
@@ -351,4 +396,59 @@ describe('the time budget of a track gate (gates.timeoutSec)', () => {
     expect(r.out).toContain('time budget of 2 s');
     expect(Date.now() - t0).toBeLessThan(30_000);
   }, 60_000);
+});
+
+// GT-1 item 4: a FULL pick in a track's own quick gate cannot finish in its budget (a median 52 min against 900 s), so
+// scripts/test-changed.mjs runs nothing there and exits 78 (lib/trackDiff.js NOT_RUN_EXIT). gates.mjs tells it which
+// run it is in (QUEUE_GATE_RUN) and shows that exit as NOT RUN: never green, never red. The probe gate stands in for it.
+describe("NOT RUN: a gate command that ran nothing in a track's own run (QUEUE_GATE_RUN)", () => {
+  const PROBE = gate('probe', 'probe');
+
+  it("a track's own run: QUEUE_GATE_RUN=own, the line and the closing line say NOT RUN, never green or red", () => {
+    const p = project({ gates: { quick: [LINT, PROBE] } });
+    const r = p.gates();
+    expect(p.probes()).toEqual(['own']);
+    expect(r.out).toMatch(/probe probe\s+NOT RUN \d+ s/);
+    expect(r.out).toContain('NOT RUN: 1 of 2 gate(s) --quick ran no tests');
+    expect(r.out).not.toContain('ALL GREEN');
+    expect(r.out).not.toMatch(/RED/);
+    expect(r.out).not.toContain('FLAKY CHECK');
+    expect(r.code).toBe(4);
+    expect(p.counts()).toEqual({ lint: 1, probe: 1 });
+    expect(p.rows('gate').at(-1)).toMatchObject({ ok: false, exit: 4, failed: [], not_run: [PROBE] });
+  }, 60_000);
+
+  it('a red command beside it: red as before', () => {
+    const p = project({ gates: { quick: [gate('test', 'red'), PROBE], flakyRerun: false } });
+    const r = p.gates();
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('RED: 1 of 2 gate(s) --quick failed');
+  }, 60_000);
+
+  it('--evidence in the worktree and a run in the main checkout: QUEUE_GATE_RUN=evidence (they run FULL)', () => {
+    const p = project({ gates: { quick: [PROBE] } });
+    expect(p.gates(p.worktree, '--evidence').code).toBe(0);
+    expect(p.gates(p.repo).code).toBe(0);
+    expect(p.probes()).toEqual(['evidence', 'evidence']);
+  }, 60_000);
+
+  it('receive and merge: QUEUE_GATE_RUN=evidence, green, merged', () => {
+    const p = project({ gates: { quick: [PROBE] } });
+    p.g(['config', 'user.name', 'Queue Owner']);
+    p.g(['config', 'user.email', 'owner@company.no']);
+    p.report('A', `${RES}\n\n# Report A\n`);
+    const r = p.run('receive', 'A');
+    expect(r.code, `${r.out}${r.error}`).toBe(0);
+    expect(p.probes()).toEqual(['evidence']);
+    // A commit after receive: merge cannot reuse receive's evidence and runs the quick gates itself (--evidence).
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A2.ts'), 'export const a2 = 1;\n');
+    p.g(['add', '--', 'lib/A2.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'after receive'], p.worktree);
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, `${m.out}${m.error}`).toBe(0);
+    // Merge's quick gates say evidence; the base gate before it runs the commands itself (lib/baseHealth.js, not
+    // gates.mjs), so they see no QUEUE_GATE_RUN at all, which test-changed treats as a run on purpose. Never 'own'.
+    expect(p.probes().filter((x) => x === 'evidence').length).toBeGreaterThan(1);
+    expect(p.probes()).not.toContain('own');
+  }, 240_000);
 });

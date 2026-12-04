@@ -13,9 +13,13 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Gate rows record `tree`, `setup_hash` and `toolchain`, and `ravenseat gates --health` shows how many runs an earlier green run on the same tree would have spared (GF-6 step 1, measurement only).** No setting: it skips nothing and costs 0 tokens.
 
 ### Changed
+- **`node scripts/test-changed.mjs --gate` run by hand in a track's worktree prints one line first when its pick is the whole suite: that it will run everything, about how long the last full run took, and that `ravenseat receive` runs the quick gate itself (GT-1).** No setting: it stops nothing and costs 0 tokens.
+- **`node scripts/test-changed.mjs --gate` run by hand without `QUEUE_GATE_BASE` uses the fork point `gates.mjs` would use in a linked worktree with own commits, and says which; the main checkout, no own commits or an unclear git stay FULL with the reason (GT-1).**
+- **A track's own quick gate no longer runs a whole-suite pick it cannot finish in its budget: `test-changed.mjs --gate` runs no tests there and the gate shows `NOT RUN` (exit 4, never green or red); receive, merge, the main checkout, `--evidence` and `npm run test:changed` still run it in full (GT-1).** No setting: it only replaces a sure time-out.
 - **The context notice and stop in a session that is not the orchestrator point to compaction, and the model is told not to suggest a new session or a handover note: the project state lives outside the chat, so compaction is safe.**
 
 ### Fixed
+- **A track gate command stopped at the time budget now says `TIMEOUT` (its line, the flaky verdict and the closing line) instead of a red "failed" or "red again", and gets no flaky rerun, since a second full budget usually stops again; the run stays not green (GT-1).**
 - **A git-ignored or never-committed `CLAUDE.queue.md` is named by its main-tree path first in the mission (IN-5).**
 - **`pin-local --yes` excludes only the copy, its marketplace and record, so a tracked `.ravenseat/guards.json` stays in git; an old `/.ravenseat/` line is named, never rewritten (IN-5).**
 - **`catalog check`, `show` and `find`, failure classes and rules read the main tree from a worktree, so an ignored `docs/queue/` no longer gives "No catalog" or core classes only (IN-5).**
