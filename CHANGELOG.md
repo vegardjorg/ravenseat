@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **The Nth time the push or write guard asks the same question in one session (guard, rule, command shape), the ask gets one line: what repeated, how often, and the smallest fix (the allow rule for `.claude/settings.local.json`, shown, never written, or "queue a fix"); once per pattern, the guard still asks (FL-9).** Setting `guards.askRepeatHint` (3, 0 = off).
 - **`plan new --asked-in-chat` records on the entry that the owner questions were asked in the chat and quiets "owner without a linked owner question" (IN-12).** No setting: a flag.
 - **`ravenseat doctor` WARNs on a top-level key written twice in queue.config.json, with the key, both lines and `settings set` to change one value in place (IN-12).** No setting: a warning.
 - **`pulse-check` and the takeover say `GONE <id>` when a running attempt's agent is gone: quiet for `limits.silentMin` and its session ended or another session took over the queue, one line with `resume <id> --reason context` (IN-16).** No setting: read only, 0 tokens; `limits.silentMin 0` turns it off with SILENT.
@@ -169,6 +170,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The done command can be switched off for every task at once (receive and merge say it was skipped).** `doneCheck.enabled` `true`; off is a weakened guard.
 - **The start rule that holds back a task owning a file uncommitted in the main tree can be switched off (next, fill and start).** `start.uncommittedCheck` `true`.
 ### Changed
+- **`receive` of a PARTIAL given without `track-result.md` on a branch with commits says to get the report (ask the agent, or write it from the commits), like REPORT MISSING; `resume --reason context` stays for a PARTIAL whose report says what is left (FL-9).** No setting: a line.
 - **The SIGNALS line says what counted as an owner question (text under the report's "Owner questions" heading against ownerQuestions=<n> on the RESULT line) and where "Decided for you" is (`decide --today`, the board Decisions tab) (IN-12).** No setting: text.
 - **The light review line at receive says what VERIFIED needs (a passing quick gate or done command), what AUDITED holds back (board badge, push question) and that /ravenseat:kickstart is the way there (IN-12).** No setting: text.
 - **`review-item --batch` to an existing review-rest task writes the findings into its mission (a mission file still gets a bonus line), and the title says "N deferred finding(s)" (IN-10c).** No setting.
@@ -236,6 +238,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Settings marks the command palette (`board.palette`) as having no effect while `board.shortcuts` is off.**
 - **Internal: `cli/merge.mjs` is split by step of the receive and merge flow into `cli/merge/`, with the old file as the map.** No change in behaviour.
 ### Fixed
+- **The push guard no longer asks on a PowerShell `foreach ($f in …) { Get-Content … | Select-String "git push" }` of reads (FL-9).** No setting.
 - **The push guard no longer asks on a line of reads (wc, cat, head, tail, grep, git show/log/diff) inside a loop that names push, such as a grep for "git push" over CLAUDE.queue.md (IN-12).** No setting: a loop that runs a program it cannot name, or git with -c, still asks.
 - **`CLAUDE SETUP CHANGED` no longer fires when only a timestamp field such as `lastUpdated` changed, and it names the changed fields (never values) (IN-12).** No setting.
 - **A sentence wrapped onto a line that starts with the word WIRE (no ` | `, no path first) is no longer read as a wiring item that holds done (IN-12).** No setting.
