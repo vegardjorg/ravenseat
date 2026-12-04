@@ -193,15 +193,20 @@ Notes on some rows:
   the tip and never a flag value. An `eval` of one, and other lines the parser cannot read with an override in them,
   ask too. Since pg2 (2026-12-04, fail closed by owner decision) the main session narrows only a line the reading saw
   in full (shellCommands.js fullyRead: no variable or built command word, no opaque part, no shell, eval, xargs,
-  Start-Process, source or call operator word, no `$` in an interpreter's words, and no heredoc but `cat >` a literal
-  path named nowhere else). On such a line an override must share a quote-aware segment with the CLI word, and git
+  Start-Process, source, `.` or call operator word, no `$` in an interpreter's words, no pipe into an interpreter or
+  awk, no here-string, no awk system(, no alias, Set-Alias, New-Alias, function or trap, no glob in a command word, and
+  no heredoc but `cat >` a literal path named nowhere else in any case; a PowerShell string with `$(` is no
+  expression). On such a line an override must share a quote-aware segment with the CLI word, and git
   must be within 40 characters of the push word; every other line keeps the earlier rule (CLI word and override, or git
   and push, anywhere). Left open, each with no question in the main session before and after pg2 (agents are denied
   where noted in track-result.md): `x=--allow-guard; ravenseat merge 3 $x`, `ravenseat merge 3 $(echo --allow-guard)`,
   `$f='--force'; ravenseat merge 3 $f`, a push in a `node - <<'EOF'` body with nothing else unread (also as
   `execFileSync('git', args)`), a script written with `echo`/`cat > a.sh` (literal path) and then run with `sh`,
   `bash` or `.`, a `#` before a `cat > f <<EOF` header, two heredocs on one line, `$d='-D'; git branch $d x`, a git
-  alias set with `git config` and then called (`git pp`), and `cmd /c "git … %A%"`. Through the hooks as hooks.json wires them the answer is ask, and deny in `dontAsk` and
+  alias set with `git config` and then called (`git pp`), and `cmd /c "git … %A%"`. Also open (for PG3): `|&` and
+  `> >(sh)` are not read (main session and agents), bash `echo "$( (git push …) )"` (agents too), PowerShell
+  `[Diagnostics.Process]::Start('git','push …')` (agents too), a Unicode quote closing a PowerShell string and
+  `SetEnvironmentVariable` with `git --% %P%` (main session only). Through the hooks as hooks.json wires them the answer is ask, and deny in `dontAsk` and
   `bypassPermissions`. A plain `merge`, `receive`, `settings set` and a push in threshold mode do not ask, and a queue
   agent is still denied. The main session's Write and Edit of `CLAUDE.md` and the queue config ask, an ordinary file
   does not, and with `approvals.ask` false nothing asks. In owner mode a ready push of the base asks with the tip; with
