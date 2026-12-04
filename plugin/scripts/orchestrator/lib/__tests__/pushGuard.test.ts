@@ -682,7 +682,10 @@ describe('pg2: main session false asks narrowed, attacks and agents unchanged', 
     for (const c of R2) expect(answer(c, PS), c).toBeNull();
   });
   it('R3: an override token in another segment, or a file name that only starts with the CLI word, asks no approval', () => {
-    for (const c of R3) expect(answer(c, MAIN), c).toBeNull();
+    for (const c of R3.slice(0, 3)) expect(answer(c, MAIN), c).toBeNull();
+    // Fix round 1 (H2) took R3[3] back: the CLI word in a heredoc body (code that may read the token from elsewhere in
+    // the line) keeps the token-anywhere rule.
+    expect(answer(R3[3], MAIN)).toBe('ask override-unread');
   });
   it('R4 is left: backticked doc text in a git commit heredoc with $NAME arguments still asks (fails closed)', () => {
     expect(answer(R4, MAIN)).toBe('ask override-by-owner');

@@ -216,10 +216,37 @@ const QUEUE_SHAPED = new RegExp(`(^|[\\s"'\`(;&|\\\\/])((?:${NAMES.CLI_PATTERN})
  * do ravenseat merge 3 $f; done`). Quoted code keeps its segment whole when it has no separator (`npm exec -c "…"`,
  * `node -e "run('ravenseat merge 3 --allow-guard')"`). Checked against those and `eval "ravenseat merge 3 --force"`.
  */
+/**
+ * pg2 fix round 1 (H2): the split above cut inside quoted code (`node -e "const f='--allow-guard'; …"`) and the token
+ * reached the CLI word through text the reading cannot follow (`$f='--allow-guard'; iex ('ravenseat merge 3 ' + $f)`,
+ * `F=--allow-guard; node -e "…process.env.F"`, `python -c` with a list, PowerShell `$a` passed to `node -e` as argv).
+ * Now the split is quote-aware (SC.segments; a pipe keeps its segments together, `echo --force | xargs …`), and the
+ * token-anywhere rule holds whenever the CLI word may sit in code the reading cannot follow: eval / iex /
+ * Invoke-Expression or `npx -c` in the line, the CLI word inside a command the reading marked opaque (inline code,
+ * xargs, find -exec …), any heredoc (its body may be code or a script run later in the line), or a part the reading is
+ * unsure of other than a loop keyword. The CLI word test keeps the R3 word end (`ravenseat-flow.html` is a file name).
+ */
+const EVAL_LINE = (text) =>
+  /(^|[\s;&|({'"`])(?:eval|iex|invoke-expression)\b/i.test(text) || /\b(?:npx|pnpx|bunx|exec)\b[^;&|]*\s(?:-c|--call)(?:\s|=)/i.test(text);
+function opaqueCodeLine(text, read) {
+  if (!QUEUE_SHAPED.test(text)) return false;
+  if (EVAL_LINE(text) || /<<-?\s*['"]?[A-Za-z_]/.test(text)) return true;
+  if (read.unsure.some((x) => !/^a shell keyword the reading does not follow /.test(x))) return true;
+  return read.commands.some((c) => c.opaque && QUEUE_SHAPED.test(c.t.slice(c.i0).join(' ')));
+}
+function quoteAwareSegments(text) {
+  const out = [];
+  for (const seg of SC.segments(text)) {
+    if (seg.afterPipe && out.length) out[out.length - 1] += ` | ${seg.text}`;
+    else out.push(seg.text);
+  }
+  return out;
+}
 function overrideUnreadShaped(command, read) {
   const text = String(command ?? '');
   if (!OVERRIDE_TOKEN.test(text)) return false;
-  if (text.split(/\r?\n|;|&&|\|\|/).some((seg) => QUEUE_SHAPED.test(seg) && OVERRIDE_TOKEN.test(seg))) return true;
+  if (opaqueCodeLine(text, read)) return true;
+  if (quoteAwareSegments(text).some((seg) => QUEUE_SHAPED.test(seg) && OVERRIDE_TOKEN.test(seg))) return true;
   return read.commands.some((c) => (callAt(c.t, c.i0)?.args ?? []).some((a) => SC.isBuiltWord(a)));
 }
 
