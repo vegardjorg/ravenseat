@@ -611,6 +611,9 @@ branch, otherwise null. `gates` are the commands (or precheck checks) that ran a
 counts the runs of the same kind for the same task (or the same branch without one), so `attempt > 1` is a rerun.
 `timed_out: true` marks a precheck check that went over its budget. The row is fail open: it never changes the output
 or the exit code. A setup error (precheck exit 2) writes no row. `durations` holds the seconds per command.
+Since GF-6 a row also has `tree?` (git's tree id at the start, read in the same call as `sha`), `setup_hash?` (the gate
+evidence entry's hash of the configured gate commands) and `toolchain?` (a short hash of the lockfile and the node
+version); each is left out when it cannot be read. They are for measurement only: no decision reads them yet.
 
 **Gate health.** `ravenseat gates --health [--json]` reads the gate rows of the time log and all its monthly archives
 and prints, per command: runs, red, flaky, p50 and p95 seconds and the slowest run, slowest by p95 first, then the
@@ -618,6 +621,10 @@ flaky commands, then a HINT for every command never red in 50 or more runs: it m
 the code it guards and see that it goes red. It runs no gate and needs no slot. It lives under `gates`, not `cost` or
 `doctor`, because it is about the gates themselves (time and whether they catch anything), not money or setup. Older
 rows have no per-command seconds; a run of one command uses its total, so `timed` can be lower than `runs`.
+The last line, `Would reuse (GF-6 measurement): N of M runs, X s saved (K same commit, U unknown)`, counts the quick and
+full runs that an earlier green, clean run of the same kind and commands on the same tree, setup and toolchain would have
+spared (lib/gateReuse.js). `same commit` runs are already covered by receive's exact-commit evidence, and `unknown` rows
+predate the fields. It skips nothing and has no setting; it measures whether a later reuse step is worth building.
 
 Each command also gets a **load factor**, for example `load x2.4 now, x1.1 on a calm machine`. Over the last 100 green
 timed runs, `x2.4 now` is the latest time divided by the best one, and `x1.1 on a calm machine` is the median of the last
