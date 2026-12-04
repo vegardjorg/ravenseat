@@ -588,7 +588,8 @@ describe('setup.mjs --data-folder and a config still on the example values', () 
   it('a new config gets the data folder, and .gitignore and setup-base use it', () => {
     const log = setupProject({ target, dataFolder: '.ravenseat/data' });
     expect(config().dataFolder).toBe('.ravenseat/data');
-    expect(config().timeLog).toBe('.ravenseat/data/times.jsonl');
+    // IN-5 item 4: no timeLog key; an unset timeLog follows dataFolder (lib/queueConfig.js resolveOwn).
+    expect(config()).not.toHaveProperty('timeLog');
     expect(ignoreLines()).toContain('.ravenseat/data/');
     expect(existsSync(join(target, '.ravenseat', 'data', 'setup-base'))).toBe(true);
     expect(existsSync(join(target, 'scripts', '.queue'))).toBe(false);

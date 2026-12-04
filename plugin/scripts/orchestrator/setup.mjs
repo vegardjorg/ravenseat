@@ -384,7 +384,8 @@ export function setupProject(o) {
     const filled = fillConfigFromProject(exampleText, t);
     let text = filled.text;
     if (dataFolder) {
-      text = setJsonValue(setJsonValue(text, 'dataFolder', dataFolder), 'timeLog', `${dataFolder}/times.jsonl`);
+      // Only dataFolder: an unset timeLog follows it (IN-5 item 4), so a later move takes the log along.
+      text = setJsonValue(text, 'dataFolder', dataFolder);
       filled.notes.push(`queue.config.json: dataFolder ${dataFolder} (--data-folder; the time log is in it)`);
     }
     write(configTo, text);

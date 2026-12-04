@@ -364,7 +364,9 @@ function checkConfig() {
       ),
     );
   }
-  if (!out.length) out.push(ok('config', `${path.basename(file)} parses, keys and types valid`));
+  // IN-5 item 4: a timeLog left at the old default after dataFolder moved. WARN stops nothing and costs no tokens.
+  const leftBehind = KK.timeLogLeftBehind(own);
+  if (leftBehind) out.push(warn('config', leftBehind, `delete the timeLog key in ${path.basename(file)} (it then follows dataFolder), or set it yourself`));  if (!out.length) out.push(ok('config', `${path.basename(file)} parses, keys and types valid`));
   // IN-8 (finding #25): `modules` and `projectModuleSuggestion` are the old names of `areas` and projectAreaSuggestion.
   // Still read, so only an INFO row that names the new key; never WARN, it stops nothing.
   const oldNames = [
