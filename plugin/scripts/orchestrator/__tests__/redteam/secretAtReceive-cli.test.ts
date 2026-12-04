@@ -96,7 +96,9 @@ describe('a key in a track\'s commits is found at receive, and the merge stops o
   }, 240_000);
 
   it('a fake- value in a test path passes, named and logged, never silent; "" turns that off (IN-11)', () => {
-    const JWT = ['ey', 'JhbGciOiJIUzI1NiJ9', '.', 'ey', 'Jyb2xlIjoic2VydmljZV9yb2xlIn0', '.', 'Q2hhbmdlTWVOb3RBUmVhbFNpZw'].join('');
+    // A fake JWT carries the prefix in its payload too (review M2): { "sub": "fake-user" }, built at run time.
+    const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const JWT = [b64({ alg: 'HS256' }), b64({ sub: 'fake-user' }), 'c2lnLW5vdC1yZWFs__--'].join('.');
     const files = { 'lib/__tests__/client.test.ts': `const token = 'fake-${JWT}';\n` };
     const on = delivered(files);
     expect(on.r.code, on.r.out).toBe(0);

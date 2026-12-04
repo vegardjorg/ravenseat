@@ -146,9 +146,32 @@ function isTestPath(file) {
   return /(^|\/)(__tests__|tests|test|fixtures)\//.test(f) || /\.(test|spec)\./.test(f.split('/').pop());
 }
 
+/** The jwt pattern, global: every JWT in a token. */
+const JWT_ALL = new RegExp(PATTERNS.find((p) => p.id === 'jwt').re.source, 'g');
+
+/**
+ * Does every JWT in `s` carry `prefix` in its payload (review M2)? A real JWT copied behind the prefix would otherwise
+ * pass, so a fake one must say so inside too (a `sub` of `fake-user`). The payload is decoded in memory (base64url,
+ * then JSON) and never printed, returned or stored; one that does not decode to JSON counts as real.
+ * True when `s` holds no JWT.
+ */
+function jwtsCarry(s, prefix) {
+  for (const m of String(s).matchAll(JWT_ALL)) {
+    try {
+      const payload = Buffer.from(m[0].split('.')[1], 'base64url').toString('utf8');
+      JSON.parse(payload);
+      if (!payload.includes(prefix)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Is a hit a test fake? All of: `prefix` is safe (safeTestPrefix), the file is a test path, the matched `value` sits in a
- * token that starts with the prefix, no token with the prefix holds a high-confidence provider key, and no provider
+ * token that starts with the prefix, no token with the prefix holds a high-confidence provider key or a JWT without the
+ * prefix in its payload (jwtsCarry), and no provider
  * pattern matches what is left of `text` once those tokens are blanked (a real key next to the fake still stops).
  * The value is read in memory only; nothing here prints or returns it.
  * @param {string} file  the file of the hit
@@ -165,6 +188,7 @@ function isTestFake(file, text, value, prefix) {
   const rest = String(text ?? '').replace(token, (t) => {
     if (t.includes(value)) holds = true;
     if (HIGH_CONFIDENCE.some((p) => p.re.test(t.slice(prefix.length)))) real = true;
+    if (!jwtsCarry(t.slice(prefix.length), prefix)) real = true;
     return ' '.repeat(t.length);
   });
   return holds && !real && !PATTERNS.some((p) => p.re.test(rest));

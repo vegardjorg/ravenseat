@@ -288,7 +288,13 @@ describe('scanPush (temporary repos)', () => {
 });
 
 describe('test fakes (IN-11): the fixed prefix under test paths is let through at receive, and named', () => {
-  const FAKE = `fake-${JWT}`;
+  // A fake JWT carries the prefix in its payload too (review M2), e.g. a sub of fake-user. Built at run time.
+  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  // The signature is no readable text: gitleaks also reports a readable base64 part decoded, a value that is not on the
+  // line, so that finding would stop (the safe side).
+  const jwtFor = (sub: string) => [b64({ alg: 'HS256' }), b64({ sub }), 'c2lnLW5vdC1yZWFs__--'].join('.');
+  const FAKE_JWT = jwtFor('fake-user');
+  const FAKE = `fake-${FAKE_JWT}`;
   const line = (v: string) => `export const token = "${v}";\n`;
   const sorted = (xs: { file: string }[] | undefined) => (xs ?? []).map((h) => h.file).sort();
   it('test paths: __tests__/, tests/, test/, fixtures/ folders and *.test.* / *.spec.* files', () => {
@@ -310,7 +316,7 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
     expect(sorted(out?.testFakes)).toEqual(['lib/__tests__/token.test.ts']);
     expect(out?.testFakes?.[0]).toMatchObject({ line: 1, rule: 'jwt' });
     expect(sorted(out?.hits)).toEqual(['fixtures/both.ts', 'src/token.ts', 'test/gh.ts', 'tests/aws.ts', 'tests/plain.ts']);
-    expect(JSON.stringify(out)).not.toContain(JWT);
+    expect(JSON.stringify(out)).not.toContain(FAKE_JWT);
     // "" turns the allowlist off, and without the option (the push check) nothing changes.
     for (const testPrefix of ['', undefined]) {
       const off = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix });
@@ -319,9 +325,9 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
     }
   });
   it('isTestFake: the token must start with the prefix (not merely contain it), any configured prefix works', () => {
-    expect(isTestFake('tests/a.ts', line(FAKE), JWT, 'fake-')).toBe(true);
+    expect(isTestFake('tests/a.ts', line(FAKE), FAKE_JWT, 'fake-')).toBe(true);
     expect(isTestFake('tests/a.ts', line(`notfake-${JWT}`), JWT, 'fake-')).toBe(false);
-    expect(isTestFake('tests/a.ts', line(`dummy_${JWT}`), JWT, 'dummy_')).toBe(true);
+    expect(isTestFake('tests/a.ts', line(`dummy_${jwtFor('dummy_user')}`), jwtFor('dummy_user'), 'dummy_')).toBe(true);
     expect(isTestFake('tests/a.ts', line(FAKE), JWT, 'dummy_')).toBe(false);
     expect(isTestFake('tests/a.ts', line(FAKE), JWT, 42 as unknown as string)).toBe(false);
   });
@@ -343,12 +349,24 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
     expect(out?.hits.length).toBe(1);
     expect(out?.testFakes ?? []).toEqual([]);
   });
+  it('a prefixed JWT is a fake only when its payload holds the prefix too; one without it, or that does not decode, stops (M2)', () => {
+    // The payload has the prefix: passes.
+    expect(isTestFake('tests/a.ts', line(FAKE), FAKE_JWT, 'fake-')).toBe(true);
+    // A real-looking JWT (payload { "role": "service_role" }) behind the prefix: stops.
+    expect(isTestFake('tests/a.ts', line(`fake-${JWT}`), JWT, 'fake-')).toBe(false);
+    // A payload with the prefix in it that is not JSON (the closing brace cut off): does not decode, stops.
+    const cut = [b64({ alg: 'HS256' }), Buffer.from('{"sub":"fake-user"').toString('base64url'), 'Q2hhbmdlTWVOb3RBUmVhbFNpZw'].join('.');
+    expect(isTestFake('tests/a.ts', line(`fake-${cut}`), cut, 'fake-')).toBe(false);
+    // The same in the gitleaks path.
+    const lines = [{ file: 'tests/j.ts', line: 1, text: line(`fake-${JWT}`) }];
+    expect(gitleaksFindings([{ File: 'tests/j.ts', StartLine: 1, RuleID: 'jwt', Secret: JWT }], 'fake-', lines).hits.length).toBe(1);
+  });
   it('the gitleaks findings: same rule on the matched secret and its added line, never kept in the answer', () => {
     const secret = `fake-${GENERIC_VALUE}`;
     const c = 'c'.repeat(40);
     const report = [
       { File: 'lib/__tests__/a.test.ts', StartLine: 3, RuleID: 'generic-api-key', Secret: secret, Commit: c },
-      { File: 'tests/j.ts', StartLine: 1, RuleID: 'jwt', Secret: JWT },
+      { File: 'tests/j.ts', StartLine: 1, RuleID: 'jwt', Secret: FAKE_JWT },
       { File: 'src/a.ts', StartLine: 4, RuleID: 'generic-api-key', Secret: secret },
       { File: 'tests/b.ts', StartLine: 5, RuleID: 'generic-api-key', Secret: GENERIC_VALUE },
       { File: 'tests/c.ts', StartLine: 6, RuleID: 'github-pat', Secret: GH },
@@ -388,7 +406,7 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
       expect(out?.scanner).toBe('gitleaks');
       expect(sorted(out?.hits)).toEqual(['src/a.ts']);
       expect(sorted(out?.testFakes)).toEqual(['lib/__tests__/a.test.ts']);
-      expect(JSON.stringify(out)).not.toContain(JWT);
+      expect(JSON.stringify(out)).not.toContain(FAKE_JWT);
     } finally {
       process.env.QUEUE_SECRET_SCANNER = prev;
     }
