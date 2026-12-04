@@ -213,9 +213,19 @@ describe('commsStats.report', () => {
   it('the verdict line first, then one row per day', () => {
     const r = CS.analyze(fixture(), { now: NOW, days: 7, tz: TZ, decisionRows: decisions });
     const lines = CS.report(r, { days: 7 });
-    expect(lines[0]).toMatch(/^Communication, last 7 days: /);
+    expect(lines[0]).toMatch(/^Communication, last 7 days \(transcript 2026-11-27 to 2026-12-03\): /);
     expect(lines[0]).toMatch(/median closing \d+ chars/);
     expect(lines.filter((l: string) => /^\s*2026-12-0\d\b/.test(l))).toHaveLength(3);
+  });
+
+  it('the verdict names the days the transcript covers, so a short transcript is not read as the whole window', () => {
+    const rows = [user('2026-12-01T09:00:00Z', 'go'), say('2026-12-01T09:00:05Z', 'Done.')];
+    const r = CS.analyze(rows.map((x) => JSON.stringify(x)).join('\n'), { now: NOW, days: 7, tz: TZ, decisionRows: decisions });
+    expect(r.span).toEqual({ from: '2026-12-01', to: '2026-12-01' });
+    expect(CS.report(r, { days: 7 })[0]).toMatch(/^Communication, last 7 days \(transcript 2026-12-01 to 2026-12-01\): /);
+    // A transcript older than the window is cut at the window's first day.
+    const full = CS.analyze(fixture(), { now: NOW, days: 3, tz: TZ });
+    expect(full.span).toEqual({ from: '2026-12-01', to: '2026-12-03' });
   });
 
   it('an empty transcript says so in the verdict line', () => {
@@ -261,7 +271,7 @@ describe('ravenseat stats comms (CLI)', () => {
     const r = run('comms');
     expect(r.code, r.error).toBe(0);
     const first = r.out.split('\n')[0];
-    expect(first).toMatch(/^Communication, last 7 days: median closing \d+ chars/);
+    expect(first).toMatch(/^Communication, last 7 days \(transcript [\d-]+ to [\d-]+\): median closing \d+ chars/);
     expect(first).toMatch(/1 over 1000/);
     expect(first).toMatch(/1 re-ask/);
     expect(first).toMatch(/as recommended 100 % \(1 of 1\)/);

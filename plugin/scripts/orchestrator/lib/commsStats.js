@@ -174,11 +174,18 @@ function analyzer({ now = Date.now(), days = 7, tz = TK.TZ, decisionRows = [] } 
   // After a compact boundary Claude Code writes the summary as a user row with string content: no owner prompt (it
   // would end the turn and its words would count as re-asks), so the first such row after the boundary is skipped.
   let afterCompaction = false;
+  // The first and last row time in the file: the span the transcript covers (the verdict shows it, cut to the window).
+  let minAt = null;
+  let maxAt = null;
   const line = (text) => {
     if (!text.trim()) return;
     const raw = E.parse(text);
     if (raw === undefined) return;
     const e = E.entry(raw);
+    if (e.at != null) {
+      if (minAt == null || e.at < minAt) minAt = e.at;
+      if (maxAt == null || e.at > maxAt) maxAt = e.at;
+    }
     if (e.compaction) {
       afterCompaction = true;
       return;
@@ -246,7 +253,10 @@ function analyzer({ now = Date.now(), days = 7, tz = TK.TZ, decisionRows = [] } 
     }, emptyDay(null));
     const total = summarize(all);
     delete total.day;
-    return { firstDay, days: list, total };
+    const dayAt = (ms) => TK.dayFor(new Date(ms).toISOString(), tz);
+    const last = maxAt == null ? null : dayAt(maxAt);
+    const span = last && last >= firstDay ? { from: [dayAt(minAt), firstDay].sort()[1], to: last } : null;
+    return { firstDay, span, days: list, total };
   }
 }
 
@@ -276,7 +286,9 @@ const pct = (a, b) => (b ? `${Math.round((100 * a) / b)} %` : '-');
 /** The lines to print: the verdict first, then one row per day. */
 function report(r, { days = 7 } = {}) {
   const t = r.total;
-  const head = `Communication, last ${days} day${days === 1 ? '' : 's'}: `;
+  // The span the transcript covers: the decision rows cover the whole window, the transcript maybe only part of it.
+  const covers = r.span ? ` (transcript ${r.span.from} to ${r.span.to})` : '';
+  const head = `Communication, last ${days} day${days === 1 ? '' : 's'}${covers}: `;
   const asRec = t.decided ? `as recommended ${pct(t.followed, t.decided)} (${t.followed} of ${t.decided})` : 'no counted decisions';
   if (!t.closings)
     return [`${head}no closing messages in the transcript; ${t.reasks} re-ask(s), ${asRec}.`];
