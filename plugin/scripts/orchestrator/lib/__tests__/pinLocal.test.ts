@@ -94,11 +94,11 @@ describe('ravenseat pin-local', () => {
 
   it('writes nothing to .git/info/exclude without --yes, and names the line and .gitignore', () => {
     expect(readExclude(root)).toBe(before);
-    expect(r.stdout).toContain('/.ravenseat/');
+    expect(r.stdout).toContain('/.ravenseat/plugin/');
     expect(r.stdout).toContain('.gitignore');
   });
 
-  it('a second run needs --refresh, which replaces the copy; --yes adds the exclude line once', { timeout: 300_000 }, () => {
+  it('a second run needs --refresh, which replaces the copy; --yes adds the narrow exclude lines once', { timeout: 300_000 }, () => {
     const again = pin(root);
     expect(again.status).toBe(1);
     expect(again.stderr + again.stdout).toContain('--refresh');
@@ -107,9 +107,30 @@ describe('ravenseat pin-local', () => {
     const refreshed = pin(root, '--refresh', '--yes');
     expect(refreshed.status, refreshed.stderr).toBe(0);
     expect(fs.existsSync(stray)).toBe(false);
-    expect(readExclude(root)).toContain('/.ravenseat/');
+    // IN-5 item 2 (IN-3 owner question 3): only the copy, its marketplace and its record are excluded, never the
+    // whole folder, so a tracked .ravenseat/guards.json stays in git.
+    const lines = () => readExclude(root).split(/\r?\n/).map((l) => l.trim());
+    expect(lines()).toEqual(expect.arrayContaining(['/.ravenseat/plugin/', '/.ravenseat/.claude-plugin/', '/.ravenseat/pin-local.json']));
+    expect(lines()).not.toContain('/.ravenseat/');
     pin(root, '--refresh', '--yes');
-    expect(readExclude(root).split(/\r?\n/).filter((l) => l.trim() === '/.ravenseat/')).toHaveLength(1);
+    expect(lines().filter((l) => l === '/.ravenseat/plugin/')).toHaveLength(1);
+    const guards = path.join(root, '.ravenseat', 'guards.json');
+    fs.writeFileSync(guards, '{}\n');
+    const check = spawnSync('git', ['-C', root, 'check-ignore', '-q', '.ravenseat/guards.json']);
+    expect(check.status).toBe(1); // 1 = not ignored
+  });
+
+  it('an old /.ravenseat/ exclude line is named with the narrow lines, never rewritten', { timeout: 300_000 }, () => {
+    const own = project();
+    fs.mkdirSync(path.dirname(excludeFile(own)), { recursive: true });
+    fs.writeFileSync(excludeFile(own), '# mine\n/.ravenseat/\n');
+    const first = pin(own);
+    expect(first.status, first.stderr).toBe(0);
+    const r2 = pin(own, '--refresh', '--yes');
+    expect(r2.status, r2.stderr).toBe(0);
+    expect(readExclude(own)).toBe('# mine\n/.ravenseat/\n');
+    expect(r2.stdout).toMatch(/\/\.ravenseat\/ in \.git\/info\/exclude also hides/);
+    expect(r2.stdout).toContain('/.ravenseat/plugin/');
   });
 
   it('--dir takes another folder inside the project and refuses one outside it', { timeout: 120_000 }, () => {

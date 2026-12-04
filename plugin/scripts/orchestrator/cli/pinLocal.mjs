@@ -15,8 +15,10 @@
 //   2. writes <dir>/.claude-plugin/marketplace.json named `ravenseat-<folder>` (the project folder's name, cleaned),
 //      never `ravenseat`, and <dir>/pin-local.json (the version and when; doctor and the update banner read it, so a
 //      pinned copy is told to refresh with this command, not to update the global install);
-//   3. adds `/<dir>/` to .git/info/exclude only with --yes (only this clone); without it, prints the line and names
-//      .gitignore as the alternative (everyone who clones);
+//   3. adds `/<dir>/plugin/`, `/<dir>/.claude-plugin/` and `/<dir>/pin-local.json` to .git/info/exclude only with
+//      --yes (only this clone); without it, prints the lines and names .gitignore as the alternative (everyone who
+//      clones). Never `/<dir>/` as a whole (IN-5 item 2): that hid a tracked `<dir>/guards.json`. An old `/<dir>/` line
+//      from an earlier run is named with the narrow lines on every run, never rewritten;
 //   4. prints the Claude Code commands to run (Ravenseat never runs Claude Code's own CLI for the user):
 //      `claude plugin marketplace add ./<dir> --scope local`, `claude plugin install ravenseat@ravenseat-<folder>
 //      --scope local`, and the enabledPlugins line that turns a global copy off in this folder.
@@ -26,7 +28,7 @@
 //   Ravenseat (a clone of the repo or the marketplace clone, `node <that>/plugin/scripts/orchestrator/ravenseat.mjs`).
 //
 // Friction: none at run time; it is a manual command, so no settings row (plugin/docs/queue.md says so). It writes
-// only under <dir> and, with --yes, one line in .git/info/exclude.
+// only under <dir> and, with --yes, up to three lines in .git/info/exclude.
 // Used by: queue.mjs (dispatch). Tested in: lib/__tests__/pinLocal.test.ts.
 // =============================================================
 
@@ -97,10 +99,21 @@ function excludeFile(root) {
   return path.resolve(root, r.stdout.trim());
 }
 
-/** Does git already ignore a file inside `rel`? (any rule: .gitignore, info/exclude or the global file) */
-function ignored(root, rel) {
-  return spawnSync('git', ['-C', root, 'check-ignore', '-q', '--no-index', `${rel}/plugin/.claude-plugin/plugin.json`], { windowsHide: true }).status === 0;
+/** Does git already ignore this repo-relative file? (any rule: .gitignore, info/exclude or the global file) */
+function ignored(root, file) {
+  return spawnSync('git', ['-C', root, 'check-ignore', '-q', '--no-index', file], { windowsHide: true }).status === 0;
 }
+
+/**
+ * The exclude lines for a pinned copy in `rel`, each with a file it must ignore (IN-5 item 2, IN-3 owner question 3):
+ * the copy, its marketplace and its record. Never the whole `/<rel>/`: that also hid a tracked `<rel>/guards.json`
+ * (the guard registry, inspection.registryFile), and with IN-5's one root folder the config and the rules live there.
+ */
+const excludeLines = (rel) => [
+  [`/${rel}/plugin/`, `${rel}/plugin/.claude-plugin/plugin.json`],
+  [`/${rel}/.claude-plugin/`, `${rel}/.claude-plugin/marketplace.json`],
+  [`/${rel}/pin-local.json`, `${rel}/pin-local.json`],
+];
 
 const fail = (message) => {
   console.error(`pin-local: ${message}`);
@@ -150,19 +163,26 @@ export function cmdPinLocal() {
   console.log(`Marketplace: ${rel}/.claude-plugin/marketplace.json, named ${name} (not ravenseat, which your own marketplace uses).`);
 
   // .git/info/exclude: only with --yes (only this clone). .gitignore is the alternative for everyone who clones.
-  const line = `/${rel}/`;
   const exclude = excludeFile(MAIN_TREE);
-  if (ignored(MAIN_TREE, rel)) console.log(`git already ignores ${rel}/.`);
+  const text = exclude && fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
+  const narrow = excludeLines(rel);
+  // An older pin-local wrote the whole folder. It is named, never rewritten: the exclude file is the user's.
+  const wide = `/${rel}/`;
+  if (text.split(/\r?\n/).some((l) => l.trim() === wide))
+    console.log(`NOTE: ${wide} in .git/info/exclude also hides files in ${rel}/ that belong in git (the guard registry ${rel}/guards.json). ` +
+      `Replace that line with ${narrow.map(([l]) => l).join(' ')} yourself; pin-local does not change it.`);
+  const missing = narrow.filter(([, file]) => !ignored(MAIN_TREE, file)).map(([l]) => l);
+  if (!missing.length) console.log(`git already ignores the pinned copy in ${rel}/.`);
   else if (yes && exclude) {
-    const text = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
-    if (!text.split(/\r?\n/).some((l) => l.trim() === line)) {
+    const add = missing.filter((line) => !text.split(/\r?\n/).some((l) => l.trim() === line));
+    if (add.length) {
       fs.mkdirSync(path.dirname(exclude), { recursive: true });
-      fs.writeFileSync(exclude, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`);
+      fs.writeFileSync(exclude, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${add.join('\n')}\n`);
     }
-    console.log(`Added ${line} to .git/info/exclude (only this clone ignores it).`);
+    console.log(`Added ${missing.join(' ')} to .git/info/exclude (only this clone ignores them).`);
   } else
-    console.log(`Not ignored yet: add the line ${line} to .git/info/exclude (only this clone), or to .gitignore (everyone who clones), ` +
-      'or run again with --yes to add it to .git/info/exclude.');
+    console.log(`Not ignored yet: add the lines ${missing.join(' ')} to .git/info/exclude (only this clone), or to .gitignore (everyone who clones), ` +
+      'or run again with --yes to add them to .git/info/exclude.');
 
   console.log('');
   console.log(refresh ? 'Then, in Claude Code, run /reload-plugins (or start a new session).' : 'Then run these in a terminal in this project (Ravenseat does not run them for you):');
