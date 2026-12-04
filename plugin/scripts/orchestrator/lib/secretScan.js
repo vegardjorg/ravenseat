@@ -180,17 +180,17 @@ const HIGH_CONFIDENCE_ANYWHERE = HIGH_CONFIDENCE.map((p) => ({
 /** Exactly one JWT and nothing else (review round 2 M1): header.payload.signature, anchored at both ends. */
 const ONE_JWT = /^eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/;
 
+/** A JWT anywhere (review round 4 M1): header.payload with no word boundary, so `x<JWT>` is seen too. */
+const JWT_ANYWHERE = /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}/;
+
 /**
- * Is the text after the prefix free of a real JWT (review M2)? A real JWT copied behind the prefix would otherwise
- * pass, so a fake one must say so inside too (a `sub` of `fake-user`). The payload is decoded in memory (base64url,
- * then JSON) and never printed, returned or stored; one that does not decode to JSON counts as real.
- * No word boundary is used (review round 3 M1): `s` passes only when it holds no `eyJ` at all, or when it is exactly
- * one anchored JWT (round 2 M1) whose payload carries the prefix. Anything else holding `eyJ` is real: a JWT glued
- * after a word character (`x<JWT>`), after a fake one, or with text around it.
+ * Is the text after the prefix the approved fake JWT (review M2)? Exactly one anchored JWT (round 2 M1) whose payload
+ * carries the prefix (a `sub` of `fake-user`), so a real JWT copied behind the prefix is not approved. The payload is
+ * decoded in memory (base64url, then JSON) and never printed, returned or stored; one that does not decode to JSON is
+ * not approved.
  */
-function jwtsCarry(s, prefix) {
+function approvedFakeJwt(s, prefix) {
   const text = String(s);
-  if (!text.includes('eyJ')) return true;
   if (!ONE_JWT.test(text)) return false;
   try {
     const payload = Buffer.from(text.split('.')[1], 'base64url').toString('utf8');
@@ -202,10 +202,20 @@ function jwtsCarry(s, prefix) {
 }
 
 /**
+ * Does `s` hold a real secret (review round 4 M1)? The ONE check for both the fake token and the rest of the line: a
+ * JWT anywhere (JWT_ANYWHERE, no word boundary), a high-confidence provider key anywhere (HIGH_CONFIDENCE_ANYWHERE), or
+ * any rule matchValue runs on this file (the generic one too, review M3). The approved fake JWT is cut out by the
+ * caller before this runs; nothing else is let off. Over matchValue's 4000-char cap the first two still run.
+ */
+function holdsReal(s, file) {
+  const text = String(s);
+  return JWT_ANYWHERE.test(text) || HIGH_CONFIDENCE_ANYWHERE.some((p) => p.re.test(text)) || !!matchValue(text, file);
+}
+
+/**
  * Is a hit a test fake? All of: `prefix` is safe (safeTestPrefix), the file is a test path, the matched `value` sits in a
- * token that starts with the prefix, no token with the prefix holds a high-confidence provider key or a JWT without the
- * prefix in its payload (jwtsCarry), and no rule (a provider pattern or matchValue's others, the generic one included)
- * matches what is left of `text` once those tokens are blanked (a real key next to the fake still stops).
+ * token that starts with the prefix, and holdsReal finds nothing in any such token (with the approved fake JWT cut out,
+ * approvedFakeJwt) nor in what is left of `text` once those tokens are blanked (a real key next to the fake still stops).
  * The value is read in memory only; nothing here prints or returns it.
  * @param {string} file  the file of the hit
  * @param {string} text  the line (or, for gitleaks, the matched secret itself)
@@ -222,15 +232,18 @@ function isTestFake(file, text, value, prefix) {
   let real = false;
   const rest = String(text ?? '').replace(token, (t) => {
     if (t.includes(value)) holds = true;
-    // Anywhere in the token, prefix included (review round 2 L1: `dop_v1_...` is a real key as a whole), and with no
-    // leading word boundary (review round 3 M1: `fake-x<ghp token>` holds one too).
-    if (HIGH_CONFIDENCE_ANYWHERE.some((p) => p.re.test(t))) real = true;
-    if (!jwtsCarry(t.slice(prefix.length), prefix)) real = true;
+    // The whole token, prefix included (review round 2 L1: `dop_v1_...` is a real key as a whole), through the same check
+    // as the rest of the line (round 4 M1). Only the approved fake JWT is cut out: its header and payload are blanked,
+    // the prefix and the signature are still checked. Any other `eyJ...eyJ` in the token (a real JWT glued after a word
+    // character, after a fake one, or with text around it, rounds 2 and 3 M1) is a hit.
+    const tail = t.slice(prefix.length);
+    const checked = approvedFakeJwt(tail, prefix) ? `${prefix} ${tail.split('.')[2]}` : t;
+    if (holdsReal(checked, file)) real = true;
     return ' '.repeat(t.length);
   });
-  // The rest of the line: the provider patterns on any length, and every other rule matchValue runs on this file (the
-  // generic one too, review M3), so `password="fake-..."; api_key="<real>"` stops.
-  return holds && !real && !PATTERNS.some((p) => p.re.test(rest)) && !matchValue(rest, file);
+  // The rest of the line, the fake tokens cut out, through the same check (round 4 M1: `"x<JWT>"`, `"x<ghp>"` and
+  // `"<AKIA key>9"` next to a fake have no word boundary; review M3: `password="fake-..."; api_key="<real>"`).
+  return holds && !real && !holdsReal(rest, file);
 }
 
 /** A `.env` style file: .env, .env.local, .env.production ... (not the example, sample or template ones). */
