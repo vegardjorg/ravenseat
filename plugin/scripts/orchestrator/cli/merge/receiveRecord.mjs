@@ -147,8 +147,18 @@ export function receiveRecord({
   else if (o0.review_sha && picked.why && !/no fix round|no commits/.test(picked.why))
     console.log(`Whole review package: ${picked.why}.`);
   // PARTIAL: receive ran no gates on it (above), so the delivery says nothing about whether it works.
-  if (result?.status === 'PARTIAL')
-    console.log(`${id} delivered PARTIAL: unfinished, so no gates and no done command ran on it. Do not merge it; next: ${CLI} resume ${id} --reason context${asked ? ' --answer "<text>"' : ''}.`);
+  // FL-9 #4 (IN-16 leftover): PARTIAL without track-result.md on a branch with commits (an agent that stopped before
+  // its report, a status passed with --result) may only lack the report, so the advice is receive's REPORT MISSING
+  // one; resume stays for a PARTIAL with a report (the track said what is left) or without commits.
+  const resumeCmd = `${CLI} resume ${id} --reason context${asked ? ' --answer "<text>"' : ''}`;
+  if (result?.status === 'PARTIAL' && !files.report && gi.commits > 0)
+    console.log(
+      `${id} delivered PARTIAL: no gates and no done command ran on it. Do not merge it yet; ${branch} has ${gi.commits} commit(s) ` +
+        `and only track-result.md is missing, so next: ask the agent for its report, or write it from the commits ` +
+        `(git log ${BASE}..${branch}), then receive again; ${resumeCmd} only when work is left.`,
+    );
+  else if (result?.status === 'PARTIAL')
+    console.log(`${id} delivered PARTIAL: unfinished, so no gates and no done command ran on it. Do not merge it; next: ${resumeCmd}.`);
   // The track's count is its own claim; a report that says nothing was committed, on a branch with commits, is worth a look.
   if (result?.commits === 0 && gi.commits > 0)
     console.log(`NB: the track's RESULT says commits=0, but the branch has ${gi.commits}. Read the diff, not only the report.`);

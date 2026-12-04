@@ -167,4 +167,109 @@ function outsideCliRow(key, value, { now = new Date(), where = null } = {}) {
   return { time: now.toISOString(), event: 'config-changed-outside-cli', key, to: value, ...(where ? { where } : {}) };
 }
 
-module.exports = { EVENTS, OVERRIDES, row, record, taskFor, recordHook, enabled, counts, doctorText, outsideCli, outsideCliRow };
+// ---- FL-9: a hint when the same guard question repeats in one session ----
+// Why: in one owner's session the guards asked the same kind of question again and again (nine dialogs on three
+// tracks, none stopped anything dangerous). A guard that asks the same thing a third time should instead say once how
+// to stop asking. askHint counts the asks per session and per pattern (guard, rule, command shape) in a small state
+// file in the data folder (guard-asks.json, gitignored with it) and returns one line on the Nth ask of a pattern
+// (guards.askRepeatHint, default 3, 0 = off): what repeated, how often, and the smallest fix. A permissions.allow rule
+// in .claude/settings.local.json never stops a hook's own ask (Claude Code shows it anyway), so the hint never offers
+// one: that would only widen the owner's permissions for nothing. It names the guard's own settings
+// (`ravenseat settings`) for a step that is expected, and "queue a fix" for a false alarm; a question from a line the
+// guard cannot read gets only "queue a fix". Once per pattern per session.
+// Friction: none added. It only adds a line to an ask that already happens and costs no tokens; the guard still asks
+// and nothing is allowed by it. So it is on by default.
+// The stored pattern holds the command shape (at most the program and one plain subcommand word), never more of the
+// command, so a key typed in a command cannot land in the file.
+
+const STANDARD_ASK_REPEAT = 3;
+// The questions that come from a line the push guard cannot read: asked again and again, they are most likely a form
+// the reading should learn (a fix in Ravenseat), not something the owner should allow.
+const FALSE_ALARM_RULES = new Set(['unread-push', 'unread-encoded', 'unread-command', 'git-unread-subcommand', 'push-unread-form']);
+// The sessions kept in the state file: the newest ones, so the file stays small.
+const KEEP_SESSIONS = 20;
+
+/** guards.askRepeatHint: a whole number from 0 (off); anything else is the default 3. */
+function askRepeatEvery(cfg) {
+  const v = cfg?.guards?.askRepeatHint;
+  return Number.isInteger(v) && v >= 0 ? v : STANDARD_ASK_REPEAT;
+}
+
+/**
+ * The command shape of a shell line: the program and at most one plain subcommand word after it, lower case
+ * ("git push", "vercel deploy", "npx"), or "*" when the line does not start with a plain program name (an assignment, a
+ * quoted path, a variable). Never more of the command: an argument can be a key.
+ */
+function askShape(command) {
+  const t = String(command ?? '').trim().split(/\s+/);
+  if (!/^[a-z][a-z0-9._-]{0,30}$/i.test(t[0] ?? '')) return '*';
+  const out = [t[0].toLowerCase()];
+  if (/^[a-z][a-z-]{0,23}$/i.test(t[1] ?? '')) out.push(t[1].toLowerCase());
+  return out.join(' ');
+}
+
+/** The state file: { sessions: { <id>: { at, asks: { <pattern>: count } } } }. A broken file starts over. */
+function readAsks(file) {
+  try {
+    const s = JSON.parse(require('node:fs').readFileSync(file, 'utf8'));
+    return s && typeof s.sessions === 'object' && s.sessions ? s : { sessions: {} };
+  } catch {
+    return { sessions: {} };
+  }
+}
+
+/**
+ * Counts this ask and returns the hint line on the Nth ask of its pattern in the session, else null. Never throws:
+ * the ask stands without the line.
+ * @param {{ guard: string, rule: string, shape?: string, session?: string, cfg?: object, file?: string, now?: Date }} x
+ */
+function askHint({ guard, rule, shape = '*', session, cfg, file, now = new Date() }) {
+  try {
+    const every = askRepeatEvery(cfg ?? require('./queueConfig.js').config());
+    if (every === 0 || typeof session !== 'string' || !session) return null;
+    const f = file ?? require('node:path').join(require('./queueConfig.js').dataFolder(), require('./store/families.js').family('guard-asks').file);
+    const g = GUARDS.has(guard) ? guard : 'other';
+    const r = word(rule);
+    const pattern = `${g}|${r}|${shape}`;
+    const state = readAsks(f);
+    const mine = state.sessions[session] ?? { at: null, asks: {} };
+    mine.at = now.toISOString();
+    mine.asks[pattern] = (mine.asks[pattern] ?? 0) + 1;
+    state.sessions[session] = mine;
+    const keep = Object.entries(state.sessions)
+      .sort((a, b) => String(b[1]?.at).localeCompare(String(a[1]?.at)))
+      .slice(0, KEEP_SESSIONS);
+    state.sessions = Object.fromEntries(keep);
+    // Through the store (temp file, rename with retry), so two guards writing at once never leave a half file.
+    require('./store/fileBackend.js').writeJson(f, state);
+    const count = mine.asks[pattern];
+    if (count !== every) return null;
+    const what = `Asked ${count} times this session: the ${g} guard, rule ${r}${shape && shape !== '*' ? `, on \`${shape}\`` : ''}.`;
+    const fix = `queue a fix: the ${g} guard's rule ${r} keeps asking on this form.`;
+    if (FALSE_ALARM_RULES.has(r)) return `${what} If this is a false alarm, ${fix}`;
+    return (
+      `${what} An allow rule in settings does not stop a guard's question; if the step is expected here, ` +
+      `change the guard's setting (\`ravenseat settings\`), and if it is a false alarm, ${fix}`
+    );
+  } catch {
+    return null; // error-ignored: a hint only; the guard's ask stands without it
+  }
+}
+
+module.exports = {
+  EVENTS,
+  OVERRIDES,
+  row,
+  record,
+  taskFor,
+  recordHook,
+  enabled,
+  counts,
+  doctorText,
+  outsideCli,
+  outsideCliRow,
+  STANDARD_ASK_REPEAT,
+  askRepeatEvery,
+  askShape,
+  askHint,
+};

@@ -351,6 +351,19 @@ process.stdin.on('end', () => {
       process.exit(0);
     };
     const answerWith = (decision, reason, rule, guard = 'push') => {
+      // FL-9 (lib/guardLog.js askHint, guards.askRepeatHint): the Nth ask of the same pattern in this session gets one
+      // more line with the smallest fix. It only adds text; the answer stays an ask.
+      if (decision === 'ask') {
+        const shape = require('./lib/guardLog.js').askShape(command);
+        const hint = require('./lib/guardLog.js').askHint({
+          guard,
+          rule,
+          shape,
+          session: p.session,
+          cfg: k,
+        });
+        if (hint) reason = `${reason}\n${hint}`;
+      }
       const out = HK.decision('PreToolUse', decision, reason);
       if (heavyNote) out.hookSpecificOutput.additionalContext = heavyNote;
       process.stdout.write(JSON.stringify(out));

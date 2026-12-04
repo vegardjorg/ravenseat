@@ -101,6 +101,7 @@ const LIST = [
   { name: 'clean-gate', dir: 'clean-gate', kind: 'cache', note: 'clean copies for the gate (lib/gateClean.js)' },
   { name: 'base-health', file: 'base-health.json', kind: 'cache', match: [/^base-health-.+\.md$/], note: 'the base branch health (lib/baseHealth.js)' },
   { name: 'away-loop', file: 'away-loop.json', writers: ['main', 'hook'], share: 'never', owner: 'lib/ownerWait.js', note: 'the away loop: its --until, tick count and why it ended (pulse-check --until, hook-context.mjs, FL-5)' },
+  { name: 'guard-asks', file: 'guard-asks.json', writers: ['hook'], share: 'never', owner: 'lib/guardLog.js', note: 'guard asks per session and pattern, command shape only (askHint, guards.askRepeatHint, FL-9)' },
   { name: 'held-line', file: 'held-line.json', kind: 'cache', note: 'the tip the held-push line was last said for, so it comes once per new tip (cli/baseHealth.mjs, IN-20 FL-4)' },
   // ---- Logs -------------------------------------------------------------------------------------------------------
   { name: 'time-log', file: 'times.jsonl', kind: 'log', writers: ['main', 'track', 'hook'], onCorrupt: 'skip', share: 'never', match: [MONTH_ARCHIVE('times')], note: 'the time log and its monthly archives (lib/timeLogArchive.js)' },

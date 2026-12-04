@@ -225,6 +225,15 @@ const ROWS = Object.freeze([
       whyNot: 'Off leaves a push built from pieces in variables unread; the other guards still read every plain push.',
       changes: 'Lines with a hidden program and no push word run unchecked again.',
     }),
+  // Friction: none added (FL-9). It only adds one line to a guard question that already happens, once per pattern per
+  // session, and costs no tokens; the guard still asks and nothing is allowed by it. So it is on, at 3.
+  row('guards.askRepeatHint', 'files', 'number', 'Hint when a guard asks the same again',
+    'When the push or write guard asks the same kind of question (the guard, the rule and the command shape) for the ' +
+    'Nth time in one session, the question gets one extra line: what repeated, how often, and the smallest fix (the ' +
+    "guard's own setting when the step is expected, or \"queue a fix\" for a false alarm; an allow rule in settings " +
+    "never stops a guard's question). Once per pattern per session. 0 = off.", {
+      protects: 'The same question asked again and again in one session until you stop reading it.',
+    }),
   // Friction: a false hit replaces harmless text with [REDACTED:env-value] in a stored log; values under 6 characters
   // and plain ones (true, localhost, numbers) are skipped to keep that rare. It stops nothing, so it is on (SP-1).
   row('redact.envValues', 'guards', 'onoff', 'Redact the project\'s own .env values',

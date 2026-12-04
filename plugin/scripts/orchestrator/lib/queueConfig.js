@@ -317,7 +317,10 @@ const STANDARD = Object.freeze({
   // (owner decision 02.12.2026) denies it for queue agents only; 'all' also asks in the main session; 'off'.
   // stateFiles (lib/writeGuard.js): a queue agent's Write/Edit on the queue's state files (queue.json, gate-evidence.json,
   // base-health.json ...) is denied. false = let through, a weakened guard; queue.config.json stays closed (controlFiles.guard).
-  guards: { secretReads: 'log', onHookFailure: 'block', unreadCommand: 'agents', stateFiles: true, agentNetwork: 'deny' },
+  // askRepeatHint (FL-9, lib/guardLog.js askHint): the Nth ask of the same pattern (guard, rule, command shape) in one
+  // session gets one line with the smallest fix (an allow rule shown, never written, or "queue a fix"). 0 = off. On (3)
+  // because it only adds a line to an ask that already happens, costs no tokens and allows nothing.
+  guards: { secretReads: 'log', onHookFailure: 'block', unreadCommand: 'agents', stateFiles: true, agentNetwork: 'deny', askRepeatHint: 3 },
   // The values of the project's own .env files (main tree; never .env.example and the like) removed as literals from
   // everything Ravenseat stores from transcripts and commands (lib/secretLiterals.js, SP-1): held in memory only. It
   // only removes text, stops nothing, so it is on. false = the pattern redaction alone (a weakened setting).
