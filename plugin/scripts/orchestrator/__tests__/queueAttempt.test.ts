@@ -1680,7 +1680,22 @@ describe('the agent died with the app (IN-16)', () => {
     expect(r.code, r.error).toBe(0);
     expect(r.out).not.toMatch(/REPORT MISSING/);
     expect(r.out).toMatch(/delivered PARTIAL/);
+    expect(r.out).toMatch(/next: ravenseat resume A --reason context/);
     expect(r.out).toMatch(/^UNCOMMITTED in .*wt-A: A\.txt/m);
+  });
+
+  // FL-9 #4 (IN-16 leftover): PARTIAL given without track-result.md on a branch with commits (the app closed, the
+  // orchestrator passed the status) may only lack the report: the advice matches REPORT MISSING, not resume.
+  it('receive: PARTIAL without track-result.md on a branch with commits says to get the report, not resume', () => {
+    const p = project([task('A')]);
+    p.run(['start', 'A']);
+    p.branch('A');
+    const r = p.run(['receive', 'A', '--result', RESULT('A', 'PARTIAL')]);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toMatch(/delivered PARTIAL/);
+    expect(r.out).toMatch(/ask the agent for its report, or write it from the commits \(git log main\.\.queue\/A\)/);
+    expect(r.out).not.toMatch(/next: ravenseat resume A --reason context/);
+    expect(r.out).toMatch(/ravenseat resume A --reason context only when work is left/);
   });
 });
 
