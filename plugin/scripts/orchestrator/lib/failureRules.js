@@ -253,7 +253,8 @@ function classify(input, rules) {
 /**
  * The project root for a row written without one: the MAIN tree, also from a track's worktree (IN-5 item 3, IN-3
  * owner question 4). A git-ignored docs/queue/ is not in a worktree, so reading the tree fell back to the core classes
- * and rules without a word; a track cannot change these files anyway (protected paths), so main is the truth.
+ * and rules without a word. The files are NOT protected paths (a track may change them in its branch), but a change
+ * there only counts once it is merged, so the main tree's copy is the one in force.
  */
 function defaultRoot() {
   try {
