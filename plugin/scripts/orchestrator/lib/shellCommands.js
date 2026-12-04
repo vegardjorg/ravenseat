@@ -547,7 +547,8 @@ function withoutWrittenHeredocs(command) {
     if (!m || (m[1].startsWith('cat') && !m[1].includes('>') && !m[5].includes('>'))) continue;
     // pg3: a `#` before the header can make it a comment (`echo hi #; cat > f <<'EOF'`), so the "text" lines run as
     // commands: they are kept.
-    if (/(^|\s)#/.test(lines[i].slice(0, m.index + 1))) continue;
+    // Another heredoc before it on the line (`bash <<'B'; cat > x <<'A'`) takes the next lines first: kept too.
+    if (/(^|\s)#/.test(lines[i].slice(0, m.index + 1)) || /<</.test(lines[i].slice(0, m.index))) continue;
     const isEnd = (l) => (m[2] ? l.replace(/^\t+/, '') : l) === m[4];
     const end = lines.findIndex((l, n) => n > i && isEnd(l));
     if (end > i) i = end;
