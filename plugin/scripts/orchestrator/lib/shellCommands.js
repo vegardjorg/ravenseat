@@ -129,7 +129,10 @@ function segments(command, escapes = false) {
       continue;
     }
     if (';\n\r(){}`'.includes(c)) {
+      const before = out.length;
       cut(false);
+      // openParen: the segment ends at `(`, so in PowerShell its last word is a method call (`$p.Start(`), pg2 R2.
+      if (c === '(' && out.length > before) out[out.length - 1].openParen = true;
       continue;
     }
     buf += c;
@@ -645,14 +648,15 @@ function commandList(command, depth = 0, opts = {}) {
  * only through `&`, `.` or Invoke-Expression, and `$g push origin x` is a parse error. Read as a built command word it
  * gave 3 false asks in the main session's replay. Only the statement's first word at the start of its segment counts:
  * after `&` (afterAmp), `.` (a prefix word, i0 > 0) or a pipe it stays unread; `$x=git …` stays unread (the right side
- * runs); a method call (`$sb.Invoke(`) is cut at `(` and caught by PS_BUILDS_CODE. Bash, `pwsh -c` text and eval text
- * are read strictly (no opts there). Checked against `& $c push`, `. $c push`, `iex $c`, `$c | iex`, `[scriptblock]`.
+ * runs); a method call (`$p.Start()`, the segment ends at `(`: openParen) stays unread, and a line that builds code
+ * from text (PS_BUILDS_CODE) is read strictly as a whole. Bash, `pwsh -c` text and eval text are read strictly (no
+ * opts there). Checked against `& $c push`, `. $c push`, `iex $c`, `$c | iex`, `[scriptblock]`, `$p.Start()`.
  */
 const PS_BUILDS_CODE = /scriptblock|\.invoke|invokescript|invokecommand|newscriptblock|scriptproperty|scriptmethod|add-type|\$executioncontext/i;
-const PS_VARIABLE = String.raw`\$[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*`;
+const PS_VARIABLE = String.raw`\$[A-Za-z_]\w*(?:\[\d+\]|\.[A-Za-z_]\w*)*`;
 const PS_EXPRESSION = new RegExp(`^${PS_VARIABLE}(?:=(?:${PS_VARIABLE}|-?\\d+|'[^']*'))?$`);
 function psExpression(t, i0, seg) {
-  if (i0 !== 0 || seg.afterAmp || seg.afterPipe || String(t[0]).includes(SUBSTITUTION_WORD)) return false;
+  if (i0 !== 0 || seg.afterAmp || seg.afterPipe || seg.openParen || String(t[0]).includes(SUBSTITUTION_WORD)) return false;
   if (seg.text.startsWith('"')) return isBuiltWord(t[0]);
   return PS_EXPRESSION.test(t[0]);
 }

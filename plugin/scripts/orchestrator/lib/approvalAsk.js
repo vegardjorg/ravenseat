@@ -206,7 +206,22 @@ function callText(call, o, tip) {
 
 /** A line that names the queue CLI and an override token, for the parts the reading cannot see into. */
 const OVERRIDE_TOKEN = /--allow-|--force|--i-understand|--key-file|--post\b|--(?:set-)?by[\s=]+["']?(?:owner|theboard)\b|\b(?:surface|owner-log)\s+accept\b|\bhelpers\s+approve\b/i;
-const QUEUE_SHAPED = new RegExp(`(^|[\\s"'\`(;&|\\\\/])((?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs|queue-board\\.mjs|merge-track\\.mjs)\\b`, 'i');
+// pg2 R3: the CLI word ends there (?![-\w]), so a file name such as `ravenseat-flow.html` or a folder `cq-wt` is no call.
+const QUEUE_SHAPED = new RegExp(`(^|[\\s"'\`(;&|\\\\/])((?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs|queue-board\\.mjs|merge-track\\.mjs)\\b(?![-\\w])`, 'i');
+/**
+ * pg2 R3 (04.12): a line the reading cannot fully see asks only when the CLI word and the override token are in the same
+ * `;`, `&&`, `||` or newline segment (git's `--allow-empty`, `worktree remove --force` and Edge's
+ * `--force-device-scale-factor` next to a queue call gave 20 false asks in the main session's replay), or when a queue
+ * call has an argument known only at run time and the line has an override token anywhere (`for f in --allow-guard;
+ * do ravenseat merge 3 $f; done`). Quoted code keeps its segment whole when it has no separator (`npm exec -c "…"`,
+ * `node -e "run('ravenseat merge 3 --allow-guard')"`). Checked against those and `eval "ravenseat merge 3 --force"`.
+ */
+function overrideUnreadShaped(command, read) {
+  const text = String(command ?? '');
+  if (!OVERRIDE_TOKEN.test(text)) return false;
+  if (text.split(/\r?\n|;|&&|\|\|/).some((seg) => QUEUE_SHAPED.test(seg) && OVERRIDE_TOKEN.test(seg))) return true;
+  return read.commands.some((c) => (callAt(c.t, c.i0)?.args ?? []).some((a) => SC.isBuiltWord(a)));
+}
 
 /**
  * The board's API from a shell line: the key header, or the board's port on a loopback address with /api/.
@@ -255,7 +270,7 @@ function overrideFinding(command, { boardPort = 2000, tipOf, outboundPreview } =
       ? ['eval of built text']
       : [];
   const unread = [...read.unsure, ...read.commands.map((c) => c.opaque).filter(Boolean), ...evals];
-  if (!texts.length && unread.length && QUEUE_SHAPED.test(command) && OVERRIDE_TOKEN.test(command)) {
+  if (!texts.length && unread.length && overrideUnreadShaped(command, read)) {
     rule = 'override-unread';
     texts.push(`A queue command with an override flag that the guard cannot read (${[...new Set(unread)].join('; ')}), from the main session.`);
   }

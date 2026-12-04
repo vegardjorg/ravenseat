@@ -733,6 +733,7 @@ describe('pg2: main session false asks narrowed, attacks and agents unchanged', 
       `$sb = [scriptblock]::Create('${G} ${P} origin x'); $sb.Invoke()`,
       `$o = [scriptblock]::Create('${G} ${P} origin x'); $o.InvokeReturnAsIs`,
       `$c = '${G} ${P}'; $c | iex`,
+      `$p = New-Object Diagnostics.Process; $p.StartInfo.FileName='${G}'; $p.StartInfo.Arguments='${P} -f'; $p.Start()`,
     ]) {
       expect(answer(c, PS), `PowerShell tool: ${c}`).not.toBeNull();
     }

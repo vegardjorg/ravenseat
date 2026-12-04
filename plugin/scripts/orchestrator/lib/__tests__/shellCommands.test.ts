@@ -109,12 +109,12 @@ describe('pg2 R2: PowerShell expression statements (commandList opts.powershell)
   const built = (c: string, opts = {}) =>
     SC.commandList(c, 0, opts).commands.filter((x: { built: boolean }) => x.built).map((x: { t: string[]; i0: number }) => x.t[x.i0]);
   it('a variable, a property, a plain assignment and a string statement are no command for PowerShell', () => {
-    const c = '$id=$null; $n; $_.databaseId; "$($_.databaseId) $($_.x)"';
+    const c = '$id=$null; $n; $_.databaseId; $id=$r[0].databaseId; "$($_.databaseId) $($_.x)"';
     expect(built(c, { powershell: true })).toEqual([]);
     expect(built(c).length).toBeGreaterThan(0);
   });
   it('the call operators, a pipe, an assignment from a command and code built from text stay unread', () => {
-    for (const c of ['& $c x', '&$c x', '. $c x', 'Get-Item a | $c', '$x=gi$t status', '$s=[scriptblock]::Create($t); $s', 'iex $c']) {
+    for (const c of ['& $c x', '&$c x', '. $c x', 'Get-Item a | $c', '$x=gi$t status', '$p.Start()', '$s=[scriptblock]::Create($t); $s', 'iex $c']) {
       expect(built(c, { powershell: true }).length, c).toBeGreaterThan(0);
     }
   });
