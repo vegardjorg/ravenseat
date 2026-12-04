@@ -167,32 +167,38 @@ function isTestPath(file) {
   return /(^|\/)(__tests__|tests|test|fixtures)\//.test(f) || /\.(test|spec)\./.test(f.split('/').pop());
 }
 
-/** The jwt pattern, global: every JWT in a token. */
-const JWT_ALL = new RegExp(PATTERNS.find((p) => p.id === 'jwt').re.source, 'g');
+/**
+ * The high-confidence patterns without their word boundaries (review round 3 M1): inside a prefixed token a real key
+ * glued after a word character (`fake-x<ghp token>`, `fake-1AKIA...`) has no boundary before it, and one with a word
+ * character glued on after it has none after it, so the bounded pattern would never see it. Used only on the text of a
+ * prefixed token, so a false hit only stops a fake (safe side).
+ */
+const HIGH_CONFIDENCE_ANYWHERE = HIGH_CONFIDENCE.map((p) => ({
+  id: p.id,
+  re: new RegExp(p.re.source.replace(/^\\b|\\b$/g, ''), p.re.flags),
+}));
 /** Exactly one JWT and nothing else (review round 2 M1): header.payload.signature, anchored at both ends. */
 const ONE_JWT = /^eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/;
 
 /**
- * Does every JWT in `s` carry `prefix` in its payload (review M2)? A real JWT copied behind the prefix would otherwise
+ * Is the text after the prefix free of a real JWT (review M2)? A real JWT copied behind the prefix would otherwise
  * pass, so a fake one must say so inside too (a `sub` of `fake-user`). The payload is decoded in memory (base64url,
  * then JSON) and never printed, returned or stored; one that does not decode to JSON counts as real.
- * True when `s` holds no JWT. When it holds one, `s` must be exactly that one JWT (review round 2 M1): the greedy
- * signature part would swallow the header of a real JWT glued straight after a fake one, so anything around it is real.
+ * No word boundary is used (review round 3 M1): `s` passes only when it holds no `eyJ` at all, or when it is exactly
+ * one anchored JWT (round 2 M1) whose payload carries the prefix. Anything else holding `eyJ` is real: a JWT glued
+ * after a word character (`x<JWT>`), after a fake one, or with text around it.
  */
 function jwtsCarry(s, prefix) {
   const text = String(s);
-  const found = [...text.matchAll(JWT_ALL)];
-  if (found.length > 0 && !ONE_JWT.test(text)) return false;
-  for (const m of found) {
-    try {
-      const payload = Buffer.from(m[0].split('.')[1], 'base64url').toString('utf8');
-      JSON.parse(payload);
-      if (!payload.includes(prefix)) return false;
-    } catch {
-      return false;
-    }
+  if (!text.includes('eyJ')) return true;
+  if (!ONE_JWT.test(text)) return false;
+  try {
+    const payload = Buffer.from(text.split('.')[1], 'base64url').toString('utf8');
+    JSON.parse(payload);
+    return payload.includes(prefix);
+  } catch {
+    return false;
   }
-  return true;
 }
 
 /**
@@ -216,8 +222,9 @@ function isTestFake(file, text, value, prefix) {
   let real = false;
   const rest = String(text ?? '').replace(token, (t) => {
     if (t.includes(value)) holds = true;
-    // After the prefix, and the whole token with the prefix (review round 2 L1: `dop_v1_...` is a real key as a whole).
-    if (HIGH_CONFIDENCE.some((p) => p.re.test(t.slice(prefix.length)) || p.re.test(t))) real = true;
+    // Anywhere in the token, prefix included (review round 2 L1: `dop_v1_...` is a real key as a whole), and with no
+    // leading word boundary (review round 3 M1: `fake-x<ghp token>` holds one too).
+    if (HIGH_CONFIDENCE_ANYWHERE.some((p) => p.re.test(t))) real = true;
     if (!jwtsCarry(t.slice(prefix.length), prefix)) real = true;
     return ' '.repeat(t.length);
   });

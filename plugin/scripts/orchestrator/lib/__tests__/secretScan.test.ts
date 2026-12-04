@@ -416,6 +416,24 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
     // A plain fake value still passes.
     expect(isTestFake(f, `secret_token="fake-${real}"`, `fake-${real}`, 'fake-')).toBe(true);
   });
+  it('a real JWT or provider key glued after a word character stops: no word boundary is needed (round 3 M1)', () => {
+    // A test path where the generic rule still runs (not a quiet file), so the generic hit is the whole fake token.
+    const f = 'src/auth.test.config.js';
+    // The last one has a word character glued on after the key too (no trailing boundary either).
+    const glued = [`fake-x${JWT}`, `fake-_${JWT}`, `fake-x${GH}`, `fake-1${AWS}`, `fake-1${AWS}9`];
+    for (const v of glued) {
+      const text = `secret_token="${v}"`;
+      expect(isTestFake(f, text, v, 'fake-'), v.slice(0, 8)).toBe(false);
+      // And end to end at receive: a hit, never a test fake.
+      const r = repo({ [f]: `${text}\n` });
+      const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'fake-' });
+      expect(sorted(out?.hits), v.slice(0, 8)).toEqual([f]);
+      expect(out?.testFakes, v.slice(0, 8)).toEqual([]);
+    }
+    // The passing fakes still pass: a plain value, and a fake JWT that carries the prefix.
+    expect(isTestFake(f, `secret_token="fake-${GENERIC_VALUE}"`, `fake-${GENERIC_VALUE}`, 'fake-')).toBe(true);
+    expect(isTestFake('tests/a.ts', line(FAKE), FAKE_JWT, 'fake-')).toBe(true);
+  });
   it('the gitleaks findings: same rule on the matched secret and its added line, never kept in the answer', () => {
     const secret = `fake-${GENERIC_VALUE}`;
     const c = 'c'.repeat(40);
