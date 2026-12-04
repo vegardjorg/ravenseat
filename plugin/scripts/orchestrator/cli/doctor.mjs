@@ -859,7 +859,7 @@ function checkCatalog() {
   const r = checkTree(MAIN_TREE);
   if (!r.cat.exists || !r.errors.length) return [];
   const more = r.errors.length > 2 ? ` And ${r.errors.length - 2} more.` : '';
-  return [warn('catalog', `${r.errors.length} error(s) in docs/queue/catalog/: ${r.errors.slice(0, 2).join(' ')}${more}`, `${CLI} catalog check`)];
+  return [warn('catalog', `${r.errors.length} error(s) in ${path.relative(MAIN_TREE, require('./lib/catalog.js').dirIn(MAIN_TREE)).split(path.sep).join('/')}/: ${r.errors.slice(0, 2).join(' ')}${more}`, `${CLI} catalog check`)];
 }
 
 /**

@@ -161,3 +161,26 @@ describe('doctor: both layouts WARN and name the winner', () => {
     expect(out).toContain('.ravenseat/queue.config.json both exist; the root one wins');
   });
 });
+
+// Review L4: the messages name the docs folder of the layout in use, never a fixed docs/queue/.
+describe('messages name the layout in use (review L4)', () => {
+  /* eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  const MT = require('../../missionText.js') as any;
+  const TEMPLATE = fs.readFileSync(path.resolve(ORCH, '..', '..', 'docs', 'mission-template.md'), 'utf8');
+
+  it.each([
+    ['folder', '.ravenseat/queue/mission-template.md'],
+    ['root', 'docs/queue/mission-template.md'],
+  ] as const)('the mission header names the template of the %s layout', (layout, name) => {
+    const head = MT.makeQueueCommon(TEMPLATE, 'C:\scratch', { root: project(layout) }).split('\n').slice(0, 4).join('\n');
+    expect(head).toContain(`Made from \`${name}\``);
+  });
+
+  it.each([
+    ['folder', '.ravenseat/queue/catalog/'],
+    ['root', 'docs/queue/catalog/'],
+  ] as const)('catalog check with no catalog names the %s layout folder', { timeout: 120_000 }, (layout, name) => {
+    const out = nodeIn(project(layout), [path.join(ORCH, 'queue.mjs'), 'catalog', 'check']);
+    expect(out).toContain(`No catalog in ${name}`);
+  });
+});

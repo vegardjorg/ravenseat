@@ -16,6 +16,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Doctor also WARNs when an unset `timeLog` now follows a moved `dataFolder` while the old `scripts/.queue/times.jsonl` still exists, with the fix (IN-5 review).**
 - **The control-file fingerprint hashes the queue rules file where the layout puts it, so an edit to `.ravenseat/CLAUDE.queue.md` is named at receive (IN-5 review).**
 - **Setup and doctor count only the import line for the layout in use, so `@CLAUDE.queue.md` in a `.ravenseat/` project no longer passes as importing the rules (IN-5 review).**
+- **The mission header, `catalog show`/`check` and doctor's catalog row name the docs folder of the layout in use instead of a fixed `docs/queue/` (IN-5 review).**
 
 ## 0.21.0 (2026-12-04)
 

@@ -376,7 +376,7 @@ function show() {
     return;
   }
   if (!cat.exists) {
-    console.log(`No catalog in ${C.DIR}/ yet. ${CLI} catalog init writes a first draft from the manifests.`);
+    console.log(`No catalog in ${catalogRel()}/ yet. ${CLI} catalog init writes a first draft from the manifests.`);
     return;
   }
   const prefer = cat.stack?.prefer ?? [];
@@ -420,7 +420,7 @@ function check() {
     return;
   }
   if (!r.cat.exists) {
-    console.log(`No catalog in ${C.DIR}/: nothing to check. ${CLI} catalog init writes a first draft.`);
+    console.log(`No catalog in ${catalogRel()}/: nothing to check. ${CLI} catalog init writes a first draft.`);
     return;
   }
   for (const e of r.errors) console.log(`ERROR  ${e}`);
