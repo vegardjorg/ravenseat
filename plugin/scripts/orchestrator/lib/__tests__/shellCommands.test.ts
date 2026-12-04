@@ -109,7 +109,7 @@ describe('pg2 R2: PowerShell expression statements (commandList opts.powershell)
   const built = (c: string, opts = {}) =>
     SC.commandList(c, 0, opts).commands.filter((x: { built: boolean }) => x.built).map((x: { t: string[]; i0: number }) => x.t[x.i0]);
   it('a variable, a property, a plain assignment and a string statement are no command for PowerShell', () => {
-    const c = '$id=$null; $n; $_.databaseId; $id=$r[0].databaseId; "$($_.databaseId) $($_.x)"';
+    const c = '$id=$null; $n; $_.databaseId; "$($_.databaseId) $($_.x)"';
     expect(built(c, { powershell: true })).toEqual([]);
     expect(built(c).length).toBeGreaterThan(0);
   });

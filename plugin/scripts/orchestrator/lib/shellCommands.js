@@ -651,14 +651,21 @@ function commandList(command, depth = 0, opts = {}) {
  * runs); a method call (`$p.Start()`, the segment ends at `(`: openParen) stays unread, and a line that builds code
  * from text (PS_BUILDS_CODE) is read strictly as a whole. Bash, `pwsh -c` text and eval text are read strictly (no
  * opts there). Checked against `& $c push`, `. $c push`, `iex $c`, `$c | iex`, `[scriptblock]`, `$p.Start()`.
+ * pg2 fix round 1 (H1): the WHOLE segment must be the expression: a variable (`$v`, `$v.p`, `$v[0]`), a plain `=` of a
+ * literal (a number, a quoted string without `$(`, $true/$false/$null), or one double-quoted string. Any other shape
+ * (`$x += git …`, `$x[0] = …`, `$x.y = …`, `$ok -and …`, `$x + …`, `$g push …`) is read strictly, since the review
+ * showed an operator after the variable can run a command on its right side.
  */
 const PS_BUILDS_CODE = /scriptblock|\.invoke|invokescript|invokecommand|newscriptblock|scriptproperty|scriptmethod|add-type|\$executioncontext/i;
-const PS_VARIABLE = String.raw`\$[A-Za-z_]\w*(?:\[\d+\]|\.[A-Za-z_]\w*)*`;
-const PS_EXPRESSION = new RegExp(`^${PS_VARIABLE}(?:=(?:${PS_VARIABLE}|-?\\d+|'[^']*'))?$`);
-function psExpression(t, i0, seg) {
-  if (i0 !== 0 || seg.afterAmp || seg.afterPipe || seg.openParen || String(t[0]).includes(SUBSTITUTION_WORD)) return false;
-  if (seg.text.startsWith('"')) return isBuiltWord(t[0]);
-  return PS_EXPRESSION.test(t[0]);
+const PS_LONE_VARIABLE = /^\$[A-Za-z_]\w*(?:\[\d+\]|\.[A-Za-z_]\w*)*$/;
+const PS_LITERAL_ASSIGNMENT = /^\$[A-Za-z_]\w*\s*=\s*(?:-?\d+(?:\.\d+)?|'[^']*'|"(?:[^"$`]|\$(?!\())*"|\$(?:true|false|null))$/i;
+const PS_STRING = /^"[^"]*"$/;
+// A foreach header over a range or a plain variable (`foreach ($n in 1..12)`): a list that runs a command stays strict.
+const PS_FOREACH_HEADER = /^\$[A-Za-z_]\w*\s+in\s+(?:\d+\.\.\d+|\$[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)$/i;
+function psExpression(seg) {
+  if (seg.afterAmp || seg.afterPipe || seg.openParen) return false;
+  const s = seg.text.trim();
+  return PS_LONE_VARIABLE.test(s) || PS_LITERAL_ASSIGNMENT.test(s) || PS_STRING.test(s) || PS_FOREACH_HEADER.test(s);
 }
 
 /**
@@ -723,7 +730,7 @@ function readCommands(command, depth, escapes, ps = false) {
     for (const raw of seg.text.match(/"[^"]*"|'[^']*'|\S+/g) || [])
       if (!raw.startsWith("'")) for (const s of innerSubstitutions(raw)) nested(s, true);
     // pg2 R2: a PowerShell expression statement runs nothing (psExpression); its substitutions were read just above.
-    if (ps && psExpression(t, i0, seg)) continue;
+    if (ps && psExpression(seg)) continue;
     const inner = innerCommand(t, i0, seg.afterPipe);
     if (inner && inner.text != null) {
       nested(inner.text);
