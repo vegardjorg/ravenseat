@@ -215,7 +215,22 @@ function mainSessionAsk(HK, input) {
     });
     if (!finding) return false;
     const answer = AA.forMode(finding, input.permissionMode);
-    const reason = `Write guard: ${answer.reason}`;
+    let reason = `Write guard: ${answer.reason}`;
+    // FL-9 (lib/guardLog.js askHint, guards.askRepeatHint): the Nth ask of the same write in this session gets one more
+    // line with the allow rule that would cover it. It only adds text; the answer stays an ask.
+    if (answer.decision === 'ask') {
+      const GL = require('./lib/guardLog.js');
+      const hint = GL.askHint({
+        guard: 'write',
+        rule: answer.rule,
+        // The tool and the control file's name (CLAUDE.md, queue.config.json): a file name, never its content.
+        shape: `${String(input.tool.name ?? '*').toLowerCase()} ${path.basename(abs)}`,
+        session: input.session,
+        allowRule: GL.allowRule({ tool: input.tool.name, file: abs, root: k.root }),
+        cfg: k,
+      });
+      if (hint) reason = `${reason}\n${hint}`;
+    }
     reply(answer.decision === 'ask' ? HK.ask('PreToolUse', reason) : HK.deny('PreToolUse', reason));
     try {
       require('./lib/guardLog.js').recordHook({ guard: 'write', rule: answer.rule, decision: answer.decision, input });

@@ -7,6 +7,7 @@
 // guard, the rule, the agent type and the task, never the command or a file's content.
 // =============================================================
 import { describe, it, expect } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -144,5 +145,122 @@ describe('the task a fix round works on', () => {
     expect(taskFromMission('Read C:\\tmp\\prompt-X-round3.md and follow it')).toBe('X');
     expect(taskFromMission('Read C:\\tmp\\prompt-X.md and follow it')).toBe('X');
     expect(taskFromMission('Read C:\\tmp\\prompt-BORD-2.md and follow it')).toBe('BORD-2');
+  });
+});
+
+// FL-9: the same guard question again and again in one session goes against the point of the queue. On the Nth ask of
+// one pattern (guard, rule, command shape) the ask gets one line with the smallest fix. It never allows anything.
+describe('the repeat hint on a guard ask (FL-9)', () => {
+  const tmp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fl9-')), 'guard-asks.json');
+  const ask = (file: string, o: Record<string, unknown> = {}) =>
+    GL.askHint({ guard: 'push', rule: 'deploy', shape: 'vercel deploy', session: 's1', allowRule: 'Bash(vercel deploy:*)', file, cfg: {}, ...o });
+
+  it('two asks give no hint, the third gives one line, the fourth none again', () => {
+    const f = tmp();
+    expect(ask(f)).toBeNull();
+    expect(ask(f)).toBeNull();
+    const third = ask(f);
+    expect(third).toMatch(/3 times this session/);
+    expect(third).toMatch(/push guard/);
+    expect(third).toMatch(/deploy/);
+    expect(third).toContain('Bash(vercel deploy:*)');
+    expect(third).toContain('.claude/settings.local.json');
+    expect(third).not.toMatch(/\n/);
+    expect(ask(f)).toBeNull();
+    expect(ask(f)).toBeNull();
+  });
+
+  it('a different pattern counts on its own, and so does another session', () => {
+    const f = tmp();
+    ask(f);
+    ask(f);
+    expect(ask(f, { shape: 'npm run deploy' })).toBeNull();
+    expect(ask(f, { rule: 'push-questions' })).toBeNull();
+    expect(ask(f, { session: 's2' })).toBeNull();
+    expect(ask(f)).toMatch(/3 times/);
+  });
+
+  it('guards.askRepeatHint sets N; 0 never hints; a malformed value keeps 3', () => {
+    const f = tmp();
+    const two = { cfg: { guards: { askRepeatHint: 2 } } };
+    expect(ask(f, two)).toBeNull();
+    expect(ask(f, two)).toMatch(/2 times/);
+    const g = tmp();
+    const off = { cfg: { guards: { askRepeatHint: 0 } } };
+    for (let i = 0; i < 6; i++) expect(ask(g, off)).toBeNull();
+    const h = tmp();
+    const bad = { cfg: { guards: { askRepeatHint: 'often' } } };
+    expect(ask(h, bad)).toBeNull();
+    expect(ask(h, bad)).toBeNull();
+    expect(ask(h, bad)).toMatch(/3 times/);
+    expect(GL.STANDARD_ASK_REPEAT).toBe(3);
+  });
+
+  it('a question that looks like a false alarm in Ravenseat itself says to queue a fix, not an allow rule', () => {
+    const f = tmp();
+    const o = { rule: 'unread-push', shape: 'foreach', allowRule: 'PowerShell(foreach:*)' };
+    ask(f, o);
+    ask(f, o);
+    const line = ask(f, o);
+    expect(line).toMatch(/queue a fix: /);
+    expect(line).not.toContain('settings.local.json');
+  });
+
+  it('no session, no counting; a broken state file starts over and never throws', () => {
+    const f = tmp();
+    for (let i = 0; i < 4; i++) expect(ask(f, { session: undefined })).toBeNull();
+    fs.writeFileSync(f, '{ not json');
+    expect(ask(f)).toBeNull();
+    expect(ask(f)).toBeNull();
+    expect(ask(f)).toMatch(/3 times/);
+  });
+
+  it('the stored pattern holds the command shape only, never more of the command', () => {
+    expect(GL.askShape('git push origin main --force')).toBe('git push');
+    expect(GL.askShape('vercel deploy --token abcdef123456')).toBe('vercel deploy');
+    expect(GL.askShape('MY_TOKEN=abc123 npx thing')).toBe('*');
+    expect(GL.askShape('"C:/x y/gh.exe" api')).toBe('*');
+    expect(GL.askShape('ravenseat merge X --allow-red')).toBe('ravenseat merge');
+    expect(GL.askShape('npx')).toBe('npx');
+    const f = tmp();
+    ask(f, { shape: GL.askShape('vercel deploy --token abcdef123456') });
+    expect(fs.readFileSync(f, 'utf8')).not.toContain('abcdef123456');
+  });
+
+  it('through the push guard hook: the third deploy ask in a session carries the hint, still an ask', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'fl9-hook-'));
+    const env = {
+      ...process.env,
+      QUEUE_FOLDER: folder,
+      QUEUE_CONFIG: path.join(folder, 'queue.config.json'),
+      QUEUE_ROOT: folder,
+      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+    } as NodeJS.ProcessEnv;
+    delete env.QUEUE_SESSION;
+    fs.writeFileSync(env.QUEUE_CONFIG as string, JSON.stringify({ baseBranch: 'main', deployCommands: ['vercel deploy'] }));
+    const hook = path.resolve(__dirname, '..', '..', 'hook-push-guard.mjs');
+    const call = (session: string) => {
+      const r = spawnSync(process.execPath, [hook], {
+        input: JSON.stringify({ session_id: session, tool_name: 'Bash', tool_input: { command: 'vercel deploy --prod' }, cwd: folder }),
+        encoding: 'utf8',
+        env,
+        cwd: folder,
+      });
+      return JSON.parse(r.stdout).hookSpecificOutput;
+    };
+    const a = [call('s1'), call('s1'), call('s1'), call('s1')];
+    expect(a.map((h) => h.permissionDecision)).toEqual(['ask', 'ask', 'ask', 'ask']);
+    expect(a.map((h) => /3 times this session/.test(h.permissionDecisionReason))).toEqual([false, false, true, false]);
+    expect(a[2].permissionDecisionReason).toContain('Bash(vercel deploy:*)');
+    expect(call('s2').permissionDecisionReason).not.toMatch(/times this session/);
+  });
+
+  it('the allow rule: Bash or PowerShell with the shape, Edit with the path from the project root', () => {
+    expect(GL.allowRule({ tool: 'Bash', shape: 'vercel deploy' })).toBe('Bash(vercel deploy:*)');
+    expect(GL.allowRule({ tool: 'PowerShell', shape: 'git push' })).toBe('PowerShell(git push:*)');
+    expect(GL.allowRule({ tool: 'Bash', shape: '*' })).toBeNull();
+    expect(GL.allowRule({ tool: 'Edit', file: path.join('/p', 'CLAUDE.md'), root: '/p' })).toBe('Edit(/CLAUDE.md)');
+    expect(GL.allowRule({ tool: 'Write', file: path.join('/p', 'a', 'b.json'), root: '/p' })).toBe('Edit(/a/b.json)');
+    expect(GL.allowRule({ tool: 'Edit', file: '/elsewhere/x.md', root: '/p' })).toBeNull();
   });
 });
