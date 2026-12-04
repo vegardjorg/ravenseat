@@ -1,0 +1,163 @@
+// =============================================================
+// commsStats.test.ts: the communication measurement (lib/commsStats.js, EM-1) behind `ravenseat stats comms`.
+//
+// Locks: per day, the closing message of each turn (the last assistant text before the next real prompt) gives the
+// length median, p90 and the count over 1000 characters; the recommendation position counts only closings with a
+// marker, early = the first marker in the first 20 %; re-asks count only typed owner prompts (never tool results,
+// isMeta rows, system reminders or notifications), in English and Norwegian; an idle closing is a short "nothing
+// changed" text after a notification; the "as recommended" share comes from the decision rows; and no message text
+// ever reaches the result or the printed lines. A fixture transcript built here, synthetic rows only.
+// =============================================================
+import { describe, expect, it } from 'vitest';
+
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+const CS = require('../commsStats.js') as any;
+/* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+
+const TZ = 'UTC';
+let n = 0;
+/** A typed owner prompt (a string content, as Claude Code writes one). */
+const user = (ts: string, text: string, extra: object = {}) => ({ type: 'user', timestamp: ts, message: { role: 'user', content: text }, ...extra });
+/** A row with only a tool result (never a prompt). */
+const result = (ts: string, text: string) => ({
+  type: 'user',
+  timestamp: ts,
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `t${n}`, content: text }] },
+});
+/** An assistant text (one message id per call unless given). */
+const say = (ts: string, text: string, id = `m${++n}`) => ({
+  type: 'assistant',
+  timestamp: ts,
+  message: { id, role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 } },
+});
+/** An assistant tool call (no text). */
+const call = (ts: string) => ({
+  type: 'assistant',
+  timestamp: ts,
+  message: { id: `m${++n}`, role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'tool_use', id: `t${n}`, name: 'Bash', input: { command: 'ls' } }] },
+});
+
+const SECRET = 'Zebrafinch';
+const long = (k: number) => `${SECRET} `.repeat(Math.ceil(k / 11)).slice(0, k);
+
+/** Three days: 2026-12-01 (2 turns), 2026-12-02 (3 turns, a notification, a Norwegian re-ask), 2026-12-03 (1 turn). */
+function fixture() {
+  const rows = [
+    // Day 1, turn 1: a typed prompt, a tool call and result (the result text has re-ask words: never counted), then a
+    // 1200-char closing with "I recommend" at about 90 % (late).
+    user('2026-12-01T09:00:00Z', `Run the gates on ${SECRET}`),
+    call('2026-12-01T09:00:05Z'),
+    result('2026-12-01T09:00:06Z', 'explain what is the full path, shorter'),
+    say('2026-12-01T09:00:07Z', 'Working on it.'),
+    say('2026-12-01T09:00:30Z', `${long(1080)} I recommend merging.${long(100)}`),
+    // A system reminder row (isMeta) with re-ask words: never a prompt, never a re-ask.
+    user('2026-12-01T09:01:00Z', 'forklar hva er full sti', { isMeta: true }),
+    // Day 1, turn 2: a re-ask in English ("explain"), closing 200 chars starting with "Recommendation:" (early).
+    user('2026-12-01T10:00:00Z', 'explain point 2 please'),
+    say('2026-12-01T10:00:10Z', `Recommendation: keep it. ${long(175)}`),
+    // Day 2, turn 1: a re-ask with a system reminder block appended (the block's words do not count twice).
+    user('2026-12-02T08:00:00Z', 'what is the plugin?\n<system-reminder>explain shorter full path</system-reminder>'),
+    say('2026-12-02T08:00:20Z', long(300)),
+    // Day 2, turn 2: a background task notification, then a short "nothing changed" closing: idle.
+    user('2026-12-02T09:00:00Z', '<task-notification>agent done</task-notification>'),
+    say('2026-12-02T09:00:02Z', 'Still waiting; nothing changed.'),
+    // Day 2, turn 3: a Norwegian re-ask ("kortere"), a closing with no marker of 50 chars.
+    user('2026-12-02T10:00:00Z', 'Kan du skrive kortere?'),
+    say('2026-12-02T10:00:05Z', long(50)),
+    // Day 3: a notification followed by a short closing that is not idle (it reports a change), plus a hook text.
+    user('2026-12-03T07:00:00Z', '<task-notification>agent done</task-notification>'),
+    say('2026-12-03T07:00:03Z', 'Merged A-1; gates green.'),
+    user('2026-12-03T07:30:00Z', '<command-name>/clear</command-name> explain'),
+    // Out of window (older than the days asked for): never counted.
+    user('2026-11-20T07:00:00Z', 'explain'),
+    say('2026-11-20T07:00:03Z', long(5000)),
+  ];
+  // The old day first in the file, as a transcript grows.
+  const old = rows.splice(rows.length - 2, 2);
+  return [...old, ...rows].map((r) => JSON.stringify(r)).join('\n') + '\n{"half line';
+}
+
+const NOW = Date.parse('2026-12-03T12:00:00Z');
+const decisions = [
+  { time: '2026-12-01T10:05:00Z', event: 'decision', verb: 'decide', followed: true, bulk: false },
+  { time: '2026-12-01T10:06:00Z', event: 'decision', verb: 'decide', followed: false, bulk: false },
+  { time: '2026-12-01T10:07:00Z', event: 'decision', verb: 'decide', followed: true, bulk: false },
+  { time: '2026-12-02T10:07:00Z', event: 'decision', verb: 'decide', followed: null, bulk: true },
+  { time: '2026-12-02T10:08:00Z', event: 'decision', verb: 'approve', followed: null, bulk: false },
+  { time: '2026-12-02T10:09:00Z', event: 'done' },
+];
+
+describe('commsStats.analyze', () => {
+  const r = CS.analyze(fixture(), { now: NOW, days: 7, tz: TZ, decisionRows: decisions });
+  const day = (d: string) => r.days.find((x: any) => x.day === d);
+
+  it('one row per day with data, oldest first, the out-of-window day left out', () => {
+    expect(r.days.map((x: any) => x.day)).toEqual(['2026-12-01', '2026-12-02', '2026-12-03']);
+  });
+
+  it('closing lengths: the last assistant text of each turn, median, p90 and over 1000', () => {
+    const d1 = day('2026-12-01');
+    expect(d1.closings).toBe(2);
+    expect(d1.over1000).toBe(1);
+    // 1080 + " I recommend merging." (21) + 100 = 1201; "Recommendation: keep it. " (25) + 175 = 200.
+    expect(d1.median).toBe(Math.round((1201 + 200) / 2));
+    expect(d1.p90).toBe(1201);
+    const d2 = day('2026-12-02');
+    expect(d2.closings).toBe(3);
+    expect(d2.median).toBe(50);
+    expect(d2.over1000).toBe(0);
+  });
+
+  it('recommendation position: only closings with a marker count, early = first marker in the first 20 %', () => {
+    expect(day('2026-12-01').recommended).toBe(2);
+    expect(day('2026-12-01').recommendedEarly).toBe(1);
+    expect(day('2026-12-02').recommended).toBe(0);
+    expect(r.total.recommendedEarly).toBe(1);
+  });
+
+  it('re-asks: typed prompts only (no tool results, isMeta, reminders, notifications or commands), EN and NO', () => {
+    expect(day('2026-12-01').reasks).toBe(1);
+    expect(day('2026-12-02').reasks).toBe(2);
+    expect(day('2026-12-03').reasks).toBe(0);
+    expect(r.total.reasks).toBe(3);
+  });
+
+  it('idle closings: short, after a notification, and saying nothing changed', () => {
+    expect(day('2026-12-02').idle).toBe(1);
+    expect(day('2026-12-03').idle).toBe(0);
+  });
+
+  it('"as recommended": the decision rows with followed true or false, bulk counted apart', () => {
+    expect(day('2026-12-01').decided).toBe(2 + 1);
+    expect(day('2026-12-01').followed).toBe(2);
+    expect(day('2026-12-02').decided).toBe(0);
+    expect(day('2026-12-02').bulk).toBe(1);
+    expect(r.total.followed).toBe(2);
+  });
+
+  it('a shorter window drops the older days', () => {
+    const one = CS.analyze(fixture(), { now: NOW, days: 1, tz: TZ, decisionRows: decisions });
+    expect(one.days.map((x: any) => x.day)).toEqual(['2026-12-03']);
+  });
+
+  it('never keeps or prints message text: counts and lengths only', () => {
+    const out = JSON.stringify(r) + CS.report(r, { days: 7 }).join('\n');
+    expect(out).not.toContain(SECRET);
+    expect(out).not.toMatch(/nothing changed|plugin|kortere|Merged A-1/i);
+  });
+});
+
+describe('commsStats.report', () => {
+  it('the verdict line first, then one row per day', () => {
+    const r = CS.analyze(fixture(), { now: NOW, days: 7, tz: TZ, decisionRows: decisions });
+    const lines = CS.report(r, { days: 7 });
+    expect(lines[0]).toMatch(/^Communication, last 7 days: /);
+    expect(lines[0]).toMatch(/median closing \d+ chars/);
+    expect(lines.filter((l: string) => /^\s*2026-12-0\d\b/.test(l))).toHaveLength(3);
+  });
+
+  it('an empty transcript says so in the verdict line', () => {
+    const lines = CS.report(CS.analyze('', { now: NOW, days: 7, tz: TZ }), { days: 7 });
+    expect(lines[0]).toMatch(/no closing messages/i);
+  });
+});

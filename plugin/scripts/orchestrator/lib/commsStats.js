@@ -1,0 +1,204 @@
+// =============================================================
+// lib/commsStats.js: the communication measurement (EM-1, plans engineer-mode-plan-2026-12-04 section 4 "Measuring
+// effect") behind `ravenseat stats comms`: how the orchestrator writes to the owner, per day, so a change to the writing
+// style (engineer mode, EM-2) can be compared with a baseline.
+//
+//   analyze(text, o)   the numbers per day from one session transcript (JSONL text) and the time log's decision rows:
+//     closings          the closing message of each turn = the last assistant text before the next real prompt (a
+//                       typed prompt, a slash command or a notification; a system reminder (isMeta) or a row with only
+//                       tool results is no prompt). Its day is the closing's own timestamp.
+//     median, p90       of the closing lengths in characters (p90 = nearest rank); over1000 = how many are longer
+//     recommended       closings with a recommendation marker (RECOMMEND); recommendedEarly = those whose first marker
+//                       starts in the first EARLY_SHARE (20 %) of the text. The share is early / recommended.
+//     reasks            typed owner prompts that match REASK (a small word list per language, English and Norwegian):
+//                       never a tool result, an isMeta row, a notification or a tagged text (<command-name>, ...), and
+//                       a <system-reminder> block inside a prompt is cut before matching
+//     idle              closings under IDLE_MAX chars after a notification that say nothing changed (IDLE)
+//     decided, followed the decision rows (lib/decisionRows.js) with followed true or false; bulk = bulk rows, whose
+//                       followed is always null, counted apart
+//   report(r, o)       the lines to print: the verdict first, then one row per day
+//
+// Friction and privacy: the command is on demand and read-only, so it costs 0 tokens unless someone runs it, stops
+// nothing and needs no setting. It keeps COUNTS AND LENGTHS ONLY: message text is matched in memory and dropped, never
+// stored, returned or printed, since a closing or an owner prompt can hold names or project facts. The word lists are
+// a rough signal (a prompt that says "explain" is not always a re-ask), which is fine for a trend between two weeks.
+//
+// Pure, no I/O. Used by: cli/cost.mjs (cmdStats). Tested in: lib/__tests__/commsStats.test.ts.
+// =============================================================
+'use strict';
+
+const TK = require('./timeCost.js');
+
+const entries = () => require('./clients/index.js').clientFor().entries;
+
+/** A recommendation marker, English and Norwegian. */
+const RECOMMEND = /\bI recommend\b|\bRecommendation:|\brecommended\b|\bjeg anbefaler\b|\bAnbefaling:|\banbefalt\b/i;
+/** The first part of a closing a recommendation should sit in. */
+const EARLY_SHARE = 0.2;
+/** An owner re-ask or correction, per language (English, Norwegian). */
+const REASK = /\b(?:explain|what is|full path|shorter|list the questions|forklar|hva er|full sti|kortere)\b/i;
+/** An idle closing: shorter than this, after a notification, and saying nothing changed. */
+const IDLE_MAX = 80;
+const IDLE = /\b(?:wait(?:ing)?|still|nothing|no change|unchanged|venter|fortsatt|ingenting|ingen endring)\b/i;
+/** Text Claude Code or a hook puts in the user's place (tagged): never a typed prompt. */
+const TAGGED = /^\s*<[a-z][\w-]*>/i;
+/** Messages Claude Code queues by itself (as lib/contextGuard.js SYSTEM_MESSAGE): they start a turn like a notification. */
+const SYSTEM_MESSAGE = /^\s*<(?:task-notification|agent-message|teammate-message)\b/;
+const REMINDER_BLOCK = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
+
+const DAY_MS = 86_400_000;
+
+/** The median (the mean of the middle two for an even count, rounded) and the nearest-rank p90 of sorted numbers. */
+function median(sorted) {
+  if (!sorted.length) return null;
+  const m = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[m] : Math.round((sorted[m - 1] + sorted[m]) / 2);
+}
+function p90(sorted) {
+  return sorted.length ? sorted[Math.max(0, Math.ceil(0.9 * sorted.length) - 1)] : null;
+}
+
+function emptyDay(day) {
+  return { day, lengths: [], recommended: 0, recommendedEarly: 0, reasks: 0, idle: 0, decided: 0, followed: 0, bulk: 0 };
+}
+
+/**
+ * The numbers per day (see the header).
+ * @param {string} text the transcript (JSONL); half lines are skipped
+ * @param {{ now?: number, days?: number, tz?: string, decisionRows?: object[] }} [o]
+ */
+function analyze(text, { now = Date.now(), days = 7, tz = TK.TZ, decisionRows = [] } = {}) {
+  const E = entries();
+  const firstDay = TK.dayFor(new Date(now - (Math.max(1, days) - 1) * DAY_MS).toISOString(), tz);
+  const byDay = new Map();
+  const dayOf = (iso) => {
+    const d = iso ? TK.dayFor(iso, tz) : null;
+    if (!d || d < firstDay) return null;
+    if (!byDay.has(d)) byDay.set(d, emptyDay(d));
+    return byDay.get(d);
+  };
+
+  // The turn being read: where it came from and its last assistant text (only its length and two flags are kept).
+  let origin = null;
+  let closing = null;
+  const close = () => {
+    if (closing) {
+      const d = dayOf(closing.at);
+      if (d) {
+        d.lengths.push(closing.length);
+        if (closing.recommendAt >= 0) {
+          d.recommended++;
+          if (closing.recommendAt < closing.length * EARLY_SHARE) d.recommendedEarly++;
+        }
+        if (origin === 'notification' && closing.length < IDLE_MAX && closing.idleWords) d.idle++;
+      }
+    }
+    closing = null;
+  };
+
+  let lastId = null;
+  for (const line of String(text).split('\n')) {
+    if (!line.trim()) continue;
+    const raw = E.parse(line);
+    if (raw === undefined) continue;
+    const e = E.entry(raw);
+    if (e.kind === 'user') {
+      const parts = e.parts ?? [];
+      const onlyResults = parts.length > 0 && parts.every((p) => p.kind === 'result');
+      if (e.meta || onlyResults || !e.hasMessage) continue;
+      // A real prompt: the previous turn ends here.
+      close();
+      const system = e.notification || SYSTEM_MESSAGE.test(e.text);
+      origin = system ? 'notification' : 'user';
+      const typed = e.text.replace(REMINDER_BLOCK, ' ');
+      if (!system && !TAGGED.test(typed) && REASK.test(typed)) {
+        const d = dayOf(e.timestamp);
+        if (d) d.reasks++;
+      }
+      continue;
+    }
+    if (e.kind !== 'assistant' || e.synthetic || e.apiError) continue;
+    const said = (e.parts ?? []).filter((p) => p.kind === 'text' && typeof p.text === 'string').map((p) => p.text).join('\n');
+    if (!said.trim()) continue;
+    // The streamed rows of one message add up; a new message replaces the closing.
+    const joined = closing && lastId && e.messageId === lastId ? `${closing.textForJoin}\n${said}` : said;
+    lastId = e.messageId ?? null;
+    const m = RECOMMEND.exec(joined);
+    closing = {
+      at: e.timestamp,
+      length: joined.length,
+      recommendAt: m ? m.index : -1,
+      idleWords: IDLE.test(joined),
+      // Held only until the next row of the same message, then dropped with the closing (never in the result).
+      textForJoin: joined,
+    };
+  }
+  close();
+
+  for (const r of decisionRows ?? []) {
+    if (r?.event !== 'decision') continue;
+    const d = dayOf(r.answered_at ?? r.time);
+    if (!d) continue;
+    if (r.bulk === true) d.bulk++;
+    if (typeof r.followed === 'boolean') {
+      d.decided++;
+      if (r.followed) d.followed++;
+    }
+  }
+
+  const list = [...byDay.values()].sort((x, y) => (x.day < y.day ? -1 : 1)).map(summarize);
+  const all = [...byDay.values()].reduce((acc, d) => {
+    acc.lengths.push(...d.lengths);
+    for (const k of ['recommended', 'recommendedEarly', 'reasks', 'idle', 'decided', 'followed', 'bulk']) acc[k] += d[k];
+    return acc;
+  }, emptyDay(null));
+  const total = summarize(all);
+  delete total.day;
+  return { firstDay, days: list, total };
+}
+
+/** A day's numbers without the length list. */
+function summarize(d) {
+  const sorted = [...d.lengths].sort((a, b) => a - b);
+  return {
+    day: d.day,
+    closings: sorted.length,
+    median: median(sorted),
+    p90: p90(sorted),
+    over1000: sorted.filter((x) => x > 1000).length,
+    recommended: d.recommended,
+    recommendedEarly: d.recommendedEarly,
+    reasks: d.reasks,
+    idle: d.idle,
+    decided: d.decided,
+    followed: d.followed,
+    bulk: d.bulk,
+  };
+}
+
+const pct = (a, b) => (b ? `${Math.round((100 * a) / b)} %` : '-');
+
+/** The lines to print: the verdict first, then one row per day. */
+function report(r, { days = 7 } = {}) {
+  const t = r.total;
+  const head = `Communication, last ${days} day${days === 1 ? '' : 's'}: `;
+  const asRec = t.decided ? `as recommended ${pct(t.followed, t.decided)} (${t.followed} of ${t.decided})` : 'no counted decisions';
+  if (!t.closings)
+    return [`${head}no closing messages in the transcript; ${t.reasks} re-ask(s), ${asRec}.`];
+  const out = [
+    `${head}median closing ${t.median} chars (p90 ${t.p90}), ${t.over1000} over 1000; recommendation early in ` +
+      `${t.recommendedEarly} of ${t.recommended}; ${t.reasks} re-ask(s); ${t.idle} idle closing(s); ${asRec}.`,
+    '',
+    '  day         closings  median   p90  >1000  rec early  re-asks  idle  as recommended',
+  ];
+  for (const d of r.days)
+    out.push(
+      `  ${d.day}  ${String(d.closings).padStart(8)}  ${String(d.median ?? '-').padStart(6)}  ${String(d.p90 ?? '-').padStart(4)}` +
+        `  ${String(d.over1000).padStart(5)}  ${`${d.recommendedEarly}/${d.recommended}`.padStart(9)}  ${String(d.reasks).padStart(7)}` +
+        `  ${String(d.idle).padStart(4)}  ${d.decided ? `${pct(d.followed, d.decided)} (${d.followed}/${d.decided})` : '-'}${d.bulk ? `, ${d.bulk} bulk` : ''}`,
+    );
+  out.push('', 'Counts and lengths only; no message text is kept.');
+  return out;
+}
+
+module.exports = { RECOMMEND, EARLY_SHARE, REASK, IDLE_MAX, IDLE, analyze, report };
