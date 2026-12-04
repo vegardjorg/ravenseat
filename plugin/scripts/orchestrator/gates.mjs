@@ -104,6 +104,7 @@
 // =============================================================
 
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -236,7 +237,7 @@ function logRun({ kind, ran, failed, durationSec, exit, timedOut = false, waitSe
     // A commit made during the run means the run checked neither commit exactly: no sha then.
     const sha = START.sha && head.sha === START.sha ? START.sha : null;
     const evidence = evidenceWanted().wanted;
-    const row = TL.gateRow({ track, branch, kind, gates: ran, failed, durationSec, exit, timedOut, attempt, sha, clean: START.clean, waitSec, minFreeMemoryPct, startFreeMemoryPct, flaky, durations, errors, evidence });
+    const row = TL.gateRow({ track, branch, kind, gates: ran, failed, durationSec, exit, timedOut, attempt, sha, clean: START.clean, tree: sha ? START.tree : null, ...reuseKeys(), waitSec, minFreeMemoryPct, startFreeMemoryPct, flaky, durations, errors, evidence });
     TL.appendRows(file, row);
     // The finding log (lib/findingSources.js): one row per red command, from the row just built (no extra run). A
     // failed write is one warning on stderr, so the gate's own output and exit code stay as they are. The precheck is
@@ -269,9 +270,31 @@ function logRun({ kind, ran, failed, durationSec, exit, timedOut = false, waitSe
  * build output and logs are usually untracked, and a new file a gate depended on would be in the track's commit anyway.
  */
 function startState() {
-  const sha = (git('rev-parse', 'HEAD') || '').trim() || null;
+  // The tree id comes in the same call (GF-6 measurement, lib/gateReuse.js): no extra process start.
+  const [sha, tree] = (git('rev-parse', 'HEAD', 'HEAD^{tree}') || '').split(/\r?\n/).map((l) => l.trim());
   const status = git('status', '--porcelain', '--untracked-files=no');
-  return { sha, clean: status == null ? undefined : status.trim() === '' };
+  return { sha: sha || null, tree: tree || null, clean: status == null ? undefined : status.trim() === '' };
+}
+
+/**
+ * The gate setup and toolchain for the gate row (GF-6 measurement): the evidence entry's setup hash, and a short hash
+ * of the lockfile's content (lib/gateCoverage.js lockHash; "none" without one) with the node version. Null when either
+ * cannot be read; the row then leaves it out.
+ */
+function reuseKeys() {
+  const out = { setupHash: null, toolchain: null };
+  try {
+    out.setupHash = require('./lib/gateEvidence.js').setupHash(K.gates);
+  } catch {
+    // error-ignored: measurement only, the row leaves it out
+  }
+  try {
+    const lock = require('./lib/gateCoverage.js').lockHash(cwd) ?? 'none';
+    out.toolchain = createHash('sha256').update(`${lock}\n${process.version}`).digest('hex').slice(0, 12);
+  } catch {
+    // error-ignored: measurement only, the row leaves it out
+  }
+  return out;
 }
 // Read again after a wait in the gate queue: the run checks the commit that is there when its commands start.
 let START = startState();

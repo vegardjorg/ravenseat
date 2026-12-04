@@ -358,6 +358,10 @@ describe('queue.mjs merge with the base gate', () => {
       .map((l) => JSON.parse(l))
       .at(-1);
     expect(row).toMatchObject({ kind: 'quick', ok: true, clean: true, sha: p.g(['rev-parse', 'queue/H']) });
+    // GF-6 measurement: the tree id from the same rev-parse as the sha, the setup hash and the toolchain.
+    expect(row.tree).toBe(p.g(['rev-parse', 'queue/H^{tree}']));
+    expect(row.setup_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(row.toolchain).toMatch(/^[0-9a-f]{12}$/);
     p.clearSteps();
     const mh = p.run('merge', 'H', '--without-fill');
     expect(mh.code).toBe(0);
