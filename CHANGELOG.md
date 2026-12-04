@@ -3,6 +3,11 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
+## Unreleased
+
+### Added
+- **`ravenseat stats comms [--days n] [--transcript <path>] [--json]` shows per day how the orchestrator writes to you: closing length, early recommendations, non-technical share, re-asks, idle closings and the "as recommended" share; counts only, no text (EM-1).** No setting: read-only, 0 tokens unless run.
+
 ## 0.21.0 (2026-12-04)
 
 **You can step away and come back: `since` and `decide` turn what waits on you into one numbered list you answer in a line, the queue can be drained, a dead agent's work is saved, and a merged task can be undone. A Timeline and `schedule` show what ran and what comes next. Installing is easier to get right (`pin-local`, setup prechecks, a plugin section in doctor), and the guards refuse a call when they crash or time out instead of letting it through.**
