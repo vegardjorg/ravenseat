@@ -976,4 +976,34 @@ describe('pg3: the push-guard gaps left after pg2', () => {
     ])
       stops(c, PS, [GP, TRACK]);
   });
+  it('2: the four older main-session gaps and execFileSync with the push in args on another line', () => {
+    const script = `cat > a.sh <<'${H}'\n${F}\n${H}\n`;
+    for (const c of [
+      `node - <<'${H}'\nrequire('child_process').execSync('${F}')\n${H}`,
+      `${script}bash a.sh`,
+      `${script}source a.sh`,
+      `${script}. ./a.sh`,
+      `node - <<'${H}'\nconst { execFileSync } = require('child_process');\nconst args = ['${P}', '--force', 'origin', 'main'];\nexecFileSync('${G}', args);\n${H}`,
+    ])
+      stops(c, MAIN, [TRACK]);
+    for (const c of [`x=--allow-guard; ${R} merge 3 $x`, `${R} merge 3 $(echo --allow-guard)`]) {
+      expect(answer(c, MAIN), c).toBe('ask');
+      expect(answer(c, PS), c).toBe('ask');
+      expect(answer(c, TRACK), `agent: ${c}`).toBe('deny');
+    }
+  });
+  it('ordinary lines stay free in the main session', () => {
+    for (const c of [
+      `${G} log --oneline -5`,
+      `${G} commit -m "fix the ${P} guard"`,
+      'bash scripts/build.sh',
+      `node - <<'${H}'\nconsole.log([1].${P}(2))\n${H}`,
+      'echo "$( (date) )"',
+      `${R} merge 3`,
+      `for id in 3 4; do ${R} show $id; done`,
+    ])
+      expect(answer(c, MAIN), c).toBe(null);
+    expect(answer('Push-Location src; Pop-Location', PS)).toBe(null);
+    expect(answer('[Diagnostics.Process]::GetCurrentProcess().Id', PS)).toBe(null);
+  });
 });
