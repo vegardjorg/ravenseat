@@ -108,6 +108,14 @@ describe('gateRow', () => {
     expect(String((row.errors as Record<string, string>).b).length).toBeLessThanOrEqual(200);
     expect(TL.gateRow({ kind: 'quick', durationSec: 1, exit: 0, gates: ['a'], errors: { a: 'x' } })).not.toHaveProperty('errors');
   });
+
+  it('keeps tree, setup_hash and toolchain for the reuse measurement (GF-6), and leaves out each one it did not get', () => {
+    const r = { kind: 'quick', durationSec: 1, exit: 0 };
+    const row = TL.gateRow({ ...r, tree: 'abc123', setupHash: 'f00d', toolchain: 'beef' });
+    expect(row).toMatchObject({ tree: 'abc123', setup_hash: 'f00d', toolchain: 'beef' });
+    const bare = TL.gateRow({ ...r, tree: null, setupHash: '', toolchain: undefined });
+    for (const k of ['tree', 'setup_hash', 'toolchain']) expect(bare).not.toHaveProperty(k);
+  });
 });
 
 describe('compaction rows', () => {

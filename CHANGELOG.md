@@ -9,6 +9,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **`ravenseat setup --root .ravenseat` keeps the config, rules, docs and data in one `.ravenseat/` folder (IN-5, opt-in): one lookup decides for every command, hook and reader, the root file wins when both exist, and doctor WARNs then; the guide has a table of what may be git-ignored.** No setting: the layout is where the config file lies.
 - **A fake secret in a test no longer stops the merge at receive: a value that starts with `fake-` in a test path is named (`SECRET (test fake, allowed)`), counted and logged as `secret-test-fake`, for the built-in scan and gitleaks (IN-11).** Setting `secretScan.testPrefix` (default `fake-`, `""` = off).
 - **`ravenseat stats comms [--days n] [--transcript <path>] [--json]` shows per day how the orchestrator writes to you: closing length, early recommendations, non-technical share, re-asks, idle closings and the "as recommended" share; counts only, no text (EM-1).** No setting: read-only, 0 tokens unless run. Reads the transcript as a stream, so a main session of hundreds of MB works.
+- **Gate rows record `tree`, `setup_hash` and `toolchain`, and `ravenseat gates --health` shows how many runs an earlier green run on the same tree would have spared (GF-6 step 1, measurement only).** No setting: it skips nothing and costs 0 tokens.
 
 ### Fixed
 - **A git-ignored or never-committed `CLAUDE.queue.md` is named by its main-tree path first in the mission (IN-5).**

@@ -25,9 +25,13 @@
 //     (`min_free_memory_pct`, else `start_free_memory_pct`) was at least `calmFreePct` (the load guard's "all slots"
 //     level). A high loadNow with a low loadCalm is a busy machine; a high loadCalm is a gate that became slower.
 //     Both are null below MIN_FACTOR_RUNS green timed runs.
+//   - reuse: the GF-6 measurement (lib/gateReuse.js), how many runs an earlier green run on the same tree, setup and
+//     toolchain would have spared. One line; it skips nothing.
 // Pure functions without I/O. Tested in lib/__tests__/gateHealth.test.ts.
 // =============================================================
 'use strict';
+
+const GR = require('./gateReuse.js');
 
 /** Runs before "never red" says anything. */
 const MIN_RUNS = 50;
@@ -134,7 +138,7 @@ function gateHealth(rows, { minRuns = MIN_RUNS, window = WINDOW, recent = RECENT
     })
     .sort((a, b) => (b.p95 ?? -1) - (a.p95 ?? -1) || b.runs - a.runs || a.command.localeCompare(b.command));
   const neverRed = commands.filter((c) => c.runs >= minRuns && c.red === 0 && c.flaky === 0);
-  return { runs, minRuns, commands, neverRed };
+  return { runs, minRuns, commands, neverRed, reuse: GR.gateReuse(rows) };
 }
 
 /** The lines for `ravenseat gates --health`. */
@@ -169,6 +173,7 @@ function healthLines(h) {
         'and see that it goes red.',
     );
   if (!h.neverRed.length) out.push(`No command has gone ${h.minRuns} or more runs without a red one.`);
+  if (h.reuse) out.push(GR.reuseLine(h.reuse));
   return out;
 }
 

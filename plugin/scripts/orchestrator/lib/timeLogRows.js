@@ -76,7 +76,8 @@ function gateAttempt(text, { kind, track = null, branch = null }) {
  * One gate run row (see the header).
  * @param {{ time?: string, track?: string|null, branch?: string|null, kind: string, gates?: string[],
  *   failed?: string[], durationSec: number, exit: number, timedOut?: boolean, attempt?: number, sha?: string,
- *   clean?: boolean, waitSec?: number|null, minFreeMemoryPct?: number|null, flaky?: string[] }} r
+ *   clean?: boolean, tree?: string|null, setupHash?: string|null, toolchain?: string|null, waitSec?: number|null,
+ *   minFreeMemoryPct?: number|null, flaky?: string[] }} r
  */
 function gateRow(r) {
   const row = {
@@ -113,6 +114,12 @@ function gateRow(r) {
   // commit). No decision reads them; the trusted copy is the gate evidence store (lib/gateEvidence.js).
   if (typeof r.sha === 'string' && r.sha) row.sha = r.sha;
   if (typeof r.clean === 'boolean') row.clean = r.clean;
+  // GF-6 measurement (lib/gateReuse.js): git's tree id at the start of the run, the gate setup's hash (the evidence
+  // entry's lib/gateEvidence.js setupHash) and the toolchain (lockfile and node version). With them a reuse rule can be
+  // computed afterwards offline. No decision reads them; each is left out when it could not be read.
+  if (typeof r.tree === 'string' && r.tree) row.tree = r.tree;
+  if (typeof r.setupHash === 'string' && r.setupHash) row.setup_hash = r.setupHash;
+  if (typeof r.toolchain === 'string' && r.toolchain) row.toolchain = r.toolchain;
   // The orchestrator's own run (--evidence from receive and merge, or the main checkout): the claim check at receive
   // (lib/receiveClaims.js) leaves it out, so receive's own gate run never stands behind the track's gates=OK.
   if (r.evidence === true) row.evidence = true;
