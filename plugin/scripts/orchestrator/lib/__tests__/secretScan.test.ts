@@ -14,8 +14,8 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import {
-  addedLines, gitleaksFindings, isEnvFile, isQuietFile, isTestFake, isTestPath, matchLine, question, safeTestPrefix, scanLines, scanPush,
-  scanRange,
+  addedLines, DEADLINE_MS, gitleaksFindings, isEnvFile, isQuietFile, isTestFake, isTestPath, matchLine, question, safeTestPrefix, scanLines,
+  scanPush, scanRange, sortLines,
 } from '../secretScan';
 
 // Fake keys in the providers' formats, joined at run time.
@@ -480,6 +480,32 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
     // A short line with the same fake still passes.
     expect(isTestFake('tests/a.ts', line(FAKE), FAKE_JWT, 'fake-')).toBe(true);
   });
+  // A 4000-char line of `token=a<<<<<<<` repeated, built at run time: every generic match is rejected (no digit) and
+  // its value runs to the end of the line, where the old `<.*>` placeholder part was quadratic on the many `<`.
+  const unit = `token=a${'<'.repeat(7)}`;
+  const slowLine = unit.repeat(Math.ceil(4000 / unit.length)).slice(0, 4000);
+  it('many rejected generic matches on a line are judged fast and fail closed (round 6 M1)', () => {
+    const t0 = Date.now();
+    // Past the retry cap the line counts as a hit, never as clean.
+    expect(matchLine(slowLine, 'src/a.ts')).toBe('generic-secret');
+    expect(isTestFake('src/auth.test.config.js', `x=fake-abc ${slowLine.slice(0, 3980)}`, 'fake-abc', 'fake-')).toBe(false);
+    expect(Date.now() - t0).toBeLessThan(50);
+    // A few rejected words before a real value still find it, and a lone placeholder in angle brackets is still one.
+    expect(matchLine(`token=<your-token-here> password=${GENERIC_VALUE}`, 'src/a.ts')).toBe('generic-secret');
+    expect(matchLine('api_key=<insert-your-key1-here>', 'src/a.ts')).toBe(null);
+  });
+  it('200 slow lines finish inside the deadline or are marked incomplete; sortLines checks it per line (round 6 M1)', () => {
+    const r = repo({ 'src/many.ts': `${Array(200).fill(slowLine).join('\n')}\n` });
+    const t0 = Date.now();
+    const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'fake-' });
+    expect(Date.now() - t0).toBeLessThan(DEADLINE_MS + 1000);
+    expect(out?.incomplete || out?.hits.length).toBeTruthy();
+    // A deadline already passed: nothing judged, and the answer says the scan is incomplete.
+    const lines = [{ file: 'src/a.ts', line: 1, text: `const s = "${STRIPE}";` }];
+    const late = sortLines(lines, 'fake-', Date.now() - 1);
+    expect(late.incomplete).toMatch(/too long/);
+    expect(sortLines(lines, 'fake-').hits.length).toBe(1);
+  }, 30_000);
   it('the gitleaks findings: same rule on the matched secret and its added line, never kept in the answer', () => {
     const secret = `fake-${GENERIC_VALUE}`;
     const c = 'c'.repeat(40);

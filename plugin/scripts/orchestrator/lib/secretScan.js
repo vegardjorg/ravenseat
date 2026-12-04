@@ -45,6 +45,8 @@ const { spawnSync } = require('node:child_process');
  * checks the margin against hooks.json.
  */
 const DEADLINE_MS = 6000;
+/** The answer of a scan out of time (a slow git call or, round 6 M1, the built-in rules on the lines). */
+const tooLong = (ms) => `the scan took too long (it has ${ms / 1000} s in all, so the push guard always answers)`;
 
 /**
  * The built-in patterns: { id, re }. Kept small on purpose; each one is a format a provider issues, so a match is
@@ -75,12 +77,17 @@ const PATTERNS = Object.freeze([
 
 /**
  * The generic rule: a name with password/secret/token/api key (or a cloud key name such as SERVICE_ROLE_KEY,
- * AWS_SECRET_ACCESS_KEY, CLIENT_SECRET) in it, then = or :, then a long value.
+ * AWS_SECRET_ACCESS_KEY, CLIENT_SECRET) in it, then = or :, then a long value. The value is read up to 512 chars (review
+ * round 6 M1): it used to run to the end of the line, so each of many matches on one line cost the whole line again.
+ * A longer value is judged on its first 512 chars, which is enough to see a digit, a letter or a placeholder.
  */
 const GENERIC =
-  /(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key|role[_-]?key|signing[_-]?key|encryption[_-]?key|auth[_-]?key)[A-Za-z0-9_-]*["']?\s*[:=]\s*["']?([^\s"'`,;]{16,})/i;
-/** Values that are references or placeholders, not a secret. */
-const PLACEHOLDER = /^[$%{<]|process\.env|os\.environ|getenv|\(|\{\{|example|changeme|your[_-]|x{6,}|\*{4,}|<.*>/i;
+  /(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key|role[_-]?key|signing[_-]?key|encryption[_-]?key|auth[_-]?key)[A-Za-z0-9_-]*["']?\s*[:=]\s*["']?([^\s"'`,;]{16,512})/i;
+/**
+ * Values that are references or placeholders, not a secret. `<[^<>]*>` (review round 6 M1), not `<.*>`: the old form
+ * tried every `<` and ran to the end of the value from each, so a value with thousands of `<` took hundreds of ms.
+ */
+const PLACEHOLDER = /^[$%{<]|process\.env|os\.environ|getenv|\(|\{\{|example|changeme|your[_-]|x{6,}|\*{4,}|<[^<>]*>/i;
 /** A URI with a user and a password: scheme://user:password@host. Group 1 = user, group 2 = password. */
 const URI_CREDENTIALS = /\b[a-z][a-z0-9+.-]{1,30}:\/\/([^\s:@/"'`]{1,128}):([^\s@/"'`]{1,256})@[A-Za-z0-9[\]._-]+/i;
 /** Passwords in URIs that are local defaults or placeholders, not a secret. */
@@ -265,16 +272,23 @@ function isEnvFile(file) {
 /**
  * The first match of `re` on `s` that `accept` takes, or null (review round 5 M1). Every candidate is tried: the search
  * restarts one character after each rejected match, so a rejected first match (a placeholder, a word with no digit) can
- * never hide a real value later on the line, and a rejected match that swallowed the next name cannot either. Lines
- * reaching here are at most 4000 chars (matchValue's cap), so the restarts stay cheap.
+ * never hide a real value later on the line, and a rejected match that swallowed the next name cannot either.
+ * At most MAX_REJECTED rejected matches per line (review round 6 M1): past that the last one is returned as accepted, so
+ * the line is a hit (fail closed), never clean. Each try costs up to the value's length, and a 4000-char line of
+ * `token=a<<<<<<<` repeated had hundreds of them; 200 such lines ran far past DEADLINE_MS.
+ * Friction: a line with more than 32 rejected `name = value` pairs is asked about (or stops the merge) as any hit does.
+ * Not a setting on purpose: real code has a handful of such pairs per line, and a larger cap only brings back the slow
+ * case.
  */
+const MAX_REJECTED = 32;
 function firstAccepted(re, s, accept) {
   const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+  let rejected = 0;
   for (let i = 0; i < s.length; ) {
     g.lastIndex = i;
     const m = g.exec(s);
     if (!m) return null;
-    if (accept(m)) return m;
+    if (accept(m) || ++rejected > MAX_REJECTED) return m;
     i = m.index + 1;
   }
   return null;
@@ -352,11 +366,15 @@ function scanLines(lines) {
  * scanLines with the test fakes apart: { hits, testFakes }. With no `testPrefix` (or "") every hit is in `hits`.
  * @param {{ file: string, line: number, text: string, commit?: string }[]} lines
  * @param {string} [testPrefix]  secretScan.testPrefix (receive only)
+ * @param {number} [end]  the scan's deadline (Date.now() ms). Checked before each line (review round 6 M1): out of time
+ *   the lines judged so far are kept and `incomplete` says the scan took too long, the same answer as a slow git call.
+ * @param {number} [ms]  the scan's whole limit, named in that answer
  */
-function sortLines(lines, testPrefix) {
+function sortLines(lines, testPrefix, end, ms = DEADLINE_MS) {
   const hits = [];
   const testFakes = [];
   for (const { file, line, text, commit } of lines) {
+    if (typeof end === 'number' && Date.now() > end) return { hits, testFakes, incomplete: tooLong(ms) };
     const m = matchValue(text, file);
     if (!m) continue;
     const hit = commit ? { file, line, rule: m.rule, commit } : { file, line, rule: m.rule };
@@ -531,10 +549,10 @@ function scanRange(o) {
     if (overCap(d.error)) return notScanned('what this push sends is too large to scan');
     if (d.error || d.status !== 0) return notScanned('git could not read the commits');
     // With a testPrefix (receive), the hits it let through are in `testFakes` (file, line, rule, never the value).
-    const answer = ({ hits, testFakes }, scanner) => ({
+    const answer = ({ hits, testFakes, incomplete }, scanner) => ({
       hits,
       scanner,
-      ...(partial ? { incomplete: partial } : {}),
+      ...(partial || incomplete ? { incomplete: incomplete ?? partial } : {}),
       ...(o.testPrefix ? { testFakes } : {}),
     });
     if (!d.stdout.trim()) return answer({ hits: [], testFakes: [] }, 'none');
@@ -542,10 +560,10 @@ function scanRange(o) {
     const lines = addedLines(d.stdout);
     const leaks = left() > 0 ? gitleaks(o.cwd, revs.join(' '), left(), o.testPrefix, lines) : null;
     if (leaks) return answer(leaks, 'gitleaks');
-    return answer(sortLines(lines, o.testPrefix), 'built-in');
+    return answer(sortLines(lines, o.testPrefix, end, limit), 'built-in');
   } catch (e) {
     if (e === outOfTime)
-      return notScanned(`the scan took too long (it has ${limit / 1000} s in all, so the push guard always answers)`);
+      return notScanned(tooLong(limit));
     return notScanned('the scan failed');
   }
 }
@@ -571,7 +589,7 @@ function question(result) {
 }
 
 module.exports = {
-  DEADLINE_MS, PATTERNS, addedLines, scanLines, matchLine, matchValue, isQuietFile, isEnvFile, isTestPath, isTestFake,
+  DEADLINE_MS, PATTERNS, addedLines, scanLines, sortLines, matchLine, matchValue, isQuietFile, isEnvFile, isTestPath, isTestFake,
   safeTestPrefix,
   gitleaksFindings, scanPush, scanRange, question,
 };
