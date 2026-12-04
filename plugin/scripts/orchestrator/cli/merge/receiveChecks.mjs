@@ -231,7 +231,18 @@ export function redOnBaseCheck(o, { branch }) {
 export function receiveSecretScan(branch) {
   if (CONFIG.secretScan?.atReceive !== true) return null;
   const SS = require('./lib/secretScan.js');
-  return SS.scanRange({ cwd: GIT_ROOT, from: `refs/heads/${BASE}`, to: `refs/heads/${branch}`, setup: CONFIG.secretScan });
+  // testPrefix (IN-11, default "fake-", "" = off): the test fakes come back apart (testFakes) and stop nothing.
+  const testPrefix = typeof CONFIG.secretScan?.testPrefix === 'string' ? CONFIG.secretScan.testPrefix : '';
+  return SS.scanRange({ cwd: GIT_ROOT, from: `refs/heads/${BASE}`, to: `refs/heads/${branch}`, setup: CONFIG.secretScan, testPrefix });
+}
+
+/**
+ * The test fakes the scan let through (IN-11): one time log row each (`secret-test-fake`, file:line and the rule,
+ * never the value), like `--allow-secret`'s `secret-overridden`. A pass is never silent: receive prints them too
+ * (secretScanLines).
+ */
+export function logSecretTestFakes(id, scan) {
+  for (const h of scan?.testFakes ?? []) logTime(id, 'secret-test-fake', secretWhere(h));
 }
 
 /** One hit as file:line (rule) in <commit>: never the value. */
@@ -254,6 +265,14 @@ export function secretScanLines(id, scan) {
         `(rewrite the commits that added it), and a real key must be changed. A false alarm: ${CLI} merge ${id} --allow-secret (owner only, logged).`,
     );
   }
+  // The test fakes (IN-11): each named, never the value, then the count for the summary.
+  const fakes = scan.testFakes ?? [];
+  for (const h of fakes) out.push(`SECRET (test fake, allowed): ${secretWhere(h)}`);
+  if (fakes.length)
+    out.push(
+      `${fakes.length} test fake(s) allowed: values with the prefix secretScan.testPrefix in test paths stop nothing; ` +
+        'logged as secret-test-fake. A real key there must still be changed.',
+    );
   return out;
 }
 
