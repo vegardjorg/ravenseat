@@ -160,8 +160,15 @@ const QUEUE_VARIABLES = [
 
 /** IN-5: the one root folder a project may keep Ravenseat's files in (opt-in, `ravenseat setup --root .ravenseat`). */
 const ROOT_FOLDER = '.ravenseat';
-/** The CLAUDE.md lines that import the rules, root layout first, then the folder layout's (setup and doctor read these). */
-const IMPORT_LINES = Object.freeze(['@CLAUDE.queue.md', `@${ROOT_FOLDER}/CLAUDE.queue.md`]);
+/**
+ * The CLAUDE.md line that imports the rules for this project's layout: @CLAUDE.queue.md, or @.ravenseat/CLAUDE.queue.md
+ * (Claude Code resolves it relative to CLAUDE.md). Only this one counts (review L1): the other layout's line loads a
+ * file that is not there, so counting it would hide a missing import. Setup and doctor read it.
+ * @param {string} main the main tree
+ */
+function importLine(main, o = {}) {
+  return `@${path.relative(main, configHome(main, o).rulesFile).split(path.sep).join('/')}`;
+}
 
 /**
  * IN-5 item 6: WHERE the project's Ravenseat files live. The one place that decides; every reader (the config file, the
@@ -239,7 +246,7 @@ module.exports = {
   queueActive,
   configHome,
   ROOT_FOLDER,
-  IMPORT_LINES,
+  importLine,
   cliCommand,
   agentRef,
   bareAgentType,

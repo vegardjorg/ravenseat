@@ -237,9 +237,6 @@ export function copyPairs(target, home = require('./lib/projectRoot.js').configH
   ];
 }
 
-/** The CLAUDE.md lines that import the rules: the root layout's and the folder layout's (IN-5, lib/projectRoot.js). */
-const IMPORT_LINES = require('./lib/projectRoot.js').IMPORT_LINES;
-
 /**
  * IN-5 item 6: the layout this setup run writes. Without --root it is configHome's (an existing folder layout stays a
  * folder layout); --root .ravenseat on a project with no config yet gives the folder layout's paths before its config
@@ -448,11 +445,11 @@ export function setupProject(o) {
   // 5: CLAUDE.md import line. --claude-md local (IN-2b) writes it to CLAUDE.local.md instead, for someone who keeps
   // Ravenseat out of the shared files; either file counts as importing. A setup flag, not a setting.
   // The line points at the rules file where configHome puts it: @CLAUDE.queue.md, or @.ravenseat/CLAUDE.queue.md
-  // (Claude Code resolves it relative to CLAUDE.md). Either line counts as importing.
-  const importLine = `@${rel(home.rulesFile)}`;
+  // (Claude Code resolves it relative to CLAUDE.md). Only that line counts (review L1): the other layout's loads nothing.
+  const importLine = require('./lib/projectRoot.js').importLine(t);
   const imports = (name) => {
     const f = path.join(t, name);
-    return fs.existsSync(f) && fs.readFileSync(f, 'utf8').split(/\r?\n/).some((l) => IMPORT_LINES.includes(l.trim()));
+    return fs.existsSync(f) && fs.readFileSync(f, 'utf8').split(/\r?\n/).some((l) => l.trim() === importLine);
   };
   const importer = ['CLAUDE.md', 'CLAUDE.local.md'].find(imports);
   if (importer) log.notes.push(`${importer}: already imports CLAUDE.queue.md`);

@@ -830,6 +830,14 @@ describe('setup.mjs --root .ravenseat (the one-folder layout)', () => {
     expect(readFileSync(join(target, 'CLAUDE.md'), 'utf8').match(/@/g)).toHaveLength(1);
   });
 
+  it("the root layout's import line does not count in the folder layout: setup adds the folder line (review L1)", () => {
+    setupProject({ target, root: '.ravenseat' });
+    writeFileSync(join(target, 'CLAUDE.md'), '@CLAUDE.queue.md\n');
+    const log = setupProject({ target, claudeMd: true });
+    expect(log.notes.join(' | ')).not.toContain('already imports');
+    expect(readFileSync(join(target, 'CLAUDE.md'), 'utf8')).toContain('@.ravenseat/CLAUDE.queue.md');
+  });
+
   it('an existing root config wins: --root is named as not used and nothing is written under .ravenseat/', () => {
     writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ projectName: 'mine' }));
     const log = setupProject({ target, root: '.ravenseat' });

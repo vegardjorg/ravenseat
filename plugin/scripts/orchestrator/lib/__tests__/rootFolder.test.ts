@@ -124,6 +124,20 @@ describe('docs readers: the catalog, failure classes and rules, the drift copies
     expect(PF.rulesMissing(root)).toEqual({ importer: 'CLAUDE.md' });
   });
 
+  it("only the import line for configHome's rules file counts, never the other layout's (review L1)", () => {
+    // The folder layout imported with the root line loads no file: Claude Code finds no CLAUDE.queue.md at the root.
+    const folder = project('folder');
+    put(folder, 'CLAUDE.md', '@CLAUDE.queue.md\n');
+    put(folder, '.ravenseat/CLAUDE.queue.md', '# Rules without the orchestrator block\n');
+    expect(PF.rulesMissing(folder)).toBeNull();
+    const atRoot = project('root');
+    put(atRoot, 'CLAUDE.md', '@.ravenseat/CLAUDE.queue.md\n');
+    put(atRoot, 'CLAUDE.queue.md', '# Rules without the orchestrator block\n');
+    expect(PF.rulesMissing(atRoot)).toBeNull();
+    put(atRoot, 'CLAUDE.md', '@CLAUDE.queue.md\n');
+    expect(PF.rulesMissing(atRoot)).toEqual({ importer: 'CLAUDE.md' });
+  });
+
   it('the store writes the catalog decisions into the folder layout (catalog accept)', () => {
     /* eslint-disable-next-line @typescript-eslint/no-require-imports */
     const ST = require('../store/index.js');

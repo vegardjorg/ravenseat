@@ -127,10 +127,10 @@ function rulesMissing(target) {
       return null;
     }
   };
-  // Either import line counts (@CLAUDE.queue.md, or @.ravenseat/CLAUDE.queue.md in the folder layout, IN-5); the copy
-  // read is the one configHome names.
-  const lines = require('./projectRoot.js').IMPORT_LINES;
-  const importer = ['CLAUDE.md', 'CLAUDE.local.md'].find((n) => (read(n) ?? '').split(/\r?\n/).some((l) => lines.includes(l.trim())));
+  // Only the import line for configHome's rules file counts (@CLAUDE.queue.md, or @.ravenseat/CLAUDE.queue.md in the
+  // folder layout, IN-5 review L1); the copy read is the one configHome names.
+  const line = require('./projectRoot.js').importLine(target);
+  const importer = ['CLAUDE.md', 'CLAUDE.local.md'].find((n) => (read(n) ?? '').split(/\r?\n/).some((l) => l.trim() === line));
   const copy = importer ? read(copyLayout(target).rules) : null;
   if (copy == null || require('./contextGuard.js').orchestratorRules(copy)) return null;
   return { importer };
