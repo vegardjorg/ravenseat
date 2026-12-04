@@ -120,6 +120,7 @@ Noticed something outside your scope? Run `ravenseat finding "<title>" [--detail
 
 **Client code:** follow the project's architecture rules (see `CLAUDE.md` and `architectureRules` in `queue.config.json`).
 Pure logic goes where it can be unit tested. No secrets or personal data in logs or error messages.
+Fake secrets in tests start with `fake-` (or `secretScan.testPrefix`), only under test folders; a fake JWT also has it in its payload (`sub`: `fake-user`).
 <!-- /class -->
 
 **Gates** (`ravenseat gates`; NEVER write your own check script; one line per gate, and `--log` writes the full
