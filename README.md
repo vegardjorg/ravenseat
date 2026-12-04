@@ -153,6 +153,8 @@ and the settings above, including the `@CLAUDE.queue.md` reference. The hooks re
    Eligible work elsewhere continues. Your answer clears that blocker; the work can resume once its remaining
    dependencies are satisfied. The queue waits only when nothing else can run.
 
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/infographics/ravenseat-workflow-dark.webp"><img src="assets/infographics/ravenseat-workflow.webp" width="900" alt="From queue to push: the owner and the board feed the queue, the orchestrator picks and starts tasks, tracks run in parallel in their own worktrees by risk (checks, receive, review, fix rounds on the same branch), then merge, quick checks on main, full checks and a batch push when the owner says so"></picture></p>
+
 The plan and execution state live outside the conversation. A compaction, restart, or new Claude Code session doesn't
 require you to reconstruct the project from memory. [How the orchestration loop works](plugin/docs/orchestration.md#the-loop).
 
