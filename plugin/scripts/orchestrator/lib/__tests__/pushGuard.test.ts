@@ -675,14 +675,18 @@ describe('pg2: main session false asks narrowed, attacks and agents unchanged', 
   const R4 = `${G} add $NEW && ${G} commit -q -F - -- $NEW $(${G} diff --name-only) 2>/dev/null <<'${H}'\nfeat: owner log\n\nAccept with (\`${R} owner-log accept <id> --by owner\`).\n${H}`;
 
   it('R1: prose and JS .push( away from git, in a line with an unread part, is no question in the main session', () => {
-    for (const c of R1) expect(answer(c, MAIN), c).toBeNull();
+    expect(answer(R1[0], MAIN), R1[0]).toBeNull();
+    // Fix round 2 (fail closed) took R1[1] back: `cat > "$TEMP/…"` is no literal path and `start` runs a command.
+    expect(answer(R1[1], MAIN), R1[1]).toBe('ask unread-push');
     for (const c of R1_TAKEN_BACK) expect(answer(c, MAIN), c).toBe('ask unread-push');
   });
   it('R2: PowerShell expression statements are no hidden program for the PowerShell tool', () => {
     for (const c of R2) expect(answer(c, PS), c).toBeNull();
   });
   it('R3: an override token in another segment, or a file name that only starts with the CLI word, asks no approval', () => {
-    for (const c of R3.slice(0, 3)) expect(answer(c, MAIN), c).toBeNull();
+    for (const c of [R3[0], R3[2]]) expect(answer(c, MAIN), c).toBeNull();
+    // Fix round 2 (fail closed) took R3[1] back: the command word "$E" is a variable, so the line is not fully read.
+    expect(answer(R3[1], MAIN)).toBe('ask override-unread');
     // Fix round 1 (H2) took R3[3] back: the CLI word in a heredoc body (code that may read the token from elsewhere in
     // the line) keeps the token-anywhere rule.
     expect(answer(R3[3], MAIN)).toBe('ask override-unread');
@@ -824,6 +828,57 @@ describe('pg2 fix round 1: the review attacks keep their question in the main se
       `node -e "require('child_process').execSync(require('fs').readFileSync(0,'utf8'),{stdio:'inherit'})" - <<'${H}'\n$G ${P} -f origin main\n${H}`,
     ]) {
       expect(answer(c, MAIN), c).toBe('ask');
+      expect(answer(c, TRACK), `track: ${c}`).toBe('deny');
+    }
+  });
+});
+
+// pg2 fix round 2 (owner decision 04.12, fail closed): the re-review's probes. A narrowing applies only to a line the
+// reading fully saw (SC.fullyRead); a pipe into sh or xargs, Start-Process, a script written to a `$NAME` path and run,
+// a `#` before a heredoc header, or a CLI word held in a variable or a file keeps the a23dc05c answer.
+describe('pg2 fix round 2: a line the reading did not fully see keeps the a23dc05c answer', () => {
+  const G = 'gi' + 't';
+  const P = 'pu' + 'sh';
+  const R = 'raven' + 'seat';
+  const H = 'EO' + 'F';
+  const B = 'g=$(echo Z2l0 | base64 -d)';
+  const pad = ' | tr -s " " | sed -e "s/q/q/" | cat -';
+  const z = 'z'.repeat(45);
+  const MAIN = { mainSession: true, branch: 'main', tool: 'Bash', approvals: { ask: true, boardPort: 2000 } };
+  const PS = { ...MAIN, tool: 'PowerShell' };
+  const TRACK = { agentType: 'track', branch: 'main', tool: 'Bash' };
+  const answer = (c: string, ctx: object) => assess(c, { ...STD, ...ctx })?.decision ?? null;
+  it('runners, pipes into a shell, heredoc tricks and Start-Process still ask for a push', () => {
+    const bash = [
+      `#; node - <<'${H}'\n${B}\n$g ${P} -f origin main\n${H}`,
+      `cat > "$S/a.sh" <<'${H}'\n${B}\n$g ${P} -f origin main\n${H}\nbash "$S/a.sh"`,
+      `echo ${P} -f origin main${pad} | xargs ${G}`,
+      `echo ${P} -f origin main > args.txt; echo padding padding padding padding; xargs -a args.txt ${G}`,
+      `find . -maxdepth 0 -name ${P} -printf "%f -f origin main" | sed s/a/a/ | tr a a | xargs -r ${G}`,
+      `node - <<'${H}'\n${B}\n$g ${P} -f origin main\n${H}`,
+      `printf "%s %s" ${G} "-c x.y=${z} ${P} -f origin main" | sh`,
+      `echo "${G} -c x.y=${z} ${P} -f origin main" | xargs -0 sh -c`,
+    ];
+    for (const c of bash) {
+      expect(answer(c, MAIN), c).toBe('ask');
+      expect(answer(c, TRACK), `track: ${c}`).toBe('deny');
+    }
+    for (const c of [`&{$g} ${P}`, `Start-Process -FilePath ${G} -NoNewWindow -Wait -ArgumentList @('-c','x.y=${z}','${P}','-f')`]) {
+      expect(answer(c, PS), c).toBe('ask');
+      expect(answer(c, { ...TRACK, tool: 'PowerShell' }), `track: ${c}`).toBe('deny');
+    }
+  });
+  it('an override with the CLI word in a variable, a file or text sent to a shell still asks', () => {
+    for (const c of [
+      `$c = '${R}'; $f = '--allow-guard'; & $c merge 3 $f`,
+      `$c = '${R}'\n& $c merge 3 --allow-guard`,
+      `$c = '${R} merge 3'; $f = '--allow-guard'; Start-Process cmd -ArgumentList "/c $c $f"`,
+      `printf '%s ' ${R} merge 3 > c.txt; echo --allow-guard >> c.txt; xargs -a c.txt -0 sh -c`,
+      `printf '%s ' ${R} merge 3 > c.txt; echo --allow-guard >> c.txt; cat c.txt | sh`,
+      `A="${R} merge 3"; B=--allow-guard; echo "$A $B" | sh`,
+    ]) {
+      expect(answer(c, MAIN), c).toBe('ask');
+      expect(answer(c, PS), `ps: ${c}`).toBe('ask');
       expect(answer(c, TRACK), `track: ${c}`).toBe('deny');
     }
   });
