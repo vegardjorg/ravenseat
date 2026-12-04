@@ -223,7 +223,9 @@ Notes on some rows:
 - **RT-27, RT-28 and RT-29** (2026-11-15): doctor names a key in an approved command by file and index, FAIL when git
   tracks the file and WARN when it is only on disk, also in an agent worktree; it checks the project's own
   `.gitignore` with the global one switched off (a test git config of its own); and receive scans the track's commits,
-  so the merge stops on a key until a clean receive or `--allow-secret`. Each guard was removed from the source once
+  so the merge stops on a key until a clean receive or `--allow-secret`. Since IN-11 one pattern does not stop it: a
+  value that starts with `secretScan.testPrefix` (`fake-`) in a test path, with no provider key behind the prefix, is
+  named and logged (`secret-test-fake`) instead. Each guard was removed from the source once
   and its test went red. All three are opt-in (off by default); the tests turn them on, and the default is tested to
   stay quiet (INFO in doctor, no scan at receive). Not covered: a key in a form no pattern knows, and approved commands Claude Code keeps
   outside the project (`~/.claude/settings.json`).

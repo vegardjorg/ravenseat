@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **A fake secret in a test no longer stops the merge at receive: a value that starts with `fake-` in a test path is named (`SECRET (test fake, allowed)`), counted and logged as `secret-test-fake`, for the built-in scan and gitleaks (IN-11).** Setting `secretScan.testPrefix` (default `fake-`, `""` = off).
 - **`pulse-check --until <HH:MM|ISO> [--max-ticks <n>]` gives an away loop an end: past the time or the tick count it prints only `LOOP END: <why>. Stop the recurring check.` (FL-5).** No setting: a flag; ticks in `away-loop.json`.
 - **The context hook tells the orchestrator "The owner is back: stop the away loop now" when the owner writes while a loop runs, and records the loop as ended; the loop's own prompt does not count (FL-5).** No setting: advice only, a line only while a loop runs.
 - **With `awayLoop.offer` on, a leaving phrase gives one question about an away loop with `pulse-check --until <now + awayLoop.maxHours>` (FL-5).** Settings `awayLoop.offer` (off: a loop costs tokens) and `awayLoop.maxHours` (10).
@@ -312,6 +313,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Checks: suggestion groups with one card sit side by side and use the width instead of one narrow column.**
 - **A deleted or concurrent `catalog propose` no longer reuses or shares a D-id, concurrent `catalog accept`s keep every record, and two branches never get the same G-id from `guards add`.**
 ### Hardened
+- **A real provider key behind the test prefix (`fake-` and a cloud access key, a GitHub or chat bot token), or a real key on the same line as a fake, still stops the merge (IN-11).**
 - **`ravenseat finding log` and `finding stages --apply` refuse inside a track worktree, like closing a review item; a track still reports with `ravenseat finding "<title>"`.**
 - **ARCHITECTURE says why the merge state and the findings log stay outside the store journal.**
 - **`catalog accept` writes the record and the decision files in one store transaction, record first, and refuses past a commit that stopped part way.**
