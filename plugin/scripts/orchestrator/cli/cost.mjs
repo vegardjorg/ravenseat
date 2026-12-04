@@ -551,6 +551,42 @@ function cmdCostReads() {
   for (const l of WR.wholeReadLines(rep, label)) console.log(cut(l, WIDTH));
 }
 
+/**
+ * `ravenseat stats comms [--days n] [--transcript <path>] [--json]` (EM-1, lib/commsStats.js): how the orchestrator
+ * writes to the owner, per day, from one session transcript and the decision rows in the time log. Read-only and on
+ * demand (0 tokens unless run), so it has no setting. Default: the project's newest transcript, found as the format
+ * canary finds it (lib/clientCanary.js readLatest); when that is a subagent's file, its main session's file.
+ */
+export function cmdStats() {
+  if (a[1] !== 'comms') die('Use: ravenseat stats comms [--days n] [--transcript <path>] [--json]');
+  const days = a.includes('--days') ? Number(val('--days')) : 7;
+  if (!Number.isInteger(days) || days < 1 || days > 365) die('--days must be a whole number 1-365');
+  // A bare `--transcript` (or one followed by another flag) is a typo, not "use the newest": say so.
+  if (a.includes('--transcript') && !/^[^-]/.test(val('--transcript') ?? ''))
+    die('--transcript needs a path: ravenseat stats comms --transcript <path>');
+  let file = a.includes('--transcript') ? val('--transcript') : TR.newestTranscript(TRANSCRIPTS);
+  if (!a.includes('--transcript') && file) {
+    const session = TR.sessionOfTranscript(file);
+    if (session) file = path.join(TRANSCRIPTS, `${session}.jsonl`);
+  }
+  if (!file) die(`No transcript found in ${TRANSCRIPTS}; pass --transcript <path>.`);
+  const CS = require('./lib/commsStats.js');
+  const now = Date.now();
+  const decisionRows = readTimeLog({ from: now - (days + 1) * 86_400_000 }).filter((r) => r?.event === 'decision');
+  // Streamed line by line (lib/commsStats.js analyzeFile): a main session's transcript can be hundreds of MB.
+  let r;
+  try {
+    r = CS.analyzeFile(file, { now, days, decisionRows });
+  } catch (e) {
+    die(`Cannot read the transcript ${file}: ${e.code ?? e.message}`);
+  }
+  if (a.includes('--json')) console.log(JSON.stringify({ transcript: file, days, ...r }, null, 2));
+  else {
+    for (const l of CS.report(r, { days })) console.log(l);
+    console.log(`Transcript: ${file}`);
+  }
+}
+
 /** `ravenseat calibrate` (the usage is at the top of queue.mjs). */
 export function cmdCalibrate() {
   // ---- The calibration view (lib/costEstimate.js): how far the minute estimates and the cost model are off per class.
