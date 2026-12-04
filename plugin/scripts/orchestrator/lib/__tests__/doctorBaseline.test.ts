@@ -247,6 +247,15 @@ describe('ravenseat doctor: the safety baseline', () => {
     p = project({ config: { dataFolder: 'queue-data' } });
     expect(p.lines('config').filter(leftBehind)).toEqual([]);
   }, 60_000);
+
+  it("catalog: the row names the folder layout's docs folder, not docs/queue/ (IN-5 delta review L3)", () => {
+    const decision = ['---', 'id: D-0001', 'title: One date library', 'status: accepted', 'paths: ["lib/**"]', 'invariant: Dates through one library.', '---', 'Why: one job.', ''].join('\n');
+    const p = project({ loose: { '.ravenseat/queue.config.json': '{}\n', '.ravenseat/queue/catalog/decisions/D-0001-dates.md': decision } });
+    const rows = p.run('--all').checks.filter((c) => c.name === 'catalog');
+    expect(rows).toEqual([expect.objectContaining({ status: 'WARN' })]);
+    expect(rows[0].message).toContain('error(s) in .ravenseat/queue/catalog/:');
+    expect(rows[0].message).not.toContain('docs/queue/');
+  }, 60_000);
 });
 
 // Steps 7, 8 and 9 of plans/innstillinger-vurdering-2026-11-12.md: the doctor row `settings` (every guard weaker than its
