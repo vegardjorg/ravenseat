@@ -240,7 +240,8 @@ describe('every row is complete', () => {
   });
   it('secretScan.testPrefix: an unsafe prefix is named (weakens), by the same rule receive uses (IN-11 review M1)', () => {
     const w = ROWS.find((r) => r.key === 'secretScan.testPrefix')?.weakens;
-    for (const v of [' ', 'e', 'eyJhb', 'fake', 'fa-']) expect(w?.(v, 'fake-'), JSON.stringify(v)).toBe(true);
+    // Provider-looking prefixes (round 2 L1) are unsafe too: a real GitHub, Slack, GitLab or npm token starts with them.
+    for (const v of [' ', 'e', 'eyJhb', 'fake', 'fa-', 'ghp_', 'xoxb-', 'glpat-', 'npm_']) expect(w?.(v, 'fake-'), JSON.stringify(v)).toBe(true);
     for (const v of ['', 'fake-', 'test_', 'dummy_']) expect(w?.(v, 'fake-'), JSON.stringify(v)).toBe(false);
   });
 

@@ -90,7 +90,8 @@ const ROWS = Object.freeze([
     '*.test.*, *.spec.*) does not stop the merge, unless a real provider key follows the prefix. Each one is named and ' +
     'logged. Empty, or a prefix that is not a letter, two or more letters or digits and - or _ ("e", "fake"): off, every hit stops.', {
       // Unsafe = not a letter, two or more letters or digits and - or _ (safeTestPrefix, the rule receive uses): receive
-      // treats such a value as off, so doctor names it rather than letting the owner think it works.
+      // treats such a value as off, so doctor names it rather than letting the owner think it works. The start of a
+      // provider token (`ghp_`, `xoxb-`, `glpat-`, `npm_`) is unsafe too (review round 2 L1, the same function).
       weakens: (v) => typeof v === 'string' && v !== '' && !safeTestPrefix(v),
       protects: 'A real key in a test file passing as a fake because a very short prefix matches it by chance.',
       whyNot: 'A short prefix such as "e" or "eyJhb", or one without - or _, matches the start of many real values; receive treats it as off.',

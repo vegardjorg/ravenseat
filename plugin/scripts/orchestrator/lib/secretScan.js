@@ -136,8 +136,29 @@ const HIGH_CONFIDENCE = PATTERNS.filter((p) => p.id !== 'jwt');
  * settings row's `weakens` in lib/settings/guards.js all use it).
  */
 const SAFE_TEST_PREFIX = /^[A-Za-z][A-Za-z0-9]{2,}[-_]$/;
+/** Fillers for the provider probe below: mixed letters and digits, and hex (some providers issue hex tails). */
+const PROBE_FILLERS = ['a1B2c3D4e5', 'a0b1c2d3e4'];
+const providerPrefixCache = new Map();
+/**
+ * Does a provider key start with `prefix` (review round 2 L1)? `ghp_`, `xoxb-`, `glpat-` and `npm_` fit the safe form,
+ * but a real GitHub, Slack, GitLab or npm token starts with them. Probed: the prefix plus a filler of 1 to 120
+ * characters, tested against every high-confidence pattern. Cached per prefix (a few thousand regex tests once).
+ */
+function providerPrefix(prefix) {
+  if (providerPrefixCache.has(prefix)) return providerPrefixCache.get(prefix);
+  let hit = false;
+  for (const filler of PROBE_FILLERS) {
+    const long = filler.repeat(12);
+    for (let n = 1; n <= 120 && !hit; n++) {
+      const probe = prefix + long.slice(0, n);
+      hit = HIGH_CONFIDENCE.some((p) => p.re.test(probe));
+    }
+  }
+  providerPrefixCache.set(prefix, hit);
+  return hit;
+}
 function safeTestPrefix(prefix) {
-  return typeof prefix === 'string' && SAFE_TEST_PREFIX.test(prefix);
+  return typeof prefix === 'string' && SAFE_TEST_PREFIX.test(prefix) && !providerPrefix(prefix);
 }
 
 /** A test path for the fakes: a __tests__/, tests/, test/ or fixtures/ folder, or a *.test.* or *.spec.* file. Narrower than isQuietFile on purpose. */
@@ -193,7 +214,8 @@ function isTestFake(file, text, value, prefix) {
   let real = false;
   const rest = String(text ?? '').replace(token, (t) => {
     if (t.includes(value)) holds = true;
-    if (HIGH_CONFIDENCE.some((p) => p.re.test(t.slice(prefix.length)))) real = true;
+    // After the prefix, and the whole token with the prefix (review round 2 L1: `dop_v1_...` is a real key as a whole).
+    if (HIGH_CONFIDENCE.some((p) => p.re.test(t.slice(prefix.length)) || p.re.test(t))) real = true;
     if (!jwtsCarry(t.slice(prefix.length), prefix)) real = true;
     return ' '.repeat(t.length);
   });
