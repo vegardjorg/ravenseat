@@ -275,7 +275,9 @@ function firstWordIndex(t) {
  * PowerShell splat (`@args`). Its value is not known here.
  * @param {string} word
  */
-const isBuiltWord = (word) => /\$|^@/.test(String(word ?? ''));
+// `$?` alone is the last exit status (bash: a read-only number; PowerShell: a read-only True/False, as in `if ($?) {…}`):
+// it can never name git, so it is no hidden program. Any other variable still is.
+const isBuiltWord = (word) => String(word ?? '') !== '$?' && /\$|^@/.test(String(word ?? ''));
 
 /** Shells whose -c / -Command / /c argument is a command line of its own. */
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'cmd']);

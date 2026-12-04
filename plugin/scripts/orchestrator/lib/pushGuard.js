@@ -530,7 +530,8 @@ function agentQueueReason(call, where = {}) {
 const choice = (v, list, dflt) => (list.includes(v) ? v : dflt);
 
 /** Does the command line look like a push (git and the word push / send-pack)? Used when it cannot be read. */
-const pushShaped = (command) => /git/i.test(command) && /\bpush\b|send-pack/i.test(command);
+// The push word followed by "-" is PowerShell's Push-Location (04.12), never git's verb (git has no push-* subcommand).
+const pushShaped = (command) => /git/i.test(command) && /\bpush\b(?!-)|send-pack/i.test(command);
 /**
  * The push verb as a word of its own (rest5 fix round 1), for a line whose program is built at run time: at the start, or
  * after a space, a quote, a backtick, = or a separator, and followed by the end, a space, a quote, a backtick or a

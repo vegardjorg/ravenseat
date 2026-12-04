@@ -613,4 +613,21 @@ describe('read-only lines never ask', () => {
     expect(decision('foreach ($f in git push) { Get-Content $f }', { mainSession: true })).not.toBeNull();
     expect(decision('foreach ($f in $x) { & $f push }', { mainSession: true })).not.toBeNull();
   });
+  // 04.12: `git worktree add …; if ($?) { Push-Location …; node …; Pop-Location }` asked in the main session. `$?` (the
+  // exit status, never a program name in bash or PowerShell) was read as a built command word, and PowerShell's
+  // Push-Location matched the push verb.
+  it('PowerShell if ($?) with Push-Location after a git command is no question in the main session', () => {
+    for (const c of [
+      'git worktree add C:\\t\\em2 -b em2 0fc602ee; if ($?) { Push-Location C:\\t\\em2; node prep.mjs em2; Pop-Location }',
+      'git status; if ($?) { node x.mjs }',
+      'git fetch; Push-Location C:\\t; npm test; Pop-Location',
+    ]) {
+      expect(decision(c, { mainSession: true }), c).toBeNull();
+    }
+  });
+  it('a real push next to $? or Push-Location still asks', () => {
+    expect(decision('git commit -m x; if ($?) { git push origin feature }', { mainSession: true })).not.toBeNull();
+    expect(decision('Push-Location C:\\t; git push origin feature; Pop-Location', { mainSession: true })).not.toBeNull();
+    expect(decision('if ($?) { $g push origin feature }', { mainSession: true })).not.toBeNull();
+  });
 });
