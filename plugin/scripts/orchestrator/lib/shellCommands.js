@@ -689,17 +689,32 @@ const RUNS_TEXT_WORD =
 const CALL_OPERATOR = /(?:^|[;\n|{(]|&&)\s*[.&](?=\s|["'$({])/;
 const INTERPRETERS = new Set(['node', 'python', 'python3', 'py', 'bun', 'deno', 'perl', 'ruby', 'php', 'osascript', 'npx', 'pnpx', 'bunx', 'npm', 'pnpm', 'yarn', 'tsx', 'ts-node', 'env', 'sudo', 'doas']);
 const LITERAL_CAT_HEREDOC = /^(?:[^#'"`$\n]*?(?:;|&&)\s*)?cat\s*>\s*([\w./:\\-]+)\s*<<-?\s*(['"])[A-Za-z_][\w-]*\2\s*$/;
+/**
+ * pg2 fix round 3 (M, fail closed): also no pipe into an interpreter (`| node`, `| python` …, which run stdin), no
+ * here-string (`<<<`), no awk with system(, getline or a pipe in its program, no `.` or source at all (a glob or
+ * another case reached the written script), and no glob in a command word; with a written heredoc, no path as a command
+ * word and its path named nowhere else in any case.
+ */
+const STDIN_RUNNERS = new Set([...INTERPRETERS, 'awk', 'gawk', 'mawk', 'nawk', 'osascript', 'jshell', 'irb', 'lua', 'Rscript', 'R', 'tclsh', 'wish', 'expect', 'ssh', 'at', 'batch', 'crontab']);
+const AWK = new Set(['awk', 'gawk', 'mawk', 'nawk']);
+const DOT_SOURCE = /(?:^|[\s;&|({])\.\s+\S/;
 function fullyRead(command, read) {
   const s = String(command || '');
   if (read.unsure.some((x) => !/^a shell keyword the reading does not follow /.test(x))) return false;
   if (read.commands.some((c) => c.opaque || c.built)) return false;
-  if (RUNS_TEXT_WORD.test(s) || CALL_OPERATOR.test(s)) return false;
+  if (RUNS_TEXT_WORD.test(s) || CALL_OPERATOR.test(s) || DOT_SOURCE.test(s) || /<<</.test(s)) return false;
   if (read.commands.some((c) => INTERPRETERS.has(c.word) && c.t.slice(c.i0 + 1).some((x) => /[$`]/.test(x)))) return false;
+  if (read.commands.some((c) => c.afterPipe && STDIN_RUNNERS.has(c.word))) return false;
+  if (read.commands.some((c) => AWK.has(c.word) && c.t.slice(c.i0 + 1).some((x) => /system\s*\(|getline|\|/.test(x)))) return false;
+  if (read.commands.some((c) => /[*?[\]{}]/.test(c.t[c.i0]))) return false;
+  let written = false;
   for (const line of s.split(/\r?\n/)) {
     if (!/(?:^|[^<])<<(?!<)/.test(line)) continue;
     const m = LITERAL_CAT_HEREDOC.exec(line);
-    if (!m || s.split(m[1]).length !== 2) return false;
+    if (!m || s.toLowerCase().split(m[1].toLowerCase()).length !== 2) return false;
+    written = true;
   }
+  if (written && read.commands.some((c) => /[/\\]/.test(c.t[c.i0]) || /[*?[\]]/.test(c.t.slice(c.i0 + 1).join(' ')))) return false;
   return true;
 }
 
