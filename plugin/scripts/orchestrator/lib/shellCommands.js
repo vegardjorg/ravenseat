@@ -660,7 +660,9 @@ function commandList(command, depth = 0, opts = {}) {
 const PS_BUILDS_CODE = /scriptblock|\.invoke|invokescript|invokecommand|newscriptblock|scriptproperty|scriptmethod|add-type|\$executioncontext|[&.]\s*\{/i;
 const PS_LONE_VARIABLE = /^\$[A-Za-z_]\w*(?:\[\d+\]|\.[A-Za-z_]\w*)*$/;
 const PS_LITERAL_ASSIGNMENT = /^\$[A-Za-z_]\w*\s*=\s*(?:-?\d+(?:\.\d+)?|'[^']*'|"(?:[^"$`]|\$(?!\())*"|\$(?:true|false|null))$/i;
-const PS_STRING = /^"[^"]*"$/;
+// pg2 fix round 3 (H): no `$(` in the string. innerSubstitutions does not lift a subexpression with parens of its own
+// (`"$((git push …))"`, `"$(git push origin ('main'))"`, `"$(if (1) { … })"`), so such a string is read strictly.
+const PS_STRING = /^"(?:[^"$]|\$(?!\())*"$/;
 // A foreach header over a range or a plain variable (`foreach ($n in 1..12)`): a list that runs a command stays strict.
 const PS_FOREACH_HEADER = /^\$[A-Za-z_]\w*\s+in\s+(?:\d+\.\.\d+|\$[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)$/i;
 function psExpression(seg) {

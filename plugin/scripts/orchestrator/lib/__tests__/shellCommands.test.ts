@@ -109,9 +109,11 @@ describe('pg2 R2: PowerShell expression statements (commandList opts.powershell)
   const built = (c: string, opts = {}) =>
     SC.commandList(c, 0, opts).commands.filter((x: { built: boolean }) => x.built).map((x: { t: string[]; i0: number }) => x.t[x.i0]);
   it('a variable, a property, a plain assignment and a string statement are no command for PowerShell', () => {
-    const c = '$id=$null; $n; $_.databaseId; "$($_.databaseId) $($_.x)"';
+    const c = '$id=$null; $n; $_.databaseId; "id $id"';
     expect(built(c, { powershell: true })).toEqual([]);
     expect(built(c).length).toBeGreaterThan(0);
+    // pg2 fix round 3: a string with a subexpression is read strictly (its parens are not balanced by the reading).
+    expect(built('"$($_.databaseId) $($_.x)"', { powershell: true }).length).toBeGreaterThan(0);
   });
   it('the call operators, a pipe, an assignment from a command and code built from text stay unread', () => {
     for (const c of ['& $c x', '&$c x', '. $c x', 'Get-Item a | $c', '$x=gi$t status', '$p.Start()', '$s=[scriptblock]::Create($t); $s', 'iex $c']) {

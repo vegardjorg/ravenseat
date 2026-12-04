@@ -681,7 +681,9 @@ describe('pg2: main session false asks narrowed, attacks and agents unchanged', 
     for (const c of R1_TAKEN_BACK) expect(answer(c, MAIN), c).toBe('ask unread-push');
   });
   it('R2: PowerShell expression statements are no hidden program for the PowerShell tool', () => {
-    for (const c of R2) expect(answer(c, PS), c).toBeNull();
+    for (const c of [R2[0], R2[2]]) expect(answer(c, PS), c).toBeNull();
+    // Fix round 3 (fail closed) took R2[1] back: a string statement with `$(` is read strictly.
+    expect(answer(R2[1], PS), R2[1]).toBe('ask unread-push');
   });
   it('R3: an override token in another segment, or a file name that only starts with the CLI word, asks no approval', () => {
     for (const c of [R3[0], R3[2]]) expect(answer(c, MAIN), c).toBeNull();
