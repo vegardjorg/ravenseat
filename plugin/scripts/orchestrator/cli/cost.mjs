@@ -561,6 +561,9 @@ export function cmdStats() {
   if (a[1] !== 'comms') die('Use: ravenseat stats comms [--days n] [--transcript <path>] [--json]');
   const days = a.includes('--days') ? Number(val('--days')) : 7;
   if (!Number.isInteger(days) || days < 1 || days > 365) die('--days must be a whole number 1-365');
+  // A bare `--transcript` (or one followed by another flag) is a typo, not "use the newest": say so.
+  if (a.includes('--transcript') && !/^[^-]/.test(val('--transcript') ?? ''))
+    die('--transcript needs a path: ravenseat stats comms --transcript <path>');
   let file = a.includes('--transcript') ? val('--transcript') : TR.newestTranscript(TRANSCRIPTS);
   if (!a.includes('--transcript') && file) {
     const session = TR.sessionOfTranscript(file);

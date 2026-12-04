@@ -262,10 +262,40 @@ describe('ravenseat stats comms (CLI)', () => {
     QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
     QUEUE_TRANSCRIPTS: transcripts,
   };
-  const run = (...args: string[]) => {
-    const r = spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'queue.mjs'), 'stats', ...args], { encoding: 'utf8', env });
+  const runWith = (over: object, ...args: string[]) => {
+    const r = spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'queue.mjs'), 'stats', ...args], {
+      encoding: 'utf8',
+      env: { ...env, ...over },
+    });
     return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
   };
+  const run = (...args: string[]) => runWith({}, ...args);
+
+  it('when the newest file is a subagent transcript, its main session transcript is read', () => {
+    const dir = path.join(folder, 'with-subagent');
+    const main = path.join(dir, 'sess1.jsonl');
+    const sub = path.join(dir, 'sess1', 'subagents', 'agent-x1.jsonl');
+    fs.mkdirSync(path.dirname(sub), { recursive: true });
+    fs.writeFileSync(main, lines.map((r) => JSON.stringify(r)).join('\n'));
+    fs.writeFileSync(sub, [user(hour(1), 'go'), say(hour(1), 'sub')].map((r) => JSON.stringify(r)).join('\n'));
+    fs.utimesSync(main, new Date(Date.now() - 3_600_000), new Date(Date.now() - 3_600_000));
+    const r = runWith({ QUEUE_TRANSCRIPTS: dir }, 'comms', '--json');
+    expect(r.code, r.error).toBe(0);
+    const j = JSON.parse(r.out);
+    expect(j.transcript).toBe(main);
+    expect(j.total.closings).toBe(2);
+  });
+
+  it('a missing transcripts folder and --transcript with no value give clear errors', () => {
+    const none = runWith({ QUEUE_TRANSCRIPTS: path.join(folder, 'no-such-folder') }, 'comms');
+    expect(none.code).toBe(1);
+    expect(none.error).toMatch(/No transcript found in .*no-such-folder.*--transcript <path>/);
+    for (const args of [['--transcript'], ['--transcript', '--json']]) {
+      const r = run('comms', ...args);
+      expect(r.code).toBe(1);
+      expect(r.error).toMatch(/--transcript needs a path/);
+    }
+  });
 
   it('reads the newest transcript by default, the verdict first, counts only', () => {
     const r = run('comms');
