@@ -6,7 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
-- **Ravenseat's config, rules and docs may live in one `.ravenseat/` folder (IN-5, opt-in): one lookup decides, the root file wins when both exist, and doctor WARNs then.** No setting: the layout is where the config file lies.
+- **`ravenseat setup --root .ravenseat` keeps the config, rules, docs and data in one `.ravenseat/` folder (IN-5, opt-in): one lookup decides for every command, hook and reader, the root file wins when both exist, and doctor WARNs then; the guide has a table of what may be git-ignored.** No setting: the layout is where the config file lies.
 
 ### Fixed
 - **A git-ignored or never-committed `CLAUDE.queue.md` is named by its main-tree path first in the mission (IN-5).**
