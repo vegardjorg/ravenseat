@@ -1007,6 +1007,11 @@ describe('pg3: the push-guard gaps left after pg2', () => {
     for (const c of [`${G} config alias.pp ${P}; ${G} pp -f origin main`, `${G} config alias.pp '!${F}'`, `echo hi #; cat > f <<'${H}'\n${F}\n${H}`])
       stops(c, MAIN, [TRACK]);
   });
+  it('3: two heredocs on one line keep the first one read (pg2 left it open)', () => {
+    const c = `bash <<'B'; cat > x.txt <<'A'\n${F}\nB\nnote\nA`;
+    stops(c, MAIN, [TRACK]);
+    expect(['ask', 'deny'], c).toContain(answer(c, PS));
+  });
   it('ordinary lines stay free in the main session', () => {
     for (const c of [
       `${G} log --oneline -5`,
