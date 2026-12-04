@@ -612,7 +612,8 @@ function promptClasses(classes) {
   const FC = require('../failureClasses.js');
   if (Array.isArray(classes) && classes.length) return classes;
   try {
-    return FC.classesFor(require('../projectRoot.js').roots().tree).classes;
+    // The main tree's classes, also from a worktree (IN-5 item 3: an ignored docs/queue/ is only there).
+    return FC.classesFor(require('../projectRoot.js').roots().main).classes;
   } catch {
     // error-ignored: the core list is the fallback
     return FC.coreClasses();

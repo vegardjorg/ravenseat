@@ -397,8 +397,9 @@ function cmdGuardsAdd() {
     ...(val('--task') != null ? { task: val('--task') } : {}),
     against: { ...from, ...(lesson != null ? { lesson } : {}), ...(signature != null ? { signature } : {}), ...classPart },
   };
-  // The classes of THIS tree (a track's worktree has the same tracked docs/queue/failure-classes.json as the main tree).
-  const { classes } = require('./lib/failureClasses.js').classesFor(ROOT);
+  // The main tree's classes (IN-5 item 3): a git-ignored docs/queue/failure-classes.json is not in a track's worktree,
+  // and a track cannot change it anyway, so main is the truth.
+  const { classes } = require('./lib/failureClasses.js').classesFor(MAIN_TREE);
   const st = store();
   st.withLock(() => {
     const { file, registry, error } = readRegistry(ROOT);
