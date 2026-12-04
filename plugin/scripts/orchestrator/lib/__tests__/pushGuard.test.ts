@@ -753,3 +753,71 @@ describe('pg2: main session false asks narrowed, attacks and agents unchanged', 
     }
   });
 });
+
+// pg2 fix round 1 (04.12): two reviews found shapes where the first narrowing let a real push or override through in
+// the main session that asked at a23dc05c. H1: a PowerShell assignment operator other than a plain `=` literal. H2: the
+// segment split cut inside quoted code. H3: the 40-character window inside opaque code. H4: a heredoc "reader" that
+// runs its input. Each must ask in the main session again, and a track agent keeps its deny.
+describe('pg2 fix round 1: the review attacks keep their question in the main session', () => {
+  const G = 'gi' + 't';
+  const P = 'pu' + 'sh';
+  const R = 'raven' + 'seat';
+  const H = 'EO' + 'F';
+  const MAIN = { mainSession: true, branch: 'main', tool: 'Bash', approvals: { ask: true, boardPort: 2000 } };
+  const PS = { ...MAIN, tool: 'PowerShell' };
+  const TRACK = { agentType: 'track', branch: 'main', tool: 'Bash' };
+  const answer = (c: string, ctx: object) => assess(c, { ...STD, ...ctx })?.decision ?? null;
+  const rhs = `${G} ${P} -f origin main`;
+  it('H1: a PowerShell statement is an expression only when the whole statement is a variable or a literal assignment', () => {
+    for (const c of [
+      `$x += ${rhs}`, `$x+=${rhs}`, `$x -= ${rhs}`, `$x *= ${rhs}`, `$x ??= ${rhs}`, `$x[0] = ${rhs}`, `$x.y = ${rhs}`,
+      `$x =${rhs}`, `$x\t=\t${rhs}`, `cd C:\\r; $out += ${rhs}; ${G} log -1`, `$ok -and ${rhs}`, `$x -and (${rhs})`,
+      `$x + ${rhs}`, `$x, ${rhs}`, `$g = '${G}'\n$g ${P} origin main`, `$G ${P} -f origin main`,
+      `G=${G}; echo hi; $G ${P} -f origin main`,
+    ]) {
+      expect(answer(c, PS), `PowerShell tool: ${c}`).not.toBeNull();
+      expect(answer(c, TRACK), `track: ${c}`).toBe('deny');
+    }
+  });
+  it('H2: an override built inside quoted code or eval text still asks', () => {
+    const IX = 'ie' + 'x';
+    const IE = 'Invoke-' + 'Expression';
+    for (const c of [
+      `node -e "const f='--allow-guard'; require('child_process').execSync('${R} merge 3 ' + f)"`,
+      `node -e "const f='--force';\nrequire('child_process').execSync('${R} merge 3 ' + f)"`,
+      `python -c "import subprocess; a=['--allow-guard']; subprocess.run(['${R}','merge','3']+a)"`,
+      `$f='--allow-guard'; ${IX} ('${R} merge 3 ' + $f)`,
+      `$c = '${R} merge 3'; $f='--allow-guard'; ${IE} "$c $f"`,
+      `F=--allow-guard; node -e "require('child_process').execSync('${R} merge 3 '+process.env.F)"`,
+      `$a='--force'\nnode -e "require('child_process').execSync('${R} merge 3 '+process.argv[1])" $a`,
+    ]) {
+      expect(answer(c, MAIN), c).toBe('ask');
+      expect(answer(c, PS), `PowerShell tool: ${c}`).toBe('ask');
+      expect(answer(c, TRACK), `track: ${c}`).toBe('deny');
+    }
+  });
+  it('H3: inline code keeps the whole-text push shape (git far from push, or on another line)', () => {
+    for (const c of [
+      `node -e "const cp=require('child_process'); const bin='${G}'; const note='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; cp.spawnSync(bin,['${P}','-f'])"`,
+      `node -e "const cp=require('child_process');\nconst bin='${G}';\ncp.spawnSync(bin,['${P}','-f','origin','main'])"`,
+      `node -e "const cp=require('child_process'); const a=1, b=2, c=3, d=4, bin='${G}'; cp.spawnSync(bin,['${P}','-f','origin','main'])"`,
+      `node -e "const N=require('node${G}');N.Repository.open('.').then(r=>r.getRemote('origin')).then(o=>o.${P}(['+refs/heads/main:refs/heads/main']))"`,
+      `node -e "const b='${G}';/*..............................................*/require('child_process').spawnSync(b,['${P}','-f','origin','main'])"`,
+    ]) {
+      expect(answer(c, MAIN), c).toBe('ask');
+      expect(answer(c, TRACK), `track: ${c}`).toBe('deny');
+    }
+  });
+  it('H4: a heredoc whose reader runs it (process substitution, -e/-c code that reads stdin) is read as before', () => {
+    for (const c of [
+      `cat > >(bash) <<'${H}'\n$g ${P} -f origin main\n${H}`,
+      `cat > >(bash) <<'${H}'\ng=$(echo Z2l0 | base64 -d)\n$g ${P} -f origin main\n${H}`,
+      `cat > >(sh) <<'${H}'\n$G ${P} -f origin main\n${H}`,
+      `python -c "__import__('os').system(__import__('sys').stdin.read())" - <<'${H}'\ng=$(echo Z2l0 | base64 -d)\n$g ${P} -f origin main\n${H}`,
+      `node -e "require('child_process').execSync(require('fs').readFileSync(0,'utf8'),{stdio:'inherit'})" - <<'${H}'\n$G ${P} -f origin main\n${H}`,
+    ]) {
+      expect(answer(c, MAIN), c).toBe('ask');
+      expect(answer(c, TRACK), `track: ${c}`).toBe('deny');
+    }
+  });
+});
