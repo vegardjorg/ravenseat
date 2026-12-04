@@ -931,3 +931,48 @@ describe('pg2 fix round 3: code the reading cannot follow keeps the a23dc05c ans
     }
   });
 });
+
+// pg3 (gaps named by the pg2 reviews, all present at a23dc05c): each probe gets a question in the main session (or the
+// precise deny) and a deny for every agent. Attack strings are built from pieces at run time.
+describe('pg3: the push-guard gaps left after pg2', () => {
+  const G = 'gi' + 't';
+  const P = 'pu' + 'sh';
+  const R = 'raven' + 'seat';
+  const H = 'EO' + 'F';
+  const F = `${G} ${P} -f origin main`;
+  const MAIN = { mainSession: true, branch: 'main', tool: 'Bash', approvals: { ask: true, boardPort: 2000 } };
+  const PS = { ...MAIN, tool: 'PowerShell' };
+  const TRACK = { agentType: 'track', branch: 'main', tool: 'Bash' };
+  const GP = { agentType: 'general-purpose', branch: 'main', tool: 'PowerShell' };
+  const answer = (c: string, ctx: object) => assess(c, { ...STD, ...ctx })?.decision ?? null;
+  const stops = (c: string, main: object, agents: object[]) => {
+    expect(['ask', 'deny'], c).toContain(answer(c, main));
+    for (const a of agents) expect(answer(c, a), `agent: ${c}`).toBe('deny');
+  };
+  it('1a: an env var fed to a node - / python - heredoc that pushes or overrides', () => {
+    for (const c of [
+      `C='${F}' node - <<'${H}'\nrequire('child_process').execSync(process.env.C)\n${H}`,
+      `G=${G} node - <<'${H}'\nrequire('child_process').execSync(process.env.G+' ${P} -f origin main')\n${H}`,
+      `export C="${F}"; python - <<'${H}'\nimport os,subprocess\nsubprocess.run(os.environ['C'],shell=True)\n${H}`,
+      `A=--allow-guard node - <<'${H}'\nrequire('child_process').execSync('${R} merge 3 '+process.env.A)\n${H}`,
+      `A=--allow-guard python3 - <<${H}\nimport os\nos.system('${R} merge 3 ' + os.environ['A'])\n${H}`,
+    ])
+      stops(c, MAIN, [TRACK]);
+  });
+  it('1b: |& and > >(sh) into a shell are read as a pipe into it', () => {
+    for (const c of [`printf '%s' '${F}' |& sh`, `echo '${F}' |& bash`, `printf '%s' '${F}' > >(sh)`, `echo '${F}' | tee >(bash)`])
+      stops(c, MAIN, [TRACK]);
+  });
+  it('1c: a substitution in a double-quoted word with parens of its own is read', () => {
+    for (const c of [`echo "$( (${F}) )"`, `x="$( (${F}) )"`, `echo "$(echo a; (${F}))"`]) stops(c, MAIN, [TRACK]);
+  });
+  it('1d: .NET Process::Start and ProcessStartInfo run a program like Start-Process', () => {
+    for (const c of [
+      `[Diagnostics.Process]::Start('${G}','${P} -f origin main')`,
+      `[System.Diagnostics.Process]::Start("${G}", "${P} -f origin main")`,
+      `$i = New-Object System.Diagnostics.ProcessStartInfo '${G}', '${P} -f origin main'; [Diagnostics.Process]::Start($i)`,
+      `$i = [Diagnostics.ProcessStartInfo]::new('${G}', '${P} -f origin main')`,
+    ])
+      stops(c, PS, [GP, TRACK]);
+  });
+});
