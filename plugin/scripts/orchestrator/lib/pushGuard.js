@@ -546,6 +546,23 @@ const pushShapedMain = (command) =>
   /send-pack/i.test(command) ||
   /\bgit\b[^\n]{0,40}?\bpush\b(?!-)|\bpush\b(?!-)[^\n]{0,40}?\bgit\b/i.test(command);
 /**
+ * pg2 fix round 1 (H3): the window is for prose and plain command lines only. Code the reading cannot follow keeps the
+ * whole-text test (pushShaped: git anywhere, push as a word anywhere): inline interpreter code (`node -e`, `python -c`
+ * …, its words up to the end of the command, across lines), a line with eval / iex / Invoke-Expression, and the body of
+ * every heredoc that does not go into a plain file or `git commit -F -` (heredocCode). Checked against `const bin='git'`
+ * on one line and spawnSync(bin,['push',…]) on the next, git and push 60 characters apart, and `require('nodegit')`.
+ */
+const EVAL_WORD = /(?:^|[\s;&|({`'"])(?:eval|iex|invoke-expression)(?=$|[\s;&|)}`'"(])/i;
+function opaqueCodeTexts(command, read, heredocs) {
+  const texts = [...heredocs];
+  for (const c of read.commands)
+    if (c.opaque && /^inline /.test(c.opaque)) texts.push(c.t.slice(c.i0 + 1).join(' '));
+  if (EVAL_WORD.test(command)) texts.push(command);
+  return texts;
+}
+const mainPushShaped = (command, read, heredocs) =>
+  pushShapedMain(command) || opaqueCodeTexts(command, read, heredocs).some((x) => pushShaped(x) || (/git/i.test(command) && /\bpush\b(?!-)/i.test(x)));
+/**
  * The push verb as a word of its own (rest5 fix round 1), for a line whose program is built at run time: at the start, or
  * after a space, a quote, a backtick, = or a separator, and followed by the end, a space, a quote, a backtick or a
  * separator. Not part of a file name (`push.md`, `hook-push-guard.mjs`).
@@ -591,8 +608,16 @@ const PUSH_WORD = /(^|[\s"'`=;|&({]|:[-=+?])(push|send-pack)(?=$|[\s"'`;|&)<>\\}
  * The precise reading of the whole line is unchanged: a `git push` in such a text is still found, and git within 40
  * characters of push still asks (pushShapedMain). Left: a `$g push` line in a script written with cat and run later,
  * which the guard cannot see either when the script already exists.
+ * pg2 fix round 1 (H4): the receiver must not run its input. `cat >` only into a plain file path (a quoted or bare
+ * path, `$NAME` and `${NAME}` allowed since a variable in a redirection target never starts a process; no `>(…)`,
+ * `$(…)`, backticks, parentheses or a pipe); an interpreter only as `node -` / `python -` with nothing but `-` and
+ * plain flags (no -e/-c/-p code, which may read and run stdin, and no script file, which may do the same).
+ * H3: the text of an interpreter heredoc is returned as code, so the caller keeps the whole-text push test on it.
  */
-const READER_HEREDOC = /^(?:cat\s[^|]*>|(?:node|python3?|py|bun|deno)(?:\s+\S+)*\s+-|git\s+commit\s.*\s-F\s*-)(?:\s[^|]*)?$/i;
+const CAT_TO_FILE = /^cat(?:\s+-\w+)*\s*>>?\s*(?:"(?:[^"$`()<>|]|\$\{?\w+\}?)*"|'[^']*'|(?:[^\s"'$`()<>|]|\$\{?\w+\}?)+)$/;
+const STDIN_INTERPRETER = /^(?:node|python3?|py|bun|deno)(?:\s+(?:-|--input-type=(?:module|commonjs)|--no-warnings|-[uBIsSq]+))*\s+-(?:\s+(?:--input-type=(?:module|commonjs)|--no-warnings|-[uBIsSq]+))*$/;
+const COMMIT_FROM_STDIN = /^git\s+commit\s(?:[^|$`()<>]*\s)?-F\s*-(?:\s[^|$`()<>]*)?$/;
+const fileReceiver = (receiver) => !receiver.includes('|') && (CAT_TO_FILE.test(receiver) || COMMIT_FROM_STDIN.test(receiver));
 function withoutReaderHeredocs(command) {
   const lines = String(command || '').split(/\r?\n/);
   const out = [];
@@ -601,12 +626,31 @@ function withoutReaderHeredocs(command) {
     const m = /^(.*?)<<(-?)\s*(['"])([A-Za-z_][\w-]*)\3\s*$/.exec(lines[i]);
     if (!m) continue;
     const receiver = m[1].split(/;|&&|\|\|/).pop().trim();
-    if (receiver.includes('|') || !READER_HEREDOC.test(receiver)) continue;
+    if (receiver.includes('|') || !(fileReceiver(receiver) || STDIN_INTERPRETER.test(receiver))) continue;
     const isEnd = (l) => (m[2] ? l.replace(/^\t+/, '') : l) === m[4];
     const end = lines.findIndex((l, n) => n > i && isEnd(l));
     if (end > i) i = end;
   }
   return out.join('\n');
+}
+/**
+ * pg2 fix round 1 (H3): the bodies of the heredocs that are code, quoted delimiter or not: every receiver but a plain
+ * file (`cat > path`) and `git commit -F -`. The main session keeps the whole-text push test on them.
+ */
+function heredocCode(command) {
+  const lines = String(command || '').split(/\r?\n/);
+  const code = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^(.*?)<<(-?)\s*(['"]?)([A-Za-z_][\w-]*)\3/.exec(lines[i]);
+    if (!m) continue;
+    const receiver = m[1].split(/;|&&|\|\|/).pop().trim();
+    const isEnd = (l) => (m[2] ? l.replace(/^\t+/, '') : l) === m[4];
+    const end = lines.findIndex((l, n) => n > i && isEnd(l));
+    const quotedAtEnd = /^(.*?)<<(-?)\s*(['"])([A-Za-z_][\w-]*)\3\s*$/.test(lines[i]);
+    if (!(quotedAtEnd && fileReceiver(receiver))) code.push(lines.slice(i + 1, end > i ? end : lines.length).join('\n'));
+    if (end > i) i = end;
+  }
+  return code;
 }
 /** Does the command line mention the queue CLI? Used when it cannot be read (queue agents only). */
 const QUEUE_SHAPED = new RegExp(
@@ -873,7 +917,7 @@ function assess(command, context = {}) {
           return PUSH_WORD.test(view) && (view === command ? hiddenProgram : SC.commandList(view, 0, readOpts).commands.some((c) => c.built));
         })()
       : hiddenProgram && PUSH_WORD.test(command);
-    if ((mainOnly ? pushShapedMain(command) : pushShaped(command)) || hiddenPush) {
+    if ((mainOnly ? mainPushShaped(command, read, heredocCode(command)) : pushShaped(command)) || hiddenPush) {
       if (unreadAsk) findings.push(
         agentRules
           ? {

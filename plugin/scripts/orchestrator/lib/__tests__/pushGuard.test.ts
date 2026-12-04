@@ -651,10 +651,14 @@ describe('pg2: main session false asks narrowed, attacks and agents unchanged', 
     return a ? `${a.decision} ${a.rule}` : null;
   };
   const R1 = [
-    `cd /c/r && ${G} log -1; node - <<'${H}'\nconst out=[];out.${P}(1);\nconsole.log(\`n=\${out.length}\`)\n${H}`,
-    `cd /c/r/plugin && node -e "const f='board.css';const out=[];out.${P}(f)"\ncat > notes.md <<'${H}'\nRun ${G} status first.\n${H}`,
     `${G} commit -q -m "docs: hook failure has two levels (internal error fails open, a crashed ${P} or write guard blocks)" -- a.md; for f in x y; do grep -rln "$f" lib; done`,
     `cat > "$TEMP/cl.md" <<'${H}'\n## 0.8.30\nEvery ${P} now waits for CI.\nA project without ${G} gets a clear stop.\n${H}\nfor f in a b; do wc -l "$f"; done; start x`,
+  ];
+  // Fix round 1 (H3) took these back: a push word in code the reading cannot follow (node -e, a node - heredoc) with
+  // git anywhere in the line asks again, since the git word may reach the code through a variable, a file or argv.
+  const R1_TAKEN_BACK = [
+    `cd /c/r && ${G} log -1; node - <<'${H}'\nconst out=[];out.${P}(1);\nconsole.log(\`n=\${out.length}\`)\n${H}`,
+    `cd /c/r/plugin && node -e "const f='board.css';const out=[];out.${P}(f)"\ncat > notes.md <<'${H}'\nRun ${G} status first.\n${H}`,
     `cd /c/r && node - <<'${H}'\nconst rows=[];for (const f of files) rows.${P}(f);\nconsole.log(\`\${rows.length} rows\`);\n${H}\n${G} diff --stat`,
   ];
   const R2 = [
@@ -672,6 +676,7 @@ describe('pg2: main session false asks narrowed, attacks and agents unchanged', 
 
   it('R1: prose and JS .push( away from git, in a line with an unread part, is no question in the main session', () => {
     for (const c of R1) expect(answer(c, MAIN), c).toBeNull();
+    for (const c of R1_TAKEN_BACK) expect(answer(c, MAIN), c).toBe('ask unread-push');
   });
   it('R2: PowerShell expression statements are no hidden program for the PowerShell tool', () => {
     for (const c of R2) expect(answer(c, PS), c).toBeNull();
@@ -683,7 +688,7 @@ describe('pg2: main session false asks narrowed, attacks and agents unchanged', 
     expect(answer(R4, MAIN)).toBe('ask override-by-owner');
   });
   it("a track agent keeps exactly today's answers for every R1-R4 example", () => {
-    for (const c of [...R1, ...R2]) expect(answer(c, TRACK), c).toBe('deny unread-push');
+    for (const c of [...R1, ...R1_TAKEN_BACK, ...R2]) expect(answer(c, TRACK), c).toBe('deny unread-push');
     for (const c of R2) expect(answer(c, { ...TRACK, tool: 'PowerShell' }), c).toBe('deny unread-push');
     expect(answer(R3[0], TRACK)).toBe('deny queue-command');
     expect(answer(R3[1], TRACK)).toBe('deny unread-queue');
@@ -802,8 +807,7 @@ describe('pg2 fix round 1: the review attacks keep their question in the main se
       `node -e "const cp=require('child_process');\nconst bin='${G}';\ncp.spawnSync(bin,['${P}','-f','origin','main'])"`,
       `node -e "const cp=require('child_process'); const a=1, b=2, c=3, d=4, bin='${G}'; cp.spawnSync(bin,['${P}','-f','origin','main'])"`,
       `node -e "const N=require('node${G}');N.Repository.open('.').then(r=>r.getRemote('origin')).then(o=>o.${P}(['+refs/heads/main:refs/heads/main']))"`,
-      `node -e "const b='${G}';/*..............................................*/require('child_process').spawnSync(b,['${P}','-f','origin','main'])"`,
-    ]) {
+      `node -e "const b='${G}';/*..............................................*/require('child_process').spawnSync(b,['${P}','-f','origin','main'])"`,    ]) {
       expect(answer(c, MAIN), c).toBe('ask');
       expect(answer(c, TRACK), `track: ${c}`).toBe('deny');
     }
