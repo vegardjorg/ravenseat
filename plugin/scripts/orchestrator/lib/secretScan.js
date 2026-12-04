@@ -26,7 +26,8 @@
 // would otherwise copy the secret around).
 //
 // Config: secretScan { enabled, maxBytes, timeoutMs, atReceive, allowlist } in queue.config.json (lib/queueConfig.js);
-// atReceive and allowlist are off by default (lib/optInChecks.js).
+// atReceive and allowlist are off by default (lib/optInChecks.js). testPrefix (IN-11, receive only): the test fakes
+// let through, see isTestFake below.
 // QUEUE_SECRET_SCANNER=builtin skips gitleaks (tests).
 //
 // Used by: hook-push-guard.mjs (secretQuestion -> scanPush), `ravenseat receive` (scanRange on the track's own commits,
@@ -116,6 +117,48 @@ function isQuietFile(file) {
   );
 }
 
+// ---- Test fakes (IN-11): the fixed prefix under test paths, at receive only ------------------------------------------
+// WHY: a test of token handling (does the token leak?) needs a token-like value, and each such hit stopped the merge
+// until the owner ran `merge --allow-secret`. The owner chose one fixed pattern instead: a value that starts with
+// secretScan.testPrefix (default `fake-`) in a test path passes at receive, logged every time.
+// Friction note: this removes a stop that today needs the owner each time. On by default because the owner chose it;
+// it lets through only the fixed prefix in test paths, a real provider key behind the prefix still stops, and every pass
+// is a SECRET (test fake, allowed) line and a time log row (cli/merge/receiveChecks.mjs). "" turns it off.
+// The push check never passes testPrefix, so it asks on these as before.
+
+/** The provider patterns that are a real key whatever stands before them. Not jwt: a JWT is a format, and tests sign their own. */
+const HIGH_CONFIDENCE = PATTERNS.filter((p) => p.id !== 'jwt');
+
+/** A test path for the fakes: a __tests__/, tests/, test/ or fixtures/ folder, or a *.test.* or *.spec.* file. Narrower than isQuietFile on purpose. */
+function isTestPath(file) {
+  const f = String(file || '').replace(/\\/g, '/');
+  return /(^|\/)(__tests__|tests|test|fixtures)\//.test(f) || /\.(test|spec)\./.test(f.split('/').pop());
+}
+
+/**
+ * Is a hit a test fake? All of: `prefix` is a non-empty string, the file is a test path, the matched `value` sits in a
+ * token that starts with the prefix, no token with the prefix holds a high-confidence provider key, and no provider
+ * pattern matches what is left of `text` once those tokens are blanked (a real key next to the fake still stops).
+ * The value is read in memory only; nothing here prints or returns it.
+ * @param {string} file  the file of the hit
+ * @param {string} text  the line (or, for gitleaks, the matched secret itself)
+ * @param {string} value  the matched value
+ * @param {string} prefix  secretScan.testPrefix
+ */
+function isTestFake(file, text, value, prefix) {
+  if (typeof prefix !== 'string' || prefix === '' || !value || !isTestPath(file)) return false;
+  const esc = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const token = new RegExp(`(?<![A-Za-z0-9_-])${esc}[^\\s"'\`,;()<>{}\\[\\]]*`, 'g');
+  let holds = false;
+  let real = false;
+  const rest = String(text ?? '').replace(token, (t) => {
+    if (t.includes(value)) holds = true;
+    if (HIGH_CONFIDENCE.some((p) => p.re.test(t.slice(prefix.length)))) real = true;
+    return ' '.repeat(t.length);
+  });
+  return holds && !real && !PATTERNS.some((p) => p.re.test(rest));
+}
+
 /** A `.env` style file: .env, .env.local, .env.production ... (not the example, sample or template ones). */
 function isEnvFile(file) {
   const base = String(file || '').replace(/\\/g, '/').split('/').pop();
@@ -185,12 +228,24 @@ function addedLines(diff) {
  * @param {{ file: string, line: number, text: string, commit?: string }[]} lines
  */
 function scanLines(lines) {
+  return sortLines(lines).hits;
+}
+
+/**
+ * scanLines with the test fakes apart: { hits, testFakes }. With no `testPrefix` (or "") every hit is in `hits`.
+ * @param {{ file: string, line: number, text: string, commit?: string }[]} lines
+ * @param {string} [testPrefix]  secretScan.testPrefix (receive only)
+ */
+function sortLines(lines, testPrefix) {
   const hits = [];
+  const testFakes = [];
   for (const { file, line, text, commit } of lines) {
-    const rule = matchLine(text, file);
-    if (rule) hits.push(commit ? { file, line, rule, commit } : { file, line, rule });
+    const m = matchValue(text, file);
+    if (!m) continue;
+    const hit = commit ? { file, line, rule: m.rule, commit } : { file, line, rule: m.rule };
+    (isTestFake(file, text, m.value, testPrefix) ? testFakes : hits).push(hit);
   }
-  return hits;
+  return { hits, testFakes };
 }
 
 /**
@@ -231,22 +286,49 @@ function matchValue(text, file = '') {
 }
 
 /**
- * gitleaks on the range, or null when it is not there or did not give a clean answer (then the built-in scan runs).
- * Exit 0 = no leaks, exit 1 = leaks (JSON report on stdout), anything else = a problem.
+ * gitleaks' JSON report as { hits, testFakes }: file, line and rule only, never the secret. A finding is a test fake by
+ * isTestFake on its matched secret (`Secret`) and its line, looked up in the added lines the scan already read (gitleaks'
+ * report has no line text), so the same rule holds as for the built-in scan. A finding whose line is not found, or a
+ * redacted report (no value), is never a fake.
+ * @param {object[]} report  gitleaks' findings
+ * @param {string} [testPrefix]  secretScan.testPrefix (receive only)
+ * @param {{ file: string, line: number, text: string, commit?: string }[]} [lines]  addedLines of the same range
  */
-function gitleaks(cwd, range, timeoutMs) {
+function gitleaksFindings(report, testPrefix, lines = []) {
+  const hits = [];
+  const testFakes = [];
+  const textOf = (f, file, line) =>
+    lines.find((l) => l.file === file && l.line === line && (!l.commit || !f.Commit || String(f.Commit).startsWith(l.commit)))?.text;
+  for (const f of report) {
+    const hit = { file: String(f.File ?? '?'), line: Number(f.StartLine) || 0, rule: String(f.RuleID ?? 'gitleaks') };
+    const secret = typeof f.Secret === 'string' ? f.Secret : '';
+    const fake = testPrefix ? isTestFake(hit.file, textOf(f, hit.file, hit.line), secret, testPrefix) : false;
+    (fake ? testFakes : hits).push(hit);
+  }
+  return { hits, testFakes };
+}
+
+/**
+ * gitleaks on the range as { hits, testFakes }, or null when it is not there or did not give a clean answer (then the
+ * built-in scan runs). Exit 0 = no leaks, exit 1 = leaks (JSON report on stdout), anything else = a problem.
+ * With a `testPrefix` (receive only) gitleaks runs without --redact, so the matched secret can be checked for the
+ * prefix: the report goes to a pipe into this process only (stderr is ignored, nothing is printed or written), and
+ * gitleaksFindings keeps file, line and rule. Without it (the push check) the report stays redacted, as before.
+ */
+function gitleaks(cwd, range, timeoutMs, testPrefix, lines) {
   if (process.env.QUEUE_SECRET_SCANNER === 'builtin') return null;
+  const withValue = typeof testPrefix === 'string' && testPrefix !== '';
   try {
     const r = spawnSync(
       'gitleaks',
-      ['git', '--no-banner', '--redact', '--log-level', 'error', '--report-format', 'json', '--report-path', '-', `--log-opts=${range}`, '.'],
+      ['git', '--no-banner', ...(withValue ? [] : ['--redact']), '--log-level', 'error', '--report-format', 'json', '--report-path', '-', `--log-opts=${range}`, '.'],
       { cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
     );
     if (r.error || (r.status !== 0 && r.status !== 1)) return null;
-    if (r.status === 0) return [];
+    if (r.status === 0) return { hits: [], testFakes: [] };
     const report = JSON.parse(r.stdout || '[]');
     if (!Array.isArray(report)) return null;
-    return report.map((f) => ({ file: String(f.File ?? '?'), line: Number(f.StartLine) || 0, rule: String(f.RuleID ?? 'gitleaks') }));
+    return gitleaksFindings(report, testPrefix, lines);
   } catch {
     return null;
   }
@@ -278,8 +360,9 @@ function scanPush(o) {
  * the cap, a timeout, any error). With `remote` a missing `from` is a first push: `to` minus all the remote has.
  * The whole scan stops at DEADLINE_MS (or a shorter `deadlineMs`): no call gets more time than is left, and one that
  * would start with none left, or that runs out, makes the scan incomplete ('the scan took too long').
+ * `testPrefix` (receive only, secretScan.testPrefix): the test fakes go to `testFakes` instead of `hits` (isTestFake).
  * @param {{ cwd: string, from: string, to: string, remote?: string, setup?: { maxBytes?: number, timeoutMs?: number },
- *   deadlineMs?: number }} o
+ *   deadlineMs?: number, testPrefix?: string }} o
  */
 function scanRange(o) {
   const maxBytes = Number(o.setup?.maxBytes) > 0 ? Number(o.setup.maxBytes) : 2_000_000;
@@ -327,12 +410,19 @@ function scanRange(o) {
     }
     if (overCap(d.error)) return notScanned('what this push sends is too large to scan');
     if (d.error || d.status !== 0) return notScanned('git could not read the commits');
-    const answer = (hits, scanner) => (partial ? { hits, scanner, incomplete: partial } : { hits, scanner });
-    if (!d.stdout.trim()) return answer([], 'none');
+    // With a testPrefix (receive), the hits it let through are in `testFakes` (file, line, rule, never the value).
+    const answer = ({ hits, testFakes }, scanner) => ({
+      hits,
+      scanner,
+      ...(partial ? { incomplete: partial } : {}),
+      ...(o.testPrefix ? { testFakes } : {}),
+    });
+    if (!d.stdout.trim()) return answer({ hits: [], testFakes: [] }, 'none');
     // gitleaks only with time left; out of time or too slow it gives null, and the built-in scan (in process) runs.
-    const leaks = left() > 0 ? gitleaks(o.cwd, revs.join(' '), left()) : null;
+    const lines = addedLines(d.stdout);
+    const leaks = left() > 0 ? gitleaks(o.cwd, revs.join(' '), left(), o.testPrefix, lines) : null;
     if (leaks) return answer(leaks, 'gitleaks');
-    return answer(scanLines(addedLines(d.stdout)), 'built-in');
+    return answer(sortLines(lines, o.testPrefix), 'built-in');
   } catch (e) {
     if (e === outOfTime)
       return notScanned(`the scan took too long (it has ${limit / 1000} s in all, so the push guard always answers)`);
@@ -360,4 +450,7 @@ function question(result) {
   );
 }
 
-module.exports = { DEADLINE_MS, PATTERNS, addedLines, scanLines, matchLine, matchValue, isQuietFile, isEnvFile, scanPush, scanRange, question };
+module.exports = {
+  DEADLINE_MS, PATTERNS, addedLines, scanLines, matchLine, matchValue, isQuietFile, isEnvFile, isTestPath, isTestFake,
+  gitleaksFindings, scanPush, scanRange, question,
+};

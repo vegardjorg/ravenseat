@@ -13,7 +13,9 @@ import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { addedLines, isEnvFile, isQuietFile, question, scanLines, scanPush, scanRange } from '../secretScan';
+import {
+  addedLines, gitleaksFindings, isEnvFile, isQuietFile, isTestFake, isTestPath, question, scanLines, scanPush, scanRange,
+} from '../secretScan';
 
 // Fake keys in the providers' formats, joined at run time.
 const AWS = ['AK', 'IA', 'QX7TFAKE', 'KEY4PUSH'].join('');
@@ -278,6 +280,96 @@ describe('scanPush (temporary repos)', () => {
       expect(out?.scanner).toBe('gitleaks');
       expect(out?.hits.length).toBeGreaterThan(0);
       expect(question(out)).not.toContain('MIIEowIBAAKCAQEA');
+    } finally {
+      process.env.QUEUE_SECRET_SCANNER = prev;
+    }
+  }, 30_000);
+});
+
+describe('test fakes (IN-11): the fixed prefix under test paths is let through at receive, and named', () => {
+  const FAKE = `fake-${JWT}`;
+  const line = (v: string) => `export const token = "${v}";\n`;
+  const sorted = (xs: { file: string }[] | undefined) => (xs ?? []).map((h) => h.file).sort();
+  it('test paths: __tests__/, tests/, test/, fixtures/ folders and *.test.* / *.spec.* files', () => {
+    for (const f of ['a/__tests__/x.ts', 'tests/x.ts', 'test/x.py', 'lib/fixtures/x.json', 'src/x.test.ts', 'src/x.spec.js'])
+      expect(isTestPath(f), f).toBe(true);
+    for (const f of ['src/x.ts', 'testing/x.ts', 'src/contest/x.ts', 'docs/test.md', 'src/latest.ts']) expect(isTestPath(f), f).toBe(false);
+  });
+  it('a fake under __tests__/ passes; the same value in src/, a value without the prefix, and fake- before a provider key stop', () => {
+    const r = repo({
+      'lib/__tests__/token.test.ts': line(FAKE),
+      'src/token.ts': line(FAKE),
+      'tests/plain.ts': line(JWT),
+      'tests/aws.ts': line(`fake-${AWS}`),
+      'test/gh.ts': line(`fake-${GH}`),
+      // A real key on the same line as a fake still stops.
+      'fixtures/both.ts': `const a = "${FAKE}", b = "${JWT}";\n`,
+    });
+    const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'fake-' });
+    expect(sorted(out?.testFakes)).toEqual(['lib/__tests__/token.test.ts']);
+    expect(out?.testFakes?.[0]).toMatchObject({ line: 1, rule: 'jwt' });
+    expect(sorted(out?.hits)).toEqual(['fixtures/both.ts', 'src/token.ts', 'test/gh.ts', 'tests/aws.ts', 'tests/plain.ts']);
+    expect(JSON.stringify(out)).not.toContain(JWT);
+    // "" turns the allowlist off, and without the option (the push check) nothing changes.
+    for (const testPrefix of ['', undefined]) {
+      const off = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix });
+      expect(off?.hits.length).toBe(6);
+      expect(off?.testFakes ?? []).toEqual([]);
+    }
+  });
+  it('isTestFake: the token must start with the prefix (not merely contain it), any configured prefix works', () => {
+    expect(isTestFake('tests/a.ts', line(FAKE), JWT, 'fake-')).toBe(true);
+    expect(isTestFake('tests/a.ts', line(`notfake-${JWT}`), JWT, 'fake-')).toBe(false);
+    expect(isTestFake('tests/a.ts', line(`dummy_${JWT}`), JWT, 'dummy_')).toBe(true);
+    expect(isTestFake('tests/a.ts', line(FAKE), JWT, 'dummy_')).toBe(false);
+    expect(isTestFake('tests/a.ts', line(FAKE), JWT, 42 as unknown as string)).toBe(false);
+  });
+  it('the gitleaks findings: same rule on the matched secret and its added line, never kept in the answer', () => {
+    const secret = `fake-${GENERIC_VALUE}`;
+    const c = 'c'.repeat(40);
+    const report = [
+      { File: 'lib/__tests__/a.test.ts', StartLine: 3, RuleID: 'generic-api-key', Secret: secret, Commit: c },
+      { File: 'tests/j.ts', StartLine: 1, RuleID: 'jwt', Secret: JWT },
+      { File: 'src/a.ts', StartLine: 4, RuleID: 'generic-api-key', Secret: secret },
+      { File: 'tests/b.ts', StartLine: 5, RuleID: 'generic-api-key', Secret: GENERIC_VALUE },
+      { File: 'tests/c.ts', StartLine: 6, RuleID: 'github-pat', Secret: GH },
+      { File: 'tests/d.ts', StartLine: 7, RuleID: 'generic-api-key', Secret: 'REDACTED' },
+      // No added line found for it: never a fake.
+      { File: 'tests/e.ts', StartLine: 9, RuleID: 'generic-api-key', Secret: secret },
+    ];
+    const lines = [
+      { file: 'lib/__tests__/a.test.ts', line: 3, text: line(secret), commit: 'ccccccc' },
+      { file: 'tests/j.ts', line: 1, text: line(FAKE) },
+      { file: 'src/a.ts', line: 4, text: line(secret) },
+      { file: 'tests/b.ts', line: 5, text: line(GENERIC_VALUE) },
+      { file: 'tests/c.ts', line: 6, text: line(`fake-${GH}`) },
+      { file: 'tests/d.ts', line: 7, text: line(secret) },
+    ];
+    const on = gitleaksFindings(report, 'fake-', lines);
+    expect(on.testFakes).toEqual([
+      { file: 'lib/__tests__/a.test.ts', line: 3, rule: 'generic-api-key' },
+      { file: 'tests/j.ts', line: 1, rule: 'jwt' },
+    ]);
+    expect(on.hits.map((h) => h.file)).toEqual(['src/a.ts', 'tests/b.ts', 'tests/c.ts', 'tests/d.ts', 'tests/e.ts']);
+    expect(JSON.stringify(on)).not.toContain(GENERIC_VALUE);
+    expect(JSON.stringify(on)).not.toContain(GH);
+    // Another commit's line at the same place does not count.
+    expect(gitleaksFindings(report.slice(0, 1), 'fake-', [{ ...lines[0], commit: 'ddddddd' }]).hits.length).toBe(1);
+    const off = gitleaksFindings(report, '', lines);
+    expect(off.hits.length).toBe(7);
+    expect(off.testFakes).toEqual([]);
+  });
+  const hasGitleaks = spawnSync('gitleaks', ['version'], { stdio: 'ignore' }).status === 0;
+  it.skipIf(!hasGitleaks)('with gitleaks on PATH: the fake in a test passes, the same value in src/ stops, nothing shows the value', () => {
+    const r = repo({ 'lib/__tests__/a.test.ts': line(FAKE), 'src/a.ts': line(FAKE) });
+    const prev = process.env.QUEUE_SECRET_SCANNER;
+    delete process.env.QUEUE_SECRET_SCANNER;
+    try {
+      const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'fake-', setup: { timeoutMs: 15000 } });
+      expect(out?.scanner).toBe('gitleaks');
+      expect(sorted(out?.hits)).toEqual(['src/a.ts']);
+      expect(sorted(out?.testFakes)).toEqual(['lib/__tests__/a.test.ts']);
+      expect(JSON.stringify(out)).not.toContain(JWT);
     } finally {
       process.env.QUEUE_SECRET_SCANNER = prev;
     }
