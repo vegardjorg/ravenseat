@@ -135,6 +135,18 @@ describe('a migration from a task that does not own it stops the merge (NESTE 5)
   });
 });
 
+// IN-5 item 6: the opt-in .ravenseat/ folder layout has the same protection as the root files and docs/queue/catalog/.
+describe('protected paths: the .ravenseat/ folder layout', () => {
+  it('the config and the rules in .ravenseat/ are on the floor, as at the root', () => {
+    for (const p of ['.ravenseat/queue.config.json', '.ravenseat/CLAUDE.queue.md']) expect(isProtected(p, []), p).toBe(true);
+  });
+  it('the catalog in .ravenseat/queue/catalog/ is on the default list, as docs/queue/catalog/', () => {
+    expect(isProtected('docs/queue/catalog/decisions/D-0001-x.md')).toBe(true);
+    expect(isProtected('.ravenseat/queue/catalog/decisions/D-0001-x.md')).toBe(true);
+    expect(STANDARD.protectedPaths).toContain('.ravenseat/queue/catalog/');
+  });
+});
+
 describe('protected paths (the default list)', () => {
   it('recognises hooks, settings, agents, skills, orchestrator scripts, the queue config and package files', () => {
     for (const p of [

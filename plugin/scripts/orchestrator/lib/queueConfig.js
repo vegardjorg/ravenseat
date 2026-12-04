@@ -625,6 +625,9 @@ const STANDARD = Object.freeze({
     // The project catalog (lib/catalog.js): the design choices a track works under; a track that could edit one could
     // loosen the rule it breaks (owner decision 16.11, the scope drift plan question 7).
     'docs/queue/catalog/',
+    // The same catalog in the opt-in one-folder layout (IN-5, lib/projectRoot.js configHome). The config and the rules
+    // there are covered by the bare names above and on the floor (lib/mergeGuard.js CORE_PROTECTED).
+    '.ravenseat/queue/catalog/',
     'package.json',
     'package-lock.json',
     // Every common lockfile: a changed lockfile changes what the main tree installs.
