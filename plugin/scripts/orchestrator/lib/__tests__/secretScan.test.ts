@@ -506,6 +506,24 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
     expect(late.incomplete).toMatch(/too long/);
     expect(sortLines(lines, 'fake-').hits.length).toBe(1);
   }, 30_000);
+  it('a key NAME that starts with the prefix is not blanked, so a real value after it stops (round 6 L1)', () => {
+    const f = 'src/auth.test.config.js';
+    const real = GENERIC_VALUE.split('').reverse().join('');
+    const fake = 'fake-a1b2c3d4e5f6g7h8';
+    const cases = [`{"token":"${fake}","fake-api-key":"${real}"}`, `token=${fake} # fake-x_api_key=${real}`, `token: ${fake} fake-api-key: ${real}`];
+    for (const text of cases) {
+      const v = fake;
+      expect(isTestFake(f, text, v, 'fake-'), text.slice(0, 12)).toBe(false);
+      const r = repo({ [f]: `${text}\n` });
+      const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'fake-' });
+      expect(sorted(out?.hits), text.slice(0, 12)).toEqual([f]);
+      expect(out?.testFakes, text.slice(0, 12)).toEqual([]);
+    }
+    // The fakes still pass, also under a name with the prefix, and a fake JSON pair.
+    expect(isTestFake(f, `{"token":"${fake}","fake-api-key":"fake-${real}"}`, fake, 'fake-')).toBe(true);
+    expect(isTestFake(f, `{"fake-api-key":"${fake}"}`, fake, 'fake-')).toBe(true);
+    expect(isTestFake(f, `secret_token="fake-${real}"`, `fake-${real}`, 'fake-')).toBe(true);
+  });
   it('the gitleaks findings: same rule on the matched secret and its added line, never kept in the answer', () => {
     const secret = `fake-${GENERIC_VALUE}`;
     const c = 'c'.repeat(40);

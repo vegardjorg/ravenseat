@@ -247,7 +247,14 @@ function isTestFake(file, text, value, prefix) {
   const token = new RegExp(`(?<![A-Za-z0-9_-])${esc}[^\\s"'\`,;()<>{}\\[\\]&=:]*`, 'g');
   let holds = false;
   let real = false;
-  const rest = String(text ?? '').replace(token, (t) => {
+  const rest = String(text ?? '').replace(token, (t, at, all) => {
+    // A key NAME that starts with the prefix (review round 6 L1: `"fake-api-key":"<real>"`, `fake-x_api_key=<real>`)
+    // is kept: blanking it also blanked the name the rest-of-line check needs to see the real value after it. A name is
+    // a token followed by an optional quote and then : or =. Only fake VALUES are blanked.
+    if (/^["']?\s*[:=]/.test(all.slice(at + t.length, at + t.length + 16))) {
+      if (holdsReal(t, file)) real = true;
+      return t;
+    }
     if (t.includes(value)) holds = true;
     // The whole token, prefix included (review round 2 L1: `dop_v1_...` is a real key as a whole), through the same check
     // as the rest of the line (round 4 M1). Only the approved fake JWT is cut out: its header and payload are blanked,
