@@ -125,6 +125,11 @@ function isQuietFile(file) {
 // it lets through only the fixed prefix in test paths, a real provider key behind the prefix still stops, and every pass
 // is a SECRET (test fake, allowed) line and a time log row (cli/merge/receiveChecks.mjs). "" turns it off.
 // The push check never passes testPrefix, so it asks on these as before.
+// Limits (review round 4 L1), known and accepted:
+//   - With gitleaks, a provider key gitleaks knows but the built-in list (PATTERNS) does not, for example a Shopify
+//     `shpat_` token, passes when it stands behind the prefix: isTestFake checks the token with the built-in rules only.
+//   - A quiet test path (isQuietFile: a `__tests__/` folder, a `*.test.*` file) gets no built-in generic, URI or `.env`
+//     hit at all, in the scan or in the rest-of-line check here; only the provider patterns and JWTs run there.
 
 /** The provider patterns that are a real key whatever stands before them. Not jwt: a JWT is a format, and tests sign their own. */
 const HIGH_CONFIDENCE = PATTERNS.filter((p) => p.id !== 'jwt');
