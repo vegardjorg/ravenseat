@@ -236,6 +236,17 @@ describe('ravenseat doctor: the safety baseline', () => {
     expect(fc[0].message).toMatch(/focus\.continueWhenEmpty is string, expected boolean/);
     expect(fc[1]).toMatchObject({ status: 'WARN', message: 'unknown key(s) ignored: focus.continueWhenEmty' });
   }, 60_000);
+
+  it('config: an unset timeLog after dataFolder moved WARNs while the old time log is still there (IN-5 delta review L2)', () => {
+    // Doctor passes the main tree, so the old scripts/.queue/times.jsonl on disk is seen; without it there is no row.
+    const leftBehind = (c: Check) => c.status === 'WARN' && /old time log scripts\/\.queue\/times\.jsonl still exists/.test(c.message);
+    let p = project({ config: { dataFolder: 'queue-data' }, loose: { 'scripts/.queue/times.jsonl': '{}\n' } });
+    const hit = p.lines('config').filter(leftBehind);
+    expect(hit).toHaveLength(1);
+    expect(hit[0].fix).toContain('queue-data/times.jsonl');
+    p = project({ config: { dataFolder: 'queue-data' } });
+    expect(p.lines('config').filter(leftBehind)).toEqual([]);
+  }, 60_000);
 });
 
 // Steps 7, 8 and 9 of plans/innstillinger-vurdering-2026-11-12.md: the doctor row `settings` (every guard weaker than its
