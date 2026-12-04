@@ -992,6 +992,21 @@ describe('pg3: the push-guard gaps left after pg2', () => {
       expect(answer(c, TRACK), `agent: ${c}`).toBe('deny');
     }
   });
+  it('3: the LOW main-session gaps (Unicode quotes, %VAR% words, a push alias, a # before a heredoc)', () => {
+    const q = (a: number) => String.fromCharCode(a);
+    for (const c of [
+      `Write-Output "x${q(0x201d)}; ${F}; Write-Output ${q(0x201c)}y"`,
+      `[Environment]::SetEnvironmentVariable('P','${P}'); ${G} --% %P% -f origin main`,
+      `set A=${P}& cmd /c "${G} %A% -f origin main"`,
+      `cmd /c "set G=${G}& %G% ${P} -f origin main"`,
+    ]) {
+      expect(['ask', 'deny'], c).toContain(answer(c, PS));
+      expect(['ask', 'deny'], c).toContain(answer(c, MAIN));
+      expect(answer(c, GP), `agent: ${c}`).toBe('deny');
+    }
+    for (const c of [`${G} config alias.pp ${P}; ${G} pp -f origin main`, `${G} config alias.pp '!${F}'`, `echo hi #; cat > f <<'${H}'\n${F}\n${H}`])
+      stops(c, MAIN, [TRACK]);
+  });
   it('ordinary lines stay free in the main session', () => {
     for (const c of [
       `${G} log --oneline -5`,
@@ -1001,6 +1016,9 @@ describe('pg3: the push-guard gaps left after pg2', () => {
       'echo "$( (date) )"',
       `${R} merge 3`,
       `for id in 3 4; do ${R} show $id; done`,
+      `${G} config alias.st status`,
+      `echo "it${String.fromCharCode(0x2019)}s done" # note`,
+      'echo %PATH%',
     ])
       expect(answer(c, MAIN), c).toBe(null);
     expect(answer('Push-Location src; Pop-Location', PS)).toBe(null);
