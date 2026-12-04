@@ -104,7 +104,11 @@ function segments(command, escapes = false) {
       if (s[i + 1] === '|') {
         i++;
         cut(false);
-      } else cut(true);
+      } else {
+        // pg3: bash's `|&` pipes stdout and stderr into the next command, so it is a pipe too (`… |& sh`).
+        if (s[i + 1] === '&') i++;
+        cut(true);
+      }
       continue;
     }
     if (c === '&') {
@@ -310,6 +314,10 @@ const OPAQUE_RUNNERS = new Set([
   'ii',
   'runas',
 ]);
+/** .NET's process start in PowerShell (pg3): `[…Process]::Start(`, `::new(` and any ProcessStartInfo. */
+const PROCESS_START = /\[[\w.]*\bprocess\]::(start|new)\b|processstartinfo/i;
+/** A heredoc on the line (`<<EOF`, `<<-'X'`), not a here-string (`<<<`). */
+const HEREDOC_INTO = /(?:^|[^<])<<-?(?!<)\s*['"]?[A-Za-z_]/;
 /** Interpreters and the flags that give them inline code. */
 const INLINE_CODE = {
   node: /^(-e|-p|--eval|--print|-pe)$/,
@@ -417,6 +425,9 @@ function innerCommand(t, i0, afterPipe) {
     return rest.length ? { text: rest.join(' ') } : null;
   }
   if (OPAQUE_RUNNERS.has(word)) return { opaque: `${raw} runs a command built at run time` };
+  // pg3: .NET's process start is Start-Process by another name (`[Diagnostics.Process]::Start('git', '…')`,
+  // `[System.Diagnostics.Process]::Start(…)`, a ProcessStartInfo): its program and arguments are text.
+  if (t.some((x) => PROCESS_START.test(x))) return { opaque: '.NET Process start runs a command built at run time' };
   if (word === 'find' && t.some((x, k) => k > i0 && /^-(exec|execdir|ok|okdir)$/.test(x)))
     return { opaque: 'find -exec runs a command per file' };
   const inline = INLINE_CODE[word];
@@ -483,11 +494,20 @@ function execEnvAssignment(t) {
 }
 
 /** The commands inside `$( … )` and backticks in a (double-quoted) word: they run before the outer command. */
-function innerSubstitutions(word) {
+// pg3: the `)` that closes `$(` is found with nesting (closingParen), so `"$( (git push …) )"` is read; before, a
+// substitution with parens of its own was skipped. With no closing paren the rest of the word is read (fail closed).
+function innerSubstitutions(word, backticks = true) {
   const out = [];
   const w = String(word || '');
-  for (const m of w.matchAll(/\$\(([^()]*)\)/g)) if (m[1].trim()) out.push(m[1]);
-  for (const m of w.matchAll(/`([^`]*)`/g)) if (m[1].trim()) out.push(m[1]);
+  for (let at = w.indexOf('$('); at >= 0; at = w.indexOf('$(', at + 2)) {
+    const end = closingParen(w, at + 1);
+    // `$(( … ))` is arithmetic and runs nothing itself; a `$(` inside it is still found by the scan.
+    if (end > 0 && w[at + 2] === '(' && closingParen(w, at + 2) === end - 1) continue;
+    const inner = end > 0 ? w.slice(at + 2, end) : w.slice(at + 2);
+    if (inner.trim()) out.push(inner);
+    if (end > 0) at = end - 1;
+  }
+  if (backticks) for (const m of w.matchAll(/`([^`]*)`/g)) if (m[1].trim()) out.push(m[1]);
   return out;
 }
 
@@ -594,7 +614,9 @@ function liftSubstitutions(s, escapes = false) {
       const open = c === '$' || processSubstitution ? i + 1 : i;
       const end = closingParen(s, open);
       if (end > 0) {
-        inners.push(s.slice(open + 1, end));
+        // pg3: an output process substitution (`> >(sh)`, `tee >(bash)`) reads the outer command's output, so its first
+        // command comes after a pipe (a leading `|` marks it: `>(sh)` is a pipe into a shell, which is opaque).
+        inners.push((c === '>' ? '| ' : '') + s.slice(open + 1, end));
         text += SUBSTITUTION_WORD;
         i = end;
         continue;
@@ -773,16 +795,28 @@ function readCommands(command, depth, escapes, ps = false) {
     const env = execEnvAssignment(t);
     if (env) out.unsure.push(env);
     const i0 = firstWordIndex(t);
-    if (i0 >= t.length) continue;
+    // $( ) and backticks inside double quotes run too (outside quotes segments() has already split them off); a
+    // single-quoted word is literal in bash, so it is skipped.
+    // pg3: a double-quoted string after `name=` (`x="$( … )"`, `--message="$( … )"`) is one word, so its substitution
+    // is read whole, and a segment that is only an assignment (no command word) has its `$( … )` read too (not its
+    // backticks: markdown in a Python heredoc's string is no command, and a replay showed such false reads).
+    const quotedSubstitutions = (backticks = true) => {
+      for (const raw of seg.text.match(/(?:[\w-]+=)?"[^"]*"|'[^']*'|\S+/g) || [])
+        if (!raw.startsWith("'")) for (const s of innerSubstitutions(raw, backticks)) nested(s, true);
+    };
+    if (i0 >= t.length) {
+      quotedSubstitutions(false);
+      continue;
+    }
     // A shell keyword whose words are no command the reading follows (`for x in …`, `select …`): unread.
     if (UNREAD_KEYWORDS.has(t[i0]) && t.length > i0 + 1) {
       out.unsure.push(`a shell keyword the reading does not follow (${t[i0]})`);
       continue;
     }
-    // $( ) and backticks inside double quotes run too (outside quotes segments() has already split them off); a
-    // single-quoted word is literal in bash, so it is skipped.
-    for (const raw of seg.text.match(/"[^"]*"|'[^']*'|\S+/g) || [])
-      if (!raw.startsWith("'")) for (const s of innerSubstitutions(raw)) nested(s, true);
+    quotedSubstitutions();
+    // pg3: PowerShell's exit status compared (`if ($LASTEXITCODE -eq 0)`, now read inside `"$(…)"`) is a number test
+    // that runs nothing; its parenthesized parts are segments of their own and are read.
+    if (/^\$(\?|lastexitcode)$/i.test(t[i0]) && /^-(eq|ne|gt|ge|lt|le)$/i.test(t[i0 + 1] ?? '')) continue;
     // pg2 R2: a PowerShell expression statement runs nothing (psExpression); its substitutions were read just above.
     if (ps && psExpression(seg)) continue;
     const inner = innerCommand(t, i0, seg.afterPipe);
@@ -790,13 +824,19 @@ function readCommands(command, depth, escapes, ps = false) {
       nested(inner.text);
       continue;
     }
+    // pg3: a heredoc into an interpreter (`node - <<'EOF'`, `python3 - <<EOF`, ssh, awk …) is code the reading cannot
+    // follow, as inline -e/-c code is: an env var or argv can carry git or the push into it (`C='git push …' node -`).
+    // Friction: such a line now asks (main session) or is denied (agents) when it also has git and the push word, or
+    // the CLI word and an override token, anywhere in it; a heredoc into node with neither stays free.
+    const word = commandWord(t[i0]);
+    const heredocCode = !inner?.opaque && STDIN_RUNNERS.has(word) && HEREDOC_INTO.test(seg.text);
     // built: the command word is only known at run time (a variable or substitution in it), see isBuiltWord.
     out.commands.push({
       t,
       i0,
-      word: commandWord(t[i0]),
+      word,
       afterPipe: seg.afterPipe,
-      opaque: inner?.opaque ?? null,
+      opaque: inner?.opaque ?? (heredocCode ? `a heredoc into ${t[i0]} runs its text as code` : null),
       built: isBuiltWord(t[i0]),
     });
   }

@@ -910,7 +910,8 @@ describe('pg2 fix round 3: code the reading cannot follow keeps the a23dc05c ans
       `"$(if (1) { ${G} ${P} -f origin main })"`,
       `$a\n"$((${G} ${P} -f origin main))"`,
     ]) {
-      expect(answer(c, PS), c).toBe('ask');
+      // pg3: the nested-paren substitution is now read, so the precise force-push deny may come first.
+      expect(['ask', 'deny'], c).toContain(answer(c, PS));
       expect(answer(c, { ...TRACK, tool: 'PowerShell' }), `track: ${c}`).toBe('deny');
     }
   });
