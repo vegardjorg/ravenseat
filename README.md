@@ -413,9 +413,7 @@ npm run test:changed    # only the tests your change can reach; run it before ea
 
 ## License
 
-MIT. See [LICENSE](LICENSE). The helper agents `reviewer-design`, `reviewer-tests`, `reviewer-gap` and
-`reviewer-docs` are adapted from [testdouble/han](https://github.com/testdouble/han) (MIT, Copyright 2026 Test
-Double, Inc.); the license text is in [NOTICE](NOTICE).
+MIT. See [LICENSE](LICENSE). Third-party material and credits are in [NOTICE](NOTICE).
 
 ## The idea behind the name
 
