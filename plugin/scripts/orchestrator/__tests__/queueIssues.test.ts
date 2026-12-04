@@ -409,7 +409,9 @@ describe('the merge commit of a linked task', () => {
 
   it('adds "Refs: #12" for an issue in the origin repo, never Closes', () => {
     const { r, message } = mergeRepo({}, { repo: 'acme/tool', number: 12 });
-    expect(r.status, r.stderr).toBe(0);
+    // Both streams: merge-track gives most of its refusals on stdout, and a CI run (04.12) failed here with an empty
+    // stderr, so the reason was lost.
+    expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
     expect(message).toMatch(/^Merge branch 'queue\/A'/);
     expect(message).toMatch(/\n\nRefs: #12$/);
     expect(message).not.toMatch(/Closes|Fixes/i);
