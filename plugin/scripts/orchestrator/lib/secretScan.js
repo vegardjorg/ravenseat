@@ -251,7 +251,12 @@ function isTestFake(file, text, value, prefix) {
     // A key NAME that starts with the prefix (review round 6 L1: `"fake-api-key":"<real>"`, `fake-x_api_key=<real>`)
     // is kept: blanking it also blanked the name the rest-of-line check needs to see the real value after it. A name is
     // a token followed by an optional quote and then : or =. Only fake VALUES are blanked.
-    if (/^["']?\s*[:=]/.test(all.slice(at + t.length, at + t.length + 16))) {
+    // Sticky from the end of the token, not a 16-character window (round 6 delta L1: a long run of spaces or tabs
+    // before : or = was missed, the name was blanked and the real value after it passed). Linear: \s* cannot backtrack
+    // into anything but whitespace.
+    const nameEnd = /["']?\s*[:=]/y;
+    nameEnd.lastIndex = at + t.length;
+    if (nameEnd.test(all)) {
       if (holdsReal(t, file)) real = true;
       return t;
     }

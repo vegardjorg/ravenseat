@@ -510,7 +510,11 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
     const f = 'src/auth.test.config.js';
     const real = GENERIC_VALUE.split('').reverse().join('');
     const fake = 'fake-a1b2c3d4e5f6g7h8';
-    const cases = [`{"token":"${fake}","fake-api-key":"${real}"}`, `token=${fake} # fake-x_api_key=${real}`, `token: ${fake} fake-api-key: ${real}`];
+    // Long whitespace between the name and : or = (round 6 delta L1: the check read only the next 16 characters).
+    const pad = (n: number, c = ' ') => c.repeat(n);
+    const cases = [`{"token":"${fake}","fake-api-key":"${real}"}`, `token=${fake} # fake-x_api_key=${real}`, `token: ${fake} fake-api-key: ${real}`,
+      `token = ${fake}; fake-api_key${pad(16)}= ${real}`, `token = ${fake}; fake-api_key${pad(17, '\t')}= ${real}`,
+      `{"token":"${fake}","fake-api-key"${pad(40)}:"${real}"}`];
     for (const text of cases) {
       const v = fake;
       expect(isTestFake(f, text, v, 'fake-'), text.slice(0, 12)).toBe(false);
