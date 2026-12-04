@@ -169,6 +169,7 @@ names the file, so the owner can add it to the task.
 
 **Client code:** follow the project's architecture rules (see <CLIENT_INSTRUCTIONS_FILE>`architectureRules` in `queue.config.json`).
 Pure logic goes where it can be unit tested. No secrets or personal data in logs or error messages.
+Fake secrets in tests start with `fake-` (or `secretScan.testPrefix` in `queue.config.json`) and live only under test folders.
 <!-- /class -->
 
 **Gates** (`ravenseat gates`; NEVER write your own check script; one line per gate, and `--log` writes the full
