@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { setupRecordFile } from '../../setup.mjs';
 
 const require = createRequire(import.meta.url);
 const PF = require('../projectFiles.js');
@@ -236,5 +237,51 @@ describe('communication.mode (EM-2)', () => {
     const none = CG.readOrchestratorRules([path.join(root, 'CLAUDE.queue.md'), path.join(PLUGIN, 'CLAUDE.queue.md')]);
     expect(none).toContain('**Away loop:**');
     expect(none).not.toContain('**To the owner:**');
+  });
+  it('setup writes the mode-correct copy; settings set switches it both ways; no drift is reported for it', () => {
+    const root = tmp();
+    const g = (...a: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' });
+    g('init', '-q', '-b', 'main');
+    put(root, 'README.md', 'x\n');
+    g('add', 'README.md');
+    g('commit', '-qm', 'start');
+    put(root, 'queue.config.json', JSON.stringify({ baseBranch: 'main', communication: { mode: 'engineer' } }));
+    const setup = spawnSync(process.execPath, [path.join(SCRIPTS, 'setup.mjs'), '--target', root], { encoding: 'utf8', env: { ...process.env } });
+    expect(setup.status).toBe(0);
+    const copy = () => fs.readFileSync(path.join(root, 'CLAUDE.queue.md'), 'utf8').replace(/\r\n/g, '\n');
+    const want = (m: string) => PF.forMode(plugin().replace(/\r\n/g, '\n'), m);
+    expect(copy()).toBe(want('engineer'));
+    const data = path.join(root, 'data');
+    put(data, 'queue.json', JSON.stringify({ tasks: [], projects: {} }));
+    const set = (m: string) =>
+      spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), 'settings', 'set', 'communication.mode', m], {
+        encoding: 'utf8',
+        cwd: root,
+        env: { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: data, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_GIT: root },
+      });
+    const off = set('default');
+    expect(off.status).toBe(0);
+    expect(off.stdout).toContain('CLAUDE.queue.md: writing-style lines set to default');
+    expect(copy()).toBe(want('default'));
+    expect(copy()).not.toMatch(/\*\*(To the owner|Voice):\*\*/);
+    expect(set('coworker').status).toBe(0);
+    expect(copy()).toBe(want('coworker'));
+    expect(set('engineer').status).toBe(0);
+    expect(copy()).toBe(want('engineer'));
+    // A mode-correct copy is no drift: the rules check and the unedited-copy check both stay quiet.
+    expect(PF.rulesMissing(root)).toBeNull();
+    const fake = tmp();
+    put(fake, '.claude-plugin/plugin.json', JSON.stringify({ version: '9.9.9' }));
+    put(fake, 'CLAUDE.queue.md', plugin());
+    for (const f of fs.readdirSync(path.join(PLUGIN, 'docs')).filter((x) => x.endsWith('.md')))
+      put(fake, `docs/${f}`, fs.readFileSync(path.join(PLUGIN, 'docs', f), 'utf8'));
+    expect(PF.staleFiles(fake, root)?.changed).not.toContain('CLAUDE.queue.md');
+    const setupData = path.dirname(setupRecordFile(root));
+    expect(PF.editedCopies(PLUGIN, root, setupData)).not.toContain('CLAUDE.queue.md');
+    // The owner's own edit elsewhere in the copy survives a switch.
+    fs.appendFileSync(path.join(root, 'CLAUDE.queue.md'), '\n## Mine\n- keep me\n');
+    expect(set('default').status).toBe(0);
+    expect(copy()).toContain('- keep me');
+    expect(copy()).not.toContain('**To the owner:**');
   });
 });

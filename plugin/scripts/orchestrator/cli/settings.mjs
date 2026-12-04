@@ -30,7 +30,7 @@ import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { a, CLI, CONFIG, die, edit, FILE, GIT_ROOT, KK, PREFIX, read, require, TIME_LOG } from './context.mjs';
-import { gitWouldCommit } from '../setup.mjs';
+import { applyCommunicationMode, gitWouldCommit } from '../setup.mjs';
 
 /**
  * The line after queue.config.json was written: "remember to commit" only when git tracks or would track the file
@@ -173,6 +173,16 @@ function setQueueValue(queue, row, value) {
   } else Object.assign(queue, SV.setPath(queue, SV.pathOf(k), value));
 }
 
+/**
+ * EM-2: the writing style follows its setting at once: the project's CLAUDE.queue.md gets the mode's style lines
+ * (setup.mjs applyCommunicationMode, lib/projectFiles.js applyMode). One line when it changed the file.
+ */
+function styleLines(mode) {
+  const r = applyCommunicationMode(GIT_ROOT, mode);
+  if (r.result === 'written') console.log(`${r.file}: writing-style lines set to ${mode} (commit it with your other changes).`);
+  else if (r.result === 'error') console.log(`${r.file}: could not update the writing-style lines; see ${CLI} doctor.`);
+}
+
 function setSetting() {
   const [, , key, raw] = a;
   if (key == null || raw == null || key.startsWith('--') || raw.startsWith('--')) die(`Use: ${CLI} settings set <key> <value>`);
@@ -220,6 +230,8 @@ function setSetting() {
   }
   if (next === text) {
     console.log(`${key} = ${SV.valueText(row, p.value)} already (nothing changed).`);
+    // A copy that does not match the mode yet (setup from before EM-2, a hand edit) is brought in line all the same.
+    if (key === 'communication.mode') styleLines(p.value);
     return;
   }
   if (weak) logWeakened(row, now, p.value, by);
@@ -229,6 +241,7 @@ function setSetting() {
     die(`settings set: could not write ${file} (${e.message}).`);
   }
   console.log(`${key} = ${SV.valueText(row, p.value)} (${configSavedLine(file)}).`);
+  if (key === 'communication.mode') styleLines(p.value);
   // The agent push block follows its setting at once, not only at the next fill, start or resume (owner decision B1).
   if (key === 'agentPushBlock.enabled') {
     const r = require('./lib/agentPushBlock.js').ensure(GIT_ROOT, { agentPushBlock: { enabled: p.value } });

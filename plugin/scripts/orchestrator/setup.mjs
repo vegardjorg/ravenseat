@@ -288,6 +288,26 @@ export function refreshCopy(dataDir, name, to, text, dry) {
   return 'refreshed';
 }
 
+/**
+ * The plugin text of one copy pair: the file as it is, but CLAUDE.queue.md with the project's writing-style lines
+ * (EM-2, lib/projectFiles.js forMode and modeOf), so setup writes and compares the version communication.mode picks.
+ */
+export function pluginText(from, t) {
+  const text = fs.readFileSync(from, 'utf8');
+  if (path.resolve(from) !== path.join(PLUGIN_ROOT, 'CLAUDE.queue.md')) return text;
+  const PF = require('./lib/projectFiles.js');
+  return PF.forMode(text, PF.modeOf(t));
+}
+
+/**
+ * EM-2: `ravenseat settings set communication.mode <v>` rewrites the project's CLAUDE.queue.md (and its setup base) at
+ * once, through lib/projectFiles.js applyMode. Returns its { result, file }.
+ */
+export function applyCommunicationMode(target, mode) {
+  const t = path.resolve(target);
+  return require('./lib/projectFiles.js').applyMode(PLUGIN_ROOT, t, mode, { dataDir: path.dirname(setupRecordFile(t)) });
+}
+
 /** refreshCopy for every existing copy (the --record path, which copies nothing else). */
 export function refreshCopies(target, o = {}) {
   const t = path.resolve(target);
@@ -296,7 +316,7 @@ export function refreshCopies(target, o = {}) {
   for (const [from, to] of copyPairs(t)) {
     if (!fs.existsSync(to)) continue;
     const name = path.relative(t, to).split(path.sep).join('/');
-    const r = refreshCopy(dataDir, name, to, fs.readFileSync(from, 'utf8'), o.dry);
+    const r = refreshCopy(dataDir, name, to, pluginText(from, t), o.dry);
     if (r !== 'same') out[r].push(name);
   }
   return out;
@@ -362,7 +382,7 @@ export function setupProject(o) {
    * overwrite, or merged three ways with update.
    */
   const copy = (from, to, overwrite = o.overwrite, managed = true) => {
-    const source = fs.readFileSync(from, 'utf8');
+    const source = pluginText(from, t);
     const text = from.endsWith('.md') && o.transformMd ? o.transformMd(source) : source;
     // queue.config.json (managed false) holds the project's own options: never merged, no base.
     const recordBase = managed ? recordBaseOf : () => {};

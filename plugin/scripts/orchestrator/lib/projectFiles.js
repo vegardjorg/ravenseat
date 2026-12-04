@@ -101,6 +101,66 @@ function pluginVersion(pluginRoot) {
 const text = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
 
 /**
+ * EM-2: the project's communication.mode, read from its queue.config.json (configHome's file) at call time, so a run
+ * that just wrote the file sees it. coworker (STANDARD) when the file or the key is missing or unreadable.
+ */
+function modeOf(target) {
+  try {
+    const own = JSON.parse(fs.readFileSync(require('./projectRoot.js').configHome(target).configFile, 'utf8'));
+    const m = own?.communication?.mode;
+    if (typeof m === 'string' && MODES.includes(m)) return m;
+  } catch {
+    /* no config: the standard */
+  }
+  return require('./queueConfig.js').STANDARD.communication.mode;
+}
+
+/**
+ * The plugin text a project copy is compared with and written from: the file as it is, except CLAUDE.queue.md, which
+ * gets the project's writing-style lines (EM-2 forMode), so a mode-correct copy is no drift and setup writes that
+ * version. `from` is the plugin-relative path in / form.
+ */
+function upstreamText(pluginRoot, from, target) {
+  const raw = fs.readFileSync(path.join(pluginRoot, ...from.split('/')), 'utf8');
+  return from === 'CLAUDE.queue.md' ? forMode(raw, modeOf(target)) : raw;
+}
+
+/**
+ * EM-2: a mode change rewrites the project's CLAUDE.queue.md at once (`ravenseat settings set communication.mode`, the
+ * board goes through it): its style bullets are replaced with the mode's bullets from the plugin's text, and the rest
+ * of the copy (the owner's own edits) stays. The recorded setup base gets the same change, so an unedited copy still
+ * counts as unedited for the next update (setup.mjs refreshCopy). Fails soft: an unreadable file is left as it is.
+ * Friction: none beyond the setting itself; it writes one file the owner already commits.
+ * @param {string} pluginRoot
+ * @param {string} target  the project's main tree
+ * @param {string} mode
+ * @param {{ dataDir?: string, dry?: boolean }} [o]  dataDir: the queue's data folder (setup-base/), base left alone without it
+ * @returns {{ result: 'written'|'same'|'no-copy'|'error', file: string }}
+ */
+function applyMode(pluginRoot, target, mode, o = {}) {
+  const rel = copyLayout(target).rules;
+  const file = path.join(target, ...rel.split('/'));
+  try {
+    if (!fs.existsSync(file)) return { result: 'no-copy', file: rel };
+    const source = fs.readFileSync(path.join(pluginRoot, 'CLAUDE.queue.md'), 'utf8');
+    const now = fs.readFileSync(file, 'utf8');
+    const next = forMode(now, mode, source);
+    if (next === now) return { result: 'same', file: rel };
+    if (!o.dry) {
+      fs.writeFileSync(file, next);
+      if (o.dataDir) {
+        const SM = require('./setupMerge.js');
+        const base = SM.readBase(o.dataDir, rel);
+        if (base != null) SM.writeBase(o.dataDir, rel, forMode(base, mode, source));
+      }
+    }
+    return { result: 'written', file: rel };
+  } catch {
+    return { result: 'error', file: rel };
+  }
+}
+
+/**
  * The project's copies against the plugin's files.
  * @returns {null | { version: string, changed: string[], missing: string[], mission: boolean }} null when there is
  *   nothing to compare: not a plugin install, or a project without docs/queue/ (not set up).
@@ -122,7 +182,7 @@ function staleFiles(pluginRoot, target) {
     const copy = path.join(target, ...to.split('/'));
     try {
       if (!fs.existsSync(copy)) missing.push(to);
-      else if (text(copy) !== text(path.join(pluginRoot, ...from.split('/')))) changed.push(to);
+      else if (text(copy) !== upstreamText(pluginRoot, from, target).replace(/\r\n/g, '\n')) changed.push(to);
     } catch {
       /* unreadable: nothing to say about that file */
     }
@@ -158,7 +218,7 @@ function editedCopies(pluginRoot, target, dataDir, o = {}) {
       const action = SM.threeWay({
         local: fs.readFileSync(copy, 'utf8'),
         base: SM.readBase(dataDir, to),
-        upstream: fs.readFileSync(path.join(pluginRoot, ...from.split('/')), 'utf8'),
+        upstream: upstreamText(pluginRoot, from, target),
       }).action;
       if (action === 'same' || action === 'update' || (o.olderOnly && action === 'own-edits')) continue;
       out.push(to);
@@ -235,4 +295,4 @@ function staleStatusLines(pluginRoot, target) {
   return out;
 }
 
-module.exports = { pluginVersion, staleFiles, editedCopies, rulesMissing, RULES_FIX, staleMessage, staleStatusLines, STALE_FIX, MISSION, MODES, forMode };
+module.exports = { pluginVersion, staleFiles, editedCopies, rulesMissing, RULES_FIX, staleMessage, staleStatusLines, STALE_FIX, MISSION, MODES, forMode, modeOf, upstreamText, applyMode };
