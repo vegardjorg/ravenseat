@@ -164,7 +164,9 @@ describe('every row is complete', () => {
       if (r.key.startsWith('scopeNotes.') || r.key.startsWith('catalog.')) expect(r.category, r.key).toBe('scope');
       if (r.key.startsWith('testWeakening.') || r.key.startsWith('qa.')) expect(r.category, r.key).toBe('tests');
       if (r.key.startsWith('readGuard.') || r.key.startsWith('controlFiles.')) expect(r.category, r.key).toBe('files');
-      if (r.key.startsWith('secretScan.') || r.key.startsWith('agentGuard.')) expect(r.category, r.key).toBe('guards');
+      // secretScan.testPrefix (IN-11) is in Merge and push: it decides what stops the merge, and guards is at its 25 rows.
+      if ((r.key.startsWith('secretScan.') && r.key !== 'secretScan.testPrefix') || r.key.startsWith('agentGuard.'))
+        expect(r.category, r.key).toBe('guards');
     }
   });
 

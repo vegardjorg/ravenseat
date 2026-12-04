@@ -80,6 +80,19 @@ const ROWS = Object.freeze([
       whyNot: 'Once merged, the key is in the base branch\'s history; the push check only stops it from leaving the machine.',
       changes: 'Receive no longer scans the track\'s commits, and merge does not stop on a key.',
     }),
+  // Friction (IN-11): this removes a stop that today needs the owner each time (a token-like value in a test of token
+  // handling stopped the merge until `merge --allow-secret`). On by default because the owner chose it; it only lets
+  // through values that start with this prefix in test paths, a real provider key behind the prefix still stops, and
+  // every pass is logged (a receive line and a `secret-test-fake` time log row). A shorter prefix lets more through.
+  row('secretScan.testPrefix', 'push', 'text', 'Prefix for fake secrets in tests',
+    'At receive, a secret hit whose value starts with this prefix in a test path (__tests__/, tests/, test/, fixtures/, ' +
+    '*.test.*, *.spec.*) does not stop the merge, unless a real provider key follows the prefix. Each one is named and ' +
+    'logged. Empty: off, every hit stops.', {
+      weakens: (v) => typeof v === 'string' && v !== '' && v.length < 'fake-'.length,
+      protects: 'A real key in a test file passing as a fake because a very short prefix matches it by chance.',
+      whyNot: 'A short prefix such as "t" or "e" matches the start of many real values.',
+      changes: 'More test-path values pass at receive without the owner seeing them first (each is still logged).',
+    }),
   row('secretScan.allowlist', 'guards', 'onoff', 'Keys in approved commands and .mcp.json',
     'Looks for keys (tokens, passwords) in the commands Claude Code has approved (.claude/settings*.json) and in the ' +
     'MCP servers in .mcp.json (env, headers, args, url), also in the agents\' worktrees. Off by default, like every ' +
