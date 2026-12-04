@@ -3,7 +3,9 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
-## Unreleased
+## 0.21.0 (2026-12-04)
+
+**You can step away and come back: `since` and `decide` turn what waits on you into one numbered list you answer in a line, the queue can be drained, a dead agent's work is saved, and a merged task can be undone. A Timeline and `schedule` show what ran and what comes next. Installing is easier to get right (`pin-local`, setup prechecks, a plugin section in doctor), and the guards refuse a call when they crash or time out instead of letting it through.**
 
 ### Added
 - **`pulse-check --until <HH:MM|ISO> [--max-ticks <n>]` gives an away loop an end: past the time or the tick count it prints only `LOOP END: <why>. Stop the recurring check.` (FL-5).** No setting: a flag; ticks in `away-loop.json`.
@@ -338,6 +340,15 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **State files are written with a unique tmp name that is removed on any failure, plans.json keeps a `.prev` copy with a restore hint, and decision files are written atomically.**
 - **A finding and an agent's done row no longer read the whole log: small sidecar indexes hold the last F-id and each agent's start wave, and a half line left by a crashed writer no longer swallows the next row.**
 - **The merge lock, the `ravenseat wait` lock and the wait mode's run key use the queue lock's rule: a lock whose process is gone is taken over at once, and a merge that still runs is never taken over, also after 6 h.** The lock files of older versions are still honoured.
+
+### After you update
+- Run `claude plugin marketplace update ravenseat` and `claude plugin update ravenseat@ravenseat`, then start a new session (in the desktop app, or restart it): a running session keeps the old skills and agents.
+- Run `ravenseat setup --update --dry`, then `--update`: it brings unedited `CLAUDE.queue.md` and `docs/queue/` copies up to date (they get the new "Orchestrator rules" block, and doctor warns until they have it). An edited copy is kept and named.
+- The push and write guards now refuse when they crash, do not start or time out (`guards.onHookFailure` `block`; the write guard gives up after 8 s). Queue agents may only read with the GitHub CLI.
+- New and on by default, all 0 tokens unless they fire: `report.groupQuestions`, `resume.saveUncommitted`, `gates.testCovers`, `push.heldLine`, `loadGuard.labelOutside`, `guards.askRepeatHint` (3), `redact.envValues`, and `review.signals.loosening.enabled` (one security review only when a delivery loosens a check). `awayLoop.offer` is off, since a loop costs tokens.
+- The config keys `modules` and `projectModuleSuggestion` are now `areas` and `projectAreaSuggestion`. The old names are still read, and doctor names the new key.
+- A stuck gate queue slot is taken over after 5 minutes instead of 3 hours (`gateQueue.staleMin`).
+- No setting you set yourself changes its value on update, and no guard is turned off.
 
 ## 0.20.0 (2026-11-19)
 
