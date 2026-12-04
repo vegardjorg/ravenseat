@@ -656,10 +656,13 @@ const QUEUE_SHAPED = new RegExp(
 );
 const queueShaped = (command) => QUEUE_SHAPED.test(command);
 /**
- * pg3: a heredoc into an interpreter (`node - <<'EOF'`) is code the reading cannot follow, but a queue agent edits files
- * that name the CLI that way (`const f='cq.mjs'`). When such a heredoc is the only unread part, the unread-queue deny
- * needs an override token in the line too (`A=--allow-guard node - <<'EOF'` … `ravenseat merge 3 '+process.env.A`).
+ * pg3: a heredoc into an interpreter (`node - <<'EOF'`) and a script file run by a shell (`bash a.sh`, `source a.sh`,
+ * `. ./a.sh`, `pwsh -File`) are parts the reading cannot follow, but a queue agent edits files that name the CLI that
+ * way (`const f='cq.mjs'`) and runs the CLI through its bin script (`sh …/bin/ravenseat prepare-track …`). When only
+ * such parts are unread, the unread-queue deny needs an override token in the line too (`A=--allow-guard node -
+ * <<'EOF'` … `ravenseat merge 3 '+process.env.A`). The push tests are not narrowed.
  */
+const SCRIPT_OR_CODE = /^a heredoc into |runs the script file|runs a script file/;
 const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(?:set-)?by\b/i;
 
 /**
@@ -946,7 +949,7 @@ function assess(command, context = {}) {
           ? `The push guard cannot read this command (${why}). Queue agents run their commands as plain text.`
           : `The push guard cannot read this command (${why}). Confirm it does not push, or only baseBranch (${baseBranch}), never forced.`,
       });
-    } else if (agentRules && queueShaped(command) && (!unread.every((x) => /^a heredoc into /.test(x)) || OVERRIDE_SHAPED.test(command)))
+    } else if (agentRules && queueShaped(command) && (!unread.every((x) => SCRIPT_OR_CODE.test(x)) || OVERRIDE_SHAPED.test(command)))
       findings.push({
         decision: 'deny', rule: 'unread-queue',
         reason: `The push guard cannot read this command (${why}) and it calls the queue CLI. Run ravenseat directly; allowed for queue agents: ${AGENT_QUEUE_LIST}.`,

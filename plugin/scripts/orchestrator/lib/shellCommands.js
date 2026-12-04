@@ -385,7 +385,7 @@ function innerCommand(t, i0, afterPipe) {
           const rest = t.slice(j + 1);
           return rest.length ? { text: rest.join(' ') } : { opaque: `${raw} ${t[j]} without a command` };
         }
-        if (PS_FILE_OPTION.test(t[j])) return null;
+        if (PS_FILE_OPTION.test(t[j])) return { opaque: `${raw} ${t[j]} runs a script file` };
         if (PS_VALUE_OPTION.test(t[j])) j++;
         else if (!/^(--?|\/)/.test(t[j])) return { text: t.slice(j).join(' ') };
         continue;
@@ -398,6 +398,10 @@ function innerCommand(t, i0, afterPipe) {
         const rest = t.slice(k);
         return rest.length ? { text: rest.join(' ') } : { opaque: `${raw} ${t[j]} without a command` };
       }
+      // pg3: the first plain word is a script file (`bash a.sh`), whose text the reading does not see; a script written
+      // earlier in the line (`cat > a.sh <<'EOF'` … `bash a.sh`) hid its push. Friction: `bash x.sh` asks or is
+      // denied only when the line also has git and the push word (or the CLI word and an override token).
+      if (!/^[-+]/.test(t[j])) return { opaque: `${raw} runs the script file ${t[j]}` };
     }
     if (afterPipe) return { opaque: `a pipe into a shell (${raw})` };
     return null;
@@ -406,6 +410,9 @@ function innerCommand(t, i0, afterPipe) {
   // script (rest5 fix round 2). `.` is skipped by firstWordIndex, so its file word is the command word (built).
   if (word === 'source' && t.slice(i0 + 1).some((x) => isBuiltWord(x)))
     return { opaque: `${raw} runs a script only known at run time` };
+  // pg3: `source a.sh` and `. ./a.sh` run a script file the reading does not see (as `bash a.sh` above).
+  if (word === 'source' && t.length > i0 + 1) return { opaque: `${raw} runs the script file ${t[i0 + 1]}` };
+  if (i0 > 0 && t[i0 - 1] === '.') return { opaque: `. runs the script file ${raw}` };
   if (EVALS.has(word)) {
     const rest = t.slice(i0 + 1);
     return rest.length ? { text: rest.join(' ') } : { opaque: `${raw} without arguments (it reads the pipe)` };
