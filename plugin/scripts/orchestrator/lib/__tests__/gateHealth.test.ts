@@ -88,6 +88,13 @@ describe('gateHealth', () => {
   it('an empty log says so', () => {
     expect(G.healthLines(G.gateHealth([])).join('\n')).toMatch(/No gate runs in the time log/);
   });
+
+  it('has the GF-6 reuse measurement line (lib/gateReuse.js), in the JSON too', () => {
+    const k = { gates: ['t'], sha: 'a1', clean: true, tree: 'x', setupHash: 's', toolchain: 'c', durationSec: 4 };
+    const h = G.gateHealth([gate(0, k), gate(1, { ...k, sha: 'a2' })]);
+    expect(h.reuse).toMatchObject({ total: 2, hits: 1, savedSec: 4 });
+    expect(G.healthLines(h)).toContain('Would reuse (GF-6 measurement): 1 of 2 runs, 4 s saved (0 same commit, 0 unknown)');
+  });
 });
 
 // ---- Process: `gates.mjs --health` reads the time log and its rotated archives ----
