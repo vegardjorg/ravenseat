@@ -361,6 +361,19 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
     const lines = [{ file: 'tests/j.ts', line: 1, text: line(`fake-${JWT}`) }];
     expect(gitleaksFindings([{ File: 'tests/j.ts', StartLine: 1, RuleID: 'jwt', Secret: JWT }], 'fake-', lines).hits.length).toBe(1);
   });
+  it('several generic hits on one line: a real one after a fake stops, two fakes pass (M3, L1)', () => {
+    // A *.test.* file the context rules still scan (not a quiet file), so the generic rule runs on it.
+    const f = 'src/auth.test.config.js';
+    expect(isQuietFile(f)).toBe(false);
+    const real = GENERIC_VALUE.split('').reverse().join('');
+    const fake = `fake-${GENERIC_VALUE}`;
+    expect(isTestFake(f, `password="${fake}"; api_key="${real}"`, fake, 'fake-')).toBe(false);
+    expect(isTestFake(f, `password="${fake}"; api_key="fake-${real}"`, fake, 'fake-')).toBe(true);
+    const r = repo({ [f]: `password="${fake}"; api_key="${real}"\n` });
+    const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'fake-' });
+    expect(sorted(out?.hits)).toEqual([f]);
+    expect(out?.testFakes).toEqual([]);
+  });
   it('the gitleaks findings: same rule on the matched secret and its added line, never kept in the answer', () => {
     const secret = `fake-${GENERIC_VALUE}`;
     const c = 'c'.repeat(40);

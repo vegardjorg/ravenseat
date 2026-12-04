@@ -171,8 +171,8 @@ function jwtsCarry(s, prefix) {
 /**
  * Is a hit a test fake? All of: `prefix` is safe (safeTestPrefix), the file is a test path, the matched `value` sits in a
  * token that starts with the prefix, no token with the prefix holds a high-confidence provider key or a JWT without the
- * prefix in its payload (jwtsCarry), and no provider
- * pattern matches what is left of `text` once those tokens are blanked (a real key next to the fake still stops).
+ * prefix in its payload (jwtsCarry), and no rule (a provider pattern or matchValue's others, the generic one included)
+ * matches what is left of `text` once those tokens are blanked (a real key next to the fake still stops).
  * The value is read in memory only; nothing here prints or returns it.
  * @param {string} file  the file of the hit
  * @param {string} text  the line (or, for gitleaks, the matched secret itself)
@@ -191,7 +191,9 @@ function isTestFake(file, text, value, prefix) {
     if (!jwtsCarry(t.slice(prefix.length), prefix)) real = true;
     return ' '.repeat(t.length);
   });
-  return holds && !real && !PATTERNS.some((p) => p.re.test(rest));
+  // The rest of the line: the provider patterns on any length, and every other rule matchValue runs on this file (the
+  // generic one too, review M3), so `password="fake-..."; api_key="<real>"` stops.
+  return holds && !real && !PATTERNS.some((p) => p.re.test(rest)) && !matchValue(rest, file);
 }
 
 /** A `.env` style file: .env, .env.local, .env.production ... (not the example, sample or template ones). */
