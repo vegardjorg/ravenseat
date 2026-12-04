@@ -212,7 +212,8 @@ async function main() {
     // IN-18: the queue-wide drain, one line (null when not drained). Bound orchestrator only (the return above).
     drain: queue ? L.drainLine(queue) : null,
     rules: KV.readOrchestratorRules([
-      path.join(MAIN_TREE, 'CLAUDE.queue.md'),
+      // The root or the opt-in .ravenseat/ folder (IN-5): projectRoot.configHome decides.
+      require('./lib/projectRoot.js').configHome(MAIN_TREE).rulesFile,
       path.join(HERE, '..', '..', 'CLAUDE.queue.md'),
     ]),
   });

@@ -1082,7 +1082,8 @@ let buffer = null;
 
 /** The path to queue.config.json (QUEUE_CONFIG overrides, as in config()). */
 function configFile(root = findRoot()) {
-  return process.env.QUEUE_CONFIG ?? path.join(root, 'queue.config.json');
+  // Where the file lies (the root, or the opt-in .ravenseat/ folder) is decided in one place: projectRoot.configHome.
+  return process.env.QUEUE_CONFIG ?? require('./projectRoot.js').configHome(root).configFile;
 }
 
 /**

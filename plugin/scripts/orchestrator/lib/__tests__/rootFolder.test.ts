@@ -1,0 +1,100 @@
+// =============================================================
+// rootFolder.test.ts: the opt-in one root folder (IN-5 item 6). Ravenseat's files may live in <main>/.ravenseat/
+// (queue.config.json, CLAUDE.queue.md, queue/) instead of the project root. One place decides where:
+// lib/projectRoot.js configHome. Locks, per reader group: the root finder (configHome, the root layout unchanged, the
+// root file wins when both exist), the hooks (queueActive), the CLI (configFile and config() read the folder's file),
+// and doctor (WARN with both). Temporary folders only.
+// =============================================================
+import { afterAll, describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+const PR = require('../projectRoot.js') as any;
+/* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+
+const ORCH = path.resolve(__dirname, '..', '..');
+const temporary: string[] = [];
+afterAll(() => {
+  for (const d of temporary) fs.rmSync(d, { recursive: true, force: true });
+});
+
+/** A git repo with the config at the root, in .ravenseat/, or both. */
+function project(where: 'root' | 'folder' | 'both' | 'none') {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'root-folder-'));
+  temporary.push(root);
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
+  const put = (rel: string, own: object) => {
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), JSON.stringify(own));
+  };
+  if (where === 'root' || where === 'both') put('queue.config.json', { projectName: 'at-root', mode: 'lite' });
+  if (where === 'folder' || where === 'both')
+    put('.ravenseat/queue.config.json', { projectName: 'in-folder', mode: 'lite', dataFolder: '.ravenseat/data' });
+  return root;
+}
+
+/** Runs node in `cwd` with no QUEUE_* variable, so the real lookup is used. */
+function nodeIn(cwd: string, args: string[]) {
+  const env: Record<string, string | undefined> = { ...process.env, RAVENSEAT_CLAUDE_DIR: path.join(cwd, 'no-claude') };
+  for (const k of Object.keys(env)) if (k.startsWith('QUEUE_') || k === 'CLAUDE_PROJECT_DIR') delete env[k];
+  return execFileSync(process.execPath, args, { cwd, env: env as NodeJS.ProcessEnv, encoding: 'utf8', timeout: 120_000 });
+}
+
+describe('root finder: configHome is the one place that decides', () => {
+  it('the root layout is unchanged', () => {
+    const root = project('root');
+    const h = PR.configHome(root);
+    expect(h).toMatchObject({ layout: 'root', exists: true, both: false });
+    expect(h.configFile).toBe(path.join(root, 'queue.config.json'));
+    expect(h.rulesFile).toBe(path.join(root, 'CLAUDE.queue.md'));
+    expect(h.docsDir).toBe(path.join(root, 'docs', 'queue'));
+  });
+
+  it('the folder layout: everything under .ravenseat/', () => {
+    const root = project('folder');
+    const h = PR.configHome(root);
+    expect(h).toMatchObject({ layout: 'folder', exists: true, both: false });
+    expect(h.configFile).toBe(path.join(root, '.ravenseat', 'queue.config.json'));
+    expect(h.rulesFile).toBe(path.join(root, '.ravenseat', 'CLAUDE.queue.md'));
+    expect(h.docsDir).toBe(path.join(root, '.ravenseat', 'queue'));
+  });
+
+  it('with both, the root one wins and both is true; with none, the root paths and exists false', () => {
+    expect(PR.configHome(project('both'))).toMatchObject({ layout: 'root', both: true });
+    expect(PR.configHome(project('none'))).toMatchObject({ layout: 'root', exists: false, both: false });
+  });
+});
+
+describe('hooks: queueActive finds the folder layout', () => {
+  it('active with the config only in .ravenseat/, inactive with none', () => {
+    expect(PR.queueActive({ env: {}, main: project('folder') })).toBe(true);
+    expect(PR.queueActive({ env: {}, main: project('none') })).toBe(false);
+  });
+});
+
+describe('CLI: configFile and config() read the folder layout', () => {
+  it('config() in a folder-layout project reads .ravenseat/queue.config.json', { timeout: 120_000 }, () => {
+    const root = project('folder');
+    const script = "const QC = require(process.argv[1]); const k = QC.config(); process.stdout.write(JSON.stringify({ name: k.projectName, file: QC.configFile(), data: QC.dataFolder() }));";
+    const out = JSON.parse(nodeIn(root, ['-e', script, path.join(ORCH, 'lib', 'queueConfig.js')]));
+    expect(out.name).toBe('in-folder');
+    expect(path.resolve(out.file)).toBe(path.join(fs.realpathSync(root), '.ravenseat', 'queue.config.json'));
+    expect(path.resolve(out.data)).toBe(path.join(fs.realpathSync(root), '.ravenseat', 'data'));
+  });
+});
+
+describe('doctor: both layouts WARN and name the winner', () => {
+  it('names that the root one wins', { timeout: 300_000 }, () => {
+    const root = project('both');
+    let out = '';
+    try {
+      out = nodeIn(root, [path.join(ORCH, 'queue.mjs'), 'doctor', '--json']);
+    } catch (e: any) {
+      out = String(e.stdout ?? '');
+    }
+    expect(out).toContain('.ravenseat/queue.config.json both exist; the root one wins');
+  });
+});

@@ -144,7 +144,8 @@ function placeEntry(entry) {
  * that keep the file local.
  */
 function queueRulesLink() {
-  const rel = 'CLAUDE.queue.md';
+  // The root or the opt-in .ravenseat/ folder (IN-5): projectRoot.configHome decides.
+  const rel = path.relative(MAIN_TREE, require('./lib/projectRoot.js').configHome(MAIN_TREE).rulesFile).split(path.sep).join('/');
   if (inTree(rel) !== false) return null;
   const root = rootOfFile(rel);
   return root ? path.join(root, rel).replace(/\\/g, '/') : null;
