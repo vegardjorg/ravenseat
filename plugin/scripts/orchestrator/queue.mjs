@@ -381,6 +381,12 @@
 //                                                                  and excerpt reads, size; candidates for a catalog excerpt or
 //                                                                  a split; repo-relative, display only; lib/wholeReads.js)
 //   node scripts/orchestrator/queue.mjs cost measure <id> [...] [--findings "..."]   (measures and saves again, e.g. older finished ones)
+//   node scripts/orchestrator/queue.mjs stats comms [--days 7] [--transcript <path>] [--json]   (how the orchestrator writes
+//                                                                  to the owner, per day, verdict first: closing length
+//                                                                  median/p90/over 1000, recommendation in the first 20 %,
+//                                                                  owner re-asks, idle closings, "as recommended" share;
+//                                                                  counts and lengths only, no text; the newest transcript
+//                                                                  by default; read-only, lib/commsStats.js)
 //   node scripts/orchestrator/queue.mjs calibrate [--days 28] [--min 5] [--json]   (per class: n, median actual/estimate
 //                                                                  minutes and the suggested weight, median USD, the model's
 //                                                                  USD and the cost factor; lib/costEstimate.js. The ~$ cost
@@ -1131,6 +1137,8 @@ if (command === 'init') {
   (await import('./cli/cost.mjs')).cmdCapacity();
 } else if (command === 'cost') {
   (await import('./cli/cost.mjs')).cmdCost();
+} else if (command === 'stats') {
+  (await import('./cli/cost.mjs')).cmdStats();
 } else if (command === 'calibrate') {
   (await import('./cli/cost.mjs')).cmdCalibrate();
 } else if (command === 'projects') {
@@ -1233,7 +1241,7 @@ if (command === 'init') {
     'Use: ravenseat <init|add|approve|ask|show|next|start|set|edit|resolve|resolutions|question|limit|state|trackFile|' +
       'projects|project|edit-many|pickable|pick|deliver|release|qa|external|orchestrator|cloud|cloud-package|batch|' +
       'area|areas|focus|park|continue|pause|rank|undo|classify|plan|fill|receive|merge|info|explain|activeOnes|next-migr|migr|' +
-      'capacity|schedule|compact|diagnose|doctor|instructions|machine|heavy|finding|cost|handover|deliveries|resume|attempt|follow|triage|wait|decide|unlock|surface|catalog|owner-log|settings|wiring|review-item|issues|pr|release-notes|pulse-check|since> ...  (see the top of the file)',
+      'capacity|stats|schedule|compact|diagnose|doctor|instructions|machine|heavy|finding|cost|handover|deliveries|resume|attempt|follow|triage|wait|decide|unlock|surface|catalog|owner-log|settings|wiring|review-item|issues|pr|release-notes|pulse-check|since> ...  (see the top of the file)',
     command ? 1 : 0,
   );
 }

@@ -8,7 +8,11 @@
 // changed" text after a notification; the "as recommended" share comes from the decision rows; and no message text
 // ever reaches the result or the printed lines. A fixture transcript built here, synthetic rows only.
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const CS = require('../commsStats.js') as any;
@@ -159,5 +163,60 @@ describe('commsStats.report', () => {
   it('an empty transcript says so in the verdict line', () => {
     const lines = CS.report(CS.analyze('', { now: NOW, days: 7, tz: TZ }), { days: 7 });
     expect(lines[0]).toMatch(/no closing messages/i);
+  });
+});
+
+describe('ravenseat stats comms (CLI)', () => {
+  const temporary: string[] = [];
+  afterAll(() => {
+    for (const d of temporary) fs.rmSync(d, { recursive: true, force: true });
+  });
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'comms-stats-'));
+  temporary.push(folder);
+  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ limits: {}, resolved: [], projects: {}, tasks: [] }));
+  const hour = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+  const lines = [user(hour(3), 'forklar dette'), say(hour(3), 'Recommendation: yes.'), user(hour(2), 'ok'), say(hour(2), long(1500))];
+  const transcripts = path.join(folder, 'transcripts');
+  fs.mkdirSync(transcripts);
+  fs.writeFileSync(path.join(transcripts, 'old.jsonl'), '');
+  const newest = path.join(transcripts, 'newest.jsonl');
+  fs.writeFileSync(newest, lines.map((r) => JSON.stringify(r)).join('\n'));
+  fs.utimesSync(path.join(transcripts, 'old.jsonl'), new Date(Date.now() - 86_400_000), new Date(Date.now() - 86_400_000));
+  fs.writeFileSync(
+    path.join(folder, 'times.jsonl'),
+    JSON.stringify({ time: hour(1), event: 'decision', verb: 'decide', followed: true, bulk: false }),
+  );
+  const env = {
+    ...process.env,
+    QUEUE_FOLDER: folder,
+    QUEUE_ROOT: folder,
+    QUEUE_GIT: folder,
+    QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+    QUEUE_TRANSCRIPTS: transcripts,
+  };
+  const run = (...args: string[]) => {
+    const r = spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'queue.mjs'), 'stats', ...args], { encoding: 'utf8', env });
+    return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
+  };
+
+  it('reads the newest transcript by default, the verdict first, counts only', () => {
+    const r = run('comms');
+    expect(r.code, r.error).toBe(0);
+    const first = r.out.split('\n')[0];
+    expect(first).toMatch(/^Communication, last 7 days: median closing \d+ chars/);
+    expect(first).toMatch(/1 over 1000/);
+    expect(first).toMatch(/1 re-ask/);
+    expect(first).toMatch(/as recommended 100 % \(1 of 1\)/);
+    expect(r.out).not.toContain(SECRET);
+  });
+
+  it('--json and --transcript <path>; --days is checked', () => {
+    const j = JSON.parse(run('comms', '--json', '--transcript', newest, '--days', '2').out);
+    expect(j.total).toMatchObject({ closings: 2, over1000: 1, reasks: 1, recommendedEarly: 1, decided: 1, followed: 1 });
+    expect(j.transcript).toBe(newest);
+    expect(JSON.stringify(j)).not.toContain(SECRET);
+    expect(run('comms', '--days', '0').code).toBe(1);
+    expect(run('comms', '--transcript', path.join(folder, 'missing.jsonl')).code).toBe(1);
+    expect(run('other').code).toBe(1);
   });
 });
