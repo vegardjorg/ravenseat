@@ -289,7 +289,9 @@ function firstWordIndex(t) {
  */
 // `$?` alone is the last exit status (bash: a read-only number; PowerShell: a read-only True/False, as in `if ($?) {…}`):
 // it can never name git, so it is no hidden program. Any other variable still is.
-const isBuiltWord = (word) => String(word ?? '') !== '$?' && /\$|^@/.test(String(word ?? ''));
+// pg3: also a cmd variable (`%A%`): `cmd /c "git %A% …"` and PowerShell's stop-parsing `git --% %P% …` expand it at
+// run time.
+const isBuiltWord = (word) => String(word ?? '') !== '$?' && /\$|^@|%[A-Za-z_]\w*%/.test(String(word ?? ''));
 
 /** Shells whose -c / -Command / /c argument is a command line of its own. */
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'cmd']);
@@ -543,6 +545,9 @@ function withoutWrittenHeredocs(command) {
     const m = opens.exec(lines[i]);
     // cat without a file sends the text on to whatever reads its output.
     if (!m || (m[1].startsWith('cat') && !m[1].includes('>') && !m[5].includes('>'))) continue;
+    // pg3: a `#` before the header can make it a comment (`echo hi #; cat > f <<'EOF'`), so the "text" lines run as
+    // commands: they are kept.
+    if (/(^|\s)#/.test(lines[i].slice(0, m.index + 1))) continue;
     const isEnd = (l) => (m[2] ? l.replace(/^\t+/, '') : l) === m[4];
     const end = lines.findIndex((l, n) => n > i && isEnd(l));
     if (end > i) i = end;
@@ -668,6 +673,9 @@ function commandList(command, depth = 0, opts = {}) {
   // rest5 fix round 2: a line with a backtick is also read as PowerShell does, where the backtick is the escape
   // character (see powershellEscapes), not a substitution.
   if (s.includes('`')) readings.push(readCommands(powershellEscapes(s), depth, false, ps));
+  // pg3: PowerShell also takes the typographic quotes (“ ” „ and ‘ ’ ‚ ‛) as quotes, so `"x”; git push …; “y"` is
+  // three statements there; such a line is also read with them as plain quotes.
+  if (/[‘-„]/.test(s)) readings.push(readCommands(s.replace(/[“-„]/g, '"').replace(/[‘-‛]/g, "'"), depth, false, ps));
   return { commands: readings.flatMap((r) => r.commands), unsure: readings.flatMap((r) => r.unsure) };
 }
 

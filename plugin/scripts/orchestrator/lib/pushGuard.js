@@ -850,6 +850,15 @@ function assess(command, context = {}) {
         decision: 'ask', rule: 'push-unread-form',
         reason: `\`git ${g.sub}\` may push in a form the push guard does not assess. Confirm the target is baseBranch (${baseBranch}).`,
       });
+    } else if (g && !guarded && sub === 'config' && g.args.some((x) => /^alias\./i.test(x)) && g.args.some((x) => PUSH_WORD.test(x))) {
+      // pg3: a git alias for a push (`git config alias.pp push`, then `git pp -f origin main`): the later call is a
+      // plain word the guard cannot tell from a builtin it does not know, so the main session confirms the alias itself.
+      // Friction: only an alias whose value has the push word asks; `git config alias.st status` stays free. A queue
+      // agent is denied any alias above; with agentGuard.queueRules off the owner has allowed aliases, so no ask there.
+      if (unreadAsk) findings.push({
+        decision: 'ask', rule: 'git-alias-push',
+        reason: `\`git config alias.…\` defines a git alias that pushes; the push guard cannot read a later call of it. Confirm what it pushes (only baseBranch ${baseBranch}, never forced).`,
+      });
     } else if (g && SC.isBuiltWord(g.sub)) {
       // A variable or a $( ) as the subcommand (`git $s origin x`, MC-3): the guard cannot tell a push from a status, so
       // the main session confirms, as for a target it cannot determine (a queue agent is denied above, git-not-builtin).
