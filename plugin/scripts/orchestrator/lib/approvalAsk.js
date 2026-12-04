@@ -242,9 +242,18 @@ function quoteAwareSegments(text) {
   }
   return out;
 }
+// The a23dc05c CLI word test (no word end), for the lines the reading did not fully see.
+const QUEUE_SHAPED_OLD = new RegExp(`(^|[\\s"'\`(;&|\\\\/])((?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs|queue-board\\.mjs|merge-track\\.mjs)\\b`, 'i');
+/**
+ * pg2 fix round 2 (owner decision 04.12, fail closed): the segment rule and the word end apply only to a line the
+ * reading fully saw (SC.fullyRead). The re-review held the CLI word in a variable (`$c='ravenseat'; & $c merge 3
+ * --allow-guard`), in a file (`cat c.txt | sh`, `xargs -a c.txt`) or in text sent to a shell (`echo "$A $B" | sh`,
+ * Start-Process cmd); any such line keeps the a23dc05c rule: the CLI word and an override token anywhere in the line.
+ */
 function overrideUnreadShaped(command, read) {
   const text = String(command ?? '');
   if (!OVERRIDE_TOKEN.test(text)) return false;
+  if (!SC.fullyRead(text, read)) return QUEUE_SHAPED_OLD.test(text);
   if (opaqueCodeLine(text, read)) return true;
   if (quoteAwareSegments(text).some((seg) => QUEUE_SHAPED.test(seg) && OVERRIDE_TOKEN.test(seg))) return true;
   return read.commands.some((c) => (callAt(c.t, c.i0)?.args ?? []).some((a) => SC.isBuiltWord(a)));

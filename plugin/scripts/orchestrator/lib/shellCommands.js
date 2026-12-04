@@ -656,7 +656,8 @@ function commandList(command, depth = 0, opts = {}) {
  * (`$x += git …`, `$x[0] = …`, `$x.y = …`, `$ok -and …`, `$x + …`, `$g push …`) is read strictly, since the review
  * showed an operator after the variable can run a command on its right side.
  */
-const PS_BUILDS_CODE = /scriptblock|\.invoke|invokescript|invokecommand|newscriptblock|scriptproperty|scriptmethod|add-type|\$executioncontext/i;
+// pg2 fix round 2: `&{$g} push` and `.{…}` invoke a script block, so the variable inside is a command word.
+const PS_BUILDS_CODE = /scriptblock|\.invoke|invokescript|invokecommand|newscriptblock|scriptproperty|scriptmethod|add-type|\$executioncontext|[&.]\s*\{/i;
 const PS_LONE_VARIABLE = /^\$[A-Za-z_]\w*(?:\[\d+\]|\.[A-Za-z_]\w*)*$/;
 const PS_LITERAL_ASSIGNMENT = /^\$[A-Za-z_]\w*\s*=\s*(?:-?\d+(?:\.\d+)?|'[^']*'|"(?:[^"$`]|\$(?!\())*"|\$(?:true|false|null))$/i;
 const PS_STRING = /^"[^"]*"$/;
@@ -666,6 +667,38 @@ function psExpression(seg) {
   if (seg.afterAmp || seg.afterPipe || seg.openParen) return false;
   const s = seg.text.trim();
   return PS_LONE_VARIABLE.test(s) || PS_LITERAL_ASSIGNMENT.test(s) || PS_STRING.test(s) || PS_FOREACH_HEADER.test(s);
+}
+
+/**
+ * pg2 fix round 2 (owner decision 04.12, fail closed): has the reading seen every part of the line? The main session's
+ * narrowings (the push guard's 40-character window and reader heredocs, the approval ask's segment rule) apply only
+ * then; any other line keeps the a23dc05c rule as a whole. Fully read means: nothing unsure but a loop keyword, no
+ * command word that is a variable or built, no opaque part (inline -e/-c code, xargs, find -exec …), no shell, eval,
+ * Start-Process, xargs, source or call operator word anywhere in the text (a pipe into sh, `cmd /c`, `bash -c`,
+ * `& $c`, `. ./x`), no interpreter or package runner (node, python, npx …) with a `$` or backtick in its words, and no
+ * heredoc but `cat > plain/literal/path <<'X'` with nothing before it on its line but plain commands (no `#`, quote,
+ * `$` or backtick) and that path named nowhere else in the line (so it is never run later). Checked against the
+ * re-review's probes (rr2 d1-d4): pipes into sh and xargs, Start-Process, cat to `$S/a.sh` then bash, a `#` before a
+ * heredoc header, a CLI word in a variable or a file.
+ * @param {string} command @param {{ commands: object[], unsure: string[] }} read the line's commandList
+ */
+const RUNS_TEXT_WORD =
+  /(?:^|[\s;&|({`'"\\/@,=])(?:sh|bash|zsh|dash|ksh|fish|pwsh|powershell|cmd|eval|iex|invoke-expression|invoke-command|icm|start-process|saps|start|xargs|parallel|source|exec|nohup|wsl|runas)(?:\.exe)?(?=$|[\s;&|)}`'",])/i;
+const CALL_OPERATOR = /(?:^|[;\n|{(]|&&)\s*[.&](?=\s|["'$({])/;
+const INTERPRETERS = new Set(['node', 'python', 'python3', 'py', 'bun', 'deno', 'perl', 'ruby', 'php', 'osascript', 'npx', 'pnpx', 'bunx', 'npm', 'pnpm', 'yarn', 'tsx', 'ts-node', 'env', 'sudo', 'doas']);
+const LITERAL_CAT_HEREDOC = /^(?:[^#'"`$\n]*?(?:;|&&)\s*)?cat\s*>\s*([\w./:\\-]+)\s*<<-?\s*(['"])[A-Za-z_][\w-]*\2\s*$/;
+function fullyRead(command, read) {
+  const s = String(command || '');
+  if (read.unsure.some((x) => !/^a shell keyword the reading does not follow /.test(x))) return false;
+  if (read.commands.some((c) => c.opaque || c.built)) return false;
+  if (RUNS_TEXT_WORD.test(s) || CALL_OPERATOR.test(s)) return false;
+  if (read.commands.some((c) => INTERPRETERS.has(c.word) && c.t.slice(c.i0 + 1).some((x) => /[$`]/.test(x)))) return false;
+  for (const line of s.split(/\r?\n/)) {
+    if (!/(?:^|[^<])<<(?!<)/.test(line)) continue;
+    const m = LITERAL_CAT_HEREDOC.exec(line);
+    if (!m || s.split(m[1]).length !== 2) return false;
+  }
+  return true;
 }
 
 /**
@@ -953,6 +986,7 @@ module.exports = {
   isBuiltWord,
   ENCODED_FLAG,
   commandList,
+  fullyRead,
   gitInvocation,
   isGitPush,
   looksLikePush,

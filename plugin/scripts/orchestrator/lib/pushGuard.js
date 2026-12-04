@@ -608,16 +608,13 @@ const PUSH_WORD = /(^|[\s"'`=;|&({]|:[-=+?])(push|send-pack)(?=$|[\s"'`;|&)<>\\}
  * The precise reading of the whole line is unchanged: a `git push` in such a text is still found, and git within 40
  * characters of push still asks (pushShapedMain). Left: a `$g push` line in a script written with cat and run later,
  * which the guard cannot see either when the script already exists.
- * pg2 fix round 1 (H4): the receiver must not run its input. `cat >` only into a plain file path (a quoted or bare
- * path, `$NAME` and `${NAME}` allowed since a variable in a redirection target never starts a process; no `>(…)`,
- * `$(…)`, backticks, parentheses or a pipe); an interpreter only as `node -` / `python -` with nothing but `-` and
- * plain flags (no -e/-c/-p code, which may read and run stdin, and no script file, which may do the same).
- * H3: the text of an interpreter heredoc is returned as code, so the caller keeps the whole-text push test on it.
+ * pg2 fix round 1 (H4) and round 2 (owner decision, fail closed): the receiver must not run its input, and the caller
+ * uses this view only on a fully read line (SC.fullyRead). Only `cat > plain/literal/path` counts: no `$NAME` (the
+ * re-review wrote `cat > "$S/a.sh"` and then ran it), no `>(…)`, quotes, parentheses or a pipe; no interpreter
+ * (`node -`) and no `git commit -F -`.
  */
-const CAT_TO_FILE = /^cat(?:\s+-\w+)*\s*>>?\s*(?:"(?:[^"$`()<>|]|\$\{?\w+\}?)*"|'[^']*'|(?:[^\s"'$`()<>|]|\$\{?\w+\}?)+)$/;
-const STDIN_INTERPRETER = /^(?:node|python3?|py|bun|deno)(?:\s+(?:-|--input-type=(?:module|commonjs)|--no-warnings|-[uBIsSq]+))*\s+-(?:\s+(?:--input-type=(?:module|commonjs)|--no-warnings|-[uBIsSq]+))*$/;
-const COMMIT_FROM_STDIN = /^git\s+commit\s(?:[^|$`()<>]*\s)?-F\s*-(?:\s[^|$`()<>]*)?$/;
-const fileReceiver = (receiver) => !receiver.includes('|') && (CAT_TO_FILE.test(receiver) || COMMIT_FROM_STDIN.test(receiver));
+const CAT_TO_FILE = /^cat\s*>\s*[\w./:\\-]+$/;
+const fileReceiver = (receiver) => CAT_TO_FILE.test(receiver);
 function withoutReaderHeredocs(command) {
   const lines = String(command || '').split(/\r?\n/);
   const out = [];
@@ -626,7 +623,7 @@ function withoutReaderHeredocs(command) {
     const m = /^(.*?)<<(-?)\s*(['"])([A-Za-z_][\w-]*)\3\s*$/.exec(lines[i]);
     if (!m) continue;
     const receiver = m[1].split(/;|&&|\|\|/).pop().trim();
-    if (receiver.includes('|') || !(fileReceiver(receiver) || STDIN_INTERPRETER.test(receiver))) continue;
+    if (/[#'"`$]/.test(m[1]) || !fileReceiver(receiver)) continue;
     const isEnd = (l) => (m[2] ? l.replace(/^\t+/, '') : l) === m[4];
     const end = lines.findIndex((l, n) => n > i && isEnd(l));
     if (end > i) i = end;
@@ -911,13 +908,16 @@ function assess(command, context = {}) {
   if (unread.length && !onlyReads) {
     const why = [...new Set(unread)].join('; ');
     // pg2 R1: the main session reads the push shape near git, and the hidden program without the reader heredocs.
-    const hiddenPush = mainOnly
+    // pg2 fix round 2 (owner decision, fail closed): only when the reading saw every part of the line (SC.fullyRead);
+    // any other line keeps the a23dc05c rule as a whole.
+    const narrow = mainOnly && SC.fullyRead(command, read);
+    const hiddenPush = narrow
       ? (() => {
           const view = withoutReaderHeredocs(command);
           return PUSH_WORD.test(view) && (view === command ? hiddenProgram : SC.commandList(view, 0, readOpts).commands.some((c) => c.built));
         })()
       : hiddenProgram && PUSH_WORD.test(command);
-    if ((mainOnly ? mainPushShaped(command, read, heredocCode(command)) : pushShaped(command)) || hiddenPush) {
+    if ((narrow ? mainPushShaped(command, read, heredocCode(command)) : pushShaped(command)) || hiddenPush) {
       if (unreadAsk) findings.push(
         agentRules
           ? {
