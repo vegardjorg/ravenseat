@@ -14,6 +14,7 @@
 'use strict';
 
 const { row, BASIC, offWeakens, rankWeakens, listLosesEntries } = require('./rowKit.js');
+const { safeTestPrefix } = require('../secretScan.js');
 
 /** The rows of this area, in the order they are shown. */
 const ROWS = Object.freeze([
@@ -87,10 +88,12 @@ const ROWS = Object.freeze([
   row('secretScan.testPrefix', 'push', 'text', 'Prefix for fake secrets in tests',
     'At receive, a secret hit whose value starts with this prefix in a test path (__tests__/, tests/, test/, fixtures/, ' +
     '*.test.*, *.spec.*) does not stop the merge, unless a real provider key follows the prefix. Each one is named and ' +
-    'logged. Empty: off, every hit stops.', {
-      weakens: (v) => typeof v === 'string' && v !== '' && v.length < 'fake-'.length,
+    'logged. Empty, or a prefix that is not a letter, two or more letters or digits and - or _ ("e", "fake"): off, every hit stops.', {
+      // Unsafe = not a letter, two or more letters or digits and - or _ (safeTestPrefix, the rule receive uses): receive
+      // treats such a value as off, so doctor names it rather than letting the owner think it works.
+      weakens: (v) => typeof v === 'string' && v !== '' && !safeTestPrefix(v),
       protects: 'A real key in a test file passing as a fake because a very short prefix matches it by chance.',
-      whyNot: 'A short prefix such as "t" or "e" matches the start of many real values.',
+      whyNot: 'A short prefix such as "e" or "eyJhb", or one without - or _, matches the start of many real values; receive treats it as off.',
       changes: 'More test-path values pass at receive without the owner seeing them first (each is still logged).',
     }),
   row('secretScan.allowlist', 'guards', 'onoff', 'Keys in approved commands and .mcp.json',

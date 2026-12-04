@@ -14,7 +14,8 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import {
-  addedLines, gitleaksFindings, isEnvFile, isQuietFile, isTestFake, isTestPath, question, scanLines, scanPush, scanRange,
+  addedLines, gitleaksFindings, isEnvFile, isQuietFile, isTestFake, isTestPath, question, safeTestPrefix, scanLines, scanPush,
+  scanRange,
 } from '../secretScan';
 
 // Fake keys in the providers' formats, joined at run time.
@@ -323,6 +324,24 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
     expect(isTestFake('tests/a.ts', line(`dummy_${JWT}`), JWT, 'dummy_')).toBe(true);
     expect(isTestFake('tests/a.ts', line(FAKE), JWT, 'dummy_')).toBe(false);
     expect(isTestFake('tests/a.ts', line(FAKE), JWT, 42 as unknown as string)).toBe(false);
+  });
+  it('an unsafe prefix means off: "", " ", "e", "eyJhb" and "fake" (no separator) let nothing through; fake- and test_ work (M1)', () => {
+    // Each unsafe prefix put right before the JWT, so only the prefix rule decides.
+    for (const p of ['', ' ', 'e', 'eyJhb', 'fake']) {
+      expect(safeTestPrefix(p), JSON.stringify(p)).toBe(false);
+      expect(isTestFake('tests/a.ts', `t = ${p}${JWT}`, JWT, p), JSON.stringify(p)).toBe(false);
+      // A bare JWT (the prefix is its own start) never passes either.
+      expect(isTestFake('tests/a.ts', `t = ${JWT}`, JWT, p), JSON.stringify(p)).toBe(false);
+    }
+    for (const p of ['fake-', 'test_']) {
+      expect(safeTestPrefix(p), p).toBe(true);
+      expect(isTestFake('tests/a.ts', `t = ${p}${GENERIC_VALUE}`, `${p}${GENERIC_VALUE}`, p), p).toBe(true);
+    }
+    // scanRange with an unsafe prefix: every hit stops, as when off.
+    const r = repo({ 'tests/plain.ts': line(JWT) });
+    const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'eyJhb' });
+    expect(out?.hits.length).toBe(1);
+    expect(out?.testFakes ?? []).toEqual([]);
   });
   it('the gitleaks findings: same rule on the matched secret and its added line, never kept in the answer', () => {
     const secret = `fake-${GENERIC_VALUE}`;

@@ -238,6 +238,11 @@ describe('every row is complete', () => {
       expect([r.whyNot, r.changes], r.key).toEqual([null, null]);
     }
   });
+  it('secretScan.testPrefix: an unsafe prefix is named (weakens), by the same rule receive uses (IN-11 review M1)', () => {
+    const w = ROWS.find((r) => r.key === 'secretScan.testPrefix')?.weakens;
+    for (const v of [' ', 'e', 'eyJhb', 'fake', 'fa-']) expect(w?.(v, 'fake-'), JSON.stringify(v)).toBe(true);
+    for (const v of ['', 'fake-', 'test_', 'dummy_']) expect(w?.(v, 'fake-'), JSON.stringify(v)).toBe(false);
+  });
 
   // M1 (plans/gjennomgang-friksjon-innstillinger-2026-11-17.md, bolk 5b): the board shows "Protects against: ..." under
   // a row and `ravenseat settings <key>` prints it, so the text must be one short sentence.

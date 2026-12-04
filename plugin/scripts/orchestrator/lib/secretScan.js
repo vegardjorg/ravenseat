@@ -129,6 +129,17 @@ function isQuietFile(file) {
 /** The provider patterns that are a real key whatever stands before them. Not jwt: a JWT is a format, and tests sign their own. */
 const HIGH_CONFIDENCE = PATTERNS.filter((p) => p.id !== 'jwt');
 
+/**
+ * A safe test prefix (review M1): a letter, two or more letters or digits, then - or _ (`fake-`, `test_`). Anything
+ * else (`""`, `" "`, `"e"`, `"eyJhb"`, `"fake"` with no separator) means off: a short or separator-less prefix is
+ * the start of many real values, so it would pass them. The one place this is decided (isTestFake, gitleaks and the
+ * settings row's `weakens` in lib/settings/guards.js all use it).
+ */
+const SAFE_TEST_PREFIX = /^[A-Za-z][A-Za-z0-9]{2,}[-_]$/;
+function safeTestPrefix(prefix) {
+  return typeof prefix === 'string' && SAFE_TEST_PREFIX.test(prefix);
+}
+
 /** A test path for the fakes: a __tests__/, tests/, test/ or fixtures/ folder, or a *.test.* or *.spec.* file. Narrower than isQuietFile on purpose. */
 function isTestPath(file) {
   const f = String(file || '').replace(/\\/g, '/');
@@ -136,7 +147,7 @@ function isTestPath(file) {
 }
 
 /**
- * Is a hit a test fake? All of: `prefix` is a non-empty string, the file is a test path, the matched `value` sits in a
+ * Is a hit a test fake? All of: `prefix` is safe (safeTestPrefix), the file is a test path, the matched `value` sits in a
  * token that starts with the prefix, no token with the prefix holds a high-confidence provider key, and no provider
  * pattern matches what is left of `text` once those tokens are blanked (a real key next to the fake still stops).
  * The value is read in memory only; nothing here prints or returns it.
@@ -146,7 +157,7 @@ function isTestPath(file) {
  * @param {string} prefix  secretScan.testPrefix
  */
 function isTestFake(file, text, value, prefix) {
-  if (typeof prefix !== 'string' || prefix === '' || !value || !isTestPath(file)) return false;
+  if (!safeTestPrefix(prefix) || !value || !isTestPath(file)) return false;
   const esc = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const token = new RegExp(`(?<![A-Za-z0-9_-])${esc}[^\\s"'\`,;()<>{}\\[\\]]*`, 'g');
   let holds = false;
@@ -317,7 +328,7 @@ function gitleaksFindings(report, testPrefix, lines = []) {
  */
 function gitleaks(cwd, range, timeoutMs, testPrefix, lines) {
   if (process.env.QUEUE_SECRET_SCANNER === 'builtin') return null;
-  const withValue = typeof testPrefix === 'string' && testPrefix !== '';
+  const withValue = safeTestPrefix(testPrefix);
   try {
     const r = spawnSync(
       'gitleaks',
@@ -452,5 +463,6 @@ function question(result) {
 
 module.exports = {
   DEADLINE_MS, PATTERNS, addedLines, scanLines, matchLine, matchValue, isQuietFile, isEnvFile, isTestPath, isTestFake,
+  safeTestPrefix,
   gitleaksFindings, scanPush, scanRange, question,
 };
