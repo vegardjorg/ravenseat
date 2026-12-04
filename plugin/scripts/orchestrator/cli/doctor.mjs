@@ -385,7 +385,8 @@ function checkConfig() {
         'queue.config.json and .ravenseat/queue.config.json both exist; the root one wins and .ravenseat/queue.config.json is ignored',
         'keep one: delete or move the other',
       ),
-    );  if (!out.length) out.push(ok('config', `${path.basename(file)} parses, keys and types valid`));
+    );
+  if (!out.length) out.push(ok('config', `${path.basename(file)} parses, keys and types valid`));
   // IN-8 (finding #25): `modules` and `projectModuleSuggestion` are the old names of `areas` and projectAreaSuggestion.
   // Still read, so only an INFO row that names the new key; never WARN, it stops nothing.
   const oldNames = [
