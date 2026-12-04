@@ -315,6 +315,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Hardened
 - **A real provider key behind the test prefix (`fake-` and a cloud access key, a GitHub or chat bot token), a JWT without the prefix in its payload or with a real one glued on, a real key on the same line as a fake (also after `&`, `=` or `:`), or an unsafe or provider-looking prefix (`e`, `fake`, `ghp_`), still stops the merge (IN-11).**
 - **The generic and URI rules judge every match on a line, not only the first, so a real password after a rejected word or reference is caught, next to a test fake too (IN-11).**
+- **A line over 4000 characters is never a test fake and is judged at once, no longer slowly on a long JWT-like run (IN-11).**
 - **`ravenseat finding log` and `finding stages --apply` refuse inside a track worktree, like closing a review item; a track still reports with `ravenseat finding "<title>"`.**
 - **ARCHITECTURE says why the merge state and the findings log stay outside the store journal.**
 - **`catalog accept` writes the record and the decision files in one store transaction, record first, and refuses past a commit that stopped part way.**

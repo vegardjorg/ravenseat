@@ -210,10 +210,15 @@ function approvedFakeJwt(s, prefix) {
  * Does `s` hold a real secret (review round 4 M1)? The ONE check for both the fake token and the rest of the line: a
  * JWT anywhere (JWT_ANYWHERE, no word boundary), a high-confidence provider key anywhere (HIGH_CONFIDENCE_ANYWHERE), or
  * any rule matchValue runs on this file (the generic one too, review M3). The approved fake JWT is cut out by the
- * caller before this runs; nothing else is let off. Over matchValue's 4000-char cap the first two still run.
+ * caller before this runs; nothing else is let off. Over 4000 chars it answers true without checking (round 5 L1).
  */
 function holdsReal(s, file) {
   const text = String(s);
+  // Over 4000 chars (review round 5 L1): not checked, counted as real, so the line is no fake (fail closed). JWT_ANYWHERE
+  // has no word boundary and was quadratic on a long `eyJeyJ...` run (240 KB took 38 s). Friction: a fake on such a line
+  // stops the merge as any hit does. Not a setting on purpose: the same cap as matchValue's, and a larger value only
+  // brings back the slow case.
+  if (text.length > 4000) return true;
   return JWT_ANYWHERE.test(text) || HIGH_CONFIDENCE_ANYWHERE.some((p) => p.re.test(text)) || !!matchValue(text, file);
 }
 

@@ -471,6 +471,15 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
     // The scan itself: a rejected first match no longer hides a real value later on the line.
     expect(matchLine(`token: descriptionofthevalue password: ${real}`, 'src/a.ts')).toBe('generic-secret');
   });
+  it('a line over 4000 chars is never a fake and is judged fast (round 5 L1)', () => {
+    // A long eyJeyJ... run, built at run time, after a fake JWT: the JWT search was quadratic on such a line.
+    const text = `t("${FAKE}", "${'eyJ'.repeat(80_000)}");`;
+    const t0 = Date.now();
+    expect(isTestFake('tests/a.ts', text, FAKE_JWT, 'fake-')).toBe(false);
+    expect(Date.now() - t0).toBeLessThan(1000);
+    // A short line with the same fake still passes.
+    expect(isTestFake('tests/a.ts', line(FAKE), FAKE_JWT, 'fake-')).toBe(true);
+  });
   it('the gitleaks findings: same rule on the matched secret and its added line, never kept in the answer', () => {
     const secret = `fake-${GENERIC_VALUE}`;
     const c = 'c'.repeat(40);
