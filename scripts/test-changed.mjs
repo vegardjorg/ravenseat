@@ -67,10 +67,26 @@
 //   <ref>   what to compare with (default origin/main): `git diff <ref>...HEAD` plus uncommitted changes (tracked and new)
 //   --gate  as a quick gate (queue.config.json gates.quick): the ref is QUEUE_GATE_BASE, which gates.mjs gives its
 //           commands (lib/trackDiff.js gateBase: the fork point in a track's worktree, the merge step's --track-base
-//           after a merge). Without it (no own commits, or not run by gates.mjs): FULL, never a guess.
+//           after a merge). Without it, as gates.mjs runs it (no own commits): FULL, never a guess. Run by hand (no
+//           QUEUE_GATE_RUN either) in a linked worktree with own commits: the same fork point gates.mjs would give
+//           (lib/trackDiff.js gateBase, baseBranch from the config), said in one line; the main checkout, no own
+//           commits, or git cannot tell: FULL with the reason (GT-1 item 3).
 //   --list  print the pick (one path per line) and do not run vitest
 //   --stats the local test run log over the last N days (default 14): runs, full/some/none, median picked share, times
-// Exit code: vitest's; 0 when no test is affected; 2 for a usage error.
+// Exit code: vitest's; 0 when no test is affected; 2 for a usage error; 78 (lib/trackDiff.js NOT_RUN_EXIT) for a
+// track's own gate run that ran nothing (below).
+//
+// A FULL pick in a track (GT-1, incident 04.12: a FULL quick gate took 52 min against a 900 s budget, timed out twice,
+// and the agent then ran it by hand for 54 more minutes):
+//   - a track's own informational run (gates.mjs sets QUEUE_GATE_RUN=own: a linked worktree, no --evidence) runs no
+//     tests. One line says the change reaches most of the suite and the full run is left to `ravenseat receive` and the
+//     full suite before push; exit 78, which gates.mjs shows as NOT RUN (never green, never red). Every run that records
+//     evidence (receive, merge, the main checkout, --evidence: QUEUE_GATE_RUN=evidence) and `npm run test:changed`
+//     (no --gate) still run FULL. No setting: it only skips a run that cannot finish inside the track's budget (the
+//     delivered tip gets the full run at receive anyway), saves an hour of machine time and costs 0 tokens.
+//   - by hand in a linked worktree (--gate, no QUEUE_GATE_RUN): it runs, but one line first says the whole suite will
+//     run, about how long the last full --gate run took (the run log), and that receive runs the quick gate itself.
+//     It stops nothing and costs 0 tokens, so no setting.
 //
 // The run log (scripts/test-runs.mjs, setting testRuns.log, default on): every run, FULL and --list included, appends
 // one JSON row to <dataFolder>/test-runs.jsonl (gitignored, capped): time, ref, mode, reason, picked, total, changed,
@@ -88,9 +104,16 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadLine, measurePlan, vitestLoadArgs } from './test-load.mjs';
 import { appendRun, DEFAULT_DAYS, enabled, logPath, readRuns, runStats, statsLines } from './test-runs.mjs';
+
+const require = createRequire(import.meta.url);
+const TD = require('../plugin/scripts/orchestrator/lib/trackDiff.js');
+
+/** The exit code of a track's own gate run that ran no tests (gates.mjs shows NOT RUN). */
+export const NOT_RUN_EXIT = TD.NOT_RUN_EXIT;
 
 /** Over this share of the test files the pick is not worth it: run everything. */
 export const FULL_SHARE = 0.6;
@@ -1353,6 +1376,90 @@ function repoFiles() {
   return files;
 }
 
+/** Is the repo `git` runs in a linked worktree? true/false, or null when git cannot tell. */
+function linkedWorktree(git) {
+  const out = git(['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir']);
+  const [dir, common] = String(out ?? '').split(/\r?\n/).map((s) => s.trim());
+  if (out == null || !dir || !common) return null;
+  return path.resolve(dir) !== path.resolve(common);
+}
+
+/**
+ * Where a --gate run stands (GT-1 items 3 and 4). `git` takes an argument list and gives stdout or null; `cfg` is the
+ * config ({ baseBranch, remote }) or a function giving it (read only for a run by hand without a base).
+ * @returns {{ base: string|null, run: 'own'|'evidence'|null, byHand: boolean, linked: boolean|null, note: string|null,
+ *   reason: string|null }}  `note`: the line naming a base worked out by hand; `reason`: why FULL when base is null
+ */
+export function gateContext({ git, env = process.env, cfg }) {
+  const kind = env[TD.GATE_RUN_ENV];
+  const run = kind === 'own' || kind === 'evidence' ? kind : null;
+  const given = String(env.QUEUE_GATE_BASE ?? '').trim() || null;
+  const ctx = { base: given, run, byHand: !run && !given, linked: null, note: null, reason: null };
+  // From gates.mjs: its answer stands (no base there means no own commits), never a second guess here.
+  if (run) {
+    if (!given) ctx.reason = 'no gate base (QUEUE_GATE_BASE) from gates.mjs: no own commits to compare';
+    return ctx;
+  }
+  ctx.linked = linkedWorktree(git);
+  if (given) return ctx;
+  if (ctx.linked === null) {
+    ctx.reason = 'no gate base (QUEUE_GATE_BASE), and git cannot tell whether this is a linked worktree';
+    return ctx;
+  }
+  if (!ctx.linked) {
+    ctx.reason = 'no gate base (QUEUE_GATE_BASE): the main checkout has no own commits to compare';
+    return ctx;
+  }
+  let c = null;
+  try {
+    c = typeof cfg === 'function' ? cfg() : cfg;
+  } catch {
+    c = null;
+  }
+  const baseBranch = c?.baseBranch;
+  if (!baseBranch) {
+    ctx.reason = 'no gate base (QUEUE_GATE_BASE), and the config gives no base branch';
+    return ctx;
+  }
+  const head = String(git(['rev-parse', 'HEAD']) ?? '').trim() || null;
+  const base = TD.gateBase({ git: (...a) => git(a), head, baseBranch, remote: c.remote ?? null });
+  if (!base) {
+    ctx.reason = `no gate base (QUEUE_GATE_BASE): no own commits against ${baseBranch}, or git cannot find the fork point`;
+    return ctx;
+  }
+  ctx.base = base;
+  ctx.note = `test:changed: no QUEUE_GATE_BASE (a run by hand): the base is the fork point ${base.slice(0, 12)} of HEAD against ${baseBranch}, the one gates.mjs would give`;
+  return ctx;
+}
+
+/** The run time of the newest --gate FULL run in the run log (seconds), or null. */
+export function lastFullGateSec(rows) {
+  for (let i = (rows ?? []).length - 1; i >= 0; i--) {
+    const r = rows[i];
+    if (r?.via === 'test:changed' && r.gate && r.mode === 'full' && !r.list && Number.isFinite(r.run_s)) return r.run_s;
+  }
+  return null;
+}
+
+/**
+ * The one line before a FULL --gate run (GT-1): in a track's own run the NOT RUN line (item 4, nothing runs); by hand in
+ * a linked worktree the notice that the whole suite will run (item 2); otherwise null.
+ */
+export function fullLine({ ctx, reason, lastSec }) {
+  if (ctx?.run === 'own')
+    return (
+      `test:changed: NOT RUN: the change reaches most of the suite (${reason}), so this track's own quick gate runs no ` +
+      'tests: the full run is left to ravenseat receive (it runs the quick gate itself on the delivered tip) and the full ' +
+      'suite before push. Not green and not red.'
+    );
+  if (ctx?.run || ctx?.linked !== true) return null;
+  const took = Number.isFinite(lastSec) && lastSec > 0 ? `, about ${lastSec < 90 ? `${Math.round(lastSec)} s` : `${Math.round(lastSec / 60)} min`} last time` : '';
+  return (
+    `test:changed: NOTE: this quick gate will run the whole suite (${reason})${took}. ` +
+    'Nothing is stopped; ravenseat receive runs the quick gate itself on the delivered tip.'
+  );
+}
+
 const USAGE = 'Use: npm run test:changed [-- <ref>] [--list]   (ref default origin/main)\n' +
   '     node scripts/test-changed.mjs --gate [--list]   (as a quick gate: the ref is QUEUE_GATE_BASE from gates.mjs)\n' +
   '     node scripts/test-changed.mjs --stats [--days N]   (the local test run log)';
@@ -1367,15 +1474,20 @@ function main(argv) {
     console.error(USAGE);
     return 2;
   }
-  const gateBase = gate ? (process.env.QUEUE_GATE_BASE || '').trim() || null : null;
-  const ref = gate ? gateBase ?? '(none)' : rest[0] ?? 'origin/main';
   const t0 = Date.now();
-  // As a gate without a base (no own commits, or not run by gates.mjs): the whole suite, without asking git.
+  // The config is read only for a run by hand without a base (queueConfig finds the main checkout's file).
+  const ctx = gate
+    ? gateContext({ git, env: process.env, cfg: () => require('../plugin/scripts/orchestrator/lib/queueConfig.js').config() })
+    : null;
+  if (ctx?.note) console.log(ctx.note);
+  const gateBase = gate ? ctx.base : null;
+  const ref = gate ? gateBase ?? '(none)' : rest[0] ?? 'origin/main';
+  // As a gate without a base (no own commits, or git cannot tell): the whole suite, without asking git.
   const noBase = gate && !gateBase;
   const files = noBase ? null : repoFiles();
   const changed = files ? changedFiles(ref) : null;
   let pick;
-  if (noBase) pick = full('no gate base (QUEUE_GATE_BASE): no own commits to compare, or not run by gates.mjs', []);
+  if (noBase) pick = full(ctx.reason ?? 'no gate base (QUEUE_GATE_BASE)', []);
   else if (!files) pick = full('git cannot list the repo files', []);
   else if (!changed) pick = full(`git cannot give the change against ${ref}`, []);
   else pick = selectTests({ changed, files });
@@ -1396,6 +1508,13 @@ function main(argv) {
     gate: gate || undefined,
   };
   if (pick.mode === 'full') {
+    const line = gate ? fullLine({ ctx, reason: pick.reason, lastSec: ctx.run ? null : lastFullGateSec(readRuns(logPath(ROOT))) }) : null;
+    // A track's own run (GT-1 item 4): nothing runs, and the run ends as NOT RUN in gates.mjs (never green, never red).
+    if (ctx?.run === 'own') {
+      console.log(line);
+      return logged({ ...row, mode: 'not-run' }, list ? 0 : NOT_RUN_EXIT);
+    }
+    if (line) console.log(line);
     console.log(`test:changed: FULL: ${pick.reason} (${secs} s)`);
     if (list) return logged(row, 0);
     return vitest([], row);

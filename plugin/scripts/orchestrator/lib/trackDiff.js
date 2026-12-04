@@ -65,4 +65,23 @@ function gateBase({ git, trackBase, head, baseBranch, remote }) {
   return null;
 }
 
-module.exports = { trackArgs, trackChangedFiles, gateBase };
+/**
+ * What kind of run a --quick/--full command is in (GT-1 item 4), given to it as QUEUE_GATE_RUN next to QUEUE_GATE_BASE:
+ * 'own' for a track's own informational run (a linked worktree, no --evidence: lib/gateEvidence.js records nothing for
+ * it), 'evidence' for every run that records evidence or might (receive and merge pass --evidence, the main checkout,
+ * and a run whose place git cannot tell). A command may skip a whole-suite run only in an 'own' run.
+ */
+const GATE_RUN_ENV = 'QUEUE_GATE_RUN';
+/**
+ * The exit code of a gate command that ran nothing on purpose in an 'own' run (scripts/test-changed.mjs --gate with a
+ * FULL pick). gates.mjs shows it as NOT RUN: never green and never red. 78 is EX_CONFIG in sysexits.h, far from the
+ * 0/1/2 a test runner gives. Outside an 'own' run the code means nothing special and is red like any other non-zero.
+ */
+const NOT_RUN_EXIT = 78;
+
+/** QUEUE_GATE_RUN for a run: 'own' only when the place is known to be a linked worktree and no evidence is wanted. */
+function gateRunKind({ wanted, mainTree }) {
+  return !wanted && mainTree === false ? 'own' : 'evidence';
+}
+
+module.exports = { trackArgs, trackChangedFiles, gateBase, GATE_RUN_ENV, NOT_RUN_EXIT, gateRunKind };

@@ -5,11 +5,26 @@
 // tests pin each way a test can depend on a file (import, process by script name, command word through queue.mjs,
 // helper, text read, data file, folder reader) and each rule that falls back to the whole suite.
 // =============================================================
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { commandMap, globToRegex, lex, parseNameStatus, pathValue, readConfig, scanCode, selectTests } from '../test-changed.mjs';
+import {
+  commandMap,
+  fullLine,
+  gateContext,
+  globToRegex,
+  lastFullGateSec,
+  lex,
+  NOT_RUN_EXIT,
+  parseNameStatus,
+  pathValue,
+  readConfig,
+  scanCode,
+  selectTests,
+} from '../test-changed.mjs';
 
 const O = 'plugin/scripts/orchestrator';
 
@@ -354,7 +369,8 @@ describe('the parts', () => {
 
   it('--gate: the base is QUEUE_GATE_BASE from gates.mjs; without it the whole suite (FULL), never a guess', () => {
     const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'test-changed.mjs');
-    const env = { ...process.env, RAVENSEAT_TEST_RUNS: 'off' };
+    // As gates.mjs runs it (QUEUE_GATE_RUN set): no base stays FULL. A run by hand works out its own base (GT-1 item 3).
+    const env = { ...process.env, RAVENSEAT_TEST_RUNS: 'off', QUEUE_GATE_RUN: 'evidence' };
     delete env.QUEUE_GATE_BASE;
     const none = spawnSync(process.execPath, [SCRIPT, '--gate', '--list'], { encoding: 'utf8', env });
     expect(none.status).toBe(0);
@@ -373,5 +389,132 @@ describe('the parts', () => {
       { path: 'new.js', status: 'A' },
       { path: 'b.js', status: 'A' },
     ]);
+  });
+});
+
+// ---- GT-1 (incident 04.12): a track's quick gate ran the whole suite twice past its budget, then once more by hand ----
+const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'test-changed.mjs');
+const ID = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid'];
+
+/** A temp repo (branch main) with a linked worktree on branch t; `own` adds a commit of its own in the worktree. */
+function repoWithWorktree({ own = true } = {}) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'test-changed-wt-'));
+  const repo = path.join(folder, 'repo');
+  const wt = path.join(folder, 'wt');
+  fs.mkdirSync(repo);
+  const g = (cwd, ...a) => execFileSync('git', ['-C', cwd, ...ID, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  g(repo, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+  g(repo, 'add', '--', 'a.txt');
+  g(repo, 'commit', '-q', '-m', 'start');
+  g(repo, 'worktree', 'add', '-q', '-b', 't', wt);
+  if (own) {
+    fs.writeFileSync(path.join(wt, 'b.txt'), 'b\n');
+    g(wt, 'add', '--', 'b.txt');
+    g(wt, 'commit', '-q', '-m', 'own');
+  }
+  const gitIn = (cwd) => (args) => {
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+    return r.status === 0 ? r.stdout : null;
+  };
+  const cleanup = () => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  return { repo, wt, fork: g(repo, 'rev-parse', 'main'), gitIn, cleanup };
+}
+
+describe('GT-1: --gate by hand works out its base (item 3)', () => {
+  const cfg = { baseBranch: 'main', remote: null };
+
+  it('a linked worktree with own commits: the fork point gates.mjs would use, and it says so', () => {
+    const p = repoWithWorktree();
+    try {
+      const c = gateContext({ git: p.gitIn(p.wt), env: {}, cfg });
+      expect(c).toMatchObject({ base: p.fork, byHand: true, linked: true, run: null });
+      expect(c.note).toContain(`fork point ${p.fork.slice(0, 12)}`);
+      expect(c.note).toContain('main');
+    } finally {
+      p.cleanup();
+    }
+  });
+
+  it('no own commits, or the main checkout: FULL as before, with the reason; a run from gates.mjs never works it out', () => {
+    const p = repoWithWorktree({ own: false });
+    try {
+      const none = gateContext({ git: p.gitIn(p.wt), env: {}, cfg });
+      expect(none).toMatchObject({ base: null, linked: true });
+      expect(none.reason).toMatch(/no gate base \(QUEUE_GATE_BASE\): no own commits against main/);
+      const main = gateContext({ git: p.gitIn(p.repo), env: {}, cfg });
+      expect(main).toMatchObject({ base: null, linked: false });
+      expect(main.reason).toMatch(/no gate base \(QUEUE_GATE_BASE\)/);
+      const viaGates = gateContext({ git: p.gitIn(p.wt), env: { QUEUE_GATE_RUN: 'own' }, cfg });
+      expect(viaGates).toMatchObject({ base: null, byHand: false, run: 'own' });
+      const given = gateContext({ git: p.gitIn(p.wt), env: { QUEUE_GATE_BASE: 'abc' }, cfg });
+      expect(given).toMatchObject({ base: 'abc', byHand: false });
+    } finally {
+      p.cleanup();
+    }
+  });
+
+  it('git cannot tell: FULL with the reason', () => {
+    const c = gateContext({ git: () => null, env: {}, cfg });
+    expect(c.base).toBe(null);
+    expect(c.reason).toMatch(/git cannot tell/);
+  });
+});
+
+describe("GT-1: a FULL pick in a track says so first (item 2), and a track's own gate run runs none (item 4)", () => {
+  it('by hand in a linked worktree: one plain line before the run, with the last full gate time when the log has it', () => {
+    const p = repoWithWorktree({ own: false });
+    try {
+      const ctx = gateContext({ git: p.gitIn(p.wt), env: {}, cfg: { baseBranch: 'main' } });
+      const line = fullLine({ ctx, reason: 'the pick is 529 of 576 test files (over 60 %)', lastSec: 3120 });
+      expect(line).toMatch(/will run the whole suite/);
+      expect(line).toContain('about 52 min last time');
+      expect(line).toContain('ravenseat receive runs the quick gate itself on the delivered tip');
+      expect(fullLine({ ctx, reason: 'x', lastSec: null })).not.toContain('last time');
+      // The main checkout: no line.
+      const main = gateContext({ git: p.gitIn(p.repo), env: {}, cfg: { baseBranch: 'main' } });
+      expect(fullLine({ ctx: main, reason: 'x', lastSec: null })).toBe(null);
+      // A run from gates.mjs that records evidence (receive, merge, the main checkout, --evidence): no line.
+      expect(fullLine({ ctx: { ...ctx, byHand: false, run: 'evidence' }, reason: 'x', lastSec: null })).toBe(null);
+    } finally {
+      p.cleanup();
+    }
+  });
+
+  it('the last full gate time: the newest --gate FULL row that ran', () => {
+    const rows = [
+      { via: 'test:changed', gate: true, mode: 'full', run_s: 3000 },
+      { via: 'test:changed', gate: true, mode: 'some', run_s: 20 },
+      { via: 'test:changed', gate: true, mode: 'full', list: true },
+      { via: 'test:changed', mode: 'full', run_s: 10 },
+    ];
+    expect(lastFullGateSec(rows)).toBe(3000);
+    expect(lastFullGateSec([])).toBe(null);
+  });
+
+  it("a track's own run from gates.mjs (QUEUE_GATE_RUN=own) with a FULL pick runs no tests and ends as not run", () => {
+    const env = { ...process.env, RAVENSEAT_TEST_RUNS: 'off', QUEUE_GATE_RUN: 'own' };
+    delete env.QUEUE_GATE_BASE;
+    // The time limit: should the code start the whole suite, the test stops it instead of running for an hour.
+    const r = spawnSync(process.execPath, [SCRIPT, '--gate'], { encoding: 'utf8', env, timeout: 60_000 });
+    expect(r.stdout).toMatch(/test:changed: NOT RUN: /);
+    expect(r.stdout).toContain('ravenseat receive');
+    expect(r.stdout).toContain('full suite before push');
+    expect(r.stdout).not.toMatch(/FULL:/);
+    expect(r.status).toBe(NOT_RUN_EXIT);
+  }, 90_000);
+
+  it('it still runs FULL where it must: a run that records evidence (receive, merge, the main checkout, --evidence) and npm run test:changed', () => {
+    const env = { ...process.env, RAVENSEAT_TEST_RUNS: 'off' };
+    delete env.QUEUE_GATE_BASE;
+    const evidence = spawnSync(process.execPath, [SCRIPT, '--gate', '--list'], { encoding: 'utf8', env: { ...env, QUEUE_GATE_RUN: 'evidence' } });
+    expect(evidence.status).toBe(0);
+    expect(evidence.stdout).toMatch(/FULL: no gate base/);
+    expect(evidence.stdout).not.toMatch(/NOT RUN/);
+    // npm run test:changed (no --gate): the own-run switch does not apply, whatever the environment says.
+    const plain = spawnSync(process.execPath, [SCRIPT, 'no-such-ref-x', '--list'], { encoding: 'utf8', env: { ...env, QUEUE_GATE_RUN: 'own' } });
+    expect(plain.status).toBe(0);
+    expect(plain.stdout).toMatch(/FULL: git cannot give the change against no-such-ref-x/);
+    expect(plain.stdout).not.toMatch(/NOT RUN/);
   });
 });
