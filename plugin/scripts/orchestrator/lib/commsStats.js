@@ -171,15 +171,28 @@ function analyzer({ now = Date.now(), days = 7, tz = TK.TZ, decisionRows = [] } 
   };
 
   let lastId = null;
+  // After a compact boundary Claude Code writes the summary as a user row with string content: no owner prompt (it
+  // would end the turn and its words would count as re-asks), so the first such row after the boundary is skipped.
+  let afterCompaction = false;
   const line = (text) => {
     if (!text.trim()) return;
     const raw = E.parse(text);
     if (raw === undefined) return;
     const e = E.entry(raw);
+    if (e.compaction) {
+      afterCompaction = true;
+      return;
+    }
+    // An assistant row first means there was no summary row: the next prompt is a real one.
+    if (e.kind === 'assistant') afterCompaction = false;
     if (e.kind === 'user') {
       const parts = e.parts ?? [];
       const onlyResults = parts.length > 0 && parts.every((p) => p.kind === 'result');
       if (e.meta || onlyResults || !e.hasMessage) return;
+      if (afterCompaction) {
+        afterCompaction = false;
+        return;
+      }
       // A real prompt: the previous turn ends here.
       close();
       const system = e.notification || SYSTEM_MESSAGE.test(e.text);

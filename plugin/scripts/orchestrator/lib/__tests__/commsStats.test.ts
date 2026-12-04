@@ -160,6 +160,22 @@ describe('commsStats.analyze', () => {
     expect(CS.nonTechShare('Merged EM-1 at 2110b06a. The gates ran in `npx vitest`. Good work today.')).toBe(33);
   });
 
+  it('the compaction summary (the first user row after a compact boundary) is no owner prompt and no re-ask', () => {
+    const rows = [
+      user('2026-12-01T09:00:00Z', 'go'),
+      say('2026-12-01T09:00:05Z', 'Before the compaction.'),
+      { type: 'system', subtype: 'compact_boundary', timestamp: '2026-12-01T09:10:00Z', content: 'Conversation compacted' },
+      // Claude Code writes the summary as a user row with string content; its words must not count as a re-ask.
+      user('2026-12-01T09:10:01Z', 'The session is continued from a summary: explain the full path, shorter.', { isCompactSummary: true }),
+      say('2026-12-01T09:10:05Z', 'After the compaction.'),
+      user('2026-12-01T10:00:00Z', 'ok'),
+      say('2026-12-01T10:00:05Z', 'Done.'),
+    ];
+    const c = CS.analyze(rows.map((x) => JSON.stringify(x)).join('\n'), { now: NOW, days: 7, tz: TZ });
+    // One turn across the compaction (its closing is the text after it), then one more turn.
+    expect(c.total).toMatchObject({ closings: 2, reasks: 0 });
+  });
+
   it('a shorter window drops the older days', () => {
     const one = CS.analyze(fixture(), { now: NOW, days: 1, tz: TZ, decisionRows: decisions });
     expect(one.days.map((x: any) => x.day)).toEqual(['2026-12-03']);
