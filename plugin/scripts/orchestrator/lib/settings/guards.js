@@ -230,8 +230,8 @@ const ROWS = Object.freeze([
   row('guards.askRepeatHint', 'files', 'number', 'Hint when a guard asks the same again',
     'When the push or write guard asks the same kind of question (the guard, the rule and the command shape) for the ' +
     'Nth time in one session, the question gets one extra line: what repeated, how often, and the smallest fix (the ' +
-    'allow rule you could add to .claude/settings.local.json, shown and never written, or "queue a fix" when it looks ' +
-    'like a false alarm in Ravenseat). Once per pattern per session. 0 = off.', {
+    "guard's own setting when the step is expected, or \"queue a fix\" for a false alarm; an allow rule in settings " +
+    "never stops a guard's question). Once per pattern per session. 0 = off.", {
       protects: 'The same question asked again and again in one session until you stop reading it.',
     }),
   // Friction: a false hit replaces harmless text with [REDACTED:env-value] in a stored log; values under 6 characters

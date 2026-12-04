@@ -172,9 +172,11 @@ function outsideCliRow(key, value, { now = new Date(), where = null } = {}) {
 // tracks, none stopped anything dangerous). A guard that asks the same thing a third time should instead say once how
 // to stop asking. askHint counts the asks per session and per pattern (guard, rule, command shape) in a small state
 // file in the data folder (guard-asks.json, gitignored with it) and returns one line on the Nth ask of a pattern
-// (guards.askRepeatHint, default 3, 0 = off): what repeated, how often, and the smallest fix (the allow rule the owner
-// could add to .claude/settings.local.json, shown and never written, or "queue a fix" for a question that looks like a
-// false alarm in Ravenseat itself). Once per pattern per session.
+// (guards.askRepeatHint, default 3, 0 = off): what repeated, how often, and the smallest fix. A permissions.allow rule
+// in .claude/settings.local.json never stops a hook's own ask (Claude Code shows it anyway), so the hint never offers
+// one: that would only widen the owner's permissions for nothing. It names the guard's own settings
+// (`ravenseat settings`) for a step that is expected, and "queue a fix" for a false alarm; a question from a line the
+// guard cannot read gets only "queue a fix". Once per pattern per session.
 // Friction: none added. It only adds a line to an ask that already happens and costs no tokens; the guard still asks
 // and nothing is allowed by it. So it is on by default.
 // The stored pattern holds the command shape (at most the program and one plain subcommand word), never more of the
@@ -206,21 +208,6 @@ function askShape(command) {
   return out.join(' ');
 }
 
-/**
- * The allow rule for .claude/settings.local.json that would cover this call, or null: Bash(<shape>:*) or
- * PowerShell(<shape>:*) for a shell line with a known shape, Edit(/<path from the project root>) for a Write or Edit
- * inside the project.
- */
-function allowRule({ tool, shape = null, file = null, root = null }) {
-  if ((tool === 'Bash' || tool === 'PowerShell') && shape && shape !== '*') return `${tool}(${shape}:*)`;
-  if (['Write', 'Edit', 'NotebookEdit'].includes(tool) && file && root) {
-    const rel = require('node:path').relative(root, file);
-    if (!rel || rel.startsWith('..') || require('node:path').isAbsolute(rel)) return null;
-    return `Edit(/${rel.split(require('node:path').sep).join('/')})`;
-  }
-  return null;
-}
-
 /** The state file: { sessions: { <id>: { at, asks: { <pattern>: count } } } }. A broken file starts over. */
 function readAsks(file) {
   try {
@@ -234,14 +221,13 @@ function readAsks(file) {
 /**
  * Counts this ask and returns the hint line on the Nth ask of its pattern in the session, else null. Never throws:
  * the ask stands without the line.
- * @param {{ guard: string, rule: string, shape?: string, session?: string, allowRule?: string|null, cfg?: object,
- *   file?: string, now?: Date }} x
+ * @param {{ guard: string, rule: string, shape?: string, session?: string, cfg?: object, file?: string, now?: Date }} x
  */
-function askHint({ guard, rule, shape = '*', session, allowRule: rule0 = null, cfg, file, now = new Date() }) {
+function askHint({ guard, rule, shape = '*', session, cfg, file, now = new Date() }) {
   try {
     const every = askRepeatEvery(cfg ?? require('./queueConfig.js').config());
     if (every === 0 || typeof session !== 'string' || !session) return null;
-    const f = file ?? require('node:path').join(require('./queueConfig.js').dataFolder(), 'guard-asks.json');
+    const f = file ?? require('node:path').join(require('./queueConfig.js').dataFolder(), require('./store/families.js').family('guard-asks').file);
     const g = GUARDS.has(guard) ? guard : 'other';
     const r = word(rule);
     const pattern = `${g}|${r}|${shape}`;
@@ -254,14 +240,17 @@ function askHint({ guard, rule, shape = '*', session, allowRule: rule0 = null, c
       .sort((a, b) => String(b[1]?.at).localeCompare(String(a[1]?.at)))
       .slice(0, KEEP_SESSIONS);
     state.sessions = Object.fromEntries(keep);
-    require('node:fs').mkdirSync(require('node:path').dirname(f), { recursive: true });
-    require('node:fs').writeFileSync(f, `${JSON.stringify(state)}\n`);
+    // Through the store (temp file, rename with retry), so two guards writing at once never leave a half file.
+    require('./store/fileBackend.js').writeJson(f, state);
     const count = mine.asks[pattern];
     if (count !== every) return null;
     const what = `Asked ${count} times this session: the ${g} guard, rule ${r}${shape && shape !== '*' ? `, on \`${shape}\`` : ''}.`;
-    if (FALSE_ALARM_RULES.has(r) || !rule0)
-      return `${what} If this is a false alarm, queue a fix: the ${g} guard's rule ${r} keeps asking on this form.`;
-    return `${what} To stop the question you can add "${rule0}" to permissions.allow in .claude/settings.local.json (shown, not written).`;
+    const fix = `queue a fix: the ${g} guard's rule ${r} keeps asking on this form.`;
+    if (FALSE_ALARM_RULES.has(r)) return `${what} If this is a false alarm, ${fix}`;
+    return (
+      `${what} An allow rule in settings does not stop a guard's question; if the step is expected here, ` +
+      `change the guard's setting (\`ravenseat settings\`), and if it is a false alarm, ${fix}`
+    );
   } catch {
     return null; // error-ignored: a hint only; the guard's ask stands without it
   }
@@ -282,6 +271,5 @@ module.exports = {
   STANDARD_ASK_REPEAT,
   askRepeatEvery,
   askShape,
-  allowRule,
   askHint,
 };

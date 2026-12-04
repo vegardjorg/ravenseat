@@ -6,7 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
-- **The Nth time the push or write guard asks the same question in one session (guard, rule, command shape), the ask gets one line: what repeated, how often, and the smallest fix (the allow rule for `.claude/settings.local.json`, shown, never written, or "queue a fix"); once per pattern, the guard still asks (FL-9).** Setting `guards.askRepeatHint` (3, 0 = off).
+- **The Nth time the push or write guard asks the same question in one session (guard, rule, command shape), the ask gets one line: what repeated, how often, and the smallest fix (the guard's own setting, or "queue a fix"; never an allow rule, which does not stop a hook's question); once per pattern, the guard still asks (FL-9).** Setting `guards.askRepeatHint` (3, 0 = off).
 - **`plan new --asked-in-chat` records on the entry that the owner questions were asked in the chat and quiets "owner without a linked owner question" (IN-12).** No setting: a flag.
 - **`ravenseat doctor` WARNs on a top-level key written twice in queue.config.json, with the key, both lines and `settings set` to change one value in place (IN-12).** No setting: a warning.
 - **`pulse-check` and the takeover say `GONE <id>` when a running attempt's agent is gone: quiet for `limits.silentMin` and its session ended or another session took over the queue, one line with `resume <id> --reason context` (IN-16).** No setting: read only, 0 tokens; `limits.silentMin 0` turns it off with SILENT.

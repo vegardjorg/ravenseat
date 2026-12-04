@@ -153,7 +153,7 @@ describe('the task a fix round works on', () => {
 describe('the repeat hint on a guard ask (FL-9)', () => {
   const tmp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fl9-')), 'guard-asks.json');
   const ask = (file: string, o: Record<string, unknown> = {}) =>
-    GL.askHint({ guard: 'push', rule: 'deploy', shape: 'vercel deploy', session: 's1', allowRule: 'Bash(vercel deploy:*)', file, cfg: {}, ...o });
+    GL.askHint({ guard: 'push', rule: 'deploy', shape: 'vercel deploy', session: 's1', file, cfg: {}, ...o });
 
   it('two asks give no hint, the third gives one line, the fourth none again', () => {
     const f = tmp();
@@ -163,8 +163,12 @@ describe('the repeat hint on a guard ask (FL-9)', () => {
     expect(third).toMatch(/3 times this session/);
     expect(third).toMatch(/push guard/);
     expect(third).toMatch(/deploy/);
-    expect(third).toContain('Bash(vercel deploy:*)');
-    expect(third).toContain('.claude/settings.local.json');
+    // A permissions.allow rule never stops a hook's own ask, so the hint must not offer one (it would only widen the
+    // owner's permissions for nothing); it names the guard's own settings and the queue-a-fix route instead.
+    expect(third).not.toContain('Bash(vercel deploy:*)');
+    expect(third).toMatch(/allow rule .*does not stop/);
+    expect(third).toContain('ravenseat settings');
+    expect(third).toMatch(/queue a fix: /);
     expect(third).not.toMatch(/\n/);
     expect(ask(f)).toBeNull();
     expect(ask(f)).toBeNull();
@@ -198,12 +202,18 @@ describe('the repeat hint on a guard ask (FL-9)', () => {
 
   it('a question that looks like a false alarm in Ravenseat itself says to queue a fix, not an allow rule', () => {
     const f = tmp();
-    const o = { rule: 'unread-push', shape: 'foreach', allowRule: 'PowerShell(foreach:*)' };
+    const o = { rule: 'unread-push', shape: 'foreach' };
     ask(f, o);
     ask(f, o);
     const line = ask(f, o);
     expect(line).toMatch(/queue a fix: /);
     expect(line).not.toContain('settings.local.json');
+    expect(line).not.toContain('ravenseat settings');
+  });
+
+  it('guard-asks.json is a registered state family (lib/store/families.js)', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    expect(require('../store/families.js').family('guard-asks')?.file).toBe('guard-asks.json');
   });
 
   it('no session, no counting; a broken state file starts over and never throws', () => {
@@ -261,16 +271,8 @@ describe('the repeat hint on a guard ask (FL-9)', () => {
     const a = [call('s1'), call('s1'), call('s1'), call('s1')];
     expect(a.map((h) => h.permissionDecision)).toEqual(['ask', 'ask', 'ask', 'ask']);
     expect(a.map((h) => /3 times this session/.test(h.permissionDecisionReason))).toEqual([false, false, true, false]);
-    expect(a[2].permissionDecisionReason).toContain('Bash(vercel deploy:*)');
+    expect(a[2].permissionDecisionReason).toContain('ravenseat settings');
+    expect(a[2].permissionDecisionReason).not.toContain('Bash(vercel deploy:*)');
     expect(call('s2').permissionDecisionReason).not.toMatch(/times this session/);
-  });
-
-  it('the allow rule: Bash or PowerShell with the shape, Edit with the path from the project root', () => {
-    expect(GL.allowRule({ tool: 'Bash', shape: 'vercel deploy' })).toBe('Bash(vercel deploy:*)');
-    expect(GL.allowRule({ tool: 'PowerShell', shape: 'git push' })).toBe('PowerShell(git push:*)');
-    expect(GL.allowRule({ tool: 'Bash', shape: '*' })).toBeNull();
-    expect(GL.allowRule({ tool: 'Edit', file: path.join('/p', 'CLAUDE.md'), root: '/p' })).toBe('Edit(/CLAUDE.md)');
-    expect(GL.allowRule({ tool: 'Write', file: path.join('/p', 'a', 'b.json'), root: '/p' })).toBe('Edit(/a/b.json)');
-    expect(GL.allowRule({ tool: 'Edit', file: '/elsewhere/x.md', root: '/p' })).toBeNull();
   });
 });

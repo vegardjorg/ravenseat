@@ -360,7 +360,6 @@ process.stdin.on('end', () => {
           rule,
           shape,
           session: p.session,
-          allowRule: require('./lib/guardLog.js').allowRule({ tool: p.tool.name, shape }),
           cfg: k,
         });
         if (hint) reason = `${reason}\n${hint}`;
