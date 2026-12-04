@@ -103,7 +103,7 @@ export function stateData(ctx) {
     // The catalog is the real project's (MAIN_TREE): the demo shows none.
     if (ctx.demoOn) return { key: 'demo', list: [], groups: [] };
     try {
-      const dir = path.join(MAIN_TREE, ...CATALOG.DIR.split('/'));
+      const dir = CATALOG.dirIn(MAIN_TREE);
       const ledgerFile = path.join(ctx.FOLDER, CATALOG.LEDGER_FILE);
       const stamp = (f) => {
         try {

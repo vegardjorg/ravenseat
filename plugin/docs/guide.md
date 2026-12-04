@@ -146,6 +146,54 @@ Requirements: Node.js 20 or newer, git and Claude Code. No npm packages are need
 git repository with at least one commit (the agents work in git worktrees). For a new folder, run
 `git init` and then `git commit --allow-empty -m "Initial commit"` in it first.
 
+### In git or local?
+
+Setup asks nothing about this: it writes the files, and you decide what to commit. The agents work in git worktrees,
+so a git-ignored file is not in a worktree; the table says what then happens.
+
+| File or folder | Must be in git | May be local | What happens if it is local |
+|---|---|---|---|
+| `queue.config.json` | no | yes | Every command and hook in a worktree reads the main tree's copy. A copy a track commits is stopped by the merge guard (a protected path). |
+| data folder (`dataFolder`, default `scripts/.queue`) | no | yes (the default) | Found from any worktree. Moving it, for example to `.ravenseat/data`, works end to end. |
+| time log (`timeLog`) | no | yes | Unset, it follows `dataFolder` (`<dataFolder>/times.jsonl`). A `timeLog` you set stays where it points; doctor warns when it is still at the old default after `dataFolder` moved. |
+| `CLAUDE.queue.md` | no | yes | Not in a worktree, so the mission names its main-tree path first in the list the agent reads first. The compaction hook reads the main tree's copy. |
+| the `@CLAUDE.queue.md` line | in a tracked `CLAUDE.md` | `--claude-md local` writes it to `CLAUDE.local.md` | `CLAUDE.local.md` is usually ignored too, so a worktree has neither the line nor the file; the mission's entry above covers it. |
+| `docs/queue/mission-template.md` and the copied docs | no | yes | The mission is built from the main tree's copy; the track gets the text, not the file. |
+| `docs/queue/failure-classes.json`, `docs/queue/failure-rules.json` | no | yes | Read from the main tree, also from a worktree. |
+| `docs/queue/catalog/` | no | yes | `catalog show`, `check`, `find` and the zones read the main tree's catalog, also from a worktree. A track cannot change it anyway (a protected path). |
+| `docs/queue/checks/`, `docs/queue/review-packs/` | no | yes | Read from the main tree. |
+| guard registry `.ravenseat/guards.json` | yes | no | It is read from the tree, so a track sees only a committed registry. `pin-local` no longer hides it (it excludes only its own copy). |
+| `.claude/settings.json` (the recommended settings) | recommended | `--settings local` writes `settings.local.json` | Setup puts the status line in `settings.local.json` with an absolute plugin path. A session started inside a worktree does not see a local file. |
+| `.gitignore` | yes | no | It is what makes the rest local. |
+| pinned plugin `.ravenseat/plugin/` | no | yes (`pin-local` excludes it) | Not in a worktree; the pinned CLI and its hooks work from a worktree when called by the main-tree path. |
+
+### One root folder (opt-in)
+
+`ravenseat setup --root .ravenseat` keeps Ravenseat's files in one folder instead of the project root:
+
+```
+.ravenseat/queue.config.json   the config
+.ravenseat/CLAUDE.queue.md     the rules (CLAUDE.md gets @.ravenseat/CLAUDE.queue.md)
+.ravenseat/queue/              the copied docs and the mission template (docs/queue/ in the root layout)
+.ravenseat/data/               the data folder (dataFolder; setup adds it to .gitignore)
+.ravenseat/guards.json         the guard registry
+.ravenseat/plugin/             a pinned copy (pin-local)
+```
+
+It is only for a project without a `queue.config.json` yet; nothing changes for an existing project. Every command,
+hook and the board look for `queue.config.json` at the root first and then in `.ravenseat/`; when both exist, the root
+one wins and `ravenseat doctor` warns and names it. A later `ravenseat setup` keeps the layout it finds. Setup never
+moves files: to move an existing project, move the files by hand and remove the root `queue.config.json`.
+
+To keep everything local, git-ignore the folder's contents but keep the guard registry in git
+(`/.ravenseat/*` and then `!/.ravenseat/guards.json` in `.gitignore`), and keep in mind:
+- `.gitignore` itself stays in git;
+- the `@.ravenseat/CLAUDE.queue.md` line in a tracked `CLAUDE.md` points at nothing in a fresh clone; `--claude-md local`
+  writes it to `CLAUDE.local.md` instead;
+- the settings: `--settings local` (a session started inside a worktree does not see them);
+- the rows of the table above hold as they are: the mission names the rules file, and the catalog, the failure classes
+  and the rules are read from the main tree.
+
 ## Lite mode in more detail
 
 - **Init:** `ravenseat init --lite` (a fresh `ravenseat init` is lite too) writes `"mode": "lite"` to `queue.config.json` and an

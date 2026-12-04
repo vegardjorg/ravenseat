@@ -71,7 +71,17 @@ const USAGE = `${CLI} catalog init | show [<D-id>] [--json] | check [--json] | a
 const json = a.includes('--json');
 
 /** The catalog folder in a tree (the main tree for a write, the current one for a read). */
-export const catalogDir = (root) => path.join(root, ...C.DIR.split('/'));
+export const catalogDir = (root) => C.dirIn(root);
+/** The main tree's catalog folder relative to it, in / form: docs/queue/catalog, or .ravenseat/queue/catalog (IN-5). */
+const catalogRel = () => path.relative(MAIN_TREE, catalogDir(MAIN_TREE)).split(path.sep).join('/');
+
+/**
+ * The tree whose catalog a READ uses: the main tree when asked for the tree we run in (IN-5 item 3, IN-3 owner
+ * question 4). A git-ignored docs/queue/catalog/ is not in a track's worktree, so catalog check and show said "No
+ * catalog" there; a track cannot change the catalog anyway (protected path), so main is the truth. The CODE that is
+ * checked stays the tree's own (trackedFiles, treeFs). An explicit other root (a test) is read as given.
+ */
+export const catalogHome = (root) => (root === ROOT ? MAIN_TREE : root);
 
 // The storage layer (lib/store/, LAGRING-1a): the 'ledger' family (catalog-accepted.json, backup prev, onCorrupt empty)
 // and the D id scheme. propose reserves its id with store.nextId and accept writes under the store lock, so two at once
@@ -170,7 +180,7 @@ function rootManifests(t) {
 
 /** The ids of the design choices in a tree's catalog (for the plan link warning), or null without a catalog. */
 export function decisionIds(root = ROOT) {
-  const cat = C.readCatalog(catalogDir(root));
+  const cat = C.readCatalog(catalogDir(catalogHome(root)));
   if (!cat.exists) return null;
   return new Set(cat.decisions.map((d) => d.decision?.id).filter(Boolean));
 }
@@ -197,7 +207,7 @@ function knownApplies() {
 
 /** Everything check says about a tree's catalog. */
 export function checkTree(root = ROOT) {
-  const cat = C.readCatalog(catalogDir(root));
+  const cat = C.readCatalog(catalogDir(catalogHome(root)));
   const r = C.checkCatalog(cat, {
     known: cat.exists && cat.decisions.some((x) => x.decision?.applies) ? knownApplies() : null,
     files: trackedFiles(root),
@@ -266,7 +276,7 @@ function init() {
     if (d) {
       try {
         draft = writeProposal(d);
-        done.push(`${draft.file.slice(C.DIR.length + 1)} (a proposed design entry from ${d.source[0]})`);
+        done.push(`${draft.file.slice(catalogRel().length + 1)} (a proposed design entry from ${d.source[0]})`);
       } catch (e) {
         kept.push(`no design draft (${e.message})`);
       }
@@ -302,7 +312,7 @@ const row = (d, ledger) => `  ${String(d.id).padEnd(7)} ${String(C.effectiveStat
 
 function show() {
   const id = a.slice(2).find((x) => !x.startsWith('--')) ?? null;
-  const cat = C.readCatalog(catalogDir(ROOT));
+  const cat = C.readCatalog(catalogDir(catalogHome(ROOT)));
   const ledger = readLedger();
   const ds = cat.decisions.map((x) => x.decision).filter(Boolean);
   if (id) {
@@ -366,7 +376,7 @@ function show() {
     return;
   }
   if (!cat.exists) {
-    console.log(`No catalog in ${C.DIR}/ yet. ${CLI} catalog init writes a first draft from the manifests.`);
+    console.log(`No catalog in ${catalogRel()}/ yet. ${CLI} catalog init writes a first draft from the manifests.`);
     return;
   }
   const prefer = cat.stack?.prefer ?? [];
@@ -410,7 +420,7 @@ function check() {
     return;
   }
   if (!r.cat.exists) {
-    console.log(`No catalog in ${C.DIR}/: nothing to check. ${CLI} catalog init writes a first draft.`);
+    console.log(`No catalog in ${catalogRel()}/: nothing to check. ${CLI} catalog init writes a first draft.`);
     return;
   }
   for (const e of r.errors) console.log(`ERROR  ${e}`);
@@ -548,7 +558,7 @@ export function writeProposal({ title, invariant, paths, supersedes = null, plan
     fs.writeFileSync(path.join(decisionsDir, r.name), r.text, { flag: 'wx' });
     return { id, r };
   });
-  const file = `${C.DIR}/decisions/${r.name}`;
+  const file = `${catalogRel()}/decisions/${r.name}`;
   const mine = (line) => line.includes(id) || line.includes(`decisions/${r.name}`);
   const c = checkTree(MAIN_TREE);
   return { id, file, errors: c.errors.filter(mine), warnings: c.warnings.filter(mine), allErrors: c.errors.length };
@@ -697,7 +707,7 @@ function propose() {
 /** The starter scan's zone candidates for a tree, against the zones already in its catalog (any status). */
 export function zoneCandidatesIn(root) {
   const ZS = require('./lib/zoneScan.js');
-  const existing = C.readCatalog(catalogDir(root))
+  const existing = C.readCatalog(catalogDir(catalogHome(root)))
     .decisions.map((x) => x.decision)
     .filter((d) => d?.kind === 'zone');
   return ZS.zoneCandidates({
@@ -791,7 +801,7 @@ function find() {
     .trim();
   if (!query) die(`${CLI} catalog find <word...>: say what to look for, e.g. ${CLI} catalog find date`);
   const { index: idx } = indexHere();
-  const cat = C.readCatalog(catalogDir(ROOT));
+  const cat = C.readCatalog(catalogDir(catalogHome(ROOT)));
   const r = CI.search({ index: idx, catalog: cat, query, ledger: readLedger() });
   if (json) {
     console.log(JSON.stringify({ ok: true, query, total: r.total, rows: r.rows }, null, 2));

@@ -46,6 +46,8 @@ const FC = require('./failureClasses.js');
 
 /** Where a project keeps its own rules and switches, relative to its root. */
 const PROJECT_FILE = path.join('docs', 'queue', 'failure-rules.json');
+/** The file in a project: in configHome's docs folder (docs/queue/, or .ravenseat/queue/ in the folder layout, IN-5). */
+const projectFileIn = (root, fsImpl) => path.join(require('./projectRoot.js').configHome(root, { fs: fsImpl }).docsDir, path.basename(PROJECT_FILE));
 
 /** The ways a rule can match, in the order they are tried. */
 const TIERS = Object.freeze(['event', 'code', 'signal', 'kind']);
@@ -125,7 +127,7 @@ function rulesFor(root, { fsImpl = fs } = {}) {
   if (root == null) return { rules: usable(coreRules()), classes, warnings };
   let raw;
   try {
-    raw = fsImpl.readFileSync(path.join(String(root), PROJECT_FILE), 'utf8');
+    raw = fsImpl.readFileSync(projectFileIn(String(root), fsImpl), 'utf8');
   } catch (e) {
     if (e?.code !== 'ENOENT') warnings.push(`${PROJECT_FILE}: could not read it (${e?.code ?? e?.message}); using the core rules`);
     return { rules: usable(coreRules()), classes, warnings };
@@ -248,10 +250,15 @@ function classify(input, rules) {
   }
 }
 
-/** The project root for a row written without one: the tree we run in (a track's worktree, or the main tree). */
+/**
+ * The project root for a row written without one: the MAIN tree, also from a track's worktree (IN-5 item 3, IN-3
+ * owner question 4). A git-ignored docs/queue/ is not in a worktree, so reading the tree fell back to the core classes
+ * and rules without a word. The files are NOT protected paths (a track may change them in its branch), but a change
+ * there only counts once it is merged, so the main tree's copy is the one in force.
+ */
 function defaultRoot() {
   try {
-    return require('./projectRoot.js').roots().tree;
+    return require('./projectRoot.js').roots().main;
   } catch {
     return null; // error-ignored: without a root, the core rules
   }

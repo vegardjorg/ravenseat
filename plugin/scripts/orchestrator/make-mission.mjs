@@ -135,6 +135,22 @@ function placeEntry(entry) {
   return at === null ? null : `${at}${m?.[2] ?? ''}`;
 }
 
+/**
+ * IN-5 item 1 (IN-3 owner question 2): the project's CLAUDE.queue.md when the agent's worktree will not have it
+ * (gitignored, or never committed): its absolute main-tree path, first in every read-first list, the same way an
+ * ignored plan file is placed. CLAUDE.md's "@CLAUDE.queue.md" import has nothing to load in such a worktree, so this
+ * line is the only way the track sees the queue's rules. Null for a tracked file (no change: the worktree has it and
+ * CLAUDE.md imports it), a missing file, or no git (inTree unknown). Friction: none; one list line, only for projects
+ * that keep the file local.
+ */
+function queueRulesLink() {
+  // The root or the opt-in .ravenseat/ folder (IN-5): projectRoot.configHome decides.
+  const rel = path.relative(MAIN_TREE, require('./lib/projectRoot.js').configHome(MAIN_TREE).rulesFile).split(path.sep).join('/');
+  if (inTree(rel) !== false) return null;
+  const root = rootOfFile(rel);
+  return root ? path.join(root, rel).replace(/\\/g, '/') : null;
+}
+
 /** The values of one header key ("READ", "PRIVATE") in the lines above the track's "## " heading. */
 const headerValues = (header, key) =>
   header
@@ -168,7 +184,8 @@ for (let i = 0; i < parts.length; i += 2) {
   const body = O.sectionPointers(raw, readDocument);
   // The task's documents from the header lines (only above the "## " heading: the mission text below cannot add any).
   const header = start >= 0 ? lines.slice(0, start) : [];
-  const links = [];
+  const rules = queueRulesLink();
+  const links = rules ? [rules] : [];
   const privateLinks = [];
   for (const e of headerValues(header, 'READ')) {
     const placed = placeEntry(e);

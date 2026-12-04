@@ -112,7 +112,7 @@ function resolveRoots(o = {}) {
   // Vendored: <project>/scripts/orchestrator/. The tree is where the script lives (also a worktree's own copy), as before.
   const legacyTree = path.resolve(scriptDir, '..', '..');
   const legacyMain = legacyTree.split(WORKTREE_PART)[0];
-  if (exists(f, path.join(legacyMain, 'queue.config.json'))) {
+  if (configHome(legacyMain, { fs: f }).exists) {
     return { main: legacyMain, tree: legacyTree, mode: 'vendored' };
   }
 
@@ -158,8 +158,52 @@ const QUEUE_VARIABLES = [
   'QUEUE_SKILLS', 'QUEUE_HOOKS', 'QUEUE_SESSION',
 ];
 
+/** IN-5: the one root folder a project may keep Ravenseat's files in (opt-in, `ravenseat setup --root .ravenseat`). */
+const ROOT_FOLDER = '.ravenseat';
 /**
- * Does this project use the queue? True when queue.config.json lies in the main tree, or when one of QUEUE_VARIABLES is
+ * The CLAUDE.md line that imports the rules for this project's layout: @CLAUDE.queue.md, or @.ravenseat/CLAUDE.queue.md
+ * (Claude Code resolves it relative to CLAUDE.md). Only this one counts (review L1): the other layout's line loads a
+ * file that is not there, so counting it would hide a missing import. Setup and doctor read it.
+ * @param {string} main the main tree
+ */
+function importLine(main, o = {}) {
+  return `@${path.relative(main, configHome(main, o).rulesFile).split(path.sep).join('/')}`;
+}
+
+/**
+ * IN-5 item 6: WHERE the project's Ravenseat files live. The one place that decides; every reader (the config file, the
+ * hooks' first test, the rules file, the docs folder) asks this instead of joining its own path.
+ *   root layout (today, the default): <main>/queue.config.json, <main>/CLAUDE.queue.md, <main>/docs/queue/
+ *   folder layout (opt-in):           <main>/.ravenseat/queue.config.json, .ravenseat/CLAUDE.queue.md, .ravenseat/queue/
+ * The folder layout counts only when its config exists and the root one does not, so an existing project never
+ * changes; with both, the root one wins and `both` is true (doctor WARNs). Plain file reads, no git: hooks call it.
+ * Friction: opt-in, nothing changes for existing projects, 0 tokens.
+ * @param {string} main the main tree
+ * @param {{ fs?: typeof fs }} [o]
+ * @returns {{ layout: 'root'|'folder', dir: string, configFile: string, rulesFile: string, docsDir: string, exists: boolean, both: boolean }}
+ */
+function configHome(main, o = {}) {
+  const f = o.fs ?? fs;
+  const atRoot = path.join(main, 'queue.config.json');
+  const inFolder = path.join(main, ROOT_FOLDER, 'queue.config.json');
+  const rootHas = exists(f, atRoot);
+  const folderHas = exists(f, inFolder);
+  const folder = !rootHas && folderHas;
+  const dir = folder ? path.join(main, ROOT_FOLDER) : main;
+  return {
+    layout: folder ? 'folder' : 'root',
+    dir,
+    configFile: folder ? inFolder : atRoot,
+    rulesFile: path.join(dir, 'CLAUDE.queue.md'),
+    docsDir: folder ? path.join(dir, 'queue') : path.join(main, 'docs', 'queue'),
+    exists: rootHas || folderHas,
+    both: rootHas && folderHas,
+  };
+}
+
+/**
+ * Does this project use the queue? True when queue.config.json lies in the main tree (or in its .ravenseat/ folder,
+ * configHome), or when one of QUEUE_VARIABLES is
  * set (tests and scripts that point the queue somewhere explicitly). The hooks ask this first and exit at once when it
  * is false: a plugin's hooks run in EVERY project the user opens, and must cost nothing where the queue is not set up.
  * @param {{ env?: NodeJS.ProcessEnv, main?: string, fs?: typeof fs }} [o]
@@ -167,7 +211,7 @@ const QUEUE_VARIABLES = [
 function queueActive(o = {}) {
   const env = o.env ?? process.env;
   if (QUEUE_VARIABLES.some((k) => env[k])) return true;
-  return exists(o.fs ?? fs, path.join(o.main ?? roots().main, 'queue.config.json'));
+  return configHome(o.main ?? roots().main, { fs: o.fs }).exists;
 }
 
 /**
@@ -200,6 +244,9 @@ module.exports = {
   roots,
   noProjectFolder,
   queueActive,
+  configHome,
+  ROOT_FOLDER,
+  importLine,
   cliCommand,
   agentRef,
   bareAgentType,

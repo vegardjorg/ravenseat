@@ -3,6 +3,22 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
+## Unreleased
+
+### Added
+- **`ravenseat setup --root .ravenseat` keeps the config, rules, docs and data in one `.ravenseat/` folder (IN-5, opt-in): one lookup decides for every command, hook and reader, the root file wins when both exist, and doctor WARNs then; the guide has a table of what may be git-ignored.** No setting: the layout is where the config file lies.
+
+### Fixed
+- **A git-ignored or never-committed `CLAUDE.queue.md` is named by its main-tree path first in the mission (IN-5).**
+- **`pin-local --yes` excludes only the copy, its marketplace and record, so a tracked `.ravenseat/guards.json` stays in git; an old `/.ravenseat/` line is named, never rewritten (IN-5).**
+- **`catalog check`, `show` and `find`, failure classes and rules read the main tree from a worktree, so an ignored `docs/queue/` no longer gives "No catalog" or core classes only (IN-5).**
+- **An unset `timeLog` follows `dataFolder`, so a moved data folder no longer recreates `scripts/.queue/`; doctor WARNs on one left at the old default (IN-5).**
+- **Doctor also WARNs when an unset `timeLog` now follows a moved `dataFolder` while the old `scripts/.queue/times.jsonl` still exists, with the fix (IN-5 review).**
+- **The control-file fingerprint hashes the queue rules file where the layout puts it, so an edit to `.ravenseat/CLAUDE.queue.md` is named at receive (IN-5 review).**
+- **Setup and doctor count only the import line for the layout in use, so `@CLAUDE.queue.md` in a `.ravenseat/` project no longer passes as importing the rules (IN-5 review).**
+- **`setup --root .ravenseat --dry` on a new project names the `.ravenseat/` import line, as the real run writes (IN-5 review).**
+- **The mission header, `catalog show`/`check` and doctor's catalog row name the docs folder of the layout in use instead of a fixed `docs/queue/` (IN-5 review).**
+
 ## 0.21.0 (2026-12-04)
 
 **You can step away and come back: `since` and `decide` turn what waits on you into one numbered list you answer in a line, the queue can be drained, a dead agent's work is saved, and a merged task can be undone. A Timeline and `schedule` show what ran and what comes next. Installing is easier to get right (`pin-local`, setup prechecks, a plugin section in doctor), and the guards refuse a call when they crash or time out instead of letting it through.**

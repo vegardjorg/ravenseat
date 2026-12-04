@@ -329,6 +329,11 @@ function fingerprint({ mainTree, scriptsDir = null, configFile = null, now = new
   } catch {
     // no main tree: nothing to record
   }
+  // Review M2: the queue rules file wherever configHome puts it (.ravenseat/CLAUDE.queue.md in the folder layout); the
+  // root layout's copy is already one of the CLAUDE*.md above, so the same key is written once.
+  const rules = require('./projectRoot.js').configHome(mainTree).rulesFile;
+  const rulesKey = path.relative(mainTree, rules).split(path.sep).join('/');
+  if (!(rulesKey in files) && fs.existsSync(rules)) files[rulesKey] = fileHash(rules);
   const claude = path.join(mainTree, '.claude');
   const inClaude = filesUnder(claude, new Set(['worktrees']));
   if (inClaude.length > MAX_FILES) files['.claude/'] = groupHash(claude, inClaude);

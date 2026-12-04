@@ -47,7 +47,8 @@ const STANDARD = Object.freeze({
   remote: 'origin',
   // Where the queue, the plan register and the logs live (relative to the project root, gitignored).
   dataFolder: 'scripts/.queue',
-  // The time log hook-time.mjs writes (usage per agent).
+  // The time log hook-time.mjs writes (usage per agent). Unset in the project's config = <dataFolder>/times.jsonl
+  // (IN-5 item 4, resolveOwn), so a moved data folder takes the log with it; an explicit value still wins.
   timeLog: 'scripts/.queue/times.jsonl',
   // Branch prefix for queue tasks: <branchPrefix><id>.
   branchPrefix: 'queue/',
@@ -627,6 +628,9 @@ const STANDARD = Object.freeze({
     // The project catalog (lib/catalog.js): the design choices a track works under; a track that could edit one could
     // loosen the rule it breaks (owner decision 16.11, the scope drift plan question 7).
     'docs/queue/catalog/',
+    // The same catalog in the opt-in one-folder layout (IN-5, lib/projectRoot.js configHome). The config and the rules
+    // there are covered by the bare names above and on the floor (lib/mergeGuard.js CORE_PROTECTED).
+    '.ravenseat/queue/catalog/',
     'package.json',
     'package-lock.json',
     // Every common lockfile: a changed lockfile changes what the main tree installs.
@@ -1084,7 +1088,8 @@ let buffer = null;
 
 /** The path to queue.config.json (QUEUE_CONFIG overrides, as in config()). */
 function configFile(root = findRoot()) {
-  return process.env.QUEUE_CONFIG ?? path.join(root, 'queue.config.json');
+  // Where the file lies (the root, or the opt-in .ravenseat/ folder) is decided in one place: projectRoot.configHome.
+  return process.env.QUEUE_CONFIG ?? require('./projectRoot.js').configHome(root).configFile;
 }
 
 /**
@@ -1216,6 +1221,10 @@ function resolveOwn(k, own = {}) {
   if (own.areas === undefined && own.modules != null) k.areas = own.modules;
   if (own.projectAreaSuggestion === undefined && own.projectModuleSuggestion != null)
     k.projectAreaSuggestion = own.projectModuleSuggestion;
+  // IN-5 item 4 (IN-3 owner question 5): an unset timeLog follows dataFolder. Before, a dataFolder moved by hand left
+  // the log at scripts/.queue/times.jsonl, so the hooks recreated that folder and the time rows split over two files.
+  // An explicit timeLog wins. Friction: none; the same file as before for every project that keeps the default folder.
+  if (own.timeLog === undefined && typeof k.dataFolder === 'string' && k.dataFolder) k.timeLog = timeLogIn(k.dataFolder);
   if (own.protectedPaths !== undefined && !Array.isArray(own.protectedPaths))
     k.protectedPaths = require('./mergeGuard.js').resolveProtectedPaths(own.protectedPaths, STANDARD.protectedPaths).list;
   return k;
@@ -1270,6 +1279,34 @@ function stopIfConfigUnreadable(k = config()) {
 /** Absolute path to the data folder (QUEUE_FOLDER overrides). */
 function dataFolder() {
   return process.env.QUEUE_FOLDER ?? path.join(config().root, config().dataFolder);
+}
+
+/** The time log's place inside a data folder (repo-relative, forward slashes): the default when timeLog is unset. */
+function timeLogIn(folder) {
+  return `${String(folder).replace(/\\/g, '/').replace(/\/+$/, '')}/times.jsonl`;
+}
+
+/**
+ * Doctor's line for a timeLog left behind (IN-5 item 4): the project's config sets timeLog to the old default
+ * scripts/.queue/times.jsonl (the example used to write it) while dataFolder points elsewhere, so the time rows go to
+ * a folder the project no longer uses. Review M1: with `root`, also an UNSET timeLog whose old file still exists while
+ * dataFolder moved: such a project wrote its rows to the old default before item 4 and writes to <dataFolder>/times.jsonl
+ * now, so the log is split. Null otherwise: any other explicit value is a choice. Friction: a WARN line only, 0 tokens.
+ * @param {object} own the parsed config file
+ * @param {string} [root] the project root (main tree); without it only the explicit case is checked
+ * @returns {string|null}
+ */
+function timeLogLeftBehind(own, root) {
+  const log = own?.timeLog;
+  const folder = own?.dataFolder;
+  if (typeof folder !== 'string' || !folder) return null;
+  const follows = timeLogIn(folder);
+  if (log === undefined) {
+    if (!root || follows === STANDARD.timeLog || !fs.existsSync(path.join(root, STANDARD.timeLog))) return null;
+    return `the old time log ${STANDARD.timeLog} still exists while the unset timeLog now follows dataFolder to ${follows}: the time rows are split over two files`;
+  }
+  if (log !== STANDARD.timeLog || follows === log) return null;
+  return `timeLog is still ${log} while dataFolder is ${folder}: the time rows go to a folder the project no longer uses`;
 }
 
 /** Absolute path to the time log (QUEUE_TIME_LOG overrides). */
@@ -1458,6 +1495,8 @@ module.exports = {
   stopIfConfigUnreadable,
   dataFolder,
   timeLog,
+  timeLogIn,
+  timeLogLeftBehind,
   features,
   featureOn,
   featureOffText,

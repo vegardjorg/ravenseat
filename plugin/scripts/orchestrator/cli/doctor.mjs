@@ -364,6 +364,28 @@ function checkConfig() {
       ),
     );
   }
+  // IN-5 item 4: a timeLog left at the old default after dataFolder moved. WARN stops nothing and costs no tokens.
+  // Review M1: also an unset timeLog whose old file is still there (the log split when the default started to follow).
+  const leftBehind = KK.timeLogLeftBehind(own, MAIN_TREE);
+  if (leftBehind)
+    out.push(
+      warn(
+        'config',
+        leftBehind,
+        own.timeLog === undefined
+          ? `set "timeLog": "${KK.STANDARD.timeLog}" in ${path.basename(file)} to keep the old file, or move it to ${KK.timeLogIn(own.dataFolder)}`
+          : `delete the timeLog key in ${path.basename(file)} (it then follows dataFolder), or set it yourself`,
+      ),
+    );
+  // IN-5 item 6: both layouts at once. The root file wins (projectRoot.configHome); the folder one is ignored.
+  if (require('./lib/projectRoot.js').configHome(MAIN_TREE).both)
+    out.push(
+      warn(
+        'config',
+        'queue.config.json and .ravenseat/queue.config.json both exist; the root one wins and .ravenseat/queue.config.json is ignored',
+        'keep one: delete or move the other',
+      ),
+    );
   if (!out.length) out.push(ok('config', `${path.basename(file)} parses, keys and types valid`));
   // IN-8 (finding #25): `modules` and `projectModuleSuggestion` are the old names of `areas` and projectAreaSuggestion.
   // Still read, so only an INFO row that names the new key; never WARN, it stops nothing.
@@ -837,7 +859,7 @@ function checkCatalog() {
   const r = checkTree(MAIN_TREE);
   if (!r.cat.exists || !r.errors.length) return [];
   const more = r.errors.length > 2 ? ` And ${r.errors.length - 2} more.` : '';
-  return [warn('catalog', `${r.errors.length} error(s) in docs/queue/catalog/: ${r.errors.slice(0, 2).join(' ')}${more}`, `${CLI} catalog check`)];
+  return [warn('catalog', `${r.errors.length} error(s) in ${path.relative(MAIN_TREE, require('./lib/catalog.js').dirIn(MAIN_TREE)).split(path.sep).join('/')}/: ${r.errors.slice(0, 2).join(' ')}${more}`, `${CLI} catalog check`)];
 }
 
 /**

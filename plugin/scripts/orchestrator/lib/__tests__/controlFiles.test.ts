@@ -188,6 +188,22 @@ describe('the fingerprint', () => {
     expect(CF.compare(before, CF.fingerprint(at))).toEqual([{ name: '.git/config', change: 'changed' }]);
   });
 
+  it.each([
+    ['root', 'CLAUDE.queue.md'],
+    ['folder', '.ravenseat/CLAUDE.queue.md'],
+  ])('the queue rules file of the %s layout is hashed, and a change to it is named (review M2)', (layout, key) => {
+    const { root, at } = tree();
+    if (layout === 'folder') {
+      fs.mkdirSync(path.join(root, '.ravenseat'));
+      fs.renameSync(path.join(root, 'queue.config.json'), path.join(root, '.ravenseat', 'queue.config.json'));
+    }
+    fs.writeFileSync(path.join(root, key), 'queue rules\n');
+    const before = CF.fingerprint(at);
+    expect(Object.keys(before.files)).toContain(key);
+    fs.writeFileSync(path.join(root, key), 'queue rules, edited\n');
+    expect(CF.compare(before, CF.fingerprint(at))).toEqual([{ name: key, change: 'changed' }]);
+  });
+
   it('a fingerprint of another tree compares as nothing', () => {
     const one = tree();
     const two = tree();

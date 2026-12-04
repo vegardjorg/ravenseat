@@ -124,7 +124,7 @@ function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAdd
   const header = [
     '## SHARED PROTOCOL FOR TRACKS FROM THE WORK QUEUE (binding)',
     '',
-    'Made from `docs/queue/mission-template.md`' +
+    `Made from \`${templateName(k.root)}\`` +
       (k.projectName ? ` for ${k.projectName}` : '') +
       '. Other tracks start and finish while you work. The class (K, D, D+, U) is in the track block; the parts ' +
       'below are selected for it.',
@@ -135,6 +135,18 @@ function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAdd
     '',
   ].join('\n');
   return header + s.replace(/^## Common protocol[^\n]*\n/, '');
+}
+
+/**
+ * The mission template's name in the header, in the docs folder of the layout in use (review L4): docs/queue/ at the
+ * root, .ravenseat/queue/ in the folder layout (lib/projectRoot.js configHome). Without a root (a test), the root layout.
+ * @param {string} [root] the project root
+ */
+function templateName(root) {
+  if (!root) return 'docs/queue/mission-template.md';
+  const path = require('node:path');
+  const docs = require('./lib/projectRoot.js').configHome(root).docsDir;
+  return `${path.relative(root, docs).split(path.sep).join('/')}/mission-template.md`;
 }
 
 const START = /^\s*<!--\s*class:\s*([^>]*?)\s*-->\s*$/;
