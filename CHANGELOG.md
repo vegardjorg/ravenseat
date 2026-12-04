@@ -14,6 +14,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **`catalog check`, `show` and `find`, failure classes and rules read the main tree from a worktree, so an ignored `docs/queue/` no longer gives "No catalog" or core classes only (IN-5).**
 - **An unset `timeLog` follows `dataFolder`, so a moved data folder no longer recreates `scripts/.queue/`; doctor WARNs on one left at the old default (IN-5).**
 - **Doctor also WARNs when an unset `timeLog` now follows a moved `dataFolder` while the old `scripts/.queue/times.jsonl` still exists, with the fix (IN-5 review).**
+- **The control-file fingerprint hashes the queue rules file where the layout puts it, so an edit to `.ravenseat/CLAUDE.queue.md` is named at receive (IN-5 review).**
 
 ## 0.21.0 (2026-12-04)
 
