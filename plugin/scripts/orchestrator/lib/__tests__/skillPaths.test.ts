@@ -157,10 +157,11 @@ describe('the "Orchestrator rules" block in CLAUDE.queue.md (IN-17)', () => {
   const block = () => /^## Orchestrator rules\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(text())?.[1] ?? '';
   const flatBlock = () => block().replace(/\s+/g, ' ');
 
-  it('is one short block (at most 12 lines) with the six rules, in the IN-9 wording', () => {
+  // EM-2 raised 12 to 18: the writing-style lines (communication.mode, 6 lines) stand last in the block.
+  it('is one short block (at most 18 lines) with the six rules, in the IN-9 wording', () => {
     const lines = block().trim().split(/\r?\n/);
     expect(lines.length).toBeGreaterThan(5);
-    expect(lines.length).toBeLessThanOrEqual(12);
+    expect(lines.length).toBeLessThanOrEqual(18);
     const f = flatBlock();
     // Owner questions never block, with the reminder line and the dialog only when asked or nothing can run.
     expect(f).toContain('**Owner questions never block:**');
@@ -185,9 +186,10 @@ describe('the "Orchestrator rules" block in CLAUDE.queue.md (IN-17)', () => {
   });
 
   // IN-17 #4: CLAUDE.queue.md is loaded in every session of every project that imports it, so it may not grow without
-  // notice. The budget: 71 lines before IN-17, 77 with the rule block, plus 3 lines of room. Raise it on purpose only.
-  it('the always-loaded file stays under its line budget (80 lines)', () => {
-    expect(text().split(/\r?\n/).filter((l, i, all) => i < all.length - 1 || l !== '').length).toBeLessThanOrEqual(80);
+  // notice. The budget: 71 lines before IN-17, 77 with the rule block, plus 3 lines of room; EM-2 added the 6
+  // writing-style lines (communication.mode; default removes them). Raise it on purpose only.
+  it('the always-loaded file stays under its line budget (86 lines)', () => {
+    expect(text().split(/\r?\n/).filter((l, i, all) => i < all.length - 1 || l !== '').length).toBeLessThanOrEqual(86);
   });
 
   // IN-20 FL-8: a notification that changes nothing for the owner gets no text, a repeated "still waiting" included.

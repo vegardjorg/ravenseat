@@ -158,6 +158,13 @@ const ROWS = Object.freeze([
     'ladder: a question is shown in full once (again after compaction, on new facts or when you ask); later rounds give ' +
     'one line, "N waiting on you: <ids>, I recommend ...". full: in full every round. off: no reminder line.',
     { choices: ['ladder', 'full', 'off'] }),
+  // EM-2. Friction: some owners find any voice noise, and a short answer reads curt to a new user; engineer and default
+  // are one setting away. coworker is the default by owner decision (2026-12-04), an exception to "costs tokens means
+  // off" (about 150 always-loaded tokens). Advice, not a guard: no value weakens anything.
+  row('communication.mode', 'board', 'choice', 'Writing style',
+    'How the orchestrator writes to you (the style lines in your CLAUDE.queue.md). coworker: answer first, short, plain ' +
+    'words, plus a calm coworker\'s voice used sparingly. engineer: the same rules, all technical. default: no style lines.',
+    { choices: ['default', 'coworker', 'engineer'] }),
   // FL-5. Friction: the offer is one line and one question to the owner when they say they are leaving; a yes starts a
   // loop that costs a turn per tick. Off by default for that cost. Advice, not a guard: off weakens nothing.
   row('awayLoop.offer', 'board', 'onoff', 'Offer an away loop',

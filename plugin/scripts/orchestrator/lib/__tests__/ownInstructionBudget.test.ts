@@ -9,8 +9,11 @@
 // =============================================================
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
+const require = createRequire(import.meta.url);
+const PF = require('../projectFiles.js');
 const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..');
 // CRLF counts as one line break, so a Windows checkout (core.autocrlf) measures the same as CI.
 const letters = (f: string) => [...fs.readFileSync(f, 'utf8').replace(/\r\n/g, '\n')].length;
@@ -28,8 +31,21 @@ const skills = fs
   .filter((f) => fs.existsSync(f));
 
 describe("Ravenseat's own instructions stay within a budget", () => {
-  it('CLAUDE.queue.md (loads in every session, track and subagent) is under 6,000 chars', () => {
-    expect(letters(path.join(PLUGIN, 'CLAUDE.queue.md'))).toBeLessThan(6000);
+  // Raised from 6,000 by EM-2 (the writing-style lines, 598 bytes; approved plan cap +600): the other lines of
+  // "Orchestrator rules" are pinned word for word (skillPaths.test.ts), so tightening freed only a few chars.
+  it('CLAUDE.queue.md (loads in every session, track and subagent) is under 6,550 chars', () => {
+    expect(letters(path.join(PLUGIN, 'CLAUDE.queue.md'))).toBeLessThan(6550);
+  });
+
+  // EM-2: the style lines communication.mode adds (coworker, the default, is the largest) stay at most 600 bytes;
+  // default removes them all, so it costs 0.
+  it('the writing-style lines (communication.mode) are at most 600 bytes', () => {
+    const text = fs.readFileSync(path.join(PLUGIN, 'CLAUDE.queue.md'), 'utf8').replace(/\r\n/g, '\n');
+    expect(PF.forMode(text, 'coworker')).toBe(text);
+    const style = Buffer.byteLength(text) - Buffer.byteLength(PF.forMode(text, 'default'));
+    expect(style).toBeGreaterThan(300);
+    expect(style).toBeLessThanOrEqual(600);
+    expect(Buffer.byteLength(PF.forMode(text, 'engineer'))).toBeLessThan(Buffer.byteLength(text));
   });
 
   it('each SKILL.md is under 500 lines (the limit in the Claude Code docs)', () => {

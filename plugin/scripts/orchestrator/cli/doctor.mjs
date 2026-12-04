@@ -328,6 +328,11 @@ function checkConfig() {
     }
   }
   if (own.mode != null && !['lite', 'full'].includes(own.mode)) wrong.push(`mode is "${own.mode}", expected lite or full`);
+  // EM-2: the writing style picks the style lines of CLAUDE.queue.md (lib/projectFiles.js forMode); another value
+  // would silently act as coworker.
+  const comm = own.communication?.mode;
+  if (comm != null && !require('./lib/projectFiles.js').MODES.includes(comm))
+    wrong.push(`communication.mode is "${comm}", expected default, coworker or engineer`);
   if (own.dependencyFiles != null && !['stop', 'warn'].includes(own.dependencyFiles)) wrong.push(`dependencyFiles is "${own.dependencyFiles}", expected stop or warn`);
   if (own.gitSurface != null && !GB.MODES.includes(own.gitSurface)) wrong.push(`gitSurface is "${own.gitSurface}", expected ${GB.MODES.join(', ')} (treated as stop)`);
   // The push keys have value rules beyond the type (lib/pushBatch.js setupProblems).

@@ -20,6 +20,63 @@ const { PLUGIN_NAMES } = require('./productNames.js');
 
 const MISSION = 'docs/queue/mission-template.md';
 
+/** EM-2: the values of communication.mode (lib/settings/board.js row, STANDARD coworker), lightest first. */
+const MODES = ['default', 'coworker', 'engineer'];
+
+/**
+ * EM-2: the bold labels of the writing-style bullets in "## Orchestrator rules", per mode. The text itself lives only in
+ * the plugin's CLAUDE.queue.md (as the coworker version, the default); these labels pick the bullets out of it.
+ */
+const STYLE = { default: [], engineer: ['To the owner'], coworker: ['To the owner', 'Voice'] };
+const STYLE_START = /^- \*\*(To the owner|Voice):\*\*/;
+
+/** The style bullets of a text as { label: lines[] } (a bullet runs on over its indented continuation lines). */
+function styleBullets(lines) {
+  const out = {};
+  for (let i = 0; i < lines.length; i++) {
+    const m = STYLE_START.exec(lines[i]);
+    if (!m) continue;
+    const own = [lines[i]];
+    while (i + 1 < lines.length && /^ {2}\S/.test(lines[i + 1])) own.push(lines[++i]);
+    out[m[1]] = own;
+  }
+  return out;
+}
+
+/**
+ * EM-2: a CLAUDE.queue.md text with the writing-style bullets of `mode`: every style bullet is taken out, then the
+ * mode's bullets from `source` (the plugin's text) go back at the end of "## Orchestrator rules". default keeps none
+ * (0 tokens), engineer the engineer rules, coworker those and the voice line; an unknown mode counts as coworker (doctor
+ * FAILs it). The plugin's own file is its coworker version: forMode(plugin, 'coworker') === plugin (the budget test).
+ * Line endings stay as the text had them. A text without the section only loses its style bullets.
+ * @param {string} text
+ * @param {string} mode
+ * @param {string} [source] where the bullets come from; the text itself when left out
+ * @returns {string}
+ */
+function forMode(text, mode, source = text) {
+  const eol = /\r\n/.test(text) ? '\r\n' : '\n';
+  const want = STYLE[mode] ?? STYLE.coworker;
+  const from = styleBullets(String(source).replace(/\r\n/g, '\n').split('\n'));
+  const lines = [];
+  const all = String(text).replace(/\r\n/g, '\n').split('\n');
+  for (let i = 0; i < all.length; i++) {
+    if (!STYLE_START.test(all[i])) {
+      lines.push(all[i]);
+      continue;
+    }
+    while (i + 1 < all.length && /^ {2}\S/.test(all[i + 1])) i++;
+  }
+  const head = lines.findIndex((l) => l.trimEnd() === require('./contextGuard.js').RULES_HEADING);
+  if (head >= 0) {
+    let at = lines.findIndex((l, i) => i > head && /^#{1,2} /.test(l));
+    if (at < 0) at = lines.length;
+    while (at > head + 1 && lines[at - 1].trim() === '') at--;
+    lines.splice(at, 0, ...want.flatMap((label) => from[label] ?? []));
+  }
+  return lines.join(eol);
+}
+
 /**
  * Where the copies lie, relative to the project in / form (IN-5): lib/projectRoot.js configHome decides, so the root
  * layout gives docs/queue/ and CLAUDE.queue.md, the opt-in folder layout .ravenseat/queue/ and .ravenseat/CLAUDE.queue.md.
@@ -44,6 +101,66 @@ function pluginVersion(pluginRoot) {
 const text = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
 
 /**
+ * EM-2: the project's communication.mode, read from its queue.config.json (configHome's file) at call time, so a run
+ * that just wrote the file sees it. coworker (STANDARD) when the file or the key is missing or unreadable.
+ */
+function modeOf(target) {
+  try {
+    const own = JSON.parse(fs.readFileSync(require('./projectRoot.js').configHome(target).configFile, 'utf8'));
+    const m = own?.communication?.mode;
+    if (typeof m === 'string' && MODES.includes(m)) return m;
+  } catch {
+    /* no config: the standard */
+  }
+  return require('./queueConfig.js').STANDARD.communication.mode;
+}
+
+/**
+ * The plugin text a project copy is compared with and written from: the file as it is, except CLAUDE.queue.md, which
+ * gets the project's writing-style lines (EM-2 forMode), so a mode-correct copy is no drift and setup writes that
+ * version. `from` is the plugin-relative path in / form.
+ */
+function upstreamText(pluginRoot, from, target) {
+  const raw = fs.readFileSync(path.join(pluginRoot, ...from.split('/')), 'utf8');
+  return from === 'CLAUDE.queue.md' ? forMode(raw, modeOf(target)) : raw;
+}
+
+/**
+ * EM-2: a mode change rewrites the project's CLAUDE.queue.md at once (`ravenseat settings set communication.mode`, the
+ * board goes through it): its style bullets are replaced with the mode's bullets from the plugin's text, and the rest
+ * of the copy (the owner's own edits) stays. The recorded setup base gets the same change, so an unedited copy still
+ * counts as unedited for the next update (setup.mjs refreshCopy). Fails soft: an unreadable file is left as it is.
+ * Friction: none beyond the setting itself; it writes one file the owner already commits.
+ * @param {string} pluginRoot
+ * @param {string} target  the project's main tree
+ * @param {string} mode
+ * @param {{ dataDir?: string, dry?: boolean }} [o]  dataDir: the queue's data folder (setup-base/), base left alone without it
+ * @returns {{ result: 'written'|'same'|'no-copy'|'error', file: string }}
+ */
+function applyMode(pluginRoot, target, mode, o = {}) {
+  const rel = copyLayout(target).rules;
+  const file = path.join(target, ...rel.split('/'));
+  try {
+    if (!fs.existsSync(file)) return { result: 'no-copy', file: rel };
+    const source = fs.readFileSync(path.join(pluginRoot, 'CLAUDE.queue.md'), 'utf8');
+    const now = fs.readFileSync(file, 'utf8');
+    const next = forMode(now, mode, source);
+    if (next === now) return { result: 'same', file: rel };
+    if (!o.dry) {
+      fs.writeFileSync(file, next);
+      if (o.dataDir) {
+        const SM = require('./setupMerge.js');
+        const base = SM.readBase(o.dataDir, rel);
+        if (base != null) SM.writeBase(o.dataDir, rel, forMode(base, mode, source));
+      }
+    }
+    return { result: 'written', file: rel };
+  } catch {
+    return { result: 'error', file: rel };
+  }
+}
+
+/**
  * The project's copies against the plugin's files.
  * @returns {null | { version: string, changed: string[], missing: string[], mission: boolean }} null when there is
  *   nothing to compare: not a plugin install, or a project without docs/queue/ (not set up).
@@ -65,7 +182,7 @@ function staleFiles(pluginRoot, target) {
     const copy = path.join(target, ...to.split('/'));
     try {
       if (!fs.existsSync(copy)) missing.push(to);
-      else if (text(copy) !== text(path.join(pluginRoot, ...from.split('/')))) changed.push(to);
+      else if (text(copy) !== upstreamText(pluginRoot, from, target).replace(/\r\n/g, '\n')) changed.push(to);
     } catch {
       /* unreadable: nothing to say about that file */
     }
@@ -101,7 +218,7 @@ function editedCopies(pluginRoot, target, dataDir, o = {}) {
       const action = SM.threeWay({
         local: fs.readFileSync(copy, 'utf8'),
         base: SM.readBase(dataDir, to),
-        upstream: fs.readFileSync(path.join(pluginRoot, ...from.split('/')), 'utf8'),
+        upstream: upstreamText(pluginRoot, from, target),
       }).action;
       if (action === 'same' || action === 'update' || (o.olderOnly && action === 'own-edits')) continue;
       out.push(to);
@@ -178,4 +295,4 @@ function staleStatusLines(pluginRoot, target) {
   return out;
 }
 
-module.exports = { pluginVersion, staleFiles, editedCopies, rulesMissing, RULES_FIX, staleMessage, staleStatusLines, STALE_FIX, MISSION };
+module.exports = { pluginVersion, staleFiles, editedCopies, rulesMissing, RULES_FIX, staleMessage, staleStatusLines, STALE_FIX, MISSION, MODES, forMode, modeOf, upstreamText, applyMode };
