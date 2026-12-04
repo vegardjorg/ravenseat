@@ -245,8 +245,16 @@ export function bulkPlan(j, ids, except = []) {
  */
 const LAST_LIST_FILE = 'decide-last-list.json';
 function saveLastList(j) {
+  saveListIds(j.items.map((x) => x.id), 'decide');
+}
+/**
+ * The ids of a numbered list the owner was shown, in order. `from` is the command that printed it: 'decide', or
+ * 'since' (FL-3: the grouped digest numbers decisions and other items 1..n in its own order, so an answer by those
+ * numbers must map through that list, not decide's).
+ */
+export function saveListIds(ids, from) {
   try {
-    fs.writeFileSync(path.join(FOLDER, LAST_LIST_FILE), JSON.stringify({ at: new Date().toISOString(), ids: j.items.map((x) => x.id) }));
+    fs.writeFileSync(path.join(FOLDER, LAST_LIST_FILE), JSON.stringify({ at: new Date().toISOString(), from, ids: ids.map(String) }));
   } catch {
     /* no positions next time; ids still work */
   }
@@ -254,7 +262,7 @@ function saveLastList(j) {
 function readLastList() {
   try {
     const v = JSON.parse(fs.readFileSync(path.join(FOLDER, LAST_LIST_FILE), 'utf8'));
-    return Array.isArray(v?.ids) ? v.ids.map(String) : null;
+    return Array.isArray(v?.ids) ? { ids: v.ids.map(String), from: v.from === 'since' ? 'since' : 'decide' } : null;
   } catch {
     return null;
   }
@@ -265,11 +273,16 @@ function readLastList() {
  * (`1-5`) or `all`; `--ids` also takes "all except 4" and "explain 2". Positions map through `printed` (the list decide
  * printed last) and are refused when it is missing or differs from `current` (the list now), naming the ids that came
  * or went, so a bulk answer never lands on an item the owner did not see. Plain ids need no printed list.
+ * When the list was printed by `since` (printedFrom 'since', FL-3), it numbers decisions and other items together, so
+ * it is never equal to decide's list: a position maps through since's list, and a number that is no open decision
+ * now (the batch queue, a held push, a decision already settled) is refused by name and nothing is applied. `all`
+ * after since means every open decision since listed.
  * @param {string} idsText  @param {string} exceptText
- * @param {{ current: string[], printed: string[]|null }} lists
+ * @param {{ current: string[], printed: string[]|null, printedFrom?: 'decide'|'since' }} lists
  * @returns {{ ids: string[], except: string[], explain: boolean, error: string|null }}
  */
-export function pickIds(idsText, exceptText, { current, printed }) {
+export function pickIds(idsText, exceptText, { current, printed, printedFrom = 'decide' }) {
+  const fromSince = printedFrom === 'since';
   let words = String(idsText ?? '').trim();
   let exceptWords = String(exceptText ?? '').trim();
   const explain = /^explain\s+/i.test(words);
@@ -288,7 +301,7 @@ export function pickIds(idsText, exceptText, { current, printed }) {
       out.error = `List numbers need the list they came from: run ${CLI} decide first and answer by its numbers, or give ids.`;
       return out;
     }
-    if (printed.join(',') !== current.join(',')) {
+    if (!fromSince && printed.join(',') !== current.join(',')) {
       const came = current.filter((id) => !printed.includes(id));
       const went = printed.filter((id) => !current.includes(id));
       const what = [came.length ? `new: ${came.join(', ')}` : '', went.length ? `gone: ${went.join(', ')}` : ''].filter(Boolean);
@@ -301,14 +314,23 @@ export function pickIds(idsText, exceptText, { current, printed }) {
   const map = (list) => {
     const ids = [];
     for (const t of list) {
-      if (t.toLowerCase() === 'all') ids.push(...printed);
+      if (t.toLowerCase() === 'all') ids.push(...(fromSince ? printed.filter((id) => current.includes(id)) : printed));
       else if (/^\d+(?:-\d+)?$/.test(t)) {
         const [from, to = from] = t.split('-').map(Number);
         if (from < 1 || to > printed.length || from > to) {
           out.error = `"${t}" is not in the list (1-${printed.length}). Nothing applied.`;
           return [];
         }
-        for (let n = from; n <= to; n++) ids.push(printed[n - 1]);
+        for (let n = from; n <= to; n++) {
+          const id = printed[n - 1];
+          if (fromSince && !current.includes(id)) {
+            out.error =
+              `${n} is [${id}], not an open decision: answer it as ${CLI} since says, ` +
+              `or give the decision numbers only. Nothing applied.`;
+            return [];
+          }
+          ids.push(id);
+        }
       } else ids.push(t);
     }
     return ids;
@@ -331,7 +353,8 @@ function applyRecommended(j) {
     console.error(`Usage: ${CLI} decide --apply-recommended --ids <id,...|1-5,7|all|"all except 4"|"explain 2"> [--except <id,...>] [--partial]`);
     process.exit(2);
   }
-  const pick = pickIds(val('--ids'), val('--except'), { current: j.items.map((x) => x.id), printed: readLastList() });
+  const last = readLastList();
+  const pick = pickIds(val('--ids'), val('--except'), { current: j.items.map((x) => x.id), printed: last?.ids ?? null, printedFrom: last?.from });
   if (pick.error) {
     console.error(pick.error);
     process.exit(1);
