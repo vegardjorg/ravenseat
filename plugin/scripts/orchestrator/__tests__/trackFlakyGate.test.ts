@@ -365,7 +365,7 @@ describe('the time budget of a track gate (gates.timeoutSec)', () => {
     expect(p.rows('gate').at(-1)).toMatchObject({ ok: false, exit: 1, failed: [HANG], timed_out: true });
   }, 60_000);
 
-  it('red first, then stopped at the time budget on the rerun: the verdict says time-out, not "red again"', () => {
+  it('red first, then stopped at the time budget on the rerun: the verdict names the stop, and the run counts as red', () => {
     const SLOW = gate('slow', 'flakyhang');
     const p = project({ gates: { quick: [SLOW], full: [], timeoutSec: 2 } });
     const r = p.gates();
@@ -374,7 +374,9 @@ describe('the time budget of a track gate (gates.timeoutSec)', () => {
     expect(r.out).toMatch(/slow flakyhang \(rerun\)\s+TIMEOUT \d+ s/);
     expect(r.out).toContain('Not flaky: stopped at the time budget on the rerun');
     expect(r.out).not.toContain('red again');
-    expect(r.out).toContain('TIMEOUT: 1 of 1 gate(s) --quick stopped at the time budget (2 s');
+    // The first run failed: a red, never "TIMEOUT ... nothing failed before the stop".
+    expect(r.out).toContain('RED: 1 of 1 gate(s) --quick failed');
+    expect(r.out).not.toContain('nothing failed');
     expect(p.counts()).toEqual({ slow: 2 });
     expect(p.rows('gate').at(-1)).toMatchObject({ ok: false, exit: 1, failed: [SLOW], timed_out: true });
   }, 60_000);

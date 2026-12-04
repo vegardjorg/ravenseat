@@ -253,3 +253,12 @@ describe('digestGroups and digestLines (FL-3)', () => {
     expect(lines.indexOf('Operations')).toBeGreaterThan(lines.indexOf('Small findings to batch'));
   });
 });
+
+// GT-1 item 4: a track's own gate run that ran nothing (NOT RUN: ok false, exit 4, failed [], not_run) is not a red gate.
+describe('a NOT RUN gate row', () => {
+  it('is never shown as a red gate', () => {
+    const rows = [{ time: at(1), event: 'gate', track: 'EX-9', kind: 'quick', ok: false, exit: 4, failed: [], not_run: ['npm run t'] }];
+    const s = AW.awaySummary({ queue: null, rows, from: NOW - 2 * H, to: NOW });
+    expect(s.events.filter((e: { kind: string }) => e.kind === 'gate-red')).toEqual([]);
+  });
+});

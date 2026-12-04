@@ -210,3 +210,13 @@ describe('historyLines', () => {
     expect(TH.historyLines(TH.taskHistory({ task: { id: 'EX-12' }, now: NOW }), { now: NOW })).toEqual(['History of EX-12: nothing recorded yet.']);
   });
 });
+
+// GT-1 item 4: a track's own gate run that ran nothing (NOT RUN: ok false, exit 4, failed [], not_run) is not a red gate.
+describe('a NOT RUN gate row', () => {
+  it('says "not run", not red and not a failure', () => {
+    const rows = [{ time: at(1), event: 'gate', track: 'EX-13', kind: 'quick', ok: false, exit: 4, failed: [], not_run: ['npm run t'] }];
+    const h = TH.taskHistory({ task: { id: 'EX-13', started: at(2) }, rows, now: NOW });
+    const step = h.steps.find((s: { kind: string }) => s.kind.startsWith('gate'));
+    expect(step).toMatchObject({ kind: 'gate-not-run', text: 'Quick gate not run', fail: false });
+  });
+});

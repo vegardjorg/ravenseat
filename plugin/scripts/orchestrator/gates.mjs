@@ -1132,11 +1132,12 @@ if (RERUN.commands.length) {
     const t0 = Date.now();
     const r = await runShell(command, { timeoutMs: rerunDeadline ? Math.max(1000, rerunDeadline - t0) : null });
     const sec = (Date.now() - t0) / 1000;
+    // A rerun only follows a real red (a time-out is never rerun), so a stop here leaves the command red: the first run
+    // failed. Only the verdict line names the stop; timedOutGates (the closing line's TIMEOUT count) stays first-run only.
     if (r.timedOut) {
       rerunTimedOut = true;
-      timedOutGates.add(command);
       stoppedOnRerun.push(command);
-    } else timedOutGates.delete(command);
+    }
     const out = `${r.out}${r.timedOut ? `\n(stopped after the time budget of ${budgetSec} s: ${budgetSource})` : ''}`;
     const green = r.status === 0 && !r.timedOut;
     if (!green) stillRed.push(command);
@@ -1166,7 +1167,7 @@ if (RERUN.commands.length) {
   } else {
     // A time-out on the rerun is still a time-out in the row and the evidence entry (timed_out), as on the first run.
     if (rerunTimedOut) timedOutAny = true;
-    const text = `Not flaky: ${result.reason}. The run stays ${stillRed.every((c) => stoppedOnRerun.includes(c)) && stillRed.length ? 'not green' : 'red'}.`;
+    const text = `Not flaky: ${result.reason}. The run stays red.`;
     console.log(text);
     if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
   }

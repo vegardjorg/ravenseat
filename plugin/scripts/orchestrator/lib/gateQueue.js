@@ -278,6 +278,9 @@ function lastDurationSec(text, kind) {
     } catch {
       continue;
     }
+    // A NOT RUN row (GT-1: a track's own run that ran nothing) says nothing about how heavy the kind is: skipped, so
+    // its few seconds never let the next full run skip the slot.
+    if (Array.isArray(row?.not_run) && row.not_run.length) continue;
     if (row?.event === 'gate' && row.kind === kind && Number.isFinite(row.duration_s)) return row.duration_s;
   }
   return null;

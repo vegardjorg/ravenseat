@@ -156,6 +156,8 @@ function collectEvents(queue, rows, from, to) {
       case 'gate': {
         if (r.ok !== false || !r.track) break;
         const failed = Array.isArray(r.failed) ? r.failed.map(String) : [];
+        // NOT RUN (gates.mjs, GT-1): a track's own run that ran nothing and had nothing red is no event, never a red gate.
+        if (!failed.length && Array.isArray(r.not_run) && r.not_run.length) break;
         const what = failed.length ? `: ${failed[0]}${failed.length > 1 ? ` +${failed.length - 1}` : ''}` : '';
         add(r.time, 'gate-red', r.track, `${r.track} ${r.kind ? `${r.kind} ` : ''}gate red${what}`, { fail: true });
         break;

@@ -415,3 +415,13 @@ describe('the order among waiters', () => {
     expect(line).toContain('ahead: base quick gates of demo');
   });
 });
+
+// GT-1 item 4: a NOT RUN row ran no tests, so its few seconds must not make the next full quick run look light.
+describe('light or heavy: a NOT RUN row', () => {
+  it('is skipped: the newest row that ran counts', () => {
+    const ran = JSON.stringify({ event: 'gate', kind: 'quick', duration_s: 3100 });
+    const notRun = JSON.stringify({ event: 'gate', kind: 'quick', duration_s: 3, ok: false, exit: 4, failed: [], not_run: ['npm run t'] });
+    expect(GQ.lastDurationSec([ran, notRun].join('\n'), 'quick')).toBe(3100);
+    expect(GQ.lastDurationSec(notRun, 'quick')).toBe(null);
+  });
+});

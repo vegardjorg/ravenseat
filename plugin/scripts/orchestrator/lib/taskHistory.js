@@ -146,7 +146,9 @@ function taskHistory({ task, queue = null, rows = [], findings = [], now = Date.
         if (String(r.track ?? '') !== id) break;
         const kind = word(r.kind);
         const label = kind ? `${kind[0].toUpperCase()}${kind.slice(1)} gate` : 'Gate';
-        if (r.ok === false) {
+        // NOT RUN (gates.mjs, GT-1): nothing red and a command that ran nothing on purpose: "not run", not a failure.
+        if (r.ok === false && !arr(r.failed).length && arr(r.not_run).length) add(r.time, 'gate-not-run', `${label} not run`);
+        else if (r.ok === false) {
           const failed = arr(r.failed).map(String).filter(Boolean);
           const what = failed.length ? `: ${failed[0].slice(0, 80)}${failed.length > 1 ? ` +${failed.length - 1}` : ''}` : '';
           add(r.time, 'gate-red', `${label} red${what}`, true);
