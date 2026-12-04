@@ -567,16 +567,16 @@ export function cmdStats() {
     if (session) file = path.join(TRANSCRIPTS, `${session}.jsonl`);
   }
   if (!file) die(`No transcript found in ${TRANSCRIPTS}; pass --transcript <path>.`);
-  let text;
-  try {
-    text = fs.readFileSync(file, 'utf8');
-  } catch (e) {
-    die(`Cannot read the transcript ${file}: ${e.code ?? e.message}`);
-  }
   const CS = require('./lib/commsStats.js');
   const now = Date.now();
   const decisionRows = readTimeLog({ from: now - (days + 1) * 86_400_000 }).filter((r) => r?.event === 'decision');
-  const r = CS.analyze(text, { now, days, decisionRows });
+  // Streamed line by line (lib/commsStats.js analyzeFile): a main session's transcript can be hundreds of MB.
+  let r;
+  try {
+    r = CS.analyzeFile(file, { now, days, decisionRows });
+  } catch (e) {
+    die(`Cannot read the transcript ${file}: ${e.code ?? e.message}`);
+  }
   if (a.includes('--json')) console.log(JSON.stringify({ transcript: file, days, ...r }, null, 2));
   else {
     for (const l of CS.report(r, { days })) console.log(l);

@@ -8,7 +8,7 @@
 // changed" text after a notification; the "as recommended" share comes from the decision rows; and no message text
 // ever reaches the result or the printed lines. A fixture transcript built here, synthetic rows only.
 // =============================================================
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -172,6 +172,27 @@ describe('commsStats.analyze', () => {
   });
 });
 
+describe('commsStats.analyzeFile (streams the file)', () => {
+  it('reads a file larger than one chunk line by line, never as one string, with the same numbers as analyze', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'comms-stream-'));
+    try {
+      // Multibyte characters so a chunk edge falls inside a character as well as inside a line.
+      const text = fixture().replace(/Still waiting/, 'Still waiting æøå') + '\n';
+      const file = path.join(dir, 't.jsonl');
+      fs.writeFileSync(file, text);
+      const read = vi.spyOn(fs, 'readFileSync');
+      const o = { now: NOW, days: 7, tz: TZ, decisionRows: decisions };
+      const streamed = CS.analyzeFile(file, { ...o, chunkBytes: 7 });
+      expect(read).not.toHaveBeenCalledWith(file, expect.anything());
+      read.mockRestore();
+      expect(fs.statSync(file).size).toBeGreaterThan(7);
+      expect(streamed).toEqual(CS.analyze(text, o));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('commsStats.report', () => {
   it('the verdict line first, then one row per day', () => {
     const r = CS.analyze(fixture(), { now: NOW, days: 7, tz: TZ, decisionRows: decisions });
@@ -239,5 +260,18 @@ describe('ravenseat stats comms (CLI)', () => {
     expect(run('comms', '--days', '0').code).toBe(1);
     expect(run('comms', '--transcript', path.join(folder, 'missing.jsonl')).code).toBe(1);
     expect(run('other').code).toBe(1);
+  });
+
+  it('a transcript larger than one read chunk is read end to end (streamed, never one string)', () => {
+    const big = path.join(folder, 'big.jsonl');
+    const rows: string[] = [];
+    // 2 closings of 2000 chars per turn pair, enough turns to pass CHUNK_BYTES.
+    const turns = Math.ceil(CS.CHUNK_BYTES / 2000) + 50;
+    for (let i = 0; i < turns; i++) rows.push(JSON.stringify(user(hour(4), 'go')), JSON.stringify(say(hour(4), long(2000))));
+    fs.writeFileSync(big, rows.join('\n'));
+    expect(fs.statSync(big).size).toBeGreaterThan(CS.CHUNK_BYTES);
+    const r = run('comms', '--json', '--transcript', big);
+    expect(r.code, r.error).toBe(0);
+    expect(JSON.parse(r.out).total).toMatchObject({ closings: turns, over1000: turns });
   });
 });

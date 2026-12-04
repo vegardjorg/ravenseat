@@ -18,6 +18,8 @@
 //     idle              closings under IDLE_MAX chars after a notification that say nothing changed (IDLE)
 //     decided, followed the decision rows (lib/decisionRows.js) with followed true or false; bulk = bulk rows, whose
 //                       followed is always null, counted apart
+//   analyzeFile(f, o)  the same from a transcript file, read in CHUNK_BYTES chunks line by line, never as one string
+//                       (a main-session transcript can pass the longest string Node holds; memory stays bounded)
 //   report(r, o)       the lines to print: the verdict first, then one row per day
 //
 // Friction and privacy: the command is on demand and read-only, so it costs 0 tokens unless someone runs it, stops
@@ -25,7 +27,7 @@
 // stored, returned or printed, since a closing or an owner prompt can hold names or project facts. The word lists are
 // a rough signal (a prompt that says "explain" is not always a re-ask), which is fine for a trend between two weeks.
 //
-// Pure, no I/O. Used by: cli/cost.mjs (cmdStats). Tested in: lib/__tests__/commsStats.test.ts.
+// Pure except analyzeFile (reads only). Used by: cli/cost.mjs (cmdStats). Tested in: lib/__tests__/commsStats.test.ts.
 // =============================================================
 'use strict';
 
@@ -93,11 +95,50 @@ function emptyDay(day) {
 }
 
 /**
- * The numbers per day (see the header).
+ * The numbers per day (see the header) from transcript text held in memory (tests, small files).
  * @param {string} text the transcript (JSONL); half lines are skipped
  * @param {{ now?: number, days?: number, tz?: string, decisionRows?: object[] }} [o]
  */
-function analyze(text, { now = Date.now(), days = 7, tz = TK.TZ, decisionRows = [] } = {}) {
+function analyze(text, o = {}) {
+  const a = analyzer(o);
+  for (const line of String(text).split('\n')) a.line(line);
+  return a.result();
+}
+
+/** One read of a transcript file: 1 MiB keeps memory bounded whatever the file size, in few reads. */
+const CHUNK_BYTES = 1 << 20;
+
+/**
+ * The numbers per day from a transcript FILE, read in chunks of `chunkBytes` and fed line by line, never as one
+ * string: a main-session transcript reaches hundreds of MB, past the longest string Node can hold
+ * (ERR_STRING_TOO_LONG), and memory stays at about one chunk plus one line. The decoder keeps a multibyte character
+ * cut at a chunk edge whole. The only I/O in this module; it throws what fs throws (the caller reports it).
+ * @param {string} file
+ * @param {{ chunkBytes?: number } & Parameters<typeof analyze>[1]} [o]
+ */
+function analyzeFile(file, { chunkBytes = CHUNK_BYTES, ...o } = {}) {
+  const fs = require('node:fs');
+  const { StringDecoder } = require('node:string_decoder');
+  const a = analyzer(o);
+  const decoder = new StringDecoder('utf8');
+  const buf = Buffer.alloc(chunkBytes);
+  const fd = fs.openSync(file, 'r');
+  let rest = '';
+  try {
+    for (let n; (n = fs.readSync(fd, buf, 0, chunkBytes, null)) > 0; ) {
+      const lines = (rest + decoder.write(buf.subarray(0, n))).split('\n');
+      rest = lines.pop();
+      for (const line of lines) a.line(line);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  a.line(rest + decoder.end());
+  return a.result();
+}
+
+/** The incremental analysis behind analyze and analyzeFile: line(text) per JSONL line, then result(). */
+function analyzer({ now = Date.now(), days = 7, tz = TK.TZ, decisionRows = [] } = {}) {
   const E = entries();
   const firstDay = TK.dayFor(new Date(now - (Math.max(1, days) - 1) * DAY_MS).toISOString(), tz);
   const byDay = new Map();
@@ -130,15 +171,15 @@ function analyze(text, { now = Date.now(), days = 7, tz = TK.TZ, decisionRows = 
   };
 
   let lastId = null;
-  for (const line of String(text).split('\n')) {
-    if (!line.trim()) continue;
-    const raw = E.parse(line);
-    if (raw === undefined) continue;
+  const line = (text) => {
+    if (!text.trim()) return;
+    const raw = E.parse(text);
+    if (raw === undefined) return;
     const e = E.entry(raw);
     if (e.kind === 'user') {
       const parts = e.parts ?? [];
       const onlyResults = parts.length > 0 && parts.every((p) => p.kind === 'result');
-      if (e.meta || onlyResults || !e.hasMessage) continue;
+      if (e.meta || onlyResults || !e.hasMessage) return;
       // A real prompt: the previous turn ends here.
       close();
       const system = e.notification || SYSTEM_MESSAGE.test(e.text);
@@ -148,11 +189,11 @@ function analyze(text, { now = Date.now(), days = 7, tz = TK.TZ, decisionRows = 
         const d = dayOf(e.timestamp);
         if (d) d.reasks++;
       }
-      continue;
+      return;
     }
-    if (e.kind !== 'assistant' || e.synthetic || e.apiError) continue;
+    if (e.kind !== 'assistant' || e.synthetic || e.apiError) return;
     const said = (e.parts ?? []).filter((p) => p.kind === 'text' && typeof p.text === 'string').map((p) => p.text).join('\n');
-    if (!said.trim()) continue;
+    if (!said.trim()) return;
     // The streamed rows of one message add up; a new message replaces the closing.
     const joined = closing && lastId && e.messageId === lastId ? `${closing.textForJoin}\n${said}` : said;
     lastId = e.messageId ?? null;
@@ -165,30 +206,35 @@ function analyze(text, { now = Date.now(), days = 7, tz = TK.TZ, decisionRows = 
       // Held only until the next row of the same message, then dropped with the closing (never in the result).
       textForJoin: joined,
     };
-  }
-  close();
+  };
 
-  for (const r of decisionRows ?? []) {
-    if (r?.event !== 'decision') continue;
-    const d = dayOf(r.answered_at ?? r.time);
-    if (!d) continue;
-    if (r.bulk === true) d.bulk++;
-    if (typeof r.followed === 'boolean') {
-      d.decided++;
-      if (r.followed) d.followed++;
+  return { line, result };
+
+  function result() {
+    close();
+
+    for (const r of decisionRows ?? []) {
+      if (r?.event !== 'decision') continue;
+      const d = dayOf(r.answered_at ?? r.time);
+      if (!d) continue;
+      if (r.bulk === true) d.bulk++;
+      if (typeof r.followed === 'boolean') {
+        d.decided++;
+        if (r.followed) d.followed++;
+      }
     }
-  }
 
-  const list = [...byDay.values()].sort((x, y) => (x.day < y.day ? -1 : 1)).map(summarize);
-  const all = [...byDay.values()].reduce((acc, d) => {
-    acc.lengths.push(...d.lengths);
-    acc.nonTech.push(...d.nonTech);
-    for (const k of ['recommended', 'recommendedEarly', 'reasks', 'idle', 'decided', 'followed', 'bulk']) acc[k] += d[k];
-    return acc;
-  }, emptyDay(null));
-  const total = summarize(all);
-  delete total.day;
-  return { firstDay, days: list, total };
+    const list = [...byDay.values()].sort((x, y) => (x.day < y.day ? -1 : 1)).map(summarize);
+    const all = [...byDay.values()].reduce((acc, d) => {
+      acc.lengths.push(...d.lengths);
+      acc.nonTech.push(...d.nonTech);
+      for (const k of ['recommended', 'recommendedEarly', 'reasks', 'idle', 'decided', 'followed', 'bulk']) acc[k] += d[k];
+      return acc;
+    }, emptyDay(null));
+    const total = summarize(all);
+    delete total.day;
+    return { firstDay, days: list, total };
+  }
 }
 
 /** A day's numbers without the length list. */
@@ -239,4 +285,4 @@ function report(r, { days = 7 } = {}) {
   return out;
 }
 
-module.exports = { RECOMMEND, EARLY_SHARE, REASK, IDLE_MAX, IDLE, NON_TECH_CAP, nonTechShare, analyze, report };
+module.exports = { RECOMMEND, EARLY_SHARE, REASK, IDLE_MAX, IDLE, NON_TECH_CAP, CHUNK_BYTES, nonTechShare, analyze, analyzeFile, report };
