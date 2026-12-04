@@ -257,13 +257,33 @@ function isEnvFile(file) {
   return /^\.env(\.[A-Za-z0-9_-]+)*$/i.test(base) && !/\.(example|sample|template|dist|defaults|schema)$/i.test(base);
 }
 
-/** Does the line hold a URI whose password looks real (not a placeholder, a local default or the user name)? */
+/**
+ * The first match of `re` on `s` that `accept` takes, or null (review round 5 M1). Every candidate is tried: the search
+ * restarts one character after each rejected match, so a rejected first match (a placeholder, a word with no digit) can
+ * never hide a real value later on the line, and a rejected match that swallowed the next name cannot either. Lines
+ * reaching here are at most 4000 chars (matchValue's cap), so the restarts stay cheap.
+ */
+function firstAccepted(re, s, accept) {
+  const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+  for (let i = 0; i < s.length; ) {
+    g.lastIndex = i;
+    const m = g.exec(s);
+    if (!m) return null;
+    if (accept(m)) return m;
+    i = m.index + 1;
+  }
+  return null;
+}
+
+/** The first URI on the line whose password looks real (not a placeholder, a local default or the user name), or null. */
 function uriSecret(text) {
-  const m = URI_CREDENTIALS.exec(text);
-  if (!m) return false;
-  const [, user, pass] = m;
-  if (pass.length < 6 || PLACEHOLDER.test(pass) || DEFAULT_PASSWORDS.has(pass.toLowerCase())) return false;
-  return pass !== user;
+  return firstAccepted(URI_CREDENTIALS, text, ([, user, pass]) =>
+    pass.length >= 6 && !PLACEHOLDER.test(pass) && !DEFAULT_PASSWORDS.has(pass.toLowerCase()) && pass !== user);
+}
+
+/** The first generic match whose value looks real (not a placeholder, has a letter and a digit), or null. */
+function genericSecret(text) {
+  return firstAccepted(GENERIC, text, ([, v]) => !PLACEHOLDER.test(v) && /\d/.test(v) && /[A-Za-z]/.test(v));
 }
 
 /** Is the line a value line in a .env file that holds a value (not a comment, empty, a reference or a placeholder)? */
@@ -369,11 +389,14 @@ function matchValue(text, file = '') {
     if (m) return { rule: x.id, value: m[0] };
   }
   if (isQuietFile(file)) return null;
-  if (uriSecret(s)) return { rule: 'uri-credentials', value: URI_CREDENTIALS.exec(s)[2] };
+  // Every match of the URI and generic rules is judged, not only the first (review round 5 M1): the assumption that
+  // kept failing in rounds 1 to 4 was that a rejected FIRST match means the line is clean. isTestFake's rest-of-line
+  // check (holdsReal) calls this, so it inherits the fix.
+  const uri = uriSecret(s);
+  if (uri) return { rule: 'uri-credentials', value: uri[2] };
   if (isEnvFile(file) && envValue(s)) return { rule: 'env-file', value: ENV_LINE.exec(s)[1].replace(/^(["'])(.*)\1$/, '$2').trim() };
-  const m = GENERIC.exec(s);
-  const v = m?.[1] ?? '';
-  if (m && !PLACEHOLDER.test(v) && /\d/.test(v) && /[A-Za-z]/.test(v)) return { rule: 'generic-secret', value: v };
+  const g = genericSecret(s);
+  if (g) return { rule: 'generic-secret', value: g[1] };
   return null;
 }
 

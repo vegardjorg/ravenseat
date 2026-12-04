@@ -14,7 +14,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import {
-  addedLines, gitleaksFindings, isEnvFile, isQuietFile, isTestFake, isTestPath, question, safeTestPrefix, scanLines, scanPush,
+  addedLines, gitleaksFindings, isEnvFile, isQuietFile, isTestFake, isTestPath, matchLine, question, safeTestPrefix, scanLines, scanPush,
   scanRange,
 } from '../secretScan';
 
@@ -449,6 +449,27 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
     expect(isTestFake('tests/a.ts', `t("${FAKE}", "${FAKE}");`, FAKE_JWT, 'fake-')).toBe(true);
     expect(isTestFake('tests/a.ts', `t("${FAKE}", "plain words 123");`, FAKE_JWT, 'fake-')).toBe(true);
     expect(isTestFake('src/auth.test.config.js', `secret_token="fake-${GENERIC_VALUE}"`, `fake-${GENERIC_VALUE}`, 'fake-')).toBe(true);
+  });
+  it('the rest of the line: every generic match is judged, not only the first one (round 5 M1)', () => {
+    // A real 18-char password, built at run time. The blanked fake leaves a gap the generic rule's \s* skips, so its
+    // first match lands on the next word (no digit, or a placeholder) and is rejected; the real one comes after it.
+    const real = GENERIC_VALUE.split('').reverse().join('').slice(0, 18);
+    const cases: [string, string][] = [
+      ['src/__snapshots__/a.test.ts.snap', `token: fake-abcd1234efgh5678 descriptionofthevalue password: ${real}`],
+      ['src/auth.test.config.js', `api_key=fake-a1b2c3d4e5f6g7h8 ${'$'}{process.env.X} password=${real}`],
+    ];
+    for (const [f, text] of cases) {
+      expect(isTestFake(f, text, 'fake-abcd1234efgh5678', 'fake-') || isTestFake(f, text, 'fake-a1b2c3d4e5f6g7h8', 'fake-'), f).toBe(false);
+      const r = repo({ [f]: `${text}\n` });
+      const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'fake-' });
+      expect(sorted(out?.hits), f).toEqual([f]);
+      expect(out?.testFakes, f).toEqual([]);
+    }
+    // The fakes alone still pass, with harmless words or a reference after them.
+    expect(isTestFake('src/__snapshots__/a.test.ts.snap', 'token: fake-abcd1234efgh5678 descriptionofthevalue', 'fake-abcd1234efgh5678', 'fake-')).toBe(true);
+    expect(isTestFake('src/auth.test.config.js', `api_key=fake-a1b2c3d4e5f6g7h8 ${'$'}{process.env.X}`, 'fake-a1b2c3d4e5f6g7h8', 'fake-')).toBe(true);
+    // The scan itself: a rejected first match no longer hides a real value later on the line.
+    expect(matchLine(`token: descriptionofthevalue password: ${real}`, 'src/a.ts')).toBe('generic-secret');
   });
   it('the gitleaks findings: same rule on the matched secret and its added line, never kept in the answer', () => {
     const secret = `fake-${GENERIC_VALUE}`;
