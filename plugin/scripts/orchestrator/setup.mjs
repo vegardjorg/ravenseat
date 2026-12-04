@@ -1081,6 +1081,9 @@ if (isMain) {
     console.log(`  not merged (no record of what setup wrote; the copy is older than that record): ${log.noBase.join(', ')}. Compare them with the plugin, or replace them with --overwrite; after that --update works for them.`);
   for (const n of log.notes) console.log(`  ${n}`);
   for (const n of log.tips) console.log(`  ${n}`);
+  // EM-2: the writing style is named once, on the run that first wrote CLAUDE.queue.md (it carries the style lines).
+  if (log.copied.some((f) => f.endsWith('CLAUDE.queue.md')))
+    console.log(`  Writing style: ${require('./lib/projectFiles.js').modeOf(target)} (change it with ravenseat settings set communication.mode default|coworker|engineer).`);
   // An estimate from cores and memory, only said here; setup never sets maxConcurrent.
   // The number is the capacity (RAM and CPU); a "now" part is added when free memory is below the all-slots line
   // (finding #17), so setup and show/next do not seem to disagree.

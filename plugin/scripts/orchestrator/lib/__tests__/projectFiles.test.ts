@@ -248,6 +248,10 @@ describe('communication.mode (EM-2)', () => {
     put(root, 'queue.config.json', JSON.stringify({ baseBranch: 'main', communication: { mode: 'engineer' } }));
     const setup = spawnSync(process.execPath, [path.join(SCRIPTS, 'setup.mjs'), '--target', root], { encoding: 'utf8', env: { ...process.env } });
     expect(setup.status).toBe(0);
+    // The closing tip names the setting once, on the run that wrote the copy, not on later runs.
+    expect(setup.stdout.split('communication.mode').length - 1).toBe(1);
+    expect(setup.stdout).toMatch(/Writing style: engineer .*ravenseat settings set communication\.mode/);
+    expect(spawnSync(process.execPath, [path.join(SCRIPTS, 'setup.mjs'), '--target', root], { encoding: 'utf8', env: { ...process.env } }).stdout).not.toContain('communication.mode');
     const copy = () => fs.readFileSync(path.join(root, 'CLAUDE.queue.md'), 'utf8').replace(/\r\n/g, '\n');
     const want = (m: string) => PF.forMode(plugin().replace(/\r\n/g, '\n'), m);
     expect(copy()).toBe(want('engineer'));

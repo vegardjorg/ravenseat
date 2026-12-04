@@ -129,6 +129,12 @@ Then open your own project and type `/ravenseat:setup` yourself; Claude cannot s
 
 The plugin's hooks do nothing in projects without a `queue.config.json`, so it is safe to keep installed.
 
+`CLAUDE.queue.md` loads in every session. Its "Orchestrator rules" end with the writing-style lines that
+`communication.mode` picks: `coworker` (the default: answer first, short, plain words, plus a calm coworker's voice
+used sparingly), `engineer` (the same rules, all technical) or `default` (no style lines, 0 tokens). `ravenseat settings
+set communication.mode <value>` rewrites your copy at once and keeps your own edits in it
+([board and advice settings](queue.md#board-and-advice)).
+
 Update with the two update commands above (or `/plugin update` in Claude Code in a terminal), then run `ravenseat setup --settings` in the project: it refreshes the settings and names the
 project files older than the plugin, such as the mission template your agents get (**After a plugin update** under
 [how it works](#how-it-works) says how to replace them). The board shows a banner when a new version is out, with the steps, and
