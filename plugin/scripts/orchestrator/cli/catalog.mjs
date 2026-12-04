@@ -71,7 +71,9 @@ const USAGE = `${CLI} catalog init | show [<D-id>] [--json] | check [--json] | a
 const json = a.includes('--json');
 
 /** The catalog folder in a tree (the main tree for a write, the current one for a read). */
-export const catalogDir = (root) => path.join(root, ...C.DIR.split('/'));
+export const catalogDir = (root) => C.dirIn(root);
+/** The main tree's catalog folder relative to it, in / form: docs/queue/catalog, or .ravenseat/queue/catalog (IN-5). */
+const catalogRel = () => path.relative(MAIN_TREE, catalogDir(MAIN_TREE)).split(path.sep).join('/');
 
 /**
  * The tree whose catalog a READ uses: the main tree when asked for the tree we run in (IN-5 item 3, IN-3 owner
@@ -274,7 +276,7 @@ function init() {
     if (d) {
       try {
         draft = writeProposal(d);
-        done.push(`${draft.file.slice(C.DIR.length + 1)} (a proposed design entry from ${d.source[0]})`);
+        done.push(`${draft.file.slice(catalogRel().length + 1)} (a proposed design entry from ${d.source[0]})`);
       } catch (e) {
         kept.push(`no design draft (${e.message})`);
       }
@@ -556,7 +558,7 @@ export function writeProposal({ title, invariant, paths, supersedes = null, plan
     fs.writeFileSync(path.join(decisionsDir, r.name), r.text, { flag: 'wx' });
     return { id, r };
   });
-  const file = `${C.DIR}/decisions/${r.name}`;
+  const file = `${catalogRel()}/decisions/${r.name}`;
   const mine = (line) => line.includes(id) || line.includes(`decisions/${r.name}`);
   const c = checkTree(MAIN_TREE);
   return { id, file, errors: c.errors.filter(mine), warnings: c.warnings.filter(mine), allErrors: c.errors.length };

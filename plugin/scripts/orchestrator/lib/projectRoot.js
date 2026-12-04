@@ -160,6 +160,8 @@ const QUEUE_VARIABLES = [
 
 /** IN-5: the one root folder a project may keep Ravenseat's files in (opt-in, `ravenseat setup --root .ravenseat`). */
 const ROOT_FOLDER = '.ravenseat';
+/** The CLAUDE.md lines that import the rules, root layout first, then the folder layout's (setup and doctor read these). */
+const IMPORT_LINES = Object.freeze(['@CLAUDE.queue.md', `@${ROOT_FOLDER}/CLAUDE.queue.md`]);
 
 /**
  * IN-5 item 6: WHERE the project's Ravenseat files live. The one place that decides; every reader (the config file, the
@@ -237,6 +239,7 @@ module.exports = {
   queueActive,
   configHome,
   ROOT_FOLDER,
+  IMPORT_LINES,
   cliCommand,
   agentRef,
   bareAgentType,

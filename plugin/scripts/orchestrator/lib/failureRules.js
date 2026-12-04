@@ -46,6 +46,8 @@ const FC = require('./failureClasses.js');
 
 /** Where a project keeps its own rules and switches, relative to its root. */
 const PROJECT_FILE = path.join('docs', 'queue', 'failure-rules.json');
+/** The file in a project: in configHome's docs folder (docs/queue/, or .ravenseat/queue/ in the folder layout, IN-5). */
+const projectFileIn = (root, fsImpl) => path.join(require('./projectRoot.js').configHome(root, { fs: fsImpl }).docsDir, path.basename(PROJECT_FILE));
 
 /** The ways a rule can match, in the order they are tried. */
 const TIERS = Object.freeze(['event', 'code', 'signal', 'kind']);
@@ -125,7 +127,7 @@ function rulesFor(root, { fsImpl = fs } = {}) {
   if (root == null) return { rules: usable(coreRules()), classes, warnings };
   let raw;
   try {
-    raw = fsImpl.readFileSync(path.join(String(root), PROJECT_FILE), 'utf8');
+    raw = fsImpl.readFileSync(projectFileIn(String(root), fsImpl), 'utf8');
   } catch (e) {
     if (e?.code !== 'ENOENT') warnings.push(`${PROJECT_FILE}: could not read it (${e?.code ?? e?.message}); using the core rules`);
     return { rules: usable(coreRules()), classes, warnings };

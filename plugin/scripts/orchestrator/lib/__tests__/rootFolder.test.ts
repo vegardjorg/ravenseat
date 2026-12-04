@@ -86,6 +86,55 @@ describe('CLI: configFile and config() read the folder layout', () => {
   });
 });
 
+describe('docs readers: the catalog, failure classes and rules, the drift copies and the rules check follow configHome', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  const C = require('../catalog.js') as any;
+  const FC = require('../failureClasses.js') as any;
+  const FR = require('../failureRules.js') as any;
+  const PF = require('../projectFiles.js') as any;
+  /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  const put = (root: string, rel: string, text: string) => {
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), text);
+  };
+
+  it('the catalog folder: .ravenseat/queue/catalog in the folder layout, docs/queue/catalog at the root', () => {
+    expect(C.dirIn(project('folder'))).toMatch(/[\\/]\.ravenseat[\\/]queue[\\/]catalog$/);
+    expect(C.dirIn(project('root'))).toMatch(/[\\/]docs[\\/]queue[\\/]catalog$/);
+  });
+
+  it('failure classes and rules are read from .ravenseat/queue/', () => {
+    const root = project('folder');
+    put(root, '.ravenseat/queue/failure-classes.json', JSON.stringify({ classes: [{ id: 'own-class', title: 'Own' }] }));
+    put(root, '.ravenseat/queue/failure-rules.json', '{ not json');
+    expect(FC.classesFor(root).classes.map((c: { id: string }) => c.id)).toContain('own-class');
+    expect(FR.rulesFor(root).warnings.join(' ')).toContain('not valid JSON');
+  });
+
+  it('the drift check compares the folder copies, and the rules check follows the folder import line', () => {
+    const root = project('folder');
+    fs.mkdirSync(path.join(root, '.ravenseat', 'queue'), { recursive: true });
+    const plugin = path.resolve(ORCH, '..', '..');
+    const s = PF.staleFiles(plugin, root);
+    expect(s).not.toBeNull();
+    expect(s.missing).toContain('.ravenseat/CLAUDE.queue.md');
+    expect(s.missing).toContain('.ravenseat/queue/mission-template.md');
+    put(root, 'CLAUDE.md', '@.ravenseat/CLAUDE.queue.md\n');
+    put(root, '.ravenseat/CLAUDE.queue.md', '# Rules without the orchestrator block\n');
+    expect(PF.rulesMissing(root)).toEqual({ importer: 'CLAUDE.md' });
+  });
+
+  it('the store writes the catalog decisions into the folder layout (catalog accept)', () => {
+    /* eslint-disable-next-line @typescript-eslint/no-require-imports */
+    const ST = require('../store/index.js');
+    const root = project('folder');
+    const st = ST.openStore({ folder: path.join(root, '.ravenseat', 'data'), tree: root });
+    expect(st.path('decisions')).toBe(path.join(root, '.ravenseat', 'queue', 'catalog', 'decisions'));
+    const atRoot = project('root');
+    expect(ST.openStore({ folder: path.join(atRoot, 'data'), tree: atRoot }).path('decisions')).toBe(path.join(atRoot, 'docs', 'queue', 'catalog', 'decisions'));
+  });
+});
+
 describe('doctor: both layouts WARN and name the winner', () => {
   it('names that the root one wins', { timeout: 300_000 }, () => {
     const root = project('both');

@@ -27,11 +27,12 @@ const { config } = require('./lib/queueConfig.js');
 
 const K = config();
 /**
- * The mission template: the project's own copy first (docs/queue/mission-template.md, then docs/mission-template.md,
- * relative to the root), and last the one shipped with the plugin (<plugin>/docs/), for a project that never copied it.
+ * The mission template: the project's own copy first (in the docs folder lib/projectRoot.js configHome names:
+ * docs/queue/, or .ravenseat/queue/ in the folder layout, IN-5; then docs/mission-template.md, relative to the root),
+ * and last the one shipped with the plugin (<plugin>/docs/), for a project that never copied it.
  */
 const TEMPLATES = [
-  path.join(K.root, 'docs', 'queue', 'mission-template.md'),
+  path.join(require('./lib/projectRoot.js').configHome(K.root).docsDir, 'mission-template.md'),
   path.join(K.root, 'docs', 'mission-template.md'),
   path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'mission-template.md'),
 ];

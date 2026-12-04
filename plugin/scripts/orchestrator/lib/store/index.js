@@ -83,6 +83,7 @@ function releaseAll() {
 function openStore({ folder, tree = null, lockWaitMs, now, pidAlive, io = null, outerLocks = {}, journalRecover = 'auto' } = {}) {
   if (!folder) throw new Error('openStore needs the data folder');
   const f = io?.fs ?? fs;
+  const fsOf = f;
   now = now ?? io?.now ?? Date.now;
   pidAlive = pidAlive ?? io?.pidAlive ?? QL.pidAlive;
   const pid = io?.pid ?? process.pid;
@@ -102,6 +103,11 @@ function openStore({ folder, tree = null, lockWaitMs, now, pidAlive, io = null, 
     if (!rel) throw new Error(`storage family "${name}" has no single path (it is matched by name)`);
     const base = f.root === 'tree' ? tree : folder;
     if (!base) throw new Error(`storage family "${name}" lives in the project tree; open the store with { tree }`);
+    // A family in the docs folder (the catalog's decisions) follows lib/projectRoot.js configHome: docs/queue/, or
+    // .ravenseat/queue/ in the opt-in folder layout (IN-5). The registry keeps the root layout's path.
+    const DOCS = 'docs/queue/';
+    if (f.root === 'tree' && rel.startsWith(DOCS))
+      return path.join(require('../projectRoot.js').configHome(base, { fs: fsOf }).docsDir, ...rel.slice(DOCS.length).split('/'));
     return path.join(base, ...rel.split('/'));
   }
 

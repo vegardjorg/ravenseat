@@ -62,8 +62,10 @@ const OSV = require('./lib/osv.js');
 const cachedVisibility = () => RV.readCache(FOLDER, { any: true })?.visibility ?? null;
 
 const BUILTIN = fileURLToPath(new URL('../checks-catalog', import.meta.url));
-const OWN = path.join(MAIN_TREE, 'docs', 'queue', 'checks');
-const OWN_PACKS = path.join(MAIN_TREE, 'docs', 'queue', 'review-packs');
+// The project's own checks and review packs, in the docs folder configHome names (docs/queue/, or .ravenseat/queue/, IN-5).
+const OWN_DOCS = require('./lib/projectRoot.js').configHome(MAIN_TREE).docsDir;
+const OWN = path.join(OWN_DOCS, 'checks');
+const OWN_PACKS = path.join(OWN_DOCS, 'review-packs');
 const REPORT_FILE = 'checks-report.json';
 const NOTHING_RAN = 'Read from your files. ravenseat did not run any of it, so this shows what is set up, not that it works.';
 
@@ -216,7 +218,7 @@ function declaredStackFacts(facts) {
   try {
     const C = require('./lib/catalog.js');
     if (!C.setupOf(CONFIG).stackFacts) return facts;
-    const cat = C.readCatalog(path.join(PROJECT, ...C.DIR.split('/')));
+    const cat = C.readCatalog(C.dirIn(PROJECT));
     if (!cat.exists) return facts;
     let ledger = C.emptyLedger();
     try {
@@ -265,7 +267,7 @@ function makeReport(queue) {
       ...optInFacts(facts.git),
       ...projectFacts({ git: facts.git, remote: facts.remote, found }),
       // The project catalog (lib/catalog.js): the card for it shows until the folder exists.
-      catalogMissing: !exists('docs/queue/catalog'),
+      catalogMissing: !fs.existsSync(require('./lib/catalog.js').dirIn(PROJECT)),
       // Lite mode (lib/liteMode.js): no scope drift card there, and none lights the red marker (condition not-lite).
       lite: LM.isLite(CONFIG),
       // The inspection queue (inspection.mode): the recipe card for the finding log needs it (condition inspection-on).

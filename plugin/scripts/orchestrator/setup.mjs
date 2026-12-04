@@ -237,8 +237,8 @@ export function copyPairs(target, home = require('./lib/projectRoot.js').configH
   ];
 }
 
-/** The CLAUDE.md lines that import the rules: the root layout's and the folder layout's (IN-5). */
-export const IMPORT_LINES = ['@CLAUDE.queue.md', '@.ravenseat/CLAUDE.queue.md'];
+/** The CLAUDE.md lines that import the rules: the root layout's and the folder layout's (IN-5, lib/projectRoot.js). */
+const IMPORT_LINES = require('./lib/projectRoot.js').IMPORT_LINES;
 
 /**
  * IN-5 item 6: the layout this setup run writes. Without --root it is configHome's (an existing folder layout stays a

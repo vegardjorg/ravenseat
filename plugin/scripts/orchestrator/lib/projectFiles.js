@@ -20,6 +20,17 @@ const { PLUGIN_NAMES } = require('./productNames.js');
 
 const MISSION = 'docs/queue/mission-template.md';
 
+/**
+ * Where the copies lie, relative to the project in / form (IN-5): lib/projectRoot.js configHome decides, so the root
+ * layout gives docs/queue/ and CLAUDE.queue.md, the opt-in folder layout .ravenseat/queue/ and .ravenseat/CLAUDE.queue.md.
+ */
+function copyLayout(target) {
+  const h = require('./projectRoot.js').configHome(target);
+  const rel = (p) => path.relative(target, p).split(path.sep).join('/');
+  const docs = rel(h.docsDir);
+  return { docs, rules: rel(h.rulesFile), mission: `${docs}/mission-template.md` };
+}
+
 /** The plugin's version from its manifest, or null (a vendored install has none). */
 function pluginVersion(pluginRoot) {
   try {
@@ -39,11 +50,12 @@ const text = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
  */
 function staleFiles(pluginRoot, target) {
   const version = pluginVersion(pluginRoot);
-  if (!version || !fs.existsSync(path.join(target, 'docs', 'queue'))) return null;
-  const pairs = [['CLAUDE.queue.md', 'CLAUDE.queue.md']];
+  const at = copyLayout(target);
+  if (!version || !fs.existsSync(path.join(target, ...at.docs.split('/')))) return null;
+  const pairs = [['CLAUDE.queue.md', at.rules]];
   try {
     for (const f of fs.readdirSync(path.join(pluginRoot, 'docs')).filter((x) => x.endsWith('.md')).sort())
-      pairs.push([`docs/${f}`, `docs/queue/${f}`]);
+      pairs.push([`docs/${f}`, `${at.docs}/${f}`]);
   } catch {
     return null;
   }
@@ -58,7 +70,7 @@ function staleFiles(pluginRoot, target) {
       /* unreadable: nothing to say about that file */
     }
   }
-  return { version, changed, missing, mission: changed.includes(MISSION) };
+  return { version, changed, missing, mission: changed.includes(at.mission), missionFile: at.mission };
 }
 
 /**
@@ -73,14 +85,15 @@ function staleFiles(pluginRoot, target) {
 function editedCopies(pluginRoot, target, dataDir, o = {}) {
   const SM = require('./setupMerge.js');
   const out = [];
-  if (!fs.existsSync(path.join(target, 'docs', 'queue'))) return out;
+  const at = copyLayout(target);
+  if (!fs.existsSync(path.join(target, ...at.docs.split('/')))) return out;
   let docs = [];
   try {
     docs = fs.readdirSync(path.join(pluginRoot, 'docs')).filter((x) => x.endsWith('.md')).sort();
   } catch {
     return out;
   }
-  const pairs = [['CLAUDE.queue.md', 'CLAUDE.queue.md'], ...docs.map((f) => [`docs/${f}`, `docs/queue/${f}`])];
+  const pairs = [['CLAUDE.queue.md', at.rules], ...docs.map((f) => [`docs/${f}`, `${at.docs}/${f}`])];
   for (const [from, to] of pairs) {
     try {
       const copy = path.join(target, ...to.split('/'));
@@ -114,8 +127,11 @@ function rulesMissing(target) {
       return null;
     }
   };
-  const importer = ['CLAUDE.md', 'CLAUDE.local.md'].find((n) => (read(n) ?? '').split(/\r?\n/).some((l) => l.trim() === '@CLAUDE.queue.md'));
-  const copy = importer ? read('CLAUDE.queue.md') : null;
+  // Either import line counts (@CLAUDE.queue.md, or @.ravenseat/CLAUDE.queue.md in the folder layout, IN-5); the copy
+  // read is the one configHome names.
+  const lines = require('./projectRoot.js').IMPORT_LINES;
+  const importer = ['CLAUDE.md', 'CLAUDE.local.md'].find((n) => (read(n) ?? '').split(/\r?\n/).some((l) => lines.includes(l.trim())));
+  const copy = importer ? read(copyLayout(target).rules) : null;
   if (copy == null || require('./contextGuard.js').orchestratorRules(copy)) return null;
   return { importer };
 }
@@ -127,9 +143,10 @@ const RULES_FIX =
 /** One sentence about the copies, or null when they match. The mission template comes first: it changes what agents do. */
 function staleMessage(s) {
   if (!s || (!s.changed.length && !s.missing.length)) return null;
-  const rest = s.changed.filter((f) => f !== MISSION);
+  const mission = s.missionFile ?? MISSION;
+  const rest = s.changed.filter((f) => f !== mission);
   const parts = [];
-  if (s.mission) parts.push(`${MISSION} differs from plugin ${s.version}. Agents get their instructions from that copy, so an old one gives them old instructions`);
+  if (s.mission) parts.push(`${mission} differs from plugin ${s.version}. Agents get their instructions from that copy, so an old one gives them old instructions`);
   if (rest.length) parts.push(`${s.mission ? 'also differing' : `differs from plugin ${s.version}`}: ${rest.join(', ')}`);
   if (s.missing.length) parts.push(`new in plugin ${s.version}, not in the project: ${s.missing.join(', ')}`);
   return parts.join('; ');

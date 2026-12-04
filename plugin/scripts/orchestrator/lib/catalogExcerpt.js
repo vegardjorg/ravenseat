@@ -408,7 +408,7 @@ function forTask(task, { which = 'mission', root, dataFolder, config, cli, fsLik
     const setup = C.setupOf(k);
     if (which === 'review' ? !setup.reviewExcerpt : !setup.missionExcerpt) return null;
     const tree = root ?? k.root ?? QC.config().root;
-    const cat = C.readCatalog(path.join(tree, ...C.DIR.split('/')), fsLike);
+    const cat = C.readCatalog(C.dirIn(tree, fsLike), fsLike);
     // Without a catalog and without the index setting nothing is read or built: the mission stays byte for byte.
     if (!cat.exists && !setup.index) return null;
     const data = dataFolder ?? QC.dataFolder();

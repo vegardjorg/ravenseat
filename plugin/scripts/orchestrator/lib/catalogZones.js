@@ -149,7 +149,7 @@ function zonesOnDisk({ root, dataFolder, fsLike = fs, cfg = null } = {}) {
     // zones.detect off: no zones for any reader (the plan gate, DR-1, DR-2, the NOTE line and the board).
     if (!zonesSetup(cfg ?? QC.config()).detect) return none;
     const tree = root ?? QC.config().root;
-    const cat = C.readCatalog(path.join(tree, ...C.DIR.split('/')), fsLike);
+    const cat = C.readCatalog(C.dirIn(tree, fsLike), fsLike);
     if (!cat.exists || !(cat.decisions ?? []).some((x) => x?.decision?.kind === 'zone')) return none;
     let ledger = C.emptyLedger();
     try {

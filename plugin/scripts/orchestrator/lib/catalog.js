@@ -36,8 +36,18 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
-/** The folder, relative to the project root (also the protected path entry). */
+/** The folder, relative to the project root in the root layout (also the protected path entry). */
 const DIR = 'docs/queue/catalog';
+
+/**
+ * The catalog folder in a tree: <docs folder>/catalog, where the docs folder is lib/projectRoot.js configHome's answer
+ * (docs/queue/ at the root, .ravenseat/queue/ in the opt-in folder layout, IN-5). Readers join through this, never DIR.
+ * @param {string} tree  the tree (main or a worktree)
+ * @param {typeof fs} [fsLike]
+ */
+function dirIn(tree, fsLike = fs) {
+  return path.join(require('./projectRoot.js').configHome(tree, { fs: fsLike }).docsDir, 'catalog');
+}
 const STATUSES = Object.freeze(['proposed', 'accepted', 'superseded', 'not-building']);
 /**
  * The frontmatter fields of a design choice. accepted_by and accepted are written by `catalog accept`. kind says what
@@ -1457,6 +1467,7 @@ const DECISIONS_README = [
 
 module.exports = {
   DIR,
+  dirIn,
   STATUSES,
   FIELDS,
   KINDS,
