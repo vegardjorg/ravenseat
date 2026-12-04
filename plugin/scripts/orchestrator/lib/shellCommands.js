@@ -698,11 +698,15 @@ const LITERAL_CAT_HEREDOC = /^(?:[^#'"`$\n]*?(?:;|&&)\s*)?cat\s*>\s*([\w./:\\-]+
 const STDIN_RUNNERS = new Set([...INTERPRETERS, 'awk', 'gawk', 'mawk', 'nawk', 'osascript', 'jshell', 'irb', 'lua', 'Rscript', 'R', 'tclsh', 'wish', 'expect', 'ssh', 'at', 'batch', 'crontab']);
 const AWK = new Set(['awk', 'gawk', 'mawk', 'nawk']);
 const DOT_SOURCE = /(?:^|[\s;&|({])\.\s+\S/;
+// pg2 fix round 3 (M, item 3): a name that runs other text later in the line. An alias carries the CLI word or a push
+// into another segment (`alias m='ravenseat merge 3'` then `m --allow-guard`, `Set-Alias m ravenseat; m merge 3 …`),
+// and a function or a trap body runs when called or on exit.
+const DEFINES_COMMAND = /(?:^|[\s;&|({`'"])(?:alias|unalias|set-alias|new-alias|sal|nal|function|filter|trap|declare\s+-f|typeset\s+-f)(?=$|[\s;&|(){}`'"])|^\s*[A-Za-z_][\w-]*\s*\(\s*\)/im;
 function fullyRead(command, read) {
   const s = String(command || '');
   if (read.unsure.some((x) => !/^a shell keyword the reading does not follow /.test(x))) return false;
   if (read.commands.some((c) => c.opaque || c.built)) return false;
-  if (RUNS_TEXT_WORD.test(s) || CALL_OPERATOR.test(s) || DOT_SOURCE.test(s) || /<<</.test(s)) return false;
+  if (RUNS_TEXT_WORD.test(s) || CALL_OPERATOR.test(s) || DOT_SOURCE.test(s) || /<<</.test(s) || DEFINES_COMMAND.test(s)) return false;
   if (read.commands.some((c) => INTERPRETERS.has(c.word) && c.t.slice(c.i0 + 1).some((x) => /[$`]/.test(x)))) return false;
   if (read.commands.some((c) => c.afterPipe && STDIN_RUNNERS.has(c.word))) return false;
   if (read.commands.some((c) => AWK.has(c.word) && c.t.slice(c.i0 + 1).some((x) => /system\s*\(|getline|\|/.test(x)))) return false;
