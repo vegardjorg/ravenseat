@@ -53,8 +53,9 @@ Before starting tracks:
   outside the ownership only give a warning (ownership drift).
 
 After tracks:
-- The full gate run happens once, at the orchestrator, after merging: `ravenseat gates --full`. A batch push needs it green
-  in the main checkout, on the base tip, with no uncommitted changes (the gate evidence `ravenseat push-check` reads).
+- `ravenseat merge` runs only the quick gates on the base. The full gate run (`ravenseat gates --full`) happens at the
+  orchestrator before a batch push: the push needs it green in the main checkout, on the base tip, with no uncommitted
+  changes (the gate evidence `ravenseat push-check` reads). D and D+ tracks also run it in their own worktree.
 - A track's own gate runs are informational; `ravenseat receive` reruns the quick gates on the delivered tip (`gate_check`).
 - Merging is done with `scripts/orchestrator/merge-track.mjs` (through `ravenseat merge`).
 

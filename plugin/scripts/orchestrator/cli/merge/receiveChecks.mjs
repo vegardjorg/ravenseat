@@ -1,6 +1,7 @@
 // =============================================================
 // cli/merge/receiveChecks.mjs: the checks receive runs on a delivery: the gate and done command step (receiveEvidence, with
-// its red paths: a fix round or an owner question), red on base, the secret scan of the track's commits, the reuse and
+// its red paths: a fix round or an owner question), red on base, the secret scan of the track's commits (opt-in,
+// secretScan.atReceive, off by default), the reuse and
 // scope notes, the design choices' check rules, and the control file and outside-the-CLI config warnings.
 //
 // Why a module: the receive flow in steps (SPLIT-1, see cli/merge.mjs). Moved as it was: same output, exit codes and

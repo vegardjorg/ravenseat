@@ -144,7 +144,8 @@ A failure that got past the gates once can get past them again, so a repeatable 
 
 - Fixed reviewers per class: K none, U none, D one, D+ two (`reviewers` in `queue.config.json`, default `reviewer`
   and `reviewer-security`). The class is the floor. Helper agents add to it when they are on and hit (`helpers`;
-  `ravenseat helpers` lists them; by default the challenger for U and `bug`, design for `visual`). Start exactly the
+  `ravenseat helpers` lists them; by default the challenger for U and `bug`, design for `visual`, and `reviewer-light`
+  for K when the project has no gates or no CI). Start exactly the
   reviewers `receive` prints; the package says why each helper was chosen.
 - The review package is made by `ravenseat receive` BEFORE merging (afterwards the diff is empty): `00-package.md`,
   `diff.patch`, `files/` (changed files in full), `trackReply.md`, `trackReport.md`, `handover.md`, `mission.md`.
