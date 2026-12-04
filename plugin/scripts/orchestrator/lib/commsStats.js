@@ -13,6 +13,8 @@
 //     reasks            typed owner prompts that match REASK (a small word list per language, English and Norwegian):
 //                       never a tool result, an isMeta row, a notification or a tagged text (<command-name>, ...), and
 //                       a <system-reminder> block inside a prompt is cut before matching
+//     nonTechMedian     the median non-technical share of the closings (nonTechShare: sentences without a technical
+//                       marker, 0-100); nonTechOver30 = closings over NON_TECH_CAP (30 %), the coworker voice cap
 //     idle              closings under IDLE_MAX chars after a notification that say nothing changed (IDLE)
 //     decided, followed the decision rows (lib/decisionRows.js) with followed true or false; bulk = bulk rows, whose
 //                       followed is always null, counted apart
@@ -48,6 +50,34 @@ const REMINDER_BLOCK = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
 
 const DAY_MS = 86_400_000;
 
+/**
+ * Non-technical share (owner addition 2026-12-04, plan section 4 "Setting": the coworker level allows at most one short
+ * sentence of voice per message, never over about 30 % of the text). A sentence is technical when it carries any of
+ * these markers: backtick code, a digit (numbers, file:line, ids like ABC-12, most shas), a path, a file name with a
+ * code extension, a hex sha, or a command word with its subcommand. A rough heuristic on purpose: a prose sentence
+ * that names a setting in plain words counts as non-technical, which errs toward flagging voice, the safe side for a cap.
+ */
+const TECHNICAL = [
+  /`/,
+  /\d/,
+  /[\w.-]+[\\/][\w.-]+/,
+  /\b[\w-]+\.(?:c?js|mjs|tsx?|json|md|sql|ya?ml|sh|ps1|py|css|html|toml)\b/i,
+  /\b[A-Z]{2,}-\d+\b/,
+  /\b[0-9a-f]{7,40}\b/,
+  /\b(?:ravenseat|git|npm|npx|node|gh|supabase|claude)\s+[a-z][\w-]*/,
+];
+/** The share above which a closing counts as over the voice cap. */
+const NON_TECH_CAP = 30;
+const SENTENCE_SPLIT = /(?<=[.!?])\s+|\n+/;
+
+/** The share (0-100, rounded) of a text's sentences with no technical marker; null for a text without sentences. */
+function nonTechShare(text) {
+  const sentences = String(text).split(SENTENCE_SPLIT).filter((s) => /\w/.test(s));
+  if (!sentences.length) return null;
+  const prose = sentences.filter((s) => !TECHNICAL.some((re) => re.test(s))).length;
+  return Math.round((100 * prose) / sentences.length);
+}
+
 /** The median (the mean of the middle two for an even count, rounded) and the nearest-rank p90 of sorted numbers. */
 function median(sorted) {
   if (!sorted.length) return null;
@@ -59,7 +89,7 @@ function p90(sorted) {
 }
 
 function emptyDay(day) {
-  return { day, lengths: [], recommended: 0, recommendedEarly: 0, reasks: 0, idle: 0, decided: 0, followed: 0, bulk: 0 };
+  return { day, lengths: [], nonTech: [], recommended: 0, recommendedEarly: 0, reasks: 0, idle: 0, decided: 0, followed: 0, bulk: 0 };
 }
 
 /**
@@ -86,6 +116,9 @@ function analyze(text, { now = Date.now(), days = 7, tz = TK.TZ, decisionRows = 
       const d = dayOf(closing.at);
       if (d) {
         d.lengths.push(closing.length);
+        // Computed from the text here, then the text is dropped with the closing.
+        const share = nonTechShare(closing.textForJoin);
+        if (share != null) d.nonTech.push(share);
         if (closing.recommendAt >= 0) {
           d.recommended++;
           if (closing.recommendAt < closing.length * EARLY_SHARE) d.recommendedEarly++;
@@ -149,6 +182,7 @@ function analyze(text, { now = Date.now(), days = 7, tz = TK.TZ, decisionRows = 
   const list = [...byDay.values()].sort((x, y) => (x.day < y.day ? -1 : 1)).map(summarize);
   const all = [...byDay.values()].reduce((acc, d) => {
     acc.lengths.push(...d.lengths);
+    acc.nonTech.push(...d.nonTech);
     for (const k of ['recommended', 'recommendedEarly', 'reasks', 'idle', 'decided', 'followed', 'bulk']) acc[k] += d[k];
     return acc;
   }, emptyDay(null));
@@ -166,6 +200,8 @@ function summarize(d) {
     median: median(sorted),
     p90: p90(sorted),
     over1000: sorted.filter((x) => x > 1000).length,
+    nonTechMedian: median([...d.nonTech].sort((a, b) => a - b)),
+    nonTechOver30: d.nonTech.filter((x) => x > NON_TECH_CAP).length,
     recommended: d.recommended,
     recommendedEarly: d.recommendedEarly,
     reasks: d.reasks,
@@ -187,18 +223,20 @@ function report(r, { days = 7 } = {}) {
     return [`${head}no closing messages in the transcript; ${t.reasks} re-ask(s), ${asRec}.`];
   const out = [
     `${head}median closing ${t.median} chars (p90 ${t.p90}), ${t.over1000} over 1000; recommendation early in ` +
-      `${t.recommendedEarly} of ${t.recommended}; ${t.reasks} re-ask(s); ${t.idle} idle closing(s); ${asRec}.`,
+      `${t.recommendedEarly} of ${t.recommended}; non-technical median ${t.nonTechMedian ?? '-'} %, ${t.nonTechOver30} over ` +
+      `${NON_TECH_CAP} %; ${t.reasks} re-ask(s); ${t.idle} idle closing(s); ${asRec}.`,
     '',
-    '  day         closings  median   p90  >1000  rec early  re-asks  idle  as recommended',
+    '  day         closings  median   p90  >1000  rec early  non-tech  >30%  re-asks  idle  as recommended',
   ];
   for (const d of r.days)
     out.push(
       `  ${d.day}  ${String(d.closings).padStart(8)}  ${String(d.median ?? '-').padStart(6)}  ${String(d.p90 ?? '-').padStart(4)}` +
-        `  ${String(d.over1000).padStart(5)}  ${`${d.recommendedEarly}/${d.recommended}`.padStart(9)}  ${String(d.reasks).padStart(7)}` +
+        `  ${String(d.over1000).padStart(5)}  ${`${d.recommendedEarly}/${d.recommended}`.padStart(9)}` +
+        `  ${(d.nonTechMedian == null ? '-' : `${d.nonTechMedian} %`).padStart(8)}  ${String(d.nonTechOver30).padStart(4)}  ${String(d.reasks).padStart(7)}` +
         `  ${String(d.idle).padStart(4)}  ${d.decided ? `${pct(d.followed, d.decided)} (${d.followed}/${d.decided})` : '-'}${d.bulk ? `, ${d.bulk} bulk` : ''}`,
     );
   out.push('', 'Counts and lengths only; no message text is kept.');
   return out;
 }
 
-module.exports = { RECOMMEND, EARLY_SHARE, REASK, IDLE_MAX, IDLE, analyze, report };
+module.exports = { RECOMMEND, EARLY_SHARE, REASK, IDLE_MAX, IDLE, NON_TECH_CAP, nonTechShare, analyze, report };

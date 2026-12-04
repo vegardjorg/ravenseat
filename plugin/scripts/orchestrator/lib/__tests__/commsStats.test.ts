@@ -139,6 +139,27 @@ describe('commsStats.analyze', () => {
     expect(r.total.followed).toBe(2);
   });
 
+  it('non-technical share: per closing the share of sentences without a technical marker, median and over 30 %', () => {
+    // Day 3's only closing ("Merged A-1; gates green.") carries a task id: 0 %. Day 2's are prose only: 100 %.
+    expect(day('2026-12-03')).toMatchObject({ nonTechMedian: 0, nonTechOver30: 0 });
+    expect(day('2026-12-02')).toMatchObject({ nonTechMedian: 100, nonTechOver30: 3 });
+    const mixed = [
+      user('2026-12-01T09:00:00Z', 'go'),
+      // 1 of 3 sentences is prose (the id, the sha and the backtick command mark the other two): 33 %.
+      say('2026-12-01T09:00:05Z', 'Merged EM-1 at 2110b06a. The gates ran in `npx vitest`. Good work today.'),
+      user('2026-12-01T10:00:00Z', 'go'),
+      // A path with file:line and a number: 0 %.
+      say('2026-12-01T10:00:05Z', 'Fixed plugin/lib/a.js:12.\nRan twelve tests in lib/x.'),
+      user('2026-12-01T11:00:00Z', 'go'),
+      // A command word and an ABC-12 id: 0 %.
+      say('2026-12-01T11:00:05Z', 'Run ravenseat show next. Then ABC-12 starts.'),
+    ];
+    const m = CS.analyze(mixed.map((x) => JSON.stringify(x)).join('\n'), { now: NOW, days: 7, tz: TZ });
+    expect(m.days[0]).toMatchObject({ nonTechMedian: 0, nonTechOver30: 1 });
+    expect(m.total.nonTechOver30).toBe(1);
+    expect(CS.nonTechShare('Merged EM-1 at 2110b06a. The gates ran in `npx vitest`. Good work today.')).toBe(33);
+  });
+
   it('a shorter window drops the older days', () => {
     const one = CS.analyze(fixture(), { now: NOW, days: 1, tz: TZ, decisionRows: decisions });
     expect(one.days.map((x: any) => x.day)).toEqual(['2026-12-03']);
