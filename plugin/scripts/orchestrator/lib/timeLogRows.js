@@ -101,6 +101,9 @@ function gateRow(r) {
     for (const cmd of row.failed) if (typeof r.errors[cmd] === 'string') e[cmd] = r.errors[cmd].slice(0, 200);
     if (Object.keys(e).length) row.errors = e;
   }
+  // Commands that ran nothing on purpose in a track's own run (GT-1 item 4, gates.mjs NOT RUN): not in `gates`, so the
+  // gate health view never counts them as a green run.
+  if (Array.isArray(r.notRun) && r.notRun.length) row.not_run = [...r.notRun];
   // Red, then green on a rerun on the same commit (lib/trackFlaky.js).
   if (Array.isArray(r.flaky) && r.flaky.length) row.flaky = [...r.flaky];
   // Seconds per command, so the gate health view (lib/gateHealth.js) can give each command its own p50/p95 and not

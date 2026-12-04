@@ -13,6 +13,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Gate rows record `tree`, `setup_hash` and `toolchain`, and `ravenseat gates --health` shows how many runs an earlier green run on the same tree would have spared (GF-6 step 1, measurement only).** No setting: it skips nothing and costs 0 tokens.
 
 ### Changed
+- **`node scripts/test-changed.mjs --gate` run by hand in a track's worktree prints one line first when its pick is the whole suite: that it will run everything, about how long the last full run took, and that `ravenseat receive` runs the quick gate itself (GT-1).** No setting: it stops nothing and costs 0 tokens.
+- **`node scripts/test-changed.mjs --gate` run by hand without `QUEUE_GATE_BASE` uses the fork point `gates.mjs` would use in a linked worktree with own commits, and says which; the main checkout, no own commits or an unclear git stay FULL with the reason (GT-1).**
+- **A track's own quick gate no longer runs a whole-suite pick it cannot finish in its budget: `test-changed.mjs --gate` runs no tests there and the gate shows `NOT RUN` (exit 4, never green or red); receive, merge, the main checkout, `--evidence` and `npm run test:changed` still run it in full (GT-1).** No setting: it only replaces a sure time-out.
 - **The context notice and stop in a session that is not the orchestrator point to compaction, and the model is told not to suggest a new session or a handover note: the project state lives outside the chat, so compaction is safe.**
 
 ### Fixed

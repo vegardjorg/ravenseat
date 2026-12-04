@@ -94,12 +94,15 @@ function firstErrorLine(type, text, root) {
 
 /**
  * Formats the result line for one gate: `name  GREEN 12 s` / `name  RED 40 s: first error line`, and
- * `name  TIMEOUT 900 s: ...` for a command the time budget stopped (gates.mjs, GT-1: a time-out is not a failure).
+ * `name  TIMEOUT 900 s: ...` for a command the time budget stopped (gates.mjs, GT-1: a time-out is not a failure), and
+ * `name  NOT RUN 1 s` for one that ran nothing on purpose in a track's own run.
  */
 function resultLine(r, width = 34) {
   const name = r.name.padEnd(width);
   const s = `${Math.round(r.sec)} s`;
   if (r.status === 'GREEN') return `${name} GREEN ${s}`;
+  // NOT RUN (GT-1 item 4): a command that ran nothing on purpose in a track's own run; never green, never red.
+  if (r.status === 'NOT RUN') return `${name} NOT RUN ${s}`;
   return `${name} ${r.status === 'TIMEOUT' ? 'TIMEOUT' : 'RED'} ${s}${r.first ? `: ${r.first}` : ''}`;
 }
 
