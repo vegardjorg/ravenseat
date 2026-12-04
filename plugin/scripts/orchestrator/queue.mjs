@@ -384,7 +384,9 @@
 //   node scripts/orchestrator/queue.mjs stats comms [--days 7] [--transcript <path>] [--json]   (how the orchestrator writes
 //                                                                  to the owner, per day, verdict first: closing length
 //                                                                  median/p90/over 1000, recommendation in the first 20 %,
-//                                                                  owner re-asks, idle closings, "as recommended" share;
+//                                                                  non-technical share (median, over 30 %), owner re-asks,
+//                                                                  idle closings, "as recommended" share, the days the
+//                                                                  transcript covers;
 //                                                                  counts and lengths only, no text; the newest transcript
 //                                                                  by default; read-only, lib/commsStats.js)
 //   node scripts/orchestrator/queue.mjs calibrate [--days 28] [--min 5] [--json]   (per class: n, median actual/estimate
