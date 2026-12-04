@@ -66,10 +66,13 @@ function segments(command, escapes = false) {
   let buf = '';
   let quote = null;
   let afterPipe = false;
-  const cut = (nextAfterPipe) => {
-    if (buf.trim()) out.push({ text: buf.trim(), afterPipe });
+  // afterAmp: the segment follows a single `&` (PowerShell's call operator, or bash's background), pg2 R2.
+  let afterAmp = false;
+  const cut = (nextAfterPipe, nextAfterAmp = false) => {
+    if (buf.trim()) out.push({ text: buf.trim(), afterPipe, ...(afterAmp ? { afterAmp } : {}) });
     buf = '';
     afterPipe = nextAfterPipe;
+    afterAmp = nextAfterAmp;
   };
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
@@ -114,8 +117,10 @@ function segments(command, escapes = false) {
         buf += c;
         continue;
       }
-      if (s[i + 1] === '&') i++;
-      cut(false);
+      if (s[i + 1] === '&') {
+        i++;
+        cut(false);
+      } else cut(false, true);
       continue;
     }
     if (c === '$' && s[i + 1] === '(') {
@@ -124,7 +129,10 @@ function segments(command, escapes = false) {
       continue;
     }
     if (';\n\r(){}`'.includes(c)) {
+      const before = out.length;
       cut(false);
+      // openParen: the segment ends at `(`, so in PowerShell its last word is a method call (`$p.Start(`), pg2 R2.
+      if (c === '(' && out.length > before) out[out.length - 1].openParen = true;
       continue;
     }
     buf += c;
@@ -618,16 +626,100 @@ function liftSubstitutions(s, escapes = false) {
  * read twice (rest5 fix round 1): once as bash does (a backslash escapes the next character, so `\"` opens no quote)
  * and once as PowerShell and cmd do (no escape), and the commands and reasons of both readings are kept. A second
  * reading can only add commands, so this fails closed whichever shell runs the line.
- * @param {string} command @param {number} [depth]
+ * opts.powershell (pg2 R2): the line comes from the PowerShell tool, so a statement that starts with a variable is an
+ * expression (psExpression), not a call. The caller sets it for the main session only.
+ * @param {string} command @param {number} [depth] @param {{ powershell?: boolean }} [opts]
  */
-function commandList(command, depth = 0) {
+function commandList(command, depth = 0, opts = {}) {
   const s = String(command || '');
-  const readings = [readCommands(s, depth, false)];
-  if (/\\/.test(s)) readings.push(readCommands(s, depth, true));
+  // A line that builds code from text (a script block, .Invoke(), Add-Type …) keeps every variable unread.
+  const ps = Boolean(opts.powershell) && !PS_BUILDS_CODE.test(s);
+  const readings = [readCommands(s, depth, false, ps)];
+  if (/\\/.test(s)) readings.push(readCommands(s, depth, true, ps));
   // rest5 fix round 2: a line with a backtick is also read as PowerShell does, where the backtick is the escape
   // character (see powershellEscapes), not a substitution.
-  if (s.includes('`')) readings.push(readCommands(powershellEscapes(s), depth, false));
+  if (s.includes('`')) readings.push(readCommands(powershellEscapes(s), depth, false, ps));
   return { commands: readings.flatMap((r) => r.commands), unsure: readings.flatMap((r) => r.unsure) };
+}
+
+/**
+ * pg2 R2 (04.12): in PowerShell a statement that starts with a variable (`$n`, `$_.databaseId`, `$id=$null`) or with a
+ * double-quoted string (`"$($_.x) …"`) is an expression: PowerShell prints its value and runs nothing; a variable runs
+ * only through `&`, `.` or Invoke-Expression, and `$g push origin x` is a parse error. Read as a built command word it
+ * gave 3 false asks in the main session's replay. Only the statement's first word at the start of its segment counts:
+ * after `&` (afterAmp), `.` (a prefix word, i0 > 0) or a pipe it stays unread; `$x=git …` stays unread (the right side
+ * runs); a method call (`$p.Start()`, the segment ends at `(`: openParen) stays unread, and a line that builds code
+ * from text (PS_BUILDS_CODE) is read strictly as a whole. Bash, `pwsh -c` text and eval text are read strictly (no
+ * opts there). Checked against `& $c push`, `. $c push`, `iex $c`, `$c | iex`, `[scriptblock]`, `$p.Start()`.
+ * pg2 fix round 1 (H1): the WHOLE segment must be the expression: a variable (`$v`, `$v.p`, `$v[0]`), a plain `=` of a
+ * literal (a number, a quoted string without `$(`, $true/$false/$null), or one double-quoted string. Any other shape
+ * (`$x += git …`, `$x[0] = …`, `$x.y = …`, `$ok -and …`, `$x + …`, `$g push …`) is read strictly, since the review
+ * showed an operator after the variable can run a command on its right side.
+ */
+// pg2 fix round 2: `&{$g} push` and `.{…}` invoke a script block, so the variable inside is a command word.
+const PS_BUILDS_CODE = /scriptblock|\.invoke|invokescript|invokecommand|newscriptblock|scriptproperty|scriptmethod|add-type|\$executioncontext|[&.]\s*\{/i;
+const PS_LONE_VARIABLE = /^\$[A-Za-z_]\w*(?:\[\d+\]|\.[A-Za-z_]\w*)*$/;
+const PS_LITERAL_ASSIGNMENT = /^\$[A-Za-z_]\w*\s*=\s*(?:-?\d+(?:\.\d+)?|'[^']*'|"(?:[^"$`]|\$(?!\())*"|\$(?:true|false|null))$/i;
+// pg2 fix round 3 (H): no `$(` in the string. innerSubstitutions does not lift a subexpression with parens of its own
+// (`"$((git push …))"`, `"$(git push origin ('main'))"`, `"$(if (1) { … })"`), so such a string is read strictly.
+const PS_STRING = /^"(?:[^"$]|\$(?!\())*"$/;
+// A foreach header over a range or a plain variable (`foreach ($n in 1..12)`): a list that runs a command stays strict.
+const PS_FOREACH_HEADER = /^\$[A-Za-z_]\w*\s+in\s+(?:\d+\.\.\d+|\$[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)$/i;
+function psExpression(seg) {
+  if (seg.afterAmp || seg.afterPipe || seg.openParen) return false;
+  const s = seg.text.trim();
+  return PS_LONE_VARIABLE.test(s) || PS_LITERAL_ASSIGNMENT.test(s) || PS_STRING.test(s) || PS_FOREACH_HEADER.test(s);
+}
+
+/**
+ * pg2 fix round 2 (owner decision 04.12, fail closed): has the reading seen every part of the line? The main session's
+ * narrowings (the push guard's 40-character window and reader heredocs, the approval ask's segment rule) apply only
+ * then; any other line keeps the a23dc05c rule as a whole. Fully read means: nothing unsure but a loop keyword, no
+ * command word that is a variable or built, no opaque part (inline -e/-c code, xargs, find -exec …), no shell, eval,
+ * Start-Process, xargs, source or call operator word anywhere in the text (a pipe into sh, `cmd /c`, `bash -c`,
+ * `& $c`, `. ./x`), no interpreter or package runner (node, python, npx …) with a `$` or backtick in its words, and no
+ * heredoc but `cat > plain/literal/path <<'X'` with nothing before it on its line but plain commands (no `#`, quote,
+ * `$` or backtick) and that path named nowhere else in the line (so it is never run later). Checked against the
+ * re-review's probes (rr2 d1-d4): pipes into sh and xargs, Start-Process, cat to `$S/a.sh` then bash, a `#` before a
+ * heredoc header, a CLI word in a variable or a file.
+ * @param {string} command @param {{ commands: object[], unsure: string[] }} read the line's commandList
+ */
+const RUNS_TEXT_WORD =
+  /(?:^|[\s;&|({`'"\\/@,=])(?:sh|bash|zsh|dash|ksh|fish|pwsh|powershell|cmd|eval|iex|invoke-expression|invoke-command|icm|start-process|saps|start|xargs|parallel|source|exec|nohup|wsl|runas)(?:\.exe)?(?=$|[\s;&|)}`'",])/i;
+const CALL_OPERATOR = /(?:^|[;\n|{(]|&&)\s*[.&](?=\s|["'$({])/;
+const INTERPRETERS = new Set(['node', 'python', 'python3', 'py', 'bun', 'deno', 'perl', 'ruby', 'php', 'osascript', 'npx', 'pnpx', 'bunx', 'npm', 'pnpm', 'yarn', 'tsx', 'ts-node', 'env', 'sudo', 'doas']);
+const LITERAL_CAT_HEREDOC = /^(?:[^#'"`$\n]*?(?:;|&&)\s*)?cat\s*>\s*([\w./:\\-]+)\s*<<-?\s*(['"])[A-Za-z_][\w-]*\2\s*$/;
+/**
+ * pg2 fix round 3 (M, fail closed): also no pipe into an interpreter (`| node`, `| python` …, which run stdin), no
+ * here-string (`<<<`), no awk with system(, getline or a pipe in its program, no `.` or source at all (a glob or
+ * another case reached the written script), and no glob in a command word; with a written heredoc, no path as a command
+ * word and its path named nowhere else in any case.
+ */
+const STDIN_RUNNERS = new Set([...INTERPRETERS, 'awk', 'gawk', 'mawk', 'nawk', 'osascript', 'jshell', 'irb', 'lua', 'Rscript', 'R', 'tclsh', 'wish', 'expect', 'ssh', 'at', 'batch', 'crontab']);
+const AWK = new Set(['awk', 'gawk', 'mawk', 'nawk']);
+const DOT_SOURCE = /(?:^|[\s;&|({])\.\s+\S/;
+// pg2 fix round 3 (M, item 3): a name that runs other text later in the line. An alias carries the CLI word or a push
+// into another segment (`alias m='ravenseat merge 3'` then `m --allow-guard`, `Set-Alias m ravenseat; m merge 3 …`),
+// and a function or a trap body runs when called or on exit.
+const DEFINES_COMMAND = /(?:^|[\s;&|({`'"])(?:alias|unalias|set-alias|new-alias|sal|nal|function|filter|trap|declare\s+-f|typeset\s+-f)(?=$|[\s;&|(){}`'"])|^\s*[A-Za-z_][\w-]*\s*\(\s*\)/im;
+function fullyRead(command, read) {
+  const s = String(command || '');
+  if (read.unsure.some((x) => !/^a shell keyword the reading does not follow /.test(x))) return false;
+  if (read.commands.some((c) => c.opaque || c.built)) return false;
+  if (RUNS_TEXT_WORD.test(s) || CALL_OPERATOR.test(s) || DOT_SOURCE.test(s) || /<<</.test(s) || DEFINES_COMMAND.test(s)) return false;
+  if (read.commands.some((c) => INTERPRETERS.has(c.word) && c.t.slice(c.i0 + 1).some((x) => /[$`]/.test(x)))) return false;
+  if (read.commands.some((c) => c.afterPipe && STDIN_RUNNERS.has(c.word))) return false;
+  if (read.commands.some((c) => AWK.has(c.word) && c.t.slice(c.i0 + 1).some((x) => /system\s*\(|getline|\|/.test(x)))) return false;
+  if (read.commands.some((c) => /[*?[\]{}]/.test(c.t[c.i0]))) return false;
+  let written = false;
+  for (const line of s.split(/\r?\n/)) {
+    if (!/(?:^|[^<])<<(?!<)/.test(line)) continue;
+    const m = LITERAL_CAT_HEREDOC.exec(line);
+    if (!m || s.toLowerCase().split(m[1].toLowerCase()).length !== 2) return false;
+    written = true;
+  }
+  if (written && read.commands.some((c) => /[/\\]/.test(c.t[c.i0]) || /[*?[\]]/.test(c.t.slice(c.i0 + 1).join(' ')))) return false;
+  return true;
 }
 
 /**
@@ -660,20 +752,21 @@ function powershellEscapes(s) {
 }
 
 /** One reading of commandList, with or without backslash escapes. */
-function readCommands(command, depth, escapes) {
+function readCommands(command, depth, escapes, ps = false) {
   const out = { commands: [], unsure: [] };
   if (hasBraceList(withoutWrittenHeredocs(command), escapes)) out.unsure.push('a brace list the shell expands');
-  const nested = (text) => {
+  // keepPs: a substitution's text is PowerShell too; the text of eval, a shell or a runner is read strictly.
+  const nested = (text, keepPs = false) => {
     if (depth >= MAX_DEPTH) {
       out.unsure.push(`nested more than ${MAX_DEPTH} levels`);
       return;
     }
-    const r = commandList(text, depth + 1);
+    const r = commandList(text, depth + 1, { powershell: ps && keepPs });
     out.commands.push(...r.commands);
     out.unsure.push(...r.unsure);
   };
   const lifted = liftSubstitutions(withoutWrittenHeredocs(command), escapes);
-  for (const inner of lifted.inners) if (inner.trim()) nested(inner);
+  for (const inner of lifted.inners) if (inner.trim()) nested(inner, true);
   for (const seg of segments(lifted.text, escapes)) {
     const t = stripRedirects(tokens(seg.text));
     // Before the command word is found: a segment that is only an assignment (`export GIT_EDITOR=…`) has none.
@@ -689,7 +782,9 @@ function readCommands(command, depth, escapes) {
     // $( ) and backticks inside double quotes run too (outside quotes segments() has already split them off); a
     // single-quoted word is literal in bash, so it is skipped.
     for (const raw of seg.text.match(/"[^"]*"|'[^']*'|\S+/g) || [])
-      if (!raw.startsWith("'")) for (const s of innerSubstitutions(raw)) nested(s);
+      if (!raw.startsWith("'")) for (const s of innerSubstitutions(raw)) nested(s, true);
+    // pg2 R2: a PowerShell expression statement runs nothing (psExpression); its substitutions were read just above.
+    if (ps && psExpression(seg)) continue;
     const inner = innerCommand(t, i0, seg.afterPipe);
     if (inner && inner.text != null) {
       nested(inner.text);
@@ -912,6 +1007,7 @@ module.exports = {
   isBuiltWord,
   ENCODED_FLAG,
   commandList,
+  fullyRead,
   gitInvocation,
   isGitPush,
   looksLikePush,

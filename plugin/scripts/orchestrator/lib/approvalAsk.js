@@ -206,7 +206,58 @@ function callText(call, o, tip) {
 
 /** A line that names the queue CLI and an override token, for the parts the reading cannot see into. */
 const OVERRIDE_TOKEN = /--allow-|--force|--i-understand|--key-file|--post\b|--(?:set-)?by[\s=]+["']?(?:owner|theboard)\b|\b(?:surface|owner-log)\s+accept\b|\bhelpers\s+approve\b/i;
-const QUEUE_SHAPED = new RegExp(`(^|[\\s"'\`(;&|\\\\/])((?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs|queue-board\\.mjs|merge-track\\.mjs)\\b`, 'i');
+// pg2 R3: the CLI word ends there (?![-\w]), so a file name such as `ravenseat-flow.html` or a folder `cq-wt` is no call.
+const QUEUE_SHAPED = new RegExp(`(^|[\\s"'\`(;&|\\\\/])((?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs|queue-board\\.mjs|merge-track\\.mjs)\\b(?![-\\w])`, 'i');
+/**
+ * pg2 R3 (04.12): a line the reading cannot fully see asks only when the CLI word and the override token are in the same
+ * `;`, `&&`, `||` or newline segment (git's `--allow-empty`, `worktree remove --force` and Edge's
+ * `--force-device-scale-factor` next to a queue call gave 20 false asks in the main session's replay), or when a queue
+ * call has an argument known only at run time and the line has an override token anywhere (`for f in --allow-guard;
+ * do ravenseat merge 3 $f; done`). Quoted code keeps its segment whole when it has no separator (`npm exec -c "…"`,
+ * `node -e "run('ravenseat merge 3 --allow-guard')"`). Checked against those and `eval "ravenseat merge 3 --force"`.
+ */
+/**
+ * pg2 fix round 1 (H2): the split above cut inside quoted code (`node -e "const f='--allow-guard'; …"`) and the token
+ * reached the CLI word through text the reading cannot follow (`$f='--allow-guard'; iex ('ravenseat merge 3 ' + $f)`,
+ * `F=--allow-guard; node -e "…process.env.F"`, `python -c` with a list, PowerShell `$a` passed to `node -e` as argv).
+ * Now the split is quote-aware (SC.segments; a pipe keeps its segments together, `echo --force | xargs …`), and the
+ * token-anywhere rule holds whenever the CLI word may sit in code the reading cannot follow: eval / iex /
+ * Invoke-Expression or `npx -c` in the line, the CLI word inside a command the reading marked opaque (inline code,
+ * xargs, find -exec …), any heredoc (its body may be code or a script run later in the line), or a part the reading is
+ * unsure of other than a loop keyword. The CLI word test keeps the R3 word end (`ravenseat-flow.html` is a file name).
+ */
+const EVAL_LINE = (text) =>
+  /(^|[\s;&|({'"`])(?:eval|iex|invoke-expression)\b/i.test(text) || /\b(?:npx|pnpx|bunx|exec)\b[^;&|]*\s(?:-c|--call)(?:\s|=)/i.test(text);
+function opaqueCodeLine(text, read) {
+  if (!QUEUE_SHAPED.test(text)) return false;
+  if (EVAL_LINE(text) || /<<-?\s*['"]?[A-Za-z_]/.test(text)) return true;
+  if (read.unsure.some((x) => !/^a shell keyword the reading does not follow /.test(x))) return true;
+  return read.commands.some((c) => c.opaque && QUEUE_SHAPED.test(c.t.slice(c.i0).join(' ')));
+}
+function quoteAwareSegments(text) {
+  const out = [];
+  for (const seg of SC.segments(text)) {
+    if (seg.afterPipe && out.length) out[out.length - 1] += ` | ${seg.text}`;
+    else out.push(seg.text);
+  }
+  return out;
+}
+// The a23dc05c CLI word test (no word end), for the lines the reading did not fully see.
+const QUEUE_SHAPED_OLD = new RegExp(`(^|[\\s"'\`(;&|\\\\/])((?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs|queue-board\\.mjs|merge-track\\.mjs)\\b`, 'i');
+/**
+ * pg2 fix round 2 (owner decision 04.12, fail closed): the segment rule and the word end apply only to a line the
+ * reading fully saw (SC.fullyRead). The re-review held the CLI word in a variable (`$c='ravenseat'; & $c merge 3
+ * --allow-guard`), in a file (`cat c.txt | sh`, `xargs -a c.txt`) or in text sent to a shell (`echo "$A $B" | sh`,
+ * Start-Process cmd); any such line keeps the a23dc05c rule: the CLI word and an override token anywhere in the line.
+ */
+function overrideUnreadShaped(command, read) {
+  const text = String(command ?? '');
+  if (!OVERRIDE_TOKEN.test(text)) return false;
+  if (!SC.fullyRead(text, read)) return QUEUE_SHAPED_OLD.test(text);
+  if (opaqueCodeLine(text, read)) return true;
+  if (quoteAwareSegments(text).some((seg) => QUEUE_SHAPED.test(seg) && OVERRIDE_TOKEN.test(seg))) return true;
+  return read.commands.some((c) => (callAt(c.t, c.i0)?.args ?? []).some((a) => SC.isBuiltWord(a)));
+}
 
 /**
  * The board's API from a shell line: the key header, or the board's port on a loopback address with /api/.
@@ -255,7 +306,7 @@ function overrideFinding(command, { boardPort = 2000, tipOf, outboundPreview } =
       ? ['eval of built text']
       : [];
   const unread = [...read.unsure, ...read.commands.map((c) => c.opaque).filter(Boolean), ...evals];
-  if (!texts.length && unread.length && QUEUE_SHAPED.test(command) && OVERRIDE_TOKEN.test(command)) {
+  if (!texts.length && unread.length && overrideUnreadShaped(command, read)) {
     rule = 'override-unread';
     texts.push(`A queue command with an override flag that the guard cannot read (${[...new Set(unread)].join('; ')}), from the main session.`);
   }

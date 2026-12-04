@@ -105,6 +105,23 @@ describe('ravenseat add from a queue agent', () => {
   });
 });
 
+describe('pg2 R2: PowerShell expression statements (commandList opts.powershell)', () => {
+  const built = (c: string, opts = {}) =>
+    SC.commandList(c, 0, opts).commands.filter((x: { built: boolean }) => x.built).map((x: { t: string[]; i0: number }) => x.t[x.i0]);
+  it('a variable, a property, a plain assignment and a string statement are no command for PowerShell', () => {
+    const c = '$id=$null; $n; $_.databaseId; "id $id"';
+    expect(built(c, { powershell: true })).toEqual([]);
+    expect(built(c).length).toBeGreaterThan(0);
+    // pg2 fix round 3: a string with a subexpression is read strictly (its parens are not balanced by the reading).
+    expect(built('"$($_.databaseId) $($_.x)"', { powershell: true }).length).toBeGreaterThan(0);
+  });
+  it('the call operators, a pipe, an assignment from a command and code built from text stay unread', () => {
+    for (const c of ['& $c x', '&$c x', '. $c x', 'Get-Item a | $c', '$x=gi$t status', '$p.Start()', '$s=[scriptblock]::Create($t); $s', 'iex $c']) {
+      expect(built(c, { powershell: true }).length, c).toBeGreaterThan(0);
+    }
+  });
+});
+
 describe('the hook', () => {
   // A plugin's hooks do nothing outside a queue project, so this one has a config.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-shell-'));
@@ -122,6 +139,14 @@ describe('the hook', () => {
   };
   it.each(['g"i"t push --force origin main', 'g\\it push --force origin main'])('%s reaches the rule', (c) => {
     expect(hook('Bash', c)).toBe('deny');
+  });
+  // pg2 R2: the hook passes tool_name, so the PowerShell tool's expression statements are no hidden program there.
+  it('the PowerShell tool reads $id=$null as an expression; Bash keeps it unread', () => {
+    const P = 'pu' + 'sh';
+    const c = `$id=$null; gh run list --event ${P} --limit 1; git log -1; foreach ($n in 1..3) { $n }`;
+    expect(hook('PowerShell', c)).toBeNull();
+    expect(hook('Bash', c)).toBe('ask');
+    expect(hook('PowerShell', `& $g ${P} origin x`)).toBe('ask');
   });
   it('Monitor gives the command in the same field, and is matched in both hook files', () => {
     expect(hook('Monitor', 'git push --force origin main')).toBe('deny');
