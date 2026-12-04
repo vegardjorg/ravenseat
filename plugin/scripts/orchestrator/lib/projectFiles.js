@@ -24,6 +24,60 @@ const MISSION = 'docs/queue/mission-template.md';
 const MODES = ['default', 'coworker', 'engineer'];
 
 /**
+ * EM-2: the bold labels of the writing-style bullets in "## Orchestrator rules", per mode. The text itself lives only in
+ * the plugin's CLAUDE.queue.md (as the coworker version, the default); these labels pick the bullets out of it.
+ */
+const STYLE = { default: [], engineer: ['To the owner'], coworker: ['To the owner', 'Voice'] };
+const STYLE_START = /^- \*\*(To the owner|Voice):\*\*/;
+
+/** The style bullets of a text as { label: lines[] } (a bullet runs on over its indented continuation lines). */
+function styleBullets(lines) {
+  const out = {};
+  for (let i = 0; i < lines.length; i++) {
+    const m = STYLE_START.exec(lines[i]);
+    if (!m) continue;
+    const own = [lines[i]];
+    while (i + 1 < lines.length && /^ {2}\S/.test(lines[i + 1])) own.push(lines[++i]);
+    out[m[1]] = own;
+  }
+  return out;
+}
+
+/**
+ * EM-2: a CLAUDE.queue.md text with the writing-style bullets of `mode`: every style bullet is taken out, then the
+ * mode's bullets from `source` (the plugin's text) go back at the end of "## Orchestrator rules". default keeps none
+ * (0 tokens), engineer the engineer rules, coworker those and the voice line; an unknown mode counts as coworker (doctor
+ * FAILs it). The plugin's own file is its coworker version: forMode(plugin, 'coworker') === plugin (the budget test).
+ * Line endings stay as the text had them. A text without the section only loses its style bullets.
+ * @param {string} text
+ * @param {string} mode
+ * @param {string} [source] where the bullets come from; the text itself when left out
+ * @returns {string}
+ */
+function forMode(text, mode, source = text) {
+  const eol = /\r\n/.test(text) ? '\r\n' : '\n';
+  const want = STYLE[mode] ?? STYLE.coworker;
+  const from = styleBullets(String(source).replace(/\r\n/g, '\n').split('\n'));
+  const lines = [];
+  const all = String(text).replace(/\r\n/g, '\n').split('\n');
+  for (let i = 0; i < all.length; i++) {
+    if (!STYLE_START.test(all[i])) {
+      lines.push(all[i]);
+      continue;
+    }
+    while (i + 1 < all.length && /^ {2}\S/.test(all[i + 1])) i++;
+  }
+  const head = lines.findIndex((l) => l.trimEnd() === require('./contextGuard.js').RULES_HEADING);
+  if (head >= 0) {
+    let at = lines.findIndex((l, i) => i > head && /^#{1,2} /.test(l));
+    if (at < 0) at = lines.length;
+    while (at > head + 1 && lines[at - 1].trim() === '') at--;
+    lines.splice(at, 0, ...want.flatMap((label) => from[label] ?? []));
+  }
+  return lines.join(eol);
+}
+
+/**
  * Where the copies lie, relative to the project in / form (IN-5): lib/projectRoot.js configHome decides, so the root
  * layout gives docs/queue/ and CLAUDE.queue.md, the opt-in folder layout .ravenseat/queue/ and .ravenseat/CLAUDE.queue.md.
  */
@@ -181,4 +235,4 @@ function staleStatusLines(pluginRoot, target) {
   return out;
 }
 
-module.exports = { pluginVersion, staleFiles, editedCopies, rulesMissing, RULES_FIX, staleMessage, staleStatusLines, STALE_FIX, MISSION, MODES };
+module.exports = { pluginVersion, staleFiles, editedCopies, rulesMissing, RULES_FIX, staleMessage, staleStatusLines, STALE_FIX, MISSION, MODES, forMode };

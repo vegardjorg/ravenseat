@@ -11,6 +11,7 @@ import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const PF = require('../projectFiles.js');
+const CG = require('../contextGuard.js');
 const SCRIPTS = path.resolve(__dirname, '..', '..');
 const PLUGIN = path.resolve(SCRIPTS, '..', '..');
 const temporary: string[] = [];
@@ -205,5 +206,35 @@ describe('communication.mode (EM-2)', () => {
     const bad = doctor('chatty').find((c) => c.status === 'FAIL');
     expect(bad?.message).toContain('communication.mode is "chatty", expected default, coworker or engineer');
     expect(doctor('engineer').some((c) => c.status === 'FAIL')).toBe(false);
+  });
+  const plugin = () => fs.readFileSync(path.join(PLUGIN, 'CLAUDE.queue.md'), 'utf8');
+  it('forMode: coworker is the plugin text, engineer drops the voice line, default drops both; CRLF stays CRLF', () => {
+    const t = plugin().replace(/\r\n/g, '\n');
+    const rules = (x: string) => CG.orchestratorRules(x) as string;
+    expect(rules(t)).toMatch(/\*\*To the owner:\*\* line one: the answer or verdict/);
+    expect(rules(t)).toMatch(/\*\*Voice:\*\* calm, loyal coworker/);
+    const eng = PF.forMode(t, 'engineer');
+    expect(rules(eng)).toContain('**To the owner:**');
+    expect(eng).not.toContain('**Voice:**');
+    const none = PF.forMode(t, 'default');
+    expect(none).not.toMatch(/\*\*(To the owner|Voice):\*\*/);
+    expect(rules(none)).toContain('**Away loop:**');
+    // Back again from the plugin's text, and the same from any mode to any mode.
+    for (const m of PF.MODES) for (const n of PF.MODES) expect(PF.forMode(PF.forMode(t, m), n, t)).toBe(PF.forMode(t, n));
+    expect(PF.forMode(t.replace(/\n/g, '\r\n'), 'engineer')).toBe(eng.replace(/\n/g, '\r\n'));
+    // The style lines stand last in the section, before the next heading.
+    expect(rules(t).trimEnd().split('\n').at(-1)).toMatch(/serious events\.$/);
+  });
+  it('after compaction the rule block read from the project copy carries the mode-correct lines', () => {
+    const root = tmp();
+    put(root, 'CLAUDE.queue.md', PF.forMode(plugin(), 'engineer'));
+    const rules = CG.readOrchestratorRules([path.join(root, 'CLAUDE.queue.md'), path.join(PLUGIN, 'CLAUDE.queue.md')]);
+    const text = CG.afterCompactText({ show: '', question: [], unpushed: 0, compactions: 1, g: CG.limits({}), rules });
+    expect(text).toContain('**To the owner:** line one: the answer or verdict');
+    expect(text).not.toContain('**Voice:**');
+    put(root, 'CLAUDE.queue.md', PF.forMode(plugin(), 'default'));
+    const none = CG.readOrchestratorRules([path.join(root, 'CLAUDE.queue.md'), path.join(PLUGIN, 'CLAUDE.queue.md')]);
+    expect(none).toContain('**Away loop:**');
+    expect(none).not.toContain('**To the owner:**');
   });
 });

@@ -855,6 +855,7 @@ module.exports = {
   AFTER_COMPACT_MAX_DRAW,
   afterCompactText,
   orchestratorRules,
+  RULES_HEADING,
   readOrchestratorRules,
   STANDARD,
   limits,

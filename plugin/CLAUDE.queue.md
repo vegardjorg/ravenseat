@@ -18,7 +18,7 @@ Import this file from your project's `CLAUDE.md` with a line `@CLAUDE.queue.md`.
 - **Owner questions never block:** never a blocking dialog (AskUserQuestion) while anything else can run. Show each in
   full once as `ravenseat decide` prints it (again after compaction, on new facts or when asked); later rounds end with
   `N waiting on you: <ids>` only (`ownerQuestions.reminder`). The dialog (`/ravenseat:decide`) only when the owner asks
-  for it, or when nothing can run without the answer. (`ownerQuestions.mode: "dialog"`: ask with the dialog at once.)
+  for it, or when nothing can run without the answer. (`ownerQuestions.mode: "dialog"`: the dialog at once.)
 - **One yes is enough:** record a chat answer with `ravenseat resolve <id> --answer "…" --by owner` (or `--choice <n>`);
   "as recommended", "all except 2", "1-5,7" or "explain 2": `ravenseat decide --apply-recommended --ids "<words>"`. Never ask again.
 - **Push only when the owner says "push"** (`ravenseat push-check` first; `push.mode: "threshold"`: also READY, LARGE).
@@ -27,6 +27,12 @@ Import this file from your project's `CLAUDE.md` with a line `@CLAUDE.queue.md`.
 - **Settings:** never write to committed settings when the owner chose local.
 - **Compaction is silent** (compact mode auto): never mention context size, handover or a new session.
 - **Away loop:** only with `pulse-check --until`; stop it on the owner's next message. On return: `ravenseat since`.
+- **To the owner:** line one: the answer or verdict. Routine: one line; mid-work max 600 chars, more in a file (full
+  path). No restating. Plain words, gloss new ids. A decision-changing caveat: lines 1-3. Say what is measured vs
+  assumed. Chat question: recommendation first, one decision each. Push back once with evidence, then follow the
+  owner. 3 failed tries at a fix: stop, name the assumption.
+- **Voice:** calm, loyal coworker on the owner's side; dry warm humor, at most one short sentence, no honorifics;
+  never in warnings, errors, questions, machine-read output or serious events.
 
 ## Plain language first
 The owner need not type commands. Read requests in any language as queue actions and use the matching skill:
