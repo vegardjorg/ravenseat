@@ -95,6 +95,28 @@ describe('a key in a track\'s commits is found at receive, and the merge stops o
     expect(loud.openBlock()?.code).toBe('secret-found');
   }, 240_000);
 
+  it('a fake- value in a test path passes, named and logged, never silent; "" turns that off (IN-11)', () => {
+    // A fake JWT carries the prefix in its payload too (review M2): { "sub": "fake-user" }, built at run time.
+    const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const JWT = [b64({ alg: 'HS256' }), b64({ sub: 'fake-user' }), 'c2lnLW5vdC1yZWFs__--'].join('.');
+    const files = { 'lib/__tests__/client.test.ts': `const token = 'fake-${JWT}';\n` };
+    const on = delivered(files);
+    expect(on.r.code, on.r.out).toBe(0);
+    expect(on.r.out).toContain('SECRET (test fake, allowed): lib/__tests__/client.test.ts:1 (jwt)');
+    expect(on.r.out).toMatch(/1 test fake\(s\) allowed/);
+    expect(on.r.out).not.toMatch(/SECRET: /);
+    expect(on.r.out).not.toContain(JWT);
+    expect(on.openBlock()?.code ?? null).not.toBe('secret-found');
+    const times = fs.readFileSync(path.join(on.p.folder, 'times.jsonl'), 'utf8');
+    expect(times).toContain('secret-test-fake');
+    expect(times).toContain('lib/__tests__/client.test.ts:1 (jwt)');
+    expect(times).not.toContain(JWT);
+    const off = delivered(files, { secretScan: { testPrefix: '' } });
+    expect(off.r.out).toMatch(/SECRET: .*lib\/__tests__\/client\.test\.ts:1 \(jwt\)/);
+    expect(off.r.out).not.toMatch(/test fake/);
+    expect(off.openBlock()?.code).toBe('secret-found');
+  }, 240_000);
+
   it('an incomplete scan warns and blocks nothing; off (the default) scans nothing', () => {
     const big = delivered({ 'lib/client.ts': `export const token = '${GH}';\n` }, { secretScan: { maxBytes: 10 } });
     expect(big.r.code, big.r.out).toBe(0);

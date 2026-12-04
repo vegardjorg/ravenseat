@@ -164,7 +164,9 @@ describe('every row is complete', () => {
       if (r.key.startsWith('scopeNotes.') || r.key.startsWith('catalog.')) expect(r.category, r.key).toBe('scope');
       if (r.key.startsWith('testWeakening.') || r.key.startsWith('qa.')) expect(r.category, r.key).toBe('tests');
       if (r.key.startsWith('readGuard.') || r.key.startsWith('controlFiles.')) expect(r.category, r.key).toBe('files');
-      if (r.key.startsWith('secretScan.') || r.key.startsWith('agentGuard.')) expect(r.category, r.key).toBe('guards');
+      // secretScan.testPrefix (IN-11) is in Merge and push: it decides what stops the merge, and guards is at its 25 rows.
+      if ((r.key.startsWith('secretScan.') && r.key !== 'secretScan.testPrefix') || r.key.startsWith('agentGuard.'))
+        expect(r.category, r.key).toBe('guards');
     }
   });
 
@@ -235,6 +237,12 @@ describe('every row is complete', () => {
     for (const r of ROWS.filter((x) => !x.weakens)) {
       expect([r.whyNot, r.changes], r.key).toEqual([null, null]);
     }
+  });
+  it('secretScan.testPrefix: an unsafe prefix is named (weakens), by the same rule receive uses (IN-11 review M1)', () => {
+    const w = ROWS.find((r) => r.key === 'secretScan.testPrefix')?.weakens;
+    // Provider-looking prefixes (round 2 L1) are unsafe too: a real GitHub, Slack, GitLab or npm token starts with them.
+    for (const v of [' ', 'e', 'eyJhb', 'fake', 'fa-', 'ghp_', 'xoxb-', 'glpat-', 'npm_']) expect(w?.(v, 'fake-'), JSON.stringify(v)).toBe(true);
+    for (const v of ['', 'fake-', 'test_', 'dummy_']) expect(w?.(v, 'fake-'), JSON.stringify(v)).toBe(false);
   });
 
   // M1 (plans/gjennomgang-friksjon-innstillinger-2026-11-17.md, bolk 5b): the board shows "Protects against: ..." under

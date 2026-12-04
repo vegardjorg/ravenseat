@@ -13,7 +13,10 @@ import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { addedLines, isEnvFile, isQuietFile, question, scanLines, scanPush, scanRange } from '../secretScan';
+import {
+  addedLines, DEADLINE_MS, gitleaksFindings, isEnvFile, isQuietFile, isTestFake, isTestPath, matchLine, question, safeTestPrefix, scanLines,
+  scanPush, scanRange, sortLines,
+} from '../secretScan';
 
 // Fake keys in the providers' formats, joined at run time.
 const AWS = ['AK', 'IA', 'QX7TFAKE', 'KEY4PUSH'].join('');
@@ -278,6 +281,299 @@ describe('scanPush (temporary repos)', () => {
       expect(out?.scanner).toBe('gitleaks');
       expect(out?.hits.length).toBeGreaterThan(0);
       expect(question(out)).not.toContain('MIIEowIBAAKCAQEA');
+    } finally {
+      process.env.QUEUE_SECRET_SCANNER = prev;
+    }
+  }, 30_000);
+});
+
+describe('test fakes (IN-11): the fixed prefix under test paths is let through at receive, and named', () => {
+  // A fake JWT carries the prefix in its payload too (review M2), e.g. a sub of fake-user. Built at run time.
+  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  // The signature is no readable text: gitleaks also reports a readable base64 part decoded, a value that is not on the
+  // line, so that finding would stop (the safe side).
+  const jwtFor = (sub: string) => [b64({ alg: 'HS256' }), b64({ sub }), 'c2lnLW5vdC1yZWFs__--'].join('.');
+  const FAKE_JWT = jwtFor('fake-user');
+  const FAKE = `fake-${FAKE_JWT}`;
+  const line = (v: string) => `export const token = "${v}";\n`;
+  const sorted = (xs: { file: string }[] | undefined) => (xs ?? []).map((h) => h.file).sort();
+  it('test paths: __tests__/, tests/, test/, fixtures/ folders and *.test.* / *.spec.* files', () => {
+    for (const f of ['a/__tests__/x.ts', 'tests/x.ts', 'test/x.py', 'lib/fixtures/x.json', 'src/x.test.ts', 'src/x.spec.js'])
+      expect(isTestPath(f), f).toBe(true);
+    for (const f of ['src/x.ts', 'testing/x.ts', 'src/contest/x.ts', 'docs/test.md', 'src/latest.ts']) expect(isTestPath(f), f).toBe(false);
+  });
+  it('a fake under __tests__/ passes; the same value in src/, a value without the prefix, and fake- before a provider key stop', () => {
+    const r = repo({
+      'lib/__tests__/token.test.ts': line(FAKE),
+      'src/token.ts': line(FAKE),
+      'tests/plain.ts': line(JWT),
+      'tests/aws.ts': line(`fake-${AWS}`),
+      'test/gh.ts': line(`fake-${GH}`),
+      // A real key on the same line as a fake still stops.
+      'fixtures/both.ts': `const a = "${FAKE}", b = "${JWT}";\n`,
+    });
+    const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'fake-' });
+    expect(sorted(out?.testFakes)).toEqual(['lib/__tests__/token.test.ts']);
+    expect(out?.testFakes?.[0]).toMatchObject({ line: 1, rule: 'jwt' });
+    expect(sorted(out?.hits)).toEqual(['fixtures/both.ts', 'src/token.ts', 'test/gh.ts', 'tests/aws.ts', 'tests/plain.ts']);
+    expect(JSON.stringify(out)).not.toContain(FAKE_JWT);
+    // "" turns the allowlist off, and without the option (the push check) nothing changes.
+    for (const testPrefix of ['', undefined]) {
+      const off = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix });
+      expect(off?.hits.length).toBe(6);
+      expect(off?.testFakes ?? []).toEqual([]);
+    }
+  });
+  it('isTestFake: the token must start with the prefix (not merely contain it), any configured prefix works', () => {
+    expect(isTestFake('tests/a.ts', line(FAKE), FAKE_JWT, 'fake-')).toBe(true);
+    expect(isTestFake('tests/a.ts', line(`notfake-${JWT}`), JWT, 'fake-')).toBe(false);
+    expect(isTestFake('tests/a.ts', line(`dummy_${jwtFor('dummy_user')}`), jwtFor('dummy_user'), 'dummy_')).toBe(true);
+    expect(isTestFake('tests/a.ts', line(FAKE), JWT, 'dummy_')).toBe(false);
+    expect(isTestFake('tests/a.ts', line(FAKE), JWT, 42 as unknown as string)).toBe(false);
+  });
+  it('an unsafe prefix means off: "", " ", "e", "eyJhb" and "fake" (no separator) let nothing through; fake- and test_ work (M1)', () => {
+    // Each unsafe prefix put right before the JWT, so only the prefix rule decides.
+    for (const p of ['', ' ', 'e', 'eyJhb', 'fake']) {
+      expect(safeTestPrefix(p), JSON.stringify(p)).toBe(false);
+      expect(isTestFake('tests/a.ts', `t = ${p}${JWT}`, JWT, p), JSON.stringify(p)).toBe(false);
+      // A bare JWT (the prefix is its own start) never passes either.
+      expect(isTestFake('tests/a.ts', `t = ${JWT}`, JWT, p), JSON.stringify(p)).toBe(false);
+    }
+    for (const p of ['fake-', 'test_']) {
+      expect(safeTestPrefix(p), p).toBe(true);
+      expect(isTestFake('tests/a.ts', `t = ${p}${GENERIC_VALUE}`, `${p}${GENERIC_VALUE}`, p), p).toBe(true);
+    }
+    // scanRange with an unsafe prefix: every hit stops, as when off.
+    const r = repo({ 'tests/plain.ts': line(JWT) });
+    const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'eyJhb' });
+    expect(out?.hits.length).toBe(1);
+    expect(out?.testFakes ?? []).toEqual([]);
+  });
+  it('a prefixed JWT is a fake only when its payload holds the prefix too; one without it, or that does not decode, stops (M2)', () => {
+    // The payload has the prefix: passes.
+    expect(isTestFake('tests/a.ts', line(FAKE), FAKE_JWT, 'fake-')).toBe(true);
+    // A real-looking JWT (payload { "role": "service_role" }) behind the prefix: stops.
+    expect(isTestFake('tests/a.ts', line(`fake-${JWT}`), JWT, 'fake-')).toBe(false);
+    // A payload with the prefix in it that is not JSON (the closing brace cut off): does not decode, stops.
+    const cut = [b64({ alg: 'HS256' }), Buffer.from('{"sub":"fake-user"').toString('base64url'), 'Q2hhbmdlTWVOb3RBUmVhbFNpZw'].join('.');
+    expect(isTestFake('tests/a.ts', line(`fake-${cut}`), cut, 'fake-')).toBe(false);
+    // The same in the gitleaks path.
+    const lines = [{ file: 'tests/j.ts', line: 1, text: line(`fake-${JWT}`) }];
+    expect(gitleaksFindings([{ File: 'tests/j.ts', StartLine: 1, RuleID: 'jwt', Secret: JWT }], 'fake-', lines).hits.length).toBe(1);
+  });
+  it('several generic hits on one line: a real one after a fake stops, two fakes pass (M3, L1)', () => {
+    // A *.test.* file the context rules still scan (not a quiet file), so the generic rule runs on it.
+    const f = 'src/auth.test.config.js';
+    expect(isQuietFile(f)).toBe(false);
+    const real = GENERIC_VALUE.split('').reverse().join('');
+    const fake = `fake-${GENERIC_VALUE}`;
+    expect(isTestFake(f, `password="${fake}"; api_key="${real}"`, fake, 'fake-')).toBe(false);
+    expect(isTestFake(f, `password="${fake}"; api_key="fake-${real}"`, fake, 'fake-')).toBe(true);
+    const r = repo({ [f]: `password="${fake}"; api_key="${real}"\n` });
+    const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'fake-' });
+    expect(sorted(out?.hits)).toEqual([f]);
+    expect(out?.testFakes).toEqual([]);
+  });
+  it('a real JWT glued straight after a fake one stops: the prefix must be followed by exactly one JWT (round 2 M1)', () => {
+    // The fake JWT's signature part would swallow the real JWT's header, so the real one is not seen as its own JWT.
+    const glued = `fake-${FAKE_JWT}${JWT}`;
+    expect(isTestFake('tests/a.ts', line(glued), FAKE_JWT, 'fake-')).toBe(false);
+    // Two fakes glued, or text glued after one, is no single JWT either: stops.
+    expect(isTestFake('tests/a.ts', line(`fake-${FAKE_JWT}${FAKE_JWT}`), FAKE_JWT, 'fake-')).toBe(false);
+    expect(isTestFake('tests/a.ts', line(`fake-${FAKE_JWT}.more`), FAKE_JWT, 'fake-')).toBe(false);
+    // The plain fake still passes.
+    expect(isTestFake('tests/a.ts', line(FAKE), FAKE_JWT, 'fake-')).toBe(true);
+    const r = repo({ 'tests/glued.ts': line(glued) });
+    const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'fake-' });
+    expect(sorted(out?.hits)).toEqual(['tests/glued.ts']);
+    expect(out?.testFakes).toEqual([]);
+  });
+  it('a provider-looking prefix (ghp_, xoxb-, glpat-, npm_) is unsafe, and the whole token is tested too (round 2 L1)', () => {
+    // Real-format tokens built at run time from a filler, never written out in this file.
+    const fill = (n: number) => 'a1B2c3D4e5'.repeat(10).slice(0, n);
+    const tokens: Record<string, string> = {
+      ghp_: `ghp_${fill(36)}`,
+      'xoxb-': `xoxb-${fill(24)}`,
+      'glpat-': `glpat-${fill(20)}`,
+      npm_: `npm_${fill(36)}`,
+    };
+    for (const [p, tok] of Object.entries(tokens)) {
+      expect(safeTestPrefix(p), p).toBe(false);
+      expect(isTestFake('tests/a.ts', line(tok), tok, p), p).toBe(false);
+    }
+    // A prefix the probe does not catch: the whole token (prefix included) is still tested, so a real one stops.
+    const doTok = `dop_v1_${'a0'.repeat(32)}`;
+    expect(isTestFake('tests/a.ts', line(doTok), doTok, 'dop_')).toBe(false);
+    // The ordinary prefixes stay safe.
+    for (const p of ['fake-', 'test_', 'dummy_']) expect(safeTestPrefix(p), p).toBe(true);
+  });
+  it('the fake token ends at &, = and :, so a real value glued after them is seen by the rest-of-line check (round 2 L2)', () => {
+    const f = 'src/auth.test.config.js';
+    const real = GENERIC_VALUE.split('').reverse().join('');
+    expect(isTestFake(f, `url = "fake-a1&api_key=${real}"`, real, 'fake-')).toBe(false);
+    expect(isTestFake(f, `secret_token="fake-u:${real}"`, `fake-u:${real}`, 'fake-')).toBe(false);
+    expect(isTestFake(f, `secret_token="fake-u=${real}"`, `fake-u=${real}`, 'fake-')).toBe(false);
+    // A plain fake value still passes.
+    expect(isTestFake(f, `secret_token="fake-${real}"`, `fake-${real}`, 'fake-')).toBe(true);
+  });
+  it('a real JWT or provider key glued after a word character stops: no word boundary is needed (round 3 M1)', () => {
+    // A test path where the generic rule still runs (not a quiet file), so the generic hit is the whole fake token.
+    const f = 'src/auth.test.config.js';
+    // The last one has a word character glued on after the key too (no trailing boundary either).
+    const glued = [`fake-x${JWT}`, `fake-_${JWT}`, `fake-x${GH}`, `fake-1${AWS}`, `fake-1${AWS}9`];
+    for (const v of glued) {
+      const text = `secret_token="${v}"`;
+      expect(isTestFake(f, text, v, 'fake-'), v.slice(0, 8)).toBe(false);
+      // And end to end at receive: a hit, never a test fake.
+      const r = repo({ [f]: `${text}\n` });
+      const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'fake-' });
+      expect(sorted(out?.hits), v.slice(0, 8)).toEqual([f]);
+      expect(out?.testFakes, v.slice(0, 8)).toEqual([]);
+    }
+    // The passing fakes still pass: a plain value, and a fake JWT that carries the prefix.
+    expect(isTestFake(f, `secret_token="fake-${GENERIC_VALUE}"`, `fake-${GENERIC_VALUE}`, 'fake-')).toBe(true);
+    expect(isTestFake('tests/a.ts', line(FAKE), FAKE_JWT, 'fake-')).toBe(true);
+  });
+  it('the rest of the line: a real JWT or key glued after a word character outside the fake token stops (round 4 M1)', () => {
+    // The fake passes on its own; each real value sits OUTSIDE the token, with no word boundary before or after it.
+    const rests = [`x${JWT}`, `x${GH}`, `${AWS}9`];
+    for (const rest of rests) {
+      const text = `t("${FAKE}", "${rest}");`;
+      expect(isTestFake('tests/a.ts', text, FAKE_JWT, 'fake-'), rest.slice(0, 4)).toBe(false);
+      const r = repo({ 'tests/rest.ts': `${text}\n` });
+      const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'fake-' });
+      expect(sorted(out?.hits), rest.slice(0, 4)).toEqual(['tests/rest.ts']);
+      expect(out?.testFakes, rest.slice(0, 4)).toEqual([]);
+    }
+    // The passing fakes still pass: two approved fakes on one line, and a fake next to harmless text.
+    expect(isTestFake('tests/a.ts', `t("${FAKE}", "${FAKE}");`, FAKE_JWT, 'fake-')).toBe(true);
+    expect(isTestFake('tests/a.ts', `t("${FAKE}", "plain words 123");`, FAKE_JWT, 'fake-')).toBe(true);
+    expect(isTestFake('src/auth.test.config.js', `secret_token="fake-${GENERIC_VALUE}"`, `fake-${GENERIC_VALUE}`, 'fake-')).toBe(true);
+  });
+  it('the rest of the line: every generic match is judged, not only the first one (round 5 M1)', () => {
+    // A real 18-char password, built at run time. The blanked fake leaves a gap the generic rule's \s* skips, so its
+    // first match lands on the next word (no digit, or a placeholder) and is rejected; the real one comes after it.
+    const real = GENERIC_VALUE.split('').reverse().join('').slice(0, 18);
+    const cases: [string, string][] = [
+      ['src/__snapshots__/a.test.ts.snap', `token: fake-abcd1234efgh5678 descriptionofthevalue password: ${real}`],
+      ['src/auth.test.config.js', `api_key=fake-a1b2c3d4e5f6g7h8 ${'$'}{process.env.X} password=${real}`],
+    ];
+    for (const [f, text] of cases) {
+      expect(isTestFake(f, text, 'fake-abcd1234efgh5678', 'fake-') || isTestFake(f, text, 'fake-a1b2c3d4e5f6g7h8', 'fake-'), f).toBe(false);
+      const r = repo({ [f]: `${text}\n` });
+      const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'fake-' });
+      expect(sorted(out?.hits), f).toEqual([f]);
+      expect(out?.testFakes, f).toEqual([]);
+    }
+    // The fakes alone still pass, with harmless words or a reference after them.
+    expect(isTestFake('src/__snapshots__/a.test.ts.snap', 'token: fake-abcd1234efgh5678 descriptionofthevalue', 'fake-abcd1234efgh5678', 'fake-')).toBe(true);
+    expect(isTestFake('src/auth.test.config.js', `api_key=fake-a1b2c3d4e5f6g7h8 ${'$'}{process.env.X}`, 'fake-a1b2c3d4e5f6g7h8', 'fake-')).toBe(true);
+    // The scan itself: a rejected first match no longer hides a real value later on the line.
+    expect(matchLine(`token: descriptionofthevalue password: ${real}`, 'src/a.ts')).toBe('generic-secret');
+  });
+  it('a line over 4000 chars is never a fake and is judged fast (round 5 L1)', () => {
+    // A long eyJeyJ... run, built at run time, after a fake JWT: the JWT search was quadratic on such a line.
+    const text = `t("${FAKE}", "${'eyJ'.repeat(80_000)}");`;
+    const t0 = Date.now();
+    expect(isTestFake('tests/a.ts', text, FAKE_JWT, 'fake-')).toBe(false);
+    expect(Date.now() - t0).toBeLessThan(1000);
+    // A short line with the same fake still passes.
+    expect(isTestFake('tests/a.ts', line(FAKE), FAKE_JWT, 'fake-')).toBe(true);
+  });
+  // A 4000-char line of `token=a<<<<<<<` repeated, built at run time: every generic match is rejected (no digit) and
+  // its value runs to the end of the line, where the old `<.*>` placeholder part was quadratic on the many `<`.
+  const unit = `token=a${'<'.repeat(7)}`;
+  const slowLine = unit.repeat(Math.ceil(4000 / unit.length)).slice(0, 4000);
+  it('many rejected generic matches on a line are judged fast and fail closed (round 6 M1)', () => {
+    const t0 = Date.now();
+    // Past the retry cap the line counts as a hit, never as clean.
+    expect(matchLine(slowLine, 'src/a.ts')).toBe('generic-secret');
+    expect(isTestFake('src/auth.test.config.js', `x=fake-abc ${slowLine.slice(0, 3980)}`, 'fake-abc', 'fake-')).toBe(false);
+    expect(Date.now() - t0).toBeLessThan(50);
+    // A few rejected words before a real value still find it, and a lone placeholder in angle brackets is still one.
+    expect(matchLine(`token=<your-token-here> password=${GENERIC_VALUE}`, 'src/a.ts')).toBe('generic-secret');
+    expect(matchLine('api_key=<insert-your-key1-here>', 'src/a.ts')).toBe(null);
+  });
+  it('200 slow lines finish inside the deadline or are marked incomplete; sortLines checks it per line (round 6 M1)', () => {
+    const r = repo({ 'src/many.ts': `${Array(200).fill(slowLine).join('\n')}\n` });
+    const t0 = Date.now();
+    const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'fake-' });
+    expect(Date.now() - t0).toBeLessThan(DEADLINE_MS + 1000);
+    expect(out?.incomplete || out?.hits.length).toBeTruthy();
+    // A deadline already passed: nothing judged, and the answer says the scan is incomplete.
+    const lines = [{ file: 'src/a.ts', line: 1, text: `const s = "${STRIPE}";` }];
+    const late = sortLines(lines, 'fake-', Date.now() - 1);
+    expect(late.incomplete).toMatch(/too long/);
+    expect(sortLines(lines, 'fake-').hits.length).toBe(1);
+  }, 30_000);
+  it('a key NAME that starts with the prefix is not blanked, so a real value after it stops (round 6 L1)', () => {
+    const f = 'src/auth.test.config.js';
+    const real = GENERIC_VALUE.split('').reverse().join('');
+    const fake = 'fake-a1b2c3d4e5f6g7h8';
+    // Long whitespace between the name and : or = (round 6 delta L1: the check read only the next 16 characters).
+    const pad = (n: number, c = ' ') => c.repeat(n);
+    const cases = [`{"token":"${fake}","fake-api-key":"${real}"}`, `token=${fake} # fake-x_api_key=${real}`, `token: ${fake} fake-api-key: ${real}`,
+      `token = ${fake}; fake-api_key${pad(16)}= ${real}`, `token = ${fake}; fake-api_key${pad(17, '\t')}= ${real}`,
+      `{"token":"${fake}","fake-api-key"${pad(40)}:"${real}"}`];
+    for (const text of cases) {
+      const v = fake;
+      expect(isTestFake(f, text, v, 'fake-'), text.slice(0, 12)).toBe(false);
+      const r = repo({ [f]: `${text}\n` });
+      const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'fake-' });
+      expect(sorted(out?.hits), text.slice(0, 12)).toEqual([f]);
+      expect(out?.testFakes, text.slice(0, 12)).toEqual([]);
+    }
+    // The fakes still pass, also under a name with the prefix, and a fake JSON pair.
+    expect(isTestFake(f, `{"token":"${fake}","fake-api-key":"fake-${real}"}`, fake, 'fake-')).toBe(true);
+    expect(isTestFake(f, `{"fake-api-key":"${fake}"}`, fake, 'fake-')).toBe(true);
+    expect(isTestFake(f, `secret_token="fake-${real}"`, `fake-${real}`, 'fake-')).toBe(true);
+  });
+  it('the gitleaks findings: same rule on the matched secret and its added line, never kept in the answer', () => {
+    const secret = `fake-${GENERIC_VALUE}`;
+    const c = 'c'.repeat(40);
+    const report = [
+      { File: 'lib/__tests__/a.test.ts', StartLine: 3, RuleID: 'generic-api-key', Secret: secret, Commit: c },
+      { File: 'tests/j.ts', StartLine: 1, RuleID: 'jwt', Secret: FAKE_JWT },
+      { File: 'src/a.ts', StartLine: 4, RuleID: 'generic-api-key', Secret: secret },
+      { File: 'tests/b.ts', StartLine: 5, RuleID: 'generic-api-key', Secret: GENERIC_VALUE },
+      { File: 'tests/c.ts', StartLine: 6, RuleID: 'github-pat', Secret: GH },
+      { File: 'tests/d.ts', StartLine: 7, RuleID: 'generic-api-key', Secret: 'REDACTED' },
+      // No added line found for it: never a fake.
+      { File: 'tests/e.ts', StartLine: 9, RuleID: 'generic-api-key', Secret: secret },
+    ];
+    const lines = [
+      { file: 'lib/__tests__/a.test.ts', line: 3, text: line(secret), commit: 'ccccccc' },
+      { file: 'tests/j.ts', line: 1, text: line(FAKE) },
+      { file: 'src/a.ts', line: 4, text: line(secret) },
+      { file: 'tests/b.ts', line: 5, text: line(GENERIC_VALUE) },
+      { file: 'tests/c.ts', line: 6, text: line(`fake-${GH}`) },
+      { file: 'tests/d.ts', line: 7, text: line(secret) },
+    ];
+    const on = gitleaksFindings(report, 'fake-', lines);
+    expect(on.testFakes).toEqual([
+      { file: 'lib/__tests__/a.test.ts', line: 3, rule: 'generic-api-key' },
+      { file: 'tests/j.ts', line: 1, rule: 'jwt' },
+    ]);
+    expect(on.hits.map((h) => h.file)).toEqual(['src/a.ts', 'tests/b.ts', 'tests/c.ts', 'tests/d.ts', 'tests/e.ts']);
+    expect(JSON.stringify(on)).not.toContain(GENERIC_VALUE);
+    expect(JSON.stringify(on)).not.toContain(GH);
+    // Another commit's line at the same place does not count.
+    expect(gitleaksFindings(report.slice(0, 1), 'fake-', [{ ...lines[0], commit: 'ddddddd' }]).hits.length).toBe(1);
+    const off = gitleaksFindings(report, '', lines);
+    expect(off.hits.length).toBe(7);
+    expect(off.testFakes).toEqual([]);
+  });
+  const hasGitleaks = spawnSync('gitleaks', ['version'], { stdio: 'ignore' }).status === 0;
+  it.skipIf(!hasGitleaks)('with gitleaks on PATH: the fake in a test passes, the same value in src/ stops, nothing shows the value', () => {
+    const r = repo({ 'lib/__tests__/a.test.ts': line(FAKE), 'src/a.ts': line(FAKE) });
+    const prev = process.env.QUEUE_SECRET_SCANNER;
+    delete process.env.QUEUE_SECRET_SCANNER;
+    try {
+      const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'fake-', setup: { timeoutMs: 15000 } });
+      expect(out?.scanner).toBe('gitleaks');
+      expect(sorted(out?.hits)).toEqual(['src/a.ts']);
+      expect(sorted(out?.testFakes)).toEqual(['lib/__tests__/a.test.ts']);
+      expect(JSON.stringify(out)).not.toContain(FAKE_JWT);
     } finally {
       process.env.QUEUE_SECRET_SCANNER = prev;
     }

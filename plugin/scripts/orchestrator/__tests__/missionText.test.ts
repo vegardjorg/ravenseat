@@ -81,6 +81,8 @@ const REQUIREMENT: [string, string[]][] = [
   // K, D and D+ (code)
   ['Append-only shared files', CODE],
   ['Client code', CODE],
+  // IN-11: the one pattern receive lets through as a fake secret
+  ['Fake secrets in tests start with `fake-`', CODE],
   // K and U
   ['Before delivery, K and U', ['K', 'U']],
   // D and D+

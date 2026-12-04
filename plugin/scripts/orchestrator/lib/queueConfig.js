@@ -221,7 +221,10 @@ const STANDARD = Object.freeze({
   // once, the Checks tab has a "Turn on" card, and doctor shows one INFO line while it is off (lib/optInChecks.js).
   // historyDepth: the commits `ravenseat secrets scan --history` reads (lib/repoSecretScan.js); rescanDays: doctor suggests
   // a new scan when the last one is older (0 = no reminder). The scan itself runs only on the owner's command.
-  secretScan: { enabled: true, maxBytes: 2_000_000, timeoutMs: 3000, atReceive: false, allowlist: false, historyDepth: 200, rescanDays: 14 },
+  // testPrefix (IN-11): at receive, a hit whose value starts with it in a test path is a test fake, logged, and does not
+  // stop the merge (lib/secretScan.js isTestFake). On by default, the owner's choice: it removes a stop that needed the
+  // owner each time, passes only this prefix in test paths (never a provider key behind it), and logs each pass. "" = off.
+  secretScan: { enabled: true, maxBytes: 2_000_000, timeoutMs: 3000, atReceive: false, allowlist: false, historyDepth: 200, rescanDays: 14, testPrefix: 'fake-' },
   // The owner mark (lib/ownerMark.js, roadmap 0æ N4): a token new for each mission on the owner's words in it, and a
   // Suspicious content line at receive for a report that claims owner approval without it. A warning, never a stop.
   injection: { ownerMark: true },

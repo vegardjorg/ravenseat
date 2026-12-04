@@ -26,7 +26,8 @@
 // would otherwise copy the secret around).
 //
 // Config: secretScan { enabled, maxBytes, timeoutMs, atReceive, allowlist } in queue.config.json (lib/queueConfig.js);
-// atReceive and allowlist are off by default (lib/optInChecks.js).
+// atReceive and allowlist are off by default (lib/optInChecks.js). testPrefix (IN-11, receive only): the test fakes
+// let through, see isTestFake below.
 // QUEUE_SECRET_SCANNER=builtin skips gitleaks (tests).
 //
 // Used by: hook-push-guard.mjs (secretQuestion -> scanPush), `ravenseat receive` (scanRange on the track's own commits,
@@ -44,6 +45,8 @@ const { spawnSync } = require('node:child_process');
  * checks the margin against hooks.json.
  */
 const DEADLINE_MS = 6000;
+/** The answer of a scan out of time (a slow git call or, round 6 M1, the built-in rules on the lines). */
+const tooLong = (ms) => `the scan took too long (it has ${ms / 1000} s in all, so the push guard always answers)`;
 
 /**
  * The built-in patterns: { id, re }. Kept small on purpose; each one is a format a provider issues, so a match is
@@ -74,12 +77,17 @@ const PATTERNS = Object.freeze([
 
 /**
  * The generic rule: a name with password/secret/token/api key (or a cloud key name such as SERVICE_ROLE_KEY,
- * AWS_SECRET_ACCESS_KEY, CLIENT_SECRET) in it, then = or :, then a long value.
+ * AWS_SECRET_ACCESS_KEY, CLIENT_SECRET) in it, then = or :, then a long value. The value is read up to 512 chars (review
+ * round 6 M1): it used to run to the end of the line, so each of many matches on one line cost the whole line again.
+ * A longer value is judged on its first 512 chars, which is enough to see a digit, a letter or a placeholder.
  */
 const GENERIC =
-  /(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key|role[_-]?key|signing[_-]?key|encryption[_-]?key|auth[_-]?key)[A-Za-z0-9_-]*["']?\s*[:=]\s*["']?([^\s"'`,;]{16,})/i;
-/** Values that are references or placeholders, not a secret. */
-const PLACEHOLDER = /^[$%{<]|process\.env|os\.environ|getenv|\(|\{\{|example|changeme|your[_-]|x{6,}|\*{4,}|<.*>/i;
+  /(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key|role[_-]?key|signing[_-]?key|encryption[_-]?key|auth[_-]?key)[A-Za-z0-9_-]*["']?\s*[:=]\s*["']?([^\s"'`,;]{16,512})/i;
+/**
+ * Values that are references or placeholders, not a secret. `<[^<>]*>` (review round 6 M1), not `<.*>`: the old form
+ * tried every `<` and ran to the end of the value from each, so a value with thousands of `<` took hundreds of ms.
+ */
+const PLACEHOLDER = /^[$%{<]|process\.env|os\.environ|getenv|\(|\{\{|example|changeme|your[_-]|x{6,}|\*{4,}|<[^<>]*>/i;
 /** A URI with a user and a password: scheme://user:password@host. Group 1 = user, group 2 = password. */
 const URI_CREDENTIALS = /\b[a-z][a-z0-9+.-]{1,30}:\/\/([^\s:@/"'`]{1,128}):([^\s@/"'`]{1,256})@[A-Za-z0-9[\]._-]+/i;
 /** Passwords in URIs that are local defaults or placeholders, not a secret. */
@@ -116,19 +124,197 @@ function isQuietFile(file) {
   );
 }
 
+// ---- Test fakes (IN-11): the fixed prefix under test paths, at receive only ------------------------------------------
+// WHY: a test of token handling (does the token leak?) needs a token-like value, and each such hit stopped the merge
+// until the owner ran `merge --allow-secret`. The owner chose one fixed pattern instead: a value that starts with
+// secretScan.testPrefix (default `fake-`) in a test path passes at receive, logged every time.
+// Friction note: this removes a stop that today needs the owner each time. On by default because the owner chose it;
+// it lets through only the fixed prefix in test paths, a real provider key behind the prefix still stops, and every pass
+// is a SECRET (test fake, allowed) line and a time log row (cli/merge/receiveChecks.mjs). "" turns it off.
+// The push check never passes testPrefix, so it asks on these as before.
+// Limits (review round 4 L1), known and accepted:
+//   - With gitleaks, a provider key gitleaks knows but the built-in list (PATTERNS) does not, for example a Shopify
+//     `shpat_` token, passes when it stands behind the prefix: isTestFake checks the token with the built-in rules only.
+//   - A quiet test path (isQuietFile: a `__tests__/` folder, a `*.test.*` file) gets no built-in generic, URI or `.env`
+//     hit at all, in the scan or in the rest-of-line check here; only the provider patterns and JWTs run there.
+
+/** The provider patterns that are a real key whatever stands before them. Not jwt: a JWT is a format, and tests sign their own. */
+const HIGH_CONFIDENCE = PATTERNS.filter((p) => p.id !== 'jwt');
+
+/**
+ * A safe test prefix (review M1): a letter, two or more letters or digits, then - or _ (`fake-`, `test_`). Anything
+ * else (`""`, `" "`, `"e"`, `"eyJhb"`, `"fake"` with no separator) means off: a short or separator-less prefix is
+ * the start of many real values, so it would pass them. The one place this is decided (isTestFake, gitleaks and the
+ * settings row's `weakens` in lib/settings/guards.js all use it).
+ */
+const SAFE_TEST_PREFIX = /^[A-Za-z][A-Za-z0-9]{2,}[-_]$/;
+/** Fillers for the provider probe below: mixed letters and digits, and hex (some providers issue hex tails). */
+const PROBE_FILLERS = ['a1B2c3D4e5', 'a0b1c2d3e4'];
+const providerPrefixCache = new Map();
+/**
+ * Does a provider key start with `prefix` (review round 2 L1)? `ghp_`, `xoxb-`, `glpat-` and `npm_` fit the safe form,
+ * but a real GitHub, Slack, GitLab or npm token starts with them. Probed: the prefix plus a filler of 1 to 120
+ * characters, tested against every high-confidence pattern. Cached per prefix (a few thousand regex tests once).
+ */
+function providerPrefix(prefix) {
+  if (providerPrefixCache.has(prefix)) return providerPrefixCache.get(prefix);
+  let hit = false;
+  for (const filler of PROBE_FILLERS) {
+    const long = filler.repeat(12);
+    for (let n = 1; n <= 120 && !hit; n++) {
+      const probe = prefix + long.slice(0, n);
+      hit = HIGH_CONFIDENCE.some((p) => p.re.test(probe));
+    }
+  }
+  providerPrefixCache.set(prefix, hit);
+  return hit;
+}
+function safeTestPrefix(prefix) {
+  return typeof prefix === 'string' && SAFE_TEST_PREFIX.test(prefix) && !providerPrefix(prefix);
+}
+
+/** A test path for the fakes: a __tests__/, tests/, test/ or fixtures/ folder, or a *.test.* or *.spec.* file. Narrower than isQuietFile on purpose. */
+function isTestPath(file) {
+  const f = String(file || '').replace(/\\/g, '/');
+  return /(^|\/)(__tests__|tests|test|fixtures)\//.test(f) || /\.(test|spec)\./.test(f.split('/').pop());
+}
+
+/**
+ * The high-confidence patterns without their word boundaries (review round 3 M1): inside a prefixed token a real key
+ * glued after a word character (`fake-x<ghp token>`, `fake-1AKIA...`) has no boundary before it, and one with a word
+ * character glued on after it has none after it, so the bounded pattern would never see it. Used only on the text of a
+ * prefixed token, so a false hit only stops a fake (safe side).
+ */
+const HIGH_CONFIDENCE_ANYWHERE = HIGH_CONFIDENCE.map((p) => ({
+  id: p.id,
+  re: new RegExp(p.re.source.replace(/^\\b|\\b$/g, ''), p.re.flags),
+}));
+/** Exactly one JWT and nothing else (review round 2 M1): header.payload.signature, anchored at both ends. */
+const ONE_JWT = /^eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/;
+
+/** A JWT anywhere (review round 4 M1): header.payload with no word boundary, so `x<JWT>` is seen too. */
+const JWT_ANYWHERE = /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}/;
+
+/**
+ * Is the text after the prefix the approved fake JWT (review M2)? Exactly one anchored JWT (round 2 M1) whose payload
+ * carries the prefix (a `sub` of `fake-user`), so a real JWT copied behind the prefix is not approved. The payload is
+ * decoded in memory (base64url, then JSON) and never printed, returned or stored; one that does not decode to JSON is
+ * not approved.
+ */
+function approvedFakeJwt(s, prefix) {
+  const text = String(s);
+  if (!ONE_JWT.test(text)) return false;
+  try {
+    const payload = Buffer.from(text.split('.')[1], 'base64url').toString('utf8');
+    JSON.parse(payload);
+    return payload.includes(prefix);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Does `s` hold a real secret (review round 4 M1)? The ONE check for both the fake token and the rest of the line: a
+ * JWT anywhere (JWT_ANYWHERE, no word boundary), a high-confidence provider key anywhere (HIGH_CONFIDENCE_ANYWHERE), or
+ * any rule matchValue runs on this file (the generic one too, review M3). The approved fake JWT is cut out by the
+ * caller before this runs; nothing else is let off. Over 4000 chars it answers true without checking (round 5 L1).
+ */
+function holdsReal(s, file) {
+  const text = String(s);
+  // Over 4000 chars (review round 5 L1): not checked, counted as real, so the line is no fake (fail closed). JWT_ANYWHERE
+  // has no word boundary and was quadratic on a long `eyJeyJ...` run (240 KB took 38 s). Friction: a fake on such a line
+  // stops the merge as any hit does. Not a setting on purpose: the same cap as matchValue's, and a larger value only
+  // brings back the slow case.
+  if (text.length > 4000) return true;
+  return JWT_ANYWHERE.test(text) || HIGH_CONFIDENCE_ANYWHERE.some((p) => p.re.test(text)) || !!matchValue(text, file);
+}
+
+/**
+ * Is a hit a test fake? All of: `prefix` is safe (safeTestPrefix), the file is a test path, the matched `value` sits in a
+ * token that starts with the prefix, and holdsReal finds nothing in any such token (with the approved fake JWT cut out,
+ * approvedFakeJwt) nor in what is left of `text` once those tokens are blanked (a real key next to the fake still stops).
+ * The value is read in memory only; nothing here prints or returns it.
+ * @param {string} file  the file of the hit
+ * @param {string} text  the line (or, for gitleaks, the matched secret itself)
+ * @param {string} value  the matched value
+ * @param {string} prefix  secretScan.testPrefix
+ */
+function isTestFake(file, text, value, prefix) {
+  if (!safeTestPrefix(prefix) || !value || !isTestPath(file)) return false;
+  const esc = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // The token ends at &, = and : too (review round 2 L2): `fake-a1&api_key=<real>` or `fake-u:<real>` is a fake
+  // followed by something else, and the rest-of-line check below must see that something.
+  const token = new RegExp(`(?<![A-Za-z0-9_-])${esc}[^\\s"'\`,;()<>{}\\[\\]&=:]*`, 'g');
+  let holds = false;
+  let real = false;
+  const rest = String(text ?? '').replace(token, (t, at, all) => {
+    // A key NAME that starts with the prefix (review round 6 L1: `"fake-api-key":"<real>"`, `fake-x_api_key=<real>`)
+    // is kept: blanking it also blanked the name the rest-of-line check needs to see the real value after it. A name is
+    // a token followed by an optional quote and then : or =. Only fake VALUES are blanked.
+    // Sticky from the end of the token, not a 16-character window (round 6 delta L1: a long run of spaces or tabs
+    // before : or = was missed, the name was blanked and the real value after it passed). Linear: \s* cannot backtrack
+    // into anything but whitespace.
+    const nameEnd = /["']?\s*[:=]/y;
+    nameEnd.lastIndex = at + t.length;
+    if (nameEnd.test(all)) {
+      if (holdsReal(t, file)) real = true;
+      return t;
+    }
+    if (t.includes(value)) holds = true;
+    // The whole token, prefix included (review round 2 L1: `dop_v1_...` is a real key as a whole), through the same check
+    // as the rest of the line (round 4 M1). Only the approved fake JWT is cut out: its header and payload are blanked,
+    // the prefix and the signature are still checked. Any other `eyJ...eyJ` in the token (a real JWT glued after a word
+    // character, after a fake one, or with text around it, rounds 2 and 3 M1) is a hit.
+    const tail = t.slice(prefix.length);
+    const checked = approvedFakeJwt(tail, prefix) ? `${prefix} ${tail.split('.')[2]}` : t;
+    if (holdsReal(checked, file)) real = true;
+    return ' '.repeat(t.length);
+  });
+  // The rest of the line, the fake tokens cut out, through the same check (round 4 M1: `"x<JWT>"`, `"x<ghp>"` and
+  // `"<AKIA key>9"` next to a fake have no word boundary; review M3: `password="fake-..."; api_key="<real>"`).
+  return holds && !real && !holdsReal(rest, file);
+}
+
 /** A `.env` style file: .env, .env.local, .env.production ... (not the example, sample or template ones). */
 function isEnvFile(file) {
   const base = String(file || '').replace(/\\/g, '/').split('/').pop();
   return /^\.env(\.[A-Za-z0-9_-]+)*$/i.test(base) && !/\.(example|sample|template|dist|defaults|schema)$/i.test(base);
 }
 
-/** Does the line hold a URI whose password looks real (not a placeholder, a local default or the user name)? */
+/**
+ * The first match of `re` on `s` that `accept` takes, or null (review round 5 M1). Every candidate is tried: the search
+ * restarts one character after each rejected match, so a rejected first match (a placeholder, a word with no digit) can
+ * never hide a real value later on the line, and a rejected match that swallowed the next name cannot either.
+ * At most MAX_REJECTED rejected matches per line (review round 6 M1): past that the last one is returned as accepted, so
+ * the line is a hit (fail closed), never clean. Each try costs up to the value's length, and a 4000-char line of
+ * `token=a<<<<<<<` repeated had hundreds of them; 200 such lines ran far past DEADLINE_MS.
+ * Friction: a line with more than 32 rejected `name = value` pairs is asked about (or stops the merge) as any hit does.
+ * Not a setting on purpose: real code has a handful of such pairs per line, and a larger cap only brings back the slow
+ * case.
+ */
+const MAX_REJECTED = 32;
+function firstAccepted(re, s, accept) {
+  const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+  let rejected = 0;
+  for (let i = 0; i < s.length; ) {
+    g.lastIndex = i;
+    const m = g.exec(s);
+    if (!m) return null;
+    if (accept(m) || ++rejected > MAX_REJECTED) return m;
+    i = m.index + 1;
+  }
+  return null;
+}
+
+/** The first URI on the line whose password looks real (not a placeholder, a local default or the user name), or null. */
 function uriSecret(text) {
-  const m = URI_CREDENTIALS.exec(text);
-  if (!m) return false;
-  const [, user, pass] = m;
-  if (pass.length < 6 || PLACEHOLDER.test(pass) || DEFAULT_PASSWORDS.has(pass.toLowerCase())) return false;
-  return pass !== user;
+  return firstAccepted(URI_CREDENTIALS, text, ([, user, pass]) =>
+    pass.length >= 6 && !PLACEHOLDER.test(pass) && !DEFAULT_PASSWORDS.has(pass.toLowerCase()) && pass !== user);
+}
+
+/** The first generic match whose value looks real (not a placeholder, has a letter and a digit), or null. */
+function genericSecret(text) {
+  return firstAccepted(GENERIC, text, ([, v]) => !PLACEHOLDER.test(v) && /\d/.test(v) && /[A-Za-z]/.test(v));
 }
 
 /** Is the line a value line in a .env file that holds a value (not a comment, empty, a reference or a placeholder)? */
@@ -185,12 +371,28 @@ function addedLines(diff) {
  * @param {{ file: string, line: number, text: string, commit?: string }[]} lines
  */
 function scanLines(lines) {
+  return sortLines(lines).hits;
+}
+
+/**
+ * scanLines with the test fakes apart: { hits, testFakes }. With no `testPrefix` (or "") every hit is in `hits`.
+ * @param {{ file: string, line: number, text: string, commit?: string }[]} lines
+ * @param {string} [testPrefix]  secretScan.testPrefix (receive only)
+ * @param {number} [end]  the scan's deadline (Date.now() ms). Checked before each line (review round 6 M1): out of time
+ *   the lines judged so far are kept and `incomplete` says the scan took too long, the same answer as a slow git call.
+ * @param {number} [ms]  the scan's whole limit, named in that answer
+ */
+function sortLines(lines, testPrefix, end, ms = DEADLINE_MS) {
   const hits = [];
+  const testFakes = [];
   for (const { file, line, text, commit } of lines) {
-    const rule = matchLine(text, file);
-    if (rule) hits.push(commit ? { file, line, rule, commit } : { file, line, rule });
+    if (typeof end === 'number' && Date.now() > end) return { hits, testFakes, incomplete: tooLong(ms) };
+    const m = matchValue(text, file);
+    if (!m) continue;
+    const hit = commit ? { file, line, rule: m.rule, commit } : { file, line, rule: m.rule };
+    (isTestFake(file, text, m.value, testPrefix) ? testFakes : hits).push(hit);
   }
-  return hits;
+  return { hits, testFakes };
 }
 
 /**
@@ -222,31 +424,61 @@ function matchValue(text, file = '') {
     if (m) return { rule: x.id, value: m[0] };
   }
   if (isQuietFile(file)) return null;
-  if (uriSecret(s)) return { rule: 'uri-credentials', value: URI_CREDENTIALS.exec(s)[2] };
+  // Every match of the URI and generic rules is judged, not only the first (review round 5 M1): the assumption that
+  // kept failing in rounds 1 to 4 was that a rejected FIRST match means the line is clean. isTestFake's rest-of-line
+  // check (holdsReal) calls this, so it inherits the fix.
+  const uri = uriSecret(s);
+  if (uri) return { rule: 'uri-credentials', value: uri[2] };
   if (isEnvFile(file) && envValue(s)) return { rule: 'env-file', value: ENV_LINE.exec(s)[1].replace(/^(["'])(.*)\1$/, '$2').trim() };
-  const m = GENERIC.exec(s);
-  const v = m?.[1] ?? '';
-  if (m && !PLACEHOLDER.test(v) && /\d/.test(v) && /[A-Za-z]/.test(v)) return { rule: 'generic-secret', value: v };
+  const g = genericSecret(s);
+  if (g) return { rule: 'generic-secret', value: g[1] };
   return null;
 }
 
 /**
- * gitleaks on the range, or null when it is not there or did not give a clean answer (then the built-in scan runs).
- * Exit 0 = no leaks, exit 1 = leaks (JSON report on stdout), anything else = a problem.
+ * gitleaks' JSON report as { hits, testFakes }: file, line and rule only, never the secret. A finding is a test fake by
+ * isTestFake on its matched secret (`Secret`) and its line, looked up in the added lines the scan already read (gitleaks'
+ * report has no line text), so the same rule holds as for the built-in scan. A finding whose line is not found, or a
+ * redacted report (no value), is never a fake.
+ * @param {object[]} report  gitleaks' findings
+ * @param {string} [testPrefix]  secretScan.testPrefix (receive only)
+ * @param {{ file: string, line: number, text: string, commit?: string }[]} [lines]  addedLines of the same range
  */
-function gitleaks(cwd, range, timeoutMs) {
+function gitleaksFindings(report, testPrefix, lines = []) {
+  const hits = [];
+  const testFakes = [];
+  const textOf = (f, file, line) =>
+    lines.find((l) => l.file === file && l.line === line && (!l.commit || !f.Commit || String(f.Commit).startsWith(l.commit)))?.text;
+  for (const f of report) {
+    const hit = { file: String(f.File ?? '?'), line: Number(f.StartLine) || 0, rule: String(f.RuleID ?? 'gitleaks') };
+    const secret = typeof f.Secret === 'string' ? f.Secret : '';
+    const fake = testPrefix ? isTestFake(hit.file, textOf(f, hit.file, hit.line), secret, testPrefix) : false;
+    (fake ? testFakes : hits).push(hit);
+  }
+  return { hits, testFakes };
+}
+
+/**
+ * gitleaks on the range as { hits, testFakes }, or null when it is not there or did not give a clean answer (then the
+ * built-in scan runs). Exit 0 = no leaks, exit 1 = leaks (JSON report on stdout), anything else = a problem.
+ * With a `testPrefix` (receive only) gitleaks runs without --redact, so the matched secret can be checked for the
+ * prefix: the report goes to a pipe into this process only (stderr is ignored, nothing is printed or written), and
+ * gitleaksFindings keeps file, line and rule. Without it (the push check) the report stays redacted, as before.
+ */
+function gitleaks(cwd, range, timeoutMs, testPrefix, lines) {
   if (process.env.QUEUE_SECRET_SCANNER === 'builtin') return null;
+  const withValue = safeTestPrefix(testPrefix);
   try {
     const r = spawnSync(
       'gitleaks',
-      ['git', '--no-banner', '--redact', '--log-level', 'error', '--report-format', 'json', '--report-path', '-', `--log-opts=${range}`, '.'],
+      ['git', '--no-banner', ...(withValue ? [] : ['--redact']), '--log-level', 'error', '--report-format', 'json', '--report-path', '-', `--log-opts=${range}`, '.'],
       { cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
     );
     if (r.error || (r.status !== 0 && r.status !== 1)) return null;
-    if (r.status === 0) return [];
+    if (r.status === 0) return { hits: [], testFakes: [] };
     const report = JSON.parse(r.stdout || '[]');
     if (!Array.isArray(report)) return null;
-    return report.map((f) => ({ file: String(f.File ?? '?'), line: Number(f.StartLine) || 0, rule: String(f.RuleID ?? 'gitleaks') }));
+    return gitleaksFindings(report, testPrefix, lines);
   } catch {
     return null;
   }
@@ -278,8 +510,9 @@ function scanPush(o) {
  * the cap, a timeout, any error). With `remote` a missing `from` is a first push: `to` minus all the remote has.
  * The whole scan stops at DEADLINE_MS (or a shorter `deadlineMs`): no call gets more time than is left, and one that
  * would start with none left, or that runs out, makes the scan incomplete ('the scan took too long').
+ * `testPrefix` (receive only, secretScan.testPrefix): the test fakes go to `testFakes` instead of `hits` (isTestFake).
  * @param {{ cwd: string, from: string, to: string, remote?: string, setup?: { maxBytes?: number, timeoutMs?: number },
- *   deadlineMs?: number }} o
+ *   deadlineMs?: number, testPrefix?: string }} o
  */
 function scanRange(o) {
   const maxBytes = Number(o.setup?.maxBytes) > 0 ? Number(o.setup.maxBytes) : 2_000_000;
@@ -327,15 +560,22 @@ function scanRange(o) {
     }
     if (overCap(d.error)) return notScanned('what this push sends is too large to scan');
     if (d.error || d.status !== 0) return notScanned('git could not read the commits');
-    const answer = (hits, scanner) => (partial ? { hits, scanner, incomplete: partial } : { hits, scanner });
-    if (!d.stdout.trim()) return answer([], 'none');
+    // With a testPrefix (receive), the hits it let through are in `testFakes` (file, line, rule, never the value).
+    const answer = ({ hits, testFakes, incomplete }, scanner) => ({
+      hits,
+      scanner,
+      ...(partial || incomplete ? { incomplete: incomplete ?? partial } : {}),
+      ...(o.testPrefix ? { testFakes } : {}),
+    });
+    if (!d.stdout.trim()) return answer({ hits: [], testFakes: [] }, 'none');
     // gitleaks only with time left; out of time or too slow it gives null, and the built-in scan (in process) runs.
-    const leaks = left() > 0 ? gitleaks(o.cwd, revs.join(' '), left()) : null;
+    const lines = addedLines(d.stdout);
+    const leaks = left() > 0 ? gitleaks(o.cwd, revs.join(' '), left(), o.testPrefix, lines) : null;
     if (leaks) return answer(leaks, 'gitleaks');
-    return answer(scanLines(addedLines(d.stdout)), 'built-in');
+    return answer(sortLines(lines, o.testPrefix, end, limit), 'built-in');
   } catch (e) {
     if (e === outOfTime)
-      return notScanned(`the scan took too long (it has ${limit / 1000} s in all, so the push guard always answers)`);
+      return notScanned(tooLong(limit));
     return notScanned('the scan failed');
   }
 }
@@ -360,4 +600,8 @@ function question(result) {
   );
 }
 
-module.exports = { DEADLINE_MS, PATTERNS, addedLines, scanLines, matchLine, matchValue, isQuietFile, isEnvFile, scanPush, scanRange, question };
+module.exports = {
+  DEADLINE_MS, PATTERNS, addedLines, scanLines, sortLines, matchLine, matchValue, isQuietFile, isEnvFile, isTestPath, isTestFake,
+  safeTestPrefix,
+  gitleaksFindings, scanPush, scanRange, question,
+};

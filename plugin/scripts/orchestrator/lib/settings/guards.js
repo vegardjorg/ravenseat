@@ -14,6 +14,7 @@
 'use strict';
 
 const { row, BASIC, offWeakens, rankWeakens, listLosesEntries } = require('./rowKit.js');
+const { safeTestPrefix } = require('../secretScan.js');
 
 /** The rows of this area, in the order they are shown. */
 const ROWS = Object.freeze([
@@ -79,6 +80,22 @@ const ROWS = Object.freeze([
       protects: 'A key a track committed being merged into the base branch, where its history keeps it.',
       whyNot: 'Once merged, the key is in the base branch\'s history; the push check only stops it from leaving the machine.',
       changes: 'Receive no longer scans the track\'s commits, and merge does not stop on a key.',
+    }),
+  // Friction (IN-11): this removes a stop that today needs the owner each time (a token-like value in a test of token
+  // handling stopped the merge until `merge --allow-secret`). On by default because the owner chose it; it only lets
+  // through values that start with this prefix in test paths, a real provider key behind the prefix still stops, and
+  // every pass is logged (a receive line and a `secret-test-fake` time log row). A shorter prefix lets more through.
+  row('secretScan.testPrefix', 'push', 'text', 'Prefix for fake secrets in tests',
+    'At receive, a secret hit whose value starts with this prefix in a test path (__tests__/, tests/, test/, fixtures/, ' +
+    '*.test.*, *.spec.*) does not stop the merge, unless a real provider key follows the prefix. Each one is named and ' +
+    'logged. Empty, or a prefix that is not a letter, two or more letters or digits and - or _ ("e", "fake"): off, every hit stops.', {
+      // Unsafe = not a letter, two or more letters or digits and - or _ (safeTestPrefix, the rule receive uses): receive
+      // treats such a value as off, so doctor names it rather than letting the owner think it works. The start of a
+      // provider token (`ghp_`, `xoxb-`, `glpat-`, `npm_`) is unsafe too (review round 2 L1, the same function).
+      weakens: (v) => typeof v === 'string' && v !== '' && !safeTestPrefix(v),
+      protects: 'A real key in a test file passing as a fake because a very short prefix matches it by chance.',
+      whyNot: 'A short prefix such as "e" or "eyJhb", or one without - or _, matches the start of many real values; receive treats it as off.',
+      changes: 'More test-path values pass at receive without the owner seeing them first (each is still logged).',
     }),
   row('secretScan.allowlist', 'guards', 'onoff', 'Keys in approved commands and .mcp.json',
     'Looks for keys (tokens, passwords) in the commands Claude Code has approved (.claude/settings*.json) and in the ' +

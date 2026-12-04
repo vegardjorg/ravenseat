@@ -22,7 +22,7 @@ import { notBuildingLines } from '../notBuilding.mjs';
 import { stopOnDrift, stopOnOwnerRows } from './evidence.mjs';
 import {
   catalogRulesFor, controlFileLines, outsideCliLines, receiveSecretScan, redOnBaseCheck, reviewNewNames, scopeNotesFor,
-  secretScanLines,
+  logSecretTestFakes, secretScanLines,
 } from './receiveChecks.mjs';
 
 const AT = require('./lib/logic/attempt.js');
@@ -300,6 +300,7 @@ export function receivePackage({
   // merge stops on it. Said here, where the receive output is read.
   const secretScan = receiveSecretScan(branch);
   for (const l of secretScanLines(id, secretScan)) console.log(l);
+  logSecretTestFakes(id, secretScan);
   // QA evidence: the EVIDENCE line (track-result.md first, otherwise the answer) and the warning when a task that needs it
   // (config().qa.evidenceLabels) has none. A warning, not a stop.
   const evidenceRead = L.parseEvidence(reportText) ?? L.parseEvidence(trackReply);
