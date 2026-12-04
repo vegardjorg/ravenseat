@@ -4,7 +4,7 @@
 // scripts/install.mjs (vendored install), so both install paths write the same project files.
 //
 // Usage:
-//   ravenseat setup [--dry] [--update | --overwrite] [--claude-md] [--settings] [--ci] [--data-folder <dir>] [--target <dir>]
+//   ravenseat setup [--dry] [--update | --overwrite] [--claude-md] [--settings] [--ci] [--data-folder <dir>] [--root .ravenseat] [--target <dir>]
 //   ravenseat setup --record [--dry] [--target <dir>]   only the setup record (step 7), nothing else (IN-13)
 //
 // First, the git prechecks (gitPrechecks): a missing repo, first commit or identity is named in one PRECHECK line that
@@ -17,6 +17,9 @@
 //      the project's files show (fillConfigFromProject), and --data-folder <dir> as its dataFolder (also used for
 //      .gitignore and setup-base in the same run). An existing one keeps every field the owner changed; projectName,
 //      the gates and the areas still on the example's values get the project's own (fillExampleFields).
+//   --root .ravenseat (IN-5, opt-in): steps 1 to 3 write into .ravenseat/ instead (.ravenseat/queue.config.json with
+//      dataFolder .ravenseat/data, .ravenseat/CLAUDE.queue.md, .ravenseat/queue/ for the docs), and step 5 writes
+//      @.ravenseat/CLAUDE.queue.md. lib/projectRoot.js configHome decides; an existing root config wins (setupHome).
 //   2. <plugin>/docs/*.md -> docs/queue/ (the mission template there is the project's own copy and may be edited).
 //   3. CLAUDE.queue.md (the queue's rules for Claude), when missing.
 //   2-3: an existing copy that still equals its base (nobody edited it) gets the plugin's new text, one line per file;
@@ -221,13 +224,44 @@ export function gitPrechecks(target) {
   };
 }
 
-/** The project copies setup manages, as [plugin file, project file]: docs/*.md to docs/queue/, then CLAUDE.queue.md. */
-export function copyPairs(target) {
+/**
+ * The project copies setup manages, as [plugin file, project file]: docs/*.md to the docs folder, then CLAUDE.queue.md.
+ * Where they go (docs/queue/ and the root, or .ravenseat/queue/ and .ravenseat/) is lib/projectRoot.js configHome's
+ * answer; `home` overrides it for a first --root run, when the folder's config is not written yet.
+ */
+export function copyPairs(target, home = require('./lib/projectRoot.js').configHome(target)) {
   const docs = fs.readdirSync(path.join(PLUGIN_ROOT, 'docs')).filter((f) => f.endsWith('.md')).sort();
   return [
-    ...docs.map((f) => [path.join(PLUGIN_ROOT, 'docs', f), path.join(target, 'docs', 'queue', f)]),
-    [path.join(PLUGIN_ROOT, 'CLAUDE.queue.md'), path.join(target, 'CLAUDE.queue.md')],
+    ...docs.map((f) => [path.join(PLUGIN_ROOT, 'docs', f), path.join(home.docsDir, f)]),
+    [path.join(PLUGIN_ROOT, 'CLAUDE.queue.md'), home.rulesFile],
   ];
+}
+
+/** The CLAUDE.md lines that import the rules: the root layout's and the folder layout's (IN-5). */
+export const IMPORT_LINES = ['@CLAUDE.queue.md', '@.ravenseat/CLAUDE.queue.md'];
+
+/**
+ * IN-5 item 6: the layout this setup run writes. Without --root it is configHome's (an existing folder layout stays a
+ * folder layout); --root .ravenseat on a project with no config yet gives the folder layout's paths before its config
+ * exists. An existing root config always wins (an existing project never moves), and a note says so.
+ * Friction: opt-in, nothing changes for existing projects; costs 0 tokens.
+ * @param {string} t  the project's main tree
+ * @param {string|undefined} root  the --root value
+ * @param {string[]} notes  setup's notes
+ */
+export function setupHome(t, root, notes) {
+  const PR = require('./lib/projectRoot.js');
+  const home = PR.configHome(t);
+  if (root == null) return home;
+  if (String(root).replace(/[\\/]+$/, '').replace(/^\.[\\/]/, '') !== PR.ROOT_FOLDER)
+    throw new Error(`setup: --root takes ${PR.ROOT_FOLDER} (the one folder the queue looks in), not "${root}"`);
+  if (home.layout === 'root' && home.exists) {
+    notes.push('--root not used: queue.config.json already lies at the project root (it wins; move it by hand to change the layout)');
+    return home;
+  }
+  // No config yet, or one in the folder already: the folder layout's paths, the same rule configHome uses.
+  const dir = path.join(t, PR.ROOT_FOLDER);
+  return { ...home, layout: 'folder', dir, configFile: path.join(dir, 'queue.config.json'), rulesFile: path.join(dir, 'CLAUDE.queue.md'), docsDir: path.join(dir, 'queue') };
 }
 
 /**
@@ -297,9 +331,13 @@ export function setupProject(o) {
   // --data-folder (IN-2b): only for a new queue.config.json, which gets it as dataFolder (and the time log in it). It is
   // used for setup-base and .gitignore in this same run, also with --dry, when the file is not written yet.
   // Friction: none; it is a setup flag, not a setting (dataFolder itself is the setting, and its row exists).
-  const configTo = path.join(t, 'queue.config.json');
+  // Where the files go (IN-5 item 6): the root, or the opt-in .ravenseat/ folder (setupHome, through configHome).
+  const home = setupHome(t, o.root, log.notes);
+  const configTo = home.configFile;
   const configIsNew = !fs.existsSync(configTo);
   let dataFolder = null;
+  // The folder layout keeps the data in it too (dataFolder .ravenseat/data), unless --data-folder says otherwise.
+  if (home.layout === 'folder' && configIsNew && o.dataFolder == null) dataFolder = `${path.basename(home.dir)}/data`;
   if (o.dataFolder != null) {
     const p = projectPath(o.dataFolder);
     if (!p) throw new Error(`setup: --data-folder "${o.dataFolder}" is not a folder inside the project`);
@@ -401,7 +439,7 @@ export function setupProject(o) {
     const k = require('./lib/queueConfig.js').config({ root: t });
     return dataFolder ? { ...k, dataFolder, timeLog: `${dataFolder}/times.jsonl` } : k;
   };
-  for (const [from, to] of copyPairs(t)) copy(from, to);
+  for (const [from, to] of copyPairs(t, home)) copy(from, to);
 
   // 4: .gitignore: the fixed lines, the configured dataFolder and timeLog, the share pattern and the private paths
   // (requiredIgnores, through gitignoreEdit, which also takes out a line share on makes wrong).
@@ -409,9 +447,12 @@ export function setupProject(o) {
 
   // 5: CLAUDE.md import line. --claude-md local (IN-2b) writes it to CLAUDE.local.md instead, for someone who keeps
   // Ravenseat out of the shared files; either file counts as importing. A setup flag, not a setting.
+  // The line points at the rules file where configHome puts it: @CLAUDE.queue.md, or @.ravenseat/CLAUDE.queue.md
+  // (Claude Code resolves it relative to CLAUDE.md). Either line counts as importing.
+  const importLine = `@${rel(home.rulesFile)}`;
   const imports = (name) => {
     const f = path.join(t, name);
-    return fs.existsSync(f) && fs.readFileSync(f, 'utf8').split(/\r?\n/).some((l) => l.trim() === '@CLAUDE.queue.md');
+    return fs.existsSync(f) && fs.readFileSync(f, 'utf8').split(/\r?\n/).some((l) => IMPORT_LINES.includes(l.trim()));
   };
   const importer = ['CLAUDE.md', 'CLAUDE.local.md'].find(imports);
   if (importer) log.notes.push(`${importer}: already imports CLAUDE.queue.md`);
@@ -419,8 +460,8 @@ export function setupProject(o) {
     const name = o.claudeMd === 'local' ? 'CLAUDE.local.md' : 'CLAUDE.md';
     const claudeMd = path.join(t, name);
     const old = fs.existsSync(claudeMd) ? fs.readFileSync(claudeMd, 'utf8') : '';
-    write(claudeMd, `${old}${old && !old.endsWith('\n') ? '\n' : ''}${old ? '\n' : ''}@CLAUDE.queue.md\n`);
-    log.notes.push(`${name}: added @CLAUDE.queue.md${o.claudeMd === 'local' ? ' (a personal file: setup does not add it to .gitignore)' : ''}`);
+    write(claudeMd, `${old}${old && !old.endsWith('\n') ? '\n' : ''}${old ? '\n' : ''}${importLine}\n`);
+    log.notes.push(`${name}: added ${importLine}${o.claudeMd === 'local' ? ' (a personal file: setup does not add it to .gitignore)' : ''}`);
   } else log.notes.push('CLAUDE.md: does not import CLAUDE.queue.md (run again with --claude-md, or --claude-md local for CLAUDE.local.md, or add the line yourself)');
 
   // 6: settings. Plain --settings respects a local choice (IN-13, settingsChoice): it then writes the personal file as
@@ -954,13 +995,21 @@ if (isMain) {
     console.error('setup: --data-folder needs a folder inside the project, e.g. --data-folder .ravenseat/data');
     process.exit(2);
   }
+  // --root .ravenseat (IN-5): the one-folder layout for a project with no config yet (setupHome).
+  const r = args.indexOf('--root');
+  const root = r >= 0 ? args[r + 1] : undefined;
+  if (r >= 0 && (!root || root.startsWith('--'))) {
+    console.error(`setup: --root needs the folder name, --root ${PR.ROOT_FOLDER}`);
+    process.exit(2);
+  }
   // The repo's visibility, so the share tip is given only in a private repo: asked once a day (cached in the data
   // folder, lib/repoVisibility.js), with a short time limit; another host or no network is unknown, and no tip.
   if (!flags.has('--dry')) {
     try {
       const RV = require('./lib/repoVisibility.js');
       const k = require('./lib/queueConfig.js').config({ root: target });
-      if (k.share?.queueData !== true) await RV.current({ folder: path.dirname(setupRecordFile(target, fs.existsSync(path.join(target, 'queue.config.json')) ? undefined : dataFolder)), remoteUrl: RV.remoteUrlOf(target, k.remote) });
+      const firstData = dataFolder ?? (root != null ? `${PR.ROOT_FOLDER}/data` : undefined);
+      if (k.share?.queueData !== true) await RV.current({ folder: path.dirname(setupRecordFile(target, PR.configHome(target).exists ? undefined : firstData)), remoteUrl: RV.remoteUrlOf(target, k.remote) });
     } catch {
       // error-ignored: without an answer there is simply no share tip
     }
@@ -970,6 +1019,7 @@ if (isMain) {
     log = setupProject({
       target,
       dataFolder,
+      root,
       dry: flags.has('--dry'),
       overwrite: flags.has('--overwrite'),
       update: flags.has('--update'),

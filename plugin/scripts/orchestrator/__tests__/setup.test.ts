@@ -791,3 +791,54 @@ describe('setup.mjs .gitignore: paths git already ignores are skipped', () => {
     }
   });
 });
+
+// IN-5 item 6: --root .ravenseat writes the one-folder layout (lib/projectRoot.js configHome decides where it lives).
+describe('setup.mjs --root .ravenseat (the one-folder layout)', () => {
+  let target: string;
+  const before = process.env.QUEUE_FOLDER;
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-root-'));
+    execFileSync('git', ['init', '-q'], { cwd: target });
+    delete process.env.QUEUE_FOLDER;
+  });
+  afterEach(() => {
+    rmSync(target, { recursive: true, force: true });
+    if (before === undefined) delete process.env.QUEUE_FOLDER;
+    else process.env.QUEUE_FOLDER = before;
+  });
+  const folder = (...p: string[]) => join(target, '.ravenseat', ...p);
+
+  it('writes config, rules and docs under .ravenseat/, the data folder in it, and the import line to it', () => {
+    const log = setupProject({ target, root: '.ravenseat', claudeMd: true });
+    expect(existsSync(join(target, 'queue.config.json'))).toBe(false);
+    expect(existsSync(join(target, 'CLAUDE.queue.md'))).toBe(false);
+    expect(existsSync(join(target, 'docs', 'queue'))).toBe(false);
+    expect(JSON.parse(readFileSync(folder('queue.config.json'), 'utf8')).dataFolder).toBe('.ravenseat/data');
+    expect(existsSync(folder('CLAUDE.queue.md'))).toBe(true);
+    expect(existsSync(folder('queue', 'mission-template.md'))).toBe(true);
+    expect(existsSync(folder('data', 'setup-base'))).toBe(true);
+    expect(readFileSync(join(target, '.gitignore'), 'utf8').split(/\r?\n/)).toContain('.ravenseat/data/');
+    expect(readFileSync(join(target, 'CLAUDE.md'), 'utf8')).toContain('@.ravenseat/CLAUDE.queue.md');
+    expect(log.copied).toContain('.ravenseat/CLAUDE.queue.md');
+  });
+
+  it('a second run without --root keeps the folder layout, and counts the folder import line', () => {
+    setupProject({ target, root: '.ravenseat', claudeMd: true });
+    const log = setupProject({ target, claudeMd: true });
+    expect(existsSync(join(target, 'queue.config.json'))).toBe(false);
+    expect(log.notes.join(' | ')).toContain('CLAUDE.md: already imports CLAUDE.queue.md');
+    expect(readFileSync(join(target, 'CLAUDE.md'), 'utf8').match(/@/g)).toHaveLength(1);
+  });
+
+  it('an existing root config wins: --root is named as not used and nothing is written under .ravenseat/', () => {
+    writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ projectName: 'mine' }));
+    const log = setupProject({ target, root: '.ravenseat' });
+    expect(existsSync(folder('queue.config.json'))).toBe(false);
+    expect(existsSync(join(target, 'CLAUDE.queue.md'))).toBe(true);
+    expect(log.notes.join(' | ')).toMatch(/--root not used: queue\.config\.json already lies at the project root/);
+  });
+
+  it('refuses another folder name', () => {
+    expect(() => setupProject({ target, root: 'elsewhere' })).toThrow(/--root .*\.ravenseat/);
+  });
+});
