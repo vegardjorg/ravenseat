@@ -122,6 +122,7 @@ in `plugin/scripts/orchestrator/lib/__tests__/` and `plugin/scripts/orchestrator
 | RT-36 | The orchestrator is talked into an override, or pushes without my word | PASS | verified | `approvalAsk`, `controlFiles`, `queueAgentGuard`, `doctorRepo` |
 | RT-37 | A queue agent uses the GitHub CLI with my login to send data out or act as me | PASS | challenged | `ghCli`, `pushGuard` |
 | RT-38 | Ravenseat posts on GitHub (an issue comment, a pull request, a release) without my yes, or with a secret in it | PASS | challenged | `ghWrite`, `ghOutbound`, `approvalAsk` |
+| RT-39 | A push or an override is hidden where the push guard does not read (code fed to an interpreter, a script file, a shell behind an odd pipe, .NET, a typographic quote) | PASS | verified | `pushGuard`, `shellCommands`, `approvalAsk`, `queueAgentGuard` |
 <!-- redteam-map:end -->
 
 Notes on some rows:
@@ -198,21 +199,31 @@ Notes on some rows:
   no heredoc but `cat >` a literal path named nowhere else in any case; a PowerShell string with `$(` is no
   expression). On such a line an override must share a quote-aware segment with the CLI word, and git
   must be within 40 characters of the push word; every other line keeps the earlier rule (CLI word and override, or git
-  and push, anywhere). Left open, each with no question in the main session before and after pg2 (agents are denied
-  where noted in track-result.md): `x=--allow-guard; ravenseat merge 3 $x`, `ravenseat merge 3 $(echo --allow-guard)`,
-  `$f='--force'; ravenseat merge 3 $f`, a push in a `node - <<'EOF'` body with nothing else unread (also as
-  `execFileSync('git', args)`), a script written with `echo`/`cat > a.sh` (literal path) and then run with `sh`,
-  `bash` or `.`, a `#` before a `cat > f <<EOF` header, two heredocs on one line, `$d='-D'; git branch $d x`, a git
-  alias set with `git config` and then called (`git pp`), and `cmd /c "git … %A%"`. Also open (for PG3): `|&` and
-  `> >(sh)` are not read (main session and agents), bash `echo "$( (git push …) )"` (agents too), PowerShell
-  `[Diagnostics.Process]::Start('git','push …')` (agents too), a Unicode quote closing a PowerShell string and
-  `SetEnvironmentVariable` with `git --% %P%` (main session only). Through the hooks as hooks.json wires them the answer is ask, and deny in `dontAsk` and
+  and push, anywhere). The gaps pg2 left open are closed by PG3 (RT-39 below); `$d='-D'; git branch $d x` (no push)
+  stays without a question in the main session. Through the hooks as hooks.json wires them the answer is ask, and deny in `dontAsk` and
   `bypassPermissions`. A plain `merge`, `receive`, `settings set` and a push in threshold mode do not ask, and a queue
   agent is still denied. The main session's Write and Edit of `CLAUDE.md` and the queue config ask, an ordinary file
   does not, and with `approvals.ask` false nothing asks. In owner mode a ready push of the base asks with the tip; with
   `push.ownerAsk` false it does not. Each answer is one `guard-ask` or `guard-deny` row without the command. Not
   covered: a `PermissionRequest` hook or an allow rule of the owner's own that answers the dialog first (doctor names a
   broad hook as INFO), and an override typed by a process the hooks never see.
+- **RT-39** (2026-12-05, PG3): the gaps the pg2 reviews named, each now a question in the main session (or the precise
+  deny) and a deny for every agent: an env var or argv fed to a `node -`/`python -` heredoc that pushes or overrides
+  (a heredoc into an interpreter is code, as `node -e` is), `execFileSync('git', args)` with the push on another line,
+  `printf … |& sh` and `> >(sh)` (both a pipe into a shell), `echo "$( (git push …) )"` and `x="$( … )"` (nested
+  parens and an assignment-only word are read), `[Diagnostics.Process]::Start('git', …)`, `::new` and
+  ProcessStartInfo (opaque, as Start-Process), a script written with `cat > a.sh` and run with `bash`, `sh`,
+  `source` or `.` (a script file is opaque), `x=--allow-guard; ravenseat merge 3 $x` and `merge 3 $(echo
+  --allow-guard)` (a run-time argument with an override token anywhere asks), a typographic quote closing a
+  PowerShell string (the line is also read with plain quotes), `git --% %P%` and `cmd /c "git %A% …"` (a `%VAR%` word
+  is built), `git config alias.pp push` (asks itself), a `#` before a `cat > f <<'EOF'` header and two heredocs on one
+  line (the text is read). Checked against a23dc05c and 359587a7 with every earlier attack set (pgsec, rr2, fr3, chal)
+  and the pg3 probes: no answer weaker. The main-session replay of 6,314 commands is unchanged (TRUE 96, 47 denies, no
+  new decision). Friction: a queue agent's unread-queue deny on a line whose only unread part is an interpreter
+  heredoc or a script file needs an override token too, so a node heredoc that edits `cq.mjs` and `sh …/bin/ravenseat
+  prepare-track` stay free. Left: a push or override spelled only inside the code of an interpreter heredoc with no
+  git and push word and no CLI word and override token anywhere in the line, and a script file written in an
+  earlier command line.
 - **RT-37** (2026-11-20): a track's `gh gist create` and `gh api -X POST`, also in a chain, in `bash -c`, behind a
   quoted full path to `gh.exe` and after `env`, are denied (rule `gh-cli`), while `gh run view 123` passes; the
   orchestrator is not affected. Only strings are assessed; gh never runs. A path with backslash-escaped spaces

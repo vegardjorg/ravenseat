@@ -31,6 +31,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The mission header, `catalog show`/`check` and doctor's catalog row name the docs folder of the layout in use instead of a fixed `docs/queue/` (IN-5 review).**
 
 ### Hardened
+- **The push guard now asks the main session, and denies agents, when a push or override hides in a heredoc into node or python, a script file run with bash, source or `.`, `|& sh`, `> >(sh)`, a nested `$( )`, .NET `Process::Start`, a typographic quote, a `%VAR%` word, a push alias or a run-time merge argument (PG3).**
 - **The push guard asks the main session less often for nothing on lines it reads in full (git near the push word, an override in the queue command's segment) and for PowerShell `$var` statements; any other line asks as before, and agents are unchanged (pg2).**
 - **A real provider key behind the test prefix (`fake-` and a cloud access key, a GitHub or chat bot token), a JWT without the prefix in its payload or with a real one glued on, a real key on the same line as a fake (also after `&`, `=` or `:`), or an unsafe or provider-looking prefix (`e`, `fake`, `ghp_`), still stops the merge (IN-11).**
 - **The generic and URI rules judge every match on a line, not only the first, so a real password after a rejected word or reference is caught, next to a test fake too (IN-11).**
