@@ -400,7 +400,9 @@ function assessNetwork(command, context) {
       // A variable as the command word with an address after it: the program is not known, the address is.
       else if (/^[$@]/.test(t[i0]) && t.slice(i0 + 1).some((x) => /^['"]?[a-z][a-z0-9+.-]*:\/\//i.test(x)))
         findings.push({ decision: 'deny', rule: 'network-variable', reason: `${c.opaque}, with an address after it. ${NETWORK_REASON}` });
-      continue;
+      // pg3 fix round 1 (H3): the parts pg3 made opaque (a heredoc, here-string or pipe into an interpreter, a script
+      // file) still have their command word and arguments: the package checks below run on them as before.
+      if (!/runs its (text|input) as code|runs the script file|runs a script file/.test(c.opaque)) continue;
     }
     if (writesNodeModules(t, i0)) {
       findings.push({ decision: 'deny', rule: 'node-modules', reason: `\`${t.slice(i0, i0 + 2).join(' ')}\`: ${NODE_MODULES_REASON}` });
@@ -664,6 +666,18 @@ const queueShaped = (command) => QUEUE_SHAPED.test(command);
  */
 const SCRIPT_OR_CODE = /^a heredoc into |runs the script file|runs a script file/;
 const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(?:set-)?by\b/i;
+
+/**
+ * pg3 fix round 1 (H4): the line with git's message and pattern values (`-m "fix the push guard"`, `--grep=push`)
+ * replaced, for the push shape test when only SCRIPT_OR_CODE parts are unread. A value with `$`, a backtick or a nested
+ * quote is kept (it may run something).
+ */
+function withoutMessages(command) {
+  return String(command).replace(
+    /(\s(?:-a?m|--message|--grep)(?:=|\s+))("[^"$`]*"|'[^']*'|[^\s'"$`;&|<>()]+)(?=\s|$|[;&|)])/g,
+    '$1MSG',
+  );
+}
 
 /**
  * Assess one command.
@@ -935,7 +949,11 @@ function assess(command, context = {}) {
           return PUSH_WORD.test(view) && (view === command ? hiddenProgram : SC.commandList(view, 0, readOpts).commands.some((c) => c.built));
         })()
       : hiddenProgram && PUSH_WORD.test(command);
-    if ((narrow ? mainPushShaped(command, read, heredocCode(command)) : pushShaped(command)) || hiddenPush) {
+    // pg3 fix round 1 (H4): when only a script file or a heredoc into an interpreter is unread, a commit message or a
+    // --grep pattern naming push is no push.
+    const soft = unread.every((x) => SCRIPT_OR_CODE.test(x));
+    const shapeText = soft ? withoutMessages(command) : command;
+    if ((narrow ? mainPushShaped(shapeText, read, heredocCode(shapeText)) : pushShaped(shapeText)) || hiddenPush) {
       if (unreadAsk) findings.push(
         agentRules
           ? {

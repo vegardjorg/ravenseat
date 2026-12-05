@@ -1089,6 +1089,9 @@ describe('pg3 fix round 1: the review probes', () => {
     const c = `pwsh -File scripts/check.ps1; ${G} commit -m "${P} guard"`;
     expect(answer(c, PS), c).toBe(null);
     expect(answer(c, GP), `agent: ${c}`).toBe(null);
+    // The agent corpus: conflict markers in a quoted awk pattern are no here-string.
+    const k = `cd orchestrator && grep -n "^<<<<<<<" queue.mjs; awk '/^<<<<<<</,/^>>>>>>>/' queue.mjs; ${R} show 3`;
+    expect(answer(k, TRACK), `agent: ${k}`).toBe(null);
   });
   it('M5: a backslash delimiter, a here-string and a pipe into node are code too', () => {
     const ex = "require('child_process').execSync(process.env.C)";
