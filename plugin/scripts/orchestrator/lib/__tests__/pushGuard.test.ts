@@ -1596,7 +1596,8 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
       expect(answer(c, RELAXED), c).toBe('deny queue-command');
   });
   it('FR-6: the unread-queue deny names the way out', () => {
-    const a = assess(`$P ${R} show; ${R} show`, { ...STD, ...TRACK });
+    // The unread part in its own segment (a `$` in the queue call itself is denied first, fix round 2).
+    const a = assess(`$P x; ${R} show`, { ...STD, ...TRACK });
     expect(`${a?.decision} ${a?.rule}`).toBe('deny unread-queue');
     expect(a?.reason).toContain('use the Edit or Write tool, or a script file in your scratchpad');
     expect(a?.reason).toContain(`Run ${R} directly`);
@@ -1653,6 +1654,39 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
       expect(answer(c, RELAXED), `relaxed: ${c}`).toBe('deny queue-command');
     }
     expect(answer(`${R} finding x --by track`)).toBeNull();
+  });
+  // fix round 2: a queue call the guard cannot read word for word is denied (built at run time).
+  const DQ = String.fromCharCode(34);
+  const q = (w: string) => `${SQ}${w}${SQ}`;
+  const pieces = (w: string) => `(${q(w.slice(0, 2))}+${q(w.slice(2))})`; // ('se'+'t')
+  it('fix round 2 item 1: a bracket, $, a backtick or a script block in a queue call is denied (PowerShell evaluates it)', () => {
+    const PSX = { ...TRACK, tool: 'PowerShell' };
+    const cases = [
+      `${R} settings ${pieces('set')} guards.unreadCommand off`,
+      `${R} doctor ${pieces('--fix')}`,
+      `${R} add x ${pieces('--approved')}`,
+      `${R} settings @(${q('set')}) x y`,
+      `${R} settings ${DL}(${q('set')}) x y`,
+      `${R} settings ${DL}s x y`,
+      `${R} settings { ${q('set')} } x y`,
+      `${R} show ${DQ}x${BS}${DQ} ${pieces('set')}`, // PowerShell: the backslash does not escape the quote
+      `${R} show ${DQ}${DL}(x)${DQ}`,
+      `${R} show ${BT}(x)`,
+    ];
+    for (const c of cases)
+      for (const ctx of [TRACK, PSX, RELAXED]) expect(answer(c, ctx) ?? 'allowed', c).toBe('deny queue-command');
+    // Quoted text and other segments stay free.
+    for (const c of [
+      `${R} finding --text ${DQ}see (x) {y}${DQ}`,
+      `${R} finding --text ${q('a (b) $c')}`,
+      `cd ${DQ}${DL}WT${DQ} && ${R} show`,
+      `git log -1 ${DQ}(x)${DQ}; ${R} show`,
+    ])
+      expect(answer(c), c).toBeNull();
+  });
+  it('fix round 2 item 2: the stop-parsing token --% in a queue call is denied', () => {
+    for (const c of [`${R} --% merge T-1`, `${R} show --% merge T-1`, `node /c/r/queue.mjs --% merge T-1`])
+      for (const ctx of [TRACK, RELAXED]) expect(answer(c, ctx) ?? 'allowed', c).toBe('deny queue-command');
   });
   it('the deny reason lists the read-only commands', () => {
     const a = assess(`${R} merge T-1`, { ...STD, ...TRACK });

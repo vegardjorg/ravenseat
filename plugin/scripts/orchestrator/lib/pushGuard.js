@@ -958,6 +958,66 @@ const QUEUE_SHAPED = new RegExp(
   'i',
 );
 const queueShaped = (command) => QUEUE_SHAPED.test(command);
+
+/**
+ * fr678 fix round 2: the segments of a line, split on ; & | and newlines outside quotes (not on brackets, as
+ * lib/shellCommands.js segments does), each as written (raw) and with its quoted text taken out (bare): single-quoted
+ * text whole, double-quoted text except `$` and a backtick, which both shells expand there. `escapes`: a backslash in
+ * double quotes escapes the next character (bash) or not (PowerShell, where `"x\"` ends the string).
+ */
+function plainSegments(command, escapes) {
+  const s = String(command ?? '');
+  const out = [];
+  let raw = '';
+  let bare = '';
+  let quote = null;
+  const cut = () => {
+    if (raw.trim()) out.push({ raw, bare });
+    raw = '';
+    bare = '';
+  };
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote === "'") {
+      raw += ch;
+      if (ch === "'") quote = null;
+    } else if (quote === '"') {
+      raw += ch;
+      if (escapes && ch === '\\' && i + 1 < s.length) raw += s[++i];
+      else if (ch === '"') quote = null;
+      else if (ch === '$' || ch === '`') bare += ch;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      raw += ch;
+    } else if (/[;&|\n]/.test(ch)) cut();
+    else {
+      raw += ch;
+      bare += ch;
+    }
+  }
+  cut();
+  return out;
+}
+
+/**
+ * fr678 fix round 2 (re-review H1, H2): a queue call the guard cannot read word for word, as the text that hides it, or
+ * null. The reading (lib/shellCommands.js) ends a segment at a bracket, so PowerShell's `ravenseat settings ('se'+'t')`
+ * read as `settings` with no arguments; and PowerShell's stop-parsing token `--%` hands the rest to the program
+ * unread. So in a segment that names the queue CLI: a bracket, `$`, a backtick, a brace or `--%` outside single quotes
+ * (in double quotes only `$` and a backtick) is denied, read both with and without backslash escapes. A heredoc body
+ * that goes into a plain file is no call (withoutReaderHeredocs). Friction: `$VAR` and `(…)` in a queue call's own
+ * words outside single quotes; other segments of the line are not looked at. No setting: it only closes a bypass.
+ */
+function queueCallUnread(command) {
+  const view = withoutReaderHeredocs(command);
+  for (const escapes of [true, false])
+    for (const seg of plainSegments(view, escapes)) {
+      if (!QUEUE_SHAPED.test(seg.raw)) continue;
+      const hit = /--%|\$\(|@\(|[()$`{}]/.exec(seg.bare);
+      if (hit) return hit[0];
+    }
+  return null;
+}
 /**
  * pg3: a heredoc into an interpreter (`node - <<'EOF'`) and a script file run by a shell (`bash a.sh`, `source a.sh`,
  * `. ./a.sh`, `pwsh -File`) are parts the reading cannot follow, but a queue agent edits files that name the CLI that
@@ -1047,6 +1107,16 @@ function assess(command, context = {}) {
   const unread = [...read.unsure];
   // A queue agent's `ravenseat add` is judged by the branch where it runs: a line that moves or repoints it first is not that branch.
   let moved = /\bQUEUE_[A-Z_]+\s*=/.test(command);
+  if (guarded && read.commands.some((c) => SC.queueCall(c.t, c.i0))) {
+    const hidden = queueCallUnread(command);
+    if (hidden)
+      findings.push({
+        decision: 'deny', rule: 'queue-command',
+        reason:
+          `A queue agent writes a ${NAMES.CLI_NAME} call word for word: \`${hidden}\` in it is evaluated by the shell, so the ` +
+          'guard cannot read the call. Write the words plainly (text in single quotes is fine).',
+      });
+  }
   for (const c of read.commands) {
     const { t, i0 } = c;
     if (c.opaque) unread.push(c.opaque);
