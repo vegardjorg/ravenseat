@@ -306,6 +306,10 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
     expect(e({ kind: 'quick', exit: 1, failingFiles: [T] })).not.toHaveProperty('failing_files');
     expect(delta({ exit: 1, failingFiles: [T] })).not.toHaveProperty('failing_files');
     expect(full({ exit: 1, failingFiles: [] })).not.toHaveProperty('failing_files');
+    // dp1 r2 #1: at the cap of 200 all are kept; one over keeps none (a cut list would let deltaPlan miss a file).
+    const files = (n: number) => Array.from({ length: n }, (_, i) => `x/f${i}.test.ts`);
+    expect(full({ exit: 1, failingFiles: files(200) }).failing_files).toHaveLength(200);
+    expect(full({ exit: 1, failingFiles: files(201) })).not.toHaveProperty('failing_files');
   });
 
   it('a red base counts when every failing test file of it changed since and the delta run is green (dp1 r1 #8)', () => {

@@ -213,8 +213,10 @@ function entry(r) {
     failed: commandList(r.failed),
   });
   // dp1 r1 #8: a red full run's failing test files (lib/deltaClass.js failingTestFiles), when its output accounted for
-  // every failure; a delta run may then fix exactly those (deltaPlan).
-  if (r.kind === 'full' && !e.ok && commandList(r.failingFiles).length) e.failing_files = commandList(r.failingFiles).slice(0, 200);
+  // every failure; a delta run may then fix exactly those (deltaPlan). dp1 r2 #1: more than 200 keeps none (a cut list
+  // would let deltaPlan miss a failing file), so the red base is refused.
+  const failingFiles = commandList(r.failingFiles);
+  if (r.kind === 'full' && !e.ok && failingFiles.length && failingFiles.length <= 200) e.failing_files = failingFiles;
   if (r.kind === 'delta') {
     e.base = r.base;
     e.clean_after = r.cleanAfter === true;
