@@ -576,6 +576,11 @@ describe('guards.agentPackages (packages an agent may npx)', () => {
     expect(agentPackagesOf('cowsay')).toEqual({ names: [], bad: ['cowsay'] });
     expect(decision('npx Cowsay', { ...none, agentPackages: ['Cowsay'] })).toBe('deny');
   });
+  it('item 5: the npx-unknown finding names the package for the guard log, never the command', () => {
+    expect(assess('npx -y eslint@9 --fix x.js', { ...STD, ...none })?.package).toBe('eslint');
+    expect(assess('npx cowsay', { ...STD, ...none, agentNetwork: 'ask' })?.package).toBe('cowsay');
+    expect(assess('npx ./local.js', { ...STD, ...none })?.package).toBeUndefined();
+  });
 });
 
 // tc1 items 4, 6 and 7: where the hook looks a package up (lib/pushGuard.js knownPackageIn, npxDir), and the hook end

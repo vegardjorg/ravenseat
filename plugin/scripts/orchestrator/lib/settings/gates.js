@@ -406,6 +406,13 @@ const ROWS = Object.freeze([
     'ravenseat doctor gives one INFO row for active gate guards in the registry with no red fixture: a test file that ' +
     'is red without the guard, named with ravenseat guards fixture <G-n> <path>. Doctor only checks that the file ' +
     'exists and never runs it. On by default, since it stops nothing. Off: no row, and no guard is weaker.'),
+  // tc1 item 5 (lib/guardLog.js packageSuggestions). Friction: none; doctor reads the time log it already reads (0
+  // tokens) and never installs anything. 3 by default: one or two asks are a one-off reach for a tool, three in a week
+  // (the same number as guards.askRepeatHint) is a habit worth one install. 0 = off, and no guard is weaker.
+  row('learning.packageSuggestAt', 'learning', 'integer', 'Suggest a package agents keep asking for',
+    'ravenseat doctor gives one INFO line for a package queue agents tried to run with npx this many times in the last ' +
+    '7 days although the project does not have it (the push guard\'s npx-unknown rows), with the install command to ' +
+    'consider, e.g. npm i -D eslint. A suggestion only: nothing is installed. 3 by default; 0 = off.'),
 ]);
 
 module.exports = { ROWS };

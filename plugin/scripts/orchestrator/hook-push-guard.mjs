@@ -336,7 +336,8 @@ process.stdin.on('end', () => {
       if (heavyNote) process.stdout.write(JSON.stringify(HK.context('PreToolUse', heavyNote)));
       process.exit(0);
     };
-    const answerWith = (decision, reason, rule, guard = 'push') => {
+    // pkg: the npm name of an npx-unknown decision (tc1 item 5), for the guard log row; never command text.
+    const answerWith = (decision, reason, rule, guard = 'push', pkg = null) => {
       // FL-9 (lib/guardLog.js askHint, guards.askRepeatHint): the Nth ask of the same pattern in this session gets one
       // more line with the smallest fix. It only adds text; the answer stays an ask.
       if (decision === 'ask') {
@@ -354,7 +355,7 @@ process.stdin.on('end', () => {
       if (heavyNote) out.hookSpecificOutput.additionalContext = heavyNote;
       process.stdout.write(JSON.stringify(out));
       try {
-        require('./lib/guardLog.js').recordHook({ guard, rule, decision, input: p }, { cfg: k });
+        require('./lib/guardLog.js').recordHook({ guard, rule, decision, input: p, pkg }, { cfg: k });
       } catch {
         // error-ignored: the decision is written; the row is measurement only
       }
@@ -481,7 +482,7 @@ process.stdin.on('end', () => {
     // An approval ask (lib/approvalAsk.js) is a deny in dontAsk and bypassPermissions, where no one sees the dialog.
     const final = require('./lib/approvalAsk.js').forMode(answer, p.permissionMode);
 
-    answerWith(final.decision, `push-guard: ${final.reason}`, final.rule ?? 'other');
+    answerWith(final.decision, `push-guard: ${final.reason}`, final.rule ?? 'other', 'push', final.package ?? null);
   } catch (e) {
     failSafe(input, e);
   }

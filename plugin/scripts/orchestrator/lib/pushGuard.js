@@ -506,7 +506,10 @@ function assessNetwork(command, context) {
     if (unknown.length > 0) {
       // deny under guards.agentNetwork deny (tc1, owner 05.12; it was a question before); assess turns it into a
       // question under ask and drops it under off, like every other network finding.
+      // package: the first unknown npm name, for the guard log's request counter (tc1 item 5; guardLog.row checks it).
+      const pkg = unknown.map(packageName).find(Boolean);
       findings.push({
+        ...(pkg ? { package: pkg } : {}),
         decision: 'deny', rule: 'npx-unknown',
         reason: `\`${t[i0]}\` fetches a package that is not in package.json (${unknown.join(', ')}). ${NPX_UNKNOWN_REASON}`,
       });

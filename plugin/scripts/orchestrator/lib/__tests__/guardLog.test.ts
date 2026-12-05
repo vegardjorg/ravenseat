@@ -277,3 +277,31 @@ describe('the repeat hint on a guard ask (FL-9)', () => {
     expect(call('s2').permissionDecisionReason).not.toMatch(/times this session/);
   });
 });
+
+// tc1 item 5: the npx-unknown row names the package (an npm name only), and doctor suggests an install from N asks.
+describe('a package agents keep asking for (learning.packageSuggestAt)', () => {
+  const ask = (pkg: unknown, rule = 'npx-unknown') => GL.row({ guard: 'push', rule, decision: 'deny', agentType: 'track', pkg, now: NOW });
+  it('the row carries the package name only on npx-unknown, and only a valid npm name', () => {
+    expect(ask('eslint').package).toBe('eslint');
+    expect(ask('@scope/tool').package).toBe('@scope/tool');
+    for (const bad of ['npx eslint --fix x.js', 'Eslint', 'a;b', '$(id)', 7, ''])
+      expect(ask(bad).package, String(bad)).toBeUndefined();
+    expect(ask('eslint', 'network-call').package).toBeUndefined();
+  });
+  it('counts asks per package in the window from N on, most first; 0 is off', () => {
+    const old = { ...ask('prettier'), time: '2026-11-01T00:00:00Z' };
+    const rows = [ask('eslint'), ask('eslint'), ask('eslint'), ask('eslint'), ask('cowsay'), ask('cowsay'), ask('cowsay'), old, old, old, ask('tsx')];
+    const from = Date.parse('2026-11-10T00:00:00Z');
+    expect(GL.packageSuggestions(rows, { from, min: 3 })).toEqual([{ name: 'eslint', count: 4 }, { name: 'cowsay', count: 3 }]);
+    expect(GL.packageSuggestions(rows, { from, min: 0 })).toEqual([]);
+    expect(GL.packageSuggestAt({})).toBe(3);
+    expect(GL.packageSuggestAt({ learning: { packageSuggestAt: 0 } })).toBe(0);
+    expect(GL.packageSuggestAt({ learning: { packageSuggestAt: 'x' } })).toBe(0);
+  });
+  it('doctor\'s line suggests the install command and installs nothing', () => {
+    const t = GL.packageSuggestionText({ name: 'eslint', count: 4 }, 7);
+    expect(t).toMatch(/agents asked for eslint 4 times in the last 7 days/);
+    expect(t).toContain('`npm i -D eslint`');
+    expect(GL.packageSuggestionText({ name: 'x; rm -rf', count: 3 }, 7)).not.toContain('rm');
+  });
+});

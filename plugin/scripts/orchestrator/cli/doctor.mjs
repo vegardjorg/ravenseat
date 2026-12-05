@@ -919,6 +919,9 @@ function checkGuardDecisions() {
     const c = GL.counts(rows, { from: Date.now() - DAYS * 86_400_000 });
     const over = c.overrides.filter((x) => x.event !== 'setting-weakened').map((x) => `${x.event} ${x.count}`);
     out.push(ok('decisions', `${GL.doctorText(c, DAYS)}${over.length ? `; overrides: ${over.join(', ')}` : ''}`));
+    // tc1 item 5 (guards.packageSuggestAt): a package agents keep asking for is a suggestion to install, never an install.
+    for (const s of GL.packageSuggestions(rows, { from: Date.now() - DAYS * 86_400_000, min: GL.packageSuggestAt(CONFIG) }))
+      out.push(info('packages', GL.packageSuggestionText(s, DAYS), null));
   }
   try {
     const SV = require('./lib/settingsView.js');

@@ -180,6 +180,9 @@ const STANDARD = Object.freeze({
     ciParityLift: true,
     idleGuardDays: 7,
     fixtureCheck: true,
+    // packageSuggestAt (tc1): a doctor INFO line for a package agents asked for with npx this many times in 7 days
+    // (guardLog npx-unknown rows). 3: a habit, not a one-off. 0 = off. Never installs anything.
+    packageSuggestAt: 3,
   },
   // The batch push threshold (lib/pushBatch.js; `ravenseat push-check`, the push guard, the board). Every push of baseBranch
   // runs the whole CI, so pushes come in batches of MERGED TASKS (merges through ravenseat merge not yet on <remote>).
