@@ -1787,7 +1787,7 @@ describe('FR-19: a tag whose commit is already on the remote base asks in the ma
     asked.push(name);
     return name === 'v0.22.0' ? '9909e7e' : null;
   };
-  const tag = { tagOnBase: onBase };
+  const tag = { tagOnBase: onBase, tagAsk: true };
   it('asks (an approval, the message says it is a tag) for each plain form of the tag push', () => {
     for (const c of ['git push origin v0.22.0', 'git push origin refs/tags/v0.22.0', 'git push origin tag v0.22.0', 'git push -u origin v0.22.0']) {
       const a = assess(c, { ...STD, ...tag });
@@ -1828,5 +1828,52 @@ describe('FR-19: a tag whose commit is already on the remote base asks in the ma
     expect(a?.decision).toBe('ask');
     expect(a?.reason).toContain('4 of 10');
     expect(a?.reason).toMatch(/tag v0\.22\.0/);
+  });
+});
+
+describe('pcv fix round 1: what the push sends and what the line does before it', () => {
+  type Info = { sources: string[]; movesRef: string | null };
+  const seen = (c: string, ctx: object = {}) => {
+    const got: Info[] = [];
+    assess(c, { ...STD, branch: 'feat', ...ctx, pushVerdict: (i: Info) => (got.push(i), null) });
+    return got[0] ?? null;
+  };
+  it('M1: the verdict gets the source of every refspec that targets the base', () => {
+    expect(seen('git push origin main')?.sources).toEqual(['main']);
+    expect(seen('git push origin HEAD:main')?.sources).toEqual(['HEAD']);
+    expect(seen('git push origin feat:main')?.sources).toEqual(['feat']);
+    expect(seen('git push origin refs/tags/x:refs/heads/main')?.sources).toEqual(['refs/tags/x']);
+    expect(seen('git push', { branch: 'main' })?.sources).toEqual(['HEAD']);
+    expect(seen('git push origin main && git push origin HEAD:main')?.sources).toEqual(['main', 'HEAD']);
+  });
+  it('M2: a git command that moves a ref, or a queue merge, in the same line is named', () => {
+    const lines: Record<string, string> = {
+      'git commit --allow-empty -m x && git push origin main': 'git commit',
+      'git commit --amend --no-edit; git push origin main': 'git commit',
+      'git merge feat && git push origin main': 'git merge',
+      'git rebase feat && git push origin main': 'git rebase',
+      'git reset --hard feat && git push origin main': 'git reset',
+      'git pull && git push origin main': 'git pull',
+      'git am x.patch && git push origin main': 'git am',
+      'git cherry-pick abc && git push origin main': 'git cherry-pick',
+      'git update-ref refs/heads/main abc && git push origin main': 'git update-ref',
+      'git revert abc && git push origin main': 'git revert',
+      'git branch -f main abc && git push origin main': 'git branch',
+      'git checkout -B main abc && git push origin main': 'git checkout',
+      'ravenseat merge A-1 && git push origin main': 'ravenseat merge',
+    };
+    for (const [c, word] of Object.entries(lines)) expect(seen(c)?.movesRef, c).toBe(word);
+    for (const c of ['git status && git push origin main', 'git fetch && git push origin main', 'git log -1 && git push origin main', 'git branch -a; git push origin main'])
+      expect(seen(c)?.movesRef, c).toBeNull();
+  });
+  it('L4: only v1, tag v1 and refs/tags/v1[:refs/tags/v1] are read as a tag; v1:v1 keeps the deny', () => {
+    const tag = { tagOnBase: () => '9909e7e', tagAsk: true };
+    for (const c of ['git push origin v1', 'git push origin tag v1', 'git push origin refs/tags/v1', 'git push origin refs/tags/v1:refs/tags/v1'])
+      expect(assess(c, { ...STD, ...tag })?.rule, c).toBe('push-tag');
+    for (const c of ['git push origin v1:v1', 'git push origin v1:refs/tags/v1', 'git push origin refs/tags/v1:v1'])
+      expect(assess(c, { ...STD, ...tag })?.rule, c).toBe('push-branch');
+  });
+  it('L5: push.tagAsk is off unless exactly true', () => {
+    expect(assess('git push origin v1', { ...STD, tagOnBase: () => '9909e7e' })?.rule).toBe('push-branch');
   });
 });

@@ -140,7 +140,7 @@ let tipMemo;
  * batchVerdict and blockedTexts, lib/gateEvidence.js pushProof), on the same inputs push-check reads: the first-parent
  * line of <remote>/<base>..<base>, base-health.json, the gate evidence, the commits the remote has that the base does
  * not, and in push mode threshold the commits outside the queue (lib/queueGit.js classify). The source is the local
- * base branch (a push of `HEAD:<base>` from elsewhere is measured by the base branch too, as push-check does).
+ * base branch, as in push-check; pushVerdict below gives no verdict to a push that sends anything else.
  * { first: true } when the remote branch does not exist (a first push: push-check has nothing to compare with either);
  * { error } when the guard could not read it.
  */
@@ -191,17 +191,34 @@ function tipState(cwd, k) {
 
 /**
  * PCV: the reason when push-check's verdict for the tip is BLOCKED or could not be read (lib/pushGuard.js
- * pushVerdictReason), else null. Off with push.verdictAsk false; a first push and an empty batch give none.
+ * pushVerdictReason), else null. Off with push.verdictAsk false; an empty batch gives none, and so does a first push
+ * from the main session.
+ * Fix round 1 (the verdict is read before the line runs): no verdict when `info.movesRef` names a command earlier in
+ * the line that moves a ref (M2), when a base target's source (`info.sources`, lib/pushGuard.js pushTemplate) is not
+ * the commit refs/heads/<base> is on now (M1), or, for an agent, when the remote tracking ref is missing, which an agent
+ * could have deleted itself (M3).
  */
-function pushVerdict(cwd, k) {
+function pushVerdict(cwd, k, info = {}, main = true) {
   if (!verdictAskOn(k)) return null;
+  const PG = require('./lib/pushGuard.js');
+  const base = k.baseBranch;
+  const cli = require('./lib/projectRoot.js').cliCommand();
+  const none = (why) => PG.pushVerdictReason({ verdict: null, base, cli, why });
+  if (info.movesRef)
+    return none(`\`${info.movesRef}\` earlier in the same line moves a ref, so the tip read now is not the one that goes out; run it on its own first`);
+  const tip = git(cwd, ['rev-parse', '-q', '--verify', `refs/heads/${base}^{commit}`]);
+  for (const src of info.sources ?? []) {
+    const sha = !src || /^-|\s/.test(src) ? null : git(cwd, ['rev-parse', '-q', '--verify', `${src}^{commit}`]);
+    if (!tip || sha !== tip)
+      return none(`the push sends ${src}${sha ? ` (${sha.slice(0, 7)})` : ''}, not ${base}${tip ? ` at ${tip.slice(0, 7)}` : ''}, and push-check reads ${base} only`);
+  }
   const s = tipState(cwd, k);
-  if (s.first) return null;
-  return require('./lib/pushGuard.js').pushVerdictReason({
+  if (s.first) return main ? null : none(`there is no ${k.remote}/${base} tracking ref to compare with, and an agent never makes a first push`);
+  return PG.pushVerdictReason({
     verdict: s.error ? null : s.verdict,
     tip: s.batch?.tip ?? null,
-    base: k.baseBranch,
-    cli: require('./lib/projectRoot.js').cliCommand(),
+    base,
+    cli,
     why: s.error ?? null,
   });
 }
@@ -540,10 +557,11 @@ process.stdin.on('end', () => {
       // guards.agentPackages (tc1): the owner's extra npx names; lib/pushGuard.js checks each name.
       agentPackages: guarded ? k.guards?.agentPackages : undefined,
       batchQuestion: () => batchQuestion(cwd, k),
-      pushVerdict: () => pushVerdict(cwd, k),
-      // FR-19 (push.tagAsk): a tag whose commit the remote base already has asks instead of the branch deny.
+      pushVerdict: (info) => pushVerdict(cwd, k, info, mainSession),
+      // FR-19 (push.tagAsk, off unless exactly true): a tag whose commit the remote base already has asks instead of
+      // the branch deny.
       tagOnBase: mainSession ? (name) => tagOnBase(cwd, k, name) : undefined,
-      tagAsk: k.push?.tagAsk !== false,
+      tagAsk: k.push?.tagAsk === true,
       secretQuestion: () => secretQuestion(cwd, k),
       controlsQuestion: () => controlsQuestion(cwd, k),
       trackingDeny: (name) => trackingDeny(cwd, k, name),

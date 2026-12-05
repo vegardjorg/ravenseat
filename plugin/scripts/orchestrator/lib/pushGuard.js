@@ -89,7 +89,9 @@ function allowedBranch(name, patterns) {
  * Which branches does a `git push` with these arguments match?
  * Returns { template: [branch], force, all, tags, deletes: [branch] } (all = --all/--mirror, i.e. all branches; tags =
  * --tags/--follow-tags, whatever else is named; deletes = the remote branches the push deletes: `--delete`/`-d`, or a
- * refspec with an empty source, `:branch`).
+ * refspec with an empty source, `:branch`). sources (pcv fix round 1, M1): what each template entry sends, the
+ * refspec's source (`HEAD` when no refspec is named or the source is HEAD), so the hook can tell a push of the base's
+ * own tip from `git push origin feat:main`.
  */
 function pushTemplate(args, currentBranch) {
   let force = false;
@@ -113,13 +115,15 @@ function pushTemplate(args, currentBranch) {
   // first positional is the remote; FR-19: `tag <name>` is git's short form of refs/tags/<name>.
   const refspecs = [];
   for (let i = 1; i < pos.length; i++) refspecs.push(pos[i] === 'tag' && i + 1 < pos.length ? `refs/tags/${pos[++i]}` : pos[i]);
-  if (all) return { template: [], force, all, tags, deletes: [], tagNames: new Map() };
+  if (all) return { template: [], force, all, tags, deletes: [], tagNames: new Map(), sources: [] };
   if (refspecs.length === 0)
-    return { template: currentBranch ? [currentBranch] : ['<unknown>'], force, all, tags, deletes: [], tagNames: new Map() };
+    return { template: currentBranch ? [currentBranch] : ['<unknown>'], force, all, tags, deletes: [], tagNames: new Map(), sources: ['HEAD'] };
   const deletes = [];
-  // FR-19: the names that may be a tag pushed as itself (`v1`, `refs/tags/v1`, `v1:v1`), never forced, deleted or
-  // pushed from another source; the hook decides whether it is a tag (context.tagOnBase).
+  // FR-19: the names that may be a tag pushed as itself (`v1`, `tag v1`, `refs/tags/v1`, `refs/tags/v1:refs/tags/v1`),
+  // never forced, deleted or pushed from another source; the hook decides whether it is a tag (context.tagOnBase).
+  // Fix round 1 L4: not `v1:v1`, since git matches an unqualified destination against the remote's refs, a branch too.
   const tagNames = new Map();
+  const sources = [];
   const template = refspecs.map((r) => {
     let x = r;
     let plus = false;
@@ -132,14 +136,15 @@ function pushTemplate(args, currentBranch) {
     const src = x.includes(':') ? x.split(':')[0] : x;
     const name = dst.replace(/^refs\/heads\//, '');
     const branch = name === 'HEAD' || name === '' ? currentBranch || '<unknown>' : name;
+    sources.push(src === '' || src === 'HEAD' ? 'HEAD' : src);
     if (del || (x.startsWith(':') && name)) deletes.push(branch);
-    else if (!plus && src === dst && !/^refs\/(?!tags\/)/.test(dst)) {
+    else if (!plus && (x.includes(':') ? src === dst && dst.startsWith('refs/tags/') : !/^refs\/(?!tags\/)/.test(dst))) {
       const tag = dst.replace(/^refs\/tags\//, '');
       if (tag && tag !== 'HEAD') tagNames.set(branch, tag);
     }
     return branch;
   });
-  return { template, force, all, tags, deletes, tagNames };
+  return { template, force, all, tags, deletes, tagNames, sources };
 }
 
 /** The usual tools' commands that change a database. A queue agent writes the migration; it does not run it. */
@@ -1365,6 +1370,7 @@ function assess(command, context = {}) {
   const mainOnly = !guarded && (context.mainSession ?? !context.agentType);
   const findings = [];
   let basePush = false;
+  const baseSources = new Set();
   const allowedPushes = [];
   // pg2 R2: the PowerShell tool's expression statements (`$id=$null`, `"$($_.x)"`) are no call, for the main session
   // only (context.tool is the hook's tool_name). Bash, a subagent and `pwsh -c` text are read strictly.
@@ -1444,7 +1450,12 @@ function assess(command, context = {}) {
             'commands, so the guard can see what runs.',
         });
     } else if (g && sub === 'push') {
-      const { template, force, all, tags, deletes, tagNames } = pushTemplate(g.args, context.branch || null);
+      const { template, force, all, tags, deletes, tagNames, sources } = pushTemplate(g.args, context.branch || null);
+      // pcv fix round 1 M1: what each base target sends, for push-check's verdict (context.pushVerdict below).
+      const markBase = () => {
+        basePush = true;
+        template.forEach((m, i) => m === baseBranch && !deletes.includes(m) && baseSources.add(sources[i] ?? 'HEAD'));
+      };
       // A branch in push.allowBranches is the owner's own (a pull request branch after a rebase): forced asks first. The
       // base, an unknown branch and an agent stay denied, and a delete or --all has its own rule below.
       const forceAllowed =
@@ -1495,7 +1506,7 @@ function assess(command, context = {}) {
             decision, rule: 'push-tags',
             reason: `\`git push --tags\` ${blocked}: only baseBranch (${baseBranch}) is pushed. Tags go by name, from your own terminal or with the owner's yes to a pattern in push.allowBranches.`,
           });
-        if (decision === 'ask' && template.includes(baseBranch) && !deletes.includes(baseBranch)) basePush = true;
+        if (decision === 'ask' && template.includes(baseBranch) && !deletes.includes(baseBranch)) markBase();
       } else {
         const named = template.filter((m) => m !== baseBranch && m !== '<unknown>');
         const allowed = named.filter((m) => !deletes.includes(m) && allowedBranch(m, context.allowBranches));
@@ -1503,7 +1514,7 @@ function assess(command, context = {}) {
         // instead of the deny below (context.tagOnBase, the hook's git reading: the short sha, or null for no such tag).
         // Only when every named target is such a tag or allowed, so a mixed push keeps its deny.
         const tagged =
-          !context.agentType && context.tagAsk !== false && typeof context.tagOnBase === 'function'
+          !context.agentType && context.tagAsk === true && typeof context.tagOnBase === 'function'
             ? named.filter((m) => !allowed.includes(m) && tagNames.has(m)).map((m) => ({ m, tag: tagNames.get(m), sha: context.tagOnBase(tagNames.get(m)) }))
             : [];
         const tagsOnBase = tagged.filter((x) => x.sha);
@@ -1526,7 +1537,7 @@ function assess(command, context = {}) {
             decision: 'ask', rule: 'push-unknown-branch',
             reason: `Could not determine which branch is pushed. Confirm that it is baseBranch (${baseBranch}).`,
           });
-        } else if (template.includes(baseBranch)) basePush = true;
+        } else if (template.includes(baseBranch)) markBase();
       }
     } else if (g && (SC.isGitPush(g) || (g.aliasFromEnv && pushShaped(command)))) {
       // send-pack, `subtree push`, or an alias the guard cannot see: the main session confirms (push.unreadAsk).
@@ -1720,8 +1731,11 @@ function assess(command, context = {}) {
   // main session (a deny in dontAsk and bypassPermissions, lib/approvalAsk.js forMode) and a deny for any agent that
   // reaches a base push (agentGuard off or excepted; a queue agent is denied every push above). Read only when nothing
   // is denied, so a forced push or a tracking deny costs no git call.
+  // Fix round 1: the hook reads the verdict before the line runs, so it gets what the push sends (M1: sources, each
+  // base target's refspec source) and the first command before the push that moves a ref (M2: movesRef); either one
+  // that is not the base's own tip as it is now gives no verdict.
   if (basePush && noDeny() && typeof context.pushVerdict === 'function') {
-    const why = context.pushVerdict();
+    const why = context.pushVerdict({ sources: [...baseSources], movesRef: refMoverBeforeBasePush(read, context.branch || null, baseBranch) });
     if (why && main)
       findings.push({ decision: 'ask', rule: 'push-verdict', approval: true, reason: `${why} Say yes only if you mean to push past it.` });
     else if (why)
@@ -1755,6 +1769,48 @@ function assess(command, context = {}) {
     reason: [...new Set(findings.map((f) => f.reason))].join(' Also: '),
     ...(approval ? { approval: true } : {}),
   };
+}
+
+// pcv fix round 1 M2: git commands that move a branch, HEAD or a tag a push may send. checkout and switch move HEAD
+// (`git checkout feat && git push origin HEAD:main`); branch, tag and fetch only in their writing forms below.
+const REF_MOVERS = new Set([
+  'commit', 'merge', 'rebase', 'reset', 'pull', 'am', 'cherry-pick', 'revert', 'update-ref', 'symbolic-ref',
+  'checkout', 'switch', 'bisect', 'filter-branch', 'replace',
+]);
+const QUEUE_MOVERS = new Set(['merge', 'merge-track', 'cloud', 'cloud-go']);
+
+/** The command's words when it moves a ref (`git commit`, `ravenseat merge`), else null. Pure. */
+function refMover(c) {
+  const g = SC.gitInvocation(c.t, c.i0);
+  if (g) {
+    const sub = String(g.sub).toLowerCase();
+    const args = g.args.map(String);
+    const writes =
+      REF_MOVERS.has(sub) ||
+      !SC.GIT_SUBCOMMANDS.has(sub) ||
+      (sub === 'branch' && args.some((a) => /^(-[a-zA-Z]*[fmMcC]|--force|--move|--copy)$/.test(a))) ||
+      (sub === 'tag' && args.some((a) => /^(-[a-zA-Z]*f|--force)$/.test(a))) ||
+      (sub === 'fetch' && args.some((a) => !a.startsWith('-') && a.includes(':')));
+    return writes ? `git ${g.sub}` : null;
+  }
+  const q = SC.queueCall(c.t, c.i0);
+  return q && QUEUE_MOVERS.has(q.name) ? `${NAMES.CLI_NAME} ${q.name}` : null;
+}
+
+/**
+ * pcv fix round 1 M2: the first command that moves a ref before a push of the base in the same line (within one
+ * reading of it; a nested `$( … )` is listed before the command around it, as the shell runs it), or null. Pure.
+ */
+function refMoverBeforeBasePush(read, branch, baseBranch) {
+  for (const list of read.readings ?? [read.all ?? read.commands]) {
+    let first = null;
+    for (const c of list) {
+      const g = SC.gitInvocation(c.t, c.i0);
+      if (first && g && String(g.sub).toLowerCase() === 'push' && pushTemplate(g.args, branch).template.includes(baseBranch)) return first;
+      first = first ?? refMover(c);
+    }
+  }
+  return null;
 }
 
 /**

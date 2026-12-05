@@ -13,7 +13,7 @@
 // =============================================================
 'use strict';
 
-const { row, BASIC, offWeakens, rankWeakens } = require('./rowKit.js');
+const { row, BASIC, offWeakens, onWeakens, rankWeakens } = require('./rowKit.js');
 
 /** The rows of this area, in the order they are shown. */
 const ROWS = Object.freeze([
@@ -124,10 +124,17 @@ const ROWS = Object.freeze([
     }),
   // FR-19. Friction: it removes one: a named tag push from the main session was denied as a branch push, so the owner
   // had to run it with `!`. On: a tag whose commit is already on <remote>/<base> only names a commit the remote has, so
-  // one question is enough. Off keeps the deny. Agents, --tags and a tag on an unpushed commit are denied either way.
+  // one question is enough. Agents, --tags and a tag on an unpushed commit are denied either way.
+  // Default off (pcv fix round 1, L5): on is the looser value (a question where the guard denied), so turning it on
+  // needs --i-understand and doctor reports it, like the other switches that loosen the push guard.
   row('push.tagAsk', 'push', 'onoff', 'Ask on a tag push of a pushed commit',
-    'The main session\'s git push <remote> <tag> asks first when the tag\'s commit is already on the remote base. Off: ' +
-    'denied like a branch push (push it from your own terminal). Agents and --tags stay denied.'),
+    'On: the main session\'s git push <remote> <tag> asks first when the tag\'s commit is already on the remote base. ' +
+    'Off (default): denied like a branch push (push it from your own terminal). Agents and --tags stay denied.', {
+      weakens: onWeakens,
+      protects: 'The remote\'s tags: a tag name the guard cannot tell from a branch never goes out with one yes.',
+      whyNot: 'A tag push is rare and its name is the only thing the guard reads; the deny costs one push from your own terminal.',
+      changes: 'A named tag push on a pushed commit asks instead of being denied. Doctor will report it.',
+    }),
   row('wiring.stop', 'push', 'onoff', 'Done waits for the wiring spec',
     'Each WIRE line in a track\'s report becomes an open item on the task, and done (set done, the done step of merge) ' +
     'waits until each is closed with a commit or rejected with a reason. On in full mode. Off in lite, the same as ' +

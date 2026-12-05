@@ -398,8 +398,35 @@ describe('the push guard hook', () => {
     p.g(['merge', '-q', '--no-edit', 'origin/main']);
     expect(p.hook('git push origin main')).toBeNull();
   }, 90_000);
+  it('pcv fix round 1: another source, a ref moved earlier in the line, or an agent without the tracking ref get no verdict', () => {
+    const p = project({ minTasks: 0 }, { extra: { agentGuard: { enabled: false } } });
+    p.queueMerge('A-1');
+    expect(p.hook('git push origin main')).toBeNull();
+    // M1: the verdict is for main; a push that sends another commit to main has none.
+    p.g(['checkout', '-q', '-b', 'feat']);
+    p.commit('z.txt', 'chore: z');
+    for (const c of ['git push origin feat:main', 'git push origin HEAD:main', 'git push origin refs/heads/feat:refs/heads/main']) {
+      const h = p.hook(c);
+      expect(h?.permissionDecision, c).toBe('ask');
+      expect(h.permissionDecisionReason, c).toContain('push-check has no verdict for main');
+    }
+    expect(p.hook('git push origin feat:main', { agent_type: 'general-purpose', agent_id: 'a1' })?.permissionDecision).toBe('deny');
+    expect(p.hook('git push origin main')).toBeNull();
+    p.g(['checkout', '-q', 'main']);
+    // M2: a commit (or any ref move) earlier in the same line ships a tip push-check never read.
+    const m = p.hook('git commit --allow-empty -m x && git push origin main');
+    expect(m?.permissionDecision).toBe('ask');
+    expect(m.permissionDecisionReason).toContain('`git commit` earlier in the same line');
+    expect(p.hook('git status && git push origin main')).toBeNull();
+    // M3: the first-push skip is the main session's; an agent that removed the tracking ref is denied.
+    p.g(['update-ref', '-d', 'refs/remotes/origin/main']);
+    expect(p.hook('git push origin main')).toBeNull();
+    const a = p.hook('git push origin main', { agent_type: 'general-purpose', agent_id: 'a1' });
+    expect(a?.permissionDecision).toBe('deny');
+    expect(a.permissionDecisionReason).toContain('no origin/main tracking ref');
+  }, 90_000);
   it('FR-19: a tag on a commit the remote base has asks; on an unpushed commit, or as a branch name too, it is denied', () => {
-    const p = project({ minTasks: 0 });
+    const p = project({ minTasks: 0, tagAsk: true });
     p.g(['tag', 'v1']);
     const h = p.hook('git push origin v1');
     expect(h?.permissionDecision).toBe('ask');
