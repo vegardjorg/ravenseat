@@ -151,6 +151,38 @@ describe('hidden content', () => {
   });
 });
 
+describe('hiddenCharWarning (missions and prompts, FEEDBACK #77)', () => {
+  const ch = (cp: number) => String.fromCodePoint(cp);
+  it('names the task, each code point once with its first line, and marks bidi controls; never the character', () => {
+    const text = `# T\n\nA ${ch(0x202e)} here\ntab\tok\r\nand ${ch(0x7)} and ${ch(0x202e)} and ${ch(0x2066)}\n`;
+    const w: string = S.hiddenCharWarning('MVP-S4', text, 'mission');
+    expect(w).toMatch(/^WARNING: MVP-S4: the mission has invisible or control characters: /);
+    expect(w).toContain('U+202E (bidi, line 3)');
+    expect(w).toContain('U+0007 (line 5)');
+    expect(w).toContain('U+2066 (bidi, line 5)');
+    expect(w.match(/U\+202E/g)?.length).toBe(1);
+    // The hint shows the JSON escape as text, for the first code point found.
+    expect(w).toContain('\\\\u202E');
+    expect(w.split('\n')).toHaveLength(1);
+    expect(w).not.toMatch(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/);
+  });
+
+  it('is null for clean text, tab, newline, CRLF and a BOM at the start; an escape written as text is clean', () => {
+    expect(S.hiddenCharWarning('T', `${ch(0xfeff)}a\tb\r\nc \\u202E d\n`, 'mission')).toBeNull();
+    expect(S.hiddenCharWarning('T', '', 'prompt')).toBeNull();
+    expect(S.hiddenCharWarning('T', null, 'prompt')).toBeNull();
+  });
+
+  it('caps the list and says how many more there are', () => {
+    const text = [0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x2060, 0x2061].map((cp) => `x${ch(cp)}`).join('\n');
+    const w: string = S.hiddenCharWarning('T', text, 'prompt');
+    expect(w).toContain('the prompt has');
+    expect(w).toContain('U+200F (line 5)');
+    expect(w).not.toContain('U+2060');
+    expect(w).toContain('and 2 more');
+  });
+});
+
 describe('the frontmatter', () => {
   const fm = (lines: string[]) => scan(['---', 'name: x', 'description: y', ...lines, '---', CLEAN.split('---\n')[2]].join('\n'));
 

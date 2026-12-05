@@ -490,12 +490,12 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
   const newIds = selected.filter((v) => v.new).map((v) => v.id);
   const runScript = (name, args) => {
     try {
-      execFileSync(process.execPath, [path.join(HERE, name), ...args], {
+      return execFileSync(process.execPath, [path.join(HERE, name), ...args], {
         stdio: ['ignore', 'pipe', 'pipe'],
         encoding: 'utf8',
       });
     } catch (e) {
-      die(
+      return die(
         `${name} failed: ${String(e?.stderr ?? e?.message ?? e).trim()}\n` +
           (newIds.length ? `Started (running): ${newIds.join(', ')}. ` : '') +
           `When the error is fixed: ravenseat fill --ids ${selected.map((v) => v.id).join(' ')} --scratchpad "${scratch}"`,
@@ -504,7 +504,8 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
   };
   // The common protocol is made every time (cheap), so a changed mission template is always included.
   runScript('make-queue-common.mjs', ['--out', commonFile, '--scratchpad', scratch]);
-  runScript('make-mission.mjs', [
+  // FEEDBACK #77: make-mission.mjs says WARNING for a prompt with hidden bidi or control characters; passed on below.
+  const promptWarnings = hiddenWarnings(runScript('make-mission.mjs', [
     '--common',
     commonFile,
     '--track',
@@ -513,7 +514,7 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
     head,
     '--out',
     scratch,
-  ]);
+  ]));
   // One client-neutral descriptor per track (lib/logic/missionDescriptor.js); the client format (for Claude:
   // subagent_type, model and the agent message) is derived from it by the task's adapter (lib/clients/).
   const descriptors = selected.map((v) => {
@@ -567,8 +568,15 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
         `Catalog excerpt in the mission (tokens, cap ${sizes[0].cap}): ${sizes.map((s) => `${s.id} ${s.tokens}`).join(', ')}.`,
       );
   }
+  for (const l of promptWarnings) console.log(l);
   return descriptors;
 }
+
+/** The hidden character WARNING lines (FEEDBACK #77) from make-mission.mjs's output; its other lines stay quiet. */
+const hiddenWarnings = (out) =>
+  String(out ?? '')
+    .split(/\r?\n/)
+    .filter((l) => /^WARNING: \S+: the prompt has invisible or control characters/.test(l));
 
 /** `ravenseat pickable` (the usage is at the top of queue.mjs). */
 export function cmdPickable() {
@@ -1001,10 +1009,12 @@ export function cmdResume() {
     ['make-mission.mjs', ['--common', commonFile, '--track', trackFile, '--head', head, '--out', scratch]],
   ]) {
     try {
-      execFileSync(process.execPath, [path.join(HERE, name), ...args], {
+      const out = execFileSync(process.execPath, [path.join(HERE, name), ...args], {
         stdio: ['ignore', 'pipe', 'pipe'],
         encoding: 'utf8',
       });
+      // FEEDBACK #77: a hidden bidi or control character in the new prompt, one line.
+      for (const l of hiddenWarnings(out)) console.log(l);
     } catch (e) {
       die(`${name} failed: ${String(e?.stderr ?? e?.message ?? e).trim()}`);
     }

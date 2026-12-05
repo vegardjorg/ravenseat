@@ -11,6 +11,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Fixed
 - **`setup --claude-md` in a project with only AGENTS.md also writes `@AGENTS.md` into the new CLAUDE file, so AGENTS.md keeps loading; doctor shows one INFO row `agents-md` with the fix when a CLAUDE file keeps AGENTS.md from loading (TTM-1).**
 
+### Hardened
+- **A mission or prompt with a hidden bidi or control character gets one WARNING line naming the task and code point at `add`, `batch pack`, fill and resume; pack and the prompt build are locked to copy the text byte for byte (#77).**
+
 ## 0.22.0 (2026-12-05)
 
 **Agents ask you less and stall less: a queue agent sees the tools the project has, and gets a clear no with a pointer when it reaches for a package that is not there; the push guard reads heredocs, pipes and subfolders better and asks the main session less often for nothing. Settings are easier to read (Show only what I changed, a Basic set for a new user, one confirm dialog for every weakening). Git for Windows' own default no longer stops push-check after a Git update, long chats are no longer told to start a new session, the light review stays on until real tests ran green, and an optional `.ravenseat/` folder keeps everything Ravenseat adds in one place.**
