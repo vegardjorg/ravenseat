@@ -169,6 +169,30 @@ jobs:
     expect(placesOf(scan(fsLike({ 'package.json': JSON.stringify({ scripts: { lint: 'eslint .' } }) })), 'format')).toEqual([]);
   });
 
+  it('TTM-2: Oxlint counts as a linter and Oxfmt as a formatter (marked beta), from config files, dependencies and commands', () => {
+    for (const f of ['.oxlintrc.json', '.oxlintrc.jsonc', 'oxlint.config.ts', 'oxlint.config.mts']) {
+      const r = scan(fsLike({ [f]: '{}' }));
+      expect(placesOf(r, 'lint'), f).toEqual(['config']);
+      expect(r.kinds.find((k: { key: string }) => k.key === 'lint').places[0].beta, f).toBeUndefined();
+    }
+    for (const f of ['.oxfmtrc.json', '.oxfmtrc.jsonc', 'oxfmt.config.ts', 'oxfmt.config.mts']) {
+      const r = scan(fsLike({ [f]: '{}' }));
+      expect(placesOf(r, 'format'), f).toEqual(['config']);
+      expect(r.kinds.find((k: { key: string }) => k.key === 'format').places[0].beta, f).toBe(true);
+    }
+    const deps = scan(fsLike({ 'package.json': JSON.stringify({ devDependencies: { oxlint: '1', oxfmt: '0.1' } }) }));
+    expect(placesOf(deps, 'lint')).toEqual(['config']);
+    expect(placesOf(deps, 'format')).toEqual(['config']);
+    expect(deps.kinds.find((k: { key: string }) => k.key === 'format').places).toEqual([{ where: 'config', file: 'package.json', job: null, command: 'oxfmt', beta: true }]);
+    expect(classify('npx oxlint --deny-warnings')).toEqual(['lint']);
+    expect(classify('oxfmt --check')).toEqual(['format']);
+    const script = scan(fsLike({ 'package.json': JSON.stringify({ scripts: { fmt: 'oxfmt --check' } }) }));
+    expect(script.kinds.find((k: { key: string }) => k.key === 'format').places[0]).toMatchObject({ where: 'script', beta: true });
+    // Prettier is no beta, and a word that only contains the name is no Oxc tool.
+    expect(scan(fsLike({ '.prettierrc': '{}' })).kinds[0].places[0].beta).toBeUndefined();
+    for (const c of ['node boxlint.js', 'echo oxfmtx']) expect(classify(c), c).toEqual([]);
+  });
+
   it('a copy detector is found in commands, its config file and dependencies, and a lookalike word is not one', () => {
     // 0k B2: the duplication-tool card shows only while no copy detector runs in CI, so the scan must see one.
     for (const c of ['npx jscpd --threshold 5 src', 'pylint --disable=all --enable=duplicate-code app', 'pmd cpd --minimum-tokens 100 --dir src', 'dupl -t 100 .'])
