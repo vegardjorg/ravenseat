@@ -226,15 +226,25 @@ Notes on some rows:
   heredoc and script parts; a script file is opaque only when the line writes it (its name appears again); a commit
   message or `--grep` value is no push word when only such parts are unread; `<<\EOF`, `node - <<< "…"` and `… | node -`
   are code; `([type]'Diagnostics.Process')::Start(` is opaque. Each review probe is a test, committed red first.
-  Checked after the fix against both bases with every earlier attack set (pgsec, rr2, fr3, chal) plus the review
-  probes: 869 answers, none weaker. The main-session replay of 6,314 commands is unchanged (TRUE 96, 47 denies, no new
-  decision). Level mapped until the fix is reviewed. Friction: a queue agent's unread-queue deny on a line whose only
+  "869 answers, none weaker" held only for the probes known then: the re-review found more that were weaker (a
+  here-string after a script word or stdin path, `bash x.sh <<< 'git push -f …'`, was no longer read; `//dev/stdin`
+  and `/dev/./stdin` were not seen as stdin) and reopened ones (the message strip also hit `node - -m '…'` and `bash
+  a.sh --message "…"`; `('Diagnostics.Process' -as [type])::Start(` was null). Fix round 2: the shell's words are all
+  read as at a23dc05c (here-string, -c) and the script or stdin part is kept unread next to them; any path under
+  `/dev/` or `/proc/` makes a pipe into a shell; the script name is compared without quotes and
+  backslashes; only a git commit, log, tag, notes, merge, shortlog, revert or stash call that starts a segment loses
+  its message value; any `::Start` or `::new` on a line naming Process is opaque. Each probe is a test, committed red
+  first. After the fix: 897 answers from every attack set and the review probes of both rounds, none weaker than
+  either base; this covers only the probes known so far. The main-session replay of 6,314 commands is unchanged
+  (TRUE 96, 47 denies, no new decision). Level mapped until the fix is reviewed. Friction: a queue agent's unread-queue deny on a line whose only
   unread part is an interpreter heredoc or a script file needs an override token too, so a node heredoc that edits
   `cq.mjs` and `sh …/bin/ravenseat prepare-track` stay free. Left (known, not fixed): a script written on the line
   and run as `./a.sh`, `exec ./a.sh` or `sh < a.sh`; PowerShell `Set-Content a.ps1 '…'; ./a.ps1`; `cmd /v:on /c "set
   A=push& git !A! …"`; `ravenseat merge 3 $(cat flags.txt)`; `a=--allow; ravenseat merge 3 ${a}-guard`; a node or
   python heredoc that runs a queue merge with no override token (agents); a push or override spelled only inside
-  interpreter code with no git and push word, and a script file written in an earlier command line.
+  interpreter code with no git and push word; a script file written in an earlier command line; the "line sets
+  LASTEXITCODE" test is textual (`declare "LASTEXIT""CODE=…"` passes it); a node heredoc that only writes a file
+  whose text names a push asks in the main session (a known false ask).
 - **RT-37** (2026-11-20): a track's `gh gist create` and `gh api -X POST`, also in a chain, in `bash -c`, behind a
   quoted full path to `gh.exe` and after `env`, are denied (rule `gh-cli`), while `gh run view 123` passes; the
   orchestrator is not affected. Only strings are assessed; gh never runs. A path with backslash-escaped spaces
