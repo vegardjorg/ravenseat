@@ -97,6 +97,13 @@ describe('always full', () => {
     }
     const bracket = DC.classify({ nameStatus: ns(`M\t${T}`), diff: diffOf(T, [`it[${"'"}skip${"'"}]('x', () => {});`]) });
     expect(bracket.kind).toBe('full');
+    // dp1 r2 #5: vitest's options form, it('x', { fails: true }, fn), with true, !0 or a quoted key (built at run time).
+    for (const [k, v] of [['fails', 'true'], ['skip', 'true'], ['only', 'true'], ['todo', 'true'], ['fails', '!0'], ["'skip'", '1'], ['"only"', 'true']]) {
+      const line = ['it', "('x', { ", k, ': ', v, ' }, () => {});'].join('');
+      const c = DC.classify({ nameStatus: ns(`M\t${T}`), diff: diffOf(T, [line]) });
+      expect(c.kind, line).toBe('full');
+      expect(c.reasons.join(';')).toMatch(/only|skip|todo|fails/);
+    }
     // A removed skip marker (a test switched back on) is not an added line, and a doc's text is never read for one.
     const removed = `diff --git a/${T} b/${T}\n--- a/${T}\n+++ b/${T}\n@@ -1 +1 @@\n-${call('it', 'skip')}\n+${"it('x', () => {});"}\n`;
     expect(DC.classify({ nameStatus: ns(`M\t${T}`), diff: removed }).kind).toBe('delta');

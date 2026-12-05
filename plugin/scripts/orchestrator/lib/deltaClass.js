@@ -53,8 +53,13 @@ const ALWAYS_FULL = [
 ];
 /** The test environment script(s) the config loads (this repo: scripts/test-env.mjs). */
 const TEST_ENV = /(^|\/)scripts\/test-env[^/]*$/i;
-/** A marker that makes a test not run, run alone or pass by failing (only, skip, todo, skipIf, runIf, fails), in the dot or bracket form. */
-const MARKER = /\.\s*(only|skip|todo|skipIf|runIf|fails)\b|\[\s*['"`](only|skip|todo|skipIf|runIf|fails)['"`]\s*\]|\b(xit|xtest|xdescribe|fit|fdescribe)\s*\(/;
+/**
+ * A marker that makes a test not run, run alone or pass by failing (only, skip, todo, skipIf, runIf, fails), in the dot
+ * or bracket form, or (dp1 r2 #5) as a key of vitest's options object, it('x', { fails: true }, fn). Any such key counts,
+ * whatever its value: `skip: false` is read as a marker too, which only costs a full run.
+ */
+const MARKER =
+  /\.\s*(only|skip|todo|skipIf|runIf|fails)\b|\[\s*['"`](only|skip|todo|skipIf|runIf|fails)['"`]\s*\]|\b(xit|xtest|xdescribe|fit|fdescribe)\s*\(|[{,]\s*['"`]?(only|skip|todo|fails)['"`]?\s*:/;
 
 const baseName = (p) => p.slice(p.lastIndexOf('/') + 1);
 const dirs = (p) => p.split('/').slice(0, -1);
@@ -189,7 +194,7 @@ function classify({ nameStatus, diff, setupFiles = [], pathsOnly = false, needMo
         const hit = (added.get(t) ?? []).find((l) => MARKER.test(l));
         if (hit) {
           const m = MARKER.exec(hit);
-          reasons.push(`${t}: adds a ${m[1] ?? m[2] ?? m[3]} marker (a test that no longer runs, or runs alone, is no proof)`);
+          reasons.push(`${t}: adds a ${m[1] ?? m[2] ?? m[3] ?? m[4]} marker (a test that no longer runs, or runs alone, is no proof)`);
         }
       }
     }
