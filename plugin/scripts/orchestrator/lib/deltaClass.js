@@ -56,10 +56,12 @@ const TEST_ENV = /(^|\/)scripts\/test-env[^/]*$/i;
 /**
  * A marker that makes a test not run, run alone or pass by failing (only, skip, todo, skipIf, runIf, fails), in the dot
  * or bracket form, or (dp1 r2 #5) as a key of vitest's options object, it('x', { fails: true }, fn). Any such key counts,
- * whatever its value: `skip: false` is read as a marker too, which only costs a full run.
+ * whatever its value: `skip: false` is read as a marker too, which only costs a full run. dp1 r3 #2: the key also at the
+ * start of a line (a multi-line object), after a comment, as a shorthand (`{ skip }`, then `,` `}` or `)`), and a call
+ * of skip() or todo() (the test context's, `({ skip }) => skip()`). When in doubt it is a marker: a full run, never a guess.
  */
 const MARKER =
-  /\.\s*(only|skip|todo|skipIf|runIf|fails)\b|\[\s*['"`](only|skip|todo|skipIf|runIf|fails)['"`]\s*\]|\b(xit|xtest|xdescribe|fit|fdescribe)\s*\(|[{,]\s*['"`]?(only|skip|todo|fails)['"`]?\s*:/;
+  /\.\s*(only|skip|todo|skipIf|runIf|fails)\b|\[\s*['"`](only|skip|todo|skipIf|runIf|fails)['"`]\s*\]|\b(xit|xtest|xdescribe|fit|fdescribe)\s*\(|(?:^|[{,(])\s*(?:\/\*.*?\*\/\s*)*['"`]?(only|skip|todo|fails)['"`]?\s*[:,})]|\b(skip|todo)\s*\(/;
 
 const baseName = (p) => p.slice(p.lastIndexOf('/') + 1);
 const dirs = (p) => p.split('/').slice(0, -1);
@@ -194,7 +196,7 @@ function classify({ nameStatus, diff, setupFiles = [], pathsOnly = false, needMo
         const hit = (added.get(t) ?? []).find((l) => MARKER.test(l));
         if (hit) {
           const m = MARKER.exec(hit);
-          reasons.push(`${t}: adds a ${m[1] ?? m[2] ?? m[3] ?? m[4]} marker (a test that no longer runs, or runs alone, is no proof)`);
+          reasons.push(`${t}: adds a ${m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5]} marker (a test that no longer runs, or runs alone, is no proof)`);
         }
       }
     }
@@ -352,9 +354,20 @@ function failingTestFiles(output) {
     const p = m[1].replace(/\\/g, '/').replace(/^\.\//, '');
     if (!files.includes(p)) files.push(p);
   }
-  const counts = [...text.matchAll(/^\s*Test Files\s+(\d+)\s+failed\b/gim)].map((m) => Number(m[1]));
-  if (!files.length || counts.length !== 1 || counts[0] !== files.length) return null;
+  // dp1 r3 #1: one "Test Files" line whose parts add up to its total, so no file was left out (a bail set where this
+  // module cannot see it leaves the total above the parts), and whose failed count is the number of FAIL files.
+  const counts = [...text.matchAll(/^\s*Test Files\s+(.*)$/gim)].map((m) => testFilesParts(m[1]));
+  if (!files.length || counts.length !== 1 || !counts[0] || counts[0].failed !== files.length) return null;
   return files;
+}
+
+/** "1 failed | 2 passed | 1 skipped (4)" as { failed, passed, ... }, or null unless the parts add up to the total. */
+function testFilesParts(text) {
+  const m = /^((?:\d+ (?:failed|passed|skipped|todo)(?: \| |\s+(?=\()))+)\((\d+)\)$/.exec(String(text ?? '').trim());
+  if (!m) return null;
+  const parts = { failed: 0, passed: 0, skipped: 0, todo: 0 };
+  for (const p of m[1].matchAll(/(\d+) (failed|passed|skipped|todo)/g)) parts[p[2]] += Number(p[1]);
+  return parts.failed + parts.passed + parts.skipped + parts.todo === Number(m[2]) ? parts : null;
 }
 
 /**
@@ -380,7 +393,9 @@ function bareVitest(command, scripts = null, depth = 0) {
   if (!v) return false;
   const args = String(v[1] ?? '').split(/\s+/).filter(Boolean);
   if (!args.includes('run') && !args.includes('--run')) return false;
-  return !args.some((a) => /^--(coverage|typecheck|bail|reporter|silent|watch|ui)\b/.test(a));
+  // dp1 r3 #1: and the flags that load a config, root or project this module never reads (where a bail may hide), or
+  // run only a part (--shard).
+  return !args.some((a) => /^--(coverage|typecheck|bail|reporter|silent|watch|ui|config|root|dir|project|workspace|shard)\b|^-[cr](=|$)/.test(a));
 }
 
 /**
@@ -392,6 +407,8 @@ function bareVitest(command, scripts = null, depth = 0) {
  */
 function ranTestFiles(output) {
   const text = String(output ?? '').replace(/\u001b\[[0-9;]*m/g, '');
+  // dp1 r3 #3: a skipped or todo test, in a file's line or the "Tests" line, is a test that did not run: no proof.
+  if (/^\s*[✓√]\s.*\(.*\b(skipped|todo)\b/im.test(text) || /^\s*Tests\s+.*\b(skipped|todo)\b/im.test(text)) return null;
   const files = [];
   for (const line of text.split(/\r?\n/)) {
     const m = /^\s*[✓√]\s+(?:\|[^|]*\|\s+)?(\S+\.test\.[cm]?[jt]sx?)\s+\(/.exec(line);

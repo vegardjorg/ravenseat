@@ -104,6 +104,17 @@ describe('always full', () => {
       expect(c.kind, line).toBe('full');
       expect(c.reasons.join(';')).toMatch(/only|skip|todo|fails/);
     }
+    // dp1 r3 #2: a key on its own line of a multi-line object, the shorthand, the context's skip(), a comment first.
+    const forms = [
+      ['  ', 'fails', ': true,'].join(''),
+      ['it', "('x', { ", 'skip', ' }, () => {});'].join(''),
+      ['it', "('x', ({ ", 'skip', ' }) => ', 'skip', '());'].join(''),
+      ['it', "('x', { /* why */ ", 'fails', ': true }, () => {});'].join(''),
+    ];
+    for (const line of forms) {
+      const c = DC.classify({ nameStatus: ns(`M\t${T}`), diff: diffOf(T, ["it('x', {", line, '}, () => {});']) });
+      expect(c.kind, line).toBe('full');
+    }
     // A removed skip marker (a test switched back on) is not an added line, and a doc's text is never read for one.
     const removed = `diff --git a/${T} b/${T}\n--- a/${T}\n+++ b/${T}\n@@ -1 +1 @@\n-${call('it', 'skip')}\n+${"it('x', () => {});"}\n`;
     expect(DC.classify({ nameStatus: ns(`M\t${T}`), diff: removed }).kind).toBe('delta');
@@ -211,6 +222,23 @@ describe('failingTestFiles: the failing test files of a red vitest run, only whe
     expect(DC.configBails(['export default defineConfig({ test: { bail: 1 } });'].join(''))).toBe(true);
     expect(DC.configBails('export default defineConfig({ test: { include: ["a"] } });')).toBe(false);
     expect(DC.failingTestFiles(`${fail1.replace(' Test Files', ' Test run was interrupted\n Test Files')}`)).toBeNull();
+  });
+  it('dp1 r3 #1: a config, root, dir, project or shard flag is not bare, and the Test Files parts must add up to the total', () => {
+    for (const flag of ['--config ci.config.mjs', '-c ci.config.mjs', '--config=ci.config.mjs', '--root sub', '-r sub', '--dir sub', '--project a', '--shard=1/2'])
+      expect(DC.bareVitest(['vitest run', flag].join(' ')), flag).toBe(false);
+    expect(DC.bareVitest('npm test', { test: ['vitest run', '-c', 'ci.config.mjs'].join(' ') })).toBe(false);
+    // The reviewer's repro: bail in a config this module never read, 4 failing files, one printed.
+    const cut = [' FAIL  lib/__tests__/a.test.ts > x', ' Test Files  1 failed | 1 passed (5)', '      Tests  1 failed | 3 passed (4)'].join('\n');
+    expect(DC.failingTestFiles(cut)).toBeNull();
+    const skipped = [' FAIL  lib/__tests__/a.test.ts > x', ' Test Files  1 failed | 1 passed | 1 skipped (3)', '      Tests  1 failed (1)'].join('\n');
+    expect(DC.failingTestFiles(skipped)).toEqual(['lib/__tests__/a.test.ts']);
+  });
+  it('dp1 r3 #3: a run that shows skipped or todo tests is never counted as ran', () => {
+    const files = ' ✓ lib/__tests__/a.test.ts (3 tests) 5ms\n Test Files  1 passed (1)\n';
+    expect(DC.ranTestFiles(`${files}      Tests  3 passed (3)`)).toEqual(['lib/__tests__/a.test.ts']);
+    for (const t of ['2 passed | 1 skipped (3)', '2 passed | 1 todo (3)']) expect(DC.ranTestFiles(`${files}      Tests  ${t}`), t).toBeNull();
+    const perFile = ' ✓ lib/__tests__/a.test.ts (3 tests | 1 skipped) 5ms\n Test Files  1 passed (1)\n      Tests  3 passed (3)';
+    expect(DC.ranTestFiles(perFile)).toBeNull();
   });
 });
 
