@@ -234,23 +234,46 @@ function accept(folder, cwd, by) {
 const UNREADABLE = 'the file that holds the accepted baseline cannot be read';
 
 /**
- * Takes a differing key that is a known default (KNOWN_DEFAULTS) into the baseline, with one INFO line on stderr per key
- * (what and where; the value only as the rule's fixed text). Never throws; on any doubt it leaves the baseline alone and
- * the difference stops as before. @returns {object} the baseline to compare against (b itself when nothing was taken)
+ * The differing known-default keys to take, decided from the scoped read alone: a key counts only when the hash of the
+ * values that read saw is the hash in `now` (the first read). A config change between the two reads is then a normal
+ * difference, never absorbed (fix round 1). Pure. @returns {{ key: string, shown: string, where: string[] }[]}
  */
-function absorbKnownDefaults(folder, b, main, now) {
+function takeKnownDefaults(baseConfig, nowConfig, scopedText) {
+  const differing = GX.differingKeys(baseConfig, nowConfig).filter((k) => k in nowConfig && KNOWN_DEFAULTS.some((d) => d.key === k));
+  if (!differing.length) return [];
+  const known = knownDefaultKeys(scopedText);
+  return differing
+    .filter((k) => known[k] && sha256(JSON.stringify(known[k].values)) === nowConfig[k])
+    .map((k) => ({ key: k, shown: known[k].shown, where: known[k].where }));
+}
+
+/**
+ * Takes a differing key that is a known default (KNOWN_DEFAULTS) into the baseline, with one INFO line on stderr per key
+ * (what and where; the value only as the rule's fixed text) and one `git-surface-accepted` row in the time log. The
+ * owner's last accept is kept as `previous`. `write: false` (doctor, read-only) only compares as if it were taken.
+ * Never throws; on any doubt it leaves the baseline alone and the difference stops as before.
+ * @returns {object} the baseline to compare against (b itself when nothing was taken)
+ */
+function absorbKnownDefaults(folder, b, main, now, { write = true } = {}) {
   try {
     if (!b.config || !now.config) return b;
-    const differing = GX.differingKeys(b.config, now.config).filter((k) => k in now.config && KNOWN_DEFAULTS.some((d) => d.key === k));
-    if (!differing.length) return b;
-    const known = knownDefaultKeys(GX.gitOut(main, ['config', '--null', '--show-scope', '--show-origin', '--list']));
-    const taken = differing.filter((k) => known[k]);
+    if (!GX.differingKeys(b.config, now.config).some((k) => KNOWN_DEFAULTS.some((d) => d.key === k))) return b;
+    const taken = takeKnownDefaults(b.config, now.config, GX.gitOut(main, ['config', '--null', '--show-scope', '--show-origin', '--list']));
     if (!taken.length) return b;
-    const next = { ...b, config: { ...b.config }, accepted_at: new Date().toISOString(), by: 'known-default' };
-    for (const k of taken) next.config[k] = now.config[k];
+    const at = new Date().toISOString();
+    const previous = b.by === 'known-default' ? b.previous : { accepted_at: b.accepted_at, by: b.by };
+    const next = { ...b, config: { ...b.config }, accepted_at: at, by: 'known-default', ...(previous ? { previous } : {}) };
+    for (const t of taken) next.config[t.key] = now.config[t.key];
+    if (!write) return next;
     writeText(folder, `${JSON.stringify(next, null, 2)}\n`);
-    for (const k of taken)
-      console.error(`INFO: git config ${k} = ${known[k].shown} (${known[k].where.join(', ')}) is a known default; added to the accepted baseline (accepted by known-default).`);
+    for (const t of taken)
+      console.error(`INFO: git config ${t.key} = ${t.shown} (${t.where.join(', ')}) is a known default; added to the accepted baseline (accepted by known-default).`);
+    try {
+      const row = { time: at, event: 'git-surface-accepted', by: 'known-default', keys: taken.map((t) => t.key) };
+      require('./timeLogArchive.js').appendText(require('./queueConfig.js').timeLog(), `${JSON.stringify(row)}\n`);
+    } catch {
+      // error-ignored: the row is a record; the baseline and the INFO line already say what happened
+    }
     return next;
   } catch {
     // error-ignored: the difference then stops as before, which is the safe side
@@ -260,11 +283,20 @@ function absorbKnownDefaults(folder, b, main, now) {
 
 /** The phrases for what differs from the baseline ([] when it matches or there is none). Names only. `o`: as current(). */
 function changesNow(folder, cwd, o = {}) {
-  const b = read(folder);
-  if (!b) return [];
-  if (b.unreadable) return [UNREADABLE];
+  return compare(folder, cwd, o).changes;
+}
+
+/**
+ * The comparison itself: the baseline after a known default was taken (`write: false` compares as if, writing nothing),
+ * the surface now and the phrases. `b` is null when there is no baseline.
+ */
+function compare(folder, cwd, { write = true, ...o } = {}) {
+  const read0 = read(folder);
+  if (!read0) return { b: null, changes: [] };
+  if (read0.unreadable) return { b: read0, changes: [UNREADABLE] };
   const { main, now } = current(cwd, o);
-  return GX.surfaceChanges(absorbKnownDefaults(folder, b, main, now), now);
+  const b = absorbKnownDefaults(folder, read0, main, now, { write });
+  return { b, main, now, changes: GX.surfaceChanges(b, now) };
 }
 
 /** The reason text for a drifted surface when the mode is "stop", or null (also null when there is no baseline). Names only. */
@@ -345,7 +377,8 @@ function parseConfigOrigins(text) {
 /**
  * The KNOWN_DEFAULTS keys that are set, and set only, the way their rule allows, from the same `git config --null
  * --show-scope --show-origin --list` text as parseConfigOrigins. A key with one place that does not match is left out. Pure.
- * @returns {Record<string, { shown: string, where: string[] }>}
+ * `values` are in git's order, the way parseConfigList keeps them, so their hash can be checked against the first read.
+ * @returns {Record<string, { shown: string, where: string[], values: string[] }>}
  */
 function knownDefaultKeys(text, rules = KNOWN_DEFAULTS) {
   const parts = String(text ?? '').split('\0');
@@ -356,11 +389,14 @@ function knownDefaultKeys(text, rules = KNOWN_DEFAULTS) {
     const rule = rules.find((d) => d.key === key);
     if (!rule) continue;
     const value = nl < 0 ? null : parts[i + 2].slice(nl + 1);
-    const s = (seen[key] ??= { ok: true, shown: rule.shown, where: [] });
+    const s = (seen[key] ??= { ok: true, shown: rule.shown, where: [], values: [] });
     if (!rule.scopes.includes(parts[i]) || value !== rule.value) s.ok = false;
     s.where.push(`${parts[i]}: ${parts[i + 1].replace(/^file:/, '')}`);
+    s.values.push(value ?? '');
   }
-  return Object.fromEntries(Object.entries(seen).filter(([, s]) => s.ok).map(([k, s]) => [k, { shown: s.shown, where: s.where }]));
+  return Object.fromEntries(
+    Object.entries(seen).filter(([, s]) => s.ok).map(([k, s]) => [k, { shown: s.shown, where: s.where, values: s.values }]),
+  );
 }
 
 /**
@@ -427,15 +463,14 @@ function hookStart(file) {
 
 /**
  * What differs in full, for the stop message and `ravenseat surface`: null when it matches or there is no baseline.
+ * `write: false` (doctor) takes no known default into the file; it only compares as if it were taken.
  * @returns {null | { reason: string, changes: string[], differences: object[], hint: string|null }}
  */
-function driftDetail(folder, cwd) {
-  const b = read(folder);
-  const changes = changesNow(folder, cwd);
+function driftDetail(folder, cwd, { write = true } = {}) {
+  const { b, main, now, changes } = compare(folder, cwd, { write });
   if (!changes.length) return null;
   const reason = `${DRIFT_PREFIX} (${changes.join('; ')})`;
   if (b.unreadable) return { reason, changes, differences: [], hint: null };
-  const { main, now } = current(cwd);
   const origins = parseConfigOrigins(GX.gitOut(main, ['config', '--null', '--show-scope', '--show-origin', '--list']));
   // git names the repository's own config relatively (.git/config): a full path says where to look from anywhere.
   for (const k of Object.keys(origins))
@@ -531,6 +566,7 @@ module.exports = {
   parseConfigOrigins,
   KNOWN_DEFAULTS,
   knownDefaultKeys,
+  takeKnownDefaults,
   differences,
   hookManagerHint,
   driftDetail,

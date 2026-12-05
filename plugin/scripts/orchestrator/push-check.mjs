@@ -65,8 +65,9 @@ const FROM = val('--from') ?? `${K.remote}/${K.baseBranch}`;
 const TO = val('--to') ?? K.baseBranch;
 const AS_JSON = a.includes('--json');
 
-// What runs at the next git command, against what was accepted. The push itself would run a planted pre-push hook. Read
-// only: no baseline yet means nothing to compare (ravenseat fill, start, resume, receive and merge record it).
+// What runs at the next git command, against what was accepted. The push itself would run a planted pre-push hook. No
+// baseline yet means nothing to compare (ravenseat fill, start, resume, receive and merge record it). Not read-only: a
+// known default (lib/gitSurfaceBaseline.js KNOWN_DEFAULTS, FR-13) is taken into an existing baseline here, with an INFO line.
 const GB = require('./lib/gitSurfaceBaseline.js');
 const surfaceDrift = GB.stopDetail(dataFolder(), process.env.QUEUE_GIT ?? K.root, { ravenseat: require('./lib/projectRoot.js').cliCommand() });
 if (surfaceDrift) {

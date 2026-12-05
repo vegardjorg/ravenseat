@@ -525,7 +525,8 @@ function checkStore() {
 function checkSurface() {
   if (GB.mode() === 'off') return [ok('surface', 'not compared: gitSurface is off in queue.config.json, so a changed git hook or setting goes unnoticed')];
   if (!GB.read(FOLDER)) return [ok('surface', 'no accepted git baseline yet (the next fill, start, resume, receive or merge records it)')];
-  const reason = GB.driftDetail(FOLDER, GIT_ROOT)?.reason;
+  // write: false keeps doctor read-only: a known default (FR-13) is compared as taken, but only a stop path writes it.
+  const reason = GB.driftDetail(FOLDER, GIT_ROOT, { write: false })?.reason;
   if (!reason) return [ok('surface', 'the git hooks and config that run code match the accepted baseline')];
   return [warn('surface', reason, `${CLI} surface shows where; ${CLI} surface accept --by owner if you made the change, otherwise remove it`)];
 }

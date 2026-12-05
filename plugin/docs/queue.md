@@ -1137,8 +1137,11 @@ same difference. A global setting stops the queue like a local one, because a pr
 
 One known default never stops on its own: `diff.astextplain.textconv = astextplain` from the system config, which Git
 for Windows ships and puts back after an update. It prints one INFO line and goes into the baseline as accepted by
-`known-default`; any other value, or the same value in the global file or `.git/config`, stops as before. `core.editor`
-is not on that list: a plain `git commit` without `-m` starts the editor even without a terminal.
+`known-default` (the owner's last accept is kept as `previous`, and a `git-surface-accepted` row goes to the time log);
+any other value, or the same value in the global file or `.git/config`, stops as before. `ravenseat doctor` compares as if
+it were taken but writes nothing. `core.editor` is not on that list: a plain `git commit` without `-m` starts the editor
+even without a terminal. A known limit: git finds `astextplain` on PATH when it runs it, so a program of that name
+placed earlier on PATH runs instead; the check does not look at PATH.
 
 If this is more friction than it is worth in your repository, change `gitSurface` in `queue.config.json`: `"warn"` says
 the same things as a warning and stops nothing, `"off"` compares nothing. The cost is that a hook planted by automated

@@ -400,9 +400,24 @@ describe('known defaults (FR-13): Git for Windows ships diff.astextplain.textcon
     expect(r.out).toMatch(/INFO: git config diff\.astextplain\.textconv = astextplain \(system: .*system-gitconfig\) is a known default/);
     expect(r.out).toContain('accepted by known-default');
     expect(p.baseline().by).toBe('known-default');
+    // Fix round 1: the owner's accept is kept, and one row goes to the time log.
+    expect(p.baseline().previous.by).toBe('owner');
+    const rows = fs.readFileSync(p.env.QUEUE_TIME_LOG as string, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(rows.filter((x) => x.event === 'git-surface-accepted')).toEqual([
+      expect.objectContaining({ by: 'known-default', keys: ['diff.astextplain.textconv'] }),
+    ]);
     const again = p.pushCheck();
     expect(again.code).toBe(0);
     expect(again.out).not.toContain('INFO: git config');
+  });
+
+  it('doctor stays read-only: it does not warn about the known default and writes nothing', () => {
+    const p = withSystem();
+    const text = fs.readFileSync(p.baselineFile, 'utf8');
+    fs.writeFileSync(p.systemConfig, ASTEXTPLAIN);
+    const d = p.run(['doctor']);
+    expect(d.all).toMatch(/surface.*match the accepted baseline/);
+    expect(fs.readFileSync(p.baselineFile, 'utf8')).toBe(text);
   });
 
   it('another value from the system scope stops, and the value is never printed', () => {
@@ -834,11 +849,24 @@ describe('the pure rules', () => {
     const GB = baselineLib();
     const sys = 'system\0file:C:/Program Files/Git/etc/gitconfig\0diff.astextplain.textconv\nastextplain\0';
     expect(GB.knownDefaultKeys(sys)).toEqual({
-      'diff.astextplain.textconv': { shown: 'astextplain', where: ['system: C:/Program Files/Git/etc/gitconfig'] },
+      'diff.astextplain.textconv': { shown: 'astextplain', where: ['system: C:/Program Files/Git/etc/gitconfig'], values: ['astextplain'] },
     });
     expect(GB.knownDefaultKeys(sys + 'local\0file:.git/config\0diff.astextplain.textconv\nastextplain\0')).toEqual({});
     expect(GB.knownDefaultKeys('system\0file:x\0diff.astextplain.textconv\nother\0')).toEqual({});
     expect(GB.knownDefaultKeys('global\0file:x\0core.editor\ncode --wait\0')).toEqual({});
+  });
+
+  // Fix round 1: the decision comes from the scoped read alone and must hash to what the first read saw.
+  it('takeKnownDefaults takes nothing when the scoped read differs from the first read', () => {
+    const GB = baselineLib();
+    const hash = (v: string[]) => GB.toBaseline({ hooksDir: null, hooks: null, config: { k: v } }).config.k;
+    const sys = 'system\0file:C:/Program Files/Git/etc/gitconfig\0diff.astextplain.textconv\nastextplain\0';
+    const key = 'diff.astextplain.textconv';
+    expect(GB.takeKnownDefaults({}, { [key]: hash(['astextplain']) }, sys).map((t: { key: string }) => t.key)).toEqual([key]);
+    // The first read saw another value (or a second one); the scoped read a moment later shows only the default.
+    const other = ['as', 'text', 'plain', '-x'].join('');
+    expect(GB.takeKnownDefaults({}, { [key]: hash([other]) }, sys)).toEqual([]);
+    expect(GB.takeKnownDefaults({}, { [key]: hash(['astextplain', 'astextplain']) }, sys)).toEqual([]);
   });
 
   it('hookManagerHint is a hint from the shape only', () => {
