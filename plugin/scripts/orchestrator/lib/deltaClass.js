@@ -11,7 +11,7 @@
 //   delta  every path is
 //            - a test file: base name *.test.<js|mjs|cjs|ts|mts|cts|jsx|tsx>, added or modified, not inside a fixture
 //              folder (fixtures, __fixtures__, __snapshots__, __mocks__, mocks, helpers, testdata), and its added lines
-//              add no only/skip/todo/skipIf/runIf marker (read from the diff; a weakened test is no proof), or
+//              add no only/skip/todo/skipIf/runIf/fails marker (read from the diff; a weakened test is no proof), or
 //            - a doc: *.md, added or modified, outside the folders that are instructions or data: any agents, skills or
 //              commands folder, .claude, CLAUDE*.md, AGENTS*.md, GEMINI*.md, SKILL.md and plugin/scripts (where md files
 //              are data the scripts read).
@@ -49,8 +49,8 @@ const ALWAYS_FULL = [
 ];
 /** The test environment script(s) the config loads (this repo: scripts/test-env.mjs). */
 const TEST_ENV = /(^|\/)scripts\/test-env[^/]*$/i;
-/** A marker that makes a test not run, or run alone (only, skip, todo, skipIf, runIf), in the dot or bracket form. */
-const MARKER = /\.\s*(only|skip|todo|skipIf|runIf)\b|\[\s*['"`](only|skip|todo|skipIf|runIf)['"`]\s*\]|\b(xit|xtest|xdescribe|fit|fdescribe)\s*\(/;
+/** A marker that makes a test not run, run alone or pass by failing (only, skip, todo, skipIf, runIf, fails), in the dot or bracket form. */
+const MARKER = /\.\s*(only|skip|todo|skipIf|runIf|fails)\b|\[\s*['"`](only|skip|todo|skipIf|runIf|fails)['"`]\s*\]|\b(xit|xtest|xdescribe|fit|fdescribe)\s*\(/;
 
 const baseName = (p) => p.slice(p.lastIndexOf('/') + 1);
 const dirs = (p) => p.split('/').slice(0, -1);

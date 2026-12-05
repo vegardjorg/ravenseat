@@ -75,10 +75,10 @@ describe('always full', () => {
     expect(full('D\tdocs/a.md')).toMatch(/deleted/);
   });
   it('an added only, skip or todo marker (or the bracket form, skipIf and runIf) in a test diff', () => {
-    for (const [w, m] of [['it', 'only'], ['describe', 'only'], ['it', 'skip'], ['test', 'todo'], ['describe', 'skipIf'], ['it', 'runIf'], ['test', 'concurrent.only']]) {
+    for (const [w, m] of [['it', 'only'], ['describe', 'only'], ['it', 'skip'], ['test', 'todo'], ['describe', 'skipIf'], ['it', 'runIf'], ['test', 'concurrent.only'], ['it', 'fails'], ['test', 'fails']]) {
       const c = DC.classify({ nameStatus: ns(`M\t${T}`), diff: diffOf(T, ['// fine', call(w, m)]) });
       expect(c.kind, `${w}.${m}`).toBe('full');
-      expect(c.reasons.join(';')).toMatch(/only|skip|todo|runIf/);
+      expect(c.reasons.join(';')).toMatch(/only|skip|todo|runIf|fails/);
     }
     const bracket = DC.classify({ nameStatus: ns(`M\t${T}`), diff: diffOf(T, [`it[${"'"}skip${"'"}]('x', () => {});`]) });
     expect(bracket.kind).toBe('full');
