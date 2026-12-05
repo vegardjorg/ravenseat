@@ -11,7 +11,7 @@
 // How it works (the thresholds and rules live in lib/contextGuard.js, with tests):
 //   - Reads the last assistant message's `usage` in the transcript (input + cache read + cache write), which
 //     is the size of the context the model actually got last time.
-//   - From NOTICE (250k): shows a message to the owner (systemMessage) and a short reminder to the model.
+//   - From NOTICE (250k): a short silent reminder to the model only; the owner sees nothing (FR-14, Claude Code compacts).
 //   - Sessions that are not the active orchestrator: STOP (400k) stops the message (decision: block).
 //   - The active orchestrator (cursor <dataFolder>/orchestrator.json is bound to this session, see below):
 //     WIND_DOWN (350k, the emergency brake) sets `windDown` in the cursor and asks the model to finish (intake, review,

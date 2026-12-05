@@ -363,12 +363,11 @@ describe('COMPACT: /compact with focus before wind-down', () => {
   // 04.12 (owner): a Ravenseat session is compacted, never rotated. The project state lives outside the chat (the
   // queue, the handover note) and the compaction focus keeps open work, so no session, orchestrator or not, is told
   // to suggest a handover note and a new session.
-  it('hookOutput for notice in a session that is not the orchestrator: compaction, never a new session', () => {
+  // FR-14 (owner 05.12): the notice level shows the owner nothing in any session; only a short silent model hint.
+  it('hookOutput for notice in a session that is not the orchestrator: no owner text, never a new session', () => {
     for (const mode of ['auto', 'manual'] as const) {
       const u = KV.hookOutput({ action: 'notice', setWindDown: false }, { n: 254_000, orchestrator: false, g, mode }) as Record<string, any>;
-      expect(u.systemMessage).toContain('Context about');
-      expect(u.systemMessage).toMatch(/compact/i);
-      expect(u.systemMessage).not.toMatch(/new session/i);
+      expect(u.systemMessage).toBeUndefined();
       const ctx = u.hookSpecificOutput.additionalContext;
       expect(ctx).not.toMatch(/suggest a handover note|a new session when/i);
       expect(ctx).toMatch(/do not suggest a new session/i);
@@ -486,9 +485,9 @@ describe('COMPACT: /compact with focus before wind-down', () => {
       expect(n.hookSpecificOutput.additionalContext).toMatch(SILENT);
       const compact = KV.hookOutput({ action: 'compact', setWindDown: false }, { n: 300_000, orchestrator: true, g, mode: 'auto' }) as Record<string, any>;
       expect(compact.hookSpecificOutput.additionalContext).toMatch(SILENT);
-      // Manual mode and other sessions keep their owner message.
-      expect((KV.hookOutput({ action: 'notice', setWindDown: false }, { n: 200_000, orchestrator: true, g, mode: 'manual' }) as any).systemMessage).toContain('Context about');
-      expect((KV.hookOutput({ action: 'notice', setWindDown: false }, { n: 200_000, orchestrator: false, g, mode: 'auto' }) as any).systemMessage).toContain('Context about');
+      // FR-14: manual mode and other sessions show the owner nothing at the notice level either.
+      expect((KV.hookOutput({ action: 'notice', setWindDown: false }, { n: 200_000, orchestrator: true, g, mode: 'manual' }) as any).systemMessage).toBeUndefined();
+      expect((KV.hookOutput({ action: 'notice', setWindDown: false }, { n: 200_000, orchestrator: false, g, mode: 'auto' }) as any).systemMessage).toBeUndefined();
     });
 
     it('the rule block carries the rule in one line', () => {
@@ -855,7 +854,8 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
   it('not orchestrator: only a notice at 400k by default', () => {
     const out = hook('s9', 410_000, 'hello', false);
     expect(out).not.toHaveProperty('decision');
-    expect(out.systemMessage).toMatch(/no stop/);
+    expect(out.systemMessage).toBeUndefined();
+    expect(out.hookSpecificOutput.additionalContext).toMatch(/Keep answers short/);
   });
 
   it('not orchestrator is stopped at 400k with the opt-in; task-notification gets through', () => {
@@ -920,7 +920,7 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     expect(readCursor().windDown).toBeUndefined();
     expect(run('queue.mjs', ['next']).code).toBe(0);
     // Not orchestrator at 300k: only a notice, never a compact suggestion.
-    expect(hook('s9', 300_000, 'hello', false).systemMessage).not.toContain('/compact');
+    expect(hook('s9', 300_000, 'hello', false).systemMessage).toBeUndefined();
     // The same session after three compactions: still only a compact suggestion, no wind-down.
     const left = hook('s1', 300_000, 'hello', true, 3);
     expect(left.systemMessage).toMatch(/paste:\n\/compact$/);
@@ -1048,8 +1048,10 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     // Above the notice limit of the context guard the two are merged; the instruction text stays out of the context.
     writeFileSync(join(folder, 'CLAUDE.md'), 'x'.repeat(50_000));
     const v = hook('s9', 410_000, 'hello', false);
-    expect(v.systemMessage).toMatch(/no stop/);
+    // FR-14: the context notice adds no owner text, so the owner sees only the instruction notice.
+    expect(v.systemMessage).not.toMatch(/Context about/);
     expect(v.systemMessage).toContain('about 12,500 tokens');
+    expect(v.hookSpecificOutput.additionalContext).toMatch(/Keep answers short/);
     expect(v.hookSpecificOutput.additionalContext).not.toContain("Claude's instructions");
   });
 
