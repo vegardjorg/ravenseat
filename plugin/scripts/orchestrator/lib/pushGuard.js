@@ -62,7 +62,7 @@ const path = require('node:path');
 
 const SC = require('./shellCommands.js');
 const NAMES = require('./productNames.js');
-const { tokens, segments, commandWord, firstWordIndex } = SC;
+const { tokens, segments, commandWord } = SC;
 
 /** Does the name match a push.allowBranches pattern? "*" is any text, also a slash. Exact otherwise. */
 function allowedBranch(name, patterns) {
