@@ -189,3 +189,28 @@ describe('setup hash, writer and legacy entries', () => {
     expect(GE.recordRun({ file: file2, before: null, entry: null })).toEqual({ recorded: false, tampered: false });
   });
 });
+
+describe('DP-2: the newest proven ancestor (newestGreenFull)', () => {
+  const C = 'c'.repeat(40);
+  const D = 'd'.repeat(40);
+  const cfg = { gates: { quick: ['npm run lint'], full: ['npm test'] } };
+  const S = GE.setupHash(cfg.gates);
+  const full = (x: Record<string, unknown> = {}) => e({ kind: 'full', gates: ['npm test'], setupHash: S, ...x });
+
+  it('the first ancestor (newest first) whose newest full entry is green, trusted and of the current setup', () => {
+    const entries = [full({ sha: C }), full({ sha: B })];
+    expect(GE.newestGreenFull(entries, { ancestors: [A, B, C], cfg })).toEqual({ sha: B, back: 1 });
+    expect(GE.newestGreenFull(entries, { ancestors: [A, C], cfg })).toEqual({ sha: C, back: 1 });
+    expect(GE.newestGreenFull(entries, { ancestors: [A, D], cfg })).toBeNull();
+  });
+
+  it('a later red run, another setup, a legacy entry, a dirty run or a quick run never makes a base', () => {
+    expect(GE.newestGreenFull([full({ sha: B }), full({ sha: B, exit: 1 })], { ancestors: [A, B], cfg })).toBeNull();
+    expect(GE.newestGreenFull([full({ sha: B, setupHash: GE.setupHash({ full: ['old'] }) })], { ancestors: [B], cfg })).toBeNull();
+    const legacy = { time: 't', by: 'gates.mjs', sha: B, kind: 'full', ok: true, exit: 0, clean: true, gates: ['npm test'], failed: [] };
+    expect(GE.newestGreenFull([legacy], { ancestors: [B], cfg })).toBeNull();
+    expect(GE.newestGreenFull([full({ sha: B, clean: false })], { ancestors: [B], cfg })).toBeNull();
+    expect(GE.newestGreenFull([e({ sha: B, gates: ['npm test'], setupHash: S })], { ancestors: [B], cfg })).toBeNull();
+    expect(GE.newestGreenFull([full({ sha: B })], { ancestors: [B], cfg: { gates: { full: [] } } })).toBeNull();
+  });
+});

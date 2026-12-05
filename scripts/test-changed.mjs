@@ -64,7 +64,9 @@
 // Usage: npm run test:changed [-- <ref>] [--list]
 //        node scripts/test-changed.mjs --gate [--list]
 //        node scripts/test-changed.mjs --stats [--days N]
-//   <ref>   what to compare with (default origin/main): `git diff <ref>...HEAD` plus uncommitted changes (tracked and new)
+//   <ref>   what to compare with: `git diff <ref>...HEAD` plus uncommitted changes (tracked and new). Default (DP-2,
+//           provenBase): the newest first-parent ancestor of HEAD with a trusted green full gate run in the evidence
+//           store (lib/gateEvidence.js newestGreenFull), else origin/main; one line names the ref and how far back it is
 //   --gate  as a quick gate (queue.config.json gates.quick): the ref is QUEUE_GATE_BASE, which gates.mjs gives its
 //           commands (lib/trackDiff.js gateBase: the fork point in a track's worktree, the merge step's --track-base
 //           after a merge). Without it, as gates.mjs runs it (no own commits): FULL, never a guess. Run by hand (no
@@ -1432,6 +1434,49 @@ export function gateContext({ git, env = process.env, cfg }) {
   return ctx;
 }
 
+/**
+ * The default ref of a run without one (DP-2, incident 05.12: with 169 unpushed commits, origin/main picked most of the
+ * suite): the newest first-parent ancestor of HEAD with a trusted green full gate run (`newest`, lib/gateEvidence.js
+ * newestGreenFull over the evidence store, which a track cannot write), else `fallback`. `git` takes an argument list
+ * and gives stdout or null. Never throws. `line` is the one line saying which ref and why. Friction: none; it only
+ * narrows the base to a proven commit and costs two git calls.
+ * @returns {{ ref: string, line: string }}
+ */
+export function provenBase({ git, newest, fallback = 'origin/main', max = 1000 }) {
+  let found = null;
+  let why = 'no green full gate run among the ancestors of HEAD';
+  try {
+    const out = git(['rev-list', '--first-parent', `--max-count=${max}`, 'HEAD']);
+    if (out == null) why = 'git cannot list the ancestors of HEAD';
+    else found = newest(out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
+  } catch {
+    found = null;
+    why = 'the gate evidence cannot be read';
+  }
+  if (!found?.sha) return { ref: fallback, line: `test:changed: base ${fallback} (${why})` };
+  // Every commit the diff spans (the track commits under a merge too), not only the first-parent distance.
+  const counted = String(git(['rev-list', '--count', `${found.sha}..HEAD`]) ?? '').trim();
+  const back = /^\d+$/.test(counted) ? Number(counted) : found.back;
+  return {
+    ref: found.sha,
+    line: `test:changed: base ${found.sha.slice(0, 12)}, the newest commit with a green full gate run, ${back} commit(s) back (instead of ${fallback})`,
+  };
+}
+
+/** The default ref from the evidence store in the data folder (provenBase); prints its line. */
+function defaultRef() {
+  const p = provenBase({
+    git,
+    newest: (ancestors) => {
+      const QC = require('../plugin/scripts/orchestrator/lib/queueConfig.js');
+      const GE = require('../plugin/scripts/orchestrator/lib/gateEvidence.js');
+      return GE.newestGreenFull(GE.readStore(GE.storeFile(QC.dataFolder())).entries, { ancestors, cfg: QC.config() });
+    },
+  });
+  console.log(p.line);
+  return p.ref;
+}
+
 /** The run time of the newest --gate FULL run in the run log (seconds), or null. */
 export function lastFullGateSec(rows) {
   for (let i = (rows ?? []).length - 1; i >= 0; i--) {
@@ -1460,7 +1505,7 @@ export function fullLine({ ctx, reason, lastSec }) {
   );
 }
 
-const USAGE = 'Use: npm run test:changed [-- <ref>] [--list]   (ref default origin/main)\n' +
+const USAGE = 'Use: npm run test:changed [-- <ref>] [--list]   (ref default: the newest commit with a green full gate run, else origin/main)\n' +
   '     node scripts/test-changed.mjs --gate [--list]   (as a quick gate: the ref is QUEUE_GATE_BASE from gates.mjs)\n' +
   '     node scripts/test-changed.mjs --stats [--days N]   (the local test run log)';
 
@@ -1481,7 +1526,7 @@ function main(argv) {
     : null;
   if (ctx?.note) console.log(ctx.note);
   const gateBase = gate ? ctx.base : null;
-  const ref = gate ? gateBase ?? '(none)' : rest[0] ?? 'origin/main';
+  const ref = gate ? gateBase ?? '(none)' : rest[0] ?? defaultRef();
   // As a gate without a base (no own commits, or git cannot tell): the whole suite, without asking git.
   const noBase = gate && !gateBase;
   const files = noBase ? null : repoFiles();

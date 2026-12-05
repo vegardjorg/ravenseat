@@ -472,6 +472,39 @@ function verdictFor(entries, { sha, cfg }) {
 }
 
 /**
+ * The full-gate verdict for a sha as a BASE for something else (DP-2 test-changed's ref, DP-1 the delta proof): as
+ * verdictFor, but legacy entries never count, so only an orchestrator run with the current setup hash speaks. Pure.
+ */
+function strictFullVerdict(entries, { sha, cfg }) {
+  const commands = commandList(cfg?.gates?.full);
+  if (!commands.length || modeOf(cfg) === 'off') return 'off';
+  return verdict(entries, {
+    sha,
+    kinds: ['full'],
+    commands,
+    setupHash: setupHash(cfg?.gates),
+    legacy: false,
+    external: modeOf(cfg) === 'external' ? externalNames(cfg) : null,
+  });
+}
+
+/**
+ * The newest proven ancestor (DP-2): the first sha of `ancestors` (newest first, as `git rev-list` gives them) whose
+ * newest full entry is green under strictFullVerdict, with its index in the list (`back`), or null. Pure.
+ * @param {object[]} entries
+ * @param {{ ancestors: string[], cfg: object }} q
+ * @returns {{ sha: string, back: number } | null}
+ */
+function newestGreenFull(entries, { ancestors, cfg }) {
+  // Only shas with some full entry are worth the verdict (the store holds at most MAX_ENTRIES).
+  const withFull = new Set((entries ?? []).filter((x) => isObject(x) && x.kind === 'full').map((x) => x.sha));
+  const list = Array.isArray(ancestors) ? ancestors : [];
+  for (let i = 0; i < list.length; i++)
+    if (withFull.has(list[i]) && strictFullVerdict(entries, { sha: list[i], cfg }) === 'green') return { sha: list[i], back: i };
+  return null;
+}
+
+/**
  * The push guard's reason to deny a queue agent's shell command that could forge evidence, or null: it names the store
  * file, or it passes `--evidence` or `--cwd` to the gate runner (`ravenseat gates`, `gates.mjs`). A track runs its own gates
  * without either flag; only the orchestrator's side records evidence.
@@ -668,5 +701,7 @@ module.exports = {
   latest,
   verdict,
   fullGateVerdict,
+  strictFullVerdict,
+  newestGreenFull,
   tamperReason,
 };
