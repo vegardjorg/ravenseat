@@ -505,8 +505,16 @@ describe('push-check batch status', () => {
   }, 90_000);
   it('dp1 r1 #8: a red full run records its failing test files; a delta that changed exactly those proves the tip', () => {
     const redProject = () => {
-      const p = project({ minTasks: 1 }, { extra: { gates: { quick: ['node run-tests.mjs'], full: ['node full.mjs'] } } });
+      const p = project({ minTasks: 1 }, { extra: { gates: { quick: ['node run-tests.mjs'], full: ['npm test'] } } });
       fs.writeFileSync(path.join(p.dir, 'run-tests.mjs'), "console.log(' Test Files  1 passed (1)');\nconsole.log('      Tests  3 passed (3)');\n");
+      // dp1 r2 #2: failing files are recorded only for a plain vitest run, here `npm test` -> `vitest run`, with a stand-in
+      // vitest in node_modules/.bin (ignored by git) that runs full.mjs.
+      fs.writeFileSync(path.join(p.dir, 'package.json'), JSON.stringify({ name: 'x', private: true, scripts: { test: 'vitest run' } }));
+      fs.writeFileSync(path.join(p.dir, '.gitignore'), 'node_modules/\n');
+      const bin = path.join(p.dir, 'node_modules', '.bin');
+      fs.mkdirSync(bin, { recursive: true });
+      fs.writeFileSync(path.join(bin, 'vitest'), '#!/bin/sh\nexec node "$(dirname "$0")/../../full.mjs" "$@"\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(bin, 'vitest.cmd'), '@node "%~dp0\\..\\..\\full.mjs" %*\r\n');
       // The "full suite": red with a vitest-like FAIL line while a.test.ts holds a stale expectation.
       fs.writeFileSync(
         path.join(p.dir, 'full.mjs'),
@@ -519,7 +527,7 @@ describe('push-check batch status', () => {
       );
       fs.mkdirSync(path.join(p.dir, 'src', '__tests__'), { recursive: true });
       fs.writeFileSync(path.join(p.dir, 'src', '__tests__', 'a.test.ts'), 'stale\n');
-      p.g(['add', '--', 'run-tests.mjs', 'full.mjs', 'src/__tests__/a.test.ts']);
+      p.g(['add', '--', 'run-tests.mjs', 'full.mjs', 'src/__tests__/a.test.ts', 'package.json', '.gitignore']);
       p.g(['commit', '-q', '-m', 'the runners and a stale test']);
       p.queueMerge('A-1');
       expect(p.gates(['--full']).status).toBe(1);

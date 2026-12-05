@@ -164,6 +164,44 @@ describe('failingTestFiles: the failing test files of a red vitest run, only whe
     expect(DC.failingTestFiles('src/x.js:1 SyntaxError (eslint)')).toBeNull();
     expect(DC.failingTestFiles(null as never)).toBeNull();
   });
+  const fail1 = ' FAIL  lib/__tests__/a.test.ts > x\n Test Files  1 failed | 2 passed (3)\n      Tests  1 failed | 9 passed (10)';
+  it('dp1 r2 #2: null when the vitest summary is not the last block (a later tool printed, or failed, after it)', () => {
+    expect(DC.failingTestFiles(`${fail1}\n   Start at  10:00:00\n   Duration  2.1s\n`)).toEqual(['lib/__tests__/a.test.ts']);
+    expect(DC.failingTestFiles(`${fail1}\nnpm error Lifecycle script \`test\` failed with error:`)).toEqual(['lib/__tests__/a.test.ts']);
+    for (const tail of ['ERROR: Coverage for lines (80%) does not meet global threshold (90%)', 'src/a.ts(3,1): error TS2304: x', '/src/a.js\n  1:1  error  no-undef']) {
+      expect(DC.failingTestFiles(`${fail1}\n${tail}`), tail).toBeNull();
+    }
+    // A type error block of vitest --typecheck before the summary.
+    expect(DC.failingTestFiles(`${fail1.replace(' Test Files', ' Type Errors  1 error\n Test Files')}`)).toBeNull();
+  });
+  it('dp1 r2 #2: bareVitest, a single plain vitest run, also through npm scripts (built strings)', () => {
+    const scripts = { test: 'vitest run', 'test:cov': 'vitest run --coverage', chain: ['vitest run', 'tsc'].join(' && '), deep: 'npm run test' };
+    for (const c of ['vitest run', 'npx vitest run --maxWorkers=2', 'npm test', 'npm run test', 'npm run deep', 'vitest --run lib']) expect(DC.bareVitest(c, scripts), c).toBe(true);
+    const no = [
+      ['vitest run', 'tsc'].join(' && '),
+      ['vitest run', 'eslint .'].join('; '),
+      'vitest run --coverage',
+      'vitest run --typecheck',
+      'vitest run --reporter=json',
+      'vitest',
+      'npm run test:cov',
+      'npm run chain',
+      'npm run missing',
+      'node full.mjs',
+      'tsc --noEmit',
+    ];
+    for (const c of no) expect(DC.bareVitest(c, scripts), c).toBe(false);
+    // npm also runs pretest and posttest around test.
+    expect(DC.bareVitest('npm test', { ...scripts, posttest: 'node check.mjs' })).toBe(false);
+    expect(DC.bareVitest('npm test', null)).toBe(false);
+  });
+  it('dp1 r2 #6: a bail (the flag, the config, or a run cut short) gives no failing files', () => {
+    expect(DC.bareVitest('vitest run --bail=1')).toBe(false);
+    expect(DC.bareVitest('vitest run --bail 1')).toBe(false);
+    expect(DC.configBails(['export default defineConfig({ test: { bail: 1 } });'].join(''))).toBe(true);
+    expect(DC.configBails('export default defineConfig({ test: { include: ["a"] } });')).toBe(false);
+    expect(DC.failingTestFiles(`${fail1.replace(' Test Files', ' Test run was interrupted\n Test Files')}`)).toBeNull();
+  });
 });
 
 describe('readDelta: the change from git, never from a report', () => {

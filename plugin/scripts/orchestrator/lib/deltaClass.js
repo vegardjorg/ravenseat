@@ -337,9 +337,16 @@ function readDelta({ git, base, tip, setupFiles = [] }) {
  */
 function failingTestFiles(output) {
   const text = String(output ?? '').replace(/\u001b\[[0-9;]*m/g, '');
-  if (/Unhandled (Error|Rejection)|^\s*Errors\s+\d+\s+errors?\b/im.test(text)) return null;
+  // dp1 r2 #2 and #6: a type error block, or a run cut short (bail, an interrupt), is a failure the FAIL lines miss.
+  if (/Unhandled (Error|Rejection)|^\s*(Type )?Errors\s+\d+\s+errors?\b|\binterrupted\b|\bbail(ed)?\b|\baborted\b/im.test(text)) return null;
+  // dp1 r2 #2: the vitest summary must be the last block: after "Test Files" only its own lines and npm's exit lines.
+  const lines = text.split(/\r?\n/);
+  const last = lines.findLastIndex((l) => /^\s*Test Files\s/.test(l));
+  if (last < 0) return null;
+  const tailOk = (l) => !l.trim() || /^\s*(Tests|Snapshots|Start at|Duration)\s/.test(l) || /^\s*npm (error|ERR!)\s/.test(l);
+  if (!lines.slice(last + 1).every(tailOk)) return null;
   const files = [];
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of lines) {
     const m = /^\s*FAIL\s+(?:\|[^|]*\|\s+)?(\S+\.test\.[cm]?[jt]sx?)(?:\s|$)/.exec(line);
     if (!m) continue;
     const p = m[1].replace(/\\/g, '/').replace(/^\.\//, '');
@@ -350,6 +357,35 @@ function failingTestFiles(output) {
   return files;
 }
 
+/**
+ * dp1 r2 #2: whether a gate command is a single plain vitest run, the only output failingTestFiles can account for.
+ * `npm test`, `npm run x` (and pnpm, yarn) are followed through package.json `scripts` (no pre or post script, at most
+ * 3 deep). Anything else is false: a shell list or pipe, another tool, watch mode, and the flags that add failures the
+ * FAIL lines miss or change the output (--coverage, --typecheck, --bail, --reporter, --silent). Pure.
+ * @param {string} command
+ * @param {Record<string, string> | null} [scripts] package.json scripts
+ */
+function bareVitest(command, scripts = null, depth = 0) {
+  const c = String(command ?? '').trim();
+  if (!c || depth > 3 || /[;&|`$<>(){}\r\n]/.test(c)) return false;
+  const npm = /^(?:npm|pnpm|yarn)\s+(?:run\s+|run-script\s+)?([\w:.-]+)$/.exec(c);
+  if (npm) {
+    const name = npm[1] === 't' ? 'test' : npm[1];
+    if (/^(run|run-script|exec|x|install|i|ci|add)$/.test(name) || !scripts) return false;
+    const own = (k) => Object.prototype.hasOwnProperty.call(scripts, k);
+    if (!own(name) || own(`pre${name}`) || own(`post${name}`)) return false;
+    return bareVitest(scripts[name], scripts, depth + 1);
+  }
+  const v = /^(?:npx\s+(?:--no(?:-install)?\s+)?)?vitest(?:\s+(.*))?$/.exec(c);
+  if (!v) return false;
+  const args = String(v[1] ?? '').split(/\s+/).filter(Boolean);
+  if (!args.includes('run') && !args.includes('--run')) return false;
+  return !args.some((a) => /^--(coverage|typecheck|bail|reporter|silent|watch|ui)\b/.test(a));
+}
+
+/** dp1 r2 #6: whether a vitest config's text sets `bail` (a run then stops early and leaves failing files uncounted). */
+const configBails = (text) => /\bbail\s*:/.test(String(text ?? ''));
+
 /** The class in a few words for a line: "3 test file(s), 1 doc(s)" or the first reasons. */
 function summary(c) {
   if (c.kind === 'delta') return `${c.tests.length} test file(s), ${c.docs.length} doc(s)`;
@@ -357,4 +393,17 @@ function summary(c) {
   return `${c.reasons.slice(0, 3).join('; ')}${more}`;
 }
 
-module.exports = { classify, readDelta, summary, parseNameStatus, addedLines, globRe, testConfig, failingTestFiles, UNREADABLE };
+module.exports = {
+  classify,
+  readDelta,
+  summary,
+  parseNameStatus,
+  addedLines,
+  globRe,
+  testConfig,
+  failingTestFiles,
+  bareVitest,
+  configBails,
+  CONFIG_NAMES,
+  UNREADABLE,
+};

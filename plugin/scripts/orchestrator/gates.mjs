@@ -1165,7 +1165,25 @@ const testsByCommand = new Map();
 // stopped at the time budget, so a later --delta can show that exactly those files were fixed.
 const failingByCommand = new Map();
 function noteFailing(command, output) {
-  if (mode === 'full') failingByCommand.set(command, require('./lib/deltaClass.js').failingTestFiles(output));
+  if (mode !== 'full') return;
+  // dp1 r2 #2 and #6: only a single plain vitest run (through package.json scripts too) whose config sets no bail;
+  // anything else may fail in ways its FAIL lines do not show. Read from runCwd, where the command ran.
+  const DC = require('./lib/deltaClass.js');
+  const read = (name) => {
+    try {
+      return fs.readFileSync(path.join(runCwd, name), 'utf8');
+    } catch {
+      return null;
+    }
+  };
+  let scripts = null;
+  try {
+    scripts = JSON.parse(read('package.json') ?? 'null')?.scripts ?? null;
+  } catch {
+    // unreadable package.json: no npm script is followed
+  }
+  const bails = DC.CONFIG_NAMES.some((n) => DC.configBails(read(n)));
+  failingByCommand.set(command, DC.bareVitest(command, scripts) && !bails ? DC.failingTestFiles(output) : null);
 }
 function failingFilesOfRun() {
   if (mode !== 'full' || !failedGates.length || timedOutAny) return null;
