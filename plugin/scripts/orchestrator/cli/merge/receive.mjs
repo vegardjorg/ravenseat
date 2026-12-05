@@ -331,12 +331,21 @@ export function receivePackage({
     for (const s of stale)
       console.log(`Helper agent ${s.name}: turned off and left out (${HELP.REVIEW_TEXT[s.review]}; ravenseat helpers scan ${s.name}).`);
   }
+  // The light review's reasons (LR-1, lib/controls.js lightReviewReasons): on until THIS delivery's quick gate ran real
+  // tests green, never off on config alone. The push guard and doctor keep CONTROLS.missing().
+  let packageJson = null;
+  try {
+    packageJson = fs.readFileSync(path.join(MAIN_TREE, 'package.json'), 'utf8');
+  } catch {
+    // no package.json: a script gate is then not judged a no-op (lib/kickstart.js noOpCommands)
+  }
+  const lightReasons = CONTROLS.lightReviewReasons({ config: CONFIG, root: MAIN_TREE, gateRecord: gateCheck.record ?? null, packageJson });
   const reviewerList = L.reviewersForTask(o0, {
     queue: read(),
     changedPaths: [...copy, ...skipped.map((h) => h.path)],
     missionText,
     hashes: checked.hashes,
-    missingControls: CONTROLS.missing(CONFIG, MAIN_TREE),
+    missingControls: lightReasons,
     // The review signals (lib/reviewSignals.js) read what the whole track diff adds.
     diff,
   });

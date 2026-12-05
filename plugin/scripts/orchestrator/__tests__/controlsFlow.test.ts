@@ -281,12 +281,12 @@ describe('receive and a known bug', () => {
 });
 
 describe('receive and merge with checks', () => {
-  it('no warning and no light review with gates and CI, and merge records verified', () => {
+  it('LR-1: CI and a quick gate that checks nothing keep the light review on; merge still says verified (follow-up)', () => {
     const p = project({ gates: { quick: [OK_GATE] } }, { ci: true });
     const r = p.run('receive', 'A');
     expect(r.code).toBe(0);
     expect(r.all).not.toContain('NO CHECKS RAN');
-    expect(r.all).not.toContain('Light review');
+    expect(r.all).toContain('Light review: quick gates check nothing');
     const m = p.run('merge', 'A', '--without-fill');
     expect(m.code).toBe(0);
     expect(m.all).toContain('Verified: your checks passed (quick gates)');
@@ -296,5 +296,15 @@ describe('receive and merge with checks', () => {
     const r = project({ gates: { quick: [OK_GATE] } }).run('receive', 'A');
     expect(r.all).not.toContain('NO CHECKS RAN');
     expect(r.all).toContain('Light review: no CI config');
+  });
+  it('LR-1: an empty workflow and a lint-only gate keep the light review on', () => {
+    const lint = `node -e "console.log('lint: 0 problems')"`;
+    const r = project({ gates: { quick: [lint] } }, { ci: true }).run('receive', 'A');
+    expect(r.code).toBe(0);
+    expect(r.all).toContain('Light review: no test count in the quick gate output');
+  });
+  it('LR-1: gates.full only with CI keeps the light review on', () => {
+    const r = project({ gates: { quick: [], full: [OK_GATE] } }, { ci: true }).run('receive', 'A');
+    expect(r.all).toContain('Light review: no quick gates (gates.full does not run per delivery)');
   });
 });

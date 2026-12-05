@@ -58,6 +58,39 @@ function missing(config, root) {
   return [...(ciHosts(root).length ? [] : ['no CI config']), ...(hasGates(config) ? [] : ['no gates'])];
 }
 
+/**
+ * Why the light review (reviewer-light) runs for THIS delivery: empty only when ALL hold (LR-1, owner 2026-12-05):
+ *   1. a CI config exists (as missing());
+ *   2. gates.quick is not empty (gates.full alone does not count: receive and merge run only gates.quick);
+ *   3. not every quick gate command is a no-op (lib/kickstart.js noOpCommands, RT-17);
+ *   4. this delivery's quick gate record (gate_check at receive) is green with a positive `tests_seen` and no zero-test hit.
+ * Anything unknown keeps it on: no record, a red one (NOT RUN and TIMEOUT are red in an evidence run), 0 tests, or a
+ * count that could not be read (an unrecognised runner, a lint-only gate). Config alone never turns it off, so an empty
+ * workflow file plus a `true` or lint gate no longer does. Used only where receive picks the reviewers; the push guard,
+ * push-check and doctor keep missing(). Friction: a project whose runner prints no recognised count keeps the light
+ * review (tokens, never a stop); `helpers off reviewer-light` turns it off on purpose. No setting: it is a computed state.
+ * @param {{ config: object, root: string, gateRecord?: object|null, packageJson?: string|null }} a
+ * @returns {string[]}
+ */
+function lightReviewReasons({ config, root, gateRecord = null, packageJson = null }) {
+  const out = ciHosts(root).length ? [] : ['no CI config'];
+  const quick = commandsOf(config?.gates?.quick);
+  if (!quick.length) {
+    out.push(commandsOf(config?.gates?.full).length ? 'no quick gates (gates.full does not run per delivery)' : 'no gates');
+    return out;
+  }
+  if (require('./kickstart.js').noOpCommands(quick, packageJson).length === quick.length) {
+    out.push('quick gates check nothing');
+    return out;
+  }
+  const seen = gateRecord?.tests_seen;
+  if (!gateRecord) out.push('the quick gate did not run on this delivery');
+  else if (gateRecord.ok !== true) out.push('the quick gate was not green');
+  else if (seen === 0 || (Array.isArray(gateRecord.zeroTests) && gateRecord.zeroTests.length)) out.push('no tests ran in the quick gate');
+  else if (!Number.isInteger(seen) || seen < 0) out.push('no test count in the quick gate output');
+  return out;
+}
+
 /** The command that stops the question for this project, and its undo. `cli` is the CLI as the user runs it (cliCommand). */
 const DISMISS = (cli = 'ravenseat') => `${cli} controls dismiss`;
 const RESTORE = (cli = 'ravenseat') => `${cli} controls restore`;
@@ -147,6 +180,7 @@ module.exports = {
   commandsOf,
   hasGates,
   missing,
+  lightReviewReasons,
   DISMISS,
   RESTORE,
   question,
