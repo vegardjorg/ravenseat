@@ -919,8 +919,10 @@ function checkGuardDecisions() {
     const c = GL.counts(rows, { from: Date.now() - DAYS * 86_400_000 });
     const over = c.overrides.filter((x) => x.event !== 'setting-weakened').map((x) => `${x.event} ${x.count}`);
     out.push(ok('decisions', `${GL.doctorText(c, DAYS)}${over.length ? `; overrides: ${over.join(', ')}` : ''}`));
-    // tc1 item 5 (guards.packageSuggestAt): a package agents keep asking for is a suggestion to install, never an install.
-    for (const s of GL.packageSuggestions(rows, { from: Date.now() - DAYS * 86_400_000, min: GL.packageSuggestAt(CONFIG) }))
+    // tc1 item 5 (learning.packageSuggestAt): a package agents keep asking for is a suggestion to install, never an
+    // install; one the main tree already has (package.json or .bin, the push guard's lookup) is left out.
+    const known = require('./lib/pushGuard.js').knownPackageIn(CONFIG.root);
+    for (const s of GL.packageSuggestions(rows, { from: Date.now() - DAYS * 86_400_000, min: GL.packageSuggestAt(CONFIG), known }))
       out.push(info('packages', GL.packageSuggestionText(s, DAYS), null));
   }
   try {

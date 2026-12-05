@@ -298,6 +298,11 @@ describe('a package agents keep asking for (learning.packageSuggestAt)', () => {
     expect(GL.packageSuggestAt({ learning: { packageSuggestAt: 0 } })).toBe(0);
     expect(GL.packageSuggestAt({ learning: { packageSuggestAt: 'x' } })).toBe(0);
   });
+  it('fix round 1 item 2: a package the project already has is never suggested (a false deny is no reason to install)', () => {
+    const rows = [ask('vitest'), ask('vitest'), ask('vitest'), ask('eslint'), ask('eslint'), ask('eslint')];
+    const known = (n: string) => n === 'vitest';
+    expect(GL.packageSuggestions(rows, { min: 3, known })).toEqual([{ name: 'eslint', count: 3 }]);
+  });
   it('doctor\'s line suggests the install command and installs nothing', () => {
     const t = GL.packageSuggestionText({ name: 'eslint', count: 4 }, 7);
     expect(t).toMatch(/agents asked for eslint 4 times in the last 7 days/);

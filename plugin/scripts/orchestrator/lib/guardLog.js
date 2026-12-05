@@ -125,8 +125,11 @@ function packageSuggestAt(cfg) {
  * name (deny or ask), most asked first. min 0 = none. A suggestion only; nothing here installs anything.
  * @returns {{ name: string, count: number }[]}
  */
-function packageSuggestions(rows, { from = null, min = 3 } = {}) {
+function packageSuggestions(rows, { from = null, min = 3, known = null } = {}) {
   if (!(min > 0)) return [];
+  // known (fix round 1, item 2): the project's own lookup (lib/pushGuard.js knownPackageIn); a package it already has
+  // was a false deny, never a reason to install.
+  const has = typeof known === 'function' ? known : () => false;
   const per = new Map();
   for (const r of rows ?? []) {
     if (r?.rule !== 'npx-unknown' || typeof r.package !== 'string') continue;
@@ -136,7 +139,7 @@ function packageSuggestions(rows, { from = null, min = 3 } = {}) {
     per.set(r.package, (per.get(r.package) ?? 0) + 1);
   }
   return [...per.entries()]
-    .filter(([, count]) => count >= min)
+    .filter(([name, count]) => count >= min && !has(name))
     .map(([name, count]) => ({ name, count }))
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 }
