@@ -14,6 +14,7 @@ type Q = Record<string, unknown>;
 type Queue = { tasks: Record<string, unknown>[]; resolved?: string[]; question?: Record<string, Q>; [k: string]: unknown };
 const L = require('../queueLogic.js') as {
   setQuestion: (queue: Queue, input: unknown, now?: string, opts?: { strict?: boolean }) => { set: string[]; error: string[] };
+  syncFocusEnd: (queue: Queue, o?: { now?: string }) => { question: string | null; created: boolean };
 };
 const T = require('../queueTriage.js');
 const PR = require('../planReview.js');
@@ -44,6 +45,14 @@ const registered = (queue: Queue, id: string) => {
   const { added_at: _a, track: _t, ...q } = queue.question?.[id] ?? {};
   return { [id]: q };
 };
+
+/** A focus on one project whose only task is done (the focus has ended), and two ready tasks outside it. */
+const focusQueue = ({ withRest = true } = {}): Queue => ({
+  projects: { warehouse: { title: 'Warehouse', prefixes: ['SB-'] }, tool: { title: 'Tool', prefixes: ['VK-'] } },
+  limits: { maxConcurrent: 10, maxDPlus: 4, maxPerDomain: 7, maxDb: 6 },
+  tasks: [task('SB-1', { status: 'done', domain: 'sb' }), ...(withRest ? [task('VK-1', { domain: 'vk1' }), task('VK-2', { domain: 'vk2' })] : [])],
+  focus: { name: 'Goods', from: NOW, to: null, order: ['project:warehouse'], rest: 'fill' },
+});
 
 /** Every builder of a system question: name -> the setQuestion input it makes. */
 const BUILDERS: Record<string, () => Record<string, Q>> = {
@@ -80,11 +89,34 @@ const BUILDERS: Record<string, () => Record<string, Q>> = {
     return DC.capQuestion(task('A'), cap, { lastFailure: 'the done command was red (exit 1)' });
   },
   'fix plateau': () => FP.plateauQuestion(task('A'), { kind: 'tip', previous: 1, questionId: 'A.plateau1' }),
+  'focus end (ready work outside the focus)': () => {
+    const q = focusQueue();
+    const e = L.syncFocusEnd(q, { now: NOW });
+    return registered(q, e.question as string);
+  },
+  'focus end (nothing ready)': () => {
+    const q = focusQueue({ withRest: false });
+    const e = L.syncFocusEnd(q, { now: NOW });
+    return registered(q, e.question as string);
+  },
   'checkpoint (condition)': () => {
     const x = CP.checkpointQuestion({ plan: 'P-1', stage: ['S1', 'S2'], success: 'users can sign in' });
     return { [x.id]: x.question };
   },
 };
+
+describe('the focus-end question (audit gap 4)', () => {
+  it('recommends continuing when ready tasks wait outside the focus, and a new focus when none do; the context counts them', () => {
+    const ready = BUILDERS['focus end (ready work outside the focus)']();
+    const [a] = Object.values(ready);
+    expect(a.recommendation).toBe('Continue the regular queue');
+    expect(a.context).toMatch(/2 tasks are ready outside the focus/);
+    const none = BUILDERS['focus end (nothing ready)']();
+    const [b] = Object.values(none);
+    expect(b.recommendation).toBe('Set a new focus');
+    expect(b.context).toMatch(/no task is ready outside the focus/);
+  });
+});
 
 describe('every system question builder passes the strict card check', () => {
   for (const [name, build] of Object.entries(BUILDERS))

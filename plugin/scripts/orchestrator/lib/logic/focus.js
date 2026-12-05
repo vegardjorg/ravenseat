@@ -747,6 +747,18 @@ function syncFocusEnd(queue, { now = new Date().toISOString() } = {}) {
   if (e.created) {
     const name = f.name ? `"${f.name}"` : `(${(f.order ?? []).map((t) => stepTitle(t, queue)).join(', ')})`;
     const what = e.reason === 'expired' ? 'period is over' : 'is done';
+    // The card (audit gap 4): the context says what ended and how much is ready outside the focus, and the
+    // recommendation follows from it: continue when there is ready work, otherwise a new focus (nothing would start).
+    const ready = (queue.tasks ?? []).filter(
+      (o) =>
+        o.status === 'waiting' &&
+        !isExternalRow(o) &&
+        !isBatched(o) &&
+        !parkedNow(o, Date.parse(now)) &&
+        blockers(o, queue.tasks ?? [], queue.resolved).length === 0,
+    ).length;
+    const readyText = ready ? `${ready} ${ready === 1 ? 'task is' : 'tasks are'} ready` : 'no task is ready';
+    const [newFocus, goOn] = FOCUS_END_CHOICES;
     const s = setQuestion(
       queue,
       {
@@ -759,6 +771,17 @@ function syncFocusEnd(queue, { now = new Date().toISOString() } = {}) {
             'that the default, set focus.continueWhenEmpty true in queue.config.json).',
           source: 'ravenseat focus (the focus ended)',
           choices: FOCUS_END_CHOICES,
+          recommendation: ready ? goOn : newFocus,
+          category: 'product',
+          context:
+            `The focus ${String(name).slice(0, 120)} ${e.reason === 'expired' ? 'ran out of time' : 'has no open work left'}, ` +
+            `so the whole queue is paused: no task starts until you choose. Right now ${readyText} outside the focus.`,
+          if_yes: ready
+            ? `The rest of the queue starts by priority now (${ready} ready). A new focus can still be set later.`
+            : 'You name the areas, projects or features that come next (ravenseat focus set ...); the queue starts on them.',
+          if_no: ready
+            ? 'Set a new focus: the queue stays paused until you name what comes next (ravenseat focus set ...).'
+            : 'Continue the regular queue: nothing is ready outside the focus, so nothing starts until new work is added.',
         },
       },
       now,
