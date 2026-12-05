@@ -230,6 +230,82 @@ describe('ravenseat tidy: what is never deleted', () => {
   });
 });
 
+describe('ravenseat tidy --worktree: one named worktree now (FR-18)', () => {
+  it('a second junction inside: refused, named, and the junction target survives', () => {
+    const p = project();
+    const wt = p.worktree('one-10');
+    const outside = path.join(p.top, 'outside-10');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'other-sentinel.txt'), 'keep\n');
+    fs.mkdirSync(path.join(wt, 'data'));
+    link(path.join(wt, 'data', 'other'), outside);
+    const r = T.tidyWorktree(wt, p.opts({ execute: true }));
+    expect(r.status).toBe('kept');
+    expect(r.reason).toMatch(/another link inside: data\/other/);
+    expect(fs.existsSync(wt)).toBe(true);
+    expect(fs.readFileSync(path.join(outside, 'other-sentinel.txt'), 'utf8')).toBe('keep\n');
+    expect(fs.readFileSync(path.join(p.shared, 'sentinel.txt'), 'utf8')).toBe('keep me\n');
+    expect(p.branches()).toContain('one-10');
+  });
+
+  it('read only without execute; with execute the links go as links, the folder and the merged branch go', () => {
+    const p = project();
+    const wt = p.worktree('one-11');
+    const other = p.worktree('other-11');
+    const look = T.tidyWorktree(wt, p.opts());
+    expect(look.status).toBe('would-remove');
+    expect(fs.existsSync(wt)).toBe(true);
+    const r = T.tidyWorktree(wt, p.opts({ execute: true }));
+    expect(r.status, r.reason).toBe('removed');
+    expect(r.branch).toBe('deleted');
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(fs.readFileSync(path.join(p.shared, 'sentinel.txt'), 'utf8')).toBe('keep me\n');
+    expect(p.branches()).not.toContain('one-11');
+    // Only the named one: the other merged worktree stays.
+    expect(fs.existsSync(other)).toBe(true);
+    expect(p.g('worktree', 'list')).not.toMatch(/one-11/);
+  });
+
+  it('skips only the age rule: a recent one goes, a dirty, unmerged, locked or active one stays', () => {
+    const p = project();
+    const fresh = p.worktree('fresh-12');
+    const dirty = p.worktree('dirty-12');
+    fs.writeFileSync(path.join(dirty, 'wip.txt'), 'x\n');
+    const unmerged = p.worktree('unmerged-12', { merged: false });
+    const locked = p.worktree('locked-12');
+    p.g('worktree', 'lock', locked);
+    const active = p.worktree('queue-B-12');
+    const tasks = [{ id: 'B-12', status: 'running', branch: 'queue-B-12' }];
+    const o = p.opts({ execute: true, minAgeHours: 3, tasks });
+    expect(T.tidyWorktree(fresh, o).status).toBe('removed');
+    expect(T.tidyWorktree(dirty, o).reason).toMatch(/uncommitted/);
+    expect(T.tidyWorktree(unmerged, o).reason).toBe('not merged');
+    expect(T.tidyWorktree(locked, o).reason).toBe('locked');
+    expect(T.tidyWorktree(active, o).reason).toMatch(/active task B-12/);
+    expect(T.tidyWorktree(p.root, o).reason).toBe('the main checkout');
+    expect(T.tidyWorktree(path.join(p.top, 'nope'), o).status).toBe('unknown');
+    for (const wt of [dirty, unmerged, locked, active]) expect(fs.existsSync(wt), wt).toBe(true);
+  });
+
+  it('through the command: read only first, then --execute removes it with no question', () => {
+    const p = project();
+    const wt = p.worktree('cli-13');
+    const look = p.cli('--worktree', wt);
+    expect(look.code, look.out).toBe(0);
+    expect(look.out).toMatch(/can go/);
+    expect(look.out).toMatch(/Nothing was changed/);
+    expect(fs.existsSync(wt)).toBe(true);
+    const r = p.cli('--worktree', wt, '--execute');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/Removed/);
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(fs.readFileSync(path.join(p.shared, 'sentinel.txt'), 'utf8')).toBe('keep me\n');
+    const kept = p.cli('--worktree', path.join(p.top, 'nope'), '--execute');
+    expect(kept.code).toBe(1);
+    expect(kept.out).toMatch(/not a worktree/);
+  });
+});
+
 describe('ravenseat tidy: listing, demo folders and the doctor text', () => {
   it('the read-only list removes nothing and gives counts and sizes per group', () => {
     const p = project();

@@ -44,6 +44,14 @@ the fix-round rules still apply. Keep only the "Now" part of the handover note. 
   another session has uncommitted. The orchestrator's own commits on the base branch (not the merges) get the trailer
   `--trailer "Queue: orchestrator"` so `push-check` can tell them from other sessions' commits.
 - **No dev servers or previews from tracks.** Visual QA is the owner's; deliver a QA list.
+- **Absolute paths, no `cd`:** the orchestrator never `cd`s into a worktree or a subfolder (the session's cwd stays
+  there, and later commands then run in the wrong tree); use absolute paths and `git -C <path>`.
+- **Gitignored output stays in the worktree:** agents run isolated, so a file a track writes to a gitignored place
+  (reports, screenshots, measurements) is not merged. The mission names where it is written, and the orchestrator
+  copies it out before the worktree is removed.
+- **Worktree cleanup:** a merged worktree goes with `ravenseat tidy --worktree <path>` (read only) then `--execute`,
+  never by hand (`rmdir`, `git worktree remove --force`): a failed link removal let a hand remove follow the
+  node_modules junction into the main tree once.
 - **Owner questions never block:** never ask one as a blocking dialog (AskUserQuestion) while anything else can run.
   Name each in one chat line (id, question, recommendation) and remind at the end of every round; when the owner
   answers freely in the chat, record it with `ravenseat resolve <id> --answer "…" --by owner` (or `--choice <n>`).

@@ -26,6 +26,8 @@
 //   * Stale clean-gate copies (GOS-1, <dataFolder>/clean-gate): GOS-1 is not built yet, so this only counts what is
 //     there and never deletes it (cleanCopies). The removal belongs to GOS-1's own sweep (pid and age rules).
 //
+// tidyWorktree() is the one-worktree form (`tidy --worktree <path>`, FR-18): the same rules without the age rule.
+//
 // Pure where it can be: scan() and the removers take every input as a parameter (main, base, prefix, tasks, cwd), so
 // the tests run against temporary repos. Used by cli/tidy.mjs, cli/doctor.mjs (the INFO row), cli/merge.mjs
 // (tidy.afterMerge) and queue-board.mjs (one line in Settings > Project).
@@ -522,6 +524,36 @@ function tidyBranch(branch, o) {
   return out;
 }
 
+/**
+ * `ravenseat tidy --worktree <path>`: ONE named worktree, now (FR-18). Friction: the orchestrator removed each
+ * just-merged worktree by hand (rmdir the node_modules junction, check, `git worktree remove --force`, `git branch -d`),
+ * and once a failed rmdir let the remove follow the junction and delete the main tree's node_modules/.bin. tidy already
+ * removed links safely, but only for worktrees older than tidy.minAgeHours, so a fresh merge had to wait or go by hand.
+ * Every tidy rule holds (merged, clean, not locked, no active task, never the main checkout or the cwd, links removed as
+ * links and never followed, any other link left refuses) except the age rule: naming the worktree is the owner's choice
+ * that it is done. No setting: nothing runs unless the command is typed, and the read-only answer is the default.
+ * o: the scan options plus { execute: false }. Returns { status: 'unknown' | 'kept' | 'would-remove' | 'removed' |
+ * 'error', reason, path, branch: null | 'deleted' | 'kept: <why>' }.
+ */
+function tidyWorktree(target, o) {
+  const picture = scan({ ...o, minAgeHours: 0, sizes: false });
+  const w = picture.worktrees.find((x) => same(x.path, target));
+  if (!w) return { status: 'unknown', reason: 'not a worktree git knows (git worktree list)', path: path.resolve(target), branch: null };
+  const out = { path: w.path, branchName: w.branch, branch: null };
+  if (!w.removable) return { ...out, status: 'kept', reason: w.reason };
+  if (!o.execute) return { ...out, status: 'would-remove', reason: 'merged, clean, not locked, no active task' };
+  const r = removeFolderSafely(w.path, o.sharedLinks);
+  if (r.status !== 'removed') return { ...out, status: r.status === 'error' ? 'error' : 'kept', reason: r.reason };
+  const git = gitIn(o.main);
+  git(['worktree', 'prune']);
+  const keep = protectedBranches({ base: o.base, production: o.production, exclude: o.exclude, mainBranch: picture.worktrees[0]?.branch });
+  if (w.branch && !keep.has(w.branch)) {
+    const d = git(['branch', '-d', w.branch]);
+    out.branch = d.ok ? 'deleted' : `kept: git branch -d refused: ${d.error.split('\n')[0]}`;
+  }
+  return { ...out, status: 'removed', reason: 'removed' };
+}
+
 /** The doctor's INFO row text, or null when there is nothing to remove. */
 function doctorText(t, cli = 'ravenseat') {
   if (!t.worktrees && !t.branches) return null;
@@ -547,5 +579,6 @@ module.exports = {
   removeFolderSafely,
   execute,
   tidyBranch,
+  tidyWorktree,
   doctorText,
 };
