@@ -1050,10 +1050,17 @@ const ZT = require('./lib/zeroTests.js');
 const zeroTests = [];
 // LR-1: the tests each green command showed (lib/zeroTests.js testsSeen: a number, or null for an unrecognised runner).
 // The run's `tests_seen` is their sum, or null when no command showed a count; the light review reads it at receive.
+// A no-op command (lib/kickstart.js noOpCommands, judged with the package.json of the tree the gate ran in) never
+// counts, whatever it prints (lr1 fix round 1 #1: an `echo Tests 5 passed` beside a linter).
 const testsByCommand = new Map();
 const testsSeenOfRun = () => {
-  const known = [...testsByCommand.values()].filter((n) => Number.isInteger(n));
-  return known.length ? known.reduce((s, n) => s + n, 0) : null;
+  let pkg = null;
+  try {
+    pkg = fs.readFileSync(path.join(cwd, 'package.json'), 'utf8');
+  } catch {
+    // no package.json: a script command is then not judged a no-op here
+  }
+  return ZT.runTestsSeen(testsByCommand, require('./lib/kickstart.js').noOpCommands([...testsByCommand.keys()], pkg));
 };
 function noteZeroTests(command, output) {
   testsByCommand.set(command, ZT.testsSeen(output));

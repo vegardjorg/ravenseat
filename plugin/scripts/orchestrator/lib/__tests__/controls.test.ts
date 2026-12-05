@@ -98,6 +98,22 @@ describe('why the light review runs (lightReviewReasons)', () => {
       "No light review for A: a CI config, quick gates that check something and 12 test(s) green in this delivery's quick gate.",
     );
   });
+  // lr1 fix round 1 #4: a reused full-gate entry is named as what it is.
+  it('names a reused full gate run as such', () => {
+    expect(C.lightReviewSkippedLine('A', 12, { kind: 'full', ran: false })).toBe(
+      'No light review for A: a CI config, quick gates that check something and 12 test(s) green in an earlier full gate run on this commit (reused).',
+    );
+    expect(C.lightReviewSkippedLine('A', 12, { kind: 'quick', ran: false })).toBe(
+      'No light review for A: a CI config, quick gates that check something and 12 test(s) green in an earlier quick gate run on this commit (reused).',
+    );
+  });
+  // lr1 fix round 1 #2: the package.json at the delivered tip could not be read, so a script gate cannot be judged.
+  it('stays on when the package.json at the tip could not be read', () => {
+    expect(reasons({ quick: ['npm test'] }, green(12), { packageJson: undefined })).toEqual([]);
+    expect(
+      C.lightReviewReasons({ config: conf({ gates: { quick: ['npm test'] } }), root: withCi(), gateRecord: green(12), packageJsonUnreadable: true }),
+    ).toEqual(["package.json at the delivered tip could not be read"]);
+  });
 });
 
 describe('the push question', () => {
@@ -204,7 +220,11 @@ describe('the light review as a helper', () => {
 describe('the light review line at receive', () => {
   it('names the reasons, what VERIFIED needs, what AUDITED holds back and the step to VERIFIED', () => {
     const line = C.lightReviewLine(['no CI config'], 'ravenseat');
-    expect(line).toMatch(/^Light review: no CI config\. The task becomes AUDITED, never VERIFIED\./);
+    // lr1 fix round 1 #3: true for today's merge (afterMerge stamps VERIFIED for any passing quick gate, a follow-up).
+    expect(line).toMatch(
+      /^Light review: no CI config\. With no check that passed, the task becomes AUDITED, not VERIFIED; a quick gate or done command that passed still makes it VERIFIED, even one that checks nothing \(a known gap\)\./,
+    );
+    expect(line).not.toContain('never VERIFIED');
     expect(line).toMatch(/VERIFIED needs a check that ran and passed: the quick gates \(gates\.quick\) or the task's done command/);
     expect(line).toMatch(/AUDITED shows as "Audited" on the board, and the push guard and push-check ask before a push/);
     expect(line).toMatch(/\/ravenseat:kickstart/);

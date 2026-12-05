@@ -33,7 +33,7 @@ afterAll(() => {
 });
 
 /** A temporary project: repo on develop, queue/A in a worktree with one commit, task A running. */
-function project(config: Record<string, unknown> = {}, { ci = false } = {}) {
+function project(config: Record<string, unknown> = {}, { ci = false, trackFiles = {} as Record<string, string> } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-controls-flow-'));
   temporary.push(folder);
   const repo = path.join(folder, 'repo');
@@ -67,6 +67,11 @@ function project(config: Record<string, unknown> = {}, { ci = false } = {}) {
   g(['worktree', 'add', '-q', worktree, 'queue/A']);
   fs.writeFileSync(path.join(worktree, 'a.txt'), 'a\n');
   g(['add', '--', 'a.txt'], worktree);
+  // Files the track adds in the same commit (a package.json at the tip, lr1 fix round 1 #2).
+  for (const [name, text] of Object.entries(trackFiles)) {
+    fs.writeFileSync(path.join(worktree, name), text);
+    g(['add', '--', name], worktree);
+  }
   g(['commit', '-q', '-m', 'feat: A'], worktree);
   if (ci) {
     fs.mkdirSync(path.join(folder, '.github', 'workflows'), { recursive: true });
@@ -311,6 +316,20 @@ describe('receive and merge with checks', () => {
     expect(r.all).not.toContain('Light review');
     expect(r.all).toContain("No light review for A: a CI config, quick gates that check something and 3 test(s) green in this delivery's quick gate.");
     expect(p.task().gate_check).toMatchObject({ ok: true, tests_seen: 3 });
+  });
+  it('lr1 fix round 1 #1: an echo gate beside a lint gate does not feed the count', () => {
+    const lint = `node -e "console.log('lint: 0 problems')"`;
+    const p = project({ gates: { quick: [lint, 'echo Tests  5 passed'] } }, { ci: true });
+    const r = p.run('receive', 'A');
+    expect(r.code).toBe(0);
+    expect(r.all).toContain('Light review: no test count in the quick gate output');
+    expect(p.task().gate_check).toMatchObject({ ok: true, tests_seen: null });
+  });
+  it('lr1 fix round 1 #2: a track that makes its own test script an echo keeps the light review on', () => {
+    const pkg = JSON.stringify({ name: 'x', version: '1.0.0', scripts: { test: 'echo Tests  5 passed' } });
+    const r = project({ gates: { quick: ['npm test'] } }, { ci: true, trackFiles: { 'package.json': pkg } }).run('receive', 'A');
+    expect(r.code).toBe(0);
+    expect(r.all).toContain('Light review: quick gates check nothing');
   });
   it('LR-1: a quick gate that printed 0 tests keeps the light review on', () => {
     const none = `node -e "console.log('Tests  0 passed (0)')"`;

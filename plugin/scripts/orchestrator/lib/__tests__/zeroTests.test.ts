@@ -64,11 +64,27 @@ describe('testsSeen: the count in the tail', () => {
     ['rspec', '3 examples, 0 failures\n', 3],
     ['go, two packages', 'ok  \texample.com/a\t0.020s\nok  \texample.com/b\t(cached)\n', 2],
     ['go -v', '--- PASS: TestA (0.00s)\n--- PASS: TestB (0.00s)\n--- PASS: TestC (0.00s)\nPASS\n', 3],
+    // lr1 fix round 1 #5: node --test (TAP and spec reporters) and AVA.
+    ['node --test tap', '# tests 4\n# suites 0\n# pass 4\n# fail 0\n', 4],
+    ['node --test spec', 'ℹ tests 8\nℹ suites 1\nℹ pass 8\nℹ fail 0\n', 8],
+    ['ava', '  ✔ adds\n  ✔ subtracts\n  ─\n\n  2 tests passed\n', 2],
   ];
   for (const [name, text, n] of counted) it(`${name}: ${n}`, () => expect(ZT.testsSeen(text)).toBe(n));
   it('a zero-test signal is 0', () => {
     expect(ZT.testsSeen('No test files found, exiting with code 0\n')).toBe(0);
     expect(ZT.testsSeen('Ran 0 tests in 0.000s\n\nOK\n')).toBe(0);
+    expect(ZT.testsSeen('# tests 0\n# pass 0\n# fail 0\n')).toBe(0);
+    expect(ZT.testsSeen('ℹ tests 0\nℹ pass 0\n')).toBe(0);
+  });
+  // lr1 fix round 1 #1: a no-op command (echo, true, a script that is one) never feeds the run's count.
+  it('runTestsSeen: the sum of the counts, without no-op commands; null when none is known', () => {
+    const counts: Array<[string, number | null]> = [['npm run lint', null], ['echo Tests 5 passed', 5]];
+    expect(ZT.runTestsSeen(counts, ['echo Tests 5 passed'])).toBeNull();
+    expect(ZT.runTestsSeen([['npx vitest run', 12], ['echo Tests 5 passed', 5]], ['echo Tests 5 passed'])).toBe(12);
+    expect(ZT.runTestsSeen([['a', 3], ['b', 4]], [])).toBe(7);
+    expect(ZT.runTestsSeen([['a', 0]], [])).toBe(0);
+    expect(ZT.runTestsSeen([['a', null]], [])).toBeNull();
+    expect(ZT.runTestsSeen([], [])).toBeNull();
   });
   it('an unrecognised runner, a linter or no output is null', () => {
     expect(ZT.testsSeen('lint: 0 problems\n')).toBeNull();

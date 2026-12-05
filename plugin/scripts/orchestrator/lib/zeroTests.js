@@ -27,6 +27,7 @@
 //   cargo        "running 0 tests"
 //   rspec        "0 examples, 0 failures"
 //   unittest     "Ran 0 tests"
+//   node --test  "# tests 0" / "ℹ tests 0"
 // A positive count anywhere in the same tail ("12 passed", "Ran 3 tests", "running 5 tests", "4 examples", a go "ok"
 // line) cancels the signal: then only some files or packages had no tests, and tests did run.
 // =============================================================
@@ -56,6 +57,8 @@ const RULES = [
   { runner: 'cargo', signal: 'running 0 tests', re: /^\s*running 0 tests\s*$/im },
   { runner: 'rspec', signal: '0 examples', re: /^\s*0 examples, 0 failures\b/im },
   { runner: 'unittest', signal: 'Ran 0 tests', re: /^\s*Ran 0 tests\b/im },
+  // node --test: "# tests 0" (TAP) or "ℹ tests 0" (spec reporter)
+  { runner: 'node --test', signal: 'tests 0', re: /^\s*(?:#|ℹ)\s*tests 0\s*$/im },
 ];
 
 /** Proof that tests did run: any one of these in the tail cancels a zero-test signal. */
@@ -68,6 +71,9 @@ const POSITIVE = [
   // go: "ok  <pkg>  0.02s" or "(cached)", but not "ok ... [no tests to run]"
   { re: /^ok\s+\S+\s+(?:[\d.]+s|\(cached\))\s*$/gim, lines: true },
   { re: /^--- PASS\b/gm, lines: true },
+  // node --test: "# pass 4" (TAP) or "ℹ pass 4" (spec reporter); AVA: "2 tests passed"
+  { re: /^\s*(?:#|ℹ)\s*pass ([1-9]\d*)\s*$/gim },
+  { re: /\b([1-9]\d*) tests? passed\b/gi },
 ];
 
 /** Colour codes and other terminal escapes out, CRLF to LF. */
@@ -111,8 +117,9 @@ function detect(text, { tailLines = DEFAULT_TAIL_LINES } = {}) {
 
 /**
  * How many tests the tail of one green command's output shows (LR-1, the light review in lib/controls.js): the
- * positive count above (vitest, jest, mocha, pytest, unittest, cargo, rspec, go), 0 for a zero-test signal, and null
- * when no runner above is recognised (a linter, a custom runner, no output). Null is "unknown", never a guess.
+ * positive count above (vitest, jest, mocha, pytest, unittest, cargo, rspec, go, node --test, AVA), 0 for a zero-test
+ * signal, and null when no runner above is recognised (a linter, a custom runner, no output). Null is "unknown", never
+ * a guess.
  * @param {string} text
  * @param {{ tailLines?: number }} [opts]
  * @returns {number|null}
@@ -123,6 +130,20 @@ function testsSeen(text, { tailLines = DEFAULT_TAIL_LINES } = {}) {
   const n = positiveCount(tail);
   if (n > 0) return n;
   return RULES.some((r) => r.re.test(tail)) ? 0 : null;
+}
+
+/**
+ * A gate run's `tests_seen`: the sum of its green commands' counts, or null when none is known. A no-op command
+ * (lib/kickstart.js noOpCommands: `echo Tests 5 passed`, a script that is only an echo) never counts, whatever it
+ * prints (lr1 fix round 1): otherwise one echo beside a linter would switch the light review off.
+ * @param {Iterable<[string, number|null]>} counts [command, testsSeen] per green command
+ * @param {string[]} noOps the run's no-op commands
+ * @returns {number|null}
+ */
+function runTestsSeen(counts, noOps = []) {
+  const skip = new Set(noOps);
+  const known = [...counts].filter(([c, n]) => !skip.has(c) && Number.isInteger(n) && n >= 0).map(([, n]) => n);
+  return known.length ? known.reduce((s, n) => s + n, 0) : null;
 }
 
 const short = (v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, TEXT_MAX) : null);
@@ -185,4 +206,4 @@ function boardText(list) {
   };
 }
 
-module.exports = { DEFAULT_TAIL_LINES, RULES, detect, testsSeen, clean, ofTask, receiveLine, packageSection, boardText };
+module.exports = { DEFAULT_TAIL_LINES, RULES, detect, testsSeen, runTestsSeen, clean, ofTask, receiveLine, packageSection, boardText };
