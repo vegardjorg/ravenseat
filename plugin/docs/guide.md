@@ -292,7 +292,8 @@ pushes of branches other than the base branch and migration pushes to the wrong 
 back into the chat after compaction, and log the time and tokens of every subagent. The hooks run in exec form (node
 is spawned directly, no shell), which matters on Windows, where a shell-form hook starts Git Bash on every tool call.
 
-**Context limit in every chat.** In a project with the queue, every chat gets a notice at 250k tokens of context.
+**Context limit in every chat.** In a project with the queue, the model in every chat gets a short silent hint at 250k tokens of context
+(you see nothing; Claude Code compacts by itself).
 With `"contextGuard": { "blockOtherChats": true }` in `queue.config.json` (off by default), the message is also
 stopped at 400k so a long chat does not keep paying for its whole history; compact the chat (`/compact`), or start
 the message with `continue:` to send it anyway. The limits can be changed with environment

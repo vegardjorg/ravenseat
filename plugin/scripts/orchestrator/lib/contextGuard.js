@@ -3,7 +3,7 @@
 // See docs/orchestration.md.
 //
 // The thresholds (tokens, overridable with environment variables):
-//   - NOTICE 250k (CONTEXT_WARNING): a reminder to the model and a message to the owner, all sessions.
+//   - NOTICE 250k (CONTEXT_WARNING): a short silent reminder to the model, all sessions; nothing for the owner (FR-14).
 //   - STOP 400k (CONTEXT_STOP): the message is stopped (decision: block) in sessions that are NOT the active orchestrator,
 //     but only when contextGuard.blockOtherChats is true in queue.config.json (CONTEXT_BLOCK_OTHERS=1/0 overrides).
 //     Default off: the owner's own chats get the notice, never a block.
@@ -411,25 +411,19 @@ function hookOutput(b, { n, orchestrator, g = limits(), compactions = 0, mode = 
       `[hook-context] The conversation is at about ${k(n)} tokens. Keep answers short, and keep the handover note ` +
         `${note} updated after each merge and each decision from the owner. ${AUTO_SILENT}`,
     );
-  return {
-    ...ownerMessage(
-      `Context about ${k(n)} tokens (notice from ${k(g.notice)}, ` +
-        (orchestrator
-          ? `compaction at ${k(g.compact)}, wind-down at ${k(g.windDown)}, stop at ${k(g.stopOrchestrator)}; ` +
-            `mode: ${modeText(mode)}). Avoid long pauses in this session.`
-          : `${g.blockOthers ? `stop at ${k(g.stop)}` : 'no stop'}). Claude Code compacts the chat when it fills up; ` +
-            'the project state lives outside the chat, so compaction is safe. Avoid long pauses in this session.'),
-    ),
-    // 04.12 (owner): compact, never rotate, in every session. The state is in the queue and the handover note, and the
-    // compaction focus keeps open work, so the model is told not to offer the owner a new session.
-    ...promptContext(
-      `[hook-context] The conversation is at about ${k(n)} tokens. Keep answers short` +
-        (orchestrator
-          ? `, and keep the handover note ${note} updated after each merge and each decision from the owner.`
-          : '. Do not suggest a new session or a handover note to the owner: the chat is compacted when it fills up ' +
-            '(the project state lives outside the chat), so just finish the step you are on.'),
-    ),
-  };
+  // FR-14 (owner 05.12): the notice level shows the owner nothing in any session, orchestrator or not, auto or manual.
+  // Friction it removes: a "Context about N tokens" line in every long chat, also for external users, about something
+  // Claude Code handles by itself (it compacts, and the project state lives outside the chat). Justified default: a
+  // notice stops nothing, so it needs no owner attention; it costs only the short model hint below, so no setting.
+  // Real stops (COMPACT, WIND_DOWN, a configured hard stop) keep their owner messages above.
+  // 04.12 (owner): compact, never rotate, in every session, so the model is told not to offer a new session.
+  return promptContext(
+    `[hook-context] The conversation is at about ${k(n)} tokens. Keep answers short` +
+      (orchestrator
+        ? `, and keep the handover note ${note} updated after each merge and each decision from the owner.`
+        : '. Do not suggest a new session or a handover note to the owner: the chat is compacted when it fills up ' +
+          '(the project state lives outside the chat), so just finish the step you are on.'),
+  );
 }
 
 /** Should hook-after-compact.mjs add the queue state again? Only when the cursor is bound to exactly this session. */
