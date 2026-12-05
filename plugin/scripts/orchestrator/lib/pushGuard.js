@@ -400,7 +400,9 @@ function assessNetwork(command, context) {
       // A variable as the command word with an address after it: the program is not known, the address is.
       else if (/^[$@]/.test(t[i0]) && t.slice(i0 + 1).some((x) => /^['"]?[a-z][a-z0-9+.-]*:\/\//i.test(x)))
         findings.push({ decision: 'deny', rule: 'network-variable', reason: `${c.opaque}, with an address after it. ${NETWORK_REASON}` });
-      continue;
+      // pg3 fix round 1 (H3): the parts pg3 made opaque (a heredoc, here-string or pipe into an interpreter, a script
+      // file) still have their command word and arguments: the package checks below run on them as before.
+      if (!/runs its (text|input) as code|runs the script file|runs a script file/.test(c.opaque)) continue;
     }
     if (writesNodeModules(t, i0)) {
       findings.push({ decision: 'deny', rule: 'node-modules', reason: `\`${t.slice(i0, i0 + 2).join(' ')}\`: ${NODE_MODULES_REASON}` });
@@ -655,6 +657,15 @@ const QUEUE_SHAPED = new RegExp(
   'i',
 );
 const queueShaped = (command) => QUEUE_SHAPED.test(command);
+/**
+ * pg3: a heredoc into an interpreter (`node - <<'EOF'`) and a script file run by a shell (`bash a.sh`, `source a.sh`,
+ * `. ./a.sh`, `pwsh -File`) are parts the reading cannot follow, but a queue agent edits files that name the CLI that
+ * way (`const f='cq.mjs'`) and runs the CLI through its bin script (`sh …/bin/ravenseat prepare-track …`). When only
+ * such parts are unread, the unread-queue deny needs an override token in the line too (`A=--allow-guard node -
+ * <<'EOF'` … `ravenseat merge 3 '+process.env.A`). The push tests are not narrowed.
+ */
+const SCRIPT_OR_CODE = /^a heredoc into |runs the script file|runs a script file/;
+const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(?:set-)?by\b/i;
 
 /**
  * Assess one command.
@@ -841,6 +852,15 @@ function assess(command, context = {}) {
         decision: 'ask', rule: 'push-unread-form',
         reason: `\`git ${g.sub}\` may push in a form the push guard does not assess. Confirm the target is baseBranch (${baseBranch}).`,
       });
+    } else if (g && !guarded && sub === 'config' && g.args.some((x) => /^alias\./i.test(x)) && g.args.some((x) => PUSH_WORD.test(x))) {
+      // pg3: a git alias for a push (`git config alias.pp push`, then `git pp -f origin main`): the later call is a
+      // plain word the guard cannot tell from a builtin it does not know, so the main session confirms the alias itself.
+      // Friction: only an alias whose value has the push word asks; `git config alias.st status` stays free. A queue
+      // agent is denied any alias above; with agentGuard.queueRules off the owner has allowed aliases, so no ask there.
+      if (unreadAsk) findings.push({
+        decision: 'ask', rule: 'git-alias-push',
+        reason: `\`git config alias.…\` defines a git alias that pushes; the push guard cannot read a later call of it. Confirm what it pushes (only baseBranch ${baseBranch}, never forced).`,
+      });
     } else if (g && SC.isBuiltWord(g.sub)) {
       // A variable or a $( ) as the subcommand (`git $s origin x`, MC-3): the guard cannot tell a push from a status, so
       // the main session confirms, as for a target it cannot determine (a queue agent is denied above, git-not-builtin).
@@ -917,6 +937,9 @@ function assess(command, context = {}) {
           return PUSH_WORD.test(view) && (view === command ? hiddenProgram : SC.commandList(view, 0, readOpts).commands.some((c) => c.built));
         })()
       : hiddenProgram && PUSH_WORD.test(command);
+    // pg3 fix round 3: a commit message or --grep value naming push counts as line text (a message strip was tried in
+    // rounds 1-2 and dropped: it missed quotes, and a script on the line can read the message back from git). Known
+    // false ask: a script or interpreter heredoc plus a commit naming push on one line; run the commit on its own.
     if ((narrow ? mainPushShaped(command, read, heredocCode(command)) : pushShaped(command)) || hiddenPush) {
       if (unreadAsk) findings.push(
         agentRules
@@ -940,7 +963,7 @@ function assess(command, context = {}) {
           ? `The push guard cannot read this command (${why}). Queue agents run their commands as plain text.`
           : `The push guard cannot read this command (${why}). Confirm it does not push, or only baseBranch (${baseBranch}), never forced.`,
       });
-    } else if (agentRules && queueShaped(command))
+    } else if (agentRules && queueShaped(command) && (!unread.every((x) => SCRIPT_OR_CODE.test(x)) || OVERRIDE_SHAPED.test(command)))
       findings.push({
         decision: 'deny', rule: 'unread-queue',
         reason: `The push guard cannot read this command (${why}) and it calls the queue CLI. Run ravenseat directly; allowed for queue agents: ${AGENT_QUEUE_LIST}.`,

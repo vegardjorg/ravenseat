@@ -104,7 +104,11 @@ function segments(command, escapes = false) {
       if (s[i + 1] === '|') {
         i++;
         cut(false);
-      } else cut(true);
+      } else {
+        // pg3: bash's `|&` pipes stdout and stderr into the next command, so it is a pipe too (`… |& sh`).
+        if (s[i + 1] === '&') i++;
+        cut(true);
+      }
       continue;
     }
     if (c === '&') {
@@ -285,7 +289,9 @@ function firstWordIndex(t) {
  */
 // `$?` alone is the last exit status (bash: a read-only number; PowerShell: a read-only True/False, as in `if ($?) {…}`):
 // it can never name git, so it is no hidden program. Any other variable still is.
-const isBuiltWord = (word) => String(word ?? '') !== '$?' && /\$|^@/.test(String(word ?? ''));
+// pg3: also a cmd variable (`%A%`): `cmd /c "git %A% …"` and PowerShell's stop-parsing `git --% %P% …` expand it at
+// run time.
+const isBuiltWord = (word) => String(word ?? '') !== '$?' && /\$|^@|%[A-Za-z_]\w*%/.test(String(word ?? ''));
 
 /** Shells whose -c / -Command / /c argument is a command line of its own. */
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'cmd']);
@@ -310,6 +316,77 @@ const OPAQUE_RUNNERS = new Set([
   'ii',
   'runas',
 ]);
+/** .NET's process start in PowerShell (pg3): `[…Process]::Start(`, `::new(` and any ProcessStartInfo. */
+const PROCESS_START = /\[[\w.]*\bprocess\]::(start|new)\b|processstartinfo/i;
+/** A heredoc on the line (`<<EOF`, `<<-'X'`), not a here-string (`<<<`). */
+const HEREDOC_INTO = /(?:^|[^<])<<-?(?!<)\s*(?:\\|['"])?[A-Za-z_]/;
+/** pg3 fix round 1 (M6): a type cast to the Process class, `([type]'Diagnostics.Process')::Start(`. */
+// Fix round 2: also `::"Start"`, `::Start.Invoke` and `('Diagnostics.Process' -as [type])::Start(`. Fix round 3: the
+// Process name must close the bracket, cast or `-as [type]` expression the `::` follows, so `Get-Process;
+// [uri]::new(…)` is no process start. A type name built from parts (`'Pro'+'cess'`) is not seen (Residual risk).
+// Fix round 4: inline comments `<#…#>` are dropped first; `[…Process]` may sit in parens (`([Diagnostics.Process])::`);
+// and for `)::Start` / `)::new` the whole parenthesized expression the call follows is searched for "process"
+// (`([type]::GetType('System.Diagnostics.Process'))::Start(`, `(… -as [System.Type])::Start(`).
+// Fix round 5 (fail closed, not one more spelling): an assembly-qualified name (`[…Process, System, …]`); a method
+// name that is no word (`::$m(`, `::([string]'Start')(`); a Process type literal on a line that calls `.Start(` on an
+// instance; and for `)::Start` / `)::new`, when no matching `(` is found or the expression holds a quote (a `)` in a
+// string throws the scan off), "process" anywhere in that statement (since the last `;` or newline).
+const PROCESS_CALL = /::\s*(?:['"]?(start|new)\b|[$(])/i;
+const PROCESS_CAST = {
+  test(text) {
+    const s = String(text).replace(/<#[\s\S]*?#>/g, ' ');
+    if (new RegExp(`process\\s*(?:,[^\\]]*)?['"]?\\s*\\]\\s*\\)?\\s*${PROCESS_CALL.source}`, 'i').test(s)) return true;
+    if (/\[[\w.]*\bprocess\]/i.test(s) && /\.start\s*\(/i.test(s)) return true;
+    for (const m of s.matchAll(/\)\s*::\s*['"]?(start|new)\b/gi)) {
+      let depth = 0;
+      let expr = null;
+      for (let k = m.index; k >= 0; k--) {
+        if (s[k] === ')') depth++;
+        else if (s[k] === '(' && --depth === 0) {
+          expr = s.slice(k, m.index);
+          break;
+        }
+      }
+      if (expr != null && /process/i.test(expr)) return true;
+      if (expr == null || /['"]/.test(expr)) {
+        const before = s.slice(0, m.index);
+        const stmt = before.slice(Math.max(before.lastIndexOf(';'), before.lastIndexOf('\n')) + 1);
+        if (/process/i.test(stmt)) return true;
+      }
+    }
+    return false;
+  },
+};
+/**
+ * pg3 fix round 1 (H2): paths that are the shell's stdin, so `bash /dev/stdin` after a pipe runs the pipe's text. Fix
+ * round 2: any path under /dev/ or /proc/ counts (`//dev/stdin`, `/dev/./stdin`, `/proc/thread-self/fd/0`), fail closed.
+ */
+const STDIN_PATH = /^['"]?(-|\/+(dev|proc)\/.*)$/i;
+/** pg3 fix round 1 (M5): interpreters that run code read from stdin when given no script (`… | node -`). */
+const CODE_FROM_STDIN = new Set(['node', 'nodejs', 'bun', 'deno', 'python', 'python3', 'python2', 'py', 'ruby', 'perl', 'php', 'tsx', 'ts-node', 'lua', 'Rscript', 'R']);
+
+/**
+ * A script file a shell or `source` runs (pg3): { opaque, script }. A built or glob path has no script name, so it
+ * stays opaque whatever the line writes.
+ */
+function scriptFile(opaque, path) {
+  const p = String(path ?? '').replace(/^['"]|['"]$/g, '');
+  if (!p || isBuiltWord(p) || /[*?[]/.test(p)) return { opaque };
+  return { opaque, script: p };
+}
+
+/**
+ * pg3 fix round 1 (H4): whether the line writes the script it runs, so its name (the last path part) appears more than
+ * once in the whole line (`cat > a.sh <<'EOF' … bash a.sh`, `echo … > x.sh; sh ./x.sh`). Case is ignored (Windows).
+ */
+function scriptWrittenHere(root, script) {
+  // Fix round 2: quotes and backslashes are dropped from both first, so `a.s\h` and `a."sh"` are the name a.sh.
+  const norm = (s) => String(s).replace(/[\\'"]/g, '');
+  const name = norm(script).split('/').pop();
+  if (!name) return true;
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return (norm(root).match(new RegExp(`(^|[^\\w.-])${esc}(?![\\w.-])`, 'gi')) || []).length >= 2;
+}
 /** Interpreters and the flags that give them inline code. */
 const INLINE_CODE = {
   node: /^(-e|-p|--eval|--print|-pe)$/,
@@ -354,12 +431,23 @@ function innerCommand(t, i0, afterPipe) {
   if (isBuiltWord(raw)) return { opaque: `the command word ${raw} is a variable or built at run time` };
   if (SHELLS.has(word)) {
     const ps = word === 'pwsh' || word === 'powershell';
+    // pg3 fix round 2: bash/sh's first plain word (a script file or a stdin path) and a stdin redirect.
+    let plain = null;
+    let stdinRedirect = false;
+    // A reading found later in the line, with the script or stdin part seen before it kept as `also`.
+    const also = (r) => {
+      if (plain == null || r.text == null) return r;
+      const extra = STDIN_PATH.test(t[plain])
+        ? { opaque: `a pipe into a shell (${raw} ${t[plain]})` }
+        : scriptFile(`${raw} runs the script file ${t[plain]}`, t[plain]);
+      return { ...r, also: extra };
+    };
     for (let j = i0 + 1; j < t.length; j++) {
       if (ps && ENCODED_FLAG.test(t[j])) return { opaque: `an encoded PowerShell command (${t[j]})` };
       // A here-string into the shell (`bash <<< "…"`, rest5 fix round 2): the word is the script it runs.
       if (t[j] === '<<<' || t[j].startsWith('<<<')) {
         const text = t[j] === '<<<' ? t[j + 1] : t[j].slice(3);
-        return text ? { text } : { opaque: `${raw} <<< without a word` };
+        return text ? also({ text }) : { opaque: `${raw} <<< without a word` };
       }
       if (word === 'cmd') {
         // cmd takes /c, /k and /r, also glued to the command (`/cgit …`); a caret escapes the next character in its
@@ -377,7 +465,11 @@ function innerCommand(t, i0, afterPipe) {
           const rest = t.slice(j + 1);
           return rest.length ? { text: rest.join(' ') } : { opaque: `${raw} ${t[j]} without a command` };
         }
-        if (PS_FILE_OPTION.test(t[j])) return null;
+        if (PS_FILE_OPTION.test(t[j])) {
+          if (afterPipe || t[j + 1] == null || t[j + 1] === '-' || STDIN_PATH.test(t[j + 1]))
+            return { opaque: `a pipe into a shell (${raw} ${t[j]} ${t[j + 1] ?? ''})` };
+          return scriptFile(`${raw} ${t[j]} ${t[j + 1]} runs a script file`, t[j + 1]);
+        }
         if (PS_VALUE_OPTION.test(t[j])) j++;
         else if (!/^(--?|\/)/.test(t[j])) return { text: t.slice(j).join(' ') };
         continue;
@@ -388,16 +480,46 @@ function innerCommand(t, i0, afterPipe) {
         let k = j + 1;
         while (k < t.length && /^[-+]/.test(t[k])) k++;
         const rest = t.slice(k);
-        return rest.length ? { text: rest.join(' ') } : { opaque: `${raw} ${t[j]} without a command` };
+        return rest.length ? also({ text: rest.join(' ') }) : { opaque: `${raw} ${t[j]} without a command` };
       }
+      // pg3: the first plain word is a script file (`bash a.sh`), whose text the reading does not see; a script written
+      // earlier in the line (`cat > a.sh <<'EOF'` … `bash a.sh`) hid its push. Friction: `bash x.sh` asks or is
+      // denied only when the line also has git and the push word (or the CLI word and an override token).
+      // Fix round 1 (H2): a shell after a pipe, or one given a stdin path (`bash /dev/stdin`, `sh /dev/fd/0`), runs
+      // the pipe's text: that is a pipe into a shell, never a script file. A script file: { opaque, script } (the
+      // name, for scriptWrittenHere), or no script when the path is built or a glob (stays opaque).
+      // Fix round 2: the loop goes on past the script word, so a later here-string or -c is read exactly as at
+      // a23dc05c; the script (or pipe) part is added to that reading as `also`. A redirect is no script word; a stdin
+      // redirect (`<`, `0<`) makes the shell read a file's text, as a pipe does.
+      if (/^\d*</.test(t[j])) {
+        if (!/^\d*<</.test(t[j])) stdinRedirect = true;
+        if (/^\d*<+$/.test(t[j])) j++;
+        continue;
+      }
+      if (/^\d*>/.test(t[j]) || /^&>/.test(t[j])) {
+        if (/^(\d*>+|&>+)$/.test(t[j])) j++;
+        continue;
+      }
+      if (plain == null && !/^[-+]/.test(t[j])) plain = j;
     }
-    if (afterPipe) return { opaque: `a pipe into a shell (${raw})` };
+    if (afterPipe || stdinRedirect || (plain != null && STDIN_PATH.test(t[plain])))
+      return { opaque: `a pipe into a shell (${raw}${plain != null ? ' ' + t[plain] : ''})` };
+    if (plain != null) return scriptFile(`${raw} runs the script file ${t[plain]}`, t[plain]);
     return null;
   }
   // `source` of a file known only at run time (a process substitution `<(…)`, a variable): the reading cannot see the
   // script (rest5 fix round 2). `.` is skipped by firstWordIndex, so its file word is the command word (built).
   if (word === 'source' && t.slice(i0 + 1).some((x) => isBuiltWord(x)))
     return { opaque: `${raw} runs a script only known at run time` };
+  // pg3: `source a.sh` and `. ./a.sh` run a script file the reading does not see (as `bash a.sh` above).
+  if (word === 'source' && t.length > i0 + 1) {
+    if (afterPipe || STDIN_PATH.test(t[i0 + 1])) return { opaque: `a pipe into a shell (${raw} ${t[i0 + 1]})` };
+    return scriptFile(`${raw} runs the script file ${t[i0 + 1]}`, t[i0 + 1]);
+  }
+  if (i0 > 0 && t[i0 - 1] === '.') {
+    if (afterPipe || STDIN_PATH.test(raw)) return { opaque: `a pipe into a shell (. ${raw})` };
+    return scriptFile(`. runs the script file ${raw}`, raw);
+  }
   if (EVALS.has(word)) {
     const rest = t.slice(i0 + 1);
     return rest.length ? { text: rest.join(' ') } : { opaque: `${raw} without arguments (it reads the pipe)` };
@@ -417,6 +539,9 @@ function innerCommand(t, i0, afterPipe) {
     return rest.length ? { text: rest.join(' ') } : null;
   }
   if (OPAQUE_RUNNERS.has(word)) return { opaque: `${raw} runs a command built at run time` };
+  // pg3: .NET's process start is Start-Process by another name (`[Diagnostics.Process]::Start('git', '…')`,
+  // `[System.Diagnostics.Process]::Start(…)`, a ProcessStartInfo): its program and arguments are text.
+  if (t.some((x) => PROCESS_START.test(x))) return { opaque: '.NET Process start runs a command built at run time' };
   if (word === 'find' && t.some((x, k) => k > i0 && /^-(exec|execdir|ok|okdir)$/.test(x)))
     return { opaque: 'find -exec runs a command per file' };
   const inline = INLINE_CODE[word];
@@ -483,11 +608,20 @@ function execEnvAssignment(t) {
 }
 
 /** The commands inside `$( … )` and backticks in a (double-quoted) word: they run before the outer command. */
-function innerSubstitutions(word) {
+// pg3: the `)` that closes `$(` is found with nesting (closingParen), so `"$( (git push …) )"` is read; before, a
+// substitution with parens of its own was skipped. With no closing paren the rest of the word is read (fail closed).
+function innerSubstitutions(word, backticks = true) {
   const out = [];
   const w = String(word || '');
-  for (const m of w.matchAll(/\$\(([^()]*)\)/g)) if (m[1].trim()) out.push(m[1]);
-  for (const m of w.matchAll(/`([^`]*)`/g)) if (m[1].trim()) out.push(m[1]);
+  for (let at = w.indexOf('$('); at >= 0; at = w.indexOf('$(', at + 2)) {
+    const end = closingParen(w, at + 1);
+    // `$(( … ))` is arithmetic and runs nothing itself; a `$(` inside it is still found by the scan.
+    if (end > 0 && w[at + 2] === '(' && closingParen(w, at + 2) === end - 1) continue;
+    const inner = end > 0 ? w.slice(at + 2, end) : w.slice(at + 2);
+    if (inner.trim()) out.push(inner);
+    if (end > 0) at = end - 1;
+  }
+  if (backticks) for (const m of w.matchAll(/`([^`]*)`/g)) if (m[1].trim()) out.push(m[1]);
   return out;
 }
 
@@ -516,6 +650,10 @@ function withoutWrittenHeredocs(command) {
     const m = opens.exec(lines[i]);
     // cat without a file sends the text on to whatever reads its output.
     if (!m || (m[1].startsWith('cat') && !m[1].includes('>') && !m[5].includes('>'))) continue;
+    // pg3: a `#` before the header can make it a comment (`echo hi #; cat > f <<'EOF'`), so the "text" lines run as
+    // commands: they are kept.
+    // Another heredoc before it on the line (`bash <<'B'; cat > x <<'A'`) takes the next lines first: kept too.
+    if (/(^|\s)#/.test(lines[i].slice(0, m.index + 1)) || /<</.test(lines[i].slice(0, m.index))) continue;
     const isEnd = (l) => (m[2] ? l.replace(/^\t+/, '') : l) === m[4];
     const end = lines.findIndex((l, n) => n > i && isEnd(l));
     if (end > i) i = end;
@@ -594,7 +732,9 @@ function liftSubstitutions(s, escapes = false) {
       const open = c === '$' || processSubstitution ? i + 1 : i;
       const end = closingParen(s, open);
       if (end > 0) {
-        inners.push(s.slice(open + 1, end));
+        // pg3: an output process substitution (`> >(sh)`, `tee >(bash)`) reads the outer command's output, so its first
+        // command comes after a pipe (a leading `|` marks it: `>(sh)` is a pipe into a shell, which is opaque).
+        inners.push((c === '>' ? '| ' : '') + s.slice(open + 1, end));
         text += SUBSTITUTION_WORD;
         i = end;
         continue;
@@ -634,11 +774,17 @@ function commandList(command, depth = 0, opts = {}) {
   const s = String(command || '');
   // A line that builds code from text (a script block, .Invoke(), Add-Type …) keeps every variable unread.
   const ps = Boolean(opts.powershell) && !PS_BUILDS_CODE.test(s);
-  const readings = [readCommands(s, depth, false, ps)];
-  if (/\\/.test(s)) readings.push(readCommands(s, depth, true, ps));
+  // pg3 fix round 1: root is the whole command line (a script file counts only when the line writes it); fresh marks
+  // the text of a `$( … )` the a23dc05c reading never read (nested parens, an assignment-only word).
+  const rc = { root: opts.root ?? s, fresh: Boolean(opts.fresh) };
+  const readings = [readCommands(s, depth, false, ps, rc)];
+  if (/\\/.test(s)) readings.push(readCommands(s, depth, true, ps, rc));
   // rest5 fix round 2: a line with a backtick is also read as PowerShell does, where the backtick is the escape
   // character (see powershellEscapes), not a substitution.
-  if (s.includes('`')) readings.push(readCommands(powershellEscapes(s), depth, false, ps));
+  if (s.includes('`')) readings.push(readCommands(powershellEscapes(s), depth, false, ps, rc));
+  // pg3: PowerShell also takes the typographic quotes (“ ” „ and ‘ ’ ‚ ‛) as quotes, so `"x”; git push …; “y"` is
+  // three statements there; such a line is also read with them as plain quotes.
+  if (/[‘-„]/.test(s)) readings.push(readCommands(s.replace(/[“-„]/g, '"').replace(/[‘-‛]/g, "'"), depth, false, ps, rc));
   return { commands: readings.flatMap((r) => r.commands), unsure: readings.flatMap((r) => r.unsure) };
 }
 
@@ -752,16 +898,20 @@ function powershellEscapes(s) {
 }
 
 /** One reading of commandList, with or without backslash escapes. */
-function readCommands(command, depth, escapes, ps = false) {
+function readCommands(command, depth, escapes, ps = false, rc = {}) {
   const out = { commands: [], unsure: [] };
+  const root = rc.root ?? command;
   if (hasBraceList(withoutWrittenHeredocs(command), escapes)) out.unsure.push('a brace list the shell expands');
+  // pg3 fix round 1 (M6): a type cast to the Process class (`([type]'Diagnostics.Process')::Start(…)`) is cut apart by
+  // the segments, so the line text is checked.
+  if (PROCESS_CAST.test(command)) out.unsure.push('.NET Process start runs a command built at run time');
   // keepPs: a substitution's text is PowerShell too; the text of eval, a shell or a runner is read strictly.
-  const nested = (text, keepPs = false) => {
+  const nested = (text, keepPs = false, fresh = false) => {
     if (depth >= MAX_DEPTH) {
       out.unsure.push(`nested more than ${MAX_DEPTH} levels`);
       return;
     }
-    const r = commandList(text, depth + 1, { powershell: ps && keepPs });
+    const r = commandList(text, depth + 1, { powershell: ps && keepPs, root, fresh });
     out.commands.push(...r.commands);
     out.unsure.push(...r.unsure);
   };
@@ -773,30 +923,87 @@ function readCommands(command, depth, escapes, ps = false) {
     const env = execEnvAssignment(t);
     if (env) out.unsure.push(env);
     const i0 = firstWordIndex(t);
-    if (i0 >= t.length) continue;
+    // $( ) and backticks inside double quotes run too (outside quotes segments() has already split them off); a
+    // single-quoted word is literal in bash, so it is skipped.
+    // pg3: a double-quoted string after `name=` (`x="$( … )"`, `--message="$( … )"`) is one word, so its substitution
+    // is read whole, and a segment that is only an assignment (no command word) has its `$( … )` read too (not its
+    // backticks: markdown in a Python heredoc's string is no command, and a replay showed such false reads).
+    // fresh (pg3 fix round 1): a `$( … )` the a23dc05c reading did not read (it took only words cut on spaces, with no
+    // parens inside, and skipped an assignment-only segment).
+    const quotedSubstitutions = (backticks = true, assignmentOnly = false) => {
+      const old = new Set();
+      if (!assignmentOnly)
+        for (const raw of seg.text.match(/"[^"]*"|'[^']*'|\S+/g) || [])
+          if (!raw.startsWith("'")) for (const m of raw.matchAll(/\$\(([^()]*)\)/g)) old.add(m[1]);
+      for (const raw of seg.text.match(/(?:[\w-]+=)?"[^"]*"|'[^']*'|\S+/g) || [])
+        if (!raw.startsWith("'"))
+          for (const s of innerSubstitutions(raw, backticks)) nested(s, true, !old.has(s) && !raw.includes('`' + s + '`'));
+    };
+    if (i0 >= t.length) {
+      quotedSubstitutions(false, true);
+      continue;
+    }
     // A shell keyword whose words are no command the reading follows (`for x in …`, `select …`): unread.
     if (UNREAD_KEYWORDS.has(t[i0]) && t.length > i0 + 1) {
       out.unsure.push(`a shell keyword the reading does not follow (${t[i0]})`);
       continue;
     }
-    // $( ) and backticks inside double quotes run too (outside quotes segments() has already split them off); a
-    // single-quoted word is literal in bash, so it is skipped.
-    for (const raw of seg.text.match(/"[^"]*"|'[^']*'|\S+/g) || [])
-      if (!raw.startsWith("'")) for (const s of innerSubstitutions(raw)) nested(s, true);
+    quotedSubstitutions();
+    // pg3: PowerShell's exit status compared with a number (`"$(if ($LASTEXITCODE -eq 0) {…})"`) runs nothing. Fix
+    // round 1 (H1): only in text the a23dc05c reading never read (rc.fresh, so no earlier answer gets weaker), only as
+    // the whole statement `$LASTEXITCODE -eq <number>`, and never when the line sets that name (in bash it is an
+    // ordinary variable: `LASTEXITCODE=xargs; $LASTEXITCODE -eq git push …`).
+    if (
+      rc.fresh &&
+      t.length === i0 + 3 &&
+      /^\$(\?|lastexitcode)$/i.test(t[i0]) &&
+      /^-(eq|ne|gt|ge|lt|le)$/i.test(t[i0 + 1]) &&
+      /^-?\d+$/.test(t[i0 + 2]) &&
+      (root.match(/lastexitcode/gi) || []).length === (root.match(/\$lastexitcode/gi) || []).length
+    )
+      continue;
     // pg2 R2: a PowerShell expression statement runs nothing (psExpression); its substitutions were read just above.
     if (ps && psExpression(seg)) continue;
-    const inner = innerCommand(t, i0, seg.afterPipe);
+    let inner = innerCommand(t, i0, seg.afterPipe);
     if (inner && inner.text != null) {
       nested(inner.text);
+      // pg3 fix round 2: a script or stdin path before the here-string or -c text (`bash a.sh <<< '…'`) stays
+      // unread too, under the same written-on-the-line rule as below.
+      const a = inner.also;
+      if (a && (a.script == null || scriptWrittenHere(root, a.script))) out.unsure.push(a.opaque);
       continue;
     }
+    // pg3 fix round 1 (H4): a script file is opaque only when the line itself writes it (its name appears again, as in
+    // `cat > a.sh <<'EOF' … bash a.sh`), or its path is built or a glob. `bash scripts/build.sh && git commit -m "… push
+    // …"` and `. ./env.sh` are ordinary lines, unread at a23dc05c neither. A script written by an earlier command line
+    // is not seen (Residual risk).
+    if (inner?.script != null && !scriptWrittenHere(root, inner.script)) inner = null;
+    // pg3: a heredoc into an interpreter (`node - <<'EOF'`, `python3 - <<EOF`, ssh, awk …) is code the reading cannot
+    // follow, as inline -e/-c code is: an env var or argv can carry git or the push into it (`C='git push …' node -`).
+    // Friction: such a line now asks (main session) or is denied (agents) when it also has git and the push word, or
+    // the CLI word and an override token, anywhere in it; a heredoc into node with neither stays free.
+    const word = commandWord(t[i0]);
+    const heredocCode = !inner?.opaque && STDIN_RUNNERS.has(word) && HEREDOC_INTO.test(seg.text);
+    // pg3 fix round 1 (M5): a here-string into an interpreter (`node - <<< "…"`) and a pipe into one that reads its
+    // code from stdin (`cat <<'EOF' | node -`: no script argument but `-`) are code too.
+    const hereString = !inner?.opaque && !heredocCode && STDIN_RUNNERS.has(word) && /<<</.test(seg.text.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, ' '));
+    const pipedCode =
+      !inner?.opaque && seg.afterPipe && CODE_FROM_STDIN.has(word) && t.slice(i0 + 1).every((x) => x === '-' || x.startsWith('-'));
     // built: the command word is only known at run time (a variable or substitution in it), see isBuiltWord.
     out.commands.push({
       t,
       i0,
-      word: commandWord(t[i0]),
+      word,
       afterPipe: seg.afterPipe,
-      opaque: inner?.opaque ?? null,
+      opaque:
+        inner?.opaque ??
+        (heredocCode
+          ? `a heredoc into ${t[i0]} runs its text as code`
+          : hereString
+            ? `a here-string into ${t[i0]} runs its text as code`
+            : pipedCode
+              ? `a pipe into ${t[i0]} runs its input as code`
+              : null),
       built: isBuiltWord(t[i0]),
     });
   }

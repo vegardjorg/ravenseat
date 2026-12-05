@@ -305,7 +305,12 @@ function overrideFinding(command, { boardPort = 2000, tipOf, outboundPreview } =
     /(^|[\s;&|(])(?:eval|iex|invoke-expression)\b/i.test(text) || /\b(?:npx|pnpx|bunx|exec)\b[^;&|]*\s(?:-c|--call)(?:\s|=)/i.test(text)
       ? ['eval of built text']
       : [];
-  const unread = [...read.unsure, ...read.commands.map((c) => c.opaque).filter(Boolean), ...evals];
+  // pg3: a queue call with an argument known only at run time (`x=--allow-guard; ravenseat merge 3 $x`, `merge 3
+  // $(echo --allow-guard)`) is unread too; overrideUnreadShaped then asks only when the line has an override token.
+  const builtArgs = read.commands.some((c) => (callAt(c.t, c.i0)?.args ?? []).some((a) => SC.isBuiltWord(a)))
+    ? ['a queue command argument known only at run time']
+    : [];
+  const unread = [...read.unsure, ...read.commands.map((c) => c.opaque).filter(Boolean), ...evals, ...builtArgs];
   if (!texts.length && unread.length && overrideUnreadShaped(command, read)) {
     rule = 'override-unread';
     texts.push(`A queue command with an override flag that the guard cannot read (${[...new Set(unread)].join('; ')}), from the main session.`);
