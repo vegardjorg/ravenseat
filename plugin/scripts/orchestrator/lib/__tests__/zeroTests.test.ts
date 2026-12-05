@@ -52,6 +52,35 @@ describe('detect: a real run does not match', () => {
   for (const [name, text] of normal) it(name, () => expect(ZT.detect(text)).toBeNull());
 });
 
+// LR-1: the count of tests seen, for the light review (lib/controls.js lightReviewReasons). Unknown is null, never a guess.
+describe('testsSeen: the count in the tail', () => {
+  const counted: Array<[string, string, number]> = [
+    ['vitest', ' Test Files  3 passed (3)\n      Tests  12 passed (12)\n', 12],
+    ['jest', 'Test Suites: 2 passed, 2 total\nTests:       7 passed, 7 total\n', 7],
+    ['mocha', '  9 passing (40ms)\n', 9],
+    ['pytest', '===== 4 passed in 0.31s =====\n', 4],
+    ['unittest', 'Ran 5 tests in 0.010s\n\nOK\n', 5],
+    ['cargo', 'running 6 tests\ntest result: ok. 6 passed\n', 6],
+    ['rspec', '3 examples, 0 failures\n', 3],
+    ['go, two packages', 'ok  \texample.com/a\t0.020s\nok  \texample.com/b\t(cached)\n', 2],
+    ['go -v', '--- PASS: TestA (0.00s)\n--- PASS: TestB (0.00s)\n--- PASS: TestC (0.00s)\nPASS\n', 3],
+  ];
+  for (const [name, text, n] of counted) it(`${name}: ${n}`, () => expect(ZT.testsSeen(text)).toBe(n));
+  it('a zero-test signal is 0', () => {
+    expect(ZT.testsSeen('No test files found, exiting with code 0\n')).toBe(0);
+    expect(ZT.testsSeen('Ran 0 tests in 0.000s\n\nOK\n')).toBe(0);
+  });
+  it('an unrecognised runner, a linter or no output is null', () => {
+    expect(ZT.testsSeen('lint: 0 problems\n')).toBeNull();
+    expect(ZT.testsSeen('All 40 checks OK\n')).toBeNull();
+    expect(ZT.testsSeen('')).toBeNull();
+    expect(ZT.testsSeen(undefined)).toBeNull();
+  });
+  it('reads only the tail, as detect does', () => {
+    expect(ZT.testsSeen(`Tests  12 passed (12)\n${'line\n'.repeat(200)}`)).toBeNull();
+  });
+});
+
 describe('detect: what is read', () => {
   it('only the tail: a signal far above the end is not read', () => {
     const text = `No test files found\n${'line\n'.repeat(200)}`;

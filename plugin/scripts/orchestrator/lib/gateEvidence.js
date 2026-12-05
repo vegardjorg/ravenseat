@@ -199,6 +199,9 @@ function entry(r) {
   // for receive and the board, never part of the verdict; only on a green entry.
   const zero = zeroTestsList(r.zeroTests);
   if (e.ok && zero.length) e.zero_tests = zero;
+  // LR-1: how many tests the green commands showed (lib/zeroTests.js testsSeen), only on a green entry and only when a
+  // runner's count was recognised; absent is read as null (unknown), which keeps the light review on.
+  if (e.ok && Number.isInteger(r.testsSeen) && r.testsSeen >= 0) e.tests_seen = r.testsSeen;
   if (r.tampered) e.tampered = true;
   if (r.track) e.track = String(r.track);
   if (r.branch) e.branch = String(r.branch);

@@ -409,7 +409,7 @@ function evidenceBefore(want) {
  * Fail open: a write error only means no evidence, so the caller runs the gate again or asks.
  * @returns {{ recorded: boolean, tampered: boolean, reason?: string, covered?: string }}
  */
-function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, before, coverage = null, tamperReason = null, flaky = [], zeroTests = [] }) {
+function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, before, coverage = null, tamperReason = null, flaky = [], zeroTests = [], testsSeen = null }) {
   try {
     if (!want?.wanted) return { recorded: false, tampered: false };
     const GE = require('./lib/gateEvidence.js');
@@ -432,6 +432,7 @@ function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, befor
       timedOut,
       flaky,
       zeroTests,
+      testsSeen,
       track,
       branch,
       mainTree: want.mainTree,
@@ -1047,7 +1048,15 @@ function dbRefusal(command) {
 // screen and in the evidence entry (zero_tests), never a stop: receive shows it, the board puts it on the card.
 const ZT = require('./lib/zeroTests.js');
 const zeroTests = [];
+// LR-1: the tests each green command showed (lib/zeroTests.js testsSeen: a number, or null for an unrecognised runner).
+// The run's `tests_seen` is their sum, or null when no command showed a count; the light review reads it at receive.
+const testsByCommand = new Map();
+const testsSeenOfRun = () => {
+  const known = [...testsByCommand.values()].filter((n) => Number.isInteger(n));
+  return known.length ? known.reduce((s, n) => s + n, 0) : null;
+};
 function noteZeroTests(command, output) {
+  testsByCommand.set(command, ZT.testsSeen(output));
   const hit = ZT.detect(output);
   if (!hit || zeroTests.some((z) => z.command === command)) return;
   zeroTests.push({ command, runner: hit.runner, signal: hit.signal });
@@ -1194,6 +1203,7 @@ const recorded = recordEvidence({
   tamperReason: surfaceChange,
   flaky: flakyGates,
   zeroTests,
+  testsSeen: testsSeenOfRun(),
 });
 // The store or the git surface changed while the gate commands ran: the run is red whatever the gates said.
 // Nothing red but a command that ran nothing (NOT RUN): 4, never 0.

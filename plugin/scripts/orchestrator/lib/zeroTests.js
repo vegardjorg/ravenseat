@@ -12,6 +12,8 @@
 //   - ravenseat receive (cli/merge.mjs): the hits from the evidence become `gate_check.zeroTests`, a green done command's
 //     tail is read the same way into `done_check.zeroTests`; one NOTE line, a section in 00-package.md.
 //   - the board (lib/queueBoard.js): a small "no tests ran" badge on the card and a "Tests" fact in the panel.
+//   - LR-1: testsSeen gives the count from the same patterns; gates.mjs sums it into the evidence entry's `tests_seen`
+//     and receive's gate record, and the light review (lib/controls.js lightReviewReasons) stays on without a positive one.
 //
 // It is a caveat, never a stop: a docs-only task can be green with no tests at all, and the owner decides what it means.
 // That is also why there is no setting: it only adds a line (display), so nothing needs turning off.
@@ -57,20 +59,41 @@ const RULES = [
 ];
 
 /** Proof that tests did run: any one of these in the tail cancels a zero-test signal. */
+// `lines: true`: the count is the number of matching lines (go names no number); otherwise the number in group 1.
 const POSITIVE = [
-  /\b[1-9]\d*\s+(?:passed|passing)\b/i,
-  /^\s*Ran [1-9]\d* tests?\b/im,
-  /^\s*running [1-9]\d* tests?\b/im,
-  /\b[1-9]\d* examples?, \d+ failures?\b/i,
+  { re: /\b([1-9]\d*)\s+(?:passed|passing)\b/gi },
+  { re: /^\s*Ran ([1-9]\d*) tests?\b/gim },
+  { re: /^\s*running ([1-9]\d*) tests?\b/gim },
+  { re: /\b([1-9]\d*) examples?, \d+ failures?\b/gi },
   // go: "ok  <pkg>  0.02s" or "(cached)", but not "ok ... [no tests to run]"
-  /^ok\s+\S+\s+(?:[\d.]+s|\(cached\))\s*$/im,
-  /^--- PASS\b/m,
+  { re: /^ok\s+\S+\s+(?:[\d.]+s|\(cached\))\s*$/gim, lines: true },
+  { re: /^--- PASS\b/gm, lines: true },
 ];
 
 /** Colour codes and other terminal escapes out, CRLF to LF. */
 function plain(text) {
   // eslint-disable-next-line no-control-regex
   return String(text).replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r\n?/g, '\n');
+}
+
+/** The last `tailLines` lines of the output, plain, or null for no output. */
+function tailOf(text, tailLines) {
+  if (typeof text !== 'string' || !text) return null;
+  const lines = plain(text).replace(/\s+$/, '').split('\n');
+  return lines.slice(-Math.max(1, Number(tailLines) || DEFAULT_TAIL_LINES)).join('\n');
+}
+
+/**
+ * The largest positive count in a tail, or 0. The largest, not a sum: vitest prints "Test Files 3 passed" above
+ * "Tests 12 passed", and a lower bound is all the light review needs (is it above 0).
+ */
+function positiveCount(tail) {
+  let n = 0;
+  for (const p of POSITIVE) {
+    const hits = [...tail.matchAll(p.re)];
+    n = Math.max(n, p.lines ? hits.length : Math.max(0, ...hits.map((m) => Number(m[1]))));
+  }
+  return n;
 }
 
 /**
@@ -80,12 +103,26 @@ function plain(text) {
  * @returns {null | { runner: string, signal: string }}
  */
 function detect(text, { tailLines = DEFAULT_TAIL_LINES } = {}) {
-  if (typeof text !== 'string' || !text) return null;
-  const lines = plain(text).replace(/\s+$/, '').split('\n');
-  const tail = lines.slice(-Math.max(1, Number(tailLines) || DEFAULT_TAIL_LINES)).join('\n');
-  if (POSITIVE.some((re) => re.test(tail))) return null;
+  const tail = tailOf(text, tailLines);
+  if (tail == null || positiveCount(tail) > 0) return null;
   const hit = RULES.find((r) => r.re.test(tail));
   return hit ? { runner: hit.runner, signal: hit.signal } : null;
+}
+
+/**
+ * How many tests the tail of one green command's output shows (LR-1, the light review in lib/controls.js): the
+ * positive count above (vitest, jest, mocha, pytest, unittest, cargo, rspec, go), 0 for a zero-test signal, and null
+ * when no runner above is recognised (a linter, a custom runner, no output). Null is "unknown", never a guess.
+ * @param {string} text
+ * @param {{ tailLines?: number }} [opts]
+ * @returns {number|null}
+ */
+function testsSeen(text, { tailLines = DEFAULT_TAIL_LINES } = {}) {
+  const tail = tailOf(text, tailLines);
+  if (tail == null) return null;
+  const n = positiveCount(tail);
+  if (n > 0) return n;
+  return RULES.some((r) => r.re.test(tail)) ? 0 : null;
 }
 
 const short = (v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, TEXT_MAX) : null);
@@ -148,4 +185,4 @@ function boardText(list) {
   };
 }
 
-module.exports = { DEFAULT_TAIL_LINES, RULES, detect, clean, ofTask, receiveLine, packageSection, boardText };
+module.exports = { DEFAULT_TAIL_LINES, RULES, detect, testsSeen, clean, ofTask, receiveLine, packageSection, boardText };
