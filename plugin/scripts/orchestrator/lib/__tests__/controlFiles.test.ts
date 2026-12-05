@@ -115,6 +115,95 @@ describe('controlShellReason: a shell line that writes a control file', () => {
     expect(CF.controlShellReason(command, ctx), command).toBeNull();
   });
 
+  // FR-8: a write word inside a file name or a pattern of a line that only reads is no write.
+  it('a line that only reads a control file is free, also with a write word in a name or a pattern', () => {
+    const rules = fw(m('plugin', 'CLAUDE.queue.md'));
+    const install = fw(m('plugin', 'docs', 'install.md'));
+    for (const c of [
+      `wc -l ${rules} ${install}`,
+      `grep -rln "copy" ${rules}`,
+      `grep -n rename ${fw(m('CLAUDE.md'))} | sort | uniq -c | head -5`,
+      `git log --oneline --grep=reset -- ${fw(m('CLAUDE.md'))}`,
+      `Get-Content ${fw(m('CLAUDE.md'))} | Select-String install`,
+    ])
+      expect(CF.controlShellReason(c, ctx), c).toBeNull();
+  });
+
+  it('a read with an option that writes or runs a program, or a line with anything else, keeps the deny', () => {
+    const md = fw(m('CLAUDE.md'));
+    const w = ['co', 'py'].join(''); // a write word, built at run time
+    const cp = w.slice(0, 1) + 'p';
+    for (const c of [
+      `sort -o ${md} ${w}.txt`,
+      `sort --output=${md} ${w}.txt`,
+      `uniq ${w}.txt ${md}`,
+      `git diff --output=${md} ${w}`,
+      `git grep --open-files-in-pager=${w} x -- ${md}`,
+      `git grep -O ${w} -- ${md}`,
+      `rg --pre=${w} x ${md}`,
+      `cat ${w}.txt | tee ${md}`,
+      `echo $(${cp} a ${md})`,
+      `for f in ${md}; do ${cp} a "$f"; done`,
+      `wc -l ${md} && ${cp} a ${md}`,
+      `${cp} a ${md} 2> ${w}.log`,
+      `echo x > ${md}`,
+    ])
+      expect(CF.controlShellReason(c, ctx)?.rule, c).toBe('control-file');
+  });
+
+  // fr678 fix round 1 (review M2, M3, L1): forms the read list let through, built at run time.
+  const md1 = fw(m('CLAUDE.md'));
+  const w1 = ['co', 'py'].join('');
+  const cp1 = w1.slice(0, 1) + 'p';
+  const DL = String.fromCharCode(36);
+  const SQ = String.fromCharCode(39);
+  it('fix round 1 item 3: git takes only an allow-list of options (no abbreviation of --open-files-in-pager or --output)', () => {
+    for (const c of [
+      `git grep --open=${w1} x -- ${md1}`,
+      `git grep --op ${w1} -- ${md1}`,
+      `git grep --open-files=${w1} x -- ${md1}`,
+      `git diff --out=${md1} ${w1}`,
+      `git log --outp=${md1} ${w1}`,
+      `git log --ext-diff -p ${w1} -- ${md1}`,
+    ])
+      expect(CF.controlShellReason(c, ctx)?.rule, c).toBe('control-file');
+    for (const c of [`git log --oneline -5 --grep=${w1} -- ${md1}`, `git grep -n -i ${w1} -- ${md1}`, `git show HEAD~1 --stat -- ${md1}`])
+      expect(CF.controlShellReason(c, ctx), c).toBeNull();
+  });
+  it('fix round 1 item 4: test -v and printf -v (bash runs an array subscript) are no plain read', () => {
+    const sub = `${SQ}a[${DL}(${cp1} x ${md1})]${SQ}`;
+    for (const c of [`test -v ${sub}`, `printf -v ${sub} x`, `printf x ${md1} ${w1}`, `test -f ${md1} ${w1}`])
+      expect(CF.controlShellReason(c, ctx)?.rule, c).toBe('control-file');
+  });
+  it('fix round 1 item 5: sort --out= (an abbreviation) and uniq - <file> (an output operand) write', () => {
+    for (const c of [`sort --out=${md1} ${w1}.txt`, `sort --o ${md1} ${w1}.txt`, `uniq - ${md1} ${w1}`, `uniq -c ${w1}.txt ${md1}`, `sort -T /tmp ${w1}.txt ${md1}`])
+      expect(CF.controlShellReason(c, ctx)?.rule, c).toBe('control-file');
+    for (const c of [`sort -n ${md1} | uniq -c`, `uniq -c ${md1}`, `sort -k 2,2n ${md1} ${w1}.txt`])
+      expect(CF.controlShellReason(c, ctx), c).toBeNull();
+  });
+  it('fix round 2 item 3: rg takes only an allow-list of plain search options', () => {
+    for (const c of [`rg --hostname-bin=${w1} x ${md1}`, `rg --pre ${w1} x ${md1}`, `rg --search-zip --pre-glob=* ${w1} ${md1}`, `rg -z ${w1} ${md1}`])
+      expect(CF.controlShellReason(c, ctx)?.rule, c).toBe('control-file');
+    for (const c of [`rg -n -i ${w1} ${md1}`, `rg --files-with-matches --glob=*.md ${w1} ${md1}`, `rg -l -t md ${w1} -- ${md1}`])
+      expect(CF.controlShellReason(c, ctx), c).toBeNull();
+  });
+
+  // FR-6: a deny of a shell line names the way out (the guard cannot read a heredoc or inline code).
+  it('every shell deny reason names the way out', () => {
+    const md = fw(m('CLAUDE.md'));
+    const H = 'EO' + 'F';
+    const way = 'use the Edit or Write tool, or a script file in your scratchpad';
+    expect(CF.SHELL_WAY_OUT).toContain(way);
+    for (const c of [`echo x > ${md}`, `cat > ${md} <<'${H}'\nx\n${H}`, `node -e "require('fs').writeFileSync('${md}', 'x')"`]) {
+      const r = CF.controlShellReason(c, ctx);
+      expect(r?.rule, c).toBe('control-file');
+      expect(r?.reason, c).toContain(way);
+      expect(r?.reason, c).toMatch(/report/);
+    }
+    for (const c of ['git config core.hooksPath x', 'git remote add x https://x'])
+      expect(CF.controlShellReason(c, ctx)?.reason, c).toMatch(/report: the owner decides/);
+  });
+
   it('git config and git remote that write the shared config are denied; reading is free', () => {
     for (const c of ['git config remote.origin.url https://x', 'git config --global user.name x', 'git remote set-url origin x', 'git config --unset core.bare'])
       expect(CF.controlShellReason(c, ctx)?.kind, c).toBe('.git/config');

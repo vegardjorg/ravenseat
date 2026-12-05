@@ -1267,7 +1267,8 @@ Windows, so there are four layers:
   `subtree push`), a git subcommand that is not a builtin (an alias from the git config) and defining an alias
   (`git config alias.*`). Of the queue's own CLI (`ravenseat …`, `node …/queue.mjs …`, `node …/ravenseat.mjs …`, the orchestrator's
   scripts) they run only an allow-list: `prepare-track`, `gates`, `show`, `info`, `help`, `blockers`, `finding`,
-  `question`, `block`, `deliver`, `plan show|get` and, from a track's own branch without `--approved`, `add`; never `merge`, `set`, `edit`, `approve`, `resolve`, `undo` and
+  `question`, `block`, `deliver`, `plan show|get`, `catalog show|check|find`, the read-only forms `settings` (no
+  `set`/`reset`), `stats`, `doctor` (no `--fix`) and `setup --dry` (FR-7) and, from a track's own branch without `--approved`, `add`; never `merge`, `set`, `edit`, `approve`, `resolve`, `undo` and
   the rest, and never `--allow-guard`, `--force*` or `--by owner`/`--by theBoard`. The ownership the merge guard
   checks (`owned_files`, `shared_patch`, `owner_db`, `migr_block`) is locked after the start like `done_when` and
   `acceptance`: only `--by owner` or the board changes it, and never from a track worktree.

@@ -676,6 +676,32 @@ const AGENT_PUSH_REASON =
   'Queue agents never push (any remote, branch, refspec or form): the orchestrator merges your branch and pushes the ' +
   'base in batches. Commit on your own branch and deliver.';
 
+/** A plain word: a setting key, a sub-word, a name. Never a backslash, `$`, a quote, a backtick or a brace. */
+const PLAIN = /^[A-Za-z0-9._-]+$/;
+/** A plain path (forward slashes, a drive colon); a backslash path is not read as plain. */
+const PLAIN_PATH = /^[A-Za-z0-9._/:-]+$/;
+/**
+ * fr678 fix round 1: are these the arguments of a read-only form? Each must be a known flag, a known flag with a value
+ * that passes its test, or a plain word; `words` judges the plain words. Anything else (an unknown flag, an escaped or
+ * built word) is no read-only form: fail closed.
+ * @param {string[]} args @param {{ flags?: string[], valued?: Record<string, RegExp>, words?: (w: string[]) => boolean }} spec
+ */
+function readOnlyArgs(args, { flags = [], valued = {}, words = (w) => w.length === 0 }) {
+  const plain = [];
+  for (let i = 0; i < args.length; i++) {
+    const x = String(args[i]);
+    if (flags.includes(x)) continue;
+    if (Object.hasOwn(valued, x)) {
+      const v = args[++i];
+      if (v == null || !valued[x].test(String(v))) return false;
+      continue;
+    }
+    if (!PLAIN.test(x) || x.startsWith('-')) return false;
+    plain.push(x);
+  }
+  return words(plain);
+}
+
 /**
  * The queue commands a queue agent may run (an allow-list; everything else is denied for them). What tracks and the
  * review and helper agents legitimately need (agents/*.md, docs/mission-template.md): the setup and the gates, the
@@ -701,9 +727,32 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
   // The project catalog (lib/catalog.js): read it and search it (find, lib/catalogIndex.js) before writing a helper or
   // picking a library; init, accept and index are the owner's.
   catalog: ['show', 'check', 'find'],
+  // FR-7 (05.12): agents were denied `settings`, `settings --json`, `stats comms` and `setup --dry`, which only read (a
+  // researcher reading the settings is normal). A function value allows only the read-only form of the command, judged
+  // from the words the CLI itself reads: cli/settings.mjs writes only on `set` (reset and unset are denied too, so a
+  // later writing sub-word stays closed), cli/doctor.mjs writes only with --fix, cli/cost.mjs cmdStats only reads (a
+  // transcript and the time log) and setup.mjs writes nothing with --dry. No setting: the list is strictly read-only, so
+  // it gives an agent nothing it could not read with cat, and it stops nothing.
+  // fr678 fix round 1 (review H1, M1): an ALLOW-list of arguments (readOnlyArgs), not a list of the writing words: a
+  // word the shell reads differently from the guard (`s\et`, `$'set'`, `${X:-set}`, `--fi\x`) is no known argument.
+  settings: (args) =>
+    readOnlyArgs(args, {
+      flags: ['--json', '--advanced', '--all', '--changed'],
+      words: (w) => w.length === 0 || (w.length === 1 && !/^(set|reset|unset)$/i.test(w[0])),
+    }),
+  stats: (args) =>
+    readOnlyArgs(args, { flags: ['--json'], valued: { '--days': /^\d{1,4}$/, '--transcript': PLAIN_PATH }, words: (w) => w.length <= 1 && w.every((x) => x === 'comms') }),
+  doctor: (args) => readOnlyArgs(args, { flags: ['--json', '--all'] }),
+  setup: (args) =>
+    args.includes('--dry') &&
+    readOnlyArgs(args, {
+      flags: ['--dry', '--update', '--overwrite', '--claude-md', '--settings', '--ci', '--record'],
+      valued: { '--target': PLAIN_PATH, '--data-folder': PLAIN_PATH, '--root': PLAIN_PATH },
+      words: (w) => w.every((x) => x === 'local'),
+    }),
 });
 /** For the reasons: the allowed commands as text. */
-const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, question, block, deliver, plan show|get, catalog show|check|find, heavy -- <command>, add (on its own, from your own track branch, with no cd)';
+const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, question, block, deliver, plan show|get, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), setup --dry, heavy -- <command>, add (on its own, from your own track branch, with no cd)';
 
 /**
  * The deny reason for a queue agent's ravenseat add, or null. It is only allowed from the agent's own track branch, because
@@ -728,6 +777,17 @@ const CONFIG_WRITERS = Object.freeze(['settings', 'share', 'private', 'checks', 
 function agentQueueReason(call, where = {}) {
   const name = String(call.name);
   const shown = name ? `${NAMES.CLI_NAME} ${name}` : NAMES.CLI_NAME;
+  // fr678 fix round 1 (review M1, also before fr678): the shell drops a backslash and reads `$'…'` and `${X:-…}`, the
+  // reading here does not, so `--for\ce`, `$'--force'` and `se\ttings` passed the checks below. A command name must be
+  // plain, and so must any flag once those characters are gone; --by takes only a plain name.
+  if (name && !/^[A-Za-z0-9-]+$/.test(name))
+    return `\`${shown}\`: a queue agent writes the command name plainly (no backslash, \`$\`, quote or backtick).`;
+  const escaped = call.args.find((x) => {
+    const flagName = String(x).split('=')[0];
+    return /^[\\$'"`{]*-/.test(flagName) && /[\\$'"`{}]/.test(flagName);
+  });
+  if (escaped)
+    return `\`${escaped}\`: a queue agent writes its flags plainly (no backslash, \`$\`, quote or backtick in a flag) (\`${shown}\`).`;
   const flag = call.args.find(
     (x) =>
       x === '--allow-guard' ||
@@ -742,18 +802,22 @@ function agentQueueReason(call, where = {}) {
   const by = call.args.findIndex((x) => x === '--by' || x.startsWith('--by='));
   if (by >= 0) {
     const who = call.args[by].startsWith('--by=') ? call.args[by].slice(5) : call.args[by + 1];
-    if (['owner', 'theboard'].includes(String(who ?? '').trim().toLowerCase()))
-      return `A queue agent never acts as the owner (\`--by ${who}\`); ask the owner with ravenseat question.`;
+    if (['owner', 'theboard'].includes(String(who ?? '').trim().toLowerCase()) || !PLAIN.test(String(who ?? '')))
+      return `A queue agent never acts as the owner (\`--by ${who}\`, --by takes a plain name); ask the owner with ravenseat question.`;
   }
   // agentGuard.queueRules false (relaxed): the allow-list is off, but an agent still never changes a setting (the queue
   // config writers below) and never passes an override or --by owner (above), so it cannot switch a guard off itself.
   if (where.relaxed)
-    return CONFIG_WRITERS.includes(name) && (name !== 'doctor' || call.args.includes('--fix'))
+    return CONFIG_WRITERS.includes(name) && !(typeof AGENT_QUEUE_COMMANDS[name] === 'function' && AGENT_QUEUE_COMMANDS[name](call.args))
       ? `\`${shown}\` writes queue.config.json, which only the owner changes (agentGuard.queueRules off does not cover it).`
       : null;
   if (name === 'add') return agentAddReason(call, where);
   const rule = Object.hasOwn(AGENT_QUEUE_COMMANDS, name) ? AGENT_QUEUE_COMMANDS[name] : false;
   if (rule === true) return null;
+  if (typeof rule === 'function') {
+    if (rule(call.args)) return null;
+    return `\`${shown} ${call.args.join(' ')}\` writes; a queue agent only runs its read-only form (${AGENT_QUEUE_LIST}). Put what should change in your report: the owner decides.`;
+  }
   if (Array.isArray(rule)) {
     const sub = call.args.find((x) => !x.startsWith('-'));
     if (rule.includes(sub)) return null;
@@ -894,6 +958,66 @@ const QUEUE_SHAPED = new RegExp(
   'i',
 );
 const queueShaped = (command) => QUEUE_SHAPED.test(command);
+
+/**
+ * fr678 fix round 2: the segments of a line, split on ; & | and newlines outside quotes (not on brackets, as
+ * lib/shellCommands.js segments does), each as written (raw) and with its quoted text taken out (bare): single-quoted
+ * text whole, double-quoted text except `$` and a backtick, which both shells expand there. `escapes`: a backslash in
+ * double quotes escapes the next character (bash) or not (PowerShell, where `"x\"` ends the string).
+ */
+function plainSegments(command, escapes) {
+  const s = String(command ?? '');
+  const out = [];
+  let raw = '';
+  let bare = '';
+  let quote = null;
+  const cut = () => {
+    if (raw.trim()) out.push({ raw, bare });
+    raw = '';
+    bare = '';
+  };
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote === "'") {
+      raw += ch;
+      if (ch === "'") quote = null;
+    } else if (quote === '"') {
+      raw += ch;
+      if (escapes && ch === '\\' && i + 1 < s.length) raw += s[++i];
+      else if (ch === '"') quote = null;
+      else if (ch === '$' || ch === '`') bare += ch;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      raw += ch;
+    } else if (/[;&|\n]/.test(ch)) cut();
+    else {
+      raw += ch;
+      bare += ch;
+    }
+  }
+  cut();
+  return out;
+}
+
+/**
+ * fr678 fix round 2 (re-review H1, H2): a queue call the guard cannot read word for word, as the text that hides it, or
+ * null. The reading (lib/shellCommands.js) ends a segment at a bracket, so PowerShell's `ravenseat settings ('se'+'t')`
+ * read as `settings` with no arguments; and PowerShell's stop-parsing token `--%` hands the rest to the program
+ * unread. So in a segment that names the queue CLI: a bracket, `$`, a backtick, a brace or `--%` outside single quotes
+ * (in double quotes only `$` and a backtick) is denied, read both with and without backslash escapes. A heredoc body
+ * that goes into a plain file is no call (withoutReaderHeredocs). Friction: `$VAR` and `(…)` in a queue call's own
+ * words outside single quotes; other segments of the line are not looked at. No setting: it only closes a bypass.
+ */
+function queueCallUnread(command) {
+  const view = withoutReaderHeredocs(command);
+  for (const escapes of [true, false])
+    for (const seg of plainSegments(view, escapes)) {
+      if (!QUEUE_SHAPED.test(seg.raw)) continue;
+      const hit = /--%|\$\(|@\(|[()$`{}]/.exec(seg.bare);
+      if (hit) return hit[0];
+    }
+  return null;
+}
 /**
  * pg3: a heredoc into an interpreter (`node - <<'EOF'`) and a script file run by a shell (`bash a.sh`, `source a.sh`,
  * `. ./a.sh`, `pwsh -File`) are parts the reading cannot follow, but a queue agent edits files that name the CLI that
@@ -983,6 +1107,16 @@ function assess(command, context = {}) {
   const unread = [...read.unsure];
   // A queue agent's `ravenseat add` is judged by the branch where it runs: a line that moves or repoints it first is not that branch.
   let moved = /\bQUEUE_[A-Z_]+\s*=/.test(command);
+  if (guarded && read.commands.some((c) => SC.queueCall(c.t, c.i0))) {
+    const hidden = queueCallUnread(command);
+    if (hidden)
+      findings.push({
+        decision: 'deny', rule: 'queue-command',
+        reason:
+          `A queue agent writes a ${NAMES.CLI_NAME} call word for word: \`${hidden}\` in it is evaluated by the shell, so the ` +
+          'guard cannot read the call. Write the words plainly (text in single quotes is fine).',
+      });
+  }
   for (const c of read.commands) {
     const { t, i0 } = c;
     if (c.opaque) unread.push(c.opaque);
@@ -1205,7 +1339,10 @@ function assess(command, context = {}) {
     } else if (agentRules && queueShaped(command) && (!unread.every((x) => SCRIPT_OR_CODE.test(x)) || OVERRIDE_SHAPED.test(command)))
       findings.push({
         decision: 'deny', rule: 'unread-queue',
-        reason: `The push guard cannot read this command (${why}) and it calls the queue CLI. Run ravenseat directly; allowed for queue agents: ${AGENT_QUEUE_LIST}.`,
+        // FR-6: the way out for a heredoc or inline script that only names the CLI (lib/controlFiles.js SHELL_WAY_OUT).
+        reason:
+          `The push guard cannot read this command (${why}) and it calls the queue CLI. Run ${NAMES.CLI_NAME} directly; allowed for queue agents: ${AGENT_QUEUE_LIST}. ` +
+          require('./controlFiles.js').SHELL_WAY_OUT,
       });
     // guards.unreadCommand: a program that is only known at run time, with no push word left in the line
     // (`$x$y $p$q origin b`), is denied for a queue agent ('agents', the default by the owner's decision of 02.12.2026)

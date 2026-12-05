@@ -102,6 +102,16 @@ function shown(file, mainTree, platform = process.platform) {
   return PK.shown(file, mainTree, { platform });
 }
 
+/**
+ * FR-6 (04.12-05.12): the way out a shell deny names. Agents wrote their own files (a findings.md, a script) with a
+ * heredoc, `python -c` or `node -e` whose text named a guarded file; the guard cannot read such code and fails closed,
+ * which is right, but the reason named only the rule. Used by the control-file rule here, unread-queue
+ * (lib/pushGuard.js) and the state-file deny of hook-push-guard.mjs. Text only, so no setting.
+ */
+const SHELL_WAY_OUT =
+  'If the line only writes a file of your own (a heredoc, `python -c`, `node -e`) whose text names this, use the Edit ' +
+  'or Write tool, or a script file in your scratchpad.';
+
 const denial = (kind, name) =>
   `${name} is ${WHAT[kind]} in the main tree, a control file a queue agent never writes (not with the file tools, not ` +
   'with the shell). Change your own worktree\'s copy if the task owns it, or put what should change in your report: ' +
@@ -165,6 +175,112 @@ function pathWords(form) {
     .filter((w) => w && /[/\\.]/.test(w) && !/^-/.test(w) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(w));
 }
 
+// FR-8 (05.12): `wc -l plugin/CLAUDE.queue.md plugin/docs/install.md` and `grep -rln copy CLAUDE.md` were denied: the
+// write test reads the whole line, so a write word inside a file name or a pattern (install, copy, rename, git ... reset)
+// counted as a write. Reads were never meant to be blocked (the rule is "names one and writes", above). A line whose
+// every command is one of these reads skips the write-word test; a redirection to a control file is still denied before
+// it. Kept out on purpose: find, awk and sed (they can run a program or write), less and more (-o writes a log file), file
+// (-C writes), and any read with an option that writes or runs a program (below). Anything the reading cannot follow (a
+// loop, a substitution as the command word, inline code) is no read here, so the old test stands (fail closed). No
+// setting: it only stops a false deny of a line that writes nothing (controlFiles.guard still switches the rule).
+// fr678 fix round 1 (review M3): test and printf left out, `test -v 'a[$(…)]'` and `printf -v 'a[$(…)]'` run the
+// substitution in bash 5.2.
+const READ_WORDS = new Set([
+  'wc', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'sort', 'uniq', 'cut', 'tr', 'echo',
+  'basename', 'dirname', 'stat', 'diff', 'true', 'get-content', 'select-string', 'measure-object', 'select-object',
+]);
+const READ_GIT = new Set(['show', 'log', 'diff', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'shortlog', 'cat-file']);
+// fr678 fix round 1 (review M2, L1): git, sort and uniq take abbreviated long options (`--open=` is
+// --open-files-in-pager, `--out=` is --output) and options that write or run a program, so they take an ALLOW-list:
+// these long names exactly (an abbreviation is not one of them), and short options of known letters. Anything else
+// is no plain read, and the write-word test stands.
+const GIT_LONG = new Set([
+  // log, show, shortlog, diff
+  'oneline', 'stat', 'shortstat', 'numstat', 'name-only', 'name-status', 'format', 'pretty', 'grep', 'author', 'committer',
+  'since', 'until', 'after', 'before', 'all', 'max-count', 'skip', 'follow', 'patch', 'no-patch', 'graph', 'decorate',
+  'no-decorate', 'abbrev-commit', 'abbrev', 'reverse', 'first-parent', 'merges', 'no-merges', 'date', 'relative-date',
+  'summary', 'invert-grep', 'all-match', 'regexp-ignore-case', 'extended-regexp', 'fixed-strings', 'perl-regexp',
+  'diff-filter', 'unified', 'word-diff', 'color', 'no-color', 'ignore-all-space', 'ignore-space-change',
+  'ignore-blank-lines', 'function-context', 'find-renames', 'no-renames', 'cached', 'staged', 'check', 'quiet',
+  'exit-code', 'numbered', 'email', 'no-ext-diff', 'no-textconv',
+  // status, ls-files
+  'short', 'porcelain', 'branch', 'untracked-files', 'ignored', 'long', 'others', 'exclude-standard', 'deleted', 'modified',
+  'stage', 'error-unmatch', 'full-name', 'directory',
+  // grep
+  'line-number', 'ignore-case', 'files-with-matches', 'files-without-match', 'count', 'word-regexp', 'invert-match',
+  'heading', 'break', 'untracked', 'only-matching', 'max-depth', 'show-function', 'context', 'after-context',
+  'before-context', 'null', 'column', 'and', 'or', 'not',
+  // rev-parse, blame
+  'show-toplevel', 'abbrev-ref', 'verify', 'git-dir', 'git-common-dir', 'is-inside-work-tree', 'symbolic-full-name',
+  'show-prefix', 'absolute-git-dir', 'line-porcelain', 'show-email',
+]);
+const SORT_LONG = new Set([
+  'numeric-sort', 'reverse', 'unique', 'ignore-case', 'human-numeric-sort', 'version-sort', 'general-numeric-sort',
+  'month-sort', 'dictionary-order', 'ignore-leading-blanks', 'stable', 'zero-terminated', 'key', 'field-separator',
+]);
+const RG_LONG = new Set([
+  'line-number', 'no-line-number', 'ignore-case', 'smart-case', 'case-sensitive', 'files-with-matches', 'files-without-match',
+  'count', 'count-matches', 'word-regexp', 'line-regexp', 'invert-match', 'fixed-strings', 'glob', 'iglob', 'type',
+  'type-not', 'max-count', 'context', 'after-context', 'before-context', 'hidden', 'no-ignore', 'follow', 'only-matching',
+  'multiline', 'heading', 'no-heading', 'with-filename', 'no-filename', 'column', 'vimgrep', 'json', 'color', 'files',
+  'max-depth', 'regexp', 'sort', 'sortr', 'unrestricted', 'text', 'null', 'trim', 'no-messages', 'quiet', 'stats',
+  'max-columns', 'threads', 'replace', 'passthru',
+]);
+const UNIQ_LONG = new Set(['count', 'repeated', 'unique', 'ignore-case', 'zero-terminated', 'skip-fields', 'skip-chars', 'check-chars', 'all-repeated', 'group']);
+
+/** The options of `args` against an allow-list; false at the first one not on it. Words after `--` are operands. */
+function optionsAllowed(args, { long, short }) {
+  for (const x of args) {
+    if (x === '--') return true;
+    if (x.startsWith('--')) {
+      if (!long.has(x.slice(2).split('=')[0].toLowerCase())) return false;
+    } else if (x.startsWith('-') && x !== '-' && !short.test(x)) return false;
+  }
+  return true;
+}
+
+/** How many operands uniq gets (`-` counts: uniq <in> <out> writes <out>); -f, -s and -w alone take the next word. */
+function uniqOperands(args) {
+  let n = 0;
+  for (let i = 0; i < args.length; i++) {
+    const x = args[i];
+    if (x === '--') return n + args.length - i - 1;
+    if (/^-[cdDiuz]*[fsw]$/.test(x)) i++;
+    else if (x === '-' || !x.startsWith('-')) n++;
+  }
+  return n;
+}
+
+/** One command of lib/shellCommands.js commandList that provably only reads (FR-8). */
+function readCommand(c) {
+  if (c.opaque || c.built) return false;
+  const args = c.t.slice(c.i0 + 1).map(String);
+  const g = SC.gitInvocation(c.t, c.i0);
+  if (g) {
+    // A -c or --config-env before the subcommand can set a pager or a diff program.
+    if (g.aliasFromEnv || g.shell || !READ_GIT.has(String(g.sub).toLowerCase())) return false;
+    if (args.some((x) => /^(-c|--config-env)/.test(x))) return false;
+    // Short options: letters and digits (-n5, -U3, -p), never -O (git grep's pager, git diff's order file).
+    return optionsAllowed(g.args.map(String), { long: GIT_LONG, short: /^-[A-NP-Za-z0-9]+$/ });
+  }
+  const word = String(SC.commandWord(c.t[c.i0]) ?? '').toLowerCase();
+  if (!READ_WORDS.has(word)) return false;
+  // rg (fr678 fix round 2, re-review L1): plain search options only; never --pre, --hostname-bin or -z/--search-zip
+  // (they run a program). Short letters that take a value (e g t T m A B C r j f) may carry it attached.
+  if (word === 'rg') return optionsAllowed(args, { long: RG_LONG, short: /^-[nilcwvFsSHNouxLaq]*(?:[egtTmABCrjf].*)?$/ });
+  // sort: never -o/--output (writes), -T (temp files there), --compress-program (runs one).
+  if (word === 'sort') return optionsAllowed(args, { long: SORT_LONG, short: /^-(?:[bdfghiMnrRsuVz]+|[bdfghiMnrRsuVz]*[kt].*)$/ });
+  // uniq: one operand at most; -f, -s and -w take a number.
+  if (word === 'uniq') return optionsAllowed(args, { long: UNIQ_LONG, short: /^-[cdDiuz]*(?:[fsw]\d*)?$/ }) && uniqOperands(args) <= 1;
+  return true;
+}
+
+/** Does every command of the line only read, with nothing the reading could not follow (FR-8)? */
+function onlyReads(command) {
+  const read = SC.commandList(command);
+  return read.commands.length > 0 && read.unsure.length === 0 && read.commands.every(readCommand);
+}
+
 const isAbsolute = (w, platform) => (platform === 'win32' ? /^[a-zA-Z]:[\\/]|^\\\\|^\/[a-zA-Z](\/|$)/.test(w) : w.startsWith('/'));
 
 /**
@@ -185,6 +301,7 @@ function controlShellReason(command, { cwd, mainTree, scriptsDir = null, configF
   const text = withVars(command, env).replace(/["'`]/g, ' ');
   const forms = platform === 'win32' ? [text] : [text, text.replace(/\\(.)/g, '$1')];
   const main = norm(mainTree, platform);
+  const readsOnly = onlyReads(command);
   for (const form of forms) {
     const words = pathWords(form);
     // The folders relative words are read from: the cwd, and any word on the line that is the main tree or one of
@@ -206,12 +323,12 @@ function controlShellReason(command, { cwd, mainTree, scriptsDir = null, configF
     // A redirection whose target is a control file: a write whatever the command is.
     for (const r of form.matchAll(REDIRECT)) {
       const hit = kindOf(r[1]);
-      if (hit) return { reason: `push-guard: ${denial(hit.kind, hit.name)}`, rule: 'control-file', kind: hit.kind };
+      if (hit) return { reason: `push-guard: ${denial(hit.kind, hit.name)} ${SHELL_WAY_OUT}`, rule: 'control-file', kind: hit.kind };
     }
-    if (!WRITES.test(form)) continue;
+    if (!WRITES.test(form) || readsOnly) continue;
     for (const w of words) {
       const hit = kindOf(w);
-      if (hit) return { reason: `push-guard: ${denial(hit.kind, hit.name)}`, rule: 'control-file', kind: hit.kind };
+      if (hit) return { reason: `push-guard: ${denial(hit.kind, hit.name)} ${SHELL_WAY_OUT}`, rule: 'control-file', kind: hit.kind };
     }
   }
   return null;
@@ -396,6 +513,7 @@ module.exports = {
   KIND,
   SCRIPTS_KEY,
   MAX_FILES,
+  SHELL_WAY_OUT,
   controlKind,
   assessControlWrite,
   controlShellReason,

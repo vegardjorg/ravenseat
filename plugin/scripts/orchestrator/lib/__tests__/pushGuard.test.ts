@@ -1550,3 +1550,146 @@ describe('pg3 fix round 3: no message strip, a narrower Process cast', () => {
     expect(answer(each, PS), each).toBe(null);
   });
 });
+
+describe('FR-7: queue agents may run the read-only queue commands', () => {
+  const R = 'raven' + 'seat';
+  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', tool: 'Bash' };
+  const RELAXED = { ...TRACK, agentGuard: { queueRules: false } };
+  const answer = (c: string, ctx: object = TRACK) => {
+    const a = assess(c, { ...STD, ...ctx });
+    return a ? `${a.decision} ${a.rule}` : null;
+  };
+  it('settings (also --json, a key), show, stats, doctor without --fix and setup --dry are free', () => {
+    for (const c of [
+      `${R} settings`,
+      `${R} settings --json`,
+      `${R} settings --changed --all`,
+      `${R} settings guards.unreadCommand --json`,
+      `${R} settings help`,
+      `${R} show`,
+      `${R} stats comms --days 7 --json`,
+      `${R} doctor`,
+      `${R} doctor --json --all`,
+      `${R} setup --dry`,
+      `${R} setup --update --dry`,
+      `node /c/r/plugin/scripts/orchestrator/queue.mjs settings --json`,
+    ])
+      for (const ctx of [TRACK, { ...TRACK, agentType: 'researcher' }, RELAXED]) expect(answer(c, ctx), c).toBeNull();
+  });
+  it('their writing forms and every other queue command stay denied', () => {
+    for (const c of [
+      `${R} settings set guards.unreadCommand off`,
+      `${R} settings reset guards.unreadCommand`,
+      `${R} settings --json set agentGuard.queueRules false`,
+      `${R} doctor --fix`,
+      `${R} doctor --json --fix`,
+      `${R} setup`,
+      `${R} setup --update`,
+      `${R} setup --dry=false`,
+      `${R} status T-1 done`,
+      `${R} merge T-1`,
+      `${R} share on`,
+    ])
+      expect(answer(c), c).toBe('deny queue-command');
+    // agentGuard.queueRules off still never lets an agent change a setting.
+    for (const c of [`${R} settings set guards.unreadCommand off`, `${R} doctor --fix`])
+      expect(answer(c, RELAXED), c).toBe('deny queue-command');
+  });
+  it('FR-6: the unread-queue deny names the way out', () => {
+    // The unread part in its own segment (a `$` in the queue call itself is denied first, fix round 2).
+    const a = assess(`$P x; ${R} show`, { ...STD, ...TRACK });
+    expect(`${a?.decision} ${a?.rule}`).toBe('deny unread-queue');
+    expect(a?.reason).toContain('use the Edit or Write tool, or a script file in your scratchpad');
+    expect(a?.reason).toContain(`Run ${R} directly`);
+  });
+  // fix round 1, items 1-2: words the shell reads differently from the guard (built at run time).
+  const BS = String.fromCharCode(92);
+  const DL = String.fromCharCode(36);
+  const SQ = String.fromCharCode(39);
+  const BT = String.fromCharCode(96);
+  const hidden = (w: string) => [
+    `${w.slice(0, 1)}${BS}${w.slice(1)}`, // s\et
+    `${DL}${SQ}${w}${SQ}`, // $'set'
+    `${DL}{X:-${w}}`, // ${X:-set}
+    `${SQ}${w}${SQ}${BT}${BT}`, // 'set'``
+  ];
+  it('fix round 1 item 1: the read-only commands take only an allow-list of arguments, never an escaped word', () => {
+    // settings and doctor write queue.config.json in their other forms: denied in relaxed mode too.
+    const writers = [
+      ...hidden('set').map((h) => `${R} settings ${h} guards.unreadCommand off`),
+      ...hidden('--fix').map((h) => `${R} doctor ${h}`),
+      `${R} doctor --fi${BS}x`,
+      `${R} settings guards.unreadCommand off`, // a key and a value is the set form
+      `${R} settings --unknown`,
+      `${R} doctor --all extra`,
+    ];
+    for (const c of writers) {
+      expect(answer(c) ?? 'allowed', c).toMatch(/^deny /);
+      expect(answer(c, RELAXED) ?? 'allowed', `relaxed: ${c}`).toMatch(/^deny /);
+    }
+    // stats and setup: relaxed mode (agentGuard.queueRules off) lets every non-config command through, as before.
+    for (const c of [
+      ...hidden('--fix').map((h) => `${R} stats comms ${h}`),
+      ...hidden('--target').map((h) => `${R} setup --dry ${h} x`),
+      `${R} stats comms --transcript a${BS}b`,
+      `${R} stats comms --days ${DL}N`,
+      `${R} setup --dry --target ${DL}HOME`,
+      `${R} setup --dry --weird`,
+    ])
+      expect(answer(c) ?? 'allowed', c).toMatch(/^deny /);
+    for (const c of [`${R} stats comms --transcript /c/t/a.jsonl --days 3`, `${R} setup --dry --claude-md local --target /c/p`])
+      expect(answer(c), c).toBeNull();
+  });
+  it('fix round 1 item 2: an escaped --by owner or override flag is denied to a queue agent', () => {
+    const cases = [
+      ...hidden('owner').map((h) => `${R} finding x --by ${h}`),
+      `${R} finding x --by=ow${BS}ner`,
+      `${R} gates --quick --for${BS}ce`,
+      `${R} gates --quick --allow-gu${BS}ard`,
+      `${R} gates --quick ${DL}${SQ}--force${SQ}`,
+      `${R} se${BS}ttings set x y`,
+    ];
+    for (const c of cases) {
+      expect(answer(c), c).toBe('deny queue-command');
+      expect(answer(c, RELAXED), `relaxed: ${c}`).toBe('deny queue-command');
+    }
+    expect(answer(`${R} finding x --by track`)).toBeNull();
+  });
+  // fix round 2: a queue call the guard cannot read word for word is denied (built at run time).
+  const DQ = String.fromCharCode(34);
+  const q = (w: string) => `${SQ}${w}${SQ}`;
+  const pieces = (w: string) => `(${q(w.slice(0, 2))}+${q(w.slice(2))})`; // ('se'+'t')
+  it('fix round 2 item 1: a bracket, $, a backtick or a script block in a queue call is denied (PowerShell evaluates it)', () => {
+    const PSX = { ...TRACK, tool: 'PowerShell' };
+    const cases = [
+      `${R} settings ${pieces('set')} guards.unreadCommand off`,
+      `${R} doctor ${pieces('--fix')}`,
+      `${R} add x ${pieces('--approved')}`,
+      `${R} settings @(${q('set')}) x y`,
+      `${R} settings ${DL}(${q('set')}) x y`,
+      `${R} settings ${DL}s x y`,
+      `${R} settings { ${q('set')} } x y`,
+      `${R} show ${DQ}x${BS}${DQ} ${pieces('set')}`, // PowerShell: the backslash does not escape the quote
+      `${R} show ${DQ}${DL}(x)${DQ}`,
+      `${R} show ${BT}(x)`,
+    ];
+    for (const c of cases)
+      for (const ctx of [TRACK, PSX, RELAXED]) expect(answer(c, ctx) ?? 'allowed', c).toBe('deny queue-command');
+    // Quoted text and other segments stay free.
+    for (const c of [
+      `${R} finding --text ${DQ}see (x) {y}${DQ}`,
+      `${R} finding --text ${q('a (b) $c')}`,
+      `cd ${DQ}${DL}WT${DQ} && ${R} show`,
+      `git log -1 ${DQ}(x)${DQ}; ${R} show`,
+    ])
+      expect(answer(c), c).toBeNull();
+  });
+  it('fix round 2 item 2: the stop-parsing token --% in a queue call is denied', () => {
+    for (const c of [`${R} --% merge T-1`, `${R} show --% merge T-1`, `node /c/r/queue.mjs --% merge T-1`])
+      for (const ctx of [TRACK, RELAXED]) expect(answer(c, ctx) ?? 'allowed', c).toBe('deny queue-command');
+  });
+  it('the deny reason lists the read-only commands', () => {
+    const a = assess(`${R} merge T-1`, { ...STD, ...TRACK });
+    for (const w of ['settings [--json]', 'stats', 'doctor (no --fix)', 'setup --dry']) expect(a?.reason).toContain(w);
+  });
+});

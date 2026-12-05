@@ -21,9 +21,15 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Gate and inspection tasks own their test path (`tests/guards/` unless one is named) instead of the guard registry, so the test they must write is no ownership drift and gates with different files run in parallel; the registry entry comes from a `WIRE` line run at merge (FB-1 #74, #70).**
 - **`plan edit --field category=...` sets `now_category` (a list, also from `security,for-prod`), the missing-category warning names `--field now_category=<security|for-prod|important>`, and add, start and fill no longer warn that a mission names its own mission file (FB-1 #76).**
 - **`setup --claude-md` in a project with only AGENTS.md also writes `@AGENTS.md` into the new CLAUDE file, so AGENTS.md keeps loading; doctor shows one INFO row `agents-md` with the fix when a CLAUDE file keeps AGENTS.md from loading (TTM-1).**
+- **The control-file and unread-queue denies of a shell line name the way out: use the Edit or Write tool, or a script file in your scratchpad (FR-6).**
+- **Queue agents may run the read-only queue commands `settings` and `settings --json` (no `set`/`reset`), `stats`, `doctor` (no `--fix`) and `setup --dry`; every other queue command stays denied (FR-7).**
+- **The control-file guard no longer denies a line that only reads a control file because a file name or pattern holds a write word (`wc -l plugin/CLAUDE.queue.md plugin/docs/install.md`); git, sort and uniq get that pass only with options from a fixed list (FR-8).**
 
 ### Hardened
 - **A mission or prompt with a hidden bidi or control character gets one WARNING line naming the task and code point at `add`, `batch pack`, fill and resume; pack and the prompt build are locked to copy the text byte for byte (#77).**
+- **The queue commands an agent may run read-only take only an allow-list of arguments, and an agent's queue command name, flags and `--by` value must be written plainly (no backslash, `$`, quote or backtick), so `--for\ce` or `--by ow\ner` no longer slips past (fr678 review).**
+- **A queue agent's queue call with a bracket, `$`, a backtick, a brace or PowerShell's `--%` outside single quotes is denied: the shell evaluates those, so the guard cannot read the call word for word (fr678 review).**
+- **The control-file guard's plain reads leave out `test` and `printf` (`-v` runs an array subscript in bash) and take an allow-list of git, rg, sort and uniq options, so `git grep --open=`, `rg --hostname-bin=`, `sort --out=` and `uniq - <file>` keep the write check (fr678 review).**
 
 ## 0.22.0 (2026-12-05)
 

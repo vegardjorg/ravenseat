@@ -1163,7 +1163,10 @@ A few files in the main tree steer the orchestrator, the guards or every later s
 direct write to these files would get around all of them. So a queue agent may not write them in the main tree: a
 Write, Edit or NotebookEdit there is denied (the write guard), and so is a shell line that names one and writes (a
 redirection, `cp`, `mv`, `sed -i`, `Set-Content`, `node -e` with `writeFileSync`, `cd <main> && ...`, `git -C <main>
-checkout ...`), and a `git config` or `git remote` write, which lands in the shared `.git/config`. Reading stays free.
+checkout ...`), and a `git config` or `git remote` write, which lands in the shared `.git/config`. Reading stays free:
+a line of plain reads (`wc`, `cat`, `grep`, `rg`, `git log` ...) is never denied for a write word in a file name or a
+pattern (`grep -rln copy CLAUDE.md`). git, sort and uniq count as plain reads only with options from a fixed list (no
+abbreviations), so `sort -o`, `git diff --output=` or `git grep --open=` keep the write-word test.
 The agent's own worktree copies are its own branch: free here, and the protected paths stop them at `merge`. The main
 session is not affected. `"controlFiles": { "guard": false }` turns it off.
 
