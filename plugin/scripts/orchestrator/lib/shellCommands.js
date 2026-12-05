@@ -785,7 +785,67 @@ function commandList(command, depth = 0, opts = {}) {
   // pg3: PowerShell also takes the typographic quotes (“ ” „ and ‘ ’ ‚ ‛) as quotes, so `"x”; git push …; “y"` is
   // three statements there; such a line is also read with them as plain quotes.
   if (/[‘-„]/.test(s)) readings.push(readCommands(s.replace(/[“-„]/g, '"').replace(/[‘-‛]/g, "'"), depth, false, ps, rc));
+  // gh1 (security review, HIGH): a line with `#` is also read without its comments, as bash reads them and as PowerShell
+  // reads them (withoutComments), so an apostrophe in a comment cannot hide the next line.
+  if (s.includes('#')) {
+    readings.push(readCommands(withoutComments(s, 'posix'), depth, /\\/.test(s), ps, rc));
+    const p = withoutComments(s, 'ps');
+    readings.push(readCommands(p.includes('`') ? powershellEscapes(p) : p, depth, false, ps, rc));
+  }
   return { commands: readings.flatMap((r) => r.commands), unsure: readings.flatMap((r) => r.unsure) };
+}
+
+/**
+ * gh1 (security review, HIGH): the line without its comments, as one shell reads them. An apostrophe in a `#` comment
+ * (`# it's`) opened a quote in the reading that only closed on a later line (`ravenseat merge T-1 # '`), so the command
+ * between them read as quoted text and was never judged, in Bash and PowerShell alike. A `#` at the start of a word
+ * outside quotes runs to the end of the line in both shells; PowerShell also has block comments `<# … #>`, across lines.
+ * mode 'posix': a backslash escapes the next character (outside single quotes); 'ps': a backtick does, and `<#` opens a
+ * block comment (an unclosed one runs to the end). commandList reads the result as one more reading, so this can only
+ * add commands (fail closed): a `#` taken for a comment that is not one leaves the other readings as they were.
+ * Friction: none beyond the commands the shell really runs; no setting, it only closes a bypass.
+ * @param {string} s @param {'posix'|'ps'} mode
+ */
+function withoutComments(s, mode) {
+  const esc = mode === 'ps' ? '`' : '\\';
+  const wordStart = mode === 'ps' ? /[\s;&|(){}]/ : /[\s;&|()<>]/;
+  let out = '';
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote === "'") {
+      out += c;
+      if (c === "'") quote = null;
+      continue;
+    }
+    if (c === esc && i + 1 < s.length) {
+      out += c + s[++i];
+      continue;
+    }
+    if (quote === '"') {
+      out += c;
+      if (c === '"') quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+      out += c;
+      continue;
+    }
+    if (mode === 'ps' && c === '<' && s[i + 1] === '#') {
+      const end = s.indexOf('#>', i + 2);
+      out += ' ';
+      if (end < 0) break;
+      i = end + 1;
+      continue;
+    }
+    if (c === '#' && (i === 0 || wordStart.test(s[i - 1]))) {
+      while (i + 1 < s.length && s[i + 1] !== '\n' && s[i + 1] !== '\r') i++;
+      continue;
+    }
+    out += c;
+  }
+  return out;
 }
 
 /**
@@ -1214,6 +1274,7 @@ module.exports = {
   isBuiltWord,
   ENCODED_FLAG,
   commandList,
+  withoutComments,
   fullyRead,
   gitInvocation,
   isGitPush,

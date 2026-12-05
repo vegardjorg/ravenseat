@@ -30,6 +30,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The queue commands an agent may run read-only take only an allow-list of arguments, and an agent's queue command name, flags and `--by` value must be written plainly (no backslash, `$`, quote or backtick), so `--for\ce` or `--by ow\ner` no longer slips past (fr678 review).**
 - **A queue agent's queue call with a bracket, `$`, a backtick, a brace or PowerShell's `--%` outside single quotes is denied: the shell evaluates those, so the guard cannot read the call word for word (fr678 review).**
 - **The control-file guard's plain reads leave out `test` and `printf` (`-v` runs an array subscript in bash) and take an allow-list of git, rg, sort and uniq options, so `git grep --open=`, `rg --hostname-bin=`, `sort --out=` and `uniq - <file>` keep the write check (fr678 review).**
+- **The push guard reads a line without its `#` and `<# … #>` comments too, so an apostrophe in a comment no longer hides a queue call or a push on the next line, in Bash and PowerShell; a queue agent's line that starts with the queue CLI but reads as no call is denied (gh1, security review).**
 
 ## 0.22.0 (2026-12-05)
 

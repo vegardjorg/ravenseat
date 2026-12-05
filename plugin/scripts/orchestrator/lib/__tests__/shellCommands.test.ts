@@ -122,6 +122,64 @@ describe('pg2 R2: PowerShell expression statements (commandList opts.powershell)
   });
 });
 
+describe('gh1 item 1: an apostrophe in a comment does not hide the next line (security review, HIGH)', () => {
+  // Built at run time: line 1 is a comment with an apostrophe, line 2 the call with a closing quote in its comment.
+  const R = 'raven' + 'seat';
+  const SQ = String.fromCharCode(39);
+  const NL = String.fromCharCode(10);
+  const two = (call: string) => `# it${SQ}s${NL}${call} # ${SQ}`;
+  const STD = { baseBranch: 'main', migrations: {}, deployCommands: [] };
+  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', tool: 'Bash' };
+  const answer = (c: string, ctx: object) => {
+    const a = assess(c, { ...STD, ...ctx });
+    return a ? `${a.decision} ${a.rule}` : 'allowed';
+  };
+  const calls = (c: string) =>
+    SC.commandList(c).commands.map((x: { t: string[]; i0: number }) => SC.queueCall(x.t, x.i0)?.name).filter(Boolean);
+  it('the reading finds the call after a comment line, in bash and PowerShell comment forms', () => {
+    expect(calls(two(`${R} merge T-1`))).toContain('merge');
+    expect(calls(`<# it${SQ}s #>${NL}${R} merge T-1 # ${SQ}`)).toContain('merge');
+    expect(calls(`<# it${SQ}s${NL}still a comment #> ${R} merge T-1 # ${SQ}`)).toContain('merge');
+    expect(calls(`echo a;# it${SQ}s${NL}${R} merge T-1 # ${SQ}`)).toContain('merge');
+  });
+  it('a queue agent is denied the hidden call in Bash and PowerShell, also a reviewer in the main tree', () => {
+    const REVIEWER = { agentType: 'reviewer', branch: 'main', branchPrefix: 'queue/', tool: 'Bash' };
+    for (const ctx of [TRACK, { ...TRACK, tool: 'PowerShell' }, REVIEWER, { ...REVIEWER, tool: 'PowerShell' }]) {
+      expect(answer(two(`${R} merge T-1`), ctx)).toBe('deny queue-command');
+      expect(answer(two(`${R} settings set guards.unreadCommand off`), ctx)).toBe('deny queue-command');
+      expect(answer(`<# it${SQ}s #>${NL}${R} merge T-1 # ${SQ}`, ctx)).toBe('deny queue-command');
+      // A bracket in a call behind the comment is still a call the guard cannot read word for word.
+      expect(answer(two(`${R} settings (${SQ}se${SQ}+${SQ}t${SQ}) x y`), ctx)).toBe('deny queue-command');
+    }
+  });
+  it('a push behind the comment is judged: the main session forced push is denied, an agent push too', () => {
+    const push = two(['git', 'push', '--force', 'origin', 'main'].join(' '));
+    for (const tool of ['Bash', 'PowerShell']) expect(answer(push, { agentType: null, branch: 'main', tool })).toBe('deny force-push');
+    expect(answer(push, TRACK)).toMatch(/^deny /);
+  });
+  it('fail closed: a line that starts with the queue CLI but reads as no call is denied to a queue agent', () => {
+    // An unclosed quote swallows the call in the reading (the shell would fail on it, the guard does not guess).
+    expect(answer(`echo ${SQ}x${NL}${R} merge T-1`, TRACK)).toBe('deny queue-command');
+    expect(answer(`echo ${SQ}x${NL}node /c/r/queue.mjs merge T-1`, TRACK)).toBe('deny queue-command');
+    expect(answer(`echo ${SQ}x${NL}${R} heavy -- ${R} merge T-1`, TRACK)).toBe('deny queue-command');
+    // The main session is not touched by the queue rules.
+    expect(answer(`echo ${SQ}x${NL}${R} merge T-1`, { agentType: null, branch: 'main' })).toBe('allowed');
+  });
+  it('plain comments and a CLI name in text stay free', () => {
+    for (const c of [
+      `${R} show # it${SQ}s fine`,
+      `# a note${NL}${R} show`,
+      `grep -n ${R} lib/x.js # it${SQ}s a search`,
+      `echo a#b; ${R} show`,
+      `git commit -m ${SQ}fix #12, it is done${SQ}`,
+      // The heavy runner is read as the command after `--` (innerCommand), not as a lost queue call.
+      `${R} heavy -- git status 2>&1 | grep -E ${SQ}FAIL|Tests${SQ} | head -20`,
+      `${R} heavy -- ${R} show`,
+    ])
+      expect(answer(c, TRACK), c).toBe('allowed');
+  });
+});
+
 describe('the hook', () => {
   // A plugin's hooks do nothing outside a queue project, so this one has a config.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-shell-'));

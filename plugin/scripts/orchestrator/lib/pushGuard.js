@@ -1010,14 +1010,41 @@ function plainSegments(command, escapes) {
  */
 function queueCallUnread(command) {
   const view = withoutReaderHeredocs(command);
-  for (const escapes of [true, false])
-    for (const seg of plainSegments(view, escapes)) {
-      if (!QUEUE_SHAPED.test(seg.raw)) continue;
-      const hit = /--%|\$\(|@\(|[()$`{}]/.exec(seg.bare);
-      if (hit) return hit[0];
-    }
+  // gh1: also without the comments (SC.withoutComments), so an apostrophe in a comment does not quote the call away.
+  const views = view.includes('#') ? [view, SC.withoutComments(view, 'posix'), SC.withoutComments(view, 'ps')] : [view];
+  for (const v of views)
+    for (const escapes of [true, false])
+      for (const seg of plainSegments(v, escapes)) {
+        if (!QUEUE_SHAPED.test(seg.raw)) continue;
+        const hit = /--%|\$\(|@\(|[()$`{}]/.exec(seg.bare);
+        if (hit) return hit[0];
+      }
   return null;
 }
+
+/**
+ * gh1 item 1 (fail closed): a piece of the line (split on newlines and ; & | with no regard to quotes) that starts with
+ * the queue CLI (`ravenseat …`, `node …/queue.mjs …`, `& …/ravenseat.cmd …`), for a line where the reading found no queue
+ * call at all. Then the reading lost the call somewhere (a quote or comment it reads differently from the shell), and a
+ * queue agent is denied. Heredoc text into a plain file is no call (withoutReaderHeredocs). Friction: a queue agent's
+ * quoted text with a line or a `; ` piece that starts with the CLI name and no call beside it (a commit message);
+ * the reason says how to write it. No setting: it only closes a bypass, and plain calls are read as before.
+ * `ravenseat heavy -- <command>` is read as <command> (lib/shellCommands.js innerCommand), so the wrapper is dropped
+ * and the command after `--` is judged instead.
+ */
+const QUEUE_CALL_HEAD =
+  `^\\s*(?:[&.]\\s*)?(?:(?:node|bun|deno)(?:\\.exe)?\\s+(?:-\\S*\\s+)*)?["']?(?:[^\\s"']*[\\\\/])?` +
+  `(?:(?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd|\\.exe)?|queue\\.mjs|merge-track\\.mjs)(?=$|[\\s"'])`;
+const QUEUE_CALL_START = new RegExp(QUEUE_CALL_HEAD, 'i');
+const HEAVY_WRAPPER = new RegExp(`${QUEUE_CALL_HEAD}["']?\\s+heavy(?:\\s+\\S+)*?\\s+--(?=\\s|$)`, 'i');
+const queueCallShaped = (command) =>
+  withoutReaderHeredocs(command)
+    .split(/[\r\n;&|]/)
+    .some((x) => {
+      let piece = x;
+      while (HEAVY_WRAPPER.test(piece)) piece = piece.replace(HEAVY_WRAPPER, '');
+      return QUEUE_CALL_START.test(piece);
+    });
 /**
  * pg3: a heredoc into an interpreter (`node - <<'EOF'`) and a script file run by a shell (`bash a.sh`, `source a.sh`,
  * `. ./a.sh`, `pwsh -File`) are parts the reading cannot follow, but a queue agent edits files that name the CLI that
@@ -1116,7 +1143,14 @@ function assess(command, context = {}) {
           `A queue agent writes a ${NAMES.CLI_NAME} call word for word: \`${hidden}\` in it is evaluated by the shell, so the ` +
           'guard cannot read the call. Write the words plainly (text in single quotes is fine).',
       });
-  }
+  } else if (guarded && queueCallShaped(command))
+    findings.push({
+      decision: 'deny', rule: 'queue-command',
+      reason:
+        `A line starts with ${NAMES.CLI_NAME}, but the guard read no ${NAMES.CLI_NAME} call in the command (a quote or a ` +
+        `comment it reads differently from the shell?). Run the call on its own, with no comment beside it; text that only ` +
+        'names the CLI goes in a file (the Edit or Write tool).',
+    });
   for (const c of read.commands) {
     const { t, i0 } = c;
     if (c.opaque) unread.push(c.opaque);
