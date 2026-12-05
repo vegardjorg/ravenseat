@@ -27,6 +27,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The commands that close a review item (the done refusal and `review-item <task>`) name `--done "<what>"` next to `--commit <sha>` wherever a fix closes it (FB-1 #72 follow-up).**
 
 ### Fixed
+- **The shell reader lists a command that two of its readings see at the same place once (`cat > a.md <<'EOF'` no longer lists `cat` twice); a real repeat such as `cat a; cat a` stays two entries, and the push guard's order rules still read one entry per reading (gh1 follow-up).**
 - **`git push origin <tag>` from the main session asks, saying it is a tag, when the tag's commit is already on the remote base branch, instead of being denied as a branch push; agents, `--tags`/`--follow-tags`, a forced or deleted tag and a tag on an unpushed commit stay denied; `push.tagAsk` (on) (FR-19).**
 - **The gates' "still running, N min" line counts its own ticks**, so a timer that fires a few ms early no longer says "4 min" on the 5-minute line (CI-bfc0945).
 - **Gate and inspection tasks own their test path (`tests/guards/` unless one is named) instead of the guard registry, so the test they must write is no ownership drift and gates with different files run in parallel; the registry entry comes from a `WIRE` line run at merge (FB-1 #74, #70).**

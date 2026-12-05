@@ -403,3 +403,27 @@ describe('the hook', () => {
     }
   });
 });
+
+describe('gh1 follow-up: commandList lists a command once, not once per reading', () => {
+  const words = (c: string) => SC.commandList(c).commands.map((x: { word: string }) => x.word);
+  it('the same command at the same place, seen by two readings, is one entry', () => {
+    expect(words(`cat > a.md <<'EOF'\nrm -rf x\nEOF`)).toEqual(['cat']);
+    expect(words(`cat > a.md <<'EOF'\nx\nEOF\ngit status`)).toEqual(['cat', 'git']);
+    // Inside a substitution too (the echo word itself differs between the readings, so it stays twice).
+    expect(words(`echo "$(cat > a <<'E'\nx\nE\n)"`).filter((w: string) => w === 'cat')).toEqual(['cat']);
+  });
+  it('a real repeat stays, in every reading', () => {
+    expect(words('cat a; cat a')).toEqual(['cat', 'cat']);
+    expect(words(`cat a; cat a\ncat > b.md <<'EOF'\ny\nEOF`)).toEqual(['cat', 'cat', 'cat']);
+  });
+  it('a command one reading sees with other words stays as a separate entry', () => {
+    // The raw reading keeps the comment words, the reading without comments does not: not the same command, both stay.
+    const list = SC.commandList('git status # x').commands.map((x: { t: string[] }) => x.t.join(' '));
+    expect(list).toEqual(['git status # x', 'git status']);
+  });
+  it('the readings and the full list keep one entry per reading, for the rules that read their order', () => {
+    const r = SC.commandList(`cat > a.md <<'EOF'\nx\nEOF`);
+    expect(r.readings.length).toBe(2);
+    expect(r.all.map((x: { word: string }) => x.word)).toEqual(['cat', 'cat']);
+  });
+});

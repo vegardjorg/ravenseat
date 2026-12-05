@@ -1409,7 +1409,9 @@ function assess(command, context = {}) {
     else if (context.mainSession ?? !context.agentType)
       findings.push({ decision: 'ask', rule: 'gh-write', approval: true, reason: `Approval: ${reason}, so it may write to GitHub with the owner's login. ${GH_ASK_TAIL}` });
   }
-  for (const c of read.commands) {
+  // read.all (pcv item 3): one entry per reading, as before the list was made once per place, since `moved` below
+  // depends on the order (a cd in one reading before a queue call in the next).
+  for (const c of read.all ?? read.commands) {
     const { t, i0 } = c;
     if (c.opaque) unread.push(c.opaque);
 
@@ -1600,10 +1602,13 @@ function assess(command, context = {}) {
   // its keyword header. When every command the reading did follow is a read and nothing else is unsure, the push word
   // is in a pattern or a file name, not a push: no question.
   // FL-9 #2: also PowerShell's foreach header (psLoopHeader), whose variable word is the only thing left unread.
-  const headers = read.commands.filter((c, i) => psLoopHeader(read.commands, i));
+  // read.all (pcv item 3): the header test reads neighbours, so it runs on the list with one entry per reading, where
+  // no entry was dropped between two others.
+  const every = read.all ?? read.commands;
+  const headers = every.filter((c, i) => psLoopHeader(every, i));
   const onlyReads =
-    read.commands.length > 0 &&
-    read.commands.every((c, i) => readOnlyCommand(c) || headers.includes(c) || headers.includes(read.commands[i + 1])) &&
+    every.length > 0 &&
+    every.every((c, i) => readOnlyCommand(c) || headers.includes(c) || headers.includes(every[i + 1])) &&
     unread.every((x) => /^a shell keyword the reading does not follow /.test(x) || headers.some((c) => c.opaque === x));
   if (unread.length && !onlyReads) {
     const why = [...new Set(unread)].join('; ');

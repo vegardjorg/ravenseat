@@ -1403,10 +1403,10 @@ describe('test round 3, P2', () => {
       expect(denied(`cat > a.md <<'EOF'\n${FORCE}`)).toBe(true);
     });
     it('reading the list still works', () => {
-      // gh1: the list holds one entry per reading (raw and heredoc-stripped), so cat can appear twice; the body never.
+      // pcv item 3: the raw and the heredoc-stripped reading both see cat at the same place, so it is listed once; the
+      // body never.
       const words = SC.commandList(`cat > a.md <<'EOF'\nrm -rf x\nEOF`).commands.map((c: { word: string }) => c.word);
-      expect(words).toContain('cat');
-      expect(words).not.toContain('rm');
+      expect(words).toEqual(['cat']);
     });
   });
 });
