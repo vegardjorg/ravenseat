@@ -1551,7 +1551,7 @@ describe('pg3 fix round 3: no message strip, a narrower Process cast', () => {
   });
 });
 
-describe('FR-7: queue agents may run the read-only queue commands', () => {
+describe('fr678: the queue commands a queue agent may run (FR-7, #65) and the unread-queue way out (FR-6)', () => {
   const R = 'raven' + 'seat';
   const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', tool: 'Bash' };
   const RELAXED = { ...TRACK, agentGuard: { queueRules: false } };
@@ -1600,6 +1600,27 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     expect(`${a?.decision} ${a?.rule}`).toBe('deny unread-queue');
     expect(a?.reason).toContain('use the Edit or Write tool, or a script file in your scratchpad');
     expect(a?.reason).toContain(`Run ${R} directly`);
+  });
+  it('#65: a track records its own gate mission guard (guards add --from-task <own id>), nothing else', () => {
+    const add = (rest: string) => `${R} guards add ${rest} --kind gate --title "t" --explain "e"`;
+    expect(answer(add('--from-task T-1'))).toBeNull();
+    expect(answer(add('--from-task T-1'), { ...TRACK, agentType: 'track-d' })).toBeNull();
+    for (const [c, ctx] of [
+      [add('--from-task T-2'), TRACK], // another task's id
+      [add('--from-task=T-1'), TRACK], // a form the CLI does not read
+      [add('--from-task=T-1 --from-task T-2'), TRACK], // the guard and the CLI would read two ids
+      [add('--from-task T-1 --from-task T-2'), TRACK],
+      [add(''), TRACK], // no --from-task
+      [add('--from-task T-1 --task T-2'), TRACK], // the entry put on another task
+      [add('--from-task T-1'), { ...TRACK, branch: 'main' }], // not the track's own branch
+      [add('--from-task T-1'), { ...TRACK, branch: 'queue/' }],
+      [add('--from-task T-1'), { ...TRACK, agentType: 'reviewer' }], // a reviewer in the track's worktree
+      [`cd /c/main && ${add('--from-task T-1')}`, TRACK], // run somewhere else
+      [`QUEUE_ROOT=/c/main ${add('--from-task T-1')}`, TRACK],
+      [`${R} guards retire G-1`, TRACK],
+      [`${R} guards fixture G-1 a.test.ts`, TRACK],
+    ] as [string, object][])
+      expect(answer(c, ctx), c).toBe('deny queue-command');
   });
   it('the deny reason lists the read-only commands', () => {
     const a = assess(`${R} merge T-1`, { ...STD, ...TRACK });

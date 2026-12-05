@@ -713,7 +713,7 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
   setup: (args) => args.includes('--dry'),
 });
 /** For the reasons: the allowed commands as text. */
-const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, question, block, deliver, plan show|get, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), setup --dry, heavy -- <command>, add (on its own, from your own track branch, with no cd)';
+const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, question, block, deliver, plan show|get, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), setup --dry, heavy -- <command>, add and guards add --from-task <your task id> (on their own, from your own track branch, with no cd)';
 
 /**
  * The deny reason for a queue agent's ravenseat add, or null. It is only allowed from the agent's own track branch, because
@@ -728,6 +728,34 @@ function agentAddReason(call, { branch, branchPrefix, moved }) {
     return '`ravenseat add` must run in your worktree as it is, with no cd or QUEUE_ variable in the same command: that is how the queue knows which track added it. Run it on its own.';
   if (!branch || !branchPrefix || !branch.startsWith(branchPrefix) || branch === branchPrefix)
     return `\`ravenseat add\` is only for a track, from its own branch (${branchPrefix ?? 'the queue prefix'}<id>). Elsewhere put it in your report or use ravenseat finding.`;
+  return null;
+}
+
+/**
+ * #65 (FEEDBACK, 05.12): an inspection proposal's mission (lib/inspection.js) tells the track to record its guard with
+ * `ravenseat guards add --from-task <id>`, and this guard denied it. Chosen over a `GUARD:` report line that merge
+ * registers, because that needs new merge code and a new report format, while this is one rule shaped like
+ * agentAddReason: cli/inspection.mjs cmdGuardsAdd writes the registry file in the worktree it runs in (merged and
+ * reviewed with the change, a file the task owns anyway) and reserves the next G-id in the store. So only a track agent
+ * (track, track-d), only from its own branch, only for its own task (--from-task = the id in the branch, no --task to put
+ * the entry on another task) and with no cd or QUEUE_ variable that moves it to another tree. `guards retire` and
+ * `guards fixture` stay denied. No setting: it lets a track do what its own mission asks and stops nothing.
+ * @returns {string|null} the deny reason, or null (allowed)
+ */
+function agentGuardsReason(call, { branch, branchPrefix, moved, agentType }) {
+  const no = (why) =>
+    `\`${NAMES.CLI_NAME} guards ${call.args.join(' ')}\`: ${why} Otherwise put the guard in your report: the owner records it.`;
+  if (call.args[0] !== 'add') return no('a queue agent only runs `guards add --from-task <your own task id>`.');
+  if (!isTrackAgent(agentType)) return no('only a track records a guard, for its own task.');
+  if (moved) return no('run it in your worktree as it is, with no cd or QUEUE_ variable in the same command.');
+  const own = branch && branchPrefix && branch.startsWith(branchPrefix) ? branch.slice(branchPrefix.length) : '';
+  // The CLI reads the first exact `--from-task` and its next word (cli/context.mjs val), never a `--from-task=` form: so
+  // exactly one exact flag and no other form, or the guard and the CLI could read two different ids.
+  const flags = call.args.filter((x) => /^--from-task(=|$)/.test(x));
+  const from = flags.length === 1 && flags[0] === '--from-task' ? call.args[call.args.indexOf('--from-task') + 1] : null;
+  if (!own || from !== own)
+    return no(`only from your own track branch (${branchPrefix ?? 'the queue prefix'}<id>) with --from-task <that id>.`);
+  if (call.args.some((x) => x === '--task' || x.startsWith('--task='))) return no('--task would put the entry on another task.');
   return null;
 }
 
@@ -762,7 +790,8 @@ function agentQueueReason(call, where = {}) {
       ? `\`${shown}\` writes queue.config.json, which only the owner changes (agentGuard.queueRules off does not cover it).`
       : null;
   if (name === 'add') return agentAddReason(call, where);
-  const rule = Object.hasOwn(AGENT_QUEUE_COMMANDS, name) ? AGENT_QUEUE_COMMANDS[name] : false;
+  if (name === 'guards') return agentGuardsReason(call, where);
+  const rule =Object.hasOwn(AGENT_QUEUE_COMMANDS, name) ? AGENT_QUEUE_COMMANDS[name] : false;
   if (rule === true) return null;
   if (typeof rule === 'function') {
     if (rule(call.args)) return null;
@@ -1125,7 +1154,7 @@ function assess(command, context = {}) {
 
     if (guarded) {
       const call = SC.queueCall(t, i0);
-      const reason = call ? agentQueueReason(call, { branch: context.branch, branchPrefix: context.branchPrefix, moved, relaxed: !agentRules }) : null;
+      const reason = call ? agentQueueReason(call, { branch: context.branch, branchPrefix: context.branchPrefix, moved, relaxed: !agentRules, agentType: context.agentType }) : null;
       if (['cd', 'pushd', 'popd', 'chdir', 'set-location', 'push-location', 'pop-location', 'sl'].includes(String(SC.commandWord(t[i0])).toLowerCase())) moved = true;
       if (reason) findings.push({ decision: 'deny', rule: 'queue-command', reason });
       const migration = agentRules ? migrationMatch(t, migrations) : null;
