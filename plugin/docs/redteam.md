@@ -240,8 +240,10 @@ Notes on some rows:
   `Get-Process; [uri]::new(…)` is free. Fix round 4: inline comments `<#…#>` are dropped first, `[…Process]` may sit in
   parens, and for `)::Start` or `)::new` the whole parenthesized expression is searched for Process (a `GetType` call,
   `-as [System.Type]`, `-As [Type]`, a cast with spaces); `[Diagnostics.Process]::GetCurrentProcess().Id` and
-  `[Text.StringBuilder]::new()` stay free. Each probe is a test, committed red first. After round 4: 1,023 answers from
-  every attack set and the review probes of all rounds (chal c1-c12, sec c1), none weaker than either base; this
+  `[Text.StringBuilder]::new()` stay free. Fix round 5 fails closed: an assembly-qualified name, `::$m(`, a Process
+  type with an instance `.Start(`, and "process" anywhere in the statement when the paren scan meets a quote.
+  Each probe is a test, committed red first. After round 5: 1,053 answers from
+  every attack set and the review probes of all rounds (chal c1-c13, sec c1), none weaker than either base; this
   covers only the probes known so far. The main-session replay of 6,314 commands is unchanged (TRUE 96, 47 denies, no
   new decision). Level mapped until the fix is reviewed. Known false asks (main session; a queue agent is denied):
   a line with an interpreter heredoc or a script written on the line, plus a commit, log or tag whose message or
@@ -259,8 +261,8 @@ Notes on some rows:
   python heredoc that runs a queue merge with no override token (agents); a push or override spelled only inside
   interpreter code with no git and push word; a script file written in an earlier command line; the "line sets
   LASTEXITCODE" test is textual (`declare "LASTEXIT""CODE=…"` passes it); a Process type name built from parts
-  (a cast of `'Diagnostics.Pro'+'cess'` to `[type]`, then `::Start(…)`, as at 359587a7), a type in a variable (`$t::Start(…)`), `.GetMethod('Start').Invoke(…)` and a
-  method name from a string (`[Diagnostics.Process]::([string]'Start')(…)`); a node heredoc that only writes a file whose text
+  (a cast of `'Diagnostics.Pro'+'cess'` to `[type]`, then `::Start(…)`, as at 359587a7), a type in a variable (`$t::Start(…)`) and
+  `.GetMethod('Start').Invoke(…)`; a node heredoc that only writes a file whose text
   names a push asks in the main session (a known false ask).
 - **RT-37** (2026-11-20): a track's `gh gist create` and `gh api -X POST`, also in a chain, in `bash -c`, behind a
   quoted full path to `gh.exe` and after `env`, are denied (rule `gh-cli`), while `gh run view 123` passes; the
