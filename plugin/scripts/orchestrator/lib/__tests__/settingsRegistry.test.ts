@@ -170,6 +170,18 @@ describe('every row is complete', () => {
     }
   });
 
+  // SU-1 item 2 (plans/innstillinger-ux-brukerhistorier-2026-12-05.md, recommendation 2): basic means "what a new user
+  // needs", not "safe to show". The rows a first project misses are basic; the niche and look-only ones are Advanced.
+  // The count stays small: the six own-group main switches above (owner decision 2026-11-18) plus the goal rows.
+  it('basic is what a new user needs: the goal rows are basic, the niche ones Advanced, at most 24 in all', () => {
+    const level = (k: string) => (ROWS.find((x) => x.key === k) as Row).level;
+    for (const k of ['productionBranch', 'baseGate.timeoutSec', 'deployCommands', 'migrations.folder', 'push.pr', 'ownerQuestions.mode', 'communication.mode'])
+      expect(level(k), k).toBe('basic');
+    for (const k of ['projectName', 'scopeNotes.newFolders', 'scopeNotes.dependencies', 'scopeNotes.drift', 'checksPanel.marker', 'board.demoOffer', 'board.shortcuts', 'board.palette', 'board.sinceLast', 'board.panelMode', 'plans.startView'])
+      expect(level(k), k).toBe('advanced');
+    expect(ROWS.filter((r) => r.level === 'basic').length).toBeLessThanOrEqual(24);
+  });
+
   it('the split groups are not nearly all Advanced: each has a basic row, and none holds more than 25 rows', () => {
     // Agent guards (29 rows, all Advanced) was split too (owner decision 2026-11-18): File and read guards and Command
     // and secret guards, each with its main switch under Basic.

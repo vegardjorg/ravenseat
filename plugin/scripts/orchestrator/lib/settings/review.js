@@ -140,14 +140,14 @@ const ROWS = Object.freeze([
     'with both places, and a line in the review package. It stops nothing.', BASIC),
   row('scopeNotes.newFolders', 'scope', 'onoff', 'Note a new folder',
     'A file added in a folder the base does not have (the first levels, scopeNotes.folderDepth) gets one NOTE line: a ' +
-    'new module boundary is an architecture choice. It stops nothing.', BASIC),
+    'new module boundary is an architecture choice. It stops nothing.'),
   row('scopeNotes.dependencies', 'scope', 'onoff', 'Note a second library for the same job',
     'A new package in package.json or requirements.txt whose job the manifest already has a package for (dates, HTTP, ' +
-    'validation, helpers, test runner ...) gets one NOTE line. It stops nothing.', BASIC),
+    'validation, helpers, test runner ...) gets one NOTE line. It stops nothing.'),
   row('scopeNotes.drift', 'scope', 'onoff', 'Count changed files outside the task',
     'How many changed files lie outside the task\'s files and reads, and in which folders; a task with no files named ' +
     'gets the number of folders it touches. One NOTE line, it stops nothing. On in full mode. Off in lite, where a ' +
-    'task names no files, so every changed file would count as outside it.', { ...BASIC, defaultByMode: { lite: false, full: true } }),
+    'task names no files, so every changed file would count as outside it.', { defaultByMode: { lite: false, full: true } }),
   row('scopeNotes.ignoreNames', 'scope', 'list', 'Names a helper note skips',
     'More names the helper note never reports (main, run, setup and a few others are skipped already).'),
   row('scopeNotes.folderDepth', 'scope', 'integer', 'New folder depth',

@@ -13,17 +13,17 @@
 // =============================================================
 'use strict';
 
-const { row, BASIC, onWeakens, rankWeakens, WHY_PLANS } = require('./rowKit.js');
+const { row, onWeakens, rankWeakens, WHY_PLANS } = require('./rowKit.js');
 
 /** The rows of this area, in the order they are shown. */
 const ROWS = Object.freeze([
   // ---- 14. Plans and focus ----
   row('features.plans', 'plans', 'onoff', 'Plans room',
-    'The Plans room on the board. On by default in both modes; the CLI plan register always works.', BASIC),
+    'The Plans room on the board. On by default in both modes; the CLI plan register always works.'),
   row('features.focus', 'plans', 'onoff', 'Focus tab',
     'The Focus tab on the board, with the focus steps and their tasks. On in full mode. Off in lite, which has no ' +
     'focus steps, so the tab would stay empty. The ravenseat focus command works either way.',
-    { ...BASIC, defaultByMode: { lite: false, full: true } }),
+    { defaultByMode: { lite: false, full: true } }),
   row('features.plans.legal', 'plans', 'onoff', 'Legal surface',
     'The Legal surface in Plans, with the legal points of the plan register. Off by default: turn it on when the ' +
     'project keeps legal points. It shows only while features.plans is on.', { fullWhy: WHY_PLANS }),
@@ -50,7 +50,7 @@ const ROWS = Object.freeze([
   row('plans.startView', 'plans', 'choice', 'Plans opens on',
     'Where Plans opens: roadmap (default: the plans in horizons, in plain words), overview (the area cards) or list ' +
     '(Plan entries). The other pages stay one click away under More views.',
-    { ...BASIC, choices: ['roadmap', 'overview', 'list'] }),
+    { choices: ['roadmap', 'overview', 'list'] }),
   // Friction: none; a viewer switches the layout on the board with one click and the board remembers it per browser,
   // so this row is only the project's starting point. Default auto, because five columns do not fit below about 1200 px
   // and a phone must never scroll sideways; on a wide screen columns show the most plans per screen.

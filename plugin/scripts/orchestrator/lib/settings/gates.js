@@ -162,7 +162,7 @@ const ROWS = Object.freeze([
     'Empty = the quick gates. A list runs after the quick gates (for example the full gate).'),
   row('baseGate.timeoutSec', 'gates', 'integer', 'Base gate budget (seconds)',
     'The time budget for the whole base gate that runs after a merge, shared by its commands (900 by default). Raise it ' +
-    'when your full gate is slower than that.'),
+    'when your full gate is slower than that.', BASIC),
   row('baseGate.tailLines', 'gates', 'integer', 'Base gate output lines kept',
     'The output lines kept for the fix task. Empty = the done command\'s value.'),
   row('baseGate.flakyRerun', 'gates', 'onoff', 'Rerun a red base gate once',
@@ -216,7 +216,6 @@ const ROWS = Object.freeze([
     }),
   row('testWeakening.focusStop', 'tests', 'onoff', 'Stop on a focus marker',
     'A focus marker (.only, fit, fdescribe) on an added line stops the merge, since the other tests never ran.', {
-      ...BASIC,
       weakens: offWeakens,
       protects: 'A merge where only the focused tests ran.',
       whyNot: 'With .only in place the rest of the suite is skipped, so the gate says green without checking it.',
@@ -285,11 +284,11 @@ const ROWS = Object.freeze([
   // The Checks tab and everything that suggests a guard: the inspection queue, known bugs and the learning loop over the
   // finding log (learning.* stays the key space). The category's note explains the shared cap of three proposals (M7).
   row('checksPanel.mode', 'learning', 'onoff', 'Show the Checks tab',
-    'The Checks tab with suggested checks. Not set, it follows the guidance switch.', { ...BASIC, ...QUEUE }),
+    'The Checks tab with suggested checks. Not set, it follows the guidance switch.', QUEUE),
   row('checksPanel.marker', 'learning', 'onoff', 'Red dot on the Checks tab',
     'A small red dot on the Checks tab while an important suggestion is open, so you notice it without opening the ' +
     'tab. Off hides the dot for every reason; the suggestions stay. learning.guardFailedMarker only decides whether a ' +
-    'guard that did not hold lights it.', { ...BASIC, ...QUEUE }),
+    'guard that did not hold lights it.', QUEUE),
   row('gates.fromKnownBugs', 'learning', 'choice', 'Gates from known bugs',
     'A known bug that can happen again becomes a gate task: propose (you approve), auto or off.', {
       choices: ['propose', 'auto', 'off'],

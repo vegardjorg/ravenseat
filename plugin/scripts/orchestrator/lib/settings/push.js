@@ -46,6 +46,7 @@ const ROWS = Object.freeze([
   row('push.pr', 'push', 'choice', 'Draft PR per batch',
     'draft: `ravenseat pr` opens one draft pull request per batch from ravenseat/batch-<date>, after a preview and your ' +
     'yes. The branch must be in push.allowBranches. off: the command refuses.', {
+      ...BASIC,
       choices: ['off', 'draft'],
       protects: 'A pull request on GitHub, with your login, that you did not see first.',
     }),
@@ -164,7 +165,7 @@ const ROWS = Object.freeze([
     'The CI watch stops with a timeout when CI has not finished after this many minutes, so it never waits forever. A ' +
     'timeout gives no fix task.'),
   row('migrations.folder', 'push', 'text', 'Migrations folder',
-    'The folder with numbered migrations. Empty turns the whole migration flow off.'),
+    'The folder with numbered migrations. Empty turns the whole migration flow off.', BASIC),
   row('migrations.filePattern', 'push', 'text', 'Migration file pattern',
     'A regular expression whose first group is the migration number.'),
   row('migrations.blockSize', 'push', 'integer', 'Migration numbers per task',

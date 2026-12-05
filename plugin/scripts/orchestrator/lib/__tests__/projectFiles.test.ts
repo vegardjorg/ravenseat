@@ -187,10 +187,11 @@ describe('communication.mode (EM-2)', () => {
   it('the setting: a choice row next to the owner question rows, STANDARD coworker, a docs table row', () => {
     expect(KK.STANDARD.communication.mode).toBe('coworker');
     const row = R.rowFor('communication.mode');
-    expect(row).toMatchObject({ type: 'choice', title: 'Writing style', level: 'advanced', weakens: null });
+    // SU-1 item 2: Basic, since it shapes every reply to the owner.
+    expect(row).toMatchObject({ type: 'choice', title: 'Writing style', level: 'basic', weakens: null });
     expect(row.choices).toEqual(['default', 'coworker', 'engineer']);
     expect(PF.MODES).toEqual(row.choices);
-    expect(fs.readFileSync(path.join(PLUGIN, 'docs', 'queue.md'), 'utf8')).toMatch(/^\| `communication\.mode` \| `coworker` \|.*\| Advanced \|$/m);
+    expect(fs.readFileSync(path.join(PLUGIN, 'docs', 'queue.md'), 'utf8')).toMatch(/^\| `communication\.mode` \| `coworker` \|.*\| Basic \|$/m);
   });
   it('ravenseat doctor FAILs a value that is not one of the three', () => {
     const root = tmp();

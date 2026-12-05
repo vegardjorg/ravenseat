@@ -145,7 +145,7 @@ const ROWS = Object.freeze([
     'many days. 0 = no reminder. Doctor never runs the scan itself.'),
   row('deployCommands', 'guards', 'list', 'Deploy commands',
     'The push guard asks before any command that starts with one of these. Empty = off.',
-    { protects: 'An agent that starts a deploy without asking you first.' }),
+    { ...BASIC, protects: 'An agent that starts a deploy without asking you first.' }),
   row('claudeFingerprint', 'files', 'onoff', 'Claude setup fingerprint',
     'Receive warns when your own Claude setup (~/.claude) changed while a track ran. Only hashes are stored.', {
       weakens: offWeakens,
@@ -257,7 +257,6 @@ const ROWS = Object.freeze([
     'Everything Ravenseat stores from transcripts and commands (gate and done tails, the review package, the SILENT ' +
     'snapshot, the time log\'s remark) also loses the exact values in the main tree\'s .env files (.env, .env.local, ' +
     '.env.*; never .env.example), held in memory only. Catches a short password no pattern knows.', {
-      level: 'basic',
       weakens: offWeakens,
       protects: 'A database password or short token from your .env printed in a gate log or a transcript and stored by Ravenseat.',
       whyNot: 'The pattern redaction misses values without a known format or shorter than 16 characters.',

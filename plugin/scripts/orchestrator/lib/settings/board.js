@@ -26,9 +26,9 @@ const ROWS = Object.freeze([
   // for people who turn the mascot on.
   row('board.mascot', 'board', 'choice', 'Mascot bubbles',
     'How much the mascot talks once it is switched on in the gear (the logo never talks): chatty, events (only ' +
-    'events and clicks) or off, for every viewer.', { ...BASIC, choices: ['chatty', 'events', 'off'] }),
+    'events and clicks) or off, for every viewer.', { choices: ['chatty', 'events', 'off'] }),
   row('board.blockedColumn', 'board', 'onoff', 'Blocked column',
-    'Tasks with an open blocker that needs action get a column after In queue.', { ...BASIC, ...QUEUE }),
+    'Tasks with an open blocker that needs action get a column after In queue.', QUEUE),
   // QA-1c Q5. Friction: float removes the reflow, since a docked panel narrowed the board and rewrapped the focus line
   // and the Dependencies view's top row every time a task, Settings or the help opened; the cost is that the panel
   // covers the right side of the board while it is open, and a click outside closes it. beside is kept as an option for
@@ -36,7 +36,7 @@ const ROWS = Object.freeze([
   row('board.panelMode', 'board', 'choice', 'Side panel',
     'float: on a wide screen the panel opens over the board, so nothing moves, and a click outside closes it. ' +
     'beside: the board makes room for the panel and rewraps while it is open. Below 1200 px it covers the board in ' +
-    'both.', { ...BASIC, choices: ['float', 'beside'] }),
+    'both.', { choices: ['float', 'beside'] }),
   // Roadmap 0ø J1. Friction: none; the board often sits in a background tab, and the count is a quiet signal instead of
   // desktop notifications (which stay off). It counts only what waits on the owner. Off: the plain title.
   // Demo mode (owner decision 22.11). Friction: none for the work. It costs zero tokens and cannot stop or start
@@ -46,7 +46,7 @@ const ROWS = Object.freeze([
   row('board.demoOffer', 'board', 'onoff', 'Demo board offer',
     'An empty board that has never had a task offers a made-up demo board with work in every column. It lives in its ' +
     'own folder and nothing done there reaches your queue. Off: no offer; the Show demo board row at the bottom of ' +
-    'Settings still opens it.', BASIC),
+    'Settings still opens it.'),
   row('board.titleCount', 'board', 'onoff', 'Count in the tab title',
     'The browser tab title starts with the number of decisions that wait on you, "(3) Queue board". Running tracks ' +
     'are not counted. Off: the plain title.'),
@@ -55,15 +55,14 @@ const ROWS = Object.freeze([
   // so the browser's own shortcuts are untouched. Not a guard.
   row('board.shortcuts', 'board', 'onoff', 'Keyboard shortcuts',
     'One-key shortcuts on the whole board: ? lists them, / goes to the search, g and a letter opens a tab, j and k ' +
-    'move between cards. Never in text fields or dialogs. Off: only the keys on a focused card and in Decisions.',
-    BASIC),
+    'move between cards. Never in text fields or dialogs. Off: only the keys on a focused card and in Decisions.'),
   // J7. Friction: none for the work; it only navigates and copies a command, never changes anything (owner answer 4).
   // While the board has focus it takes Ctrl+K from the browser (which would focus its own search bar), never inside a
   // text field. On by default since it is the fast way to a card or one of the many settings. Needs board.shortcuts.
   row('board.palette', 'board', 'onoff', 'Command palette (Ctrl+K)',
     'Ctrl+K opens one field that finds a view, a card (id or title) or a setting and goes there, with the ravenseat ' +
     'command behind each to copy. It changes nothing itself. Needs the keyboard shortcuts on. Off: Ctrl+K is the ' +
-    "browser's again.", BASIC),
+    "browser's again."),
   // J6. Friction: none; plain words search exactly as before, and an unknown field is shown as a hint, never emptying
   // the board. On by default since it only adds meaning to words with a colon or a > or <. Off: every word is plain text.
   row('board.structuredSearch', 'board', 'onoff', 'Structured search',
@@ -121,7 +120,7 @@ const ROWS = Object.freeze([
   // it answers the first question after a pause. Not a guard.
   row('board.sinceLast', 'board', 'onoff', 'Since you left',
     'A short summary at the top of Decisions: merged, recovered without you, blocked, waiting on you and spend since ' +
-    'you last looked, with the latest events. Hidden when nothing happened. Off: no band.', BASIC),
+    'you last looked, with the latest events. Hidden when nothing happened. Off: no band.'),
   // AW-2/AW-3. Friction: none; it only picks the window. last-seen is the default because "what happened while I was
   // away" is the question; it falls back to 24 h without a mark. A browser can pick another one for itself on the band.
   row('board.sinceLastWindow', 'board', 'choice', 'Since you left: window',
@@ -130,7 +129,7 @@ const ROWS = Object.freeze([
   row('limits.autocompact', 'board', 'onoff', 'Automatic compaction',
     'On: Claude Code compacts the orchestrator session itself and the queue continues. Off: a ready /compact line; ' +
     'then also turn off auto-compaction in Claude Code ("autoCompactEnabled": false), or it compacts anyway.',
-    { ...BASIC, ...QUEUE }),
+    QUEUE),
   // Compaction focus (owner decision 02.12.2026). Friction: none; the PreCompact hook always exits 0 and never blocks a
   // compaction. It costs about 175 tokens once per compaction and should make the summary shorter and keep what is
   // lost most often (the user's own words, done versus verified on which sha, unpushed work). On, since it pays for
@@ -145,7 +144,7 @@ const ROWS = Object.freeze([
   row('ownerQuestions.mode', 'board', 'choice', 'Owner questions',
     'remind: the orchestrator lists each owner question in the chat and ends each round with "N waiting on you", ' +
     'never a blocking dialog while anything can run. dialog: it asks with a dialog as soon as a question appears.',
-    { choices: ['remind', 'dialog'] }),
+    { ...BASIC, choices: ['remind', 'dialog'] }),
   // Owner requirement 2026-12-02 (IN-17 #3b). Friction: none; it only shapes the text of ravenseat decide and adds a few
   // lines per question. brief by default, since the owner answers the list in bulk and each number must map to an id.
   row('ownerQuestions.format', 'board', 'choice', 'Owner question format',
@@ -164,7 +163,7 @@ const ROWS = Object.freeze([
   row('communication.mode', 'board', 'choice', 'Writing style',
     'How the orchestrator writes to you (the style lines in your CLAUDE.queue.md). coworker: answer first, short, plain ' +
     'words, plus a calm coworker\'s voice used sparingly. engineer: the same rules, all technical. default: no style lines.',
-    { choices: ['default', 'coworker', 'engineer'] }),
+    { ...BASIC, choices: ['default', 'coworker', 'engineer'] }),
   // FL-5. Friction: the offer is one line and one question to the owner when they say they are leaving; a yes starts a
   // loop that costs a turn per tick. Off by default for that cost. Advice, not a guard: off weakens nothing.
   row('awayLoop.offer', 'board', 'onoff', 'Offer an away loop',
@@ -235,7 +234,7 @@ const ROWS = Object.freeze([
 
   // ---- 13. Cloud ----
   row('features.cloud', 'cloud', 'onoff', 'Cloud sessions',
-    'Tracks in cloud sessions: the Cloud tab, the cloud filter and the cloud commands.', BASIC),
+    'Tracks in cloud sessions: the Cloud tab, the cloud filter and the cloud commands.'),
   row('cloud.maxSessions', 'cloud', 'integer', 'Sessions at once',
     'Cloud sessions at once. They all count against your plan\'s usage limits.'),
   row('cloud.offerOnLeave', 'cloud', 'onoff', 'Offer sessions when I leave',
