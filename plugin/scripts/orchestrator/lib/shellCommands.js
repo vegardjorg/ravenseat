@@ -321,9 +321,10 @@ const PROCESS_START = /\[[\w.]*\bprocess\]::(start|new)\b|processstartinfo/i;
 /** A heredoc on the line (`<<EOF`, `<<-'X'`), not a here-string (`<<<`). */
 const HEREDOC_INTO = /(?:^|[^<])<<-?(?!<)\s*(?:\\|['"])?[A-Za-z_]/;
 /** pg3 fix round 1 (M6): a type cast to the Process class, `([type]'Diagnostics.Process')::Start(`. */
-// Fix round 2: any `::Start` / `::new` (also `::"Start"`, `::Start.Invoke`) on a line that names Process anywhere
-// (`('Diagnostics.Process' -as [type])::Start(`); the two parts are tested apart.
-const PROCESS_CAST = { name: /process/i, call: /::\s*['"]?(start|new)\b/i, test: (s) => PROCESS_CAST.name.test(s) && PROCESS_CAST.call.test(s) };
+// Fix round 2: also `::"Start"`, `::Start.Invoke` and `('Diagnostics.Process' -as [type])::Start(`. Fix round 3: the
+// Process name must close the bracket, cast or `-as [type]` expression the `::` follows, so `Get-Process;
+// [uri]::new(…)` is no process start. A type name built from parts (`'Pro'+'cess'`) is not seen (Residual risk).
+const PROCESS_CAST = /process['"]?\s*(?:\]|(?:-as\s*\[type\]\s*)?\))\s*::\s*['"]?(start|new)\b/i;
 /**
  * pg3 fix round 1 (H2): paths that are the shell's stdin, so `bash /dev/stdin` after a pipe runs the pipe's text. Fix
  * round 2: any path under /dev/ or /proc/ counts (`//dev/stdin`, `/dev/./stdin`, `/proc/thread-self/fd/0`), fail closed.

@@ -668,23 +668,6 @@ const SCRIPT_OR_CODE = /^a heredoc into |runs the script file|runs a script file
 const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(?:set-)?by\b/i;
 
 /**
- * pg3 fix round 1 (H4): the line with git's message and pattern values (`-m "fix the push guard"`, `--grep=push`)
- * replaced, for the push shape test when only SCRIPT_OR_CODE parts are unread. A value with `$`, a backtick or a nested
- * quote is kept (it may run something).
- */
-function withoutMessages(command) {
-  // Fix round 2: only inside a git call that starts a segment (line start, or after ; & | ( or a newline) with a
-  // subcommand that takes a message or pattern, up to the next separator. Another program's argv (`node - -m '…'`,
-  // `bash a.sh --message "…"`) keeps its text: it may be run.
-  return String(command).replace(
-    /(^|[;&|(\n]\s*)(git\s+(?:commit|log|tag|notes|merge|shortlog|revert|stash)\b[^;&|\n]*)/g,
-    (all, lead, call) =>
-      lead +
-      call.replace(/(\s(?:-a?m|--message|--grep)(?:=|\s+))("[^"$`]*"|'[^']*'|[^\s'"$`;&|<>()]+)(?=\s|$|[;&|)])/g, '$1MSG'),
-  );
-}
-
-/**
  * Assess one command.
  * context: {
  *   branch: string|null            current branch,
@@ -954,11 +937,10 @@ function assess(command, context = {}) {
           return PUSH_WORD.test(view) && (view === command ? hiddenProgram : SC.commandList(view, 0, readOpts).commands.some((c) => c.built));
         })()
       : hiddenProgram && PUSH_WORD.test(command);
-    // pg3 fix round 1 (H4): when only a script file or a heredoc into an interpreter is unread, a commit message or a
-    // --grep pattern naming push is no push.
-    const soft = unread.every((x) => SCRIPT_OR_CODE.test(x));
-    const shapeText = soft ? withoutMessages(command) : command;
-    if ((narrow ? mainPushShaped(shapeText, read, heredocCode(shapeText)) : pushShaped(shapeText)) || hiddenPush) {
+    // pg3 fix round 3: a commit message or --grep value naming push counts as line text (a message strip was tried in
+    // rounds 1-2 and dropped: it missed quotes, and a script on the line can read the message back from git). Known
+    // false ask: a script or interpreter heredoc plus a commit naming push on one line; run the commit on its own.
+    if ((narrow ? mainPushShaped(command, read, heredocCode(command)) : pushShaped(command)) || hiddenPush) {
       if (unreadAsk) findings.push(
         agentRules
           ? {

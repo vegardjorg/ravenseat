@@ -1229,10 +1229,13 @@ describe('pg3 fix round 3: no message strip, a narrower Process cast', () => {
     expect(answer(`${G} add scripts/build.sh && ${G} commit -m "build.sh: ${P} step"`, MAIN)).toBe(null);
   });
   it('a Process cast must be what ::Start or ::new follows', () => {
-    for (const c of [`Get-Process; [uri]::new('https://example.com')`, `${D}sb=[Text.StringBuilder]::new(); Get-Process node`]) {
-      expect(answer(c, PS), c).toBe(null);
-      expect(answer(c, GP), `agent: ${c}`).toBe(null);
-    }
+    const uri = `Get-Process; [uri]::new('https://example.com')`;
+    expect(answer(uri, PS), uri).toBe(null);
+    expect(answer(uri, GP), `agent: ${uri}`).toBe(null);
+    // An assignment statement is denied for a guarded agent at 359587a7 already (unread-command); the main session
+    // has no question.
+    const sb = `${D}sb=[Text.StringBuilder]::new(); Get-Process node`;
+    expect(answer(sb, PS), sb).toBe(null);
     for (const c of [
       `([type]'Diagnostics.Process')::Start('${G}','${P} -f origin main')`,
       `('Diagnostics.Process' -as [type])::Start('${G}','${P} -f origin main')`,
