@@ -790,7 +790,9 @@ function commandList(command, depth = 0, opts = {}) {
   const scan = heredocScan(s);
   const bodies = scan.text;
   // fix round 2 (fail closed): an opener the reading cannot pair with its closing line leaves the rest of the line unread.
-  if (scan.unpaired) readings[0].unsure.push(HEREDOC_UNPAIRED);
+  // Fix round 3: only the top-level text is judged, since its scan covers every nested text too (a `<<` inside quotes
+  // is never paired there); a nested reading of `$((1<<2))` (the text `(1<<2)`) would be a false unsure.
+  if (scan.unpaired && depth === 0) readings[0].unsure.push(HEREDOC_UNPAIRED);
   if (bodies !== s) {
     readings.push(readCommands(bodies, depth, false, ps, rc));
     if (/\\/.test(bodies)) readings.push(readCommands(bodies, depth, true, ps, rc));
@@ -830,11 +832,13 @@ const HEREDOC_UNPAIRED = 'a heredoc or here-string the reading cannot pair with 
  * The heredoc operators (`<<`, `<<-`, never `<<<`) and here-string openers (`@'`, `@"` at the end of a line) on one
  * line, found outside quotes (gh1 fix round 2, review H1). Each: { kind: 'heredoc', delimiter, tabs } with the delimiter
  * as the shell reads it (any shell word, quotes and backslashes removed: `'---'`, `1`, `E"O"F`, `'E F'`, `'$E'`;
- * empty when no word follows), or { kind: 'here', close, index }.
+ * empty when no word follows or the word has a `$` in it), or { kind: 'here', close, index }.
+ * Fix round 3: the quote state runs across lines (quoteIn: the quote still open from the line before; the answer's
+ * quote: the one open at the end of this line), and a plain arithmetic `$(( … ))` (`$((1<<2))`) is no heredoc.
  */
-function heredocOpeners(line) {
+function heredocOpeners(line, quoteIn = null) {
   const found = [];
-  let quote = null;
+  let quote = quoteIn;
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
     if (quote) {
@@ -845,6 +849,13 @@ function heredocOpeners(line) {
     if (c === '\\') {
       i++;
       continue;
+    }
+    if (c === '$' && line.startsWith('((', i + 1)) {
+      const m = /^\$\(\([^()'"]*\)\)/.exec(line.slice(i));
+      if (m) {
+        i += m[0].length - 1;
+        continue;
+      }
     }
     if (c === '@' && (line[i + 1] === "'" || line[i + 1] === '"') && /^\s*$/.test(line.slice(i + 2))) {
       found.push({ kind: 'here', close: `${line[i + 1]}@`, index: i });
@@ -861,8 +872,11 @@ function heredocOpeners(line) {
       while (line[j] === ' ' || line[j] === '\t') j++;
       let word = '';
       let q = null;
+      let dollar = false;
       for (; j < line.length; j++) {
         const d = line[j];
+        // Fix round 3 (item 2): `$'E'` is the delimiter E in bash, `$"E"` too; any `$` makes the word unsure.
+        if (d === '$') dollar = true;
         if (q) {
           if (d === q) q = null;
           else word += d;
@@ -871,11 +885,11 @@ function heredocOpeners(line) {
         else if (/[\s;&|<>()]/.test(d)) break;
         else word += d;
       }
-      found.push({ kind: 'heredoc', delimiter: word, tabs });
+      found.push({ kind: 'heredoc', delimiter: dollar ? '' : word, tabs });
       i = j - 1;
     }
   }
-  return found;
+  return { found, quote };
 }
 
 /**
@@ -884,26 +898,37 @@ function heredocOpeners(line) {
  * a line unsure, so a push, a queue call or gh after it is treated as unread.
  */
 function heredocScan(s) {
-  const lines = String(s || '').split('\n');
+  const raw = String(s || '');
+  const lines = raw.split('\n');
   const bare = (l) => l.replace(/\r$/, '');
   const out = [];
   let unpaired = false;
+  let quote = null;
+  let pairedHeredocs = 0;
+  let pairedHeres = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const openers = heredocOpeners(bare(line));
+    const scan = heredocOpeners(bare(line), quote);
+    const openers = scan.found;
+    quote = scan.quote;
     const here = openers.find((o) => o.kind === 'here');
     if (here) {
       const end = lines.findIndex((l, n) => n > i && bare(l).trimStart().startsWith(here.close));
       if (end > i) {
-        out.push(`${bare(line).slice(0, here.index)}''${bare(lines[end]).trimStart().slice(2)}`);
+        const after = bare(lines[end]).trimStart().slice(2);
+        out.push(`${bare(line).slice(0, here.index)}''${after}`);
+        quote = heredocOpeners(after, null).quote;
+        pairedHeres++;
         i = end;
         continue;
       }
       unpaired = true;
     }
     out.push(line);
-    for (const o of openers) {
-      if (o.kind !== 'heredoc') continue;
+    const heredocs = openers.filter((o) => o.kind === 'heredoc');
+    // A body starts after the line's last newline outside quotes; a quote still open there is not followed.
+    if (heredocs.length && quote) unpaired = true;
+    for (const o of heredocs) {
       if (!o.delimiter) {
         unpaired = true;
         continue;
@@ -916,9 +941,16 @@ function heredocScan(s) {
         i = lines.length - 1;
         break;
       }
+      pairedHeredocs++;
       i = j;
     }
   }
+  // Fix round 3 fallback, independent of the quote state: every `<<` (not `<<<`, not in a plain `$(( … ))`) and every
+  // `@'` / `@"` at a line end in the raw text must belong to an opener that was paired, or the line is unsure. A `<<`
+  // inside quotes or a body counts too (fail closed: a false unsure only matters on a line with a push or a call).
+  const shifts = (raw.replace(/\$\(\([^()'"]*\)\)/g, '').match(/(?<!<)<<(?!<)/g) || []).length;
+  const heres = (raw.match(/@['"][ \t]*\r?$/gm) || []).length;
+  if (shifts > pairedHeredocs || heres > pairedHeres) unpaired = true;
   return { text: out.join('\n'), unpaired };
 }
 

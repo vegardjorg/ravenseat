@@ -267,6 +267,60 @@ describe('gh1 fix round 2: heredoc forms fail closed, a nested call never covers
   });
 });
 
+describe('gh1 fix round 3: the quote state runs across lines, a $ delimiter is unpaired', () => {
+  const R = 'raven' + 'seat';
+  const SQ = String.fromCharCode(39);
+  const DQ = String.fromCharCode(34);
+  const NL = String.fromCharCode(10);
+  const TAB = String.fromCharCode(9);
+  const D = '$';
+  const STD = { baseBranch: 'main', migrations: {}, deployCommands: [] };
+  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', tool: 'Bash' };
+  const MAIN = { agentType: null, branch: 'main', tool: 'Bash' };
+  const answer = (c: string, ctx: object) => {
+    const a = assess(c, { ...STD, ...ctx });
+    return a ? `${a.decision} ${a.rule}` : 'allowed';
+  };
+  const push = ['git', 'push', '--force', 'origin', 'main'].join(' ');
+  const call = `${R} settings set guards.unreadCommand off`;
+  const quoteThenHeredoc = (after: string) =>
+    [`echo ${DQ}x`, `y${DQ}; cat <<${SQ}EOF${SQ}`, `it${SQ}s`, 'EOF', after].join(NL);
+  const dollar = (after: string) => [
+    [`cat <<${D}${SQ}E${SQ}`, `it${SQ}s`, 'E', after].join(NL),
+    [`cat <<${D}${DQ}E${DQ}`, `it${SQ}s`, 'E', after].join(NL),
+    [`cat <<E${D}x`, `it${SQ}s`, `E${D}x`, after].join(NL),
+    // bash ends the body at E; a reading that waits for `$E` would take the push for body text.
+    [`cat <<${D}${SQ}E${SQ}`, `it${SQ}s`, 'E', after, `${D}E`].join(NL),
+  ];
+  it('item 1: a heredoc on the line that closes a multi-line quote is still a heredoc', () => {
+    expect(answer(quoteThenHeredoc(push), MAIN)).toBe('deny force-push');
+    expect(answer(quoteThenHeredoc(call), TRACK)).toMatch(/^deny /);
+    // Fallback: a `<<` the scan did not pair makes the line unsure.
+    const missed = [`echo ${DQ}a\\`, `${DQ} <<${SQ}EOF${SQ}`, `it${SQ}s`, 'EOF', push].join(NL);
+    expect(answer(missed, MAIN)).toMatch(/^(deny force-push|ask )/);
+  });
+  it('item 2: a delimiter with a $ in it is unpaired', () => {
+    for (const c of dollar(push)) {
+      expect(SC.commandList(c).unsure, c).toContain(SC.HEREDOC_UNPAIRED);
+      expect(answer(c, MAIN), c).toMatch(/^(deny force-push|ask )/);
+    }
+    for (const c of dollar(call)) expect(answer(c, TRACK), c).toMatch(/^deny /);
+  });
+  it('ordinary lines stay paired', () => {
+    for (const c of [
+      `echo ${D}((1<<2))`,
+      `x=${D}((a << 3)); echo ${D}x`,
+      [`cat <<${SQ}EOF${SQ} > f.txt`, `it${SQ}s`, 'EOF'].join(NL),
+      ['git commit -F - <<' + SQ + 'EOF' + SQ, `fix it${SQ}s`, 'EOF'].join(NL),
+      [`cat <<-EOF`, `${TAB}x`, `${TAB}EOF`].join(NL),
+      `grep a <<< ${DQ}b${DQ}`,
+      [`echo ${DQ}x`, `y${DQ}; cat <<${SQ}EOF${SQ}`, `it${SQ}s`, 'EOF'].join(NL),
+      [`${D}b = @${SQ}`, `It${SQ}s`, `${SQ}@`, 'echo ok'].join(NL),
+    ])
+      expect(SC.commandList(c).unsure, c).not.toContain(SC.HEREDOC_UNPAIRED);
+  });
+});
+
 describe('the hook', () => {
   // A plugin's hooks do nothing outside a queue project, so this one has a config.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-shell-'));
