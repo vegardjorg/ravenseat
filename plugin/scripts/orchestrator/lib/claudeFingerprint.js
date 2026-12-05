@@ -61,7 +61,7 @@ function withoutTimestamps(v) {
 function parsedJson(name, buf) {
   if (!name.endsWith('.json')) return undefined;
   try {
-    return withoutTimestamps(JSON.parse(String(buf).replace(/^﻿/, '')));
+    return withoutTimestamps(JSON.parse(String(buf).replace(/^\uFEFF/, '')));
   } catch {
     return undefined;
   }

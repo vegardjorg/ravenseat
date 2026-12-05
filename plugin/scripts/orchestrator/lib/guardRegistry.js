@@ -86,7 +86,7 @@ const empty = () => ({ version: 1, guards: [] });
 function parse(raw) {
   if (raw == null) return { registry: empty(), error: null };
   try {
-    const v = JSON.parse(String(raw).replace(/^﻿/, ''));
+    const v = JSON.parse(String(raw).replace(/^\uFEFF/, ''));
     if (!isObject(v) || !Array.isArray(v.guards)) return { registry: empty(), error: 'the file has no "guards" list' };
     return { registry: { ...v, version: v.version ?? 1, guards: v.guards.filter(isObject) }, error: null };
   } catch (e) {

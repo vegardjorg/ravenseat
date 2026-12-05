@@ -625,7 +625,6 @@ function tlDrop() {
 /** A move from the table's Move up and Move down (the same preview as a drop). */
 function tlTableMove(id, delta) {
   if (tlBusy) return;
-  const D = tlDragLib();
   const p = tlPlace.get(id);
   if (!p) return;
   const start = p.order.indexOf(id);

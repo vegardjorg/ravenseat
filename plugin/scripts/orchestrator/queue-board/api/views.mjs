@@ -42,7 +42,7 @@ function getState(ctx, req, res, url) {
 }
 
 /** GET /api/follow. */
-function getFollow(ctx, req, res, url) {
+function getFollow(ctx, req, res) {
   const { json } = ctx;
   try {
     return json(res, 200, followData(ctx));
@@ -98,7 +98,7 @@ function getStatistics(ctx, req, res, url) {
 }
 
 // "Since you left": the seen mark (AW-3), set by Decisions on screen a few seconds or "Mark seen" (lib/seenMark.js).
-function seen(ctx, b, c) {
+function seen(ctx) {
   const r = SEEN.writeSeen(ctx.FOLDER, { by: 'board' });
   if (!r.ok) return { status: 500, answer: { ok: false, message: `could not write seen.json (${r.error})` } };
   return { status: 200, answer: { ok: true, seen: r.seen } };

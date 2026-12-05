@@ -221,7 +221,7 @@ async function getCloudPackage(ctx, req, res, url) {
 }
 
 // The "Cloud" view: proposed bundles with a ready cloud start command (= `queue.mjs cloud-bundles --json`).
-async function getCloudBundles(ctx, req, res, url) {
+async function getCloudBundles(ctx, req, res) {
   const { json, queueMjs } = ctx;
   const r = await queueMjs(['cloud-bundles', '--json']);
   if (!r.ok)

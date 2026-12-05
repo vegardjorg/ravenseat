@@ -93,7 +93,6 @@ function openStore({ folder, tree = null, lockWaitMs, now, pidAlive, io = null, 
     holds = heldByIo.get(io) ?? new Map();
     heldByIo.set(io, holds);
   }
-  const lockDir = path.join(folder, LOCK_DIR);
   const waitMs = lockWaitMs ?? QL.waitMsFrom(process.env.QUEUE_LOCK_WAIT_MS);
 
   /** The absolute path of a single-file family (or a folder family's folder). */

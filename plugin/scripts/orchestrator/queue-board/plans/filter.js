@@ -79,7 +79,7 @@
   }
 
   /** The Quick filters and Saved sections (the Tasks room's presetSections). */
-  function presets(h, button) {
+  function presets(h) {
     const t = h.state();
     const own = h.ownViews();
     const inUse = V.filterButtonText(t, own).name;
@@ -261,8 +261,8 @@
   }
 
   /** The filter menu's content: Show all, Quick filters, Saved, the sections and Reset. */
-  function filterContent(h, d, button) {
-    return [topRow(h), ...presets(h, button), ...sections(h, d)].filter(Boolean);
+  function filterContent(h, d) {
+    return [topRow(h), ...presets(h), ...sections(h, d)].filter(Boolean);
   }
 
   /** The sort choices as a section (in the Sort menu and the tray). */
@@ -365,7 +365,7 @@
                   h.el('div', { class: 'plans-tray-view-row' }, extra),
                 )
               : null,
-            ...filterContent(h, d, 'plans-tray'),
+            ...filterContent(h, d),
           ].filter(Boolean),
         }),
       );
@@ -386,7 +386,7 @@
         buttonCls: 'filter-fixed',
         first: firstFilterRow,
         menuLabel: 'Filter',
-        content: () => filterContent(h, d, 'plans-filter'),
+        content: () => filterContent(h, d),
       }),
       sort
         ? menuButton(h, {

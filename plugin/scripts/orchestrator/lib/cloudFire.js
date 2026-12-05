@@ -41,7 +41,6 @@ function validFireUrl(url, { allowLoopback = false } = {}) {
 /** The answer's own error text in one short line. */
 function shortText(text) {
   return String(text ?? '')
-    // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f]+/g, ' ')
     .trim()
     .slice(0, 200);

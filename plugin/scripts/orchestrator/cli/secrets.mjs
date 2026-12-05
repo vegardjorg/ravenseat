@@ -54,7 +54,7 @@ function indentOf(text) {
 function cleaned(text, file) {
   let json;
   try {
-    json = JSON.parse(text.replace(/^﻿/, ''));
+    json = JSON.parse(text.replace(/^\uFEFF/, ''));
   } catch {
     return null;
   }
