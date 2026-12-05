@@ -36,6 +36,13 @@ describe('entry', () => {
     expect(e({ sha: 'HEAD' })).toBeNull();
     expect(e({ clean: undefined })).toBeNull();
   });
+  it('LR-1: tests_seen only on a green entry, only as a whole number', () => {
+    expect(e({ testsSeen: 12 })).toMatchObject({ ok: true, tests_seen: 12 });
+    expect(e({ testsSeen: 0 })).toMatchObject({ tests_seen: 0 });
+    expect(e({ testsSeen: null })).not.toHaveProperty('tests_seen');
+    expect(e({ testsSeen: '12' })).not.toHaveProperty('tests_seen');
+    expect(e({ testsSeen: 12, exit: 1 })).not.toHaveProperty('tests_seen');
+  });
 });
 
 describe('latest and verdict', () => {

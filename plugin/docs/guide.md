@@ -218,7 +218,7 @@ To keep everything local, git-ignore the folder's contents but keep the guard re
   `ravenseat resolve <id> --choice 1`, or with one click on the board.
 - **What else is on:** the plan register (`features.plans` is on by default; `"features": { "plans": false }` in
   `queue.config.json` hides the Plans room) and one helper: `reviewer-light` gives class K tasks a short review when the
-  project has no CI config or no gates (`ravenseat helpers off reviewer-light` turns it off). Lite tasks get class K, which
+  project has no CI config or no gates, or until a delivery's quick gate has run real tests green (`ravenseat helpers off reviewer-light` turns it off). Lite tasks get class K, which
   has no fixed reviewers, and the intake triage stays off unless you switch it on.
 - **Under the hood** `/ravenseat:queue` runs `ravenseat fill` (start one agent per task in its own worktree), `ravenseat receive` (take in
   what it delivered) and `ravenseat merge`.

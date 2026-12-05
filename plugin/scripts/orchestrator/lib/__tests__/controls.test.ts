@@ -44,6 +44,78 @@ describe('what is missing', () => {
   });
 });
 
+// LR-1: the light review stays on until this delivery's quick gate ran real tests green. Config alone never turns it off.
+describe('why the light review runs (lightReviewReasons)', () => {
+  const withCi = () => {
+    const root = emptyFolder();
+    fs.mkdirSync(path.join(root, '.github', 'workflows'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.github', 'workflows', 'ci.yml'), '');
+    return root;
+  };
+  const green = (testsSeen: number | null, more: object = {}) => ({ ok: true, kind: 'quick', tests_seen: testsSeen, ...more });
+  const reasons = (gates: object, gateRecord: object | null, { root = withCi(), packageJson = null as string | null } = {}) =>
+    C.lightReviewReasons({ config: conf({ gates }), root, gateRecord, packageJson });
+
+  it('is off only with CI, a quick gate that checks something, and real tests green in this delivery', () => {
+    expect(reasons({ quick: ['npm test'] }, green(12))).toEqual([]);
+  });
+  it('stays on with an empty workflow and a lint-only gate (no test count in its output)', () => {
+    expect(reasons({ quick: ['npx eslint .'] }, green(null))).toEqual(['no test count in the quick gate output']);
+  });
+  it('stays on with a `true` gate, also through a package script', () => {
+    expect(reasons({ quick: ['true'] }, green(null))).toEqual(['quick gates check nothing']);
+    const pkg = JSON.stringify({ scripts: { test: 'echo ok' } });
+    expect(reasons({ quick: ['npm test'] }, green(null), { packageJson: pkg })).toEqual(['quick gates check nothing']);
+  });
+  it('stays on with gates.full only: it does not run per delivery', () => {
+    expect(reasons({ quick: [], full: ['npm test'] }, null)).toEqual(['no quick gates (gates.full does not run per delivery)']);
+  });
+  it('stays on with no gates and no CI, in the words the push guard uses', () => {
+    expect(reasons({ quick: [], full: [] }, null, { root: emptyFolder() })).toEqual(['no CI config', 'no gates']);
+  });
+  it('stays on when the gate did not run, was NOT RUN, timed out or was red', () => {
+    expect(reasons({ quick: ['npm test'] }, null)).toEqual(['the quick gate did not run on this delivery']);
+    expect(reasons({ quick: ['npm test'] }, { ok: false, exit: 4 })).toEqual(['the quick gate was not green']);
+    expect(reasons({ quick: ['npm test'] }, { ok: false, timed_out: true })).toEqual(['the quick gate was not green']);
+    expect(reasons({ quick: ['npm test'] }, { ok: false, exit: 1 })).toEqual(['the quick gate was not green']);
+  });
+  it('stays on with 0 tests, a zero-test hit or a count it cannot read', () => {
+    expect(reasons({ quick: ['npm test'] }, green(0))).toEqual(['no tests ran in the quick gate']);
+    const zero = [{ gate: 'quick', command: 'npm test', runner: 'vitest', signal: 'No test files found' }];
+    expect(reasons({ quick: ['npm test'] }, green(5, { zeroTests: zero }))).toEqual(['no tests ran in the quick gate']);
+    expect(reasons({ quick: ['npm test'] }, { ok: true, kind: 'quick' })).toEqual(['no test count in the quick gate output']);
+    expect(reasons({ quick: ['npm test'] }, green('3' as unknown as number))).toEqual(['no test count in the quick gate output']);
+  });
+  it('names CI and the gate together when both are missing', () => {
+    expect(reasons({ quick: ['npm test'] }, green(3), { root: emptyFolder() })).toEqual(['no CI config']);
+    expect(reasons({ quick: ['npm test'] }, null, { root: emptyFolder() })).toEqual([
+      'no CI config',
+      'the quick gate did not run on this delivery',
+    ]);
+  });
+  it('says in one line why it was skipped', () => {
+    expect(C.lightReviewSkippedLine('A', 12)).toBe(
+      "No light review for A: a CI config, quick gates that check something and 12 test(s) green in this delivery's quick gate.",
+    );
+  });
+  // lr1 fix round 1 #4: a reused full-gate entry is named as what it is.
+  it('names a reused full gate run as such', () => {
+    expect(C.lightReviewSkippedLine('A', 12, { kind: 'full', ran: false })).toBe(
+      'No light review for A: a CI config, quick gates that check something and 12 test(s) green in an earlier full gate run on this commit (reused).',
+    );
+    expect(C.lightReviewSkippedLine('A', 12, { kind: 'quick', ran: false })).toBe(
+      'No light review for A: a CI config, quick gates that check something and 12 test(s) green in an earlier quick gate run on this commit (reused).',
+    );
+  });
+  // lr1 fix round 1 #2: the package.json at the delivered tip could not be read, so a script gate cannot be judged.
+  it('stays on when the package.json at the tip could not be read', () => {
+    expect(reasons({ quick: ['npm test'] }, green(12), { packageJson: undefined })).toEqual([]);
+    expect(
+      C.lightReviewReasons({ config: conf({ gates: { quick: ['npm test'] } }), root: withCi(), gateRecord: green(12), packageJsonUnreadable: true }),
+    ).toEqual(["package.json at the delivered tip could not be read"]);
+  });
+});
+
 describe('the push question', () => {
   it('says what is missing, how many commits, where to fix it and how to turn it off', () => {
     const q = C.question({ missing: ['no CI config', 'no gates'], commits: 12 });
@@ -148,7 +220,11 @@ describe('the light review as a helper', () => {
 describe('the light review line at receive', () => {
   it('names the reasons, what VERIFIED needs, what AUDITED holds back and the step to VERIFIED', () => {
     const line = C.lightReviewLine(['no CI config'], 'ravenseat');
-    expect(line).toMatch(/^Light review: no CI config\. The task becomes AUDITED, never VERIFIED\./);
+    // lr1 fix round 1 #3: true for today's merge (afterMerge stamps VERIFIED for any passing quick gate, a follow-up).
+    expect(line).toMatch(
+      /^Light review: no CI config\. With no check that passed, the task becomes AUDITED, not VERIFIED; a quick gate or done command that passed still makes it VERIFIED, even one that checks nothing \(a known gap\)\./,
+    );
+    expect(line).not.toContain('never VERIFIED');
     expect(line).toMatch(/VERIFIED needs a check that ran and passed: the quick gates \(gates\.quick\) or the task's done command/);
     expect(line).toMatch(/AUDITED shows as "Audited" on the board, and the push guard and push-check ask before a push/);
     expect(line).toMatch(/\/ravenseat:kickstart/);

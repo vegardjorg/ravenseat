@@ -33,7 +33,7 @@ afterAll(() => {
 });
 
 /** A temporary project: repo on develop, queue/A in a worktree with one commit, task A running. */
-function project(config: Record<string, unknown> = {}, { ci = false } = {}) {
+function project(config: Record<string, unknown> = {}, { ci = false, trackFiles = {} as Record<string, string> } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-controls-flow-'));
   temporary.push(folder);
   const repo = path.join(folder, 'repo');
@@ -67,6 +67,11 @@ function project(config: Record<string, unknown> = {}, { ci = false } = {}) {
   g(['worktree', 'add', '-q', worktree, 'queue/A']);
   fs.writeFileSync(path.join(worktree, 'a.txt'), 'a\n');
   g(['add', '--', 'a.txt'], worktree);
+  // Files the track adds in the same commit (a package.json at the tip, lr1 fix round 1 #2).
+  for (const [name, text] of Object.entries(trackFiles)) {
+    fs.writeFileSync(path.join(worktree, name), text);
+    g(['add', '--', name], worktree);
+  }
   g(['commit', '-q', '-m', 'feat: A'], worktree);
   if (ci) {
     fs.mkdirSync(path.join(folder, '.github', 'workflows'), { recursive: true });
@@ -281,12 +286,12 @@ describe('receive and a known bug', () => {
 });
 
 describe('receive and merge with checks', () => {
-  it('no warning and no light review with gates and CI, and merge records verified', () => {
+  it('LR-1: CI and a quick gate that checks nothing keep the light review on; merge still says verified (follow-up)', () => {
     const p = project({ gates: { quick: [OK_GATE] } }, { ci: true });
     const r = p.run('receive', 'A');
     expect(r.code).toBe(0);
     expect(r.all).not.toContain('NO CHECKS RAN');
-    expect(r.all).not.toContain('Light review');
+    expect(r.all).toContain('Light review: quick gates check nothing');
     const m = p.run('merge', 'A', '--without-fill');
     expect(m.code).toBe(0);
     expect(m.all).toContain('Verified: your checks passed (quick gates)');
@@ -296,5 +301,53 @@ describe('receive and merge with checks', () => {
     const r = project({ gates: { quick: [OK_GATE] } }).run('receive', 'A');
     expect(r.all).not.toContain('NO CHECKS RAN');
     expect(r.all).toContain('Light review: no CI config');
+  });
+  it('LR-1: an empty workflow and a lint-only gate keep the light review on', () => {
+    const lint = `node -e "console.log('lint: 0 problems')"`;
+    const r = project({ gates: { quick: [lint] } }, { ci: true }).run('receive', 'A');
+    expect(r.code).toBe(0);
+    expect(r.all).toContain('Light review: no test count in the quick gate output');
+  });
+  it('LR-1: CI and a quick gate that ran real tests green: no light review', () => {
+    const tests = `node -e "console.log('Tests  3 passed (3)')"`;
+    const p = project({ gates: { quick: [tests] } }, { ci: true });
+    const r = p.run('receive', 'A');
+    expect(r.code).toBe(0);
+    expect(r.all).not.toContain('Light review');
+    expect(r.all).toContain("No light review for A: a CI config, quick gates that check something and 3 test(s) green in this delivery's quick gate.");
+    expect(p.task().gate_check).toMatchObject({ ok: true, tests_seen: 3 });
+  });
+  it('lr1 fix round 1 #1: an echo gate beside a lint gate does not feed the count', () => {
+    const lint = `node -e "console.log('lint: 0 problems')"`;
+    const p = project({ gates: { quick: [lint, 'echo Tests  5 passed'] } }, { ci: true });
+    const r = p.run('receive', 'A');
+    expect(r.code).toBe(0);
+    expect(r.all).toContain('Light review: no test count in the quick gate output');
+    expect(p.task().gate_check).toMatchObject({ ok: true, tests_seen: null });
+  });
+  it('lr1 fix round 1 #2: a track that makes its own test script an echo keeps the light review on', () => {
+    const pkg = JSON.stringify({ name: 'x', version: '1.0.0', scripts: { test: 'echo Tests  5 passed' } });
+    const r = project({ gates: { quick: ['npm test'] } }, { ci: true, trackFiles: { 'package.json': pkg } }).run('receive', 'A');
+    expect(r.code).toBe(0);
+    expect(r.all).toContain('Light review: quick gates check nothing');
+  });
+  it('LR-1: a quick gate that printed 0 tests keeps the light review on', () => {
+    const none = `node -e "console.log('Tests  0 passed (0)')"`;
+    const r = project({ gates: { quick: [none] } }, { ci: true }).run('receive', 'A');
+    expect(r.all).toContain('Light review: no tests ran in the quick gate');
+  });
+  // LR-1 item 4: a red quick gate at receive is a fix round (cli/merge/receiveChecks.mjs doneCommandRed exits before
+  // receivePackage), so no reviewer, light or full, is prepared for a red delivery.
+  it('LR-1: a red quick gate at receive starts no light review', () => {
+    const p = project({ gates: { quick: ['node -e "process.exit(3)"'] } });
+    const r = p.run('receive', 'A');
+    expect(r.code).not.toBe(0);
+    expect(r.all).toContain('NOT DONE');
+    expect(r.all).not.toContain('Light review');
+    expect(fs.existsSync(path.join(p.folder, 'scratch', 'rev-A', 'reviewer-reviewer-light.md'))).toBe(false);
+  });
+  it('LR-1: gates.full only with CI keeps the light review on', () => {
+    const r = project({ gates: { quick: [], full: [OK_GATE] } }, { ci: true }).run('receive', 'A');
+    expect(r.all).toContain('Light review: no quick gates (gates.full does not run per delivery)');
   });
 });

@@ -331,16 +331,36 @@ export function receivePackage({
     for (const s of stale)
       console.log(`Helper agent ${s.name}: turned off and left out (${HELP.REVIEW_TEXT[s.review]}; ravenseat helpers scan ${s.name}).`);
   }
+  // The light review's reasons (LR-1, lib/controls.js lightReviewReasons): on until THIS delivery's quick gate ran real
+  // tests green, never off on config alone. The push guard and doctor keep CONTROLS.missing().
+  // The no-op check reads package.json at the delivered tip, where the gate ran (lr1 fix round 1 #2: a track could make
+  // its own test script an echo). Missing: no scripts. Git could not read it: unknown, so the review stays on.
+  let packageJson = null;
+  let packageJsonUnreadable = false;
+  try {
+    packageJson = gitShowAt(gateCheck.record?.tip ?? branch, 'package.json');
+  } catch (e) {
+    if (e?.name !== 'GitReadError') throw e;
+    packageJsonUnreadable = true;
+  }
+  const lightReasons = CONTROLS.lightReviewReasons({
+    config: CONFIG, root: MAIN_TREE, gateRecord: gateCheck.record ?? null, packageJson, packageJsonUnreadable,
+  });
   const reviewerList = L.reviewersForTask(o0, {
     queue: read(),
     changedPaths: [...copy, ...skipped.map((h) => h.path)],
     missionText,
     hashes: checked.hashes,
-    missingControls: CONTROLS.missing(CONFIG, MAIN_TREE),
+    missingControls: lightReasons,
     // The review signals (lib/reviewSignals.js) read what the whole track diff adds.
     diff,
   });
   const reviewers = reviewerList.map((x) => x.type);
+  // LR-1 #3: the light review is on and its class matches, but nothing is missing: one line says why it was skipped (the
+  // added case prints lightReviewLine with its reasons in receiveRecord.mjs).
+  const light = checked.setup['reviewer-light'];
+  if (!lightReasons.length && light?.enabled && light.whenControlsMissing?.includes(String(o0.class)) && !reviewers.includes('reviewer-light'))
+    console.log(CONTROLS.lightReviewSkippedLine(id, gateCheck.record?.tests_seen, gateCheck.record));
   // The hit rate per signal is measured from this record (the latest receive of the task): `ravenseat helpers`.
   const signalNames = require('./lib/reviewSignals.js')
     .signalHits({ config: CONFIG, changedPaths: [...copy, ...skipped.map((h) => h.path)], diff })

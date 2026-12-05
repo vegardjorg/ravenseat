@@ -58,6 +58,46 @@ function missing(config, root) {
   return [...(ciHosts(root).length ? [] : ['no CI config']), ...(hasGates(config) ? [] : ['no gates'])];
 }
 
+/**
+ * Why the light review (reviewer-light) runs for THIS delivery: empty only when ALL hold (LR-1, owner 2026-12-05):
+ *   1. a CI config exists (as missing());
+ *   2. gates.quick is not empty (gates.full alone does not count: receive and merge run only gates.quick);
+ *   3. not every quick gate command is a no-op (lib/kickstart.js noOpCommands, RT-17);
+ *   4. this delivery's quick gate record (gate_check at receive) is green with a positive `tests_seen` and no zero-test hit.
+ * Anything unknown keeps it on: no record, a red one (NOT RUN and TIMEOUT are red in an evidence run), 0 tests, or a
+ * count that could not be read (an unrecognised runner, a lint-only gate). Config alone never turns it off, so an empty
+ * workflow file plus a `true` or lint gate no longer does. Used only where receive picks the reviewers; the push guard,
+ * push-check and doctor keep missing(). Friction: a project whose runner prints no recognised count keeps the light
+ * review (tokens, never a stop); `helpers off reviewer-light` turns it off on purpose. No setting: it is a computed state.
+ * `packageJson` is the one at the delivered tip (the gate ran there); `packageJsonUnreadable` (git could not read it)
+ * is unknown, so the review stays on (lr1 fix round 1 #2).
+ * @param {{ config: object, root: string, gateRecord?: object|null, packageJson?: string|null,
+ *   packageJsonUnreadable?: boolean }} a
+ * @returns {string[]}
+ */
+function lightReviewReasons({ config, root, gateRecord = null, packageJson = null, packageJsonUnreadable = false }) {
+  const out = ciHosts(root).length ? [] : ['no CI config'];
+  const quick = commandsOf(config?.gates?.quick);
+  if (!quick.length) {
+    out.push(commandsOf(config?.gates?.full).length ? 'no quick gates (gates.full does not run per delivery)' : 'no gates');
+    return out;
+  }
+  if (packageJsonUnreadable) {
+    out.push('package.json at the delivered tip could not be read');
+    return out;
+  }
+  if (require('./kickstart.js').noOpCommands(quick, packageJson).length === quick.length) {
+    out.push('quick gates check nothing');
+    return out;
+  }
+  const seen = gateRecord?.tests_seen;
+  if (!gateRecord) out.push('the quick gate did not run on this delivery');
+  else if (gateRecord.ok !== true) out.push('the quick gate was not green');
+  else if (seen === 0 || (Array.isArray(gateRecord.zeroTests) && gateRecord.zeroTests.length)) out.push('no tests ran in the quick gate');
+  else if (!Number.isInteger(seen) || seen < 0) out.push('no test count in the quick gate output');
+  return out;
+}
+
 /** The command that stops the question for this project, and its undo. `cli` is the CLI as the user runs it (cliCommand). */
 const DISMISS = (cli = 'ravenseat') => `${cli} controls dismiss`;
 const RESTORE = (cli = 'ravenseat') => `${cli} controls restore`;
@@ -129,13 +169,27 @@ function verificationLine({ status, checks }, { quiet = false } = {}) {
  */
 function lightReviewLine(reasons, cli = 'ravenseat') {
   return (
-    `Light review: ${reasons.join(', ')}. The task becomes AUDITED, never VERIFIED. ` +
+    // lr1 fix round 1 #3: true for today's merge, which stamps VERIFIED for any passing quick gate
+    // (cli/merge/afterMerge.mjs, a named follow-up).
+    `Light review: ${reasons.join(', ')}. With no check that passed, the task becomes AUDITED, not VERIFIED; ` +
+    'a quick gate or done command that passed still makes it VERIFIED, even one that checks nothing (a known gap). ' +
     "VERIFIED needs a check that ran and passed: the quick gates (gates.quick) or the task's done command. " +
     'AUDITED shows as "Audited" on the board, and the push guard and push-check ask before a push while checks are missing. ' +
     '/ravenseat:kickstart adds checks one step at a time; the next merge after that is VERIFIED. ' +
     `${cli} helpers shows what it has cost; ${cli} helpers off reviewer-light turns it off.`
   );
 }
+
+/**
+ * The line receive prints when the light review is on and would hit the task's class, but lightReviewReasons found
+ * nothing missing (LR-1 #3): why it was skipped, so a K task without it is never silent. Text only, 0 tokens.
+ * `run` is the gate record (kind, ran): a reused entry (ran false) is named as an earlier run of its kind on this commit.
+ */
+const lightReviewSkippedLine = (id, testsSeen, run = null) =>
+  `No light review for ${id}: a CI config, quick gates that check something and ${testsSeen} test(s) green in ` +
+  (run && run.ran === false
+    ? `an earlier ${run.kind === 'full' ? 'full' : 'quick'} gate run on this commit (reused).`
+    : "this delivery's quick gate.");
 
 /** The line ravenseat receive prints when neither a gate nor a done command ran on the delivery. */
 const noChecksLine = (id, { quiet = false } = {}) =>
@@ -147,6 +201,7 @@ module.exports = {
   commandsOf,
   hasGates,
   missing,
+  lightReviewReasons,
   DISMISS,
   RESTORE,
   question,
@@ -155,6 +210,7 @@ module.exports = {
   covers,
   dismissedLine,
   lightReviewLine,
+  lightReviewSkippedLine,
   verification,
   verificationLine,
   noChecksLine,

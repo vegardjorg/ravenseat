@@ -158,6 +158,7 @@ describe('green, but no tests ran', () => {
       zeroTests: [{ gate: 'quick', command: gate('none'), runner: 'vitest', signal: 'No test files found' }],
     });
     expect(p.pkg()).toContain('## Green, but no tests ran');
+    expect(p.find().gate_check).toMatchObject({ tests_seen: 0 });
 
     // The same tip again: the evidence is reused (nothing runs), and the caveat stays.
     const r2 = p.run('receive', 'A');
@@ -176,6 +177,9 @@ describe('green, but no tests ran', () => {
     expect(p.evidence().at(-1)?.zero_tests).toBeUndefined();
     expect(p.find().gate_check).not.toHaveProperty('zeroTests');
     expect(p.pkg()).not.toContain('no tests ran');
+    // LR-1: the count the runner printed, in the evidence entry and on the gate record.
+    expect(p.evidence().at(-1)).toMatchObject({ ok: true, tests_seen: 12 });
+    expect(p.find().gate_check).toMatchObject({ ok: true, tests_seen: 12 });
   }, 240_000);
 
   it("gates.mjs says it on screen for a track's own run", () => {

@@ -465,11 +465,14 @@ export function brokenGate(o, gateCheck) {
 /**
  * "Green, but no tests ran" (lib/zeroTests.js, GS-1): the evidence entry's zero_tests on the green record as
  * `zeroTests` (which gate: the entry's kind, quick or full). The record as it was when there are none.
+ * LR-1: the entry's `tests_seen` goes on the record as a number, or null (unknown: an older entry or an unrecognised
+ * runner); lib/controls.js lightReviewReasons keeps the light review on for anything but a positive count.
  */
 function withZeroTests(record, entry) {
   const ZT = require('./lib/zeroTests.js');
   const list = ZT.clean((Array.isArray(entry?.zero_tests) ? entry.zero_tests : []).map((z) => ({ ...z, gate: entry.kind })));
-  return list.length ? { ...record, zeroTests: list } : record;
+  const counted = { ...record, tests_seen: Number.isInteger(entry?.tests_seen) && entry.tests_seen >= 0 ? entry.tests_seen : null };
+  return list.length ? { ...counted, zeroTests: list } : counted;
 }
 
 function withFlaky(o, record, entry, { storeFile, file = false }) {
