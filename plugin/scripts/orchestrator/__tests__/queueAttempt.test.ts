@@ -1132,17 +1132,19 @@ describe('answering what a track asked (test round 3: N12, N22)', () => {
     p.run(['receive', 'A']);
     return p;
   };
-  it('the card recommends answering, under its own heading', () => {
+  it('the card offers answering under its own heading, and says the free-text question has no recommendation (OQ-2)', () => {
     const p = asked();
     const item = JSON.parse(p.run(['decide', '--json']).out).items.find((x: { id: string }) => x.id === 'A');
     expect(item.options[0].label).toContain('Answer');
-    expect(item.options[0].recommended).toBe(true);
+    expect(item.options[0].recommended).toBe(false);
     expect(item.options[0].cli).toContain('--answer');
     expect(item.options[1].recommended).toBe(false);
-    // IN-17 #3b: the default brief format numbers each card with its id and names the recommended answer.
+    // IN-17 #3b: the default brief format numbers each card with its id; a question the track did not register has no
+    // recommendation (the reason is on the card, item.noRecommendation; the brief stop line says none).
+    expect(item.noRecommendation).toBe('the track did not register this question');
     const out = p.run(['decide']).out;
     expect(out).toMatch(/^\d+\. \[A\] /m);
-    expect(out).toMatch(/Recommendation: .*answer/i);
+    expect(out).toContain('the track did not register this question'); // oq2 + the decide.mjs WIRE: the reason, not "none"
   });
   it('resume --answer puts it first in the brief, keeps it for later rounds and closes the card', () => {
     const p = asked();
@@ -1401,7 +1403,10 @@ describe('test round 3, P2', () => {
       expect(denied(`cat > a.md <<'EOF'\n${FORCE}`)).toBe(true);
     });
     it('reading the list still works', () => {
-      expect(SC.commandList(`cat > a.md <<'EOF'\nrm -rf x\nEOF`).commands).toHaveLength(1);
+      // gh1: the list holds one entry per reading (raw and heredoc-stripped), so cat can appear twice; the body never.
+      const words = SC.commandList(`cat > a.md <<'EOF'\nrm -rf x\nEOF`).commands.map((c: { word: string }) => c.word);
+      expect(words).toContain('cat');
+      expect(words).not.toContain('rm');
     });
   });
 });

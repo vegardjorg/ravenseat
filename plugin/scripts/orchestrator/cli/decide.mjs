@@ -112,7 +112,9 @@ function briefHead(x) {
   return [
     `${x.nr}. [${x.id}] ${x.heading ?? x.verb.toUpperCase()} ${x.title}: ${x.impact_line}`,
     `   Question: ${x.options.map((o) => o.label).join(' or ')}?`,
-    `   Recommendation: ${recommendedOption?.label ?? x.recommendation ?? NO_RECOMMENDATION}`,
+    x.noRecommendation
+      ? `   ${DEC.NO_RECOMMENDATION_LABEL}: ${x.noRecommendation}`
+      : `   Recommendation: ${recommendedOption?.label ?? x.recommendation ?? NO_RECOMMENDATION}`,
   ];
 }
 

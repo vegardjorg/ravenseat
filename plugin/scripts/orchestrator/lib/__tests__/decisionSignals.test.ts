@@ -277,7 +277,8 @@ describe('queue.mjs receive with decision signals', () => {
       JSON.stringify({ created: task.started, limits: {}, next_migr: 3600, resolved: [], tasks: [task] }),
     );
     const configFile = path.join(folder, 'queue.config.json');
-    fs.writeFileSync(configFile, JSON.stringify(config));
+    // The report's owner question is free text on purpose (an unstated choice); OQ-2's stop would send it back first.
+    fs.writeFileSync(configFile, JSON.stringify({ receiveChecks: { unregisteredQuestions: false }, ...config }));
     fs.mkdirSync(path.join(scratch, 'A'), { recursive: true });
     fs.writeFileSync(
       path.join(scratch, 'A', 'track-result.md'),

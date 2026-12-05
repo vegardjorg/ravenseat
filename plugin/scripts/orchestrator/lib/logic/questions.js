@@ -551,9 +551,23 @@ function registeredQuestions(queue, trackId, count) {
   return { registered, unfilled: Math.max(0, n - registered.length) };
 }
 
-/** The one NOTE line receive prints when a track asked in free text, or null when every question was registered. */
-function registeredQuestionNote(trackId, { registered = [], unfilled = 0 } = {}, ravenseat = 'ravenseat') {
+/**
+ * The one line receive prints when a track asked in free text, or null when every question was registered. `stop`
+ * (audit gap 1, receiveChecks.unregisteredQuestions): the STOP line that sends the delivery back, with the exact
+ * command and every card field, so the track registers each question and the owner never gets a card with no advice.
+ * Otherwise the NOTE (the setting off).
+ */
+function registeredQuestionNote(trackId, { registered = [], unfilled = 0 } = {}, ravenseat = 'ravenseat', { stop = false } = {}) {
   if (!unfilled) return null;
+  if (stop) {
+    const asked = registered.length + unfilled;
+    return (
+      `STOP: ${trackId} said it asked ${asked} owner question${asked === 1 ? '' : 's'} but registered ${registered.length} (${unfilled} missing), ` +
+      `so the delivery goes back as a fix round. For each missing question, the track runs ${ravenseat} question <id> --text "<the question>" ` +
+      `--category <key> --context "<what it is about, why now, what is affected>" --if-yes "<what follows>" --if-no "<what follows>" ` +
+      `--recommendation "<one of the choices>" --choice "<A>" --choice "<B>", then delivers again.`
+    );
+  }
   const what = unfilled === 1 ? '1 owner question' : `${unfilled} owner questions`;
   return (
     `NOTE: ${trackId} asked ${what} as free text instead of registering ${unfilled === 1 ? 'it' : 'them'} with ${ravenseat} question. ` +

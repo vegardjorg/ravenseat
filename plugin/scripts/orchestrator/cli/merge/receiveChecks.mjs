@@ -32,7 +32,7 @@ const GB = require('./lib/gitSurfaceBaseline.js');
  * then the done command. A red one does not return (a fix round, exit 1 or 8; an owner question, exit 8; tampered: the
  * owner's stop). Returns { gateCheck, recordAttempt, doneCheck } for the package and the record.
  */
-export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, trackFound, result }) {
+export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, trackFound, result, asked = null }) {
   // The quick gates bound to the delivered tip (receiveGates), BEFORE the done command and any reviewer: the track's own
   // claim is informational only. A PARTIAL track is known to be unfinished, so no gate runs for it.
   // gateEvidence.mode off (owner decision B2): a track that says gates=OK is taken at its word, nothing runs; without
@@ -152,7 +152,56 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
     if (!o0.picked_by) pulseCursor(`receive ${id} done command red`);
     doneCommandRed(id, doneCheck, { scratch });
   }
+  unregisteredQuestionStop({ id, o0, scratch, folder, trackFound, result, asked, recordAttempt, gateCheck, doneCheck });
   return { gateCheck, recordAttempt, doneCheck };
+}
+
+/**
+ * Audit gap 1 (plans/owner-questions-audit-2026-12-05.md): the track's RESULT says ownerQuestions=<n>, and fewer than n
+ * questions from this track are registered with `ravenseat question`. The rest were free text, which would reach the
+ * owner as a card with no context, consequence or recommendation. So receive stops before review with one STOP line
+ * (the exact command with every card field) and sends the delivery back the way a red done command does: blocker
+ * gate-red and a fix round through doneCommandRed (`resume --reason fix`, the line and the free-text questions as the
+ * findings file, the fix-round cap applies). After the gates and the done command, so a red one keeps its own round.
+ * A PARTIAL delivery is unfinished and keeps the NOTE and the marked card.
+ * Friction: one more round of agent work when a track skipped the command (the round only registers questions, a
+ * few minutes). On by default although it can stop a merge: without it the owner gets an unanswerable card, which is
+ * what the audit found, and the cost falls on the track that broke its own rule, not the owner.
+ * receiveChecks.unregisteredQuestions false: the NOTE and the marked card, as before.
+ */
+function unregisteredQuestionStop({ id, o0, scratch, folder, trackFound, result, asked, recordAttempt, gateCheck, doneCheck }) {
+  if (!asked || result?.status === 'PARTIAL' || CONFIG.receiveChecks?.unregisteredQuestions === false) return;
+  const reg = L.registeredQuestions(read(), id, asked.count);
+  const line = L.registeredQuestionNote(id, reg, CLI, { stop: true });
+  if (!line) return;
+  console.log(line);
+  const questions = String(asked.text ?? '').split(/\r?\n/).filter((l) => l.trim());
+  const file = path.join(scratch, `questions-${id}.md`);
+  fs.writeFileSync(
+    file,
+    `# Owner questions not registered (${id})\n\n${line}\n\nWhat the report asked in free text:\n\n~~~~\n${questions.join('\n') || asked.note}\n~~~~\n`,
+  );
+  edit((queue) => {
+    const o = queue.tasks.find((x) => x.id === id);
+    if (o.status !== 'review') {
+      const s = L.setStatus(o, 'review', new Date().toISOString());
+      if (s.error) die(s.error);
+    }
+    if (result) o.result = result;
+    o.review_package = folder;
+    if (gateCheck.record) o.gate_check = gateCheck.record;
+    if (doneCheck) o.done_check = doneCheck.record;
+    if (trackFound.report) {
+      o.report_received = trackFound.report.mtimeMs;
+      o.report_seen = Math.max(Number(o.report_seen ?? 0), trackFound.report.mtimeMs);
+    }
+    o.t_receive ??= new Date().toISOString();
+    L.openBlock(o, 'gate-red', { note: `owner questions not registered at receive (${reg.unfilled} missing)` });
+    recordAttempt(o);
+    return o;
+  });
+  if (!o0.picked_by) pulseCursor(`receive ${id} owner questions not registered`);
+  doneCommandRed(id, { run: { tail: questions.length ? questions : [asked.note] }, file }, { scratch, what: 'owner question check' });
 }
 
 /**

@@ -288,6 +288,12 @@ const ROWS = Object.freeze([
   // Friction: none, a threshold for a warning. 200: a fix is a few dozen lines; past 200 it is new work.
   row('receiveChecks.fixRoundMaxLines', 'tests', 'integer', 'Fix round line limit',
     'Changed lines (added plus removed) a fix round may have before receive warns. A warning only.'),
+  // Audit gap 1 (cli/merge/receiveChecks.mjs unregisteredQuestionStop). Friction: one short fix round when a track
+  // wrote a question as free text. On: a free-text question reaches the owner with no context and no recommendation.
+  row('receiveChecks.unregisteredQuestions', 'review', 'onoff', 'Send back unregistered owner questions',
+    'At receive, a track whose RESULT says ownerQuestions=<n> but registered fewer questions with ravenseat question ' +
+    'is stopped before review and sent back as a fix round, with the exact command and every card field. Off: one ' +
+    'note, and the question reaches the owner as a card marked "Not filled in by the agent" with no recommendation.'),
 
   // ---- 6. Checks tab and learning ----
   // The Checks tab and everything that suggests a guard: the inspection queue, known bugs and the learning loop over the

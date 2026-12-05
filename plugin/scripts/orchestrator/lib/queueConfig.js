@@ -509,8 +509,10 @@ const STANDARD = Object.freeze({
   // output and the review package, never a stop, 0 tokens (so on): claims = gates=OK, probe red then green and added
   // tests against the track's gate rows in the time log (RA-1); fixRoundLimits = a fix round's own diff against green
   // gates, the task's owned files, the protected paths and fixRoundMaxLines changed lines (LN-2; 200: a fix is a few
-  // dozen lines, past 200 it is new work that wants its own review).
-  receiveChecks: { claims: true, fixRoundLimits: true, fixRoundMaxLines: 200 },
+  // dozen lines, past 200 it is new work that wants its own review). unregisteredQuestions (audit gap 1, the one stop
+  // here): ownerQuestions=<n> with fewer than n questions registered sends the delivery back as a fix round with the
+  // exact `ravenseat question` command. On, although it can stop a merge: off, the owner gets a card with no advice.
+  receiveChecks: { claims: true, fixRoundLimits: true, fixRoundMaxLines: 200, unregisteredQuestions: true },
   // When a focus has ended (every stage done, or its period `to` is over; lib/logic/ranking.js "When the focus has
   // ended"): continueWhenEmpty false (the default) pauses the queue (fill starts nothing) and asks the owner one
   // question in "Waiting on you": set a new focus or continue the regular queue. true = the queue continues by itself
