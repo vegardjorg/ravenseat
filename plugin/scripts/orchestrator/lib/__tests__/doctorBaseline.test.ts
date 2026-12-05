@@ -355,6 +355,17 @@ describe('ravenseat doctor: the instruction size rows', () => {
     expect(p.lines('instructions-cut')).toEqual([expect.objectContaining({ status: 'WARN' })]);
   }, 60_000);
 
+  // TTM-1: a CLAUDE file stops Claude Code from reading AGENTS.md, unless it imports it.
+  it('AGENTS.md that no CLAUDE file imports gives one INFO row with the fix; imported or alone, no row', () => {
+    const p = project({ files: { 'AGENTS.md': 'Agent rules\n', 'CLAUDE.md': '@CLAUDE.queue.md\n' } });
+    const r = p.lines('agents-md');
+    expect(r).toEqual([expect.objectContaining({ status: 'INFO' })]);
+    expect(r[0].message).toMatch(/AGENTS\.md/);
+    expect(r[0].fix).toContain('@AGENTS.md');
+    expect(project({ files: { 'AGENTS.md': 'a\n', 'CLAUDE.md': '@AGENTS.md\n@CLAUDE.queue.md\n' } }).lines('agents-md')).toEqual([]);
+    expect(project({ files: { 'AGENTS.md': 'a\n' } }).lines('agents-md')).toEqual([]);
+  }, 60_000);
+
   it('mode off gives no row at all, and a bad value is named by the config row', () => {
     const p = project({ config: { instructionSize: { mode: 'off' } }, files: { 'CLAUDE.md': lines(201), 'src/CLAUDE.md': 'y'.repeat(40001) } });
     expect(p.run().checks.filter((c) => c.name.startsWith('instructions'))).toEqual([]);

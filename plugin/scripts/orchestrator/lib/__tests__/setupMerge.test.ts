@@ -65,6 +65,31 @@ describe('setup --update in a project', () => {
     expect(fs.readFileSync(path.join(target, 'CLAUDE.md'), 'utf8')).toBe('My rules\n\n@CLAUDE.queue.md\n');
   });
 
+  // TTM-1: Claude Code reads AGENTS.md only while no CLAUDE file exists, so the first CLAUDE file setup writes imports it.
+  it('--claude-md in a project with only AGENTS.md also imports @AGENTS.md, so it keeps loading', () => {
+    fs.writeFileSync(path.join(target, 'AGENTS.md'), 'Agent rules\n');
+    const notes = setupProject({ target, claudeMd: true }).notes.join(' | ');
+    expect(fs.readFileSync(path.join(target, 'CLAUDE.md'), 'utf8')).toBe('@AGENTS.md\n@CLAUDE.queue.md\n');
+    expect(notes).toContain('@AGENTS.md');
+    setupProject({ target, claudeMd: true });
+    expect(fs.readFileSync(path.join(target, 'CLAUDE.md'), 'utf8')).toBe('@AGENTS.md\n@CLAUDE.queue.md\n');
+  });
+
+  it('--claude-md local with only AGENTS.md also imports @AGENTS.md; an existing CLAUDE.md is left as the owner chose', () => {
+    fs.writeFileSync(path.join(target, 'AGENTS.md'), 'Agent rules\n');
+    setupProject({ target, claudeMd: 'local' });
+    expect(fs.readFileSync(path.join(target, 'CLAUDE.local.md'), 'utf8')).toBe('@AGENTS.md\n@CLAUDE.queue.md\n');
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-setup-merge-'));
+    try {
+      fs.writeFileSync(path.join(other, 'AGENTS.md'), 'Agent rules\n');
+      fs.writeFileSync(path.join(other, 'CLAUDE.md'), 'My rules');
+      setupProject({ target: other, claudeMd: true });
+      expect(fs.readFileSync(path.join(other, 'CLAUDE.md'), 'utf8')).toBe('My rules\n\n@CLAUDE.queue.md\n');
+    } finally {
+      fs.rmSync(other, { recursive: true, force: true });
+    }
+  });
+
   it('the first setup records the base of every copy', () => {
     setupProject({ target });
     expect(fs.readFileSync(base(), 'utf8')).toBe(plugin());

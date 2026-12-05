@@ -479,8 +479,15 @@ export function setupProject(o) {
     const name = o.claudeMd === 'local' ? 'CLAUDE.local.md' : 'CLAUDE.md';
     const claudeMd = path.join(t, name);
     const old = fs.existsSync(claudeMd) ? fs.readFileSync(claudeMd, 'utf8') : '';
-    write(claudeMd, `${old}${old && !old.endsWith('\n') ? '\n' : ''}${old ? '\n' : ''}${importLine}\n`);
-    log.notes.push(`${name}: added ${importLine}${o.claudeMd === 'local' ? ' (a personal file: setup does not add it to .gitignore)' : ''}`);
+    // TTM-1: the first CLAUDE file stops Claude Code from reading AGENTS.md, so it imports AGENTS.md too. An existing
+    // CLAUDE file is left as the owner chose (AGENTS.md was not loading before setup); doctor's agents-md row names it.
+    const ag = agentsImport(t);
+    const agents = ag.agents && !ag.present.length ? `${AGENTS_IMPORT}\n` : '';
+    write(claudeMd, `${old}${old && !old.endsWith('\n') ? '\n' : ''}${old ? '\n' : ''}${agents}${importLine}\n`);
+    log.notes.push(
+      `${name}: added ${agents ? `${AGENTS_IMPORT} (so AGENTS.md keeps loading) and ` : ''}${importLine}` +
+        `${o.claudeMd === 'local' ? ' (a personal file: setup does not add it to .gitignore)' : ''}`,
+    );
   } else log.notes.push('CLAUDE.md: does not import CLAUDE.queue.md (run again with --claude-md, or --claude-md local for CLAUDE.local.md, or add the line yourself)');
 
   // 6: settings. Plain --settings respects a local choice (IN-13, settingsChoice): it then writes the personal file as
@@ -510,6 +517,40 @@ export function setupProject(o) {
   // setup-tips.json in the queue's data folder, so a second setup or --update does not ask again.
   log.tips.push(...setupTips(t, { dry: o.dry }));
   return log;
+}
+
+/** The import line that keeps a project's AGENTS.md loading once a CLAUDE file exists (TTM-1). */
+export const AGENTS_IMPORT = '@AGENTS.md';
+
+/**
+ * TTM-1: Claude Code reads AGENTS.md only while no CLAUDE file (CLAUDE.md, .claude/CLAUDE.md, CLAUDE.local.md) exists in
+ * the folder, so a CLAUDE file that does not import it silently stops it loading. Friction it removes: a project's own
+ * agent rules vanishing after `setup --claude-md`. Read-only; used by setup (step 5) and doctor's agents-md row (no setting:
+ * setup adds a line only to a file it creates, and the doctor row is INFO, stops nothing and costs 0 tokens).
+ * @returns {{ agents: boolean, present: string[], imported: boolean }} AGENTS.md in `root`, the CLAUDE files there, and
+ *   whether one of them imports AGENTS.md (or is AGENTS.md through a link).
+ */
+export function agentsImport(root) {
+  const agentsFile = path.join(root, 'AGENTS.md');
+  if (!fs.existsSync(agentsFile)) return { agents: false, present: [], imported: false };
+  const present = ['CLAUDE.md', path.join('.claude', 'CLAUDE.md'), 'CLAUDE.local.md'].filter((f) => fs.existsSync(path.join(root, f)));
+  const real = (f) => {
+    try {
+      return fs.realpathSync(f);
+    } catch {
+      return f; // error-ignored: an unreadable link counts as its own path
+    }
+  };
+  const imported = present.some((f) => {
+    const file = path.join(root, f);
+    if (real(file) === real(agentsFile)) return true;
+    try {
+      return fs.readFileSync(file, 'utf8').split(/\r?\n/).some((l) => l.trim() === AGENTS_IMPORT);
+    } catch {
+      return false; // error-ignored: an unreadable CLAUDE file is not an import
+    }
+  });
+  return { agents: true, present: present.map((f) => f.split(path.sep).join('/')), imported };
 }
 
 /** The file that holds which opt-in checks setup has tipped about (in the queue's data folder, ignored by git). */

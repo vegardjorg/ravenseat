@@ -47,6 +47,7 @@
 //              instructionSize.maxLines lines or the set more than .maxChars characters.
 //   instructions-cut  a file loaded on demand that Claude Code cuts at 40,000 characters: WARN, a fact, shown in quiet.
 //              instructionSize.mode off: neither row.
+//   agents-md  AGENTS.md in the root that a CLAUDE file keeps from loading (none imports it, setup.mjs agentsImport): INFO.
 // Every hint is one plain line. Nothing here changes anything; git runs read-only.
 //
 // Used by: cli/doctor.mjs. Tested in: lib/__tests__/doctorBaseline.test.ts.
@@ -58,7 +59,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 import { CLI, CONFIG, FOLDER, GIT_ROOT, MAIN_TREE, require } from './context.mjs';
-import { requiredIgnores } from '../setup.mjs';
+import { AGENTS_IMPORT, agentsImport, requiredIgnores } from '../setup.mjs';
 
 const GI = require('./lib/gitIdentity.js');
 
@@ -793,5 +794,21 @@ export function checkInstructions() {
   return out;
 }
 
+/**
+ * TTM-1: AGENTS.md in the project root that Claude Code does not load, since a CLAUDE file exists and none imports it.
+ * One INFO row with the fix, never WARN or FAIL (the owner may have chosen CLAUDE.md over AGENTS.md); no row otherwise.
+ */
+export function checkAgentsMd() {
+  const ag = agentsImport(MAIN_TREE);
+  if (!ag.agents || !ag.present.length || ag.imported) return [];
+  return [
+    info(
+      'agents-md',
+      `AGENTS.md is not loaded: Claude Code reads it only when no CLAUDE file exists, and ${ag.present.length > 1 ? `none of ${list(ag.present)} imports it` : `${ag.present[0]} does not import it`}`,
+      `add the line ${AGENTS_IMPORT} to CLAUDE.md if Claude should follow AGENTS.md too`,
+    ),
+  ];
+}
+
 /** The baseline checks in the order doctor prints them. */
-export const BASELINE_CHECKS = [checkBaseBranch, checkIdentity, checkSecrets, checkAllowlistSecrets, checkMcpSecrets, checkBroadPermissions, checkGitignore, checkShare, checkGates, checkCi, checkLockfile, checkDockerignore, checkProductionBranch, checkLargeFiles, checkInstructions];
+export const BASELINE_CHECKS = [checkBaseBranch, checkIdentity, checkSecrets, checkAllowlistSecrets, checkMcpSecrets, checkBroadPermissions, checkGitignore, checkShare, checkGates, checkCi, checkLockfile, checkDockerignore, checkProductionBranch, checkLargeFiles, checkInstructions, checkAgentsMd];
