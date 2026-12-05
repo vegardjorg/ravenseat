@@ -111,6 +111,18 @@ describe('ravenseat kickstart gates', () => {
     expect(r.all).toContain('Nothing written');
     expect(p.gates()).toBeUndefined();
   });
+  it('DP-3: says whether the fast push proof works with these gates, in the text and in --json, and writes nothing for it', () => {
+    const p = project({ files: NODE });
+    expect(p.run('kickstart', 'gates').all).toContain('Fast push proof: ready');
+    expect(p.json().facts.fastProof).toMatchObject({ runner: 'vitest', state: 'ready' });
+    const jest = project({ files: { 'package.json': JSON.stringify({ scripts: { test: 'jest' } }) } });
+    expect(jest.run('kickstart', 'gates').all).toContain('Fast push proof: not for jest yet');
+    expect(jest.gates()).toBeUndefined();
+  });
+  it('DP-3: with gates already set, the fast push proof line judges the gates that are set', () => {
+    const p = project({ files: NODE, config: { gates: { quick: ['my check'] } } });
+    expect(p.run('kickstart', 'gates').all).toContain('Fast push proof: not with these gates');
+  });
   it('--apply writes them, keeps the rest of the config, and the step is then done', () => {
     const p = project({ files: NODE, config: { projectName: 'x' } });
     expect(p.run('kickstart', 'gates', '--apply').code).toBe(0);

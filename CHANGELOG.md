@@ -8,6 +8,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Added
 - **The board has a "Next step" bar under the top bar on every tab but Decisions: the decision that waits on you (with its recommendation and Open in Decisions), else the queue's next task, else with `board.nextStepHints` on (off by default) a hint on Plans and Checks; it only reads and links (GitHub #3).**
 - **The checks scan sees Oxlint as a linter and Oxfmt as a formatter (config files, dependencies, commands), so it no longer suggests a linter the project has; Oxfmt places are marked beta (TTM-2).**
+- **`ravenseat kickstart gates` says in one line (and `kickstart --json` in `facts.fastProof`) whether the fast push proof (`gates --delta`) works with the gates it proposes or the ones set: ready for a plain `vitest run`, "not yet" for jest, mocha, `node --test` and pytest, and plainly when no runner is known; it writes nothing (DP-3).**
 
 ### Fixed
 - **The shell reader lists a command that two of its readings see at the same place once (`cat > a.md <<'EOF'` no longer lists `cat` twice); a real repeat such as `cat a; cat a` stays two entries, and the push guard's order rules still read one entry per reading (gh1 follow-up).**

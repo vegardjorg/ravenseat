@@ -49,13 +49,18 @@ export function readFacts() {
   };
   const inGit = !NO_PROJECT_ROOT && git(['rev-parse', '--is-inside-work-tree']) === 'true';
   const url = inGit ? git(['remote', 'get-url', CONFIG.remote ?? 'origin']) : null;
+  const found = K.detectChecks({ exists, read: readFile });
+  const hasGates = !NO_PROJECT_ROOT && CONTROLS.hasGates(CONFIG);
+  // DP-3: the fast push proof judged on the gates that are set, or else on the ones kickstart would propose.
+  const quick = hasGates ? (Array.isArray(CONFIG.gates?.quick) ? CONFIG.gates.quick : []) : K.gateLists(found.checks).quick;
   return {
     git: inGit,
     // A repo with no commit yet: the agents make their worktrees from a commit, so the queue cannot start work there.
     hasCommit: inGit && !!git(['rev-parse', '--verify', '-q', 'HEAD^{commit}']),
     remote: !url ? null : /github\.com[:/]/i.test(url) ? 'github' : 'other',
-    ...K.detectChecks({ exists, read: readFile }),
-    hasGates: !NO_PROJECT_ROOT && CONTROLS.hasGates(CONFIG),
+    ...found,
+    hasGates,
+    fastProof: K.fastProof({ exists, read: readFile, quick, deltaProof: CONFIG.gates?.deltaProof !== false }),
     ciHosts: CONTROLS.ciHosts(PROJECT),
     secretsOk: inGit ? checkSecrets().every((c) => c.status === 'OK') : true,
   };
@@ -98,8 +103,11 @@ function gates() {
   needsGit();
   const facts = readFacts();
   const lists = K.gateLists(facts.checks);
+  // DP-3: one line on whether the delta proof before push works with these gates; it writes nothing.
+  const proofLine = () => console.log(`Fast push proof: ${facts.fastProof.say}`);
   if (facts.hasGates) {
     console.log('Gates are already set in queue.config.json. Nothing changed.');
+    proofLine();
     return;
   }
   if (!facts.checks.length) {
@@ -108,6 +116,7 @@ function gates() {
   }
   console.log(`gates.quick (before every delivery): ${lists.quick.join(', ') || 'none'}`);
   console.log(`gates.full (before a push): ${lists.full.join(', ')}`);
+  proofLine();
   if (!a.includes('--apply')) {
     console.log(`Nothing written. ${CLI} kickstart gates --apply writes these to queue.config.json.`);
     return;

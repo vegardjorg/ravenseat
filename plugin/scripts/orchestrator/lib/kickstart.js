@@ -9,6 +9,7 @@
 //
 //   detectChecks({ exists, read })     the project's own check commands (Node/TypeScript and Python), each with its source
 //   gateLists(checks)                  those commands as gates.quick and gates.full
+//   fastProof({ exists, read, quick })  whether the delta proof before push (DP-1) works with that quick list (DP-3)
 //   gatePrograms(commands), programFound(p, o)   the programs gate commands start, and whether one is installed
 //                                      (doctor's gates line, cli/doctorBaseline.mjs); nothing is run
 //   steps({ facts, tasks })            the steps in order, each with a state; see STATES
@@ -91,6 +92,55 @@ function detectChecks({ exists, read }) {
 function gateLists(checks) {
   const commands = (kinds) => checks.filter((c) => kinds.includes(c.kind)).map((c) => c.command);
   return { quick: commands(['types', 'lint', 'test']), full: commands(['types', 'lint', 'test', 'build']) };
+}
+
+/**
+ * DP-3: whether the fast push proof (DP-1's delta proof, `ravenseat gates --delta`, gates.deltaProof) works for this
+ * project with these quick gates. It writes nothing and proposes no new key: the delta proof reads only what the project
+ * already has (gates.quick, run against the proven base; the vitest config's include; vitest's per-file lines), so the
+ * proposal is the gate lists `kickstart gates --apply` writes, plus this one line on what they give.
+ * The runner comes from lib/fixTests.js suggestCommand (vitest, jest, mocha, node --test, pytest; no new detection).
+ * Only vitest is ready: lib/deltaClass.js reads vitest's output and config, so any other runner gets a plain "not yet"
+ * and a push keeps needing a full run on the tip, as before. Ready needs a quick command that is a plain `vitest run`
+ * (lib/deltaClass.js bareVitest), the form whose failing and passed files the proof can read.
+ * Friction: none. A line in `kickstart gates` and a field in `kickstart --json`; it stops nothing and runs nothing.
+ * @param {{ exists: (f: string) => boolean, read: (f: string) => string|null, quick: string[], deltaProof?: boolean }} o
+ * @returns {{ runner: string|null, state: 'ready'|'not-plain'|'other-runner'|'no-runner'|'off', command?: string, say: string }}
+ */
+function fastProof({ exists, read, quick, deltaProof = true }) {
+  const form = require('./fixTests.js').suggestCommand({ exists, read });
+  const known = ['vitest', 'jest', 'mocha', 'node --test', 'pytest'].find((r) => new RegExp(`(?:^|\\s)${r} `).test(form ?? '')) ?? null;
+  if (!deltaProof)
+    return { runner: known, state: 'off', say: 'off (gates.deltaProof is false), so a push needs a full gate run on exactly the tip.' };
+  if (!known)
+    return {
+      runner: null,
+      state: 'no-runner',
+      say: 'no test runner Ravenseat knows was found (vitest, jest, mocha, node --test, pytest), so nothing is proposed: a push needs a full gate run on the tip.',
+    };
+  if (known !== 'vitest')
+    return {
+      runner: known,
+      state: 'other-runner',
+      say: `not for ${known} yet. The delta proof reads vitest's output only, so nothing is proposed: a push needs a full gate run on the tip.`,
+    };
+  const pkg = parseJson(read('package.json') ?? '');
+  const scripts = pkg && typeof pkg.scripts === 'object' && pkg.scripts ? pkg.scripts : {};
+  const command = (quick ?? []).find((c) => require('./deltaClass.js').bareVitest(c, scripts));
+  if (!command)
+    return {
+      runner: known,
+      state: 'not-plain',
+      say: 'not with these gates. Your tests run with vitest, but no quick gate is a plain `npx vitest run` (no coverage, reporter or watch option), which the delta proof needs to see which tests ran.',
+    };
+  return {
+    runner: known,
+    state: 'ready',
+    command,
+    say:
+      `ready. After a green \`ravenseat gates --full\`, a change of only tests and the root docs is proven before push by ` +
+      `\`ravenseat gates --delta\`, which runs the quick gates (${command}, no build) instead of the full ones.`,
+  };
 }
 
 /**
@@ -408,4 +458,4 @@ function steps({ facts, tasks = [] }) {
 /** The first step the owner can act on now, or null when nothing waits. */
 const nextStep = (list) => list.find((s) => s.state === 'next') ?? null;
 
-module.exports = { STATES, detectChecks, gateLists, missingScripts, noOpCommands, gatePrograms, programFound, unrunnableGates, steps, nextStep, taskFor };
+module.exports = { STATES, detectChecks, gateLists, fastProof, missingScripts, noOpCommands, gatePrograms, programFound, unrunnableGates, steps, nextStep, taskFor };

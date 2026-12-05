@@ -684,6 +684,12 @@ stop at any step, and no step is required.
 - `ravenseat kickstart gates --apply` writes the checks it found to `gates.quick` and `gates.full`, never over gates already
   set. It reads Node/TypeScript (`package.json` scripts, `tsconfig.json`) and Python (`pyproject.toml`, `tests/`). The
   skill reads other stacks itself.
+- `ravenseat kickstart gates` also says in one line (`Fast push proof:`, and `facts.fastProof` in `kickstart --json`)
+  whether the delta proof before push (`gates.deltaProof`, `ravenseat gates --delta`, see orchestration.md) works with
+  those gates, or with the gates already set: `ready` when the tests run with vitest and a quick gate is a plain
+  `vitest run` (also through `npm test`); for jest, mocha, `node --test` and pytest it says "not yet" (the delta proof
+  reads vitest's output only), and with no runner it knows, it says so. It proposes no new setting and writes nothing:
+  the proof reads only the gate lists, the vitest config and the run's output.
 - `ravenseat kickstart add [gates|secrets|ci]` proposes the step as a task (`KS-CHECK`, `KS-SECRETS`, `KS-CI`). It starts only
   when you approve it, and it uses tokens like any other task. Cancel it and the step stays declined.
 

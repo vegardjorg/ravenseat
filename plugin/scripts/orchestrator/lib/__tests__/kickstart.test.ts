@@ -50,6 +50,47 @@ describe('gateLists', () => {
   });
 });
 
+describe('fastProof (DP-3: the delta proof before push, from what the project has)', () => {
+  const vitestPkg = (test: string) => ({ 'package.json': JSON.stringify({ scripts: { test }, devDependencies: { vitest: '1' } }) });
+  const proof = (files: Record<string, string>, quick: string[] | null = null, deltaProof = true) => {
+    const r = repo(files);
+    return K.fastProof({ ...r, quick: quick ?? K.gateLists(K.detectChecks(r).checks).quick, deltaProof });
+  };
+  it('vitest with a plain `vitest run` test gate: ready, and it says how to use it', () => {
+    const p = proof(vitestPkg('vitest run'));
+    expect(p).toMatchObject({ runner: 'vitest', state: 'ready', command: 'npm test' });
+    expect(p.say).toContain('ravenseat gates --delta');
+    expect(p.say).toContain('ravenseat gates --full');
+  });
+  it('vitest, but the test gate is not a plain vitest run: says what to change, never ready', () => {
+    const p = proof(vitestPkg('vitest run --coverage'));
+    expect(p).toMatchObject({ runner: 'vitest', state: 'not-plain' });
+    expect(p.say).toContain('npx vitest run');
+    expect(proof(vitestPkg('vitest run'), ['npm run lint'])).toMatchObject({ state: 'not-plain' });
+  });
+  it('a runner the delta proof cannot read yet (jest, mocha, node --test, pytest): says so, proposes nothing', () => {
+    for (const [files, runner] of [
+      [{ 'package.json': JSON.stringify({ scripts: { test: 'jest' } }) }, 'jest'],
+      [{ 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) }, 'node --test'],
+      [{ 'pyproject.toml': '[tool.pytest.ini_options]\n' }, 'pytest'],
+    ] as [Record<string, string>, string][]) {
+      const p = proof(files);
+      expect(p).toMatchObject({ runner, state: 'other-runner' });
+      expect(p.say).toContain(runner);
+      expect(p.say).toContain('full gate run');
+    }
+  });
+  it('no runner it knows: says so plainly, proposes nothing', () => {
+    expect(proof({ 'go.mod': '' })).toMatchObject({ runner: null, state: 'no-runner' });
+    expect(proof({ 'package.json': JSON.stringify({ scripts: { test: 'make check' } }) }).state).toBe('no-runner');
+  });
+  it('gates.deltaProof off: says it is off, whatever the runner', () => {
+    const p = proof(vitestPkg('vitest run'), null, false);
+    expect(p.state).toBe('off');
+    expect(p.say).toContain('gates.deltaProof');
+  });
+});
+
 describe('the steps', () => {
   const facts = (own: object = {}) => ({
     git: true, remote: 'github', stacks: ['Node'], checks: [], hasGates: false, ciHosts: [], secretsOk: true, ...own,
