@@ -287,6 +287,10 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
     const lockDirs = fs.readdirSync(p.folder).filter((n) => n.endsWith('.lock') && fs.statSync(path.join(p.folder, n)).isDirectory());
     expect(lockDirs.length, fs.readdirSync(p.folder).join(', ')).toBe(1);
     const holder = JSON.parse(fs.readFileSync(path.join(p.folder, lockDirs[0], 'slot-0', 'holder.json'), 'utf8'));
+    // CI-d010707: the holder can be a child of the killed tree that takes a moment to die after its parent has exited,
+    // so wait (at most 60 s) for it to be gone, then assert that it is.
+    const gone = () => { try { process.kill(holder.pid, 0); return false; } catch { return true; } };
+    for (const until = Date.now() + 60_000; !gone() && Date.now() < until; ) await new Promise((r) => setTimeout(r, 100));
     expect(() => process.kill(holder.pid, 0)).toThrow();
 
     // ---- A new orchestrator. It finds the delivery without the agent's notification. ----
