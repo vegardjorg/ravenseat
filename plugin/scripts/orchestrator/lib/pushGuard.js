@@ -676,6 +676,32 @@ const AGENT_PUSH_REASON =
   'Queue agents never push (any remote, branch, refspec or form): the orchestrator merges your branch and pushes the ' +
   'base in batches. Commit on your own branch and deliver.';
 
+/** A plain word: a setting key, a sub-word, a name. Never a backslash, `$`, a quote, a backtick or a brace. */
+const PLAIN = /^[A-Za-z0-9._-]+$/;
+/** A plain path (forward slashes, a drive colon); a backslash path is not read as plain. */
+const PLAIN_PATH = /^[A-Za-z0-9._/:-]+$/;
+/**
+ * fr678 fix round 1: are these the arguments of a read-only form? Each must be a known flag, a known flag with a value
+ * that passes its test, or a plain word; `words` judges the plain words. Anything else (an unknown flag, an escaped or
+ * built word) is no read-only form: fail closed.
+ * @param {string[]} args @param {{ flags?: string[], valued?: Record<string, RegExp>, words?: (w: string[]) => boolean }} spec
+ */
+function readOnlyArgs(args, { flags = [], valued = {}, words = (w) => w.length === 0 }) {
+  const plain = [];
+  for (let i = 0; i < args.length; i++) {
+    const x = String(args[i]);
+    if (flags.includes(x)) continue;
+    if (Object.hasOwn(valued, x)) {
+      const v = args[++i];
+      if (v == null || !valued[x].test(String(v))) return false;
+      continue;
+    }
+    if (!PLAIN.test(x) || x.startsWith('-')) return false;
+    plain.push(x);
+  }
+  return words(plain);
+}
+
 /**
  * The queue commands a queue agent may run (an allow-list; everything else is denied for them). What tracks and the
  * review and helper agents legitimately need (agents/*.md, docs/mission-template.md): the setup and the gates, the
@@ -707,10 +733,23 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
   // later writing sub-word stays closed), cli/doctor.mjs writes only with --fix, cli/cost.mjs cmdStats only reads (a
   // transcript and the time log) and setup.mjs writes nothing with --dry. No setting: the list is strictly read-only, so
   // it gives an agent nothing it could not read with cat, and it stops nothing.
-  settings: (args) => !args.some((x) => /^(set|reset|unset)$/i.test(x)),
-  stats: true,
-  doctor: (args) => !args.some((x) => /^--fix/i.test(x)),
-  setup: (args) => args.includes('--dry'),
+  // fr678 fix round 1 (review H1, M1): an ALLOW-list of arguments (readOnlyArgs), not a list of the writing words: a
+  // word the shell reads differently from the guard (`s\et`, `$'set'`, `${X:-set}`, `--fi\x`) is no known argument.
+  settings: (args) =>
+    readOnlyArgs(args, {
+      flags: ['--json', '--advanced', '--all', '--changed'],
+      words: (w) => w.length === 0 || (w.length === 1 && !/^(set|reset|unset)$/i.test(w[0])),
+    }),
+  stats: (args) =>
+    readOnlyArgs(args, { flags: ['--json'], valued: { '--days': /^\d{1,4}$/, '--transcript': PLAIN_PATH }, words: (w) => w.length <= 1 && w.every((x) => x === 'comms') }),
+  doctor: (args) => readOnlyArgs(args, { flags: ['--json', '--all'] }),
+  setup: (args) =>
+    args.includes('--dry') &&
+    readOnlyArgs(args, {
+      flags: ['--dry', '--update', '--overwrite', '--claude-md', '--settings', '--ci', '--record'],
+      valued: { '--target': PLAIN_PATH, '--data-folder': PLAIN_PATH, '--root': PLAIN_PATH },
+      words: (w) => w.every((x) => x === 'local'),
+    }),
 });
 /** For the reasons: the allowed commands as text. */
 const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, question, block, deliver, plan show|get, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), setup --dry, heavy -- <command>, add (on its own, from your own track branch, with no cd)';
@@ -738,6 +777,17 @@ const CONFIG_WRITERS = Object.freeze(['settings', 'share', 'private', 'checks', 
 function agentQueueReason(call, where = {}) {
   const name = String(call.name);
   const shown = name ? `${NAMES.CLI_NAME} ${name}` : NAMES.CLI_NAME;
+  // fr678 fix round 1 (review M1, also before fr678): the shell drops a backslash and reads `$'…'` and `${X:-…}`, the
+  // reading here does not, so `--for\ce`, `$'--force'` and `se\ttings` passed the checks below. A command name must be
+  // plain, and so must any flag once those characters are gone; --by takes only a plain name.
+  if (name && !/^[A-Za-z0-9-]+$/.test(name))
+    return `\`${shown}\`: a queue agent writes the command name plainly (no backslash, \`$\`, quote or backtick).`;
+  const escaped = call.args.find((x) => {
+    const flagName = String(x).split('=')[0];
+    return /^[\\$'"`{]*-/.test(flagName) && /[\\$'"`{}]/.test(flagName);
+  });
+  if (escaped)
+    return `\`${escaped}\`: a queue agent writes its flags plainly (no backslash, \`$\`, quote or backtick in a flag) (\`${shown}\`).`;
   const flag = call.args.find(
     (x) =>
       x === '--allow-guard' ||
@@ -752,8 +802,8 @@ function agentQueueReason(call, where = {}) {
   const by = call.args.findIndex((x) => x === '--by' || x.startsWith('--by='));
   if (by >= 0) {
     const who = call.args[by].startsWith('--by=') ? call.args[by].slice(5) : call.args[by + 1];
-    if (['owner', 'theboard'].includes(String(who ?? '').trim().toLowerCase()))
-      return `A queue agent never acts as the owner (\`--by ${who}\`); ask the owner with ravenseat question.`;
+    if (['owner', 'theboard'].includes(String(who ?? '').trim().toLowerCase()) || !PLAIN.test(String(who ?? '')))
+      return `A queue agent never acts as the owner (\`--by ${who}\`, --by takes a plain name); ask the owner with ravenseat question.`;
   }
   // agentGuard.queueRules false (relaxed): the allow-list is off, but an agent still never changes a setting (the queue
   // config writers below) and never passes an override or --by owner (above), so it cannot switch a guard off itself.

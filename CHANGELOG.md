@@ -14,6 +14,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The control-file guard no longer denies a line that only reads a control file because a file name or pattern holds a write word (`wc -l plugin/CLAUDE.queue.md plugin/docs/install.md`); reads with an output option stay denied (FR-8).**
 - **`setup --claude-md` in a project with only AGENTS.md also writes `@AGENTS.md` into the new CLAUDE file, so AGENTS.md keeps loading; doctor shows one INFO row `agents-md` with the fix when a CLAUDE file keeps AGENTS.md from loading (TTM-1).**
 
+### Hardened
+- **The queue commands an agent may run read-only take only an allow-list of arguments, and an agent's queue command name, flags and `--by` value must be written plainly (no backslash, `$`, quote or backtick), so `--for\ce` or `--by ow\ner` no longer slips past (fr678 review).**
+
 ## 0.22.0 (2026-12-05)
 
 **Agents ask you less and stall less: a queue agent sees the tools the project has, and gets a clear no with a pointer when it reaches for a package that is not there; the push guard reads heredocs, pipes and subfolders better and asks the main session less often for nothing. Settings are easier to read (Show only what I changed, a Basic set for a new user, one confirm dialog for every weakening). Git for Windows' own default no longer stops push-check after a Git update, long chats are no longer told to start a new session, the light review stays on until real tests ran green, and an optional `.ravenseat/` folder keeps everything Ravenseat adds in one place.**

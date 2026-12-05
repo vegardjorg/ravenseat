@@ -1601,6 +1601,59 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     expect(a?.reason).toContain('use the Edit or Write tool, or a script file in your scratchpad');
     expect(a?.reason).toContain(`Run ${R} directly`);
   });
+  // fix round 1, items 1-2: words the shell reads differently from the guard (built at run time).
+  const BS = String.fromCharCode(92);
+  const DL = String.fromCharCode(36);
+  const SQ = String.fromCharCode(39);
+  const BT = String.fromCharCode(96);
+  const hidden = (w: string) => [
+    `${w.slice(0, 1)}${BS}${w.slice(1)}`, // s\et
+    `${DL}${SQ}${w}${SQ}`, // $'set'
+    `${DL}{X:-${w}}`, // ${X:-set}
+    `${SQ}${w}${SQ}${BT}${BT}`, // 'set'``
+  ];
+  it('fix round 1 item 1: the read-only commands take only an allow-list of arguments, never an escaped word', () => {
+    // settings and doctor write queue.config.json in their other forms: denied in relaxed mode too.
+    const writers = [
+      ...hidden('set').map((h) => `${R} settings ${h} guards.unreadCommand off`),
+      ...hidden('--fix').map((h) => `${R} doctor ${h}`),
+      `${R} doctor --fi${BS}x`,
+      `${R} settings guards.unreadCommand off`, // a key and a value is the set form
+      `${R} settings --unknown`,
+      `${R} doctor --all extra`,
+    ];
+    for (const c of writers) {
+      expect(answer(c) ?? 'allowed', c).toMatch(/^deny /);
+      expect(answer(c, RELAXED) ?? 'allowed', `relaxed: ${c}`).toMatch(/^deny /);
+    }
+    // stats and setup: relaxed mode (agentGuard.queueRules off) lets every non-config command through, as before.
+    for (const c of [
+      ...hidden('--fix').map((h) => `${R} stats comms ${h}`),
+      ...hidden('--target').map((h) => `${R} setup --dry ${h} x`),
+      `${R} stats comms --transcript a${BS}b`,
+      `${R} stats comms --days ${DL}N`,
+      `${R} setup --dry --target ${DL}HOME`,
+      `${R} setup --dry --weird`,
+    ])
+      expect(answer(c) ?? 'allowed', c).toMatch(/^deny /);
+    for (const c of [`${R} stats comms --transcript /c/t/a.jsonl --days 3`, `${R} setup --dry --claude-md local --target /c/p`])
+      expect(answer(c), c).toBeNull();
+  });
+  it('fix round 1 item 2: an escaped --by owner or override flag is denied to a queue agent', () => {
+    const cases = [
+      ...hidden('owner').map((h) => `${R} finding x --by ${h}`),
+      `${R} finding x --by=ow${BS}ner`,
+      `${R} gates --quick --for${BS}ce`,
+      `${R} gates --quick --allow-gu${BS}ard`,
+      `${R} gates --quick ${DL}${SQ}--force${SQ}`,
+      `${R} se${BS}ttings set x y`,
+    ];
+    for (const c of cases) {
+      expect(answer(c), c).toBe('deny queue-command');
+      expect(answer(c, RELAXED), `relaxed: ${c}`).toBe('deny queue-command');
+    }
+    expect(answer(`${R} finding x --by track`)).toBeNull();
+  });
   it('the deny reason lists the read-only commands', () => {
     const a = assess(`${R} merge T-1`, { ...STD, ...TRACK });
     for (const w of ['settings [--json]', 'stats', 'doctor (no --fix)', 'setup --dry']) expect(a?.reason).toContain(w);
