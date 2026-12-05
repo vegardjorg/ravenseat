@@ -65,7 +65,6 @@
 // =============================================================
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -291,26 +290,13 @@ function canHit(raw, k) {
 }
 
 /**
- * Does the project know the package? It is in package.json (all dependency fields) or has a bin in node_modules/.bin
- * (npx then does not fetch from the network). Read lazily, the first time npm/npx is actually assessed.
+ * Does the project know the package? package.json or node_modules/.bin, in the folder npx runs in: the target of a
+ * leading literal cd, else the nearest project up from the session's cwd (lib/pushGuard.js npxDir, knownPackageIn;
+ * tc1 items 6 and 7). Read lazily, the first time npm/npx is actually assessed.
  */
-function knownPackage(cwd) {
-  let names = null;
-  return (pkg) => {
-    if (!names) {
-      names = new Set();
-      try {
-        const pj = JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8'));
-        for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'])
-          for (const n of Object.keys(pj[field] || {})) names.add(n);
-      } catch {
-        // no package.json here: every package is unknown (gives "ask", never deny)
-      }
-    }
-    if (names.has(pkg)) return true;
-    const bin = path.join(cwd, 'node_modules', '.bin', pkg);
-    return [bin, `${bin}.cmd`].some((f) => fs.existsSync(f));
-  };
+function knownPackage(command, cwd) {
+  const PG = require('./lib/pushGuard.js');
+  return PG.knownPackageIn(PG.npxDir(command, cwd));
 }
 
 let input = '';
@@ -453,7 +439,7 @@ process.stdin.on('end', () => {
       agentType,
       guardedTypes,
       agentGuard,
-      knownPackage: guarded ? knownPackage(cwd) : undefined,
+      knownPackage: guarded ? knownPackage(command, cwd) : undefined,
       // guards.agentPackages (tc1): the owner's extra npx names; lib/pushGuard.js checks each name.
       agentPackages: guarded ? k.guards?.agentPackages : undefined,
       batchQuestion: () => batchQuestion(cwd, k),

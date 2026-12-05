@@ -341,6 +341,76 @@ function agentPackagesOf(list) {
   return { names: list.filter(ok), bad: list.filter((x) => !ok(x)) };
 }
 
+// ---- Where npx resolves a package (the hook's knownPackage; tc1 items 4, 6 and 7). I/O, so outside assess. ----
+
+/**
+ * The folder npx resolves local packages from, seen from dir: the nearest folder up that has a package.json, never
+ * past the git root (a folder with .git) or the drive root; dir itself when none has one. tc1 item 6: a track whose
+ * shell sits in a subfolder (plugin/scripts) got npx-unknown for vitest from the root package.json.
+ */
+function projectDir(dir) {
+  let d = path.resolve(dir);
+  for (let i = 0; i < 40; i++) {
+    if (fs.existsSync(path.join(d, 'package.json'))) return d;
+    if (fs.existsSync(path.join(d, '.git'))) break;
+    const up = path.dirname(d);
+    if (up === d) break;
+    d = up;
+  }
+  return path.resolve(dir);
+}
+
+/**
+ * Is the npm package known where npx runs (tc1 item 4)? It is in package.json (all dependency fields) or has a bin in
+ * node_modules/.bin (npx then does not fetch). Looked up in projectDir(dir), read lazily the first time it is asked.
+ * Moved from hook-push-guard.mjs so it can be tested.
+ */
+function knownPackageIn(dir) {
+  let names = null;
+  let base = null;
+  return (pkg) => {
+    if (!names) {
+      names = new Set();
+      base = projectDir(dir);
+      try {
+        const pj = JSON.parse(fs.readFileSync(path.join(base, 'package.json'), 'utf8'));
+        for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'])
+          for (const n of Object.keys(pj[field] || {})) names.add(n);
+      } catch {
+        // no package.json here: every package is unknown
+      }
+    }
+    if (names.has(pkg)) return true;
+    const bin = path.join(base, 'node_modules', '.bin', pkg);
+    return [bin, `${bin}.cmd`].some((f) => fs.existsSync(f));
+  };
+}
+
+// A leading literal cd: `cd <abs>`, `cd "<abs>"`, `Set-Location`/`sl`/`Push-Location`/`pushd`, then `&&` or `;`.
+const LEADING_CD = /^\s*(?:cd|set-location|sl|push-location|pushd)\s+(?:"([^"]*)"|'([^']*)'|([^\s;&|"'`]+))\s*(?:&&|;)/i;
+const CD_WORD = /(^|[\s;&|(])(cd|set-location|sl|push-location|pushd|popd|pop-location)(?=\s|;|&|$)/i;
+
+/**
+ * The folder npx runs in for this command (tc1 item 7): the target of a leading literal cd, else cwd. The hook's cwd is
+ * the session's, but `cd <tc1> && npx eslint` resolves eslint in <tc1>. Fails closed to cwd: a path with a variable,
+ * `~`, a glob, `$( )` or backticks, a relative path, a folder that does not exist, or any further cd word in the line.
+ * A Git Bash drive path (/c/x) is read as C:/x on Windows.
+ */
+function npxDir(command, cwd) {
+  const m = LEADING_CD.exec(String(command ?? ''));
+  if (!m) return cwd;
+  let p = m[1] ?? m[2] ?? m[3] ?? '';
+  if (!p || /[$~*?`[\]{}()]/.test(p)) return cwd;
+  if (CD_WORD.test(String(command).slice(m[0].length))) return cwd;
+  if (process.platform === 'win32' && /^\/[a-z]\//i.test(p)) p = `${p[1].toUpperCase()}:${p.slice(2)}`;
+  if (!path.isAbsolute(p) || (process.platform === 'win32' && !/^[A-Za-z]:[\\/]/.test(p))) return cwd;
+  try {
+    return fs.statSync(p).isDirectory() ? path.resolve(p) : cwd;
+  } catch {
+    return cwd;
+  }
+}
+
 /** The packages an npm install/npx command will fetch that are not known (extra: guards.agentPackages names). */
 function unknownPackages(t, i0, knownPackage, extra = []) {
   const word = commandWord(t[i0]);
@@ -1100,6 +1170,8 @@ function readEnvironment(rotate, environmentFile) {
 module.exports = {
   agentPackagesOf,
   assess,
+  knownPackageIn,
+  npxDir,
   // The pattern match of push.allowBranches, for cli/ghWrite.mjs (`ravenseat pr` checks its batch branch the same way).
   allowedBranch,
   AGENT_PUSH_REASON,
