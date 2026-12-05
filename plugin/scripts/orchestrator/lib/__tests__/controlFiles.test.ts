@@ -151,6 +151,22 @@ describe('controlShellReason: a shell line that writes a control file', () => {
       expect(CF.controlShellReason(c, ctx)?.rule, c).toBe('control-file');
   });
 
+  // FR-6: a deny of a shell line names the way out (the guard cannot read a heredoc or inline code).
+  it('every shell deny reason names the way out', () => {
+    const md = fw(m('CLAUDE.md'));
+    const H = 'EO' + 'F';
+    const way = 'use the Edit or Write tool, or a script file in your scratchpad';
+    expect(CF.SHELL_WAY_OUT).toContain(way);
+    for (const c of [`echo x > ${md}`, `cat > ${md} <<'${H}'\nx\n${H}`, `node -e "require('fs').writeFileSync('${md}', 'x')"`]) {
+      const r = CF.controlShellReason(c, ctx);
+      expect(r?.rule, c).toBe('control-file');
+      expect(r?.reason, c).toContain(way);
+      expect(r?.reason, c).toMatch(/report/);
+    }
+    for (const c of ['git config core.hooksPath x', 'git remote add x https://x'])
+      expect(CF.controlShellReason(c, ctx)?.reason, c).toMatch(/report: the owner decides/);
+  });
+
   it('git config and git remote that write the shared config are denied; reading is free', () => {
     for (const c of ['git config remote.origin.url https://x', 'git config --global user.name x', 'git remote set-url origin x', 'git config --unset core.bare'])
       expect(CF.controlShellReason(c, ctx)?.kind, c).toBe('.git/config');

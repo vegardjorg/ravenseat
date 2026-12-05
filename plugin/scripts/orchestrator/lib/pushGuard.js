@@ -1219,7 +1219,10 @@ function assess(command, context = {}) {
     } else if (agentRules && queueShaped(command) && (!unread.every((x) => SCRIPT_OR_CODE.test(x)) || OVERRIDE_SHAPED.test(command)))
       findings.push({
         decision: 'deny', rule: 'unread-queue',
-        reason: `The push guard cannot read this command (${why}) and it calls the queue CLI. Run ravenseat directly; allowed for queue agents: ${AGENT_QUEUE_LIST}.`,
+        // FR-6: the way out for a heredoc or inline script that only names the CLI (lib/controlFiles.js SHELL_WAY_OUT).
+        reason:
+          `The push guard cannot read this command (${why}) and it calls the queue CLI. Run ${NAMES.CLI_NAME} directly; allowed for queue agents: ${AGENT_QUEUE_LIST}. ` +
+          require('./controlFiles.js').SHELL_WAY_OUT,
       });
     // guards.unreadCommand: a program that is only known at run time, with no push word left in the line
     // (`$x$y $p$q origin b`), is denied for a queue agent ('agents', the default by the owner's decision of 02.12.2026)

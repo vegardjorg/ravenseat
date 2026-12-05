@@ -1595,6 +1595,12 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     for (const c of [`${R} settings set guards.unreadCommand off`, `${R} doctor --fix`])
       expect(answer(c, RELAXED), c).toBe('deny queue-command');
   });
+  it('FR-6: the unread-queue deny names the way out', () => {
+    const a = assess(`$P ${R} show; ${R} show`, { ...STD, ...TRACK });
+    expect(`${a?.decision} ${a?.rule}`).toBe('deny unread-queue');
+    expect(a?.reason).toContain('use the Edit or Write tool, or a script file in your scratchpad');
+    expect(a?.reason).toContain(`Run ${R} directly`);
+  });
   it('the deny reason lists the read-only commands', () => {
     const a = assess(`${R} merge T-1`, { ...STD, ...TRACK });
     for (const w of ['settings [--json]', 'stats', 'doctor (no --fix)', 'setup --dry']) expect(a?.reason).toContain(w);

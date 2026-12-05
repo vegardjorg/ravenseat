@@ -102,6 +102,16 @@ function shown(file, mainTree, platform = process.platform) {
   return PK.shown(file, mainTree, { platform });
 }
 
+/**
+ * FR-6 (04.12-05.12): the way out a shell deny names. Agents wrote their own files (a findings.md, a script) with a
+ * heredoc, `python -c` or `node -e` whose text named a guarded file; the guard cannot read such code and fails closed,
+ * which is right, but the reason named only the rule. Used by the control-file rule here, unread-queue
+ * (lib/pushGuard.js) and the state-file deny of hook-push-guard.mjs. Text only, so no setting.
+ */
+const SHELL_WAY_OUT =
+  'If the line only writes a file of your own (a heredoc, `python -c`, `node -e`) whose text names this, use the Edit ' +
+  'or Write tool, or a script file in your scratchpad.';
+
 const denial = (kind, name) =>
   `${name} is ${WHAT[kind]} in the main tree, a control file a queue agent never writes (not with the file tools, not ` +
   'with the shell). Change your own worktree\'s copy if the task owns it, or put what should change in your report: ' +
@@ -246,12 +256,12 @@ function controlShellReason(command, { cwd, mainTree, scriptsDir = null, configF
     // A redirection whose target is a control file: a write whatever the command is.
     for (const r of form.matchAll(REDIRECT)) {
       const hit = kindOf(r[1]);
-      if (hit) return { reason: `push-guard: ${denial(hit.kind, hit.name)}`, rule: 'control-file', kind: hit.kind };
+      if (hit) return { reason: `push-guard: ${denial(hit.kind, hit.name)} ${SHELL_WAY_OUT}`, rule: 'control-file', kind: hit.kind };
     }
     if (!WRITES.test(form) || readsOnly) continue;
     for (const w of words) {
       const hit = kindOf(w);
-      if (hit) return { reason: `push-guard: ${denial(hit.kind, hit.name)}`, rule: 'control-file', kind: hit.kind };
+      if (hit) return { reason: `push-guard: ${denial(hit.kind, hit.name)} ${SHELL_WAY_OUT}`, rule: 'control-file', kind: hit.kind };
     }
   }
   return null;
@@ -436,6 +446,7 @@ module.exports = {
   KIND,
   SCRIPTS_KEY,
   MAX_FILES,
+  SHELL_WAY_OUT,
   controlKind,
   assessControlWrite,
   controlShellReason,
