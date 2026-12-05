@@ -212,7 +212,7 @@ const STANDARD = Object.freeze({
   // so the push guard's reading of push.mode does not change.
   // heldLine (IN-20 FL-4): in mode owner, merge and the pulse print "N commits held on <base>, not pushed" once per
   // new tip. A line, never a question; it stops nothing and costs no tokens beyond it, so it is on.
-  push: { mode: 'owner', minTasks: 10, warnTasks: 50, maxAgeHours: null, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, controlsWarning: true, ownerAsk: true, allowBranches: [], pr: 'off', irreversible: 'deny', unreadAsk: 'ask', fullGateAsk: true, heldLine: true },
+  push: { mode: 'owner', minTasks: 10, warnTasks: 50, maxAgeHours: null, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, controlsWarning: true, ownerAsk: true, allowBranches: [], pr: 'off', irreversible: 'deny', unreadAsk: 'ask', fullGateAsk: true, verdictAsk: true, tagAsk: false, heldLine: true },
   // The branch that goes live (production). null = unknown. `ravenseat doctor` warns when it is the same as baseBranch: every
   // batch push would then go straight to production. Nothing else reads it yet.
   productionBranch: null,

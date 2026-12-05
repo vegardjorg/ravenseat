@@ -806,12 +806,45 @@ function commandList(command, depth = 0, opts = {}) {
       readings.push(readCommands(p.includes('`') ? powershellEscapes(p) : p, depth, false, ps, rc));
     }
   // readings (gh1 fix round 1): each reading's commands on their own, so the push guard can ask whether one reading saw
-  // every call the line starts (lib/pushGuard.js lostCalls).
+  // every call the line starts (lib/pushGuard.js lostCalls). all: every reading's commands one after the other, one
+  // entry per reading, for the rules that read the order (lib/pushGuard.js: a cd before a queue call, a loop header
+  // before its command). commands (pcv item 3): the same command at the same place is listed once (onePerPlace).
   return {
-    commands: readings.flatMap((r) => r.commands),
+    commands: onePerPlace(readings.map((r) => r.commands)),
     unsure: readings.flatMap((r) => r.unsure),
-    readings: readings.map((r) => r.commands),
+    readings: readings.map((r) => r.all),
+    all: readings.flatMap((r) => r.all),
   };
+}
+
+/** A command's identity across the readings of one line: its words, where the command word is, and how it was read. */
+const placeKey = (c) => JSON.stringify([c.t, c.i0, Boolean(c.afterPipe), c.opaque ?? null, Boolean(c.built), Boolean(c.nested)]);
+
+/**
+ * pcv item 3 (gh1 follow-up): the readings of one line as one list, with a command seen by several readings listed
+ * once. The readings take the same text apart in the same order, so the n-th time a reading sees a command (the same
+ * words, read the same way) is the n-th time another reading sees it: the same place in the line. An entry is dropped
+ * only when an earlier reading already listed that command that many times, so `cat > a.md <<'EOF'` (seen by the raw
+ * and the heredoc-stripped reading) is one entry and `cat a; cat a` stays two. A command only one reading sees, or
+ * sees with other words, stays. The answer for every entry is the same as before: only exact copies go.
+ * @param {object[][]} lists the commands of each reading, in reading order
+ */
+function onePerPlace(lists) {
+  const listed = new Map();
+  const out = [];
+  for (const list of lists) {
+    const seen = new Map();
+    for (const c of list) {
+      const key = placeKey(c);
+      const n = (seen.get(key) ?? 0) + 1;
+      seen.set(key, n);
+      if (n > (listed.get(key) ?? 0)) {
+        listed.set(key, n);
+        out.push(c);
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -1147,7 +1180,8 @@ function powershellEscapes(s) {
 
 /** One reading of commandList, with or without backslash escapes. */
 function readCommands(command, depth, escapes, ps = false, rc = {}) {
-  const out = { commands: [], unsure: [] };
+  // commands: a nested text's commands once per place (commandList onePerPlace); all: one entry per reading.
+  const out = { commands: [], unsure: [], all: [] };
   const root = rc.root ?? command;
   if (hasBraceList(withoutWrittenHeredocs(command), escapes)) out.unsure.push('a brace list the shell expands');
   // pg3 fix round 1 (M6): a type cast to the Process class (`([type]'Diagnostics.Process')::Start(…)`) is cut apart by
@@ -1162,8 +1196,9 @@ function readCommands(command, depth, escapes, ps = false, rc = {}) {
       return;
     }
     const r = commandList(text, depth + 1, { powershell: ps && keepPs, root, fresh });
-    if (!top) for (const c of r.commands) c.nested = true;
+    if (!top) for (const c of r.all) c.nested = true;
     out.commands.push(...r.commands);
+    out.all.push(...r.all);
     out.unsure.push(...r.unsure);
   };
   const lifted = liftSubstitutions(withoutWrittenHeredocs(command), escapes);
@@ -1241,7 +1276,7 @@ function readCommands(command, depth, escapes, ps = false, rc = {}) {
     const pipedCode =
       !inner?.opaque && seg.afterPipe && CODE_FROM_STDIN.has(word) && t.slice(i0 + 1).every((x) => x === '-' || x.startsWith('-'));
     // built: the command word is only known at run time (a variable or substitution in it), see isBuiltWord.
-    out.commands.push({
+    const entry = {
       t,
       i0,
       word,
@@ -1256,7 +1291,9 @@ function readCommands(command, depth, escapes, ps = false, rc = {}) {
               ? `a pipe into ${t[i0]} runs its input as code`
               : null),
       built: isBuiltWord(t[i0]),
-    });
+    };
+    out.commands.push(entry);
+    out.all.push(entry);
   }
   return out;
 }

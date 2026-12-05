@@ -11,7 +11,9 @@ import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { agentPackagesOf, assess, isCommand, isGuardedAgent, isTrackAgent, knownPackageIn, npxDir, readEnvironment, segments } from '../pushGuard';
+import { agentPackagesOf, assess, isCommand, isGuardedAgent, isTrackAgent, knownPackageIn, npxDir, pushVerdictReason, readEnvironment, segments } from '../pushGuard';
+import { forMode } from '../approvalAsk';
+import * as PB from '../pushBatch';
 
 const PG = { knownPackageIn, npxDir };
 
@@ -1706,5 +1708,210 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
       for (const ctx of [TRACK, PSX, RELAXED]) expect(answer(c, ctx) ?? 'allowed', c).toBe('deny queue-command');
     for (const c of [`node /c/r/plugin/scripts/orchestrator/gates.mjs --quick`, `node /c/r/gates.mjs --precheck ${q('(x)')}`])
       expect(answer(c), c).toBeNull();
+  });
+});
+
+describe('PCV (FR-20, FEEDBACK #81): the push guard follows push-check', () => {
+  const batch = { tasks: ['A'], taskCount: 1, commits: 3, firstParent: 2, tip: 'bfc09452104e65fa6fac279652a45661916be6ed', oldestAt: null };
+  const setup = PB.pushSetup({});
+  const verdictOf = (fullGate: string, blocked: string[] = []) => PB.batchVerdict({ batch, setup, fullGate, blocked });
+  const reason = (v: ReturnType<typeof verdictOf> | null, why: string | null = null) =>
+    pushVerdictReason({ verdict: v, tip: batch.tip, base: 'main', cli: 'ravenseat', why });
+  it("BLOCKED from push-check's own function gives the reason with the push-check command", () => {
+    const r = reason(verdictOf('red'));
+    expect(r).toMatch(/push-check says BLOCKED for main at bfc0945/);
+    expect(r).toContain('the full gate is red at bfc0945');
+    expect(r).toContain('`ravenseat push-check`');
+    expect(reason(verdictOf('green', ['origin/main has 1 commit(s) not in main']))).toContain('origin/main has 1 commit(s) not in main');
+  });
+  it('no verdict for the tip gives a reason too; READY, LARGE, NOT YET and NOTHING give none', () => {
+    expect(reason(null, 'git could not read origin/main..main')).toMatch(/no verdict for main.*git could not read/);
+    expect(reason(verdictOf('green'))).toBeNull(); // NOT_YET: the batch question asks that, not this rule
+    expect(reason(PB.batchVerdict({ batch, setup: { ...setup, minTasks: 0 }, fullGate: 'green' }))).toBeNull();
+    expect(reason(PB.batchVerdict({ batch, setup: { ...setup, warnTasks: 1 }, fullGate: 'off' }))).toBeNull();
+    expect(reason(PB.batchVerdict({ batch: { ...batch, firstParent: 0 }, setup, fullGate: 'red' }))).toBeNull();
+  });
+  const blocked = () => 'push-check says BLOCKED for main at bfc0945: the full gate is red at bfc0945.';
+  it('the main session gets an approval ask, also through a && chain (#81)', () => {
+    for (const c of [
+      'git push origin main',
+      'ravenseat gates --full && ravenseat push-check && git push origin main',
+      'git -C /c/r push origin HEAD:main',
+    ]) {
+      const a = assess(c, { ...STD, branch: 'main', pushVerdict: blocked });
+      expect(a?.decision, c).toBe('ask');
+      expect(a?.rule, c).toBe('push-verdict');
+      expect(a?.approval, c).toBe(true);
+      expect(a?.reason, c).toContain('BLOCKED');
+    }
+  });
+  it('joins the other base push questions in one dialog, and a green verdict passes as today', () => {
+    const a = assess('git push origin main', { ...STD, pushVerdict: blocked, secretQuestion: () => 'Possible secret: a.ts:1.' });
+    expect(a?.decision).toBe('ask');
+    expect(a?.rule).toBe('push-verdict');
+    expect(a?.reason).toContain('Possible secret: a.ts:1.');
+    expect(assess('git push origin main', { ...STD, pushVerdict: () => null })).toBeNull();
+  });
+  it('an agent that may push the base is denied; a queue agent stays denied by its own rule', () => {
+    const other = { agentType: 'general-purpose', agentGuard: { enabled: false }, pushVerdict: blocked };
+    const a = assess('git push origin main', { ...STD, ...other });
+    expect(a?.decision).toBe('deny');
+    expect(a?.rule).toBe('push-verdict');
+    expect(assess('git push origin main', { ...STD, ...other, pushVerdict: () => null })).toBeNull();
+    expect(assess('git push origin main', { ...STD, agentType: 'track', pushVerdict: blocked })?.rule).toBe('agent-push');
+  });
+  it('dontAsk and bypassPermissions turn the ask into a deny with the way out', () => {
+    const a = assess('git push origin main', { ...STD, pushVerdict: blocked });
+    for (const mode of ['dontAsk', 'bypassPermissions']) {
+      const f = forMode(a, mode);
+      expect(f.decision).toBe('deny');
+      expect(f.reason).toMatch(/your own terminal/);
+    }
+    expect(forMode(a, 'default').decision).toBe('ask');
+  });
+  it('a deny of the push wins and the verdict is not read', () => {
+    let read = 0;
+    const count = () => {
+      read++;
+      return blocked();
+    };
+    expect(decision('git push --force origin main', { pushVerdict: count })).toBe('deny');
+    expect(decision('git push origin main', { pushVerdict: count, trackingDeny: () => 'private file' })).toBe('deny');
+    expect(read).toBe(0);
+  });
+});
+
+describe('FR-19: a tag whose commit is already on the remote base asks in the main session', () => {
+  const asked: string[] = [];
+  const onBase = (name: string) => {
+    asked.push(name);
+    return name === 'v0.22.0' ? '9909e7e' : null;
+  };
+  const tag = { tagOnBase: onBase, tagAsk: true };
+  it('asks (an approval, the message says it is a tag) for each plain form of the tag push', () => {
+    for (const c of ['git push origin v0.22.0', 'git push origin refs/tags/v0.22.0', 'git push origin tag v0.22.0', 'git push -u origin v0.22.0']) {
+      const a = assess(c, { ...STD, ...tag });
+      expect(a?.decision, c).toBe('ask');
+      expect(a?.rule, c).toBe('push-tag');
+      expect(a?.approval, c).toBe(true);
+      expect(a?.reason, c).toMatch(/tag v0\.22\.0/);
+      expect(a?.reason, c).toContain('9909e7e');
+    }
+    expect(asked.every((n) => n === 'v0.22.0')).toBe(true);
+  });
+  it('a tag on a commit not on the remote base, or not a tag at all, keeps the deny', () => {
+    expect(assess('git push origin v0.23.0', { ...STD, ...tag })?.rule).toBe('push-branch');
+    expect(assess('git push origin other', { ...STD, ...tag })?.rule).toBe('push-branch');
+    expect(decision('git push origin v0.22.0')).toBe('deny'); // no git reading: today's answer
+  });
+  it('--tags, --follow-tags, a forced or deleted tag, another source and a mixed push keep their answer', () => {
+    expect(decision('git push --tags origin', { ...tag, branch: 'main' })).toBe('deny');
+    expect(decision('git push --follow-tags origin main', tag)).toBe('deny');
+    expect(decision('git push origin +v0.22.0', tag)).toBe('deny');
+    expect(decision('git push --force origin v0.22.0', tag)).toBe('deny');
+    expect(decision('git push origin :v0.22.0', tag)).toBe('deny');
+    expect(decision('git push origin --delete v0.22.0', tag)).toBe('deny');
+    expect(decision('git push origin HEAD:v0.22.0', { ...tag, branch: 'main' })).toBe('deny');
+    expect(decision('git push origin abc123:refs/tags/v0.22.0', tag)).toBe('deny');
+    expect(decision('git push origin v0.22.0 other', tag)).toBe('deny');
+  });
+  it('agents stay denied', () => {
+    expect(assess('git push origin v0.22.0', { ...STD, ...tag, agentType: 'track' })?.decision).toBe('deny');
+    expect(assess('git push origin v0.22.0', { ...STD, ...tag, agentType: 'general-purpose', agentGuard: { enabled: false } })?.rule).toBe('push-branch');
+  });
+  it('push.tagAsk false keeps the deny; dontAsk turns the ask into a deny', () => {
+    expect(assess('git push origin v0.22.0', { ...STD, ...tag, tagAsk: false })?.rule).toBe('push-branch');
+    expect(forMode(assess('git push origin v0.22.0', { ...STD, ...tag }), 'dontAsk').decision).toBe('deny');
+  });
+  it('a tag pushed with the base joins the base push questions', () => {
+    const a = assess('git push origin main v0.22.0', { ...STD, ...tag, batchQuestion: () => '4 of 10 merged tasks; push anyway?' });
+    expect(a?.decision).toBe('ask');
+    expect(a?.reason).toContain('4 of 10');
+    expect(a?.reason).toMatch(/tag v0\.22\.0/);
+  });
+});
+
+describe('pcv fix round 1: what the push sends and what the line does before it', () => {
+  type Info = { sources: string[]; movesRef: string | null };
+  const seen = (c: string, ctx: object = {}) => {
+    const got: Info[] = [];
+    assess(c, { ...STD, branch: 'feat', ...ctx, pushVerdict: (i: Info) => (got.push(i), null) });
+    return got[0] ?? null;
+  };
+  it('M1: the verdict gets the source of every refspec that targets the base', () => {
+    expect(seen('git push origin main')?.sources).toEqual(['main']);
+    expect(seen('git push origin HEAD:main')?.sources).toEqual(['HEAD']);
+    expect(seen('git push origin feat:main')?.sources).toEqual(['feat']);
+    expect(seen('git push origin refs/tags/x:refs/heads/main')?.sources).toEqual(['refs/tags/x']);
+    expect(seen('git push', { branch: 'main' })?.sources).toEqual(['HEAD']);
+    expect(seen('git push origin main && git push origin HEAD:main')?.sources).toEqual(['main', 'HEAD']);
+  });
+  it('M2: a git command that moves a ref, or a queue merge, in the same line is named', () => {
+    const lines: Record<string, string> = {
+      'git commit --allow-empty -m x && git push origin main': 'git commit',
+      'git commit --amend --no-edit; git push origin main': 'git commit',
+      'git merge feat && git push origin main': 'git merge',
+      'git rebase feat && git push origin main': 'git rebase',
+      'git reset --hard feat && git push origin main': 'git reset',
+      'git pull && git push origin main': 'git pull',
+      'git am x.patch && git push origin main': 'git am',
+      'git cherry-pick abc && git push origin main': 'git cherry-pick',
+      'git update-ref refs/heads/main abc && git push origin main': 'git update-ref',
+      'git revert abc && git push origin main': 'git revert',
+      'git branch -f main abc && git push origin main': 'git branch',
+      'git checkout -B main abc && git push origin main': 'git checkout',
+      'ravenseat merge A-1 && git push origin main': 'ravenseat merge',
+    };
+    for (const [c, word] of Object.entries(lines)) expect(seen(c)?.movesRef, c).toBe(word);
+    for (const c of ['git status && git push origin main', 'git fetch && git push origin main', 'git log -1 && git push origin main', 'git branch -a; git push origin main'])
+      expect(seen(c)?.movesRef, c).toBeNull();
+  });
+  it('L4: only v1, tag v1 and refs/tags/v1[:refs/tags/v1] are read as a tag; v1:v1 keeps the deny', () => {
+    const tag = { tagOnBase: () => '9909e7e', tagAsk: true };
+    for (const c of ['git push origin v1', 'git push origin tag v1', 'git push origin refs/tags/v1', 'git push origin refs/tags/v1:refs/tags/v1'])
+      expect(assess(c, { ...STD, ...tag })?.rule, c).toBe('push-tag');
+    for (const c of ['git push origin v1:v1', 'git push origin v1:refs/tags/v1', 'git push origin refs/tags/v1:v1'])
+      expect(assess(c, { ...STD, ...tag })?.rule, c).toBe('push-branch');
+  });
+  it('L5: push.tagAsk is off unless exactly true', () => {
+    expect(assess('git push origin v1', { ...STD, tagOnBase: () => '9909e7e' })?.rule).toBe('push-branch');
+  });
+});
+
+describe('pcv fix round 2: the source by name, and an agent pushes the base alone', () => {
+  type Info = { otherSource: string | null; runsFirst: string | null };
+  const seen = (c: string, ctx: object = {}) => {
+    const got: Info[] = [];
+    assess(c, { ...STD, branch: 'feat', ...ctx, pushVerdict: (i: Info) => (got.push(i), null) });
+    return got[0] ?? null;
+  };
+  const agent = { agentType: 'general-purpose', agentGuard: { enabled: false } };
+  it('M: only <base>, refs/heads/<base>, or HEAD/@/empty on the base branch is the base', () => {
+    for (const c of ['git push origin main', 'git push origin refs/heads/main', 'git push origin main:main', 'git push origin refs/heads/main:refs/heads/main'])
+      expect(seen(c)?.otherSource, c).toBeNull();
+    for (const c of ['git push', 'git push origin HEAD', 'git push origin HEAD:main', 'git push origin @:main'])
+      expect(seen(c, { branch: 'main' })?.otherSource, c).toBeNull();
+    const other: Record<string, string> = {
+      'git push origin x:main': 'x',
+      'git push origin refs/x:refs/heads/main': 'refs/x',
+      'git push origin refs/tags/main:main': 'refs/tags/main',
+      'git push origin HEAD:main': 'HEAD',
+      'git push origin @:main': '@',
+      'git push origin main~0:main': 'main~0',
+    };
+    for (const [c, src] of Object.entries(other)) expect(seen(c)?.otherSource, c).toBe(src);
+  });
+  it('L: for an agent, any command before the base push that is not a read names it; the main session keeps the ref rule', () => {
+    const runs: Record<string, string> = {
+      'npm run release && git push origin main': 'npm',
+      'cd .. && git push origin main': 'cd',
+      './release.sh; git push origin main': './release.sh',
+      'git commit -m x && git push origin main': 'git commit',
+    };
+    for (const [c, w] of Object.entries(runs)) expect(seen(c, agent)?.runsFirst, c).toBe(w);
+    for (const c of ['git push origin main', 'git status && git push origin main', 'git log -1; git push origin main', 'ravenseat push-check && git push origin main', 'git push origin main && npm run x'])
+      expect(seen(c, agent)?.runsFirst, c).toBeNull();
+    expect(seen('npm run release && git push origin main')?.runsFirst).toBeNull();
+    expect(assess('npm run release && git push origin main', { ...STD, ...agent, pushVerdict: (i: Info) => (i.runsFirst ? 'no verdict.' : null) })?.decision).toBe('deny');
   });
 });

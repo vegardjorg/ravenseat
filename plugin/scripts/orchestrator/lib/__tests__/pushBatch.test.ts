@@ -329,8 +329,17 @@ describe('the push guard hook', () => {
     expect(p.hook('git push origin main')).toBeNull();
     p.markHealth();
     const h = p.hook('git push origin main');
+    const at = p.g(['rev-parse', 'main']).slice(0, 7);
     expect(h.permissionDecision).toBe('ask');
-    expect(h.permissionDecisionReason).toBe(`push-guard: base is red at ${p.g(['rev-parse', 'main']).slice(0, 7)}; push anyway?`);
+    // PCV: push-check's verdict for the tip is BLOCKED, and its reason holds the red base (no second question).
+    expect(h.permissionDecisionReason).toBe(
+      `push-guard: push-check says BLOCKED for main at ${at}: base is red at ${at}. Run \`ravenseat push-check\` to see it; push when it says READY or LARGE. Say yes only if you mean to push past it.`,
+    );
+    // push.verdictAsk false: the batch question as before.
+    const off = project({ minTasks: 0, verdictAsk: false }, { red: true });
+    off.queueMerge('A-1');
+    off.markHealth();
+    expect(off.hook('git push origin main').permissionDecisionReason).toBe(`push-guard: base is red at ${off.g(['rev-parse', 'main']).slice(0, 7)}; push anyway?`);
   }, 60_000);
   it('asks when the tip has no green full gate from ravenseat; a forged time log row or another sha does not count', () => {
     const FULL = 'node -e "process.exit(0)"';
@@ -350,7 +359,7 @@ describe('the push guard hook', () => {
     const h = ask();
     expect(h?.permissionDecision).toBe('ask');
     expect(h.permissionDecisionReason).toBe(
-      `push-guard: no green full gate recorded on ${tip.slice(0, 7)} (run ravenseat gates --full in the main checkout, on the tip, with no uncommitted changes); push anyway?`,
+      `push-guard: push-check says BLOCKED for main at ${tip.slice(0, 7)}: no green full gate recorded on ${tip.slice(0, 7)} (run ravenseat gates --full in the main checkout, on the tip, with no uncommitted changes). Run \`ravenseat push-check\` to see it; push when it says READY or LARGE. Say yes only if you mean to push past it.`,
     );
     // The orchestrator's own full gate in the main checkout records the evidence: no question any more.
     expect(p.gates(['--full']).status).toBe(0);
@@ -371,6 +380,87 @@ describe('the push guard hook', () => {
     // The orchestrator (no agent_type) may run the gates with --evidence.
     expect(decision('node scripts/orchestrator/gates.mjs --quick --evidence')).toBeNull();
   }, 60_000);
+  it('PCV: asks when push-check says BLOCKED (the remote is ahead); an agent that reaches the push is denied', () => {
+    const p = project({ minTasks: 0 }, { extra: { agentGuard: { enabled: false } } });
+    p.commit('x.txt', 'chore: x');
+    p.g(['push', '-q', 'origin', 'main']);
+    p.g(['reset', '-q', '--hard', 'HEAD~1']);
+    p.queueMerge('A-1');
+    expect(p.pushCheck().out).toContain('Verdict: BLOCKED (origin/main has 1 commit(s) not in main)');
+    const h = p.hook('git push origin main');
+    expect(h?.permissionDecision).toBe('ask');
+    expect(h.permissionDecisionReason).toContain('push-check says BLOCKED for main at');
+    expect(h.permissionDecisionReason).toContain('origin/main has 1 commit(s) not in main');
+    // dontAsk: no one sees the question, so it is a deny with the way out.
+    expect(p.hook('git push origin main', { permission_mode: 'dontAsk' })?.permissionDecision).toBe('deny');
+    expect(p.hook('git push origin main', { agent_type: 'general-purpose', agent_id: 'a1' })?.permissionDecision).toBe('deny');
+    // Merged in: READY, no question.
+    p.g(['merge', '-q', '--no-edit', 'origin/main']);
+    expect(p.hook('git push origin main')).toBeNull();
+  }, 90_000);
+  it('pcv fix round 1: another source, a ref moved earlier in the line, or an agent without the tracking ref get no verdict', () => {
+    const p = project({ minTasks: 0 }, { extra: { agentGuard: { enabled: false } } });
+    p.queueMerge('A-1');
+    expect(p.hook('git push origin main')).toBeNull();
+    // M1: the verdict is for main; a push that sends another commit to main has none.
+    p.g(['checkout', '-q', '-b', 'feat']);
+    p.commit('z.txt', 'chore: z');
+    for (const c of ['git push origin feat:main', 'git push origin HEAD:main', 'git push origin refs/heads/feat:refs/heads/main']) {
+      const h = p.hook(c);
+      expect(h?.permissionDecision, c).toBe('ask');
+      expect(h.permissionDecisionReason, c).toContain('push-check has no verdict for main');
+    }
+    expect(p.hook('git push origin feat:main', { agent_type: 'general-purpose', agent_id: 'a1' })?.permissionDecision).toBe('deny');
+    expect(p.hook('git push origin main')).toBeNull();
+    p.g(['checkout', '-q', 'main']);
+    // M2: a commit (or any ref move) earlier in the same line ships a tip push-check never read.
+    const m = p.hook('git commit --allow-empty -m x && git push origin main');
+    expect(m?.permissionDecision).toBe('ask');
+    expect(m.permissionDecisionReason).toContain('`git commit` earlier in the same line');
+    expect(p.hook('git status && git push origin main')).toBeNull();
+    // M3: the first-push skip is the main session's; an agent that removed the tracking ref is denied.
+    p.g(['update-ref', '-d', 'refs/remotes/origin/main']);
+    expect(p.hook('git push origin main')).toBeNull();
+    const a = p.hook('git push origin main', { agent_type: 'general-purpose', agent_id: 'a1' });
+    expect(a?.permissionDecision).toBe('deny');
+    expect(a.permissionDecisionReason).toContain('no origin/main tracking ref');
+  }, 90_000);
+  it('pcv fix round 2: a source is the base by name only; an agent pushes the base alone or after reads', () => {
+    const p = project({ minTasks: 0 }, { extra: { agentGuard: { enabled: false } } });
+    p.queueMerge('A-1');
+    const green = p.g(['rev-parse', 'main']).trim();
+    // refs/x on main's tip, branch x on a commit push-check never read: git push sends refs/heads/x.
+    p.g(['checkout', '-q', '-b', 'x']);
+    p.commit('w.txt', 'chore: w');
+    p.g(['checkout', '-q', 'main']);
+    p.g(['update-ref', 'refs/x', green]);
+    const h = p.hook('git push origin x:main');
+    expect(h?.permissionDecision).toBe('ask');
+    expect(h.permissionDecisionReason).toContain('the push sends x');
+    expect(p.hook('git push origin HEAD:main')).toBeNull();
+    expect(p.hook('git push origin refs/heads/main')).toBeNull();
+    const agent = { agent_type: 'general-purpose', agent_id: 'a1' };
+    expect(p.hook('git push origin main', agent)).toBeNull();
+    expect(p.hook('git status && git push origin main', agent)).toBeNull();
+    const r = p.hook('npm run release && git push origin main', agent);
+    expect(r?.permissionDecision).toBe('deny');
+    expect(r.permissionDecisionReason).toContain('`npm` runs earlier in the same line');
+    // The main session keeps the ref rule only: a script before the push is the owner's call.
+    expect(p.hook('npm run release && git push origin main')).toBeNull();
+  }, 90_000);
+  it('FR-19: a tag on a commit the remote base has asks; on an unpushed commit, or as a branch name too, it is denied', () => {
+    const p = project({ minTasks: 0, tagAsk: true });
+    p.g(['tag', 'v1']);
+    const h = p.hook('git push origin v1');
+    expect(h?.permissionDecision).toBe('ask');
+    expect(h.permissionDecisionReason).toContain('tag v1');
+    expect(p.hook('git push origin v1', { agent_type: 'track', agent_id: 'a1' })?.permissionDecision).toBe('deny');
+    p.commit('y.txt', 'chore: y');
+    p.g(['tag', 'v2']);
+    expect(p.hook('git push origin v2')?.permissionDecision).toBe('deny');
+    p.g(['branch', 'v1']);
+    expect(p.hook('git push origin v1')?.permissionDecision).toBe('deny');
+  }, 90_000);
   it('nothing to push, or no remote ref: no question (fails open)', () => {
     const p = project({ minTasks: 5 });
     expect(p.hook('git push origin main')).toBeNull();

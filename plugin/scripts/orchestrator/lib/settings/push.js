@@ -13,7 +13,7 @@
 // =============================================================
 'use strict';
 
-const { row, BASIC, offWeakens, rankWeakens } = require('./rowKit.js');
+const { row, BASIC, offWeakens, onWeakens, rankWeakens } = require('./rowKit.js');
 
 /** The rows of this area, in the order they are shown. */
 const ROWS = Object.freeze([
@@ -109,6 +109,31 @@ const ROWS = Object.freeze([
       protects: 'Pushing a tip the full gate never passed on, so CI is the first to find it red.',
       whyNot: 'The quick gates are a subset: what only the full gate checks goes out unchecked.',
       changes: 'Pushes go out without the full gate question. Doctor will report it.',
+    }),
+  // PCV (FR-20, FEEDBACK #81). Friction: one question per plain push of the base while push-check says BLOCKED for the
+  // tip (or the guard cannot read its verdict), and a deny for an agent that reaches such a push. Default on: push-check
+  // already says never push on BLOCKED, the guard only makes that hold at the push itself; in push mode owner the push
+  // asks anyway (push.ownerAsk), so the reason joins that dialog. A first push and an empty batch never ask.
+  row('push.verdictAsk', 'push', 'onoff', 'Ask on push while push-check says BLOCKED',
+    'A plain push of the base asks first (an agent is denied) when push-check says BLOCKED for the tip, or the guard ' +
+    'cannot read its verdict. Off: no such question; the other push questions stay.', {
+      weakens: offWeakens,
+      protects: 'A push that push-check has blocked (a red base or full gate, the remote ahead, commits outside the queue).',
+      whyNot: 'push-check is only read when someone runs it; a push right after a BLOCKED verdict would go out unasked.',
+      changes: 'Pushes go out without the push-check question. Doctor will report it.',
+    }),
+  // FR-19. Friction: it removes one: a named tag push from the main session was denied as a branch push, so the owner
+  // had to run it with `!`. On: a tag whose commit is already on <remote>/<base> only names a commit the remote has, so
+  // one question is enough. Agents, --tags and a tag on an unpushed commit are denied either way.
+  // Default off (pcv fix round 1, L5): on is the looser value (a question where the guard denied), so turning it on
+  // needs --i-understand and doctor reports it, like the other switches that loosen the push guard.
+  row('push.tagAsk', 'push', 'onoff', 'Ask on a tag push of a pushed commit',
+    'On: the main session\'s git push <remote> <tag> asks first when the tag\'s commit is already on the remote base. ' +
+    'Off (default): denied like a branch push (push it from your own terminal). Agents and --tags stay denied.', {
+      weakens: onWeakens,
+      protects: 'The remote\'s tags: a tag name the guard cannot tell from a branch never goes out with one yes.',
+      whyNot: 'A tag push is rare and its name is the only thing the guard reads; the deny costs one push from your own terminal.',
+      changes: 'A named tag push on a pushed commit asks instead of being denied. Doctor will report it.',
     }),
   row('wiring.stop', 'push', 'onoff', 'Done waits for the wiring spec',
     'Each WIRE line in a track\'s report becomes an open item on the task, and done (set done, the done step of merge) ' +
