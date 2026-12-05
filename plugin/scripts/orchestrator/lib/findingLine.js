@@ -54,7 +54,6 @@ const LINE = /^[ \t]*(?:[-*][ \t]+)?(`?)FINDING[ \t]+([^\n]*?)\1[ \t]*$/gm;
 /** One line of printable text: control characters out, white space collapsed. Not cut. */
 function oneLine(text) {
   return String(text ?? '')
-    // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();

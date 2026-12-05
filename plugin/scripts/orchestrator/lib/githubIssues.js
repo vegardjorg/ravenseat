@@ -64,7 +64,6 @@ const viewArgs = (repo, number) => ['issue', 'view', String(number), '--repo', r
 
 /** One line, no control characters, redacted, cut. */
 function cleanTitle(t) {
-  // eslint-disable-next-line no-control-regex
   const one = String(t ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
   const r = forStore(one, { maxChars: TITLE_MAX, keep: 'head' });
   return r.withheld ? '' : r.text.trim();

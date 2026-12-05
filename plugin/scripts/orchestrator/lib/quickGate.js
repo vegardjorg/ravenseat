@@ -43,7 +43,6 @@ function plainCommand(command) {
  */
 function commandProblem(command, { deployCommands = [] } = {}) {
   if (typeof command !== 'string' || !command.trim()) return 'the command is empty';
-  // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(command)) return 'the command must be one line without control characters';
   const t = command.trim();
   if (t.length > COMMAND_MAX) return `the command is longer than ${COMMAND_MAX} characters`;

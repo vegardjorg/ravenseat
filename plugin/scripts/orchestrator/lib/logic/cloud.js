@@ -253,7 +253,6 @@ function cloudMarker(message, id) {
   for (const line of lines) {
     const m = stop.exec(line);
     if (m) {
-      // eslint-disable-next-line no-control-regex
       const reason = String(m[1] ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').trim().slice(0, 200);
       return { kind: 'stop', reason: reason || null };
     }

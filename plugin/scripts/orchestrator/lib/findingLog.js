@@ -167,7 +167,6 @@ function fail(field, why) {
 function oneLine(text) {
   return (
     String(text ?? '')
-      // eslint-disable-next-line no-control-regex
       .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim()

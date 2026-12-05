@@ -47,7 +47,6 @@ const SEVERITY_ORDER = ['H', 'M', 'L'];
 /** One line of printable text: control characters out, white space collapsed, cut to `max`. */
 function plain(text, max = 500) {
   const t = String(text ?? '')
-    // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();

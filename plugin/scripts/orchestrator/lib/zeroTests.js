@@ -69,7 +69,6 @@ const POSITIVE = [
 
 /** Colour codes and other terminal escapes out, CRLF to LF. */
 function plain(text) {
-  // eslint-disable-next-line no-control-regex
   return String(text).replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r\n?/g, '\n');
 }
 
