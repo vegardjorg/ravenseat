@@ -1264,8 +1264,8 @@ document.addEventListener('keydown', (e) => {
 // One row under the top bar on every tab but Decisions that says what to do next, first match wins:
 //   1. a decision waits on the owner: the top item in the Decisions room's own order (QueueDecisions.walkOrder), with
 //      its recommendation and "Open in Decisions". No count: "Waiting on you" stays the board's only counter.
-//   2. the queue's next step from state.next (lib/queueBoard.js nextUp): "Next: <id> <title>", "Next when an agent is
-//      free: ..." when no slot is free, or the stop text when the queue is stopped, with "Open task".
+//   2. the queue's next step from state.next (lib/queueBoard.js nextUp): "Next: <id> <title>", "When a slot frees
+//      up: ..." when no slot is free (the strip's words), with "Open task"; or the stop text with how to resume.
 //   3. only with board.nextStepHints on: a hint for the tab on screen (Plans: the first "now" plan with a next step;
 //      Checks: the most important open suggestion). Other tabs: nothing.
 //   4. nothing applies: no bar (never an empty row).
@@ -1337,14 +1337,17 @@ function nextStepPick() {
   }
   // 2. The queue's next step (the same list as "Next up").
   const n = t.data.next;
-  if (n?.stop && n.text) return { key: `stop:${n.stop}`, text: n.text, note: null, label: null, go: null };
+  // The stop text, with how to resume (nextUp's message, the same as the Next up badge's title) as the note.
+  if (n?.stop && n.text)
+    return { key: `stop:${n.stop}`, text: n.text, note: n.message && n.message !== n.text ? n.message : null, label: null, go: null };
   const now = n?.startable?.[0];
   const later = now ? null : n?.whenAvailable?.[0];
   const v = now ?? later;
   if (v)
     return {
       key: `task:${now ? 'now' : 'later'}:${v.id}`,
-      text: `${now ? 'Next' : 'Next when an agent is free'}: ${v.id} ${v.title}`.trim(),
+      // The same words as the Next up strip (board/draw.js): "When a slot frees up" when no slot is free.
+      text: `${now ? 'Next' : 'When a slot frees up'}: ${v.id} ${v.title}`.trim(),
       note: null,
       label: 'Open task',
       go: () => nextStepOpenTask(v.id),
@@ -1370,7 +1373,7 @@ function nextStepPick() {
         key: `check:${s.key}`,
         text: `Suggestion: ${s.title}`,
         note: null,
-        label: 'Show',
+        label: 'Show suggestion',
         go: () => checksGoTo(s.key),
       };
   }
@@ -1395,8 +1398,10 @@ function drawNextStep() {
     bar.hidden = true;
     return;
   }
+  // A rebuild while the bar has the keyboard focus gives it to the new button (or the bar), never to the page.
+  const hadFocus = bar.contains(document.activeElement);
   bar.replaceChildren(
-    el('p', { class: 'next-step-line' },
+    el('p', { class: 'next-step-line', title: pick.note ? `${pick.text} · ${pick.note}` : pick.text },
       el('span', { class: 'next-step-text', text: pick.text }),
       pick.note ? el('span', { class: 'next-step-note', text: pick.note }) : null,
     ),
@@ -1405,4 +1410,5 @@ function drawNextStep() {
       : null,
   );
   bar.hidden = false;
+  if (hadFocus) bar.querySelector('button')?.focus();
 }

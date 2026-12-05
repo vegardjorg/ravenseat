@@ -3220,7 +3220,8 @@ body.with-option-line .toaster {
   .graphs {
     grid-template-columns: 1fr;
   }
-  .stripe {
+  .stripe,
+  .next-step {
     padding-left: var(--distance-md);
     padding-right: var(--distance-md);
   }
@@ -5575,21 +5576,31 @@ body.with-option-line .board {
   display: none;
 }
 
+/* Only the title shrinks (with an ellipsis); "Recommended: X" keeps its words. The line's title has the full text. */
 .next-step-line {
   flex: 1 1 auto;
+  display: flex;
+  align-items: baseline;
+  gap: var(--distance-xs);
   min-width: 0;
   margin: 0;
-  overflow: hidden;
   white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .next-step-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: 600;
 }
 
+.next-step-note {
+  flex: none;
+}
+
 .next-step-note::before {
-  content: ' · ';
+  content: '· ';
 }
 
 .next-step-button {

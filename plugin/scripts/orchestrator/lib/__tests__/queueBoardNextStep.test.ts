@@ -165,6 +165,10 @@ describe('step 1: a decision waits on the owner', () => {
     expect(bar().textContent).not.toContain('Build the export');
     expect(barButton()?.textContent).toBe('Open in Decisions');
     expect(barButton()?.type).toBe('button');
+    // Fix round 1 (M): the full words on hover, and the recommendation is its own span that never shrinks.
+    const line = bar().querySelector('.next-step-line') as HTMLElement;
+    expect(line.title).toBe(`${barText()} · Recommended: Approve`);
+    expect(bar().querySelector('.next-step-note')?.textContent).toBe('Recommended: Approve');
   });
 
   it('"Open in Decisions" opens the room with focus on that card, the first in the room\'s order', async () => {
@@ -208,17 +212,26 @@ describe('step 2: the queue\'s next step', () => {
     await flush();
   });
 
-  it('"Next when an agent is free" when no slot is free', async () => {
+  it('"When a slot frees up" (the strip\'s words) when no slot is free; a rebuild keeps the focus on the bar\'s button', async () => {
+    barButton()!.focus();
     const running = task('EX-9', 'Running one', 'running', { started: new Date().toISOString(), branch: 'ex-9' });
     await serve(stateOf('v3', queueOf([exportTask, running], 1)));
-    expect(barText()).toBe('Next when an agent is free: EX-1 Build the export');
+    expect(barText()).toBe('When a slot frees up: EX-1 Build the export');
     expect(barButton()?.textContent).toBe('Open task');
+    expect(document.activeElement).toBe(barButton());
   });
 
-  it('the stop text when the queue is stopped, without a button', async () => {
+  it('the stop text and how to resume when the queue is stopped, without a button', async () => {
     await serve(stateOf('v4', queueOf([exportTask], 0)));
     expect(barText()).toBe('Concurrent tracks are set to 0: the queue starts nothing.');
+    expect(bar().querySelector('.next-step-note')?.textContent).toMatch(/^Set concurrent tracks above 0/);
     expect(barButton()).toBeNull();
+  });
+
+  it('the bar gets the same 16 px side padding as the strip on a narrow screen', () => {
+    const css = readFileSync(join(CLIENT, 'board.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(css).toMatch(/@media \(max-width: 720px\)\s*\{[^@]*\.stripe,\s*\.next-step\s*\{\s*padding-left: var\(--distance-md\)/);
+    expect(css).toMatch(/\.next-step-note\s*\{\s*flex: none;/);
   });
 
   it('wins over the tab hint, also with the hints on', async () => {
@@ -237,11 +250,11 @@ describe('step 3: a hint for the tab on screen (board.nextStepHints)', () => {
     expect(bar().childElementCount).toBe(0);
   });
 
-  it('on: Checks shows the most important open suggestion with "Show", which goes to its card', async () => {
+  it('on: Checks shows the most important open suggestion with "Show suggestion", which goes to its card', async () => {
     await serve(stateOf('v7', queueOf([]), true));
     expect(bar().hidden).toBe(false);
     expect(barText()).toBe('Suggestion: Card first-test');
-    expect(barButton()?.textContent).toBe('Show');
+    expect(barButton()?.textContent).toBe('Show suggestion');
     barButton()!.click();
     await flush();
     expect(document.activeElement?.id).toBe('checks-card-first-test');

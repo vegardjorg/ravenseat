@@ -1393,9 +1393,9 @@ function boardPanelMode(cfg = config()) {
 /** The board's display switches (roadmap 0ø J1, J3, J4, J6, J7, GitHub #3), each a plain on/off in queue.config.json board. */
 const BOARD_DISPLAY = Object.freeze(['titleCount', 'shortcuts', 'quickFilters', 'palette', 'structuredSearch', 'nextStepHints']);
 /**
- * The display switches for the board's state: board.titleCount, .shortcuts, .quickFilters, .palette (J7) and
- * .structuredSearch (J6) from the configuration
- * (lite already resolved by resolveOwn), each a real boolean or its STANDARD default. Read fresh by the board server,
+ * The display switches for the board's state: board.titleCount, .shortcuts, .quickFilters, .palette (J7),
+ * .structuredSearch (J6) and .nextStepHints (GitHub #3, the Next step bar's tab hints, off by default) from the
+ * configuration (lite already resolved by resolveOwn), each a real boolean or its STANDARD default. Read fresh by the board server,
  * so `settings set` reaches an open board on its next poll.
  * @param {object|null} [cfg] the configuration (default: config())
  * @returns {{ titleCount: boolean, shortcuts: boolean, quickFilters: boolean, palette: boolean, structuredSearch: boolean,

@@ -675,10 +675,11 @@ applies:
 1. Something waits on you: "A decision waits on you: <title>", the top card in the Decisions order, with "Recommended:
    <label>" when the card has one, and **Open in Decisions**, which opens the room on that card. It shows no count:
    "Waiting on you" stays the board's only counter.
-2. Otherwise the queue's next task (the same list as Next up): "Next: <id> <title>", or "Next when an agent is free:
-   <id> <title>" when no slot is free, with **Open task**. When the queue is stopped it shows the stop text.
+2. Otherwise the queue's next task (the same list as Next up): "Next: <id> <title>", or "When a slot frees up:
+   <id> <title>" when no slot is free, with **Open task**. When the queue is stopped it shows the stop text and how to
+   start it again.
 3. Otherwise, with `board.nextStepHints` on (off by default), a hint for the tab on screen: on Plans the first plan with
-   priority "now" that has a next step (**Open plan**), on Checks the most important open suggestion (**Show**). Other
+   priority "now" that has a next step (**Open plan**), on Checks the most important open suggestion (**Show suggestion**). Other
    tabs get no hint.
 
 When none applies the row is not shown. The bar only reads and links: it never answers or changes anything, and
