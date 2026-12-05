@@ -613,6 +613,46 @@ describe('npx with another registry (npx-registry, guarded agents)', () => {
     expect(decision('npx eslint x.js', all)).toBeNull();
     expect(decision('npm run lint -- --registry-free', all)).toBeNull();
   });
+  // Fix round 2 item 2: npm expands an unambiguous prefix (--reg), npm takes the flag before the subcommand too, and
+  // pnpm, yarn and bun have their own names for the registry.
+  it('fix round 2: flag prefixes, flags before exec, pnpm --config.*registry*, and yarn/bun registry variables', () => {
+    const more = [
+      `npm --registry ${REG} exec eslint x.js`,
+      'npm --userconfig ./x exec eslint x.js',
+      `npx --reg=${REG} eslint x.js`,
+      'npx --userc=./x eslint x.js',
+      'npx --globalc ./g eslint x.js',
+      `npx --@acme:registry=${REG} eslint x.js`,
+      `pnpm --config.registry=${REG} dlx eslint x.js`,
+      `pnpm dlx --config.@acme:registry=${REG} eslint x.js`,
+      `YARN_NPM_REGISTRY_SERVER=${REG} yarn dlx eslint x.js`,
+      `BUN_CONFIG_REGISTRY=${REG} bunx eslint x.js`,
+    ];
+    for (const c of more) {
+      expect(assess(c, { ...STD, ...all })?.rule, c).toBe('npx-registry');
+      expect(decision(c, { ...all, agentNetwork: 'ask' }), c).toBe('ask');
+    }
+    // Two letters is no prefix match, and a script's own flag after `run` is not npm's.
+    expect(decision('npx --re eslint x.js', all)).toBeNull();
+    expect(decision('npm run lint -- --reg x', all)).toBeNull();
+  });
+});
+
+// Fix round 2 item 1: an option value before the subcommand hid `exec <pkg>` from the package check.
+describe('npm/pnpm/yarn with an option before the subcommand (npx-unknown, fail closed)', () => {
+  const PKG = ['tc1', 'r2', 'probe'].join('-');
+  const own = { ...track, knownPackage: (n: string) => n === 'eslint' };
+  it('finds exec / x / dlx past option values', () => {
+    for (const c of [`npm --prefix C:/x exec ${PKG}`, `npm -C X exec ${PKG}`, `npm --cache X exec -- ${PKG}`, `pnpm --dir X dlx ${PKG}`, `yarn --cwd X dlx ${PKG}`])
+      expect(assess(c, { ...STD, ...own })?.rule, c).toBe('npx-unknown');
+    expect(decision('npm --prefix C:/x exec eslint', own)).toBeNull();
+  });
+  it('a known subcommand after an option still works; an option with nothing it can place is unknown', () => {
+    expect(decision('npm --silent run lint', own)).toBeNull();
+    expect(decision('npm -C X run lint', own)).toBeNull();
+    expect(decision('npm --prefix X test', own)).toBeNull();
+    expect(assess(`npm --foo bar ${PKG}`, { ...STD, ...own })?.rule).toBe('npx-unknown');
+  });
 });
 
 // tc1 items 4, 6 and 7 and fix round 1 (items 1, 5, 6, 7): where the hook looks a package up (lib/pushGuard.js

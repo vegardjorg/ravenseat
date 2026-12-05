@@ -1232,7 +1232,11 @@ Windows, so there are four layers:
   pnpm, yarn and bun and deleting
   `node_modules`, since `node_modules` in a worktree is a link into the main tree, and denies `npx` with a
   package that is not in `package.json`, `node_modules/.bin` or `guards.agentPackages` (with `guards.agentNetwork`
-  ask it asks). The queue agents are `track`, `track-d` and every reviewer and helper agent,
+  ask it asks). It looks a package up in every `package.json` and `node_modules/.bin` from the folder up to the git
+  root, and follows a leading literal `cd` only into a folder of the same repository that is not git-ignored; a
+  known limit is that a `.git` file (`gitdir: ...`) in an outside folder makes that folder count as the same
+  repository. npx and `npm exec` with another registry or npm config (`npx-registry`) are denied the same way; an
+  `.npmrc` is not read. The queue agents are `track`, `track-d` and every reviewer and helper agent,
   builtin or custom (the same list as the read guard, `queueAgentTypes` in `lib/trackGuard.js`, also with the plugin
   prefix such as `ravenseat:reviewer`, plus every agent file the plugin ships, `PLUGIN_AGENT_TYPES`: `ask`, `researcher`, `triage`
   and all `reviewer-*`). None of them needs the network. The orchestrator (the main session) is not affected

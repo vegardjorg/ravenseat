@@ -486,14 +486,59 @@ function registryOverride(t, i0, command) {
   const rest = t.slice(i0 + 1).map((x) => String(x));
   let exec = ['npx', 'bunx', 'pnpx'].includes(word);
   if (['npm', 'pnpm', 'yarn'].includes(word)) {
-    const sub = rest.find((x) => !x.startsWith('-'));
-    exec = ['exec', 'x', 'dlx'].includes(String(sub));
+    const p = pmSubcommand(rest);
+    exec = p.unplaced || ['exec', 'x', 'dlx'].includes(String(p.sub));
   }
   if (!exec) return false;
-  if (t.slice(0, i0).some((x) => /^['"]?npm_config_/i.test(String(x)))) return true;
-  if (rest.some((x) => /^--(registry|userconfig|globalconfig|@[^:=\s]+:registry)(=|$)/i.test(x))) return true;
-  return /(^|[\s;&|$:])npm_config_\w*\s*=/i.test(String(command));
+  // Fix round 2 item 2: npm expands an unambiguous prefix (`--reg` is --registry) and takes it before the subcommand
+  // too, pnpm reads --config.<key>, yarn and bun read their own variables. Known limit: an .npmrc (or .yarnrc.yml,
+  // bunfig.toml) is not read.
+  if (t.slice(0, i0).some((x) => REGISTRY_ENV.test(String(x).replace(/^['"]/, '')))) return true;
+  if (rest.some(registryFlag)) return true;
+  return /(^|[\s;&|$:])(npm_config_\w*|yarn_\w*registry\w*|bun_config_registry)\s*=/i.test(String(command));
 }
+
+/** An environment assignment that changes where npm, yarn or bun fetch from. */
+const REGISTRY_ENV = /^(npm_config_\w*|yarn_\w*registry\w*|bun_config_registry)=/i;
+
+/** --registry, --userconfig, --globalconfig or an unambiguous prefix (3+ letters), --@scope:registry, pnpm --config.*registry*. */
+function registryFlag(x) {
+  const m = /^--([^=\s]+)/.exec(String(x));
+  if (!m) return false;
+  const name = m[1].toLowerCase();
+  if (/^@[^:]+:registry$/.test(name)) return true;
+  if (name.startsWith('config.')) return name.includes('registry');
+  return name.length >= 3 && ['registry', 'userconfig', 'globalconfig'].some((full) => full.startsWith(name));
+}
+
+/** Subcommands of npm, pnpm and yarn, to place the subcommand after option values (fix round 2, item 1). */
+const PM_SUBCOMMANDS = new Set([
+  'install', 'i', 'in', 'isntall', 'add', 'a', 'ci', 'clean-install', 'install-clean', 'update', 'up', 'upgrade',
+  'rebuild', 'rb', 'uninstall', 'remove', 'rm', 'r', 'un', 'unlink', 'prune', 'dedupe', 'ddp', 'link', 'ln', 'import',
+  'exec', 'x', 'dlx', 'run', 'run-script', 'rum', 'urn', 'test', 't', 'tst', 'start', 'stop', 'restart', 'ls', 'list',
+  'll', 'la', 'view', 'v', 'info', 'show', 'outdated', 'audit', 'help', 'config', 'c', 'get', 'set', 'version', 'pack',
+  'publish', 'init', 'create', 'why', 'explain', 'root', 'bin', 'prefix', 'cache', 'doctor', 'whoami', 'login',
+  'logout', 'search', 'fund', 'pkg', 'query', 'sbom', 'workspace', 'workspaces', 'recursive', 'node', 'licenses',
+]);
+
+/**
+ * The subcommand of an npm/pnpm/yarn line. Without a leading option it is the first word, as before. After options
+ * (`npm --prefix C:/x exec pkg`) a value can stand where the subcommand was looked for, so the first known subcommand
+ * is taken; when none can be placed the line is `unplaced` and the caller fails closed (fix round 2, item 1).
+ * @returns {{ sub: string|undefined, after: string[], unplaced: boolean }}
+ */
+function pmSubcommand(rest) {
+  const k = rest.findIndex((x) => !String(x).startsWith('-'));
+  if (k < 0) return { sub: undefined, after: [], unplaced: false };
+  let i = k;
+  if (k > 0 && !PM_SUBCOMMANDS.has(String(rest[k]))) {
+    i = rest.findIndex((x, j) => j > k && PM_SUBCOMMANDS.has(String(x)));
+    if (i < 0) return { sub: undefined, after: [], unplaced: true };
+  }
+  return { sub: String(rest[i]), after: rest.slice(i + 1), unplaced: false };
+}
+/** The spec reported when the subcommand cannot be placed (packageName gives null for it: nothing is logged). */
+const UNPLACED = 'unplaced: an option before the subcommand';
 
 /** The packages an npm install/npx command will fetch that are not known (extra: guards.agentPackages names). */
 function unknownPackages(t, i0, knownPackage, extra = []) {
@@ -501,8 +546,9 @@ function unknownPackages(t, i0, knownPackage, extra = []) {
   const rest = t.slice(i0 + 1);
   const specs = [];
   if (word === 'npm' || word === 'pnpm' || word === 'yarn') {
-    const sub = rest.find((x) => !x.startsWith('-'));
-    const after = rest.slice(rest.indexOf(sub) + 1);
+    const p = pmSubcommand(rest);
+    if (p.unplaced) return [UNPLACED];
+    const { sub, after } = p;
     if (['install', 'i', 'add', 'in', 'isntall'].includes(sub)) {
       for (const x of after) if (!x.startsWith('-')) specs.push(x);
     } else if (sub === 'exec' || sub === 'dlx' || (word === 'pnpm' && sub === 'x')) {
