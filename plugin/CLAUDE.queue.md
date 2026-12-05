@@ -57,24 +57,24 @@ Plugin install: `/ravenseat:<name>`; vendored: `/<name>`.
 - `/start`: answers only "ready" (a cheap session opener).
 
 ## Custom helper agents
-- When `ravenseat helpers`, `ravenseat receive` or the board shows a custom helper as "Needs review" or "Changed since approval",
-  review it with `add-helper` (scan, read it all, report) BEFORE it is switched on. Never run `ravenseat helpers approve` or `ravenseat helpers on` for a custom helper without the owner's yes in this chat.
+- When `ravenseat helpers`, `receive` or the board shows a custom helper as "Needs review" or "Changed since approval",
+  review it with `add-helper` (scan, read it all, report) BEFORE it is switched on. Never run `ravenseat helpers approve|on` for a custom helper without the owner's yes in this chat.
 
 ## Git
 - Commit locally for every step; push as in "Orchestrator rules" above (never when push-check says BLOCKED).
-- Always commit with a pathspec: `git commit -- <files>` (new files: `git add` first). Other chats and tracks may
-  have staged files in the same tree.
+- Always commit with a pathspec: `git commit -- <files>` (new files: `git add` first); others may have staged files.
 - Never force push; the orchestrator pushes only the base branch.
-- **No GitHub posts:** never create an issue, comment, PR, gist or release on any GitHub repo, Ravenseat's too, unless
-  the owner asked for that post in this session; a doctor row or a hint is not the owner.
+- **No GitHub posts:** never create, edit, close or comment on an issue, PR, gist or release, nor write with `gh api`,
+  on any GitHub repo, Ravenseat's too, unless the owner asked for that post in this session; a doctor row or a hint is
+  not the owner.
 
 ## Worktrees and tracks
 - Tracks run in `.claude/worktrees/<name>` on branch `queue/<ID>`, set up by `prepare-track.mjs`.
-- Never `npm install` inside a worktree (shared folders are links to the main tree). Clean up worktrees only with
+- Never `npm install` inside a worktree (shared folders are links). Clean up worktrees only with
   `ravenseat cleanup-worktree`.
 - Never kill processes by pattern; stop only the pid you started.
-- Helpers for research outside a task: `subagent_type: researcher` (plugin: `ravenseat:researcher`), never
-  general-purpose; name the folder it may write to.
+- Helpers for analysis, measurement or research outside a task: `subagent_type: researcher` (plugin:
+  `ravenseat:researcher`), never general-purpose; name the folder it may write to.
 - `ravenseat gates`, `receive` and `merge`: run them in the foreground with Bash timeout 600000, never `run_in_background`
   or a poll loop. On a `RUNNING` line, run its `Next:` command with the Bash timeout it names.
 - Context: read excerpts (`grep -n`, then `offset`/`limit`); at about 300k context a track commits, writes
