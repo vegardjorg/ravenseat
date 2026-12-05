@@ -20,7 +20,8 @@
 // The verdict (batchVerdict):
 //   NOTHING  nothing to push.
 //   BLOCKED  the base is red at the tip (base-health.json), the full gate has no green, clean run recorded on exactly
-//            the tip (`fullGate`, the gate evidence store, lib/gateEvidence.js; only when gates.full has commands), or
+//            the tip (`fullGate`, the gate evidence store, lib/gateEvidence.js pushProof; only when gates.full has
+//            commands; DP-1: a delta proof on the tip counts as green, and its words go along as `proofText`), or
 //            push-check's own checks fail (external commits, or the remote has commits the base does not). Never push.
 //   LARGE    merged tasks >= warnTasks: push recommended (a big batch makes a red CI harder to bisect). Never a block.
 //   READY    merged tasks >= minTasks (0 = no lower limit), or the oldest work is older than maxAgeHours.
@@ -211,10 +212,12 @@ const verdictWord = (v) => (v === 'NOT_YET' ? 'NOT YET' : v);
  * The push guard's question for a plain push of the base branch by the orchestrator: a reason for "ask", or null (no
  * question). Both modes: in owner mode the owner pushes, and a reminder dialog is cheap. Never deny: the owner can
  * always push. External commits are not asked about here (push-check handles them before a batch push). A missing or
- * red full gate on the tip (`fullGate`, lib/gateEvidence.js) asks too, with the hint to run it.
- * @param {{ batch: object|null, setup: object, health?: string, fullGate?: string, now?: number }} x
+ * red full gate on the tip (`fullGate`, lib/gateEvidence.js) asks too, with the hint to run it. `proofText` (DP-1,
+ * lib/gateEvidence.js pushProof) is what a delta proof proved; a question asked anyway names it, so the owner sees that
+ * the tip itself had no full run.
+ * @param {{ batch: object|null, setup: object, health?: string, fullGate?: string, now?: number, proofText?: string|null }} x
  */
-function guardQuestion({ batch, setup, health = 'unknown', fullGate = 'off', fullGateAsk = true, now = Date.now() }) {
+function guardQuestion({ batch, setup, health = 'unknown', fullGate = 'off', fullGateAsk = true, now = Date.now(), proofText = null }) {
   if (!batch || batch.firstParent === 0) return null;
   if (health === 'red') return `base is red at ${String(batch.tip ?? '').slice(0, 7)}; push anyway?`;
   // push.fullGateAsk false (fullGateAskOn): no question for a missing or red full gate; the red base and count stay.
@@ -223,7 +226,7 @@ function guardQuestion({ batch, setup, health = 'unknown', fullGate = 'off', ful
   if (setup.minTasks === 0) return null;
   const v = batchVerdict({ batch, setup, health, now });
   if (v.verdict !== 'NOT_YET') return null;
-  return `${batch.taskCount} of ${setup.minTasks} merged tasks since the last push (${batch.firstParent} commit(s) on the first-parent line); push anyway?`;
+  return `${batch.taskCount} of ${setup.minTasks} merged tasks since the last push (${batch.firstParent} commit(s) on the first-parent line)${proofText ? `; ${proofText}` : ''}; push anyway?`;
 }
 
 /**

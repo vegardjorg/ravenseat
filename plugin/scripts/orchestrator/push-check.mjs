@@ -9,7 +9,8 @@
 //
 // It also prints the batch status (lib/pushBatch.js, config().push): merged tasks and commits not pushed, the oldest
 // unpushed work, the base health of the tip (base-health.json, the base gate), the full gate on the tip (the gate
-// evidence store, lib/gateEvidence.js: a green, clean `ravenseat gates --full` run in the main checkout on exactly that commit)
+// evidence store, lib/gateEvidence.js: a green, clean `ravenseat gates --full` run in the main checkout on exactly that commit,
+// or DP-1's delta proof, pushProof: full green on an ancestor, only tests and docs since, `ravenseat gates --delta` green on the tip)
 // and a verdict line: READY, NOT YET (n of minTasks), BLOCKED (base red, no green full gate on the tip while gates.full
 // is set up, external commits, or the remote is ahead), LARGE (over warnTasks: push recommended)
 // or NOTHING. In push mode "threshold" the orchestrator may push on READY or LARGE by itself, never on BLOCKED; in mode
@@ -124,8 +125,10 @@ const batch = PB.summarize(
 // The base health of the tip, as the base gate recorded it ('unknown' when the gate is off or has not checked this tip).
 const health = BH.verdict(BH.readState(path.join(dataFolder(), 'base-health.json')), toSha);
 // The full gate on exactly the tip, from the trusted gate evidence (lib/gateEvidence.js: the orchestrator's own runs,
-// never a track's rows in the time log). 'off' when gates.full has no commands.
-const fullGate = GE.fullGateVerdict({ folder: dataFolder(), sha: toSha, cfg: K });
+// never a track's rows in the time log). 'off' when gates.full has no commands. DP-1: or the delta proof (pushProof:
+// a green full run on an ancestor, only tests and docs since by git's own diff, and a green delta run on the tip).
+const PROOF = GE.pushProof({ folder: dataFolder(), sha: toSha, cfg: K, git });
+const fullGate = PROOF.verdict;
 const blocked = PB.blockedTexts({ external: plan.externalOnes.length, behind: back, from: FROM, to: TO, mode: SETUP.mode });
 const verdict = PB.batchVerdict({ batch, setup: SETUP, health, fullGate, blocked });
 // No CI config or no gates (lib/controls.js): said here too, since the orchestrator reads this before a push.
@@ -174,6 +177,9 @@ if (AS_JSON) {
           oldest_at: batch.oldestAt,
           base_health: health,
           full_gate: fullGate,
+          full_gate_proof: PROOF.proof,
+          ...(PROOF.proof === 'delta' ? { delta_base: PROOF.base, delta_tests: PROOF.tests, proof_text: PROOF.text } : {}),
+          ...(PROOF.why ? { delta_not_proven: PROOF.why } : {}),
           verdict: verdict.verdict,
           reason: verdict.reason,
         },
@@ -268,13 +274,17 @@ function textReport() {
 function batchLines() {
   const healthText = { green: 'GREEN', red: 'RED', unknown: 'not checked at this tip' }[health];
   const gateText = { green: 'GREEN', red: 'RED', missing: 'not run on this tip', off: 'not set up' }[fullGate];
+  // DP-1: a delta proof says what was proven, never just GREEN.
+  const gatePart = PROOF.proof === 'delta' ? `full gate by delta proof: ${PROOF.text}` : `full gate ${gateText} at ${summary(toSha)}`;
   const limits =
     `mode ${SETUP.mode}, minTasks ${SETUP.minTasks}, warnTasks ${SETUP.warnTasks}` +
     (SETUP.maxAgeHours != null ? `, maxAgeHours ${SETUP.maxAgeHours}` : '');
   return [
     `Batch: ${batch.taskCount} merged task(s) / ${batch.commits} commit(s) unpushed` +
       (batch.oldestAt ? `, oldest ${PB.ageText(batch.oldestAt)} old` : '') +
-      `; base ${healthText}, full gate ${gateText} at ${summary(toSha)} (${limits}).`,
+      `; base ${healthText}, ${gatePart} (${limits}).`,
+    // A delta run that exists but does not count says why (no line when there simply is none).
+    ...(PROOF.why && !/^no (delta run|quick gates)/.test(PROOF.why) ? [`Delta proof: not counted (${PROOF.why}).`] : []),
     `Verdict: ${PB.verdictWord(verdict.verdict)} (${verdict.reason}).`,
     ...(missingControls.length && K.push?.controlsWarning !== false && !require('./lib/guidance.js').readQuiet(dataFolder())
       ? [

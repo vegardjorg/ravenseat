@@ -1,0 +1,186 @@
+// =============================================================
+// deltaClass.js: is a change since a fully proven commit small enough for a delta proof (DP-1)?
+//
+// Why (owner 05.12.2026, "35 minutter er en evighet"): a fix that touched only three test files on top of a tip with a
+// green full suite (41a924a3 -> 0de6b486) still needed a new 36-minute full run before push, because the push proof was
+// "a green full gate on exactly the tip". When the code under test is byte for byte the code of a fully green commit A
+// and only tests and docs changed, running the changed tests (and lint) on the tip T proves what the full run would add.
+// This module answers only the first half: given the change A..T, `delta` (tests and docs only) or `full`.
+//
+// The rule (strict on purpose; anything unclear is full, the safe direction):
+//   delta  every path is
+//            - a test file: base name *.test.<js|mjs|cjs|ts|mts|cts|jsx|tsx>, added or modified, not inside a fixture
+//              folder (fixtures, __fixtures__, __snapshots__, __mocks__, mocks, helpers, testdata), and its added lines
+//              add no only/skip/todo/skipIf/runIf marker (read from the diff; a weakened test is no proof), or
+//            - a doc: *.md, added or modified, outside the folders that are instructions or data: any agents, skills or
+//              commands folder, .claude, CLAUDE*.md, AGENTS*.md, GEMINI*.md, SKILL.md and plugin/scripts (where md files
+//              are data the scripts read).
+//   full   everything else, with one reason per path, always including: the test runner's config (vitest, vite, jest
+//          and the like), package.json, lockfiles, tsconfig, .npmrc/.nvmrc, setup files (by name and the configured
+//          `setupFiles`), scripts/test-env*, any file under __tests__ that is not a test (helpers, fixtures,
+//          snapshots), a deleted, renamed, copied or retyped file, a quoted path, an unknown status, a test change
+//          whose diff cannot be read, and a change with no files.
+//
+// Trust: the input is git's own answer for A..T (readDelta, called by gates.mjs --delta before the run and by the push
+// verdict, lib/gateEvidence.js pushProof, again at push time), never a list from a track's report or an evidence
+// field. A track can name a fixture like a test or put a marker in a test; both are full here.
+// Pure except readDelta (git through an injected runner). Tested in lib/__tests__/deltaClass.test.ts.
+// =============================================================
+'use strict';
+
+/** A test file by its base name. */
+const TEST_FILE = /\.test\.[cm]?[jt]sx?$/;
+/** Folders whose files are data for tests, never tests themselves, whatever their names say. */
+const FIXTURE_DIRS = new Set(['fixtures', 'fixture', '__fixtures__', '__snapshots__', '__mocks__', 'mocks', 'helpers', 'helper', 'testdata', 'test-data', 'node_modules']);
+/** Folders whose md files are instructions for agents, not docs. */
+const INSTRUCTION_DIRS = new Set(['agents', 'skills', 'commands', '.claude']);
+/** Instruction files by base name (CLAUDE.md, CLAUDE.queue.md, AGENTS.md, SKILL.md). */
+const INSTRUCTION_FILE = /^(claude|agents|gemini|skill)(\.[^/]*)?\.md$/i;
+
+/** Always full, by base name or path, with the reason. Checked before the test and doc rules. */
+const ALWAYS_FULL = [
+  [/^(vitest|vite|jest|playwright|karma|mocha|ava|babel|eslint|webpack|rollup)\.(config|workspace)\.[^/]+$/i, 'the test runner or build config'],
+  [/^vitest\.workspace(\.[^/]+)?$/i, 'the test runner config'],
+  [/^package\.json$/i, 'package.json (scripts and dependencies)'],
+  [/^(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|pnpm-workspace\.yaml|bun\.lockb?)$/i, 'a lockfile'],
+  [/^[tj]sconfig[^/]*\.json$/i, 'a tsconfig'],
+  [/^\.(npmrc|nvmrc|yarnrc[^/]*|node-version|mocharc[^/]*|babelrc[^/]*)$/i, 'a file that changes how the tests run'],
+  [/(^|[.\-_])setup([.\-_]|$)|^setuptests\./i, 'a test setup file'],
+];
+/** The test environment script(s) the config loads (this repo: scripts/test-env.mjs). */
+const TEST_ENV = /(^|\/)scripts\/test-env[^/]*$/i;
+/** A marker that makes a test not run, or run alone (only, skip, todo, skipIf, runIf), in the dot or bracket form. */
+const MARKER = /\.\s*(only|skip|todo|skipIf|runIf)\b|\[\s*['"`](only|skip|todo|skipIf|runIf)['"`]\s*\]|\b(xit|xtest|xdescribe|fit|fdescribe)\s*\(/;
+
+const baseName = (p) => p.slice(p.lastIndexOf('/') + 1);
+const dirs = (p) => p.split('/').slice(0, -1);
+
+/** Parses `git diff --name-status` text into { status, path, to? } rows (R and C give both paths). */
+function parseNameStatus(text) {
+  const rows = [];
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const [status, a, b] = line.split('\t');
+    rows.push({ status: String(status ?? '').trim(), path: a ?? '', to: b ?? null });
+  }
+  return rows;
+}
+
+/** The added lines per file of a unified diff ({ path: [lines] }), from the `+++ b/<path>` headers. */
+function addedLines(diff) {
+  const out = new Map();
+  let file = null;
+  for (const line of String(diff ?? '').split(/\r?\n/)) {
+    if (line.startsWith('diff --git ')) file = null;
+    else if (line.startsWith('+++ ')) {
+      const p = line.slice(4).trim();
+      file = p.startsWith('b/') ? p.slice(2) : null;
+      if (file && !out.has(file)) out.set(file, []);
+    } else if (file && line.startsWith('+')) out.get(file).push(line.slice(1));
+  }
+  return out;
+}
+
+/** The reason a path is not a test or a doc, or { test } / { doc } when it is. */
+function place(p, setupFiles) {
+  if (!p || p.startsWith('"')) return { why: 'a quoted path (git could not print it plainly), so it cannot be placed' };
+  const name = baseName(p);
+  if (setupFiles.has(p)) return { why: 'a setup file of the test config' };
+  if (TEST_ENV.test(p)) return { why: 'the test environment script' };
+  for (const [re, why] of ALWAYS_FULL) if (re.test(name)) return { why };
+  const folders = dirs(p);
+  if (TEST_FILE.test(name)) {
+    const fixture = folders.find((d) => FIXTURE_DIRS.has(d.toLowerCase()));
+    if (fixture) return { why: `named like a test but inside a fixture folder (${fixture}): data for tests, not a test` };
+    return { test: true };
+  }
+  if (folders.includes('__tests__')) return { why: 'a file under __tests__ that is not a test (a helper, fixture or snapshot)' };
+  if (/\.md$/i.test(name)) {
+    if (p.startsWith('plugin/scripts/')) return { why: 'an md file under plugin/scripts is data the scripts read' };
+    if (INSTRUCTION_FILE.test(name) || folders.some((d) => INSTRUCTION_DIRS.has(d.toLowerCase())))
+      return { why: 'instructions for agents, not docs' };
+    return { doc: true };
+  }
+  return { why: 'cannot place it as a test or a doc' };
+}
+
+const STATUS_WORDS = { D: 'deleted', R: 'renamed', C: 'copied', T: 'its type changed' };
+
+/**
+ * The class of a change. `nameStatus` is `git diff --name-status -M A T`; `diff` is the unified diff of the test files
+ * (null: it could not be read); `setupFiles` are the test config's setup files (repo paths). Pure.
+ * @param {{ nameStatus: string, diff: string|null, setupFiles?: string[] }} x
+ * @returns {{ kind: 'delta'|'full', reasons: string[], tests: string[], docs: string[] }}
+ */
+function classify({ nameStatus, diff, setupFiles = [] }) {
+  const rows = parseNameStatus(nameStatus);
+  const setup = new Set((setupFiles ?? []).map((s) => String(s).replace(/\\/g, '/').replace(/^\.\//, '')));
+  const reasons = [];
+  const tests = [];
+  const docs = [];
+  if (!rows.length) return { kind: 'full', reasons: ['no file changed since the base, so a delta run has nothing to prove'], tests, docs };
+  for (const r of rows) {
+    const s = r.status.charAt(0);
+    if (s !== 'A' && s !== 'M') {
+      const word = STATUS_WORDS[s];
+      const what = r.to ? `${r.path} -> ${r.to}` : r.path;
+      reasons.push(word ? `${what}: ${word} (a deleted or moved file is no delta)` : `${what}: unknown status ${r.status}`);
+      continue;
+    }
+    const at = place(r.path, setup);
+    if (at.why) reasons.push(`${r.path}: ${at.why}`);
+    else if (at.test) tests.push(r.path);
+    else docs.push(r.path);
+  }
+  if (tests.length) {
+    if (diff == null) reasons.push(`the diff of the changed tests could not be read (${tests.length} file(s))`);
+    else {
+      const added = addedLines(diff);
+      for (const t of tests) {
+        const hit = (added.get(t) ?? []).find((l) => MARKER.test(l));
+        if (hit) {
+          const m = MARKER.exec(hit);
+          reasons.push(`${t}: adds a ${m[1] ?? m[2] ?? m[3]} marker (a test that no longer runs, or runs alone, is no proof)`);
+        }
+      }
+    }
+  }
+  return { kind: reasons.length ? 'full' : 'delta', reasons, tests, docs };
+}
+
+const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/i;
+
+/**
+ * The class of base..tip read from git: the name-status, then the diff of the test files only. `git` takes an argument
+ * list and gives stdout or null. No external diff and no textconv: a .gitattributes in the change must not run a
+ * program or rewrite what is read. Full (with the reason) when git cannot answer or a ref is not a full sha.
+ */
+function readDelta({ git, base, tip, setupFiles = [] }) {
+  const no = (why) => ({ kind: 'full', reasons: [why], tests: [], docs: [] });
+  if (!SHA.test(String(base ?? '')) || !SHA.test(String(tip ?? ''))) return no('the base or the tip is not a full commit sha');
+  let nameStatus = null;
+  try {
+    nameStatus = git(['diff', '--no-ext-diff', '--name-status', '-M', base, tip]);
+  } catch {
+    nameStatus = null;
+  }
+  if (nameStatus == null) return no(`git cannot give the change ${base.slice(0, 12)}..${tip.slice(0, 12)}`);
+  const first = classify({ nameStatus, diff: '', setupFiles });
+  if (first.kind === 'full' || !first.tests.length) return first;
+  let diff = null;
+  try {
+    diff = git(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '-U0', base, tip, '--', ...first.tests]);
+  } catch {
+    diff = null;
+  }
+  return classify({ nameStatus, diff, setupFiles });
+}
+
+/** The class in a few words for a line: "3 test file(s), 1 doc(s)" or the first reasons. */
+function summary(c) {
+  if (c.kind === 'delta') return `${c.tests.length} test file(s), ${c.docs.length} doc(s)`;
+  const more = c.reasons.length > 3 ? ` (+${c.reasons.length - 3} more)` : '';
+  return `${c.reasons.slice(0, 3).join('; ')}${more}`;
+}
+
+module.exports = { classify, readDelta, summary, parseNameStatus, addedLines };

@@ -1,0 +1,132 @@
+// =============================================================
+// deltaClass.test.ts: the delta class of a change (lib/deltaClass.js, DP-1).
+//
+// Locks: only added or modified test files (*.test.*, outside fixture folders) and docs (*.md outside the agent, skill
+// and command folders and plugin/scripts) are `delta`; every "always full" case is `full` with a reason: the test
+// config, package.json and lockfiles, tsconfig, setup files, scripts/test-env*, a non-test file under __tests__, a
+// deleted or renamed test, an added only/skip/todo marker in a test's diff, a fixture named like a test, instructions named
+// like docs, a quoted path, and any path the classifier cannot place. readDelta reads the change from git only.
+// =============================================================
+import { describe, expect, it } from 'vitest';
+
+import * as DC from '../deltaClass';
+
+const T = 'plugin/scripts/orchestrator/lib/__tests__/foo.test.ts';
+const ns = (...rows: string[]) => rows.join('\n') + '\n';
+/** A unified diff that adds `lines` to `file`. */
+const diffOf = (file: string, lines: string[]) =>
+  [`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, '@@ -1,0 +1,2 @@', ...lines.map((l) => `+${l}`)].join('\n') + '\n';
+/** Built at run time, so this file's own diff never carries the words it tests for. */
+const call = (word: string, mod: string) => `${word}${'.'}${mod}('x', () => {});`;
+
+describe('delta: tests and docs only', () => {
+  it('added or modified tests and docs are delta, with the lists', () => {
+    const c = DC.classify({
+      nameStatus: ns(`M\t${T}`, 'A\tscripts/__tests__/bar.test.mjs', 'M\tREADME.md', 'M\tplugin/docs/queue.md', 'A\tsrc/x.test.tsx'),
+      diff: diffOf(T, ["it('works', () => {});"]),
+    });
+    expect(c.kind).toBe('delta');
+    expect(c.reasons).toEqual([]);
+    expect(c.tests).toEqual([T, 'scripts/__tests__/bar.test.mjs', 'src/x.test.tsx']);
+    expect(c.docs).toEqual(['README.md', 'plugin/docs/queue.md']);
+  });
+  it('docs only needs no diff', () => {
+    expect(DC.classify({ nameStatus: ns('M\tdocs/a.md'), diff: null }).kind).toBe('delta');
+  });
+});
+
+describe('always full', () => {
+  const full = (line: string, diff: string | null = '') => {
+    const c = DC.classify({ nameStatus: ns(line), diff });
+    expect(c.kind, line).toBe('full');
+    expect(c.reasons.length, line).toBeGreaterThan(0);
+    return c.reasons.join('; ');
+  };
+  it('the test config, package files, lockfiles, tsconfig, setup files and the test environment', () => {
+    for (const p of [
+      'vitest.config.mjs', 'vitest.config.ts', 'vite.config.js', 'vitest.workspace.ts', 'jest.config.js', 'package.json',
+      'sub/package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lockb',
+      'tsconfig.json', 'tsconfig.build.json', 'scripts/test-env.mjs', 'scripts/test-env-extra.mjs', '.npmrc', '.nvmrc',
+      'src/vitest.setup.ts', 'src/setupTests.ts', 'src/test-setup.test.ts', 'src/global.setup.test.ts',
+    ])
+      expect(full(`M\t${p}`), p).toMatch(/config|package|lock|tsconfig|setup|environment|how the tests run/);
+  });
+  it('the configured setup files', () => {
+    const c = DC.classify({ nameStatus: ns('M\tlib/__tests__/yield.test.mjs'), diff: '', setupFiles: ['lib/__tests__/yield.test.mjs'] });
+    expect(c.kind).toBe('full');
+  });
+  it('a helper, fixture or snapshot under __tests__', () => {
+    expect(full(`M\tplugin/scripts/orchestrator/__tests__/redteam/project.ts`)).toMatch(/__tests__/);
+    expect(full(`M\tplugin/scripts/orchestrator/__tests__/yieldBetweenTests.setup.mjs`)).toMatch(/__tests__|setup/);
+    expect(full(`M\tlib/__tests__/__snapshots__/foo.test.ts.snap`)).toMatch(/__tests__/);
+    expect(full(`A\tlib/__tests__/data/notes.md`)).toMatch(/__tests__/);
+  });
+  it('a fixture named like a test (the faked class) is not a test', () => {
+    expect(full(`A\tlib/__tests__/fixtures/repo.test.ts`)).toMatch(/fixture/);
+    expect(full(`M\tlib/__tests__/helpers/run.test.ts`)).toMatch(/fixture/);
+    expect(full(`M\tsrc/__mocks__/fs.test.js`)).toMatch(/fixture/);
+    expect(full(`M\ttestdata/case.test.ts`)).toMatch(/fixture/);
+  });
+  it('a deleted, renamed, copied or retyped test, and a deleted doc', () => {
+    expect(full(`D\t${T}`)).toMatch(/deleted/);
+    expect(full(`R100\t${T}\tlib/__tests__/moved.test.ts`)).toMatch(/renamed/);
+    expect(full(`C90\t${T}\tlib/__tests__/copy.test.ts`)).toMatch(/copied/);
+    expect(full(`T\t${T}`)).toMatch(/type/);
+    expect(full('D\tdocs/a.md')).toMatch(/deleted/);
+  });
+  it('an added only, skip or todo marker (or the bracket form, skipIf and runIf) in a test diff', () => {
+    for (const [w, m] of [['it', 'only'], ['describe', 'only'], ['it', 'skip'], ['test', 'todo'], ['describe', 'skipIf'], ['it', 'runIf'], ['test', 'concurrent.only']]) {
+      const c = DC.classify({ nameStatus: ns(`M\t${T}`), diff: diffOf(T, ['// fine', call(w, m)]) });
+      expect(c.kind, `${w}.${m}`).toBe('full');
+      expect(c.reasons.join(';')).toMatch(/only|skip|todo|runIf/);
+    }
+    const bracket = DC.classify({ nameStatus: ns(`M\t${T}`), diff: diffOf(T, [`it[${"'"}skip${"'"}]('x', () => {});`]) });
+    expect(bracket.kind).toBe('full');
+    // A removed skip marker (a test switched back on) is not an added line, and a doc's text is never read for one.
+    const removed = `diff --git a/${T} b/${T}\n--- a/${T}\n+++ b/${T}\n@@ -1 +1 @@\n-${call('it', 'skip')}\n+${"it('x', () => {});"}\n`;
+    expect(DC.classify({ nameStatus: ns(`M\t${T}`), diff: removed }).kind).toBe('delta');
+    expect(DC.classify({ nameStatus: ns('M\tdocs/a.md'), diff: diffOf('docs/a.md', [call('it', 'only')]) }).kind).toBe('delta');
+  });
+  it('a test change whose diff cannot be read', () => {
+    expect(full(`M\t${T}`, null)).toMatch(/diff/);
+  });
+  it('instructions named like docs: agent, skill and command folders, CLAUDE.md, plugin/scripts data', () => {
+    for (const p of ['plugin/agents/track.md', 'plugin/skills/queue/SKILL.md', 'plugin/commands/go.md', '.claude/agents/x.md', 'CLAUDE.md', 'sub/AGENTS.md', 'plugin/scripts/orchestrator/review/pack.md'])
+      expect(full(`M\t${p}`), p).toMatch(/instruction|data/);
+  });
+  it('source, data, workflows, other file kinds, a quoted path, an unknown status and an empty change', () => {
+    for (const p of ['plugin/scripts/orchestrator/lib/gateEvidence.js', 'src/x.spec.ts', 'queue.config.json', '.github/workflows/ci.yml', '.gitattributes', 'LICENSE', 'docs/a.txt'])
+      expect(full(`M\t${p}`), p).toMatch(/cannot place/);
+    expect(full('M\t"docs/\\303\\251.md"')).toMatch(/quoted|cannot place/);
+    expect(full(`X\t${T}`)).toMatch(/status/);
+    expect(DC.classify({ nameStatus: '', diff: '' })).toMatchObject({ kind: 'full' });
+    expect(DC.classify({ nameStatus: null as never, diff: '' })).toMatchObject({ kind: 'full' });
+  });
+  it('one unsafe path makes the whole change full', () => {
+    const c = DC.classify({ nameStatus: ns(`M\t${T}`, 'M\tsrc/app.js', 'M\tREADME.md'), diff: diffOf(T, ['ok();']) });
+    expect(c.kind).toBe('full');
+    expect(c.reasons).toEqual([expect.stringMatching(/src\/app\.js/)]);
+  });
+});
+
+describe('readDelta: the change from git, never from a report', () => {
+  const A = 'a'.repeat(40);
+  const B = 'b'.repeat(40);
+  it('asks git for the name-status and the test files diff, without textconv or an external diff', () => {
+    const calls: string[][] = [];
+    const git = (args: string[]) => {
+      calls.push(args);
+      if (args.includes('--name-status')) return ns(`M\t${T}`, 'M\tREADME.md');
+      return diffOf(T, ['ok();']);
+    };
+    const c = DC.readDelta({ git, base: A, tip: B });
+    expect(c.kind).toBe('delta');
+    expect(calls[0]).toEqual(expect.arrayContaining(['diff', '--name-status', A, B]));
+    expect(calls[1]).toEqual(expect.arrayContaining(['--no-ext-diff', '--no-textconv', A, B, '--', T]));
+  });
+  it('full when git cannot answer or the refs are not full shas', () => {
+    expect(DC.readDelta({ git: () => null, base: A, tip: B }).kind).toBe('full');
+    expect(DC.readDelta({ git: () => ns(`M\t${T}`), base: 'HEAD~1', tip: B }).kind).toBe('full');
+    expect(DC.readDelta({ git: (a: string[]) => (a.includes('--name-status') ? ns(`M\t${T}`) : null), base: A, tip: B }).kind).toBe('full');
+  });
+});

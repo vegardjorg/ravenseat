@@ -86,6 +86,9 @@ const STANDARD = Object.freeze({
     // stops nothing. false = only the plain red on base line. The finding log row keeps its "fixed without test" mark
     // either way (it is data for the repeat count), and the strict mode prints its line even when this is false.
     fixWithoutTestWarning: true,
+    // The delta proof before push (DP-1, lib/gateEvidence.js pushProof, `gates.mjs --delta`): only tests and docs changed
+    // since a green full run, the changed tests green on the tip. true = accepted; false = a full run on the tip only.
+    deltaProof: true,
     // The flaky check on a track's gate (lib/trackFlaky.js): a red --quick/--full run in a track's worktree reruns only
     // its red commands once on the same commit (never in the main checkout, never on a dirty tree). Green then is green
     // with `flaky` (a flakyGate row, and at receive a finding); red twice is red. false = no rerun.

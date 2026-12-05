@@ -66,7 +66,21 @@
 //   green with `failed` empty.
 //   legacy entry = the same without id, writer, setup_hash and runner.
 //   done entry (kind "done", doneEntry below): the done command's own evidence; the gate readers never count it.
-// Pure except readStoreText/readStore/writeStore/append/recordRun (one small file, written atomically).
+//   delta entry (kind "delta", DP-1, `gates.mjs --delta`): the quick gate commands run on the tip T against `base` A (the
+//   newest ancestor with a green full run, QUEUE_GATE_BASE=A, so test-changed runs the changed tests), with
+//   `clean_after` (the tree, untracked files included, and HEAD unchanged by the run), `tests_seen` and `changed` (the
+//   paths A..T). latest() and the quick/full readers never see it (their kinds), so it never stands in for a quick gate.
+//
+// The push proof (pushProof, DP-1, setting gates.deltaProof, default on): the push check and the push guard accept the
+// tip T when the full gate is green on T itself (as before), OR when all of these hold: the newest delta entry on T is
+// green, trusted (writer orchestrator, current setup_hash), ran every quick gate command, saw more than 0 tests and left
+// the tree clean; its base A has a green full entry under strictFullVerdict (current setup_hash, no legacy entries); A
+// is an ancestor of T (git); and git's own diff A..T is tests and docs only (lib/deltaClass.js readDelta, read again at
+// push time, never taken from the entry). The words say what was proven: "full GREEN at A, only tests/docs since
+// (delta GREEN at T, n tests)". Friction: none added; it accepts a narrower proof that still ran every changed test
+// (and the doc readers) on T, and a red full run on T still wins.
+// Pure except readStoreText/readStore/writeStore/append/recordRun/pushProof (one small file, written atomically; git
+// through an injected runner).
 // Tested in lib/__tests__/gateEvidence.test.ts, __tests__/queueGateEvidence.test.ts and __tests__/queueBaseGate.test.ts.
 // =============================================================
 'use strict';
@@ -83,7 +97,7 @@ const FILE_NAME = 'gate-evidence.json';
 /** Entries kept (the oldest dropped first). */
 const MAX_ENTRIES = 200;
 /** The kinds that can be evidence (a precheck runs only some checks on some files, never evidence). */
-const KINDS = new Set(['quick', 'full']);
+const KINDS = new Set(['quick', 'full', 'delta']);
 /** The only writer whose entries are evidence. */
 const WRITER = 'orchestrator';
 /** Where a run happens today: in a working tree on this machine, as the same user, with what that tree holds. */
@@ -176,6 +190,8 @@ function entry(r) {
   if (!KINDS.has(r?.kind)) return null;
   if (typeof r.sha !== 'string' || !/^[0-9a-f]{7,64}$/i.test(r.sha)) return null;
   if (typeof r.clean !== 'boolean') return null;
+  // A delta run (DP-1) is evidence only against a named full commit.
+  if (r.kind === 'delta' && (typeof r.base !== 'string' || !/^[0-9a-f]{40}([0-9a-f]{24})?$/i.test(r.base))) return null;
   const e = {
     id: r.id ?? newId(),
     time: r.time ?? new Date().toISOString(),
@@ -192,6 +208,11 @@ function entry(r) {
     gates: commandList(r.gates),
     failed: commandList(r.failed),
   });
+  if (r.kind === 'delta') {
+    e.base = r.base;
+    e.clean_after = r.cleanAfter === true;
+    e.changed = commandList(r.changed).slice(0, 100);
+  }
   if (r.timedOut) e.timed_out = true;
   // Red, then green on a rerun on the same commit (lib/trackFlaky.js): only on a green entry.
   if (e.ok && commandList(r.flaky).length) e.flaky = commandList(r.flaky);
@@ -504,6 +525,65 @@ function newestGreenFull(entries, { ancestors, cfg }) {
   return null;
 }
 
+/** gates.deltaProof (DP-1): may a delta entry stand in for a full run on the tip? Default true. */
+function deltaProofOn(cfg) {
+  return cfg?.gates?.deltaProof !== false;
+}
+
+/**
+ * Does the newest delta entry on `sha` prove it (the rule at the top, "The push proof")? `git` takes an argument list
+ * and gives stdout, or null on a failed command. Every check is made here, from the store and git: nothing in the
+ * entry but its base and its own run is believed.
+ * @returns {{ ok: true, base: string, tests: number, changed: { tests: string[], docs: string[] } } | { ok: false, why: string }}
+ */
+function deltaCheck(entries, { sha, cfg, git }) {
+  const at = String(sha ?? '').slice(0, 7);
+  const quick = commandList(cfg?.gates?.quick);
+  if (!quick.length) return { ok: false, why: 'no quick gates are set up, so there is no delta run' };
+  const d = latest(entries, { sha, kinds: ['delta'], commands: quick, setupHash: setupHash(cfg?.gates), legacy: false });
+  if (!d) return { ok: false, why: `no delta run on ${at}` };
+  if (d.ok !== true) return { ok: false, why: `the delta run on ${at} is red` };
+  if (d.clean_after !== true) return { ok: false, why: `the delta run on ${at} changed the working tree` };
+  if (!(Number.isInteger(d.tests_seen) && d.tests_seen > 0)) return { ok: false, why: `the delta run on ${at} ran no tests` };
+  const base = String(d.base ?? '');
+  const b7 = base.slice(0, 7);
+  if (strictFullVerdict(entries, { sha: base, cfg }) !== 'green') return { ok: false, why: `no green full gate on the delta base ${b7}` };
+  if (git(['merge-base', '--is-ancestor', base, sha]) == null) return { ok: false, why: `the delta base ${b7} is not an ancestor of ${at}` };
+  const c = require('./deltaClass.js').readDelta({ git, base, tip: sha });
+  if (c.kind !== 'delta')
+    return { ok: false, why: `more than tests and docs changed since ${b7}: ${require('./deltaClass.js').summary(c)}` };
+  return { ok: true, base, tests: d.tests_seen, changed: { tests: c.tests, docs: c.docs } };
+}
+
+/**
+ * The push proof for a tip (the push check and the push guard): fullGateVerdict, and when that is "missing", the delta
+ * proof (deltaCheck) under gates.deltaProof. `verdict` is what the push readers act on (lib/pushBatch.js); `text` says
+ * what was proven for a delta. `why` is the reason a delta did not count (null when none was tried). Never throws.
+ * @param {{ folder: string, sha: string, cfg: object, git?: ((args: string[]) => string|null) | null }} q
+ * @returns {{ verdict: 'green'|'red'|'missing'|'off', proof: 'full'|'delta'|null, base?: string, tests?: number,
+ *   text: string|null, why: string|null }}
+ */
+function pushProof({ folder, sha, cfg, git = null }) {
+  try {
+    const entries = readStore(storeFile(folder)).entries;
+    const v = verdictFor(entries, { sha, cfg });
+    if (v !== 'missing') return { verdict: v, proof: v === 'green' ? 'full' : null, text: null, why: null };
+    if (!git || !deltaProofOn(cfg)) return { verdict: v, proof: null, text: null, why: null };
+    const d = deltaCheck(entries, { sha, cfg, git });
+    if (!d.ok) return { verdict: 'missing', proof: null, text: null, why: d.why };
+    return {
+      verdict: 'green',
+      proof: 'delta',
+      base: d.base,
+      tests: d.tests,
+      text: `full GREEN at ${d.base.slice(0, 7)}, only tests/docs since (delta GREEN at ${String(sha).slice(0, 7)}, ${d.tests} tests)`,
+      why: null,
+    };
+  } catch {
+    return { verdict: 'missing', proof: null, text: null, why: null };
+  }
+}
+
 /**
  * The push guard's reason to deny a queue agent's shell command that could forge evidence, or null: it names the store
  * file, or it passes `--evidence` or `--cwd` to the gate runner (`ravenseat gates`, `gates.mjs`). A track runs its own gates
@@ -703,5 +783,8 @@ module.exports = {
   fullGateVerdict,
   strictFullVerdict,
   newestGreenFull,
+  deltaProofOn,
+  deltaCheck,
+  pushProof,
   tamperReason,
 };

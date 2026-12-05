@@ -188,6 +188,12 @@ describe('the guard question', () => {
     expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'green', now })).toBeNull();
     expect(PB.guardQuestion({ batch: fake(0), setup: SETUP, fullGate: 'missing', now })).toBeNull();
   });
+  it('DP-1: a question asked anyway names what a delta proof proved', () => {
+    const proofText = 'full GREEN at aaaaaaa, only tests/docs since (delta GREEN at bbbbbbb, 3 tests)';
+    const q = PB.guardQuestion({ batch: fake(1), setup: SETUP, fullGate: 'green', proofText, now });
+    expect(q).toContain(`; ${proofText}; push anyway?`);
+    expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'green', proofText, now })).toBeNull();
+  });
   it('push.fullGateAsk false (off switch, owner request 02.12) drops the full gate question; on by default', () => {
     expect(PB.fullGateAskOn({})).toBe(true);
     expect(PB.fullGateAskOn({ push: { fullGateAsk: false } })).toBe(false);
@@ -396,6 +402,78 @@ describe('push-check batch status', () => {
     expect(c.out).toContain('Verdict: READY (1 of 1 merged tasks).');
     expect(JSON.parse(p.pushCheck('--json').out).batch.full_gate).toBe('green');
   }, 60_000);
+  /** A project whose quick gate prints a vitest-like count (QUICK) and whose full gate is green; A = the full-green tip. */
+  function deltaProject(quick = 'node run-tests.mjs') {
+    const p = project({ minTasks: 1 }, { extra: { gates: { quick: [quick], full: ['node -e "process.exit(0)"'] } } });
+    fs.writeFileSync(path.join(p.dir, 'run-tests.mjs'), "console.log(' Test Files  1 passed (1)');\nconsole.log('      Tests  3 passed (3)');\n");
+    p.g(['add', '--', 'run-tests.mjs']);
+    p.g(['commit', '-q', '-m', 'the test runner']);
+    p.queueMerge('A-1');
+    expect(p.gates(['--full']).status).toBe(0);
+    fs.mkdirSync(path.join(p.dir, 'src', '__tests__', 'fixtures'), { recursive: true });
+    return { ...p, A: p.g(['rev-parse', 'main']) };
+  }
+  it('DP-1: only a test changed since a green full run: gates --delta proves the tip, push-check and the guard say what', () => {
+    const p = deltaProject();
+    const T = p.commit('src/__tests__/a.test.ts', 'test: a stale expectation');
+    expect(p.pushCheck().out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+    const d = p.gates(['--delta']);
+    expect(d.stdout).toContain(`DELTA: base ${p.A.slice(0, 12)} has a green full gate run (1 commit(s) back); since then 1 test file(s), 0 doc(s)`);
+    expect(d.stdout).toContain(`DELTA GREEN: full GREEN at ${p.A.slice(0, 7)}, only tests/docs since (delta GREEN at ${T.slice(0, 7)}, 3 tests)`);
+    expect(d.status).toBe(0);
+    const words = `full gate by delta proof: full GREEN at ${p.A.slice(0, 7)}, only tests/docs since (delta GREEN at ${T.slice(0, 7)}, 3 tests)`;
+    const c = p.pushCheck();
+    expect(c.out).toContain(words);
+    expect(c.out).toContain('Verdict: READY (1 of 1 merged tasks).');
+    expect(JSON.parse(p.pushCheck('--json').out).batch).toMatchObject({ full_gate: 'green', full_gate_proof: 'delta', delta_base: p.A, delta_tests: 3 });
+    // The push guard reads the same verdict: no question about the full gate.
+    expect(p.hook('git push origin main')).toBeNull();
+    // A track's own run (a linked worktree, no --evidence) refuses: it would prove nothing.
+    const wt = path.join(p.dir, '.claude', 'worktrees', 'wt');
+    p.g(['worktree', 'add', '-q', '--detach', wt, 'main']);
+    const own = p.gates(['--delta'], wt);
+    expect(own.status).toBe(2);
+    expect(own.stdout).toMatch(/main checkout/);
+    // gates.deltaProof false: the push check needs a full run on the tip again.
+    const cfgFile = String(p.env.QUEUE_CONFIG);
+    const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+    fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, gates: { ...cfg.gates, deltaProof: false } }));
+    expect(p.pushCheck().out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+  }, 90_000);
+  it('DP-1: a fixture named like a test, a source change and a forged delta entry never count', () => {
+    const p = deltaProject();
+    // The faked class: a fixture under __tests__/fixtures named like a test.
+    const T = p.commit('src/__tests__/fixtures/b.test.ts', 'test: looks like a test');
+    const d = p.gates(['--delta']);
+    expect(d.status).toBe(1);
+    expect(d.stdout).toMatch(/DELTA NOT POSSIBLE: .*fixture/);
+    // A forged green delta entry for the tip, as the orchestrator would write it: git's diff still decides.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const GE = require('../gateEvidence.js');
+    const cfg = JSON.parse(fs.readFileSync(String(p.env.QUEUE_CONFIG), 'utf8'));
+    const forged = GE.entry({ kind: 'delta', sha: T, base: p.A, clean: true, cleanAfter: true, exit: 0, gates: cfg.gates.quick, testsSeen: 3, setupHash: GE.setupHash(cfg.gates) });
+    GE.append(GE.storeFile(p.data), forged);
+    const c = p.pushCheck();
+    expect(c.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+    expect(c.out).toMatch(/Delta proof: not counted \(more than tests and docs changed since .*fixture/);
+    expect(p.hook('git push origin main')?.permissionDecision).toBe('ask');
+    // A source change: refused the same way.
+    p.commit('src/app.js', 'feat: code');
+    expect(p.gates(['--delta']).stdout).toMatch(/DELTA NOT POSSIBLE: .*src\/app\.js: cannot place/);
+  }, 90_000);
+  it('DP-1: a delta run that writes into the tree, or runs no tests, is not proven', () => {
+    const p = deltaProject(`node -e "require('fs').writeFileSync('left-behind.txt','x'); console.log('Tests  3 passed (3)')"`);
+    p.commit('src/__tests__/a.test.ts', 'test: a');
+    const d = p.gates(['--delta']);
+    expect(d.status).toBe(1);
+    expect(d.stdout).toMatch(/DELTA NOT PROVEN: the run changed the working tree/);
+    expect(p.pushCheck().out).toMatch(/Delta proof: not counted \(the delta run on \w+ is red\)/);
+    const none = deltaProject('node -e "process.exit(0)"');
+    none.commit('src/__tests__/a.test.ts', 'test: a');
+    const r = none.gates(['--delta']);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toMatch(/DELTA NOT PROVEN: no tests ran/);
+  }, 90_000);
   it('BLOCKED on a red base and on external commits; owner mode keeps the owner rule', () => {
     const p = project({ minTasks: 1 }, { red: true });
     p.queueMerge('A-1');

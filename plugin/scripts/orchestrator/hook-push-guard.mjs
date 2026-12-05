@@ -143,9 +143,10 @@ function batchQuestion(cwd, k) {
     if (!batch || batch.firstParent === 0) return null;
     const BH = require('./lib/baseHealth.js');
     const health = BH.verdict(BH.readState(path.join(dataFolder(), 'base-health.json')), batch.tip);
-    // The full gate on exactly the tip being pushed, from the trusted gate evidence (lib/gateEvidence.js).
-    const fullGate = require('./lib/gateEvidence.js').fullGateVerdict({ folder: dataFolder(), sha: batch.tip, cfg: k });
-    return PB.guardQuestion({ batch, setup, health, fullGate, fullGateAsk: PB.fullGateAskOn(k) });
+    // The full gate on exactly the tip being pushed, from the trusted gate evidence (lib/gateEvidence.js), or DP-1's
+    // delta proof (pushProof, the same verdict push-check reads; git only when the tip has no full entry).
+    const proof = require('./lib/gateEvidence.js').pushProof({ folder: dataFolder(), sha: batch.tip, cfg: k, git: run });
+    return PB.guardQuestion({ batch, setup, health, fullGate: proof.verdict, fullGateAsk: PB.fullGateAskOn(k), proofText: proof.text });
   } catch {
     return null;
   }

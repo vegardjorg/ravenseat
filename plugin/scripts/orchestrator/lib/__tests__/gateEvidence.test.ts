@@ -214,3 +214,78 @@ describe('DP-2: the newest proven ancestor (newestGreenFull)', () => {
     expect(GE.newestGreenFull([full({ sha: B })], { ancestors: [B], cfg: { gates: { full: [] } } })).toBeNull();
   });
 });
+
+describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
+  const cfg = { gates: { quick: ['npm run lint', 'node t.mjs --gate'], full: ['npm test'] } };
+  const S = GE.setupHash(cfg.gates);
+  const T = 'plugin/x/__tests__/a.test.ts';
+  const full = (x: Record<string, unknown> = {}) => e({ kind: 'full', sha: A, gates: ['npm test'], setupHash: S, ...x });
+  const delta = (x: Record<string, unknown> = {}) =>
+    e({ kind: 'delta', sha: B, base: A, gates: cfg.gates.quick, setupHash: S, testsSeen: 3, cleanAfter: true, ...x });
+  /** git with an A..B change of `rows` (name-status lines), A an ancestor of B unless `ancestor` is false. */
+  const gitWith = (rows: string[], { ancestor = true, diff = `+++ b/${T}\n+ok();\n` } = {}) => (args: string[]) => {
+    if (args[0] === 'merge-base') return ancestor ? '' : null;
+    if (args.includes('--name-status')) return rows.join('\n') + '\n';
+    if (args[0] === 'diff') return diff;
+    return null;
+  };
+  const proof = (entries: unknown[], git: ((a: string[]) => string | null) | null, c: object = cfg) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-evidence-'));
+    temporary.push(dir);
+    fs.writeFileSync(GE.storeFile(dir), JSON.stringify({ version: 1, entries }));
+    return GE.pushProof({ folder: dir, sha: B, cfg: c, git });
+  };
+
+  it('a delta entry is only made against a full sha and carries base, clean_after and changed', () => {
+    expect(delta({ changed: [T] })).toMatchObject({ kind: 'delta', base: A, clean_after: true, changed: [T], tests_seen: 3 });
+    expect(delta({ base: 'HEAD~1' })).toBeNull();
+    expect(delta({ base: undefined })).toBeNull();
+    // Never read as a quick or full gate.
+    expect(GE.verdict([delta()], { sha: B, commands: cfg.gates.quick })).toBe('missing');
+  });
+
+  it('green with the words when A is fully green, an ancestor, and only tests and docs changed', () => {
+    const r = proof([full(), delta()], gitWith([`M\t${T}`, 'M\tREADME.md']));
+    expect(r).toMatchObject({ verdict: 'green', proof: 'delta', base: A, tests: 3 });
+    expect(r.text).toBe(`full GREEN at ${A.slice(0, 7)}, only tests/docs since (delta GREEN at ${B.slice(0, 7)}, 3 tests)`);
+    // A full run on the tip itself is said as before.
+    expect(proof([full({ sha: B })], gitWith([]))).toMatchObject({ verdict: 'green', proof: 'full', text: null });
+  });
+
+  it('missing, with the reason, for each hole', () => {
+    const git = gitWith([`M\t${T}`]);
+    const why = (entries: unknown[], g = git, c: object = cfg) => {
+      const r = proof(entries, g, c);
+      expect(r.verdict).toBe('missing');
+      return r.why;
+    };
+    expect(why([full()])).toMatch(/no delta run/);
+    expect(why([full(), delta({ exit: 1 })])).toMatch(/red/);
+    expect(why([full(), delta(), delta({ exit: 1 })])).toMatch(/red/);
+    expect(why([full(), delta({ cleanAfter: false })])).toMatch(/changed the working tree/);
+    expect(why([full(), delta({ testsSeen: 0 })])).toMatch(/no tests/);
+    expect(why([full(), delta({ testsSeen: null })])).toMatch(/no tests/);
+    expect(why([full(), delta({ clean: false })])).toMatch(/no delta run/);
+    expect(why([full(), delta({ gates: ['npm run lint'] })])).toMatch(/no delta run/);
+    expect(why([full(), delta({ setupHash: GE.setupHash({ quick: ['old'] }) })])).toMatch(/no delta run/);
+    expect(why([full(), { ...delta(), writer: 'track' }])).toMatch(/no delta run/);
+    expect(why([delta()])).toMatch(/no green full gate on the delta base/);
+    expect(why([full({ exit: 1 }), delta()])).toMatch(/no green full gate on the delta base/);
+    expect(why([full(), delta()], gitWith([`M\t${T}`], { ancestor: false }))).toMatch(/not an ancestor/);
+    expect(why([full(), delta()], gitWith([`M\t${T}`, 'M\tsrc/app.js']))).toMatch(/more than tests and docs.*src\/app\.js/);
+    // The faked class: a fixture named like a test, recorded green by a delta run, still does not count.
+    expect(why([full(), delta()], gitWith(['M\tplugin/x/__tests__/fixtures/f.test.ts']))).toMatch(/fixture/);
+    expect(why([full(), delta()], gitWith([`M\t${T}`], { diff: `+++ b/${T}\n+it${'.'}only('x', () => {});\n` }))).toMatch(/only/);
+    // No quick gates: nothing to run.
+    expect(why([full(), delta()], git, { gates: { quick: [], full: ['npm test'] } })).toMatch(/no quick gates/);
+  });
+
+  it('off (gates.deltaProof false), without git, a red full run on the tip, and gates off: as before', () => {
+    const git = gitWith([`M\t${T}`]);
+    expect(proof([full(), delta()], git, { gates: { ...cfg.gates, deltaProof: false } })).toMatchObject({ verdict: 'missing', why: null });
+    expect(proof([full(), delta()], null)).toMatchObject({ verdict: 'missing', why: null });
+    expect(proof([full(), delta(), full({ sha: B, exit: 1 })], git)).toMatchObject({ verdict: 'red', proof: null });
+    expect(proof([full(), delta()], git, { gates: { quick: cfg.gates.quick, full: [] } })).toMatchObject({ verdict: 'off' });
+    expect(GE.deltaProofOn({})).toBe(true);
+  });
+});

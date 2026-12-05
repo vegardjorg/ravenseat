@@ -6,6 +6,15 @@
 // gates (type check, lint, tests, custom checks) is the project's business and lives in queue.config.json, not here.
 //   --quick  what tracks run before delivery (quick checks).
 //   --full  what the orchestrator runs after merge and before a batch push (everything).
+//   --delta  (DP-1, gates.deltaProof, default on) the push proof for a tip T where only tests and docs changed since the
+//            newest ancestor A with a green full run (lib/gateEvidence.js newestGreenFull): the classification of A..T
+//            comes from git (lib/deltaClass.js readDelta; anything but tests and docs refuses with the reasons, run
+//            --full then), then the QUICK gate commands run with QUEUE_GATE_BASE=A (scripts/test-changed.mjs --gate
+//            runs the changed tests and the doc readers; a project whose quick gate runs the whole suite runs it), and
+//            a `delta` evidence entry is recorded on T with base A, the commands, tests_seen and clean_after (git status,
+//            untracked included, and HEAD unchanged by the run). Green needs more than 0 tests and a clean tree after.
+//            Only where evidence is recorded (the main checkout or --evidence); a track's own run refuses. Never a
+//            clean copy and never the gate queue (a small run). The push check reads it through pushProof.
 //
 // Runs in process.cwd() when it is the project root or a worktree of the project (a track checks its own
 // worktree), otherwise in the project root. Each gate is a shell command; it is green when the exit code is 0.
@@ -124,6 +133,9 @@ const args = process.argv.slice(2);
 const quick = args.includes('--quick');
 const full = args.includes('--full');
 const precheck = args.includes('--precheck');
+const delta = args.includes('--delta');
+/** A --delta run's base and class (set before the first command): { base, back, cls }. */
+let DELTA = null;
 /** The inspection queue's last state, read-only (no scan, no proposal): `ravenseat inspection` scans. Never stops --health. */
 function inspectionLines() {
   try {
@@ -170,9 +182,10 @@ if (args.includes('--health')) {
   }
   process.exit(0);
 }
-if ([quick, full, precheck].filter(Boolean).length !== 1) {
+if ([quick, full, precheck, delta].filter(Boolean).length !== 1) {
   console.error(
     'use: gates.mjs --quick|--full [--track <id>] [--log <file>] [--timeout-sec <n>] [--evidence] [--cwd <folder>] [--clean]\n' +
+      '     gates.mjs --delta [--log <file>] [--timeout-sec <n>] [--evidence] [--cwd <folder>]   (tests/docs only since a green full run)\n' +
       '     gates.mjs --precheck [--json] [--base <ref>] [--track-base <sha> --track-tip <sha>] [--track <id>] [--log <file>]\n' +
       '     gates.mjs --health [--json]',
   );
@@ -365,10 +378,13 @@ function gateCommandEnv() {
   // QUEUE_GATE_RUN (lib/trackDiff.js gateRunKind, GT-1 item 4): 'own' for a track's own run, 'evidence' otherwise, so
   // a command may skip a whole-suite run only where nothing records it. Never the caller's value either.
   delete gateEnvNow[require('./lib/trackDiff.js').GATE_RUN_ENV];
-  if (quick || full) {
+  if (quick || full || delta) {
     const TDK = require('./lib/trackDiff.js');
     gateEnvNow[TDK.GATE_RUN_ENV] = TDK.gateRunKind(evidenceWanted());
-    const gb = require('./lib/trackDiff.js').gateBase({ git, trackBase: option('--track-base'), head: START.sha, baseBranch: K.baseBranch, remote: K.remote });
+    // --delta (DP-1): the base is the proven full commit, so the changed tests since it run.
+    const gb = delta
+      ? DELTA?.base
+      : require('./lib/trackDiff.js').gateBase({ git, trackBase: option('--track-base'), head: START.sha, baseBranch: K.baseBranch, remote: K.remote });
     if (gb) gateEnvNow.QUEUE_GATE_BASE = gb;
   }
   return gateEnvNow;
@@ -409,7 +425,7 @@ function evidenceBefore(want) {
  * Fail open: a write error only means no evidence, so the caller runs the gate again or asks.
  * @returns {{ recorded: boolean, tampered: boolean, reason?: string, covered?: string }}
  */
-function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, before, coverage = null, tamperReason = null, flaky = [], zeroTests = [], testsSeen = null }) {
+function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, before, coverage = null, tamperReason = null, flaky = [], zeroTests = [], testsSeen = null, deltaFields = null }) {
   try {
     if (!want?.wanted) return { recorded: false, tampered: false };
     const GE = require('./lib/gateEvidence.js');
@@ -437,6 +453,8 @@ function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, befor
       branch,
       mainTree: want.mainTree,
       coverage,
+      // --delta (DP-1): { base, cleanAfter, changed }.
+      ...(deltaFields ?? {}),
     });
     const result = GE.recordRun({ file, before: before ?? null, entry, tamperReason });
     return { ...result, covered: result.recorded ? GE.coverageLine(entry) : '', entry: result.recorded ? entry : null };
@@ -724,13 +742,31 @@ async function precheckMode() {
 }
 
 // ---- --quick / --full ---------------------------------------------------------------------------------------------------
-const mode = quick ? 'quick' : 'full';
-const gates = (Array.isArray(K.gates?.[mode]) ? K.gates[mode] : []).filter(
+const mode = quick ? 'quick' : full ? 'full' : 'delta';
+// --delta runs the quick gate commands (against the proven base, see DELTA below).
+const gateList = mode === 'delta' ? 'quick' : mode;
+const gates = (Array.isArray(K.gates?.[gateList]) ? K.gates[gateList] : []).filter(
   (g) => typeof g === 'string' && g.trim(),
 );
+if (gates.length === 0 && mode === 'delta') {
+  console.log('DELTA: no quick gates are set up in queue.config.json, so a delta run has nothing to run; use --full.');
+  process.exit(2);
+}
 if (gates.length === 0) {
   console.log('no gates set up in queue.config.json');
   process.exit(0);
+}
+// --delta records a push proof, so it runs only where evidence is recorded, and only while gates.deltaProof is on.
+if (mode === 'delta' && !require('./lib/gateEvidence.js').deltaProofOn(K)) {
+  console.log('DELTA: gates.deltaProof is off, so the push check accepts only a full run on the tip; use --full.');
+  process.exit(2);
+}
+if (mode === 'delta' && !evidenceWanted().wanted) {
+  console.log(
+    "DELTA: a delta run records the push proof, so it runs in the main checkout (or with --evidence); a track's own " +
+      'run proves nothing here. Use --quick in your worktree.',
+  );
+  process.exit(2);
 }
 
 // ---- gateEvidence.mode external (owner decision B2): a green CI run on exactly this commit as the full gate ----
@@ -888,8 +924,9 @@ const GC = require('./lib/gateClean.js');
 const CLEAN_SETUP = GC.setup(K);
 const CLEAN = GC.decide({
   setup: CLEAN_SETUP,
-  kind: GC.runKind({ mode, mainTree: inMainTree(), evidence: args.includes('--evidence') }),
-  forced: args.includes('--clean'),
+  // --delta never: its clean-tree check after the run looks at the worktree the commands ran in.
+  kind: mode === 'delta' ? null : GC.runKind({ mode, mainTree: inMainTree(), evidence: args.includes('--evidence') }),
+  forced: args.includes('--clean') && mode !== 'delta',
 });
 if (CLEAN.clean) await setUpCleanCopy();
 
@@ -983,6 +1020,35 @@ function cleanCoverageNow(want) {
     return null; // error-ignored: the entry is then without the counts, which reads as unknown
   }
 }
+
+// ---- --delta (DP-1): the proven base and the class of the change, from the store and git, after every wait ----
+if (mode === 'delta') {
+  const GE = require('./lib/gateEvidence.js');
+  const stop = (code, text) => {
+    console.log(text);
+    if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
+    process.exit(code);
+  };
+  if (!START.sha) stop(1, 'DELTA: git cannot read HEAD here.');
+  if (START.clean !== true) stop(1, 'DELTA: the tree has uncommitted tracked changes; commit them first (the proof is for a commit).');
+  const entries = GE.readStore(evidenceFile()).entries;
+  const ancestors = lines(git('rev-list', '--first-parent', '--max-count=1000', 'HEAD'));
+  const found = GE.newestGreenFull(entries, { ancestors, cfg: K });
+  if (!found) stop(1, 'DELTA: no green full gate run on an ancestor of this tip (the last 1000 first-parent commits); run --full.');
+  if (found.sha === START.sha) stop(0, `DELTA: the full gate is already green on ${START.sha.slice(0, 12)}; nothing to prove.`);
+  const cls = require('./lib/deltaClass.js').readDelta({ git: (a) => git(...a), base: found.sha, tip: START.sha });
+  const counted = String(git('rev-list', '--count', `${found.sha}..${START.sha}`) ?? '').trim();
+  const back = /^\d+$/.test(counted) ? Number(counted) : found.back;
+  if (cls.kind !== 'delta')
+    stop(1, `DELTA NOT POSSIBLE: since ${found.sha.slice(0, 12)} (full GREEN, ${back} commit(s) back) more than tests and docs changed: ${require('./lib/deltaClass.js').summary(cls)}. Run --full.`);
+  DELTA = { base: found.sha, back, cls };
+  const intro = `DELTA: base ${found.sha.slice(0, 12)} has a green full gate run (${back} commit(s) back); since then ${require('./lib/deltaClass.js').summary(cls)}. The quick gates run against that base.`;
+  console.log(intro);
+  if (logFile) fs.appendFileSync(logFile, `${intro}\n`);
+}
+/** The tree as git status shows it (untracked included), for --delta's clean-tree check after the run. */
+const treeStatus = () => git('status', '--porcelain', '--untracked-files=normal');
+const STATUS_BEFORE = mode === 'delta' ? treeStatus() : null;
 
 // Before the first gate command: does this run record evidence, and the store's text for the tamper check.
 const WANT = evidenceWanted();
@@ -1199,12 +1265,23 @@ const startFreeMemoryPct = sampler ? sampler.first() : null;
 releaseSlot();
 // Every gate command has exited: did one of them change what runs at the next git command (lib/gitExecSurface.js)?
 const surfaceChange = SURFACE.finish({ drift: WANT.wanted });
+const TESTS_SEEN = testsSeenOfRun();
+// --delta (DP-1): green only with more than 0 tests and the tree (untracked included) and HEAD as before the run.
+const cleanAfter = mode === 'delta' ? STATUS_BEFORE != null && treeStatus() === STATUS_BEFORE && headNow().sha === START.sha : null;
+const deltaProblem =
+  mode !== 'delta' || failedCount
+    ? null
+    : !cleanAfter
+      ? 'the run changed the working tree (a test wrote into the repo) or moved HEAD, so the tests did not run on exactly this commit'
+      : !(Number.isInteger(TESTS_SEEN) && TESTS_SEEN > 0)
+        ? 'no tests ran (a delta proof needs at least one; the change has no test the quick gate picks)'
+        : null;
 // Only now does this process (the orchestrator's side) record the evidence.
 const recorded = recordEvidence({
   kind: mode,
   ran: gates,
   failed: failedGates,
-  exit: failedCount === 0 ? 0 : 1,
+  exit: failedCount === 0 && !deltaProblem ? 0 : 1,
   timedOut: timedOutAny,
   want: WANT,
   before: BEFORE,
@@ -1212,11 +1289,12 @@ const recorded = recordEvidence({
   tamperReason: surfaceChange,
   flaky: flakyGates,
   zeroTests,
-  testsSeen: testsSeenOfRun(),
+  testsSeen: TESTS_SEEN,
+  deltaFields: DELTA ? { base: DELTA.base, cleanAfter: cleanAfter === true, changed: [...DELTA.cls.tests, ...DELTA.cls.docs] } : null,
 });
 // The store or the git surface changed while the gate commands ran: the run is red whatever the gates said.
 // Nothing red but a command that ran nothing (NOT RUN): 4, never 0.
-const exitCode = failedCount === 0 && !recorded.tampered && !surfaceChange ? (notRunGates.length ? 4 : 0) : 1;
+const exitCode = failedCount === 0 && !deltaProblem && !recorded.tampered && !surfaceChange ? (notRunGates.length ? 4 : 0) : 1;
 logRun({
   kind: mode,
   // A NOT RUN command is left out of `gates` (and named in not_run), so the health view never counts it as a run.
@@ -1268,6 +1346,12 @@ if (surfaceChange) {
   console.log(
     `RED: the gate evidence store changed while the gate commands ran (a gate wrote to it); the change was dropped and ` +
       `the run recorded as red (tampered) (${total} s)${logFile ? `, full log: ${logFile}` : ''}`,
+  );
+else if (deltaProblem) console.log(`DELTA NOT PROVEN: ${deltaProblem} (${total} s)${logFile ? `, full log: ${logFile}` : ''}`);
+else if (mode === 'delta' && failedCount === 0 && DELTA)
+  console.log(
+    `DELTA GREEN: full GREEN at ${DELTA.base.slice(0, 7)}, only tests/docs since (delta GREEN at ${String(START.sha).slice(0, 7)}, ` +
+      `${TESTS_SEEN} tests); ${gates.length} quick gate(s) in ${total} s${recorded.recorded ? ', recorded for the push check' : ', NOT recorded (the store could not be written)'}`,
   );
 else
   console.log(
