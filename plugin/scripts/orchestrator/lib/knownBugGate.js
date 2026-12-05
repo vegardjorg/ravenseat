@@ -128,11 +128,11 @@ function recordLines(id, title, record) {
     : `--against "${plainLine(record.against ?? title).replace(/"/g, "'").slice(0, MAX_TITLE)}"`;
   return [
     '',
-    `Then record it in the guard registry: ${record.cli} guards add --from-task ${id} --kind gate --title "<short name>" ` +
-      `--explain "<one plain sentence>" ${what} --command "<the gate command>". It writes ${record.registryFile} ` +
-      'in your worktree, so the entry is merged with the change.',
-    'No red reproduction means no gate: say "no gate" in track-result.md with the reason, and record that decision with ' +
-      `${record.cli} guards add --from-task ${id} --kind none --title "<short name>" --explain "<the reason>" ${what}.`,
+    'Then have it recorded in the guard registry at merge: do not run guards add yourself, write this one line in ' +
+      `track-result.md: WIRE ${record.registryFile} | ${record.cli} guards add --from-task ${id} --kind gate --title "<short name>" ` +
+      `--explain "<one plain sentence>" ${what} --command "<the gate command>". The orchestrator runs it after the merge.`,
+    'No red reproduction means no gate: say "no gate" in track-result.md with the reason, and the WIRE line then records ' +
+      `that decision: WIRE ${record.registryFile} | ${record.cli} guards add --from-task ${id} --kind none --title "<short name>" --explain "<the reason>" ${what}.`,
   ];
 }
 
@@ -142,10 +142,20 @@ const CLASS_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const PLAIN_AREA = /^(?!-)[\w./@+-]{1,200}$/;
 
 /**
- * The gate task, ready for `ravenseat add`. added_by makes it proposed unless it is added with --approved.
- * With `record` ({ cli, registryFile, against? }) the mission ends with `guards add` and the task owns the registry file.
+ * Where a gate task's test goes when the caller names none (FB-1 #74): the task owns it, so the test the mission asks
+ * for is never ownership drift at the merge. A folder, so any file name the track picks is covered.
  */
-function gateTask({ id, title, whole = title, from, where, detail, record = null }) {
+const GATE_TEST_PATH = 'tests/guards/';
+
+/**
+ * The gate task, ready for `ravenseat add`. added_by makes it proposed unless it is added with --approved.
+ * With `record` ({ cli, registryFile, against? }) the mission ends with a WIRE line for `guards add`. The task owns its
+ * test path (`testPath`, or GATE_TEST_PATH), never the registry file (FB-1 #70): with the registry in owned_files every
+ * gate task waited for the one before it, and a track cannot run guards add anyway, so the entry is registered at merge
+ * from the WIRE line (lib/wiringItems.js: an open item `done` waits for). Friction: none (no stop, no tokens); it removes
+ * a drift warning per gate and lets gates with different files run in parallel. No setting: the ownership of a proposal.
+ */
+function gateTask({ id, title, whole = title, from, where, detail, record = null, testPath = GATE_TEST_PATH }) {
   const seen = seenLine({ from, where, detail });
   const recorded = recordLines(id, title, record);
   return {
@@ -170,11 +180,12 @@ function gateTask({ id, title, whole = title, from, where, detail, record = null
       '3. Low maintenance cost: fast enough for the quick gate, no network, few false alarms, and exceptions only in an explicit list with a reason per entry.',
       '4. Red first: show the new check failing on the original bug or the reproduction, and passing on the fixed code. Put both runs (command and result line) in track-result.md.',
       "5. In the project's own gates: a test, lint rule or script that the project's existing check commands already run. If they would not run it, say in track-result.md which command to add to gates.quick; do not edit queue.config.json.",
+      `6. Where: put the test under ${testPath} (this task owns it); somewhere else is drift at the merge, so say why in track-result.md.`,
       '',
       'If a good check would cost more than it saves, stop and say so in track-result.md. Never push, deploy or change settings on the git host.',
       ...recorded,
     ].join('\n'),
-    ...(recorded.length ? { owned_files: [record.registryFile] } : {}),
+    owned_files: [testPath],
   };
 }
 
@@ -233,4 +244,4 @@ function coveringTest(where, diff, isTest) {
   return null;
 }
 
-module.exports = { MODES, MAX_OPEN, SHARED_MAX, sharedProposals, isGate, modeOf, classKey, cleanTitle, plainLine, parseGateLine, parseGate, gateWithoutPlace, decide, nextId, gateTask, extendedMission, summary, testCoversOn, coveringTest };
+module.exports = { MODES, MAX_OPEN, SHARED_MAX, sharedProposals, isGate, modeOf, classKey, cleanTitle, plainLine, parseGateLine, parseGate, gateWithoutPlace, decide, nextId, gateTask, GATE_TEST_PATH, extendedMission, summary, testCoversOn, coveringTest };
