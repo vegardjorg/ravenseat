@@ -20,7 +20,8 @@
 // Progress (DP-4, gates.progress, default on; owner 05.12: a 36-minute full run showed nothing until the end): a --full
 // run first prints the median time of the last green full runs in the time log (when there are any), and a gate
 // command that runs longer than a minute prints one "still running, N min: <command>" line per minute in the main
-// checkout, per 5 minutes in a track's worktree (those lines go into an agent's context). Nothing else changes, and
+// checkout on a terminal, per 5 minutes in a track's worktree or when stdout is not a terminal (those lines go into an
+// agent's context). Nothing else changes, and
 // the lines are not written to the --log file. QUEUE_GATE_MINUTE_MS shortens the minute for the tests only.
 //
 // Runs in process.cwd() when it is the project root or a worktree of the project (a track checks its own
@@ -1197,8 +1198,9 @@ function noteZeroTests(command, output) {
 
 // ---- Progress (DP-4, gates.progress): the median of the last full runs, then a line a minute while a command runs ----
 const PROGRESS_ON = K.gates?.progress !== false;
-// Every minute in the main checkout, every 5 in a track's worktree (the lines go into an agent's context there).
-const PROGRESS_MS = PROGRESS_ON ? progressMinuteMs() * (WANT.mainTree === true ? 1 : 5) : null;
+// Every minute in the main checkout on a terminal; every 5 in a track's worktree and whenever stdout is not a terminal
+// (dp1 r1 #14: the output then goes into an agent's transcript, where each line costs context).
+const PROGRESS_MS = PROGRESS_ON ? progressMinuteMs() * (WANT.mainTree === true && process.stdout.isTTY === true ? 1 : 5) : null;
 if (PROGRESS_ON && mode === 'full') {
   const m = medianFullSec(timeLogText());
   if (m) {

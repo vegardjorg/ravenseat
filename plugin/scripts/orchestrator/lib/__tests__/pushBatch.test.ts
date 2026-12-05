@@ -481,17 +481,20 @@ describe('push-check batch status', () => {
     const p = project({ minTasks: 1 }, { extra: { gates: { quick: [SLOW], full: [SLOW] } } });
     const row = (kind: string, sec: number, exit = 0) => JSON.stringify({ time: 't', event: 'gate', kind, gates: [SLOW], failed: [], duration_s: sec, ok: exit === 0, exit });
     fs.writeFileSync(path.join(p.data, 'times.jsonl'), [row('full', 600), row('full', 1200), row('full', 1800), row('full', 30, 1), row('quick', 5)].join('\n') + '\n');
-    // A "minute" of 1 s (QUEUE_GATE_MINUTE_MS, for tests only).
+    // A "minute" of 0.2 s (QUEUE_GATE_MINUTE_MS, for tests only).
     const run = (args: string[], env: Record<string, string> = {}) =>
-      spawnSync(process.execPath, [path.join(ORCH, 'gates.mjs'), ...args], { encoding: 'utf8', env: { ...p.env, QUEUE_GATE_MINUTE_MS: '1000', ...env }, cwd: p.dir });
+      spawnSync(process.execPath, [path.join(ORCH, 'gates.mjs'), ...args], { encoding: 'utf8', env: { ...p.env, QUEUE_GATE_MINUTE_MS: '200', ...env }, cwd: p.dir });
     const full = run(['--full']);
     expect(full.status).toBe(0);
     expect(full.stdout).toContain('Last full runs: median 20 min (the last 3 green full run(s) in the time log).');
-    expect(full.stdout).toMatch(/still running, 1 min: node -e/);
-    expect(full.stdout).toMatch(/still running, 2 min: node -e/);
+    // dp1 r1 #14: stdout is not a terminal here (as in an agent's transcript), so one line per 5 minutes, even in the
+    // main checkout: 5 and 10, never 1.
+    expect(full.stdout).toMatch(/still running, 5 min: node -e/);
+    expect(full.stdout).toMatch(/still running, 10 min: node -e/);
+    expect(full.stdout).not.toMatch(/still running, 1 min/);
     // A quick run: the progress lines, but no median line (that is for the full run).
     const quick = run(['--quick']);
-    expect(quick.stdout).toMatch(/still running, 1 min/);
+    expect(quick.stdout).toMatch(/still running, 5 min/);
     expect(quick.stdout).not.toContain('Last full runs');
     // gates.progress false: neither.
     const cfgFile = String(p.env.QUEUE_CONFIG);

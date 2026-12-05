@@ -231,12 +231,14 @@ const ROWS = Object.freeze([
   row('gateTemp.enabled', 'load', 'onoff', 'Temp folder per gate run',
     'Each gate run gets its own temp folder, removed afterwards, so what the tests leave goes with it.'),
   // Friction: stops nothing. It costs a few tokens where a session reads the output (about 15 per line): one line a
-  // minute in the main checkout, one per 5 minutes in a track's worktree, and none for a command under a minute. On by
+  // minute in the main checkout on a terminal, one per 5 minutes in a track's worktree or when stdout is not a terminal
+  // (an agent's transcript, dp1 r1 #14), and none for a command under a minute. On by
   // default because the owner asked for it (05.12.2026: a 36-minute full run said nothing until the end). In this
   // group, not Gates: it is about the wait for a long run, and the Gates group is at its 25-row cap.
   row('gates.progress', 'load', 'onoff', 'Progress lines during a gate run',
     'A full run first says the median time of the last green full runs, and a gate command that runs over a minute ' +
-    'prints one "still running, N min" line per minute (per 5 minutes in a track). Off: only the result lines.'),
+    'prints one "still running, N min" line per minute on a terminal (per 5 minutes in a track or for an agent). Off: ' +
+    'only the result lines.'),
   // The process guard (lib/processGuard.js, roadmap 0s, owner 16.11).
   // Friction: none. One small file per running gate, done, base or wait run in the data folder, removed when it ends;
   // it never stops or slows a run. On: the sweep has nothing to read without it.
