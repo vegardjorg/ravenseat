@@ -55,7 +55,7 @@ describe('the doctor row', () => {
   it('INFO for a newer version alone', () => {
     const r = CC.doctorRow(K.summarize(newer));
     expect(r.status).toBe('INFO');
-    expect(r.message).toContain('Claude Code 2.1.400 is newer than the formats the fixtures cover (2.1.317)');
+    expect(r.message).toContain('Claude Code 2.1.400 is newer than the formats the fixtures cover (2.1.337)');
   });
 
   it('a newer version alone is only shown by doctor --all; a changed format is shown by plain doctor (L7)', () => {

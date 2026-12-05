@@ -21,6 +21,7 @@ each new API error in the system form to `client-shapes.jsonl` in the data folde
 | --- | --- | --- |
 | `pre-2.1.317.jsonl` | Claude Code up to 2.1.316 (`version` 2.1.300) | one subagent transcript, API errors as assistant entries |
 | `2.1.317.jsonl` | Claude Code 2.1.317 and later (`version` 2.1.317) | one subagent transcript with the request rows and the system `api_error` row |
+| `2.1.337.jsonl` | Claude Code 2.1.332 to 2.1.337 (`version` 2.1.337) | a short subagent transcript with the session metadata rows those versions add (read by the canary test only; the contract tests read the two files above) |
 | `hooks.json` | any | the hook payloads per event and the status line payload |
 
 ## Where each shape comes from
@@ -48,6 +49,9 @@ assumed means the shape is a best guess and has NOT been checked against real da
 | `fx-api-error-rate-limit` (pre): `quotaLimits.status: 'allowed_warning'` | a quota warning, not a rejection | assumed status value |
 | `fx-api-request`, `fx-api-request-blob`, `fx-api-request-shape` (2.1.317) | the request rows | confirmed type names (observed 2.1.317+); their other fields are assumed |
 | `fx-api-error-system-*` (2.1.317) | `{ type: 'system', subtype: 'api_error', error, retryInMs, retryAttempt, maxRetries }` | field names confirmed (fact `transcript.apiError`, observed); what `error` holds is **assumed, not confirmed against real data**: a string code (`rate_limit`, `usage_limit_reached`), an object with `status`, and an object with a nested `error { type, message }` are all covered, because the adapter reads all three |
+| 2.1.337: `mode`, `permission-mode`, `session-owner`, `atis-latch`, `bridge-session`, `api-request-route`, `data-flow-records`, `file-history-delta`, `queue-operation`, `data-flow-incomplete`, `last-prompt`, `ai-title`, `tools-used`, `derived-from`, `relocated` | session metadata rows: `type`, `sessionId` and their own keys; no `uuid`, `version` or usage, so they carry no `fx-` label | confirmed keys and value types (observed in real 2.1.337 transcripts on 2026-12-05, keys and types only); every value is invented |
+| 2.1.337 `fx-turn1-tool-use`: `usage` with `output_tokens_details.thinking_tokens`, `server_tool_use`, `service_tier`, `speed`, `inference_geo`, `fallback_credit`, `iterations[]` | the 2.1.337 usage object | confirmed keys and value types (observed 2.1.337); the queue reads the same top-level fields as before |
+| not in a fixture: `custom-title`, `agent-name` (named as INFO), `pr-link` (named as INFO, not seen here), `attachment` and `cost-state` | `attachment` in its `queued_command` form carries `usage { totalTokens, toolUses, durationMs }`; `cost-state` carries `totalCostUSD` and `modelUsage` per model | observed 2.1.337, keys only (`pr-link` not seen); the two with usage or cost stay a canary finding until the queue decides |
 | `hooks.json` payloads | `session_id`, `transcript_path`, `cwd`, `hook_event_name`, and per event `tool_name`, `tool_input`, `tool_response`, `prompt`, `stop_hook_active`, `agent_id`, `agent_type`, `agent_transcript_path`, `last_assistant_message`, `error`, `source`, `reason`, `notification_type` | confirmed (facts `hook.*`; https://code.claude.com/docs/en/hooks); `permission_mode`, `tool_use_id`, `message` are documented but not read by the queue |
 | `hooks.json` status line | `model`, `workspace`, `cost`, `context_window`, `rate_limits` | confirmed (fact `statusline.input`; https://code.claude.com/docs/en/statusline) |
 
