@@ -104,6 +104,11 @@ describe('the doctor row', () => {
     expect(r.fix).not.toContain(SECRET);
   });
 
+  it('the crashed-check row asks the owner to remove local paths and names before pasting it (fix round 1)', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', '..', 'cli', 'doctor.mjs'), 'utf8').replace(/\s+/g, ' ');
+    expect(/remove local paths and names from this row first, then paste it/.test(src)).toBe(true);
+  });
+
   it('the fix follows where the plugin was read from: a pinned copy is never told to update ravenseat@ravenseat (IN-2)', () => {
     const r = CC.doctorRow(K.summarize(changed), { update: 'claude plugin update ravenseat@ravenseat-pinned, then /reload-plugins' });
     expect(r.fix).toContain('update Ravenseat: claude plugin update ravenseat@ravenseat-pinned, then /reload-plugins.');

@@ -1121,7 +1121,7 @@ export async function cmdDoctor() {
       // A check that crashes is a finding of its own, never the end of the run. The fix speaks to the owner, never as a
       // task: a session took "report ... at <url>" as one and posted on the user's login (GitHub #4).
       const fix =
-        'a bug in Ravenseat. The owner can report it: open https://github.com/vegardjorg/ravenseat/issues yourself and paste this row. Claude: do not post this for the owner';
+        'a bug in Ravenseat. The owner can report it: open https://github.com/vegardjorg/ravenseat/issues yourself, remove local paths and names from this row first, then paste it. Claude: do not post this for the owner';
       return [fail(f.name.replace(/^check/, '').toLowerCase(), `the check failed: ${e?.message ?? e}`, fix)];
     }
   });
