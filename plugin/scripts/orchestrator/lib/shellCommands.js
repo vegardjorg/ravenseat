@@ -835,20 +835,45 @@ const HEREDOC_UNPAIRED = 'a heredoc or here-string the reading cannot pair with 
  * empty when no word follows or the word has a `$` in it), or { kind: 'here', close, index }.
  * Fix round 3: the quote state runs across lines (quoteIn: the quote still open from the line before; the answer's
  * quote: the one open at the end of this line), and a plain arithmetic `$(( … ))` (`$((1<<2))`) is no heredoc.
+ * Fix round 4: the state is a stack. A `$(` or a backtick inside double quotes opens a fresh unquoted context that
+ * closes at its matching `)` or backtick, so the heredoc in `git commit -m "$(cat <<'EOF'` … `EOF` / `)"` is paired.
+ * @param {string} line @param {{ k: string, depth?: number }[]} [stackIn] the contexts open from the line before
+ * @returns {{ found: object[], quote: { k: string, depth?: number }[] }}
  */
-function heredocOpeners(line, quoteIn = null) {
+function heredocOpeners(line, stackIn = []) {
   const found = [];
-  let quote = quoteIn;
+  const stack = stackIn.map((e) => ({ ...e }));
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
-    if (quote) {
-      if (c === quote) quote = null;
-      else if (c === '\\' && quote === '"') i++;
+    const top = stack[stack.length - 1];
+    if (top?.k === "'") {
+      if (c === "'") stack.pop();
+      continue;
+    }
+    if (top?.k === '"') {
+      if (c === '\\') i++;
+      else if (c === '"') stack.pop();
+      else if (c === '$' && line[i + 1] === '(' && line[i + 2] !== '(') {
+        stack.push({ k: '$(', depth: 0 });
+        i++;
+      } else if (c === '`') stack.push({ k: '`' });
       continue;
     }
     if (c === '\\') {
       i++;
       continue;
+    }
+    if (top?.k === '`' && c === '`') {
+      stack.pop();
+      continue;
+    }
+    if (top?.k === '$(' && c === '(') top.depth++;
+    if (top?.k === '$(' && c === ')') {
+      if (top.depth === 0) {
+        stack.pop();
+        continue;
+      }
+      top.depth--;
     }
     if (c === '$' && line.startsWith('((', i + 1)) {
       const m = /^\$\(\([^()'"]*\)\)/.exec(line.slice(i));
@@ -862,7 +887,7 @@ function heredocOpeners(line, quoteIn = null) {
       break;
     }
     if (c === "'" || c === '"') {
-      quote = c;
+      stack.push({ k: c });
       continue;
     }
     if (c === '<' && line[i + 1] === '<' && line[i - 1] !== '<' && line[i + 2] !== '<') {
@@ -889,7 +914,7 @@ function heredocOpeners(line, quoteIn = null) {
       i = j - 1;
     }
   }
-  return { found, quote };
+  return { found, quote: stack };
 }
 
 /**
@@ -903,7 +928,7 @@ function heredocScan(s) {
   const bare = (l) => l.replace(/\r$/, '');
   const out = [];
   let unpaired = false;
-  let quote = null;
+  let quote = [];
   let pairedHeredocs = 0;
   let pairedHeres = 0;
   for (let i = 0; i < lines.length; i++) {
@@ -917,7 +942,7 @@ function heredocScan(s) {
       if (end > i) {
         const after = bare(lines[end]).trimStart().slice(2);
         out.push(`${bare(line).slice(0, here.index)}''${after}`);
-        quote = heredocOpeners(after, null).quote;
+        quote = heredocOpeners(after, quote).quote;
         pairedHeres++;
         i = end;
         continue;
@@ -926,8 +951,10 @@ function heredocScan(s) {
     }
     out.push(line);
     const heredocs = openers.filter((o) => o.kind === 'heredoc');
-    // A body starts after the line's last newline outside quotes; a quote still open there is not followed.
-    if (heredocs.length && quote) unpaired = true;
+    // A body starts after the line's last newline outside quotes; a quote still open there is not followed (an open
+    // `$(` or backtick context is fine: bash reads the body right after the line, as in the commit pattern).
+    const inner = quote[quote.length - 1];
+    if (heredocs.length && (inner?.k === "'" || inner?.k === '"')) unpaired = true;
     for (const o of heredocs) {
       if (!o.delimiter) {
         unpaired = true;
@@ -951,6 +978,8 @@ function heredocScan(s) {
   const shifts = (raw.replace(/\$\(\([^()'"]*\)\)/g, '').match(/(?<!<)<<(?!<)/g) || []).length;
   const heres = (raw.match(/@['"][ \t]*\r?$/gm) || []).length;
   if (shifts > pairedHeredocs || heres > pairedHeres) unpaired = true;
+  // Fix round 4: a quote, `$(` or backtick still open at the end of a text with a heredoc is not followed either.
+  if (quote.length && (shifts || heres)) unpaired = true;
   return { text: out.join('\n'), unpaired };
 }
 

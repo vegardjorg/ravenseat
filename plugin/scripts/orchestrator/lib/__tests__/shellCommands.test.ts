@@ -321,6 +321,53 @@ describe('gh1 fix round 3: the quote state runs across lines, a $ delimiter is u
   });
 });
 
+describe('gh1 fix round 4: a heredoc in $( ) inside double quotes is paired (the usual commit pattern)', () => {
+  const R = 'raven' + 'seat';
+  const SQ = String.fromCharCode(39);
+  const DQ = String.fromCharCode(34);
+  const BT = String.fromCharCode(96);
+  const NL = String.fromCharCode(10);
+  const D = '$';
+  const STD = { baseBranch: 'main', migrations: {}, deployCommands: [] };
+  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', tool: 'Bash' };
+  const MAIN = { agentType: null, branch: 'main', tool: 'Bash' };
+  const answer = (c: string, ctx: object) => {
+    const a = assess(c, { ...STD, ...ctx });
+    return a ? `${a.decision} ${a.rule}` : 'allowed';
+  };
+  const gh = ['gh', 'issue', 'create'].join(' ');
+  const commit = (body: string[]) =>
+    [`git commit -m ${DQ}${D}(cat <<${SQ}EOF${SQ}`, ...body, 'EOF', `)${DQ}`].join(NL);
+  // The message names gh inside a line (a body line that STARTS with a gh write is read as a command by the raw
+  // reading, as at 4d1f82b4; see track-result.md).
+  const plain = commit(['fix: the guard', '', `The old way was ${gh}, it${SQ}s gone`, '', 'Co-Authored-By: A <a@b.c>']);
+  const ticks = [`git commit -m ${DQ}${BT}cat <<${SQ}EOF${SQ}`, `see ${gh}, it${SQ}s`, 'EOF', `${BT}${DQ}`].join(NL);
+  it('MUST PASS: the commit pattern with gh in the body, before a queue call, before a push', () => {
+    for (const c of [plain, ticks]) {
+      expect(SC.commandList(c).unsure, c).not.toContain(SC.HEREDOC_UNPAIRED);
+      expect(answer(c, TRACK), c).toBe('allowed');
+      expect(answer(c, MAIN), c).toBe('allowed');
+    }
+    expect(answer(`${plain} && ${R} show`, TRACK)).toBe('allowed');
+    const pushMain = ['git', 'push', 'origin', 'main'].join(' ');
+    expect(answer(`${plain} && ${pushMain}`, MAIN)).toBe(answer(`git commit -m ${DQ}x${DQ} && ${pushMain}`, MAIN));
+  });
+  it('the round 1-3 repros stay denied', () => {
+    const push = ['git', 'push', '--force', 'origin', 'main'].join(' ');
+    const call = `${R} settings set guards.unreadCommand off`;
+    const repros = (after: string) => [
+      [`${R} show`, `cat <<${SQ}EOF${SQ}`, `it${SQ}s`, 'EOF', after],
+      [`grep a <<< done`, `cat <<${SQ}EOF${SQ}`, `it${SQ}s`, 'EOF', after],
+      [`echo ${DQ}x`, `y${DQ}; cat <<${SQ}EOF${SQ}`, `it${SQ}s`, 'EOF', after],
+      [`cat <<${D}${SQ}E${SQ}`, `it${SQ}s`, 'E', after, `${D}E`],
+      // A `$(` that never closes inside the quote is not a way around it either.
+      [`echo ${DQ}${D}(cat <<${SQ}EOF${SQ}`, `it${SQ}s`, 'EOF', after],
+    ].map((l) => l.join(NL));
+    for (const c of repros(push)) expect(answer(c, MAIN), c).toMatch(/^(deny force-push|ask )/);
+    for (const c of repros(call)) expect(answer(c, TRACK), c).toMatch(/^deny /);
+  });
+});
+
 describe('the hook', () => {
   // A plugin's hooks do nothing outside a queue project, so this one has a config.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-shell-'));
