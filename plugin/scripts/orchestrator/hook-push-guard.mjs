@@ -240,10 +240,13 @@ function controlsQuestion(cwd, k) {
 /** The large buffer the rest of the queue uses (lib/queueGit.js): the 1 MB default turned a long history into null. */
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
 
-/** git's trimmed output, or null on any failure (also an output over GIT_MAX_BUFFER). The questions use it and fail open. */
+/**
+ * git's trimmed output, or null on any failure (also an output over GIT_MAX_BUFFER). The questions use it and fail open.
+ * Paths printed plainly (core.quotepath off), as push-check's git does (lib/queueGit.js makeGit; dp1 r1 #6).
+ */
 function git(cwd, args) {
   try {
-    return execFileSync('git', ['-C', cwd, ...args], {
+    return execFileSync('git', ['-C', cwd, '-c', 'core.quotepath=off', ...args], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       maxBuffer: GIT_MAX_BUFFER,
