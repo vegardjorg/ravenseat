@@ -461,6 +461,30 @@ describe('push-check batch status', () => {
     p.commit('src/app.js', 'feat: code');
     expect(p.gates(['--delta']).stdout).toMatch(/DELTA NOT POSSIBLE: .*src\/app\.js: cannot place/);
   }, 90_000);
+  it('DP-4: a full run says the median of the last green full runs and prints one "still running" line per minute', () => {
+    const SLOW = 'node -e "setTimeout(() => {}, 2600)"';
+    const p = project({ minTasks: 1 }, { extra: { gates: { quick: [SLOW], full: [SLOW] } } });
+    const row = (kind: string, sec: number, exit = 0) => JSON.stringify({ time: 't', event: 'gate', kind, gates: [SLOW], failed: [], duration_s: sec, ok: exit === 0, exit });
+    fs.writeFileSync(path.join(p.data, 'times.jsonl'), [row('full', 600), row('full', 1200), row('full', 1800), row('full', 30, 1), row('quick', 5)].join('\n') + '\n');
+    // A "minute" of 1 s (QUEUE_GATE_MINUTE_MS, for tests only).
+    const run = (args: string[], env: Record<string, string> = {}) =>
+      spawnSync(process.execPath, [path.join(ORCH, 'gates.mjs'), ...args], { encoding: 'utf8', env: { ...p.env, QUEUE_GATE_MINUTE_MS: '1000', ...env }, cwd: p.dir });
+    const full = run(['--full']);
+    expect(full.status).toBe(0);
+    expect(full.stdout).toContain('Last full runs: median 20 min (the last 3 green full run(s) in the time log).');
+    expect(full.stdout).toMatch(/still running, 1 min: node -e/);
+    expect(full.stdout).toMatch(/still running, 2 min: node -e/);
+    // A quick run: the progress lines, but no median line (that is for the full run).
+    const quick = run(['--quick']);
+    expect(quick.stdout).toMatch(/still running, 1 min/);
+    expect(quick.stdout).not.toContain('Last full runs');
+    // gates.progress false: neither.
+    const cfgFile = String(p.env.QUEUE_CONFIG);
+    const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+    fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, gates: { ...cfg.gates, progress: false } }));
+    const off = run(['--full']);
+    expect(off.stdout).not.toMatch(/still running|Last full runs/);
+  }, 90_000);
   it('DP-1: a delta run that writes into the tree, or runs no tests, is not proven', () => {
     const p = deltaProject(`node -e "require('fs').writeFileSync('left-behind.txt','x'); console.log('Tests  3 passed (3)')"`);
     p.commit('src/__tests__/a.test.ts', 'test: a');

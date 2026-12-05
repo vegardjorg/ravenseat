@@ -16,6 +16,12 @@
 //            Only where evidence is recorded (the main checkout or --evidence); a track's own run refuses. Never a
 //            clean copy and never the gate queue (a small run). The push check reads it through pushProof.
 //
+// Progress (DP-4, gates.progress, default on; owner 05.12: a 36-minute full run showed nothing until the end): a --full
+// run first prints the median time of the last green full runs in the time log (when there are any), and a gate
+// command that runs longer than a minute prints one "still running, N min: <command>" line per minute in the main
+// checkout, per 5 minutes in a track's worktree (those lines go into an agent's context). Nothing else changes, and
+// the lines are not written to the --log file. QUEUE_GATE_MINUTE_MS shortens the minute for the tests only.
+//
 // Runs in process.cwd() when it is the project root or a worktree of the project (a track checks its own
 // worktree), otherwise in the project root. Each gate is a shell command; it is green when the exit code is 0.
 //
@@ -634,7 +640,7 @@ function guardEnv(env, command, timeoutMs) {
  * Runs one shell command, with a time limit when `timeoutMs` is given. Resolves to { status, out, timedOut }.
  * Async, so the event loop stays free for the memory sampling and the signal handlers.
  */
-function runShell(command, { timeoutMs = null } = {}) {
+function runShell(command, { timeoutMs = null, progressMs = null } = {}) {
   return new Promise((resolve) => {
     let out = '';
     let timedOut = false;
@@ -642,6 +648,12 @@ function runShell(command, { timeoutMs = null } = {}) {
     let grace = null;
     let timer = null;
     let settled = false;
+    // DP-4: one "still running" line every progressMs while the command runs (null: none, as for --precheck).
+    const began = Date.now();
+    const minute = progressMinuteMs();
+    const ticker = progressMs
+      ? setInterval(() => console.log(`  still running, ${Math.floor((Date.now() - began) / minute)} min: ${command}`), progressMs)
+      : null;
     // Under a guard (lib/treeRun.js): it runs the command through the shell in its own process group and ends that whole
     // tree when this process dies without warning (a crash, SIGKILL, a closed terminal), since this budget dies with it.
     // Detached: its own group on POSIX (so killTree ends the guard and the command together), and outside this process's
@@ -661,6 +673,7 @@ function runShell(command, { timeoutMs = null } = {}) {
       settled = true;
       clearTimeout(timer);
       clearTimeout(grace);
+      if (ticker) clearInterval(ticker);
       runningChild = null;
       resolve({ status, out, timedOut });
     };
@@ -690,6 +703,27 @@ function runShell(command, { timeoutMs = null } = {}) {
     child.on('error', (e) => add(`\n${e.message}`));
     child.on('close', (status) => finish(status));
   });
+}
+
+/** The length of a minute for the progress lines (DP-4): 60 s, or QUEUE_GATE_MINUTE_MS in the tests. */
+function progressMinuteMs() {
+  const t = Number(process.env.QUEUE_GATE_MINUTE_MS);
+  return Number.isFinite(t) && t > 0 ? t : 60_000;
+}
+
+/**
+ * The median seconds of the last `n` green full runs in the time log text (gate rows of kind full, exit 0, not NOT
+ * RUN), with how many there were; null when there are none (DP-4).
+ */
+function medianFullSec(text, n = 5) {
+  const rows = require('./lib/gateHealth.js')
+    .rowsFromText(text)
+    .filter((r) => r.event === 'gate' && r.kind === 'full' && r.exit === 0 && Number.isFinite(r.duration_s) && !(Array.isArray(r.not_run) && r.not_run.length))
+    .slice(-n);
+  if (!rows.length) return null;
+  const s = rows.map((r) => r.duration_s).sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return { sec: s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2, runs: s.length };
 }
 
 /** One precheck command: runShell, and the output in the --log file. */
@@ -1140,10 +1174,24 @@ function noteZeroTests(command, output) {
   if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
 }
 
+// ---- Progress (DP-4, gates.progress): the median of the last full runs, then a line a minute while a command runs ----
+const PROGRESS_ON = K.gates?.progress !== false;
+// Every minute in the main checkout, every 5 in a track's worktree (the lines go into an agent's context there).
+const PROGRESS_MS = PROGRESS_ON ? progressMinuteMs() * (WANT.mainTree === true ? 1 : 5) : null;
+if (PROGRESS_ON && mode === 'full') {
+  const m = medianFullSec(timeLogText());
+  if (m) {
+    const took = m.sec < 90 ? `${Math.round(m.sec)} s` : `${Math.round(m.sec / 60)} min`;
+    console.log(`Last full runs: median ${took} (the last ${m.runs} green full run(s) in the time log).`);
+  }
+}
+
 for (const command of gates) {
   const t0 = Date.now();
   const refused = dbRefusal(command);
-  const r = refused ? { status: 1, out: refused, timedOut: false } : await runShell(command, { timeoutMs: deadline ? Math.max(1000, deadline - t0) : null });
+  const r = refused
+    ? { status: 1, out: refused, timedOut: false }
+    : await runShell(command, { timeoutMs: deadline ? Math.max(1000, deadline - t0) : null, progressMs: PROGRESS_MS });
   const sec = (Date.now() - t0) / 1000;
   // The first run's time per command (a flaky rerun's time is not added: the health view compares like with like).
   durations[command] = sec;
@@ -1214,7 +1262,7 @@ if (RERUN.commands.length) {
   let rerunTimedOut = false;
   for (const command of RERUN.commands) {
     const t0 = Date.now();
-    const r = await runShell(command, { timeoutMs: rerunDeadline ? Math.max(1000, rerunDeadline - t0) : null });
+    const r = await runShell(command, { timeoutMs: rerunDeadline ? Math.max(1000, rerunDeadline - t0) : null, progressMs: PROGRESS_MS });
     const sec = (Date.now() - t0) / 1000;
     // A rerun only follows a real red (a time-out is never rerun), so a stop here leaves the command red: the first run
     // failed. Only the verdict line names the stop; timedOutGates (the closing line's TIMEOUT count) stays first-run only.
