@@ -18,3 +18,4 @@
 {"type":"tools-used","tools":["Read"],"sessionId":"s-337"}
 {"type":"derived-from","sessions":[{"id":"s-336","type":"fixture","via":"fixture"}],"sessionId":"s-337","v":1}
 {"type":"relocated","relocatedCwd":"/fixture/other","sessionId":"s-337"}
+{"type":"pr-link","prNumber":1,"prRepository":"example/fixture","prUrl":"https://example.invalid/fixture/pull/1","sessionId":"s-337","timestamp":"2026-01-01T00:00:00.000Z"}

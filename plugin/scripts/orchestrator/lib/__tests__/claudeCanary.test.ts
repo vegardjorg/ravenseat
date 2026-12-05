@@ -146,18 +146,22 @@ describe('a changed format gives findings, without content', () => {
   });
 
   // GitHub #4: Claude Code 2.1.332 to 2.1.337 write session metadata rows the queue reads nothing in. The ones seen in
-  // real 2.1.337 transcripts (keys and types only) are quiet and stand in the 2.1.337 fixture; pr-link was not seen and
-  // is only named (INFO); attachment and cost-state hold usage or cost summaries the queue already counts from each turn
-  // and each subagent's own transcript, so they are named (INFO) too, never a WARN or a card.
-  it('the 2.1.332-2.1.337 metadata rows: quiet when seen and cost-free, named (INFO) when unseen or a summary', () => {
+  // real 2.1.337 transcripts (keys and types only) are quiet and stand in the 2.1.337 fixture, pr-link too (seen later,
+  // one shape, no usage or cost); attachment and cost-state hold usage or cost summaries the queue already counts from
+  // each turn and each subagent's own transcript, so they are named (INFO), never a WARN or a card.
+  it('the 2.1.332-2.1.337 metadata rows: quiet when seen and cost-free, named (INFO) when a summary', () => {
     const seen = ['last-prompt', 'mode', 'atis-latch', 'bridge-session', 'data-flow-records', 'permission-mode', 'session-owner',
       'api-request-route', 'ai-title', 'tools-used', 'file-history-delta', 'queue-operation', 'derived-from', 'relocated',
-      'data-flow-incomplete'];
+      'data-flow-incomplete', 'pr-link'];
     for (const type of seen) expect(K.QUIET_TYPES, type).toContain(type);
     const fixture = new Set(rowsOf('2.1.337.jsonl').map((r) => r.type));
     for (const type of seen) expect(fixture.has(type), `${type} in 2.1.337.jsonl`).toBe(true);
     expect(K.COVERED_VERSION).toBe('2.1.337');
-    expect(K.costFreeOnly(K.summarize([{ type: 'pr-link', version: '2.1.337' }]))).toBe(true);
+    // A tail with pr-link gives no canary row at all: not unknown, no signal, not even INFO.
+    const pr = K.summarize([{ type: 'pr-link', prNumber: 1, prRepository: 'example/fixture', prUrl: 'https://example.invalid/pr/1', sessionId: 's-337', timestamp: '2026-01-01T00:00:00.000Z' }]);
+    expect(pr.unknownTypes).toEqual([]);
+    expect(K.hasSignal(pr)).toBe(false);
+    expect(K.COST_FREE_TYPES).not.toContain('pr-link');
     // A 2.1.337 tail with the fixture rows plus attachment and cost-state: no WARN, no Checks card, only the INFO row.
     const tail = [...rowsOf('2.1.337.jsonl'), { type: 'attachment', sessionId: 's-337' }, { type: 'cost-state', sessionId: 's-337' }];
     const s = K.summarize(tail);
