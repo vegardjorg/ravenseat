@@ -1106,3 +1106,67 @@ describe('pg3 fix round 1: the review probes', () => {
     stops(`([type]'Diagnostics.Process')::Start('${G}','${P} -f origin main')`, PS, [GP]);
   });
 });
+
+// pg3 fix round 2 (rev-pg3 chal c7 and the re-review): a here-string after a script or stdin path is read as at
+// a23dc05c, git's message values are stripped only from a git call, and any Process ::Start is opaque.
+describe('pg3 fix round 2: the re-review probes', () => {
+  const G = 'gi' + 't';
+  const P = 'pu' + 'sh';
+  const R = 'raven' + 'seat';
+  const H = 'EO' + 'F';
+  const B = 'ba' + 'sh';
+  const F = `${G} ${P} -f origin main`;
+  const MAIN = { mainSession: true, branch: 'main', tool: 'Bash', approvals: { ask: true, boardPort: 2000 } };
+  const PS = { ...MAIN, tool: 'PowerShell' };
+  const TRACK = { agentType: 'track', branch: 'main', tool: 'Bash' };
+  const REV = { agentType: 'reviewer', branch: 'main', tool: 'Bash' };
+  const GP = { agentType: 'general-purpose', branch: 'main', tool: 'PowerShell' };
+  const answer = (c: string, ctx: object) => assess(c, { ...STD, ...ctx })?.decision ?? null;
+  const stops = (c: string, main: object | null, agents: object[]) => {
+    if (main) expect(['ask', 'deny'], c).toContain(answer(c, main));
+    for (const a of agents) expect(answer(c, a), `agent: ${c}`).toBe('deny');
+  };
+  it('item 1: a here-string after a script file or a stdin path is read', () => {
+    for (const c of [`${B} x.sh <<< '${F}'`, `${B} /dev/stdin <<< '${F}'`]) expect(answer(c, MAIN), c).toBe('deny');
+    expect(answer(`s${'h'} //dev/stdin <<< '${G} ${P} origin feat'`, MAIN)).toBe('deny');
+    stops(`${B} a.sh <<< "${R} merge 3 --allow-guard"`, MAIN, [TRACK]);
+    for (const c of [
+      `${B} /dev/fd/./0 <<< '${R} merge 3'`,
+      `${B} /dev/./stdin <<< '${R} resume 3'`,
+      `${B} /proc/thread-self/fd/0 <<< '${R} merge 3 --allow-guard'`,
+      `echo '${R} merge 3' | ${B} /dev/./stdin`,
+      `echo '${R} merge 3' | ${B} //dev/stdin`,
+    ])
+      stops(c, null, [TRACK, REV]);
+    stops(`${B} /proc/thread-self/fd/0 <<< '${R} merge 3 --allow-guard'`, MAIN, []);
+  });
+  it('item 1: a script written on the line and run under a quoted or escaped name is opaque', () => {
+    const w = `cat > a.sh <<'${H}'\n${F}\n${H}\n`;
+    for (const c of [`${w}${B} a.s\\h`, `${w}${B} a."sh"`]) stops(c, MAIN, [TRACK]);
+  });
+  it('item 2: only a git call loses its message value, never another program argv', () => {
+    const D = '$';
+    const ev = "require('child_process').execSync(process.argv.slice(-1)[0])";
+    const wr = `cat > a.sh <<'${H}'\neval "${D}2"\n${H}\n`;
+    for (const c of [
+      `node - -m '${F}' <<'${H}'\n${ev}\n${H}`,
+      `node - --grep='${F}' <<'${H}'\n${ev}\n${H}`,
+      `python3 - -m "${F}" <<'${H}'\nimport sys,os\nos.system(sys.argv[-1])\n${H}`,
+      `${wr}${B} a.sh -m '${F}'`,
+      `${wr}${B} a.sh --message "${F}"`,
+      `${wr}source a.sh -m '${F}'`,
+    ])
+      stops(c, MAIN, [TRACK]);
+    // still free: a git commit message naming push next to a node heredoc
+    const ok = `node - <<'${H}'\nconsole.log(1)\n${H}\n${G} commit -m "${P} guard"`;
+    expect(answer(ok, MAIN), ok).toBe(null);
+  });
+  it('item 3: any Process ::Start or ::new on the line is opaque', () => {
+    for (const c of [
+      `('Diagnostics.Process' -as [type])::Start('${G}','${P} -f origin main')`,
+      `[Diagnostics.Process]::"Start"('${G}','${P} -f origin main')`,
+      `[Diagnostics.Process]::Start.Invoke('${G}','${P} -f origin main')`,
+    ])
+      stops(c, PS, [GP]);
+  });
+});
