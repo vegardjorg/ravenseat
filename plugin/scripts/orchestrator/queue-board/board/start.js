@@ -214,6 +214,10 @@ $('search').addEventListener('input', () => {
 
 // The Plans room (plans/plans.js) shows a queue task in Queue and uses the message from here.
 window.QueueBoard = {
+  /** Redraws the "Next step" bar (board/decide.js): Plans calls it when its register changes (the plan hint). */
+  nextStep() {
+    drawNextStep();
+  },
   showTask(id) {
     if (!t.perId.has(id)) {
       message(`${id} is not on the board (canceled or unknown).`, true);

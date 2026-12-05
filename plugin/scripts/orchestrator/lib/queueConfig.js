@@ -1060,6 +1060,10 @@ const STANDARD = Object.freeze({
     // Its window: last-seen (the seen mark in <dataFolder>/seen.json, 24 h when there is none), 24h or 7d. A browser
     // may pick another choice for itself on the band; this is the default.
     sinceLastWindow: 'last-seen',
+    // The "Next step" bar's tab hints (GitHub #3 step 3): on Plans the first "now" plan with a next step, on Checks the
+    // most important open suggestion, when nothing waits on the owner and the queue has no next task. Display only.
+    // Off by default (owner decision 05.12): the bar then shows only decisions and the queue's next task. Read fresh.
+    nextStepHints: false,
     // The Timeline tab (roadmap TIDSLINJE T-A): the schedule (lib/queueSchedule.js) as a read-only chart and table.
     // Display only. Off in lite unless set (resolveOwn below), like the quick filters. Read fresh by the board server.
     timeline: true,
@@ -1386,15 +1390,16 @@ function boardPanelMode(cfg = config()) {
   return PANEL_MODES.includes(v) ? v : STANDARD.board.panelMode;
 }
 
-/** The board's display switches (roadmap 0ø J1, J3, J4, J6, J7), each a plain on/off in queue.config.json board. */
-const BOARD_DISPLAY = Object.freeze(['titleCount', 'shortcuts', 'quickFilters', 'palette', 'structuredSearch']);
+/** The board's display switches (roadmap 0ø J1, J3, J4, J6, J7, GitHub #3), each a plain on/off in queue.config.json board. */
+const BOARD_DISPLAY = Object.freeze(['titleCount', 'shortcuts', 'quickFilters', 'palette', 'structuredSearch', 'nextStepHints']);
 /**
- * The display switches for the board's state: board.titleCount, .shortcuts, .quickFilters, .palette (J7) and
- * .structuredSearch (J6) from the configuration
- * (lite already resolved by resolveOwn), each a real boolean or its STANDARD default. Read fresh by the board server,
+ * The display switches for the board's state: board.titleCount, .shortcuts, .quickFilters, .palette (J7),
+ * .structuredSearch (J6) and .nextStepHints (GitHub #3, the Next step bar's tab hints, off by default) from the
+ * configuration (lite already resolved by resolveOwn), each a real boolean or its STANDARD default. Read fresh by the board server,
  * so `settings set` reaches an open board on its next poll.
  * @param {object|null} [cfg] the configuration (default: config())
- * @returns {{ titleCount: boolean, shortcuts: boolean, quickFilters: boolean, palette: boolean, structuredSearch: boolean }}
+ * @returns {{ titleCount: boolean, shortcuts: boolean, quickFilters: boolean, palette: boolean, structuredSearch: boolean,
+ *   nextStepHints: boolean }}
  */
 function boardDisplay(cfg = config()) {
   const out = {};

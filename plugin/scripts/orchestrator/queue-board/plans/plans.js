@@ -319,6 +319,8 @@
         // entries a session has changed since last time get a short "changed by session" marker.
         window.QueuePlanWork?.changed(V.changedEntries(s.data, answer.data));
         s.data = answer.data;
+        // The board's "Next step" bar may show the first "now" plan (board/decide.js, GitHub #3).
+        window.QueueBoard?.nextStep?.();
         // the document folders the reader allows come from the configuration on the server.
         if (Array.isArray(answer.data?.read_folders)) V.setReadFolders(answer.data.read_folders);
         s.version = answer.version;
@@ -1939,6 +1941,8 @@
       useState({ ...V.readUrl('?room=plans'), entry: id, tab: 'summary' }, { scroll: true });
       room.querySelector('.plans-entry.selected .plans-entry-button')?.focus();
     },
+    /** The plan entries in register order (the board's "Next step" bar, GitHub #3), or null before the first fetch. */
+    entries: () => s.data?.entries ?? null,
     /** The title of a plan entry (for the marker on the queue card), or null before the register is fetched. */
     title(id) {
       return entryFor(id)?.title ?? null;
