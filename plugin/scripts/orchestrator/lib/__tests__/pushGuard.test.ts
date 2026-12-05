@@ -583,6 +583,38 @@ describe('guards.agentPackages (packages an agent may npx)', () => {
   });
 });
 
+// tc1 fix round 1 item 6: a known name fetched from a registry the agent picks.
+describe('npx with another registry (npx-registry, guarded agents)', () => {
+  const all = { ...track, knownPackage: () => true };
+  const REG = ['https:', '', 'registry.example.invalid'].join('/');
+  const lines = [
+    `npx --registry=${REG} eslint x.js`,
+    `npx --registry ${REG} eslint x.js`,
+    'npx --userconfig=./my.npmrc eslint x.js',
+    'npx --globalconfig ./g eslint x.js',
+    `npm exec --registry=${REG} -- eslint x.js`,
+    `npm_config_registry=${REG} npx eslint x.js`,
+    `env NPM_CONFIG_REGISTRY=${REG} npx eslint x.js`,
+  ];
+  it('is denied under deny (the default), asked under ask, let through under off', () => {
+    for (const c of lines) {
+      expect(decision(c, all), c).toBe('deny');
+      expect(assess(c, { ...STD, ...all })?.rule, c).toBe('npx-registry');
+      expect(decision(c, { ...all, agentNetwork: 'ask' }), c).toBe('ask');
+      expect(decision(c, { ...all, agentNetwork: 'off' }), c).toBeNull();
+    }
+  });
+  it('a PowerShell $env: assignment in front is denied in every mode (the unread-command rule already stops it)', () => {
+    const c = `$env:npm_config_registry='${REG}'; npx eslint x.js`;
+    for (const agentNetwork of ['deny', 'ask', 'off']) expect(decision(c, { ...all, agentNetwork }), agentNetwork).toBe('deny');
+  });
+  it('the main session and a plain known npx are not affected', () => {
+    expect(decision(lines[0], { knownPackage: () => true })).toBeNull();
+    expect(decision('npx eslint x.js', all)).toBeNull();
+    expect(decision('npm run lint -- --registry-free', all)).toBeNull();
+  });
+});
+
 // tc1 items 4, 6 and 7 and fix round 1 (items 1, 5, 6, 7): where the hook looks a package up (lib/pushGuard.js
 // knownPackageIn, npxDir), and the hook end to end. A real git repo: eslint and vitest in package.json, tsc only as a
 // root .bin shim, a stub package.json (only "type") in plugin/scripts/orchestrator, an ignored scratch folder; a second

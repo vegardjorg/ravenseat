@@ -475,6 +475,26 @@ function npxDir(command, cwd) {
   }
 }
 
+/**
+ * Does this npx-like call fetch from a registry or npm config the agent picks (tc1 fix round 1, item 6)? A known name
+ * then still comes from anywhere: `--registry`, `--userconfig`, `--globalconfig`, `--@scope:registry` on npx / npm
+ * exec / pnpm dlx, or an `npm_config_*` variable set in front of it or anywhere in the line ($env: in PowerShell).
+ * Known limit: an .npmrc in the folder or the user's home is not read here.
+ */
+function registryOverride(t, i0, command) {
+  const word = commandWord(t[i0]);
+  const rest = t.slice(i0 + 1).map((x) => String(x));
+  let exec = ['npx', 'bunx', 'pnpx'].includes(word);
+  if (['npm', 'pnpm', 'yarn'].includes(word)) {
+    const sub = rest.find((x) => !x.startsWith('-'));
+    exec = ['exec', 'x', 'dlx'].includes(String(sub));
+  }
+  if (!exec) return false;
+  if (t.slice(0, i0).some((x) => /^['"]?npm_config_/i.test(String(x)))) return true;
+  if (rest.some((x) => /^--(registry|userconfig|globalconfig|@[^:=\s]+:registry)(=|$)/i.test(x))) return true;
+  return /(^|[\s;&|$:])npm_config_\w*\s*=/i.test(String(command));
+}
+
 /** The packages an npm install/npx command will fetch that are not known (extra: guards.agentPackages names). */
 function unknownPackages(t, i0, knownPackage, extra = []) {
   const word = commandWord(t[i0]);
@@ -564,6 +584,14 @@ function assessNetwork(command, context) {
     }
     if (writesNodeModules(t, i0)) {
       findings.push({ decision: 'deny', rule: 'node-modules', reason: `\`${t.slice(i0, i0 + 2).join(' ')}\`: ${NODE_MODULES_REASON}` });
+      continue;
+    }
+    if (registryOverride(t, i0, command)) {
+      findings.push({
+        decision: 'deny', rule: 'npx-registry',
+        reason: `\`${t[i0]}\` with another registry or npm config (--registry, --userconfig, npm_config_*) fetches a ` +
+          `package from a source the agent picks, also for a known name. ${NETWORK_REASON}`,
+      });
       continue;
     }
     const unknown = unknownPackages(t, i0, context.knownPackage, agentPackagesOf(context.agentPackages).names);

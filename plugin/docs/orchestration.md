@@ -561,7 +561,7 @@ backticks are the `rule:` values of the guard). Update the row when a guard is a
 | Never merge into the base branch | push guard `queue-command` blocks `ravenseat merge` from an agent; a plain `git merge`: text only |
 | Never run migration commands | push guard `migration-run`, `migration-environment` |
 | Never deploy | push guard `deploy` asks (only for `deployCommands` in the config); otherwise text only |
-| No network calls | push guard `network-call`, `network-code`, `network-variable`, `network-unread`, `npx-unknown` |
+| No network calls | push guard `network-call`, `network-code`, `network-variable`, `network-unread`, `npx-unknown`, `npx-registry` |
 | Only the queue commands a track may run | push guard `queue-command` |
 | No dev server or preview | text only |
 | Never kill by pattern | text only |
