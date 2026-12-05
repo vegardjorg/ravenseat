@@ -327,18 +327,31 @@ const HEREDOC_INTO = /(?:^|[^<])<<-?(?!<)\s*(?:\\|['"])?[A-Za-z_]/;
 // Fix round 4: inline comments `<#…#>` are dropped first; `[…Process]` may sit in parens (`([Diagnostics.Process])::`);
 // and for `)::Start` / `)::new` the whole parenthesized expression the call follows is searched for "process"
 // (`([type]::GetType('System.Diagnostics.Process'))::Start(`, `(… -as [System.Type])::Start(`).
+// Fix round 5 (fail closed, not one more spelling): an assembly-qualified name (`[…Process, System, …]`); a method
+// name that is no word (`::$m(`, `::([string]'Start')(`); a Process type literal on a line that calls `.Start(` on an
+// instance; and for `)::Start` / `)::new`, when no matching `(` is found or the expression holds a quote (a `)` in a
+// string throws the scan off), "process" anywhere in that statement (since the last `;` or newline).
+const PROCESS_CALL = /::\s*(?:['"]?(start|new)\b|[$(])/i;
 const PROCESS_CAST = {
   test(text) {
     const s = String(text).replace(/<#[\s\S]*?#>/g, ' ');
-    if (/process['"]?\s*\]\s*\)?\s*::\s*['"]?(start|new)\b/i.test(s)) return true;
+    if (new RegExp(`process\\s*(?:,[^\\]]*)?['"]?\\s*\\]\\s*\\)?\\s*${PROCESS_CALL.source}`, 'i').test(s)) return true;
+    if (/\[[\w.]*\bprocess\]/i.test(s) && /\.start\s*\(/i.test(s)) return true;
     for (const m of s.matchAll(/\)\s*::\s*['"]?(start|new)\b/gi)) {
       let depth = 0;
+      let expr = null;
       for (let k = m.index; k >= 0; k--) {
         if (s[k] === ')') depth++;
         else if (s[k] === '(' && --depth === 0) {
-          if (/process/i.test(s.slice(k, m.index))) return true;
+          expr = s.slice(k, m.index);
           break;
         }
+      }
+      if (expr != null && /process/i.test(expr)) return true;
+      if (expr == null || /['"]/.test(expr)) {
+        const before = s.slice(0, m.index);
+        const stmt = before.slice(Math.max(before.lastIndexOf(';'), before.lastIndexOf('\n')) + 1);
+        if (/process/i.test(stmt)) return true;
       }
     }
     return false;

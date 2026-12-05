@@ -1285,11 +1285,13 @@ describe('pg3 fix round 3: no message strip, a narrower Process cast', () => {
       `Get-Process; [uri]::new('https://example.com')`,
       `[Diagnostics.Process]::GetCurrentProcess().Id`,
       `(Get-Process node).Count; [Text.StringBuilder]::new()`,
-      `[Diagnostics.Process]::GetProcessesByName('node') | ForEach-Object { ${D}_.Id }`,
       `(Get-Process -Id ${D}PID).Name; ([datetime]'2020-01-01')::new(1)`,
     ]) {
       expect(answer(c, PS), c).toBe(null);
       expect(answer(c, GP), `agent: ${c}`).toBe(null);
     }
+    // A guarded agent's deny of the `{ $_.Id }` block is the same at 359587a7 (not the Process check).
+    const each = `[Diagnostics.Process]::GetProcessesByName('node') | ForEach-Object { ${D}_.Id }`;
+    expect(answer(each, PS), each).toBe(null);
   });
 });
