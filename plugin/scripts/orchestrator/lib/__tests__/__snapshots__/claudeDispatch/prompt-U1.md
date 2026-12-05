@@ -6,6 +6,10 @@ Migration block: none (the project has no migration flow)
 
 Made from `docs/queue/mission-template.md` for theProject. Other tracks start and finish while you work. The class (K, D, D+, U) is in the track block; the parts below are selected for it.
 Base branch: `main`. Quick gate: none set up in queue.config.json. Full gate: none set up in queue.config.json.
+**Tools here** (they run locally, without a download; `npx` of any other package is denied for queue agents):
+- gates: `ravenseat gates --precheck`, `--quick`, `--full` (the commands are in the line above)
+- always: `node --check <file>`, read-only git (`status`, `diff`, `log`, `show`, `grep`, `blame`)
+- a tool that is missing: name it in the report; the owner can install it or add it to `guards.agentPackages`.
 
 **Setup (first call):** `ravenseat prepare-track U1 --branch queue/U1 --scratchpad
 "<ROOT>/scratch"`, run from the worktree. It links shared folders (for example `node_modules`) from the main tree,
@@ -39,8 +43,8 @@ settings, agent definitions or CI unless the mission owns the file. If the missi
 it, do not change it and do not spend the round on it: deliver at once with status=PARTIAL and an owner question that
 names the file, so the owner can add it to the task.
 - Network calls (`curl`, `wget`, `Invoke-WebRequest`, `| sh` …) are blocked for tracks, reviewers and helper agents by the push guard, and
-  `npm install` or `npx` with a package that is not in `package.json` asks for confirmation: ask the orchestrator to
-  fetch it.
+  `npm install` and `npx` of a package not in `package.json` or `node_modules/.bin` are denied: use "Tools here"
+  or name it in the report.
 - The push guard also denies every `git push` from a track, and every queue command except `prepare-track`, `gates`,
   `show`, `info`, `help`, `blockers`, `finding`, `question`, `block`, `deliver` and `plan show|get` (no `merge`, `set`,
   `edit`, `approve`, `resolve`, `undo`, `--allow-guard`, `--force` or `--by owner`). Your ownership (`owned_files`,

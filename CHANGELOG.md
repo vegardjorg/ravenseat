@@ -13,6 +13,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The repo lints itself: `npm run lint` (ESLint 9, only rules that catch bugs, no style rules) runs as a CI job and first in this repo's quick and full gates (LINT-1).** Contributors only; nothing changes in projects that use Ravenseat.
 - **Gate rows record `tree`, `setup_hash` and `toolchain`, and `ravenseat gates --health` shows how many runs an earlier green run on the same tree would have spared (GF-6 step 1, measurement only).** No setting: it skips nothing and costs 0 tokens.
 
+- **Every mission has a short "Tools here" block under the gate line: package.json scripts and devDependencies, the `node_modules/.bin` names, the gates, `npx vitest run <files>` when vitest is installed, `node --check` and read-only git, each list capped (tc1).** Setting `mission.toolCatalog` (default on, about 150 tokens).
+
 ### Changed
 - **The board's Settings are easier to read (SU-1): Show only what I changed (N) with Reset to default, Basic is what a new user needs, misplaced rows sit in their category, the gate time limits say "time limit" and print the command to raise them, choices show plain words, and every weakening opens one red dialog where OK unlocks only after the slide.** No setting: keys, defaults, stored values and the server's 422 check are unchanged.
 - **`node scripts/test-changed.mjs --gate` run by hand in a track's worktree prints one line first when its pick is the whole suite: that it will run everything, about how long the last full run took, and that `ravenseat receive` runs the quick gate itself (GT-1).** No setting: it stops nothing and costs 0 tokens.

@@ -474,7 +474,8 @@ const STANDARD = Object.freeze({
   planReview: { mode: 'advisory', classes: ['D+'] },
   // The mission's optional blocks (DR-2): riskFirst = a task's `risk_first` (the riskiest assumption) is checked first,
   // and a zone task without one is told to prove the choice can be reversed. The block appears only when it applies.
-  mission: { riskFirst: true },
+  // toolCatalog (tc1): the "Tools here" block (missionText.js toolCatalog), on: about 150 tokens that spare denied npx tries.
+  mission: { riskFirst: true, toolCatalog: true },
   // Door and blast radius (MS-1, lib/mergeDanger.js; the switch is lib/doorShow.js): show = the mission and reviewer
   // sentences, the DOOR line at receive and the values on cards, decide and the PR body. Display only, never a stop.
   mergeDanger: { show: true },
