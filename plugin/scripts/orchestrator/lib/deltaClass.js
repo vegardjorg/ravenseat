@@ -10,7 +10,8 @@
 // The rule (strict on purpose; anything unclear is full, the safe direction):
 //   delta  every path is
 //            - a test file: base name *.test.<js|mjs|cjs|ts|mts|cts|jsx|tsx>, added or modified, not inside a fixture
-//              folder (fixtures, __fixtures__, __snapshots__, __mocks__, mocks, helpers, testdata), and its added lines
+//              folder (fixtures, __fixtures__, __snapshots__, __mocks__, mocks, helpers, testdata), matched by the
+//              `include` of the vitest config at the tip when it has one (r1 #4; read from git), and its added lines
 //              add no only/skip/todo/skipIf/runIf/fails marker (read from the diff; a weakened test is no proof), or
 //            - a plain doc, added or modified: README.md, CHANGELOG.md, INSTALL.md, ARCHITECTURE.md or CONTRIBUTING.md
 //              at the repo root, nothing else (an allow list, r1 #1: other md files can be missions, agent instructions,
@@ -109,7 +110,7 @@ function addedLines(diff) {
 }
 
 /** The reason a path is not a test or a doc, or { test } / { doc } when it is. */
-function place(p, setupFiles) {
+function place(p, setupFiles, include = null) {
   if (!p || p.startsWith('"')) return { why: 'a quoted path (git could not print it plainly), so it cannot be placed' };
   const name = baseName(p);
   if (setupFiles.has(p)) return { why: 'a setup file of the test config' };
@@ -119,6 +120,9 @@ function place(p, setupFiles) {
   if (TEST_FILE.test(name)) {
     const fixture = folders.find((d) => FIXTURE_DIRS.has(d.toLowerCase()));
     if (fixture) return { why: `named like a test but inside a fixture folder (${fixture}): data for tests, not a test` };
+    // r1 #4: a test the runner never runs proves nothing, whatever its name.
+    if (include === UNREADABLE) return { why: "the test config's include could not be read, so it is unknown whether this test runs" };
+    if (Array.isArray(include) && !include.some((re) => re.test(p))) return { why: "named like a test, but the test config's include does not run it" };
     return { test: true };
   }
   if (folders.includes('__tests__')) return { why: 'a file under __tests__ that is not a test (a helper, fixture or snapshot)' };
@@ -140,11 +144,13 @@ const STATUS_WORDS = { D: 'deleted', R: 'renamed', C: 'copied', T: 'its type cha
 /**
  * The class of a change. `nameStatus` is `git diff --name-status -M A T`; `diff` is the unified diff of the test files
  * (null: it could not be read); `setupFiles` are the test config's setup files (repo paths); `pathsOnly` places the
- * paths and skips the diff (readDelta's first pass). Pure.
- * @param {{ nameStatus: string, diff: string|null, setupFiles?: string[], pathsOnly?: boolean }} x
+ * paths and skips the diff (readDelta's first pass); `needModes` asks for --raw rows; `include` is the test config's
+ * include as regexes (null: the name rule alone; UNREADABLE: no test counts). Pure.
+ * @param {{ nameStatus: string, diff: string|null, setupFiles?: string[], pathsOnly?: boolean, needModes?: boolean,
+ *   include?: RegExp[]|null|symbol }} x
  * @returns {{ kind: 'delta'|'full', reasons: string[], tests: string[], docs: string[] }}
  */
-function classify({ nameStatus, diff, setupFiles = [], pathsOnly = false, needModes = false }) {
+function classify({ nameStatus, diff, setupFiles = [], pathsOnly = false, needModes = false, include = null }) {
   const rows = parseNameStatus(nameStatus);
   const setup = new Set((setupFiles ?? []).map((s) => String(s).replace(/\\/g, '/').replace(/^\.\//, '')));
   const reasons = [];
@@ -164,7 +170,7 @@ function classify({ nameStatus, diff, setupFiles = [], pathsOnly = false, needMo
       reasons.push(`${r.path}: ${bad}`);
       continue;
     }
-    const at = place(r.path, setup);
+    const at = place(r.path, setup, include);
     if (at.why) reasons.push(`${r.path}: ${at.why}`);
     else if (at.test) tests.push(r.path);
     else docs.push(r.path);
@@ -199,6 +205,89 @@ const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/i;
  */
 const PINNED = ['-c', 'core.quotepath=off', '--literal-pathspecs'];
 
+/** The test config's include could not be read (r1 #4). */
+const UNREADABLE = Symbol('unreadable include');
+/** The vitest config files, in the order vitest looks for them (a vite config only when there is no vitest one). */
+const CONFIG_NAMES = ['vitest.config.ts', 'vitest.config.mts', 'vitest.config.cts', 'vitest.config.js', 'vitest.config.mjs', 'vitest.config.cjs', 'vite.config.ts', 'vite.config.mts', 'vite.config.js', 'vite.config.mjs'];
+
+/** A glob of vitest's include (`**`, `*`, `?`, `{a,b}`) as a regex over repo paths. Pure. */
+function globRe(glob) {
+  const conv = (g) => {
+    let out = '';
+    for (let i = 0; i < g.length; i++) {
+      const ch = g[i];
+      if (ch === '*' && g[i + 1] === '*') {
+        if (g[i + 2] === '/') {
+          out += '(?:.*/)?';
+          i += 2;
+        } else {
+          out += '.*';
+          i += 1;
+        }
+      } else if (ch === '*') out += '[^/]*';
+      else if (ch === '?') out += '[^/]';
+      else if (ch === '{') {
+        const end = g.indexOf('}', i);
+        if (end < 0) return null;
+        const parts = g.slice(i + 1, end).split(',').map(conv);
+        if (parts.some((x) => x == null)) return null;
+        out += `(?:${parts.join('|')})`;
+        i = end;
+      } else if (/[()[\]!+@]/.test(ch)) return null;
+      else out += ch.replace(/[.^$|\\]/g, '\\$&');
+    }
+    return out;
+  };
+  const body = conv(String(glob).replace(/^\.\//, ''));
+  return body == null ? null : new RegExp(`^${body}$`);
+}
+
+/**
+ * The include and setupFiles of a vitest config's text (r1 #4). `include` is a list of regexes, null when the config
+ * sets none (vitest's default, which the name rule covers), or UNREADABLE when it is set but not as a list of plain
+ * strings (a variable, a spread, an extglob). Pure.
+ */
+function testConfig(text) {
+  const src = String(text ?? '');
+  const strings = (body) => [...body.matchAll(/(['"`])([^'"`]*)\1/g)].map((m) => m[2]);
+  const listOf = (key) => {
+    const hits = [...src.matchAll(new RegExp(`\\b${key}\\s*:`, 'g'))];
+    if (!hits.length) return null;
+    // Two of them (coverage.include beside test.include, or a workspace): which one runs is not read here.
+    if (hits.length > 1) return UNREADABLE;
+    const at = hits[0].index;
+    const m = /^\w+\s*:\s*(\[([^\]]*)\]|(['"`])([^'"`]*)\3)/.exec(src.slice(at));
+    if (!m) return UNREADABLE;
+    if (m[4] != null) return [m[4]];
+    const body = m[2];
+    // Only string literals and commas: anything else (a name, a spread, a call) cannot be followed.
+    if (body.replace(/(['"`])[^'"`]*\1/g, '').replace(/\/\/[^\n]*/g, '').replace(/[\s,]/g, '') !== '') return UNREADABLE;
+    return strings(body);
+  };
+  const inc = listOf('include');
+  let include = inc;
+  if (Array.isArray(inc)) {
+    const res = inc.map(globRe);
+    include = res.some((r) => r == null) ? UNREADABLE : res;
+  }
+  const setup = listOf('setupFiles');
+  return { include, setupFiles: Array.isArray(setup) ? setup : [] };
+}
+
+/** The test config at a commit (the first of CONFIG_NAMES git has there), or null when there is none. */
+function readTestConfig(git, sha) {
+  for (const name of CONFIG_NAMES) {
+    let text = null;
+    try {
+      text = git([...PINNED, 'show', `${sha}:${name}`]);
+    } catch {
+      text = null;
+    }
+    if (text != null) return testConfig(text);
+  }
+  return null;
+}
+
 /**
  * The class of base..tip read from git: the name-status, then the diff of the test files only. `git` takes an argument
  * list and gives stdout or null. No external diff and no textconv: a .gitattributes in the change must not run a
@@ -214,7 +303,12 @@ function readDelta({ git, base, tip, setupFiles = [] }) {
     nameStatus = null;
   }
   if (nameStatus == null) return no(`git cannot give the change ${base.slice(0, 12)}..${tip.slice(0, 12)}`);
-  const first = classify({ nameStatus, diff: null, setupFiles, pathsOnly: true, needModes: true });
+  // r1 #4: which files the runner runs, and its setup files, from the config at the tip (a config change is full anyway,
+  // so it is the base's config too).
+  const conf = readTestConfig(git, tip);
+  const setup = [...setupFiles, ...(conf?.setupFiles ?? [])];
+  const include = conf ? conf.include : null;
+  const first = classify({ nameStatus, diff: null, setupFiles: setup, pathsOnly: true, needModes: true, include });
   if (first.kind === 'full' || !first.tests.length) return first;
   let diff = null;
   try {
@@ -225,7 +319,7 @@ function readDelta({ git, base, tip, setupFiles = [] }) {
   } catch {
     diff = null;
   }
-  return classify({ nameStatus, diff, setupFiles, needModes: true });
+  return classify({ nameStatus, diff, setupFiles: setup, needModes: true, include });
 }
 
 /** The class in a few words for a line: "3 test file(s), 1 doc(s)" or the first reasons. */
@@ -235,4 +329,4 @@ function summary(c) {
   return `${c.reasons.slice(0, 3).join('; ')}${more}`;
 }
 
-module.exports = { classify, readDelta, summary, parseNameStatus, addedLines };
+module.exports = { classify, readDelta, summary, parseNameStatus, addedLines, globRe, testConfig, UNREADABLE };

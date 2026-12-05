@@ -146,7 +146,7 @@ describe('readDelta: the change from git, never from a report', () => {
     const c = DC.readDelta({ git, base: A, tip: B });
     expect(c.kind).toBe('delta');
     expect(calls[0]).toEqual(expect.arrayContaining(['diff', '--raw', A, B]));
-    expect(calls[1]).toEqual(expect.arrayContaining(['--no-ext-diff', '--no-textconv', A, B, '--', T]));
+    expect(calls.find((c) => c.includes('-U0'))).toEqual(expect.arrayContaining(['--no-ext-diff', '--no-textconv', A, B, '--', T]));
   });
   it('pins what user config could change: prefixes, relative paths, path quoting and pathspec magic (r1 #3)', () => {
     const calls: string[][] = [];
@@ -156,11 +156,11 @@ describe('readDelta: the change from git, never from a report', () => {
       return diffOf(T, ['ok();']);
     };
     expect(DC.readDelta({ git, base: A, tip: B }).kind).toBe('delta');
-    for (const c of calls) {
+    for (const c of calls.filter((x) => x.includes('diff'))) {
       expect(c.slice(0, 3), c.join(' ')).toEqual(['-c', 'core.quotepath=off', '--literal-pathspecs']);
       expect(c, c.join(' ')).toEqual(expect.arrayContaining(['--no-relative']));
     }
-    expect(calls[1]).toEqual(expect.arrayContaining(['--src-prefix=a/', '--dst-prefix=b/']));
+    expect(calls.find((c) => c.includes('-U0'))).toEqual(expect.arrayContaining(['--src-prefix=a/', '--dst-prefix=b/']));
   });
   it('full when a changed test has no header in the diff (a prefix or path git printed otherwise)', () => {
     const other = 'lib/__tests__/other.test.ts';
@@ -173,6 +173,42 @@ describe('readDelta: the change from git, never from a report', () => {
     expect(DC.readDelta({ git: () => null, base: A, tip: B }).kind).toBe('full');
     expect(DC.readDelta({ git: () => ns(`M\t${T}`), base: 'HEAD~1', tip: B }).kind).toBe('full');
     expect(DC.readDelta({ git: (a: string[]) => (a.includes('--raw') ? raw(`M\t${T}`) : null), base: A, tip: B }).kind).toBe('full');
+  });
+  it("a test file must be one the test config's include runs, read from the config at the tip (r1 #4)", () => {
+    const config = [
+      "import { defineConfig } from 'vitest/config';",
+      'export default defineConfig({',
+      '  test: {',
+      "    include: ['lib/**/__tests__/**/*.test.{ts,mjs}', 'scripts/__tests__/*.test.ts'],",
+      "    setupFiles: ['lib/__tests__/yield.mjs'],",
+      '  },',
+      '});',
+    ].join('\n');
+    const shown: string[] = [];
+    const gitFor = (rows: string[], cfgText: string | null = config) => (a: string[]) => {
+      if (a.includes('show')) {
+        shown.push(a[a.length - 1]);
+        return a[a.length - 1] === `${B}:vitest.config.mjs` ? cfgText : null;
+      }
+      if (a.includes('--raw')) return raw(...rows.map((p) => `M\t${p}`));
+      return rows.map((p) => diffOf(p, ['ok();'])).join('');
+    };
+    const ok = DC.readDelta({ git: gitFor(['lib/x/__tests__/a.test.ts', 'lib/__tests__/deep/b.test.mjs', 'scripts/__tests__/c.test.ts']), base: A, tip: B });
+    expect(ok.kind).toBe('delta');
+    expect(shown).toContain(`${B}:vitest.config.mjs`);
+    for (const p of ['lib/x/__tests__/a.test.js', 'src/a.test.ts', 'lib/x/a.test.ts', 'scripts/__tests__/sub/c.test.ts']) {
+      const c = DC.readDelta({ git: gitFor([p]), base: A, tip: B });
+      expect(c.kind, p).toBe('full');
+      expect(c.reasons.join(';'), p).toMatch(/include/);
+    }
+    // An include the reader cannot follow (not a list of plain strings) makes every test full.
+    const odd = config.replace(/include: \[[^\]]*\]/, 'include: INCLUDE');
+    expect(DC.readDelta({ git: gitFor(['lib/x/__tests__/a.test.ts'], odd), base: A, tip: B }).reasons.join(';')).toMatch(/include/);
+    // No config at the tip: the name rule alone, as before.
+    expect(DC.readDelta({ git: gitFor(['src/a.test.ts'], null), base: A, tip: B }).kind).toBe('delta');
+    expect(DC.globRe('a/**/*.test.{ts,mjs}').test('a/b/c/d.test.mjs')).toBe(true);
+    expect(DC.globRe('a/**/*.test.{ts,mjs}').test('a/d.test.ts')).toBe(true);
+    expect(DC.globRe('a/**/*.test.{ts,mjs}').test('ab/d.test.ts')).toBe(false);
   });
   it('a symlink or a submodule named like a test or a doc is full; so is a row without file modes (r1 L4)', () => {
     const gitRows = (rows: string) => (a: string[]) => (a.includes('--raw') ? rows : diffOf(T, ['ok();']));
