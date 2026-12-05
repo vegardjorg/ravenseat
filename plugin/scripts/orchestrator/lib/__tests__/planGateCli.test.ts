@@ -130,4 +130,15 @@ describe('plan gate in the CLI', () => {
     useConfig({ shape: { nudge: 'off' } });
     expect(run(['plan', 'shape', '--tasks', '20']).data.question).toBeNull();
   });
+
+  it('plan edit takes category as now_category (FB-1 #76), and the missing-category warning names the field', () => {
+    const bare = run(['plan', 'edit', 'PL-EX-1', '--field', 'priority=now', '--field', 'priority_reason=Rule 3.', '--set-by', 'owner']);
+    expect(bare.data.warnings.join(' ')).toContain('--field now_category=<security|for-prod|important>');
+    const r = run(['plan', 'edit', 'PL-EX-1', '--field', 'category=important', '--field', 'priority_reason=Rule 3.', '--set-by', 'owner']);
+    expect(r.code, r.out).toBe(0);
+    expect(entry().now_category).toEqual(['important']);
+    expect(entry().category).toBeUndefined();
+    expect(run(['plan', 'edit', 'PL-EX-1', '--field', 'category=security,for-prod', '--field', 'priority_reason=Rule 3.', '--set-by', 'owner']).code).toBe(0);
+    expect(entry().now_category).toEqual(['security', 'for-prod']);
+  });
 });

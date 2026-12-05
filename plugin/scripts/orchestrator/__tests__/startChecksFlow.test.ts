@@ -116,6 +116,19 @@ describe('the checks before a task starts, at add and start', () => {
     expect(p.tasks()[0].content_min).toBe(240);
   });
 
+  it('a mission file that names itself (a source line) is never a path the task should own (FB-1 #76)', () => {
+    const p = setup();
+    fs.mkdirSync(path.join(p.repo, 'missions'));
+    fs.writeFileSync(path.join(p.repo, 'missions', 'K2.md'), 'Source: missions/K2.md (this file). Edit README.md.\n');
+    const k = { id: 'K2', title: 'A small task', domain: 'docs', class: 'K', value: 5, content_min: 90, mission: 'missions/K2.md', owned_files: ['README.md'] };
+    const r = p.run('add', '--json', JSON.stringify(k));
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).not.toContain('WARNING: K2: the mission names');
+    const s = p.run('start', 'K2', '--force');
+    expect(s.code, s.error).toBe(0);
+    expect(s.out).not.toContain('WARNING: K2: the mission names');
+  });
+
   it('start repeats the warnings and marks the estimate as a guess', () => {
     const p = setup();
     expect(p.run('add', '--json', JSON.stringify(dTask())).code).toBe(0);
