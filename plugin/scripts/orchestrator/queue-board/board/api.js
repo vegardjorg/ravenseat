@@ -218,6 +218,9 @@ function slideToConfirm(onDone, label) {
   let pct = 0;
   let done = false;
   let timer = null;
+  // SU-1 fix round 1: is a key that moves the slide down now? The end reached by a held key tells onDone so, and the
+  // dialog arms OK only on that key's keyup: a held Enter or Space would otherwise press OK on its repeat.
+  let keyDown = false;
   const fill = el('div', { class: 'slide-fill', 'aria-hidden': 'true' });
   const handle = el('div', {
     id: 'slide-handle',
@@ -241,7 +244,7 @@ function slideToConfirm(onDone, label) {
     if (pct >= 100 && !done) {
       done = true;
       stop();
-      onDone();
+      onDone(keyDown);
     }
   };
   const stop = () => {
@@ -256,6 +259,8 @@ function slideToConfirm(onDone, label) {
   };
   handle.addEventListener('keydown', (e) => {
     if (done) return;
+    // Only the keys that move it forward count as held (Tab or Shift leave it as it was).
+    if (['ArrowRight', 'ArrowUp', 'Enter', ' ', 'End'].includes(e.key)) keyDown = true;
     if (e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       if (e.repeat || timer != null) return;
@@ -271,8 +276,14 @@ function slideToConfirm(onDone, label) {
       set(100);
     }
   });
-  handle.addEventListener('keyup', stop);
-  handle.addEventListener('blur', stop);
+  handle.addEventListener('keyup', () => {
+    keyDown = false;
+    stop();
+  });
+  handle.addEventListener('blur', () => {
+    keyDown = false;
+    stop();
+  });
   // The pointer: only a drag of the handle moves it; letting go before the end puts it back.
   let from = null;
   handle.addEventListener('pointerdown', (e) => {
@@ -313,6 +324,7 @@ function confirmWeaken(w, optionText) {
     let slide = null;
     const answer = (val) => {
       slide?.stop();
+      guardBox.removeEventListener('keyup', arm);
       guardBackground.hidden = true;
       guardBox.classList.remove('weaken');
       guardBox.replaceChildren();
@@ -330,23 +342,33 @@ function confirmWeaken(w, optionText) {
     const ok = el('button', {
       type: 'button',
       id: 'weaken-ok',
-      class: 'button button-danger',
+      class: 'button button-fare',
       text: 'OK, lower the guard',
       disabled: true,
       'aria-describedby': 'slide-help',
       onclick: () => answer(true),
     });
-    // The end of the slide arms OK and moves focus there, so a keyboard user presses it next.
-    slide = slideToConfirm(() => {
+    // The end of the slide arms OK and moves focus there, so a keyboard user presses it next. Reached with a key still
+    // held, OK waits for that key's keyup (fix round 1): the repeat of a held Enter never presses OK.
+    const arm = () => {
       ok.disabled = false;
       ok.focus();
+    };
+    slide = slideToConfirm((held) => {
+      if (held) guardBox.addEventListener('keyup', arm, { once: true });
+      else arm();
     }, 'Slide to the end to allow it');
     const part = (title, text) =>
       text ? el('section', { class: 'weaken-part' }, el('h3', { text: title }), el('p', { text })) : null;
     const name = w.title ?? w.key;
-    const fromTo = w.valueText && optionText ? `${name}: ${w.valueText} -> ${optionText}.` : null;
-    const undo = w.key && w.valueText
-      ? `Set it back here, or run: ravenseat settings set ${w.key} ${w.valueText}`
+    // Fix round 1: from and to in the words the control shows (the item 8 labels; the server's fromText and toText on
+    // a 422), the raw value only in the undo command, and that command only when it sets the value back exactly.
+    const label = optionText == null ? null : (w.optionLabels?.[w.options?.indexOf(optionText)] ?? optionText);
+    const to = w.toText ?? label;
+    const fromWords = w.fromText ?? w.valueLabel ?? w.valueText;
+    const fromTo = fromWords && to ? `${name}: ${fromWords} -> ${to}.` : null;
+    const undo = w.undoCommand
+      ? `Set it back here, or run: ${w.undoCommand}`
       : 'Set it back here, where you changed it.';
     // The close button is first: a click outside clicks the first button (the shared background handler above).
     guardBox.replaceChildren(
@@ -359,7 +381,7 @@ function confirmWeaken(w, optionText) {
         'div',
         { class: 'weaken-header' },
         el('h2', { id: 'guard-title', text: 'This lowers a safety guard' }),
-        el('p', { class: 'weaken-name', text: `${name}${optionText ? `: ${optionText}` : ''}` }),
+        el('p', { class: 'weaken-name', text: `${name}${to ? `: ${to}` : ''}` }),
       ),
       el(
         'div',
@@ -387,7 +409,8 @@ function confirmWeaken(w, optionText) {
       el(
         'div',
         { class: 'guard-buttons' },
-        el('button', { type: 'button', class: 'button button-filled', text: 'Cancel', onclick: () => answer(false) }),
+        // One filled button per dialog (fix round 1): Cancel is an outline, OK the danger button.
+        el('button', { type: 'button', class: 'button button-outline', text: 'Cancel', onclick: () => answer(false) }),
         ok,
       ),
     );

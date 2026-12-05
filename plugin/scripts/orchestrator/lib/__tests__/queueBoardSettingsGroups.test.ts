@@ -112,7 +112,7 @@ beforeAll(async () => {
       // The server's weakening rule for the gear's Cloud section (queue-board.mjs cloud-setting): 422 without the yes.
       if (body.type === 'cloud-setting' && body.value === 'auto' && body.confirm !== 'weaken') {
         const row = RG.rowFor('cloud.collect');
-        const answer = { ok: false, weaken: true, key: row.key, title: row.title, protects: row.protects, whyNot: row.whyNot, changes: row.changes, message: 'This weakens a guard' };
+        const answer = { ok: false, weaken: true, key: row.key, title: row.title, protects: row.protects, whyNot: row.whyNot, changes: row.changes, message: 'This weakens a guard', fromText: 'ask', toText: 'auto', undoCommand: 'ravenseat settings set cloud.collect ask' };
         return { ok: false, status: 422, json: async () => answer };
       }
       return { ok: true, status: 200, json: async () => ({ ok: true, message: 'ok', info: [] }) };
@@ -334,6 +334,14 @@ describe('the warning dialog with the slide (step 6b)', () => {
     await wait(900);
     expect(h.getAttribute('aria-valuetext')).toBe('Confirmed');
     await flush();
+    // SU-1 fix round 1: the key is still held, so OK stays disabled (a held Enter or Space would press it on repeat);
+    // it is armed by the key's own keyup, never by a repeat.
+    expect(ok().disabled).toBe(true);
+    key(h, 'keydown', 'ArrowRight', { repeat: true });
+    await flush();
+    expect(ok().disabled).toBe(true);
+    key(h, 'keyup', 'ArrowRight');
+    await flush();
     // SU-1 item W: the end of the slide arms OK (and focuses it); nothing is sent yet.
     expect(dialogOpen()).toBe(true);
     expect(ok().disabled).toBe(false);
@@ -374,6 +382,8 @@ describe('the warning dialog with the slide (step 6b)', () => {
     key(h, 'keydown', 'End');
     await flush();
     expect(h.getAttribute('aria-valuetext')).toBe('Confirmed');
+    key(h, 'keyup', 'End');
+    await flush();
     expect((document.getElementById('weaken-ok') as HTMLButtonElement).disabled).toBe(false);
     key(dialog(), 'keydown', 'Escape');
     await flush();
@@ -441,6 +451,8 @@ describe('the warning dialog with the slide (step 6b)', () => {
     await flush();
     expect(dialogOpen()).toBe(true);
     expect(dialog().textContent).toContain('When a session has finished');
+    // SU-1 fix round 1: the 422 path shows from -> to too (the server's fromText and toText).
+    expect(dialog().querySelector('.weaken-from-to')?.textContent).toBe(`${RG.rowFor('cloud.collect').title}: ask -> auto.`);
     key(dialog(), 'keydown', 'Escape');
     await flush();
     expect(dialogOpen()).toBe(false);
@@ -463,6 +475,12 @@ describe('SU-1 item 8: plain labels for choices', () => {
     select.dispatchEvent(new Event('change', { bubbles: true }));
     await flush();
     expect(dialogOpen()).toBe(true);
+    // SU-1 fix round 1: the dialog says it in the same words as the list; the raw value only in the undo command.
+    expect(dialog().querySelector('.weaken-name')?.textContent).toBe('Who pushes: Automatically when a batch is ready');
+    expect(dialog().querySelector('.weaken-from-to')?.textContent).toBe(
+      'Who pushes: Only when I say push -> Automatically when a batch is ready.',
+    );
+    expect(dialog().textContent).toContain('ravenseat settings set push.mode owner');
     key(dialog(), 'keydown', 'Escape');
     await flush();
     expect(settingPosts()).toEqual([]);
@@ -568,5 +586,38 @@ describe('SU-1 item 1: Show only what I changed, and Reset', () => {
     expect(panel().querySelector('[role="tablist"]')).not.toBeNull();
     expect(row('gates.redOnBase').contains(document.activeElement)).toBe(true);
     expect(localStorage.getItem('queue-board-settings-changed-only')).toBe('0');
+  });
+
+  // SU-1 fix round 1: a row with its own section links there; a Reset that removes its row moves focus on, not to body.
+  it('a changed row with its own section links to that section, which turns the list off and focuses it', async () => {
+    localStorage.setItem('queue-board-settings-changed-only', '1');
+    tweak = (a: any) => {
+      for (const c of a.registry.categories) for (const r of c.rows) if (r.key === 'checksPanel.mode') r.changed = true;
+      return a;
+    };
+    await redraw({ mode: 'full' });
+    const link = row('checksPanel.mode').querySelector('a') as HTMLAnchorElement;
+    expect(link.textContent).toBe('Checks');
+    link.click();
+    await flush();
+    expect(localStorage.getItem('queue-board-settings-changed-only')).toBe('0');
+    expect(panel().querySelector('[role="tablist"]')).not.toBeNull();
+    expect(document.getElementById('checks-panel')?.contains(document.activeElement)).toBe(true);
+  });
+
+  it('a Reset in the list focuses the next Reset, and the switch when the list is empty', async () => {
+    localStorage.setItem('queue-board-settings-changed-only', '1');
+    await redraw({ mode: 'full', push: { mode: 'threshold' }, maxFixRounds: 7 });
+    // The server writes the default; the list drawn after the Reset no longer has the row.
+    config = KK.merge(KK.STANDARD, { mode: 'full', maxFixRounds: 7 });
+    resetOf('push.mode')!.click();
+    await flush();
+    expect(row('push.mode')).toBeNull();
+    expect(document.activeElement).toBe(resetOf('maxFixRounds'));
+    config = KK.merge(KK.STANDARD, { mode: 'full' });
+    resetOf('maxFixRounds')!.click();
+    await flush();
+    expect(document.getElementById('settings-changed-list')?.textContent).toBe('Nothing differs from the default.');
+    expect(document.activeElement).toBe(toggle());
   });
 });

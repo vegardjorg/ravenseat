@@ -416,6 +416,12 @@ function chooseSettingsTab(id, focus = false) {
   if (focus) $(`settings-tab-${id}`)?.focus();
 }
 
+/** The control in the own section that covers a registry key (OWN_PARTS at), or null when no section covers it. */
+function ownTarget(key) {
+  for (const p of Object.values(OWN_PARTS)) if (p.covers?.(key) && p.at) return p.at(key);
+  return null;
+}
+
 /** The id to focus for a registry key: its own row, or the real control in the own section that covers it. */
 function settingTarget(key) {
   if (document.getElementById(`setting-row-${cssId(key)}`)) return `setting-row-${cssId(key)}`;
@@ -857,10 +863,26 @@ function changedLine(r, reset) {
           class: 'button button-muted registry-reset',
           text: 'Reset',
           'aria-label': `Reset ${r.title.toLowerCase()} to the default, ${r.standardText}`,
-          onclick: (e) => reset(r.resetText, e.currentTarget),
+          onclick: (e) => resetAndFocus(r, reset, e.currentTarget),
         })
       : null,
   );
+}
+
+/**
+ * Fix round 1: a Reset in "Show only what I changed" removes its own row once the default is written, so the focus
+ * would fall to the page. It goes to the Reset that took the row's place (or the one before it), and to the switch
+ * when the list is empty. Elsewhere, or when the row is still there (cancelled, failed), the sender's focus stands.
+ */
+async function resetAndFocus(r, reset, button) {
+  const list = button.closest('#settings-changed-list');
+  const at = list ? [...list.querySelectorAll('.registry-reset')].indexOf(button) : -1;
+  await reset(r.resetText, button);
+  if (at < 0) return;
+  const now = $('settings-changed-list');
+  if (!now || now.querySelector(`[data-key="${CSS.escape(r.key)}"]`)) return;
+  const resets = [...now.querySelectorAll('.registry-reset')];
+  (resets[at] ?? resets[at - 1] ?? $('settings-changed-only'))?.focus();
 }
 
 /**
@@ -1019,7 +1041,24 @@ function registryField(r, d, labels) {
     .filter(Boolean)
     .join(' · ');
   let control;
-  if (where) control = el('p', { class: 'setting-meta', text: `Changed in ${where}.` });
+  // Fix round 1: the section's name is a link to its real control. In "Show only what I changed" that section is not
+  // drawn, so focusSetting turns the list off and draws the tabs first.
+  if (where && ownTarget(r.key))
+    control = el(
+      'p',
+      { class: 'setting-meta' },
+      'Changed in ',
+      el('a', {
+        href: `#${ownTarget(r.key)}`,
+        text: where,
+        onclick: (e) => {
+          e.preventDefault();
+          focusSetting(ownTarget(r.key));
+        },
+      }),
+      '.',
+    );
+  else if (where) control = el('p', { class: 'setting-meta', text: `Changed in ${where}.` });
   else if (settable) control = registryControl(r, id, send);
   else
     control = el('p', {

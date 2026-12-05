@@ -1844,7 +1844,8 @@ a.issue-link:hover {
 }
 
 /* Inside a confirmation form ("Yes, cancel the task", "Yes, decline") the danger action is the one filled button. */
-.task-edit .button-fare {
+.task-edit .button-fare,
+.guard.weaken .button-fare {
   background: var(--color-error-container);
   border-color: transparent;
   color: var(--color-on-error-container);
@@ -2547,13 +2548,11 @@ input.switch:disabled {
   font-weight: 600;
 }
 
-.button-danger {
-  background: var(--color-error);
-  color: var(--color-surface);
-}
-
-.button-danger:disabled {
-  background: var(--color-surface-container-high);
+/* The danger dialog's OK is the shared danger button (.button-fare, filled as in .task-edit above). Until the slide
+   ends it is disabled: an outline keeps it visible in dark mode too, so the owner sees where OK will be. */
+.guard.weaken .button-fare:disabled {
+  background: transparent;
+  border-color: var(--color-outline);
   color: var(--color-on-surface-variant);
   cursor: not-allowed;
 }

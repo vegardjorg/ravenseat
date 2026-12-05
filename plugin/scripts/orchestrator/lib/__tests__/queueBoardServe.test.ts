@@ -361,6 +361,8 @@ describe('the board server: the settings registry and the weakening rule (plans/
     expect(r.status).toBe(422);
     expect(r.body).toMatchObject({ ok: false, weaken: true, key: 'secretScan.enabled' });
     for (const f of ['protects', 'whyNot', 'changes']) expect(String(r.body[f]).length, f).toBeGreaterThan(10);
+    // SU-1 fix round 1: the answer carries the dialog's from -> to and the undo command (display only; the rule is the same).
+    expect(r.body).toMatchObject({ fromText: 'on', toText: 'off', undoCommand: 'ravenseat settings set secretScan.enabled on' });
     // confirm: true (the guard rules' warning yes) is not the weakening yes.
     expect((await post('/api/setting', { key: 'secretScan.enabled', value: 'off', confirm: true })).status).toBe(422);
     expect(fs.readFileSync(configFile(), 'utf8')).toBe(before);

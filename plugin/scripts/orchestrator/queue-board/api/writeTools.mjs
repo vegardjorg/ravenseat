@@ -187,6 +187,9 @@ function needsWeakenConfirm(row, value, queue) {
  */
 function weakenCheck(row, value, queue, b) {
   if (!row || !needsWeakenConfirm(row, value, queue) || b?.confirm === 'weaken') return null;
+  // SU-1 fix round 1: the dialog's from -> to and undo command for a 422 from any path (Cloud, shortcuts), where the
+  // board has no row of its own. Display only; the decision above is unchanged.
+  const now = SV.valueOf(row, { config: KK.config({ fresh: true }), queue });
   return {
     status: 422,
     answer: {
@@ -199,6 +202,7 @@ function weakenCheck(row, value, queue, b) {
       whyNot: row.whyNot,
       changes: row.changes,
       storeText: SV.STORE_TEXT[row.store],
+      ...SV.weakenTexts(row, value, now, { limits: queue?.limits }),
     },
   };
 }

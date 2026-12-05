@@ -195,6 +195,28 @@ describe('values, defaults and weakened guards', () => {
     // The parser still takes the stored values, not the labels.
     expect(SV.parseValue(R.rowFor('push.mode'), 'threshold')).toEqual({ value: 'threshold' });
   });
+
+  // SU-1 fix round 1: the danger dialog's from -> to in words, and an undo command that parses back to the value now.
+  it('weakenTexts: from and to in the row words, and an undo command only when it sets the value back exactly', () => {
+    expect(SV.weakenTexts(R.rowFor('push.mode'), 'threshold', 'owner')).toEqual({
+      fromText: 'Only when I say push',
+      toText: 'Automatically when a batch is ready',
+      undoCommand: 'ravenseat settings set push.mode owner',
+    });
+    expect(SV.weakenTexts(R.rowFor('secretScan.enabled'), false, true)).toEqual({
+      fromText: 'on',
+      toText: 'off',
+      undoCommand: 'ravenseat settings set secretScan.enabled on',
+    });
+    // A text with a space is quoted for the shell; a list ("2 entries", "a, b") cannot be set back by the command.
+    expect(SV.weakenTexts(R.rowFor('board.title'), 'x', 'My board').undoCommand).toBe(
+      "ravenseat settings set board.title 'My board'",
+    );
+    expect(SV.weakenTexts(R.rowFor('board.title'), 'x', "Ann's board").undoCommand).toBe(
+      "ravenseat settings set board.title 'Ann'\\''s board'",
+    );
+    expect(SV.weakenTexts(R.rowFor('gates.quick'), ['a'], ['a', 'b']).undoCommand).toBeNull();
+  });
 });
 
 describe('parseValue and needsConfirm', () => {

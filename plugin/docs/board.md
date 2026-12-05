@@ -592,7 +592,9 @@ one line "Changed from the default (<default>)." with a **Reset** button, which 
 path (`/api/setting`, or `/api/limit` for a limit), so a reset that would weaken a guard opens the same dialog as any
 other change. The switch **Show only what I changed (N)** above the tabs (the board's `ravenseat settings --changed`)
 puts the changed rows of every tab in one unfolded list instead of the tabs; it is remembered per browser, and a link
-to a setting that is not in the list turns it off. A guard that is weaker than its default gets a **Weakened** mark and is named
+to a setting that is not in the list turns it off. A row changed in its own section (Checks, Cloud, Auto-accept and
+the like) links to that section instead of having a Reset, and after a Reset in the list the focus moves to the next
+Reset (or to the switch when the list is empty). A guard that is weaker than its default gets a **Weakened** mark and is named
 in a banner at the top. A row that guards against something has one line "Protects against: ..." under its
 explanation (the same text the weakening dialog shows); an advice row has none. A row that has an effect only while another setting is on says "Has effect only when <that
 setting> is on", with a link to its row; while that setting is off the row is dimmed and marked **No effect now** (the
@@ -607,8 +609,9 @@ takes. The board remembers which folds you opened, per browser.
 **Weakening a guard.** Choosing the weaker option of a row that guards something (for example the secret scan off, git
 hooks and config to warn, auto-accept on) does not change it. The control stays as it was, and the same red dialog
 opens for every weakening: **This lowers a safety guard**, the setting's name, what the guard protects against, why
-turning it off is not a good idea, what changes (from -> to), where it is saved and how to undo it (set it back, or the
-`ravenseat settings set` command). **OK, lower the guard** stays disabled until the slide at the bottom reaches the
+turning it off is not a good idea, what changes (from -> to, in the words the control shows), where it is saved and
+how to undo it (set it back, or the `ravenseat settings set` command when one sets the value back exactly). With a
+key held at the end, OK waits until that key is let go, so a held Enter never presses it. **OK, lower the guard** stays disabled until the slide at the bottom reaches the
 end: drag the handle to the end (letting go earlier puts it back), or focus it and hold the right arrow key or Enter for
 about a second, or press End (a screen reader can also step it with the arrow keys; it is a slider with "Not
 confirmed" or "Confirmed"). Only OK then sends the change. A single click or one key press on the slide does not

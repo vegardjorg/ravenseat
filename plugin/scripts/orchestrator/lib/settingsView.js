@@ -236,6 +236,33 @@ function resetTextOf(row, standard, { limits } = {}) {
   return null;
 }
 
+/** One word for the shell: as it is when it is plain, else in single quotes (a ' inside written as '\''). */
+function shellArg(t) {
+  return /^[A-Za-z0-9._,:/@%+=-]+$/.test(t) ? t : `'${t.replace(/'/g, "'\\''")}'`;
+}
+
+/** A value in the words the board shows for it: the row's choice label (item 8), else its short text. */
+function optionTextOf(row, v) {
+  const t = valueText(row, v);
+  return row.choiceLabels?.[t] ?? t;
+}
+
+/**
+ * SU-1 fix round 1: what the danger dialog says for a weakening of `row` from `now` to `value`: fromText and toText in
+ * the board's words, and undoCommand, the command that sets `now` back, or null when no text parses back to exactly
+ * `now` (a list, "(in the file)") so the dialog never shows a command that would set something else. Display only: the
+ * server's 422 answer carries it too, and the weakening rule itself (needsConfirm) is untouched. Friction: none; it adds
+ * words to a dialog that already opens.
+ */
+function weakenTexts(row, value, now, { limits } = {}) {
+  const back = resetTextOf(row, now, { limits });
+  return {
+    fromText: optionTextOf(row, now),
+    toText: optionTextOf(row, value),
+    undoCommand: back == null ? null : `ravenseat settings set ${row.key} ${shellArg(back)}`,
+  };
+}
+
 // ---- The grouped view -----------------------------------------------------------------------------
 
 /**
@@ -344,6 +371,9 @@ function settingsView({ config, queue = {}, migrations = true, rows = R.SETTINGS
       standardText: valueText(r, standard),
       changed: JSON.stringify(value) !== JSON.stringify(standard),
       resetText: resetTextOf(r, standard, { limits: queue?.limits }),
+      // SU-1 fix round 1: the value now in the board's words, and the command that sets it back (null when none can).
+      valueLabel: optionTextOf(r, value),
+      undoCommand: weakenTexts(r, value, value, { limits: queue?.limits }).undoCommand,
       weakened: !!r.weakens && !SWITCH_ONLY.includes(r.key) && r.weakens(value, standard) === true,
       canWeaken: !!r.weakens,
       protects: r.protects,
@@ -798,8 +828,8 @@ function closeOf(src, at) {
  * @returns {string} the new text (the same text when the value is already set)
  */
 function setJsonText(text, segs, value) {
-  const bom = /^﻿/.test(String(text ?? '')) ? '﻿' : '';
-  const src = String(text ?? '').replace(/^﻿/, '');
+  const bom = /^\uFEFF/.test(String(text ?? '')) ? '\uFEFF' : '';
+  const src = String(text ?? '').replace(/^\uFEFF/, '');
   if (!src.trim()) return `${JSON.stringify(setPath({}, segs, value), null, 2)}\n`;
   const obj = JSON.parse(src);
   if (!isObject(obj)) throw new Error('the file must be a JSON object');
@@ -865,6 +895,8 @@ module.exports = {
   standardOf,
   valueOf,
   valueText,
+  optionTextOf,
+  weakenTexts,
   optionsOf,
   parseValue,
   needsConfirm,
