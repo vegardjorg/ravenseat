@@ -31,8 +31,9 @@ const path = require('node:path');
 /** The shape log beside the queue data, and its cap: a new form is rare, so a full file means something loops. */
 const SHAPE_FILE = 'client-shapes.jsonl';
 const SHAPE_MAX = 100;
-/** How a user updates the plugin (plugin/docs/board.md, Update banner) and where a form is reported. */
+/** How a user updates the plugin (plugin/docs/board.md, Update banner) and where the owner reports a form. */
 const UPDATE = 'claude plugin update ravenseat@ravenseat, then /reload-plugins';
+// The owner opens it themselves; Claude does not post there for them (GitHub #4).
 const REPORT = 'https://github.com/vegardjorg/ravenseat/issues';
 
 const adapter = () => require('./clients/index.js').clientFor();

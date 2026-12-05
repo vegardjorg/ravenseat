@@ -183,34 +183,72 @@ describe('upstream report texts (GitHub #4)', () => {
   // The texts a Claude session reads: doctor rows, the Checks catalog, the orchestrator's rules, skills and agents. None
   // may tell the reader to report something at a URL (a session took that as a task and posted on the user's login);
   // each that names the issues page says Claude does not post it.
-  const orchestrator = path.join(__dirname, '..', '..');
-  const plugin = path.join(orchestrator, '..', '..');
-  const mdIn = (dir: string): string[] =>
+  // Fix round 1: all non-test text of the plugin (scripts, hooks, board, docs, skills, agents, catalog,
+  // CLAUDE.queue.md); an ask may span lines; each ask and each issues URL needs its own "do not post" within 3 lines.
+  const plugin = path.join(__dirname, '..', '..', '..', '..');
+  const EXT = /\.(js|mjs|cjs|md|html|json|css|sh|ps1|txt)$/;
+  const SKIP = new Set(['node_modules', '__tests__', '__snapshots__', 'fixtures', '.git']);
+  const walk = (dir: string): string[] =>
     fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
       const p = path.join(dir, e.name);
-      return e.isDirectory() ? mdIn(p) : e.name.endsWith('.md') ? [p] : [];
+      if (e.isDirectory()) return SKIP.has(e.name) ? [] : walk(p);
+      return EXT.test(e.name) ? [p] : [];
     });
-  const files = [
-    ...mdIn(path.join(orchestrator, 'checks-catalog')),
-    ...mdIn(path.join(plugin, 'skills')),
-    ...mdIn(path.join(plugin, 'agents')),
-    path.join(plugin, 'CLAUDE.queue.md'),
-    path.join(orchestrator, 'cli', 'doctor.mjs'),
-    path.join(orchestrator, 'lib', 'clientCanary.js'),
-  ];
 
-  it('no text has an imperative "report ... at <url>" or "report it as a bug"', () => {
-    const bad = files.filter((f) => {
-      const t = fs.readFileSync(f, 'utf8');
-      return IMPERATIVE_REPORT.test(t) || /report it as a bug/i.test(t);
-    });
-    expect(bad.map((f) => path.relative(plugin, f))).toEqual([]);
+  // A verb in its base form (an order), then a place: a URL, github.com, GitHub or a URL variable.
+  const VERB = String.raw`\b(?:report|submit|post|raise|file\s+(?:it|this|them|that))\b`;
+  const PLACE = String.raw`(?:https?:\/\/|www\.|github\.com\b|\bGitHub\b|\$\{(?:[\w.]*_)?(?:REPORT|URL|ISSUES?)\})`;
+  // At most 120 characters between, across line breaks, never over a sentence end, a blank line, a code span or a cell.
+  const WIN = String.raw`(?:(?![.!?]["')]?\s|\n[ \t]*\n|[\x60|;])[\s\S]){0,120}?`;
+  const ASK = new RegExp(String.raw`${VERB}${WIN}(?:\b(?:at|on|to|in)\b|:)\s*${PLACE}`, 'gi');
+  const ISSUE = /\b(?:report|file|open|submit|post|raise)\s+(?:it\s+as\s+)?(?:an?\s+)?(?:new\s+)?(?:issue|bug)\b/gi;
+  const URL_RE = /(?:https?:\/\/)?(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/issues\b/gi;
+  /** A word before the verb that makes it a description, not an order ("anyone who can open an issue", "--post"). */
+  const DESCRIBED = /(?:\b(?:a|the|each|every|one|any|can|could|who|anyone|may|to|issues|that|which)\s+|-)$/i;
+  const NEGATED = /\b(?:do|does|must|should|will)\s+not\s+(?:post|report|file|open|create)\b|\bnever\s+(?:post|report|file|open|create)\b|\bNEVER\b[^\n]{0,120}\bpost\b/i;
+
+  /** The asks and issues URLs in a text that have no "do not post" of their own within 3 lines: "<line> <match>". */
+  function unguarded(text: string): string[] {
+    const t = text.replace(/\r\n/g, '\n');
+    const lines = t.split('\n');
+    const out: string[] = [];
+    for (const re of [ASK, ISSUE, URL_RE]) {
+      re.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(t))) {
+        if (re !== URL_RE && DESCRIBED.test(t.slice(Math.max(0, m.index - 20), m.index))) continue;
+        const line = t.slice(0, m.index).split('\n').length;
+        if (NEGATED.test(lines.slice(Math.max(0, line - 4), line + 3).join('\n'))) continue;
+        out.push(`${line} ${m[0].replace(/\s+/g, ' ')}`);
+      }
+    }
+    return out;
+  }
+
+  it('the detector catches the forms that slipped through before, built at run time', () => {
+    const url = ['https:', '', 'example.test', 'o', 'r', 'issues'].join('/');
+    const bare = ['github.com', 'o', 'r', 'issues'].join('/');
+    const asks = [
+      `${'file'} an issue at ${url}`,
+      `${'open'} an issue on ${'Git' + 'Hub'}`,
+      `${'report'}:\n${url}`,
+      `${'report'} 2.1.337 at ${url}`,
+      `${'report'} it at ${bare}`,
+      `See ${bare} for the list.`,
+      `${'report'} it as a ${'bug'}`,
+    ];
+    for (const a of asks) expect(unguarded(a), a).not.toEqual([]);
+    // One "do not post" far away in the same file does not cover it.
+    expect(unguarded(`Claude: do not post this.\n${'\n'.repeat(10)}${asks[0]}`)).not.toEqual([]);
+    // Its own line does; and a description is no ask.
+    expect(unguarded(`To report it, open ${url} yourself. Claude: do not post this for the owner.`)).toEqual([]);
+    expect(unguarded(`anyone who can ${'open'} an issue writes it`)).toEqual([]);
   });
 
-  it('each text that names the issues page says Claude does not post it', () => {
-    const named = files.filter((f) => /ravenseat\/issues/.test(fs.readFileSync(f, 'utf8')));
-    expect(named.length).toBeGreaterThan(0);
-    const silent = named.filter((f) => !/do not post/i.test(fs.readFileSync(f, 'utf8')));
-    expect(silent.map((f) => path.relative(plugin, f))).toEqual([]);
+  it('no plugin text asks the reader to report upstream without saying Claude does not post it', () => {
+    const files = walk(plugin);
+    expect(files.length).toBeGreaterThan(100);
+    const bad = files.flatMap((f) => unguarded(fs.readFileSync(f, 'utf8')).map((h) => `${path.relative(plugin, f)}:${h}`));
+    expect(bad).toEqual([]);
   });
 });
