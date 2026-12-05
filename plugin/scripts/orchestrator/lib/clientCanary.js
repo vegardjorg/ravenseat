@@ -16,6 +16,11 @@
 // it can read. A stop would block every track for a row type nobody uses; a quiet miscount would hide it. So it is one
 // line and one medium card, and the fix is an update of Ravenseat or a report of the form (no content).
 //
+// Why the report is the owner's (GitHub #4): a Claude session that read "report ... at <url>" in this row took it as a
+// task and posted an issue on the user's login, which the user did not remember doing. So the row speaks to the owner
+// (open the page yourself, paste this line) and tells Claude in words not to post it. A test in clientCanary.test.ts
+// locks that no doctor row or catalog text has an imperative "report ... at <url>".
+//
 // Used by: cli/doctor.mjs (checkCanary), cli/checks.mjs (makeReport). Tested in: lib/__tests__/clientCanary.test.ts.
 // =============================================================
 'use strict';
@@ -71,11 +76,12 @@ function doctorRow(s, { cli = 'ravenseat', update = UPDATE } = {}) {
   if (C.hasSignal(s)) {
     const rows = C.news(s).filter((l) => !l.startsWith('Claude Code '));
     const newer = s.newer ? `, newer than the formats the fixtures cover (${s.covered})` : '';
+    const paste = `Ravenseat canary: ${versionText(s)}, ${rows.join('; ')}`;
     return {
       status: 'WARN',
       name,
       message: `the newest transcript (${versionText(s)}${newer}) has rows Ravenseat reads differently than expected: ${rows.join('; ')}. Costs or limits may be counted short; nothing is stopped`,
-      fix: `update Ravenseat: ${update}. If it stays after an update, report the version and these row types (no content) at ${REPORT}. ${cli} settings set client.canary off hides this row`,
+      fix: `update Ravenseat: ${update}. If it stays after an update, the owner can report it: open ${REPORT} yourself and paste this line: "${paste}" (no content). Claude: do not post this for the owner. ${cli} settings set client.canary off hides this row`,
     };
   }
   // A newer version alone happens with nearly every Claude Code update and reads as expected, so it is no gap: the row

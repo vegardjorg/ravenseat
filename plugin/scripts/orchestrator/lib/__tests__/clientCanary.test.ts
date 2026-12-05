@@ -32,6 +32,8 @@ const SECRET = 'PRIVATE-CONTENT-do-not-leak';
 const ok = [{ type: 'assistant', version: '2.1.317', message: { id: 'm1', model: 'x', content: [], usage: { input_tokens: 1 } } }];
 const newer = ok.map((r) => ({ ...r, version: '2.1.400' }));
 const changed = [...newer, { type: 'brand-new-row', version: '2.1.400', text: SECRET }];
+/** "report ... at <url>": the imperative a Claude session took as a task and posted on the user's login (GitHub #4). */
+const IMPERATIVE_REPORT = /\breport\b[^.\n]{0,120}\bat\s+(https?:\/\/|\$\{)/i;
 
 describe('the settings', () => {
   it('client.canary is on and client.shapeLog off by default', () => {
@@ -90,6 +92,16 @@ describe('the doctor row', () => {
     expect(CC.doctorRow(K.summarize([...titled, { type: 'brand-new-row' }])).status).toBe('WARN');
     // No card on the Checks tab for them alone.
     expect(CC.facts(K.summarize(titled)).signal).toBe(false);
+  });
+
+  it('the report hint is written to the owner, never as a task: open the page yourself, the line to paste, Claude does not post (GitHub #4)', () => {
+    const r = CC.doctorRow(K.summarize(changed), { cli: 'rs' });
+    expect(r.fix).not.toMatch(IMPERATIVE_REPORT);
+    expect(r.fix).toContain('the owner can report it: open https://github.com/vegardjorg/ravenseat/issues yourself');
+    expect(r.fix).toContain('Claude: do not post this for the owner.');
+    // The ready line names the version and the row types, never content.
+    expect(r.fix).toMatch(/paste this line: "Ravenseat canary: Claude Code 2\.1\.400, row types Ravenseat does not know: brand-new-row \(1\)"/);
+    expect(r.fix).not.toContain(SECRET);
   });
 
   it('the fix follows where the plugin was read from: a pinned copy is never told to update ravenseat@ravenseat (IN-2)', () => {
@@ -164,5 +176,41 @@ describe('the shape log', () => {
     const file = path.join(dir, CC.SHAPE_FILE);
     fs.writeFileSync(file, `${Array.from({ length: CC.SHAPE_MAX }, (_, i) => JSON.stringify({ shape: { n: i } })).join('\n')}\n`);
     expect(CC.logShapes(dir, K.summarize([errorRow('rate_limit')]))).toBe(0);
+  });
+});
+
+describe('upstream report texts (GitHub #4)', () => {
+  // The texts a Claude session reads: doctor rows, the Checks catalog, the orchestrator's rules, skills and agents. None
+  // may tell the reader to report something at a URL (a session took that as a task and posted on the user's login);
+  // each that names the issues page says Claude does not post it.
+  const orchestrator = path.join(__dirname, '..', '..');
+  const plugin = path.join(orchestrator, '..', '..');
+  const mdIn = (dir: string): string[] =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+      const p = path.join(dir, e.name);
+      return e.isDirectory() ? mdIn(p) : e.name.endsWith('.md') ? [p] : [];
+    });
+  const files = [
+    ...mdIn(path.join(orchestrator, 'checks-catalog')),
+    ...mdIn(path.join(plugin, 'skills')),
+    ...mdIn(path.join(plugin, 'agents')),
+    path.join(plugin, 'CLAUDE.queue.md'),
+    path.join(orchestrator, 'cli', 'doctor.mjs'),
+    path.join(orchestrator, 'lib', 'clientCanary.js'),
+  ];
+
+  it('no text has an imperative "report ... at <url>" or "report it as a bug"', () => {
+    const bad = files.filter((f) => {
+      const t = fs.readFileSync(f, 'utf8');
+      return IMPERATIVE_REPORT.test(t) || /report it as a bug/i.test(t);
+    });
+    expect(bad.map((f) => path.relative(plugin, f))).toEqual([]);
+  });
+
+  it('each text that names the issues page says Claude does not post it', () => {
+    const named = files.filter((f) => /ravenseat\/issues/.test(fs.readFileSync(f, 'utf8')));
+    expect(named.length).toBeGreaterThan(0);
+    const silent = named.filter((f) => !/do not post/i.test(fs.readFileSync(f, 'utf8')));
+    expect(silent.map((f) => path.relative(plugin, f))).toEqual([]);
   });
 });

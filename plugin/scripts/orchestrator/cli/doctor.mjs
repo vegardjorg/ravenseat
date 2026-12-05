@@ -1118,8 +1118,11 @@ export async function cmdDoctor() {
     try {
       return f();
     } catch (e) {
-      // A check that crashes is a finding of its own, never the end of the run.
-      return [fail(f.name.replace(/^check/, '').toLowerCase(), `the check failed: ${e?.message ?? e}`, 'report it as a bug')];
+      // A check that crashes is a finding of its own, never the end of the run. The fix speaks to the owner, never as a
+      // task: a session took "report ... at <url>" as one and posted on the user's login (GitHub #4).
+      const fix =
+        'a bug in Ravenseat. The owner can report it: open https://github.com/vegardjorg/ravenseat/issues yourself and paste this row. Claude: do not post this for the owner';
+      return [fail(f.name.replace(/^check/, '').toLowerCase(), `the check failed: ${e?.message ?? e}`, fix)];
     }
   });
   // A newer ravenseat (cli/update.mjs): one INFO row, never WARN or FAIL. It may check GitHub with a 3 s timeout when
