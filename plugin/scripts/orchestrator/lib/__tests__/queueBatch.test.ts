@@ -782,6 +782,21 @@ describe('queue.mjs batch (against a copy of the queue)', () => {
     noChar(out);
   });
 
+  it('edit with a new mission warns on a hidden bidi or control character, naming only its code point (#77 rest)', () => {
+    const RLO = String.fromCodePoint(0x202e);
+    const hidden = run(['edit', 'VA-4', '--json', JSON.stringify({ mission: `Line one\nStrip ${RLO} here.` })]);
+    expect(hidden.code, hidden.error).toBe(0);
+    expect(hidden.out).toMatch(/^WARNING: VA-4: the mission has invisible or control characters: U\+202E \(bidi, line 2\)\./m);
+    expect(hidden.out).not.toContain(RLO);
+    // A clean mission, and an edit that does not touch the mission, say nothing of the kind.
+    const clean = run(['edit', 'VA-4', '--json', JSON.stringify({ mission: 'Clean again.' })]);
+    expect(clean.code, clean.error).toBe(0);
+    expect(clean.out).not.toContain('invisible or control');
+    const other = run(['edit', 'VA-4', '--json', JSON.stringify({ priority: 3 })]);
+    expect(other.code, other.error).toBe(0);
+    expect(other.out).not.toContain('invisible or control');
+  });
+
   it('batch pack is all or nothing: an error leaves the queue file untouched and no mission file', () => {
     const snapshot = readFileSync(join(folder, 'queue.json'), 'utf8');
     const r = run(['batch', 'pack', 'VA-1', 'VA-4', '--id', 'VA-S1']);

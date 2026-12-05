@@ -33,6 +33,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Hardened
 - **A mission or prompt with a hidden bidi or control character gets one WARNING line naming the task and code point at `add`, `batch pack`, fill and resume; pack and the prompt build are locked to copy the text byte for byte (#77).**
+- **`edit` that sets a mission and `cloud-package` (on stderr) give the same hidden-character WARNING line as `add` (#77).**
 - **The queue commands an agent may run read-only take only an allow-list of arguments, and an agent's queue command name, flags and `--by` value must be written plainly (no backslash, `$`, quote or backtick), so `--for\ce` or `--by ow\ner` no longer slips past (fr678 review).**
 - **A queue agent's queue call with a bracket, `$`, a backtick, a brace or PowerShell's `--%` outside single quotes is denied: the shell evaluates those, so the guard cannot read the call word for word (fr678 review).**
 - **The control-file guard's plain reads leave out `test` and `printf` (`-v` runs an array subscript in bash) and take an allow-list of git, rg, sort and uniq options, so `git grep --open=`, `rg --hostname-bin=`, `sort --out=` and `uniq - <file>` keep the write check (fr678 review).**

@@ -460,6 +460,17 @@ describe('queue.mjs cloud-package and cloud start/done/cancel (copy of the queue
     expect(p.out).toContain('Whole mission for A.');
     expect(p.out).toContain('git checkout -b queue/A origin/main');
     expect(p.out).toContain('"CLOUD-DONE A <sha>"');
+    expect(p.error).not.toContain('invisible or control');
+    // #77 rest: a hidden bidi character in the mission gives the one WARNING line on stderr (code point only), so the
+    // package on stdout stays as it was.
+    const RLO = String.fromCodePoint(0x202e);
+    fs.writeFileSync(missionA, `# A\nWhole mission for A ${RLO}.\n`);
+    const h = run('cloud-package', 'A');
+    expect(h.code).toBe(0);
+    expect(h.error).toMatch(/^WARNING: A: the mission has invisible or control characters: U\+202E \(bidi, line 2\)\./m);
+    expect(h.error).not.toContain(RLO);
+    expect(h.out).not.toContain('WARNING');
+    fs.writeFileSync(missionA, '# A\nWhole mission for A.\n');
     const d = run('cloud-package', 'D');
     expect(d.code).toBe(1);
     expect(d.error).toMatch(/class D/);
