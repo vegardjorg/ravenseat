@@ -1030,3 +1030,76 @@ describe('pg3: the push-guard gaps left after pg2', () => {
     expect(answer('[Diagnostics.Process]::GetCurrentProcess().Id', PS)).toBe(null);
   });
 });
+
+// pg3 fix round 1 (rev-pg3 probes): nothing weaker than 359587a7 or a23dc05c, and no new false ask on ordinary lines.
+describe('pg3 fix round 1: the review probes', () => {
+  const G = 'gi' + 't';
+  const P = 'pu' + 'sh';
+  const R = 'raven' + 'seat';
+  const H = 'EO' + 'F';
+  const F = `${G} ${P} -f origin main`;
+  const M = `${R} merge 3`;
+  const V = '$' + 'LASTEXITCODE';
+  const MAIN = { mainSession: true, branch: 'main', tool: 'Bash', approvals: { ask: true, boardPort: 2000 } };
+  const PS = { ...MAIN, tool: 'PowerShell' };
+  const TRACK = { agentType: 'track', branch: 'main', tool: 'Bash' };
+  const REV = { agentType: 'reviewer', branch: 'main', tool: 'Bash' };
+  const GP = { agentType: 'general-purpose', branch: 'main', tool: 'PowerShell' };
+  const answer = (c: string, ctx: object) => assess(c, { ...STD, ...ctx })?.decision ?? null;
+  const stops = (c: string, main: object | null, agents: object[]) => {
+    if (main) expect(['ask', 'deny'], c).toContain(answer(c, main));
+    for (const a of agents) expect(answer(c, a), `agent: ${c}`).toBe('deny');
+  };
+  it('H1: the exit-status skip never hides a bash variable used as a program', () => {
+    stops(`LASTEXITCODE=xargs; ${V} -eq ${F} </dev/null`, MAIN, [TRACK]);
+    stops(`LASTEXITCODE=xargs; ${V} -eq ${M} --allow-guard`, MAIN, [TRACK, REV]);
+    stops(`${V} -eq 0`, null, [TRACK, REV]);
+    stops(`if (${V} -eq 0) { ${F} }`, PS, [GP]);
+  });
+  it('H2: a shell reading stdin by path after a pipe is a pipe into a shell', () => {
+    for (const c of [
+      `echo '${M}' | bash /dev/stdin`,
+      `echo '${M}' | bash /proc/self/fd/0`,
+      `echo '${M}' | sh /dev/fd/0`,
+      `echo '${M}' |& bash /dev/stdin`,
+      `echo '${M}' > >(bash /dev/stdin)`,
+      `echo '${M}' | bash -- /dev/stdin`,
+      `echo '${M}' | bash a.sh`,
+    ])
+      stops(c, null, [TRACK, REV]);
+    stops(`echo '${M}' | pwsh -File -`, null, [TRACK, GP]);
+  });
+  it('H3: npx with a heredoc keeps the network check', () => {
+    const c = `npx ${R} merge 3 <<'${H}'\nx\n${H}`;
+    expect(['ask', 'deny'], c).toContain(answer(c, TRACK));
+    expect(['ask', 'deny'], c).toContain(answer(c, GP));
+  });
+  it('H4: ordinary lines with a script, source or a node heredoc and a commit naming push stay free', () => {
+    for (const c of [
+      `. ./env.sh && npm test && ${G} commit -m "docs: ${P} notes"`,
+      `bash scripts/x.sh; ${G} log --grep=${P}`,
+      `bash scripts/build.sh && ${G} commit -m "fix the ${P} guard"`,
+      `source .venv/bin/activate && ${G} commit -m "${P} guard tests"`,
+      `node - <<'${H}'\nconsole.log(1)\n${H}\n${G} commit -m "${P} guard"`,
+      `bash scripts/x.sh | grep ${P}`,
+    ]) {
+      expect(answer(c, MAIN), c).toBe(null);
+      expect(answer(c, TRACK), `agent: ${c}`).toBe(null);
+    }
+    const c = `pwsh -File scripts/check.ps1; ${G} commit -m "${P} guard"`;
+    expect(answer(c, PS), c).toBe(null);
+    expect(answer(c, GP), `agent: ${c}`).toBe(null);
+  });
+  it('M5: a backslash delimiter, a here-string and a pipe into node are code too', () => {
+    const ex = "require('child_process').execSync(process.env.C)";
+    for (const c of [
+      `C='${F}' node - <<\\${H}\n${ex}\n${H}`,
+      `C='${F}' node - <<< "${ex}"`,
+      `C='${F}' ; cat <<'${H}' | node -\n${ex}\n${H}`,
+    ])
+      stops(c, MAIN, [TRACK]);
+  });
+  it('M6: a type cast to Diagnostics.Process before ::Start is opaque', () => {
+    stops(`([type]'Diagnostics.Process')::Start('${G}','${P} -f origin main')`, PS, [GP]);
+  });
+});
