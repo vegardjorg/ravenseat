@@ -358,6 +358,8 @@ context size. The system keeps both small:
   `.claude/settings.local.json` (personal, gitignored) with the plugin's absolute path; run it again after a plugin update. A status line of your
   own is kept. The line also saves the last quota reading in `<dataFolder>/rate-limits.json`, and
   `ravenseat capacity --calibrate auto` uses its 7-day percentage as a calibration point (refused when it is over 1 h old).
+  To hide the `$` segment, add `--no-cost` to the statusLine command or set `QUEUE_STATUSLINE_COST=0` (for example in
+  the `env` block of `~/.claude/settings.json`); the session cost is still saved, so `ravenseat cost` keeps working.
 - **Context limits in every chat.** The same hook also watches every other chat in a project with the queue, not only
   the orchestrator: from 250k the model gets a short silent hint to keep answers short (the owner sees nothing; Claude
   Code compacts by itself). With `"contextGuard": { "blockOtherChats": true }` in `queue.config.json`
