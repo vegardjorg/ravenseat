@@ -207,6 +207,21 @@ function pushVerdict(cwd, k) {
 }
 
 /**
+ * FR-19: the commit of tag `name` when it is a tag (and no branch has that name, which git would push instead or refuse
+ * as ambiguous) and that commit is already on <remote>/<baseBranch>, else null. Three git calls at most, only for a
+ * push of a name that is not the base branch. Any failure: null (the deny stays).
+ */
+function tagOnBase(cwd, k, name) {
+  const tag = String(name ?? '');
+  if (!tag || tag.startsWith('-') || /[\s~^:?*[\\]|\.\.|@\{/.test(tag)) return null;
+  if (git(cwd, ['rev-parse', '-q', '--verify', `refs/heads/${tag}`])) return null;
+  const sha = git(cwd, ['rev-parse', '-q', '--verify', `refs/tags/${tag}^{commit}`]);
+  if (!sha) return null;
+  const on = git(cwd, ['merge-base', '--is-ancestor', sha, `refs/remotes/${k.remote}/${k.baseBranch}`]);
+  return on === null ? null : sha;
+}
+
+/**
  * The batch question for a plain push of baseBranch (lib/pushBatch.js guardQuestion), or null. Any error: null (the
  * push goes on; with push.verdictAsk on, pushVerdict asks then). When push-check's verdict already says BLOCKED, its
  * reason holds the red base and the full gate, so this question stays out of the dialog.
@@ -526,6 +541,9 @@ process.stdin.on('end', () => {
       agentPackages: guarded ? k.guards?.agentPackages : undefined,
       batchQuestion: () => batchQuestion(cwd, k),
       pushVerdict: () => pushVerdict(cwd, k),
+      // FR-19 (push.tagAsk): a tag whose commit the remote base already has asks instead of the branch deny.
+      tagOnBase: mainSession ? (name) => tagOnBase(cwd, k, name) : undefined,
+      tagAsk: k.push?.tagAsk !== false,
       secretQuestion: () => secretQuestion(cwd, k),
       controlsQuestion: () => controlsQuestion(cwd, k),
       trackingDeny: (name) => trackingDeny(cwd, k, name),

@@ -398,6 +398,19 @@ describe('the push guard hook', () => {
     p.g(['merge', '-q', '--no-edit', 'origin/main']);
     expect(p.hook('git push origin main')).toBeNull();
   }, 90_000);
+  it('FR-19: a tag on a commit the remote base has asks; on an unpushed commit, or as a branch name too, it is denied', () => {
+    const p = project({ minTasks: 0 });
+    p.g(['tag', 'v1']);
+    const h = p.hook('git push origin v1');
+    expect(h?.permissionDecision).toBe('ask');
+    expect(h.permissionDecisionReason).toContain('tag v1');
+    expect(p.hook('git push origin v1', { agent_type: 'track', agent_id: 'a1' })?.permissionDecision).toBe('deny');
+    p.commit('y.txt', 'chore: y');
+    p.g(['tag', 'v2']);
+    expect(p.hook('git push origin v2')?.permissionDecision).toBe('deny');
+    p.g(['branch', 'v1']);
+    expect(p.hook('git push origin v1')?.permissionDecision).toBe('deny');
+  }, 90_000);
   it('nothing to push, or no remote ref: no question (fails open)', () => {
     const p = project({ minTasks: 5 });
     expect(p.hook('git push origin main')).toBeNull();

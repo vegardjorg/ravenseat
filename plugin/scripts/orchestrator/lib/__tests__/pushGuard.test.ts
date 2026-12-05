@@ -1780,3 +1780,53 @@ describe('PCV (FR-20, FEEDBACK #81): the push guard follows push-check', () => {
     expect(read).toBe(0);
   });
 });
+
+describe('FR-19: a tag whose commit is already on the remote base asks in the main session', () => {
+  const asked: string[] = [];
+  const onBase = (name: string) => {
+    asked.push(name);
+    return name === 'v0.22.0' ? '9909e7e' : null;
+  };
+  const tag = { tagOnBase: onBase };
+  it('asks (an approval, the message says it is a tag) for each plain form of the tag push', () => {
+    for (const c of ['git push origin v0.22.0', 'git push origin refs/tags/v0.22.0', 'git push origin tag v0.22.0', 'git push -u origin v0.22.0']) {
+      const a = assess(c, { ...STD, ...tag });
+      expect(a?.decision, c).toBe('ask');
+      expect(a?.rule, c).toBe('push-tag');
+      expect(a?.approval, c).toBe(true);
+      expect(a?.reason, c).toMatch(/tag v0\.22\.0/);
+      expect(a?.reason, c).toContain('9909e7e');
+    }
+    expect(asked.every((n) => n === 'v0.22.0')).toBe(true);
+  });
+  it('a tag on a commit not on the remote base, or not a tag at all, keeps the deny', () => {
+    expect(assess('git push origin v0.23.0', { ...STD, ...tag })?.rule).toBe('push-branch');
+    expect(assess('git push origin other', { ...STD, ...tag })?.rule).toBe('push-branch');
+    expect(decision('git push origin v0.22.0')).toBe('deny'); // no git reading: today's answer
+  });
+  it('--tags, --follow-tags, a forced or deleted tag, another source and a mixed push keep their answer', () => {
+    expect(decision('git push --tags origin', { ...tag, branch: 'main' })).toBe('deny');
+    expect(decision('git push --follow-tags origin main', tag)).toBe('deny');
+    expect(decision('git push origin +v0.22.0', tag)).toBe('deny');
+    expect(decision('git push --force origin v0.22.0', tag)).toBe('deny');
+    expect(decision('git push origin :v0.22.0', tag)).toBe('deny');
+    expect(decision('git push origin --delete v0.22.0', tag)).toBe('deny');
+    expect(decision('git push origin HEAD:v0.22.0', { ...tag, branch: 'main' })).toBe('deny');
+    expect(decision('git push origin abc123:refs/tags/v0.22.0', tag)).toBe('deny');
+    expect(decision('git push origin v0.22.0 other', tag)).toBe('deny');
+  });
+  it('agents stay denied', () => {
+    expect(assess('git push origin v0.22.0', { ...STD, ...tag, agentType: 'track' })?.decision).toBe('deny');
+    expect(assess('git push origin v0.22.0', { ...STD, ...tag, agentType: 'general-purpose', agentGuard: { enabled: false } })?.rule).toBe('push-branch');
+  });
+  it('push.tagAsk false keeps the deny; dontAsk turns the ask into a deny', () => {
+    expect(assess('git push origin v0.22.0', { ...STD, ...tag, tagAsk: false })?.rule).toBe('push-branch');
+    expect(forMode(assess('git push origin v0.22.0', { ...STD, ...tag }), 'dontAsk').decision).toBe('deny');
+  });
+  it('a tag pushed with the base joins the base push questions', () => {
+    const a = assess('git push origin main v0.22.0', { ...STD, ...tag, batchQuestion: () => '4 of 10 merged tasks; push anyway?' });
+    expect(a?.decision).toBe('ask');
+    expect(a?.reason).toContain('4 of 10');
+    expect(a?.reason).toMatch(/tag v0\.22\.0/);
+  });
+});

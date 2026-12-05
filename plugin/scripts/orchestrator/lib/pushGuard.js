@@ -10,6 +10,10 @@
 //   ask   the same on branches in push.allowBranches only, from the main session: the owner's own branch, their call.
 //   deny  `git push` to a branch other than baseBranch (config().baseBranch), and --all/--mirror. Tracks are merged
 //         locally; only baseBranch is pushed (in batches).
+//   ask   FR-19 (push.tagAsk): the main session's `git push <remote> <tag>` (also `refs/tags/<tag>`, `tag <tag>`) when
+//         the tag's commit is already on <remote>/<baseBranch> (context.tagOnBase): only the tag goes out. An approval.
+//         An agent, a forced or deleted tag, another source (`x:<tag>`), --tags/--follow-tags and a tag on a commit the
+//         remote base does not have keep the deny.
 //   ask   `git push` where the branch cannot be determined (detached HEAD).
 //   deny  the migration command (config().migrations.pushCommand) when the environment file (migrations.environmentFile)
 //         exists and its contents are not in migrations.allowedEnvironment. If the file is missing, the guard has no say.
@@ -106,24 +110,36 @@ function pushTemplate(args, currentBranch) {
       if (a.includes('d')) del = true;
     } else if (!a.startsWith('-')) pos.push(a);
   }
-  const refspecs = pos.slice(1); // first positional is the remote
-  if (all) return { template: [], force, all, tags, deletes: [] };
+  // first positional is the remote; FR-19: `tag <name>` is git's short form of refs/tags/<name>.
+  const refspecs = [];
+  for (let i = 1; i < pos.length; i++) refspecs.push(pos[i] === 'tag' && i + 1 < pos.length ? `refs/tags/${pos[++i]}` : pos[i]);
+  if (all) return { template: [], force, all, tags, deletes: [], tagNames: new Map() };
   if (refspecs.length === 0)
-    return { template: currentBranch ? [currentBranch] : ['<unknown>'], force, all, tags, deletes: [] };
+    return { template: currentBranch ? [currentBranch] : ['<unknown>'], force, all, tags, deletes: [], tagNames: new Map() };
   const deletes = [];
+  // FR-19: the names that may be a tag pushed as itself (`v1`, `refs/tags/v1`, `v1:v1`), never forced, deleted or
+  // pushed from another source; the hook decides whether it is a tag (context.tagOnBase).
+  const tagNames = new Map();
   const template = refspecs.map((r) => {
     let x = r;
+    let plus = false;
     if (x.startsWith('+')) {
       force = true;
+      plus = true;
       x = x.slice(1);
     }
     const dst = x.includes(':') ? x.split(':').pop() : x;
+    const src = x.includes(':') ? x.split(':')[0] : x;
     const name = dst.replace(/^refs\/heads\//, '');
     const branch = name === 'HEAD' || name === '' ? currentBranch || '<unknown>' : name;
     if (del || (x.startsWith(':') && name)) deletes.push(branch);
+    else if (!plus && src === dst && !/^refs\/(?!tags\/)/.test(dst)) {
+      const tag = dst.replace(/^refs\/tags\//, '');
+      if (tag && tag !== 'HEAD') tagNames.set(branch, tag);
+    }
     return branch;
   });
-  return { template, force, all, tags, deletes };
+  return { template, force, all, tags, deletes, tagNames };
 }
 
 /** The usual tools' commands that change a database. A queue agent writes the migration; it does not run it. */
@@ -1294,6 +1310,9 @@ const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(
  *                                  else is found. null = no question.
  *   secretQuestion?: () => string|null  the secret precheck question for the same push (lib/secretScan.js), same rules.
  *   controlsQuestion?: () => string|null  the same push with no CI config or no gates (lib/controls.js), same rules.
+ *   tagOnBase?: (tag) => string|null  FR-19: the tag's commit (sha) when `tag` is a tag (and no branch of that name)
+ *                                  whose commit is on <remote>/<baseBranch>, else null. Main session only.
+ *   tagAsk?: boolean               push.tagAsk: false keeps the deny for such a tag push (default on),
  *   pushVerdict?: () => string|null  PCV: the reason when push-check's verdict for the tip is BLOCKED or could not be
  *                                  read (pushVerdictReason), else null. An approval ask in the main session, a deny
  *                                  for an agent that reaches a base push. Read only when nothing is denied.
@@ -1423,7 +1442,7 @@ function assess(command, context = {}) {
             'commands, so the guard can see what runs.',
         });
     } else if (g && sub === 'push') {
-      const { template, force, all, tags, deletes } = pushTemplate(g.args, context.branch || null);
+      const { template, force, all, tags, deletes, tagNames } = pushTemplate(g.args, context.branch || null);
       // A branch in push.allowBranches is the owner's own (a pull request branch after a rebase): forced asks first. The
       // base, an unknown branch and an agent stay denied, and a delete or --all has its own rule below.
       const forceAllowed =
@@ -1478,8 +1497,23 @@ function assess(command, context = {}) {
       } else {
         const named = template.filter((m) => m !== baseBranch && m !== '<unknown>');
         const allowed = named.filter((m) => !deletes.includes(m) && allowedBranch(m, context.allowBranches));
-        const others = named.filter((m) => !allowed.includes(m));
+        // FR-19 (push.tagAsk): a tag pushed as itself whose commit is already on the remote base asks the main session
+        // instead of the deny below (context.tagOnBase, the hook's git reading: the short sha, or null for no such tag).
+        // Only when every named target is such a tag or allowed, so a mixed push keeps its deny.
+        const tagged =
+          !context.agentType && context.tagAsk !== false && typeof context.tagOnBase === 'function'
+            ? named.filter((m) => !allowed.includes(m) && tagNames.has(m)).map((m) => ({ m, tag: tagNames.get(m), sha: context.tagOnBase(tagNames.get(m)) }))
+            : [];
+        const tagsOnBase = tagged.filter((x) => x.sha);
+        const others = named.filter((m) => !allowed.includes(m) && !tagsOnBase.some((x) => x.m === m));
         allowedPushes.push(...allowed);
+        if (tagsOnBase.length && !others.length)
+          findings.push({
+            decision: 'ask', rule: 'push-tag', approval: true,
+            reason: tagsOnBase
+              .map((x) => `\`git push\` of tag ${x.tag}: its commit ${String(x.sha).slice(0, 7)} is already on the remote ${baseBranch}, so only the tag goes out. Say yes only if you asked for this tag (push.tagAsk).`)
+              .join(' Also: '),
+          });
         if (others.length > 0) {
           findings.push({
             decision: 'deny', rule: 'push-branch',

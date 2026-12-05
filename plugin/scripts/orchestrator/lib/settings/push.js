@@ -122,6 +122,12 @@ const ROWS = Object.freeze([
       whyNot: 'push-check is only read when someone runs it; a push right after a BLOCKED verdict would go out unasked.',
       changes: 'Pushes go out without the push-check question. Doctor will report it.',
     }),
+  // FR-19. Friction: it removes one: a named tag push from the main session was denied as a branch push, so the owner
+  // had to run it with `!`. On: a tag whose commit is already on <remote>/<base> only names a commit the remote has, so
+  // one question is enough. Off keeps the deny. Agents, --tags and a tag on an unpushed commit are denied either way.
+  row('push.tagAsk', 'push', 'onoff', 'Ask on a tag push of a pushed commit',
+    'The main session\'s git push <remote> <tag> asks first when the tag\'s commit is already on the remote base. Off: ' +
+    'denied like a branch push (push it from your own terminal). Agents and --tags stay denied.'),
   row('wiring.stop', 'push', 'onoff', 'Done waits for the wiring spec',
     'Each WIRE line in a track\'s report becomes an open item on the task, and done (set done, the done step of merge) ' +
     'waits until each is closed with a commit or rejected with a reason. On in full mode. Off in lite, the same as ' +
