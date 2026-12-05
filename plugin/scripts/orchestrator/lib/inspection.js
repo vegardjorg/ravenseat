@@ -247,8 +247,7 @@ function proposalTask({ id, entry, cli, lite, registryFile }) {
       '',
       `Then record it: ${cli} guards add --from-task ${id} --kind <gate|instruction|review|none> --title "<short name>" ` +
         `--explain "<one plain sentence>" [--command "<the gate command>"]. It writes ${registryFile} in your worktree, ` +
-        'so the entry is merged with the change. Run it on its own in your worktree (no cd), with this task id: the ' +
-        'push guard allows it only there.',
+        'so the entry is merged with the change.',
       'Never push, deploy or change settings on the git host.',
     ]
       .filter((l, i, all) => l !== '' || all[i - 1] !== '')

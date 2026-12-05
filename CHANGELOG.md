@@ -9,7 +9,6 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The context notice from 250k shows the owner nothing in any session (orchestrator or not, auto or manual); the model only gets a short silent hint to keep answers short and never suggest a new session. Compaction, wind-down and a configured stop keep their messages (FR-14).**
 
 ### Fixed
-- **A track may run the `guards add --from-task <its own task id>` its gate mission asks for, only from its own branch with no cd; other `guards` writes stay denied (#65).**
 - **The control-file and unread-queue denies of a shell line name the way out: use the Edit or Write tool, or a script file in your scratchpad (FR-6).**
 - **Queue agents may run the read-only queue commands `settings` and `settings --json` (no `set`/`reset`), `stats`, `doctor` (no `--fix`) and `setup --dry`; every other queue command stays denied (FR-7).**
 - **The control-file guard no longer denies a line that only reads a control file because a file name or pattern holds a write word (`wc -l plugin/CLAUDE.queue.md plugin/docs/install.md`); reads with an output option stay denied (FR-8).**

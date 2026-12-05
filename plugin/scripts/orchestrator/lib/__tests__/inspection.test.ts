@@ -183,20 +183,6 @@ describe('the proposal task', () => {
     expect(I.proposalTask({ id: 'INSP-1', entry, cli: 'ravenseat', lite: true, registryFile: 'g.json' })).not.toHaveProperty('batched');
   });
 
-  // #65: the mission told the track to run a command the push guard denied it.
-  it('the guards add the mission asks for is a command the push guard lets the track run', () => {
-    /* eslint-disable-next-line @typescript-eslint/no-require-imports */
-    const PG = require('../pushGuard');
-    const t = I.proposalTask({ id: 'INSP-1', entry, cli: 'ravenseat', lite: false, registryFile: '.ravenseat/guards.json' });
-    expect(t.mission).toContain('on its own in your worktree');
-    const line = /ravenseat guards add [^\n]*?\[--command/.exec(t.mission)?.[0].replace(/ \[--command$/, '') ?? '';
-    const command = line.replace('<gate|instruction|review|none>', 'gate').replace(/"<[^>]*>"/g, '"x"');
-    const track = { baseBranch: 'main', agentType: 'track', branch: 'queue/INSP-1', branchPrefix: 'queue/', tool: 'Bash' };
-    expect(command).toContain('--from-task INSP-1');
-    expect(PG.assess(command, track)).toBeNull();
-    expect(PG.assess(command, { ...track, branch: 'queue/INSP-2' })?.rule).toBe('queue-command');
-  });
-
   it('the next free INSP-<n>', () => {
     expect(I.nextId([])).toBe('INSP-1');
     expect(I.nextId([{ id: 'INSP-2' }, { id: 'A-9' }, { id: 'INSP-10' }])).toBe('INSP-11');
