@@ -145,7 +145,8 @@ const SHIM = /(^|\/)bin\/[^/.]+$/;
 /** Text that is never code: a change here alone affects only tests that read it. */
 const DOC_EXT = /\.(md|txt|png|jpe?g|gif|svg|webp|ico)$/i;
 /** A doc: text or an image outside plugin/scripts (where md files can be data the scripts read, e.g. review packs). */
-const isDoc = (p) => DOC_EXT.test(p) && !p.startsWith('plugin/scripts/');
+// dp1 r1 #5: in any case (Windows and macOS file systems ignore it, so Plugin/Scripts/x.md is the same file).
+export const isDoc = (p) => DOC_EXT.test(p) && !/^plugin\/scripts\//i.test(p);
 /**
  * A file type the pick has no rule for: not code, data, a shim or a doc (md, txt, images), and not under a __tests__
  * or fixtures folder (the folder rule covers those: the tests that name the folder). Such a file can change how every

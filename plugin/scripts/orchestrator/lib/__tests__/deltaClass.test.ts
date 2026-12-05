@@ -115,7 +115,7 @@ describe('always full', () => {
     expect(full(`M\t${T}`, null)).toMatch(/diff/);
   });
   it('instructions named like docs: agent, skill and command folders, CLAUDE.md, plugin/scripts data', () => {
-    for (const p of ['plugin/agents/track.md', 'plugin/skills/queue/SKILL.md', 'plugin/commands/go.md', '.claude/agents/x.md', 'CLAUDE.md', 'sub/AGENTS.md', 'plugin/scripts/orchestrator/review/pack.md'])
+    for (const p of ['plugin/agents/track.md', 'plugin/skills/queue/SKILL.md', 'plugin/commands/go.md', '.claude/agents/x.md', 'CLAUDE.md', 'sub/AGENTS.md', 'plugin/scripts/orchestrator/review/pack.md', 'Plugin/Scripts/orchestrator/review/pack.md'])
       expect(full(`M\t${p}`), p).toMatch(/instruction|data/);
   });
   it('source, data, workflows, other file kinds, a quoted path, an unknown status and an empty change', () => {

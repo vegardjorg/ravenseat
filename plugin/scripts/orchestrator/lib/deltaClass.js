@@ -127,7 +127,7 @@ function place(p, setupFiles, include = null) {
   }
   if (folders.includes('__tests__')) return { why: 'a file under __tests__ that is not a test (a helper, fixture or snapshot)' };
   if (/\.md$/i.test(name)) {
-    if (p.startsWith('plugin/scripts/')) return { why: 'an md file under plugin/scripts is data the scripts read' };
+    if (/^plugin\/scripts\//i.test(p)) return { why: 'an md file under plugin/scripts is data the scripts read' };
     if (INSTRUCTION_FILE.test(name) || folders.some((d) => INSTRUCTION_DIRS.has(d.toLowerCase())))
       return { why: 'instructions for agents, not docs' };
     // r1 #1: an allow list, not a deny list. Mission templates, docs/queue/**, .github/*-instructions.md and plugin/docs

@@ -16,6 +16,7 @@ import {
   fullLine,
   gateContext,
   globToRegex,
+  isDoc,
   lastFullGateSec,
   lex,
   NOT_RUN_EXIT,
@@ -517,6 +518,14 @@ describe("GT-1: a FULL pick in a track says so first (item 2), and a track's own
     expect(plain.status).toBe(0);
     expect(plain.stdout).toMatch(/FULL: git cannot give the change against no-such-ref-x/);
     expect(plain.stdout).not.toMatch(/NOT RUN/);
+  });
+});
+
+describe('isDoc: md files under plugin/scripts are data, whatever the case of the path (dp1 r1 #5)', () => {
+  it('a doc outside plugin/scripts, data inside it in any case', () => {
+    expect(isDoc('docs/a.md')).toBe(true);
+    for (const p of ['plugin/scripts/orchestrator/review/pack.md', 'Plugin/Scripts/orchestrator/review/pack.md', 'PLUGIN/SCRIPTS/x.md'])
+      expect(isDoc(p), p).toBe(false);
   });
 });
 
