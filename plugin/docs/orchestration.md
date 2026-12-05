@@ -546,6 +546,8 @@ receive and merge the same track. Compaction is still the usual path for a long 
   list, but never one whose `.git` is a folder or points to a gitdir that exists (a moved or renamed project can make a
   real worktree look unknown; the message suggests `git worktree repair`), and otherwise only after `git status
   --porcelain` of the folder runs and shows nothing.
+  One merged worktree anywhere on disk goes with `ravenseat tidy --worktree <path> --execute` (the tidy rules without
+  the age rule; read only without `--execute`), never with hand commands (`rmdir`, `git worktree remove --force`).
   A whole `ravenseat merge` (also `--resume`) removes the worktree and deletes the
   merged queue branch with `git branch -d`; `ravenseat doctor` names merged `worktree-agent-*` branches with no worktree left.
 

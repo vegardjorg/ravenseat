@@ -74,6 +74,7 @@ ravenseat store sweep --tmp [--dry] # removes orphaned *.tmp files (dead pid, ol
 ravenseat store journal drop <id>  # sets a failed store journal (doctor names it) aside in .journal/failed/; nothing is deleted; refused for one doctor --fix can still finish
 ravenseat tidy                      # merged worktrees (anywhere on disk) and branches left behind, with sizes; changes nothing
 ravenseat tidy --execute            # removes only the merged, clean, unlocked ones no active task uses, after y/N (--yes skips it)
+ravenseat tidy --worktree <path>    # one named worktree by the same rules, without the age rule; --execute removes it and its merged branch
 ravenseat issues list [--label x]   # GitHub's open issues (your gh login, read only) and where an import would put each
 ravenseat issues import 12 14       # proposes each: a plan in the Inbox, or with --as task a proposed task; nothing starts (--with-body keeps the body as a reference file)
 ravenseat issues report [--post]    # after a push: preview, then comment on or close the linked issues (issues.onPush, off); asks first

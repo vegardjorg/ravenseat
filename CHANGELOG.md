@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **`ravenseat tidy --worktree <path> [--execute]` removes one named merged worktree now by the tidy rules (links as links, never followed) without the age rule, and its merged branch; the orchestrator uses it instead of hand commands (FR-18).**
 - **The board has a "Next step" bar under the top bar on every tab but Decisions: the decision that waits on you (with its recommendation and Open in Decisions), else the queue's next task, else with `board.nextStepHints` on (off by default) a hint on Plans and Checks; it only reads and links (GitHub #3).**
 - **The checks scan sees Oxlint as a linter and Oxfmt as a formatter (config files, dependencies, commands), so it no longer suggests a linter the project has; Oxfmt places are marked beta (TTM-2).**
 

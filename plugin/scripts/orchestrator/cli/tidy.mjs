@@ -11,6 +11,9 @@
 //                                      without --yes nothing is deleted (it says so)
 //   ravenseat tidy --demo [--execute]  the demo folders (*-demo, *-shots next to the worktrees); deleted only with both
 //                                      flags, after the same question
+//   ravenseat tidy --worktree <path> [--execute]
+//                                      ONE named worktree now (FR-18): the same rules without the age rule; read only
+//                                      without --execute; with it, no question, and the merged branch goes too
 //   --json                             the read-only picture as JSON
 //
 // Never touches the main checkout or the worktree it runs in, never `git worktree remove`, never `git branch -D`.
@@ -95,8 +98,35 @@ async function askYes(question) {
   }
 }
 
+/**
+ * --worktree <path> [--execute]: one named worktree (FR-18, lib/tidy.js tidyWorktree). No y/N question: naming the
+ * folder and --execute is the choice, and the orchestrator runs it with no terminal. Exit 1 when it stays.
+ */
+function tidyOne(target, execute) {
+  if (!target || target.startsWith('--')) {
+    console.error(`Usage: ${CLI} tidy --worktree <path> [--execute]`);
+    process.exit(2);
+  }
+  const r = T.tidyWorktree(target, tidyOptions({ execute }));
+  const name = `${r.path}${r.branchName ? ` (${r.branchName})` : ''}`;
+  if (r.status === 'would-remove') {
+    console.log(`${name} can go: ${r.reason} (the age rule tidy.minAgeHours is skipped for a named worktree).`);
+    console.log(`Nothing was changed. To remove it and its merged branch: ${CLI} tidy --worktree "${r.path}" --execute`);
+    return;
+  }
+  if (r.status === 'removed') {
+    console.log(`Removed: worktree ${r.path}`);
+    if (r.branch) console.log(r.branch === 'deleted' ? `Removed: branch ${r.branchName}` : `Branch ${r.branchName} ${r.branch}`);
+    return;
+  }
+  console.log(`${name} stays: ${r.reason}.`);
+  if (r.status === 'error') console.log(`STOPPED. Check the shared folders (${(CONFIG.sharedLinks ?? ['node_modules']).join(', ')}) in the main checkout.`);
+  process.exit(1);
+}
+
 export async function cmdTidy() {
   const execute = a.includes('--execute');
+  if (a.includes('--worktree')) return tidyOne(a[a.indexOf('--worktree') + 1], execute);
   const demo = a.includes('--demo');
   const yes = a.includes('--yes');
   const picture = T.scan(tidyOptions());
