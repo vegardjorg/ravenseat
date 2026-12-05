@@ -133,6 +133,32 @@ describe('always full', () => {
   });
 });
 
+describe('failingTestFiles: the failing test files of a red vitest run, only when the output accounts for all (dp1 r1 #8)', () => {
+  const esc = String.fromCharCode(27);
+  const red = (s: string) => `${esc}[31m${s}${esc}[39m`;
+  it('the FAIL lines, once per file, when the summary count matches', () => {
+    const out = [
+      ' ✓ lib/__tests__/ok.test.ts (3 tests) 20ms',
+      red(' FAIL  lib/__tests__/a.test.ts > group > one'),
+      ' FAIL  lib/__tests__/a.test.ts > group > two',
+      ' FAIL  scripts\\__tests__\\b.test.mjs [ scripts/__tests__/b.test.mjs ]',
+      ` Test Files  ${red('2 failed')} | 5 passed (7)`,
+      '      Tests  3 failed | 40 passed (43)',
+    ].join('\n');
+    expect(DC.failingTestFiles(out)).toEqual(['lib/__tests__/a.test.ts', 'scripts/__tests__/b.test.mjs']);
+  });
+  it('null when it cannot account for every failure: no summary, a count that differs, unhandled errors, no FAIL line', () => {
+    const fail = ' FAIL  lib/__tests__/a.test.ts > x';
+    expect(DC.failingTestFiles(fail)).toBeNull();
+    expect(DC.failingTestFiles(`${fail}\n Test Files  2 failed | 1 passed (3)`)).toBeNull();
+    expect(DC.failingTestFiles(`${fail}\n Test Files  1 failed | 1 passed (3)\n Errors  1 error`)).toBeNull();
+    expect(DC.failingTestFiles(`${fail}\n Unhandled Rejection\n Test Files  1 failed (1)`)).toBeNull();
+    expect(DC.failingTestFiles(' Test Files  1 failed (1)')).toBeNull();
+    expect(DC.failingTestFiles('src/x.js:1 SyntaxError (eslint)')).toBeNull();
+    expect(DC.failingTestFiles(null as never)).toBeNull();
+  });
+});
+
 describe('readDelta: the change from git, never from a report', () => {
   const A = 'a'.repeat(40);
   const B = 'b'.repeat(40);

@@ -322,6 +322,29 @@ function readDelta({ git, base, tip, setupFiles = [] }) {
   return classify({ nameStatus, diff, setupFiles: setup, needModes: true, include });
 }
 
+/**
+ * The failing test files of a red vitest run's output (dp1 r1 #8, recorded in a red full entry so a later delta can
+ * fix them): the paths of its FAIL lines, once each, in the order seen. Null unless the output accounts for every
+ * failure: the summary's "Test Files  n failed" must equal the number of files, and no unhandled error or "Errors"
+ * line may be in it (a failure outside a test file). Any other runner's output (a linter, a type check) is null. Pure.
+ * @param {string} output
+ * @returns {string[] | null}
+ */
+function failingTestFiles(output) {
+  const text = String(output ?? '').replace(/\u001b\[[0-9;]*m/g, '');
+  if (/Unhandled (Error|Rejection)|^\s*Errors\s+\d+\s+errors?\b/im.test(text)) return null;
+  const files = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*FAIL\s+(?:\|[^|]*\|\s+)?(\S+\.test\.[cm]?[jt]sx?)(?:\s|$)/.exec(line);
+    if (!m) continue;
+    const p = m[1].replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!files.includes(p)) files.push(p);
+  }
+  const counts = [...text.matchAll(/^\s*Test Files\s+(\d+)\s+failed\b/gim)].map((m) => Number(m[1]));
+  if (!files.length || counts.length !== 1 || counts[0] !== files.length) return null;
+  return files;
+}
+
 /** The class in a few words for a line: "3 test file(s), 1 doc(s)" or the first reasons. */
 function summary(c) {
   if (c.kind === 'delta') return `${c.tests.length} test file(s), ${c.docs.length} doc(s)`;
@@ -329,4 +352,4 @@ function summary(c) {
   return `${c.reasons.slice(0, 3).join('; ')}${more}`;
 }
 
-module.exports = { classify, readDelta, summary, parseNameStatus, addedLines, globRe, testConfig, UNREADABLE };
+module.exports = { classify, readDelta, summary, parseNameStatus, addedLines, globRe, testConfig, failingTestFiles, UNREADABLE };

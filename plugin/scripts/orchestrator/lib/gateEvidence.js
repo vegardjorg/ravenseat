@@ -64,6 +64,9 @@
 //             ignored_present?: count, clean_copy?: { copy, dependencies } (runner clean-checkout only) }
 //   flaky = the commands that were red, then green on a rerun on the same commit (lib/trackFlaky.js); the entry is then
 //   green with `failed` empty.
+//   failing_files (dp1 r1 #8, a red full entry only): the test files its vitest output named as failing, when that output
+//   accounted for every failure (lib/deltaClass.js failingTestFiles); deltaPlan accepts such a red base for a delta run
+//   whose change includes every one of them.
 //   legacy entry = the same without id, writer, setup_hash and runner.
 //   done entry (kind "done", doneEntry below): the done command's own evidence; the gate readers never count it.
 //   delta entry (kind "delta", DP-1, `gates.mjs --delta`): the quick gate commands run on the tip T against `base` A (the
@@ -209,6 +212,9 @@ function entry(r) {
     gates: commandList(r.gates),
     failed: commandList(r.failed),
   });
+  // dp1 r1 #8: a red full run's failing test files (lib/deltaClass.js failingTestFiles), when its output accounted for
+  // every failure; a delta run may then fix exactly those (deltaPlan).
+  if (r.kind === 'full' && !e.ok && commandList(r.failingFiles).length) e.failing_files = commandList(r.failingFiles).slice(0, 200);
   if (r.kind === 'delta') {
     e.base = r.base;
     e.clean_after = r.cleanAfter === true;
@@ -643,7 +649,7 @@ function pushProof({ folder, sha, cfg, git = null }) {
       proof: 'delta',
       base: d.base,
       tests: d.tests,
-      text: `full GREEN at ${d.base.slice(0, 7)}, only tests/docs since (delta GREEN at ${String(sha).slice(0, 7)}, ${d.tests} tests)`,
+      text: `${d.red ? `full RED at ${d.base.slice(0, 7)} only in ${d.red.length} test file(s) changed since` : `full GREEN at ${d.base.slice(0, 7)}`}, only tests/docs since (delta GREEN at ${String(sha).slice(0, 7)}, ${d.tests} tests)`,
       why: null,
     };
   } catch {

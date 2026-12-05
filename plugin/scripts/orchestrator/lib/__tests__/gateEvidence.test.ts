@@ -300,6 +300,28 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
     expect(why([full(), delta()], git, { gates: { quick: [], full: ['npm test'] } })).toMatch(/no quick gates/);
   });
 
+  it('a red full entry records its failing test files; green, quick and delta entries never do (dp1 r1 #8)', () => {
+    expect(full({ exit: 1, failingFiles: [T, 'x/b.test.ts'] })).toMatchObject({ ok: false, failing_files: [T, 'x/b.test.ts'] });
+    expect(full({ failingFiles: [T] })).not.toHaveProperty('failing_files');
+    expect(e({ kind: 'quick', exit: 1, failingFiles: [T] })).not.toHaveProperty('failing_files');
+    expect(delta({ exit: 1, failingFiles: [T] })).not.toHaveProperty('failing_files');
+    expect(full({ exit: 1, failingFiles: [] })).not.toHaveProperty('failing_files');
+  });
+
+  it('a red base counts when every failing test file of it changed since and the delta run is green (dp1 r1 #8)', () => {
+    const git = gitWith([`M\t${T}`, 'M\tREADME.md']);
+    const r = proof([full({ exit: 1, failingFiles: [T] }), delta()], git);
+    expect(r).toMatchObject({ verdict: 'green', proof: 'delta', base: A, tests: 3 });
+    expect(r.text).toBe(
+      `full RED at ${A.slice(0, 7)} only in 1 test file(s) changed since, only tests/docs since (delta GREEN at ${B.slice(0, 7)}, 3 tests)`,
+    );
+    // A failing file that did not change, or a red run that recorded none: not proven.
+    const other = proof([full({ exit: 1, failingFiles: [T, 'x/b.test.ts'] }), delta()], git);
+    expect(other).toMatchObject({ verdict: 'missing' });
+    expect(other.why).toMatch(/not every failing test file changed since \(x\/b\.test\.ts\)/);
+    expect(proof([full({ exit: 1 }), delta()], git).why).toMatch(/recorded no failing test files/);
+  });
+
   it('off (gates.deltaProof false), without git, a red full run on the tip, and gates off: as before', () => {
     const git = gitWith([`M\t${T}`]);
     expect(proof([full(), delta()], git, { gates: { ...cfg.gates, deltaProof: false } })).toMatchObject({ verdict: 'missing', why: null });

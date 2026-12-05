@@ -727,7 +727,12 @@ checkout or with ravenseat's own `--evidence` run:
   tests and docs only (lib/deltaClass.js: the docs are only README, CHANGELOG, INSTALL, ARCHITECTURE and CONTRIBUTING
   at the root; config, package and lock files, setup files, helpers and fixtures under `__tests__`, deleted or renamed
   tests, an added only/skip/todo/fails marker and anything else need `--full`). The verdict
-  says "full GREEN at A, only tests/docs since (delta GREEN at T, n tests)", never just GREEN.
+  says "full GREEN at A, only tests/docs since (delta GREEN at T, n tests)", never just GREEN. A is the newest commit
+  on T's first-parent line with a full run; a red run there is never stepped over to an older green one. A red full
+  run on A still counts when it recorded its failing test files (a `--full` run whose vitest output accounts for every
+  failure) and each of them changed since, so the delta run ran them green ("full RED at A only in n test file(s)
+  changed since, ..."). The base must come from `ravenseat gates --full` in the main checkout: a plain `npm test` or
+  `npx vitest run` records no evidence, so it can never be a delta base.
 - Out of the agents' reach: the push guard denies a queue agent's shell command that names the store or passes
   `--evidence` or `--cwd` to the gate runner, or that writes `queue.json`, `base-health.json` or `queue.config.json`
   (a redirection to one, or one named with a writing command such as `cp`, `mv`, `rm`, `tee`, `sed -i`, `Set-Content`

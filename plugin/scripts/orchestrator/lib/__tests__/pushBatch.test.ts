@@ -485,6 +485,48 @@ describe('push-check batch status', () => {
     const off = run(['--full']);
     expect(off.stdout).not.toMatch(/still running|Last full runs/);
   }, 90_000);
+  it('dp1 r1 #8: a red full run records its failing test files; a delta that changed exactly those proves the tip', () => {
+    const redProject = () => {
+      const p = project({ minTasks: 1 }, { extra: { gates: { quick: ['node run-tests.mjs'], full: ['node full.mjs'] } } });
+      fs.writeFileSync(path.join(p.dir, 'run-tests.mjs'), "console.log(' Test Files  1 passed (1)');\nconsole.log('      Tests  3 passed (3)');\n");
+      // The "full suite": red with a vitest-like FAIL line while a.test.ts holds a stale expectation.
+      fs.writeFileSync(
+        path.join(p.dir, 'full.mjs'),
+        [
+          "import fs from 'node:fs';",
+          "const t = fs.readFileSync('src/__tests__/a.test.ts', 'utf8');",
+          "if (t.includes('stale')) { console.log(' FAIL  src/__tests__/a.test.ts > x > y'); console.log(' Test Files  1 failed | 1 passed (2)'); process.exit(1); }",
+          "console.log(' Test Files  2 passed (2)');",
+        ].join('\n') + '\n',
+      );
+      fs.mkdirSync(path.join(p.dir, 'src', '__tests__'), { recursive: true });
+      fs.writeFileSync(path.join(p.dir, 'src', '__tests__', 'a.test.ts'), 'stale\n');
+      p.g(['add', '--', 'run-tests.mjs', 'full.mjs', 'src/__tests__/a.test.ts']);
+      p.g(['commit', '-q', '-m', 'the runners and a stale test']);
+      p.queueMerge('A-1');
+      expect(p.gates(['--full']).status).toBe(1);
+      const A = p.g(['rev-parse', 'main']);
+      const store = JSON.parse(fs.readFileSync(path.join(p.data, 'gate-evidence.json'), 'utf8'));
+      expect(store.entries.at(-1)).toMatchObject({ kind: 'full', ok: false, failing_files: ['src/__tests__/a.test.ts'] });
+      return { ...p, A };
+    };
+    const p = redProject();
+    fs.writeFileSync(path.join(p.dir, 'src', '__tests__', 'a.test.ts'), 'fixed\n');
+    p.g(['commit', '-q', '-am', 'test: the stale expectation']);
+    const T = p.g(['rev-parse', 'HEAD']);
+    const d = p.gates(['--delta']);
+    expect(d.stdout).toContain(`DELTA: base ${p.A.slice(0, 12)} has a red full gate run (1 commit(s) back) whose 1 failing test file(s) all changed since`);
+    const words = `full RED at ${p.A.slice(0, 7)} only in 1 test file(s) changed since, only tests/docs since (delta GREEN at ${T.slice(0, 7)}, 3 tests)`;
+    expect(d.stdout).toContain(`DELTA GREEN: ${words}`);
+    expect(d.status).toBe(0);
+    expect(p.pushCheck().out).toContain(`full gate by delta proof: ${words}`);
+    // The failing file did not change (another test did): not possible, with the file named.
+    const q = redProject();
+    q.commit('src/__tests__/b.test.ts', 'test: another one');
+    const n = q.gates(['--delta']);
+    expect(n.status).toBe(1);
+    expect(n.stdout).toMatch(/DELTA NOT POSSIBLE: .*not every failing test file changed since \(src\/__tests__\/a\.test\.ts\)/);
+  }, 120_000);
   it('DP-1: a delta run that writes into the tree, or runs no tests, is not proven', () => {
     const p = deltaProject(`node -e "require('fs').writeFileSync('left-behind.txt','x'); console.log('Tests  3 passed (3)')"`);
     p.commit('src/__tests__/a.test.ts', 'test: a');

@@ -432,7 +432,7 @@ function evidenceBefore(want) {
  * Fail open: a write error only means no evidence, so the caller runs the gate again or asks.
  * @returns {{ recorded: boolean, tampered: boolean, reason?: string, covered?: string }}
  */
-function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, before, coverage = null, tamperReason = null, flaky = [], zeroTests = [], testsSeen = null, deltaFields = null }) {
+function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, before, coverage = null, tamperReason = null, flaky = [], zeroTests = [], testsSeen = null, failingFiles = null, deltaFields = null }) {
   try {
     if (!want?.wanted) return { recorded: false, tampered: false };
     const GE = require('./lib/gateEvidence.js');
@@ -456,6 +456,7 @@ function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, befor
       flaky,
       zeroTests,
       testsSeen,
+      failingFiles,
       track,
       branch,
       mainTree: want.mainTree,
@@ -1158,6 +1159,23 @@ const zeroTests = [];
 // lr2 #2: read from runCwd, where the commands ran (the clean copy of the commit in a clean run), not from cwd, whose
 // package.json can be uncommitted. The copy is removed only after the evidence is recorded (removeCleanCopy below).
 const testsByCommand = new Map();
+// dp1 r1 #8: the failing test files of each red command of a --full run (lib/deltaClass.js failingTestFiles; null when
+// its output does not account for every failure). The entry gets them only when every red command's do and nothing
+// stopped at the time budget, so a later --delta can show that exactly those files were fixed.
+const failingByCommand = new Map();
+function noteFailing(command, output) {
+  if (mode === 'full') failingByCommand.set(command, require('./lib/deltaClass.js').failingTestFiles(output));
+}
+function failingFilesOfRun() {
+  if (mode !== 'full' || !failedGates.length || timedOutAny) return null;
+  const all = [];
+  for (const c of failedGates) {
+    const files = failingByCommand.get(c);
+    if (!files) return null;
+    for (const f of files) if (!all.includes(f)) all.push(f);
+  }
+  return all;
+}
 const testsSeenOfRun = () => {
   let pkg = null;
   try {
@@ -1210,6 +1228,7 @@ for (const command of gates) {
   if (!green && !notRun) {
     failedCount++;
     failedGates.push(command);
+    noteFailing(command, r.out);
     try {
       errors[command] = require('./lib/failureSignature.js').gateExcerpt({ command, output: r.out, timedOut, roots: [...new Set([runCwd, cwd, K.root])] });
     } catch {
@@ -1275,7 +1294,10 @@ if (RERUN.commands.length) {
     }
     const out = `${r.out}${r.timedOut ? `\n(stopped after the time budget of ${budgetSec} s: ${budgetSource})` : ''}`;
     const green = r.status === 0 && !r.timedOut;
-    if (!green) stillRed.push(command);
+    if (!green) {
+      stillRed.push(command);
+      noteFailing(command, r.out);
+    }
     else noteZeroTests(command, r.out);
     console.log(
       resultLine(
@@ -1341,6 +1363,7 @@ const recorded = recordEvidence({
   flaky: flakyGates,
   zeroTests,
   testsSeen: TESTS_SEEN,
+  failingFiles: failingFilesOfRun(),
   deltaFields: DELTA ? { base: DELTA.base, cleanAfter: cleanAfter === true, changed: [...DELTA.cls.tests, ...DELTA.cls.docs] } : null,
 });
 // The store or the git surface changed while the gate commands ran: the run is red whatever the gates said.
@@ -1401,7 +1424,7 @@ if (surfaceChange) {
 else if (deltaProblem) console.log(`DELTA NOT PROVEN: ${deltaProblem} (${total} s)${logFile ? `, full log: ${logFile}` : ''}`);
 else if (mode === 'delta' && failedCount === 0 && DELTA)
   console.log(
-    `DELTA GREEN: full GREEN at ${DELTA.base.slice(0, 7)}, only tests/docs since (delta GREEN at ${String(START.sha).slice(0, 7)}, ` +
+    `DELTA GREEN: ${DELTA.red ? `full RED at ${DELTA.base.slice(0, 7)} only in ${DELTA.red.length} test file(s) changed since` : `full GREEN at ${DELTA.base.slice(0, 7)}`}, only tests/docs since (delta GREEN at ${String(START.sha).slice(0, 7)}, ` +
       `${TESTS_SEEN} tests); ${gates.length} quick gate(s) in ${total} s${recorded.recorded ? ', recorded for the push check' : ', NOT recorded (the store could not be written)'}`,
   );
 else
