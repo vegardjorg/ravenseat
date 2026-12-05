@@ -542,6 +542,14 @@ describe('push-check batch status', () => {
     expect(n.status).toBe(1);
     expect(n.stdout).toMatch(/DELTA NOT POSSIBLE: .*not every failing test file changed since \(src\/__tests__\/a\.test\.ts\)/);
   }, 120_000);
+  it('dp1 r1 #13: the quick gate of a delta run gets QUEUE_GATE_BASE = the proven base A', () => {
+    const seen = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-base-')), 'base.txt').replace(/\\/g, '/');
+    const p = deltaProject(`node -e "require('fs').writeFileSync('${seen}', process.env.QUEUE_GATE_BASE || 'none'); console.log('      Tests  3 passed (3)')"`);
+    p.commit('src/__tests__/a.test.ts', 'test: a');
+    const d = p.gates(['--delta']);
+    expect(d.status, d.stdout).toBe(0);
+    expect(fs.readFileSync(seen, 'utf8')).toBe(p.A);
+  }, 90_000);
   it('DP-1: a delta run that writes into the tree, or runs no tests, is not proven', () => {
     const p = deltaProject(`node -e "require('fs').writeFileSync('left-behind.txt','x'); console.log('Tests  3 passed (3)')"`);
     p.commit('src/__tests__/a.test.ts', 'test: a');
