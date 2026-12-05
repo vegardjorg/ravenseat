@@ -22,6 +22,7 @@ const ROWS = Object.freeze([
     'owner: only on your word. threshold: the orchestrator may push when the batch is ready.', {
       ...BASIC,
       choices: ['owner', 'threshold'],
+      choiceLabels: { owner: 'Only when I say push', threshold: 'Automatically when a batch is ready' },
       weakens: rankWeakens(['owner', 'threshold']),
       protects: 'Pushes, and the CI runs and deploys they start, that you did not ask for.',
       whyNot: 'Every push of the base branch runs the whole CI and may deploy; the orchestrator then decides when.',
@@ -48,6 +49,7 @@ const ROWS = Object.freeze([
     'yes. The branch must be in push.allowBranches. off: the command refuses.', {
       ...BASIC,
       choices: ['off', 'draft'],
+      choiceLabels: { off: 'Off: no pull request', draft: 'A draft pull request per batch' },
       protects: 'A pull request on GitHub, with your login, that you did not see first.',
     }),
   // Friction: one extra question per push while CI or gates are missing, and in owner mode it comes after the owner already

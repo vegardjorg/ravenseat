@@ -397,6 +397,42 @@ describe('the warning dialog with the slide (step 6b)', () => {
   });
 });
 
+// SU-1 item 8: a choice shows words, and sends and stores the registry's own value.
+describe('SU-1 item 8: plain labels for choices', () => {
+  it('Who pushes shows words; picking one sends the stored value, unchanged', async () => {
+    await redraw({ mode: 'full' });
+    const select = document.getElementById('reg-push-mode') as HTMLSelectElement;
+    expect([...select.options].map((o) => [o.value, o.textContent])).toEqual([
+      ['owner', 'Only when I say push'],
+      ['threshold', 'Automatically when a batch is ready'],
+    ]);
+    // The weaker choice still opens the warning dialog first; Escape sends nothing.
+    select.value = 'threshold';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await flush();
+    expect(dialogOpen()).toBe(true);
+    key(dialog(), 'keydown', 'Escape');
+    await flush();
+    expect(settingPosts()).toEqual([]);
+    // Back to the stronger one from threshold: sent at once with the stored value.
+    await redraw({ mode: 'full', push: { mode: 'threshold' } });
+    const again = document.getElementById('reg-push-mode') as HTMLSelectElement;
+    again.value = 'owner';
+    again.dispatchEvent(new Event('change', { bubbles: true }));
+    await flush();
+    expect(settingPosts()).toEqual([{ path: '/api/setting', body: { key: 'push.mode', value: 'owner' } }]);
+  });
+
+  it('Night run keeps its key and its on/off values; only the option words change', async () => {
+    await redraw({ mode: 'full' });
+    const select = document.getElementById('g-nightRun') as HTMLSelectElement;
+    expect([...select.options].map((o) => [o.value, o.textContent])).toEqual([
+      ['on', 'On: new tasks also start at night'],
+      ['off', 'Off: pause new tasks in the night window'],
+    ]);
+  });
+});
+
 // SU-1 item 1 (US9): "what did I change, and how do I undo it?" on the board.
 describe('SU-1 item 1: Show only what I changed, and Reset', () => {
   const toggle = () => document.getElementById('settings-changed-only') as HTMLInputElement;

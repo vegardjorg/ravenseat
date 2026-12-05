@@ -1078,7 +1078,8 @@ function registryControl(r, id, send) {
     const select = el(
       'select',
       { id, ...described },
-      r.options.map((o) => el('option', { value: o, selected: o === now, text: o })),
+      // SU-1 item 8: the words show; the value sent is the option itself, as before.
+      r.options.map((o, i) => el('option', { value: o, selected: o === now, text: r.optionLabels?.[i] ?? o })),
     );
     select.addEventListener('change', () => send(select.value, select, () => (select.value = now)));
     return el('div', { class: 'setting-control' }, select);
@@ -1150,7 +1151,12 @@ function settingField(f, d, o = {}) {
           'select',
           { id, 'aria-describedby': `${id}-help` },
           ['on', 'off'].map((v) =>
-            el('option', { value: v, selected: f.val === v, text: v === 'on' ? 'On' : 'Off' }),
+            el('option', {
+              value: v,
+              selected: f.val === v,
+              // SU-1 item 8: the registry row's words (Night run), else On and Off.
+              text: o.row?.optionLabels?.[o.row.options?.indexOf(v)] ?? (v === 'on' ? 'On' : 'Off'),
+            }),
           ),
         )
       : el('input', {

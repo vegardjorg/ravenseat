@@ -27,6 +27,7 @@ const ROWS = Object.freeze([
     'Switch with `ravenseat mode lite|full`.', {
       ...BASIC,
       choices: ['full', 'lite'],
+      choiceLabels: { full: 'Full: classes, focus and the batch queue', lite: 'Lite: the core loop with one task type' },
       weakens: rankWeakens(['full', 'lite']),
       protects: 'A changed git hook or git setting and a changed dependency file going through with only a warning.',
       whyNot: 'Lite softens gitSurface and dependencyFiles from stop to warn, unless queue.config.json sets them, so a hook ' +
@@ -108,7 +109,12 @@ const ROWS = Object.freeze([
     'When today\'s usage (API equivalent) reaches the quota, no new tasks start. "off" = no quota.',
     { ...BASIC, ...QUEUE }),
   row('limits.nightRun', 'limits', 'onoff', 'Night run',
-    'Off: no new tasks start in the night window. What is running runs to completion.', { ...BASIC, ...QUEUE }),
+    'Off: no new tasks start in the night window. What is running runs to completion.', {
+      ...BASIC,
+      ...QUEUE,
+      // SU-1 item 8: words on the two values, never inverted: on and off keep their meaning and their stored value.
+      choiceLabels: { on: 'On: new tasks also start at night', off: 'Off: pause new tasks in the night window' },
+    }),
   row('limits.nightWindow', 'limits', 'text', 'Night window (local time)',
     'The hours the night pause applies, like "23-06" (from 23:00 to 06:00).', { ...BASIC, ...QUEUE }),
   row('limits.maxDPlus', 'limits', 'integer', 'Concurrent D+ tracks',

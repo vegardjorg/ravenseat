@@ -144,7 +144,11 @@ const ROWS = Object.freeze([
   row('ownerQuestions.mode', 'board', 'choice', 'Owner questions',
     'remind: the orchestrator lists each owner question in the chat and ends each round with "N waiting on you", ' +
     'never a blocking dialog while anything can run. dialog: it asks with a dialog as soon as a question appears.',
-    { ...BASIC, choices: ['remind', 'dialog'] }),
+    {
+      ...BASIC,
+      choices: ['remind', 'dialog'],
+      choiceLabels: { remind: 'A reminder line in the chat', dialog: 'A dialog as soon as a question appears' },
+    }),
   // Owner requirement 2026-12-02 (IN-17 #3b). Friction: none; it only shapes the text of ravenseat decide and adds a few
   // lines per question. brief by default, since the owner answers the list in bulk and each number must map to an id.
   row('ownerQuestions.format', 'board', 'choice', 'Owner question format',
@@ -163,7 +167,11 @@ const ROWS = Object.freeze([
   row('communication.mode', 'board', 'choice', 'Writing style',
     'How the orchestrator writes to you (the style lines in your CLAUDE.queue.md). coworker: answer first, short, plain ' +
     'words, plus a calm coworker\'s voice used sparingly. engineer: the same rules, all technical. default: no style lines.',
-    { ...BASIC, choices: ['default', 'coworker', 'engineer'] }),
+    {
+      ...BASIC,
+      choices: ['default', 'coworker', 'engineer'],
+      choiceLabels: { default: 'No style lines', coworker: 'Plain words, a calm coworker voice', engineer: 'Plain words, all technical' },
+    }),
   // FL-5. Friction: the offer is one line and one question to the owner when they say they are leaving; a yes starts a
   // loop that costs a turn per tick. Off by default for that cost. Advice, not a guard: off weakens nothing.
   row('awayLoop.offer', 'limits', 'onoff', 'Offer an away loop',

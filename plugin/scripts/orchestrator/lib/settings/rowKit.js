@@ -79,6 +79,9 @@ function row(key, category, type, title, explanation, o = {}) {
     // A number that also takes none (null) although its default is a number (parseValue).
     nullable: o.nullable === true,
     requires: REQUIRES[key] ? Object.freeze([...REQUIRES[key]]) : null,
+    // SU-1 item 8: words for the values on the board, keyed by the option text (on/off for a switch, the choice for a
+    // choice). Only a row that has them gets the field, so the other rows stay as they were. The values stay the same.
+    ...(o.choiceLabels ? { choiceLabels: Object.freeze({ ...o.choiceLabels }) } : {}),
   });
 }
 

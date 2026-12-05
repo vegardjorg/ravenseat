@@ -599,8 +599,10 @@ setting> is on", with a link to its row; while that setting is off the row is di
 tooltip says which setting is off), but it stays in place and can still be changed. The limits keep their fields and guard rules (`/api/limit`); a setting that has its own section
 (Guidance, Checks, Columns, Cloud, Auto-accept, Helper agents, Logo and mascot) is only there, with its real control,
 and has no second row in its category (the Cloud category's other rows sit inside the Cloud section); the other rows with a switch,
-a choice or a value save through `/api/setting` (= `ravenseat settings set <key> <value>`). The board remembers which
-folds you opened, per browser.
+a choice or a value save through `/api/setting` (= `ravenseat settings set <key> <value>`). Some choices show plain
+words instead of their value (Who pushes reads **Only when I say push** for `owner`; Night run reads **On: new tasks
+also start at night** and **Off: pause new tasks in the night window**); what is saved is still the value the command
+takes. The board remembers which folds you opened, per browser.
 
 **Weakening a guard.** Choosing the weaker option of a row that guards something (for example the secret scan off, git
 hooks and config to warn, auto-accept on) does not change it. The control stays as it was, and a dialog opens with what

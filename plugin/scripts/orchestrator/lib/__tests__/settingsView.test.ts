@@ -180,6 +180,21 @@ describe('values, defaults and weakened guards', () => {
     // A row the board cannot set has no Reset (a list is edited in the file).
     expect(r('gates.quick').resetText).toBeNull();
   });
+
+  // SU-1 item 8: words on the choices; the value sent and stored stays the registry's own.
+  it('optionLabels give words for a choice, in the order of options; the values stay as they are', () => {
+    const all = view().categories.flatMap((c: any) => c.rows);
+    const r = (k: string) => all.find((x: any) => x.key === k);
+    expect(r('push.mode').options).toEqual(['owner', 'threshold']);
+    expect(r('push.mode').optionLabels).toEqual(['Only when I say push', 'Automatically when a batch is ready']);
+    expect(r('limits.nightRun').options).toEqual(['on', 'off']);
+    expect(r('limits.nightRun').optionLabels).toEqual(['On: new tasks also start at night', 'Off: pause new tasks in the night window']);
+    // Every label row names each of its choices, and a row without labels has none.
+    for (const x of all) if (x.optionLabels) expect(x.optionLabels.length, x.key).toBe(x.options.length);
+    expect(r('gitSurface').optionLabels).toBeNull();
+    // The parser still takes the stored values, not the labels.
+    expect(SV.parseValue(R.rowFor('push.mode'), 'threshold')).toEqual({ value: 'threshold' });
+  });
 });
 
 describe('parseValue and needsConfirm', () => {

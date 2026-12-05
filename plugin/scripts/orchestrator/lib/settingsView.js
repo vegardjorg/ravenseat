@@ -336,6 +336,8 @@ function settingsView({ config, queue = {}, migrations = true, rows = R.SETTINGS
       edit: r.edit,
       type: r.type,
       options,
+      // SU-1 item 8: the words the board shows for each option, in the same order (null without labels).
+      optionLabels: options && r.choiceLabels ? options.map((o) => r.choiceLabels[o] ?? o) : null,
       value,
       valueText: valueText(r, value),
       standard,
