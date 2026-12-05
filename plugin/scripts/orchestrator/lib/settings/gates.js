@@ -39,8 +39,8 @@ const ROWS = Object.freeze([
     'A fix round goes to the agent that delivered when it stopped at most this many minutes ago (warm cache). 0 = always a new agent.'),
   row('fixRound.continueMaxContextK', 'gates', 'integer', 'Continue only under this context (thousand tokens)',
     'A fix round goes to a new agent when the one that delivered had more context than this at its last stop. 0 = no cap.'),
-  row('doneCheck.timeoutSec', 'gates', 'integer', 'Done command time budget (seconds)',
-    'A run of the task\'s done command that takes longer is red.'),
+  row('doneCheck.timeoutSec', 'gates', 'integer', 'Done command time limit (seconds)',
+    'The timeout for one run of the task\'s done command; a run that takes longer is red.'),
   row('doneCheck.tailLines', 'gates', 'integer', 'Done command output lines kept',
     'How many of the last output lines are kept for the fix brief (only the tail, so early secrets are not copied).'),
   // Friction: the done command runs at receive and again before merge (wall time; red = a fix round). On by default: a
@@ -57,8 +57,9 @@ const ROWS = Object.freeze([
     'The fail-fast checks before the full gate. Empty = the standard checks the project has; [] = no precheck.'),
   row('gates.precheckBudgetSec', 'gates', 'integer', 'Precheck budget (seconds)',
     'The time budget per precheck when the check sets none.'),
-  row('gates.timeoutSec', 'gates', 'integer', 'Track gate budget (seconds)',
-    'The time budget for the gate run a track starts itself; a gate over it is red. Empty = the base gate budget; 0 = no budget.'),
+  row('gates.timeoutSec', 'gates', 'integer', 'Gate time limit for a track\'s own run (seconds)',
+    'The timeout for the gate run a track starts itself; a gate over it is red. Empty = the gate time limit above ' +
+    '(baseGate.timeoutSec); 0 = no limit.'),
   row('wait.blockSec', 'gates', 'integer', 'Longest blocking call (seconds)',
     'Gates, receive and merge wait at most this long, then print RUNNING with the command that waits on. At most 590; 0 = wait until done.'),
   // Friction: none. A hidden window changes no output, exit code or stdio; it only stops a console window opening for
@@ -160,9 +161,9 @@ const ROWS = Object.freeze([
     }),
   row('baseGate.commands', 'gates', 'list', 'Base gate commands',
     'Empty = the quick gates. A list runs after the quick gates (for example the full gate).'),
-  row('baseGate.timeoutSec', 'gates', 'integer', 'Base gate budget (seconds)',
-    'The time budget for the whole base gate that runs after a merge, shared by its commands (900 by default). Raise it ' +
-    'when your full gate is slower than that.'),
+  row('baseGate.timeoutSec', 'gates', 'integer', 'Gate time limit (seconds)',
+    'The timeout for the whole base gate that runs after a merge, shared by its commands (900 by default); a track\'s ' +
+    'own gate run uses it too unless gates.timeoutSec is set. Raise it when your gates keep timing out.', BASIC),
   row('baseGate.tailLines', 'gates', 'integer', 'Base gate output lines kept',
     'The output lines kept for the fix task. Empty = the done command\'s value.'),
   row('baseGate.flakyRerun', 'gates', 'onoff', 'Rerun a red base gate once',
@@ -171,7 +172,7 @@ const ROWS = Object.freeze([
   // Friction: one security review, only when the signal fires; it stops nothing by itself and costs 0 tokens when it
   // does not fire. On: in a real run a track loosened a check and only an ad hoc security review found the hole (then
   // another, across three fix rounds). paths and words extend it under review.signals.loosening.
-  row('review.signals.loosening.enabled', 'gates', 'onoff', 'Security review for a loosened gate or check',
+  row('review.signals.loosening.enabled', 'review', 'onoff', 'Security review for a loosened gate or check',
     'A delivery that makes a gate, check or guard less strict (a guard line removed, a comparison changed, an ' +
     'allow-list entry added, a new early return or skip) lifts reviewer-security in, with file:line per hit. Off: ' +
     'only the class and the other review signals decide.', {
@@ -216,7 +217,6 @@ const ROWS = Object.freeze([
     }),
   row('testWeakening.focusStop', 'tests', 'onoff', 'Stop on a focus marker',
     'A focus marker (.only, fit, fdescribe) on an added line stops the merge, since the other tests never ran.', {
-      ...BASIC,
       weakens: offWeakens,
       protects: 'A merge where only the focused tests ran.',
       whyNot: 'With .only in place the rest of the suite is skipped, so the gate says green without checking it.',
@@ -285,11 +285,11 @@ const ROWS = Object.freeze([
   // The Checks tab and everything that suggests a guard: the inspection queue, known bugs and the learning loop over the
   // finding log (learning.* stays the key space). The category's note explains the shared cap of three proposals (M7).
   row('checksPanel.mode', 'learning', 'onoff', 'Show the Checks tab',
-    'The Checks tab with suggested checks. Not set, it follows the guidance switch.', { ...BASIC, ...QUEUE }),
+    'The Checks tab with suggested checks. Not set, it follows the guidance switch.', QUEUE),
   row('checksPanel.marker', 'learning', 'onoff', 'Red dot on the Checks tab',
     'A small red dot on the Checks tab while an important suggestion is open, so you notice it without opening the ' +
     'tab. Off hides the dot for every reason; the suggestions stay. learning.guardFailedMarker only decides whether a ' +
-    'guard that did not hold lights it.', { ...BASIC, ...QUEUE }),
+    'guard that did not hold lights it.', QUEUE),
   row('gates.fromKnownBugs', 'learning', 'choice', 'Gates from known bugs',
     'A known bug that can happen again becomes a gate task: propose (you approve), auto or off.', {
       choices: ['propose', 'auto', 'off'],
@@ -351,7 +351,7 @@ const ROWS = Object.freeze([
   // GF-3 (in this group, beside the proposals it feeds, XR-3). Friction: one more line in every reviewer prompt and a few
   // tokens per H/M finding in each answer; a missing field is one warning line at merge, never a stop. Off by default
   // because it costs tokens on every review; on, the findings say what could have caught them.
-  row('review.catchableBy', 'learning', 'onoff', 'Ask reviewers what could have caught a finding',
+  row('review.catchableBy', 'review', 'onoff', 'Ask reviewers what could have caught a finding',
     'Each reviewer prompt gets one line asking for `catchable_by: gate|probe|test|instruction|no` on every H and M ' +
     'finding; the value is stored on the finding log row. A finding without it gives a warning line, never a stop. ' +
     'With learning.proposals on, gate, probe, test and instruction become proposals for you. Off: the prompts are as before.'),

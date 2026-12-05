@@ -586,24 +586,36 @@ one line under its title for what its rows share (Checks tab and learning explai
 proposals). Each category shows its basic rows first; the advanced ones are marked **Advanced** and
 folded (closed) under them. In lite mode a row that only matters in full mode is hidden behind one line per category
 ("2 more apply only in full mode (why). Show them"), and a category with nothing for lite is one closed line. Each row
-shows its value, the default and where it is saved: **Saved only for you (queue.json)** or **Saved for the project
-(queue.config.json, remember to commit)**. A guard that is weaker than its default gets a **Weakened** mark and is named
+shows its default and where it is saved: **Saved only for you (queue.json)** or **Saved for the project
+(queue.config.json, remember to commit)**. A row whose value differs from its default instead shows what it is now and
+one line "Changed from the default (<default>)." with a **Reset** button, which sends the default through the row's own
+path (`/api/setting`, or `/api/limit` for a limit), so a reset that would weaken a guard opens the same dialog as any
+other change. The switch **Show only what I changed (N)** above the tabs (the board's `ravenseat settings --changed`)
+puts the changed rows of every tab in one unfolded list instead of the tabs; it is remembered per browser, and a link
+to a setting that is not in the list turns it off. A row changed in its own section (Checks, Cloud, Auto-accept and
+the like) links to that section instead of having a Reset, and after a Reset in the list the focus moves to the next
+Reset (or to the switch when the list is empty). A guard that is weaker than its default gets a **Weakened** mark and is named
 in a banner at the top. A row that guards against something has one line "Protects against: ..." under its
 explanation (the same text the weakening dialog shows); an advice row has none. A row that has an effect only while another setting is on says "Has effect only when <that
 setting> is on", with a link to its row; while that setting is off the row is dimmed and marked **No effect now** (the
 tooltip says which setting is off), but it stays in place and can still be changed. The limits keep their fields and guard rules (`/api/limit`); a setting that has its own section
 (Guidance, Checks, Columns, Cloud, Auto-accept, Helper agents, Logo and mascot) is only there, with its real control,
 and has no second row in its category (the Cloud category's other rows sit inside the Cloud section); the other rows with a switch,
-a choice or a value save through `/api/setting` (= `ravenseat settings set <key> <value>`). The board remembers which
-folds you opened, per browser.
+a choice or a value save through `/api/setting` (= `ravenseat settings set <key> <value>`). Some choices show plain
+words instead of their value (Who pushes reads **Only when I say push** for `owner`; Night run reads **On: new tasks
+also start at night** and **Off: pause new tasks in the night window**); what is saved is still the value the command
+takes. The board remembers which folds you opened, per browser.
 
 **Weakening a guard.** Choosing the weaker option of a row that guards something (for example the secret scan off, git
-hooks and config to warn, auto-accept on) does not change it. The control stays as it was, and a dialog opens with what
-the guard protects against, why turning it off is not a good idea, what changes and where it is saved. Only a
-completed slide at the bottom sends the change: drag the handle to the end, or focus it and hold the right arrow key or
-Enter for about a second (a screen reader can also step it with the arrow keys; it is a slider with "Not confirmed" or
-"Confirmed"). A single click or one key press does not complete it, and Cancel, Close, Escape or a click outside
-change nothing. The server refuses the same change without the dialog's confirmation (422), and the change writes a
+hooks and config to warn, auto-accept on) does not change it. The control stays as it was, and the same red dialog
+opens for every weakening: **This lowers a safety guard**, the setting's name, what the guard protects against, why
+turning it off is not a good idea, what changes (from -> to, in the words the control shows), where it is saved and
+how to undo it (set it back, or the `ravenseat settings set` command when one sets the value back exactly). With a
+key held at the end, OK waits until that key is let go, so a held Enter never presses it. **OK, lower the guard** stays disabled until the slide at the bottom reaches the
+end: drag the handle to the end (letting go earlier puts it back), or focus it and hold the right arrow key or Enter for
+about a second, or press End (a screen reader can also step it with the arrow keys; it is a slider with "Not
+confirmed" or "Confirmed"). Only OK then sends the change. A single click or one key press on the slide does not
+complete it, and Cancel, Close, Escape or a click outside change nothing. The server refuses the same change without the dialog's confirmation (422), and the change writes a
 `setting-weakened` row to the time log. Going back to the stronger value needs no dialog.
 
 A [custom helper](orchestration.md#custom-helper-agents) has a **custom** badge, its scan level (red, yellow or

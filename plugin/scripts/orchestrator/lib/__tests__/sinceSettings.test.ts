@@ -34,7 +34,8 @@ describe('the Since you left settings', () => {
 
   it('have registry rows in Board and advice', () => {
     const on = R.rowFor('board.sinceLast');
-    expect(on).toMatchObject({ category: 'board', type: 'onoff', level: 'basic', weakens: null });
+    // SU-1 item 2: Advanced; basic is what a new user needs, and the band shows by itself.
+    expect(on).toMatchObject({ category: 'board', type: 'onoff', level: 'advanced', weakens: null });
     const w = R.rowFor('board.sinceLastWindow');
     expect(w).toMatchObject({ category: 'board', type: 'choice', level: 'advanced', weakens: null });
     expect(w.choices).toEqual(['last-seen', '24h', '7d']);

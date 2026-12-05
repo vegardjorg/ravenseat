@@ -110,7 +110,7 @@ const ROWS = Object.freeze([
   // Friction: none, a threshold for a hint. 300 lines: below it a missing Assumptions section is usual for small work.
   row('decisionSignals.bigDiffLines', 'review', 'integer', 'Big change without Assumptions',
     'Changed lines outside tests and lockfiles at which a delivery with no Assumptions section gets an unstated choices signal.'),
-  row('proposals.autoAccept.enabled', 'review', 'onoff', 'Auto-accept proposals',
+  row('proposals.autoAccept.enabled', 'limits', 'onoff', 'Auto-accept proposals',
     'A proposal from an agent that fits the rules is approved by the queue itself, logged and can be undone.', {
       ...QUEUE,
       weakens: onWeakens,
@@ -118,11 +118,11 @@ const ROWS = Object.freeze([
       whyNot: 'An agent can propose work you would not choose, and each accepted task runs an agent and uses tokens.',
       changes: 'Proposals that fit the rules are approved without you (never D or D+). Doctor will report it.',
     }),
-  row('proposals.autoAccept.classes', 'review', 'list', 'Auto-accept classes',
+  row('proposals.autoAccept.classes', 'limits', 'list', 'Auto-accept classes',
     'The classes auto-accept may approve (never D or D+).', QUEUE),
-  row('proposals.autoAccept.maxEstimateMin', 'review', 'integer', 'Auto-accept size limit (minutes)',
+  row('proposals.autoAccept.maxEstimateMin', 'limits', 'integer', 'Auto-accept size limit (minutes)',
     'Proposals estimated above this are left for you.', QUEUE),
-  row('proposals.autoAccept.maxValue', 'review', 'integer', 'Auto-accept value limit',
+  row('proposals.autoAccept.maxValue', 'limits', 'integer', 'Auto-accept value limit',
     'Proposals valued above this are left for you. Empty = no limit.', QUEUE),
   row('architectureRules', 'review', 'list', 'Architecture rules',
     'Short rules written into every mission and cloud mission, in the project\'s own words.'),
@@ -140,14 +140,14 @@ const ROWS = Object.freeze([
     'with both places, and a line in the review package. It stops nothing.', BASIC),
   row('scopeNotes.newFolders', 'scope', 'onoff', 'Note a new folder',
     'A file added in a folder the base does not have (the first levels, scopeNotes.folderDepth) gets one NOTE line: a ' +
-    'new module boundary is an architecture choice. It stops nothing.', BASIC),
+    'new module boundary is an architecture choice. It stops nothing.'),
   row('scopeNotes.dependencies', 'scope', 'onoff', 'Note a second library for the same job',
     'A new package in package.json or requirements.txt whose job the manifest already has a package for (dates, HTTP, ' +
-    'validation, helpers, test runner ...) gets one NOTE line. It stops nothing.', BASIC),
+    'validation, helpers, test runner ...) gets one NOTE line. It stops nothing.'),
   row('scopeNotes.drift', 'scope', 'onoff', 'Count changed files outside the task',
     'How many changed files lie outside the task\'s files and reads, and in which folders; a task with no files named ' +
     'gets the number of folders it touches. One NOTE line, it stops nothing. On in full mode. Off in lite, where a ' +
-    'task names no files, so every changed file would count as outside it.', { ...BASIC, defaultByMode: { lite: false, full: true } }),
+    'task names no files, so every changed file would count as outside it.', { defaultByMode: { lite: false, full: true } }),
   row('scopeNotes.ignoreNames', 'scope', 'list', 'Names a helper note skips',
     'More names the helper note never reports (main, run, setup and a few others are skipped already).'),
   row('scopeNotes.folderDepth', 'scope', 'integer', 'New folder depth',

@@ -27,6 +27,7 @@ const ROWS = Object.freeze([
     'Switch with `ravenseat mode lite|full`.', {
       ...BASIC,
       choices: ['full', 'lite'],
+      choiceLabels: { full: 'Full: classes, focus and the batch queue', lite: 'Lite: the core loop with one task type' },
       weakens: rankWeakens(['full', 'lite']),
       protects: 'A changed git hook or git setting and a changed dependency file going through with only a warning.',
       whyNot: 'Lite softens gitSurface and dependencyFiles from stop to warn, unless queue.config.json sets them, so a hook ' +
@@ -34,15 +35,14 @@ const ROWS = Object.freeze([
       changes: 'gitSurface and dependencyFiles warn instead of stop (unless the file sets them), and the full task format ' +
         'is put away. Doctor will report what lite softens.',
     }),
-  row('projectName', 'project', 'text', 'Project name', 'The name used in missions, agent messages and on the board.',
-    BASIC),
+  row('projectName', 'project', 'text', 'Project name', 'The name used in missions, agent messages and on the board.'),
   row('baseBranch', 'project', 'text', 'Base branch',
     'The integration branch: every track is merged here, and this is what is pushed in batches.',
     { ...BASIC, edit: 'read' }),
   row('remote', 'project', 'text', 'Remote', 'The remote used for push and for cloud sessions.'),
   row('branchPrefix', 'project', 'text', 'Branch prefix', 'Queue tasks run on branches named <prefix><task id>.'),
   row('productionBranch', 'project', 'text', 'Production branch',
-    'The branch that goes live. Doctor warns when it is the same as the base branch. Empty = unknown.'),
+    'The branch that goes live. Doctor warns when it is the same as the base branch. Empty = unknown.', BASIC),
   row('sharedLinks', 'project', 'list', 'Shared folders',
     'Folders linked into each agent worktree instead of being installed again (node_modules by default).'),
   row('excludeBranches', 'project', 'list', 'Branches outside the queue',
@@ -109,7 +109,12 @@ const ROWS = Object.freeze([
     'When today\'s usage (API equivalent) reaches the quota, no new tasks start. "off" = no quota.',
     { ...BASIC, ...QUEUE }),
   row('limits.nightRun', 'limits', 'onoff', 'Night run',
-    'Off: no new tasks start in the night window. What is running runs to completion.', { ...BASIC, ...QUEUE }),
+    'Off: no new tasks start in the night window. What is running runs to completion.', {
+      ...BASIC,
+      ...QUEUE,
+      // SU-1 item 8: words on the two values, never inverted: on and off keep their meaning and their stored value.
+      choiceLabels: { on: 'On: new tasks also start at night', off: 'Off: pause new tasks in the night window' },
+    }),
   row('limits.nightWindow', 'limits', 'text', 'Night window (local time)',
     'The hours the night pause applies, like "23-06" (from 23:00 to 06:00).', { ...BASIC, ...QUEUE }),
   row('limits.maxDPlus', 'limits', 'integer', 'Concurrent D+ tracks',
@@ -281,7 +286,7 @@ const ROWS = Object.freeze([
   // what that agent left uncommitted in its worktree as one WIP commit on the track's branch. That changes a branch, so it
   // is a setting; on by default, since without it the new agent starts without that work and it stays stranded in the old
   // worktree. Off: the attempt is still ended, the work stays where it is and resume names it.
-  row('resume.saveUncommitted', 'load', 'onoff', 'Save a gone agent\'s uncommitted work on resume',
+  row('resume.saveUncommitted', 'project', 'onoff', 'Save a gone agent\'s uncommitted work on resume',
     'When resume ends an attempt whose agent is gone (the app closed), the files it left uncommitted in its worktree go ' +
     'on the branch as one WIP commit first. Off: they stay in the old worktree and resume names them.'),
   // Friction: none, it never stops work: a line in show and the pulse, and after an hour a Decisions card with the

@@ -22,6 +22,7 @@ const ROWS = Object.freeze([
     'owner: only on your word. threshold: the orchestrator may push when the batch is ready.', {
       ...BASIC,
       choices: ['owner', 'threshold'],
+      choiceLabels: { owner: 'Only when I say push', threshold: 'Automatically when a batch is ready' },
       weakens: rankWeakens(['owner', 'threshold']),
       protects: 'Pushes, and the CI runs and deploys they start, that you did not ask for.',
       whyNot: 'Every push of the base branch runs the whole CI and may deploy; the orchestrator then decides when.',
@@ -46,7 +47,9 @@ const ROWS = Object.freeze([
   row('push.pr', 'push', 'choice', 'Draft PR per batch',
     'draft: `ravenseat pr` opens one draft pull request per batch from ravenseat/batch-<date>, after a preview and your ' +
     'yes. The branch must be in push.allowBranches. off: the command refuses.', {
+      ...BASIC,
       choices: ['off', 'draft'],
+      choiceLabels: { off: 'Off: no pull request', draft: 'A draft pull request per batch' },
       protects: 'A pull request on GitHub, with your login, that you did not see first.',
     }),
   // Friction: one extra question per push while CI or gates are missing, and in owner mode it comes after the owner already
@@ -164,7 +167,7 @@ const ROWS = Object.freeze([
     'The CI watch stops with a timeout when CI has not finished after this many minutes, so it never waits forever. A ' +
     'timeout gives no fix task.'),
   row('migrations.folder', 'push', 'text', 'Migrations folder',
-    'The folder with numbered migrations. Empty turns the whole migration flow off.'),
+    'The folder with numbered migrations. Empty turns the whole migration flow off.', BASIC),
   row('migrations.filePattern', 'push', 'text', 'Migration file pattern',
     'A regular expression whose first group is the migration number.'),
   row('migrations.blockSize', 'push', 'integer', 'Migration numbers per task',

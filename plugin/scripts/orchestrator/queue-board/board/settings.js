@@ -87,20 +87,24 @@ function drawSettings() {
   }
   const now = settingsTab();
   const parts = settingsParts(d);
+  const onlyChanged = changedOnly() && !!d.registry?.categories;
   panel.replaceChildren(
     header,
     // Help, the mode and the weakened guards are seen from every tab.
     helpSection(),
     registryHead(d),
-    settingsTabs(now),
+    // SU-1 item 1: "Show only what I changed" puts the changed rows of every tab in one list instead of the tabs.
+    onlyChanged ? changedList(d) : settingsTabs(now),
     // Every tab panel is drawn, the ones not chosen hidden: a link to a setting in another tab finds its control.
-    ...SETTINGS_TABS.map((x) =>
-      el(
-        'div',
-        { id: `settings-panel-${x.id}`, role: 'tabpanel', 'aria-labelledby': `settings-tab-${x.id}`, hidden: x.id !== now },
-        x.parts.map((p) => parts.draw(p)),
-      ),
-    ),
+    ...(onlyChanged
+      ? []
+      : SETTINGS_TABS.map((x) =>
+          el(
+            'div',
+            { id: `settings-panel-${x.id}`, role: 'tabpanel', 'aria-labelledby': `settings-tab-${x.id}`, hidden: x.id !== now },
+            x.parts.map((p) => parts.draw(p)),
+          ),
+        )),
     // The last row in every tab: "Show demo board" (board/demo.js).
     demoSettingsSection(),
   );
@@ -412,6 +416,12 @@ function chooseSettingsTab(id, focus = false) {
   if (focus) $(`settings-tab-${id}`)?.focus();
 }
 
+/** The control in the own section that covers a registry key (OWN_PARTS at), or null when no section covers it. */
+function ownTarget(key) {
+  for (const p of Object.values(OWN_PARTS)) if (p.covers?.(key) && p.at) return p.at(key);
+  return null;
+}
+
 /** The id to focus for a registry key: its own row, or the real control in the own section that covers it. */
 function settingTarget(key) {
   if (document.getElementById(`setting-row-${cssId(key)}`)) return `setting-row-${cssId(key)}`;
@@ -424,7 +434,13 @@ function settingTarget(key) {
  * first, every fold around it is opened, and it scrolls into view. Returns false when it is not in Settings.
  */
 function focusSetting(id) {
-  const target = document.getElementById(id);
+  let target = document.getElementById(id);
+  // "Show only what I changed" hides the unchanged rows: a link to one of them turns the filter off and draws the tabs.
+  if ((!target || !panel.contains(target)) && changedOnly() && t.setting?.registry) {
+    store.setItem(CHANGED_ONLY, '0');
+    drawSettings();
+    target = document.getElementById(id);
+  }
   if (!target || !panel.contains(target)) return false;
   const pane = target.closest('[role="tabpanel"]');
   if (pane?.hidden) chooseSettingsTab(pane.id.replace('settings-panel-', ''));
@@ -780,7 +796,93 @@ function registryHead(d) {
         : 'Mode: full.',
     }),
     v.weakened.length ? weakenedBanner(v.weakened) : null,
+    changedToggle(v),
   );
+}
+
+/**
+ * SU-1 item 1 (US9, "what did I change, and how do I undo it?"): one switch, "Show only what I changed (N)", the board's
+ * `ravenseat settings --changed`. On, the tabs give way to one list of the rows that differ from their default, each
+ * with its Reset. Remembered in this browser. Friction: none; it only filters what is drawn and is off by default, so
+ * the panel opens as before. N counts every row whose value differs from its default (lib/settingsView.js changed).
+ */
+const CHANGED_ONLY = 'queue-board-settings-changed-only';
+const changedOnly = () => store.getItem(CHANGED_ONLY) === '1';
+function changedToggle(v) {
+  const n = v.categories.flatMap((c) => c.rows).filter((r) => r.changed).length;
+  const box = el('input', { id: 'settings-changed-only', type: 'checkbox', role: 'switch', class: 'switch', checked: changedOnly() });
+  box.addEventListener('change', () => {
+    store.setItem(CHANGED_ONLY, box.checked ? '1' : '0');
+    drawSettings();
+    $('settings-changed-only')?.focus();
+  });
+  return el(
+    'div',
+    { class: 'settings-changed-toggle' },
+    box,
+    el('label', { for: 'settings-changed-only', text: `Show only what I changed (${n})` }),
+  );
+}
+
+/** The changed rows of every category, in the order of the tabs, unfolded; a line when nothing differs. */
+function changedList(d) {
+  const v = d.registry;
+  const labels = v.labels ?? {};
+  const ids = SETTINGS_TABS.flatMap((x) => x.parts.filter((p) => p.startsWith('cat:')).map((p) => p.slice(4)));
+  const sections = ids
+    .map((id) => v.categories.find((c) => c.id === id))
+    .filter((c) => c?.rows.some((r) => r.changed))
+    .map((c) =>
+      el(
+        'section',
+        { class: 'setting settings-category', 'aria-labelledby': `setting-cat-${c.id}`, 'data-category': c.id },
+        el('h3', { id: `setting-cat-${c.id}`, class: 'setting-title', text: c.title }),
+        c.rows.filter((r) => r.changed).map((r) => registryField(r, d, labels)),
+      ),
+    );
+  return el(
+    'div',
+    { id: 'settings-changed-list' },
+    sections.length ? sections : el('p', { class: 'empty', text: 'Nothing differs from the default.' }),
+  );
+}
+
+/**
+ * The line a changed row gets instead of "now · default": what the default is, and a Reset button when the board can
+ * set the row (resetText from lib/settingsView.js). reset(text, button) sends it through the row's own path, so a
+ * reset that would weaken a guard opens the same warning dialog as any other change.
+ */
+function changedLine(r, reset) {
+  return el(
+    'p',
+    { class: 'setting-meta registry-changed-line' },
+    `Changed from the default (${r.standardText}).`,
+    reset && r.resetText != null
+      ? el('button', {
+          type: 'button',
+          class: 'button button-muted registry-reset',
+          text: 'Reset',
+          'aria-label': `Reset ${r.title.toLowerCase()} to the default, ${r.standardText}`,
+          onclick: (e) => resetAndFocus(r, reset, e.currentTarget),
+        })
+      : null,
+  );
+}
+
+/**
+ * Fix round 1: a Reset in "Show only what I changed" removes its own row once the default is written, so the focus
+ * would fall to the page. It goes to the Reset that took the row's place (or the one before it), and to the switch
+ * when the list is empty. Elsewhere, or when the row is still there (cancelled, failed), the sender's focus stands.
+ */
+async function resetAndFocus(r, reset, button) {
+  const list = button.closest('#settings-changed-list');
+  const at = list ? [...list.querySelectorAll('.registry-reset')].indexOf(button) : -1;
+  await reset(r.resetText, button);
+  if (at < 0) return;
+  const now = $('settings-changed-list');
+  if (!now || now.querySelector(`[data-key="${CSS.escape(r.key)}"]`)) return;
+  const resets = [...now.querySelectorAll('.registry-reset')];
+  (resets[at] ?? resets[at - 1] ?? $('settings-changed-only'))?.focus();
 }
 
 /**
@@ -922,22 +1024,42 @@ function registryField(r, d, labels) {
   // A limit: the field with the guard rules (settingField, /api/limit), with the marks and the storage place.
   if (r.key.startsWith('limits.')) {
     const f = (d.field ?? []).find((x) => `limits.${x.name}` === r.key);
-    if (f) return settingField(f, d, { rowId, badges: registryBadges(r, labels), storeText: r.storeText });
+    if (f) return settingField(f, d, { rowId, badges: registryBadges(r, labels), storeText: r.storeText, row: r });
   }
   const id = `reg-${cssId(r.key)}`;
   const error = el('p', { class: 'setting-error', role: 'alert', hidden: true });
   const where = ownSection(r.key);
+  const send = settingSender(r, id, error);
+  const settable = !where && r.edit === 'set' && !r.hidden;
+  // SU-1 item 1: an unchanged row says its default once; a changed row says what it is now, and its own line below
+  // names the default with Reset.
   const meta = [
-    `now: ${r.valueText}`,
-    `default: ${r.standardText}`,
+    r.changed ? `now: ${r.valueText}` : `default: ${r.standardText}`,
     r.storeText,
     r.fullOnly && r.fullWhy ? `full mode only: ${r.fullWhy}` : null,
   ]
     .filter(Boolean)
     .join(' · ');
   let control;
-  if (where) control = el('p', { class: 'setting-meta', text: `Changed in ${where}.` });
-  else if (r.edit === 'set' && !r.hidden) control = registryControl(r, id, error);
+  // Fix round 1: the section's name is a link to its real control. In "Show only what I changed" that section is not
+  // drawn, so focusSetting turns the list off and draws the tabs first.
+  if (where && ownTarget(r.key))
+    control = el(
+      'p',
+      { class: 'setting-meta' },
+      'Changed in ',
+      el('a', {
+        href: `#${ownTarget(r.key)}`,
+        text: where,
+        onclick: (e) => {
+          e.preventDefault();
+          focusSetting(ownTarget(r.key));
+        },
+      }),
+      '.',
+    );
+  else if (where) control = el('p', { class: 'setting-meta', text: `Changed in ${where}.` });
+  else if (settable) control = registryControl(r, id, send);
   else
     control = el('p', {
       class: 'setting-meta',
@@ -969,6 +1091,7 @@ function registryField(r, d, labels) {
     protectsLine(r),
     requiresLine(r),
     isSwitch ? null : control,
+    r.changed ? changedLine(r, settable ? (text, button) => send(text, button, () => {}) : null) : null,
     el('p', { class: 'setting-meta', text: meta }),
     error,
   );
@@ -979,34 +1102,8 @@ function registryField(r, d, labels) {
  * All go to /api/setting (= `ravenseat settings set`). A weaker option does not change anything by itself: the control is
  * put back at once and the warning dialog opens; only a completed slide sends the change with confirm: 'weaken'.
  */
-function registryControl(r, id, error) {
+function registryControl(r, id, send) {
   const described = { 'aria-describedby': `${id}-help` };
-  const send = async (value, control, back) => {
-    error.hidden = true;
-    let confirm = null;
-    if (r.confirmFor?.includes(value)) {
-      back();
-      if (!(await confirmWeaken(r, value))) return;
-      confirm = 'weaken';
-    }
-    control.disabled = true;
-    try {
-      const answer = await writeWithWeaken('/api/setting', { key: r.key, value, ...(confirm ? { confirm } : {}) }, r);
-      if (!answer) {
-        back();
-        return;
-      }
-      messageWithInfo(`${r.title}: ${value}`, answer);
-      await getSettings();
-      $(id)?.focus();
-    } catch (e) {
-      back();
-      error.textContent = e.message;
-      error.hidden = false;
-    } finally {
-      control.disabled = false;
-    }
-  };
   if (r.type === 'onoff') {
     const box = el('input', { id, type: 'checkbox', role: 'switch', class: 'switch', checked: r.value === true, ...described });
     box.addEventListener('change', () => {
@@ -1020,7 +1117,8 @@ function registryControl(r, id, error) {
     const select = el(
       'select',
       { id, ...described },
-      r.options.map((o) => el('option', { value: o, selected: o === now, text: o })),
+      // SU-1 item 8: the words show; the value sent is the option itself, as before.
+      r.options.map((o, i) => el('option', { value: o, selected: o === now, text: r.optionLabels?.[i] ?? o })),
     );
     select.addEventListener('change', () => send(select.value, select, () => (select.value = now)));
     return el('div', { class: 'setting-control' }, select);
@@ -1049,6 +1147,40 @@ function registryControl(r, id, error) {
   return el('div', { class: 'setting-control' }, input, save);
 }
 
+/**
+ * Sends one value of a registry row to /api/setting (= `ravenseat settings set`): send(value, control, back). A value in
+ * the row's confirmFor puts the control back and opens the warning dialog first; only its completed slide sends the
+ * change with confirm: 'weaken'. The row's control and its Reset (SU-1 item 1) both go through here.
+ */
+function settingSender(r, id, error) {
+  return async (value, control, back) => {
+    error.hidden = true;
+    let confirm = null;
+    if (r.confirmFor?.includes(value)) {
+      back();
+      if (!(await confirmWeaken(r, value))) return;
+      confirm = 'weaken';
+    }
+    control.disabled = true;
+    try {
+      const answer = await writeWithWeaken('/api/setting', { key: r.key, value, ...(confirm ? { confirm } : {}) }, r);
+      if (!answer) {
+        back();
+        return;
+      }
+      messageWithInfo(`${r.title}: ${value}`, answer);
+      await getSettings();
+      $(id)?.focus();
+    } catch (e) {
+      back();
+      error.textContent = e.message;
+      error.hidden = false;
+    } finally {
+      control.disabled = false;
+    }
+  };
+}
+
 function settingField(f, d, o = {}) {
   const id = `g-${f.name}`;
   const error = el('p', { class: 'setting-error', role: 'alert', hidden: true });
@@ -1058,7 +1190,12 @@ function settingField(f, d, o = {}) {
           'select',
           { id, 'aria-describedby': `${id}-help` },
           ['on', 'off'].map((v) =>
-            el('option', { value: v, selected: f.val === v, text: v === 'on' ? 'On' : 'Off' }),
+            el('option', {
+              value: v,
+              selected: f.val === v,
+              // SU-1 item 8: the registry row's words (Night run), else On and Off.
+              text: o.row?.optionLabels?.[o.row.options?.indexOf(v)] ?? (v === 'on' ? 'On' : 'Off'),
+            }),
           ),
         )
       : el('input', {
@@ -1082,9 +1219,12 @@ function settingField(f, d, o = {}) {
       save.click();
     }
   });
+  // SU-1 item 1: a limit drawn from its registry row (o.row) says its default once while unchanged; changed, it says
+  // what it is now and gets the changed line with Reset, which saves through the limit's own path (/api/limit).
+  const changed = o.row?.changed === true;
   const meta = [
-    `now: ${f.val}`,
-    `default: ${f.standard}`,
+    !o.row || changed ? `now: ${f.val}` : null,
+    !changed ? `default: ${f.standard}` : null,
     // SAVER_MODE: the recommended ceiling that keeps the weekly quota from running out early.
     f.saverMode ? `recommended: at most ${f.saverMode}` : null,
     f.name === 'dailyBudget' ? `used today: ${usd(d.usageToday)}` : null,
@@ -1101,6 +1241,7 @@ function settingField(f, d, o = {}) {
       : el('label', { for: id, text: f.title }),
     el('p', { id: `${id}-help`, class: 'setting-explanation', text: f.explanation }),
     el('div', { class: 'setting-control' }, control, save),
+    changed ? changedLine(o.row, (text) => saveLimit(f, text, error)) : null,
     el('p', { class: 'setting-meta', text: meta }),
     error,
   );

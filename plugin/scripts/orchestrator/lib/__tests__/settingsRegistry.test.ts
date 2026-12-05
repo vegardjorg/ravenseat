@@ -153,7 +153,7 @@ describe('every row is complete', () => {
     for (const k of ['scopeNotes.reuse', 'scopeNotes.driftWarn', 'catalog.doctor', 'catalog.planLinks', 'catalog.gateAfter'])
       expect(cat(k), k).toBe('scope');
     for (const k of ['gates.quick', 'baseGate.enabled', 'gateEvidence.mode', 'fixPlateau', 'wait.blockSec']) expect(cat(k), k).toBe('gates');
-    for (const k of ['helpers', 'reviewers', 'triage.agentAdded', 'proposals.autoAccept.enabled']) expect(cat(k), k).toBe('review');
+    for (const k of ['helpers', 'reviewers', 'triage.agentAdded', 'review.catchableBy']) expect(cat(k), k).toBe('review');
     for (const k of ['protectedPaths', 'gitSurface', 'controlFiles.guard', 'readGuard.blockLines', 'reads.mode', 'hotspots'])
       expect(cat(k), k).toBe('files');
     for (const k of ['secretScan.enabled', 'secretScan.atReceive', 'deployCommands', 'approvals.ask', 'agentGuard.enabled', 'agentPushBlock.enabled'])
@@ -164,10 +164,64 @@ describe('every row is complete', () => {
       if (r.key.startsWith('scopeNotes.') || r.key.startsWith('catalog.')) expect(r.category, r.key).toBe('scope');
       if (r.key.startsWith('testWeakening.') || r.key.startsWith('qa.')) expect(r.category, r.key).toBe('tests');
       if (r.key.startsWith('readGuard.') || r.key.startsWith('controlFiles.')) expect(r.category, r.key).toBe('files');
-      // secretScan.testPrefix (IN-11) is in Merge and push: it decides what stops the merge, and guards is at its 25 rows.
-      if ((r.key.startsWith('secretScan.') && r.key !== 'secretScan.testPrefix') || r.key.startsWith('agentGuard.'))
-        expect(r.category, r.key).toBe('guards');
+      // SU-1 item 3: secretScan.testPrefix is back with the other secretScan rows (loopHint.* left guards for room).
+      if (r.key.startsWith('secretScan.') || r.key.startsWith('agentGuard.')) expect(r.category, r.key).toBe('guards');
     }
+  });
+
+  // SU-1 item 3 (plans/innstillinger-ux-brukerhistorier-2026-12-05.md, section 3): 52 rows came in 12 days and none was
+  // checked for its group. A row whose key starts with one of these prefixes must land in this category; the first
+  // match wins, so an exception is named before its family, with its reason.
+  it('placement: the known key families land in their category', () => {
+    const PLACE: [string, string][] = [
+      // How the orchestrator talks and asks (no Chat group yet; that is the tab work of SU-2): Board and advice.
+      ['ownerQuestions.', 'board'],
+      ['communication.', 'board'],
+      ['secretScan.', 'guards'],
+      // The review items and review.requireFindings decide whether a merge stops: Merge and push, next to merge.partialStop.
+      ['reviewItems.', 'push'],
+      ['review.requireFindings', 'push'],
+      ['review', 'review'],
+      // A hint to a stuck track and the away loop are about how long work runs: Limits and cost, next to the night run.
+      ['loopHint.', 'limits'],
+      ['awayLoop.', 'limits'],
+      // Drawn in the Queue and context tab (the Auto-accept section), so its category is in that tab too.
+      ['proposals.autoAccept.', 'limits'],
+      ['ownership.foreignStop', 'push'],
+      ['resume.', 'project'],
+      ['guards.askRepeatHint', 'guards'],
+    ];
+    for (const r of ROWS) {
+      const hit = PLACE.find(([p]) => r.key.startsWith(p));
+      if (hit) expect(r.category, r.key).toBe(hit[1]);
+    }
+  });
+
+  // SU-1 item 2 (plans/innstillinger-ux-brukerhistorier-2026-12-05.md, recommendation 2): basic means "what a new user
+  // needs", not "safe to show". The rows a first project misses are basic; the niche and look-only ones are Advanced.
+  // The count stays small: the six own-group main switches above (owner decision 2026-11-18) plus the goal rows.
+  it('basic is what a new user needs: the goal rows are basic, the niche ones Advanced, at most 24 in all', () => {
+    const level = (k: string) => (ROWS.find((x) => x.key === k) as Row).level;
+    for (const k of ['productionBranch', 'baseGate.timeoutSec', 'deployCommands', 'migrations.folder', 'push.pr', 'ownerQuestions.mode', 'communication.mode'])
+      expect(level(k), k).toBe('basic');
+    for (const k of ['projectName', 'scopeNotes.newFolders', 'scopeNotes.dependencies', 'scopeNotes.drift', 'checksPanel.marker', 'board.demoOffer', 'board.shortcuts', 'board.palette', 'board.sinceLast', 'board.panelMode', 'plans.startView'])
+      expect(level(k), k).toBe('advanced');
+    expect(ROWS.filter((r) => r.level === 'basic').length).toBeLessThanOrEqual(24);
+  });
+
+  // SU-1 item 6 (US3, "my gates keep timing out"): the rows say time limit and timeout, not budget, and the base row,
+  // which the track gate also falls back to, is the Basic one, so it is drawn first.
+  it('the gate time limits say so in plain words, the base row first', () => {
+    const row = (k: string) => ROWS.find((x) => x.key === k) as Row;
+    expect(row('baseGate.timeoutSec').title).toBe('Gate time limit (seconds)');
+    for (const k of ['baseGate.timeoutSec', 'gates.timeoutSec', 'doneCheck.timeoutSec']) {
+      expect(row(k).title, k).toMatch(/time limit/);
+      expect(row(k).title, k).not.toMatch(/budget/);
+      expect(row(k).explanation, k).toMatch(/timeout/);
+    }
+    const gates = ROWS.filter((r) => r.category === 'gates');
+    const shown = [...gates.filter((r) => r.level === 'basic'), ...gates.filter((r) => r.level !== 'basic')].map((r) => r.key);
+    expect(shown.indexOf('baseGate.timeoutSec')).toBeLessThan(shown.indexOf('gates.timeoutSec'));
   });
 
   it('the split groups are not nearly all Advanced: each has a basic row, and none holds more than 25 rows', () => {

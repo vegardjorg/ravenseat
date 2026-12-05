@@ -196,6 +196,15 @@ describe('runBaseGate', () => {
     expect(fs.existsSync(marker)).toBe(false);
     expect(BH.runBaseGate({ commands: ['node -e "process.exit(0)"'], cwd: folder, timeoutSec: 60 }).ok).toBe(true);
   });
+
+  // SU-1 item 6: a base gate over its time limit names the command that raises baseGate.timeoutSec.
+  it('a base gate over its time limit says how to raise it, with the base gate key', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'base-timeout-'));
+    const r = BH.runBaseGate({ commands: ['node -e "setTimeout(()=>{},3000)"'], cwd: folder, timeoutSec: 1 });
+    expect(r.timedOut).toBe(true);
+    expect(r.tail.at(-1)).toMatch(/time limit \(timeout\).*ravenseat settings set baseGate\.timeoutSec <seconds>\)$/);
+    expect(r.tail.join('\n')).not.toContain('config()');
+  });
 });
 
 describe('the lines', () => {

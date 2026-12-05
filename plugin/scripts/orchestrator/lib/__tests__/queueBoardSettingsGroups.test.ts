@@ -15,7 +15,7 @@
 //     with confirm: 'weaken'. A change that weakens nothing is sent at once.
 // The whole board runs in jsdom with a mock server (no network); the answers are built by the server's own functions.
 // =============================================================
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { clientSource } from './boardClient';
@@ -50,7 +50,12 @@ let config = KK.merge(KK.STANDARD, { mode: 'lite' });
 const posts: { path: string; body: any }[] = [];
 const state = { version: 'v1', data: { ...T.board(makeQueue()), gitError: null, logo: false, update: null } };
 
+/** A test may change the server's answer (SU-1: a Reset whose value is in confirmFor). */
+let tweak = (a: any) => a;
 function settingsAnswer() {
+  return tweak(settingsAnswerOf());
+}
+function settingsAnswerOf() {
   const queue = makeQueue();
   const mode = config.mode === 'lite' ? 'lite' : 'full';
   return {
@@ -107,7 +112,7 @@ beforeAll(async () => {
       // The server's weakening rule for the gear's Cloud section (queue-board.mjs cloud-setting): 422 without the yes.
       if (body.type === 'cloud-setting' && body.value === 'auto' && body.confirm !== 'weaken') {
         const row = RG.rowFor('cloud.collect');
-        const answer = { ok: false, weaken: true, key: row.key, title: row.title, protects: row.protects, whyNot: row.whyNot, changes: row.changes, message: 'This weakens a guard' };
+        const answer = { ok: false, weaken: true, key: row.key, title: row.title, protects: row.protects, whyNot: row.whyNot, changes: row.changes, message: 'This weakens a guard', fromText: 'ask', toText: 'auto', undoCommand: 'ravenseat settings set cloud.collect ask' };
         return { ok: false, status: 422, json: async () => answer };
       }
       return { ok: true, status: 200, json: async () => ({ ok: true, message: 'ok', info: [] }) };
@@ -313,9 +318,11 @@ describe('the warning dialog with the slide (step 6b)', () => {
     expect(settingPosts()).toEqual([]);
   });
 
-  it('(c) holding ArrowRight for about a second completes it, and only then is the change sent', async () => {
+  it('(c) holding ArrowRight for about a second completes it; then OK, and only OK, sends the change', async () => {
     await openWarning();
     const h = handle();
+    const ok = () => document.getElementById('weaken-ok') as HTMLButtonElement;
+    expect(ok().disabled).toBe(true);
     h.focus();
     key(h, 'keydown', 'ArrowRight');
     // Key repeats while held are ignored (the hold is timed).
@@ -323,13 +330,73 @@ describe('the warning dialog with the slide (step 6b)', () => {
     await wait(400);
     expect(settingPosts()).toEqual([]);
     expect(Number(h.getAttribute('aria-valuenow'))).toBeGreaterThan(0);
+    expect(ok().disabled).toBe(true);
     await wait(900);
     expect(h.getAttribute('aria-valuetext')).toBe('Confirmed');
+    await flush();
+    // SU-1 fix round 1: the key is still held, so OK stays disabled (a held Enter or Space would press it on repeat);
+    // it is armed by the key's own keyup, never by a repeat.
+    expect(ok().disabled).toBe(true);
+    key(h, 'keydown', 'ArrowRight', { repeat: true });
+    await flush();
+    expect(ok().disabled).toBe(true);
+    key(h, 'keyup', 'ArrowRight');
+    await flush();
+    // SU-1 item W: the end of the slide arms OK (and focuses it); nothing is sent yet.
+    expect(dialogOpen()).toBe(true);
+    expect(ok().disabled).toBe(false);
+    expect(document.activeElement).toBe(ok());
+    expect(settingPosts()).toEqual([]);
+    ok().click();
     await flush();
     expect(dialogOpen()).toBe(false);
     expect(settingPosts()).toEqual([
       { path: '/api/setting', body: { key: 'secretScan.enabled', value: 'off', confirm: 'weaken' } },
     ]);
+  });
+
+  // SU-1 item W (owner 05.12): one red danger dialog for every weakening on the board.
+  it('W: the danger dialog has the red header, the plain title, protects, from -> to and how to undo it', async () => {
+    await openWarning();
+    expect(dialog().classList.contains('weaken')).toBe(true);
+    expect(dialog().querySelector('.weaken-header h2')?.textContent).toBe('This lowers a safety guard');
+    expect(dialog().querySelector('.weaken-name')?.textContent).toBe('Secret scan before push: off');
+    const text = dialog().textContent ?? '';
+    expect(text).toContain(RG.rowFor('secretScan.enabled').protects);
+    expect(dialog().querySelector('.weaken-from-to')?.textContent).toBe('Secret scan before push: on -> off.');
+    expect(text).toContain('How to undo it');
+    expect(text).toContain('ravenseat settings set secretScan.enabled on');
+    const h = handle();
+    expect(h.getAttribute('aria-label')).toBeTruthy();
+    expect((document.getElementById('weaken-ok') as HTMLButtonElement).disabled).toBe(true);
+    // A drag let go before the end snaps back, and OK stays disabled.
+    Object.defineProperty(h.parentElement!, 'clientWidth', { configurable: true, value: 300 });
+    Object.defineProperty(h, 'offsetWidth', { configurable: true, value: 40 });
+    pointer(h, 'pointerdown', 0);
+    pointer(h, 'pointermove', 150);
+    expect(Number(h.getAttribute('aria-valuenow'))).toBeGreaterThan(40);
+    pointer(h, 'pointerup', 150);
+    expect(h.getAttribute('aria-valuenow')).toBe('0');
+    expect((document.getElementById('weaken-ok') as HTMLButtonElement).disabled).toBe(true);
+    // End completes the slide by keyboard; OK is then enabled but still has to be pressed. Escape still cancels.
+    key(h, 'keydown', 'End');
+    await flush();
+    expect(h.getAttribute('aria-valuetext')).toBe('Confirmed');
+    key(h, 'keyup', 'End');
+    await flush();
+    expect((document.getElementById('weaken-ok') as HTMLButtonElement).disabled).toBe(false);
+    key(dialog(), 'keydown', 'Escape');
+    await flush();
+    expect(dialogOpen()).toBe(false);
+    expect(settingPosts()).toEqual([]);
+  });
+
+  it('W: a change that weakens nothing gets no dialog', async () => {
+    await redraw({ mode: 'full', secretScan: { enabled: false } });
+    secretSwitch().click();
+    await flush();
+    expect(dialogOpen()).toBe(false);
+    expect(document.getElementById('weaken-ok')).toBeNull();
   });
 
   it('a change that weakens nothing is sent at once, without the dialog', async () => {
@@ -384,10 +451,173 @@ describe('the warning dialog with the slide (step 6b)', () => {
     await flush();
     expect(dialogOpen()).toBe(true);
     expect(dialog().textContent).toContain('When a session has finished');
+    // SU-1 fix round 1: the 422 path shows from -> to too (the server's fromText and toText).
+    expect(dialog().querySelector('.weaken-from-to')?.textContent).toBe(`${RG.rowFor('cloud.collect').title}: ask -> auto.`);
     key(dialog(), 'keydown', 'Escape');
     await flush();
     expect(dialogOpen()).toBe(false);
     const cloud = posts.filter((p) => p.body?.type === 'cloud-setting');
     expect(cloud).toEqual([{ path: '/api/action', body: { type: 'cloud-setting', key: 'collect', value: 'auto' } }]);
+  });
+});
+
+// SU-1 item 8: a choice shows words, and sends and stores the registry's own value.
+describe('SU-1 item 8: plain labels for choices', () => {
+  it('Who pushes shows words; picking one sends the stored value, unchanged', async () => {
+    await redraw({ mode: 'full' });
+    const select = document.getElementById('reg-push-mode') as HTMLSelectElement;
+    expect([...select.options].map((o) => [o.value, o.textContent])).toEqual([
+      ['owner', 'Only when I say push'],
+      ['threshold', 'Automatically when a batch is ready'],
+    ]);
+    // The weaker choice still opens the warning dialog first; Escape sends nothing.
+    select.value = 'threshold';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await flush();
+    expect(dialogOpen()).toBe(true);
+    // SU-1 fix round 1: the dialog says it in the same words as the list; the raw value only in the undo command.
+    expect(dialog().querySelector('.weaken-name')?.textContent).toBe('Who pushes: Automatically when a batch is ready');
+    expect(dialog().querySelector('.weaken-from-to')?.textContent).toBe(
+      'Who pushes: Only when I say push -> Automatically when a batch is ready.',
+    );
+    expect(dialog().textContent).toContain('ravenseat settings set push.mode owner');
+    key(dialog(), 'keydown', 'Escape');
+    await flush();
+    expect(settingPosts()).toEqual([]);
+    // Back to the stronger one from threshold: sent at once with the stored value.
+    await redraw({ mode: 'full', push: { mode: 'threshold' } });
+    const again = document.getElementById('reg-push-mode') as HTMLSelectElement;
+    again.value = 'owner';
+    again.dispatchEvent(new Event('change', { bubbles: true }));
+    await flush();
+    expect(settingPosts()).toEqual([{ path: '/api/setting', body: { key: 'push.mode', value: 'owner' } }]);
+  });
+
+  it('Night run keeps its key and its on/off values; only the option words change', async () => {
+    await redraw({ mode: 'full' });
+    const select = document.getElementById('g-nightRun') as HTMLSelectElement;
+    expect([...select.options].map((o) => [o.value, o.textContent])).toEqual([
+      ['on', 'On: new tasks also start at night'],
+      ['off', 'Off: pause new tasks in the night window'],
+    ]);
+  });
+});
+
+// SU-1 item 1 (US9): "what did I change, and how do I undo it?" on the board.
+describe('SU-1 item 1: Show only what I changed, and Reset', () => {
+  const toggle = () => document.getElementById('settings-changed-only') as HTMLInputElement;
+  const label = () => panel().querySelector('label[for="settings-changed-only"]')?.textContent;
+  const resetOf = (k: string) => row(k).querySelector('.registry-reset') as HTMLButtonElement | null;
+  afterEach(() => {
+    localStorage.removeItem('queue-board-settings-changed-only');
+    tweak = (a: any) => a;
+  });
+
+  it('a default setup: (0), no changed line, and an unchanged row says its default once', async () => {
+    await redraw({ mode: 'full' });
+    expect(label()).toBe('Show only what I changed (0)');
+    expect(toggle().checked).toBe(false);
+    expect(panel().querySelector('.registry-changed-line')).toBeNull();
+    const meta = [...row('maxFixRounds').querySelectorAll('.setting-meta')].map((p) => p.textContent).join(' ');
+    expect(meta).toContain('default: ');
+    expect(meta).not.toContain('now: ');
+  });
+
+  it('a changed row has the changed line with Reset, which sends the default through /api/setting at once', async () => {
+    await redraw({ mode: 'full', push: { mode: 'threshold' }, maxFixRounds: 7 });
+    expect(label()).toBe('Show only what I changed (2)');
+    expect(row('push.mode').querySelector('.registry-changed-line')?.textContent).toBe('Changed from the default (owner).Reset');
+    expect(row('secretScan.enabled').querySelector('.registry-changed-line')).toBeNull();
+    resetOf('push.mode')!.click();
+    await flush();
+    expect(dialogOpen()).toBe(false);
+    expect(settingPosts()).toEqual([{ path: '/api/setting', body: { key: 'push.mode', value: 'owner' } }]);
+  });
+
+  it('a changed limit resets through its own path (/api/limit)', async () => {
+    const before = posts.length;
+    await redraw({ mode: 'full' });
+    tweak = (a: any) => {
+      for (const c of a.registry.categories)
+        for (const r of c.rows) if (r.key === 'limits.maxConcurrent') Object.assign(r, { changed: true, resetText: '5' });
+      return a;
+    };
+    await redraw({ mode: 'full' });
+    resetOf('limits.maxConcurrent')!.click();
+    await flush();
+    expect(posts.slice(before).filter((p) => p.path === '/api/limit')).toEqual([{ path: '/api/limit', body: { name: 'maxConcurrent', val: '5' } }]);
+  });
+
+  it('a Reset whose value would weaken a guard opens the same warning dialog; Cancel sends nothing', async () => {
+    tweak = (a: any) => {
+      for (const c of a.registry.categories) for (const r of c.rows) if (r.key === 'push.mode') r.confirmFor = ['owner'];
+      return a;
+    };
+    await redraw({ mode: 'full', push: { mode: 'threshold' } });
+    resetOf('push.mode')!.click();
+    await flush();
+    expect(dialogOpen()).toBe(true);
+    key(dialog(), 'keydown', 'Escape');
+    await flush();
+    expect(settingPosts()).toEqual([]);
+  });
+
+  it('the switch shows only the changed rows of every tab in one list, is remembered, and a link to a hidden row turns it off', async () => {
+    await redraw({ mode: 'full', push: { mode: 'threshold' }, maxFixRounds: 7 });
+    toggle().click();
+    await flush();
+    expect(localStorage.getItem('queue-board-settings-changed-only')).toBe('1');
+    expect(panel().querySelector('[role="tablist"]')).toBeNull();
+    expect(row('push.mode')).not.toBeNull();
+    expect(row('maxFixRounds')).not.toBeNull();
+    expect(row('secretScan.enabled')).toBeNull();
+    // The rows are not folded away in this list.
+    expect(row('maxFixRounds').closest('details')).toBeNull();
+    await redraw({ mode: 'full', push: { mode: 'threshold' }, maxFixRounds: 7 });
+    expect(toggle().checked).toBe(true);
+    expect(panel().querySelector('[role="tablist"]')).toBeNull();
+    // Nothing changed: one plain line.
+    await redraw({ mode: 'full' });
+    expect(document.getElementById('settings-changed-list')?.textContent).toBe('Nothing differs from the default.');
+    // A link to an unchanged setting ("Has effect only when" on a changed row) draws the tabs again and focuses it.
+    await redraw({ mode: 'full', gates: { fixWithoutTestWarning: false } });
+    (row('gates.fixWithoutTestWarning').querySelector('.registry-requires a') as HTMLAnchorElement).click();
+    await flush();
+    expect(panel().querySelector('[role="tablist"]')).not.toBeNull();
+    expect(row('gates.redOnBase').contains(document.activeElement)).toBe(true);
+    expect(localStorage.getItem('queue-board-settings-changed-only')).toBe('0');
+  });
+
+  // SU-1 fix round 1: a row with its own section links there; a Reset that removes its row moves focus on, not to body.
+  it('a changed row with its own section links to that section, which turns the list off and focuses it', async () => {
+    localStorage.setItem('queue-board-settings-changed-only', '1');
+    tweak = (a: any) => {
+      for (const c of a.registry.categories) for (const r of c.rows) if (r.key === 'checksPanel.mode') r.changed = true;
+      return a;
+    };
+    await redraw({ mode: 'full' });
+    const link = row('checksPanel.mode').querySelector('a') as HTMLAnchorElement;
+    expect(link.textContent).toBe('Checks');
+    link.click();
+    await flush();
+    expect(localStorage.getItem('queue-board-settings-changed-only')).toBe('0');
+    expect(panel().querySelector('[role="tablist"]')).not.toBeNull();
+    expect(document.getElementById('checks-panel')?.contains(document.activeElement)).toBe(true);
+  });
+
+  it('a Reset in the list focuses the next Reset, and the switch when the list is empty', async () => {
+    localStorage.setItem('queue-board-settings-changed-only', '1');
+    await redraw({ mode: 'full', push: { mode: 'threshold' }, maxFixRounds: 7 });
+    // The server writes the default; the list drawn after the Reset no longer has the row.
+    config = KK.merge(KK.STANDARD, { mode: 'full', maxFixRounds: 7 });
+    resetOf('push.mode')!.click();
+    await flush();
+    expect(row('push.mode')).toBeNull();
+    expect(document.activeElement).toBe(resetOf('maxFixRounds'));
+    config = KK.merge(KK.STANDARD, { mode: 'full' });
+    resetOf('maxFixRounds')!.click();
+    await flush();
+    expect(document.getElementById('settings-changed-list')?.textContent).toBe('Nothing differs from the default.');
+    expect(document.activeElement).toBe(toggle());
   });
 });

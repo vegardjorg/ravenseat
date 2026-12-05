@@ -119,6 +119,8 @@ function standardOf(row, { config, mode = 'full' } = {}) {
   if (row.key === 'guidance') return 'guided';
   if (row.key === 'checksPanel.mode') return true;
   if (row.key === 'checksPanel.marker') return true;
+  // No helper is switched on by default (valueOf reads a missing helpers as {}), so a new project shows no change here.
+  if (row.key === 'helpers') return {};
   return getPath(KK.STANDARD, pathOf(row.key));
 }
 
@@ -216,6 +218,49 @@ function parseValue(row, raw, { limits } = {}) {
 function needsConfirm(row, value, { now, standard }) {
   if (!row?.weakens) return false;
   return row.weakens(value, standard) === true && row.weakens(value, now) === true;
+}
+
+/**
+ * SU-1 item 1: the text the board's Reset sends (POST /api/setting = `settings set <key> <text>`) to put a row back to
+ * its default, or null when the board cannot set the row or no text parses back to exactly the default. A reset goes
+ * through the same path as any change, so one that weakens a guard still opens the warning dialog.
+ */
+function resetTextOf(row, standard, { limits } = {}) {
+  if (row.edit !== 'set' || standard === undefined) return null;
+  const texts = [valueText(row, standard), standard == null ? 'none' : String(standard)];
+  for (const t of texts) {
+    if (!t || t.length > 40) continue;
+    const p = parseValue(row, t, { limits });
+    if (!('error' in p) && JSON.stringify(p.value) === JSON.stringify(standard)) return t;
+  }
+  return null;
+}
+
+/** One word for the shell: as it is when it is plain, else in single quotes (a ' inside written as '\''). */
+function shellArg(t) {
+  return /^[A-Za-z0-9._,:/@%+=-]+$/.test(t) ? t : `'${t.replace(/'/g, "'\\''")}'`;
+}
+
+/** A value in the words the board shows for it: the row's choice label (item 8), else its short text. */
+function optionTextOf(row, v) {
+  const t = valueText(row, v);
+  return row.choiceLabels?.[t] ?? t;
+}
+
+/**
+ * SU-1 fix round 1: what the danger dialog says for a weakening of `row` from `now` to `value`: fromText and toText in
+ * the board's words, and undoCommand, the command that sets `now` back, or null when no text parses back to exactly
+ * `now` (a list, "(in the file)") so the dialog never shows a command that would set something else. Display only: the
+ * server's 422 answer carries it too, and the weakening rule itself (needsConfirm) is untouched. Friction: none; it adds
+ * words to a dialog that already opens.
+ */
+function weakenTexts(row, value, now, { limits } = {}) {
+  const back = resetTextOf(row, now, { limits });
+  return {
+    fromText: optionTextOf(row, now),
+    toText: optionTextOf(row, value),
+    undoCommand: back == null ? null : `ravenseat settings set ${row.key} ${shellArg(back)}`,
+  };
 }
 
 // ---- The grouped view -----------------------------------------------------------------------------
@@ -318,11 +363,17 @@ function settingsView({ config, queue = {}, migrations = true, rows = R.SETTINGS
       edit: r.edit,
       type: r.type,
       options,
+      // SU-1 item 8: the words the board shows for each option, in the same order (null without labels).
+      optionLabels: options && r.choiceLabels ? options.map((o) => r.choiceLabels[o] ?? o) : null,
       value,
       valueText: valueText(r, value),
       standard,
       standardText: valueText(r, standard),
       changed: JSON.stringify(value) !== JSON.stringify(standard),
+      resetText: resetTextOf(r, standard, { limits: queue?.limits }),
+      // SU-1 fix round 1: the value now in the board's words, and the command that sets it back (null when none can).
+      valueLabel: optionTextOf(r, value),
+      undoCommand: weakenTexts(r, value, value, { limits: queue?.limits }).undoCommand,
       weakened: !!r.weakens && !SWITCH_ONLY.includes(r.key) && r.weakens(value, standard) === true,
       canWeaken: !!r.weakens,
       protects: r.protects,
@@ -777,8 +828,8 @@ function closeOf(src, at) {
  * @returns {string} the new text (the same text when the value is already set)
  */
 function setJsonText(text, segs, value) {
-  const bom = /^﻿/.test(String(text ?? '')) ? '﻿' : '';
-  const src = String(text ?? '').replace(/^﻿/, '');
+  const bom = /^\uFEFF/.test(String(text ?? '')) ? '\uFEFF' : '';
+  const src = String(text ?? '').replace(/^\uFEFF/, '');
   if (!src.trim()) return `${JSON.stringify(setPath({}, segs, value), null, 2)}\n`;
   const obj = JSON.parse(src);
   if (!isObject(obj)) throw new Error('the file must be a JSON object');
@@ -844,6 +895,8 @@ module.exports = {
   standardOf,
   valueOf,
   valueText,
+  optionTextOf,
+  weakenTexts,
   optionsOf,
   parseValue,
   needsConfirm,

@@ -1844,7 +1844,8 @@ a.issue-link:hover {
 }
 
 /* Inside a confirmation form ("Yes, cancel the task", "Yes, decline") the danger action is the one filled button. */
-.task-edit .button-fare {
+.task-edit .button-fare,
+.guard.weaken .button-fare {
   background: var(--color-error-container);
   border-color: transparent;
   color: var(--color-on-error-container);
@@ -2516,16 +2517,51 @@ input.switch:disabled {
 
 /* ---- The warning before a guard is weakened, with the slide (api.js confirmWeaken) ---- */
 
+/* SU-1 item W: one red danger dialog for every weakening: a red border and a red header band. The words carry the
+   meaning (the title says it lowers a safety guard); the color repeats it. */
 .guard.weaken {
   position: relative;
   max-height: calc(100vh - 2 * var(--distance-md));
   overflow-y: auto;
+  padding-top: 0;
+  border: 2px solid var(--color-error);
+}
+
+.weaken-header {
+  margin: 0 calc(-1 * var(--distance-lg)) var(--distance-sm);
+  padding: var(--distance-md) var(--distance-lg) var(--distance-sm);
+  background: var(--color-error-container);
+  color: var(--color-on-error-container);
+  border-bottom: 2px solid var(--color-error);
+}
+
+.weaken-header h2 {
+  margin: 0;
+}
+
+.weaken-name {
+  margin: var(--distance-xs) 0 0;
+  font-weight: 600;
+}
+
+.weaken-from-to {
+  font-weight: 600;
+}
+
+/* The danger dialog's OK is the shared danger button (.button-fare, filled as in .task-edit above). Until the slide
+   ends it is disabled: an outline keeps it visible in dark mode too, so the owner sees where OK will be. */
+.guard.weaken .button-fare:disabled {
+  background: transparent;
+  border-color: var(--color-outline);
+  color: var(--color-on-surface-variant);
+  cursor: not-allowed;
 }
 
 .weaken-close {
   position: absolute;
   top: var(--distance-sm);
   right: var(--distance-sm);
+  color: var(--color-on-error-container);
 }
 
 .guard.weaken h2 {
@@ -2610,6 +2646,22 @@ input.switch:disabled {
 
 .settings-weakened a {
   color: inherit;
+}
+
+/* SU-1 item 1: "Show only what I changed (N)" above the tabs, and the changed line with Reset on a changed row. */
+.settings-changed-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--distance-sm);
+  margin-top: var(--distance-md);
+}
+
+.registry-changed-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-sm);
+  font-weight: 600;
 }
 
 .registry-head {

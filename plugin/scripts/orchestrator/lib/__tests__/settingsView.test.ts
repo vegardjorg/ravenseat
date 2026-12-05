@@ -162,6 +162,61 @@ describe('values, defaults and weakened guards', () => {
     expect(r(view(), 'secretScan.enabled').confirmFor).toEqual(['off']);
     expect(r(view(), 'maxFixRounds').confirmFor).toEqual([]);
   });
+
+  // SU-1 item 1: the board's "Show only what I changed" and Reset read changed and resetText.
+  it('nothing is changed in a default setup (helpers included), and resetText parses back to the default', () => {
+    const all = (v: any) => v.categories.flatMap((c: any) => c.rows);
+    expect(all(view()).filter((x: any) => x.changed).map((x: any) => x.key)).toEqual([]);
+    const v = view({ own: { push: { mode: 'threshold' }, maxFixRounds: 7 }, queue: { tasks: [], limits: { maxConcurrent: 2 } } });
+    for (const x of all(v)) {
+      if (x.resetText == null) continue;
+      const p = SV.parseValue(R.rowFor(x.key), x.resetText, { limits: {} });
+      expect(JSON.stringify(p.value), x.key).toBe(JSON.stringify(x.standard));
+    }
+    const r = (k: string) => all(v).find((x: any) => x.key === k);
+    expect(r('push.mode')).toMatchObject({ changed: true, resetText: 'owner' });
+    expect(r('maxFixRounds').resetText).toBe(String(r('maxFixRounds').standard));
+    expect(r('limits.maxConcurrent').resetText).toBe('5');
+    // A row the board cannot set has no Reset (a list is edited in the file).
+    expect(r('gates.quick').resetText).toBeNull();
+  });
+
+  // SU-1 item 8: words on the choices; the value sent and stored stays the registry's own.
+  it('optionLabels give words for a choice, in the order of options; the values stay as they are', () => {
+    const all = view().categories.flatMap((c: any) => c.rows);
+    const r = (k: string) => all.find((x: any) => x.key === k);
+    expect(r('push.mode').options).toEqual(['owner', 'threshold']);
+    expect(r('push.mode').optionLabels).toEqual(['Only when I say push', 'Automatically when a batch is ready']);
+    expect(r('limits.nightRun').options).toEqual(['on', 'off']);
+    expect(r('limits.nightRun').optionLabels).toEqual(['On: new tasks also start at night', 'Off: pause new tasks in the night window']);
+    // Every label row names each of its choices, and a row without labels has none.
+    for (const x of all) if (x.optionLabels) expect(x.optionLabels.length, x.key).toBe(x.options.length);
+    expect(r('gitSurface').optionLabels).toBeNull();
+    // The parser still takes the stored values, not the labels.
+    expect(SV.parseValue(R.rowFor('push.mode'), 'threshold')).toEqual({ value: 'threshold' });
+  });
+
+  // SU-1 fix round 1: the danger dialog's from -> to in words, and an undo command that parses back to the value now.
+  it('weakenTexts: from and to in the row words, and an undo command only when it sets the value back exactly', () => {
+    expect(SV.weakenTexts(R.rowFor('push.mode'), 'threshold', 'owner')).toEqual({
+      fromText: 'Only when I say push',
+      toText: 'Automatically when a batch is ready',
+      undoCommand: 'ravenseat settings set push.mode owner',
+    });
+    expect(SV.weakenTexts(R.rowFor('secretScan.enabled'), false, true)).toEqual({
+      fromText: 'on',
+      toText: 'off',
+      undoCommand: 'ravenseat settings set secretScan.enabled on',
+    });
+    // A text with a space is quoted for the shell; a list ("2 entries", "a, b") cannot be set back by the command.
+    expect(SV.weakenTexts(R.rowFor('board.title'), 'x', 'My board').undoCommand).toBe(
+      "ravenseat settings set board.title 'My board'",
+    );
+    expect(SV.weakenTexts(R.rowFor('board.title'), 'x', "Ann's board").undoCommand).toBe(
+      "ravenseat settings set board.title 'Ann'\\''s board'",
+    );
+    expect(SV.weakenTexts(R.rowFor('gates.quick'), ['a'], ['a', 'b']).undoCommand).toBeNull();
+  });
 });
 
 describe('parseValue and needsConfirm', () => {
