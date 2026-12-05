@@ -18,6 +18,7 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { done, setup } from './ghWriteFixture';
+import * as GE from '../lib/gateEvidence';
 
 describe('GH-3: issues report after a push', () => {
   it('is off by default: one line, no gh call', () => {
@@ -221,5 +222,28 @@ describe('GH-5: release notes', () => {
     expect(w[0]).toContain('--draft');
     expect(w[0]).not.toContain('--latest');
     expect(w[0][w[0].indexOf('--target') + 1]).toBe(a);
+  });
+});
+
+describe('dp1 r1 #10: the checks on a pushed tip read the push proof, as push-check does', () => {
+  it('a tip proven by a delta run is said as a delta proof, not "not run"', () => {
+    const gates = { quick: ['node q.mjs'], full: ['node f.mjs'] };
+    const p = setup({ issues: { onPush: 'comment' }, gates });
+    const A = p.merge('A-1');
+    fs.mkdirSync(path.join(p.repo, 'src', '__tests__'), { recursive: true });
+    fs.writeFileSync(path.join(p.repo, 'src', '__tests__', 'a.test.ts'), 'x\n');
+    p.g(['add', '--', 'src/__tests__/a.test.ts']);
+    p.g(['commit', '-q', '-m', 'test: a']);
+    const T = p.g(['rev-parse', 'HEAD']);
+    p.pushed();
+    const S = GE.setupHash(gates);
+    const file = GE.storeFile(p.folder);
+    GE.append(file, GE.entry({ kind: 'full', sha: A, clean: true, exit: 0, gates: gates.full, setupHash: S }));
+    GE.append(file, GE.entry({ kind: 'delta', sha: T, base: A, clean: true, cleanAfter: true, exit: 0, gates: gates.quick, testsSeen: 3, setupHash: S }));
+    p.writeQueue([done('A-1', A, { issue: { repo: 'acme/tool', number: 12 } })]);
+    const r = p.rs(['issues', 'report']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain(`full gate by delta proof: full GREEN at ${A.slice(0, 7)}, only tests/docs since (delta GREEN at ${T.slice(0, 7)}, 3 tests)`);
+    expect(r.out).not.toContain('full gate not run on this commit');
   });
 });

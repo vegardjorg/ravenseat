@@ -373,9 +373,12 @@ export function tracksData(ctx) {
     const raw = G.readFirstParents(gitRead, { from, to }) ?? [];
     const plan = L.pushPlan(G.classify(gitRead, raw, { from }).reverse());
     const behind = Number(String(gitRead(['rev-list', '--count', `${to}..${from}`]) ?? '0').trim()) || 0;
+    // dp1 r1 #10: the push proof push-check reads (a full run on the tip, or a delta proof), so the board agrees.
+    const proof = require('../../lib/gateEvidence.js').pushProof({ folder: ctx.FOLDER, sha: batch.tip, cfg: CONFIG, git: gitRead });
     return {
       blocked: PB.blockedTexts({ external: plan.externalOnes.length, behind, from: `${REMOTE}/${BASE}`, to: BASE, mode: PUSH_SETUP.mode }),
-      fullGate: require('../../lib/gateEvidence.js').fullGateVerdict({ folder: ctx.FOLDER, sha: batch.tip, cfg: CONFIG }),
+      fullGate: proof.verdict,
+      deltaBase: proof.deltaBase ?? null,
     };
   }
   /** { verdict, tasks, minTasks, text } or null (no remote ref yet, or git failed). git is read at most once a minute. */
@@ -394,6 +397,7 @@ export function tracksData(ctx) {
         health: baseHealth?.status ?? 'unknown',
         fullGate: pushBatchCache.fullGate,
         blocked: pushBatchCache.blocked,
+        deltaBase: pushBatchCache.deltaBase ?? null,
       });
     } catch {
       return null;
