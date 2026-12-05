@@ -114,6 +114,61 @@ describe('why the light review runs (lightReviewReasons)', () => {
       C.lightReviewReasons({ config: conf({ gates: { quick: ['npm test'] } }), root: withCi(), gateRecord: green(12), packageJsonUnreadable: true }),
     ).toEqual(["package.json at the delivered tip could not be read"]);
   });
+
+  // lr2 #1: a track that changes what the quick gate runs keeps the light review on, whatever count its output shows.
+  // The cases A-D of the lr1 re-review probe: none is a no-op shape noOpCommands knows, so only the diff gives them away.
+  describe('a delivery that changed what the quick gate runs', () => {
+    const CHANGED = 'the delivery changed what the quick gate runs';
+    const pkg = (scripts: object, more: object = {}) => JSON.stringify({ name: 'x', scripts, ...more });
+    const BASE = pkg({ lint: 'eslint .', test: 'vitest run' });
+    const judge = (quick: string[], tip: string | null, more: object = {}) =>
+      C.lightReviewReasons({
+        config: conf({ gates: { quick } }),
+        root: withCi(),
+        gateRecord: green(5),
+        packageJson: tip,
+        packageJsonBase: BASE,
+        changedPaths: ['package.json'],
+        ...more,
+      });
+
+    it('A: a test script that prints a count with node -e or printf', () => {
+      expect(judge(['npm run lint', 'npm test'], pkg({ lint: 'eslint .', test: `node -e "console.log('Tests  5 passed')"` }))).toEqual([CHANGED]);
+      expect(judge(['npm test'], pkg({ lint: 'eslint .', test: 'printf "Tests 5 passed"' }))).toEqual([CHANGED]);
+    });
+    it('B: a linter and an echo in one script', () => {
+      expect(judge(['npm test'], pkg({ lint: 'eslint .', test: 'eslint . && echo Tests 5 passed' }))).toEqual([CHANGED]);
+    });
+    it('C: a pretest script that echoes the count (any key counts)', () => {
+      expect(judge(['npm test'], pkg({ lint: 'eslint .', pretest: 'echo Tests 5 passed', test: 'vitest run' }))).toEqual([CHANGED]);
+    });
+    it('D: an echo behind npm test -- --run, npm t or npm run test --silent', () => {
+      const tip = pkg({ lint: 'eslint .', test: 'echo Tests 5 passed' });
+      for (const q of ['npm test -- --run', 'npm t', 'npm run test --silent']) expect(judge([q], tip)).toEqual([CHANGED]);
+    });
+    it('a diff that changes only dependencies, or only the formatting and key order of scripts, changes nothing', () => {
+      expect(judge(['npm test'], pkg({ lint: 'eslint .', test: 'vitest run' }, { dependencies: { left: '1.0.0' } }))).toEqual([]);
+      expect(judge(['npm test'], JSON.stringify({ name: 'x', scripts: { test: 'vitest run', lint: 'eslint .' } }, null, 4))).toEqual([]);
+    });
+    it('the normal case: unchanged scripts and a real count leave it off', () => {
+      expect(judge(['npm test'], BASE, { changedPaths: ['src/a.ts'] })).toEqual([]);
+    });
+    it('an unreadable package.json at either end counts as changed (fail closed)', () => {
+      expect(judge(['npm test'], BASE, { packageJsonBaseUnreadable: true })).toEqual([CHANGED]);
+      expect(judge(['npm test'], BASE, { packageJsonBase: '{ not json' })).toEqual([CHANGED]);
+      expect(judge(['npm test'], '{ not json')).toContain(CHANGED);
+    });
+    it('a package.json the track adds with scripts is a change; none at both ends is not', () => {
+      expect(judge(['npm test'], BASE, { packageJsonBase: null })).toEqual([CHANGED]);
+      expect(judge(['node --test'], null, { packageJsonBase: null, changedPaths: [] })).toEqual([]);
+    });
+    it('a file a quick gate command names directly, also a shell script', () => {
+      expect(judge(['node scripts/check.js'], BASE, { changedPaths: ['scripts/check.js'] })).toEqual([CHANGED]);
+      expect(judge(['bash ./tools/test.sh'], BASE, { changedPaths: ['tools/test.sh'] })).toEqual([CHANGED]);
+      expect(judge(['node "scripts\\check.js"'], BASE, { changedPaths: ['Scripts/Check.js'] })).toEqual([CHANGED]);
+      expect(judge(['node scripts/check.js'], BASE, { changedPaths: ['scripts/other.js'] })).toEqual([]);
+    });
+  });
 });
 
 describe('the push question', () => {

@@ -331,6 +331,14 @@ describe('receive and merge with checks', () => {
     expect(r.code).toBe(0);
     expect(r.all).toContain('Light review: quick gates check nothing');
   });
+  it('lr2 #1: an echo test script behind `npm test -- --run` feeds a count, but the changed scripts keep the light review on', () => {
+    const pkg = JSON.stringify({ name: 'x', version: '1.0.0', scripts: { test: 'echo Tests  5 passed' } });
+    const p = project({ gates: { quick: ['npm test -- --run'] } }, { ci: true, trackFiles: { 'package.json': pkg } });
+    const r = p.run('receive', 'A');
+    expect(r.code).toBe(0);
+    expect(p.task().gate_check).toMatchObject({ ok: true, tests_seen: 5 });
+    expect(r.all).toContain('Light review: the delivery changed what the quick gate runs');
+  });
   it('LR-1: a quick gate that printed 0 tests keeps the light review on', () => {
     const none = `node -e "console.log('Tests  0 passed (0)')"`;
     const r = project({ gates: { quick: [none] } }, { ci: true }).run('receive', 'A');

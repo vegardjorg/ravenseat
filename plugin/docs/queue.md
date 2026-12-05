@@ -642,8 +642,10 @@ A project with no gates or no CI config still runs. You are told, and you decide
   command that checks something (not only no-ops such as `true` or `echo`, judged with the package.json at the
   delivered tip; gates.full alone does not count), and this delivery's quick gate ran green with a positive test count
   (`tests_seen`, read from vitest, jest, mocha, pytest, unittest, cargo, rspec, go, `node --test` or AVA output; a no-op
-  command's output never counts). A lint-only gate, an unrecognised runner, 0 tests or a red gate keep it on.
-  One line says why it was added or skipped. `ravenseat helpers off reviewer-light` turns the review off, the warning stays.
+  command's output never counts). A lint-only gate, an unrecognised runner, 0 tests or a red gate keep it on, and so
+  does a delivery that changed what the quick gate runs: package.json `scripts` (any key; formatting does not count) or
+  a file a quick gate command names, compared from the fork point to the tip (an unreadable package.json counts as
+  changed). One line says why it was added or skipped. `ravenseat helpers off reviewer-light` turns the review off, the warning stays.
 - **At `ravenseat merge`:** the task gets a verification status, shown in the output, on the card and in the detail panel.
 
 | Status | Means | On the card |

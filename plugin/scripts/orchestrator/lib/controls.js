@@ -71,11 +71,23 @@ function missing(config, root) {
  * review (tokens, never a stop); `helpers off reviewer-light` turns it off on purpose. No setting: it is a computed state.
  * `packageJson` is the one at the delivered tip (the gate ran there); `packageJsonUnreadable` (git could not read it)
  * is unknown, so the review stays on (lr1 fix round 1 #2).
+ * 5. the delivery did not change what the quick gate runs (gateInputsChanged below, lr2 #1): `packageJsonBase` is the
+ * one at the fork point, `changedPaths` the files the delivered diff touches.
  * @param {{ config: object, root: string, gateRecord?: object|null, packageJson?: string|null,
- *   packageJsonUnreadable?: boolean }} a
+ *   packageJsonUnreadable?: boolean, packageJsonBase?: string|null, packageJsonBaseUnreadable?: boolean,
+ *   changedPaths?: string[] }} a
  * @returns {string[]}
  */
-function lightReviewReasons({ config, root, gateRecord = null, packageJson = null, packageJsonUnreadable = false }) {
+function lightReviewReasons({
+  config,
+  root,
+  gateRecord = null,
+  packageJson = null,
+  packageJsonUnreadable = false,
+  packageJsonBase = null,
+  packageJsonBaseUnreadable = false,
+  changedPaths = [],
+}) {
   const out = ciHosts(root).length ? [] : ['no CI config'];
   const quick = commandsOf(config?.gates?.quick);
   if (!quick.length) {
@@ -90,12 +102,51 @@ function lightReviewReasons({ config, root, gateRecord = null, packageJson = nul
     out.push('quick gates check nothing');
     return out;
   }
+  if (gateInputsChanged({ quick, packageJson, packageJsonBase, packageJsonBaseUnreadable, changedPaths }))
+    out.push('the delivery changed what the quick gate runs');
   const seen = gateRecord?.tests_seen;
   if (!gateRecord) out.push('the quick gate did not run on this delivery');
   else if (gateRecord.ok !== true) out.push('the quick gate was not green');
   else if (seen === 0 || (Array.isArray(gateRecord.zeroTests) && gateRecord.zeroTests.length)) out.push('no tests ran in the quick gate');
   else if (!Number.isInteger(seen) || seen < 0) out.push('no test count in the quick gate output');
   return out;
+}
+
+/** A package.json's `scripts` as one comparable string (keys sorted), '' with no file or no scripts, null when unreadable. */
+function scriptsKey(text) {
+  if (text == null) return '';
+  try {
+    const s = JSON.parse(text)?.scripts;
+    if (s == null) return '';
+    if (typeof s !== 'object' || Array.isArray(s)) return JSON.stringify(s);
+    return JSON.stringify(Object.keys(s).sort().map((k) => [k, s[k]]));
+  } catch {
+    return null;
+  }
+}
+
+/** A path as a gate command names it or git lists it: forward slashes, no ./ or quotes, lower case. */
+const pathKey = (p) => String(p ?? '').replace(/^['"]|['"]$/g, '').replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+
+/**
+ * Did the delivered diff (fork point to tip) change what the quick gate runs? (lr2 #1, the lr1 re-review M1.)
+ * The no-op check (kickstart.js noOpCommands) knows a few shapes only; a track that rewrites its own package.json can
+ * make the gate print any count (`node -e "console.log(...)"`, `eslint . && echo ...`, a pretest echo, an echo behind
+ * `npm test -- --run`). Instead of a growing list of shapes, any change of package.json `scripts` (any key, the parsed
+ * objects compared, so formatting and key order do not count) or of a file a quick gate command names as a word keeps
+ * the review on. An unreadable or unparseable package.json at either end counts as changed (fail closed).
+ * reviewSignals gateFiles was not reused: it keeps code extensions only, so `bash tools/test.sh` would slip through.
+ * Friction: a delivery that changes the scripts on purpose (a new lint script) gets the light review once (tokens,
+ * never a stop). No setting: it only keeps a review on and never stops work; `helpers off reviewer-light` turns the
+ * light review off on purpose. Limits: a file a script names (not the gate command), a config file the runner reads
+ * (vitest.config.*) and a nested package.json behind `npm --prefix` are not followed.
+ */
+function gateInputsChanged({ quick, packageJson = null, packageJsonBase = null, packageJsonBaseUnreadable = false, changedPaths = [] }) {
+  const tip = scriptsKey(packageJson);
+  const base = packageJsonBaseUnreadable ? null : scriptsKey(packageJsonBase);
+  if (tip === null || base === null || tip !== base) return true;
+  const changed = new Set((changedPaths ?? []).map(pathKey));
+  return quick.some((cmd) => cmd.split(/\s+/).some((tok) => tok && changed.has(pathKey(tok))));
 }
 
 /** The command that stops the question for this project, and its undo. `cli` is the CLI as the user runs it (cliCommand). */

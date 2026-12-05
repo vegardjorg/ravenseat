@@ -343,8 +343,22 @@ export function receivePackage({
     if (e?.name !== 'GitReadError') throw e;
     packageJsonUnreadable = true;
   }
+  // lr2 #1: the same file at the fork point, so a delivery that changed what the quick gate runs (package.json scripts,
+  // a file a gate command names) keeps the review on. No fork point or a git error: unknown, so it counts as changed.
+  const forkPoint = (git(['merge-base', BASE, branch]) ?? '').trim();
+  let packageJsonBase = null;
+  let packageJsonBaseUnreadable = !forkPoint;
+  if (forkPoint) {
+    try {
+      packageJsonBase = gitShowAt(forkPoint, 'package.json');
+    } catch (e) {
+      if (e?.name !== 'GitReadError') throw e;
+      packageJsonBaseUnreadable = true;
+    }
+  }
   const lightReasons = CONTROLS.lightReviewReasons({
     config: CONFIG, root: MAIN_TREE, gateRecord: gateCheck.record ?? null, packageJson, packageJsonUnreadable,
+    packageJsonBase, packageJsonBaseUnreadable, changedPaths: [...copy, ...skipped.map((h) => h.path)],
   });
   const reviewerList = L.reviewersForTask(o0, {
     queue: read(),
