@@ -133,6 +133,70 @@ describe('the main session and a GitHub write (gh-write, approvals.ask)', () => 
   it('guarded agents keep the deny (gh-cli)', () => {
     expect(`${assessed(gh('issue', 'create'))?.decision} ${assessed(gh('issue', 'create'))?.rule}`).toBe('deny gh-cli');
   });
+  // gh1 fix round 1 items 3-6 (security review M1-M4, L1).
+  const SQ = String.fromCharCode(39);
+  const NL = String.fromCharCode(10);
+  const asks = (k: string, ctx: Record<string, unknown> = MAIN) => {
+    const a = assessed(k, ctx);
+    return a ? `${a.decision} ${a.rule}` : 'allowed';
+  };
+  it('fix round 1 item 3: every gh command off the read list asks, flags before the subcommand and aliases included', () => {
+    for (const k of [
+      gh('issue', '-R', 'o/r', 'create', '-t', 'x'),
+      gh('issue', '--repo=o/r', 'comment', '5'),
+      gh('issue', 'new'),
+      gh('pr', 'new'),
+      gh('pr', 'review', '3', '--approve'),
+      gh('issue', 'delete', '4'),
+      gh('issue', 'transfer', '4', 'o/r'),
+      gh('issue', 'lock', '4'),
+      gh('repo', 'archive', 'o/r'),
+      gh('repo', 'rename', 'x'),
+      gh('secret', 'set', 'X'),
+      gh('variable', 'set', 'X'),
+      gh('auth', 'status', '-t'),
+      gh('auth', 'status', '--show-token'),
+      gh('extension', 'install', 'o/gh-x'),
+      gh('alias', 'set', 'a', 'b'),
+      gh('run', 'rerun', '1'),
+      gh('label', 'create', 'x'),
+    ])
+      expect(asks(k), k).toBe('ask gh-write');
+    for (const k of [gh('auth', 'status'), gh('issue', '-R', 'o/r', 'view', '4'), gh('pr', '--repo=o/r', 'list'), gh('--version')])
+      expect(asks(k), k).toBe('allowed');
+  });
+  it('fix round 1 item 4: gh api with combined short flags or an unknown flag asks; a plain GET stays free', () => {
+    for (const k of [
+      gh('api', '-iX', 'DELETE', 'repos/o/r/issues/1'),
+      gh('api', '-iXPOST', 'repos/o/r/issues'),
+      gh('api', '-iFtitle=x', 'repos/o/r/issues'),
+      gh('api', 'repos/o/r/issues', '-X=POST'),
+      gh('api', 'repos/o/r/issues', '--unknown', 'x'),
+    ])
+      expect(asks(k), k).toBe('ask gh-write');
+    for (const k of [gh('api', '-i', 'repos/o/r'), gh('api', '--paginate', 'repos/o/r/issues', '-q', '.x'), gh('api', '-iX', 'GET', 'user')])
+      expect(asks(k), k).toBe('allowed');
+  });
+  it('fix round 1 item 5: a line that starts with gh but reads as no gh command asks (main) or is denied (agent)', () => {
+    const c = [`${'$'}b = @${SQ}`, `It${SQ}s broken`, `${SQ}@`, gh('issue', 'create', '-t', 'x', '--body', '$b')].join(NL);
+    expect(asks(c, { ...MAIN, tool: 'PowerShell' })).toBe('ask gh-write');
+    expect(asks(c)).toBe('ask gh-write');
+    // An unclosed quote no reading resolves: the fallback alone.
+    const lost = `echo ${SQ}x${NL}${gh('issue', 'create')}`;
+    expect(asks(lost)).toBe('ask gh-write');
+    expect(asks(lost, track)).toMatch(/^deny /);
+  });
+  it('fix round 1 item 6: gh run indirectly (a variable, Start-Process, xargs, npx) asks in the main session', () => {
+    for (const k of [
+      `${'$'}g=${SQ}gh${SQ}; & ${'$'}g issue create -t x`,
+      `Start-Process gh -ArgumentList ${SQ}issue create${SQ}`,
+      `echo 5 | xargs gh issue close`,
+      `npx gh issue create`,
+    ])
+      expect(asks(k), k).toBe('ask gh-write');
+    for (const k of ['git log --grep "gh issue create"', `${gh('pr', 'view', '3', '--json', 'x')} | node -e "process.stdin.pipe(process.stdout)"`])
+      expect(asks(k), k).toBe('allowed');
+  });
   it('the hook: a main session gh write asks (denied in bypassPermissions), a read and approvals.ask off pass', () => {
     const hook = path.resolve(__dirname, '..', '..', 'hook-push-guard.mjs');
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-ghwrite-'));

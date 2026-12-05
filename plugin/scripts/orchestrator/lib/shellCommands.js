@@ -785,14 +785,65 @@ function commandList(command, depth = 0, opts = {}) {
   // pg3: PowerShell also takes the typographic quotes (“ ” „ and ‘ ’ ‚ ‛) as quotes, so `"x”; git push …; “y"` is
   // three statements there; such a line is also read with them as plain quotes.
   if (/[‘-„]/.test(s)) readings.push(readCommands(s.replace(/[“-„]/g, '"').replace(/[‘-‛]/g, "'"), depth, false, ps, rc));
-  // gh1 (security review, HIGH): a line with `#` is also read without its comments, as bash reads them and as PowerShell
-  // reads them (withoutComments), so an apostrophe in a comment cannot hide the next line.
-  if (s.includes('#')) {
-    readings.push(readCommands(withoutComments(s, 'posix'), depth, /\\/.test(s), ps, rc));
-    const p = withoutComments(s, 'ps');
-    readings.push(readCommands(p.includes('`') ? powershellEscapes(p) : p, depth, false, ps, rc));
+  // gh1 fix round 1 (items 1-2): a line with a heredoc or a PowerShell here-string is also read with the bodies taken
+  // out (withoutHeredocBodies), so an apostrophe in a body cannot hide the lines after it.
+  const bodies = withoutHeredocBodies(s);
+  if (bodies !== s) {
+    readings.push(readCommands(bodies, depth, false, ps, rc));
+    if (/\\/.test(bodies)) readings.push(readCommands(bodies, depth, true, ps, rc));
   }
-  return { commands: readings.flatMap((r) => r.commands), unsure: readings.flatMap((r) => r.unsure) };
+  // gh1 (security review, HIGH): a line with `#` is also read without its comments, as bash reads them and as PowerShell
+  // reads them (withoutComments), so an apostrophe in a comment cannot hide the next line; with the bodies out too.
+  for (const base of bodies !== s ? [s, bodies] : [s])
+    if (base.includes('#')) {
+      readings.push(readCommands(withoutComments(base, 'posix'), depth, /\\/.test(base), ps, rc));
+      const p = withoutComments(base, 'ps');
+      readings.push(readCommands(p.includes('`') ? powershellEscapes(p) : p, depth, false, ps, rc));
+    }
+  // readings (gh1 fix round 1): each reading's commands on their own, so the push guard can ask whether one reading saw
+  // every call the line starts (lib/pushGuard.js lostCalls).
+  return {
+    commands: readings.flatMap((r) => r.commands),
+    unsure: readings.flatMap((r) => r.unsure),
+    readings: readings.map((r) => r.commands),
+  };
+}
+
+/**
+ * gh1 fix round 1 (security review H1, H2): the line with the bodies of its heredocs (bash `<<`, `<<-`, a quoted,
+ * unquoted or escaped delimiter; the body runs to the delimiter line, or to the end as bash does without one) and of
+ * its PowerShell here-strings (`@'` or `@"` at the end of a line, up to a line that starts with `'@` / `"@`, which
+ * become `''`) taken out. An apostrophe in a body opened a quote in the reading that hid the lines after it. One more
+ * reading only (commandList), so the bodies are still read as before where a shell runs them (`bash <<EOF`).
+ * @param {string} s
+ */
+function withoutHeredocBodies(s) {
+  const lines = String(s || '').split('\n');
+  const bare = (l) => l.replace(/\r$/, '');
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const here = /@(['"])\s*$/.exec(bare(line));
+    if (here) {
+      const close = `${here[1]}@`;
+      const end = lines.findIndex((l, n) => n > i && bare(l).trimStart().startsWith(close));
+      if (end > i) {
+        const after = bare(lines[end]).trimStart().slice(2);
+        out.push(`${bare(line).slice(0, here.index)}''${after}`);
+        i = end;
+        continue;
+      }
+    }
+    out.push(line);
+    for (const m of bare(line).matchAll(/<<(?!<)(-?)\s*\\?(['"]?)([A-Za-z_][\w.-]*)\2/g)) {
+      const isEnd = (l) => (m[1] ? bare(l).replace(/^\t+/, '') : bare(l)) === m[3];
+      let j = i + 1;
+      while (j < lines.length && !isEnd(lines[j])) j++;
+      i = Math.min(j, lines.length - 1);
+      if (j >= lines.length) break;
+    }
+  }
+  return out.join('\n');
 }
 
 /**
@@ -1275,6 +1326,7 @@ module.exports = {
   ENCODED_FLAG,
   commandList,
   withoutComments,
+  withoutHeredocBodies,
   orchestratorScripts,
   fullyRead,
   gitInvocation,

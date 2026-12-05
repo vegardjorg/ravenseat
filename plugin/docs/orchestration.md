@@ -1291,9 +1291,9 @@ Windows, so there are four layers:
   `--i-understand`, `--by owner` or `--by theBoard` (also `--set-by`), `surface accept`, `owner-log accept`,
   `helpers approve` and a call to the board's `/api/` (a loopback address on `board.port`, or the `X-Queue-Key`
   header), also behind `npx`, `npm exec` and in a line it cannot read with an override in it, and on the main
-  session's own GitHub writes with `gh` (rule `gh-write`: issue and pr create, comment, edit, close, reopen, pr merge,
-  gist, release and repo writes, `workflow run`, a `gh api` write and `gh auth token`; reads stay free, and Ravenseat's
-  own `--post` asks once as `outbound-github`); the write guard asks on
+  session's own `gh` commands that are not reads (rule `gh-write`: an allow-list of reads, the agents' list plus
+  `gh auth status` and a plain `gh api` GET; anything else, gh run indirectly and a gh line the reading lost ask;
+  Ravenseat's own `--post` asks once as `outbound-github`); the write guard asks on
   its Write and Edit of a control file (the plugin's own source in the project is left out, so working on Ravenseat
   itself does not ask every edit). The dialog names the task, the flags and the branch tip, never a flag value. In
   `dontAsk` and `bypassPermissions`, where no one sees a dialog, the answer is deny with a line saying the owner can

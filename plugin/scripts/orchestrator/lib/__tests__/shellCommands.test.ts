@@ -180,6 +180,45 @@ describe('gh1 item 1: an apostrophe in a comment does not hide the next line (se
   });
 });
 
+describe('gh1 fix round 1 items 1-2: an apostrophe in a heredoc or here-string body does not hide the next line', () => {
+  const R = 'raven' + 'seat';
+  const SQ = String.fromCharCode(39);
+  const DQ = String.fromCharCode(34);
+  const NL = String.fromCharCode(10);
+  const TAB = String.fromCharCode(9);
+  const STD = { baseBranch: 'main', migrations: {}, deployCommands: [] };
+  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', tool: 'Bash' };
+  const MAIN = { agentType: null, branch: 'main', tool: 'Bash' };
+  const answer = (c: string, ctx: object) => {
+    const a = assess(c, { ...STD, ...ctx });
+    return a ? `${a.decision} ${a.rule}` : 'allowed';
+  };
+  const bodies = (after: string) => [
+    [`cat <<${SQ}EOF${SQ}`, `it${SQ}s`, 'EOF', after].join(NL),
+    [`cat <<EOF`, `it${SQ}s`, 'EOF', after].join(NL),
+    [`cat <<-${DQ}EOF${DQ}`, `${TAB}it${SQ}s`, `${TAB}EOF`, after].join(NL),
+    [`${'$'}b = @${SQ}`, `It${SQ}s broken`, `${SQ}@`, after].join(NL),
+  ];
+  it('item 1: a queue agent is denied the call after the body, also with a read call before it', () => {
+    for (const ctx of [TRACK, { ...TRACK, tool: 'PowerShell' }])
+      for (const c of bodies(`${R} settings set guards.unreadCommand off`)) {
+        expect(answer(c, ctx), c).toBe('deny queue-command');
+        expect(answer(`${R} show${NL}${c}`, ctx), c).toBe('deny queue-command');
+      }
+  });
+  it('item 1: each line that starts with the CLI needs its own read call (another call on the line is not enough)', () => {
+    // An unclosed quote the reading cannot resolve, next to a call it does read.
+    expect(answer(`${R} show; echo ${SQ}x${NL}${R} merge T-1`, TRACK)).toBe('deny queue-command');
+    expect(answer(`bash -c ${DQ}${R} merge T-1${DQ}; echo ${SQ}x${NL}${R} merge T-1`, TRACK)).toBe('deny queue-command');
+    expect(answer(`${R} show${NL}${R} show # it${SQ}s fine`, TRACK)).toBe('allowed');
+  });
+  it('item 2: the main session judges the push after the body (forced push denied)', () => {
+    const push = ['git', 'push', '--force', 'origin', 'main'].join(' ');
+    for (const tool of ['Bash', 'PowerShell'])
+      for (const c of bodies(push)) expect(answer(c, { ...MAIN, tool }), c).toBe('deny force-push');
+  });
+});
+
 describe('the hook', () => {
   // A plugin's hooks do nothing outside a queue project, so this one has a config.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-shell-'));
