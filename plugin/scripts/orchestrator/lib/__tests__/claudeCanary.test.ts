@@ -20,6 +20,7 @@ import path from 'node:path';
 const C = require('../clients/index.js').clientFor();
 const K = C.canary as any;
 const TR = C.transcripts as any;
+const CC = require('../clientCanary.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 
 const DIR = path.join(__dirname, '..', 'clients', 'claude', 'fixtures', 'formats');
@@ -146,8 +147,9 @@ describe('a changed format gives findings, without content', () => {
 
   // GitHub #4: Claude Code 2.1.332 to 2.1.337 write session metadata rows the queue reads nothing in. The ones seen in
   // real 2.1.337 transcripts (keys and types only) are quiet and stand in the 2.1.337 fixture; pr-link was not seen and
-  // is only named (INFO); attachment and cost-state can carry usage or cost, so they stay a finding.
-  it('the 2.1.332-2.1.337 metadata rows: quiet when seen and cost-free, named when unseen, a finding when they carry usage', () => {
+  // is only named (INFO); attachment and cost-state hold usage or cost summaries the queue already counts from each turn
+  // and each subagent's own transcript, so they are named (INFO) too, never a WARN or a card.
+  it('the 2.1.332-2.1.337 metadata rows: quiet when seen and cost-free, named (INFO) when unseen or a summary', () => {
     const seen = ['last-prompt', 'mode', 'atis-latch', 'bridge-session', 'data-flow-records', 'permission-mode', 'session-owner',
       'api-request-route', 'ai-title', 'tools-used', 'file-history-delta', 'queue-operation', 'derived-from', 'relocated',
       'data-flow-incomplete'];
@@ -156,11 +158,14 @@ describe('a changed format gives findings, without content', () => {
     for (const type of seen) expect(fixture.has(type), `${type} in 2.1.337.jsonl`).toBe(true);
     expect(K.COVERED_VERSION).toBe('2.1.337');
     expect(K.costFreeOnly(K.summarize([{ type: 'pr-link', version: '2.1.337' }]))).toBe(true);
-    for (const type of ['attachment', 'cost-state']) {
-      const s = K.summarize([{ type, version: '2.1.337' }]);
-      expect(K.hasSignal(s), type).toBe(true);
-      expect(K.costFreeOnly(s), type).toBe(false);
-    }
+    // A 2.1.337 tail with the fixture rows plus attachment and cost-state: no WARN, no Checks card, only the INFO row.
+    const tail = [...rowsOf('2.1.337.jsonl'), { type: 'attachment', sessionId: 's-337' }, { type: 'cost-state', sessionId: 's-337' }];
+    const s = K.summarize(tail);
+    expect(K.costFreeOnly(s)).toBe(true);
+    expect(CC.doctorRow(s).status).toBe('INFO');
+    expect(CC.facts(s).signal).toBe(false);
+    // With a row type that may carry cost as well it is still a WARN.
+    expect(CC.doctorRow(K.summarize([...tail, { type: 'brand-new-row' }])).status).toBe('WARN');
   });
 
   it('a synthetic API error turn without usage is no missing usage', () => {

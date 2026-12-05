@@ -83,12 +83,13 @@ const QUIET_TYPES = Object.freeze([
  *   custom-title  the title a user gives the session; agent-name  the name of the agent the session runs as
  *   pr-link       the pull request linked to the session (2.1.332+, GitHub #4): assumed from the name, not seen in a
  *                 transcript here, so it stays named instead of quiet until its shape is confirmed
+ *   attachment    context Claude Code adds to a turn (2.1.332+): its queued_command form carries a background task's
+ *                 usage summary, which the queue already counts from that subagent's own transcript (would double count)
+ *   cost-state    a session total (totalCostUSD, modelUsage per model, 2.1.337): the queue counts cost from each
+ *                 assistant turn's usage, so reading this total would double count
  * lib/clientCanary.js shows them as INFO instead of WARN, and the Checks card leaves them out.
- * Not here on purpose: attachment (its queued_command form carries a background task's usage: totalTokens, toolUses,
- * durationMs) and cost-state (a session total with totalCostUSD and modelUsage per model). Both can carry usage or
- * cost, so they stay a finding until the queue decides what to do with them.
  */
-const COST_FREE_TYPES = Object.freeze(['custom-title', 'agent-name', 'pr-link']);
+const COST_FREE_TYPES = Object.freeze(['custom-title', 'agent-name', 'pr-link', 'attachment', 'cost-state']);
 
 /** Is the only signal row types that carry no cost? (No turns without usage, no unknown API errors.) */
 function costFreeOnly(s) {
