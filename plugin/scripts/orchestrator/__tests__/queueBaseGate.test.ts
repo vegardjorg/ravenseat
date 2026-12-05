@@ -447,7 +447,8 @@ describe('queue.mjs merge with the base gate', () => {
     const t0 = Date.now();
     const r = spawnSync(process.execPath, [GATES, '--quick', '--timeout-sec', '2'], { cwd: p.repo, encoding: 'utf8', env: p.env });
     expect(r.status).toBe(1);
-    expect(r.stdout).toContain('RED');
+    // GT-1: a gate stopped at the time budget says TIMEOUT, not RED; it is still not green (exit 1).
+    expect(r.stdout).toContain('TIMEOUT');
     expect(Date.now() - t0).toBeLessThan(15000);
     const row = JSON.parse(fs.readFileSync(path.join(p.folder, 'times.jsonl'), 'utf8').trim().split(/\r?\n/).at(-1) as string);
     expect(row).toMatchObject({ event: 'gate', ok: false, timed_out: true, sha: p.tip(), clean: true });

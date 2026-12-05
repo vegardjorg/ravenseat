@@ -193,7 +193,8 @@ describe('the top: the markup in the top', () => {
     expect(html).not.toMatch(/id="(help|theme)"/);
     expect(js).not.toMatch(/\$\('(help|theme)'\)/);
     // They live in the gear now: the help button above the settings tabs, the theme choice in the Board tab (B8).
-    expect(js).toMatch(/helpSection\(\),\s*registryHead\(d\),\s*settingsTabs\(now\)/);
+    // SU-1: "Show only what I changed" (changedList) is the alternative to the tabs, right after the head.
+    expect(js).toMatch(/helpSection\(\),\s*registryHead\(d\),[\s\S]{0,200}?settingsTabs\(now\)/);
     expect(js).toMatch(/theme: \{ draw: \(\) => themeSection\(\) \}/);
   });
 

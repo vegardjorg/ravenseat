@@ -59,7 +59,8 @@ describe("Ravenseat's own instructions stay within a budget", () => {
     expect(sum).toBeLessThan(6500);
   });
 
-  it("the common track text (in every track's prompt) is under 15,000 chars", () => {
-    expect(letters(path.join(__dirname, '__snapshots__', 'claudeDispatch', 'queue-common.md'))).toBeLessThan(15000);
+  it("the common track text (in every track's prompt) is under 15,500 chars", () => {
+    // 05.12: 15,000 -> 15,500 for TC-1's "Tools here" block (about 430 chars), which stops agents asking for packages.
+    expect(letters(path.join(__dirname, '__snapshots__', 'claudeDispatch', 'queue-common.md'))).toBeLessThan(15500);
   });
 });
