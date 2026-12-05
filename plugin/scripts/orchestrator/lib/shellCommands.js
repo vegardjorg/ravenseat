@@ -1275,6 +1275,7 @@ module.exports = {
   ENCODED_FLAG,
   commandList,
   withoutComments,
+  orchestratorScripts,
   fullyRead,
   gitInvocation,
   isGitPush,

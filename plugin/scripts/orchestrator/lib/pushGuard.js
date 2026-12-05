@@ -958,6 +958,17 @@ const QUEUE_SHAPED = new RegExp(
   'i',
 );
 const queueShaped = (command) => QUEUE_SHAPED.test(command);
+/**
+ * gh1 item 2: any orchestrator script the reading takes for a queue call (lib/shellCommands.js queueCall:
+ * `node …/gates.mjs`, `./prepare-track.mjs` …), not only the CLI and queue.mjs/merge-track.mjs of QUEUE_SHAPED, so
+ * queueCallUnread reads `gates.mjs ('--allow-gu'+'ard')` word for word too. Built once from the script folder.
+ */
+let SCRIPT_SHAPED = null;
+const scriptShaped = () =>
+  (SCRIPT_SHAPED ??= new RegExp(
+    `(^|[\\s"'\`(;&|\\\\/])(?:${[...SC.orchestratorScripts()].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\.mjs\\b`,
+    'i',
+  ));
 
 /**
  * fr678 fix round 2: the segments of a line, split on ; & | and newlines outside quotes (not on brackets, as
@@ -1015,7 +1026,7 @@ function queueCallUnread(command) {
   for (const v of views)
     for (const escapes of [true, false])
       for (const seg of plainSegments(v, escapes)) {
-        if (!QUEUE_SHAPED.test(seg.raw)) continue;
+        if (!QUEUE_SHAPED.test(seg.raw) && !scriptShaped().test(seg.raw)) continue;
         const hit = /--%|\$\(|@\(|[()$`{}]/.exec(seg.bare);
         if (hit) return hit[0];
       }

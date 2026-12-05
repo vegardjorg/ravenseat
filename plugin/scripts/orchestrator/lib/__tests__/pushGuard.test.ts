@@ -1692,4 +1692,16 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     const a = assess(`${R} merge T-1`, { ...STD, ...TRACK });
     for (const w of ['settings [--json]', 'stats', 'doctor (no --fix)', 'setup --dry']) expect(a?.reason).toContain(w);
   });
+  it('gh1 item 2: every orchestrator script the reading takes for a queue call is read word for word', () => {
+    const PSX = { ...TRACK, tool: 'PowerShell' };
+    for (const c of [
+      `node /c/r/plugin/scripts/orchestrator/gates.mjs ${pieces('--allow-guard')}`,
+      `node /c/r/gates.mjs --quick ${DL}(${q('--force')})`,
+      `./prepare-track.mjs T-1 ${pieces('--force')}`,
+      `node /c/r/push-check.mjs ${BT}(x)`,
+    ])
+      for (const ctx of [TRACK, PSX, RELAXED]) expect(answer(c, ctx) ?? 'allowed', c).toBe('deny queue-command');
+    for (const c of [`node /c/r/plugin/scripts/orchestrator/gates.mjs --quick`, `node /c/r/gates.mjs --precheck ${q('(x)')}`])
+      expect(answer(c), c).toBeNull();
+  });
 });
