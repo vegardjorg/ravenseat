@@ -696,6 +696,39 @@ describe('queue.mjs batch (against a copy of the queue)', () => {
     expect(fresh?.mission?.replace(/\\/g, '/')).toBe(missionPath('VA-S1').replace(/\\/g, '/'));
   });
 
+  it('batch pack and the prompt build copy an escaped \\u202E as text, byte for byte (FEEDBACK #77)', () => {
+    // The escape is six ASCII characters (backslash, u, 2, 0, 2, E); the character itself is built at run time.
+    const ESC = '\\' + 'u202E';
+    const RLO = String.fromCodePoint(0x202e);
+    writeFileSync(join(folder, 'source', 'VA-1.md'), `# VA-1\n\nA bidi override (${ESC}) gives a clean message.\n`);
+    const q = readQueue();
+    // VA-2's mission is text in the queue file: JSON keeps the backslash as \\ in the file.
+    q.tasks.find((o) => o.id === 'VA-2')!.mission = `Strip ${ESC} and \\u0007 from the text.\nSecond line.`;
+    writeFileSync(join(folder, 'queue.json'), JSON.stringify(q));
+    const r = run(['batch', 'pack', 'VA-1', 'VA-2', '--id', 'VA-S1']);
+    expect(r.code, r.error).toBe(0);
+    const text = readFileSync(missionPath('VA-S1'), 'utf8');
+    expect(text).toContain(`A bidi override (${ESC}) gives a clean message.`);
+    expect(text).toContain(`Strip ${ESC} and \\u0007 from the text.`);
+    expect(text).not.toContain(RLO);
+    // The prompt build (make-mission.mjs) copies the track block the same way.
+    const MAKE_MISSION = join(__dirname, '..', '..', 'make-mission.mjs');
+    const common = join(folder, 'common.md');
+    writeFileSync(common, '## SHARED PROTOCOL\n\nTrack __TRACK__.\n');
+    const track = join(folder, 'track.md');
+    writeFileSync(track, ['=====VA-S1=====', 'TITLE: TRACK VA-S1 (packed)', '', '## TRACK VA-S1', '', text].join('\n'));
+    execFileSync(process.execPath, [MAKE_MISSION, '--common', common, '--track', track, '--head', 'abc1234'], {
+      env: { ...process.env, QUEUE_ROOT: folder, QUEUE_CONFIG: join(folder, 'no-config.json') },
+      cwd: folder,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const prompt = readFileSync(join(folder, 'prompt-VA-S1.md'), 'utf8');
+    expect(prompt).toContain(`A bidi override (${ESC}) gives a clean message.`);
+    expect(prompt).toContain(`Strip ${ESC} and \\u0007 from the text.`);
+    expect(prompt).not.toContain(RLO);
+  });
+
   it('batch pack is all or nothing: an error leaves the queue file untouched and no mission file', () => {
     const snapshot = readFileSync(join(folder, 'queue.json'), 'utf8');
     const r = run(['batch', 'pack', 'VA-1', 'VA-4', '--id', 'VA-S1']);
