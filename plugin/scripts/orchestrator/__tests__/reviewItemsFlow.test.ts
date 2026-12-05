@@ -471,6 +471,32 @@ describe('a fix in another file (IN-10c #2)', () => {
   });
 });
 
+describe('a fix outside git (FB-1 #72)', () => {
+  it('--done "<what>" closes the item as fixed without a commit, with who and what in the item and the finding log', () => {
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    p.reviewer('rev1', 'reviewer', REVIEW, after(p.find().review_at, 1));
+    expect(p.run(['review-item', 'A']).code).toBe(0);
+    // No text: refused, nothing closed.
+    const empty = p.run(['review-item', 'A', 'reviewer#1:M1', '--done', '']);
+    expect(empty.code).not.toBe(0);
+    expect(empty.all).toMatch(/--done needs/);
+    // With another way to close: refused.
+    expect(p.run(['review-item', 'A', 'reviewer#1:M1', '--done', 'x', '--reject', 'wont-fix']).code).not.toBe(0);
+    const ok = p.run(['review-item', 'A', 'reviewer#1:M1', '--done', 'the alert rule was set in the dashboard', '--by', 'owner']);
+    expect(ok.code, ok.all).toBe(0);
+    expect(ok.out).toContain('reviewer#1:M1 closed: fixed outside-git (the alert rule was set in the dashboard)');
+    const x = p.find().review_items?.find((y) => y.key === 'reviewer#1:M1');
+    expect(x?.disposition).toEqual({ kind: 'fixed', ref: 'outside-git', note: 'the alert rule was set in the dashboard' });
+    expect(x?.by).toBe('owner');
+    const rows = p.findingRows();
+    expect(rows.at(-1)?.disposition).toEqual(x?.disposition);
+    const log = JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8')).changelog ?? [];
+    expect(log.some((e: { action?: string; by?: string }) => e.action === 'review-item' && e.by === 'owner')).toBe(true);
+  });
+});
+
 describe('the follow-up task owns the files of its items (IN-10b #48)', () => {
   it('items from a second track add their files to the open rest task; a file another active task owns is named, not added', () => {
     const p = project();

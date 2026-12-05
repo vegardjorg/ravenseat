@@ -5,6 +5,7 @@
 //   ravenseat review-item <task> [--json]                                 the items, open first, with the commands
 //   ravenseat review-item <task> <item> --commit <sha>                    fixed in a commit on the base branch
 //                                       [--fixed-elsewhere "<why>"]      ... that fixed it in another file (IN-10c #2)
+//   ravenseat review-item <task> <item> --done "<what>"                   fixed outside git (a dashboard, a setting): FB-1 #72
 //   ravenseat review-item <task> <item> --task <id>                       placed in another (unfinished) task
 //   ravenseat review-item <task> <item> --batch                           placed in the review-rest batch task
 //   ravenseat review-item <task> <item> --reject <code> --note "<why>"    rejected: false-positive, pre-existing,
@@ -62,7 +63,7 @@ const FLOG = require('./lib/findingLog.js');
 const LM = require('./lib/liteMode.js');
 
 const USE =
-  'review-item <task> [--json] | review-item <task> <item> --commit <sha> [--fixed-elsewhere "<why>"] | --task <id> | --batch | ' +
+  'review-item <task> [--json] | review-item <task> <item> --commit <sha> [--fixed-elsewhere "<why>"] | --done "<what>" | --task <id> | --batch | ' +
   '--reject <false-positive|pre-existing|duplicate|wont-fix> --note "<one sentence>" [--by "..."] | review-item <task> --defer-all-L | ' +
   'review-item <task> --round <n> --commit <sha> | review-item <task> --map "<item>=<task|batch|fixed:sha>,..."';
 
@@ -351,10 +352,19 @@ function after(id) {
   if (undoHint()) console.log(undoHint());
 }
 
-/** `ravenseat review-item <task> <item> --commit|--task|--batch|--reject`. */
+/**
+ * The ref of an item fixed outside git (FB-1 #72): a fix in a dashboard, a hosted setting or a ticket has no commit, and
+ * the only way out was --reject, which logged a real fix as rejected. `--done "<what>"` closes it as fixed with this ref
+ * and the text as the note, so who (--by) and what are on the item, in the changelog (undo takes it back) and in the
+ * finding log, like every other close. Friction: none (no stop, no tokens); it removes a wrong rejection. No setting: an
+ * explicit command with a required text; a track worktree is refused as for every close.
+ */
+const OUTSIDE_GIT = 'outside-git';
+
+/** `ravenseat review-item <task> <item> --commit|--done|--task|--batch|--reject`. */
 function close(id, ref) {
-  const ways = ['--commit', '--task', '--batch', '--reject'].filter((f) => a.includes(f));
-  if (ways.length !== 1) die(`Give exactly one of --commit <sha>, --task <id>, --batch and --reject <code>. ${USE}`);
+  const ways = ['--commit', '--done', '--task', '--batch', '--reject'].filter((f) => a.includes(f));
+  if (ways.length !== 1) die(`Give exactly one of --commit <sha>, --done "<what>", --task <id>, --batch and --reject <code>. ${USE}`);
   const o0 = read().tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
   const found = RI.findItem(o0, ref);
   if (found.error) die(`Not closed: ${found.error}.`);
@@ -363,6 +373,7 @@ function close(id, ref) {
     die(`Not closed: ${id} ${x0.key} is already closed (${x0.disposition?.kind} ${x0.disposition?.ref}).`);
   const kind = {
     '--commit': 'fixed',
+    '--done': 'fixed',
     '--task': 'task',
     '--batch': 'batch',
     '--reject': 'rejected',
@@ -377,7 +388,12 @@ function close(id, ref) {
   }
   let refValue = null;
   let note = val('--note');
-  if (kind === 'fixed') {
+  if (ways[0] === '--done') {
+    const what = String(val('--done') ?? '').trim();
+    if (!what || what.startsWith('--')) die(`Not closed: --done needs one sentence on what fixed it outside git: --done "<what>". ${USE}`);
+    refValue = OUTSIDE_GIT;
+    note = joinNotes(what, note);
+  } else if (kind === 'fixed') {
     const c = commitFor(o0, x0);
     refValue = c.full;
     note = joinNotes(c.note, note);
@@ -622,7 +638,7 @@ export function cmdReviewItem() {
   if (!id) die(USE);
   if (a.includes('--fixed-elsewhere') && !a.includes('--commit'))
     die(`--fixed-elsewhere "<one line why>" goes with --commit <sha>. ${USE}`);
-  const closing = ['--commit', '--task', '--batch', '--reject', '--defer-all-L', '--map'].some((f) => a.includes(f));
+  const closing = ['--commit', '--done', '--task', '--batch', '--reject', '--defer-all-L', '--map'].some((f) => a.includes(f));
   const branch = trackBranchHere();
   if (closing && branch)
     die(`A review item cannot be closed from inside a track worktree (branch ${branch}); the orchestrator closes it.`);
