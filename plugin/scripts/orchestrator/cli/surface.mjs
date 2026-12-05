@@ -1,7 +1,8 @@
 // =============================================================
 // cli/surface.mjs: `ravenseat surface`, the owner's view of what in git runs code against the accepted baseline
 // (lib/gitSurfaceBaseline.js, <dataFolder>/git-surface.json), and the way to accept a legitimate change.
-//   ravenseat surface                     prints whether it matches and each difference with where to look, changes nothing
+//   ravenseat surface                     prints whether it matches and each difference with where to look; changes nothing
+//                                         but a known default (lib/gitSurfaceBaseline.js KNOWN_DEFAULTS), with an INFO line
 //   ravenseat surface accept --by owner   accepts the current state; ravenseat receive, ravenseat merge and push-check go on again
 // Like the other owner overrides (cli/unlock.mjs): --by is owner or theBoard, it is refused from inside a track worktree
 // whatever --by says (a track can type --by owner too), and the push guard denies the whole command to queue agents (it

@@ -31,6 +31,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Setup and doctor count only the import line for the layout in use, so `@CLAUDE.queue.md` in a `.ravenseat/` project no longer passes as importing the rules (IN-5 review).**
 - **`setup --root .ravenseat --dry` on a new project names the `.ravenseat/` import line, as the real run writes (IN-5 review).**
 - **The mission header, `catalog show`/`check` and doctor's catalog row name the docs folder of the layout in use instead of a fixed `docs/queue/` (IN-5 review).**
+- **Git for Windows' own `diff.astextplain.textconv = astextplain` in the system config no longer stops push-check, receive or merge after a Git update: one INFO line and a time-log row, and it is taken into the baseline as `known-default` (doctor only compares); `core.editor` and hooks still stop (FR-13).** No setting: `gitSurface` warn/off stay the way to soften more.
+- **`queue.mjs push-check` (or another command only `ravenseat` runs) now says `"push-check" is a ravenseat command: run ravenseat push-check.` instead of suggesting the same word back; a suggestion is never the typed word (FR-12).**
 
 ### Hardened
 - **The push guard now asks the main session, and denies agents, when a push or override hides in a heredoc, here-string or pipe into node or python, a script file written and run on one line, a shell reading `/dev/stdin`, `|& sh`, `> >(sh)`, a nested `$( )`, .NET `Process::Start`, a typographic quote, a `%VAR%` word, a push alias or a run-time merge argument (PG3).**

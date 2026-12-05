@@ -1237,7 +1237,10 @@ if (command === 'init') {
     .readdirSync(HERE)
     .filter((f) => f.endsWith('.mjs') && !f.startsWith('hook-') && f !== 'ravenseat.mjs')
     .map((f) => f.slice(0, -'.mjs'.length));
-  die(require('./lib/cliHelp.js').unknownCommandMessage(command, require('./lib/cliHelp.js').knownCommands(scripts), CLI), 1);
+  // A word only ravenseat.mjs runs (push-check, board, ...) is named as such instead of "Did you mean" itself (FR-12).
+  const HELP = require('./lib/cliHelp.js');
+  const ravenseatOnly = [...scripts, ...Object.keys(HELP.ALIASES)].filter((s) => s !== 'queue');
+  die(HELP.unknownCommandMessage(command, HELP.knownCommands(scripts), CLI, { scripts: ravenseatOnly }), 1);
 } else {
   die(
     'Use: ravenseat <init|add|approve|ask|show|next|start|set|edit|resolve|resolutions|question|limit|state|trackFile|' +
