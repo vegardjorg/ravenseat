@@ -20,6 +20,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Hardened
 - **A mission or prompt with a hidden bidi or control character gets one WARNING line naming the task and code point at `add`, `batch pack`, fill and resume; pack and the prompt build are locked to copy the text byte for byte (#77).**
 - **The doctor `canary` row, the crashed-check row and the Checks card no longer say "report ... at <url>": they tell the owner to open the issues page themselves with a ready line to paste (version and row types, no content), and say Claude does not post it; a test locks it (GitHub #4).**
+- **CLAUDE.queue.md has one rule for every session: no issue, comment, PR, gist or release on any GitHub repo unless the owner asked for that post in this session, and a doctor row or hint is not the owner; the track mission says "post on GitHub" beside never push (GitHub #4).**
 
 ## 0.22.0 (2026-12-05)
 

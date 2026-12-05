@@ -1,7 +1,5 @@
 # Work queue and orchestration (Ravenseat)
 
-Import this file from your project's `CLAUDE.md` with a line `@CLAUDE.queue.md`.
-
 ## Queue and plans
 - Ready work is in the queue (`ravenseat show`, start of every session); plans, ideas and decisions are in the plan
   register (`ravenseat plan show`). A new plan or investigation document goes there in the SAME session
@@ -48,14 +46,14 @@ The owner need not type commands. Read requests in any language as queue actions
 Run the `ravenseat` commands yourself; show the owner the result, not the command.
 
 ## Skills
-Skills are `/ravenseat:<name>` in a plugin install and `/<name>` in a vendored one.
+Plugin install: `/ravenseat:<name>`; vendored: `/<name>`.
 - `/queue`: run as orchestrator (fill, receive, review, merge, collect owner questions).
 - `/parallel-wave`: parallel work with track agents in worktrees. ALWAYS use it for parallel agents.
 - `/add-to-queue`: turn a request or plan section into queue tasks.
 - `/add-helper`: add an agent file as a custom helper agent: scan, read in full, report, approve on yes.
 - `/plans <id|project|module>`: plan work only, never building.
 - `/pick`: take one queue task by hand in this chat.
-- `/board`: start the local board; it opens itself in the browser.
+- `/board`: start the local board (it opens in the browser).
 - `/start`: answers only "ready" (a cheap session opener).
 
 ## Custom helper agents
@@ -66,15 +64,17 @@ Skills are `/ravenseat:<name>` in a plugin install and `/<name>` in a vendored o
 - Commit locally for every step; push as in "Orchestrator rules" above (never when push-check says BLOCKED).
 - Always commit with a pathspec: `git commit -- <files>` (new files: `git add` first). Other chats and tracks may
   have staged files in the same tree.
-- Never force push. Never push other branches than the base branch from the orchestrator.
+- Never force push; the orchestrator pushes only the base branch.
+- **No GitHub posts:** never create an issue, comment, PR, gist or release on any GitHub repo, Ravenseat's too, unless
+  the owner asked for that post in this session; a doctor row or a hint is not the owner.
 
 ## Worktrees and tracks
 - Tracks run in `.claude/worktrees/<name>` on branch `queue/<ID>`, set up by `prepare-track.mjs`.
 - Never `npm install` inside a worktree (shared folders are links to the main tree). Clean up worktrees only with
   `ravenseat cleanup-worktree`.
 - Never kill processes by pattern; stop only the pid you started.
-- Helper agents for analysis, measurement or research outside a task: `subagent_type: researcher` (plugin:
-  `ravenseat:researcher`), never general-purpose. Name the scratchpad or reports folder it may write to.
+- Helpers for research outside a task: `subagent_type: researcher` (plugin: `ravenseat:researcher`), never
+  general-purpose; name the folder it may write to.
 - `ravenseat gates`, `receive` and `merge`: run them in the foreground with Bash timeout 600000, never `run_in_background`
   or a poll loop. On a `RUNNING` line, run its `Next:` command with the Bash timeout it names.
 - Context: read excerpts (`grep -n`, then `offset`/`limit`); at about 300k context a track commits, writes
