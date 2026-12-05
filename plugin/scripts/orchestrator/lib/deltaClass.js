@@ -66,17 +66,26 @@ function parseNameStatus(text) {
   return rows;
 }
 
-/** The added lines per file of a unified diff ({ path: [lines] }), from the `+++ b/<path>` headers. */
+/**
+ * The added lines per file of a unified diff ({ path: [lines] }). A `+++ b/<path>` line names the file only in a file's
+ * header (after `diff --git` and its `---` line, before the first hunk): an added line whose text starts with "++ b/"
+ * shows as `+++ b/...` too, and must stay an added line of the file it is in (r1 #2).
+ */
 function addedLines(diff) {
   const out = new Map();
   let file = null;
+  let state = 'none';
   for (const line of String(diff ?? '').split(/\r?\n/)) {
-    if (line.startsWith('diff --git ')) file = null;
-    else if (line.startsWith('+++ ')) {
+    if (line.startsWith('diff --git ')) {
+      file = null;
+      state = 'header';
+    } else if (state === 'header' && line.startsWith('--- ')) state = 'minus';
+    else if (state === 'minus' && line.startsWith('+++ ')) {
       const p = line.slice(4).trim();
       file = p.startsWith('b/') ? p.slice(2) : null;
       if (file && !out.has(file)) out.set(file, []);
-    } else if (file && line.startsWith('+')) out.get(file).push(line.slice(1));
+      state = 'body';
+    } else if (state === 'body' && file && line.startsWith('+')) out.get(file).push(line.slice(1));
   }
   return out;
 }

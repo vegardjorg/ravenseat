@@ -87,6 +87,15 @@ describe('always full', () => {
     expect(DC.classify({ nameStatus: ns(`M\t${T}`), diff: removed }).kind).toBe('delta');
     expect(DC.classify({ nameStatus: ns('M\tdocs/a.md'), diff: diffOf('docs/a.md', [call('it', 'only')]) }).kind).toBe('delta');
   });
+  it('an added line that looks like a file header does not move later lines to another file (r1 #2)', () => {
+    // The added text "++ b/x" shows as "+++ b/x" in the diff: only the header right after "diff --git" and "---" names a file.
+    const c = DC.classify({ nameStatus: ns(`M\t${T}`), diff: diffOf(T, ['++ b/other.test.ts', call('it', 'only')]) });
+    expect(c.kind).toBe('full');
+    expect(c.reasons.join(';')).toMatch(/only/);
+    const lines = DC.addedLines(diffOf(T, ['++ b/other.test.ts', 'x();']));
+    expect([...lines.keys()]).toEqual([T]);
+    expect(lines.get(T)).toEqual(['++ b/other.test.ts', 'x();']);
+  });
   it('a test change whose diff cannot be read', () => {
     expect(full(`M\t${T}`, null)).toMatch(/diff/);
   });
