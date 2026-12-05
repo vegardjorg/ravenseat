@@ -105,6 +105,16 @@ describe('a track question that was not registered', () => {
     expect(x.context.join(' ')).toMatch(/Not filled in by the agent/);
   });
 
+  it('never recommends "Answer, and prepare a new round" for a free-text question: it says there is no recommendation', () => {
+    const x = DEC.fromInbox({ stuck: [stuck({ unfilled: 1, registered: [] })] })[0];
+    expect(x.recommendation).toBeNull();
+    expect(x.noRecommendation).toBe('the track did not register this question');
+    expect(x.options.some((o: any) => o.recommended)).toBe(false);
+    // A track question with every question registered keeps its recommended answer action.
+    const ok = DEC.fromInbox({ stuck: [stuck({ unfilled: 0, registered: ['Q-1'] })] })[0];
+    expect(ok.recommendation).toBe('Answer, and prepare a new round');
+  });
+
   it('names the questions the track did register, and is not marked when every question is registered', () => {
     const x = DEC.fromInbox({ stuck: [stuck({ unfilled: 0, registered: ['Q-1', 'Q-2'] })] })[0];
     expect(x.notFilled).toBe(false);

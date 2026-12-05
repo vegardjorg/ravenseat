@@ -69,7 +69,8 @@ export function receiveIntake() {
   /** The card in ravenseat decide. The report's path goes with it, since the note holds only the start of the question. */
   // Section 6.3 of plans/autonomi-nivaa-utredning.md: ownerQuestions=<n> against the questions the track registered with
   // `ravenseat question`. What is beyond them was free text, so the card is marked "Not filled in by the agent" and one
-  // NOTE line is printed. Never a refusal: the question still reaches the owner, only without its card fields.
+  // NOTE line is printed. A complete delivery never gets here with free text while receiveChecks.unregisteredQuestions
+  // is on (receiveChecks.mjs unregisteredQuestionStop sends it back first); this is the no-commit, PARTIAL and off path.
   const openQuestion = (queue, o, asked, file) => {
     const reg = L.registeredQuestions(queue, o.id, asked.count);
     const note = L.registeredQuestionNote(o.id, reg, CLI);

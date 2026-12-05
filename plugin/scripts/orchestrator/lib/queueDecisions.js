@@ -457,10 +457,13 @@
     ];
     const options = [
       ...(asks
-        ? [{ label: 'Answer, and prepare a new round', recommended: true, needsText: 'Your answer to the track', action: { type: 'track-answer', id: h.id, text: null } }]
+        ? [{ label: 'Answer, and prepare a new round', recommended: !unfilled, needsText: 'Your answer to the track', action: { type: 'track-answer', id: h.id, text: null } }]
         : []),
       { label: 'Seen', recommended: !asks, action: { type: 'keep', id: h.id } },
     ];
+    // Audit gap 1: a free-text question has no advice from the track, and "Answer, and prepare a new round" is an
+    // action, not a recommendation. The card says so with oq1's reason line instead.
+    const noAdvice = unfilled ? 'the track did not register this question' : null;
     return {
       key: `unstick:${h.id}`,
       verb: 'unstick',
@@ -472,7 +475,8 @@
       title: h.title || h.id,
       text: null,
       context: [h.stop.note, ...asked, h.stop.file ? `The whole text: ${h.stop.file}` : null, stop.next(h.id)].filter(Boolean),
-      recommendation: options[0].label,
+      recommendation: noAdvice ? null : options[0].label,
+      noRecommendation: noAdvice,
       impact: taskImpact(0, h),
       options,
       free: null,

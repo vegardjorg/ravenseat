@@ -2,8 +2,9 @@
 // queueQuestionRegistered.test.ts: receive compares the track's `ownerQuestions=<n>` with the questions the track
 // registered with `ravenseat question` (section 6.3 of plans/autonomi-nivaa-utredning.md).
 //
-// Why: a question written as free text in the report has no category, context or consequence, so the owner must see
-// that the agent did not fill it in. Receive never refuses for this: the card is marked, and the merge goes on.
+// Why: a question written as free text in the report has no category, context or consequence, so the owner would get
+// a card with no advice. Receive stops before review and sends the delivery back as a fix round with the exact
+// `ravenseat question` command (audit gap 1, receiveChecks.unregisteredQuestions); off, the card is marked as before.
 // =============================================================
 import { afterAll, describe, it, expect } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -48,6 +49,15 @@ describe('registeredQuestions', () => {
     expect(L.registeredQuestionNote('T-1', { registered: [], unfilled: 2 }, 'ravenseat')).toContain('asked 2 owner questions as free text');
     expect(L.registeredQuestionNote('T-1', { registered: ['Q-A'], unfilled: 0 }, 'ravenseat')).toBeNull();
   });
+
+  it('the stop line names the track, how many are missing and the exact command with every card field', () => {
+    const line = L.registeredQuestionNote('T-1', { registered: ['Q-A'], unfilled: 2 }, 'ravenseat', { stop: true });
+    expect(line).not.toContain('\n');
+    expect(line).toMatch(/^STOP: T-1 said it asked 3 owner questions but registered 1 \(2 missing\)/);
+    for (const f of ['ravenseat question <id>', '--text', '--category', '--context', '--if-yes', '--if-no', '--recommendation', '--choice'])
+      expect(line).toContain(f);
+    expect(L.registeredQuestionNote('T-1', { registered: [], unfilled: 0 }, 'ravenseat', { stop: true })).toBeNull();
+  });
 });
 
 // ---- receive: the NOTE line and the marked card ------------------------------------------------------------------
@@ -61,7 +71,7 @@ afterAll(() => {
 
 describe('queue.mjs receive with owner questions', () => {
   /** Task A on queue/A with one commit; the report says ownerQuestions=<asked>; `question` is the queue's question map. */
-  const setup = (asked: number, question: object) => {
+  const setup = (asked: number, question: object, config: object | null = null) => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-qreg-'));
     temporary.push(folder);
     const repo = path.join(folder, 'repo');
@@ -98,6 +108,7 @@ describe('queue.mjs receive with owner questions', () => {
       scratchpad: scratch,
     };
     fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ created: task.started, limits: {}, next_migr: 3600, resolved: [], tasks: [task], question }));
+    if (config) fs.writeFileSync(path.join(folder, 'queue.config.json'), JSON.stringify(config));
     fs.mkdirSync(path.join(scratch, 'A'), { recursive: true });
     fs.writeFileSync(
       path.join(scratch, 'A', 'track-result.md'),
@@ -118,12 +129,33 @@ describe('queue.mjs receive with owner questions', () => {
     const receive = () =>
       spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'receive', 'A'], { encoding: 'utf8', env, cwd: folder });
     const task0 = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks[0];
-    return { receive, task0 };
+    return { receive, task0, scratch };
   };
   const block = (t: any) => (t.blocks ?? []).find((b: any) => b.code === 'track-question' && !b.to);
 
-  it('a question in free text: one NOTE line, the card marked, and the delivery still goes to review', () => {
+  it('a question in free text: receive stops before review with one STOP line and sends the delivery back as a fix round', () => {
     const m = setup(1, {});
+    const r = m.receive();
+    expect(r.status).not.toBe(0);
+    const stop = r.stdout.split('\n').filter((l) => l.startsWith('STOP: A '));
+    expect(stop).toHaveLength(1);
+    expect(stop[0]).toContain('registered 0 (1 missing)');
+    expect(stop[0]).toContain('question <id> --text');
+    const t = m.task0();
+    expect(t.status).toBe('review');
+    expect(block(t)).toBeUndefined();
+    expect((t.blocks ?? []).find((b: any) => !b.to)).toMatchObject({ code: 'gate-red' });
+    expect(t.resumed).toMatchObject([{ round: 1, reason: 'fix' }]);
+    // The brief names the findings file, which carries the stop line and the free-text question to register.
+    const brief = fs.readFileSync(path.join(m.scratch, 'prompt-A-r1.md'), 'utf8');
+    const findings = path.join(m.scratch, 'findings-A-r1.md');
+    expect(brief).toContain(findings);
+    expect(fs.readFileSync(findings, 'utf8')).toContain('question <id> --text');
+    expect(fs.readFileSync(findings, 'utf8')).toContain('Should the export include archived rows?');
+  });
+
+  it('with receiveChecks.unregisteredQuestions off: one NOTE line, the card marked, and the delivery still goes to review', () => {
+    const m = setup(1, {}, { receiveChecks: { unregisteredQuestions: false } });
     const r = m.receive();
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('NOTE: A asked 1 owner question as free text instead of registering it with');
@@ -143,8 +175,7 @@ describe('queue.mjs receive with owner questions', () => {
   });
 
   it('no open owner question: no reminder line', () => {
-    const r = setup(0, {}).receive();
-    expect(r.status).toBe(0);
+    const r = setup(0, {}).receive();    expect(r.status).toBe(0);
     expect(r.stdout).not.toContain('waiting on you');
   });
 });
