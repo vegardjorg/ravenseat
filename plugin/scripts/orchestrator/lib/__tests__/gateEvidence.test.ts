@@ -231,7 +231,7 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
   const T = 'plugin/x/__tests__/a.test.ts';
   const full = (x: Record<string, unknown> = {}) => e({ kind: 'full', sha: A, gates: ['npm test'], setupHash: S, ...x });
   const delta = (x: Record<string, unknown> = {}) =>
-    e({ kind: 'delta', sha: B, base: A, gates: cfg.gates.quick, setupHash: S, testsSeen: 3, cleanAfter: true, ...x });
+    e({ kind: 'delta', sha: B, base: A, gates: cfg.gates.quick, setupHash: S, testsSeen: 3, cleanAfter: true, ranFiles: [T], ...x });
   /** git with an A..B change of `rows` (name-status lines), A an ancestor of B unless `ancestor` is false. */
   const head = `diff --git a/${T} b/${T}\n--- a/${T}\n+++ b/${T}\n`;
   const M = 'c'.repeat(40);
@@ -324,6 +324,19 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
     expect(other).toMatchObject({ verdict: 'missing' });
     expect(other.why).toMatch(/not every failing test file changed since \(x\/b\.test\.ts\)/);
     expect(proof([full({ exit: 1 }), delta()], git).why).toMatch(/recorded no failing test files/);
+  });
+
+  it('dp1 r2 #3: the delta run must show it ran every changed test (and so every failing file of a red base)', () => {
+    expect(delta({ ranFiles: [T, 'x/b.test.ts'] })).toMatchObject({ ran_files: [T, 'x/b.test.ts'] });
+    const git = gitWith([`M\t${T}`, 'M\tREADME.md']);
+    for (const base of [full(), full({ exit: 1, failingFiles: [T] })]) {
+      expect(proof([base, delta()], git)).toMatchObject({ verdict: 'green', proof: 'delta' });
+      for (const ranFiles of [[], ['x/other.test.ts'], null]) {
+        const r = proof([base, delta({ ranFiles })], git);
+        expect(r.verdict, JSON.stringify(ranFiles)).toBe('missing');
+        expect(r.why).toMatch(new RegExp(`did not show that it ran .*${T.replace(/[./]/g, '.')}`));
+      }
+    }
   });
 
   it('off (gates.deltaProof false), without git, a red full run on the tip, and gates off: as before', () => {

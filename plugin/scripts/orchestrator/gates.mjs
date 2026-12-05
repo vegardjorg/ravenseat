@@ -1204,7 +1204,11 @@ const testsSeenOfRun = () => {
   }
   return ZT.runTestsSeen(testsByCommand, require('./lib/kickstart.js').noOpCommands([...testsByCommand.keys()], pkg));
 };
+// dp1 r2 #3: the test files each green command of a --delta run showed as passed (lib/deltaClass.js ranTestFiles).
+const ranByCommand = new Map();
+const ranFilesOfRun = () => [...new Set([...ranByCommand.values()].flatMap((f) => f ?? []))];
 function noteZeroTests(command, output) {
+  if (mode === 'delta') ranByCommand.set(command, require('./lib/deltaClass.js').ranTestFiles(output));
   testsByCommand.set(command, ZT.testsSeen(output));
   const hit = ZT.detect(output);
   if (!hit || zeroTests.some((z) => z.command === command)) return;
@@ -1359,7 +1363,12 @@ releaseSlot();
 // Every gate command has exited: did one of them change what runs at the next git command (lib/gitExecSurface.js)?
 const surfaceChange = SURFACE.finish({ drift: WANT.wanted });
 const TESTS_SEEN = testsSeenOfRun();
-// --delta (DP-1): green only with more than 0 tests and the tree (untracked included) and HEAD as before the run.
+// --delta (DP-1): green only with more than 0 tests and the tree (untracked included) and HEAD as before the run, and
+// (dp1 r2 #3) with every changed test, so every failing file of a red base, among the files the run showed as passed.
+const unseenTests = () => {
+  const ran = ranFilesOfRun();
+  return DELTA ? [...new Set([...DELTA.cls.tests, ...(DELTA.red ?? [])])].filter((t) => !ran.includes(t)) : [];
+};
 const cleanAfter = mode === 'delta' ? STATUS_BEFORE != null && treeStatus() === STATUS_BEFORE && headNow().sha === START.sha : null;
 const deltaProblem =
   mode !== 'delta' || failedCount
@@ -1368,7 +1377,9 @@ const deltaProblem =
       ? 'the run changed the working tree (a test wrote into the repo) or moved HEAD, so the tests did not run on exactly this commit'
       : !(Number.isInteger(TESTS_SEEN) && TESTS_SEEN > 0)
         ? 'no tests ran (a delta proof needs at least one; the change has no test the quick gate picks)'
-        : null;
+        : unseenTests().length
+          ? `the quick gate did not show that it ran ${unseenTests().slice(0, 3).join(', ')} (a delta proof needs vitest's per-file lines for every changed test)`
+          : null;
 // Only now does this process (the orchestrator's side) record the evidence.
 const recorded = recordEvidence({
   kind: mode,
@@ -1384,7 +1395,9 @@ const recorded = recordEvidence({
   zeroTests,
   testsSeen: TESTS_SEEN,
   failingFiles: failingFilesOfRun(),
-  deltaFields: DELTA ? { base: DELTA.base, cleanAfter: cleanAfter === true, changed: [...DELTA.cls.tests, ...DELTA.cls.docs] } : null,
+  deltaFields: DELTA
+    ? { base: DELTA.base, cleanAfter: cleanAfter === true, changed: [...DELTA.cls.tests, ...DELTA.cls.docs], ranFiles: ranFilesOfRun() }
+    : null,
 });
 // The store or the git surface changed while the gate commands ran: the run is red whatever the gates said.
 // Nothing red but a command that ran nothing (NOT RUN): 4, never 0.

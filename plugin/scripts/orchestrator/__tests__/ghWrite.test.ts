@@ -239,7 +239,7 @@ describe('dp1 r1 #10: the checks on a pushed tip read the push proof, as push-ch
     const S = GE.setupHash(gates);
     const file = GE.storeFile(p.folder);
     GE.append(file, GE.entry({ kind: 'full', sha: A, clean: true, exit: 0, gates: gates.full, setupHash: S }));
-    GE.append(file, GE.entry({ kind: 'delta', sha: T, base: A, clean: true, cleanAfter: true, exit: 0, gates: gates.quick, testsSeen: 3, setupHash: S }));
+    GE.append(file, GE.entry({ kind: 'delta', sha: T, base: A, clean: true, cleanAfter: true, exit: 0, gates: gates.quick, testsSeen: 3, ranFiles: ['src/__tests__/a.test.ts'], setupHash: S }));
     p.writeQueue([done('A-1', A, { issue: { repo: 'acme/tool', number: 12 } })]);
     const r = p.rs(['issues', 'report']);
     expect(r.code, r.out).toBe(0);

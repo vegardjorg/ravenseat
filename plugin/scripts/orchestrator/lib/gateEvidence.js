@@ -71,8 +71,9 @@
 //   done entry (kind "done", doneEntry below): the done command's own evidence; the gate readers never count it.
 //   delta entry (kind "delta", DP-1, `gates.mjs --delta`): the quick gate commands run on the tip T against `base` A (the
 //   newest ancestor with a green full run, QUEUE_GATE_BASE=A, so test-changed runs the changed tests), with
-//   `clean_after` (the tree, untracked files included, and HEAD unchanged by the run), `tests_seen` and `changed` (the
-//   paths A..T). latest() and the quick/full readers never see it (their kinds), so it never stands in for a quick gate.
+//   `clean_after` (the tree, untracked files included, and HEAD unchanged by the run), `tests_seen`, `changed` (the
+//   paths A..T) and `ran_files` (dp1 r2 #3: the test files vitest showed as passed, which must hold every changed test
+//   and so every failing file of a red base). latest() and the quick/full readers never see it (their kinds), so it never stands in for a quick gate.
 //
 // The push proof (pushProof, DP-1, setting gates.deltaProof, default on): the push check and the push guard accept the
 // tip T when the full gate is green on T itself (as before), OR when all of these hold: the newest delta entry on T is
@@ -221,6 +222,9 @@ function entry(r) {
     e.base = r.base;
     e.clean_after = r.cleanAfter === true;
     e.changed = commandList(r.changed).slice(0, 100);
+    // dp1 r2 #3: the test files the run showed as passed (lib/deltaClass.js ranTestFiles); none past 1000, never cut.
+    const ran = commandList(r.ranFiles);
+    if (ran.length && ran.length <= 1000) e.ran_files = ran;
   }
   if (r.timedOut) e.timed_out = true;
   // Red, then green on a rerun on the same commit (lib/trackFlaky.js): only on a green entry.
@@ -630,6 +634,15 @@ function deltaCheck(entries, { sha, cfg, git }) {
       ok: false,
       ready: plan.base,
       why: `the delta run on ${at} ran against ${base.slice(0, 7)}, but the newest full gate run on an ancestor is at ${plan.base.slice(0, 7)}; run ravenseat gates --delta again`,
+    };
+  // dp1 r2 #3: the run must show it ran every changed test, and so every failing file of a red base (all of which
+  // changed, deltaPlan). A count alone ("3 passed") says nothing about which tests those were.
+  const ran = Array.isArray(d.ran_files) ? d.ran_files.map(String) : [];
+  const unseen = [...new Set([...plan.cls.tests, ...(plan.red ?? [])])].filter((t) => !ran.includes(t));
+  if (unseen.length)
+    return {
+      ok: false,
+      why: `the delta run on ${at} did not show that it ran ${unseen.slice(0, 3).join(', ')}${unseen.length > 3 ? ', ...' : ''} (it needs vitest's per-file lines for every changed test)`,
     };
   return { ok: true, base, tests: d.tests_seen, changed: { tests: plan.cls.tests, docs: plan.cls.docs }, red: plan.red };
 }

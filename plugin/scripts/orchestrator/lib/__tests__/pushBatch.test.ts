@@ -413,10 +413,24 @@ describe('push-check batch status', () => {
     expect(c.out).toContain('Verdict: READY (1 of 1 merged tasks).');
     expect(JSON.parse(p.pushCheck('--json').out).batch.full_gate).toBe('green');
   }, 60_000);
-  /** A project whose quick gate prints a vitest-like count (QUICK) and whose full gate is green; A = the full-green tip. */
+  /**
+   * dp1 r2 #3: a stand-in quick gate that reads the test files under src/__tests__ (fixtures aside) and prints vitest's
+   * per-file lines: FAIL for a file that still holds "stale", a check mark otherwise, then the summary (3 tests in all).
+   */
+  const RUN_TESTS = [
+    "import fs from 'node:fs';",
+    "const dir = 'src/__tests__';",
+    "const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.test.ts')).map((f) => `${dir}/${f}`) : [];",
+    "const bad = files.filter((f) => fs.readFileSync(f, 'utf8').includes('stale'));",
+    "for (const f of files) console.log(bad.includes(f) ? ` FAIL  ${f} > x` : ` \\u2713 ${f} (1 test) 1ms`);",
+    "if (bad.length) { console.log(` Test Files  ${bad.length} failed | ${files.length - bad.length} passed (${files.length})`); process.exit(1); }",
+    "console.log(` Test Files  ${files.length} passed (${files.length})`);",
+    "console.log('      Tests  3 passed (3)');",
+  ].join('\n') + '\n';
+  /** A project whose quick gate is RUN_TESTS (or QUICK) and whose full gate is green; A = the full-green tip. */
   function deltaProject(quick = 'node run-tests.mjs') {
     const p = project({ minTasks: 1 }, { extra: { gates: { quick: [quick], full: ['node -e "process.exit(0)"'] } } });
-    fs.writeFileSync(path.join(p.dir, 'run-tests.mjs'), "console.log(' Test Files  1 passed (1)');\nconsole.log('      Tests  3 passed (3)');\n");
+    fs.writeFileSync(path.join(p.dir, 'run-tests.mjs'), RUN_TESTS);
     p.g(['add', '--', 'run-tests.mjs']);
     p.g(['commit', '-q', '-m', 'the test runner']);
     p.queueMerge('A-1');
@@ -506,7 +520,7 @@ describe('push-check batch status', () => {
   it('dp1 r1 #8: a red full run records its failing test files; a delta that changed exactly those proves the tip', () => {
     const redProject = () => {
       const p = project({ minTasks: 1 }, { extra: { gates: { quick: ['node run-tests.mjs'], full: ['npm test'] } } });
-      fs.writeFileSync(path.join(p.dir, 'run-tests.mjs'), "console.log(' Test Files  1 passed (1)');\nconsole.log('      Tests  3 passed (3)');\n");
+      fs.writeFileSync(path.join(p.dir, 'run-tests.mjs'), RUN_TESTS);
       // dp1 r2 #2: failing files are recorded only for a plain vitest run, here `npm test` -> `vitest run`, with a stand-in
       // vitest in node_modules/.bin (ignored by git) that runs full.mjs.
       fs.writeFileSync(path.join(p.dir, 'package.json'), JSON.stringify({ name: 'x', private: true, scripts: { test: 'vitest run' } }));
@@ -546,6 +560,13 @@ describe('push-check batch status', () => {
     expect(d.stdout).toContain(`DELTA GREEN: ${words}`);
     expect(d.status).toBe(0);
     expect(p.pushCheck().out).toContain(`full gate by delta proof: ${words}`);
+    // dp1 r2 #3: the failing file changed but is still stale: the quick gate reads it and is red, so nothing is proven.
+    const s = redProject();
+    fs.writeFileSync(path.join(s.dir, 'src', '__tests__', 'a.test.ts'), 'stale again\n');
+    s.g(['commit', '-q', '-am', 'test: still stale']);
+    const still = s.gates(['--delta']);
+    expect(still.status).toBe(1);
+    expect(s.pushCheck().out).toContain('Verdict: BLOCKED (no green full gate recorded on');
     // The failing file did not change (another test did): not possible, with the file named.
     const q = redProject();
     q.commit('src/__tests__/b.test.ts', 'test: another one');
@@ -555,7 +576,7 @@ describe('push-check batch status', () => {
   }, 120_000);
   it('dp1 r1 #13: the quick gate of a delta run gets QUEUE_GATE_BASE = the proven base A', () => {
     const seen = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-base-')), 'base.txt').replace(/\\/g, '/');
-    const p = deltaProject(`node -e "require('fs').writeFileSync('${seen}', process.env.QUEUE_GATE_BASE || 'none'); console.log('      Tests  3 passed (3)')"`);
+    const p = deltaProject(`node -e "require('fs').writeFileSync('${seen}', process.env.QUEUE_GATE_BASE || 'none')" && node run-tests.mjs`);
     p.commit('src/__tests__/a.test.ts', 'test: a');
     const d = p.gates(['--delta']);
     expect(d.status, d.stdout).toBe(0);
@@ -573,6 +594,13 @@ describe('push-check batch status', () => {
     const r = none.gates(['--delta']);
     expect(r.status).toBe(1);
     expect(r.stdout).toMatch(/DELTA NOT PROVEN: no tests ran/);
+    // dp1 r2 #3: a fixed count that never names the changed test proves nothing.
+    const count = deltaProject(`node -e "console.log(' Test Files  1 passed (1)'); console.log('      Tests  3 passed (3)')"`);
+    count.commit('src/__tests__/a.test.ts', 'test: a');
+    const c = count.gates(['--delta']);
+    expect(c.status).toBe(1);
+    expect(c.stdout).toMatch(/DELTA NOT PROVEN: the quick gate did not show that it ran src\/__tests__\/a\.test\.ts/);
+    expect(count.pushCheck().out).toContain('Verdict: BLOCKED (no green full gate recorded on');
   }, 90_000);
   it('BLOCKED on a red base and on external commits; owner mode keeps the owner rule', () => {
     const p = project({ minTasks: 1 }, { red: true });

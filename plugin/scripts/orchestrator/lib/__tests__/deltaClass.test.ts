@@ -195,6 +195,16 @@ describe('failingTestFiles: the failing test files of a red vitest run, only whe
     expect(DC.bareVitest('npm test', { ...scripts, posttest: 'node check.mjs' })).toBe(false);
     expect(DC.bareVitest('npm test', null)).toBe(false);
   });
+  it('dp1 r2 #3: ranTestFiles, the passed test files of a green vitest run, when they account for its count', () => {
+    const esc = String.fromCharCode(27);
+    const ok = [` ${esc}[32m✓${esc}[39m lib/__tests__/a.test.ts (3 tests) 5ms`, ' √ scripts\\__tests__\\b.test.mjs (2 tests) 9ms', ' Test Files  2 passed (2)', '      Tests  5 passed (5)'];
+    expect(DC.ranTestFiles(ok.join('\n'))).toEqual(['lib/__tests__/a.test.ts', 'scripts/__tests__/b.test.mjs']);
+    // A count the lines do not reach, a red or skipped file, or no summary: null.
+    expect(DC.ranTestFiles([ok[0], ' Test Files  2 passed (2)'].join('\n'))).toBeNull();
+    expect(DC.ranTestFiles([ok[0], ' Test Files  1 failed | 1 passed (2)'].join('\n'))).toBeNull();
+    expect(DC.ranTestFiles(ok[0])).toBeNull();
+    expect(DC.ranTestFiles('      Tests  3 passed (3)')).toBeNull();
+  });
   it('dp1 r2 #6: a bail (the flag, the config, or a run cut short) gives no failing files', () => {
     expect(DC.bareVitest('vitest run --bail=1')).toBe(false);
     expect(DC.bareVitest('vitest run --bail 1')).toBe(false);

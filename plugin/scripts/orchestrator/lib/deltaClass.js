@@ -383,6 +383,29 @@ function bareVitest(command, scripts = null, depth = 0) {
   return !args.some((a) => /^--(coverage|typecheck|bail|reporter|silent|watch|ui)\b/.test(a));
 }
 
+/**
+ * dp1 r2 #3: the test files a green vitest run shows as passed (" ✓ path (n tests) 5ms", the check mark or √), once
+ * each. Null unless they account for the run: one "Test Files  n passed (n)" line with nothing failed or skipped, and n
+ * equal to the number of files. Recorded in a delta entry, so a delta proof shows which tests it really ran. Pure.
+ * @param {string} output
+ * @returns {string[] | null}
+ */
+function ranTestFiles(output) {
+  const text = String(output ?? '').replace(/\u001b\[[0-9;]*m/g, '');
+  const files = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*[✓√]\s+(?:\|[^|]*\|\s+)?(\S+\.test\.[cm]?[jt]sx?)\s+\(/.exec(line);
+    if (!m) continue;
+    const p = m[1].replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!files.includes(p)) files.push(p);
+  }
+  const counts = [...text.matchAll(/^\s*Test Files\s+(.*)$/gim)].map((m) => m[1].trim());
+  if (!files.length || counts.length !== 1) return null;
+  const all = /^(\d+) passed \((\d+)\)$/.exec(counts[0]);
+  if (!all || Number(all[1]) !== Number(all[2]) || Number(all[1]) !== files.length) return null;
+  return files;
+}
+
 /** dp1 r2 #6: whether a vitest config's text sets `bail` (a run then stops early and leaves failing files uncounted). */
 const configBails = (text) => /\bbail\s*:/.test(String(text ?? ''));
 
@@ -402,6 +425,7 @@ module.exports = {
   globRe,
   testConfig,
   failingTestFiles,
+  ranTestFiles,
   bareVitest,
   configBails,
   CONFIG_NAMES,
