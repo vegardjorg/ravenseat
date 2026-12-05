@@ -18,6 +18,9 @@
     "installer": "node scripts/install.mjs"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
+    "globals": "^17.15.0",
     "jsdom": "^26.1.0",
     "vitest": "3.2.4"
   }
