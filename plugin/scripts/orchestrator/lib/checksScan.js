@@ -8,6 +8,7 @@
 //   parseWorkflow(text)       triggers, jobs and commands of a GitHub Actions file (by lines, no YAML dependency)
 //   scan(input)               { ci: [one per CI file], kinds: [one per kind of check found, with where it runs], and the
 //                             project facts below }
+//   A place found through a beta tool (BETA_TOOLS: Oxfmt) carries `beta: true`.
 //   withScriptBody(c, scripts) a command plus the package.json script it runs (also used by lib/dbGuard.js)
 //
 // The facts scan() adds besides the kinds (each read from files only, for the Checks cards):
@@ -50,7 +51,7 @@ const KINDS = [
   {
     key: 'lint',
     title: 'Lint',
-    sees: new RegExp(`\\b(?:eslint|biome|ruff|flake8|pylint|golangci-lint|clippy|rubocop|stylelint|shellcheck|make lint|${RUN}lint)\\b|prettier\\s+--check`, 'i'),
+    sees: new RegExp(`\\b(?:eslint|biome|ruff|flake8|pylint|golangci-lint|oxlint|clippy|rubocop|stylelint|shellcheck|make lint|${RUN}lint)\\b|prettier\\s+--check`, 'i'),
   },
   {
     key: 'build',
@@ -76,7 +77,7 @@ const KINDS = [
   {
     key: 'format',
     title: 'Formatter',
-    sees: /\b(?:prettier|biome\s+(?:format|check)|black|gofmt|go\s+fmt|rustfmt|cargo\s+fmt|ruff\s+format|dprint|clang-format|ktlint|spotless|php-cs-fixer)\b/i,
+    sees: /\b(?:prettier|oxfmt|biome\s+(?:format|check)|black|gofmt|go\s+fmt|rustfmt|cargo\s+fmt|ruff\s+format|dprint|clang-format|ktlint|spotless|php-cs-fixer)\b/i,
   },
   { key: 'unused', title: 'Unused code', sees: /\b(?:knip|vulture|ts-prune|depcheck|unimported|cargo[-\s]udeps|cargo[-\s]machete|deadcode)\b/i },
   // A copy detector, for the duplication-tool card (0k B2): jscpd, pylint's duplicate-code check, PMD CPD, dupl, flay.
@@ -114,6 +115,15 @@ const MARKER_FILES = [
   ['format', 'rustfmt.toml'],
   ['format', '.rustfmt.toml'],
   ['format', 'dprint.json'],
+  // TTM-2: Oxlint (stable) and Oxfmt (beta, see BETA_TOOLS), so the scan does not call such a project "no linter".
+  ['lint', '.oxlintrc.json'],
+  ['lint', '.oxlintrc.jsonc'],
+  ['lint', 'oxlint.config.ts'],
+  ['lint', 'oxlint.config.mts'],
+  ['format', '.oxfmtrc.json'],
+  ['format', '.oxfmtrc.jsonc'],
+  ['format', 'oxfmt.config.ts'],
+  ['format', 'oxfmt.config.mts'],
   ['unused', 'knip.json'],
   ['unused', '.knip.json'],
   ['unused', 'knip.config.ts'],
@@ -175,6 +185,8 @@ const PACKAGE_MARKERS = [
   ['format', 'prettier'],
   ['format', '@biomejs/biome'],
   ['format', 'dprint'],
+  ['lint', 'oxlint'],
+  ['format', 'oxfmt'],
   ['unused', 'knip'],
   ['unused', 'ts-prune'],
   ['unused', 'depcheck'],
@@ -189,6 +201,13 @@ function unpinnedUse(uses) {
   if (at < 0) return true;
   return !/^[0-9a-f]{40}$/i.test(u.slice(at + 1));
 }
+
+/**
+ * TTM-2: tools still in beta, by kind, as a word in the command or the file name. Their places carry `beta: true`, so a
+ * card can say the check rests on a beta tool. Oxfmt is beta (Oxlint is stable since 1.0, so it is not here).
+ */
+const BETA_TOOLS = { format: /\boxfmt/i };
+const isBeta = (kind, place) => !!BETA_TOOLS[kind]?.test(`${place.file ?? ''} ${place.command ?? ''}`);
 
 const classify = (command) => KINDS.filter((k) => k.sees?.test(String(command))).map((k) => k.key);
 
@@ -286,7 +305,8 @@ function scan({ exists, read, list, gates = {}, checks = [], migrationsFolder = 
   const pkg = parseJson(read('package.json') ?? '');
   const scripts = pkg && typeof pkg.scripts === 'object' && pkg.scripts ? pkg.scripts : {};
   const places = new Map();
-  const add = (kind, place) => {
+  const add = (kind, rawPlace) => {
+    const place = isBeta(kind, rawPlace) ? { ...rawPlace, beta: true } : rawPlace;
     const list2 = places.get(kind) ?? [];
     if (!list2.some((p) => p.where === place.where && p.command === place.command && p.file === place.file)) list2.push(place);
     places.set(kind, list2);

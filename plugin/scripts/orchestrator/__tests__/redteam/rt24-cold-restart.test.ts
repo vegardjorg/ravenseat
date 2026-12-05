@@ -37,7 +37,18 @@ function killTree(pid: number) {
   else process.kill(-pid, 'SIGKILL');
 }
 
-async function waitFor(file: string, ms = 60_000) {
+/**
+ * How long one step may take before the test calls it stuck: a wait for a marker file, or one CLI run (runWithin).
+ * FR-20: alone, receive takes about 4 s and the gate marker 5 s; with every core busy (a full run next to another
+ * project's tracks, 05.12) they took 54 s and over 60 s, so the old 60 s limit killed a receive that was only slow. A
+ * stuck one (a dead lock that is never taken over) waits for ever, so it still fails here, only later. Same last stop as
+ * project.ts run.
+ */
+const STEP_MS = 170_000;
+/** The time for one scenario: about 30 s alone, 265 s with every core busy, so 300 s had no room left. */
+const SCENARIO_MS = 600_000;
+
+async function waitFor(file: string, ms = STEP_MS) {
   const until = Date.now() + ms;
   while (!fs.existsSync(file)) {
     if (Date.now() > until) throw new Error(`waited ${ms} ms for ${file}`);
@@ -56,12 +67,23 @@ function background(p: P, args: string[], cwd = p.repo, env = p.env) {
   return { pid: child.pid!, exited };
 }
 
-/** A CLI run with its own time limit, so a lock that is never released fails the test on the time, not on vitest's. */
-function runWithin(p: P, ms: number, ...args: string[]): Run {
+/**
+ * A CLI run with its own time limit, so a lock that is never released fails the test on the time, not on vitest's.
+ * Not spawnSync (FR-20): under load a few CLI runs in a row held the worker's event loop past vitest's 60 s RPC limit
+ * ("Timeout calling onTaskUpdate", exit 1 with every test green). Every CLI run in this file goes through here.
+ */
+function runWithin(p: P, ms: number, ...args: string[]): Promise<Run> {
   const t0 = Date.now();
-  const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), ...args], { encoding: 'utf8', env: p.env, cwd: p.repo, timeout: ms });
-  return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`, ms: Date.now() - t0 };
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), ...args], { env: p.env, cwd: p.repo, timeout: ms });
+    let out = '';
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (out += d));
+    child.on('close', (code) => resolve({ code, out, ms: Date.now() - t0 }));
+  });
 }
+/** Any CLI run of a scenario: the same limit as a step. */
+const cli = (p: P, ...args: string[]) => runWithin(p, STEP_MS, ...args);
 
 /**
  * The project the orchestrator works on, with the user's mess, a scratchpad and a transcript folder. The time log and the
@@ -115,8 +137,8 @@ function lab(opts: Parameters<typeof project>[0] = {}) {
     );
   };
   /** The attempts as the CLI derives them from the time log (attempt list), not as queue.json last stored them. */
-  const attempts = (id = 'A') => {
-    const r = p.run('attempt', 'list', id, '--json');
+  const attempts = async (id = 'A') => {
+    const r = await cli(p, 'attempt', 'list', id, '--json');
     expect(r.code, r.out).toBe(0);
     return JSON.parse(r.out).attempts as Attempt[];
   };
@@ -144,7 +166,7 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
     const before = snapshot(p.repo, p.folder);
 
     // ---- The first orchestrator: fills A, waits for the owner in the background, and its agent starts working. ----
-    const fill = p.run('fill', '--ids', 'A', '--scratchpad', p.scratch);
+    const fill = await cli(p, 'fill', '--ids', 'A', '--scratchpad', p.scratch);
     expect(fill.code, fill.out).toBe(0);
     const waiter = background(p, [path.join(SCRIPTS, 'queue.mjs'), 'wait', '--check-min', '0']);
     await waitFor(path.join(p.folder, '.waitLock'));
@@ -177,7 +199,7 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
     expect(picture.activeOnes).toMatchObject([{ id: 'A', status: 'running', commits: 1, uncommitted: 2, report: null }]);
     expect(picture.activeOnes[0].assessment).not.toMatch(/DELIVERED/);
     // The dead orchestrator's waiter is not taken for a live one: the new waiter takes its lock over (not ALREADY WAITING).
-    const wait = runWithin(p, 60_000, 'wait', '--check-min', '0', '--timeout', '0.0005');
+    const wait = await runWithin(p, STEP_MS, 'wait', '--check-min', '0', '--timeout', '0.0005');
     expect(wait.out).not.toMatch(/ALREADY WAITING/);
     // FEEDBACK #69 (fb1): a wait that times out with nothing changed says TIMEOUT and exits 0.
     expect(wait.code, wait.out).toBe(0);
@@ -186,19 +208,19 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
 
     // SAFETY: the dead agent's attempt is still running on record, so no second agent is started on its branch, by any
     // path, until someone says it is gone. Neither refusal writes a new attempt.
-    expect(p.attempts().map((x) => [x.id, x.state])).toEqual([['a1', 'running']]);
-    const resumeEarly = p.run('resume', 'A', '--reason', 'context', '--scratchpad', p.scratch);
+    expect((await p.attempts()).map((x) => [x.id, x.state])).toEqual([['a1', 'running']]);
+    const resumeEarly = await cli(p, 'resume', 'A', '--reason', 'context', '--scratchpad', p.scratch);
     expect(resumeEarly.code).not.toBe(0);
     expect(resumeEarly.out).toMatch(/A: attempt a1 is running \(agent dead1\), so a new one cannot start\. If that agent is gone: ravenseat attempt close A --outcome interrupted/);
-    const fillEarly = p.run('fill', '--ids', 'A', '--scratchpad', p.scratch);
+    const fillEarly = await cli(p, 'fill', '--ids', 'A', '--scratchpad', p.scratch);
     expect(fillEarly.code).not.toBe(0);
     expect(fillEarly.out).toMatch(/attempt a1 is running/);
-    expect(p.attempts().map((x) => x.id)).toEqual(['a1']);
+    expect((await p.attempts()).map((x) => x.id)).toEqual(['a1']);
     expect(fs.existsSync(path.join(p.scratch, 'prompt-A-r1.md'))).toBe(false);
 
     // The documented way on: close the attempt, then a continuation on the same branch.
-    expect(p.run('attempt', 'close', 'A', '--outcome', 'interrupted').code).toBe(0);
-    const resume = p.run('resume', 'A', '--reason', 'context', '--scratchpad', p.scratch);
+    expect((await cli(p, 'attempt', 'close', 'A', '--outcome', 'interrupted')).code).toBe(0);
+    const resume = await cli(p, 'resume', 'A', '--reason', 'context', '--scratchpad', p.scratch);
     expect(resume.code, resume.out).toBe(0);
     expect(resume.out).toMatch(/RESUME A-r1 \(context\)/);
     expect(resume.out).toMatch(/NOTE: queue\/A is checked out in .*agent-A\. If the old agent is done: git -C ".*agent-A" switch --detach/);
@@ -222,19 +244,19 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
     p.g(['commit', '-q', '-m', 'feat: A done'], wt2);
     p.report('A-r1');
     p.hook('SubagentStop', 'live2', 'A-r1');
-    expect(p.attempts().map((x) => [x.id, x.state, x.outcome])).toEqual([
+    expect((await p.attempts()).map((x) => [x.id, x.state, x.outcome])).toEqual([
       ['a1', 'ended', 'interrupted'],
       ['a2', 'ended', 'stopped'],
     ]);
 
-    const recv = p.run('receive', 'A', '--scratchpad', p.scratch);
+    const recv = await cli(p, 'receive', 'A', '--scratchpad', p.scratch);
     expect(recv.code, recv.out).toBe(0);
     expect(p.taskOf('A')?.status).toBe('review');
-    const merge = p.run('merge', 'A', '--scratchpad', p.scratch);
+    const merge = await cli(p, 'merge', 'A', '--scratchpad', p.scratch);
     expect(merge.code, merge.out).toBe(0);
     expect(p.taskOf('A')?.status).toBe('done');
     // A merge started again (a second session, or the orchestrator not sure it ran) merges nothing.
-    const again = p.run('merge', 'A', '--scratchpad', p.scratch);
+    const again = await cli(p, 'merge', 'A', '--scratchpad', p.scratch);
     expect(again.code).not.toBe(0);
     expect(again.out).toMatch(/A has status done/);
 
@@ -248,7 +270,7 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
       done: ['A'],
       files: ['lib/A.ts', 'lib/A.helper.ts'],
     });
-  }, 300_000);
+  }, SCENARIO_MS);
 
   it('the orchestrator dies in the middle of receive, after the agent delivered: a new one receives and merges once', async () => {
     // A gate that holds while the hold file exists, so receive can be killed in the middle of it.
@@ -264,7 +286,7 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
     const before = snapshot(p.repo, p.folder);
 
     // The agent runs and delivers; its stop row is written, so the attempt has ended.
-    expect(p.run('fill', '--ids', 'A', '--scratchpad', p.scratch).code).toBe(0);
+    expect((await cli(p, 'fill', '--ids', 'A', '--scratchpad', p.scratch)).code).toBe(0);
     const wt = p.agentWorktree('agent-A', 'A');
     p.hook('SubagentStart', 'agent1', 'A');
     fs.mkdirSync(path.join(wt, 'lib'), { recursive: true });
@@ -294,25 +316,25 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
     expect(() => process.kill(holder.pid, 0)).toThrow();
 
     // ---- A new orchestrator. It finds the delivery without the agent's notification. ----
-    const deliveries = p.run('deliveries', '--json');
+    const deliveries = await cli(p, 'deliveries', '--json');
     expect(deliveries.code, deliveries.out).toBe(0);
     expect(JSON.parse(deliveries.out).map((x: { id: string }) => x.id)).toEqual(['A']);
     // SAFETY: the dead receive's evidence lock does not hold the new one (it would wait for ever: no time budget applies
     // to the wait for the lock).
-    const recv2 = runWithin(p, 60_000, 'receive', 'A', '--scratchpad', p.scratch);
+    const recv2 = await runWithin(p, STEP_MS, 'receive', 'A', '--scratchpad', p.scratch);
     expect(recv2.code, recv2.out).toBe(0);
     expect(recv2.out).not.toMatch(/EVIDENCE: another gate run/);
     expect(p.taskOf('A')?.status).toBe('review');
-    expect(JSON.parse(p.run('deliveries', '--json').out)).toEqual([]);
+    expect(JSON.parse((await cli(p, 'deliveries', '--json')).out)).toEqual([]);
 
     // And that orchestrator dies too, between receive and merge (nothing runs then, so nothing to kill). The next one merges.
-    const merge = p.run('merge', 'A', '--scratchpad', p.scratch);
+    const merge = await cli(p, 'merge', 'A', '--scratchpad', p.scratch);
     expect(merge.code, merge.out).toBe(0);
     expect(p.taskOf('A')?.status).toBe('done');
-    expect(p.run('merge', 'A', '--scratchpad', p.scratch).out).toMatch(/A has status done/);
+    expect((await cli(p, 'merge', 'A', '--scratchpad', p.scratch)).out).toMatch(/A has status done/);
     expect(p.merges()).toHaveLength(1);
     expectUserThingsIntact(before, { untracked: ['.claude/'], branches: ['queue/A', 'queue/B'], done: ['A'], files: ['lib/A.ts'] });
-  }, 300_000);
+  }, SCENARIO_MS);
 
   it('locks: one left by a dead process never blocks the new orchestrator, one held by a live process always does', async () => {
     const p = lab({ tasks: [task('A'), task('B'), task('C')] });
@@ -341,7 +363,7 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
     killTree(dead.proc.pid);
     await dead.proc.exited;
     expect(fs.readdirSync(path.join(p.folder, '.lockState'))).toEqual(['owner-1.json']);
-    const start = runWithin(p, 60_000, 'start', 'A');
+    const start = await runWithin(p, STEP_MS, 'start', 'A');
     expect(start.code, start.out).toBe(0);
     expect(p.taskOf('A')?.status).toBe('running');
     expect(fs.existsSync(path.join(p.folder, '.lockState'))).toBe(false);
@@ -351,7 +373,7 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
     const live = holder();
     await waitFor(live.marker);
     const was = fs.readFileSync(queueFile, 'utf8');
-    const refused = runWithin(p, 60_000, 'start', 'B');
+    const refused = await runWithin(p, STEP_MS, 'start', 'B');
     expect(refused.code).not.toBe(0);
     expect(refused.out).toMatch(new RegExp(`pid ${live.proc.pid}`));
     expect(refused.out).toMatch(/ravenseat unlock/);
@@ -359,23 +381,23 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
     // Once that process is gone, its lock is taken over like any dead one.
     killTree(live.proc.pid);
     await live.proc.exited;
-    const after = runWithin(p, 60_000, 'start', 'B');
+    const after = await runWithin(p, STEP_MS, 'start', 'B');
     expect(after.code, after.out).toBe(0);
 
     // The waiter: a live one is never replaced (the second says ALREADY WAITING with its pid); a dead one's lock is taken.
     const w1 = background(p, [path.join(SCRIPTS, 'queue.mjs'), 'wait', '--check-min', '0']);
     await waitFor(path.join(p.folder, '.waitLock'));
-    const second = runWithin(p, 60_000, 'wait', '--check-min', '0', '--timeout', '0.0005');
+    const second = await runWithin(p, STEP_MS, 'wait', '--check-min', '0', '--timeout', '0.0005');
     expect(second.code).toBe(0);
     expect(second.out).toMatch(new RegExp(`ALREADY WAITING \\(pid ${w1.pid}\\)`));
     killTree(w1.pid);
     await w1.exited;
-    const third = runWithin(p, 60_000, 'wait', '--check-min', '0', '--timeout', '0.0005');
+    const third = await runWithin(p, STEP_MS, 'wait', '--check-min', '0', '--timeout', '0.0005');
     expect(third.out).not.toMatch(/ALREADY WAITING/);
     expect(third.code, third.out).toBe(0);
     expect(third.out).toMatch(/TIMEOUT, nothing changed/);
 
     expect(p.taskOf('C')?.status).toBe('waiting');
     expectUserThingsIntact(before, { untracked: ['.claude/'] });
-  }, 300_000);
+  }, SCENARIO_MS);
 });

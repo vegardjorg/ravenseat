@@ -3,6 +3,20 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
+## Unreleased
+
+### Added
+- **The board has a "Next step" bar under the top bar on every tab but Decisions: the decision that waits on you (with its recommendation and Open in Decisions), else the queue's next task, else with `board.nextStepHints` on (off by default) a hint on Plans and Checks; it only reads and links (GitHub #3).**
+- **The checks scan sees Oxlint as a linter and Oxfmt as a formatter (config files, dependencies, commands), so it no longer suggests a linter the project has; Oxfmt places are marked beta (TTM-2).**
+
+### Fixed
+- **The shell reader lists a command that two of its readings see at the same place once (`cat > a.md <<'EOF'` no longer lists `cat` twice); a real repeat such as `cat a; cat a` stays two entries, and the push guard's order rules still read one entry per reading (gh1 follow-up).**
+- **`git push origin <tag>` from the main session asks, saying it is a tag, when the tag's commit is already on the remote base branch, instead of being denied as a branch push; agents, `--tags`/`--follow-tags`, a forced or deleted tag, `<tag>:<tag>` and a tag on an unpushed commit stay denied; `push.tagAsk` (off by default, on needs `--i-understand`) (FR-19).**
+- **RT-24 no longer goes red on a busy machine: a step may take 170 s and a scenario 600 s (60 s and 300 s killed a receive that was only slow with every core busy), and its CLI runs no longer block vitest's worker past its 60 s RPC limit; a stuck lock still fails it (FR-20).**
+
+### Hardened
+- **The push guard reads push-check's verdict for the tip with push-check's own functions: BLOCKED (a red base or full gate, the remote ahead, commits outside the queue in threshold mode) or a verdict it cannot read asks the main session with the reason and `ravenseat push-check`, also inside a `&&` chain, and denies any agent that reaches the push; a push to the base of any source but the base by name, a ref moved earlier in the same line, an agent's push without the remote tracking ref, and an agent's push after anything but git reads or `push-check` in its line have no verdict; denied in `dontAsk` and `bypassPermissions`; `push.verdictAsk` (on) (PCV, FR-20, FEEDBACK #81).**
+
 ## 0.22.1 (2026-12-05)
 
 **GitHub issue fixes: Claude asks before every GitHub write from the main session, whatever approvals.ask says, and Ravenseat text never asks Claude to post upstream (#4); the canary knows Claude Code 2.1.332 to 2.1.337 (#4); the status line can hide the session cost (#2). Every owner question carries context and a recommendation, and receive sends back a delivery whose questions were never registered. The push guard reads heredocs, here-strings and comments fail-closed, and a docs-only change can reuse a green full run.**
@@ -13,7 +27,6 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **`ravenseat gates --full` says the median time of the last green full runs before it starts, and a gate command over a minute prints one "still running, N min" line per minute on a terminal (per 5 minutes in a track or when the output goes to an agent) (DP-4).** Setting `gates.progress` (default on).
 - **The status line can hide the session cost: `statusline.mjs --no-cost` or `QUEUE_STATUSLINE_COST=0`; the cost is still saved for `ravenseat cost` (GitHub #2).**
 - **`review-item <task> <item> --done "<what>"` closes a finding fixed outside git as fixed (ref `outside-git`), with who and what in the item, the changelog and the finding log, instead of a wrong `--reject` (FB-1 #72).**
-- **The board has a "Next step" bar under the top bar on every tab but Decisions: the decision that waits on you (with its recommendation and Open in Decisions), else the queue's next task, else with `board.nextStepHints` on (off by default) a hint on Plans and Checks; it only reads and links (GitHub #3).**
 
 ### Changed
 - **Receive stops a delivery whose `ownerQuestions=<n>` has fewer registered questions, with one STOP line and the exact `ravenseat question` command, and sends it back as a fix round; a free-text question card says "No recommendation: the track did not register this question" (OQ-2, `receiveChecks.unregisteredQuestions`).**
@@ -30,8 +43,6 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The commands that close a review item (the done refusal and `review-item <task>`) name `--done "<what>"` next to `--commit <sha>` wherever a fix closes it (FB-1 #72 follow-up).**
 
 ### Fixed
-- **The shell reader lists a command that two of its readings see at the same place once (`cat > a.md <<'EOF'` no longer lists `cat` twice); a real repeat such as `cat a; cat a` stays two entries, and the push guard's order rules still read one entry per reading (gh1 follow-up).**
-- **`git push origin <tag>` from the main session asks, saying it is a tag, when the tag's commit is already on the remote base branch, instead of being denied as a branch push; agents, `--tags`/`--follow-tags`, a forced or deleted tag, `<tag>:<tag>` and a tag on an unpushed commit stay denied; `push.tagAsk` (off by default, on needs `--i-understand`) (FR-19).**
 - **The gates' "still running, N min" line counts its own ticks**, so a timer that fires a few ms early no longer says "4 min" on the 5-minute line (CI-bfc0945).
 - **Gate and inspection tasks own their test path (`tests/guards/` unless one is named) instead of the guard registry, so the test they must write is no ownership drift and gates with different files run in parallel; the registry entry comes from a `WIRE` line run at merge (FB-1 #74, #70).**
 - **`plan edit --field category=...` sets `now_category` (a list, also from `security,for-prod`), the missing-category warning names `--field now_category=<security|for-prod|important>`, and add, start and fill no longer warn that a mission names its own mission file (FB-1 #76).**
@@ -42,7 +53,6 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The format canary covers Claude Code up to 2.1.337: the session metadata rows of 2.1.332+ (`last-prompt`, `mode`, `atis-latch`, `bridge-session`, `data-flow-records` and ten more seen in real transcripts) are quiet, `pr-link`, `attachment` and `cost-state` are named as INFO without a WARN (the usage and cost in the last two are summaries the queue already counts from each turn and each subagent's transcript); new fixture `2.1.337.jsonl` from shapes only (GitHub #4).**
 
 ### Hardened
-- **The push guard reads push-check's verdict for the tip with push-check's own functions: BLOCKED (a red base or full gate, the remote ahead, commits outside the queue in threshold mode) or a verdict it cannot read asks the main session with the reason and `ravenseat push-check`, also inside a `&&` chain, and denies any agent that reaches the push; a push to the base of any source but the base by name, a ref moved earlier in the same line, an agent's push without the remote tracking ref, and an agent's push after anything but git reads or `push-check` in its line have no verdict; denied in `dontAsk` and `bypassPermissions`; `push.verdictAsk` (on) (PCV, FR-20, FEEDBACK #81).**
 - **A mission or prompt with a hidden bidi or control character gets one WARNING line naming the task and code point at `add`, `batch pack`, fill and resume; pack and the prompt build are locked to copy the text byte for byte (#77).**
 - **`edit` that sets a mission and `cloud-package` (on stderr) give the same hidden-character WARNING line as `add` (#77).**
 - **The queue commands an agent may run read-only take only an allow-list of arguments, and an agent's queue command name, flags and `--by` value must be written plainly (no backslash, `$`, quote or backtick), so `--for\ce` or `--by ow\ner` no longer slips past (fr678 review).**
