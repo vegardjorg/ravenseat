@@ -1135,6 +1135,11 @@ If you did not make the change, remove it (the hook file, or the setting with `g
 hook tool's name in the output (`looks like a hook manager`) is a hint and accepts nothing. `ravenseat doctor` warns about the
 same difference. A global setting stops the queue like a local one, because a program can write that file too.
 
+One known default never stops on its own: `diff.astextplain.textconv = astextplain` from the system config, which Git
+for Windows ships and puts back after an update. It prints one INFO line and goes into the baseline as accepted by
+`known-default`; any other value, or the same value in the global file or `.git/config`, stops as before. `core.editor`
+is not on that list: a plain `git commit` without `-m` starts the editor even without a terminal.
+
 If this is more friction than it is worth in your repository, change `gitSurface` in `queue.config.json`: `"warn"` says
 the same things as a warning and stops nothing, `"off"` compares nothing. The cost is that a hook planted by automated
 work then runs at the next git command, with your credentials. `ravenseat doctor` says when the check is off.

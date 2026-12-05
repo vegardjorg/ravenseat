@@ -15,7 +15,8 @@
 // through realpath so that a Windows 8.3 path and a long path are the same folder.
 //
 // Who writes it: ensure (trust on first use: only when the file is missing; a file that does not parse stops instead,
-// so breaking it cannot get a new silent first use), accept (`ravenseat surface accept --by owner`) and watch's write-back.
+// so breaking it cannot get a new silent first use), accept (`ravenseat surface accept --by owner`), watch's write-back,
+// and absorbKnownDefaults (a key in KNOWN_DEFAULTS, by: 'known-default', with an INFO line; FR-13).
 //
 // The surface is read in the MAIN checkout whatever folder is asked (mainCheckout): that is where the orchestrator's git
 // commands run, and a relative core.hooksPath (husky's .husky/_) or an includeIf gitdir: names another folder per worktree.
@@ -60,6 +61,19 @@ const MANAGERS = [
 ];
 /** Where the longer explanation is. */
 const DOCS = 'docs/queue.md, "Git hooks and config"';
+/**
+ * Known low-risk entries that never stop on their own (friction note, FR-13): a git update or reinstall on Windows puts
+ * Git for Windows' shipped system config back, and every push-check stopped until the owner accepted it. An entry here is
+ * taken into the baseline as `known-default` with one INFO line, and only when EVERY place git reads the key from matches
+ * (a second value in .git/config or the global file still stops). Hooks and repo-local config always stop.
+ * - diff.astextplain.textconv = astextplain, system scope only: Git for Windows ships exactly this in
+ *   <Program Files>/Git/etc/gitconfig (writing there needs admin rights), and the value is the name of its own script.
+ *   Any other value, or the same value from another scope, stops as before.
+ * Not here: core.editor. Checked 05.12: an unattended `git commit` without -m/-F (no terminal) still starts the
+ * editor, so a planted global core.editor runs code at an agent's next plain commit. It stays a stop.
+ * Default: always on, no switch: the rule is narrower than `gitSurface` warn/off, which stay the way to soften more.
+ */
+const KNOWN_DEFAULTS = [{ key: 'diff.astextplain.textconv', scopes: ['system'], value: 'astextplain', shown: 'astextplain' }];
 
 const fileOf = (folder) => (folder ? path.join(folder, FILE_NAME) : null);
 
@@ -219,12 +233,38 @@ function accept(folder, cwd, by) {
 
 const UNREADABLE = 'the file that holds the accepted baseline cannot be read';
 
+/**
+ * Takes a differing key that is a known default (KNOWN_DEFAULTS) into the baseline, with one INFO line on stderr per key
+ * (what and where; the value only as the rule's fixed text). Never throws; on any doubt it leaves the baseline alone and
+ * the difference stops as before. @returns {object} the baseline to compare against (b itself when nothing was taken)
+ */
+function absorbKnownDefaults(folder, b, main, now) {
+  try {
+    if (!b.config || !now.config) return b;
+    const differing = GX.differingKeys(b.config, now.config).filter((k) => k in now.config && KNOWN_DEFAULTS.some((d) => d.key === k));
+    if (!differing.length) return b;
+    const known = knownDefaultKeys(GX.gitOut(main, ['config', '--null', '--show-scope', '--show-origin', '--list']));
+    const taken = differing.filter((k) => known[k]);
+    if (!taken.length) return b;
+    const next = { ...b, config: { ...b.config }, accepted_at: new Date().toISOString(), by: 'known-default' };
+    for (const k of taken) next.config[k] = now.config[k];
+    writeText(folder, `${JSON.stringify(next, null, 2)}\n`);
+    for (const k of taken)
+      console.error(`INFO: git config ${k} = ${known[k].shown} (${known[k].where.join(', ')}) is a known default; added to the accepted baseline (accepted by known-default).`);
+    return next;
+  } catch {
+    // error-ignored: the difference then stops as before, which is the safe side
+    return b;
+  }
+}
+
 /** The phrases for what differs from the baseline ([] when it matches or there is none). Names only. `o`: as current(). */
 function changesNow(folder, cwd, o = {}) {
   const b = read(folder);
   if (!b) return [];
   if (b.unreadable) return [UNREADABLE];
-  return GX.surfaceChanges(b, current(cwd, o).now);
+  const { main, now } = current(cwd, o);
+  return GX.surfaceChanges(absorbKnownDefaults(folder, b, main, now), now);
 }
 
 /** The reason text for a drifted surface when the mode is "stop", or null (also null when there is no baseline). Names only. */
@@ -300,6 +340,27 @@ function parseConfigOrigins(text) {
     if (!(out[key] ??= []).includes(where)) out[key].push(where);
   }
   return out;
+}
+
+/**
+ * The KNOWN_DEFAULTS keys that are set, and set only, the way their rule allows, from the same `git config --null
+ * --show-scope --show-origin --list` text as parseConfigOrigins. A key with one place that does not match is left out. Pure.
+ * @returns {Record<string, { shown: string, where: string[] }>}
+ */
+function knownDefaultKeys(text, rules = KNOWN_DEFAULTS) {
+  const parts = String(text ?? '').split('\0');
+  const seen = {};
+  for (let i = 0; i + 2 < parts.length; i += 3) {
+    const nl = parts[i + 2].indexOf('\n');
+    const key = nl < 0 ? parts[i + 2] : parts[i + 2].slice(0, nl);
+    const rule = rules.find((d) => d.key === key);
+    if (!rule) continue;
+    const value = nl < 0 ? null : parts[i + 2].slice(nl + 1);
+    const s = (seen[key] ??= { ok: true, shown: rule.shown, where: [] });
+    if (!rule.scopes.includes(parts[i]) || value !== rule.value) s.ok = false;
+    s.where.push(`${parts[i]}: ${parts[i + 1].replace(/^file:/, '')}`);
+  }
+  return Object.fromEntries(Object.entries(seen).filter(([, s]) => s.ok).map(([k, s]) => [k, { shown: s.shown, where: s.where }]));
 }
 
 /**
@@ -468,6 +529,8 @@ module.exports = {
   isDriftOnly,
   watch,
   parseConfigOrigins,
+  KNOWN_DEFAULTS,
+  knownDefaultKeys,
   differences,
   hookManagerHint,
   driftDetail,
