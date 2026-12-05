@@ -212,6 +212,7 @@ function suggest(word, candidates, max = 3) {
   const scored = [];
   for (const c of new Set(candidates)) {
     const k = c.toLowerCase();
+    if (c === word) continue; // never the word that was typed (FR-12): it is known, just not here
     if (k === w) return [c];
     const dist = editDistance(w, k);
     const score = dist <= limit ? dist : w.length >= 2 && k.startsWith(w) ? limit + 0.5 : null;
@@ -223,8 +224,14 @@ function suggest(word, candidates, max = 3) {
     .map((x) => x.c);
 }
 
-/** `Unknown command "shwo". Did you mean "show"? See ravenseat help.` (without the middle part when nothing is close). */
-function unknownCommandMessage(word, candidates, ravenseat = 'ravenseat') {
+/**
+ * `Unknown command "shwo". Did you mean "show"? See ravenseat help.` (without the middle part when nothing is close).
+ * `scripts`: the words only ravenseat.mjs runs (its scripts and aliases). queue.mjs given one of them says so plainly
+ * instead of suggesting the same word back (FR-12). It does not run it: forwarding would be a second, hidden dispatch
+ * path for commands that can stop or write; one plain line costs nothing. No setting: an error message only.
+ */
+function unknownCommandMessage(word, candidates, ravenseat = 'ravenseat', { scripts = [] } = {}) {
+  if (scripts.includes(word)) return `"${word}" is a ${ravenseat} command: run ${ravenseat} ${word}.`;
   const hits = suggest(word, candidates).map((h) => `"${h}"`);
   // "a", "a" or "b", "a", "b" or "c".
   const list = hits.length > 1 ? `${hits.slice(0, -1).join(', ')} or ${hits[hits.length - 1]}` : hits[0];

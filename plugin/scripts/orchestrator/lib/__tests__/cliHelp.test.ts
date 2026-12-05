@@ -148,6 +148,28 @@ describe('suggest and the unknown-command message', () => {
       'Unknown command "xyzzy". See node scripts/orchestrator/ravenseat.mjs help.',
     );
   });
+
+  // FR-12: queue.mjs push-check answered `Did you mean "push-check"?`.
+  it('never suggests the word that was typed; a ravenseat-only command is named plainly', () => {
+    expect(H.suggest('push-check', known)).not.toContain('push-check');
+    expect(H.unknownCommandMessage('show', ['show', 'shows'])).toBe('Unknown command "show". Did you mean "shows"? See ravenseat help.');
+    const msg = (H.unknownCommandMessage as (w: string, c: string[], r?: string, o?: { scripts?: string[] }) => string)(
+      'push-check', known, 'ravenseat', { scripts: SCRIPTS },
+    );
+    expect(msg).toBe('"push-check" is a ravenseat command: run ravenseat push-check.');
+  });
+});
+
+describe('queue.mjs (spawned) with a command only ravenseat.mjs has', () => {
+  it('says to run it through ravenseat, exit 1, and never "Did you mean" the same word', () => {
+    const r = spawnSync(process.execPath, [path.join(DIR, 'queue.mjs'), 'push-check'], {
+      encoding: 'utf8',
+      env: { ...process.env, QUEUE_FOLDER: path.join(os.tmpdir(), 'ravenseat-help-test-unused') },
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr.trim()).toMatch(/^"push-check" is a ravenseat command: run \S.* push-check\.$/);
+    expect(r.stderr).not.toContain('Did you mean');
+  });
 });
 
 describe('ravenseat.mjs (spawned)', () => {
