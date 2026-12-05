@@ -17,7 +17,7 @@ import fs from 'node:fs';
 
 import {
   a, autoCleanFocus, branchFor, branchInfo, byName, checkExpect, die, edit, editLogged, focusCleanOut, FX, hasLock, L, lastEntry, LOCK, P,
-  missionMovedJson, missionMovedLine, moveLongMission, PREFIX, pulseCursor, read, readCursor, readPlans, require, undoHint, val, values, CONFIG, CLI, G, git,
+  missionMovedJson, missionMovedLine, moveLongMission, PREFIX, pulseCursor, read, readCursor, readMission, readPlans, require, undoHint, val, values, CONFIG, CLI, G, git,
 } from './context.mjs';
 import { attemptRows, logTime, measurementLine, measureTask, minutes, saveMeasurement, turnWarningLines } from './tracks.mjs';
 import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
@@ -456,6 +456,13 @@ export function cmdEdit() {
     for (const m of missionMoved) console.log(missionMovedLine(m));
     printLinkWarning(links, 'changed');
     if (descriptionLine) console.log(descriptionLine);
+    // FEEDBACK #77: an edit that set the mission gets the same one WARNING line as add when it has hidden bidi or
+    // control characters (code points only, lib/helperScan.js). Read after the write, so a moved or file mission counts.
+    if ('mission' in field) {
+      const t = read().tasks.find((x) => x.id === id);
+      const hidden = t?.mission == null ? null : require('./lib/helperScan.js').hiddenCharWarning(id, readMission(t).text, 'mission');
+      if (hidden) console.log(hidden);
+    }
     if (bonus != null)
       console.log(
         'The addition is in the track block from now on (ravenseat trackFile / fill --ids). If the track is already running: send it with SendMessage.',

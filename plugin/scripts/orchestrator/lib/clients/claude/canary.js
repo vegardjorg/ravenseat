@@ -52,6 +52,9 @@ const COVERED_VERSION = '2.1.337';
  *   data-flow-records, data-flow-incomplete the data flow log (response and tool ids, codes)
  *   file-history-delta                      one file backup step (the delta form of file-history-snapshot)
  *   queue-operation, derived-from, relocated  a queued prompt, the session a fork came from, a moved working folder
+ *   pr-link                                 the pull request linked to the session: seen in real transcripts after all
+ *                                           (25,273 rows, one shape: prNumber, prRepository, prUrl, sessionId,
+ *                                           timestamp; no usage or cost), so quiet instead of named
  * A type that turns out to be harmless in real transcripts goes here, with where it was seen.
  */
 const QUIET_TYPES = Object.freeze([
@@ -75,14 +78,13 @@ const QUIET_TYPES = Object.freeze([
   'queue-operation',
   'derived-from',
   'relocated',
+  'pr-link',
 ]);
 
 /**
  * Row types that are still named (the queue does not read them) but carry no cost: session metadata, never a turn or
  * its usage, so the cost and limit figures are not counted short by them (IN-2: they made the canary WARN on day one).
  *   custom-title  the title a user gives the session; agent-name  the name of the agent the session runs as
- *   pr-link       the pull request linked to the session (2.1.332+, GitHub #4): assumed from the name, not seen in a
- *                 transcript here, so it stays named instead of quiet until its shape is confirmed
  *   attachment    context Claude Code adds to a turn (2.1.332+): its queued_command form carries a background task's
  *                 usage summary, which the queue already counts from that subagent's own transcript (would double count)
  *   cost-state    a session total (totalCostUSD, modelUsage per model, 2.1.337): the queue counts cost from each
@@ -92,7 +94,7 @@ const QUIET_TYPES = Object.freeze([
  *                 otherwise
  * lib/clientCanary.js shows them as INFO instead of WARN, and the Checks card leaves them out.
  */
-const COST_FREE_TYPES = Object.freeze(['custom-title', 'agent-name', 'pr-link', 'attachment', 'cost-state']);
+const COST_FREE_TYPES = Object.freeze(['custom-title', 'agent-name', 'attachment', 'cost-state']);
 
 /** Is the only signal row types that carry no cost? (No turns without usage, no unknown API errors.) */
 function costFreeOnly(s) {

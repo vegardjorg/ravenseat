@@ -707,6 +707,12 @@ export function cmdCloudPackage() {
   if (!ids.length) die('cloud-package <id> [<id> ...] [--out <file>] [--force]');
   const queue = read();
   const parts = cloudParts(queue, ids, '--force makes the package anyway');
+  // FEEDBACK #77: the same one WARNING line as add, batch pack and make-mission when a mission has hidden bidi or
+  // control characters (code points only, lib/helperScan.js). To stderr, so the package on stdout stays clean.
+  for (const d of parts) {
+    const hidden = require('./lib/helperScan.js').hiddenCharWarning(d.o.id, d.text, 'mission');
+    if (hidden) console.error(hidden);
+  }
   const pkg = L.cloudBundlePackage(parts, queue);
   const out = val('--out');
   if (out) {

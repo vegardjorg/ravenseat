@@ -21,6 +21,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Setup's first question recommends yes to both and says why, pick's "already done outside the queue?" ask names the commit and a recommendation, and an area reviewer's architecture decision carries context, if-yes and if-no (OQ-1).**
 - **The context notice from 250k shows the owner nothing in any session (orchestrator or not, auto or manual); the model only gets a short silent hint to keep answers short and never suggest a new session. Compaction, wind-down and a configured stop keep their messages (FR-14).**
 - **`ravenseat wait` ends a timeout with `TIMEOUT, nothing changed` and exit 0 instead of exit 10, so the session no longer wakes as if it failed; the docs say a chat answer does not wake it (FB-1 #69).**
+- **The format canary is quiet on `pr-link` rows (seen in real transcripts, one shape, no usage or cost) instead of naming them as INFO (GitHub #4 follow-up).**
+- **The commands that close a review item (the done refusal and `review-item <task>`) name `--done "<what>"` next to `--commit <sha>` wherever a fix closes it (FB-1 #72 follow-up).**
 
 ### Fixed
 - **Gate and inspection tasks own their test path (`tests/guards/` unless one is named) instead of the guard registry, so the test they must write is no ownership drift and gates with different files run in parallel; the registry entry comes from a `WIRE` line run at merge (FB-1 #74, #70).**
@@ -33,6 +35,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Hardened
 - **A mission or prompt with a hidden bidi or control character gets one WARNING line naming the task and code point at `add`, `batch pack`, fill and resume; pack and the prompt build are locked to copy the text byte for byte (#77).**
+- **`edit` that sets a mission and `cloud-package` (on stderr) give the same hidden-character WARNING line as `add` (#77).**
 - **The queue commands an agent may run read-only take only an allow-list of arguments, and an agent's queue command name, flags and `--by` value must be written plainly (no backslash, `$`, quote or backtick), so `--for\ce` or `--by ow\ner` no longer slips past (fr678 review).**
 - **A queue agent's queue call with a bracket, `$`, a backtick, a brace or PowerShell's `--%` outside single quotes is denied: the shell evaluates those, so the guard cannot read the call word for word (fr678 review).**
 - **The control-file guard's plain reads leave out `test` and `printf` (`-v` runs an array subscript in bash) and take an allow-list of git, rg, sort and uniq options, so `git grep --open=`, `rg --hostname-bin=`, `sort --out=` and `uniq - <file>` keep the write check (fr678 review).**

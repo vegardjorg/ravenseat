@@ -234,11 +234,14 @@ function itemLine(x) {
   return `${x.key}${also} ${x.severity}${x.mark ? ` ${x.mark}` : ''} ${where}: ${x.text}`;
 }
 
-/** The commands that close one item (only the kinds it allows). */
+/**
+ * The commands that close one item (only the kinds it allows). Fixed has two forms: a commit, or `--done "<what>"` for
+ * a fix outside git (a dashboard, a setting; FB-1 #72), named here so it is not closed with a wrong --reject.
+ */
 function closeCommands(taskId, x, cli = 'ravenseat') {
   const base = `${cli} review-item ${taskId} ${x.key}`;
   const all = {
-    fixed: `${base} --commit <sha>`,
+    fixed: `${base} --commit <sha>  or  ${base} --done "<what>"`,
     task: lowBeforeMerge(x) ? `${base} --task <id> --note "<why it can wait>"` : `${base} --task <id>`,
     batch: `${base} --batch`,
     rejected: `${base} --reject <${REJECT_REASONS.join('|')}> --note "<one sentence>"`,
