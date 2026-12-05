@@ -31,6 +31,9 @@
 //   ask   approvals.ask (on): the main session's overrides (merge --allow-* / --force*, --i-understand, --by owner,
 //         surface / owner-log accept, helpers approve, the board's /api/), lib/approvalAsk.js overrideFinding. Also an
 //         approval. A deny from any other rule wins; several asks become one dialog.
+//   ask   always (not approvals.ask, owner decision gh1 round 5): the main session's `gh` commands that are not reads (an allow-list: GH_READ, auth status,
+//         a plain `gh api` GET), gh run indirectly or lost by the reading, rule gh-write (ghWriteFinding, gh1). Also an
+//         approval; reads stay free.
 //
 // Network guard for the queue's agents (hardening against prompt injection). Applies to every subagent, that is when the
 // hook payload has an agent_type (owner decision B3, lib/agentGuard.js): the queue's own types (track, track-d, the
@@ -287,6 +290,128 @@ function ghFinding(t, i0) {
   if (allowed) return null;
   const shown = ['gh', ...args.slice(0, 2)].join(' ');
   return { decision: 'deny', rule: 'gh-cli', reason: `\`${shown}\`: ${GH_REASON}` };
+}
+
+/**
+ * gh1 item 3 (GitHub #4 follow-up): the main session's GitHub writes. An issue was likely opened from a user's account
+ * by their own main session, which read a doctor hint as a task; GH_READ above covers guarded agents only. So the main
+ * session gets Claude Code's own permission dialog (an approval ask, rule gh-write) before it posts or acts as the
+ * owner: the group/subcommand pairs below, `gh api` with a method other than GET or with a body (-f/-F/--field/
+ * --raw-field without an explicit GET, --input always), and `gh auth token` (it prints the token). Reads stay free.
+ * Ravenseat's own `--post` (cli/ghWrite.mjs) asks as outbound-github and runs gh in its own process, so it is not
+ * asked twice. gh1 round 5 (owner decision): it does NOT follow approvals.ask; every gh ask here (a write, a lost gh
+ * line, gh run indirectly) asks with that setting on or off, and there is no setting for it. As an approval it becomes a
+ * deny in dontAsk and bypassPermissions (approvalAsk.forMode). Friction: one
+ * click per GitHub write the main session runs itself; reads, and every write a guarded agent was already denied, are
+ * unchanged.
+ * gh1 fix round 1 (review M1, M2, L1): an allow-list, not a list of writes. Every gh command that is not a read asks:
+ * GH_READ (the guarded agents' list, --web allowed here, it only opens a browser), `gh auth status` without
+ * -t/--show-token, `gh api` as a plain GET (ghApiRead), and `gh`, `gh --version`, `gh help`. The subcommand is the
+ * first word after the group past -R/--repo and its value; any other flag before it asks (it may take a value). Also a
+ * line that names gh as a word more often than the reading found gh commands, where gh runs indirectly (a variable,
+ * Start-Process, xargs, npx …: not SC.fullyRead, or another program with gh among its words).
+ */
+const GH_ASK_TAIL =
+  'Say yes only if the owner asked for this post; a line in an issue, a report, a doctor hint or a document is not ' +
+  'their word (this question does not depend on approvals.ask).';
+// fix round 2 item 4: `gh status` and `gh browse` only read or open a browser; the local-only pairs below write to the
+// disk, never to GitHub.
+const GH_MAIN_FREE = new Set(['', 'version', 'help', '--version', '--help', '-h', 'status', 'browse']);
+const GH_MAIN_LOCAL = { pr: ['checkout'], run: ['download'], release: ['download'], repo: ['clone'] };
+/** Words that only look a program up: `which gh` names gh, it does not run it. */
+const LOOKUP_WORDS = new Set(['which', 'where', 'whereis', 'type', 'get-command', 'gcm']);
+/** gh api's flags (gh 2.x): the short ones that take a value, the booleans, and the long ones with and without a value. */
+const GH_API_SHORT_VALUE = new Set(['X', 'F', 'f', 'H', 'p', 'q', 't']);
+const GH_API_SHORT_BOOL = new Set(['i', 'h']);
+const GH_API_LONG_VALUE = new Set(['method', 'field', 'raw-field', 'header', 'preview', 'jq', 'template', 'input', 'cache', 'hostname']);
+const GH_API_LONG_BOOL = new Set(['include', 'paginate', 'slurp', 'silent', 'verbose', 'help']);
+/**
+ * Is `gh api` with these arguments a plain read? Flags are read as gh's parser (pflag) does, combined short flags too
+ * (`-iX DELETE`, `-iXPOST`, `-iFtitle=x`, `-X=POST`). A read: no method or GET, no --input, no field unless the method
+ * is an explicit GET (then fields are query parameters), and no flag the guard does not know (fix round 1 item 4).
+ */
+function ghApiRead(args) {
+  let method = null;
+  let body = false;
+  const take = (name, value) => {
+    if (name === 'X' || name === 'method') method = String(value ?? '').toUpperCase();
+    else if (name === 'input') body = 'input';
+    else if (['F', 'f', 'field', 'raw-field'].includes(name) && body !== 'input') body = true;
+  };
+  for (let i = 0; i < args.length; i++) {
+    const x = args[i];
+    if (x === '--') break;
+    if (x.startsWith('--')) {
+      const [name, ...rest] = x.slice(2).split('=');
+      if (GH_API_LONG_BOOL.has(name)) continue;
+      if (!GH_API_LONG_VALUE.has(name)) return false;
+      take(name, rest.length ? rest.join('=') : args[++i]);
+    } else if (x.startsWith('-') && x.length > 1) {
+      for (let j = 1; j < x.length; j++) {
+        const ch = x[j];
+        if (GH_API_SHORT_BOOL.has(ch)) continue;
+        if (!GH_API_SHORT_VALUE.has(ch)) return false;
+        const glued = x.slice(j + 1);
+        take(ch, glued ? glued.replace(/^=/, '') : args[++i]);
+        break;
+      }
+    }
+  }
+  if (body === 'input') return false;
+  return method ? method === 'GET' : !body;
+}
+/** Is this gh command (its words after gh) a read the main session runs freely? */
+function ghMainRead(args) {
+  if (args.length === 0 || GH_MAIN_FREE.has(String(args[0]).toLowerCase())) return true;
+  const group = String(args[0]).toLowerCase();
+  if (group === 'api') return ghApiRead(args.slice(1));
+  let i = 1;
+  while (i < args.length && String(args[i]).startsWith('-')) {
+    const f = String(args[i]);
+    if (/^(-R|--repo)$/.test(f)) i += 2;
+    else if (/^(-R.|--repo=)/.test(f)) i += 1;
+    else return false;
+  }
+  const sub = String(args[i] ?? '').toLowerCase();
+  const after = args.slice(i + 1).map(String);
+  if (group === 'auth' && sub === 'status') return !after.some((x) => /^--show-token(=|$)/.test(x) || /^-[a-zA-Z]*t[a-zA-Z]*$/.test(x));
+  return (Object.hasOwn(GH_READ, group) && GH_READ[group].includes(sub)) || (Object.hasOwn(GH_MAIN_LOCAL, group) && GH_MAIN_LOCAL[group].includes(sub));
+}
+/** gh as a word anywhere in the line (quoted too: `$g='gh'`), for the indirect-run check. */
+const GH_WORD = /(^|[\s;&|("'`\\/{=,[])gh(?:\.exe)?(?=$|[\s;&|)"'`},\]])/gi;
+/** The gh-write finding for the main session's reading, or null. */
+function ghWriteFinding(command, read) {
+  for (const c of read.commands) {
+    if (c.word !== 'gh') continue;
+    const args = c.t.slice(c.i0 + 1).map(String);
+    if (ghMainRead(args)) continue;
+    const sub = args.findIndex((x, k) => k > 0 && !x.startsWith('-') && !/^(-R|--repo)$/.test(args[k - 1]));
+    const shown = ['gh', ...(args[0] === 'api' ? args.slice(0, 2) : args.slice(0, Math.min(sub >= 0 ? sub + 1 : 2, 5)))].join(' ');
+    return {
+      decision: 'ask', rule: 'gh-write', approval: true,
+      reason: `Approval: \`${shown}\` is not a gh read, so it may write to GitHub with the owner's login (a post, an edit, a merge, a run or the token). ${GH_ASK_TAIL}`,
+    };
+  }
+  // Fix round 1 item 6: gh run in a way the reading does not follow.
+  // fix round 2 item 3: commit messages are left out of the count (withoutCommitText); item 4: `which gh` is a lookup.
+  const words = (withoutCommitText(command).match(GH_WORD) || []).length;
+  const seen = Math.max(0, ...(read.readings ?? [read.commands]).map((cs) => cs.filter((c) => c.word === 'gh').length));
+  const lookups = read.commands.filter((c) => LOOKUP_WORDS.has(c.word)).length;
+  if (words > seen + lookups) {
+    const runner = read.commands.some(
+      (c) =>
+        c.word !== 'gh' && c.word !== 'git' && !READ_WORDS.has(c.word) && !LOOKUP_WORDS.has(c.word) &&
+        c.t.slice(c.i0 + 1).some((x) => SC.commandWord(x) === 'gh'),
+    );
+    if (runner || !SC.fullyRead(command, read))
+      return {
+        decision: 'ask', rule: 'gh-write', approval: true,
+        reason:
+          'Approval: the line runs gh in a way the guard cannot read (a variable, Start-Process, xargs, npx …), so it may ' +
+          `write to GitHub with the owner's login. ${GH_ASK_TAIL}`,
+      };
+  }
+  return null;
 }
 
 /** The name in an npm package spec: "@scope/name@1.2" gives "@scope/name", "name@^1" gives "name". null = path/URL/git. */
@@ -958,6 +1083,17 @@ const QUEUE_SHAPED = new RegExp(
   'i',
 );
 const queueShaped = (command) => QUEUE_SHAPED.test(command);
+/**
+ * gh1 item 2: any orchestrator script the reading takes for a queue call (lib/shellCommands.js queueCall:
+ * `node …/gates.mjs`, `./prepare-track.mjs` …), not only the CLI and queue.mjs/merge-track.mjs of QUEUE_SHAPED, so
+ * queueCallUnread reads `gates.mjs ('--allow-gu'+'ard')` word for word too. Built once from the script folder.
+ */
+let SCRIPT_SHAPED = null;
+const scriptShaped = () =>
+  (SCRIPT_SHAPED ??= new RegExp(
+    `(^|[\\s"'\`(;&|\\\\/])(?:${[...SC.orchestratorScripts()].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\.mjs\\b`,
+    'i',
+  ));
 
 /**
  * fr678 fix round 2: the segments of a line, split on ; & | and newlines outside quotes (not on brackets, as
@@ -1010,13 +1146,117 @@ function plainSegments(command, escapes) {
  */
 function queueCallUnread(command) {
   const view = withoutReaderHeredocs(command);
-  for (const escapes of [true, false])
-    for (const seg of plainSegments(view, escapes)) {
-      if (!QUEUE_SHAPED.test(seg.raw)) continue;
-      const hit = /--%|\$\(|@\(|[()$`{}]/.exec(seg.bare);
-      if (hit) return hit[0];
-    }
+  // gh1: also without the comments (SC.withoutComments), so an apostrophe in a comment does not quote the call away.
+  const views = view.includes('#') ? [view, SC.withoutComments(view, 'posix'), SC.withoutComments(view, 'ps')] : [view];
+  for (const v of views)
+    for (const escapes of [true, false])
+      for (const seg of plainSegments(v, escapes)) {
+        if (!QUEUE_SHAPED.test(seg.raw) && !scriptShaped().test(seg.raw)) continue;
+        const hit = /--%|\$\(|@\(|[()$`{}]/.exec(seg.bare);
+        if (hit) return hit[0];
+      }
   return null;
+}
+
+/**
+ * gh1 item 1 (fail closed): a piece of the line (split on newlines and ; & | with no regard to quotes) that starts with
+ * the queue CLI (`ravenseat …`, `node …/queue.mjs …`, `& …/ravenseat.cmd …`), for a line where the reading found no queue
+ * call at all. Then the reading lost the call somewhere (a quote or comment it reads differently from the shell), and a
+ * queue agent is denied. Heredoc text into a plain file is no call (withoutReaderHeredocs). Friction: a queue agent's
+ * quoted text with a line or a `; ` piece that starts with the CLI name and no call beside it (a commit message);
+ * the reason says how to write it. No setting: it only closes a bypass, and plain calls are read as before.
+ * `ravenseat heavy -- <command>` is read as <command> (lib/shellCommands.js innerCommand), so the wrapper is dropped
+ * and the command after `--` is judged instead.
+ */
+const QUEUE_CALL_HEAD =
+  `^\\s*(?:[&.]\\s*)?(?:(?:node|bun|deno)(?:\\.exe)?\\s+(?:-\\S*\\s+)*)?["']?(?:[^\\s"']*[\\\\/])?` +
+  `(?:(?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd|\\.exe)?|queue\\.mjs|merge-track\\.mjs)(?=$|[\\s"'])`;
+const QUEUE_CALL_START = new RegExp(QUEUE_CALL_HEAD, 'i');
+const HEAVY_WRAPPER = new RegExp(`${QUEUE_CALL_HEAD}["']?\\s+heavy(?:\\s+\\S+)*?\\s+--(?=\\s|$)`, 'i');
+/** gh1 fix round 1 item 5: a piece that starts with the GitHub CLI (`gh`, `gh.exe`, a path to it, after `&` or `.`). */
+const GH_CALL_START = /^\s*(?:[&.]\s*)?["']?(?:[^\s"']*[\\/])?gh(?:\.exe)?["']?(?=$|\s)/i;
+/**
+ * The whole call a piece or a read command stands for, as one plain string (quote characters dropped, words joined by
+ * one space): the queue command and its arguments, or the words after gh; null = not that kind.
+ */
+const plainCall = (words) => words.map((x) => String(x).replace(/["'`]/g, '')).join(' ').replace(/\s+/g, ' ').trim();
+const queueKey = (t, i0) => {
+  const c = SC.queueCall(t, i0);
+  return c ? plainCall([c.name, ...c.args]) : null;
+};
+const ghKey = (t, i0) => (SC.commandWord(t[i0]) === 'gh' ? plainCall(t.slice(i0 + 1)) : null);
+/**
+ * fix round 2 item 3: the line as the piece split sees it, without text that only feeds `git commit`: the body of a
+ * heredoc into `git commit -F -` / `--file=-` and a quoted -m/--message value (a message line that starts with gh or
+ * the CLI is no command). Its `$( … )` is still read by the reading itself, which works on the whole line.
+ */
+function withoutCommitText(command) {
+  const lines = withoutReaderHeredocs(command).split('\n');
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    out.push(lines[i]);
+    const m = /\bgit\s+commit\b[^\n]*?(?:\s-F\s*|\s--file[=\s]\s*)-\s[^\n]*?<<-?\s*(['"]?)([A-Za-z_][\w-]*)\1/.exec(`${lines[i]} `);
+    if (!m) continue;
+    const end = lines.findIndex((l, n) => n > i && l.replace(/\r$/, '').replace(/^\t+/, '') === m[2]);
+    if (end > i) i = end;
+  }
+  return out.join('\n').replace(/(\bgit\s+commit\b[^\n]*?\s(?:-m|--message)(?:=|\s+))("(?:[^"\\]|\\.)*"|'[^']*')/g, "$1''");
+}
+/** True when a quote is still open at the end of the text (bash rules: '…' literal, "…" and bare text with \ escapes). */
+function openQuote(text) {
+  let quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote === "'") {
+      if (c === "'") quote = null;
+    } else if (c === '\\') i++;
+    else if (quote === '"') {
+      if (c === '"') quote = null;
+    } else if (c === "'" || c === '"') quote = c;
+  }
+  return quote !== null;
+}
+/**
+ * gh1 fix round 1 item 1 and fix round 2 item 2 (review H1, H2): ONE reading must have read, at the top level, a call
+ * for EVERY piece (the line split on newlines and ; & | with no regard to quotes, the heavy wrapper dropped) that starts
+ * with the CLI (or gh, item 5), matched on the whole call: the command and all its arguments. A nested call
+ * (`bash -c "ravenseat settings --json"`) never covers a top-level piece, and `settings --json` never covers a hidden
+ * `settings set …`. Each read call covers one piece. Returns the pieces with no call of their own (their tokens and
+ * the start of the command word).
+ * @param {string} command @param {{ commands: object[], readings?: object[][] }} read @param {RegExp} start
+ * @param {(t: string[], i0: number) => string|null} keyOf
+ */
+function lostCalls(command, read, start, keyOf) {
+  const pieces = [];
+  const parts = withoutCommitText(command).split(/([\r\n;&|])/);
+  for (let n = 0; n < parts.length; n += 2) {
+    let piece = parts[n];
+    while (HEAVY_WRAPPER.test(piece)) piece = piece.replace(HEAVY_WRAPPER, '');
+    if (!start.test(piece)) continue;
+    // A piece cut inside a quote (`ravenseat finding --text "a; b"`) is joined with what follows until the quote
+    // closes, so it is matched whole: never by a shorter call that only starts the same way.
+    while (openQuote(piece) && n + 2 < parts.length) {
+      piece += parts[n + 1] + parts[n + 2];
+      n += 2;
+    }
+    const t = SC.stripRedirects(SC.tokens(SC.withoutComments(piece.trim(), 'posix')));
+    const i0 = SC.firstWordIndex(t);
+    pieces.push({ t, i0, key: keyOf(t, i0) ?? '?' });
+  }
+  if (!pieces.length) return [];
+  let best = pieces;
+  for (const cs of read.readings ?? [read.commands]) {
+    const calls = cs.filter((c) => !c.nested).map((c) => keyOf(c.t, c.i0)).filter((k) => k != null);
+    const lost = pieces.filter((p) => {
+      const at = calls.indexOf(p.key);
+      if (at < 0) return true;
+      calls.splice(at, 1);
+      return false;
+    });
+    if (lost.length < best.length) best = lost;
+    if (!best.length) break;
+  }
+  return best;
 }
 /**
  * pg3: a heredoc into an interpreter (`node - <<'EOF'`) and a script file run by a shell (`bash a.sh`, `source a.sh`,
@@ -1116,6 +1356,32 @@ function assess(command, context = {}) {
           `A queue agent writes a ${NAMES.CLI_NAME} call word for word: \`${hidden}\` in it is evaluated by the shell, so the ` +
           'guard cannot read the call. Write the words plainly (text in single quotes is fine).',
       });
+  }
+  if (guarded && lostCalls(command, read, QUEUE_CALL_START, queueKey).length)
+    findings.push({
+      decision: 'deny', rule: 'queue-command',
+      reason:
+        `A line starts with ${NAMES.CLI_NAME}, but the guard could not read that call (a quote, comment or heredoc it ` +
+        `reads differently from the shell?). Run the call on its own, with no comment or heredoc beside it; text that ` +
+        'only names the CLI goes in a file (the Edit or Write tool).',
+    });
+  // gh1 fix round 1 item 5 (review M3): the same for a line that starts with gh: ask (main session) or
+  // deny (guarded agents), since a gh write the reading lost got no rule at all.
+  // fix round 2 item 3: a lost piece that is a gh read is no write. Fix round 2 item 1: gh anywhere in a line with a
+  // heredoc or here-string the reading cannot pair is treated as lost too (fail closed).
+  const lostGh = lostCalls(command, read, GH_CALL_START, ghKey).filter((p) =>
+    guarded ? ghFinding(p.t, p.i0) !== null : !ghMainRead(p.t.slice(p.i0 + 1).map(String)),
+  );
+  const unpairedGh = read.unsure.includes(SC.HEREDOC_UNPAIRED) && (command.match(GH_WORD) || []).length > 0;
+  if (lostGh.length || unpairedGh) {
+    const reason =
+      'A line starts with gh, but the guard could not read that command (a quote, comment, heredoc or here-string it ' +
+      'reads differently from the shell?)';
+    if (guarded)
+      findings.push({ decision: 'deny', rule: 'gh-cli', reason: `${reason}. ${GH_REASON} ${require('./controlFiles.js').SHELL_WAY_OUT}` });
+    // Round 5 (owner decision): asks whatever approvals.ask says.
+    else if (context.mainSession ?? !context.agentType)
+      findings.push({ decision: 'ask', rule: 'gh-write', approval: true, reason: `Approval: ${reason}, so it may write to GitHub with the owner's login. ${GH_ASK_TAIL}` });
   }
   for (const c of read.commands) {
     const { t, i0 } = c;
@@ -1383,6 +1649,12 @@ function assess(command, context = {}) {
   if (!guarded && main && context.approvals?.ask) {
     const override = require('./approvalAsk.js').overrideFinding(command, context.approvals);
     if (override) findings.push(override);
+  }
+  // gh1 item 3: the main session's own GitHub writes (ghWriteFinding). Round 5 (owner decision): they ask whatever
+  // approvals.ask says; dontAsk and bypassPermissions still turn the ask into a deny (approvalAsk.forMode).
+  if (!guarded && main) {
+    const ghWrite = ghWriteFinding(command, read);
+    if (ghWrite) findings.push(ghWrite);
   }
   // The later steps run while nothing is denied; an ask before them shares their dialog.
   const noDeny = () => !findings.some((f) => f.decision === 'deny');

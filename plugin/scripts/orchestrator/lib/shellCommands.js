@@ -785,7 +785,255 @@ function commandList(command, depth = 0, opts = {}) {
   // pg3: PowerShell also takes the typographic quotes (“ ” „ and ‘ ’ ‚ ‛) as quotes, so `"x”; git push …; “y"` is
   // three statements there; such a line is also read with them as plain quotes.
   if (/[‘-„]/.test(s)) readings.push(readCommands(s.replace(/[“-„]/g, '"').replace(/[‘-‛]/g, "'"), depth, false, ps, rc));
-  return { commands: readings.flatMap((r) => r.commands), unsure: readings.flatMap((r) => r.unsure) };
+  // gh1 fix round 1 (items 1-2): a line with a heredoc or a PowerShell here-string is also read with the bodies taken
+  // out (withoutHeredocBodies), so an apostrophe in a body cannot hide the lines after it.
+  const scan = heredocScan(s);
+  const bodies = scan.text;
+  // fix round 2 (fail closed): an opener the reading cannot pair with its closing line leaves the rest of the line unread.
+  // Fix round 3: only the top-level text is judged, since its scan covers every nested text too (a `<<` inside quotes
+  // is never paired there); a nested reading of `$((1<<2))` (the text `(1<<2)`) would be a false unsure.
+  if (scan.unpaired && depth === 0) readings[0].unsure.push(HEREDOC_UNPAIRED);
+  if (bodies !== s) {
+    readings.push(readCommands(bodies, depth, false, ps, rc));
+    if (/\\/.test(bodies)) readings.push(readCommands(bodies, depth, true, ps, rc));
+  }
+  // gh1 (security review, HIGH): a line with `#` is also read without its comments, as bash reads them and as PowerShell
+  // reads them (withoutComments), so an apostrophe in a comment cannot hide the next line; with the bodies out too.
+  for (const base of bodies !== s ? [s, bodies] : [s])
+    if (base.includes('#')) {
+      readings.push(readCommands(withoutComments(base, 'posix'), depth, /\\/.test(base), ps, rc));
+      const p = withoutComments(base, 'ps');
+      readings.push(readCommands(p.includes('`') ? powershellEscapes(p) : p, depth, false, ps, rc));
+    }
+  // readings (gh1 fix round 1): each reading's commands on their own, so the push guard can ask whether one reading saw
+  // every call the line starts (lib/pushGuard.js lostCalls).
+  return {
+    commands: readings.flatMap((r) => r.commands),
+    unsure: readings.flatMap((r) => r.unsure),
+    readings: readings.map((r) => r.commands),
+  };
+}
+
+/**
+ * gh1 fix round 1 (security review H1, H2): the line with the bodies of its heredocs (bash `<<`, `<<-`, a quoted,
+ * unquoted or escaped delimiter; the body runs to the delimiter line, or to the end as bash does without one) and of
+ * its PowerShell here-strings (`@'` or `@"` at the end of a line, up to a line that starts with `'@` / `"@`, which
+ * become `''`) taken out. An apostrophe in a body opened a quote in the reading that hid the lines after it. One more
+ * reading only (commandList), so the bodies are still read as before where a shell runs them (`bash <<EOF`).
+ * @param {string} s
+ */
+function withoutHeredocBodies(s) {
+  return heredocScan(s).text;
+}
+/** The unsure reason for a heredoc or here-string the reading cannot pair (lib/pushGuard.js reads it for gh too). */
+const HEREDOC_UNPAIRED = 'a heredoc or here-string the reading cannot pair with its closing line';
+
+/**
+ * The heredoc operators (`<<`, `<<-`, never `<<<`) and here-string openers (`@'`, `@"` at the end of a line) on one
+ * line, found outside quotes (gh1 fix round 2, review H1). Each: { kind: 'heredoc', delimiter, tabs } with the delimiter
+ * as the shell reads it (any shell word, quotes and backslashes removed: `'---'`, `1`, `E"O"F`, `'E F'`, `'$E'`;
+ * empty when no word follows or the word has a `$` in it), or { kind: 'here', close, index }.
+ * Fix round 3: the quote state runs across lines (quoteIn: the quote still open from the line before; the answer's
+ * quote: the one open at the end of this line), and a plain arithmetic `$(( … ))` (`$((1<<2))`) is no heredoc.
+ * Fix round 4: the state is a stack. A `$(` or a backtick inside double quotes opens a fresh unquoted context that
+ * closes at its matching `)` or backtick, so the heredoc in `git commit -m "$(cat <<'EOF'` … `EOF` / `)"` is paired.
+ * @param {string} line @param {{ k: string, depth?: number }[]} [stackIn] the contexts open from the line before
+ * @returns {{ found: object[], quote: { k: string, depth?: number }[] }}
+ */
+function heredocOpeners(line, stackIn = []) {
+  const found = [];
+  const stack = stackIn.map((e) => ({ ...e }));
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    const top = stack[stack.length - 1];
+    if (top?.k === "'") {
+      if (c === "'") stack.pop();
+      continue;
+    }
+    if (top?.k === '"') {
+      if (c === '\\') i++;
+      else if (c === '"') stack.pop();
+      else if (c === '$' && line[i + 1] === '(' && line[i + 2] !== '(') {
+        stack.push({ k: '$(', depth: 0 });
+        i++;
+      } else if (c === '`') stack.push({ k: '`' });
+      continue;
+    }
+    if (c === '\\') {
+      i++;
+      continue;
+    }
+    if (top?.k === '`' && c === '`') {
+      stack.pop();
+      continue;
+    }
+    if (top?.k === '$(' && c === '(') top.depth++;
+    if (top?.k === '$(' && c === ')') {
+      if (top.depth === 0) {
+        stack.pop();
+        continue;
+      }
+      top.depth--;
+    }
+    if (c === '$' && line.startsWith('((', i + 1)) {
+      const m = /^\$\(\([^()'"]*\)\)/.exec(line.slice(i));
+      if (m) {
+        i += m[0].length - 1;
+        continue;
+      }
+    }
+    if (c === '@' && (line[i + 1] === "'" || line[i + 1] === '"') && /^\s*$/.test(line.slice(i + 2))) {
+      found.push({ kind: 'here', close: `${line[i + 1]}@`, index: i });
+      break;
+    }
+    if (c === "'" || c === '"') {
+      stack.push({ k: c });
+      continue;
+    }
+    if (c === '<' && line[i + 1] === '<' && line[i - 1] !== '<' && line[i + 2] !== '<') {
+      let j = i + 2;
+      const tabs = line[j] === '-';
+      if (tabs) j++;
+      while (line[j] === ' ' || line[j] === '\t') j++;
+      let word = '';
+      let q = null;
+      let dollar = false;
+      for (; j < line.length; j++) {
+        const d = line[j];
+        // Fix round 3 (item 2): `$'E'` is the delimiter E in bash, `$"E"` too; any `$` makes the word unsure.
+        if (d === '$') dollar = true;
+        if (q) {
+          if (d === q) q = null;
+          else word += d;
+        } else if (d === "'" || d === '"') q = d;
+        else if (d === '\\' && j + 1 < line.length) word += line[++j];
+        else if (/[\s;&|<>()]/.test(d)) break;
+        else word += d;
+      }
+      found.push({ kind: 'heredoc', delimiter: dollar ? '' : word, tabs });
+      i = j - 1;
+    }
+  }
+  return { found, quote: stack };
+}
+
+/**
+ * The line with its heredoc and here-string bodies taken out, and whether an opener could not be paired with its
+ * closing line (unpaired: a body with no end line, an empty delimiter). Fail closed (fix round 2): commandList marks such
+ * a line unsure, so a push, a queue call or gh after it is treated as unread.
+ */
+function heredocScan(s) {
+  const raw = String(s || '');
+  const lines = raw.split('\n');
+  const bare = (l) => l.replace(/\r$/, '');
+  const out = [];
+  let unpaired = false;
+  let quote = [];
+  let pairedHeredocs = 0;
+  let pairedHeres = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const scan = heredocOpeners(bare(line), quote);
+    const openers = scan.found;
+    quote = scan.quote;
+    const here = openers.find((o) => o.kind === 'here');
+    if (here) {
+      const end = lines.findIndex((l, n) => n > i && bare(l).trimStart().startsWith(here.close));
+      if (end > i) {
+        const after = bare(lines[end]).trimStart().slice(2);
+        out.push(`${bare(line).slice(0, here.index)}''${after}`);
+        quote = heredocOpeners(after, quote).quote;
+        pairedHeres++;
+        i = end;
+        continue;
+      }
+      unpaired = true;
+    }
+    out.push(line);
+    const heredocs = openers.filter((o) => o.kind === 'heredoc');
+    // A body starts after the line's last newline outside quotes; a quote still open there is not followed (an open
+    // `$(` or backtick context is fine: bash reads the body right after the line, as in the commit pattern).
+    const inner = quote[quote.length - 1];
+    if (heredocs.length && (inner?.k === "'" || inner?.k === '"')) unpaired = true;
+    for (const o of heredocs) {
+      if (!o.delimiter) {
+        unpaired = true;
+        continue;
+      }
+      const isEnd = (l) => (o.tabs ? bare(l).replace(/^\t+/, '') : bare(l)) === o.delimiter;
+      let j = i + 1;
+      while (j < lines.length && !isEnd(lines[j])) j++;
+      if (j >= lines.length) {
+        unpaired = true;
+        i = lines.length - 1;
+        break;
+      }
+      pairedHeredocs++;
+      i = j;
+    }
+  }
+  // Fix round 3 fallback, independent of the quote state: every `<<` (not `<<<`, not in a plain `$(( … ))`) and every
+  // `@'` / `@"` at a line end in the raw text must belong to an opener that was paired, or the line is unsure. A `<<`
+  // inside quotes or a body counts too (fail closed: a false unsure only matters on a line with a push or a call).
+  const shifts = (raw.replace(/\$\(\([^()'"]*\)\)/g, '').match(/(?<!<)<<(?!<)/g) || []).length;
+  const heres = (raw.match(/@['"][ \t]*\r?$/gm) || []).length;
+  if (shifts > pairedHeredocs || heres > pairedHeres) unpaired = true;
+  // Fix round 4: a quote, `$(` or backtick still open at the end of a text with a heredoc is not followed either.
+  if (quote.length && (shifts || heres)) unpaired = true;
+  return { text: out.join('\n'), unpaired };
+}
+
+/**
+ * gh1 (security review, HIGH): the line without its comments, as one shell reads them. An apostrophe in a `#` comment
+ * (`# it's`) opened a quote in the reading that only closed on a later line (`ravenseat merge T-1 # '`), so the command
+ * between them read as quoted text and was never judged, in Bash and PowerShell alike. A `#` at the start of a word
+ * outside quotes runs to the end of the line in both shells; PowerShell also has block comments `<# … #>`, across lines.
+ * mode 'posix': a backslash escapes the next character (outside single quotes); 'ps': a backtick does, and `<#` opens a
+ * block comment (an unclosed one runs to the end). commandList reads the result as one more reading, so this can only
+ * add commands (fail closed): a `#` taken for a comment that is not one leaves the other readings as they were.
+ * Friction: none beyond the commands the shell really runs; no setting, it only closes a bypass.
+ * @param {string} s @param {'posix'|'ps'} mode
+ */
+function withoutComments(s, mode) {
+  const esc = mode === 'ps' ? '`' : '\\';
+  const wordStart = mode === 'ps' ? /[\s;&|(){}]/ : /[\s;&|()<>]/;
+  let out = '';
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote === "'") {
+      out += c;
+      if (c === "'") quote = null;
+      continue;
+    }
+    if (c === esc && i + 1 < s.length) {
+      out += c + s[++i];
+      continue;
+    }
+    if (quote === '"') {
+      out += c;
+      if (c === '"') quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+      out += c;
+      continue;
+    }
+    if (mode === 'ps' && c === '<' && s[i + 1] === '#') {
+      const end = s.indexOf('#>', i + 2);
+      out += ' ';
+      if (end < 0) break;
+      i = end + 1;
+      continue;
+    }
+    if (c === '#' && (i === 0 || wordStart.test(s[i - 1]))) {
+      while (i + 1 < s.length && s[i + 1] !== '\n' && s[i + 1] !== '\r') i++;
+      continue;
+    }
+    out += c;
+  }
+  return out;
 }
 
 /**
@@ -906,12 +1154,15 @@ function readCommands(command, depth, escapes, ps = false, rc = {}) {
   // the segments, so the line text is checked.
   if (PROCESS_CAST.test(command)) out.unsure.push('.NET Process start runs a command built at run time');
   // keepPs: a substitution's text is PowerShell too; the text of eval, a shell or a runner is read strictly.
-  const nested = (text, keepPs = false, fresh = false) => {
+  // gh1 fix round 2 (item 2): a command read inside another one (`bash -c "…"`, `$( … )`, eval) is marked nested, so
+  // it never stands in for a top-level line (lib/pushGuard.js lostCalls); the heavy runner's command is top level.
+  const nested = (text, keepPs = false, fresh = false, top = false) => {
     if (depth >= MAX_DEPTH) {
       out.unsure.push(`nested more than ${MAX_DEPTH} levels`);
       return;
     }
     const r = commandList(text, depth + 1, { powershell: ps && keepPs, root, fresh });
+    if (!top) for (const c of r.commands) c.nested = true;
     out.commands.push(...r.commands);
     out.unsure.push(...r.unsure);
   };
@@ -966,7 +1217,7 @@ function readCommands(command, depth, escapes, ps = false, rc = {}) {
     if (ps && psExpression(seg)) continue;
     let inner = innerCommand(t, i0, seg.afterPipe);
     if (inner && inner.text != null) {
-      nested(inner.text);
+      nested(inner.text, false, false, queueCall(t, i0)?.name === 'heavy');
       // pg3 fix round 2: a script or stdin path before the here-string or -c text (`bash a.sh <<< '…'`) stays
       // unread too, under the same written-on-the-line rule as below.
       const a = inner.also;
@@ -1214,6 +1465,10 @@ module.exports = {
   isBuiltWord,
   ENCODED_FLAG,
   commandList,
+  withoutComments,
+  withoutHeredocBodies,
+  HEREDOC_UNPAIRED,
+  orchestratorScripts,
   fullyRead,
   gitInvocation,
   isGitPush,

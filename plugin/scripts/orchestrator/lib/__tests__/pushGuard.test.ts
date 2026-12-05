@@ -447,8 +447,11 @@ describe('GitHub CLI guard (gh-cli, guarded agents only)', () => {
     expect(a?.reason).toMatch(/GitHub CLI/);
     expect(a?.reason).toMatch(/gh run list\|view\|watch/);
   });
-  it('the orchestrator is not affected, and text that only mentions gh passes', () => {
-    for (const k of ['gh api -X POST /gists', 'gh auth token', 'gh pr merge 1']) expect(decision(k, {}), k).toBeNull();
+  it('the orchestrator gets no gh-cli deny (its writes ask, gh1 round 5), and text that only mentions gh passes', () => {
+    for (const k of ['gh api -X POST /gists', 'gh auth token', 'gh pr merge 1']) {
+      const a = assess(k, { baseBranch: 'main' });
+      expect(`${a?.decision} ${a?.rule}`, k).toBe('ask gh-write');
+    }
     for (const k of ['grep -n "gh api" lib/x.js', 'git commit -m "gh gist create is denied" -- a.js', 'echo gh auth token'])
       expect(decision(k, track), k).toBeNull();
   });
@@ -1691,5 +1694,17 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
   it('the deny reason lists the read-only commands', () => {
     const a = assess(`${R} merge T-1`, { ...STD, ...TRACK });
     for (const w of ['settings [--json]', 'stats', 'doctor (no --fix)', 'setup --dry']) expect(a?.reason).toContain(w);
+  });
+  it('gh1 item 2: every orchestrator script the reading takes for a queue call is read word for word', () => {
+    const PSX = { ...TRACK, tool: 'PowerShell' };
+    for (const c of [
+      `node /c/r/plugin/scripts/orchestrator/gates.mjs ${pieces('--allow-guard')}`,
+      `node /c/r/gates.mjs --quick ${DL}(${q('--force')})`,
+      `./prepare-track.mjs T-1 ${pieces('--force')}`,
+      `node /c/r/push-check.mjs ${BT}(x)`,
+    ])
+      for (const ctx of [TRACK, PSX, RELAXED]) expect(answer(c, ctx) ?? 'allowed', c).toBe('deny queue-command');
+    for (const c of [`node /c/r/plugin/scripts/orchestrator/gates.mjs --quick`, `node /c/r/gates.mjs --precheck ${q('(x)')}`])
+      expect(answer(c), c).toBeNull();
   });
 });

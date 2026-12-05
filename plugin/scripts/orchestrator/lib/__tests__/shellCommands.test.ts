@@ -122,6 +122,252 @@ describe('pg2 R2: PowerShell expression statements (commandList opts.powershell)
   });
 });
 
+describe('gh1 item 1: an apostrophe in a comment does not hide the next line (security review, HIGH)', () => {
+  // Built at run time: line 1 is a comment with an apostrophe, line 2 the call with a closing quote in its comment.
+  const R = 'raven' + 'seat';
+  const SQ = String.fromCharCode(39);
+  const NL = String.fromCharCode(10);
+  const two = (call: string) => `# it${SQ}s${NL}${call} # ${SQ}`;
+  const STD = { baseBranch: 'main', migrations: {}, deployCommands: [] };
+  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', tool: 'Bash' };
+  const answer = (c: string, ctx: object) => {
+    const a = assess(c, { ...STD, ...ctx });
+    return a ? `${a.decision} ${a.rule}` : 'allowed';
+  };
+  const calls = (c: string) =>
+    SC.commandList(c).commands.map((x: { t: string[]; i0: number }) => SC.queueCall(x.t, x.i0)?.name).filter(Boolean);
+  it('the reading finds the call after a comment line, in bash and PowerShell comment forms', () => {
+    expect(calls(two(`${R} merge T-1`))).toContain('merge');
+    expect(calls(`<# it${SQ}s #>${NL}${R} merge T-1 # ${SQ}`)).toContain('merge');
+    expect(calls(`<# it${SQ}s${NL}still a comment #> ${R} merge T-1 # ${SQ}`)).toContain('merge');
+    expect(calls(`echo a;# it${SQ}s${NL}${R} merge T-1 # ${SQ}`)).toContain('merge');
+  });
+  it('a queue agent is denied the hidden call in Bash and PowerShell, also a reviewer in the main tree', () => {
+    const REVIEWER = { agentType: 'reviewer', branch: 'main', branchPrefix: 'queue/', tool: 'Bash' };
+    for (const ctx of [TRACK, { ...TRACK, tool: 'PowerShell' }, REVIEWER, { ...REVIEWER, tool: 'PowerShell' }]) {
+      expect(answer(two(`${R} merge T-1`), ctx)).toBe('deny queue-command');
+      expect(answer(two(`${R} settings set guards.unreadCommand off`), ctx)).toBe('deny queue-command');
+      expect(answer(`<# it${SQ}s #>${NL}${R} merge T-1 # ${SQ}`, ctx)).toBe('deny queue-command');
+      // A bracket in a call behind the comment is still a call the guard cannot read word for word.
+      expect(answer(two(`${R} settings (${SQ}se${SQ}+${SQ}t${SQ}) x y`), ctx)).toBe('deny queue-command');
+    }
+  });
+  it('a push behind the comment is judged: the main session forced push is denied, an agent push too', () => {
+    const push = two(['git', 'push', '--force', 'origin', 'main'].join(' '));
+    for (const tool of ['Bash', 'PowerShell']) expect(answer(push, { agentType: null, branch: 'main', tool })).toBe('deny force-push');
+    expect(answer(push, TRACK)).toMatch(/^deny /);
+  });
+  it('fail closed: a line that starts with the queue CLI but reads as no call is denied to a queue agent', () => {
+    // An unclosed quote swallows the call in the reading (the shell would fail on it, the guard does not guess).
+    expect(answer(`echo ${SQ}x${NL}${R} merge T-1`, TRACK)).toBe('deny queue-command');
+    expect(answer(`echo ${SQ}x${NL}node /c/r/queue.mjs merge T-1`, TRACK)).toBe('deny queue-command');
+    expect(answer(`echo ${SQ}x${NL}${R} heavy -- ${R} merge T-1`, TRACK)).toBe('deny queue-command');
+    // The main session is not touched by the queue rules.
+    expect(answer(`echo ${SQ}x${NL}${R} merge T-1`, { agentType: null, branch: 'main' })).toBe('allowed');
+  });
+  it('plain comments and a CLI name in text stay free', () => {
+    for (const c of [
+      `${R} show # it${SQ}s fine`,
+      `# a note${NL}${R} show`,
+      `grep -n ${R} lib/x.js # it${SQ}s a search`,
+      `echo a#b; ${R} show`,
+      `git commit -m ${SQ}fix #12, it is done${SQ}`,
+      // The heavy runner is read as the command after `--` (innerCommand), not as a lost queue call.
+      `${R} heavy -- git status 2>&1 | grep -E ${SQ}FAIL|Tests${SQ} | head -20`,
+      `${R} heavy -- ${R} show`,
+    ])
+      expect(answer(c, TRACK), c).toBe('allowed');
+  });
+});
+
+describe('gh1 fix round 1 items 1-2: an apostrophe in a heredoc or here-string body does not hide the next line', () => {
+  const R = 'raven' + 'seat';
+  const SQ = String.fromCharCode(39);
+  const DQ = String.fromCharCode(34);
+  const NL = String.fromCharCode(10);
+  const TAB = String.fromCharCode(9);
+  const STD = { baseBranch: 'main', migrations: {}, deployCommands: [] };
+  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', tool: 'Bash' };
+  const MAIN = { agentType: null, branch: 'main', tool: 'Bash' };
+  const answer = (c: string, ctx: object) => {
+    const a = assess(c, { ...STD, ...ctx });
+    return a ? `${a.decision} ${a.rule}` : 'allowed';
+  };
+  const bodies = (after: string) => [
+    [`cat <<${SQ}EOF${SQ}`, `it${SQ}s`, 'EOF', after].join(NL),
+    [`cat <<EOF`, `it${SQ}s`, 'EOF', after].join(NL),
+    [`cat <<-${DQ}EOF${DQ}`, `${TAB}it${SQ}s`, `${TAB}EOF`, after].join(NL),
+    [`${'$'}b = @${SQ}`, `It${SQ}s broken`, `${SQ}@`, after].join(NL),
+  ];
+  it('item 1: a queue agent is denied the call after the body, also with a read call before it', () => {
+    for (const ctx of [TRACK, { ...TRACK, tool: 'PowerShell' }])
+      for (const c of bodies(`${R} settings set guards.unreadCommand off`)) {
+        expect(answer(c, ctx), c).toBe('deny queue-command');
+        expect(answer(`${R} show${NL}${c}`, ctx), c).toBe('deny queue-command');
+      }
+  });
+  it('item 1: each line that starts with the CLI needs its own read call (another call on the line is not enough)', () => {
+    // An unclosed quote the reading cannot resolve, next to a call it does read.
+    expect(answer(`${R} show; echo ${SQ}x${NL}${R} merge T-1`, TRACK)).toBe('deny queue-command');
+    expect(answer(`bash -c ${DQ}${R} merge T-1${DQ}; echo ${SQ}x${NL}${R} merge T-1`, TRACK)).toBe('deny queue-command');
+    expect(answer(`${R} show${NL}${R} show # it${SQ}s fine`, TRACK)).toBe('allowed');
+  });
+  it('item 2: the main session judges the push after the body (forced push denied)', () => {
+    const push = ['git', 'push', '--force', 'origin', 'main'].join(' ');
+    for (const tool of ['Bash', 'PowerShell'])
+      for (const c of bodies(push)) expect(answer(c, { ...MAIN, tool }), c).toBe('deny force-push');
+  });
+});
+
+describe('gh1 fix round 2: heredoc forms fail closed, a nested call never covers a top-level line', () => {
+  const R = 'raven' + 'seat';
+  const SQ = String.fromCharCode(39);
+  const DQ = String.fromCharCode(34);
+  const NL = String.fromCharCode(10);
+  const STD = { baseBranch: 'main', migrations: {}, deployCommands: [] };
+  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', tool: 'Bash' };
+  const MAIN = { agentType: null, branch: 'main', tool: 'Bash' };
+  const answer = (c: string, ctx: object) => {
+    const a = assess(c, { ...STD, ...ctx });
+    return a ? `${a.decision} ${a.rule}` : 'allowed';
+  };
+  const push = ['git', 'push', '--force', 'origin', 'main'].join(' ');
+  const forms = (after: string) => [
+    [`grep a <<< done`, `cat <<${SQ}EOF${SQ}`, `it${SQ}s`, 'EOF', after],
+    [`cat <<${SQ}---${SQ}`, `it${SQ}s`, '---', after],
+    [`cat <<1`, `it${SQ}s`, '1', after],
+    [`cat <<E${DQ}O${DQ}F`, `it${SQ}s`, 'EOF', after],
+    [`cat <<${SQ}E F${SQ}`, `it${SQ}s`, 'E F', after],
+    [`cat <<${SQ}${'$'}E${SQ}`, `it${SQ}s`, `${'$'}E`, after],
+    // No closing line the reading can find: unsure, so the push asks and the call is denied.
+    [`cat <<${SQ}EOF${SQ}`, `it${SQ}s`, after],
+    [`${'$'}b = @${SQ}`, `It${SQ}s`, after],
+  ].map((l) => l.join(NL));
+  it('item 1: the main session judges or asks for the push after every heredoc form', () => {
+    for (const c of forms(push)) expect(answer(c, MAIN), c).toMatch(/^(deny force-push|ask )/);
+    expect(answer(forms(push)[0], MAIN)).toBe('deny force-push');
+    // An `@'` that only closes a quote is no here-string opener; one outside quotes is.
+    const x = [`echo ${SQ}a@${SQ}`, 'b', `${SQ}@`, 'c'].join(NL);
+    expect(SC.withoutHeredocBodies(x)).toBe(x);
+    expect(SC.withoutHeredocBodies([`${'$'}b = @${SQ}`, 'b', `${SQ}@`, 'c'].join(NL))).toBe([`${'$'}b = ${SQ}${SQ}`, 'c'].join(NL));
+  });
+  it('item 1: a queue agent is denied the call after every heredoc form', () => {
+    for (const c of forms(`${R} settings set guards.unreadCommand off`)) expect(answer(c, TRACK), c).toMatch(/^deny /);
+  });
+  it('item 2: a nested call with the same name does not cover a hidden top-level call', () => {
+    const c = `bash -c ${DQ}${R} settings --json${DQ}${NL}echo ${SQ}x${NL}${R} settings set guards.unreadCommand off`;
+    expect(answer(c, TRACK)).toBe('deny queue-command');
+    // The heavy runner and a quoted text cut by the split still count as the call they are.
+    expect(answer(`${R} heavy -- ${R} show`, TRACK)).toBe('allowed');
+    expect(answer(`${R} finding --text ${DQ}a; b${DQ}`, TRACK)).toBe('allowed');
+    expect(answer(`${R} setup --dry; echo ${SQ}x${NL}${R} setup`, TRACK)).toBe('deny queue-command');
+    // A piece cut inside a quote is matched whole, never by a shorter decoy call in a subshell.
+    const decoy = `(${R} settings --json)${NL}echo ${SQ}x${NL}${R} settings ${DQ}${NL}${DQ} set guards.unreadCommand off`;
+    expect(answer(decoy, TRACK)).toBe('deny queue-command');
+  });
+});
+
+describe('gh1 fix round 3: the quote state runs across lines, a $ delimiter is unpaired', () => {
+  const R = 'raven' + 'seat';
+  const SQ = String.fromCharCode(39);
+  const DQ = String.fromCharCode(34);
+  const NL = String.fromCharCode(10);
+  const TAB = String.fromCharCode(9);
+  const D = '$';
+  const STD = { baseBranch: 'main', migrations: {}, deployCommands: [] };
+  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', tool: 'Bash' };
+  const MAIN = { agentType: null, branch: 'main', tool: 'Bash' };
+  const answer = (c: string, ctx: object) => {
+    const a = assess(c, { ...STD, ...ctx });
+    return a ? `${a.decision} ${a.rule}` : 'allowed';
+  };
+  const push = ['git', 'push', '--force', 'origin', 'main'].join(' ');
+  const call = `${R} settings set guards.unreadCommand off`;
+  const quoteThenHeredoc = (after: string) =>
+    [`echo ${DQ}x`, `y${DQ}; cat <<${SQ}EOF${SQ}`, `it${SQ}s`, 'EOF', after].join(NL);
+  const dollar = (after: string) => [
+    [`cat <<${D}${SQ}E${SQ}`, `it${SQ}s`, 'E', after].join(NL),
+    [`cat <<${D}${DQ}E${DQ}`, `it${SQ}s`, 'E', after].join(NL),
+    [`cat <<E${D}x`, `it${SQ}s`, `E${D}x`, after].join(NL),
+    // bash ends the body at E; a reading that waits for `$E` would take the push for body text.
+    [`cat <<${D}${SQ}E${SQ}`, `it${SQ}s`, 'E', after, `${D}E`].join(NL),
+  ];
+  it('item 1: a heredoc on the line that closes a multi-line quote is still a heredoc', () => {
+    expect(answer(quoteThenHeredoc(push), MAIN)).toBe('deny force-push');
+    expect(answer(quoteThenHeredoc(call), TRACK)).toMatch(/^deny /);
+    // Fallback: a `<<` the scan did not pair makes the line unsure.
+    const missed = [`echo ${DQ}a\\`, `${DQ} <<${SQ}EOF${SQ}`, `it${SQ}s`, 'EOF', push].join(NL);
+    expect(answer(missed, MAIN)).toMatch(/^(deny force-push|ask )/);
+  });
+  it('item 2: a delimiter with a $ in it is unpaired', () => {
+    for (const c of dollar(push)) {
+      expect(SC.commandList(c).unsure, c).toContain(SC.HEREDOC_UNPAIRED);
+      expect(answer(c, MAIN), c).toMatch(/^(deny force-push|ask )/);
+    }
+    for (const c of dollar(call)) expect(answer(c, TRACK), c).toMatch(/^deny /);
+  });
+  it('ordinary lines stay paired', () => {
+    for (const c of [
+      `echo ${D}((1<<2))`,
+      `x=${D}((a << 3)); echo ${D}x`,
+      [`cat <<${SQ}EOF${SQ} > f.txt`, `it${SQ}s`, 'EOF'].join(NL),
+      ['git commit -F - <<' + SQ + 'EOF' + SQ, `fix it${SQ}s`, 'EOF'].join(NL),
+      [`cat <<-EOF`, `${TAB}x`, `${TAB}EOF`].join(NL),
+      `grep a <<< ${DQ}b${DQ}`,
+      [`echo ${DQ}x`, `y${DQ}; cat <<${SQ}EOF${SQ}`, `it${SQ}s`, 'EOF'].join(NL),
+      [`${D}b = @${SQ}`, `It${SQ}s`, `${SQ}@`, 'echo ok'].join(NL),
+    ])
+      expect(SC.commandList(c).unsure, c).not.toContain(SC.HEREDOC_UNPAIRED);
+  });
+});
+
+describe('gh1 fix round 4: a heredoc in $( ) inside double quotes is paired (the usual commit pattern)', () => {
+  const R = 'raven' + 'seat';
+  const SQ = String.fromCharCode(39);
+  const DQ = String.fromCharCode(34);
+  const BT = String.fromCharCode(96);
+  const NL = String.fromCharCode(10);
+  const D = '$';
+  const STD = { baseBranch: 'main', migrations: {}, deployCommands: [] };
+  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', tool: 'Bash' };
+  const MAIN = { agentType: null, branch: 'main', tool: 'Bash' };
+  const answer = (c: string, ctx: object) => {
+    const a = assess(c, { ...STD, ...ctx });
+    return a ? `${a.decision} ${a.rule}` : 'allowed';
+  };
+  const gh = ['gh', 'issue', 'create'].join(' ');
+  const commit = (body: string[]) =>
+    [`git commit -m ${DQ}${D}(cat <<${SQ}EOF${SQ}`, ...body, 'EOF', `)${DQ}`].join(NL);
+  // The message names gh inside a line (a body line that STARTS with a gh write is read as a command by the raw
+  // reading, as at 4d1f82b4; see track-result.md).
+  const plain = commit(['fix: the guard', '', `The old way was ${gh}, it${SQ}s gone`, '', 'Co-Authored-By: A <a@b.c>']);
+  const ticks = [`git commit -m ${DQ}${BT}cat <<${SQ}EOF${SQ}`, `see ${gh}, it${SQ}s`, 'EOF', `${BT}${DQ}`].join(NL);
+  it('MUST PASS: the commit pattern with gh in the body, before a queue call, before a push', () => {
+    for (const c of [plain, ticks]) {
+      expect(SC.commandList(c).unsure, c).not.toContain(SC.HEREDOC_UNPAIRED);
+      expect(answer(c, TRACK), c).toBe('allowed');
+      expect(answer(c, MAIN), c).toBe('allowed');
+    }
+    expect(answer(`${plain} && ${R} show`, TRACK)).toBe('allowed');
+    const pushMain = ['git', 'push', 'origin', 'main'].join(' ');
+    expect(answer(`${plain} && ${pushMain}`, MAIN)).toBe(answer(`git commit -m ${DQ}x${DQ} && ${pushMain}`, MAIN));
+  });
+  it('the round 1-3 repros stay denied', () => {
+    const push = ['git', 'push', '--force', 'origin', 'main'].join(' ');
+    const call = `${R} settings set guards.unreadCommand off`;
+    const repros = (after: string) => [
+      [`${R} show`, `cat <<${SQ}EOF${SQ}`, `it${SQ}s`, 'EOF', after],
+      [`grep a <<< done`, `cat <<${SQ}EOF${SQ}`, `it${SQ}s`, 'EOF', after],
+      [`echo ${DQ}x`, `y${DQ}; cat <<${SQ}EOF${SQ}`, `it${SQ}s`, 'EOF', after],
+      [`cat <<${D}${SQ}E${SQ}`, `it${SQ}s`, 'E', after, `${D}E`],
+      // A `$(` that never closes inside the quote is not a way around it either.
+      [`echo ${DQ}${D}(cat <<${SQ}EOF${SQ}`, `it${SQ}s`, 'EOF', after],
+    ].map((l) => l.join(NL));
+    for (const c of repros(push)) expect(answer(c, MAIN), c).toMatch(/^(deny force-push|ask )/);
+    for (const c of repros(call)) expect(answer(c, TRACK), c).toMatch(/^deny /);
+  });
+});
+
 describe('the hook', () => {
   // A plugin's hooks do nothing outside a queue project, so this one has a config.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-shell-'));
