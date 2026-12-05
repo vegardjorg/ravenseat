@@ -194,9 +194,10 @@ function tipState(cwd, k) {
  * pushVerdictReason), else null. Off with push.verdictAsk false; an empty batch gives none, and so does a first push
  * from the main session.
  * Fix round 1 (the verdict is read before the line runs): no verdict when `info.movesRef` names a command earlier in
- * the line that moves a ref (M2), when a base target's source (`info.sources`, lib/pushGuard.js pushTemplate) is not
- * the commit refs/heads/<base> is on now (M1), or, for an agent, when the remote tracking ref is missing, which an agent
- * could have deleted itself (M3).
+ * the line that moves a ref (M2), when a base target's source is not the base by name (M1; fix round 2:
+ * `info.otherSource` from lib/pushGuard.js assess, by name only, since git push resolves a name its own way), when an
+ * agent runs anything but a read before the push (fix round 2: `info.runsFirst`), or, for an agent, when the remote
+ * tracking ref is missing, which an agent could have deleted itself (M3).
  */
 function pushVerdict(cwd, k, info = {}, main = true) {
   if (!verdictAskOn(k)) return null;
@@ -206,12 +207,10 @@ function pushVerdict(cwd, k, info = {}, main = true) {
   const none = (why) => PG.pushVerdictReason({ verdict: null, base, cli, why });
   if (info.movesRef)
     return none(`\`${info.movesRef}\` earlier in the same line moves a ref, so the tip read now is not the one that goes out; run it on its own first`);
-  const tip = git(cwd, ['rev-parse', '-q', '--verify', `refs/heads/${base}^{commit}`]);
-  for (const src of info.sources ?? []) {
-    const sha = !src || /^-|\s/.test(src) ? null : git(cwd, ['rev-parse', '-q', '--verify', `${src}^{commit}`]);
-    if (!tip || sha !== tip)
-      return none(`the push sends ${src}${sha ? ` (${sha.slice(0, 7)})` : ''}, not ${base}${tip ? ` at ${tip.slice(0, 7)}` : ''}, and push-check reads ${base} only`);
-  }
+  if (info.runsFirst)
+    return none(`\`${info.runsFirst}\` runs earlier in the same line, and an agent pushes ${base} only alone or after read-only commands`);
+  if (info.otherSource)
+    return none(`the push sends ${info.otherSource}, not ${base} itself, and push-check reads ${base} only`);
   const s = tipState(cwd, k);
   if (s.first) return main ? null : none(`there is no ${k.remote}/${base} tracking ref to compare with, and an agent never makes a first push`);
   return PG.pushVerdictReason({

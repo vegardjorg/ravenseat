@@ -1735,7 +1735,16 @@ function assess(command, context = {}) {
   // base target's refspec source) and the first command before the push that moves a ref (M2: movesRef); either one
   // that is not the base's own tip as it is now gives no verdict.
   if (basePush && noDeny() && typeof context.pushVerdict === 'function') {
-    const why = context.pushVerdict({ sources: [...baseSources], movesRef: refMoverBeforeBasePush(read, context.branch || null, baseBranch) });
+    // Fix round 2: a source is the base by name only (git push resolves a name its own way, refs/heads and refs/tags
+    // first, so a rev-parse of it can name another ref), and an agent pushes the base alone or after reads only.
+    const branch = context.branch || null;
+    const isBase = (s) => s === baseBranch || s === `refs/heads/${baseBranch}` || (branch === baseBranch && (s === 'HEAD' || s === '@'));
+    const why = context.pushVerdict({
+      sources: [...baseSources],
+      otherSource: [...baseSources].find((s) => !isBase(s)) ?? null,
+      movesRef: firstBeforeBasePush(read, branch, baseBranch, refMover),
+      runsFirst: main ? null : firstBeforeBasePush(read, branch, baseBranch, (c) => (prePushRead(c) ? null : callWords(c))),
+    });
     if (why && main)
       findings.push({ decision: 'ask', rule: 'push-verdict', approval: true, reason: `${why} Say yes only if you mean to push past it.` });
     else if (why)
@@ -1797,17 +1806,46 @@ function refMover(c) {
   return q && QUEUE_MOVERS.has(q.name) ? `${NAMES.CLI_NAME} ${q.name}` : null;
 }
 
+// pcv fix round 2 (L): what an agent may run before a base push in the same line: git's reading commands (with
+// readOnlyCommand's conditions: no -c or --config-env, no shell alias) and push-check. Anything else (a script, npm,
+// cd, echo or cat, which a redirect turns into a write) leaves the agent's push without a verdict.
+const PRE_PUSH_GIT = new Set([
+  'status', 'log', 'diff', 'show', 'rev-parse', 'rev-list', 'describe', 'ls-files', 'ls-tree', 'cat-file', 'shortlog',
+  'blame', 'grep', 'show-ref', 'for-each-ref', 'merge-base', 'name-rev',
+]);
+const PRE_PUSH_QUEUE = new Set(['push-check']);
+
+/** True when the command only reads, before an agent's base push (PRE_PUSH_GIT, PRE_PUSH_QUEUE). Pure. */
+function prePushRead(c) {
+  if (c.opaque || c.built) return false;
+  const g = SC.gitInvocation(c.t, c.i0);
+  if (g)
+    return !g.aliasFromEnv && !g.shell && PRE_PUSH_GIT.has(String(g.sub).toLowerCase()) &&
+      !c.t.slice(c.i0 + 1).some((x) => /^(-c|--config-env)/.test(x));
+  const q = SC.queueCall(c.t, c.i0);
+  return Boolean(q && PRE_PUSH_QUEUE.has(q.name));
+}
+
+/** The words that name the command in a reason: `git commit`, `ravenseat merge`, or its command word. Pure. */
+function callWords(c) {
+  const g = SC.gitInvocation(c.t, c.i0);
+  if (g) return `git ${g.sub}`;
+  const q = SC.queueCall(c.t, c.i0);
+  return q ? `${NAMES.CLI_NAME} ${q.name}` : String(c.t[c.i0] ?? '');
+}
+
 /**
- * pcv fix round 1 M2: the first command that moves a ref before a push of the base in the same line (within one
- * reading of it; a nested `$( … )` is listed before the command around it, as the shell runs it), or null. Pure.
+ * pcv fix round 1 M2 and round 2: the first command before a push of the base in the same line that `pick` names
+ * (refMover: one that moves a ref; for an agent in round 2: any that is not a read), within one reading of the line (a
+ * nested `$( … )` is listed before the command around it, as the shell runs it), or null. Pure.
  */
-function refMoverBeforeBasePush(read, branch, baseBranch) {
+function firstBeforeBasePush(read, branch, baseBranch, pick) {
   for (const list of read.readings ?? [read.all ?? read.commands]) {
     let first = null;
     for (const c of list) {
       const g = SC.gitInvocation(c.t, c.i0);
       if (first && g && String(g.sub).toLowerCase() === 'push' && pushTemplate(g.args, branch).template.includes(baseBranch)) return first;
-      first = first ?? refMover(c);
+      if (!(g && String(g.sub).toLowerCase() === 'push')) first = first ?? pick(c);
     }
   }
   return null;

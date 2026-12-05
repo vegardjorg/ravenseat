@@ -425,6 +425,29 @@ describe('the push guard hook', () => {
     expect(a?.permissionDecision).toBe('deny');
     expect(a.permissionDecisionReason).toContain('no origin/main tracking ref');
   }, 90_000);
+  it('pcv fix round 2: a source is the base by name only; an agent pushes the base alone or after reads', () => {
+    const p = project({ minTasks: 0 }, { extra: { agentGuard: { enabled: false } } });
+    p.queueMerge('A-1');
+    const green = p.g(['rev-parse', 'main']).trim();
+    // refs/x on main's tip, branch x on a commit push-check never read: git push sends refs/heads/x.
+    p.g(['checkout', '-q', '-b', 'x']);
+    p.commit('w.txt', 'chore: w');
+    p.g(['checkout', '-q', 'main']);
+    p.g(['update-ref', 'refs/x', green]);
+    const h = p.hook('git push origin x:main');
+    expect(h?.permissionDecision).toBe('ask');
+    expect(h.permissionDecisionReason).toContain('the push sends x');
+    expect(p.hook('git push origin HEAD:main')).toBeNull();
+    expect(p.hook('git push origin refs/heads/main')).toBeNull();
+    const agent = { agent_type: 'general-purpose', agent_id: 'a1' };
+    expect(p.hook('git push origin main', agent)).toBeNull();
+    expect(p.hook('git status && git push origin main', agent)).toBeNull();
+    const r = p.hook('npm run release && git push origin main', agent);
+    expect(r?.permissionDecision).toBe('deny');
+    expect(r.permissionDecisionReason).toContain('`npm` runs earlier in the same line');
+    // The main session keeps the ref rule only: a script before the push is the owner's call.
+    expect(p.hook('npm run release && git push origin main')).toBeNull();
+  }, 90_000);
   it('FR-19: a tag on a commit the remote base has asks; on an unpushed commit, or as a branch name too, it is denied', () => {
     const p = project({ minTasks: 0, tagAsk: true });
     p.g(['tag', 'v1']);

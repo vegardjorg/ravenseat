@@ -1877,3 +1877,41 @@ describe('pcv fix round 1: what the push sends and what the line does before it'
     expect(assess('git push origin v1', { ...STD, tagOnBase: () => '9909e7e' })?.rule).toBe('push-branch');
   });
 });
+
+describe('pcv fix round 2: the source by name, and an agent pushes the base alone', () => {
+  type Info = { otherSource: string | null; runsFirst: string | null };
+  const seen = (c: string, ctx: object = {}) => {
+    const got: Info[] = [];
+    assess(c, { ...STD, branch: 'feat', ...ctx, pushVerdict: (i: Info) => (got.push(i), null) });
+    return got[0] ?? null;
+  };
+  const agent = { agentType: 'general-purpose', agentGuard: { enabled: false } };
+  it('M: only <base>, refs/heads/<base>, or HEAD/@/empty on the base branch is the base', () => {
+    for (const c of ['git push origin main', 'git push origin refs/heads/main', 'git push origin main:main', 'git push origin refs/heads/main:refs/heads/main'])
+      expect(seen(c)?.otherSource, c).toBeNull();
+    for (const c of ['git push', 'git push origin HEAD', 'git push origin HEAD:main', 'git push origin @:main'])
+      expect(seen(c, { branch: 'main' })?.otherSource, c).toBeNull();
+    const other: Record<string, string> = {
+      'git push origin x:main': 'x',
+      'git push origin refs/x:refs/heads/main': 'refs/x',
+      'git push origin refs/tags/main:main': 'refs/tags/main',
+      'git push origin HEAD:main': 'HEAD',
+      'git push origin @:main': '@',
+      'git push origin main~0:main': 'main~0',
+    };
+    for (const [c, src] of Object.entries(other)) expect(seen(c)?.otherSource, c).toBe(src);
+  });
+  it('L: for an agent, any command before the base push that is not a read names it; the main session keeps the ref rule', () => {
+    const runs: Record<string, string> = {
+      'npm run release && git push origin main': 'npm',
+      'cd .. && git push origin main': 'cd',
+      './release.sh; git push origin main': './release.sh',
+      'git commit -m x && git push origin main': 'git commit',
+    };
+    for (const [c, w] of Object.entries(runs)) expect(seen(c, agent)?.runsFirst, c).toBe(w);
+    for (const c of ['git push origin main', 'git status && git push origin main', 'git log -1; git push origin main', 'ravenseat push-check && git push origin main', 'git push origin main && npm run x'])
+      expect(seen(c, agent)?.runsFirst, c).toBeNull();
+    expect(seen('npm run release && git push origin main')?.runsFirst).toBeNull();
+    expect(assess('npm run release && git push origin main', { ...STD, ...agent, pushVerdict: (i: Info) => (i.runsFirst ? 'no verdict.' : null) })?.decision).toBe('deny');
+  });
+});
