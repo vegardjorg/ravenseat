@@ -243,7 +243,8 @@ describe('the repeat hint on a guard ask (FL-9)', () => {
     const r = require('../settingsRegistry.js').rowFor('guards.askRepeatHint');
     /* eslint-enable @typescript-eslint/no-require-imports */
     expect(r?.type).toBe('number');
-    expect(r?.category).toBe('files');
+    // SU-1 item 3: with the command guards it is about (Command and secret guards), not the file guards.
+    expect(r?.category).toBe('guards');
     expect(GL.askRepeatEvery(require('../queueConfig.js').STANDARD)).toBe(3); // eslint-disable-line @typescript-eslint/no-require-imports
   });
 

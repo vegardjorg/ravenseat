@@ -60,11 +60,11 @@ const ROWS = Object.freeze([
   // default (the owner's decision of 02.12.2026): the line costs about one line of tokens and fires only on a loop, which costs far more each round; the
   // line mirrors what failed and how many times, with no judgement and no reviewer named. Off: no line and no edit
   // count. A hint to the agent, not a guard: off weakens nothing.
-  row('loopHint.enabled', 'guards', 'onoff', 'Loop line to a track',
+  row('loopHint.enabled', 'limits', 'onoff', 'Loop line to a track',
     'When a track hits the same failure again and again with file edits between, it gets one neutral line saying ' +
       'what failed and how many times, once per failure. Never a stop. Off: no line.'),
   // Friction: none, a threshold for a hint. 3: one repeat after a fix is normal work, a third time is a pattern.
-  row('loopHint.repeats', 'guards', 'integer', 'Loop line after (same failures)',
+  row('loopHint.repeats', 'limits', 'integer', 'Loop line after (same failures)',
     'How many times the same failure must come back, with edits between, before the track gets the loop line (2 or ' +
       'more, default 3).'),
   // Friction: none, it never stops work: one line in the mission frame, and a SUSPICIOUS CONTENT line at receive plus a
@@ -85,7 +85,7 @@ const ROWS = Object.freeze([
   // handling stopped the merge until `merge --allow-secret`). On by default because the owner chose it; it only lets
   // through values that start with this prefix in test paths, a real provider key behind the prefix still stops, and
   // every pass is logged (a receive line and a `secret-test-fake` time log row). A shorter prefix lets more through.
-  row('secretScan.testPrefix', 'push', 'text', 'Prefix for fake secrets in tests',
+  row('secretScan.testPrefix', 'guards', 'text', 'Prefix for fake secrets in tests',
     'At receive, a secret hit whose value starts with this prefix in a test path (__tests__/, tests/, test/, fixtures/, ' +
     '*.test.*, *.spec.*) does not stop the merge, unless a real provider key follows the prefix. Each one is named and ' +
     'logged. Empty, or a prefix that is not a letter, two or more letters or digits and - or _ ("e", "fake"): off, every hit stops.', {
@@ -244,7 +244,7 @@ const ROWS = Object.freeze([
     }),
   // Friction: none added (FL-9). It only adds one line to a guard question that already happens, once per pattern per
   // session, and costs no tokens; the guard still asks and nothing is allowed by it. So it is on, at 3.
-  row('guards.askRepeatHint', 'files', 'number', 'Hint when a guard asks the same again',
+  row('guards.askRepeatHint', 'guards', 'number', 'Hint when a guard asks the same again',
     'When the push or write guard asks the same kind of question (the guard, the rule and the command shape) for the ' +
     'Nth time in one session, the question gets one extra line: what repeated, how often, and the smallest fix (the ' +
     "guard's own setting when the step is expected, or \"queue a fix\" for a false alarm; an allow rule in settings " +
@@ -358,7 +358,7 @@ const ROWS = Object.freeze([
   // Friction: a merge that changes a file another active task owns stops (exit 4) until --allow-guard per merge
   // (merge-track.mjs; ownership.sharedPatchCollides only decides what shared_patch covers). Stop by default: that task
   // builds on the file now. Warn merges with a WARNING block; receive still names the files (OWNERSHIP line).
-  row('ownership.foreignStop', 'files', 'choice', 'Merge stops on files another task owns',
+  row('ownership.foreignStop', 'push', 'choice', 'Merge stops on files another task owns',
     'A merge that changes a file another active task (running, in review or picked) owns: stop (exit 4; --allow-guard ' +
     'goes past it once, logged) or warn (a WARNING block in the merge output, and the merge goes on).', {
       choices: ['stop', 'warn'],

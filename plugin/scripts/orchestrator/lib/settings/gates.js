@@ -171,7 +171,7 @@ const ROWS = Object.freeze([
   // Friction: one security review, only when the signal fires; it stops nothing by itself and costs 0 tokens when it
   // does not fire. On: in a real run a track loosened a check and only an ad hoc security review found the hole (then
   // another, across three fix rounds). paths and words extend it under review.signals.loosening.
-  row('review.signals.loosening.enabled', 'gates', 'onoff', 'Security review for a loosened gate or check',
+  row('review.signals.loosening.enabled', 'review', 'onoff', 'Security review for a loosened gate or check',
     'A delivery that makes a gate, check or guard less strict (a guard line removed, a comparison changed, an ' +
     'allow-list entry added, a new early return or skip) lifts reviewer-security in, with file:line per hit. Off: ' +
     'only the class and the other review signals decide.', {
@@ -350,7 +350,7 @@ const ROWS = Object.freeze([
   // GF-3 (in this group, beside the proposals it feeds, XR-3). Friction: one more line in every reviewer prompt and a few
   // tokens per H/M finding in each answer; a missing field is one warning line at merge, never a stop. Off by default
   // because it costs tokens on every review; on, the findings say what could have caught them.
-  row('review.catchableBy', 'learning', 'onoff', 'Ask reviewers what could have caught a finding',
+  row('review.catchableBy', 'review', 'onoff', 'Ask reviewers what could have caught a finding',
     'Each reviewer prompt gets one line asking for `catchable_by: gate|probe|test|instruction|no` on every H and M ' +
     'finding; the value is stored on the finding log row. A finding without it gives a warning line, never a stop. ' +
     'With learning.proposals on, gate, probe, test and instruction become proposals for you. Off: the prompts are as before.'),

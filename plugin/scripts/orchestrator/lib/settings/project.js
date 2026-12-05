@@ -280,7 +280,7 @@ const ROWS = Object.freeze([
   // what that agent left uncommitted in its worktree as one WIP commit on the track's branch. That changes a branch, so it
   // is a setting; on by default, since without it the new agent starts without that work and it stays stranded in the old
   // worktree. Off: the attempt is still ended, the work stays where it is and resume names it.
-  row('resume.saveUncommitted', 'load', 'onoff', 'Save a gone agent\'s uncommitted work on resume',
+  row('resume.saveUncommitted', 'project', 'onoff', 'Save a gone agent\'s uncommitted work on resume',
     'When resume ends an attempt whose agent is gone (the app closed), the files it left uncommitted in its worktree go ' +
     'on the branch as one WIP commit first. Off: they stay in the old worktree and resume names them.'),
   // Friction: none, it never stops work: a line in show and the pulse, and after an hour a Decisions card with the

@@ -110,7 +110,7 @@ const ROWS = Object.freeze([
   // Friction: none, a threshold for a hint. 300 lines: below it a missing Assumptions section is usual for small work.
   row('decisionSignals.bigDiffLines', 'review', 'integer', 'Big change without Assumptions',
     'Changed lines outside tests and lockfiles at which a delivery with no Assumptions section gets an unstated choices signal.'),
-  row('proposals.autoAccept.enabled', 'review', 'onoff', 'Auto-accept proposals',
+  row('proposals.autoAccept.enabled', 'limits', 'onoff', 'Auto-accept proposals',
     'A proposal from an agent that fits the rules is approved by the queue itself, logged and can be undone.', {
       ...QUEUE,
       weakens: onWeakens,
@@ -118,11 +118,11 @@ const ROWS = Object.freeze([
       whyNot: 'An agent can propose work you would not choose, and each accepted task runs an agent and uses tokens.',
       changes: 'Proposals that fit the rules are approved without you (never D or D+). Doctor will report it.',
     }),
-  row('proposals.autoAccept.classes', 'review', 'list', 'Auto-accept classes',
+  row('proposals.autoAccept.classes', 'limits', 'list', 'Auto-accept classes',
     'The classes auto-accept may approve (never D or D+).', QUEUE),
-  row('proposals.autoAccept.maxEstimateMin', 'review', 'integer', 'Auto-accept size limit (minutes)',
+  row('proposals.autoAccept.maxEstimateMin', 'limits', 'integer', 'Auto-accept size limit (minutes)',
     'Proposals estimated above this are left for you.', QUEUE),
-  row('proposals.autoAccept.maxValue', 'review', 'integer', 'Auto-accept value limit',
+  row('proposals.autoAccept.maxValue', 'limits', 'integer', 'Auto-accept value limit',
     'Proposals valued above this are left for you. Empty = no limit.', QUEUE),
   row('architectureRules', 'review', 'list', 'Architecture rules',
     'Short rules written into every mission and cloud mission, in the project\'s own words.'),

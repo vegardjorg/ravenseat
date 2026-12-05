@@ -153,7 +153,7 @@ describe('every row is complete', () => {
     for (const k of ['scopeNotes.reuse', 'scopeNotes.driftWarn', 'catalog.doctor', 'catalog.planLinks', 'catalog.gateAfter'])
       expect(cat(k), k).toBe('scope');
     for (const k of ['gates.quick', 'baseGate.enabled', 'gateEvidence.mode', 'fixPlateau', 'wait.blockSec']) expect(cat(k), k).toBe('gates');
-    for (const k of ['helpers', 'reviewers', 'triage.agentAdded', 'proposals.autoAccept.enabled']) expect(cat(k), k).toBe('review');
+    for (const k of ['helpers', 'reviewers', 'triage.agentAdded', 'review.catchableBy']) expect(cat(k), k).toBe('review');
     for (const k of ['protectedPaths', 'gitSurface', 'controlFiles.guard', 'readGuard.blockLines', 'reads.mode', 'hotspots'])
       expect(cat(k), k).toBe('files');
     for (const k of ['secretScan.enabled', 'secretScan.atReceive', 'deployCommands', 'approvals.ask', 'agentGuard.enabled', 'agentPushBlock.enabled'])
@@ -164,9 +164,36 @@ describe('every row is complete', () => {
       if (r.key.startsWith('scopeNotes.') || r.key.startsWith('catalog.')) expect(r.category, r.key).toBe('scope');
       if (r.key.startsWith('testWeakening.') || r.key.startsWith('qa.')) expect(r.category, r.key).toBe('tests');
       if (r.key.startsWith('readGuard.') || r.key.startsWith('controlFiles.')) expect(r.category, r.key).toBe('files');
-      // secretScan.testPrefix (IN-11) is in Merge and push: it decides what stops the merge, and guards is at its 25 rows.
-      if ((r.key.startsWith('secretScan.') && r.key !== 'secretScan.testPrefix') || r.key.startsWith('agentGuard.'))
-        expect(r.category, r.key).toBe('guards');
+      // SU-1 item 3: secretScan.testPrefix is back with the other secretScan rows (loopHint.* left guards for room).
+      if (r.key.startsWith('secretScan.') || r.key.startsWith('agentGuard.')) expect(r.category, r.key).toBe('guards');
+    }
+  });
+
+  // SU-1 item 3 (plans/innstillinger-ux-brukerhistorier-2026-12-05.md, section 3): 52 rows came in 12 days and none was
+  // checked for its group. A row whose key starts with one of these prefixes must land in this category; the first
+  // match wins, so an exception is named before its family, with its reason.
+  it('placement: the known key families land in their category', () => {
+    const PLACE: [string, string][] = [
+      // How the orchestrator talks and asks (no Chat group yet; that is the tab work of SU-2): Board and advice.
+      ['ownerQuestions.', 'board'],
+      ['communication.', 'board'],
+      ['secretScan.', 'guards'],
+      // The review items and review.requireFindings decide whether a merge stops: Merge and push, next to merge.partialStop.
+      ['reviewItems.', 'push'],
+      ['review.requireFindings', 'push'],
+      ['review', 'review'],
+      // A hint to a stuck track and the away loop are about how long work runs: Limits and cost, next to the night run.
+      ['loopHint.', 'limits'],
+      ['awayLoop.', 'limits'],
+      // Drawn in the Queue and context tab (the Auto-accept section), so its category is in that tab too.
+      ['proposals.autoAccept.', 'limits'],
+      ['ownership.foreignStop', 'push'],
+      ['resume.', 'project'],
+      ['guards.askRepeatHint', 'guards'],
+    ];
+    for (const r of ROWS) {
+      const hit = PLACE.find(([p]) => r.key.startsWith(p));
+      if (hit) expect(r.category, r.key).toBe(hit[1]);
     }
   });
 

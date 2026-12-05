@@ -166,11 +166,11 @@ const ROWS = Object.freeze([
     { ...BASIC, choices: ['default', 'coworker', 'engineer'] }),
   // FL-5. Friction: the offer is one line and one question to the owner when they say they are leaving; a yes starts a
   // loop that costs a turn per tick. Off by default for that cost. Advice, not a guard: off weakens nothing.
-  row('awayLoop.offer', 'board', 'onoff', 'Offer an away loop',
+  row('awayLoop.offer', 'limits', 'onoff', 'Offer an away loop',
     'When you say you are leaving, the orchestrator asks once whether to keep the queue moving with a recurring check ' +
     '(ravenseat pulse-check --until <now + hours>). It ends itself then, or when you write again. Off: no offer.'),
   // FL-5. Friction: none; it only sets the end time the offer names. 10 hours covers a night away.
-  row('awayLoop.maxHours', 'board', 'integer', 'Away loop hours',
+  row('awayLoop.maxHours', 'limits', 'integer', 'Away loop hours',
     'How long an offered away loop runs before it ends itself (10 by default, one night).'),
   // FL-3. Friction: none; it stops nothing and replaces a longer catch-up with a few grouped lines, so it is on.
   row('report.groupQuestions', 'board', 'onoff', 'Group what waits on return',
