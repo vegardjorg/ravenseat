@@ -17,8 +17,8 @@
 //        warning texts are printed, nothing is written and the exit code is 1. With them the change is written and a
 //        "setting-weakened" row goes to the time log (key, old and new value, who). A stronger value needs no flag.
 // Like the other owner commands (cli/surface.mjs, cli/unlock.mjs): `set` is refused from inside a track worktree whatever
-// the flags say, and the push guard denies `settings` to queue agents (it is not in lib/pushGuard.js
-// AGENT_QUEUE_COMMANDS, and --by owner is denied by itself). Without that refusal an agent could write the main tree's
+// the flags say, and the push guard denies queue agents its writing forms, set, reset and unset (lib/pushGuard.js
+// AGENT_QUEUE_COMMANDS; --by owner is denied by itself). Without that refusal an agent could write the main tree's
 // queue.config.json (config() finds the main tree from a worktree too) and switch off its own guard.
 // The older commands that write a registry value (proposals auto, limit, cloud set, mode, init --lite) call the same
 // guardWeakening and logWeakened below, so a weakening needs the same flags whichever command writes it.
