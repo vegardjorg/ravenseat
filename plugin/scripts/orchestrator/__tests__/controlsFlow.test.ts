@@ -303,6 +303,30 @@ describe('receive and merge with checks', () => {
     expect(r.code).toBe(0);
     expect(r.all).toContain('Light review: no test count in the quick gate output');
   });
+  it('LR-1: CI and a quick gate that ran real tests green: no light review', () => {
+    const tests = `node -e "console.log('Tests  3 passed (3)')"`;
+    const p = project({ gates: { quick: [tests] } }, { ci: true });
+    const r = p.run('receive', 'A');
+    expect(r.code).toBe(0);
+    expect(r.all).not.toContain('Light review');
+    expect(r.all).toContain("No light review for A: a CI config, quick gates that check something and 3 test(s) green in this delivery's quick gate.");
+    expect(p.task().gate_check).toMatchObject({ ok: true, tests_seen: 3 });
+  });
+  it('LR-1: a quick gate that printed 0 tests keeps the light review on', () => {
+    const none = `node -e "console.log('Tests  0 passed (0)')"`;
+    const r = project({ gates: { quick: [none] } }, { ci: true }).run('receive', 'A');
+    expect(r.all).toContain('Light review: no tests ran in the quick gate');
+  });
+  // LR-1 item 4: a red quick gate at receive is a fix round (cli/merge/receiveChecks.mjs doneCommandRed exits before
+  // receivePackage), so no reviewer, light or full, is prepared for a red delivery.
+  it('LR-1: a red quick gate at receive starts no light review', () => {
+    const p = project({ gates: { quick: ['node -e "process.exit(3)"'] } });
+    const r = p.run('receive', 'A');
+    expect(r.code).not.toBe(0);
+    expect(r.all).toContain('NOT DONE');
+    expect(r.all).not.toContain('Light review');
+    expect(fs.existsSync(path.join(p.folder, 'scratch', 'rev-A', 'reviewer-reviewer-light.md'))).toBe(false);
+  });
   it('LR-1: gates.full only with CI keeps the light review on', () => {
     const r = project({ gates: { quick: [], full: [OK_GATE] } }, { ci: true }).run('receive', 'A');
     expect(r.all).toContain('Light review: no quick gates (gates.full does not run per delivery)');

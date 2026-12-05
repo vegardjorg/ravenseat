@@ -93,6 +93,11 @@ describe('why the light review runs (lightReviewReasons)', () => {
       'the quick gate did not run on this delivery',
     ]);
   });
+  it('says in one line why it was skipped', () => {
+    expect(C.lightReviewSkippedLine('A', 12)).toBe(
+      "No light review for A: a CI config, quick gates that check something and 12 test(s) green in this delivery's quick gate.",
+    );
+  });
 });
 
 describe('the push question', () => {

@@ -170,6 +170,13 @@ function lightReviewLine(reasons, cli = 'ravenseat') {
   );
 }
 
+/**
+ * The line receive prints when the light review is on and would hit the task's class, but lightReviewReasons found
+ * nothing missing (LR-1 #3): why it was skipped, so a K task without it is never silent. Text only, 0 tokens.
+ */
+const lightReviewSkippedLine = (id, testsSeen) =>
+  `No light review for ${id}: a CI config, quick gates that check something and ${testsSeen} test(s) green in this delivery's quick gate.`;
+
 /** The line ravenseat receive prints when neither a gate nor a done command ran on the delivery. */
 const noChecksLine = (id, { quiet = false } = {}) =>
   quiet ? `${id}: no checks ran.` : `${id}: NO CHECKS RAN: gates.quick is empty and the task has no done command. /ravenseat:kickstart adds checks one step at a time.`;
@@ -189,6 +196,7 @@ module.exports = {
   covers,
   dismissedLine,
   lightReviewLine,
+  lightReviewSkippedLine,
   verification,
   verificationLine,
   noChecksLine,

@@ -350,6 +350,11 @@ export function receivePackage({
     diff,
   });
   const reviewers = reviewerList.map((x) => x.type);
+  // LR-1 #3: the light review is on and its class matches, but nothing is missing: one line says why it was skipped (the
+  // added case prints lightReviewLine with its reasons in receiveRecord.mjs).
+  const light = checked.setup['reviewer-light'];
+  if (!lightReasons.length && light?.enabled && light.whenControlsMissing?.includes(String(o0.class)) && !reviewers.includes('reviewer-light'))
+    console.log(CONTROLS.lightReviewSkippedLine(id, gateCheck.record?.tests_seen));
   // The hit rate per signal is measured from this record (the latest receive of the task): `ravenseat helpers`.
   const signalNames = require('./lib/reviewSignals.js')
     .signalHits({ config: CONFIG, changedPaths: [...copy, ...skipped.map((h) => h.path)], diff })
