@@ -219,6 +219,54 @@ describe('gh1 fix round 1 items 1-2: an apostrophe in a heredoc or here-string b
   });
 });
 
+describe('gh1 fix round 2: heredoc forms fail closed, a nested call never covers a top-level line', () => {
+  const R = 'raven' + 'seat';
+  const SQ = String.fromCharCode(39);
+  const DQ = String.fromCharCode(34);
+  const NL = String.fromCharCode(10);
+  const STD = { baseBranch: 'main', migrations: {}, deployCommands: [] };
+  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', tool: 'Bash' };
+  const MAIN = { agentType: null, branch: 'main', tool: 'Bash' };
+  const answer = (c: string, ctx: object) => {
+    const a = assess(c, { ...STD, ...ctx });
+    return a ? `${a.decision} ${a.rule}` : 'allowed';
+  };
+  const push = ['git', 'push', '--force', 'origin', 'main'].join(' ');
+  const forms = (after: string) => [
+    [`grep a <<< done`, `cat <<${SQ}EOF${SQ}`, `it${SQ}s`, 'EOF', after],
+    [`cat <<${SQ}---${SQ}`, `it${SQ}s`, '---', after],
+    [`cat <<1`, `it${SQ}s`, '1', after],
+    [`cat <<E${DQ}O${DQ}F`, `it${SQ}s`, 'EOF', after],
+    [`cat <<${SQ}E F${SQ}`, `it${SQ}s`, 'E F', after],
+    [`cat <<${SQ}${'$'}E${SQ}`, `it${SQ}s`, `${'$'}E`, after],
+    // No closing line the reading can find: unsure, so the push asks and the call is denied.
+    [`cat <<${SQ}EOF${SQ}`, `it${SQ}s`, after],
+    [`${'$'}b = @${SQ}`, `It${SQ}s`, after],
+  ].map((l) => l.join(NL));
+  it('item 1: the main session judges or asks for the push after every heredoc form', () => {
+    for (const c of forms(push)) expect(answer(c, MAIN), c).toMatch(/^(deny force-push|ask )/);
+    expect(answer(forms(push)[0], MAIN)).toBe('deny force-push');
+    // An `@'` that only closes a quote is no here-string opener; one outside quotes is.
+    const x = [`echo ${SQ}a@${SQ}`, 'b', `${SQ}@`, 'c'].join(NL);
+    expect(SC.withoutHeredocBodies(x)).toBe(x);
+    expect(SC.withoutHeredocBodies([`${'$'}b = @${SQ}`, 'b', `${SQ}@`, 'c'].join(NL))).toBe([`${'$'}b = ${SQ}${SQ}`, 'c'].join(NL));
+  });
+  it('item 1: a queue agent is denied the call after every heredoc form', () => {
+    for (const c of forms(`${R} settings set guards.unreadCommand off`)) expect(answer(c, TRACK), c).toMatch(/^deny /);
+  });
+  it('item 2: a nested call with the same name does not cover a hidden top-level call', () => {
+    const c = `bash -c ${DQ}${R} settings --json${DQ}${NL}echo ${SQ}x${NL}${R} settings set guards.unreadCommand off`;
+    expect(answer(c, TRACK)).toBe('deny queue-command');
+    // The heavy runner and a quoted text cut by the split still count as the call they are.
+    expect(answer(`${R} heavy -- ${R} show`, TRACK)).toBe('allowed');
+    expect(answer(`${R} finding --text ${DQ}a; b${DQ}`, TRACK)).toBe('allowed');
+    expect(answer(`${R} setup --dry; echo ${SQ}x${NL}${R} setup`, TRACK)).toBe('deny queue-command');
+    // A piece cut inside a quote is matched whole, never by a shorter decoy call in a subshell.
+    const decoy = `(${R} settings --json)${NL}echo ${SQ}x${NL}${R} settings ${DQ}${NL}${DQ} set guards.unreadCommand off`;
+    expect(answer(decoy, TRACK)).toBe('deny queue-command');
+  });
+});
+
 describe('the hook', () => {
   // A plugin's hooks do nothing outside a queue project, so this one has a config.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-shell-'));

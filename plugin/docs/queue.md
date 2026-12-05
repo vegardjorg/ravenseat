@@ -1199,7 +1199,9 @@ guard answers with Claude Code's own permission dialog before the main session:
   `secret set`, `workflow run`, `auth token`, `auth status -t`, an extension or alias, a `gh api` call that is not a
   plain GET, and gh run in a way the guard cannot read (a variable, Start-Process, xargs, a line it lost to a quote).
   Say yes only if you asked for that post. Reads stay free: `gh run|pr|issue|repo|release|workflow` list and view
-  (also with `-R`/`--repo`), `gh pr diff|checks|status`, `gh search`, `gh auth status`, `gh api` GET. Ravenseat's own
+  (also with `-R`/`--repo`), `gh pr diff|checks|status`, `gh search`, `gh auth status`, `gh api` GET, `gh status`,
+  `gh browse`, the local `gh pr checkout`, `gh run|release download`, `gh repo clone`, `which gh`, and a commit message
+  that names gh. A heredoc the guard cannot pair with its closing line leaves the line unread, so it asks. Ravenseat's own
   `--post` asks once (`outbound-github`). With `approvals.ask` off the main session's gh commands run with no question.
 
 The write guard asks before the main session writes one of the main tree's control files directly with Write or Edit

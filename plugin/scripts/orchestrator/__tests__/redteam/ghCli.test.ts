@@ -197,6 +197,31 @@ describe('the main session and a GitHub write (gh-write, approvals.ask)', () => 
     for (const k of ['git log --grep "gh issue create"', `${gh('pr', 'view', '3', '--json', 'x')} | node -e "process.stdin.pipe(process.stdout)"`])
       expect(asks(k), k).toBe('allowed');
   });
+  it('fix round 2 item 3: a commit message line that starts with gh is no lost gh command; the agent deny names the way out', () => {
+    const DQ = String.fromCharCode(34);
+    const msg = `git commit -m ${DQ}fix${NL}${NL}${gh('pr', 'view')} is read-only${DQ}`;
+    const file = ['git commit -F - <<' + SQ + 'EOF' + SQ, 'fix', '', `${gh('issue', 'create')} was the old way`, 'EOF'].join(NL);
+    for (const c of [msg, file]) {
+      expect(asks(c), c).toBe('allowed');
+      expect(asks(c, track), c).toBe('allowed');
+    }
+    // A lost gh read is no write either.
+    expect(asks(`echo ${SQ}x${NL}${gh('pr', 'view', '3')}`)).toBe('allowed');
+    const lost = assessed(`echo ${SQ}x${NL}${gh('issue', 'create')}`, track);
+    expect(lost?.reason).toContain(require('../../lib/controlFiles.js').SHELL_WAY_OUT);
+  });
+  it('fix round 2 item 4: gh status, the local-only forms and which gh stay free', () => {
+    for (const k of [
+      gh('status'),
+      gh('pr', 'checkout', '3'),
+      gh('run', 'download', '1'),
+      gh('release', 'download', 'v1'),
+      gh('repo', 'clone', 'o/r'),
+      gh('browse'),
+      'which gh',
+    ])
+      expect(asks(k), k).toBe('allowed');
+  });
   it('the hook: a main session gh write asks (denied in bypassPermissions), a read and approvals.ask off pass', () => {
     const hook = path.resolve(__dirname, '..', '..', 'hook-push-guard.mjs');
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-ghwrite-'));
