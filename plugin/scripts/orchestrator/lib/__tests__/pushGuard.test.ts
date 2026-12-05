@@ -1550,3 +1550,53 @@ describe('pg3 fix round 3: no message strip, a narrower Process cast', () => {
     expect(answer(each, PS), each).toBe(null);
   });
 });
+
+describe('FR-7: queue agents may run the read-only queue commands', () => {
+  const R = 'raven' + 'seat';
+  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', tool: 'Bash' };
+  const RELAXED = { ...TRACK, agentGuard: { queueRules: false } };
+  const answer = (c: string, ctx: object = TRACK) => {
+    const a = assess(c, { ...STD, ...ctx });
+    return a ? `${a.decision} ${a.rule}` : null;
+  };
+  it('settings (also --json, a key), show, stats, doctor without --fix and setup --dry are free', () => {
+    for (const c of [
+      `${R} settings`,
+      `${R} settings --json`,
+      `${R} settings --changed --all`,
+      `${R} settings guards.unreadCommand --json`,
+      `${R} settings help`,
+      `${R} show`,
+      `${R} stats comms --days 7 --json`,
+      `${R} doctor`,
+      `${R} doctor --json --all`,
+      `${R} setup --dry`,
+      `${R} setup --update --dry`,
+      `node /c/r/plugin/scripts/orchestrator/queue.mjs settings --json`,
+    ])
+      for (const ctx of [TRACK, { ...TRACK, agentType: 'researcher' }, RELAXED]) expect(answer(c, ctx), c).toBeNull();
+  });
+  it('their writing forms and every other queue command stay denied', () => {
+    for (const c of [
+      `${R} settings set guards.unreadCommand off`,
+      `${R} settings reset guards.unreadCommand`,
+      `${R} settings --json set agentGuard.queueRules false`,
+      `${R} doctor --fix`,
+      `${R} doctor --json --fix`,
+      `${R} setup`,
+      `${R} setup --update`,
+      `${R} setup --dry=false`,
+      `${R} status T-1 done`,
+      `${R} merge T-1`,
+      `${R} share on`,
+    ])
+      expect(answer(c), c).toBe('deny queue-command');
+    // agentGuard.queueRules off still never lets an agent change a setting.
+    for (const c of [`${R} settings set guards.unreadCommand off`, `${R} doctor --fix`])
+      expect(answer(c, RELAXED), c).toBe('deny queue-command');
+  });
+  it('the deny reason lists the read-only commands', () => {
+    const a = assess(`${R} merge T-1`, { ...STD, ...TRACK });
+    for (const w of ['settings [--json]', 'stats', 'doctor (no --fix)', 'setup --dry']) expect(a?.reason).toContain(w);
+  });
+});

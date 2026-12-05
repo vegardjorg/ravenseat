@@ -701,9 +701,19 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
   // The project catalog (lib/catalog.js): read it and search it (find, lib/catalogIndex.js) before writing a helper or
   // picking a library; init, accept and index are the owner's.
   catalog: ['show', 'check', 'find'],
+  // FR-7 (05.12): agents were denied `settings`, `settings --json`, `stats comms` and `setup --dry`, which only read (a
+  // researcher reading the settings is normal). A function value allows only the read-only form of the command, judged
+  // from the words the CLI itself reads: cli/settings.mjs writes only on `set` (reset and unset are denied too, so a
+  // later writing sub-word stays closed), cli/doctor.mjs writes only with --fix, cli/cost.mjs cmdStats only reads (a
+  // transcript and the time log) and setup.mjs writes nothing with --dry. No setting: the list is strictly read-only, so
+  // it gives an agent nothing it could not read with cat, and it stops nothing.
+  settings: (args) => !args.some((x) => /^(set|reset|unset)$/i.test(x)),
+  stats: true,
+  doctor: (args) => !args.some((x) => /^--fix/i.test(x)),
+  setup: (args) => args.includes('--dry'),
 });
 /** For the reasons: the allowed commands as text. */
-const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, question, block, deliver, plan show|get, catalog show|check|find, heavy -- <command>, add (on its own, from your own track branch, with no cd)';
+const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, question, block, deliver, plan show|get, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), setup --dry, heavy -- <command>, add (on its own, from your own track branch, with no cd)';
 
 /**
  * The deny reason for a queue agent's ravenseat add, or null. It is only allowed from the agent's own track branch, because
@@ -748,12 +758,16 @@ function agentQueueReason(call, where = {}) {
   // agentGuard.queueRules false (relaxed): the allow-list is off, but an agent still never changes a setting (the queue
   // config writers below) and never passes an override or --by owner (above), so it cannot switch a guard off itself.
   if (where.relaxed)
-    return CONFIG_WRITERS.includes(name) && (name !== 'doctor' || call.args.includes('--fix'))
+    return CONFIG_WRITERS.includes(name) && !(typeof AGENT_QUEUE_COMMANDS[name] === 'function' && AGENT_QUEUE_COMMANDS[name](call.args))
       ? `\`${shown}\` writes queue.config.json, which only the owner changes (agentGuard.queueRules off does not cover it).`
       : null;
   if (name === 'add') return agentAddReason(call, where);
   const rule = Object.hasOwn(AGENT_QUEUE_COMMANDS, name) ? AGENT_QUEUE_COMMANDS[name] : false;
   if (rule === true) return null;
+  if (typeof rule === 'function') {
+    if (rule(call.args)) return null;
+    return `\`${shown} ${call.args.join(' ')}\` writes; a queue agent only runs its read-only form (${AGENT_QUEUE_LIST}). Put what should change in your report: the owner decides.`;
+  }
   if (Array.isArray(rule)) {
     const sub = call.args.find((x) => !x.startsWith('-'));
     if (rule.includes(sub)) return null;
