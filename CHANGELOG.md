@@ -3,6 +3,14 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
+## Unreleased
+
+### Changed
+- **The context notice from 250k shows the owner nothing in any session (orchestrator or not, auto or manual); the model only gets a short silent hint to keep answers short and never suggest a new session. Compaction, wind-down and a configured stop keep their messages (FR-14).**
+
+### Fixed
+- **`setup --claude-md` in a project with only AGENTS.md also writes `@AGENTS.md` into the new CLAUDE file, so AGENTS.md keeps loading; doctor shows one INFO row `agents-md` with the fix when a CLAUDE file keeps AGENTS.md from loading (TTM-1).**
+
 ## 0.22.0 (2026-12-05)
 
 **Agents ask you less and stall less: a queue agent sees the tools the project has, and gets a clear no with a pointer when it reaches for a package that is not there; the push guard reads heredocs, pipes and subfolders better and asks the main session less often for nothing. Settings are easier to read (Show only what I changed, a Basic set for a new user, one confirm dialog for every weakening). Git for Windows' own default no longer stops push-check after a Git update, long chats are no longer told to start a new session, the light review stays on until real tests ran green, and an optional `.ravenseat/` folder keeps everything Ravenseat adds in one place.**
@@ -25,11 +33,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **`node scripts/test-changed.mjs --gate` run by hand without `QUEUE_GATE_BASE` uses the fork point `gates.mjs` would use in a linked worktree with own commits, and says which; the main checkout, no own commits or an unclear git stay FULL with the reason (GT-1).**
 - **A track's own quick gate no longer runs a whole-suite pick it cannot finish in its budget: `test-changed.mjs --gate` runs no tests there and the gate shows `NOT RUN` (exit 4, never green or red); receive, merge, the main checkout, `--evidence` and `npm run test:changed` still run it in full (GT-1).** No setting: it only replaces a sure time-out.
 - **The context notice and stop in a session that is not the orchestrator point to compaction, and the model is told not to suggest a new session or a handover note: the project state lives outside the chat, so compaction is safe.**
-- **The context notice from 250k shows the owner nothing in any session (orchestrator or not, auto or manual); the model only gets a short silent hint to keep answers short and never suggest a new session. Compaction, wind-down and a configured stop keep their messages (FR-14).**
 - **A queue agent's `npx` of a package the project does not have is now denied instead of asked, with a pointer to the mission's tool list and `guards.agentPackages` (tc1).** Setting `guards.agentNetwork` (default `deny`; `ask` keeps the question, `off` none); the main session is unchanged.
 
 ### Fixed
-- **`setup --claude-md` in a project with only AGENTS.md also writes `@AGENTS.md` into the new CLAUDE file, so AGENTS.md keeps loading; doctor shows one INFO row `agents-md` with the fix when a CLAUDE file keeps AGENTS.md from loading (TTM-1).**
 - **A queue agent whose shell sits in a subfolder no longer gets `npx-unknown` for a package in the root `package.json` (`ravenseat heavy -- npx vitest run …` from `plugin/scripts`): the lookup reads every `package.json` and `node_modules/.bin` from the folder up to the git root, as npx does, so a stub `package.json` no longer hides the root's tools; outside a git repo only the folder itself counts (tc1).**
 - **`cd <path> && npx <tool>` is judged by the package.json and `node_modules/.bin` of that path, where npx runs, when the path is in the same repository (another worktree counts) and not git-ignored; any other cd, or a cd with a variable, `~`, a glob, a relative path or a second cd, keeps the session's folder (tc1).**
 - **A track gate command stopped at the time budget now says `TIMEOUT` (its line, the flaky verdict and the closing line) instead of a red "failed" or "red again", and gets no flaky rerun, since a second full budget usually stops again; the run stays not green (GT-1).**
