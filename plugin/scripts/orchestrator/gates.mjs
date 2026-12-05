@@ -652,10 +652,12 @@ function runShell(command, { timeoutMs = null, progressMs = null } = {}) {
     let timer = null;
     let settled = false;
     // DP-4: one "still running" line every progressMs while the command runs (null: none, as for --precheck).
-    const began = Date.now();
+    // The minutes come from the tick count, not from Date.now(): a timer can fire a few ms early, and floor() of the
+    // elapsed time then said "4 min" on the 5-minute tick (CI-bfc0945).
     const minute = progressMinuteMs();
+    let ticks = 0;
     const ticker = progressMs
-      ? setInterval(() => console.log(`  still running, ${Math.floor((Date.now() - began) / minute)} min: ${command}`), progressMs)
+      ? setInterval(() => console.log(`  still running, ${Math.round((++ticks * progressMs) / minute)} min: ${command}`), progressMs)
       : null;
     // Under a guard (lib/treeRun.js): it runs the command through the shell in its own process group and ends that whole
     // tree when this process dies without warning (a crash, SIGKILL, a closed terminal), since this budget dies with it.
