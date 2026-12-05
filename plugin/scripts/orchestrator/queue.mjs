@@ -152,7 +152,7 @@
 //                                                                  acts: resolve, approve, qa ok/fail, add, or an edit by owner/
 //                                                                  theBoard after the start point; then waits --debounce (30 s)
 //                                                                  for more and prints OWNER ACTED: <action> <ids>; ... (ids
-//                                                                  only), exit 0. TIMEOUT after --timeout (8 h), exit 10. Every --check-min (5) min it runs the track checks: TRACKS NEED A LOOK, exit 11. One
+//                                                                  only), exit 0. TIMEOUT, nothing changed after --timeout (8 h), exit 0. Every --check-min (5) min it runs the track checks: TRACKS NEED A LOOK, exit 11. One
 //                                                                  at a time (ALREADY WAITING, exit 0); started with
 //                                                                  run_in_background by the orchestrator loop; cli/wait.mjs)
 //   node scripts/orchestrator/queue.mjs question <id> --text "..." [--type question|condition|lawyer|owner-task]
@@ -960,7 +960,7 @@
 //
 // Exit codes: 0 ok, 1 error, 3 empty queue (state), 4 the daily budget is used up (next, start), 5 night pause (next,
 // start), 6 the orchestrator is in windDown (next, start, fill) or the queue has changed since the preview
-// (--expect-changed), 7 the machine is full (the load guard; next, start, fill), 10 TIMEOUT (wait), 13 ACTION
+// (--expect-changed), 7 the machine is full (the load guard; next, start, fill), 13 ACTION
 // (pulse-check; 2 is its usage error), 15 the queue is drained (pause --drain; next, start, fill; resume lifts it).
 //
 // Task fields (see queueLogic.validate): id, title, domain, class (K|D|D+|U), mission (path to a track description

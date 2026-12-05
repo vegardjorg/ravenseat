@@ -43,7 +43,7 @@ branch (`queue/<ID>`), with a self-contained mission file.
 8. When the round ends with only owner items left (questions, proposals, QA) and no agent running, the orchestrator
    starts `ravenseat wait` with `run_in_background`. Claude Code starts a new turn when a background command exits, so an
    answer on the board (`OWNER ACTED: ...`) starts the next round, beginning with `ravenseat resolutions --unlogged`. On
-   `TIMEOUT` (8 h, exit 10) it is started once more, then the loop stops. Every `--check-min` minutes (default 5, 0 = off) it also runs the track checks: `TRACKS NEED A LOOK: ...`, exit 11, once per finding. This only works while the Claude Code session
+   `TIMEOUT, nothing changed` (8 h, exit 0: a normal end, not a failure) it is started once more, then the loop stops. A chat answer in the session does not wake it; only a logged owner action (the board, `resolve --by owner`) does. Every `--check-min` minutes (default 5, 0 = off) it also runs the track checks: `TRACKS NEED A LOOK: ...`, exit 11, once per finding. This only works while the Claude Code session
    is open (also via Remote Control); it costs no tokens while it waits. The board's **Decisions** room says
    "Orchestrator listening" while the waiter's heartbeat (`<dataFolder>/wait-heartbeat.json`) is fresh.
 
@@ -999,9 +999,9 @@ scan; queue.json is not touched. `inspection.mode off` turns it off.
 
 The guard registry (`inspection.registryFile`, default `.ravenseat/guards.json`) is a tracked file: one entry per guard
 with its title, a one-sentence explanation, the kind (gate, instruction, review or none), what it guards against (a
-signature, a lesson, or a failure class with the area it covers), the task that built it, the date and the status (active or retired). The inspection task ends
-with `ravenseat guards add --from-task <id> --kind ... --explain "..."` in its worktree, so the entry is merged with the
-guard. A gate task from the finding log (or a GATE line with a class) records its guard with
+signature, a lesson, or a failure class with the area it covers), the task that built it, the date and the status (active or retired). The inspection task (and every gate task) ends
+with one line in its report, `WIRE <registry file> | ravenseat guards add --from-task <id> --kind ... --explain "..."`, and the orchestrator runs it after the
+merge: the task owns its test path (`tests/guards/` unless the proposal names one), never the registry, so gate tasks run in parallel. A gate task from the finding log (or a GATE line with a class) records its guard with
 `--class <failure class> --area <path>` instead of naming the class as text, so the repeat count sees when the guard
 did not hold; the class must be one of the project's (the core ones and `docs/queue/failure-classes.json`), and the
 entry holds the class, the area and its one sentence, never an excerpt. A built task without an entry is listed by `ravenseat inspection` and the board, with the command to add it.

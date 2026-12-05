@@ -46,7 +46,7 @@ export function proposeGate({ title: raw, from, where, detail, class: cls = null
   const task = { ...G.gateTask({ id: G.nextId([...queue.tasks, ...Object.keys(queue.archived ?? {}).map((id) => ({ id }))]), title, whole: G.plainLine(raw), from, where, detail, record: { ...guardRecord(), class: cls } }), ...projectField() };
   const r = addTask(task, { approved: mode === 'auto' });
   if (!r.ok) return `Gate: could not add the task: ${r.output}`;
-  const note = ignoredNote(task.owned_files);
+  const note = ignoredNote([...task.owned_files, guardRecord().registryFile]); // the registry is no longer owned (FB-1 #70)
   return (
     (mode === 'auto'
       ? `Gate: ${task.id} added and approved (gates.fromKnownBugs is auto). About ${task.content_min} min of agent work: ${title}.`

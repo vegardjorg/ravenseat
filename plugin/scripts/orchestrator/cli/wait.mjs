@@ -5,7 +5,10 @@
 //        blocks until an owner action (lib/ownerWait.js: resolve, approve, qa ok/fail, add, and the logged edits by
 //        owner or theBoard) appears after the start point, waits --debounce seconds (default 30) for more, then prints
 //        one line "OWNER ACTED: resolve Q12, Q14; approve T-40" (ids only, never the answer text) and the hint
-//        "run: ravenseat resolutions --unlogged", exit 0. After --timeout hours (default 8) without an action: TIMEOUT, exit 10.
+//        "run: ravenseat resolutions --unlogged", exit 0. After --timeout hours (default 8) without an action:
+//        "TIMEOUT, nothing changed", exit 0 (FB-1 #69: it was exit 10, and Claude Code woke the session as if the command
+//        had failed; a timeout is a normal end, so it is now exit 0 like ALREADY WAITING, and no setting is needed).
+//        A chat answer in the session does not wake it: only a logged owner action in the queue does.
 //        The start point is the end of the changelog when it starts, so old actions never fire; --since <log-nr> sets it.
 //        Every --check-min minutes (default 5, 0 = off) it also runs the checks `ravenseat show` runs: a track no agent took, or
 //        a silent one, gives "TRACKS NEED A LOOK: ..." and exit 11. Each finding wakes it once (<dataFolder>/wait-tracks-seen.json),
@@ -38,8 +41,8 @@ import { findSilent, findWithoutAgent } from './tracks.mjs';
 
 const W = require('./lib/ownerWait.js');
 
-/** The exit code for TIMEOUT (0, 1 and 3-7 are taken; see the bottom of the usage in queue.mjs). */
-export const EXIT_TIMEOUT = 10;
+/** The exit code for TIMEOUT: 0, a normal end (FB-1 #69; it was 10, which woke the session as a failure). */
+export const EXIT_TIMEOUT = 0;
 /** The exit code when a track needs a look. */
 export const EXIT_TRACKS = 11;
 const TRACKS_SEEN = path.join(FOLDER, 'wait-tracks-seen.json');
@@ -236,7 +239,7 @@ export function cmdWait() {
   if (checkMs > 0) setInterval(checkTracks, checkMs);
   setTimeout(() => {
     if (acting) return;
-    console.log('TIMEOUT');
+    console.log('TIMEOUT, nothing changed');
     process.exit(EXIT_TIMEOUT);
   }, timeoutMs);
   // With --since, entries already in the changelog may count: check once now.

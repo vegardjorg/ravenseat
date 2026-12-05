@@ -5,10 +5,16 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+### Added
+- **`review-item <task> <item> --done "<what>"` closes a finding fixed outside git as fixed (ref `outside-git`), with who and what in the item, the changelog and the finding log, instead of a wrong `--reject` (FB-1 #72).**
+
 ### Changed
 - **The context notice from 250k shows the owner nothing in any session (orchestrator or not, auto or manual); the model only gets a short silent hint to keep answers short and never suggest a new session. Compaction, wind-down and a configured stop keep their messages (FR-14).**
+- **`ravenseat wait` ends a timeout with `TIMEOUT, nothing changed` and exit 0 instead of exit 10, so the session no longer wakes as if it failed; the docs say a chat answer does not wake it (FB-1 #69).**
 
 ### Fixed
+- **Gate and inspection tasks own their test path (`tests/guards/` unless one is named) instead of the guard registry, so the test they must write is no ownership drift and gates with different files run in parallel; the registry entry comes from a `WIRE` line run at merge (FB-1 #74, #70).**
+- **`plan edit --field category=...` sets `now_category` (a list, also from `security,for-prod`), the missing-category warning names `--field now_category=<security|for-prod|important>`, and add, start and fill no longer warn that a mission names its own mission file (FB-1 #76).**
 - **`setup --claude-md` in a project with only AGENTS.md also writes `@AGENTS.md` into the new CLAUDE file, so AGENTS.md keeps loading; doctor shows one INFO row `agents-md` with the fix when a CLAUDE file keeps AGENTS.md from loading (TTM-1).**
 
 ### Hardened

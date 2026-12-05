@@ -20,7 +20,7 @@ import {
   a, byName, CLI, cut, die, gitRead, P, readPlans, readQueueForPlan, require, val, values, WIDTH, withLock, writePlans,
 } from './context.mjs';
 import {
-  editPlans, existsSource, forFlag, planAnswer, planDiffLines, planError, planRole, planRow, readDoc, SOURCE_ROOT,
+  editPlans, existsSource, forFlag, planAnswer, planDiffLines, planError, planFieldAliases, planRole, planRow, readDoc, SOURCE_ROOT,
 } from './planShared.mjs';
 import { planActive, planBackup, planCheck, planModules } from './planCheck.mjs';
 import { planDoc } from './planDoc.mjs';
@@ -392,6 +392,7 @@ function planSubcommand() {
       }
       field = { ...field, ...s };
     }
+    field = planFieldAliases(field);
     const role = planRole();
     // A recorded skip of the decision section (PG-3): who and when come from the tool, the reason from the caller.
     if (a.includes('--skip-decision')) {

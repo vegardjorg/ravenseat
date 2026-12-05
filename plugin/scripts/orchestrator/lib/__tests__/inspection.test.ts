@@ -174,7 +174,9 @@ describe('the proposal task', () => {
     expect(t).toMatchObject({ id: 'INSP-1', class: 'K', added_by: 'inspection agent', labels: ['guard', 'inspection'], batched: true, source: 'inspection abc123def456' });
     expect(t.title).toContain('npm run scan');
     expect(t.title).toContain('9');
-    expect(t.owned_files).toEqual(['.ravenseat/guards.json']);
+    // FB-1 #74/#70: the test path, never the registry (registered at merge from a WIRE line, so gates run in parallel).
+    expect(t.owned_files).toEqual(['tests/guards/']);
+    expect(t.mission).toContain('WIRE .ravenseat/guards.json | ravenseat guards add --from-task INSP-1');
     for (const s of ['Error: leaks found: <n>', 'gate', 'instruction', 'nothing', 'ravenseat guards add --from-task INSP-1', 'A-1'])
       expect(t.mission, s).toContain(s);
     expect(t).not.toHaveProperty('approved');

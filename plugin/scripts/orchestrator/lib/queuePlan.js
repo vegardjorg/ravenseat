@@ -384,7 +384,7 @@ function validateEntry(entry, ctx = {}) {
     }
   }
   if (entry.priority === 'now' && !(entry.now_category ?? []).length)
-    adv('now without a category (security, for-prod or important)');
+    adv('now without a category: --field now_category=<security|for-prod|important>');
   if (entry.priority === 'drop' && !text(entry.drop_reason))
     f('drop requires one sentence as the reason (drop_reason)');
   if (entry.priority !== 'drop' && entry.drop_reason != null)
@@ -2340,7 +2340,7 @@ function validateDoc(doc, ctx = {}) {
     if (doc.priority_set_by === 'agent' && !text(doc.priority_reason))
       f('an agent must give priority_reason (one sentence: which priority rule and why)');
     if (doc.priority === 'now' && !(doc.now_category ?? []).length)
-      adv('now without a category (security, for-prod or important)');
+      adv('now without a category: --field now_category=<security|for-prod|important>');
     if (doc.priority === 'drop' && !text(doc.drop_reason))
       f('drop requires one sentence as the reason (drop_reason)');
     const rs = ruleAgainstPriority(doc);

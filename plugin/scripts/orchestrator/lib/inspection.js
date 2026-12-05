@@ -211,6 +211,7 @@ const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
  * @param {{ id: string, entry: object, cli: string, lite: boolean, registryFile: string }} x
  */
 function proposalTask({ id, entry, cli, lite, registryFile }) {
+  const { GATE_TEST_PATH } = require('./knownBugGate.js');
   const where = entry.sources.map((x) => (x === 'ci' ? 'CI' : 'the local gates')).join(' and ');
   return {
     id,
@@ -223,7 +224,9 @@ function proposalTask({ id, entry, cli, lite, registryFile }) {
     labels: ['guard', 'inspection'],
     added_by: 'inspection agent',
     source: `inspection ${entry.id}`,
-    owned_files: [registryFile],
+    // FB-1 #74/#70: the test path a gate goes in, never the registry (registered at merge from the WIRE line below, so
+    // inspection tasks do not wait for each other on one file; lib/knownBugGate.js gateTask says why).
+    owned_files: [GATE_TEST_PATH],
     ...(lite ? {} : { batched: true }),
     acceptance: [
       'The report names the guard chosen (a gate, an instruction line, a review point, or nothing) and why.',
@@ -240,14 +243,14 @@ function proposalTask({ id, entry, cli, lite, registryFile }) {
       `Signature: ${entry.id} (${cli} inspection shows it).`,
       '',
       'Decide what stops it from coming back, the cheapest thing that works:',
-      "1. a gate: a test, lint rule or script the project's own gate commands already run. Red first: show it failing on the failure or a minimal reproduction, and passing on the fixed code. Do not edit queue.config.json; say in the report which command to add if one is needed.",
+      `1. a gate: a test, lint rule or script the project's own gate commands already run, a test under ${GATE_TEST_PATH} (this task owns it). Red first: show it failing on the failure or a minimal reproduction, and passing on the fixed code. Do not edit queue.config.json; say in the report which command to add if one is needed.`,
       '2. an instruction line: one short line for CLAUDE.md or a rules file. Those are protected files, so write the line in the report for the owner to add.',
       '3. a review point: one line the reviewers should check, in the report.',
       '4. nothing: when the failure is noise or a guard costs more than it saves. Say why.',
       '',
-      `Then record it: ${cli} guards add --from-task ${id} --kind <gate|instruction|review|none> --title "<short name>" ` +
-        `--explain "<one plain sentence>" [--command "<the gate command>"]. It writes ${registryFile} in your worktree, ` +
-        'so the entry is merged with the change.',
+      'Then have it recorded at merge: do not run guards add yourself, write this one line in track-result.md: ' +
+        `WIRE ${registryFile} | ${cli} guards add --from-task ${id} --kind <gate|instruction|review|none> --title "<short name>" ` +
+        `--explain "<one plain sentence>" [--command "<the gate command>"]. The orchestrator runs it after the merge.`,
       'Never push, deploy or change settings on the git host.',
     ]
       .filter((l, i, all) => l !== '' || all[i - 1] !== '')

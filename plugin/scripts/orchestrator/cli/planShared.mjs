@@ -103,6 +103,21 @@ export function planAnswer(r, heading) {
   for (const x of r.warnings ?? []) console.log(`WARNING: ${x}`);
   if (r.log) console.log(`Changelog no. ${r.log} in plans.json; undo: ravenseat plan undo`);
 }
+/**
+ * The field names `plan edit` also takes (FB-1 #76): `category` is what a caller types for `now_category`, and it was
+ * refused as an unknown field. A string category ("security" or "security,for-prod") becomes the list the register
+ * keeps. Friction: none (no stop, no tokens); it turns a refusal into the edit that was meant. No setting: an alias.
+ */
+export function planFieldAliases(field) {
+  const out = { ...field };
+  if ('category' in out) {
+    if (!('now_category' in out)) out.now_category = out.category;
+    delete out.category;
+  }
+  if (typeof out.now_category === 'string')
+    out.now_category = out.now_category.split(/[,+]/).map((x) => x.trim()).filter(Boolean);
+  return out;
+}
 /** The positional arguments before the first flag (`plan prioritize A B now --category ...`). */
 export const forFlag = (from) => {
   const out = [];
