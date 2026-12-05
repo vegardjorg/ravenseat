@@ -20,7 +20,8 @@
 // The verdict (batchVerdict):
 //   NOTHING  nothing to push.
 //   BLOCKED  the base is red at the tip (base-health.json), the full gate has no green, clean run recorded on exactly
-//            the tip (`fullGate`, the gate evidence store, lib/gateEvidence.js; only when gates.full has commands), or
+//            the tip (`fullGate`, the gate evidence store, lib/gateEvidence.js pushProof; only when gates.full has
+//            commands; DP-1: a delta proof on the tip counts as green, and its words go along as `proofText`), or
 //            push-check's own checks fail (external commits, or the remote has commits the base does not). Never push.
 //   LARGE    merged tasks >= warnTasks: push recommended (a big batch makes a red CI harder to bisect). Never a block.
 //   READY    merged tasks >= minTasks (0 = no lower limit), or the oldest work is older than maxAgeHours.
@@ -148,10 +149,16 @@ function readBatch(git, { from, to, prefix, withCommits = true }) {
 /** Hours since an ISO time (NaN when unknown). */
 const hoursSince = (at, now) => (now - Date.parse(at ?? '')) / 3_600_000;
 
-/** The hint for a missing or red full gate on the tip (push-check and the push guard say the same). */
-function fullGateText(fullGate, tip) {
+/**
+ * The hint for a missing or red full gate on the tip (push-check, the push guard and the board say the same).
+ * `deltaBase` (dp1 r1 #9, lib/gateEvidence.js pushProof): only tests and docs changed since that full run, so only the
+ * delta run is missing, and the hint names `gates --delta` (minutes) instead of `gates --full` (the whole suite).
+ */
+function fullGateText(fullGate, tip, deltaBase = null) {
   const at = String(tip ?? '').slice(0, 7);
   if (fullGate === 'red') return `the full gate is red at ${at} (ravenseat gates --full in the main checkout, then fix it)`;
+  if (fullGate === 'missing' && deltaBase)
+    return `no green full gate recorded on ${at} (only tests and docs changed since the full run on ${String(deltaBase).slice(0, 7)}: run ravenseat gates --delta in the main checkout, on the tip, with no uncommitted changes)`;
   if (fullGate === 'missing')
     return `no green full gate recorded on ${at} (run ravenseat gates --full in the main checkout, on the tip, with no uncommitted changes)`;
   return null;
@@ -161,15 +168,16 @@ function fullGateText(fullGate, tip) {
  * The verdict for the batch.
  * @param {{ batch: ReturnType<typeof summarize>|null, setup: ReturnType<typeof pushSetup>, health?: 'green'|'red'|'unknown',
  *   fullGate?: 'green'|'red'|'missing'|'off', blocked?: string[], now?: number }} x  blocked = push-check's own failing
- *   checks, as texts; fullGate = the trusted full-gate verdict for the tip (lib/gateEvidence.js; 'off' = not required)
+ *   checks, as texts; fullGate = the trusted full-gate verdict for the tip (lib/gateEvidence.js; 'off' = not required);
+ *   deltaBase = pushProof's base when only the delta run is missing (fullGateText)
  * @returns {{ verdict: 'NOTHING'|'BLOCKED'|'LARGE'|'READY'|'NOT_YET', reason: string, aged: boolean }}
  */
-function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', blocked = [], now = Date.now() }) {
+function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', blocked = [], now = Date.now(), deltaBase = null }) {
   const n = batch?.taskCount ?? 0;
   const age = hoursSince(batch?.oldestAt, now);
   const aged = setup.maxAgeHours != null && Number.isFinite(age) && age >= setup.maxAgeHours;
   if (!batch || batch.firstParent === 0) return { verdict: 'NOTHING', reason: 'nothing to push', aged: false };
-  const gateText = fullGateText(fullGate, batch.tip);
+  const gateText = fullGateText(fullGate, batch.tip, deltaBase);
   const why = [
     ...(health === 'red' ? [`base is red at ${String(batch.tip ?? '').slice(0, 7)}`] : []),
     ...(gateText ? [gateText] : []),
@@ -211,19 +219,23 @@ const verdictWord = (v) => (v === 'NOT_YET' ? 'NOT YET' : v);
  * The push guard's question for a plain push of the base branch by the orchestrator: a reason for "ask", or null (no
  * question). Both modes: in owner mode the owner pushes, and a reminder dialog is cheap. Never deny: the owner can
  * always push. External commits are not asked about here (push-check handles them before a batch push). A missing or
- * red full gate on the tip (`fullGate`, lib/gateEvidence.js) asks too, with the hint to run it.
- * @param {{ batch: object|null, setup: object, health?: string, fullGate?: string, now?: number }} x
+ * red full gate on the tip (`fullGate`, lib/gateEvidence.js) asks too, with the hint to run it. `proofText` (DP-1,
+ * lib/gateEvidence.js pushProof) is what a delta proof proved; a question asked anyway names it, so the owner sees that
+ * the tip itself had no full run.
+ * `deltaBase` (dp1 r1 #9): only the delta run is missing, so the hint names `gates --delta`.
+ * @param {{ batch: object|null, setup: object, health?: string, fullGate?: string, now?: number, proofText?: string|null,
+ *   deltaBase?: string|null }} x
  */
-function guardQuestion({ batch, setup, health = 'unknown', fullGate = 'off', fullGateAsk = true, now = Date.now() }) {
+function guardQuestion({ batch, setup, health = 'unknown', fullGate = 'off', fullGateAsk = true, now = Date.now(), proofText = null, deltaBase = null }) {
   if (!batch || batch.firstParent === 0) return null;
   if (health === 'red') return `base is red at ${String(batch.tip ?? '').slice(0, 7)}; push anyway?`;
   // push.fullGateAsk false (fullGateAskOn): no question for a missing or red full gate; the red base and count stay.
-  const gateText = fullGateAsk === false ? null : fullGateText(fullGate, batch.tip);
+  const gateText = fullGateAsk === false ? null : fullGateText(fullGate, batch.tip, deltaBase);
   if (gateText) return `${gateText}; push anyway?`;
   if (setup.minTasks === 0) return null;
   const v = batchVerdict({ batch, setup, health, now });
   if (v.verdict !== 'NOT_YET') return null;
-  return `${batch.taskCount} of ${setup.minTasks} merged tasks since the last push (${batch.firstParent} commit(s) on the first-parent line); push anyway?`;
+  return `${batch.taskCount} of ${setup.minTasks} merged tasks since the last push (${batch.firstParent} commit(s) on the first-parent line)${proofText ? `; ${proofText}` : ''}; push anyway?`;
 }
 
 /**
@@ -278,9 +290,9 @@ function ageText(at, now = Date.now()) {
 }
 
 /** The short form for the board's status line: { verdict, text } or null without a batch. */
-function boardBatch({ batch, setup, health = 'unknown', fullGate = 'off', blocked = [], now = Date.now() }) {
+function boardBatch({ batch, setup, health = 'unknown', fullGate = 'off', blocked = [], now = Date.now(), deltaBase = null }) {
   if (!batch) return null;
-  const v = batchVerdict({ batch, setup, health, fullGate, blocked, now });
+  const v = batchVerdict({ batch, setup, health, fullGate, blocked, now, deltaBase });
   const counts = setup.minTasks > 0 ? `${batch.taskCount} of ${setup.minTasks}` : `${batch.taskCount}`;
   const text =
     v.verdict === 'NOTHING'

@@ -64,9 +64,28 @@
 //             ignored_present?: count, clean_copy?: { copy, dependencies } (runner clean-checkout only) }
 //   flaky = the commands that were red, then green on a rerun on the same commit (lib/trackFlaky.js); the entry is then
 //   green with `failed` empty.
+//   failing_files (dp1 r1 #8, a red full entry only): the test files its vitest output named as failing, when that output
+//   accounted for every failure (lib/deltaClass.js failingTestFiles); deltaPlan accepts such a red base for a delta run
+//   whose change includes every one of them.
 //   legacy entry = the same without id, writer, setup_hash and runner.
 //   done entry (kind "done", doneEntry below): the done command's own evidence; the gate readers never count it.
-// Pure except readStoreText/readStore/writeStore/append/recordRun (one small file, written atomically).
+//   delta entry (kind "delta", DP-1, `gates.mjs --delta`): the quick gate commands run on the tip T against `base` A (the
+//   newest ancestor with a green full run, QUEUE_GATE_BASE=A, so test-changed runs the changed tests), with
+//   `clean_after` (the tree, untracked files included, and HEAD unchanged by the run), `tests_seen`, `changed` (the
+//   paths A..T) and `ran_files` (dp1 r2 #3: the test files vitest showed as passed, which must hold every changed test
+//   and so every failing file of a red base). latest() and the quick/full readers never see it (their kinds), so it never stands in for a quick gate.
+//
+// The push proof (pushProof, DP-1, setting gates.deltaProof, default on): the push check and the push guard accept the
+// tip T when the full gate is green on T itself (as before), OR when all of these hold: the newest delta entry on T is
+// green, trusted (writer orchestrator, current setup_hash), ran every quick gate command, saw more than 0 tests and left
+// the tree clean; its base A is the newest commit on T's first-parent line with a trusted full entry (deltaPlan,
+// strictFullVerdict: current setup_hash, no legacy entries; a red run there is never stepped over to an older green
+// one, dp1 r1 #11) and that entry is green; and git's own diff A..T is tests and docs only (lib/deltaClass.js
+// readDelta, read again at push time, never taken from the entry). The words say what was proven: "full GREEN at A, only tests/docs since
+// (delta GREEN at T, n tests)". Friction: none added; it accepts a narrower proof that still ran every changed test
+// (and the doc readers) on T, and a red full run on T still wins.
+// Pure except readStoreText/readStore/writeStore/append/recordRun/pushProof (one small file, written atomically; git
+// through an injected runner).
 // Tested in lib/__tests__/gateEvidence.test.ts, __tests__/queueGateEvidence.test.ts and __tests__/queueBaseGate.test.ts.
 // =============================================================
 'use strict';
@@ -83,7 +102,7 @@ const FILE_NAME = 'gate-evidence.json';
 /** Entries kept (the oldest dropped first). */
 const MAX_ENTRIES = 200;
 /** The kinds that can be evidence (a precheck runs only some checks on some files, never evidence). */
-const KINDS = new Set(['quick', 'full']);
+const KINDS = new Set(['quick', 'full', 'delta']);
 /** The only writer whose entries are evidence. */
 const WRITER = 'orchestrator';
 /** Where a run happens today: in a working tree on this machine, as the same user, with what that tree holds. */
@@ -176,6 +195,8 @@ function entry(r) {
   if (!KINDS.has(r?.kind)) return null;
   if (typeof r.sha !== 'string' || !/^[0-9a-f]{7,64}$/i.test(r.sha)) return null;
   if (typeof r.clean !== 'boolean') return null;
+  // A delta run (DP-1) is evidence only against a named full commit.
+  if (r.kind === 'delta' && (typeof r.base !== 'string' || !/^[0-9a-f]{40}([0-9a-f]{24})?$/i.test(r.base))) return null;
   const e = {
     id: r.id ?? newId(),
     time: r.time ?? new Date().toISOString(),
@@ -192,6 +213,19 @@ function entry(r) {
     gates: commandList(r.gates),
     failed: commandList(r.failed),
   });
+  // dp1 r1 #8: a red full run's failing test files (lib/deltaClass.js failingTestFiles), when its output accounted for
+  // every failure; a delta run may then fix exactly those (deltaPlan). dp1 r2 #1: more than 200 keeps none (a cut list
+  // would let deltaPlan miss a failing file), so the red base is refused.
+  const failingFiles = commandList(r.failingFiles);
+  if (r.kind === 'full' && !e.ok && failingFiles.length && failingFiles.length <= 200) e.failing_files = failingFiles;
+  if (r.kind === 'delta') {
+    e.base = r.base;
+    e.clean_after = r.cleanAfter === true;
+    e.changed = commandList(r.changed).slice(0, 100);
+    // dp1 r2 #3: the test files the run showed as passed (lib/deltaClass.js ranTestFiles); none past 1000, never cut.
+    const ran = commandList(r.ranFiles);
+    if (ran.length && ran.length <= 1000) e.ran_files = ran;
+  }
   if (r.timedOut) e.timed_out = true;
   // Red, then green on a rerun on the same commit (lib/trackFlaky.js): only on a green entry.
   if (e.ok && commandList(r.flaky).length) e.flaky = commandList(r.flaky);
@@ -472,6 +506,191 @@ function verdictFor(entries, { sha, cfg }) {
 }
 
 /**
+ * The full-gate verdict for a sha as a BASE for something else (DP-2 test-changed's ref, DP-1 the delta proof): as
+ * verdictFor, but legacy entries never count, so only an orchestrator run with the current setup hash speaks. Pure.
+ */
+function strictFullVerdict(entries, { sha, cfg }) {
+  const commands = commandList(cfg?.gates?.full);
+  if (!commands.length || modeOf(cfg) === 'off') return 'off';
+  return verdict(entries, {
+    sha,
+    kinds: ['full'],
+    commands,
+    setupHash: setupHash(cfg?.gates),
+    legacy: false,
+    external: modeOf(cfg) === 'external' ? externalNames(cfg) : null,
+  });
+}
+
+/**
+ * The newest full run among the ancestors (dp1 r1 #11): the first sha of `ancestors` (newest first, as `git rev-list`
+ * gives them) with a trusted full entry under strictFullVerdict, green or red, with its index in the list (`back`) and,
+ * for a red one, the test files its entry recorded as failing (`failing`, null when it recorded none). An untrusted
+ * entry (legacy, another setup, a dirty tree) is no stop. A red run is never stepped over to an older green one: the
+ * newest evidence decides. Pure.
+ * @param {object[]} entries
+ * @param {{ ancestors: string[], cfg: object }} q
+ * @returns {{ sha: string, back: number, verdict: 'green'|'red', failing: string[]|null } | null}
+ */
+function newestFullBase(entries, { ancestors, cfg }) {
+  // Only shas with some full entry are worth the verdict (the store holds at most MAX_ENTRIES).
+  const withFull = new Set((entries ?? []).filter((x) => isObject(x) && x.kind === 'full').map((x) => x.sha));
+  const list = Array.isArray(ancestors) ? ancestors : [];
+  for (let i = 0; i < list.length; i++) {
+    if (!withFull.has(list[i])) continue;
+    const v = strictFullVerdict(entries, { sha: list[i], cfg });
+    if (v === 'green') return { sha: list[i], back: i, verdict: 'green', failing: null };
+    if (v === 'red') {
+      const e = latest(entries, { sha: list[i], kinds: ['full'], commands: commandList(cfg?.gates?.full), setupHash: setupHash(cfg?.gates), legacy: false });
+      const failing = Array.isArray(e?.failing_files) && e.failing_files.length ? e.failing_files.map(String) : null;
+      return { sha: list[i], back: i, verdict: 'red', failing };
+    }
+  }
+  return null;
+}
+
+/**
+ * The newest proven ancestor (DP-2): newestFullBase when that run is green, else null (a red newest run is no base
+ * for test-changed's pick). Pure.
+ * @returns {{ sha: string, back: number } | null}
+ */
+function newestGreenFull(entries, { ancestors, cfg }) {
+  const r = newestFullBase(entries, { ancestors, cfg });
+  return r && r.verdict === 'green' ? { sha: r.sha, back: r.back } : null;
+}
+
+/**
+ * The delta base for a tip (DP-1; gates.mjs --delta before its run, deltaCheck at push time): the newest full run on
+ * the tip's first-parent line (newestFullBase), and git's class of base..tip (lib/deltaClass.js readDelta). `git` takes
+ * an argument list and gives stdout or null. ok when the class is delta and the base is green, or red with every
+ * failing test file recorded and changed since (dp1 r1 #8: those files run in the delta run). `onTip` when the newest
+ * full run is on the tip itself.
+ * @returns {{ ok: true, base: string, back: number, cls: object, red: string[]|null } |
+ *   { ok: false, why: string, onTip?: 'green'|'red', base?: string, back?: number }}
+ */
+function deltaPlan(entries, { sha, cfg, git, max = 1000 }) {
+  const at = String(sha ?? '').slice(0, 7);
+  let out = null;
+  try {
+    out = git(['rev-list', '--first-parent', `--max-count=${max}`, String(sha)]);
+  } catch {
+    out = null;
+  }
+  const ancestors = String(out ?? '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  if (!ancestors.length) return { ok: false, why: `git cannot list the commits before ${at}` };
+  const found = newestFullBase(entries, { ancestors, cfg });
+  if (!found) return { ok: false, why: `no full gate run on an ancestor of ${at} (the last ${max} first-parent commits); run ravenseat gates --full` };
+  const b7 = found.sha.slice(0, 7);
+  if (found.back === 0 || found.sha === sha) return { ok: false, onTip: found.verdict, why: `the newest full gate run is on ${at} itself (${found.verdict})` };
+  const DC = require('./deltaClass.js');
+  const cls = DC.readDelta({ git, base: found.sha, tip: sha });
+  if (cls.kind !== 'delta') return { ok: false, base: found.sha, back: found.back, why: `more than tests and docs changed since ${b7}: ${DC.summary(cls)}` };
+  if (found.verdict === 'red') {
+    if (!found.failing)
+      return { ok: false, base: found.sha, back: found.back, why: `the newest full gate run on an ancestor, at ${b7}, is red and recorded no failing test files; run ravenseat gates --full` };
+    const unfixed = found.failing.filter((f) => !cls.tests.includes(f));
+    if (unfixed.length)
+      return {
+        ok: false,
+        base: found.sha,
+        back: found.back,
+        why: `the newest full gate run on an ancestor, at ${b7}, is red, and not every failing test file changed since (${unfixed.slice(0, 3).join(', ')}${unfixed.length > 3 ? ', ...' : ''})`,
+      };
+  }
+  return { ok: true, base: found.sha, back: found.back, cls, red: found.verdict === 'red' ? found.failing : null };
+}
+
+/** gates.deltaProof (DP-1): may a delta entry stand in for a full run on the tip? Default true. */
+function deltaProofOn(cfg) {
+  return cfg?.gates?.deltaProof !== false;
+}
+
+/**
+ * Does the newest delta entry on `sha` prove it (the rule at the top, "The push proof")? `git` takes an argument list
+ * and gives stdout, or null on a failed command. Every check is made here, from the store and git: nothing in the
+ * entry but its base and its own run is believed.
+ * @returns {{ ok: true, base: string, tests: number, changed: { tests: string[], docs: string[] } } | { ok: false, why: string }}
+ */
+function deltaCheck(entries, { sha, cfg, git }) {
+  const at = String(sha ?? '').slice(0, 7);
+  const quick = commandList(cfg?.gates?.quick);
+  if (!quick.length) return { ok: false, why: 'no quick gates are set up, so there is no delta run' };
+  const d = latest(entries, { sha, kinds: ['delta'], commands: quick, setupHash: setupHash(cfg?.gates), legacy: false });
+  // dp1 item 15 (owner decision): a change that is only plain docs (the root allow list, no test file) since a GREEN full
+  // run reuses that run, with no delta run: there is no test to run. A red base is never reused this way (nothing in
+  // the change fixed it). A delta run on the tip, if there is one, still counts when red.
+  const docsPlan = deltaPlan(entries, { sha, cfg, git });
+  const docsOnly = docsPlan.ok && !docsPlan.red && !docsPlan.cls.tests.length && docsPlan.cls.docs.length > 0;
+  const docsProof = () => ({ ok: true, base: docsPlan.base, tests: 0, docsOnly: true, changed: { tests: [], docs: docsPlan.cls.docs }, red: null });
+  if (!d) {
+    if (docsOnly) return docsProof();
+    // dp1 r1 #9: when the change would be a delta, only the delta run is missing, and the hint says so (`ready`).
+    return { ok: false, why: `no delta run on ${at}`, ready: docsPlan.ok ? docsPlan.base : null };
+  }
+  if (d.ok !== true) return { ok: false, why: `the delta run on ${at} is red` };
+  if (docsOnly) return docsProof();
+  if (d.clean_after !== true) return { ok: false, why: `the delta run on ${at} changed the working tree` };
+  if (!(Number.isInteger(d.tests_seen) && d.tests_seen > 0)) return { ok: false, why: `the delta run on ${at} ran no tests` };
+  // The base is read again from the store and git (deltaPlan), never taken from the entry: it must be the newest full
+  // run on the tip's first-parent line (dp1 r1 #11), and the change since it tests and docs only.
+  const plan = deltaPlan(entries, { sha, cfg, git });
+  if (!plan.ok) return { ok: false, why: plan.why };
+  const base = String(d.base ?? '');
+  if (base !== plan.base)
+    return {
+      ok: false,
+      ready: plan.base,
+      why: `the delta run on ${at} ran against ${base.slice(0, 7)}, but the newest full gate run on an ancestor is at ${plan.base.slice(0, 7)}; run ravenseat gates --delta again`,
+    };
+  // dp1 r2 #3: the run must show it ran every changed test, and so every failing file of a red base (all of which
+  // changed, deltaPlan). A count alone ("3 passed") says nothing about which tests those were.
+  const ran = Array.isArray(d.ran_files) ? d.ran_files.map(String) : [];
+  const unseen = [...new Set([...plan.cls.tests, ...(plan.red ?? [])])].filter((t) => !ran.includes(t));
+  if (unseen.length)
+    return {
+      ok: false,
+      why: `the delta run on ${at} did not show that it ran ${unseen.slice(0, 3).join(', ')}${unseen.length > 3 ? ', ...' : ''} (it needs vitest's per-file lines for every changed test)`,
+    };
+  return { ok: true, base, tests: d.tests_seen, changed: { tests: plan.cls.tests, docs: plan.cls.docs }, red: plan.red };
+}
+
+/** dp1 item 15: the one text for a docs-only change since a green full run (pushProof, and gates --delta's line). */
+const docsOnlyText = (base) => `full GREEN at ${String(base).slice(0, 7)}, only docs since (no tests to run)`;
+
+/**
+ * The push proof for a tip (the push check and the push guard): fullGateVerdict, and when that is "missing", the delta
+ * proof (deltaCheck) under gates.deltaProof. `verdict` is what the push readers act on (lib/pushBatch.js); `text` says
+ * what was proven for a delta. `why` is the reason a delta did not count (null when none was tried). `deltaBase` (dp1
+ * r1 #9) is the base when the change is a delta and only the delta run (on that base) is missing, so the hint can say
+ * `gates --delta`. Never throws. The board (queue-board/data/tracks.mjs) and ghWrite read it too (dp1 r1 #10).
+ * @param {{ folder: string, sha: string, cfg: object, git?: ((args: string[]) => string|null) | null }} q
+ * @returns {{ verdict: 'green'|'red'|'missing'|'off', proof: 'full'|'delta'|null, base?: string, tests?: number,
+ *   text: string|null, why: string|null, deltaBase?: string|null }}
+ */
+function pushProof({ folder, sha, cfg, git = null }) {
+  try {
+    const entries = readStore(storeFile(folder)).entries;
+    const v = verdictFor(entries, { sha, cfg });
+    if (v !== 'missing') return { verdict: v, proof: v === 'green' ? 'full' : null, text: null, why: null };
+    if (!git || !deltaProofOn(cfg)) return { verdict: v, proof: null, text: null, why: null };
+    const d = deltaCheck(entries, { sha, cfg, git });
+    if (!d.ok) return { verdict: 'missing', proof: null, text: null, why: d.why, deltaBase: d.ready ?? null };
+    return {
+      verdict: 'green',
+      proof: 'delta',
+      base: d.base,
+      tests: d.tests,
+      text: d.docsOnly
+        ? docsOnlyText(d.base)
+        : `${d.red ? `full RED at ${d.base.slice(0, 7)} only in ${d.red.length} test file(s) changed since` : `full GREEN at ${d.base.slice(0, 7)}`}, only tests/docs since (delta GREEN at ${String(sha).slice(0, 7)}, ${d.tests} tests)`,
+      why: null,
+    };
+  } catch {
+    return { verdict: 'missing', proof: null, text: null, why: null };
+  }
+}
+
+/**
  * The push guard's reason to deny a queue agent's shell command that could forge evidence, or null: it names the store
  * file, or it passes `--evidence` or `--cwd` to the gate runner (`ravenseat gates`, `gates.mjs`). A track runs its own gates
  * without either flag; only the orchestrator's side records evidence.
@@ -668,5 +887,13 @@ module.exports = {
   latest,
   verdict,
   fullGateVerdict,
+  strictFullVerdict,
+  newestGreenFull,
+  newestFullBase,
+  deltaPlan,
+  docsOnlyText,
+  deltaProofOn,
+  deltaCheck,
+  pushProof,
   tamperReason,
 };

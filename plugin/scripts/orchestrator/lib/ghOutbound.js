@@ -93,8 +93,12 @@ function safeId(id) {
 const shaOf = (s) => (/^[0-9a-f]{7,64}$/i.test(String(s ?? '')) ? String(s).toLowerCase() : null);
 const short = (s) => (shaOf(s) ? shaOf(s).slice(0, 7) : 'unknown');
 
-/** The checks on a commit in words (lib/gateEvidence.js fullGateVerdict). */
-function gateWords(fullGate) {
+/**
+ * The checks on a commit in words (lib/gateEvidence.js pushProof). `proofText` (dp1 r1 #10): what a delta proof proved,
+ * said instead of "green" (our own words with shas and counts; anything else is dropped).
+ */
+function gateWords(fullGate, proofText = null) {
+  if (fullGate === 'green' && proofText) return `full gate by delta proof: ${String(proofText).replace(/[^A-Za-z0-9 ,./()]/g, '')}`;
   return (
     {
       green: 'full gate green (a clean run Ravenseat recorded on this commit)',
@@ -109,12 +113,12 @@ function gateWords(fullGate) {
  * The comment on an issue after a push (GH-3). Fixed text: the task, the merge commit, the pushed tip and its checks.
  * @param {{ id: string, title: string, mergeCommit: string, tip: string, fullGate: string, action: 'comment'|'close' }} o
  */
-function commentBody({ id, title, mergeCommit, tip, fullGate, action }) {
+function commentBody({ id, title, mergeCommit, tip, fullGate, action, proofText = null }) {
   const lines = [
     `Ravenseat: task ${safeId(id)} ${safeTitle(title)} is merged and pushed.`,
     '',
     `- Merge commit: ${shaOf(mergeCommit) ?? 'unknown'}`,
-    `- Pushed tip: ${short(tip)}; checks: ${gateWords(fullGate)}`,
+    `- Pushed tip: ${short(tip)}; checks: ${gateWords(fullGate, proofText)}`,
   ];
   if (action === 'close') lines.push('- Closed by Ravenseat, because issues.onPush is close in this project.');
   lines.push('', SIGNATURE);
@@ -129,7 +133,7 @@ const healthWords = (h) => ({ green: 'base green', red: 'base RED', unknown: 'ba
  * @param {{ tasks: { id: string, title: string, door?: string, blast?: string, reviewerDoor?: string }[], tip: string,
  *   base: string, fullGate: string, health: string, caveats: string[] }} o
  */
-function prBody({ tasks, tip, base, fullGate, health, caveats = [] }) {
+function prBody({ tasks, tip, base, fullGate, health, caveats = [], proofText = null }) {
   const word = (v) => String(v ?? '').replace(/[^A-Za-z0-9 -]/g, '').trim().slice(0, 30);
   const list = (tasks ?? []).map((t) => {
     const extra = [
@@ -145,7 +149,7 @@ function prBody({ tasks, tip, base, fullGate, health, caveats = [] }) {
     'Tasks:',
     ...(list.length ? list : ['- none']),
     '',
-    `Checks on ${short(tip)}: ${gateWords(fullGate)}; ${healthWords(health)}.`,
+    `Checks on ${short(tip)}: ${gateWords(fullGate, proofText)}; ${healthWords(health)}.`,
     '',
   ];
   const c = (caveats ?? []).map((x) => String(x).replace(/[\u0000-\u001f`]+/g, ' ').trim()).filter(Boolean);

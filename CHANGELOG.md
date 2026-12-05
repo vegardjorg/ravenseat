@@ -6,10 +6,14 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **A change that is only root docs (README, CHANGELOG, INSTALL, ARCHITECTURE, CONTRIBUTING) since a green full gate run is accepted by push-check, the push guard, the board and the GitHub texts without a delta run: "full GREEN at A, only docs since (no tests to run)"; a red full run is never reused this way (DP-1).** Setting `gates.deltaProof` (default on).
+- **Delta proof before push: when only tests and docs changed since a commit with a green full gate, `ravenseat gates --delta` runs the quick gates (the changed tests) on the tip and push-check and the push guard accept it, saying "full GREEN at A, only tests/docs since (delta GREEN at T, n tests)"; the class comes from git at push time, and config, lock and setup files, `__tests__` helpers and fixtures, deleted tests and added only/skip/todo/fails markers (also in the options form) need `--full`; the delta run must show every changed test as passed; a red full run counts as the base when every test file it recorded as failing (a plain `vitest run` only) changed since; the base must be a `ravenseat gates --full` run (a plain `npm test` records nothing) (DP-1).** Setting `gates.deltaProof` (default on).
+- **`ravenseat gates --full` says the median time of the last green full runs before it starts, and a gate command over a minute prints one "still running, N min" line per minute on a terminal (per 5 minutes in a track or when the output goes to an agent) (DP-4).** Setting `gates.progress` (default on).
 - **The status line can hide the session cost: `statusline.mjs --no-cost` or `QUEUE_STATUSLINE_COST=0`; the cost is still saved for `ravenseat cost` (GitHub #2).**
 - **`review-item <task> <item> --done "<what>"` closes a finding fixed outside git as fixed (ref `outside-git`), with who and what in the item, the changelog and the finding log, instead of a wrong `--reject` (FB-1 #72).**
 
 ### Changed
+- **`npm run test:changed` without a ref compares against the newest commit with a trusted green full gate run (an ancestor of HEAD) instead of origin/main, and says which ref and how many commits back; origin/main stays the fallback (DP-2).** No setting: it only narrows the base to a proven commit.
 - **The context notice from 250k shows the owner nothing in any session (orchestrator or not, auto or manual); the model only gets a short silent hint to keep answers short and never suggest a new session. Compaction, wind-down and a configured stop keep their messages (FR-14).**
 - **`ravenseat wait` ends a timeout with `TIMEOUT, nothing changed` and exit 0 instead of exit 10, so the session no longer wakes as if it failed; the docs say a chat answer does not wake it (FB-1 #69).**
 
@@ -36,6 +40,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **`guards.agentPackages` lists npm packages a queue agent may run with `npx` although the project does not have them; only npm name characters count, and doctor names a bad entry (tc1).** Setting `guards.agentPackages` (default `[]`; a non-empty list is a weakened guard).
 - **The push guard's known-package lookup (package.json and `node_modules/.bin`) lives in `lib/pushGuard.js` and is tested: an installed tool never asks or denies (tc1).** No setting: the behavior was already there.
 - **The guard log's `npx-unknown` row names the npm package (a checked name, never the command), and doctor suggests an install for a package agents asked for 3 or more times in 7 days, e.g. `npm i -D eslint`; nothing is installed (tc1).** Setting `learning.packageSuggestAt` (default `3`, `0` = off).
+
 
 ### Changed
 - **The board's Settings are easier to read (SU-1): Show only what I changed (N) with Reset to default, Basic is what a new user needs, misplaced rows sit in their category, the gate time limits say "time limit" and print the command to raise them, choices show plain words, and every weakening opens one red dialog where OK unlocks only after the slide.** No setting: keys, defaults, stored values and the server's 422 check are unchanged.

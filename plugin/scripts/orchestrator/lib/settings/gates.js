@@ -70,6 +70,14 @@ const ROWS = Object.freeze([
     'windows, so a test run opens no console window per git call. Off: the windows show as before.'),
   row('gates.flakyRerun', 'gates', 'onoff', 'Rerun red gate commands once',
     'A red gate in a track reruns only its red commands once on the same commit. Green then counts as flaky.'),
+  // Friction: none added; it removes a 35-minute full run before push when only tests and docs changed since a green
+  // full run (DP-1, owner 05.12.2026). On by default: it accepts a narrower proof that still runs every changed test and
+  // doc reader on the tip, the class comes from git at push time, and a red full run on the tip still wins. Off: the push
+  // check and the push guard need a full run on exactly the tip again, and `ravenseat gates --delta` refuses.
+  row('gates.deltaProof', 'gates', 'onoff', 'Delta proof before push',
+    'When only tests and docs changed since a commit with a green full gate, `ravenseat gates --delta` runs the quick ' +
+    'gates against that commit (the changed tests) and the push check accepts it, saying what was proven. Off: a full ' +
+    'run on exactly the tip is needed.'),
   // Friction: it stops a fix round, but only one that could never help (the gate's own program is missing on this
   // machine, on the tip and on the base), and replaces it with one owner question. On by default for that reason; the
   // rule is narrow (first program only, never "Cannot find module"), so a code failure still gets its fix round.

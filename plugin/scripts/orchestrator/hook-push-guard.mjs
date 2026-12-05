@@ -143,9 +143,10 @@ function batchQuestion(cwd, k) {
     if (!batch || batch.firstParent === 0) return null;
     const BH = require('./lib/baseHealth.js');
     const health = BH.verdict(BH.readState(path.join(dataFolder(), 'base-health.json')), batch.tip);
-    // The full gate on exactly the tip being pushed, from the trusted gate evidence (lib/gateEvidence.js).
-    const fullGate = require('./lib/gateEvidence.js').fullGateVerdict({ folder: dataFolder(), sha: batch.tip, cfg: k });
-    return PB.guardQuestion({ batch, setup, health, fullGate, fullGateAsk: PB.fullGateAskOn(k) });
+    // The full gate on exactly the tip being pushed, from the trusted gate evidence (lib/gateEvidence.js), or DP-1's
+    // delta proof (pushProof, the same verdict push-check reads; git only when the tip has no full entry).
+    const proof = require('./lib/gateEvidence.js').pushProof({ folder: dataFolder(), sha: batch.tip, cfg: k, git: run });
+    return PB.guardQuestion({ batch, setup, health, fullGate: proof.verdict, fullGateAsk: PB.fullGateAskOn(k), proofText: proof.text, deltaBase: proof.deltaBase ?? null });
   } catch {
     return null;
   }
@@ -239,10 +240,13 @@ function controlsQuestion(cwd, k) {
 /** The large buffer the rest of the queue uses (lib/queueGit.js): the 1 MB default turned a long history into null. */
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
 
-/** git's trimmed output, or null on any failure (also an output over GIT_MAX_BUFFER). The questions use it and fail open. */
+/**
+ * git's trimmed output, or null on any failure (also an output over GIT_MAX_BUFFER). The questions use it and fail open.
+ * Paths printed plainly (core.quotepath off), as push-check's git does (lib/queueGit.js makeGit; dp1 r1 #6).
+ */
 function git(cwd, args) {
   try {
-    return execFileSync('git', ['-C', cwd, ...args], {
+    return execFileSync('git', ['-C', cwd, '-c', 'core.quotepath=off', ...args], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       maxBuffer: GIT_MAX_BUFFER,

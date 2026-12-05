@@ -1,0 +1,450 @@
+// =============================================================
+// deltaClass.js: is a change since a fully proven commit small enough for a delta proof (DP-1)?
+//
+// Why (owner 05.12.2026, "35 minutter er en evighet"): a fix that touched only three test files on top of a tip with a
+// green full suite (41a924a3 -> 0de6b486) still needed a new 36-minute full run before push, because the push proof was
+// "a green full gate on exactly the tip". When the code under test is byte for byte the code of a fully green commit A
+// and only tests and docs changed, running the changed tests (and lint) on the tip T proves what the full run would add.
+// This module answers only the first half: given the change A..T, `delta` (tests and docs only) or `full`.
+//
+// The rule (strict on purpose; anything unclear is full, the safe direction):
+//   delta  every path is
+//            - a test file: base name *.test.<js|mjs|cjs|ts|mts|cts|jsx|tsx>, added or modified, not inside a fixture
+//              folder (fixtures, __fixtures__, __snapshots__, __mocks__, mocks, helpers, testdata), matched by the
+//              `include` of the vitest config at the tip when it has one (r1 #4; read from git), and its added lines
+//              add no only/skip/todo/skipIf/runIf/fails marker (read from the diff; a weakened test is no proof), or
+//            - a plain doc, added or modified: README.md, CHANGELOG.md, INSTALL.md, ARCHITECTURE.md or CONTRIBUTING.md
+//              at the repo root, nothing else (an allow list, r1 #1: other md files can be missions, agent instructions,
+//              docs setup copies into projects, or data the scripts read).
+//   full   everything else, with one reason per path, always including: the test runner's config (vitest, vite, jest
+//          and the like), package.json, lockfiles, tsconfig, .npmrc/.nvmrc, setup files (by name and the configured
+//          `setupFiles`), scripts/test-env*, any file under __tests__ that is not a test (helpers, fixtures,
+//          snapshots), a deleted, renamed, copied or retyped file, a symlink or submodule (by the file mode `git diff
+//          --raw` gives), a quoted path, an unknown status, a test change whose diff cannot be read or has no header of
+//          its own, and a change with no files.
+//
+// Trust: the input is git's own answer for A..T (readDelta, called by gates.mjs --delta before the run and by the push
+// verdict, lib/gateEvidence.js pushProof, again at push time), never a list from a track's report or an evidence
+// field. A track can name a fixture like a test or put a marker in a test; both are full here.
+// Pure except readDelta (git through an injected runner). Tested in lib/__tests__/deltaClass.test.ts.
+// =============================================================
+'use strict';
+
+/** A test file by its base name. */
+const TEST_FILE = /\.test\.[cm]?[jt]sx?$/;
+/** Folders whose files are data for tests, never tests themselves, whatever their names say. */
+const FIXTURE_DIRS = new Set(['fixtures', 'fixture', '__fixtures__', '__snapshots__', '__mocks__', 'mocks', 'helpers', 'helper', 'testdata', 'test-data', 'node_modules']);
+/** Folders whose md files are instructions for agents, not docs. */
+const INSTRUCTION_DIRS = new Set(['agents', 'skills', 'commands', '.claude']);
+/** The only docs (r1 #1): these names at the repo root, compared in lower case. */
+const PLAIN_DOCS = new Set(['readme.md', 'changelog.md', 'install.md', 'architecture.md', 'contributing.md']);
+/** Instruction files by base name (CLAUDE.md, CLAUDE.queue.md, AGENTS.md, SKILL.md). */
+const INSTRUCTION_FILE = /^(claude|agents|gemini|skill)(\.[^/]*)?\.md$/i;
+
+/** Always full, by base name or path, with the reason. Checked before the test and doc rules. */
+const ALWAYS_FULL = [
+  [/^(vitest|vite|jest|playwright|karma|mocha|ava|babel|eslint|webpack|rollup)\.(config|workspace)\.[^/]+$/i, 'the test runner or build config'],
+  [/^vitest\.workspace(\.[^/]+)?$/i, 'the test runner config'],
+  [/^package\.json$/i, 'package.json (scripts and dependencies)'],
+  [/^(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|pnpm-workspace\.yaml|bun\.lockb?)$/i, 'a lockfile'],
+  [/^[tj]sconfig[^/]*\.json$/i, 'a tsconfig'],
+  [/^\.(npmrc|nvmrc|yarnrc[^/]*|node-version|mocharc[^/]*|babelrc[^/]*)$/i, 'a file that changes how the tests run'],
+  [/(^|[.\-_])setup([.\-_]|$)|^setuptests\./i, 'a test setup file'],
+];
+/** The test environment script(s) the config loads (this repo: scripts/test-env.mjs). */
+const TEST_ENV = /(^|\/)scripts\/test-env[^/]*$/i;
+/**
+ * A marker that makes a test not run, run alone or pass by failing (only, skip, todo, skipIf, runIf, fails), in the dot
+ * or bracket form, or (dp1 r2 #5) as a key of vitest's options object, it('x', { fails: true }, fn). Any such key counts,
+ * whatever its value: `skip: false` is read as a marker too, which only costs a full run. dp1 r3 #2: the key also at the
+ * start of a line (a multi-line object), after a comment, as a shorthand (`{ skip }`, then `,` `}` or `)`), and a call
+ * of skip() or todo() (the test context's, `({ skip }) => skip()`). When in doubt it is a marker: a full run, never a guess.
+ */
+const MARKER =
+  /\.\s*(only|skip|todo|skipIf|runIf|fails)\b|\[\s*['"`](only|skip|todo|skipIf|runIf|fails)['"`]\s*\]|\b(xit|xtest|xdescribe|fit|fdescribe)\s*\(|(?:^|[{,(])\s*(?:\/\*.*?\*\/\s*)*['"`]?(only|skip|todo|fails)['"`]?\s*[:,})]|\b(skip|todo)\s*\(/;
+
+const baseName = (p) => p.slice(p.lastIndexOf('/') + 1);
+const dirs = (p) => p.split('/').slice(0, -1);
+
+/**
+ * Parses `git diff --name-status` or `git diff --raw` text into { status, path, to?, mode? } rows (R and C give both
+ * paths; `mode` is the new side's file mode, from --raw only).
+ */
+function parseNameStatus(text) {
+  const rows = [];
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const [head, a, b] = line.split('\t');
+    if (String(head).startsWith(':')) {
+      // --raw: ":<old mode> <new mode> <old sha> <new sha> <status>".
+      const f = String(head).slice(1).trim().split(/\s+/);
+      rows.push({ status: String(f[4] ?? '').trim(), path: a ?? '', to: b ?? null, mode: f[1] ?? null });
+    } else rows.push({ status: String(head ?? '').trim(), path: a ?? '', to: b ?? null, mode: null });
+  }
+  return rows;
+}
+
+/** Why a new-side file mode is no plain file (r1 L4: a symlink or submodule can carry a test's name), or null. */
+function modeProblem(mode) {
+  if (mode === '100644' || mode === '100755') return null;
+  if (mode === '120000') return 'a symlink, not a file (what it points to is not in the diff)';
+  if (mode === '160000') return 'a submodule, not a file';
+  return mode ? `file mode ${mode}, not a plain file` : 'git gave no file mode for it';
+}
+
+/**
+ * The added lines per file of a unified diff ({ path: [lines] }). A `+++ b/<path>` line names the file only in a file's
+ * header (after `diff --git` and its `---` line, before the first hunk): an added line whose text starts with "++ b/"
+ * shows as `+++ b/...` too, and must stay an added line of the file it is in (r1 #2).
+ */
+function addedLines(diff) {
+  const out = new Map();
+  let file = null;
+  let state = 'none';
+  for (const line of String(diff ?? '').split(/\r?\n/)) {
+    if (line.startsWith('diff --git ')) {
+      file = null;
+      state = 'header';
+    } else if (state === 'header' && line.startsWith('--- ')) state = 'minus';
+    else if (state === 'minus' && line.startsWith('+++ ')) {
+      const p = line.slice(4).trim();
+      file = p.startsWith('b/') ? p.slice(2) : null;
+      if (file && !out.has(file)) out.set(file, []);
+      state = 'body';
+    } else if (state === 'body' && file && line.startsWith('+')) out.get(file).push(line.slice(1));
+  }
+  return out;
+}
+
+/** The reason a path is not a test or a doc, or { test } / { doc } when it is. */
+function place(p, setupFiles, include = null) {
+  if (!p || p.startsWith('"')) return { why: 'a quoted path (git could not print it plainly), so it cannot be placed' };
+  const name = baseName(p);
+  if (setupFiles.has(p)) return { why: 'a setup file of the test config' };
+  if (TEST_ENV.test(p)) return { why: 'the test environment script' };
+  for (const [re, why] of ALWAYS_FULL) if (re.test(name)) return { why };
+  const folders = dirs(p);
+  if (TEST_FILE.test(name)) {
+    const fixture = folders.find((d) => FIXTURE_DIRS.has(d.toLowerCase()));
+    if (fixture) return { why: `named like a test but inside a fixture folder (${fixture}): data for tests, not a test` };
+    // r1 #4: a test the runner never runs proves nothing, whatever its name.
+    if (include === UNREADABLE) return { why: "the test config's include could not be read, so it is unknown whether this test runs" };
+    if (Array.isArray(include) && !include.some((re) => re.test(p))) return { why: "named like a test, but the test config's include does not run it" };
+    return { test: true };
+  }
+  if (folders.includes('__tests__')) return { why: 'a file under __tests__ that is not a test (a helper, fixture or snapshot)' };
+  if (/\.md$/i.test(name)) {
+    if (/^plugin\/scripts\//i.test(p)) return { why: 'an md file under plugin/scripts is data the scripts read' };
+    if (INSTRUCTION_FILE.test(name) || folders.some((d) => INSTRUCTION_DIRS.has(d.toLowerCase())))
+      return { why: 'instructions for agents, not docs' };
+    // r1 #1: an allow list, not a deny list. Mission templates, docs/queue/**, .github/*-instructions.md and plugin/docs
+    // (copied into projects by setup) are read by agents or shipped; only the named plain docs at the root are text.
+    if (folders.length || !PLAIN_DOCS.has(name.toLowerCase()))
+      return { why: `not one of the plain docs (${[...PLAIN_DOCS].join(', ')} at the root): another md file can be a mission, agent instructions or text a project gets` };
+    return { doc: true };
+  }
+  return { why: 'cannot place it as a test or a doc' };
+}
+
+const STATUS_WORDS = { D: 'deleted', R: 'renamed', C: 'copied', T: 'its type changed' };
+
+/**
+ * The class of a change. `nameStatus` is `git diff --name-status -M A T`; `diff` is the unified diff of the test files
+ * (null: it could not be read); `setupFiles` are the test config's setup files (repo paths); `pathsOnly` places the
+ * paths and skips the diff (readDelta's first pass); `needModes` asks for --raw rows; `include` is the test config's
+ * include as regexes (null: the name rule alone; UNREADABLE: no test counts). Pure.
+ * @param {{ nameStatus: string, diff: string|null, setupFiles?: string[], pathsOnly?: boolean, needModes?: boolean,
+ *   include?: RegExp[]|null|symbol }} x
+ * @returns {{ kind: 'delta'|'full', reasons: string[], tests: string[], docs: string[] }}
+ */
+function classify({ nameStatus, diff, setupFiles = [], pathsOnly = false, needModes = false, include = null }) {
+  const rows = parseNameStatus(nameStatus);
+  const setup = new Set((setupFiles ?? []).map((s) => String(s).replace(/\\/g, '/').replace(/^\.\//, '')));
+  const reasons = [];
+  const tests = [];
+  const docs = [];
+  if (!rows.length) return { kind: 'full', reasons: ['no file changed since the base, so a delta run has nothing to prove'], tests, docs };
+  for (const r of rows) {
+    const s = r.status.charAt(0);
+    if (s !== 'A' && s !== 'M') {
+      const word = STATUS_WORDS[s];
+      const what = r.to ? `${r.path} -> ${r.to}` : r.path;
+      reasons.push(word ? `${what}: ${word} (a deleted or moved file is no delta)` : `${what}: unknown status ${r.status}`);
+      continue;
+    }
+    const bad = needModes || r.mode != null ? modeProblem(r.mode) : null;
+    if (bad) {
+      reasons.push(`${r.path}: ${bad}`);
+      continue;
+    }
+    const at = place(r.path, setup, include);
+    if (at.why) reasons.push(`${r.path}: ${at.why}`);
+    else if (at.test) tests.push(r.path);
+    else docs.push(r.path);
+  }
+  if (tests.length && !pathsOnly) {
+    if (diff == null) reasons.push(`the diff of the changed tests could not be read (${tests.length} file(s))`);
+    else {
+      const added = addedLines(diff);
+      for (const t of tests) {
+        // r1 #3: a changed test git printed under another name (a prefix or a relative path from user config) has
+        // added lines nobody read.
+        if (!added.has(t)) {
+          reasons.push(`${t}: not in the diff of the changed tests (git printed it otherwise), so its added lines cannot be read`);
+          continue;
+        }
+        const hit = (added.get(t) ?? []).find((l) => MARKER.test(l));
+        if (hit) {
+          const m = MARKER.exec(hit);
+          reasons.push(`${t}: adds a ${m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5]} marker (a test that no longer runs, or runs alone, is no proof)`);
+        }
+      }
+    }
+  }
+  return { kind: reasons.length ? 'full' : 'delta', reasons, tests, docs };
+}
+
+const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/i;
+/**
+ * Before every git call here (r1 #3): paths printed plainly (core.quotepath off, like lib/queueGit.js) and every path
+ * read literally (a file named like pathspec magic, ":(exclude)...", is a name). With --no-relative and fixed a/ b/
+ * prefixes on the diff, user config (diff.relative, diff.noprefix, diff.srcPrefix/dstPrefix) cannot change the paths.
+ */
+const PINNED = ['-c', 'core.quotepath=off', '--literal-pathspecs'];
+
+/** The test config's include could not be read (r1 #4). */
+const UNREADABLE = Symbol('unreadable include');
+/** The vitest config files, in the order vitest looks for them (a vite config only when there is no vitest one). */
+const CONFIG_NAMES = ['vitest.config.ts', 'vitest.config.mts', 'vitest.config.cts', 'vitest.config.js', 'vitest.config.mjs', 'vitest.config.cjs', 'vite.config.ts', 'vite.config.mts', 'vite.config.js', 'vite.config.mjs'];
+
+/** A glob of vitest's include (`**`, `*`, `?`, `{a,b}`) as a regex over repo paths. Pure. */
+function globRe(glob) {
+  const conv = (g) => {
+    let out = '';
+    for (let i = 0; i < g.length; i++) {
+      const ch = g[i];
+      if (ch === '*' && g[i + 1] === '*') {
+        if (g[i + 2] === '/') {
+          out += '(?:.*/)?';
+          i += 2;
+        } else {
+          out += '.*';
+          i += 1;
+        }
+      } else if (ch === '*') out += '[^/]*';
+      else if (ch === '?') out += '[^/]';
+      else if (ch === '{') {
+        const end = g.indexOf('}', i);
+        if (end < 0) return null;
+        const parts = g.slice(i + 1, end).split(',').map(conv);
+        if (parts.some((x) => x == null)) return null;
+        out += `(?:${parts.join('|')})`;
+        i = end;
+      } else if (/[()[\]!+@]/.test(ch)) return null;
+      else out += ch.replace(/[.^$|\\]/g, '\\$&');
+    }
+    return out;
+  };
+  const body = conv(String(glob).replace(/^\.\//, ''));
+  return body == null ? null : new RegExp(`^${body}$`);
+}
+
+/**
+ * The include and setupFiles of a vitest config's text (r1 #4). `include` is a list of regexes, null when the config
+ * sets none (vitest's default, which the name rule covers), or UNREADABLE when it is set but not as a list of plain
+ * strings (a variable, a spread, an extglob). Pure.
+ */
+function testConfig(text) {
+  const src = String(text ?? '');
+  const strings = (body) => [...body.matchAll(/(['"`])([^'"`]*)\1/g)].map((m) => m[2]);
+  const listOf = (key) => {
+    const hits = [...src.matchAll(new RegExp(`\\b${key}\\s*:`, 'g'))];
+    if (!hits.length) return null;
+    // Two of them (coverage.include beside test.include, or a workspace): which one runs is not read here.
+    if (hits.length > 1) return UNREADABLE;
+    const at = hits[0].index;
+    const m = /^\w+\s*:\s*(\[([^\]]*)\]|(['"`])([^'"`]*)\3)/.exec(src.slice(at));
+    if (!m) return UNREADABLE;
+    if (m[4] != null) return [m[4]];
+    const body = m[2];
+    // Only string literals and commas: anything else (a name, a spread, a call) cannot be followed.
+    if (body.replace(/(['"`])[^'"`]*\1/g, '').replace(/\/\/[^\n]*/g, '').replace(/[\s,]/g, '') !== '') return UNREADABLE;
+    return strings(body);
+  };
+  const inc = listOf('include');
+  let include = inc;
+  if (Array.isArray(inc)) {
+    const res = inc.map(globRe);
+    include = res.some((r) => r == null) ? UNREADABLE : res;
+  }
+  const setup = listOf('setupFiles');
+  return { include, setupFiles: Array.isArray(setup) ? setup : [] };
+}
+
+/** The test config at a commit (the first of CONFIG_NAMES git has there), or null when there is none. */
+function readTestConfig(git, sha) {
+  for (const name of CONFIG_NAMES) {
+    let text = null;
+    try {
+      text = git([...PINNED, 'show', `${sha}:${name}`]);
+    } catch {
+      text = null;
+    }
+    if (text != null) return testConfig(text);
+  }
+  return null;
+}
+
+/**
+ * The class of base..tip read from git: the name-status, then the diff of the test files only. `git` takes an argument
+ * list and gives stdout or null. No external diff and no textconv: a .gitattributes in the change must not run a
+ * program or rewrite what is read. Full (with the reason) when git cannot answer or a ref is not a full sha.
+ */
+function readDelta({ git, base, tip, setupFiles = [] }) {
+  const no = (why) => ({ kind: 'full', reasons: [why], tests: [], docs: [] });
+  if (!SHA.test(String(base ?? '')) || !SHA.test(String(tip ?? ''))) return no('the base or the tip is not a full commit sha');
+  let nameStatus = null;
+  try {
+    nameStatus = git([...PINNED, 'diff', '--no-ext-diff', '--no-relative', '--raw', '-M', base, tip]);
+  } catch {
+    nameStatus = null;
+  }
+  if (nameStatus == null) return no(`git cannot give the change ${base.slice(0, 12)}..${tip.slice(0, 12)}`);
+  // r1 #4: which files the runner runs, and its setup files, from the config at the tip (a config change is full anyway,
+  // so it is the base's config too).
+  const conf = readTestConfig(git, tip);
+  const setup = [...setupFiles, ...(conf?.setupFiles ?? [])];
+  const include = conf ? conf.include : null;
+  const first = classify({ nameStatus, diff: null, setupFiles: setup, pathsOnly: true, needModes: true, include });
+  if (first.kind === 'full' || !first.tests.length) return first;
+  let diff = null;
+  try {
+    diff = git([
+      ...PINNED, 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/',
+      '-U0', base, tip, '--', ...first.tests,
+    ]);
+  } catch {
+    diff = null;
+  }
+  return classify({ nameStatus, diff, setupFiles: setup, needModes: true, include });
+}
+
+/**
+ * The failing test files of a red vitest run's output (dp1 r1 #8, recorded in a red full entry so a later delta can
+ * fix them): the paths of its FAIL lines, once each, in the order seen. Null unless the output accounts for every
+ * failure: the summary's "Test Files  n failed" must equal the number of files, and no unhandled error or "Errors"
+ * line may be in it (a failure outside a test file). Any other runner's output (a linter, a type check) is null. Pure.
+ * @param {string} output
+ * @returns {string[] | null}
+ */
+function failingTestFiles(output) {
+  const text = String(output ?? '').replace(/\u001b\[[0-9;]*m/g, '');
+  // dp1 r2 #2 and #6: a type error block, or a run cut short (bail, an interrupt), is a failure the FAIL lines miss.
+  if (/Unhandled (Error|Rejection)|^\s*(Type )?Errors\s+\d+\s+errors?\b|\binterrupted\b|\bbail(ed)?\b|\baborted\b/im.test(text)) return null;
+  // dp1 r2 #2: the vitest summary must be the last block: after "Test Files" only its own lines and npm's exit lines.
+  const lines = text.split(/\r?\n/);
+  const last = lines.findLastIndex((l) => /^\s*Test Files\s/.test(l));
+  if (last < 0) return null;
+  const tailOk = (l) => !l.trim() || /^\s*(Tests|Snapshots|Start at|Duration)\s/.test(l) || /^\s*npm (error|ERR!)\s/.test(l);
+  if (!lines.slice(last + 1).every(tailOk)) return null;
+  const files = [];
+  for (const line of lines) {
+    const m = /^\s*FAIL\s+(?:\|[^|]*\|\s+)?(\S+\.test\.[cm]?[jt]sx?)(?:\s|$)/.exec(line);
+    if (!m) continue;
+    const p = m[1].replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!files.includes(p)) files.push(p);
+  }
+  // dp1 r3 #1: one "Test Files" line whose parts add up to its total, so no file was left out (a bail set where this
+  // module cannot see it leaves the total above the parts), and whose failed count is the number of FAIL files.
+  const counts = [...text.matchAll(/^\s*Test Files\s+(.*)$/gim)].map((m) => testFilesParts(m[1]));
+  if (!files.length || counts.length !== 1 || !counts[0] || counts[0].failed !== files.length) return null;
+  return files;
+}
+
+/** "1 failed | 2 passed | 1 skipped (4)" as { failed, passed, ... }, or null unless the parts add up to the total. */
+function testFilesParts(text) {
+  const m = /^((?:\d+ (?:failed|passed|skipped|todo)(?: \| |\s+(?=\()))+)\((\d+)\)$/.exec(String(text ?? '').trim());
+  if (!m) return null;
+  const parts = { failed: 0, passed: 0, skipped: 0, todo: 0 };
+  for (const p of m[1].matchAll(/(\d+) (failed|passed|skipped|todo)/g)) parts[p[2]] += Number(p[1]);
+  return parts.failed + parts.passed + parts.skipped + parts.todo === Number(m[2]) ? parts : null;
+}
+
+/**
+ * dp1 r2 #2: whether a gate command is a single plain vitest run, the only output failingTestFiles can account for.
+ * `npm test`, `npm run x` (and pnpm, yarn) are followed through package.json `scripts` (no pre or post script, at most
+ * 3 deep). Anything else is false: a shell list or pipe, another tool, watch mode, and the flags that add failures the
+ * FAIL lines miss or change the output (--coverage, --typecheck, --bail, --reporter, --silent). Pure.
+ * @param {string} command
+ * @param {Record<string, string> | null} [scripts] package.json scripts
+ */
+function bareVitest(command, scripts = null, depth = 0) {
+  const c = String(command ?? '').trim();
+  if (!c || depth > 3 || /[;&|`$<>(){}\r\n]/.test(c)) return false;
+  const npm = /^(?:npm|pnpm|yarn)\s+(?:run\s+|run-script\s+)?([\w:.-]+)$/.exec(c);
+  if (npm) {
+    const name = npm[1] === 't' ? 'test' : npm[1];
+    if (/^(run|run-script|exec|x|install|i|ci|add)$/.test(name) || !scripts) return false;
+    const own = (k) => Object.prototype.hasOwnProperty.call(scripts, k);
+    if (!own(name) || own(`pre${name}`) || own(`post${name}`)) return false;
+    return bareVitest(scripts[name], scripts, depth + 1);
+  }
+  const v = /^(?:npx\s+(?:--no(?:-install)?\s+)?)?vitest(?:\s+(.*))?$/.exec(c);
+  if (!v) return false;
+  const args = String(v[1] ?? '').split(/\s+/).filter(Boolean);
+  if (!args.includes('run') && !args.includes('--run')) return false;
+  // dp1 r3 #1: and the flags that load a config, root or project this module never reads (where a bail may hide), or
+  // run only a part (--shard).
+  return !args.some((a) => /^--(coverage|typecheck|bail|reporter|silent|watch|ui|config|root|dir|project|workspace|shard)\b|^-[cr](=|$)/.test(a));
+}
+
+/**
+ * dp1 r2 #3: the test files a green vitest run shows as passed (" ✓ path (n tests) 5ms", the check mark or √), once
+ * each. Null unless they account for the run: one "Test Files  n passed (n)" line with nothing failed or skipped, and n
+ * equal to the number of files. Recorded in a delta entry, so a delta proof shows which tests it really ran. Pure.
+ * @param {string} output
+ * @returns {string[] | null}
+ */
+function ranTestFiles(output) {
+  const text = String(output ?? '').replace(/\u001b\[[0-9;]*m/g, '');
+  // dp1 r3 #3: a skipped or todo test, in a file's line or the "Tests" line, is a test that did not run: no proof.
+  if (/^\s*[✓√]\s.*\(.*\b(skipped|todo)\b/im.test(text) || /^\s*Tests\s+.*\b(skipped|todo)\b/im.test(text)) return null;
+  const files = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*[✓√]\s+(?:\|[^|]*\|\s+)?(\S+\.test\.[cm]?[jt]sx?)\s+\(/.exec(line);
+    if (!m) continue;
+    const p = m[1].replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!files.includes(p)) files.push(p);
+  }
+  const counts = [...text.matchAll(/^\s*Test Files\s+(.*)$/gim)].map((m) => m[1].trim());
+  if (!files.length || counts.length !== 1) return null;
+  const all = /^(\d+) passed \((\d+)\)$/.exec(counts[0]);
+  if (!all || Number(all[1]) !== Number(all[2]) || Number(all[1]) !== files.length) return null;
+  return files;
+}
+
+/** dp1 r2 #6: whether a vitest config's text sets `bail` (a run then stops early and leaves failing files uncounted). */
+const configBails = (text) => /\bbail\s*:/.test(String(text ?? ''));
+
+/** The class in a few words for a line: "3 test file(s), 1 doc(s)" or the first reasons. */
+function summary(c) {
+  if (c.kind === 'delta') return `${c.tests.length} test file(s), ${c.docs.length} doc(s)`;
+  const more = c.reasons.length > 3 ? ` (+${c.reasons.length - 3} more)` : '';
+  return `${c.reasons.slice(0, 3).join('; ')}${more}`;
+}
+
+module.exports = {
+  classify,
+  readDelta,
+  summary,
+  parseNameStatus,
+  addedLines,
+  globRe,
+  testConfig,
+  failingTestFiles,
+  ranTestFiles,
+  bareVitest,
+  configBails,
+  CONFIG_NAMES,
+  UNREADABLE,
+};

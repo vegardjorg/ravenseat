@@ -16,11 +16,13 @@ import {
   fullLine,
   gateContext,
   globToRegex,
+  isDoc,
   lastFullGateSec,
   lex,
   NOT_RUN_EXIT,
   parseNameStatus,
   pathValue,
+  provenBase,
   readConfig,
   scanCode,
   selectTests,
@@ -516,5 +518,50 @@ describe("GT-1: a FULL pick in a track says so first (item 2), and a track's own
     expect(plain.status).toBe(0);
     expect(plain.stdout).toMatch(/FULL: git cannot give the change against no-such-ref-x/);
     expect(plain.stdout).not.toMatch(/NOT RUN/);
+  });
+});
+
+describe('isDoc: md files under plugin/scripts are data, whatever the case of the path (dp1 r1 #5)', () => {
+  it('a doc outside plugin/scripts, data inside it in any case', () => {
+    expect(isDoc('docs/a.md')).toBe(true);
+    for (const p of ['plugin/scripts/orchestrator/review/pack.md', 'Plugin/Scripts/orchestrator/review/pack.md', 'PLUGIN/SCRIPTS/x.md'])
+      expect(isDoc(p), p).toBe(false);
+  });
+});
+
+describe('DP-2: the default ref is the newest commit with a green full gate run', () => {
+  const H = 'a'.repeat(40);
+  const P = 'b'.repeat(40);
+  const Q = 'c'.repeat(40);
+  const fakeGit = (answers) => (args) => {
+    const key = args.join(' ');
+    for (const [k, v] of Object.entries(answers)) if (key.startsWith(k)) return v;
+    return null;
+  };
+
+  it('names the proven base and how many commits back it is', () => {
+    const git = fakeGit({ 'rev-list --first-parent': `${H}\n${P}\n${Q}\n`, 'rev-list --count': '7\n' });
+    const r = provenBase({ git, newest: (ancestors) => (ancestors.includes(P) ? { sha: P, back: 1 } : null) });
+    expect(r.ref).toBe(P);
+    expect(r.line).toContain(P.slice(0, 12));
+    expect(r.line).toMatch(/green full gate/);
+    expect(r.line).toMatch(/7 commit\(s\) back/);
+  });
+
+  it('falls back to origin/main and says why when no ancestor has one, or the store or git cannot answer', () => {
+    const git = fakeGit({ 'rev-list --first-parent': `${H}\n` });
+    const none = provenBase({ git, newest: () => null });
+    expect(none.ref).toBe('origin/main');
+    expect(none.line).toMatch(/origin\/main/);
+    expect(none.line).toMatch(/no green full gate/);
+    expect(provenBase({ git: () => null, newest: () => ({ sha: P, back: 0 }) }).ref).toBe('origin/main');
+    expect(
+      provenBase({
+        git,
+        newest: () => {
+          throw new Error('no store');
+        },
+      }).ref,
+    ).toBe('origin/main');
   });
 });

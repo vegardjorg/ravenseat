@@ -237,10 +237,12 @@ export async function cmdIssuesReport() {
   const run = await ghRunner();
   const others = candidates.some((t) => t.issue.repo.toLowerCase() !== repo.toLowerCase());
   const visibility = others ? 'unknown' : visibilityOf(run);
-  const fullGate = GE.fullGateVerdict({ folder: FOLDER, sha: tip, cfg: CONFIG });
+  // dp1 r1 #10: the push proof (a full run on the tip, or a delta proof), as push-check reads it.
+  const proof = GE.pushProof({ folder: FOLDER, sha: tip, cfg: CONFIG, git: gitRead });
+  const fullGate = proof.verdict;
   const items = candidates.map((t) => {
     const n = String(t.issue.number);
-    const body = GO.commentBody({ id: t.id, title: t.title, mergeCommit: t.merge_commit, tip, fullGate, action: mode });
+    const body = GO.commentBody({ id: t.id, title: t.title, mergeCommit: t.merge_commit, tip, fullGate, action: mode, proofText: proof.text });
     return {
       key: `${t.id}@${t.merge_commit}`,
       target: `${t.issue.repo}#${n}`,
@@ -337,9 +339,10 @@ export async function cmdPr() {
   const byId = new Map(tasks.map((t) => [t.id, t]));
   // Door and blast radius per task when receive stored them (lib/mergeDanger.js, MS-1), with a differing reviewer door.
   const list = ids.map((id) => ({ id, title: byId.get(id)?.title ?? '(not in the queue)', ...MDG.prFields(byId.get(id)) }));
-  const fullGate = GE.fullGateVerdict({ folder: FOLDER, sha: tip, cfg: CONFIG });
+  const proof = GE.pushProof({ folder: FOLDER, sha: tip, cfg: CONFIG, git: gitRead });
+  const fullGate = proof.verdict;
   const health = BH.verdict(BH.readState(path.join(FOLDER, 'base-health.json')), tip);
-  const body = GO.prBody({ tasks: list, tip, base: BASE, fullGate, health, caveats: caveatsOf({ fullGate, health, count: list.length }) });
+  const body = GO.prBody({ tasks: list, tip, base: BASE, fullGate, health, caveats: caveatsOf({ fullGate, health, count: list.length }), proofText: proof.text });
   const title = `Ravenseat batch ${branch.slice('ravenseat/batch-'.length)}: ${list.length} task(s)`;
   if (post && !pushed)
     die(`${label}: push the branch first, from the main session (the push guard checks it): git push ${REMOTE} ${branch}. Then run ${CLI} pr, read the preview, and ${CLI} pr --post. Nothing posted.`);

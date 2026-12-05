@@ -722,6 +722,24 @@ checkout or with ravenseat's own `--evidence` run:
   owner's word, logged as `gate-red-overridden`); commits after a red result need a new `ravenseat receive`.
 - A batch push needs `ravenseat gates --full` run in the main checkout, on exactly the base tip, with no uncommitted tracked
   changes: `ravenseat push-check` says `BLOCKED` while `gates.full` is set up and that entry is missing or red.
+- The delta proof (DP-1, `gates.deltaProof`, on by default): when only tests and docs changed since the newest commit A
+  with a green full run, `ravenseat gates --delta` in the main checkout runs the quick gates on the tip T against A (in
+  this repo `scripts/test-changed.mjs --gate` then runs the changed tests and the doc readers) and records a `delta`
+  entry. The push check and the push guard accept T when that entry is green with more than 0 tests and a clean tree
+  after the run, A's full entry is green for the current setup, A is an ancestor of T, and git's own diff A..T is still
+  tests and docs only (lib/deltaClass.js: the docs are only README, CHANGELOG, INSTALL, ARCHITECTURE and CONTRIBUTING
+  at the root; config, package and lock files, setup files, helpers and fixtures under `__tests__`, deleted or renamed
+  tests, an added only/skip/todo/fails marker and anything else need `--full`). The verdict
+  says "full GREEN at A, only tests/docs since (delta GREEN at T, n tests)", never just GREEN. A is the newest commit
+  on T's first-parent line with a full run; a red run there is never stepped over to an older green one. A red full
+  run on A still counts when it recorded its failing test files (a `--full` run whose vitest output accounts for every
+  failure) and each of them changed since, so the delta run ran them green ("full RED at A only in n test file(s)
+  changed since, ..."). The base must come from `ravenseat gates --full` in the main checkout: a plain `npm test` or
+  `npx vitest run` records no evidence, so it can never be a delta base. Docs only (the owner's decision, dp1 item 15):
+  when A..T is only those root docs and no test file, and A's full run is green, the push check, the push guard, the
+  board and the GitHub texts accept T with no delta run, saying "full GREEN at A, only docs since (no tests to run)";
+  `gates --delta` there still runs the quick gates (lint) and says the same. A red A with a docs-only change is never
+  proven (nothing was fixed).
 - Out of the agents' reach: the push guard denies a queue agent's shell command that names the store or passes
   `--evidence` or `--cwd` to the gate runner, or that writes `queue.json`, `base-health.json` or `queue.config.json`
   (a redirection to one, or one named with a writing command such as `cp`, `mv`, `rm`, `tee`, `sed -i`, `Set-Content`

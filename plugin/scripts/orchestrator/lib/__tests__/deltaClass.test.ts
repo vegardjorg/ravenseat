@@ -1,0 +1,335 @@
+// =============================================================
+// deltaClass.test.ts: the delta class of a change (lib/deltaClass.js, DP-1).
+//
+// Locks: only added or modified test files (*.test.*, outside fixture folders) and docs (*.md outside the agent, skill
+// and command folders and plugin/scripts) are `delta`; every "always full" case is `full` with a reason: the test
+// config, package.json and lockfiles, tsconfig, setup files, scripts/test-env*, a non-test file under __tests__, a
+// deleted or renamed test, an added only/skip/todo marker in a test's diff, a fixture named like a test, instructions named
+// like docs, a quoted path, and any path the classifier cannot place. readDelta reads the change from git only.
+// =============================================================
+import { describe, expect, it } from 'vitest';
+
+import * as DC from '../deltaClass';
+
+const T = 'plugin/scripts/orchestrator/lib/__tests__/foo.test.ts';
+const ns = (...rows: string[]) => rows.join('\n') + '\n';
+/** The same rows as `git diff --raw` gives them: regular files (mode 100644) on both sides. */
+const raw = (...rows: string[]) => ns(...rows.map((r) => `:100644 100644 1111111 2222222 ${r}`));
+/** A unified diff that adds `lines` to `file`. */
+const diffOf = (file: string, lines: string[]) =>
+  [`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, '@@ -1,0 +1,2 @@', ...lines.map((l) => `+${l}`)].join('\n') + '\n';
+/** Built at run time, so this file's own diff never carries the words it tests for. */
+const call = (word: string, mod: string) => `${word}${'.'}${mod}('x', () => {});`;
+
+describe('delta: tests and docs only', () => {
+  it('added or modified tests and docs are delta, with the lists', () => {
+    const c = DC.classify({
+      nameStatus: ns(`M\t${T}`, 'A\tscripts/__tests__/bar.test.mjs', 'M\tREADME.md', 'M\tCHANGELOG.md', 'A\tsrc/x.test.tsx'),
+      diff: [T, 'scripts/__tests__/bar.test.mjs', 'src/x.test.tsx'].map((f) => diffOf(f, ["it('works', () => {});"])).join(''),
+    });
+    expect(c.kind).toBe('delta');
+    expect(c.reasons).toEqual([]);
+    expect(c.tests).toEqual([T, 'scripts/__tests__/bar.test.mjs', 'src/x.test.tsx']);
+    expect(c.docs).toEqual(['README.md', 'CHANGELOG.md']);
+  });
+  it('docs only needs no diff', () => {
+    expect(DC.classify({ nameStatus: ns('M\tINSTALL.md', 'A\tARCHITECTURE.md'), diff: null }).kind).toBe('delta');
+  });
+  it('only a named set of plain docs at the root: any other md file can be text an agent or a project reads (r1 #1)', () => {
+    for (const p of ['README.md', 'CHANGELOG.md', 'INSTALL.md', 'ARCHITECTURE.md', 'CONTRIBUTING.md'])
+      expect(DC.classify({ nameStatus: ns(`M\t${p}`), diff: null }).kind, p).toBe('delta');
+    for (const p of [
+      'plugin/docs/mission-template.md', 'docs/mission-template.md', 'docs/queue/catalog/decisions/d1.md', 'docs/queue/x.md',
+      '.github/copilot-instructions.md', 'plugin/docs/queue.md', 'plugin/docs/orchestration.md', 'docs/a.md', 'bench/README.md',
+      'sub/README.md', 'plans/roadmap.md',
+    ]) {
+      const c = DC.classify({ nameStatus: ns(`M\t${p}`), diff: null });
+      expect(c.kind, p).toBe('full');
+      expect(c.reasons.join(';'), p).toMatch(/not one of the plain docs/);
+    }
+  });
+});
+
+describe('always full', () => {
+  const full = (line: string, diff: string | null = '') => {
+    const c = DC.classify({ nameStatus: ns(line), diff });
+    expect(c.kind, line).toBe('full');
+    expect(c.reasons.length, line).toBeGreaterThan(0);
+    return c.reasons.join('; ');
+  };
+  it('the test config, package files, lockfiles, tsconfig, setup files and the test environment', () => {
+    for (const p of [
+      'vitest.config.mjs', 'vitest.config.ts', 'vite.config.js', 'vitest.workspace.ts', 'jest.config.js', 'package.json',
+      'sub/package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lockb',
+      'tsconfig.json', 'tsconfig.build.json', 'scripts/test-env.mjs', 'scripts/test-env-extra.mjs', '.npmrc', '.nvmrc',
+      'src/vitest.setup.ts', 'src/setupTests.ts', 'src/test-setup.test.ts', 'src/global.setup.test.ts',
+    ])
+      expect(full(`M\t${p}`), p).toMatch(/config|package|lock|tsconfig|setup|environment|how the tests run/);
+  });
+  it('the configured setup files', () => {
+    const c = DC.classify({ nameStatus: ns('M\tlib/__tests__/yield.test.mjs'), diff: '', setupFiles: ['lib/__tests__/yield.test.mjs'] });
+    expect(c.kind).toBe('full');
+  });
+  it('a helper, fixture or snapshot under __tests__', () => {
+    expect(full(`M\tplugin/scripts/orchestrator/__tests__/redteam/project.ts`)).toMatch(/__tests__/);
+    expect(full(`M\tplugin/scripts/orchestrator/__tests__/yieldBetweenTests.setup.mjs`)).toMatch(/__tests__|setup/);
+    expect(full(`M\tlib/__tests__/__snapshots__/foo.test.ts.snap`)).toMatch(/__tests__/);
+    expect(full(`A\tlib/__tests__/data/notes.md`)).toMatch(/__tests__/);
+  });
+  it('a fixture named like a test (the faked class) is not a test', () => {
+    expect(full(`A\tlib/__tests__/fixtures/repo.test.ts`)).toMatch(/fixture/);
+    expect(full(`M\tlib/__tests__/helpers/run.test.ts`)).toMatch(/fixture/);
+    expect(full(`M\tsrc/__mocks__/fs.test.js`)).toMatch(/fixture/);
+    expect(full(`M\ttestdata/case.test.ts`)).toMatch(/fixture/);
+  });
+  it('a deleted, renamed, copied or retyped test, and a deleted doc', () => {
+    expect(full(`D\t${T}`)).toMatch(/deleted/);
+    expect(full(`R100\t${T}\tlib/__tests__/moved.test.ts`)).toMatch(/renamed/);
+    expect(full(`C90\t${T}\tlib/__tests__/copy.test.ts`)).toMatch(/copied/);
+    expect(full(`T\t${T}`)).toMatch(/type/);
+    expect(full('D\tdocs/a.md')).toMatch(/deleted/);
+  });
+  it('an added only, skip or todo marker (or the bracket form, skipIf and runIf) in a test diff', () => {
+    for (const [w, m] of [['it', 'only'], ['describe', 'only'], ['it', 'skip'], ['test', 'todo'], ['describe', 'skipIf'], ['it', 'runIf'], ['test', 'concurrent.only'], ['it', 'fails'], ['test', 'fails']]) {
+      const c = DC.classify({ nameStatus: ns(`M\t${T}`), diff: diffOf(T, ['// fine', call(w, m)]) });
+      expect(c.kind, `${w}.${m}`).toBe('full');
+      expect(c.reasons.join(';')).toMatch(/only|skip|todo|runIf|fails/);
+    }
+    const bracket = DC.classify({ nameStatus: ns(`M\t${T}`), diff: diffOf(T, [`it[${"'"}skip${"'"}]('x', () => {});`]) });
+    expect(bracket.kind).toBe('full');
+    // dp1 r2 #5: vitest's options form, it('x', { fails: true }, fn), with true, !0 or a quoted key (built at run time).
+    for (const [k, v] of [['fails', 'true'], ['skip', 'true'], ['only', 'true'], ['todo', 'true'], ['fails', '!0'], ["'skip'", '1'], ['"only"', 'true']]) {
+      const line = ['it', "('x', { ", k, ': ', v, ' }, () => {});'].join('');
+      const c = DC.classify({ nameStatus: ns(`M\t${T}`), diff: diffOf(T, [line]) });
+      expect(c.kind, line).toBe('full');
+      expect(c.reasons.join(';')).toMatch(/only|skip|todo|fails/);
+    }
+    // dp1 r3 #2: a key on its own line of a multi-line object, the shorthand, the context's skip(), a comment first.
+    const forms = [
+      ['  ', 'fails', ': true,'].join(''),
+      ['it', "('x', { ", 'skip', ' }, () => {});'].join(''),
+      ['it', "('x', ({ ", 'skip', ' }) => ', 'skip', '());'].join(''),
+      ['it', "('x', { /* why */ ", 'fails', ': true }, () => {});'].join(''),
+    ];
+    for (const line of forms) {
+      const c = DC.classify({ nameStatus: ns(`M\t${T}`), diff: diffOf(T, ["it('x', {", line, '}, () => {});']) });
+      expect(c.kind, line).toBe('full');
+    }
+    // A removed skip marker (a test switched back on) is not an added line, and a doc's text is never read for one.
+    const removed = `diff --git a/${T} b/${T}\n--- a/${T}\n+++ b/${T}\n@@ -1 +1 @@\n-${call('it', 'skip')}\n+${"it('x', () => {});"}\n`;
+    expect(DC.classify({ nameStatus: ns(`M\t${T}`), diff: removed }).kind).toBe('delta');
+    expect(DC.classify({ nameStatus: ns('M\tCHANGELOG.md'), diff: diffOf('CHANGELOG.md', [call('it', 'only')]) }).kind).toBe('delta');
+  });
+  it('an added line that looks like a file header does not move later lines to another file (r1 #2)', () => {
+    // The added text "++ b/x" shows as "+++ b/x" in the diff: only the header right after "diff --git" and "---" names a file.
+    const c = DC.classify({ nameStatus: ns(`M\t${T}`), diff: diffOf(T, ['++ b/other.test.ts', call('it', 'only')]) });
+    expect(c.kind).toBe('full');
+    expect(c.reasons.join(';')).toMatch(/only/);
+    const lines = DC.addedLines(diffOf(T, ['++ b/other.test.ts', 'x();']));
+    expect([...lines.keys()]).toEqual([T]);
+    expect(lines.get(T)).toEqual(['++ b/other.test.ts', 'x();']);
+  });
+  it('a test change whose diff cannot be read', () => {
+    expect(full(`M\t${T}`, null)).toMatch(/diff/);
+  });
+  it('instructions named like docs: agent, skill and command folders, CLAUDE.md, plugin/scripts data', () => {
+    for (const p of ['plugin/agents/track.md', 'plugin/skills/queue/SKILL.md', 'plugin/commands/go.md', '.claude/agents/x.md', 'CLAUDE.md', 'sub/AGENTS.md', 'plugin/scripts/orchestrator/review/pack.md', 'Plugin/Scripts/orchestrator/review/pack.md'])
+      expect(full(`M\t${p}`), p).toMatch(/instruction|data/);
+  });
+  it('source, data, workflows, other file kinds, a quoted path, an unknown status and an empty change', () => {
+    for (const p of ['plugin/scripts/orchestrator/lib/gateEvidence.js', 'src/x.spec.ts', 'queue.config.json', '.github/workflows/ci.yml', '.gitattributes', 'LICENSE', 'docs/a.txt'])
+      expect(full(`M\t${p}`), p).toMatch(/cannot place/);
+    expect(full('M\t"docs/\\303\\251.md"')).toMatch(/quoted|cannot place/);
+    expect(full(`X\t${T}`)).toMatch(/status/);
+    expect(DC.classify({ nameStatus: '', diff: '' })).toMatchObject({ kind: 'full' });
+    expect(DC.classify({ nameStatus: null as never, diff: '' })).toMatchObject({ kind: 'full' });
+  });
+  it('one unsafe path makes the whole change full', () => {
+    const c = DC.classify({ nameStatus: ns(`M\t${T}`, 'M\tsrc/app.js', 'M\tREADME.md'), diff: diffOf(T, ['ok();']) });
+    expect(c.kind).toBe('full');
+    expect(c.reasons).toEqual([expect.stringMatching(/src\/app\.js/)]);
+  });
+});
+
+describe('failingTestFiles: the failing test files of a red vitest run, only when the output accounts for all (dp1 r1 #8)', () => {
+  const esc = String.fromCharCode(27);
+  const red = (s: string) => `${esc}[31m${s}${esc}[39m`;
+  it('the FAIL lines, once per file, when the summary count matches', () => {
+    const out = [
+      ' ✓ lib/__tests__/ok.test.ts (3 tests) 20ms',
+      red(' FAIL  lib/__tests__/a.test.ts > group > one'),
+      ' FAIL  lib/__tests__/a.test.ts > group > two',
+      ' FAIL  scripts\\__tests__\\b.test.mjs [ scripts/__tests__/b.test.mjs ]',
+      ` Test Files  ${red('2 failed')} | 5 passed (7)`,
+      '      Tests  3 failed | 40 passed (43)',
+    ].join('\n');
+    expect(DC.failingTestFiles(out)).toEqual(['lib/__tests__/a.test.ts', 'scripts/__tests__/b.test.mjs']);
+  });
+  it('null when it cannot account for every failure: no summary, a count that differs, unhandled errors, no FAIL line', () => {
+    const fail = ' FAIL  lib/__tests__/a.test.ts > x';
+    expect(DC.failingTestFiles(fail)).toBeNull();
+    expect(DC.failingTestFiles(`${fail}\n Test Files  2 failed | 1 passed (3)`)).toBeNull();
+    expect(DC.failingTestFiles(`${fail}\n Test Files  1 failed | 1 passed (3)\n Errors  1 error`)).toBeNull();
+    expect(DC.failingTestFiles(`${fail}\n Unhandled Rejection\n Test Files  1 failed (1)`)).toBeNull();
+    expect(DC.failingTestFiles(' Test Files  1 failed (1)')).toBeNull();
+    expect(DC.failingTestFiles('src/x.js:1 SyntaxError (eslint)')).toBeNull();
+    expect(DC.failingTestFiles(null as never)).toBeNull();
+  });
+  const fail1 = ' FAIL  lib/__tests__/a.test.ts > x\n Test Files  1 failed | 2 passed (3)\n      Tests  1 failed | 9 passed (10)';
+  it('dp1 r2 #2: null when the vitest summary is not the last block (a later tool printed, or failed, after it)', () => {
+    expect(DC.failingTestFiles(`${fail1}\n   Start at  10:00:00\n   Duration  2.1s\n`)).toEqual(['lib/__tests__/a.test.ts']);
+    expect(DC.failingTestFiles(`${fail1}\nnpm error Lifecycle script \`test\` failed with error:`)).toEqual(['lib/__tests__/a.test.ts']);
+    for (const tail of ['ERROR: Coverage for lines (80%) does not meet global threshold (90%)', 'src/a.ts(3,1): error TS2304: x', '/src/a.js\n  1:1  error  no-undef']) {
+      expect(DC.failingTestFiles(`${fail1}\n${tail}`), tail).toBeNull();
+    }
+    // A type error block of vitest --typecheck before the summary.
+    expect(DC.failingTestFiles(`${fail1.replace(' Test Files', ' Type Errors  1 error\n Test Files')}`)).toBeNull();
+  });
+  it('dp1 r2 #2: bareVitest, a single plain vitest run, also through npm scripts (built strings)', () => {
+    const scripts = { test: 'vitest run', 'test:cov': 'vitest run --coverage', chain: ['vitest run', 'tsc'].join(' && '), deep: 'npm run test' };
+    for (const c of ['vitest run', 'npx vitest run --maxWorkers=2', 'npm test', 'npm run test', 'npm run deep', 'vitest --run lib']) expect(DC.bareVitest(c, scripts), c).toBe(true);
+    const no = [
+      ['vitest run', 'tsc'].join(' && '),
+      ['vitest run', 'eslint .'].join('; '),
+      'vitest run --coverage',
+      'vitest run --typecheck',
+      'vitest run --reporter=json',
+      'vitest',
+      'npm run test:cov',
+      'npm run chain',
+      'npm run missing',
+      'node full.mjs',
+      'tsc --noEmit',
+    ];
+    for (const c of no) expect(DC.bareVitest(c, scripts), c).toBe(false);
+    // npm also runs pretest and posttest around test.
+    expect(DC.bareVitest('npm test', { ...scripts, posttest: 'node check.mjs' })).toBe(false);
+    expect(DC.bareVitest('npm test', null)).toBe(false);
+  });
+  it('dp1 r2 #3: ranTestFiles, the passed test files of a green vitest run, when they account for its count', () => {
+    const esc = String.fromCharCode(27);
+    const ok = [` ${esc}[32m✓${esc}[39m lib/__tests__/a.test.ts (3 tests) 5ms`, ' √ scripts\\__tests__\\b.test.mjs (2 tests) 9ms', ' Test Files  2 passed (2)', '      Tests  5 passed (5)'];
+    expect(DC.ranTestFiles(ok.join('\n'))).toEqual(['lib/__tests__/a.test.ts', 'scripts/__tests__/b.test.mjs']);
+    // A count the lines do not reach, a red or skipped file, or no summary: null.
+    expect(DC.ranTestFiles([ok[0], ' Test Files  2 passed (2)'].join('\n'))).toBeNull();
+    expect(DC.ranTestFiles([ok[0], ' Test Files  1 failed | 1 passed (2)'].join('\n'))).toBeNull();
+    expect(DC.ranTestFiles(ok[0])).toBeNull();
+    expect(DC.ranTestFiles('      Tests  3 passed (3)')).toBeNull();
+  });
+  it('dp1 r2 #6: a bail (the flag, the config, or a run cut short) gives no failing files', () => {
+    expect(DC.bareVitest('vitest run --bail=1')).toBe(false);
+    expect(DC.bareVitest('vitest run --bail 1')).toBe(false);
+    expect(DC.configBails(['export default defineConfig({ test: { bail: 1 } });'].join(''))).toBe(true);
+    expect(DC.configBails('export default defineConfig({ test: { include: ["a"] } });')).toBe(false);
+    expect(DC.failingTestFiles(`${fail1.replace(' Test Files', ' Test run was interrupted\n Test Files')}`)).toBeNull();
+  });
+  it('dp1 r3 #1: a config, root, dir, project or shard flag is not bare, and the Test Files parts must add up to the total', () => {
+    for (const flag of ['--config ci.config.mjs', '-c ci.config.mjs', '--config=ci.config.mjs', '--root sub', '-r sub', '--dir sub', '--project a', '--shard=1/2'])
+      expect(DC.bareVitest(['vitest run', flag].join(' ')), flag).toBe(false);
+    expect(DC.bareVitest('npm test', { test: ['vitest run', '-c', 'ci.config.mjs'].join(' ') })).toBe(false);
+    // The reviewer's repro: bail in a config this module never read, 4 failing files, one printed.
+    const cut = [' FAIL  lib/__tests__/a.test.ts > x', ' Test Files  1 failed | 1 passed (5)', '      Tests  1 failed | 3 passed (4)'].join('\n');
+    expect(DC.failingTestFiles(cut)).toBeNull();
+    const skipped = [' FAIL  lib/__tests__/a.test.ts > x', ' Test Files  1 failed | 1 passed | 1 skipped (3)', '      Tests  1 failed (1)'].join('\n');
+    expect(DC.failingTestFiles(skipped)).toEqual(['lib/__tests__/a.test.ts']);
+  });
+  it('dp1 r3 #3: a run that shows skipped or todo tests is never counted as ran', () => {
+    const files = ' ✓ lib/__tests__/a.test.ts (3 tests) 5ms\n Test Files  1 passed (1)\n';
+    expect(DC.ranTestFiles(`${files}      Tests  3 passed (3)`)).toEqual(['lib/__tests__/a.test.ts']);
+    for (const t of ['2 passed | 1 skipped (3)', '2 passed | 1 todo (3)']) expect(DC.ranTestFiles(`${files}      Tests  ${t}`), t).toBeNull();
+    const perFile = ' ✓ lib/__tests__/a.test.ts (3 tests | 1 skipped) 5ms\n Test Files  1 passed (1)\n      Tests  3 passed (3)';
+    expect(DC.ranTestFiles(perFile)).toBeNull();
+  });
+});
+
+describe('readDelta: the change from git, never from a report', () => {
+  const A = 'a'.repeat(40);
+  const B = 'b'.repeat(40);
+  it('asks git for the name-status and the test files diff, without textconv or an external diff', () => {
+    const calls: string[][] = [];
+    const git = (args: string[]) => {
+      calls.push(args);
+      if (args.includes('--raw')) return raw(`M\t${T}`, 'M\tREADME.md');
+      return diffOf(T, ['ok();']);
+    };
+    const c = DC.readDelta({ git, base: A, tip: B });
+    expect(c.kind).toBe('delta');
+    expect(calls[0]).toEqual(expect.arrayContaining(['diff', '--raw', A, B]));
+    expect(calls.find((c) => c.includes('-U0'))).toEqual(expect.arrayContaining(['--no-ext-diff', '--no-textconv', A, B, '--', T]));
+  });
+  it('pins what user config could change: prefixes, relative paths, path quoting and pathspec magic (r1 #3)', () => {
+    const calls: string[][] = [];
+    const git = (args: string[]) => {
+      calls.push(args);
+      if (args.includes('--raw')) return raw(`M\t${T}`);
+      return diffOf(T, ['ok();']);
+    };
+    expect(DC.readDelta({ git, base: A, tip: B }).kind).toBe('delta');
+    for (const c of calls.filter((x) => x.includes('diff'))) {
+      expect(c.slice(0, 3), c.join(' ')).toEqual(['-c', 'core.quotepath=off', '--literal-pathspecs']);
+      expect(c, c.join(' ')).toEqual(expect.arrayContaining(['--no-relative']));
+    }
+    expect(calls.find((c) => c.includes('-U0'))).toEqual(expect.arrayContaining(['--src-prefix=a/', '--dst-prefix=b/']));
+  });
+  it('full when a changed test has no header in the diff (a prefix or path git printed otherwise)', () => {
+    const other = 'lib/__tests__/other.test.ts';
+    const git = (args: string[]) => (args.includes('--raw') ? raw(`M\t${T}`, `M\t${other}`) : diffOf(other, ['ok();']));
+    const c = DC.readDelta({ git, base: A, tip: B });
+    expect(c.kind).toBe('full');
+    expect(c.reasons.join(';')).toMatch(/foo\.test\.ts.*not in the diff/);
+  });
+  it('full when git cannot answer or the refs are not full shas', () => {
+    expect(DC.readDelta({ git: () => null, base: A, tip: B }).kind).toBe('full');
+    expect(DC.readDelta({ git: () => ns(`M\t${T}`), base: 'HEAD~1', tip: B }).kind).toBe('full');
+    expect(DC.readDelta({ git: (a: string[]) => (a.includes('--raw') ? raw(`M\t${T}`) : null), base: A, tip: B }).kind).toBe('full');
+  });
+  it("a test file must be one the test config's include runs, read from the config at the tip (r1 #4)", () => {
+    const config = [
+      "import { defineConfig } from 'vitest/config';",
+      'export default defineConfig({',
+      '  test: {',
+      "    include: ['lib/**/__tests__/**/*.test.{ts,mjs}', 'scripts/__tests__/*.test.ts'],",
+      "    setupFiles: ['lib/__tests__/yield.mjs'],",
+      '  },',
+      '});',
+    ].join('\n');
+    const shown: string[] = [];
+    const gitFor = (rows: string[], cfgText: string | null = config) => (a: string[]) => {
+      if (a.includes('show')) {
+        shown.push(a[a.length - 1]);
+        return a[a.length - 1] === `${B}:vitest.config.mjs` ? cfgText : null;
+      }
+      if (a.includes('--raw')) return raw(...rows.map((p) => `M\t${p}`));
+      return rows.map((p) => diffOf(p, ['ok();'])).join('');
+    };
+    const ok = DC.readDelta({ git: gitFor(['lib/x/__tests__/a.test.ts', 'lib/__tests__/deep/b.test.mjs', 'scripts/__tests__/c.test.ts']), base: A, tip: B });
+    expect(ok.kind).toBe('delta');
+    expect(shown).toContain(`${B}:vitest.config.mjs`);
+    for (const p of ['lib/x/__tests__/a.test.js', 'src/a.test.ts', 'lib/x/a.test.ts', 'scripts/__tests__/sub/c.test.ts']) {
+      const c = DC.readDelta({ git: gitFor([p]), base: A, tip: B });
+      expect(c.kind, p).toBe('full');
+      expect(c.reasons.join(';'), p).toMatch(/include/);
+    }
+    // An include the reader cannot follow (not a list of plain strings) makes every test full.
+    const odd = config.replace(/include: \[[^\]]*\]/, 'include: INCLUDE');
+    expect(DC.readDelta({ git: gitFor(['lib/x/__tests__/a.test.ts'], odd), base: A, tip: B }).reasons.join(';')).toMatch(/include/);
+    // No config at the tip: the name rule alone, as before.
+    expect(DC.readDelta({ git: gitFor(['src/a.test.ts'], null), base: A, tip: B }).kind).toBe('delta');
+    expect(DC.globRe('a/**/*.test.{ts,mjs}').test('a/b/c/d.test.mjs')).toBe(true);
+    expect(DC.globRe('a/**/*.test.{ts,mjs}').test('a/d.test.ts')).toBe(true);
+    expect(DC.globRe('a/**/*.test.{ts,mjs}').test('ab/d.test.ts')).toBe(false);
+  });
+  it('a symlink or a submodule named like a test or a doc is full; so is a row without file modes (r1 L4)', () => {
+    const gitRows = (rows: string) => (a: string[]) => (a.includes('--raw') ? rows : diffOf(T, ['ok();']));
+    for (const [mode, word] of [['120000', 'symlink'], ['160000', 'submodule']]) {
+      const c = DC.readDelta({ git: gitRows(ns(`:000000 ${mode} 0000000 2222222 A\t${T}`)), base: A, tip: B });
+      expect(c.kind, mode).toBe('full');
+      expect(c.reasons.join(';'), mode).toMatch(new RegExp(word));
+      expect(DC.readDelta({ git: gitRows(ns(`:100644 ${mode} 1111111 2222222 M\tREADME.md`)), base: A, tip: B }).kind, mode).toBe('full');
+    }
+    // An executable test is still a regular file.
+    expect(DC.readDelta({ git: gitRows(ns(`:100644 100755 1111111 2222222 M\t${T}`)), base: A, tip: B }).kind).toBe('delta');
+    // readDelta asks for --raw: a plain name-status row (no modes) is not believed.
+    expect(DC.readDelta({ git: gitRows(ns(`M\t${T}`)), base: A, tip: B }).reasons.join(';')).toMatch(/mode/);
+  });
+});
