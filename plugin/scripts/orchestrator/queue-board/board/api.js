@@ -209,9 +209,10 @@ const SLIDE_STEP = 10;
 /**
  * The slide-to-confirm. A real slider for assistive technology (role slider, aria-valuenow 0-100, aria-valuetext "Not
  * confirmed" or "Confirmed"). Ways to complete it: drag the handle to the end (95 % or more; letting go earlier puts it
- * back), hold ArrowRight, Enter or Space for about a second (key repeats are ignored, the hold is timed), or press
- * ArrowRight ten times (a screen reader's increment). ArrowLeft, Home and Escape-free keys step back. A single click or
- * tap moves nothing, so it can never complete it.
+ * back), hold ArrowRight, Enter or Space for about a second (key repeats are ignored, the hold is timed), press
+ * ArrowRight ten times (a screen reader's increment), or End. ArrowLeft, Home and Escape-free keys step back. A single
+ * click or tap moves nothing, so it can never complete it. Completing it only calls onDone: in the danger dialog that
+ * enables the OK button, which still has to be pressed (SU-1 item W).
  */
 function slideToConfirm(onDone, label) {
   let pct = 0;
@@ -265,6 +266,9 @@ function slideToConfirm(onDone, label) {
     } else if (e.key === 'Home') {
       e.preventDefault();
       set(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      set(100);
     }
   });
   handle.addEventListener('keyup', stop);
@@ -293,9 +297,15 @@ function slideToConfirm(onDone, label) {
 }
 
 /**
- * The warning dialog: what the guard protects against, why turning it off is not a good idea, what changes, where it is
- * saved, and the slide. `w` is a registry row from /api/settings (or the 422 answer): title, key, protects, whyNot,
- * changes, storeText. Resolves true only after a completed slide.
+ * The danger dialog (SU-1 item W, owner 05.12: one uniform red dialog for every board change that weakens security):
+ * a red header and border, the plain title "This lowers a safety guard", the setting's name, what it protects against,
+ * why turning it off is not a good idea, what changes (from -> to, then the row's own text), where it is saved and how
+ * to undo it, then the slide and the buttons. OK is disabled until the slide reaches the end; only OK resolves true.
+ * Cancel, Close, Escape and a click outside resolve false. Every weakening on the board comes here: a registry row's
+ * control and its Reset (board/settings.js), auto-accept, and the server's 422 (writeWithWeaken, also the Cloud
+ * section). The registry has no tiers of weakening (weakens is yes or no), so every weakening gets the same dialog.
+ * The server's check is unchanged: without confirm: 'weaken' it still refuses (422). `w` is a registry row from
+ * /api/settings (or the 422 answer): title, key, protects, whyNot, changes, storeText, valueText.
  */
 function confirmWeaken(w, optionText) {
   return new Promise((resolve) => {
@@ -317,9 +327,27 @@ function confirmWeaken(w, optionText) {
         answer(false);
       } else if (e.key === 'Tab') window.QueueA11y.trapKey(e, guardBox);
     };
-    slide = slideToConfirm(() => answer(true), 'Slide to weaken the guard');
+    const ok = el('button', {
+      type: 'button',
+      id: 'weaken-ok',
+      class: 'button button-danger',
+      text: 'OK, lower the guard',
+      disabled: true,
+      'aria-describedby': 'slide-help',
+      onclick: () => answer(true),
+    });
+    // The end of the slide arms OK and moves focus there, so a keyboard user presses it next.
+    slide = slideToConfirm(() => {
+      ok.disabled = false;
+      ok.focus();
+    }, 'Slide to the end to allow it');
     const part = (title, text) =>
       text ? el('section', { class: 'weaken-part' }, el('h3', { text: title }), el('p', { text })) : null;
+    const name = w.title ?? w.key;
+    const fromTo = w.valueText && optionText ? `${name}: ${w.valueText} -> ${optionText}.` : null;
+    const undo = w.key && w.valueText
+      ? `Set it back here, or run: ravenseat settings set ${w.key} ${w.valueText}`
+      : 'Set it back here, where you changed it.';
     // The close button is first: a click outside clicks the first button (the shared background handler above).
     guardBox.replaceChildren(
       el(
@@ -327,25 +355,40 @@ function confirmWeaken(w, optionText) {
         { type: 'button', class: 'button-icon weaken-close', 'aria-label': 'Close, change nothing', onclick: () => answer(false) },
         icon('close'),
       ),
-      el('h2', { id: 'guard-title', text: `Weaken a guard: ${w.title ?? w.key}${optionText ? ` (${optionText})` : ''}?` }),
+      el(
+        'div',
+        { class: 'weaken-header' },
+        el('h2', { id: 'guard-title', text: 'This lowers a safety guard' }),
+        el('p', { class: 'weaken-name', text: `${name}${optionText ? `: ${optionText}` : ''}` }),
+      ),
       el(
         'div',
         { id: 'guard-text', class: 'weaken-text' },
         part('What it protects against', w.protects),
         part('Why turning it off is not a good idea', w.whyNot),
-        part('What changes', w.changes),
+        fromTo || w.changes
+          ? el(
+              'section',
+              { class: 'weaken-part' },
+              el('h3', { text: 'What changes' }),
+              fromTo ? el('p', { class: 'weaken-from-to', text: fromTo }) : null,
+              w.changes ? el('p', { text: w.changes }) : null,
+            )
+          : null,
         w.storeText ? el('p', { class: 'setting-meta', text: w.storeText }) : null,
+        part('How to undo it', undo),
       ),
       el('p', {
         id: 'slide-help',
         class: 'setting-meta',
-        text: 'Nothing changes until the slide is completed. Drag the handle to the end, or focus it and hold the right arrow key or Enter for a second.',
+        text: 'Nothing changes until you slide to the end and press OK. Drag the handle to the end, or focus it and hold the right arrow key or press End.',
       }),
       slide.track,
       el(
         'div',
         { class: 'guard-buttons' },
         el('button', { type: 'button', class: 'button button-filled', text: 'Cancel', onclick: () => answer(false) }),
+        ok,
       ),
     );
     guardBox.classList.add('weaken');

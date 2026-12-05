@@ -318,9 +318,11 @@ describe('the warning dialog with the slide (step 6b)', () => {
     expect(settingPosts()).toEqual([]);
   });
 
-  it('(c) holding ArrowRight for about a second completes it, and only then is the change sent', async () => {
+  it('(c) holding ArrowRight for about a second completes it; then OK, and only OK, sends the change', async () => {
     await openWarning();
     const h = handle();
+    const ok = () => document.getElementById('weaken-ok') as HTMLButtonElement;
+    expect(ok().disabled).toBe(true);
     h.focus();
     key(h, 'keydown', 'ArrowRight');
     // Key repeats while held are ignored (the hold is timed).
@@ -328,13 +330,63 @@ describe('the warning dialog with the slide (step 6b)', () => {
     await wait(400);
     expect(settingPosts()).toEqual([]);
     expect(Number(h.getAttribute('aria-valuenow'))).toBeGreaterThan(0);
+    expect(ok().disabled).toBe(true);
     await wait(900);
     expect(h.getAttribute('aria-valuetext')).toBe('Confirmed');
+    await flush();
+    // SU-1 item W: the end of the slide arms OK (and focuses it); nothing is sent yet.
+    expect(dialogOpen()).toBe(true);
+    expect(ok().disabled).toBe(false);
+    expect(document.activeElement).toBe(ok());
+    expect(settingPosts()).toEqual([]);
+    ok().click();
     await flush();
     expect(dialogOpen()).toBe(false);
     expect(settingPosts()).toEqual([
       { path: '/api/setting', body: { key: 'secretScan.enabled', value: 'off', confirm: 'weaken' } },
     ]);
+  });
+
+  // SU-1 item W (owner 05.12): one red danger dialog for every weakening on the board.
+  it('W: the danger dialog has the red header, the plain title, protects, from -> to and how to undo it', async () => {
+    await openWarning();
+    expect(dialog().classList.contains('weaken')).toBe(true);
+    expect(dialog().querySelector('.weaken-header h2')?.textContent).toBe('This lowers a safety guard');
+    expect(dialog().querySelector('.weaken-name')?.textContent).toBe('Secret scan before push: off');
+    const text = dialog().textContent ?? '';
+    expect(text).toContain(RG.rowFor('secretScan.enabled').protects);
+    expect(dialog().querySelector('.weaken-from-to')?.textContent).toBe('Secret scan before push: on -> off.');
+    expect(text).toContain('How to undo it');
+    expect(text).toContain('ravenseat settings set secretScan.enabled on');
+    const h = handle();
+    expect(h.getAttribute('aria-label')).toBeTruthy();
+    expect((document.getElementById('weaken-ok') as HTMLButtonElement).disabled).toBe(true);
+    // A drag let go before the end snaps back, and OK stays disabled.
+    Object.defineProperty(h.parentElement!, 'clientWidth', { configurable: true, value: 300 });
+    Object.defineProperty(h, 'offsetWidth', { configurable: true, value: 40 });
+    pointer(h, 'pointerdown', 0);
+    pointer(h, 'pointermove', 150);
+    expect(Number(h.getAttribute('aria-valuenow'))).toBeGreaterThan(40);
+    pointer(h, 'pointerup', 150);
+    expect(h.getAttribute('aria-valuenow')).toBe('0');
+    expect((document.getElementById('weaken-ok') as HTMLButtonElement).disabled).toBe(true);
+    // End completes the slide by keyboard; OK is then enabled but still has to be pressed. Escape still cancels.
+    key(h, 'keydown', 'End');
+    await flush();
+    expect(h.getAttribute('aria-valuetext')).toBe('Confirmed');
+    expect((document.getElementById('weaken-ok') as HTMLButtonElement).disabled).toBe(false);
+    key(dialog(), 'keydown', 'Escape');
+    await flush();
+    expect(dialogOpen()).toBe(false);
+    expect(settingPosts()).toEqual([]);
+  });
+
+  it('W: a change that weakens nothing gets no dialog', async () => {
+    await redraw({ mode: 'full', secretScan: { enabled: false } });
+    secretSwitch().click();
+    await flush();
+    expect(dialogOpen()).toBe(false);
+    expect(document.getElementById('weaken-ok')).toBeNull();
   });
 
   it('a change that weakens nothing is sent at once, without the dialog', async () => {

@@ -605,12 +605,14 @@ also start at night** and **Off: pause new tasks in the night window**); what is
 takes. The board remembers which folds you opened, per browser.
 
 **Weakening a guard.** Choosing the weaker option of a row that guards something (for example the secret scan off, git
-hooks and config to warn, auto-accept on) does not change it. The control stays as it was, and a dialog opens with what
-the guard protects against, why turning it off is not a good idea, what changes and where it is saved. Only a
-completed slide at the bottom sends the change: drag the handle to the end, or focus it and hold the right arrow key or
-Enter for about a second (a screen reader can also step it with the arrow keys; it is a slider with "Not confirmed" or
-"Confirmed"). A single click or one key press does not complete it, and Cancel, Close, Escape or a click outside
-change nothing. The server refuses the same change without the dialog's confirmation (422), and the change writes a
+hooks and config to warn, auto-accept on) does not change it. The control stays as it was, and the same red dialog
+opens for every weakening: **This lowers a safety guard**, the setting's name, what the guard protects against, why
+turning it off is not a good idea, what changes (from -> to), where it is saved and how to undo it (set it back, or the
+`ravenseat settings set` command). **OK, lower the guard** stays disabled until the slide at the bottom reaches the
+end: drag the handle to the end (letting go earlier puts it back), or focus it and hold the right arrow key or Enter for
+about a second, or press End (a screen reader can also step it with the arrow keys; it is a slider with "Not
+confirmed" or "Confirmed"). Only OK then sends the change. A single click or one key press on the slide does not
+complete it, and Cancel, Close, Escape or a click outside change nothing. The server refuses the same change without the dialog's confirmation (422), and the change writes a
 `setting-weakened` row to the time log. Going back to the stronger value needs no dialog.
 
 A [custom helper](orchestration.md#custom-helper-agents) has a **custom** badge, its scan level (red, yellow or
