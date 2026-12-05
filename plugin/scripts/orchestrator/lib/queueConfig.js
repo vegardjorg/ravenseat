@@ -1104,7 +1104,7 @@ function configFile(root = findRoot()) {
  * @param {string} text
  */
 function parseConfigText(text) {
-  return JSON.parse(String(text).replace(/^﻿/, ''));
+  return JSON.parse(String(text).replace(/^\uFEFF/, ''));
 }
 
 /**
@@ -1119,7 +1119,7 @@ function parseErrorPosition(message, text) {
   if (m) return { line: Number(m[1]), column: Number(m[2]) };
   const p = /at position (\d+)/i.exec(String(message || ''));
   if (!p || typeof text !== 'string') return null;
-  const before = text.replace(/^﻿/, '').slice(0, Number(p[1]));
+  const before = text.replace(/^\uFEFF/, '').slice(0, Number(p[1]));
   const lines = before.split('\n');
   return { line: lines.length, column: lines[lines.length - 1].length + 1 };
 }
@@ -1134,7 +1134,7 @@ function parseErrorPosition(message, text) {
  * @returns {{ key: string, lines: number[] }[]}
  */
 function duplicateTopLevelKeys(text) {
-  const src = String(text ?? '').replace(/^﻿/, '');
+  const src = String(text ?? '').replace(/^\uFEFF/, '');
   const seen = new Map();
   let depth = 0;
   let line = 1;

@@ -101,7 +101,7 @@ function addToQuickText(fileText, command, opts = {}) {
   const problem = commandProblem(command, opts);
   if (problem) return fail(problem);
   const cmd = command.trim();
-  const src = String(fileText ?? '').replace(/^﻿/, '');
+  const src = String(fileText ?? '').replace(/^\uFEFF/, '');
   let obj = {};
   if (src.trim()) {
     try {
@@ -125,7 +125,7 @@ function addToQuickText(fileText, command, opts = {}) {
     return fail(String(e?.message ?? e));
   }
   // The result is checked again: the only change is the one command at the end, every other key is the same.
-  const parsed = JSON.parse(out.replace(/^﻿/, ''));
+  const parsed = JSON.parse(out.replace(/^\uFEFF/, ''));
   const rest = (o) => JSON.stringify({ ...o, gates: { ...(o.gates ?? {}), quick: null } });
   if (!isAddition(before, parsed.gates?.quick, cmd) || rest(parsed) !== rest({ ...obj, gates: { ...(obj.gates ?? {}) } }))
     return fail('the write would have changed more than one added command, so nothing was written');

@@ -197,7 +197,7 @@ function readJson(file, { onCorrupt = 'fail', fallback = null, describe, cache =
     throw e;
   }
   try {
-    const value = JSON.parse(String(text).replace(/^﻿/, ''));
+    const value = JSON.parse(String(text).replace(/^\uFEFF/, ''));
     markGood(file, f, cache ? value : undefined);
     return value;
   } catch (e) {

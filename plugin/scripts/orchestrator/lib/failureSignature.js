@@ -85,7 +85,7 @@ function gateExcerpt({ command, output, timedOut = false, roots = [] }) {
 function logText(line) {
   const parts = String(line).split('\t');
   const text = parts.length >= 3 ? parts.slice(2).join('\t') : line;
-  return String(text).replace(/^﻿?\d{4}-\d{2}-\d{2}T[\d:.]+Z\s?/, '');
+  return String(text).replace(/^\uFEFF?\d{4}-\d{2}-\d{2}T[\d:.]+Z\s?/, '');
 }
 
 /** The excerpt of a CI log: the first ##[error] line that is not the generic exit line, else the first error line. */
