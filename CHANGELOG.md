@@ -14,6 +14,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Changed
 - **`npm run test:changed` without a ref compares against the newest commit with a trusted green full gate run (an ancestor of HEAD) instead of origin/main, and says which ref and how many commits back; origin/main stays the fallback (DP-2).** No setting: it only narrows the base to a proven commit.
+- **Every question the queue builds itself (triage, plan review, CI infra, gate cannot run, fix-round cap, fix plateau) has a category, context, both consequence lines and a recommendation that is one of its choices; a test runs each builder through the strict `ravenseat question` check (OQ-1).**
+- **The "focus ended" question says why the queue is paused and how many tasks are ready outside the focus, and recommends continuing when some are, otherwise a new focus (OQ-1).**
+- **A question without a recommendation shows "No recommendation: <reason>" on the board and in `decide` (brief and full); a new strict question needs `no_recommendation_reason` when it has no recommendation, as the plan post-check now has (OQ-1).**
+- **A new condition, lawyer question or owner task needs `--context` (why, and what waits on it); an update can replace a question's recommendation, context, if_yes or if_no but never clear them (OQ-1).**
+- **Setup's first question recommends yes to both and says why, pick's "already done outside the queue?" ask names the commit and a recommendation, and an area reviewer's architecture decision carries context, if-yes and if-no (OQ-1).**
 - **The context notice from 250k shows the owner nothing in any session (orchestrator or not, auto or manual); the model only gets a short silent hint to keep answers short and never suggest a new session. Compaction, wind-down and a configured stop keep their messages (FR-14).**
 - **`ravenseat wait` ends a timeout with `TIMEOUT, nothing changed` and exit 0 instead of exit 10, so the session no longer wakes as if it failed; the docs say a chat answer does not wake it (FB-1 #69).**
 

@@ -222,7 +222,13 @@ describe('ravenseat decide: the brief question format (IN-17)', () => {
     writeFileSync(join(folder, 'queue.json'), JSON.stringify(q));
     const out = lines();
     const head = out.findIndex((l) => l.startsWith('1. [Q-1] '));
-    expect(out[head + 2]).toBe('   Recommendation: none, needs your call');
+    // "No recommendation: <reason>" (audit gap 5); a question without a reason gets the default one.
+    expect(out[head + 2]).toBe('   No recommendation: none was given, so this needs your call');
+    // The full format says it too.
+    const cfg = join(folder, 'queue.config.json');
+    writeFileSync(cfg, JSON.stringify({ ownerQuestions: { format: 'plain' } }));
+    const plain = execFileSync(process.execPath, [QUEUE, 'decide'], { env: { ...env(), QUEUE_CONFIG: cfg }, encoding: 'utf8' });
+    expect(plain).toContain('   No recommendation: none was given, so this needs your call');
   });
 
   it('ownerQuestions.format plain: the output as before, no closing line', () => {

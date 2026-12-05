@@ -46,6 +46,20 @@ describe('questionItem: the card fields', () => {
     expect(x).toMatchObject({ category: 'uncategorized', categoryTitle: null, ifYes: null, ifNo: null });
   });
 
+  it('a question without a recommendation says so, with the reason (audit gap 5); with one, nothing changes', () => {
+    const { recommendation: _r, ...open } = card;
+    const choices = card.choices.map((c) => ({ ...c, recommended: false }));
+    const x = DEC.questionItem({ ...open, choices, no_recommendation_reason: 'Only you know the budget.' });
+    expect(x.noRecommendation).toBe('Only you know the budget.');
+    expect(x.options.some((o: { recommended: boolean }) => o.recommended)).toBe(false);
+    // An old post without a reason gets the default reason, never an empty line.
+    expect(DEC.questionItem({ sp: 'OLD', type: 'question', text: 'Old?' }).noRecommendation).toBe(DEC.NO_RECOMMENDATION_DEFAULT);
+    expect(DEC.NO_RECOMMENDATION_LABEL).toBe('No recommendation');
+    // A recommendation, or a type that is not a choice (an owner task, a condition), has no such line.
+    expect(DEC.questionItem(card).noRecommendation).toBeNull();
+    expect(DEC.questionItem({ sp: 'T', type: 'owner-task', text: 'Sign the DPA' }).noRecommendation).toBeNull();
+  });
+
   it('uses the words of section 6.1 for the two lines', () => {
     expect(DEC.IF_YES_LABEL).toBe('If you follow the recommendation');
     expect(DEC.IF_NO_LABEL).toBe('If you choose something else');

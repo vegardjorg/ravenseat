@@ -28,14 +28,20 @@ const asRecommendedLabel = (sp, what) => `Answer ${sp} as recommended: ${what}`;
 /** The text on a recommended choice: "As recommended: Vendor B" (no "(recommended)" suffix). */
 const asRecommendedChoice = (label) => `${AS_RECOMMENDED}: ${label}`;
 
-/** The recommendation as its own block on the tone-info surface, with a label (null without a recommendation). */
-function recommendationBlock(text) {
-  if (!text) return null;
+/**
+ * The recommendation as its own block on the tone-info surface, with a label. Without one, a plain question gets the
+ * same block labelled "No recommendation" with the reason (audit gap 5, item.noRecommendation); otherwise null.
+ */
+function recommendationBlock(text, noRecommendation = null) {
+  if (!text && !noRecommendation) return null;
   return el(
     'div',
-    { class: 'sp-recommendation' },
-    el('p', { class: 'sp-recommendation-label', text: 'Recommendation' }),
-    el('p', { class: 'sp-recommendation-text', text }),
+    { class: text ? 'sp-recommendation' : 'sp-recommendation sp-no-recommendation' },
+    el('p', {
+      class: 'sp-recommendation-label',
+      text: text ? 'Recommendation' : (QD()?.NO_RECOMMENDATION_LABEL ?? 'No recommendation'),
+    }),
+    el('p', { class: 'sp-recommendation-text', text: text || noRecommendation }),
   );
 }
 
@@ -154,7 +160,7 @@ function questionBody(item, { title = true, meta = true } = {}) {
     title
       ? el('p', { class: `decide-title sp-ask${item.text === null ? ' missing' : ''}`, text: item.title })
       : null,
-    recommendationBlock(item.recommendation),
+    recommendationBlock(item.recommendation, item.noRecommendation),
     consequenceBlock(item),
     questionContext({
       background: item.background,

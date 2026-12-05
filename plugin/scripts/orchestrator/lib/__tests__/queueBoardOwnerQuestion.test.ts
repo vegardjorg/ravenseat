@@ -272,14 +272,14 @@ describe('the colors: tokens only, readable in light and dark', () => {
 });
 
 describe('the optional context field on a question', () => {
-  it('setQuestion keeps it, null removes it, and a question without it is unchanged', () => {
+  it('setQuestion keeps it, null never removes it (audit gap 7), and a question without it is unchanged', () => {
     const queue: any = { question: {} };
     expect(L.setQuestion(queue, { 'Q-NEW': { text: 'Which?', context: '  Because X.  ' } }).error).toEqual([]);
     expect(queue.question['Q-NEW'].context).toBe('Because X.');
     L.setQuestion(queue, { 'Q-NEW': { recommendation: 'This one' } });
     expect(queue.question['Q-NEW'].context).toBe('Because X.');
-    L.setQuestion(queue, { 'Q-NEW': { context: null } });
-    expect('context' in queue.question['Q-NEW']).toBe(false);
+    expect(L.setQuestion(queue, { 'Q-NEW': { context: null } }).error[0]).toMatch(/context cannot be removed/);
+    expect(queue.question['Q-NEW'].context).toBe('Because X.');
     expect(L.setQuestion(queue, { 'Q-OLD': { text: 'Plain?' } }).error).toEqual([]);
     expect(Object.keys(queue.question['Q-OLD']).sort()).toEqual(['added_at', 'text', 'type']);
     expect(L.setQuestion(queue, { 'Q-NEW': { contxt: 'typo' } }).error[0]).toContain('unknown field contxt');

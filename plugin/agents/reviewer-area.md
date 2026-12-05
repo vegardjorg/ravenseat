@@ -51,7 +51,8 @@ Every finding gets exactly one class. The class decides what the owner is offere
   fixing now.
 - **architecture:** it needs a decision, not a fix (two valid designs, a trade-off, a boundary to draw). It becomes
   an owner question or a plan entry. Give the decision as a question with 2 to 4 short choices, the first one your
-  recommendation.
+  recommendation, plus the card: context (what it is about, why now, what it affects), if-yes (what follows the
+  recommendation) and if-no (what follows another choice).
 
 ## Answer
 

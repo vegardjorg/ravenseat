@@ -280,6 +280,7 @@ export function cmdQuestion() {
       for (const line of L.choiceLines(r)) console.log(`    ${cut(line, WIDTH - 4)}`);
       if (r.category !== 'uncategorized') console.log(`  category: ${r.category}`);
       if (r.recommendation) console.log(`  ${cut(`recommendation: ${r.recommendation}`, WIDTH - 2)}`);
+      else if (r.type === 'question' && !r.resolved) console.log(`  ${cut(`no recommendation: ${r.no_recommendation_reason ?? 'none was given, so this needs your call'}`, WIDTH - 2)}`);
       if (r.context) console.log(`  ${cut(`context: ${r.context}`, WIDTH - 2)}`);
       if (r.if_yes) console.log(`  ${cut(`if you follow the recommendation: ${r.if_yes}`, WIDTH - 2)}`);
       if (r.if_no) console.log(`  ${cut(`if you choose something else: ${r.if_no}`, WIDTH - 2)}`);

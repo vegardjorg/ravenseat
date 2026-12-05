@@ -78,6 +78,7 @@ function makeQueue() {
         added_at: iso,
       },
       OLD: { type: 'question', text: 'An old question without the new fields?', recommendation: 'Yes', added_at: iso },
+      NOREC: { type: 'question', text: 'A question with no recommendation?', added_at: iso },
     },
     resolutions: {},
     changelog: [],
@@ -161,6 +162,26 @@ describe('a new-format question card', () => {
     expect(before(rec, list)).toBe(true);
     expect(before(list, why)).toBe(true);
     expect(before(why, answers)).toBe(true);
+  });
+
+  it('a question without a recommendation shows "No recommendation" and the reason (audit gap 5)', () => {
+    const c = card('decide:NOREC');
+    expect(c.querySelector('.sp-no-recommendation .sp-recommendation-label')?.textContent).toBe('No recommendation');
+    expect(c.querySelector('.sp-no-recommendation .sp-recommendation-text')?.textContent).toBe(
+      (window as any).QueueDecisions.NO_RECOMMENDATION_DEFAULT,
+    );
+    // The reason the question gives is shown as it is.
+    const item = (window as any).QueueDecisions.questionItem({
+      sp: 'X',
+      type: 'question',
+      text: 'Which?',
+      no_recommendation_reason: 'Only you know the budget.',
+    });
+    const host = document.createElement('div');
+    for (const n of (window as any).QueueQuestion.body(item)) if (n) host.append(n);
+    expect(host.querySelector('.sp-no-recommendation .sp-recommendation-text')?.textContent).toBe('Only you know the budget.');
+    // A card with a recommendation has no such block.
+    expect(card('decide:Q-DATE').querySelector('.sp-no-recommendation')).toBeNull();
   });
 
   it('an old post looks as before: no category badge and no consequence list', () => {

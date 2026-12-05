@@ -104,7 +104,10 @@ function briefHead(x) {
     return [
       `${x.nr}. [${x.id}] ${x.kindName ?? 'Question'}${x.waiting?.length ? ` for ${x.waiting.join(', ')}` : ''}: ${x.impact_line}`,
       `   Question: ${x.title}`,
-      `   Recommendation: ${x.recommendation ?? NO_RECOMMENDATION}`,
+      // A plain question with nothing recommended says why (audit gap 5): "No recommendation: <reason>".
+      x.noRecommendation
+        ? `   ${DEC.NO_RECOMMENDATION_LABEL}: ${x.noRecommendation}`
+        : `   Recommendation: ${x.recommendation ?? NO_RECOMMENDATION}`,
     ];
   return [
     `${x.nr}. [${x.id}] ${x.heading ?? x.verb.toUpperCase()} ${x.title}: ${x.impact_line}`,
@@ -128,6 +131,7 @@ function itemLines(x, { width = WIDTH, brief = true } = {}) {
     for (const d of x.danger.disagree) out.push(cut(`   ${d}`, width));
   }
   if (!brief && x.verb === 'decide' && x.recommendation) out.push(cut(`   Recommendation: ${x.recommendation}`, width));
+  else if (!brief && x.noRecommendation) out.push(cut(`   ${DEC.NO_RECOMMENDATION_LABEL}: ${x.noRecommendation}`, width));
   if (x.ifYes) out.push(cut(`   ${DEC.IF_YES_LABEL}: ${x.ifYes}`, width));
   if (x.ifNo) out.push(cut(`   ${DEC.IF_NO_LABEL}: ${x.ifNo}`, width));
   if (x.background) out.push(cut(`   Why: ${x.background}`, width));

@@ -57,3 +57,28 @@ describe('the owner-question examples in the skills', () => {
     expect(strict(questionFlags(line))).toEqual([]);
   });
 });
+
+// Audit gaps 8 and 9 (plans/owner-questions-audit-2026-12-05.md): the asks that are not registered questions still give
+// the owner a recommendation (and, for the reviewer, the card fields), in the words of the skill or agent itself.
+describe('the ad-hoc asks in skills and agents carry a recommendation', () => {
+  const AGENTS = path.resolve(SKILLS, '..', 'agents');
+  it('setup: the first ASK recommends yes to both, with why', () => {
+    const s = skill('setup');
+    const ask = s.slice(s.indexOf('Then ASK the user two things'), s.indexOf('Then run `ravenseat setup`'));
+    expect(ask).toMatch(/Recommend(ation)?:? yes to both/i);
+    expect(ask).not.toMatch(/the user's call\./);
+  });
+
+  it('pick: the external-accept ask names what was found and recommends one answer', () => {
+    const s = skill('pick');
+    const step = s.slice(s.indexOf('**Check work outside the queue first:**'), s.indexOf('1. **Pick:**'));
+    expect(step).toMatch(/recommend/i);
+    expect(step).toMatch(/sha/);
+  });
+
+  it('reviewer-area: an architecture decision names the card fields', () => {
+    const a = fs.readFileSync(path.join(AGENTS, 'reviewer-area.md'), 'utf8');
+    const arch = a.slice(a.indexOf('- **architecture:**'), a.indexOf('## Answer'));
+    for (const field of ['context', 'if-yes', 'if-no', 'recommendation']) expect(arch, field).toContain(field);
+  });
+});

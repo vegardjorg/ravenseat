@@ -747,6 +747,7 @@ function inbox(
         category: require('./askCatalog.js').categoryOf(q),
         if_yes: q?.if_yes ?? null,
         if_no: q?.if_no ?? null,
+        no_recommendation_reason: q?.no_recommendation_reason ?? null,
         // The answer options (2-4, optional) as buttons; `recommended` = the one equal to the recommendation.
         choices: Array.isArray(q?.choices)
           ? q.choices.map((label) => ({ label, recommended: L.isRecommendedChoice(q, label) }))

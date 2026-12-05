@@ -31,8 +31,9 @@ Show the plan first: `ravenseat setup --dry`. Then ASK the user two things in on
 - may it add the line `@CLAUDE.queue.md` to `CLAUDE.md` (the queue's rules for Claude: batch push, pathspec commits,
   worktree rules)?
 - may it add the recommended settings to `.claude/settings.json` (it lists them: a 1 hour prompt cache for subagents,
-  compaction at 300k context, worktrees from HEAD)? A plugin cannot set these itself. They matter for cost, but they
-  apply to the whole project, so it is the user's call.
+  compaction at 300k context, worktrees from HEAD)? A plugin cannot set these itself, and they apply to the whole
+  project. Recommend yes to both: without the line Claude does not know the queue's rules, and without the settings
+  sessions can cost more and worktrees may not start from HEAD; a no leaves the files as they are.
 
 Then run `ravenseat setup` with `--claude-md` and/or `--settings` for what the user said yes to. Nothing existing is replaced.
 A user who keeps Ravenseat local (out of the shared files) gets `--claude-md local` (the line goes to `CLAUDE.local.md`)

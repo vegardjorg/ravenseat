@@ -23,7 +23,7 @@ const FP = require('../fixPlateau.js') as {
   plateauQuestion: (
     o: { id: string; title?: string },
     p: { kind: string; previous: number; questionId: string },
-  ) => Record<string, { type: string; text: string; recommendation: string; source: string }>;
+  ) => Record<string, { type: string; text: string; recommendation: string; if_yes: string; source: string }>;
   plateauOn: (cfg: Record<string, unknown>) => boolean;
 };
 
@@ -90,7 +90,8 @@ describe('the owner question', () => {
     const x = q['A.plateau1'];
     expect(x.type).toBe('question');
     expect(x.text).toMatch(/no new commits/);
-    expect(x.recommendation).toContain('ravenseat resolve A.plateau1 --answer');
+    expect(x.recommendation).toBe('Another fix round');
+    expect(x.if_yes).toContain('ravenseat resolve A.plateau1 --choice 1 --answer');
     const f = FP.plateauQuestion({ id: 'A' }, { kind: 'failure', previous: 2, questionId: 'A.plateau2' })['A.plateau2'];
     expect(f.text).toMatch(/same failure/);
     expect(FP.plateauQuestionId('X'.repeat(60), 3)).toHaveLength(40);

@@ -20,7 +20,8 @@ tree's `<dataFolder>/queue.json`: touch it only through `ravenseat`.
 ## With id: pick and do the task
 
 0. **Check work outside the queue first:** `ravenseat external --id <id>`. If a commit outside the queue mentions the id,
-   the task may already be done: ask the owner (done → `ravenseat external accept <id> <sha>`).
+   the task may already be done: ask the owner with the commit (sha and subject) and a recommendation from its diff
+   (done → `ravenseat external accept <id> <sha>`, closes the task; not done → pick it as below).
 1. **Pick:** `ravenseat pick <id> --by "<session name>"`. It warns when the owned files changed outside the queue
    (read the diff before building), refuses on open dependencies, owner questions or ownership collisions (`--force`
    only with the owner's yes), and assigns the branch `queue/<id>`.

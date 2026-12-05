@@ -236,6 +236,15 @@ function recordVerdict(queue, id, { verdict, note = null, by = null, head = null
           recommendation: choices[0],
           source: `triage helper (${TRIAGE})`,
           choices,
+          // The card (audit gap 3): the board's "Why" block and the two consequence lines. The evidence stays in text.
+          category: 'followups',
+          context:
+            `A read-only triage helper checked the mission of ${id} against the code before the start and found it ` +
+            `${verdict === 'done' ? 'already done' : 'no longer relevant'}. ${id} waits on this answer and never closes without you.`,
+          if_yes: `${id} is cancelled with a remark: no agent session is spent on it.`,
+          if_no:
+            `Keep and start anyway: ${id} starts as written. Rewrite: ${id} is parked until its mission is rewritten ` +
+            `(ravenseat edit, then ravenseat continue ${id}).`,
         },
       },
       now,

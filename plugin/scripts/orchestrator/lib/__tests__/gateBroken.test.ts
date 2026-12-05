@@ -123,7 +123,8 @@ describe('a clean copy that could not be set up (gates.runner clean)', () => {
     const q = G.question({ id: 'T1', title: 'A task' }, v)[v.question];
     expect(q.text).toContain('clean copy');
     expect(q.text).toContain('the program git is not found');
-    expect(q.recommendation).toContain('gates.clean.include');
-    expect(q.recommendation).toContain('gates.runner worktree');
+    expect(q.recommendation).toBe('Fix the setup first');
+    expect(q.if_yes).toContain('gates.clean.include');
+    expect(q.if_yes).toContain('gates.runner worktree');
   });
 });
