@@ -11,6 +11,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **`ravenseat gates --full` says the median time of the last green full runs before it starts, and a gate command over a minute prints one "still running, N min" line per minute on a terminal (per 5 minutes in a track or when the output goes to an agent) (DP-4).** Setting `gates.progress` (default on).
 - **The status line can hide the session cost: `statusline.mjs --no-cost` or `QUEUE_STATUSLINE_COST=0`; the cost is still saved for `ravenseat cost` (GitHub #2).**
 - **`review-item <task> <item> --done "<what>"` closes a finding fixed outside git as fixed (ref `outside-git`), with who and what in the item, the changelog and the finding log, instead of a wrong `--reject` (FB-1 #72).**
+- **The board has a "Next step" bar under the top bar on every tab but Decisions: the decision that waits on you (with its recommendation and Open in Decisions), else the queue's next task, else with `board.nextStepHints` on (off by default) a hint on Plans and Checks; it only reads and links (GitHub #3).**
 
 ### Changed
 - **Receive stops a delivery whose `ownerQuestions=<n>` has fewer registered questions, with one STOP line and the exact `ravenseat question` command, and sends it back as a fix round; a free-text question card says "No recommendation: the track did not register this question" (OQ-2, `receiveChecks.unregisteredQuestions`).**

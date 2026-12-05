@@ -45,6 +45,7 @@ t.decide = {
   catOpen: false, // "Project catalog" is open (roadmap 0å KD-0)
   queueView: VIEWS.includes(savedView) && savedView !== 'decisions' ? savedView : 'flat',
   landed: false,
+  nextStep: null, // what the "Next step" bar shows now ({ key, text, note, label, go }), see drawNextStep
 };
 const DV = () => window.QueueDecisions ?? null;
 
@@ -99,6 +100,8 @@ function drawRoomTabs() {
   const q = $('room-queue');
   q.setAttribute('aria-selected', !plans && !d && !c ? 'true' : 'false');
   q.tabIndex = !plans && !d && !c ? 0 : -1;
+  // The "Next step" bar follows the tab on screen (hidden on Decisions, the tab hint on Plans and Checks).
+  drawNextStep();
 }
 
 /** Opens the Decisions room (from Plans too); `key` puts focus on that card ("decide:<question id>"). */
@@ -1255,3 +1258,151 @@ document.addEventListener('keydown', (e) => {
     pickOption(item, n - 1);
   }
 });
+
+// ---- The "Next step" bar (GitHub #3) ----
+//
+// One row under the top bar on every tab but Decisions that says what to do next, first match wins:
+//   1. a decision waits on the owner: the top item in the Decisions room's own order (QueueDecisions.walkOrder), with
+//      its recommendation and "Open in Decisions". No count: "Waiting on you" stays the board's only counter.
+//   2. the queue's next step from state.next (lib/queueBoard.js nextUp): "Next: <id> <title>", "Next when an agent is
+//      free: ..." when no slot is free, or the stop text when the queue is stopped, with "Open task".
+//   3. only with board.nextStepHints on: a hint for the tab on screen (Plans: the first "now" plan with a next step;
+//      Checks: the most important open suggestion). Other tabs: nothing.
+//   4. nothing applies: no bar (never an empty row).
+// It reads and links only; it never answers, writes or posts. Decisions stays the only place to answer.
+// Friction: one row of height on every tab while something applies, and nothing else: no tokens, no writes, never
+// stops work. Steps 1 and 2 repeat what Waiting on you and Next up already say, so they are always on; step 3 adds
+// a hint the owner did not ask for on tabs they open to read, so it is off by default (owner decision 05.12).
+// The bar is rebuilt only when what it says changes, so the 15-second poll never takes the focus from its button,
+// and it is not a live region (a poll must not talk).
+
+/**
+ * The bar's element right after the top bar, made on first use (a function, not a const, so a draw that runs before
+ * this script has loaded never meets an uninitialized name).
+ */
+function nextStepBar() {
+  const found = document.getElementById('next-step');
+  if (found) return found;
+  const top = document.querySelector('header.top');
+  if (!top) return null;
+  const bar = el('div', { id: 'next-step', class: 'next-step', role: 'region', 'aria-label': 'Next step' });
+  bar.hidden = true;
+  top.after(bar);
+  return bar;
+}
+
+/** The suggestion on Checks the owner should see first: open, applies, highest level, then the report's order. */
+function nextStepSuggestion() {
+  const list = (t.checks?.report?.suggestions ?? []).filter((s) => s.state === 'open' && s.applies !== false);
+  const rank = (s) => (CHECKS_LEVELS.includes(s.priority) ? CHECKS_LEVELS.indexOf(s.priority) : CHECKS_LEVELS.length);
+  return list.reduce((best, s) => (!best || rank(s) < rank(best) ? s : best), null);
+}
+
+/** The first plan with priority "now" that has a next step (QueuePlanView.planStatus), or null. */
+function nextStepPlan() {
+  const V = window.QueuePlanView;
+  const entries = window.QueuePlans?.entries?.();
+  if (!V || !Array.isArray(entries)) return null;
+  for (const p of entries) {
+    if (p?.priority !== 'now') continue;
+    const next = V.planStatus(p).next;
+    if (next) return { id: p.id, title: p.title || p.id, next };
+  }
+  return null;
+}
+
+/** The task button's target: leaves Plans for the queue first, then opens the task's panel. */
+function nextStepOpenTask(id) {
+  window.QueuePlans?.showQueue?.();
+  openPanel(id);
+}
+
+/** The bar's content by the rules above, or null for no bar. Pure reading: no writes. */
+function nextStepPick() {
+  if (!t.data) return null;
+  const plans = document.body.classList.contains('room-plans');
+  if (!plans && t.view === 'decisions') return null;
+  // 1. The Decisions room's first card, in the room's order.
+  const D = DV();
+  const top = D ? D.walkOrder(decisionItems())[0] : null;
+  if (top) {
+    const rec = top.recommendation || top.options.find((o) => o.recommended)?.label || null;
+    return {
+      key: `decide:${top.key}`,
+      text: `A decision waits on you: ${top.title}`,
+      note: rec ? `Recommended: ${rec}` : null,
+      label: 'Open in Decisions',
+      go: () => openDecisions(top.key),
+    };
+  }
+  // 2. The queue's next step (the same list as "Next up").
+  const n = t.data.next;
+  if (n?.stop && n.text) return { key: `stop:${n.stop}`, text: n.text, note: null, label: null, go: null };
+  const now = n?.startable?.[0];
+  const later = now ? null : n?.whenAvailable?.[0];
+  const v = now ?? later;
+  if (v)
+    return {
+      key: `task:${now ? 'now' : 'later'}:${v.id}`,
+      text: `${now ? 'Next' : 'Next when an agent is free'}: ${v.id} ${v.title}`.trim(),
+      note: null,
+      label: 'Open task',
+      go: () => nextStepOpenTask(v.id),
+    };
+  // 3. The tab hint, only with board.nextStepHints on (off when the state does not say).
+  if (t.data.boardDisplay?.nextStepHints !== true) return null;
+  if (plans) {
+    const p = nextStepPlan();
+    if (p)
+      return {
+        key: `plan:${p.id}`,
+        text: `Plan: ${p.title}, next: ${p.next}`,
+        note: null,
+        label: 'Open plan',
+        go: () => window.QueuePlans?.openEntry?.(p.id),
+      };
+    return null;
+  }
+  if (t.view === 'checks') {
+    const s = nextStepSuggestion();
+    if (s)
+      return {
+        key: `check:${s.key}`,
+        text: `Suggestion: ${s.title}`,
+        note: null,
+        label: 'Show',
+        go: () => checksGoTo(s.key),
+      };
+  }
+  return null;
+}
+
+/** Draws the bar (called from draw, the room tabs and a new plan register). Rebuilt only when its words change. */
+function drawNextStep() {
+  // Before this script has loaded (t.decide is set at its top) there is nothing to read yet.
+  const bar = t.decide ? nextStepBar() : null;
+  if (!bar) return;
+  const pick = nextStepPick();
+  const shown = t.decide.nextStep;
+  const same = (a, b) => a && b && a.key === b.key && a.text === b.text && a.note === b.note && a.label === b.label;
+  if (same(pick, shown)) {
+    shown.go = pick.go;
+    return;
+  }
+  t.decide.nextStep = pick;
+  if (!pick) {
+    bar.replaceChildren();
+    bar.hidden = true;
+    return;
+  }
+  bar.replaceChildren(
+    el('p', { class: 'next-step-line' },
+      el('span', { class: 'next-step-text', text: pick.text }),
+      pick.note ? el('span', { class: 'next-step-note', text: pick.note }) : null,
+    ),
+    pick.label
+      ? el('button', { type: 'button', class: 'button button-outline next-step-button', text: pick.label, onclick: () => t.decide.nextStep?.go?.() })
+      : null,
+  );
+  bar.hidden = false;
+}

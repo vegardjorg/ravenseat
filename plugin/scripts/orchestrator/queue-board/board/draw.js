@@ -780,6 +780,8 @@ function nextButton(v) {
   );
 }
 function drawStripe() {
+  // Every draw path draws the strip, so the "Next step" bar (board/decide.js) follows each new state from here.
+  if (typeof drawNextStep === 'function') drawNextStep();
   stripe.hidden = t.view === 'statistics' || t.view === 'decisions' || t.view === 'checks' || !t.data;
   if (stripe.hidden) return;
   const n = t.data.next;

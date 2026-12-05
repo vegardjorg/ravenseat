@@ -5554,6 +5554,48 @@ body.with-option-line .board {
   }
 }
 
+/* ---- The "Next step" bar (GitHub #3, board/decide.js drawNextStep) ----
+   One row right under the top bar on every tab but Decisions. The primary container pair the update banner uses, so it
+   reads in light and dark mode at AA contrast (the theme's container/on-container pair); the button keeps its own
+   outline colors (on-surface on the lowest surface). Long titles are cut with an ellipsis, the full words stay in the
+   text for a screen reader. */
+.next-step {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--distance-md);
+  padding: var(--distance-xs) var(--distance-lg);
+  background: var(--color-primary-container);
+  color: var(--color-on-primary-container);
+  border-bottom: 1px solid var(--color-outline-variant);
+  font-size: var(--text-sm);
+}
+
+.next-step[hidden] {
+  display: none;
+}
+
+.next-step-line {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.next-step-text {
+  font-weight: 600;
+}
+
+.next-step-note::before {
+  content: ' · ';
+}
+
+.next-step-button {
+  flex: none;
+}
+
 /* ---- The update banner (a newer ravenseat version, or setup not run after an update; lib/queueUpdate.js) ---- */
 .update-banner {
   display: flex;

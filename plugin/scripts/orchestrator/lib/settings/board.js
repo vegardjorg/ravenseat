@@ -126,6 +126,14 @@ const ROWS = Object.freeze([
   row('board.sinceLastWindow', 'board', 'choice', 'Since you left: window',
     'last-seen: since your seen mark (Decisions on screen a few seconds, "Mark seen", or ravenseat since --mark); ' +
     '24 h without one. 24h or 7d: a fixed window. "Decided" in Decisions follows it.', { choices: ['last-seen', '24h', '7d'] }),
+  // GitHub #3 step 3 (owner decision 05.12: off by default). Friction: display only, no tokens, never stops work; it
+  // fills the "Next step" bar on Plans and Checks with a hint when nothing waits on the owner and the queue has no next
+  // task, so a tab the owner opened to read gets a row they did not ask for. Off: the bar shows only decisions and the
+  // queue's next step. Not a guard.
+  row('board.nextStepHints', 'board', 'onoff', 'Next step: tab hints',
+    'When nothing waits on you and the queue has no next task, the Next step bar under the top bar gives a hint for ' +
+    'the tab on screen: on Plans the first "now" plan with a next step, on Checks the most important open ' +
+    'suggestion. Off: the bar shows only decisions and the next task.'),
   row('limits.autocompact', 'board', 'onoff', 'Automatic compaction',
     'On: Claude Code compacts the orchestrator session itself and the queue continues. Off: a ready /compact line; ' +
     'then also turn off auto-compaction in Claude Code ("autoCompactEnabled": false), or it compacts anyway.',

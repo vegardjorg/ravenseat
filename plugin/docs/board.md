@@ -667,6 +667,24 @@ taken out at once. `ravenseat board open --task <id>` opens the running board on
 `--no-open`, or when no browser opens, it prints the link without the key, to paste into the board's tab. The tab title starts with the number of decisions waiting on you, `(3) Queue board`
 (`board.titleCount`, on by default); running tracks are not counted.
 
+## Next step bar
+
+One row under the top bar, on every tab except Decisions, says what to do next. It shows the first of these that
+applies:
+
+1. Something waits on you: "A decision waits on you: <title>", the top card in the Decisions order, with "Recommended:
+   <label>" when the card has one, and **Open in Decisions**, which opens the room on that card. It shows no count:
+   "Waiting on you" stays the board's only counter.
+2. Otherwise the queue's next task (the same list as Next up): "Next: <id> <title>", or "Next when an agent is free:
+   <id> <title>" when no slot is free, with **Open task**. When the queue is stopped it shows the stop text.
+3. Otherwise, with `board.nextStepHints` on (off by default), a hint for the tab on screen: on Plans the first plan with
+   priority "now" that has a next step (**Open plan**), on Checks the most important open suggestion (**Show**). Other
+   tabs get no hint.
+
+When none applies the row is not shown. The bar only reads and links: it never answers or changes anything, and
+Decisions stays the place to answer. It is redrawn only when its words change, so a refresh never moves the keyboard
+focus off its button, and it is not a live region.
+
 ## Since you left
 
 A band under the Decisions head: the window in words ("since 21:40 yesterday (9 h 20 min)"), five numbers (merged,

@@ -22,7 +22,7 @@ describe('the display settings', () => {
     expect(KK.STANDARD.board.titleCount).toBe(true);
     expect(KK.STANDARD.board.shortcuts).toBe(true);
     expect(KK.STANDARD.board.quickFilters).toBe(true);
-    expect(KK.boardDisplay(resolved({}))).toEqual({ titleCount: true, shortcuts: true, quickFilters: true, palette: true, structuredSearch: true });
+    expect(KK.boardDisplay(resolved({}))).toEqual({ titleCount: true, shortcuts: true, quickFilters: true, palette: true, structuredSearch: true, nextStepHints: false });
   });
 
   it('lite turns the quick filters off, unless the file sets them', () => {
@@ -38,8 +38,9 @@ describe('the display settings', () => {
       quickFilters: true,
       palette: true,
       structuredSearch: true,
+      nextStepHints: false,
     });
-    expect(KK.boardDisplay(null)).toEqual({ titleCount: true, shortcuts: true, quickFilters: true, palette: true, structuredSearch: true });
+    expect(KK.boardDisplay(null)).toEqual({ titleCount: true, shortcuts: true, quickFilters: true, palette: true, structuredSearch: true, nextStepHints: false });
   });
 
   it('each has a registry row in Board and advice; quickFilters follows the mode', () => {
@@ -51,6 +52,17 @@ describe('the display settings', () => {
       expect(row.weakens, key).toBeNull();
     }
     expect(R.rowFor('board.quickFilters').defaultByMode).toEqual({ lite: false, full: true });
+  });
+
+  it('board.nextStepHints (GitHub #3 step 3) is off by default in both modes, with its own row; true turns it on', () => {
+    expect(KK.STANDARD.board.nextStepHints).toBe(false);
+    expect(KK.boardDisplay(resolved({ mode: 'lite' })).nextStepHints).toBe(false);
+    expect(KK.boardDisplay(resolved({ board: { nextStepHints: true } })).nextStepHints).toBe(true);
+    expect(KK.boardDisplay(resolved({ board: { nextStepHints: 'yes' } })).nextStepHints).toBe(false);
+    const row = R.rowFor('board.nextStepHints');
+    expect(row?.category).toBe('board');
+    expect(row?.type).toBe('onoff');
+    expect(row?.weakens).toBeNull();
   });
 });
 
