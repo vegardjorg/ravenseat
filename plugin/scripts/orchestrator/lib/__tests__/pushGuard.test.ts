@@ -4,7 +4,7 @@
 // Locks that the expensive/irreversible commands are stopped (forced push, push of branches other than baseBranch,
 // migration push to an environment that is not allowed), and that normal work runs freely. See lib/pushGuard.js.
 // =============================================================
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -583,53 +583,82 @@ describe('guards.agentPackages (packages an agent may npx)', () => {
   });
 });
 
-// tc1 items 4, 6 and 7: where the hook looks a package up (lib/pushGuard.js knownPackageIn, npxDir), and the hook end
-// to end. A temporary project: eslint and vitest in package.json, tsc only as a .bin shim, a subfolder without a
-// package.json, and a second folder whose package.json lacks them.
-describe('known packages: package.json, node_modules/.bin, the nearest project up, a leading cd (tc1)', () => {
+// tc1 items 4, 6 and 7 and fix round 1 (items 1, 5, 6, 7): where the hook looks a package up (lib/pushGuard.js
+// knownPackageIn, npxDir), and the hook end to end. A real git repo: eslint and vitest in package.json, tsc only as a
+// root .bin shim, a stub package.json (only "type") in plugin/scripts/orchestrator, an ignored scratch folder; a second
+// worktree of the same repo whose package.json lacks eslint; a folder outside the repo; a package.json above the repo.
+// Unknown package names are built at run time.
+describe('known packages: package.json, node_modules/.bin, every folder up to the git root, a leading cd (tc1)', () => {
   const made: string[] = [];
+  const ID = ['-c', 'user.name=tc1-test', '-c', 'user.email=tc1-test@example.invalid', '-c', 'core.autocrlf=false'];
+  const git = (dir: string, args: string[]) => execFileSync('git', ['-C', dir, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const UNKNOWN = ['tc1', 'probe', 'pkg'].join('-');
   const project = () => {
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-known-')));
     made.push(root);
+    // Above the git root: must never count.
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ devDependencies: { [UNKNOWN]: '*' } }));
     const repo = path.join(root, 'repo');
-    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    fs.mkdirSync(repo);
+    git(repo, ['init', '-q', '-b', 'main']);
     fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ devDependencies: { eslint: '^9', vitest: '^3' } }));
+    fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\nscratch/\n');
+    const stub = path.join(repo, 'plugin', 'scripts', 'orchestrator');
+    fs.mkdirSync(stub, { recursive: true });
+    fs.writeFileSync(path.join(stub, 'package.json'), JSON.stringify({ type: 'commonjs' }));
+    git(repo, ['add', '-A']);
+    git(repo, ['commit', '-q', '-m', 'start']);
     fs.mkdirSync(path.join(repo, 'node_modules', '.bin'), { recursive: true });
     fs.writeFileSync(path.join(repo, 'node_modules', '.bin', 'tsc.cmd'), '');
-    fs.mkdirSync(path.join(repo, 'plugin', 'scripts'), { recursive: true });
-    const other = path.join(root, 'other');
-    fs.mkdirSync(path.join(other, '.git'), { recursive: true });
-    fs.writeFileSync(path.join(other, 'package.json'), JSON.stringify({ devDependencies: { prettier: '^3' } }));
+    const scratch = path.join(repo, 'scratch');
+    fs.mkdirSync(scratch);
+    fs.writeFileSync(path.join(scratch, 'package.json'), JSON.stringify({ dependencies: { [UNKNOWN]: '*' } }));
+    const wt = path.join(root, 'wt');
+    git(repo, ['worktree', 'add', '-q', wt, '-b', 'side']);
+    fs.writeFileSync(path.join(wt, 'package.json'), JSON.stringify({ devDependencies: { prettier: '^3' } }));
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'package.json'), JSON.stringify({ dependencies: { [UNKNOWN]: '*', eslint: '*' } }));
     const q = path.join(root, 'q');
     fs.mkdirSync(q);
     fs.writeFileSync(path.join(q, 'queue.json'), JSON.stringify({ tasks: [] }));
-    return { root, repo, other, q };
+    return { root, repo, stub, scratch, wt, outside, q };
   };
   afterAll(() => made.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
+  const slashed = (p: string) => p.split(path.sep).join('/');
 
   it('item 4: a package in package.json or a tool in node_modules/.bin is known', () => {
     const { repo } = project();
     const known = PG.knownPackageIn(repo);
     expect(known('eslint')).toBe(true);
     expect(known('tsc')).toBe(true); // only the .bin shim
-    expect(known('cowsay')).toBe(false);
+    expect(known(UNKNOWN)).toBe(false); // listed only above the git root
   });
-  it('item 6: from a subfolder without a package.json, the nearest project up is used, never past the git root', () => {
-    const { repo, root } = project();
-    expect(PG.knownPackageIn(path.join(repo, 'plugin', 'scripts'))('eslint')).toBe(true);
-    // A folder outside any git repo and project: nothing is known (as before).
+  it('r1 item 1: from a folder with a stub package.json, every package.json and .bin up to the git root counts', () => {
+    const { stub, repo } = project();
+    const known = PG.knownPackageIn(stub);
+    expect(known('eslint')).toBe(true);
+    expect(known('vitest')).toBe(true);
+    expect(known('tsc')).toBe(true); // the root .bin
+    expect(known(UNKNOWN)).toBe(false); // above the git root
+    expect(PG.knownPackageIn(path.join(repo, 'plugin'))('vitest')).toBe(true); // item 6: a subfolder with none
+  });
+  it('r1 item 7: outside any git repo only the folder itself counts, never its parents', () => {
+    const { root } = project();
     const loose = path.join(root, 'loose');
     fs.mkdirSync(loose);
-    expect(PG.knownPackageIn(loose)('eslint')).toBe(false);
+    expect(PG.knownPackageIn(loose)(UNKNOWN)).toBe(false); // root/package.json lists it, one folder up
+    fs.writeFileSync(path.join(loose, 'package.json'), JSON.stringify({ devDependencies: { prettier: '*' } }));
+    expect(PG.knownPackageIn(loose)('prettier')).toBe(true);
   });
-  it('item 7: a leading literal cd names the folder npx resolves in; anything unreadable keeps the cwd', () => {
-    const { repo, other } = project();
-    const slash = repo.split(path.sep).join('/');
+  it('item 7: a leading literal cd into the same repo names the folder npx resolves in; anything unreadable keeps the cwd', () => {
+    const { repo, wt } = project();
+    const slash = slashed(repo);
     const gitBash = slash.replace(/^([A-Za-z]):/, (_, d: string) => `/${d.toLowerCase()}`);
-    expect(PG.npxDir(`cd ${slash} && npx eslint x.js`, other)).toBe(path.resolve(slash));
-    expect(PG.npxDir(`cd "${repo}" ; npx eslint x.js`, other)).toBe(path.resolve(repo));
-    expect(PG.npxDir(`Set-Location '${repo}'; npx eslint x.js`, other)).toBe(path.resolve(repo));
-    if (process.platform === 'win32') expect(PG.npxDir(`cd ${gitBash} && npx eslint x.js`, other)).toBe(path.resolve(repo));
+    expect(PG.npxDir(`cd ${slash} && npx eslint x.js`, wt)).toBe(path.resolve(repo));
+    expect(PG.npxDir(`cd "${repo}" ; npx eslint x.js`, wt)).toBe(path.resolve(repo));
+    expect(PG.npxDir(`Set-Location '${repo}'; npx eslint x.js`, wt)).toBe(path.resolve(repo));
+    if (process.platform === 'win32') expect(PG.npxDir(`cd ${gitBash} && npx eslint x.js`, wt)).toBe(path.resolve(repo));
     for (const c of [
       'cd $X && npx eslint x.js',
       'cd ~/repo && npx eslint x.js',
@@ -637,10 +666,18 @@ describe('known packages: package.json, node_modules/.bin, the nearest project u
       'cd $(pwd) && npx eslint x.js',
       'cd relative/dir && npx eslint x.js',
       `cd ${slash}/missing && npx eslint x.js`,
-      `cd ${slash} && cd ${other} && npx eslint x.js`,
+      `cd ${slash} && cd ${slashed(wt)} && npx eslint x.js`,
       `npx eslint x.js && cd ${slash}`,
     ])
-      expect(PG.npxDir(c, other), c).toBe(other);
+      expect(PG.npxDir(c, wt), c).toBe(wt);
+  });
+  it('r1 item 5: a cd out of the repo, or into a git-ignored folder of it, keeps the cwd', () => {
+    const { repo, wt, outside, scratch } = project();
+    expect(PG.npxDir(`cd ${slashed(outside)} && npx ${UNKNOWN}`, wt)).toBe(wt);
+    expect(PG.npxDir(`cd ${slashed(scratch)} && npx ${UNKNOWN}`, wt)).toBe(wt);
+    expect(PG.npxDir(`cd ${slashed(path.join(repo, 'plugin', '..', 'scratch'))} && npx ${UNKNOWN}`, repo)).toBe(repo);
+    // The other way round: the main checkout from its worktree is the same repo.
+    expect(PG.npxDir(`cd ${slashed(wt)} && npx eslint x.js`, repo)).toBe(path.resolve(wt));
   });
 
   const hook = path.resolve(__dirname, '..', '..', 'hook-push-guard.mjs');
@@ -660,24 +697,26 @@ describe('known packages: package.json, node_modules/.bin, the nearest project u
     QUEUE_CONFIG: path.join(root, 'no-config.json'),
     QUEUE_TIME_LOG: path.join(q, 'times.jsonl'),
   });
-  it('the hook: a leading cd into the project lets a known tool through; a variable cd or an unknown package does not', () => {
-    const { root, repo, other, q } = project();
+  it('the hook: a leading cd into the same repo lets a known tool through; a variable cd, an unknown package or a crafted folder does not', () => {
+    const { root, repo, wt, outside, scratch, q } = project();
     const env = envFor(root, q);
-    const slash = repo.split(path.sep).join('/');
-    expect(runHook(env, `cd ${slash} && npx eslint x.js`, other)).toBeNull();
-    expect(runHook(env, 'npx eslint x.js', other)).toBe('deny');
-    expect(runHook(env, 'cd $X && npx eslint x.js', other)).toBe('deny');
-    expect(runHook(env, `cd ${slash} && npx cowsay`, other)).toBe('deny');
+    expect(runHook(env, `cd ${slashed(repo)} && npx eslint x.js`, wt)).toBeNull();
+    expect(runHook(env, 'npx eslint x.js', wt)).toBe('deny');
+    expect(runHook(env, 'cd $X && npx eslint x.js', wt)).toBe('deny');
+    expect(runHook(env, `cd ${slashed(repo)} && npx ${UNKNOWN}`, wt)).toBe('deny');
+    expect(runHook(env, `cd ${slashed(outside)} && npx ${UNKNOWN}`, wt)).toBe('deny');
+    expect(runHook(env, `cd ${slashed(scratch)} && npx ${UNKNOWN}`, wt)).toBe('deny');
   });
-  it('item 6 (pg3): `ravenseat heavy -- npx vitest run` from a subfolder passes with vitest in package.json; an unknown package or a hidden program is still caught', () => {
-    const { root, repo, q } = project();
+  it('item 6 (pg3) and r1 item 1: `ravenseat heavy -- npx vitest run` from a subfolder or a stub package.json folder passes; an unknown package or a hidden program is still caught', () => {
+    const { root, repo, stub, q } = project();
     const env = envFor(root, q);
-    const sub = path.join(repo, 'plugin', 'scripts');
     const line = (x: string) => `ravenseat heavy -- ${x} 2>&1 | grep -E 'FAIL|Tests' | head -20`;
-    expect(runHook(env, line('npx vitest run a.test.ts'), sub)).toBeNull();
-    expect(runHook(env, line('npx vitest run a.test.ts'), repo)).toBeNull();
-    expect(runHook(env, line('npx cowsay'), sub)).toBe('deny');
-    expect(runHook(env, line('npx vitest run a.test.ts && $P x'), sub)).toBe('deny');
+    for (const cwd of [path.join(repo, 'plugin'), stub, repo]) {
+      expect(runHook(env, line('npx vitest run a.test.ts'), cwd), cwd).toBeNull();
+      expect(runHook(env, 'npx eslint x.js', cwd), cwd).toBeNull();
+    }
+    expect(runHook(env, line(`npx ${UNKNOWN}`), stub)).toBe('deny');
+    expect(runHook(env, line('npx vitest run a.test.ts && $P x'), stub)).toBe('deny');
   });
 });
 

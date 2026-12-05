@@ -344,46 +344,106 @@ function agentPackagesOf(list) {
 // ---- Where npx resolves a package (the hook's knownPackage; tc1 items 4, 6 and 7). I/O, so outside assess. ----
 
 /**
- * The folder npx resolves local packages from, seen from dir: the nearest folder up that has a package.json, never
- * past the git root (a folder with .git) or the drive root; dir itself when none has one. tc1 item 6: a track whose
- * shell sits in a subfolder (plugin/scripts) got npx-unknown for vitest from the root package.json.
+ * The folders whose package.json and node_modules/.bin count for npx, seen from dir: dir and every folder up to and
+ * including the git root (the first folder with .git). Real npx looks in node_modules/.bin of every parent, so a stub
+ * package.json (plugin/scripts/orchestrator has {"type":"commonjs"}) or an npm workspace package must not hide the
+ * root's tools (tc1 fix round 1, item 1). Outside any git repo: dir alone, never its parents (fix round 1, item 7).
  */
-function projectDir(dir) {
-  let d = path.resolve(dir);
+function projectDirs(dir) {
+  const start = path.resolve(dir);
+  const out = [];
+  let d = start;
   for (let i = 0; i < 40; i++) {
-    if (fs.existsSync(path.join(d, 'package.json'))) return d;
-    if (fs.existsSync(path.join(d, '.git'))) break;
+    out.push(d);
+    if (fs.existsSync(path.join(d, '.git'))) return out;
     const up = path.dirname(d);
     if (up === d) break;
     d = up;
   }
-  return path.resolve(dir);
+  return [start];
 }
 
 /**
- * Is the npm package known where npx runs (tc1 item 4)? It is in package.json (all dependency fields) or has a bin in
- * node_modules/.bin (npx then does not fetch). Looked up in projectDir(dir), read lazily the first time it is asked.
+ * Is the npm package known where npx runs (tc1 item 4)? Some package.json in projectDirs(dir) lists it (all dependency
+ * fields), or some node_modules/.bin there has it (npx then does not fetch). Read lazily, the first time it is asked.
  * Moved from hook-push-guard.mjs so it can be tested.
  */
 function knownPackageIn(dir) {
   let names = null;
-  let base = null;
+  let dirs = null;
   return (pkg) => {
     if (!names) {
       names = new Set();
-      base = projectDir(dir);
-      try {
-        const pj = JSON.parse(fs.readFileSync(path.join(base, 'package.json'), 'utf8'));
-        for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'])
-          for (const n of Object.keys(pj[field] || {})) names.add(n);
-      } catch {
-        // no package.json here: every package is unknown
+      dirs = projectDirs(dir);
+      for (const d of dirs) {
+        try {
+          const pj = JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8'));
+          for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'])
+            for (const n of Object.keys(pj[field] || {})) names.add(n);
+        } catch {
+          // no package.json in this folder (or a broken one): it adds nothing
+        }
       }
     }
     if (names.has(pkg)) return true;
-    const bin = path.join(base, 'node_modules', '.bin', pkg);
-    return [bin, `${bin}.cmd`].some((f) => fs.existsSync(f));
+    return dirs.some((d) => {
+      const bin = path.join(d, 'node_modules', '.bin', pkg);
+      return [bin, `${bin}.cmd`].some((f) => fs.existsSync(f));
+    });
   };
+}
+
+/** git -C dir rev-parse ... as trimmed lines, or null on any error (no repo, no git, a timeout). */
+function gitLines(dir, args) {
+  try {
+    const out = require('node:child_process').execFileSync('git', ['-C', dir, ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+      windowsHide: true,
+    });
+    return out.split(/\r?\n/).filter((x) => x !== '');
+  } catch {
+    return null;
+  }
+}
+
+/** The real path of the repository's common git dir for a folder (shared by all its worktrees), or null. */
+function commonGitDir(dir) {
+  const l = gitLines(dir, ['rev-parse', '--git-common-dir']);
+  if (!l || l.length !== 1) return null;
+  try {
+    return fs.realpathSync.native(path.resolve(dir, l[0]));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * May a leading cd to target replace cwd for the package lookup (tc1 fix round 1, item 5)? Only when the target is in
+ * the same repository as cwd (the same common git dir after realpath, so another worktree of the repo counts) and is
+ * not in a git-ignored folder: an ignored or untracked-only place (a scratch folder) is where an agent can write a
+ * package.json that names anything. Any git error: no (the cwd rule stays, fail closed).
+ */
+function sameRepoTarget(target, cwd) {
+  const mine = commonGitDir(cwd);
+  const theirs = mine ? commonGitDir(target) : null;
+  const fold = (x) => (process.platform === 'win32' ? x.toLowerCase() : x);
+  if (!mine || !theirs || fold(mine) !== fold(theirs)) return false;
+  const l = gitLines(target, ['rev-parse', '--show-toplevel', '--show-prefix']);
+  if (!l || l.length < 1) return false;
+  const prefix = l[1] ?? '';
+  if (!prefix) return true; // the worktree's own top folder
+  try {
+    require('node:child_process').execFileSync('git', ['-C', l[0], 'check-ignore', '-q', '--', prefix], {
+      stdio: 'ignore',
+      timeout: 3000,
+      windowsHide: true,
+    });
+    return false; // exit 0: ignored
+  } catch (e) {
+    return e?.status === 1; // exit 1: not ignored; anything else: fail closed
+  }
 }
 
 // A leading literal cd: `cd <abs>`, `cd "<abs>"`, `Set-Location`/`sl`/`Push-Location`/`pushd`, then `&&` or `;`.
@@ -393,8 +453,9 @@ const CD_WORD = /(^|[\s;&|(])(cd|set-location|sl|push-location|pushd|popd|pop-lo
 /**
  * The folder npx runs in for this command (tc1 item 7): the target of a leading literal cd, else cwd. The hook's cwd is
  * the session's, but `cd <tc1> && npx eslint` resolves eslint in <tc1>. Fails closed to cwd: a path with a variable,
- * `~`, a glob, `$( )` or backticks, a relative path, a folder that does not exist, or any further cd word in the line.
- * A Git Bash drive path (/c/x) is read as C:/x on Windows.
+ * `~`, a glob, `$( )` or backticks, a relative path, a folder that does not exist, any further cd word in the line, or
+ * a folder outside cwd's repository or git-ignored in it (sameRepoTarget, fix round 1 item 5). A Git Bash drive path
+ * (/c/x) is read as C:/x on Windows. Known limit: an .npmrc in the folder can still point npx at another registry.
  */
 function npxDir(command, cwd) {
   const m = LEADING_CD.exec(String(command ?? ''));
@@ -405,7 +466,10 @@ function npxDir(command, cwd) {
   if (process.platform === 'win32' && /^\/[a-z]\//i.test(p)) p = `${p[1].toUpperCase()}:${p.slice(2)}`;
   if (!path.isAbsolute(p) || (process.platform === 'win32' && !/^[A-Za-z]:[\\/]/.test(p))) return cwd;
   try {
-    return fs.statSync(p).isDirectory() ? path.resolve(p) : cwd;
+    if (!fs.statSync(p).isDirectory()) return cwd;
+    // Junctions, symlinks and `..` resolved first, then only a folder of the same repo (fix round 1, item 5).
+    const real = fs.realpathSync.native(p);
+    return sameRepoTarget(real, cwd) ? real : cwd;
   } catch {
     return cwd;
   }
