@@ -181,6 +181,8 @@ describe('the done refusal', () => {
     const lines = R.refusalLines(o, { cli: 'ravenseat' });
     expect(lines[0]).toMatch(/NOT DONE: A has 3 open review item/);
     expect(lines.join('\n')).toContain('ravenseat review-item A reviewer#1:M1 --commit <sha>');
+    // A finding fixed outside git (FB-1 #72) is closed as fixed too, so the hint names it wherever a commit closes one.
+    expect(lines.join('\n')).toContain('ravenseat review-item A reviewer#1:M1 --done "<what>"');
     expect(lines.join('\n')).toContain('ravenseat review-item A --defer-all-L');
     expect(lines.join('\n')).not.toContain('reviewer#1:M1 --task');
     for (const x of o.review_items) x.status = 'closed';
