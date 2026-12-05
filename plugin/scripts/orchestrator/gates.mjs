@@ -1365,6 +1365,9 @@ const surfaceChange = SURFACE.finish({ drift: WANT.wanted });
 const TESTS_SEEN = testsSeenOfRun();
 // --delta (DP-1): green only with more than 0 tests and the tree (untracked included) and HEAD as before the run, and
 // (dp1 r2 #3) with every changed test, so every failing file of a red base, among the files the run showed as passed.
+// dp1 item 15: only plain docs since a green full run: no test to run, so 0 tests is no problem (the quick gates, lint,
+// still ran green); the push proof reuses the full run without this run too (lib/gateEvidence.js deltaCheck).
+const DELTA_DOCS_ONLY = Boolean(DELTA && !DELTA.red && !DELTA.cls.tests.length && DELTA.cls.docs.length);
 const unseenTests = () => {
   const ran = ranFilesOfRun();
   return DELTA ? [...new Set([...DELTA.cls.tests, ...(DELTA.red ?? [])])].filter((t) => !ran.includes(t)) : [];
@@ -1375,7 +1378,7 @@ const deltaProblem =
     ? null
     : !cleanAfter
       ? 'the run changed the working tree (a test wrote into the repo) or moved HEAD, so the tests did not run on exactly this commit'
-      : !(Number.isInteger(TESTS_SEEN) && TESTS_SEEN > 0)
+      : !DELTA_DOCS_ONLY && !(Number.isInteger(TESTS_SEEN) && TESTS_SEEN > 0)
         ? 'no tests ran (a delta proof needs at least one; the change has no test the quick gate picks)'
         : unseenTests().length
           ? `the quick gate did not show that it ran ${unseenTests().slice(0, 3).join(', ')} (a delta proof needs vitest's per-file lines for every changed test)`
@@ -1457,7 +1460,9 @@ if (surfaceChange) {
 else if (deltaProblem) console.log(`DELTA NOT PROVEN: ${deltaProblem} (${total} s)${logFile ? `, full log: ${logFile}` : ''}`);
 else if (mode === 'delta' && failedCount === 0 && DELTA)
   console.log(
-    `DELTA GREEN: ${DELTA.red ? `full RED at ${DELTA.base.slice(0, 7)} only in ${DELTA.red.length} test file(s) changed since` : `full GREEN at ${DELTA.base.slice(0, 7)}`}, only tests/docs since (delta GREEN at ${String(START.sha).slice(0, 7)}, ` +
+    DELTA_DOCS_ONLY
+      ? `DELTA GREEN: ${require('./lib/gateEvidence.js').docsOnlyText(DELTA.base)}; ${gates.length} quick gate(s) in ${total} s${recorded.recorded ? ', recorded for the push check' : ', NOT recorded (the store could not be written)'}`
+      : `DELTA GREEN: ${DELTA.red ? `full RED at ${DELTA.base.slice(0, 7)} only in ${DELTA.red.length} test file(s) changed since` : `full GREEN at ${DELTA.base.slice(0, 7)}`}, only tests/docs since (delta GREEN at ${String(START.sha).slice(0, 7)}, ` +
       `${TESTS_SEEN} tests); ${gates.length} quick gate(s) in ${total} s${recorded.recorded ? ', recorded for the push check' : ', NOT recorded (the store could not be written)'}`,
   );
 else

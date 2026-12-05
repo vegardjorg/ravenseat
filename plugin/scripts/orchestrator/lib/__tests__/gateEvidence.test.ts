@@ -326,6 +326,21 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
     expect(proof([full({ exit: 1 }), delta()], git).why).toMatch(/recorded no failing test files/);
   });
 
+  it('dp1 item 15: a docs-only change reuses the green full run at A, without a delta run; a red base stays not proven', () => {
+    const docs = gitWith(['M\tREADME.md', 'M\tCHANGELOG.md']);
+    const words = `full GREEN at ${A.slice(0, 7)}, only docs since (no tests to run)`;
+    expect(proof([full()], docs)).toMatchObject({ verdict: 'green', proof: 'delta', base: A, tests: 0, text: words });
+    // A green delta run on it (the quick gates, lint) says the same; a red one stands.
+    expect(proof([full(), delta({ testsSeen: 0, ranFiles: [] })], docs)).toMatchObject({ verdict: 'green', text: words });
+    expect(proof([full(), delta({ exit: 1, testsSeen: 0 })], docs).why).toMatch(/is red/);
+    // A red full base: nothing was fixed.
+    const red = proof([full({ exit: 1, failingFiles: [T] })], docs);
+    expect(red.verdict).toBe('missing');
+    // Not docs-only: a doc outside the allow list, or a test with it, still needs its delta run.
+    expect(proof([full()], gitWith(['M\tdocs/guide.md'])).verdict).toBe('missing');
+    expect(proof([full()], gitWith(['M\tREADME.md', `M\t${T}`])).verdict).toBe('missing');
+  });
+
   it('dp1 r2 #3: the delta run must show it ran every changed test (and so every failing file of a red base)', () => {
     expect(delta({ ranFiles: [T, 'x/b.test.ts'] })).toMatchObject({ ran_files: [T, 'x/b.test.ts'] });
     const git = gitWith([`M\t${T}`, 'M\tREADME.md']);

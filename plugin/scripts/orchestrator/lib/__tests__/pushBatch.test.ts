@@ -574,6 +574,19 @@ describe('push-check batch status', () => {
     expect(n.status).toBe(1);
     expect(n.stdout).toMatch(/DELTA NOT POSSIBLE: .*not every failing test file changed since \(src\/__tests__\/a\.test\.ts\)/);
   }, 120_000);
+  it('dp1 item 15: only root docs changed since a green full run: READY with no delta run; gates --delta runs the quick gates', () => {
+    const p = deltaProject();
+    p.commit('README.md', 'docs: readme');
+    const words = `full gate by delta proof: full GREEN at ${p.A.slice(0, 7)}, only docs since (no tests to run)`;
+    const c = p.pushCheck();
+    expect(c.out).toContain(words);
+    expect(c.out).toContain('Verdict: READY (1 of 1 merged tasks).');
+    expect(p.hook('git push origin main')).toBeNull();
+    // gates --delta still runs the quick gates (lint in a real project) and is green with no test to run.
+    const d = p.gates(['--delta']);
+    expect(d.status, d.stdout).toBe(0);
+    expect(d.stdout).toContain(`DELTA GREEN: full GREEN at ${p.A.slice(0, 7)}, only docs since (no tests to run)`);
+  }, 90_000);
   it('dp1 r1 #13: the quick gate of a delta run gets QUEUE_GATE_BASE = the proven base A', () => {
     const seen = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-base-')), 'base.txt').replace(/\\/g, '/');
     const p = deltaProject(`node -e "require('fs').writeFileSync('${seen}', process.env.QUEUE_GATE_BASE || 'none')" && node run-tests.mjs`);

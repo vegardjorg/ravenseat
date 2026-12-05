@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **A change that is only root docs (README, CHANGELOG, INSTALL, ARCHITECTURE, CONTRIBUTING) since a green full gate run is accepted by push-check, the push guard, the board and the GitHub texts without a delta run: "full GREEN at A, only docs since (no tests to run)"; a red full run is never reused this way (DP-1).** Setting `gates.deltaProof` (default on).
 - **`ravenseat setup --root .ravenseat` keeps the config, rules, docs and data in one `.ravenseat/` folder (IN-5, opt-in): one lookup decides for every command, hook and reader, the root file wins when both exist, and doctor WARNs then; the guide has a table of what may be git-ignored.** No setting: the layout is where the config file lies.
 - **A fake secret in a test no longer stops the merge at receive: a value that starts with `fake-` in a test path is named (`SECRET (test fake, allowed)`), counted and logged as `secret-test-fake`, for the built-in scan and gitleaks (IN-11).** Setting `secretScan.testPrefix` (default `fake-`, `""` = off).
 - **`ravenseat stats comms [--days n] [--transcript <path>] [--json]` shows per day how the orchestrator writes to you: closing length, early recommendations, non-technical share, re-asks, idle closings and the "as recommended" share; counts only, no text (EM-1).** No setting: read-only, 0 tokens unless run. Reads the transcript as a stream, so a main session of hundreds of MB works.

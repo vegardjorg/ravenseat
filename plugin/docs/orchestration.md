@@ -732,7 +732,11 @@ checkout or with ravenseat's own `--evidence` run:
   run on A still counts when it recorded its failing test files (a `--full` run whose vitest output accounts for every
   failure) and each of them changed since, so the delta run ran them green ("full RED at A only in n test file(s)
   changed since, ..."). The base must come from `ravenseat gates --full` in the main checkout: a plain `npm test` or
-  `npx vitest run` records no evidence, so it can never be a delta base.
+  `npx vitest run` records no evidence, so it can never be a delta base. Docs only (the owner's decision, dp1 item 15):
+  when A..T is only those root docs and no test file, and A's full run is green, the push check, the push guard, the
+  board and the GitHub texts accept T with no delta run, saying "full GREEN at A, only docs since (no tests to run)";
+  `gates --delta` there still runs the quick gates (lint) and says the same. A red A with a docs-only change is never
+  proven (nothing was fixed).
 - Out of the agents' reach: the push guard denies a queue agent's shell command that names the store or passes
   `--evidence` or `--cwd` to the gate runner, or that writes `queue.json`, `base-health.json` or `queue.config.json`
   (a redirection to one, or one named with a writing command such as `cp`, `mv`, `rm`, `tee`, `sed -i`, `Set-Content`

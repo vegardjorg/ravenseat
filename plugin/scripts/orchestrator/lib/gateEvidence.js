@@ -616,12 +616,19 @@ function deltaCheck(entries, { sha, cfg, git }) {
   const quick = commandList(cfg?.gates?.quick);
   if (!quick.length) return { ok: false, why: 'no quick gates are set up, so there is no delta run' };
   const d = latest(entries, { sha, kinds: ['delta'], commands: quick, setupHash: setupHash(cfg?.gates), legacy: false });
+  // dp1 item 15 (owner decision): a change that is only plain docs (the root allow list, no test file) since a GREEN full
+  // run reuses that run, with no delta run: there is no test to run. A red base is never reused this way (nothing in
+  // the change fixed it). A delta run on the tip, if there is one, still counts when red.
+  const docsPlan = deltaPlan(entries, { sha, cfg, git });
+  const docsOnly = docsPlan.ok && !docsPlan.red && !docsPlan.cls.tests.length && docsPlan.cls.docs.length > 0;
+  const docsProof = () => ({ ok: true, base: docsPlan.base, tests: 0, docsOnly: true, changed: { tests: [], docs: docsPlan.cls.docs }, red: null });
   if (!d) {
+    if (docsOnly) return docsProof();
     // dp1 r1 #9: when the change would be a delta, only the delta run is missing, and the hint says so (`ready`).
-    const plan = deltaPlan(entries, { sha, cfg, git });
-    return { ok: false, why: `no delta run on ${at}`, ready: plan.ok ? plan.base : null };
+    return { ok: false, why: `no delta run on ${at}`, ready: docsPlan.ok ? docsPlan.base : null };
   }
   if (d.ok !== true) return { ok: false, why: `the delta run on ${at} is red` };
+  if (docsOnly) return docsProof();
   if (d.clean_after !== true) return { ok: false, why: `the delta run on ${at} changed the working tree` };
   if (!(Number.isInteger(d.tests_seen) && d.tests_seen > 0)) return { ok: false, why: `the delta run on ${at} ran no tests` };
   // The base is read again from the store and git (deltaPlan), never taken from the entry: it must be the newest full
@@ -647,6 +654,9 @@ function deltaCheck(entries, { sha, cfg, git }) {
   return { ok: true, base, tests: d.tests_seen, changed: { tests: plan.cls.tests, docs: plan.cls.docs }, red: plan.red };
 }
 
+/** dp1 item 15: the one text for a docs-only change since a green full run (pushProof, and gates --delta's line). */
+const docsOnlyText = (base) => `full GREEN at ${String(base).slice(0, 7)}, only docs since (no tests to run)`;
+
 /**
  * The push proof for a tip (the push check and the push guard): fullGateVerdict, and when that is "missing", the delta
  * proof (deltaCheck) under gates.deltaProof. `verdict` is what the push readers act on (lib/pushBatch.js); `text` says
@@ -670,7 +680,9 @@ function pushProof({ folder, sha, cfg, git = null }) {
       proof: 'delta',
       base: d.base,
       tests: d.tests,
-      text: `${d.red ? `full RED at ${d.base.slice(0, 7)} only in ${d.red.length} test file(s) changed since` : `full GREEN at ${d.base.slice(0, 7)}`}, only tests/docs since (delta GREEN at ${String(sha).slice(0, 7)}, ${d.tests} tests)`,
+      text: d.docsOnly
+        ? docsOnlyText(d.base)
+        : `${d.red ? `full RED at ${d.base.slice(0, 7)} only in ${d.red.length} test file(s) changed since` : `full GREEN at ${d.base.slice(0, 7)}`}, only tests/docs since (delta GREEN at ${String(sha).slice(0, 7)}, ${d.tests} tests)`,
       why: null,
     };
   } catch {
@@ -879,6 +891,7 @@ module.exports = {
   newestGreenFull,
   newestFullBase,
   deltaPlan,
+  docsOnlyText,
   deltaProofOn,
   deltaCheck,
   pushProof,
