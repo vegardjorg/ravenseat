@@ -1244,4 +1244,25 @@ describe('pg3 fix round 3: no message strip, a narrower Process cast', () => {
     ])
       stops(c, PS, [GP]);
   });
+  // Fix round 4 (rev-pg3 chal c11): the cast forms the round 3 narrowing missed; inline comments are dropped first.
+  it('round 4: every Process cast form before ::Start is opaque, ordinary .NET calls stay free', () => {
+    const sp = `'${G}','${P} -f origin main'`;
+    for (const c of [
+      `([type]::GetType('System.Diagnostics.Process'))::Start(${sp})`,
+      `('Diagnostics.Process' -as [System.Type])::Start(${sp})`,
+      `('Diagnostics.Process' -As [Type])::Start(${sp})`,
+      `( [type] 'Diagnostics.Process' )::Start(${sp})`,
+      `([Diagnostics.Process])::Start(${sp})`,
+      `[Diagnostics.Process]<#c#>::Start(${sp})`,
+    ])
+      stops(c, PS, [GP]);
+    for (const c of [
+      `Get-Process; [uri]::new('https://example.com')`,
+      `[Diagnostics.Process]::GetCurrentProcess().Id`,
+      `Get-Process; [Text.StringBuilder]::new()`,
+    ]) {
+      expect(answer(c, PS), c).toBe(null);
+      expect(answer(c, GP), `agent: ${c}`).toBe(null);
+    }
+  });
 });
