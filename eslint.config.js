@@ -31,7 +31,8 @@ function boardGlobals() {
 }
 
 module.exports = [
-  { ignores: ['node_modules/**', '**/*.ts', 'coverage/**'] },
+  // The gitignored folders too: agent worktrees under .claude/ are full repo copies, the rest is local work.
+  { ignores: ['node_modules/**', '**/*.ts', 'coverage/**', '.claude/**', 'demo/**', 'media/**', 'plans/**', 'scripts/.queue/**'] },
   js.configs.recommended,
   {
     files: ['**/*.{js,mjs,cjs}'],
