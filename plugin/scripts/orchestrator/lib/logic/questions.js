@@ -99,7 +99,17 @@ function approve(queue, ids, now = new Date().toISOString()) {
 const QUESTION_TYPES = ['question', 'condition', 'lawyer', 'owner-task'];
 const QUESTION_FIELD = new Set([
   'type', 'text', 'recommendation', 'context', 'source', 'choices', 'after', 'added_at', 'category', 'if_yes', 'if_no',
+  'no_recommendation_reason',
 ]);
+/**
+ * `no_recommendation_reason` (audit gap 5): why a question has no recommendation, for a question that has none by design
+ * (the plan post-check: only the owner can judge the result). The board, `decide` and the CLI show "No recommendation:
+ * <reason>" instead of nothing. A strict new question needs either a recommendation or this reason; with the reason,
+ * if_yes and if_no may be left out (there is no recommendation to follow). Friction: an agent must think of a reason
+ * instead of leaving the field out; the default keeps the strict check as it was for every question that has a
+ * recommendation, so nothing that asks well today is refused. Dropped when a recommendation is set.
+ */
+const NO_RECOMMENDATION_MAX = 300;
 /**
  * The card fields (section 6.1 of plans/autonomi-nivaa-utredning.md): `category` (a key of ask-catalog/categories.json),
  * `context` (what it is about and why it came up now), `if_yes` (what happens when the recommendation is followed) and
@@ -133,18 +143,24 @@ function cardError(id, s, merged, { strict = false, isNew = false } = {}) {
     const v = s[k];
     if (v != null && (typeof v !== 'string' || v.length > max)) f.push(`${k} must be at most ${max} characters of text`);
   }
+  const nr = s.no_recommendation_reason;
+  if (nr != null && (typeof nr !== 'string' || nr.length > NO_RECOMMENDATION_MAX))
+    f.push(`no_recommendation_reason must be at most ${NO_RECOMMENDATION_MAX} characters of text`);
   if (!strict || !isNew || !CARD_TYPES.has(merged.type)) return f;
   if (typeof s.context === 'string' && s.context.length > CARD_CONTEXT_MAX)
     f.push(`context must be at most ${CARD_CONTEXT_MAX} characters`);
   const filled = (k) => typeof merged[k] === 'string' && merged[k].trim();
-  const missing = CARD_REQUIRED.filter((k) => !filled(k));
+  // No recommendation by design: the reason stands in for it, and there is nothing to follow for if_yes and if_no.
+  const why = !filled('recommendation') && filled('no_recommendation_reason');
+  const missing = CARD_REQUIRED.filter((k) => !filled(k) && !(why && ['if_yes', 'if_no', 'recommendation'].includes(k)));
   if (missing.length)
     f.push(
       `a new question needs the card fields (missing: ${missing.join(', ')}). Register it with ` +
         `ravenseat question ${id} --text "<the question in one sentence>" --category <${AC.KEYS.join('|')}> ` +
         `--context "<what it is about and why it came up now>" --if-yes "<what happens if the recommendation is followed>" ` +
         `--if-no "<what happens otherwise>" --recommendation "<one of the choices>" --choice "<a>" --choice "<b>" ` +
-        '(in a JSON file: category, context, if_yes, if_no, recommendation, choices)',
+        '(in a JSON file: category, context, if_yes, if_no, recommendation, choices; when there truly is no ' +
+        'recommendation, no_recommendation_reason "<why only the owner can judge it>" instead of recommendation)',
     );
   if (filled('if_yes') && filled('if_no') && sameText(merged.if_yes, merged.if_no))
     f.push('if_yes and if_no say the same: say what follows from the recommendation, and what follows from the other choice');
@@ -297,17 +313,19 @@ function setQuestion(queue, input, now = new Date().toISOString(), { strict = fa
     if (s.after != null) f.push(...afterError(s.after));
     const pick = (k) => (s[k] !== undefined ? s[k] : previous[k]);
     const merged = { type, choices: pick('choices') };
-    for (const k of ['recommendation', 'context', 'category', 'if_yes', 'if_no']) merged[k] = pick(k);
+    for (const k of ['recommendation', 'context', 'category', 'if_yes', 'if_no', 'no_recommendation_reason']) merged[k] = pick(k);
     f.push(...cardError(id, s, merged, { strict, isNew: !queue.question?.[id] }));
     if (f.length) {
       error.push(`${id}: ${f.join('; ')}`);
       continue;
     }
     const fresh = { type, text: text.trim() };
-    for (const k of ['recommendation', 'context', 'source', 'category', 'if_yes', 'if_no']) {
+    for (const k of ['recommendation', 'context', 'source', 'category', 'if_yes', 'if_no', 'no_recommendation_reason']) {
       const v = s[k] !== undefined ? s[k] : previous[k];
       if (typeof v === 'string' && v.trim()) fresh[k] = v.trim();
     }
+    // A recommendation makes the reason for having none moot.
+    if (fresh.recommendation) delete fresh.no_recommendation_reason;
     const choices = s.choices !== undefined ? s.choices : previous.choices;
     if (Array.isArray(choices) && choices.length) fresh.choices = choices.map((c) => String(c).trim());
     const after = s.after !== undefined ? s.after : previous.after;
@@ -430,6 +448,8 @@ function questionOverview(queue) {
         category: require('../askCatalog.js').categoryOf(q),
         if_yes: q?.if_yes ?? null,
         if_no: q?.if_no ?? null,
+        // Why there is no recommendation (audit gap 5), or null.
+        no_recommendation_reason: q?.no_recommendation_reason ?? null,
         resolved: resolved.has(sp),
         answer: queue.resolutions?.[sp]?.answer ?? null,
         tasks: waiting.get(sp) ?? [],

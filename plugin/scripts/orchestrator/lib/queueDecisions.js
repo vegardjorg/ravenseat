@@ -155,6 +155,13 @@
   const IF_NO_LABEL = 'If you choose something else';
   /** The mark on a track question written as free text, without `ravenseat question` (section 6.2). */
   const NOT_FILLED = 'Not filled in by the agent';
+  /**
+   * A plain question with no recommendation (audit gap 5): the board, `decide` (both formats) and the CLI say
+   * "No recommendation: <reason>" instead of nothing. The reason is the question's no_recommendation_reason, or the
+   * default for an old post. Zero tokens, stops nothing: always on.
+   */
+  const NO_RECOMMENDATION_LABEL = 'No recommendation';
+  const NO_RECOMMENDATION_DEFAULT = 'none was given, so this needs your call';
   /** A known category key, or "uncategorized" (an old post: shown as today, without a badge). */
   const categoryKey = (key) => (Object.hasOwn(CATEGORY_TITLES, key ?? '') ? key : 'uncategorized');
   /** The card fields of an item: { category, categoryTitle, ifYes, ifNo }. */
@@ -276,6 +283,11 @@
         waiting.length ? `Waiting: ${waiting.join(', ')}` : null,
       ].filter(Boolean),
       recommendation: s.recommendation ?? null,
+      // "No recommendation: <reason>" for a plain question with nothing recommended (audit gap 5), otherwise null.
+      noRecommendation:
+        (s.type ?? 'question') === 'question' && !s.recommendation && !options.some((o) => o.recommended)
+          ? (typeof s.no_recommendation_reason === 'string' && s.no_recommendation_reason.trim()) || NO_RECOMMENDATION_DEFAULT
+          : null,
       // Why it is asked (the question's optional `context` field), or null.
       background: s.context ?? null,
       // The category and the two consequence lines (null on an old post).
@@ -1040,6 +1052,8 @@
     IF_YES_LABEL,
     IF_NO_LABEL,
     NOT_FILLED,
+    NO_RECOMMENDATION_LABEL,
+    NO_RECOMMENDATION_DEFAULT,
     SIGNAL_LABELS,
     ONE_WAY_BADGE,
     DANGER_NOT_STATED,

@@ -23,6 +23,7 @@ const GB = require('../gateBroken.js');
 const DC = require('../doneCheck.js');
 const FP = require('../fixPlateau.js');
 const CP = require('../checkpoint.js');
+const PC = require('../planPostCheck.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const NOW = '2026-12-05T10:00:00.000Z';
@@ -98,6 +99,10 @@ const BUILDERS: Record<string, () => Record<string, Q>> = {
     const q = focusQueue({ withRest: false });
     const e = L.syncFocusEnd(q, { now: NOW });
     return registered(q, e.question as string);
+  },
+  'plan post-check (no recommendation by design)': () => {
+    const x = PC.postCheckQuestion({ id: 'P-1', title: 'Plan one', size: 'M' }, 'users can sign in');
+    return { [x.id]: x.question };
   },
   'checkpoint (condition)': () => {
     const x = CP.checkpointQuestion({ plan: 'P-1', stage: ['S1', 'S2'], success: 'users can sign in' });

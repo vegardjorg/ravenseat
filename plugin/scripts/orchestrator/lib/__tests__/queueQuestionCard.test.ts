@@ -77,6 +77,21 @@ describe('setQuestion: the new card fields', () => {
     expect(free.error).toEqual([]);
   });
 
+  it('no recommendation needs a reason (no_recommendation_reason, audit gap 5); then if_yes and if_no are optional', () => {
+    const { recommendation: _r, if_yes: _y, if_no: _n, ...bare } = full;
+    const none = L.setQuestion({ tasks: [] }, { Q1: bare }, NOW, { strict: true });
+    expect(none.error[0]).toMatch(/missing: if_yes, if_no, recommendation/);
+    expect(none.error[0]).toContain('no_recommendation_reason');
+    const queue: Queue = { tasks: [] };
+    const ok = L.setQuestion(queue, { Q1: { ...bare, no_recommendation_reason: '  Only you know the budget.  ' } }, NOW, { strict: true });
+    expect(ok.error).toEqual([]);
+    expect(queue.question?.Q1.no_recommendation_reason).toBe('Only you know the budget.');
+    expect(L.questionOverview(queue)[0]).toMatchObject({ no_recommendation_reason: 'Only you know the budget.' });
+    // A recommendation given later makes the reason moot: it is dropped.
+    expect(L.setQuestion(queue, { Q1: { recommendation: 'Use date-fns' } }, NOW).error).toEqual([]);
+    expect(queue.question?.Q1.no_recommendation_reason).toBeUndefined();
+  });
+
   it('holds the limits: context 600, if_yes and if_no 300 characters', () => {
     const long = (n: number) => 'x'.repeat(n);
     const c = L.setQuestion({ tasks: [] }, { Q1: { ...full, context: long(601) } }, NOW, { strict: true });

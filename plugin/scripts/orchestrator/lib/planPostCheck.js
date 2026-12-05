@@ -244,6 +244,9 @@ function postCheckQuestion(entry, measure) {
       context:
         'Every queue task of the plan is done. No task waits on this answer; it goes into the estimate record per size ' +
         '(Statistics, Plans follow-up) so the next plan of this size is estimated better (plans.postCheck).',
+      // The card (audit gap 3 and 5): a category, and why there is no recommendation, shown as "No recommendation: …".
+      category: 'product',
+      no_recommendation_reason: 'Only you can judge whether the built result meets the success measure.',
     },
   };
 }
