@@ -321,9 +321,14 @@ const PROCESS_START = /\[[\w.]*\bprocess\]::(start|new)\b|processstartinfo/i;
 /** A heredoc on the line (`<<EOF`, `<<-'X'`), not a here-string (`<<<`). */
 const HEREDOC_INTO = /(?:^|[^<])<<-?(?!<)\s*(?:\\|['"])?[A-Za-z_]/;
 /** pg3 fix round 1 (M6): a type cast to the Process class, `([type]'Diagnostics.Process')::Start(`. */
-const PROCESS_CAST = /process['"]?\s*\)?\s*::\s*(start|new)\b/i;
-/** pg3 fix round 1 (H2): paths that are the shell's stdin, so `bash /dev/stdin` after a pipe runs the pipe's text. */
-const STDIN_PATH = /^['"]?(-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/[\w$]+\/fd\/0)['"]?$/i;
+// Fix round 2: any `::Start` / `::new` (also `::"Start"`, `::Start.Invoke`) on a line that names Process anywhere
+// (`('Diagnostics.Process' -as [type])::Start(`); the two parts are tested apart.
+const PROCESS_CAST = { name: /process/i, call: /::\s*['"]?(start|new)\b/i, test: (s) => PROCESS_CAST.name.test(s) && PROCESS_CAST.call.test(s) };
+/**
+ * pg3 fix round 1 (H2): paths that are the shell's stdin, so `bash /dev/stdin` after a pipe runs the pipe's text. Fix
+ * round 2: any path under /dev/ or /proc/ counts (`//dev/stdin`, `/dev/./stdin`, `/proc/thread-self/fd/0`), fail closed.
+ */
+const STDIN_PATH = /^['"]?(-|\/+(dev|proc)\/.*)$/i;
 /** pg3 fix round 1 (M5): interpreters that run code read from stdin when given no script (`… | node -`). */
 const CODE_FROM_STDIN = new Set(['node', 'nodejs', 'bun', 'deno', 'python', 'python3', 'python2', 'py', 'ruby', 'perl', 'php', 'tsx', 'ts-node', 'lua', 'Rscript', 'R']);
 
@@ -342,10 +347,12 @@ function scriptFile(opaque, path) {
  * once in the whole line (`cat > a.sh <<'EOF' … bash a.sh`, `echo … > x.sh; sh ./x.sh`). Case is ignored (Windows).
  */
 function scriptWrittenHere(root, script) {
-  const name = script.split(/[\\/]/).pop();
+  // Fix round 2: quotes and backslashes are dropped from both first, so `a.s\h` and `a."sh"` are the name a.sh.
+  const norm = (s) => String(s).replace(/[\\'"]/g, '');
+  const name = norm(script).split('/').pop();
   if (!name) return true;
   const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return (String(root).match(new RegExp(`(^|[^\\w.-])${esc}(?![\\w.-])`, 'gi')) || []).length >= 2;
+  return (norm(root).match(new RegExp(`(^|[^\\w.-])${esc}(?![\\w.-])`, 'gi')) || []).length >= 2;
 }
 /** Interpreters and the flags that give them inline code. */
 const INLINE_CODE = {
@@ -391,12 +398,23 @@ function innerCommand(t, i0, afterPipe) {
   if (isBuiltWord(raw)) return { opaque: `the command word ${raw} is a variable or built at run time` };
   if (SHELLS.has(word)) {
     const ps = word === 'pwsh' || word === 'powershell';
+    // pg3 fix round 2: bash/sh's first plain word (a script file or a stdin path) and a stdin redirect.
+    let plain = null;
+    let stdinRedirect = false;
+    // A reading found later in the line, with the script or stdin part seen before it kept as `also`.
+    const also = (r) => {
+      if (plain == null || r.text == null) return r;
+      const extra = STDIN_PATH.test(t[plain])
+        ? { opaque: `a pipe into a shell (${raw} ${t[plain]})` }
+        : scriptFile(`${raw} runs the script file ${t[plain]}`, t[plain]);
+      return { ...r, also: extra };
+    };
     for (let j = i0 + 1; j < t.length; j++) {
       if (ps && ENCODED_FLAG.test(t[j])) return { opaque: `an encoded PowerShell command (${t[j]})` };
       // A here-string into the shell (`bash <<< "…"`, rest5 fix round 2): the word is the script it runs.
       if (t[j] === '<<<' || t[j].startsWith('<<<')) {
         const text = t[j] === '<<<' ? t[j + 1] : t[j].slice(3);
-        return text ? { text } : { opaque: `${raw} <<< without a word` };
+        return text ? also({ text }) : { opaque: `${raw} <<< without a word` };
       }
       if (word === 'cmd') {
         // cmd takes /c, /k and /r, also glued to the command (`/cgit …`); a caret escapes the next character in its
@@ -429,7 +447,7 @@ function innerCommand(t, i0, afterPipe) {
         let k = j + 1;
         while (k < t.length && /^[-+]/.test(t[k])) k++;
         const rest = t.slice(k);
-        return rest.length ? { text: rest.join(' ') } : { opaque: `${raw} ${t[j]} without a command` };
+        return rest.length ? also({ text: rest.join(' ') }) : { opaque: `${raw} ${t[j]} without a command` };
       }
       // pg3: the first plain word is a script file (`bash a.sh`), whose text the reading does not see; a script written
       // earlier in the line (`cat > a.sh <<'EOF'` … `bash a.sh`) hid its push. Friction: `bash x.sh` asks or is
@@ -437,12 +455,23 @@ function innerCommand(t, i0, afterPipe) {
       // Fix round 1 (H2): a shell after a pipe, or one given a stdin path (`bash /dev/stdin`, `sh /dev/fd/0`), runs
       // the pipe's text: that is a pipe into a shell, never a script file. A script file: { opaque, script } (the
       // name, for scriptWrittenHere), or no script when the path is built or a glob (stays opaque).
-      if (!/^[-+]/.test(t[j])) {
-        if (afterPipe || STDIN_PATH.test(t[j])) return { opaque: `a pipe into a shell (${raw} ${t[j]})` };
-        return scriptFile(`${raw} runs the script file ${t[j]}`, t[j]);
+      // Fix round 2: the loop goes on past the script word, so a later here-string or -c is read exactly as at
+      // a23dc05c; the script (or pipe) part is added to that reading as `also`. A redirect is no script word; a stdin
+      // redirect (`<`, `0<`) makes the shell read a file's text, as a pipe does.
+      if (/^\d*</.test(t[j])) {
+        if (!/^\d*<</.test(t[j])) stdinRedirect = true;
+        if (/^\d*<+$/.test(t[j])) j++;
+        continue;
       }
+      if (/^\d*>/.test(t[j]) || /^&>/.test(t[j])) {
+        if (/^(\d*>+|&>+)$/.test(t[j])) j++;
+        continue;
+      }
+      if (plain == null && !/^[-+]/.test(t[j])) plain = j;
     }
-    if (afterPipe) return { opaque: `a pipe into a shell (${raw})` };
+    if (afterPipe || stdinRedirect || (plain != null && STDIN_PATH.test(t[plain])))
+      return { opaque: `a pipe into a shell (${raw}${plain != null ? ' ' + t[plain] : ''})` };
+    if (plain != null) return scriptFile(`${raw} runs the script file ${t[plain]}`, t[plain]);
     return null;
   }
   // `source` of a file known only at run time (a process substitution `<(…)`, a variable): the reading cannot see the
@@ -905,6 +934,10 @@ function readCommands(command, depth, escapes, ps = false, rc = {}) {
     let inner = innerCommand(t, i0, seg.afterPipe);
     if (inner && inner.text != null) {
       nested(inner.text);
+      // pg3 fix round 2: a script or stdin path before the here-string or -c text (`bash a.sh <<< '…'`) stays
+      // unread too, under the same written-on-the-line rule as below.
+      const a = inner.also;
+      if (a && (a.script == null || scriptWrittenHere(root, a.script))) out.unsure.push(a.opaque);
       continue;
     }
     // pg3 fix round 1 (H4): a script file is opaque only when the line itself writes it (its name appears again, as in

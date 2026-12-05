@@ -673,9 +673,14 @@ const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(
  * quote is kept (it may run something).
  */
 function withoutMessages(command) {
+  // Fix round 2: only inside a git call that starts a segment (line start, or after ; & | ( or a newline) with a
+  // subcommand that takes a message or pattern, up to the next separator. Another program's argv (`node - -m '…'`,
+  // `bash a.sh --message "…"`) keeps its text: it may be run.
   return String(command).replace(
-    /(\s(?:-a?m|--message|--grep)(?:=|\s+))("[^"$`]*"|'[^']*'|[^\s'"$`;&|<>()]+)(?=\s|$|[;&|)])/g,
-    '$1MSG',
+    /(^|[;&|(\n]\s*)(git\s+(?:commit|log|tag|notes|merge|shortlog|revert|stash)\b[^;&|\n]*)/g,
+    (all, lead, call) =>
+      lead +
+      call.replace(/(\s(?:-a?m|--message|--grep)(?:=|\s+))("[^"$`]*"|'[^']*'|[^\s'"$`;&|<>()]+)(?=\s|$|[;&|)])/g, '$1MSG'),
   );
 }
 
