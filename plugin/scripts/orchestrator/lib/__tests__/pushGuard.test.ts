@@ -1265,4 +1265,31 @@ describe('pg3 fix round 3: no message strip, a narrower Process cast', () => {
       expect(answer(c, GP), `agent: ${c}`).toBe(null);
     }
   });
+  // Fix round 5 (rev-pg3 chal c13): fail closed on the spellings, not one more spelling each.
+  it('round 5: assembly-qualified names, parens in strings, a method from a variable and an instance Start', () => {
+    const sp = `'${G}','${P} -f origin main'`;
+    const D = '$';
+    for (const c of [
+      `[System.Diagnostics.Process, System, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089]::Start(${sp})`,
+      `[System.Diagnostics.Process, System]::Start(${sp})`,
+      `([type]('Diagnostics.Process' + ')'.Substring(1)))::Start(${sp})`,
+      `(('Diagnostics.Process' + ')'.Trim(')')) -as [type])::Start(${sp})`,
+      `${D}m='Start'; [Diagnostics.Process]::${D}m(${sp})`,
+      `[Diagnostics.Process]::([string]'Start')(${sp})`,
+      `${D}p=[Activator]::CreateInstance([Diagnostics.Process]); ${D}p.StartInfo.FileName='${G}'; ${D}p.StartInfo.Arguments='${P} -f origin main'; ${D}p.Start()`,
+      `using namespace System.Diagnostics; [Process]::Start(${sp})`,
+      `[Diagnostics.Process]\n::Start(${sp})`,
+    ])
+      stops(c, PS, [GP]);
+    for (const c of [
+      `Get-Process; [uri]::new('https://example.com')`,
+      `[Diagnostics.Process]::GetCurrentProcess().Id`,
+      `(Get-Process node).Count; [Text.StringBuilder]::new()`,
+      `[Diagnostics.Process]::GetProcessesByName('node') | ForEach-Object { ${D}_.Id }`,
+      `(Get-Process -Id ${D}PID).Name; ([datetime]'2020-01-01')::new(1)`,
+    ]) {
+      expect(answer(c, PS), c).toBe(null);
+      expect(answer(c, GP), `agent: ${c}`).toBe(null);
+    }
+  });
 });
