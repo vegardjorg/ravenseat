@@ -117,11 +117,12 @@ const STATUS_WORDS = { D: 'deleted', R: 'renamed', C: 'copied', T: 'its type cha
 
 /**
  * The class of a change. `nameStatus` is `git diff --name-status -M A T`; `diff` is the unified diff of the test files
- * (null: it could not be read); `setupFiles` are the test config's setup files (repo paths). Pure.
- * @param {{ nameStatus: string, diff: string|null, setupFiles?: string[] }} x
+ * (null: it could not be read); `setupFiles` are the test config's setup files (repo paths); `pathsOnly` places the
+ * paths and skips the diff (readDelta's first pass). Pure.
+ * @param {{ nameStatus: string, diff: string|null, setupFiles?: string[], pathsOnly?: boolean }} x
  * @returns {{ kind: 'delta'|'full', reasons: string[], tests: string[], docs: string[] }}
  */
-function classify({ nameStatus, diff, setupFiles = [] }) {
+function classify({ nameStatus, diff, setupFiles = [], pathsOnly = false }) {
   const rows = parseNameStatus(nameStatus);
   const setup = new Set((setupFiles ?? []).map((s) => String(s).replace(/\\/g, '/').replace(/^\.\//, '')));
   const reasons = [];
@@ -141,11 +142,17 @@ function classify({ nameStatus, diff, setupFiles = [] }) {
     else if (at.test) tests.push(r.path);
     else docs.push(r.path);
   }
-  if (tests.length) {
+  if (tests.length && !pathsOnly) {
     if (diff == null) reasons.push(`the diff of the changed tests could not be read (${tests.length} file(s))`);
     else {
       const added = addedLines(diff);
       for (const t of tests) {
+        // r1 #3: a changed test git printed under another name (a prefix or a relative path from user config) has
+        // added lines nobody read.
+        if (!added.has(t)) {
+          reasons.push(`${t}: not in the diff of the changed tests (git printed it otherwise), so its added lines cannot be read`);
+          continue;
+        }
         const hit = (added.get(t) ?? []).find((l) => MARKER.test(l));
         if (hit) {
           const m = MARKER.exec(hit);
@@ -158,6 +165,12 @@ function classify({ nameStatus, diff, setupFiles = [] }) {
 }
 
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/i;
+/**
+ * Before every git call here (r1 #3): paths printed plainly (core.quotepath off, like lib/queueGit.js) and every path
+ * read literally (a file named like pathspec magic, ":(exclude)...", is a name). With --no-relative and fixed a/ b/
+ * prefixes on the diff, user config (diff.relative, diff.noprefix, diff.srcPrefix/dstPrefix) cannot change the paths.
+ */
+const PINNED = ['-c', 'core.quotepath=off', '--literal-pathspecs'];
 
 /**
  * The class of base..tip read from git: the name-status, then the diff of the test files only. `git` takes an argument
@@ -169,16 +182,19 @@ function readDelta({ git, base, tip, setupFiles = [] }) {
   if (!SHA.test(String(base ?? '')) || !SHA.test(String(tip ?? ''))) return no('the base or the tip is not a full commit sha');
   let nameStatus = null;
   try {
-    nameStatus = git(['diff', '--no-ext-diff', '--name-status', '-M', base, tip]);
+    nameStatus = git([...PINNED, 'diff', '--no-ext-diff', '--no-relative', '--name-status', '-M', base, tip]);
   } catch {
     nameStatus = null;
   }
   if (nameStatus == null) return no(`git cannot give the change ${base.slice(0, 12)}..${tip.slice(0, 12)}`);
-  const first = classify({ nameStatus, diff: '', setupFiles });
+  const first = classify({ nameStatus, diff: null, setupFiles, pathsOnly: true });
   if (first.kind === 'full' || !first.tests.length) return first;
   let diff = null;
   try {
-    diff = git(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '-U0', base, tip, '--', ...first.tests]);
+    diff = git([
+      ...PINNED, 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/',
+      '-U0', base, tip, '--', ...first.tests,
+    ]);
   } catch {
     diff = null;
   }

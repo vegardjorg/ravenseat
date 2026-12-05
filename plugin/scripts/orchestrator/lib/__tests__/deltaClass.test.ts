@@ -23,7 +23,7 @@ describe('delta: tests and docs only', () => {
   it('added or modified tests and docs are delta, with the lists', () => {
     const c = DC.classify({
       nameStatus: ns(`M\t${T}`, 'A\tscripts/__tests__/bar.test.mjs', 'M\tREADME.md', 'M\tplugin/docs/queue.md', 'A\tsrc/x.test.tsx'),
-      diff: diffOf(T, ["it('works', () => {});"]),
+      diff: [T, 'scripts/__tests__/bar.test.mjs', 'src/x.test.tsx'].map((f) => diffOf(f, ["it('works', () => {});"])).join(''),
     });
     expect(c.kind).toBe('delta');
     expect(c.reasons).toEqual([]);
@@ -132,6 +132,27 @@ describe('readDelta: the change from git, never from a report', () => {
     expect(c.kind).toBe('delta');
     expect(calls[0]).toEqual(expect.arrayContaining(['diff', '--name-status', A, B]));
     expect(calls[1]).toEqual(expect.arrayContaining(['--no-ext-diff', '--no-textconv', A, B, '--', T]));
+  });
+  it('pins what user config could change: prefixes, relative paths, path quoting and pathspec magic (r1 #3)', () => {
+    const calls: string[][] = [];
+    const git = (args: string[]) => {
+      calls.push(args);
+      if (args.includes('--name-status')) return ns(`M\t${T}`);
+      return diffOf(T, ['ok();']);
+    };
+    expect(DC.readDelta({ git, base: A, tip: B }).kind).toBe('delta');
+    for (const c of calls) {
+      expect(c.slice(0, 3), c.join(' ')).toEqual(['-c', 'core.quotepath=off', '--literal-pathspecs']);
+      expect(c, c.join(' ')).toEqual(expect.arrayContaining(['--no-relative']));
+    }
+    expect(calls[1]).toEqual(expect.arrayContaining(['--src-prefix=a/', '--dst-prefix=b/']));
+  });
+  it('full when a changed test has no header in the diff (a prefix or path git printed otherwise)', () => {
+    const other = 'lib/__tests__/other.test.ts';
+    const git = (args: string[]) => (args.includes('--name-status') ? ns(`M\t${T}`, `M\t${other}`) : diffOf(other, ['ok();']));
+    const c = DC.readDelta({ git, base: A, tip: B });
+    expect(c.kind).toBe('full');
+    expect(c.reasons.join(';')).toMatch(/foo\.test\.ts.*not in the diff/);
   });
   it('full when git cannot answer or the refs are not full shas', () => {
     expect(DC.readDelta({ git: () => null, base: A, tip: B }).kind).toBe('full');
