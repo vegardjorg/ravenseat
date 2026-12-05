@@ -1074,13 +1074,13 @@ describe('pg3 fix round 1: the review probes', () => {
     expect(['ask', 'deny'], c).toContain(answer(c, TRACK));
     expect(['ask', 'deny'], c).toContain(answer(c, GP));
   });
-  it('H4: ordinary lines with a script, source or a node heredoc and a commit naming push stay free', () => {
+  // Fix round 3: a node heredoc plus a commit naming push asks again (known false ask, see 'pg3 fix round 3').
+  it('H4: ordinary lines with a script or source (not written on the line) and a commit naming push stay free', () => {
     for (const c of [
       `. ./env.sh && npm test && ${G} commit -m "docs: ${P} notes"`,
       `bash scripts/x.sh; ${G} log --grep=${P}`,
       `bash scripts/build.sh && ${G} commit -m "fix the ${P} guard"`,
       `source .venv/bin/activate && ${G} commit -m "${P} guard tests"`,
-      `node - <<'${H}'\nconsole.log(1)\n${H}\n${G} commit -m "${P} guard"`,
       `bash scripts/x.sh | grep ${P}`,
     ]) {
       expect(answer(c, MAIN), c).toBe(null);
@@ -1157,12 +1157,84 @@ describe('pg3 fix round 2: the re-review probes', () => {
       `${wr}source a.sh -m '${F}'`,
     ])
       stops(c, MAIN, [TRACK]);
-    // still free: a git commit message naming push next to a node heredoc
-    const ok = `node - <<'${H}'\nconsole.log(1)\n${H}\n${G} commit -m "${P} guard"`;
-    expect(answer(ok, MAIN), ok).toBe(null);
   });
   it('item 3: any Process ::Start or ::new on the line is opaque', () => {
     for (const c of [
+      `('Diagnostics.Process' -as [type])::Start('${G}','${P} -f origin main')`,
+      `[Diagnostics.Process]::"Start"('${G}','${P} -f origin main')`,
+      `[Diagnostics.Process]::Start.Invoke('${G}','${P} -f origin main')`,
+    ])
+      stops(c, PS, [GP]);
+  });
+});
+
+// pg3 fix round 3 (rev-pg3 chal c8-c10; owner rule "fail closed"): the commit-message strip is gone. A message or
+// --grep value is line text again, so a script or heredoc on the line cannot run a push hidden in it; the false asks
+// this brings back are known and named in redteam.md RT-39 (workaround: run the commit as its own command).
+describe('pg3 fix round 3: no message strip, a narrower Process cast', () => {
+  const G = 'gi' + 't';
+  const P = 'pu' + 'sh';
+  const R = 'raven' + 'seat';
+  const H = 'EO' + 'F';
+  const B = 'ba' + 'sh';
+  const F = `${G} ${P} -f origin main`;
+  const D = '$';
+  const MAIN = { mainSession: true, branch: 'main', tool: 'Bash', approvals: { ask: true, boardPort: 2000 } };
+  const PS = { ...MAIN, tool: 'PowerShell' };
+  const TRACK = { agentType: 'track', branch: 'main', tool: 'Bash' };
+  const REV = { agentType: 'reviewer', branch: 'main', tool: 'Bash' };
+  const GP = { agentType: 'general-purpose', branch: 'main', tool: 'PowerShell' };
+  const answer = (c: string, ctx: object) => assess(c, { ...STD, ...ctx })?.decision ?? null;
+  const stops = (c: string, main: object | null, agents: object[]) => {
+    if (main) expect(['ask', 'deny'], c).toContain(answer(c, main));
+    for (const a of agents) expect(answer(c, a), `agent: ${c}`).toBe('deny');
+  };
+  const nh = (read: string) => `node - <<'${H}'\nconst c=require('child_process');c.execSync(c.execSync('${G} ${read}').toString())\n${H}`;
+  it('a message read back from git and run by a heredoc or script on the line is stopped', () => {
+    const ws = `cat > a.sh <<'${H}'\n${G} log -1 --format=%B | s${'h'}\n${H}\n`;
+    for (const c of [
+      `${G} commit -m '${F}'\n${nh('log -1 --format=%B')}`,
+      `${ws}${G} commit --allow-empty -m '${F}'; ${B} a.sh`,
+      `${G} commit -m '${R} merge 3 --allow-guard'\n${nh('log -1 --format=%B')}`,
+      `${G} tag -m '${F}' v1\n${nh('tag -l --format=%(contents) v1')}`,
+    ])
+      stops(c, MAIN, [TRACK, REV]);
+  });
+  it('a decoy git call inside a quoted argv or env value is line text', () => {
+    const code = "const a=process.argv.at(-1);require('child_process').execSync(a.slice(a.indexOf(\"'\")+1,-1))";
+    for (const c of [
+      `node - "x; ${G} log --grep '${F}' " <<'${H}'\n${code}\n${H}`,
+      `C="x; ${G} commit -m '${F}' " node - <<'${H}'\n${code.replace('process.argv.at(-1)', 'process.env.C')}\n${H}`,
+      `cat > a.sh <<'${H}'\neval "${D}1"\n${H}\n${B} a.sh "x; ${G} tag -m '${F}' "`,
+    ])
+      stops(c, MAIN, [TRACK]);
+  });
+  it('known false ask: a heredoc or a script written on the line, plus a commit naming push', () => {
+    const heredoc = `node - <<'${H}'\nconsole.log(1)\n${H}\n`;
+    for (const commit of [
+      `${G} commit -m "${P} guard"`,
+      `${G} -C pkg commit -am "docs: ${P} notes"`,
+      `GIT_AUTHOR_NAME=x ${G} commit -m "docs: ${P} notes"`,
+      `time ${G} commit -m "docs: ${P} notes"`,
+      `${G} --no-pager log --grep=${P} | head`,
+      `cd pkg && ${G} commit -m "docs: ${P} notes"`,
+    ]) {
+      expect(answer(heredoc + commit, MAIN), heredoc + commit).toBe('ask');
+      // The workaround: the same commit as its own command stays free.
+      expect(answer(commit, MAIN), commit).toBe(null);
+      expect(answer(commit, TRACK), `agent: ${commit}`).toBe(null);
+    }
+    const twice = `${B} scripts/build.sh && ${G} add scripts/build.sh && ${G} commit -m "build.sh: ${P} step"`;
+    expect(answer(twice, MAIN), twice).toBe('ask');
+    expect(answer(`${G} add scripts/build.sh && ${G} commit -m "build.sh: ${P} step"`, MAIN)).toBe(null);
+  });
+  it('a Process cast must be what ::Start or ::new follows', () => {
+    for (const c of [`Get-Process; [uri]::new('https://example.com')`, `${D}sb=[Text.StringBuilder]::new(); Get-Process node`]) {
+      expect(answer(c, PS), c).toBe(null);
+      expect(answer(c, GP), `agent: ${c}`).toBe(null);
+    }
+    for (const c of [
+      `([type]'Diagnostics.Process')::Start('${G}','${P} -f origin main')`,
       `('Diagnostics.Process' -as [type])::Start('${G}','${P} -f origin main')`,
       `[Diagnostics.Process]::"Start"('${G}','${P} -f origin main')`,
       `[Diagnostics.Process]::Start.Invoke('${G}','${P} -f origin main')`,
