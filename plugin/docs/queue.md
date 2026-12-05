@@ -639,9 +639,10 @@ A project with no gates or no CI config still runs. You are told, and you decide
   still show the fact on one quiet line. `push.controlsWarning: false` turns the question off for everyone.
 - **At `ravenseat receive`:** with no quick gates and no done command it says `NO CHECKS RAN`. On a K task it also prepares the
   light review (`reviewer-light`) until real tests have run: it stays on unless a CI config exists, gates.quick has a
-  command that checks something (not only no-ops such as `true` or `echo`; gates.full alone does not count), and this
-  delivery's quick gate ran green with a positive test count (`tests_seen`, read from vitest, jest, mocha, pytest,
-  unittest, cargo, rspec or go output). A lint-only gate, an unrecognised runner, 0 tests or a red gate keep it on.
+  command that checks something (not only no-ops such as `true` or `echo`, judged with the package.json at the
+  delivered tip; gates.full alone does not count), and this delivery's quick gate ran green with a positive test count
+  (`tests_seen`, read from vitest, jest, mocha, pytest, unittest, cargo, rspec, go, `node --test` or AVA output; a no-op
+  command's output never counts). A lint-only gate, an unrecognised runner, 0 tests or a red gate keep it on.
   One line says why it was added or skipped. `ravenseat helpers off reviewer-light` turns the review off, the warning stays.
 - **At `ravenseat merge`:** the task gets a verification status, shown in the output, on the card and in the detail panel.
 

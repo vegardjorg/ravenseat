@@ -63,7 +63,8 @@ The letters come from the project Ravenseat was built in: K for ordinary code, U
 *utredning*), D for database. A K task is checked by your own gates. With no gates or no CI config set up, or until
 the delivery's quick gate has run real tests green (a positive test count, not only a linter or `true`), a light
 review agent (`reviewer-light`) looks at it for plain misses, secrets, access and injection, and `ravenseat receive`, `ravenseat merge`
-and the push guard say what is missing. A review is not a check: such a task shows as audited, never verified, and
+and the push guard say what is missing. A review is not a check: with no check that passed, such a task shows as audited, not
+verified (a quick gate that passed still makes it verified today, even one that checks nothing: a known gap), and
 `/ravenseat:setup` adds real checks. `ravenseat helpers off reviewer-light` turns the review off, and `ravenseat helpers` shows what it has
 cost.
 
