@@ -324,7 +324,26 @@ const HEREDOC_INTO = /(?:^|[^<])<<-?(?!<)\s*(?:\\|['"])?[A-Za-z_]/;
 // Fix round 2: also `::"Start"`, `::Start.Invoke` and `('Diagnostics.Process' -as [type])::Start(`. Fix round 3: the
 // Process name must close the bracket, cast or `-as [type]` expression the `::` follows, so `Get-Process;
 // [uri]::new(…)` is no process start. A type name built from parts (`'Pro'+'cess'`) is not seen (Residual risk).
-const PROCESS_CAST = /process['"]?\s*(?:\]|(?:-as\s*\[type\]\s*)?\))\s*::\s*['"]?(start|new)\b/i;
+// Fix round 4: inline comments `<#…#>` are dropped first; `[…Process]` may sit in parens (`([Diagnostics.Process])::`);
+// and for `)::Start` / `)::new` the whole parenthesized expression the call follows is searched for "process"
+// (`([type]::GetType('System.Diagnostics.Process'))::Start(`, `(… -as [System.Type])::Start(`).
+const PROCESS_CAST = {
+  test(text) {
+    const s = String(text).replace(/<#[\s\S]*?#>/g, ' ');
+    if (/process['"]?\s*\]\s*\)?\s*::\s*['"]?(start|new)\b/i.test(s)) return true;
+    for (const m of s.matchAll(/\)\s*::\s*['"]?(start|new)\b/gi)) {
+      let depth = 0;
+      for (let k = m.index; k >= 0; k--) {
+        if (s[k] === ')') depth++;
+        else if (s[k] === '(' && --depth === 0) {
+          if (/process/i.test(s.slice(k, m.index))) return true;
+          break;
+        }
+      }
+    }
+    return false;
+  },
+};
 /**
  * pg3 fix round 1 (H2): paths that are the shell's stdin, so `bash /dev/stdin` after a pipe runs the pipe's text. Fix
  * round 2: any path under /dev/ or /proc/ counts (`//dev/stdin`, `/dev/./stdin`, `/proc/thread-self/fd/0`), fail closed.
