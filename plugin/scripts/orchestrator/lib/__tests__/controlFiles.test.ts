@@ -151,6 +151,37 @@ describe('controlShellReason: a shell line that writes a control file', () => {
       expect(CF.controlShellReason(c, ctx)?.rule, c).toBe('control-file');
   });
 
+  // fr678 fix round 1 (review M2, M3, L1): forms the read list let through, built at run time.
+  const md1 = fw(m('CLAUDE.md'));
+  const w1 = ['co', 'py'].join('');
+  const cp1 = w1.slice(0, 1) + 'p';
+  const DL = String.fromCharCode(36);
+  const SQ = String.fromCharCode(39);
+  it('fix round 1 item 3: git takes only an allow-list of options (no abbreviation of --open-files-in-pager or --output)', () => {
+    for (const c of [
+      `git grep --open=${w1} x -- ${md1}`,
+      `git grep --op ${w1} -- ${md1}`,
+      `git grep --open-files=${w1} x -- ${md1}`,
+      `git diff --out=${md1} ${w1}`,
+      `git log --outp=${md1} ${w1}`,
+      `git log --ext-diff -p ${w1} -- ${md1}`,
+    ])
+      expect(CF.controlShellReason(c, ctx)?.rule, c).toBe('control-file');
+    for (const c of [`git log --oneline -5 --grep=${w1} -- ${md1}`, `git grep -n -i ${w1} -- ${md1}`, `git show HEAD~1 --stat -- ${md1}`])
+      expect(CF.controlShellReason(c, ctx), c).toBeNull();
+  });
+  it('fix round 1 item 4: test -v and printf -v (bash runs an array subscript) are no plain read', () => {
+    const sub = `${SQ}a[${DL}(${cp1} x ${md1})]${SQ}`;
+    for (const c of [`test -v ${sub}`, `printf -v ${sub} x`, `printf x ${md1} ${w1}`, `test -f ${md1} ${w1}`])
+      expect(CF.controlShellReason(c, ctx)?.rule, c).toBe('control-file');
+  });
+  it('fix round 1 item 5: sort --out= (an abbreviation) and uniq - <file> (an output operand) write', () => {
+    for (const c of [`sort --out=${md1} ${w1}.txt`, `sort --o ${md1} ${w1}.txt`, `uniq - ${md1} ${w1}`, `uniq -c ${w1}.txt ${md1}`, `sort -T /tmp ${w1}.txt ${md1}`])
+      expect(CF.controlShellReason(c, ctx)?.rule, c).toBe('control-file');
+    for (const c of [`sort -n ${md1} | uniq -c`, `uniq -c ${md1}`, `sort -k 2,2n ${md1} ${w1}.txt`])
+      expect(CF.controlShellReason(c, ctx), c).toBeNull();
+  });
+
   // FR-6: a deny of a shell line names the way out (the guard cannot read a heredoc or inline code).
   it('every shell deny reason names the way out', () => {
     const md = fw(m('CLAUDE.md'));

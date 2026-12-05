@@ -183,28 +183,86 @@ function pathWords(form) {
 // (-C writes), and any read with an option that writes or runs a program (below). Anything the reading cannot follow (a
 // loop, a substitution as the command word, inline code) is no read here, so the old test stands (fail closed). No
 // setting: it only stops a false deny of a line that writes nothing (controlFiles.guard still switches the rule).
+// fr678 fix round 1 (review M3): test and printf left out, `test -v 'a[$(…)]'` and `printf -v 'a[$(…)]'` run the
+// substitution in bash 5.2.
 const READ_WORDS = new Set([
-  'wc', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'sort', 'uniq', 'cut', 'tr', 'echo', 'printf',
-  'basename', 'dirname', 'stat', 'diff', 'test', 'true', 'get-content', 'select-string', 'measure-object', 'select-object',
+  'wc', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'sort', 'uniq', 'cut', 'tr', 'echo',
+  'basename', 'dirname', 'stat', 'diff', 'true', 'get-content', 'select-string', 'measure-object', 'select-object',
 ]);
 const READ_GIT = new Set(['show', 'log', 'diff', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'shortlog', 'cat-file']);
+// fr678 fix round 1 (review M2, L1): git, sort and uniq take abbreviated long options (`--open=` is
+// --open-files-in-pager, `--out=` is --output) and options that write or run a program, so they take an ALLOW-list:
+// these long names exactly (an abbreviation is not one of them), and short options of known letters. Anything else
+// is no plain read, and the write-word test stands.
+const GIT_LONG = new Set([
+  // log, show, shortlog, diff
+  'oneline', 'stat', 'shortstat', 'numstat', 'name-only', 'name-status', 'format', 'pretty', 'grep', 'author', 'committer',
+  'since', 'until', 'after', 'before', 'all', 'max-count', 'skip', 'follow', 'patch', 'no-patch', 'graph', 'decorate',
+  'no-decorate', 'abbrev-commit', 'abbrev', 'reverse', 'first-parent', 'merges', 'no-merges', 'date', 'relative-date',
+  'summary', 'invert-grep', 'all-match', 'regexp-ignore-case', 'extended-regexp', 'fixed-strings', 'perl-regexp',
+  'diff-filter', 'unified', 'word-diff', 'color', 'no-color', 'ignore-all-space', 'ignore-space-change',
+  'ignore-blank-lines', 'function-context', 'find-renames', 'no-renames', 'cached', 'staged', 'check', 'quiet',
+  'exit-code', 'numbered', 'email', 'no-ext-diff', 'no-textconv',
+  // status, ls-files
+  'short', 'porcelain', 'branch', 'untracked-files', 'ignored', 'long', 'others', 'exclude-standard', 'deleted', 'modified',
+  'stage', 'error-unmatch', 'full-name', 'directory',
+  // grep
+  'line-number', 'ignore-case', 'files-with-matches', 'files-without-match', 'count', 'word-regexp', 'invert-match',
+  'heading', 'break', 'untracked', 'only-matching', 'max-depth', 'show-function', 'context', 'after-context',
+  'before-context', 'null', 'column', 'and', 'or', 'not',
+  // rev-parse, blame
+  'show-toplevel', 'abbrev-ref', 'verify', 'git-dir', 'git-common-dir', 'is-inside-work-tree', 'symbolic-full-name',
+  'show-prefix', 'absolute-git-dir', 'line-porcelain', 'show-email',
+]);
+const SORT_LONG = new Set([
+  'numeric-sort', 'reverse', 'unique', 'ignore-case', 'human-numeric-sort', 'version-sort', 'general-numeric-sort',
+  'month-sort', 'dictionary-order', 'ignore-leading-blanks', 'stable', 'zero-terminated', 'key', 'field-separator',
+]);
+const UNIQ_LONG = new Set(['count', 'repeated', 'unique', 'ignore-case', 'zero-terminated', 'skip-fields', 'skip-chars', 'check-chars', 'all-repeated', 'group']);
+
+/** The options of `args` against an allow-list; false at the first one not on it. Words after `--` are operands. */
+function optionsAllowed(args, { long, short }) {
+  for (const x of args) {
+    if (x === '--') return true;
+    if (x.startsWith('--')) {
+      if (!long.has(x.slice(2).split('=')[0].toLowerCase())) return false;
+    } else if (x.startsWith('-') && x !== '-' && !short.test(x)) return false;
+  }
+  return true;
+}
+
+/** How many operands uniq gets (`-` counts: uniq <in> <out> writes <out>); -f, -s and -w alone take the next word. */
+function uniqOperands(args) {
+  let n = 0;
+  for (let i = 0; i < args.length; i++) {
+    const x = args[i];
+    if (x === '--') return n + args.length - i - 1;
+    if (/^-[cdDiuz]*[fsw]$/.test(x)) i++;
+    else if (x === '-' || !x.startsWith('-')) n++;
+  }
+  return n;
+}
 
 /** One command of lib/shellCommands.js commandList that provably only reads (FR-8). */
 function readCommand(c) {
   if (c.opaque || c.built) return false;
   const args = c.t.slice(c.i0 + 1).map(String);
-  // An output file (git diff --output=, sort --output) or a program run per file (rg --pre, git grep -O).
-  if (args.some((x) => /^--(output|pre|open-files-in-pager)\b/i.test(x))) return false;
   const g = SC.gitInvocation(c.t, c.i0);
   if (g) {
-    // A -c or --config-env before the subcommand can set a pager or a diff program; git grep -O<pager> runs one.
+    // A -c or --config-env before the subcommand can set a pager or a diff program.
     if (g.aliasFromEnv || g.shell || !READ_GIT.has(String(g.sub).toLowerCase())) return false;
-    return !args.some((x) => /^(-c|--config-env)/.test(x) || /^-O/.test(x));
+    if (args.some((x) => /^(-c|--config-env)/.test(x))) return false;
+    // Short options: letters and digits (-n5, -U3, -p), never -O (git grep's pager, git diff's order file).
+    return optionsAllowed(g.args.map(String), { long: GIT_LONG, short: /^-[A-NP-Za-z0-9]+$/ });
   }
   const word = String(SC.commandWord(c.t[c.i0]) ?? '').toLowerCase();
   if (!READ_WORDS.has(word)) return false;
-  if (word === 'sort' && args.some((x) => /^-[a-z]*o/i.test(x))) return false; // sort -o <file> writes it
-  if (word === 'uniq' && args.filter((x) => !x.startsWith('-')).length > 1) return false; // uniq <in> <out> writes <out>
+  // rg runs a program per file with --pre (rg takes no abbreviation).
+  if (word === 'rg') return !args.some((x) => /^--pre(=|$)/i.test(x));
+  // sort: never -o/--output (writes), -T (temp files there), --compress-program (runs one).
+  if (word === 'sort') return optionsAllowed(args, { long: SORT_LONG, short: /^-(?:[bdfghiMnrRsuVz]+|[bdfghiMnrRsuVz]*[kt].*)$/ });
+  // uniq: one operand at most; -f, -s and -w take a number.
+  if (word === 'uniq') return optionsAllowed(args, { long: UNIQ_LONG, short: /^-[cdDiuz]*(?:[fsw]\d*)?$/ }) && uniqOperands(args) <= 1;
   return true;
 }
 

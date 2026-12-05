@@ -1165,7 +1165,8 @@ Write, Edit or NotebookEdit there is denied (the write guard), and so is a shell
 redirection, `cp`, `mv`, `sed -i`, `Set-Content`, `node -e` with `writeFileSync`, `cd <main> && ...`, `git -C <main>
 checkout ...`), and a `git config` or `git remote` write, which lands in the shared `.git/config`. Reading stays free:
 a line of plain reads (`wc`, `cat`, `grep`, `rg`, `git log` ...) is never denied for a write word in a file name or a
-pattern (`grep -rln copy CLAUDE.md`); a read with an option that writes (`sort -o`, `git diff --output=`) is no plain read.
+pattern (`grep -rln copy CLAUDE.md`). git, sort and uniq count as plain reads only with options from a fixed list (no
+abbreviations), so `sort -o`, `git diff --output=` or `git grep --open=` keep the write-word test.
 The agent's own worktree copies are its own branch: free here, and the protected paths stop them at `merge`. The main
 session is not affected. `"controlFiles": { "guard": false }` turns it off.
 
