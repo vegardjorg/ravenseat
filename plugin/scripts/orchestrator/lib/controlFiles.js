@@ -165,6 +165,45 @@ function pathWords(form) {
     .filter((w) => w && /[/\\.]/.test(w) && !/^-/.test(w) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(w));
 }
 
+// FR-8 (05.12): `wc -l plugin/CLAUDE.queue.md plugin/docs/install.md` and `grep -rln copy CLAUDE.md` were denied: the
+// write test reads the whole line, so a write word inside a file name or a pattern (install, copy, rename, git ... reset)
+// counted as a write. Reads were never meant to be blocked (the rule is "names one and writes", above). A line whose
+// every command is one of these reads skips the write-word test; a redirection to a control file is still denied before
+// it. Kept out on purpose: find, awk and sed (they can run a program or write), less and more (-o writes a log file), file
+// (-C writes), and any read with an option that writes or runs a program (below). Anything the reading cannot follow (a
+// loop, a substitution as the command word, inline code) is no read here, so the old test stands (fail closed). No
+// setting: it only stops a false deny of a line that writes nothing (controlFiles.guard still switches the rule).
+const READ_WORDS = new Set([
+  'wc', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'sort', 'uniq', 'cut', 'tr', 'echo', 'printf',
+  'basename', 'dirname', 'stat', 'diff', 'test', 'true', 'get-content', 'select-string', 'measure-object', 'select-object',
+]);
+const READ_GIT = new Set(['show', 'log', 'diff', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'shortlog', 'cat-file']);
+
+/** One command of lib/shellCommands.js commandList that provably only reads (FR-8). */
+function readCommand(c) {
+  if (c.opaque || c.built) return false;
+  const args = c.t.slice(c.i0 + 1).map(String);
+  // An output file (git diff --output=, sort --output) or a program run per file (rg --pre, git grep -O).
+  if (args.some((x) => /^--(output|pre|open-files-in-pager)\b/i.test(x))) return false;
+  const g = SC.gitInvocation(c.t, c.i0);
+  if (g) {
+    // A -c or --config-env before the subcommand can set a pager or a diff program; git grep -O<pager> runs one.
+    if (g.aliasFromEnv || g.shell || !READ_GIT.has(String(g.sub).toLowerCase())) return false;
+    return !args.some((x) => /^(-c|--config-env)/.test(x) || /^-O/.test(x));
+  }
+  const word = String(SC.commandWord(c.t[c.i0]) ?? '').toLowerCase();
+  if (!READ_WORDS.has(word)) return false;
+  if (word === 'sort' && args.some((x) => /^-[a-z]*o/i.test(x))) return false; // sort -o <file> writes it
+  if (word === 'uniq' && args.filter((x) => !x.startsWith('-')).length > 1) return false; // uniq <in> <out> writes <out>
+  return true;
+}
+
+/** Does every command of the line only read, with nothing the reading could not follow (FR-8)? */
+function onlyReads(command) {
+  const read = SC.commandList(command);
+  return read.commands.length > 0 && read.unsure.length === 0 && read.commands.every(readCommand);
+}
+
 const isAbsolute = (w, platform) => (platform === 'win32' ? /^[a-zA-Z]:[\\/]|^\\\\|^\/[a-zA-Z](\/|$)/.test(w) : w.startsWith('/'));
 
 /**
@@ -185,6 +224,7 @@ function controlShellReason(command, { cwd, mainTree, scriptsDir = null, configF
   const text = withVars(command, env).replace(/["'`]/g, ' ');
   const forms = platform === 'win32' ? [text] : [text, text.replace(/\\(.)/g, '$1')];
   const main = norm(mainTree, platform);
+  const readsOnly = onlyReads(command);
   for (const form of forms) {
     const words = pathWords(form);
     // The folders relative words are read from: the cwd, and any word on the line that is the main tree or one of
@@ -208,7 +248,7 @@ function controlShellReason(command, { cwd, mainTree, scriptsDir = null, configF
       const hit = kindOf(r[1]);
       if (hit) return { reason: `push-guard: ${denial(hit.kind, hit.name)}`, rule: 'control-file', kind: hit.kind };
     }
-    if (!WRITES.test(form)) continue;
+    if (!WRITES.test(form) || readsOnly) continue;
     for (const w of words) {
       const hit = kindOf(w);
       if (hit) return { reason: `push-guard: ${denial(hit.kind, hit.name)}`, rule: 'control-file', kind: hit.kind };

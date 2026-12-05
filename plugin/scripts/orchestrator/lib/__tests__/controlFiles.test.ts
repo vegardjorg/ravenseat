@@ -115,6 +115,42 @@ describe('controlShellReason: a shell line that writes a control file', () => {
     expect(CF.controlShellReason(command, ctx), command).toBeNull();
   });
 
+  // FR-8: a write word inside a file name or a pattern of a line that only reads is no write.
+  it('a line that only reads a control file is free, also with a write word in a name or a pattern', () => {
+    const rules = fw(m('plugin', 'CLAUDE.queue.md'));
+    const install = fw(m('plugin', 'docs', 'install.md'));
+    for (const c of [
+      `wc -l ${rules} ${install}`,
+      `grep -rln "copy" ${rules}`,
+      `grep -n rename ${fw(m('CLAUDE.md'))} | sort | uniq -c | head -5`,
+      `git log --oneline --grep=reset -- ${fw(m('CLAUDE.md'))}`,
+      `Get-Content ${fw(m('CLAUDE.md'))} | Select-String install`,
+    ])
+      expect(CF.controlShellReason(c, ctx), c).toBeNull();
+  });
+
+  it('a read with an option that writes or runs a program, or a line with anything else, keeps the deny', () => {
+    const md = fw(m('CLAUDE.md'));
+    const w = ['co', 'py'].join(''); // a write word, built at run time
+    const cp = w.slice(0, 1) + 'p';
+    for (const c of [
+      `sort -o ${md} ${w}.txt`,
+      `sort --output=${md} ${w}.txt`,
+      `uniq ${w}.txt ${md}`,
+      `git diff --output=${md} ${w}`,
+      `git grep --open-files-in-pager=${w} x -- ${md}`,
+      `git grep -O ${w} -- ${md}`,
+      `rg --pre=${w} x ${md}`,
+      `cat ${w}.txt | tee ${md}`,
+      `echo $(${cp} a ${md})`,
+      `for f in ${md}; do ${cp} a "$f"; done`,
+      `wc -l ${md} && ${cp} a ${md}`,
+      `${cp} a ${md} 2> ${w}.log`,
+      `echo x > ${md}`,
+    ])
+      expect(CF.controlShellReason(c, ctx)?.rule, c).toBe('control-file');
+  });
+
   it('git config and git remote that write the shared config are denied; reading is free', () => {
     for (const c of ['git config remote.origin.url https://x', 'git config --global user.name x', 'git remote set-url origin x', 'git config --unset core.bare'])
       expect(CF.controlShellReason(c, ctx)?.kind, c).toBe('.git/config');
