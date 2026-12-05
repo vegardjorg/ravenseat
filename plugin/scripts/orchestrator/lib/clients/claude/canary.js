@@ -24,7 +24,8 @@
 // compareVersions(a, b)  numeric compare of dotted versions (-1, 0, 1)
 //
 // What gives no noise on purpose: QUIET_TYPES, the row types the adapter reads as 'unknown' because the queue has no
-// use for them (the 2.1.317 request rows, the file history snapshot, the session summary). Content never leaves this
+// use for them (the 2.1.317 request rows, the file history snapshot, the session summary, the 2.1.332+ session
+// metadata rows). Content never leaves this
 // file: only type names, counts, statuses and codes that match CODE (a short lowercase identifier).
 //
 // Pure apart from readFile, which reads through ./transcript.js. Used through the adapter (clientFor().canary) by
@@ -35,24 +36,63 @@
 const E = require('./entries.js');
 
 /** The newest Claude Code version the fixtures (./fixtures/formats) hold; the test keeps the two in step. */
-const COVERED_VERSION = '2.1.317';
+const COVERED_VERSION = '2.1.337';
 
 /**
  * Row types the adapter reads as 'unknown' on purpose (the queue reads nothing in them), so they never count:
  *   api-request, api-request-blob, api-request-shape  the request rows of 2.1.317+ (fixture 2.1.317.jsonl, confirmed names)
  *   file-history-snapshot                             the edit snapshot (fixture pre-2.1.317.jsonl, confirmed name)
  *   summary                                           the session summary row of older versions (assumed, not in a fixture)
+ * The session metadata rows of 2.1.332 to 2.1.337 (GitHub #4; fixture 2.1.337.jsonl, keys and types seen in real
+ * 2.1.337 transcripts on 2026-12-05; none has a usage, token or cost field):
+ *   mode, permission-mode, atis-latch       one setting of the session (a short string)
+ *   session-owner, bridge-session           the account and remote bridge ids
+ *   api-request-route                       which provider and credential kind a request went through
+ *   last-prompt, ai-title, tools-used       the last prompt, the generated title, the tool names used
+ *   data-flow-records, data-flow-incomplete the data flow log (response and tool ids, codes)
+ *   file-history-delta                      one file backup step (the delta form of file-history-snapshot)
+ *   queue-operation, derived-from, relocated  a queued prompt, the session a fork came from, a moved working folder
  * A type that turns out to be harmless in real transcripts goes here, with where it was seen.
  */
-const QUIET_TYPES = Object.freeze(['api-request', 'api-request-blob', 'api-request-shape', 'file-history-snapshot', 'summary']);
+const QUIET_TYPES = Object.freeze([
+  'api-request',
+  'api-request-blob',
+  'api-request-shape',
+  'file-history-snapshot',
+  'summary',
+  'mode',
+  'permission-mode',
+  'atis-latch',
+  'session-owner',
+  'bridge-session',
+  'api-request-route',
+  'last-prompt',
+  'ai-title',
+  'tools-used',
+  'data-flow-records',
+  'data-flow-incomplete',
+  'file-history-delta',
+  'queue-operation',
+  'derived-from',
+  'relocated',
+]);
 
 /**
  * Row types that are still named (the queue does not read them) but carry no cost: session metadata, never a turn or
  * its usage, so the cost and limit figures are not counted short by them (IN-2: they made the canary WARN on day one).
  *   custom-title  the title a user gives the session; agent-name  the name of the agent the session runs as
+ *   pr-link       the pull request linked to the session (2.1.332+, GitHub #4): assumed from the name, not seen in a
+ *                 transcript here, so it stays named instead of quiet until its shape is confirmed
+ *   attachment    context Claude Code adds to a turn (2.1.332+): its queued_command form carries a background task's
+ *                 usage summary, which the queue already counts from that subagent's own transcript (would double count)
+ *   cost-state    a session total (totalCostUSD, modelUsage per model, 2.1.337): the queue counts cost from each
+ *                 assistant turn's usage, so reading this total would double count. ASSUMED, not checked: the total
+ *                 may also hold side calls no turn row shows (titles, compaction, the classifier), which the queue
+ *                 then counts short; kept cost-free so it never WARNs, until a comparison against real data says
+ *                 otherwise
  * lib/clientCanary.js shows them as INFO instead of WARN, and the Checks card leaves them out.
  */
-const COST_FREE_TYPES = Object.freeze(['custom-title', 'agent-name']);
+const COST_FREE_TYPES = Object.freeze(['custom-title', 'agent-name', 'pr-link', 'attachment', 'cost-state']);
 
 /** Is the only signal row types that carry no cost? (No turns without usage, no unknown API errors.) */
 function costFreeOnly(s) {

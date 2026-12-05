@@ -20,6 +20,7 @@ import path from 'node:path';
 const C = require('../clients/index.js').clientFor();
 const K = C.canary as any;
 const TR = C.transcripts as any;
+const CC = require('../clientCanary.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 
 const DIR = path.join(__dirname, '..', 'clients', 'claude', 'fixtures', 'formats');
@@ -90,7 +91,7 @@ describe('a changed format gives findings, without content', () => {
     expect(s.newer).toBe(true);
     // A newer version alone is no signal: everything still reads as expected.
     expect(K.hasSignal(s)).toBe(false);
-    expect(K.news(s)).toEqual(['Claude Code 2.1.400 is newer than the formats the fixtures cover (2.1.317)']);
+    expect(K.news(s)).toEqual(['Claude Code 2.1.400 is newer than the formats the fixtures cover (2.1.337)']);
   });
 
   it('new row types, a turn without usage and an API error of another kind are counted', () => {
@@ -108,7 +109,7 @@ describe('a changed format gives findings, without content', () => {
       { form: 'system', code: 'server_busy', status: null, count: 1 },
     ]);
     expect(K.news(s)).toEqual([
-      'Claude Code 2.1.400 is newer than the formats the fixtures cover (2.1.317)',
+      'Claude Code 2.1.400 is newer than the formats the fixtures cover (2.1.337)',
       'row types Ravenseat does not know: brand-new-row (2), <other> (1), <not an object> (1)',
       '1 assistant turn(s) without token usage',
       'API errors of an unknown kind: <other> 500 (1), server_busy (1)',
@@ -142,6 +143,29 @@ describe('a changed format gives findings, without content', () => {
 
   it('a row type that is unknown on purpose gives no finding', () => {
     for (const type of K.QUIET_TYPES) expect(K.hasSignal(K.summarize([{ type, version: '2.1.317' }])), type).toBe(false);
+  });
+
+  // GitHub #4: Claude Code 2.1.332 to 2.1.337 write session metadata rows the queue reads nothing in. The ones seen in
+  // real 2.1.337 transcripts (keys and types only) are quiet and stand in the 2.1.337 fixture; pr-link was not seen and
+  // is only named (INFO); attachment and cost-state hold usage or cost summaries the queue already counts from each turn
+  // and each subagent's own transcript, so they are named (INFO) too, never a WARN or a card.
+  it('the 2.1.332-2.1.337 metadata rows: quiet when seen and cost-free, named (INFO) when unseen or a summary', () => {
+    const seen = ['last-prompt', 'mode', 'atis-latch', 'bridge-session', 'data-flow-records', 'permission-mode', 'session-owner',
+      'api-request-route', 'ai-title', 'tools-used', 'file-history-delta', 'queue-operation', 'derived-from', 'relocated',
+      'data-flow-incomplete'];
+    for (const type of seen) expect(K.QUIET_TYPES, type).toContain(type);
+    const fixture = new Set(rowsOf('2.1.337.jsonl').map((r) => r.type));
+    for (const type of seen) expect(fixture.has(type), `${type} in 2.1.337.jsonl`).toBe(true);
+    expect(K.COVERED_VERSION).toBe('2.1.337');
+    expect(K.costFreeOnly(K.summarize([{ type: 'pr-link', version: '2.1.337' }]))).toBe(true);
+    // A 2.1.337 tail with the fixture rows plus attachment and cost-state: no WARN, no Checks card, only the INFO row.
+    const tail = [...rowsOf('2.1.337.jsonl'), { type: 'attachment', sessionId: 's-337' }, { type: 'cost-state', sessionId: 's-337' }];
+    const s = K.summarize(tail);
+    expect(K.costFreeOnly(s)).toBe(true);
+    expect(CC.doctorRow(s).status).toBe('INFO');
+    expect(CC.facts(s).signal).toBe(false);
+    // With a row type that may carry cost as well it is still a WARN.
+    expect(CC.doctorRow(K.summarize([...tail, { type: 'brand-new-row' }])).status).toBe('WARN');
   });
 
   it('a synthetic API error turn without usage is no missing usage', () => {

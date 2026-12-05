@@ -129,7 +129,7 @@ names the file, so the owner can add it to the task.
 - Commit only on your own branch with `git commit -- <files>` (new files: `git add` first), in strict `&&` chains
   (Windows PowerShell 5.1 has no `&&` and the guard cannot read `if ($?)`: there, one command per call), after searching for
   conflict markers.
-- NEVER push, merge your branch into the base branch, deploy, run a dev server or open a preview.
+- NEVER push, merge your branch into the base branch, deploy, run a dev server, open a preview or post on GitHub.
 - Stop only processes you started yourself, with the pid you got. NEVER kill by pattern (`taskkill /IM`, `pkill`,
   command line filters): other tracks run the same scripts.
 

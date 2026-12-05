@@ -1,0 +1,20 @@
+{"type":"user","uuid":"fx-mission","timestamp":"2026-12-05T10:00:00.000Z","isSidechain":true,"agentId":"fx1","sessionId":"s-337","version":"2.1.337","cwd":"/fixture/work","message":{"role":"user","content":"TRACK FX-3: build the fixture."}}
+{"type":"mode","mode":"fixture","sessionId":"s-337"}
+{"type":"permission-mode","permissionMode":"fixture","sessionId":"s-337"}
+{"type":"session-owner","accountUuid":"fx-account","organizationUuid":"fx-org","sessionId":"s-337"}
+{"type":"atis-latch","atis":"fx-latch","sessionId":"s-337"}
+{"type":"bridge-session","bridgeSessionId":"fx-bridge","lastSequenceNum":1,"ownerAccountUuid":"fx-account","ownerOrganizationUuid":"fx-org","sessionId":"s-337"}
+{"type":"api-request-route","credential":"fx-credential","provider":"fx-provider","sessionId":"s-337"}
+{"type":"api-request","uuid":"fx-api-request","timestamp":"2026-12-05T10:00:01.000Z","isSidechain":true,"agentId":"fx1","sessionId":"s-337","version":"2.1.337","cwd":"/fixture/work","requestId":"req_fx_337"}
+{"type":"assistant","uuid":"fx-turn1-tool-use","timestamp":"2026-12-05T10:00:05.000Z","isSidechain":true,"agentId":"fx1","sessionId":"s-337","version":"2.1.337","cwd":"/fixture/work","message":{"id":"msg_337_1","type":"message","role":"assistant","model":"claude-fable-5-2","content":[{"type":"tool_use","id":"toolu_337_1","name":"Read","input":{"file_path":"/fixture/work/a.txt"}}],"usage":{"input_tokens":20,"output_tokens":60,"cache_read_input_tokens":0,"cache_creation_input_tokens":2000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":2000},"output_tokens_details":{"thinking_tokens":10},"server_tool_use":{"web_fetch_requests":0,"web_search_requests":0},"service_tier":"standard","speed":"fixture","inference_geo":"fixture","fallback_credit":null,"iterations":[{"type":"fixture","input_tokens":20,"output_tokens":60,"cache_read_input_tokens":0,"cache_creation_input_tokens":2000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":2000}}]}}}
+{"type":"data-flow-records","records":[{"listed":["fx-listed"],"response_id":"msg_337_1"}],"sessionId":"s-337","v":1}
+{"type":"user","uuid":"fx-tool-result","timestamp":"2026-12-05T10:00:06.000Z","isSidechain":true,"agentId":"fx1","sessionId":"s-337","version":"2.1.337","cwd":"/fixture/work","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_337_1","content":"a"}]}}
+{"type":"file-history-delta","backup":{"backupFileName":"fx-backup","backupTime":"2026-12-05T10:00:06.000Z","realParentDir":"/fixture/work","version":1},"messageId":"msg_337_1","snapshotMessageId":"msg_337_1","timestamp":"2026-12-05T10:00:06.000Z","trackingPath":"a.txt"}
+{"type":"queue-operation","operation":"fixture","content":"Fixture queued text.","sessionId":"s-337","timestamp":"2026-12-05T10:00:07.000Z"}
+{"type":"data-flow-incomplete","codes":[1],"sessionId":"s-337","v":1}
+{"type":"assistant","uuid":"fx-handback","timestamp":"2026-12-05T10:00:30.000Z","isSidechain":true,"agentId":"fx1","sessionId":"s-337","version":"2.1.337","cwd":"/fixture/work","message":{"id":"msg_337_2","type":"message","role":"assistant","model":"claude-fable-5-2","content":[{"type":"tool_use","id":"toolu_337_2","name":"SubagentHandback","input":{"message":"RESULT status=DONE fixture"}}],"usage":{"input_tokens":1,"output_tokens":20,"cache_read_input_tokens":2000,"cache_creation_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens_details":{"thinking_tokens":0}}}}
+{"type":"last-prompt","lastPrompt":"Fixture prompt.","leafUuid":"fx-handback","sessionId":"s-337"}
+{"type":"ai-title","aiTitle":"Fixture title","sessionId":"s-337"}
+{"type":"tools-used","tools":["Read"],"sessionId":"s-337"}
+{"type":"derived-from","sessions":[{"id":"s-336","type":"fixture","via":"fixture"}],"sessionId":"s-337","v":1}
+{"type":"relocated","relocatedCwd":"/fixture/other","sessionId":"s-337"}

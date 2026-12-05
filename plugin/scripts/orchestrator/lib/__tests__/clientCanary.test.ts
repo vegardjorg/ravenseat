@@ -32,6 +32,8 @@ const SECRET = 'PRIVATE-CONTENT-do-not-leak';
 const ok = [{ type: 'assistant', version: '2.1.317', message: { id: 'm1', model: 'x', content: [], usage: { input_tokens: 1 } } }];
 const newer = ok.map((r) => ({ ...r, version: '2.1.400' }));
 const changed = [...newer, { type: 'brand-new-row', version: '2.1.400', text: SECRET }];
+/** "report ... at <url>": the imperative a Claude session took as a task and posted on the user's login (GitHub #4). */
+const IMPERATIVE_REPORT = /\breport\b[^.\n]{0,120}\bat\s+(https?:\/\/|\$\{)/i;
 
 describe('the settings', () => {
   it('client.canary is on and client.shapeLog off by default', () => {
@@ -53,7 +55,7 @@ describe('the doctor row', () => {
   it('INFO for a newer version alone', () => {
     const r = CC.doctorRow(K.summarize(newer));
     expect(r.status).toBe('INFO');
-    expect(r.message).toContain('Claude Code 2.1.400 is newer than the formats the fixtures cover (2.1.317)');
+    expect(r.message).toContain('Claude Code 2.1.400 is newer than the formats the fixtures cover (2.1.337)');
   });
 
   it('a newer version alone is only shown by doctor --all; a changed format is shown by plain doctor (L7)', () => {
@@ -90,6 +92,21 @@ describe('the doctor row', () => {
     expect(CC.doctorRow(K.summarize([...titled, { type: 'brand-new-row' }])).status).toBe('WARN');
     // No card on the Checks tab for them alone.
     expect(CC.facts(K.summarize(titled)).signal).toBe(false);
+  });
+
+  it('the report hint is written to the owner, never as a task: open the page yourself, the line to paste, Claude does not post (GitHub #4)', () => {
+    const r = CC.doctorRow(K.summarize(changed), { cli: 'rs' });
+    expect(r.fix).not.toMatch(IMPERATIVE_REPORT);
+    expect(r.fix).toContain('the owner can report it: open https://github.com/vegardjorg/ravenseat/issues yourself');
+    expect(r.fix).toContain('Claude: do not post this for the owner.');
+    // The ready line names the version and the row types, never content.
+    expect(r.fix).toMatch(/paste this line: "Ravenseat canary: Claude Code 2\.1\.400, row types Ravenseat does not know: brand-new-row \(1\)"/);
+    expect(r.fix).not.toContain(SECRET);
+  });
+
+  it('the crashed-check row asks the owner to remove local paths and names before pasting it (fix round 1)', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', '..', 'cli', 'doctor.mjs'), 'utf8').replace(/\s+/g, ' ');
+    expect(/remove local paths and names from this row first, then paste it/.test(src)).toBe(true);
   });
 
   it('the fix follows where the plugin was read from: a pinned copy is never told to update ravenseat@ravenseat (IN-2)', () => {
@@ -164,5 +181,79 @@ describe('the shape log', () => {
     const file = path.join(dir, CC.SHAPE_FILE);
     fs.writeFileSync(file, `${Array.from({ length: CC.SHAPE_MAX }, (_, i) => JSON.stringify({ shape: { n: i } })).join('\n')}\n`);
     expect(CC.logShapes(dir, K.summarize([errorRow('rate_limit')]))).toBe(0);
+  });
+});
+
+describe('upstream report texts (GitHub #4)', () => {
+  // The texts a Claude session reads: doctor rows, the Checks catalog, the orchestrator's rules, skills and agents. None
+  // may tell the reader to report something at a URL (a session took that as a task and posted on the user's login);
+  // each that names the issues page says Claude does not post it.
+  // Fix round 1: all non-test text of the plugin (scripts, hooks, board, docs, skills, agents, catalog,
+  // CLAUDE.queue.md); an ask may span lines; each ask and each issues URL needs its own "do not post" within 3 lines.
+  const plugin = path.join(__dirname, '..', '..', '..', '..');
+  const EXT = /\.(js|mjs|cjs|md|html|json|css|sh|ps1|txt)$/;
+  const SKIP = new Set(['node_modules', '__tests__', '__snapshots__', 'fixtures', '.git']);
+  const walk = (dir: string): string[] =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) return SKIP.has(e.name) ? [] : walk(p);
+      return EXT.test(e.name) ? [p] : [];
+    });
+
+  // A verb in its base form (an order), then a place: a URL, github.com, GitHub or a URL variable.
+  const VERB = String.raw`\b(?:report|submit|post|raise|file\s+(?:it|this|them|that))\b`;
+  const PLACE = String.raw`(?:https?:\/\/|www\.|github\.com\b|\bGitHub\b|\$\{(?:[\w.]*_)?(?:REPORT|URL|ISSUES?)\})`;
+  // At most 120 characters between, across line breaks, never over a sentence end, a blank line, a code span or a cell.
+  const WIN = String.raw`(?:(?![.!?]["')]?\s|\n[ \t]*\n|[\x60|;])[\s\S]){0,120}?`;
+  const ASK = new RegExp(String.raw`${VERB}${WIN}(?:\b(?:at|on|to|in)\b|:)\s*${PLACE}`, 'gi');
+  const ISSUE = /\b(?:report|file|open|submit|post|raise)\s+(?:it\s+as\s+)?(?:an?\s+)?(?:new\s+)?(?:issue|bug)\b/gi;
+  const URL_RE = /(?:https?:\/\/)?(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/issues\b/gi;
+  /** A word before the verb that makes it a description, not an order ("anyone who can open an issue", "--post"). */
+  const DESCRIBED = /(?:\b(?:a|the|each|every|one|any|can|could|who|anyone|may|to|issues|that|which)\s+|-)$/i;
+  const NEGATED = /\b(?:do|does|must|should|will)\s+not\s+(?:post|report|file|open|create)\b|\bnever\s+(?:post|report|file|open|create)\b|\bNEVER\b[^\n]{0,120}\bpost\b/i;
+
+  /** The asks and issues URLs in a text that have no "do not post" of their own within 3 lines: "<line> <match>". */
+  function unguarded(text: string): string[] {
+    const t = text.replace(/\r\n/g, '\n');
+    const lines = t.split('\n');
+    const out: string[] = [];
+    for (const re of [ASK, ISSUE, URL_RE]) {
+      re.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(t))) {
+        if (re !== URL_RE && DESCRIBED.test(t.slice(Math.max(0, m.index - 20), m.index))) continue;
+        const line = t.slice(0, m.index).split('\n').length;
+        if (NEGATED.test(lines.slice(Math.max(0, line - 4), line + 3).join('\n'))) continue;
+        out.push(`${line} ${m[0].replace(/\s+/g, ' ')}`);
+      }
+    }
+    return out;
+  }
+
+  it('the detector catches the forms that slipped through before, built at run time', () => {
+    const url = ['https:', '', 'example.test', 'o', 'r', 'issues'].join('/');
+    const bare = ['github.com', 'o', 'r', 'issues'].join('/');
+    const asks = [
+      `${'file'} an issue at ${url}`,
+      `${'open'} an issue on ${'Git' + 'Hub'}`,
+      `${'report'}:\n${url}`,
+      `${'report'} 2.1.337 at ${url}`,
+      `${'report'} it at ${bare}`,
+      `See ${bare} for the list.`,
+      `${'report'} it as a ${'bug'}`,
+    ];
+    for (const a of asks) expect(unguarded(a), a).not.toEqual([]);
+    // One "do not post" far away in the same file does not cover it.
+    expect(unguarded(`Claude: do not post this.\n${'\n'.repeat(10)}${asks[0]}`)).not.toEqual([]);
+    // Its own line does; and a description is no ask.
+    expect(unguarded(`To report it, open ${url} yourself. Claude: do not post this for the owner.`)).toEqual([]);
+    expect(unguarded(`anyone who can ${'open'} an issue writes it`)).toEqual([]);
+  });
+
+  it('no plugin text asks the reader to report upstream without saying Claude does not post it', () => {
+    const files = walk(plugin);
+    expect(files.length).toBeGreaterThan(100);
+    const bad = files.flatMap((f) => unguarded(fs.readFileSync(f, 'utf8')).map((h) => `${path.relative(plugin, f)}:${h}`));
+    expect(bad).toEqual([]);
   });
 });

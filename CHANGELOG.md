@@ -24,12 +24,15 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The control-file and unread-queue denies of a shell line name the way out: use the Edit or Write tool, or a script file in your scratchpad (FR-6).**
 - **Queue agents may run the read-only queue commands `settings` and `settings --json` (no `set`/`reset`), `stats`, `doctor` (no `--fix`) and `setup --dry`; every other queue command stays denied (FR-7).**
 - **The control-file guard no longer denies a line that only reads a control file because a file name or pattern holds a write word (`wc -l plugin/CLAUDE.queue.md plugin/docs/install.md`); git, sort and uniq get that pass only with options from a fixed list (FR-8).**
+- **The format canary covers Claude Code up to 2.1.337: the session metadata rows of 2.1.332+ (`last-prompt`, `mode`, `atis-latch`, `bridge-session`, `data-flow-records` and ten more seen in real transcripts) are quiet, `pr-link`, `attachment` and `cost-state` are named as INFO without a WARN (the usage and cost in the last two are summaries the queue already counts from each turn and each subagent's transcript); new fixture `2.1.337.jsonl` from shapes only (GitHub #4).**
 
 ### Hardened
 - **A mission or prompt with a hidden bidi or control character gets one WARNING line naming the task and code point at `add`, `batch pack`, fill and resume; pack and the prompt build are locked to copy the text byte for byte (#77).**
 - **The queue commands an agent may run read-only take only an allow-list of arguments, and an agent's queue command name, flags and `--by` value must be written plainly (no backslash, `$`, quote or backtick), so `--for\ce` or `--by ow\ner` no longer slips past (fr678 review).**
 - **A queue agent's queue call with a bracket, `$`, a backtick, a brace or PowerShell's `--%` outside single quotes is denied: the shell evaluates those, so the guard cannot read the call word for word (fr678 review).**
 - **The control-file guard's plain reads leave out `test` and `printf` (`-v` runs an array subscript in bash) and take an allow-list of git, rg, sort and uniq options, so `git grep --open=`, `rg --hostname-bin=`, `sort --out=` and `uniq - <file>` keep the write check (fr678 review).**
+- **The doctor `canary` row, the crashed-check row and the Checks card no longer say "report ... at <url>": they tell the owner to open the issues page themselves with a ready line to paste (version and row types, no content), and say Claude does not post it; a test locks it (GitHub #4).**
+- **CLAUDE.queue.md has one rule for every session: no issue, comment, PR, gist or release on any GitHub repo unless the owner asked for that post in this session, and a doctor row or hint is not the owner; the track mission says "post on GitHub" beside never push (GitHub #4).**
 
 ## 0.22.0 (2026-12-05)
 
