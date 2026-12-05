@@ -23,6 +23,10 @@
 //   ask   the same plain push of baseBranch by the orchestrator when the secret precheck (lib/secretScan.js, config
 //         secretScan) finds a possible secret in what the push sends: the question names file:line, never the value.
 //         The hook passes it in as context.secretQuestion; with the batch question both are asked in one dialog.
+//   ask   PCV (FR-20, FEEDBACK #81): the same plain push of baseBranch when push-check's verdict for the tip is BLOCKED
+//         or the guard cannot read one (context.pushVerdict, push.verdictAsk; the verdict comes from push-check's own
+//         lib/pushBatch.js batchVerdict and lib/gateEvidence.js pushProof). An approval: a deny in dontAsk and
+//         bypassPermissions. Any agent that reaches such a push (agentGuard off or excepted) is denied instead.
 //   ask   a command that starts with one of config().deployCommands (after env prefixes), from an agent or the main
 //         session: a deploy is a deliberate step. A simple prefix match; empty list = off.
 //   ask   push.mode "owner" with push.ownerAsk (on): every plain push of baseBranch by the main session, with the tip
@@ -1290,6 +1294,9 @@ const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(
  *                                  else is found. null = no question.
  *   secretQuestion?: () => string|null  the secret precheck question for the same push (lib/secretScan.js), same rules.
  *   controlsQuestion?: () => string|null  the same push with no CI config or no gates (lib/controls.js), same rules.
+ *   pushVerdict?: () => string|null  PCV: the reason when push-check's verdict for the tip is BLOCKED or could not be
+ *                                  read (pushVerdictReason), else null. An approval ask in the main session, a deny
+ *                                  for an agent that reaches a base push. Read only when nothing is denied.
  *   trackingDeny?: (branch) => string|null  a push of that branch (the base or an allowed one) by the main session
  *                                  that carries a file that must stay out of git (lib/queueShare.js denyReason: the
  *                                  data folder, privatePaths, a shared file in a repo not known to be private). A
@@ -1669,6 +1676,18 @@ function assess(command, context = {}) {
       if (typeof context.warn === 'function') context.warn(`share.trackingGuard is warn, so this push is not stopped: ${reasons.join(' Also: ')}`);
     } else if (reasons.length) findings.push({ decision: 'deny', rule: 'tracking', reason: reasons.join(' Also: ') });
   }
+  // PCV (FR-20, FEEDBACK #81): push-check's verdict for the tip (context.pushVerdict, the hook's reading through
+  // push-check's own functions, push.verdictAsk). BLOCKED, or no verdict the guard could read, is an approval ask in the
+  // main session (a deny in dontAsk and bypassPermissions, lib/approvalAsk.js forMode) and a deny for any agent that
+  // reaches a base push (agentGuard off or excepted; a queue agent is denied every push above). Read only when nothing
+  // is denied, so a forced push or a tracking deny costs no git call.
+  if (basePush && noDeny() && typeof context.pushVerdict === 'function') {
+    const why = context.pushVerdict();
+    if (why && main)
+      findings.push({ decision: 'ask', rule: 'push-verdict', approval: true, reason: `${why} Say yes only if you mean to push past it.` });
+    else if (why)
+      findings.push({ decision: 'deny', rule: 'push-verdict', reason: `${why} An agent never pushes past push-check; leave the push to the main session.` });
+  }
   // The secret precheck, the missing controls and the batch threshold: only for the orchestrator (no agent_type; tracks
   // never push) and only when nothing is denied. All the questions go in one dialog. In push mode "owner" the push asks
   // every time (context.ownerPushQuestion, lib/pushBatch.js ownerQuestion, push.ownerAsk): an approval, so the
@@ -1700,6 +1719,22 @@ function assess(command, context = {}) {
 }
 
 /**
+ * PCV (FR-20, FEEDBACK #81): the push guard's reason from push-check's verdict for the tip, or null. `verdict` is what
+ * lib/pushBatch.js batchVerdict gives for the same inputs push-check reads (the batch, the base health, the full gate
+ * or the delta proof, the blocked texts); null means the guard could not read one (`why` says what). BLOCKED and no
+ * verdict give a reason with the push-check command; READY, LARGE, NOT YET (the batch question's matter) and NOTHING
+ * give none. Pure.
+ * @param {{ verdict: { verdict: string, reason: string } | null, tip?: string|null, base: string, cli?: string, why?: string|null }} x
+ */
+function pushVerdictReason({ verdict, tip = null, base, cli = NAMES.CLI_NAME, why = null }) {
+  const at = tip ? ` at ${String(tip).slice(0, 7)}` : '';
+  if (!verdict)
+    return `push-check has no verdict for ${base}${at} (${why ?? 'the guard could not read it'}). Run \`${cli} push-check\` first; push when it says READY or LARGE.`;
+  if (verdict.verdict !== 'BLOCKED') return null;
+  return `push-check says BLOCKED for ${base}${at}: ${verdict.reason}. Run \`${cli} push-check\` to see it; push when it says READY or LARGE.`;
+}
+
+/**
  * Reads the environment file (migrations.environmentFile, relative to the root). Tries `rotate` in order (the worktree
  * first, then mainTree, since the file is often gitignored and only lives in mainTree). Gives trimmed content or null.
  * @param {string[]} rotate
@@ -1724,6 +1759,7 @@ module.exports = {
   npxDir,
   // The pattern match of push.allowBranches, for cli/ghWrite.mjs (`ravenseat pr` checks its batch branch the same way).
   allowedBranch,
+  pushVerdictReason,
   AGENT_PUSH_REASON,
   AGENT_QUEUE_COMMANDS,
   readEnvironment,

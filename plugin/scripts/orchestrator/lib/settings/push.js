@@ -110,6 +110,18 @@ const ROWS = Object.freeze([
       whyNot: 'The quick gates are a subset: what only the full gate checks goes out unchecked.',
       changes: 'Pushes go out without the full gate question. Doctor will report it.',
     }),
+  // PCV (FR-20, FEEDBACK #81). Friction: one question per plain push of the base while push-check says BLOCKED for the
+  // tip (or the guard cannot read its verdict), and a deny for an agent that reaches such a push. Default on: push-check
+  // already says never push on BLOCKED, the guard only makes that hold at the push itself; in push mode owner the push
+  // asks anyway (push.ownerAsk), so the reason joins that dialog. A first push and an empty batch never ask.
+  row('push.verdictAsk', 'push', 'onoff', 'Ask on push while push-check says BLOCKED',
+    'A plain push of the base asks first (an agent is denied) when push-check says BLOCKED for the tip, or the guard ' +
+    'cannot read its verdict. Off: no such question; the other push questions stay.', {
+      weakens: offWeakens,
+      protects: 'A push that push-check has blocked (a red base or full gate, the remote ahead, commits outside the queue).',
+      whyNot: 'push-check is only read when someone runs it; a push right after a BLOCKED verdict would go out unasked.',
+      changes: 'Pushes go out without the push-check question. Doctor will report it.',
+    }),
   row('wiring.stop', 'push', 'onoff', 'Done waits for the wiring spec',
     'Each WIRE line in a track\'s report becomes an open item on the task, and done (set done, the done step of merge) ' +
     'waits until each is closed with a commit or rejected with a reason. On in full mode. Off in lite, the same as ' +

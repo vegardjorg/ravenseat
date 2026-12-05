@@ -11,7 +11,9 @@ import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { agentPackagesOf, assess, isCommand, isGuardedAgent, isTrackAgent, knownPackageIn, npxDir, readEnvironment, segments } from '../pushGuard';
+import { agentPackagesOf, assess, isCommand, isGuardedAgent, isTrackAgent, knownPackageIn, npxDir, pushVerdictReason, readEnvironment, segments } from '../pushGuard';
+import { forMode } from '../approvalAsk';
+import * as PB from '../pushBatch';
 
 const PG = { knownPackageIn, npxDir };
 
@@ -1706,5 +1708,75 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
       for (const ctx of [TRACK, PSX, RELAXED]) expect(answer(c, ctx) ?? 'allowed', c).toBe('deny queue-command');
     for (const c of [`node /c/r/plugin/scripts/orchestrator/gates.mjs --quick`, `node /c/r/gates.mjs --precheck ${q('(x)')}`])
       expect(answer(c), c).toBeNull();
+  });
+});
+
+describe('PCV (FR-20, FEEDBACK #81): the push guard follows push-check', () => {
+  const batch = { tasks: ['A'], taskCount: 1, commits: 3, firstParent: 2, tip: 'bfc09452104e65fa6fac279652a45661916be6ed', oldestAt: null };
+  const setup = PB.pushSetup({});
+  const verdictOf = (fullGate: string, blocked: string[] = []) => PB.batchVerdict({ batch, setup, fullGate, blocked });
+  const reason = (v: ReturnType<typeof verdictOf> | null, why: string | null = null) =>
+    pushVerdictReason({ verdict: v, tip: batch.tip, base: 'main', cli: 'ravenseat', why });
+  it("BLOCKED from push-check's own function gives the reason with the push-check command", () => {
+    const r = reason(verdictOf('red'));
+    expect(r).toMatch(/push-check says BLOCKED for main at bfc0945/);
+    expect(r).toContain('the full gate is red at bfc0945');
+    expect(r).toContain('`ravenseat push-check`');
+    expect(reason(verdictOf('green', ['origin/main has 1 commit(s) not in main']))).toContain('origin/main has 1 commit(s) not in main');
+  });
+  it('no verdict for the tip gives a reason too; READY, LARGE, NOT YET and NOTHING give none', () => {
+    expect(reason(null, 'git could not read origin/main..main')).toMatch(/no verdict for main.*git could not read/);
+    expect(reason(verdictOf('green'))).toBeNull(); // NOT_YET: the batch question asks that, not this rule
+    expect(reason(PB.batchVerdict({ batch, setup: { ...setup, minTasks: 0 }, fullGate: 'green' }))).toBeNull();
+    expect(reason(PB.batchVerdict({ batch, setup: { ...setup, warnTasks: 1 }, fullGate: 'off' }))).toBeNull();
+    expect(reason(PB.batchVerdict({ batch: { ...batch, firstParent: 0 }, setup, fullGate: 'red' }))).toBeNull();
+  });
+  const blocked = () => 'push-check says BLOCKED for main at bfc0945: the full gate is red at bfc0945.';
+  it('the main session gets an approval ask, also through a && chain (#81)', () => {
+    for (const c of [
+      'git push origin main',
+      'ravenseat gates --full && ravenseat push-check && git push origin main',
+      'git -C /c/r push origin HEAD:main',
+    ]) {
+      const a = assess(c, { ...STD, branch: 'main', pushVerdict: blocked });
+      expect(a?.decision, c).toBe('ask');
+      expect(a?.rule, c).toBe('push-verdict');
+      expect(a?.approval, c).toBe(true);
+      expect(a?.reason, c).toContain('BLOCKED');
+    }
+  });
+  it('joins the other base push questions in one dialog, and a green verdict passes as today', () => {
+    const a = assess('git push origin main', { ...STD, pushVerdict: blocked, secretQuestion: () => 'Possible secret: a.ts:1.' });
+    expect(a?.decision).toBe('ask');
+    expect(a?.rule).toBe('push-verdict');
+    expect(a?.reason).toContain('Possible secret: a.ts:1.');
+    expect(assess('git push origin main', { ...STD, pushVerdict: () => null })).toBeNull();
+  });
+  it('an agent that may push the base is denied; a queue agent stays denied by its own rule', () => {
+    const other = { agentType: 'general-purpose', agentGuard: { enabled: false }, pushVerdict: blocked };
+    const a = assess('git push origin main', { ...STD, ...other });
+    expect(a?.decision).toBe('deny');
+    expect(a?.rule).toBe('push-verdict');
+    expect(assess('git push origin main', { ...STD, ...other, pushVerdict: () => null })).toBeNull();
+    expect(assess('git push origin main', { ...STD, agentType: 'track', pushVerdict: blocked })?.rule).toBe('agent-push');
+  });
+  it('dontAsk and bypassPermissions turn the ask into a deny with the way out', () => {
+    const a = assess('git push origin main', { ...STD, pushVerdict: blocked });
+    for (const mode of ['dontAsk', 'bypassPermissions']) {
+      const f = forMode(a, mode);
+      expect(f.decision).toBe('deny');
+      expect(f.reason).toMatch(/your own terminal/);
+    }
+    expect(forMode(a, 'default').decision).toBe('ask');
+  });
+  it('a deny of the push wins and the verdict is not read', () => {
+    let read = 0;
+    const count = () => {
+      read++;
+      return blocked();
+    };
+    expect(decision('git push --force origin main', { pushVerdict: count })).toBe('deny');
+    expect(decision('git push origin main', { pushVerdict: count, trackingDeny: () => 'private file' })).toBe('deny');
+    expect(read).toBe(0);
   });
 });

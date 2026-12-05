@@ -329,8 +329,17 @@ describe('the push guard hook', () => {
     expect(p.hook('git push origin main')).toBeNull();
     p.markHealth();
     const h = p.hook('git push origin main');
+    const at = p.g(['rev-parse', 'main']).slice(0, 7);
     expect(h.permissionDecision).toBe('ask');
-    expect(h.permissionDecisionReason).toBe(`push-guard: base is red at ${p.g(['rev-parse', 'main']).slice(0, 7)}; push anyway?`);
+    // PCV: push-check's verdict for the tip is BLOCKED, and its reason holds the red base (no second question).
+    expect(h.permissionDecisionReason).toBe(
+      `push-guard: push-check says BLOCKED for main at ${at}: base is red at ${at}. Run \`ravenseat push-check\` to see it; push when it says READY or LARGE. Say yes only if you mean to push past it.`,
+    );
+    // push.verdictAsk false: the batch question as before.
+    const off = project({ minTasks: 0, verdictAsk: false }, { red: true });
+    off.queueMerge('A-1');
+    off.markHealth();
+    expect(off.hook('git push origin main').permissionDecisionReason).toBe(`push-guard: base is red at ${off.g(['rev-parse', 'main']).slice(0, 7)}; push anyway?`);
   }, 60_000);
   it('asks when the tip has no green full gate from ravenseat; a forged time log row or another sha does not count', () => {
     const FULL = 'node -e "process.exit(0)"';
@@ -350,7 +359,7 @@ describe('the push guard hook', () => {
     const h = ask();
     expect(h?.permissionDecision).toBe('ask');
     expect(h.permissionDecisionReason).toBe(
-      `push-guard: no green full gate recorded on ${tip.slice(0, 7)} (run ravenseat gates --full in the main checkout, on the tip, with no uncommitted changes); push anyway?`,
+      `push-guard: push-check says BLOCKED for main at ${tip.slice(0, 7)}: no green full gate recorded on ${tip.slice(0, 7)} (run ravenseat gates --full in the main checkout, on the tip, with no uncommitted changes). Run \`ravenseat push-check\` to see it; push when it says READY or LARGE. Say yes only if you mean to push past it.`,
     );
     // The orchestrator's own full gate in the main checkout records the evidence: no question any more.
     expect(p.gates(['--full']).status).toBe(0);
@@ -371,6 +380,24 @@ describe('the push guard hook', () => {
     // The orchestrator (no agent_type) may run the gates with --evidence.
     expect(decision('node scripts/orchestrator/gates.mjs --quick --evidence')).toBeNull();
   }, 60_000);
+  it('PCV: asks when push-check says BLOCKED (the remote is ahead); an agent that reaches the push is denied', () => {
+    const p = project({ minTasks: 0 }, { extra: { agentGuard: { enabled: false } } });
+    p.commit('x.txt', 'chore: x');
+    p.g(['push', '-q', 'origin', 'main']);
+    p.g(['reset', '-q', '--hard', 'HEAD~1']);
+    p.queueMerge('A-1');
+    expect(p.pushCheck().out).toContain('Verdict: BLOCKED (origin/main has 1 commit(s) not in main)');
+    const h = p.hook('git push origin main');
+    expect(h?.permissionDecision).toBe('ask');
+    expect(h.permissionDecisionReason).toContain('push-check says BLOCKED for main at');
+    expect(h.permissionDecisionReason).toContain('origin/main has 1 commit(s) not in main');
+    // dontAsk: no one sees the question, so it is a deny with the way out.
+    expect(p.hook('git push origin main', { permission_mode: 'dontAsk' })?.permissionDecision).toBe('deny');
+    expect(p.hook('git push origin main', { agent_type: 'general-purpose', agent_id: 'a1' })?.permissionDecision).toBe('deny');
+    // Merged in: READY, no question.
+    p.g(['merge', '-q', '--no-edit', 'origin/main']);
+    expect(p.hook('git push origin main')).toBeNull();
+  }, 90_000);
   it('nothing to push, or no remote ref: no question (fails open)', () => {
     const p = project({ minTasks: 5 });
     expect(p.hook('git push origin main')).toBeNull();
