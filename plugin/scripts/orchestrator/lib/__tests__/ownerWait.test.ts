@@ -8,7 +8,7 @@
 //   - an owner resolve fires it (exit 0, one OWNER ACTED line, never the answer text),
 //   - agent and orchestrator writes and actions from before the start do not; --since moves the start point,
 //   - the debounce window batches several actions into one line,
-//   - TIMEOUT exits 10,
+//   - TIMEOUT exits 0 with "TIMEOUT, nothing changed" (FB-1 #69: exit 10 woke the session as if it failed),
 //   - one waiter at a time (ALREADY WAITING), a stale lock is taken over, the lock and the heartbeat are removed on exit,
 //   - the heartbeat file is written, and the board's heartbeatState reads it.
 // And the reminder line (IN-9 #61): waitingOnYouLine gives "N waiting on you: <ids>" for the open owner questions, and
@@ -287,7 +287,7 @@ describe('queue.mjs wait', () => {
     expect(fs.existsSync(beatFile())).toBe(false);
   });
 
-  it('ignores agent and orchestrator writes and what was there before it started; TIMEOUT exits 10', async () => {
+  it('ignores agent and orchestrator writes and what was there before it started; TIMEOUT exits 0, nothing changed', async () => {
     const q = baseQueue();
     q.changelog = [entry(1, 'theBoard')];
     q.resolutions = { Q2: { time: T0, answer: 'old', by: 'owner' } };
@@ -298,8 +298,8 @@ describe('queue.mjs wait', () => {
     await ravenseat('resolve', 'Q1', '--answer', 'from the orchestrator');
     const r = await w.done;
     expect(r.out).not.toContain('OWNER ACTED');
-    expect(r.out).toContain('TIMEOUT');
-    expect(r.code).toBe(10);
+    expect(r.out).toContain('TIMEOUT, nothing changed\n');
+    expect(r.code).toBe(0);
     expect(fs.existsSync(lockFile())).toBe(false);
   });
 
@@ -359,12 +359,13 @@ describe('queue.mjs wait', () => {
     expect(fs.existsSync(lockFile())).toBe(false);
     // Started again with the same finding: it waits.
     const again = await start('wait', '--check-min', '0.01', '--timeout', String(3 / 3600)).done;
-    expect(again.code, again.out).toBe(10);
+    expect(again.code, again.out).toBe(0);
+    expect(again.out).toContain('TIMEOUT, nothing changed');
     expect(again.out).not.toContain('TRACKS NEED A LOOK');
     // --check-min 0 turns the check off.
     fs.rmSync(path.join(folder, 'wait-tracks-seen.json'));
     const off = await start('wait', '--check-min', '0', '--timeout', String(2 / 3600)).done;
-    expect(off.code, off.out).toBe(10);
+    expect(off.code, off.out).toBe(0);
   }, 90_000);
 
   it('one waiter at a time: a second one prints ALREADY WAITING (pid n) and exits 0', async () => {

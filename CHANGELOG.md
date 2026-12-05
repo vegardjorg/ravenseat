@@ -7,6 +7,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Changed
 - **The context notice from 250k shows the owner nothing in any session (orchestrator or not, auto or manual); the model only gets a short silent hint to keep answers short and never suggest a new session. Compaction, wind-down and a configured stop keep their messages (FR-14).**
+- **`ravenseat wait` ends a timeout with `TIMEOUT, nothing changed` and exit 0 instead of exit 10, so the session no longer wakes as if it failed; the docs say a chat answer does not wake it (FB-1 #69).**
 
 ### Fixed
 - **`setup --claude-md` in a project with only AGENTS.md also writes `@AGENTS.md` into the new CLAUDE file, so AGENTS.md keeps loading; doctor shows one INFO row `agents-md` with the fix when a CLAUDE file keeps AGENTS.md from loading (TTM-1).**

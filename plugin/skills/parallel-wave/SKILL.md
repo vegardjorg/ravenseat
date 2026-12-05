@@ -115,7 +115,7 @@ word.
    `OWNER ACTED: ...` when the owner answers on the board: run a normal round, starting with
    `ravenseat resolutions --unlogged`. `answer <id>` in that line means the round is ready and needs its agent: `ravenseat resume <id> --reason context`,
    then start the agent line. `TRACKS NEED A LOOK: ...` (exit 11) means a track never started or has gone silent: `ravenseat show` says what to do
-   for each; do it, then start `ravenseat wait` again (each finding wakes it once). On `TIMEOUT` (exit 10, after 8 h) start it once more, then stop. It only works while
+   for each; do it, then start `ravenseat wait` again (each finding wakes it once). On `TIMEOUT, nothing changed` (exit 0, after 8 h; not a failure) start it once more, then stop. A chat answer does not wake it. It only works while
    this session is open (also via Remote Control) and costs no tokens while it waits.
 8. **Stop** when `ravenseat state` gives exit 3 or the day budget is used: present the owner questions that unlock the
    rest (sorted by how many tasks each unlocks). `ravenseat orchestrator stop` when the loop stops.
