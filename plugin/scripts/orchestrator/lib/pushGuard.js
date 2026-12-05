@@ -326,8 +326,23 @@ function npxPackages(args) {
   return out;
 }
 
-/** The packages an npm install/npx command will fetch that are not known. */
-function unknownPackages(t, i0, knownPackage) {
+/**
+ * guards.agentPackages (tc1): npm package names a guarded agent may run with npx although the project does not have
+ * them. Friction: none added, it only lifts the npx-unknown deny for the names the owner lists (default [], a weakened
+ * guard when not empty). Only npm name characters pass ([a-z0-9@/._-], a scope only as "@scope/name", at most 214
+ * characters); anything else is rejected, never matched, and doctor names it.
+ * @param {unknown} list the configured value
+ * @returns {{ names: string[], bad: unknown[] }}
+ */
+function agentPackagesOf(list) {
+  if (list == null) return { names: [], bad: [] };
+  if (!Array.isArray(list)) return { names: [], bad: [list] };
+  const ok = (x) => typeof x === 'string' && x.length <= 214 && /^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(x) && !/^[._]/.test(x);
+  return { names: list.filter(ok), bad: list.filter((x) => !ok(x)) };
+}
+
+/** The packages an npm install/npx command will fetch that are not known (extra: guards.agentPackages names). */
+function unknownPackages(t, i0, knownPackage, extra = []) {
   const word = commandWord(t[i0]);
   const rest = t.slice(i0 + 1);
   const specs = [];
@@ -342,7 +357,9 @@ function unknownPackages(t, i0, knownPackage) {
   } else if (word === 'npx' || word === 'bunx' || word === 'pnpx') {
     specs.push(...npxPackages(rest));
   } else return [];
-  const known = typeof knownPackage === 'function' ? knownPackage : () => false;
+  const own = typeof knownPackage === 'function' ? knownPackage : () => false;
+  const allowed = new Set(extra);
+  const known = (name) => allowed.has(name) || own(name);
   return specs.filter((x) => {
     const name = packageName(x);
     return !name || !known(name);
@@ -415,7 +432,7 @@ function assessNetwork(command, context) {
       findings.push({ decision: 'deny', rule: 'node-modules', reason: `\`${t.slice(i0, i0 + 2).join(' ')}\`: ${NODE_MODULES_REASON}` });
       continue;
     }
-    const unknown = unknownPackages(t, i0, context.knownPackage);
+    const unknown = unknownPackages(t, i0, context.knownPackage, agentPackagesOf(context.agentPackages).names);
     if (unknown.length > 0) {
       // deny under guards.agentNetwork deny (tc1, owner 05.12; it was a question before); assess turns it into a
       // question under ask and drops it under off, like every other network finding.
@@ -688,6 +705,8 @@ const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(
  *   agentType?: string|null        the hook payload's agent_type; tracks, reviewers and helpers get the network guard,
  *                                  never push, and run only the allowed queue commands,
  *   knownPackage?: (name) => bool  is the npm package known (package.json or node_modules/.bin)? Only for guarded agents,
+ *   agentPackages?: string[]       guards.agentPackages: npm names a guarded agent may npx anyway (agentPackagesOf
+ *                                  checks each name again here),
  *   guardedTypes?: Set<string>    the guarded agent types beyond track/track-d; default trackGuard.queueAgentTypes(),
  *   agentGuard?: { enabled?, except?, subagent? }  the agentGuard setting (lib/agentGuard.js policyOf) and whether the
  *                                  payload came from a subagent (it has an agent_id); default: every subagent is guarded,
@@ -1079,6 +1098,7 @@ function readEnvironment(rotate, environmentFile) {
 }
 
 module.exports = {
+  agentPackagesOf,
   assess,
   // The pattern match of push.allowBranches, for cli/ghWrite.mjs (`ravenseat pr` checks its batch branch the same way).
   allowedBranch,

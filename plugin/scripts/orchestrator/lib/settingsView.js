@@ -650,6 +650,18 @@ function liteLine(config, own) {
 /** The weakened settings doctor names on lines of their own, not in the shared WARN line (doctorRows). */
 const OWN_LINES = Object.freeze(['agentGuard.enabled', 'agentGuard.except', 'agentPushBlock.enabled', 'gateEvidence.mode']);
 
+/** Doctor's WARN for guards.agentPackages entries that are not npm names (lib/pushGuard.js agentPackagesOf ignores them). */
+function agentPackagesLines(config, cli) {
+  const { bad } = require('./pushGuard.js').agentPackagesOf(config?.guards?.agentPackages);
+  if (!bad.length) return [];
+  const shown = bad.slice(0, 5).map((x) => JSON.stringify(x).slice(0, 40)).join(', ');
+  return [{
+    status: 'WARN',
+    message: `guards.agentPackages has ${bad.length} entry(ies) that are not npm package names, ignored: ${shown}`,
+    fix: `use lower-case npm names only (a-z 0-9 @ / . _ -), in queue.config.json; see ${cli} settings`,
+  }];
+}
+
 /**
  * Doctor's lines for gateEvidence (owner decision B2): INFO in mode external (which checks count), with a WARN when the
  * list is empty (then nothing counts); WARN GATE EVIDENCE OFF in mode off. Nothing in own.
@@ -762,6 +774,8 @@ function doctorRows({ config, queue = {}, own = {}, cli = 'ravenseat', history =
         }]
       : []),
     ...gateEvidenceLines(config, cli),
+    // tc1: a guards.agentPackages entry that is not an npm name is ignored by the push guard; say so.
+    ...agentPackagesLines(config, cli),
   ].map((r) => ({ ...r, name }));
   if (rows.length) {
     const parts = rows.map((r) => (r.key === 'protectedPaths' ? protectedPathsText(r.value, r.standard) : `${r.key} ${r.valueText}`));

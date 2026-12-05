@@ -307,6 +307,15 @@ describe('doctorRows: the doctor row settings', () => {
     expect(rows()).toEqual([expect.objectContaining({ status: 'OK', message: 'no guard is weaker than its default' })]);
   });
 
+  it('guards.agentPackages: a list is a weakened guard, and a bad name gets its own WARN (tc1)', () => {
+    const good = rows({ guards: { agentPackages: ['cowsay'] } });
+    expect(good.find((x: any) => x.status === 'WARN')?.message).toContain('guards.agentPackages');
+    const bad = rows({ guards: { agentPackages: ['cowsay', 'Bad Name'] } });
+    const line = bad.find((x: any) => /not npm package names/.test(x.message));
+    expect(line?.status).toBe('WARN');
+    expect(line?.message).toContain('"Bad Name"');
+  });
+
   it('one WARN line names every guard weaker than its default: protectedPaths [], secretScan off, auto-accept on', () => {
     const r = rows({ protectedPaths: [], secretScan: { enabled: false } }, { tasks: [], proposals: { autoAccept: { enabled: true } } });
     const warn = r.filter((x: any) => x.status === 'WARN');

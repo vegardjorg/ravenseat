@@ -11,7 +11,7 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { assess, isCommand, isGuardedAgent, isTrackAgent, readEnvironment, segments } from '../pushGuard';
+import { agentPackagesOf, assess, isCommand, isGuardedAgent, isTrackAgent, readEnvironment, segments } from '../pushGuard';
 
 const MIG = {
   pushCommand: 'npx dbTool migrate push --yes',
@@ -548,6 +548,31 @@ describe('guards.agentNetwork (queue agents: network guard)', () => {
     expect(decision('curl https://x', { ...track, agentNetwork: 'off' })).toBeNull();
     expect(decision('npx cowsay', { ...track, agentNetwork: 'off', knownPackage: () => false })).toBeNull();
     expect(decision('npm install left-pad', { ...track, agentNetwork: 'off' })).toBe('deny');
+  });
+});
+
+// tc1 item 3: the owner's own list of packages an agent may run with npx although the project does not have them.
+describe('guards.agentPackages (packages an agent may npx)', () => {
+  const none = { ...track, knownPackage: () => false };
+  it('a listed package runs; an unlisted one is still denied', () => {
+    expect(decision('npx cowsay hi', { ...none, agentPackages: ['cowsay'] })).toBeNull();
+    expect(decision('npx cowsay@1.5 hi', { ...none, agentPackages: ['cowsay'] })).toBeNull();
+    expect(decision('npx -p @scope/tool tool', { ...none, agentPackages: ['@scope/tool'] })).toBeNull();
+    expect(decision('npx lolcat hi', { ...none, agentPackages: ['cowsay'] })).toBe('deny');
+    // Only the npx check: an install of a listed package still writes node_modules.
+    expect(decision('npm install cowsay', { ...none, agentPackages: ['cowsay'] })).toBe('deny');
+  });
+  it('the list only reaches npx: other network calls in the line stay denied', () => {
+    expect(decision('npx cowsay hi && curl https://x', { ...none, agentPackages: ['cowsay'] })).toBe('deny');
+  });
+  it('a bad name is rejected, never matched', () => {
+    const bad = ['Cowsay', 'a b', 'x;rm', '$(x)', '../x', 'https://x', 'a@1', '', 7, null, '@/x', 'x'.repeat(215)];
+    const r = agentPackagesOf(['cowsay', '@scope/tool', 'left-pad', 'lodash.get', ...bad]);
+    expect(r.names).toEqual(['cowsay', '@scope/tool', 'left-pad', 'lodash.get']);
+    expect(r.bad.length).toBe(bad.length);
+    expect(agentPackagesOf(undefined)).toEqual({ names: [], bad: [] });
+    expect(agentPackagesOf('cowsay')).toEqual({ names: [], bad: ['cowsay'] });
+    expect(decision('npx Cowsay', { ...none, agentPackages: ['Cowsay'] })).toBe('deny');
   });
 });
 

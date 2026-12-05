@@ -14,6 +14,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Gate rows record `tree`, `setup_hash` and `toolchain`, and `ravenseat gates --health` shows how many runs an earlier green run on the same tree would have spared (GF-6 step 1, measurement only).** No setting: it skips nothing and costs 0 tokens.
 
 - **Every mission has a short "Tools here" block under the gate line: package.json scripts and devDependencies, the `node_modules/.bin` names, the gates, `npx vitest run <files>` when vitest is installed, `node --check` and read-only git, each list capped (tc1).** Setting `mission.toolCatalog` (default on, about 150 tokens).
+- **`guards.agentPackages` lists npm packages a queue agent may run with `npx` although the project does not have them; only npm name characters count, and doctor names a bad entry (tc1).** Setting `guards.agentPackages` (default `[]`; a non-empty list is a weakened guard).
 
 ### Changed
 - **The board's Settings are easier to read (SU-1): Show only what I changed (N) with Reset to default, Basic is what a new user needs, misplaced rows sit in their category, the gate time limits say "time limit" and print the command to raise them, choices show plain words, and every weakening opens one red dialog where OK unlocks only after the slide.** No setting: keys, defaults, stored values and the server's 422 check are unchanged.

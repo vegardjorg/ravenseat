@@ -454,6 +454,8 @@ process.stdin.on('end', () => {
       guardedTypes,
       agentGuard,
       knownPackage: guarded ? knownPackage(cwd) : undefined,
+      // guards.agentPackages (tc1): the owner's extra npx names; lib/pushGuard.js checks each name.
+      agentPackages: guarded ? k.guards?.agentPackages : undefined,
       batchQuestion: () => batchQuestion(cwd, k),
       secretQuestion: () => secretQuestion(cwd, k),
       controlsQuestion: () => controlsQuestion(cwd, k),
