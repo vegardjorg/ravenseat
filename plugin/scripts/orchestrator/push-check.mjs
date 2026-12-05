@@ -130,7 +130,8 @@ const health = BH.verdict(BH.readState(path.join(dataFolder(), 'base-health.json
 const PROOF = GE.pushProof({ folder: dataFolder(), sha: toSha, cfg: K, git });
 const fullGate = PROOF.verdict;
 const blocked = PB.blockedTexts({ external: plan.externalOnes.length, behind: back, from: FROM, to: TO, mode: SETUP.mode });
-const verdict = PB.batchVerdict({ batch, setup: SETUP, health, fullGate, blocked });
+// dp1 r1 #9: when only the delta run is missing, BLOCKED names `gates --delta` (PROOF.deltaBase).
+const verdict = PB.batchVerdict({ batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null });
 // No CI config or no gates (lib/controls.js): said here too, since the orchestrator reads this before a push.
 const missingControls = require('./lib/controls.js').missing(K, K.root);
 // Dismissed for this project (`ravenseat controls dismiss`) while nothing new is missing: the fact stays as a quiet line.
@@ -180,6 +181,7 @@ if (AS_JSON) {
           full_gate_proof: PROOF.proof,
           ...(PROOF.proof === 'delta' ? { delta_base: PROOF.base, delta_tests: PROOF.tests, proof_text: PROOF.text } : {}),
           ...(PROOF.why ? { delta_not_proven: PROOF.why } : {}),
+          ...(PROOF.deltaBase ? { delta_ready_base: PROOF.deltaBase } : {}),
           verdict: verdict.verdict,
           reason: verdict.reason,
         },

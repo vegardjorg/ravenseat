@@ -146,7 +146,7 @@ function batchQuestion(cwd, k) {
     // The full gate on exactly the tip being pushed, from the trusted gate evidence (lib/gateEvidence.js), or DP-1's
     // delta proof (pushProof, the same verdict push-check reads; git only when the tip has no full entry).
     const proof = require('./lib/gateEvidence.js').pushProof({ folder: dataFolder(), sha: batch.tip, cfg: k, git: run });
-    return PB.guardQuestion({ batch, setup, health, fullGate: proof.verdict, fullGateAsk: PB.fullGateAskOn(k), proofText: proof.text });
+    return PB.guardQuestion({ batch, setup, health, fullGate: proof.verdict, fullGateAsk: PB.fullGateAskOn(k), proofText: proof.text, deltaBase: proof.deltaBase ?? null });
   } catch {
     return null;
   }

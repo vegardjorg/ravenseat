@@ -610,7 +610,11 @@ function deltaCheck(entries, { sha, cfg, git }) {
   const quick = commandList(cfg?.gates?.quick);
   if (!quick.length) return { ok: false, why: 'no quick gates are set up, so there is no delta run' };
   const d = latest(entries, { sha, kinds: ['delta'], commands: quick, setupHash: setupHash(cfg?.gates), legacy: false });
-  if (!d) return { ok: false, why: `no delta run on ${at}` };
+  if (!d) {
+    // dp1 r1 #9: when the change would be a delta, only the delta run is missing, and the hint says so (`ready`).
+    const plan = deltaPlan(entries, { sha, cfg, git });
+    return { ok: false, why: `no delta run on ${at}`, ready: plan.ok ? plan.base : null };
+  }
   if (d.ok !== true) return { ok: false, why: `the delta run on ${at} is red` };
   if (d.clean_after !== true) return { ok: false, why: `the delta run on ${at} changed the working tree` };
   if (!(Number.isInteger(d.tests_seen) && d.tests_seen > 0)) return { ok: false, why: `the delta run on ${at} ran no tests` };
@@ -622,7 +626,7 @@ function deltaCheck(entries, { sha, cfg, git }) {
   if (base !== plan.base)
     return {
       ok: false,
-      ready: true,
+      ready: plan.base,
       why: `the delta run on ${at} ran against ${base.slice(0, 7)}, but the newest full gate run on an ancestor is at ${plan.base.slice(0, 7)}; run ravenseat gates --delta again`,
     };
   return { ok: true, base, tests: d.tests_seen, changed: { tests: plan.cls.tests, docs: plan.cls.docs }, red: plan.red };
@@ -631,10 +635,12 @@ function deltaCheck(entries, { sha, cfg, git }) {
 /**
  * The push proof for a tip (the push check and the push guard): fullGateVerdict, and when that is "missing", the delta
  * proof (deltaCheck) under gates.deltaProof. `verdict` is what the push readers act on (lib/pushBatch.js); `text` says
- * what was proven for a delta. `why` is the reason a delta did not count (null when none was tried). Never throws.
+ * what was proven for a delta. `why` is the reason a delta did not count (null when none was tried). `deltaBase` (dp1
+ * r1 #9) is the base when the change is a delta and only the delta run (on that base) is missing, so the hint can say
+ * `gates --delta`. Never throws. The board (queue-board/data/tracks.mjs) and ghWrite read it too (dp1 r1 #10).
  * @param {{ folder: string, sha: string, cfg: object, git?: ((args: string[]) => string|null) | null }} q
  * @returns {{ verdict: 'green'|'red'|'missing'|'off', proof: 'full'|'delta'|null, base?: string, tests?: number,
- *   text: string|null, why: string|null }}
+ *   text: string|null, why: string|null, deltaBase?: string|null }}
  */
 function pushProof({ folder, sha, cfg, git = null }) {
   try {
@@ -643,7 +649,7 @@ function pushProof({ folder, sha, cfg, git = null }) {
     if (v !== 'missing') return { verdict: v, proof: v === 'green' ? 'full' : null, text: null, why: null };
     if (!git || !deltaProofOn(cfg)) return { verdict: v, proof: null, text: null, why: null };
     const d = deltaCheck(entries, { sha, cfg, git });
-    if (!d.ok) return { verdict: 'missing', proof: null, text: null, why: d.why };
+    if (!d.ok) return { verdict: 'missing', proof: null, text: null, why: d.why, deltaBase: d.ready ?? null };
     return {
       verdict: 'green',
       proof: 'delta',

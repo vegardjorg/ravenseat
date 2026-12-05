@@ -194,6 +194,17 @@ describe('the guard question', () => {
     expect(q).toContain(`; ${proofText}; push anyway?`);
     expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'green', proofText, now })).toBeNull();
   });
+  it('dp1 r1 #9: when only the delta run is missing, BLOCKED and the question say gates --delta, not gates --full', () => {
+    const deltaBase = 'a'.repeat(40);
+    const b = PB.batchVerdict({ batch: fake(12), setup: SETUP, fullGate: 'missing', deltaBase, now });
+    expect(b.verdict).toBe('BLOCKED');
+    expect(b.reason).toMatch(/only tests and docs changed since the full run on aaaaaaa: run ravenseat gates --delta in the main checkout/);
+    expect(b.reason).not.toMatch(/gates --full/);
+    expect(PB.guardQuestion({ batch: fake(1), setup: SETUP, fullGate: 'missing', deltaBase, now })).toMatch(/gates --delta.*; push anyway\?$/);
+    expect(PB.boardBatch({ batch: fake(12), setup: SETUP, fullGate: 'missing', deltaBase, now })?.text).toMatch(/gates --delta/);
+    // Without a delta base: the full run, as before.
+    expect(PB.batchVerdict({ batch: fake(12), setup: SETUP, fullGate: 'missing', now }).reason).toMatch(/gates --full/);
+  });
   it('push.fullGateAsk false (off switch, owner request 02.12) drops the full gate question; on by default', () => {
     expect(PB.fullGateAskOn({})).toBe(true);
     expect(PB.fullGateAskOn({ push: { fullGateAsk: false } })).toBe(false);
@@ -416,7 +427,11 @@ describe('push-check batch status', () => {
   it('DP-1: only a test changed since a green full run: gates --delta proves the tip, push-check and the guard say what', () => {
     const p = deltaProject();
     const T = p.commit('src/__tests__/a.test.ts', 'test: a stale expectation');
-    expect(p.pushCheck().out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+    // dp1 r1 #9: only the delta run is missing, and both the push check and the guard say so.
+    const before = p.pushCheck().out;
+    expect(before).toContain('Verdict: BLOCKED (no green full gate recorded on');
+    expect(before).toContain(`only tests and docs changed since the full run on ${p.A.slice(0, 7)}: run ravenseat gates --delta in the main checkout`);
+    expect(p.hook('git push origin main')?.permissionDecisionReason).toMatch(/ravenseat gates --delta/);
     const d = p.gates(['--delta']);
     expect(d.stdout).toContain(`DELTA: base ${p.A.slice(0, 12)} has a green full gate run (1 commit(s) back); since then 1 test file(s), 0 doc(s)`);
     expect(d.stdout).toContain(`DELTA GREEN: full GREEN at ${p.A.slice(0, 7)}, only tests/docs since (delta GREEN at ${T.slice(0, 7)}, 3 tests)`);
