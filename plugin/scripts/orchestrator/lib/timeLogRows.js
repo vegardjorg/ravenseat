@@ -36,7 +36,6 @@
 // =============================================================
 'use strict';
 
-const fs = require('node:fs');
 
 /** The gate kinds gates.mjs runs. */
 const GATE_KINDS = new Set(['quick', 'full', 'precheck']);

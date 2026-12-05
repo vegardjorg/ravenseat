@@ -18,7 +18,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 import {
-  BASE, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, L, pulseCursor, read, require, TIME_LOG, val,
+  BASE, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, L, pulseCursor, read, require, TIME_LOG,
 } from '../context.mjs';
 import { controlWhere, gitLarge, gitShowAt, logTime, readTimeLog, syncAttempts } from '../tracks.mjs';
 import { catalogRules, stackChoicesNow } from '../catalog.mjs';

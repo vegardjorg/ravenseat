@@ -279,7 +279,7 @@ function getDoc(ctx, req, res, url) {
 }
 
 // The Unregistered box (= queue.mjs plan check --json, only the unregistered documents).
-async function getPlanCheck(ctx, req, res, url) {
+async function getPlanCheck(ctx, req, res) {
   const { json } = ctx;
   const r = await planCheck(ctx);
   return json(res, r.ok ? 200 : 503, r);
