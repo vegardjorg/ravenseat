@@ -162,6 +162,24 @@ describe('values, defaults and weakened guards', () => {
     expect(r(view(), 'secretScan.enabled').confirmFor).toEqual(['off']);
     expect(r(view(), 'maxFixRounds').confirmFor).toEqual([]);
   });
+
+  // SU-1 item 1: the board's "Show only what I changed" and Reset read changed and resetText.
+  it('nothing is changed in a default setup (helpers included), and resetText parses back to the default', () => {
+    const all = (v: any) => v.categories.flatMap((c: any) => c.rows);
+    expect(all(view()).filter((x: any) => x.changed).map((x: any) => x.key)).toEqual([]);
+    const v = view({ own: { push: { mode: 'threshold' }, maxFixRounds: 7 }, queue: { tasks: [], limits: { maxConcurrent: 2 } } });
+    for (const x of all(v)) {
+      if (x.resetText == null) continue;
+      const p = SV.parseValue(R.rowFor(x.key), x.resetText, { limits: {} });
+      expect(JSON.stringify(p.value), x.key).toBe(JSON.stringify(x.standard));
+    }
+    const r = (k: string) => all(v).find((x: any) => x.key === k);
+    expect(r('push.mode')).toMatchObject({ changed: true, resetText: 'owner' });
+    expect(r('maxFixRounds').resetText).toBe(String(r('maxFixRounds').standard));
+    expect(r('limits.maxConcurrent').resetText).toBe('5');
+    // A row the board cannot set has no Reset (a list is edited in the file).
+    expect(r('gates.quick').resetText).toBeNull();
+  });
 });
 
 describe('parseValue and needsConfirm', () => {

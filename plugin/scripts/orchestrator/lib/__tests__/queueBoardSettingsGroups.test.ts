@@ -15,7 +15,7 @@
 //     with confirm: 'weaken'. A change that weakens nothing is sent at once.
 // The whole board runs in jsdom with a mock server (no network); the answers are built by the server's own functions.
 // =============================================================
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { clientSource } from './boardClient';
@@ -50,7 +50,12 @@ let config = KK.merge(KK.STANDARD, { mode: 'lite' });
 const posts: { path: string; body: any }[] = [];
 const state = { version: 'v1', data: { ...T.board(makeQueue()), gitError: null, logo: false, update: null } };
 
+/** A test may change the server's answer (SU-1: a Reset whose value is in confirmFor). */
+let tweak = (a: any) => a;
 function settingsAnswer() {
+  return tweak(settingsAnswerOf());
+}
+function settingsAnswerOf() {
   const queue = makeQueue();
   const mode = config.mode === 'lite' ? 'lite' : 'full';
   return {
@@ -389,5 +394,91 @@ describe('the warning dialog with the slide (step 6b)', () => {
     expect(dialogOpen()).toBe(false);
     const cloud = posts.filter((p) => p.body?.type === 'cloud-setting');
     expect(cloud).toEqual([{ path: '/api/action', body: { type: 'cloud-setting', key: 'collect', value: 'auto' } }]);
+  });
+});
+
+// SU-1 item 1 (US9): "what did I change, and how do I undo it?" on the board.
+describe('SU-1 item 1: Show only what I changed, and Reset', () => {
+  const toggle = () => document.getElementById('settings-changed-only') as HTMLInputElement;
+  const label = () => panel().querySelector('label[for="settings-changed-only"]')?.textContent;
+  const resetOf = (k: string) => row(k).querySelector('.registry-reset') as HTMLButtonElement | null;
+  afterEach(() => {
+    localStorage.removeItem('queue-board-settings-changed-only');
+    tweak = (a: any) => a;
+  });
+
+  it('a default setup: (0), no changed line, and an unchanged row says its default once', async () => {
+    await redraw({ mode: 'full' });
+    expect(label()).toBe('Show only what I changed (0)');
+    expect(toggle().checked).toBe(false);
+    expect(panel().querySelector('.registry-changed-line')).toBeNull();
+    const meta = [...row('maxFixRounds').querySelectorAll('.setting-meta')].map((p) => p.textContent).join(' ');
+    expect(meta).toContain('default: ');
+    expect(meta).not.toContain('now: ');
+  });
+
+  it('a changed row has the changed line with Reset, which sends the default through /api/setting at once', async () => {
+    await redraw({ mode: 'full', push: { mode: 'threshold' }, maxFixRounds: 7 });
+    expect(label()).toBe('Show only what I changed (2)');
+    expect(row('push.mode').querySelector('.registry-changed-line')?.textContent).toBe('Changed from the default (owner).Reset');
+    expect(row('secretScan.enabled').querySelector('.registry-changed-line')).toBeNull();
+    resetOf('push.mode')!.click();
+    await flush();
+    expect(dialogOpen()).toBe(false);
+    expect(settingPosts()).toEqual([{ path: '/api/setting', body: { key: 'push.mode', value: 'owner' } }]);
+  });
+
+  it('a changed limit resets through its own path (/api/limit)', async () => {
+    const before = posts.length;
+    await redraw({ mode: 'full' });
+    tweak = (a: any) => {
+      for (const c of a.registry.categories)
+        for (const r of c.rows) if (r.key === 'limits.maxConcurrent') Object.assign(r, { changed: true, resetText: '5' });
+      return a;
+    };
+    await redraw({ mode: 'full' });
+    resetOf('limits.maxConcurrent')!.click();
+    await flush();
+    expect(posts.slice(before).filter((p) => p.path === '/api/limit')).toEqual([{ path: '/api/limit', body: { name: 'maxConcurrent', val: '5' } }]);
+  });
+
+  it('a Reset whose value would weaken a guard opens the same warning dialog; Cancel sends nothing', async () => {
+    tweak = (a: any) => {
+      for (const c of a.registry.categories) for (const r of c.rows) if (r.key === 'push.mode') r.confirmFor = ['owner'];
+      return a;
+    };
+    await redraw({ mode: 'full', push: { mode: 'threshold' } });
+    resetOf('push.mode')!.click();
+    await flush();
+    expect(dialogOpen()).toBe(true);
+    key(dialog(), 'keydown', 'Escape');
+    await flush();
+    expect(settingPosts()).toEqual([]);
+  });
+
+  it('the switch shows only the changed rows of every tab in one list, is remembered, and a link to a hidden row turns it off', async () => {
+    await redraw({ mode: 'full', push: { mode: 'threshold' }, maxFixRounds: 7 });
+    toggle().click();
+    await flush();
+    expect(localStorage.getItem('queue-board-settings-changed-only')).toBe('1');
+    expect(panel().querySelector('[role="tablist"]')).toBeNull();
+    expect(row('push.mode')).not.toBeNull();
+    expect(row('maxFixRounds')).not.toBeNull();
+    expect(row('secretScan.enabled')).toBeNull();
+    // The rows are not folded away in this list.
+    expect(row('maxFixRounds').closest('details')).toBeNull();
+    await redraw({ mode: 'full', push: { mode: 'threshold' }, maxFixRounds: 7 });
+    expect(toggle().checked).toBe(true);
+    expect(panel().querySelector('[role="tablist"]')).toBeNull();
+    // Nothing changed: one plain line.
+    await redraw({ mode: 'full' });
+    expect(document.getElementById('settings-changed-list')?.textContent).toBe('Nothing differs from the default.');
+    // A link to an unchanged setting ("Has effect only when" on a changed row) draws the tabs again and focuses it.
+    await redraw({ mode: 'full', gates: { fixWithoutTestWarning: false } });
+    (row('gates.fixWithoutTestWarning').querySelector('.registry-requires a') as HTMLAnchorElement).click();
+    await flush();
+    expect(panel().querySelector('[role="tablist"]')).not.toBeNull();
+    expect(row('gates.redOnBase').contains(document.activeElement)).toBe(true);
+    expect(localStorage.getItem('queue-board-settings-changed-only')).toBe('0');
   });
 });

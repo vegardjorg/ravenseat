@@ -586,8 +586,13 @@ one line under its title for what its rows share (Checks tab and learning explai
 proposals). Each category shows its basic rows first; the advanced ones are marked **Advanced** and
 folded (closed) under them. In lite mode a row that only matters in full mode is hidden behind one line per category
 ("2 more apply only in full mode (why). Show them"), and a category with nothing for lite is one closed line. Each row
-shows its value, the default and where it is saved: **Saved only for you (queue.json)** or **Saved for the project
-(queue.config.json, remember to commit)**. A guard that is weaker than its default gets a **Weakened** mark and is named
+shows its default and where it is saved: **Saved only for you (queue.json)** or **Saved for the project
+(queue.config.json, remember to commit)**. A row whose value differs from its default instead shows what it is now and
+one line "Changed from the default (<default>)." with a **Reset** button, which sends the default through the row's own
+path (`/api/setting`, or `/api/limit` for a limit), so a reset that would weaken a guard opens the same dialog as any
+other change. The switch **Show only what I changed (N)** above the tabs (the board's `ravenseat settings --changed`)
+puts the changed rows of every tab in one unfolded list instead of the tabs; it is remembered per browser, and a link
+to a setting that is not in the list turns it off. A guard that is weaker than its default gets a **Weakened** mark and is named
 in a banner at the top. A row that guards against something has one line "Protects against: ..." under its
 explanation (the same text the weakening dialog shows); an advice row has none. A row that has an effect only while another setting is on says "Has effect only when <that
 setting> is on", with a link to its row; while that setting is off the row is dimmed and marked **No effect now** (the

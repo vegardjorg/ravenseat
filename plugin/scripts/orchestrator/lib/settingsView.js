@@ -119,6 +119,8 @@ function standardOf(row, { config, mode = 'full' } = {}) {
   if (row.key === 'guidance') return 'guided';
   if (row.key === 'checksPanel.mode') return true;
   if (row.key === 'checksPanel.marker') return true;
+  // No helper is switched on by default (valueOf reads a missing helpers as {}), so a new project shows no change here.
+  if (row.key === 'helpers') return {};
   return getPath(KK.STANDARD, pathOf(row.key));
 }
 
@@ -216,6 +218,22 @@ function parseValue(row, raw, { limits } = {}) {
 function needsConfirm(row, value, { now, standard }) {
   if (!row?.weakens) return false;
   return row.weakens(value, standard) === true && row.weakens(value, now) === true;
+}
+
+/**
+ * SU-1 item 1: the text the board's Reset sends (POST /api/setting = `settings set <key> <text>`) to put a row back to
+ * its default, or null when the board cannot set the row or no text parses back to exactly the default. A reset goes
+ * through the same path as any change, so one that weakens a guard still opens the warning dialog.
+ */
+function resetTextOf(row, standard, { limits } = {}) {
+  if (row.edit !== 'set' || standard === undefined) return null;
+  const texts = [valueText(row, standard), standard == null ? 'none' : String(standard)];
+  for (const t of texts) {
+    if (!t || t.length > 40) continue;
+    const p = parseValue(row, t, { limits });
+    if (!('error' in p) && JSON.stringify(p.value) === JSON.stringify(standard)) return t;
+  }
+  return null;
 }
 
 // ---- The grouped view -----------------------------------------------------------------------------
@@ -323,6 +341,7 @@ function settingsView({ config, queue = {}, migrations = true, rows = R.SETTINGS
       standard,
       standardText: valueText(r, standard),
       changed: JSON.stringify(value) !== JSON.stringify(standard),
+      resetText: resetTextOf(r, standard, { limits: queue?.limits }),
       weakened: !!r.weakens && !SWITCH_ONLY.includes(r.key) && r.weakens(value, standard) === true,
       canWeaken: !!r.weakens,
       protects: r.protects,

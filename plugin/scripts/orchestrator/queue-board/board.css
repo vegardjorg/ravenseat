@@ -2612,6 +2612,22 @@ input.switch:disabled {
   color: inherit;
 }
 
+/* SU-1 item 1: "Show only what I changed (N)" above the tabs, and the changed line with Reset on a changed row. */
+.settings-changed-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--distance-sm);
+  margin-top: var(--distance-md);
+}
+
+.registry-changed-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-sm);
+  font-weight: 600;
+}
+
 .registry-head {
   display: flex;
   flex-wrap: wrap;
