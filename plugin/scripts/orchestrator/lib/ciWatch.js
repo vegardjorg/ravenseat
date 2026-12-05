@@ -189,6 +189,14 @@ function infraQuestion({ sha, branch, items, reportFile }) {
       recommendation: 'Rerun the failed jobs',
       source: 'ci watch',
       choices: ['Rerun the failed jobs', 'Ignore this run'],
+      // The card (audit gap 3): the board's "Why" block and the two consequence lines.
+      category: 'technical',
+      context:
+        `The CI watch after a batch push saw a red run on ${String(branch).slice(0, 80)} at ${short(sha)} that failed ` +
+        'outside the code (a cancelled or timed out job, a runner or billing problem). The code was not judged, so ' +
+        'nothing is frozen and merging goes on.',
+      if_yes: 'The failed jobs run again: a green rerun confirms the commit; a red one on a check makes a fix task.',
+      if_no: 'The run stays red in the CI history and the commit is not checked on CI again; merging goes on as now.',
     },
   };
 }

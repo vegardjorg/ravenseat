@@ -13,6 +13,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const DC = require('./doneCheck.js');
 
 /**
  * Normalizes one output line so that noise between two runs of the same failure does not count: ANSI colours,
@@ -84,11 +85,16 @@ function plateauQuestion(o, p) {
       text:
         `${o.id} (${o.title ?? ''}) looks stuck: ${seen}. Another round of the same is likely to cost a session without ` +
         'progress. Should the queue start another fix round, or do you take it over, split it or cancel it?',
-      recommendation:
-        'Read the last report and the fix file before another round. Another round: answer with what the agent should do ' +
-        `differently (ravenseat resolve ${p.questionId} --answer "…"); give up: ravenseat set ${o.id} cancelled. ` +
-        'Turn the check off for the queue with "fixPlateau": false in queue.config.json.',
+      recommendation: DC.STUCK_CHOICES[0],
+      choices: [...DC.STUCK_CHOICES],
       source: `fix-round plateau (${o.id})`,
+      // The card (audit gap 3): the same choices and consequence lines as the fix-round cap (doneCheck.js).
+      category: 'technical',
+      context:
+        `Before each fix round the queue compares it with the last one; ${o.id} made no progress, so another round of ` +
+        'the same is likely to cost a session for nothing. Read the last report and the fix file before you answer. ' +
+        'Off for the queue: "fixPlateau": false in queue.config.json.',
+      ...DC.stuckLines(o.id, p.questionId),
     },
   };
 }

@@ -194,12 +194,14 @@ function question(o, v, { cli = 'ravenseat' } = {}) {
           `${o.id} (${o.title ?? ''}): the gate could not start in a clean copy of the commit (gates.runner clean): ` +
           `${v.setup}. No gate command ran, so no fix round was started: a setup problem on this machine or in the ` +
           'copy is not something the track can fix. Fix the setup, or switch gates.runner back to worktree?',
-        recommendation:
-          'Fix the setup (install the missing program, list an ignored file the tests need in gates.clean.include, or ' +
-          `set gates.clean.dependencies link), or set gates.runner worktree, then ${cli} receive ${o.id} again: a changed ` +
-          'gates setup forgets this verdict. If the track\'s own lockfile change broke the install, let a fix round run: ' +
-          `${cli} resolve ${v.question} --answer "…", then ${cli} receive ${o.id}.`,
+        recommendation: SETUP_CHOICES[0],
+        choices: [...SETUP_CHOICES],
         source: `gate cannot run (${o.id})`,
+        // The card (audit gap 3): the steps that were the recommendation are now the consequence lines.
+        ...card(o, cli),
+        if_yes:
+          'You fix it: install the missing program, list an ignored file the tests need in gates.clean.include, set ' +
+          `gates.clean.dependencies link, or set gates.runner worktree; then ${cli} receive ${o.id} again.`,
       },
     };
   const list = v.commands.map((c) => `\`${c}\``).join(', ');
@@ -210,12 +212,34 @@ function question(o, v, { cli = 'ravenseat' } = {}) {
         `${o.id} (${o.title ?? ''}): the quick gate ${list} cannot run: the program \`${v.program}\` is not found, on the ` +
         'delivered tip and on the base branch. That is a setup problem on this machine, not a fault in the track\'s code, ' +
         'so no fix round was started. Install the tool, or change gates.quick?',
-      recommendation:
-        `Install \`${v.program}\` (or fix the command in gates.quick in queue.config.json), then run ${cli} receive ${o.id} ` +
-        'again: a changed gates setup forgets this verdict by itself. To let a fix round run anyway: ' +
-        `${cli} resolve ${v.question} --answer "…", then ${cli} receive ${o.id}.`,
+      recommendation: SETUP_CHOICES[0],
+      choices: [...SETUP_CHOICES],
       source: `gate cannot run (${o.id})`,
+      ...card(o, cli),
+      if_yes:
+        `You install \`${String(v.program).slice(0, 60)}\` (or fix the command in gates.quick in queue.config.json), then ` +
+        `${cli} receive ${o.id} again; a changed gates setup forgets this verdict by itself.`,
     },
+  };
+}
+
+/** The choices of the gate-broken question (the first is the recommendation). */
+const SETUP_CHOICES = Object.freeze(['Fix the setup first', 'Let a fix round run']);
+
+/**
+ * The card fields both gate-broken questions share (audit gap 3): category, context and if_no. Any answer resolves the
+ * question, and a resolved question lets the next red receive start a fix round, so if_yes says to answer after the fix.
+ */
+function card(o, cli) {
+  return {
+    category: 'technical',
+    context:
+      `The quick gate for ${o.id} could not run at all (a program is missing, or the clean copy could not be set up), ` +
+      'so the red gate says nothing about the track\'s code. A fix round would spend a session on a problem the agent ' +
+      `cannot fix. ${o.id} waits in review on this answer.`,
+    if_no:
+      `${cli} receive ${o.id} again starts a fix round (the answer goes in its brief). Pick this when the track's own ` +
+      'change (a lockfile, a script) broke the gate.',
   };
 }
 

@@ -307,6 +307,19 @@ function fixCap(o, queue, cfg = {}) {
   return { used, max, reached, questionId, allowed: !reached || byOwner, byOwner };
 }
 
+/** The choices of a stuck-task question (the fix-round cap here, the plateau in fixPlateau.js); the first is recommended. */
+const STUCK_CHOICES = Object.freeze(['Another fix round', 'Take it over', 'Cancel the task']);
+
+/** if_yes and if_no of a stuck-task question: the commands each answer leads to. */
+function stuckLines(id, questionId) {
+  return {
+    if_yes:
+      `One more fix round, with your answer in its brief: add what the agent should do differently (ravenseat resolve ` +
+      `${questionId} --choice 1 --answer "…"), then ravenseat resume ${id} --reason fix.`,
+    if_no: `Take it over: the queue starts no round and you act on the task yourself. Cancel: ravenseat set ${id} cancelled.`,
+  };
+}
+
 /** The owner question (the input for queueLogic.setQuestion) when the cap is reached. */
 function capQuestion(o, cap, { lastFailure = null } = {}) {
   const why = lastFailure ? ` The last check: ${lastFailure}.` : '';
@@ -316,11 +329,16 @@ function capQuestion(o, cap, { lastFailure = null } = {}) {
       text:
         `${o.id} (${o.title ?? ''}) has had ${cap.used} fix round(s) (the cap is ${cap.max}) and is still not done.${why} ` +
         'Should the queue start another fix round, or do you take it over, split it or cancel it?',
-      recommendation:
-        'Read the last report and the done command output before another round. Another round: answer with what the ' +
-        `agent should do differently (ravenseat resolve ${cap.questionId} --answer "…"); a higher cap: ravenseat edit ${o.id} --json ` +
-        `'{"max_fix_rounds": N}'; give up: ravenseat set ${o.id} cancelled.`,
+      recommendation: STUCK_CHOICES[0],
+      choices: [...STUCK_CHOICES],
       source: `fix-round cap (${o.id})`,
+      // The card (audit gap 3): what used to be the long recommendation is now the context and the consequence lines.
+      category: 'technical',
+      context:
+        `The queue stops retrying ${o.id} by itself after ${cap.max} fix round(s) (maxFixRounds), so a task that keeps ` +
+        'failing does not spend sessions without end. Read the last report and the done command output before you answer. ' +
+        `A higher cap for this task: ravenseat edit ${o.id} --json '{"max_fix_rounds": N}'.`,
+      ...stuckLines(o.id, cap.questionId),
     },
   };
 }
@@ -388,6 +406,8 @@ module.exports = {
   capQuestionId,
   fixCap,
   capQuestion,
+  STUCK_CHOICES,
+  stuckLines,
   doneWhenBlock,
   worktreeFor,
   ACCEPTANCE_MAX,

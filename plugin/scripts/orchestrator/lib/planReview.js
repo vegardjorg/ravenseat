@@ -176,6 +176,13 @@ function recordPlanReview(queue, id, { result, note = null, setup, by = null, no
           recommendation: CHOICES[0],
           source: 'plan review (triage helper)',
           choices: [...CHOICES],
+          // The card (audit gap 3): the board's "Why" block and the two consequence lines.
+          category: 'technical',
+          context:
+            `A read-only plan review of ${id} before the start (planReview.mode block) found a point it wants you to ` +
+            `see first. ${id} waits on this answer; the note is already in its mission.`,
+          if_yes: `${id} starts as planned, with the review note in its mission for the agent to check against the code.`,
+          if_no: `${id} is parked until its mission is rewritten (ravenseat edit, then ravenseat continue ${id}).`,
         },
       },
       now,
