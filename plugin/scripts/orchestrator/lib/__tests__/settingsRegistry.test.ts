@@ -209,6 +209,21 @@ describe('every row is complete', () => {
     expect(ROWS.filter((r) => r.level === 'basic').length).toBeLessThanOrEqual(24);
   });
 
+  // SU-1 item 6 (US3, "my gates keep timing out"): the rows say time limit and timeout, not budget, and the base row,
+  // which the track gate also falls back to, is the Basic one, so it is drawn first.
+  it('the gate time limits say so in plain words, the base row first', () => {
+    const row = (k: string) => ROWS.find((x) => x.key === k) as Row;
+    expect(row('baseGate.timeoutSec').title).toBe('Gate time limit (seconds)');
+    for (const k of ['baseGate.timeoutSec', 'gates.timeoutSec', 'doneCheck.timeoutSec']) {
+      expect(row(k).title, k).toMatch(/time limit/);
+      expect(row(k).title, k).not.toMatch(/budget/);
+      expect(row(k).explanation, k).toMatch(/timeout/);
+    }
+    const gates = ROWS.filter((r) => r.category === 'gates');
+    const shown = [...gates.filter((r) => r.level === 'basic'), ...gates.filter((r) => r.level !== 'basic')].map((r) => r.key);
+    expect(shown.indexOf('baseGate.timeoutSec')).toBeLessThan(shown.indexOf('gates.timeoutSec'));
+  });
+
   it('the split groups are not nearly all Advanced: each has a basic row, and none holds more than 25 rows', () => {
     // Agent guards (29 rows, all Advanced) was split too (owner decision 2026-11-18): File and read guards and Command
     // and secret guards, each with its main switch under Basic.

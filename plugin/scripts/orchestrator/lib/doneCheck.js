@@ -244,7 +244,9 @@ function runDoneWhen({ command, cwd, timeoutSec = DEFAULT_TIMEOUT_SEC, tailLines
     .filter(Boolean)
     .join('\n');
   const tail = tailOf(text, tailLines);
-  if (timedOut) tail.push(`(stopped after the time budget of ${timeoutSec} s: config().doneCheck.timeoutSec)`);
+  // SU-1 item 6: the setting's command, not a code path, so a new user can raise the limit (lib/baseHealth.js swaps the key).
+  if (timedOut)
+    tail.push(`(stopped at the time limit (timeout) of ${timeoutSec} s; raise it with: ravenseat settings set doneCheck.timeoutSec <seconds>)`);
   return { ok: exit === 0 && !timedOut, exit, timedOut, durationSec: Math.round((Date.now() - t0) / 100) / 10, tail };
 }
 

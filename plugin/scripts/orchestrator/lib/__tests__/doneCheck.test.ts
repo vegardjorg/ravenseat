@@ -105,7 +105,8 @@ describe('runDoneWhen: the command in the worktree, green on exit 0', () => {
     const r = DC.runDoneWhen({ command: `node -e "setTimeout(()=>{},2000)"`, cwd: tmp(), timeoutSec: 1 });
     expect(r.ok).toBe(false);
     expect(r.timedOut).toBe(true);
-    expect(r.tail.at(-1)).toMatch(/time budget of 1 s/);
+    // SU-1 item 6: plain words and the command that raises it, not a code path.
+    expect(r.tail.at(-1)).toBe('(stopped at the time limit (timeout) of 1 s; raise it with: ravenseat settings set doneCheck.timeoutSec <seconds>)');
   });
 
   it('a command over the time budget is ended with everything it started: no process of it lives on', async () => {

@@ -39,8 +39,8 @@ const ROWS = Object.freeze([
     'A fix round goes to the agent that delivered when it stopped at most this many minutes ago (warm cache). 0 = always a new agent.'),
   row('fixRound.continueMaxContextK', 'gates', 'integer', 'Continue only under this context (thousand tokens)',
     'A fix round goes to a new agent when the one that delivered had more context than this at its last stop. 0 = no cap.'),
-  row('doneCheck.timeoutSec', 'gates', 'integer', 'Done command time budget (seconds)',
-    'A run of the task\'s done command that takes longer is red.'),
+  row('doneCheck.timeoutSec', 'gates', 'integer', 'Done command time limit (seconds)',
+    'The timeout for one run of the task\'s done command; a run that takes longer is red.'),
   row('doneCheck.tailLines', 'gates', 'integer', 'Done command output lines kept',
     'How many of the last output lines are kept for the fix brief (only the tail, so early secrets are not copied).'),
   // Friction: the done command runs at receive and again before merge (wall time; red = a fix round). On by default: a
@@ -57,8 +57,9 @@ const ROWS = Object.freeze([
     'The fail-fast checks before the full gate. Empty = the standard checks the project has; [] = no precheck.'),
   row('gates.precheckBudgetSec', 'gates', 'integer', 'Precheck budget (seconds)',
     'The time budget per precheck when the check sets none.'),
-  row('gates.timeoutSec', 'gates', 'integer', 'Track gate budget (seconds)',
-    'The time budget for the gate run a track starts itself; a gate over it is red. Empty = the base gate budget; 0 = no budget.'),
+  row('gates.timeoutSec', 'gates', 'integer', 'Gate time limit for a track\'s own run (seconds)',
+    'The timeout for the gate run a track starts itself; a gate over it is red. Empty = the gate time limit above ' +
+    '(baseGate.timeoutSec); 0 = no limit.'),
   row('wait.blockSec', 'gates', 'integer', 'Longest blocking call (seconds)',
     'Gates, receive and merge wait at most this long, then print RUNNING with the command that waits on. At most 590; 0 = wait until done.'),
   // Friction: none. A hidden window changes no output, exit code or stdio; it only stops a console window opening for
@@ -160,9 +161,9 @@ const ROWS = Object.freeze([
     }),
   row('baseGate.commands', 'gates', 'list', 'Base gate commands',
     'Empty = the quick gates. A list runs after the quick gates (for example the full gate).'),
-  row('baseGate.timeoutSec', 'gates', 'integer', 'Base gate budget (seconds)',
-    'The time budget for the whole base gate that runs after a merge, shared by its commands (900 by default). Raise it ' +
-    'when your full gate is slower than that.', BASIC),
+  row('baseGate.timeoutSec', 'gates', 'integer', 'Gate time limit (seconds)',
+    'The timeout for the whole base gate that runs after a merge, shared by its commands (900 by default); a track\'s ' +
+    'own gate run uses it too unless gates.timeoutSec is set. Raise it when your gates keep timing out.', BASIC),
   row('baseGate.tailLines', 'gates', 'integer', 'Base gate output lines kept',
     'The output lines kept for the fix task. Empty = the done command\'s value.'),
   row('baseGate.flakyRerun', 'gates', 'onoff', 'Rerun a red base gate once',

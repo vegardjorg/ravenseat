@@ -234,7 +234,7 @@ function runBaseGate({ commands, cwd, timeoutSec = DEFAULT_TIMEOUT_SEC, tailLine
     const left = Math.max(1, Math.round(timeoutSec - (Date.now() - t0) / 1000));
     last = DC.runDoneWhen({ command, cwd, timeoutSec: left, tailLines, spawn, processGuard });
     if (!last.ok) {
-      const tail = last.tail.map((l) => l.replace('config().doneCheck.timeoutSec', 'config().baseGate.timeoutSec'));
+      const tail = last.tail.map((l) => l.replace('settings set doneCheck.timeoutSec', 'settings set baseGate.timeoutSec'));
       return { ok: false, failed: command, exit: last.exit, timedOut: last.timedOut, durationSec: secSince(t0), tail };
     }
   }
