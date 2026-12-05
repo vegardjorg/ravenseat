@@ -40,9 +40,11 @@ const bareType = (t) => (typeof t === 'string' && t ? t.replace(/^[^:]+:/, '') :
 
 /**
  * One row. decision "deny" or "ask"; agentType null = the main session.
- * @param {{ guard: string, rule: string, decision: string, agentType?: string|null, agentId?: string|null, task?: string|null, now?: Date }} x
+ * pkg (tc1 item 5): the npm package name of an npx-unknown decision, kept only when it is an npm name
+ * (lib/pushGuard.js agentPackagesOf) and only on that rule, never command text.
+ * @param {{ guard: string, rule: string, decision: string, agentType?: string|null, agentId?: string|null, task?: string|null, pkg?: string|null, now?: Date }} x
  */
-function row({ guard, rule, decision, agentType = null, agentId = null, task = null, now = new Date() }) {
+function row({ guard, rule, decision, agentType = null, agentId = null, task = null, pkg = null, now = new Date() }) {
   const r = {
     time: now.toISOString(),
     wave: 'guard',
@@ -53,6 +55,10 @@ function row({ guard, rule, decision, agentType = null, agentId = null, task = n
     agent_type: word(bareType(agentType) ?? 'main'),
   };
   if (typeof agentId === 'string' && /^[\w.-]{1,80}$/.test(agentId)) r.agent_id = agentId;
+  if (r.rule === 'npx-unknown' && pkg != null) {
+    const [name] = require('./pushGuard.js').agentPackagesOf([pkg]).names;
+    if (name) r.package = name;
+  }
   return r;
 }
 
@@ -94,15 +100,56 @@ function taskFor(input) {
 }
 
 /** A hook's decision as a row: the payload gives the agent and the task. Never throws. */
-function recordHook({ guard, rule, decision, input }, o = {}) {
+function recordHook({ guard, rule, decision, input, pkg = null }, o = {}) {
   try {
     return record(
-      { guard, rule, decision, agentType: input?.agent?.type ?? null, agentId: input?.agent?.id ?? null, task: taskFor(input) },
+      { guard, rule, decision, agentType: input?.agent?.type ?? null, agentId: input?.agent?.id ?? null, task: taskFor(input), pkg },
       o,
     );
   } catch {
     return false; // error-ignored: measurement only
   }
+}
+
+// ---- tc1 item 5: a package agents keep asking for (learning.packageSuggestAt) ----
+
+/** learning.packageSuggestAt: the number of asks that makes a suggestion (default 3; 0 or a bad value = off). */
+function packageSuggestAt(cfg) {
+  const n = cfg?.learning?.packageSuggestAt;
+  if (n === undefined) return 3;
+  return Number.isInteger(n) && n > 0 ? n : 0;
+}
+
+/**
+ * The packages queue agents tried to npx at least `min` times from `from` (ms) on: the npx-unknown rows with a package
+ * name (deny or ask), most asked first. min 0 = none. A suggestion only; nothing here installs anything.
+ * @returns {{ name: string, count: number }[]}
+ */
+function packageSuggestions(rows, { from = null, min = 3, known = null } = {}) {
+  if (!(min > 0)) return [];
+  // known (fix round 1, item 2): the project's own lookup (lib/pushGuard.js knownPackageIn); a package it already has
+  // was a false deny, never a reason to install.
+  const has = typeof known === 'function' ? known : () => false;
+  const per = new Map();
+  for (const r of rows ?? []) {
+    if (r?.rule !== 'npx-unknown' || typeof r.package !== 'string') continue;
+    if (r.event !== EVENTS.deny && r.event !== EVENTS.ask) continue;
+    const t = Date.parse(r.time ?? '');
+    if (from != null && !(t >= from)) continue;
+    per.set(r.package, (per.get(r.package) ?? 0) + 1);
+  }
+  return [...per.entries()]
+    .filter(([name, count]) => count >= min && !has(name))
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+/** Doctor's line for one suggestion. The name is checked again, so the printed command is always a plain npm name. */
+function packageSuggestionText({ name, count }, days) {
+  const [safe] = require('./pushGuard.js').agentPackagesOf([name]).names;
+  if (!safe) return `agents asked ${count} times in the last ${days} days for a package with a name that is not an npm name`;
+  return `agents asked for ${safe} ${count} times in the last ${days} days: install it as a devDependency? \`npm i -D ${safe}\` ` +
+    '(a suggestion; nothing is installed)';
 }
 
 /** The override events counted next to the guard decisions. */
@@ -272,4 +319,7 @@ module.exports = {
   askRepeatEvery,
   askShape,
   askHint,
+  packageSuggestAt,
+  packageSuggestions,
+  packageSuggestionText,
 };

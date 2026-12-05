@@ -65,7 +65,6 @@
 // =============================================================
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -291,26 +290,13 @@ function canHit(raw, k) {
 }
 
 /**
- * Does the project know the package? It is in package.json (all dependency fields) or has a bin in node_modules/.bin
- * (npx then does not fetch from the network). Read lazily, the first time npm/npx is actually assessed.
+ * Does the project know the package? package.json or node_modules/.bin, in the folder npx runs in: the target of a
+ * leading literal cd, else the nearest project up from the session's cwd (lib/pushGuard.js npxDir, knownPackageIn;
+ * tc1 items 6 and 7). Read lazily, the first time npm/npx is actually assessed.
  */
-function knownPackage(cwd) {
-  let names = null;
-  return (pkg) => {
-    if (!names) {
-      names = new Set();
-      try {
-        const pj = JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8'));
-        for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'])
-          for (const n of Object.keys(pj[field] || {})) names.add(n);
-      } catch {
-        // no package.json here: every package is unknown (gives "ask", never deny)
-      }
-    }
-    if (names.has(pkg)) return true;
-    const bin = path.join(cwd, 'node_modules', '.bin', pkg);
-    return [bin, `${bin}.cmd`].some((f) => fs.existsSync(f));
-  };
+function knownPackage(command, cwd) {
+  const PG = require('./lib/pushGuard.js');
+  return PG.knownPackageIn(PG.npxDir(command, cwd));
 }
 
 let input = '';
@@ -350,7 +336,8 @@ process.stdin.on('end', () => {
       if (heavyNote) process.stdout.write(JSON.stringify(HK.context('PreToolUse', heavyNote)));
       process.exit(0);
     };
-    const answerWith = (decision, reason, rule, guard = 'push') => {
+    // pkg: the npm name of an npx-unknown decision (tc1 item 5), for the guard log row; never command text.
+    const answerWith = (decision, reason, rule, guard = 'push', pkg = null) => {
       // FL-9 (lib/guardLog.js askHint, guards.askRepeatHint): the Nth ask of the same pattern in this session gets one
       // more line with the smallest fix. It only adds text; the answer stays an ask.
       if (decision === 'ask') {
@@ -368,7 +355,7 @@ process.stdin.on('end', () => {
       if (heavyNote) out.hookSpecificOutput.additionalContext = heavyNote;
       process.stdout.write(JSON.stringify(out));
       try {
-        require('./lib/guardLog.js').recordHook({ guard, rule, decision, input: p }, { cfg: k });
+        require('./lib/guardLog.js').recordHook({ guard, rule, decision, input: p, pkg }, { cfg: k });
       } catch {
         // error-ignored: the decision is written; the row is measurement only
       }
@@ -453,7 +440,9 @@ process.stdin.on('end', () => {
       agentType,
       guardedTypes,
       agentGuard,
-      knownPackage: guarded ? knownPackage(cwd) : undefined,
+      knownPackage: guarded ? knownPackage(command, cwd) : undefined,
+      // guards.agentPackages (tc1): the owner's extra npx names; lib/pushGuard.js checks each name.
+      agentPackages: guarded ? k.guards?.agentPackages : undefined,
       batchQuestion: () => batchQuestion(cwd, k),
       secretQuestion: () => secretQuestion(cwd, k),
       controlsQuestion: () => controlsQuestion(cwd, k),
@@ -493,7 +482,7 @@ process.stdin.on('end', () => {
     // An approval ask (lib/approvalAsk.js) is a deny in dontAsk and bypassPermissions, where no one sees the dialog.
     const final = require('./lib/approvalAsk.js').forMode(answer, p.permissionMode);
 
-    answerWith(final.decision, `push-guard: ${final.reason}`, final.rule ?? 'other');
+    answerWith(final.decision, `push-guard: ${final.reason}`, final.rule ?? 'other', 'push', final.package ?? null);
   } catch (e) {
     failSafe(input, e);
   }

@@ -4,14 +4,16 @@
 // Locks that the expensive/irreversible commands are stopped (forced push, push of branches other than baseBranch,
 // migration push to an environment that is not allowed), and that normal work runs freely. See lib/pushGuard.js.
 // =============================================================
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 
-import { assess, isCommand, isGuardedAgent, isTrackAgent, readEnvironment, segments } from '../pushGuard';
+import { agentPackagesOf, assess, isCommand, isGuardedAgent, isTrackAgent, knownPackageIn, npxDir, readEnvironment, segments } from '../pushGuard';
+
+const PG = { knownPackageIn, npxDir };
 
 const MIG = {
   pushCommand: 'npx dbTool migrate push --yes',
@@ -280,7 +282,7 @@ describe('network guard (agent_type track/track-d)', () => {
     const guardedTypes = new Set(['reviewer', 'db-check']);
     expect(decision('curl https://x', { agentType: 'db-check', guardedTypes })).toBe('deny');
     expect(decision('iwr https://x', { agentType: 'ravenseat:db-check', guardedTypes })).toBe('deny');
-    expect(decision('npx cowsay', { agentType: 'db-check', guardedTypes, knownPackage: () => false })).toBe('ask');
+    expect(decision('npx cowsay', { agentType: 'db-check', guardedTypes, knownPackage: () => false })).toBe('deny');
     // Not in the list: guarded all the same (owner decision B3), unless agentGuard excepts it.
     expect(decision('curl https://x', { agentType: 'other-helper', guardedTypes })).toBe('deny');
     expect(decision('curl https://x', { agentType: 'other-helper', guardedTypes, agentGuard: { except: ['other-helper'] } })).toBeNull();
@@ -313,19 +315,24 @@ describe('network guard (agent_type track/track-d)', () => {
     ])
       expect(decision(k, track), k).toBeNull();
   });
-  it('asks for npx with an unknown package; known packages and bins are free; installs are denied (node_modules is a link)', () => {
+  it('denies npx with an unknown package (tc1); known packages and bins are free; installs are denied (node_modules is a link)', () => {
     expect(decision('npm install left-pad', track)).toBe('deny');
     expect(decision('npm i -D @evil/pkg@1.0.0', track)).toBe('deny');
     expect(decision('npm install github:user/repo', track)).toBe('deny');
-    expect(decision('npx cowsay hello', track)).toBe('ask');
-    expect(decision('npx -y unknown-cli', track)).toBe('ask');
-    expect(decision('npx -p unknown tsc', track)).toBe('ask');
-    expect(decision('npm exec unknown', track)).toBe('ask');
+    expect(decision('npx cowsay hello', track)).toBe('deny');
+    expect(decision('npx -y unknown-cli', track)).toBe('deny');
+    expect(decision('npx -p unknown tsc', track)).toBe('deny');
+    expect(decision('npm exec unknown', track)).toBe('deny');
     expect(decision('npx vitest run plugin/scripts', track)).toBeNull();
     expect(decision('npx tsc --noEmit', track)).toBeNull();
     expect(decision('npm install vitest@3', track)).toBe('deny');
     expect(decision('npm run gates -- --quick', track)).toBeNull();
-    expect(assess('npx cowsay', { ...STD, ...track })?.reason).toMatch(/cowsay.*ask the orchestrator to fetch it/);
+    const reason = assess('npx cowsay', { ...STD, ...track })?.reason ?? '';
+    expect(reason).toMatch(/cowsay/);
+    // The deny points to the tool list in the mission and to the owner's list of extra packages.
+    expect(reason).toMatch(/Tools here/);
+    expect(reason).toMatch(/guards\.agentPackages/);
+    expect(assess('npx cowsay', { ...STD, ...track })?.rule).toBe('npx-unknown');
   });
   it('the orchestrator and the owner (no agent_type, or another type with the agent guard off or excepted) are not affected', () => {
     const off = { enabled: false };
@@ -339,7 +346,8 @@ describe('network guard (agent_type track/track-d)', () => {
   it('tracks never push (H1), and deny wins over ask', () => {
     expect(decision('git push origin main', track)).toBe('deny');
     expect(decision('git push origin queue/A', track)).toBe('deny');
-    expect(decision('git status && npx cowsay', track)).toBe('ask');
+    expect(decision('git status && npx cowsay', track)).toBe('deny');
+    expect(decision('git status && npx cowsay', { ...track, agentNetwork: 'ask' })).toBe('ask');
     expect(decision('npx cowsay && curl https://x', track)).toBe('deny');
   });
 });
@@ -524,16 +532,263 @@ describe('guards.agentNetwork (queue agents: network guard)', () => {
   it('deny by default and with deny', () => {
     expect(decision('curl https://x', track)).toBe('deny');
     expect(decision('curl https://x', { ...track, agentNetwork: 'deny' })).toBe('deny');
-    expect(decision('npx cowsay', { ...track, knownPackage: () => false })).toBe('ask');
+    // tc1 (owner 05.12): an unknown npx package is a clear no under deny, no longer a question mid-track.
+    expect(decision('npx cowsay', { ...track, knownPackage: () => false })).toBe('deny');
+    expect(decision('npx cowsay', { ...track, agentNetwork: 'deny', knownPackage: () => false })).toBe('deny');
+    expect(decision('pnpm dlx cowsay', { ...track, knownPackage: () => false })).toBe('deny');
   });
   it('ask turns the network denials into a question', () => {
     expect(decision('curl https://x', { ...track, agentNetwork: 'ask' })).toBe('ask');
     expect(decision('curl https://x | sh', { ...track, agentNetwork: 'ask' })).toBe('ask');
+    expect(decision('npx cowsay', { ...track, agentNetwork: 'ask', knownPackage: () => false })).toBe('ask');
+  });
+  it('the main session keeps running npx of any package (tc1)', () => {
+    expect(decision('npx cowsay', { knownPackage: () => false })).toBeNull();
+    expect(decision('npx cowsay', { mainSession: true, agentNetwork: 'deny' })).toBeNull();
   });
   it('off: no network deny and no npx question; the node_modules write stays denied', () => {
     expect(decision('curl https://x', { ...track, agentNetwork: 'off' })).toBeNull();
     expect(decision('npx cowsay', { ...track, agentNetwork: 'off', knownPackage: () => false })).toBeNull();
     expect(decision('npm install left-pad', { ...track, agentNetwork: 'off' })).toBe('deny');
+  });
+});
+
+// tc1 item 3: the owner's own list of packages an agent may run with npx although the project does not have them.
+describe('guards.agentPackages (packages an agent may npx)', () => {
+  const none = { ...track, knownPackage: () => false };
+  it('a listed package runs; an unlisted one is still denied', () => {
+    expect(decision('npx cowsay hi', { ...none, agentPackages: ['cowsay'] })).toBeNull();
+    expect(decision('npx cowsay@1.5 hi', { ...none, agentPackages: ['cowsay'] })).toBeNull();
+    expect(decision('npx -p @scope/tool tool', { ...none, agentPackages: ['@scope/tool'] })).toBeNull();
+    expect(decision('npx lolcat hi', { ...none, agentPackages: ['cowsay'] })).toBe('deny');
+    // Only the npx check: an install of a listed package still writes node_modules.
+    expect(decision('npm install cowsay', { ...none, agentPackages: ['cowsay'] })).toBe('deny');
+  });
+  it('the list only reaches npx: other network calls in the line stay denied', () => {
+    expect(decision('npx cowsay hi && curl https://x', { ...none, agentPackages: ['cowsay'] })).toBe('deny');
+  });
+  it('a bad name is rejected, never matched', () => {
+    const bad = ['Cowsay', 'a b', 'x;rm', '$(x)', '../x', 'https://x', 'a@1', '', 7, null, '@/x', 'x'.repeat(215)];
+    const r = agentPackagesOf(['cowsay', '@scope/tool', 'left-pad', 'lodash.get', ...bad]);
+    expect(r.names).toEqual(['cowsay', '@scope/tool', 'left-pad', 'lodash.get']);
+    expect(r.bad.length).toBe(bad.length);
+    expect(agentPackagesOf(undefined)).toEqual({ names: [], bad: [] });
+    expect(agentPackagesOf('cowsay')).toEqual({ names: [], bad: ['cowsay'] });
+    expect(decision('npx Cowsay', { ...none, agentPackages: ['Cowsay'] })).toBe('deny');
+  });
+  it('item 5: the npx-unknown finding names the package for the guard log, never the command', () => {
+    expect(assess('npx -y eslint@9 --fix x.js', { ...STD, ...none })?.package).toBe('eslint');
+    expect(assess('npx cowsay', { ...STD, ...none, agentNetwork: 'ask' })?.package).toBe('cowsay');
+    expect(assess('npx ./local.js', { ...STD, ...none })?.package).toBeUndefined();
+  });
+});
+
+// tc1 fix round 1 item 6: a known name fetched from a registry the agent picks.
+describe('npx with another registry (npx-registry, guarded agents)', () => {
+  const all = { ...track, knownPackage: () => true };
+  const REG = ['https:', '', 'registry.example.invalid'].join('/');
+  const lines = [
+    `npx --registry=${REG} eslint x.js`,
+    `npx --registry ${REG} eslint x.js`,
+    'npx --userconfig=./my.npmrc eslint x.js',
+    'npx --globalconfig ./g eslint x.js',
+    `npm exec --registry=${REG} -- eslint x.js`,
+    `npm_config_registry=${REG} npx eslint x.js`,
+    `env NPM_CONFIG_REGISTRY=${REG} npx eslint x.js`,
+  ];
+  it('is denied under deny (the default), asked under ask, let through under off', () => {
+    for (const c of lines) {
+      expect(decision(c, all), c).toBe('deny');
+      expect(assess(c, { ...STD, ...all })?.rule, c).toBe('npx-registry');
+      expect(decision(c, { ...all, agentNetwork: 'ask' }), c).toBe('ask');
+      expect(decision(c, { ...all, agentNetwork: 'off' }), c).toBeNull();
+    }
+  });
+  it('a PowerShell $env: assignment in front is denied in every mode (the unread-command rule already stops it)', () => {
+    const c = `$env:npm_config_registry='${REG}'; npx eslint x.js`;
+    for (const agentNetwork of ['deny', 'ask', 'off']) expect(decision(c, { ...all, agentNetwork }), agentNetwork).toBe('deny');
+  });
+  it('the main session and a plain known npx are not affected', () => {
+    expect(decision(lines[0], { knownPackage: () => true })).toBeNull();
+    expect(decision('npx eslint x.js', all)).toBeNull();
+    expect(decision('npm run lint -- --registry-free', all)).toBeNull();
+  });
+  // Fix round 2 item 2: npm expands an unambiguous prefix (--reg), npm takes the flag before the subcommand too, and
+  // pnpm, yarn and bun have their own names for the registry.
+  it('fix round 2: flag prefixes, flags before exec, pnpm --config.*registry*, and yarn/bun registry variables', () => {
+    const more = [
+      `npm --registry ${REG} exec eslint x.js`,
+      'npm --userconfig ./x exec eslint x.js',
+      `npx --reg=${REG} eslint x.js`,
+      'npx --userc=./x eslint x.js',
+      'npx --globalc ./g eslint x.js',
+      `npx --@acme:registry=${REG} eslint x.js`,
+      `pnpm --config.registry=${REG} dlx eslint x.js`,
+      `pnpm dlx --config.@acme:registry=${REG} eslint x.js`,
+      `YARN_NPM_REGISTRY_SERVER=${REG} yarn dlx eslint x.js`,
+      `BUN_CONFIG_REGISTRY=${REG} bunx eslint x.js`,
+    ];
+    for (const c of more) {
+      expect(assess(c, { ...STD, ...all })?.rule, c).toBe('npx-registry');
+      expect(decision(c, { ...all, agentNetwork: 'ask' }), c).toBe('ask');
+    }
+    // Two letters is no prefix match, and a script's own flag after `run` is not npm's.
+    expect(decision('npx --re eslint x.js', all)).toBeNull();
+    expect(decision('npm run lint -- --reg x', all)).toBeNull();
+  });
+});
+
+// Fix round 2 item 1: an option value before the subcommand hid `exec <pkg>` from the package check.
+describe('npm/pnpm/yarn with an option before the subcommand (npx-unknown, fail closed)', () => {
+  const PKG = ['tc1', 'r2', 'probe'].join('-');
+  const own = { ...track, knownPackage: (n: string) => n === 'eslint' };
+  it('finds exec / x / dlx past option values', () => {
+    for (const c of [`npm --prefix C:/x exec ${PKG}`, `npm -C X exec ${PKG}`, `npm --cache X exec -- ${PKG}`, `pnpm --dir X dlx ${PKG}`, `yarn --cwd X dlx ${PKG}`])
+      expect(assess(c, { ...STD, ...own })?.rule, c).toBe('npx-unknown');
+    expect(decision('npm --prefix C:/x exec eslint', own)).toBeNull();
+  });
+  it('a known subcommand after an option still works; an option with nothing it can place is unknown', () => {
+    expect(decision('npm --silent run lint', own)).toBeNull();
+    expect(decision('npm -C X run lint', own)).toBeNull();
+    expect(decision('npm --prefix X test', own)).toBeNull();
+    expect(assess(`npm --foo bar ${PKG}`, { ...STD, ...own })?.rule).toBe('npx-unknown');
+  });
+});
+
+// tc1 items 4, 6 and 7 and fix round 1 (items 1, 5, 6, 7): where the hook looks a package up (lib/pushGuard.js
+// knownPackageIn, npxDir), and the hook end to end. A real git repo: eslint and vitest in package.json, tsc only as a
+// root .bin shim, a stub package.json (only "type") in plugin/scripts/orchestrator, an ignored scratch folder; a second
+// worktree of the same repo whose package.json lacks eslint; a folder outside the repo; a package.json above the repo.
+// Unknown package names are built at run time.
+describe('known packages: package.json, node_modules/.bin, every folder up to the git root, a leading cd (tc1)', () => {
+  const made: string[] = [];
+  const ID = ['-c', 'user.name=tc1-test', '-c', 'user.email=tc1-test@example.invalid', '-c', 'core.autocrlf=false'];
+  const git = (dir: string, args: string[]) => execFileSync('git', ['-C', dir, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const UNKNOWN = ['tc1', 'probe', 'pkg'].join('-');
+  const project = () => {
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-known-')));
+    made.push(root);
+    // Above the git root: must never count.
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ devDependencies: { [UNKNOWN]: '*' } }));
+    const repo = path.join(root, 'repo');
+    fs.mkdirSync(repo);
+    git(repo, ['init', '-q', '-b', 'main']);
+    fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ devDependencies: { eslint: '^9', vitest: '^3' } }));
+    fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\nscratch/\n');
+    const stub = path.join(repo, 'plugin', 'scripts', 'orchestrator');
+    fs.mkdirSync(stub, { recursive: true });
+    fs.writeFileSync(path.join(stub, 'package.json'), JSON.stringify({ type: 'commonjs' }));
+    git(repo, ['add', '-A']);
+    git(repo, ['commit', '-q', '-m', 'start']);
+    fs.mkdirSync(path.join(repo, 'node_modules', '.bin'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'node_modules', '.bin', 'tsc.cmd'), '');
+    const scratch = path.join(repo, 'scratch');
+    fs.mkdirSync(scratch);
+    fs.writeFileSync(path.join(scratch, 'package.json'), JSON.stringify({ dependencies: { [UNKNOWN]: '*' } }));
+    const wt = path.join(root, 'wt');
+    git(repo, ['worktree', 'add', '-q', wt, '-b', 'side']);
+    fs.writeFileSync(path.join(wt, 'package.json'), JSON.stringify({ devDependencies: { prettier: '^3' } }));
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'package.json'), JSON.stringify({ dependencies: { [UNKNOWN]: '*', eslint: '*' } }));
+    const q = path.join(root, 'q');
+    fs.mkdirSync(q);
+    fs.writeFileSync(path.join(q, 'queue.json'), JSON.stringify({ tasks: [] }));
+    return { root, repo, stub, scratch, wt, outside, q };
+  };
+  afterAll(() => made.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
+  const slashed = (p: string) => p.split(path.sep).join('/');
+
+  it('item 4: a package in package.json or a tool in node_modules/.bin is known', () => {
+    const { repo } = project();
+    const known = PG.knownPackageIn(repo);
+    expect(known('eslint')).toBe(true);
+    expect(known('tsc')).toBe(true); // only the .bin shim
+    expect(known(UNKNOWN)).toBe(false); // listed only above the git root
+  });
+  it('r1 item 1: from a folder with a stub package.json, every package.json and .bin up to the git root counts', () => {
+    const { stub, repo } = project();
+    const known = PG.knownPackageIn(stub);
+    expect(known('eslint')).toBe(true);
+    expect(known('vitest')).toBe(true);
+    expect(known('tsc')).toBe(true); // the root .bin
+    expect(known(UNKNOWN)).toBe(false); // above the git root
+    expect(PG.knownPackageIn(path.join(repo, 'plugin'))('vitest')).toBe(true); // item 6: a subfolder with none
+  });
+  it('r1 item 7: outside any git repo only the folder itself counts, never its parents', () => {
+    const { root } = project();
+    const loose = path.join(root, 'loose');
+    fs.mkdirSync(loose);
+    expect(PG.knownPackageIn(loose)(UNKNOWN)).toBe(false); // root/package.json lists it, one folder up
+    fs.writeFileSync(path.join(loose, 'package.json'), JSON.stringify({ devDependencies: { prettier: '*' } }));
+    expect(PG.knownPackageIn(loose)('prettier')).toBe(true);
+  });
+  it('item 7: a leading literal cd into the same repo names the folder npx resolves in; anything unreadable keeps the cwd', () => {
+    const { repo, wt } = project();
+    const slash = slashed(repo);
+    const gitBash = slash.replace(/^([A-Za-z]):/, (_, d: string) => `/${d.toLowerCase()}`);
+    expect(PG.npxDir(`cd ${slash} && npx eslint x.js`, wt)).toBe(path.resolve(repo));
+    expect(PG.npxDir(`cd "${repo}" ; npx eslint x.js`, wt)).toBe(path.resolve(repo));
+    expect(PG.npxDir(`Set-Location '${repo}'; npx eslint x.js`, wt)).toBe(path.resolve(repo));
+    if (process.platform === 'win32') expect(PG.npxDir(`cd ${gitBash} && npx eslint x.js`, wt)).toBe(path.resolve(repo));
+    for (const c of [
+      'cd $X && npx eslint x.js',
+      'cd ~/repo && npx eslint x.js',
+      `cd ${slash}/* && npx eslint x.js`,
+      'cd $(pwd) && npx eslint x.js',
+      'cd relative/dir && npx eslint x.js',
+      `cd ${slash}/missing && npx eslint x.js`,
+      `cd ${slash} && cd ${slashed(wt)} && npx eslint x.js`,
+      `npx eslint x.js && cd ${slash}`,
+    ])
+      expect(PG.npxDir(c, wt), c).toBe(wt);
+  });
+  it('r1 item 5: a cd out of the repo, or into a git-ignored folder of it, keeps the cwd', () => {
+    const { repo, wt, outside, scratch } = project();
+    expect(PG.npxDir(`cd ${slashed(outside)} && npx ${UNKNOWN}`, wt)).toBe(wt);
+    expect(PG.npxDir(`cd ${slashed(scratch)} && npx ${UNKNOWN}`, wt)).toBe(wt);
+    expect(PG.npxDir(`cd ${slashed(path.join(repo, 'plugin', '..', 'scratch'))} && npx ${UNKNOWN}`, repo)).toBe(repo);
+    // The other way round: the main checkout from its worktree is the same repo.
+    expect(PG.npxDir(`cd ${slashed(wt)} && npx eslint x.js`, repo)).toBe(path.resolve(wt));
+  });
+
+  const hook = path.resolve(__dirname, '..', '..', 'hook-push-guard.mjs');
+  const runHook = (env: NodeJS.ProcessEnv, command: string, cwd: string) => {
+    const r = spawnSync(process.execPath, [hook], {
+      input: JSON.stringify({ session_id: 'tc1', tool_name: 'Bash', agent_type: 'track', agent_id: 'a1', tool_input: { command }, cwd }),
+      encoding: 'utf8',
+      env,
+      cwd,
+    });
+    return r.stdout ? (JSON.parse(r.stdout).hookSpecificOutput?.permissionDecision ?? null) : null;
+  };
+  const envFor = (root: string, q: string): NodeJS.ProcessEnv => ({
+    ...process.env,
+    QUEUE_ROOT: root,
+    QUEUE_FOLDER: q,
+    QUEUE_CONFIG: path.join(root, 'no-config.json'),
+    QUEUE_TIME_LOG: path.join(q, 'times.jsonl'),
+  });
+  it('the hook: a leading cd into the same repo lets a known tool through; a variable cd, an unknown package or a crafted folder does not', () => {
+    const { root, repo, wt, outside, scratch, q } = project();
+    const env = envFor(root, q);
+    expect(runHook(env, `cd ${slashed(repo)} && npx eslint x.js`, wt)).toBeNull();
+    expect(runHook(env, 'npx eslint x.js', wt)).toBe('deny');
+    expect(runHook(env, 'cd $X && npx eslint x.js', wt)).toBe('deny');
+    expect(runHook(env, `cd ${slashed(repo)} && npx ${UNKNOWN}`, wt)).toBe('deny');
+    expect(runHook(env, `cd ${slashed(outside)} && npx ${UNKNOWN}`, wt)).toBe('deny');
+    expect(runHook(env, `cd ${slashed(scratch)} && npx ${UNKNOWN}`, wt)).toBe('deny');
+  });
+  it('item 6 (pg3) and r1 item 1: `ravenseat heavy -- npx vitest run` from a subfolder or a stub package.json folder passes; an unknown package or a hidden program is still caught', () => {
+    const { root, repo, stub, q } = project();
+    const env = envFor(root, q);
+    const line = (x: string) => `ravenseat heavy -- ${x} 2>&1 | grep -E 'FAIL|Tests' | head -20`;
+    for (const cwd of [path.join(repo, 'plugin'), stub, repo]) {
+      expect(runHook(env, line('npx vitest run a.test.ts'), cwd), cwd).toBeNull();
+      expect(runHook(env, 'npx eslint x.js', cwd), cwd).toBeNull();
+    }
+    expect(runHook(env, line(`npx ${UNKNOWN}`), stub)).toBe('deny');
+    expect(runHook(env, line('npx vitest run a.test.ts && $P x'), stub)).toBe('deny');
   });
 });
 

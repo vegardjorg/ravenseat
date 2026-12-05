@@ -180,6 +180,9 @@ const STANDARD = Object.freeze({
     ciParityLift: true,
     idleGuardDays: 7,
     fixtureCheck: true,
+    // packageSuggestAt (tc1): a doctor INFO line for a package agents asked for with npx this many times in 7 days
+    // (guardLog npx-unknown rows). 3: a habit, not a one-off. 0 = off. Never installs anything.
+    packageSuggestAt: 3,
   },
   // The batch push threshold (lib/pushBatch.js; `ravenseat push-check`, the push guard, the board). Every push of baseBranch
   // runs the whole CI, so pushes come in batches of MERGED TASKS (merges through ravenseat merge not yet on <remote>).
@@ -324,7 +327,9 @@ const STANDARD = Object.freeze({
   // askRepeatHint (FL-9, lib/guardLog.js askHint): the Nth ask of the same pattern (guard, rule, command shape) in one
   // session gets one line with the smallest fix (an allow rule shown, never written, or "queue a fix"). 0 = off. On (3)
   // because it only adds a line to an ask that already happens, costs no tokens and allows nothing.
-  guards: { secretReads: 'log', onHookFailure: 'block', unreadCommand: 'agents', stateFiles: true, agentNetwork: 'deny', askRepeatHint: 3 },
+  // agentPackages (tc1, lib/pushGuard.js agentPackagesOf): npm names a guarded agent may npx although the project does
+  // not have them. [] so every package an agent fetches is one the project chose.
+  guards: { secretReads: 'log', onHookFailure: 'block', unreadCommand: 'agents', stateFiles: true, agentNetwork: 'deny', askRepeatHint: 3, agentPackages: [] },
   // The values of the project's own .env files (main tree; never .env.example and the like) removed as literals from
   // everything Ravenseat stores from transcripts and commands (lib/secretLiterals.js, SP-1): held in memory only. It
   // only removes text, stops nothing, so it is on. false = the pattern redaction alone (a weakened setting).
@@ -474,7 +479,8 @@ const STANDARD = Object.freeze({
   planReview: { mode: 'advisory', classes: ['D+'] },
   // The mission's optional blocks (DR-2): riskFirst = a task's `risk_first` (the riskiest assumption) is checked first,
   // and a zone task without one is told to prove the choice can be reversed. The block appears only when it applies.
-  mission: { riskFirst: true },
+  // toolCatalog (tc1): the "Tools here" block (missionText.js toolCatalog), on: about 150 tokens that spare denied npx tries.
+  mission: { riskFirst: true, toolCatalog: true },
   // Door and blast radius (MS-1, lib/mergeDanger.js; the switch is lib/doorShow.js): show = the mission and reviewer
   // sentences, the DOOR line at receive and the values on cards, decide and the PR body. Display only, never a stop.
   mergeDanger: { show: true },

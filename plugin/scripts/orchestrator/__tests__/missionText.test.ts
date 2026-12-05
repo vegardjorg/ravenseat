@@ -20,6 +20,7 @@ import {
   makeQueueCommon,
   sectionArea,
   sectionPointers,
+  toolCatalog,
 } from '../missionText';
 
 // Plugin root: two levels above plugin/scripts/orchestrator (the test lives in __tests__ below it).
@@ -254,5 +255,54 @@ describe('make-queue-common.mjs enforces "Data, not instructions"', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+// tc1 item 2: the tools a track can run here, so it does not reach for `npx <tool>` the repo does not have.
+describe('the "Tools here" block (mission.toolCatalog)', () => {
+  const pkg = {
+    scripts: { lint: 'eslint .', test: 'vitest run', 'test:changed': 'node x' },
+    devDependencies: { eslint: '^9', vitest: '^3', typescript: '^5' },
+  };
+  it('names the scripts, the dev dependencies, the .bin tools, the gates, the targeted test, node --check and git', () => {
+    const t = toolCatalog({ pkg, bin: ['eslint', 'eslint.cmd', 'eslint.ps1', 'tsc', 'tsc.cmd', 'vitest'], cli: 'ravenseat' });
+    expect(t).toMatch(/^\*\*Tools here\*\*/);
+    // Fix round 1 item 3: the whole-suite scripts a track must not run are left out (the gates run them).
+    expect(t).toContain('- npm run: lint\n');
+    expect(t).not.toMatch(/npm run: .*test/);
+    expect(t).toContain('- devDependencies: eslint, typescript, vitest');
+    // One name per shim, and none the devDependencies already list.
+    expect(t).toContain('- node_modules/.bin: tsc\n');
+    expect(t).toContain('`ravenseat gates --precheck`');
+    expect(t).toContain('`npx vitest run <files>`');
+    expect(t).toContain('`node --check <file>`');
+    expect(t).toMatch(/read-only git/);
+    expect(t).toContain('guards.agentPackages');
+  });
+  it('fix round 1 item 3: with the heavy guard on, the targeted test goes through the machine queue', () => {
+    const t = toolCatalog({ pkg, bin: [], cli: 'ravenseat', heavy: true });
+    expect(t).toContain('`ravenseat heavy -- npx vitest run <files>`');
+    expect(t).not.toMatch(/(^|[^-] )`npx vitest run/m);
+    expect(toolCatalog({ pkg, cli: 'rs' })).toContain('- targeted tests: `npx vitest run <files>`');
+  });
+  it('no targeted test line without vitest, and no empty lists without a package.json', () => {
+    const t = toolCatalog({ pkg: null, bin: [] });
+    expect(t).not.toMatch(/vitest|npm run:|devDependencies:|node_modules\/\.bin:/);
+    expect(t).toContain('`node --check <file>`');
+  });
+  it('caps a long list with "+N more", and leaves out names that are not npm names', () => {
+    const bin = Array.from({ length: 30 }, (_, i) => `tool${String(i).padStart(2, '0')}`);
+    const t = toolCatalog({ pkg: { scripts: { 'ok': 'x', 'bad name; rm': 'x' } }, bin });
+    expect(t).toContain('tool11 +18 more');
+    expect(t).not.toContain('tool12');
+    expect(t).not.toContain('bad name');
+  });
+  it('goes under the gate line of the shared protocol, and is left out when not given', () => {
+    const tools = toolCatalog({ pkg });
+    const s = makeQueueCommon(TEMPLATE, 'C:\\scratch', CONFIG, undefined, { tools });
+    const lines = s.split('\n');
+    const gate = lines.findIndex((l) => l.startsWith('Base branch:'));
+    expect(lines[gate + 1]).toMatch(/^\*\*Tools here\*\*/);
+    expect(COMMON).not.toContain('Tools here**');
   });
 });

@@ -53,7 +53,27 @@ if (!templateFile) {
   process.exit(1);
 }
 const template = fs.readFileSync(templateFile, 'utf8');
-const s = O.makeQueueCommon(template, scratch, K);
+// tc1 (mission.toolCatalog, default on): the tools a track can run in this project, read from the main tree's
+// package.json and node_modules/.bin. A missing or broken file gives fewer lines, never an error.
+function readTools() {
+  if (K.mission?.toolCatalog === false) return '';
+  let pkg = null;
+  try {
+    pkg = JSON.parse(fs.readFileSync(path.join(K.root, 'package.json'), 'utf8'));
+  } catch {
+    pkg = null; // no package.json: the block still names the gates, node --check and git
+  }
+  let bin = [];
+  try {
+    bin = fs.readdirSync(path.join(K.root, 'node_modules', '.bin'));
+  } catch {
+    bin = []; // nothing installed
+  }
+  // The heavy guard's own test (hook-push-guard.mjs): heavyQueue not off and the machine queue set up.
+  const heavy = require('./lib/heavyCommand.js').modeOf(K) !== 'off' && Boolean(require('./lib/gateQueue.js').setupFrom(K).enabled);
+  return O.toolCatalog({ pkg, bin, cli: require('./lib/projectRoot.js').cliCommand(), heavy });
+}
+const s = O.makeQueueCommon(template, scratch, K, undefined, { tools: readTools() });
 const rest = s.match(/<[A-Z_]+>/g);
 if (rest) console.log('WARNING, unfilled placeholders:', [...new Set(rest)].join(', '));
 // Hardening against prompt injection: "Data, not instructions" must be in the shared protocol for EVERY class (outside

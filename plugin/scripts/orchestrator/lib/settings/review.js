@@ -80,6 +80,13 @@ const ROWS = Object.freeze([
     'A task\'s risk_first (the assumption that would sink the plan) is checked first in the track, before other code; ' +
     'if it fails, the track stops with PARTIAL and one question for you. A task in a sensitive zone without one is told ' +
     'to prove the choice can be reversed. Off: no such block in the mission.'),
+  // tc1. Friction: a few short lines in every mission (names only, each list capped at 12 with "+N more"), about 150
+  // tokens. On: a queue agent's npx of a package the project does not have is denied (guards.agentNetwork), and the list
+  // spares the denied tries that cost a turn each. Off: the block is gone; the deny still names the missing package.
+  row('mission.toolCatalog', 'review', 'onoff', 'Tool list in the mission',
+    'Every mission gets a short "Tools here" block: package.json scripts and devDependencies, the names in ' +
+    'node_modules/.bin, the gates, the targeted test command when vitest is installed, node --check and read-only git. ' +
+    'Off: no such block; agents find the tools by trying.'),
   // PS-1..4 (roadmap 3c, plans/drift-vurdering-2026-11-21.md). Friction: one line per task at add and at start, only when
   // the check finds something, and never a stop, so all four are on. Off: the line is gone and add behaves as before.
   row('planChecks.missionPaths', 'review', 'onoff', 'Warn about paths the mission names',

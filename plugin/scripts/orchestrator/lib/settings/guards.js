@@ -304,8 +304,9 @@ const ROWS = Object.freeze([
       whyNot: 'Off, any queue agent can push the base branch and run every queue command except the settings writers.',
       changes: 'Queue agents are judged like the main session for pushes and queue commands. Doctor will report it.',
     }),
-  // Friction: a guarded agent's curl, wget, iwr, gh write or pipe into a shell is denied, and npx with a package not in
-  // package.json asks, which stalls a track until someone answers. Default deny: no queue agent needs the network, and a
+  // Friction: a guarded agent's curl, wget, iwr, gh write, pipe into a shell and npx with a package not in package.json
+  // or node_modules/.bin are denied; the agent must use a listed tool or report the need (npx was a question until tc1,
+  // owner 05.12: a question stalled a track until someone answered). Default deny: no queue agent needs the network, and a
   // fetched script is the usual way an injected text acts. ask makes each a question, off lifts the network guard
   // (lib/pushGuard.js); the node_modules write stays denied, it is not a network call.
   row('guards.agentNetwork', 'guards', 'choice', 'Agents and the network',
@@ -316,6 +317,18 @@ const ROWS = Object.freeze([
       protects: 'An agent fetching and running a script, or sending your code or keys out, because a text told it to.',
       whyNot: 'An agent reads text from issues, docs and web pages; a network call is how such a text acts or leaks.',
       changes: 'Ask: each call waits for your yes. Off: agents reach the network freely. Doctor will report it.',
+    }),
+  // tc1. Friction: none added; it lifts the npx-unknown deny for the names listed. Default []: every package an agent
+  // fetches is one you chose. Names are checked (npm name characters only); a bad one is ignored and doctor names it.
+  // In 'files' next to dependencyFiles: Command and secret guards is at its cap of 25 rows (settingsRegistry.test.ts).
+  row('guards.agentPackages', 'files', 'list', 'Packages agents may run with npx',
+    'npm package names a guarded agent may run with npx although the project does not have them (not in package.json ' +
+    'or node_modules/.bin), e.g. ["cowsay"]. Only npm name characters (a-z 0-9 @ / . _ -). The list only lifts the npx ' +
+    'deny; an install stays denied.', {
+      weakens: (v) => Array.isArray(v) && v.length > 0,
+      protects: 'An agent fetching and running a package from the registry that no one in the project chose.',
+      whyNot: 'npx downloads the package and runs its code with your rights; a listed name runs whatever its latest version is.',
+      changes: 'Agents can download and run the listed packages with npx. Doctor will report the list.',
     }),
   row('agentPushBlock.enabled', 'guards', 'onoff', 'Git push block in track worktrees',
     'A git pre-push hook stops a push from a track\'s worktree, also one the text guard never saw (a script the agent ran). ' +

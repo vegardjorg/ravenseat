@@ -49,8 +49,8 @@ function missionAddendum(ctx = {}) {
       // The hook-based guards (pushGuard.js runs as a Claude PreToolUse hook).
       GUARDS: [
         '- Network calls (`curl`, `wget`, `Invoke-WebRequest`, `| sh` …) are blocked for tracks, reviewers and helper agents by the push guard, and',
-        '  `npm install` or `npx` with a package that is not in `package.json` asks for confirmation: ask the orchestrator to',
-        '  fetch it.',
+        '  `npm install` and `npx` of a package not in `package.json` or `node_modules/.bin` are denied: use "Tools here"',
+        '  or name it in the report.',
         '- The push guard also denies every `git push` from a track, and every queue command except `prepare-track`, `gates`,',
         '  `show`, `info`, `help`, `blockers`, `finding`, `question`, `block`, `deliver` and `plan show|get` (no `merge`, `set`,',
         '  `edit`, `approve`, `resolve`, `undo`, `--allow-guard`, `--force` or `--by owner`). Your ownership (`owned_files`,',

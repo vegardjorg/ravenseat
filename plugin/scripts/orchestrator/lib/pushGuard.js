@@ -46,8 +46,9 @@
 //         workflow and search reads, never --web), rule gh-cli. Same reading as above, so chains and nested shells too.
 //   deny  npm/pnpm/yarn/bun install, ci, add, update, rebuild, uninstall and the like, and deleting node_modules:
 //         node_modules in a worktree is a link into the main tree, so it would change the main tree and every track.
-//   ask   npx/npm exec with a package name that is not in package.json (and not in node_modules/.bin): it fetches and
-//         runs code from the network.
+//   deny  npx/npm exec with a package name that is not in package.json (and not in node_modules/.bin): it fetches and
+//         runs code from the network. Rule npx-unknown; a question before tc1 (owner 05.12), now a deny that points to
+//         the mission's "Tools here" line and guards.agentPackages.
 //   The reason points the way: "Network calls are blocked for queue agents; ask the orchestrator to fetch it."
 //   Known gaps (on purpose, lightweight): `node -e "fetch(…)"`, `git clone`, .NET classes in PowerShell. The guard is
 //   an extra layer; the merge guard (mergeGuard.js) and "data, not instructions" in the agent definitions are the others.
@@ -238,6 +239,12 @@ function isGuardedAgent(agentType, types, policy) {
 }
 
 const NETWORK_REASON = 'Network calls are blocked for queue agents; ask the orchestrator to fetch it.';
+// tc1 (owner 05.12): npx of a package the project does not have is a deny, not a question in the middle of a track.
+// Friction: an agent that reached for a tool the repo lacks must use another one or report it; the mission's
+// "Tools here" line lists what runs locally, and the owner can add a package to guards.agentPackages.
+const NPX_UNKNOWN_REASON =
+  'Use a tool from the "Tools here" line in your mission (package.json scripts and dependencies, node_modules/.bin), ' +
+  'or say in the report which package you need: the owner can install it or add it to guards.agentPackages.';
 /** Command words (lower case, without path and .exe) that fetch from or send to the network. */
 const NETWORK_COMMANDS = new Set([
   'curl',
@@ -319,14 +326,229 @@ function npxPackages(args) {
   return out;
 }
 
-/** The packages an npm install/npx command will fetch that are not known. */
-function unknownPackages(t, i0, knownPackage) {
+/**
+ * guards.agentPackages (tc1): npm package names a guarded agent may run with npx although the project does not have
+ * them. Friction: none added, it only lifts the npx-unknown deny for the names the owner lists (default [], a weakened
+ * guard when not empty). Only npm name characters pass ([a-z0-9@/._-], a scope only as "@scope/name", at most 214
+ * characters); anything else is rejected, never matched, and doctor names it.
+ * @param {unknown} list the configured value
+ * @returns {{ names: string[], bad: unknown[] }}
+ */
+function agentPackagesOf(list) {
+  if (list == null) return { names: [], bad: [] };
+  if (!Array.isArray(list)) return { names: [], bad: [list] };
+  const ok = (x) => typeof x === 'string' && x.length <= 214 && /^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(x) && !/^[._]/.test(x);
+  return { names: list.filter(ok), bad: list.filter((x) => !ok(x)) };
+}
+
+// ---- Where npx resolves a package (the hook's knownPackage; tc1 items 4, 6 and 7). I/O, so outside assess. ----
+
+/**
+ * The folders whose package.json and node_modules/.bin count for npx, seen from dir: dir and every folder up to and
+ * including the git root (the first folder with .git). Real npx looks in node_modules/.bin of every parent, so a stub
+ * package.json (plugin/scripts/orchestrator has {"type":"commonjs"}) or an npm workspace package must not hide the
+ * root's tools (tc1 fix round 1, item 1). Outside any git repo: dir alone, never its parents (fix round 1, item 7).
+ */
+function projectDirs(dir) {
+  const start = path.resolve(dir);
+  const out = [];
+  let d = start;
+  for (let i = 0; i < 40; i++) {
+    out.push(d);
+    if (fs.existsSync(path.join(d, '.git'))) return out;
+    const up = path.dirname(d);
+    if (up === d) break;
+    d = up;
+  }
+  return [start];
+}
+
+/**
+ * Is the npm package known where npx runs (tc1 item 4)? Some package.json in projectDirs(dir) lists it (all dependency
+ * fields), or some node_modules/.bin there has it (npx then does not fetch). Read lazily, the first time it is asked.
+ * Moved from hook-push-guard.mjs so it can be tested.
+ */
+function knownPackageIn(dir) {
+  let names = null;
+  let dirs = null;
+  return (pkg) => {
+    if (!names) {
+      names = new Set();
+      dirs = projectDirs(dir);
+      for (const d of dirs) {
+        try {
+          const pj = JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8'));
+          for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'])
+            for (const n of Object.keys(pj[field] || {})) names.add(n);
+        } catch {
+          // no package.json in this folder (or a broken one): it adds nothing
+        }
+      }
+    }
+    if (names.has(pkg)) return true;
+    return dirs.some((d) => {
+      const bin = path.join(d, 'node_modules', '.bin', pkg);
+      return [bin, `${bin}.cmd`].some((f) => fs.existsSync(f));
+    });
+  };
+}
+
+/** git -C dir rev-parse ... as trimmed lines, or null on any error (no repo, no git, a timeout). */
+function gitLines(dir, args) {
+  try {
+    const out = require('node:child_process').execFileSync('git', ['-C', dir, ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+      windowsHide: true,
+    });
+    return out.split(/\r?\n/).filter((x) => x !== '');
+  } catch {
+    return null;
+  }
+}
+
+/** The real path of the repository's common git dir for a folder (shared by all its worktrees), or null. */
+function commonGitDir(dir) {
+  const l = gitLines(dir, ['rev-parse', '--git-common-dir']);
+  if (!l || l.length !== 1) return null;
+  try {
+    return fs.realpathSync.native(path.resolve(dir, l[0]));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * May a leading cd to target replace cwd for the package lookup (tc1 fix round 1, item 5)? Only when the target is in
+ * the same repository as cwd (the same common git dir after realpath, so another worktree of the repo counts) and is
+ * not in a git-ignored folder: an ignored or untracked-only place (a scratch folder) is where an agent can write a
+ * package.json that names anything. Any git error: no (the cwd rule stays, fail closed).
+ */
+function sameRepoTarget(target, cwd) {
+  const mine = commonGitDir(cwd);
+  const theirs = mine ? commonGitDir(target) : null;
+  const fold = (x) => (process.platform === 'win32' ? x.toLowerCase() : x);
+  if (!mine || !theirs || fold(mine) !== fold(theirs)) return false;
+  const l = gitLines(target, ['rev-parse', '--show-toplevel', '--show-prefix']);
+  if (!l || l.length < 1) return false;
+  const prefix = l[1] ?? '';
+  if (!prefix) return true; // the worktree's own top folder
+  try {
+    require('node:child_process').execFileSync('git', ['-C', l[0], 'check-ignore', '-q', '--', prefix], {
+      stdio: 'ignore',
+      timeout: 3000,
+      windowsHide: true,
+    });
+    return false; // exit 0: ignored
+  } catch (e) {
+    return e?.status === 1; // exit 1: not ignored; anything else: fail closed
+  }
+}
+
+// A leading literal cd: `cd <abs>`, `cd "<abs>"`, `Set-Location`/`sl`/`Push-Location`/`pushd`, then `&&` or `;`.
+const LEADING_CD = /^\s*(?:cd|set-location|sl|push-location|pushd)\s+(?:"([^"]*)"|'([^']*)'|([^\s;&|"'`]+))\s*(?:&&|;)/i;
+const CD_WORD = /(^|[\s;&|(])(cd|set-location|sl|push-location|pushd|popd|pop-location)(?=\s|;|&|$)/i;
+
+/**
+ * The folder npx runs in for this command (tc1 item 7): the target of a leading literal cd, else cwd. The hook's cwd is
+ * the session's, but `cd <tc1> && npx eslint` resolves eslint in <tc1>. Fails closed to cwd: a path with a variable,
+ * `~`, a glob, `$( )` or backticks, a relative path, a folder that does not exist, any further cd word in the line, or
+ * a folder outside cwd's repository or git-ignored in it (sameRepoTarget, fix round 1 item 5). A Git Bash drive path
+ * (/c/x) is read as C:/x on Windows. Known limit: an .npmrc in the folder can still point npx at another registry.
+ */
+function npxDir(command, cwd) {
+  const m = LEADING_CD.exec(String(command ?? ''));
+  if (!m) return cwd;
+  let p = m[1] ?? m[2] ?? m[3] ?? '';
+  if (!p || /[$~*?`[\]{}()]/.test(p)) return cwd;
+  if (CD_WORD.test(String(command).slice(m[0].length))) return cwd;
+  if (process.platform === 'win32' && /^\/[a-z]\//i.test(p)) p = `${p[1].toUpperCase()}:${p.slice(2)}`;
+  if (!path.isAbsolute(p) || (process.platform === 'win32' && !/^[A-Za-z]:[\\/]/.test(p))) return cwd;
+  try {
+    if (!fs.statSync(p).isDirectory()) return cwd;
+    // Junctions, symlinks and `..` resolved first, then only a folder of the same repo (fix round 1, item 5).
+    const real = fs.realpathSync.native(p);
+    return sameRepoTarget(real, cwd) ? real : cwd;
+  } catch {
+    return cwd;
+  }
+}
+
+/**
+ * Does this npx-like call fetch from a registry or npm config the agent picks (tc1 fix round 1, item 6)? A known name
+ * then still comes from anywhere: `--registry`, `--userconfig`, `--globalconfig`, `--@scope:registry` on npx / npm
+ * exec / pnpm dlx, or an `npm_config_*` variable set in front of it or anywhere in the line ($env: in PowerShell).
+ * Known limit: an .npmrc in the folder or the user's home is not read here.
+ */
+function registryOverride(t, i0, command) {
+  const word = commandWord(t[i0]);
+  const rest = t.slice(i0 + 1).map((x) => String(x));
+  let exec = ['npx', 'bunx', 'pnpx'].includes(word);
+  if (['npm', 'pnpm', 'yarn'].includes(word)) {
+    const p = pmSubcommand(rest);
+    exec = p.unplaced || ['exec', 'x', 'dlx'].includes(String(p.sub));
+  }
+  if (!exec) return false;
+  // Fix round 2 item 2: npm expands an unambiguous prefix (`--reg` is --registry) and takes it before the subcommand
+  // too, pnpm reads --config.<key>, yarn and bun read their own variables. Known limit: an .npmrc (or .yarnrc.yml,
+  // bunfig.toml) is not read.
+  if (t.slice(0, i0).some((x) => REGISTRY_ENV.test(String(x).replace(/^['"]/, '')))) return true;
+  if (rest.some(registryFlag)) return true;
+  return /(^|[\s;&|$:])(npm_config_\w*|yarn_\w*registry\w*|bun_config_registry)\s*=/i.test(String(command));
+}
+
+/** An environment assignment that changes where npm, yarn or bun fetch from. */
+const REGISTRY_ENV = /^(npm_config_\w*|yarn_\w*registry\w*|bun_config_registry)=/i;
+
+/** --registry, --userconfig, --globalconfig or an unambiguous prefix (3+ letters), --@scope:registry, pnpm --config.*registry*. */
+function registryFlag(x) {
+  const m = /^--([^=\s]+)/.exec(String(x));
+  if (!m) return false;
+  const name = m[1].toLowerCase();
+  if (/^@[^:]+:registry$/.test(name)) return true;
+  if (name.startsWith('config.')) return name.includes('registry');
+  return name.length >= 3 && ['registry', 'userconfig', 'globalconfig'].some((full) => full.startsWith(name));
+}
+
+/** Subcommands of npm, pnpm and yarn, to place the subcommand after option values (fix round 2, item 1). */
+const PM_SUBCOMMANDS = new Set([
+  'install', 'i', 'in', 'isntall', 'add', 'a', 'ci', 'clean-install', 'install-clean', 'update', 'up', 'upgrade',
+  'rebuild', 'rb', 'uninstall', 'remove', 'rm', 'r', 'un', 'unlink', 'prune', 'dedupe', 'ddp', 'link', 'ln', 'import',
+  'exec', 'x', 'dlx', 'run', 'run-script', 'rum', 'urn', 'test', 't', 'tst', 'start', 'stop', 'restart', 'ls', 'list',
+  'll', 'la', 'view', 'v', 'info', 'show', 'outdated', 'audit', 'help', 'config', 'c', 'get', 'set', 'version', 'pack',
+  'publish', 'init', 'create', 'why', 'explain', 'root', 'bin', 'prefix', 'cache', 'doctor', 'whoami', 'login',
+  'logout', 'search', 'fund', 'pkg', 'query', 'sbom', 'workspace', 'workspaces', 'recursive', 'node', 'licenses',
+]);
+
+/**
+ * The subcommand of an npm/pnpm/yarn line. Without a leading option it is the first word, as before. After options
+ * (`npm --prefix C:/x exec pkg`) a value can stand where the subcommand was looked for, so the first known subcommand
+ * is taken; when none can be placed the line is `unplaced` and the caller fails closed (fix round 2, item 1).
+ * @returns {{ sub: string|undefined, after: string[], unplaced: boolean }}
+ */
+function pmSubcommand(rest) {
+  const k = rest.findIndex((x) => !String(x).startsWith('-'));
+  if (k < 0) return { sub: undefined, after: [], unplaced: false };
+  let i = k;
+  if (k > 0 && !PM_SUBCOMMANDS.has(String(rest[k]))) {
+    i = rest.findIndex((x, j) => j > k && PM_SUBCOMMANDS.has(String(x)));
+    if (i < 0) return { sub: undefined, after: [], unplaced: true };
+  }
+  return { sub: String(rest[i]), after: rest.slice(i + 1), unplaced: false };
+}
+/** The spec reported when the subcommand cannot be placed (packageName gives null for it: nothing is logged). */
+const UNPLACED = 'unplaced: an option before the subcommand';
+
+/** The packages an npm install/npx command will fetch that are not known (extra: guards.agentPackages names). */
+function unknownPackages(t, i0, knownPackage, extra = []) {
   const word = commandWord(t[i0]);
   const rest = t.slice(i0 + 1);
   const specs = [];
   if (word === 'npm' || word === 'pnpm' || word === 'yarn') {
-    const sub = rest.find((x) => !x.startsWith('-'));
-    const after = rest.slice(rest.indexOf(sub) + 1);
+    const p = pmSubcommand(rest);
+    if (p.unplaced) return [UNPLACED];
+    const { sub, after } = p;
     if (['install', 'i', 'add', 'in', 'isntall'].includes(sub)) {
       for (const x of after) if (!x.startsWith('-')) specs.push(x);
     } else if (sub === 'exec' || sub === 'dlx' || (word === 'pnpm' && sub === 'x')) {
@@ -335,7 +557,9 @@ function unknownPackages(t, i0, knownPackage) {
   } else if (word === 'npx' || word === 'bunx' || word === 'pnpx') {
     specs.push(...npxPackages(rest));
   } else return [];
-  const known = typeof knownPackage === 'function' ? knownPackage : () => false;
+  const own = typeof knownPackage === 'function' ? knownPackage : () => false;
+  const allowed = new Set(extra);
+  const known = (name) => allowed.has(name) || own(name);
   return specs.filter((x) => {
     const name = packageName(x);
     return !name || !known(name);
@@ -408,11 +632,24 @@ function assessNetwork(command, context) {
       findings.push({ decision: 'deny', rule: 'node-modules', reason: `\`${t.slice(i0, i0 + 2).join(' ')}\`: ${NODE_MODULES_REASON}` });
       continue;
     }
-    const unknown = unknownPackages(t, i0, context.knownPackage);
-    if (unknown.length > 0) {
+    if (registryOverride(t, i0, command)) {
       findings.push({
-        decision: 'ask', rule: 'npx-unknown',
-        reason: `\`${t[i0]}\` fetches a package that is not in package.json (${unknown.join(', ')}). ${NETWORK_REASON}`,
+        decision: 'deny', rule: 'npx-registry',
+        reason: `\`${t[i0]}\` with another registry or npm config (--registry, --userconfig, npm_config_*) fetches a ` +
+          `package from a source the agent picks, also for a known name. ${NETWORK_REASON}`,
+      });
+      continue;
+    }
+    const unknown = unknownPackages(t, i0, context.knownPackage, agentPackagesOf(context.agentPackages).names);
+    if (unknown.length > 0) {
+      // deny under guards.agentNetwork deny (tc1, owner 05.12; it was a question before); assess turns it into a
+      // question under ask and drops it under off, like every other network finding.
+      // package: the first unknown npm name, for the guard log's request counter (tc1 item 5; guardLog.row checks it).
+      const pkg = unknown.map(packageName).find(Boolean);
+      findings.push({
+        ...(pkg ? { package: pkg } : {}),
+        decision: 'deny', rule: 'npx-unknown',
+        reason: `\`${t[i0]}\` fetches a package that is not in package.json (${unknown.join(', ')}). ${NPX_UNKNOWN_REASON}`,
       });
     }
   }
@@ -679,6 +916,8 @@ const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(
  *   agentType?: string|null        the hook payload's agent_type; tracks, reviewers and helpers get the network guard,
  *                                  never push, and run only the allowed queue commands,
  *   knownPackage?: (name) => bool  is the npm package known (package.json or node_modules/.bin)? Only for guarded agents,
+ *   agentPackages?: string[]       guards.agentPackages: npm names a guarded agent may npx anyway (agentPackagesOf
+ *                                  checks each name again here),
  *   guardedTypes?: Set<string>    the guarded agent types beyond track/track-d; default trackGuard.queueAgentTypes(),
  *   agentGuard?: { enabled?, except?, subagent? }  the agentGuard setting (lib/agentGuard.js policyOf) and whether the
  *                                  payload came from a subagent (it has an agent_id); default: every subagent is guarded,
@@ -1070,7 +1309,10 @@ function readEnvironment(rotate, environmentFile) {
 }
 
 module.exports = {
+  agentPackagesOf,
   assess,
+  knownPackageIn,
+  npxDir,
   // The pattern match of push.allowBranches, for cli/ghWrite.mjs (`ravenseat pr` checks its batch branch the same way).
   allowedBranch,
   AGENT_PUSH_REASON,

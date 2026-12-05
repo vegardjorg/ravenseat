@@ -8,6 +8,7 @@
 //   makeQueueCommon(template, scratch, k, addendum) the shared part of the mission template (docs/queue/mission-template.md), filled for queue and
 //                                project (k = config(): projectName, baseBranch, gates, architectureRules) and for the
 //                                client (addendum = its missionAddendum function; Claude Code when it is left out)
+//   toolCatalog({ pkg, bin, cli })  the "Tools here" block (tc1, mission.toolCatalog), from package.json and .bin names
 //   fillClient(text, pieces, eol) fills the <CLIENT_*> placeholders from addendum.template
 //   filterClass(text, k)      keeps only the <!-- class: … --> … <!-- /class --> sections that apply to class k
 //   classFromBlock(body)        the class in a track block ("class D+" in the ## TRACK line, or a CLASS: line)
@@ -65,8 +66,9 @@ function fillClient(text, pieces = {}, eol = '\n') {
  *   architectureRules?: string[] }} [k] the project config (config()); missing fields give neutral defaults
  * @param {(ctx: object) => { template?: Record<string, string>, readExcerpts?: string, newWorkWrite?: string }} [missionAddendum]
  *   the client's mission addendum (lib/clients/<client>/mission.js); default Claude Code
+ * @param {{ tools?: string }} [o] tools: the "Tools here" block (toolCatalog), put under the gate line; '' = none
  */
-function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAddendum) {
+function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAddendum, { tools = '' } = {}) {
   const addendum = missionAddendum({});
   const start = template.search(/^## Common protocol/m);
   if (start < 0) throw new Error('could not find "## Common protocol" in the mission template');
@@ -130,6 +132,8 @@ function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAdd
       'below are selected for it.',
     `Base branch: ${CODE}${base}${CODE}. Quick gate: ${gateText(k.gates?.quick)}. ` +
       `Full gate: ${gateText(k.gates?.full)}.`,
+    // tc1 (mission.toolCatalog): the "Tools here" block (toolCatalog), when the caller read one.
+    ...(tools ? [tools.replace(/\n$/, '')] : []),
     ...(doorOn ? [] : [DS.OFF_TRACK]),
     '',
     '',
@@ -515,8 +519,53 @@ function repoFileRoot(roots, f = require('node:fs')) {
   };
 }
 
+// ---- tc1: the tools a track can run here, so it does not reach for `npx <tool>` the repo does not have ----
+// Friction: a few short lines in every mission (names only, each list capped). Default on (mission.toolCatalog): a
+// queue agent's npx of an unknown package is denied (lib/pushGuard.js npx-unknown), and without the list the agent finds
+// out by trying, which costs a denied call and a turn each time.
+const TOOL_CAP = 12;
+/** A name from package.json or node_modules/.bin that is safe to print: npm name characters and ':' (script names). */
+const TOOL_NAME = /^[A-Za-z0-9@][A-Za-z0-9@/._:-]{0,59}$/;
+const capped = (names, cap = TOOL_CAP) =>
+  names.length > cap ? `${names.slice(0, cap).join(', ')} +${names.length - cap} more` : names.join(', ');
+
+/**
+ * The "Tools here" block for the shared protocol (mission.toolCatalog): package.json scripts and devDependencies, the
+ * names in node_modules/.bin (an installed tool runs without a download), the gates, the targeted test command when
+ * vitest is a dependency, `node --check` and read-only git. Pure: the caller reads package.json and the .bin folder.
+ * Fix round 1 item 3: never a command the mission forbids. The whole-suite scripts (`test`, `test:*`, `gates*`) are left
+ * out, since a track runs the gates instead; with heavy (processGuard.heavyQueue not off and the machine queue set up)
+ * the targeted test is wrapped in `<cli> heavy --`, as the heavy guard asks.
+ * @param {{ pkg?: object|null, bin?: string[], cli?: string, heavy?: boolean }} [o]
+ * @returns {string} the block, ending in '\n'
+ */
+function toolCatalog({ pkg = null, bin = [], cli = 'ravenseat', heavy = false } = {}) {
+  const keys = (o) => (o && typeof o === 'object' && !Array.isArray(o) ? Object.keys(o).filter((n) => TOOL_NAME.test(n)).sort() : []);
+  const scripts = keys(pkg?.scripts).filter((n) => !/^(test|gates?)(:|$)/i.test(n));
+  const targeted = `${heavy ? `${cli} heavy -- ` : ''}npx vitest run <files>`;
+  const dev = keys(pkg?.devDependencies);
+  const deps = new Set(['dependencies', 'devDependencies', 'optionalDependencies'].flatMap((f) => keys(pkg?.[f])));
+  // .bin holds a shim per platform (x, x.cmd, x.ps1): one name each, and none that devDependencies already names.
+  const bins = [...new Set((Array.isArray(bin) ? bin : []).map((n) => String(n).replace(/\.(cmd|ps1|exe)$/i, '')))]
+    .filter((n) => TOOL_NAME.test(n) && !dev.includes(n))
+    .sort();
+  const code = (x) => CODE + x + CODE;
+  return [
+    '**Tools here** (they run locally, without a download; `npx` of any other package is denied for queue agents):',
+    ...(scripts.length ? [`- npm run: ${capped(scripts)}`] : []),
+    ...(dev.length ? [`- devDependencies: ${capped(dev)}`] : []),
+    ...(bins.length ? [`- node_modules/.bin: ${capped(bins)}`] : []),
+    `- gates: ${code(`${cli} gates --precheck`)}, ${code('--quick')}, ${code('--full')} (the commands are in the line above)`,
+    ...(deps.has('vitest') ? [`- targeted tests: ${code(targeted)}`] : []),
+    `- always: ${code('node --check <file>')}, read-only git (${code('status')}, ${code('diff')}, ${code('log')}, ${code('show')}, ${code('grep')}, ${code('blame')})`,
+    '- a tool that is missing: name it in the report; the owner can install it or add it to `guards.agentPackages`.',
+    '',
+  ].join('\n');
+}
+
 module.exports = {
   CLASSES,
+  toolCatalog,
   READ_FIRST_MAX,
   READ_FIRST_HEADING,
   readFirstPaths,
