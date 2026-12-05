@@ -724,8 +724,9 @@ checkout or with ravenseat's own `--evidence` run:
   this repo `scripts/test-changed.mjs --gate` then runs the changed tests and the doc readers) and records a `delta`
   entry. The push check and the push guard accept T when that entry is green with more than 0 tests and a clean tree
   after the run, A's full entry is green for the current setup, A is an ancestor of T, and git's own diff A..T is still
-  tests and docs only (lib/deltaClass.js: config, package and lock files, setup files, helpers and fixtures under
-  `__tests__`, deleted or renamed tests, an added only/skip/todo marker and anything else need `--full`). The verdict
+  tests and docs only (lib/deltaClass.js: the docs are only README, CHANGELOG, INSTALL, ARCHITECTURE and CONTRIBUTING
+  at the root; config, package and lock files, setup files, helpers and fixtures under `__tests__`, deleted or renamed
+  tests, an added only/skip/todo/fails marker and anything else need `--full`). The verdict
   says "full GREEN at A, only tests/docs since (delta GREEN at T, n tests)", never just GREEN.
 - Out of the agents' reach: the push guard denies a queue agent's shell command that names the store or passes
   `--evidence` or `--cwd` to the gate runner, or that writes `queue.json`, `base-health.json` or `queue.config.json`

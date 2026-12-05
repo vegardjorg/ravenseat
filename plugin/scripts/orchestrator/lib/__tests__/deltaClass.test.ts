@@ -24,16 +24,29 @@ const call = (word: string, mod: string) => `${word}${'.'}${mod}('x', () => {});
 describe('delta: tests and docs only', () => {
   it('added or modified tests and docs are delta, with the lists', () => {
     const c = DC.classify({
-      nameStatus: ns(`M\t${T}`, 'A\tscripts/__tests__/bar.test.mjs', 'M\tREADME.md', 'M\tplugin/docs/queue.md', 'A\tsrc/x.test.tsx'),
+      nameStatus: ns(`M\t${T}`, 'A\tscripts/__tests__/bar.test.mjs', 'M\tREADME.md', 'M\tCHANGELOG.md', 'A\tsrc/x.test.tsx'),
       diff: [T, 'scripts/__tests__/bar.test.mjs', 'src/x.test.tsx'].map((f) => diffOf(f, ["it('works', () => {});"])).join(''),
     });
     expect(c.kind).toBe('delta');
     expect(c.reasons).toEqual([]);
     expect(c.tests).toEqual([T, 'scripts/__tests__/bar.test.mjs', 'src/x.test.tsx']);
-    expect(c.docs).toEqual(['README.md', 'plugin/docs/queue.md']);
+    expect(c.docs).toEqual(['README.md', 'CHANGELOG.md']);
   });
   it('docs only needs no diff', () => {
-    expect(DC.classify({ nameStatus: ns('M\tdocs/a.md'), diff: null }).kind).toBe('delta');
+    expect(DC.classify({ nameStatus: ns('M\tINSTALL.md', 'A\tARCHITECTURE.md'), diff: null }).kind).toBe('delta');
+  });
+  it('only a named set of plain docs at the root: any other md file can be text an agent or a project reads (r1 #1)', () => {
+    for (const p of ['README.md', 'CHANGELOG.md', 'INSTALL.md', 'ARCHITECTURE.md', 'CONTRIBUTING.md'])
+      expect(DC.classify({ nameStatus: ns(`M\t${p}`), diff: null }).kind, p).toBe('delta');
+    for (const p of [
+      'plugin/docs/mission-template.md', 'docs/mission-template.md', 'docs/queue/catalog/decisions/d1.md', 'docs/queue/x.md',
+      '.github/copilot-instructions.md', 'plugin/docs/queue.md', 'plugin/docs/orchestration.md', 'docs/a.md', 'bench/README.md',
+      'sub/README.md', 'plans/roadmap.md',
+    ]) {
+      const c = DC.classify({ nameStatus: ns(`M\t${p}`), diff: null });
+      expect(c.kind, p).toBe('full');
+      expect(c.reasons.join(';'), p).toMatch(/not one of the plain docs/);
+    }
   });
 });
 
@@ -87,7 +100,7 @@ describe('always full', () => {
     // A removed skip marker (a test switched back on) is not an added line, and a doc's text is never read for one.
     const removed = `diff --git a/${T} b/${T}\n--- a/${T}\n+++ b/${T}\n@@ -1 +1 @@\n-${call('it', 'skip')}\n+${"it('x', () => {});"}\n`;
     expect(DC.classify({ nameStatus: ns(`M\t${T}`), diff: removed }).kind).toBe('delta');
-    expect(DC.classify({ nameStatus: ns('M\tdocs/a.md'), diff: diffOf('docs/a.md', [call('it', 'only')]) }).kind).toBe('delta');
+    expect(DC.classify({ nameStatus: ns('M\tCHANGELOG.md'), diff: diffOf('CHANGELOG.md', [call('it', 'only')]) }).kind).toBe('delta');
   });
   it('an added line that looks like a file header does not move later lines to another file (r1 #2)', () => {
     // The added text "++ b/x" shows as "+++ b/x" in the diff: only the header right after "diff --git" and "---" names a file.

@@ -12,9 +12,9 @@
 //            - a test file: base name *.test.<js|mjs|cjs|ts|mts|cts|jsx|tsx>, added or modified, not inside a fixture
 //              folder (fixtures, __fixtures__, __snapshots__, __mocks__, mocks, helpers, testdata), and its added lines
 //              add no only/skip/todo/skipIf/runIf/fails marker (read from the diff; a weakened test is no proof), or
-//            - a doc: *.md, added or modified, outside the folders that are instructions or data: any agents, skills or
-//              commands folder, .claude, CLAUDE*.md, AGENTS*.md, GEMINI*.md, SKILL.md and plugin/scripts (where md files
-//              are data the scripts read).
+//            - a plain doc, added or modified: README.md, CHANGELOG.md, INSTALL.md, ARCHITECTURE.md or CONTRIBUTING.md
+//              at the repo root, nothing else (an allow list, r1 #1: other md files can be missions, agent instructions,
+//              docs setup copies into projects, or data the scripts read).
 //   full   everything else, with one reason per path, always including: the test runner's config (vitest, vite, jest
 //          and the like), package.json, lockfiles, tsconfig, .npmrc/.nvmrc, setup files (by name and the configured
 //          `setupFiles`), scripts/test-env*, any file under __tests__ that is not a test (helpers, fixtures,
@@ -35,6 +35,8 @@ const TEST_FILE = /\.test\.[cm]?[jt]sx?$/;
 const FIXTURE_DIRS = new Set(['fixtures', 'fixture', '__fixtures__', '__snapshots__', '__mocks__', 'mocks', 'helpers', 'helper', 'testdata', 'test-data', 'node_modules']);
 /** Folders whose md files are instructions for agents, not docs. */
 const INSTRUCTION_DIRS = new Set(['agents', 'skills', 'commands', '.claude']);
+/** The only docs (r1 #1): these names at the repo root, compared in lower case. */
+const PLAIN_DOCS = new Set(['readme.md', 'changelog.md', 'install.md', 'architecture.md', 'contributing.md']);
 /** Instruction files by base name (CLAUDE.md, CLAUDE.queue.md, AGENTS.md, SKILL.md). */
 const INSTRUCTION_FILE = /^(claude|agents|gemini|skill)(\.[^/]*)?\.md$/i;
 
@@ -124,6 +126,10 @@ function place(p, setupFiles) {
     if (p.startsWith('plugin/scripts/')) return { why: 'an md file under plugin/scripts is data the scripts read' };
     if (INSTRUCTION_FILE.test(name) || folders.some((d) => INSTRUCTION_DIRS.has(d.toLowerCase())))
       return { why: 'instructions for agents, not docs' };
+    // r1 #1: an allow list, not a deny list. Mission templates, docs/queue/**, .github/*-instructions.md and plugin/docs
+    // (copied into projects by setup) are read by agents or shipped; only the named plain docs at the root are text.
+    if (folders.length || !PLAIN_DOCS.has(name.toLowerCase()))
+      return { why: `not one of the plain docs (${[...PLAIN_DOCS].join(', ')} at the root): another md file can be a mission, agent instructions or text a project gets` };
     return { doc: true };
   }
   return { why: 'cannot place it as a test or a doc' };
