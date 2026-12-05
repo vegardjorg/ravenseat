@@ -218,6 +218,14 @@ const SORT_LONG = new Set([
   'numeric-sort', 'reverse', 'unique', 'ignore-case', 'human-numeric-sort', 'version-sort', 'general-numeric-sort',
   'month-sort', 'dictionary-order', 'ignore-leading-blanks', 'stable', 'zero-terminated', 'key', 'field-separator',
 ]);
+const RG_LONG = new Set([
+  'line-number', 'no-line-number', 'ignore-case', 'smart-case', 'case-sensitive', 'files-with-matches', 'files-without-match',
+  'count', 'count-matches', 'word-regexp', 'line-regexp', 'invert-match', 'fixed-strings', 'glob', 'iglob', 'type',
+  'type-not', 'max-count', 'context', 'after-context', 'before-context', 'hidden', 'no-ignore', 'follow', 'only-matching',
+  'multiline', 'heading', 'no-heading', 'with-filename', 'no-filename', 'column', 'vimgrep', 'json', 'color', 'files',
+  'max-depth', 'regexp', 'sort', 'sortr', 'unrestricted', 'text', 'null', 'trim', 'no-messages', 'quiet', 'stats',
+  'max-columns', 'threads', 'replace', 'passthru',
+]);
 const UNIQ_LONG = new Set(['count', 'repeated', 'unique', 'ignore-case', 'zero-terminated', 'skip-fields', 'skip-chars', 'check-chars', 'all-repeated', 'group']);
 
 /** The options of `args` against an allow-list; false at the first one not on it. Words after `--` are operands. */
@@ -257,8 +265,9 @@ function readCommand(c) {
   }
   const word = String(SC.commandWord(c.t[c.i0]) ?? '').toLowerCase();
   if (!READ_WORDS.has(word)) return false;
-  // rg runs a program per file with --pre (rg takes no abbreviation).
-  if (word === 'rg') return !args.some((x) => /^--pre(=|$)/i.test(x));
+  // rg (fr678 fix round 2, re-review L1): plain search options only; never --pre, --hostname-bin or -z/--search-zip
+  // (they run a program). Short letters that take a value (e g t T m A B C r j f) may carry it attached.
+  if (word === 'rg') return optionsAllowed(args, { long: RG_LONG, short: /^-[nilcwvFsSHNouxLaq]*(?:[egtTmABCrjf].*)?$/ });
   // sort: never -o/--output (writes), -T (temp files there), --compress-program (runs one).
   if (word === 'sort') return optionsAllowed(args, { long: SORT_LONG, short: /^-(?:[bdfghiMnrRsuVz]+|[bdfghiMnrRsuVz]*[kt].*)$/ });
   // uniq: one operand at most; -f, -s and -w take a number.

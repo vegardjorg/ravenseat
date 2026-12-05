@@ -181,6 +181,12 @@ describe('controlShellReason: a shell line that writes a control file', () => {
     for (const c of [`sort -n ${md1} | uniq -c`, `uniq -c ${md1}`, `sort -k 2,2n ${md1} ${w1}.txt`])
       expect(CF.controlShellReason(c, ctx), c).toBeNull();
   });
+  it('fix round 2 item 3: rg takes only an allow-list of plain search options', () => {
+    for (const c of [`rg --hostname-bin=${w1} x ${md1}`, `rg --pre ${w1} x ${md1}`, `rg --search-zip --pre-glob=* ${w1} ${md1}`, `rg -z ${w1} ${md1}`])
+      expect(CF.controlShellReason(c, ctx)?.rule, c).toBe('control-file');
+    for (const c of [`rg -n -i ${w1} ${md1}`, `rg --files-with-matches --glob=*.md ${w1} ${md1}`, `rg -l -t md ${w1} -- ${md1}`])
+      expect(CF.controlShellReason(c, ctx), c).toBeNull();
+  });
 
   // FR-6: a deny of a shell line names the way out (the guard cannot read a heredoc or inline code).
   it('every shell deny reason names the way out', () => {
