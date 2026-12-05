@@ -280,7 +280,7 @@ describe('network guard (agent_type track/track-d)', () => {
     const guardedTypes = new Set(['reviewer', 'db-check']);
     expect(decision('curl https://x', { agentType: 'db-check', guardedTypes })).toBe('deny');
     expect(decision('iwr https://x', { agentType: 'ravenseat:db-check', guardedTypes })).toBe('deny');
-    expect(decision('npx cowsay', { agentType: 'db-check', guardedTypes, knownPackage: () => false })).toBe('ask');
+    expect(decision('npx cowsay', { agentType: 'db-check', guardedTypes, knownPackage: () => false })).toBe('deny');
     // Not in the list: guarded all the same (owner decision B3), unless agentGuard excepts it.
     expect(decision('curl https://x', { agentType: 'other-helper', guardedTypes })).toBe('deny');
     expect(decision('curl https://x', { agentType: 'other-helper', guardedTypes, agentGuard: { except: ['other-helper'] } })).toBeNull();
@@ -313,19 +313,24 @@ describe('network guard (agent_type track/track-d)', () => {
     ])
       expect(decision(k, track), k).toBeNull();
   });
-  it('asks for npx with an unknown package; known packages and bins are free; installs are denied (node_modules is a link)', () => {
+  it('denies npx with an unknown package (tc1); known packages and bins are free; installs are denied (node_modules is a link)', () => {
     expect(decision('npm install left-pad', track)).toBe('deny');
     expect(decision('npm i -D @evil/pkg@1.0.0', track)).toBe('deny');
     expect(decision('npm install github:user/repo', track)).toBe('deny');
-    expect(decision('npx cowsay hello', track)).toBe('ask');
-    expect(decision('npx -y unknown-cli', track)).toBe('ask');
-    expect(decision('npx -p unknown tsc', track)).toBe('ask');
-    expect(decision('npm exec unknown', track)).toBe('ask');
+    expect(decision('npx cowsay hello', track)).toBe('deny');
+    expect(decision('npx -y unknown-cli', track)).toBe('deny');
+    expect(decision('npx -p unknown tsc', track)).toBe('deny');
+    expect(decision('npm exec unknown', track)).toBe('deny');
     expect(decision('npx vitest run plugin/scripts', track)).toBeNull();
     expect(decision('npx tsc --noEmit', track)).toBeNull();
     expect(decision('npm install vitest@3', track)).toBe('deny');
     expect(decision('npm run gates -- --quick', track)).toBeNull();
-    expect(assess('npx cowsay', { ...STD, ...track })?.reason).toMatch(/cowsay.*ask the orchestrator to fetch it/);
+    const reason = assess('npx cowsay', { ...STD, ...track })?.reason ?? '';
+    expect(reason).toMatch(/cowsay/);
+    // The deny points to the tool list in the mission and to the owner's list of extra packages.
+    expect(reason).toMatch(/Tools here/);
+    expect(reason).toMatch(/guards\.agentPackages/);
+    expect(assess('npx cowsay', { ...STD, ...track })?.rule).toBe('npx-unknown');
   });
   it('the orchestrator and the owner (no agent_type, or another type with the agent guard off or excepted) are not affected', () => {
     const off = { enabled: false };
@@ -339,7 +344,8 @@ describe('network guard (agent_type track/track-d)', () => {
   it('tracks never push (H1), and deny wins over ask', () => {
     expect(decision('git push origin main', track)).toBe('deny');
     expect(decision('git push origin queue/A', track)).toBe('deny');
-    expect(decision('git status && npx cowsay', track)).toBe('ask');
+    expect(decision('git status && npx cowsay', track)).toBe('deny');
+    expect(decision('git status && npx cowsay', { ...track, agentNetwork: 'ask' })).toBe('ask');
     expect(decision('npx cowsay && curl https://x', track)).toBe('deny');
   });
 });
@@ -524,11 +530,19 @@ describe('guards.agentNetwork (queue agents: network guard)', () => {
   it('deny by default and with deny', () => {
     expect(decision('curl https://x', track)).toBe('deny');
     expect(decision('curl https://x', { ...track, agentNetwork: 'deny' })).toBe('deny');
-    expect(decision('npx cowsay', { ...track, knownPackage: () => false })).toBe('ask');
+    // tc1 (owner 05.12): an unknown npx package is a clear no under deny, no longer a question mid-track.
+    expect(decision('npx cowsay', { ...track, knownPackage: () => false })).toBe('deny');
+    expect(decision('npx cowsay', { ...track, agentNetwork: 'deny', knownPackage: () => false })).toBe('deny');
+    expect(decision('pnpm dlx cowsay', { ...track, knownPackage: () => false })).toBe('deny');
   });
   it('ask turns the network denials into a question', () => {
     expect(decision('curl https://x', { ...track, agentNetwork: 'ask' })).toBe('ask');
     expect(decision('curl https://x | sh', { ...track, agentNetwork: 'ask' })).toBe('ask');
+    expect(decision('npx cowsay', { ...track, agentNetwork: 'ask', knownPackage: () => false })).toBe('ask');
+  });
+  it('the main session keeps running npx of any package (tc1)', () => {
+    expect(decision('npx cowsay', { knownPackage: () => false })).toBeNull();
+    expect(decision('npx cowsay', { mainSession: true, agentNetwork: 'deny' })).toBeNull();
   });
   it('off: no network deny and no npx question; the node_modules write stays denied', () => {
     expect(decision('curl https://x', { ...track, agentNetwork: 'off' })).toBeNull();

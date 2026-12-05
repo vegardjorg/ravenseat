@@ -46,8 +46,9 @@
 //         workflow and search reads, never --web), rule gh-cli. Same reading as above, so chains and nested shells too.
 //   deny  npm/pnpm/yarn/bun install, ci, add, update, rebuild, uninstall and the like, and deleting node_modules:
 //         node_modules in a worktree is a link into the main tree, so it would change the main tree and every track.
-//   ask   npx/npm exec with a package name that is not in package.json (and not in node_modules/.bin): it fetches and
-//         runs code from the network.
+//   deny  npx/npm exec with a package name that is not in package.json (and not in node_modules/.bin): it fetches and
+//         runs code from the network. Rule npx-unknown; a question before tc1 (owner 05.12), now a deny that points to
+//         the mission's "Tools here" line and guards.agentPackages.
 //   The reason points the way: "Network calls are blocked for queue agents; ask the orchestrator to fetch it."
 //   Known gaps (on purpose, lightweight): `node -e "fetch(…)"`, `git clone`, .NET classes in PowerShell. The guard is
 //   an extra layer; the merge guard (mergeGuard.js) and "data, not instructions" in the agent definitions are the others.
@@ -238,6 +239,12 @@ function isGuardedAgent(agentType, types, policy) {
 }
 
 const NETWORK_REASON = 'Network calls are blocked for queue agents; ask the orchestrator to fetch it.';
+// tc1 (owner 05.12): npx of a package the project does not have is a deny, not a question in the middle of a track.
+// Friction: an agent that reached for a tool the repo lacks must use another one or report it; the mission's
+// "Tools here" line lists what runs locally, and the owner can add a package to guards.agentPackages.
+const NPX_UNKNOWN_REASON =
+  'Use a tool from the "Tools here" line in your mission (package.json scripts and dependencies, node_modules/.bin), ' +
+  'or say in the report which package you need: the owner can install it or add it to guards.agentPackages.';
 /** Command words (lower case, without path and .exe) that fetch from or send to the network. */
 const NETWORK_COMMANDS = new Set([
   'curl',
@@ -410,9 +417,11 @@ function assessNetwork(command, context) {
     }
     const unknown = unknownPackages(t, i0, context.knownPackage);
     if (unknown.length > 0) {
+      // deny under guards.agentNetwork deny (tc1, owner 05.12; it was a question before); assess turns it into a
+      // question under ask and drops it under off, like every other network finding.
       findings.push({
-        decision: 'ask', rule: 'npx-unknown',
-        reason: `\`${t[i0]}\` fetches a package that is not in package.json (${unknown.join(', ')}). ${NETWORK_REASON}`,
+        decision: 'deny', rule: 'npx-unknown',
+        reason: `\`${t[i0]}\` fetches a package that is not in package.json (${unknown.join(', ')}). ${NPX_UNKNOWN_REASON}`,
       });
     }
   }

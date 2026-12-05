@@ -561,7 +561,7 @@ backticks are the `rule:` values of the guard). Update the row when a guard is a
 | Never merge into the base branch | push guard `queue-command` blocks `ravenseat merge` from an agent; a plain `git merge`: text only |
 | Never run migration commands | push guard `migration-run`, `migration-environment` |
 | Never deploy | push guard `deploy` asks (only for `deployCommands` in the config); otherwise text only |
-| No network calls | push guard `network-call`, `network-code`, `network-variable`, `network-unread`, `npx-unknown` (ask) |
+| No network calls | push guard `network-call`, `network-code`, `network-variable`, `network-unread`, `npx-unknown` |
 | Only the queue commands a track may run | push guard `queue-command` |
 | No dev server or preview | text only |
 | Never kill by pattern | text only |
@@ -1230,8 +1230,9 @@ Windows, so there are four layers:
   `gh api`, `gh auth`, `gh gist`, `gh secret`, alias, extension, unknown word and anything that creates, comments,
   merges, closes, deletes or runs is denied. A track can still read CI. It denies installs and removals through npm,
   pnpm, yarn and bun and deleting
-  `node_modules`, since `node_modules` in a worktree is a link into the main tree, and asks before `npx` with a
-  package that is not in `package.json`. The queue agents are `track`, `track-d` and every reviewer and helper agent,
+  `node_modules`, since `node_modules` in a worktree is a link into the main tree, and denies `npx` with a
+  package that is not in `package.json`, `node_modules/.bin` or `guards.agentPackages` (with `guards.agentNetwork`
+  ask it asks). The queue agents are `track`, `track-d` and every reviewer and helper agent,
   builtin or custom (the same list as the read guard, `queueAgentTypes` in `lib/trackGuard.js`, also with the plugin
   prefix such as `ravenseat:reviewer`, plus every agent file the plugin ships, `PLUGIN_AGENT_TYPES`: `ask`, `researcher`, `triage`
   and all `reviewer-*`). None of them needs the network. The orchestrator (the main session) is not affected

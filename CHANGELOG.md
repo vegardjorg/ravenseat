@@ -19,6 +19,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **`node scripts/test-changed.mjs --gate` run by hand without `QUEUE_GATE_BASE` uses the fork point `gates.mjs` would use in a linked worktree with own commits, and says which; the main checkout, no own commits or an unclear git stay FULL with the reason (GT-1).**
 - **A track's own quick gate no longer runs a whole-suite pick it cannot finish in its budget: `test-changed.mjs --gate` runs no tests there and the gate shows `NOT RUN` (exit 4, never green or red); receive, merge, the main checkout, `--evidence` and `npm run test:changed` still run it in full (GT-1).** No setting: it only replaces a sure time-out.
 - **The context notice and stop in a session that is not the orchestrator point to compaction, and the model is told not to suggest a new session or a handover note: the project state lives outside the chat, so compaction is safe.**
+- **A queue agent's `npx` of a package the project does not have is now denied instead of asked, with a pointer to the mission's tool list and `guards.agentPackages` (tc1).** Setting `guards.agentNetwork` (default `deny`; `ask` keeps the question, `off` none); the main session is unchanged.
 
 ### Fixed
 - **A track gate command stopped at the time budget now says `TIMEOUT` (its line, the flaky verdict and the closing line) instead of a red "failed" or "red again", and gets no flaky rerun, since a second full budget usually stops again; the run stays not green (GT-1).**

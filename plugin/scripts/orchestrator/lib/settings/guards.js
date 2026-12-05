@@ -304,8 +304,9 @@ const ROWS = Object.freeze([
       whyNot: 'Off, any queue agent can push the base branch and run every queue command except the settings writers.',
       changes: 'Queue agents are judged like the main session for pushes and queue commands. Doctor will report it.',
     }),
-  // Friction: a guarded agent's curl, wget, iwr, gh write or pipe into a shell is denied, and npx with a package not in
-  // package.json asks, which stalls a track until someone answers. Default deny: no queue agent needs the network, and a
+  // Friction: a guarded agent's curl, wget, iwr, gh write, pipe into a shell and npx with a package not in package.json
+  // or node_modules/.bin are denied; the agent must use a listed tool or report the need (npx was a question until tc1,
+  // owner 05.12: a question stalled a track until someone answered). Default deny: no queue agent needs the network, and a
   // fetched script is the usual way an injected text acts. ask makes each a question, off lifts the network guard
   // (lib/pushGuard.js); the node_modules write stays denied, it is not a network call.
   row('guards.agentNetwork', 'guards', 'choice', 'Agents and the network',
