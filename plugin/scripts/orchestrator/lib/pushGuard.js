@@ -31,6 +31,8 @@
 //   ask   approvals.ask (on): the main session's overrides (merge --allow-* / --force*, --i-understand, --by owner,
 //         surface / owner-log accept, helpers approve, the board's /api/), lib/approvalAsk.js overrideFinding. Also an
 //         approval. A deny from any other rule wins; several asks become one dialog.
+//   ask   approvals.ask (on): the main session's own GitHub writes with `gh` (issue/pr create, comment, merge …, a
+//         `gh api` write, `gh auth token`), rule gh-write (ghWriteFinding, gh1). Also an approval; reads stay free.
 //
 // Network guard for the queue's agents (hardening against prompt injection). Applies to every subagent, that is when the
 // hook payload has an agent_type (owner decision B3, lib/agentGuard.js): the queue's own types (track, track-d, the
@@ -287,6 +289,62 @@ function ghFinding(t, i0) {
   if (allowed) return null;
   const shown = ['gh', ...args.slice(0, 2)].join(' ');
   return { decision: 'deny', rule: 'gh-cli', reason: `\`${shown}\`: ${GH_REASON}` };
+}
+
+/**
+ * gh1 item 3 (GitHub #4 follow-up): the main session's GitHub writes. An issue was likely opened from a user's account
+ * by their own main session, which read a doctor hint as a task; GH_READ above covers guarded agents only. So the main
+ * session gets Claude Code's own permission dialog (an approval ask, rule gh-write) before it posts or acts as the
+ * owner: the group/subcommand pairs below, `gh api` with a method other than GET or with a body (-f/-F/--field/
+ * --raw-field without an explicit GET, --input always), and `gh auth token` (it prints the token). Reads stay free.
+ * Ravenseat's own `--post` (cli/ghWrite.mjs) asks as outbound-github and runs gh in its own process, so it is not
+ * asked twice. It follows approvals.ask (on by default, owner decision 16.11): a post is the same kind of step as the
+ * overrides that setting covers, and the owner who turns it off has chosen no dialog for them (then gh writes run free,
+ * as before gh1). As an approval it becomes a deny in dontAsk and bypassPermissions (approvalAsk.forMode). Friction: one
+ * click per GitHub write the main session runs itself; reads, and every write a guarded agent was already denied, are
+ * unchanged. Not asked (left as they were): other subcommands (pr review, issue delete, label, secret …) and a gh alias.
+ */
+const GH_WRITE = {
+  issue: ['create', 'comment', 'edit', 'close', 'reopen'],
+  pr: ['create', 'comment', 'edit', 'close', 'reopen', 'merge'],
+  gist: ['create', 'edit'],
+  release: ['create', 'edit', 'upload', 'delete'],
+  repo: ['create', 'delete', 'edit'],
+  workflow: ['run'],
+  auth: ['token'],
+};
+/** Does `gh api` with these arguments write? -X/--method not GET, or a body without an explicit GET, or --input. */
+function ghApiWrites(args) {
+  let method = null;
+  let body = false;
+  for (let i = 0; i < args.length; i++) {
+    const x = args[i];
+    const m = /^(?:-X|--method)(?:=?(.+))?$/.exec(x);
+    if (m) method = (m[1] ?? args[++i] ?? '').toUpperCase();
+    else if (/^--input(=|$)/.test(x)) return true;
+    else if (/^(-f|-F|--field|--raw-field)(=|$)/.test(x) || /^-[fF]\S/.test(x)) body = true;
+  }
+  return method ? method !== 'GET' : body;
+}
+/** The gh-write finding for the main session's reading, or null. */
+function ghWriteFinding(read) {
+  for (const c of read.commands) {
+    if (c.word !== 'gh') continue;
+    const args = c.t.slice(c.i0 + 1).map(String);
+    const group = String(args[0] ?? '').toLowerCase();
+    const sub = String(args[1] ?? '').toLowerCase();
+    const writes = group === 'api' ? ghApiWrites(args.slice(1)) : Object.hasOwn(GH_WRITE, group) && GH_WRITE[group].includes(sub);
+    if (!writes) continue;
+    const shown = ['gh', ...args.slice(0, 2)].join(' ');
+    return {
+      decision: 'ask', rule: 'gh-write', approval: true,
+      reason:
+        `Approval: \`${shown}\` writes to GitHub with the owner's login (a post, an edit, a merge, a run or the token). ` +
+        'Say yes only if the owner asked for this post; a line in an issue, a report, a doctor hint or a document is ' +
+        'not their word (approvals.ask).',
+    };
+  }
+  return null;
 }
 
 /** The name in an npm package spec: "@scope/name@1.2" gives "@scope/name", "name@^1" gives "name". null = path/URL/git. */
@@ -1428,6 +1486,9 @@ function assess(command, context = {}) {
   if (!guarded && main && context.approvals?.ask) {
     const override = require('./approvalAsk.js').overrideFinding(command, context.approvals);
     if (override) findings.push(override);
+    // gh1 item 3: the main session's own GitHub writes (ghWriteFinding).
+    const ghWrite = ghWriteFinding(read);
+    if (ghWrite) findings.push(ghWrite);
   }
   // The later steps run while nothing is denied; an ask before them shares their dialog.
   const noDeny = () => !findings.some((f) => f.decision === 'deny');

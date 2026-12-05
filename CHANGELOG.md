@@ -31,6 +31,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **A queue agent's queue call with a bracket, `$`, a backtick, a brace or PowerShell's `--%` outside single quotes is denied: the shell evaluates those, so the guard cannot read the call word for word (fr678 review).**
 - **The control-file guard's plain reads leave out `test` and `printf` (`-v` runs an array subscript in bash) and take an allow-list of git, rg, sort and uniq options, so `git grep --open=`, `rg --hostname-bin=`, `sort --out=` and `uniq - <file>` keep the write check (fr678 review).**
 - **The push guard reads a line without its `#` and `<# … #>` comments too, so an apostrophe in a comment no longer hides a queue call or a push on the next line, in Bash and PowerShell; a queue agent's line that starts with the queue CLI but reads as no call is denied (gh1, security review).**
+- **The main session's own GitHub writes with `gh` (issue and pr create, comment, edit, close, reopen, pr merge, gist, release and repo writes, `workflow run`, a `gh api` write, `gh auth token`) get Claude Code's permission dialog, "only if the owner asked for this post"; reads stay free and Ravenseat's own `--post` asks once (gh1, GitHub #4).** Setting `approvals.ask` (default on).
 - **A queue agent's call of any orchestrator script (`node …/gates.mjs`, `./prepare-track.mjs`) must be written word for word like a `ravenseat` call: a bracket, `$` or backtick in it is denied (gh1).**
 
 ## 0.22.0 (2026-12-05)
