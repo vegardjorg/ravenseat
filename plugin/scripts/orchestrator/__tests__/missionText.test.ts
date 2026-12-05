@@ -267,7 +267,9 @@ describe('the "Tools here" block (mission.toolCatalog)', () => {
   it('names the scripts, the dev dependencies, the .bin tools, the gates, the targeted test, node --check and git', () => {
     const t = toolCatalog({ pkg, bin: ['eslint', 'eslint.cmd', 'eslint.ps1', 'tsc', 'tsc.cmd', 'vitest'], cli: 'ravenseat' });
     expect(t).toMatch(/^\*\*Tools here\*\*/);
-    expect(t).toContain('- npm run: lint, test, test:changed');
+    // Fix round 1 item 3: the whole-suite scripts a track must not run are left out (the gates run them).
+    expect(t).toContain('- npm run: lint\n');
+    expect(t).not.toMatch(/npm run: .*test/);
     expect(t).toContain('- devDependencies: eslint, typescript, vitest');
     // One name per shim, and none the devDependencies already list.
     expect(t).toContain('- node_modules/.bin: tsc\n');
@@ -276,6 +278,12 @@ describe('the "Tools here" block (mission.toolCatalog)', () => {
     expect(t).toContain('`node --check <file>`');
     expect(t).toMatch(/read-only git/);
     expect(t).toContain('guards.agentPackages');
+  });
+  it('fix round 1 item 3: with the heavy guard on, the targeted test goes through the machine queue', () => {
+    const t = toolCatalog({ pkg, bin: [], cli: 'ravenseat', heavy: true });
+    expect(t).toContain('`ravenseat heavy -- npx vitest run <files>`');
+    expect(t).not.toMatch(/(^|[^-] )`npx vitest run/m);
+    expect(toolCatalog({ pkg, cli: 'rs' })).toContain('- targeted tests: `npx vitest run <files>`');
   });
   it('no targeted test line without vitest, and no empty lists without a package.json', () => {
     const t = toolCatalog({ pkg: null, bin: [] });

@@ -69,7 +69,9 @@ function readTools() {
   } catch {
     bin = []; // nothing installed
   }
-  return O.toolCatalog({ pkg, bin, cli: require('./lib/projectRoot.js').cliCommand() });
+  // The heavy guard's own test (hook-push-guard.mjs): heavyQueue not off and the machine queue set up.
+  const heavy = require('./lib/heavyCommand.js').modeOf(K) !== 'off' && Boolean(require('./lib/gateQueue.js').setupFrom(K).enabled);
+  return O.toolCatalog({ pkg, bin, cli: require('./lib/projectRoot.js').cliCommand(), heavy });
 }
 const s = O.makeQueueCommon(template, scratch, K, undefined, { tools: readTools() });
 const rest = s.match(/<[A-Z_]+>/g);
