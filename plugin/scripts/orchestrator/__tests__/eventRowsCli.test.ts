@@ -317,6 +317,25 @@ describe('the session cost rows (status line, compaction hook, SessionEnd hook)'
     expect(JSON.parse(fs.readFileSync(path.join(p.folder, 'session-cost.json'), 'utf8')).sessions.S1.logged_usd).toBe(2);
   });
 
+  it('statusline.mjs --no-cost or QUEUE_STATUSLINE_COST=0 hides the cost segment but still saves the session cost (GitHub #2)', () => {
+    const p = project();
+    const flag = p.spawn(path.join(ORCH, 'statusline.mjs'), ['--no-cost'], { input: payload('S3', 1.25) });
+    expect(flag.code).toBe(0);
+    expect(flag.out).not.toContain('$');
+    expect(flag.out).not.toContain('| |');
+    const viaEnv = p.spawn(path.join(ORCH, 'statusline.mjs'), [], { input: payload('S4', 2.5), extra: { QUEUE_STATUSLINE_COST: '0' } });
+    expect(viaEnv.out).not.toContain('$');
+    // Only the display changes: session-cost.json and the time log rows are written as before, so `ravenseat cost` works.
+    expect(p.rows('session').map((r) => [r.session_id, r.usd])).toEqual([
+      ['S3', 1.25],
+      ['S4', 2.5],
+    ]);
+    const state = JSON.parse(fs.readFileSync(path.join(p.folder, 'session-cost.json'), 'utf8'));
+    expect(Object.keys(state.sessions).sort()).toEqual(['S3', 'S4']);
+    // The default is unchanged: the cost is shown.
+    expect(p.spawn(path.join(ORCH, 'statusline.mjs'), [], { input: payload('S5', 1) }).out).toContain('$1.00');
+  });
+
   it('statusline.mjs as a process, then the compaction and SessionEnd hooks add a row with the last reading', () => {
     const p = project();
     fs.writeFileSync(path.join(p.folder, 'orchestrator.json'), JSON.stringify({ session_id: 'S2' }));

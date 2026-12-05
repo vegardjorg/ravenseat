@@ -29,6 +29,12 @@
 // small file in tmpdir keyed on the queue file's path, mtime and size; the file is parsed only when the queue has
 // actually changed. QUEUE_STATUSLINE_CACHE overrides the cache file (tests). No colours (ANSI codes break in some
 // Windows terminals). Fails QUIETLY to a short line, never with a stack trace.
+//
+// Hiding the cost (GitHub #2). Friction: on a subscription the session $ figure is an API-price estimate, not a bill,
+// and some owners find it noise or a worry. `--no-cost` in the statusLine command, or QUEUE_STATUSLINE_COST=0 in the
+// environment (e.g. the "env" block of ~/.claude/settings.json, so it is per user), drops the segment and its
+// separator. Default: shown, as before (it costs 0 tokens and stops nothing). Only the display changes:
+// saveSessionCost still writes session-cost.json and the time log, so `ravenseat cost` keeps working.
 // =============================================================
 import fs from 'node:fs';
 import os from 'node:os';
@@ -69,9 +75,9 @@ export function tracksPart(t) {
 }
 
 /** The whole line (pure apart from the count, which is passed in). */
-export function makeLine(input, count) {
+export function makeLine(input, count, { cost = true } = {}) {
   const s = statusOf(input);
-  return [contextPart(s?.context), costPart(s?.cost), quotaPart(s?.limits), tracksPart(count)]
+  return [contextPart(s?.context), cost && costPart(s?.cost), quotaPart(s?.limits), tracksPart(count)]
     .filter(Boolean)
     .join(' | ');
 }
@@ -183,7 +189,8 @@ async function main() {
   } catch {
     count = null; // error-ignored: the status line must never fail on the queue file
   }
-  process.stdout.write(makeLine(input, count) + '\n');
+  const cost = !process.argv.includes('--no-cost') && process.env.QUEUE_STATUSLINE_COST !== '0';
+  process.stdout.write(makeLine(input, count, { cost }) + '\n');
 }
 
 // Run as a script (not when a test imports the functions).

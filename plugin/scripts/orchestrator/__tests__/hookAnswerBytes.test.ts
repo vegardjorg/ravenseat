@@ -137,6 +137,10 @@ describe('the status line and tool trouble readings', () => {
     expect(S.makeLine(payload, { running: 2, review: 1 })).toBe('ctx 142k 71% | $3.21 | 5h 23% 7d 41% | tracks 2 (+1 review)');
     expect(S.makeLine({}, null)).toBe('ctx - | $- | 5h - 7d -');
     expect(S.makeLine(null, null)).toBe('ctx - | $- | 5h - 7d -');
+    // GitHub #2: the cost segment and its separator can be hidden; the default keeps it.
+    expect(S.makeLine(payload, { running: 2, review: 1 }, { cost: false })).toBe('ctx 142k 71% | 5h 23% 7d 41% | tracks 2 (+1 review)');
+    expect(S.makeLine({}, null, { cost: false })).toBe('ctx - | 5h - 7d -');
+    expect(S.makeLine(payload, null, { cost: true })).toBe('ctx 142k 71% | $3.21 | 5h 23% 7d 41%');
   });
 
   it('eventRows sessionReading and rateLimits fromStatusInput', () => {

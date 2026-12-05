@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **The status line can hide the session cost: `statusline.mjs --no-cost` or `QUEUE_STATUSLINE_COST=0`; the cost is still saved for `ravenseat cost` (GitHub #2).**
 - **`review-item <task> <item> --done "<what>"` closes a finding fixed outside git as fixed (ref `outside-git`), with who and what in the item, the changelog and the finding log, instead of a wrong `--reject` (FB-1 #72).**
 
 ### Changed
