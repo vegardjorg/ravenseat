@@ -268,11 +268,12 @@ const ROWS = Object.freeze([
   row('approvals.ask', 'guards', 'onoff', 'Ask before the main session overrides',
     'Claude Code asks you before the main session merges with --allow-* or --force*, passes --i-understand or --by owner, ' +
     'accepts the git surface, an owner row or a helper, calls the board\'s API or writes a control file directly. In ' +
-    'dontAsk and bypassPermissions it is denied instead: run the command yourself in your terminal.', {
+    'dontAsk and bypassPermissions it is denied instead: run the command yourself in your terminal. It does not turn ' +
+    'off the question before the main session\'s own GitHub writes with gh: that one always asks.', {
       weakens: offWeakens,
       protects: 'The model passing an override or acting as you because a report, a document or a compacted session said you agreed.',
       whyNot: 'Without the question an override from the main session cannot be told apart from yours: the CLI only sees the flag.',
-      changes: 'The main session passes overrides and writes the control files without a question. Doctor will report it.',
+      changes: 'The main session passes overrides and writes the control files without a question (its gh writes still ask). Doctor will report it.',
     }),
   row('agentGuard.enabled', 'guards', 'onoff', 'Guard every agent type',
     'The push, network, queue command and state file guards apply to every subagent, also general-purpose, Explore and ' +

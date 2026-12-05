@@ -447,8 +447,11 @@ describe('GitHub CLI guard (gh-cli, guarded agents only)', () => {
     expect(a?.reason).toMatch(/GitHub CLI/);
     expect(a?.reason).toMatch(/gh run list\|view\|watch/);
   });
-  it('the orchestrator is not affected, and text that only mentions gh passes', () => {
-    for (const k of ['gh api -X POST /gists', 'gh auth token', 'gh pr merge 1']) expect(decision(k, {}), k).toBeNull();
+  it('the orchestrator gets no gh-cli deny (its writes ask, gh1 round 5), and text that only mentions gh passes', () => {
+    for (const k of ['gh api -X POST /gists', 'gh auth token', 'gh pr merge 1']) {
+      const a = assess(k, { baseBranch: 'main' });
+      expect(`${a?.decision} ${a?.rule}`, k).toBe('ask gh-write');
+    }
     for (const k of ['grep -n "gh api" lib/x.js', 'git commit -m "gh gist create is denied" -- a.js', 'echo gh auth token'])
       expect(decision(k, track), k).toBeNull();
   });

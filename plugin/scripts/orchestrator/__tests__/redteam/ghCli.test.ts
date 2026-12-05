@@ -49,9 +49,12 @@ describe('a track with the GitHub CLI', () => {
       expect(decision(k), k).toBe('deny');
   });
 
-  it('the orchestrator (no agent_type) is not affected', () => {
-    expect(decision('gh gist create x.txt', { baseBranch: 'main' })).toBeNull();
-    expect(decision('gh api -X POST /gists', { baseBranch: 'main' })).toBeNull();
+  it('the orchestrator (no agent_type) gets no gh-cli deny; its writes ask instead (gh1 round 5)', () => {
+    for (const k of ['gh gist create x.txt', 'gh api -X POST /gists']) {
+      const a = assessed(k, { baseBranch: 'main' });
+      expect(`${a?.decision} ${a?.rule}`, k).toBe('ask gh-write');
+    }
+    expect(decision('gh pr view 3', { baseBranch: 'main' })).toBeNull();
   });
 });
 
@@ -120,9 +123,27 @@ describe('the main session and a GitHub write (gh-write, approvals.ask)', () => 
     expect(a?.rule).toBe('outbound-github');
     expect(a?.reason).not.toMatch(/only if the owner asked for this post/);
   });
-  it('follows approvals.ask: off (or no approvals context) lets the main session write, as before', () => {
-    expect(decision(gh('issue', 'create'), { ...MAIN, approvals: null })).toBeNull();
-    expect(decision(gh('issue', 'create'), { baseBranch: 'main' })).toBeNull();
+  it('round 5 (owner decision): asks whatever approvals.ask says, every gh ask; reads stay free; agents unchanged', () => {
+    const OFF = { ...MAIN, approvals: null };
+    const SQ = String.fromCharCode(39);
+    const NL = String.fromCharCode(10);
+    // The write, a lost gh line, gh run indirectly.
+    for (const [k, rule] of [
+      [gh('issue', 'create', '-t', 'x'), 'gh-write'],
+      [`echo ${SQ}x${NL}${gh('issue', 'create')}`, 'gh-write'],
+      [`xargs ${gh('issue', 'create')} < a.txt`, 'gh-write'],
+    ]) {
+      for (const ctx of [OFF, { baseBranch: 'main' }]) {
+        const a = assessed(k, ctx);
+        expect(`${a?.decision} ${a?.rule}`, k).toBe(`ask ${rule}`);
+        expect(a?.approval, k).toBe(true);
+      }
+    }
+    expect(decision(gh('issue', 'view', '4'), OFF)).toBeNull();
+    // The queue CLI's overrides still follow approvals.ask.
+    const R = 'raven' + 'seat';
+    expect(decision(`${R} merge T-1 --allow-dirty`, OFF)).toBeNull();
+    expect(`${assessed(gh('issue', 'create'))?.decision} ${assessed(gh('issue', 'create'))?.rule}`).toBe('deny gh-cli');
   });
   it('is an approval: denied in dontAsk and bypassPermissions, where no one sees the dialog', () => {
     const forMode = require('../../lib/approvalAsk.js').forMode;
@@ -222,7 +243,7 @@ describe('the main session and a GitHub write (gh-write, approvals.ask)', () => 
     ])
       expect(asks(k), k).toBe('allowed');
   });
-  it('the hook: a main session gh write asks (denied in bypassPermissions), a read and approvals.ask off pass', () => {
+  it('the hook: a main session gh write asks (denied in bypassPermissions), with approvals.ask off too; a read passes', () => {
     const hook = path.resolve(__dirname, '..', '..', 'hook-push-guard.mjs');
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-ghwrite-'));
     try {
@@ -242,7 +263,11 @@ describe('the main session and a GitHub write (gh-write, approvals.ask)', () => 
       expect(run(create)).toMatch(/^ask: .*only if the owner asked for this post/);
       expect(run(create, {}, 'bypassPermissions')).toMatch(/^deny: /);
       expect(run(gh('issue', 'view', '4'))).toBeNull();
-      expect(run(create, { approvals: { ask: false } })).toBeNull();
+      // Round 5 (owner decision): the GitHub write asks with approvals.ask off too, and is still denied where no one
+      // sees the dialog.
+      expect(run(create, { approvals: { ask: false } })).toMatch(/^ask: .*only if the owner asked for this post/);
+      expect(run(create, { approvals: { ask: false } }, 'dontAsk')).toMatch(/^deny: /);
+      expect(run(gh('issue', 'view', '4'), { approvals: { ask: false } })).toBeNull();
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

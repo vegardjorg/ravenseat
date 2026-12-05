@@ -1293,8 +1293,8 @@ Windows, so there are four layers:
   header), also behind `npx`, `npm exec` and in a line it cannot read with an override in it, and on the main
   session's own `gh` commands that are not reads (rule `gh-write`: an allow-list of reads, the agents' list plus
   `gh auth status`, a plain `gh api` GET, `gh status`, `gh browse` and the local checkout, download and clone forms;
-  anything else, gh run indirectly and a gh line the reading lost ask;
-  Ravenseat's own `--post` asks once as `outbound-github`); the write guard asks on
+  anything else, gh run indirectly and a gh line the reading lost ask; this one asks with `approvals.ask` off too,
+  by the owner's decision; Ravenseat's own `--post` asks once as `outbound-github`); the write guard asks on
   its Write and Edit of a control file (the plugin's own source in the project is left out, so working on Ravenseat
   itself does not ask every edit). The dialog names the task, the flags and the branch tip, never a flag value. In
   `dontAsk` and `bypassPermissions`, where no one sees a dialog, the answer is deny with a line saying the owner can

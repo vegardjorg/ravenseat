@@ -407,7 +407,8 @@ process.stdin.on('end', () => {
     // The main session's overrides ask (lib/approvalAsk.js, approvals.ask): only a line that can hold one is read on.
     const mainSession = !agentGuard.subagent;
     const approvalsOn = !guarded && mainSession && require('./lib/approvalAsk.js').setupOf(k).ask;
-    const maybeOverride = approvalsOn && (OVERRIDE_SHAPED.test(command) || GH_SHAPED.test(command));
+    // gh1 round 5 (owner decision): a main-session gh line is read on whatever approvals.ask says.
+    const maybeOverride = !guarded && mainSession && ((approvalsOn && OVERRIDE_SHAPED.test(command)) || GH_SHAPED.test(command));
     if (!gitContext && !guarded && !maybeOverride) quietExit();
     // Gate evidence (lib/gateEvidence.js): a queue agent may not record or touch it (deny; the orchestrator is free).
     // agentGuard.queueRules false lifts it with the other queue agent rules.

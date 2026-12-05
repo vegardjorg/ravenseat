@@ -487,7 +487,7 @@
   ["guards.onHookFailure","3ed1761e4d0480f7"],
   ["guards.unreadCommand","8ea0efe8a6ce9839"],
   ["redact.envValues","ef7d74ee3761f826"],
-  ["approvals.ask","96ace74648ceeb9a"],
+  ["approvals.ask","aed826f39d39051a"],
   ["agentGuard.enabled","057096605c2f694f"],
   ["agentGuard.except","f321b271ddcc07f6"],
   ["agentGuard.queueRules","b1513053e73b6972"],

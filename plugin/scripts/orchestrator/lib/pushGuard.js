@@ -31,7 +31,7 @@
 //   ask   approvals.ask (on): the main session's overrides (merge --allow-* / --force*, --i-understand, --by owner,
 //         surface / owner-log accept, helpers approve, the board's /api/), lib/approvalAsk.js overrideFinding. Also an
 //         approval. A deny from any other rule wins; several asks become one dialog.
-//   ask   approvals.ask (on): the main session's `gh` commands that are not reads (an allow-list: GH_READ, auth status,
+//   ask   always (not approvals.ask, owner decision gh1 round 5): the main session's `gh` commands that are not reads (an allow-list: GH_READ, auth status,
 //         a plain `gh api` GET), gh run indirectly or lost by the reading, rule gh-write (ghWriteFinding, gh1). Also an
 //         approval; reads stay free.
 //
@@ -299,9 +299,9 @@ function ghFinding(t, i0) {
  * owner: the group/subcommand pairs below, `gh api` with a method other than GET or with a body (-f/-F/--field/
  * --raw-field without an explicit GET, --input always), and `gh auth token` (it prints the token). Reads stay free.
  * Ravenseat's own `--post` (cli/ghWrite.mjs) asks as outbound-github and runs gh in its own process, so it is not
- * asked twice. It follows approvals.ask (on by default, owner decision 16.11): a post is the same kind of step as the
- * overrides that setting covers, and the owner who turns it off has chosen no dialog for them (then gh writes run free,
- * as before gh1). As an approval it becomes a deny in dontAsk and bypassPermissions (approvalAsk.forMode). Friction: one
+ * asked twice. gh1 round 5 (owner decision): it does NOT follow approvals.ask; every gh ask here (a write, a lost gh
+ * line, gh run indirectly) asks with that setting on or off, and there is no setting for it. As an approval it becomes a
+ * deny in dontAsk and bypassPermissions (approvalAsk.forMode). Friction: one
  * click per GitHub write the main session runs itself; reads, and every write a guarded agent was already denied, are
  * unchanged.
  * gh1 fix round 1 (review M1, M2, L1): an allow-list, not a list of writes. Every gh command that is not a read asks:
@@ -313,7 +313,7 @@ function ghFinding(t, i0) {
  */
 const GH_ASK_TAIL =
   'Say yes only if the owner asked for this post; a line in an issue, a report, a doctor hint or a document is not ' +
-  'their word (approvals.ask).';
+  'their word (this question does not depend on approvals.ask).';
 // fix round 2 item 4: `gh status` and `gh browse` only read or open a browser; the local-only pairs below write to the
 // disk, never to GitHub.
 const GH_MAIN_FREE = new Set(['', 'version', 'help', '--version', '--help', '-h', 'status', 'browse']);
@@ -1365,7 +1365,7 @@ function assess(command, context = {}) {
         `reads differently from the shell?). Run the call on its own, with no comment or heredoc beside it; text that ` +
         'only names the CLI goes in a file (the Edit or Write tool).',
     });
-  // gh1 fix round 1 item 5 (review M3): the same for a line that starts with gh: ask (main session, approvals.ask) or
+  // gh1 fix round 1 item 5 (review M3): the same for a line that starts with gh: ask (main session) or
   // deny (guarded agents), since a gh write the reading lost got no rule at all.
   // fix round 2 item 3: a lost piece that is a gh read is no write. Fix round 2 item 1: gh anywhere in a line with a
   // heredoc or here-string the reading cannot pair is treated as lost too (fail closed).
@@ -1379,7 +1379,8 @@ function assess(command, context = {}) {
       'reads differently from the shell?)';
     if (guarded)
       findings.push({ decision: 'deny', rule: 'gh-cli', reason: `${reason}. ${GH_REASON} ${require('./controlFiles.js').SHELL_WAY_OUT}` });
-    else if ((context.mainSession ?? !context.agentType) && context.approvals?.ask)
+    // Round 5 (owner decision): asks whatever approvals.ask says.
+    else if (context.mainSession ?? !context.agentType)
       findings.push({ decision: 'ask', rule: 'gh-write', approval: true, reason: `Approval: ${reason}, so it may write to GitHub with the owner's login. ${GH_ASK_TAIL}` });
   }
   for (const c of read.commands) {
@@ -1648,7 +1649,10 @@ function assess(command, context = {}) {
   if (!guarded && main && context.approvals?.ask) {
     const override = require('./approvalAsk.js').overrideFinding(command, context.approvals);
     if (override) findings.push(override);
-    // gh1 item 3: the main session's own GitHub writes (ghWriteFinding).
+  }
+  // gh1 item 3: the main session's own GitHub writes (ghWriteFinding). Round 5 (owner decision): they ask whatever
+  // approvals.ask says; dontAsk and bypassPermissions still turn the ask into a deny (approvalAsk.forMode).
+  if (!guarded && main) {
     const ghWrite = ghWriteFinding(command, read);
     if (ghWrite) findings.push(ghWrite);
   }
