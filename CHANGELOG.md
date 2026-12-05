@@ -3,7 +3,9 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
-## Unreleased
+## 0.22.1 (2026-12-05)
+
+**GitHub issue fixes: Claude asks before every GitHub write from the main session, whatever approvals.ask says, and Ravenseat text never asks Claude to post upstream (#4); the canary knows Claude Code 2.1.332 to 2.1.337 (#4); the status line can hide the session cost (#2). Every owner question carries context and a recommendation, and receive sends back a delivery whose questions were never registered. The push guard reads heredocs, here-strings and comments fail-closed, and a docs-only change can reuse a green full run.**
 
 ### Added
 - **A change that is only root docs (README, CHANGELOG, INSTALL, ARCHITECTURE, CONTRIBUTING) since a green full gate run is accepted by push-check, the push guard, the board and the GitHub texts without a delta run: "full GREEN at A, only docs since (no tests to run)"; a red full run is never reused this way (DP-1).** Setting `gates.deltaProof` (default on).
