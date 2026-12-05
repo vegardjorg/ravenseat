@@ -418,15 +418,19 @@ describe('agentGuard.queueRules in the hook: gate evidence', () => {
       const folder = path.join(root, 'q');
       fs.mkdirSync(folder);
       fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+      let reason = '';
       const run = (config: object) => {
         const file = path.join(root, 'queue.config.json');
         fs.writeFileSync(file, JSON.stringify(config));
         const env: NodeJS.ProcessEnv = { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: file };
         const payload = { agent_type: 'track', agent_id: 'a1', tool_input: { command: 'cat q/gate-evidence.json' }, cwd: root };
         const r = spawnSync(process.execPath, [hook], { input: JSON.stringify(payload), encoding: 'utf8', env });
+        reason = r.stdout ? (JSON.parse(r.stdout).hookSpecificOutput?.permissionDecisionReason ?? '') : '';
         return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput?.permissionDecision ?? null : null;
       };
       expect(run({})).toBe('deny');
+      // gh1 item 4 (FR-6 wire from fr678): the state-file deny names the way out for a file of the agent's own.
+      expect(reason).toContain(require('../controlFiles.js').SHELL_WAY_OUT);
       expect(run({ agentGuard: { queueRules: false } })).toBeNull();
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
