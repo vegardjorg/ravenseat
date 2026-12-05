@@ -223,10 +223,12 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
   const delta = (x: Record<string, unknown> = {}) =>
     e({ kind: 'delta', sha: B, base: A, gates: cfg.gates.quick, setupHash: S, testsSeen: 3, cleanAfter: true, ...x });
   /** git with an A..B change of `rows` (name-status lines), A an ancestor of B unless `ancestor` is false. */
-  const gitWith = (rows: string[], { ancestor = true, diff = `+++ b/${T}\n+ok();\n` } = {}) => (args: string[]) => {
+  const head = `diff --git a/${T} b/${T}\n--- a/${T}\n+++ b/${T}\n`;
+  const gitWith = (rows: string[], { ancestor = true, diff = `${head}+ok();\n` } = {}) => (args: string[]) => {
     if (args[0] === 'merge-base') return ancestor ? '' : null;
-    if (args.includes('--name-status')) return rows.join('\n') + '\n';
-    if (args[0] === 'diff') return diff;
+    // --raw rows with regular file modes (r1 L4), made from the name-status form.
+    if (args.includes('--raw')) return rows.map((r) => `:100644 100644 1111111 2222222 ${r}`).join('\n') + '\n';
+    if (args.includes('diff')) return diff;
     return null;
   };
   const proof = (entries: unknown[], git: ((a: string[]) => string | null) | null, c: object = cfg) => {
@@ -275,7 +277,7 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
     expect(why([full(), delta()], gitWith([`M\t${T}`, 'M\tsrc/app.js']))).toMatch(/more than tests and docs.*src\/app\.js/);
     // The faked class: a fixture named like a test, recorded green by a delta run, still does not count.
     expect(why([full(), delta()], gitWith(['M\tplugin/x/__tests__/fixtures/f.test.ts']))).toMatch(/fixture/);
-    expect(why([full(), delta()], gitWith([`M\t${T}`], { diff: `+++ b/${T}\n+it${'.'}only('x', () => {});\n` }))).toMatch(/only/);
+    expect(why([full(), delta()], gitWith([`M\t${T}`], { diff: `${head}+it${'.'}only('x', () => {});\n` }))).toMatch(/only/);
     // No quick gates: nothing to run.
     expect(why([full(), delta()], git, { gates: { quick: [], full: ['npm test'] } })).toMatch(/no quick gates/);
   });

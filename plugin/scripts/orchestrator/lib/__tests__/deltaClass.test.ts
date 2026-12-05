@@ -13,6 +13,8 @@ import * as DC from '../deltaClass';
 
 const T = 'plugin/scripts/orchestrator/lib/__tests__/foo.test.ts';
 const ns = (...rows: string[]) => rows.join('\n') + '\n';
+/** The same rows as `git diff --raw` gives them: regular files (mode 100644) on both sides. */
+const raw = (...rows: string[]) => ns(...rows.map((r) => `:100644 100644 1111111 2222222 ${r}`));
 /** A unified diff that adds `lines` to `file`. */
 const diffOf = (file: string, lines: string[]) =>
   [`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, '@@ -1,0 +1,2 @@', ...lines.map((l) => `+${l}`)].join('\n') + '\n';
@@ -125,19 +127,19 @@ describe('readDelta: the change from git, never from a report', () => {
     const calls: string[][] = [];
     const git = (args: string[]) => {
       calls.push(args);
-      if (args.includes('--name-status')) return ns(`M\t${T}`, 'M\tREADME.md');
+      if (args.includes('--raw')) return raw(`M\t${T}`, 'M\tREADME.md');
       return diffOf(T, ['ok();']);
     };
     const c = DC.readDelta({ git, base: A, tip: B });
     expect(c.kind).toBe('delta');
-    expect(calls[0]).toEqual(expect.arrayContaining(['diff', '--name-status', A, B]));
+    expect(calls[0]).toEqual(expect.arrayContaining(['diff', '--raw', A, B]));
     expect(calls[1]).toEqual(expect.arrayContaining(['--no-ext-diff', '--no-textconv', A, B, '--', T]));
   });
   it('pins what user config could change: prefixes, relative paths, path quoting and pathspec magic (r1 #3)', () => {
     const calls: string[][] = [];
     const git = (args: string[]) => {
       calls.push(args);
-      if (args.includes('--name-status')) return ns(`M\t${T}`);
+      if (args.includes('--raw')) return raw(`M\t${T}`);
       return diffOf(T, ['ok();']);
     };
     expect(DC.readDelta({ git, base: A, tip: B }).kind).toBe('delta');
@@ -149,7 +151,7 @@ describe('readDelta: the change from git, never from a report', () => {
   });
   it('full when a changed test has no header in the diff (a prefix or path git printed otherwise)', () => {
     const other = 'lib/__tests__/other.test.ts';
-    const git = (args: string[]) => (args.includes('--name-status') ? ns(`M\t${T}`, `M\t${other}`) : diffOf(other, ['ok();']));
+    const git = (args: string[]) => (args.includes('--raw') ? raw(`M\t${T}`, `M\t${other}`) : diffOf(other, ['ok();']));
     const c = DC.readDelta({ git, base: A, tip: B });
     expect(c.kind).toBe('full');
     expect(c.reasons.join(';')).toMatch(/foo\.test\.ts.*not in the diff/);
@@ -157,6 +159,19 @@ describe('readDelta: the change from git, never from a report', () => {
   it('full when git cannot answer or the refs are not full shas', () => {
     expect(DC.readDelta({ git: () => null, base: A, tip: B }).kind).toBe('full');
     expect(DC.readDelta({ git: () => ns(`M\t${T}`), base: 'HEAD~1', tip: B }).kind).toBe('full');
-    expect(DC.readDelta({ git: (a: string[]) => (a.includes('--name-status') ? ns(`M\t${T}`) : null), base: A, tip: B }).kind).toBe('full');
+    expect(DC.readDelta({ git: (a: string[]) => (a.includes('--raw') ? raw(`M\t${T}`) : null), base: A, tip: B }).kind).toBe('full');
+  });
+  it('a symlink or a submodule named like a test or a doc is full; so is a row without file modes (r1 L4)', () => {
+    const gitRows = (rows: string) => (a: string[]) => (a.includes('--raw') ? rows : diffOf(T, ['ok();']));
+    for (const [mode, word] of [['120000', 'symlink'], ['160000', 'submodule']]) {
+      const c = DC.readDelta({ git: gitRows(ns(`:000000 ${mode} 0000000 2222222 A\t${T}`)), base: A, tip: B });
+      expect(c.kind, mode).toBe('full');
+      expect(c.reasons.join(';'), mode).toMatch(new RegExp(word));
+      expect(DC.readDelta({ git: gitRows(ns(`:100644 ${mode} 1111111 2222222 M\tREADME.md`)), base: A, tip: B }).kind, mode).toBe('full');
+    }
+    // An executable test is still a regular file.
+    expect(DC.readDelta({ git: gitRows(ns(`:100644 100755 1111111 2222222 M\t${T}`)), base: A, tip: B }).kind).toBe('delta');
+    // readDelta asks for --raw: a plain name-status row (no modes) is not believed.
+    expect(DC.readDelta({ git: gitRows(ns(`M\t${T}`)), base: A, tip: B }).reasons.join(';')).toMatch(/mode/);
   });
 });

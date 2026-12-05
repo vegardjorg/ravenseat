@@ -18,8 +18,9 @@
 //   full   everything else, with one reason per path, always including: the test runner's config (vitest, vite, jest
 //          and the like), package.json, lockfiles, tsconfig, .npmrc/.nvmrc, setup files (by name and the configured
 //          `setupFiles`), scripts/test-env*, any file under __tests__ that is not a test (helpers, fixtures,
-//          snapshots), a deleted, renamed, copied or retyped file, a quoted path, an unknown status, a test change
-//          whose diff cannot be read, and a change with no files.
+//          snapshots), a deleted, renamed, copied or retyped file, a symlink or submodule (by the file mode `git diff
+//          --raw` gives), a quoted path, an unknown status, a test change whose diff cannot be read or has no header of
+//          its own, and a change with no files.
 //
 // Trust: the input is git's own answer for A..T (readDelta, called by gates.mjs --delta before the run and by the push
 // verdict, lib/gateEvidence.js pushProof, again at push time), never a list from a track's report or an evidence
@@ -55,15 +56,30 @@ const MARKER = /\.\s*(only|skip|todo|skipIf|runIf|fails)\b|\[\s*['"`](only|skip|
 const baseName = (p) => p.slice(p.lastIndexOf('/') + 1);
 const dirs = (p) => p.split('/').slice(0, -1);
 
-/** Parses `git diff --name-status` text into { status, path, to? } rows (R and C give both paths). */
+/**
+ * Parses `git diff --name-status` or `git diff --raw` text into { status, path, to?, mode? } rows (R and C give both
+ * paths; `mode` is the new side's file mode, from --raw only).
+ */
 function parseNameStatus(text) {
   const rows = [];
   for (const line of String(text ?? '').split(/\r?\n/)) {
     if (!line.trim()) continue;
-    const [status, a, b] = line.split('\t');
-    rows.push({ status: String(status ?? '').trim(), path: a ?? '', to: b ?? null });
+    const [head, a, b] = line.split('\t');
+    if (String(head).startsWith(':')) {
+      // --raw: ":<old mode> <new mode> <old sha> <new sha> <status>".
+      const f = String(head).slice(1).trim().split(/\s+/);
+      rows.push({ status: String(f[4] ?? '').trim(), path: a ?? '', to: b ?? null, mode: f[1] ?? null });
+    } else rows.push({ status: String(head ?? '').trim(), path: a ?? '', to: b ?? null, mode: null });
   }
   return rows;
+}
+
+/** Why a new-side file mode is no plain file (r1 L4: a symlink or submodule can carry a test's name), or null. */
+function modeProblem(mode) {
+  if (mode === '100644' || mode === '100755') return null;
+  if (mode === '120000') return 'a symlink, not a file (what it points to is not in the diff)';
+  if (mode === '160000') return 'a submodule, not a file';
+  return mode ? `file mode ${mode}, not a plain file` : 'git gave no file mode for it';
 }
 
 /**
@@ -122,7 +138,7 @@ const STATUS_WORDS = { D: 'deleted', R: 'renamed', C: 'copied', T: 'its type cha
  * @param {{ nameStatus: string, diff: string|null, setupFiles?: string[], pathsOnly?: boolean }} x
  * @returns {{ kind: 'delta'|'full', reasons: string[], tests: string[], docs: string[] }}
  */
-function classify({ nameStatus, diff, setupFiles = [], pathsOnly = false }) {
+function classify({ nameStatus, diff, setupFiles = [], pathsOnly = false, needModes = false }) {
   const rows = parseNameStatus(nameStatus);
   const setup = new Set((setupFiles ?? []).map((s) => String(s).replace(/\\/g, '/').replace(/^\.\//, '')));
   const reasons = [];
@@ -135,6 +151,11 @@ function classify({ nameStatus, diff, setupFiles = [], pathsOnly = false }) {
       const word = STATUS_WORDS[s];
       const what = r.to ? `${r.path} -> ${r.to}` : r.path;
       reasons.push(word ? `${what}: ${word} (a deleted or moved file is no delta)` : `${what}: unknown status ${r.status}`);
+      continue;
+    }
+    const bad = needModes || r.mode != null ? modeProblem(r.mode) : null;
+    if (bad) {
+      reasons.push(`${r.path}: ${bad}`);
       continue;
     }
     const at = place(r.path, setup);
@@ -182,12 +203,12 @@ function readDelta({ git, base, tip, setupFiles = [] }) {
   if (!SHA.test(String(base ?? '')) || !SHA.test(String(tip ?? ''))) return no('the base or the tip is not a full commit sha');
   let nameStatus = null;
   try {
-    nameStatus = git([...PINNED, 'diff', '--no-ext-diff', '--no-relative', '--name-status', '-M', base, tip]);
+    nameStatus = git([...PINNED, 'diff', '--no-ext-diff', '--no-relative', '--raw', '-M', base, tip]);
   } catch {
     nameStatus = null;
   }
   if (nameStatus == null) return no(`git cannot give the change ${base.slice(0, 12)}..${tip.slice(0, 12)}`);
-  const first = classify({ nameStatus, diff: null, setupFiles, pathsOnly: true });
+  const first = classify({ nameStatus, diff: null, setupFiles, pathsOnly: true, needModes: true });
   if (first.kind === 'full' || !first.tests.length) return first;
   let diff = null;
   try {
@@ -198,7 +219,7 @@ function readDelta({ git, base, tip, setupFiles = [] }) {
   } catch {
     diff = null;
   }
-  return classify({ nameStatus, diff, setupFiles });
+  return classify({ nameStatus, diff, setupFiles, needModes: true });
 }
 
 /** The class in a few words for a line: "3 test file(s), 1 doc(s)" or the first reasons. */
