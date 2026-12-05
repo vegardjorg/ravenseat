@@ -696,6 +696,92 @@ describe('queue.mjs batch (against a copy of the queue)', () => {
     expect(fresh?.mission?.replace(/\\/g, '/')).toBe(missionPath('VA-S1').replace(/\\/g, '/'));
   });
 
+  it('batch pack and the prompt build copy an escaped \\u202E as text, byte for byte (FEEDBACK #77)', () => {
+    // The escape is six ASCII characters (backslash, u, 2, 0, 2, E); the character itself is built at run time.
+    const ESC = '\\' + 'u202E';
+    const RLO = String.fromCodePoint(0x202e);
+    writeFileSync(join(folder, 'source', 'VA-1.md'), `# VA-1\n\nA bidi override (${ESC}) gives a clean message.\n`);
+    const q = readQueue();
+    // VA-2's mission is text in the queue file: JSON keeps the backslash as \\ in the file.
+    q.tasks.find((o) => o.id === 'VA-2')!.mission = `Strip ${ESC} and \\u0007 from the text.\nSecond line.`;
+    writeFileSync(join(folder, 'queue.json'), JSON.stringify(q));
+    const r = run(['batch', 'pack', 'VA-1', 'VA-2', '--id', 'VA-S1']);
+    expect(r.code, r.error).toBe(0);
+    const text = readFileSync(missionPath('VA-S1'), 'utf8');
+    expect(text).toContain(`A bidi override (${ESC}) gives a clean message.`);
+    expect(text).toContain(`Strip ${ESC} and \\u0007 from the text.`);
+    expect(text).not.toContain(RLO);
+    // The prompt build (make-mission.mjs) copies the track block the same way.
+    const MAKE_MISSION = join(__dirname, '..', '..', 'make-mission.mjs');
+    const common = join(folder, 'common.md');
+    writeFileSync(common, '## SHARED PROTOCOL\n\nTrack __TRACK__.\n');
+    const track = join(folder, 'track.md');
+    writeFileSync(track, ['=====VA-S1=====', 'TITLE: TRACK VA-S1 (packed)', '', '## TRACK VA-S1', '', text].join('\n'));
+    execFileSync(process.execPath, [MAKE_MISSION, '--common', common, '--track', track, '--head', 'abc1234'], {
+      env: { ...process.env, QUEUE_ROOT: folder, QUEUE_CONFIG: join(folder, 'no-config.json') },
+      cwd: folder,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const prompt = readFileSync(join(folder, 'prompt-VA-S1.md'), 'utf8');
+    expect(prompt).toContain(`A bidi override (${ESC}) gives a clean message.`);
+    expect(prompt).toContain(`Strip ${ESC} and \\u0007 from the text.`);
+    expect(prompt).not.toContain(RLO);
+  });
+
+  it('add, batch pack and the prompt build warn on a hidden bidi or control character, naming only its code point', () => {
+    const RLO = String.fromCodePoint(0x202e);
+    const BEL = String.fromCodePoint(0x7);
+    const noChar = (s: string) => expect(s).not.toMatch(/[\u0007\u202A-\u202E\u2066-\u2069]/);
+    // add: the mission file is read (the case in FEEDBACK #77: the file was written with the character in it).
+    const src = join(folder, 'source', 'VA-7.md');
+    writeFileSync(src, `# VA-7\n\nStrip the override (${RLO}) here.\n`);
+    const file = join(folder, 'in.json');
+    writeFileSync(file, JSON.stringify([up('VA-7', { batched: true, mission: src })]));
+    const added = run(['add', '--file', file]);
+    expect(added.code, added.error).toBe(0);
+    expect(added.out).toMatch(/^WARNING: VA-7: the mission has invisible or control characters: U\+202E \(bidi, line 3\)\./m);
+    noChar(added.out);
+    // An inline mission given as JSON: the JSON escape becomes the character, and add says so.
+    writeFileSync(file, `[${JSON.stringify(up('VA-6', { batched: true, mission: 'x' })).replace('"mission":"x"', '"mission":"Strip \\u202E now"')}]`);
+    const inline = run(['add', '--file', file]);
+    expect(inline.code, inline.error).toBe(0);
+    expect(inline.out).toMatch(/^WARNING: VA-6: the mission has invisible or control characters: U\+202E \(bidi, line 1\)/m);
+    expect(inline.out).toContain('\\\\u202E in a JSON string');
+    noChar(inline.out);
+    // A clean add says nothing of the kind.
+    writeFileSync(file, JSON.stringify([up('VA-5', { batched: true })]));
+    const clean = run(['add', '--file', file]);
+    expect(clean.code, clean.error).toBe(0);
+    expect(clean.out).not.toContain('invisible or control');
+
+    // batch pack: one line for the new track.
+    writeFileSync(join(folder, 'source', 'VA-2.md'), `# VA-2\n\nRing ${BEL} once.\n`);
+    const packed = run(['batch', 'pack', 'VA-1', 'VA-2', '--id', 'VA-S1']);
+    expect(packed.code, packed.error).toBe(0);
+    expect(packed.out).toMatch(/^WARNING: VA-S1: the mission has invisible or control characters: U\+0007 \(line \d+\)\./m);
+    noChar(packed.out);
+
+    // The prompt build: one line per track with a hidden character, none for a clean one.
+    const MAKE_MISSION = join(__dirname, '..', '..', 'make-mission.mjs');
+    const common = join(folder, 'common.md');
+    writeFileSync(common, '## SHARED PROTOCOL\n\nTrack __TRACK__.\n');
+    const track = join(folder, 'track.md');
+    writeFileSync(
+      track,
+      ['=====T1=====', 'TITLE: TRACK T1 (a)', '', '## TRACK T1', '', `Text ${RLO} here.`, '=====T2=====', 'TITLE: TRACK T2 (b)', '', '## TRACK T2', '', 'Clean.', ''].join('\n'),
+    );
+    const out = execFileSync(process.execPath, [MAKE_MISSION, '--common', common, '--track', track, '--head', 'abc1234'], {
+      env: { ...process.env, QUEUE_ROOT: folder, QUEUE_CONFIG: join(folder, 'no-config.json') },
+      cwd: folder,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    expect(out).toMatch(/^WARNING: T1: the prompt has invisible or control characters: U\+202E \(bidi, line \d+\)\./m);
+    expect(out).not.toContain('T2: the prompt has');
+    noChar(out);
+  });
+
   it('batch pack is all or nothing: an error leaves the queue file untouched and no mission file', () => {
     const snapshot = readFileSync(join(folder, 'queue.json'), 'utf8');
     const r = run(['batch', 'pack', 'VA-1', 'VA-4', '--id', 'VA-S1']);

@@ -688,6 +688,51 @@ function scanHelper(text) {
   return { level, findings: unique, counts, frontmatter };
 }
 
+// ---- Missions and prompts (FEEDBACK #77) ----
+// WHY: a mission once carried a real U+202E (RIGHT-TO-LEFT OVERRIDE) where its author meant the escape text; the file
+// was written that way, and add, batch pack and fill copied it byte for byte into the agent's prompt, where most views
+// hide it and a bidi control can change how the text reads. The friction was that nobody saw it. The same set as the
+// helper scan (INVISIBLE) is reported as ONE warning line at add, batch pack and the prompt build. On by default and
+// without a switch: it stops nothing and costs no tokens (the line goes to the orchestrator's terminal, not the prompt).
+// The line names code points only, never the character itself.
+
+/** The most code points one warning line lists. */
+const HIDDEN_MAX = 5;
+const BIDI = /[\u202A-\u202E\u2066-\u2069]/;
+
+/**
+ * One WARNING line when `text` has invisible or control characters (tab, newline and CR are fine, and so is a BOM at
+ * the very start), otherwise null. Each code point is listed once with the line it first appears on.
+ * @param {string} id the task or track id
+ * @param {string|null|undefined} text the mission or prompt text
+ * @param {string} what "mission" or "prompt"
+ * @returns {string|null}
+ */
+function hiddenCharWarning(id, text, what = 'mission') {
+  const lines = String(text ?? '').replace(/^\uFEFF/, '').split('\n');
+  const re = new RegExp(INVISIBLE.source, 'g');
+  const first = new Map();
+  lines.forEach((l, i) => {
+    for (const m of l.matchAll(re)) {
+      const cp = codePoint(m[0]);
+      if (!first.has(cp)) first.set(cp, { line: i + 1, bidi: BIDI.test(m[0]) });
+    }
+  });
+  if (!first.size) return null;
+  const all = [...first];
+  const listed = all
+    .slice(0, HIDDEN_MAX)
+    .map(([cp, v]) => `${cp} (${v.bidi ? 'bidi, ' : ''}line ${v.line})`)
+    .join(', ');
+  const more = all.length > HIDDEN_MAX ? ` and ${all.length - HIDDEN_MAX} more` : '';
+  const hex = all[0][0].slice(2);
+  return (
+    `WARNING: ${id}: the ${what} has invisible or control characters: ${listed}${more}. The agent reads them, most ` +
+    `views hide them, and a bidi control can change how the text reads. Remove them; to keep an escape as text, write ` +
+    `\\\\u${hex} in a JSON string (a JSON \\u${hex} becomes the character itself).`
+  );
+}
+
 /** The scan as short text lines for the CLI: the level, then one line per finding. */
 function scanText(scan, name = '') {
   const s = isObject(scan) ? scan : { level: 'green', findings: [], counts: { red: 0, yellow: 0, info: 0 } };
@@ -705,4 +750,4 @@ function scanSummary(scan, sha256, at = new Date().toISOString()) {
   return { level: scan.level, red: scan.counts.red, yellow: scan.counts.yellow, sha256, at };
 }
 
-module.exports = { scanHelper, scanText, scanSummary, readFrontmatter, DOC_DOMAINS, KEY_KIND, RED_TOOLS, LONG_LINE };
+module.exports = { scanHelper, scanText, scanSummary, hiddenCharWarning, readFrontmatter, DOC_DOMAINS, KEY_KIND, RED_TOOLS, LONG_LINE };

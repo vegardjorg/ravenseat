@@ -27,6 +27,8 @@
 //       READ: <entry>     a link to read ("docs/plan.md:6-7"), written by the queue from the plan entry and `sources`
 //       PRIVATE: <label>  a private document (privatePaths read: false): a line that says to ask for an excerpt
 //     and the mission's own paths fill what is left under the same cap of 12 (missionText.js readFirstList).
+//   - A prompt with invisible or control characters (bidi overrides and the like) gets one WARNING line on stdout per
+//     track, naming the code points only (FEEDBACK #77, lib/helperScan.js hiddenCharWarning).
 //   - Every relative path in the list is placed for the agent's worktree, which is made from --head: a file that is
 //     not in git at --head (gitignored, or not committed) gets its absolute path in the tree that has it, and a file
 //     under privatePaths with read: false becomes a private line. Without git (or an unknown --head) paths stay as
@@ -209,7 +211,12 @@ for (let i = 0; i < parts.length; i += 2) {
   const blockLine = block === '(none)' ? '' : `Migration block: ${block}\n\n`;
   const readBlock = [readFirst, privateText].filter(Boolean).join('\n');
   const readLine = readBlock ? `${readBlock}\n\n` : '';
-  fs.writeFileSync(file, `# ${title}\n\n${readLine}${blockLine}${text}\n\n${body}\n`);
+  const prompt = `# ${title}\n\n${readLine}${blockLine}${text}\n\n${body}\n`;
+  fs.writeFileSync(file, prompt);
+  // FEEDBACK #77: the prompt is copied byte for byte, so a hidden bidi or control character in the mission reaches the
+  // agent unseen. One WARNING line naming the code points (lib/helperScan.js); fill and resume pass it on.
+  const hidden = require('./lib/helperScan.js').hiddenCharWarning(id, prompt, 'prompt');
+  if (hidden) console.log(hidden);
   // The catalog excerpt's size from its own heading (lib/catalogExcerpt.js), so its cost shows per track.
   const excerpt = require('./lib/catalogExcerpt.js').tokensInMission(body);
   console.log(

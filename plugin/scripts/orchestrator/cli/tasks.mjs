@@ -558,6 +558,10 @@ export function cmdAdd() {
     // Not for a track's proposal: a track needs only id, title and mission, and the owner decides the rest on approval;
     // the lines come at the start, where the orchestrator reads them.
     if (!track) for (const l of startCheckLines(n, { skip: named ? [named] : [] })) console.log(l);
+    // FEEDBACK #77: invisible or control characters in the mission (a bidi override the author meant as escape text),
+    // one line naming the code points (lib/helperScan.js hiddenCharWarning). The mission file is read when it is one.
+    const hidden = require('./lib/helperScan.js').hiddenCharWarning(n.id, readMission(n).text, 'mission');
+    if (hidden) console.log(hidden);
   }
   // Better ownership from the start: files earlier tasks changed together with the new task's files (lib/ownershipHints.js).
   {

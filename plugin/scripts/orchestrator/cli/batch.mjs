@@ -15,8 +15,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  a, checkExpect, cut, die, FOLDER, L, missionRef, positional, read, readMission, val, WIDTH, withLock, write,
+  a, checkExpect, cut, die, FOLDER, L, missionRef, positional, read, readMission, require, val, WIDTH, withLock, write,
 } from './context.mjs';
+
+const HS = require('./lib/helperScan.js');
 
 // ---- Batch queue ----------------------------------------------------------------------------------------
 /** "K  65 / 90-120 min  [######------]  missing 25 min  (3 tasks)" for a group from queueLogic.batchGroups. */
@@ -79,8 +81,10 @@ function batchPackExecute(planFn) {
       });
       if (r.error.length) die(`Nothing packed (${p.id ?? 'without id'}):\n  ${r.error.join('\n  ')}`);
       const parts = p.parts.map((id) => queue.tasks.find((x) => x.id === id));
-      files.push({ file, text: L.batchMissionText(r.new, parts, texts, now) });
-      result.push({ ...r, sum: r.new.content_min });
+      const text = L.batchMissionText(r.new, parts, texts, now);
+      files.push({ file, text });
+      // FEEDBACK #77: the packed mission is the parts' text byte for byte; a hidden character in it gets one line.
+      result.push({ ...r, sum: r.new.content_min, hidden: HS.hiddenCharWarning(p.id, text, 'mission') });
     }
     const written = [];
     try {
@@ -108,6 +112,12 @@ function batchExecutedLine(p) {
     (p.bonuses ? `; ${p.bonuses} bonuses taken along` : '') +
     '.'
   );
+}
+
+/** The executed line, then the hidden character warning when the packed mission has one (FEEDBACK #77). */
+function printExecuted(p) {
+  console.log(batchExecutedLine(p));
+  if (p.hidden) console.log(p.hidden);
 }
 
 /** `ravenseat batch` (the usage is at the top of queue.mjs). */
@@ -168,7 +178,7 @@ export function cmdBatch() {
     } else {
       // All the proposals in one write under the lock: all or nothing (the proposals are recomputed inside the lock).
       const r = batchPackExecute((queue) => L.batchSuggestion(queue).map((f) => ({ ...f, title: null })));
-      for (const p of r) console.log(batchExecutedLine(p));
+      for (const p of r) printExecuted(p);
     }
   } else {
     const ids = positional(2, ['--id', '--title', '--expect-changed', '--by']);
@@ -177,6 +187,6 @@ export function cmdBatch() {
     const r = batchPackExecute(() => [
       { id: newId, parts: ids, title: val('--title') ?? null, out: false },
     ]);
-    for (const p of r) console.log(batchExecutedLine(p));
+    for (const p of r) printExecuted(p);
   }
 }
