@@ -119,8 +119,17 @@ const NO_RECOMMENDATION_MAX = 300;
  */
 const CARD_CONTEXT_MAX = 600;
 const CARD_IF_MAX = 300;
-/** The types that never need the card fields: a condition, a lawyer's word and an owner task are not choices. */
+/**
+ * The types that need the full card: a condition, a lawyer's word and an owner task are not choices, so a strict new one
+ * needs only `context` (audit gap 6: an owner task never arrives without a why).
+ */
 const CARD_TYPES = new Set(['question']);
+/**
+ * The fields an update can replace but never clear (audit gap 7): `null`, "" or blanks on a field that has a text is
+ * refused on every write, strict or not, so no path strips the card the owner reads. Friction: a wrong recommendation
+ * must be replaced by a better one, not deleted; a field that was never set is not affected.
+ */
+const CARD_KEEP = ['recommendation', 'context', 'if_yes', 'if_no'];
 /** What a strict new question must have filled, in this order (the error names the missing ones). */
 const CARD_REQUIRED = ['category', 'context', 'if_yes', 'if_no', 'recommendation'];
 /** Same text, ignoring case and whitespace. */
@@ -146,10 +155,19 @@ function cardError(id, s, merged, { strict = false, isNew = false } = {}) {
   const nr = s.no_recommendation_reason;
   if (nr != null && (typeof nr !== 'string' || nr.length > NO_RECOMMENDATION_MAX))
     f.push(`no_recommendation_reason must be at most ${NO_RECOMMENDATION_MAX} characters of text`);
-  if (!strict || !isNew || !CARD_TYPES.has(merged.type)) return f;
+  if (!strict || !isNew) return f;
   if (typeof s.context === 'string' && s.context.length > CARD_CONTEXT_MAX)
     f.push(`context must be at most ${CARD_CONTEXT_MAX} characters`);
   const filled = (k) => typeof merged[k] === 'string' && merged[k].trim();
+  // A condition, a lawyer question and an owner task are no choice, but the owner still needs the why (audit gap 6).
+  if (!CARD_TYPES.has(merged.type)) {
+    if (!filled('context'))
+      f.push(
+        `a new ${merged.type} needs context (missing: context): what it is about, why it matters and what waits on it. ` +
+          `Register it with ravenseat question ${id} --type ${merged.type} --text "<what must happen>" --context "<why, and what it affects>"`,
+      );
+    return f;
+  }
   // No recommendation by design: the reason stands in for it, and there is nothing to follow for if_yes and if_no.
   const why = !filled('recommendation') && filled('no_recommendation_reason');
   const missing = CARD_REQUIRED.filter((k) => !filled(k) && !(why && ['if_yes', 'if_no', 'recommendation'].includes(k)));
@@ -270,14 +288,16 @@ function validQuestionId(id) {
 /**
  * Sets or updates owner questions (`queue.mjs question`, `question --file`, `add` with `{ tasks, question }`).
  * All or nothing: if one question is invalid, nothing is changed. A field that is not included is kept from before; `null`
- * removes recommendation, context, source or choices. `added_at` is set by the tool (the first time the question is registered).
+ * removes source or choices, while recommendation, context, if_yes and if_no can only be replaced (CARD_KEEP). `added_at`
+ * is set by the tool (the first time the question is registered).
  * `choices` (optional): 2-4 short answer options (choicesError); the texts are stored trimmed.
  * @param {object} queue the queue (changed when the error list is empty)
  * @param {Record<string, { type?: string, text?: string, recommendation?: string|null, context?: string|null, source?: string|null,
  *   choices?: string[]|null }>} input
  * The card fields (cardError): `category`, `if_yes` and `if_no` are checked on every write. `opts.strict` (the
- * `question` and `add` commands, never a system question) refuses a NEW plain question without the full card; the types
- * condition, lawyer and owner-task and an update of an earlier post are never refused for it. `opts.track` (set by the
+ * `question` and `add` commands; the system builders pass it too, a test holds them to it) refuses a NEW plain question
+ * without the full card, and a new condition, lawyer question or owner task without context; an update of an earlier
+ * post is never refused for it. `opts.track` (set by the
  * tool from the branch it runs on, never from the input) records which track registered the question, so receive can
  * compare it with the report's ownerQuestions=<n>.
  * @returns {{ set: string[], error: string[] }}
@@ -311,6 +331,12 @@ function setQuestion(queue, input, now = new Date().toISOString(), { strict = fa
     }
     if (s.choices != null) f.push(...choicesError(s.choices));
     if (s.after != null) f.push(...afterError(s.after));
+    for (const k of CARD_KEEP) {
+      const had = typeof previous[k] === 'string' && previous[k].trim();
+      const v = s[k];
+      if (had && v !== undefined && (v == null || (typeof v === 'string' && !v.trim())))
+        f.push(`${k} cannot be removed: replace it with a new text (ravenseat question ${id} --${k.replace('_', '-')} "…")`);
+    }
     const pick = (k) => (s[k] !== undefined ? s[k] : previous[k]);
     const merged = { type, choices: pick('choices') };
     for (const k of ['recommendation', 'context', 'category', 'if_yes', 'if_no', 'no_recommendation_reason']) merged[k] = pick(k);

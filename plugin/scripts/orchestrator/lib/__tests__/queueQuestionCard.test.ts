@@ -108,11 +108,34 @@ describe('setQuestion: the new card fields', () => {
     expect(r.error[0]).toMatch(/unknown category "db": use one of legal, security/);
   });
 
-  it('never refuses the exempt types, system questions (no strict) or an update of an old post', () => {
+  it('a condition, a lawyer question and an owner task need context, nothing else (audit gap 6)', () => {
     for (const type of ['condition', 'lawyer', 'owner-task']) {
-      const r = L.setQuestion({ tasks: [] }, { Q1: { type, text: 'Waiting on the DPA' } }, NOW, { strict: true });
+      const bare = L.setQuestion({ tasks: [] }, { Q1: { type, text: 'Waiting on the DPA' } }, NOW, { strict: true });
+      expect(bare.error[0], type).toMatch(/missing: context\)/);
+      const why = 'The export sends personal data to the vendor, so the launch waits on a signed DPA.';
+      const r = L.setQuestion({ tasks: [] }, { Q1: { type, text: 'Waiting on the DPA', context: why } }, NOW, { strict: true });
       expect(r.error, type).toEqual([]);
     }
+  });
+
+  it('an update never clears recommendation, context, if_yes or if_no; it may replace them (audit gap 7)', () => {
+    const queue: Queue = { tasks: [] };
+    expect(L.setQuestion(queue, { Q1: full }, NOW, { strict: true }).error).toEqual([]);
+    for (const k of ['recommendation', 'context', 'if_yes', 'if_no'])
+      for (const v of [null, '', '   ']) {
+        // Also without strict: a system path must not strip the card either.
+        const r = L.setQuestion(queue, { Q1: { [k]: v } }, NOW);
+        expect(r.error[0], `${k}=${JSON.stringify(v)}`).toMatch(new RegExp(`${k} cannot be removed`));
+      }
+    expect(queue.question?.Q1).toMatchObject({ recommendation: full.recommendation, context: full.context, if_yes: full.if_yes });
+    expect(L.setQuestion(queue, { Q1: { context: 'A sharper context.', recommendation: 'Write it ourselves' } }, NOW).error).toEqual([]);
+    expect(queue.question?.Q1).toMatchObject({ context: 'A sharper context.', recommendation: 'Write it ourselves' });
+    // A field that was never set may stay empty: null on a missing field is no change.
+    const old: Queue = { tasks: [], question: { OLD: { type: 'question', text: 'Old post', added_at: NOW } } };
+    expect(L.setQuestion(old, { OLD: { context: null } }, NOW).error).toEqual([]);
+  });
+
+  it('never refuses system questions (no strict) or an update of an old post', () => {
     expect(L.setQuestion({ tasks: [] }, { Q1: { text: 'Fix round cap reached: go on?' } }, NOW).error).toEqual([]);
     const old: Queue = { tasks: [], question: { OLD: { type: 'question', text: 'Old post', added_at: NOW } } };
     expect(L.setQuestion(old, { OLD: { recommendation: 'Yes' } }, NOW, { strict: true }).error).toEqual([]);
@@ -181,8 +204,11 @@ describe('queue.mjs: question and add with the card fields', () => {
     expect(list.out).toContain(`if you follow the recommendation: ${full.if_yes.slice(0, 30)}`);
   });
 
-  it('a condition needs none of the fields', () => {
-    const r = run(['question', 'C1', '--type', 'condition', '--text', 'The DPA is signed']);
+  it('a condition needs context and none of the other fields', () => {
+    const bad = run(['question', 'C1', '--type', 'condition', '--text', 'The DPA is signed']);
+    expect(bad.code).toBe(1);
+    expect(bad.error).toMatch(/missing: context\)/);
+    const r = run(['question', 'C1', '--type', 'condition', '--text', 'The DPA is signed', '--context', 'The launch waits on it.']);
     expect(r.code, r.error).toBe(0);
   });
 

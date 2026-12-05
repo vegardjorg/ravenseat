@@ -248,7 +248,7 @@ describe('queue.mjs: add/edit reject, state/show give notices, resolve writes th
       '--file',
       writeFile('ok.json', {
         tasks: [up('E', { waiting_on: ['SP-NEW', 'SP-M8d'] })],
-        question: { 'SP-NEW': { type: 'condition', text: 'When the pilot is underway.' } },
+        question: { 'SP-NEW': { type: 'condition', text: 'When the pilot is underway.', context: 'E rolls out after the pilot.' } },
       }),
     ]);
     expect(ok.code).toBe(0);

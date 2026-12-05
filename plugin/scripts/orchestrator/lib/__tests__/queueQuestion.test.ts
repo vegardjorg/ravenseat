@@ -131,7 +131,7 @@ describe('setQuestion', () => {
     expect(L.setQuestion(queue, [{ text: 'list' }]).error[0]).toMatch(/must be an object/);
   });
 
-  it('an update keeps the fields not included and added_at; null removes the recommendation', () => {
+  it('an update keeps the fields not included and added_at; null never removes the recommendation (audit gap 7)', () => {
     const queue: Queue = { tasks: [] };
     L.setQuestion(queue, { A: { type: 'lawyer', text: 'First', recommendation: 'Wait' } }, T1);
     L.setQuestion(queue, { A: { text: 'Other' } }, T2);
@@ -141,8 +141,8 @@ describe('setQuestion', () => {
       recommendation: 'Wait',
       added_at: T1,
     });
-    L.setQuestion(queue, { A: { recommendation: null } }, T2);
-    expect(queue.question?.A).toEqual({ type: 'lawyer', text: 'Other', added_at: T1 });
+    expect(L.setQuestion(queue, { A: { recommendation: null } }, T2).error[0]).toMatch(/recommendation cannot be removed/);
+    expect(queue.question?.A).toEqual({ type: 'lawyer', text: 'Other', recommendation: 'Wait', added_at: T1 });
   });
 });
 
@@ -360,7 +360,7 @@ describe('queue.mjs: question, resolve --answer, resolutions and add with { task
       '--file',
       writeFile('ok.json', {
         Q8: { type: 'question', text: 'Legacy system?', source: 'k', recommendation: 'Keep it', ...CARD },
-        J2: { type: 'lawyer', text: 'Offline-stamp?', recommendation: 'Send the letter.' },
+        J2: { type: 'lawyer', text: 'Offline-stamp?', recommendation: 'Send the letter.', context: 'The offline stamp may need consent.' },
       }),
     ]);
     expect(ok.code).toBe(0);
@@ -404,7 +404,7 @@ describe('queue.mjs: question, resolve --answer, resolutions and add with { task
       '--file',
       writeFile('new.json', {
         tasks: [up('C', { waiting_on: ['NEW-1'] })],
-        question: { 'NEW-1': { type: 'condition', text: 'When the pilot is underway.' } },
+        question: { 'NEW-1': { type: 'condition', text: 'When the pilot is underway.', context: 'The rollout waits on the pilot.' } },
       }),
     ]);
     expect(r.code).toBe(0);
