@@ -1052,11 +1052,13 @@ const zeroTests = [];
 // The run's `tests_seen` is their sum, or null when no command showed a count; the light review reads it at receive.
 // A no-op command (lib/kickstart.js noOpCommands, judged with the package.json of the tree the gate ran in) never
 // counts, whatever it prints (lr1 fix round 1 #1: an `echo Tests 5 passed` beside a linter).
+// lr2 #2: read from runCwd, where the commands ran (the clean copy of the commit in a clean run), not from cwd, whose
+// package.json can be uncommitted. The copy is removed only after the evidence is recorded (removeCleanCopy below).
 const testsByCommand = new Map();
 const testsSeenOfRun = () => {
   let pkg = null;
   try {
-    pkg = fs.readFileSync(path.join(cwd, 'package.json'), 'utf8');
+    pkg = fs.readFileSync(path.join(runCwd, 'package.json'), 'utf8');
   } catch {
     // no package.json: a script command is then not judged a no-op here
   }

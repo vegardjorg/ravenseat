@@ -151,6 +151,22 @@ describe('gates.mjs --full --clean: a one-off run in a clean copy', () => {
     expect(p.runs()[0]).toMatchObject({ included: true, stray: false });
   });
 
+  // lr2 #2: the no-op check reads the package.json of the copy the commands ran in, not the (dirty) worktree's.
+  it('judges a script gate with the package.json of the copy, not an uncommitted one in the worktree', () => {
+    const p = project([], { full: ['npm test'] });
+    fs.writeFileSync(path.join(p.repo, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0', scripts: { test: 'echo Tests  5 passed' } }));
+    p.g(['add', '--', 'package.json']);
+    p.g(['commit', '-q', '-m', 'echo test script']);
+    fs.writeFileSync(path.join(p.repo, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0', scripts: { test: 'vitest run' } }));
+    const r = p.run('--full', '--clean', '--cwd', p.repo);
+    expect(r.code, r.out).toBe(0);
+    const store = JSON.parse(fs.readFileSync(path.join(p.data, 'gate-evidence.json'), 'utf8'));
+    // The echo script is a no-op, so no count is recorded (a null count is left out of the entry); with the worktree's
+    // package.json (vitest run) it was 5.
+    expect(store.entries.at(-1)).toMatchObject({ ok: true });
+    expect(store.entries.at(-1).tests_seen ?? null).toBeNull();
+  });
+
   it('a red run removes the copy, unless keepOnRed', () => {
     const p = project(['red']);
     expect(p.run('--full', '--clean', '--cwd', p.repo).code).toBe(1);
