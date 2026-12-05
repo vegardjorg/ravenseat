@@ -86,7 +86,10 @@ const QUIET_TYPES = Object.freeze([
  *   attachment    context Claude Code adds to a turn (2.1.332+): its queued_command form carries a background task's
  *                 usage summary, which the queue already counts from that subagent's own transcript (would double count)
  *   cost-state    a session total (totalCostUSD, modelUsage per model, 2.1.337): the queue counts cost from each
- *                 assistant turn's usage, so reading this total would double count
+ *                 assistant turn's usage, so reading this total would double count. ASSUMED, not checked: the total
+ *                 may also hold side calls no turn row shows (titles, compaction, the classifier), which the queue
+ *                 then counts short; kept cost-free so it never WARNs, until a comparison against real data says
+ *                 otherwise
  * lib/clientCanary.js shows them as INFO instead of WARN, and the Checks card leaves them out.
  */
 const COST_FREE_TYPES = Object.freeze(['custom-title', 'agent-name', 'pr-link', 'attachment', 'cost-state']);
