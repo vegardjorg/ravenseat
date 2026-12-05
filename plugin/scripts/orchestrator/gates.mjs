@@ -7,7 +7,8 @@
 //   --quick  what tracks run before delivery (quick checks).
 //   --full  what the orchestrator runs after merge and before a batch push (everything).
 //   --delta  (DP-1, gates.deltaProof, default on) the push proof for a tip T where only tests and docs changed since the
-//            newest ancestor A with a green full run (lib/gateEvidence.js newestGreenFull): the classification of A..T
+//            newest first-parent ancestor A with a full run, when that run is green (lib/gateEvidence.js deltaPlan; a red
+//            newer run is never stepped over, dp1 r1 #11): the classification of A..T
 //            comes from git (lib/deltaClass.js readDelta; anything but tests and docs refuses with the reasons, run
 //            --full then), then the QUICK gate commands run with QUEUE_GATE_BASE=A (scripts/test-changed.mjs --gate
 //            runs the changed tests and the doc readers; a project whose quick gate runs the whole suite runs it), and
@@ -1066,17 +1067,19 @@ if (mode === 'delta') {
   if (!START.sha) stop(1, 'DELTA: git cannot read HEAD here.');
   if (START.clean !== true) stop(1, 'DELTA: the tree has uncommitted tracked changes; commit them first (the proof is for a commit).');
   const entries = GE.readStore(evidenceFile()).entries;
-  const ancestors = lines(git('rev-list', '--first-parent', '--max-count=1000', 'HEAD'));
-  const found = GE.newestGreenFull(entries, { ancestors, cfg: K });
-  if (!found) stop(1, 'DELTA: no green full gate run on an ancestor of this tip (the last 1000 first-parent commits); run --full.');
-  if (found.sha === START.sha) stop(0, `DELTA: the full gate is already green on ${START.sha.slice(0, 12)}; nothing to prove.`);
-  const cls = require('./lib/deltaClass.js').readDelta({ git: (a) => git(...a), base: found.sha, tip: START.sha });
-  const counted = String(git('rev-list', '--count', `${found.sha}..${START.sha}`) ?? '').trim();
-  const back = /^\d+$/.test(counted) ? Number(counted) : found.back;
-  if (cls.kind !== 'delta')
-    stop(1, `DELTA NOT POSSIBLE: since ${found.sha.slice(0, 12)} (full GREEN, ${back} commit(s) back) more than tests and docs changed: ${require('./lib/deltaClass.js').summary(cls)}. Run --full.`);
-  DELTA = { base: found.sha, back, cls };
-  const intro = `DELTA: base ${found.sha.slice(0, 12)} has a green full gate run (${back} commit(s) back); since then ${require('./lib/deltaClass.js').summary(cls)}. The quick gates run against that base.`;
+  // The same plan the push check reads (lib/gateEvidence.js deltaPlan): the newest full run on the first-parent line,
+  // never an older green one past a red (dp1 r1 #11), and git's class of the change since.
+  const plan = GE.deltaPlan(entries, { sha: START.sha, cfg: K, git: (a) => git(...a) });
+  if (plan.onTip === 'green') stop(0, `DELTA: the full gate is already green on ${START.sha.slice(0, 12)}; nothing to prove.`);
+  if (plan.onTip === 'red') stop(1, `DELTA NOT POSSIBLE: the full gate is red on ${START.sha.slice(0, 12)} itself; fix it and run --full.`);
+  if (!plan.ok) stop(1, `DELTA NOT POSSIBLE: ${plan.why}.`);
+  const counted = String(git('rev-list', '--count', `${plan.base}..${START.sha}`) ?? '').trim();
+  const back = /^\d+$/.test(counted) ? Number(counted) : plan.back;
+  DELTA = { base: plan.base, back, cls: plan.cls, red: plan.red };
+  const said = plan.red
+    ? `a red full gate run (${back} commit(s) back) whose ${plan.red.length} failing test file(s) all changed since`
+    : `a green full gate run (${back} commit(s) back)`;
+  const intro = `DELTA: base ${plan.base.slice(0, 12)} has ${said}; since then ${require('./lib/deltaClass.js').summary(plan.cls)}. The quick gates run against that base.`;
   console.log(intro);
   if (logFile) fs.appendFileSync(logFile, `${intro}\n`);
 }

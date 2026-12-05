@@ -213,6 +213,16 @@ describe('DP-2: the newest proven ancestor (newestGreenFull)', () => {
     expect(GE.newestGreenFull([e({ sha: B, gates: ['npm test'], setupHash: S })], { ancestors: [B], cfg })).toBeNull();
     expect(GE.newestGreenFull([full({ sha: B })], { ancestors: [B], cfg: { gates: { full: [] } } })).toBeNull();
   });
+
+  it('stops at the newest full run among the ancestors: a red one in between is no gap to step over (dp1 r1 #11)', () => {
+    // C green, then B (newer, between C and the tip A) red: no green base, not C.
+    const entries = [full({ sha: C }), full({ sha: B, exit: 1 })];
+    expect(GE.newestGreenFull(entries, { ancestors: [A, B, C], cfg })).toBeNull();
+    expect(GE.newestFullBase(entries, { ancestors: [A, B, C], cfg })).toMatchObject({ sha: B, back: 1, verdict: 'red' });
+    // An untrusted entry (another setup) on B is not a stop.
+    const other = [full({ sha: C }), full({ sha: B, exit: 1, setupHash: GE.setupHash({ full: ['old'] }) })];
+    expect(GE.newestGreenFull(other, { ancestors: [A, B, C], cfg })).toEqual({ sha: C, back: 2 });
+  });
 });
 
 describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
@@ -224,8 +234,11 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
     e({ kind: 'delta', sha: B, base: A, gates: cfg.gates.quick, setupHash: S, testsSeen: 3, cleanAfter: true, ...x });
   /** git with an A..B change of `rows` (name-status lines), A an ancestor of B unless `ancestor` is false. */
   const head = `diff --git a/${T} b/${T}\n--- a/${T}\n+++ b/${T}\n`;
-  const gitWith = (rows: string[], { ancestor = true, diff = `${head}+ok();\n` } = {}) => (args: string[]) => {
+  const M = 'c'.repeat(40);
+  const gitWith = (rows: string[], { ancestor = true, diff = `${head}+ok();\n`, line = null as string[] | null } = {}) => (args: string[]) => {
     if (args[0] === 'merge-base') return ancestor ? '' : null;
+    // The first-parent line from the tip B, newest first (A on it unless `ancestor` is false).
+    if (args[0] === 'rev-list') return (line ?? (ancestor ? [B, A] : [B])).join('\n') + '\n';
     // --raw rows with regular file modes (r1 L4), made from the name-status form.
     if (args.includes('--raw')) return rows.map((r) => `:100644 100644 1111111 2222222 ${r}`).join('\n') + '\n';
     if (args.includes('diff')) return diff;
@@ -271,9 +284,14 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
     expect(why([full(), delta({ gates: ['npm run lint'] })])).toMatch(/no delta run/);
     expect(why([full(), delta({ setupHash: GE.setupHash({ quick: ['old'] }) })])).toMatch(/no delta run/);
     expect(why([full(), { ...delta(), writer: 'track' }])).toMatch(/no delta run/);
-    expect(why([delta()])).toMatch(/no green full gate on the delta base/);
-    expect(why([full({ exit: 1 }), delta()])).toMatch(/no green full gate on the delta base/);
-    expect(why([full(), delta()], gitWith([`M\t${T}`], { ancestor: false }))).toMatch(/not an ancestor/);
+    expect(why([delta()])).toMatch(/no full gate run on an ancestor/);
+    expect(why([full({ exit: 1 }), delta()])).toMatch(/is red/);
+    expect(why([full(), delta()], gitWith([`M\t${T}`], { ancestor: false }))).toMatch(/no full gate run on an ancestor/);
+    // dp1 r1 #11: a red full run on M, between A and the tip, is the newest full run: the delta on A does not count.
+    const between = gitWith([`M\t${T}`], { line: [B, M, A] });
+    expect(why([full(), full({ sha: M, exit: 1 }), delta()], between)).toMatch(new RegExp(`${M.slice(0, 7)}.*red`));
+    // A newer green full run on M: the delta run against A is stale (it must run against M).
+    expect(why([full(), full({ sha: M }), delta()], between)).toMatch(/run ravenseat gates --delta again/);
     expect(why([full(), delta()], gitWith([`M\t${T}`, 'M\tsrc/app.js']))).toMatch(/more than tests and docs.*src\/app\.js/);
     // The faked class: a fixture named like a test, recorded green by a delta run, still does not count.
     expect(why([full(), delta()], gitWith(['M\tplugin/x/__tests__/fixtures/f.test.ts']))).toMatch(/fixture/);

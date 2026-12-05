@@ -74,9 +74,10 @@
 // The push proof (pushProof, DP-1, setting gates.deltaProof, default on): the push check and the push guard accept the
 // tip T when the full gate is green on T itself (as before), OR when all of these hold: the newest delta entry on T is
 // green, trusted (writer orchestrator, current setup_hash), ran every quick gate command, saw more than 0 tests and left
-// the tree clean; its base A has a green full entry under strictFullVerdict (current setup_hash, no legacy entries); A
-// is an ancestor of T (git); and git's own diff A..T is tests and docs only (lib/deltaClass.js readDelta, read again at
-// push time, never taken from the entry). The words say what was proven: "full GREEN at A, only tests/docs since
+// the tree clean; its base A is the newest commit on T's first-parent line with a trusted full entry (deltaPlan,
+// strictFullVerdict: current setup_hash, no legacy entries; a red run there is never stepped over to an older green
+// one, dp1 r1 #11) and that entry is green; and git's own diff A..T is tests and docs only (lib/deltaClass.js
+// readDelta, read again at push time, never taken from the entry). The words say what was proven: "full GREEN at A, only tests/docs since
 // (delta GREEN at T, n tests)". Friction: none added; it accepts a narrower proof that still ran every changed test
 // (and the doc readers) on T, and a red full run on T still wins.
 // Pure except readStoreText/readStore/writeStore/append/recordRun/pushProof (one small file, written atomically; git
@@ -510,19 +511,81 @@ function strictFullVerdict(entries, { sha, cfg }) {
 }
 
 /**
- * The newest proven ancestor (DP-2): the first sha of `ancestors` (newest first, as `git rev-list` gives them) whose
- * newest full entry is green under strictFullVerdict, with its index in the list (`back`), or null. Pure.
+ * The newest full run among the ancestors (dp1 r1 #11): the first sha of `ancestors` (newest first, as `git rev-list`
+ * gives them) with a trusted full entry under strictFullVerdict, green or red, with its index in the list (`back`) and,
+ * for a red one, the test files its entry recorded as failing (`failing`, null when it recorded none). An untrusted
+ * entry (legacy, another setup, a dirty tree) is no stop. A red run is never stepped over to an older green one: the
+ * newest evidence decides. Pure.
  * @param {object[]} entries
  * @param {{ ancestors: string[], cfg: object }} q
- * @returns {{ sha: string, back: number } | null}
+ * @returns {{ sha: string, back: number, verdict: 'green'|'red', failing: string[]|null } | null}
  */
-function newestGreenFull(entries, { ancestors, cfg }) {
+function newestFullBase(entries, { ancestors, cfg }) {
   // Only shas with some full entry are worth the verdict (the store holds at most MAX_ENTRIES).
   const withFull = new Set((entries ?? []).filter((x) => isObject(x) && x.kind === 'full').map((x) => x.sha));
   const list = Array.isArray(ancestors) ? ancestors : [];
-  for (let i = 0; i < list.length; i++)
-    if (withFull.has(list[i]) && strictFullVerdict(entries, { sha: list[i], cfg }) === 'green') return { sha: list[i], back: i };
+  for (let i = 0; i < list.length; i++) {
+    if (!withFull.has(list[i])) continue;
+    const v = strictFullVerdict(entries, { sha: list[i], cfg });
+    if (v === 'green') return { sha: list[i], back: i, verdict: 'green', failing: null };
+    if (v === 'red') {
+      const e = latest(entries, { sha: list[i], kinds: ['full'], commands: commandList(cfg?.gates?.full), setupHash: setupHash(cfg?.gates), legacy: false });
+      const failing = Array.isArray(e?.failing_files) && e.failing_files.length ? e.failing_files.map(String) : null;
+      return { sha: list[i], back: i, verdict: 'red', failing };
+    }
+  }
   return null;
+}
+
+/**
+ * The newest proven ancestor (DP-2): newestFullBase when that run is green, else null (a red newest run is no base
+ * for test-changed's pick). Pure.
+ * @returns {{ sha: string, back: number } | null}
+ */
+function newestGreenFull(entries, { ancestors, cfg }) {
+  const r = newestFullBase(entries, { ancestors, cfg });
+  return r && r.verdict === 'green' ? { sha: r.sha, back: r.back } : null;
+}
+
+/**
+ * The delta base for a tip (DP-1; gates.mjs --delta before its run, deltaCheck at push time): the newest full run on
+ * the tip's first-parent line (newestFullBase), and git's class of base..tip (lib/deltaClass.js readDelta). `git` takes
+ * an argument list and gives stdout or null. ok when the class is delta and the base is green, or red with every
+ * failing test file recorded and changed since (dp1 r1 #8: those files run in the delta run). `onTip` when the newest
+ * full run is on the tip itself.
+ * @returns {{ ok: true, base: string, back: number, cls: object, red: string[]|null } |
+ *   { ok: false, why: string, onTip?: 'green'|'red', base?: string, back?: number }}
+ */
+function deltaPlan(entries, { sha, cfg, git, max = 1000 }) {
+  const at = String(sha ?? '').slice(0, 7);
+  let out = null;
+  try {
+    out = git(['rev-list', '--first-parent', `--max-count=${max}`, String(sha)]);
+  } catch {
+    out = null;
+  }
+  const ancestors = String(out ?? '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  if (!ancestors.length) return { ok: false, why: `git cannot list the commits before ${at}` };
+  const found = newestFullBase(entries, { ancestors, cfg });
+  if (!found) return { ok: false, why: `no full gate run on an ancestor of ${at} (the last ${max} first-parent commits); run ravenseat gates --full` };
+  const b7 = found.sha.slice(0, 7);
+  if (found.back === 0 || found.sha === sha) return { ok: false, onTip: found.verdict, why: `the newest full gate run is on ${at} itself (${found.verdict})` };
+  const DC = require('./deltaClass.js');
+  const cls = DC.readDelta({ git, base: found.sha, tip: sha });
+  if (cls.kind !== 'delta') return { ok: false, base: found.sha, back: found.back, why: `more than tests and docs changed since ${b7}: ${DC.summary(cls)}` };
+  if (found.verdict === 'red') {
+    if (!found.failing)
+      return { ok: false, base: found.sha, back: found.back, why: `the newest full gate run on an ancestor, at ${b7}, is red and recorded no failing test files; run ravenseat gates --full` };
+    const unfixed = found.failing.filter((f) => !cls.tests.includes(f));
+    if (unfixed.length)
+      return {
+        ok: false,
+        base: found.sha,
+        back: found.back,
+        why: `the newest full gate run on an ancestor, at ${b7}, is red, and not every failing test file changed since (${unfixed.slice(0, 3).join(', ')}${unfixed.length > 3 ? ', ...' : ''})`,
+      };
+  }
+  return { ok: true, base: found.sha, back: found.back, cls, red: found.verdict === 'red' ? found.failing : null };
 }
 
 /** gates.deltaProof (DP-1): may a delta entry stand in for a full run on the tip? Default true. */
@@ -545,14 +608,18 @@ function deltaCheck(entries, { sha, cfg, git }) {
   if (d.ok !== true) return { ok: false, why: `the delta run on ${at} is red` };
   if (d.clean_after !== true) return { ok: false, why: `the delta run on ${at} changed the working tree` };
   if (!(Number.isInteger(d.tests_seen) && d.tests_seen > 0)) return { ok: false, why: `the delta run on ${at} ran no tests` };
+  // The base is read again from the store and git (deltaPlan), never taken from the entry: it must be the newest full
+  // run on the tip's first-parent line (dp1 r1 #11), and the change since it tests and docs only.
+  const plan = deltaPlan(entries, { sha, cfg, git });
+  if (!plan.ok) return { ok: false, why: plan.why };
   const base = String(d.base ?? '');
-  const b7 = base.slice(0, 7);
-  if (strictFullVerdict(entries, { sha: base, cfg }) !== 'green') return { ok: false, why: `no green full gate on the delta base ${b7}` };
-  if (git(['merge-base', '--is-ancestor', base, sha]) == null) return { ok: false, why: `the delta base ${b7} is not an ancestor of ${at}` };
-  const c = require('./deltaClass.js').readDelta({ git, base, tip: sha });
-  if (c.kind !== 'delta')
-    return { ok: false, why: `more than tests and docs changed since ${b7}: ${require('./deltaClass.js').summary(c)}` };
-  return { ok: true, base, tests: d.tests_seen, changed: { tests: c.tests, docs: c.docs } };
+  if (base !== plan.base)
+    return {
+      ok: false,
+      ready: true,
+      why: `the delta run on ${at} ran against ${base.slice(0, 7)}, but the newest full gate run on an ancestor is at ${plan.base.slice(0, 7)}; run ravenseat gates --delta again`,
+    };
+  return { ok: true, base, tests: d.tests_seen, changed: { tests: plan.cls.tests, docs: plan.cls.docs }, red: plan.red };
 }
 
 /**
@@ -783,6 +850,8 @@ module.exports = {
   fullGateVerdict,
   strictFullVerdict,
   newestGreenFull,
+  newestFullBase,
+  deltaPlan,
   deltaProofOn,
   deltaCheck,
   pushProof,
