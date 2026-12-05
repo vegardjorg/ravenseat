@@ -3,7 +3,9 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
-## Unreleased
+## 0.22.0 (2026-12-05)
+
+**Agents ask you less and stall less: a queue agent sees the tools the project has, and gets a clear no with a pointer when it reaches for a package that is not there; the push guard reads heredocs, pipes and subfolders better and asks the main session less often for nothing. Settings are easier to read (Show only what I changed, a Basic set for a new user, one confirm dialog for every weakening). Git for Windows' own default no longer stops push-check after a Git update, long chats are no longer told to start a new session, the light review stays on until real tests ran green, and an optional `.ravenseat/` folder keeps everything Ravenseat adds in one place.**
 
 ### Added
 - **`ravenseat setup --root .ravenseat` keeps the config, rules, docs and data in one `.ravenseat/` folder (IN-5, opt-in): one lookup decides for every command, hook and reader, the root file wins when both exist, and doctor WARNs then; the guide has a table of what may be git-ignored.** No setting: the layout is where the config file lies.
