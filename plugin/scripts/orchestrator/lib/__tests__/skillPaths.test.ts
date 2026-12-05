@@ -168,6 +168,10 @@ describe('the "Orchestrator rules" block in CLAUDE.queue.md (IN-17)', () => {
     expect(f).toContain('blocking dialog (AskUserQuestion) while anything else can run');
     expect(f).toContain('`N waiting on you: <ids>`');
     expect(f).toContain('The dialog (`/ravenseat:decide`) only when the owner asks for it, or when nothing can run without the answer.');
+    // OQ-2 (audit gap 2): every owner question, the orchestrator's own chat questions too, carries the card in one line.
+    expect(f).toContain(
+      '**Every owner question:** "Recommend: X, because Y" first (or why none), context (what, why, what is affected), if yes / if no; one decision each.',
+    );
     // One yes is enough: the existing answer command, and the bulk command with ids.
     expect(f).toContain('**One yes is enough:**');
     expect(f).toContain('`ravenseat resolve <id> --answer "…" --by owner` (or `--choice <n>`)');

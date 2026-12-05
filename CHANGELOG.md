@@ -14,6 +14,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Changed
 - **Receive stops a delivery whose `ownerQuestions=<n>` has fewer registered questions, with one STOP line and the exact `ravenseat question` command, and sends it back as a fix round; a free-text question card says "No recommendation: the track did not register this question" (OQ-2, `receiveChecks.unregisteredQuestions`).**
+- **The always-loaded orchestrator rules say every owner question carries "Recommend: X, because Y" first (or why none), context and if yes / if no, also in chat (OQ-2).**
 - **`npm run test:changed` without a ref compares against the newest commit with a trusted green full gate run (an ancestor of HEAD) instead of origin/main, and says which ref and how many commits back; origin/main stays the fallback (DP-2).** No setting: it only narrows the base to a proven commit.
 - **Every question the queue builds itself (triage, plan review, CI infra, gate cannot run, fix-round cap, fix plateau) has a category, context, both consequence lines and a recommendation that is one of its choices; a test runs each builder through the strict `ravenseat question` check (OQ-1).**
 - **The "focus ended" question says why the queue is paused and how many tasks are ready outside the focus, and recommends continuing when some are, otherwise a new focus (OQ-1).**
