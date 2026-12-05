@@ -179,7 +179,9 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
     // The dead orchestrator's waiter is not taken for a live one: the new waiter takes its lock over (not ALREADY WAITING).
     const wait = runWithin(p, 60_000, 'wait', '--check-min', '0', '--timeout', '0.0005');
     expect(wait.out).not.toMatch(/ALREADY WAITING/);
-    expect(wait.code, wait.out).toBe(10);
+    // FEEDBACK #69 (fb1): a wait that times out with nothing changed says TIMEOUT and exits 0.
+    expect(wait.code, wait.out).toBe(0);
+    expect(wait.out).toMatch(/TIMEOUT, nothing changed/);
     expect(fs.existsSync(path.join(p.folder, '.waitLock'))).toBe(false);
 
     // SAFETY: the dead agent's attempt is still running on record, so no second agent is started on its branch, by any
@@ -366,7 +368,8 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
     await w1.exited;
     const third = runWithin(p, 60_000, 'wait', '--check-min', '0', '--timeout', '0.0005');
     expect(third.out).not.toMatch(/ALREADY WAITING/);
-    expect(third.code, third.out).toBe(10);
+    expect(third.code, third.out).toBe(0);
+    expect(third.out).toMatch(/TIMEOUT, nothing changed/);
 
     expect(p.taskOf('C')?.status).toBe('waiting');
     expectUserThingsIntact(before, { untracked: ['.claude/'] });
