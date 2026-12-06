@@ -11,6 +11,12 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The checks scan sees Oxlint as a linter and Oxfmt as a formatter (config files, dependencies, commands), so it no longer suggests a linter the project has; Oxfmt places are marked beta (TTM-2).**
 - **`ravenseat kickstart gates` says in one line (and `kickstart --json` in `facts.fastProof`) whether the fast push proof (`gates --delta`) works with the gates it proposes or the ones set: ready for a plain `vitest run`, "not yet" for jest, mocha, `node --test` and pytest, and plainly when no runner is known; it writes nothing (DP-3).**
 - **push-check and the push guard can take a green CI run on exactly the tip as the full gate: every workflow in `push.ciProofWorkflows` finished with success (each workflow file and each push or pull_request run on its own, on the push remote's repo), read with one `gh run list` and never waited for, so it fits a commit CI already ran on (a PR branch); pending, skipped, another sha, no `gh` or a red local run on the tip is no proof, with one line saying why; `push.ciProof` and any change to a non-empty workflow list need `--i-understand` (off by default) (DP-5).**
+- **Settings on the board has a "Find a setting" box that searches every tab by title, key, group, explanation and the plain words users type ("money", "timeout", "database", "pull request"), with a synonym table and whole-word or word-start matches (SU-2).**
+- **Each settings row shows one short line and a "?" for the rest; Weakened, No effect now, Protects against and Reset stay in sight, and a list row shows its entries and the command that sets it (SU-2).**
+
+### Changed
+- **The Settings tabs are named by goal: Cost and speed, Checks, Safety, Agents and review, Git and push, Chat and board; every setting is still in one place, and a remembered tab still opens (SU-2).**
+- **Plainer setting titles and choice words: no time limit is called a budget, the migration command says it applies migrations (not git push), the memory twins say "this queue" or "project default", and guard choices read "Stop until you decide", "Warn only", "Ask me first"; keys, values and defaults are unchanged (SU-2).**
 
 ### Fixed
 - **The shell reader lists a command that two of its readings see at the same place once (`cat > a.md <<'EOF'` no longer lists `cat` twice); a real repeat such as `cat a; cat a` stays two entries, and the push guard's order rules still read one entry per reading (gh1 follow-up).**

@@ -8,7 +8,7 @@
 // What the tests prove:
 //   1. Settings are a real tab list (role tablist/tab/tabpanel, one tab stop, aria-controls, arrow keys, Home and End)
 //      with six tabs built on the settings registry's sixteen categories; every category sits in exactly one tab, and
-//      "Queue and context" holds the queue limits and machine load (B13 lands there later).
+//      "Cost and speed" holds the queue limits and machine load (SU-2 regrouped the tabs by goal, same ids).
 //   2. The chosen tab is remembered in this browser; an old value ("general"), a value that is no tab and a storage that
 //      throws all give the first tab, and the page still draws.
 //   3. "Logo and mascot" is the very last thing in Settings: the end of the last tab, and last while loading.
@@ -41,12 +41,12 @@ const CLIENT = join(__dirname, '..', '..', 'queue-board');
 
 /** The tabs and the categories each one holds, in order (the owner's B8 grouping). */
 const TABS: [string, string, string[]][] = [
-  ['queue', 'Queue and context', ['limits', 'load', 'history']],
+  ['queue', 'Cost and speed', ['limits', 'load']],
   ['checks', 'Checks', ['gates', 'tests', 'learning']],
-  ['guards', 'Guards', ['files', 'guards', 'push', 'scope', 'private']],
-  ['helpers', 'Agents', ['review']],
-  ['project', 'Project', ['project', 'plans']],
-  ['board', 'Board', ['board', 'cloud']],
+  ['guards', 'Safety', ['files', 'guards', 'private', 'history']],
+  ['helpers', 'Agents and review', ['review', 'scope']],
+  ['project', 'Git and push', ['project', 'push']],
+  ['board', 'Chat and board', ['board', 'plans', 'cloud']],
 ];
 
 function makeQueue() {
@@ -191,7 +191,7 @@ describe('1. a real tab list with six logical tabs', () => {
       }
     // The Cloud section with its real switches is in the Board tab.
     expect(paneOf($('cloud-module'))).toBe('board');
-    // "Queue and context" holds the queue's limits and the machine load.
+    // "Cost and speed" holds the queue's limits and the machine load.
     expect(paneOf(panel().querySelector('[data-key="limits.maxConcurrent"]'))).toBe('queue');
     expect(paneOf(panel().querySelector('[data-category="load"]'))).toBe('queue');
   });
@@ -276,7 +276,9 @@ describe('3. "Logo and mascot" is the very last thing in Settings', () => {
     const last = pane(TABS.at(-1)![0]);
     const mascot = last.lastElementChild as HTMLElement;
     expect(mascot.querySelector('legend')?.textContent).toBe('Logo and mascot');
-    expect(panel().lastElementChild).toBe(last);
+    // The tabs sit in one body (SU-2: a search redraws only that), which is the last thing in the panel.
+    expect($('settings-body').lastElementChild).toBe(last);
+    expect(panel().lastElementChild).toBe($('settings-body'));
   });
 
   it('is last while the settings are still loading, too', async () => {
@@ -307,7 +309,7 @@ describe('4. each setting is in one place, with its real control', () => {
     expect(paneOf($('guidance-quiet'))).toBe('board');
     expect(paneOf($('board-blocked-column'))).toBe('board');
     expect(paneOf($('checks-panel'))).toBe('checks');
-    // Auto-accept decides what the queue approves by itself, so it is with the queue.
+    // Auto-accept sits with its registry rows (category limits), in Cost and speed.
     expect(paneOf($('aa-enabled'))).toBe('queue');
     expect(paneOf($('setting-helpers'))).toBe('helpers');
     expect(paneOf($('cloud-setting-collect'))).toBe('board');
@@ -315,8 +317,9 @@ describe('4. each setting is in one place, with its real control', () => {
     const cloud = [...pane('board').querySelectorAll('h3')].filter((h) => h.textContent === 'Cloud');
     expect(cloud).toHaveLength(1);
     expect(cloud[0].closest('[data-category="cloud"]')?.querySelector('[data-key="cloudHidden"]')).not.toBeNull();
-    expect(paneOf($('setting-undo'))).toBe('queue');
-    // The theme is in the Board tab; Help stays above the tabs, reachable from every tab.
+    // Undo is a safety net: with History and storage in Safety (SU-2).
+    expect(paneOf($('setting-undo'))).toBe('guards');
+    // The theme is in the Chat and board tab; Help stays above the tabs, reachable from every tab.
     expect(paneOf(panel().querySelector('.theme-option input[name="theme-option"]'))).toBe('board');
     expect(paneOf($('setting-help'))).toBeUndefined();
   });

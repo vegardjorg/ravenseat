@@ -321,7 +321,7 @@ paragraph, skipping generated lines such as the `=====ID=====` marker, `TITLE:` 
 
 **Where the side panel sits.** The task panel, Settings and the help share one side panel. From about 1200 px wide it
 is not modal (no scrim, nothing on the board is made inert, Tab can leave it) and starts below the top bar, which
-keeps its full width. How it sits is `board.panelMode` in queue.config.json (Settings, Board, **Side panel**):
+keeps its full width. How it sits is `board.panelMode` in queue.config.json (Settings, Chat and board, **Side panel**):
 
 - `float` (the default): the panel floats over the right side of the board with a soft shadow. The board never
   changes size, so nothing reflows when it opens or closes: the focus line stays on one row and the Dependencies
@@ -514,18 +514,33 @@ show the documents, the legal points, the owner decisions and what stands betwee
 <p align="center"><img src="../../assets/screenshots/light-34-plans-decisions.jpg" alt="Plans, Decisions: the owner questions with filters, and the selected one with its recommendation and answers" width="800"></p>
 
 The gear holds the settings and the help. A second click on the gear while Settings is open closes the panel, as
-Close does. **How to use the board**, the mode line and the banner for weakened guards
-sit at the top, seen from every tab; under them the settings are in six tabs, so no tab is much longer than two
-screens:
+Close does. **How to use the board**, the mode line, the banner for weakened guards and **Find a setting** sit at the
+top, seen from every tab; under them the settings are in six tabs named after what you want to do:
 
 | Tab | What is in it |
 |---|---|
-| **Queue and context** | Limits and cost, Machine load, **Auto-accept proposals**, History and storage, **Undo last**. The agents' context settings land here too. |
-| **Checks** | Gates, Tests and evidence, the **Show the Checks tab** switch, Checks tab and learning |
-| **Guards** | File and read guards, Command and secret guards, Merge and push, Scope and catalog, Private and sharing |
-| **Agents** | **Helper agents**, Review and agents, **Add a custom helper** |
-| **Project** | Project and git, Plans and focus, the read-only **Modules** (only modules without a row of their own), **Setup** and **Rules from the skill** |
-| **Board** | Theme, **Guidance**, **Columns**, Board and advice, **Cloud**, and **Logo and mascot** last, at the very bottom of Settings |
+| **Cost and speed** | Limits and cost (concurrent tracks, daily quota, night run, the agents' context), Machine load, **Auto-accept proposals** |
+| **Checks** | Gates (the gate time limits among them), Tests and evidence, the **Show the Checks tab** switch, Checks tab and learning |
+| **Safety** | File and read guards, Command and secret guards, Private and sharing, History and storage, **Undo last** |
+| **Agents and review** | **Helper agents**, Review and agents, **Add a custom helper**, Scope and catalog |
+| **Git and push** | Project and git, Merge and push (who pushes, pull requests, migrations), **Tidy**, **Setup** and **Rules from the skill** |
+| **Chat and board** | **Guidance**, Board and advice (owner questions, writing style), Theme, **Columns**, Plans and focus, the read-only **Modules**, **Cloud**, and **Logo and mascot** last, at the very bottom of Settings |
+
+**Find a setting** searches every tab at once: the title, the key, the group, the explanation and the plain words a
+new user types for each row (`lib/settings/keywords.json`: "money" finds the daily quota, "timeout" the gate time
+limits, "database" the migration rows, "pull request" the draft PR row). A synonym table adds the words the settings
+use ("too many agents" also searches concurrent and slots). Words match whole or from their start, so "pr" never finds
+"process". While the box has words, the hits show in place of the tabs, best first, each with its tab and group; the
+count is read out by a screen reader, `Esc` empties the box and the tabs come back. A link to a row that is not a hit
+empties the search and opens the row in its tab. Settings always opens with an empty box.
+
+Each row shows its title, its control and one short line (the explanation's first sentence). The **?** after the title
+(a button, `aria-expanded`) opens the rest in place: the full explanation, the default and where it is saved. The
+warnings never hide behind it: **Weakened**, **No effect now**, **Protects against**, **Has effect only when** and the
+changed line with **Reset** stay in sight. A list row that is edited in the file shows its entries one per line, with
+the command that writes it where there is one (`ravenseat kickstart gates --apply` for the gates, `ravenseat checks
+packs --apply` for the review packs), else the file and the key. Choices say what they do ("Stop until you decide",
+"Warn only", "Ask me first"); the stored values are the same as before.
 
 <p align="center"><img src="../../assets/screenshots/light-11-settings.jpg" alt="Settings on the Queue and context tab: limits and cost, with Save per row" width="800"></p>
 
@@ -545,7 +560,7 @@ screens:
 </p>
 
 The tabs are a real tab list: one tab stop, the arrow keys, Home and End move between them, and the board remembers
-the last one per browser (an old saved General opens Queue and context, an old Helper agents opens Agents; without
+the last one per browser (an old saved General opens Cost and speed, an old Helper agents opens Agents and review; without
 browser storage it opens on the first tab). **Auto-accept proposals** has the switch, the classes K and U, max
 estimate and max value, saved together through `ravenseat proposals auto` via `/api/proposals`, and the log of what
 was auto-accepted with an Undo button per row, `/api/proposals-undo` = `ravenseat proposals undo <id>`; see
@@ -803,10 +818,10 @@ hides what is off:
 | `cloud` | off | The Cloud tab, the "Suitable for cloud" filter and the Cloud row in the task detail |
 | `follow` | off | The `/follow` page and its link in the terminal |
 
-Each module has a row with its switch in the gear's categories (Plans and focus in the Project tab, Board and advice
-in the Board tab; `/api/setting`, the same as `ravenseat settings set features.<name> on|off`). The board reads
+Each module has a row with its switch in the gear's categories (Plans and focus and Board and advice, both in the Chat
+and board tab; `/api/setting`, the same as `ravenseat settings set features.<name> on|off`). The board reads
 queue.config.json when it starts, so restart it after a change. A module without such a row (from an older server) is
-listed in the read-only **Modules** section of the Project tab instead, never in both.
+listed in the read-only **Modules** section of the Chat and board tab instead, never in both.
 
 The cloud is the exception, because the board has its own section for it. The gear's **Cloud** section (Board tab) has one switch for all
 of it (the same as `ravenseat cloud on|off`) and needs no restart. Off, nothing about the cloud shows. On, the section also
