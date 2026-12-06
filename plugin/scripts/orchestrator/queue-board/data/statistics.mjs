@@ -194,6 +194,9 @@ export function statisticsData(ctx) {
     }
   }
 
+  /** The transcripts folder of the main tree (the default client's adapter; QUEUE_TRANSCRIPTS overrides), as cli/events.mjs. */
+  const TRANSCRIPTS_DIR = () => require('../../lib/clients/index.js').clientFor().transcripts.transcriptsDir(ctx.MAIN_TREE);
+
   /**
    * The reworked sections (lib/statisticsSections.js: top row, Cost and tokens, Machine, Quality); an error leaves them
    * out and the older charts still show.
@@ -229,6 +232,15 @@ export function statisticsData(ctx) {
         cap: cap.cap,
         statistics: stat,
         plans: postCheck,
+        // EFF-0b: the Efficiency block reads the flow and session rows and the same inputs as `ravenseat cost`
+        // (cli/cost.mjs), so the board and the command give the same numbers.
+        eventRows: log.events ?? [],
+        efficiency: {
+          plans: flowPlans(),
+          reviewerTypes: L.REVIEWER_TYPES,
+          revertedCommits: ctx.revertedNow(),
+          agentsBySession: (ids) => ES.readAgentsBySession(TRANSCRIPTS_DIR(), ids),
+        },
       });
       const from = Date.now() - S.WINDOW_DAYS * 86_400_000;
       out.cost.context.source = cap.source;

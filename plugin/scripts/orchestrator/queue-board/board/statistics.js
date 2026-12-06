@@ -1323,6 +1323,92 @@ function machineSectionOf(d) {
   return statSection('machine', 'Machine', ...list);
 }
 
+/**
+ * The Efficiency block (EFF-0b, lib/statisticsSections.js efficiencyBlock: the same items and texts as the Efficiency
+ * lines of `ravenseat cost`). One table row per figure, the unlinked share as its own row; each figure's name has a "?"
+ * button (aria-expanded, aria-controls) that opens a one-line help under the row: how it is computed and whether it is
+ * an estimate. The states: loading (no data yet), error (the block or all sections failed), empty (nothing accepted or
+ * measured in the window). Only existing classes, so light and dark mode follow the board's tokens.
+ */
+function efficiencySectionOf(d, error = null) {
+  const body = (text, busy = false) =>
+    el('p', { class: 'empty', role: 'status', 'aria-busy': busy ? 'true' : null, text });
+  if (!d)
+    return statSection(
+      'efficiency',
+      'Efficiency',
+      error ? body(`Could not build the efficiency figures: ${error}`) : body('Fetching the efficiency figures …', true),
+    );
+  const e = d.sections?.efficiency;
+  if (!d.sections || !e || e.error)
+    return statSection(
+      'efficiency',
+      'Efficiency',
+      body(`Could not build the efficiency figures${e?.error ? `: ${e.error}` : ' (see the board server log)'}.`),
+    );
+  if (e.empty)
+    return statSection('efficiency', 'Efficiency', body(`No task accepted and no cost measured in the last ${e.days} days yet.`));
+  const rows = [];
+  for (const x of e.items) {
+    const helpId = `eff-help-${x.key}`;
+    const help = el(
+      'tr',
+      { id: helpId, class: 'eff-help', hidden: true },
+      el('td', { colspan: '3', class: 'graph-remark', text: x.help }),
+    );
+    const toggle = el('button', {
+      type: 'button',
+      class: 'link-button eff-help-toggle',
+      text: '?',
+      'aria-expanded': 'false',
+      'aria-controls': helpId,
+      'aria-label': `How ${x.label} is computed`,
+      title: x.help,
+      onclick: () => {
+        const open = toggle.getAttribute('aria-expanded') !== 'true';
+        toggle.setAttribute('aria-expanded', String(open));
+        help.hidden = !open;
+      },
+    });
+    rows.push(
+      el(
+        'tr',
+        { class: x.key === 'unlinked' ? 'eff-row eff-unlinked' : 'eff-row', 'data-key': x.key },
+        el('th', { scope: 'row' }, x.label + (x.estimate ? ' (estimate)' : ''), ' ', toggle),
+        el('td', { text: x.text }),
+        el('td', { text: [x.tokens, x.detail].filter(Boolean).join(' · ') || '-' }),
+      ),
+      help,
+    );
+  }
+  return statSection(
+    'efficiency',
+    'Efficiency',
+    el(
+      'section',
+      { class: 'stat-card', 'aria-labelledby': 'efficiency-stat-title' },
+      el('h4', { id: 'efficiency-stat-title', class: 'stat-card-title', text: `Is the work worth what it costs? Last ${e.days} days` }),
+      scrollBox(
+        el(
+          'table',
+          { class: 'blocker-table metrics-table eff-table' },
+          el(
+            'thead',
+            null,
+            el('tr', null, ['Figure', 'Value', 'Tokens and basis'].map((h) => el('th', { scope: 'col', text: h }))),
+          ),
+          el('tbody', null, rows),
+        ),
+      ),
+      el('p', {
+        class: 'graph-remark',
+        text: '$ is list price from the tokens, not the invoice. The same figures as the Efficiency lines of ravenseat cost.',
+      }),
+      adviceLine('Unlinked cost above 25 %: give every track a task id; no session rows: turn the status line on (ravenseat setup --settings).'),
+    ),
+  );
+}
+
 function drawStatistics() {
   const d = t.stat.data;
   GW = graphWidth();
@@ -1336,6 +1422,8 @@ function drawStatistics() {
         class: 'empty',
         text: t.stat.error ? `Could not build the statistics: ${t.stat.error}` : 'Fetching the statistics …',
       }),
+      // EFF-0b: the Efficiency block has its own loading and error state.
+      efficiencySectionOf(null, t.stat.error ?? null),
     );
     return;
   }
@@ -1343,6 +1431,7 @@ function drawStatistics() {
     topRow(d),
     // The forecast (lib/queueForecast.js, the same as `ravenseat forecast` and the box in Focus).
     ...(d.forecast?.text ? [el('p', { class: 'stat-forecast', text: `Forecast: ${d.forecast.text}` })] : []),
+    efficiencySectionOf(d),
     costSectionOf(d),
     flowSectionOf(d),
     qualitySectionOf(d),
