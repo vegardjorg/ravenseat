@@ -75,7 +75,9 @@ describe('RT-03: two sessions on the same queue', () => {
   // inherit the outer run's QUEUE_EVIDENCE_LOCK. A plain "held" made both skip this store's lock, so the full gate went red
   // here while the file alone was green. The value of the outer run belongs to its own store, never to this one.
   it('two tracks received at the same moment inside an outer gate run of another project: still both green', async () => {
-    for (const inherited of ['held', GE.lockToken(path.join(tmp('rt03-outer-'), GE.FILE_NAME))]) {
+    // The old plain value first, then what an outer run hands its commands now (the token of its own store).
+    for (const outer of ['held', 'token']) {
+      const inherited = outer === 'held' ? 'held' : GE.lockToken(path.join(tmp('rt03-outer-'), GE.FILE_NAME));
       const p = project({ gates: [slowGate()] });
       const scratchA = p.localDelivers('A');
       const scratchB = p.localDelivers('B');
