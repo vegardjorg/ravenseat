@@ -2723,14 +2723,25 @@ input.switch:disabled {
   margin-top: var(--distance-xs);
   padding: 0 var(--distance-md);
   border: 1px solid var(--color-outline);
-  border-radius: var(--radius-lg);
+  /* L2: the same frame as the board's own search (.search): the 6 px radius and the placeholder color token. */
+  border-radius: var(--radius-md);
   background: var(--color-surface-container-lowest);
   font: inherit;
   color: inherit;
 }
 
+.settings-search input::placeholder {
+  color: var(--color-placeholder);
+}
+
+/* L1: the live region stays rendered (a region with display: none is not reliably announced when it fills); empty, it
+   takes no room. */
 .settings-search-count:empty {
-  display: none;
+  margin: 0;
+}
+
+.settings-search-more {
+  margin: var(--distance-sm) 0;
 }
 
 .settings-hit-where {

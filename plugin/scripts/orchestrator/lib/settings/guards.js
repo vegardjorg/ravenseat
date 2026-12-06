@@ -319,7 +319,7 @@ const ROWS = Object.freeze([
     'Guarded agents\' network calls (curl, wget, Invoke-WebRequest, gh writes, a pipe into a shell, npx of an unknown ' +
     'package): deny, ask (a question each time), or off (they run).', {
       choices: ['deny', 'ask', 'off'],
-      choiceLabels: { deny: 'Deny', ask: 'Ask me each time', off: 'Off: allow' },
+      choiceLabels: { deny: 'Deny', ask: 'Ask me first', off: 'Off: allow' },
       weakens: rankWeakens(['deny', 'ask', 'off']),
       protects: 'An agent fetching and running a script, or sending your code or keys out, because a text told it to.',
       whyNot: 'An agent reads text from issues, docs and web pages; a network call is how such a text acts or leaks.',

@@ -188,7 +188,7 @@ The Queue workspace has these tabs:
   and merge."). A search that matches nothing shows one message above the columns, "Nothing matches" with **Clear
   search**, and the columns show 0; a column the search empties while others still match says "No matches here." The
   chosen card keeps its shape: its ring shows it, and "selected" is read by a screen reader only.
-- **Blocked** (off by default): with **Blocked as its own column** on in the gear (Board tab), a column right after
+- **Blocked** (off by default): with **Blocked as its own column** on in the gear (Chat and board tab), a column right after
   **In queue** holds every open task with an open blocker that needs action: the blocker codes `owner-question`,
   `merge-conflict`, `merge-guard`, `merge-stopped`, `gate-red`, `silent`, `no-agent`, `context`, `quota` and `other`
   (the same `blocks` entries `ravenseat blockers` counts). The task leaves its own column, so it is never shown twice.
@@ -532,31 +532,37 @@ limits, "database" the migration rows, "pull request" the draft PR row). A synon
 use ("too many agents" also searches concurrent and slots). Words match whole or from their start, so "pr" never finds
 "process". While the box has words, the hits show in place of the tabs, best first, each with its tab and group; the
 count is read out by a screen reader, `Esc` empties the box and the tabs come back. A link to a row that is not a hit
-empties the search and opens the row in its tab. Settings always opens with an empty box.
+empties the search and opens the row in its tab. The board's own sections are found too (**Theme** for "dark mode",
+**Undo last** for "undo", **Tidy**, **Modules**, **Add a custom helper**, **Setup**, **Rules**): the hit is a link
+that opens the section in its tab. With **Show only what I changed** on, the search looks only at the changed rows; a
+search with no hit says so and offers **Search all settings**, which turns the filter off. Settings always opens with
+an empty box.
 
-Each row shows its title, its control and one short line (the explanation's first sentence). The **?** after the title
-(a button, `aria-expanded`) opens the rest in place: the full explanation, the default and where it is saved. The
-warnings never hide behind it: **Weakened**, **No effect now**, **Protects against**, **Has effect only when** and the
-changed line with **Reset** stay in sight. A list row that is edited in the file shows its entries one per line, with
+Each row shows its title, its control and one short line: the explanation's first sentence that says what the row
+does (a note such as "Off by default." goes behind the **?**). The **?** after the title (a button, `aria-expanded`)
+opens the rest in place: the full explanation, the default and where it is saved. The warnings never hide behind it:
+**Weakened**, **No effect now**, **Protects against**, **Has effect only when**, the "Off: ..." line of a row that can
+weaken a guard and the changed line with **Reset** stay in sight. A row the board cannot set (read only, or set in the
+file) shows its value now, "now: ...", next to how to change it. A list row that is edited in the file shows its entries one per line, with
 the command that writes it where there is one (`ravenseat kickstart gates --apply` for the gates, `ravenseat checks
 packs --apply` for the review packs), else the file and the key. Choices say what they do ("Stop until you decide",
 "Warn only", "Ask me first"); the stored values are the same as before.
 
-<p align="center"><img src="../../assets/screenshots/light-11-settings.jpg" alt="Settings on the Queue and context tab: limits and cost, with Save per row" width="800"></p>
+<p align="center"><img src="../../assets/screenshots/light-11-settings.jpg" alt="Settings on the Cost and speed tab: limits and cost, with Save per row" width="800"></p>
 
 <p align="center">
   <img src="../../assets/screenshots/light-23-settings-checks.jpg" alt="Settings, Checks tab: gates, tests and evidence" width="400">
-  <img src="../../assets/screenshots/light-24-settings-guards.jpg" alt="Settings, Guards tab: file, read, command and secret guards" width="400">
+  <img src="../../assets/screenshots/light-24-settings-guards.jpg" alt="Settings, Safety tab: file, read, command and secret guards" width="400">
 </p>
 
 <p align="center">
-  <img src="../../assets/screenshots/light-25-settings-agents.jpg" alt="Settings, Agents tab: the helper agents and review" width="400">
-  <img src="../../assets/screenshots/light-26-settings-project.jpg" alt="Settings, Project tab: project and git, plans and focus" width="400">
+  <img src="../../assets/screenshots/light-25-settings-agents.jpg" alt="Settings, Agents and review tab: the helper agents and review" width="400">
+  <img src="../../assets/screenshots/light-26-settings-project.jpg" alt="Settings, Git and push tab: project and git, merge and push" width="400">
 </p>
 
 <p align="center">
-  <img src="../../assets/screenshots/light-27-settings-tidy.jpg" alt="Settings, Project tab: the Tidy rows for merged worktrees and branches" width="400">
-  <img src="../../assets/screenshots/light-28-settings-board.jpg" alt="Settings, Board tab: theme, guidance and columns" width="400">
+  <img src="../../assets/screenshots/light-27-settings-tidy.jpg" alt="Settings, Git and push tab: the Tidy rows for merged worktrees and branches" width="400">
+  <img src="../../assets/screenshots/light-28-settings-board.jpg" alt="Settings, Chat and board tab: theme, guidance and columns" width="400">
 </p>
 
 The tabs are a real tab list: one tab stop, the arrow keys, Home and End move between them, and the board remembers
@@ -823,7 +829,7 @@ and board tab; `/api/setting`, the same as `ravenseat settings set features.<nam
 queue.config.json when it starts, so restart it after a change. A module without such a row (from an older server) is
 listed in the read-only **Modules** section of the Chat and board tab instead, never in both.
 
-The cloud is the exception, because the board has its own section for it. The gear's **Cloud** section (Board tab) has one switch for all
+The cloud is the exception, because the board has its own section for it. The gear's **Cloud** section (Chat and board tab) has one switch for all
 of it (the same as `ravenseat cloud on|off`) and needs no restart. Off, nothing about the cloud shows. On, the section also
 has the Cloud tab's own switch (`board.showCloud`, on by default; `ravenseat board-setting cloud on|off`, which writes
 queue.json and wins over queue.config.json) and the settings from `ravenseat cloud settings`. A saved Cloud view still opens
@@ -892,7 +898,7 @@ in the gear is locked.
 
 **Logo or mascot.** The Ravenseat logo is the default picture: as tall as row 1 of the top, quiet, and row 2 runs
 from the left edge under it. **Show the mascot instead of the logo** under Logo and mascot (the last section of the
-gear's Board tab) switches to the mascot (`/logo`), per browser: it spans both rows (row 2 then starts after it, and
+gear's Chat and board tab) switches to the mascot (`/logo`), per browser: it spans both rows (row 2 then starts after it, and
 the top keeps its height) and it is the only figure that talks. The modes above decide how much it talks.
 
 **Hiding the picture.** Off keeps the picture. To remove it completely in one browser, click **Hide the picture

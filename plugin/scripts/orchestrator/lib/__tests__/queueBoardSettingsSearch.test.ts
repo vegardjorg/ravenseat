@@ -113,7 +113,7 @@ beforeAll(async () => {
   for (const f of ['a11y.js', '../lib/queueGraph.js', 'graph.js', 'plan.js', 'performance.js', '../lib/queueUpdate.js'])
     (0, eval)(clientSource(f));
   // The board's scripts share one scope; the test takes the search function out of it.
-  (0, eval)(`${clientSource('board/')}\nwindow.__settingsSearch = settingsSearch;`);
+  (0, eval)(`${clientSource('board/')}\nwindow.__settingsSearch = settingsSearch;\nwindow.__splitHelp = splitHelp;`);
   await flush();
 }, 60_000);
 
@@ -205,10 +205,13 @@ describe('3. one short line and a "?" per row; the warnings stay in sight', () =
     const region = $(help.getAttribute('aria-controls') as string);
     expect(region.hidden).toBe(true);
     expect(r.contains(region)).toBe(true);
-    // The short line is the explanation's first sentence; the control is described by it.
+    // L3: the accessible name holds the visible "?" and the board's "Help for <title>" wording, in the title's case.
+    expect(help.getAttribute('aria-label')).toBe(`? Help for ${RG.rowFor('secretScan.atReceive').title}`);
+    // The short line is the sentence that says what it does ("On: receive scans ..."), not the "Off by default." note.
     const short = r.querySelector('.setting-explanation') as HTMLElement;
-    expect(RG.rowFor('secretScan.atReceive').explanation.startsWith(short.textContent as string)).toBe(true);
-    expect(short.textContent?.length).toBeLessThan(RG.rowFor('secretScan.atReceive').explanation.length);
+    expect(short.textContent).toMatch(/^On: receive scans/);
+    expect(RG.rowFor('secretScan.atReceive').explanation.includes(short.textContent as string)).toBe(true);
+    expect(region.textContent).toContain('Off by default.');
     help.click();
     expect(help.getAttribute('aria-expanded')).toBe('true');
     expect(region.hidden).toBe(false);
@@ -226,6 +229,81 @@ describe('3. one short line and a "?" per row; the warnings stay in sight', () =
       expect(x, sel).not.toBeNull();
       expect(region.contains(x), sel).toBe(false);
     }
+  });
+
+  it('every row\'s short line says what it does, never only a default note, a "Needs" note or a side note (M2)', () => {
+    const split = (window as any).__splitHelp;
+    const note = /^(?:(?:On|Off) by default\.|Needs [^ ]+[ ,.]|Empty = )/;
+    for (const r of RG.SETTINGS) {
+      const h = split(r.explanation, !!r.weakens);
+      expect(h.short.length, r.key).toBeGreaterThan(15);
+      expect(note.test(h.short), `${r.key}: ${h.short}`).toBe(false);
+      // Nothing is lost: every sentence is shown or behind the "?".
+      for (const w of r.explanation.split(/(?<=[.!?])\s+(?=[A-Z"'(`])/))
+        expect([h.short, h.off, h.rest].some((x: string) => x.includes(w)), `${r.key}: ${w}`).toBe(true);
+    }
+    for (const k of ['secretScan.atReceive', 'permissionsCheck.enabled', 'dbGuard.localOnly', 'gitignoreCheck.enabled', 'share.queueData'])
+      expect(split(RG.rowFor(k).explanation).short, k).toMatch(/^On: /);
+    expect(split(RG.rowFor('gates.fixWithoutTestWarning').explanation).short).toMatch(/^A fix task/);
+    expect(split(RG.rowFor('baseGate.commands').explanation).short).toMatch(/^A list runs after the quick gates/);
+  });
+
+  it('a row that can weaken a guard keeps its "Off:" line in sight (L6)', () => {
+    const r = row('ownerLog.check');
+    const off = r.querySelector('.registry-off') as HTMLElement;
+    expect(off?.textContent).toContain('Off: no check; the gates still run.');
+    expect((r.querySelector('.registry-more') as HTMLElement).contains(off)).toBe(false);
+  });
+
+  it('a row the board cannot set shows its value now in sight, not only behind the "?" (M1)', async () => {
+    const v = settingsAnswer().registry.categories.flatMap((c: any) => c.rows);
+    const blind = v.filter((x: any) => !x.hidden && (x.edit === 'read' || (x.edit === 'file' && x.type !== 'list')));
+    expect(blind.map((x: any) => x.key)).toEqual(expect.arrayContaining(['baseBranch', 'migrations.pushCommand']));
+    for (const x of blind) {
+      await type(x.key);
+      const r = row(x.key);
+      expect(r, x.key).not.toBeNull();
+      const now = r.querySelector('.registry-now-value') as HTMLElement;
+      expect(now?.textContent, x.key).toBe(`now: ${x.valueText}`);
+      expect((r.querySelector('.registry-more') as HTMLElement).contains(now), x.key).toBe(false);
+    }
+  });
+});
+
+describe('6. the board\'s own sections and the changed filter in the search', () => {
+  it('"dark mode" and "theme" find Theme, "undo" finds Undo last; the hit opens the section in its tab (M3)', async () => {
+    for (const [q, part] of [['dark mode', 'theme'], ['theme', 'theme'], ['undo', 'undo'], ['custom helper', 'helperAdd'], ['rules', 'rules']]) {
+      await type(q);
+      const hits = [...panel().querySelectorAll('#settings-search-results > section')].slice(0, 3);
+      expect(hits.map((h) => h.getAttribute('data-section')), q).toContain(part);
+    }
+    await type('dark mode');
+    const hit = panel().querySelector('[data-section="theme"]') as HTMLElement;
+    expect(hit.querySelector('.settings-hit-where')?.textContent).toBe('Chat and board › Board section');
+    (hit.querySelector('a') as HTMLAnchorElement).click();
+    await flush();
+    expect(box().value).toBe('');
+    expect($('setting-theme').contains(document.activeElement)).toBe(true);
+    expect(($('setting-theme').closest('[role="tabpanel"]') as HTMLElement).hidden).toBe(false);
+  });
+
+  it('with "Show only what I changed" on, a no-match says the search is limited and offers to search all (M4)', async () => {
+    localStorage.setItem('queue-board-settings-changed-only', '1');
+    await reopen({ mode: 'full', secretScan: { enabled: false } });
+    await type('money');
+    const said = $('settings-search-status').textContent as string;
+    expect(said).toContain('No changed setting matches "money"');
+    expect(said).toContain('only at the settings you changed');
+    expect(said).not.toContain('Try another word');
+    const all = $('settings-search-all') as HTMLButtonElement;
+    expect(all.tagName).toBe('BUTTON');
+    all.click();
+    await flush();
+    expect(localStorage.getItem('queue-board-settings-changed-only')).toBe('0');
+    expect(box().value).toBe('money');
+    expect(document.activeElement).toBe(box());
+    expect(row('limits.dailyBudget')).not.toBeNull();
+    expect($('settings-search-status').textContent).toMatch(/settings? match(es)? "money"/);
   });
 });
 

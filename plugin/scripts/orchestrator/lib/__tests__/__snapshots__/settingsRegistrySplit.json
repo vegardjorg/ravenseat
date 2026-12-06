@@ -505,7 +505,7 @@
   ["agentGuard.enabled","057096605c2f694f"],
   ["agentGuard.except","f321b271ddcc07f6"],
   ["agentGuard.queueRules","b1513053e73b6972"],
-  ["guards.agentNetwork","d56fcfcd44af6ece"],
+  ["guards.agentNetwork","8812e43f8b9de995"],
   ["guards.agentPackages","f62bfb574dd98a28"],
   ["agentPushBlock.enabled","8ff473e747ec3b68"],
   ["ownership.sharedPatchCollides","8ae458011a1d4abe"],
