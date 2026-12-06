@@ -138,8 +138,10 @@ function read(stdin) {
  * DP-5: the gh runner for the CI proof (push.ciProof, off by default), made before stdin is read since loading it is
  * async. null while the setting is off, so an ordinary hook run loads nothing more. The real gh through cli/ghRun.mjs
  * with a 4 s limit (the hook has 10 s; a gh that does not answer is no proof, so the push asks or is denied as without
- * it), or the QUEUE_CI_GH test module, as for the CI watch and gates.mjs. Asked only from pushProof, only for a plain
- * push of the base whose tip has no local full gate or delta proof.
+ * it). QUEUE_CI_GH (the tests, as for the CI watch and gates.mjs): the stand-in module runs as a child process
+ * (`node <module> <gh args>`, printing gh's output) through the same ghSpawn and 4 s limit, so a stand-in that hangs is
+ * cut off as gh would be (dp5 fix round 1 L3). Asked only from pushProof, only for a plain push of the base whose tip
+ * has no local full gate or delta proof.
  */
 let ciGh = null;
 try {
@@ -147,14 +149,11 @@ try {
   // The same test as lib/ciWatch.js ciProofSetup (on only when exactly true), without loading that module on every
   // hook run; pushProof reads the full setup again before it asks gh.
   if (k?.push?.ciProof === true) {
-    if (process.env.QUEUE_CI_GH) {
-      const { pathToFileURL } = await import('node:url');
-      const mod = await import(pathToFileURL(path.resolve(process.env.QUEUE_CI_GH)).href);
-      ciGh = (args) => mod.default(args);
-    } else {
-      const { ghSpawn } = await import('./cli/ghRun.mjs');
-      ciGh = (args) => ghSpawn(args, { cwd: k.root, timeoutMs: 4000 });
-    }
+    const { ghSpawn } = await import('./cli/ghRun.mjs');
+    const stand = process.env.QUEUE_CI_GH ? path.resolve(process.env.QUEUE_CI_GH) : null;
+    ciGh = stand
+      ? (args) => ghSpawn([stand, ...args], { cwd: k.root, timeoutMs: 4000, bin: process.execPath })
+      : (args) => ghSpawn(args, { cwd: k.root, timeoutMs: 4000 });
   }
 } catch {
   ciGh = null; // error-ignored: no CI proof, so the push is judged as without the setting
