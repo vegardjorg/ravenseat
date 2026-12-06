@@ -745,7 +745,11 @@ function ciProof({ entries = [], sha, cfg, gh, git = null }) {
   }
   const problem = CW.ghProblem(r);
   if (problem) return { ok: false, why: problem };
-  const c = ciCheck(CW.parseRuns(r.out), { sha, names: s.workflows });
+  const runs = CW.parseRuns(r.out);
+  // dp5b L1: a full page may have cut off an older red run of a required workflow, so it proves nothing.
+  if (runs.length >= CW.RUN_LIMIT)
+    return { ok: false, why: `gh returned ${runs.length} runs for ${String(sha).slice(0, 7)}, the limit (${CW.RUN_LIMIT}), so an older red run may be missing` };
+  const c = ciCheck(runs, { sha, names: s.workflows });
   return c.ok ? { ok: true, names: s.workflows, checks: c.checks } : { ok: false, why: c.reason };
 }
 

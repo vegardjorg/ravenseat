@@ -19,6 +19,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Hardened
 - **The push guard reads push-check's verdict for the tip with push-check's own functions: BLOCKED (a red base or full gate, the remote ahead, commits outside the queue in threshold mode) or a verdict it cannot read asks the main session with the reason and `ravenseat push-check`, also inside a `&&` chain, and denies any agent that reaches the push; a push to the base of any source but the base by name, a ref moved earlier in the same line, an agent's push without the remote tracking ref, and an agent's push after anything but git reads or `push-check` in its line have no verdict; denied in `dontAsk` and `bypassPermissions`; `push.verdictAsk` (on) (PCV, FR-20, FEEDBACK #81).**
+- **The CI proof reads up to 200 runs of the tip (was 50) and gives no proof when exactly 200 come back, since an older red run may be cut off (dp5b).**
 
 ## 0.22.1 (2026-12-05)
 

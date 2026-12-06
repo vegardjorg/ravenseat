@@ -1242,8 +1242,9 @@ the URL of the push remote (a remote that is not plainly `host/owner/repo` gives
 `pull_request` runs count. For every workflow in `push.ciProofWorkflows`, matched by workflow name, the newest run of
 each workflow file with that name and of each of those two events on exactly that commit must be completed with
 conclusion `success`. Then push-check says `full gate by CI proof: CI GREEN at <tip> (<workflows>)` and the push is
-READY without a local full run. A pending, skipped, neutral or failed run, a run for another commit, no run, or `gh`
-missing or not logged in gives no proof, and push-check prints one `CI proof: not counted (...)` line with the reason;
+READY without a local full run. A pending, skipped, neutral or failed run, a run for another commit, no run, `gh`
+missing or not logged in, or a list of exactly 200 runs (the most `gh run list` is asked for, so an older red run may
+be cut off) gives no proof, and push-check prints one `CI proof: not counted (...)` line with the reason;
 the verdict is then the same as with the setting off. A red local full or delta run on the tip (under any gate setup)
 stops the CI proof before GitHub is asked: CI never overrides a test that failed here. Changing a non-empty
 `push.ciProofWorkflows` needs `--i-understand` too, since the list decides what the proof means; emptying it does not.

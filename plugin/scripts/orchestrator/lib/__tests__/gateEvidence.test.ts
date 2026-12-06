@@ -398,7 +398,7 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
     // The CI watch's call (lib/ciWatch.js RUN_FIELDS) with headSha and the workflow id added, on the push remote's repo,
     // once, and never a wait.
     expect(calls).toEqual([
-      ['run', 'list', '--commit', B, '--json', 'databaseId,name,workflowName,status,conclusion,url,attempt,event,headSha,workflowDatabaseId', '--limit', '50', '--repo', 'github.com/acme/app'],
+      ['run', 'list', '--commit', B, '--json', 'databaseId,name,workflowName,status,conclusion,url,attempt,event,headSha,workflowDatabaseId', '--limit', '200', '--repo', 'github.com/acme/app'],
     ]);
     // Two workflows: both must be green.
     const two = { ...cfg, push: { ciProof: true, ciProofWorkflows: ['CI', 'Lint'] } };
@@ -460,6 +460,21 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
     expect(both.checks.map((c: { id: number }) => c.id).sort()).toEqual([3, 7, 9]);
     // A run without a workflow id cannot be grouped: no proof.
     expect(why([run({ workflowDatabaseId: undefined })])).toMatch(/no workflow id/);
+  });
+
+  it('dp5b L1: gh may return at most the run limit; exactly the limit back is no proof (an older red run may be cut off)', () => {
+    /* eslint-disable-next-line @typescript-eslint/no-require-imports */
+    const CW = require('../ciWatch.js');
+    expect(CW.RUN_LIMIT).toBe(200);
+    const many = (n: number) => Array.from({ length: n }, (_, i) => run({ databaseId: 1000 + i }));
+    // One under the limit: every run was seen, the newest is green.
+    expect(proof([], ghWith(many(CW.RUN_LIMIT - 1)))).toMatchObject({ verdict: 'green', proof: 'ci' });
+    // Exactly the limit (or more): gh may have left out an older run, so nothing counts.
+    for (const n of [CW.RUN_LIMIT, CW.RUN_LIMIT + 1]) {
+      const r = proof([], ghWith(many(n)));
+      expect(r).toMatchObject({ verdict: 'missing', proof: null });
+      expect(r.ciWhy).toBe(`gh returned ${n} runs for bbbbbbb, the limit (200), so an older red run may be missing`);
+    }
   });
 
   it('fix round 1 L1: gh asks the push remote\'s GitHub repo; a remote it cannot read is no proof', () => {
