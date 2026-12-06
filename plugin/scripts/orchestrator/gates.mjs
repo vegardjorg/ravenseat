@@ -305,7 +305,10 @@ function startState(at = cwd) {
     at === cwd
       ? git
       : (...a) => {
-          const r = spawnSync('git', ['-C', at, '-c', 'core.fsmonitor=false', ...a], { encoding: 'utf8', maxBuffer: 64 << 20 });
+          // fu1 review L1: read the copy, not a tree the parent's GIT_* variables name (that would fail open).
+          const env = { ...process.env };
+          for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY']) delete env[k];
+          const r = spawnSync('git', ['-C', at, '-c', 'core.fsmonitor=false', ...a], { encoding: 'utf8', maxBuffer: 64 << 20, env });
           return r.status === 0 ? r.stdout : null;
         };
   // The tree id comes in the same call (GF-6 measurement, lib/gateReuse.js): no extra process start.
