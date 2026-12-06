@@ -112,6 +112,22 @@ describe('the client field at add, edit and info', () => {
     expect(p.run('edit', 'E1', '--json', JSON.stringify({ client: null })).code).toBe(0);
     expect(p.taskOf('E1')).not.toHaveProperty('client');
   });
+
+  it('fix round 1 L4: add and edit warn when read-only codex gets writing work, and store the task anyway', () => {
+    const p = setup();
+    const WARN = /WARNING: W1: client codex only runs read-only here, and class K is writing work/;
+    const a = p.run('add', '--approved', '--json', JSON.stringify(task('W1', { client: 'codex' })));
+    expect(a.code, a.error).toBe(0);
+    expect(a.out).toMatch(WARN);
+    expect(p.taskOf('W1').client).toBe('codex');
+    const u = p.run('add', '--approved', '--json', JSON.stringify(task('W2', { client: 'codex', class: 'U', content_min: 30 })));
+    expect(u.out).not.toMatch(/only runs read-only/);
+    expect(p.run('edit', 'W1', '--json', JSON.stringify({ class: 'U' })).out).not.toMatch(/only runs read-only/);
+    expect(p.run('edit', 'W1', '--json', JSON.stringify({ class: 'K' })).out).toMatch(WARN);
+    expect(p.run('add', '--approved', '--json', JSON.stringify(task('W3'))).out).not.toMatch(/only runs read-only/);
+    const e = p.run('edit', 'W3', '--json', JSON.stringify({ client: 'codex' }));
+    expect(e.out).toMatch(/WARNING: W3: client codex only runs read-only here, and class K is writing work/);
+  });
 });
 
 describe('a codex task is never started as a Claude agent', () => {
@@ -121,7 +137,7 @@ describe('a codex task is never started as a Claude agent', () => {
     expect(r.code, r.error).toBe(0);
     expect(r.out).toMatch(/^CL1 /m);
     expect(r.out).not.toMatch(/^CX1 /m);
-    expect(r.out).toContain('WAITING FOR CLIENT CX1: waiting for codex: not started as an agent here; ravenseat pick CX1 --by "<who>" prints the command.');
+    expect(r.out).toContain('WAITING FOR CLIENT CX1: waiting for codex: not started as an agent here; the owner picks and runs it by hand (ravenseat pick CX1 --by "<who>" prints the command).');
     const quiet = twoTasks({ client: { waitingLine: false } }).run('next');
     expect(quiet.out).not.toContain('WAITING FOR CLIENT');
   });
@@ -161,7 +177,7 @@ describe('a codex task is never started as a Claude agent', () => {
     expect(r.code, r.error + r.out).toBe(0);
     expect(p.taskOf('CX1').status).toBe('picked');
     expect(r.out).toContain('make-queue-common.mjs --client codex --out');
-    expect(r.out).toMatch(/3b\. Run it: Codex, run by hand \(read-only sandbox; not an agent of this session\): codex exec --sandbox read-only --cd \.claude\/worktrees\/queue-CX1 --output-last-message /);
+    expect(r.out).toMatch(/3b\. Run it: Codex, run by hand \(read-only sandbox; not an agent of this session\) \(bash or PowerShell, not cmd\): codex exec --sandbox read-only --cd \.claude\/worktrees\/queue-CX1 --output-last-message /);
     expect(r.out).toContain(path.join(p.scratch, 'CX1', 'track-result.md'));
     // A default task's pick is as before: no client flag, no run line.
     const d = p.run('pick', 'CL1', '--by', 'owner');

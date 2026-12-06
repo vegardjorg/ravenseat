@@ -77,8 +77,21 @@ describe('the Codex adapter', () => {
     const odd = codex.startLine({ ...d, worktree: "C:/it's/here" });
     expect(odd).toContain('codex with the arguments [');
     expect(codex.quoteArg('a b')).toBe("'a b'");
-    expect(codex.quoteArg('C:\\x\\y.md')).toBe('C:\\x\\y.md');
     expect(codex.quoteArg("it's")).toBeNull();
+  });
+
+  it('fix round 1 M1: a backslash path is quoted, so bash keeps the backslashes', () => {
+    expect(codex.quoteArg('C:\\x\\y.md')).toBe("'C:\\x\\y.md'");
+    const line: string = codex.startLine({ ...fixture(), prompt_file: 'C:\\s\\prompt-R7.md' });
+    expect(line).toContain("--output-last-message 'C:\\s\\R7\\track-result.md'");
+  });
+
+  it('fix round 1 L1: the curly single quotes PowerShell ends a quote at are refused, and the line names the shells', () => {
+    for (const q of ['\u2018', '\u2019', '\u201A', '\u201B']) expect(codex.quoteArg(`a${q}b`)).toBeNull();
+    // Curly double quotes are plain text inside single quotes in both shells.
+    expect(codex.quoteArg('a \u201Cb\u201D')).toBe("'a \u201Cb\u201D'");
+    expect(codex.startLine(fixture())).toMatch(/\(bash or PowerShell, not cmd\)/);
+    expect(codex.resumeLine(fixture())).toMatch(/\(bash or PowerShell, not cmd\)/);
   });
 
   it('the mission addendum fills the same placeholders as the default client, and names no AGENTS.md', () => {

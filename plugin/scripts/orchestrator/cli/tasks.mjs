@@ -538,6 +538,11 @@ export function cmdAdd() {
   const TF = require('./lib/taskFields.js');
   for (const n of newOnes)
     for (const u of TF.unknownFields(n, Object.keys(WRONG_NAMES))) console.log(TF.unknownFieldWarning(n.id, u));
+  // CX-0a fix round 1 (L4): a client that only runs read-only here, given writing work (class K, D or D+).
+  for (const n of newOnes) {
+    const cw = TF.clientWarning(n);
+    if (cw) console.log(cw);
+  }
   for (const line of descriptionWarning) console.log(line);
   for (const line of notBuilding) console.log(line);
   if (largeBatch) console.log(largeBatch);

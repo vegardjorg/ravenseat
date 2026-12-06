@@ -90,4 +90,33 @@ function runsAsAgent(id) {
   }
 }
 
-module.exports = { adapters: ADAPTERS, clientIds, clientFor, sameTurnLines, runsAsAgent };
+/**
+ * Does this client only run read-only here (no file changes, no commits)? An adapter says so with `readOnlyOnly: true`
+ * (Codex: CX-0b prints the read-only form only). A missing id is the default; an unknown one is false (its error comes
+ * from validate). Used for the add/edit warning on writing work (fix round 1, L4).
+ * @param {string|null|undefined} [id]
+ */
+function readOnlyOnly(id) {
+  try {
+    return clientFor(id).readOnlyOnly === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The make-queue-common.mjs arguments for a task's client: none for the default (the protocol as before), else
+ * `--client <id>` so the common protocol has that client's wording. pick and resume (fix round 1, L2) use it. An
+ * unknown id gives none: such a task is never picked or started (clientWait), and validate names the error.
+ * @param {string|null|undefined} [id]
+ */
+function commonArgs(id) {
+  try {
+    const a = clientFor(id);
+    return a === ADAPTERS[0] ? [] : ['--client', a.id];
+  } catch {
+    return [];
+  }
+}
+
+module.exports = { adapters: ADAPTERS, clientIds, clientFor, sameTurnLines, runsAsAgent, readOnlyOnly, commonArgs };

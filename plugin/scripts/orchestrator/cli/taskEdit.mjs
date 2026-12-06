@@ -471,6 +471,11 @@ export function cmdEdit() {
     for (const m of missionMoved) console.log(missionMovedLine(m));
     printLinkWarning(links, 'changed');
     if (descriptionLine) console.log(descriptionLine);
+    // CX-0a fix round 1 (L4): an edit that set the client or the class warns when a read-only client gets writing work.
+    if (['client', 'runner', 'class'].some((k) => k in field)) {
+      const cw = TF.clientWarning(read().tasks.find((x) => x.id === id));
+      if (cw) console.log(cw);
+    }
     // FEEDBACK #77: an edit that set the mission gets the same one WARNING line as add when it has hidden bidi or
     // control characters (code points only, lib/helperScan.js). Read after the write, so a moved or file mission counts.
     if ('mission' in field) {

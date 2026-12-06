@@ -115,4 +115,83 @@ describe('a task for another client is never started as an agent of the orchestr
     const x = s.blocked.find((b: { id: string }) => b.id === 'X1');
     expect(x.blockers.join(' ')).toMatch(/unknown client "zz-other-client"/);
   });
+
+  it('the waiting reason says the owner picks and runs it (fix round 1, L3)', () => {
+    const second = CL.clientIds()[1];
+    expect(L.clientWait(task('X1', { client: second }))).toBe(
+      `waiting for ${second}: not started as an agent here; the owner picks and runs it by hand (ravenseat pick X1 --by "<who>" prints the command)`,
+    );
+  });
+});
+
+// Fix round 1, H1: the batch queue never turns a task for another client into a default task.
+describe('batch packing keeps the client (fix round 1, H1)', () => {
+  const second = CL.clientIds()[1];
+  const batched = (id: string, extra: Record<string, unknown> = {}) =>
+    task(id, { batched: true, content_min: 50, domain: 'dom', ...extra });
+
+  it('batchPack refuses tasks of different clients, also when only one names the default', () => {
+    for (const mixed of [[batched('A'), batched('X', { client: second })], [batched('A', { client: DEFAULT }), batched('X', { client: second })]]) {
+      const r = L.batchPack(queueOf(mixed), ['A', 'X'], { newId: 'P1', mission: 'm' });
+      expect(r.error.join(' ')).toMatch(/different clients/);
+    }
+  });
+
+  it('a pack of one other client carries that client, so fill never starts it as an agent', () => {
+    const q = queueOf([batched('X', { client: second }), batched('Y', { runner: second })]);
+    const r = L.batchPack(q, ['X', 'Y'], { newId: 'P1', mission: 'm' });
+    expect(r.error).toEqual([]);
+    expect(r.new.client).toBe(second);
+    expect(r.new).not.toHaveProperty('runner');
+    expect(L.selectNext(q).map((v: { id: string }) => v.id)).not.toContain('P1');
+    // A pack of default tasks stays without the field, as before.
+    const d = L.batchPack(queueOf([batched('A'), batched('B')]), ['A', 'B'], { newId: 'P2', mission: 'm' });
+    expect(d.new).not.toHaveProperty('client');
+  });
+
+  it('batchGroups and the packing suggestion (pack --auto) never mix clients, and the group names its client', () => {
+    const q = queueOf([batched('A'), batched('B'), batched('X', { client: second }), batched('Y', { client: second })]);
+    const groups = L.batchGroups(q);
+    expect(groups.map((g: { tasks: { id: string }[] }) => g.tasks.map((t) => t.id))).toEqual([['A', 'B'], ['X', 'Y']]);
+    expect(groups[0]).not.toHaveProperty('client');
+    expect(groups[1].client).toBe(second);
+    for (const p of L.batchSuggestion(q)) {
+      const clients = new Set(p.parts.map((id: string) => F.clientOf(q.tasks.find((t) => t.id === id))));
+      expect(clients.size).toBe(1);
+    }
+    expect(L.batchSuggestion(q).length).toBe(2);
+  });
+});
+
+// Fix round 1, L2: a fix round (resume) writes the common protocol in the task's client wording, as pick does.
+describe('commonArgs and the resume wiring (fix round 1, L2)', () => {
+  it('gives --client for another client, nothing for the default, a missing or an unknown one', () => {
+    const second = CL.clientIds()[1];
+    expect(CL.commonArgs(second)).toEqual(['--client', second]);
+    expect(CL.commonArgs(DEFAULT)).toEqual([]);
+    expect(CL.commonArgs(null)).toEqual([]);
+    expect(CL.commonArgs(OTHER)).toEqual([]);
+  });
+
+  it('cmdResume passes them to make-queue-common.mjs', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const src: string = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'cli', 'run.mjs'), 'utf8');
+    const resume = src.slice(src.indexOf('export function cmdResume('));
+    const call = resume.slice(0, resume.indexOf("['make-mission.mjs'"));
+    expect(call).toMatch(/\['make-queue-common\.mjs', \[[^\]]*\.\.\.CL\.commonArgs\(TF\.clientOf\(o\)\)\]\]/);
+  });
+});
+
+// Fix round 1, L4: a client that only runs read-only gets a warning for writing work (any class but U).
+describe('clientWarning (fix round 1, L4)', () => {
+  const second = CL.clientIds()[1];
+  it('warns for K, D and D+ with a read-only client, never for U or the default client', () => {
+    for (const cls of ['K', 'D', 'D+'])
+      expect(F.clientWarning({ id: 'A', class: cls, client: second })).toMatch(
+        new RegExp(`^WARNING: A: client ${second} only runs read-only here`),
+      );
+    expect(F.clientWarning({ id: 'A', class: 'U', client: second })).toBeNull();
+    expect(F.clientWarning({ id: 'A', class: 'K' })).toBeNull();
+    expect(F.clientWarning({ id: 'A', class: 'K', client: 'nope' })).toBeNull();
+  });
 });

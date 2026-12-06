@@ -34,7 +34,8 @@ export function batchGroupLine(g) {
         : 'READY FOR PACKING'
       : `missing ${g.measure.min - g.sum} min`;
   const measure = g.measure ? `${g.measure.min}–${g.measure.max}` : '?';
-  return `${String(g.class).padEnd(2)} ${`${g.sum} / ${measure} min`.padEnd(17)} ${bar}  ${status}  (${g.count} task(s))`;
+  // A group for another client says so (CX-0a fix round 1): its pack runs there too, never as an agent here.
+  return `${String(g.class).padEnd(2)} ${`${g.sum} / ${measure} min`.padEnd(17)} ${bar}  ${status}  (${g.count} task(s))${g.client ? `  client ${g.client}` : ''}`;
 }
 /**
  * Executes the packing plan under the lock, ALL OR NOTHING: `planFn(queue)` gives [{ id, parts, title, out }] (computed inside the

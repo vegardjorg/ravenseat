@@ -1059,7 +1059,8 @@ export function cmdResume() {
     }),
   );
   for (const [name, args] of [
-    ['make-queue-common.mjs', ['--out', commonFile, '--scratchpad', scratch]],
+    // The task's client wording (CX-0a fix round 1, L2): a Codex fix round gets the Codex protocol, as its pick did.
+    ['make-queue-common.mjs', ['--out', commonFile, '--scratchpad', scratch, ...CL.commonArgs(TF.clientOf(o))]],
     ['make-mission.mjs', ['--common', commonFile, '--track', trackFile, '--head', head, '--out', scratch]],
   ]) {
     try {

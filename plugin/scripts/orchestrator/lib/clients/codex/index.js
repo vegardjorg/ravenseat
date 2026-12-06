@@ -39,15 +39,21 @@ const capabilities = Object.freeze({
 
 /**
  * One argument quoted the same way for bash and PowerShell: plain when it has only safe characters, in single quotes
- * otherwise (both shells take a single-quoted text literally). null when it holds a single quote or a line break, which
- * no one form quotes for both; the caller then prints the argument list instead.
+ * otherwise (both shells take a single-quoted text literally). A backslash is never plain (fix round 1, M1): bash drops
+ * an unquoted one, so C:\x\y.md is quoted. null when it holds a single quote, one of the curly single quotes PowerShell
+ * also ends a quote at (U+2018 to U+201B), or a line break, which no one form quotes for both; the caller then prints the
+ * argument list instead. cmd is not a target: it takes single quotes as text and `<` as a redirect, so the printed line
+ * says "bash or PowerShell, not cmd".
  */
 function quoteArg(s) {
   const t = String(s);
-  if (/^[A-Za-z0-9_\-.,/:\\=@+]+$/.test(t)) return t;
-  if (/['\r\n]/.test(t)) return null;
+  if (/^[A-Za-z0-9_\-.,/:=@+]+$/.test(t)) return t;
+  if (/['\u2018-\u201B\r\n]/.test(t)) return null;
   return `'${t}'`;
 }
+
+/** The shells the printed line is quoted for. */
+const SHELLS = '(bash or PowerShell, not cmd)';
 
 /** The command as one line, or null when an argument cannot be quoted for both shells. */
 function commandLine(bin, args) {
@@ -107,12 +113,12 @@ function agentLabel() {
 
 /** The line `pick` prints for a Codex task: the command to run by hand. */
 function startLine(d) {
-  return `Codex, run by hand (read-only sandbox; not an agent of this session): ${printable(dispatch(d))}`;
+  return `Codex, run by hand (read-only sandbox; not an agent of this session) ${SHELLS}: ${printable(dispatch(d))}`;
 }
 
 /** A fix round: a new read-only run with the round's mission (no resume here). */
 function resumeLine(d) {
-  return `Codex has no resume here; run ${d.track_id} again by hand: ${printable(dispatch(d))}`;
+  return `Codex has no resume here; run ${d.track_id} again by hand ${SHELLS}: ${printable(dispatch(d))}`;
 }
 
 /** The commands for one turn: one block that says they are run by hand, not started as agents. */
@@ -123,6 +129,8 @@ function sameTurnBlock(list) {
 
 module.exports = {
   id: 'codex',
+  // Only the read-only form exists so far (CX-0b): add/edit warn on writing work (lib/taskFields.js clientWarning).
+  readOnlyOnly: true,
   capabilities,
   facts: SOURCE,
   dispatch,

@@ -148,4 +148,19 @@ function normalizeClient(task) {
   return task;
 }
 
-module.exports = { KNOWN, nearest, unknownFields, unknownFieldWarning, clientOf, clientErrors, normalizeClient };
+/** The classes that only read (the rest change files and commit). */
+const READING_CLASSES = ['U'];
+
+/**
+ * Fix round 1 (L4): one WARNING line when a client that only runs read-only here gets writing work (any class but U),
+ * else null. It stops nothing: the task is stored as given, since the owner may want it read first or a later client
+ * version may write. Friction: one line at add/edit, no stop and no tokens, so no setting.
+ */
+function clientWarning(task) {
+  const id = clientOf(task);
+  if (!id || READING_CLASSES.includes(task?.class)) return null;
+  if (!require('./clients/index.js').readOnlyOnly(id)) return null;
+  return `WARNING: ${task.id}: client ${id} only runs read-only here, and class ${task.class} is writing work; it can investigate but changes no file and makes no commit. Use class U, or the default client for the change.`;
+}
+
+module.exports = { KNOWN, nearest, unknownFields, unknownFieldWarning, clientOf, clientErrors, normalizeClient, clientWarning };

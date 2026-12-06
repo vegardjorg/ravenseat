@@ -35,7 +35,7 @@ function clientWait(o) {
   const id = clientOf(o);
   if (CL.runsAsAgent(id)) return null;
   return CL.clientIds().includes(id)
-    ? `waiting for ${id}: not started as an agent here; ravenseat pick ${o.id} --by "<who>" prints the command`
+    ? `waiting for ${id}: not started as an agent here; the owner picks and runs it by hand (ravenseat pick ${o.id} --by "<who>" prints the command)`
     : `unknown client "${id}": never started (fix it with ravenseat edit ${o.id})`;
 }
 

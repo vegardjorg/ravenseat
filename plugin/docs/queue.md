@@ -78,19 +78,26 @@ Ravenseat is a Claude Code plugin, and the orchestrator is a Claude Code session
 run by a person in Codex, never by one of the orchestrator's agents:
 
 - `ravenseat next` and `fill` leave it out (its slot goes to the next task) and print
-  `WAITING FOR CLIENT <id>: waiting for codex: not started as an agent here; ravenseat pick <id> --by "<who>" prints the command.`
+  `WAITING FOR CLIENT <id>: waiting for codex: not started as an agent here; the owner picks and runs it by hand (ravenseat pick <id> --by "<who>" prints the command).`
   (`client.waitingLine` false hides the line). `show --full` gives the same reason. `start <id>` and `fill --ids <id>`
   refuse it, also with `--force`, and `cloud` never counts it as suitable.
 - `ravenseat pick <id> --by "<who>" [--scratchpad <dir>]` picks it as any task and prints the steps: the worktree, the
   mission with `make-queue-common.mjs --client codex` (the Codex wording: read-only sandbox, the report is the final
-  message), `prepare-track`, and `3b. Run it:` with the exact `codex exec` command, read-only first:
-  `codex exec --sandbox read-only --cd .claude/worktrees/queue-<id> --output-last-message <scratch>/<id>/track-result.md '<prompt>'`.
+  message), `prepare-track`, and `3b. Run it:` with the exact `codex exec` command, read-only first, quoted for bash or
+  PowerShell, not cmd:
+  `codex exec --sandbox read-only --cd .claude/worktrees/queue-<id> --output-last-message '<scratch>/<id>/track-result.md' '<prompt>'`.
   The prompt points Codex at the mission file and asks for the report as its final message, with the RESULT line
   first; Codex writes that message to `track-result.md`, where `receive` finds it.
 - Delivery is the usual path: `ravenseat deliver <id>`, then `receive`, which reruns the gates as for any track, and the
-  review and merge checks by class. Nothing is relaxed for another client.
+  review and merge checks by class. Nothing is relaxed for another client. A fix round (`resume`) writes the mission
+  with the task's client too.
+- The batch queue keeps the client: `batch` groups tasks by project, class and client (a group for another client
+  ends with `client <id>`), and `batch pack` refuses parts of different clients. A pack of one other client carries
+  that client, so it waits for that client as its parts did.
 
 Read-only means Codex changes no file and makes no commit, so this fits investigations and reviews (class U) first.
+`add` and `edit` warn when a client that only runs read-only here gets writing work (class K, D or D+):
+`WARNING: <id>: client codex only runs read-only here, and class K is writing work; ...`. The task is stored as given.
 The flags are to be checked against the installed `codex --help` before you rely on them; see [clients.md](clients.md).
 
 ### Task links
