@@ -2679,6 +2679,75 @@ input.switch:disabled {
   font-weight: 600;
 }
 
+/* SU-2: the "?" after a row's title (a real button, 32 px, above the 24 px target size of WCAG 2.2) and the region it
+   opens under the row. Color tokens only, so light and dark both follow the theme. */
+.registry-help-toggle {
+  width: 32px;
+  height: 32px;
+  margin-left: auto;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: 50%;
+  font-weight: 600;
+  color: var(--color-on-surface-variant);
+}
+
+.registry-help-toggle[aria-expanded='true'] {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.registry-more {
+  margin-top: var(--distance-xs);
+  padding-left: var(--distance-sm);
+  border-left: 2px solid var(--color-outline-variant);
+}
+
+.registry-list-entries {
+  margin: var(--distance-xs) 0 0;
+  padding-left: var(--distance-lg);
+}
+
+/* SU-2: the search box above the tabs and where a hit lives. */
+.settings-search {
+  margin-top: var(--distance-md);
+}
+
+.settings-search label {
+  display: block;
+  font-weight: 600;
+}
+
+.settings-search input {
+  width: 100%;
+  min-height: 44px;
+  margin-top: var(--distance-xs);
+  padding: 0 var(--distance-md);
+  border: 1px solid var(--color-outline);
+  /* L2: the same frame as the board's own search (.search): the 6 px radius and the placeholder color token. */
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-lowest);
+  font: inherit;
+  color: inherit;
+}
+
+.settings-search input::placeholder {
+  color: var(--color-placeholder);
+}
+
+/* L1: the live region stays rendered (a region with display: none is not reliably announced when it fills); empty, it
+   takes no room. */
+.settings-search-count:empty {
+  margin: 0;
+}
+
+.settings-search-more {
+  margin: var(--distance-sm) 0;
+}
+
+.settings-hit-where {
+  margin: 0;
+}
+
 /* M3: a row whose parent setting is off has no effect now. Dimmed with the surface and the text color, not opacity, so
    it keeps its contrast; a dashed edge on the left repeats it without color. Never hidden, and the control still works. */
 .registry-field.registry-inactive {

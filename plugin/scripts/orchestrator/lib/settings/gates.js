@@ -55,12 +55,12 @@ const ROWS = Object.freeze([
     }),
   row('gates.precheck', 'gates', 'list', 'Precheck',
     'The fail-fast checks before the full gate. Empty = the standard checks the project has; [] = no precheck.'),
-  row('gates.precheckBudgetSec', 'gates', 'integer', 'Precheck budget (seconds)',
-    'The time budget per precheck when the check sets none.'),
+  row('gates.precheckBudgetSec', 'gates', 'integer', 'Precheck time limit (seconds)',
+    'The timeout per precheck when the check sets none.'),
   row('gates.timeoutSec', 'gates', 'integer', 'Gate time limit for a track\'s own run (seconds)',
     'The timeout for the gate run a track starts itself; a gate over it is red. Empty = the gate time limit above ' +
     '(baseGate.timeoutSec); 0 = no limit.'),
-  row('wait.blockSec', 'gates', 'integer', 'Longest blocking call (seconds)',
+  row('wait.blockSec', 'gates', 'integer', 'Longest wait before a command hands back (seconds)',
     'Gates, receive and merge wait at most this long, then print RUNNING with the command that waits on. At most 590; 0 = wait until done.'),
   // Friction: none. A hidden window changes no output, exit code or stdio; it only stops a console window opening for
   // each git, cmd or npm call below a detached run (a test run made the screen blink). On by default for that reason;
@@ -74,7 +74,7 @@ const ROWS = Object.freeze([
   // full run (DP-1, owner 05.12.2026). On by default: it accepts a narrower proof that still runs every changed test and
   // doc reader on the tip, the class comes from git at push time, and a red full run on the tip still wins. Off: the push
   // check and the push guard need a full run on exactly the tip again, and `ravenseat gates --delta` refuses.
-  row('gates.deltaProof', 'gates', 'onoff', 'Delta proof before push',
+  row('gates.deltaProof', 'gates', 'onoff', 'Faster push proof when only tests or docs changed',
     'When only tests and docs changed since a commit with a green full gate, `ravenseat gates --delta` runs the quick ' +
     'gates against that commit (the changed tests) and the push check accepts it, saying what was proven. Off: a full ' +
     'run on exactly the tip is needed.'),
@@ -127,7 +127,7 @@ const ROWS = Object.freeze([
     'secrets taken out of its environment, and a file must not bring them back.'),
   // Friction: none while gates.runner is worktree. Only the full gate before merge by default, never a track's quick
   // checks: base and push add the same 2 s to the merge and the push checks.
-  row('gates.clean.kinds', 'tests', 'list', 'Which gate runs use the clean copy',
+  row('gates.clean.kinds', 'tests', 'list', 'Gate runs that use a fresh copy of the repo',
     'full: the gate on the delivered tip before merge (receive). base: the gate on the merge commit. push: the full gate ' +
     'in the main checkout before a batch push. A track\'s own run in its worktree never uses it.'),
   // Friction: off: a kept copy takes disk until the sweep. On only while you look into a red clean run.

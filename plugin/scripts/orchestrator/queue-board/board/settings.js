@@ -1,6 +1,8 @@
 // =============================================================
-// settings.js: the settings (the gear) in six tabs (B8): Queue and context, Checks, Guards, Agents, Project
-// and Board. Each tab holds some of the settings registry's sixteen categories (registryCategory: basic rows first, the
+// settings.js: the settings (the gear) in six tabs by goal (B8, SU-2): Cost and speed, Checks, Safety, Agents and
+// review, Git and push, Chat and board. A search box above the tabs finds a setting by its words and the plain words
+// users type (SU-2, settingsSearch); each row shows its title, control and one short line, the rest behind its "?"
+// (SU-2, helpToggle), while the warnings stay in sight. Each tab holds some of the settings registry's sixteen categories (registryCategory: basic rows first, the
 // Advanced ones folded under them, the full-only ones behind one line in lite, where each is saved) and the own
 // sections whose real switch belongs to those categories; the mode line and the banner for the weakened guards sit
 // above the tabs. "Logo and mascot" is the last thing in the last tab. A change that weakens a guard opens the warning
@@ -33,6 +35,7 @@ function drawGearExpanded() {
 async function openSettings() {
   t.selected = null;
   t.setting = { loading: true };
+  settingsQuery = ''; // SU-2: Settings opens on the tabs, never on an old search
   showPanel(); // also sets the gear's aria-expanded, now that t.setting is set
   drawSettings();
   panel.querySelector('.button-icon')?.focus();
@@ -85,30 +88,43 @@ function drawSettings() {
     );
     return;
   }
-  const now = settingsTab();
-  const parts = settingsParts(d);
-  const onlyChanged = changedOnly() && !!d.registry?.categories;
   panel.replaceChildren(
     header,
-    // Help, the mode and the weakened guards are seen from every tab.
+    // Help, the mode, the weakened guards and the search are seen from every tab.
     helpSection(),
     registryHead(d),
-    // SU-1 item 1: "Show only what I changed" puts the changed rows of every tab in one list instead of the tabs.
-    onlyChanged ? changedList(d) : settingsTabs(now),
-    // Every tab panel is drawn, the ones not chosen hidden: a link to a setting in another tab finds its control.
-    ...(onlyChanged
-      ? []
-      : SETTINGS_TABS.map((x) =>
-          el(
-            'div',
-            { id: `settings-panel-${x.id}`, role: 'tabpanel', 'aria-labelledby': `settings-tab-${x.id}`, hidden: x.id !== now },
-            x.parts.map((p) => parts.draw(p)),
-          ),
-        )),
+    settingsBody(d),
     // The last row in every tab: "Show demo board" (board/demo.js).
     demoSettingsSection(),
   );
+  drawSearchStatus();
   panel.scrollTop = scroll;
+}
+
+/**
+ * What is under the head: the search hits while the search box has words (SU-2), else the changed rows (SU-1 item 1:
+ * "Show only what I changed" puts them in one list instead of the tabs), else the tabs. One element, so a search
+ * redraws only this part and the search box keeps its focus and caret.
+ */
+function settingsBody(d) {
+  const registry = !!d.registry?.categories;
+  if (registry && settingsQuery.trim()) return el('div', { id: 'settings-body' }, searchResults(d, settingsQuery));
+  if (registry && changedOnly()) return el('div', { id: 'settings-body' }, changedList(d));
+  const now = settingsTab();
+  const parts = settingsParts(d);
+  return el(
+    'div',
+    { id: 'settings-body' },
+    settingsTabs(now),
+    // Every tab panel is drawn, the ones not chosen hidden: a link to a setting in another tab finds its control.
+    SETTINGS_TABS.map((x) =>
+      el(
+        'div',
+        { id: `settings-panel-${x.id}`, role: 'tabpanel', 'aria-labelledby': `settings-tab-${x.id}`, hidden: x.id !== now },
+        x.parts.map((p) => parts.draw(p)),
+      ),
+    ),
+  );
 }
 
 /** The one switch for advice about the project (`ravenseat guidance`, lib/guidance.js). It never stops a guard. */
@@ -218,7 +234,7 @@ function checksSwitchSection(d) {
     el('p', {
       id: 'checks-panel-help',
       class: 'setting-explanation',
-      text: 'What your project has for checking its code, and suggestions for what to add. Off changes no gates or guards. Guidance in the Board tab stops other advice.',
+      text: 'What your project has for checking its code, and suggestions for what to add. Off changes no gates or guards. Guidance in the Chat and board tab stops other advice.',
     }),
     error,
   );
@@ -283,18 +299,26 @@ function blockedColumnSection() {
  * The tabs and what each one holds, in order. A part is a registry category ('cat:<id>', lib/settingsRegistry.js
  * CATEGORIES, all sixteen used once) or an own section (OWN_PARTS). An own section goes next to the settings it is the
  * real control for, and their registry rows are then left out, so each setting is in one place with its real control.
- * Auto-accept sits in "Queue and context" (it decides what the queue approves by itself), which keeps Agents and the
- * queue tab near two screens each. "Queue and context" is for the queue and the agents' context (B13, the compaction
- * window, lands there). "Logo and mascot" is the last part of the last tab: the very bottom of Settings (owner
- * decision). The id 'helpers' is the old Helper agents tab, so a viewer who had it open lands on Agents.
+ * Auto-accept sits in "Cost and speed" next to its registry rows (category limits). "Logo and mascot" is the last part
+ * of the last tab: the very bottom of Settings (owner decision). The id 'helpers' is the old Helper agents tab, so a
+ * viewer who had it open lands on Agents and review.
  */
+// SU-2 (UX user stories, recommendation 4): the tabs follow what a user wants to do, not the system's parts. Cost and
+// speed (limits, machine load, auto-accept), Checks, Safety (file, command and secret guards, private paths, history and
+// undo), Agents and review (helpers, review, scope), Git and push (project, merge and push, tidy, setup) and Chat and
+// board (guidance, the chat and question rows of Board and advice, plans, cloud, theme, mascot). The ids stay as before,
+// so a remembered tab and every link into a tab still work; only the names and the parts moved.
 const SETTINGS_TABS = [
-  { id: 'queue', text: 'Queue and context', parts: ['cat:limits', 'cat:load', 'autoAccept', 'cat:history', 'undo'] },
+  { id: 'queue', text: 'Cost and speed', parts: ['cat:limits', 'cat:load', 'autoAccept'] },
   { id: 'checks', text: 'Checks', parts: ['cat:gates', 'cat:tests', 'checks', 'cat:learning'] },
-  { id: 'guards', text: 'Guards', parts: ['cat:files', 'cat:guards', 'cat:push', 'cat:scope', 'cat:private'] },
-  { id: 'helpers', text: 'Agents', parts: ['helpers', 'cat:review', 'helperAdd'] },
-  { id: 'project', text: 'Project', parts: ['cat:project', 'tidy', 'cat:plans', 'modules', 'setup', 'rules'] },
-  { id: 'board', text: 'Board', parts: ['theme', 'guidance', 'blocked', 'cat:board', 'cloud', 'cat:cloud', 'mascot'] },
+  { id: 'guards', text: 'Safety', parts: ['cat:files', 'cat:guards', 'cat:private', 'cat:history', 'undo'] },
+  { id: 'helpers', text: 'Agents and review', parts: ['helpers', 'cat:review', 'helperAdd', 'cat:scope'] },
+  { id: 'project', text: 'Git and push', parts: ['cat:project', 'cat:push', 'tidy', 'setup', 'rules'] },
+  {
+    id: 'board',
+    text: 'Chat and board',
+    parts: ['guidance', 'cat:board', 'theme', 'blocked', 'cat:plans', 'modules', 'cloud', 'cat:cloud', 'mascot'],
+  },
 ];
 
 /**
@@ -336,7 +360,14 @@ const OWN_PARTS = {
         el('p', { class: 'setting-source', text: `Source: ${d.setup.rulesSource}` }),
       ),
   },
-  theme: { draw: () => themeSection() },
+  // The id lets a search hit (SEARCH_SECTIONS) go to it; focusSetting then focuses its first choice.
+  theme: {
+    draw: () => {
+      const s = themeSection();
+      s.id = 'setting-theme';
+      return s;
+    },
+  },
   guidance: { covers: (k) => k === 'guidance', at: () => 'guidance-quiet', draw: (d) => guidanceSection(d) },
   blocked: { covers: (k) => k === 'board.blockedColumn', at: () => 'board-blocked-column', draw: () => blockedColumnSection() },
   cloud: {
@@ -436,8 +467,10 @@ function settingTarget(key) {
 function focusSetting(id) {
   let target = document.getElementById(id);
   // "Show only what I changed" hides the unchanged rows: a link to one of them turns the filter off and draws the tabs.
-  if ((!target || !panel.contains(target)) && changedOnly() && t.setting?.registry) {
+  // SU-2: so do the search hits; the link empties the search box and draws the tabs.
+  if ((!target || !panel.contains(target)) && (changedOnly() || settingsQuery.trim()) && t.setting?.registry) {
     store.setItem(CHANGED_ONLY, '0');
+    settingsQuery = '';
     drawSettings();
     target = document.getElementById(id);
   }
@@ -447,7 +480,8 @@ function focusSetting(id) {
   for (let fold = target.closest('details'); fold; fold = fold.parentElement?.closest('details') ?? null) fold.open = true;
   let control = target.matches('input,select,textarea,button')
     ? target
-    : target.querySelector('input:not([disabled]),select:not([disabled]),textarea,button');
+    : // SU-2: the "?" is not the row's control, so a row without one still takes the focus itself.
+      target.querySelector('input:not([disabled]),select:not([disabled]),textarea,button:not(.registry-help-toggle)');
   if (!control) {
     // A read-only row or a heading takes focus itself, without becoming a tab stop.
     control = target;
@@ -796,7 +830,272 @@ function registryHead(d) {
         : 'Mode: full.',
     }),
     v.weakened.length ? weakenedBanner(v.weakened) : null,
+    settingsSearchBox(d),
     changedToggle(v),
+  );
+}
+
+// ---- SU-2: search in Settings (UX user stories, recommendation 7; plans: settings search keywords) ----
+/**
+ * Why: search was only in the Ctrl+K palette and matched only the registry's own words, so "money" found nothing and
+ * no title said "timeout". The box finds a row by its title, key, group, explanation and the plain words a new user
+ * types (the row's keywords, lib/settings/keywords.json, sent as `keywords`), after the synonym table below adds the
+ * words the settings use. Friction: none; it filters what is drawn and is empty when Settings opens. No setting: an
+ * empty box is the old view, and it costs no tokens.
+ */
+let settingsQuery = '';
+
+/** Query words (whole words, as typed) and the setting words they stand for: the synonym table of SU-KW, section 2. */
+const SETTINGS_SYNONYMS = [
+  [['money', 'cost', 'costs', 'spend', 'spending', 'price', 'pricing', 'budget', 'expensive', 'usd', 'dollars', 'bill'], ['cost', 'budget', 'quota', 'price', 'usage']],
+  [['timeout', 'time limit', 'timed out', 'timing out', 'too slow', 'takes too long', 'hangs', '900'], ['timeout', 'time limit', 'sec']],
+  [['slow', 'laggy', 'sluggish'], ['timeout', 'load', 'priority', 'heavy']],
+  [['night', 'sleep', 'overnight', 'while i sleep', 'after hours'], ['night', 'away loop']],
+  [['pause', 'stop for now', 'hold'], ['night', 'usage limit', 'wind down']],
+  [['parallel', 'at once', 'simultaneous', 'concurrent', 'how many agents', 'too many agents', 'workers', 'slots'], ['concurrent', 'slots', 'max concurrent', 'max d plus']],
+  [['push', 'git push', 'upload code'], ['push']],
+  [['pr', 'pull request', 'merge request', 'mr'], ['push pr', 'allow branches']],
+  [['github', 'gh', 'actions', 'workflow'], ['github', 'ci', 'issues', 'remote']],
+  [['ci', 'pipeline', 'github actions', 'build server'], ['ci', 'gate evidence', 'ci watch']],
+  [['tests', 'test', 'testing', 'unit tests', 'e2e', 'spec'], ['test', 'gate', 'evidence']],
+  [['lint', 'typecheck', 'build', 'check'], ['gates quick', 'gates full', 'precheck']],
+  [['secret', 'password', 'passwd', 'api key', 'key', 'token', 'credentials', 'env'], ['secret', 'redact', 'secret reads']],
+  [['database', 'db', 'sql', 'schema', 'migration', 'migrations', 'supabase', 'postgres', 'prisma'], ['migrations', 'max db', 'db guard', 'db probes']],
+  [['memory', 'ram', 'out of memory', 'oom'], ['free memory', 'load guard']],
+  [['cpu', 'processor', 'cores', 'fan'], ['cpu', 'priority', 'load']],
+  [['context', 'tokens', 'context window', 'compact', 'forgets'], ['context', 'compact', 'thousand tokens']],
+  [['stuck', 'hung', 'frozen', 'not responding', 'idle'], ['silent', 'spinning', 'no agent', 'stale']],
+  [['flaky', 'random failures', 'intermittent'], ['flaky', 'rerun']],
+  [['safety', 'security', 'safe', 'protect'], ['guard', 'protected', 'secret', 'loosening']],
+  [['cleanup', 'disk space', 'delete old'], ['tidy', 'sweep', 'archive', 'rotate']],
+  [['deploy', 'production', 'prod', 'go live', 'release'], ['deploy commands', 'production branch', 'allowed environment']],
+  [['review', 'code review', 'reviewer'], ['reviewers', 'helpers', 'review']],
+  [['agent', 'subagent', 'worker'], ['track', 'agent guard', 'models']],
+  [['backup', 'undo', 'restore'], ['snapshots', 'journal recover', 'queue data']],
+  [['model', 'opus', 'sonnet', 'haiku', 'cheaper model'], ['models', 'prices']],
+  [['notification', 'badge', 'red dot', 'alert'], ['marker', 'title count']],
+  [['big file', 'large file'], ['large file mb', 'large files']],
+];
+/** Words that carry no meaning in a query ("how do I stop the agents at night"). */
+const SEARCH_STOP = new Set(
+  'a an the i my me to of in on at for is it and or do does how what too many much keep want not when with be can get gets so this that are out'.split(' '),
+);
+/** Lower-case words, camelCase and dots split, a plain plural s dropped ("tests" finds "test", "process" stays). */
+function searchWords(text) {
+  return String(text ?? '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+    .map((w) => (w.length > 3 && /[^s]s$/.test(w) ? w.slice(0, -1) : w));
+}
+/** A query word matches a word, or the start of one when it has 3 letters or more ("pr" never matches "process"). */
+const wordHit = (q, list) => list.some((w) => w === q || (q.length >= 3 && w.startsWith(q)));
+
+/**
+ * The rows that match `query`, best first: [{ row, score }]. Every query word must match somewhere (keywords, title and
+ * key weigh 3, the group and the explanation 1, and each further strong field it hits adds 1), or the row must hold a
+ * setting word the synonym table adds (2 in the keywords, title or key, 1 in the explanation). A keyword that is the
+ * whole query adds 1, and a hit on a basic row adds 2 (the rows a new user needs). Ties keep the registry's order.
+ * `groupOf(row)` gives the group's title.
+ */
+function settingsSearch(rows, query, groupOf = () => '') {
+  const typed = String(query ?? '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  // The words come from the query as typed, so a pasted key ("fixWithoutTestWarning") splits at its capitals.
+  const terms = [...new Set(searchWords(query).filter((w) => !SEARCH_STOP.has(w)))];
+  if (!typed) return [];
+  const concepts = SETTINGS_SYNONYMS.filter(([said]) => said.some((p) => ` ${typed} `.includes(` ${p} `))).flatMap(
+    ([, words]) => words.map(searchWords),
+  );
+  const hits = [];
+  rows.forEach((row, i) => {
+    const keywords = row.keywords ?? [];
+    const fields = [
+      [searchWords(keywords.join(' ')), 3],
+      [searchWords(row.title), 3],
+      // The key's words, and each part of it as one word, so a key typed in lower case ("fixwithouttestwarning") hits.
+      [[...searchWords(row.key), ...String(row.key ?? '').toLowerCase().split('.')], 3],
+      [searchWords(groupOf(row)), 1],
+      [searchWords(row.explanation), 1],
+    ];
+    let score = 0;
+    let all = terms.length > 0;
+    for (const q of terms) {
+      const hit = fields.filter(([w]) => wordHit(q, w)).map(([, weight]) => weight);
+      if (!hit.length) all = false;
+      else score += Math.max(...hit) + hit.filter((w) => w === 3).length - (hit.includes(3) ? 1 : 0);
+    }
+    if (!all) score = 0;
+    const strong = [...fields[0][0], ...fields[1][0], ...fields[2][0]];
+    let extra = 0;
+    for (const c of concepts) {
+      if (c.every((q) => strong.includes(q))) extra += 2;
+      else if (c.every((q) => fields[4][0].includes(q))) extra += 1;
+    }
+    if (keywords.some((k) => k.toLowerCase() === typed)) extra += 1;
+    if (score + extra > 0) hits.push({ row, score: score + extra + (row.level === 'basic' ? 2 : 0), i });
+  });
+  return hits.sort((a, b) => b.score - a.score || a.i - b.i).map(({ row, score }) => ({ row, score }));
+}
+
+/** The search box above the tabs: a labelled search field; Escape empties it. */
+function settingsSearchBox(d) {
+  const input = el('input', {
+    id: 'settings-search',
+    type: 'search',
+    value: settingsQuery,
+    autocomplete: 'off',
+    spellcheck: 'false',
+    placeholder: 'money, timeout, database, pull request …',
+    'aria-describedby': 'settings-search-hint',
+  });
+  let timer = null;
+  const run = () => {
+    settingsQuery = input.value;
+    $('settings-body')?.replaceWith(settingsBody(d));
+    drawSearchStatus();
+  };
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(run, 120);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && input.value) {
+      e.preventDefault();
+      e.stopPropagation();
+      input.value = '';
+      clearTimeout(timer);
+      run();
+    }
+  });
+  return el(
+    'div',
+    { class: 'settings-search', role: 'search' },
+    el('label', { for: 'settings-search', text: 'Find a setting' }),
+    input,
+    el('p', { id: 'settings-search-hint', class: 'setting-meta', text: 'Plain words work: what you want, or what goes wrong.' }),
+    // One live region that stays in the page, so a screen reader hears the count after each search.
+    el('p', { id: 'settings-search-status', class: 'setting-meta settings-search-count', role: 'status' }),
+  );
+}
+
+/** What the last search found, said in the live region (empty while the box is empty). */
+let searchSaid = '';
+function drawSearchStatus() {
+  const s = $('settings-search-status');
+  if (s) s.textContent = settingsQuery.trim() ? searchSaid : '';
+}
+
+/** Where a setting lives, for a search hit: its tab and its group. */
+function tabOfCategory(id) {
+  return SETTINGS_TABS.find((x) => x.parts.includes(`cat:${id}`))?.text ?? '';
+}
+
+/**
+ * Fix round 1 (design review M3): the board's own sections that are no registry row, so the search finds them too. Each
+ * is searched by its title, keywords and one line (`what`); a hit is a link that goes to the section through
+ * focusSetting. `part` is the OWN_PARTS name (its tab comes from SETTINGS_TABS), `id` the element a link focuses, and
+ * `when(d)` says whether the server sent what the section needs.
+ */
+const SEARCH_SECTIONS = [
+  { part: 'theme', id: 'setting-theme', title: 'Theme', what: 'Light, dark or the system’s colors for the board.',
+    keywords: ['dark mode', 'light mode', 'colors', 'contrast', 'appearance'] },
+  { part: 'undo', id: 'setting-undo', title: 'Undo last', what: 'Takes back the last change made on the board.',
+    keywords: ['undo', 'revert', 'go back', 'mistake', 'take back'] },
+  { part: 'tidy', id: 'setting-tidy', title: 'Tidy', what: 'Merged worktrees and branches that can be removed, and the command.',
+    keywords: ['clean up', 'cleanup', 'worktrees', 'old branches', 'delete branches', 'disk space'], when: (d) => d.tidy != null },
+  { part: 'modules', id: 'setting-modules', title: 'Modules', what: 'Which optional parts of the queue are on.',
+    // Fix round 2 (M1): the section is drawn only while a module has no switch of its own; ask its own draw.
+    keywords: ['features', 'optional parts', 'plugins', 'extras'], when: (d) => !!OWN_PARTS.modules.draw(d) },
+  { part: 'helperAdd', id: 'setting-helper-add', title: 'Add a custom helper', what: 'A helper agent of your own, with its prompt.',
+    keywords: ['new helper', 'custom agent', 'add agent', 'own reviewer', 'subagent'] },
+  { part: 'setup', id: 'setting-setup', title: 'Setup', what: 'The version, hooks, skills and model the queue runs with (read only).',
+    keywords: ['install', 'version', 'hooks', 'skills', 'model'], when: (d) => !!d.setup },
+  { part: 'rules', id: 'setting-rules', title: 'Rules from the skill', what: 'The rules the queue skill gives the agents (read only).',
+    keywords: ['rules', 'skill', 'instructions', 'agent rules'], when: (d) => !!d.setup },
+];
+const tabOfPart = (part) => SETTINGS_TABS.find((x) => x.parts.includes(part))?.text ?? '';
+
+/** One hit for an own section: where it lives and a link that opens it in its tab. */
+function sectionHit(s) {
+  return el(
+    'section',
+    { class: 'setting settings-hit settings-hit-section', 'aria-label': s.title, 'data-section': s.part },
+    el('p', { class: 'setting-meta settings-hit-where', text: `${tabOfPart(s.part)} › ${s.title}` }),
+    el(
+      'p',
+      { class: 'registry-title' },
+      el('a', {
+        href: `#${s.id}`,
+        text: s.title,
+        onclick: (e) => {
+          e.preventDefault();
+          focusSetting(s.id);
+        },
+      }),
+    ),
+    el('p', { class: 'setting-explanation', text: s.what }),
+  );
+}
+
+/**
+ * The search hits, best first, each with where it lives; a line when nothing matches. At most 40 are drawn. With "Show
+ * only what I changed" on, only the changed rows are searched (no own section): a no-match says so and offers a button
+ * that turns the filter off and searches everything (design review M4).
+ */
+function searchResults(d, query) {
+  const v = d.registry;
+  const labels = v.labels ?? {};
+  const groups = Object.fromEntries(v.categories.map((c) => [c.id, c.title]));
+  const onlyChanged = changedOnly();
+  const rows = v.categories.flatMap((c) => c.rows).filter((r) => !onlyChanged || r.changed);
+  const sections = onlyChanged
+    ? []
+    : SEARCH_SECTIONS.filter((s) => !s.when || s.when(d)).map((s) => ({
+        key: `section:${s.part}`,
+        title: s.title,
+        explanation: s.what,
+        keywords: s.keywords,
+        level: 'basic',
+        section: s,
+      }));
+  const hits = settingsSearch([...rows, ...sections], query, (r) => (r.section ? '' : (groups[r.category] ?? '')));
+  const shown = hits.slice(0, 40);
+  const q = query.trim();
+  let more = null;
+  if (hits.length)
+    searchSaid = `${hits.length === 1 ? 'One setting matches' : `${hits.length} settings match`} "${q}"${hits.length > shown.length ? `; the best ${shown.length} are shown` : ''}${onlyChanged ? ', among the settings you changed' : ''}.`;
+  else if (onlyChanged) {
+    searchSaid = `No changed setting matches "${q}". The search looks only at the settings you changed while "Show only what I changed" is on.`;
+    more = el('button', {
+      type: 'button',
+      id: 'settings-search-all',
+      class: 'button button-muted',
+      text: 'Search all settings',
+      onclick: () => {
+        store.setItem(CHANGED_ONLY, '0');
+        drawSettings();
+        const input = $('settings-search');
+        input?.focus();
+        input?.setSelectionRange?.(input.value.length, input.value.length);
+      },
+    });
+  } else searchSaid = `No setting matches "${q}". Try another word, such as cost, push or tests.`;
+  return el(
+    'div',
+    { id: 'settings-search-results' },
+    more ? el('p', { class: 'settings-search-more' }, more) : null,
+    shown.map(({ row }) =>
+      row.section
+        ? sectionHit(row.section)
+        : el(
+            'section',
+            { class: 'setting settings-hit', 'aria-label': row.title },
+            el('p', { class: 'setting-meta settings-hit-where', text: `${tabOfCategory(row.category)} › ${groups[row.category] ?? ''}` }),
+            registryField(row, d, labels),
+          ),
+    ),
   );
 }
 
@@ -1041,12 +1340,18 @@ function registryField(r, d, labels) {
     .filter(Boolean)
     .join(' · ');
   let control;
+  // SU-2 fix round 1 (design review M1): where no control in the row shows the value (a row changed in an own section,
+  // read only, file only, full mode only), the value now stays in sight in front of how to change it; the "?" still
+  // has the default and where it is saved.
+  // Fix round 2 (L3): in the board's words (the choice label, valueLabel from lib/settingsView.js), not the stored word.
+  const nowValue = () => [el('span', { class: 'registry-now-value', text: `now: ${r.valueLabel ?? r.valueText}` }), ' · '];
   // Fix round 1: the section's name is a link to its real control. In "Show only what I changed" that section is not
   // drawn, so focusSetting turns the list off and draws the tabs first.
   if (where && ownTarget(r.key))
     control = el(
       'p',
-      { class: 'setting-meta' },
+      { class: 'setting-meta registry-now' },
+      nowValue(),
       'Changed in ',
       el('a', {
         href: `#${ownTarget(r.key)}`,
@@ -1058,23 +1363,30 @@ function registryField(r, d, labels) {
       }),
       '.',
     );
-  else if (where) control = el('p', { class: 'setting-meta', text: `Changed in ${where}.` });
+  else if (where) control = el('p', { class: 'setting-meta registry-now' }, nowValue(), `Changed in ${where}.`);
   else if (settable) control = registryControl(r, id, send);
+  else if (r.type === 'list' && r.edit === 'file' && !r.hidden) control = listEntries(r);
   else
-    control = el('p', {
-      class: 'setting-meta',
-      text:
-        r.edit === 'read'
-          ? 'Read only.'
-          : r.hidden
-            ? 'Applies in full mode.'
-            : r.store === 'config'
-              ? 'Edit queue.config.json to change.'
-              : 'Edit with the queue command.',
-    });
+    control = el(
+      'p',
+      { class: 'setting-meta registry-now' },
+      nowValue(),
+      r.edit === 'read'
+        ? 'Read only.'
+        : r.hidden
+          ? 'Applies in full mode.'
+          : r.store === 'config'
+            ? 'Edit queue.config.json to change.'
+            : 'Edit with the queue command.',
+    );
   // A switch sits before its label (as the other switches in the gear); a list or a text field goes under the text.
   const isSwitch = control.tagName === 'INPUT';
   const hasInput = isSwitch || !!control.querySelector('select,input');
+  const help = splitHelp(r.explanation, !!r.canWeaken);
+  const more = helpToggle(id, r.title, [
+    help.rest ? el('p', { class: 'setting-explanation', text: help.rest }) : null,
+    el('p', { class: 'setting-meta', text: meta }),
+  ]);
   return el(
     'div',
     // registry-inactive dims the row (the surface and the text color, not opacity, so it keeps its contrast) while a
@@ -1086,14 +1398,105 @@ function registryField(r, d, labels) {
       isSwitch ? control : null,
       hasInput ? el('label', { for: id, text: r.title }) : el('span', { class: 'registry-title', text: r.title }),
       registryBadges(r, labels),
+      more.button,
     ),
-    el('p', { id: `${id}-help`, class: 'setting-explanation', text: r.explanation }),
+    // SU-2: one short line stays in sight; the rest is behind the "?". The warnings stay in sight too: Protects against,
+    // Has effect only when, the marks (Weakened, No effect now) and the changed line with its Reset.
+    el('p', { id: `${id}-help`, class: 'setting-explanation', text: help.short }),
     protectsLine(r),
+    // L6: on a row that can weaken a guard, what turning it off costs stays in sight, after what it protects against.
+    help.off ? el('p', { class: 'setting-meta registry-off', text: help.off }) : null,
     requiresLine(r),
     isSwitch ? null : control,
     r.changed ? changedLine(r, settable ? (text, button) => send(text, button, () => {}) : null) : null,
-    el('p', { class: 'setting-meta', text: meta }),
+    more.region,
     error,
+  );
+}
+
+/**
+ * SU-2: the explanation split into its first sentence (shown) and the rest (behind the "?"). A sentence ends at . ! or ?
+ * followed by a space and a capital, a quote or a parenthesis, so "e.g. x" and "0.5" never split. No end: all of it is
+ * the short line.
+ */
+// Fix round 1 (design review M2, L6): a first sentence that is only a note ("Off by default.", "Needs gates.redOnBase,
+// ...", "Empty = the quick gates.") does not say what the row does, so the short line is the first sentence that does;
+// the note goes behind the "?" (the default is there, and "Has effect only when" shows a need). With keepOff (a row
+// that can weaken a guard) the "Off: ..." sentences, what turning it off costs, stay in sight as `off`.
+const HELP_NOTE = /^(?:(?:On|Off) by default\.|Needs [^ ]+[ ,.]|Empty = )/;
+// Fix round 2 (L1): only "Off: ..." and "Off (default): ..." say what off costs; "Off by default, like ...", "Off in
+// lite" and "Off also hides those." are not that, and stay behind the "?".
+const HELP_OFF = /^Off(?::| \()/;
+function splitHelp(text, keepOff = false) {
+  const s = String(text ?? '').trim();
+  const parts = s.split(/(?<=[.!?])\s+(?=[A-Z"'(`])/);
+  let first = parts.findIndex((p) => !HELP_NOTE.test(p));
+  if (first < 0) first = 0;
+  const others = parts.filter((_, i) => i !== first);
+  const off = keepOff ? others.filter((p) => HELP_OFF.test(p) && !HELP_NOTE.test(p)) : [];
+  return { short: parts[first] ?? '', off: off.join(' '), rest: others.filter((p) => !off.includes(p)).join(' ') };
+}
+
+/** The rows whose "?" is open, so a redraw after a save keeps them open (this page view only). */
+const helpOpen = new Set();
+
+/**
+ * SU-2 (UX user stories, recommendation 5): a "?" button with aria-expanded and aria-controls, opening an inline region
+ * under the row (no hover tooltip, so keyboard, touch and screen readers reach it). Returns { button, region }; the
+ * region holds the rest of the explanation, the values and where it is saved. Friction: none; one click more to read
+ * the long text, while the short line, the warnings and the control stay in sight. No setting: the help is the same for
+ * everyone and costs no tokens.
+ */
+function helpToggle(id, title, content) {
+  const regionId = `${id}-more`;
+  const open = helpOpen.has(regionId);
+  const region = el('div', { id: regionId, class: 'registry-more', hidden: !open }, content);
+  const button = el('button', {
+    type: 'button',
+    class: 'button-icon registry-help-toggle',
+    'aria-expanded': open ? 'true' : 'false',
+    'aria-controls': regionId,
+    // L3: the board's wording for a "?" ("Help for Decisions", menus.js roomHelp), the title's own case, and the
+    // visible "?" first so a voice command that says what it sees reaches it.
+    'aria-label': `? Help for ${title}`,
+    text: '?',
+    onclick: () => {
+      const now = region.hidden;
+      region.hidden = !now;
+      button.setAttribute('aria-expanded', now ? 'true' : 'false');
+      if (now) helpOpen.add(regionId);
+      else helpOpen.delete(regionId);
+    },
+  });
+  return { button, region };
+}
+
+/**
+ * SU-2 (recommendation 9, read part): a list row's entries, one per line, and where to change them: the command that
+ * writes it when there is one (copyable), else the file and the key. The board does not write lists (see the owner
+ * question in the SU-2 report); it shows them so the row is never only "Edit queue.config.json".
+ */
+const LIST_COMMANDS = {
+  'gates.quick': 'ravenseat kickstart gates --apply',
+  'gates.full': 'ravenseat kickstart gates --apply',
+  'review.packs': 'ravenseat checks packs --apply',
+};
+function listEntries(r) {
+  const list = Array.isArray(r.value) ? r.value : [];
+  const where = r.store === 'queue' ? 'queue.json' : 'queue.config.json';
+  return el(
+    'div',
+    { class: 'registry-list' },
+    list.length
+      ? el(
+          'ul',
+          { class: 'registry-list-entries', 'aria-label': `${r.title}: ${list.length} ${list.length === 1 ? 'entry' : 'entries'}` },
+          list.map((x) => el('li', null, el('code', { text: typeof x === 'string' ? x : JSON.stringify(x) }))),
+        )
+      : el('p', { class: 'setting-meta', text: 'No entries.' }),
+    LIST_COMMANDS[r.key]
+      ? el('p', { class: 'setting-meta' }, 'Set it with this command: ', cliChip(LIST_COMMANDS[r.key]))
+      : el('p', { class: 'setting-meta' }, `Change it in ${where}, key `, el('code', { text: r.key }), ', one string per entry.'),
   );
 }
 
@@ -1233,13 +1636,18 @@ function settingField(f, d, o = {}) {
   ]
     .filter(Boolean)
     .join(' · ');
+  // SU-2: a limit drawn from its registry row gets the short line and the "?" like every other row (its meta line, with
+  // the recommended ceiling and today's use, stays in sight); an older server's plain field keeps its whole text.
+  const help = o.row ? splitHelp(f.explanation) : { short: f.explanation, rest: '' };
+  const more = o.row && help.rest ? helpToggle(id, f.title, el('p', { class: 'setting-explanation', text: help.rest })) : null;
   return el(
     'div',
     { id: o.rowId ?? null, class: `setting-field${o.rowId ? ' registry-field' : ''}`, 'data-key': o.rowId ? `limits.${f.name}` : null },
     o.badges
-      ? el('div', { class: 'registry-head' }, el('label', { for: id, text: f.title }), o.badges)
+      ? el('div', { class: 'registry-head' }, el('label', { for: id, text: f.title }), o.badges, more?.button ?? null)
       : el('label', { for: id, text: f.title }),
-    el('p', { id: `${id}-help`, class: 'setting-explanation', text: f.explanation }),
+    el('p', { id: `${id}-help`, class: 'setting-explanation', text: help.short }),
+    more?.region ?? null,
     el('div', { class: 'setting-control' }, control, save),
     changed ? changedLine(o.row, (text) => saveLimit(f, text, error)) : null,
     el('p', { class: 'setting-meta', text: meta }),

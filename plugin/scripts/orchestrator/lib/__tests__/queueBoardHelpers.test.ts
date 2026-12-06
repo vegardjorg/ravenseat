@@ -137,10 +137,10 @@ beforeAll(async () => {
 }, 60_000);
 
 describe('the settings tabs', () => {
-  it('are real tabs: Queue and context selected first, one tab stop, Agents controls the panel with the helpers', () => {
+  it('are real tabs: Cost and speed selected first, one tab stop, Agents and review controls the panel with the helpers', () => {
     const list = panel().querySelector('[role="tablist"]') as HTMLElement;
     expect(list.getAttribute('aria-label')).toBe('Settings');
-    expect([...list.querySelectorAll('[role="tab"]')].map((x) => x.textContent)).toContain('Agents');
+    expect([...list.querySelectorAll('[role="tab"]')].map((x) => x.textContent)).toContain('Agents and review');
     expect(tab('queue').getAttribute('aria-selected')).toBe('true');
     expect(tab('queue').tabIndex).toBe(0);
     expect(tab('helpers').tabIndex).toBe(-1);

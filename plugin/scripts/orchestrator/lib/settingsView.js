@@ -29,6 +29,9 @@ const KK = require('./queueConfig.js');
 const L = require('./queueLogic.js');
 const GU = require('./guidance.js');
 const PR = require('./queueProposals.js');
+// SU-2: the plain words a new user types for each row (money, timeout, database), for the board's search in Settings.
+// Text only, kept next to the registry; a row without an entry is still found by its own words.
+const KEYWORDS = require('./settings/keywords.json');
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -354,6 +357,7 @@ function settingsView({ config, queue = {}, migrations = true, rows = R.SETTINGS
       category: r.category,
       title: r.title,
       explanation: r.explanation,
+      keywords: Array.isArray(KEYWORDS[r.key]) ? KEYWORDS[r.key] : [],
       level: r.level,
       fullOnly,
       fullWhy: r.fullWhy,

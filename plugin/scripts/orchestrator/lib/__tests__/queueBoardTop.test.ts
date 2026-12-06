@@ -192,10 +192,12 @@ describe('the top: the markup in the top', () => {
   it('help and theme are out of the top, and board.js does not look up the buttons that are gone', () => {
     expect(html).not.toMatch(/id="(help|theme)"/);
     expect(js).not.toMatch(/\$\('(help|theme)'\)/);
-    // They live in the gear now: the help button above the settings tabs, the theme choice in the Board tab (B8).
-    // SU-1: "Show only what I changed" (changedList) is the alternative to the tabs, right after the head.
-    expect(js).toMatch(/helpSection\(\),\s*registryHead\(d\),[\s\S]{0,200}?settingsTabs\(now\)/);
-    expect(js).toMatch(/theme: \{ draw: \(\) => themeSection\(\) \}/);
+    // They live in the gear now: the help button above the settings tabs, the theme choice in the Chat and board tab (B8).
+    // SU-1: "Show only what I changed" (changedList) is the alternative to the tabs, right after the head; SU-2: so are
+    // the search hits, all three drawn by settingsBody.
+    expect(js).toMatch(/helpSection\(\),\s*registryHead\(d\),\s*settingsBody\(d\),/);
+    expect(js).toMatch(/function settingsBody\(d\) \{[\s\S]{0,600}?settingsTabs\(now\)/);
+    expect(js).toMatch(/theme: \{\s*draw: \(\) => \{\s*const s = themeSection\(\);/);
   });
 
   it('the speech bubble is an empty, hidden note, and no test text is left', () => {
@@ -213,7 +215,7 @@ describe('the top: the markup in the top', () => {
     expect(order[1]).toBeLessThan(order[2]);
     // B8: the mascot choice is the last thing in Settings, while loading and as the last part of the last tab.
     expect(js).toMatch(/themeSection\(\),\s*mascotSection\(\),\s*\);/);
-    expect(js).toMatch(/'cat:cloud', 'mascot'\] \}/);
+    expect(js).toMatch(/'cat:cloud', 'mascot'\],?\s*\}/);
     expect(js).toMatch(/QueueMascotView\?\.newState\(t\.data\)/);
     const mascot = readFileSync(join(folder, 'mascot.js'), 'utf8');
     expect(mascot).not.toMatch(/\.innerHTML\s*=/);

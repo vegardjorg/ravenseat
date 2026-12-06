@@ -69,7 +69,11 @@ const ROWS = Object.freeze([
     'Before a risky task starts, the triage step also checks the plan against the code: data model and migrations, ' +
     'public interfaces, irreversible steps, file boundaries, assumptions the code contradicts (file:line or no note). ' +
     'Advisory: the notes go into the mission and the task starts. Block: a point for you becomes a question before the ' +
-    'start. Off: no plan review.', { choices: ['block', 'advisory', 'off'], fullWhy: WHY_PLAN_REVIEW }),
+    'start. Off: no plan review.', {
+      choices: ['block', 'advisory', 'off'],
+      choiceLabels: { block: 'Wait for the review', advisory: 'Advice only, never waits', off: 'Off' },
+      fullWhy: WHY_PLAN_REVIEW,
+    }),
   row('planReview.classes', 'review', 'list', 'Plan review for classes',
     'The task classes that get the plan review (default D+). A task in an accepted sensitive zone (catalog kind zone) ' +
     'gets it whatever its class.', { fullWhy: WHY_PLAN_REVIEW }),
