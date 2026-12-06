@@ -188,7 +188,8 @@ describe('push of the base in owner mode always asks (push.ownerAsk)', () => {
     const p = project({ config: { push: { controlsWarning: false, ...push } }, tasks: [task('A')] });
     fs.writeFileSync(path.join(p.repo, 'a.txt'), 'a\n');
     p.g(['add', '--', 'a.txt']);
-    p.g(['commit', '-q', '-m', 'work']);
+    // The orchestrator's own commit: a commit without the trailer is external, and push-check (so the guard, since pcv) asks for that.
+    p.g(['commit', '-q', '-m', 'work', '-m', 'Queue: orchestrator']);
     return p;
   };
 
