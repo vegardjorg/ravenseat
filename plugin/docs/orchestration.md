@@ -724,6 +724,13 @@ checkout or with ravenseat's own `--evidence` run:
   owner's word, logged as `gate-red-overridden`); commits after a red result need a new `ravenseat receive`.
 - A batch push needs `ravenseat gates --full` run in the main checkout, on exactly the base tip, with no uncommitted tracked
   changes: `ravenseat push-check` says `BLOCKED` while `gates.full` is set up and that entry is missing or red.
+- A red full run reruns only its failing test files (rf1, `gates.flakyRerunFiles`, on by default), once, on the same
+  commit, in the same run: never the whole suite again for a few red tests. Green then is green with `flaky_files` = the
+  files; push-check accepts it and prints a `FLAKY` line naming them, and the run files a finding per file. Red again
+  names every red file and the command for only them, and the BLOCKED line names the files: fix them, then a fix in
+  tests or docs only is proven by `ravenseat gates --delta`, any other change by `--full`. When the files are not known
+  (not a plain vitest run, or its output does not account for every failure), a time-out, a dirty tree or more than
+  `gates.flakyRerunMaxFiles` red files: no rerun, one line why, and the full red stands.
 - The delta proof (DP-1, `gates.deltaProof`, on by default): when only tests and docs changed since the newest commit A
   with a green full run, `ravenseat gates --delta` in the main checkout runs the quick gates on the tip T against A (in
   this repo `scripts/test-changed.mjs --gate` then runs the changed tests and the doc readers) and records a `delta`

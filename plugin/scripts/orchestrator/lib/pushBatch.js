@@ -153,9 +153,17 @@ const hoursSince = (at, now) => (now - Date.parse(at ?? '')) / 3_600_000;
  * The hint for a missing or red full gate on the tip (push-check, the push guard and the board say the same).
  * `deltaBase` (dp1 r1 #9, lib/gateEvidence.js pushProof): only tests and docs changed since that full run, so only the
  * delta run is missing, and the hint names `gates --delta` (minutes) instead of `gates --full` (the whole suite).
+ * `failing` (rf1): a red run's failing test files (pushProof). They were red twice (the full run reruns them once), so
+ * the hint names them and the narrow next step: fix them; a fix in tests only is proven by `gates --delta`.
  */
-function fullGateText(fullGate, tip, deltaBase = null) {
+function fullGateText(fullGate, tip, deltaBase = null, failing = null) {
   const at = String(tip ?? '').slice(0, 7);
+  const files = Array.isArray(failing) ? failing.filter((f) => typeof f === 'string' && f) : [];
+  if (fullGate === 'red' && files.length)
+    return (
+      `the full gate is red at ${at} in ${files.length} test file(s): ${files.slice(0, 10).join(', ')}${files.length > 10 ? ` (+${files.length - 10} more)` : ''} ` +
+      '(fix them; a fix in tests or docs only is proven by ravenseat gates --delta on the new tip, any other change by ravenseat gates --full)'
+    );
   if (fullGate === 'red') return `the full gate is red at ${at} (ravenseat gates --full in the main checkout, then fix it)`;
   if (fullGate === 'missing' && deltaBase)
     return `no green full gate recorded on ${at} (only tests and docs changed since the full run on ${String(deltaBase).slice(0, 7)}: run ravenseat gates --delta in the main checkout, on the tip, with no uncommitted changes)`;
@@ -169,15 +177,16 @@ function fullGateText(fullGate, tip, deltaBase = null) {
  * @param {{ batch: ReturnType<typeof summarize>|null, setup: ReturnType<typeof pushSetup>, health?: 'green'|'red'|'unknown',
  *   fullGate?: 'green'|'red'|'missing'|'off', blocked?: string[], now?: number }} x  blocked = push-check's own failing
  *   checks, as texts; fullGate = the trusted full-gate verdict for the tip (lib/gateEvidence.js; 'off' = not required);
- *   deltaBase = pushProof's base when only the delta run is missing (fullGateText)
+ *   deltaBase = pushProof's base when only the delta run is missing (fullGateText); failing = a red full run's failing
+ *   test files (rf1, fullGateText)
  * @returns {{ verdict: 'NOTHING'|'BLOCKED'|'LARGE'|'READY'|'NOT_YET', reason: string, aged: boolean }}
  */
-function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', blocked = [], now = Date.now(), deltaBase = null }) {
+function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', blocked = [], now = Date.now(), deltaBase = null, failing = null }) {
   const n = batch?.taskCount ?? 0;
   const age = hoursSince(batch?.oldestAt, now);
   const aged = setup.maxAgeHours != null && Number.isFinite(age) && age >= setup.maxAgeHours;
   if (!batch || batch.firstParent === 0) return { verdict: 'NOTHING', reason: 'nothing to push', aged: false };
-  const gateText = fullGateText(fullGate, batch.tip, deltaBase);
+  const gateText = fullGateText(fullGate, batch.tip, deltaBase, failing);
   const why = [
     ...(health === 'red' ? [`base is red at ${String(batch.tip ?? '').slice(0, 7)}`] : []),
     ...(gateText ? [gateText] : []),

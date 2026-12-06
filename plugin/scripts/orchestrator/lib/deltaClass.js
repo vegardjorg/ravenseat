@@ -330,10 +330,53 @@ function readDelta({ git, base, tip, setupFiles = [] }) {
 }
 
 /**
+ * The lines of a vitest run's output that are the reporter's own (rf1 fix round 1, SEC-M1): ANSI colours removed, and
+ * every line of a console block left out. Vitest prints a test's console output as a `stdout | <file> > <test>` (or
+ * `stderr | ...`) header and the text after it, so a test could print a line that looks like the reporter's (a FAIL or
+ * a check mark line for a file that never failed). A block runs until the reporter's next own line after an empty
+ * line: a file line (check mark, ❯ or ↓ with "(n tests"), another console header, a ⎯ separator or the "Test Files"
+ * summary. A test that prints an empty line and such a line itself ends its block early; the counts in
+ * failingTestFiles then catch it (a real failing file is always named, so a printed one makes the count too high). Pure.
+ * @param {string} output
+ * @returns {string[]}
+ */
+function reporterLines(output) {
+  const out = [];
+  let inConsole = false;
+  let prev = '';
+  for (const line of String(output ?? '').replace(/\u001b\[[0-9;]*m/g, '').split(/\r?\n/)) {
+    const blankBefore = !prev.trim();
+    prev = line;
+    if (/^(stdout|stderr) \| /.test(line)) {
+      inConsole = true;
+      continue;
+    }
+    // Vitest closes a console block with an empty line, so only a reporter line after an empty line ends it.
+    if (inConsole && !(blankBefore && /^\s*(?:[✓√❯>×↓]\s+(?:\|[^|]*\|\s+)?\S+\s+\(\d+ tests?\b|⎯|Test Files\s)/.test(line))) continue;
+    inConsole = false;
+    out.push(line);
+  }
+  return out;
+}
+
+/** A vitest file line with failures (" ❯ path (3 tests | 1 failed) 9ms"): the path, else null. */
+function failedFileLine(line) {
+  const m = /^\s*[❯>×]\s+(?:\|[^|]*\|\s+)?(\S+)\s+\((\d+) tests?((?:\s*\|\s*\d+ \w+)*)\)/.exec(line);
+  if (!m) return null;
+  const failed = /\|\s*(\d+) failed\b/.exec(m[3]);
+  return failed && Number(failed[1]) > 0 ? m[1].replace(/\\/g, '/').replace(/^\.\//, '') : null;
+}
+
+/**
  * The failing test files of a red vitest run's output (dp1 r1 #8, recorded in a red full entry so a later delta can
- * fix them): the paths of its FAIL lines, once each, in the order seen. Null unless the output accounts for every
- * failure: the summary's "Test Files  n failed" must equal the number of files, and no unhandled error or "Errors"
- * line may be in it (a failure outside a test file). Any other runner's output (a linter, a type check) is null. Pure.
+ * fix them; rf1 reruns only them): the paths of its FAIL lines, once each, in the order seen. Null unless the output
+ * accounts for every failure: the summary's "Test Files  n failed" must equal the number of files, and no unhandled
+ * error or "Errors" line may be in it (a failure outside a test file). Any other runner's output (a linter, a type
+ * check) is null. rf1 fix round 1 (SEC-M1): only the reporter's own lines count (reporterLines: a test's console
+ * output is left out); a FAIL line names any path (a .spec file too), so a failing file is never left out while a
+ * printed one fills its place in the count; and each file must also be confirmed by the reporter: its file line with
+ * failures (" ❯ path (n tests | k failed)") or, for a file that failed before any test ran, the suite form of the FAIL
+ * line ("FAIL  path [ path ]"). A file line with failures and no FAIL line, or the other way round: null. Pure.
  * @param {string} output
  * @returns {string[] | null}
  */
@@ -348,16 +391,25 @@ function failingTestFiles(output) {
   const tailOk = (l) => !l.trim() || /^\s*(Tests|Snapshots|Start at|Duration)\s/.test(l) || /^\s*npm (error|ERR!)\s/.test(l);
   if (!lines.slice(last + 1).every(tailOk)) return null;
   const files = [];
-  for (const line of lines) {
-    const m = /^\s*FAIL\s+(?:\|[^|]*\|\s+)?(\S+\.test\.[cm]?[jt]sx?)(?:\s|$)/.exec(line);
+  const confirmed = new Set();
+  const marked = new Set();
+  for (const line of reporterLines(text)) {
+    const fileLine = failedFileLine(line);
+    if (fileLine) marked.add(fileLine);
+    const m = /^\s*FAIL\s+(?:\|[^|]*\|\s+)?(\S+)(\s+\[\s*(\S+)\s*\])?/.exec(line);
     if (!m) continue;
     const p = m[1].replace(/\\/g, '/').replace(/^\.\//, '');
     if (!files.includes(p)) files.push(p);
+    // The suite form: the file failed before any test ran, so vitest prints no file line for it.
+    if (m[3] && m[3].replace(/\\/g, '/').replace(/^\.\//, '') === p) confirmed.add(p);
   }
+  for (const p of marked) confirmed.add(p);
   // dp1 r3 #1: one "Test Files" line whose parts add up to its total, so no file was left out (a bail set where this
   // module cannot see it leaves the total above the parts), and whose failed count is the number of FAIL files.
   const counts = [...text.matchAll(/^\s*Test Files\s+(.*)$/gim)].map((m) => testFilesParts(m[1]));
   if (!files.length || counts.length !== 1 || !counts[0] || counts[0].failed !== files.length) return null;
+  // rf1 SEC-M1: every FAIL file confirmed by the reporter, and every file line with failures among the FAIL files.
+  if (!files.every((f) => confirmed.has(f)) || [...marked].some((f) => !files.includes(f))) return null;
   return files;
 }
 
@@ -484,6 +536,7 @@ module.exports = {
   globRe,
   testConfig,
   failingTestFiles,
+  reporterLines,
   ranTestFiles,
   bareVitest,
   fillBase,

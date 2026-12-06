@@ -94,6 +94,12 @@
 // tree dirty after the rerun, is red as before. No rerun in the main checkout (the base gate has its own flaky check,
 // baseGate.flakyRerun) and none on a tree with uncommitted tracked changes. One rerun at most, never a loop; the tamper
 // checks below run after it, so they cover the rerun too.
+// The file rerun (rf1, lib/trackFlaky.js filePlan, gates.flakyRerunFiles, default true): in a red --full run, also in the
+// main checkout, only the failing test files run once more (the gate command plus the files), in place of the command
+// rerun. Green then is green with `flaky` = the commands and `flaky_files` = the files (a FLAKY line per file,
+// push-check's FLAKY line, a finding per file in an evidence run, filed after the tamper checks); red again names every
+// red file and the command for only them, and the files that did pass this time are still flaky_files. Unknown files,
+// a time-out, a dirty tree or more files than gates.flakyRerunMaxFiles (10): no rerun, one line why, the full red stands.
 //
 // The database guard (lib/dbGuard.js, opt-in: dbGuard.localOnly): with it on, a probe gate command (pg_prove, supabase
 // test db, sqlx test, also through a package.json script) whose database URL or host is not local is not run. It is red
@@ -245,7 +251,7 @@ let cleanRun = null;
  * Appends this run's `gate` row to the time log (lib/timeLogRows.js). Fail open: every error is swallowed, so the log
  * can never change the gate's result or exit code.
  */
-function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = false, waitSec = null, minFreeMemoryPct = null, startFreeMemoryPct = null, flaky = [], durations = null, errors = null }) {
+function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = false, waitSec = null, minFreeMemoryPct = null, startFreeMemoryPct = null, flaky = [], flakyFiles = [], durations = null, errors = null }) {
   try {
     const head = headNow();
     const branch = head.branch;
@@ -262,7 +268,7 @@ function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = 
     // A commit made during the run means the run checked neither commit exactly: no sha then.
     const sha = START.sha && head.sha === START.sha ? START.sha : null;
     const evidence = evidenceWanted().wanted;
-    const row = TL.gateRow({ track, branch, kind, gates: ran, notRun, failed, durationSec, exit, timedOut, attempt, sha, clean: START.clean, tree: sha ? START.tree : null, ...reuseKeys(), waitSec, minFreeMemoryPct, startFreeMemoryPct, flaky, durations, errors, evidence });
+    const row = TL.gateRow({ track, branch, kind, gates: ran, notRun, failed, durationSec, exit, timedOut, attempt, sha, clean: START.clean, tree: sha ? START.tree : null, ...reuseKeys(), waitSec, minFreeMemoryPct, startFreeMemoryPct, flaky, flakyFiles, durations, errors, evidence });
     TL.appendRows(file, row);
     // The finding log (lib/findingSources.js): one row per red command, from the row just built (no extra run). A
     // failed write is one warning on stderr, so the gate's own output and exit code stay as they are. The precheck is
@@ -437,7 +443,7 @@ function evidenceBefore(want) {
  * Fail open: a write error only means no evidence, so the caller runs the gate again or asks.
  * @returns {{ recorded: boolean, tampered: boolean, reason?: string, covered?: string }}
  */
-function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, before, coverage = null, tamperReason = null, flaky = [], zeroTests = [], testsSeen = null, failingFiles = null, deltaFields = null }) {
+function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, before, coverage = null, tamperReason = null, flaky = [], flakyFiles = [], zeroTests = [], testsSeen = null, failingFiles = null, deltaFields = null }) {
   try {
     if (!want?.wanted) return { recorded: false, tampered: false };
     const GE = require('./lib/gateEvidence.js');
@@ -459,6 +465,7 @@ function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, befor
       failed,
       timedOut,
       flaky,
+      flakyFiles,
       zeroTests,
       testsSeen,
       failingFiles,
@@ -1202,21 +1209,24 @@ function noteFailing(command, output) {
   // dp1 r2 #2 and #6: only a single plain vitest run (through package.json scripts too) whose config sets no bail;
   // anything else may fail in ways its FAIL lines do not show. Read from runCwd, where the command ran.
   const DC = require('./lib/deltaClass.js');
-  const read = (name) => {
-    try {
-      return fs.readFileSync(path.join(runCwd, name), 'utf8');
-    } catch {
-      return null;
-    }
-  };
-  let scripts = null;
+  const bails = DC.CONFIG_NAMES.some((n) => DC.configBails(readRunFile(n)));
+  failingByCommand.set(command, DC.bareVitest(command, runScripts()) && !bails ? DC.failingTestFiles(output) : null);
+}
+/** A file of the folder the commands ran in (runCwd), or null. */
+function readRunFile(name) {
   try {
-    scripts = JSON.parse(read('package.json') ?? 'null')?.scripts ?? null;
+    return fs.readFileSync(path.join(runCwd, name), 'utf8');
   } catch {
-    // unreadable package.json: no npm script is followed
+    return null;
   }
-  const bails = DC.CONFIG_NAMES.some((n) => DC.configBails(read(n)));
-  failingByCommand.set(command, DC.bareVitest(command, scripts) && !bails ? DC.failingTestFiles(output) : null);
+}
+/** package.json `scripts` where the commands ran, or null (unreadable: no npm script is followed). */
+function runScripts() {
+  try {
+    return JSON.parse(readRunFile('package.json') ?? 'null')?.scripts ?? null;
+  } catch {
+    return null;
+  }
 }
 function failingFilesOfRun() {
   if (mode !== 'full' || !failedGates.length || timedOutAny) return null;
@@ -1309,17 +1319,143 @@ for (const command of gates) {
   if (green) noteZeroTests(command, r.out);
 }
 
+const TF = require('./lib/trackFlaky.js');
+let flakyGates = [];
+
+// ---- The file rerun of a red full run (rf1, lib/trackFlaky.js filePlan, gates.flakyRerunFiles) ----
+// Only the failing test files, once, on the same commit, also in the main checkout; in a --full run it replaces the
+// command rerun below (which would rerun the whole suite). Before the tamper checks, so they cover it too.
+const FILE_SETUP = TF.fileSetup(K);
+const FILE_PLAN =
+  mode === 'full' && FILE_SETUP.enabled && failedGates.length
+    ? TF.filePlan({
+        ...FILE_SETUP,
+        failed: failedGates,
+        filesOf: (c) => failingByCommand.get(c) ?? null,
+        commandFor: (c, files) => TF.fileRerunCommand(c, files, runScripts()),
+        startSha: START.sha,
+        // A clean copy holds exactly the commit (lib/gateClean.js), as the evidence entry says.
+        startClean: cleanRun ? true : START.clean,
+        timedOut: [...timedOutGates],
+        refused: failedGates.some((c) => dbRefusal(c)),
+      })
+    : null;
+// The files still red after the rerun, when it accounted for each of them (fileOutcome `accounted`): the evidence then
+// records only those as failing, so a file that was green on the rerun never blocks a later delta proof.
+let fileRerunRed = null;
+// The test files that were red, then green on the file rerun (all of them on a green run, some on a partial one): the
+// evidence entry's and the gate row's `flaky_files`, push-check's FLAKY line and a finding each (after the tamper checks).
+let flakyFiles = [];
+if (FILE_PLAN?.reason) {
+  const text = `No file rerun: ${FILE_PLAN.reason}. The full red stands.`;
+  console.log(text);
+  if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
+}
+if (FILE_PLAN?.runs.length) {
+  console.log(
+    `FLAKY CHECK: running only the ${FILE_PLAN.files.length} red test file(s) once more on the same commit ` +
+      `${String(START.sha).slice(0, 12)}: ${TF.filesText(FILE_PLAN.files)}`,
+  );
+  const firstSec = (Date.now() - start) / 1000;
+  const t1 = Date.now();
+  // A fresh budget for the rerun, as the command rerun gets.
+  const rerunDeadline = GQ.budgetDeadline(t1, budgetSec);
+  const results = [];
+  for (const run of FILE_PLAN.runs) {
+    const t0 = Date.now();
+    const r = await runShell(run.rerun, { timeoutMs: rerunDeadline ? Math.max(1000, rerunDeadline - t0) : null, progressMs: PROGRESS_MS });
+    const sec = (Date.now() - t0) / 1000;
+    results.push(r);
+    const out = `${r.out}${r.timedOut ? `\n(stopped after the time budget of ${budgetSec} s: ${budgetSource})` : ''}`;
+    const green = r.status === 0 && !r.timedOut;
+    console.log(
+      resultLine(
+        { name: `${run.rerun} (rerun)`, status: green ? 'GREEN' : r.timedOut ? 'TIMEOUT' : 'RED', sec, first: green ? '' : firstErrorLine(gateType(run.command), out, runCwd) },
+        width,
+      ),
+    );
+    if (logFile) fs.appendFileSync(logFile, `\n===== ${run.rerun} (rerun, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s) =====\n${out}`);
+  }
+  const after = startState();
+  const result = TF.fileOutcome({
+    runs: FILE_PLAN.runs,
+    results,
+    startSha: START.sha,
+    after: cleanRun ? { ...after, clean: true } : after,
+    firstSec,
+    rerunSec: (Date.now() - t1) / 1000,
+  });
+  const at = String(START.sha).slice(0, 12);
+  if (result.ok) {
+    // REV-L2: `flaky` keeps its meaning (the commands that were red, then green: the gate health view, flakyObserved
+    // and receive read it as commands); the files go in `flaky_files`.
+    flakyGates = [...new Set(FILE_PLAN.runs.map((r) => r.command))];
+    flakyFiles = result.flaky;
+    failedGates.length = 0;
+    failedCount = 0;
+    for (const f of flakyFiles) console.log(`FLAKY: ${f} was red, then green on a rerun of only the red files on the same commit ${at}; counted as green.`);
+  } else {
+    if (result.stopped.length) timedOutAny = true;
+    if (result.accounted && result.red.length) fileRerunRed = result.red;
+    // SEC-M2: a partial rerun (some files green, some red again) still names the green ones as flaky; the run stays red.
+    flakyFiles = result.passed ?? [];
+    for (const f of flakyFiles)
+      console.log(`FLAKY: ${f} was red, then green on a rerun of only the red files on the same commit ${at}; the run stays red for the other files.`);
+    const text = `Not flaky: ${result.reason}. The run stays red.`;
+    console.log(text);
+    if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
+  }
+}
+
+/**
+ * A finding per flaky test file (rf1), only in a run that records evidence (the main checkout, --evidence): a track's
+ * own run is a trial. Through `ravenseat finding`, so it is deduplicated on the title (the file) and its count goes up
+ * when the file is flaky again. Fail open: a finding that cannot be filed is one NOTE, never a changed result.
+ */
+function fileFlakyFindings(files, { green }) {
+  if (!WANT.wanted || !files.length) return;
+  let projects = [];
+  try {
+    const q = JSON.parse(fs.readFileSync(path.join(require('./lib/queueConfig.js').dataFolder(), 'queue.json'), 'utf8'));
+    projects = Object.keys(q?.projects ?? {});
+  } catch {
+    projects = [];
+  }
+  // As the base gate's flaky finding (cli/baseHealth.mjs fileFlaky): the only registered project, or the track's; none
+  // registered is a NOTE, never a new project made for a finding.
+  if (!projects.length) {
+    console.log(`NOTE: no registered project to file the flaky finding under (${require('./lib/projectRoot.js').cliCommand()} project <pid>); the time log has the row.`);
+    return;
+  }
+  const at = String(START.sha).slice(0, 12);
+  for (const f of files) {
+    const r = spawnSync(
+      process.execPath,
+      [
+        require('node:url').fileURLToPath(new URL('./queue.mjs', import.meta.url)),
+        'finding',
+        `Flaky test file: ${f}`.slice(0, 200),
+        '--detail',
+        `Red in a full gate run, then green on a rerun of only the red test files on the same commit ${at}. ` +
+          `${green ? 'Counted as green' : 'The run stayed red for other files'}. Make the test deterministic.`,
+        ...(projects.length === 1 ? ['--project', projects[0]] : []),
+      ],
+      { cwd, encoding: 'utf8', env: { ...process.env, QUEUE_LOCK_WAIT_MS: '5000' }, windowsHide: true, timeout: 60_000 },
+    );
+    if (r.status !== 0) console.log(`NOTE: the flaky finding for ${f} could not be filed; the time log has the row.`);
+  }
+}
+
 // ---- The flaky check on a track's gate (lib/trackFlaky.js, gates.flakyRerun) ----
 // Only the red commands, once, on the same commit; never in the main checkout (the base gate's own flaky check covers
 // that), never on a dirty tree. Before the tamper checks below, so they cover the rerun too. No loop: one rerun at most.
-const TF = require('./lib/trackFlaky.js');
-let flakyGates = [];
 const RERUN = TF.rerunPlan({
   enabled: TF.setup(K).enabled,
   mainTree: WANT.mainTree,
   // A command the database guard refused is not flaky: it would be refused again. Such a run is not rerun at all, so
   // a green rerun of the other red commands can never turn the refused one green.
-  failed: failedGates.some((c) => dbRefusal(c)) ? [] : failedGates,
+  // rf1: a --full run whose file rerun decided (FILE_PLAN) gets no command rerun: that would rerun the whole suite.
+  failed: FILE_PLAN || failedGates.some((c) => dbRefusal(c)) ? [] : failedGates,
   startSha: START.sha,
   startClean: START.clean,
   // A time-out is not rerun (lib/trackFlaky.js rerunPlan says why): a second full budget usually stops again.
@@ -1432,9 +1568,10 @@ const recorded = recordEvidence({
   coverage: COVERAGE,
   tamperReason: surfaceChange,
   flaky: flakyGates,
+  flakyFiles,
   zeroTests,
   testsSeen: TESTS_SEEN,
-  failingFiles: failingFilesOfRun(),
+  failingFiles: fileRerunRed ?? failingFilesOfRun(),
   deltaFields: DELTA
     ? { base: DELTA.base, cleanAfter: cleanAfter === true, changed: [...DELTA.cls.tests, ...DELTA.cls.docs], ranFiles: ranFilesOfRun() }
     : null,
@@ -1455,10 +1592,13 @@ logRun({
   minFreeMemoryPct,
   startFreeMemoryPct,
   flaky: flakyGates,
+  flakyFiles,
   durations,
   // Only the commands still red are kept (TL.gateRow): a flaky rerun that turned green leaves none.
   errors,
 });
+// REV-L3: a finding per flaky test file only now, after the tamper and git surface checks: a tampered run files none.
+if (!recorded.tampered && !surfaceChange) fileFlakyFindings(flakyFiles, { green: failedCount === 0 });
 // Probably load, not the code. Only a remark: the exit code above is already decided and stays as it is.
 const loadRemark = GL.loadLine({ red: failedCount > 0 || timedOutAny, minFreePct: minFreeMemoryPct, limitPct: LOAD_LIMIT });
 if (loadRemark) {
@@ -1509,9 +1649,21 @@ else
         `reaches most of the suite, so the full run is left to ${require('./lib/projectRoot.js').cliCommand()} receive and ` +
         `the full suite before push. Not green and not red (${total} s)`
       : failedCount === 0
-      ? `ALL GREEN: ${gates.length} gate(s) --${mode} in ${total} s${flakyGates.length ? ` (flaky: green on a rerun of ${flakyGates.join(' ; ')})` : ''}`
+      ? `ALL GREEN: ${gates.length} gate(s) --${mode} in ${total} s${flakyFiles.length ? ` (flaky: green on a rerun of only ${TF.filesText(flakyFiles)})` : flakyGates.length ? ` (flaky: green on a rerun of ${flakyGates.join(' ; ')})` : ''}`
       : closingLine(),
   );
+// rf1 (FR-23): a red full run names every red test file it knows (not only the first), and the command that runs only
+// them, the narrow next step after a fix (never the whole suite again for a few files).
+const RED_FILES = mode === 'full' && failedCount && !surfaceChange && !recorded.tampered ? (fileRerunRed ?? failingFilesOfRun()) : null;
+if (RED_FILES?.length) {
+  const only = failedGates
+    .map((c) => [c, (failingByCommand.get(c) ?? []).filter((f) => RED_FILES.includes(f))])
+    .filter(([, mine]) => mine.length)
+    .map(([c, mine]) => TF.fileRerunCommand(c, mine, runScripts()));
+  const text = `Red test files (${RED_FILES.length}): ${TF.filesText(RED_FILES)}.${only.every(Boolean) ? ` Run only them: ${only.join(' ; ')}` : ''}`;
+  console.log(text);
+  if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
+}
 process.exit(exitCode);
 
 /**

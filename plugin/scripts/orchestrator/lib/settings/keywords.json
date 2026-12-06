@@ -83,6 +83,7 @@
   "wait.blockSec": ["timeout","hanging","waiting","long running","590"],
   "windows.hideConsoles": ["popup windows","cmd windows","terminal windows popping up","flashing windows","annoying windows"],
   "gates.flakyRerun": ["flaky tests","retry","random failures","intermittent","rerun tests"],
+  "gates.flakyRerunFiles": ["flaky tests","rerun failed tests","only the failed tests","full gate red","slow full run"],
   "gates.brokenVerdict": ["missing tool","not installed","command not found","setup problem","broken ci"],
   "gates.runner": ["clean build","node_modules","works on my machine","isolated","fresh checkout"],
   "gates.clean.dependencies": ["node_modules","npm ci","install","lockfile","pnpm","symlink"],

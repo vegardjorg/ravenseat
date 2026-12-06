@@ -76,7 +76,7 @@ function gateAttempt(text, { kind, track = null, branch = null }) {
  * @param {{ time?: string, track?: string|null, branch?: string|null, kind: string, gates?: string[],
  *   failed?: string[], durationSec: number, exit: number, timedOut?: boolean, attempt?: number, sha?: string,
  *   clean?: boolean, tree?: string|null, setupHash?: string|null, toolchain?: string|null, waitSec?: number|null,
- *   minFreeMemoryPct?: number|null, flaky?: string[] }} r
+ *   minFreeMemoryPct?: number|null, flaky?: string[], flakyFiles?: string[] }} r
  */
 function gateRow(r) {
   const row = {
@@ -105,6 +105,8 @@ function gateRow(r) {
   if (Array.isArray(r.notRun) && r.notRun.length) row.not_run = [...r.notRun];
   // Red, then green on a rerun on the same commit (lib/trackFlaky.js).
   if (Array.isArray(r.flaky) && r.flaky.length) row.flaky = [...r.flaky];
+  // rf1: the test files a full run's file rerun found flaky (lib/trackFlaky.js fileOutcome), apart from the commands.
+  if (Array.isArray(r.flakyFiles) && r.flakyFiles.length) row.flaky_files = r.flakyFiles.slice(0, 200);
   // Seconds per command, so the gate health view (lib/gateHealth.js) can give each command its own p50/p95 and not
   // only the run's total. Left out when not measured (older rows, a caller that does not pass it).
   if (r.durations && typeof r.durations === 'object') {

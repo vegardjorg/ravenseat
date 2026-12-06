@@ -276,7 +276,9 @@ orchestration rules, and `/ravenseat:start` to open a session cheaply before you
 2. The track works in its own worktree and branch, runs the checks (`gates` in `queue.config.json`), and ends with
    one machine-readable `RESULT` line. A fail-fast precheck (`ravenseat gates --precheck`: syntax, type check, lint and the
    related tests, only on the changed files, stopping at the first red one) runs before the full gate, so a red
-   error shows up in minutes.
+   error shows up in minutes. When the full gate is red, it reruns only the failing test files once on the same commit:
+   green then counts (marked flaky, with the files named), and a test that stays red is named with the command that
+   runs only it, so a few red tests never cost a second run of the whole suite.
 3. The orchestrator builds a review package, runs the reviewer agents the class needs (plus the security reviewer when
    a [review signal](orchestration.md#review-signals) hits on what the diff adds), and starts a fresh agent for
    any fix round. A task can name a done command (`done_when`, e.g. `npm test -- src/x.test.ts`): `ravenseat receive` runs

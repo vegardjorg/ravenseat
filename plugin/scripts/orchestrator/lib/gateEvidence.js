@@ -63,7 +63,10 @@
 //             branch?, main_tree, runner, shared_links?: [{ path, lock_hash?, target_lock_hash? }], untracked?: count,
 //             ignored_present?: count, clean_copy?: { copy, dependencies } (runner clean-checkout only) }
 //   flaky = the commands that were red, then green on a rerun on the same commit (lib/trackFlaky.js); the entry is then
-//   green with `failed` empty.
+//   green with `failed` empty. A full run whose file rerun was green (rf1, lib/trackFlaky.js filePlan) has the commands
+//   in `flaky` too, and the test FILES that were red, then green on a rerun of only them, in `flaky_files`; the push
+//   proof accepts it and push-check names them. On a red full entry, flaky_files are the files that passed on the rerun
+//   while others stayed red (failing_files); a delta proof on that base names them.
 //   failing_files (dp1 r1 #8, a red full entry only): the test files its vitest output named as failing, when that output
 //   accounted for every failure (lib/deltaClass.js failingTestFiles); deltaPlan accepts such a red base for a delta run
 //   whose change includes every one of them.
@@ -267,6 +270,10 @@ function entry(r) {
   if (r.timedOut) e.timed_out = true;
   // Red, then green on a rerun on the same commit (lib/trackFlaky.js): only on a green entry.
   if (e.ok && commandList(r.flaky).length) e.flaky = commandList(r.flaky);
+  // rf1: the test files a full run's file rerun found flaky (red, then green alone on the same commit). On a green entry
+  // all of them; on a red one the files that passed while others stayed red. Kept apart from `flaky` (commands).
+  const flakyFiles = commandList(r.flakyFiles);
+  if (r.kind === 'full' && flakyFiles.length && flakyFiles.length <= 200) e.flaky_files = flakyFiles;
   // Green, but no tests ran (lib/zeroTests.js, GS-1): which green command, which runner and which fixed signal. A caveat
   // for receive and the board, never part of the verdict; only on a green entry.
   const zero = zeroTestsList(r.zeroTests);
@@ -581,7 +588,9 @@ function newestFullBase(entries, { ancestors, cfg }) {
     if (v === 'red') {
       const e = latest(entries, { sha: list[i], kinds: ['full'], commands: commandList(cfg?.gates?.full), setupHash: setupHash(cfg?.gates), legacy: false });
       const failing = Array.isArray(e?.failing_files) && e.failing_files.length ? e.failing_files.map(String) : null;
-      return { sha: list[i], back: i, verdict: 'red', failing };
+      // rf1 SEC-M2: the files its file rerun found flaky (green alone while the others stayed red).
+      const flaky = Array.isArray(e?.flaky_files) && e.flaky_files.length ? e.flaky_files.map(String) : null;
+      return { sha: list[i], back: i, verdict: 'red', failing, ...(flaky ? { flaky } : {}) };
     }
   }
   return null;
@@ -635,7 +644,14 @@ function deltaPlan(entries, { sha, cfg, git, max = 1000 }) {
         why: `the newest full gate run on an ancestor, at ${b7}, is red, and not every failing test file changed since (${unfixed.slice(0, 3).join(', ')}${unfixed.length > 3 ? ', ...' : ''})`,
       };
   }
-  return { ok: true, base: found.sha, back: found.back, cls, red: found.verdict === 'red' ? found.failing : null };
+  return {
+    ok: true,
+    base: found.sha,
+    back: found.back,
+    cls,
+    red: found.verdict === 'red' ? found.failing : null,
+    ...(found.verdict === 'red' && found.flaky ? { flaky: found.flaky } : {}),
+  };
 }
 
 /** gates.deltaProof (DP-1): may a delta entry stand in for a full run on the tip? Default true. */
@@ -689,7 +705,7 @@ function deltaCheck(entries, { sha, cfg, git }) {
       ok: false,
       why: `the delta run on ${at} did not show that it ran ${unseen.slice(0, 3).join(', ')}${unseen.length > 3 ? ', ...' : ''} (it needs vitest's per-file lines for every changed test)`,
     };
-  return { ok: true, base, tests: d.tests_seen, changed: { tests: plan.cls.tests, docs: plan.cls.docs }, red: plan.red };
+  return { ok: true, base, tests: d.tests_seen, changed: { tests: plan.cls.tests, docs: plan.cls.docs }, red: plan.red, ...(plan.flaky ? { flaky: plan.flaky } : {}) };
 }
 
 /** dp1 item 15: the one text for a docs-only change since a green full run (pushProof, and gates --delta's line). */
@@ -805,13 +821,44 @@ function ciProof({ entries = [], sha, cfg, gh, git = null }) {
  * @param {{ folder: string, sha: string, cfg: object, git?: ((args: string[]) => string|null) | null,
  *   gh?: ((args: string[]) => { missing?: boolean, code: number|null, out: string, timedOut?: boolean }) | null }} q
  * @returns {{ verdict: 'green'|'red'|'missing'|'off', proof: 'full'|'delta'|'ci'|null, base?: string, tests?: number,
- *   text: string|null, why: string|null, ciWhy: string|null, checks?: object[], deltaBase?: string|null }}
+ *   text: string|null, why: string|null, ciWhy: string|null, checks?: object[], deltaBase?: string|null,
+ *   flaky?: string[], failing?: string[] }}  flaky: the full run's test files that were green only on the file rerun
+ *   (rf1, the entry's flaky_files; on a red run the ones that passed while others stayed red), or a red delta base's;
+ *   failing: a red full run's failing test files
  */
 function pushProof({ folder, sha, cfg, git = null, gh = null }) {
   try {
     const entries = readStore(storeFile(folder)).entries;
     const v = verdictFor(entries, { sha, cfg });
-    if (v !== 'missing') return { verdict: v, proof: v === 'green' ? 'full' : null, text: null, why: null, ciWhy: null };
+    if (v !== 'missing') {
+      // rf1: what the full run on the tip says beyond its verdict. Green after a file rerun (lib/trackFlaky.js): the
+      // flaky test files, so push-check names them (a FLAKY line), never hides them. Red: its failing test files, so
+      // the hint names them and the narrow next step instead of a bare "run gates --full".
+      // SEC-L1: the same entry verdictFor decided on (the same external names; legacy allowed, as there).
+      const e =
+        v === 'green' || v === 'red'
+          ? latest(entries, {
+              sha,
+              kinds: ['full'],
+              commands: commandList(cfg?.gates?.full),
+              setupHash: setupHash(cfg?.gates),
+              external: modeOf(cfg) === 'external' ? externalNames(cfg) : null,
+            })
+          : null;
+      // REV-L2: the files are in `flaky_files` (`flaky` is the commands). A red entry's flaky files are named too
+      // (SEC-M2: a partial rerun), beside the files still failing.
+      const flaky = Array.isArray(e?.flaky_files) ? commandList(e.flaky_files) : [];
+      const failing = v === 'red' && Array.isArray(e?.failing_files) ? commandList(e.failing_files) : [];
+      return {
+        verdict: v,
+        proof: v === 'green' ? 'full' : null,
+        text: null,
+        why: null,
+        ciWhy: null,
+        ...(flaky.length ? { flaky } : {}),
+        ...(failing.length ? { failing } : {}),
+      };
+    }
     const d = git && deltaProofOn(cfg) ? deltaCheck(entries, { sha, cfg, git }) : null;
     if (!d?.ok) {
       const none = { verdict: 'missing', proof: null, text: null, why: d?.why ?? null, ciWhy: null, ...(d ? { deltaBase: d.ready ?? null } : {}) };
@@ -837,6 +884,8 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
         : `${d.red ? `full RED at ${d.base.slice(0, 7)} only in ${d.red.length} test file(s) changed since` : `full GREEN at ${d.base.slice(0, 7)}`}, only tests/docs since (delta GREEN at ${String(sha).slice(0, 7)}, ${d.tests} tests)`,
       why: null,
       ciWhy: null,
+      // SEC-M2: a red base whose file rerun found some files flaky: the delta proof names them, as a green full run does.
+      ...(d.flaky?.length ? { flaky: d.flaky } : {}),
     };
   } catch {
     return { verdict: 'missing', proof: null, text: null, why: null, ciWhy: null };
