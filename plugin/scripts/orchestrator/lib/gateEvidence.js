@@ -84,6 +84,16 @@
 // readDelta, read again at push time, never taken from the entry). The words say what was proven: "full GREEN at A, only tests/docs since
 // (delta GREEN at T, n tests)". Friction: none added; it accepts a narrower proof that still ran every changed test
 // (and the doc readers) on T, and a red full run on T still wins.
+//
+// DP-5, the CI proof (ciProof, setting push.ciProof, OFF by default; turning it on needs the owner's confirmation):
+// when neither a full run on T nor a delta proof holds, the push check and the push guard accept T when every workflow
+// in push.ciProofWorkflows has its newest run on exactly T completed with conclusion success, read with one
+// `gh run list --commit T` (the CI watch's call, lib/ciWatch.js runListArgs) through a runner the caller passes. No gh,
+// not logged in, a pending run, another sha, skipped or neutral: no proof, and `ciWhy` says why in one line. It never
+// waits for CI, so it fits a commit CI already ran on a remote branch (a PR branch), not a fresh local commit. Words:
+// "CI GREEN at T (CI), a run that already finished on exactly this commit". Friction: none added (it removes a local
+// full run where CI already proved the tip); one gh call per push-check and per guarded base push while it is on and
+// the tip has no local proof. Off by default because it trusts the remote CI setup in place of the local gates.
 // Pure except readStoreText/readStore/writeStore/append/recordRun/pushProof (one small file, written atomically; git
 // through an injected runner).
 // Tested in lib/__tests__/gateEvidence.test.ts, __tests__/queueGateEvidence.test.ts and __tests__/queueBaseGate.test.ts.
@@ -312,10 +322,11 @@ function externalNames(cfg) {
  * Does the GitHub runs list (`gh run list --commit <sha> --json databaseId,name,workflowName,status,conclusion,headSha`)
  * show every listed check green on exactly `sha`? A run counts for a name when its workflowName or name equals it and
  * its headSha equals the full sha. The newest run of a name (the highest databaseId) decides, and it must be completed
- * with conclusion success (skipped and neutral are not a test run). An empty list counts nothing. Pure.
+ * with conclusion success (skipped and neutral are not a test run). An empty list counts nothing. `workflowOnly` (DP-5,
+ * the CI proof): only workflowName counts, since a run's name can come from a workflow's run-name (a commit title). Pure.
  * @returns {{ ok: boolean, reason: string, checks: { name: string, id: number }[] }}
  */
-function externalCheck(runs, { sha, names }) {
+function externalCheck(runs, { sha, names, workflowOnly = false }) {
   const want = commandList(names);
   if (!want.length)
     return { ok: false, reason: 'gateEvidence.external is empty, so no external check counts; the full gate runs here', checks: [] };
@@ -325,7 +336,7 @@ function externalCheck(runs, { sha, names }) {
   );
   const checks = [];
   for (const name of want) {
-    const mine = list.filter((r) => r.workflowName === name || r.name === name);
+    const mine = list.filter((r) => r.workflowName === name || (!workflowOnly && r.name === name));
     if (!mine.length) return { ok: false, reason: `no run of ${name} on ${sha.slice(0, 12)}`, checks: [] };
     const newest = mine.reduce((a, b) => (Number(b.databaseId) > Number(a.databaseId) ? b : a));
     if (newest.status !== 'completed')
@@ -658,23 +669,63 @@ function deltaCheck(entries, { sha, cfg, git }) {
 const docsOnlyText = (base) => `full GREEN at ${String(base).slice(0, 7)}, only docs since (no tests to run)`;
 
 /**
- * The push proof for a tip (the push check and the push guard): fullGateVerdict, and when that is "missing", the delta
- * proof (deltaCheck) under gates.deltaProof. `verdict` is what the push readers act on (lib/pushBatch.js); `text` says
- * what was proven for a delta. `why` is the reason a delta did not count (null when none was tried). `deltaBase` (dp1
- * r1 #9) is the base when the change is a delta and only the delta run (on that base) is missing, so the hint can say
- * `gates --delta`. Never throws. The board (queue-board/data/tracks.mjs) and ghWrite read it too (dp1 r1 #10).
- * @param {{ folder: string, sha: string, cfg: object, git?: ((args: string[]) => string|null) | null }} q
- * @returns {{ verdict: 'green'|'red'|'missing'|'off', proof: 'full'|'delta'|null, base?: string, tests?: number,
- *   text: string|null, why: string|null, deltaBase?: string|null }}
+ * DP-5, the CI proof (push.ciProof, off by default): did every workflow in push.ciProofWorkflows finish green on
+ * exactly `sha`? One `gh run list` through `gh` (args => { missing, code, out, timedOut }, cli/ghRun.mjs's answer), the
+ * CI watch's call with headSha (lib/ciWatch.js runListArgs), judged by externalCheck with workflow names only: the
+ * newest run of each must be completed with conclusion success (skipped, neutral, pending, a failure or no run is no
+ * proof). Never waits. null when the setting is off. Never throws.
+ * @returns {null | { ok: true, names: string[], checks: { name: string, id: number }[] } | { ok: false, why: string }}
  */
-function pushProof({ folder, sha, cfg, git = null }) {
+function ciProof({ sha, cfg, gh }) {
+  const CW = require('./ciWatch.js');
+  const s = CW.ciProofSetup(cfg);
+  if (!s.enabled) return null;
+  if (!s.workflows.length) return { ok: false, why: 'push.ciProofWorkflows is empty, so no CI run counts' };
+  let r = null;
+  try {
+    r = gh(CW.runListArgs(sha));
+  } catch {
+    r = { code: null };
+  }
+  const problem = CW.ghProblem(r);
+  if (problem) return { ok: false, why: problem };
+  const c = externalCheck(CW.parseRuns(r.out), { sha, names: s.workflows, workflowOnly: true });
+  return c.ok ? { ok: true, names: s.workflows, checks: c.checks } : { ok: false, why: c.reason };
+}
+
+/**
+ * The push proof for a tip (the push check and the push guard): fullGateVerdict, and when that is "missing", the delta
+ * proof (deltaCheck) under gates.deltaProof, then DP-5's CI proof (ciProof) under push.ciProof when a `gh` runner is
+ * given. `verdict` is what the push readers act on (lib/pushBatch.js); `text` says what was proven for a delta or by CI.
+ * `why` is the reason a delta did not count (null when none was tried), `ciWhy` the reason CI did not (null when it was
+ * not asked). `deltaBase` (dp1 r1 #9) is the base when the change is a delta and only the delta run (on that base) is
+ * missing, so the hint can say `gates --delta`. Never throws. The board (queue-board/data/tracks.mjs) and ghWrite read
+ * it too (dp1 r1 #10), without `gh`, so they never ask GitHub.
+ * @param {{ folder: string, sha: string, cfg: object, git?: ((args: string[]) => string|null) | null,
+ *   gh?: ((args: string[]) => { missing?: boolean, code: number|null, out: string, timedOut?: boolean }) | null }} q
+ * @returns {{ verdict: 'green'|'red'|'missing'|'off', proof: 'full'|'delta'|'ci'|null, base?: string, tests?: number,
+ *   text: string|null, why: string|null, ciWhy: string|null, checks?: object[], deltaBase?: string|null }}
+ */
+function pushProof({ folder, sha, cfg, git = null, gh = null }) {
   try {
     const entries = readStore(storeFile(folder)).entries;
     const v = verdictFor(entries, { sha, cfg });
-    if (v !== 'missing') return { verdict: v, proof: v === 'green' ? 'full' : null, text: null, why: null };
-    if (!git || !deltaProofOn(cfg)) return { verdict: v, proof: null, text: null, why: null };
-    const d = deltaCheck(entries, { sha, cfg, git });
-    if (!d.ok) return { verdict: 'missing', proof: null, text: null, why: d.why, deltaBase: d.ready ?? null };
+    if (v !== 'missing') return { verdict: v, proof: v === 'green' ? 'full' : null, text: null, why: null, ciWhy: null };
+    const d = git && deltaProofOn(cfg) ? deltaCheck(entries, { sha, cfg, git }) : null;
+    if (!d?.ok) {
+      const none = { verdict: 'missing', proof: null, text: null, why: d?.why ?? null, ciWhy: null, ...(d ? { deltaBase: d.ready ?? null } : {}) };
+      const ci = typeof gh === 'function' ? ciProof({ sha, cfg, gh }) : null;
+      if (!ci) return none;
+      if (!ci.ok) return { ...none, ciWhy: ci.why };
+      return {
+        verdict: 'green',
+        proof: 'ci',
+        text: `CI GREEN at ${String(sha).slice(0, 7)} (${ci.names.join(', ')}), a run that already finished on exactly this commit`,
+        checks: ci.checks,
+        why: null,
+        ciWhy: null,
+      };
+    }
     return {
       verdict: 'green',
       proof: 'delta',
@@ -684,9 +735,10 @@ function pushProof({ folder, sha, cfg, git = null }) {
         ? docsOnlyText(d.base)
         : `${d.red ? `full RED at ${d.base.slice(0, 7)} only in ${d.red.length} test file(s) changed since` : `full GREEN at ${d.base.slice(0, 7)}`}, only tests/docs since (delta GREEN at ${String(sha).slice(0, 7)}, ${d.tests} tests)`,
       why: null,
+      ciWhy: null,
     };
   } catch {
-    return { verdict: 'missing', proof: null, text: null, why: null };
+    return { verdict: 'missing', proof: null, text: null, why: null, ciWhy: null };
   }
 }
 
@@ -895,5 +947,6 @@ module.exports = {
   deltaProofOn,
   deltaCheck,
   pushProof,
+  ciProof,
   tamperReason,
 };

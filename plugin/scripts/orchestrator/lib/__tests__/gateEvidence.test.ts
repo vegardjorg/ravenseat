@@ -363,3 +363,96 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
     expect(GE.deltaProofOn({})).toBe(true);
   });
 });
+
+describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, push.ciProof)', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const QC = require('../queueConfig.js');
+  const R = require('../settingsRegistry.js');
+  const SV = require('../settingsView.js');
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  const cfg = { gates: { quick: ['npm run lint'], full: ['npm test'] }, push: { ciProof: true, ciProofWorkflows: ['CI'] } };
+  const S = GE.setupHash(cfg.gates);
+  const run = (x: Record<string, unknown> = {}) =>
+    ({ databaseId: 7, name: 'CI', workflowName: 'CI', status: 'completed', conclusion: 'success', headSha: B, ...x });
+  let calls: string[][] = [];
+  const ghWith = (runs: unknown, r: Record<string, unknown> = {}) => (args: string[]) => {
+    calls.push(args);
+    return { code: 0, out: typeof runs === 'string' ? runs : JSON.stringify(runs), missing: false, timedOut: false, ...r };
+  };
+  const proof = (entries: unknown[], gh: unknown, c: object = cfg) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-evidence-'));
+    temporary.push(dir);
+    fs.writeFileSync(GE.storeFile(dir), JSON.stringify({ version: 1, entries }));
+    calls = [];
+    return GE.pushProof({ folder: dir, sha: B, cfg: c, git: null, gh } as never);
+  };
+
+  it('green with the words when every configured workflow finished green on exactly the tip, read with the watch\'s gh call', () => {
+    const r = proof([], ghWith([run(), run({ databaseId: 8, workflowName: 'Lint', name: 'Lint' })]));
+    expect(r).toMatchObject({ verdict: 'green', proof: 'ci', why: null, ciWhy: null });
+    expect(r.text).toBe(`CI GREEN at ${B.slice(0, 7)} (CI), a run that already finished on exactly this commit`);
+    // The CI watch's call (lib/ciWatch.js RUN_FIELDS) with headSha added, once, and never a wait.
+    expect(calls).toEqual([['run', 'list', '--commit', B, '--json', 'databaseId,name,workflowName,status,conclusion,url,attempt,event,headSha', '--limit', '50']]);
+    // Two workflows: both must be green.
+    const two = { ...cfg, push: { ciProof: true, ciProofWorkflows: ['CI', 'Lint'] } };
+    expect(proof([], ghWith([run(), run({ databaseId: 8, workflowName: 'Lint', name: 'Lint' })]), two)).toMatchObject({ verdict: 'green', proof: 'ci' });
+    expect(proof([], ghWith([run()]), two)).toMatchObject({ verdict: 'missing', ciWhy: expect.stringMatching(/no run of Lint/) });
+  });
+
+  it('off by default, and without a gh runner: gh is never asked and nothing is said', () => {
+    expect(QC.STANDARD.push).toMatchObject({ ciProof: false, ciProofWorkflows: [] });
+    const off = { ...cfg, push: {} };
+    expect(proof([], ghWith([run()]), off)).toMatchObject({ verdict: 'missing', proof: null, ciWhy: null });
+    expect(calls).toEqual([]);
+    expect(proof([], ghWith([run()]), { ...cfg, push: { ciProof: 'yes', ciProofWorkflows: ['CI'] } })).toMatchObject({ verdict: 'missing', ciWhy: null });
+    expect(proof([], null)).toMatchObject({ verdict: 'missing', proof: null, ciWhy: null });
+  });
+
+  it('missing, with one reason, for no CI data, gh trouble, a pending run, another sha and anything but success', () => {
+    const why = (gh: unknown, c: object = cfg) => {
+      const r = proof([], gh, c);
+      expect(r.verdict).toBe('missing');
+      expect(r.proof).toBeNull();
+      return r.ciWhy;
+    };
+    expect(why(ghWith([]))).toMatch(/no run of CI on bbbbbbbbbbbb/);
+    expect(why(ghWith([run({ status: 'in_progress', conclusion: '' })]))).toMatch(/not done \(in_progress\)/);
+    expect(why(ghWith([run({ headSha: A })]))).toMatch(/no run of CI/);
+    for (const c of ['skipped', 'neutral', 'failure', 'cancelled', ''])
+      expect(why(ghWith([run({ conclusion: c })])), c).toMatch(new RegExp(`CI on bbbbbbbbbbbb is ${c || 'without a result'}`));
+    // The newest run decides: a red rerun after a green one is red.
+    expect(why(ghWith([run(), run({ databaseId: 9, conclusion: 'failure' })]))).toMatch(/is failure/);
+    // A run of another workflow whose run name (a run-name can hold a commit title) equals the configured name: not it.
+    expect(why(ghWith([run({ workflowName: 'Deploy', name: 'CI' })]))).toMatch(/no run of CI/);
+    expect(why(ghWith('not json'))).toMatch(/no run of CI/);
+    expect(why(ghWith([], { missing: true, code: null }))).toMatch(/gh \(the GitHub CLI\) was not found/);
+    expect(why(ghWith([], { code: 4 }))).toMatch(/gh is not logged in/);
+    expect(why(ghWith([], { code: 1 }))).toMatch(/gh run list failed \(exit 1\)/);
+    expect(why(ghWith([], { timedOut: true, code: null }))).toMatch(/did not answer/);
+    expect(why(() => { throw new Error('boom'); })).toMatch(/gh run list failed/);
+    expect(why(ghWith([run()]), { ...cfg, push: { ciProof: true, ciProofWorkflows: [] } })).toMatch(/push\.ciProofWorkflows is empty/);
+    expect(calls).toEqual([]);
+  });
+
+  it('the local evidence decides first: a full run on the tip (green or red) wins and gh is not asked; gates off stays off', () => {
+    const full = (x: Record<string, unknown> = {}) => e({ kind: 'full', sha: B, gates: ['npm test'], setupHash: S, ...x });
+    expect(proof([full({ exit: 1 })], ghWith([run()]))).toMatchObject({ verdict: 'red', proof: null });
+    expect(calls).toEqual([]);
+    expect(proof([full()], ghWith([run()]))).toMatchObject({ verdict: 'green', proof: 'full' });
+    expect(calls).toEqual([]);
+    expect(proof([], ghWith([run()]), { ...cfg, gates: { quick: [], full: [] } })).toMatchObject({ verdict: 'off' });
+    expect(proof([], ghWith([run()]), { ...cfg, gateEvidence: { mode: 'off' } })).toMatchObject({ verdict: 'off' });
+  });
+
+  it('the settings rows: off by default, turning it on weakens the push check and needs the confirmation', () => {
+    const on = R.rowFor('push.ciProof');
+    const names = R.rowFor('push.ciProofWorkflows');
+    expect(on).toMatchObject({ category: 'push', type: 'onoff', level: 'advanced' });
+    expect(names).toMatchObject({ category: 'push', type: 'list' });
+    expect(on.weakens(true, false)).toBe(true);
+    expect(on.weakens(false, false)).toBe(false);
+    expect(SV.needsConfirm(on, true, { now: false, standard: false })).toBe(true);
+    expect(on.protects && on.whyNot && on.changes).toBeTruthy();
+    expect(R.REQUIRES['push.ciProofWorkflows']).toEqual(['push.ciProof']);
+  });
+});

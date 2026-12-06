@@ -191,6 +191,22 @@ const ROWS = Object.freeze([
   row('push.ciWatchTimeoutMin', 'push', 'integer', 'CI watch limit (minutes)',
     'The CI watch stops with a timeout when CI has not finished after this many minutes, so it never waits forever. A ' +
     'timeout gives no fix task.'),
+  // DP-5 (lib/gateEvidence.js pushProof). Friction: none added; it removes a local full run (often the longest wait before a push) when CI
+  // already ran green on exactly the tip, at the cost of one gh call per push-check and per guarded base push while on.
+  // Default off: it trusts the remote CI setup in place of the local full gate, so turning it on needs --i-understand
+  // and doctor reports it, like the other switches that loosen the push check.
+  row('push.ciProof', 'push', 'onoff', 'Green CI on the tip counts as the full gate',
+    'On: push-check and the push guard accept a tip with no local full gate when every workflow in ' +
+    'push.ciProofWorkflows already finished green on exactly that commit (one gh call, never a wait; for a commit CI ran ' +
+    'on a pushed branch, such as a PR branch). Off (default): only a local full gate or delta proof counts.', {
+      weakens: onWeakens,
+      protects: 'The local full gate before a push: what it runs is what the push is judged on.',
+      whyNot: 'The CI workflow decides what was tested, and it can run less than gates.full; a green CI is only as good as it.',
+      changes: 'A tip CI already ran green on is READY without a local full gate run. Doctor will report it.',
+    }),
+  row('push.ciProofWorkflows', 'push', 'list', 'Workflows that make the CI proof',
+    'The GitHub workflow names (as in the Actions tab) whose newest run must be completed and successful on exactly the ' +
+    'tip. Skipped, neutral or pending runs do not count. Empty = no CI proof.'),
   row('migrations.folder', 'push', 'text', 'Migrations folder',
     'The folder with numbered migrations. Empty turns the whole migration flow off.', BASIC),
   row('migrations.filePattern', 'push', 'text', 'Migration file pattern',
