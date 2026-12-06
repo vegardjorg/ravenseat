@@ -362,12 +362,13 @@ function evidenceFile() {
  */
 function childEnvironment() {
   // QUEUE_GATE_QUEUE=off: a gate command that runs gates.mjs again must not wait for the slot its parent holds.
-  // QUEUE_EVIDENCE_LOCK=held: nor for the evidence lock (below) its parent holds.
-  return {
-    ...require('./lib/gateEnv.js').trackCodeEnv(process.env, { storeFile: evidenceFile(), root: K.root }).env,
-    QUEUE_GATE_QUEUE: 'off',
-    QUEUE_EVIDENCE_LOCK: 'held',
-  };
+  // QUEUE_EVIDENCE_LOCK: nor for the evidence lock (below) its parent holds. Per store (lib/gateEvidence.js lockToken,
+  // GN-1): a nested run on another project's store still takes that store's lock. Without a store, the caller's value goes.
+  const store = evidenceFile();
+  const env = { ...require('./lib/gateEnv.js').trackCodeEnv(process.env, { storeFile: store, root: K.root }).env, QUEUE_GATE_QUEUE: 'off' };
+  delete env.QUEUE_EVIDENCE_LOCK;
+  if (store) env.QUEUE_EVIDENCE_LOCK = require('./lib/gateEvidence.js').lockToken(store);
+  return env;
 }
 const CHILD_ENV = childEnvironment();
 
@@ -967,7 +968,7 @@ let evidenceSlot = null;
 process.on('exit', () => {
   if (evidenceSlot) GQ.release(evidenceSlot);
 });
-if (evidenceWanted().wanted && evidenceFile() && process.env.QUEUE_EVIDENCE_LOCK !== 'held') {
+if (evidenceWanted().wanted && evidenceFile() && !require('./lib/gateEvidence.js').lockHeldByParent(process.env, evidenceFile())) {
   const branchNow = (git('rev-parse', '--abbrev-ref', 'HEAD') || '').trim() || null;
   const got = await GQ.acquireWait({
     root: `${evidenceFile()}.lock`,

@@ -161,6 +161,31 @@ function storeFile(folder) {
   return path.join(folder, FILE_NAME);
 }
 
+/**
+ * The value gates.mjs gives its gate commands in QUEUE_EVIDENCE_LOCK: it holds the evidence lock of exactly this store.
+ * A hash of the store's path, not the path: the scrubbed gate environment (lib/gateEnv.js) does not name the store.
+ * Why per store (GN-1): a plain "held" was inherited by every nested run, so a gate command whose tests run ravenseat on
+ * a project of their own (a second store) skipped that store's lock, and two such runs read each other as tampering.
+ * The folder goes through realpath (junctions, links, subst and 8.3 names): one store spelled two ways would make a
+ * nested run wait for its own parent's lock until its time limit. A folder that does not exist yet keeps path.resolve.
+ * Reads the file system (realpath) only.
+ */
+function lockToken(file) {
+  let abs = path.resolve(String(file));
+  try {
+    abs = path.join(fs.realpathSync.native(path.dirname(abs)), path.basename(abs));
+  } catch {
+    // error-ignored: the folder is not made yet, so the resolved path is the only spelling there is
+  }
+  const key = process.platform === 'win32' ? abs.toLowerCase() : abs;
+  return `held:${crypto.createHash('sha256').update(key).digest('hex').slice(0, 16)}`;
+}
+
+/** Does the parent process hold the evidence lock of `file` (QUEUE_EVIDENCE_LOCK is its lockToken)? */
+function lockHeldByParent(env, file) {
+  return !!file && env?.QUEUE_EVIDENCE_LOCK === lockToken(file);
+}
+
 /** The store from the file's text (null: no file); an empty store when it is missing or broken. Pure. */
 function parseStore(text) {
   try {
@@ -999,6 +1024,8 @@ module.exports = {
   verdictFor,
   setupHash,
   storeFile,
+  lockToken,
+  lockHeldByParent,
   parseStore,
   readStoreText,
   readStore,

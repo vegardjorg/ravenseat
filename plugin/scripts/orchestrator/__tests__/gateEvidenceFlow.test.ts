@@ -519,3 +519,43 @@ describe('gateEvidence.mode external: gates.mjs --full', () => {
     expect(own.ghCalls()).toEqual([]);
   });
 });
+
+// GN-1 fix round (L1): a gate command that runs gates.mjs again on the SAME store must not wait for the evidence lock its
+// parent holds (the lock has no deadline, so a wait lasts until the parent's time budget). The nested run finds the
+// store as a user's would: the scrubbed gate env drops every QUEUE_* location, so the config and data folder sit in the repo.
+describe('the evidence lock and a nested run on the same store', () => {
+  it('the nested gates.mjs skips its parent\'s lock and records its evidence at once', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-gn1-nested-'));
+    temporary.push(folder);
+    const repo = path.join(folder, 'repo');
+    fs.mkdirSync(repo);
+    const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    g(['init', '-q', '-b', 'main']);
+    const nested = `node "${path.join(ORCH, 'gates.mjs')}" --quick`;
+    // The outer run drops what the nested one wrote (a store change during its run), so a second command keeps a copy.
+    const seen = path.join(folder, 'seen.json');
+    const keep = `node -e "require('fs').copyFileSync('data/gate-evidence.json', process.argv[1])" "${seen}"`;
+    fs.writeFileSync(
+      path.join(repo, 'queue.config.json'),
+      JSON.stringify({ baseBranch: 'main', dataFolder: 'data', gates: { quick: ['node -e "0"'], full: [nested, keep], flakyRerun: false } }),
+    );
+    fs.writeFileSync(path.join(repo, '.gitignore'), 'data/\n');
+    g(['add', '--', 'queue.config.json', '.gitignore']);
+    g(['commit', '-q', '-m', 'start']);
+    const sha = g(['rev-parse', 'HEAD']);
+    const env: NodeJS.ProcessEnv = {};
+    for (const [k, v] of Object.entries(process.env)) if (!k.toUpperCase().startsWith('QUEUE_')) env[k] = v;
+    env.QUEUE_GATE_QUEUE = 'off';
+    const t0 = Date.now();
+    // The outer run in the main checkout records evidence, so it holds the store's lock while its command runs.
+    const r = spawnSync(process.execPath, [path.join(ORCH, 'gates.mjs'), '--full', '--timeout-sec', '60'], { encoding: 'utf8', env, cwd: repo });
+    const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+    // Well under the 60 s budget: a nested run waiting for its parent's lock would sit there until the budget kills it.
+    expect(Date.now() - t0, out).toBeLessThan(45_000);
+    expect(out).not.toMatch(/EVIDENCE: another gate run of this project is recording evidence/);
+    const entries = JSON.parse(fs.readFileSync(seen, 'utf8')).entries as Record<string, unknown>[];
+    expect(entries.find((e) => e.kind === 'quick'), out).toMatchObject({ sha, ok: true });
+    // The outer run then reads the nested write as a store change during its run (the tamper check is the whole store):
+    // the point here is only that the nested run did not wait.
+  }, 120_000);
+});
