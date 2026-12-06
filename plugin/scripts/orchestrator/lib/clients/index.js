@@ -20,8 +20,22 @@
 // =============================================================
 'use strict';
 
+/**
+ * An adapter that is loaded the first time anything but its id is asked for. The hooks ask the registry for the default
+ * client on every tool call and must not pay for the other clients (lib/__tests__/hookWeight.test.ts); clientFor and
+ * clientIds only read the id.
+ */
+function lazyAdapter(id, load) {
+  let mod = null;
+  return new Proxy({ id }, { get: (target, key) => (key === 'id' ? id : (mod ??= load())[key]) });
+}
+
 /** The adapters. The FIRST one is the default (a task or call without a client). */
-const ADAPTERS = Object.freeze([require('./claude/index.js')]);
+const ADAPTERS = Object.freeze([
+  require('./claude/index.js'),
+  // CX-0b (owner 06.12): Codex runs tracks by hand, read-only first; never an agent of the orchestrator (runsAsAgent).
+  lazyAdapter('codex', () => require('./codex/index.js')),
+]);
 
 /** The registered client ids, in registry order. */
 function clientIds() {

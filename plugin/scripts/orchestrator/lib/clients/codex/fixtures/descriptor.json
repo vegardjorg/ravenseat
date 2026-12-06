@@ -1,0 +1,16 @@
+{
+  "task_id": "R7",
+  "track_id": "R7",
+  "role": "track",
+  "client": "codex",
+  "class": "U",
+  "worktree": ".claude/worktrees/queue-R7",
+  "branch": "queue/R7",
+  "base_sha": "0123456789abcdef0123456789abcdef01234567",
+  "prompt_file": "/scratch/prompt-R7.md",
+  "expects": ["report", "handover", "result"],
+  "effort": "medium",
+  "migr_block": null,
+  "new": true,
+  "warning": false
+}
