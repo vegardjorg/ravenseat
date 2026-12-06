@@ -621,7 +621,7 @@ describe('push-check batch status', () => {
     "const dir = 'src/__tests__';",
     "const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.test.ts')).map((f) => `${dir}/${f}`) : [];",
     "const bad = files.filter((f) => fs.readFileSync(f, 'utf8').includes('stale'));",
-    "for (const f of files) console.log(bad.includes(f) ? ` FAIL  ${f} > x` : ` \\u2713 ${f} (1 test) 1ms`);",
+    "for (const f of files) console.log(bad.includes(f) ? ` \\u276f ${f} (1 test | 1 failed) 1ms\\n FAIL  ${f} > x` : ` \\u2713 ${f} (1 test) 1ms`);",
     "if (bad.length) { console.log(` Test Files  ${bad.length} failed | ${files.length - bad.length} passed (${files.length})`); process.exit(1); }",
     "console.log(` Test Files  ${files.length} passed (${files.length})`);",
     "console.log('      Tests  3 passed (3)');",
@@ -734,7 +734,7 @@ describe('push-check batch status', () => {
         [
           "import fs from 'node:fs';",
           "const t = fs.readFileSync('src/__tests__/a.test.ts', 'utf8');",
-          "if (t.includes('stale')) { console.log(' FAIL  src/__tests__/a.test.ts > x > y'); console.log(' Test Files  1 failed | 1 passed (2)'); process.exit(1); }",
+          "if (t.includes('stale')) { console.log(' \\u276f src/__tests__/a.test.ts (2 tests | 1 failed) 3ms'); console.log(' FAIL  src/__tests__/a.test.ts > x > y'); console.log(' Test Files  1 failed | 1 passed (2)'); process.exit(1); }",
           "console.log(' Test Files  2 passed (2)');",
         ].join('\n') + '\n',
       );

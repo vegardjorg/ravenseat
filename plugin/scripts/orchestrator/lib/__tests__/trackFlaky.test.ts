@@ -212,9 +212,12 @@ describe('fileOutcome', () => {
     expect(TF.fileOutcome({ runs, results: [{ status: 0, out: pass }], startSha: SHA, after: { sha: SHA, clean: false } })).toMatchObject({ ok: false });
   });
   it('red again names every red file; exit 0 without the files is red; red outside the files is red', () => {
-    const half = ' ✓ lib/a.test.ts (2 tests) 5ms\n FAIL  lib/b.test.ts > x\n Test Files  1 failed | 1 passed (2)\n';
+    const half = ' ✓ lib/a.test.ts (2 tests) 5ms\n ❯ lib/b.test.ts (1 test | 1 failed) 4ms\n FAIL  lib/b.test.ts > x\n Test Files  1 failed | 1 passed (2)\n';
     const r = TF.fileOutcome({ runs, results: [{ status: 1, out: half }], startSha: SHA, after });
-    expect(r).toMatchObject({ ok: false, red: ['lib/b.test.ts'], accounted: true });
+    expect(r).toMatchObject({ ok: false, red: ['lib/b.test.ts'], accounted: true, passed: ['lib/a.test.ts'] });
+    // SEC-M2: the files that passed are flaky only on the same commit with a clean tree.
+    expect(TF.fileOutcome({ runs, results: [{ status: 1, out: half }], startSha: SHA, after: { sha: OTHER, clean: true } }).passed).toEqual([]);
+    expect(TF.fileOutcome({ runs, results: [{ status: 1, out: half }], startSha: SHA, after: { sha: SHA, clean: false } }).passed).toEqual([]);
     expect(r.reason).toContain('red again on the rerun: lib/b.test.ts');
     const nothing = TF.fileOutcome({ runs, results: [{ status: 0, out: 'No test files found, exiting with code 0' }], startSha: SHA, after });
     expect(nothing).toMatchObject({ ok: false, red: ['lib/a.test.ts', 'lib/b.test.ts'] });
@@ -225,6 +228,20 @@ describe('fileOutcome', () => {
     const stopped = TF.fileOutcome({ runs, results: [{ status: null, out: '', timedOut: true }], startSha: SHA, after });
     expect(stopped).toMatchObject({ ok: false, accounted: false });
     expect(stopped.reason).toContain('stopped at the time budget on the rerun');
+  });
+  it('REV-M1: a red rerun whose output does not name exactly the files it did not show as passed accounts for nothing', () => {
+    // a passed, b not shown, and the output names no failing file it can account for (an unhandled error).
+    const unplaced = ' ✓ lib/a.test.ts (2 tests) 5ms\n Unhandled Rejection\n Test Files  1 failed | 1 passed (2)\n';
+    const r = TF.fileOutcome({ runs, results: [{ status: 1, out: unplaced }], startSha: SHA, after });
+    expect(r).toMatchObject({ ok: false, accounted: false, red: ['lib/a.test.ts', 'lib/b.test.ts'], passed: [] });
+    expect(r.reason).toContain('does not account for which files failed');
+    // The output names another file than the one not shown: not exact either.
+    const other = ' ✓ lib/a.test.ts (2 tests) 5ms\n ❯ lib/c.test.ts (1 test | 1 failed) 4ms\n FAIL  lib/c.test.ts > x\n Test Files  1 failed | 1 passed (2)\n';
+    expect(TF.fileOutcome({ runs, results: [{ status: 1, out: other }], startSha: SHA, after })).toMatchObject({ accounted: false, passed: [] });
+  });
+  it('SEC-M1: a check mark line a test printed (a console block) does not count as passed', () => {
+    const fake = [' ✓ lib/a.test.ts (2 tests) 5ms', 'stdout | lib/a.test.ts > prints', ` ${String.fromCharCode(0x2713)} lib/b.test.ts (1 test) 1ms`, ''].join('\n');
+    expect(TF.passedFiles(fake)).toEqual(['lib/a.test.ts']);
   });
   it('filesText names every file up to ten, then the count of the rest', () => {
     expect(TF.filesText(['a', 'b'])).toBe('a, b');

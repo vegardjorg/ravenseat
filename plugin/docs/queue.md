@@ -874,17 +874,23 @@ whole suite again, so a `--full` run (in a track or in the main checkout, where 
 the test files that failed, once, on the same commit, in the same run: `FLAKY CHECK: running only the 2 red test
 file(s) ...`, then the gate command with the files (`npm test -- a.test.ts b.test.ts`).
 
-- Green on the rerun: the full run is green with `flaky` = the files in the gate row and the gate evidence, one
-  `FLAKY: <file> ...` line per file, and in a run that records evidence a finding per file (`Flaky test file: <file>`,
-  counted up when it is flaky again). The push check accepts it and prints `FLAKY: the full gate at <sha> was green only
-  after a rerun of n red test file(s) ...`.
+- Green on the rerun: the full run is green with `flaky_files` = the files (and `flaky` = the command, as before) in
+  the gate row and the gate evidence, one `FLAKY: <file> ...` line per file, and in a run that records evidence a
+  finding per file (`Flaky test file: <file>`, counted up when it is flaky again; filed after the tamper checks, so a
+  tampered run files none). The push check accepts it and prints `FLAKY: the full gate at <sha> was green only after a
+  rerun of n red test file(s) ...`.
 - Red again: red, with `Red test files (n): a, b, ... Run only them: <command>` (every file, `+N more` past ten), and the
   evidence records the files that were red twice, so a fix in tests only can be proven with `ravenseat gates --delta`.
+  The files that did pass this time are still named: a `FLAKY` line and a finding each, `flaky_files` on the red entry,
+  and push-check (also on a delta proof against that run) names them.
 - No rerun, with `No file rerun: <why>. The full red stands.`: the failing files are not known (only a plain vitest run
   whose output accounts for every failure names them; other runners keep the full red), a command stopped at the time
   budget, the tree has uncommitted tracked changes, or there are more than `gates.flakyRerunMaxFiles` (10) red files.
 - Green needs every rerun to show each file as passed, HEAD on the same commit and a clean tree after it; the tamper
-  checks run after the rerun.
+  checks run after the rerun. Only vitest's own lines count: a `FAIL` or check mark line a test prints in its console
+  output names no file, every failing file needs vitest's per-file line with failures (or the suite form of its `FAIL`
+  line), and the count must match the summary. A red rerun counts only when its output names exactly the files it did
+  not show as passed.
 
 ### Green, but no tests ran
 

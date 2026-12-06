@@ -4,10 +4,11 @@
 //
 // Why (owner 06.12: "If one test failed, run that test again, not all of them"): four 35-45 minute full runs in a row
 // for 1-4 red tests that passed alone. Locks: (1) a red full run with 2 known failing files reruns ONLY those (the
-// command line proves it), also in the main checkout; green then is green with `flaky: [files]` in the evidence entry
-// and the gate row, push-check prints a FLAKY line naming them, the push guard lets the push through, and a finding per
-// file is filed (deduplicated on the file, the count going up); (2) red again is red with both files named and the
-// command for only them; (3) a time-out gets no rerun; (4) unknown failing files or more than the cap: the full red
+// command line proves it), also in the main checkout; green then is green with `flaky_files: [files]` in the evidence
+// entry and the gate row, push-check prints a FLAKY line naming them, the push guard lets the push through, and a finding
+// per file is filed (deduplicated on the file, the count going up); (2) red again is red with both files named and the
+// command for only them, and a partial rerun keeps the file that passed as flaky (fix round 1, SEC-M2); (3) a time-out
+// gets no rerun; (4) unknown failing files or more than the cap: the full red
 // stands, with the reason; (5) a dirty tree gets no rerun, and a rerun that moves HEAD is red.
 // Runs against a temporary repo with a bare remote and a temporary data folder, never the main repo or the real queue.
 // The gate is `vitest run`, a fake vitest on PATH (a node script) that prints vitest's per-file and summary lines for
@@ -183,8 +184,9 @@ describe('the file rerun of a red full run (gates.mjs --full)', () => {
     expect(r.out).toContain(`FLAKY: ${B} was red`);
     expect(r.out).toContain('ALL GREEN');
     const entry = p.evidence().at(-1);
-    expect(entry).toMatchObject({ kind: 'full', ok: true, exit: 0, failed: [], flaky: [A, B], sha: p.tip(), main_tree: true });
-    expect(p.rows('gate').at(-1)).toMatchObject({ kind: 'full', exit: 0, failed: [], flaky: [A, B] });
+    // REV-L2: `flaky` keeps the commands (the health view and receive read it so); the files are in `flaky_files`.
+    expect(entry).toMatchObject({ kind: 'full', ok: true, exit: 0, failed: [], flaky: ['vitest run'], flaky_files: [A, B], sha: p.tip(), main_tree: true });
+    expect(p.rows('gate').at(-1)).toMatchObject({ kind: 'full', exit: 0, failed: [], flaky: ['vitest run'], flaky_files: [A, B] });
     // The push proof accepts it, and says it was flaky.
     const pc = p.pushCheck();
     expect(pc.out).toContain(`full gate GREEN at ${p.tip().slice(0, 8)}`);
@@ -210,18 +212,31 @@ describe('the file rerun of a red full run (gates.mjs --full)', () => {
     expect(r.out).not.toContain('FLAKY:');
     expect(p.evidence().at(-1)).toMatchObject({ kind: 'full', ok: false, failing_files: [A, B] });
     expect(p.evidence().at(-1)).not.toHaveProperty('flaky');
+    expect(p.evidence().at(-1)).not.toHaveProperty('flaky_files');
+    expect(p.findings()).toEqual([]);
     // The push check names the files and the narrow next step, never a bare "run gates --full".
     const pc = p.pushCheck();
     expect(pc.out).toContain(`the full gate is red at ${p.tip().slice(0, 7)} in 2 test file(s): ${A}, ${B}`);
   }, 120_000);
 
-  it('a flaky file beside a real red one: red, only the real one named as red', () => {
+  it('a flaky file beside a real red one: red, only the real one named as red, the flaky one still named flaky (SEC-M2)', () => {
     const p = project({ [A]: 'red', [B]: 'flaky' });
     const r = p.gatesRun();
     expect(r.code).toBe(1);
     expect(r.out).toContain(`Red test files (1): ${A}.`);
-    // The evidence records only the file that was red twice, so a later delta that fixes it can prove the tip.
-    expect(p.evidence().at(-1)).toMatchObject({ ok: false, failing_files: [A] });
+    expect(r.out).toContain(`FLAKY: ${B} was red, then green on a rerun of only the red files on the same commit`);
+    expect(r.out).toContain('the run stays red for the other files');
+    // The evidence records only the file that was red twice, so a later delta that fixes it can prove the tip, and the
+    // flaky one apart, so it is never lost.
+    const entry = p.evidence().at(-1);
+    expect(entry).toMatchObject({ ok: false, failing_files: [A], flaky_files: [B] });
+    expect(entry).not.toHaveProperty('flaky');
+    expect(p.rows('gate').at(-1)).toMatchObject({ exit: 1, flaky_files: [B] });
+    // A finding for the flaky file only (after the tamper checks).
+    expect(p.findings().map((f) => f.title)).toEqual([`Flaky test file: ${B}`]);
+    // push-check names it beside the red file.
+    const pc = p.pushCheck();
+    expect(pc.out).toContain(`FLAKY: 1 test file(s) of the full gate at ${p.tip().slice(0, 7)} were red, then green on a rerun of only the red files: ${B}`);
   }, 120_000);
 
   it('a time-out gets no rerun', () => {

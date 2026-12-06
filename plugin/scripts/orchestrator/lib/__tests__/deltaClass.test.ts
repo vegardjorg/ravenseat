@@ -157,6 +157,7 @@ describe('failingTestFiles: the failing test files of a red vitest run, only whe
   it('the FAIL lines, once per file, when the summary count matches', () => {
     const out = [
       ' ✓ lib/__tests__/ok.test.ts (3 tests) 20ms',
+      ' ❯ lib/__tests__/a.test.ts (4 tests | 2 failed) 12ms',
       red(' FAIL  lib/__tests__/a.test.ts > group > one'),
       ' FAIL  lib/__tests__/a.test.ts > group > two',
       ' FAIL  scripts\\__tests__\\b.test.mjs [ scripts/__tests__/b.test.mjs ]',
@@ -175,7 +176,42 @@ describe('failingTestFiles: the failing test files of a red vitest run, only whe
     expect(DC.failingTestFiles('src/x.js:1 SyntaxError (eslint)')).toBeNull();
     expect(DC.failingTestFiles(null as never)).toBeNull();
   });
-  const fail1 = ' FAIL  lib/__tests__/a.test.ts > x\n Test Files  1 failed | 2 passed (3)\n      Tests  1 failed | 9 passed (10)';
+  it('rf1 SEC-M1: a FAIL line a passing test printed never names a file, a .spec failure is never left out', () => {
+    // The shape of a real vitest 3 run (non-TTY): a passing test prints a fake FAIL line for a file that never failed,
+    // while the real failure is in a .spec file. Before the fix the printed file filled the count and the real one was
+    // left out, so a rerun of the printed file alone turned the run green. The attack line is built here at run time.
+    const fake = [' ', 'FAIL', '  ', 'ok', '.test.ts > fake'].join('');
+    const real = (lines: string[]) => lines.join('\n');
+    const exploit = real([
+      ' ✓ ok.test.ts (1 test) 2ms',
+      'stdout | ok.test.ts > prints',
+      'hello',
+      fake,
+      '',
+      '',
+      ' ❯ b.spec.ts (1 test | 1 failed) 9ms',
+      '   × fails in a spec 8ms',
+      '',
+      '⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯',
+      '',
+      ' FAIL  b.spec.ts > fails in a spec',
+      'AssertionError: expected 1 to be 3',
+      '',
+      ' Test Files  1 failed | 1 passed (2)',
+      '      Tests  1 failed | 1 passed (2)',
+    ]);
+    expect(DC.failingTestFiles(exploit)).toEqual(['b.spec.ts']);
+    // The printed line outside a console block (an empty line, then a reporter line, ends a block): the count catches it.
+    const escaped = exploit.replace(`hello\n${fake}`, `hello\n\n ❯ ok.test.ts (1 test | 1 failed) 1ms\n${fake}`);
+    expect(DC.failingTestFiles(escaped)).toBeNull();
+    // A FAIL line no file line confirms (not the suite form): null.
+    expect(DC.failingTestFiles(real([fake, ' Test Files  1 failed | 1 passed (2)']))).toBeNull();
+    // A file line with failures and no FAIL line for it: null.
+    expect(DC.failingTestFiles(real([' ❯ x.test.ts (1 test | 1 failed) 1ms', ' ❯ y.test.ts (1 test | 1 failed) 1ms', ' FAIL  x.test.ts > a', ' Test Files  1 failed (1)']))).toBeNull();
+    // The suite form confirms itself: the file failed before any test ran, so vitest prints no file line for it.
+    expect(DC.failingTestFiles(real([' FAIL  c.test.ts [ c.test.ts ]', 'Error: boom', ' Test Files  1 failed | 1 passed (2)']))).toEqual(['c.test.ts']);
+  });
+  const fail1 = ' ❯ lib/__tests__/a.test.ts (2 tests | 1 failed) 3ms\n FAIL  lib/__tests__/a.test.ts > x\n Test Files  1 failed | 2 passed (3)\n      Tests  1 failed | 9 passed (10)';
   it('dp1 r2 #2: null when the vitest summary is not the last block (a later tool printed, or failed, after it)', () => {
     expect(DC.failingTestFiles(`${fail1}\n   Start at  10:00:00\n   Duration  2.1s\n`)).toEqual(['lib/__tests__/a.test.ts']);
     expect(DC.failingTestFiles(`${fail1}\nnpm error Lifecycle script \`test\` failed with error:`)).toEqual(['lib/__tests__/a.test.ts']);
@@ -230,7 +266,7 @@ describe('failingTestFiles: the failing test files of a red vitest run, only whe
     // The reviewer's repro: bail in a config this module never read, 4 failing files, one printed.
     const cut = [' FAIL  lib/__tests__/a.test.ts > x', ' Test Files  1 failed | 1 passed (5)', '      Tests  1 failed | 3 passed (4)'].join('\n');
     expect(DC.failingTestFiles(cut)).toBeNull();
-    const skipped = [' FAIL  lib/__tests__/a.test.ts > x', ' Test Files  1 failed | 1 passed | 1 skipped (3)', '      Tests  1 failed (1)'].join('\n');
+    const skipped = [' ❯ lib/__tests__/a.test.ts (1 test | 1 failed) 3ms', ' FAIL  lib/__tests__/a.test.ts > x', ' Test Files  1 failed | 1 passed | 1 skipped (3)', '      Tests  1 failed (1)'].join('\n');
     expect(DC.failingTestFiles(skipped)).toEqual(['lib/__tests__/a.test.ts']);
   });
   it('dp1 r3 #3: a run that shows skipped or todo tests is never counted as ran', () => {

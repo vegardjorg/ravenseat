@@ -312,11 +312,15 @@ function batchLines() {
       (batch.oldestAt ? `, oldest ${PB.ageText(batch.oldestAt)} old` : '') +
       `; base ${healthText}, ${gatePart} (${limits}).`,
     // rf1: a full run that was green only after a rerun of its red test files says so, naming them (that run filed a
-    // finding per file): accepted, never hidden.
+    // finding per file): accepted, never hidden. SEC-M2: a red full run (or a delta proof's red base) whose rerun found
+    // some files flaky names them as well.
     ...(PROOF.flaky?.length
       ? [
-          `FLAKY: the full gate at ${toSha.slice(0, 7)} was green only after a rerun of ${PROOF.flaky.length} red test file(s) on the same commit: ` +
-            `${require('./lib/trackFlaky.js').filesText(PROOF.flaky)}. Counted as green; make them deterministic.`,
+          PROOF.verdict === 'green' && PROOF.proof === 'full'
+            ? `FLAKY: the full gate at ${toSha.slice(0, 7)} was green only after a rerun of ${PROOF.flaky.length} red test file(s) on the same commit: ` +
+              `${require('./lib/trackFlaky.js').filesText(PROOF.flaky)}. Counted as green; make them deterministic.`
+            : `FLAKY: ${PROOF.flaky.length} test file(s) of the full gate at ${String(PROOF.base ?? toSha).slice(0, 7)} were red, then green on a rerun of only the red files: ` +
+              `${require('./lib/trackFlaky.js').filesText(PROOF.flaky)}. Make them deterministic.`,
         ]
       : []),
     // A delta run that exists but does not count says why (no line when there simply is none).

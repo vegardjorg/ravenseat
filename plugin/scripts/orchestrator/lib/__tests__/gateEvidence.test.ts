@@ -346,6 +346,37 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
     expect(full({ exit: 1, failingFiles: files(201) })).not.toHaveProperty('failing_files');
   });
 
+  it('rf1 fix round 1: flaky_files apart from flaky (REV-L2), on a red full entry too, and a delta proof names them (SEC-M2)', () => {
+    const F = 'x/flaky.test.ts';
+    // A green full entry: flaky = the commands, flaky_files = the files; pushProof reads the files.
+    const green = full({ sha: B, flaky: ['npm test'], flakyFiles: [F] });
+    expect(green).toMatchObject({ ok: true, flaky: ['npm test'], flaky_files: [F] });
+    expect(proof([green], gitWith([]))).toMatchObject({ verdict: 'green', proof: 'full', flaky: [F] });
+    // A green entry with only command flakiness (the track's command rerun) names no files.
+    expect(proof([full({ sha: B, flaky: ['npm test'] })], gitWith([]))).not.toHaveProperty('flaky');
+    // A red full entry keeps its flaky files beside its failing ones; quick and delta entries never get any.
+    const red = full({ sha: B, exit: 1, failingFiles: [T], flakyFiles: [F] });
+    expect(red).toMatchObject({ ok: false, failing_files: [T], flaky_files: [F] });
+    expect(red).not.toHaveProperty('flaky');
+    expect(proof([red], gitWith([]))).toMatchObject({ verdict: 'red', failing: [T], flaky: [F] });
+    expect(e({ kind: 'quick', flakyFiles: [F] })).not.toHaveProperty('flaky_files');
+    expect(delta({ flakyFiles: [F] })).not.toHaveProperty('flaky_files');
+    // SEC-M2: a delta proof on a red base whose rerun found F flaky names F.
+    const d = proof([full({ exit: 1, failingFiles: [T], flakyFiles: [F] }), delta()], gitWith([`M\t${T}`]));
+    expect(d).toMatchObject({ verdict: 'green', proof: 'delta', flaky: [F] });
+    expect(proof([full({ exit: 1, failingFiles: [T] }), delta()], gitWith([`M\t${T}`]))).not.toHaveProperty('flaky');
+  });
+
+  it('rf1 SEC-L1: in mode external the flaky files come from the entry the verdict decided on, never an older local one', () => {
+    const F = 'x/flaky.test.ts';
+    const ext = { ...cfg, gateEvidence: { mode: 'external', external: ['CI'] } };
+    const local = full({ sha: B, flaky: ['npm test'], flakyFiles: [F] });
+    const ci = GE.externalEntry({ sha: B, setupHash: S, gates: ['npm test'], checks: [{ name: 'CI', id: 7 }] });
+    const r = proof([local, ci], gitWith([]), ext);
+    expect(r).toMatchObject({ verdict: 'green', proof: 'full' });
+    expect(r).not.toHaveProperty('flaky');
+  });
+
   it('a red base counts when every failing test file of it changed since and the delta run is green (dp1 r1 #8)', () => {
     const git = gitWith([`M\t${T}`, 'M\tREADME.md']);
     const r = proof([full({ exit: 1, failingFiles: [T] }), delta()], git);

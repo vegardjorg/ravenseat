@@ -98,9 +98,16 @@ const ROWS = Object.freeze([
     'Off: a red full run stays red.'),
   // Friction: none; a cap only. 10 by default: more red files than that is rarely flakiness, so the rerun would mostly
   // repeat a real red, and the run says so. Higher: more reruns of big red runs; lower: fewer files ever called flaky.
+  // SEC-M3: a cap above the standard weakens (more red files may pass as flaky-green); the off switch above is the
+  // stricter direction, so it weakens nothing.
   row('gates.flakyRerunMaxFiles', 'load', 'integer', 'Most red test files to rerun',
     'Above this many failing test files a full run is not rerun ("too many red files to call it flaky") and the red ' +
-    'stands. At least 1.'),
+    'stands. At least 1.', {
+      weakens: (v, std) => Number.isInteger(v) && Number.isInteger(std) && v > std,
+      protects: 'A broad red full run (many failing test files, a real break) passing as flaky-green after one rerun.',
+      whyNot: 'Many red files at once is rarely flakiness; a higher cap lets a real break pass if its files happen to pass alone.',
+      changes: 'Full runs with more red test files than the standard cap are rerun file by file and may count as flaky-green.',
+    }),
   // Friction: it stops a fix round, but only one that could never help (the gate's own program is missing on this
   // machine, on the tip and on the base), and replaces it with one owner question. On by default for that reason; the
   // rule is narrow (first program only, never "Cannot find module"), so a code failure still gets its fix round.

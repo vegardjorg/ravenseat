@@ -37,10 +37,15 @@
 //     its output names the files. A file name a command line cannot carry plainly gives no rerun.
 //   - Green (fileOutcome) needs every rerun to exit 0 AND show each file as passed (a `--passWithNoTests` run that
 //     matched nothing exits 0 too), and HEAD on the same commit and the tree clean after it. The run is then green with
-//     `flaky` = the FILES in the gate row and the evidence entry; the push proof accepts it, push-check prints a FLAKY
-//     line naming them, and an evidence run files a finding per file (deduplicated on the file, its count going up).
+//     `flaky` = the commands and `flaky_files` = the FILES in the gate row and the evidence entry; the push proof accepts
+//     it, push-check prints a FLAKY line naming them, and an evidence run files a finding per file (deduplicated on the
+//     file, its count going up), after the tamper checks.
 //   - Red again: red, with every red file named (FR-23: the closing line lists them, "+N more" past ten) and the exact
-//     command for only those files. The tamper checks run after the rerun, so they cover it.
+//     command for only those files. A red rerun counts only when its own output names exactly the files it did not show
+//     as passed. The files that passed this time (a partial rerun) are still flaky_files on the red entry, with their
+//     FLAKY lines and findings, and a later delta proof on that base names them. The tamper checks run after the rerun.
+//   - Only the reporter's own lines count (lib/deltaClass.js reporterLines): a FAIL or check mark line a test printed
+//     in its console output never names a file.
 //   - In a --full run with the switch on, the file rerun replaces the command rerun (which would rerun the whole suite).
 // Friction: none added; it turns a flaky red into green with the files named, and costs the rerun of at most the cap's
 // files (seconds), never the suite. Off: a red full run stays red (and a track's --full run reruns whole commands again).
@@ -228,11 +233,14 @@ function filePlan({ enabled, maxFiles, failed, filesOf, commandFor, startSha, st
   return { runs, files: all, reason: null };
 }
 
-/** The test files a vitest run's output shows as passed (" ✓ path (n tests) 5ms", the check mark or √), once each. Pure. */
+/**
+ * The test files a vitest run's output shows as passed (" ✓ path (n tests) 5ms", the check mark or √), once each. Only
+ * the reporter's own lines count (lib/deltaClass.js reporterLines: a test's console output is left out). Pure.
+ */
 function passedFiles(output) {
   const files = [];
-  for (const line of String(output ?? '').replace(/\u001b\[[0-9;]*m/g, '').split(/\r?\n/)) {
-    const m = /^\s*[✓√]\s+(?:\|[^|]*\|\s+)?(\S+\.test\.[cm]?[jt]sx?)\s/.exec(line);
+  for (const line of DC.reporterLines(output)) {
+    const m = /^\s*[✓√]\s+(?:\|[^|]*\|\s+)?(\S+)\s+\(\d+ tests?\b/.exec(line);
     if (!m) continue;
     const p = m[1].replace(/\\/g, '/').replace(/^\.\//, '');
     if (!files.includes(p)) files.push(p);
@@ -246,8 +254,10 @@ function passedFiles(output) {
  * that matched nothing), and a run that is red while every named file passed is red outside them. Then outcome() above:
  * green only with nothing red, HEAD on `startSha` and a clean tree. `red`: the files still red (every file when the run
  * was red outside them); `accounted`: whether `red` is exact (each file passed or still red, nothing red outside them),
- * so the evidence may record only those as failing.
- * @returns {{ ok: boolean, flaky?: string[], reason: string|null, red: string[], accounted: boolean, stopped: string[] }}
+ * so the evidence may record only those as failing. A red rerun is exact only when its own output names exactly the
+ * files it did not show as passed (REV-M1). `passed`: on a red outcome that is exact, on the same commit with a clean
+ * tree, the files that passed this time (SEC-M2: flaky even though the run stays red); else none.
+ * @returns {{ ok: boolean, flaky?: string[], reason: string|null, red: string[], accounted: boolean, stopped: string[], passed: string[] }}
  */
 function fileOutcome({ runs, results, startSha, after, firstSec = 0, rerunSec = 0 }) {
   const all = [];
@@ -270,13 +280,27 @@ function fileOutcome({ runs, results, startSha, after, firstSec = 0, rerunSec = 
     if (r.status !== 0 && !notShown.length) {
       outside = true;
       notes.push(`\`${run.rerun}\` was red outside the files it was given`);
+    } else if (r.status !== 0) {
+      // REV-M1: a red rerun accounts for its files only when its own output names exactly the ones it did not show
+      // as passed (lib/deltaClass.js failingTestFiles); anything else (a failure it cannot place) leaves all red.
+      const failing = DC.failingTestFiles(r.out);
+      const exact = Array.isArray(failing) && failing.length === notShown.length && failing.every((f) => notShown.includes(f));
+      if (!exact) {
+        outside = true;
+        notes.push(`\`${run.rerun}\` was red, and its output does not account for which files failed`);
+      }
     }
   });
   const stillRed = [...new Set(red)];
   const o = outcome({ first: { failed: all, durationSec: firstSec }, rerun: { failed: stillRed, timedOut: stopped, durationSec: rerunSec }, startSha, after });
   const reason = [o.reason, ...notes].filter(Boolean).join('; ') || null;
-  if (outside) return { ok: false, reason, red: all, accounted: false, stopped };
-  return { ok: o.ok, ...(o.ok ? { flaky: o.flaky } : {}), reason: o.ok ? null : reason, red: stillRed, accounted: !stopped.length, stopped };
+  if (outside) return { ok: false, reason, red: all, accounted: false, stopped, passed: [] };
+  const accounted = !stopped.length;
+  // SEC-M2: a partial rerun (a and b green, c red again) still proves a and b flaky, when the rerun accounted for every
+  // file and stayed on the same commit with a clean tree; `passed` names them so the red entry and the findings carry them.
+  const bound = after?.sha === startSha && after?.clean === true;
+  const passed = !o.ok && accounted && bound ? all.filter((f) => !stillRed.includes(f)) : [];
+  return { ok: o.ok, ...(o.ok ? { flaky: o.flaky } : {}), reason: o.ok ? null : reason, red: stillRed, accounted, stopped, passed };
 }
 
 /** "a, b, c (+N more)": every file up to `max`, then the count of the rest (FR-23: never only the first). */
