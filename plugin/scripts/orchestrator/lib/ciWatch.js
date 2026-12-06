@@ -99,9 +99,32 @@ function ciProofSetup(cfg = {}) {
   };
 }
 
-/** The gh call for the runs of one commit, as the watch makes it (RUN_FIELDS), with headSha so the exact sha is checked. */
-function runListArgs(sha) {
-  return ['run', 'list', '--commit', String(sha), '--json', `${RUN_FIELDS},headSha`, '--limit', '50'];
+/**
+ * The gh call for the runs of one commit, as the watch makes it (RUN_FIELDS), with headSha so the exact sha is checked
+ * and workflowDatabaseId so two workflow files with the same name stay apart (dp5 fix round 1 M3). `repo` (L1,
+ * repoOf): the push remote's repo, so gh never picks another one (a set default, GH_REPO, an upstream remote).
+ */
+function runListArgs(sha, repo = null) {
+  const args = ['run', 'list', '--commit', String(sha), '--json', `${RUN_FIELDS},headSha,workflowDatabaseId`, '--limit', '50'];
+  return repo ? [...args, '--repo', String(repo)] : args;
+}
+
+/** A host, owner or repo name: letters, digits, dot, dash and underscore, never starting with a dash or dot. */
+const REPO_PART = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+
+/**
+ * The repo for gh's --repo ("HOST/OWNER/REPO") from a remote URL: https://host/owner/repo(.git), git@host:owner/repo(.git)
+ * or ssh://git@host(:port)/owner/repo(.git). null for anything else (a local path, more or fewer path parts, a part
+ * that starts with a dash), so a remote that is not plainly a GitHub repo gives no CI proof. Pure.
+ */
+function repoOf(url) {
+  const s = String(url ?? '').trim();
+  const m = /^(?:https?:\/\/(?:[^@/\s]+@)?([^/:\s]+)(?::\d+)?\/|ssh:\/\/(?:[^@/\s]+@)?([^/:\s]+)(?::\d+)?\/|[^@/\s]+@([^/:\s]+):)(\S+?)(?:\.git)?\/?$/.exec(s);
+  if (!m) return null;
+  const host = m[1] ?? m[2] ?? m[3];
+  const parts = m[4].split('/');
+  if (parts.length !== 2 || ![host, ...parts].every((p) => REPO_PART.test(p))) return null;
+  return `${host}/${parts[0]}/${parts[1]}`;
 }
 
 /**
@@ -255,6 +278,7 @@ module.exports = {
   setupProblems,
   ciProofSetup,
   runListArgs,
+  repoOf,
   ghProblem,
   parseRuns,
   summarize,

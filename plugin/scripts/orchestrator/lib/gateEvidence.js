@@ -87,9 +87,11 @@
 //
 // DP-5, the CI proof (ciProof, setting push.ciProof, OFF by default; turning it on needs the owner's confirmation):
 // when neither a full run on T nor a delta proof holds, the push check and the push guard accept T when every workflow
-// in push.ciProofWorkflows has its newest run on exactly T completed with conclusion success, read with one
-// `gh run list --commit T` (the CI watch's call, lib/ciWatch.js runListArgs) through a runner the caller passes. No gh,
-// not logged in, a pending run, another sha, skipped or neutral: no proof, and `ciWhy` says why in one line. It never
+// in push.ciProofWorkflows has, per workflow file and per event (push or pull_request only), its newest run on exactly T
+// completed with conclusion success (ciCheck), read with one `gh run list --commit T --repo <push remote's repo>` (the
+// CI watch's call, lib/ciWatch.js runListArgs) through a runner the caller passes. A red local full or delta run on T
+// stops it first. No gh, not logged in, a remote that is not plainly a GitHub repo, a pending run, another sha, skipped
+// or neutral: no proof, and `ciWhy` says why in one line. It never
 // waits for CI, so it fits a commit CI already ran on a remote branch (a PR branch), not a fresh local commit. Words:
 // "CI GREEN at T (CI), a run that already finished on exactly this commit". Friction: none added (it removes a local
 // full run where CI already proved the tip); one gh call per push-check and per guarded base push while it is on and
@@ -322,11 +324,10 @@ function externalNames(cfg) {
  * Does the GitHub runs list (`gh run list --commit <sha> --json databaseId,name,workflowName,status,conclusion,headSha`)
  * show every listed check green on exactly `sha`? A run counts for a name when its workflowName or name equals it and
  * its headSha equals the full sha. The newest run of a name (the highest databaseId) decides, and it must be completed
- * with conclusion success (skipped and neutral are not a test run). An empty list counts nothing. `workflowOnly` (DP-5,
- * the CI proof): only workflowName counts, since a run's name can come from a workflow's run-name (a commit title). Pure.
+ * with conclusion success (skipped and neutral are not a test run). An empty list counts nothing. Pure.
  * @returns {{ ok: boolean, reason: string, checks: { name: string, id: number }[] }}
  */
-function externalCheck(runs, { sha, names, workflowOnly = false }) {
+function externalCheck(runs, { sha, names }) {
   const want = commandList(names);
   if (!want.length)
     return { ok: false, reason: 'gateEvidence.external is empty, so no external check counts; the full gate runs here', checks: [] };
@@ -336,7 +337,7 @@ function externalCheck(runs, { sha, names, workflowOnly = false }) {
   );
   const checks = [];
   for (const name of want) {
-    const mine = list.filter((r) => r.workflowName === name || (!workflowOnly && r.name === name));
+    const mine = list.filter((r) => r.workflowName === name || r.name === name);
     if (!mine.length) return { ok: false, reason: `no run of ${name} on ${sha.slice(0, 12)}`, checks: [] };
     const newest = mine.reduce((a, b) => (Number(b.databaseId) > Number(a.databaseId) ? b : a));
     if (newest.status !== 'completed')
@@ -668,28 +669,83 @@ function deltaCheck(entries, { sha, cfg, git }) {
 /** dp1 item 15: the one text for a docs-only change since a green full run (pushProof, and gates --delta's line). */
 const docsOnlyText = (base) => `full GREEN at ${String(base).slice(0, 7)}, only docs since (no tests to run)`;
 
+/** DP-5 (fix round 1 L2): the events whose runs make the CI proof; a run started by hand, a schedule or a dispatch never does. */
+const CI_EVENTS = new Set(['push', 'pull_request']);
+
+/**
+ * DP-5: do the runs (`gh run list --json`, lib/ciWatch.js runListArgs) show every workflow in `names` green on exactly
+ * `sha`? Only runs on that full sha from a push or pull_request event count (L2), matched by workflowName only (a run's
+ * name can come from a workflow's run-name, which may hold a commit title). They are grouped by workflow file
+ * (workflowDatabaseId: two files may share a name, M3) and event (a newer pull_request run must not hide a red push
+ * run); the newest run (highest databaseId) of EVERY group must be completed with conclusion success. Skipped,
+ * neutral, pending, a failure, no run or a run without a workflow id is no proof. Pure.
+ * @returns {{ ok: boolean, reason: string, checks: { name: string, id: number }[] }}
+ */
+function ciCheck(runs, { sha, names }) {
+  const want = commandList(names);
+  if (!want.length) return { ok: false, reason: 'push.ciProofWorkflows is empty, so no CI run counts', checks: [] };
+  if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/i.test(sha)) return { ok: false, reason: 'no full commit sha to ask about', checks: [] };
+  const at = sha.slice(0, 12);
+  const list = (Array.isArray(runs) ? runs : []).filter(
+    (r) => isObject(r) && String(r.headSha ?? '').toLowerCase() === sha.toLowerCase() && CI_EVENTS.has(r.event),
+  );
+  const checks = [];
+  for (const name of want) {
+    const mine = list.filter((r) => r.workflowName === name);
+    if (!mine.length) return { ok: false, reason: `no push or pull_request run of ${name} on ${at}`, checks: [] };
+    const newest = new Map();
+    for (const r of mine) {
+      const id = Number(r.workflowDatabaseId);
+      if (!Number.isSafeInteger(id) || id <= 0) return { ok: false, reason: `a run of ${name} on ${at} has no workflow id`, checks: [] };
+      const key = `${id}:${r.event}`;
+      const had = newest.get(key);
+      if (!had || Number(r.databaseId) > Number(had.databaseId)) newest.set(key, r);
+    }
+    for (const r of newest.values()) {
+      if (r.status !== 'completed') return { ok: false, reason: `${name} on ${at} is not done (${r.status})`, checks: [] };
+      if (r.conclusion !== 'success') return { ok: false, reason: `${name} on ${at} is ${r.conclusion || 'without a result'}`, checks: [] };
+      checks.push({ name, id: Number(r.databaseId) || 0 });
+    }
+  }
+  return { ok: true, reason: `${want.join(', ')} green on ${at}`, checks };
+}
+
 /**
  * DP-5, the CI proof (push.ciProof, off by default): did every workflow in push.ciProofWorkflows finish green on
- * exactly `sha`? One `gh run list` through `gh` (args => { missing, code, out, timedOut }, cli/ghRun.mjs's answer), the
- * CI watch's call with headSha (lib/ciWatch.js runListArgs), judged by externalCheck with workflow names only: the
- * newest run of each must be completed with conclusion success (skipped, neutral, pending, a failure or no run is no
- * proof). Never waits. null when the setting is off. Never throws.
+ * exactly `sha`? First (fix round 1 M2): a red local full or delta run on the tip (clean, by the orchestrator or from
+ * before writers existed, under any gate setup) stops it, so CI never overrides tests that failed here. Then one
+ * `gh run list` on the push remote's repo (L1: `git remote get-url <remote>`, lib/ciWatch.js repoOf; a remote it cannot
+ * read is no proof) through `gh` (args => { missing, code, out, timedOut }, cli/ghRun.mjs's answer), judged by ciCheck.
+ * Never waits. null when the setting is off. Never throws.
  * @returns {null | { ok: true, names: string[], checks: { name: string, id: number }[] } | { ok: false, why: string }}
  */
-function ciProof({ sha, cfg, gh }) {
+function ciProof({ entries = [], sha, cfg, gh, git = null }) {
   const CW = require('./ciWatch.js');
   const s = CW.ciProofSetup(cfg);
   if (!s.enabled) return null;
   if (!s.workflows.length) return { ok: false, why: 'push.ciProofWorkflows is empty, so no CI run counts' };
+  const red = [...(entries ?? [])]
+    .reverse()
+    .find((e) => isObject(e) && e.sha === sha && e.clean === true && ['full', 'delta'].includes(e.kind) && e.ok !== true && trusted(e));
+  if (red) return { ok: false, why: `a local ${red.kind} run on ${String(sha).slice(0, 7)} is red, so a green CI run does not stand in for it` };
+  const remote = typeof cfg?.remote === 'string' && cfg.remote ? cfg.remote : 'origin';
+  let url = null;
+  try {
+    url = typeof git === 'function' ? git(['remote', 'get-url', remote]) : null;
+  } catch {
+    url = null;
+  }
+  const repo = CW.repoOf(url);
+  if (!repo) return { ok: false, why: `cannot tell the GitHub repo of ${remote} from its URL, so gh is not asked` };
   let r = null;
   try {
-    r = gh(CW.runListArgs(sha));
+    r = gh(CW.runListArgs(sha, repo));
   } catch {
     r = { code: null };
   }
   const problem = CW.ghProblem(r);
   if (problem) return { ok: false, why: problem };
-  const c = externalCheck(CW.parseRuns(r.out), { sha, names: s.workflows, workflowOnly: true });
+  const c = ciCheck(CW.parseRuns(r.out), { sha, names: s.workflows });
   return c.ok ? { ok: true, names: s.workflows, checks: c.checks } : { ok: false, why: c.reason };
 }
 
@@ -714,7 +770,7 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
     const d = git && deltaProofOn(cfg) ? deltaCheck(entries, { sha, cfg, git }) : null;
     if (!d?.ok) {
       const none = { verdict: 'missing', proof: null, text: null, why: d?.why ?? null, ciWhy: null, ...(d ? { deltaBase: d.ready ?? null } : {}) };
-      const ci = typeof gh === 'function' ? ciProof({ sha, cfg, gh }) : null;
+      const ci = typeof gh === 'function' ? ciProof({ entries, sha, cfg, gh, git }) : null;
       if (!ci) return none;
       if (!ci.ok) return { ...none, ciWhy: ci.why };
       return {
@@ -948,5 +1004,6 @@ module.exports = {
   deltaCheck,
   pushProof,
   ciProof,
+  ciCheck,
   tamperReason,
 };

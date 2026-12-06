@@ -15,6 +15,15 @@
 
 const { row, BASIC, offWeakens, onWeakens, rankWeakens } = require('./rowKit.js');
 
+/** The workflow names of a list, trimmed, empty ones left out, as a sorted set (lib/ciWatch.js ciProofSetup reads them so). */
+const workflowSet = (v) => [...new Set((Array.isArray(v) ? v : []).filter((w) => typeof w === 'string' && w.trim()).map((w) => w.trim()))].sort();
+
+/** dp5 fix round 1 M1: a non-empty workflow list that is not the same set as `ref` weakens (an empty one never does). */
+function workflowListChanges(v, ref) {
+  const now = workflowSet(v);
+  return now.length > 0 && JSON.stringify(now) !== JSON.stringify(workflowSet(ref));
+}
+
 /** The rows of this area, in the order they are shown. */
 const ROWS = Object.freeze([
   // ---- 8. Merge and push ----
@@ -204,9 +213,16 @@ const ROWS = Object.freeze([
       whyNot: 'The CI workflow decides what was tested, and it can run less than gates.full; a green CI is only as good as it.',
       changes: 'A tip CI already ran green on is READY without a local full gate run. Doctor will report it.',
     }),
+  // dp5 fix round 1 M1: the list decides what the CI proof means (a lint-only workflow would make it always green), so
+  // any change to a non-empty list needs the confirmation too, and a track never makes it; emptying it does not.
   row('push.ciProofWorkflows', 'push', 'list', 'Workflows that make the CI proof',
-    'The GitHub workflow names (as in the Actions tab) whose newest run must be completed and successful on exactly the ' +
-    'tip. Skipped, neutral or pending runs do not count. Empty = no CI proof.'),
+    'The GitHub workflow names (as in the Actions tab) whose newest push and pull_request runs must be completed and ' +
+    'successful on exactly the tip. Skipped, neutral or pending runs do not count. Empty = no CI proof.', {
+      weakens: workflowListChanges,
+      protects: 'What the CI proof stands for: only the workflows you named can stand in for the local full gate.',
+      whyNot: 'A workflow that runs less than gates.full (lint only, docs) would make every tip READY without its tests.',
+      changes: 'These workflows, and only these, decide whether CI proves a tip. Doctor will report it.',
+    }),
   row('migrations.folder', 'push', 'text', 'Migrations folder',
     'The folder with numbered migrations. Empty turns the whole migration flow off.', BASIC),
   row('migrations.filePattern', 'push', 'text', 'Migration file pattern',

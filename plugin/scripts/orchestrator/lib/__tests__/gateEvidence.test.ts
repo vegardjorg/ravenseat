@@ -373,30 +373,37 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
   const cfg = { gates: { quick: ['npm run lint'], full: ['npm test'] }, push: { ciProof: true, ciProofWorkflows: ['CI'] } };
   const S = GE.setupHash(cfg.gates);
   const run = (x: Record<string, unknown> = {}) =>
-    ({ databaseId: 7, name: 'CI', workflowName: 'CI', status: 'completed', conclusion: 'success', headSha: B, ...x });
+    ({ databaseId: 7, name: 'CI', workflowName: 'CI', workflowDatabaseId: 100, event: 'push', status: 'completed', conclusion: 'success', headSha: B, ...x });
+  const lint = (x: Record<string, unknown> = {}) => run({ databaseId: 8, workflowName: 'Lint', name: 'Lint', workflowDatabaseId: 200, ...x });
   let calls: string[][] = [];
   const ghWith = (runs: unknown, r: Record<string, unknown> = {}) => (args: string[]) => {
     calls.push(args);
     return { code: 0, out: typeof runs === 'string' ? runs : JSON.stringify(runs), missing: false, timedOut: false, ...r };
   };
-  const proof = (entries: unknown[], gh: unknown, c: object = cfg) => {
+  /** git that only knows the push remote's URL (fix round 1 L1: gh is pointed at that repo). */
+  const remoteGit = (url: string | null = 'https://github.com/acme/app.git') => (args: string[]) =>
+    args[0] === 'remote' && args[1] === 'get-url' && args[2] === 'origin' ? url : null;
+  const proof = (entries: unknown[], gh: unknown, c: object = cfg, git: unknown = remoteGit()) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-evidence-'));
     temporary.push(dir);
     fs.writeFileSync(GE.storeFile(dir), JSON.stringify({ version: 1, entries }));
     calls = [];
-    return GE.pushProof({ folder: dir, sha: B, cfg: c, git: null, gh } as never);
+    return GE.pushProof({ folder: dir, sha: B, cfg: c, git, gh } as never);
   };
 
   it('green with the words when every configured workflow finished green on exactly the tip, read with the watch\'s gh call', () => {
-    const r = proof([], ghWith([run(), run({ databaseId: 8, workflowName: 'Lint', name: 'Lint' })]));
-    expect(r).toMatchObject({ verdict: 'green', proof: 'ci', why: null, ciWhy: null });
+    const r = proof([], ghWith([run(), lint()]));
+    expect(r).toMatchObject({ verdict: 'green', proof: 'ci', ciWhy: null });
     expect(r.text).toBe(`CI GREEN at ${B.slice(0, 7)} (CI), a run that already finished on exactly this commit`);
-    // The CI watch's call (lib/ciWatch.js RUN_FIELDS) with headSha added, once, and never a wait.
-    expect(calls).toEqual([['run', 'list', '--commit', B, '--json', 'databaseId,name,workflowName,status,conclusion,url,attempt,event,headSha', '--limit', '50']]);
+    // The CI watch's call (lib/ciWatch.js RUN_FIELDS) with headSha and the workflow id added, on the push remote's repo,
+    // once, and never a wait.
+    expect(calls).toEqual([
+      ['run', 'list', '--commit', B, '--json', 'databaseId,name,workflowName,status,conclusion,url,attempt,event,headSha,workflowDatabaseId', '--limit', '50', '--repo', 'github.com/acme/app'],
+    ]);
     // Two workflows: both must be green.
     const two = { ...cfg, push: { ciProof: true, ciProofWorkflows: ['CI', 'Lint'] } };
-    expect(proof([], ghWith([run(), run({ databaseId: 8, workflowName: 'Lint', name: 'Lint' })]), two)).toMatchObject({ verdict: 'green', proof: 'ci' });
-    expect(proof([], ghWith([run()]), two)).toMatchObject({ verdict: 'missing', ciWhy: expect.stringMatching(/no run of Lint/) });
+    expect(proof([], ghWith([run(), lint()]), two)).toMatchObject({ verdict: 'green', proof: 'ci' });
+    expect(proof([], ghWith([run()]), two)).toMatchObject({ verdict: 'missing', ciWhy: expect.stringMatching(/no push or pull_request run of Lint/) });
   });
 
   it('off by default, and without a gh runner: gh is never asked and nothing is said', () => {
@@ -415,16 +422,16 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
       expect(r.proof).toBeNull();
       return r.ciWhy;
     };
-    expect(why(ghWith([]))).toMatch(/no run of CI on bbbbbbbbbbbb/);
+    expect(why(ghWith([]))).toMatch(/no push or pull_request run of CI on bbbbbbbbbbbb/);
     expect(why(ghWith([run({ status: 'in_progress', conclusion: '' })]))).toMatch(/not done \(in_progress\)/);
-    expect(why(ghWith([run({ headSha: A })]))).toMatch(/no run of CI/);
+    expect(why(ghWith([run({ headSha: A })]))).toMatch(/no push or pull_request run of CI/);
     for (const c of ['skipped', 'neutral', 'failure', 'cancelled', ''])
       expect(why(ghWith([run({ conclusion: c })])), c).toMatch(new RegExp(`CI on bbbbbbbbbbbb is ${c || 'without a result'}`));
     // The newest run decides: a red rerun after a green one is red.
     expect(why(ghWith([run(), run({ databaseId: 9, conclusion: 'failure' })]))).toMatch(/is failure/);
     // A run of another workflow whose run name (a run-name can hold a commit title) equals the configured name: not it.
-    expect(why(ghWith([run({ workflowName: 'Deploy', name: 'CI' })]))).toMatch(/no run of CI/);
-    expect(why(ghWith('not json'))).toMatch(/no run of CI/);
+    expect(why(ghWith([run({ workflowName: 'Deploy', name: 'CI' })]))).toMatch(/no push or pull_request run of CI/);
+    expect(why(ghWith('not json'))).toMatch(/no push or pull_request run of CI/);
     expect(why(ghWith([], { missing: true, code: null }))).toMatch(/gh \(the GitHub CLI\) was not found/);
     expect(why(ghWith([], { code: 4 }))).toMatch(/gh is not logged in/);
     expect(why(ghWith([], { code: 1 }))).toMatch(/gh run list failed \(exit 1\)/);
@@ -432,6 +439,64 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
     expect(why(() => { throw new Error('boom'); })).toMatch(/gh run list failed/);
     expect(why(ghWith([run()]), { ...cfg, push: { ciProof: true, ciProofWorkflows: [] } })).toMatch(/push\.ciProofWorkflows is empty/);
     expect(calls).toEqual([]);
+  });
+
+  it('fix round 1 M3 and L2: each workflow file and event decides on its own; only push and pull_request runs count', () => {
+    const why = (runs: unknown[]) => {
+      const r = proof([], ghWith(runs));
+      expect(r.verdict).toBe('missing');
+      return r.ciWhy;
+    };
+    // A second workflow file also named CI (another workflow id) with a red run: not hidden by a green one.
+    expect(why([run(), run({ databaseId: 3, workflowDatabaseId: 101, conclusion: 'failure' })])).toMatch(/CI on bbbbbbbbbbbb is failure/);
+    // A newer green pull_request run does not hide a red push run of the same workflow.
+    expect(why([run({ conclusion: 'failure' }), run({ databaseId: 9, event: 'pull_request' })])).toMatch(/is failure/);
+    // Only push and pull_request: a green run started by hand is no proof, and a red one there is not counted either.
+    expect(why([run({ event: 'workflow_dispatch' })])).toMatch(/no push or pull_request run of CI/);
+    expect(proof([], ghWith([run(), run({ databaseId: 9, event: 'schedule', conclusion: 'failure' })]))).toMatchObject({ verdict: 'green', proof: 'ci' });
+    // Both files green, both events green: proof, and every run counted is named.
+    const both = proof([], ghWith([run(), run({ databaseId: 3, workflowDatabaseId: 101 }), run({ databaseId: 9, event: 'pull_request' })]));
+    expect(both).toMatchObject({ verdict: 'green', proof: 'ci' });
+    expect(both.checks.map((c: { id: number }) => c.id).sort()).toEqual([3, 7, 9]);
+    // A run without a workflow id cannot be grouped: no proof.
+    expect(why([run({ workflowDatabaseId: undefined })])).toMatch(/no workflow id/);
+  });
+
+  it('fix round 1 L1: gh asks the push remote\'s GitHub repo; a remote it cannot read is no proof', () => {
+    const repo = (url: string | null) => {
+      const r = proof([], ghWith([run()]), cfg, remoteGit(url));
+      return r.proof === 'ci' ? calls[0][calls[0].indexOf('--repo') + 1] : r.ciWhy;
+    };
+    expect(repo('https://github.com/acme/app.git')).toBe('github.com/acme/app');
+    expect(repo('https://github.com/acme/app')).toBe('github.com/acme/app');
+    expect(repo('git@github.com:acme/app.git')).toBe('github.com/acme/app');
+    expect(repo('ssh://git@github.com/acme/app.git')).toBe('github.com/acme/app');
+    expect(repo('https://user@ghe.example.com/team/app.git')).toBe('ghe.example.com/team/app');
+    for (const bad of [null, '', '/srv/git/app.git', 'https://github.com/acme', `https://github.com/${'-'}x/app`, 'https://github.com/acme/app/extra'])
+      expect(repo(bad), String(bad)).toMatch(/cannot tell the GitHub repo of origin/);
+    expect(calls).toEqual([]);
+    // Another remote name in the config is the one read.
+    const r = proof([], ghWith([run()]), { ...cfg, remote: 'up' }, (a: string[]) => (a[2] === 'up' ? 'git@github.com:o/n.git' : null));
+    expect(r.proof).toBe('ci');
+    expect(calls[0].slice(-2)).toEqual(['--repo', 'github.com/o/n']);
+    // No git runner at all: no repo, no proof.
+    expect(proof([], ghWith([run()]), cfg, null).ciWhy).toMatch(/cannot tell the GitHub repo/);
+  });
+
+  it('fix round 1 M2: a red local run on the tip (delta, or full under another setup) stops the CI proof before gh is asked', () => {
+    const delta = (x: Record<string, unknown> = {}) =>
+      e({ kind: 'delta', sha: B, base: A, gates: cfg.gates.quick, setupHash: S, testsSeen: 3, cleanAfter: true, ...x });
+    let r = proof([delta({ exit: 1 })], ghWith([run()]));
+    expect(r).toMatchObject({ verdict: 'missing', proof: null });
+    expect(r.ciWhy).toMatch(/a local delta run on bbbbbbb is red/);
+    expect(calls).toEqual([]);
+    r = proof([e({ kind: 'full', sha: B, gates: ['npm test'], setupHash: GE.setupHash({ full: ['old'] }), exit: 1 })], ghWith([run()]));
+    expect(r.ciWhy).toMatch(/a local full run on bbbbbbb is red/);
+    expect(calls).toEqual([]);
+    // A red run on another commit, a red quick run, or a red entry another writer made: CI is asked as before.
+    expect(proof([delta({ sha: A, exit: 1 })], ghWith([run()]))).toMatchObject({ proof: 'ci' });
+    expect(proof([e({ sha: B, exit: 1 })], ghWith([run()]))).toMatchObject({ proof: 'ci' });
+    expect(proof([{ ...delta({ exit: 1 }), writer: 'track' }], ghWith([run()]))).toMatchObject({ proof: 'ci' });
   });
 
   it('the local evidence decides first: a full run on the tip (green or red) wins and gh is not asked; gates off stays off', () => {
@@ -454,5 +519,19 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
     expect(SV.needsConfirm(on, true, { now: false, standard: false })).toBe(true);
     expect(on.protects && on.whyNot && on.changes).toBeTruthy();
     expect(R.REQUIRES['push.ciProofWorkflows']).toEqual(['push.ciProof']);
+  });
+
+  it('fix round 1 M1: any change to a non-empty workflow list needs the confirmation; emptying it does not', () => {
+    const names = R.rowFor('push.ciProofWorkflows');
+    expect(typeof names.weakens).toBe('function');
+    const confirm = (value: unknown, now: unknown) => SV.needsConfirm(names, value, { now, standard: [] });
+    expect(confirm(['CI'], [])).toBe(true);
+    expect(confirm(['Lint'], ['CI'])).toBe(true);
+    expect(confirm(['CI'], ['CI', 'Lint'])).toBe(true);
+    expect(confirm(['CI', 'Lint'], ['CI'])).toBe(true);
+    expect(confirm([], ['CI'])).toBe(false);
+    expect(confirm(['CI'], ['CI'])).toBe(false);
+    expect(confirm([' CI '], ['CI'])).toBe(false);
+    expect(names.protects && names.whyNot && names.changes).toBeTruthy();
   });
 });
