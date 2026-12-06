@@ -91,6 +91,21 @@ describe('the store', () => {
   });
 });
 
+describe('the evidence lock a parent gate run holds (GN-1)', () => {
+  it('counts only for the same store: another store, the old plain "held", nothing or no store take the lock', () => {
+    const mine = path.join(os.tmpdir(), 'rs-gn1', 'one', GE.FILE_NAME);
+    const other = path.join(os.tmpdir(), 'rs-gn1', 'two', GE.FILE_NAME);
+    const token = GE.lockToken(mine);
+    expect(token).toMatch(/^held:[0-9a-f]{16}$/);
+    expect(token).not.toContain('rs-gn1'); // the scrubbed gate environment does not name the store
+    expect(GE.lockHeldByParent({ QUEUE_EVIDENCE_LOCK: token }, mine)).toBe(true);
+    expect(GE.lockHeldByParent({ QUEUE_EVIDENCE_LOCK: token }, other)).toBe(false);
+    expect(GE.lockHeldByParent({ QUEUE_EVIDENCE_LOCK: 'held' }, mine)).toBe(false);
+    expect(GE.lockHeldByParent({}, mine)).toBe(false);
+    expect(GE.lockHeldByParent({ QUEUE_EVIDENCE_LOCK: token }, null)).toBe(false);
+  });
+});
+
 describe('tamperReason', () => {
   it('hits the store and --evidence/--cwd on the gate runner only', () => {
     expect(GE.tamperReason('cat scripts/.queue/gate-evidence.json')).toMatch(/only by the orchestrator/);

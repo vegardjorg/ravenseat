@@ -13,17 +13,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { expectUserThingsIntact, snapshot, userMess } from './lab';
 import { project, SCRIPTS, tmp } from './project';
+import * as GE from '../../lib/gateEvidence';
 
 type P = ReturnType<typeof project>;
 type Run = { code: number | null; out: string };
 
 /** The commands as separate processes, all started before any of them ends. */
-function together(p: P, runs: string[][]): Promise<Run[]> {
+function together(p: P, runs: string[][], env: NodeJS.ProcessEnv = p.env): Promise<Run[]> {
   return Promise.all(
     runs.map(
       (args) =>
         new Promise<Run>((resolve) => {
-          const c = spawn(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), ...args], { cwd: p.repo, env: p.env });
+          const c = spawn(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), ...args], { cwd: p.repo, env });
           let out = '';
           c.stdout.on('data', (d) => (out += d));
           c.stderr.on('data', (d) => (out += d));
@@ -68,6 +69,22 @@ describe('RT-03: two sessions on the same queue', () => {
     for (const r of runs) expect(r.code, all).toBe(0);
     expect(p.taskOf('A')?.status).toBe('review');
     expect(p.taskOf('B')?.status).toBe('review');
+  }, 240_000);
+
+  // GN-1: inside an outer gate run (a project whose tests run ravenseat, as Ravenseat's own full gate does) the receives
+  // inherit the outer run's QUEUE_EVIDENCE_LOCK. A plain "held" made both skip this store's lock, so the full gate went red
+  // here while the file alone was green. The value of the outer run belongs to its own store, never to this one.
+  it('two tracks received at the same moment inside an outer gate run of another project: still both green', async () => {
+    for (const inherited of ['held', GE.lockToken(path.join(tmp('rt03-outer-'), GE.FILE_NAME))]) {
+      const p = project({ gates: [slowGate()] });
+      const scratchA = p.localDelivers('A');
+      const scratchB = p.localDelivers('B');
+      const env = { ...p.env, QUEUE_EVIDENCE_LOCK: inherited };
+      const runs = await together(p, [['receive', 'A', '--scratchpad', scratchA], ['receive', 'B', '--scratchpad', scratchB]], env);
+      const all = runs.map((r) => r.out).join('\n----\n');
+      expect(all, inherited).not.toMatch(/TAMPERED|left no evidence/);
+      for (const r of runs) expect(r.code, all).toBe(0);
+    }
   }, 240_000);
 
   it('both sessions receive and merge the same delivered track: merged once, done once, the user\'s work intact', async () => {
