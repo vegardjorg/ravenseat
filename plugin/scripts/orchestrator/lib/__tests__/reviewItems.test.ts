@@ -188,6 +188,13 @@ describe('the done refusal', () => {
     for (const x of o.review_items) x.status = 'closed';
     expect(R.refusalLines(o)).toBeNull();
   });
+  // fb2 item 4: the guide's list of ways to close an item names --done too (it listed only --commit as "fixed").
+  it('the orchestration guide lists --done next to --commit', () => {
+    const fs = require('node:fs'); // eslint-disable-line @typescript-eslint/no-require-imports
+    const path = require('node:path'); // eslint-disable-line @typescript-eslint/no-require-imports
+    const doc = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'docs', 'orchestration.md'), 'utf8');
+    expect(doc).toContain('ravenseat review-item <id> reviewer#1:M3 --done "<what>"');
+  });
 
   it('the stop is on by default, off with reviewItems.stop false, and off in lite mode', () => {
     expect(R.stopOn({})).toBe(true);

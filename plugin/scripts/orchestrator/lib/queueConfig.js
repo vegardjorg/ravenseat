@@ -400,7 +400,7 @@ const STANDARD = Object.freeze({
   wiring: { stop: true },
   // The reviewers' findings as items on the task (lib/reviewItems.js): merge and `resume --reason fix` record each
   // finding of a FINDINGS line as `<reviewer>#<round>:<code>`, and done (set done, the done step of merge) refuses while
-  // one is open (`ravenseat review-item <task> <item> --commit|--task|--batch|--reject`). stop false = done passes and
+  // one is open (`ravenseat review-item <task> <item> --commit|--done|--task|--batch|--reject`). stop false = done passes and
   // says so. Lite turns it off unless the file sets it, since a first try should not meet a new hard stop.
   // deltaClose (IN-10 #41): a review after a fix round with H=0 and M=0 closes that reviewer's earlier H and M items as
   // "fixed <tip>"; false leaves them for review-item --commit.
