@@ -88,7 +88,8 @@
 // DP-5, the CI proof (ciProof, setting push.ciProof, OFF by default; turning it on needs the owner's confirmation):
 // when neither a full run on T nor a delta proof holds, the push check and the push guard accept T when every workflow
 // in push.ciProofWorkflows has, per workflow file and per event (push or pull_request only), its newest run on exactly T
-// completed with conclusion success (ciCheck), read with one `gh run list --commit T --repo <push remote's repo>` (the
+// completed with conclusion success, and at least one push run (ciCheck; dp5b L3: a pull_request run tested T merged
+// into a target branch gh does not name, so it never proves T, but a red one still stops it), read with one `gh run list --commit T --repo <push remote's repo>` (the
 // CI watch's call, lib/ciWatch.js runListArgs) through a runner the caller passes. A red local full or delta run on T
 // stops it first. No gh, not logged in, a remote that is not plainly a GitHub repo, a pending run, another sha, skipped
 // or neutral: no proof, and `ciWhy` says why in one line. It never
@@ -669,7 +670,10 @@ function deltaCheck(entries, { sha, cfg, git }) {
 /** dp1 item 15: the one text for a docs-only change since a green full run (pushProof, and gates --delta's line). */
 const docsOnlyText = (base) => `full GREEN at ${String(base).slice(0, 7)}, only docs since (no tests to run)`;
 
-/** DP-5 (fix round 1 L2): the events whose runs make the CI proof; a run started by hand, a schedule or a dispatch never does. */
+/**
+ * DP-5 (fix round 1 L2): the events whose runs the CI proof reads; a run started by hand, a schedule or a dispatch never
+ * counts. Only push proves the tip (dp5b L3, ciCheck); pull_request can only stop it.
+ */
 const CI_EVENTS = new Set(['push', 'pull_request']);
 
 /**
@@ -678,7 +682,11 @@ const CI_EVENTS = new Set(['push', 'pull_request']);
  * name can come from a workflow's run-name, which may hold a commit title). They are grouped by workflow file
  * (workflowDatabaseId: two files may share a name, M3) and event (a newer pull_request run must not hide a red push
  * run); the newest run (highest databaseId) of EVERY group must be completed with conclusion success. Skipped,
- * neutral, pending, a failure, no run or a run without a workflow id is no proof. Pure.
+ * neutral, pending, a failure, no run or a run without a workflow id is no proof. dp5b (re-review L3): a pull_request
+ * run tested `sha` merged into the PR's target branch, and gh run list does not say which branch that is (it may not
+ * be the base), so it never proves `sha`: every name needs a green push run, and only push runs are in `checks`. A red
+ * or pending pull_request run still stops the proof (it may target the base). Friction: a workflow that runs only on
+ * pull_request for the branch gives no CI proof any more; the local full gate still does. Pure.
  * @returns {{ ok: boolean, reason: string, checks: { name: string, id: number }[] }}
  */
 function ciCheck(runs, { sha, names }) {
@@ -692,7 +700,7 @@ function ciCheck(runs, { sha, names }) {
   const checks = [];
   for (const name of want) {
     const mine = list.filter((r) => r.workflowName === name);
-    if (!mine.length) return { ok: false, reason: `no push or pull_request run of ${name} on ${at}`, checks: [] };
+    if (!mine.length) return { ok: false, reason: `no push run of ${name} on ${at}`, checks: [] };
     const newest = new Map();
     for (const r of mine) {
       const id = Number(r.workflowDatabaseId);
@@ -701,11 +709,19 @@ function ciCheck(runs, { sha, names }) {
       const had = newest.get(key);
       if (!had || Number(r.databaseId) > Number(had.databaseId)) newest.set(key, r);
     }
+    const pushed = [];
     for (const r of newest.values()) {
       if (r.status !== 'completed') return { ok: false, reason: `${name} on ${at} is not done (${r.status})`, checks: [] };
       if (r.conclusion !== 'success') return { ok: false, reason: `${name} on ${at} is ${r.conclusion || 'without a result'}`, checks: [] };
-      checks.push({ name, id: Number(r.databaseId) || 0 });
+      if (r.event === 'push') pushed.push({ name, id: Number(r.databaseId) || 0 });
     }
+    if (!pushed.length) {
+      // Only pull_request runs: name the PR's head branch when it is a plain branch name (gh's text, kept to one line).
+      const head = mine.map((r) => r.headBranch).find((b) => typeof b === 'string' && /^[\w./-]{1,100}$/.test(b));
+      const from = head ? ` (from ${head})` : '';
+      return { ok: false, reason: `no push run of ${name} on ${at}: a pull_request run${from} never counts, since gh does not say which branch it targets`, checks: [] };
+    }
+    checks.push(...pushed);
   }
   return { ok: true, reason: `${want.join(', ')} green on ${at}`, checks };
 }
@@ -745,7 +761,11 @@ function ciProof({ entries = [], sha, cfg, gh, git = null }) {
   }
   const problem = CW.ghProblem(r);
   if (problem) return { ok: false, why: problem };
-  const c = ciCheck(CW.parseRuns(r.out), { sha, names: s.workflows });
+  const runs = CW.parseRuns(r.out);
+  // dp5b L1: a full page may have cut off an older red run of a required workflow, so it proves nothing.
+  if (runs.length >= CW.RUN_LIMIT)
+    return { ok: false, why: `gh returned ${runs.length} runs for ${String(sha).slice(0, 7)}, the limit (${CW.RUN_LIMIT}), so an older red run may be missing` };
+  const c = ciCheck(runs, { sha, names: s.workflows });
   return c.ok ? { ok: true, names: s.workflows, checks: c.checks } : { ok: false, why: c.reason };
 }
 

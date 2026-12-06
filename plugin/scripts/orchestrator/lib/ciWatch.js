@@ -34,6 +34,13 @@ const DEFAULTS = Object.freeze({ mode: 'off', intervalSec: 60, timeoutMin: 90 })
 const MODES = ['off', 'github'];
 /** Minutes without any run for the commit before the watch gives up (no CI for this push). */
 const NO_RUNS_MIN = 10;
+/**
+ * dp5b (re-review L1): the most runs one `gh run list` for a commit returns (gh pages for it). 50 could cut off an older
+ * red run of a required workflow on a commit with many runs (several workflows, events and reruns); 200 is four times
+ * that at the cost of up to two more API pages in the one call. A list of exactly this many may still be cut off, so
+ * the CI proof (lib/gateEvidence.js ciProof) gives no proof then. Friction: none added (no wait, no new setting).
+ */
+const RUN_LIMIT = 200;
 /** The log tail kept per red run. */
 const LOG_BYTES = 8000;
 const LOG_LINES = 60;
@@ -103,9 +110,12 @@ function ciProofSetup(cfg = {}) {
  * The gh call for the runs of one commit, as the watch makes it (RUN_FIELDS), with headSha so the exact sha is checked
  * and workflowDatabaseId so two workflow files with the same name stay apart (dp5 fix round 1 M3). `repo` (L1,
  * repoOf): the push remote's repo, so gh never picks another one (a set default, GH_REPO, an upstream remote).
+ * headBranch (dp5b L3) names a pull_request run's head branch in the CI proof's reason; gh run list has no field for a
+ * PR's target branch, so the proof never counts a pull_request run.
  */
 function runListArgs(sha, repo = null) {
-  const args = ['run', 'list', '--commit', String(sha), '--json', `${RUN_FIELDS},headSha,workflowDatabaseId`, '--limit', '50'];
+  const fields = `${RUN_FIELDS},headSha,workflowDatabaseId,headBranch`;
+  const args = ['run', 'list', '--commit', String(sha), '--json', fields, '--limit', String(RUN_LIMIT)];
   return repo ? [...args, '--repo', String(repo)] : args;
 }
 
@@ -273,6 +283,7 @@ function report({ sha, branch, verdict, items, total }) {
 module.exports = {
   DEFAULTS,
   NO_RUNS_MIN,
+  RUN_LIMIT,
   RUN_FIELDS,
   ciWatchSetup,
   setupProblems,
