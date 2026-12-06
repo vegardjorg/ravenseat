@@ -71,8 +71,10 @@ beforeAll(async () => {
       };
     return { ok: true, status: 200, json: async () => ({}) };
   };
-  for (const f of ['a11y.js', '../lib/queueGraph.js', 'graph.js', 'plan.js', 'performance.js', '../lib/queueUpdate.js', 'board/'])
+  for (const f of ['a11y.js', '../lib/queueGraph.js', 'graph.js', 'plan.js', 'performance.js', '../lib/queueUpdate.js'])
     (0, eval)(clientSource(f));
+  // The board scripts run in strict mode: expose the block's drawing function for the state tests.
+  (0, eval)(`${clientSource('board/')}\nwindow.__efficiencySectionOf = efficiencySectionOf;`);
   await flush();
   (document.getElementById('show-statistics') as HTMLButtonElement).click();
   await flush();
@@ -117,13 +119,13 @@ describe('the Efficiency block on the board', () => {
   it('says loading, error and empty in words', () => {
     const w = window as any;
     const text = (e: HTMLElement) => (e.querySelector('[role="status"]') as HTMLElement).textContent;
-    const loading = w.efficiencySectionOf(null, null);
+    const loading = w.__efficiencySectionOf(null, null);
     expect(text(loading)).toBe('Fetching the efficiency figures …');
     expect(loading.querySelector('[aria-busy="true"]')).toBeTruthy();
-    expect(text(w.efficiencySectionOf(null, 'HTTP 500'))).toBe('Could not build the efficiency figures: HTTP 500');
-    expect(text(w.efficiencySectionOf({ sections: { efficiency: { error: 'boom' } } }))).toBe('Could not build the efficiency figures: boom.');
-    expect(text(w.efficiencySectionOf({ sections: null }))).toBe('Could not build the efficiency figures (see the board server log).');
+    expect(text(w.__efficiencySectionOf(null, 'HTTP 500'))).toBe('Could not build the efficiency figures: HTTP 500');
+    expect(text(w.__efficiencySectionOf({ sections: { efficiency: { error: 'boom' } } }))).toBe('Could not build the efficiency figures: boom.');
+    expect(text(w.__efficiencySectionOf({ sections: null }))).toBe('Could not build the efficiency figures (see the board server log).');
     const empty = SX.sections({ queue: { ...queue, tasks: [] }, rows: [], statistics: stat }).efficiency;
-    expect(text(w.efficiencySectionOf({ sections: { efficiency: empty } }))).toBe('No task accepted and no cost measured in the last 28 days yet.');
+    expect(text(w.__efficiencySectionOf({ sections: { efficiency: empty } }))).toBe('No task accepted and no cost measured in the last 28 days yet.');
   });
 });
