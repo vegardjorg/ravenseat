@@ -211,6 +211,17 @@ describe('fileOutcome', () => {
     expect(TF.fileOutcome({ runs, results: [{ status: 0, out: pass }], startSha: SHA, after: { sha: OTHER, clean: true } })).toMatchObject({ ok: false });
     expect(TF.fileOutcome({ runs, results: [{ status: 0, out: pass }], startSha: SHA, after: { sha: SHA, clean: false } })).toMatchObject({ ok: false });
   });
+  it('rf1-L1: an unbound rerun (a clean archive copy) is never flaky-green and accounts for nothing, with its reason', () => {
+    const unbound = { sha: null, clean: undefined, unbound: 'an archive clean copy has no git, so the rerun cannot be bound to the commit' };
+    const green = TF.fileOutcome({ runs, results: [{ status: 0, out: pass }], startSha: SHA, after: unbound });
+    expect(green).toMatchObject({ ok: false, accounted: false, passed: [] });
+    expect(green.reason).toBe(unbound.unbound);
+    // Even a sha and a clean flag beside `unbound` do not bind it.
+    const half = ' ✓ lib/a.test.ts (2 tests) 5ms\n ❯ lib/b.test.ts (1 test | 1 failed) 4ms\n FAIL  lib/b.test.ts > x\n Test Files  1 failed | 1 passed (2)\n';
+    const red = TF.fileOutcome({ runs, results: [{ status: 1, out: half }], startSha: SHA, after: { ...unbound, sha: SHA, clean: true } });
+    expect(red).toMatchObject({ ok: false, accounted: false, passed: [] });
+    expect(red.reason).toContain('an archive clean copy has no git');
+  });
   it('red again names every red file; exit 0 without the files is red; red outside the files is red', () => {
     const half = ' ✓ lib/a.test.ts (2 tests) 5ms\n ❯ lib/b.test.ts (1 test | 1 failed) 4ms\n FAIL  lib/b.test.ts > x\n Test Files  1 failed | 1 passed (2)\n';
     const r = TF.fileOutcome({ runs, results: [{ status: 1, out: half }], startSha: SHA, after });

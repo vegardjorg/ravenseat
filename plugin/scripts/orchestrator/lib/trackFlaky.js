@@ -100,7 +100,7 @@ function rerunPlan({ enabled, mainTree, failed, startSha, startClean, timedOut =
 
 /**
  * The outcome of the rerun. `first`: the first run's red commands and duration; `rerun`: the commands still red on the
- * rerun (`failed`), those of them the time budget stopped (`timedOut`) and its duration; `after`: HEAD and the cleanliness after the rerun. Green only when nothing is red any more AND
+ * rerun (`failed`), those of them the time budget stopped (`timedOut`) and its duration; `after`: HEAD and the cleanliness after the rerun (`after.unbound`: why it cannot be read at all). Green only when nothing is red any more AND
  * HEAD is still `startSha` AND the tree is clean. Uses lib/baseHealth.js flakyResult for the verdict.
  * @returns {{ ok: boolean, flaky?: string[], durationSec: number, reason: string|null }}
  */
@@ -117,6 +117,8 @@ function outcome({ first, rerun, startSha, after }) {
     ]
       .filter(Boolean)
       .join('; ');
+  // rf1-L1: `after.unbound` (a clean archive copy, no git to read) says why the rerun cannot be bound to the commit.
+  else if (after?.unbound) reason = String(after.unbound);
   else if (!after?.sha || after.sha !== startSha) reason = 'the commit moved during the rerun, so the rerun proves nothing about it';
   else if (after.clean !== true) reason = 'the rerun left uncommitted tracked changes, so it is not bound to the commit';
   const r = BH.flakyResult({
@@ -297,8 +299,13 @@ function fileOutcome({ runs, results, startSha, after, firstSec = 0, rerunSec = 
   // Fix round 2: a rerun proves which files are still red only when it stayed bound to the commit (HEAD the same, the
   // tree clean). One that moved HEAD or dirtied the tree accounts for nothing, so the caller keeps every first-run file
   // as failing (else a later --delta changing only the file red again would prove files that never passed bound).
-  const bound = after?.sha === startSha && after?.clean === true;
-  if (stillRed.length && !bound) notes.push('the rerun moved HEAD or left uncommitted tracked changes, so it proves nothing about which files are red');
+  const bound = !after?.unbound && after?.sha === startSha && after?.clean === true;
+  if (stillRed.length && !bound)
+    notes.push(
+      after?.unbound
+        ? `${after.unbound}, so it proves nothing about which files are red`
+        : 'the rerun moved HEAD or left uncommitted tracked changes, so it proves nothing about which files are red',
+    );
   const reason = [o.reason, ...notes].filter(Boolean).join('; ') || null;
   if (outside) return { ok: false, reason, red: all, accounted: false, stopped, passed: [] };
   const accounted = !stopped.length && bound;

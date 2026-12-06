@@ -298,4 +298,34 @@ describe('the file rerun of a red full run (gates.mjs --full)', () => {
     expect(entry).not.toHaveProperty('flaky_files');
     expect(p.findings()).toEqual([]);
   }, 120_000);
+
+  it('rf1-L1: in a clean worktree copy, a rerun that dirties a tracked file in the copy accounts for nothing', () => {
+    // Before the fix a clean run forced `after.clean = true` and read the main checkout's HEAD, so c's write inside the
+    // copy went unseen and the evidence kept only c as failing.
+    const p = project({ [A]: 'flaky', [B]: 'flaky', [C]: 'reddirty' });
+    const r = p.gatesRun('--clean');
+    expect(r.out).toContain('CLEAN COPY:');
+    expect(r.code).toBe(1);
+    expect(p.calls()).toEqual(['run', `run ${A} ${B} ${C}`]);
+    expect(r.out).not.toContain('FLAKY:');
+    const entry = p.evidence().at(-1);
+    expect(entry).toMatchObject({ kind: 'full', ok: false, failing_files: [A, B, C] });
+    expect(entry).not.toHaveProperty('flaky_files');
+    expect(p.findings()).toEqual([]);
+  }, 120_000);
+
+  it('rf1-L1: in a clean archive copy (no git) the rerun is unbound: no flaky-green, every first-run file stays failing', () => {
+    const p = project({ [A]: 'flaky', [B]: 'red' }, { clean: { copy: 'archive' } });
+    const r = p.gatesRun('--clean');
+    expect(r.out).toContain('git archive');
+    expect(r.code).toBe(1);
+    expect(p.calls()).toEqual(['run', `run ${A} ${B}`]);
+    expect(r.out).toContain('Not flaky:');
+    expect(r.out).toContain('an archive clean copy has no git');
+    expect(r.out).not.toContain('FLAKY:');
+    const entry = p.evidence().at(-1);
+    expect(entry).toMatchObject({ kind: 'full', ok: false, failing_files: [A, B] });
+    expect(entry).not.toHaveProperty('flaky_files');
+    expect(p.findings()).toEqual([]);
+  }, 120_000);
 });
