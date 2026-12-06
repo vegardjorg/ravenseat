@@ -395,15 +395,15 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
     const r = proof([], ghWith([run(), lint()]));
     expect(r).toMatchObject({ verdict: 'green', proof: 'ci', ciWhy: null });
     expect(r.text).toBe(`CI GREEN at ${B.slice(0, 7)} (CI), a run that already finished on exactly this commit`);
-    // The CI watch's call (lib/ciWatch.js RUN_FIELDS) with headSha and the workflow id added, on the push remote's repo,
-    // once, and never a wait.
+    // The CI watch's call (lib/ciWatch.js RUN_FIELDS) with headSha, the workflow id and the head branch added, on the
+    // push remote's repo, once, and never a wait.
     expect(calls).toEqual([
-      ['run', 'list', '--commit', B, '--json', 'databaseId,name,workflowName,status,conclusion,url,attempt,event,headSha,workflowDatabaseId', '--limit', '200', '--repo', 'github.com/acme/app'],
+      ['run', 'list', '--commit', B, '--json', 'databaseId,name,workflowName,status,conclusion,url,attempt,event,headSha,workflowDatabaseId,headBranch', '--limit', '200', '--repo', 'github.com/acme/app'],
     ]);
     // Two workflows: both must be green.
     const two = { ...cfg, push: { ciProof: true, ciProofWorkflows: ['CI', 'Lint'] } };
     expect(proof([], ghWith([run(), lint()]), two)).toMatchObject({ verdict: 'green', proof: 'ci' });
-    expect(proof([], ghWith([run()]), two)).toMatchObject({ verdict: 'missing', ciWhy: expect.stringMatching(/no push or pull_request run of Lint/) });
+    expect(proof([], ghWith([run()]), two)).toMatchObject({ verdict: 'missing', ciWhy: expect.stringMatching(/no push run of Lint/) });
   });
 
   it('off by default, and without a gh runner: gh is never asked and nothing is said', () => {
@@ -422,16 +422,16 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
       expect(r.proof).toBeNull();
       return r.ciWhy;
     };
-    expect(why(ghWith([]))).toMatch(/no push or pull_request run of CI on bbbbbbbbbbbb/);
+    expect(why(ghWith([]))).toMatch(/no push run of CI on bbbbbbbbbbbb/);
     expect(why(ghWith([run({ status: 'in_progress', conclusion: '' })]))).toMatch(/not done \(in_progress\)/);
-    expect(why(ghWith([run({ headSha: A })]))).toMatch(/no push or pull_request run of CI/);
+    expect(why(ghWith([run({ headSha: A })]))).toMatch(/no push run of CI/);
     for (const c of ['skipped', 'neutral', 'failure', 'cancelled', ''])
       expect(why(ghWith([run({ conclusion: c })])), c).toMatch(new RegExp(`CI on bbbbbbbbbbbb is ${c || 'without a result'}`));
     // The newest run decides: a red rerun after a green one is red.
     expect(why(ghWith([run(), run({ databaseId: 9, conclusion: 'failure' })]))).toMatch(/is failure/);
     // A run of another workflow whose run name (a run-name can hold a commit title) equals the configured name: not it.
-    expect(why(ghWith([run({ workflowName: 'Deploy', name: 'CI' })]))).toMatch(/no push or pull_request run of CI/);
-    expect(why(ghWith('not json'))).toMatch(/no push or pull_request run of CI/);
+    expect(why(ghWith([run({ workflowName: 'Deploy', name: 'CI' })]))).toMatch(/no push run of CI/);
+    expect(why(ghWith('not json'))).toMatch(/no push run of CI/);
     expect(why(ghWith([], { missing: true, code: null }))).toMatch(/gh \(the GitHub CLI\) was not found/);
     expect(why(ghWith([], { code: 4 }))).toMatch(/gh is not logged in/);
     expect(why(ghWith([], { code: 1 }))).toMatch(/gh run list failed \(exit 1\)/);
@@ -452,14 +452,35 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
     // A newer green pull_request run does not hide a red push run of the same workflow.
     expect(why([run({ conclusion: 'failure' }), run({ databaseId: 9, event: 'pull_request' })])).toMatch(/is failure/);
     // Only push and pull_request: a green run started by hand is no proof, and a red one there is not counted either.
-    expect(why([run({ event: 'workflow_dispatch' })])).toMatch(/no push or pull_request run of CI/);
+    expect(why([run({ event: 'workflow_dispatch' })])).toMatch(/no push run of CI/);
     expect(proof([], ghWith([run(), run({ databaseId: 9, event: 'schedule', conclusion: 'failure' })]))).toMatchObject({ verdict: 'green', proof: 'ci' });
-    // Both files green, both events green: proof, and every run counted is named.
+    // Both files green, both events green: proof, and every push run counted is named (dp5b L3: a pull_request run is
+    // never counted, so it is not named).
     const both = proof([], ghWith([run(), run({ databaseId: 3, workflowDatabaseId: 101 }), run({ databaseId: 9, event: 'pull_request' })]));
     expect(both).toMatchObject({ verdict: 'green', proof: 'ci' });
-    expect(both.checks.map((c: { id: number }) => c.id).sort()).toEqual([3, 7, 9]);
+    expect(both.checks.map((c: { id: number }) => c.id).sort()).toEqual([3, 7]);
     // A run without a workflow id cannot be grouped: no proof.
     expect(why([run({ workflowDatabaseId: undefined })])).toMatch(/no workflow id/);
+  });
+
+  it('dp5b L3: a pull_request run never proves the tip (gh cannot tell its target branch); a red or pending one still stops it', () => {
+    const why = (runs: unknown[]) => {
+      const r = proof([], ghWith(runs));
+      expect(r).toMatchObject({ verdict: 'missing', proof: null });
+      return r.ciWhy;
+    };
+    const pr = (x: Record<string, unknown> = {}) => run({ databaseId: 9, event: 'pull_request', headBranch: 'feature', ...x });
+    // Only a green pull_request run: it tested the tip merged into a branch gh does not name, so no proof, and the line
+    // says why (with the PR's head branch).
+    expect(why([pr()])).toBe(
+      'no push run of CI on bbbbbbbbbbbb: a pull_request run (from feature) never counts, since gh does not say which branch it targets',
+    );
+    expect(why([pr({ headBranch: undefined })])).toMatch(/^no push run of CI on bbbbbbbbbbbb: a pull_request run never counts/);
+    // A green push run proves it; a green pull_request run beside it changes nothing.
+    expect(proof([], ghWith([run({ headBranch: 'feature' }), pr()]))).toMatchObject({ verdict: 'green', proof: 'ci' });
+    // A red or pending pull_request run beside a green push run still stops the proof (it may target the base).
+    expect(why([run(), pr({ conclusion: 'failure' })])).toMatch(/CI on bbbbbbbbbbbb is failure/);
+    expect(why([run(), pr({ status: 'queued', conclusion: '' })])).toMatch(/not done \(queued\)/);
   });
 
   it('dp5b L1: gh may return at most the run limit; exactly the limit back is no proof (an older red run may be cut off)', () => {

@@ -110,9 +110,12 @@ function ciProofSetup(cfg = {}) {
  * The gh call for the runs of one commit, as the watch makes it (RUN_FIELDS), with headSha so the exact sha is checked
  * and workflowDatabaseId so two workflow files with the same name stay apart (dp5 fix round 1 M3). `repo` (L1,
  * repoOf): the push remote's repo, so gh never picks another one (a set default, GH_REPO, an upstream remote).
+ * headBranch (dp5b L3) names a pull_request run's head branch in the CI proof's reason; gh run list has no field for a
+ * PR's target branch, so the proof never counts a pull_request run.
  */
 function runListArgs(sha, repo = null) {
-  const args = ['run', 'list', '--commit', String(sha), '--json', `${RUN_FIELDS},headSha,workflowDatabaseId`, '--limit', String(RUN_LIMIT)];
+  const fields = `${RUN_FIELDS},headSha,workflowDatabaseId,headBranch`;
+  const args = ['run', 'list', '--commit', String(sha), '--json', fields, '--limit', String(RUN_LIMIT)];
   return repo ? [...args, '--repo', String(repo)] : args;
 }
 
