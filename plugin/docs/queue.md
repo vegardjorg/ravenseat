@@ -1235,6 +1235,24 @@ base push also needs to stand alone in its line or follow only git's reading com
 denied as a branch push when the tag's commit is already on the remote base branch. Both are denied in `dontAsk` and
 `bypassPermissions`.
 
+With `push.ciProof` (off by default; turning it on needs `--i-understand`), a green CI run can stand in for the local
+full gate. When the tip has no local full gate run and no delta proof, push-check and the push guard (through the same
+push-check function) ask GitHub once with `gh run list --commit <tip> --repo <host/owner/repo>`, the repo read from
+the URL of the push remote (a remote that is not plainly `host/owner/repo` gives no proof). Only `push` and
+`pull_request` runs count. For every workflow in `push.ciProofWorkflows`, matched by workflow name, the newest run of
+each workflow file with that name and of each of those two events on exactly that commit must be completed with
+conclusion `success`. Then push-check says `full gate by CI proof: CI GREEN at <tip> (<workflows>)` and the push is
+READY without a local full run. A pending, skipped, neutral or failed run, a run for another commit, no run, or `gh`
+missing or not logged in gives no proof, and push-check prints one `CI proof: not counted (...)` line with the reason;
+the verdict is then the same as with the setting off. A red local full or delta run on the tip (under any gate setup)
+stops the CI proof before GitHub is asked: CI never overrides a test that failed here. Changing a non-empty
+`push.ciProofWorkflows` needs `--i-understand` too, since the list decides what the proof means; emptying it does not.
+push-check never waits for CI, so the proof fits a commit CI has already run on, such as
+the tip of a pull request branch you pushed, not a fresh local commit: push the branch, let CI finish, then push the
+base. Pushing the base first and waiting for CI afterwards (the CI watch) is the other way round, and leaves the remote
+base red until CI is done if the run fails. Name only workflows that run at least what `gates.full` runs: the proof is
+only as good as the workflow. In the push guard the call has a 4 second limit; a slow `gh` is no proof, so the push asks.
+
 The ordinary commands never ask: `merge` without an override, `receive`, `settings set` without `--i-understand`,
 `resolve` without `--by owner`, and a push in `threshold` mode. If you told the orchestrator in chat to use the flag,
 you still get the dialog: that second step is the proof that it was you. The board is not affected, it runs the CLI
@@ -1521,6 +1539,7 @@ opt-in checks. The main switch is `agentGuard.enabled`.
 | `merge.partialStop` | `true` | `merge` stops when the last `receive` was a PARTIAL delivery; `merge --allow-partial` goes past it once (logged as `partial-overridden`). `false` = the merge goes on with one WARNING line (logged the same way) and the task stays in review until a finished delivery. Turning it off is a weakened guard | Advanced |
 | `wiring.stop` | `true` (`false` in Lite mode) | Each `WIRE <file> \| <what>` line in a track's report becomes an open item on the task (`receive`), and `set <id> done` and the done step of `merge` refuse while one is open, with one line per item and the commands that close it (`ravenseat wiring <id> <item> --commit <sha>` or `--reject "<reason>"`). `false` = done passes with open items and says `WIRING STOP OFF`; the items stay open. Turning it off is a weakened guard | Advanced |
 | `push.ciWatch`, `push.ciWatchIntervalSec`, `push.ciWatchTimeoutMin` | `"off"`, `60`, `90` | The optional CI watch after a batch push: `"github"` (needs `gh`) makes push-check print `ravenseat push-check --watch-ci <sha>` for the orchestrator to start in the background. A failed check gives one fix task `CI-<sha7>` and a red base (exit 9), an infrastructure failure an owner question `ci-<sha7>-infra` and no freeze, a timeout exit 10. Local gates stay the rule (see orchestration.md, Batch push) | Advanced |
+| `push.ciProof`, `push.ciProofWorkflows` | `false`, `[]` | The CI proof (DP-5): `true` (needs `--i-understand`; doctor reports it) lets push-check and the push guard accept a tip with no local full gate run (and no delta proof) when every workflow named in `push.ciProofWorkflows` (the workflow name as in the Actions tab) has, per workflow file and per event (`push` and `pull_request` only), its newest run on exactly that commit completed with conclusion `success`. One `gh run list --commit <sha> --repo <the push remote's repo>` (the CI watch's call), never a wait: a pending, skipped, neutral or failed run, another sha, no run, a remote that is not plainly a GitHub repo, `gh` missing or not logged in is no proof, and push-check says why in one line. A red local full or delta run on the tip stops it. Changing a non-empty `push.ciProofWorkflows` also needs `--i-understand`. It fits a commit CI already ran on a pushed branch (a PR branch), not a fresh local commit. `false` = only a local full gate or delta proof counts; an empty list = no CI proof | Advanced |
 | `migrations.folder` | `null` | Optional numbered migrations: the folder (`null` turns block numbering and migration push off) | Basic |
 | `migrations.filePattern`, `migrations.blockSize` | `^(\d+)_.*\.sql$`, `10` | The pattern whose first group is the migration number, and how many numbers a task reserves | Advanced |
 | `migrations.pushCommand`, `migrations.environmentFile`, `migrations.allowedEnvironment` | `null`, `null`, `[]` | `merge` runs the push command after merging (skip with `--without-migr-push`), but only when the environment file names an allowed environment | Advanced |

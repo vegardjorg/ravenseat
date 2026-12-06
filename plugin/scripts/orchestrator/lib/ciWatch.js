@@ -20,6 +20,9 @@
 // patterns of lib/secretScan.js (through lib/askBundle.js redact), and it goes only into a report file in the data
 // folder. The task's mission and the question name that file and never hold the log itself.
 //
+// DP-5 reuses the run list call (runListArgs, ciProofSetup, ghProblem) for the CI proof before a push
+// (lib/gateEvidence.js pushProof, push.ciProof): one read of runs that already finished, never a wait.
+//
 // Pure, no I/O. Tested in lib/__tests__/ciWatch.test.ts; the loop in __tests__/queueCiWatch.test.ts.
 // =============================================================
 'use strict';
@@ -80,6 +83,61 @@ function setupProblems(push) {
   for (const k of ['ciWatchIntervalSec', 'ciWatchTimeoutMin'])
     if (push[k] !== undefined && !(typeof push[k] === 'number' && push[k] > 0)) out.push(`push.${k} must be a number > 0`);
   return out;
+}
+
+/**
+ * DP-5, the CI proof (push.ciProof, off by default; lib/gateEvidence.js pushProof reads it): may a green CI run on
+ * exactly the tip stand in for the local full gate, and which workflows must have one. Names trimmed, empty ones left out.
+ * @returns {{ enabled: boolean, workflows: string[] }}
+ */
+function ciProofSetup(cfg = {}) {
+  const own = isObject(cfg?.push) ? cfg.push : {};
+  const list = Array.isArray(own.ciProofWorkflows) ? own.ciProofWorkflows : [];
+  return {
+    enabled: own.ciProof === true,
+    workflows: list.filter((w) => typeof w === 'string' && w.trim()).map((w) => w.trim()),
+  };
+}
+
+/**
+ * The gh call for the runs of one commit, as the watch makes it (RUN_FIELDS), with headSha so the exact sha is checked
+ * and workflowDatabaseId so two workflow files with the same name stay apart (dp5 fix round 1 M3). `repo` (L1,
+ * repoOf): the push remote's repo, so gh never picks another one (a set default, GH_REPO, an upstream remote).
+ */
+function runListArgs(sha, repo = null) {
+  const args = ['run', 'list', '--commit', String(sha), '--json', `${RUN_FIELDS},headSha,workflowDatabaseId`, '--limit', '50'];
+  return repo ? [...args, '--repo', String(repo)] : args;
+}
+
+/** A host, owner or repo name: letters, digits, dot, dash and underscore, never starting with a dash or dot. */
+const REPO_PART = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+
+/**
+ * The repo for gh's --repo ("HOST/OWNER/REPO") from a remote URL: https://host/owner/repo(.git), git@host:owner/repo(.git)
+ * or ssh://git@host(:port)/owner/repo(.git). null for anything else (a local path, more or fewer path parts, a part
+ * that starts with a dash), so a remote that is not plainly a GitHub repo gives no CI proof. Pure.
+ */
+function repoOf(url) {
+  const s = String(url ?? '').trim();
+  const m = /^(?:https?:\/\/(?:[^@/\s]+@)?([^/:\s]+)(?::\d+)?\/|ssh:\/\/(?:[^@/\s]+@)?([^/:\s]+)(?::\d+)?\/|[^@/\s]+@([^/:\s]+):)(\S+?)(?:\.git)?\/?$/.exec(s);
+  if (!m) return null;
+  const host = m[1] ?? m[2] ?? m[3];
+  const parts = m[4].split('/');
+  if (parts.length !== 2 || ![host, ...parts].every((p) => REPO_PART.test(p))) return null;
+  return `${host}/${parts[0]}/${parts[1]}`;
+}
+
+/**
+ * Why a gh answer ({ missing, code, out, timedOut }, cli/ghRun.mjs) cannot be read, or null when it can. gh exits 4
+ * when it needs a login.
+ */
+function ghProblem(r) {
+  if (!isObject(r)) return 'gh run list failed (no answer)';
+  if (r.missing) return 'gh (the GitHub CLI) was not found';
+  if (r.timedOut) return 'gh run list did not answer in time';
+  if (r.code === 4) return 'gh is not logged in (gh auth login)';
+  if (r.code !== 0) return `gh run list failed (exit ${r.code ?? '?'})`;
+  return null;
 }
 
 /** The runs from `gh run list --json`, as a list (anything else: none). */
@@ -218,6 +276,10 @@ module.exports = {
   RUN_FIELDS,
   ciWatchSetup,
   setupProblems,
+  ciProofSetup,
+  runListArgs,
+  repoOf,
+  ghProblem,
   parseRuns,
   summarize,
   classify,

@@ -10,7 +10,9 @@
 // It also prints the batch status (lib/pushBatch.js, config().push): merged tasks and commits not pushed, the oldest
 // unpushed work, the base health of the tip (base-health.json, the base gate), the full gate on the tip (the gate
 // evidence store, lib/gateEvidence.js: a green, clean `ravenseat gates --full` run in the main checkout on exactly that commit,
-// or DP-1's delta proof, pushProof: full green on an ancestor, only tests and docs since, `ravenseat gates --delta` green on the tip)
+// or DP-1's delta proof, pushProof: full green on an ancestor, only tests and docs since, `ravenseat gates --delta` green on the tip,
+// or DP-5's CI proof with push.ciProof on: every workflow in push.ciProofWorkflows already finished green on exactly the tip,
+// read with one `gh run list`, never waited for; QUEUE_CI_GH replaces gh in the tests, as for --watch-ci)
 // and a verdict line: READY, NOT YET (n of minTasks), BLOCKED (base red, no green full gate on the tip while gates.full
 // is set up, external commits, or the remote is ahead), LARGE (over warnTasks: push recommended)
 // or NOTHING. In push mode "threshold" the orchestrator may push on READY or LARGE by itself, never on BLOCKED; in mode
@@ -127,7 +129,8 @@ const health = BH.verdict(BH.readState(path.join(dataFolder(), 'base-health.json
 // The full gate on exactly the tip, from the trusted gate evidence (lib/gateEvidence.js: the orchestrator's own runs,
 // never a track's rows in the time log). 'off' when gates.full has no commands. DP-1: or the delta proof (pushProof:
 // a green full run on an ancestor, only tests and docs since by git's own diff, and a green delta run on the tip).
-const PROOF = GE.pushProof({ folder: dataFolder(), sha: toSha, cfg: K, git });
+// DP-5: or a green CI run on exactly the tip (push.ciProof, off by default): one gh call, never a wait.
+const PROOF = GE.pushProof({ folder: dataFolder(), sha: toSha, cfg: K, git, gh: await ciGh() });
 const fullGate = PROOF.verdict;
 const blocked = PB.blockedTexts({ external: plan.externalOnes.length, behind: back, from: FROM, to: TO, mode: SETUP.mode });
 // dp1 r1 #9: when only the delta run is missing, BLOCKED names `gates --delta` (PROOF.deltaBase).
@@ -136,6 +139,21 @@ const verdict = PB.batchVerdict({ batch, setup: SETUP, health, fullGate, blocked
 const missingControls = require('./lib/controls.js').missing(K, K.root);
 // Dismissed for this project (`ravenseat controls dismiss`) while nothing new is missing: the fact stays as a quiet line.
 const controlsDismissed = require('./lib/controls.js').covers(require('./lib/controls.js').readDismissal(dataFolder()), missingControls);
+
+/**
+ * DP-5: the gh runner for the CI proof, only while push.ciProof is on (else null: GitHub is never asked). The real gh
+ * through cli/ghRun.mjs (20 s limit), or the QUEUE_CI_GH test module, as for the CI watch and gates.mjs.
+ */
+async function ciGh() {
+  if (!CW.ciProofSetup(K).enabled) return null;
+  if (process.env.QUEUE_CI_GH) {
+    const { pathToFileURL } = await import('node:url');
+    const mod = await import(pathToFileURL(path.resolve(process.env.QUEUE_CI_GH)).href);
+    return (args) => mod.default(args);
+  }
+  const { ghSpawn } = await import('./cli/ghRun.mjs');
+  return (args) => ghSpawn(args, { cwd: K.root });
+}
 
 const summary = (s) => String(s).slice(0, 8);
 const fileText = (files, max = 6) =>
@@ -182,6 +200,8 @@ if (AS_JSON) {
           ...(PROOF.proof === 'delta' ? { delta_base: PROOF.base, delta_tests: PROOF.tests, proof_text: PROOF.text } : {}),
           ...(PROOF.why ? { delta_not_proven: PROOF.why } : {}),
           ...(PROOF.deltaBase ? { delta_ready_base: PROOF.deltaBase } : {}),
+          ...(PROOF.proof === 'ci' ? { proof_text: PROOF.text, ci_runs: PROOF.checks } : {}),
+          ...(PROOF.ciWhy ? { ci_not_proven: PROOF.ciWhy } : {}),
           verdict: verdict.verdict,
           reason: verdict.reason,
         },
@@ -276,8 +296,11 @@ function textReport() {
 function batchLines() {
   const healthText = { green: 'GREEN', red: 'RED', unknown: 'not checked at this tip' }[health];
   const gateText = { green: 'GREEN', red: 'RED', missing: 'not run on this tip', off: 'not set up' }[fullGate];
-  // DP-1: a delta proof says what was proven, never just GREEN.
-  const gatePart = PROOF.proof === 'delta' ? `full gate by delta proof: ${PROOF.text}` : `full gate ${gateText} at ${summary(toSha)}`;
+  // DP-1: a delta proof says what was proven, never just GREEN. DP-5: so does a CI proof.
+  const gatePart =
+    PROOF.proof === 'delta' ? `full gate by delta proof: ${PROOF.text}`
+    : PROOF.proof === 'ci' ? `full gate by CI proof: ${PROOF.text}`
+    : `full gate ${gateText} at ${summary(toSha)}`;
   const limits =
     `mode ${SETUP.mode}, minTasks ${SETUP.minTasks}, warnTasks ${SETUP.warnTasks}` +
     (SETUP.maxAgeHours != null ? `, maxAgeHours ${SETUP.maxAgeHours}` : '');
@@ -287,6 +310,13 @@ function batchLines() {
       `; base ${healthText}, ${gatePart} (${limits}).`,
     // A delta run that exists but does not count says why (no line when there simply is none).
     ...(PROOF.why && !/^no (delta run|quick gates)/.test(PROOF.why) ? [`Delta proof: not counted (${PROOF.why}).`] : []),
+    // DP-5: the CI proof reads runs that already finished and never waits, so it fits a commit CI already ran on a
+    // pushed branch (a PR branch); on a fresh local commit it says so here.
+    ...(PROOF.proof === 'ci'
+      ? [`CI proof: CI already finished green on ${summary(toSha)} (push.ciProof); push-check never waits for CI.`]
+      : PROOF.ciWhy
+        ? [`CI proof: not counted (${PROOF.ciWhy}). It only counts runs that already finished on exactly ${summary(toSha)}, such as on a pushed PR branch; push-check never waits for CI.`]
+        : []),
     `Verdict: ${PB.verdictWord(verdict.verdict)} (${verdict.reason}).`,
     ...(missingControls.length && K.push?.controlsWarning !== false && !require('./lib/guidance.js').readQuiet(dataFolder())
       ? [

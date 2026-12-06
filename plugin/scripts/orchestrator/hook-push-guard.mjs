@@ -36,6 +36,10 @@
 // tip is BLOCKED or the guard cannot read one. tipState reads it through push-check's own functions on push-check's
 // inputs; a first push (no remote branch) and an empty batch give no question. Two git calls more than the batch
 // question, three or more in push mode threshold (the commits outside the queue).
+// DP-5 (push.ciProof, off by default): a tip with no local full gate or delta proof may be proven by CI, through the
+// same pushProof push-check reads: one `gh run list` with a 4 s limit, only for such a push and only while the setting
+// is on. The one network call in this hook; a gh that is missing, logged out or slow is no proof, so the push asks
+// (the main session) or is denied (an agent) exactly as without the setting.
 //
 // The secret precheck (config().secretScan, lib/secretScan.js): the same plain push of baseBranch by the orchestrator
 // scans the added lines of `<remote>/<baseBranch>..<baseBranch>` (gitleaks when on PATH, else built-in patterns) and
@@ -130,6 +134,31 @@ function read(stdin) {
   }
 }
 
+/**
+ * DP-5: the gh runner for the CI proof (push.ciProof, off by default), made before stdin is read since loading it is
+ * async. null while the setting is off, so an ordinary hook run loads nothing more. The real gh through cli/ghRun.mjs
+ * with a 4 s limit (the hook has 10 s; a gh that does not answer is no proof, so the push asks or is denied as without
+ * it). QUEUE_CI_GH (the tests, as for the CI watch and gates.mjs): the stand-in module runs as a child process
+ * (`node <module> <gh args>`, printing gh's output) through the same ghSpawn and 4 s limit, so a stand-in that hangs is
+ * cut off as gh would be (dp5 fix round 1 L3). Asked only from pushProof, only for a plain push of the base whose tip
+ * has no local full gate or delta proof.
+ */
+let ciGh = null;
+try {
+  const k = loadError ? null : config();
+  // The same test as lib/ciWatch.js ciProofSetup (on only when exactly true), without loading that module on every
+  // hook run; pushProof reads the full setup again before it asks gh.
+  if (k?.push?.ciProof === true) {
+    const { ghSpawn } = await import('./cli/ghRun.mjs');
+    const stand = process.env.QUEUE_CI_GH ? path.resolve(process.env.QUEUE_CI_GH) : null;
+    ciGh = stand
+      ? (args) => ghSpawn([stand, ...args], { cwd: k.root, timeoutMs: 4000, bin: process.execPath })
+      : (args) => ghSpawn(args, { cwd: k.root, timeoutMs: 4000 });
+  }
+} catch {
+  ciGh = null; // error-ignored: no CI proof, so the push is judged as without the setting
+}
+
 /** push.verdictAsk (PCV): on unless exactly false. */
 const verdictAskOn = (k) => k.push?.verdictAsk !== false;
 
@@ -163,8 +192,9 @@ function tipState(cwd, k) {
       const BH = require('./lib/baseHealth.js');
       const health = BH.verdict(BH.readState(path.join(dataFolder(), 'base-health.json')), batch.tip);
       // The full gate on exactly the tip being pushed, from the trusted gate evidence (lib/gateEvidence.js), or DP-1's
-      // delta proof (pushProof, the same verdict push-check reads; git only when the tip has no full entry).
-      const proof = require('./lib/gateEvidence.js').pushProof({ folder: dataFolder(), sha: batch.tip, cfg: k, git: run });
+      // delta proof (pushProof, the same verdict push-check reads; git only when the tip has no full entry), or DP-5's
+      // CI proof (push.ciProof; gh only when neither holds).
+      const proof = require('./lib/gateEvidence.js').pushProof({ folder: dataFolder(), sha: batch.tip, cfg: k, git: run, gh: ciGh });
       if (!verdictAskOn(k)) return { batch, setup, health, proof, verdict: null };
       const back = git(cwd, ['rev-list', '--count', `${toRef}..${fromRef}`]);
       const behind = back == null || back === '' ? NaN : Number(back);

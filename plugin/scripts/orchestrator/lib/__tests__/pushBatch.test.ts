@@ -504,6 +504,98 @@ describe('push-check batch status', () => {
     expect(JSON.parse(p.pushCheck('--json').out).batch.full_gate).toBe('green');
   }, 60_000);
   /**
+   * DP-5: a project with push.ciProof on, one merged task, and a stand-in for gh (QUEUE_CI_GH): it logs each call and
+   * answers with runs.json, as a module (push-check imports it) and as a script (the push guard runs it as a child
+   * process with gh's 4 s limit); with hang.flag present the script never answers. Never the real gh. The remote's URL
+   * is set to a GitHub one after the first push (gh gets --repo from it; nothing is pushed again here).
+   */
+  function ciProject() {
+    const p = project(
+      { minTasks: 1, ciProof: true, ciProofWorkflows: ['CI'] },
+      { extra: { gates: { full: ['node -e "process.exit(0)"'] }, agentGuard: { enabled: false } } },
+    );
+    p.queueMerge('A-1');
+    p.g(['remote', 'set-url', 'origin', 'https://github.com/acme/app.git']);
+    const tip = p.g(['rev-parse', 'main']);
+    const fake = path.join(p.root, 'fake-gh');
+    fs.mkdirSync(fake);
+    const runsFile = path.join(fake, 'runs.json');
+    const callsFile = path.join(fake, 'calls.jsonl');
+    const hangFile = path.join(fake, 'hang.flag');
+    fs.writeFileSync(
+      path.join(fake, 'gh.mjs'),
+      [
+        "import fs from 'node:fs';",
+        `const answer = (args) => { fs.appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify(args) + '\\n'); return { code: 0, out: fs.readFileSync(${JSON.stringify(runsFile)}, 'utf8') }; };`,
+        'export default answer;',
+        "if (String(process.argv[1] ?? '').endsWith('gh.mjs')) {",
+        `  if (fs.existsSync(${JSON.stringify(hangFile)})) setInterval(() => {}, 1000);`,
+        '  else { const r = answer(process.argv.slice(2)); process.stdout.write(r.out); process.exitCode = r.code; }',
+        '}',
+      ].join('\n'),
+    );
+    p.env.QUEUE_CI_GH = path.join(fake, 'gh.mjs');
+    const runs = (x: Record<string, unknown> = {}) =>
+      fs.writeFileSync(
+        runsFile,
+        JSON.stringify([{ databaseId: 5, name: 'CI', workflowName: 'CI', workflowDatabaseId: 100, event: 'push', status: 'completed', conclusion: 'success', headSha: tip, ...x }]),
+      );
+    const callList = () => (fs.existsSync(callsFile) ? fs.readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+    const calls = () => callList().length;
+    const hang = () => fs.writeFileSync(hangFile, '1');
+    return { p, tip, runs, calls, callList, hang, agent: { agent_type: 'general-purpose', agent_id: 'a1' } };
+  }
+  it('DP-5: a green CI run on exactly the tip is the full proof for push-check and the push guard; pending, another sha or off is not', () => {
+    const { p, tip, runs, calls, callList, agent } = ciProject();
+
+    // Pending: no proof, today's verdict, with one line saying why; the guard asks the main session and denies an agent.
+    runs({ status: 'in_progress', conclusion: '' });
+    let c = p.pushCheck();
+    expect(c.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+    expect(c.out).toContain(`CI proof: not counted (CI on ${tip.slice(0, 12)} is not done (in_progress)). It only counts runs that already finished on exactly ${tip.slice(0, 8)}`);
+    expect(p.hook('git push origin main')?.permissionDecisionReason).toContain('push-check says BLOCKED for main at');
+    expect(p.hook('git push origin main', agent)?.permissionDecision).toBe('deny');
+    // A green run, but for another commit: no proof either.
+    runs({ headSha: p.g(['rev-parse', 'main~1']) });
+    expect(p.pushCheck().out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+    expect(p.hook('git push origin main', agent)?.permissionDecision).toBe('deny');
+
+    // Green on exactly the tip: READY by the CI proof, and the guard reads the same verdict through pushProof.
+    runs();
+    c = p.pushCheck();
+    expect(c.out).toContain(`full gate by CI proof: CI GREEN at ${tip.slice(0, 7)} (CI), a run that already finished on exactly this commit`);
+    expect(c.out).toContain('push-check never waits for CI');
+    expect(c.out).toContain('Verdict: READY (1 of 1 merged tasks).');
+    expect(JSON.parse(p.pushCheck('--json').out).batch).toMatchObject({ full_gate: 'green', full_gate_proof: 'ci', ci_runs: [{ name: 'CI', id: 5 }] });
+    expect(p.hook('git push origin main')).toBeNull();
+    expect(p.hook('git push origin main', agent)).toBeNull();
+    // Fix round 1 L1: every call names the push remote's repo.
+    expect(callList().every((a: string[]) => a.slice(-2).join(' ') === '--repo github.com/acme/app')).toBe(true);
+
+    // Off (the default): gh is never asked, and the tip needs the local full gate again.
+    const cfgFile = String(p.env.QUEUE_CONFIG);
+    const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+    fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, push: { ...cfg.push, ciProof: false } }));
+    const before = calls();
+    c = p.pushCheck();
+    expect(c.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+    expect(c.out).not.toContain('CI proof');
+    expect(p.hook('git push origin main', agent)?.permissionDecision).toBe('deny');
+    expect(calls()).toBe(before);
+  }, 120_000);
+  it('dp5 fix round 1 L3: a gh that hangs past the guard\'s 4 s limit is no proof: the main session is asked, an agent denied', () => {
+    const { p, runs, hang, agent } = ciProject();
+    runs();
+    hang();
+    const started = Date.now();
+    const h = p.hook('git push origin main');
+    expect(h?.permissionDecision).toBe('ask');
+    expect(h.permissionDecisionReason).toContain('push-check says BLOCKED for main at');
+    expect(p.hook('git push origin main', agent)?.permissionDecision).toBe('deny');
+    // Each hook run waited for the limit, not for the stand-in (it never ends by itself), and stayed inside the 10 s.
+    expect(Date.now() - started).toBeLessThan(2 * 10_000);
+  }, 120_000);
+  /**
    * dp1 r2 #3: a stand-in quick gate that reads the test files under src/__tests__ (fixtures aside) and prints vitest's
    * per-file lines: FAIL for a file that still holds "stale", a check mark otherwise, then the summary (3 tests in all).
    */
