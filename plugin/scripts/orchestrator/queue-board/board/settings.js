@@ -1006,7 +1006,8 @@ const SEARCH_SECTIONS = [
   { part: 'tidy', id: 'setting-tidy', title: 'Tidy', what: 'Merged worktrees and branches that can be removed, and the command.',
     keywords: ['clean up', 'cleanup', 'worktrees', 'old branches', 'delete branches', 'disk space'], when: (d) => d.tidy != null },
   { part: 'modules', id: 'setting-modules', title: 'Modules', what: 'Which optional parts of the queue are on.',
-    keywords: ['features', 'optional parts', 'plugins', 'extras'] },
+    // Fix round 2 (M1): the section is drawn only while a module has no switch of its own; ask its own draw.
+    keywords: ['features', 'optional parts', 'plugins', 'extras'], when: (d) => !!OWN_PARTS.modules.draw(d) },
   { part: 'helperAdd', id: 'setting-helper-add', title: 'Add a custom helper', what: 'A helper agent of your own, with its prompt.',
     keywords: ['new helper', 'custom agent', 'add agent', 'own reviewer', 'subagent'] },
   { part: 'setup', id: 'setting-setup', title: 'Setup', what: 'The version, hooks, skills and model the queue runs with (read only).',
@@ -1021,7 +1022,7 @@ function sectionHit(s) {
   return el(
     'section',
     { class: 'setting settings-hit settings-hit-section', 'aria-label': s.title, 'data-section': s.part },
-    el('p', { class: 'setting-meta settings-hit-where', text: `${tabOfPart(s.part)} › Board section` }),
+    el('p', { class: 'setting-meta settings-hit-where', text: `${tabOfPart(s.part)} › ${s.title}` }),
     el(
       'p',
       { class: 'registry-title' },
@@ -1342,7 +1343,8 @@ function registryField(r, d, labels) {
   // SU-2 fix round 1 (design review M1): where no control in the row shows the value (a row changed in an own section,
   // read only, file only, full mode only), the value now stays in sight in front of how to change it; the "?" still
   // has the default and where it is saved.
-  const nowValue = () => [el('span', { class: 'registry-now-value', text: `now: ${r.valueText}` }), ' · '];
+  // Fix round 2 (L3): in the board's words (the choice label, valueLabel from lib/settingsView.js), not the stored word.
+  const nowValue = () => [el('span', { class: 'registry-now-value', text: `now: ${r.valueLabel ?? r.valueText}` }), ' · '];
   // Fix round 1: the section's name is a link to its real control. In "Show only what I changed" that section is not
   // drawn, so focusSetting turns the list off and draws the tabs first.
   if (where && ownTarget(r.key))
@@ -1422,7 +1424,9 @@ function registryField(r, d, labels) {
 // the note goes behind the "?" (the default is there, and "Has effect only when" shows a need). With keepOff (a row
 // that can weaken a guard) the "Off: ..." sentences, what turning it off costs, stay in sight as `off`.
 const HELP_NOTE = /^(?:(?:On|Off) by default\.|Needs [^ ]+[ ,.]|Empty = )/;
-const HELP_OFF = /^Off\b(?! by default\.$)/;
+// Fix round 2 (L1): only "Off: ..." and "Off (default): ..." say what off costs; "Off by default, like ...", "Off in
+// lite" and "Off also hides those." are not that, and stay behind the "?".
+const HELP_OFF = /^Off(?::| \()/;
 function splitHelp(text, keepOff = false) {
   const s = String(text ?? '').trim();
   const parts = s.split(/(?<=[.!?])\s+(?=[A-Z"'(`])/);

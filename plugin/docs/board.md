@@ -533,8 +533,9 @@ use ("too many agents" also searches concurrent and slots). Words match whole or
 "process". While the box has words, the hits show in place of the tabs, best first, each with its tab and group; the
 count is read out by a screen reader, `Esc` empties the box and the tabs come back. A link to a row that is not a hit
 empties the search and opens the row in its tab. The board's own sections are found too (**Theme** for "dark mode",
-**Undo last** for "undo", **Tidy**, **Modules**, **Add a custom helper**, **Setup**, **Rules**): the hit is a link
-that opens the section in its tab. With **Show only what I changed** on, the search looks only at the changed rows; a
+**Undo last** for "undo", **Tidy**, **Modules**, **Add a custom helper**, **Setup**, **Rules**), each only while the
+section is drawn (Modules only while a module has no switch of its own): the hit names its tab and the section and is
+a link that opens the section in its tab. With **Show only what I changed** on, the search looks only at the changed rows; a
 search with no hit says so and offers **Search all settings**, which turns the filter off. Settings always opens with
 an empty box.
 

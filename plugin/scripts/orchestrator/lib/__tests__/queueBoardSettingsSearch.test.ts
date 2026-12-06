@@ -113,7 +113,8 @@ beforeAll(async () => {
   for (const f of ['a11y.js', '../lib/queueGraph.js', 'graph.js', 'plan.js', 'performance.js', '../lib/queueUpdate.js'])
     (0, eval)(clientSource(f));
   // The board's scripts share one scope; the test takes the search function out of it.
-  (0, eval)(`${clientSource('board/')}\nwindow.__settingsSearch = settingsSearch;\nwindow.__splitHelp = splitHelp;`);
+  (0, eval)(`${clientSource('board/')}\nwindow.__settingsSearch = settingsSearch;\nwindow.__splitHelp = splitHelp;
+window.__registryField = registryField;`);
   await flush();
 }, 60_000);
 
@@ -264,9 +265,28 @@ describe('3. one short line and a "?" per row; the warnings stay in sight', () =
       const r = row(x.key);
       expect(r, x.key).not.toBeNull();
       const now = r.querySelector('.registry-now-value') as HTMLElement;
-      expect(now?.textContent, x.key).toBe(`now: ${x.valueText}`);
+      expect(now?.textContent, x.key).toBe(`now: ${x.valueLabel ?? x.valueText}`);
       expect((r.querySelector('.registry-more') as HTMLElement).contains(now), x.key).toBe(false);
     }
+  });
+
+  it('the value now is said in the choice\'s words, not the stored word (fix round 2, L3)', () => {
+    // No such row on today's server (every labelled choice is set on the board), so a made-up read-only choice row.
+    const r = (window as any).__registryField(
+      { key: 'demo.mode', category: 'guards', title: 'Demo mode', explanation: 'What the demo does.', level: 'basic',
+        store: 'config', storeText: 'queue.config.json', edit: 'read', type: 'choice', value: 'warn', valueText: 'warn',
+        valueLabel: 'Warn only', standardText: 'warn', changed: false, requires: [] },
+      { field: [] },
+      {},
+    ) as HTMLElement;
+    expect(r.querySelector('.registry-now-value')?.textContent).toBe('now: Warn only');
+  });
+
+  it('only "Off:" and "Off (default):" sentences stay in sight as what off costs (fix round 2, L1)', () => {
+    const split = (window as any).__splitHelp;
+    for (const k of ['secretScan.allowlist', 'wiring.stop', 'learning.repeats']) expect(split(RG.rowFor(k).explanation, true).off, k).toBe('');
+    expect(split(RG.rowFor('ownerLog.check').explanation, true).off).toMatch(/^Off: /);
+    expect(split(RG.rowFor('push.tagAsk').explanation, true).off).toMatch(/^Off \(default\): /);
   });
 });
 
@@ -277,9 +297,17 @@ describe('6. the board\'s own sections and the changed filter in the search', ()
       const hits = [...panel().querySelectorAll('#settings-search-results > section')].slice(0, 3);
       expect(hits.map((h) => h.getAttribute('data-section')), q).toContain(part);
     }
+    // Fix round 2 (M1): Modules is a hit only while its section is drawn (a module without its own switch), so a hit
+    // never leads to nothing.
+    await type('');
+    const modulesDrawn = !!document.getElementById('setting-modules');
+    for (const q of ['modules', 'features', 'plugins']) {
+      await type(q);
+      expect(!!panel().querySelector('[data-section="modules"]'), q).toBe(modulesDrawn);
+    }
     await type('dark mode');
     const hit = panel().querySelector('[data-section="theme"]') as HTMLElement;
-    expect(hit.querySelector('.settings-hit-where')?.textContent).toBe('Chat and board › Board section');
+    expect(hit.querySelector('.settings-hit-where')?.textContent).toBe('Chat and board › Theme');
     (hit.querySelector('a') as HTMLAnchorElement).click();
     await flush();
     expect(box().value).toBe('');
