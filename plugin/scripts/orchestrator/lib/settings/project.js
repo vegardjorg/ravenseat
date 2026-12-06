@@ -189,6 +189,12 @@ const ROWS = Object.freeze([
   row('loadGuard.labelOutside', 'load', 'onoff', 'Say whose load it is',
     'Under a LOAD line, an estimate of how much memory the queue tracks use and how much is outside the queue, with ' +
     'a hint: wait for a track, or close other programs. Off = the LOAD line without it.'),
+  // FEEDBACK #67: the guard said memory was low but not what used it. Friction: one process listing (tasklist or ps,
+  // 3 s limit) only when a LOAD line is printed, and one or two short lines; default on, as it only reads, stops
+  // nothing and costs no tokens beyond those lines. A failed listing gives no list.
+  row('loadGuard.topProcesses', 'load', 'onoff', 'Name what uses the memory',
+    'Under a LOAD line (and a red gate run\'s LOAD line), the top 5 processes by memory now: name, MB and pid. It never ' +
+    'stops or closes anything. Off = no list and no process listing.'),
   row('loadGuard.adaptive', 'load', 'onoff', 'Load-aware slots',
     'Above the hard limit, the number of parallel slots follows the load instead of always being the maximum.'),
   row('loadGuard.minSlots', 'load', 'integer', 'Slots at the load limit',

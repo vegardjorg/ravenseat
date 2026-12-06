@@ -886,6 +886,10 @@ const STANDARD = Object.freeze({
     // nothing and costs no tokens beyond one clause. Friction: two short lines more under a LOAD line; false = the
     // line of before exactly.
     labelOutside: true,
+    // topProcesses (FEEDBACK #67, lib/loadSlots.js topProcesses): under a LOAD line, the top 5 processes by memory now
+    // (name, MB, pid). Default on: one process listing only when a LOAD line is printed, it stops nothing and costs no
+    // tokens beyond a line; a failed listing gives no list. false = no listing.
+    topProcesses: true,
   },
   // The queue for heavy gate runs (lib/gateQueue.js): a gates.mjs --quick/--full whose last run of the same kind took at
   // least heavyAfterSec waits for one of `slots` slots shared by the whole machine (a folder under the temp folder), across
