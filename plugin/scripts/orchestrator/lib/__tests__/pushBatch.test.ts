@@ -777,6 +777,24 @@ describe('push-check batch status', () => {
     expect(d.status, d.stdout).toBe(0);
     expect(fs.readFileSync(seen, 'utf8')).toBe(p.A);
   }, 90_000);
+  it('base1: a targeted quick gate (`--changed {base}`) gets the proven base A in its text and proves the tip; 0 tests found is no proof', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-base1-')).replace(/\\/g, '/');
+    const seen = `${dir}/args.txt`;
+    fs.writeFileSync(`${dir}/args.cjs`, "require('node:fs').writeFileSync(process.argv[2], process.argv.slice(3).join(' '));");
+    fs.writeFileSync(`${dir}/none.cjs`, "console.log('No test files found, exiting with code 0');");
+    const p = deltaProject(`node ${dir}/args.cjs ${seen} --changed {base} && node run-tests.mjs`);
+    const T = p.commit('src/__tests__/a.test.ts', 'test: a');
+    const d = p.gates(['--delta']);
+    expect(d.status, d.stdout).toBe(0);
+    expect(fs.readFileSync(seen, 'utf8')).toBe(`--changed ${p.A}`);
+    expect(d.stdout).toContain(`DELTA GREEN: full GREEN at ${p.A.slice(0, 7)}, only tests/docs since (delta GREEN at ${T.slice(0, 7)}, 3 tests)`);
+    // vitest --changed with --passWithNoTests found nothing: green exit, but none of the changed tests ran.
+    const none = deltaProject(`node ${dir}/none.cjs --changed {base} --passWithNoTests`);
+    none.commit('src/__tests__/a.test.ts', 'test: a');
+    const r = none.gates(['--delta']);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toMatch(/DELTA NOT PROVEN: no tests ran \(the targeted quick gate found no test related to the change since \w{7}; --passWithNoTests/);
+  }, 120_000);
   it('DP-1: a delta run that writes into the tree, or runs no tests, is not proven', () => {
     const p = deltaProject(`node -e "require('fs').writeFileSync('left-behind.txt','x'); console.log('Tests  3 passed (3)')"`);
     p.commit('src/__tests__/a.test.ts', 'test: a');

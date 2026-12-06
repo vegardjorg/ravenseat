@@ -16,6 +16,9 @@
 //            untracked included, and HEAD unchanged by the run). Green needs more than 0 tests and a clean tree after.
 //            Only where evidence is recorded (the main checkout or --evidence); a track's own run refuses. Never a
 //            clean copy and never the gate queue (a small run). The push check reads it through pushProof.
+//   {base}   (base1, gates.targeted, default on) a gate command may hold `<flag> {base}`, e.g. `npx vitest run --changed
+//            {base} --passWithNoTests`: in a --quick or --delta run with QUEUE_GATE_BASE set it is that sha (40 hex
+//            only), otherwise (and always in --full) the command runs without that part, the whole suite (baseCommand).
 //
 // Progress (DP-4, gates.progress, default on; owner 05.12: a 36-minute full run showed nothing until the end): a --full
 // run first prints the median time of the last green full runs in the time log (when there are any), and a gate
@@ -640,10 +643,37 @@ function guardEnv(env, command, timeoutMs) {
 }
 
 /**
+ * base1 (DP-3 rest, OQ-dp3-1 = yes, owner 06.12): the `{base}` placeholder, so a user's quick gate can run only the tests
+ * a change can reach (`npx vitest run --changed {base} --passWithNoTests`), the same in cmd and sh, where an env var in
+ * the command line is not. Filled with QUEUE_GATE_BASE of this run (gateCommandEnv: the proven base of --delta, the fork
+ * point or --track-base of --quick), validated as 40 hex in lib/deltaClass.js fillBase; nothing else goes into the text.
+ * Never in a --full run: the full gate is the push proof and must run everything, so there (and with no base, and with
+ * gates.targeted false) the fallback runs, the command without its `<flag> {base}` part: the whole suite.
+ * Friction: none; a command without {base} is untouched, and the user (or kickstart gates --apply) writes the form.
+ * `filledGates` holds the configured commands that ran targeted, for the delta verdict's reason.
+ */
+const filledGates = new Set();
+const fallbackSaid = new Set();
+function baseCommand(command) {
+  const base = full || K.gates?.targeted === false ? null : gateCommandEnv().QUEUE_GATE_BASE;
+  const r = require('./lib/deltaClass.js').fillBase(command, base);
+  if (r.filled) filledGates.add(command);
+  if (r.fallback && !fallbackSaid.has(command)) {
+    fallbackSaid.add(command);
+    const why = full ? 'a full run runs everything' : K.gates?.targeted === false ? 'gates.targeted is false' : 'this run has no base commit to diff against';
+    console.log(`{base}: ${why}, so \`${r.command}\` runs (the whole suite).`);
+  }
+  return r;
+}
+
+/**
  * Runs one shell command, with a time limit when `timeoutMs` is given. Resolves to { status, out, timedOut }.
  * Async, so the event loop stays free for the memory sampling and the signal handlers.
  */
 function runShell(command, { timeoutMs = null, progressMs = null } = {}) {
+  const filled = baseCommand(command);
+  if (filled.command == null) return Promise.resolve({ status: 1, out: `GATE SETUP: ${filled.error}.`, timedOut: false });
+  const shellCommand = filled.command;
   return new Promise((resolve) => {
     let out = '';
     let timedOut = false;
@@ -663,7 +693,7 @@ function runShell(command, { timeoutMs = null, progressMs = null } = {}) {
     // tree when this process dies without warning (a crash, SIGKILL, a closed terminal), since this budget dies with it.
     // Detached: its own group on POSIX (so killTree ends the guard and the command together), and outside this process's
     // job object on Windows (which would end the guard with this process, but never what the shell started).
-    const child = spawn(process.execPath, TR.guardShellArgs(command), {
+    const child = spawn(process.execPath, TR.guardShellArgs(shellCommand), {
       cwd: runCwd, // the gate folder, or the clean copy (lib/gateClean.js)
       detached: true,
       // Hidden windows passed on to the gate command and its children (lib/hideWindows.cjs: windowsHide here does not reach what the run starts).
@@ -1381,7 +1411,11 @@ const deltaProblem =
     : !cleanAfter
       ? 'the run changed the working tree (a test wrote into the repo) or moved HEAD, so the tests did not run on exactly this commit'
       : !DELTA_DOCS_ONLY && !(Number.isInteger(TESTS_SEEN) && TESTS_SEEN > 0)
-        ? 'no tests ran (a delta proof needs at least one; the change has no test the quick gate picks)'
+        ? filledGates.size
+          ? // base1: a targeted gate (`--changed {base}`) that found nothing for a change with tests in it: with
+            // --passWithNoTests that exits 0, but it never ran the changed tests, so it proves nothing about them.
+            `no tests ran (the targeted quick gate found no test related to the change since ${DELTA?.base?.slice(0, 7)}; --passWithNoTests lets that exit 0, but a run of 0 tests proves nothing about the changed tests)`
+          : 'no tests ran (a delta proof needs at least one; the change has no test the quick gate picks)'
         : unseenTests().length
           ? `the quick gate did not show that it ran ${unseenTests().slice(0, 3).join(', ')} (a delta proof needs vitest's per-file lines for every changed test)`
           : null;

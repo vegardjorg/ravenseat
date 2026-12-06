@@ -242,6 +242,37 @@ describe('failingTestFiles: the failing test files of a red vitest run, only whe
   });
 });
 
+describe('base1: the {base} placeholder in a gate command', () => {
+  const sha = 'a1b2c3d4'.repeat(5);
+  const targeted = 'npx vitest run --changed {base} --passWithNoTests';
+  it('fillBase: a valid 40-hex base is filled in; no base or a bad one runs the fallback (the targeted part removed)', () => {
+    expect(DC.fillBase(targeted, sha)).toEqual({ command: `npx vitest run --changed ${sha} --passWithNoTests`, filled: true });
+    expect(DC.fillBase('npx vitest run --changed={base}', sha.toUpperCase()).command).toBe(`npx vitest run --changed=${sha}`);
+    for (const bad of [null, undefined, '', 'HEAD~1', sha.slice(1), [sha, 'x'].join(' && '), `${sha}0`, 'g'.repeat(40)])
+      expect(DC.fillBase(targeted, bad), String(bad)).toEqual({ command: 'npx vitest run --passWithNoTests', filled: false, fallback: true });
+    expect(DC.fillBase('npx vitest run --changed={base}', null).command).toBe('npx vitest run');
+    expect(DC.fillBase('npx jest --changedSince {base}', null).command).toBe('npx jest');
+    // No placeholder: untouched, whatever the base.
+    expect(DC.fillBase('npm test', sha)).toEqual({ command: 'npm test', filled: false });
+  });
+  it('fillBase: a {base} that does not follow a flag has no fallback and is an error, never a guess', () => {
+    for (const c of ['node check.mjs {base}', 'git diff {base}..HEAD', 'vitest run --changed "{base}"']) {
+      const r = DC.fillBase(c, null);
+      expect(r.command, c).toBeNull();
+      expect(r.error, c).toMatch(/\{base\}/);
+    }
+    // With a valid base it is filled anyway: the gap is only the fallback.
+    expect(DC.fillBase('node check.mjs {base}', sha).command).toBe(`node check.mjs ${sha}`);
+  });
+  it('bareVitest: the targeted form is a plain vitest run (its fallback is), a literal --changed or another {base} flag is not', () => {
+    for (const c of [targeted, 'vitest run --changed={base}', 'npx vitest run --changed {base}']) expect(DC.bareVitest(c), c).toBe(true);
+    // gates.mjs fills the gate command only, never a package.json script: there {base} would reach vitest as text.
+    expect(DC.bareVitest('npm test', { test: 'vitest run --changed {base} --passWithNoTests' })).toBe(false);
+    const no = ['vitest run --changed HEAD~1', 'vitest run --changed', 'vitest run --related src/a.ts', 'vitest run --config {base}', 'vitest run {base}', ['vitest run --changed {base}', 'tsc'].join(' && ')];
+    for (const c of no) expect(DC.bareVitest(c), c).toBe(false);
+  });
+});
+
 describe('readDelta: the change from git, never from a report', () => {
   const A = 'a'.repeat(40);
   const B = 'b'.repeat(40);

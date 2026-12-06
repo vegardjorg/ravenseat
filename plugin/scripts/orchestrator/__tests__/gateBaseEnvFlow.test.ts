@@ -30,7 +30,10 @@ afterAll(() => {
 /** Writes the QUEUE_GATE_BASE the gate command saw (or "unset") into the file named in argv[2]. */
 const SHOW = "require('node:fs').writeFileSync(process.argv[2], process.env.QUEUE_GATE_BASE ?? 'unset');";
 
-function project() {
+/** base1: writes the arguments after argv[2] into the file named in argv[2]: what the shell got after {base} was filled. */
+const ARGS = "require('node:fs').writeFileSync(process.argv[2], process.argv.slice(3).join(' '));";
+
+function project(gates?: (seen: string) => Record<string, unknown>) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-base-env-'));
   temporary.push(folder);
   const repo = path.join(folder, 'repo');
@@ -40,10 +43,12 @@ function project() {
   const g = (...args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   g('init', '-q', '-b', 'main');
   fs.writeFileSync(path.join(repo, 'show.cjs'), SHOW);
-  g('add', '--', 'show.cjs');
+  fs.writeFileSync(path.join(repo, 'args.cjs'), ARGS);
+  g('add', '--', 'show.cjs', 'args.cjs');
   g('commit', '-q', '-m', 'start');
   const configFile = path.join(folder, 'queue.config.json');
-  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', gates: { quick: [`node show.cjs ${JSON.stringify(seen)}`] } }));
+  const own = gates ? gates(JSON.stringify(seen)) : { quick: [`node show.cjs ${JSON.stringify(seen)}`] };
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', gates: own }));
   const env: Record<string, string | undefined> = {
     ...process.env,
     QUEUE_FOLDER: data,
@@ -56,12 +61,13 @@ function project() {
     // A stale value from the caller must never reach the commands.
     QUEUE_GATE_BASE: 'stale-from-the-caller',
   };
-  const run = (...extra: string[]) => {
+  const runAs = (kind: string, ...extra: string[]) => {
     fs.rmSync(seen, { force: true });
-    const r = spawnSync(process.execPath, [GATES, '--quick', '--cwd', repo, ...extra], { env: env as NodeJS.ProcessEnv, encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [GATES, kind, '--cwd', repo, ...extra], { env: env as NodeJS.ProcessEnv, encoding: 'utf8' });
     return { code: r.status, all: `${r.stdout ?? ''}${r.stderr ?? ''}`, base: fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8') : null };
   };
-  return { g, run };
+  const run = (...extra: string[]) => runAs('--quick', ...extra);
+  return { g, run, runAs, repo };
 }
 
 describe('QUEUE_GATE_BASE for the gate commands', () => {
@@ -87,5 +93,55 @@ describe('QUEUE_GATE_BASE for the gate commands', () => {
     const r = p.run('--track-base', fork, '--track-tip', fork);
     expect(r.code, r.all).toBe(0);
     expect(r.base).toBe(fork);
+  });
+});
+
+describe('base1: the {base} placeholder in a gate command', () => {
+  const targeted = (seen: string) => `node args.cjs ${seen} --changed {base} --passWithNoTests`;
+  const both = (seen: string) => ({ quick: [targeted(seen)], full: [targeted(seen)] });
+  const ownCommit = (p: ReturnType<typeof project>) => {
+    const fork = p.g('rev-parse', 'HEAD');
+    p.g('switch', '-q', '-c', 'queue/A-1');
+    fs.writeFileSync(path.join(p.repo, 'a.txt'), 'a\n');
+    p.g('add', '--', 'a.txt');
+    p.g('commit', '-q', '-m', 'A');
+    return fork;
+  };
+
+  it('a --quick run with a base fills {base} with the sha; with no base it runs the fallback (the whole suite) and says so', () => {
+    const p = project(both);
+    let r = p.run();
+    expect(r.code, r.all).toBe(0);
+    expect(r.base).toBe('--passWithNoTests');
+    expect(r.all).toContain('{base}: this run has no base commit to diff against, so `node args.cjs');
+    const fork = ownCommit(p);
+    r = p.run();
+    expect(r.code, r.all).toBe(0);
+    expect(r.base).toBe(`--changed ${fork} --passWithNoTests`);
+    // The result line keeps the configured text.
+    expect(r.all).toContain('--changed {base} --passWithNoTests');
+  });
+
+  it('a --full run never fills it (the push proof runs everything), and gates.targeted false turns the filling off', () => {
+    const p = project(both);
+    ownCommit(p);
+    let r = p.runAs('--full');
+    expect(r.code, r.all).toBe(0);
+    expect(r.base).toBe('--passWithNoTests');
+    expect(r.all).toContain('{base}: a full run runs everything');
+    const off = project((seen) => ({ ...both(seen), targeted: false }));
+    ownCommit(off);
+    r = off.run();
+    expect(r.code, r.all).toBe(0);
+    expect(r.base).toBe('--passWithNoTests');
+    expect(r.all).toContain('{base}: gates.targeted is false');
+  });
+
+  it('a {base} outside a flag value has no fallback: the gate is red with the reason, the command never starts', () => {
+    const p = project((seen) => ({ quick: [`node args.cjs ${seen} {base}`] }));
+    const r = p.run();
+    expect(r.code).toBe(1);
+    expect(r.base).toBeNull();
+    expect(r.all).toContain('GATE SETUP: the gate has {base} outside a flag value');
   });
 });

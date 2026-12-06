@@ -89,6 +89,11 @@ const STANDARD = Object.freeze({
     // The delta proof before push (DP-1, lib/gateEvidence.js pushProof, `gates.mjs --delta`): only tests and docs changed
     // since a green full run, the changed tests green on the tip. true = accepted; false = a full run on the tip only.
     deltaProof: true,
+    // The {base} placeholder in gate commands (base1, gates.mjs baseCommand, lib/deltaClass.js fillBase): in a --quick or
+    // --delta run with a base, `<flag> {base}` gets the base sha (40 hex only), so `npx vitest run --changed {base}` runs
+    // only the tests the change reaches; --full never. On by default: it acts only on a command the user wrote with
+    // {base}, stops nothing and costs no tokens. false = such a command always runs without that part (the whole suite).
+    targeted: true,
     // Progress lines in gates.mjs (DP-4): a full run's median of the last green full runs, and one "still running, N min"
     // line a minute while a command runs (per 5 minutes in a track's worktree). false = only the result lines.
     progress: true,
