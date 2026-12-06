@@ -564,4 +564,18 @@ describe('DP-2: the default ref is the newest commit with a green full gate run'
       }).ref,
     ).toBe('origin/main');
   });
+
+  it('FR-5: the origin/main fallback says how many commits it spans and how to narrow it', () => {
+    const git = fakeGit({ 'rev-list --first-parent': `${H}\n`, 'rev-list --count origin/main..HEAD': '147\n' });
+    const r = provenBase({ git, newest: () => null });
+    expect(r.ref).toBe('origin/main');
+    expect(r.line).toMatch(/HEAD is 147 commit\(s\) ahead of origin\/main/);
+    expect(r.line).toMatch(/-- HEAD~1/);
+    // git cannot count: the line stays as it was, without a made-up number.
+    const quiet = provenBase({ git: fakeGit({ 'rev-list --first-parent': `${H}\n` }), newest: () => null });
+    expect(quiet.line).not.toMatch(/ahead of/);
+    // Nothing unpushed: no hint.
+    const even = provenBase({ git: fakeGit({ 'rev-list --first-parent': `${H}\n`, 'rev-list --count origin/main..HEAD': '0' }), newest: () => null });
+    expect(even.line).not.toMatch(/ahead of/);
+  });
 });
