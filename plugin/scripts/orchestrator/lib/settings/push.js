@@ -42,6 +42,11 @@ const ROWS = Object.freeze([
   row('push.heldLine', 'push', 'onoff', 'Say how many commits wait for your push',
     'In push mode owner, merge and the pulse print "N commits held on <base>, not pushed (say "push" when ready)" once ' +
     'per new tip. Off: no line.'),
+  // FEEDBACK #68. Friction: none; one line under push-check's verdict, never a gate run, a push or a question. On, so
+  // BLOCKED or NOT YET right after the owner's "push" names the way forward in one step.
+  row('push.nextStep', 'push', 'onoff', 'Say the next step after a push-check verdict',
+    'push-check prints one "Next:" line: the gate command when only the full gate is missing (it pushes nothing), or ' +
+    'that the owner\'s word overrides the batch size on NOT YET. Off: no line.'),
   row('push.minTasks', 'push', 'integer', 'Batch ready at (tasks)',
     'The batch is ready at this many merged tasks. A push below it asks first. 0 = no lower limit.'),
   row('push.warnTasks', 'push', 'integer', 'Large batch at (tasks)',

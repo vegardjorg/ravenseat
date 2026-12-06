@@ -86,6 +86,8 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
 
   // enabledPlugins: user, then project, then local; the last file that names a key decides.
   const enabled = {};
+  // #80: the scope whose settings file turned each key on (Claude Code's --scope local writes .claude/settings.local.json).
+  const enabledScope = {};
   const settingsFiles = [
     path.join(dir, 'settings.json'),
     ...(projectDir ? [path.join(projectDir, '.claude', 'settings.json'), path.join(projectDir, '.claude', 'settings.local.json')] : []),
@@ -94,7 +96,11 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
     const r = readJson(file);
     if (r.error) note(file, r); // a missing settings file is normal: no row
     const map = r.value?.enabledPlugins;
-    if (map && typeof map === 'object' && !Array.isArray(map)) Object.assign(enabled, map);
+    if (map && typeof map === 'object' && !Array.isArray(map)) {
+      Object.assign(enabled, map);
+      const scope = file === settingsFiles[0] ? 'user' : file.endsWith('settings.local.json') ? 'local' : 'project';
+      for (const [k, v] of Object.entries(map)) if (v === true) enabledScope[k] = scope;
+    }
   }
 
   const installedFile = path.join(dir, 'plugins', 'installed_plugins.json');
@@ -129,25 +135,6 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
     }
   }
 
-  // The copy that runs: CLAUDE_PLUGIN_ROOT, or the folder this code runs from.
-  const root = env.CLAUDE_PLUGIN_ROOT || codeRoot || null;
-  const match = root ? installs.find((i) => i.installPath && norm(i.installPath) === norm(root)) : null;
-  // A copy in the plugin cache without an entry still names its marketplace: <dir>/plugins/cache/<marketplace>/<name>/<version>.
-  const cache = path.join(dir, 'plugins', 'cache');
-  let marketplace = match?.marketplace ?? null;
-  if (!marketplace && root && within(root, cache)) marketplace = path.relative(cache, root).split(/[\\/]/)[0] || null;
-  const running = {
-    root,
-    version: root ? versionAt(root) : null,
-    key: match?.key ?? (marketplace ? `${PLUGIN}@${marketplace}` : null),
-    marketplace,
-    scope: match?.scope ?? null,
-    inProject: !!root && !marketplace && !!projectDir && within(root, projectDir),
-  };
-
-  // What the running copy's marketplace clone offers (the global one when the copy names none).
-  let offered = null;
-  const mk = marketplace ?? MARKETPLACE;
   const knownFile = path.join(dir, 'plugins', 'known_marketplaces.json');
   const kr = readJson(knownFile);
   note(knownFile, kr);
@@ -157,6 +144,42 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
     const p = Array.isArray(mr.value?.plugins) ? mr.value.plugins.find((x) => x?.name === PLUGIN) : null;
     return path.resolve(loc, typeof p?.source === 'string' ? p.source : 'plugin');
   };
+
+  // The copy that runs: CLAUDE_PLUGIN_ROOT, or the folder this code runs from.
+  const root = env.CLAUDE_PLUGIN_ROOT || codeRoot || null;
+  let match = root ? installs.find((i) => i.installPath && norm(i.installPath) === norm(root)) : null;
+  // A copy in the plugin cache without an entry still names its marketplace: <dir>/plugins/cache/<marketplace>/<name>/<version>.
+  const cache = path.join(dir, 'plugins', 'cache');
+  let marketplace = match?.marketplace ?? null;
+  if (!marketplace && root && within(root, cache)) marketplace = path.relative(cache, root).split(/[\\/]/)[0] || null;
+  // FEEDBACK #80: a local copy (<project>/.ravenseat/plugin) behind a directory marketplace. `ravenseat setup` from a
+  // shell runs that folder, while installed_plugins.json names the cache copy Claude Code made of it (or has no entry),
+  // so the install path never matched and setup said "not from an install Claude Code lists". When the folder is the
+  // plugin folder of a directory marketplace whose key is installed or turned on here, that install is the one; its
+  // scope comes from the entry, or else from the settings file that turned the key on.
+  let dirScope = null;
+  if (!marketplace && root)
+    for (const [name, e] of Object.entries(kr.value ?? {})) {
+      if (e?.source?.source !== 'directory' || typeof e.installLocation !== 'string' || norm(pluginDirOf(e.installLocation)) !== norm(root)) continue;
+      const key = `${PLUGIN}@${name}`;
+      if (!installs.some((i) => i.key === key) && enabled[key] !== true) continue;
+      marketplace = name;
+      match = installs.find((i) => i.key === key && i.mark === 'active here') ?? installs.find((i) => i.key === key && i.mark !== 'other project') ?? null;
+      dirScope = match ? null : enabledScope[key] ?? null;
+      break;
+    }
+  const running = {
+    root,
+    version: root ? versionAt(root) : null,
+    key: match?.key ?? (marketplace ? `${PLUGIN}@${marketplace}` : null),
+    marketplace,
+    scope: match?.scope ?? dirScope,
+    inProject: !!root && !marketplace && !!projectDir && within(root, projectDir),
+  };
+
+  // What the running copy's marketplace clone offers (the global one when the copy names none).
+  let offered = null;
+  const mk = marketplace ?? MARKETPLACE;
   const entry = kr.value?.[mk];
   if (entry && typeof entry.installLocation === 'string') {
     const loc = entry.installLocation;

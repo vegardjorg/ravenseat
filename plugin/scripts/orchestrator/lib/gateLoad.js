@@ -66,15 +66,30 @@ function startSampler({ measure, intervalMs = SAMPLE_MS, setTimer = setInterval,
 /**
  * The line for a red run or a timeout whose lowest free memory was below the load guard's limit, else null.
  * The wording avoids "time budget": cli/merge.mjs reads that phrase in the log as a timed-out run.
- * @param {{ red: boolean, minFreePct: number|null, limitPct: number|null }} x
+ * FEEDBACK #67: the top processes by memory now follow on their own lines (lib/loadSlots.js topProcesses), so the
+ * owner sees what to close or wait for; `top` gives the list (tests), undefined = the real listing unless
+ * loadGuard.topProcesses is false, null = none. A failed listing leaves the line as before.
+ * @param {{ red: boolean, minFreePct: number|null, limitPct: number|null, top?: Array<object>|null }} x
  */
-function loadLine({ red, minFreePct, limitPct }) {
+function loadLine({ red, minFreePct, limitPct, top }) {
   const limit = Number(limitPct);
   if (!red || minFreePct == null || limitPct == null || !(limit > 0) || !(minFreePct < limit)) return null;
+  const LS = require('./loadSlots.js');
+  const procs = LS.topLines(top === undefined ? (topOn() ? LS.topProcesses() : null) : top);
   return (
     `LOAD: free memory fell to ${minFreePct} % during this run, below the load guard's limit of ${limit} %. ` +
-    'This red is probably load and not the code. It still counts as red: run it again when the machine is calmer.'
+    'This red is probably load and not the code. It still counts as red: run it again when the machine is calmer.' +
+    procs.map((l) => `\n  ${l}`).join('')
   );
+}
+
+/** loadGuard.topProcesses (default on); an unreadable config gives the default. */
+function topOn() {
+  try {
+    return require('./queueConfig.js').config().loadGuard?.topProcesses !== false;
+  } catch {
+    return true;
+  }
 }
 
 module.exports = { SAMPLE_MS, samplingOn, startSampler, loadLine };

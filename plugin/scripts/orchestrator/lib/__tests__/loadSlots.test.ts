@@ -196,6 +196,85 @@ const LA = require('../loadSlots') as {
 const MA = require('../machineAdvice') as { TRACK_GB: number };
 /* eslint-enable @typescript-eslint/no-require-imports */
 
+// FEEDBACK #67: the memory guard names what uses the memory: the top processes by memory (at most 5), from a fake list
+// here (never the real tasklist or ps); a failing call gives no list and stops nothing.
+describe('topProcesses and the Top memory line (#67)', () => {
+  const TP = require('../loadSlots') as {
+    parseProcessList: (text: string, platform: string) => Array<{ name: string; pid: number; mb: number }>;
+    topProcesses: (x: Record<string, unknown>) => Array<{ name: string; pid: number; mb: number }> | null;
+    topLines: (list: unknown) => string[];
+    loadLine: (ls: unknown, running?: number, opt?: Record<string, unknown>) => string | null;
+    settingsFrom: (lg: Record<string, unknown>, env: Record<string, string>) => Record<string, unknown>;
+  }; // eslint-disable-line @typescript-eslint/no-require-imports
+  // tasklist /fo csv /nh: the memory field's thousands separator follows the locale (comma, dot, space, no-break space).
+  const WIN = [
+    '"System Idle Process","0","Services","0","8 K"',
+    '"tsc.exe","4120","Console","1","3,812,345 K"',
+    '"tsc.exe","5230","Console","1","3.790.100 K"',
+    '"node.exe","77","Console","1","512 000 K"',
+    '"Code.exe","900","Console","1","1 024 000 K"',
+    '"chrome.exe","901","Console","1","2,048,000 K"',
+    '"svchost.exe","902","Services","0","20,480 K"',
+    'garbage line',
+  ].join('\r\n');
+  const PS = ['  4120 3812345 /usr/bin/tsc', '    77  512000 node', 'bad', '  901 2048000 chrome'].join('\n');
+
+  it('parses tasklist (any thousands separator) and ps; lines it cannot read are left out', () => {
+    const w = TP.parseProcessList(WIN, 'win32');
+    expect(w).toHaveLength(7);
+    expect(w[1]).toEqual({ name: 'tsc.exe', pid: 4120, mb: 3723 });
+    expect(w.find((p) => p.pid === 77)?.mb).toBe(500);
+    expect(TP.parseProcessList(PS, 'linux')).toEqual([
+      { name: 'tsc', pid: 4120, mb: 3723 },
+      { name: 'node', pid: 77, mb: 500 },
+      { name: 'chrome', pid: 901, mb: 2000 },
+    ]);
+  });
+
+  it('the top five by memory, largest first, from the command for the platform', () => {
+    const calls: string[][] = [];
+    const run = (cmd: string, args: string[]) => {
+      calls.push([cmd, ...args]);
+      return WIN;
+    };
+    const top = TP.topProcesses({ platform: 'win32', run })!;
+    expect(top.map((p) => p.pid)).toEqual([4120, 5230, 901, 900, 77]);
+    expect(calls[0][0]).toBe('tasklist');
+    TP.topProcesses({ platform: 'darwin', run: (cmd: string, args: string[]) => (calls.push([cmd, ...args]), PS) });
+    expect(calls[1][0]).toBe('ps');
+  });
+
+  it('fail-open: a throwing call, empty output or a faked measurement (QUEUE_LOAD) gives no list', () => {
+    expect(TP.topProcesses({ platform: 'win32', run: () => { throw new Error('no tasklist'); } })).toBeNull();
+    expect(TP.topProcesses({ platform: 'linux', run: () => '' })).toBeNull();
+    expect(TP.topProcesses({ platform: 'win32', fake: 'free=5' })).toBeNull();
+    expect(TP.topLines(null)).toEqual([]);
+  });
+
+  it('the LOAD line names them under it, each line within 110 characters; loadGuard.topProcesses false drops it', () => {
+    const top = TP.topProcesses({ platform: 'win32', run: () => WIN });
+    expect(TP.topLines(top)[0]).toMatch(/^Top memory now: tsc\.exe 3723 MB \(pid 4120\), tsc\.exe 3701 MB \(pid 5230\), /);
+    const S2 = (over: Record<string, unknown>) => ({ ...TP.settingsFrom(over, {}), allSlotsFreeMemoryPct: 40 });
+    expect(TP.settingsFrom({}, {}).topProcesses).toBe(true);
+    const on = LA.loadSlots({ maxSlots: 5, running: 2, load: { freeMemoryPct: 18 }, hardMinFreeMemoryPct: 10, settings: S2({}) });
+    const line = TP.loadLine(on, 2, { top })!;
+    expect(line).toContain('\n  Top memory now: tsc.exe 3723 MB (pid 4120)');
+    expect(line).toContain('node.exe 500 MB (pid 77)');
+    for (const l of line.split('\n')) expect(l.length).toBeLessThanOrEqual(110);
+    const off = LA.loadSlots({ maxSlots: 5, running: 2, load: { freeMemoryPct: 18 }, hardMinFreeMemoryPct: 10, settings: S2({ topProcesses: false }) });
+    expect(TP.loadLine(off, 2, { top })).not.toContain('Top memory');
+    const STD = (require('../queueConfig') as { STANDARD: { loadGuard: Record<string, unknown> } }).STANDARD; // eslint-disable-line @typescript-eslint/no-require-imports
+    expect(STD.loadGuard.topProcesses).toBe(true);
+  });
+
+  it('the gate run LOAD line names them too', () => {
+    const GL = require('../gateLoad.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    const top = TP.topProcesses({ platform: 'win32', run: () => WIN });
+    expect(GL.loadLine({ red: true, minFreePct: 4, limitPct: 10, top })).toContain('Top memory now: tsc.exe 3723 MB (pid 4120)');
+    expect(GL.loadLine({ red: true, minFreePct: 4, limitPct: 10, top: null })).not.toContain('Top memory');
+  });
+});
+
 describe('loadAttribution and the LOAD line (FL-10)', () => {
   // 32 GB, 18 % free: about 26.2 GB in use.
   const at = (running: number, extra: Record<string, unknown> = {}) =>

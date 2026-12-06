@@ -6,6 +6,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **A LOAD line (and a red gate run's LOAD line) names the top 5 processes by memory now, with name, MB and pid (`tasklist` or `ps`; no list when the call fails); it stops and closes nothing; `loadGuard.topProcesses` (on) (FEEDBACK #67).**
+- **push-check prints one `Next:` line: BLOCKED only by a missing full gate names `ravenseat gates --full` (or `--delta`; it pushes nothing), then push-check again, and NOT YET says the owner's word "push" overrides the batch size, the gate proof still applying; `push.nextStep` (on) (FEEDBACK #68).**
 - **A red `ravenseat gates --full` run (also in the main checkout) reruns only its failing test files once on the same commit, never the whole suite: green then is flaky-green with the files named (FLAKY lines, push-check's FLAKY line, a finding per file) and accepted by the push proof; red again names every red file and the command for only them; unknown files, a time-out, a dirty tree or more than `gates.flakyRerunMaxFiles` (10) keep the full red with one line why; `gates.flakyRerunFiles` (on) (rf1).**
 - **`ravenseat tidy --worktree <path> [--execute]` removes one named merged worktree now by the tidy rules (links as links, never followed) without the age rule, and its merged branch; the orchestrator uses it instead of hand commands (FR-18).**
 - **The board has a "Next step" bar under the top bar on every tab but Decisions: the decision that waits on you (with its recommendation and Open in Decisions), else the queue's next task, else with `board.nextStepHints` on (off by default) a hint on Plans and Checks; it only reads and links (GitHub #3).**
@@ -29,6 +31,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Fixed
 - The evidence lock token resolves the nearest folder that exists, so a parent gate run that takes it before the store folder is made and its nested run agree (8.3 short temp paths on Windows CI, junctions).
+- **The orchestration guide's list of ways to close a review item names `review-item <id> <item> --done "<what>"` for a fix outside git, as the CLI hints already did (fb2).**
+- **Setup and doctor recognize a local copy run from its directory marketplace (`<project>/.ravenseat/plugin` installed as `ravenseat@<name>` with `--scope local`): the install is named with its scope, also when installed_plugins.json lists only the cache copy or no entry, instead of "not from an install Claude Code lists" (FEEDBACK #80).**
 - **The shell reader lists a command that two of its readings see at the same place once (`cat > a.md <<'EOF'` no longer lists `cat` twice); a real repeat such as `cat a; cat a` stays two entries, and the push guard's order rules still read one entry per reading (gh1 follow-up).**
 - **`git push origin <tag>` from the main session asks, saying it is a tag, when the tag's commit is already on the remote base branch, instead of being denied as a branch push; agents, `--tags`/`--follow-tags`, a forced or deleted tag, `<tag>:<tag>` and a tag on an unpushed commit stay denied; `push.tagAsk` (off by default, on needs `--i-understand`) (FR-19).**
 - **RT-24 no longer goes red on a busy machine: a step may take 170 s and a scenario 600 s (60 s and 300 s killed a receive that was only slow with every core busy), and its CLI runs no longer block vitest's worker past its 60 s RPC limit; a stuck lock still fails it (FR-20).**

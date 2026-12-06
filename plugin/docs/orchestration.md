@@ -886,6 +886,7 @@ finding the orchestrator leaves out of the findings file is still on the task. R
 ```
 ravenseat review-item <id>                                 # the items, open first, with the commands
 ravenseat review-item <id> reviewer#1:M2 --commit <sha>    # fixed in this commit (in baseBranch, changes the file)
+ravenseat review-item <id> reviewer#1:M3 --done "<what>"   # fixed outside git (a hosted setting, a registration)
 ravenseat review-item <id> reviewer#1:L1 --task <other>    # placed in an unfinished task
 ravenseat review-item <id> reviewer#1:L1 --batch           # placed in the review-rest batch task
 ravenseat review-item <id> reviewer#1:L2 --reject wont-fix --note "<one sentence>"

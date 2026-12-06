@@ -137,6 +137,37 @@ function fake(n: number, { extra = 0, oldestAt = '2026-09-01T10:00:00.000Z' } = 
   return PB.summarize(rows, { prefix: 'queue/' });
 }
 
+// FEEDBACK #68: the one next step after a verdict, or null.
+describe('nextStep (#68)', () => {
+  const tip = 'c'.repeat(40);
+  const batch = { taskCount: 1, firstParent: 1, tip } as never;
+  const v = (x: object) => PB.batchVerdict({ batch, setup: SETUP, ...x });
+  it('BLOCKED only by a missing full gate: the command that runs it, then push-check again', () => {
+    expect(PB.nextStep({ verdict: v({ fullGate: 'missing' }), batch, setup: SETUP, fullGate: 'missing' })).toBe(
+      'Next: ravenseat gates --full in the main checkout (runs the full gate on the tip, pushes nothing), then ravenseat push-check again.',
+    );
+    expect(PB.nextStep({ verdict: v({ fullGate: 'missing', deltaBase: 'd'.repeat(40) }), batch, setup: SETUP, fullGate: 'missing', deltaBase: 'd'.repeat(40) })).toContain(
+      'Next: ravenseat gates --delta in the main checkout',
+    );
+  });
+  it('no line when anything else blocks too (red base, remote ahead, red gate) or nothing to push', () => {
+    expect(PB.nextStep({ verdict: v({ fullGate: 'missing', health: 'red' }), batch, setup: SETUP, fullGate: 'missing', health: 'red' })).toBeNull();
+    expect(PB.nextStep({ verdict: v({ fullGate: 'missing', blocked: ['x'] }), batch, setup: SETUP, fullGate: 'missing', blocked: ['x'] })).toBeNull();
+    expect(PB.nextStep({ verdict: v({ fullGate: 'red' }), batch, setup: SETUP, fullGate: 'red' })).toBeNull();
+    const one = { ...SETUP, minTasks: 1 };
+    expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: one }), batch, setup: one })).toBeNull();
+  });
+  it('NOT YET: the owner word overrides the batch size, in both modes', () => {
+    expect(PB.nextStep({ verdict: v({}), batch, setup: SETUP })).toBe(
+      'Next: the batch size is only information in push mode owner. When the owner has said "push", their word overrides minTasks (1 of 10): push now; the full gate proof above still applies.',
+    );
+    const th = { ...SETUP, mode: 'threshold' };
+    expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: th }), batch, setup: th })).toBe(
+      'Next: the orchestrator does not push by itself below minTasks (1 of 10). When the owner has said "push", their word overrides it: push now (the push guard asks once); the full gate proof above still applies.',
+    );
+  });
+});
+
 describe('the verdict', () => {
   const now = Date.parse('2026-09-01T12:00:00Z');
   it('NOTHING, NOT YET, READY, LARGE', () => {
@@ -502,6 +533,22 @@ describe('push-check batch status', () => {
     expect(p.pushCheck().out).toContain('Verdict: LARGE (3 merged tasks unpushed');
     const j = JSON.parse(p.pushCheck('--json').out);
     expect(j.batch).toMatchObject({ mode: 'threshold', task_count: 3, tasks: ['A-1', 'A-2', 'A-3'], verdict: 'LARGE', base_health: 'unknown' });
+  }, 60_000);
+  // FEEDBACK #68: BLOCKED only by a missing full gate names the one command that runs it (and pushes nothing); NOT YET
+  // only by the batch size says the owner's word overrides it. push.nextStep false drops the line.
+  it('#68: the Next line after BLOCKED (missing full gate) and NOT YET (batch size), and in --json', () => {
+    const p = project({ minTasks: 2 }, { extra: { gates: { full: ['node -e "process.exit(0)"'] } } });
+    p.queueMerge('A-1');
+    let c = p.pushCheck();
+    expect(c.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+    expect(c.out).toContain('Next: ravenseat gates --full in the main checkout (runs the full gate on the tip, pushes nothing), then ravenseat push-check again.');
+    expect(JSON.parse(p.pushCheck('--json').out).batch.next_step).toContain('ravenseat gates --full');
+    expect(p.gates(['--full']).status).toBe(0);
+    c = p.pushCheck();
+    expect(c.out).toContain('Verdict: NOT YET (1 of 2 merged tasks).');
+    expect(c.out).toContain(
+      'Next: the batch size is only information in push mode owner. When the owner has said "push", their word overrides minTasks (1 of 2): push now; the full gate proof above still applies.',
+    );
   }, 60_000);
   it('BLOCKED without a green full gate from ravenseat on the tip, READY after ravenseat gates --full in the main checkout', () => {
     const p = project({ mode: 'threshold', minTasks: 1 }, { extra: { gates: { full: ['node -e "process.exit(0)"'] } } });

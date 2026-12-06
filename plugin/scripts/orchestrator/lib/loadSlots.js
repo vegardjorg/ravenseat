@@ -24,6 +24,7 @@
 // minSlotsCpuPct). QUEUE_LOAD_ADAPTIVE=off|on overrides `adaptive`. `fill --over-load` and `start --force` skip it.
 // FL-10: when memory limits the slots, `whose` (loadAttribution) estimates whose load it is: the queue's tracks or
 // other programs. QUEUE_LOAD="free=<pct>,cpu=<pct>,mem=<GB>" replaces the measurement (tests; vitest.config.mjs sets free=100).
+// FEEDBACK #67: the LOAD line also names the top processes by memory (topProcesses; loadGuard.topProcesses, on).
 //
 // loadSlots() is pure. measure() is the only I/O (os.freemem/os.totalmem, and os.cpus() twice for CPU).
 // Tested in lib/__tests__/loadSlots.test.ts.
@@ -74,7 +75,82 @@ function settingsFrom(lg = {}, env = process.env) {
     minSlotsCpuPct: pick('minSlotsCpuPct'),
     // FL-10: say whose load it is under the LOAD line (loadAttribution). Off = the line of before exactly.
     labelOutside: g.labelOutside !== false,
+    // FEEDBACK #67: name the top processes by memory under the LOAD line (topProcesses). Off = no list, no process call.
+    topProcesses: g.topProcesses !== false,
   };
+}
+
+/**
+ * FEEDBACK #67: the processes in a process listing as { name, pid, mb }. Windows: `tasklist /fo csv /nh` (the memory
+ * field's thousands separator follows the locale, so only its digits count, in KB). POSIX: `ps -A -o pid=,rss=,comm=`
+ * (rss in KB; comm can be a path, the name is its last part). Lines it cannot read are left out.
+ * @param {string} text
+ * @param {string} platform process.platform
+ */
+function parseProcessList(text, platform) {
+  const out = [];
+  for (const raw of String(text ?? '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (platform === 'win32') {
+      const f = [...line.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+      if (f.length < 5) continue;
+      const pid = Number(f[1]);
+      const kb = Number(String(f[f.length - 1]).replace(/\D/g, ''));
+      if (!f[0] || !Number.isInteger(pid) || !String(f[f.length - 1]).match(/\d/)) continue;
+      out.push({ name: f[0], pid, mb: Math.round(kb / 1024) });
+    } else {
+      const m = /^(\d+)\s+(\d+)\s+(.+)$/.exec(line);
+      if (!m) continue;
+      const name = m[3].trim().split('/').filter(Boolean).pop() ?? m[3].trim();
+      out.push({ name, pid: Number(m[1]), mb: Math.round(Number(m[2]) / 1024) });
+    }
+  }
+  return out;
+}
+
+/** The real process listing: one child process with a short limit, no window. Throws on any failure. */
+function runListing(cmd, args) {
+  const r = require('node:child_process').spawnSync(cmd, args, { encoding: 'utf8', timeout: 3000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 });
+  if (r.error || r.status !== 0) throw r.error ?? new Error(`${cmd} exit ${r.status}`);
+  return r.stdout;
+}
+
+/**
+ * FEEDBACK #67: the top processes by memory now (at most `limit`, largest first), or null. The guard said memory was
+ * low but not what used it (2026-12-03: two tsc.exe from another session, about 3.8 GB each); the owner could not tell
+ * whether to wait or close something. One process call (tasklist on Windows, ps elsewhere), only when a LOAD line is
+ * printed. Fail-open: any error, an empty listing or a faked measurement (QUEUE_LOAD, the tests) gives null, and the
+ * line goes out without the list. It never stops or kills anything.
+ * @param {{ platform?: string, run?: (cmd: string, args: string[]) => string, limit?: number, fake?: string }} [opt]
+ */
+function topProcesses({ platform = process.platform, run, limit = 5, fake = process.env.QUEUE_LOAD } = {}) {
+  if (!run && fake) return null;
+  try {
+    const [cmd, args] = platform === 'win32' ? ['tasklist', ['/fo', 'csv', '/nh']] : ['ps', ['-A', '-o', 'pid=,rss=,comm=']];
+    const list = parseProcessList((run ?? runListing)(cmd, args), platform);
+    if (!list.length) return null;
+    return list.sort((a, b) => b.mb - a.mb).slice(0, Math.max(1, limit));
+  } catch {
+    return null;
+  }
+}
+
+/** The top processes as short lines ("Top memory now: tsc.exe 3723 MB (pid 4120), ..."), each within 106 characters. */
+function topLines(list) {
+  if (!Array.isArray(list) || !list.length) return [];
+  const parts = list.map((p) => `${p.name} ${p.mb} MB (pid ${p.pid})`);
+  const lines = [];
+  let cur = 'Top memory now:';
+  for (const p of parts) {
+    const next = `${cur}${cur.endsWith(':') ? ' ' : ', '}${p}`;
+    if (next.length > 104 && !cur.endsWith(':')) {
+      lines.push(`${cur},`);
+      cur = `  ${p}`;
+    } else cur = next;
+  }
+  lines.push(`${cur}.`);
+  return lines;
 }
 
 /** Does the CPU part apply (both thresholds set, low below high)? Then measure() must sample the CPU. */
@@ -186,6 +262,8 @@ function loadSlots({ maxSlots, running = 0, load = null, hardMinFreeMemoryPct = 
   const who = by === 'memory' && s.labelOutside !== false ? loadAttribution({ running: run, freeMemoryPct: free, memGb: load.memGb, trackGb: per }) : null;
   return {
     ...(who ? { whose: who.text, whoseHint: who.hint } : {}),
+    // FEEDBACK #67: loadLine names the top processes (only when memory limits and loadGuard.topProcesses is on).
+    ...(by === 'memory' && s.topProcesses !== false ? { topProcesses: true } : {}),
     active: true,
     slots,
     max,
@@ -204,14 +282,16 @@ function loadSlots({ maxSlots, running = 0, load = null, hardMinFreeMemoryPct = 
  * @param {ReturnType<typeof loadSlots>} ls
  * @param {number} [running] agents that hold a slot now
  */
-function loadLine(ls, running = 0) {
+function loadLine(ls, running = 0, { top } = {}) {
   if (!ls?.limited) return null;
   const MA = require('./machineAdvice.js');
   const extra = ls.by === 'cpu' ? MA.nowLines('allSlotsCpuPct', running, 'CPU') : MA.nowLines('allSlotsFreeMemoryPct', running);
   // FL-10: whose load it is, on its own line so `show`'s 110-character cut keeps it whole.
   const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
   const whose = ls.whose ? [`Whose: ${ls.whose}.`, ...(ls.whoseHint ? [`${cap(ls.whoseHint)}.`] : [])] : [];
-  return [`LOAD: ${ls.reason}. Fewer tracks start until the load goes down.`, ...[...extra, ...whose].map((l) => `  ${l}`)].join('\n');
+  // FEEDBACK #67: what uses the memory, from the real listing unless the caller gives one (null = none).
+  const procs = ls.topProcesses ? topLines(top === undefined ? topProcesses() : top) : [];
+  return [`LOAD: ${ls.reason}. Fewer tracks start until the load goes down.`, ...[...extra, ...whose, ...procs].map((l) => `  ${l}`)].join('\n');
 }
 
 /** Sum of the CPU times over all cores: { idle, total } (ms). Same method as bench/lib/loadSampler.js. */
@@ -283,4 +363,4 @@ function measure({ cpu = false, sampleMs = 200, env = process.env.QUEUE_LOAD } =
   return { freeMemoryPct, cpuPct, memGb };
 }
 
-module.exports = { DEFAULTS, settingsFrom, cpuOn, ramp, loadAttribution, loadSlots, loadLine, parseOverride, measure, cpuTimes };
+module.exports = { DEFAULTS, settingsFrom, cpuOn, ramp, loadAttribution, loadSlots, loadLine, parseOverride, measure, cpuTimes, parseProcessList, topProcesses, topLines };

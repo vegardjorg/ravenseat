@@ -223,10 +223,13 @@ const STANDARD = Object.freeze({
   // so the push guard's reading of push.mode does not change.
   // heldLine (IN-20 FL-4): in mode owner, merge and the pulse print "N commits held on <base>, not pushed" once per
   // new tip. A line, never a question; it stops nothing and costs no tokens beyond it, so it is on.
+  // nextStep (FEEDBACK #68, lib/pushBatch.js nextStep): push-check prints one "Next:" line after BLOCKED by only a missing
+  // full gate (the gate command, pushes nothing) or NOT YET (the owner's word overrides minTasks). A line, never a run or a
+  // push; it stops nothing, so it is on.
   // ciProof (DP-5, lib/gateEvidence.js pushProof): true lets a green CI run of every workflow in ciProofWorkflows on
   // exactly the tip count as the full gate in push-check and the push guard (one gh call, never a wait). Off by
   // default: it trusts the remote CI setup in place of the local full gate, so turning it on needs the confirmation.
-  push: { mode: 'owner', minTasks: 10, warnTasks: 50, maxAgeHours: null, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, controlsWarning: true, ownerAsk: true, allowBranches: [], pr: 'off', irreversible: 'deny', unreadAsk: 'ask', fullGateAsk: true, verdictAsk: true, tagAsk: false, heldLine: true, ciProof: false, ciProofWorkflows: [] },
+  push: { mode: 'owner', minTasks: 10, warnTasks: 50, maxAgeHours: null, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, controlsWarning: true, ownerAsk: true, allowBranches: [], pr: 'off', irreversible: 'deny', unreadAsk: 'ask', fullGateAsk: true, verdictAsk: true, tagAsk: false, heldLine: true, nextStep: true, ciProof: false, ciProofWorkflows: [] },
   // The branch that goes live (production). null = unknown. `ravenseat doctor` warns when it is the same as baseBranch: every
   // batch push would then go straight to production. Nothing else reads it yet.
   productionBranch: null,
@@ -397,7 +400,7 @@ const STANDARD = Object.freeze({
   wiring: { stop: true },
   // The reviewers' findings as items on the task (lib/reviewItems.js): merge and `resume --reason fix` record each
   // finding of a FINDINGS line as `<reviewer>#<round>:<code>`, and done (set done, the done step of merge) refuses while
-  // one is open (`ravenseat review-item <task> <item> --commit|--task|--batch|--reject`). stop false = done passes and
+  // one is open (`ravenseat review-item <task> <item> --commit|--done|--task|--batch|--reject`). stop false = done passes and
   // says so. Lite turns it off unless the file sets it, since a first try should not meet a new hard stop.
   // deltaClose (IN-10 #41): a review after a fix round with H=0 and M=0 closes that reviewer's earlier H and M items as
   // "fixed <tip>"; false leaves them for review-item --commit.
@@ -883,6 +886,10 @@ const STANDARD = Object.freeze({
     // nothing and costs no tokens beyond one clause. Friction: two short lines more under a LOAD line; false = the
     // line of before exactly.
     labelOutside: true,
+    // topProcesses (FEEDBACK #67, lib/loadSlots.js topProcesses): under a LOAD line, the top 5 processes by memory now
+    // (name, MB, pid). Default on: one process listing only when a LOAD line is printed, it stops nothing and costs no
+    // tokens beyond a line; a failed listing gives no list. false = no listing.
+    topProcesses: true,
   },
   // The queue for heavy gate runs (lib/gateQueue.js): a gates.mjs --quick/--full whose last run of the same kind took at
   // least heavyAfterSec waits for one of `slots` slots shared by the whole machine (a folder under the temp folder), across
