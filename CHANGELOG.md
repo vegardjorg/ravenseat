@@ -30,6 +30,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **`git push origin <tag>` from the main session asks, saying it is a tag, when the tag's commit is already on the remote base branch, instead of being denied as a branch push; agents, `--tags`/`--follow-tags`, a forced or deleted tag, `<tag>:<tag>` and a tag on an unpushed commit stay denied; `push.tagAsk` (off by default, on needs `--i-understand`) (FR-19).**
 - **RT-24 no longer goes red on a busy machine: a step may take 170 s and a scenario 600 s (60 s and 300 s killed a receive that was only slow with every core busy), and its CLI runs no longer block vitest's worker past its 60 s RPC limit; a stuck lock still fails it (FR-20).**
 - **A gate run whose tests run Ravenseat on a project of their own no longer makes those nested runs skip that project's evidence lock: the lock a gate run hands its commands now names its own store only, so two nested receives at once stay green instead of reading as TAMPERED or "left no evidence" (GN-1).**
+- **`ravenseat cloud send` gives the same hidden-character WARNING line (code points only, on stderr) as cloud-package before it sends a mission with bidi or zero-width characters to the cloud (FR-16).**
 - **`npm run test:changed` without a ref that falls back to origin/main now says how many commits HEAD is ahead and how to narrow it (`-- HEAD~1`, `-- HEAD`), instead of silently picking most of the suite (FR-5).**
 
 ### Hardened
