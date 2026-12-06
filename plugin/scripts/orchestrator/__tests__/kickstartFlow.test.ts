@@ -66,6 +66,8 @@ function project({ git = true, remote = '', config = {}, files = {} as Record<st
 }
 
 const NODE = { 'package.json': JSON.stringify({ scripts: { test: 'vitest run', build: 'vite build' } }) };
+/** base1: the quick test gate kickstart proposes for NODE (lib/kickstart.js targetedTest). */
+const TARGETED = 'npx vitest run --changed {base} --passWithNoTests';
 
 describe('ravenseat kickstart: the overview', () => {
   it('works with no git and no queue, says git comes first, and writes nothing', () => {
@@ -107,9 +109,18 @@ describe('ravenseat kickstart gates', () => {
   it('shows the lists and writes nothing without --apply', () => {
     const p = project({ files: NODE });
     const r = p.run('kickstart', 'gates');
-    expect(r.all).toContain('gates.quick (before every delivery): npm test');
+    // base1: a vitest project gets the targeted quick test gate; the full gate keeps the whole suite.
+    expect(r.all).toContain(`gates.quick (before every delivery): ${TARGETED}`);
+    expect(r.all).toContain('gates.full (before a push): npm test, npm run build');
     expect(r.all).toContain('Nothing written');
     expect(p.gates()).toBeUndefined();
+  });
+  it('base1: the targeted gate only for vitest and only while gates.targeted is on; jest keeps npm test', () => {
+    const off = project({ files: NODE, config: { gates: { targeted: false } } });
+    expect(off.run('kickstart', 'gates', '--apply').code).toBe(0);
+    expect(off.gates()).toMatchObject({ quick: ['npm test'], full: ['npm test', 'npm run build'] });
+    const jest = project({ files: { 'package.json': JSON.stringify({ scripts: { test: 'jest' } }) } });
+    expect(jest.run('kickstart', 'gates').all).toContain('gates.quick (before every delivery): npm test');
   });
   it('DP-3: says whether the fast push proof works with these gates, in the text and in --json, and writes nothing for it', () => {
     const p = project({ files: NODE });
@@ -126,7 +137,7 @@ describe('ravenseat kickstart gates', () => {
   it('--apply writes them, keeps the rest of the config, and the step is then done', () => {
     const p = project({ files: NODE, config: { projectName: 'x' } });
     expect(p.run('kickstart', 'gates', '--apply').code).toBe(0);
-    expect(p.gates()).toEqual({ quick: ['npm test'], full: ['npm test', 'npm run build'] });
+    expect(p.gates()).toEqual({ quick: [TARGETED], full: ['npm test', 'npm run build'] });
     expect(p.json().steps.find((s: { key: string }) => s.key === 'gates').state).toBe('done');
   });
   it('never replaces gates that are set', () => {

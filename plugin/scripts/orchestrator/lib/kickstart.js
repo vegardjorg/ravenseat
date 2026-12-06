@@ -8,7 +8,8 @@
 // the user's own repo, from the mission below.
 //
 //   detectChecks({ exists, read })     the project's own check commands (Node/TypeScript and Python), each with its source
-//   gateLists(checks)                  those commands as gates.quick and gates.full
+//   gateLists(checks, targeted)        those commands as gates.quick and gates.full
+//   targetedTest({ exists, read })     the targeted vitest quick test gate (`--changed {base}`), or null (base1)
 //   fastProof({ exists, read, quick })  whether the delta proof before push (DP-1) works with that quick list (DP-3)
 //   gatePrograms(commands), programFound(p, o)   the programs gate commands start, and whether one is installed
 //                                      (doctor's gates line, cli/doctorBaseline.mjs); nothing is run
@@ -88,10 +89,35 @@ function detectChecks({ exists, read }) {
   return { stacks, checks };
 }
 
-/** quick runs before every delivery, so it leaves out the build; full has everything. */
-function gateLists(checks) {
-  const commands = (kinds) => checks.filter((c) => kinds.includes(c.kind)).map((c) => c.command);
-  return { quick: commands(['types', 'lint', 'test']), full: commands(['types', 'lint', 'test', 'build']) };
+/**
+ * quick runs before every delivery, so it leaves out the build; full has everything. base1: with `targeted`
+ * (targetedTest), quick runs that in place of the test check, and full keeps the whole suite.
+ */
+function gateLists(checks, targeted = null) {
+  const commands = (kinds, own = null) => checks.filter((c) => kinds.includes(c.kind)).map((c) => (own && c.kind === 'test' ? own : c.command));
+  return { quick: commands(['types', 'lint', 'test'], targeted), full: commands(['types', 'lint', 'test', 'build']) };
+}
+
+/**
+ * base1 (DP-3 rest, OQ-dp3-1 = yes, owner 06.12): the targeted quick test gate for a vitest project, the test script run
+ * directly with `--changed {base}` (and --passWithNoTests, so a change no test reaches is green, not red): gates.mjs
+ * fills {base} with the base commit in a quick or delta run and runs the whole suite without one (lib/deltaClass.js
+ * fillBase). Only when the runner is vitest and package.json's test script is itself a plain vitest run
+ * (lib/deltaClass.js bareVitest, not through another script): then the gate keeps the script's own arguments. Through
+ * npx, which finds the project's own vitest whatever the package manager. null otherwise (jest, pytest: not yet).
+ * Friction: none here; it is a proposal that `kickstart gates --apply` writes only on the owner's word.
+ * @param {{ exists: (f: string) => boolean, read: (f: string) => string|null }} fsLike
+ * @returns {string|null}
+ */
+function targetedTest({ exists, read }) {
+  if (!/(?:^|\s)vitest /.test(require('./fixTests.js').suggestCommand({ exists, read }) ?? '')) return null;
+  const script = String(parseJson(read('package.json') ?? '')?.scripts?.test ?? '').trim();
+  const DC = require('./deltaClass.js');
+  if (!/^(?:npx\s+)?vitest\s/.test(script) || !DC.bareVitest(script)) return null;
+  const parts = [/^npx\s/.test(script) ? script : `npx ${script}`, '--changed {base}'];
+  if (!/(?:^|\s)--passWithNoTests\b/.test(script)) parts.push('--passWithNoTests');
+  const command = parts.join(' ');
+  return DC.bareVitest(command) ? command : null;
 }
 
 /**
@@ -104,10 +130,12 @@ function gateLists(checks) {
  * and a push keeps needing a full run on the tip, as before. Ready needs a quick command that is a plain `vitest run`
  * (lib/deltaClass.js bareVitest), the form whose failing and passed files the proof can read.
  * Friction: none. A line in `kickstart gates` and a field in `kickstart --json`; it stops nothing and runs nothing.
- * @param {{ exists: (f: string) => boolean, read: (f: string) => string|null, quick: string[], deltaProof?: boolean }} o
- * @returns {{ runner: string|null, state: 'ready'|'not-plain'|'other-runner'|'no-runner'|'off', command?: string, say: string }}
+ * base1: `targeted` (vitest only) is the targeted quick test gate (targetedTest); the line names it when the gates do not
+ * use it yet, never with targetedOn false (gates.targeted).
+ * @param {{ exists: (f: string) => boolean, read: (f: string) => string|null, quick: string[], deltaProof?: boolean, targetedOn?: boolean }} o
+ * @returns {{ runner: string|null, state: 'ready'|'not-plain'|'other-runner'|'no-runner'|'off', command?: string, targeted?: string, say: string }}
  */
-function fastProof({ exists, read, quick, deltaProof = true }) {
+function fastProof({ exists, read, quick, deltaProof = true, targetedOn = true }) {
   const form = require('./fixTests.js').suggestCommand({ exists, read });
   const known = ['vitest', 'jest', 'mocha', 'node --test', 'pytest'].find((r) => new RegExp(`(?:^|\\s)${r} `).test(form ?? '')) ?? null;
   if (!deltaProof)
@@ -127,19 +155,29 @@ function fastProof({ exists, read, quick, deltaProof = true }) {
   const pkg = parseJson(read('package.json') ?? '');
   const scripts = pkg && typeof pkg.scripts === 'object' && pkg.scripts ? pkg.scripts : {};
   const command = (quick ?? []).find((c) => require('./deltaClass.js').bareVitest(c, scripts));
+  // base1: the targeted form kickstart proposes (targetedTest), named in the line when the gates do not use it yet.
+  const targeted = targetedOn ? targetedTest({ exists, read }) : null;
   if (!command)
     return {
       runner: known,
       state: 'not-plain',
+      ...(targeted ? { targeted } : {}),
       say: 'not with these gates. Your tests run with vitest, but no quick gate is a plain `npx vitest run` (no coverage, reporter or watch option), which the delta proof needs to see which tests ran.',
     };
+  const isTargeted = command.includes('{base}');
   return {
     runner: known,
     state: 'ready',
     command,
+    ...(targeted ? { targeted } : {}),
     say:
       `ready. After a green \`ravenseat gates --full\`, a change of only tests and the root docs is proven before push by ` +
-      `\`ravenseat gates --delta\`, which runs the quick gates (${command}, no build) instead of the full ones.`,
+      `\`ravenseat gates --delta\`, which runs the quick gates (${command}, no build) instead of the full ones.` +
+      (isTargeted
+        ? ' That test gate runs only the tests related to the change since the base commit; with no base, and in the full gate, the whole suite.'
+        : targeted
+          ? ` Faster: \`${targeted}\` in gates.quick in place of ${command} runs only the tests the change reaches (the full gate keeps the whole suite).`
+          : ''),
   };
 }
 
@@ -458,4 +496,4 @@ function steps({ facts, tasks = [] }) {
 /** The first step the owner can act on now, or null when nothing waits. */
 const nextStep = (list) => list.find((s) => s.state === 'next') ?? null;
 
-module.exports = { STATES, detectChecks, gateLists, fastProof, missingScripts, noOpCommands, gatePrograms, programFound, unrunnableGates, steps, nextStep, taskFor };
+module.exports = { STATES, detectChecks, gateLists, targetedTest, fastProof, missingScripts, noOpCommands, gatePrograms, programFound, unrunnableGates, steps, nextStep, taskFor };
