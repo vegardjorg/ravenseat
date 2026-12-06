@@ -503,6 +503,64 @@ describe('push-check batch status', () => {
     expect(c.out).toContain('Verdict: READY (1 of 1 merged tasks).');
     expect(JSON.parse(p.pushCheck('--json').out).batch.full_gate).toBe('green');
   }, 60_000);
+  it('DP-5: a green CI run on exactly the tip is the full proof for push-check and the push guard; pending, another sha or off is not', () => {
+    const p = project(
+      { minTasks: 1, ciProof: true, ciProofWorkflows: ['CI'] },
+      { extra: { gates: { full: ['node -e "process.exit(0)"'] }, agentGuard: { enabled: false } } },
+    );
+    p.queueMerge('A-1');
+    const tip = p.g(['rev-parse', 'main']);
+    // A stand-in for gh (QUEUE_CI_GH, as for the CI watch): it logs each call and answers with runs.json. Never the real gh.
+    const fake = path.join(p.root, 'fake-gh');
+    fs.mkdirSync(fake);
+    const runsFile = path.join(fake, 'runs.json');
+    const callsFile = path.join(fake, 'calls.jsonl');
+    fs.writeFileSync(
+      path.join(fake, 'gh.mjs'),
+      [
+        "import fs from 'node:fs';",
+        `export default (args) => { fs.appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify(args) + '\\n'); return { code: 0, out: fs.readFileSync(${JSON.stringify(runsFile)}, 'utf8') }; };`,
+      ].join('\n'),
+    );
+    p.env.QUEUE_CI_GH = path.join(fake, 'gh.mjs');
+    const runs = (x: Record<string, unknown> = {}) =>
+      fs.writeFileSync(runsFile, JSON.stringify([{ databaseId: 5, name: 'CI', workflowName: 'CI', status: 'completed', conclusion: 'success', headSha: tip, ...x }]));
+    const calls = () => (fs.existsSync(callsFile) ? fs.readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean).length : 0);
+    const agent = { agent_type: 'general-purpose', agent_id: 'a1' };
+
+    // Pending: no proof, today's verdict, with one line saying why; the guard asks the main session and denies an agent.
+    runs({ status: 'in_progress', conclusion: '' });
+    let c = p.pushCheck();
+    expect(c.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+    expect(c.out).toContain(`CI proof: not counted (CI on ${tip.slice(0, 12)} is not done (in_progress)). It only counts runs that already finished on exactly ${tip.slice(0, 8)}`);
+    expect(p.hook('git push origin main')?.permissionDecisionReason).toContain('push-check says BLOCKED for main at');
+    expect(p.hook('git push origin main', agent)?.permissionDecision).toBe('deny');
+    // A green run, but for another commit: no proof either.
+    runs({ headSha: p.g(['rev-parse', 'main~1']) });
+    expect(p.pushCheck().out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+    expect(p.hook('git push origin main', agent)?.permissionDecision).toBe('deny');
+
+    // Green on exactly the tip: READY by the CI proof, and the guard reads the same verdict through pushProof.
+    runs();
+    c = p.pushCheck();
+    expect(c.out).toContain(`full gate by CI proof: CI GREEN at ${tip.slice(0, 7)} (CI), a run that already finished on exactly this commit`);
+    expect(c.out).toContain('push-check never waits for CI');
+    expect(c.out).toContain('Verdict: READY (1 of 1 merged tasks).');
+    expect(JSON.parse(p.pushCheck('--json').out).batch).toMatchObject({ full_gate: 'green', full_gate_proof: 'ci', ci_runs: [{ name: 'CI', id: 5 }] });
+    expect(p.hook('git push origin main')).toBeNull();
+    expect(p.hook('git push origin main', agent)).toBeNull();
+
+    // Off (the default): gh is never asked, and the tip needs the local full gate again.
+    const cfgFile = String(p.env.QUEUE_CONFIG);
+    const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+    fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, push: { ...cfg.push, ciProof: false } }));
+    const before = calls();
+    c = p.pushCheck();
+    expect(c.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+    expect(c.out).not.toContain('CI proof');
+    expect(p.hook('git push origin main', agent)?.permissionDecision).toBe('deny');
+    expect(calls()).toBe(before);
+  }, 120_000);
   /**
    * dp1 r2 #3: a stand-in quick gate that reads the test files under src/__tests__ (fixtures aside) and prints vitest's
    * per-file lines: FAIL for a file that still holds "stale", a check mark otherwise, then the summary (3 tests in all).
