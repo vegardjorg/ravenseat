@@ -37,6 +37,14 @@ const GB = require('./lib/gitSurfaceBaseline.js');
 const APB = require('./lib/agentPushBlock.js');
 const GI = require('./lib/gitIdentity.js');
 
+// FEEDBACK #67 (fb2 WIRE): THE MACHINE IS FULL names what uses the memory, like the LOAD line (loadGuard.topProcesses).
+function topProcessLines() {
+  const LS = require('./lib/loadSlots.js');
+  if (!LS.settingsFrom(CONFIG.loadGuard ?? {}).topProcesses) return '';
+  return LS.topLines(LS.topProcesses()).map((l) => `
+  ${l}`).join('');
+}
+
 const ER = require('./lib/eventRows.js');
 // The client-neutral mission descriptor and the client adapters: fill, start and resume build the descriptor first,
 // and the task's client adapter (Claude when the task names none) turns it into its own format.
@@ -115,6 +123,7 @@ export function cmdNext() {
   const usage = dailyUsageFor(queue);
   const load = measureLoad();
   const guard = L.startGuard(queue, usage, { cursor: readCursor(), load });
+  if (guard?.code === 7) guard.message += topProcessLines();
   if (guard) die(guard.message, guard.code);
   const b = L.budgetGuard(queue, usage);
   // Tasks that own an uncommitted file in the main tree are skipped (another session is working in the file).
@@ -208,6 +217,7 @@ export function cmdStart() {
       cursor: readCursor(),
       load,
     });
+    if (guard?.code === 7) guard.message += topProcessLines();
     if (guard) die(guard.message, guard.code);
     // Intake triage (lib/queueTriage.js): an old or agent-added task needs a verdict first; --force overrides.
     const why = a.includes('--force') ? null : triageReason(queue, o);
