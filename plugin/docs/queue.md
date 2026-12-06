@@ -56,6 +56,7 @@ a track adding a proposal) cannot corrupt the file. `ravenseat undo` undoes the 
 | `plan` | Optional: the plan entry the task belongs to (`PL-NAME-1`, must exist in the [plan register](plan-register.md); `add --plan <id>` sets it). The entry's sources are the task's reading material, looked up when the mission is made (see [Task links](#task-links)) |
 | `sources` | Optional: the task's own reading material, a list of `{ "path", "anchor"?, "role"? }` with the same shape as a plan entry's sources. It narrows the plan entry to the part this task needs and replaces the entry's sources in the mission. `path` is relative to the project root, with `/`, without `.` or `..` and without a line break; `anchor` is one line (`§ 2` or heading text); `role` is `plan` (the default), `investigation`, `spec`, `decision` (a large plan's decision section), `history` or `reference` (the last two are checked but not read). `add` and `edit` refuse a bad shape (`Nothing added: T1: sources /etc/a.md: must be relative to the project root (e.g. docs/…)`); a file that is missing is a link warning, not a refusal. `edit` replaces the whole list, and `[]` or `null` removes it. Set it in the task file, or with `edit <id> --json '{"sources":[...]}'` |
 | `source` | Optional: the task's origin, where it came from (`"review of AUTH-2, finding M1"`, `"owner 18.11"`, `"docs/auth-plan.md § 2"`). Free text, never checked as a path and read by nobody: the mission prints it in the track heading only. Reading material goes in `plan` and `sources` |
+| `client`, `runner` | Optional: the coding client that runs the task, `claude` (the default when it is left out) or `codex`; `runner` is the same field by another name and is stored as `client`. `add` and `edit` refuse another value with the known list (`unknown client "x" (known: claude, codex)`), and `edit` cannot change it while the task is running, picked or in review. The orchestrator only starts `claude` tasks as its agents: a task for another client is never started by `next`, `start` (not even with `--force`), `fill` or `cloud`, and waits for a person (see [Tasks for another client](#tasks-for-another-client)) |
 | `batched` | `true` for small low-value tasks: they go to the batch queue (`ravenseat batch`) instead of their own track. Approving such a proposal does not start it: it starts when packed, or alone after `edit <id> --json '{"batched":false}'` |
 | `done_when` | Optional: a shell command (one line, at most 500 characters) that must exit 0 in the track's worktree for the track to count as done, e.g. `npm test -- src/x.test.ts`. The mission tells the track to run it before it reports; `receive` and `merge` run it again (see [the done command](#the-done-command-and-the-fix-round-cap)). `null` in `edit` removes it. A proposal with it is never auto-accepted |
 | `acceptance` | Optional: a list of 1 to 10 short criteria (one line each, at most 300 characters), set with `ravenseat add ... --accept "..." --accept "..."` (one task) or `ravenseat edit <id> --accept "..."` (replaces the list). The mission copies them under "Acceptance criteria (fixed, do not change)", `ravenseat info` and the board's detail panel show them, and `reviewer-gap` answers MET / NOT MET / UNCLEAR per criterion (a task with criteria gets it even while the helper is off, `helpers.reviewer-gap.acceptance`). Locked after the start, like `done_when` (see [the lock](#the-finish-line-is-locked-after-the-start)). `null` in `edit` removes it |
@@ -70,6 +71,27 @@ a track adding a proposal) cannot corrupt the file. `ravenseat undo` undoes the 
 `add` warns about a field that is neither in this table nor one the queue writes itself, and names the nearest known
 field (`WARNING: T1: unknown field "owns"; the queue does not read it (did you mean owned_files?).`). The task is added
 as given, so fix it with `ravenseat edit`.
+
+### Tasks for another client
+
+Ravenseat is a Claude Code plugin, and the orchestrator is a Claude Code session. A task with `"client": "codex"` is
+run by a person in Codex, never by one of the orchestrator's agents:
+
+- `ravenseat next` and `fill` leave it out (its slot goes to the next task) and print
+  `WAITING FOR CLIENT <id>: waiting for codex: not started as an agent here; ravenseat pick <id> --by "<who>" prints the command.`
+  (`client.waitingLine` false hides the line). `show --full` gives the same reason. `start <id>` and `fill --ids <id>`
+  refuse it, also with `--force`, and `cloud` never counts it as suitable.
+- `ravenseat pick <id> --by "<who>" [--scratchpad <dir>]` picks it as any task and prints the steps: the worktree, the
+  mission with `make-queue-common.mjs --client codex` (the Codex wording: read-only sandbox, the report is the final
+  message), `prepare-track`, and `3b. Run it:` with the exact `codex exec` command, read-only first:
+  `codex exec --sandbox read-only --cd .claude/worktrees/queue-<id> --output-last-message <scratch>/<id>/track-result.md '<prompt>'`.
+  The prompt points Codex at the mission file and asks for the report as its final message, with the RESULT line
+  first; Codex writes that message to `track-result.md`, where `receive` finds it.
+- Delivery is the usual path: `ravenseat deliver <id>`, then `receive`, which reruns the gates as for any track, and the
+  review and merge checks by class. Nothing is relaxed for another client.
+
+Read-only means Codex changes no file and makes no commit, so this fits investigations and reviews (class U) first.
+The flags are to be checked against the installed `codex --help` before you rely on them; see [clients.md](clients.md).
 
 ### Task links
 
@@ -1637,6 +1659,7 @@ opt-in checks. The main switch is `agentGuard.enabled`.
 | `features.statistics`, `features.follow` | on, off | Modules that can be switched off: the Statistics tab, and the follow-up page with its commands and lines in `show` and the pulse. Off hides them on the board (tabs, buttons, routes; see board.md, Modules); `follow*` commands answer that the module is off with exit 0. Restart the board after a change | Advanced |
 | `instructionSize.mode`, `instructionSize.maxLines`, `instructionSize.maxChars` | `warn`, `200`, `40000` | Advice about the size of Claude's instructions (what loads at the start of every session, track and subagent): a doctor row, a Checks suggestion and one chat message when an always-loaded file has more than `maxLines` lines or the whole set more than `maxChars` characters. `off` turns all of it off; it is advice, not a guard, and quiet guidance hides it too. See [costs.md](costs.md#claudes-instructions) | Advanced |
 | `client.canary`, `client.shapeLog` | `true`, `false` | The format canary: `ravenseat doctor` reads the tail of the project's newest Claude Code transcript and gives one `canary` row (OK, INFO when the version is newer than the formats Ravenseat's fixtures cover, shown only by `ravenseat doctor --all` since it reads as expected, WARN when rows read differently: new row types, assistant turns without token usage, API errors of an unknown kind; never FAIL), and the Checks tab shows one medium card while such rows are seen. Type names and counts only, never content, and it stops nothing; `false` hides both. `shapeLog` lets `ravenseat checks` write the shape of each new API error form (keys, value types and short codes, no text) to `client-shapes.jsonl` in the data folder, so it can be reported | Advanced |
+| `client.waitingLine` | `true` | `ravenseat next` and `fill` print one `WAITING FOR CLIENT <id>: waiting for codex: ...` line per waiting task whose `client` is not the orchestrator's, with the command that runs it by hand (`ravenseat pick <id> --by "<who>"`, see [Tasks for another client](#tasks-for-another-client)). It stops nothing; `false` hides the lines. Such a task never starts as an agent of the orchestrator either way, and `show --full` still names the reason | Advanced |
 | `codeMode.policy` | `"warn"` | Claude Code's experimental Code Mode: `warn` = `ravenseat doctor` shows one `code mode` INFO row while `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE` is on in the environment or in `~/.claude/settings.json` (a `0` in either place keeps it off), saying that every call inside the code still passes the guards and that `ravenseat cost` counts the REPL calls apart. `off` = no row. Ravenseat only reads the flag, never sets it, and there is no deny. It stops nothing and costs no tokens | Advanced |
 
 The task panel shows "Reviews run by hand" for a task with `ravenseat xreview` runs: packages (date, short sha), imports

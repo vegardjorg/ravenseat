@@ -21,6 +21,8 @@ const INFO_FIELD = [
   'title',
   'status',
   'class',
+  // The coding client that runs the task (CX-0a); only shown when set, so a default task looks as before.
+  'client',
   'domain',
   'project',
   'feature',

@@ -1,7 +1,8 @@
 // =============================================================
-// clients/index.js: the registry of client adapters (Claude Code today; Codex and Antigravity are planned).
+// clients/index.js: the registry of client adapters (Claude Code, the default and the orchestrator; Codex, run by hand
+// with a printed command; Antigravity is planned).
 //
-// adapters, clientIds, clientFor and sameTurnLines.
+// adapters, clientIds, clientFor, sameTurnLines and runsAsAgent (only the default client's tasks start as agents).
 //
 // Why one file: adding a client is a new folder lib/clients/<client>/ (index.js, its facts with source and date, and
 // fixtures/descriptor.json) plus ONE line in ADAPTERS below. The core asks an adapter for its format and its
@@ -61,4 +62,18 @@ function sameTurnLines(descriptors = [], helpers = []) {
   return [...groups].flatMap(([adapter, list]) => adapter.sameTurnBlock(list));
 }
 
-module.exports = { adapters: ADAPTERS, clientIds, clientFor, sameTurnLines };
+/**
+ * Does the orchestrator start a task for this client as one of its own agents? Only for the default client: the
+ * orchestrator is a session of the default client (owner 06.12: Ravenseat stays a Claude Code plugin, and other clients
+ * only run tracks or reviews by hand). A missing id is the default; an unknown one is false, so a typo never starts.
+ * @param {string|null|undefined} [id]
+ */
+function runsAsAgent(id) {
+  try {
+    return clientFor(id) === ADAPTERS[0];
+  } catch {
+    return false;
+  }
+}
+
+module.exports = { adapters: ADAPTERS, clientIds, clientFor, sameTurnLines, runsAsAgent };

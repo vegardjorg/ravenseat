@@ -119,7 +119,7 @@ const {
 } = require('./logic/focus.js');
 const {
   selectNext, assignMigrBlock, migrTens, MIGR_FREE_STATUS, blockInterval, blocksInText, promptTask, takenBlocks,
-  assignStartBlock, parseMoveBlock, moveBlockInText, state,
+  assignStartBlock, parseMoveBlock, moveBlockInText, state, clientWait,
 } = require('./logic/select.js');
 const {
   pickable, pick, deliver, release, isOldPick, setStatus, qaList, qaOk, qaDeviation,
@@ -191,6 +191,8 @@ module.exports = {
   ACTIVE,
   spaceUse,
   selectNext,
+  // A task for another client waits for a person (CX-0a): the reason, or null when the orchestrator starts it.
+  clientWait,
   assignMigrBlock,
   migrTens,
   // Taken migration blocks (start, fill, pick, next-migr, migr move)

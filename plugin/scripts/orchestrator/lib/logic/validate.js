@@ -48,6 +48,8 @@ function validate(o, existing = [], register) {
   error.push(...require('../doneCheck.js').doneWhenErrors(o));
   // `issue` (GH-2): the link to a GitHub issue, { repo: "owner/name", number } and nothing else (lib/issueLink.js).
   error.push(...require('../issueLink.js').issueErrors(o.issue));
+  // `client` (alias `runner`, CX-0a): an adapter id from lib/clients/index.js; an unknown one is refused with the list.
+  error.push(...require('../taskFields.js').clientErrors(o));
   const emptyRegister = !register || Object.keys(register).length === 0;
   error.push(...validateNewField(o, register, { stringProject: !emptyRegister }));
   return error;

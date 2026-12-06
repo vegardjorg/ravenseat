@@ -418,6 +418,8 @@ export function cmdAdd() {
         status,
         added_at: new Date().toISOString(),
       };
+      // CX-0a: the alias `runner` is stored as `client` (lib/taskFields.js; validate above refused an unknown one).
+      require('./lib/taskFields.js').normalizeClient(stored);
       // A mission longer than queue.missionInlineMax goes to <dataFolder>/mission/<id>.md now that every check has
       // passed (cli/context.mjs moveLongMission), so queue.json stays small; the agent reads the file as before. Only
       // the stored copy gets the path: `n` keeps the text, so the warnings after the write (a protected path the

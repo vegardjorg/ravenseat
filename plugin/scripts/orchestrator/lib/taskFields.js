@@ -12,8 +12,10 @@
 // field the queue starts to write or read is added here in the same change; lib/__tests__/taskFields.test.ts keeps the
 // fields of docs/queue.md in the list.
 //
-// Pure, no I/O. Used by cli/tasks.mjs (cmdAdd). Tested in lib/__tests__/taskFields.test.ts and
-// __tests__/queueAddFields.test.ts.
+// The client field (`client`, alias `runner`): clientOf, clientErrors (validate) and normalizeClient (add, edit).
+//
+// Pure, no I/O. Used by cli/tasks.mjs (cmdAdd), cli/taskEdit.mjs (edit), lib/logic/validate.js and select.js. Tested in
+// lib/__tests__/taskFields.test.ts, clientTask.test.ts and __tests__/queueAddFields.test.ts.
 // =============================================================
 'use strict';
 
@@ -26,7 +28,7 @@ const AUTHOR = [
   'done_when', 'acceptance', 'max_fix_rounds', 'fixes', 'plan', 'labels', 'requires', 'evidence', 'qa_status',
   'status', 'description', 'roadmap', 'priority_reason', 'priority_set_by', 'priority_bonus', 'bonus', 'deadline',
   'external', 'external_name', 'parallel', 'critical', 'migr_block', 'migr_tens', 'remarks', 'triage', 'own_track',
-  'issue', 'risk_first', 'shaped', 'no_criteria_reason',
+  'issue', 'risk_first', 'shaped', 'no_criteria_reason', 'client', 'runner',
 ];
 
 /** The fields the queue writes on a task itself (start, delivery, review, merge, QA, cloud, proposals, archive). */
@@ -100,4 +102,50 @@ function unknownFieldWarning(id, { field, near }) {
   return `WARNING: ${id}: unknown field "${field}"; the queue does not read it${near ? ` (did you mean ${near}?)` : ''}.`;
 }
 
-module.exports = { KNOWN, nearest, unknownFields, unknownFieldWarning };
+// ---- The client field (CX-0a, owner 06.12) ----------------------------------------------------------------------
+// `client` names the coding client that runs the task (an adapter id in lib/clients/index.js); `runner` is accepted as
+// an alias, because the owner says runner too. Missing is the default client, so every older task is unchanged. A
+// value no adapter has is refused at add and edit (validate), with the known list, so a typo never sends a task to
+// the wrong client. The filter that keeps such a task out of the orchestrator's agent slots is lib/logic/select.js
+// clientWait.
+
+/** The client a task names (client first, then the alias runner), trimmed and lowercase; null when it names none. */
+function clientOf(task) {
+  for (const k of ['client', 'runner']) {
+    const v = task?.[k];
+    if (v == null) continue;
+    const s = String(v).trim().toLowerCase();
+    if (s) return s;
+  }
+  return null;
+}
+
+/** The errors for the client field: a value that is not text, an unknown id, client and runner that disagree. */
+function clientErrors(task) {
+  if (!task || typeof task !== 'object') return [];
+  const ids = require('./clients/index.js').clientIds();
+  const known = `(known: ${ids.join(', ')})`;
+  const error = [];
+  for (const k of ['client', 'runner']) {
+    const v = task[k];
+    if (v == null || v === '') continue;
+    if (typeof v !== 'string') error.push(`${k} must be a text ${known}`);
+    else if (!ids.includes(v.trim().toLowerCase())) error.push(`unknown client "${v.trim()}" ${known}`);
+  }
+  const both = ['client', 'runner'].map((k) => task[k]).filter((v) => typeof v === 'string' && v.trim());
+  if (both.length === 2 && both[0].trim().toLowerCase() !== both[1].trim().toLowerCase())
+    error.push(`client and runner disagree (${both[0].trim()}, ${both[1].trim()}); set one`);
+  return [...new Set(error)];
+}
+
+/** The stored form: the alias becomes `client` (trimmed, lowercase); an empty one is removed. Changes `task`. */
+function normalizeClient(task) {
+  if (!task || typeof task !== 'object') return task;
+  const id = clientOf(task);
+  delete task.runner;
+  if (id) task.client = id;
+  else delete task.client;
+  return task;
+}
+
+module.exports = { KNOWN, nearest, unknownFields, unknownFieldWarning, clientOf, clientErrors, normalizeClient };
