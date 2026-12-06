@@ -61,7 +61,19 @@ function setup(config: Record<string, unknown> = {}) {
   const tasks = () =>
     (JSON.parse(fs.readFileSync(queueFile, 'utf8')) as { tasks: Record<string, unknown>[] }).tasks;
   const taskOf = (id: string) => tasks().find((t) => t.id === id) as Record<string, unknown>;
-  return { run, tasks, taskOf, scratch };
+  /** A task's branch one commit ahead and the task in review (what receive leaves before a fix round). */
+  const inReview = (id: string) => {
+    g(['branch', `queue/${id}`]);
+    g(['checkout', '-q', `queue/${id}`]);
+    fs.writeFileSync(path.join(repo, `${id}.txt`), 'work\n');
+    g(['add', '--', `${id}.txt`]);
+    g(['commit', '-q', '-m', `work on ${id}`]);
+    g(['checkout', '-q', 'develop']);
+    const q = JSON.parse(fs.readFileSync(queueFile, 'utf8'));
+    q.tasks.find((t: { id: string }) => t.id === id).status = 'review';
+    fs.writeFileSync(queueFile, JSON.stringify(q));
+  };
+  return { run, tasks, taskOf, scratch, inReview };
 }
 
 const task = (id: string, extra: Record<string, unknown> = {}) => ({
@@ -184,4 +196,32 @@ describe('a codex task is never started as a Claude agent', () => {
     expect(d.out).not.toContain('--client');
     expect(d.out).not.toContain('3b.');
   });
+});
+
+// cx0 follow-up (SPOR 06.12 g): a fix round (resume) writes the common protocol in the task's client wording (fix round
+// 1, L2), run for real here instead of reading run.mjs; and the protocol file is named per client, so a Codex round and
+// a Claude round (or fill) in the same scratchpad never share one file.
+describe('resume writes the common protocol per client', () => {
+  const CODEX = 'as your final message (codex saves it as the report)';
+  it('a codex fix round gets the codex wording in queue-common-codex.md; a default round its own file', () => {
+    const p = twoTasks();
+    p.inReview('CX1');
+    p.inReview('CL1');
+    const cx = p.run('resume', 'CX1', '--reason', 'fix', '--new-agent', '--scratchpad', p.scratch);
+    expect(cx.code, cx.error + cx.out).toBe(0);
+    const codexFile = path.join(p.scratch, 'queue-common-codex.md');
+    const codexText = fs.readFileSync(codexFile, 'utf8');
+    expect(codexText).toContain(CODEX);
+    expect(fs.readFileSync(path.join(p.scratch, 'prompt-CX1-r1.md'), 'utf8')).toContain(CODEX);
+    expect(fs.existsSync(path.join(p.scratch, 'queue-common.md'))).toBe(false);
+
+    const cl = p.run('resume', 'CL1', '--reason', 'fix', '--new-agent', '--scratchpad', p.scratch);
+    expect(cl.code, cl.error + cl.out).toBe(0);
+    const own = fs.readdirSync(p.scratch).filter((f) => /^queue-common-.+\.md$/.test(f) && f !== 'queue-common-codex.md');
+    expect(own.length).toBe(1);
+    expect(fs.readFileSync(path.join(p.scratch, own[0]), 'utf8')).not.toContain(CODEX);
+    expect(fs.readFileSync(path.join(p.scratch, 'prompt-CL1-r1.md'), 'utf8')).not.toContain(CODEX);
+    // The codex round's file is untouched by the default round.
+    expect(fs.readFileSync(codexFile, 'utf8')).toBe(codexText);
+  }, 120_000);
 });

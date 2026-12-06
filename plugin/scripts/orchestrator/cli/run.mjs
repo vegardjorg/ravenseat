@@ -1038,7 +1038,9 @@ export function cmdResume() {
   const head = git(['rev-parse', BASE]);
   if (!head) die(`Could not find baseBranch ${BASE} in the main tree (git rev-parse ${BASE}).`);
   const trackFile = path.join(scratch, `queue-track-${trackId}.md`);
-  const commonFile = path.join(scratch, 'queue-common.md');
+  // cx0 follow-up: one protocol file per client (queue-common-<client>.md), so a Codex round and a Claude round in the
+  // same scratchpad never write or read the same file (lib/clients/index.js commonFileName).
+  const commonFile = path.join(scratch, CL.commonFileName(TF.clientOf(o)));
   fs.writeFileSync(
     trackFile,
     L.resumeBlock({

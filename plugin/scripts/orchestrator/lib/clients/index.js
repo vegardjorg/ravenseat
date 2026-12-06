@@ -119,4 +119,21 @@ function commonArgs(id) {
   }
 }
 
-module.exports = { adapters: ADAPTERS, clientIds, clientFor, sameTurnLines, runsAsAgent, readOnlyOnly, commonArgs };
+/**
+ * The file name of the common protocol a fix round (resume) writes for a task's client: queue-common-<client>.md. WHY
+ * (cx0 follow-up): the protocol now depends on the client (commonArgs), and one shared queue-common.md in a scratchpad
+ * let a Codex round and a Claude round overwrite each other's file. A missing or unknown id is the default client, as
+ * in commonArgs. Friction: none; one more small file in the scratchpad, no setting.
+ * @param {string|null|undefined} [id]
+ */
+function commonFileName(id) {
+  let a = ADAPTERS[0];
+  try {
+    a = clientFor(id);
+  } catch {
+    a = ADAPTERS[0];
+  }
+  return `queue-common-${a.id}.md`;
+}
+
+module.exports = { adapters: ADAPTERS, clientIds, clientFor, sameTurnLines, runsAsAgent, readOnlyOnly, commonArgs, commonFileName };
