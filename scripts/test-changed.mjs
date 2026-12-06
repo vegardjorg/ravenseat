@@ -1454,7 +1454,22 @@ export function provenBase({ git, newest, fallback = 'origin/main', max = 1000 }
     found = null;
     why = 'the gate evidence cannot be read';
   }
-  if (!found?.sha) return { ref: fallback, line: `test:changed: base ${fallback} (${why})` };
+  if (!found?.sha) {
+    // FR-5 (05.12, 147 unpushed commits made the fallback pick the whole suite without a word): say how many commits the
+    // fallback spans and how to narrow it. Always on: one line, stops nothing, costs one git call and no tokens.
+    let ahead = null;
+    try {
+      const n = String(git(['rev-list', '--count', `${fallback}..HEAD`]) ?? '').trim();
+      ahead = /^\d+$/.test(n) ? Number(n) : null;
+    } catch {
+      ahead = null; // error-ignored: the line just leaves the count out
+    }
+    const hint = ahead
+      ? `; HEAD is ${ahead} commit(s) ahead of ${fallback}, so this may pick most of the suite: ` +
+        'use `npm run test:changed -- HEAD~1` for the newest commit only, or `-- HEAD` for uncommitted work only'
+      : '';
+    return { ref: fallback, line: `test:changed: base ${fallback} (${why})${hint}` };
+  }
   // Every commit the diff spans (the track commits under a merge too), not only the first-parent distance.
   const counted = String(git(['rev-list', '--count', `${found.sha}..HEAD`]) ?? '').trim();
   const back = /^\d+$/.test(counted) ? Number(counted) : found.back;

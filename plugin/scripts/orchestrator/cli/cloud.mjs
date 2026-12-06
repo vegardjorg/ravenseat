@@ -429,6 +429,7 @@ async function cloudSend(ids) {
     die(`${BASE} has ${unpushed} commit(s) not pushed to ${REMOTE}, and the session would start without them. Push ${BASE} first, or use --force.`);
   const queue0 = read();
   const parts = cloudParts(queue0, ids, '--force sends it anyway');
+  hiddenCloudWarnings(parts);
   const pkg = L.cloudBundlePackage(parts, queue0);
   if (pkg.length > CF.FIRE_TEXT_MAX)
     die(`The package is ${pkg.length} characters; the endpoint takes at most ${CF.FIRE_TEXT_MAX}. Send fewer tasks at once, or shorten the mission.`);
@@ -699,6 +700,19 @@ export function cmdExternal() {
   }
 }
 
+/**
+ * FEEDBACK #77 / FR-16: the same one WARNING line as add, batch pack and make-mission when a mission has hidden bidi or
+ * control characters (code points only, lib/helperScan.js), for cloud-package and cloud send (which builds and sends
+ * the package itself, so nobody saw it before). To stderr, so a package on stdout stays clean. Always on and without a
+ * switch: it stops nothing and costs no tokens.
+ */
+function hiddenCloudWarnings(parts) {
+  for (const d of parts) {
+    const hidden = require('./lib/helperScan.js').hiddenCharWarning(d.o.id, d.text, 'mission');
+    if (hidden) console.error(hidden);
+  }
+}
+
 /** `ravenseat cloud-package` (the usage is at the top of queue.mjs). */
 export function cmdCloudPackage() {
   // ---- Cloud: the package for a cloud session (cloud-start and cloud send make it themselves; this one shows it) ----
@@ -707,12 +721,7 @@ export function cmdCloudPackage() {
   if (!ids.length) die('cloud-package <id> [<id> ...] [--out <file>] [--force]');
   const queue = read();
   const parts = cloudParts(queue, ids, '--force makes the package anyway');
-  // FEEDBACK #77: the same one WARNING line as add, batch pack and make-mission when a mission has hidden bidi or
-  // control characters (code points only, lib/helperScan.js). To stderr, so the package on stdout stays clean.
-  for (const d of parts) {
-    const hidden = require('./lib/helperScan.js').hiddenCharWarning(d.o.id, d.text, 'mission');
-    if (hidden) console.error(hidden);
-  }
+  hiddenCloudWarnings(parts);
   const pkg = L.cloudBundlePackage(parts, queue);
   const out = val('--out');
   if (out) {

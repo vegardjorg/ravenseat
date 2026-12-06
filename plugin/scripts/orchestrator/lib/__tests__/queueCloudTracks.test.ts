@@ -734,6 +734,19 @@ describe('cloud send (the routine way)', () => {
     // The id, since a follow-up with claude -p --cloud needs it.
     expect(p.task('A').cloud?.execution).toBe('session_1');
     expect(`${r.out}${r.error}`).not.toContain(TOKEN);
+    expect(r.error).not.toContain('invisible or control');
+  }, 60_000);
+
+  it('FR-16: a mission with a hidden bidi character gets the one WARNING line (code points only) before it is sent', async () => {
+    const end = await fakeEndpoint(200, { type: 'routine_fire', claude_code_session_id: 'session_2' });
+    const RLO = String.fromCodePoint(0x202e);
+    const p = project([o('A', { mission: `Mission for A ${RLO}.` })], routine(end.url));
+    const r = await p.runAsync(['cloud', 'send', 'A'], LOOP);
+    await end.close();
+    expect(r.code).toBe(0);
+    expect(r.error).toMatch(/^WARNING: A: the mission has invisible or control characters: U\+202E \(bidi, line 1\)\./m);
+    expect(r.error).not.toContain(RLO);
+    expect(r.out).not.toContain('WARNING');
   }, 60_000);
 
   it('a refusal puts the task back; an unclear answer keeps it and does not fire again', async () => {

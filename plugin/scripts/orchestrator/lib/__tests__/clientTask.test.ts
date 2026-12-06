@@ -173,12 +173,14 @@ describe('commonArgs and the resume wiring (fix round 1, L2)', () => {
     expect(CL.commonArgs(OTHER)).toEqual([]);
   });
 
-  it('cmdResume passes them to make-queue-common.mjs', () => {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const src: string = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'cli', 'run.mjs'), 'utf8');
-    const resume = src.slice(src.indexOf('export function cmdResume('));
-    const call = resume.slice(0, resume.indexOf("['make-mission.mjs'"));
-    expect(call).toMatch(/\['make-queue-common\.mjs', \[[^\]]*\.\.\.CL\.commonArgs\(TF\.clientOf\(o\)\)\]\]/);
+  // The resume wiring itself runs for real in __tests__/queueClient.test.ts ("resume writes the common protocol per client").
+  it('commonFileName names the protocol file per client; a missing or unknown id is the default client', () => {
+    const second = CL.clientIds()[1];
+    expect(CL.commonFileName(second)).toBe(`queue-common-${second}.md`);
+    expect(CL.commonFileName(DEFAULT)).toBe(`queue-common-${DEFAULT}.md`);
+    expect(CL.commonFileName(null)).toBe(`queue-common-${DEFAULT}.md`);
+    expect(CL.commonFileName(OTHER)).toBe(`queue-common-${DEFAULT}.md`);
+    expect(CL.commonFileName(second)).not.toBe(CL.commonFileName(DEFAULT));
   });
 });
 

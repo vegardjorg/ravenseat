@@ -24,6 +24,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Changed
 - **The Settings tabs are named by goal: Cost and speed, Checks, Safety, Agents and review, Git and push, Chat and board; every setting is still in one place, and a remembered tab still opens (SU-2).**
 - **Plainer setting titles and choice words: no time limit is called a budget, the migration command says it applies migrations (not git push), the memory twins say "this queue" or "project default", and guard choices read "Stop until you decide", "Warn only", "Ask me first"; keys, values and defaults are unchanged (SU-2).**
+- **A fix round (`ravenseat resume`) writes its common protocol to `queue-common-<client>.md` in the scratchpad, so a Codex round and a Claude round never share one file; the test now runs resume for real instead of reading its source (cx0 follow-up).**
+- **The parallel-wave skill's absolute-paths line also says that new agents inherit a `cd` in the orchestrator session (FR-11).**
 
 ### Fixed
 - The evidence lock token resolves the nearest folder that exists, so a parent gate run that takes it before the store folder is made and its nested run agree (8.3 short temp paths on Windows CI, junctions).
@@ -31,6 +33,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **`git push origin <tag>` from the main session asks, saying it is a tag, when the tag's commit is already on the remote base branch, instead of being denied as a branch push; agents, `--tags`/`--follow-tags`, a forced or deleted tag, `<tag>:<tag>` and a tag on an unpushed commit stay denied; `push.tagAsk` (off by default, on needs `--i-understand`) (FR-19).**
 - **RT-24 no longer goes red on a busy machine: a step may take 170 s and a scenario 600 s (60 s and 300 s killed a receive that was only slow with every core busy), and its CLI runs no longer block vitest's worker past its 60 s RPC limit; a stuck lock still fails it (FR-20).**
 - **A gate run whose tests run Ravenseat on a project of their own no longer makes those nested runs skip that project's evidence lock: the lock a gate run hands its commands now names its own store only, so two nested receives at once stay green instead of reading as TAMPERED or "left no evidence" (GN-1).**
+- **`ravenseat cloud send` gives the same hidden-character WARNING line (code points only, on stderr) as cloud-package before it sends a mission with bidi or zero-width characters to the cloud (FR-16).**
+- **`npm run test:changed` without a ref that falls back to origin/main now says how many commits HEAD is ahead and how to narrow it (`-- HEAD~1`, `-- HEAD`), instead of silently picking most of the suite (FR-5).**
 
 ### Hardened
 - **The push guard reads push-check's verdict for the tip with push-check's own functions: BLOCKED (a red base or full gate, the remote ahead, commits outside the queue in threshold mode) or a verdict it cannot read asks the main session with the reason and `ravenseat push-check`, also inside a `&&` chain, and denies any agent that reaches the push; a push to the base of any source but the base by name, a ref moved earlier in the same line, an agent's push without the remote tracking ref, and an agent's push after anything but git reads or `push-check` in its line have no verdict; denied in `dontAsk` and `bypassPermissions`; `push.verdictAsk` (on) (PCV, FR-20, FEEDBACK #81).**
