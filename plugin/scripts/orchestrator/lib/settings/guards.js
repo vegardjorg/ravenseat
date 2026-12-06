@@ -30,6 +30,7 @@ const ROWS = Object.freeze([
   row('dependencyFiles', 'files', 'choice', 'Dependency files',
     'A task that changes a dependency file it does not own: stop like a protected path, or warn.', {
       choices: ['stop', 'warn'],
+      choiceLabels: { stop: 'Stop until you decide', warn: 'Warn only' },
       defaultByMode: { lite: 'warn', full: 'stop' },
       weakens: rankWeakens(['stop', 'warn']),
       protects: 'A track that adds or changes a library without the task owning the dependency file.',
@@ -42,6 +43,7 @@ const ROWS = Object.freeze([
     'full mode, since a hook runs with your rights on your next commit or push, and warn in lite, where a first try ' +
     'should not meet a hard stop.', {
       choices: ['stop', 'warn', 'off'],
+      choiceLabels: { stop: 'Stop until you decide', warn: 'Warn only', off: 'Off: no check' },
       defaultByMode: { lite: 'warn', full: 'stop' },
       weakens: rankWeakens(['stop', 'warn', 'off']),
       protects: 'A git hook or git setting added while a track ran, which then runs on your next commit or push.',
@@ -204,6 +206,7 @@ const ROWS = Object.freeze([
     'log, shown on the Checks tab), block (denied, the agent is told to reference the variable instead, for example ' +
     'psql "$DATABASE_URL"), or off. The value would also land in the transcript (~/.claude/projects).', {
       choices: ['block', 'log', 'off'],
+      choiceLabels: { block: 'Block the read', log: 'Allow it and log it', off: 'Off: allow, no log' },
       weakens: rankWeakens(['block', 'log', 'off']),
       protects: 'A key printed into an agent\'s transcript without anyone seeing that it happened.',
       whyNot: 'Off leaves no trace when an agent prints a .env file or the environment into its transcript.',
@@ -220,6 +223,7 @@ const ROWS = Object.freeze([
     'hooks/hooks.json always blocks. The read guard and the measurement hooks never block on failure.', {
       level: 'advanced',
       choices: ['block', 'allow'],
+      choiceLabels: { block: 'Refuse the call', allow: 'Let the call run unchecked' },
       weakens: rankWeakens(['block', 'allow']),
       protects: 'A push or protected write getting through when the guard itself fails.',
       whyNot: 'With allow, a guard that crashes or does not start lets every push and protected write through unchecked.',
@@ -236,6 +240,7 @@ const ROWS = Object.freeze([
     'stopped).', {
       level: 'advanced',
       choices: ['all', 'agents', 'off'],
+      choiceLabels: { all: 'Ask everywhere, also the main session', agents: 'Deny for agents only', off: 'Off: let it run' },
       // The old on/off form counts too: false is off and weakens; true is all.
       weakens: (v, std) => rankWeakens(['all', 'agents', 'off'])(require('../shellCommands.js').unreadMode(v), std),
       protects: 'A push written in pieces ($x$y $p$q) that the push guard cannot read.',
@@ -314,6 +319,7 @@ const ROWS = Object.freeze([
     'Guarded agents\' network calls (curl, wget, Invoke-WebRequest, gh writes, a pipe into a shell, npx of an unknown ' +
     'package): deny, ask (a question each time), or off (they run).', {
       choices: ['deny', 'ask', 'off'],
+      choiceLabels: { deny: 'Deny', ask: 'Ask me each time', off: 'Off: allow' },
       weakens: rankWeakens(['deny', 'ask', 'off']),
       protects: 'An agent fetching and running a script, or sending your code or keys out, because a text told it to.',
       whyNot: 'An agent reads text from issues, docs and web pages; a network call is how such a text acts or leaks.',
@@ -340,7 +346,7 @@ const ROWS = Object.freeze([
       changes: 'The hook is removed at the next fill, start or resume, and agents can push from git itself when the text ' +
         'guard does not see the command. Doctor will report it.',
     }),
-  row('ownership.sharedPatchCollides', 'files', 'onoff', 'Shared patch collides with owned files',
+  row('ownership.sharedPatchCollides', 'files', 'onoff', 'Shared edits wait for files another task owns',
     'A path in a task\'s shared_patch collides with another active task\'s owned_files: the second task waits to start, ' +
     'and a merge that patches a file another active task owns stops. Off: shared_patch is compared only with shared_patch.', {
       fullWhy: 'shared_patch is a field of the full task format',
@@ -364,6 +370,7 @@ const ROWS = Object.freeze([
     'A merge that changes a protected path the task does not own: stop (exit 4; --allow-guard goes past it once, logged) ' +
     'or warn (a WARNING block in the merge output, and the merge goes on). The floor and migrations stop in both.', {
       choices: ['stop', 'warn'],
+      choiceLabels: { stop: 'Stop until you decide', warn: 'Warn only' },
       weakens: rankWeakens(['stop', 'warn']),
       protects: 'A track changing hooks, settings, agents or test configs that its task does not own.',
       whyNot: 'These files run code with your rights or switch checks off, and a warning is easy to miss.',
@@ -376,6 +383,7 @@ const ROWS = Object.freeze([
     'A merge that changes a file another active task (running, in review or picked) owns: stop (exit 4; --allow-guard ' +
     'goes past it once, logged) or warn (a WARNING block in the merge output, and the merge goes on).', {
       choices: ['stop', 'warn'],
+      choiceLabels: { stop: 'Stop until you decide', warn: 'Warn only' },
       weakens: rankWeakens(['stop', 'warn']),
       protects: 'A merge changing a file under a task that is building on it right now.',
       whyNot: 'The other task then works on a file that changed under it, and its own merge may undo this change.',

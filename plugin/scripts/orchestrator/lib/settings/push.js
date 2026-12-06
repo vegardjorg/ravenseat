@@ -39,7 +39,7 @@ const ROWS = Object.freeze([
     }),
   // IN-20 FL-4. Friction: none; one line after a merge and in the pulse, once per new tip, never a question, and no
   // tokens beyond it. On, so merged work held for your "push" is visible without anyone asking.
-  row('push.heldLine', 'push', 'onoff', 'Say what is held',
+  row('push.heldLine', 'push', 'onoff', 'Say how many commits wait for your push',
     'In push mode owner, merge and the pulse print "N commits held on <base>, not pushed (say "push" when ready)" once ' +
     'per new tip. Off: no line.'),
   row('push.minTasks', 'push', 'integer', 'Batch ready at (tasks)',
@@ -91,6 +91,7 @@ const ROWS = Object.freeze([
     'The main session\'s forced push, git push --all/--mirror, --tags and deleting the base branch on the remote: deny ' +
     '(push from your own terminal), ask (one question), or off (judged as a plain push). Agents are always denied.', {
       choices: ['deny', 'ask', 'off'],
+      choiceLabels: { deny: 'Deny', ask: 'Ask me first', off: 'Off: allow' },
       weakens: rankWeakens(['deny', 'ask', 'off']),
       protects: 'A push that rewrites or deletes history on the remote that others already pulled.',
       whyNot: 'A forced push or a deleted base cannot be undone from the remote, and a model can mistake it for a fix.',
@@ -103,6 +104,7 @@ const ROWS = Object.freeze([
     'A push in the main session the guard cannot read (no branch it can determine, send-pack, subtree push, a ' +
     'subcommand or program known only at run time, encoded PowerShell): ask, or off (it runs). Queue agents are denied.', {
       choices: ['ask', 'off'],
+      choiceLabels: { ask: 'Ask me first', off: 'Off: let it run' },
       weakens: rankWeakens(['ask', 'off']),
       protects: 'A forced push or a push of another branch written in a form the push guard cannot read.',
       whyNot: 'The other push rules only see what they can read; such a line could do anything they would stop.',
@@ -164,7 +166,7 @@ const ROWS = Object.freeze([
       defaultByMode: { lite: false, full: true },
     }),
   // IN-10 #41: on by default, since it stops nothing and costs no tokens; it saves one --commit per fixed item.
-  row('reviewItems.deltaClose', 'push', 'onoff', 'A green delta review closes the fixed items',
+  row('reviewItems.deltaClose', 'push', 'onoff', 'A clean review after a fix round closes the fixed items',
     'When the review after a fix round reports no HIGH and no MEDIUM, that reviewer\'s open HIGH and MEDIUM items from ' +
     'earlier rounds are closed as fixed at the tip it reviewed, with a finding log row each. LOWs stay open. Off: they ' +
     'stay open until review-item --commit closes them.'),
@@ -184,7 +186,7 @@ const ROWS = Object.freeze([
     }),
   // Friction: a PARTIAL delivery stops the merge (cli/merge/mergeChecks.mjs) until a finished receive or --allow-partial
   // per merge. On by default: the track itself said it is unfinished. Off merges it with a WARNING; the task stays in review.
-  row('merge.partialStop', 'push', 'onoff', 'Merge stops on a PARTIAL delivery',
+  row('merge.partialStop', 'push', 'onoff', 'Merge stops on an unfinished delivery',
     'Merge stops when the last receive was a PARTIAL delivery; --allow-partial goes past it once, logged. Off: merge ' +
     'goes on with a WARNING line, and the task stays in review until a finished delivery.', {
       weakens: offWeakens,
@@ -194,7 +196,7 @@ const ROWS = Object.freeze([
     }),
   row('push.ciWatch', 'push', 'choice', 'CI watch after push',
     'off, or github: after a batch push the CI runs are followed, and a failure gives a fix task.',
-    { choices: ['off', 'github'] }),
+    { choices: ['off', 'github'], choiceLabels: { off: 'Off', github: 'Watch the GitHub Actions run' } }),
   row('push.ciWatchIntervalSec', 'push', 'integer', 'CI watch interval (seconds)',
     'How often the CI watch asks GitHub how the runs are going. Lower answers sooner and makes more calls.'),
   row('push.ciWatchTimeoutMin', 'push', 'integer', 'CI watch limit (minutes)',
@@ -229,8 +231,9 @@ const ROWS = Object.freeze([
     'A regular expression whose first group is the migration number.'),
   row('migrations.blockSize', 'push', 'integer', 'Migration numbers per task',
     'How many numbers a task that touches migrations reserves.'),
-  row('migrations.pushCommand', 'push', 'text', 'Migration push command',
-    'The command merge runs to push migrations. Empty = merge never pushes them.', { edit: 'file' }),
+  row('migrations.pushCommand', 'push', 'text', 'Apply migrations command (database)',
+    'The command merge runs to apply migrations to the database (for example supabase db push); not git push. ' +
+    'Empty = merge never applies them.', { edit: 'file' }),
   row('migrations.environmentFile', 'push', 'text', 'Linked environment file',
     'The file that says which environment is linked, checked before a migration push.', { edit: 'file' }),
   row('migrations.allowedEnvironment', 'push', 'list', 'Allowed environments',

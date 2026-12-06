@@ -265,6 +265,7 @@ const ROWS = Object.freeze([
     'A push or merge whose commits carry a queue data folder file, a private path, or a shared file in a repo not known ' +
     'to be private: stop (refused), or warn (it runs, and the reason is shown).', {
       choices: ['stop', 'warn'],
+      choiceLabels: { stop: 'Refuse it', warn: 'Warn only' },
       weakens: rankWeakens(['stop', 'warn']),
       protects: 'Your private files, the time log or the owner log reaching the remote, where they stay for good.',
       whyNot: 'A git add -f or a missing .gitignore line is enough to carry such a file into a commit.',

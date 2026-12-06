@@ -146,13 +146,13 @@ const ROWS = Object.freeze([
   // ---- swb: the context and end guards' off switches (owner request 02.12) ----
   // Friction: one extra turn for a track that stops with no commit and no RESULT line, once per agent. On by default
   // (today's behavior): an empty delivery otherwise costs a whole new agent.
-  row('trackEnd.gate', 'limits', 'onoff', 'Track end gate',
+  row('trackEnd.gate', 'limits', 'onoff', 'Send back a track that ends with nothing',
     'A track that stops with no own commit and no RESULT, PARTIAL or REFUSE line is sent back once to finish. Off: it ' +
     'stops as it is and the orchestrator sees the empty delivery.',
     { protects: 'A track that loses the thread after a compaction and stops with nothing delivered.' }),
   // Friction: PARTIAL ends a track early and costs a resume round. On by default at 280k (today's behavior): a track far
   // past its window costs much more per turn than a fresh one. TRACK_CONTEXT_WARNING (tokens) wins over the setting.
-  row('trackContext.partialK', 'limits', 'integer', 'Track PARTIAL at (thousand tokens)',
+  row('trackContext.partialK', 'limits', 'integer', 'Tell a track to hand in its work at (thousand tokens)',
     'A track is told to deliver PARTIAL at its second compaction or at this context size. 0 = off (no PARTIAL message; ' +
     'the first compaction reminder stays). The TRACK_CONTEXT_WARNING variable wins.',
     { protects: 'A track that keeps going far past its context window, where every turn costs much more.' }),
@@ -170,14 +170,14 @@ const ROWS = Object.freeze([
     { protects: 'New tracks started from an orchestrator session so large that every turn costs about three times as much.' }),
 
   // ---- 3. Machine load ----
-  row('limits.minFreeMemoryPct', 'load', 'integer', 'Minimum free memory (%)',
+  row('limits.minFreeMemoryPct', 'load', 'integer', 'Minimum free memory (%), this queue',
     'No new starts while free memory is below this share. Overrides loadGuard.minFreeMemoryPct for this queue.', QUEUE),
   // Finding #40: the all-slots line could not be seen or set with `ravenseat limit`. Friction: none, the default is
   // unchanged (empty here = the project's loadGuard.allSlotsFreeMemoryPct, 40 by default, off on macOS).
   row('limits.allSlotsFreeMemoryPct', 'load', 'integer', 'Free memory for all slots (%), this queue',
     'At or above this much free memory every slot is open. Overrides loadGuard.allSlotsFreeMemoryPct for this queue; ' +
     'set it with ravenseat limit allSlotsFreeMemoryPct <percent|off>.', QUEUE),
-  row('loadGuard.minFreeMemoryPct', 'load', 'integer', 'Minimum free memory (%), project',
+  row('loadGuard.minFreeMemoryPct', 'load', 'integer', 'Minimum free memory (%), project default',
     'The project default for the hard load limit. Empty = off (the default on macOS, which counts the cache as used).'),
   // IN-14 (finding #51): the guard stopped everything at 8 % free on a Windows machine with no track running. Friction:
   // none added, it only lets one track through; default 5 (why: lib/logic/guards.js idleFloorFor).
@@ -193,7 +193,7 @@ const ROWS = Object.freeze([
     'Above the hard limit, the number of parallel slots follows the load instead of always being the maximum.'),
   row('loadGuard.minSlots', 'load', 'integer', 'Slots at the load limit',
     'The number of slots kept open at the hard limit.'),
-  row('loadGuard.allSlotsFreeMemoryPct', 'load', 'integer', 'Free memory for all slots (%)',
+  row('loadGuard.allSlotsFreeMemoryPct', 'load', 'integer', 'Free memory for all slots (%), project default',
     'At or above this much free memory every slot is open; between it and the hard limit the slots scale down.'),
   row('loadGuard.allSlotsCpuPct', 'load', 'integer', 'CPU for all slots (%)',
     'With minSlotsCpuPct also set, CPU load scales the slots too. Empty = CPU is not measured.'),
@@ -206,7 +206,7 @@ const ROWS = Object.freeze([
     'down. Raise it when the machine has room.'),
   row('gateQueue.heavyAfterSec', 'load', 'integer', 'Heavy after (seconds)',
     'A gate whose last run of the same kind took at least this long counts as heavy.'),
-  row('gateQueue.agingMin', 'load', 'integer', 'Wait before it counts as base (minutes)',
+  row('gateQueue.agingMin', 'load', 'integer', 'Longest wait in the gate queue (minutes)',
     'Base runs go first in the gate queue. A run that has waited this long counts as a base run, so it is never starved.'),
   // Friction: none for a live run, it touches one file every 30 s; it only decides how soon a slot whose holder hung
   // (alive but stuck, or a pid reused) is taken over. 5 min by default (roadmap 0s V11): the old fixed 3 h kept the whole
@@ -223,6 +223,7 @@ const ROWS = Object.freeze([
     'A track agent running a test suite, vitest, playwright or a red team run without `ravenseat heavy --` in front: ' +
     'deny stops it with the wrapped command to use, warn lets it run with a note, off says nothing.', {
       choices: ['deny', 'warn', 'off'],
+      choiceLabels: { deny: 'Deny: say to use ravenseat heavy', warn: 'Let it run with a note', off: 'Off: say nothing' },
       weakens: rankWeakens(['deny', 'warn', 'off']),
       protects: 'Parallel tracks running heavy test commands at once, which slows each into timeouts and false reds.',
       whyNot: 'Without the note an agent does not learn to take a machine queue slot for its test runs.',
