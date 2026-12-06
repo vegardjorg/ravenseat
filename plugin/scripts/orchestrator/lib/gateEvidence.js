@@ -63,7 +63,8 @@
 //             branch?, main_tree, runner, shared_links?: [{ path, lock_hash?, target_lock_hash? }], untracked?: count,
 //             ignored_present?: count, clean_copy?: { copy, dependencies } (runner clean-checkout only) }
 //   flaky = the commands that were red, then green on a rerun on the same commit (lib/trackFlaky.js); the entry is then
-//   green with `failed` empty.
+//   green with `failed` empty. For a full run whose file rerun was green (rf1, lib/trackFlaky.js filePlan), the test
+//   FILES that were red, then green on a rerun of only them; the push proof accepts it and push-check names them.
 //   failing_files (dp1 r1 #8, a red full entry only): the test files its vitest output named as failing, when that output
 //   accounted for every failure (lib/deltaClass.js failingTestFiles); deltaPlan accepts such a red base for a delta run
 //   whose change includes every one of them.
@@ -805,13 +806,31 @@ function ciProof({ entries = [], sha, cfg, gh, git = null }) {
  * @param {{ folder: string, sha: string, cfg: object, git?: ((args: string[]) => string|null) | null,
  *   gh?: ((args: string[]) => { missing?: boolean, code: number|null, out: string, timedOut?: boolean }) | null }} q
  * @returns {{ verdict: 'green'|'red'|'missing'|'off', proof: 'full'|'delta'|'ci'|null, base?: string, tests?: number,
- *   text: string|null, why: string|null, ciWhy: string|null, checks?: object[], deltaBase?: string|null }}
+ *   text: string|null, why: string|null, ciWhy: string|null, checks?: object[], deltaBase?: string|null,
+ *   flaky?: string[], failing?: string[] }}  flaky: a green full run's test files that were green only on the file rerun
+ *   (rf1); failing: a red full run's failing test files
  */
 function pushProof({ folder, sha, cfg, git = null, gh = null }) {
   try {
     const entries = readStore(storeFile(folder)).entries;
     const v = verdictFor(entries, { sha, cfg });
-    if (v !== 'missing') return { verdict: v, proof: v === 'green' ? 'full' : null, text: null, why: null, ciWhy: null };
+    if (v !== 'missing') {
+      // rf1: what the full run on the tip says beyond its verdict. Green after a file rerun (lib/trackFlaky.js): the
+      // flaky test files, so push-check names them (a FLAKY line), never hides them. Red: its failing test files, so
+      // the hint names them and the narrow next step instead of a bare "run gates --full".
+      const e = v === 'green' || v === 'red' ? latest(entries, { sha, kinds: ['full'], commands: commandList(cfg?.gates?.full), setupHash: setupHash(cfg?.gates) }) : null;
+      const flaky = v === 'green' && Array.isArray(e?.flaky) ? commandList(e.flaky) : [];
+      const failing = v === 'red' && Array.isArray(e?.failing_files) ? commandList(e.failing_files) : [];
+      return {
+        verdict: v,
+        proof: v === 'green' ? 'full' : null,
+        text: null,
+        why: null,
+        ciWhy: null,
+        ...(flaky.length ? { flaky } : {}),
+        ...(failing.length ? { failing } : {}),
+      };
+    }
     const d = git && deltaProofOn(cfg) ? deltaCheck(entries, { sha, cfg, git }) : null;
     if (!d?.ok) {
       const none = { verdict: 'missing', proof: null, text: null, why: d?.why ?? null, ciWhy: null, ...(d ? { deltaBase: d.ready ?? null } : {}) };

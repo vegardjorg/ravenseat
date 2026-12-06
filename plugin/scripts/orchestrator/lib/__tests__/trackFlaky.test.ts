@@ -133,3 +133,102 @@ describe('the lines', () => {
     expect(TF.packageSection(null)).toEqual([]);
   });
 });
+
+// ---- rf1: the file rerun of a red full run ----------------------------------------------------------------------------
+// Why (owner 06.12): four 35-45 minute full runs in a row for 1-4 red tests that passed alone. A red full run reruns only
+// its failing test files, never the suite, and never turns a real red, another commit or a dirty tree green.
+describe('fileSetup', () => {
+  it('on by default with a cap of 10; false turns it off; a bad cap falls back to 10', () => {
+    expect(TF.fileSetup({})).toEqual({ enabled: true, maxFiles: 10 });
+    expect(TF.fileSetup({ gates: { flakyRerunFiles: false } })).toEqual({ enabled: false, maxFiles: 10 });
+    expect(TF.fileSetup({ gates: { flakyRerunMaxFiles: 3 } })).toEqual({ enabled: true, maxFiles: 3 });
+    for (const bad of [0, -1, 2.5, '4', null]) expect(TF.fileSetup({ gates: { flakyRerunMaxFiles: bad } }).maxFiles).toBe(10);
+  });
+});
+
+describe('fileRerunCommand', () => {
+  const files = ['lib/a.test.ts', 'lib/b.test.ts'];
+  it('the gate command plus the files: npm takes `--`, vitest takes them directly', () => {
+    expect(TF.fileRerunCommand('npm test', files, { test: 'vitest run' })).toBe('npm test -- lib/a.test.ts lib/b.test.ts');
+    expect(TF.fileRerunCommand('npm run unit', files, { unit: 'vitest run' })).toBe('npm run unit -- lib/a.test.ts lib/b.test.ts');
+    expect(TF.fileRerunCommand('pnpm test', files, { test: 'vitest run' })).toBe('pnpm test lib/a.test.ts lib/b.test.ts');
+    expect(TF.fileRerunCommand('npx vitest run', files)).toBe('npx vitest run lib/a.test.ts lib/b.test.ts');
+    expect(TF.fileRerunCommand('vitest run --passWithNoTests', files)).toBe('vitest run --passWithNoTests lib/a.test.ts lib/b.test.ts');
+    // {base} is left out, as a full run leaves it out.
+    expect(TF.fileRerunCommand('npx vitest run --changed {base} --passWithNoTests', ['a.test.ts'])).toBe('npx vitest run --passWithNoTests a.test.ts');
+  });
+  it('null for another runner, no files or a file name a command line cannot carry plainly', () => {
+    expect(TF.fileRerunCommand('npx jest', files)).toBeNull();
+    expect(TF.fileRerunCommand('npm test', files, { test: 'jest' })).toBeNull();
+    expect(TF.fileRerunCommand('npm run lint', files, { lint: 'eslint .' })).toBeNull();
+    expect(TF.fileRerunCommand('npx vitest run', [])).toBeNull();
+    const amp = String.fromCharCode(38);
+    for (const bad of [`a${amp}b.test.ts`, 'a;b.test.ts', '--config=x.test.ts', '../up.test.ts', 'a b.test.ts', 'a$(x).test.ts'])
+      expect(TF.fileRerunCommand('npx vitest run', [bad]), bad).toBeNull();
+  });
+});
+
+describe('filePlan', () => {
+  const files: Record<string, string[] | null> = { 'npm test': ['lib/a.test.ts', 'lib/b.test.ts'], lint: null };
+  const base = {
+    enabled: true,
+    maxFiles: 10,
+    failed: ['npm test'],
+    filesOf: (c: string) => files[c] ?? null,
+    commandFor: (c: string, f: string[]) => `${c} -- ${f.join(' ')}`,
+    startSha: SHA,
+    startClean: true,
+  };
+  it('the red files of each red command, with the command for only them', () => {
+    expect(TF.filePlan(base)).toEqual({
+      runs: [{ command: 'npm test', files: ['lib/a.test.ts', 'lib/b.test.ts'], rerun: 'npm test -- lib/a.test.ts lib/b.test.ts' }],
+      files: ['lib/a.test.ts', 'lib/b.test.ts'],
+      reason: null,
+    });
+    expect(TF.filePlan({ ...base, failed: [] })).toEqual({ runs: [], files: [], reason: null });
+  });
+  it('no rerun, with the reason, when it could prove nothing', () => {
+    const why = (x: object) => TF.filePlan({ ...base, ...x }).reason as string;
+    expect(why({ enabled: false })).toContain('gates.flakyRerunFiles is false');
+    expect(why({ refused: true })).toContain('database guard');
+    expect(why({ timedOut: ['npm test'] })).toContain('stopped at the time budget');
+    expect(why({ startSha: null })).toContain('not known');
+    expect(why({ startClean: false })).toContain('uncommitted');
+    expect(why({ failed: ['npm test', 'lint'] })).toContain('failing test files of `lint` are not known');
+    expect(why({ maxFiles: 1 })).toContain('too many red files to call it flaky');
+    expect(why({ commandFor: () => null })).toContain('has no command for only its files');
+    for (const x of [{ enabled: false }, { timedOut: ['npm test'] }, { maxFiles: 1 }]) expect(TF.filePlan({ ...base, ...x }).runs).toEqual([]);
+  });
+});
+
+describe('fileOutcome', () => {
+  const runs = [{ command: 'npm test', files: ['lib/a.test.ts', 'lib/b.test.ts'], rerun: 'npm test -- lib/a.test.ts lib/b.test.ts' }];
+  const pass = ' ✓ lib/a.test.ts (2 tests) 5ms\n √ lib/b.test.ts (1 test | 1 skipped) 3ms\n Test Files  2 passed (2)\n';
+  const after = { sha: SHA, clean: true };
+  it('green only when every file is shown as passed, on the same commit and a clean tree', () => {
+    expect(TF.passedFiles(pass)).toEqual(['lib/a.test.ts', 'lib/b.test.ts']);
+    expect(TF.fileOutcome({ runs, results: [{ status: 0, out: pass }], startSha: SHA, after })).toMatchObject({ ok: true, flaky: ['lib/a.test.ts', 'lib/b.test.ts'], reason: null });
+    expect(TF.fileOutcome({ runs, results: [{ status: 0, out: pass }], startSha: SHA, after: { sha: OTHER, clean: true } })).toMatchObject({ ok: false });
+    expect(TF.fileOutcome({ runs, results: [{ status: 0, out: pass }], startSha: SHA, after: { sha: SHA, clean: false } })).toMatchObject({ ok: false });
+  });
+  it('red again names every red file; exit 0 without the files is red; red outside the files is red', () => {
+    const half = ' ✓ lib/a.test.ts (2 tests) 5ms\n FAIL  lib/b.test.ts > x\n Test Files  1 failed | 1 passed (2)\n';
+    const r = TF.fileOutcome({ runs, results: [{ status: 1, out: half }], startSha: SHA, after });
+    expect(r).toMatchObject({ ok: false, red: ['lib/b.test.ts'], accounted: true });
+    expect(r.reason).toContain('red again on the rerun: lib/b.test.ts');
+    const nothing = TF.fileOutcome({ runs, results: [{ status: 0, out: 'No test files found, exiting with code 0' }], startSha: SHA, after });
+    expect(nothing).toMatchObject({ ok: false, red: ['lib/a.test.ts', 'lib/b.test.ts'] });
+    expect(nothing.reason).toContain('did not show');
+    const outside = TF.fileOutcome({ runs, results: [{ status: 1, out: pass }], startSha: SHA, after });
+    expect(outside).toMatchObject({ ok: false, accounted: false });
+    expect(outside.reason).toContain('red outside the files');
+    const stopped = TF.fileOutcome({ runs, results: [{ status: null, out: '', timedOut: true }], startSha: SHA, after });
+    expect(stopped).toMatchObject({ ok: false, accounted: false });
+    expect(stopped.reason).toContain('stopped at the time budget on the rerun');
+  });
+  it('filesText names every file up to ten, then the count of the rest', () => {
+    expect(TF.filesText(['a', 'b'])).toBe('a, b');
+    const many = Array.from({ length: 13 }, (_, i) => `f${i}`);
+    expect(TF.filesText(many)).toBe(`${many.slice(0, 10).join(', ')} (+3 more)`);
+  });
+});

@@ -101,6 +101,12 @@ const STANDARD = Object.freeze({
     // its red commands once on the same commit (never in the main checkout, never on a dirty tree). Green then is green
     // with `flaky` (a flakyGate row, and at receive a finding); red twice is red. false = no rerun.
     flakyRerun: true,
+    // The file rerun of a red full run (rf1, lib/trackFlaky.js filePlan): only the failing test files run once more on
+    // the same commit, also in the main checkout, in place of the command rerun; green then is flaky-green with the files
+    // named (push-check's FLAKY line, a finding per file). On by default (owner 06.12): it stops nothing and costs no
+    // tokens. false = a red full run stays red. flakyRerunMaxFiles: above this many red files, no rerun (the red stands).
+    flakyRerunFiles: true,
+    flakyRerunMaxFiles: 10,
     // "The gate cannot run" (lib/gateBroken.js): a red quick gate at receive whose own first program is missing here,
     // and the same on the base, gives one owner question tied to the gates setup hash instead of a fix round. On by
     // default: it only replaces a round that cannot help. false = a fix round as before.

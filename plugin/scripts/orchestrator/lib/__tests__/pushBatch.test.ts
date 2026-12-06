@@ -82,6 +82,23 @@ function makeRepo() {
 }
 
 // ---- Pure ---------------------------------------------------------------------------------------------------------
+// rf1: a red full run with known failing files names them and the narrow next step, never a bare "run gates --full".
+describe('fullGateText with failing test files (rf1)', () => {
+  it('names every file up to ten and the narrow next step; without files the old hint', () => {
+    const tip = 'c'.repeat(40);
+    const t = PB.fullGateText('red', tip, null, ['lib/a.test.ts', 'lib/b.test.ts']);
+    expect(t).toBe(
+      'the full gate is red at ccccccc in 2 test file(s): lib/a.test.ts, lib/b.test.ts (fix them; a fix in tests or docs only is proven by ravenseat gates --delta on the new tip, any other change by ravenseat gates --full)',
+    );
+    const many = Array.from({ length: 12 }, (_, i) => `f${i}.test.ts`);
+    expect(PB.fullGateText('red', tip, null, many)).toContain('f9.test.ts (+2 more)');
+    expect(PB.fullGateText('red', tip)).toBe('the full gate is red at ccccccc (ravenseat gates --full in the main checkout, then fix it)');
+    expect(PB.batchVerdict({ batch: { taskCount: 1, firstParent: 1, tip } as never, setup: SETUP, fullGate: 'red', failing: ['lib/a.test.ts'] }).reason).toContain(
+      'in 1 test file(s): lib/a.test.ts',
+    );
+  });
+});
+
 describe('the setup', () => {
   it('defaults: mode owner, minTasks 10, warnTasks 50, no age rule', () => {
     expect(PB.pushSetup({})).toEqual({ mode: 'owner', minTasks: 10, warnTasks: 50, maxAgeHours: null });

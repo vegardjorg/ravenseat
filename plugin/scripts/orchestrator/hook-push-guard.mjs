@@ -210,7 +210,8 @@ function tipState(cwd, k) {
       const blocked = PB.blockedTexts({ external, behind, from: `${k.remote}/${k.baseBranch}`, to: k.baseBranch, mode: setup.mode });
       // push.fullGateAsk false (the owner's off switch for the full gate question) leaves the gate out here too.
       const fullGate = PB.fullGateAskOn(k) ? proof.verdict : 'off';
-      const verdict = PB.batchVerdict({ batch, setup, health, fullGate, blocked, deltaBase: proof.deltaBase ?? null });
+      // rf1: a red full run's failing test files, as push-check names them.
+      const verdict = PB.batchVerdict({ batch, setup, health, fullGate, blocked, deltaBase: proof.deltaBase ?? null, failing: proof.failing ?? null });
       return { batch, setup, health, proof, verdict };
     } catch (e) {
       return { error: `the check failed: ${e?.message ?? e}` };

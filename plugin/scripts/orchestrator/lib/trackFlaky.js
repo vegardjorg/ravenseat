@@ -25,11 +25,38 @@
 //   - The tamper checks (the evidence store and the git surface) cover the rerun too: they compare after the last
 //     command, so a rerun can never turn a tampered run green.
 //
-// Pure; tested in lib/__tests__/trackFlaky.test.ts and __tests__/trackFlakyGate.test.ts.
+// The file rerun of a full run (rf1, owner 06.12: "If one test failed, run that test again, not all of them"; settings
+// gates.flakyRerunFiles, default true, and gates.flakyRerunMaxFiles, default 10). Four 35-45 minute full runs in a row
+// for 1-4 red tests that passed alone: the command rerun above reruns `npm test`, the whole suite, and the main checkout
+// had no rerun at all. So a red --full run reruns ONLY its failing test files, once, in the same run, also in the main
+// checkout (the push proof's run):
+//   - The files are known only by dp1's rule (lib/deltaClass.js failingTestFiles: a plain vitest run whose output
+//     accounts for every failure); unknown files, a time-out (GT-1), a dirty tree, an unknown commit, a database guard
+//     refusal or more files than the cap (filePlan) leave the full red standing, with one line saying why. The command:
+//     the gate command plus the files (fileRerunCommand: `npm test -- a b`, `npx vitest run a b`); vitest only, since only
+//     its output names the files. A file name a command line cannot carry plainly gives no rerun.
+//   - Green (fileOutcome) needs every rerun to exit 0 AND show each file as passed (a `--passWithNoTests` run that
+//     matched nothing exits 0 too), and HEAD on the same commit and the tree clean after it. The run is then green with
+//     `flaky` = the FILES in the gate row and the evidence entry; the push proof accepts it, push-check prints a FLAKY
+//     line naming them, and an evidence run files a finding per file (deduplicated on the file, its count going up).
+//   - Red again: red, with every red file named (FR-23: the closing line lists them, "+N more" past ten) and the exact
+//     command for only those files. The tamper checks run after the rerun, so they cover it.
+//   - In a --full run with the switch on, the file rerun replaces the command rerun (which would rerun the whole suite).
+// Friction: none added; it turns a flaky red into green with the files named, and costs the rerun of at most the cap's
+// files (seconds), never the suite. Off: a red full run stays red (and a track's --full run reruns whole commands again).
+//
+// Pure; tested in lib/__tests__/trackFlaky.test.ts, __tests__/trackFlakyGate.test.ts and __tests__/fileRerunGate.test.ts.
 // =============================================================
 'use strict';
 
 const BH = require('./baseHealth.js');
+const DC = require('./deltaClass.js');
+
+/** gates.flakyRerunMaxFiles's default: more red files than this is "too many to call it flaky". */
+const MAX_FILES = 10;
+/** A test file name the rerun command may carry: plain path characters only, never a flag, never `..`. */
+const SAFE_FILE = /^(?!-)[\w@+./-]+$/;
+const safeFile = (f) => typeof f === 'string' && SAFE_FILE.test(f) && !f.split('/').includes('..');
 
 const commandList = (v) => (Array.isArray(v) ? v.filter((g) => typeof g === 'string' && g.trim()).map((g) => g.trim()) : []);
 const short = (sha) => String(sha ?? '').slice(0, 12);
@@ -132,4 +159,144 @@ function packageSection(record) {
   ];
 }
 
-module.exports = { setup, rerunPlan, outcome, timesOnTrack, summaryLines, packageSection };
+// ---- The file rerun of a full run (rf1) ----------------------------------------------------------------------------
+
+/** The file rerun's switch and cap: gates.flakyRerunFiles (on unless false), gates.flakyRerunMaxFiles (an integer >= 1, else 10). */
+function fileSetup(cfg = {}) {
+  const n = cfg?.gates?.flakyRerunMaxFiles;
+  return { enabled: cfg?.gates?.flakyRerunFiles !== false, maxFiles: Number.isInteger(n) && n >= 1 ? n : MAX_FILES };
+}
+
+/**
+ * The command that runs only `files` of a gate command, or null: a plain vitest run (lib/deltaClass.js bareVitest, the
+ * rule failingTestFiles needs) with the files added, `npm test -- a b` / `npm run x -- a b` through npm (pnpm and yarn
+ * pass them on without `--`), `npx vitest run a b` directly. `{base}` is left out, as a full run leaves it out. Null for
+ * any other runner, no files or a file name that is not plain path characters (it goes into a shell command line).
+ * @param {string} command  the configured gate command
+ * @param {string[]} files
+ * @param {Record<string, string> | null} [scripts] package.json scripts (bareVitest follows them)
+ */
+function fileRerunCommand(command, files, scripts = null) {
+  const list = commandList(files);
+  if (!list.length || !list.every(safeFile) || !DC.bareVitest(command, scripts)) return null;
+  const plain = DC.fillBase(command, null).command;
+  if (plain == null) return null;
+  const c = plain.trim();
+  return /^npm\s/.test(c) ? `${c} -- ${list.join(' ')}` : `${c} ${list.join(' ')}`;
+}
+
+/**
+ * Which files a red --full run reruns, by command (rf1): every red command's failing test files, each command's rerun
+ * command, all files once. None (with the reason, said on one line; the full red stands) when the switch is off, a
+ * command was refused by the database guard, one stopped at the time budget (GT-1: a fresh budget usually stops again),
+ * the commit is not known, the tree had uncommitted tracked changes, a red command's failing files are not known (not a
+ * plain vitest run, or its output did not account for every failure), they are more than `maxFiles`, or a command has no
+ * file rerun command. Nothing red: nothing to rerun and no reason. The main checkout is allowed (the push proof's run).
+ * @param {{ enabled: boolean, maxFiles: number, failed: string[], filesOf: (command: string) => string[]|null,
+ *   commandFor: (command: string, files: string[]) => string|null, startSha: string|null, startClean: boolean|undefined,
+ *   timedOut?: string[], refused?: boolean }} x
+ * @returns {{ runs: { command: string, files: string[], rerun: string }[], files: string[], reason: string|null }}
+ */
+function filePlan({ enabled, maxFiles, failed, filesOf, commandFor, startSha, startClean, timedOut = [], refused = false }) {
+  const red = [...new Set(commandList(failed))];
+  const none = (reason) => ({ runs: [], files: [], reason });
+  if (!red.length) return none(null);
+  if (!enabled) return none('gates.flakyRerunFiles is false');
+  if (refused) return none('the database guard refused a gate command, and it would refuse it again');
+  const stopped = commandList(timedOut);
+  if (stopped.length) return none(`${stopped.join(' ; ')} stopped at the time budget, and a rerun with a fresh budget would usually stop again`);
+  if (!startSha) return none('the commit the run checked is not known');
+  if (startClean !== true) return none('the tree has uncommitted tracked changes, so a green rerun would not be bound to the commit');
+  const runs = [];
+  const all = [];
+  for (const command of red) {
+    const files = filesOf(command);
+    if (!Array.isArray(files) || !files.length)
+      return none(
+        `the failing test files of \`${command}\` are not known (only a plain vitest run whose output accounts for every failure names them)`,
+      );
+    for (const f of files) if (!all.includes(f)) all.push(f);
+    runs.push({ command, files: [...files] });
+  }
+  if (all.length > maxFiles)
+    return none(`${all.length} red test files, more than gates.flakyRerunMaxFiles (${maxFiles}): too many red files to call it flaky`);
+  for (const run of runs) {
+    run.rerun = commandFor(run.command, run.files);
+    if (!run.rerun)
+      return none(`\`${run.command}\` has no command for only its files (a runner other than vitest, or a file name that is not plain path characters)`);
+  }
+  return { runs, files: all, reason: null };
+}
+
+/** The test files a vitest run's output shows as passed (" ✓ path (n tests) 5ms", the check mark or √), once each. Pure. */
+function passedFiles(output) {
+  const files = [];
+  for (const line of String(output ?? '').replace(/\u001b\[[0-9;]*m/g, '').split(/\r?\n/)) {
+    const m = /^\s*[✓√]\s+(?:\|[^|]*\|\s+)?(\S+\.test\.[cm]?[jt]sx?)\s/.exec(line);
+    if (!m) continue;
+    const p = m[1].replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!files.includes(p)) files.push(p);
+  }
+  return files;
+}
+
+/**
+ * The outcome of the file rerun. `results[i]` ({ status, out, timedOut }) is the run of `runs[i]`. A file is green only
+ * when its run showed it as passed; a run that exits 0 without showing a file leaves it red (a `--passWithNoTests` run
+ * that matched nothing), and a run that is red while every named file passed is red outside them. Then outcome() above:
+ * green only with nothing red, HEAD on `startSha` and a clean tree. `red`: the files still red (every file when the run
+ * was red outside them); `accounted`: whether `red` is exact (each file passed or still red, nothing red outside them),
+ * so the evidence may record only those as failing.
+ * @returns {{ ok: boolean, flaky?: string[], reason: string|null, red: string[], accounted: boolean, stopped: string[] }}
+ */
+function fileOutcome({ runs, results, startSha, after, firstSec = 0, rerunSec = 0 }) {
+  const all = [];
+  const red = [];
+  const stopped = [];
+  const notes = [];
+  let outside = false;
+  (runs ?? []).forEach((run, i) => {
+    const r = results?.[i] ?? { status: null, out: '', timedOut: false };
+    for (const f of run.files) if (!all.includes(f)) all.push(f);
+    if (r.timedOut) {
+      red.push(...run.files);
+      stopped.push(...run.files);
+      return;
+    }
+    const shown = passedFiles(r.out);
+    const notShown = run.files.filter((f) => !shown.includes(f));
+    red.push(...notShown);
+    if (r.status === 0 && notShown.length) notes.push(`\`${run.rerun}\` exited 0 but did not show ${notShown.join(', ')} as passed`);
+    if (r.status !== 0 && !notShown.length) {
+      outside = true;
+      notes.push(`\`${run.rerun}\` was red outside the files it was given`);
+    }
+  });
+  const stillRed = [...new Set(red)];
+  const o = outcome({ first: { failed: all, durationSec: firstSec }, rerun: { failed: stillRed, timedOut: stopped, durationSec: rerunSec }, startSha, after });
+  const reason = [o.reason, ...notes].filter(Boolean).join('; ') || null;
+  if (outside) return { ok: false, reason, red: all, accounted: false, stopped };
+  return { ok: o.ok, ...(o.ok ? { flaky: o.flaky } : {}), reason: o.ok ? null : reason, red: stillRed, accounted: !stopped.length, stopped };
+}
+
+/** "a, b, c (+N more)": every file up to `max`, then the count of the rest (FR-23: never only the first). */
+function filesText(files, max = 10) {
+  const list = commandList(files);
+  return `${list.slice(0, max).join(', ')}${list.length > max ? ` (+${list.length - max} more)` : ''}`;
+}
+
+module.exports = {
+  setup,
+  rerunPlan,
+  outcome,
+  timesOnTrack,
+  summaryLines,
+  packageSection,
+  MAX_FILES,
+  fileSetup,
+  fileRerunCommand,
+  filePlan,
+  passedFiles,
+  fileOutcome,
+  filesText,
+};

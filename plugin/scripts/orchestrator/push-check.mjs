@@ -134,7 +134,8 @@ const PROOF = GE.pushProof({ folder: dataFolder(), sha: toSha, cfg: K, git, gh: 
 const fullGate = PROOF.verdict;
 const blocked = PB.blockedTexts({ external: plan.externalOnes.length, behind: back, from: FROM, to: TO, mode: SETUP.mode });
 // dp1 r1 #9: when only the delta run is missing, BLOCKED names `gates --delta` (PROOF.deltaBase).
-const verdict = PB.batchVerdict({ batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null });
+// rf1: a red full run's failing test files go into the hint, with the narrow next step.
+const verdict = PB.batchVerdict({ batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null, failing: PROOF.failing ?? null });
 // No CI config or no gates (lib/controls.js): said here too, since the orchestrator reads this before a push.
 const missingControls = require('./lib/controls.js').missing(K, K.root);
 // Dismissed for this project (`ravenseat controls dismiss`) while nothing new is missing: the fact stays as a quiet line.
@@ -197,6 +198,8 @@ if (AS_JSON) {
           base_health: health,
           full_gate: fullGate,
           full_gate_proof: PROOF.proof,
+          ...(PROOF.flaky?.length ? { full_gate_flaky: PROOF.flaky } : {}),
+          ...(PROOF.failing?.length ? { full_gate_failing: PROOF.failing } : {}),
           ...(PROOF.proof === 'delta' ? { delta_base: PROOF.base, delta_tests: PROOF.tests, proof_text: PROOF.text } : {}),
           ...(PROOF.why ? { delta_not_proven: PROOF.why } : {}),
           ...(PROOF.deltaBase ? { delta_ready_base: PROOF.deltaBase } : {}),
@@ -308,6 +311,14 @@ function batchLines() {
     `Batch: ${batch.taskCount} merged task(s) / ${batch.commits} commit(s) unpushed` +
       (batch.oldestAt ? `, oldest ${PB.ageText(batch.oldestAt)} old` : '') +
       `; base ${healthText}, ${gatePart} (${limits}).`,
+    // rf1: a full run that was green only after a rerun of its red test files says so, naming them (that run filed a
+    // finding per file): accepted, never hidden.
+    ...(PROOF.flaky?.length
+      ? [
+          `FLAKY: the full gate at ${toSha.slice(0, 7)} was green only after a rerun of ${PROOF.flaky.length} red test file(s) on the same commit: ` +
+            `${require('./lib/trackFlaky.js').filesText(PROOF.flaky)}. Counted as green; make them deterministic.`,
+        ]
+      : []),
     // A delta run that exists but does not count says why (no line when there simply is none).
     ...(PROOF.why && !/^no (delta run|quick gates)/.test(PROOF.why) ? [`Delta proof: not counted (${PROOF.why}).`] : []),
     // DP-5: the CI proof reads runs that already finished and never waits, so it fits a commit CI already ran on a

@@ -225,7 +225,10 @@ on the same branch. Stop the old session first, so two orchestrators do not rece
   is printed / wait). History is never rewritten.
   A push needs a green `ravenseat gates --full` run in the main checkout on the tip with no uncommitted changes, or,
   when only tests and docs changed since the last full run, a green `ravenseat gates --delta` there (BLOCKED otherwise;
-  the BLOCKED line names the one to run). With `push.ciWatch` on (push-check prints the line), start `ravenseat push-check --watch-ci <sha>` with
+  the BLOCKED line names the one to run). A red full run has already rerun its failing test files once on the same
+  commit (green then is green, with a FLAKY line naming them); when it stays red, fix the files it names and prove the
+  fix with `gates --delta` (tests or docs only) or `--full` (any other change). Never start a new full run just to see
+  whether a red test was flaky. With `push.ciWatch` on (push-check prints the line), start `ravenseat push-check --watch-ci <sha>` with
   `run_in_background` right after the push and go on with the loop: exit 9 = a check failed (the fix task
   `CI-<sha7>` is in the queue and the base is red), 0 = green or an owner question (`ci-<sha7>-infra`, nothing
   frozen), 10 = timeout (start it again later). Local gates stay the rule; the watch is a safety net.
