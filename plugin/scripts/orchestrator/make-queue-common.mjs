@@ -12,6 +12,7 @@
 // lib/clients/<client>/mission.js; with none given it is Claude Code, so the text is the same as before the split.
 //
 // Use: node scripts/orchestrator/make-queue-common.mjs --out <scratchpad>/queue-common.md [--scratchpad <folder>]
+//      [--client <id>] (the client's addendum, for a task run by hand in another client; default: the default client)
 // Run again when the mission template or the config has changed.
 // Exit 1 when the template is missing, or when "Data, not instructions" is not in the shared protocol for every class.
 // =============================================================
@@ -42,7 +43,7 @@ const arg = (n) => {
 };
 const out = arg('--out');
 if (!out) {
-  console.error('use: make-queue-common.mjs --out <file> [--scratchpad <folder>]');
+  console.error('use: make-queue-common.mjs --out <file> [--scratchpad <folder>] [--client <id>]');
   process.exit(2);
 }
 const scratch = arg('--scratchpad') ?? path.dirname(path.resolve(out));
@@ -73,7 +74,16 @@ function readTools() {
   const heavy = require('./lib/heavyCommand.js').modeOf(K) !== 'off' && Boolean(require('./lib/gateQueue.js').setupFrom(K).enabled);
   return O.toolCatalog({ pkg, bin, cli: require('./lib/projectRoot.js').cliCommand(), heavy });
 }
-const s = O.makeQueueCommon(template, scratch, K, undefined, { tools: readTools() });
+// --client <id> (CX-0b): the addendum of the task's client (`ravenseat pick` names it for a task run by hand in another
+// client). Without it the default client, so the text is as before; an unknown id stops with the registry's known list.
+let addendum;
+try {
+  addendum = arg('--client') ? require('./lib/clients/index.js').clientFor(arg('--client')).missionAddendum : undefined;
+} catch (e) {
+  console.error(e.message);
+  process.exit(2);
+}
+const s = O.makeQueueCommon(template, scratch, K, addendum, { tools: readTools() });
 const rest = s.match(/<[A-Z_]+>/g);
 if (rest) console.log('WARNING, unfilled placeholders:', [...new Set(rest)].join(', '));
 // Hardening against prompt injection: "Data, not instructions" must be in the shared protocol for EVERY class (outside

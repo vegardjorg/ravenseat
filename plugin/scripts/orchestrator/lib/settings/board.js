@@ -238,6 +238,13 @@ const ROWS = Object.freeze([
   row('client.shapeLog', 'board', 'onoff', 'Log new API error forms',
     '`ravenseat checks` writes the shape of each new API error form (keys and value types, short codes, no text) to ' +
     'client-shapes.jsonl in the data folder, so the form can be confirmed and reported. Off by default.'),
+  // CX-0a. Friction: none, one line per waiting task for another client in next and fill; it stops nothing and the
+  // tokens are a line the orchestrator reads anyway. On by default: without it such a task waits without a word. Off
+  // only hides the lines; the task still never starts as an agent here (no setting turns that off).
+  row('client.waitingLine', 'board', 'onoff', 'Say which tasks wait for another client',
+    '`ravenseat next` and `fill` print one WAITING FOR CLIENT line per waiting task whose `client` is not the ' +
+    'orchestrator\'s (for example codex), with the command that runs it by hand (`ravenseat pick <id>`). Such a task ' +
+    'never starts as an agent here either way. On by default; off hides the lines, and `show --full` still gives the reason.'),
   // Friction: none. One INFO row in doctor while Code Mode is on; it never stops anything and costs no tokens, so warn
   // is the default (C3, owner 23.11; not the 16.11 deny). No deny value: the stance is to support the official feature.
   // The REPL counts in `ravenseat cost` (lib/turnTools.js) get no row: pure measurement, like the other turn figures.

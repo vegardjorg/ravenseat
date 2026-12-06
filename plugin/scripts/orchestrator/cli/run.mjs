@@ -42,6 +42,8 @@ const ER = require('./lib/eventRows.js');
 // and the task's client adapter (Claude when the task names none) turns it into its own format.
 const MD = require('./lib/logic/missionDescriptor.js');
 const CL = require('./lib/clients/index.js');
+// The task's client field (`client`, alias `runner`, CX-0a).
+const TF = require('./lib/taskFields.js');
 // The attempt: start, fill and resume reserve one under the lock, and its id goes into the descriptor.
 const AT = require('./lib/logic/attempt.js');
 // The quick gate commands a fix round reruns (lib/controls.js commandsOf).
@@ -61,10 +63,34 @@ function readsWarningLines(o, tasks) {
 /** The adapter for a task's client, or die with the registry's error (an unknown client starts nothing). */
 function adapterFor(o) {
   try {
-    return CL.clientFor(o.client);
+    return CL.clientFor(TF.clientOf(o));
   } catch (e) {
     return die(`${o.id}: ${e.message}`);
   }
+}
+
+/**
+ * CX-0a: a task for another client never becomes an agent of this session. start and fill --ids stop on it, also with
+ * --force (the owner's word overrides the order and the limits, never the client the author chose).
+ */
+function refuseOtherClient(o) {
+  const why = L.clientWait(o);
+  if (why) die(`${o.id} cannot be started as an agent: ${why}. Nothing was started.`);
+}
+
+/**
+ * The "waiting for <client>" lines for next and fill (CX-0a): each waiting task for another client that nothing else
+ * holds back, with the command that runs it by hand. Friction: none, a line that stops nothing; client.waitingLine
+ * false (default true) hides them, and show --full still gives the reason.
+ */
+function clientWaitLines(queue, uncommitted = []) {
+  if (CONFIG.client?.waitingLine === false) return [];
+  return (queue.tasks ?? [])
+    .filter((o) => o.status === 'waiting' && !L.isBatched(o))
+    .filter((o) => !L.blockers(o, queue.tasks, queue.resolved).length && !L.uncommittedCollision(o, uncommitted))
+    .map((o) => ({ o, why: L.clientWait(o) }))
+    .filter((x) => x.why)
+    .map((x) => `WAITING FOR CLIENT ${x.o.id}: ${x.why}.`);
 }
 
 /** `ravenseat next` (the usage is at the top of queue.mjs). */
@@ -113,6 +139,7 @@ export function cmdNext() {
         (v.project !== L.WITHOUT_PROJECT ? `  (${v.project})` : '') +
         ('step' in v ? `  ${L.stepText(v)}` : ''),
     );
+  for (const l of clientWaitLines(queue, uncommitted)) console.log(l);
   // Warning when the focus period is over or the focus has nothing ready.
   const focusSt = L.focusStatus(queue, { canStart: selected.map((v) => v.id) });
   if (focusSt?.notice) console.log(`NOTICE: ${focusSt.notice}`);
@@ -172,6 +199,8 @@ export function cmdStart() {
     if (!o) die(`Unknown task ${id}`);
     const h = L.blockers(o, queue.tasks, queue.resolved);
     if (h.length) die(`${id} cannot be started: ${h.join(' · ')}`);
+    // CX-0a: a task for another client is never started as an agent here, not even with --force.
+    refuseOtherClient(o);
     // Budget guard (exit 4), night guard (exit 5) and load guard (exit 7): --force (the owner's word) overrides, as
     // for the other limits.
     const guard = L.startGuard(queue, usage, {
@@ -333,6 +362,8 @@ export function cmdFill() {
       for (const id of ids) {
         const o = queue.tasks.find((x) => x.id === id);
         if (!o) die(`Unknown task ${id}. Nothing was started.`);
+        // CX-0a: a task for another client never gets an agent line or a prompt from fill, whatever its status.
+        refuseOtherClient(o);
         if (o.status === 'running') out.push({ o, new: false });
         else if (o.status === 'waiting' && triage.skip.has(id))
           die(
@@ -430,6 +461,8 @@ export function cmdFill() {
   // The triage prompt files and lines (cli/triage.mjs); the agents join the same-turn block below.
   const triageOut = writeTriageSteps(read(), triageSteps, { scratch, head });
   const waitLine = askedLine(triageWaiting);
+  // CX-0a: the tasks for another client that fill left out, each with the command that runs it by hand.
+  const clientLines = ids.length ? [] : clientWaitLines(read(), uncommitted);
   if (!selected.length) {
     console.log('Nothing can start now (see show and state).');
     const inBatch = read().tasks.filter((o) => o.status === 'waiting' && L.isBatched(o)).map((o) => o.id);
@@ -441,6 +474,7 @@ export function cmdFill() {
     for (const l of L.heldBackLines(L.uncommittedSkipped(read(), uncommitted))) console.log(l);
     for (const l of triageOut.lines) console.log(l);
     if (waitLine) console.log(waitLine);
+    for (const l of clientLines) console.log(l);
     if (triageOut.agents.length) pulseCursor(`fill triage ${triageOut.agents.map((x) => x.id).join(' ')}`);
     // A fill that started nothing still counts as the loop's first fill (finding #34: pulse and receive report low
     // parallelism from now on). Only in a running loop, so a manual fill never creates an orchestrator marker.
@@ -460,6 +494,7 @@ export function cmdFill() {
   for (const v of selected.filter((x) => x.new)) for (const l of startCheckLines(queue.tasks.find((x) => x.id === v.id))) console.log(l);
   for (const l of triageOut.lines) console.log(l);
   if (waitLine) console.log(waitLine);
+  for (const l of clientLines) console.log(l);
   resolveWarning();
   // Tracks that were just started count as active (they are running in the queue file now).
   parallelWarning({ fill: true });
@@ -615,6 +650,9 @@ export function cmdPick() {
   const id = a[1];
   if (!id || id.startsWith('--')) die('pick <id> --by "<who>" [--force]');
   const r = edit((queue) => {
+    // An unknown client stops before the pick (the registry's error with the known list), as at start and fill.
+    const t = queue.tasks.find((x) => x.id === id);
+    if (t) adapterFor(t);
     const s = L.pick(queue, id, {
       by: val('--by'),
       force: a.includes('--force'),
@@ -635,15 +673,31 @@ export function cmdPick() {
   // The owned files changed outside the queue since the task was added, or commits that mention the id.
   writeExternalWarning(o);
   console.log(`Mission: ${file ?? `the text is in the queue (ravenseat trackFile ${id} --out <file>)`}`);
+  // CX-0b: a task for another client (lib/logic/select.js clientWait) is run by hand in that client: the mission text
+  // gets the client's addendum (make-queue-common.mjs --client) and its adapter prints the exact command. Pure text: no
+  // process is started. Friction: none, the steps were printed before too; the command is one more line.
+  const other = L.clientWait(o) ? adapterFor(o) : null;
+  const scratchNow = scratchpadFor();
+  const runLine = other
+    ? other.startLine(
+        MD.missionDescriptor(o, {
+          client: other.id,
+          worktree: wt,
+          promptFile: scratchNow ? path.join(scratchNow, `prompt-${id}.md`) : `<scratch>/prompt-${id}.md`,
+          baseSha: o.head_start ?? null,
+        }),
+      )
+    : null;
   console.log(
     [
       'Next step (the same protocol as a queue track: own worktree, common protocol, gates and review by class):',
       g.exists
         ? `  1. Worktree on the existing branch (${g.commits} commit(s) ahead of ${BASE}): git worktree add ${wt} ${o.branch}`
         : `  1. Worktree: git worktree add ${wt} -b ${o.branch} ${BASE}`,
-      `  2. The mission: ravenseat trackFile ${id} --out <scratch>/queue-track.md; make-queue-common.mjs --out <scratch>/queue-common.md;`,
+      `  2. The mission: ravenseat trackFile ${id} --out <scratch>/queue-track.md; make-queue-common.mjs${other ? ` --client ${other.id}` : ''} --out <scratch>/queue-common.md;`,
       `     make-mission.mjs --common <scratch>/queue-common.md --track <scratch>/queue-track.md --head <HEAD>`,
       `  3. In the worktree: ${require('./lib/projectRoot.js').cliCommand({ fromWorktree: true })} prepare-track ${id} --branch ${o.branch} --scratchpad "<scratch>"`,
+      ...(runLine ? [`  3b. Run it: ${runLine}`] : []),
       `  4. Done: orchestrator active -> ravenseat deliver ${id} (it merges). No orchestrator -> merge yourself`,
       `     (merge-track.mjs ${o.branch})${MIGR.folder ? ', push the migrations' : ''}, then ravenseat set ${id} done.`,
       '     Never git push without the owner\'s "push".',
@@ -1005,7 +1059,8 @@ export function cmdResume() {
     }),
   );
   for (const [name, args] of [
-    ['make-queue-common.mjs', ['--out', commonFile, '--scratchpad', scratch]],
+    // The task's client wording (CX-0a fix round 1, L2): a Codex fix round gets the Codex protocol, as its pick did.
+    ['make-queue-common.mjs', ['--out', commonFile, '--scratchpad', scratch, ...CL.commonArgs(TF.clientOf(o))]],
     ['make-mission.mjs', ['--common', commonFile, '--track', trackFile, '--head', head, '--out', scratch]],
   ]) {
     try {

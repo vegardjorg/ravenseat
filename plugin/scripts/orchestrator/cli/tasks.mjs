@@ -418,6 +418,8 @@ export function cmdAdd() {
         status,
         added_at: new Date().toISOString(),
       };
+      // CX-0a: the alias `runner` is stored as `client` (lib/taskFields.js; validate above refused an unknown one).
+      require('./lib/taskFields.js').normalizeClient(stored);
       // A mission longer than queue.missionInlineMax goes to <dataFolder>/mission/<id>.md now that every check has
       // passed (cli/context.mjs moveLongMission), so queue.json stays small; the agent reads the file as before. Only
       // the stored copy gets the path: `n` keeps the text, so the warnings after the write (a protected path the
@@ -536,6 +538,11 @@ export function cmdAdd() {
   const TF = require('./lib/taskFields.js');
   for (const n of newOnes)
     for (const u of TF.unknownFields(n, Object.keys(WRONG_NAMES))) console.log(TF.unknownFieldWarning(n.id, u));
+  // CX-0a fix round 1 (L4): a client that only runs read-only here, given writing work (class K, D or D+).
+  for (const n of newOnes) {
+    const cw = TF.clientWarning(n);
+    if (cw) console.log(cw);
+  }
   for (const line of descriptionWarning) console.log(line);
   for (const line of notBuilding) console.log(line);
   if (largeBatch) console.log(largeBatch);

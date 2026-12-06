@@ -1,7 +1,8 @@
 // =============================================================
-// clients/index.js: the registry of client adapters (Claude Code today; Codex and Antigravity are planned).
+// clients/index.js: the registry of client adapters (Claude Code, the default and the orchestrator; Codex, run by hand
+// with a printed command; Antigravity is planned).
 //
-// adapters, clientIds, clientFor and sameTurnLines.
+// adapters, clientIds, clientFor, sameTurnLines and runsAsAgent (only the default client's tasks start as agents).
 //
 // Why one file: adding a client is a new folder lib/clients/<client>/ (index.js, its facts with source and date, and
 // fixtures/descriptor.json) plus ONE line in ADAPTERS below. The core asks an adapter for its format and its
@@ -19,8 +20,22 @@
 // =============================================================
 'use strict';
 
+/**
+ * An adapter that is loaded the first time anything but its id is asked for. The hooks ask the registry for the default
+ * client on every tool call and must not pay for the other clients (lib/__tests__/hookWeight.test.ts); clientFor and
+ * clientIds only read the id.
+ */
+function lazyAdapter(id, load) {
+  let mod = null;
+  return new Proxy({ id }, { get: (target, key) => (key === 'id' ? id : (mod ??= load())[key]) });
+}
+
 /** The adapters. The FIRST one is the default (a task or call without a client). */
-const ADAPTERS = Object.freeze([require('./claude/index.js')]);
+const ADAPTERS = Object.freeze([
+  require('./claude/index.js'),
+  // CX-0b (owner 06.12): Codex runs tracks by hand, read-only first; never an agent of the orchestrator (runsAsAgent).
+  lazyAdapter('codex', () => require('./codex/index.js')),
+]);
 
 /** The registered client ids, in registry order. */
 function clientIds() {
@@ -61,4 +76,47 @@ function sameTurnLines(descriptors = [], helpers = []) {
   return [...groups].flatMap(([adapter, list]) => adapter.sameTurnBlock(list));
 }
 
-module.exports = { adapters: ADAPTERS, clientIds, clientFor, sameTurnLines };
+/**
+ * Does the orchestrator start a task for this client as one of its own agents? Only for the default client: the
+ * orchestrator is a session of the default client (owner 06.12: Ravenseat stays a Claude Code plugin, and other clients
+ * only run tracks or reviews by hand). A missing id is the default; an unknown one is false, so a typo never starts.
+ * @param {string|null|undefined} [id]
+ */
+function runsAsAgent(id) {
+  try {
+    return clientFor(id) === ADAPTERS[0];
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Does this client only run read-only here (no file changes, no commits)? An adapter says so with `readOnlyOnly: true`
+ * (Codex: CX-0b prints the read-only form only). A missing id is the default; an unknown one is false (its error comes
+ * from validate). Used for the add/edit warning on writing work (fix round 1, L4).
+ * @param {string|null|undefined} [id]
+ */
+function readOnlyOnly(id) {
+  try {
+    return clientFor(id).readOnlyOnly === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The make-queue-common.mjs arguments for a task's client: none for the default (the protocol as before), else
+ * `--client <id>` so the common protocol has that client's wording. pick and resume (fix round 1, L2) use it. An
+ * unknown id gives none: such a task is never picked or started (clientWait), and validate names the error.
+ * @param {string|null|undefined} [id]
+ */
+function commonArgs(id) {
+  try {
+    const a = clientFor(id);
+    return a === ADAPTERS[0] ? [] : ['--client', a.id];
+  } catch {
+    return [];
+  }
+}
+
+module.exports = { adapters: ADAPTERS, clientIds, clientFor, sameTurnLines, runsAsAgent, readOnlyOnly, commonArgs };

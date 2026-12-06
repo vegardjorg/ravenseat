@@ -38,6 +38,8 @@ const RI = require('./lib/reviewItems.js');
 const FSRC = require('./lib/findingSources.js');
 // The task's short human summary (`description`): its stored form and the soft-limit WARNING (lib/taskDescription.js).
 const DESC = require('./lib/taskDescription.js');
+// The task's client field (`client`, alias `runner`, CX-0a): read, and stored as `client`.
+const TF = require('./lib/taskFields.js');
 // The --by values that mean the owner (the board calls the CLI with --by theBoard): only they stamp edited_at.
 const { OWNER_BY } = require('./lib/ownerLog.js');
 let trackBranchCache;
@@ -361,7 +363,14 @@ export function cmdEdit() {
     // The finish line is fixed once the task has started (only the owner moves it, never a track).
     const locked = lockError(o, field);
     if (locked) die(`Not changed: ${locked}`);
+    // CX-0a: `client` (alias `runner`) is set as one field: an edit of either replaces both. It is fixed once the task
+    // has started or been picked, since an agent or a person already runs it in that client.
+    const clientEdit = 'client' in field || 'runner' in field;
+    if (clientEdit && ['running', 'picked', 'review'].includes(o.status) && TF.clientOf({ ...o, ...field }) !== TF.clientOf(o))
+      die(`Not changed: ${id} is ${o.status}, so its client is fixed (release or cancel it first).`);
     const fresh = { ...o, ...field };
+    if (clientEdit && !('runner' in field)) delete fresh.runner;
+    if (clientEdit && !('client' in field)) delete fresh.client;
     const f = L.validate(
       fresh,
       queue.tasks.filter((x) => x.id !== id),
@@ -410,6 +419,12 @@ export function cmdEdit() {
     if ('description' in field && field.description == null) delete o.description;
     // null (--issue none) removes the issue link.
     if ('issue' in field && field.issue == null) delete o.issue;
+    // The client as validated (`fresh`), stored as `client`; null or "" removes it (the default client again).
+    if (clientEdit) {
+      delete o.client;
+      delete o.runner;
+      Object.assign(o, TF.normalizeClient({ client: fresh.client, runner: fresh.runner }));
+    }
     if (bonus != null) {
       const t = L.addToBonus(o, bonus, new Date().toISOString());
       if (t) die(`Invalid bonus: ${t}`);
@@ -456,6 +471,11 @@ export function cmdEdit() {
     for (const m of missionMoved) console.log(missionMovedLine(m));
     printLinkWarning(links, 'changed');
     if (descriptionLine) console.log(descriptionLine);
+    // CX-0a fix round 1 (L4): an edit that set the client or the class warns when a read-only client gets writing work.
+    if (['client', 'runner', 'class'].some((k) => k in field)) {
+      const cw = TF.clientWarning(read().tasks.find((x) => x.id === id));
+      if (cw) console.log(cw);
+    }
     // FEEDBACK #77: an edit that set the mission gets the same one WARNING line as add when it has hidden bidi or
     // control characters (code points only, lib/helperScan.js). Read after the write, so a moved or file mission counts.
     if ('mission' in field) {

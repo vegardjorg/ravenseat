@@ -906,7 +906,9 @@ const STANDARD = Object.freeze({
   // shapeLog: `ravenseat checks` writes the shape (keys, types, short codes, no values) of each new API error form in
   // the newer system form to <dataFolder>/client-shapes.jsonl, so the form can be confirmed for the fixtures. Off by
   // default: it writes a file nobody reads unless they report a form.
-  client: { canary: true, shapeLog: false },
+  // waitingLine (CX-0a): next and fill print one WAITING FOR CLIENT line per waiting task for another client, with the
+  // pick command. A line that stops nothing, so on; off hides it (the task still never starts as an agent here).
+  client: { canary: true, shapeLog: false, waitingLine: true },
   // Code Mode (lib/codeMode.js, C3): "warn" = one doctor INFO row while CLAUDE_CODE_EXPERIMENTAL_CODE_MODE is on (read
   // from the environment and ~/.claude/settings.json, never set), "off" = no row. No deny: Ravenseat supports the
   // official feature. The REPL counts in `ravenseat cost` are measurement and have no setting.

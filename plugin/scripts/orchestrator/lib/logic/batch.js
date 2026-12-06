@@ -13,6 +13,12 @@ const { WITHOUT_PROJECT, WITHOUT_FEATURE, isExternalRow, inBatchQueue, openTask,
 const { projectFor, projectOrder } = require('./projects.js');
 const { validate } = require('./validate.js');
 const { norm, childrenMap, successors } = require('./conflicts.js');
+const { clientOf } = require('../taskFields.js');
+
+/** The default client id (the registry's first), loaded on use. */
+const DEFAULT_CLIENT = () => require('../clients/index.js').clientIds()[0];
+/** The client a task runs in for packing and grouping: its own, or the default when it names none. */
+const packClient = (o) => clientOf(o) ?? DEFAULT_CLIENT();
 
 // ---- Batch queue -----------------------------------------------------------------
 // Small tasks that do not fit naturally into a track of the right size, and that do not block anything, are added with
@@ -142,8 +148,10 @@ function batchGroups(queue) {
   const perGroup = new Map();
   for (const o of (queue.tasks ?? []).filter(inBatchQueue)) {
     const pid = projectFor(o, register);
-    const key = `${pid}\u0000${o.class}`;
-    if (!perGroup.has(key)) perGroup.set(key, { pid, class: o.class, parts: [] });
+    // The client is part of the group (fix round 1, H1): a group, its suggestion and pack --auto never mix clients.
+    const client = packClient(o);
+    const key = `${pid}\u0000${o.class}\u0000${client}`;
+    if (!perGroup.has(key)) perGroup.set(key, { pid, class: o.class, client, parts: [] });
     perGroup.get(key).parts.push(o);
   }
   const pids = new Set([...perGroup.values()].map((g) => g.pid));
@@ -185,6 +193,8 @@ function batchGroups(queue) {
         pid,
         title: register?.[pid]?.title ?? null,
         class: g.class,
+        // Only for another client, so a default group is as before (cli/batch.mjs batchGroupLine names it).
+        ...(g.client !== DEFAULT_CLIENT() ? { client: g.client } : {}),
         measure,
         sum,
         count: parts.length,
@@ -332,6 +342,13 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
     else parts.push(o);
   }
   if (parts.some((o) => o.class === 'D+')) error.push('D+ is never combined with others');
+  // CX-0a fix round 1 (H1): the parts must run in the same client, and the pack carries it (below), so a batched task
+  // for another client never becomes a default task that fill starts as an agent. A missing client is the default.
+  const clientsOf = [...new Set(parts.map((o) => packClient(o)))];
+  if (clientsOf.length > 1)
+    error.push(
+      `different clients (${parts.map((o) => `${o.id}: ${packClient(o)}`).join(', ')}); tasks of different clients are never packed together`,
+    );
   const classes = [...new Set(parts.map((o) => o.class))];
   if (classes.length > 1)
     error.push(`different classes (${classes.join(', ')}); K and D (and U) are never packed together`);
@@ -394,6 +411,8 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
     if (u.length) fresh[field] = u;
   }
   if (fresh.project === WITHOUT_PROJECT) delete fresh.project;
+  // The parts' client (all the same, checked above); a default pack stays without the field, as before.
+  if (packClient(first) !== DEFAULT_CLIENT()) fresh.client = packClient(first);
   fresh.status = parts.every((o) => o.status === 'waiting') ? 'waiting' : 'proposed';
   fresh.added_at = now;
   // Same validation as add (without tasks that are cancelled in the same write).

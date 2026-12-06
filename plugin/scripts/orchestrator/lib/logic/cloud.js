@@ -125,6 +125,9 @@ function cloudSuitable(queue, id, { pushedHead = null, changed = [], missionText
   const o = tasks.find((x) => x.id === id);
   if (!o) return { suitable: false, reasons: [`unknown task ${id}`] };
   const reasons = [];
+  // CX-0a: a cloud session is a session of the orchestrator's own client, so a task for another client never goes there.
+  const clientWhy = require('./select.js').clientWait(o);
+  if (clientWhy) reasons.push(clientWhy);
   if (!CLOUD_CLASSES.has(o.class)) reasons.push(`class ${o.class} (only K and U run in the cloud)`);
   if (Number(o.migr_tens ?? 0) > 0) reasons.push('has migrations (the cloud has no database)');
   // The label "not-cloud": a cloud session has tried and stopped because the task needs something only available locally (sources,
@@ -437,6 +440,9 @@ function cloudStart(
     return null;
   };
   for (const o of newOnes) {
+    // CX-0a: a task for another client never goes to a cloud session of the orchestrator's client, not even with --force.
+    const clientWhy = require('./select.js').clientWait(o);
+    if (clientWhy) return { error: `${o.id} cannot go to the cloud: ${clientWhy}` };
     const e = suitability[o.id];
     if (e && !e.suitable) {
       const f = stop(`${o.id} is not suitable for the cloud: ${e.reasons.join(' · ')}`);

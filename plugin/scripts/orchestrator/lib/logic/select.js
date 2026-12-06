@@ -3,7 +3,7 @@
 //
 // selectNext (ranked order within the limits, checked against each other), the migration blocks (assignMigrBlock,
 // migrTens, blockInterval, takenBlocks, assignStartBlock, parseMoveBlock, moveBlockInText) and state (what can start
-// now and why not, for show, the board and the loops).
+// now and why not, for show, the board and the loops). clientWait: a task for another client never takes an agent slot.
 //
 // Part of the queueLogic.js split: lib/queueLogic.js re-exports every name, so callers keep requiring queueLogic.js.
 // Used by queueLogic.js (the facade) and by logic/pick.js, agents.js, monitor.js.
@@ -19,6 +19,25 @@ const { migrBlockText, questionHidden } = require('./questions.js');
 const { uncommittedCollision } = require('./commits.js');
 const { spaceUse, startGuard, loadSlotsFor, loadWaitText } = require('./guards.js');
 const { focusStatus } = require('./focus.js');
+const { clientOf } = require('../taskFields.js');
+const CL = require('../clients/index.js');
+
+/**
+ * Why a task for another client does not start here, or null when the orchestrator starts it as one of its agents
+ * (CX-0a, owner 06.12: a Claude orchestrator only starts the default client's tasks; another client runs a track by hand
+ * through pick and deliver, with the command `pick` prints). An unknown client is named as such (fail closed: add and
+ * edit refuse one, but a hand-edited queue file can still hold it).
+ * Friction: such a task never starts by itself and holds no agent slot. No setting turns this off: the author gave the
+ * task to that client, and an agent of the orchestrator would run it in the wrong client.
+ * @returns {string|null}
+ */
+function clientWait(o) {
+  const id = clientOf(o);
+  if (CL.runsAsAgent(id)) return null;
+  return CL.clientIds().includes(id)
+    ? `waiting for ${id}: not started as an agent here; the owner picks and runs it by hand (ravenseat pick ${o.id} --by "<who>" prints the command)`
+    : `unknown client "${id}": never started (fix it with ravenseat edit ${o.id})`;
+}
 
 /**
  * Selects tasks that can be started now, in ranked order, within the limits.
@@ -54,6 +73,8 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
       (o) =>
         o.status === 'waiting' &&
         !skip?.has?.(o.id) &&
+        // A task for another client never takes an agent slot (clientWait); the next task gets the slot.
+        clientWait(o) == null &&
         blockers(o, tasks, queue.resolved).length === 0 &&
         !uncommittedCollision(o, uncommitted),
     )
@@ -296,6 +317,9 @@ function state(
       const h = blockersWithPause(o, queue, rk);
       const u = h.length ? null : uncommittedCollision(o, uncommitted);
       if (u) h.push(`file ${u.path} is uncommitted in the main tree`);
+      // A task for another client (CX-0a): its own reason, before a start guard's, since no guard would start it.
+      const cw = h.length ? null : clientWait(o);
+      if (cw) h.push(cw);
       const own = guard ? guardBlocker : loadWait;
       return {
         id: o.id,
@@ -370,4 +394,5 @@ module.exports = {
   parseMoveBlock,
   moveBlockInText,
   state,
+  clientWait,
 };
