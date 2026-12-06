@@ -91,6 +91,42 @@ describe('fastProof (DP-3: the delta proof before push, from what the project ha
   });
 });
 
+describe('base1: kickstart proposes the targeted vitest quick gate ({base})', () => {
+  const vitestPkg = (test: string) => ({ 'package.json': JSON.stringify({ scripts: { test }, devDependencies: { vitest: '1' } }) });
+  const T = 'npx vitest run --changed {base} --passWithNoTests';
+  it('targetedTest: the test script as a direct vitest command with `--changed {base}`; nothing for other runners or forms', () => {
+    expect(K.targetedTest(repo(vitestPkg('vitest run')))).toBe(T);
+    expect(K.targetedTest(repo(vitestPkg('vitest --run lib')))).toBe('npx vitest --run lib --changed {base} --passWithNoTests');
+    expect(K.targetedTest(repo(vitestPkg('npx vitest run --passWithNoTests')))).toBe('npx vitest run --passWithNoTests --changed {base}');
+    for (const test of ['vitest run --coverage', 'npm run unit', 'vitest', 'jest', 'node --test', 'vitest run --changed HEAD~1'])
+      expect(K.targetedTest(repo(vitestPkg(test))), test).toBeNull();
+    expect(K.targetedTest(repo({ 'pyproject.toml': '[tool.pytest.ini_options]\n' }))).toBeNull();
+    expect(K.targetedTest(repo({}))).toBeNull();
+  });
+  it('gateLists with it: quick gets the targeted test gate, full keeps the whole suite', () => {
+    const checks = [
+      { kind: 'lint', command: 'npm run lint' },
+      { kind: 'test', command: 'npm test' },
+      { kind: 'build', command: 'npm run build' },
+    ];
+    expect(K.gateLists(checks, T)).toEqual({ quick: ['npm run lint', T], full: ['npm run lint', 'npm test', 'npm run build'] });
+    expect(K.gateLists(checks, null).quick).toEqual(['npm run lint', 'npm test']);
+  });
+  it('fastProof: ready with the targeted gate, and says it runs only the related tests; a plain gate gets the hint', () => {
+    const r = repo(vitestPkg('vitest run'));
+    const p = K.fastProof({ ...r, quick: K.gateLists(K.detectChecks(r).checks, K.targetedTest(r)).quick });
+    expect(p).toMatchObject({ runner: 'vitest', state: 'ready', command: T, targeted: T });
+    expect(p.say).toContain('only the tests related to the change');
+    const plain = K.fastProof({ ...r, quick: ['npm test'] });
+    expect(plain).toMatchObject({ state: 'ready', command: 'npm test', targeted: T });
+    expect(plain.say).toContain(`\`${T}\``);
+    // jest stays "not yet", with nothing proposed.
+    const jest = repo({ 'package.json': JSON.stringify({ scripts: { test: 'jest' } }) });
+    expect(K.fastProof({ ...jest, quick: ['npm test'] })).toMatchObject({ state: 'other-runner' });
+    expect(K.targetedTest(jest)).toBeNull();
+  });
+});
+
 describe('the steps', () => {
   const facts = (own: object = {}) => ({
     git: true, remote: 'github', stacks: ['Node'], checks: [], hasGates: false, ciHosts: [], secretsOk: true, ...own,

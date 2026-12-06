@@ -21,7 +21,10 @@ it suits them. Never make them finish a setup. Explain each word the first time 
      then `ravenseat gates --full` so they see whether the checks pass today. A red check is useful news, not a failure of theirs:
      offer to propose a fix task. Pass on its `Fast push proof:` line in plain words: when it says `ready`, a change of
      only tests and docs can be proven before a push with `ravenseat gates --delta` instead of a new full run; otherwise
-     a push needs a full run, and that is fine. Never write a setting for it.
+     a push needs a full run, and that is fine. Never write a setting for it. When the quick list has a test gate with
+     `--changed {base}`, say what it means: before each delivery only the tests related to the change run (the full gate
+     before a push still runs them all), and the tradeoff is that a test that reads files directly can be missed until
+     that full run. It is written only with their yes to `--apply`.
    - **a step with `task`:** run `ravenseat kickstart add <key>`. Say that it is only a proposal, about how long it takes, that it
      uses tokens, and that they approve it with `ravenseat approve <id>` or on the board.
 5. If `facts.stacks` is empty, read the project yourself, and propose the check commands you find. Write them to

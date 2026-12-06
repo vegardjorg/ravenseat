@@ -78,6 +78,15 @@ const ROWS = Object.freeze([
     'When only tests and docs changed since a commit with a green full gate, `ravenseat gates --delta` runs the quick ' +
     'gates against that commit (the changed tests) and the push check accepts it, saying what was proven. Off: a full ' +
     'run on exactly the tip is needed.'),
+  // Friction: none; it acts only on a gate command the user (or `kickstart gates --apply`, on the owner's word) wrote with
+  // {base}, and makes that quick gate shorter (base1, OQ-dp3-1, owner 06.12). On by default for that reason. The tradeoff:
+  // a targeted quick gate at receive and merge runs only the tests vitest relates to the change, while the full gate
+  // before push still runs everything (never filled there). Off: such a command always runs the whole suite.
+  // In the load group (next to gates.progress and testChanged.adaptLoad): the gates group is at its 25-row cap.
+  row('gates.targeted', 'load', 'onoff', 'Targeted quick gates ({base})',
+    'A gate command may hold `--changed {base}` (e.g. `npx vitest run --changed {base} --passWithNoTests`). In a quick ' +
+    'or delta run with a base commit it gets that commit, so only the tests the change reaches run; a full run, or a run ' +
+    'with no base, leaves that part out and runs the whole suite. Off: always the whole suite.'),
   // Friction: it stops a fix round, but only one that could never help (the gate's own program is missing on this
   // machine, on the tip and on the base), and replaces it with one owner question. On by default for that reason; the
   // rule is narrow (first program only, never "Cannot find module"), so a code failure still gets its fix round.

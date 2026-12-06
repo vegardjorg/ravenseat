@@ -379,7 +379,12 @@ function testFilesParts(text) {
  * @param {Record<string, string> | null} [scripts] package.json scripts
  */
 function bareVitest(command, scripts = null, depth = 0) {
-  const c = String(command ?? '').trim();
+  // base1: the targeted form `--changed {base}` (fillBase) counts by its fallback, the plain run it is without a base:
+  // gates.mjs never fills {base} in a --full run, so a full run of it is the whole suite. Only in the gate command itself
+  // (depth 0): gates.mjs never fills a package.json script, so a {base} there reaches vitest as text. Any other {base} is
+  // not plain.
+  const raw = String(command ?? '').trim();
+  const c = depth === 0 ? raw.replace(TARGETED, '') : raw;
   if (!c || depth > 3 || /[;&|`$<>(){}\r\n]/.test(c)) return false;
   const npm = /^(?:npm|pnpm|yarn)\s+(?:run\s+|run-script\s+)?([\w:.-]+)$/.exec(c);
   if (npm) {
@@ -394,8 +399,45 @@ function bareVitest(command, scripts = null, depth = 0) {
   const args = String(v[1] ?? '').split(/\s+/).filter(Boolean);
   if (!args.includes('run') && !args.includes('--run')) return false;
   // dp1 r3 #1: and the flags that load a config, root or project this module never reads (where a bail may hide), or
-  // run only a part (--shard).
-  return !args.some((a) => /^--(coverage|typecheck|bail|reporter|silent|watch|ui|config|root|dir|project|workspace|shard)\b|^-[cr](=|$)/.test(a));
+  // run only a part (--shard; base1: a literal --changed or --related, which a full run would also run only in part).
+  return !args.some((a) => /^--(coverage|typecheck|bail|reporter|silent|watch|ui|config|root|dir|project|workspace|shard|changed|related)\b|^-[cr](=|$)/.test(a));
+}
+
+/** base1: vitest's targeted part in a gate command, `--changed {base}` or `--changed={base}`, with the space before it. */
+const TARGETED = /\s+--changed(?:=|\s+)\{base\}(?=\s|$)/g;
+/** base1: any flag with {base} as its value: what the fallback removes. */
+const BASE_FLAG = /\s+-{1,2}[A-Za-z][\w-]*(?:=|\s+)\{base\}(?=\s|$)/g;
+/** base1: a base gates.mjs fills in: a full 40-hex commit id, nothing else (never a ref, a range or shell text). */
+const BASE_SHA = /^[0-9a-f]{40}$/i;
+
+/**
+ * base1 (DP-3 rest, OQ-dp3-1 = yes, owner 06.12): the `{base}` placeholder in a gate command. gates.mjs calls this right
+ * before it starts a command; the gate keeps its configured text everywhere else (the result line, the evidence, the
+ * setup hash).
+ *   - With a base (QUEUE_GATE_BASE of the run: the proven base of a --delta run, the fork point or --track-base of a
+ *     --quick run) that is exactly 40 hex characters: every `{base}` becomes that sha, in lower case. Hex only, so the
+ *     text is the same word in cmd and sh and needs no quoting; nothing else is ever put into the command.
+ *   - Without one (or a value that is not 40 hex): the fallback, the same command with each `<flag> {base}` or
+ *     `<flag>={base}` removed, so `npx vitest run --changed {base} --passWithNoTests` runs `npx vitest run
+ *     --passWithNoTests`, the whole suite. A `{base}` that is not the value of a flag has no fallback: an error, and
+ *     gates.mjs shows the gate red with it, never a guess at what the command would mean without it.
+ * Pure.
+ * @param {string} command
+ * @param {unknown} base
+ * @returns {{ command: string|null, filled: boolean, fallback?: true, error?: string }}
+ */
+function fillBase(command, base) {
+  const c = String(command ?? '');
+  if (!c.includes('{base}')) return { command: c, filled: false };
+  if (typeof base === 'string' && BASE_SHA.test(base)) return { command: c.split('{base}').join(base.toLowerCase()), filled: true };
+  const out = c.replace(BASE_FLAG, '');
+  if (out.includes('{base}'))
+    return {
+      command: null,
+      filled: false,
+      error: 'the gate has {base} outside a flag value (`--changed {base}` or `--changed={base}`), so it has no form without a base to diff against',
+    };
+  return { command: out, filled: false, fallback: true };
 }
 
 /**
@@ -444,6 +486,7 @@ module.exports = {
   failingTestFiles,
   ranTestFiles,
   bareVitest,
+  fillBase,
   configBails,
   CONFIG_NAMES,
   UNREADABLE,

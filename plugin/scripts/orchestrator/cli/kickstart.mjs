@@ -52,7 +52,11 @@ export function readFacts() {
   const found = K.detectChecks({ exists, read: readFile });
   const hasGates = !NO_PROJECT_ROOT && CONTROLS.hasGates(CONFIG);
   // DP-3: the fast push proof judged on the gates that are set, or else on the ones kickstart would propose.
-  const quick = hasGates ? (Array.isArray(CONFIG.gates?.quick) ? CONFIG.gates.quick : []) : K.gateLists(found.checks).quick;
+  // base1: for vitest the proposed quick test gate is the targeted form (`--changed {base}`); --apply writes it on the
+  // owner's word. Not with gates.targeted false, where gates.mjs would run it as the whole suite anyway.
+  const targetedOn = CONFIG.gates?.targeted !== false;
+  const targeted = targetedOn ? K.targetedTest({ exists, read: readFile }) : null;
+  const quick = hasGates ? (Array.isArray(CONFIG.gates?.quick) ? CONFIG.gates.quick : []) : K.gateLists(found.checks, targeted).quick;
   return {
     git: inGit,
     // A repo with no commit yet: the agents make their worktrees from a commit, so the queue cannot start work there.
@@ -60,7 +64,8 @@ export function readFacts() {
     remote: !url ? null : /github\.com[:/]/i.test(url) ? 'github' : 'other',
     ...found,
     hasGates,
-    fastProof: K.fastProof({ exists, read: readFile, quick, deltaProof: CONFIG.gates?.deltaProof !== false }),
+    targeted,
+    fastProof: K.fastProof({ exists, read: readFile, quick, deltaProof: CONFIG.gates?.deltaProof !== false, targetedOn }),
     ciHosts: CONTROLS.ciHosts(PROJECT),
     secretsOk: inGit ? checkSecrets().every((c) => c.status === 'OK') : true,
   };
@@ -102,7 +107,7 @@ function overview() {
 function gates() {
   needsGit();
   const facts = readFacts();
-  const lists = K.gateLists(facts.checks);
+  const lists = K.gateLists(facts.checks, facts.targeted);
   // DP-3: one line on whether the delta proof before push works with these gates; it writes nothing.
   const proofLine = () => console.log(`Fast push proof: ${facts.fastProof.say}`);
   if (facts.hasGates) {
