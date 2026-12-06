@@ -210,6 +210,28 @@ function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', bloc
 }
 
 /**
+ * FEEDBACK #68: the one next step after push-check's verdict, or null. Twice the owner said "push", push-check said
+ * BLOCKED (no full gate on the tip), then NOT YET (the batch size), and NOT YET read as "do not push".
+ * BLOCKED only by a missing full gate (no red base, no other blocker): the one command that runs it (gates --delta when
+ * only the delta run is missing), which pushes nothing, then push-check again. NOT YET (only the batch size): the
+ * owner's word overrides minTasks; the gate proof still applies. Never runs a gate, never pushes.
+ * Friction: none; one line, never a question. Default on (push.nextStep): it costs nothing and saves a round of guessing.
+ * @param {{ verdict: { verdict: string }, batch: object|null, setup: object, health?: string, fullGate?: string,
+ *   blocked?: string[], deltaBase?: string|null, cli?: string }} x
+ * @returns {string|null}
+ */
+function nextStep({ verdict, batch, setup, health = 'unknown', fullGate = 'off', blocked = [], deltaBase = null, cli = 'ravenseat' }) {
+  const v = verdict?.verdict;
+  if (v === 'BLOCKED' && fullGate === 'missing' && health !== 'red' && !blocked.length)
+    return `Next: ${cli} gates ${deltaBase ? '--delta' : '--full'} in the main checkout (runs the ${deltaBase ? 'delta' : 'full'} gate on the tip, pushes nothing), then ${cli} push-check again.`;
+  if (v !== 'NOT_YET') return null;
+  const count = `${batch?.taskCount ?? 0} of ${setup.minTasks}`;
+  return setup.mode === 'threshold'
+    ? `Next: the orchestrator does not push by itself below minTasks (${count}). When the owner has said "push", their word overrides it: push now (the push guard asks once); the full gate proof above still applies.`
+    : `Next: the batch size is only information in push mode owner. When the owner has said "push", their word overrides minTasks (${count}): push now; the full gate proof above still applies.`;
+}
+
+/**
  * What stops a push beyond the base and the full gate; push-check and the board give the same texts. In mode "owner" a
  * commit outside the queue stops nothing: nothing is pushed before the owner's word, and it is usually the owner's commit.
  * In mode "threshold" the orchestrator pushes by itself, so it must not take such a commit along unasked.
@@ -374,6 +396,7 @@ module.exports = {
   parseRows,
   readBatch,
   batchVerdict,
+  nextStep,
   blockedTexts,
   verdictWord,
   queueIdFromMerge,

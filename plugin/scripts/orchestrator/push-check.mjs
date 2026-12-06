@@ -136,6 +136,9 @@ const blocked = PB.blockedTexts({ external: plan.externalOnes.length, behind: ba
 // dp1 r1 #9: when only the delta run is missing, BLOCKED names `gates --delta` (PROOF.deltaBase).
 // rf1: a red full run's failing test files go into the hint, with the narrow next step.
 const verdict = PB.batchVerdict({ batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null, failing: PROOF.failing ?? null });
+// FEEDBACK #68: the one next step (push.nextStep, default on): the gate command when only it is missing, or that the
+// owner's word overrides the batch size. It never runs a gate and never pushes.
+const NEXT = K.push?.nextStep === false ? null : PB.nextStep({ verdict, batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null });
 // No CI config or no gates (lib/controls.js): said here too, since the orchestrator reads this before a push.
 const missingControls = require('./lib/controls.js').missing(K, K.root);
 // Dismissed for this project (`ravenseat controls dismiss`) while nothing new is missing: the fact stays as a quiet line.
@@ -207,6 +210,7 @@ if (AS_JSON) {
           ...(PROOF.ciWhy ? { ci_not_proven: PROOF.ciWhy } : {}),
           verdict: verdict.verdict,
           reason: verdict.reason,
+          ...(NEXT ? { next_step: NEXT } : {}),
         },
         controls_missing: missingControls,
         controls_dismissed: controlsDismissed,
@@ -333,6 +337,7 @@ function batchLines() {
         ? [`CI proof: not counted (${PROOF.ciWhy}). It only counts runs that already finished on exactly ${summary(toSha)}, such as on a pushed PR branch; push-check never waits for CI.`]
         : []),
     `Verdict: ${PB.verdictWord(verdict.verdict)} (${verdict.reason}).`,
+    ...(NEXT ? [NEXT] : []),
     ...(missingControls.length && K.push?.controlsWarning !== false && !require('./lib/guidance.js').readQuiet(dataFolder())
       ? [
           controlsDismissed

@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **push-check prints one `Next:` line: BLOCKED only by a missing full gate names `ravenseat gates --full` (or `--delta`; it pushes nothing), then push-check again, and NOT YET says the owner's word "push" overrides the batch size, the gate proof still applying; `push.nextStep` (on) (FEEDBACK #68).**
 - **A red `ravenseat gates --full` run (also in the main checkout) reruns only its failing test files once on the same commit, never the whole suite: green then is flaky-green with the files named (FLAKY lines, push-check's FLAKY line, a finding per file) and accepted by the push proof; red again names every red file and the command for only them; unknown files, a time-out, a dirty tree or more than `gates.flakyRerunMaxFiles` (10) keep the full red with one line why; `gates.flakyRerunFiles` (on) (rf1).**
 - **`ravenseat tidy --worktree <path> [--execute]` removes one named merged worktree now by the tidy rules (links as links, never followed) without the age rule, and its merged branch; the orchestrator uses it instead of hand commands (FR-18).**
 - **The board has a "Next step" bar under the top bar on every tab but Decisions: the decision that waits on you (with its recommendation and Open in Decisions), else the queue's next task, else with `board.nextStepHints` on (off by default) a hint on Plans and Checks; it only reads and links (GitHub #3).**
