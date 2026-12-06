@@ -45,7 +45,7 @@ the fix-round rules still apply. Keep only the "Now" part of the handover note. 
   `--trailer "Queue: orchestrator"` so `push-check` can tell them from other sessions' commits.
 - **No dev servers or previews from tracks.** Visual QA is the owner's; deliver a QA list.
 - **Absolute paths, no `cd`:** the orchestrator never `cd`s into a worktree or a subfolder (the session's cwd stays
-  there, and later commands then run in the wrong tree); use absolute paths and `git -C <path>`.
+  there, later commands run in the wrong tree, and new agents inherit it); use absolute paths and `git -C <path>`.
 - **Gitignored output stays in the worktree:** agents run isolated, so a file a track writes to a gitignored place
   (reports, screenshots, measurements) is not merged. The mission names where it is written, and the orchestrator
   copies it out before the worktree is removed.

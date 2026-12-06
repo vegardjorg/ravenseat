@@ -24,6 +24,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Changed
 - **The Settings tabs are named by goal: Cost and speed, Checks, Safety, Agents and review, Git and push, Chat and board; every setting is still in one place, and a remembered tab still opens (SU-2).**
 - **Plainer setting titles and choice words: no time limit is called a budget, the migration command says it applies migrations (not git push), the memory twins say "this queue" or "project default", and guard choices read "Stop until you decide", "Warn only", "Ask me first"; keys, values and defaults are unchanged (SU-2).**
+- **The parallel-wave skill's absolute-paths line also says that new agents inherit a `cd` in the orchestrator session (FR-11).**
 
 ### Fixed
 - **The shell reader lists a command that two of its readings see at the same place once (`cat > a.md <<'EOF'` no longer lists `cat` twice); a real repeat such as `cat a; cat a` stays two entries, and the push guard's order rules still read one entry per reading (gh1 follow-up).**
