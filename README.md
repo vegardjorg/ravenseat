@@ -1,3 +1,7 @@
+
+
+
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo/ravenseat-dark.svg">
@@ -12,7 +16,7 @@
 <p align="center">Ravenseat keeps your plan and task queue in files that survive compaction and restarts. Parallel agents work in separate Git worktrees, and Ravenseat runs your checks on each delivered commit before merging passing changes locally. When a task needs your judgment, only that task and its dependents wait. Everything else continues.</p>
 <p align="center"><sub>Open source · Local-first · Runs inside Claude Code · Your Git repository</sub></p>
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/media/explanation-dark.gif"><img src="assets/media/explanation.gif" alt="A 44-second explanation of Ravenseat: instead of babysitting agents, the plan lives in plain files in the repo, each agent works in its own worktree, your checks run on every delivery with a fix round for a failure, a decision pauses only the work that waits on it, and Claude Code and the board show the same state" width="800"></picture></p>
+https://github.com/user-attachments/assets/66301953-d1b1-4ab8-a82e-42ee5a101195
 
 <p align="center"><img src="assets/infographics/ai-reviews.webp" width="800" alt="For fun: Ravenseat as reviewed by four AIs in incognito mode (Fable 5.2, Gemini, ChatGPT and Grok), each given the README and docs and asked for a five-line review with stars and humor. All four gave 4 out of 5. A footnote says half of them could not count to five."></p>
 
