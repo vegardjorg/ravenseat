@@ -39,10 +39,10 @@ const FAKE_VITEST = [
   'for (const f of files) {',
   '  const mode = plan[f];',
   "  const marker = path.join(process.env.MARK_DIR, f.replace(/[\\\\/]/g, '_'));",
-  "  let isRed = mode === 'red';",
-  "  if (mode !== 'green' && mode !== 'red') { if (!fs.existsSync(marker)) { fs.writeFileSync(marker, '1'); isRed = true; } }",
+  "  let isRed = mode === 'red' || mode === 'reddirty';",
+  "  if (!['green', 'red', 'reddirty'].includes(mode)) { if (!fs.existsSync(marker)) { fs.writeFileSync(marker, '1'); isRed = true; } }",
   "  if (named.length && mode === 'commit') cp.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'moved']);",
-  "  if (named.length && mode === 'dirty') fs.appendFileSync('README.md', 'changed by a test\\n');",
+  "  if (named.length && (mode === 'dirty' || mode === 'reddirty')) fs.appendFileSync('README.md', 'changed by a test\\n');",
   '  if (isRed) red.push(f);',
   "  console.log(isRed ? ` ❯ ${f} (1 test | 1 failed) 3ms` : ` ✓ ${f} (1 test) 2ms`);",
   '}',
@@ -282,5 +282,20 @@ describe('the file rerun of a red full run (gates.mjs --full)', () => {
     const w = written.gatesRun();
     expect(w.code).toBe(1);
     expect(w.out).toContain('Not flaky: the rerun left uncommitted tracked changes');
+  }, 120_000);
+
+  it('fix round 2 (SEC-M1): a rerun that dirties the tree accounts for nothing: every first-run file stays failing', () => {
+    // a and b pass on the rerun, c is red again and its test writes a tracked file. Before the fix the evidence kept
+    // only c as failing, so a later --delta that changed only c proved the push while a and b were never proven.
+    const p = project({ [A]: 'flaky', [B]: 'flaky', [C]: 'reddirty' });
+    const r = p.gatesRun();
+    expect(r.code).toBe(1);
+    expect(p.calls()).toEqual(['run', `run ${A} ${B} ${C}`]);
+    expect(r.out).toContain('Not flaky:');
+    expect(r.out).not.toContain('FLAKY:');
+    const entry = p.evidence().at(-1);
+    expect(entry).toMatchObject({ kind: 'full', ok: false, failing_files: [A, B, C] });
+    expect(entry).not.toHaveProperty('flaky_files');
+    expect(p.findings()).toEqual([]);
   }, 120_000);
 });

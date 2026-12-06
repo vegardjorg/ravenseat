@@ -254,7 +254,8 @@ function passedFiles(output) {
  * that matched nothing), and a run that is red while every named file passed is red outside them. Then outcome() above:
  * green only with nothing red, HEAD on `startSha` and a clean tree. `red`: the files still red (every file when the run
  * was red outside them); `accounted`: whether `red` is exact (each file passed or still red, nothing red outside them),
- * so the evidence may record only those as failing. A red rerun is exact only when its own output names exactly the
+ * so the evidence may record only those as failing; never when the rerun moved HEAD or left the tree dirty (fix round
+ * 2: then nothing it showed is bound to the commit). A red rerun is exact only when its own output names exactly the
  * files it did not show as passed (REV-M1). `passed`: on a red outcome that is exact, on the same commit with a clean
  * tree, the files that passed this time (SEC-M2: flaky even though the run stays red); else none.
  * @returns {{ ok: boolean, flaky?: string[], reason: string|null, red: string[], accounted: boolean, stopped: string[], passed: string[] }}
@@ -293,13 +294,17 @@ function fileOutcome({ runs, results, startSha, after, firstSec = 0, rerunSec = 
   });
   const stillRed = [...new Set(red)];
   const o = outcome({ first: { failed: all, durationSec: firstSec }, rerun: { failed: stillRed, timedOut: stopped, durationSec: rerunSec }, startSha, after });
+  // Fix round 2: a rerun proves which files are still red only when it stayed bound to the commit (HEAD the same, the
+  // tree clean). One that moved HEAD or dirtied the tree accounts for nothing, so the caller keeps every first-run file
+  // as failing (else a later --delta changing only the file red again would prove files that never passed bound).
+  const bound = after?.sha === startSha && after?.clean === true;
+  if (stillRed.length && !bound) notes.push('the rerun moved HEAD or left uncommitted tracked changes, so it proves nothing about which files are red');
   const reason = [o.reason, ...notes].filter(Boolean).join('; ') || null;
   if (outside) return { ok: false, reason, red: all, accounted: false, stopped, passed: [] };
-  const accounted = !stopped.length;
+  const accounted = !stopped.length && bound;
   // SEC-M2: a partial rerun (a and b green, c red again) still proves a and b flaky, when the rerun accounted for every
-  // file and stayed on the same commit with a clean tree; `passed` names them so the red entry and the findings carry them.
-  const bound = after?.sha === startSha && after?.clean === true;
-  const passed = !o.ok && accounted && bound ? all.filter((f) => !stillRed.includes(f)) : [];
+  // file (so also bound); `passed` names them so the red entry and the findings carry them.
+  const passed = !o.ok && accounted ? all.filter((f) => !stillRed.includes(f)) : [];
   return { ok: o.ok, ...(o.ok ? { flaky: o.flaky } : {}), reason: o.ok ? null : reason, red: stillRed, accounted, stopped, passed };
 }
 

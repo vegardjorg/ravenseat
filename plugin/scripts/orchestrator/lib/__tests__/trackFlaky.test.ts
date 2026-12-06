@@ -215,9 +215,10 @@ describe('fileOutcome', () => {
     const half = ' ✓ lib/a.test.ts (2 tests) 5ms\n ❯ lib/b.test.ts (1 test | 1 failed) 4ms\n FAIL  lib/b.test.ts > x\n Test Files  1 failed | 1 passed (2)\n';
     const r = TF.fileOutcome({ runs, results: [{ status: 1, out: half }], startSha: SHA, after });
     expect(r).toMatchObject({ ok: false, red: ['lib/b.test.ts'], accounted: true, passed: ['lib/a.test.ts'] });
-    // SEC-M2: the files that passed are flaky only on the same commit with a clean tree.
-    expect(TF.fileOutcome({ runs, results: [{ status: 1, out: half }], startSha: SHA, after: { sha: OTHER, clean: true } }).passed).toEqual([]);
-    expect(TF.fileOutcome({ runs, results: [{ status: 1, out: half }], startSha: SHA, after: { sha: SHA, clean: false } }).passed).toEqual([]);
+    // SEC-M2: the files that passed are flaky only on the same commit with a clean tree; fix round 2: an unbound rerun
+    // accounts for nothing either, so the caller keeps every first-run file as failing.
+    for (const moved of [{ sha: OTHER, clean: true }, { sha: SHA, clean: false }])
+      expect(TF.fileOutcome({ runs, results: [{ status: 1, out: half }], startSha: SHA, after: moved })).toMatchObject({ accounted: false, passed: [] });
     expect(r.reason).toContain('red again on the rerun: lib/b.test.ts');
     const nothing = TF.fileOutcome({ runs, results: [{ status: 0, out: 'No test files found, exiting with code 0' }], startSha: SHA, after });
     expect(nothing).toMatchObject({ ok: false, red: ['lib/a.test.ts', 'lib/b.test.ts'] });
