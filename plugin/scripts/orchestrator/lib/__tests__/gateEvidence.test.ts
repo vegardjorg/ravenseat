@@ -104,6 +104,25 @@ describe('the evidence lock a parent gate run holds (GN-1)', () => {
     expect(GE.lockHeldByParent({}, mine)).toBe(false);
     expect(GE.lockHeldByParent({ QUEUE_EVIDENCE_LOCK: token }, null)).toBe(false);
   });
+
+  it('one store spelled through a junction or link is the same token (the nested run must not wait for its parent)', () => {
+    const real = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-gn1-real-'));
+    const link = `${real}-link`;
+    try {
+      fs.symlinkSync(real, link, 'junction'); // a junction on Windows (no admin needed), a directory link elsewhere
+      const viaReal = GE.lockToken(path.join(real, GE.FILE_NAME));
+      expect(GE.lockToken(path.join(link, GE.FILE_NAME))).toBe(viaReal);
+      expect(GE.lockHeldByParent({ QUEUE_EVIDENCE_LOCK: viaReal }, path.join(link, GE.FILE_NAME))).toBe(true);
+    } finally {
+      // The link itself only, never through it.
+      try {
+        fs.unlinkSync(link);
+      } catch {
+        fs.rmdirSync(link);
+      }
+      fs.rmSync(real, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('tamperReason', () => {

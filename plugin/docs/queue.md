@@ -1052,7 +1052,9 @@ evidence store before and after the run, so two such runs at the same time (two 
 session) used to read each other as tampering. Now the second one waits, looks again every quarter second, and its
 `--timeout-sec` starts after the wait. A holder whose process is gone is taken over; a lock folder that cannot be used
 means no lock, never a stuck gate. A gate command never waits for it: gates.mjs gives it `QUEUE_EVIDENCE_LOCK` with a token for this store only, so a
-gate command whose tests run Ravenseat on a project of their own still takes that project's lock.
+gate command whose tests run Ravenseat on a project of their own still takes that project's lock. The token is a hash
+of the store's path: it reveals no path, but a command that knows the path can compute it (the gate environment is no
+isolation, see lib/gateEnv.js).
 
 ### Long calls: the wait mode
 
