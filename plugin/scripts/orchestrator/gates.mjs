@@ -300,11 +300,34 @@ function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = 
  * trusts only a green run on exactly one commit with no uncommitted tracked changes). Untracked files are not counted:
  * build output and logs are usually untracked, and a new file a gate depended on would be in the track's commit anyway.
  */
-function startState() {
+function startState(at = cwd) {
+  const run =
+    at === cwd
+      ? git
+      : (...a) => {
+          // fu1 review L1: read the copy, not a tree the parent's GIT_* variables name (that would fail open).
+          const env = { ...process.env };
+          for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY']) delete env[k];
+          const r = spawnSync('git', ['-C', at, '-c', 'core.fsmonitor=false', ...a], { encoding: 'utf8', maxBuffer: 64 << 20, env });
+          return r.status === 0 ? r.stdout : null;
+        };
   // The tree id comes in the same call (GF-6 measurement, lib/gateReuse.js): no extra process start.
-  const [sha, tree] = (git('rev-parse', 'HEAD', 'HEAD^{tree}') || '').split(/\r?\n/).map((l) => l.trim());
-  const status = git('status', '--porcelain', '--untracked-files=no');
+  const [sha, tree] = (run('rev-parse', 'HEAD', 'HEAD^{tree}') || '').split(/\r?\n/).map((l) => l.trim());
+  const status = run('status', '--porcelain', '--untracked-files=no');
   return { sha: sha || null, tree: tree || null, clean: status == null ? undefined : status.trim() === '' };
+}
+
+/**
+ * HEAD and the cleanliness after a rerun, read where the commands ran (rf1-L1). In place: the gate folder. In a clean
+ * worktree copy: the copy itself, so a test that writes a tracked file or commits inside it is seen (the main checkout
+ * never shows it). A clean archive copy has no git to read, so the rerun is unbound: it proves no flaky file and every
+ * first-run file stays failing (lib/trackFlaky.js fileOutcome). Friction note: an archive copy never turns red into
+ * flaky-green; gates.clean.copy worktree (the default) does. Fail safe: the rerun can only keep a run red.
+ */
+function rerunState() {
+  if (!cleanRun) return startState();
+  if (cleanRun.copy === 'worktree') return startState(runCwd);
+  return { sha: null, tree: null, clean: undefined, unbound: 'an archive clean copy has no git, so the rerun cannot be bound to the commit' };
 }
 
 /**
@@ -1376,12 +1399,11 @@ if (FILE_PLAN?.runs.length) {
     );
     if (logFile) fs.appendFileSync(logFile, `\n===== ${run.rerun} (rerun, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s) =====\n${out}`);
   }
-  const after = startState();
   const result = TF.fileOutcome({
     runs: FILE_PLAN.runs,
     results,
     startSha: START.sha,
-    after: cleanRun ? { ...after, clean: true } : after,
+    after: rerunState(),
     firstSec,
     rerunSec: (Date.now() - t1) / 1000,
   });
@@ -1505,7 +1527,7 @@ if (RERUN.commands.length) {
     first: { failed: failedGates, durationSec: firstSec },
     rerun: { failed: stillRed, timedOut: stoppedOnRerun, durationSec: (Date.now() - t1) / 1000 },
     startSha: START.sha,
-    after: startState(),
+    after: rerunState(),
   });
   if (result.ok) {
     flakyGates = result.flaky;
