@@ -54,6 +54,8 @@
 //   code mode   only while Claude Code's Code Mode is on (CLAUDE_CODE_EXPERIMENTAL_CODE_MODE in the environment or in
 //               ~/.claude/settings.json, read only, lib/codeMode.js): one INFO row on what it means for the guards and
 //               the cost figures; never WARN or FAIL, none with codeMode.policy off
+//   session rows only when no settings file Claude Code reads runs the queue's statusline.mjs: one INFO row with the
+//               exact statusLine setting (the orchestrator's own cost needs it); read only, never WARN, never writes
 //   cloud rows  only with features.cloud on: what cloud tracks need (lib/cloudSetup.js), read locally; the setup itself is
 //               `ravenseat cloud setup`
 //   links       only when there is a finding: one INFO row with counts over the open tasks' links (cli/taskLinksCheck.mjs):
@@ -627,6 +629,40 @@ function checkProjectFiles() {
   return out;
 }
 
+/**
+ * EFF-0a: the session rows (the orchestrator's own cost) need the queue's status line. One INFO row with the exact
+ * setting when no settings file Claude Code reads runs statusline.mjs (lib/eventRows.js statusLineCheck); nothing
+ * when one does. Read only: it never writes a settings file (`setup --settings` offers the setting). The user folder
+ * follows RAVENSEAT_CLAUDE_DIR (tests), then CLAUDE_CONFIG_DIR, then ~/.claude, like lib/claudeFingerprint.js.
+ */
+function checkSessionRows() {
+  const ER = require('./lib/eventRows.js');
+  const userDir = process.env.RAVENSEAT_CLAUDE_DIR || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  const files = [
+    { file: '~/.claude/settings.json', full: path.join(userDir, 'settings.json') },
+    { file: '.claude/settings.json', full: path.join(MAIN_TREE, '.claude', 'settings.json') },
+    { file: '.claude/settings.local.json', full: path.join(MAIN_TREE, '.claude', 'settings.local.json') },
+  ];
+  const settings = [];
+  for (const f of files) {
+    let text;
+    try {
+      text = fs.readFileSync(f.full, 'utf8');
+    } catch {
+      settings.push({ file: f.file, statusLine: undefined }); // no file: no setting there
+      continue;
+    }
+    try {
+      settings.push({ file: f.file, statusLine: JSON.parse(text)?.statusLine });
+    } catch {
+      // error-ignored: an unreadable settings file is the settings check's finding, not this one; left out
+    }
+  }
+  const command = `node "${path.join(HERE, 'statusline.mjs').split(path.sep).join('/')}"`;
+  const row = ER.statusLineCheck(settings, { command, cli: CLI });
+  return row ? [info('session rows', row.message, row.fix)] : [];
+}
+
 /** Queue branches of done or cancelled tasks that are still there. */
 function checkBranches() {
   const q = readJson(FILE);
@@ -1114,7 +1150,7 @@ export async function cmdDoctor() {
     const journal = storeJournalFix();
     if (journal.length && !a.includes('--json')) console.log(`doctor --fix: ${journal.join('; ')}\n`);
   }
-  const every = [checkNode, checkHooks, checkConfig, checkIssues, checkState, checkStore, checkSurface, checkPushBlock, checkLock, checkWorktrees, checkBranches, checkTidy, checkProjectFiles, checkPluginInstall, checkSettings, checkTaxonomy, checkCatalog, checkNotBuilding, checkDepsAudit, checkLinks, checkGuards, checkGuardDecisions, checkCanary, checkCodeMode, ...REPO_CHECKS, checkCloud, checkMachine, checkGateQueue, checkProcesses, checkBudget, checkTemp, checkCleanCopies, checkGit, checkCiCost, ...BASELINE_CHECKS, doctorKeyScan, checkGuardFixtures].flatMap((f) => {
+  const every = [checkNode, checkHooks, checkConfig, checkIssues, checkState, checkStore, checkSurface, checkPushBlock, checkLock, checkWorktrees, checkBranches, checkTidy, checkProjectFiles, checkSessionRows, checkPluginInstall, checkSettings, checkTaxonomy, checkCatalog, checkNotBuilding, checkDepsAudit, checkLinks, checkGuards, checkGuardDecisions, checkCanary, checkCodeMode, ...REPO_CHECKS, checkCloud, checkMachine, checkGateQueue, checkProcesses, checkBudget, checkTemp, checkCleanCopies, checkGit, checkCiCost, ...BASELINE_CHECKS, doctorKeyScan, checkGuardFixtures].flatMap((f) => {
     try {
       return f();
     } catch (e) {
