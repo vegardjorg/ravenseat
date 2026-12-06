@@ -175,10 +175,21 @@ function storeFile(folder) {
  */
 function lockToken(file) {
   let abs = path.resolve(String(file));
-  try {
-    abs = path.join(fs.realpathSync.native(path.dirname(abs)), path.basename(abs));
-  } catch {
-    // error-ignored: the folder is not made yet, so the resolved path is the only spelling there is
+  // Resolve the nearest folder that exists and keep the rest as written (CI-9d0df67): a parent takes its token before
+  // the store folder is made, its nested run after, and both must get the same spelling (8.3 names, junctions).
+  const rest = [path.basename(abs)];
+  let dir = path.dirname(abs);
+  for (;;) {
+    try {
+      abs = path.join(fs.realpathSync.native(dir), ...rest);
+      break;
+    } catch {
+      // error-ignored: this folder is not made yet; try its parent, and at the root keep the resolved path
+      const up = path.dirname(dir);
+      if (up === dir) break;
+      rest.unshift(path.basename(dir));
+      dir = up;
+    }
   }
   const key = process.platform === 'win32' ? abs.toLowerCase() : abs;
   return `held:${crypto.createHash('sha256').update(key).digest('hex').slice(0, 16)}`;

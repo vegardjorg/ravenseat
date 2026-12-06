@@ -105,6 +105,29 @@ describe('the evidence lock a parent gate run holds (GN-1)', () => {
     expect(GE.lockHeldByParent({ QUEUE_EVIDENCE_LOCK: token }, null)).toBe(false);
   });
 
+  it('CI-9d0df67: a store folder made after the parent took its token is still the same token (8.3 or junction spelling)', () => {
+    // CI on Windows: the parent spelled the store through the short temp path (RUNNER~1) before data/ existed, the
+    // nested run after; one fell back to the unresolved spelling, the other got the long one, and the nested run waited
+    // on its parent's lock until its time-out. A junction gives the same two spellings here.
+    const real = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-ci9d-real-'));
+    const link = `${real}-link`;
+    try {
+      fs.symlinkSync(real, link, 'junction');
+      const store = path.join(link, 'data', GE.FILE_NAME);
+      const before = GE.lockToken(store); // data/ is not made yet
+      fs.mkdirSync(path.join(real, 'data'));
+      expect(GE.lockToken(store)).toBe(before);
+      expect(GE.lockToken(path.join(real, 'data', GE.FILE_NAME))).toBe(before);
+    } finally {
+      try {
+        fs.unlinkSync(link);
+      } catch {
+        fs.rmdirSync(link);
+      }
+      fs.rmSync(real, { recursive: true, force: true });
+    }
+  });
+
   it('one store spelled through a junction or link is the same token (the nested run must not wait for its parent)', () => {
     const real = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-gn1-real-'));
     const link = `${real}-link`;

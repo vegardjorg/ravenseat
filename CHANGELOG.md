@@ -26,6 +26,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Plainer setting titles and choice words: no time limit is called a budget, the migration command says it applies migrations (not git push), the memory twins say "this queue" or "project default", and guard choices read "Stop until you decide", "Warn only", "Ask me first"; keys, values and defaults are unchanged (SU-2).**
 
 ### Fixed
+- The evidence lock token resolves the nearest folder that exists, so a parent gate run that takes it before the store folder is made and its nested run agree (8.3 short temp paths on Windows CI, junctions).
 - **The shell reader lists a command that two of its readings see at the same place once (`cat > a.md <<'EOF'` no longer lists `cat` twice); a real repeat such as `cat a; cat a` stays two entries, and the push guard's order rules still read one entry per reading (gh1 follow-up).**
 - **`git push origin <tag>` from the main session asks, saying it is a tag, when the tag's commit is already on the remote base branch, instead of being denied as a branch push; agents, `--tags`/`--follow-tags`, a forced or deleted tag, `<tag>:<tag>` and a tag on an unpushed commit stay denied; `push.tagAsk` (off by default, on needs `--i-understand`) (FR-19).**
 - **RT-24 no longer goes red on a busy machine: a step may take 170 s and a scenario 600 s (60 s and 300 s killed a receive that was only slow with every core busy), and its CLI runs no longer block vitest's worker past its 60 s RPC limit; a stuck lock still fails it (FR-20).**
