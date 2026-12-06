@@ -280,6 +280,43 @@ describe('the plugin install section', () => {
     expect(PI.scopeLines(loose)).toEqual([expect.stringContaining('not from an install Claude Code lists')]);
   });
 
+  // FEEDBACK #80: a local copy in <project>/.ravenseat/plugin, its directory marketplace (here ravenseat-pinned, in the
+  // entry ravenseat-ads) installed with --scope local. `ravenseat setup` from a shell runs that folder (no
+  // CLAUDE_PLUGIN_ROOT), while installed_plugins.json names the cache copy, or has no entry at all: setup said "not
+  // from an install Claude Code lists" and doctor did not name the local install.
+  describe('a local copy run from its directory marketplace (#80)', () => {
+    const shape = (withEntry: boolean) => {
+      const f = fixture({
+        installs: [
+          { key: 'ravenseat@ravenseat', scope: 'project', version: '0.8.25', projectPath: path.join(os.tmpdir(), 'some-other-folder') },
+          { key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' },
+          ...(withEntry ? [{ key: 'ravenseat@ravenseat-pinned', scope: 'local', version: '0.21.0', projectPath: 'HERE' }] : []),
+        ],
+        localEnabled: { 'ravenseat@ravenseat-pinned': true },
+        offered: '0.21.0',
+      });
+      const root = pluginAt(path.join(f.project, '.ravenseat', 'plugin'), '0.21.0');
+      return { f, facts: PI.readFacts({ env: { RAVENSEAT_CLAUDE_DIR: f.dir }, projectDir: f.project, codeRoot: root }), root };
+    };
+    for (const withEntry of [true, false]) {
+      it(`setup and doctor name ravenseat@ravenseat-pinned at scope local (${withEntry ? 'cache copy in installed_plugins.json' : 'no installed_plugins.json entry, enabledPlugins in settings.local.json'})`, () => {
+        const { facts } = shape(withEntry);
+        expect(facts.running).toMatchObject({ key: 'ravenseat@ravenseat-pinned', marketplace: 'ravenseat-pinned', scope: 'local', version: '0.21.0' });
+        expect(PI.scopeLines(facts)).toEqual(['PRECHECK: Ravenseat runs from the local-scope install (ravenseat@ravenseat-pinned).']);
+        const rows = PI.doctorRows(facts);
+        expect(rows[0]).toMatchObject({ status: 'OK' });
+        expect(rows[0].message).toContain('(ravenseat@ravenseat-pinned, scope local)');
+      });
+    }
+    it('a folder that is not a directory marketplace\'s plugin folder stays "not from an install Claude Code lists"', () => {
+      const { f } = shape(false);
+      const other = pluginAt(path.join(f.project, 'elsewhere', 'plugin'), '0.21.0');
+      expect(PI.scopeLines(PI.readFacts({ env: { RAVENSEAT_CLAUDE_DIR: f.dir }, projectDir: f.project, codeRoot: other }))).toEqual([
+        expect.stringContaining('not from an install Claude Code lists'),
+      ]);
+    });
+  });
+
   it('missing files: one INFO, never WARN or FAIL', () => {
     const dir = tempDir('pi-empty-');
     const project = tempDir('pi-project-');
