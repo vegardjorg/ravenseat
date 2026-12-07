@@ -38,6 +38,11 @@
 //      prefix of a call from code (repl_, toolu_cc_), in case such rows appear. A REPL call stays ONE call in its turn,
 //      so the figures above keep their meaning; this only says how much work hides inside those calls. Shown (JSON
 //      field repl, one line) only when there is any.
+//   8. FIRST-TURN CONTEXT (TOK-1): the context (input + cache read + cache write) of each transcript's first model turn
+//      (the first turn with usage in the reader's detail), so each agent type's starting size has a measuring point:
+//      the agents counted, median and max. Only a first turn inside the window counts (an agent that started earlier
+//      is left out); a first turn without input figures, or a transcript without any usage, is skipped and counted as
+//      skipped, never as 0.
 //
 // Measurement only: nothing here stops the queue. Pure functions without I/O (cli/cost.mjs reads the transcripts).
 // Tested in lib/__tests__/turnTools.test.ts.
@@ -145,6 +150,7 @@ function emptyStats() {
     below: { turns: 0, usd: 0 },
     notif: { episodes: 0, turns: 0, usd: 0 },
     repl: { calls: 0, turns: 0, listed: 0, inner: 0, tools: {}, byId: 0, usd: 0 },
+    first: { sizes: [], skipped: 0 },
   };
 }
 
@@ -159,6 +165,14 @@ const CODE_CALL_ID = /^(?:repl_|toolu_cc_)/;
 function transcriptStats(detail, { from = -Infinity, to = Infinity, thresholdTokens = DEFAULT_THRESHOLD_K * 1000 } = {}) {
   const s = emptyStats();
   s.transcripts = 1;
+  // 8. First-turn context: the transcript's first turn with usage, when it is in the window.
+  const firstTurn = detail?.turns?.[0];
+  if (!firstTurn) s.first.skipped++;
+  else if (firstTurn.ts != null && firstTurn.ts >= from && firstTurn.ts < to) {
+    const n = contextOf(firstTurn.usage);
+    if (n > 0) s.first.sizes.push(n);
+    else s.first.skipped++;
+  }
   const episodes = new Set();
   let run = 0;
   const close = () => {
@@ -239,6 +253,10 @@ function mergeStats(a, b) {
       for (const k of ['calls', 'turns', 'listed', 'inner', 'byId', 'usd']) s.repl[k] += x.repl[k];
       for (const [n, c] of Object.entries(x.repl.tools)) s.repl.tools[n] = (s.repl.tools[n] ?? 0) + c;
     }
+    if (x.first) {
+      s.first.sizes.push(...x.first.sizes);
+      s.first.skipped += x.first.skipped;
+    }
     for (const [name, t] of Object.entries(x.tools)) {
       const y = (s.tools[name] ??= { results: 0, chars: 0, sizes: [] });
       y.results += t.results;
@@ -302,6 +320,12 @@ function summarize(s, { thresholdK = null } = {}) {
       above_pct: pct(s.above.usd, s.usd),
     },
     notifications: { episodes: s.notif.episodes, turns: s.notif.turns, usd: s.notif.usd, pct: pct(s.notif.usd, s.usd) },
+    first_turn: {
+      agents: s.first.sizes.length,
+      median: median(s.first.sizes),
+      max: s.first.sizes.length ? Math.max(...s.first.sizes) : null,
+      skipped: s.first.skipped,
+    },
     ...(s.repl.calls || s.repl.byId
       ? {
           repl: {
@@ -423,7 +447,7 @@ function turnsAndTools({ transcripts, roots, neutral = [], thresholdK = DEFAULT_
         continue;
       }
     }
-    if (!stats.turns) continue;
+    if (!stats.turns && !stats.first.skipped) continue;
     groups.set(tr.group, mergeStats(groups.get(tr.group), stats));
   }
   return {
@@ -465,6 +489,13 @@ function turnsToolsLines(rep, label) {
       `${pad}cost ${usd(g.usd)}: above ${g.context.threshold_k}k context ${g.context.above_pct} %; ` +
         `after notifications ${g.notifications.pct} % (${g.notifications.turns} turns, ${g.notifications.episodes} notifications)`,
     );
+    const f = g.first_turn;
+    if (f && (f.agents || f.skipped))
+      out.push(
+        `${pad}first turn context ` +
+          (f.agents ? `median ${short(f.median)}, max ${short(f.max)} over ${f.agents} agent(s)` : 'none in the window') +
+          (f.skipped ? `, ${f.skipped} skipped without usage` : ''),
+      );
     if (g.tool_output.top.length)
       out.push(
         `${pad}output: ` +
