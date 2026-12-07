@@ -154,6 +154,14 @@ const ROWS = Object.freeze([
     'When every queue task of a plan is done: a Statistics row (size estimate against the tasks and fix rounds, ' +
     'estimate against the measured time, cost), and for a plan with a decision section one question "Success measure: ' +
     '... Met, partly, not met?" that holds no task. Off: neither.'),
+  // TOL-1 (lib/planTolerance.js, owner decision 2026-12-07: default 1.5). Friction: one owner question per plan that
+  // passes its tolerance, and the plan's tasks that have not started wait on it (running ones finish), so it stops work
+  // for that plan until one answer. It fires only for a plan in flight that has used 1.5x its size, where the decision is
+  // worth more than the wait. 0 turns it off: the overrun then shows only after the plan is done (plans.postCheck).
+  row('plans.tolerance', 'plans', 'number', 'Plan tolerance',
+    'A plan in flight whose tasks plus fix rounds reach this factor x its size in tracks, or whose cost reaches it x ' +
+    'the median of done plans of that size (with at least 3), asks you once TOL-<plan>: continue (raise the size), ' +
+    'cut scope or stop. The plan\'s unstarted tasks wait on it; running ones finish. Default 1.5; 0: off.'),
   // PG-7 (lib/devilsAdvocate.js). Friction: one agent run (tokens) per use and a few minutes of reading, so it is off by
   // default; when on it is only offered for XL or zone plans, never run without a yes.
   row('plans.devilsAdvocate', 'plans', 'onoff', 'Devil\'s advocate for big plans',
