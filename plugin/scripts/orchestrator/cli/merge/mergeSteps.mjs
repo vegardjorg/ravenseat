@@ -20,9 +20,9 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 import { a, BASE, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, HERE, L, MAIN_TREE, MIGR, read, require, TK } from '../context.mjs';
-import { reviewerFindingsLines } from '../tracks.mjs';
+import { logTime, reviewerFindingsLines } from '../tracks.mjs';
 import {
-  BASE_SETUP, BH, flakyRecheck, gateRowsNow, recordVerdict, redLines, runCheckNow, treeOf, writeReport,
+  BASE_SETUP, BH, flakyRecheck, gateRowsNow, HEALTH_FILE, recordVerdict, redLines, runCheckNow, treeOf, unverifiedLine, writeReport,
 } from '../baseHealth.mjs';
 import { gatesTamperReason } from './evidence.mjs';
 import { containsCommit, interruptedBy, ML } from './lock.mjs';
@@ -34,7 +34,7 @@ const RI = require('./lib/reviewItems.js');
 /** The plan, the state and the steps of `ravenseat merge`, after mergeChecks (everything it found is passed in). */
 export async function mergeSteps({
   id, resume, allowGuard, lockCtl, o, branch, trackTip, state0, keepReview, restLine, withoutFill, scratch, resumeCommit,
-  beforeMerge, wasRed,
+  beforeMerge, wasRed, unverified = null,
 }) {
   // Before the merge: the branch against base. When resuming: the track against the base before its merge commit.
   const against = resume ? (beforeMerge ?? BASE) : BASE;
@@ -198,10 +198,15 @@ export async function mergeSteps({
   let baseSettled = false;
   const baseLines = [];
   const short = (sha) => String(sha ?? '').slice(0, 12);
-  const settleBase = ({ ok, check = null, file = null, skipped = null, stayedInReview = false }) => {
+  const settleBase = ({ ok, check = null, file = null, skipped = null, stayedInReview = false, unverified: timedOut = false }) => {
     if (baseSettled || !mergeCommit) return;
     baseSettled = true;
-    const v = recordVerdict({ tip: mergeCommit, ok, run: check, file, causeId: id, wasRed, skipped });
+    const v = recordVerdict({ tip: mergeCommit, ok, run: check, file, causeId: id, wasRed, skipped, unverified: timedOut });
+    // JAM-1: stopped only by the time budget: one line, nothing frozen (recordVerdict keeps a base already red, red).
+    if (v.entry.status === 'unverified') {
+      baseLines.push(unverifiedLine(v.entry));
+      return;
+    }
     if (!ok) {
       baseLines.push(...redLines({ entry: v.entry, run: check, fix: v.fix, causeId: id, stayedInReview }));
       return;
@@ -237,13 +242,31 @@ export async function mergeSteps({
     if (sk.skip) return skipped(sk.reason);
     const check = runCheckNow({ tip: mergeCommit, folder: logFolder, cause: { task: id, merge_commit: mergeCommit } });
     if (check.run.tampered) ownerStop('base-gate', 'the base check after the merge', check.run.tampered);
-    settleBase({ ok: check.run.ok, check: check.run, file: check.file });
+    settleBase({ ok: check.run.ok, check: check.run, file: check.file, unverified: check.run.unverified === true });
+    if (check.run.unverified)
+      return { code: 0, out: `UNVERIFIED: \`${check.run.failed}\` stopped at the time budget with no failed test (${check.run.durationSec} s)` };
     return {
       code: check.run.ok ? 0 : 1,
       out: check.run.ok
         ? `GREEN (${check.run.durationSec} s)`
         : `\`${check.run.failed}\` ${check.run.timedOut ? 'over the time budget' : `exit ${check.run.exit ?? '?'}`}`,
     };
+  };
+  /**
+   * JAM-1: were the quick gates after the merge red only because the time budget stopped them? Read from the run's own
+   * gate evidence entry for the new HEAD (written by this step's gates.mjs --evidence, not before it started) and its log
+   * (lib/baseHealth.js timeoutOnly). No entry (an injected runner, or the store could not be written): never unverified.
+   */
+  const gatesTimeoutOnly = (r, since) => {
+    let text = r.out;
+    try {
+      text = fs.readFileSync(gatesLog, 'utf8');
+    } catch {
+      /* no log file: the step's output */
+    }
+    const head = git(['rev-parse', '--verify', 'HEAD']);
+    const entry = gateRowsNow().filter((e) => e?.sha === head && e.kind === 'quick' && Date.parse(e.time) >= since - 1000).at(-1) ?? null;
+    return entry ? { ...BH.timeoutOnly({ entry, log: text }), text } : { only: false, budgetSec: null, reason: 'no evidence entry', text };
   };
   /** A red quick gates run on the merge commit as a base verdict: the tail of the gates log (or of the output). */
   const gatesRed = (r) => {
@@ -349,6 +372,15 @@ export async function mergeSteps({
             return null;
           });
           if (BASE_SETUP.enabled) mergeCommit = head;
+          // JAM-1: the quick gates before the merge stopped only at the time budget (mergeChecks mergeGateRun): merged
+          // unverified, said once and logged as a time log row. No owner ask.
+          if (unverified) {
+            console.log(
+              `UNVERIFIED: ${id} merged at ${short(head)}; the quick gate stopped at the time budget ` +
+                `(${unverified.budgetSec} s) with no failed test. The next full run or CI decides.`,
+            );
+            logTime(id, 'merged-unverified', `tip ${short(trackTip)}, merge ${short(head)}, budget ${unverified.budgetSec} s`);
+          }
         }
       }
       mergeCode = r.code;
@@ -359,6 +391,27 @@ export async function mergeSteps({
     if (x.step === 'gates' && r.code !== 0) {
       const tampered = gatesTamperReason({ id, since: stepStarted });
       if (tampered) ownerStop('gates', 'the quick gates after the merge', tampered);
+      // JAM-1: stopped only by the time budget, with no failed test: unverified, not red. No flaky rerun (it would only
+      // stop again), no base fix task, and the merge flow goes on to done and fill. The base gate on (sameAsQuick): the
+      // verdict for the merge commit is unverified; with its own commands the base-gate step decides.
+      const t = gatesTimeoutOnly(r, stepStarted);
+      if (t.only) {
+        const budget = t.budgetSec ?? BASE_SETUP.timeoutSec;
+        const what = `the quick gates after the merge stopped at the time budget (${budget} s) with no failed test (${t.reason})`;
+        writeLog(`===== gates: unverified, ${what} =====`);
+        if (BASE_SETUP.enabled && BASE_SETUP.sameAsQuick && mergeCommit) {
+          const check = {
+            ok: false, failed: null, exit: r.code, timedOut: true, unverified: true, durationSec: null,
+            tail: require('./lib/doneCheck.js').tailOf(t.text, BASE_SETUP.tailLines),
+          };
+          const file = writeReport({ folder: logFolder, tip: mergeCommit, run: check, cause: { task: id, merge_commit: mergeCommit } });
+          settleBase({ ok: false, check, file, unverified: true, stayedInReview: true });
+        } else console.log(`UNVERIFIED: ${what}. The next full run or CI decides.`);
+        // A base already red that this merge does not fix stays red (recordVerdict): then the flow stops as before.
+        if (!BASE_SETUP.enabled || !mergeCommit || BH.verdict(BH.readState(HEALTH_FILE), mergeCommit) !== 'red')
+          return { code: 0, out: `${r.out}\nunverified: ${what}` };
+        return r;
+      }
     }
     if (x.step === 'gates' && BASE_SETUP.enabled && mergeCommit) {
       // The flaky check (lib/baseHealth.js): the failed quick gates once more on the same sha before the base freezes.

@@ -34,6 +34,9 @@ const BH = require('../baseHealth.js') as {
   fixTask: (x: object) => Record<string, unknown>;
   excerpt: (tail: string[], max?: number) => string[];
   healthLine: (x: object) => string | null;
+  timeoutOnly: (x: { entry?: object | null; log?: string | null }) => { only: boolean; budgetSec: number | null; reason: string };
+  runTimeoutOnly: (run: object | null) => boolean;
+  failedTestSeen: (lines: string[]) => boolean;
 };
 
 const temporary: string[] = [];
@@ -229,6 +232,92 @@ describe('the lines', () => {
     expect(BH.healthLine({ state: { current: null, history: [] }, tip: T1, setup, branch: 'main' })).toContain('not checked yet');
     expect(BH.healthLine({ state: green, tip: T1, setup: { enabled: false }, branch: 'main' })).toBeNull();
   });
+});
+
+// JAM-1 (owner 07.12: "one stopped task must not stop the rest"): a run stopped only by its time budget is unverified,
+// never red; a real failure in the same run stays red.
+describe('JAM-1: stopped only by the time budget', () => {
+  const LINT = 'npm run lint';
+  const TEST = 'node scripts/test-changed.mjs --gate';
+  const section = (command: string, exit: string, body: string[]) => [`===== ${command} (exit ${exit}, 3 s) =====`, ...body];
+  const stoppedBody = ['RUN  v3.2.4', ' ✓ a.test.ts (3 tests) 9ms', '(stopped after the time budget of 2 s: baseGate.timeoutSec)'];
+  const log = (...parts: string[][]) => ['', ...parts.flat()].join('\n');
+  const entry = (extra: object = {}) => ({ ok: false, exit: 1, timed_out: true, failed: [TEST], ...extra });
+
+  it('an unverified record: verdict unverified, the merge is allowed, show names it; red still refuses', () => {
+    const at = '2026-01-01T00:00:00Z';
+    const now = Date.parse('2026-01-01T00:10:00Z');
+    const s = { current: { tip: T1, status: 'unverified', at, timed_out: true }, history: [] } as unknown as State;
+    expect(BH.verdict(s, T1)).toBe('unverified');
+    expect(BH.verdict(s, T2)).toBe('unknown');
+    expect(BH.mergeAllowed({ state: s, tip: T1, id: 'C' })).toMatchObject({ allow: true, forced: false });
+    expect(BH.healthLine({ state: s, tip: T1, setup: { enabled: true }, branch: 'main', now })).toMatch(
+      /^BASE main: unverified at aaaaaaaaaaaa \(time budget\)\./,
+    );
+    const red = { current: { tip: T1, status: 'red', at, fix_task: 'A-BASE1' }, history: [] } as unknown as State;
+    expect(BH.mergeAllowed({ state: red, tip: T1, id: 'C' }).allow).toBe(false);
+  });
+
+  it('timeoutOnly with a log: only a stop by the budget with no failed test and no red command before it', () => {
+    const ok = BH.timeoutOnly({ entry: entry(), log: log(section(LINT, '0', ['clean']), section(TEST, 'unknown', stoppedBody)) });
+    expect(ok).toMatchObject({ only: true, budgetSec: 2 });
+    // A stopped tree that still exits 0 is not green.
+    expect(BH.timeoutOnly({ entry: entry(), log: log(section(TEST, '0', stoppedBody)) }).only).toBe(true);
+    // A red command before the stop: red as before.
+    const lintRed = BH.timeoutOnly({
+      entry: entry({ failed: [LINT, TEST] }),
+      log: log(section(LINT, '1', ['error  no-unused-vars']), section(TEST, 'unknown', stoppedBody)),
+    });
+    expect(lintRed).toMatchObject({ only: false });
+    expect(lintRed.reason).toMatch(/npm run lint/);
+    // A failed test before the budget stopped the run: red.
+    const failed = BH.timeoutOnly({
+      entry: entry(),
+      log: log(section(TEST, 'unknown', ['RUN  v3.2.4', ' ❯ b.test.ts (4 tests | 1 failed) 12ms', ...stoppedBody.slice(-1)])),
+    });
+    expect(failed).toMatchObject({ only: false });
+    expect(failed.reason).toMatch(/failed test/);
+    expect(BH.timeoutOnly({ entry: entry(), log: log(section(TEST, 'unknown', [' FAIL  b.test.ts > adds', ...stoppedBody])) }).only).toBe(false);
+    // A rerun follows only a real red (gates.mjs never reruns a time-out): red.
+    expect(
+      BH.timeoutOnly({ entry: entry(), log: log(section(TEST, '1', ['x']), [`===== ${TEST} (rerun, exit unknown, 2 s) =====`, ...stoppedBody]) }).only,
+    ).toBe(false);
+    // No time-out in the log, a tampered, green or not-timed-out entry: never unverified.
+    expect(BH.timeoutOnly({ entry: entry(), log: log(section(TEST, '1', ['boom'])) }).only).toBe(false);
+    const good = log(section(TEST, 'unknown', stoppedBody));
+    expect(BH.timeoutOnly({ entry: entry({ tampered: true }), log: good }).only).toBe(false);
+    expect(BH.timeoutOnly({ entry: entry({ ok: true }), log: good }).only).toBe(false);
+    expect(BH.timeoutOnly({ entry: entry({ timed_out: undefined }), log: good }).only).toBe(false);
+    // The entry names a failed command the log does not show: red.
+    expect(BH.timeoutOnly({ entry: entry({ failed: [LINT, TEST] }), log: good }).only).toBe(false);
+  });
+
+  it('timeoutOnly without a log: exactly one failed command and timed_out (enough to run again, the run then decides)', () => {
+    expect(BH.timeoutOnly({ entry: entry() })).toMatchObject({ only: true, budgetSec: null });
+    expect(BH.timeoutOnly({ entry: entry({ failed: [LINT, TEST] }) }).only).toBe(false);
+    expect(BH.timeoutOnly({ entry: entry({ timed_out: undefined }) }).only).toBe(false);
+    expect(BH.timeoutOnly({}).only).toBe(false);
+  });
+
+  it('runTimeoutOnly: the base check stopped by its budget, not refused, not tampered, no failed test in the tail', () => {
+    const run = { ok: false, timedOut: true, failed: TEST, exit: null, tail: ['(stopped at the time limit (timeout) of 2 s; raise it)'] };
+    expect(BH.runTimeoutOnly(run)).toBe(true);
+    expect(BH.runTimeoutOnly({ ...run, timedOut: false, exit: 1 })).toBe(false);
+    expect(BH.runTimeoutOnly({ ...run, refused: true })).toBe(false);
+    expect(BH.runTimeoutOnly({ ...run, tampered: 'hooks changed' })).toBe(false);
+    expect(BH.runTimeoutOnly({ ...run, tail: [' × adds two numbers', ...run.tail] })).toBe(false);
+    expect(BH.runTimeoutOnly({ ...run, ok: true })).toBe(false);
+    expect(BH.failedTestSeen(['Tests  2 passed (2)'])).toBe(false);
+    expect(BH.failedTestSeen(['Test Files  1 failed | 3 passed (4)'])).toBe(true);
+  });
+
+  it('a real base check over its budget is unverified (runBaseGate, then runTimeoutOnly)', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'basehealth-'));
+    temporary.push(folder);
+    const r = BH.runBaseGate({ commands: ['node -e "setTimeout(() => {}, 20000)"'], cwd: folder, timeoutSec: 1 });
+    expect(r).toMatchObject({ ok: false });
+    expect(BH.runTimeoutOnly(r)).toBe(true);
+  }, 30_000);
 });
 
 describe('mergePlan and executeMerge with the base-gate step', () => {

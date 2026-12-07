@@ -25,6 +25,13 @@
 //     verdict is green with `flaky` = those commands, a finding is filed (ravenseat finding, deduplicated on the command) and a
 //     `flakyGate` row goes to the time log (ravenseat cost Flow counts them); nothing is frozen. Red twice: frozen as above.
 //   - CI (cli/ciWatch.mjs, the optional CI watch after a push) can mark a tip red too, with its own fix task CI-<sha7>.
+//   - Unverified (JAM-1, owner 07.12: "one stopped task must not stop the rest"): a check or a quick gates run that was
+//     stopped only by its time budget (no red command before it and no failed test in its output) proves nothing either
+//     way. It records `status: "unverified"` with `timed_out: true`, adds no fix task and freezes nothing: mergeAllowed
+//     lets it through, and the guard before a merge does not check that tip again (it would only stop at the budget
+//     again). A later green run on the same or a newer tip replaces it. A real failure in the same run stays red, and an
+//     unverified run on a base already known red keeps it red (cli/baseHealth.mjs recordVerdict). timeoutOnly and
+//     runTimeoutOnly decide what "only by the time budget" is.
 //
 // Where the check runs: the main checkout (config root / QUEUE_GIT), which `ravenseat merge` already requires to be on the base
 // branch and where the merge and the quick gates run. A separate worktree would need the shared links (node_modules) to
@@ -36,7 +43,7 @@
 // the output itself (queue.json is read by every track and the board).
 //
 // The state file: <dataFolder>/base-health.json, { current: entry, history: [entry, ...] } with
-//   entry = { tip, branch, status: "green"|"red", at, commands, skipped?, made_red_by?: { task, merge_commit },
+//   entry = { tip, branch, status: "green"|"red"|"unverified", at, commands, skipped?, made_red_by?: { task, merge_commit },
 //             fix_task?, tail_file?, failed?, exit?, timed_out?, flaky?: [commands], note? }
 // The history keeps the last HISTORY_MAX entries (the newest last).
 //
@@ -140,7 +147,7 @@ function record(state, entry) {
 function verdict(state, tip) {
   const c = state?.current;
   if (!c || !tip || c.tip !== tip) return 'unknown';
-  return c.status === 'green' ? 'green' : c.status === 'red' ? 'red' : 'unknown';
+  return ['green', 'red', 'unverified'].includes(c.status) ? c.status : 'unknown';
 }
 
 /**
@@ -160,7 +167,7 @@ function recordedGreen(state, tip, treeOf = null) {
 
 /**
  * May `ravenseat merge <id>` go on? Only after the verdict is known (the caller runs the check first when it is unknown).
- * Allowed: green; red for the open base fix task itself (it is what makes the base green again); red with --force-red-base.
+ * Allowed: green; unverified (stopped only by the time budget: no proof of red, JAM-1); red for the open base fix task itself (it is what makes the base green again); red with --force-red-base.
  * @returns {{ allow: boolean, forced: boolean, fixTask: string|null }}
  */
 function mergeAllowed({ state, tip, id, force = false }) {
@@ -241,12 +248,119 @@ function runBaseGate({ commands, cwd, timeoutSec = DEFAULT_TIMEOUT_SEC, tailLine
   return { ok: true, failed: null, exit: 0, timedOut: false, durationSec: secSince(t0), tail: last.tail };
 }
 
+/**
+ * The line gates.mjs adds to a command's output when the time budget stopped it (`(stopped after the time budget of 5 s`),
+ * and the one runDoneWhen (lib/doneCheck.js) adds (`(stopped at the time limit (timeout) of 5 s`). Both name the budget.
+ */
+const BUDGET_LINE = /\(stopped (?:after the time budget|at the time limit \(timeout\)) of (\d+) s\b/;
+/** A section header in gates.mjs's --log file: `===== <command> (exit <n|unknown>, <s> s) =====`, `(rerun, exit ...)`. */
+const SECTION = /^===== (.+) \((rerun, )?exit ([^,)]+)(?:, [^)]*)?\) =====\s*$/;
+
+/**
+ * A failed test in a runner's output (vitest, jest, node:test, mocha), seen before the budget stopped it: a FAIL line, a
+ * file line with failures, a failed-test mark or a summary with failures. Generous on purpose: a line a test printed
+ * itself can only make the run red (as every time-out was before JAM-1), never green. Pure.
+ */
+function failedTestSeen(lines) {
+  return (lines ?? []).some((raw) => {
+    const l = String(raw).replace(/\u001b\[[0-9;]*m/g, '');
+    return (
+      /^\s*FAIL\s+\S/.test(l) ||
+      /\(\d+ tests?\b[^)]*\|\s*[1-9]\d* failed\b/.test(l) ||
+      /^\s*(?:Test Files|Tests)\s+[1-9]\d* failed\b/.test(l) ||
+      /^\s*[×✗✕]\s+\S/.test(l) ||
+      /^\s*not ok\b/.test(l) ||
+      /^\s*[1-9]\d* (?:failing|failed)\b/.test(l)
+    );
+  });
+}
+
+/** The sections of a gates.mjs --log file, in order: { command, rerun, exit, lines }. Text before the first header is left out. Pure. */
+function logSections(text) {
+  const out = [];
+  let cur = null;
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const m = SECTION.exec(line);
+    if (m) {
+      cur = { command: m[1], rerun: !!m[2], exit: m[3].trim(), lines: [] };
+      out.push(cur);
+    } else if (cur) cur.lines.push(line);
+  }
+  return out;
+}
+
+/** The budget in seconds a budget line in `lines` names, or null when there is none. */
+function budgetOf(lines) {
+  for (const l of lines ?? []) {
+    const m = BUDGET_LINE.exec(String(l));
+    if (m) return Number(m[1]);
+  }
+  return null;
+}
+
+/**
+ * JAM-1: was a quick gates run red ONLY because its time budget stopped it? `entry` is its gate evidence entry
+ * (lib/gateEvidence.js: ok, timed_out, tampered, failed), `log` the text of its gates.mjs --log file.
+ * With a log: yes when the entry (if given) is red, not tampered and timed_out, every red command's section has the budget
+ * line, no command was rerun (gates.mjs reruns only a real red, never a time-out), no stopped command showed a failed
+ * test, and every failed command of the entry is in the log.
+ * Without a log only the entry speaks: timed_out and exactly one failed command (the budget stops the command that ran
+ * last; a red one before it would be a second failed command). That is enough to run the gates once more, never to merge
+ * unverified: the caller's own run has a log, and that run decides.
+ * @returns {{ only: boolean, budgetSec: number|null, reason: string }}
+ */
+function timeoutOnly({ entry = null, log = null } = {}) {
+  const no = (reason) => ({ only: false, budgetSec: null, reason });
+  const hasLog = typeof log === 'string' && log.trim() !== '';
+  if (!entry && !hasLog) return no('nothing to read');
+  if (entry) {
+    if (entry.ok === true) return no('green');
+    if (entry.tampered) return no('tampered');
+    if (entry.timed_out !== true) return no('red without a time-out');
+  }
+  if (!hasLog) {
+    const failed = commandList(entry.failed);
+    return failed.length === 1
+      ? { only: true, budgetSec: null, reason: `\`${failed[0]}\` stopped at the time budget` }
+      : no(failed.length ? 'more than one command was not green' : 'no command was named');
+  }
+  const sections = logSections(log);
+  if (sections.some((s) => s.rerun)) return no('a command was rerun, so it was red before any time-out');
+  // A stopped command is not green whatever its exit (a tree ended at the budget can still exit 0).
+  const red = sections.filter((s) => s.exit !== '0' || budgetOf(s.lines) != null);
+  const stopped = red.filter((s) => budgetOf(s.lines) != null);
+  if (!stopped.length) return no('no command was stopped by the time budget');
+  const realRed = red.find((s) => budgetOf(s.lines) == null);
+  if (realRed) return no(`\`${realRed.command}\` was red (exit ${realRed.exit}) before the budget`);
+  const failing = stopped.find((s) => failedTestSeen(s.lines));
+  if (failing) return no(`\`${failing.command}\` showed a failed test before the budget stopped it`);
+  if (entry) {
+    const seen = new Set(red.map((s) => s.command));
+    const missing = commandList(entry.failed).find((c) => !seen.has(c));
+    if (missing) return no(`the log does not show \`${missing}\``);
+  }
+  return {
+    only: true,
+    budgetSec: budgetOf(stopped[0].lines),
+    reason: `${stopped.map((s) => `\`${s.command}\``).join(', ')} stopped at the time budget`,
+  };
+}
+
+/**
+ * JAM-1: was a runBaseGate result red only because of the time budget? runBaseGate stops at the first red command, so
+ * the timed-out command is the red one and every command before it was green. Not when it was refused or tampered, or
+ * when its tail shows a failed test. Pure.
+ */
+function runTimeoutOnly(run) {
+  return !!run && run.ok === false && run.timedOut === true && !run.refused && !run.tampered && !failedTestSeen(run.tail);
+}
+
 const secSince = (t0) => Math.round((Date.now() - t0) / 100) / 10;
 const short = (sha) => String(sha ?? '').slice(0, 12);
 
 /** The report file for a check (overwritten per tip): markdown with the verdict, the commands and the tail. */
 function baseReport({ branch, tip, run, commands, cause = null, cwd }) {
-  const verdictText = run.ok ? 'GREEN' : run.timedOut ? 'RED (time budget)' : `RED (exit ${run.exit ?? '?'})`;
+  const verdictText = run.ok ? 'GREEN' : run.unverified ? 'UNVERIFIED (stopped by the time budget, no failed test)' : run.timedOut ? 'RED (time budget)' : `RED (exit ${run.exit ?? '?'})`;
   return [
     `# Base gate for ${branch} at ${short(tip)}: ${verdictText}`,
     '',
@@ -378,6 +492,11 @@ function healthLine({ state, tip, setup, branch, ravenseat = 'ravenseat', now = 
     const fix = c.fix_task ? `; fix task ${c.fix_task} (${ravenseat} merge ${c.fix_task} is allowed)` : '';
     return `BASE ${branch}: RED at ${short(tip)}${by} (${ago(c.at, now)} ago)${fix}. ${ravenseat} merge refuses other tracks.`;
   }
+  if (v === 'unverified')
+    return (
+      `BASE ${branch}: unverified at ${short(tip)} (time budget). Stopped by its time budget ${ago(c.at, now)} ago with no ` +
+      'failed test; merges go on, and the next green run or CI decides.'
+    );
   if (!c) return `BASE ${branch}: not checked yet; the next ${ravenseat} merge runs the base gate first.`;
   return (
     `BASE ${branch}: unknown at ${short(tip)} (the last check was ${c.status} at ${short(c.tip)}); ` +
@@ -408,6 +527,10 @@ module.exports = {
   gateRows,
   skipEvidence,
   runBaseGate,
+  failedTestSeen,
+  logSections,
+  timeoutOnly,
+  runTimeoutOnly,
   baseReport,
   fixTaskId,
   fixTask,
