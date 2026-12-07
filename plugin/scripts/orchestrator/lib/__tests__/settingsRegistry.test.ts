@@ -123,8 +123,8 @@ describe('coverage: every setting has a row', () => {
 describe('every row is complete', () => {
   const CATEGORY_IDS = R.CATEGORIES.map((c: { id: string }) => c.id);
 
-  it('the sixteen categories, each with a title and at least one row', () => {
-    expect(R.CATEGORIES).toHaveLength(16);
+  it('the seventeen categories, each with a title and at least one row', () => {
+    expect(R.CATEGORIES).toHaveLength(17);
     for (const c of R.CATEGORIES) {
       expect(c.title, c.id).toMatch(/\S/);
       expect(ROWS.some((r) => r.category === c.id), c.id).toBe(true);
@@ -135,8 +135,8 @@ describe('every row is complete', () => {
   // owner split them. No key changed; only the group a row is shown in.
   it('the split groups: gates, tests and evidence, the Checks tab and learning, scope and catalog', () => {
     expect(R.CATEGORIES.map((c: { id: string }) => c.id)).toEqual([
-      'project', 'limits', 'load', 'gates', 'tests', 'learning', 'files', 'guards', 'push', 'private', 'review', 'scope',
-      'board', 'cloud', 'plans', 'history',
+      'project', 'limits', 'load', 'gates', 'tests', 'learning', 'files', 'guards', 'permissions', 'push', 'private', 'review',
+      'scope', 'board', 'cloud', 'plans', 'history',
     ]);
     const title = (id: string) => R.CATEGORIES.find((c: { id: string }) => c.id === id).title;
     expect(title('gates')).toBe('Gates');
@@ -596,7 +596,7 @@ describe('the config table in queue.md follows the registry (step 11)', () => {
         return { keys: [...cells[0].matchAll(/`([^`]+)`/g)].map((m) => m[1]), marks: cells[cells.length - 1] };
       });
 
-  it('the sixteen categories, each its own table, in the registry order', () => {
+  it('the seventeen categories, each its own table, in the registry order', () => {
     expect(parts.map((p: { title: string }) => p.title)).toEqual(R.CATEGORIES.map((c: { title: string }) => c.title));
   });
 
@@ -622,5 +622,83 @@ describe('the config table in queue.md follows the registry (step 11)', () => {
   it('guide.md and full-mode.md link the table', () => {
     for (const f of ['guide.md', 'full-mode.md'])
       expect(fs.readFileSync(path.join(docs, f), 'utf8'), f).toMatch(/\]\(queue\.md#configuration\)/);
+  });
+});
+
+// PERM-3 (plans/orchestrator-permissions-2026-12-07.md, section 8; owner answers 07.12, Q1: stored per person in
+// queue.json): the category Permission prompts with the master switch and six group switches. Rows only: nothing reads
+// them yet (PERM-4 and on write the rules), but every allowance has an off switch the owner can see.
+describe('PERM-3: the Permission prompts category, its master switch and the six groups', () => {
+  const row = (k: string) => ROWS.find((x) => x.key === k) as Row & { requires: string[] | null };
+  const HELP: [string, boolean][] = [
+    ['permissions.enabled', true],
+    ['permissions.queueRead', true],
+    ['permissions.queueWork', true],
+    ['permissions.gitLocal', true],
+    ['permissions.folders', true],
+    ['permissions.checkpoints', true],
+    ['permissions.tests', false],
+  ];
+  // The help lines of the plan, word for word.
+  const LINES: Record<string, string> = {
+    'permissions.enabled':
+      'Ravenseat keeps a small set of allow and ask rules in your .claude/settings.local.json so queue work runs without a prompt for every step. Off: Ravenseat removes every rule it wrote and adds none; your own rules stay.',
+    'permissions.queueRead':
+      'Queue commands that only read (show, info, state, since, stats, cost, doctor, checks, decide list) run without a prompt.',
+    'permissions.queueWork':
+      'Queue commands that change only the local queue (add, edit, fill, start, receive, merge, triage, gates, test, question, resolve, handover and similar) run without a prompt. Overrides such as --force, --allow-* and --by owner still ask you.',
+    'permissions.gitLocal':
+      'Local git steps run without a prompt: git add, git commit, git worktree add and prune, git fetch, git branch for a new branch. Push, reset --hard, clean, branch -D and worktree remove still ask.',
+    'permissions.folders':
+      "Queue worktrees and the data folder that lie outside the project become working folders (file access only, no settings are loaded from them), so reading and editing a track's files does not ask.",
+    'permissions.checkpoints':
+      'Ask rules for the steps that must have your yes: force push, publishing to GitHub, deleting branches and worktrees, reset --hard, clean, installing packages, stopping other programs. They hold even if the plugin is turned off.',
+    'permissions.tests':
+      "The project's own test commands from queue.config.json (gates.quick and gates.full, as written) run without a prompt when called directly. Prefer ravenseat test and ravenseat gates, which are covered by queue work.",
+  };
+
+  it('the category sits right after Command and secret guards, titled Permission prompts', () => {
+    const ids = R.CATEGORIES.map((c: { id: string }) => c.id);
+    expect(ids.indexOf('permissions')).toBe(ids.indexOf('guards') + 1);
+    expect(R.CATEGORIES.find((c: { id: string }) => c.id === 'permissions').title).toBe('Permission prompts');
+  });
+
+  it('the seven rows: on/off switches in the category, stored per person, settable, with the help lines of the plan', () => {
+    expect(ROWS.filter((r) => r.category === 'permissions').map((r) => r.key)).toEqual(HELP.map(([k]) => k));
+    for (const [k] of HELP) {
+      const r = row(k);
+      expect(r, k).toBeTruthy();
+      expect(r.type, k).toBe('onoff');
+      expect(r.store, k).toBe('queue');
+      expect(r.edit, k).toBe('set');
+      expect(r.modes, k).toEqual(['lite', 'full']);
+      expect(r.explanation, k).toBe(LINES[k]);
+    }
+    // The master is the one basic row; the groups are Advanced under it.
+    expect(row('permissions.enabled').level).toBe('basic');
+    for (const [k] of HELP.slice(1)) expect(row(k).level, k).toBe('advanced');
+  });
+
+  it('defaults as planned: every group on except the test commands, in STANDARD (no queue-only key)', () => {
+    for (const [k, on] of HELP) expect(standardOf(row(k)), k).toBe(on);
+    expect(QC.STANDARD.permissions).toEqual({
+      enabled: true, queueRead: true, queueWork: true, gitLocal: true, folders: true, checkpoints: true, tests: false,
+    });
+    for (const [k] of HELP) expect(R.QUEUE_ONLY, k).not.toContain(k);
+  });
+
+  it('checkpoints weakens when turned off, with its three warning texts; no other row of the category weakens', () => {
+    const cp = row('permissions.checkpoints');
+    expect(cp.weakens?.(false, true)).toBe(true);
+    expect(cp.weakens?.(true, true)).toBe(false);
+    expect(cp.protects).toMatch(/\S{3}/);
+    expect(cp.whyNot).toMatch(/\S{3}/);
+    expect(cp.changes).toMatch(/\S{3}/);
+    for (const [k] of HELP.filter(([x]) => x !== 'permissions.checkpoints')) expect(row(k).weakens, k).toBeNull();
+  });
+
+  it('each group requires the master switch, and the master requires nothing', () => {
+    expect(row('permissions.enabled').requires).toBeNull();
+    for (const [k] of HELP.slice(1)) expect(row(k).requires, k).toEqual(['permissions.enabled']);
   });
 });
