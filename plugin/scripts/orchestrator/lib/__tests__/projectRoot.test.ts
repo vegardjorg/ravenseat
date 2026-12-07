@@ -129,6 +129,29 @@ describe('a run never shares the main project by accident', () => {
     same(r.main, other);
   });
 
+  // GQ-1-r1: the receive gate of GQ-1 ran in a worktree; a temp folder outside git then fell back to the main tree
+  // (which has queue.config.json), so `init` outside git did not refuse and the write guard was not inert.
+  it('a temp folder outside git, run by a plugin checkout in a worktree, never resolves to the main project', () => {
+    const r = resolveRoots({ cwd: outside, env: noEnv, scriptDir: pluginInWorktree });
+    expect(r.mode).toBe('fallback');
+    same(r.main, path.join(worktree, 'plugin'));
+    expect(samePath(r.main, project)).toBe(false);
+  });
+
+  it('a plain folder under .claude/worktrees that is not a git worktree is not vendored', () => {
+    const fake = path.join(project, '.claude', 'worktrees', 'not-a-worktree');
+    const fakeScripts = path.join(fake, 'scripts', 'orchestrator');
+    fs.mkdirSync(fakeScripts, { recursive: true });
+    fs.mkdirSync(path.join(fake, '.git'), { recursive: true }); // its own repo, not a worktree of project
+    try {
+      const r = resolveRoots({ cwd: outside, env: noEnv, scriptDir: fakeScripts });
+      expect(r.mode).toBe('fallback');
+      same(r.main, fake);
+    } finally {
+      fs.rmSync(fake, { recursive: true, force: true });
+    }
+  });
+
   it('a vendored script run from its own project, a worktree of it or outside any repo stays vendored', () => {
     expect(resolveRoots({ cwd: worktree, env: noEnv, scriptDir: vendored }).mode).toBe('vendored');
     expect(resolveRoots({ cwd: outside, env: noEnv, scriptDir: vendored }).mode).toBe('vendored');
