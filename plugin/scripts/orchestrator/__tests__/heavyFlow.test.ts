@@ -112,6 +112,29 @@ describe('ravenseat heavy', () => {
     expect(fs.existsSync(p.queueRoot)).toBe(false);
   });
 
+  it('a child exiting 255 makes heavy exit 255 with its stderr shown (FR-27)', () => {
+    const p = project();
+    const r = p.heavy('--', nodeLine("process.stderr.write('child-said-no');process.exit(255)"));
+    expect(r.code).toBe(255);
+    expect(r.out).toContain('child-said-no');
+    expect(fs.existsSync(path.join(p.queueRoot, 'slot-0'))).toBe(false);
+  });
+
+  it('several words starting with node run without a shell, so a long argument passes whole (FR-27)', () => {
+    const p = project();
+    const r = p.heavy('--', 'node', '-e', 'process.exit(process.argv[1].length===9000?7:8)', 'x'.repeat(9000));
+    expect(r.code, r.out).toBe(7);
+  });
+
+  it.runIf(process.platform === 'win32')('a shell line over the cmd.exe limit is refused before it starts (FR-27)', () => {
+    const p = project();
+    const r = p.heavy('--', `echo ${'a.test.ts '.repeat(900)}`);
+    expect(r.code).toBe(2);
+    expect(r.out).toMatch(/8191/);
+    expect(r.out).toMatch(/about 20 files/);
+    expect(fs.existsSync(p.queueRoot)).toBe(false);
+  });
+
   it('a missing command is a usage error', () => {
     const p = project();
     expect(p.heavy().code).toBe(2);
