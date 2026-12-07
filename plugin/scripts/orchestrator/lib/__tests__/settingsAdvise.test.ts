@@ -150,6 +150,14 @@ describe('differences', () => {
     expect(A.adviseLines(diffs, { cli: 'ravenseat' }).join('\n')).toContain('ravenseat settings set limits.maxConcurrent 4');
   });
 
+  it('doctor: one INFO row naming the command when something differs, none otherwise', () => {
+    const diffs = A.differences({ facts: base({ memGb: 16, cores: 4 }), config: config(), queue: {}, cli: 'ravenseat' });
+    const row = A.doctorRow(diffs, { cli: 'ravenseat' });
+    expect(row).toMatchObject({ status: 'INFO', name: 'settings' });
+    expect(row.fix).toContain('ravenseat settings advise');
+    expect(A.doctorRow([], { cli: 'ravenseat' })).toBeNull();
+  });
+
   it('nothing to say when every value fits', () => {
     const lines = A.adviseLines([], { cli: 'ravenseat' });
     expect(lines.join('\n')).toMatch(/fit/i);

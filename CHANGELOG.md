@@ -22,6 +22,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Settings on the board has a "Find a setting" box that searches every tab by title, key, group, explanation and the plain words users type ("money", "timeout", "database", "pull request"), with a synonym table and whole-word or word-start matches (SU-2).**
 - **Each settings row shows one short line that says what it does and a "?" for the rest; Weakened, No effect now, Protects against, the "Off:" line of a guard and Reset stay in sight, a row the board cannot set shows its value now, and a list row shows its entries and the command that sets it (SU-2).**
 - **The settings search also finds the board's own sections (Theme for "dark mode", Undo last, Tidy, Modules, Add a custom helper, Setup, Rules), and with "Show only what I changed" on a search with no hit says so and offers "Search all settings" (SU-2).**
+- **`ravenseat settings advise` and /ravenseat:tune suggest settings from the machine and project, one at a time with a recommendation (ST-1).**
 
 ### Changed
 - **The Settings tabs are named by goal: Cost and speed, Checks, Safety, Agents and review, Git and push, Chat and board; every setting is still in one place, and a remembered tab still opens (SU-2).**

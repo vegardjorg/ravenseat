@@ -15,6 +15,22 @@
 
 const { row, BASIC, QUEUE, offWeakens, rankWeakens } = require('./rowKit.js');
 
+/**
+ * advise() for gates.timeoutSec (ST-1, lib/settingsAdvise.js): three times the median green quick run, rounded up to a
+ * minute, when that is over the base gate limit the empty value uses; else empty (that limit fits). No gate times, no
+ * opinion. Three times: a healthy run on a loaded machine takes about twice its median (gateHealth's p95 spread).
+ */
+function adviseTrackGateTimeout(f, { config } = {}) {
+  const q = f.gateSec?.quick;
+  if (!Number.isFinite(q) || q <= 0) return null;
+  const limit = config?.baseGate?.timeoutSec ?? 900;
+  const need = Math.ceil((3 * q) / 60) * 60;
+  const median = `your last green quick runs took a median of ${Math.round(q)} s`;
+  if (limit > 0 && need > limit)
+    return { suggest: need, because: `${median}; three times that is over the ${limit} s base gate limit, so a slow but healthy run goes red` };
+  return { suggest: null, because: `${median}, well inside the base gate limit the empty value uses (${limit > 0 ? `${limit} s` : 'none'})` };
+}
+
 /** The rows of this area, in the order they are shown. */
 const ROWS = Object.freeze([
   // ---- 4. Gates ----
@@ -59,7 +75,7 @@ const ROWS = Object.freeze([
     'The timeout per precheck when the check sets none.'),
   row('gates.timeoutSec', 'gates', 'integer', 'Gate time limit for a track\'s own run (seconds)',
     'The timeout for the gate run a track starts itself; a gate over it is red. Empty = the gate time limit above ' +
-    '(baseGate.timeoutSec); 0 = no limit.'),
+    '(baseGate.timeoutSec); 0 = no limit.', { advise: adviseTrackGateTimeout }),
   row('wait.blockSec', 'gates', 'integer', 'Longest wait before a command hands back (seconds)',
     'Gates, receive and merge wait at most this long, then print RUNNING with the command that waits on. At most 590; 0 = wait until done.'),
   // Friction: none. A hidden window changes no output, exit code or stdio; it only stops a console window opening for

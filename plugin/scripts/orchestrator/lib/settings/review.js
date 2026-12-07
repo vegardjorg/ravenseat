@@ -15,6 +15,25 @@
 
 const { row, BASIC, QUEUE, offWeakens, onWeakens, fewerReviewers, WHY_PLAN_REVIEW } = require('./rowKit.js');
 
+/**
+ * advise() for review.packs (ST-1, lib/settingsAdvise.js): core and the stacks the manifests show (facts.packs, from
+ * lib/reviewPacks.js detectStacks), added to what is on, as the Checks tab suggests them. A list is not set with
+ * `settings set`, so the command is the one that writes them.
+ */
+function adviseReviewPacks(f, { now } = {}) {
+  const on = Array.isArray(now) ? now : [];
+  const stacks = f.packs ?? [];
+  const missing = ['core', ...stacks].filter((p) => !on.includes(p));
+  if (!missing.length) return null;
+  return {
+    suggest: [...on, ...missing],
+    because: stacks.length
+      ? `the manifests show ${stacks.join(', ')}; ${missing.join(', ')} add the risky calls of that stack to the review signals`
+      : 'the manifests show no known stack; core adds the risky calls any project has to the review signals',
+    command: 'checks packs --apply',
+  };
+}
+
 /** The rows of this area, in the order they are shown. */
 const ROWS = Object.freeze([
   // ---- 10. Review and agents ----
@@ -47,7 +66,8 @@ const ROWS = Object.freeze([
     }),
   row('review.packs', 'review', 'list', 'Review signal packs for your stack',
     'Stack packs that add the risky calls of your stack to the review signals (lib/reviewPacks.js). The Checks tab ' +
-    'suggests them from your manifests; `ravenseat checks packs --apply` writes them. The built-in ones follow plugin updates.'),
+    'suggests them from your manifests; `ravenseat checks packs --apply` writes them. The built-in ones follow plugin updates.',
+    { advise: adviseReviewPacks }),
   row('triage.minAgeDays', 'review', 'integer', 'Triage tasks older than (days)',
     'A task added or last edited this long ago is checked against the current code before it starts. Empty = no age rule.',
     { fullWhy: 'the intake triage is off in lite' }),

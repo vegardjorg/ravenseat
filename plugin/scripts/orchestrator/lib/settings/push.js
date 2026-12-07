@@ -15,6 +15,28 @@
 
 const { row, BASIC, offWeakens, onWeakens, rankWeakens } = require('./rowKit.js');
 
+// ---- advise(facts, { now, config }) for `ravenseat settings advise` (ST-1, lib/settingsAdvise.js) ----
+
+/** Off: on again when the project has no CI config or no gates (the same two as lib/controls.js missing()). */
+function adviseControlsWarning(f, { now, config } = {}) {
+  if (now !== false) return null;
+  const hasGates = ['quick', 'full'].some((k) => Array.isArray(config?.gates?.[k]) && config.gates[k].some((c) => String(c ?? '').trim()));
+  const missing = [...(f.ciHosts?.length ? [] : ['no CI config']), ...(hasGates ? [] : ['no gates'])];
+  if (!missing.length) return null;
+  return { suggest: true, because: `the project has ${missing.join(' and ')}, so this question is the only check before a push` };
+}
+
+/** The migrations folder found in the project (settingsAdvise.readFacts); empty when the folder set is gone. */
+function adviseMigrationsFolder(f, { now } = {}) {
+  if (f.migrationsDir)
+    return {
+      suggest: f.migrationsDir,
+      because: `the project has a migrations folder, ${f.migrationsDir}; set, a task that touches it reserves its numbers and merge knows them`,
+    };
+  if (!now) return null;
+  return { suggest: null, because: `the folder ${now} does not exist, so the migration flow guards nothing` };
+}
+
 /** The workflow names of a list, trimmed, empty ones left out, as a sorted set (lib/ciWatch.js ciProofSetup reads them so). */
 const workflowSet = (v) => [...new Set((Array.isArray(v) ? v : []).filter((w) => typeof w === 'string' && w.trim()).map((w) => w.trim()))].sort();
 
@@ -77,6 +99,7 @@ const ROWS = Object.freeze([
       protects: 'Pushing code that nothing automatic has checked.',
       whyNot: 'Without CI or gates, the push is the first time anyone can see the code fails.',
       changes: 'Pushes go out without the question even when there are no checks. Doctor will report it.',
+      advise: adviseControlsWarning,
     }),
   // Friction: one click per batch push, which in owner mode only happens on the owner's word anyway. On by default in
   // owner mode by the owner's decision of 16.11.2026 (bolk 7): it makes "push only on my word" a rule instead of an
@@ -231,7 +254,8 @@ const ROWS = Object.freeze([
       changes: 'These workflows, and only these, decide whether CI proves a tip. Doctor will report it.',
     }),
   row('migrations.folder', 'push', 'text', 'Migrations folder',
-    'The folder with numbered migrations. Empty turns the whole migration flow off.', BASIC),
+    'The folder with numbered migrations. Empty turns the whole migration flow off.',
+    { ...BASIC, advise: adviseMigrationsFolder }),
   row('migrations.filePattern', 'push', 'text', 'Migration file pattern',
     'A regular expression whose first group is the migration number.'),
   row('migrations.blockSize', 'push', 'integer', 'Migration numbers per task',

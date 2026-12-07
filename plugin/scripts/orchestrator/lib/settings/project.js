@@ -15,6 +15,94 @@
 
 const { row, BASIC, QUEUE, offWeakens, rankWeakens, WHY_ONE_TYPE, WHY_ONE_DOMAIN } = require('./rowKit.js');
 
+// ---- advise(facts, { now, config }) for `ravenseat settings advise` (ST-1, lib/settingsAdvise.js) ----
+// Each gives { suggest, because } or null (no opinion). The facts are read by settingsAdvise.readFacts: memGb, cores,
+// platform, gateSec { quick, full } (medians from the time log), migrationsDir, ciHosts, branches, packs, dailyUsd.
+const known = (n) => Number.isFinite(n) && n > 0;
+
+/** The fixed estimate from RAM and CPU (lib/machineAdvice.js), as `ravenseat machine` gives it. */
+function adviseMaxConcurrent(f, { config } = {}) {
+  if (!known(f.memGb) || !known(f.cores)) return null;
+  const MA = require('../machineAdvice.js'); // lazily: the registry loads before anything else
+  const gateQueue = config?.gateQueue?.enabled !== false;
+  const n = MA.suggestedTracks({ memGb: f.memGb, cores: f.cores, gateQueue });
+  return {
+    suggest: n,
+    because: `this machine has ${MA.machineText(f)}, and ${MA.CAPACITY_WORDS} is ${n} track(s)` +
+      (gateQueue ? '' : ' with the gate queue off (checks run side by side)'),
+  };
+}
+
+/** Off until the time log shows at least 3 days of usage; then 1.5 times the highest day, in whole USD. */
+function adviseDailyBudget(f, { now } = {}) {
+  const days = (f.dailyUsd ?? []).filter(known);
+  if (now != null || days.length < 3) return null;
+  const top = Math.max(...days);
+  const n = Math.ceil(top * 1.5);
+  return {
+    suggest: n,
+    because: `the highest of the last ${days.length} days with usage was ${top.toFixed(2)} USD; a quota at 1.5 times ` +
+      'that stops a runaway day and lets a normal one through',
+  };
+}
+
+/** With migrations, two at once: they share the one database their probes run against. */
+function adviseMaxDb(f, { config } = {}) {
+  if (!config?.migrations?.folder && !f.migrationsDir) return null;
+  return {
+    suggest: 2,
+    because: 'the project has migrations, and migration tracks run their probes against the same database; ' +
+      'two at once keep it busy without them waiting on each other',
+  };
+}
+
+/** Off on macOS (the cache counts as used); elsewhere the share that keeps about 3 GB free, from 10 to 25 %. */
+function adviseMinFreeMemory(f) {
+  if (f.platform === 'darwin')
+    return { suggest: null, because: 'macOS counts the file cache as used memory, so a free memory limit stops starts on a machine that has room' };
+  if (!known(f.memGb)) return null;
+  const pct = Math.min(25, Math.max(10, Math.ceil(300 / f.memGb)));
+  return {
+    suggest: pct,
+    because: `${pct} % of ${f.memGb} GB keeps about ${((pct * f.memGb) / 100).toFixed(1)} GB free for the system, the ` +
+      'margin the machine estimate leaves',
+  };
+}
+
+/** On for an ordinary machine or heavy gates; no opinion on a large machine whose gates are light. */
+function adviseGateQueue(f, { config } = {}) {
+  const heavy = config?.gateQueue?.heavyAfterSec ?? 120;
+  const slowest = Math.max(...[f.gateSec?.quick, f.gateSec?.full].filter(known), 0);
+  const large = f.cores >= 16 && f.memGb >= 64;
+  if (slowest < heavy && large) return null;
+  return {
+    suggest: true,
+    because: slowest >= heavy
+      ? `your gate runs take a median of ${Math.round(slowest)} s, heavy by gateQueue.heavyAfterSec (${heavy} s); side by ` +
+        'side they slow each other into timeouts and false reds'
+      : 'on a machine under 16 cores and 64 GB, heavy test runs side by side slow each other into timeouts and false reds',
+  };
+}
+
+const PRODUCTION_NAMES = Object.freeze(['production', 'prod', 'release', 'live']);
+const DEV_BASES = Object.freeze(['dev', 'develop', 'development']);
+
+/** A branch named like the live one, when none is set: production, prod, release, live, or main beside a dev base. */
+function adviseProductionBranch(f, { now, config } = {}) {
+  if (now) return null;
+  const base = config?.baseBranch || 'main';
+  const names = new Set((f.branches ?? []).map((b) => String(b).replace(/^[^/]+\//, '')));
+  const hit =
+    PRODUCTION_NAMES.find((b) => names.has(b) && b !== base) ??
+    (DEV_BASES.includes(base) ? ['main', 'master'].find((b) => names.has(b)) : undefined);
+  if (!hit) return null;
+  return {
+    suggest: hit,
+    because: `the branch ${hit} exists beside the base branch ${base}, which is how the branch that goes live is ` +
+      'usually named; set, doctor can warn when work goes straight to it',
+  };
+}
+
 /** The rows of this area, in the order they are shown. */
 const ROWS = Object.freeze([
   // ---- 1. Project and git ----
@@ -42,7 +130,8 @@ const ROWS = Object.freeze([
   row('remote', 'project', 'text', 'Remote', 'The remote used for push and for cloud sessions.'),
   row('branchPrefix', 'project', 'text', 'Branch prefix', 'Queue tasks run on branches named <prefix><task id>.'),
   row('productionBranch', 'project', 'text', 'Production branch',
-    'The branch that goes live. Doctor warns when it is the same as the base branch. Empty = unknown.', BASIC),
+    'The branch that goes live. Doctor warns when it is the same as the base branch. Empty = unknown.',
+    { ...BASIC, advise: adviseProductionBranch }),
   row('sharedLinks', 'project', 'list', 'Shared folders',
     'Folders linked into each agent worktree instead of being installed again (node_modules by default).'),
   row('excludeBranches', 'project', 'list', 'Branches outside the queue',
@@ -104,10 +193,10 @@ const ROWS = Object.freeze([
 
   // ---- 2. Limits and cost ----
   row('limits.maxConcurrent', 'limits', 'integer', 'Concurrent tracks',
-    'How many agents the queue runs at once. Picked tasks do not count.', { ...BASIC, ...QUEUE }),
+    'How many agents the queue runs at once. Picked tasks do not count.', { ...BASIC, ...QUEUE, advise: adviseMaxConcurrent }),
   row('limits.dailyBudget', 'limits', 'text', 'Daily quota (USD)',
     'When today\'s usage (API equivalent) reaches the quota, no new tasks start. "off" = no quota.',
-    { ...BASIC, ...QUEUE }),
+    { ...BASIC, ...QUEUE, advise: adviseDailyBudget }),
   row('limits.nightRun', 'limits', 'onoff', 'Night run',
     'Off: no new tasks start in the night window. What is running runs to completion.', {
       ...BASIC,
@@ -123,7 +212,8 @@ const ROWS = Object.freeze([
   row('limits.maxPerDomain', 'limits', 'integer', 'Tracks per domain',
     'At most this many tracks at once in the same domain.', { ...QUEUE, fullWhy: WHY_ONE_DOMAIN }),
   row('limits.maxDb', 'limits', 'integer', 'Tracks with migrations',
-    'Tracks with migrations at once, the load on the database. Only shown with migrations.folder set.', QUEUE),
+    'Tracks with migrations at once, the load on the database. Only shown with migrations.folder set.',
+    { ...QUEUE, advise: adviseMaxDb }),
   row('usageLimit.pause', 'limits', 'onoff', 'Pause at the usage limit',
     'At the subscription\'s usage limit, no new tracks or fix rounds start until the reset time.', {
       weakens: offWeakens,
@@ -178,7 +268,8 @@ const ROWS = Object.freeze([
     'At or above this much free memory every slot is open. Overrides loadGuard.allSlotsFreeMemoryPct for this queue; ' +
     'set it with ravenseat limit allSlotsFreeMemoryPct <percent|off>.', QUEUE),
   row('loadGuard.minFreeMemoryPct', 'load', 'integer', 'Minimum free memory (%), project default',
-    'The project default for the hard load limit. Empty = off (the default on macOS, which counts the cache as used).'),
+    'The project default for the hard load limit. Empty = off (the default on macOS, which counts the cache as used).',
+    { advise: adviseMinFreeMemory }),
   // IN-14 (finding #51): the guard stopped everything at 8 % free on a Windows machine with no track running. Friction:
   // none added, it only lets one track through; default 5 (why: lib/logic/guards.js idleFloorFor).
   row('loadGuard.idleFloorFreeMemoryPct', 'load', 'integer', 'Free memory floor with no track running (%)',
@@ -206,7 +297,8 @@ const ROWS = Object.freeze([
   row('loadGuard.minSlotsCpuPct', 'load', 'integer', 'CPU at the load limit (%)',
     'The CPU load at which only the minimum slots stay open. Empty = CPU is not measured.'),
   row('gateQueue.enabled', 'load', 'onoff', 'Queue for heavy gates',
-    'A heavy gate run waits for a slot shared by the whole machine, across worktrees and projects.'),
+    'A heavy gate run waits for a slot shared by the whole machine, across worktrees and projects.',
+    { advise: adviseGateQueue }),
   row('gateQueue.slots', 'load', 'integer', 'Heavy gate slots',
     'How many heavy gate runs the whole machine runs at once (1 by default), so parallel tracks do not slow each other ' +
     'down. Raise it when the machine has room.'),

@@ -5,7 +5,8 @@
 // Moved unchanged out of lib/settingsRegistry.js (SPLIT-1); the header there explains every field of a row.
 //
 // Used by: the area files in this folder (project.js, gates.js, guards.js, push.js, review.js, board.js, plans.js).
-// Tested in: lib/__tests__/settingsRegistry.test.ts and lib/__tests__/settingsRegistrySplit.test.ts.
+// Tested in: lib/__tests__/settingsRegistry.test.ts, lib/__tests__/settingsRegistrySplit.test.ts and (advise)
+// lib/__tests__/settingsAdvise.test.ts.
 // =============================================================
 'use strict';
 
@@ -57,7 +58,7 @@ const FULL = Object.freeze(['full']);
 
 /** One row with the defaults filled in: advanced, both modes, queue.config.json, settable, no warning texts. */
 function row(key, category, type, title, explanation, o = {}) {
-  return Object.freeze({
+  const r = {
     key,
     category,
     level: o.level ?? 'advanced',
@@ -82,7 +83,13 @@ function row(key, category, type, title, explanation, o = {}) {
     // SU-1 item 8: words for the values on the board, keyed by the option text (on/off for a switch, the choice for a
     // choice). Only a row that has them gets the field, so the other rows stay as they were. The values stay the same.
     ...(o.choiceLabels ? { choiceLabels: Object.freeze({ ...o.choiceLabels }) } : {}),
-  });
+  };
+  // ST-1: advise(facts, { now, config }) gives { suggest, because } or null (no opinion), read by lib/settingsAdvise.js
+  // for `ravenseat settings advise`. Not enumerable, so the row as data stays as it was: the split snapshot
+  // (settingsRegistrySplit.test.ts), the board's JSON and Object.keys() do not see it. A basic or weakening row without
+  // it needs a reason in lib/settingsAdvise.js NO_ADVICE (settingsAdvise.test.ts checks the coverage).
+  if (typeof o.advise === 'function') Object.defineProperty(r, 'advise', { value: o.advise, enumerable: false });
+  return Object.freeze(r);
 }
 
 const BASIC = { level: 'basic' };

@@ -16,6 +16,11 @@
 //        a guard (the row's `weakens`, and weaker than the value now) needs --i-understand --by owner: without them the
 //        warning texts are printed, nothing is written and the exit code is 1. With them the change is written and a
 //        "setting-weakened" row goes to the time log (key, old and new value, who). A stronger value needs no flag.
+//        --via <word> (advise, from /ravenseat:tune) adds a "setting-changed" row with via to the time log when the
+//        value changed.
+//   ravenseat settings advise [--json]
+//        Read only (ST-1). The rows whose value differs from their advice for this machine and project
+//        (lib/settingsAdvise.js), each with "Recommend: X, because Y" and the exact command. Writes no file.
 // Like the other owner commands (cli/surface.mjs, cli/unlock.mjs): `set` is refused from inside a track worktree whatever
 // the flags say, and the push guard denies queue agents its writing forms, set, reset and unset (lib/pushGuard.js
 // AGENT_QUEUE_COMMANDS; --by owner is denied by itself). Without that refusal an agent could write the main tree's
@@ -51,7 +56,7 @@ const R = require('./lib/settingsRegistry.js');
 const SV = require('./lib/settingsView.js');
 const PR = require('./lib/queueProposals.js');
 
-const USAGE = `${CLI} settings [<category>|<key>|<key prefix>] [--advanced] [--all] [--changed] [--json] | ${CLI} settings set <key> <value> [--i-understand --by owner]`;
+const USAGE = `${CLI} settings [<category>|<key>|<key prefix>] [--advanced] [--all] [--changed] [--json] | ${CLI} settings advise [--json] | ${CLI} settings set <key> <value> [--i-understand --by owner] [--via advise]`;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /** The track branch the cwd is on, or null (the same question cli/surface.mjs and cli/unlock.mjs ask; also cli/checks.mjs turn-on). */
@@ -193,6 +198,7 @@ function setSetting() {
   const row = R.rowFor(key);
   if (!row) die(`unknown setting ${key}. See ${CLI} settings --all.`);
   const by = a.includes('--by') ? String(a[a.indexOf('--by') + 1] ?? '').trim() : 'ravenseat';
+  const via = viaOf();
 
   if (row.store === 'queue') {
     const done = edit((queue) => {
@@ -201,6 +207,7 @@ function setSetting() {
       const now = SV.valueOf(row, { config: CONFIG, queue });
       if (guardWeakening(row.key, p.value, { now, raw }).weak) logWeakened(row, now, p.value, by);
       setQueueValue(queue, row, p.value);
+      if (via && JSON.stringify(now) !== JSON.stringify(p.value)) logChanged(row, now, p.value, by, via);
       return p.value;
     });
     console.log(`${key} = ${SV.valueText(row, done)} (${SV.STORE_TEXT.queue}).`);
@@ -240,6 +247,7 @@ function setSetting() {
   } catch (e) {
     die(`settings set: could not write ${file} (${e.message}).`);
   }
+  if (via) logChanged(row, now, p.value, by, via);
   console.log(`${key} = ${SV.valueText(row, p.value)} (${configSavedLine(file)}).`);
   if (key === 'communication.mode') styleLines(p.value);
   // The agent push block follows its setting at once, not only at the next fill, start or resume (owner decision B1).
@@ -250,9 +258,49 @@ function setSetting() {
   }
 }
 
+/**
+ * ST-1: `settings advise [--json]`, the fit check. Read only: the rows whose value differs from their advice for this
+ * machine and project (lib/settingsAdvise.js), each with "Recommend: X, because Y" and the exact command. Allowed from a
+ * track worktree too, since it writes nothing.
+ */
+function showAdvice() {
+  const SA = require('./lib/settingsAdvise.js');
+  let timeLogText = '';
+  try {
+    timeLogText = fs.readFileSync(TIME_LOG, 'utf8');
+  } catch {
+    timeLogText = ''; // error-ignored: no time log yet, so no gate times or usage to advise from
+  }
+  const facts = SA.readFacts({ root: GIT_ROOT, config: CONFIG, timeLogText });
+  const diffs = SA.differences({ facts, config: CONFIG, queue: queueOrEmpty(), cli: CLI });
+  if (a.includes('--json')) console.log(JSON.stringify({ facts, differences: diffs }, null, 2));
+  else console.log(SA.adviseLines(diffs, { cli: CLI }).join('\n'));
+}
+
+/** `--via <word>` on settings set: where the change came from (advise for /ravenseat:tune), or null. */
+function viaOf() {
+  if (!a.includes('--via')) return null;
+  const via = String(a[a.indexOf('--via') + 1] ?? '').trim();
+  if (!/^[a-z][a-z-]{0,30}$/.test(via)) die(`--via takes one word, like advise. Nothing was changed.`);
+  return via;
+}
+
+/** ST-1: a change made through a named path (`--via advise`) gets a setting-changed row in the time log. */
+function logChanged(row, from, to, by, via) {
+  try {
+    require('./lib/timeLogArchive.js').appendText(
+      TIME_LOG,
+      `${JSON.stringify({ time: new Date().toISOString(), event: 'setting-changed', key: row.key, from, to, by, via, store: row.store })}\n`,
+    );
+  } catch (e) {
+    console.log(`(could not write the setting-changed row to ${TIME_LOG}: ${e.message}; the setting itself was written.)`);
+  }
+}
+
 export function cmdSettings() {
   const sub = a[1];
   if (sub === 'set') return setSetting();
+  if (sub === 'advise') return showAdvice();
   if (sub === 'help') {
     console.log(USAGE);
     return;
