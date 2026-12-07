@@ -14,7 +14,9 @@
 //   - The same command with the same arguments in the same folder on the same commit is never started twice while one
 //     runs: a second call says so and waits for the first run (a pointer file per key, under a lib/queueLock.js lock).
 //   - A hard cap (hardSec, generous over the gate budgets; QUEUE_WAIT_HARD_SEC overrides) ends a run that hangs; the
-//     runner reports it red as timed out, as gates.mjs reports a gate over its budget.
+//     runner reports it red as timed out, as gates.mjs reports a gate over its budget. A run past the cap plus 10 min,
+//     or whose runner started before the last boot, is lost (frees its key) even when its pid now belongs to another
+//     process (lib/pidIdentity.js).
 //   - Off: wait.blockSec 0, QUEUE_WAIT=off (the runner sets it for the command it runs, so nothing nests), or a terminal
 //     (a person at a terminal waits as before). `--wait <id>` always works.
 // The run files are a relay for what the command printed, not evidence: the queue state and the gate evidence store
@@ -29,6 +31,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { hiddenWindowsEnv } = require('./hideWindows.cjs');
+const PI = require('./pidIdentity.js');
 
 /** The default block budget: under the 5 minute prompt cache, with room for the call's own start and end. */
 const DEFAULT_BLOCK_SEC = 280;
@@ -44,6 +47,11 @@ const POLL_MS = 200;
 const KEEP_MS = 3 * 24 * 60 * 60 * 1000;
 /** A run whose runner has not written its pid yet counts as starting for this long. */
 const STARTING_MS = 30_000;
+/**
+ * A run older than its hard cap plus this is lost, whatever its pid says: the runner ends it at the cap, so a live pid
+ * past that is a reused one (LH-4).
+ */
+const LOST_MARGIN_MS = 10 * 60 * 1000;
 
 /** A whole number >= 0 from a config or env value, or null. */
 function wholeOrNull(v) {
@@ -131,17 +139,10 @@ function writeJson(file, value) {
   }
 }
 
-function pidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return e?.code === 'EPERM';
-  }
-}
-
-/** A run's state: { missing } | { done, exit } | { running } | { lost } (the runner is gone without a result). */
+/**
+ * A run's state: { missing } | { done, exit } | { running } | { lost } (the runner is gone without a result: its pid is
+ * gone or reused, lib/pidIdentity.js holderAlive, or the run is past its hard cap plus LOST_MARGIN_MS).
+ */
 function runState(folder, id, { now = Date.now() } = {}) {
   const f = files(folder, id);
   const meta = readJson(f.meta);
@@ -149,7 +150,14 @@ function runState(folder, id, { now = Date.now() } = {}) {
   const done = readJson(f.done);
   if (done) return { meta, done: true, exit: Number.isInteger(done.exit) ? done.exit : 1, timedOut: done.timedOut === true };
   const pid = Number(readText(f.pid));
-  if (pid) return pidAlive(pid) || fs.existsSync(f.done) ? { meta, running: true } : { meta, lost: true };
+  if (pid) {
+    if (fs.existsSync(f.done)) return { meta, running: true }; // written just now: the next read has it
+    // Past its hard cap and a margin the runner has ended it (waitRunner.js), whatever a reused pid says (LH-4).
+    const started = Date.parse(meta.startedAt);
+    const hardSec = Number(meta.hardSec);
+    if (Number.isFinite(started) && hardSec > 0 && now - started > hardSec * 1000 + LOST_MARGIN_MS) return { meta, lost: true };
+    return PI.holderAlive({ pid, started: meta.startedAt }) ? { meta, running: true } : { meta, lost: true };
+  }
   return now - Date.parse(meta.startedAt) < STARTING_MS ? { meta, running: true } : { meta, lost: true };
 }
 

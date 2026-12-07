@@ -28,14 +28,16 @@
 // tokens, falls under the age rule.
 //
 // THE RULE (assessLock, pure):
-//   same host, pid dead       take over at once
+//   same host, pid dead       take over at once; also a token that started before the last boot (its pid is reused),
+//                             lib/pidIdentity.js holderAlive (isAlive gets the token as its second argument)
 //   same host, pid alive      never take over, whatever the age; after the wait the error names pid, age and ravenseat unlock
 //   other host, no owner      the age rule (older than 60 s, by the folder's mtime)
 //   empty folder              taken after EMPTY_AGE_MS (2 s), by the folder's mtime
 //
 // WHAT REMAINS (no lock file can settle these):
-//   * Pid reuse: a dead holder's pid taken by another process reads as alive. That errs on the safe side: the lock is not
-//     taken over, and the owner releases it with ravenseat unlock.
+//   * Pid reuse within one boot: a dead holder's pid taken by another process reads as alive (on Linux the live pid's
+//     own start time settles it; on Windows that is too dear to ask). That errs on the safe side: the lock is not taken
+//     over, and the owner releases it with ravenseat unlock. Across a reboot the boot rule above settles it (LH-6).
 //   * Same hostname but separate pid spaces (WSL next to Windows on one folder, containers with one hostname): a live
 //     holder's pid reads as dead there and the lock is taken over. Do not share a data folder across those.
 //   * Another host: its pid cannot be asked, so a slow holder there can lose the lock by age. See stopIfLockLost in
@@ -52,6 +54,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const PI = require('./pidIdentity.js');
 
 /** A lock whose holder cannot be asked (other host, no readable owner) is stale after this long. */
 const STALE_AGE_MS = 60_000;
@@ -95,20 +98,28 @@ function pidAlive(pid) {
   }
 }
 
+/**
+ * The default isAlive: the token's pid and start (lib/pidIdentity.js holderAlive), so a token from before the last boot
+ * is dead even when its pid now belongs to another process.
+ */
+function tokenAlive(pid, owner) {
+  return PI.holderAlive({ pid, started: owner?.started });
+}
+
 /** Has the parsed token what the same-host rule needs? */
 const usableOwner = (owner) =>
   !!owner && Number.isInteger(owner.pid) && owner.pid > 0 && typeof owner.hostname === 'string' && owner.hostname !== '';
 
 /**
  * The takeover rule. `holderAlive` tells the error message which of the waits this is.
- * @param {{ owner: object|null, ageMs: number, hostname: string, isAlive: (pid: number) => boolean }} x
+ * @param {{ owner: object|null, ageMs: number, hostname: string, isAlive: (pid: number, owner: object) => boolean }} x
  * @returns {{ action: 'wait'|'take_over', reason: string, holderAlive: boolean }}
  */
 function assessLock({ owner, ageMs, hostname, isAlive, staleAgeMs = STALE_AGE_MS }) {
   if (usableOwner(owner) && owner.hostname === hostname) {
-    if (isAlive(owner.pid))
+    if (isAlive(owner.pid, owner))
       return { action: 'wait', reason: `process ${owner.pid} on this host is alive`, holderAlive: true };
-    return { action: 'take_over', reason: `process ${owner.pid} on this host is gone`, holderAlive: false };
+    return { action: 'take_over', reason: `process ${owner.pid} on this host is gone (or its pid is reused since a reboot)`, holderAlive: false };
   }
   // staleAgeMs: a lock held for long (the merge lock, the waiter) sets how old another host's holder may get.
   const who = usableOwner(owner) ? `the holder on ${owner.hostname}` : 'a lock without a readable owner';
@@ -284,7 +295,7 @@ function tryOnce(lockDir, { hostname, isAlive, now, pid, meta = null, staleAgeMs
  *   staleAgeMs?: number }} [o]  waitMs 0 = one try. meta: extra token fields (newOwner). staleAgeMs: see assessLock.
  * @returns {{ ok: true, me: object, tookOver: string|null, previous: object|null } | { ok: false, waitedMs: number, verdict: object|null, state: object|null }}
  */
-function acquire(lockDir, { waitMs = WAIT_MS, hostname = os.hostname(), isAlive = pidAlive, pid = process.pid, now = Date.now, meta = null, staleAgeMs = STALE_AGE_MS } = {}) {
+function acquire(lockDir, { waitMs = WAIT_MS, hostname = os.hostname(), isAlive = tokenAlive, pid = process.pid, now = Date.now, meta = null, staleAgeMs = STALE_AGE_MS } = {}) {
   const started = now();
   let last = { verdict: null, state: null };
   for (;;) {
@@ -362,7 +373,8 @@ function heldMessage({ folder, ravenseat = 'ravenseat', verdict, state, waitedMs
 function lockOn(io = {}) {
   const base = () => ({
     hostname: io.hostname ?? os.hostname(),
-    isAlive: io.pidAlive ?? pidAlive,
+    // An injected clock makes the boot rule meaningless (it compares with the real boot): the pid alone then.
+    isAlive: io.pidAlive ?? (io.now ? pidAlive : tokenAlive),
     pid: io.pid ?? process.pid,
     now: io.now ?? Date.now,
   });
@@ -381,6 +393,7 @@ module.exports = {
   EMPTY_AGE_MS,
   WAIT_MS,
   pidAlive,
+  tokenAlive,
   assessLock,
   waitMsFrom,
   newOwner,

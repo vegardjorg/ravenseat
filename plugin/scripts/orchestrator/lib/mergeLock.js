@@ -13,7 +13,8 @@
 //     (the lock <dataFolder>/.mergeLock, with pid, host, start time, task and command).
 //
 // THE LOCK (LAGRING step 6: one lock implementation): a lib/queueLock.js folder, so the merge lock has the queue lock's
-// generation rule and takeover. A holder on this host is taken over the moment its pid is gone and never while it runs,
+// generation rule and takeover. A holder on this host is taken over the moment its pid is gone (or it started before
+// the last boot, so its pid belongs to another process: lib/pidIdentity.js) and never while it runs,
 // whatever its age (before, a live merge older than 6 h was taken over too; a stuck one is now released by the owner:
 // delete the folder). A holder on another host (a network data folder) is taken over after maxAgeMs (6 h). The task and
 // command ride in the token (queueLock meta), so a refusal names the merge that holds it. Only the holder's own token
@@ -29,6 +30,7 @@
 
 const fs = require('node:fs');
 const QL = require('./queueLock.js');
+const PI = require('./pidIdentity.js');
 const { renameWithRetry } = require('./stateFile.js');
 const os = require('node:os');
 const path = require('node:path');
@@ -65,17 +67,25 @@ function pidAlive(pid) {
 }
 
 /**
+ * The default alive check: the holder's pid and start (lib/pidIdentity.js holderAlive), so a holder from before the
+ * last boot is gone even when its pid now belongs to another process (LH-6).
+ */
+function holderAlive(pid, holder) {
+  return PI.holderAlive({ pid, started: holder?.started });
+}
+
+/**
  * Why a lock is stale, or null when it is held. A lock that cannot be read or parsed (a crash in the middle of the
  * write) is stale only when the file is older than a minute, so a lock being written right now is not taken.
  * @param {object|null} holder the parsed lock (null when it could not be parsed)
- * @param {{ now?: number, host?: string, alive?: (pid: number) => boolean, maxAgeMs?: number, mtimeMs?: number }} x
+ * @param {{ now?: number, host?: string, alive?: (pid: number, holder?: object) => boolean, maxAgeMs?: number, mtimeMs?: number }} x
  * @returns {string|null}
  */
-function staleReason(holder, { now = Date.now(), host = os.hostname(), alive = pidAlive, maxAgeMs = MAX_AGE_MS, mtimeMs = now } = {}) {
+function staleReason(holder, { now = Date.now(), host = os.hostname(), alive = holderAlive, maxAgeMs = MAX_AGE_MS, mtimeMs = now } = {}) {
   if (!holder || typeof holder !== 'object') return now - mtimeMs > 60_000 ? 'the lock file cannot be read' : null;
   const started = Date.parse(holder.started ?? '');
   const age = Number.isFinite(started) ? now - started : Infinity;
-  if (holder.host === host && !alive(holder.pid)) return `the process ${holder.pid} on ${host} is no longer running`;
+  if (holder.host === host && !alive(holder.pid, holder)) return `the process ${holder.pid} on ${host} is no longer running`;
   if (age > maxAgeMs)
     return `it is older than ${Math.round(maxAgeMs / 60000)} min${Number.isFinite(age) ? ` (${Math.round(age / 60000)} min)` : ''}`;
   return null;
@@ -106,7 +116,7 @@ function readLock(file) {
  * @returns {{ ok: true, file: string, lock: object, tookOver: { holder: object|null, reason: string }|null }
  *   | { ok: false, file: string, holder: object|null }}
  */
-function acquire(folder, { task, command = 'merge', now = Date.now(), pid = process.pid, host = os.hostname(), alive = pidAlive, maxAgeMs = MAX_AGE_MS } = {}) {
+function acquire(folder, { task, command = 'merge', now = Date.now(), pid = process.pid, host = os.hostname(), alive = holderAlive, maxAgeMs = MAX_AGE_MS } = {}) {
   fs.mkdirSync(folder, { recursive: true });
   const file = lockFile(folder);
   // A merge.lock file from an older version: a live holder still holds (the old rule, staleReason), a stale one is
