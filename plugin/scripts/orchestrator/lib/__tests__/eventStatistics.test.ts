@@ -6,7 +6,8 @@
 // Locks: growth per session from cumulative readings, with a restart and a window; the overhead minus the subagents
 // the session started (from the transcript folders), the share and the per merged figure, other sessions apart; the
 // flow figures from a queue and rows (fix tasks and external tasks are not merged changes, guard stops are not
-// conflicts, a push logged twice counts once); the load counts and the latest stops.
+// conflicts, a push logged twice counts once); the load counts and the latest stops; the main session's permission
+// prompts per hour of main-session work, per tool and per first word (PERM-1).
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
@@ -219,6 +220,60 @@ describe('gates run twice (CI-1)', () => {
     const f = ES.flowStatistics({ tasks: [] }, [], { from: T0, to: T0 + DAY });
     expect(f.gatesTwice).toMatchObject({ merges: 0, skipped: 0, ran_again: 0, extra_s: 0, skip_pct: null, wait: { runs: 0, waited: 0 } });
     expect(f.gatesTwice.text).toBe('No merge in the window yet. Gate queue: no gate run in the window.');
+  });
+});
+
+// PERM-1: the main session's permission prompts (hook-approval-wait.mjs writes the rows), per hour of main-session work,
+// per tool and per first word. An hour of work is a clock hour with a session cost row or a prompt row.
+describe('main-session permission prompts (PERM-1)', () => {
+  const HOUR = 3_600_000;
+  const p = (ms: number, tool: string, first: string | null, mode = 'default') => ({ time: at(ms), event: 'permission-prompt', tool, first, mode });
+  const rows = [
+    session('S', 1, 10 * 60_000), // hour 0
+    session('S', 2, 50 * 60_000), // hour 0 again
+    session('O', 1, 2 * HOUR + 5 * 60_000, false), // hour 2 (the owner's own session counts too)
+    p(5 * 60_000, 'Bash', 'cd'),
+    p(20 * 60_000, 'Bash', 'cd'),
+    p(30 * 60_000, 'Bash', 'git commit'),
+    p(HOUR + 60_000, 'Bash', 'cd', 'acceptEdits'), // hour 1: a prompt is main-session work too
+    p(2 * HOUR + 10 * 60_000, 'Write', null),
+    p(2 * HOUR + 20 * 60_000, 'PowerShell', 'cd'),
+    { time: at(30 * 60_000), event: 'load', command: 'fill' }, // another event: not work, not a prompt
+    p(-2 * DAY, 'Bash', 'rm'), // outside the window
+  ];
+
+  it('counts the prompts per hour of main-session work, per tool, per first word and per mode', () => {
+    const s = ES.promptStatistics(rows, { from: T0, to: T0 + DAY });
+    expect(s).toMatchObject({
+      prompts: 6,
+      work_hours: 3,
+      per_hour: 2,
+      by_tool: [
+        { tool: 'Bash', n: 4 },
+        { tool: 'PowerShell', n: 1 },
+        { tool: 'Write', n: 1 },
+      ],
+      by_first: [
+        { first: 'cd', n: 4 },
+        { first: 'git commit', n: 1 },
+      ],
+      by_mode: { default: 5, acceptEdits: 1 },
+    });
+    const text = ES.promptLines(s, 'last 7 days').join('\n');
+    expect(text).toContain('Permission prompts in the main session (last 7 days): 6 in 3 hour(s) of main-session work = 2 per hour');
+    expect(text).toContain('by tool: Bash 4, PowerShell 1, Write 1');
+    expect(text).toContain('top first words: cd 4, git commit 1');
+    expect(text).toContain('by mode: default 5, acceptEdits 1');
+  });
+
+  it('keeps the top first words only, and says so when nothing is recorded, without a division by zero', () => {
+    const many = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((w, i) => p(i * 1000, 'Bash', w));
+    expect(ES.promptStatistics(many, { from: T0, to: T0 + DAY, top: 3 }).by_first).toHaveLength(3);
+    const none = ES.promptStatistics([session('S', 1, 0)], { from: T0, to: T0 + DAY });
+    expect(none).toMatchObject({ prompts: 0, work_hours: 1, per_hour: 0 });
+    const empty = ES.promptStatistics([], { from: T0, to: T0 + DAY });
+    expect(empty).toMatchObject({ prompts: 0, work_hours: 0, per_hour: null });
+    expect(ES.promptLines(empty, 'x')[0]).toContain('no permission prompt and no main-session work recorded yet');
   });
 });
 

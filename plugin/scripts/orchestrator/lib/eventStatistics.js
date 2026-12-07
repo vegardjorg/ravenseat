@@ -2,7 +2,7 @@
 // eventStatistics.js: the views on the flow, load and session rows (lib/eventRows.js): the orchestration overhead,
 // the flow figures (first-pass rate, fix rounds, merge conflicts, base red, pushes, triage), the quality figures
 // (right first time, post-merge defects, owner interventions, reviewer hit rate, inflow by source) and when parallelism
-// was limited by the load.
+// was limited by the load, and the main session's permission prompts per hour of main-session work (PERM-1).
 //
 // Pure functions on the time log rows (timeCost.readRows), the usage events (timeCost.usageEvents) and the queue,
 // apart from readAgentsBySession (one readdir per session, through the client adapter's transcripts). Used by cli/cost.mjs (ravenseat cost, ravenseat limit) and
@@ -823,6 +823,62 @@ function loadLines(s, label) {
   return out;
 }
 
+// ---- Main-session permission prompts (PERM-1) ---------------------------------------------------------------------
+
+const HOUR_MS = 3_600_000;
+/** How many first words the view names. */
+const PROMPT_TOP = 5;
+
+/** Counts per key, the largest first (ties by name), as [{ <key>: k, n }]. */
+function countsBy(list, key) {
+  const m = new Map();
+  for (const r of list) {
+    const k = r?.[key];
+    if (typeof k !== 'string' || !k) continue;
+    m.set(k, (m.get(k) ?? 0) + 1);
+  }
+  return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k, n]) => ({ [key]: k, n }));
+}
+
+/**
+ * The main session's permission prompts in [from, to), from the `permission-prompt` rows of hook-approval-wait.mjs.
+ * An hour of main-session work is a clock hour with a `session` cost row (written while a main session's cost grows,
+ * lib/eventRows.js) or a prompt row: a simple, countable measure, never the wall time of a session left open overnight.
+ * @returns {{ prompts: number, work_hours: number, per_hour: number|null, by_tool: {tool: string, n: number}[],
+ *   by_first: {first: string, n: number}[], by_mode: Record<string, number> }}
+ *   per_hour = null with no hour of work; by_first = the top `top` first words (a tool without a command has none)
+ */
+function promptStatistics(rows, { from = -Infinity, to = Infinity, top = PROMPT_TOP } = {}) {
+  const prompts = rowsOf(rows, 'permission-prompt', from, to);
+  const hours = new Set();
+  for (const r of [...rowsOf(rows, 'session', from, to), ...prompts]) hours.add(Math.floor(Date.parse(r.time) / HOUR_MS));
+  const byMode = {};
+  for (const { mode, n } of countsBy(prompts, 'mode')) byMode[mode] = n;
+  return {
+    prompts: prompts.length,
+    work_hours: hours.size,
+    per_hour: hours.size ? round1(prompts.length / hours.size) : null,
+    by_tool: countsBy(prompts, 'tool'),
+    by_first: countsBy(prompts, 'first').slice(0, top),
+    by_mode: byMode,
+  };
+}
+
+/** The prompt figures as text lines for `ravenseat stats prompts`. */
+function promptLines(s, label) {
+  if (!s.prompts && !s.work_hours) return [`Permission prompts in the main session (${label}): no permission prompt and no main-session work recorded yet.`];
+  const list = (xs, key) => xs.map((x) => `${x[key]} ${x.n}`).join(', ');
+  const out = [
+    `Permission prompts in the main session (${label}): ${s.prompts} in ${s.work_hours} hour(s) of main-session work` +
+      (s.per_hour == null ? '' : ` = ${s.per_hour} per hour`),
+  ];
+  if (s.by_tool.length) out.push(`  by tool: ${list(s.by_tool, 'tool')}`);
+  if (s.by_first.length) out.push(`  top first words: ${list(s.by_first, 'first')}`);
+  const modes = Object.entries(s.by_mode).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  if (modes.length) out.push(`  by mode: ${modes.map(([k, n]) => `${k} ${n}`).join(', ')}`);
+  return out;
+}
+
 module.exports = {
   sessionCosts,
   readAgentsBySession,
@@ -846,4 +902,7 @@ module.exports = {
   qualityLines,
   loadStatistics,
   loadLines,
+  PROMPT_TOP,
+  promptStatistics,
+  promptLines,
 };
