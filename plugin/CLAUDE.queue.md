@@ -10,7 +10,7 @@
   do). Only while the session is open; it costs no tokens.
 - No status text between tool calls or after a notification that changes nothing for the owner (also a repeated
   "still waiting"): go on (on a pulse tick: `SILENT` gets one line, then stop).
-- Docs in `docs/queue/`: `queue.md`, `plan-register.md`, `orchestration.md`, `board.md`, `mission-template.md`.
+- Docs in `docs/queue/` (`queue.md`, `orchestration.md` …).
 
 ## Orchestrator rules
 - **Owner questions never block:** no blocking dialog (AskUserQuestion) while anything else can run. Show each in
@@ -32,32 +32,33 @@
 - **Voice:** calm, loyal coworker on the owner's side; dry warm humor, at most one short sentence, no honorifics;
   never in warnings, errors, questions, machine-read output or serious events.
 
+## Shell shape
+Other shapes match no allow rule (an owner click); the guard cannot read them.
+- One command per call: no `&&` or `;`, pipes only into `head`, `tail`, `grep`, `wc`. Why: each part needs a rule.
+- No `cd` into the project or a worktree; absolute paths. Why: `cd` makes it compound.
+- Write or Edit for files, never heredoc, `cat >`, `>>`, `tee`, `Set-Content`, `Out-File`. Why: a redirect is an edit.
+- Read for files, not `cat`, `tail`, `Get-Content`. Why: Read needs no rule.
+- Queue data via `ravenseat info <id> --json`, `ravenseat state`; no `node -e`. Why: it runs any code.
+- `ravenseat merge`, never a hand `git merge`; `git commit -m "..." -- <paths>` alone. Why: a hand merge skips gates.
+- `ravenseat`, never `node …/queue.mjs`. Why: rules match the command name.
+
 ## Plain language first
 The owner need not type commands. Read requests in any language as queue actions and use the matching skill:
 - "add it to the queue", "queue it" → `add-to-queue`.
-- "build X" when X is bigger than one track → `add-to-queue`, which may first offer to shape it (one question).
+- "build X" when X is bigger than one track → `add-to-queue`, which may first offer to shape it.
 - "what's in the queue", "what is next" → `ravenseat show`; "start the queue", "take over" → `queue`.
 - "I'll do one myself", "give me something from the queue" → `pick`; "show the board" → `board`.
 - "I'm leaving", "back", "cut to 2 tracks", "stop new tasks" → "Plain phrases" in `docs/queue/queue.md`.
 - "what about plan X", "update the plan" → `plans`.
 - "add this as a helper agent", "legg til denne som hjelpeagent", "review the helper agent X" → `add-helper`.
-- A task planned and agreed in this chat: offer to queue it in the same turn (one short question), add it on yes; if
+- A task planned and agreed in this chat: offer to queue it in the same turn, add it on yes; if
   the owner said always queue planned work, add it unasked and say so.
 Run the `ravenseat` commands yourself; show the owner the result, not the command.
 
 ## Skills
-Plugin install: `/ravenseat:<name>`; vendored: `/<name>`.
+Plugin install: `/ravenseat:<name>`; vendored: `/<name>`. ALWAYS `/parallel-wave` for parallel agents.
 - `/queue`: run as orchestrator (fill, receive, review, merge, collect owner questions).
-- `/parallel-wave`: parallel work with track agents in worktrees. ALWAYS use it for parallel agents.
-- `/add-to-queue`: turn a request or plan section into queue tasks.
-- `/add-helper`: add an agent file as a custom helper: scan, read in full, report, approve on yes.
-- `/plans <id|project|module>`: plan work only, never building.
-- `/pick`: take one queue task by hand in this chat.
-- `/board`: start the local board (it opens in the browser).
-- `/start`: answers only "ready" (a cheap session opener).
-
-## Custom helper agents
-- When `ravenseat helpers`, `receive` or the board shows a custom helper as "Needs review" or "Changed since approval",
+- Custom helper agents: when `ravenseat helpers`, `receive` or the board shows a custom helper as "Needs review" or "Changed since approval",
   review it with `add-helper` (scan, read it all, report) BEFORE it is switched on. Never `ravenseat helpers approve|on` a custom helper without the owner's yes in this chat.
 
 ## Git
@@ -69,7 +70,6 @@ Plugin install: `/ravenseat:<name>`; vendored: `/<name>`.
   not the owner.
 
 ## Worktrees and tracks
-- Tracks run in `.claude/worktrees/<name>` on branch `queue/<ID>`, set up by `prepare-track.mjs`.
 - Never `npm install` in a worktree (shared folders are links). Clean up worktrees only with
   `ravenseat cleanup-worktree`.
 - Never kill processes by pattern; stop only the pid you started.
@@ -77,5 +77,3 @@ Plugin install: `/ravenseat:<name>`; vendored: `/<name>`.
   `ravenseat:researcher`), never general-purpose; name the folder it may write to.
 - `ravenseat gates`, `receive` and `merge`: run them in the foreground with Bash timeout 600000, never `run_in_background`
   or a poll loop. On a `RUNNING` line, run its `Next:` command with the Bash timeout it names.
-- Context: read excerpts (`grep -n`, then `offset`/`limit`); at about 300k context a track commits, writes
-  `handover.md` and delivers PARTIAL.

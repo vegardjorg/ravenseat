@@ -531,6 +531,33 @@ receive and merge the same track. Compaction is still the usual path for a long 
 | D (database) | `track-d` | high | about 40 min |
 | D+ (high-risk DB or security) | `track-d` | high | 25 to 30 min, at most 3 migrations |
 
+## Shell shape (the orchestrator's calls)
+
+Claude Code allows a shell call without asking only when every part of it matches an allow rule. Of 1020 shell calls
+in three orchestrator sessions (07.12.2026), 0 matched: 945 were compound (`&&`, `;`, a pipe or a newline), 761
+started with `cd` (678 of them into the project root, which is already the working folder), 66 used `node -e`, 51 used
+a heredoc and 213 a file redirect. So almost every call was an owner click, and in auto mode the same shapes give the
+guard's `unread-push` and `override-unread` asks: a call in another shape matches no allow rule, so it is an owner
+click, and the guard cannot read it. The rules stand in `CLAUDE.queue.md` (loaded in every session) and in the queue
+skill, and `shellShapeRules.test.ts` keeps them there:
+
+- One command per Bash or PowerShell call: no `&&`, `;` or pipes except into `head`, `tail`, `grep`, `wc`. Why: each
+  part needs its own rule, and filters such as `cut`, `sed`, `sort` match none (the tool already truncates output).
+- No `cd` into the project, the session already stands there; no `cd` into a worktree either, use absolute paths.
+  Why: the `cd` makes the call compound.
+- Write or Edit for files (missions, task JSON, briefs, handover, memory), never heredoc, `cat >`, `>>`, `tee`,
+  `Set-Content` or `Out-File`. Why: a redirect is checked as an edit of its target, and Git Bash heredocs halve
+  backslashes.
+- Read for task output, transcripts and track files, not `cat`, `tail` or `Get-Content`. Why: Read needs no rule.
+- Queue data through the CLI (`ravenseat info <id> --json`, `ravenseat state`); no `node -e` on `queue.json`. Why:
+  `node -e` runs any code, so no rule can allow it safely.
+- `ravenseat merge`, never a hand `git merge`; `git commit -m "..." -- <paths>` alone in its call. Why: a hand merge
+  skips the merge guard and the gates.
+- Always `ravenseat`, never `node plugin/scripts/orchestrator/queue.mjs`. Why: the allow rules match the command name.
+
+The habit is plain good practice (use the tool built for the job, keep each step inspectable); it adds no rights.
+For the owner's own choices (auto mode, `/fewer-permission-prompts`) see "Why do I get permission prompts?" in the FAQ.
+
 ## Rules that matter
 
 - Tracks commit only on their own branch, with `git commit -- <files>` (pathspec), and never push or merge.
