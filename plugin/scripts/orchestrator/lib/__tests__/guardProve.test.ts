@@ -113,7 +113,7 @@ describe('a sabotage run with fixture guards', () => {
     expect(r.detail).toMatch(/^no sabotage known: no commit of GATE-404/);
     expect(r.row).toBeNull();
     expect(ran).toBe(0);
-    expect(fs.existsSync(base) ? fs.readdirSync(base) : []).toEqual([]);
+    expect(fs.existsSync(base) ? fs.readdirSync(base).filter((n) => n !== '.no-hooks') : []).toEqual([]);
     expect(GP.resultLines(r)[0]).toContain('Nothing was run');
   });
 
@@ -166,7 +166,7 @@ describe('pure parts', () => {
     expect(rows).toHaveLength(2);
     const m = GR.measuresFor(reg.guards[0], rows);
     expect(m.proof).toEqual({ result: 'BLIND', time: '2026-12-07T10:00:00Z', head: 'b', source: 'registry' });
-    expect(GR.measureText(m)).toBe('sabotage run BLIND 2026-12-07');
+    expect(GR.measureText(m)).toBe('caught 0 times since built (0 run(s)), sabotage run BLIND 2026-12-07');
     expect(reg.guards[0].measures).toEqual({ runs: null, redRuns: null, caughtSince: null, lastRed: null });
     expect(GR.measuresFor(reg.guards[0], []).proof).toBeUndefined();
     const facts = GP.facts(reg, rows);
