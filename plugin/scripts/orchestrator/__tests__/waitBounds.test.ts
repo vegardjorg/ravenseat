@@ -267,7 +267,7 @@ const DEADLINE_RE =
   /\b\w*(?:[dD]eadline|DEADLINE|[mM]axWait|MAX_WAIT|[wW]aitMs|WAIT_MS|[uU]ntil|UNTIL|[tT]imeoutMs|[tT]imeoutSec|TIMEOUT_MS|TIMEOUT_SEC)\w*\b|\b\w*(?:cap|Cap|CAP)(?:Ms|Sec|_MS|_SEC)?\b/;
 const SPAWN_RE = /\b(?:spawnSync|execFileSync)\s*\(/g;
 const CHILD_RE = /process\.execPath|gates\.mjs|queue\.mjs/;
-const SHELL_RE = /\bshell\s*(?::\s*(?!false\b)|[,}])/;
+const SHELL_RE = /\bshell\s*(?::(?!\s*false\b)|[,}])/;
 const ACQUIRE_RE = /\b(?:([\w$]+)\s*\.\s*)?(acquire|acquireWait)\s*\(/g;
 const WAIT_ARG_RE = /\b(?:waitMs|maxWaitMs)\b/;
 const WRITE_RE = /\b(?:writeFileSync|writeFile|appendFileSync|writeJson\w*)\s*\(/g;
