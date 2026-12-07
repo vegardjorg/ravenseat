@@ -88,6 +88,32 @@ const logRow = (row) => {
 
 console.log(`CI WATCH: ${BASE} at ${sha7}, polling every ${intervalMs / 1000}s for at most ${timeoutMs / 60_000} min.`);
 
+/**
+ * Green after the watch's own red (FR-28): the failed jobs of this commit were rerun green, so the red base this watch
+ * set for the same commit (note "ci watch: ...", fix task CI-<sha7>) is cleared with a green verdict at that tip. A red
+ * set by the local base gate or a merge is never cleared here: that one needs a local green run. The waiting CI task is
+ * then settled as recordVerdict settles a base fix task (cancelled when no agent has started on it).
+ */
+function clearOwnRed() {
+  const current = readHealth().current;
+  const id = CW.taskId(sha);
+  if (current?.status !== 'red' || current.fix_task !== id || !String(current.note ?? '').startsWith('ci watch:')) return;
+  const v = recordVerdict({ tip: current.tip, ok: true, wasRed: current, note: `ci watch: CI green at ${sha7} (rerun)` });
+  console.log(`BASE GREEN: the red the CI watch set at ${sha7} is cleared (the failed runs are green on a rerun); ravenseat merge lets tracks through again.`);
+  const at = new Date().toISOString();
+  const r = edit((queue) => {
+    const t = (queue.tasks ?? []).find((x) => x.id === id);
+    if (!t || ['done', 'cancelled'].includes(t.status)) return { state: 'gone' };
+    if (t.added_by !== 'ci watch' || t.started || !['waiting', 'proposed'].includes(t.status)) return { state: 'open' };
+    const s = L.setStatus(t, 'cancelled', at);
+    if (s?.error) return { state: 'open' };
+    t.remarks = [...(t.remarks ?? []), `${at} ci watch: CI green at ${sha7} on a rerun: nothing left to fix`];
+    return { state: 'cancelled' };
+  });
+  if (r.state === 'cancelled') console.log(`${id}: cancelled, CI is green again at ${sha7} and it has nothing left to fix.`);
+  else if (r.state === 'open') console.log(v.openFix ?? `${BASE} is green again, but ${id} is still open: cancel it if it is obsolete.`);
+}
+
 // The poll loop.
 const started = Date.now();
 let summary = null;
@@ -113,6 +139,7 @@ for (;;) {
 
 if (!summary.red.length) {
   console.log(`CI GREEN: ${summary.total} run(s) for ${sha7} on ${BASE} are green.`);
+  clearOwnRed();
   logRow({ verdict: 'green', runs: summary.total });
   process.exit(0);
 }
