@@ -113,16 +113,20 @@ describe('R1 (LH-4): a wait-mode run never reads as running past its cap or acro
     expect(WM.runState(folder, 'gates-boot1')).toMatchObject({ lost: true });
   });
 
-  it('startOrAttach starts a new run instead of attaching to the lost one', () => {
+  it('startOrAttach starts a new run instead of attaching to the lost one', async () => {
     const folder = temp('lh-r1d-');
     const key = 'k1';
     plant(folder, 'gates-old2', { startedAt: new Date(Date.now() - 30 * DAY).toISOString(), hardSec: 60, key });
     fs.writeFileSync(path.join(folder, `key-${key}.run`), 'gates-old2');
-    const r = WM.startOrAttach({ folder, command: 'gates', args: [], key, what: 'gates', childArgv: ['-e', '0'], cwd: folder, hardSec: 60 });
+    const r = WM.startOrAttach({ folder, command: 'gates', args: [], key, what: 'gates', childArgv: ['-e', '0'], cwd: os.tmpdir(), hardSec: 60 });
     expect(r.attached).toBe(false);
     expect(r.id).not.toBe('gates-old2');
     expect(fs.readFileSync(path.join(folder, `key-${key}.run`), 'utf8')).toBe(r.id);
-  });
+    // The new runner holds its output files open until it ends (Windows cannot remove the folder before that).
+    const deadline = Date.now() + 30_000;
+    while (!WM.runState(folder, r.id).done && !WM.runState(folder, r.id).lost && Date.now() < deadline) await new Promise((ok) => setTimeout(ok, 100));
+    expect(WM.runState(folder, r.id)).toMatchObject({ done: true });
+  }, 40_000);
 });
 
 describe('R4 (LH-6): the queue lock and the merge lock take over a token from before the last boot', () => {

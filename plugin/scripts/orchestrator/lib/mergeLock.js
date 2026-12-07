@@ -74,6 +74,9 @@ function holderAlive(pid, holder) {
   return PI.holderAlive({ pid, started: holder?.started });
 }
 
+/** An injected clock makes the boot rule meaningless (it compares with the real boot): the pid alone then. */
+const defaultAlive = (clock) => (clock == null ? holderAlive : pidAlive);
+
 /**
  * Why a lock is stale, or null when it is held. A lock that cannot be read or parsed (a crash in the middle of the
  * write) is stale only when the file is older than a minute, so a lock being written right now is not taken.
@@ -81,7 +84,9 @@ function holderAlive(pid, holder) {
  * @param {{ now?: number, host?: string, alive?: (pid: number, holder?: object) => boolean, maxAgeMs?: number, mtimeMs?: number }} x
  * @returns {string|null}
  */
-function staleReason(holder, { now = Date.now(), host = os.hostname(), alive = holderAlive, maxAgeMs = MAX_AGE_MS, mtimeMs = now } = {}) {
+function staleReason(holder, { now: clock, host = os.hostname(), alive = defaultAlive(clock), maxAgeMs = MAX_AGE_MS, mtimeMs } = {}) {
+  const now = clock ?? Date.now();
+  mtimeMs ??= now;
   if (!holder || typeof holder !== 'object') return now - mtimeMs > 60_000 ? 'the lock file cannot be read' : null;
   const started = Date.parse(holder.started ?? '');
   const age = Number.isFinite(started) ? now - started : Infinity;
@@ -116,7 +121,8 @@ function readLock(file) {
  * @returns {{ ok: true, file: string, lock: object, tookOver: { holder: object|null, reason: string }|null }
  *   | { ok: false, file: string, holder: object|null }}
  */
-function acquire(folder, { task, command = 'merge', now = Date.now(), pid = process.pid, host = os.hostname(), alive = holderAlive, maxAgeMs = MAX_AGE_MS } = {}) {
+function acquire(folder, { task, command = 'merge', now: clock, pid = process.pid, host = os.hostname(), alive = defaultAlive(clock), maxAgeMs = MAX_AGE_MS } = {}) {
+  const now = clock ?? Date.now();
   fs.mkdirSync(folder, { recursive: true });
   const file = lockFile(folder);
   // A merge.lock file from an older version: a live holder still holds (the old rule, staleReason), a stale one is
