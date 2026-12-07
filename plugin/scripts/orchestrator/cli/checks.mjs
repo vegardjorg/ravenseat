@@ -26,6 +26,10 @@
 //   ravenseat checks recipe <id> show|damp|auto   the owner's choice for one recipe (lib/recipePrecision.js): show
 //                                  offers it although few of its proposals were accepted, damp keeps it off the card,
 //                                  auto lets its numbers decide again (queue.json checksPanel.recipes)
+//   ravenseat checks prove <G-n> [--budget <s>] [--json]   the sabotage run for one gate guard, the same as
+//                                  `ravenseat guards prove <G-n>` (lib/guardProve.js): breaks the guarded code in a
+//                                  throwaway copy of HEAD, runs the guard's command, records CATCHES, PARTIAL or BLIND
+//                                  in the time log (measures.proof; the card guard-blind). Never changes the tree.
 //   ravenseat checks marker on|off        the small red marker on the Checks tab when a high suggestion is open
 //   ravenseat checks on|off               the opt-out: the Checks tab, this overview and the setup suggestions. Never a guard.
 //
@@ -56,6 +60,7 @@ const RS = require('./lib/reviewSignals.js');
 const OI = require('./lib/optInChecks.js');
 const RV = require('./lib/repoVisibility.js');
 const QG = require('./lib/quickGate.js');
+const GR = require('./lib/guardRegistry.js');
 const OSV = require('./lib/osv.js');
 
 /** The cached visibility (any age, never a network call here): the share card is offered only in a private repo. */
@@ -182,7 +187,28 @@ function projectFacts({ git, remote, found }) {
       // error-ignored: unknown, no card
     }
   }
+  // The sabotage runs (lib/guardProve.js): a guard that stayed green with its code broken (the card guard-blind).
+  try {
+    const GP = require('./lib/guardProve.js');
+    const rows = GP.rowsFromText(require('./lib/timeLogArchive.js').readText(KK.timeLog()));
+    const registry = rows.length ? readGuardRegistry() : null;
+    if (registry) out.guardProof = GP.facts(registry, rows);
+  } catch {
+    // error-ignored: no time log, no card
+  }
   return out;
+}
+
+/** The main tree's guard registry, or null when it cannot be read. */
+function readGuardRegistry() {
+  try {
+    const rel = String(require('./lib/store/families.js').treeFileOf('guards', CONFIG) || GR.DEFAULT_FILE);
+    const file = path.resolve(MAIN_TREE, rel);
+    const parsed = GR.parse(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null);
+    return parsed.error ? null : parsed.registry;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -800,9 +826,38 @@ function setMarker(on) {
   );
 }
 
+/**
+ * `ravenseat guards prove <G-n> [--budget <seconds>] [--json]` (and `checks prove`): one sabotage run (lib/guardProve.js).
+ * `args` are the words after `prove`. Exit 0 for a recorded result and for "no sabotage known", 1 for anything that
+ * proved nothing (TIMEOUT, RED_BASE, ERROR).
+ */
+export function cmdGuardsProve(args = a.slice(2)) {
+  const GP = require('./lib/guardProve.js');
+  const id = args.find((x) => /^G-\d+$/.test(x));
+  if (!id) die(`Use: ${CLI} guards prove <G-n> [--budget <seconds>] [--json]   (a gate guard id from ${CLI} guards)`);
+  const { guard, error } = guardById(id);
+  if (!guard) die(`guards prove: ${error}. Nothing was run.`);
+  const bi = args.indexOf('--budget');
+  const seconds = bi >= 0 ? Number(args[bi + 1]) : null;
+  if (bi >= 0 && !(Number.isFinite(seconds) && seconds > 0)) die('guards prove: --budget needs a number of seconds above 0. Nothing was run.');
+  const registryFile = String(require('./lib/store/families.js').treeFileOf('guards', CONFIG) || GR.DEFAULT_FILE).replace(/\\/g, '/');
+  const r = GP.prove(guard, {
+    root: MAIN_TREE,
+    base: path.join(KK.dataFolder(), require('./lib/gateClean.js').FOLDER),
+    budgetMs: seconds ? seconds * 1000 : GP.BUDGET_MS,
+    links: require('./lib/orchestratorHelp.js').trackLinks(CONFIG.sharedLinks),
+    registryFile,
+  });
+  if (r.row) require('./lib/timeLogRows.js').appendRows(KK.timeLog(), r.row);
+  if (args.includes('--json')) console.log(JSON.stringify(r, null, 2));
+  else for (const l of GP.resultLines(r, { cli: CLI })) console.log(l);
+  if (!r.row && r.result !== 'NO_SABOTAGE') process.exitCode = 1;
+}
+
 /** `ravenseat checks ...` (the usage is at the top of queue.mjs). */
 export function cmdChecks() {
   const sub = a[1];
+  if (sub === 'prove') return cmdGuardsProve(a.slice(2));
   if (sub === 'on' || sub === 'off') return setMode(sub);
   if (sub === 'show') return show(a[2]);
   if (sub === 'plan') return plan(a[2]);
@@ -832,7 +887,7 @@ export function cmdChecks() {
     }
     return undefined;
   }
-  if (sub && sub !== '--json') return die(`Use: ${CLI} checks [--json] | show <key> | plan <key> [--approved] | dismiss <key> | restore <key> | packs [--apply] | turn-on <key> | build-gate <class>@<area> | quick-add <G-n> | recipe <id> show|damp|auto | marker on|off | on | off`);
+  if (sub && sub !== '--json') return die(`Use: ${CLI} checks [--json] | show <key> | plan <key> [--approved] | dismiss <key> | restore <key> | packs [--apply] | turn-on <key> | build-gate <class>@<area> | quick-add <G-n> | prove <G-n> [--budget <s>] | recipe <id> show|damp|auto | marker on|off | on | off`);
   const queue = queueNow();
   if (queue && !GD.checksPanelOn(queue)) {
     if (a.includes('--json')) console.log(JSON.stringify({ off: true }));

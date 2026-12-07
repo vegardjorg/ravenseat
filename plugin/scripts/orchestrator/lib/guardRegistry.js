@@ -33,9 +33,12 @@
 //                redRuns      red runs of the command in the whole time log
 //                caughtSince  red runs since it was built (each one a time the guard caught something)
 //                lastRed      the time of the last red run
-//              More keys can be added later (a sabotage result: CATCHES, PARTIAL or BLIND when the guarded code is broken
-//              on purpose in a worktree) without a migration: readers ignore what they do not know, and unknown fields
+//                proof        the newest sabotage run (`guards prove`, lib/guardProve.js): { result: CATCHES | PARTIAL |
+//                             BLIND, time, head, source }, from the guardProve rows of the time log; only when there is one
+//              More keys can be added later without a migration: readers ignore what they do not know, and unknown fields
 //              in an entry are kept as they are.
+//   sabotage   optional, written by hand: { patch: "<repo-relative patch file>", expect?: ["<check name>", ...] }, the break
+//              `guards prove` applies when the gate task's own fix cannot be undone (lib/guardProve.js).
 //
 // Pure functions without I/O; cli/guards.mjs reads and writes the file. Tested in lib/__tests__/guardRegistry.test.ts.
 // =============================================================
@@ -305,7 +308,10 @@ const ms = (t) => {
 /** The measures of one entry from the gate rows (see the header); the stored ones for anything that is not a gate. */
 function measuresFor(guard, rows) {
   const stored = isObject(guard?.measures) ? guard.measures : {};
-  if (guard?.kind !== 'gate' || !text(guard.command)) return { ...emptyMeasures(), ...stored };
+  // The newest sabotage run (lib/guardProve.js), only when there is one, so an entry without keeps its shape.
+  const p = guard?.id ? require('./guardProve.js').latestProof(guard.id, rows) : null;
+  const proof = p ? { proof: p } : {};
+  if (guard?.kind !== 'gate' || !text(guard.command)) return { ...emptyMeasures(), ...stored, ...proof };
   const since = ms(guard.built) ?? 0;
   let runs = 0;
   let redRuns = 0;
@@ -322,7 +328,7 @@ function measuresFor(guard, rows) {
     if (after) caughtSince++;
     if (t != null && (lastRed == null || t > ms(lastRed))) lastRed = r.time;
   }
-  return { ...emptyMeasures(), ...stored, runs, redRuns, caughtSince, lastRed };
+  return { ...emptyMeasures(), ...stored, runs, redRuns, caughtSince, lastRed, ...proof };
 }
 
 /** Copies of the entries with the measures filled in (the registry is not changed). */
@@ -332,11 +338,13 @@ function withMeasures(registry, rows) {
 
 /** One line of measures, or null when there are none. */
 function measureText(m) {
-  if (!isObject(m) || m.runs == null) return null;
+  if (!isObject(m)) return null;
+  const p = isObject(m.proof) && m.proof.result ? `sabotage run ${m.proof.result}${m.proof.time ? ` ${String(m.proof.time).slice(0, 10)}` : ''}` : null;
+  if (m.runs == null) return p;
   const times = (n) => `${n} time${n === 1 ? '' : 's'}`;
   return (
     `caught ${times(m.caughtSince ?? 0)} since built (${m.runs} run(s))` +
-    `${m.lastRed ? `, last red ${String(m.lastRed).slice(0, 10)}` : ''}`
+    `${m.lastRed ? `, last red ${String(m.lastRed).slice(0, 10)}` : ''}${p ? `, ${p}` : ''}`
   );
 }
 

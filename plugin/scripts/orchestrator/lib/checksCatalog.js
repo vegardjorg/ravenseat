@@ -122,6 +122,9 @@ const CONDITIONS = {
   'ledger-due': (f) => openDue(f.ledger).length > 0,
   'ledger-guard-failed': (f) => (f.ledger?.guardFailed?.length ?? 0) > 0,
   'ledger-marker': (f) => f.ledger?.marker === true,
+  // A sabotage run (lib/guardProve.js facts, read by cli/checks.mjs into facts.guardProof): an active guard's newest run
+  // stayed green with the guarded code broken on purpose (BLIND). No run recorded: no facts, so it does not hold.
+  'guard-blind': (f) => (f.guardProof?.blind?.length ?? 0) > 0,
   // The inspection queue is on (inspection.mode, lib/inspection.js setupOf, read by cli/checks.mjs). Proposals from the
   // finding log need it (owner decision 2026-11-16). Unknown: not on, so no card that needs it.
   'inspection-on': (f) => f.inspectionOn === true,
@@ -257,6 +260,7 @@ function detailOf(key, facts) {
       ? `For this project: \`${facts.redOnBaseCommand}\` (read from its own files). Check that it runs only the files it is given.`
       : null;
   if (key === 'guard-failed') return ledgerLine(facts.ledger?.guardFailed, { guard: true });
+  if (key === 'guard-blind') return require('./guardProve.js').blindLine(facts.guardProof);
   if (key === 'dep-audit') return joinDetail(auditLine(facts.declaredStacks), AUDIT_DRY);
   if (key === DEP_AUDIT_CARD) return depAuditLine(facts.depAudit);
   if (key === 'secret-scan-found' || key === 'secret-scan-due') return keyScanLine(facts.keyScan);
