@@ -86,12 +86,17 @@ function memoryNote(setting, running = 0) {
  * line: "Now (...), not capacity: other programs use the memory." and "Setting: <name> (ravenseat limit ...)".
  * @param {string} setting
  * @param {number} [running]
+ * For allSlotsFreeMemoryPct (the memory limit cut slots) the Setting line is the exact commands instead (LG-1,
+ * lib/limitHint.js changeLines): the project setting and the hard stop, once per round.
  * @param {string} [what] "memory" or "CPU"
+ * @param {{ queueOwn?: boolean }} [o] queueOwn: the queue sets its own allSlotsFreeMemoryPct, so `ravenseat limit` is named
  */
-function nowLines(setting, running = 0, what = 'memory') {
+function nowLines(setting, running = 0, what = 'memory', { queueOwn = false } = {}) {
   const who = Number(running) > 0 ? 'tracks and other programs use' : 'other programs use';
+  const now = `Now (${NOW_WORDS}), not capacity: ${who} the ${what}.`;
+  if (setting === 'allSlotsFreeMemoryPct') return [now, ...require('./limitHint.js').changeLines({ queueOwn })];
   const how = setting === 'allSlotsCpuPct' ? 'loadGuard.allSlotsCpuPct in queue.config.json' : `ravenseat limit ${setting} <percent|off>`;
-  return [`Now (${NOW_WORDS}), not capacity: ${who} the ${what}.`, `Setting: ${setting} (${how}).`];
+  return [now, `Setting: ${setting} (${how}).`];
 }
 
 /** The capacity: the fixed estimate from RAM and CPU, never from free memory. */

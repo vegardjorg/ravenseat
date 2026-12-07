@@ -438,7 +438,9 @@ describe('queueLogic with the load', () => {
     if (darwin) return;
     const show = L.summaryView(four(), { load: { freeMemoryPct: 20 }, dailyUsage: 0 }).join('\n');
     expect(show).toContain('\n  Now (what free memory allows at this moment), not capacity: other programs use the memory.\n');
-    expect(show).toContain('\n  Setting: allSlotsFreeMemoryPct (ravenseat limit allSlotsFreeMemoryPct <percent|off>).\n');
+    // LG-1: the setting is named as the exact commands that change it (lib/limitHint.js changeLines).
+    expect(show).toContain('\n  Change: ravenseat settings set loadGuard.allSlotsFreeMemoryPct <n> (lower = more slots at low free memory).\n');
+    expect(show).toContain('\n  Hard stop: ravenseat limit minFreeMemoryPct <n> (no new starts below it).');
     // Each line fits the 110 characters show cuts at, so nothing of the reason is lost.
     expect(show.split('\n').filter((l) => l.endsWith('…'))).toEqual([]);
   });

@@ -61,7 +61,7 @@ function ceilingLines(kind = 'memory', { cli = 'ravenseat', queueOwn = false } =
       `${CHANGE_MARK}${set} (higher = more tracks at once).`,
       'Finished tasks waiting on review or gates also hold a slot until they are merged.',
     ];
-  if (kind === 'gateSlots') return [`${CHANGE_MARK}${set} (more = gate runs side by side; each needs memory and CPU).`];
+  if (kind === 'gateSlots') return [`${CHANGE_MARK}${set} (more = gates side by side; each needs memory and CPU).`];
   return [
     `${CHANGE_MARK}${set} (lower = more slots at low free memory).`,
     `Hard stop: ${cli} limit minFreeMemoryPct <n> (no new starts below it).`,
