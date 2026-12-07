@@ -440,6 +440,56 @@ describe('owner decision 2026-11-12: guidance quiet is no weakening', () => {
   });
 });
 
+// ST-1: the fit check. Read only: it lists the rows whose value differs from the advice for this machine and project,
+// each with "Recommend: X, because Y" and the exact command, and writes no file.
+describe('ravenseat settings advise (read only)', () => {
+  const snapshot = () =>
+    [configFile(), path.join(root, 'q', 'queue.json'), timeLog()].map((f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null));
+
+  beforeEach(() => {
+    env.QUEUE_MACHINE = 'mem=16,cores=4';
+    fs.mkdirSync(path.join(root, 'supabase', 'migrations'), { recursive: true });
+    fs.writeFileSync(timeLog(), `${JSON.stringify({ time: new Date().toISOString(), event: 'gate', kind: 'quick', exit: 0, duration_s: 400 })}\n`);
+  });
+
+  it('lists the differences with Recommend: X, because Y and the settings set command, and writes nothing', async () => {
+    const before = snapshot();
+    const r = await ravenseat(['settings', 'advise']);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toMatch(/Recommend: 4, because .*4 cores, 16 GB/);
+    expect(r.out).toContain('ravenseat settings set limits.maxConcurrent 4');
+    expect(r.out).toMatch(/Recommend: supabase\/migrations, because /);
+    expect(r.out).toContain('ravenseat settings set migrations.folder supabase/migrations');
+    expect(r.out).toMatch(/Recommend: 1200, because .*400 s/);
+    expect(r.out).toContain('ravenseat settings set gates.timeoutSec 1200');
+    expect(r.out).not.toContain('gateQueue.enabled');
+    expect(snapshot()).toEqual(before);
+  });
+
+  it('--json gives the same differences as data, and writes nothing', async () => {
+    const before = snapshot();
+    const r = await ravenseat(['settings', 'advise', '--json']);
+    expect(r.code, r.err).toBe(0);
+    const json = JSON.parse(r.out);
+    const one = json.differences.find((d: { key: string }) => d.key === 'limits.maxConcurrent');
+    expect(one).toMatchObject({ now: 5, suggest: 4, command: 'ravenseat settings set limits.maxConcurrent 4' });
+    expect(one.line).toMatch(/^Recommend: 4, because /);
+    expect(json.facts).toMatchObject({ memGb: 16, cores: 4, migrationsDir: 'supabase/migrations' });
+    expect(snapshot()).toEqual(before);
+  });
+
+  it('settings set --via advise records setting-changed with via advise', async () => {
+    const r = await ravenseat(['settings', 'set', 'limits.maxConcurrent', '4', '--via', 'advise']);
+    expect(r.code, r.err).toBe(0);
+    expect(queue().limits.maxConcurrent).toBe(4);
+    const row = logRows().find((x) => x.event === 'setting-changed');
+    expect(row).toMatchObject({ key: 'limits.maxConcurrent', from: 5, to: 4, via: 'advise' });
+    const plain = await ravenseat(['settings', 'set', 'limits.maxConcurrent', '3']);
+    expect(plain.code, plain.err).toBe(0);
+    expect(logRows().filter((x) => x.event === 'setting-changed')).toHaveLength(1);
+  });
+});
+
 describe('one shared weakening rule, no copy', () => {
   // The older writers of a registry value call cli/settings.mjs guardWeakening; none has its own --i-understand check.
   const cli = (name: string) => fs.readFileSync(path.resolve(__dirname, '..', 'cli', name), 'utf8');
