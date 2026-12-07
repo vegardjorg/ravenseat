@@ -371,6 +371,19 @@ const STANDARD = Object.freeze({
   // script the agent ran; lib/agentPushBlock.js, owner decision B1). Installed by fill, start, resume and prepare-track
   // in front of any pre-push already there (husky, lefthook, your own), and removed again when this is false.
   agentPushBlock: { enabled: true },
+  // Permission prompts (PERM-3, plans/orchestrator-permissions-2026-12-07.md section 8): the allow and ask rules Ravenseat
+  // is to keep in .claude/settings.local.json, a master switch and six groups. Stored per person (queue.json wins, owner
+  // answer Q1 of 07.12); these are the defaults. Nothing reads them yet (PERM-4 and on), and no rule is written before
+  // the owner runs `ravenseat setup --settings` once. tests is off: test commands run the project's own code.
+  permissions: {
+    enabled: true,
+    queueRead: true,
+    queueWork: true,
+    gitLocal: true,
+    folders: true,
+    checkpoints: true,
+    tests: false,
+  },
   // A path in a task's shared_patch (full task format) against another active task's owned_files (owner decision B4,
   // review G3): true = they collide like two owned_files, so the start rules (lib/logic/conflicts.js) keep the second
   // task waiting and the merge's ownership check (lib/mergeGuard.js foreignOwners) stops a patch of a file another

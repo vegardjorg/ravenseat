@@ -134,6 +134,15 @@ const REQUIRES = Object.freeze({
   // lib/processGuard.js: the sweep reads what the register wrote, and the automatic stop acts on the sweep's findings.
   'processGuard.sweep': ['processGuard.register'],
   'processGuard.autoKill': ['processGuard.sweep'],
+  // PERM-3 (plans/orchestrator-permissions-2026-12-07.md section 8): with the master off Ravenseat removes every rule it
+  // wrote and adds none, so no group has an effect. Nothing reads the rows yet; the rule generator
+  // (lib/permissionRules.js, PERM-4) is to return no rule while permissions.enabled is off.
+  'permissions.queueRead': ['permissions.enabled'],
+  'permissions.queueWork': ['permissions.enabled'],
+  'permissions.gitLocal': ['permissions.enabled'],
+  'permissions.folders': ['permissions.enabled'],
+  'permissions.checkpoints': ['permissions.enabled'],
+  'permissions.tests': ['permissions.enabled'],
 });
 
 module.exports = { REQUIRES };
