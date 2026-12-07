@@ -112,7 +112,13 @@ function resolveRoots(o = {}) {
   // Vendored: <project>/scripts/orchestrator/. The tree is where the script lives (also a worktree's own copy), as before.
   const legacyTree = path.resolve(scriptDir, '..', '..');
   const legacyMain = legacyTree.split(WORKTREE_PART)[0];
-  if (configHome(legacyMain, { fs: f }).exists) {
+  // GQ-1 2b: only <project>/scripts/orchestrator or <project>/.claude/worktrees/<name>/scripts/orchestrator is vendored. A
+  // plugin checkout in a worktree (<wt>/plugin/scripts/orchestrator) is not, and a run in another project with its own
+  // queue.config.json works on that project: neither may share the main project's store or lock by accident.
+  const rest = legacyTree.slice(legacyMain.length + WORKTREE_PART.length);
+  const vendoredShape = legacyTree === legacyMain || (rest.length > 0 && !rest.includes(path.sep));
+  const otherProject = here && !samePath(here.main, legacyMain, platform) && configHome(here.main, { fs: f }).exists;
+  if (vendoredShape && !otherProject && configHome(legacyMain, { fs: f }).exists) {
     return { main: legacyMain, tree: legacyTree, mode: 'vendored' };
   }
 

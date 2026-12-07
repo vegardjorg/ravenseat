@@ -102,6 +102,39 @@ describe('vendored install (scripts in <project>/scripts/orchestrator)', () => {
   });
 });
 
+// GQ-1 item 2b (incident 07.12): a test in a worktree of Ravenseat's own repo ran gates.mjs in a temporary project, and
+// the scripts at <main>/.claude/worktrees/<wt>/plugin/scripts/orchestrator were read as a vendored install of <main>: the
+// run used the REAL project's config, evidence store and lock, and waited 47 min for the lock its own parent held.
+describe('a run never shares the main project by accident', () => {
+  const other = path.join(base, 'other');
+  const pluginInWorktree = path.join(worktree, 'plugin', 'scripts', 'orchestrator');
+  const vendored = path.join(project, 'scripts', 'orchestrator');
+  beforeAll(() => {
+    fs.writeFileSync(path.join(project, 'queue.config.json'), '{}');
+    fs.mkdirSync(other, { recursive: true });
+    git(other, 'init', '-q');
+    fs.writeFileSync(path.join(other, 'queue.config.json'), '{}');
+  });
+  afterAll(() => fs.rmSync(path.join(project, 'queue.config.json')));
+
+  it('a plugin checkout inside a worktree is not a vendored install of the main tree', () => {
+    const r = resolveRoots({ cwd: other, env: noEnv, scriptDir: pluginInWorktree });
+    expect(r.mode).toBe('cwd');
+    same(r.main, other);
+  });
+
+  it('a vendored script run in another project with its own queue.config.json works on that project', () => {
+    const r = resolveRoots({ cwd: other, env: noEnv, scriptDir: vendored });
+    expect(r.mode).toBe('cwd');
+    same(r.main, other);
+  });
+
+  it('a vendored script run from its own project, a worktree of it or outside any repo stays vendored', () => {
+    expect(resolveRoots({ cwd: worktree, env: noEnv, scriptDir: vendored }).mode).toBe('vendored');
+    expect(resolveRoots({ cwd: outside, env: noEnv, scriptDir: vendored }).mode).toBe('vendored');
+  });
+});
+
 describe('overrides and fallback', () => {
   it('QUEUE_ROOT wins over everything', () => {
     const r = resolveRoots({ cwd: worktree, env: { QUEUE_ROOT: outside }, scriptDir: plugin });
