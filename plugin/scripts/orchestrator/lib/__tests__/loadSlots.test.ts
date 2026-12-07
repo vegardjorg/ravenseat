@@ -389,15 +389,16 @@ const task = (id: string, extra: Partial<Task> = {}): Task => ({
   value: 5,
   ...extra,
 });
+const darwin = process.platform === 'darwin'; // the memory ramp is off there by default
 const four = (running = 0): Queue => ({
   tasks: [
     ...['A', 'B', 'C', 'D'].map((id) => task(id)),
     ...Array.from({ length: running }, (_, i) => task(`R${i}`, { status: 'running' })),
   ],
-  limits: { maxConcurrent: 4, maxDPlus: 2, maxPerDomain: 7, maxDb: 6, minFreeMemoryPct: 10 },
+  // The all-slots line pinned at 40 (outside macOS) so the numbers below do not move with the shipped default (LG-1: 15).
+  limits: { maxConcurrent: 4, maxDPlus: 2, maxPerDomain: 7, maxDb: 6, minFreeMemoryPct: 10, ...(darwin ? {} : { allSlotsFreeMemoryPct: 40 }) },
   resolved: [],
 });
-const darwin = process.platform === 'darwin'; // the memory ramp is off there by default
 
 describe('queueLogic with the load', () => {
   it('selectNext opens fewer slots under load, all without a measurement or with enough memory', () => {

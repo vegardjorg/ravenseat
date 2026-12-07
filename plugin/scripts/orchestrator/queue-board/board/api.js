@@ -520,6 +520,14 @@ function baseHealthText(b, branch) {
   return ` · Base ${branch ?? ''}: ${word}${fix}`;
 }
 
+/**
+ * LG-1: a ceiling that held work back in K of the last N rounds (lib/limitHint.js, the server's state), with the
+ * command that changes it: " · Memory: slots cut in 4 of the last 6 rounds, typical free 12 % (ravenseat settings ...)".
+ */
+function limitHintText(h) {
+  return typeof h === 'string' && h ? ` · ${h}` : '';
+}
+
 /** The push batch after the base health (null = no remote ref yet): " · Push: 4 of 10 tasks, NOT YET". */
 function pushBatchText(p) {
   if (!p || !p.text) return '';
@@ -675,5 +683,6 @@ function drawStatus() {
         : '') +
       baseHealthText(t.data?.baseHealth, t.data?.baseBranch) +
       pushBatchText(t.data?.pushBatch) +
-      checksText(t.data?.checks);
+      checksText(t.data?.checks) +
+      limitHintText(t.data?.limitHint);
 }

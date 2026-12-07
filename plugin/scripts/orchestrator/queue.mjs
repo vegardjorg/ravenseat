@@ -925,7 +925,7 @@
 // FULL: ...") while free memory (os.freemem / os.totalmem) is below the limit. `show` and `state` show the reason.
 // Running tracks finish. `start --force` and `fill --over-load` override. Default: 10 (off on macOS).
 // Above that hard stop, the slots are load-aware (lib/loadSlots.js): `next`, `start`, `fill`, `show` and `state` open
-// fewer than maxConcurrent slots while free memory is below loadGuard.allSlotsFreeMemoryPct (default 40), at least
+// fewer than maxConcurrent slots while free memory is below loadGuard.allSlotsFreeMemoryPct (default 15), at least
 // loadGuard.minSlots (1), and print why ("LOAD: 2 of 5 slots: free memory 18 % ..."). loadGuard.adaptive false or
 // QUEUE_LOAD_ADAPTIVE=off turns it off; `fill --over-load` and `start --force` skip it.
 // QUEUE_LOAD="free=<pct>,cpu=<pct>" replaces the measurement (tests).

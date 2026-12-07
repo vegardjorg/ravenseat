@@ -182,6 +182,22 @@ export function stateData(ctx) {
     return r ? r.marker !== false && (r.important ?? 0) > 0 : null;
   }
 
+  /**
+   * LG-1: the over-time hint's short form for the status line (lib/limitHint.js overTimeHint over the cached time log
+   * rows: the load rows of fill and pulse and the gate rows), or null. Never throws: no hint then.
+   */
+  function limitHintNow() {
+    try {
+      const log = ctx.timeLogRows();
+      const rows = [...(log.events ?? []).filter((r) => r?.event === 'load'), ...(log.gates ?? [])];
+      const queue = SF.readQueueOrEmpty(ctx.FILE);
+      const queueOwn = L.allSlotsFreeMemoryFor(queue) !== undefined;
+      return require('../../lib/limitHint.js').overTimeHint(rows, { queueOwn })?.board ?? null;
+    } catch {
+      return null; // error-ignored: a hint only
+    }
+  }
+
   // ---- The state (cheap: rebuilt only when queue.json, git status or the logo has changed) -----------------------------
   // git status is read again every minute, so the state (age, night pause, "Next up") is recomputed at least that often.
   let quick = null;
@@ -203,7 +219,10 @@ export function stateData(ctx) {
     const checksPanel = checksPanelNow();
     const checks = checksPanel ? checksNow() : null;
     const checksMarker = checksMarkerNow(checksPanel);
-    const baseKey = JSON.stringify([baseHealth, pushBatch, checks, checksPanel, checksMarker]);
+    // LG-1: a ceiling (memory, maxConcurrent, gate slots) that held work back in K of the last N rounds, as one short
+    // line for the status line with the command that changes it (lib/limitHint.js), or null.
+    const limitHint = limitHintNow();
+    const baseKey = JSON.stringify([baseHealth, pushBatch, checks, checksPanel, checksMarker, limitHint]);
     // Is a `ravenseat wait` listening (its heartbeat is fresh)? Read every time, so the line flips without a queue change.
     const listening = OW.heartbeatState(ctx.FOLDER).listening;
     // How the side panel sits on a wide screen (board.panelMode, QA-1c Q5): read fresh and part of the cache key, so a
@@ -307,6 +326,8 @@ export function stateData(ctx) {
       update,
       // The base branch's health (lib/baseHealth.js boardHealth): null when the base gate is off; the status line shows it.
       baseHealth,
+      // LG-1: a ceiling that held work back in K of the last N rounds, with the command (null = none); the status line.
+      limitHint,
       // The push batch (lib/pushBatch.js boardBatch): "4 of 10 tasks, NOT YET"; null without a remote ref.
       pushBatch,
       // The checks overview: the steps of `ravenseat kickstart`; null until the first answer is in.

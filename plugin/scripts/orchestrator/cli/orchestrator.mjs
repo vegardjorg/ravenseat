@@ -20,14 +20,32 @@ import {
   KV, L, missionRef, ST, parallelWarning, positional, pulseCursor, read, readCursor, require, val, values, WIDTH, withLock, write,
 } from './context.mjs';
 import { cloudPulseLines } from './cloud.mjs';
-import { deliveryWarning, findSilent, findSpinning, findWithoutAgent } from './tracks.mjs';
+import { deliveryWarning, findSilent, findSpinning, findWithoutAgent, loadSlotsLine, measureLoad } from './tracks.mjs';
 import { findingsLineNow } from './finding.mjs';
 import { inboxLineNow } from './planInbox.mjs';
 import { baseHealthLine, heldPushLine } from './baseHealth.mjs';
 import { conflictLinesNow, ownershipLinesNow } from './conflicts.mjs';
 import { inspectionPulseLines } from './inspection.mjs';
+import { logLoad, roundHintLines } from './events.mjs';
 
 const UL = require('./lib/usageLimit.js');
+
+/**
+ * The pulse's lines about the ceilings (LG-1, lib/limitHint.js): measures the load once, writes one load row (command
+ * "pulse"), and returns the LOAD line (with the memory commands) when the memory limit cuts slots, then
+ * roundHintLines (every slot taken, the over-time hint). Never throws: the pulse goes on without them.
+ */
+function pulseLimitLines() {
+  try {
+    const queue = read();
+    const load = measureLoad();
+    logLoad({ command: 'pulse', queue, load });
+    const line = loadSlotsLine(queue, load);
+    return [...(line ? [line] : []), ...roundHintLines({ queue, printed: line })];
+  } catch {
+    return []; // error-ignored: a hint only
+  }
+}
 
 /**
  * The pulse's lines about the usage limit (lib/usageLimit.js). During the pause: the stop and the tracks that were
@@ -356,6 +374,10 @@ export function cmdOrchestrator() {
     for (const l of ownershipLinesNow()) console.log(l);
     // The pulse runs every loop round, so low parallelism is checked now and then even without fill and receive.
     parallelWarning();
+    // LG-1: the ceilings that hold work back this round, with how to change them (lib/limitHint.js): the LOAD line when
+    // the memory limit cuts slots, every slot taken while a ready task waits, and the over-time hint. One load row
+    // (command "pulse") per round, so the over-time hint counts pulse rounds as well as fill rounds.
+    for (const l of pulseLimitLines()) console.log(l);
     // IN-9 #61: the open owner questions in one line the orchestrator repeats in the chat (never a blocking dialog).
     const waiting = require('./lib/ownerWait.js').waitingOnYouLine(read(), { reminder: CONFIG.ownerQuestions?.reminder });
     if (waiting) console.log(waiting);
