@@ -247,6 +247,7 @@ export function cloudSetupFacts() {
     pushed,
     unpushed: pushed ? Number(git(['rev-list', '--count', `refs/remotes/${REMOTE}/${BASE}..${BASE}`]) ?? 0) || 0 : 0,
     start: own.start ?? 'terminal',
+    send: own.send ?? 'off',
     fireUrlValid: fireUrlOk(own.fireUrl),
     tokenSet: Boolean(process.env[CF.TOKEN_ENV]),
     maxSessions: L.cloudMax(),
@@ -469,6 +470,44 @@ async function cloudSend(ids) {
     `The answer was unclear (${r.status ? `HTTP ${r.status}: ` : ''}${r.message}), so a session may have started. Not sent again: every accepted call makes a new session. ` +
       `Look on https://claude.ai/code. If there is none: ${ids.map((id) => `${CLI} cloud cancel ${id}`).join('; ')}.`,
   );
+}
+
+/**
+ * Opt-in automatic cloud routine dispatch called by `ravenseat fill` when `cloud.send` is `auto` (GitHub #8).
+ * Returns { sent, fallback, unclear, lines, skippedReason }. Never throws: an unexpected error returns cleanly so fill continues locally.
+ */
+export async function tryAutoCloudSend({ uncommitted = [], skip = new Set(), localOnly = false } = {}) {
+  try {
+    const CAS = require('./lib/cloudAutoSend.js');
+    const context = cloudContext();
+    const unpushed = context.pushedHead
+      ? Number(git(['rev-list', '--count', `refs/remotes/${REMOTE}/${BASE}..${BASE}`]) ?? 0) || 0
+      : 0;
+    return await CAS.autoCloudSend({
+      cfg: CONFIG,
+      env: process.env,
+      cli: CLI,
+      featureOn: KK.featureOn('cloud', CONFIG),
+      L,
+      readQueue: read,
+      editQueue: edit,
+      assess: (q, o) => cloudAssess(q, o, context),
+      logTime,
+      unpushed,
+      usagePaused: Boolean(L.usageLimitGuard()),
+      localOnly,
+      uncommitted,
+      skip,
+    });
+  } catch (e) {
+    return {
+      sent: [],
+      fallback: [],
+      unclear: [],
+      lines: [`CLOUD AUTO-SEND: failed (${e?.message ?? e}), continuing locally.`],
+      skippedReason: 'error',
+    };
+  }
 }
 
 // ---- queue.mjs external: scanning (read-only) ---------------------------------------------------------------------

@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **Opt-in automatic cloud dispatch (`cloud.send: "auto"` + `cloud.sendClasses`, off by default): when enabled with `--i-understand --by owner` alongside `cloud.start: "routine"`, `ravenseat fill` automatically dispatches suitable tasks up to `cloud.maxSessions` before filling local slots (`--local-only` skips it for one fill); clean refusals cancel the cloud reservation and fall back locally, while unclear HTTP responses never retry or fall back locally (GitHub #8).**
 
 ### Fixed
 - **`hook-usage-limit.mjs` ignores `StopFailure` events from sessions that do not match the queue's active orchestrator session, so a standalone `claude -p` on another profile never pauses the queue (GitHub #5 comment #5).**
