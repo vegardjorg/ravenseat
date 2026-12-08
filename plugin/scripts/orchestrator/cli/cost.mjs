@@ -30,6 +30,7 @@ const ES = require('./lib/eventStatistics.js');
 const CM = require('./lib/costMeasures.js');
 const UL = require('./lib/usageLimit.js');
 const TT = require('./lib/turnTools.js');
+const SX = require('./lib/statisticsSections.js');
 
 /** `ravenseat forecast` (the usage is at the top of queue.mjs). */
 export function cmdForecast() {
@@ -224,7 +225,6 @@ export function cmdCost() {
     const rows = readTimeLog();
     const events = TK.usageEvents(rows);
     const to = Date.now() + 1;
-    const merged = CE.perMergedChange({ queue, events, from, to });
     // Turns and tools (lib/turnTools.js), read from the transcripts of the same window. A main session that worked in
     // another repo is listed there, and its status line cost is left out of the orchestration figures below (rowsHere).
     const turnsTools = turnsAndToolsFor({ rows, from, to });
@@ -239,28 +239,31 @@ export function cmdCost() {
       ...new Set(ES.sessionCosts(rowsHere, { from: Math.min(from, weeksFrom), to }).map((x) => x.session_id)),
     ];
     const bySession = agentsBySession(sessionIds);
-    const orchestration = ES.orchestrationOverhead({
-      rows: rowsHere,
+    // The plan register gives the findings' causes (post-merge defects); an unreadable one only leaves them out.
+    let plans = null;
+    try {
+      plans = readPlans();
+    } catch {
+      plans = null; // error-ignored: the findings are one input of the right-first-time figure
+    }
+    const revertedCommits = ES.revertedCommitsIn(git(['log', BASE, '--grep=This reverts commit', '--format=%B']));
+    // The headline (USD per merged change), the orchestration overhead, where the cost went and the flow figures over
+    // the same window: one lib function (lib/statisticsSections.js costFigures), so the board's Efficiency block and
+    // this report never disagree.
+    const figures = SX.costFigures({
+      queue,
+      rows,
+      sessionRows: rowsHere,
       events,
       from,
       to,
-      merged: merged.merged,
-      trackUsd: merged.total_usd,
+      plans,
+      reviewerTypes: L.REVIEWER_TYPES,
+      revertedCommits,
       agentsBySession: bySession,
     });
-    // Where the cost went (lib/costMeasures.js): the orchestrator as its own line, the unknown share by its source,
-    // and the cost priced at the default model's price. The same window and events as the headline.
-    const byId = new Set((queue.tasks ?? []).map((o) => o.id));
-    const inWindow = events.filter((h) => {
-      const t = Date.parse(h.time ?? '');
-      return t >= from && t < to;
-    });
-    const where = CM.breakdown({
-      merged,
-      orchestration,
-      unknown: CM.unknownSources(inWindow, { exists: (id) => byId.has(id) }),
-      assumedUsd: inWindow.filter((h) => h.assumed).reduce((x, h) => x + (Number(h.usd) || 0), 0),
-    });
+    const { merged, orchestration, breakdown: where, flow } = figures;
+    const efficiency = SX.efficiencyBlock({ queue, events, from, to, figures });
     // Week over week: spend by usage time, tasks by start date, with n.
     const weeks = CM.weekOverWeek({
       queue,
@@ -272,15 +275,6 @@ export function cmdCost() {
     const turns = CM.turnCheck(rows);
     // Expected against measured effect per cost measure (lib/costMeasures.js COST_MEASURES): display only.
     const measures = CM.measureEffects({ queue, rows, settingOn: (key) => CM.settingIsOn(configValue(key)) });
-    // The plan register gives the findings' causes (post-merge defects); an unreadable one only leaves them out.
-    let plans = null;
-    try {
-      plans = readPlans();
-    } catch {
-      plans = null; // error-ignored: the findings are one input of the right-first-time figure
-    }
-    const revertedCommits = ES.revertedCommitsIn(git(['log', BASE, '--grep=This reverts commit', '--format=%B']));
-    const flow = ES.flowStatistics(queue, rows, { from, to, plans, reviewerTypes: L.REVIEWER_TYPES, revertedCommits });
     // Cost per task with all its runs (first track, fix rounds, continuations, reviewers, fix tasks), by cost. All
     // time unless --since, like the per-class lines.
     const perTask = CE.taskTotals({ queue, events, since: since ? Date.parse(since) : null });
@@ -298,6 +292,7 @@ export function cmdCost() {
             measures,
             turnsAndTools: turnsTools,
             flow,
+            efficiency,
             perTask,
             perClass: s.perClass,
             total: s.total,
@@ -319,6 +314,7 @@ export function cmdCost() {
     for (const l of CM.effectLines(measures)) console.log(cut(l, WIDTH));
     for (const l of TT.turnsToolsLines(turnsTools, label)) console.log(cut(l, WIDTH));
     for (const l of ES.flowLines(flow, label)) console.log(cut(l, WIDTH));
+    for (const l of SX.efficiencyLines(efficiency, label)) console.log(cut(l, WIDTH));
     for (const l of TM().metricsLines(metrics)) console.log(cut(l, WIDTH));
     for (const l of CE.taskTotalLines(perTask, max)) console.log(cut(l, WIDTH));
     if (!s.rows.length)

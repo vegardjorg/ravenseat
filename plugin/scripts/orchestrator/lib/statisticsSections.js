@@ -19,7 +19,9 @@
 //     findings were fixed, and the top lines of the catch report (GF-2, lib/findingStats.js: per stage, only review,
 //     slipped past, silent gates; `ravenseat finding stats` has the whole report);
 //   - plans (PG-6, only when the server passes the register): the built plans' estimate against the outcome and the
-//     accuracy record per size (lib/planPostCheck.js section).
+//     accuracy record per size (lib/planPostCheck.js section);
+//   - efficiency (EFF-0b): the Efficiency block over the last 28 days, the same numbers as the Efficiency lines of
+//     `ravenseat cost` (costFigures and efficiencyBlock below are the one source for both).
 // The context cap is the compaction window from Claude Code's settings files (`compactWindow`), 300k when none sets it.
 // Pure functions without I/O. Tested in lib/__tests__/statisticsSections.test.ts.
 // =============================================================
@@ -31,6 +33,8 @@ const GH = require('./gateHealth.js');
 const FST = require('./findingStats.js');
 const S = require('./queueStatistics.js');
 const L = require('./queueLogic.js');
+const CM = require('./costMeasures.js');
+const ES = require('./eventStatistics.js');
 
 const DAY_MS = 86_400_000;
 const WEEK_MS = 7 * DAY_MS;
@@ -355,16 +359,317 @@ function slimGateRow(r) {
   return out;
 }
 
+// ---- Efficiency (EFF-0b, plans/efficiency-metrics-2026-12-06.md phase 0) ------------------------------------------
+// One source for `ravenseat cost` (cli/cost.mjs) and the board's Statistics tab, so the two never disagree:
+//   costFigures: the cost report's base figures for one window [from, to): USD per merged change
+//     (costEstimate.perMergedChange), the orchestration overhead (eventStatistics.orchestrationOverhead), where the cost
+//     went (costMeasures.breakdown with the unknown sources) and the flow figures (eventStatistics.flowStatistics). This
+//     was inline in cli/cost.mjs.
+//   efficiencyBlock: cost per accepted task (all in, and the direct median), first-pass acceptance, right first time,
+//     lead time, orchestration overhead, owner interventions per task, reviewer hit rate, the build/review/fix split and
+//     the UNLINKED share as its own line (never spread over the others). Each item has its number, the text to show,
+//     tokens next to the $ where the time log has them, a one-line help (how it is computed and when it is an
+//     estimate) and `estimate`. $ is list price from the tokens, not the invoice (owner question 4 of the plan).
+//   efficiencyLines: the block as text lines for `ravenseat cost`.
+// The window is EFFICIENCY_DAYS (28, the same as `ravenseat cost`, costEstimate.WINDOW_DAYS).
+
+/** The Efficiency window (days): the same as `ravenseat cost`. */
+const EFFICIENCY_DAYS = CE.WINDOW_DAYS;
+const $ = (x) => `$${Number(x).toFixed(2)}`;
+/** The four raw token kinds of a usage event's growth (timeCost.usageEvents), summed. */
+const eventTokens = (h) => ['input', 'output', 'cache_read', 'cache_written'].reduce((s, k) => s + (Number(h?.tokens?.[k] ?? 0) || 0), 0);
+/** Tokens as a short text: 950, 12.3k, 4.5M. */
+function tokenText(n) {
+  const x = Number(n) || 0;
+  if (x >= 1e6) return `${round(x / 1e6, 1)}M tokens`;
+  if (x >= 1e3) return `${round(x / 1e3, 1)}k tokens`;
+  return `${Math.round(x)} tokens`;
+}
+/** Minutes as a short text: 45 min, 3.5 h, 2.1 d. */
+function minutesText(min) {
+  if (min == null) return '-';
+  if (min < 60) return `${Math.round(min)} min`;
+  if (min < 48 * 60) return `${round(min / 60, 1)} h`;
+  return `${round(min / 1440, 1)} d`;
+}
+const pct = (x) => (x == null ? '-' : `${x} %`);
+
+/**
+ * The cost report's base figures over [from, to) (see the header). `rows` are the time log rows the flow and session
+ * figures read; `sessionRows` (default rows) the rows for the orchestration overhead (the CLI leaves out the sessions
+ * that worked in another repo); `events` = timeCost.usageEvents. `agentsBySession` is a Map session id -> Set of
+ * agent ids, or a function (session ids) -> that Map, called once with the window's sessions.
+ */
+function costFigures({ queue, rows = [], sessionRows = null, events = [], from, to, plans = null, reviewerTypes = null, revertedCommits = new Set(), agentsBySession = new Map() }) {
+  const sRows = sessionRows ?? rows;
+  const merged = CE.perMergedChange({ queue, events, from, to });
+  const bySession =
+    typeof agentsBySession === 'function'
+      ? agentsBySession([...new Set(ES.sessionCosts(sRows, { from, to }).map((x) => x.session_id))])
+      : agentsBySession;
+  const orchestration = ES.orchestrationOverhead({
+    rows: sRows,
+    events,
+    from,
+    to,
+    merged: merged.merged,
+    trackUsd: merged.total_usd,
+    agentsBySession: bySession ?? new Map(),
+  });
+  // Where the cost went (lib/costMeasures.js): the orchestrator as its own line, the unknown share by its source, and
+  // the cost priced at the default model's price. The same window and events as the headline.
+  const byId = new Set((queue?.tasks ?? []).map((o) => o.id));
+  const inWindow = (events ?? []).filter((h) => {
+    const t = Date.parse(h.time ?? '');
+    return t >= from && t < to;
+  });
+  const breakdown = CM.breakdown({
+    merged,
+    orchestration,
+    unknown: CM.unknownSources(inWindow, { exists: (id) => byId.has(id) }),
+    assumedUsd: inWindow.filter((h) => h.assumed).reduce((x, h) => x + (Number(h.usd) || 0), 0),
+  });
+  const flow = ES.flowStatistics(queue, rows, { from, to, plans, reviewerTypes, revertedCommits });
+  return { merged, orchestration, breakdown, flow, bySession: bySession ?? new Map() };
+}
+
+/** One item of the block. */
+const item = (key, label, value, text, help, { tokens = null, estimate = false, detail = null } = {}) => ({
+  key,
+  label,
+  value,
+  text,
+  tokens,
+  detail,
+  help,
+  estimate,
+});
+
+/**
+ * The Efficiency block over [from, to) from costFigures' answer (see the header).
+ * @returns {{ from: string, to: string, days: number, empty: boolean, items: object[] }}
+ */
+function efficiencyBlock({ queue, events = [], from, to, figures }) {
+  const { merged: pm, orchestration: oh, breakdown: bd, flow } = figures;
+  const tasks = (queue?.tasks ?? []).filter((o) => o && !L.isExternalRow(o));
+  const byId = new Map(tasks.map((o) => [o.id, o]));
+  const inWin = (t) => Number.isFinite(t) && t >= from && t < to;
+  const evIn = (events ?? []).filter((h) => inWin(Date.parse(h.time ?? '')));
+  // The accepted tasks: the root tasks done in the window (a done fix task counts with the task it fixes), as
+  // costEstimate.perMergedChange counts them.
+  const accepted = tasks.filter((o) => o.status === 'done' && inWin(Date.parse(o.done ?? '')) && CE.rootOf(o, byId) === o);
+  const measured = accepted.filter((o) => !o.cloud).length;
+  const items = [];
+
+  // 1a. Cost per accepted task, all in: all measured agent cost + the orchestrator's net session cost / accepted.
+  const allUsd = (Number(pm.total_usd) || 0) + (Number(oh.usd) || 0);
+  const allTokens = evIn.reduce((s, h) => s + eventTokens(h), 0);
+  items.push(
+    item(
+      'costAllIn',
+      'Cost per accepted task, all in',
+      measured ? round(allUsd / measured, 2) : null,
+      measured ? `${$(allUsd / measured)} at list price` : `no accepted task (${$(allUsd)} measured)`,
+      'All measured cost in the window (agents, the orchestrator session net of its subagents, unlinked work) / root tasks done in it; a fix task counts with the task it fixes. Estimate: $ is list price from the tokens, not the invoice.',
+      {
+        tokens: measured ? `${tokenText(allTokens / measured)} (agents only)` : null,
+        estimate: true,
+        detail: `${$(allUsd)} / ${measured} accepted`,
+      },
+    ),
+  );
+  // 1b. Direct: the median of the accepted tasks' own total (all runs and fix tasks, costEstimate.taskTotals).
+  const totals = new Map(CE.taskTotals({ queue, events }).map((r) => [r.id, r]));
+  const own = accepted.map((o) => totals.get(o.id)).filter((r) => r && r.usd > 0);
+  const medUsd = S.median(own.map((r) => r.usd));
+  const medTok = S.median(own.map((r) => r.tokens ?? 0));
+  items.push(
+    item(
+      'costDirect',
+      'Cost per accepted task, direct (median)',
+      medUsd == null ? null : round(medUsd, 2),
+      medUsd == null ? 'no accepted task with a measured cost' : `${$(medUsd)} at list price`,
+      "The median of each accepted task's own cost: its track, fix rounds, continuations, reviewers and fix tasks, without the orchestrator or unlinked work. Estimate: list price from the tokens.",
+      { tokens: medUsd == null || !(medTok > 0) ? null : tokenText(medTok), estimate: true, detail: `${own.length} task(s) measured` },
+    ),
+  );
+  // 2. First-pass acceptance and right first time (eventStatistics.flowStatistics).
+  const fp = flow.firstPass;
+  items.push(
+    item(
+      'firstPass',
+      'First-pass acceptance',
+      fp.rate_pct,
+      fp.merged ? `${pct(fp.rate_pct)} (${fp.first_pass} of ${fp.merged})` : 'no merged task',
+      'Merged tasks in the window with 0 fix rounds / all merged tasks (fix tasks not counted). Exact.',
+    ),
+  );
+  const rft = flow.rightFirstTime;
+  items.push(
+    item(
+      'rightFirstTime',
+      'Right first time',
+      rft.rate_pct,
+      rft.merged ? `${pct(rft.rate_pct)} (${rft.right} of ${rft.merged})` : 'no merged task',
+      'Merged tasks with no fix round, QA deviation, reopen or post-merge defect (revert, fix task or finding that names it) / merged tasks. Exact for the defects someone linked.',
+    ),
+  );
+  // 3. Lead time: added to done, p50 and p85 (queueStatistics percentile, nearest rank).
+  const leads = accepted.map((o) => S.minutesBetween(o.added_at, o.done)).filter((x) => x != null);
+  const p50 = S.percentile(leads, 50);
+  const p85 = S.percentile(leads, 85);
+  items.push(
+    item(
+      'leadTime',
+      'Lead time',
+      p50,
+      leads.length ? `p50 ${minutesText(p50)}, p85 ${minutesText(p85)}` : 'no accepted task with an added time',
+      'From added to done for the accepted tasks: the median (p50) and p85 by nearest rank. Exact.',
+      { detail: `${leads.length} task(s)` },
+    ),
+  );
+  // 4. Orchestration overhead (the status line's session rows, net of the subagents the session started).
+  items.push(
+    item(
+      'overhead',
+      'Orchestration overhead',
+      oh.sessions ? oh.usd : null,
+      oh.sessions
+        ? `${$(oh.usd)} at list price` + (oh.share_pct != null ? `, ${oh.share_pct} % of track cost + overhead` : '') +
+            (oh.usd_per_merged != null ? `, ${$(oh.usd_per_merged)} per merged change` : '')
+        : 'no session rows yet',
+      'The orchestrator sessions\' cost from the status line, minus the subagents they started, as a share of track cost + overhead. Estimate: the subtraction is not verified against the source. No session rows: the status line is not set up (ravenseat setup --settings).',
+      { estimate: true, detail: oh.sessions ? `${oh.sessions} session(s)` : null },
+    ),
+  );
+  // 5. Owner interventions per task (rightFirstTime: the owner's logged edits while the task ran).
+  const perTask = rft.interventions_known ? round(rft.interventions / rft.interventions_known, 2) : null;
+  items.push(
+    item(
+      'interventions',
+      'Owner interventions per task',
+      perTask,
+      perTask == null ? 'unknown (no task with a known start and done)' : `${perTask} (${rft.interventions} in ${rft.interventions_known} task(s))`,
+      "The owner's or the board's changelog entries that changed a merged task between its start and done / those tasks. Exact while the changelog still has the entries.",
+    ),
+  );
+  // 6. Reviewer hit rate (eventStatistics.reviewerStatistics, part of the flow figures).
+  const rv = flow.reviewers?.rows ?? [];
+  const runs = rv.reduce((s, r) => s + r.runs, 0);
+  const hits = rv.reduce((s, r) => s + r.with_findings, 0);
+  const fixes = rv.reduce((s, r) => s + r.fixes, 0);
+  const hitPct = runs ? round((hits / runs) * 100, 1) : null;
+  items.push(
+    item(
+      'reviewerHit',
+      'Reviewer hit rate',
+      hitPct,
+      runs ? `${pct(hitPct)} (${hits} of ${runs} runs found something, ${fixes} led to a fix round)` : 'no reviewer run measured',
+      'Reviewer runs on tasks done in the window whose FINDINGS line had H+M+L above 0 / all reviewer runs; fix rounds are those the orchestrator attributed (resume --from). Exact.',
+    ),
+  );
+  // 7. Build, review and fix round (the tasks' measured cost.phases, costMeasures.costPhases).
+  const split = { build: 0, review: 0, fix: 0, tasks: 0 };
+  for (const o of tasks) {
+    const ph = o?.cost?.phases;
+    if (o.status !== 'done' || !ph || !inWin(Date.parse(o.done ?? ''))) continue;
+    split.build += num(ph.build) ?? 0;
+    split.review += num(ph.review) ?? 0;
+    split.fix += num(ph.fix) ?? 0;
+    split.tasks += 1;
+  }
+  const splitSum = split.build + split.review + split.fix;
+  const fixPct = splitSum > 0 ? round((split.fix / splitSum) * 100) : null;
+  items.push(
+    item(
+      'split',
+      'Build / review / fix',
+      fixPct,
+      split.tasks
+        ? `${$(split.build)} / ${$(split.review)} / ${$(split.fix)} at list price (fix ${pct(fixPct)})`
+        : 'no done task with a measured split',
+      'The measured cost.phases of the tasks done in the window: reviewers are review, -r<N> rounds and SendMessage continuations after receive are fix, the rest build. Estimate: the SendMessage split and list price.',
+      { estimate: true, detail: `${split.tasks} task(s)` },
+    ),
+  );
+  // 8. The unlinked share, its own line: agent cost with no task id, against all measured cost.
+  const all = (Number(bd.total_usd) || 0) + (Number(bd.orchestrator?.usd) || 0) + (Number(bd.other_sessions?.usd) || 0);
+  const unlinked = Number(bd.parts?.unattributed) || 0;
+  const share = all > 0 ? round((unlinked / all) * 100, 1) : null;
+  const exists = (id) => byId.has(id) || (queue?.tasks ?? []).some((o) => o?.id === id);
+  const unTokens = evIn.filter((h) => !(h.track && TK.taskIdFor(h.track, exists))).reduce((s, h) => s + eventTokens(h), 0);
+  const top = bd.unknown?.reasons?.[0];
+  items.push(
+    item(
+      'unlinked',
+      'Unlinked cost',
+      share,
+      all > 0 ? `${pct(share)} (${$(unlinked)} of ${$(all)} at list price)` : 'no cost measured',
+      'Agent cost whose label names no queue task / all measured cost (agents and main sessions). Kept on its own line, never spread over the tasks. Estimate: list price.',
+      { tokens: all > 0 ? tokenText(unTokens) : null, estimate: true, detail: top ? `most: ${top.reason}, ${top.agents} agent(s)` : null },
+    ),
+  );
+
+  return {
+    from: new Date(from).toISOString(),
+    to: new Date(to).toISOString(),
+    days: Math.round((to - from) / 86_400_000),
+    empty: !accepted.length && !evIn.length && !oh.sessions,
+    items,
+  };
+}
+
+/** The Efficiency block as text lines for `ravenseat cost` (the same texts as the board). */
+function efficiencyLines(b, label) {
+  if (b.empty) return [`Efficiency (${label}): no task accepted and no cost measured in the window.`];
+  return [
+    `Efficiency (${label}; $ at list price):`,
+    ...b.items.map(
+      (x) => `  ${x.label}: ${x.text}` + (x.tokens ? ` · ${x.tokens}` : '') + (x.detail ? ` (${x.detail})` : ''),
+    ),
+  ];
+}
+
+/**
+ * The Efficiency block for the board over the last EFFICIENCY_DAYS days, the same window and inputs as `ravenseat cost`.
+ * An error leaves only this block out ({ error }), so the other sections still show.
+ */
+function efficiencySection({ queue, eventRows, events, now, efficiency = {} }) {
+  try {
+    const from = now - EFFICIENCY_DAYS * DAY_MS;
+    const to = now + 1;
+    const figures = costFigures({
+      queue,
+      rows: eventRows ?? [],
+      events,
+      from,
+      to,
+      plans: efficiency.plans ?? null,
+      reviewerTypes: efficiency.reviewerTypes ?? L.REVIEWER_TYPES,
+      revertedCommits: efficiency.revertedCommits ?? new Set(),
+      agentsBySession: efficiency.agentsBySession ?? new Map(),
+    });
+    return efficiencyBlock({ queue, events, from, to, figures });
+  } catch (e) {
+    return { error: String(e?.message ?? e) };
+  }
+}
+
 /**
  * All sections for the board.
- * @param {{ queue: object, rows: object[], gateRows?: object[], loadRows?: object[], findings?: object[],
- *   observed?: object|null, cap?: number, statistics: object, now?: number, tz?: string }} input  `statistics` is
- *   queueStatistics.statistics' answer (inOutPerDay and responseTime are read from it)
+ * @param {{ queue: object, rows: object[], eventRows?: object[], gateRows?: object[], loadRows?: object[],
+ *   findings?: object[], observed?: object|null, cap?: number, statistics: object, now?: number, tz?: string,
+ *   efficiency?: { plans?: object|null, reviewerTypes?: string[], revertedCommits?: Set<string>,
+ *   agentsBySession?: Map<string, Set<string>>|((ids: string[]) => Map<string, Set<string>>) } }} input
+ *   `statistics` is queueStatistics.statistics' answer (inOutPerDay and responseTime are read from it); `eventRows`
+ *   are the time log's flow and session rows for the Efficiency block (default `rows`); `efficiency` its other inputs
+ *   (the plan register for the findings' causes, the reviewer types, the reverted merge commits, the subagents per session)
  */
-function sections({ queue, rows, gateRows = [], loadRows = [], findings = [], observed = null, cap = S.CONTEXT_CAP, statistics, plans = null, now = Date.now(), tz = TK.TZ }) {
+function sections({ queue, rows, eventRows = null, gateRows = [], loadRows = [], findings = [], observed = null, cap = S.CONTEXT_CAP, statistics, plans = null, efficiency = {}, now = Date.now(), tz = TK.TZ }) {
   const days = S.daysBackward(now, S.WINDOW_DAYS, tz);
   const events = TK.usageEvents(rows ?? [], tz);
   return {
+    efficiency: efficiencySection({ queue, eventRows: eventRows ?? rows, events, now, efficiency }),
     top: topFigures({ queue, events, inOutPerDay: statistics?.inOutPerDay, responseTime: statistics?.keyFigures?.responseTime, observed, now }),
     cost: costSection({ queue, rows, events, days, cap, tz, now }),
     machine: machineSection({ queue, gateRows, loadRows, days, tz, now }),
@@ -385,4 +690,10 @@ module.exports = {
   runningAt,
   slimGateRow,
   sections,
+  EFFICIENCY_DAYS,
+  costFigures,
+  efficiencyBlock,
+  efficiencyLines,
+  tokenText,
+  minutesText,
 };

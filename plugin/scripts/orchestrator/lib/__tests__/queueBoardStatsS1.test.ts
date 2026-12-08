@@ -260,9 +260,9 @@ describe('Statistics S2 to S7: the top row, the sections and the advice', () => 
     expect(tab().querySelector('.legend')).toBeNull();
   });
 
-  it('four sections as folds with a heading each, in the order of the review', () => {
+  it('five sections as folds with a heading each, in the order of the review (Efficiency first, EFF-0b)', () => {
     const titles = [...tab().querySelectorAll('details.stat-section > summary h3')].map((h) => h.textContent);
-    expect(titles).toEqual(['Cost and tokens', 'Flow', 'Quality', 'Machine']);
+    expect(titles).toEqual(['Efficiency', 'Cost and tokens', 'Flow', 'Quality', 'Machine']);
     expect(statRule('.stat-section-title')['text-transform'] ?? '').not.toBe('uppercase');
   });
 

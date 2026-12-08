@@ -3,6 +3,11 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
+## Unreleased
+
+### Added
+- **Statistics has an Efficiency block and `ravenseat cost` its Efficiency lines, from one lib function: cost per accepted task (all in and the direct median, $ at list price with tokens), first pass, right first time, lead time, orchestration overhead ("no session rows yet" without them), owner interventions per task, reviewer hit rate, the build/review/fix split and the unlinked share on its own line, each with a "?" help (EFF-0b).**
+
 ## 0.23.3 (2026-12-08)
 
 ### Changed
