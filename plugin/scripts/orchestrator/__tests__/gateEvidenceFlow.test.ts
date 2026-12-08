@@ -601,7 +601,7 @@ describe('LH-T2: no gate slot is held while waiting for the evidence lock, and t
     temporary.push(folder);
     const repo = path.join(folder, 'repo');
     fs.mkdirSync(repo);
-    const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv() }).trim();
     g(['init', '-q', '-b', 'main']);
     fs.writeFileSync(
       path.join(repo, 'queue.config.json'),
@@ -666,7 +666,7 @@ describe('LH-T2: no gate slot is held while waiting for the evidence lock, and t
     const cfg = JSON.parse(fs.readFileSync(path.join(p.repo, 'queue.config.json'), 'utf8'));
     cfg.gates.full = [`node "${script}" "${lockFile(p.repo)}" "${copy}"`];
     fs.writeFileSync(path.join(p.repo, 'queue.config.json'), JSON.stringify(cfg));
-    execFileSync('git', ['-C', p.repo, ...ID, 'commit', '-q', '-am', 'gate'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', p.repo, ...ID, 'commit', '-q', '-am', 'gate'], { stdio: 'ignore', env: cleanEnv() });
     const r = runNode(path.join(ORCH, 'gates.mjs'), ['--full', '--timeout-sec', '60'], { env: cleanEnv(), cwd: p.repo });
     expect(r.code, r.out).toBe(0);
     expect(JSON.parse(fs.readFileSync(copy, 'utf8'))).toMatchObject({ beatSec: 30, staleSec: 300, ceilingSec: 0 });
