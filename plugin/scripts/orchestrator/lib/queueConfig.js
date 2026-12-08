@@ -381,7 +381,9 @@ const STANDARD = Object.freeze({
   ownership: { sharedPatchCollides: true, foreignStop: 'stop' },
   // Merge on a PARTIAL delivery (cli/merge/mergeChecks.mjs): partialStop true = stop until a finished receive or
   // --allow-partial; false = merge with a WARNING, the task stays in review. Turning it off is a weakened guard.
-  merge: { partialStop: true },
+  // merge.hooks (SEAM-4, lib/mergeHooks.js): optional argv-only commands at named merge steps (preGate, postGate,
+  // postPush) with bounded timeoutSec (1..300, default 60). Exit 0 pass, 2 hold (opens owner question), other fail.
+  merge: { partialStop: true, hooks: { preGate: null, postGate: null, postPush: null, timeoutSec: 60 } },
   // The merge guard's protected path stop (lib/mergeGuard.js assessGuard): mode "stop" = exit 4 until --allow-guard;
   // "warn" = a WARNING block and the merge goes on. The floor (CORE_PROTECTED) and migrations stop in both. A weakened guard.
   mergeGuard: { mode: 'stop' },
@@ -916,7 +918,16 @@ const STANDARD = Object.freeze({
   processGuard: { register: true, sweep: true, autoKill: false, lowerPriority: false, heavyQueue: 'warn' },
   // overtimeFactor: a running track over this many times its estimate gets a doctor WARN and a Checks card, never a
   // stop (roadmap 0s V4, 2 by owner decision 16.11). 0 = off.
-  tracks: { overtimeFactor: 2 },
+  // tracks.launch* (SEAM-5, lib/trackLauncher.js): optional argv-only external launcher (local or cloud mode),
+  // timeoutSec (1..300), opt-in launchEnvPass, allowed launchRoles (['track'] default) and launchPrepareWorktree.
+  tracks: {
+    overtimeFactor: 2,
+    launch: null,
+    launchTimeoutSec: 60,
+    launchEnvPass: [],
+    launchRoles: ['track'],
+    launchPrepareWorktree: true,
+  },
   // The pause at the subscription's usage limit (lib/usageLimit.js): the StopFailure hook saves the reset time, and no new
   // tracks or fix rounds start until then (exit 12). pause false turns it off.
   usageLimit: { pause: true },
@@ -993,7 +1004,12 @@ const STANDARD = Object.freeze({
     resetClock: null, // "HH:MM"
     timeZone: null, // IANA, e.g. "Europe/Berlin"
     planName: null,
+    providerCommand: null,
+    providerTimeoutSec: 10,
+    acknowledgeMultiAccountTerms: false,
   },
+  // Non-blocking external event stream sink (SEAM-5, lib/eventStream.js, plugin/docs/events.md): argv-only, off by default.
+  events: { onEventCommand: null, filter: [], timeoutSec: 5 },
   // Queue board (queue-board.mjs).
   // Context guard (hook-context.mjs, lib/contextGuard.js). blockOtherChats: stop the message at 400k (CONTEXT_STOP) in
   // chats that are NOT the orchestrator. Default false: those chats only get the notice from 250k. The orchestrator's

@@ -1,0 +1,52 @@
+// =============================================================
+// capacityProvider.test.ts: capacity.providerCommand & multi-account terms warning (HL-0 & SEAM-5).
+// =============================================================
+import { describe, expect, it } from 'vitest';
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+const CP = require('../capacityProvider.js');
+const CL = require('../clients/index.js');
+/* eslint-enable @typescript-eslint/no-require-imports */
+
+describe('lib/capacityProvider.js (SEAM-5)', () => {
+  it('validates argv-only config and parses ravenseat.capacity.v1 slots and throttleUntil', () => {
+    expect(CP.setupProblems({ providerCommand: 'node cap.mjs' })).toEqual([expect.stringContaining('argv list')]);
+    expect(CP.setupProblems({ providerCommand: ['node', 'cap.mjs'], providerTimeoutSec: 10 })).toEqual([]);
+
+    const script =
+      "console.log(JSON.stringify({schema:'ravenseat.capacity.v1',availableSlots:2,utilizationPct:74,note:(process.env.RAVENSEAT_CLOUD_TOKEN??'clean')}));";
+    const cfg = { capacity: { providerCommand: [process.execPath, '-e', script], providerTimeoutSec: 10 } };
+    const res = CL.capacityThroughClient(cfg, {
+      client: 'claude',
+      activeCount: 1,
+      envFrom: { ...process.env, RAVENSEAT_CLOUD_TOKEN: 'secret' },
+    });
+    expect(res.ok).toBe(true);
+    expect(res.cap.limit).toBe(2);
+    expect(res.cap.message).toContain('utilization=74%');
+    expect(res.cap.message).toContain('clean');
+  });
+
+  it('fails open on bad JSON, non-zero exit and timeout', () => {
+    const bad = CP.readCapacityProvider({ capacity: { providerCommand: [process.execPath, '-e', "console.log('not json')"], providerTimeoutSec: 5 } });
+    expect(bad.enabled).toBe(true);
+    expect(bad.ok).toBe(false);
+    expect(bad.cap).toBeNull();
+
+    const slow = CP.readCapacityProvider({ capacity: { providerCommand: [process.execPath, '-e', 'setTimeout(()=>{},60000)'], providerTimeoutSec: 1 } });
+    expect(slow.ok).toBe(false);
+    expect(slow.error).toContain('timed out');
+  }, 15_000);
+
+  it('emits multi-account terms warning when launcher or capacity provider is configured, downgrading on acknowledge', () => {
+    expect(CP.multiAccountTermsWarning({})).toBeNull();
+    const w = CP.multiAccountTermsWarning({ tracks: { launch: ['node', 'x.mjs'] } });
+    expect(w.status).toBe('WARN');
+    expect(w.message).toMatch(/terms of service/i);
+    const ack = CP.multiAccountTermsWarning({
+      tracks: { launch: ['node', 'x.mjs'] },
+      capacity: { acknowledgeMultiAccountTerms: true },
+    });
+    expect(ack.status).toBe('INFO');
+  });
+});

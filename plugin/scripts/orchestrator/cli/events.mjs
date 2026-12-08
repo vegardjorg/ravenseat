@@ -22,7 +22,11 @@ const LH = require('./lib/limitHint.js');
 /** Appends one or more rows. Never throws. */
 export function logEvent(rows) {
   try {
-    return TL.appendRows(TIME_LOG, rows);
+    const ok = TL.appendRows(TIME_LOG, rows);
+    if (CONFIG.events?.onEventCommand) {
+      require('./lib/eventStream.js').dispatchEvents(rows, CONFIG, { root: MAIN_TREE });
+    }
+    return ok;
   } catch {
     return false; // error-ignored: measurement only
   }
@@ -169,6 +173,14 @@ export function detectPushes({ now = Date.now() } = {}) {
       });
     });
     logEvent(rows);
+    // SEAM-4: postPush runs asynchronously with a bounded timeout so detectPushes / fill never stall.
+    const MH = require('./lib/mergeHooks.js');
+    if (MH.hasHook(CONFIG, 'postPush')) {
+      for (const row of rows) {
+        const payload = MH.buildHookPayload({ step: 'postPush', baseBranch: BASE, from: row.from, tip: row.tip, root: MAIN_TREE });
+        MH.runPostPushAsync(payload, CONFIG, { root: MAIN_TREE });
+      }
+    }
     return rows.length;
   } catch {
     return 0; // error-ignored: measurement only

@@ -1,0 +1,193 @@
+// =============================================================
+// mergeWaitingOn.test.ts: holding a merge on named owner questions (SEAM-2: merge_waiting_on + waiting_on).
+// =============================================================
+import { afterAll, describe, expect, it } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { cleanGitEnv, copyRepo } from '../../__tests__/fixtures/gitTemplate';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+const C = require('../logic/conflicts.js');
+const Q = require('../logic/questions.js');
+const TF = require('../taskFields.js');
+const V = require('../logic/validate.js');
+const B = require('../queueBoard.js');
+const OL = require('../ownerLog.js');
+/* eslint-enable @typescript-eslint/no-require-imports */
+
+const ROOT = path.resolve(__dirname, '..', '..', '..', '..');
+const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', '-c', 'core.autocrlf=false'];
+const temporary: string[] = [];
+afterAll(() => {
+  for (const d of temporary) {
+    try {
+      fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      /* left for the OS */
+    }
+  }
+});
+
+describe('merge_waiting_on pure rules (SEAM-2)', () => {
+  it('holds on merge_waiting_on only (owner decision 08.12: plain waiting_on keeps its start-only meaning)', () => {
+    const task = { id: 'T1', waiting_on: ['Q1', 'Q2'], merge_waiting_on: ['Q2', 'Q3'] };
+    expect(C.mergeWaitingOn(task, [])).toEqual(['Q2', 'Q3']);
+    expect(C.mergeWaitingOn(task, ['Q2'])).toEqual(['Q3']);
+    expect(C.mergeWaitingOn(task, new Set(['Q1', 'Q2', 'Q3']))).toEqual([]);
+    expect(C.mergeWaitingOn({ id: 'T2' }, [])).toEqual([]);
+  });
+
+  it('recognizes merge_waiting_on in taskFields, validate, ownerLog, questionOverview and board Decisions', () => {
+    const task = {
+      id: 'T1',
+      title: 'Sensitive merge',
+      domain: 'sec',
+      class: 'K',
+      status: 'review',
+      mission: 'Work.',
+      waiting_on: [],
+      merge_waiting_on: ['Q-SEC'],
+    };
+    expect(TF.unknownFields(task)).toEqual([]);
+    expect(V.validate(task, [])).toEqual([]);
+    expect(V.validate({ ...task, merge_waiting_on: 'Q-SEC' }, [])).toContain('merge_waiting_on must be a list');
+
+    const queue = {
+      tasks: [task],
+      question: { 'Q-SEC': { type: 'question', text: 'Approve sensitive path merge?' } },
+      resolved: [],
+      resolutions: {},
+    };
+    expect(Q.waitingOnError({ merge_waiting_on: ['Q-SEC'] }, queue)).toEqual([]);
+    expect(Q.waitingOnError({ merge_waiting_on: ['UNREGISTERED'] }, queue).length).toBe(1);
+    expect(Q.waitingOnError({ merge_waiting_on: ['free text with spaces'] }, queue).length).toBe(1);
+    expect(Q.questionOverview(queue).find((x: { sp: string }) => x.sp === 'Q-SEC')?.tasks).toEqual(['T1']);
+
+    // Board Decisions inbox surfaces merge_waiting_on holds on review tasks (and force-started waiting_on holds).
+    const b = B.board(queue);
+    expect(b.inbox.question.find((x: { sp: string }) => x.sp === 'Q-SEC')?.direct).toEqual(['T1']);
+    expect(b.columns.review.find((x: { id: string }) => x.id === 'T1')?.merge_waiting_on).toEqual([{ sp: 'Q-SEC', resolved: false }]);
+
+    // ownerLog associates resolved merge_waiting_on questions with the task.
+    const queueResolved = {
+      ...queue,
+      resolved: ['Q-SEC'],
+      resolutions: { 'Q-SEC': { time: '2026-12-08T10:00:00Z', by: 'owner', answer: 'Yes' } },
+    };
+    expect(OL.rowsOf(queueResolved, 'T1').some((r: { kind: string; label: string }) => r.kind === 'resolution' && r.label.includes('Q-SEC'))).toBe(true);
+
+    const added = Q.ownerAnswerBonus(queue, ['Q-SEC'], 'Approved for release', '2026-12-08T10:00:00Z');
+    expect(added).toEqual([{ id: 'T1', sp: 'Q-SEC' }]);
+    expect((queue.tasks[0] as { bonus?: { text: string }[] }).bonus?.[0]?.text).toContain('OWNER_ANSWER Q-SEC');
+  });
+});
+
+describe('ravenseat merge honours merge_waiting_on and waiting_on end-to-end (SEAM-2)', () => {
+  it('stops merge while merge_waiting_on is open, shows it in decide, ignores plain waiting_on, and merges once resolved', () => {
+    const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-merge-wait-')));
+    temporary.push(folder);
+    const repo = path.join(folder, 'repo');
+    copyRepo(repo, {
+      branch: 'main',
+      files: { 'README.md': 'init\n' },
+      message: 'init',
+      gitConfig: { 'user.name': 'queue-test', 'user.email': 'queue-test@queue-test.test' },
+    });
+    const gitEnv = cleanGitEnv();
+    const g = (args: string[]) =>
+      execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', env: gitEnv, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
+    g(['checkout', '-q', '-b', 'queue/MW1']);
+    fs.writeFileSync(path.join(repo, 'sensitive.txt'), 'change\n');
+    g(['add', 'sensitive.txt']);
+    g(['commit', '-q', '-m', 'MW1: change sensitive file']);
+    g(['checkout', '-q', 'main']);
+
+    const queue = {
+      tasks: [
+        {
+          id: 'MW1',
+          title: 'Sensitive change',
+          domain: 'sec',
+          class: 'K',
+          status: 'review',
+          branch: 'queue/MW1',
+          mission: 'Touch sensitive file.',
+          value: 6,
+          owned_files: ['sensitive.txt'],
+          waiting_on: ['Q-FORCE-MW1'],
+          merge_waiting_on: ['Q-APPROVE-MW1'],
+        },
+      ],
+      question: {
+        'Q-FORCE-MW1': { type: 'question', text: 'Was this force-started question answered?' },
+        'Q-APPROVE-MW1': {
+          type: 'question',
+          text: 'Approve merging sensitive.txt?',
+          category: 'security',
+          context: 'Touches auth boundary.',
+          if_yes: 'Merges to main.',
+          if_no: 'Stays in review.',
+          recommendation: 'Approve',
+          choices: ['Approve', 'Hold'],
+        },
+      },
+      resolved: [],
+      resolutions: {},
+      limits: { maxConcurrent: 5, maxDPlus: 1, maxPerDomain: 7, maxDb: 6 },
+      next_migr: 100,
+    };
+    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify(queue, null, 2));
+    const configFile = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(
+      configFile,
+      JSON.stringify({
+        gateEvidence: { mode: 'off' },
+        review: { requireFindings: false },
+        baseGate: { enabled: false },
+        gitSurface: 'off',
+      }),
+    );
+
+    const env = cleanEnv({
+      QUEUE_FOLDER: folder,
+      QUEUE_CONFIG: configFile,
+      QUEUE_ROOT: folder,
+      QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+      QUEUE_WAIT: 'off',
+      TZ: 'UTC',
+    });
+    const run = (args: string[]) => {
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], {
+        encoding: 'utf8',
+        env,
+        cwd: repo,
+        timeout: 30_000,
+      });
+      return { code: r.status, out: r.stdout ?? '', err: r.stderr ?? '' };
+    };
+
+    // 1. decide surfaces both open questions for MW1
+    const dec = JSON.parse(run(['decide', '--json']).out);
+    expect(dec.items.map((x: { id: string }) => x.id)).toEqual(expect.arrayContaining(['Q-FORCE-MW1', 'Q-APPROVE-MW1']));
+
+    // 2. Merge stops cleanly while the merge_waiting_on question is open; plain waiting_on is not named as a hold
+    const held = run(['merge', 'MW1', '--without-fill']);
+    expect(held.code).not.toBe(0);
+    expect(`${held.out}\n${held.err}`).toContain('held from merging');
+    expect(`${held.out}\n${held.err}`).toContain('Q-APPROVE-MW1');
+    expect(`${held.out}\n${held.err}`).not.toContain('Q-FORCE-MW1');
+    expect(fs.existsSync(path.join(repo, 'sensitive.txt'))).toBe(false);
+
+    // 3. Resolve Q-APPROVE-MW1 -> merge succeeds, though Q-FORCE-MW1 (plain waiting_on) is still open
+    expect(run(['resolve', 'Q-APPROVE-MW1', '--answer', 'Approved', '--by', 'owner']).code).toBe(0);
+    const merged = run(['merge', 'MW1', '--without-fill']);
+    expect(merged.code, `${merged.out}\n${merged.err}`).toBe(0);
+    expect(fs.existsSync(path.join(repo, 'sensitive.txt'))).toBe(true);
+    const updated = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'));
+    expect(updated.tasks.find((t: { id: string }) => t.id === 'MW1').status).toBe('done');
+  }, 60_000);
+});

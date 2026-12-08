@@ -3,6 +3,19 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
+## Unreleased
+
+### Added
+- `ravenseat run --once`: one unattended tick (receive, optional `--auto-merge`, fill) with a tick lock and exit codes 0, 3, 14 and 1 for an outside scheduler (SEAM-5).
+- `tracks.launch`: start tracks through an argv-only command, with rollback to waiting when the launch fails; `--auto-merge` is refused while it is on (SEAM-5).
+- `merge.hooks` (`preGate`, `postGate`, `postPush`): argv-only commands at named merge steps; exit 2 holds the merge with one owner question, and push-check is BLOCKED while a hold is open (SEAM-4).
+- `merge_waiting_on`: a task can build and be reviewed, and its merge waits on named owner questions (SEAM-2).
+- Per-task `model` and `effort`, with `models.byClass` and `models.effortByClass` defaults (SEAM-1).
+- Time-log rows carry `schema_v: 1`, documented in `docs/events.md` (SEAM-3).
+
+### Changed
+- The test suite runs faster: shared git repository templates, guard cases in-process, and the slowest file split in three (TSP-2, TSP-3, TSP-5).
+
 ## 0.22.2 (2026-12-08)
 
 **Queue repair: one gate-line run per delivery (K and U tracks run targeted tests, receive runs the quick gate, merge reuses receive's green run), a quick gate that skips the slow end-to-end files and has no 60 % jump to the whole suite, gates that never hang on a nested run or a timed-out merge, Claude's folder found under CLAUDE_CONFIG_DIR (#6), a 15 % memory default with the command that changes each ceiling, and no throttling the owner did not turn on.**

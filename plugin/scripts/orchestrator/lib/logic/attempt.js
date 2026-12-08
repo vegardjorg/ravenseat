@@ -333,6 +333,47 @@ function recordReceive(attempts, { sha = null, outcome, evidenceId = null, now, 
   return [...attempts.slice(0, -1), next];
 }
 
+/**
+ * Marks a reserved attempt as running after tracks.launch succeeds (SEAM-5).
+ * Stores launched { at, pid, external_id, mode, role, heartbeat_file } for liveness checks.
+ */
+function markLaunched(attempts, { attemptId = null, now, sessionId = null, pid = null, mode = 'local', role = 'track', heartbeatFile = null } = {}) {
+  const list = attempts ?? [];
+  if (!list.length) return list;
+  const idx = attemptId ? list.findIndex((x) => x.id === attemptId) : list.length - 1;
+  if (idx < 0) return list;
+  const cur = list[idx];
+  const next = {
+    ...cur,
+    state: 'running',
+    started: cur.started ?? now,
+    ...(sessionId ? { session_id: sessionId } : {}),
+    launched: {
+      at: now,
+      mode,
+      role,
+      ...(Number.isInteger(pid) && pid > 0 ? { pid } : {}),
+      ...(sessionId ? { external_id: sessionId } : {}),
+      ...(heartbeatFile ? { heartbeat_file: heartbeatFile } : {}),
+    },
+  };
+  return [...list.slice(0, idx), next, ...list.slice(idx + 1)];
+}
+
+/**
+ * Closes a reserved attempt with outcome 'launch-failed' when tracks.launch fails (HL-0 / C1 rollback).
+ */
+function markLaunchFailed(attempts, { attemptId = null, now } = {}) {
+  const list = attempts ?? [];
+  if (!list.length) return list;
+  const idx = attemptId ? list.findIndex((x) => x.id === attemptId) : list.length - 1;
+  if (idx < 0) return list;
+  const cur = list[idx];
+  if (cur.state === 'ended') return list;
+  const next = { ...cur, state: 'ended', ended: now, outcome: 'launch-failed' };
+  return [...list.slice(0, idx), next, ...list.slice(idx + 1)];
+}
+
 module.exports = {
   DEFAULT_RESERVATION_TTL_MIN,
   CLOSE_OUTCOMES,
@@ -355,4 +396,6 @@ module.exports = {
   reportMissingLines,
   receiveOutcome,
   recordReceive,
+  markLaunched,
+  markLaunchFailed,
 };

@@ -131,7 +131,7 @@ if (!wave || !track || !event) {
   console.error('use: log-time.mjs <wave> <track> <event> [--duration-s N] [--remark "..."]');
   process.exit(2);
 }
-const row = { time: new Date().toISOString(), wave, track, event };
+const row = { schema_v: 1, time: new Date().toISOString(), wave, track, event };
 const v = val('--duration-s');
 if (v) row.duration_s = Number(v);
 const m = val('--remark');

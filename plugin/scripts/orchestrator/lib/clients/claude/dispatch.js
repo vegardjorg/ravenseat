@@ -21,9 +21,9 @@
 const { cfg } = require('../../logic/base.js');
 const { effortFor } = require('../../logic/missionDescriptor.js');
 
-/** The agent for an effort: high on `track-d`, medium on `track` (the agent files set the thinking level). */
+/** The agent for an effort: high and max on `track-d`, the rest on `track` (the agent files set the thinking level). */
 function agentForEffort(effort) {
-  return effort === 'high' ? 'track-d' : 'track';
+  return effort === 'high' || effort === 'max' ? 'track-d' : 'track';
 }
 
 /** The agent type for a track by class: D and D+ on `track-d` (high), K and U on `track` (medium). */
@@ -92,12 +92,13 @@ function sameTurnBlock(agents) {
   if (!agents?.length) return [];
   const ref = (x) => (x.bare ? x.subagent_type : require('../../projectRoot.js').agentRef(x.subagent_type));
   const part = (x) => ('model' in x ? (x.model ? ` · model=${x.model}` : '') : modelPart(x.subagent_type));
+  const effortPart = (x) => (x.effort ? ` · effort=${x.effort}` : '');
   return [
     SAME_TURN,
     ...agents.map((x) =>
       x.message
-        ? `  subagent_type=${ref(x)}${part(x)} · message: ${x.message}`
-        : `  subagent_type=${ref(x)}${part(x)} · message: the content of ${x.prompt}`,
+        ? `  subagent_type=${ref(x)}${part(x)}${effortPart(x)} · message: ${x.message}`
+        : `  subagent_type=${ref(x)}${part(x)}${effortPart(x)} · message: the content of ${x.prompt}`,
     ),
   ];
 }

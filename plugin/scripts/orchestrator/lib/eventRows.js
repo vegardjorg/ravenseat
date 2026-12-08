@@ -45,10 +45,14 @@ const fs = require('node:fs');
 const { renameWithRetry } = require('./stateFile.js');
 const path = require('node:path');
 
+/** Stable integer schema version on every row written to times.jsonl (SEAM-3, plugin/docs/events.md). */
+const EVENT_SCHEMA_VERSION = 1;
+
 /** The event names written here (readers that keep only some rows, such as the board, filter on this set). */
 const EVENTS = new Set([
   'fixRound',
   'mergeConflict',
+  'mergeHook',
   'baseGate',
   'flakyGate',
   'ciWatch',
@@ -58,6 +62,8 @@ const EVENTS = new Set([
   'session',
   'queue-start',
   'queue-idle',
+  'launched',
+  'runTick',
 ]);
 
 const iso = (t) => (t == null ? new Date().toISOString() : typeof t === 'number' ? new Date(t).toISOString() : t);
@@ -68,7 +74,7 @@ const round2 = (x) => Math.round(x * 100) / 100;
 // ---- Flow rows --------------------------------------------------------------------------------------------------
 
 function fixRoundRow({ time, task, reason, round, from = [] }) {
-  const row = { time: iso(time), event: 'fixRound', task, reason: reason ?? null, round: Number.isInteger(round) ? round : null };
+  const row = { schema_v: EVENT_SCHEMA_VERSION, time: iso(time), event: 'fixRound', task, reason: reason ?? null, round: Number.isInteger(round) ? round : null };
   if (Array.isArray(from) && from.length) row.from = [...from];
   return row;
 }
@@ -87,7 +93,7 @@ function conflictFiles(out) {
 }
 
 function mergeConflictRow({ time, task, files = null, branch = null, guard = false }) {
-  const row = { time: iso(time), event: 'mergeConflict', task, files: Number.isInteger(files) ? files : null, branch };
+  const row = { schema_v: EVENT_SCHEMA_VERSION, time: iso(time), event: 'mergeConflict', task, files: Number.isInteger(files) ? files : null, branch };
   if (guard) row.guard = true;
   return row;
 }
@@ -96,6 +102,7 @@ function mergeConflictRow({ time, task, files = null, branch = null, guard = fal
 function baseGateRow({ time, tip, ok, skipped = null, run = null, madeRedBy = null, fixTask = null, note = null }) {
   const d = num(run?.durationSec);
   const row = {
+    schema_v: EVENT_SCHEMA_VERSION,
     time: iso(time),
     event: 'baseGate',
     tip: tip ?? null,
@@ -111,14 +118,14 @@ function baseGateRow({ time, tip, ok, skipped = null, run = null, madeRedBy = nu
 
 /** A flaky gate command (or several), the base gate's or a track's: red, then green on a rerun on the same sha. */
 function flakyGateRow({ time, tip, commands, source = null, task = null }) {
-  const row = { time: iso(time), event: 'flakyGate', tip: tip ?? null, commands: Array.isArray(commands) ? [...commands] : [], source };
+  const row = { schema_v: EVENT_SCHEMA_VERSION, time: iso(time), event: 'flakyGate', tip: tip ?? null, commands: Array.isArray(commands) ? [...commands] : [], source };
   if (task) row.task = task;
   return row;
 }
 
 /** The CI watch's verdict for a pushed commit: green, check or infra (the red run count, the task or question). */
 function ciWatchRow({ time, sha, verdict, runs = 0, red = 0, task = null, question = null, failures = null }) {
-  const row = { time: iso(time), event: 'ciWatch', sha: sha ?? null, verdict, runs, red };
+  const row = { schema_v: EVENT_SCHEMA_VERSION, time: iso(time), event: 'ciWatch', sha: sha ?? null, verdict, runs, red };
   if (task) row.task = task;
   if (question) row.question = question;
   // The failed jobs for the inspection queue (lib/failureSignature.js ciFailures): a name and a short, redacted excerpt.
@@ -132,7 +139,7 @@ function ciWatchRow({ time, sha, verdict, runs = 0, red = 0, task = null, questi
 }
 
 function triageRow({ time, task, verdict, by = null }) {
-  const row = { time: iso(time), event: 'triage', task, verdict };
+  const row = { schema_v: EVENT_SCHEMA_VERSION, time: iso(time), event: 'triage', task, verdict };
   if (by) row.by = by;
   return row;
 }
@@ -147,6 +154,7 @@ function triageRow({ time, task, verdict, by = null }) {
  */
 function loadRow({ time, command, load, slots, guard, running, override = false }) {
   const row = {
+    schema_v: EVENT_SCHEMA_VERSION,
     time: iso(time),
     event: 'load',
     command,
@@ -185,12 +193,12 @@ function queueSessionStep(prev, { kind, command = null, running = null, time } =
   const at = iso(time);
   const runningNow = Number.isInteger(running) ? running : null;
   if (kind === 'active' && !open)
-    return { row: { time: at, event: 'queue-start', command, running: runningNow }, next: { open: true, since: at } };
+    return { row: { schema_v: EVENT_SCHEMA_VERSION, time: at, event: 'queue-start', command, running: runningNow }, next: { open: true, since: at } };
   if (kind === 'quiet' && open && runningNow === 0) {
     const from = Date.parse(prev.since ?? '');
     const duration = Number.isFinite(from) ? Math.max(0, Math.round((Date.parse(at) - from) / 1000)) : null;
     return {
-      row: { time: at, event: 'queue-idle', since: prev.since ?? null, duration_s: duration },
+      row: { schema_v: EVENT_SCHEMA_VERSION, time: at, event: 'queue-idle', since: prev.since ?? null, duration_s: duration },
       next: { open: false, since: at },
     };
   }
@@ -262,6 +270,7 @@ function sessionDecision(previous, reading, now = Date.now()) {
 
 function sessionRow({ time, reading, orchestrator = false, trigger }) {
   return {
+    schema_v: EVENT_SCHEMA_VERSION,
     time: iso(time ?? reading.time),
     event: 'session',
     session_id: reading.session_id,
@@ -370,6 +379,7 @@ function pushesFromReflog(entries, { since = 0 } = {}) {
 
 function pushRow({ time, detectedAt, remote, branch, from, tip, batch, health = 'unknown', verdict = null }) {
   return {
+    schema_v: EVENT_SCHEMA_VERSION,
     time: iso(time),
     event: 'push',
     remote,
@@ -386,6 +396,7 @@ function pushRow({ time, detectedAt, remote, branch, from, tip, batch, health = 
 }
 
 module.exports = {
+  EVENT_SCHEMA_VERSION,
   EVENTS,
   fixRoundRow,
   conflictFiles,

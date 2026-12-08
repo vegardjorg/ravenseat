@@ -66,7 +66,12 @@ function entryTasks(entry) {
 /** Does question `q` belong to task `o` (in its waiting_on, `<id>.<anything>`, or the id itself)? */
 function questionOf(q, o) {
   const id = String(o.id);
-  return q === id || q.startsWith(`${id}.`) || (Array.isArray(o.waiting_on) && o.waiting_on.includes(q));
+  return (
+    q === id ||
+    q.startsWith(`${id}.`) ||
+    (Array.isArray(o.waiting_on) && o.waiting_on.includes(q)) ||
+    (Array.isArray(o.merge_waiting_on) && o.merge_waiting_on.includes(q))
+  );
 }
 
 /**

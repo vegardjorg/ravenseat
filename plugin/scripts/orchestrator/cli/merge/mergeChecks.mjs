@@ -249,10 +249,28 @@ export async function mergeChecks() {
   // What receive found (lib/gateEvidence.js mergeStop): a red quick gate is a fix round, never a merge. The merge's own
   // gates run after the merge, so without this stop the red code is on the base branch before anyone says no. A resume
   // does not ask: the merge is in already.
+  if (resume) {
+    // SEAM-4: a merge paused by a merge-hold question cannot resume until that question is resolved.
+    const holdId = require('./lib/logic/conflicts.js')
+      .mergeWaitingOn(o, read().resolved)
+      .find((q) => q.startsWith(`${id}.merge-hold`));
+    if (holdId)
+      die(
+        `STOP: ${id} is still held by owner question ${holdId}. ` +
+          `Resolve first: ${CLI} resolve ${holdId} --answer "<answer>", then ${CLI} merge ${id} --resume.`,
+      );
+  }
   if (!resume) {
     // The owner rows the task relies on, against the owner log (owner decision B2): a row written into queue.json some
     // other way stops here, before any step.
     stopOnOwnerRows(id, `${CLI} merge ${id} again`);
+    // SEAM-2: hold the merge on an unresolved merge_waiting_on question (plain waiting_on holds starts only).
+    const openWaits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, read().resolved);
+    if (openWaits.length)
+      die(
+        `STOP: ${id} is held from merging while owner question(s) are open: ${openWaits.join(', ')}. ` +
+          `Resolve first: ${openWaits.map((q) => `${CLI} resolve ${q} --answer "<answer>"`).join('; ')}, then ${CLI} merge ${id}. Nothing was done.`,
+      );
     // Friction: a PARTIAL delivery stops the merge until a finished receive or --allow-partial per merge.
     // merge.partialStop false (default true, a weakened guard doctor names) merges it with one WARNING line instead; the
     // task still stays in review (afterMerge reads delivered_partial), so nothing of the task is marked done.
