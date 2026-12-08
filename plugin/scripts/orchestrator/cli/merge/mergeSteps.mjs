@@ -149,7 +149,7 @@ export async function mergeSteps({
           '--quick',
           // Trusted evidence for the merge commit (lib/gateEvidence.js); the main checkout records it anyway.
           '--evidence',
-          ...trackArgs,
+          ...(/^GATE SCOPE base-delta (\S+) (\S+) /m.exec(mergeOut)?.slice(1, 3).flatMap((v, i) => [i ? '--track-tip' : '--track-base', v]) ?? trackArgs),
           // The task id for the gate row in the time log (gates.mjs): after the merge HEAD is the base branch.
           '--track',
           id,
@@ -320,6 +320,16 @@ export async function mergeSteps({
       if (sk.skip) {
         const r = skipped(sk.reason);
         writeLog(`===== gates (skipped by the base gate's skip rule) =====\n${r.out}`);
+        return r;
+      }
+    }
+    // MRG-R1: the merge script says when receive's green quick gate run on this tip can stand for the merge commit.
+    if (x.step === 'gates') {
+      const reuse = /^REUSED RECEIVE EVIDENCE (\S+) \| (.*)$/m.exec(mergeOut);
+      if (reuse && reuse[1] === trackTip) {
+        const why = `reused receive evidence ${short(reuse[1])}: ${reuse[2]}`;
+        const r = BASE_SETUP.enabled && BASE_SETUP.sameAsQuick ? skipped(why) : { code: 0, out: `skipped: ${why}` };
+        writeLog(`===== gates (${why}) =====\n${r.out}`);
         return r;
       }
     }

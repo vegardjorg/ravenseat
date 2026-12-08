@@ -104,7 +104,11 @@ function project(config: Record<string, unknown>, queueExtra: Record<string, unk
       "  const r = step === 'merge'",
       "    ? spawnSync('git', ['-C', repo, ...ID, 'merge', '--no-ff', '--no-edit', args[1]], { encoding: 'utf8' })",
       "    : spawnSync(cmd, args, { cwd: repo, encoding: 'utf8', env: process.env });",
-      "  return { code: r.status ?? 1, out: (r.stdout ?? '') + (r.stderr ?? '') + (step === 'merge' && r.status === 0 ? '\\nMerged by the test runner' : '') };",
+      // MRG-R1: TEST_REUSE=same|other makes the merge step print the merge script's reuse line for the tip or a foreign sha.
+      "  const reuse = step === 'merge' && r.status === 0 && process.env.TEST_REUSE",
+      "    ? '\\nREUSED RECEIVE EVIDENCE ' + (process.env.TEST_REUSE === 'same' ? spawnSync('git', ['-C', repo, 'rev-parse', args[1]], { encoding: 'utf8' }).stdout.trim() : '0'.repeat(40)) + ' | test reuse'",
+      "    : '';",
+      "  return { code: r.status ?? 1, out: (r.stdout ?? '') + (r.stderr ?? '') + (step === 'merge' && r.status === 0 ? '\\nMerged by the test runner' : '') + reuse };",
       '};',
       '',
     ].join('\n'),
@@ -452,6 +456,27 @@ describe('queue.mjs merge with the base gate', () => {
     expect(Date.now() - t0).toBeLessThan(15000);
     const row = JSON.parse(fs.readFileSync(path.join(p.folder, 'times.jsonl'), 'utf8').trim().split(/\r?\n/).at(-1) as string);
     expect(row).toMatchObject({ event: 'gate', ok: false, timed_out: true, sha: p.tip(), clean: true });
+  });
+
+  it('MRG-R1: the merge skips its quick gate when the merge script reuses receive evidence for this tip, never for another sha', () => {
+    const p = project({ gates: { quick: [CHECK] }, baseGate: { enabled: false } });
+    // Red on the base after the merge: B calls a function A renamed. Only a skipped gate lets C's merge go through.
+    p.track('A', { 'lib/a.js': "exports.newName = () => 'a';\n" });
+    p.track('B', { 'lib/b.js': "require('./a.js').name();\n" });
+    p.track('C', { 'lib/c.js': "require('./a.js').name();\n" });
+    expect(p.run('merge', 'A', '--without-fill').code).toBe(0);
+    p.clearSteps();
+    p.env.TEST_REUSE = 'other';
+    const foreign = p.run('merge', 'B', '--without-fill');
+    expect(foreign.code).toBe(1);
+    expect(p.stepsRun()).toContain('gates');
+    p.clearSteps();
+    p.env.TEST_REUSE = 'same';
+    const same = p.run('merge', 'C', '--without-fill');
+    delete p.env.TEST_REUSE;
+    expect(same.code).toBe(0);
+    expect(p.stepsRun()).not.toContain('gates');
+    expect(p.find('C')?.status).toBe('done');
   });
 
   it('feature off: no state, no refusal, no fix task', () => {
