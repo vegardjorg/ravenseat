@@ -22,6 +22,7 @@ describe('a guard row', () => {
   it('has the guard, the rule, the decision, the agent type and the task, and nothing of the command', () => {
     const r = GL.row({ guard: 'push', rule: 'network-call', decision: 'deny', agentType: 'ravenseat:track', agentId: 'a1', task: 'A', now: NOW });
     expect(r).toEqual({
+      schema_v: 1,
       time: NOW.toISOString(),
       wave: 'guard',
       track: 'A',

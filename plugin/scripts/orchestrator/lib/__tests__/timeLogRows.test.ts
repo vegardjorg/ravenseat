@@ -77,6 +77,7 @@ describe('gateRow', () => {
       attempt: 2,
     });
     expect(row).toEqual({
+      schema_v: 1,
       time: T,
       event: 'gate',
       track: 'X',
@@ -121,6 +122,7 @@ describe('gateRow', () => {
 describe('compaction rows', () => {
   it('a session row says whether it is the bound orchestrator', () => {
     expect(TL.sessionCompactRow({ time: T, sessionId: 's1', orchestrator: true })).toEqual({
+      schema_v: 1,
       time: T,
       event: 'compact',
       scope: 'session',
@@ -133,6 +135,7 @@ describe('compaction rows', () => {
     const rows = TL.trackCompactRows({ time: T, agentId: 'a1', agentType: 'track', track: 'X', before: 1, after: 3 });
     expect(rows.map((r) => r.compactions)).toEqual([2, 3]);
     expect(rows[0]).toEqual({
+      schema_v: 1,
       time: T,
       event: 'compact',
       scope: 'track',

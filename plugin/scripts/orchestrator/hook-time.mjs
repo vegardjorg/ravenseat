@@ -144,6 +144,7 @@ async function main() {
   }
   const summaryId = String(input.agent.id ?? '').slice(0, 12) || 'unknown';
   const row = {
+    schema_v: 1,
     time: new Date().toISOString(),
     wave,
     track: stat?.track ?? summaryId,

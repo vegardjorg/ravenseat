@@ -46,6 +46,7 @@ const bareType = (t) => (typeof t === 'string' && t ? t.replace(/^[^:]+:/, '') :
  */
 function row({ guard, rule, decision, agentType = null, agentId = null, task = null, pkg = null, now = new Date() }) {
   const r = {
+    schema_v: 1,
     time: now.toISOString(),
     wave: 'guard',
     track: typeof task === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/.test(task) ? task : null,
@@ -211,7 +212,7 @@ function outsideCli(weakened, rows) {
 
 /** The row for a weakened setting found outside the CLI; `to` is kept so the same value is reported once. */
 function outsideCliRow(key, value, { now = new Date(), where = null } = {}) {
-  return { time: now.toISOString(), event: 'config-changed-outside-cli', key, to: value, ...(where ? { where } : {}) };
+  return { schema_v: 1, time: now.toISOString(), event: 'config-changed-outside-cli', key, to: value, ...(where ? { where } : {}) };
 }
 
 // ---- FL-9: a hint when the same guard question repeats in one session ----
