@@ -28,9 +28,10 @@ branch, merging and pushing; you only do your track.
 - Shared folders (e.g. `node_modules`) are linked into the worktree by `prepare-track`: NEVER `npm install` or
   `npm ci` in the worktree.
 - Gates: run the precheck first (`ravenseat gates --precheck`: the cheapest checks on the changed files, stops at the
-  first red one). Only a green precheck goes on to the class's full gate, as the mission says (K and U:
-  `ravenseat gates --quick`; D and D+: `ravenseat gates --full`). Never write your own check script. Read the log file of a red
-  gate instead of running it again.
+  first red one). Only a green precheck goes on to the class's full gate, as the mission says (D and D+:
+  `ravenseat gates --full`, must be green before delivery). Never run the quick gate on top of it: `ravenseat receive`
+  runs it on your delivered tip. Never write your own check script. Read the log file of a red gate instead of running
+  it again.
 - The done command and the acceptance criteria in the mission are fixed: never change them (`ravenseat edit` refuses from
   your worktree). One that is wrong or impossible goes in the report (or SendMessage), so the owner decides.
 - **Decide or ask:** fix technical failures yourself (red tests, lint, type errors, a red gate, bugs in your own

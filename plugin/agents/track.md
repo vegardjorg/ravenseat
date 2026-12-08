@@ -27,11 +27,13 @@ branch, merging and pushing; you only do your track.
   handover and PARTIAL, as the mission describes.
 - Shared folders (e.g. `node_modules`) are linked into the worktree by `prepare-track`: NEVER `npm install` or
   `npm ci` in the worktree.
-- Gates: run the precheck first (`ravenseat gates --precheck`: the cheapest checks on the changed files, stops at the
-  first red one). Only a green precheck goes on to the class's full gate, as the mission says (K and U:
-  `ravenseat gates --quick`; D and D+: `ravenseat gates --full`). Never write your own check script. Read the log file of a red
-  gate instead of running it again. A test run of your own outside the gates (`npm test`, `vitest`, a red team run) goes
-  as `ravenseat heavy -- <command>`, so it takes a turn in the machine's queue.
+- Gates (K and U): run the precheck (`ravenseat gates --precheck`: the cheapest checks on the changed files, stops at
+  the first red one) and your targeted tests (only the test files your change reaches, as
+  `ravenseat heavy -- <test command> <files>`, so they take a turn in the machine's queue), then deliver with
+  `gates=TARGETED`. Never run the quick gate yourself: `ravenseat receive` runs it on your delivered tip, and that is
+  the single gate run per delivery (a run of your own would be a second one in the machine's gate line, and it is never
+  evidence). Never write your own check script, and never run the whole suite (`npm test`). Read the log file of a red
+  check instead of running it again.
 - The done command and the acceptance criteria in the mission are fixed: never change them (`ravenseat edit` refuses from
   your worktree). One that is wrong or impossible goes in the report (or SendMessage), so the owner decides.
 - **Decide or ask:** fix technical failures yourself (red tests, lint, type errors, a red gate, bugs in your own
