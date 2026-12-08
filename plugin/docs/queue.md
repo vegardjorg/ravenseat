@@ -1107,6 +1107,17 @@ evidently lost it.
 - Off: `wait.blockSec: 0`, `QUEUE_WAIT=off` for one call, and a terminal (a person at a terminal waits as before).
   `--wait <id>` always works. Developed on Windows; its tests run in CI on Linux and Windows, not tried on macOS.
 
+**A gate run stopped only by its time budget is unverified, not red (JAM-1).** When the quick gates or the base check
+are stopped by the time budget with no red command before the stop and no failed test in the output, the run proves
+nothing either way. At merge, such evidence on the track tip is no evidence: `ravenseat merge` runs the quick gates once
+itself, and if that run also stops only at the budget, the merge goes on with one line
+(`UNVERIFIED: <id> merged at <sha>; the quick gate stopped at the time budget (<n> s) with no failed test. The next full
+run or CI decides.`) and a `merged-unverified` time log row; nobody is asked. A base check before a merge, or the quick
+gates after it, that only timed out records the base as `unverified` (`ravenseat show`: `BASE main: unverified at <sha>
+(time budget)`): no fix task, nothing frozen, later merges go on and the tip is not checked again; the next green run
+replaces it. A failed test or a red command in the same run is red as before, a tampered run stays an owner stop, and
+an unverified run on a base already known red keeps it red.
+
 ### The temp folder
 
 Tests leave things in the temp folder, and over thousands of runs it fills up. So every run of `gates.mjs` gives its gate
