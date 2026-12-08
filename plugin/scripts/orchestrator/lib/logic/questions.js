@@ -452,10 +452,17 @@ function questionOverview(queue) {
   const resolved = new Set(queue.resolved ?? []);
   const waiting = new Map();
   for (const o of queue.tasks ?? []) {
-    if (o.status !== 'waiting' && o.status !== 'proposed') continue;
-    for (const sp of o.waiting_on ?? []) {
-      if (!waiting.has(sp)) waiting.set(sp, []);
-      if (o.status === 'waiting') waiting.get(sp).push(o.id);
+    if (o.status === 'waiting' || o.status === 'proposed') {
+      for (const sp of o.waiting_on ?? []) {
+        if (!waiting.has(sp)) waiting.set(sp, []);
+        if (o.status === 'waiting' && !waiting.get(sp).includes(o.id)) waiting.get(sp).push(o.id);
+      }
+    }
+    if (!['done', 'cancelled', 'external'].includes(o.status)) {
+      for (const sp of o.merge_waiting_on ?? []) {
+        if (!waiting.has(sp)) waiting.set(sp, []);
+        if (!waiting.get(sp).includes(o.id)) waiting.get(sp).push(o.id);
+      }
     }
   }
   const ids = new Set([...Object.keys(queue.question ?? {}), ...waiting.keys()]);
@@ -589,23 +596,28 @@ function questionRegistered(queue, sp) {
  * { tasks, question }). Waits that were already there are not refused (they show as loose waits instead).
  * @returns {string[]}
  */
-function waitingOnError(o, queue, { earlier = [] } = {}) {
-  const list = o?.waiting_on;
-  if (list == null || !Array.isArray(list)) return [];
-  const from = new Set(earlier ?? []);
+function waitingOnError(o, queue, { earlier = [], earlierMerge = [] } = {}) {
   const error = [];
-  for (const sp of list) {
-    if (from.has(sp)) continue;
-    if (typeof sp !== 'string' || !QUESTION_ID_PATTERN.test(sp))
-      error.push(
-        `waiting_on ${JSON.stringify(sp)} is not a question id (letters, digits, ".", "_", "-", at most 40 characters, ` +
-          'no whitespace). Register the question with an id and text, and wait on the id',
-      );
-    else if (!questionRegistered(queue, sp))
-      error.push(
-        `waiting_on ${sp} is not registered with text and type: add it under "question" in the add file, or first ` +
-          `ravenseat question ${sp} --text "…" --type <${QUESTION_TYPES.join('|')}>`,
-      );
+  for (const [field, prev] of [
+    ['waiting_on', earlier],
+    ['merge_waiting_on', earlierMerge],
+  ]) {
+    const list = o?.[field];
+    if (list == null || !Array.isArray(list)) continue;
+    const from = new Set(prev ?? []);
+    for (const sp of list) {
+      if (from.has(sp)) continue;
+      if (typeof sp !== 'string' || !QUESTION_ID_PATTERN.test(sp))
+        error.push(
+          `${field} ${JSON.stringify(sp)} is not a question id (letters, digits, ".", "_", "-", at most 40 characters, ` +
+            'no whitespace). Register the question with an id and text, and wait on the id',
+        );
+      else if (!questionRegistered(queue, sp))
+        error.push(
+          `${field} ${sp} is not registered with text and type: add it under "question" in the add file, or first ` +
+            `ravenseat question ${sp} --text "…" --type <${QUESTION_TYPES.join('|')}>`,
+        );
+    }
   }
   return error;
 }
@@ -621,8 +633,12 @@ function resolveWaits(queue) {
   const resolved = new Set(queue?.resolved ?? []);
   const out = [];
   for (const o of queue?.tasks ?? []) {
-    if (o.status !== 'waiting' && o.status !== 'proposed') continue;
-    for (const sp of Array.isArray(o.waiting_on) ? o.waiting_on : []) {
+    const lists = [];
+    if (o.status === 'waiting' || o.status === 'proposed') lists.push(...(Array.isArray(o.waiting_on) ? o.waiting_on : []));
+    if (!['done', 'cancelled', 'external'].includes(o.status)) {
+      lists.push(...(Array.isArray(o.merge_waiting_on) ? o.merge_waiting_on : []));
+    }
+    for (const sp of [...new Set(lists)]) {
       if (resolved.has(sp)) continue;
       let reason = null;
       if (Object.hasOwn(queue.resolutions ?? {}, sp)) reason = 'resolved-blocks';
@@ -676,7 +692,7 @@ function ownerAnswerBonus(queue, ids, answer, now = new Date().toISOString()) {
   for (const sp of [...new Set(ids ?? [])]) {
     for (const o of queue?.tasks ?? []) {
       if (['done', 'cancelled', 'external'].includes(o.status)) continue;
-      if (!(o.waiting_on ?? []).includes(sp)) continue;
+      if (!(o.waiting_on ?? []).includes(sp) && !(o.merge_waiting_on ?? []).includes(sp)) continue;
       const fromFor = (Array.isArray(o.bonus) ? o.bonus : []).some(
         (t) =>
           typeof t?.text === 'string' &&

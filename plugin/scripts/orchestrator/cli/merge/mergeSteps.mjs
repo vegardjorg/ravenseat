@@ -21,6 +21,7 @@ import { pathToFileURL } from 'node:url';
 
 import { a, BASE, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, HERE, L, MAIN_TREE, MIGR, read, require, TK } from '../context.mjs';
 import { logTime, reviewerFindingsLines } from '../tracks.mjs';
+import { logEvent } from '../events.mjs';
 import {
   BASE_SETUP, BH, flakyRecheck, gateRowsNow, HEALTH_FILE, recordVerdict, redLines, runCheckNow, treeOf, unverifiedLine, writeReport,
 } from '../baseHealth.mjs';
@@ -30,6 +31,7 @@ import { containsCommit, interruptedBy, ML } from './lock.mjs';
 const GB = require('./lib/gitSurfaceBaseline.js');
 const WI = require('./lib/wiringItems.js');
 const RI = require('./lib/reviewItems.js');
+const MH = require('./lib/mergeHooks.js');
 
 /** The plan, the state and the steps of `ravenseat merge`, after mergeChecks (everything it found is passed in). */
 export async function mergeSteps({
@@ -59,10 +61,14 @@ export async function mergeSteps({
     migrations: MIGR,
     baseGate: BASE_SETUP.enabled && !BASE_SETUP.sameAsQuick,
     keepReview,
+    mergeHooks: {
+      preGate: MH.hasHook(CONFIG, 'preGate'),
+      postGate: MH.hasHook(CONFIG, 'postGate'),
+    },
   });
   // The steps this call runs: all of them, or (resume) the ones after the merge that the state does not list as done.
   // A task already done (set by hand, or the done step ran) never gets `done` again.
-  const doneBefore = resume ? [...(state0?.steps_done ?? []), 'merge', ...(o.status === 'done' ? ['done'] : [])] : [];
+  const doneBefore = resume ? [...(state0?.steps_done ?? []), 'pre-gate', 'merge', ...(o.status === 'done' ? ['done'] : [])] : [];
   const plan = resume ? { ...fullPlan, step: ML.remainingSteps(fullPlan.step, doneBefore) } : fullPlan;
   // The merge state (lib/mergeLock.js): written as each step starts and when the flow ends, so an interruption at any
   // point leaves a record of the steps that ran. A completed flow removes it.
@@ -314,6 +320,37 @@ export async function mergeSteps({
       const r = baseGateStep();
       writeLog(`===== base-gate (exit ${r.code}) =====\n${r.out}`);
       return r;
+    }
+    if (x.step === 'pre-gate' || x.step === 'post-gate') {
+      const hookStep = MH.STEP_TO_HOOK[x.step];
+      // A hold the owner has answered lets this step pass on the next run (never ask the same hook again in a loop).
+      const holdId = MH.holdQuestionId(id, hookStep);
+      if ((read().resolved ?? []).includes(holdId)) {
+        const out = `skipped: the owner resolved ${holdId}`;
+        logEvent(MH.mergeHookRow({ step: hookStep, task: id, tip: trackTip, outcome: 'resolved', code: 0, note: null }));
+        writeLog(`===== ${x.step} (${out}) =====`);
+        return { code: 0, out, stdout: out };
+      }
+      const payload = MH.buildHookPayload({
+        step: hookStep,
+        task: o,
+        branch,
+        baseBranch: BASE,
+        trackTip,
+        mergeCommit: mstate.merge_commit ?? mergeCommit ?? git(['rev-parse', '-q', '--verify', 'HEAD']),
+        changedFiles: name == null ? [] : name.split(/\r?\n/).filter(Boolean),
+        gateOk: x.step === 'post-gate' ? true : null,
+        root: GIT_ROOT,
+      });
+      const r = injected
+        ? injected({ ...x, cmd: hookStep, args: [], payload })
+        : MH.runMergeHook(hookStep, payload, CONFIG, { root: GIT_ROOT });
+      if (r && interruptedBy({ signal: r.signal ?? null, status: r.code }))
+        stepInterrupted(interruptedBy({ signal: r.signal ?? null, status: r.code }));
+      const outcome = r.outcome ?? (r.code === 0 ? 'pass' : r.code === 2 ? 'hold' : 'fail');
+      logEvent(MH.mergeHookRow({ step: hookStep, task: id, tip: payload.sha, outcome, code: r.code ?? 1, note: outcome === 'hold' ? MH.holdQuestionText(r.stdout ?? r.out, { step: hookStep, taskId: id }) : null }));
+      writeLog(`===== ${x.step} (${outcome}, exit ${r.code}) =====\n${r.out ?? ''}`);
+      return { code: r.code ?? 1, out: r.out ?? '', stdout: r.stdout ?? r.out ?? '' };
     }
     if (x.step === 'gates' && BASE_SETUP.enabled && BASE_SETUP.sameAsQuick && mergeCommit) {
       const sk = skipNow();

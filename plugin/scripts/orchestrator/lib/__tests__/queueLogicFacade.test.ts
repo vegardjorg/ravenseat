@@ -45,7 +45,7 @@ const EXPORTS = [
   'focusWithoutDone', 'groups', 'hasLabel', 'hasMigr', 'hasOrchestratorTrailer', 'heldBackLines', 'highestBlockNr', 'inBatchQueue',
   'inNightWindow', 'infoField', 'infoValueText', 'infoView', 'isAgentSource', 'isBatched', 'isCloud', 'isExternalRow',
   'isOldPick', 'isRecommendedChoice', 'lastAnswer', 'lastUndoable', 'limitText', 'loadGuard', 'loadSlotsFor', 'loadWaitText', 'lockUpCount', 'logChange',
-  'longestPrefix', 'markLogged', 'mentionedIds', 'mentionsTask', 'mergePlan', 'migrBlockText', 'migrFiles',
+  'longestPrefix', 'markLogged', 'mentionedIds', 'mentionsTask', 'mergePlan', 'mergeWaitingOn', 'migrBlockText', 'migrFiles',
   'migrSetup', 'migrTens', 'minFreeMemoryFor', 'missingProject', 'modelFor', 'modelPart', 'moveBlockInText',
   'newCursor', 'newRegister', 'nextMigrGuard', 'nightGuard', 'openBlock', 'openBlockOf', 'openQuestion',
   'orchestratorStatus', 'ownStep', 'ownerAnswerBonus', 'ownerQuestionSection', 'packageFiles', 'park', 'parkedNow', 'parkedValue',

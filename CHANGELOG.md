@@ -6,14 +6,24 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
-- **Opt-in automatic cloud dispatch (`cloud.send: "auto"` + `cloud.sendClasses`, off by default): when enabled with `--i-understand --by owner` alongside `cloud.start: "routine"`, `ravenseat fill` automatically dispatches suitable tasks up to `cloud.maxSessions` before filling local slots (`--local-only` skips it for one fill); clean refusals cancel the cloud reservation and fall back locally, while unclear HTTP responses never retry or fall back locally (GitHub #8).**
+- `ravenseat run --once`: one unattended tick (receive, optional `--auto-merge`, fill) with a tick lock and exit codes 0, 3, 14 and 1 for an outside scheduler (SEAM-5).
+- `tracks.launch`: start tracks through an argv-only command, with rollback to waiting when the launch fails; `--auto-merge` is refused while it is on (SEAM-5).
+- `merge.hooks` (`preGate`, `postGate`, `postPush`): argv-only commands at named merge steps; exit 2 holds the merge with one owner question, and push-check is BLOCKED while a hold is open (SEAM-4).
+- `merge_waiting_on`: a task can build and be reviewed, and its merge waits on named owner questions (SEAM-2).
+- Per-task `model` and `effort`, with `models.byClass` and `models.effortByClass` defaults (SEAM-1).
+- Time-log rows carry `schema_v: 1`, documented in `docs/events.md` (SEAM-3).
+- `cloud.send: "auto"` (off by default, a weakened guard): fill can send cloud-suitable K and U tasks to a cloud session, and falls back to local only on a clean refusal (GitHub #8).
+- `ravenseat cloud collect <id> --force` collects a pushed cloud branch that has no CLOUD-DONE marker (GitHub #9).
+
+### Changed
+- The test suite runs faster: shared git repository templates, guard cases in-process, and the slowest file split in three (TSP-2, TSP-3, TSP-5).
 
 ### Fixed
-- **`hook-usage-limit.mjs` ignores `StopFailure` events from sessions that do not match the queue's active orchestrator session, so a standalone `claude -p` on another profile never pauses the queue (GitHub #5 comment #5).**
-- **False "Waits on your approval" cards no longer appear on finished agents or when the main session itself is prompting: `approvalWait` ignores subagent transcripts untouched for more than 2 minutes, clears stale open tool calls on later text turns / `turn_duration` / `SubagentHandback`, skips subagent scanning when the main transcript has a fresh pending tool call, preserves original wait timestamps on merge, and hides agents already marked `done` in `times.jsonl` unless resumed afterward (GitHub #6 comment #1).**
-- **Cloud routines and finish markers handle two-message routine delivery and Conventional Commit hooks: `ROUTINE_PROMPT` tells the routine to wait quietly when the payload arrives in a second message, `cloudMarker` accepts Conventional Commit prefixes (`chore: CLOUD-DONE <id>`) as well as body lines, `cloud check` steers pushed-without-marker branches to `cloud collect <id> --force` / `cloud done`, and `cloud collect <id> --force` collects a named pushed branch without a finish marker (GitHub #9).**
-- **"Refused or failing tools" cards no longer fire on normal red-gate fix loops: `hook-tool-trouble.mjs` records each failure's 12-hex normalized signature, edit count and gate flag (never raw error text or command strings), and `toolTrouble.troubleTasks` only raises a failure card when the same signature repeats 3 times without edits in between or 4 times across edit rounds (GitHub #10).**
-- **`ravenseat doctor` warns when `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` is placed in `.claude/settings.json` or `.claude/settings.local.json` while Code Mode is off, explaining that Claude Code ignores project settings for this variable (GitHub #7).**
+- A usage limit hit by a standalone `claude -p` session on another profile no longer pauses the queue (GitHub #5).
+- No more "Waits on your approval" cards for finished agents or when the main session itself is prompting (GitHub #6).
+- Cloud routines handle two-message delivery and Conventional Commit prefixes on the CLOUD-DONE marker (GitHub #9).
+- A normal red-gate fix loop no longer raises a "Refused or failing tools" card (GitHub #10).
+- `ravenseat doctor` warns when `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` sits in the project settings while Code Mode is off (GitHub #7).
 
 ## 0.22.2 (2026-12-08)
 

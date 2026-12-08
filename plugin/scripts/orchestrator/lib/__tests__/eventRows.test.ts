@@ -24,6 +24,7 @@ describe('flow and load rows', () => {
 
   it('the builders keep only the fields the views need', () => {
     expect(ER.fixRoundRow({ time: 0, task: 'A', reason: 'fix', round: 2 })).toEqual({
+      schema_v: 1,
       time: '1970-01-01T00:00:00.000Z',
       event: 'fixRound',
       task: 'A',

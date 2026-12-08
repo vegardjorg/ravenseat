@@ -1,0 +1,90 @@
+// =============================================================
+// trackLauncher.test.ts: tracks.launch seam (HL-0 & SEAM-5: argv-only, RAVENSEAT_LAUNCH_FILE, env allowlist, cloud mode, liveness).
+// =============================================================
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+const TL = require('../trackLauncher.js');
+const AT = require('../logic/attempt.js');
+const CL = require('../clients/index.js');
+/* eslint-enable @typescript-eslint/no-require-imports */
+
+const temps: string[] = [];
+afterAll(() => {
+  for (const d of temps) {
+    try {
+      fs.rmSync(d, { recursive: true, force: true });
+    } catch {
+      /* best effort */
+    }
+  }
+});
+
+const mkTemp = () => {
+  const d = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-launcher-')));
+  temps.push(d);
+  return d;
+};
+
+describe('lib/trackLauncher.js (SEAM-5)', () => {
+  it('validates argv-only config and rejects shell strings', () => {
+    expect(TL.setupProblems({ launch: 'node launch.mjs' })).toEqual([expect.stringContaining('argv list')]);
+    expect(TL.setupProblems({ launch: ['node', 'launch.mjs'], launchTimeoutSec: 60, launchRoles: ['track', 'reviewer'] })).toEqual([]);
+    expect(TL.setupProblems({ launchRoles: ['invalid'] })).toEqual([expect.stringContaining('tracks.launchRoles')]);
+    expect(TL.isEnabled({ tracks: { launch: ['node', 'x.mjs'], launchRoles: ['track', 'reviewer'] } }, 'reviewer')).toBe(true);
+    expect(TL.isEnabled({ tracks: { launch: ['node', 'x.mjs'] } }, 'reviewer')).toBe(false);
+  });
+
+  it('writes RAVENSEAT_LAUNCH_FILE, passes opt-in launchEnvPass, and strips secrets/internal vars', () => {
+    const dir = mkTemp();
+    const script =
+      "const fs=require('fs');const f=process.env.RAVENSEAT_LAUNCH_FILE;const d=JSON.parse(fs.readFileSync(f,'utf8'));" +
+      "console.log(JSON.stringify({pid:12345,sessionId:'sess-1',sessionUrl:'https://example.invalid/s/1',note:d.schema+'|'+process.env.RAVENSEAT_LAUNCH_MODE+'|'+(process.env.MY_PROVIDER_KEY??'none')+'|'+(process.env.RAVENSEAT_CLOUD_TOKEN??'clean')+'|'+(process.env.RAVENSEAT_TRACK??'clean')}));";
+    const cfg = {
+      tracks: {
+        launch: [process.execPath, '-e', script],
+        launchTimeoutSec: 15,
+        launchEnvPass: ['MY_PROVIDER_KEY', 'RAVENSEAT_CLOUD_TOKEN', 'QUEUE_FOLDER'],
+      },
+    };
+    const payload = TL.buildLaunchPayload(
+      { task_id: 'T1', track_id: 'T1', class: 'K', model: 'gpt-5', effort: 'high', branch: 'queue/T1', prompt_file: path.join(dir, 'prompt-T1.md') },
+      { root: dir, scratchpad: dir, worktree: dir, mode: 'cloud', role: 'track' },
+    );
+    const res = CL.launchThroughClient(payload, cfg, {
+      root: dir,
+      launchDir: dir,
+      envFrom: { ...process.env, MY_PROVIDER_KEY: 'allowed-key', RAVENSEAT_CLOUD_TOKEN: 'must-strip', RAVENSEAT_TRACK: 'must-strip', QUEUE_FOLDER: 'must-strip' },
+    });
+    expect(res.ok, res.error ?? '').toBe(true);
+    expect(res.pid).toBe(12345);
+    expect(res.sessionId).toBe('sess-1');
+    expect(res.sessionUrl).toBe('https://example.invalid/s/1');
+    expect(res.note).toBe('ravenseat.launch.v1|cloud|allowed-key|clean|clean');
+    expect(fs.existsSync(res.launchFile)).toBe(true);
+  });
+
+  it('kills a timed-out launcher and reports failure cleanly so caller can roll back', () => {
+    const dir = mkTemp();
+    const cfg = { tracks: { launch: [process.execPath, '-e', 'setTimeout(() => {}, 60000);'], launchTimeoutSec: 1 } };
+    const payload = TL.buildLaunchPayload({ task_id: 'T2', class: 'K' }, { root: dir, scratchpad: dir });
+    const res = TL.launchTrack(payload, cfg, { root: dir, launchDir: dir });
+    expect(res.ok).toBe(false);
+    expect(res.timedOut).toBe(true);
+    expect(res.code).toBe(124);
+  }, 15_000);
+
+  it('markLaunched & markLaunchFailed manage attempt state and launchedLiveness detects dead processes', () => {
+    const reserved = [{ id: 'a1', state: 'reserved', round: 0, reserved: '2026-12-08T10:00:00.000Z' }];
+    const running = AT.markLaunched(reserved, { attemptId: 'a1', now: '2026-12-08T10:01:00.000Z', pid: 999999, sessionId: 'ext-1', mode: 'local', role: 'track' });
+    expect(running[0]).toMatchObject({ state: 'running', session_id: 'ext-1', launched: { pid: 999999, mode: 'local', role: 'track' } });
+    expect(TL.launchedLiveness(running[0], { isAlive: () => false }).state).toBe('dead');
+    expect(TL.launchedLiveness(running[0], { isAlive: () => true }).state).toBe('alive');
+
+    const failed = AT.markLaunchFailed(reserved, { attemptId: 'a1', now: '2026-12-08T10:01:00.000Z' });
+    expect(failed[0]).toMatchObject({ state: 'ended', outcome: 'launch-failed' });
+  });
+});

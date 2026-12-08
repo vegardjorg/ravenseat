@@ -34,6 +34,7 @@
 // =============================================================
 
 import { createRequire } from 'node:module';
+import fs from 'node:fs';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
@@ -132,7 +133,13 @@ const health = BH.verdict(BH.readState(path.join(dataFolder(), 'base-health.json
 // DP-5: or a green CI run on exactly the tip (push.ciProof, off by default): one gh call, never a wait.
 const PROOF = GE.pushProof({ folder: dataFolder(), sha: toSha, cfg: K, git, gh: await ciGh() });
 const fullGate = PROOF.verdict;
-const blocked = PB.blockedTexts({ external: plan.externalOnes.length, behind: back, from: FROM, to: TO, mode: SETUP.mode });
+let mergeHolds = [];
+try {
+  mergeHolds = PB.openMergeHolds(JSON.parse(fs.readFileSync(path.join(dataFolder(), 'queue.json'), 'utf8')));
+} catch {
+  mergeHolds = []; // no queue: nothing held
+}
+const blocked = PB.blockedTexts({ external: plan.externalOnes.length, behind: back, from: FROM, to: TO, mode: SETUP.mode, mergeHolds });
 // dp1 r1 #9: when only the delta run is missing, BLOCKED names `gates --delta` (PROOF.deltaBase).
 // rf1: a red full run's failing test files go into the hint, with the narrow next step.
 const verdict = PB.batchVerdict({ batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null, failing: PROOF.failing ?? null });

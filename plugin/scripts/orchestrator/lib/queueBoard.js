@@ -407,6 +407,9 @@ function buildBoard(
         sp,
         resolved: (queue.resolved ?? []).includes(sp),
       })),
+      ...(Array.isArray(o.merge_waiting_on) && o.merge_waiting_on.length
+        ? { merge_waiting_on: o.merge_waiting_on.map((sp) => ({ sp, resolved: (queue.resolved ?? []).includes(sp) })) }
+        : {}),
       owned_files: o.owned_files ?? [],
       owner_db: o.owner_db ?? [],
       // The finish line (lib/doneCheck.js), read-only in the detail panel; only when set, so other cards do not grow.
@@ -721,11 +724,19 @@ function inbox(
     return hidden.get(sp);
   };
   for (const o of tasks) {
-    if (o.status !== 'waiting') continue;
-    for (const sp of o.waiting_on ?? []) {
-      if (resolved.has(sp) || isHidden(sp)) continue;
-      if (!direct.has(sp)) direct.set(sp, new Set());
-      direct.get(sp).add(o.id);
+    if (o.status === 'waiting') {
+      for (const sp of o.waiting_on ?? []) {
+        if (resolved.has(sp) || isHidden(sp)) continue;
+        if (!direct.has(sp)) direct.set(sp, new Set());
+        direct.get(sp).add(o.id);
+      }
+    }
+    if (!['done', 'cancelled', 'external'].includes(o.status)) {
+      for (const sp of o.merge_waiting_on ?? []) {
+        if (resolved.has(sp) || isHidden(sp)) continue;
+        if (!direct.has(sp)) direct.set(sp, new Set());
+        direct.get(sp).add(o.id);
+      }
     }
   }
   for (const sp of Object.keys(queue.question ?? {}))
