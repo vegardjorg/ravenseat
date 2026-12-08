@@ -1353,6 +1353,8 @@ rewrites on a restart) are left out, and a change names the fields that changed 
 (changed: market.source)`), never their values. Transcripts and the plugin cache are left out: they change all the time. `"claudeFingerprint": false`
 turns it off.
 
+See [Claude Code: where Ravenseat finds Claude's folder](clients.md#claude-code-where-ravenseat-finds-claudes-folder) for RAVENSEAT_CLAUDE_DIR, CLAUDE_CONFIG_DIR and QUEUE_TRANSCRIPTS.
+
 ## Configuration
 
 Project-specific values live in `queue.config.json` at the project root (see `queue.config.example.json`): base branch,

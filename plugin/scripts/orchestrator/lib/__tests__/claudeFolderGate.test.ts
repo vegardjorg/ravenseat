@@ -31,7 +31,7 @@ const HOME_CLAUDE = new RegExp(
 );
 
 /** Files another task owns now (EFF-0b, 2026-12-07); the wiring is in the CCD-1 report as WIRE lines. */
-const PENDING: string[] = ['plugin/scripts/orchestrator/cli/cost.mjs', 'plugin/scripts/orchestrator/queue-board/data/statistics.mjs'];
+const PENDING: string[] = [];
 
 const SKIP_DIRS = new Set(['node_modules', '__tests__', '.git', 'fixtures', 'coverage']);
 

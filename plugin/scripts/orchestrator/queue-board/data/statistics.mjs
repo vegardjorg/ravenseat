@@ -17,7 +17,6 @@
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 
@@ -172,7 +171,7 @@ export function statisticsData(ctx) {
   const COMPACT_FILES = [
     ['.claude/settings.local.json', path.join(ROOT, '.claude', 'settings.local.json')],
     ['.claude/settings.json', path.join(ROOT, '.claude', 'settings.json')],
-    ['~/.claude/settings.json', path.join(os.homedir(), '.claude', 'settings.json')],
+    ['~/.claude/settings.json', path.join(require('../../lib/clients/claude/folder.js').claudeDir(), 'settings.json')],
   ];
   // Read once at start, in the real data folder (as before the split).
   const FINDINGS_FILE = path.join(REAL.FOLDER, 'findings.jsonl');
