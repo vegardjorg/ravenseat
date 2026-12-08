@@ -475,3 +475,77 @@ describe('C3: REPL calls (Code Mode) in the Turns and tools block', () => {
     expect(lines[0]).not.toMatch(/[–—]/);
   });
 });
+
+// ---- TOK-1 (owner 05.12): the context each agent type starts with, so later token ideas have a measuring point ----
+// The first model turn of each transcript (the first turn with usage in the one reader's detail): its context (input +
+// cache read + cache written). Per group: the agents counted, median and max; a first turn without usable usage is
+// skipped and counted as skipped. Display only.
+describe('TOK-1: first-turn context per agent type', () => {
+  /** A short agent transcript whose first turn starts with `k` thousand tokens of context, then a larger second turn. */
+  const agent = (id: string, k: number, start = 0) =>
+    [
+      prompt(start, 'Your mission is in the prompt file.'),
+      ...turn(`${id}-1`, start + 1, [read(`${id}-u1`, `${ROOT}/a.js`)], {
+        input_tokens: 3,
+        output_tokens: 50,
+        cache_read_input_tokens: k * 1000 - 1003,
+        cache_creation_input_tokens: 1000,
+      }),
+      results(start + 2, [[`${id}-u1`, 'x']]),
+      ...turn(`${id}-2`, start + 3, [text('Done.')], LARGE),
+    ].join('\n') + '\n';
+  /** An agent whose first assistant turn carries a usage without any input figures. */
+  const noInput = (id: string) =>
+    [prompt(0, 'go'), ...turn(`${id}-1`, 1, [text('x')], { output_tokens: 5 }), ...turn(`${id}-2`, 3, [text('y')], SMALL)].join('\n') + '\n';
+  /** An agent transcript without any usage (the assistant lines carry none). */
+  const noUsage = () =>
+    [
+      prompt(0, 'go'),
+      JSON.stringify({ type: 'assistant', timestamp: ts(1), cwd: ROOT, message: { id: 'n1', role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'x' }] } }),
+    ].join('\n') + '\n';
+
+  it('one transcript: the first turn context, not a later one', () => {
+    const s = summaryOf(agent('a', 40));
+    expect(s.first_turn).toEqual({ agents: 1, median: 40_000, max: 40_000, skipped: 0 });
+  });
+
+  it('two agent types give the right median and max first-turn input, with the count of agents', () => {
+    const rep = TT.turnsAndTools({
+      transcripts: [
+        { group: 'track', session: null, main: false, detail: detailOf(agent('t1', 10)) },
+        { group: 'track', session: null, main: false, detail: detailOf(agent('t2', 30)) },
+        { group: 'track', session: null, main: false, detail: detailOf(agent('t3', 20)) },
+        { group: 'reviewer', session: null, main: false, detail: detailOf(agent('r1', 60)) },
+        { group: 'reviewer', session: null, main: false, detail: detailOf(agent('r2', 40)) },
+      ],
+      roots: [ROOT],
+    });
+    const by = (g: string) => rep.groups.find((x: { group: string }) => x.group === g).first_turn;
+    expect(by('track')).toEqual({ agents: 3, median: 20_000, max: 30_000, skipped: 0 });
+    expect(by('reviewer')).toEqual({ agents: 2, median: 50_000, max: 60_000, skipped: 0 });
+    const lines = TT.turnsToolsLines(rep, 'x').join('\n');
+    expect(lines).toMatch(/first turn context median 20k, max 30k over 3 agent\(s\)/);
+    expect(lines).toMatch(/first turn context median 50k, max 60k over 2 agent\(s\)/);
+    expect(lines).not.toMatch(/[–—]/);
+  });
+
+  it('a first turn without usage is skipped and counted as skipped, never as 0', () => {
+    const rep = TT.turnsAndTools({
+      transcripts: [
+        { group: 'track', session: null, main: false, detail: detailOf(agent('t1', 10)) },
+        { group: 'track', session: null, main: false, detail: detailOf(noInput('t2')) },
+        { group: 'track', session: null, main: false, detail: detailOf(noUsage()) },
+      ],
+      roots: [ROOT],
+    });
+    expect(rep.groups[0].first_turn).toEqual({ agents: 1, median: 10_000, max: 10_000, skipped: 2 });
+    expect(TT.turnsToolsLines(rep, 'x').join('\n')).toMatch(/over 1 agent\(s\), 2 skipped without usage/);
+  });
+
+  it('a transcript whose first turn is before the window does not count (the agent started earlier)', () => {
+    const d = detailOf(agent('a', 40));
+    const s = TT.summarize(TT.transcriptStats(d, { from: T0 + 2_000, thresholdTokens: 200_000 }));
+    expect(s.turns).toBe(1);
+    expect(s.first_turn).toEqual({ agents: 0, median: null, max: null, skipped: 0 });
+  });
+});

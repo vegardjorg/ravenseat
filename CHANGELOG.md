@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **Turns and tools in `ravenseat cost` shows the context each agent type starts with: the first turn's input (input + cache read + cache write) per group, median and max over the agents, with the count and the transcripts skipped without usage; display only (TOK-1).**
 - **A LOAD line (and a red gate run's LOAD line) names the top 5 processes by memory now, with name, MB and pid (`tasklist` or `ps`; no list when the call fails); it stops and closes nothing; `loadGuard.topProcesses` (on) (FEEDBACK #67).**
 - **push-check prints one `Next:` line: BLOCKED only by a missing full gate names `ravenseat gates --full` (or `--delta`; it pushes nothing), then push-check again, and NOT YET says the owner's word "push" overrides the batch size, the gate proof still applying; `push.nextStep` (on) (FEEDBACK #68).**
 - **A red `ravenseat gates --full` run (also in the main checkout) reruns only its failing test files once on the same commit, never the whole suite: green then is flaky-green with the files named (FLAKY lines, push-check's FLAKY line, a finding per file) and accepted by the push proof; red again names every red file and the command for only them; unknown files, a time-out, a dirty tree or more than `gates.flakyRerunMaxFiles` (10) keep the full red with one line why; `gates.flakyRerunFiles` (on) (rf1).**
