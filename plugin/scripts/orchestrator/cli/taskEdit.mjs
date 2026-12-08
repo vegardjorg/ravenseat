@@ -412,7 +412,9 @@ export function cmdEdit() {
     if (o.batched === false) delete o.batched;
     // null removes the done command, the criteria and the task's own fix-round cap (the config cap applies again).
     // And null (--risk-first "") removes the riskiest assumption, null (--no-criteria-reason "") the PS-7 reason.
-    for (const k of ['done_when', 'acceptance', 'max_fix_rounds', 'risk_first', 'no_criteria_reason']) if (k in field && field[k] == null) delete o[k];
+    for (const k of ['done_when', 'acceptance', 'max_fix_rounds', 'risk_first', 'no_criteria_reason', 'model', 'effort'])
+      if (k in field && field[k] == null) delete o[k];
+    if ('model' in field || 'effort' in field) require('./lib/modelRouting.js').normalizeModelAndEffort(o);
     // `sources` is replaced as a whole; null or [] removes it (the task then reads its plan entry's sources again).
     if ('sources' in field && !(Array.isArray(field.sources) && field.sources.length)) delete o.sources;
     // An empty description (null, "" or blank, made null above) removes the field, so the queue file looks as before.

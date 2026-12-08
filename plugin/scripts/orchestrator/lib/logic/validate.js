@@ -50,6 +50,9 @@ function validate(o, existing = [], register) {
   error.push(...require('../issueLink.js').issueErrors(o.issue));
   // `client` (alias `runner`, CX-0a): an adapter id from lib/clients/index.js; an unknown one is refused with the list.
   error.push(...require('../taskFields.js').clientErrors(o));
+  // `model` and `effort` (SEAM-1: provider-agnostic per-task routing, lib/modelRouting.js).
+  const MR = require('../modelRouting.js');
+  error.push(...MR.modelErrors(o), ...MR.effortErrors(o));
   const emptyRegister = !register || Object.keys(register).length === 0;
   error.push(...validateNewField(o, register, { stringProject: !emptyRegister }));
   return error;

@@ -92,12 +92,13 @@ function sameTurnBlock(agents) {
   if (!agents?.length) return [];
   const ref = (x) => (x.bare ? x.subagent_type : require('../../projectRoot.js').agentRef(x.subagent_type));
   const part = (x) => ('model' in x ? (x.model ? ` · model=${x.model}` : '') : modelPart(x.subagent_type));
+  const effortPart = (x) => (x.effort ? ` · effort=${x.effort}` : '');
   return [
     SAME_TURN,
     ...agents.map((x) =>
       x.message
-        ? `  subagent_type=${ref(x)}${part(x)} · message: ${x.message}`
-        : `  subagent_type=${ref(x)}${part(x)} · message: the content of ${x.prompt}`,
+        ? `  subagent_type=${ref(x)}${part(x)}${effortPart(x)} · message: ${x.message}`
+        : `  subagent_type=${ref(x)}${part(x)}${effortPart(x)} · message: the content of ${x.prompt}`,
     ),
   ];
 }

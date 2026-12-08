@@ -59,6 +59,8 @@ const AT = require('./lib/logic/attempt.js');
 const CONTROLS = require('./lib/controls.js');
 // The checks before a task starts (PS-1..3): the estimate of a D/D+ without a size is marked as a guess.
 const SC = require('./lib/startChecks.js');
+// SEAM-1: provider-agnostic per-task and per-class model and effort routing (lib/modelRouting.js).
+const MR = require('./lib/modelRouting.js');
 
 /**
  * READS WARNING lines for a started task in reads.mode "warn" (lib/logic/conflicts.js): the read files an active task
@@ -569,11 +571,15 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
   // subagent_type, model and the agent message) is derived from it by the task's adapter (lib/clients/).
   const descriptors = selected.map((v) => {
     const o = queue.tasks.find((x) => x.id === v.id);
+    const route = MR.resolveTaskRouting(o, CONFIG.models);
     return MD.missionDescriptor(o, {
       client: adapterFor(o).id,
       promptFile: path.join(scratch, `prompt-${o.id}.md`),
       baseSha: head,
       attemptId: AT.current(o)?.id,
+      model: route.model,
+      effort: route.effort,
+      explicitEffort: route.explicitEffort,
       isNew: v.new,
       warning: withWarning.includes(o.id),
     });
@@ -693,6 +699,7 @@ export function cmdPick() {
   // process is started. Friction: none, the steps were printed before too; the command is one more line.
   const other = L.clientWait(o) ? adapterFor(o) : null;
   const scratchNow = scratchpadFor();
+  const pickRoute = MR.resolveTaskRouting(o, CONFIG.models);
   const runLine = other
     ? other.startLine(
         MD.missionDescriptor(o, {
@@ -700,6 +707,9 @@ export function cmdPick() {
           worktree: wt,
           promptFile: scratchNow ? path.join(scratchNow, `prompt-${id}.md`) : `<scratch>/prompt-${id}.md`,
           baseSha: o.head_start ?? null,
+          model: pickRoute.model,
+          effort: pickRoute.effort,
+          explicitEffort: pickRoute.explicitEffort,
         }),
       )
     : null;
@@ -1157,7 +1167,18 @@ export function cmdResume() {
       `${adjusted.swapped ? '' : '  WARNING: could not find the setup line to add --continue to; check the prompt'}`,
   );
   // The agent line from the round's descriptor (track id <id>-r<N>, the round prompt), in the task's client format.
-  const d = MD.missionDescriptor(o, { client: adapterFor(o).id, trackId, branch, promptFile: prompt, baseSha: head, attemptId: attempt.id });
+  const resumeRoute = MR.resolveTaskRouting(o, CONFIG.models);
+  const d = MD.missionDescriptor(o, {
+    client: adapterFor(o).id,
+    trackId,
+    branch,
+    promptFile: prompt,
+    baseSha: head,
+    attemptId: attempt.id,
+    model: resumeRoute.model,
+    effort: resumeRoute.effort,
+    explicitEffort: resumeRoute.explicitEffort,
+  });
   console.log(CL.clientFor(d.client).resumeLine(d));
   // If the branch is still checked out in a worktree, prepare-track --continue refuses: the old agent must be done.
   if (holder) {
