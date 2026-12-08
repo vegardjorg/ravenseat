@@ -19,7 +19,7 @@
 // the runner is killed (no tree), and on POSIX also its process group, as a crashed merge's tree would be.
 // =============================================================
 import { describe, it, expect } from 'vitest';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { expectUserThingsIntact, snapshot, userMess } from './lab';
@@ -79,6 +79,10 @@ describe('RT-15: a test that hangs never holds my merge forever', () => {
     const p = project({ gates: [gate], config: BUDGET });
     p.cloudDelivers('A');
     expect(p.run('cloud', 'collect').out).toMatch(/Gates GREEN/);
+    // MRG-R1: a branch that holds the base tip reuses receive's green run and never starts the gates. The base moves on
+    // here, so the gates after the merge must run, and they hang.
+    const moved = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '--allow-empty', '-m', 'base moves on'], { cwd: p.repo, encoding: 'utf8' });
+    expect(moved.status, moved.stderr).toBe(0);
     userMess(p.repo);
     const before = snapshot(p.repo, p.folder);
 
