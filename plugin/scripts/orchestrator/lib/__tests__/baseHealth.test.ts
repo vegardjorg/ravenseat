@@ -34,6 +34,11 @@ const BH = require('../baseHealth.js') as {
   fixTask: (x: object) => Record<string, unknown>;
   excerpt: (tail: string[], max?: number) => string[];
   healthLine: (x: object) => string | null;
+  timeoutOnly: (x: { entry?: object | null; log?: string | null }) => { only: boolean; budgetSec: number | null; reason: string; commands: string[] };
+  repeatedTimeout: (x: { commands: string[]; previous: object | null }) => string | null;
+  previousEntry: (entries: object[], entry: object, same: (e: never) => boolean) => object | null;
+  runTimeoutOnly: (run: object | null) => boolean;
+  failedTestSeen: (lines: string[]) => boolean;
 };
 
 const temporary: string[] = [];
@@ -229,6 +234,106 @@ describe('the lines', () => {
     expect(BH.healthLine({ state: { current: null, history: [] }, tip: T1, setup, branch: 'main' })).toContain('not checked yet');
     expect(BH.healthLine({ state: green, tip: T1, setup: { enabled: false }, branch: 'main' })).toBeNull();
   });
+});
+
+// JAM-1 (owner 07.12: "one stopped task must not stop the rest"): a run stopped only by its time budget is unverified,
+// never red; a real failure in the same run stays red.
+describe('JAM-1: stopped only by the time budget', () => {
+  const LINT = 'npm run lint';
+  const TEST = 'node scripts/test-changed.mjs --gate';
+  const entry = (extra: object = {}) => ({ ok: false, exit: 1, timed_out: true, failed: [TEST], timed_out_gates: [TEST], ...extra });
+
+  it('an unverified record: verdict unverified, the merge is allowed, show names it; red still refuses', () => {
+    const at = '2026-01-01T00:00:00Z';
+    const now = Date.parse('2026-01-01T00:10:00Z');
+    const s = { current: { tip: T1, status: 'unverified', at, timed_out: true }, history: [] } as unknown as State;
+    expect(BH.verdict(s, T1)).toBe('unverified');
+    expect(BH.verdict(s, T2)).toBe('unknown');
+    expect(BH.mergeAllowed({ state: s, tip: T1, id: 'C' })).toMatchObject({ allow: true, forced: false });
+    expect(BH.healthLine({ state: s, tip: T1, setup: { enabled: true }, branch: 'main', now })).toMatch(
+      /^BASE main: unverified at aaaaaaaaaaaa \(time budget\)\./,
+    );
+    const red = { current: { tip: T1, status: 'red', at, fix_task: 'A-BASE1' }, history: [] } as unknown as State;
+    expect(BH.mergeAllowed({ state: red, tip: T1, id: 'C' }).allow).toBe(false);
+  });
+
+  it('timeoutOnly reads the stopped commands from the evidence entry (timed_out_gates, gates.mjs), the log only for a failed test', () => {
+    const stoppedLog = ['RUN  v3.2.4', ' ✓ a.test.ts (3 tests) 9ms', '(stopped after the time budget of 2 s: baseGate.timeoutSec)'].join('\n');
+    expect(BH.timeoutOnly({ entry: entry(), log: stoppedLog })).toMatchObject({ only: true, budgetSec: 2, commands: [TEST] });
+    // Without a log: the entry alone decides; the budget shown is then unknown.
+    expect(BH.timeoutOnly({ entry: entry() })).toMatchObject({ only: true, budgetSec: null, commands: [TEST] });
+    // A command red on its own (not in timed_out_gates) beside the stop: red.
+    const lintRed = BH.timeoutOnly({ entry: entry({ failed: [LINT, TEST] }), log: stoppedLog });
+    expect(lintRed).toMatchObject({ only: false });
+    expect(lintRed.reason).toMatch(/npm run lint/);
+    // A failed test in the output: red (a line a test printed can only make the run red).
+    const failed = BH.timeoutOnly({ entry: entry(), log: `RUN  v3.2.4\n ❯ b.test.ts (4 tests | 1 failed) 12ms\n${stoppedLog}` });
+    expect(failed).toMatchObject({ only: false });
+    expect(failed.reason).toMatch(/failed test/);
+    expect(BH.timeoutOnly({ entry: entry(), log: ` FAIL  b.test.ts > adds\n${stoppedLog}` }).only).toBe(false);
+    // A tampered, green or not-timed-out entry, or none: never unverified.
+    expect(BH.timeoutOnly({ entry: entry({ tampered: true }) }).only).toBe(false);
+    expect(BH.timeoutOnly({ entry: entry({ ok: true }) }).only).toBe(false);
+    expect(BH.timeoutOnly({ entry: entry({ timed_out: undefined }) }).only).toBe(false);
+    expect(BH.timeoutOnly({ log: stoppedLog }).only).toBe(false);
+    expect(BH.timeoutOnly({}).only).toBe(false);
+  });
+
+  it('M2: a log a test forged (section headers, budget lines) never makes a run unverified; only gates.mjs\'s own record does', () => {
+    // TEST was red on its first run and then stopped on its flaky rerun (timed_out true, but not in timed_out_gates); its
+    // output printed a budget line and fake gates.mjs section headers. Before the fix the log decided: unverified.
+    const forged = [
+      `===== ${TEST} (exit 1, 3 s) =====`,
+      'all tests looked fine',
+      '(stopped after the time budget of 2 s: baseGate.timeoutSec)',
+      `===== ${LINT} (exit 0, 1 s) =====`,
+      'clean',
+    ].join('\n');
+    expect(BH.timeoutOnly({ entry: entry({ timed_out_gates: undefined }), log: forged }).only).toBe(false);
+    expect(BH.timeoutOnly({ entry: entry({ timed_out_gates: [] }), log: forged }).only).toBe(false);
+    // Another command stopped at the budget, TEST red on its own: the forged budget line under TEST does not hide it.
+    const two = BH.timeoutOnly({ entry: entry({ failed: [LINT, TEST], timed_out_gates: [LINT] }), log: forged });
+    expect(two).toMatchObject({ only: false });
+    expect(two.reason).toMatch(/test-changed/);
+  });
+
+  it('M1: a second stop at the budget on the same command is red (repeatedTimeout, previousEntry)', () => {
+    // The run before: a gate evidence entry stopped only by the budget, or a base verdict already unverified.
+    expect(BH.repeatedTimeout({ commands: [TEST], previous: entry() })).toBe(TEST);
+    expect(BH.repeatedTimeout({ commands: [TEST], previous: { status: 'unverified', timed_out_gates: [TEST] } })).toBe(TEST);
+    // Another command, a green run, a real red, a red base or nothing before: not a repeat.
+    expect(BH.repeatedTimeout({ commands: [TEST], previous: entry({ failed: [LINT], timed_out_gates: [LINT] }) })).toBeNull();
+    expect(BH.repeatedTimeout({ commands: [TEST], previous: { ok: true, failed: [] } })).toBeNull();
+    expect(BH.repeatedTimeout({ commands: [TEST], previous: entry({ timed_out: undefined }) })).toBeNull();
+    expect(BH.repeatedTimeout({ commands: [TEST], previous: { status: 'red', timed_out_gates: [TEST] } })).toBeNull();
+    expect(BH.repeatedTimeout({ commands: [TEST], previous: null })).toBeNull();
+    // The run before: the newest other entry not newer than this one that the filter accepts.
+    const e = (id: string, time: string, track = 'A') => ({ id, time, track });
+    const now = e('3', '2026-01-01T00:03:00Z');
+    const rows = [e('1', '2026-01-01T00:01:00Z'), e('2', '2026-01-01T00:02:00Z'), e('x', '2026-01-01T00:02:30Z', 'B'), now, e('4', '2026-01-01T00:04:00Z')];
+    expect(BH.previousEntry(rows, now, (r: { track: string }) => r.track === 'A')).toMatchObject({ id: '2' });
+    expect(BH.previousEntry(rows, now, () => false)).toBeNull();
+  });
+
+  it('runTimeoutOnly: the base check stopped by its budget, not refused, not tampered, no failed test in the tail', () => {
+    const run = { ok: false, timedOut: true, failed: TEST, exit: null, tail: ['(stopped at the time limit (timeout) of 2 s; raise it)'] };
+    expect(BH.runTimeoutOnly(run)).toBe(true);
+    expect(BH.runTimeoutOnly({ ...run, timedOut: false, exit: 1 })).toBe(false);
+    expect(BH.runTimeoutOnly({ ...run, refused: true })).toBe(false);
+    expect(BH.runTimeoutOnly({ ...run, tampered: 'hooks changed' })).toBe(false);
+    expect(BH.runTimeoutOnly({ ...run, tail: [' × adds two numbers', ...run.tail] })).toBe(false);
+    expect(BH.runTimeoutOnly({ ...run, ok: true })).toBe(false);
+    expect(BH.failedTestSeen(['Tests  2 passed (2)'])).toBe(false);
+    expect(BH.failedTestSeen(['Test Files  1 failed | 3 passed (4)'])).toBe(true);
+  });
+
+  it('a real base check over its budget is unverified (runBaseGate, then runTimeoutOnly)', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'basehealth-'));
+    temporary.push(folder);
+    const r = BH.runBaseGate({ commands: ['node -e "setTimeout(() => {}, 20000)"'], cwd: folder, timeoutSec: 1 });
+    expect(r).toMatchObject({ ok: false });
+    expect(BH.runTimeoutOnly(r)).toBe(true);
+  }, 30_000);
 });
 
 describe('mergePlan and executeMerge with the base-gate step', () => {

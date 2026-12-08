@@ -279,6 +279,7 @@ function entry(r) {
     if (ran.length && ran.length <= 1000) e.ran_files = ran;
   }
   if (r.timedOut) e.timed_out = true;
+  if (r.timedOut && commandList(r.timedOutGates).length) e.timed_out_gates = commandList(r.timedOutGates);
   // Red, then green on a rerun on the same commit (lib/trackFlaky.js): only on a green entry.
   if (e.ok && commandList(r.flaky).length) e.flaky = commandList(r.flaky);
   // rf1: the test files a full run's file rerun found flaky (red, then green alone on the same commit). On a green entry

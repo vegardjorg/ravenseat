@@ -160,8 +160,16 @@ export function runCheckNow({ tip, folder, cause = null }) {
     guard: dbGuard(),
     processGuard: PROCESS_GUARD,
   });
+  // JAM-1: stopped only by the time budget (no failed test in the tail): unverified, and never rerun (as gates.mjs never
+  // reruns a time-out: a second full budget usually stops again, and the check would hold the merge twice as long).
+  // M1: never twice in a row. When the base verdict before is already unverified on the same command by another merge,
+  // this second stop is red (repeatedOnBase), so "unverified" is no lasting way past the base gate; still not rerun.
+  if (BH.runTimeoutOnly(run)) {
+    const again = repeatedOnBase([run.failed], readHealth().current, cause?.task ?? null);
+    run = again ? { ...run, repeatedTimeout: again } : { ...run, unverified: true, timedOutGates: [run.failed] };
+  }
   // The flaky check: the red command (and the ones after it, which never ran) once more on the same sha.
-  if (!run.ok) {
+  if (!run.ok && !run.unverified && !run.repeatedTimeout) {
     const again = rerunFailed({ tip, commands: BH.afterFailed(BASE_SETUP.commands, run.failed) });
     if (again) {
       run = BH.flakyResult({ first: run, rerun: again, firstFailed: [run.failed] });
@@ -174,6 +182,7 @@ export function runCheckNow({ tip, folder, cause = null }) {
     run = {
       ...run,
       ok: false,
+      unverified: false,
       tampered: tamperReason,
       failed: run.failed ?? 'git hooks or config changed',
       tail: [...run.tail, `${tamperReason}. ${GX.INSPECT}`],
@@ -185,7 +194,14 @@ export function runCheckNow({ tip, folder, cause = null }) {
       `WARNING: the base gate changed tracked files in the main checkout (${GIT_ROOT}); they are left as they are. ` +
         'See git status there; a gate should not write tracked files.',
     );
-  console.log(`Base gate ${run.ok ? 'GREEN' : 'RED'} (${run.timedOut ? 'time budget' : `exit ${run.exit ?? '?'}`}, ${run.durationSec} s).`);
+  console.log(
+    run.unverified
+      ? `Base gate stopped by the time budget (${BASE_SETUP.timeoutSec} s, ${run.durationSec} s) with no failed test: unverified, not red.`
+      : run.repeatedTimeout
+        ? `Base gate RED: \`${run.repeatedTimeout}\` stopped at the time budget (${BASE_SETUP.timeoutSec} s) again; the ` +
+          `verdict before was already unverified on it, so a second stop is red (${run.durationSec} s).`
+        : `Base gate ${run.ok ? 'GREEN' : 'RED'} (${run.timedOut ? 'time budget' : `exit ${run.exit ?? '?'}`}, ${run.durationSec} s).`,
+  );
   const file = writeReport({ folder, tip, run, cause });
   return { run, file };
 }
@@ -314,6 +330,16 @@ export function writeReport({ folder, tip, run, cause = null }) {
 }
 
 /**
+ * M1 (JAM-1): the command of a base stop at the budget that repeats an unverified verdict another merge left
+ * (`previous.unverified_by`, not `causeId`), or null. The check before a merge (no cause) leaves no unverified_by, so a
+ * stop there and the same merge's own check after it count once; the next merge that stops again is red.
+ */
+function repeatedOnBase(commands, previous, causeId) {
+  if (!previous?.unverified_by || previous.unverified_by === causeId) return null;
+  return BH.repeatedTimeout({ commands, previous });
+}
+
+/**
  * Records the verdict for `tip`. Green: the current record, the red state is cleared. Red: the base fix task is added,
  * or the open one is reused (the task that is being merged is never reused: it is set done right after), and the record
  * names the merge that made it red. When the base was already red before this merge (`wasRed`: a forced merge or the
@@ -321,14 +347,45 @@ export function writeReport({ folder, tip, run, cause = null }) {
  * `fixTask`: a fix task the caller already added (the CI watch, CI-<sha7>) is the record's fix task and no base fix
  * task is added. A green `run` with `flaky` (the flaky check) records `flaky` and a note.
  * Green also settles the open fix task (settleFixTask): `openFix` is the line to show when it could not be closed.
+ * `unverified` (JAM-1, with ok false): the run was stopped only by its time budget (lib/baseHealth.js timeoutOnly,
+ * runTimeoutOnly). Recorded as status "unverified" with timed_out: no fix task, nothing frozen, the fix task of an
+ * earlier red left as it is. Except on a base already known red that this merge does not fix (`wasRed` and the merge is
+ * not its fix task: a forced merge): a run that proves nothing keeps it red, as before. And never twice in a row (M1):
+ * when the verdict before (state.current) is unverified on one of the same stopped commands (`run.timedOutGates`, else
+ * `run.failed`) after another merge, this one is red with a fix task (repeatedOnBase). The entry records the stopped
+ * commands as `timed_out_gates` and the merge as `unverified_by`, so the next run can compare.
  * @returns {{ entry: object, previous: object|null, fix: { id: string, reused: boolean } | null, openFix: string|null }}
  */
 export function recordVerdict({
-  tip, ok, run = null, file = null, causeId = null, wasRed = null, skipped = null, note = null, fixTask = null,
+  tip, ok, run = null, file = null, causeId = null, wasRed = null, skipped = null, note = null, fixTask = null, unverified = false,
 }) {
   const state = readHealth();
   const previous = state.current;
   const at = new Date().toISOString();
+  const stopped = Array.isArray(run?.timedOutGates) && run.timedOutGates.length ? run.timedOutGates : run?.failed ? [run.failed] : [];
+  const repeated = !ok && unverified ? repeatedOnBase(stopped, previous, causeId) : null;
+  if (repeated) {
+    note = `stopped at the time budget on \`${repeated}\` again; the verdict before was already unverified on it, so red`;
+    console.log(`The base check stopped at the time budget on \`${repeated}\` twice in a row: red, not unverified.`);
+  }
+  if (!ok && unverified && !repeated && !fixTask && !(wasRed && wasRed.fix_task !== causeId)) {
+    const entry = {
+      tip,
+      branch: BASE,
+      status: 'unverified',
+      at,
+      commands: BASE_SETUP.commands,
+      timed_out: true,
+      ...(stopped.length ? { timed_out_gates: stopped } : {}),
+      ...(causeId ? { unverified_by: causeId } : {}),
+      ...(file ? { tail_file: file } : {}),
+      ...(run?.failed ? { failed: run.failed } : {}),
+      note: note ?? 'unverified: stopped by the time budget with no failed test',
+    };
+    BH.writeState(HEALTH_FILE, BH.record(state, entry));
+    logBaseGate({ entry, run });
+    return { entry, previous, fix: null, openFix: null };
+  }
   const base = { tip, branch: BASE, status: ok ? 'green' : 'red', at, commands: BASE_SETUP.commands };
   if (ok) {
     const flaky = run?.flaky?.length ? { flaky: run.flaky, note: note ?? `flaky: green on a rerun of ${run.flaky.join(', ')}` } : {};
@@ -437,6 +494,15 @@ function logBaseGate({ entry, run }) {
   }
 }
 
+/** The one line after an unverified verdict (JAM-1): nothing frozen, no fix task, what decides instead. */
+export function unverifiedLine(entry) {
+  return (
+    `BASE UNVERIFIED: ${BASE} at ${short(entry.tip)}: ${entry.failed ? `\`${entry.failed}\` ` : 'the check '}stopped at the ` +
+    `time budget (${BASE_SETUP.timeoutSec} s) with no failed test. Not red: no fix task, merges go on. The next green run ` +
+    `or CI decides.${entry.tail_file ? ` Output tail: ${entry.tail_file}` : ''}`
+  );
+}
+
 /** The orchestrator instruction after a red verdict (printed last, where it is read). */
 export function redLines({ entry, run, fix, causeId = null, stayedInReview = false, undo = false }) {
   const tail = run?.tail ?? [];
@@ -511,11 +577,19 @@ export function guardBeforeMerge({ id, force, folder }) {
     // merge checks again.
     if (check.run.tampered)
       die(GB.tamperedMessage({ what: 'the base check', reason: check.run.tampered, ravenseat: CLI, again: `${CLI} merge ${id}` }));
-    const v = recordVerdict({ tip, ok: check.run.ok, run: check.run, file: check.file, note: `checked before merging ${id}` });
-    if (!check.run.ok) for (const l of redLines({ entry: v.entry, run: check.run, fix: v.fix })) console.log(l);
+    const v = recordVerdict({
+      tip, ok: check.run.ok, run: check.run, file: check.file, note: `checked before merging ${id}`, unverified: check.run.unverified === true,
+    });
+    if (v.entry.status === 'unverified') console.log(unverifiedLine(v.entry));
+    else if (!check.run.ok) for (const l of redLines({ entry: v.entry, run: check.run, fix: v.fix })) console.log(l);
     if (v.openFix) console.log(v.openFix);
     state = readHealth();
-  }
+  } else if (BH.verdict(state, tip) === 'unverified')
+    // JAM-1: not checked again: it would only stop at the budget again and hold this merge for as long.
+    console.log(
+      `${BASE} at ${short(tip)} is unverified (its last check stopped at the time budget with no failed test): not ` +
+        `checked again, the merge of ${id} goes on.`,
+    );
   const m = BH.mergeAllowed({ state, tip, id, force });
   const current = state.current;
   if (!m.allow) {
