@@ -7,6 +7,7 @@
 // never the real project.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
+import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,15 +23,12 @@ afterAll(() => {
 type Check = { status: 'OK' | 'INFO' | 'WARN' | 'FAIL'; name: string; message: string; fix: string | null };
 
 /** A temporary project: a git repo with one commit, a data folder with queue.json, a config and a hooks file. */
-function project({ config = {}, hooks = null }: { config?: object | string; hooks?: object | null } = {}) {
+function project({ config = {}, hooks = null, checks }: { config?: object | string; hooks?: object | null; checks?: string } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-doctor-'));
   temporary.push(root);
   const g = (...args: string[]) =>
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'pipe' });
-  g('init', '-q', '-b', 'main');
-  fs.writeFileSync(path.join(root, 'README.md'), 'x\n');
-  g('add', 'README.md');
-  g('commit', '-q', '-m', 'start');
+  copyRepo(root, { branch: 'main', files: { 'README.md': 'x\n' }, message: 'start' });
   const data = path.join(root, 'data');
   fs.mkdirSync(data);
   fs.writeFileSync(
@@ -51,7 +49,7 @@ function project({ config = {}, hooks = null }: { config?: object | string; hook
     hooksFile,
     hooks ? JSON.stringify(hooks) : fs.readFileSync(path.join(PLUGIN, 'hooks', 'hooks.json'), 'utf8'),
   );
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     QUEUE_ROOT: root,
     QUEUE_FOLDER: data,
@@ -63,6 +61,7 @@ function project({ config = {}, hooks = null }: { config?: object | string; hook
     QUEUE_TRANSCRIPTS: path.join(data, 'transcripts'),
     // The plugin install section reads the Claude folder: an empty one inside the test, never the real ~/.claude.
     RAVENSEAT_CLAUDE_DIR: path.join(data, 'claude'),
+    ...(checks ? { QUEUE_DOCTOR_CHECKS: checks } : {}),
   };
   const run = (...args: string[]) => {
     const r = spawnSync(process.execPath, [QUEUE, 'doctor', ...args], { encoding: 'utf8', env, cwd: root });
@@ -88,7 +87,7 @@ function snapshot(dir: string): Record<string, string> {
 
 describe('ravenseat doctor', () => {
   it('a live holder of an old lock is not called stale, and the fix names ravenseat unlock', () => {
-    const p = project({ config: { baseBranch: 'main', loadGuard: { minFreeMemoryPct: null } } });
+    const p = project({ config: { baseBranch: 'main', loadGuard: { minFreeMemoryPct: null } }, checks: 'lock' });
     const lock = path.join(p.data, '.lockState');
     fs.mkdirSync(lock);
     const owner = { generation: 1, pid: process.pid, nonce: 'n', hostname: os.hostname(), started: new Date().toISOString() };
@@ -181,7 +180,7 @@ describe('ravenseat doctor', () => {
   }, 60_000);
 
   it('budget: WARN without a daily budget (exit stays 0), OK once one is set, quiet guidance hides it', () => {
-    const p = project({ config: { baseBranch: 'main', loadGuard: { minFreeMemoryPct: null } } });
+    const p = project({ config: { baseBranch: 'main', loadGuard: { minFreeMemoryPct: null } }, checks: 'budget' });
     expect(p.run().code).toBe(0);
     const row = p.json().checks.find((c) => c.name === 'budget');
     expect(row?.status).toBe('WARN');
@@ -203,9 +202,10 @@ describe('ravenseat doctor', () => {
   it('push config: valid keys pass, bad values FAIL, an unknown push key WARNs', () => {
     let p = project({
       config: { push: { mode: 'threshold', minTasks: 10, warnTasks: 50, maxAgeHours: 24 }, loadGuard: { minFreeMemoryPct: null } },
+      checks: 'config',
     });
     expect(p.run().out).toMatch(/^OK {4}config {5}queue\.config\.json parses, keys and types valid$/m);
-    p = project({ config: { push: { mode: 'auto', minTasks: -2, minTask: 3 }, loadGuard: { minFreeMemoryPct: null } } });
+    p = project({ config: { push: { mode: 'auto', minTasks: -2, minTask: 3 }, loadGuard: { minFreeMemoryPct: null } }, checks: 'config' });
     const r = p.run();
     expect(r.code).toBe(1);
     expect(r.out).toMatch(
@@ -215,20 +215,20 @@ describe('ravenseat doctor', () => {
   }, 60_000);
 
   it('gates.flakyRerun: a known key; a value that is not true or false is a wrong type', () => {
-    let p = project({ config: { gates: { quick: ['node -e "1"'], flakyRerun: false }, loadGuard: { minFreeMemoryPct: null } } });
+    let p = project({ config: { gates: { quick: ['node -e "1"'], flakyRerun: false }, loadGuard: { minFreeMemoryPct: null } }, checks: 'config' });
     expect(p.run().out).toMatch(/^OK {4}config {5}queue\.config\.json parses, keys and types valid$/m);
-    p = project({ config: { gates: { flakyRerun: 'yes' }, loadGuard: { minFreeMemoryPct: null } } });
+    p = project({ config: { gates: { flakyRerun: 'yes' }, loadGuard: { minFreeMemoryPct: null } }, checks: 'config' });
     expect(p.run().out).toMatch(/wrong type in queue\.config\.json: gates\.flakyRerun is string, expected boolean/);
   }, 60_000);
 
   it('issues.labelMap: a valid map is OK; a wrong shape or an unknown target is a WARN with the fix, never a FAIL', () => {
     const base = { loadGuard: { minFreeMemoryPct: null } };
-    let p = project({ config: { ...base, issues: { labelMap: { bug: 'K', 'ready-for-agent': 'task', idea: 'plan' } } } });
+    let p = project({ config: { ...base, issues: { labelMap: { bug: 'K', 'ready-for-agent': 'task', idea: 'plan' } } }, checks: 'config,issues' });
     let checks = p.json().checks;
     expect(checks.filter((c) => c.name === 'issues')).toEqual([]);
     expect(checks.find((c) => c.name === 'config')?.status).toBe('OK');
     for (const labelMap of ['bug=K', ['bug', 'K'], { bug: 'big', docs: 3 }]) {
-      p = project({ config: { ...base, issues: { labelMap } } });
+      p = project({ config: { ...base, issues: { labelMap } }, checks: 'config,issues' });
       const r = p.run('--json');
       checks = JSON.parse(r.out).checks;
       const row = checks.find((c) => c.name === 'issues');
@@ -242,7 +242,7 @@ describe('ravenseat doctor', () => {
   }, 120_000);
 
   it('taxonomy: nothing while the project files are fine, one WARN naming a broken one', () => {
-    const p = project({ config: { loadGuard: { minFreeMemoryPct: null } } });
+    const p = project({ config: { loadGuard: { minFreeMemoryPct: null } }, checks: 'taxonomy' });
     expect(p.run().out).not.toMatch(/taxonomy/);
     fs.mkdirSync(path.join(p.root, 'docs', 'queue'), { recursive: true });
     fs.writeFileSync(path.join(p.root, 'docs', 'queue', 'failure-rules.json'), '{ not json');
@@ -253,7 +253,7 @@ describe('ravenseat doctor', () => {
   }, 60_000);
 
   it('ci-cost: INFO without cancel-in-progress or a path filter, nothing for workflows not on push', () => {
-    const p = project({ config: { loadGuard: { minFreeMemoryPct: null } } });
+    const p = project({ config: { loadGuard: { minFreeMemoryPct: null } }, checks: 'ci-cost' });
     // No workflows folder: no ci-cost line at all.
     expect(JSON.parse(p.run('--json', '--all').out).checks.some((c: any) => c.name === 'ci-cost')).toBe(false);
     const dir = path.join(p.root, '.github', 'workflows');
@@ -280,7 +280,7 @@ describe('ravenseat doctor', () => {
   }, 60_000);
 
   it('canary: no row without a transcript, OK, INFO for a newer version (only --all), WARN for new rows, never FAIL or content (0w W4)', () => {
-    const p = project();
+    const p = project({ checks: 'canary' });
     const SECRET = 'PRIVATE-CONTENT-do-not-leak';
     const canary = () => p.json().checks.filter((c) => c.name === 'canary');
     expect(canary()).toEqual([]);
