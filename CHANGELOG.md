@@ -3,6 +3,13 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
+## Unreleased
+
+### Added
+
+### Fixed
+- **`hook-usage-limit.mjs` ignores `StopFailure` events from sessions that do not match the queue's active orchestrator session, so a standalone `claude -p` on another profile never pauses the queue (GitHub #5 comment #5).**
+
 ## 0.22.2 (2026-12-08)
 
 **Queue repair: one gate-line run per delivery (K and U tracks run targeted tests, receive runs the quick gate, merge reuses receive's green run), a quick gate that skips the slow end-to-end files and has no 60 % jump to the whole suite, gates that never hang on a nested run or a timed-out merge, Claude's folder found under CLAUDE_CONFIG_DIR (#6), a 15 % memory default with the command that changes each ceiling, and no throttling the owner did not turn on.**

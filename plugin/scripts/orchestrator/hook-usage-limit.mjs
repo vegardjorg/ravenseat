@@ -49,6 +49,8 @@ async function main() {
   // The payload in the core's names (lib/clients/claude/hookInput.js, through the adapter); decide reads its error.
   const input = require('./lib/clients/index.js').clientFor().hooks.read(JSON.parse(await readStdin()));
   const folder = dataFolder();
+  // GitHub #5 comment #5: ignore StopFailure from unrelated sessions (e.g. a standalone `claude -p` on another profile).
+  if (!UL.belongsToQueue(input, { cursor: UL.readCursor(folder) })) return;
   // Only a rate_limit stop is worth waiting for; any other stop reads the transcript once.
   const attempts = input.error === 'rate_limit' ? ATTEMPTS : 1;
   let rec = null;
