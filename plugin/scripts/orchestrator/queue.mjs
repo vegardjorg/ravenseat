@@ -514,6 +514,8 @@
 //        [--command "..."] [--against "<lesson>"] [--signature <id>]   (an entry in the registry file in this tree)
 //   node scripts/orchestrator/queue.mjs guards retire <id>          (marks an entry retired; it stays in the file)
 //   node scripts/orchestrator/queue.mjs guards fixture <id> <path>  (names a gate entry's red fixture; doctor checks it exists)
+//   node scripts/orchestrator/queue.mjs guards prove <G-n> [--budget <s>] [--json]   (breaks a gate guard's code in a throwaway
+//                                                                  copy of HEAD and records CATCHES, PARTIAL or BLIND; cli/checks.mjs)
 //   node scripts/orchestrator/queue.mjs kickstart [--json]          (which controls the project has and one next step, in plain words;
 //                                                                  read-only, works before init and without git)
 //   node scripts/orchestrator/queue.mjs kickstart gates [--apply]   (the project's own checks as gates; --apply writes them to
@@ -1055,6 +1057,8 @@ if (command === 'init') {
   (await import('./cli/checks.mjs')).cmdChecks();
 } else if (command === 'inspection') {
   (await import('./cli/inspection.mjs')).cmdInspection();
+} else if (command === 'guards' && a[1] === 'prove') {
+  (await import('./cli/checks.mjs')).cmdGuardsProve(a.slice(2));
 } else if (command === 'guards') {
   (await import('./cli/inspection.mjs')).cmdGuards();
 } else if (command === 'kickstart') {

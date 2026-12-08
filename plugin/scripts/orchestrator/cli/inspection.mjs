@@ -97,7 +97,9 @@ function readRegistry(tree) {
 /** The gate and ciWatch rows of the time log from `fromMs` (null = the whole history). */
 function timeRows(fromMs) {
   try {
-    return FS.rowsFromText(require('./lib/timeLogArchive.js').readText(TIME_LOG, { from: fromMs }));
+    // GP-1: the proof rows (measures.proof, lib/guardProve.js) beside the gate rows, from the same text
+    const raw = require('./lib/timeLogArchive.js').readText(TIME_LOG, { from: fromMs });
+    return [...FS.rowsFromText(raw), ...require('./lib/guardProve.js').rowsFromText(raw)];
   } catch {
     return []; // no log yet
   }
