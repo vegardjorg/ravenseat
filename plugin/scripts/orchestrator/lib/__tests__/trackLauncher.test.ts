@@ -79,7 +79,8 @@ describe('lib/trackLauncher.js (SEAM-5)', () => {
 
   it('markLaunched & markLaunchFailed manage attempt state and launchedLiveness detects dead processes', () => {
     const reserved = [{ id: 'a1', state: 'reserved', round: 0, reserved: '2026-12-08T10:00:00.000Z' }];
-    const running = AT.markLaunched(reserved, { attemptId: 'a1', now: '2026-12-08T10:01:00.000Z', pid: 999999, sessionId: 'ext-1', mode: 'local', role: 'track' });
+    // A launch time of now: a fixed past time is before a fresh CI runner's boot, which holderAlive reads as a reused pid.
+    const running = AT.markLaunched(reserved, { attemptId: 'a1', now: new Date().toISOString(), pid: 999999, sessionId: 'ext-1', mode: 'local', role: 'track' });
     expect(running[0]).toMatchObject({ state: 'running', session_id: 'ext-1', launched: { pid: 999999, mode: 'local', role: 'track' } });
     expect(TL.launchedLiveness(running[0], { isAlive: () => false }).state).toBe('dead');
     expect(TL.launchedLiveness(running[0], { isAlive: () => true }).state).toBe('alive');
