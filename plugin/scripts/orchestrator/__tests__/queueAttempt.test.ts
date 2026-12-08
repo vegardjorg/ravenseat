@@ -1229,12 +1229,13 @@ describe('when nothing can start (test round 3: N6, N7, N23)', () => {
     expect(r.stdout).toContain('Held back 1');
     expect(r.stderr).toContain('THE MACHINE IS FULL');
   });
-  it('with few slots it says a task in review holds one', () => {
+  // JAM-3: a task in review holds no run slot, so with one slot B starts and review is not named as a holder.
+  it('with few slots a task in review holds none, so the ready task starts', () => {
     const p = project([task('A', { status: 'review', branch: 'queue/A', started: new Date().toISOString() }), task('B')]);
     p.g(['branch', 'queue/A']);
     const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), 'fill', '--scratchpad', p.scratch], { encoding: 'utf8', env: { ...p.env, QUEUE_LOAD: 'free=11' }, cwd: p.folder });
-    expect(r.stdout).toContain('Nothing can start');
-    expect(r.stdout).toContain('The slots are held by: A (review)');
+    expect(r.stdout).toContain('FILLED 1 track(s)');
+    expect(r.stdout).not.toContain('The slots are held by: A (review)');
   });
 });
 

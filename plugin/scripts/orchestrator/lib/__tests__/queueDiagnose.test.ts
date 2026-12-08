@@ -276,7 +276,7 @@ describe('capacity (case 4: ready D+ in focus held back by maxDPlus)', () => {
     queue(
       [
         up('A-DP1', { status: 'running', class: 'D+', domain: 'dp1' }),
-        up('A-DP2', { status: 'review', class: 'D+', domain: 'dp2' }),
+        up('A-DP2', { status: 'running', class: 'D+', domain: 'dp2' }), // JAM-3: a D+ in review holds no D+ place
         up('A-READY1', { class: 'D+', domain: 'k1' }),
         up('A-READY2', { class: 'D+', domain: 'k2' }),
       ],

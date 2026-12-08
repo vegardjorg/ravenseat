@@ -267,7 +267,7 @@ describe('wip', () => {
       ],
     };
     expect(T.wip(queue)).toEqual({
-      agents: 3,
+      agents: 2, // JAM-3: C in review holds no run slot; only A and B count
       max: 5,
       dPlus: 1,
       maxDPlus: 2,
