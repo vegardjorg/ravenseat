@@ -15,6 +15,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { cleanGitEnv } from '../../__tests__/fixtures/gitTemplate';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const SX = require('../statisticsSections.js');
@@ -223,7 +225,7 @@ describe('ravenseat cost and the board agree (one fixture)', () => {
     const log = path.join(folder, 'times.jsonl');
     fs.mkdirSync(repo);
     fs.mkdirSync(transcripts);
-    const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanGitEnv() });
     g(['init', '-q', '-b', 'main']);
     fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
     g(['add', '--', 'README.md']);
@@ -234,15 +236,14 @@ describe('ravenseat cost and the board agree (one fixture)', () => {
     fs.writeFileSync(configFile, JSON.stringify({}));
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'cost', '--json'], {
       encoding: 'utf8',
-      env: {
-        ...process.env,
+      env: cleanEnv({
         QUEUE_FOLDER: folder,
         QUEUE_CONFIG: configFile,
         QUEUE_ROOT: folder,
         QUEUE_GIT: repo,
         QUEUE_TIME_LOG: log,
         QUEUE_TRANSCRIPTS: transcripts,
-      },
+      }),
     });
     expect(r.status, r.stderr).toBe(0);
     const cli = JSON.parse(r.stdout);

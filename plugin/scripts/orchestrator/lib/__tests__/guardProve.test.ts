@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanGitEnv } from '../../__tests__/fixtures/gitTemplate';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -25,7 +26,7 @@ const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.i
 let dir = '';
 let repo = '';
 let base = '';
-const g = (args: string[], cwd = repo) => execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const g = (args: string[], cwd = repo) => execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanGitEnv() }).trim();
 const write = (rel: string, body: string) => {
   const f = path.join(repo, ...rel.split('/'));
   fs.mkdirSync(path.dirname(f), { recursive: true });

@@ -14,6 +14,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanGitEnv } from '../../__tests__/fixtures/gitTemplate';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const T = require('../timeCost');
@@ -215,7 +216,7 @@ describe('EFF-0a: doctor names the missing status line in one INFO row and chang
   function project() {
     const root = tmp('doctor-session-');
     const g = (...args: string[]) =>
-      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'pipe' });
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'pipe', env: cleanGitEnv() });
     g('init', '-q', '-b', 'main');
     fs.writeFileSync(path.join(root, 'README.md'), 'x\n');
     g('add', 'README.md');

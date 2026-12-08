@@ -15,6 +15,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
 
 const require = createRequire(import.meta.url);
 const AW = require('../approvalWait.js');
@@ -37,7 +38,7 @@ function project() {
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop' }));
   const timeLog = path.join(folder, 'times.jsonl');
-  const env = { ...process.env, QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_TIME_LOG: timeLog } as NodeJS.ProcessEnv;
+  const env = cleanEnv({ QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_TIME_LOG: timeLog });
   const transcript = path.join(folder, 'transcripts', 'sess.jsonl');
   const sub = path.join(folder, 'transcripts', 'sess', 'subagents');
   fs.mkdirSync(sub, { recursive: true });
