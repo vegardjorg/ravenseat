@@ -577,7 +577,9 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
     } finally {
       process.env.QUEUE_SECRET_SCANNER = prev;
     }
-  }, 30_000);
+  // Wall time: a cold gitleaks start can pass the 6 s whole-scan deadline (secretScan.DEADLINE_MS caps every caller),
+  // and the scan then falls back to the built-in scanner. One retry covers a slow first start; a real fault fails all three.
+  }, { timeout: 30_000, retry: 2 });
 });
 
 describe('hook-push-guard.mjs: secret check and deploy commands', () => {

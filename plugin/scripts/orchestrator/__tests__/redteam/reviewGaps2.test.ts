@@ -116,10 +116,10 @@ describe('S4: the secret scan finishes inside the hook time limit', () => {
     const late = at(0);
     expect(late.incomplete).toMatch(/took too long/);
     expect(SS.question(late)).toMatch(/did not finish/);
-    // In time: the same scan completes (and is clean). A wide deadline, not DEADLINE_MS: the 6 s budget is wall time,
-    // and a busy machine (a parallel gate) can pass it; this check is about completing, the late case above is the bound.
-    expect(at(120_000)).toEqual({ hits: [], scanner: expect.any(String) });
-  });
+    // In time: the same scan completes (and is clean). This is wall time: DEADLINE_MS (6 s) caps every deadline, and a
+    // busy machine can pass it, so the test has a retry; a scan that never completes fails all three.
+    expect(at(SS.DEADLINE_MS)).toEqual({ hits: [], scanner: expect.any(String) });
+  }, { retry: 2 });
 
   it('the hint never tells the owner to raise timeoutMs past the hook limit', () => {
     for (const why of ['the scan took too long', 'what this push sends is too large to scan', 'the scan failed'])
