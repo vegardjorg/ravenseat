@@ -22,7 +22,9 @@
 //     is denied wrapped too: the push guard reads the words after `--` as a command of their own.
 // The slot names the command (the first words, environment values masked) so doctor and the pulse check can show it.
 //
-// Exit codes: the command's; 2 for a usage error (no `--` or no command). Used by: queue.mjs (dispatch).
+// FR-27: several words whose first is `node` run as argv without a shell; a line over the Windows limit (cmd.exe 8191,
+// without a shell 32767) is refused before start with one line (length, limit, fix); a run cmd.exe rejected never ends 0.
+// Exit codes: the command's, unchanged; 2 for a usage error (no `--` or no command) or a line too long to start. Used by: queue.mjs (dispatch).
 // Tested in: __tests__/heavyFlow.test.ts.
 // =============================================================
 
@@ -33,6 +35,7 @@ import { a, CONFIG, MAIN_TREE, PREFIX, require, ROOT } from './context.mjs';
 
 const GQ = require('./lib/gateQueue.js');
 const TR = require('./lib/treeRun.js');
+const HC = require('./lib/heavyCommand.js');
 const { hiddenWindowsEnv } = require('./lib/hideWindows.cjs');
 
 const USE = 'Use: ravenseat heavy -- <command>   (for example: ravenseat heavy -- npm test)';
@@ -65,10 +68,13 @@ function trackHere() {
   }
 }
 
-/** Runs the command under the tree guard, output passed through. Resolves to its exit code (1 without one). */
-function runCommand(command, onChild) {
+/**
+ * Runs the command under the tree guard (guardArgs: TR.guardShellArgs or TR.guardExecArgs), output passed through.
+ * Resolves to its exit code, unchanged (1 without one, and 1 when cmd.exe rejected the line yet ended 0: FR-27).
+ */
+function runCommand(guardArgs, onChild) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, TR.guardShellArgs(command), {
+    const child = spawn(process.execPath, guardArgs, {
       cwd: process.cwd(),
       // Its own process group on POSIX (one killTree ends the guard and the command), outside this job on Windows.
       detached: true,
@@ -78,12 +84,21 @@ function runCommand(command, onChild) {
     });
     onChild(child);
     child.stdout.on('data', (d) => process.stdout.write(d));
-    child.stderr.on('data', (d) => process.stderr.write(d));
+    let errStart = '';
+    child.stderr.on('data', (d) => {
+      if (errStart.length < 400) errStart += String(d);
+      process.stderr.write(d);
+    });
     child.on('error', (e) => {
       process.stderr.write(`ravenseat heavy: ${e.message}\n`);
       resolve(1);
     });
-    child.on('close', (code) => resolve(code ?? 1));
+    child.on('close', (code) => {
+      if (code === 0 && HC.shellRejected(errStart)) {
+        process.stderr.write('ravenseat heavy: the shell rejected the command line, so this run is not green (exit 1).\n');
+        resolve(1);
+      } else resolve(code ?? 1);
+    });
   });
 }
 
@@ -98,6 +113,17 @@ export async function cmdHeavy() {
   }
   // One word: a whole command line in quotes, run as it is. Several: joined back as the shell would read them.
   const command = words.length === 1 ? words[0] : words.map(shellWord).join(' ');
+  // Plain `node ...` argv starts without a shell; anything else through it. A line too long to start is refused
+  // before a slot is taken, with its length, the limit and the fix (FR-27).
+  const plan = HC.runPlan(words);
+  const guardArgs = plan.shell ? TR.guardShellArgs(command) : TR.guardExecArgs(plan.args);
+  const tooLong = plan.shell
+    ? HC.lineCheck(command, { shell: true })
+    : HC.lineCheck([process.execPath, ...guardArgs].join(' '), { shell: false });
+  if (tooLong) {
+    console.error(tooLong.line);
+    process.exit(tooLong.code);
+  }
 
   const setup = GQ.setupFrom(CONFIG);
   let slot = null;
@@ -146,7 +172,7 @@ export async function cmdHeavy() {
     if (slot && setup.staleMin > 0) beat = GQ.startBeat(slot);
   } else console.error('GATE QUEUE: off (gateQueue.enabled false or QUEUE_GATE_QUEUE=off), so the command runs at once.');
 
-  const code = await runCommand(command, (c) => {
+  const code = await runCommand(guardArgs, (c) => {
     child = c;
   });
   child = null;

@@ -119,4 +119,52 @@ function answer({ command, match, mode, cli = 'ravenseat' }) {
   return { decision: 'context', text: `${why} This run goes ahead (processGuard.heavyQueue warn).` };
 }
 
-module.exports = { MODES, modeOf, heavyMatch, answer };
+// ---- FR-27: the command line `ravenseat heavy` starts --------------------------------------------------------------
+// `ravenseat heavy -- npx vitest run <122 files>` printed only "The syntax of the command is incorrect." on Windows: the
+// line went through cmd.exe, which takes at most 8191 characters. heavy now checks the length before it starts (and
+// before it takes a slot), runs plain `node ...` argv without a shell, and never ends green after cmd.exe rejected a line.
+
+/** cmd.exe's longest command line, and CreateProcess's (a start without a shell). */
+const SHELL_LIMIT = 8191;
+const PROCESS_LIMIT = 32767;
+
+/**
+ * Is this command line too long to start? null when it may start, else { code: 2, line } with one line naming the
+ * length, the limit and the fix. Only Windows has a limit this low; elsewhere null.
+ * @param {string} command the line as it is started (shell) or the joined argv (no shell)
+ * @param {{ platform?: string, shell?: boolean }} [o]
+ */
+function lineCheck(command, { platform = process.platform, shell = true } = {}) {
+  if (platform !== 'win32') return null;
+  const length = String(command ?? '').length;
+  const limit = shell ? SHELL_LIMIT : PROCESS_LIMIT;
+  if (length <= limit) return null;
+  const where = shell ? 'the cmd.exe limit' : 'the Windows command line limit';
+  return {
+    code: 2,
+    line:
+      `ravenseat heavy: the command line is ${length} characters, over ${where} of ${limit}, so nothing ran. ` +
+      'Split the file list into calls of about 20 files each, or use a vitest name filter (npx vitest run -t <name>).',
+  };
+}
+
+/**
+ * How heavy starts the words after `--`: several words whose first is node run as argv without a shell ({ shell: false,
+ * args } for node); anything else (one quoted line, npx, npm, vitest) goes through the shell, since on Windows the
+ * .cmd shims of npx and npm need one.
+ * @param {string[]} words
+ */
+function runPlan(words) {
+  if (Array.isArray(words) && words.length > 1 && /^node(\.exe)?$/i.test(String(words[0]))) {
+    return { shell: false, args: words.slice(1).map(String) };
+  }
+  return { shell: true };
+}
+
+/** Did cmd.exe reject the line itself (its first stderr line)? Such a run never counts as green. */
+function shellRejected(stderrStart) {
+  const first = String(stderrStart ?? '').replace(/^\s+/, '').split(/\r?\n/)[0];
+  return /^(The syntax of the command is incorrect\.|The command line is too long\.)$/.test(first.trim());
+}
+
+module.exports = { MODES, modeOf, heavyMatch, answer, SHELL_LIMIT, PROCESS_LIMIT, lineCheck, runPlan, shellRejected };

@@ -91,6 +91,56 @@ describe('the answer', () => {
   });
 });
 
+describe('the command line limit (FR-27)', () => {
+  const files = (n: number) => Array.from({ length: n }, (_, i) => `plugin/scripts/orchestrator/lib/__tests__/file${i}.test.ts`).join(' ');
+
+  it('a shell line over 8191 characters on Windows is refused with exit 2 and one line: length, limit and the fix', () => {
+    const command = `npx vitest run ${files(200)}`;
+    expect(command.length).toBeGreaterThan(8191);
+    const r = H.lineCheck(command, { platform: 'win32', shell: true });
+    expect(r?.code).toBe(2);
+    expect(r?.line).not.toContain('\n');
+    expect(r?.line).toContain(String(command.length));
+    expect(r?.line).toContain('8191');
+    expect(r?.line).toMatch(/about 20 files/);
+    expect(r?.line).toMatch(/-t <name>/);
+  });
+
+  it('a line at the limit, a line elsewhere than Windows, and a short line pass', () => {
+    expect(H.lineCheck('x'.repeat(8191), { platform: 'win32', shell: true })).toBe(null);
+    expect(H.lineCheck(`npx vitest run ${files(200)}`, { platform: 'linux', shell: true })).toBe(null);
+    expect(H.lineCheck('npm test', { platform: 'win32', shell: true })).toBe(null);
+  });
+
+  it('without a shell the Windows process limit (32767) applies instead', () => {
+    expect(H.lineCheck('x'.repeat(9000), { platform: 'win32', shell: false })).toBe(null);
+    const r = H.lineCheck('x'.repeat(40000), { platform: 'win32', shell: false });
+    expect(r?.code).toBe(2);
+    expect(r?.line).toContain('32767');
+  });
+});
+
+describe('the plan: plain node argv runs without a shell (FR-27)', () => {
+  it('several words starting with node: argv without a shell', () => {
+    expect(H.runPlan(['node', '-e', 'process.exit(1)'])).toEqual({ shell: false, args: ['-e', 'process.exit(1)'] });
+    expect(H.runPlan(['NODE.EXE', 'x.js'])).toEqual({ shell: false, args: ['x.js'] });
+  });
+
+  it('one quoted line or another program: the shell', () => {
+    expect(H.runPlan(['node -e "1"'])).toEqual({ shell: true });
+    expect(H.runPlan(['npx', 'vitest', 'run'])).toEqual({ shell: true });
+  });
+});
+
+describe('a shell that rejected the command never ends green (FR-27)', () => {
+  it('cmd.exe syntax error at the start of stderr', () => {
+    expect(H.shellRejected('The syntax of the command is incorrect.\r\n')).toBe(true);
+    expect(H.shellRejected('The command line is too long.\r\n')).toBe(true);
+    expect(H.shellRejected('some test output\n')).toBe(false);
+    expect(H.shellRejected('')).toBe(false);
+  });
+});
+
 describe('the wrapper hides nothing from the guards', () => {
   it('the shell reader reads the inner command', () => {
     const words = SC.commandList('ravenseat heavy -- git push --force origin main').commands.map((c: { word: string }) => c.word);
