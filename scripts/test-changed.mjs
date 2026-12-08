@@ -120,6 +120,19 @@ export const NOT_RUN_EXIT = TD.NOT_RUN_EXIT;
 /** Over this share of the test files the pick is not worth it: run everything. */
 export const FULL_SHARE = 0.6;
 
+/**
+ * A hub module: one that over this share of the source files import (or start) directly. TSP-7, FR-42: lib/projectRoot.js
+ * and lib/queueConfig.js are loaded by most of the code, so every change to them (or below them) reached 90 % of the
+ * suite through modules that only read a setting. A hub passes a change on only to the tests and test helpers that
+ * import or name it directly; its own tests cover it, and the full suite before push covers the rest.
+ * Why 5 %: in this repo (464 sources, 08.12) that is 24 direct importers, which marks the shared plumbing (projectRoot,
+ * queueConfig, stateFile, queueLock, the logic/ base modules, about 30 modules) and no command or feature module; 10 %
+ * left most of them out, 2 % reached feature modules with three or four callers.
+ */
+export const HUB_SHARE = 0.05;
+/** And at least this many direct importers: in a small repo 5 % is one or two files, which says nothing. */
+export const HUB_MIN = 10;
+
 /** Changed files that every test depends on (or that change how the tests run). Paths from the repo root. */
 const FULL_FILES = {
   'vitest.config.mjs': 'the vitest config',
@@ -155,7 +168,8 @@ export const isDoc = (p) => DOC_EXT.test(p) && !/^plugin\/scripts\//i.test(p);
 const unknownKind = (p) =>
   !CODE_EXT.test(p) && !DATA_EXT.test(p) && !SHIM.test(p) && !DOC_EXT.test(p) && !/(^|\/)(__tests__|fixtures)\//.test(p);
 /** Resolution order for an import without an extension (TS helpers are imported as './redteam/project'). */
-const RESOLVE_EXT = ['', '.ts', '.tsx', '.mjs', '.js', '.cjs', '.json', '/index.ts', '/index.mjs', '/index.js'];
+// (built, so this file names no index.js: a bare name would make it depend on every index.js in the repo)
+const RESOLVE_EXT = ['', '.ts', '.tsx', '.mjs', '.js', '.cjs', '.json', ...['ts', 'mjs', 'js'].map((x) => `/index.${x}`)];
 /** Folder names too general to say "this test reads that folder". */
 const GENERIC_DIRS = new Set(['plugin', 'bench', 'scripts', 'orchestrator', '__tests__', '.', '..', '']);
 /** A test or helper that lists files, or loads a computed path. */
@@ -913,11 +927,14 @@ const namesIn = (text) => new Set(text.match(/[A-Za-z0-9_][A-Za-z0-9_.-]*\.[A-Za
  * The command words in a file's string literals: a string that is one word ([Q, 'merge'], q('start', id)), the word
  * after queue.mjs or ravenseat in a command line (`node ${Q} start A`, 'ravenseat merge --task A'), and, for a test (firstWord),
  * the first word of any string (a helper's run('start A') or a template part " start A").
+ * `prose` (a source file's strings, TSP-7): "ravenseat merge" in a message ('Fix with ravenseat edit-many --file') tells
+ * the user what to run and runs nothing, so the command line form counts only in a string that starts node.
  */
-export function commandWords(strings, { firstWord = false } = {}) {
+export function commandWords(strings, { firstWord = false, prose = false, single = true } = {}) {
   const out = new Set();
   for (const t of strings) {
-    if (/^[a-z][\w-]*$/.test(t)) out.add(t);
+    if (single && /^[a-z][\w-]*$/.test(t)) out.add(t);
+    if (prose && !/^\s*["'`]?node(\.exe)?["'`]?\s/.test(t)) continue;
     for (const m of t.matchAll(/(?:queue\.mjs|ravenseat(?:\.mjs|\.cmd)?)["'`]?\s+([a-z][\w-]*)/g)) out.add(m[1]);
     if (firstWord) {
       const m = t.match(/^[\s"'`]*([a-z][\w-]*)/);
@@ -925,6 +942,55 @@ export function commandWords(strings, { firstWord = false } = {}) {
     }
   }
   return out;
+}
+
+/** Does a string name queue.mjs or the router (a path or a command line)? */
+const NAMES_CLI = /(^|[^\w.-])(queue\.mjs|ravenseat\.mjs|ravenseat\.cmd)(?![\w-])|bin['"`]?\s*[,/]\s*['"`]?ravenseat\b/;
+
+/**
+ * The command words a source file runs (TSP-7): the one-word string literals next to queue.mjs or the router in one
+ * argument list or array: spawnSync(node, [fileURLToPath(new URL('./queue.mjs', ...)), 'finding', ...]) or
+ * node(ROOT, QUEUE, 'cloud', 'done') with const QUEUE = 'queue.mjs'. A one-word string elsewhere in the file (an option
+ * key, a status) runs nothing. Null when a list beside queue.mjs is spread in ([Q, ...args]): the words can then be
+ * anywhere, so the caller takes every one-word string (as before).
+ */
+export function runWords(text) {
+  const tokens = lex(text);
+  const cliIds = new Set();
+  const isCli = (t) => (t.t === 'str' || t.t === 'tpl' ? NAMES_CLI.test(t.v) : t.t === 'id' && cliIds.has(t.v));
+  // names defined from a string that names the CLI (to a fixpoint: const Q = path.join(HERE, QUEUE))
+  for (let more = true; more; ) {
+    more = false;
+    for (let k = 0; k < tokens.length; k++) {
+      const t = tokens[k];
+      if (!(t.t === 'id' && DECL.has(t.v) && tokens[k + 1]?.t === 'id' && isP(tokens[k + 2], '='))) continue;
+      const name = tokens[k + 1].v;
+      if (cliIds.has(name)) continue;
+      if (tokens.slice(k + 3, exprEnd(tokens, k + 3, true)).some(isCli)) cliIds.add(name), (more = true);
+    }
+  }
+  const words = new Set();
+  for (let k = 0; k < tokens.length; k++) {
+    if (!(isP(tokens[k], '(') || isP(tokens[k], '['))) continue;
+    // the elements of this list, split at depth-0 commas, up to its closing bracket
+    const els = [];
+    let depth = 0;
+    let start = k + 1;
+    let i = k + 1;
+    for (; i < tokens.length; i++) {
+      const t = tokens[i];
+      if (isP(t, '(') || isP(t, '[') || isP(t, '{')) depth++;
+      else if (isP(t, ')') || isP(t, ']') || isP(t, '}')) {
+        if (depth === 0) break;
+        depth--;
+      } else if (depth === 0 && isP(t, ',')) (els.push(tokens.slice(start, i)), (start = i + 1));
+    }
+    els.push(tokens.slice(start, i));
+    if (!els.some((el) => el.some(isCli))) continue;
+    if (els.some((el) => isP(el[0], '.') && isP(el[1], '.') && isP(el[2], '.'))) return null;
+    for (const el of els) if (el.length === 1 && el[0].t === 'str' && /^[a-z][\w-]*$/.test(el[0].v)) words.add(el[0].v);
+  }
+  return words;
 }
 
 /**
@@ -961,13 +1027,232 @@ function routerAliases(text) {
   return out;
 }
 
+// ---- The CLI's facades (TSP-7 rule 1) -------------------------------------------------------------------------
+//
+// cli/context.mjs loads about 30 lib modules and hands them out as names (TK = require('./lib/timeCost.js'), L =
+// require('./lib/queueLogic.js')), and lib/queueLogic.js re-exports the logic/ modules. Followed as plain imports, every
+// command module (and so every test that starts queue.mjs) depended on nearly every lib module: a one-file change in lib/
+// picked 90 % of the suite (TOK-1, FR-42). Both facades are FULL files when they change themselves; otherwise a file that
+// imports one depends only on the modules behind the names it uses: `import { TK, L } from './context.mjs'` and
+// `L.validate(...)` give lib/timeCost.js and logic/validate.js. A name that is used whole (passed on, not `L.x`), or a
+// binding this cannot read, gives every module of the facade (safety first). What context.mjs runs at load for every
+// command (CONFIG = KK.config()) is not followed: those modules (queueConfig, projectRoot) are hubs (rule 2) with
+// tests of their own.
+
+/** The facades, in the order they wrap each other (context.mjs hands out queueLogic.js as L). */
+const FACADES = [`${ORCH}/lib/queueLogic.js`, `${ORCH}/cli/context.mjs`];
+const DECL = new Set(['const', 'let', 'var']);
+const TOP_START = new Set(['export', 'const', 'let', 'var', 'function', 'class', 'import', 'async', 'module']);
+/** Words after which a top-level keyword continues the statement (export async function, = async () =>, await import). */
+const GLUE_WORDS = new Set(['export', 'async', 'default', 'await', 'return', 'new', 'typeof', 'void', 'yield']);
+
+/** The top-level statements of a token list (depth 0 up to a ; or the next top-level keyword). */
+function topStatements(tokens) {
+  const out = [];
+  let cur = [];
+  let depth = 0;
+  for (const t of tokens) {
+    if (depth === 0 && cur.length && t.t === 'id' && TOP_START.has(t.v)) {
+      // a new statement starts only after something that can end one (a name, a literal, or a closing bracket)
+      const prev = cur[cur.length - 1];
+      const ends = prev.t === 'punc' ? [')', ']', '}'].includes(prev.v) : !(prev.t === 'id' && GLUE_WORDS.has(prev.v));
+      if (ends) (out.push(cur), (cur = []));
+    }
+    cur.push(t);
+    if (isP(t, '(') || isP(t, '[') || isP(t, '{')) depth++;
+    else if (isP(t, ')') || isP(t, ']') || isP(t, '}')) depth = Math.max(0, depth - 1);
+    else if (depth === 0 && isP(t, ';')) (out.push(cur), (cur = []));
+  }
+  if (cur.length) out.push(cur);
+  return out.filter((s) => s.length);
+}
+
+/** The names a declaration binds: `const X =`, `const { a, b: c } =`, `function f`, `class C`. Local names. */
+function declNames(st) {
+  let k = st[0]?.v === 'export' ? 1 : 0;
+  if (st[k]?.v === 'async') k++;
+  const t = st[k];
+  if (!t || t.t !== 'id') return [];
+  if ((t.v === 'function' || t.v === 'class') && st[k + 1]?.t === 'id') return [st[k + 1].v];
+  if (!DECL.has(t.v)) return [];
+  if (st[k + 1]?.t === 'id') return [st[k + 1].v];
+  if (!isP(st[k + 1], '{')) return [];
+  const out = [];
+  for (let i = k + 2; i < st.length && !isP(st[i], '}'); i++) {
+    // { a, b: c } binds a and c; a nested pattern is skipped (rare at the top level)
+    if (st[i].t === 'id' && (isP(st[i + 1], ',') || isP(st[i + 1], '}') || isP(st[i + 1], '='))) out.push(st[i].v);
+  }
+  return out;
+}
+
+/** The names a span reads, each with the members read on it: name -> Set of members, or '*' when used whole. */
+function usesIn(span) {
+  const uses = new Map();
+  for (let i = 0; i < span.length; i++) {
+    const t = span[i];
+    if (t.t !== 'id' || afterDot(span, i)) continue;
+    const member = isP(span[i + 1], '.') && span[i + 2]?.t === 'id' ? span[i + 2].v : '*';
+    const cur = uses.get(t.v);
+    if (cur === '*') continue;
+    if (member === '*') uses.set(t.v, '*');
+    else (cur ?? uses.set(t.v, new Set()).get(t.v)).add(member);
+  }
+  return uses;
+}
+
+/** The literal require()/import() specifiers and `import ... from` sources in a span. */
+function loadsIn(span) {
+  const out = [];
+  for (let i = 0; i < span.length; i++) {
+    const t = span[i];
+    if (t.t !== 'id') continue;
+    if ((t.v === 'require' || t.v === 'import') && isP(span[i + 1], '(') && literal(span[i + 2])) out.push(span[i + 2].v);
+    else if (t.v === 'from' && literal(span[i + 1])) out.push(span[i + 1].v);
+  }
+  return out;
+}
+
+/**
+ * A facade's model: what each name it exports loads, through the other names it uses (to a fixpoint) and through an
+ * inner facade's members. `member(name)` gives the repo modules behind one name, `all` every module it can hand out.
+ * @param {string} file the facade's path; `text` its source; `inner` the model of a facade it wraps (or null)
+ */
+export function facadeModel(file, text, exists, inner = null) {
+  const stmts = topStatements(lex(text));
+  const byName = new Map(); // name -> { loads, uses }
+  const exported = new Map(); // exported name -> local name
+  for (const st of stmts) {
+    const names = declNames(st);
+    const info = { loads: loadsIn(st).flatMap((s) => resolve(file, s, exists)), uses: usesIn(st) };
+    for (const n of names) {
+      byName.set(n, info);
+      if (st[0].v === 'export') exported.set(n, n);
+    }
+    // module.exports = { a, b: c } / export { a, b as c }
+    if ((st[0].v === 'module' && st[2]?.v === 'exports') || (st[0].v === 'export' && isP(st[1], '{'))) {
+      for (let i = 0; i < st.length; i++) {
+        if (st[i].t !== 'id' || !(isP(st[i + 1], ',') || isP(st[i + 1], '}'))) continue;
+        const local = st[i - 1]?.v === 'as' ? st[i - 2]?.v : isP(st[i - 1], ':') ? st[i].v : st[i].v;
+        const name = st[i - 1]?.v === 'as' ? st[i].v : isP(st[i - 1], ':') ? st[i - 2]?.v : st[i].v;
+        if (name && local) exported.set(name, local);
+      }
+    }
+  }
+  const memo = new Map();
+  const innerFile = inner?.file;
+  /** The modules a local name loads, with an inner facade resolved by the members read on it. */
+  const local = (n, members = '*') => {
+    const key = `${n}|${members === '*' ? '*' : [...members].sort().join(',')}`;
+    if (memo.has(key)) return memo.get(key);
+    memo.set(key, new Set()); // a cycle adds nothing
+    const out = new Set();
+    const info = byName.get(n);
+    if (info) {
+      for (const m of info.loads) {
+        if (m === innerFile) for (const x of inner.expand(members)) out.add(x);
+        else out.add(m);
+      }
+      for (const [u, ms] of info.uses) if (u !== n && byName.has(u)) for (const x of local(u, ms)) out.add(x);
+    }
+    memo.set(key, out);
+    return out;
+  };
+  const member = (name) => (exported.has(name) || byName.has(name) ? local(exported.get(name) ?? name) : null);
+  /** The modules behind the members read on a binding of the whole facade ('*': all of them). */
+  const expand = (members) => {
+    if (members === '*') return all;
+    const out = new Set();
+    for (const m of members) for (const x of member(m) ?? all) out.add(x);
+    return out;
+  };
+  const all = new Set();
+  for (const n of byName.keys()) for (const x of local(n)) all.add(x);
+  return { file, member, expand, all, exported, local };
+}
+
+/**
+ * What an importer of a facade loads through it: the modules behind the names it imports and the members it reads on
+ * them. Null when the binding cannot be read (a name mention, a computed load): then every module of the facade.
+ */
+export function facadeUses(text, from, model, exists) {
+  const tokens = lex(text);
+  const stmts = topStatements(tokens);
+  const bound = new Map(); // local name -> exported name ('*' for the whole facade)
+  const hits = (spec) => resolve(from, spec, exists).includes(model.file);
+  // every load of the facade must be a binding read here (an import statement or a declaration), else: all of it
+  const total = loadsIn(tokens).filter(hits).length;
+  if (!total) return null;
+  let read = 0;
+  // the binding statements themselves: `const L = require(...)` uses L whole only in the eyes of usesIn
+  const binding = new Set();
+  const imports = stmts.filter((st) => st[st[0]?.v === 'export' ? 1 : 0]?.v === 'import');
+  for (const st of [...imports, ...stmtsInside(tokens)]) {
+    const n = loadsIn(st).filter(hits).length;
+    if (!n) continue;
+    const k = st[0]?.v === 'export' ? 1 : 0;
+    if (st[k]?.v === 'import' && !isP(st[k + 1], '(')) {
+      read += n;
+      for (const t of st) binding.add(t);
+      // import X from / import * as X from / import { a, b as c } from
+      for (let i = k + 1; i < st.length && st[i].v !== 'from'; i++) {
+        const t = st[i];
+        if (t.t !== 'id' || t.v === 'as' || t.v === 'type') continue;
+        if (st[i - 1]?.v === 'as' && isP(st[i - 2], '*')) bound.set(t.v, '*');
+        else if (st[i - 1]?.v === 'as') bound.set(t.v, st[i - 2].v);
+        else if (st[i + 1]?.v === 'as') continue;
+        else bound.set(t.v, isP(st[i - 1], '{') || isP(st[i - 1], ',') ? t.v : '*');
+      }
+    } else if (DECL.has(st[k]?.v)) {
+      // const X = require('f') or const { a, b: c } = require('f'), and nothing after the call; any other form (a
+      // function whose body loads it, require('f').x()) is not a binding read here. A TypeScript type after it
+      // (require('f') as { a: ... } or as any) changes nothing that runs.
+      const eq = st.findIndex((t) => isP(t, '='));
+      const after = st[eq + 5];
+      const ends = eq + 5 === st.length - (isP(st[st.length - 1], ';') ? 1 : 0) || (after?.t === 'id' && after.v === 'as');
+      const plain = eq > 0 && st[eq + 1]?.v === 'require' && isP(st[eq + 2], '(') && hits(st[eq + 3]?.v ?? '') && isP(st[eq + 4], ')') && ends;
+      if (!plain) continue;
+      read += n;
+      for (const t of st) binding.add(t);
+      if (st[k + 1]?.t === 'id') bound.set(st[k + 1].v, '*');
+      else for (const name of declNames(st)) {
+        const i = st.findIndex((t, j) => t.v === name && j > k && j < eq && (isP(st[j + 1], ',') || isP(st[j + 1], '}') || isP(st[j + 1], '=')));
+        bound.set(name, isP(st[i - 1], ':') ? st[i - 2].v : name);
+      }
+    }
+  }
+  if (read < total) return null;
+  const out = new Set();
+  const uses = usesIn(tokens.filter((t) => !binding.has(t)));
+  for (const [n, name] of bound) {
+    const ms = uses.get(n) ?? new Set();
+    if (name === '*') for (const x of model.expand(ms)) out.add(x);
+    else {
+      const local = model.exported.get(name) ?? name;
+      for (const x of model.local(local, ms === '*' ? '*' : ms.size ? ms : '*')) out.add(x);
+    }
+  }
+  return out;
+}
+
+/** Declarations inside functions that load something (a require() in a function body): statements of their own. */
+function stmtsInside(tokens) {
+  const out = [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (!(tokens[i].t === 'id' && DECL.has(tokens[i].v))) continue;
+    const e = exprEnd(tokens, i + 1, true);
+    const st = tokens.slice(i, e);
+    if (loadsIn(st).length) out.push(st);
+  }
+  return out;
+}
+
 /**
  * The pick.
  * changed: [{ path, status }] (status A, M, D or R; paths from the repo root with /). files: Map path -> text (null for a
  * file whose text is not needed, e.g. an image). Gives { mode: 'full' | 'some' | 'none', reason, tests, total, why }.
  * `why` maps each picked test to one short reason.
  */
-export function selectTests({ changed, files, maxShare = FULL_SHARE }) {
+export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE, hubMin = HUB_MIN }) {
   const all = [...files.keys()];
   const config = readConfig(files.get('vitest.config.mjs'));
   if (!config) return full('the include list in vitest.config.mjs cannot be read', []);
@@ -1042,6 +1327,33 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE }) {
   for (const [alias, name] of aliases) if (scripts.has(name)) scripts.set(alias, scripts.get(name));
 
   /**
+   * The files a base name in a text can mean (TSP-7): every file with that name, unless each place the text names it
+   * gives its folders ('./lib/clients/index.js', or path.join('plans', 'work.js'): `prev` is the string literal before a
+   * bare name). Then only the files whose path ends with those folders. Before, './lib/store/index.js' in cli/run.mjs
+   * meant every index.js in the repo, the Claude adapter's among them. When no file fits, all of them (safety first).
+   * A relative path ('./tracks.mjs', '../lib/x.js') means the files it resolves to from `from` (any folder up, as an
+   * import): before, './tracks.mjs' in cli/run.mjs also meant queue-board/data/tracks.mjs, and with it 268 tests.
+   */
+  const namedFiles = (n, t, prev, from) => {
+    const all = byBase.get(n) ?? [];
+    if (all.length < 2) return all;
+    const out = new Set();
+    for (const m of t.matchAll(new RegExp(`(?<![\\w.-])((?:[\\w.-]+[/\\\\])*)${escapeRe(n)}(?![\\w.-])`, 'g'))) {
+      const spec = `${m[1].replace(/\\/g, '/')}${n}`;
+      const rel = from && /^\.\.?\//.test(spec) ? resolve(from, spec, exists).filter((x) => base(x) === n) : [];
+      if (rel.length) {
+        for (const x of rel) out.add(x);
+        continue;
+      }
+      let tail = m[1].replace(/\\/g, '/').split('/').filter((s) => s && s !== '.' && s !== '..').join('/');
+      if (!tail && t === n && typeof prev === 'string' && /^[\w-]+$/.test(prev)) tail = prev;
+      const fit = tail ? all.filter((x) => x === `${tail}/${n}` || x.endsWith(`/${tail}/${n}`)) : [];
+      for (const x of fit.length ? fit : all) out.add(x);
+    }
+    return out.size ? [...out] : all;
+  };
+
+  /**
    * The edges a text gives through names: base names, queue.mjs and the router with their command words.
    * `prose`: the texts are one source file's (or json file's) string literals. A file named inside a sentence ("see
    * cli/merge.mjs", "the rules are in docs/queue.md") is a hint to the reader: nothing runs or reads it. So a string
@@ -1051,21 +1363,25 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE }) {
    * source that does neither cannot depend on a code file by its name (a label like by: 'merge.mjs'), and only a source
    * that starts processes runs queue.mjs or the router with a command word.
    */
-  const mentionEdges = (p, texts, wordSource, prose = false, use = { runs: true, reads: true }) => {
+  const mentionEdges = (p, texts, wordSource, prose = false, use = { runs: true, reads: true }, runText = null) => {
     // A data file (json, html, css, yml) runs nothing itself: what it names is followed only for a test that reads it
     // (see dataDeps below), not for a source that reads it as settings.
     // A source that reads files but starts no process reads what it names as text (cliHelp.js reads a script's head
     // comment): it depends on that file's text, not on what that file loads (addReadDep).
     const edge = !(isCode(p) || SHIM.test(p)) ? addDataDep : prose && !use.runs ? addReadDep : addDep;
-    const names = new Set();
-    for (const t of texts) {
+    const names = new Map(); // name -> the files it can mean here
+    texts.forEach((t, i) => {
       const isPath = !/\s/.test(t);
       const isNodeCommand = /(^|[\s"'`])node(\.exe)?[\s"']/.test(t);
-      for (const n of namesIn(t)) if (!prose || isPath || (isNodeCommand && !DOC_EXT.test(n))) names.add(n);
-    }
-    for (const n of names) {
+      for (const n of namesIn(t)) {
+        if (prose && !isPath && !(isNodeCommand && !DOC_EXT.test(n))) continue;
+        const into = names.get(n) ?? names.set(n, new Set()).get(n);
+        for (const target of namedFiles(n, t, prose ? texts[i - 1] : null, p)) into.add(target);
+      }
+    });
+    for (const [n, targets] of names) {
       if (!use.runs && !use.reads && CODE_EXT.test(n)) continue;
-      for (const target of byBase.get(n) ?? []) edge(p, target);
+      for (const target of targets) edge(p, target);
     }
     if (!use.runs) return;
     const namesQueue = names.has('queue.mjs');
@@ -1074,7 +1390,10 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE }) {
     const words = new Set();
     // The command words: from string literals only, in the forms a command is given in (commandWords). A test's
     // titles and comments are full of words like "start", "next" and "show" that run nothing.
-    for (const w of commandWords(wordSource, { firstWord: !prose })) words.add(w);
+    // A source file's one-word strings count only next to queue.mjs or the router in one list (runWords, TSP-7).
+    const near = prose && runText ? runWords(runText) : null;
+    for (const w of commandWords(wordSource, { firstWord: !prose, prose, single: !near })) words.add(w);
+    for (const w of near ?? []) words.add(w);
     if (exists(QUEUE)) edge(p, QUEUE);
     for (const w of words) for (const mod of cm.map.get(w) ?? []) edge(p, mod);
     for (const mod of cm.unmapped) edge(p, mod);
@@ -1101,7 +1420,7 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE }) {
         else if (computed.length) treeReaderTests.add(p);
       } else {
         // the dispatch's own edges are the command map, not a dependency of queue.mjs on every cli module
-        mentionEdges(p, strings, strings, true, { runs: runsProcesses(text), reads: READS.test(text) });
+        mentionEdges(p, strings, strings, true, { runs: runsProcesses(text), reads: READS.test(text) }, text);
         if (computed.length) computedIn.set(p, computed[0]);
         if (LISTS_FILES.test(text) && LOCATES_ITSELF.test(text)) {
           treeReaderSources.add(p);
@@ -1115,10 +1434,37 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE }) {
       const { strings } = scanCode(text);
       mentionEdges(p, strings, strings, true);
     } else if (DATA_EXT.test(p) || SHIM.test(p)) {
-      mentionEdges(p, [text], [text]);
+      // an html comment names nothing the page loads (TSP-7: "Served by scripts/orchestrator/queue-board.mjs" in the
+      // board's index.html sent every change under the board server to the 60 tests that read the page)
+      const t = /\.html?$/i.test(p) ? text.replace(/<!--[\s\S]*?-->/g, '') : text;
+      mentionEdges(p, [t], [t]);
     }
   }
   if (deps.has(QUEUE)) for (const d of [...deps.get(QUEUE)]) if (d.startsWith(`${ORCH}/cli/`) && d !== `${ORCH}/cli/context.mjs`) deps.get(QUEUE).delete(d);
+
+  // TSP-7 rule 1: a facade passes on only what each importer uses from it (facadeModel above). A changed facade is FULL
+  // (FULL_FILES), so its own edges are dropped once its importers have theirs.
+  let inner = null;
+  for (const f of FACADES) {
+    const text = files.get(f);
+    if (typeof text !== 'string') continue;
+    const model = facadeModel(f, text, exists, inner);
+    inner = model;
+    for (const [a, bs] of [...deps]) {
+      if (a === f || !bs.has(f)) continue;
+      const t = files.get(a);
+      const used = isCode(a) && typeof t === 'string' ? facadeUses(t, a, model, exists) : null;
+      for (const m of used ?? model.all) addDep(a, m);
+    }
+  }
+  for (const f of FACADES) if (typeof files.get(f) === 'string') deps.delete(f);
+
+  // TSP-7 rule 2: hub modules (imported by over hubShare of the source files) pass a change on only to the tests and
+  // test helpers that import or name them directly, not to every source that loads them (see HUB_SHARE).
+  const sources = all.filter((p) => isCode(p) && !underTests(p) && !isTest(p));
+  const importers = new Map();
+  for (const s of sources) for (const b of deps.get(s) ?? []) importers.set(b, (importers.get(b) ?? 0) + 1);
+  const hubs = new Set([...importers].filter(([b, n]) => n > hubShare * sources.length && n >= hubMin && isCode(b)).map(([b]) => b));
 
   // Folder readers in the source: they depend on added/removed files and non-code files in their area.
   const listingChanges = changed.filter((c) => (c.status !== 'M' || !isCode(c.path)) && !isDoc(c.path));
@@ -1171,16 +1517,35 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE }) {
   const changedSet = new Set(changedOther.filter((c) => !isDoc(c.path)).map((c) => c.path));
   for (const [a, bs] of readDeps) {
     if (reason.has(a)) continue;
-    const hit = [...bs].find((b) => changedSet.has(b));
+    // a file it also loads is followed through the load (and the hub rule), not as text (TSP-7: require('./x.js') is
+    // both a load and a name)
+    const hit = [...bs].find((b) => changedSet.has(b) && !deps.get(a)?.has(b));
     if (hit) {
       reason.set(a, hit);
       parent.set(a, hit);
       queue.push(a);
     }
   }
+  /**
+   * Does t load h (import it, or name it in a string literal: it runs it)? A name in a comment loads nothing; for a
+   * test file h that is the only way a change passes through it ("as in queueAdopt.test.ts" runs no test).
+   */
+  const loads = (t, h) => {
+    const text = files.get(t);
+    if (typeof text !== 'string' || !isCode(t)) return true;
+    const { specs, strings } = scanCode(text);
+    return specs.some((s) => resolve(t, s, exists).includes(h)) || strings.some((s) => namesIn(s).has(base(h)));
+  };
+  const stoppedAt = new Set(); // hubs whose source dependents were not followed (named in one line of the output)
   while (queue.length) {
     const x = queue.shift();
     for (const a of rev.get(x) ?? []) {
+      if (hubs.has(x) && !underTests(a)) {
+        stoppedAt.add(x);
+        continue;
+      }
+      // TSP-7: a test file passes a change on only to a file that loads it, not to one that names it in a comment
+      if (isTest(x) && !reason.has(a) && !loads(a, x)) continue;
       if (!reason.has(a)) {
         reason.set(a, reason.get(x));
         parent.set(a, x);
@@ -1191,7 +1556,7 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE }) {
   /** The chain from an affected file to the change, short names: "a -> b -> changed". */
   const chain = (p) => {
     const out = [];
-    for (let x = parent.get(p); x; x = parent.get(x)) out.push(base(x));
+    for (let x = parent.get(p); x; x = parent.get(x)) out.push(process.env.TC_DEBUG ? x : base(x));
     return out.join(' -> ');
   };
   // A data file that names an affected file (hooks.json names the hook scripts) affects the tests and helpers that read
@@ -1218,13 +1583,7 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE }) {
     }
   }
   // A helper passes this on to everything that depends on it. A test file passes it on only to a file that imports it or
-  // names it in a string (runs it): "as in queueFocusB17.test.ts" in a comment loads nothing.
-  const loads = (t, h) => {
-    const text = files.get(t);
-    if (typeof text !== 'string' || !isCode(t)) return true;
-    const { specs, strings } = scanCode(text);
-    return specs.some((s) => resolve(t, s, exists).includes(h)) || strings.some((s) => namesIn(s).has(base(h)));
-  };
+  // names it in a string (runs it): "as in queueFocusB17.test.ts" in a comment loads nothing (loads, above).
   for (const [h, why] of [...viaData]) {
     const users = isTest(h) ? [...(rev.get(h) ?? [])].filter((t) => loads(t, h)) : [h];
     for (const u of users) for (const t of u === h ? dependents(h, rev) : [u, ...dependents(u, rev)]) if (!viaData.has(t)) viaData.set(t, `uses ${base(h)}: ${why}`);
@@ -1260,7 +1619,8 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE }) {
       why.set(t, `names the folder of ${c.path}`);
     }
   }
-  return result([...why.keys()], tests, why, onlyDocs ?'docs only: no code affected, running the tests that read these files' : null, maxShare);
+  const r = result([...why.keys()], tests, why, onlyDocs ? 'docs only: no code affected, running the tests that read these files' : null, maxShare);
+  r.hubs = [...stoppedAt].sort();  return r;
 }
 
 /** Every file that depends (transitively) on h: one walk over the reverse edges. */
@@ -1503,22 +1863,34 @@ export function lastFullGateSec(rows) {
 }
 
 /**
- * The one line before a FULL --gate run (GT-1): in a track's own run the NOT RUN line (item 4, nothing runs); by hand in
- * a linked worktree the notice that the whole suite will run (item 2); otherwise null.
+ * Does a FULL --gate pick run nothing here (exit NOT_RUN_EXIT, shown as NOT RUN)? A track's own run from gates.mjs (GT-1
+ * item 4), and the same run by hand in a linked worktree (TSP-7 item 3: `node scripts/test-changed.mjs --gate` with no
+ * QUEUE_GATE_RUN, often through `ravenseat heavy --`): before, it ran the whole suite for most of an hour after a NOTE.
+ * Every run that records evidence (receive, merge, the main checkout, --evidence) still runs FULL.
  */
-export function fullLine({ ctx, reason, lastSec }) {
-  if (ctx?.run === 'own')
-    return (
-      `test:changed: NOT RUN: the change reaches most of the suite (${reason}), so this track's own quick gate runs no ` +
-      'tests: the full run is left to ravenseat receive (it runs the quick gate itself on the delivered tip) and the full ' +
-      'suite before push. Not green and not red.'
-    );
-  if (ctx?.run || ctx?.linked !== true) return null;
-  const took = Number.isFinite(lastSec) && lastSec > 0 ? `, about ${lastSec < 90 ? `${Math.round(lastSec)} s` : `${Math.round(lastSec / 60)} min`} last time` : '';
+export const skipsFull = (ctx) => ctx?.run === 'own' || (!ctx?.run && ctx?.linked === true);
+
+/**
+ * The one line before a FULL --gate run (GT-1): in a track's own run, or by hand in a linked worktree, the NOT RUN line
+ * (nothing runs, skipsFull); otherwise null. `lastSec` (the last full --gate run time) is named in the line when known.
+ */
+export function fullLine({ ctx, reason, lastSec = null }) {
+  if (!skipsFull(ctx)) return null;
+  const who = ctx.run === 'own' ? "this track's own quick gate runs" : 'this run by hand in a linked worktree runs';
+  const took = Number.isFinite(lastSec) && lastSec > 0 ? ` (the last full run took about ${lastSec < 90 ? `${Math.round(lastSec)} s` : `${Math.round(lastSec / 60)} min`})` : '';
   return (
-    `test:changed: NOTE: this quick gate will run the whole suite (${reason})${took}. ` +
-    'Nothing is stopped; ravenseat receive runs the quick gate itself on the delivered tip.'
+    `test:changed: NOT RUN: the change reaches most of the suite (${reason}), so ${who} no ` +
+    `tests${took}: the full run is left to ravenseat receive (it runs the quick gate itself on the delivered tip) and the full ` +
+    'suite before push. Not green and not red. Targeted tests: ravenseat heavy -- npx vitest run <files>.'
   );
+}
+
+/** The one line naming the hubs the pick stopped at (TSP-7 rule 2), or null when it stopped at none. */
+export function hubLine(hubs) {
+  if (!hubs?.length) return null;
+  const shown = hubs.slice(0, 8).map((h) => h.replace(/^plugin\/scripts\/orchestrator\//, ''));
+  const more = hubs.length > shown.length ? ` and ${hubs.length - shown.length} more` : '';
+  return `test:changed: stopped at hub modules (only their direct tests and test helpers): ${shown.join(', ')}${more}; the full suite before push covers the rest`;
 }
 
 const USAGE = 'Use: npm run test:changed [-- <ref>] [--list]   (ref default: the newest commit with a green full gate run, else origin/main)\n' +
@@ -1569,18 +1941,19 @@ function main(argv) {
     gate: gate || undefined,
   };
   if (pick.mode === 'full') {
-    const line = gate ? fullLine({ ctx, reason: pick.reason, lastSec: ctx.run ? null : lastFullGateSec(readRuns(logPath(ROOT))) }) : null;
-    // A track's own run (GT-1 item 4): nothing runs, and the run ends as NOT RUN in gates.mjs (never green, never red).
-    if (ctx?.run === 'own') {
-      console.log(line);
+    // A track's own run (GT-1 item 4) or a run by hand in a linked worktree (TSP-7 item 3): nothing runs, and the run
+    // ends as NOT RUN (never green, never red).
+    if (gate && skipsFull(ctx)) {
+      console.log(fullLine({ ctx, reason: pick.reason, lastSec: ctx.run ? null : lastFullGateSec(readRuns(logPath(ROOT))) }));
       return logged({ ...row, mode: 'not-run' }, list ? 0 : NOT_RUN_EXIT);
     }
-    if (line) console.log(line);
     console.log(`test:changed: FULL: ${pick.reason} (${secs} s)`);
     if (list) return logged(row, 0);
     return vitest([], row);
   }
   console.log(`test:changed: ${pick.tests.length} of ${pick.total} test files (${changed.length} changed files against ${ref}; ${pick.reason}; ${secs} s)`);
+  const hubs = hubLine(pick.hubs);
+  if (hubs) console.log(hubs);
   if (list) {
     for (const t of pick.tests) console.log(`${t}  (${pick.why.get(t)})`);
     return logged(row, 0);
