@@ -62,6 +62,8 @@ const EVENTS = new Set([
   'session',
   'queue-start',
   'queue-idle',
+  'launched',
+  'runTick',
 ]);
 
 const iso = (t) => (t == null ? new Date().toISOString() : typeof t === 'number' ? new Date(t).toISOString() : t);

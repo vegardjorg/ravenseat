@@ -18,6 +18,8 @@ Every row written by Ravenseat carries these top-level fields:
 
 Consumers should ignore unknown event names and unknown fields so newer Ravenseat versions remain backward-compatible.
 
+Optional non-blocking sink: configure `events.onEventCommand` (argv `string[]`, off by default), `events.filter` (`string[]`) and `events.timeoutSec` (1 to 30, default 5) in `queue.config.json`. Matching rows are sent asynchronously as `ravenseat.event.v1` NDJSON on `stdin` with an allowlisted environment and bounded concurrency; failures never block or fail the queue.
+
 ---
 
 ## Event Types
@@ -28,6 +30,7 @@ Consumers should ignore unknown event names and unknown fields so newer Ravensea
 |---|---|---|
 | `start` | `wave`, `track`, `agent_id?`, `agent_type?`, `remark?` | A subagent starts (`hook-time.mjs`) or the CLI logs a start (`log-time.mjs`). |
 | `done` | `wave`, `track`, `agent_id`, `agent_type`, `killed?`, `cumulative?`, `cost_usd?`, `tokens?`, `remark?` | A subagent finishes (`hook-time.mjs`) or a killed agent's usage is backfilled (`lib/timeLogRows.js killedDoneRow`). |
+| `launched` | `track`, `mode`, `role`, `pid?`, `external_id?`, `note?` | `tracks.launch` starts an external track process (`lib/trackLauncher.js launchedRow`). |
 | `fixRound` | `task`, `reason`, `round`, `from?` | `ravenseat resume` starts a fix round or continuation (`lib/eventRows.js fixRoundRow`). |
 | `triage` | `task`, `verdict`, `by?` | `ravenseat triage <id> --verdict` records a verdict (`lib/eventRows.js triageRow`). |
 
@@ -50,6 +53,7 @@ Consumers should ignore unknown event names and unknown fields so newer Ravensea
 | `load` | `command`, `free_memory_pct`, `cpu_pct`, `slots`, `max_slots`, `running`, `limited_by`, `reason`, `stopped`, `stop_reason?`, `override?`, `full?` | `ravenseat fill` or `start` evaluates machine load (`lib/eventRows.js loadRow`). |
 | `queue-start` | `command`, `running` | The queue transitions from idle to active (`lib/eventRows.js queueSessionStep`). |
 | `queue-idle` | `since`, `duration_s` | The queue transitions from active to idle (`lib/eventRows.js queueSessionStep`). |
+| `runTick` | `received`, `merged`, `filled`, `waiting_on_owner`, `exit_code` | `ravenseat run --once` finishes a stateless headless tick (`lib/supervisor.js runTickRow`). |
 | `compact` | `scope`, `session_id?`, `orchestrator?`, `agent_id?`, `agent_type?`, `track?`, `compactions?` | Main session or track context compaction occurs (`lib/timeLogRows.js sessionCompactRow` / `trackCompactRows`). |
 | `session` | `session_id`, `usd`, `duration_s`, `api_duration_s`, `context_tokens`, `model`, `five_hour_pct`, `seven_day_pct`, `orchestrator`, `trigger` | Cumulative main-session cost checkpoint (`lib/eventRows.js sessionRow`). |
 | `guard-deny` | `wave`, `track`, `guard`, `rule`, `agent_type`, `agent_id?`, `package?` | A guard hook denies an action (`lib/guardLog.js row`; never logs raw commands or secrets). |

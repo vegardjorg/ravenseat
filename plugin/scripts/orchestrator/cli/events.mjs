@@ -22,7 +22,11 @@ const LH = require('./lib/limitHint.js');
 /** Appends one or more rows. Never throws. */
 export function logEvent(rows) {
   try {
-    return TL.appendRows(TIME_LOG, rows);
+    const ok = TL.appendRows(TIME_LOG, rows);
+    if (CONFIG.events?.onEventCommand) {
+      require('./lib/eventStream.js').dispatchEvents(rows, CONFIG, { root: MAIN_TREE });
+    }
+    return ok;
   } catch {
     return false; // error-ignored: measurement only
   }

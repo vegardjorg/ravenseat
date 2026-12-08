@@ -1231,6 +1231,9 @@ if (command === 'init') {
 } else if (command === 'release-notes') {
   // ---- GH-5: a release notes draft from the merged tasks; --github --post makes a draft release (lib/releaseNotes.js) ----
   await (await import('./cli/ghWrite.mjs')).cmdReleaseNotes();
+} else if (command === 'run') {
+  // ---- SEAM-5: stateless headless tick (ravenseat run --once [--auto-merge] [--json]) ----
+  (await import('./cli/runOnce.mjs')).cmdRunOnce();
 } else if (command && command !== 'help') {
   // A mistyped command: one line with the closest known command (lib/cliHelp.js), same exit code as before.
   const scripts = fs
@@ -1246,7 +1249,7 @@ if (command === 'init') {
     'Use: ravenseat <init|add|approve|ask|show|next|start|set|edit|resolve|resolutions|question|limit|state|trackFile|' +
       'projects|project|edit-many|pickable|pick|deliver|release|qa|external|orchestrator|cloud|cloud-package|batch|' +
       'area|areas|focus|park|continue|pause|rank|undo|classify|plan|fill|receive|merge|info|explain|activeOnes|next-migr|migr|' +
-      'capacity|stats|schedule|compact|diagnose|doctor|instructions|machine|heavy|finding|cost|handover|deliveries|resume|attempt|follow|triage|wait|decide|unlock|surface|catalog|owner-log|settings|wiring|review-item|issues|pr|release-notes|pulse-check|since> ...  (see the top of the file)',
+      'capacity|stats|schedule|compact|diagnose|doctor|instructions|machine|heavy|finding|cost|handover|deliveries|resume|attempt|follow|triage|wait|decide|unlock|surface|catalog|owner-log|settings|wiring|review-item|issues|pr|release-notes|pulse-check|since|run> ...  (see the top of the file)',
     command ? 1 : 0,
   );
 }

@@ -136,4 +136,35 @@ function commonFileName(id) {
   return `queue-common-${a.id}.md`;
 }
 
-module.exports = { adapters: ADAPTERS, clientIds, clientFor, sameTurnLines, runsAsAgent, readOnlyOnly, commonArgs, commonFileName };
+/**
+ * Routes an external track launch through the task's client adapter (HL-0 & SEAM-5).
+ * Lazy-loads lib/trackLauncher.js so hot hooks importing lib/clients/index.js pay zero startup cost.
+ */
+function launchThroughClient(payload, cfg, opts = {}) {
+  const adapter = clientFor(payload?.client);
+  if (typeof adapter.launch === 'function') return adapter.launch(payload, cfg, opts);
+  return require('../trackLauncher.js').launchTrack({ ...payload, client: adapter.id }, cfg, opts);
+}
+
+/**
+ * Routes an external capacity/quota provider call through the client abstraction (HL-0 & SEAM-5).
+ * Lazy-loads lib/capacityProvider.js so hot hooks pay zero startup cost.
+ */
+function capacityThroughClient(cfg, opts = {}) {
+  const adapter = clientFor(opts.client);
+  if (typeof adapter.readCapacity === 'function') return adapter.readCapacity(cfg, opts);
+  return require('../capacityProvider.js').readCapacityProvider(cfg, { ...opts, client: adapter.id });
+}
+
+module.exports = {
+  adapters: ADAPTERS,
+  clientIds,
+  clientFor,
+  sameTurnLines,
+  runsAsAgent,
+  readOnlyOnly,
+  commonArgs,
+  commonFileName,
+  launchThroughClient,
+  capacityThroughClient,
+};

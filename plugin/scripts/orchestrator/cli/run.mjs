@@ -61,6 +61,79 @@ const CONTROLS = require('./lib/controls.js');
 const SC = require('./lib/startChecks.js');
 // SEAM-1: provider-agnostic per-task and per-class model and effort routing (lib/modelRouting.js).
 const MR = require('./lib/modelRouting.js');
+// SEAM-5: hardened external track launcher (tracks.launch, off by default).
+const TL = require('./lib/trackLauncher.js');
+
+/** Ensures a worktree exists for an externally launched track with a bounded git timeout. */
+function ensureLaunchWorktree(d) {
+  const wt = d.worktree ?? TL.worktreePathFor(GIT_ROOT, d.task_id);
+  if (!TL.launchConfig(CONFIG).prepareWorktree) return { worktree: wt, error: null };
+  const branch = d.branch ?? branchFor(d.task_id);
+  const raw = git(['worktree', 'list', '--porcelain']);
+  if (raw) {
+    for (const block of raw.split(/\r?\n\r?\n/)) {
+      const wtLine = /^worktree\s+(.+)$/m.exec(block)?.[1]?.trim();
+      const brLine = /^branch\s+refs\/heads\/(.+)$/m.exec(block)?.[1]?.trim();
+      if (wtLine && brLine === branch && path.resolve(wtLine) !== path.resolve(GIT_ROOT)) return { worktree: wtLine, error: null };
+    }
+  }
+  if (fs.existsSync(wt)) return { worktree: wt, error: null };
+  fs.mkdirSync(path.dirname(wt), { recursive: true });
+  const exists = git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) != null;
+  const args = exists ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '-b', branch, wt, d.base_sha ?? BASE];
+  const r = spawnSync('git', args, { cwd: GIT_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, killSignal: 'SIGKILL', windowsHide: true });
+  if (r.status !== 0) return { worktree: wt, error: `git worktree add failed: ${String(r.stderr || r.stdout || r.error?.message || '').trim()}` };
+  return { worktree: wt, error: null };
+}
+
+/**
+ * Launches descriptors via tracks.launch (through lib/clients/index.js) unless --no-launch.
+ * On failure (HL-0 / C1): rolls newly started tasks back to waiting and closes the attempt as launch-failed.
+ */
+function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollbackOnFail = true } = {}) {
+  if (!TL.isEnabled(CONFIG, 'track') || a.includes('--no-launch')) return { unlaunched: descriptors, failed: 0 };
+  const unlaunched = [];
+  let failed = 0;
+  for (const d of descriptors) {
+    const prep = ensureLaunchWorktree(d);
+    const failTask = (msg) => {
+      failed += 1;
+      console.error(`LAUNCH FAILED ${d.task_id}: ${msg}`);
+      const now = new Date().toISOString();
+      edit((queue) => {
+        const t = queue.tasks.find((x) => x.id === d.task_id);
+        if (!t) return null;
+        t.attempts = AT.markLaunchFailed(t.attempts, { attemptId: d.attempt_id ?? null, now });
+        if (rollbackOnFail && d.new !== false && t.status === 'running') {
+          t.status = 'waiting';
+          delete t.started;
+        }
+        return t;
+      });
+    };
+    if (prep.error) {
+      failTask(prep.error);
+      continue;
+    }
+    const payload = TL.buildLaunchPayload(d, { root: GIT_ROOT, baseBranch: BASE, scratchpad: scratch, worktree: prep.worktree, mode: 'local', role: d.role ?? 'track', reason });
+    const res = CL.launchThroughClient(payload, CONFIG, { root: GIT_ROOT, launchDir: scratch });
+    if (!res.ok) {
+      failTask(res.error ?? 'launch failed');
+      continue;
+    }
+    const now = new Date().toISOString();
+    edit((queue) => {
+      const t = queue.tasks.find((x) => x.id === d.task_id);
+      if (!t) return null;
+      t.attempts = AT.markLaunched(t.attempts, { attemptId: d.attempt_id ?? null, now, sessionId: res.externalId, pid: res.pid, mode: payload.mode, role: payload.role, heartbeatFile: res.heartbeatFile });
+      return t;
+    });
+    logEvent(TL.launchedRow({ time: now, track: d.track_id, mode: payload.mode, role: payload.role, pid: res.pid, externalId: res.externalId, note: res.note }));
+    console.log(TL.launchedLine(payload, res));
+  }
+  if (failed > 0) process.exitCode = 1;
+  return { unlaunched, failed };
+}
 
 /**
  * READS WARNING lines for a started task in reads.mode "warn" (lib/logic/conflicts.js): the read files an active task
@@ -287,7 +360,8 @@ export function cmdStart() {
     const descriptors = writeMissionFiles(read(), [{ id, new: true }], { scratch, head: r.head_start });
     for (const l of startCheckLines(r)) console.log(l);
     for (const l of readsWarningLines(r, read().tasks)) console.log(l);
-    for (const l of CL.sameTurnLines(descriptors, [])) console.log(l);
+    const { unlaunched } = launchDescriptors(descriptors, { scratch, reason: 'start', rollbackOnFail: true });
+    for (const l of CL.sameTurnLines(unlaunched, [])) console.log(l);
     pulseCursor(`start ${id}`);
     writeExternalWarning(r);
     return;
@@ -435,6 +509,23 @@ export function cmdFill() {
       } catch (e) {
         quotaMessage = `(The quota forecast failed: ${e?.message ?? e}; ravenseat capacity)`;
       }
+      // SEAM-5: optional external capacity provider (through lib/clients/index.js), strictly fail-open.
+      if (CONFIG.capacity?.providerCommand) {
+        try {
+          const activeOnes = queue.tasks.filter((x) => x.status === 'running').length;
+          const pr = CL.capacityThroughClient(CONFIG, { root: GIT_ROOT, activeCount: activeOnes });
+          if (pr.ok && pr.cap) {
+            if (pr.cap.message) quotaMessage = quotaMessage ? `${quotaMessage}\n${pr.cap.message}` : pr.cap.message;
+            if (pr.cap.limit != null && !a.includes('--over-quota')) quotaMax = Math.min(quotaMax, pr.cap.limit);
+          } else if (pr.enabled && !pr.ok && pr.error) {
+            const warn = `(Capacity provider failed: ${pr.error})`;
+            quotaMessage = quotaMessage ? `${quotaMessage}\n${warn}` : warn;
+          }
+        } catch (e) {
+          const warn = `(Capacity provider failed: ${e?.message ?? e})`;
+          quotaMessage = quotaMessage ? `${quotaMessage}\n${warn}` : warn;
+        }
+      }
       // Load-aware slots (lib/loadSlots.js): under load selectNext opens fewer slots; the line says why.
       loadMessage = loadSlotsLine(queue, load);
       for (const v of L.selectNext(queue, Date.now(), { uncommitted, load, skip: triage.skip }).slice(
@@ -515,9 +606,9 @@ export function cmdFill() {
   resolveWarning();
   // Tracks that were just started count as active (they are running in the queue file now).
   parallelWarning({ fill: true });
-  // All the agents are started in the SAME turn (parallel Agent calls), not one per turn: the tracks and the triage
-  // helpers.
-  for (const l of CL.sameTurnLines(descriptors, triageOut.agents)) console.log(l);
+  // Launch externally via tracks.launch when configured; print in-chat agent lines for remaining descriptors + triage.
+  const { unlaunched } = launchDescriptors(descriptors, { scratch, reason: 'fill', rollbackOnFail: true });
+  for (const l of CL.sameTurnLines(unlaunched, triageOut.agents)) console.log(l);
 }
 
 /**
@@ -1179,7 +1270,8 @@ export function cmdResume() {
     effort: resumeRoute.effort,
     explicitEffort: resumeRoute.explicitEffort,
   });
-  console.log(CL.clientFor(d.client).resumeLine(d));
+  const { unlaunched } = launchDescriptors([d], { scratch, reason: `resume:${reason}`, rollbackOnFail: false });
+  if (unlaunched.length) console.log(CL.clientFor(d.client).resumeLine(d));
   // If the branch is still checked out in a worktree, prepare-track --continue refuses: the old agent must be done.
   if (holder) {
     const where = holderPath;

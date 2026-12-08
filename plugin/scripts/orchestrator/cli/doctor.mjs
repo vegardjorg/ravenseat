@@ -335,8 +335,11 @@ function checkConfig() {
     wrong.push(`communication.mode is "${comm}", expected default, coworker or engineer`);
   if (own.dependencyFiles != null && !['stop', 'warn'].includes(own.dependencyFiles)) wrong.push(`dependencyFiles is "${own.dependencyFiles}", expected stop or warn`);
   if (own.gitSurface != null && !GB.MODES.includes(own.gitSurface)) wrong.push(`gitSurface is "${own.gitSurface}", expected ${GB.MODES.join(', ')} (treated as stop)`);
-  // SEAM-4: merge.hooks commands must be argv lists (no shell strings) with bounded timeoutSec.
+  // SEAM-4 & SEAM-5: external commands must be argv lists (no shell strings) with bounded timeouts.
   wrong.push(...require('./lib/mergeHooks.js').setupProblems(own.merge?.hooks));
+  wrong.push(...require('./lib/trackLauncher.js').setupProblems(own.tracks));
+  wrong.push(...require('./lib/capacityProvider.js').setupProblems(own.capacity));
+  wrong.push(...require('./lib/eventStream.js').setupProblems(own.events));
   // The push keys have value rules beyond the type (lib/pushBatch.js setupProblems).
   wrong.push(...PB.setupProblems(own.push).filter((p) => !wrong.some((w) => w.startsWith(p.split(' ')[0]))));
   // The CI watch keys (lib/ciWatch.js setupProblems): off or github, positive interval and timeout.
@@ -1130,6 +1133,11 @@ export async function cmdDoctor() {
     ['cleanCopies', checkCleanCopies], ['git', checkGit], ['ci-cost', checkCiCost],
     ...BASELINE_CHECKS.map((fn) => [fn.name, fn]),
     ['keyscan', doctorKeyScan], ['fixtures', checkGuardFixtures],
+    ['external-terms', () => {
+      const w = require('./lib/capacityProvider.js').multiAccountTermsWarning(CONFIG);
+      if (!w) return [];
+      return [(w.status === 'WARN' ? warn : info)(w.name, w.message, w.fix)];
+    }],
   ];
   // QUEUE_DOCTOR_CHECKS (tests only, TSP-3): comma-separated row or check names to run only those checks instead of all ~40.
   const ONLY_MAP = {

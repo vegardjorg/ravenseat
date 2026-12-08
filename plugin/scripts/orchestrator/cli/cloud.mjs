@@ -417,12 +417,17 @@ async function cloudSend(ids) {
   const force = a.includes('--force');
   if (!ids.length) die('cloud send <id> [<id> ...] [--force]');
   const own = CONFIG.cloud ?? {};
-  if (own.start !== 'routine')
-    die(`cloud send needs cloud.start set to "routine" in queue.config.json (it is "${own.start ?? 'terminal'}"). It starts a session on your plan, so it is off until you choose it. See ${CLI} cloud setup, or use ${CLI} cloud-start <id> in a terminal.`);
-  if (!fireUrlOk(own.fireUrl))
-    die(`cloud.fireUrl must be the trigger's URL, https://api.anthropic.com/v1/claude_code/routines/trig_.../fire. See ${CLI} cloud setup.`);
+  const TL = require('./lib/trackLauncher.js');
+  const useLauncher = TL.isEnabled(CONFIG, 'track') && !fireUrlOk(own.fireUrl);
+  if (!useLauncher) {
+    if (own.start !== 'routine')
+      die(`cloud send needs cloud.start set to "routine" in queue.config.json (it is "${own.start ?? 'terminal'}"). It starts a session on your plan, so it is off until you choose it. See ${CLI} cloud setup, or use ${CLI} cloud-start <id> in a terminal.`);
+    if (!fireUrlOk(own.fireUrl))
+      die(`cloud.fireUrl must be the trigger's URL, https://api.anthropic.com/v1/claude_code/routines/trig_.../fire. See ${CLI} cloud setup.`);
+    const token = process.env[CF.TOKEN_ENV];
+    if (!token) die(`The environment variable ${CF.TOKEN_ENV} is not set. See ${CLI} cloud setup.`);
+  }
   const token = process.env[CF.TOKEN_ENV];
-  if (!token) die(`The environment variable ${CF.TOKEN_ENV} is not set. See ${CLI} cloud setup.`);
   usagePauseStop(force);
   const unpushed = Number(git(['rev-list', '--count', `refs/remotes/${REMOTE}/${BASE}..${BASE}`]) ?? 0) || 0;
   if (unpushed > 0 && !force)
@@ -441,7 +446,23 @@ async function cloudSend(ids) {
     return s;
   });
   for (const x of started.newOnes) logTime(x, 'cloud-start', 'cloud send');
-  const r = await CF.fireRoutine({ url: own.fireUrl, token, text: pkg });
+  let r;
+  if (useLauncher) {
+    const CL = require('./lib/clients/index.js');
+    const pkgDir = path.join(FOLDER, 'cloud-packages');
+    fs.mkdirSync(pkgDir, { recursive: true });
+    const pkgFile = path.join(pkgDir, `cloud-${ids.join('-')}.md`);
+    fs.writeFileSync(pkgFile, pkg);
+    const firstTask = read().tasks.find((x) => x.id === ids[0]) ?? { id: ids[0], class: 'K' };
+    const payload = TL.buildLaunchPayload(
+      { task_id: firstTask.id, track_id: ids.join('+'), class: firstTask.class, branch: firstTask.branch ?? `queue/${firstTask.id}`, prompt_file: pkgFile, client: firstTask.client },
+      { root: GIT_ROOT, baseBranch: BASE, scratchpad: pkgDir, mode: 'cloud', role: 'track', reason: 'cloud-send' },
+    );
+    const lr = CL.launchThroughClient(payload, CONFIG, { root: GIT_ROOT, launchDir: pkgDir });
+    r = lr.ok ? { ok: true, sessionId: lr.sessionId ?? lr.externalId, sessionUrl: lr.sessionUrl } : { ok: false, message: lr.error ?? 'tracks.launch failed' };
+  } else {
+    r = await CF.fireRoutine({ url: own.fireUrl, token, text: pkg });
+  }
   if (r.ok) {
     // The id first: claude -p "..." --cloud <id> needs it for a follow-up, and the address is built from it.
     const execution = r.sessionId ?? r.sessionUrl ?? null;
