@@ -124,6 +124,8 @@ const REQUIRES = Object.freeze({
   'gateQueue.heavyAfterSec': ['gateQueue.enabled'],
   'gateQueue.agingMin': ['gateQueue.enabled'],
   'gateQueue.staleMin': ['gateQueue.enabled'],
+  'gateQueue.maxWaitMin': ['gateQueue.enabled'],
+  'gateQueue.stuckMin': ['gateQueue.enabled'],
   // lib/heavyCommand.js: with the gate queue off there is no slot to take, so the hook says nothing.
   'processGuard.heavyQueue': ['gateQueue.enabled'],
   // lib/stateSnapshots.js tiersFrom: enabled false gives no tiers.

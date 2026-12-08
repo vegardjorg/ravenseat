@@ -10,3 +10,9 @@ demo/
 
 # Work in progress for the README (gif and infographics), not tracked
 /media/
+
+# Ravenseat (the queue's data, the agents' worktrees and local secrets)
+.claude/settings.local.json
+.env
+.env.*
+!.env.example
