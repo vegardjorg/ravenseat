@@ -253,5 +253,6 @@ are back, `cloud check`, then `cloud collect` as above. Never start it because t
 ## Known pitfalls
 
 - `String.replace` with `$'` in the replacement duplicates text; build with `split`/`join`.
-- Bash heredocs can halve backslashes, and backticks inside `node -e "..."` run as commands: write scripts with Write.
+- Shell calls follow "Shell shape" in `${CLAUDE_PLUGIN_ROOT}/skills/queue/SKILL.md` (one command per call, no `cd`,
+  Write/Edit and Read for files, no `node -e`): any other shape is an owner click.
 - Tests and scripts that need a git identity use a temporary repo (`git -C <tmp> …`), never the main repo.

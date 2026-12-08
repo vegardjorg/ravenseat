@@ -167,6 +167,25 @@ memory or the handover note (`<dataFolder>/follow.json`, the same lock as the qu
   action but never does it; do it only when the decision calls for it.
 - The board has the read view at `/follow` (`ravenseat board open --follow` opens it; the printed link has no key).
 
+## Shell shape
+
+The same rules as in `CLAUDE.queue.md`, with more detail. A call in another shape matches no allow rule, so it is an
+owner click, and the guard cannot read it (in auto mode it gives the guard's `unread-*` asks).
+- One command per Bash or PowerShell call: no `&&`, `;` or pipes except into `head`, `tail`, `grep`, `wc`. Why: every
+  part of a compound call must match a rule of its own, and `cut`, `sed`, `sort` or `Select-Object` match none.
+- No `cd` into the project: the session already stands there. No `cd` into a worktree either: use absolute paths.
+  Why: the `cd` makes the call compound, and outside the working folders it asks on its own.
+- Write or Edit for files (missions, task JSON, briefs, handover, memory), never heredoc, `cat >`, `>>`, `tee`,
+  `Set-Content`, `Out-File` or `node -e`. Why: a redirect is checked as an edit of its target, and Bash heredocs can
+  halve backslashes while backticks inside `node -e "..."` run as commands.
+- Read for task output, transcripts and track files, not `cat`, `tail` or `Get-Content`. Why: Read needs no rule, and
+  it reads excerpts with `offset`/`limit`.
+- Queue data through the CLI: `ravenseat info <id> --json`, `ravenseat state`; no `node -e` on `queue.json`. Why:
+  `node -e` runs any code, so no rule can allow it safely.
+- `ravenseat merge`, never a hand `git merge`; commits as `git commit -m "..." -- <paths>`, alone in the call. Why: a
+  hand merge skips the merge guard, the gates and `set done`.
+- Always `ravenseat`, never `node plugin/scripts/orchestrator/queue.mjs`. Why: the allow rules match the command name.
+
 ## Fewer turns per task
 
 - `fill` and `receive` end with "Start these in the SAME turn:": start ALL listed agents in one turn (parallel Agent calls).
