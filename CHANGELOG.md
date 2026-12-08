@@ -3,7 +3,9 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
-## Unreleased
+## 0.23.0 (2026-12-08)
+
+**Headless seams (per-task model and effort, merge_waiting_on, versioned time-log rows, merge hooks, tracks.launch and run --once) and fixes for GitHub issues #5 to #10 (usage limits, approval cards, opt-in cloud auto-send, cloud collect, tool-trouble cards, Code Mode warning).**
 
 ### Added
 - `ravenseat run --once`: one unattended tick (receive, optional `--auto-merge`, fill) with a tick lock and exit codes 0, 3, 14 and 1 for an outside scheduler (SEAM-5).
