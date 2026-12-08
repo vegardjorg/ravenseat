@@ -1070,7 +1070,22 @@ function checkSettings() {
     },
     archive: require('./lib/queueArchive.js').stats(FOLDER),
   };
-  return SV.doctorRows({ config: CONFIG, queue, own: kind(own) === 'object' ? own : {}, cli: CLI, history });
+  // ST-1 (lib/settingsAdvise.js): one INFO row when settings differ from the advice for this machine and project.
+  let advised = null;
+  try {
+    const SA = require('./lib/settingsAdvise.js');
+    let tl = '';
+    try {
+      tl = fs.readFileSync(KK.timeLog(), 'utf8');
+    } catch {
+      tl = ''; // error-ignored: no time log yet, so no gate times or usage to advise from
+    }
+    const facts = SA.readFacts({ root: MAIN_TREE, config: CONFIG, timeLogText: tl });
+    advised = SA.doctorRow(SA.differences({ facts, config: CONFIG, queue, cli: CLI }), { cli: CLI });
+  } catch {
+    advised = null; // error-ignored: the advice row is display only and never stops doctor
+  }
+  return [...SV.doctorRows({ config: CONFIG, queue, own: kind(own) === 'object' ? own : {}, cli: CLI, history }), ...(advised ? [advised] : [])];
 }
 
 function checkCloud() {
