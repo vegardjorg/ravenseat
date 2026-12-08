@@ -35,8 +35,10 @@
 // where a command ran nothing on purpose and nothing was red (GT-1 item 4, see "NOT RUN" at the run loop).
 //   --log <file>  writes the whole output of each gate to the file (for debugging without filling the context).
 //   --timeout-sec <n>  (--quick/--full) one time budget for the whole list; a gate over it is red (ravenseat merge passes the
-//                 base gate's budget when the quick gates are the base gate, lib/baseHealth.js). The budget starts when the
-//                 first gate command starts, not while the run waits in the gate queue.
+//                 base gate's budget when the quick gates are the base gate, lib/baseHealth.js). GQ-1: the budget starts
+//                 when the run is asked for, so a wait for the gate queue or the evidence lock counts against it. Every
+//                 wait also ends at gateQueue.maxWaitMin; a wait that gives up ends the run NOT COMPLETED (exit 3: no
+//                 gate command ran, no evidence, never red), naming who held it.
 //                 Without it, a run in a track's worktree gets gates.timeoutSec (null = baseGate.timeoutSec, 0 = none);
 //                 the main checkout has no budget unless one is passed.
 //
@@ -44,7 +46,9 @@
 // heavyAfterSec waits for a slot shared by the whole machine. One line says who it waits for; the wait goes into the gate
 // row as `wait_sec`. Everything a run binds itself to (the HEAD commit, the evidence store's text, the git surface) is read
 // after the wait, so a commit or another run's evidence during the wait is not a change during the run. The gate commands
-// get QUEUE_GATE_QUEUE=off: one that runs gates.mjs again must not wait for the slot its own parent holds.
+// get QUEUE_GATE_QUEUE=off: one that runs gates.mjs again must not wait for the slot its own parent holds. GQ-1: they also
+// get RAVENSEAT_GATE_PARENT (lib/gateQueue.js childMark; not a QUEUE_* name, so it survives a script that drops those):
+// a nested gates.mjs never waits for the gate queue, and on a store an ancestor holds it records no evidence (NESTED line).
 //
 // Free memory (lib/gateLoad.js): sampled at the start, every 30 s and at the end; the lowest value goes into the gate row as
 // `min_free_memory_pct`. A red run or a timeout below the load guard's limit prints one line saying it is probably load and
@@ -216,6 +220,8 @@ const option = (name) => {
 };
 
 const K = config();
+// GQ-1: when this run was asked for. Its time budget runs from here, so a wait for a slot or a lock counts against it.
+const RUN_T0 = Date.now();
 // queue.config.json exists but does not parse: stop (H3); empty default gates would report a green run.
 require('./lib/queueConfig.js').stopIfConfigUnreadable(K);
 
@@ -397,6 +403,11 @@ function childEnvironment() {
   const env = { ...require('./lib/gateEnv.js').trackCodeEnv(process.env, { storeFile: store, root: K.root }).env, QUEUE_GATE_QUEUE: 'off' };
   delete env.QUEUE_EVIDENCE_LOCK;
   if (store) env.QUEUE_EVIDENCE_LOCK = require('./lib/gateEvidence.js').lockToken(store);
+  // GQ-1 item 2: the mark of this run and its ancestors, with every store lock they hold (lib/gateQueue.js childMark). It
+  // is not a QUEUE_* name, so a test or a user's script that drops the queue variables still passes it on.
+  const GQm = require('./lib/gateQueue.js');
+  const holdsLock = store && evidenceWanted().wanted ? require('./lib/gateEvidence.js').lockToken(store) : null;
+  env[GQm.PARENT_ENV] = GQm.childMark(process.env, { lock: holdsLock });
   return env;
 }
 const CHILD_ENV = childEnvironment();
@@ -444,7 +455,27 @@ function removeGateTemp() {
  */
 function evidenceWanted() {
   const mainTree = inMainTree() === true;
+  // GQ-1 item 2: a run nested in a gate run that holds this store's lock never waits for that lock and records nothing
+  // (a write during its parent's run would also read as tampering there). Said once, before the commands.
+  if (nestedInStore()) return { wanted: false, mainTree, nested: true };
   return { wanted: args.includes('--evidence') || mainTree, mainTree };
+}
+
+/**
+ * Is an ancestor gate run holding this run's evidence store lock (QUEUE_EVIDENCE_LOCK or the run mark)? Asked once; the
+ * answer is kept on the function (CHILD_ENV asks before the module's later bindings exist).
+ */
+function nestedInStore() {
+  if (typeof nestedInStore.answer === 'boolean') return nestedInStore.answer;
+  const file = evidenceFile();
+  let held = false;
+  if (file) {
+    const GE = require('./lib/gateEvidence.js');
+    const mark = require('./lib/gateQueue.js').parentMark(process.env);
+    held = GE.lockHeldByParent(process.env, file) || !!mark?.locks.includes(GE.lockToken(file));
+  }
+  nestedInStore.answer = held;
+  return held;
 }
 
 /**
@@ -532,9 +563,13 @@ const GQ = require('./lib/gateQueue.js');
 let slot = null;
 // The heartbeat on the held slot (lib/gateQueue.js startBeat, roadmap 0s V11): stopped before the slot is given back.
 let slotBeat = null;
+// The holder's progress note for STUCK (lib/gateQueue.js startProgress, GQ-1 item 3): only while this run holds a slot.
+let slotProgress = null;
 const releaseSlot = () => {
   slotBeat?.stop();
   slotBeat = null;
+  slotProgress?.stop();
+  slotProgress = null;
   if (slot) GQ.release(slot);
   slot = null;
 };
@@ -734,6 +769,8 @@ function runShell(command, { timeoutMs = null, progressMs = null } = {}) {
       stdio: ['ignore', 'pipe', 'pipe'], // no stdin: a command that reads it gets end of file instead of hanging
     });
     runningChild = child;
+    // GQ-1 item 3: the command and its process tree, so a silent one is judged by its child CPU too.
+    slotProgress?.command(command, child.pid);
     const finish = (status) => {
       if (settled) return;
       settled = true;
@@ -744,6 +781,7 @@ function runShell(command, { timeoutMs = null, progressMs = null } = {}) {
       resolve({ status, out, timedOut });
     };
     const add = (d) => {
+      slotProgress?.output();
       if (full) return;
       out += d;
       if (out.length <= MAX_OUTPUT) return;
@@ -961,17 +999,72 @@ function loadLimit() {
   }
 }
 
+// --timeout-sec <n>: one time budget for the whole run (ravenseat receive and merge always pass config().baseGate.timeoutSec,
+// so a hanging gate cannot hold them forever). GQ-1: it runs from when the run was asked for (RUN_T0), so a wait for the
+// gate queue or the evidence lock counts against it; each gate gets what is left; a gate over it is red. As for the done
+// command, on Windows a child the shell started can live on until it ends by itself.
+// Without --timeout-sec, a run outside the main checkout (a track's own `ravenseat gates --quick`) gets gates.timeoutSec
+// (null = baseGate.timeoutSec, 0 = no budget), so a hanging test cannot hold a track until its agent is stopped. The
+// main checkout keeps its old behaviour: no budget unless one is passed (its waits still end at gateQueue.maxWaitMin).
+const budgetOption = option('--timeout-sec');
+const ownBudget = K.gates?.timeoutSec ?? K.baseGate?.timeoutSec ?? 0;
+const budgetSec = budgetOption != null ? Number(budgetOption) : evidenceWanted().mainTree === true ? 0 : Number(ownBudget) || 0;
+const budgetSource = budgetOption != null ? '--timeout-sec' : K.gates?.timeoutSec != null ? 'gates.timeoutSec' : 'baseGate.timeoutSec';
+
 // Waiting comes first: everything below binds this run to the state when its commands start, not when it was asked for.
 const QUEUE_SETUP = GQ.setupFrom(K);
+// GQ-1 item 2: a run inside another gate run (the mark its parent put in the environment) never waits for the slot an
+// ancestor holds: it runs at once, and says so. Only an explicit QUEUE_GATE_QUEUE=on (a caller with its own queue folder,
+// such as a test of the queue) still queues; that wait ends too (waitDeadline).
+const PARENT = GQ.parentMark(process.env);
+const SKIP_QUEUE = !!PARENT && !/^(1|on|true|yes)$/i.test(String(process.env.QUEUE_GATE_QUEUE ?? '').trim());
+if (PARENT && (mode === 'quick' || mode === 'full' || mode === 'delta') && (SKIP_QUEUE || nestedInStore()))
+  console.log(
+    `NESTED: this run is inside gate run pid ${PARENT.pids.at(-1)}, so it does not wait for ` +
+      `${[SKIP_QUEUE ? 'the gate queue' : null, nestedInStore() ? 'the evidence lock its parent holds, and it records no evidence' : null].filter(Boolean).join(' or for ')}.`,
+  );
+
+/**
+ * When a wait gives up (GQ-1 item 1): the run's budget or gateQueue.maxWaitMin from the wait's start, the earlier.
+ * Null when neither applies.
+ */
+function waitDeadline() {
+  const budgetEnd = GQ.budgetDeadline(RUN_T0, budgetSec);
+  const capEnd = QUEUE_SETUP.maxWaitMin > 0 ? Date.now() + QUEUE_SETUP.maxWaitMin * 60_000 : null;
+  const ends = [budgetEnd, capEnd].filter((v) => v != null);
+  return ends.length ? Math.min(...ends) : null;
+}
+
+/** A wait that gave up: one line (in the log too), no gate command, no evidence, exit 3 (not completed, never red). */
+function notCompleted(what, got, end) {
+  const because =
+    budgetSec > 0 && end >= GQ.budgetDeadline(RUN_T0, budgetSec)
+      ? `the time budget of this run (${budgetSec} s, ${budgetSource}) counts the wait and ran out`
+      : `the wait reached gateQueue.maxWaitMin (${QUEUE_SETUP.maxWaitMin} min)`;
+  const text = GQ.giveUpLine({ what, holders: got.holders ?? [], waitSec: got.waitSec, because });
+  console.log(text);
+  if (logFile) fs.writeFileSync(logFile, `gates --${mode} in ${cwd}\n${text}\n`);
+  process.exit(3);
+}
+
 let waitSec = null;
-if (GQ.needsSlot({ setup: QUEUE_SETUP, kind: mode, lastSec: GQ.lastDurationSec(timeLogText(), mode) })) {
+if (!SKIP_QUEUE && GQ.needsSlot({ setup: QUEUE_SETUP, kind: mode, lastSec: GQ.lastDurationSec(timeLogText(), mode) })) {
   const branchNow = (git('rev-parse', '--abbrev-ref', 'HEAD') || '').trim() || null;
   // The place in line (lib/gateQueue.js): base runs (the main checkout: after a merge, before a push, machine --measure)
   // go before receive runs on a track's worktree, and those before a track's own runs; then first come, first served.
   const cls = GQ.priorityClass({ mainTree: inMainTree(), evidence: args.includes('--evidence') });
+  // GQ-1 item 4: the slot count is read again on every poll, so raising gateQueue.slots reaches this wait.
+  let slotsNow = () => QUEUE_SETUP.slots;
+  try {
+    slotsNow = GQ.slotsReader(require('./lib/queueConfig.js').configFile(), QUEUE_SETUP.slots);
+  } catch {
+    // error-ignored: no config file to read again; the count at the start stays
+  }
+  const end = waitDeadline();
   const got = await GQ.acquireWait({
     root: QUEUE_SETUP.root,
-    slots: QUEUE_SETUP.slots,
+    slots: slotsNow,
+    deadline: end,
     who: {
       project: K.projectName ?? path.basename(K.root),
       kind: mode,
@@ -979,10 +1072,12 @@ if (GQ.needsSlot({ setup: QUEUE_SETUP, kind: mode, lastSec: GQ.lastDurationSec(t
       ...GQ.beatFields(QUEUE_SETUP),
     },
     order: { cls, agingMs: QUEUE_SETUP.agingMin * 60_000 },
-    onWait: (holders, info) => console.log(GQ.waitLine(holders, { slots: QUEUE_SETUP.slots, ...info })),
+    onWait: (holders, info) => console.log(GQ.waitLine(holders, { slots: slotsNow(), ...info })),
   });
+  if (got.gaveUp) notCompleted('a gate queue slot', got, end);
   slot = got.slot;
   if (slot && QUEUE_SETUP.staleMin > 0) slotBeat = GQ.startBeat(slot);
+  if (slot && QUEUE_SETUP.stuckMin > 0) slotProgress = GQ.startProgress(slot);
   waitSec = got.waitSec;
   if (got.failedOpen) console.log(`GATE QUEUE: ${QUEUE_SETUP.root} cannot be used, so this run goes without the queue.`);
   if (waitSec >= 1) START = startState();
@@ -992,25 +1087,29 @@ if (GQ.needsSlot({ setup: QUEUE_SETUP, kind: mode, lastSec: GQ.lastDurationSec(t
 // store before and after the run, so a second run of this project recording evidence at the same time (a second session,
 // or two tracks received at once, both quick enough to skip the gate queue) read as tampering: both runs went red and
 // receive stopped for the owner. One recording run per store at a time, the slot mechanism of the gate queue (a dead
-// holder is taken over). A nested run (a gate command that runs gates.mjs) never waits for the lock its parent holds.
-// Fail open as the gate queue: a lock folder that cannot be used means the old behaviour, never a stuck gate.
+// holder is taken over). A nested run (a gate command that runs gates.mjs) never waits for the lock its parent holds: it
+// records no evidence (evidenceWanted, GQ-1). Every wait ends (waitDeadline); fail open as the gate queue: a lock folder
+// that cannot be used means the old behaviour, never a stuck gate.
 let evidenceSlot = null;
 process.on('exit', () => {
   if (evidenceSlot) GQ.release(evidenceSlot);
 });
-if (evidenceWanted().wanted && evidenceFile() && !require('./lib/gateEvidence.js').lockHeldByParent(process.env, evidenceFile())) {
+if (evidenceWanted().wanted && evidenceFile()) {
   const branchNow = (git('rev-parse', '--abbrev-ref', 'HEAD') || '').trim() || null;
+  const end = waitDeadline();
   const got = await GQ.acquireWait({
     root: `${evidenceFile()}.lock`,
     slots: 1,
     pollMs: 250,
+    deadline: end,
     who: { project: K.projectName ?? path.basename(K.root), kind: mode, track: option('--track') ?? TL.trackFromBranch(branchNow, K.branchPrefix) },
     onWait: (holders) =>
       console.log(
         `EVIDENCE: another gate run of this project is recording evidence (${holders.map((h) => `${h.track ?? h.kind ?? '?'}, pid ${h.pid ?? '?'}`).join('; ')}); ` +
-          'this run waits for it, so neither reads the other as tampering. The time budget starts when this check starts.',
+          'this run waits for it, so neither reads the other as tampering. The wait counts against the time budget of this run and ends at gateQueue.maxWaitMin.',
       ),
   });
+  if (got.gaveUp) notCompleted('the evidence lock of this project', got, end);
   evidenceSlot = got.slot;
   if (got.waitSec >= 1) START = startState();
 }
@@ -1177,17 +1276,8 @@ const NOT_RUN_EXIT = require('./lib/trackDiff.js').NOT_RUN_EXIT;
 const OWN_RUN = require('./lib/trackDiff.js').gateRunKind(WANT) === 'own';
 const notRunGates = [];
 
-// --timeout-sec <n>: one time budget for the whole list (ravenseat receive and merge always pass config().baseGate.timeoutSec,
-// so a hanging gate cannot hold them forever). Each gate gets what is left; a gate over
-// it is red. As for the done command, on Windows a child the shell started can live on until it ends by itself.
-// Without --timeout-sec, a run outside the main checkout (a track's own `ravenseat gates --quick`) gets gates.timeoutSec
-// (null = baseGate.timeoutSec, 0 = no budget), so a hanging test cannot hold a track until its agent is stopped. The
-// main checkout keeps its old behaviour: no budget unless one is passed.
-const budgetOption = option('--timeout-sec');
-const ownBudget = K.gates?.timeoutSec ?? K.baseGate?.timeoutSec ?? 0;
-const budgetSec = budgetOption != null ? Number(budgetOption) : WANT.mainTree === true ? 0 : Number(ownBudget) || 0;
-const budgetSource = budgetOption != null ? '--timeout-sec' : K.gates?.timeoutSec != null ? 'gates.timeoutSec' : 'baseGate.timeoutSec';
-const deadline = GQ.budgetDeadline(start, budgetSec);
+// The time budget (budgetSec, above the waits): its deadline counts from RUN_T0, so the waits came out of it (GQ-1).
+const deadline = GQ.budgetDeadline(RUN_T0, budgetSec);
 let timedOutAny = false;
 
 // The lowest free memory during the run, with the load guard's own measure and macOS exception (lib/gateLoad.js).
