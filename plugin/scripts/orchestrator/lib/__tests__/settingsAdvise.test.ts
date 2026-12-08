@@ -1,0 +1,204 @@
+// =============================================================
+// settingsAdvise.test.ts: the settings fit check (lib/settingsAdvise.js, ST-1), `ravenseat settings advise`.
+//
+// Locks: the advice of the ten rows with advise() for a few fact sets (machine, gate times from the time log, the
+// project's folders, CI and branches, the daily usage), the differences list with "Recommend: X, because Y" and the
+// exact set command, the gate times read from the time log, and the coverage rule: a basic or weakening row needs
+// advise() or a stated reason why it has none.
+// =============================================================
+import { describe, expect, it } from 'vitest';
+
+const A = require('../settingsAdvise.js');
+const R = require('../settingsRegistry.js');
+const KK = require('../queueConfig.js');
+const MA = require('../machineAdvice.js');
+
+/** A plain fact set: a mid-size Windows machine, no gate times, no migrations, CI and no special branches. */
+const base = (over: Record<string, unknown> = {}) => ({
+  platform: 'win32',
+  memGb: 32,
+  cores: 8,
+  gateSec: { quick: null, full: null },
+  migrationsDir: null,
+  ciHosts: ['GitHub Actions'],
+  branches: ['main'],
+  packs: [],
+  dailyUsd: [],
+  ...over,
+});
+const config = (over: Record<string, unknown> = {}) => ({ ...KK.STANDARD, ...over });
+const advise = (key: string, facts: object, now: unknown, cfg = config()) => {
+  const row = R.rowFor(key);
+  expect(typeof row?.advise, `${key} has advise()`).toBe('function');
+  return row.advise(facts, { now, config: cfg });
+};
+
+describe('the ten rows with advise()', () => {
+  it('names exactly the ten rows of the mission', () => {
+    expect([...A.ADVISED_KEYS].sort()).toEqual(
+      [
+        'gateQueue.enabled',
+        'gates.timeoutSec',
+        'limits.dailyBudget',
+        'limits.maxConcurrent',
+        'limits.maxDb',
+        'loadGuard.minFreeMemoryPct',
+        'migrations.folder',
+        'productionBranch',
+        'push.controlsWarning',
+        'review.packs',
+      ].sort(),
+    );
+    for (const key of A.ADVISED_KEYS) expect(typeof R.rowFor(key)?.advise, key).toBe('function');
+  });
+
+  it('advise() stays out of the row as data (the registry snapshot and the JSON view are unchanged)', () => {
+    const row = R.rowFor('limits.maxConcurrent');
+    expect(Object.keys(row)).not.toContain('advise');
+    expect(JSON.stringify(row)).not.toContain('advise');
+  });
+
+  it('limits.maxConcurrent: the fixed estimate from RAM and CPU', () => {
+    const small = advise('limits.maxConcurrent', base({ memGb: 16, cores: 4 }), 5);
+    expect(small.suggest).toBe(4);
+    expect(small.because).toMatch(/4 cores, 16 GB/);
+    expect(advise('limits.maxConcurrent', base({ memGb: 64, cores: 16 }), 5).suggest).toBe(MA.suggestedTracks({ memGb: 64, cores: 16 }));
+    // With the gate queue off, checks run side by side: the core cap is lower.
+    const off = advise('limits.maxConcurrent', base({ memGb: 64, cores: 12 }), 5, config({ gateQueue: { ...KK.STANDARD.gateQueue, enabled: false } }));
+    expect(off.suggest).toBe(MA.suggestedTracks({ memGb: 64, cores: 12, gateQueue: false }));
+    expect(advise('limits.maxConcurrent', base({ memGb: null, cores: null }), 5)).toBeNull();
+  });
+
+  it('loadGuard.minFreeMemoryPct: off on macOS, else about 3 GB of the memory, from 10 to 25 %', () => {
+    expect(advise('loadGuard.minFreeMemoryPct', base({ platform: 'darwin' }), 10).suggest).toBeNull();
+    expect(advise('loadGuard.minFreeMemoryPct', base({ memGb: 16 }), 10).suggest).toBe(19);
+    expect(advise('loadGuard.minFreeMemoryPct', base({ memGb: 64 }), null).suggest).toBe(10);
+    expect(advise('loadGuard.minFreeMemoryPct', base({ memGb: 8 }), 10).suggest).toBe(25);
+    expect(advise('loadGuard.minFreeMemoryPct', base({ memGb: null }), 10)).toBeNull();
+  });
+
+  it('gates.timeoutSec: three times the median quick run, when that is over the base gate limit', () => {
+    const slow = advise('gates.timeoutSec', base({ gateSec: { quick: 400, full: null } }), null);
+    expect(slow.suggest).toBe(1200);
+    expect(slow.because).toMatch(/400 s/);
+    expect(advise('gates.timeoutSec', base({ gateSec: { quick: 100, full: null } }), 600).suggest).toBeNull();
+    expect(advise('gates.timeoutSec', base(), null)).toBeNull();
+  });
+
+  it('gateQueue.enabled: on for a normal machine or heavy gates; no opinion on a large machine with light gates', () => {
+    expect(advise('gateQueue.enabled', base(), false).suggest).toBe(true);
+    expect(advise('gateQueue.enabled', base({ memGb: 128, cores: 32, gateSec: { quick: 300, full: null } }), false).suggest).toBe(true);
+    expect(advise('gateQueue.enabled', base({ memGb: 128, cores: 32, gateSec: { quick: 30, full: 60 } }), false)).toBeNull();
+  });
+
+  it('migrations.folder: a migrations folder found; none when the folder set is gone', () => {
+    const found = advise('migrations.folder', base({ migrationsDir: 'supabase/migrations' }), null);
+    expect(found.suggest).toBe('supabase/migrations');
+    expect(advise('migrations.folder', base(), null)).toBeNull();
+    const gone = advise('migrations.folder', base(), 'db/migrations');
+    expect(gone.suggest).toBeNull();
+    expect(gone.because).toMatch(/db\/migrations/);
+  });
+
+  it('limits.maxDb: 2 with migrations, no opinion without', () => {
+    expect(advise('limits.maxDb', base({ migrationsDir: 'supabase/migrations' }), 6).suggest).toBe(2);
+    expect(advise('limits.maxDb', base(), 6, config({ migrations: { ...KK.STANDARD.migrations, folder: 'db' } })).suggest).toBe(2);
+    expect(advise('limits.maxDb', base(), 6)).toBeNull();
+  });
+
+  it('productionBranch: a branch named like production when none is set', () => {
+    expect(advise('productionBranch', base({ branches: ['main', 'origin/production'] }), null).suggest).toBe('production');
+    expect(advise('productionBranch', base({ branches: ['dev', 'main'] }), null, config({ baseBranch: 'dev' })).suggest).toBe('main');
+    expect(advise('productionBranch', base({ branches: ['main'] }), null)).toBeNull();
+    expect(advise('productionBranch', base({ branches: ['main', 'prod'] }), 'live')).toBeNull();
+  });
+
+  it('review.packs: core and the stacks the manifests show, added to what is on', () => {
+    const r = advise('review.packs', base({ packs: ['react'] }), ['supabase']);
+    expect(r.suggest).toEqual(['supabase', 'core', 'react']);
+    expect(r.because).toMatch(/react/);
+    expect(advise('review.packs', base({ packs: ['react'] }), ['core', 'react'])).toBeNull();
+  });
+
+  it('push.controlsWarning: on again when there is no CI or no gates', () => {
+    expect(advise('push.controlsWarning', base({ ciHosts: [] }), false).suggest).toBe(true);
+    expect(advise('push.controlsWarning', base(), false, config({ gates: { ...KK.STANDARD.gates, quick: [], full: [] } })).suggest).toBe(true);
+    expect(advise('push.controlsWarning', base(), false, config({ gates: { ...KK.STANDARD.gates, quick: ['npm test'] } }))).toBeNull();
+  });
+
+  it('limits.dailyBudget: 1.5 times the highest day, with at least 3 days of usage, only when off', () => {
+    const r = advise('limits.dailyBudget', base({ dailyUsd: [4, 10.2, 6] }), null);
+    expect(r.suggest).toBe(16);
+    expect(r.because).toMatch(/10\.20 USD/);
+    expect(advise('limits.dailyBudget', base({ dailyUsd: [4, 10] }), null)).toBeNull();
+    expect(advise('limits.dailyBudget', base({ dailyUsd: [4, 10, 6] }), 20)).toBeNull();
+  });
+});
+
+describe('differences', () => {
+  it('lists only rows whose value differs, each with Recommend and the exact command', () => {
+    const cfg = config();
+    const facts = base({ memGb: 16, cores: 4, migrationsDir: 'supabase/migrations', packs: [] });
+    const diffs = A.differences({ facts, config: cfg, queue: {}, cli: 'ravenseat' });
+    const byKey = Object.fromEntries(diffs.map((d: { key: string }) => [d.key, d]));
+    expect(byKey['limits.maxConcurrent'].line).toMatch(/^Recommend: 4, because /);
+    expect(byKey['limits.maxConcurrent'].command).toBe('ravenseat settings set limits.maxConcurrent 4');
+    expect(byKey['migrations.folder'].command).toBe('ravenseat settings set migrations.folder supabase/migrations');
+    expect(byKey['review.packs'].command).toBe('ravenseat checks packs --apply');
+    // gateQueue.enabled is on already (the default): no difference.
+    expect(byKey['gateQueue.enabled']).toBeUndefined();
+    expect(A.adviseLines(diffs, { cli: 'ravenseat' }).join('\n')).toContain('ravenseat settings set limits.maxConcurrent 4');
+  });
+
+  it('doctor: one INFO row naming the command when something differs, none otherwise', () => {
+    const diffs = A.differences({ facts: base({ memGb: 16, cores: 4 }), config: config(), queue: {}, cli: 'ravenseat' });
+    const row = A.doctorRow(diffs, { cli: 'ravenseat' });
+    expect(row).toMatchObject({ status: 'INFO', name: 'settings' });
+    expect(row.fix).toContain('ravenseat settings advise');
+    expect(A.doctorRow([], { cli: 'ravenseat' })).toBeNull();
+  });
+
+  it('nothing to say when every value fits', () => {
+    const lines = A.adviseLines([], { cli: 'ravenseat' });
+    expect(lines.join('\n')).toMatch(/fit/i);
+  });
+});
+
+describe('gate times from the time log', () => {
+  it('medians of the last green quick and full runs', () => {
+    const rows = [
+      { event: 'gate', kind: 'quick', exit: 0, duration_s: 100 },
+      { event: 'gate', kind: 'quick', exit: 1, duration_s: 900 },
+      { event: 'gate', kind: 'quick', exit: 0, duration_s: 300 },
+      { event: 'gate', kind: 'quick', exit: 0, duration_s: 200 },
+      { event: 'gate', kind: 'full', exit: 0, duration_s: 50 },
+    ];
+    const text = rows.map((r) => JSON.stringify(r)).join('\n');
+    expect(A.gateSecFromLog(text)).toEqual({ quick: 200, full: 50 });
+    expect(A.gateSecFromLog('')).toEqual({ quick: null, full: null });
+  });
+});
+
+describe('coverage: a basic or weakening row needs advise() or a reason for none', () => {
+  it('every such row in the registry has one', () => {
+    expect(A.coverageGaps()).toEqual([]);
+  });
+
+  it('a new basic or weakening row without either fails', () => {
+    const rows = [
+      { key: 'x.basic', level: 'basic', weakens: null },
+      { key: 'x.weak', level: 'advanced', weakens: () => true },
+      { key: 'x.plain', level: 'advanced', weakens: null },
+      { key: 'limits.maxConcurrent', level: 'basic', weakens: null, advise: () => null },
+      { key: 'mode', level: 'basic', weakens: () => true },
+    ];
+    expect(A.coverageGaps(rows)).toEqual(['x.basic', 'x.weak']);
+  });
+
+  it('every reason is a sentence and names no row that has advise()', () => {
+    for (const [key, why] of Object.entries(A.NO_ADVICE as Record<string, string>)) {
+      expect(String(why).length, key).toBeGreaterThan(15);
+      expect(A.ADVISED_KEYS, key).not.toContain(key);
+    }
+  });
+});
