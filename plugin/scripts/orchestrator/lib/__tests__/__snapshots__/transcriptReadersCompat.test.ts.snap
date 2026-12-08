@@ -66,6 +66,12 @@ exports[`turnTools: the context of a turn from its usage > the context of each t
     "turns": 1,
     "usd": 0,
   },
+  "first": {
+    "sizes": [
+      6,
+    ],
+    "skipped": 0,
+  },
   "hist": {
     "1": 3,
   },
