@@ -12,6 +12,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Statistics has an Efficiency block and `ravenseat cost` its Efficiency lines, from one lib function: cost per accepted task (all in and the direct median, $ at list price with tokens), first pass, right first time, lead time, orchestration overhead ("no session rows yet" without them), owner interventions per task, reviewer hit rate, the build/review/fix split and the unlinked share on its own line, each with a "?" help (EFF-0b).**
 - **`ravenseat settings advise` and /ravenseat:tune suggest settings from the machine and project, one at a time with a recommendation (ST-1).**
 - **The audit format contract (`lib/auditLedger.js`, pure, no command yet): unit ids `<lens>:<part>:<SECTION>` and a `tree` hash of the unit's git blobs, the eight unit states with their rules, item verdicts, the finding record (CWE, checklist item, file:line trace and evidence required; severity only on confirmed) with a source-derived fingerprint, the run diff (new, still open, fixed only after a re-check, not re-checked) and a SARIF 2.1.0 export with its validator (AU-1).**
+- **`ravenseat doctor` names a missing status line (needed for session rows and the orchestrator's own cost) in one INFO row with the exact setting; it changes no settings (EFF-0a).**
+
+### Fixed
+- **Reviewer agents and agents with a lowercase task id get their task's cost again, and a helper is never linked to a task by a later message (EFF-0a).**
 
 ### Hardened
 - A standing guard test fails on a new wait without a deadline, a child process without a timeout, or a lock without a wait bound or stale detection; today's known places are listed in wait-bounds.json (LH-T5).
