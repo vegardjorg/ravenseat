@@ -46,6 +46,7 @@ function snapshot({ root, slots, now = Date.now(), alive = pidAlive, agingMin = 
       command: h.command,
       ageMin: minutes(now - Date.parse(h.started ?? '')),
       beatAgoSec: Number(h.staleSec) > 0 ? Math.max(0, Math.round((now - seen.mtimeMs) / 1000)) : null,
+      stuck: GQ.stuckReason(h, GQ.readProgress(path.join(root, `slot-${i}`)), { now }),
     });
   }
   let tickets = [];
@@ -77,7 +78,7 @@ function what(x) {
 
 function holderText(h) {
   const beat = h.beatAgoSec != null ? `, heartbeat ${h.beatAgoSec} s ago` : '';
-  return `slot ${h.slot}: ${what(h)}, pid ${h.pid ?? '?'}, ${h.ageMin ?? '?'} min${beat}`;
+  return `slot ${h.slot}: ${what(h)}, pid ${h.pid ?? '?'}, ${h.ageMin ?? '?'} min${beat}${h.stuck ? `; ${h.stuck} (the orchestrator decides; nothing is stopped)` : ''}`;
 }
 
 function waiterText(w) {

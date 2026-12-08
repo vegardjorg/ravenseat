@@ -86,11 +86,8 @@ describe('light or heavy', () => {
 });
 
 describe('the time budget', () => {
-  it('runs from when the check starts, however long the wait was', () => {
-    const asked = NOW;
-    const startedAfterWait = NOW + 600_000;
-    expect(GQ.budgetDeadline(startedAfterWait, 60)).toBe(startedAfterWait + 60_000);
-    expect(GQ.budgetDeadline(startedAfterWait, 60)).toBeGreaterThan(asked + 60_000);
+  it('runs from the start it is given (gates.mjs gives when the run was asked for, so a wait counts: GQ-1)', () => {
+    expect(GQ.budgetDeadline(NOW, 60)).toBe(NOW + 60_000);
   });
 
   it('has no deadline without a budget', () => {
@@ -248,11 +245,205 @@ describe('acquireWait', () => {
 });
 
 describe('the wait line', () => {
-  it('says who it waits for and that the budget has not started', () => {
+  it('says who it waits for and that the wait counts against the budget and has an end', () => {
     const line = GQ.waitLine([{ pid: 12, kind: 'full', project: 'demo', track: 'B', started: new Date(NOW - 300_000).toISOString() }], { now: NOW, slots: 1 });
     expect(line).toContain('GATE QUEUE');
     expect(line).toContain('full gates of demo (B), pid 12, running for 5 min');
-    expect(line).toContain('time budget starts');
+    expect(line).toContain('counts against the time budget');
+    expect(line).toContain('gateQueue.maxWaitMin');
+    expect(line).not.toContain('STUCK');
+  });
+});
+
+// ---- GQ-1: no single run freezes the queue ----
+describe('GQ-1 settings', () => {
+  it('maxWaitMin 30 and stuckMin 20 by default; the config wins, invalid values give the default, 0 is off', () => {
+    expect(GQ.setupFrom({}, {})).toMatchObject({ maxWaitMin: 30, stuckMin: 20 });
+    expect(GQ.setupFrom({ gateQueue: { maxWaitMin: 5, stuckMin: 0 } }, {})).toMatchObject({ maxWaitMin: 5, stuckMin: 0 });
+    expect(GQ.setupFrom({ gateQueue: { maxWaitMin: -1, stuckMin: 'x' } }, {})).toMatchObject({ maxWaitMin: 30, stuckMin: 20 });
+  });
+
+  it('a holder declares stuckSec (stuckMin 0: none), beside the heartbeat fields', () => {
+    expect(GQ.beatFields({ staleMin: 5, stuckMin: 20 })).toEqual({ beatSec: 30, staleSec: 300, stuckSec: 1200 });
+    expect(GQ.beatFields({ staleMin: 0, stuckMin: 20 })).toEqual({ stuckSec: 1200 });
+    expect(GQ.beatFields({ staleMin: 5, stuckMin: 0 })).toEqual({ beatSec: 30, staleSec: 300 });
+  });
+});
+
+describe('GQ-1 item 1: every wait has an end', () => {
+  it('gives up at the deadline, with who held the slot, never with a slot', async () => {
+    const root = rootDir();
+    holdSlot(root, { pid: 111, kind: 'full', project: 'other', track: 'X', started: new Date(NOW).toISOString() });
+    let now = NOW;
+    const r = await GQ.acquireWait({ root, slots: 1, who, pid: 7, alive, now: () => now, deadline: NOW + 10_000, sleep: async (ms: number) => void (now += ms) });
+    expect(r).toMatchObject({ slot: null, gaveUp: true, failedOpen: false });
+    expect(r.waitSec).toBe(10);
+    expect(r.holders.map((h: { pid: number }) => h.pid)).toEqual([111]);
+  });
+
+  it('the evidence lock (no order) gives up the same way', async () => {
+    const root = rootDir();
+    holdSlot(root, { pid: 111, started: new Date(NOW).toISOString() });
+    let now = NOW;
+    const r = await GQ.acquireWait({ root, slots: 1, who, pid: 7, alive, now: () => now, pollMs: 250, deadline: NOW + 1000, sleep: async (ms: number) => void (now += ms) });
+    expect(r.gaveUp).toBe(true);
+  });
+
+  it('a free slot at once is taken even with a deadline in the past', async () => {
+    const r = await GQ.acquireWait({ root: rootDir(), slots: 1, who, alive, deadline: 0, sleep: async () => {} });
+    expect(r.slot).toBeTruthy();
+    expect(r.gaveUp).toBe(false);
+  });
+
+  it('the give-up line is NOT COMPLETED, never red, and names the holder', () => {
+    const line = GQ.giveUpLine({ what: 'a gate queue slot', holders: [{ pid: 9, track: 'PERM-3', project: 'demo' }], waitSec: 1800, because: 'x' });
+    expect(line).toMatch(/^NOT COMPLETED: waited 30 min for a gate queue slot, held by PERM-3 of demo, pid 9; x\./);
+    expect(line).toContain('neither green nor red (exit 3)');
+    expect(line).not.toMatch(/\bRED\b/);
+  });
+});
+
+describe('GQ-1 item 4: the slot count is read again', () => {
+  it('a waiter started with 1 slot takes slot 2 once the config says 2', async () => {
+    const root = rootDir();
+    holdSlot(root, { pid: 111, started: new Date().toISOString() });
+    const cfgFile = path.join(path.dirname(root), 'queue.config.json');
+    fs.writeFileSync(cfgFile, JSON.stringify({ gateQueue: { slots: 1 } }));
+    const slotsNow = GQ.slotsReader(cfgFile, 1);
+    let polls = 0;
+    const r = await GQ.acquireWait({
+      root,
+      slots: slotsNow,
+      who,
+      pid: 7,
+      alive,
+      order: { cls: 'track', agingMs: 600_000 },
+      sleep: async () => {
+        polls++;
+        if (polls === 2) {
+          fs.writeFileSync(cfgFile, JSON.stringify({ gateQueue: { slots: 2 } }));
+          const t = Date.now() / 1000 + 5;
+          fs.utimesSync(cfgFile, t, t); // a new mtime even on a coarse clock
+        }
+        if (polls > 10) throw new Error('never took the second slot');
+      },
+    });
+    expect(r.slot?.dir).toBe(path.join(root, 'slot-1'));
+  });
+
+  it('keeps the count at the start when the file has no valid value or cannot be read', () => {
+    const dir = path.dirname(rootDir());
+    const file = path.join(dir, 'c.json');
+    fs.writeFileSync(file, '﻿{"gateQueue":{"slots":0}}');
+    expect(GQ.slotsReader(file, 3)()).toBe(3);
+    expect(GQ.slotsReader(path.join(dir, 'missing.json'), 2)()).toBe(2);
+    fs.writeFileSync(file, '﻿{"gateQueue":{"slots":4}}');
+    expect(GQ.slotsReader(file, 1)()).toBe(4);
+  });
+});
+
+describe('GQ-1 item 3: a holder alive but without progress is STUCK', () => {
+  const MINUTE = 60_000;
+  const holder = { pid: 42, stuckSec: 20 * 60, started: new Date(NOW - 60 * MINUTE).toISOString() };
+
+  it('silent past its stuckSec: named with pid and command; output, a new command or child CPU is progress', () => {
+    const silent = { command: 'npx vitest run', commandAt: new Date(NOW - 40 * MINUTE).toISOString(), outputAt: new Date(NOW - 25 * MINUTE).toISOString() };
+    expect(GQ.stuckReason(holder, silent, { now: NOW })).toMatch(/^STUCK: pid 42 is alive but has had no output and no child CPU for 25 min, command: npx vitest run$/);
+    expect(GQ.stuckReason(holder, { ...silent, outputAt: new Date(NOW - 5 * MINUTE).toISOString() }, { now: NOW })).toBe(null);
+    expect(GQ.stuckReason(holder, { ...silent, cpuAt: new Date(NOW - 5 * MINUTE).toISOString() }, { now: NOW })).toBe(null);
+    expect(GQ.stuckReason(holder, null, { now: NOW })).toMatch(/STUCK: pid 42 .* 60 min$/);
+  });
+
+  it('a holder without stuckSec (older Ravenseat, stuckMin 0) is never STUCK', () => {
+    expect(GQ.stuckReason({ pid: 42, started: new Date(NOW - 600 * MINUTE).toISOString() }, null, { now: NOW })).toBe(null);
+  });
+
+  it('the wait line names a stuck holder and says nothing is stopped; the waiter says it again when a holder turns stuck', async () => {
+    const root = rootDir();
+    const dir = holdSlot(root, { ...holder, started: new Date(Date.now() - 60 * MINUTE).toISOString(), kind: 'quick', project: 'demo' });
+    const fresh = new Date().toISOString();
+    fs.writeFileSync(path.join(dir, 'progress.json'), JSON.stringify({ command: 'npm test', commandAt: fresh, outputAt: fresh }));
+    const lines: string[] = [];
+    let polls = 0;
+    const r = await GQ.acquireWait({
+      root,
+      slots: 1,
+      who,
+      pid: 7,
+      alive,
+      onWait: (h: object[]) => lines.push(GQ.waitLine(h, { slots: 1 })),
+      deadline: Date.now() + 60_000,
+      sleep: async () => {
+        polls++;
+        // Fresh output first, then the holder goes silent for 21 minutes.
+        const at = polls === 1 ? Date.now() : Date.now() - 21 * MINUTE;
+        fs.writeFileSync(path.join(dir, 'progress.json'), JSON.stringify({ command: 'npm test', commandAt: new Date(at).toISOString(), outputAt: new Date(at).toISOString() }));
+        if (polls === 4) fs.rmSync(dir, { recursive: true });
+      },
+    });
+    expect(r.slot).toBeTruthy();
+    expect(lines.length).toBeGreaterThanOrEqual(2);
+    expect(lines.at(-1)).toMatch(/STUCK: pid 42 .* 21 min, command: npm test \(nothing is stopped automatically/);
+  });
+
+  it('startProgress notes command and output in the held slot, CPU growth while silent, and stops writing once the slot is not its own', async () => {
+    const root = rootDir();
+    const got = GQ.tryAcquire({ root, slots: 1, who, now: NOW, alive });
+    let now = NOW;
+    let cpu = 0;
+    const pr = GQ.startProgress(got.slot, { now: () => now, cpuOf: async () => cpu, everyMs: 60_000, writeMs: 0, timer: false });
+    pr.command('npm test', 4242);
+    expect(GQ.readProgress(got.slot.dir)).toMatchObject({ command: 'npm test', commandAt: new Date(NOW).toISOString(), cpuAt: null });
+    now += 61_000;
+    await pr.tick(); // the first sample is the baseline
+    now += 60_000;
+    cpu = 500; // 0.8 % of a core: a poller, not progress
+    await pr.tick();
+    expect(GQ.readProgress(got.slot.dir).cpuAt).toBe(null);
+    now += 60_000;
+    cpu = 20_500; // 20 s in a minute: work
+    await pr.tick();
+    expect(GQ.readProgress(got.slot.dir).cpuAt).toBe(new Date(now).toISOString());
+    now += 1000;
+    pr.output();
+    expect(GQ.readProgress(got.slot.dir).outputAt).toBe(new Date(now).toISOString());
+    // Taken over by someone else: this holder never writes into their slot.
+    fs.writeFileSync(path.join(got.slot.dir, 'holder.json'), JSON.stringify({ pid: 99, started: 'x' }));
+    fs.rmSync(path.join(got.slot.dir, 'progress.json'));
+    now += 1000;
+    pr.output();
+    expect(GQ.readProgress(got.slot.dir)).toBe(null);
+    pr.stop();
+  });
+
+  it('sums the CPU of a process tree and reads ps times', () => {
+    const list = [
+      { pid: 1, ppid: 0, cpuMs: 5 },
+      { pid: 10, ppid: 1, cpuMs: 100 },
+      { pid: 11, ppid: 10, cpuMs: 50 },
+      { pid: 20, ppid: 2, cpuMs: 999 },
+    ];
+    expect(GQ.sumTree(list, 10)).toBe(150);
+    expect(GQ.sumTree(list, 77)).toBe(null);
+    expect(GQ.psTimeMs('01:02')).toBe(62_000);
+    expect(GQ.psTimeMs('1:00:00')).toBe(3_600_000);
+    expect(GQ.psTimeMs('2-00:00:01')).toBe(2 * 86_400_000 + 1000);
+    expect(GQ.psTimeMs('x')).toBe(null);
+  });
+});
+
+describe('GQ-1 item 2: the run mark', () => {
+  it("adds this run and the store lock it holds to its parent's mark", () => {
+    const first = GQ.childMark({}, { pid: 5, lock: 'L1', alive });
+    expect(JSON.parse(first)).toEqual({ pids: [5], locks: ['L1'] });
+    const second = GQ.childMark({ [GQ.PARENT_ENV]: first }, { pid: 6, alive });
+    expect(GQ.parentMark({ [GQ.PARENT_ENV]: second }, { alive })).toEqual({ pids: [5, 6], locks: ['L1'] });
+  });
+
+  it('is no mark when unreadable or when no run in it is alive any more', () => {
+    expect(GQ.parentMark({ [GQ.PARENT_ENV]: 'nonsense' }, { alive })).toBe(null);
+    expect(GQ.parentMark({ [GQ.PARENT_ENV]: JSON.stringify({ pids: [5], locks: ['L1'] }) }, { alive: dead })).toBe(null);
+    expect(GQ.parentMark({}, { alive })).toBe(null);
   });
 });
 
