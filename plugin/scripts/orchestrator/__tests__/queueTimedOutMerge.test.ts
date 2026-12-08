@@ -119,10 +119,52 @@ describe('JAM-1: a gate run stopped only by its time budget is unverified', () =
 
     const m = p.merge('A');
     expect(m.code).not.toBe(0);
-    expect(m.out).toMatch(/showed a failed test before the budget stopped it/);
+    expect(m.out).toMatch(/a failed test showed before the budget stopped the run/);
     expect(m.out).toMatch(/STOP: A is not merged\. The quick gates were red on this exact commit/);
     expect(m.out).not.toMatch(/UNVERIFIED/);
     expect(p.taskOf('A')?.status).toBe('review');
     expect(rows(p).some((r) => r.event === 'merged-unverified')).toBe(false);
   }, 180_000);
+
+  it('M1: unverified is no lasting way past the gate: a stop on the previous tip and again on the new one is red', () => {
+    const g = gate();
+    const p = project({ gates: [g.command], config: CONFIG });
+    p.cloudDelivers('A');
+    expect(p.run('cloud', 'collect').out).toMatch(/Gates GREEN/);
+    g.set('sleep', 'green');
+    // The previous tip stopped at the budget (ravenseat's own run, trusted evidence for track A).
+    expect(gatesOnTrack(p, 'A').status).not.toBe(0);
+    // A fix round adds a commit: a new tip with no evidence, so merge runs the gates, and they stop again.
+    const wt = p.worktree('A');
+    p.g(['commit', '-q', '--allow-empty', '-m', 'fix round'], wt);
+
+    const m = p.merge('A');
+    expect(m.out).toMatch(/stopped at the time budget on `.*` again \(the previous tip [0-9a-f]{12} stopped on it too\): red, not unverified/);
+    expect(m.out).toMatch(/STOP: A is not merged\. The quick gates were red on this exact commit/);
+    expect(m.out).not.toMatch(/UNVERIFIED: A merged/);
+    expect(m.code).not.toBe(0);
+    expect(p.taskOf('A')?.status).toBe('review');
+    expect(rows(p).some((r) => r.event === 'merged-unverified')).toBe(false);
+  }, 180_000);
+
+  it('M1: a base left unverified by one merge is red when the next merge stops at the budget on the same command', () => {
+    const g = gate();
+    const p = project({ gates: [g.command], config: CONFIG });
+    p.cloudDelivers('A');
+    p.cloudDelivers('B');
+    expect(p.run('cloud', 'collect').out).toMatch(/Gates GREEN/);
+    g.set('sleep');
+    // A as in the first test: its newest evidence stopped at the budget, so it merges unverified and the base too.
+    expect(gatesOnTrack(p, 'A').status).not.toBe(0);
+    const a = p.merge('A');
+    expect(a.out).toMatch(/BASE UNVERIFIED: main at [0-9a-f]{12}/);
+    expect(health(p).current).toMatchObject({ status: 'unverified', unverified_by: 'A' });
+
+    // B: its own gates were green at collect; after its merge the base stops at the budget again on the same command.
+    const b = p.merge('B');
+    expect(b.out).toMatch(/twice in a row.*: red, not unverified/);
+    expect(b.out).not.toMatch(/BASE UNVERIFIED/);
+    expect(health(p).current).toMatchObject({ status: 'red' });
+    expect(tasks(p).some((t) => /BASE/.test(t.id))).toBe(true);
+  }, 240_000);
 });

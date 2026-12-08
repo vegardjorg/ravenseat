@@ -78,11 +78,24 @@ function dieGateRed(id, stop, tip) {
 }
 
 /**
+ * M1 (JAM-1): "unverified" is no lasting way past the gate. A stop at the budget is red when one of the same commands
+ * already stopped at the budget (lib/baseHealth.js repeatedTimeout) on the track's previous tip (its newest gate evidence
+ * entry on another sha: a stop on the same tip, receive's, is the one merge reruns once). The base side (one slow
+ * command carrying track after track past the gate) is closed where the base verdict is recorded (cli/baseHealth.mjs
+ * recordVerdict: unverified twice in a row on the same command is red). Returns { command, where } or null.
+ */
+function repeatedTimeoutOf({ o, branch, entry, entries, commands }) {
+  const prev = BH.previousEntry(entries, entry, (e) => e.sha !== entry.sha && (e.track === o.id || (!!branch && e.branch === branch)));
+  const onTrack = BH.repeatedTimeout({ commands, previous: prev });
+  return onTrack ? { command: onTrack, where: `the previous tip ${String(prev.sha).slice(0, 12)} stopped on it too` } : null;
+}
+
+/**
  * The quick gates run by merge itself on the track tip when there was no evidence for it (mergeGateKnown): in the
  * track's worktree (receiveGates, step merge), the record stored as the task's gate_check. Returns { stop: null } (green),
  * { stop: 'same-tip' } (red), { stop: null, unverified: { budgetSec } } (JAM-1: red only because the time budget stopped
- * it, with no failed test: lib/baseHealth.js timeoutOnly on this run's own evidence entry and log), or dies for the owner
- * when the run was tampered.
+ * it, with no failed test: lib/baseHealth.js timeoutOnly on this run's own evidence entry), or dies for the owner
+ * when the run was tampered. Never twice in a row (M1, repeatedTimeoutOf): a second stop on the same command is red.
  */
 function mergeGateRun(o, { branch, scratch }) {
   const r = receiveGates(o, { branch, scratch, step: 'merge' });
@@ -93,9 +106,12 @@ function mergeGateRun(o, { branch, scratch }) {
   if (r.status === 'red' && r.record?.evidence_id) {
     // This run's own entry (receiveGates found it by time and sha), never one a track wrote: the store is trusted only so.
     const GE = require('./lib/gateEvidence.js');
-    const entry = GE.readStore(GE.storeFile(FOLDER)).entries.find((e) => e.id === r.record.evidence_id) ?? null;
+    const entries = GE.readStore(GE.storeFile(FOLDER)).entries;
+    const entry = entries.find((e) => e.id === r.record.evidence_id) ?? null;
     const t = entry ? BH.timeoutOnly({ entry, log: r.log ?? '' }) : null;
-    if (t?.only) unverified = { budgetSec: t.budgetSec ?? BH.baseGateSetup(CONFIG).timeoutSec };
+    const again = t?.only ? repeatedTimeoutOf({ o, branch, entry, entries, commands: t.commands }) : null;
+    if (again) console.log(`The quick gates stopped at the time budget on \`${again.command}\` again (${again.where}): red, not unverified.`);
+    else if (t?.only) unverified = { budgetSec: t.budgetSec ?? BH.baseGateSetup(CONFIG).timeoutSec };
     else if (t?.reason && entry?.timed_out) console.log(`The quick gates timed out, but are red anyway: ${t.reason}.`);
   }
   // A fresh run's record goes into the queue (red: what resume and the fix brief read); a reused green one is there already.
