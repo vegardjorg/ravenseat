@@ -111,7 +111,8 @@ function doctorRows({ state, policy }) {
         message:
           `Code Mode is on (${VAR} in your ${state.source}): each tool call inside Claude's code still passes the ` +
           'push, write and read guards under its own name, and ravenseat cost counts the REPL calls on a line of their ' +
-          'own. Code Mode runs only in an interactive terminal session, not in the Desktop app or background jobs.',
+          'own. Queue tracks (track, track-d) can use it too; reviewers stay read-only without it. Code Mode runs only in an ' +
+          'interactive terminal session, not in the Desktop app or background jobs.',
         fix: 'nothing to do; codeMode.policy off hides this line',
       },
     ];

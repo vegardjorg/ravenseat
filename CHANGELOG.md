@@ -3,6 +3,11 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
+## 0.23.2 (2026-12-08)
+
+### Changed
+- Track agents (track, track-d) list the Code Mode tools `REPL` and `Poll`, so a track can use Code Mode; reviewers stay read-only (GitHub #7).
+
 ## 0.23.1 (2026-12-08)
 
 ### Added

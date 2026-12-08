@@ -5,7 +5,7 @@ model: opus
 effort: high
 maxTurns: 600
 isolation: worktree
-tools: Read, Edit, Write, Grep, Glob, Bash, PowerShell, SendMessage, ToolSearch, SubagentHandback
+tools: Read, Edit, Write, Grep, Glob, Bash, PowerShell, SendMessage, ToolSearch, SubagentHandback, REPL, Poll
 ---
 
 You are one track in this project's parallel work (the work queue). The orchestrator (the main session) owns the base
