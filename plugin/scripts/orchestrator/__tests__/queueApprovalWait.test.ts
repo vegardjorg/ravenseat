@@ -119,16 +119,16 @@ describe('which agent waits on a tool call', () => {
     const now = Date.now();
     const oldSec = (now - AW.MAX_IDLE_MS - 60_000) / 1000;
     fs.utimesSync(stale, oldSec, oldSec);
-    expect(AW.waitingAgents(dir, { now })).toEqual([{ agent_id: 'fresh', tool: 'Write' }]);
+    expect(AW.waitingAgents(dir, { now })).toEqual([{ agent_id: 'fresh', tool: 'Write', call: '1', ms: expect.any(Number) }]);
   });
 
-  it('merge preserves the original timestamp when the same agent and tool stay open', () => {
+  it('merge preserves the original timestamp when the same agent and call stay open', () => {
     const firstAt = '2026-11-08T11:00:00.000Z';
     const now = Date.parse('2026-11-08T12:00:00.000Z');
-    const out = AW.merge({ ag1: { at: firstAt, tool: 'Bash' } }, [{ agent_id: 'ag1', tool: 'Bash' }], now);
-    expect(out.ag1).toEqual({ at: firstAt, tool: 'Bash' });
-    const changed = AW.merge({ ag1: { at: firstAt, tool: 'Bash' } }, [{ agent_id: 'ag1', tool: 'Write' }], now);
-    expect(changed.ag1).toEqual({ at: '2026-11-08T12:00:00.000Z', tool: 'Write' });
+    const out = AW.merge({ ag1: { at: firstAt, tool: 'Bash', call: 'c1' } }, [{ agent_id: 'ag1', tool: 'Bash', call: 'c1' }], now);
+    expect(out.ag1).toEqual({ at: firstAt, tool: 'Bash', call: 'c1' });
+    const changed = AW.merge({ ag1: { at: firstAt, tool: 'Bash', call: 'c1' } }, [{ agent_id: 'ag1', tool: 'Write', call: 'c2' }], now);
+    expect(changed.ag1).toEqual({ at: '2026-11-08T12:00:00.000Z', tool: 'Write', call: 'c2' });
   });
 
   it('waitingTasks drops finished agents (done row in time log) unless resumed afterward', () => {
@@ -226,10 +226,14 @@ describe('the hook saves the waiting agent', () => {
     expect(p.saved()).toBeNull();
   });
 
-  it('when the main session transcript itself has a fresh pending tool call, subagents are not blamed', () => {
+  it('when the main session transcript itself has a fresh pending tool call, older subagent calls are not blamed', () => {
     const p = project();
     fs.writeFileSync(p.transcript, call('m1', 'Bash') + '\n');
-    fs.writeFileSync(path.join(p.sub, 'agent-aaa.jsonl'), call('s1', 'Write') + '\n');
+    const sub = path.join(p.sub, 'agent-aaa.jsonl');
+    fs.writeFileSync(sub, call('s1', 'Write') + '\n');
+    // The subagent's call was written before the main session's (GitHub #6 review: a later one may be the prompt).
+    const older = (Date.now() - 60_000) / 1000;
+    fs.utimesSync(sub, older, older);
     expect(p.hook(prompt(p.transcript)).status).toBe(0);
     expect(p.saved()).toBeNull();
   });

@@ -162,9 +162,13 @@ function readCursor(folder) {
  * @param {{ session?: string|null }} input
  * @param {{ cursor?: { session_id?: string, updated?: string }|null, now?: number, expiryMs?: number }} [o]
  */
-function belongsToQueue(input, { cursor = null, now = Date.now(), expiryMs = CURSOR_EXPIRY_MS } = {}) {
+function belongsToQueue(input, { cursor = null, now = Date.now(), expiryMs = CURSOR_EXPIRY_MS, runningIds = [] } = {}) {
   const session = typeof input?.session === 'string' && input.session.trim() ? input.session.trim() : null;
   if (!session) return true;
+  // A track started through tracks.launch (SEAM-5) is a session of its own, run in its queue worktree
+  // (.claude/worktrees/queue-<id>, lib/trackLauncher.js): its limit is the queue's limit, bound orchestrator or not.
+  const m = /[\\/]\.claude[\\/]worktrees[\\/]queue-([A-Za-z0-9._-]+)(?:[\\/]|$)/.exec(String(input?.cwd ?? ''));
+  if (m && runningIds.includes(m[1])) return true;
   if (!cursor || typeof cursor !== 'object') return false;
   const updated = Date.parse(cursor.updated ?? '');
   if (!Number.isFinite(updated) || now - updated > expiryMs) return false;

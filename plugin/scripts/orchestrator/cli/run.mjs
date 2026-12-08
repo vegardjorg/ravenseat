@@ -439,7 +439,7 @@ export async function cmdFill() {
     const nonLoadGuard = L.startGuard(q0, usage, { cursor: readCursor(), load: null });
     if (!nonLoadGuard) {
       const triage0 = triageState(q0, { uncommitted });
-      autoCloud = await tryAutoCloudSend({ uncommitted, skip: triage0.skip, localOnly: false });
+      autoCloud = await tryAutoCloudSend({ uncommitted, skip: triage0.skip, localOnly: false, cap: max });
       for (const l of autoCloud.lines) console.log(l);
     }
   }
@@ -589,13 +589,12 @@ export async function cmdFill() {
   // CX-0a: the tasks for another client that fill left out, each with the command that runs it by hand.
   const clientLines = ids.length ? [] : clientWaitLines(read(), uncommitted);
   if (!selected.length) {
+    // A fill that only sent to the cloud still prints the triage lines and the same-turn block below: the triage
+    // steps were stamped under the lock, so dropping their agent lines would leave those tasks asked but never triaged.
     if (autoCloud.sent.length) {
       console.log(`No local tasks started (sent ${autoCloud.sent.length} task(s) to the cloud: ${autoCloud.sent.map((x) => x.id).join(', ')}).`);
       pulseCursor(`fill cloud ${autoCloud.sent.map((x) => x.id).join(' ')}`);
-      resolveWarning();
-      process.exit(0);
-    }
-    console.log('Nothing can start now (see show and state).');
+    } else console.log('Nothing can start now (see show and state).');
     const inBatch = read().tasks.filter((o) => o.status === 'waiting' && L.isBatched(o)).map((o) => o.id);
     if (inBatch.length)
       console.log(`In the batch queue, not started alone: ${inBatch.join(', ')}. ravenseat batch packs them; ravenseat edit <id> --json '{"batched":false}' lets one start by itself.`);

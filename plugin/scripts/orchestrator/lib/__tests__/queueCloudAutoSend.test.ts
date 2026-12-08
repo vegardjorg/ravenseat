@@ -144,8 +144,9 @@ describe('cloudAutoSend dispatch, refusal fallback and unclear safety', () => {
     });
     const h = harness([existing, task('A', { value: 9 }), task('B', { value: 5 })], {
       fireRoutine: async () => ({ ok: true, sessionId: 'sess_new', sessionUrl: 'https://claude.ai/code/sess_new' }),
+      cfg: { features: { cloud: true }, cloud: { maxSessions: 3, start: 'routine', fireUrl: FIRE_URL, send: 'auto', sendClasses: ['K', 'U'] } },
     });
-    // L.cloudMax() reads active config (default 3); with 1 active cloud session, 2 slots are free -> sends A and B.
+    // cloud.maxSessions 3 in the injected cfg; with 1 active cloud session, 2 slots are free -> sends A and B.
     const r = await h.run();
     expect(r.sent.map((x: { id: string }) => x.id)).toEqual(['A', 'B']);
     expect((h.queue.tasks.find((t) => t.id === 'A') as any).cloud.execution).toBe('sess_new');

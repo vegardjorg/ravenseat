@@ -32,6 +32,8 @@ const MAX_EVENTS = 20;
 const FAIL_CARD = 3;
 /** Repeated identical normalized failures even with file edits between that make a card. */
 const FAIL_CARD_WITH_EDITS = 4;
+/** Failures of one tool across different signatures, outside the gate commands, that still make a card (a track broken in varied ways). */
+const SPREAD_CARD = 8;
 /** The most agents kept in the file (the newest). */
 const MAX_AGENTS = 60;
 
@@ -183,7 +185,12 @@ function troubleTasks(state, { agentTask, taskOf = () => null, now = Date.now() 
     const sortedFailed = failedAll.sort(byTime);
     const bySig = new Map();
     const legacyCounts = new Map();
+    // Failures outside the expected check commands (the gate flag), per tool, whatever the signature: a track that
+    // fails many different commands is stuck too, while a red-gate fix loop (gate: true) never counts here.
+    const spread = new Map();
     for (const e of sortedFailed) {
+      if (typeof e.sig === 'string' && /^[0-9a-f]{12}$/.test(e.sig) && e.gate !== true)
+        spread.set(e.tool, { count: (spread.get(e.tool)?.count ?? 0) + 1, last: e.at });
       if (typeof e.sig === 'string' && /^[0-9a-f]{12}$/.test(e.sig)) {
         const key = `${e.tool}:${e.sig}`;
         const g = bySig.get(key) ?? {
@@ -226,6 +233,12 @@ function troubleTasks(state, { agentTask, taskOf = () => null, now = Date.now() 
         if (better(cand)) failing = cand;
       }
     }
+    for (const [tool, c] of spread) {
+      if (c.count >= SPREAD_CARD) {
+        const cand = { count: c.count, tool, last: c.last };
+        if (better(cand)) failing = cand;
+      }
+    }
     for (const [tool, c] of legacyCounts) {
       if (c.count >= FAIL_CARD) {
         const cand = { count: c.count, tool, last: c.last };
@@ -243,4 +256,4 @@ function loopHintDue(state, agent, id) {
   return Boolean(e?.hinted) && e.hinted === e.at;
 }
 
-module.exports = { FILE, WINDOW_MS, MAX_EVENTS, FAIL_CARD, FAIL_CARD_WITH_EDITS, record, read, write, update, troubleTasks, loopHintDue };
+module.exports = { FILE, WINDOW_MS, MAX_EVENTS, FAIL_CARD, FAIL_CARD_WITH_EDITS, SPREAD_CARD, record, read, write, update, troubleTasks, loopHintDue };

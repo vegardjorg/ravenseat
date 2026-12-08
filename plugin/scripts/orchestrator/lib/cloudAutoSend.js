@@ -41,9 +41,15 @@ function pickAutoCloudCandidates(queue, { cfg, L, assess, uncommitted = [], skip
   const classes = sendClassesOf(cfg);
   if (!classes.size) return [];
   const tasks = queue?.tasks ?? [];
+  // The same holds as a local start (logic/select.js selectNext): a full review column starts nothing new, and parked
+  // tasks, paused projects and work outside the focus stay out. A cloud session spends the same plan quota.
+  if (typeof L.spaceUse === 'function' && L.spaceUse(queue).reviewFull) return [];
+  const k = typeof L.rankingContext === 'function' ? L.rankingContext(queue, now) : null;
   const candidates = [];
   for (const o of tasks) {
     if (o.status !== 'waiting') continue;
+    if (k && L.ranking(o, queue, k).out) continue;
+    if (typeof L.clientWait === 'function' && L.clientWait(o) != null) continue;
     if (L.isBatched(o)) continue;
     if (skip.has(o.id)) continue;
     if (!classes.has(o.class)) continue;
@@ -81,6 +87,7 @@ async function autoCloudSend({
   uncommitted = [],
   skip = new Set(),
   now = Date.now(),
+  cap = Infinity,
 }) {
   const result = { sent: [], fallback: [], unclear: [], lines: [], skippedReason: null };
   if (localOnly) return { ...result, skippedReason: 'local-only' };
@@ -101,9 +108,12 @@ async function autoCloudSend({
   }
 
   const queue0 = readQueue();
-  const maxSessions = L.cloudMax();
+  // The injected cfg decides (not the process config), so a caller and a test see the same limit.
+  const n = cfg?.cloud?.maxSessions;
+  const maxSessions = Number.isInteger(n) && n > 0 ? n : L.cloudMax();
   const activeSessions = L.cloudSessions(queue0);
-  const freeSlots = Math.max(0, maxSessions - activeSessions);
+  // `cap` is fill's own ceiling (--max and the weekly quota cap): a cloud session spends the same plan quota.
+  const freeSlots = Math.max(0, Math.min(maxSessions - activeSessions, Number.isFinite(cap) ? cap : Infinity));
   if (freeSlots <= 0) return { ...result, skippedReason: 'max-sessions' };
 
   const candidates = pickAutoCloudCandidates(queue0, {

@@ -147,8 +147,8 @@ describe('the hooks', () => {
       off.edited('ag3');
     }
     expect(off.saved().ag3.loop).toBeUndefined();
-    // Off: the edits are not counted either, so no loop state file is written (fix round 1, finding 11).
-    expect(fs.existsSync(off.state)).toBe(false);
+    // Off: no loop line, but the edits are still counted, since the tool-trouble card needs them (GitHub #10 review).
+    expect(fs.existsSync(off.state)).toBe(true);
   }, 60_000);
 
   // Fix round 1, finding 1: "Exit code 1" alone from two different commands is two signatures, not one loop.

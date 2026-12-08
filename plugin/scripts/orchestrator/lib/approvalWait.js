@@ -136,16 +136,38 @@ function pendingToolUse(text) {
  * Does the main session's own transcript show a fresh pending tool call? If so, a permission_prompt firing now is
  * for the main session itself, not a background subagent.
  */
-function mainSessionWaiting(transcriptPath, { now = Date.now(), maxIdleMs = MAIN_WAIT_MS, readTail: tail = readTail } = {}) {
-  if (!transcriptPath) return false;
+function mainSessionWaiting(transcriptPath, opts = {}) {
+  return Boolean(mainSessionPending(transcriptPath, opts));
+}
+
+/** Tools that run a subagent: an open call of these in the main session is the subagent working, never a prompt. */
+const AGENT_TOOLS = new Set(['Agent', 'Task']);
+
+/**
+ * The main session's fresh pending tool call with the transcript's mtime, or null. An open Agent/Task call is left out:
+ * a foreground subagent runs then, and a prompt that fires belongs to that subagent, not to the main session.
+ * @returns {{ tool: string, id: string, ms: number } | null}
+ */
+function mainSessionPending(transcriptPath, { now = Date.now(), maxIdleMs = MAIN_WAIT_MS, readTail: tail = readTail } = {}) {
+  if (!transcriptPath) return null;
   let ms;
   try {
     ms = fs.statSync(transcriptPath).mtimeMs;
   } catch {
-    return false;
+    return null;
   }
-  if (maxIdleMs > 0 && now - ms > maxIdleMs) return false;
-  return Boolean(pendingToolUse(tail(transcriptPath)));
+  if (maxIdleMs > 0 && now - ms > maxIdleMs) return null;
+  const p = pendingToolUse(tail(transcriptPath));
+  return p && !AGENT_TOOLS.has(p.tool) ? { ...p, ms } : null;
+}
+
+/**
+ * The waits a permission prompt is credited to. With the main session's own call pending, only a subagent call written
+ * after it can be the prompt (a long foreground Bash in the main session must not hide a background track's prompt).
+ */
+function promptWaits(found, main) {
+  if (!main) return found ?? [];
+  return (found ?? []).filter((f) => Number.isFinite(f.ms) && f.ms > main.ms);
 }
 
 /** The session's subagent transcript folder from the main transcript path (<root>/<session>.jsonl → <root>/<session>/subagents). */
@@ -186,9 +208,9 @@ function waitingAgents(dir, { readTail: tail = readTail, now = Date.now(), maxId
     .sort((a, b) => b.ms - a.ms)
     .slice(0, MAX_AGENTS);
   const out = [];
-  for (const { n } of withTime) {
+  for (const { n, ms } of withTime) {
     const p = pendingToolUse(tail(path.join(dir, n)));
-    if (p) out.push({ agent_id: agentOfFile(n), tool: p.tool });
+    if (p) out.push({ agent_id: agentOfFile(n), tool: p.tool, call: p.id, ms });
   }
   return out;
 }
@@ -211,10 +233,11 @@ function merge(waits, found, now = Date.now()) {
     if (Number.isFinite(t) && now - t < MAX_AGE_MS) out[id] = w;
   }
   for (const f of found ?? []) {
-    // Keep the original wait timestamp when the same agent and tool are still open, so repeated notifications never
-    // reset its age or mask a transcript write that already answered it.
-    if (out[f.agent_id] && out[f.agent_id].tool === f.tool) continue;
-    out[f.agent_id] = { at: new Date(now).toISOString(), tool: f.tool };
+    // Keep the original wait timestamp only for the same open call (its tool_use id), so a repeated notification
+    // never resets its age. A new call (even on the same tool) is a new wait with a new time: the old one was answered.
+    const old = out[f.agent_id];
+    if (old && old.tool === f.tool && f.call && old.call === f.call) continue;
+    out[f.agent_id] = { at: new Date(now).toISOString(), tool: f.tool, ...(f.call ? { call: String(f.call) } : {}) };
   }
   return out;
 }
@@ -258,6 +281,8 @@ module.exports = {
   readTail,
   readHead,
   missionTask,
+  mainSessionPending,
+  promptWaits,
   pendingToolUse,
   mainSessionWaiting,
   subagentDir,

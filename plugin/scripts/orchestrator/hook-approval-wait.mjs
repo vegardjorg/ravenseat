@@ -47,8 +47,8 @@ async function main() {
   const dir = AW.subagentDir(input.transcript);
   if (!dir) return;
   // A prompt in the main session itself is for the owner looking at that session: never attribute it to a subagent.
-  if (AW.mainSessionWaiting(input.transcript)) return;
-  const found = AW.waitingAgents(dir);
+  // Only a subagent call written after the main session's own open call can be this prompt (AW.promptWaits).
+  const found = AW.promptWaits(AW.waitingAgents(dir), AW.mainSessionPending(input.transcript));
   if (!found.length) return;
   const { dataFolder } = require('./lib/queueConfig.js');
   const folder = dataFolder();

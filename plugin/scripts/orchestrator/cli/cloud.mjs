@@ -173,7 +173,7 @@ function checkLine(t) {
   if (t.state === 'pushed')
     return (
       `${t.id}: pushed to ${t.branch} (${t.sha.slice(0, 10)}), no finish marker yet: still working, or look at the session on claude.ai/code. ` +
-      `If it finished without the marker: ${CLI} cloud collect ${t.id} --force (or ${CLI} cloud done ${t.id} --branch ${t.branch}); never make a worktree by hand.`
+      `Only when that session shows it finished without the marker (never while it still works): ${CLI} cloud collect ${t.id} --force (or ${CLI} cloud done ${t.id} --branch ${t.branch}); never make a worktree by hand.`
     );
   return `${t.id}: nothing pushed yet.`;
 }
@@ -497,7 +497,7 @@ async function cloudSend(ids) {
  * Opt-in automatic cloud routine dispatch called by `ravenseat fill` when `cloud.send` is `auto` (GitHub #8).
  * Returns { sent, fallback, unclear, lines, skippedReason }. Never throws: an unexpected error returns cleanly so fill continues locally.
  */
-export async function tryAutoCloudSend({ uncommitted = [], skip = new Set(), localOnly = false } = {}) {
+export async function tryAutoCloudSend({ uncommitted = [], skip = new Set(), localOnly = false, cap = Infinity } = {}) {
   try {
     const CAS = require('./lib/cloudAutoSend.js');
     const context = cloudContext();
@@ -519,6 +519,7 @@ export async function tryAutoCloudSend({ uncommitted = [], skip = new Set(), loc
       localOnly,
       uncommitted,
       skip,
+      cap,
     });
   } catch (e) {
     return {
