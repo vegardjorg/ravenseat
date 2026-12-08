@@ -37,7 +37,7 @@ const os = require('node:os');
 const DEFAULTS = Object.freeze({
   adaptive: true,
   minSlots: 1,
-  allSlotsFreeMemoryPct: 40,
+  allSlotsFreeMemoryPct: 15, // LG-1: lib/limitHint.js DEFAULT_ALL_SLOTS_PCT
   allSlotsCpuPct: null,
   minSlotsCpuPct: null,
   labelOutside: true,

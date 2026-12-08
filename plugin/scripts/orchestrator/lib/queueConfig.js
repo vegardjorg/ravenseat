@@ -880,7 +880,7 @@ const STANDARD = Object.freeze({
     idleFloorFreeMemoryPct: 5,
     adaptive: true,
     minSlots: 1,
-    allSlotsFreeMemoryPct: process.platform === 'darwin' ? null : 40,
+    allSlotsFreeMemoryPct: process.platform === 'darwin' ? null : 15, // LG-1 (07.12): 40 was too strict on a normal dev machine; keep above minFreeMemoryPct
     allSlotsCpuPct: null,
     minSlotsCpuPct: null,
     // labelOutside (FL-10): the LOAD line and the load guard say whose load it is, the queue's tracks or other

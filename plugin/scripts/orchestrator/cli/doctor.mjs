@@ -1114,7 +1114,7 @@ export async function cmdDoctor() {
     const journal = storeJournalFix();
     if (journal.length && !a.includes('--json')) console.log(`doctor --fix: ${journal.join('; ')}\n`);
   }
-  const every = [checkNode, checkHooks, checkConfig, checkIssues, checkState, checkStore, checkSurface, checkPushBlock, checkLock, checkWorktrees, checkBranches, checkTidy, checkProjectFiles, checkPluginInstall, checkSettings, checkTaxonomy, checkCatalog, checkNotBuilding, checkDepsAudit, checkLinks, checkGuards, checkGuardDecisions, checkCanary, checkCodeMode, ...REPO_CHECKS, checkCloud, checkMachine, checkGateQueue, checkProcesses, checkBudget, checkTemp, checkCleanCopies, checkGit, checkCiCost, ...BASELINE_CHECKS, doctorKeyScan, checkGuardFixtures].flatMap((f) => {
+  const every = [checkNode, checkHooks, checkConfig, checkIssues, checkState, checkStore, checkSurface, checkPushBlock, checkLock, checkWorktrees, checkBranches, checkTidy, checkProjectFiles, checkPluginInstall, checkSettings, checkTaxonomy, checkCatalog, checkNotBuilding, checkDepsAudit, checkLinks, checkGuards, checkGuardDecisions, checkCanary, checkCodeMode, ...REPO_CHECKS, checkCloud, checkMachine, () => require('./lib/limitHint.js').doctorRows({ config: CONFIG, queue: readJson(FILE)?.value }), checkGateQueue, checkProcesses, checkBudget, checkTemp, checkCleanCopies, checkGit, checkCiCost, ...BASELINE_CHECKS, doctorKeyScan, checkGuardFixtures].flatMap((f) => {
     try {
       return f();
     } catch (e) {

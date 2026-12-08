@@ -997,10 +997,10 @@ reviewer checks against the same text ([the excerpt](catalog.md#the-excerpt-in-t
 - Load-aware slots: above that hard stop, the number of parallel slots follows the load instead of always being
   `maxConcurrent`. With many parallel tracks the machine, not the token quota, is often the limit: gates slow down
   and go red from memory and timeouts, and the reruns cost more than the extra tracks gain. The rule:
-  - all slots at or above `loadGuard.allSlotsFreeMemoryPct` free memory (default 40 %, off on macOS);
+  - all slots at or above `loadGuard.allSlotsFreeMemoryPct` free memory (default 15 %, off on macOS; keep it above the hard limit, doctor warns otherwise);
   - `loadGuard.minSlots` (default 1) at the hard limit `minFreeMemoryPct`;
-  - linear in between, rounded down. With `maxConcurrent` 5 and the defaults: 40 % free gives 5 slots, 25 % gives 3,
-    18 % gives 2, 10 % gives 1;
+  - linear in between, rounded down. With `maxConcurrent` 5 and the defaults: 15 % free gives 5 slots, 12 % gives 2,
+    10 % gives 1. A limited round prints how to change it (`ravenseat settings set loadGuard.allSlotsFreeMemoryPct <n>`, `ravenseat limit minFreeMemoryPct <n>`); fill, pulse and the board's status line give one over-time hint when a ceiling (memory, maxConcurrent, gate slots) held work back in 3 of the last 6 rounds within an hour (lib/limitHint.js);
   - CPU is optional: set both `allSlotsCpuPct` (all slots at or below, e.g. 60) and `minSlotsCpuPct` (`minSlots` at
     or above, e.g. 95). It costs a ~200 ms CPU sample per command. The lower of memory and CPU wins;
   - new starts = the slots minus the tracks already running. An unknown measurement never limits.
@@ -1445,7 +1445,7 @@ writes only under its folder (and one line in `.git/info/exclude` with `--yes`).
 | `loadGuard.idleFloorFreeMemoryPct` | `5` | With no track running, one track may start below the load limit unless free memory is below this floor; empty = the limit stops also when nothing runs | Advanced |
 | `loadGuard.labelOutside` | `true` | Under a LOAD line and the load guard: an estimate of the memory the queue's tracks use (running tracks times about 0.7 GB) against the memory in use, and a hint (close other programs or wait / wait for a track to finish); `false` = the line of before | Advanced |
 | `loadGuard.topProcesses` | `true` | Under a LOAD line (and a red gate run's LOAD line): the top 5 processes by memory now, with name, MB and pid (`tasklist` on Windows, `ps` elsewhere, one call only when the line is printed). It never stops or closes anything; a failed listing gives no list. `false` = no list and no listing | Advanced |
-| `loadGuard.adaptive`, `loadGuard.minSlots`, `loadGuard.allSlotsFreeMemoryPct` | `true`, `1`, `40` (off on macOS) | Load-aware slots: fewer than `maxConcurrent` slots while free memory is below `allSlotsFreeMemoryPct`, at least `minSlots`; `QUEUE_LOAD_ADAPTIVE=off` turns it off | Advanced |
+| `loadGuard.adaptive`, `loadGuard.minSlots`, `loadGuard.allSlotsFreeMemoryPct` | `true`, `1`, `15` (off on macOS) | Load-aware slots: fewer than `maxConcurrent` slots while free memory is below `allSlotsFreeMemoryPct`, at least `minSlots`; `QUEUE_LOAD_ADAPTIVE=off` turns it off | Advanced |
 | `loadGuard.allSlotsCpuPct`, `loadGuard.minSlotsCpuPct` | `null`, `null` | Optional CPU part of the load-aware slots (both set, e.g. `60` and `95`) | Advanced |
 | `gateQueue.enabled`, `gateQueue.slots`, `gateQueue.heavyAfterSec`, `gateQueue.agingMin` | `true`, `1`, `120`, `10` | [The queue for heavy gates](#the-queue-for-heavy-gates): how many heavy `--quick`/`--full` runs may run at once on the machine, from how many seconds (the last run of the same kind) a run counts as heavy, and after how many minutes of waiting a run counts as a base run | Advanced |
 | `gateQueue.staleMin` | `5` | [The queue for heavy gates](#the-queue-for-heavy-gates): minutes after a slot holder's heartbeat (every 30 s) stopped before the next run takes the slot over, also when the holder's process still exists; 6 hours is always the ceiling. `0` = no heartbeat, the 3 hour rule | Advanced |

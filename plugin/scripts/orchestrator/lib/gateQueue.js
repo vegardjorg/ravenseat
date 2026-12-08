@@ -495,7 +495,7 @@ function waitLine(holders, { slots = 1, now = Date.now(), position = null, ahead
       : '';
   return (
     `GATE QUEUE: waiting for a free slot (${slots} at a time on this machine), ${held}.${place}${stuck} ` +
-    'The wait counts against the time budget of this run and ends at gateQueue.maxWaitMin.'
+    'The wait counts against the time budget of this run and ends at gateQueue.maxWaitMin. ' + require('./limitHint.js').ceilingLines('gateSlots').join(' ')
   );
 }
 

@@ -28,6 +28,7 @@ import {
 } from './tracks.mjs';
 import { askedLine, triageReason, triageState, writeTriageSteps } from './triage.mjs';
 import { detectPushes, logEvent, logLoad, logQueueSession } from './events.mjs';
+import { roundHintLines } from './events.mjs';
 import { registerQuietly } from './reviewItem.mjs';
 
 // The accepted git baseline: recorded silently on first use, before anything starts (lib/gitSurfaceBaseline.js).
@@ -469,6 +470,7 @@ export function cmdFill() {
   };
   if (quotaMessage) console.log(quotaMessage);
   if (loadMessage) console.log(loadMessage);
+  for (const l of roundHintLines({ queue: read(), printed: loadMessage })) console.log(l); // LG-1: ceilings and how to change them, once per round
   { const rq = read(); if (L.spaceUse(rq).reviewLine) console.log(L.spaceUse(rq).reviewLine); }
   focusCleanOut();
   // The triage prompt files and lines (cli/triage.mjs); the agents join the same-turn block below.

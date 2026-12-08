@@ -204,9 +204,9 @@ describe('queue.mjs: the load guard', () => {
 
   it('limit shows and sets allSlotsFreeMemoryPct, and the queue value moves the slot ramp (finding #40)', () => {
     expect(run(['limit'], 'free=50').out).toMatch(/allSlotsFreeMemoryPct +(\d+|off)/);
-    expect(run(['limit', 'allSlotsFreeMemoryPct', '15'], 'free=50').out.split('\n')[0]).toMatch(/^allSlotsFreeMemoryPct: (\d+|off) -> 15$/);
-    expect(readQueue().limits?.allSlotsFreeMemoryPct).toBe(15);
-    expect(run(['limit'], 'free=50').out).toMatch(/allSlotsFreeMemoryPct +15/);
+    expect(run(['limit', 'allSlotsFreeMemoryPct', '20'], 'free=50').out.split('\n')[0]).toMatch(/^allSlotsFreeMemoryPct: (\d+|off) -> 20$/);
+    expect(readQueue().limits?.allSlotsFreeMemoryPct).toBe(20); // not 15, the default since LG-1
+    expect(run(['limit'], 'free=50').out).toMatch(/allSlotsFreeMemoryPct +20/);
     expect(run(['limit', 'allSlotsFreeMemoryPct', '101'], 'free=50').code).not.toBe(0);
     // At 16 % free with all slots from 15 %, every slot is open.
     const q = queueWith({ minFreeMemoryPct: 10, allSlotsFreeMemoryPct: 15 });

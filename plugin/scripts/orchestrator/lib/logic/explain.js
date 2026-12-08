@@ -103,6 +103,7 @@ function explainTask(queue, id, { L, now = Date.now(), uncommitted = [], dailyUs
       `${use.reviewLine} (limit maxReview ${use.maxReview}; a fix task or the label unblock still starts).`,
     );
   if (use.available <= 0) lines.push(`All ${g.maxConcurrent} slots are taken (limit maxConcurrent).`);
+  if (use.available <= 0) lines.push(...require('../limitHint.js').ceilingLines('maxConcurrent'));
   if (o.class === 'D+' && use.dPlus >= g.maxDPlus) lines.push(`${use.dPlus} D+ task(s) run already (limit maxDPlus ${g.maxDPlus}).`);
   if (L.hasMigr(o) && use.db >= g.maxDb) lines.push(`${use.db} task(s) with migrations run already (limit maxDb ${g.maxDb}).`);
   if ((use.perDomain.get(o.domain) ?? 0) >= g.maxPerDomain)
