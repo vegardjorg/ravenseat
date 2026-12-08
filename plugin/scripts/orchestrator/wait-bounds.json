@@ -1,7 +1,6 @@
 {
   "about": "Allowlist for __tests__/waitBounds.test.ts (LH-T5): every place that waits without a bound, runs a child without a timeout, or writes a lock holder without stale fields. One entry per hit: rule (loop|spawn|acquire|holder), file (relative to plugin/scripts/orchestrator), match (a piece of the hit's line), count (hits it covers, default 1), reason, and task (the task that removes it). The test fails on a hit without an entry and on an entry that no longer matches (take it out when the code is fixed). Source: plans/lock-hang-audit-2026-12-07.md.",
   "entries": [
-    { "rule": "loop", "file": "lib/gateQueue.js", "match": "for (;;)", "reason": "LH-3: acquireWait polls the gate-queue slots with no deadline; a waiter waits as long as a holder lives (up to the 6 h ceiling).", "task": "GQ-1" },
     { "rule": "acquire", "file": "gates.mjs", "match": "const got = await GQ.acquireWait({", "count": 2, "reason": "LH-1/LH-2/LH-3: the gate slot and the evidence lock are waited for with no cap (the evidence lock is taken over only after 3 h).", "task": "LH-T2" },
     { "rule": "acquire", "file": "cli/heavy.mjs", "match": "GQ.acquireWait({", "reason": "LH-3: `ravenseat heavy` waits for a gate-queue slot with no cap; GQ-1's waiter cap gives acquireWait a bound.", "task": "GQ-1" },
     { "rule": "holder", "file": "lib/gateQueue.js", "match": "HOLDER_FILE", "reason": "LH-2: the slot holder gets its beat fields only through `who` (beatFields); the evidence slot has none, so it is judged by the 3 h age alone.", "task": "LH-T2" },

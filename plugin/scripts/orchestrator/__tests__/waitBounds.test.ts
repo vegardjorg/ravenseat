@@ -548,7 +548,7 @@ describe('waitBounds on the orchestrator', () => {
 
   it("finds the audit's known unbounded places (the scan works on the real code)", () => {
     const at = (rule: Rule, file: string, text: string) => hits.some((h) => h.rule === rule && h.file === file && h.text.includes(text));
-    expect(at('loop', 'lib/gateQueue.js', 'for (;;)')).toBe(true);
+    // lib/gateQueue.js's slot wait loop got its deadline in GQ-1 (the merge of main), so it is no longer a hit
     expect(at('spawn', 'cli/merge/mergeSteps.mjs', 'spawnSync(cmd, args')).toBe(true);
     expect(at('spawn', 'cli/machine.mjs', "'gates.mjs'")).toBe(true);
   });
