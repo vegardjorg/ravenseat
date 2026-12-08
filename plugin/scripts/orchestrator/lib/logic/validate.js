@@ -32,7 +32,7 @@ function validate(o, existing = [], register) {
   if (!CLASSES.has(o.class)) error.push(`class must be one of ${[...CLASSES].join(', ')}`);
   if (!o.mission) error.push('mission missing (path to track description or text)');
   if (o.status && !STATUSES.has(o.status)) error.push(`unknown status ${o.status}`);
-  for (const field of ['depends_on', 'waiting_on', 'owned_files', 'owner_db', 'shared_patch', 'hotspot_patch', 'reads']) {
+  for (const field of ['depends_on', 'waiting_on', 'merge_waiting_on', 'owned_files', 'owner_db', 'shared_patch', 'hotspot_patch', 'reads']) {
     if (o[field] != null && !Array.isArray(o[field])) error.push(`${field} must be a list`);
   }
   if (o.value != null && !(o.value >= 1 && o.value <= 10)) error.push('value must be 1–10');
@@ -50,6 +50,9 @@ function validate(o, existing = [], register) {
   error.push(...require('../issueLink.js').issueErrors(o.issue));
   // `client` (alias `runner`, CX-0a): an adapter id from lib/clients/index.js; an unknown one is refused with the list.
   error.push(...require('../taskFields.js').clientErrors(o));
+  // `model` and `effort` (SEAM-1: provider-agnostic per-task routing, lib/modelRouting.js).
+  const MR = require('../modelRouting.js');
+  error.push(...MR.modelErrors(o), ...MR.effortErrors(o));
   const emptyRegister = !register || Object.keys(register).length === 0;
   error.push(...validateNewField(o, register, { stringProject: !emptyRegister }));
   return error;

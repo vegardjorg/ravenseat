@@ -531,6 +531,33 @@ receive and merge the same track. Compaction is still the usual path for a long 
 | D (database) | `track-d` | high | about 40 min |
 | D+ (high-risk DB or security) | `track-d` | high | 25 to 30 min, at most 3 migrations |
 
+## Shell shape (the orchestrator's calls)
+
+Claude Code allows a shell call without asking only when every part of it matches an allow rule. Of 1020 shell calls
+in three orchestrator sessions (07.12.2026), 0 matched: 945 were compound (`&&`, `;`, a pipe or a newline), 761
+started with `cd` (678 of them into the project root, which is already the working folder), 66 used `node -e`, 51 used
+a heredoc and 213 a file redirect. So almost every call was an owner click, and in auto mode the same shapes give the
+guard's `unread-push` and `override-unread` asks: a call in another shape matches no allow rule, so it is an owner
+click, and the guard cannot read it. The rules stand in `CLAUDE.queue.md` (loaded in every session) and in the queue
+skill, and `shellShapeRules.test.ts` keeps them there:
+
+- One command per Bash or PowerShell call: no `&&`, `;` or pipes except into `head`, `tail`, `grep`, `wc`. Why: each
+  part needs its own rule, and filters such as `cut`, `sed`, `sort` match none (the tool already truncates output).
+- No `cd` into the project, the session already stands there; no `cd` into a worktree either, use absolute paths.
+  Why: the `cd` makes the call compound.
+- Write or Edit for files (missions, task JSON, briefs, handover, memory), never heredoc, `cat >`, `>>`, `tee`,
+  `Set-Content` or `Out-File`. Why: a redirect is checked as an edit of its target, and Git Bash heredocs halve
+  backslashes.
+- Read for task output, transcripts and track files, not `cat`, `tail` or `Get-Content`. Why: Read needs no rule.
+- Queue data through the CLI (`ravenseat info <id> --json`, `ravenseat state`); no `node -e` on `queue.json`. Why:
+  `node -e` runs any code, so no rule can allow it safely.
+- `ravenseat merge`, never a hand `git merge`; `git commit -m "..." -- <paths>` alone in its call. Why: a hand merge
+  skips the merge guard and the gates.
+- Always `ravenseat`, never `node plugin/scripts/orchestrator/queue.mjs`. Why: the allow rules match the command name.
+
+The habit is plain good practice (use the tool built for the job, keep each step inspectable); it adds no rights.
+For the owner's own choices (auto mode, `/fewer-permission-prompts`) see "Why do I get permission prompts?" in the FAQ.
+
 ## Rules that matter
 
 - Tracks commit only on their own branch, with `git commit -- <files>` (pathspec), and never push or merge.
@@ -580,7 +607,7 @@ backticks are the `rule:` values of the guard). Update the row when a guard is a
 | Hotspots only with `hotspot_patch`; otherwise `WIRE` lines | `merge-track.mjs` stops an unagreed hotspot change; `done` waits for each `WIRE` line (`lib/wiringItems.js`) |
 | Never write the gate evidence or the queue files | write guard (`hook-write-guard.mjs`, `lib/writeGuard.js`) denies |
 | Agent and CI setup, hooks, settings: not without ownership | write guard denies the main tree's control files (`lib/controlFiles.js`); merge guard on protected paths |
-| Precheck first, then the class gate; never your own check script | text only; `ravenseat receive` reruns the quick gates on the delivered tip (`gate_check`) |
+| Precheck and targeted tests (K and U, gates=TARGETED), then the class gate only for D and D+; never your own check script | text only; `ravenseat receive` runs the quick gates on the delivered tip, the single gate-line run per delivery (`gate_check`) |
 | D and D+: `--full` green before delivery | text only; receive reruns the quick gates |
 | Read the log of a red gate instead of rerunning it | text only; `loopHint` adds one line after three repeats (never a stop) |
 | Own test runs through `ravenseat heavy` | text only |
@@ -634,12 +661,12 @@ predate the fields. It skips nothing and has no setting; it measures whether a l
 Each command also gets a **load factor**, for example `load x2.4 now, x1.1 on a calm machine`. Over the last 100 green
 timed runs, `x2.4 now` is the latest time divided by the best one, and `x1.1 on a calm machine` is the median of the last
 10 runs on a calm machine divided by the best one. A run is calm when its free memory (`min_free_memory_pct`, else
-`start_free_memory_pct`, the free memory when the run started) was at least `loadGuard.allSlotsFreeMemoryPct` (40 % by
+`start_free_memory_pct`, the free memory when the run started) was at least `loadGuard.allSlotsFreeMemoryPct` (15 % by
 default). Red runs are left out, and a command needs 3 green timed runs before it gets a factor. A high factor now with a
 low calm one gives a `LOAD:` line: the machine was busy, not the gate. A calm factor of 1.5 or more gives a `HINT:`: the
 gate itself became slower. `--json` has `best`, `latest`, `loadNow` and `loadCalm` per command.
 
-**Precheck (fail fast).** Before the class's full gate a track runs `ravenseat gates --precheck`. It runs the cheapest checks
+**Precheck (fail fast).** Before delivery a K or U track runs `ravenseat gates --precheck` and its targeted tests (receive runs the quick gate); a D or D+ track runs it before `--full`. It runs the cheapest checks
 first, in a fixed order, only on the files changed against `baseBranch` (committed since the fork point, staged,
 unstaged and untracked; deleted files are left out), and stops at the first red one, so a red error shows up in a few
 minutes instead of after a long full run. Only a green precheck goes on to the full gate, which is unchanged.
@@ -713,7 +740,7 @@ The base gate (`baseGate` in `queue.config.json`, `lib/baseHealth.js`) records t
 
 ## The gate evidence (what a push and a merge trust)
 
-A track's own gate runs are informational: its `RESULT gates=OK` is a claim. What the queue trusts is the gate
+A track's own gate runs are informational: its `RESULT gates=TARGETED` (K, U) or `gates=OK` (D, D+) is a claim, and K and U tracks no longer run the quick gate at all. What the queue trusts is the gate
 evidence store, `<dataFolder>/gate-evidence.json` (`lib/gateEvidence.js`), which only `gates.mjs` writes, in the main
 checkout or with ravenseat's own `--evidence` run:
 

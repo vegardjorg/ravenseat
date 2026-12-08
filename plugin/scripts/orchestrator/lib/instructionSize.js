@@ -171,7 +171,7 @@ const keyOf = (p) => (process.platform === 'win32' || process.platform === 'darw
  */
 function measure(o) {
   const root = path.resolve(o.root);
-  const claudeDir = path.resolve(o.claudeDir ?? path.join(os.homedir(), '.claude'));
+  const claudeDir = path.resolve(o.claudeDir ?? require('./clients/claude/folder.js').claudeDir());
   const home = path.resolve(o.home ?? os.homedir());
   const io = o.io ?? DISK;
   const watched = new Map();
@@ -284,7 +284,7 @@ function measure(o) {
   }
   // ~/.claude/CLAUDE.md is the user's file, counted above (or deliberately not, when claudeDir points elsewhere), so the
   // walk does not count it again when it passes the home folder.
-  seen.add(keyOf(path.join(home, '.claude', 'CLAUDE.md')));
+  seen.add(keyOf(path.join(home, '.claude', 'CLAUDE.md'))); // claude-folder-ok: the walk's file in the home folder
   let anyClaude = false;
   for (const d of chain)
     for (const name of ['CLAUDE.md', path.join('.claude', 'CLAUDE.md'), 'CLAUDE.local.md']) {

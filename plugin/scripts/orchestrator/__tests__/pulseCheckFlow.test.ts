@@ -214,10 +214,10 @@ describe('ravenseat pulse-check', () => {
     const p = project();
     const runs = path.join(p.folder, 'runs');
     fs.mkdirSync(runs);
-    const meta = (id: string, command: string) =>
+    const meta = (id: string, command: string, startedAt = OLD_ISO) =>
       fs.writeFileSync(
         path.join(runs, `${id}.json`),
-        JSON.stringify({ id, command, args: ['--quick'], what: `ravenseat ${command} --quick`, startedAt: OLD_ISO }),
+        JSON.stringify({ id, command, args: ['--quick'], what: `ravenseat ${command} --quick`, startedAt }),
       );
     // Finished, its output never shown.
     meta('gates-aaa111', 'gates');
@@ -228,8 +228,9 @@ describe('ravenseat pulse-check', () => {
     fs.writeFileSync(path.join(runs, 'gates-bbb222.out'), 'GREEN\n');
     fs.writeFileSync(path.join(runs, 'gates-bbb222.done.json'), JSON.stringify({ exit: 0 }));
     fs.writeFileSync(path.join(runs, 'gates-bbb222.shown.json'), JSON.stringify({ out: 6, err: 0 }));
-    // Still running (a live pid: this test's own process).
-    meta('merge-ccc333', 'merge');
+    // Still running (a live pid: this test's own process). Its start time is this process's own: an older one reads as a
+    // reused pid (lib/pidIdentity.js holderAlive), and on a CI runner booted minutes ago 3 h back is before the boot.
+    meta('merge-ccc333', 'merge', new Date(Date.now() - process.uptime() * 1000).toISOString());
     fs.writeFileSync(path.join(runs, 'merge-ccc333.pid'), String(process.pid));
     const before = snapshot(p.folder);
     const r = p.run('pulse-check');

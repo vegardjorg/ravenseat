@@ -279,6 +279,7 @@ function entry(r) {
     if (ran.length && ran.length <= 1000) e.ran_files = ran;
   }
   if (r.timedOut) e.timed_out = true;
+  if (r.timedOut && commandList(r.timedOutGates).length) e.timed_out_gates = commandList(r.timedOutGates);
   // Red, then green on a rerun on the same commit (lib/trackFlaky.js): only on a green entry.
   if (e.ok && commandList(r.flaky).length) e.flaky = commandList(r.flaky);
   // rf1: the test files a full run's file rerun found flaky (red, then green alone on the same commit). On a green entry
@@ -934,7 +935,7 @@ function tamperReason(command) {
   if (gateRun && /(^|\s)--(evidence|cwd)\b/.test(c))
     return (
       'a queue agent runs its gates without --evidence and --cwd (the evidence comes from ravenseat receive and ravenseat merge, ' +
-      'not from the track); run `ravenseat gates --quick` or `--full` in your own worktree'
+      'not from the track); run `ravenseat gates --precheck` (K and U) or `--full` (D and D+) in your own worktree'
     );
   const state = stateWrite(forms);
   if (state)

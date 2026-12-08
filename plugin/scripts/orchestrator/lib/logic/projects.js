@@ -69,11 +69,54 @@ function hasLabel(o, label) {
 }
 
 /**
- * Does the task count toward the queue's agent slots (maxConcurrent, maxDPlus)? Running and review do, but not a task
- * that a person or session has picked, not even after it is delivered to review (it still has `picked_by`).
+ * Has the agent of a running task delivered, as far as the queue file knows? Two signals the queue already stores, so
+ * no second reader of the scratchpad:
+ *   - the current attempt has ended after the start: the stop row the track-end hook wrote in the time log, brought into
+ *     the attempt by deriveRunning (lib/logic/attempt.js; fill, receive and `attempt list` sync it);
+ *   - `report_seen` is newer than the start, the delivery and the last receive (lib/logic/resume.js deliveryBase): a pulse
+ *     read a track-result.md with a RESULT line (assessDelivery) that has not been received yet.
+ * Only for status running; a picked task or a cloud session never has a local agent to free.
+ * WHY (JAM-3, owner 07.12): EFF-0b and AU-1 stayed `running` for hours after their agents delivered, and held two of
+ * five run slots with no agent behind them, so the fix for the stop could not start.
+ */
+function deliverySeen(o) {
+  if (o?.status !== 'running') return false;
+  const started = Date.parse(o.started ?? '');
+  const base = [started, Date.parse(o.delivered ?? ''), Number(o.report_received ?? Number.NaN)].filter(Number.isFinite);
+  let since = base.length ? Math.max(...base) : 0;
+  const attempts = Array.isArray(o.attempts) ? o.attempts : [];
+  const last = attempts[attempts.length - 1];
+  if (last && last.state !== 'ended') {
+    // A round is open (a new agent, e.g. a continuation after PARTIAL, where resume marks the old report as seen): only
+    // a report newer than its reservation is its delivery.
+    const reserved = Date.parse(last.reserved ?? '');
+    if (Number.isFinite(reserved)) since = Math.max(since, reserved);
+    return since > 0 && Number(o.report_seen ?? 0) > since;
+  }
+  if (since > 0 && Number(o.report_seen ?? 0) > since) return true;
+  if (!last) return false;
+  const ended = Date.parse(last.ended ?? '');
+  // An attempt from an earlier start (no attempt was made for this one) says nothing about the agent now.
+  return Number.isFinite(ended) && (!Number.isFinite(started) || ended >= started);
+}
+
+/**
+ * Does the task count toward the queue's agent slots (maxConcurrent, maxDPlus) and the load ramp? Only while its agent
+ * runs: status running with no delivery seen (deliverySeen). Not a task in review (its agent has ended; it counts
+ * against maxReview instead, reviewHolder), and not a task a person or session has picked (it still has `picked_by`).
+ * Friction (JAM-3): none added; a delivered track frees its run slot, and the review WIP limit stops new starts when
+ * deliveries pile up, visibly with its own line.
  */
 function counterAsAgent(o) {
-  return (o.status === 'running' || o.status === 'review') && !o.picked_by;
+  return o.status === 'running' && !o.picked_by && !deliverySeen(o);
+}
+
+/**
+ * Does the task count against the review WIP limit (maxReview)? In review, or running with its delivery seen (not
+ * received yet). A picked task is merged by the person or session that picked it, so it is left out as before.
+ */
+function reviewHolder(o) {
+  return !o.picked_by && (o.status === 'review' || deliverySeen(o));
 }
 
 /** The order projects are shown in: the register's order, then unknown alphabetically, `without-project` last. */
@@ -398,6 +441,8 @@ module.exports = {
   projectPaused,
   hasLabel,
   counterAsAgent,
+  deliverySeen,
+  reviewHolder,
   projectOrder,
   groups,
   projectOverview,

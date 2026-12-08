@@ -14,6 +14,7 @@
 // The global and system git config are switched off (a temporary GIT_CONFIG_GLOBAL), never the developer's own.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
+import { copyRepo } from './fixtures/gitTemplate';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -70,18 +71,13 @@ function project(config: Record<string, unknown> = { gates: { quick: [OK_GATE] }
   delete env.QUEUE_MERGE_RUNNING;
   const g = (args: string[], cwd = repo) =>
     execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  g(['init', '-q', '-b', 'develop']);
-  fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
-  g(['add', '--', 'README.md']);
-  g(['commit', '-q', '-m', 'start']);
-  g(['branch', 'queue/A']);
+  copyRepo(repo, {
+    branch: 'develop',
+    files: { 'README.md': 'start\n' },
+    message: 'start',
+    extraBranch: { name: 'queue/A', files: { 'lib/A.ts': 'export const a = 1;\n', ...files }, message: 'feat: A' },
+  });
   g(['worktree', 'add', '-q', worktree, 'queue/A']);
-  for (const [name, text] of Object.entries({ 'lib/A.ts': 'export const a = 1;\n', ...files })) {
-    fs.mkdirSync(path.dirname(path.join(worktree, name)), { recursive: true });
-    fs.writeFileSync(path.join(worktree, name), text);
-    g(['add', '--', name], worktree);
-  }
-  g(['commit', '-q', '-m', 'feat: A'], worktree);
   const task: Task = {
     id: 'A', title: 'Task A', domain: 'dom-A', class: 'K', status: 'running', mission: 'The mission for A.', value: 5,
     content_min: 60, depends_on: [], waiting_on: [], owned_files: ['lib/A.ts'], started: '2026-01-01T00:00:00.000Z',

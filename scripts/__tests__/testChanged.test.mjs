@@ -16,16 +16,24 @@ import {
   fullLine,
   gateContext,
   globToRegex,
+  hubLine,
   isDoc,
   lastFullGateSec,
+  listsOnlyCode,
+  listsOnlyRuntime,
   lex,
   NOT_RUN_EXIT,
   parseNameStatus,
   pathValue,
   provenBase,
   readConfig,
+  readSlow,
   scanCode,
   selectTests,
+  skipsFull,
+  SLOW_LIST,
+  slowSkips,
+  testListings,
 } from '../test-changed.mjs';
 
 const O = 'plugin/scripts/orchestrator';
@@ -464,15 +472,20 @@ describe('GT-1: --gate by hand works out its base (item 3)', () => {
 });
 
 describe("GT-1: a FULL pick in a track says so first (item 2), and a track's own gate run runs none (item 4)", () => {
-  it('by hand in a linked worktree: one plain line before the run, with the last full gate time when the log has it', () => {
+  it('by hand in a linked worktree: NOT RUN like the own run (TSP-7 item 3), with the last full gate time when the log has it', () => {
     const p = repoWithWorktree({ own: false });
     try {
       const ctx = gateContext({ git: p.gitIn(p.wt), env: {}, cfg: { baseBranch: 'main' } });
+      expect(skipsFull(ctx)).toBe(true);
       const line = fullLine({ ctx, reason: 'the pick is 529 of 576 test files (over 60 %)', lastSec: 3120 });
-      expect(line).toMatch(/will run the whole suite/);
-      expect(line).toContain('about 52 min last time');
-      expect(line).toContain('ravenseat receive runs the quick gate itself on the delivered tip');
-      expect(fullLine({ ctx, reason: 'x', lastSec: null })).not.toContain('last time');
+      expect(line).toMatch(/^test:changed: NOT RUN: /);
+      expect(line).toContain('this run by hand in a linked worktree runs no tests');
+      expect(line).toContain('the last full run took about 52 min');
+      expect(line).toContain('ravenseat receive');
+      expect(line).not.toMatch(/will run the whole suite/);
+      expect(fullLine({ ctx, reason: 'x', lastSec: null })).not.toContain('last full run');
+      expect(skipsFull({ ...ctx, run: 'own' })).toBe(true);
+      expect(skipsFull({ ...ctx, run: 'evidence' })).toBe(false);
       // The main checkout: no line.
       const main = gateContext({ git: p.gitIn(p.repo), env: {}, cfg: { baseBranch: 'main' } });
       expect(fullLine({ ctx: main, reason: 'x', lastSec: null })).toBe(null);
@@ -577,5 +590,192 @@ describe('DP-2: the default ref is the newest commit with a green full gate run'
     // Nothing unpushed: no hint.
     const even = provenBase({ git: fakeGit({ 'rev-list --first-parent': `${H}\n`, 'rev-list --count origin/main..HEAD': '0' }), newest: () => null });
     expect(even.line).not.toMatch(/ahead of/);
+  });
+});
+
+describe('TSP-7: a one-file change in lib/ no longer reaches most of the suite', () => {
+  // GQ-1's shape: lib/projectRoot.js, loaded by most sources, picked 436 of 542 tests through every module that reads a
+  // setting. A hub passes a change on only to the tests and test helpers that import it directly.
+  const hubRepo = () =>
+    repo({
+      [`${O}/lib/projectRoot.js`]: "'use strict';\nmodule.exports = { root: () => '.' };",
+      [`${O}/lib/util.js`]: "'use strict';\nconst R = require('./projectRoot.js');\nmodule.exports = { x: 1 };",
+      [`${O}/lib/other.js`]: "'use strict';\nconst R = require('./projectRoot.js');\nmodule.exports = {};",
+      [`${O}/lib/settings.js`]: "const R = require('./projectRoot.js');\nspawnSync('git', ['status']);",
+      [`${O}/lib/__tests__/projectRoot.test.ts`]: "import R from '../projectRoot.js';",
+    });
+
+  it('a changed hub picks only its direct tests, and the pick names the hub it stopped at', () => {
+    const r = pick([`${O}/lib/projectRoot.js`], hubRepo(), { maxShare: 1, hubShare: 0.2, hubMin: 3 });
+    expect(names(r)).toContain('projectRoot.test.ts');
+    expect(names(r)).not.toContain('util.test.ts');
+    expect(names(r)).not.toContain('mergeFlow.test.ts');
+    expect(r.hubs).toEqual([`${O}/lib/projectRoot.js`]);
+    expect(hubLine(r.hubs)).toMatch(/^test:changed: stopped at hub modules .*lib\/projectRoot\.js/);
+    expect(hubLine([])).toBe(null);
+    // under the share it is no hub: every importer's tests, as before
+    const all = pick([`${O}/lib/projectRoot.js`], hubRepo(), { maxShare: 1, hubShare: 1 });
+    expect(names(all)).toEqual(expect.arrayContaining(['projectRoot.test.ts', 'util.test.ts', 'other.test.ts', 'mergeFlow.test.ts']));
+    expect(all.hubs).toEqual([]);
+  });
+
+  it('never fewer than the tests that import a changed file directly', () => {
+    const files = hubRepo();
+    files.set(`${O}/lib/__tests__/both.test.ts`, "import U from '../util.js';\nimport R from '../projectRoot.js';");
+    const r = pick([`${O}/lib/projectRoot.js`, `${O}/lib/util.js`], files, { maxShare: 1, hubShare: 0.2, hubMin: 3 });
+    expect(names(r)).toEqual(expect.arrayContaining(['projectRoot.test.ts', 'util.test.ts', 'both.test.ts']));
+  });
+
+  // TOK-1's shape: only lib/turnTools.js changed, and 531 of 586 tests were picked: every command module imports
+  // cli/context.mjs, which loads it (and lib/queueLogic.js, which re-exports the logic/ modules).
+  const facadeRepo = () =>
+    repo({
+      [`${O}/cli/context.mjs`]: [
+        "import { createRequire } from 'node:module';",
+        'const require = createRequire(import.meta.url);',
+        "export const TT = require('./lib/turnTools.js');",
+        "export const L = require('./lib/queueLogic.js');",
+        'export const command = process.argv[2];',
+      ].join('\n'),
+      [`${O}/lib/queueLogic.js`]: [
+        "'use strict';",
+        "const { a } = require('./logic/a.js');",
+        "const { b } = require('./logic/b.js');",
+        'module.exports = { a, b };',
+      ].join('\n'),
+      [`${O}/lib/logic/a.js`]: "'use strict';\nmodule.exports = { a: () => 1 };",
+      [`${O}/lib/logic/b.js`]: "'use strict';\nmodule.exports = { b: () => 2 };",
+      [`${O}/lib/turnTools.js`]: "'use strict';\nmodule.exports = { turns: () => 0 };",
+      [`${O}/cli/merge.mjs`]: "import { L } from './context.mjs';\nexport function cmdMerge() { return L.a(); }",
+      [`${O}/cli/view.mjs`]: "import { TT } from './context.mjs';\nexport function cmdShow() { return TT.turns(); }",
+      [`${O}/lib/__tests__/logicA.test.ts`]: "const L = require('../queueLogic.js') as { a: () => number };\nit('a', () => L.a());",
+    });
+
+  it('a test that starts queue.mjs depends on the modules its command uses through cli/context.mjs, not all of them', () => {
+    const t = pick([`${O}/lib/turnTools.js`], facadeRepo(), { maxShare: 1, hubShare: 1 });
+    expect(names(t)).toContain('showFlow.test.ts');
+    expect(names(t)).not.toContain('mergeFlow.test.ts');
+    const b = pick([`${O}/lib/logic/b.js`], facadeRepo(), { maxShare: 1, hubShare: 1 });
+    expect(names(b)).not.toContain('mergeFlow.test.ts');
+    expect(names(b)).not.toContain('showFlow.test.ts');
+    expect(names(b)).not.toContain('logicA.test.ts');
+    const a = pick([`${O}/lib/logic/a.js`], facadeRepo(), { maxShare: 1, hubShare: 1 });
+    expect(names(a)).toEqual(expect.arrayContaining(['mergeFlow.test.ts', 'logicA.test.ts']));
+    expect(names(a)).not.toContain('showFlow.test.ts');
+  });
+
+  it('a relative name in a source means the file it resolves to, not every file with that base name', () => {
+    const files = repo({
+      [`${O}/cli/tracks.mjs`]: 'export const t = 1;',
+      [`${O}/board/data/tracks.mjs`]: 'export const d = 1;',
+      [`${O}/lib/runner.js`]: "const r = spawnSync('node', ['x']);\nconst p = path.join(__dirname, './tracks.mjs');",
+      [`${O}/lib/__tests__/runner.test.ts`]: "import R from '../runner.js';",
+      [`${O}/lib/tracks.mjs`]: 'export const l = 1;',
+    });
+    expect(names(pick([`${O}/board/data/tracks.mjs`], files, { maxShare: 1, hubShare: 1 }))).not.toContain('runner.test.ts');
+    expect(names(pick([`${O}/lib/tracks.mjs`], files, { maxShare: 1, hubShare: 1 }))).toContain('runner.test.ts');
+  });
+
+  it('a name in an html comment loads nothing', () => {
+    const files = repo({
+      [`${O}/board/index.html`]: '<!-- Served by scripts/orchestrator/hook-guard.mjs -->\n<div></div>',
+      [`${O}/__tests__/page.test.ts`]: "const html = read(path.join(DIR, 'board', 'index.html'));",
+    });
+    expect(names(pick([`${O}/hook-guard.mjs`], files, { maxShare: 1, hubShare: 1 }))).not.toContain('page.test.ts');
+    files.set(`${O}/board/index.html`, '<script src="hook-guard.mjs"></script>');
+    expect(names(pick([`${O}/hook-guard.mjs`], files, { maxShare: 1, hubShare: 1 }))).toContain('page.test.ts');
+  });
+});
+
+describe('TSP-4: the quick gate skips the slow end-to-end files', () => {
+  const slow = [`${O}/lib/__tests__/util.test.ts`, `${O}/__tests__/mergeFlow.test.ts`, `${O}/__tests__/gone.test.ts`];
+  const ch = (...paths) => paths.map((p) => ({ path: p, status: 'M' }));
+
+  it('skips every listed file that exists when neither it nor a file it imports directly changed', () => {
+    expect(slowSkips({ slow, changed: ch(`${O}/lib/other.js`), files: repo() })).toEqual([slow[0], slow[1]]);
+    expect(slowSkips({ slow, changed: null, files: repo() })).toEqual([slow[0], slow[1]]);
+  });
+
+  it('keeps a listed file whose own text changed, or that imports a changed file directly', () => {
+    expect(slowSkips({ slow, changed: ch(`${O}/lib/util.js`), files: repo() })).toEqual([slow[1]]);
+    expect(slowSkips({ slow, changed: ch(`${O}/__tests__/mergeFlow.test.ts`), files: repo() })).toEqual([slow[0]]);
+  });
+
+  it('reads the list file, and an unreadable list skips nothing', () => {
+    expect(readSlow(JSON.stringify({ files: [{ file: 'a.test.ts', medianSec: 40 }, { medianSec: 3 }] }))).toEqual(['a.test.ts']);
+    expect(readSlow('not json')).toEqual([]);
+    expect(readSlow('')).toEqual([]);
+  });
+
+  it('a --gate pick has no share cliff: maxShare 1 keeps a large pick as a pick', () => {
+    const changed = [`${O}/lib/util.js`, `${O}/lib/other.js`, `${O}/lib/settings.js`, `${O}/lib/hookList.js`, `${O}/hook-guard.mjs`];
+    expect(pick(changed).mode).toBe('full');
+    expect(pick(changed, repo(), { maxShare: 1 }).mode).toBe('some');
+  });
+
+  it(`the real list (${SLOW_LIST}): every entry exists, is a test file, and was measured at 30 s or more`, () => {
+    const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const list = JSON.parse(fs.readFileSync(path.join(root, SLOW_LIST), 'utf8'));
+    expect(list.files.length).toBeGreaterThan(0);
+    for (const f of list.files) {
+      expect(fs.existsSync(path.join(root, f.file)), f.file).toBe(true);
+      expect(f.file).toMatch(/\.test\.(ts|mjs)$/);
+      expect(f.medianSec, f.file).toBeGreaterThanOrEqual(Math.max(5, list.thresholdSec));
+    }
+    expect(new Set(list.files.map((f) => f.file)).size).toBe(list.files.length);
+  });
+});
+
+describe('the pick: listings that cannot see the repo (TSTL-1)', () => {
+  it('testListings sorts each listing call by its base folder: the repo, a temp folder, or unknown', () => {
+    expect(testListings("fs.readdirSync(path.join(__dirname, '..'));")).toMatchObject({ repo: [expect.any(String)], unknown: [] });
+    expect(testListings("fs.readdirSync('lib');").repo).toHaveLength(1);
+    const temp = testListings("const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'x'));\nfs.readdirSync(dir);");
+    expect(temp).toMatchObject({ repo: [], unknown: [], temp: 1 });
+    expect(testListings("function walk(d) { return fs.readdirSync(d); }").unknown).toEqual(['d']);
+  });
+
+  it('a test that locates itself but lists only a temp folder it made is not picked for every change', () => {
+    const body = "const HERE = __dirname;\nconst dir = fs.mkdtempSync(path.join(os.tmpdir(), 't'));\nexpect(fs.readdirSync(dir)).toEqual([]);";
+    const files = repo({ [`${O}/__tests__/tmpList.test.ts`]: body });
+    expect(names(pick([`${O}/lib/other.js`], files))).not.toContain('tmpList.test.ts');
+  });
+
+  it('the "lists temp only" marker turns an unknown listing into temp, and never hides a repo listing', () => {
+    const marker = '// test-pick: lists temp only\n';
+    const walk = "const HERE = __dirname;\nfunction walk(d) { return fs.readdirSync(d); }\n";
+    const files = repo({
+      [`${O}/__tests__/walkTmp.test.ts`]: marker + walk,
+      [`${O}/__tests__/walkBare.test.ts`]: walk,
+      [`${O}/__tests__/walkRepo.test.ts`]: marker + walk + "fs.readdirSync(path.join(__dirname, '..'));",
+    });
+    const r = pick([`${O}/lib/other.js`], files);
+    expect(names(r)).not.toContain('walkTmp.test.ts');
+    expect(names(r)).toEqual(expect.arrayContaining(['walkBare.test.ts', 'walkRepo.test.ts']));
+    expect(r.markedButRepo).toEqual([`${O}/__tests__/walkRepo.test.ts`]);
+  });
+
+  it('a source whose listings keep only code files does not see an added data file; one without the filter does', () => {
+    const src = (filter) =>
+      `const fs = require('fs');\nconst path = require('path');\nmodule.exports = () => fs.readdirSync(path.join(__dirname, '..'))${filter};`;
+    const files = repo({
+      [`${O}/lib/codeLister.js`]: src(".filter((f) => f.endsWith('.mjs'))"),
+      [`${O}/lib/anyLister.js`]: src(''),
+      [`${O}/__tests__/codeLister.test.ts`]: "import list from '../lib/codeLister.js';",
+      [`${O}/__tests__/anyLister.test.ts`]: "import list from '../lib/anyLister.js';",
+      [`${O}/bounds.json`]: '{}',
+    });
+    const got = names(pick([{ path: `${O}/bounds.json`, status: 'A' }], files, { maxShare: 1 }));
+    expect(got).toContain('anyLister.test.ts');
+    expect(got).not.toContain('codeLister.test.ts');
+  });
+
+  it('listsOnlyCode and listsOnlyRuntime read the listing calls of a source', () => {
+    expect(listsOnlyCode("for (const f of fs.readdirSync(path.resolve(__dirname, '..')))\n  if (f.endsWith('.mjs')) add(f);")).toBe(true);
+    expect(listsOnlyCode("fs.readdirSync(HERE).filter((f) => f.endsWith('.json'));")).toBe(false);
+    expect(listsOnlyRuntime("const untracked = git('ls-files', '--others', '--exclude-standard');")).toBe(true);
+    expect(listsOnlyRuntime("items = fs.readdirSync(path.join(root, rel));\n// status, ls-files")).toBe(true);
+    expect(listsOnlyRuntime("fs.readdirSync(path.resolve(__dirname, '..'));")).toBe(false);
+    expect(listsOnlyRuntime("execFileSync('git', ['ls-files', '-z']);")).toBe(false);
   });
 });

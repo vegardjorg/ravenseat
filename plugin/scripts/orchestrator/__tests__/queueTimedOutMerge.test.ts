@@ -1,0 +1,170 @@
+// =============================================================
+// queueTimedOutMerge.test.ts: JAM-1, a gate run stopped only by its time budget is unverified, never a merge stop or a
+// red base (owner 07.12: "one stopped task must not stop the rest").
+//
+// Why: on 07.12 18 of 19 quick gate runs were red only because the 900 s budget stopped them, with no failed test. Each
+// such run stopped the merge (`same-tip`, then --force-red-gate on the owner's word), and a time-out after a merge froze
+// the base with a fix task, so every later merge was refused. Now (lib/baseHealth.js timeoutOnly, runTimeoutOnly):
+//   - merge: timed-out evidence on the track tip is no evidence, so merge runs the quick gates once itself; if that run
+//     also stops only at the budget, the merge goes on with one UNVERIFIED line and a `merged-unverified` time log row;
+//   - the base check before the merge and the quick gates after it record `unverified`, add no fix task, freeze nothing;
+//   - a real failure in the same run (a failed test before the budget) is red as before.
+//
+// The scenario runs ravenseat itself against a temporary repo (__tests__/redteam/project.ts). The gate is a small script
+// whose behaviour per place (the track's worktree, the main checkout) comes from a file next to it, so one test can make
+// receive green and every later run sleep past the 2 s budget.
+// =============================================================
+import { describe, it, expect } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { project, SCRIPTS, tmp } from './redteam/project';
+
+type Mode = 'green' | 'sleep' | 'fail-then-sleep';
+
+/**
+ * A gate command whose behaviour is read at each run from mode-track (in a worktree under .claude/worktrees) or mode-main
+ * (anywhere else). sleep: past every budget here, ended by itself after 20 s at the latest (never left running).
+ */
+function gate() {
+  const dir = tmp('jam1-gate-');
+  const file = path.join(dir, 'gate.cjs');
+  fs.writeFileSync(
+    file,
+    [
+      "const fs = require('fs'); const path = require('path');",
+      "const where = /[\\\\/]worktrees[\\\\/]/.test(process.cwd()) ? 'track' : 'main';",
+      "const mode = fs.readFileSync(path.join(__dirname, 'mode-' + where), 'utf8').trim();",
+      "if (mode === 'green') { console.log('all green'); process.exit(0); }",
+      "if (mode === 'fail-then-sleep') console.log(' FAIL  lib/sum.test.ts > adds two numbers');",
+      "console.log('RUN  v3.2.4'); setInterval(() => {}, 1000); setTimeout(() => process.exit(0), 20000);",
+      '',
+    ].join('\n'),
+  );
+  const set = (track: Mode, main: Mode = track) => {
+    fs.writeFileSync(path.join(dir, 'mode-track'), track);
+    fs.writeFileSync(path.join(dir, 'mode-main'), main);
+  };
+  set('green');
+  return { command: `node "${file}"`, set };
+}
+
+const CONFIG = { baseGate: { timeoutSec: 2 } };
+
+/** ravenseat's own gates run on the track's worktree, as receive runs it: trusted evidence for the tip. */
+function gatesOnTrack(p: ReturnType<typeof project>, id: string) {
+  const wt = p.worktree(id);
+  return spawnSync(
+    process.execPath,
+    [path.join(SCRIPTS, 'gates.mjs'), '--quick', '--evidence', '--cwd', wt, '--track', id, '--timeout-sec', '2'],
+    { cwd: wt, env: p.env, encoding: 'utf8', timeout: 60_000 },
+  );
+}
+
+const rows = (p: ReturnType<typeof project>) =>
+  fs
+    .readFileSync(p.env.QUEUE_TIME_LOG as string, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => JSON.parse(l) as Record<string, unknown>);
+
+const health = (p: ReturnType<typeof project>) =>
+  JSON.parse(fs.readFileSync(path.join(p.folder, 'base-health.json'), 'utf8')) as { current: Record<string, unknown> };
+
+const tasks = (p: ReturnType<typeof project>) =>
+  JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8')).tasks as { id: string; status: string }[];
+
+describe('JAM-1: a gate run stopped only by its time budget is unverified', () => {
+  it('timed-out evidence is no stop: merge runs the gates, a second time-out merges unverified, the base is unverified, nothing asks', () => {
+    const g = gate();
+    const p = project({ gates: [g.command], config: CONFIG });
+    p.cloudDelivers('A');
+    expect(p.run('cloud', 'collect').out).toMatch(/Gates GREEN/);
+    // The newest evidence on the tip: stopped by the budget, no failed test (red on main before JAM-1: STOP same-tip).
+    g.set('sleep');
+    const own = gatesOnTrack(p, 'A');
+    expect(own.status).not.toBe(0);
+
+    const m = p.merge('A');
+    expect(m.out).not.toMatch(/STOP:/);
+    expect(m.out).toMatch(/stopped by the time budget .* so merge runs them once now/);
+    expect(m.out).toMatch(
+      /UNVERIFIED: A merged at [0-9a-f]{12}; the quick gate stopped at the time budget \(2 s\) with no failed test\. The next full run or CI decides\./,
+    );
+    expect(m.out).toMatch(/BASE UNVERIFIED: main at [0-9a-f]{12}/);
+    expect(m.code, m.out).toBe(0);
+    expect(m.ms, 'three runs of a 2 s budget, not a hang').toBeLessThan(90_000);
+    expect(p.taskOf('A')?.status).toBe('done');
+    // One merged-unverified row (track, tip, budget); no override row and no base fix task.
+    const unverifiedRows = rows(p).filter((r) => r.event === 'merged-unverified');
+    expect(unverifiedRows).toHaveLength(1);
+    expect(unverifiedRows[0]).toMatchObject({ track: 'A' });
+    expect(String(unverifiedRows[0].remark)).toMatch(/^tip [0-9a-f]{12}, merge [0-9a-f]{12}, budget 2 s$/);
+    expect(rows(p).some((r) => /overridden/.test(String(r.event)))).toBe(false);
+    expect(tasks(p).some((t) => /BASE/.test(t.id))).toBe(false);
+    const h = health(p);
+    expect(h.current).toMatchObject({ status: 'unverified', timed_out: true });
+    expect(h.current.tip).toBe(p.g(['rev-parse', 'main']));
+    // show names it, and the next merge is not refused or rechecked on that tip.
+    expect(p.run('show').out).toMatch(/BASE main: unverified at [0-9a-f]{12} \(time budget\)/);
+  }, 180_000);
+
+  it('a real failure in the same run stays red: a failed test before the budget stops the merge as before', () => {
+    const g = gate();
+    const p = project({ gates: [g.command], config: CONFIG });
+    p.cloudDelivers('A');
+    expect(p.run('cloud', 'collect').out).toMatch(/Gates GREEN/);
+    g.set('fail-then-sleep', 'green');
+    expect(gatesOnTrack(p, 'A').status).not.toBe(0);
+
+    const m = p.merge('A');
+    expect(m.code).not.toBe(0);
+    expect(m.out).toMatch(/a failed test showed before the budget stopped the run/);
+    expect(m.out).toMatch(/STOP: A is not merged\. The quick gates were red on this exact commit/);
+    expect(m.out).not.toMatch(/UNVERIFIED/);
+    expect(p.taskOf('A')?.status).toBe('review');
+    expect(rows(p).some((r) => r.event === 'merged-unverified')).toBe(false);
+  }, 180_000);
+
+  it('M1: unverified is no lasting way past the gate: a stop on the previous tip and again on the new one is red', () => {
+    const g = gate();
+    const p = project({ gates: [g.command], config: CONFIG });
+    p.cloudDelivers('A');
+    expect(p.run('cloud', 'collect').out).toMatch(/Gates GREEN/);
+    g.set('sleep', 'green');
+    // The previous tip stopped at the budget (ravenseat's own run, trusted evidence for track A).
+    expect(gatesOnTrack(p, 'A').status).not.toBe(0);
+    // A fix round adds a commit: a new tip with no evidence, so merge runs the gates, and they stop again.
+    const wt = p.worktree('A');
+    p.g(['commit', '-q', '--allow-empty', '-m', 'fix round'], wt);
+
+    const m = p.merge('A');
+    expect(m.out).toMatch(/stopped at the time budget on `.*` again \(the previous tip [0-9a-f]{12} stopped on it too\): red, not unverified/);
+    expect(m.out).toMatch(/STOP: A is not merged\. The quick gates were red on this exact commit/);
+    expect(m.out).not.toMatch(/UNVERIFIED: A merged/);
+    expect(m.code).not.toBe(0);
+    expect(p.taskOf('A')?.status).toBe('review');
+    expect(rows(p).some((r) => r.event === 'merged-unverified')).toBe(false);
+  }, 180_000);
+
+  it('M1: a base left unverified by one merge is red when the next merge stops at the budget on the same command', () => {
+    const g = gate();
+    const p = project({ gates: [g.command], config: CONFIG });
+    p.cloudDelivers('A');
+    p.cloudDelivers('B');
+    expect(p.run('cloud', 'collect').out).toMatch(/Gates GREEN/);
+    g.set('sleep');
+    // A as in the first test: its newest evidence stopped at the budget, so it merges unverified and the base too.
+    expect(gatesOnTrack(p, 'A').status).not.toBe(0);
+    const a = p.merge('A');
+    expect(a.out).toMatch(/BASE UNVERIFIED: main at [0-9a-f]{12}/);
+    expect(health(p).current).toMatchObject({ status: 'unverified', unverified_by: 'A' });
+
+    // B: its own gates were green at collect; after its merge the base stops at the budget again on the same command.
+    const b = p.merge('B');
+    expect(b.out).toMatch(/twice in a row.*: red, not unverified/);
+    expect(b.out).not.toMatch(/BASE UNVERIFIED/);
+    expect(health(p).current).toMatchObject({ status: 'red' });
+    expect(tasks(p).some((t) => /BASE/.test(t.id))).toBe(true);
+  }, 240_000);
+});

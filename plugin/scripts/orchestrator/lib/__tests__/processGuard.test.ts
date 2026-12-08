@@ -43,6 +43,13 @@ const PG = require('../processGuard.js') as {
   pulseItems: (s: Sweep, x?: { platform?: string }) => string[];
 };
 const TR_PATH = path.join(__dirname, '..', 'treeRun.js');
+// Hermetic (HE-1, PL-FINDING-2): a child this test starts never inherits the parent's GIT_*, HOME or RAVENSEAT_*. A gate
+// run sets RAVENSEAT_TRACK (and may set the guard meta) for its children, so the test's own tag must win.
+const hermeticEnv = (): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const k of Object.keys(env)) if (/^(GIT_|RAVENSEAT_)/i.test(k) || k.toUpperCase() === 'HOME') delete env[k];
+  return env;
+};
 
 const temps: string[] = [];
 const tempDir = () => {
@@ -243,7 +250,7 @@ describe('the hook-ins (doctor, pulse, Checks)', () => {
     cardLine: (key: string, f: object) => string | null;
   };
   // A pid that is surely gone: a process this test started and that has ended.
-  const deadPid = () => spawnSync(process.execPath, ['-e', '0']).pid as number;
+  const deadPid = () => spawnSync(process.execPath, ['-e', '0'], { env: hermeticEnv() }).pid as number;
   const setUp = () => {
     const folder = tempDir();
     const dir = path.join(folder, 'processes');
@@ -300,13 +307,9 @@ describe('a real guard run', () => {
       `const fs=require('fs');const os=require('os');` +
       `const files=fs.readdirSync(${JSON.stringify(dir)});` +
       `console.log(JSON.stringify({prio:os.getPriority(),track:process.env.RAVENSEAT_TRACK??null,meta:process.env.RAVENSEAT_GUARD_META??null,files}))`;
-    // Hermetic: a gate run sets RAVENSEAT_TRACK (and may set the meta) for its children; drop both so the test's own tag wins.
-    const baseEnv: NodeJS.ProcessEnv = { ...process.env };
-    delete baseEnv.RAVENSEAT_TRACK;
-    delete baseEnv.RAVENSEAT_GUARD_META;
     const r = spawnSync(process.execPath, [TR_PATH, 'guard', String(process.pid), 'exec', process.execPath, '-e', script], {
       encoding: 'utf8',
-      env: PG.withMeta(baseEnv, meta),
+      env: PG.withMeta(hermeticEnv(), meta),
       timeout: 30_000,
     });
     expect(r.status).toBe(0);
@@ -322,6 +325,7 @@ describe('a real guard run', () => {
     const TR = require('../treeRun.js') as { killTree: (pid: number) => void; alive: (pid: number) => boolean };
     const g = spawn(process.execPath, [TR_PATH, 'guard', String(process.pid), 'exec', process.execPath, '-e', 'setTimeout(()=>{},60000)'], {
       stdio: 'ignore',
+      env: hermeticEnv(),
       detached: true,
       windowsHide: true,
     });
@@ -338,7 +342,7 @@ describe('a real guard run', () => {
   it('without meta registers nothing and leaves the priority alone', () => {
     const r = spawnSync(process.execPath, [TR_PATH, 'guard', String(process.pid), 'exec', process.execPath, '-e', 'console.log(require("os").getPriority())'], {
       encoding: 'utf8',
-      env: PG.childEnv({ ...process.env }),
+      env: PG.childEnv(hermeticEnv()),
       timeout: 30_000,
     });
     expect(r.status).toBe(0);

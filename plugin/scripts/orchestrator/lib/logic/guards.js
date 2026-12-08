@@ -11,7 +11,7 @@
 // =============================================================
 
 const { cfg, DEFAULT_LIMITS, NIGHT_TZ, ACTIVE, hasMigr, isExternalRow } = require('./base.js');
-const { counterAsAgent } = require('./projects.js');
+const { counterAsAgent, reviewHolder, hasLabel } = require('./projects.js');
 const { orchestratorStatus } = require('./commits.js');
 /** Load-aware slots (pure rule + measurement; no dependency back on this file). */
 const LS = require('../loadSlots.js');
@@ -20,9 +20,28 @@ const UL = require('../usageLimit.js');
 const { dataFolder } = require('../queueConfig.js');
 
 /**
- * The slots in use now, with the same rules as selectNext: agents (running and review without picked_by) toward maxConcurrent and
- * maxDPlus; all that own something (active ones, not records outside the queue) toward maxDb and maxPerDomain.
- * @returns {{ limits: object, agents: number, available: number, dPlus: number, db: number, perDomain: Map<string, number> }}
+ * The review WIP limit in effect (JAM-3): `limits.maxReview` when the queue sets it ("off" is stored as null: no limit),
+ * otherwise maxConcurrent. Set with `ravenseat limit maxReview <n>`.
+ * WHY (owner 07.12, "one stopped task must not stop the rest"): a delivery no longer holds a run slot, so something else
+ * must keep deliveries from piling up faster than they are received and merged. Kanban practice: a WIP limit per column,
+ * so a full review column stops new starts on purpose and says so, instead of hiding inside the run slots.
+ * @returns {number|null} null = no limit
+ */
+function maxReviewFor(g) {
+  if (g && Object.hasOwn(g, 'maxReview')) {
+    const v = g.maxReview;
+    return v == null || !Number.isFinite(Number(v)) ? null : Number(v);
+  }
+  return Number(g?.maxConcurrent ?? DEFAULT_LIMITS.maxConcurrent);
+}
+
+/**
+ * The slots in use now, with the same rules as selectNext: agents (running with no delivery seen, without picked_by;
+ * counterAsAgent) toward maxConcurrent and maxDPlus; all that own something (active ones, not records outside the queue)
+ * toward maxDb and maxPerDomain; review and delivered ones (reviewHolder) toward maxReview. `reviewLine` is the one line
+ * fill and next print when the review column is full, otherwise null.
+ * @returns {{ limits: object, agents: number, available: number, dPlus: number, db: number, perDomain: Map<string, number>,
+ *   review: number, maxReview: number|null, reviewIds: string[], reviewFull: boolean, reviewLine: string|null }}
  */
 function spaceUse(queue) {
   const tasks = queue.tasks ?? [];
@@ -32,6 +51,9 @@ function spaceUse(queue) {
   const agents = tasks.filter(counterAsAgent);
   const perDomain = new Map();
   for (const a of owners) perDomain.set(a.domain, (perDomain.get(a.domain) ?? 0) + 1);
+  const inReview = tasks.filter(reviewHolder).map((o) => o.id);
+  const maxReview = maxReviewFor(g);
+  const reviewFull = maxReview != null && inReview.length >= maxReview;
   return {
     limits: g,
     agents: agents.length,
@@ -39,7 +61,29 @@ function spaceUse(queue) {
     dPlus: agents.filter((o) => o.class === 'D+').length,
     db: owners.filter(hasMigr).length,
     perDomain,
+    review: inReview.length,
+    maxReview,
+    reviewIds: inReview,
+    reviewFull,
+    reviewLine: reviewFull
+      ? `REVIEW FULL (${inReview.length} of ${maxReview}): receive or merge first: ${inReview.join(', ') || '-'}`
+      : null,
   };
+}
+
+/**
+ * Does the task go ahead of the run slots, the load ramp and the review WIP limit? A fix task for a red base (added by
+ * the base gate or the CI watch) or a task with the label `unblock` (JAM-3: GT-1, the owner's fix for the gate budget,
+ * waited all night behind slots held by stopped work). The hard stops (startGuard: the machine is full below
+ * minFreeMemoryPct, budget, night, wind-down, drain) still apply.
+ */
+function unblocks(o) {
+  return o?.added_by === 'base gate' || o?.added_by === 'ci watch' || hasLabel(o, 'unblock');
+}
+
+/** A fix task (`fixes` names the task it fixes): it still starts when the review column is full, since it empties it. */
+function isFixTask(o) {
+  return Array.isArray(o?.fixes) && o.fixes.length > 0;
 }
 
 // ---- Budget guard -----------------------------------------------------------------------------------------
@@ -203,10 +247,17 @@ function drainGuard(queue, cli = 'ravenseat') {
  * @param {object|null} [given] the record; read from the data folder when left out
  */
 function usageLimitGuard(now = Date.now(), given) {
-  if (given !== undefined) return UL.guard(given, now);
+  // usageLimit.scope (UL-2): "queue" pauses on any saved limit, "account" only on the queue-wide one (UL.effective).
+  let scope = 'queue';
+  try {
+    scope = UL.scopeOf(cfg());
+  } catch {
+    scope = 'queue'; // no config: the default
+  }
+  if (given !== undefined) return UL.guard(UL.effective(given, scope, now), now);
   try {
     if (cfg().usageLimit?.pause === false) return null;
-    return UL.guard(UL.read(dataFolder()), now);
+    return UL.guard(UL.effective(UL.read(dataFolder()), scope, now), now);
   } catch {
     return null; // no config: off
   }
@@ -448,6 +499,9 @@ const LIMIT_NAME = [
  */
 const LIMIT_EXTRA = ['parallelThreshold', 'minFreeMemoryPct', 'allSlotsFreeMemoryPct', 'silentMin', 'noAgentMin', 'spinMin'];
 
+/** The review WIP limit's name (JAM-3, `ravenseat limit maxReview <n>`); parsed by parseLimit, read by maxReviewFor. */
+const LIMIT_REVIEW = 'maxReview';
+
 /** A limit value as text: null = "off", true/false = "on"/"off". */
 function limitText(name, v) {
   if (v == null) return 'off';
@@ -464,8 +518,16 @@ function limitText(name, v) {
  * @returns {{ val: number|boolean|string|null } | { error: string }}
  */
 function parseLimit(name, raw, current) {
+  // The review WIP limit (JAM-3): an integer ≥ 0, or "off" (stored as null: no limit). Not set: maxConcurrent
+  // (maxReviewFor). Kept out of LIMIT_EXTRA until the settings registry has its row (a follow-up task).
+  if (name === LIMIT_REVIEW) {
+    const s = String(raw ?? '').trim();
+    if (['off', 'none', 'null'].includes(s.toLowerCase())) return { val: null };
+    if (!/^\d+$/.test(s)) return { error: `${name} must be an integer ≥ 0 or "off"` };
+    return { val: Number(s) };
+  }
   if (!LIMIT_NAME.includes(name) && !LIMIT_EXTRA.includes(name))
-    return { error: `unknown limit ${name} (${[...LIMIT_NAME, ...LIMIT_EXTRA].join(', ')})` };
+    return { error: `unknown limit ${name} (${[...LIMIT_NAME, ...LIMIT_EXTRA, LIMIT_REVIEW].join(', ')})` };
   // Interpreted in queueDiagnose (loaded here, not at the top, because queueDiagnose itself uses this file).
   if (name === 'parallelThreshold') return require('../queueDiagnose.js').parseThreshold(raw);
   const s = String(raw ?? '').trim();
@@ -513,6 +575,10 @@ module.exports = {
   drainLine,
   drainGuard,
   spaceUse,
+  maxReviewFor,
+  unblocks,
+  isFixTask,
+  LIMIT_REVIEW,
   budgetGuard,
   parseNightWindow,
   inNightWindow,

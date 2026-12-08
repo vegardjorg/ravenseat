@@ -452,7 +452,7 @@ function turnsAndToolsFor({ rows, from, to }) {
   return TT.turnsAndTools({
     transcripts: transcripts(),
     roots: projectRoots(),
-    neutral: [os.tmpdir(), path.join(os.homedir(), '.claude')],
+    neutral: [os.tmpdir(), ...require('./lib/clients/claude/folder.js').claudeDirs()],
     thresholdK: contextThresholdK(),
     from,
     to,

@@ -13,15 +13,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { BASE, CONFIG, FOLDER, L, MAIN_TREE, REMOTE, require, TIME_LOG, gitRead } from './context.mjs';
+import { BASE, CONFIG, FOLDER, L, MAIN_TREE, REMOTE, require, TIME_LOG, TK, gitRead } from './context.mjs';
 
 const ER = require('./lib/eventRows.js');
 const TL = require('./lib/timeLogRows.js');
+const LH = require('./lib/limitHint.js');
 
 /** Appends one or more rows. Never throws. */
 export function logEvent(rows) {
   try {
-    return TL.appendRows(TIME_LOG, rows);
+    const ok = TL.appendRows(TIME_LOG, rows);
+    if (CONFIG.events?.onEventCommand) {
+      require('./lib/eventStream.js').dispatchEvents(rows, CONFIG, { root: MAIN_TREE });
+    }
+    return ok;
   } catch {
     return false; // error-ignored: measurement only
   }
@@ -37,9 +42,49 @@ export function logLoad({ command, queue, load }) {
     const running = (queue?.tasks ?? []).filter((o) => o.status === 'running').length;
     const slots = L.loadSlotsFor(queue, load);
     const guard = load ? L.loadGuard(queue, load) : null;
-    logEvent(ER.loadRow({ command, load, slots, guard, running, override: !load }));
+    const row = ER.loadRow({ command, load, slots, guard, running, override: !load });
+    // LG-1: every slot taken (maxConcurrent) while a ready task waits, for the over-time hint (lib/limitHint.js).
+    if (slotsFullNow(queue)) row.full = true;
+    logEvent(row);
   } catch {
     // error-ignored: measurement only
+  }
+}
+
+/** Is every slot taken (maxConcurrent) while a ready task waits? false on any error. */
+function slotsFullNow(queue) {
+  try {
+    return LH.slotsFull(L.spaceUse(queue), queue, (o) => L.blockers(o, queue.tasks, queue.resolved));
+  } catch {
+    return false; // error-ignored: measurement only
+  }
+}
+
+/**
+ * LG-1: the how-to-change lines for one fill or pulse round (lib/limitHint.js), after the round's own LOAD line
+ * (`printed`, which already carries the memory commands when the memory limit cut slots): the maxConcurrent line when
+ * every slot is taken while a ready task waits, and the over-time hint when a ceiling held work back in K of the last
+ * N rounds (the time log of the last window). Each ceiling's commands once per round. Never throws.
+ * @param {{ queue: object, printed?: string|null, now?: number }} x
+ * @returns {string[]}
+ */
+export function roundHintLines({ queue, printed = null, now = Date.now() }) {
+  try {
+    const out = [];
+    const done = [];
+    if (LH.hasChangeLines(printed)) done.push('memory');
+    if (slotsFullNow(queue)) {
+      out.push(...LH.fullLines(L.spaceUse(queue).limits.maxConcurrent));
+      done.push('maxConcurrent');
+    }
+    const from = now - LH.DEFAULTS.windowMin * 60_000;
+    const rows = TK.readRows(require('./lib/timeLogArchive.js').readText(TIME_LOG, { from }));
+    const queueOwn = L.allSlotsFreeMemoryFor(queue) !== undefined;
+    const hint = LH.overTimeHint(rows, { now, printed: done, queueOwn });
+    if (hint) out.push(...hint.lines);
+    return out;
+  } catch {
+    return []; // never let the hint stop a command
   }
 }
 
@@ -128,6 +173,14 @@ export function detectPushes({ now = Date.now() } = {}) {
       });
     });
     logEvent(rows);
+    // SEAM-4: postPush runs asynchronously with a bounded timeout so detectPushes / fill never stall.
+    const MH = require('./lib/mergeHooks.js');
+    if (MH.hasHook(CONFIG, 'postPush')) {
+      for (const row of rows) {
+        const payload = MH.buildHookPayload({ step: 'postPush', baseBranch: BASE, from: row.from, tip: row.tip, root: MAIN_TREE });
+        MH.runPostPushAsync(payload, CONFIG, { root: MAIN_TREE });
+      }
+    }
     return rows.length;
   } catch {
     return 0; // error-ignored: measurement only

@@ -3,7 +3,7 @@
 //
 // Locks: a calm machine changes nothing (the vitest config's half the cores and 60 s stand); high CPU load or low free
 // memory gives a quarter of the cores (at least 1) and 120 s test and hook timeouts; an unknown measurement never
-// adapts; the setting testChanged.adaptLoad (default on) and RAVENSEAT_TEST_LOAD=off turn it off; the vitest flags and
+// adapts; the setting testChanged.adaptLoad (default off since TSP-4; true turns it on) and RAVENSEAT_TEST_LOAD=off turn it off; the vitest flags and
 // the one line say what changed and why.
 // =============================================================
 import fs from 'node:fs';
@@ -12,7 +12,7 @@ import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { BUSY_CPU_PCT, LOW_FREE_PCT, adaptOn, loadLine, loadPlan, vitestLoadArgs } from '../test-load.mjs';
+import { BUSY_CPU_PCT, LOW_FREE_PCT, adaptOn, fixedArgs, fixedLine, loadLine, loadPlan, vitestLoadArgs } from '../test-load.mjs';
 
 const roots = [];
 afterAll(() => {
@@ -67,13 +67,29 @@ describe('the flags and the line', () => {
 });
 
 describe('the setting testChanged.adaptLoad', () => {
-  it('is on by default and without a config', () => {
-    expect(adaptOn(rootWith(null), {})).toBe(true);
-    expect(adaptOn(rootWith({}), {})).toBe(true);
+  it('is off by default and without a config (TSP-4: no throttling the owner did not turn on)', () => {
+    expect(adaptOn(rootWith(null), {})).toBe(false);
+    expect(adaptOn(rootWith({}), {})).toBe(false);
+    expect(adaptOn(rootWith({ testChanged: { adaptLoad: false } }), {})).toBe(false);
   });
 
-  it('false in the config or RAVENSEAT_TEST_LOAD=off turns it off', () => {
-    expect(adaptOn(rootWith({ testChanged: { adaptLoad: false } }), {})).toBe(false);
-    expect(adaptOn(rootWith({}), { RAVENSEAT_TEST_LOAD: 'off' })).toBe(false);
+  it('true in the config turns it on; RAVENSEAT_TEST_LOAD=off still turns it off for one run', () => {
+    expect(adaptOn(rootWith({ testChanged: { adaptLoad: true } }), {})).toBe(true);
+    expect(adaptOn(rootWith({ testChanged: { adaptLoad: true } }), { RAVENSEAT_TEST_LOAD: 'off' })).toBe(false);
+  });
+});
+
+describe('fixed workers and timeouts (testChanged.workers, testChanged.testTimeoutSec; TSP-4)', () => {
+  it('nothing set, or values that are not positive numbers: null (the vitest config stands)', () => {
+    expect(fixedArgs(rootWith(null))).toBe(null);
+    expect(fixedArgs(rootWith({ testChanged: { workers: 0, testTimeoutSec: -1 } }))).toBe(null);
+    expect(fixedArgs(rootWith({ testChanged: { workers: 2.5 } }))).toBe(null);
+  });
+
+  it('gives the vitest flags and one line that names the settings', () => {
+    const f = fixedArgs(rootWith({ testChanged: { workers: 3, testTimeoutSec: 90 } }));
+    expect(f.args).toEqual(['--maxWorkers=3', '--testTimeout=90000', '--hookTimeout=90000']);
+    expect(fixedLine(f)).toBe('test:changed: 3 vitest workers (testChanged.workers) and 90 s timeouts (testChanged.testTimeoutSec), fixed in queue.config.json.');
+    expect(fixedArgs(rootWith({ testChanged: { workers: 4 } })).args).toEqual(['--maxWorkers=4']);
   });
 });

@@ -381,7 +381,9 @@ const STANDARD = Object.freeze({
   ownership: { sharedPatchCollides: true, foreignStop: 'stop' },
   // Merge on a PARTIAL delivery (cli/merge/mergeChecks.mjs): partialStop true = stop until a finished receive or
   // --allow-partial; false = merge with a WARNING, the task stays in review. Turning it off is a weakened guard.
-  merge: { partialStop: true },
+  // merge.hooks (SEAM-4, lib/mergeHooks.js): optional argv-only commands at named merge steps (preGate, postGate,
+  // postPush) with bounded timeoutSec (1..300, default 60). Exit 0 pass, 2 hold (opens owner question), other fail.
+  merge: { partialStop: true, hooks: { preGate: null, postGate: null, postPush: null, timeoutSec: 60 } },
   // The merge guard's protected path stop (lib/mergeGuard.js assessGuard): mode "stop" = exit 4 until --allow-guard;
   // "warn" = a WARNING block and the merge goes on. The floor (CORE_PROTECTED) and migrations stop in both. A weakened guard.
   mergeGuard: { mode: 'stop' },
@@ -745,8 +747,10 @@ const STANDARD = Object.freeze({
   // fails a run. false = no rows.
   testRuns: { log: true },
   // Load-adaptive test:changed (scripts/test-load.mjs, roadmap 0s V9): with CPU at least 70 % or free memory under 20 %
-  // vitest gets a quarter of the cores and 120 s timeouts. false = the vitest config's values always.
-  testChanged: { adaptLoad: true },
+  // vitest gets a quarter of the cores and 120 s timeouts. Off by default (TSP-4: no throttling the owner did not turn
+  // on). workers and testTimeoutSec: fixed vitest --maxWorkers and test/hook timeouts for every test:changed run
+  // (null = the vitest config's values).
+  testChanged: { adaptLoad: false, workers: null, testTimeoutSec: null },
   // The reuse and scope facts at receive (lib/scopeNotes.js, bolk B1 of the scope drift plan): one NOTE line each and a
   // "Reuse and scope" section in 00-package.md, never a stop, no tokens. reuse: a name the diff defines (JS/TS) that the
   // base already defines in another file (git grep -w on the merge base). newFolders: an added file in a folder at depth
@@ -878,7 +882,7 @@ const STANDARD = Object.freeze({
     idleFloorFreeMemoryPct: 5,
     adaptive: true,
     minSlots: 1,
-    allSlotsFreeMemoryPct: process.platform === 'darwin' ? null : 40,
+    allSlotsFreeMemoryPct: process.platform === 'darwin' ? null : 15, // LG-1 (07.12): 40 was too strict on a normal dev machine; keep above minFreeMemoryPct
     allSlotsCpuPct: null,
     minSlotsCpuPct: null,
     // labelOutside (FL-10): the LOAD line and the load guard say whose load it is, the queue's tracks or other
@@ -899,7 +903,7 @@ const STANDARD = Object.freeze({
   // minutes counts as base, so no run is starved.
   // staleMin: a holder touches its slot every 30 s; a slot whose heartbeat stopped this many minutes ago is taken over
   // (0 = no heartbeat, the old 3 h rule). A 6 h ceiling always holds (roadmap 0s V11).
-  gateQueue: { enabled: true, slots: 1, heavyAfterSec: 120, agingMin: 10, staleMin: 5 },
+  gateQueue: { enabled: true, slots: 1, heavyAfterSec: 120, agingMin: 10, staleMin: 5, maxWaitMin: 30, stuckMin: 20 },
   // A temp folder of its own for each gate run, removed afterwards (lib/gateTemp.js): what a project's tests leave goes with
   // it. enabled false gives the gate commands the normal temp folder.
   gateTemp: { enabled: true },
@@ -914,10 +918,20 @@ const STANDARD = Object.freeze({
   processGuard: { register: true, sweep: true, autoKill: false, lowerPriority: false, heavyQueue: 'warn' },
   // overtimeFactor: a running track over this many times its estimate gets a doctor WARN and a Checks card, never a
   // stop (roadmap 0s V4, 2 by owner decision 16.11). 0 = off.
-  tracks: { overtimeFactor: 2 },
+  // tracks.launch* (SEAM-5, lib/trackLauncher.js): optional argv-only external launcher (local or cloud mode),
+  // timeoutSec (1..300), opt-in launchEnvPass, allowed launchRoles (['track'] default) and launchPrepareWorktree.
+  tracks: {
+    overtimeFactor: 2,
+    launch: null,
+    launchTimeoutSec: 60,
+    launchEnvPass: [],
+    launchRoles: ['track'],
+    launchPrepareWorktree: true,
+  },
   // The pause at the subscription's usage limit (lib/usageLimit.js): the StopFailure hook saves the reset time, and no new
-  // tracks or fix rounds start until then (exit 12). pause false turns it off.
-  usageLimit: { pause: true },
+  // tracks or fix rounds start until then (exit 12). pause false turns it off. scope "account" (UL-2): a limit of a
+  // launched track's named account pauses only that account (the launcher gets paused_accounts), not the queue.
+  usageLimit: { pause: true, scope: 'queue' },
   // The client format canary (lib/clientCanary.js, roadmap 0w W4). canary: doctor reads the tail of the project's newest
   // transcript and names a Claude Code version newer than the fixtures and rows read differently (one row, never FAIL),
   // and the Checks tab gets one medium card while such rows are seen. It shows, it never stops. Off hides both.
@@ -983,15 +997,23 @@ const STANDARD = Object.freeze({
   // offerOnLeave: the orchestrator offers cloud-go once when the owner says they are leaving; false keeps it silent.
   // collect: what happens when a session has finished: off (you run the steps), ask (the orchestrator asks, then runs cloud collect),
   // auto (it runs cloud collect without asking; the local gates are heavy, so that is your choice). Merge follows the usual rules either way.
+  // send: "off" (default; every cloud send is explicit) or "auto" (`ravenseat fill` dispatches suitable tasks matching
+  // sendClasses to the cloud routine automatically when start is "routine", fireUrl + token are set and base is pushed;
+  // weakened guard, requires --i-understand --by owner). sendClasses: subset of K and U eligible for auto-send.
   // deleteBranch: remove the session's branch from the remote after the merge. bundleMax: tasks in one session.
-  cloud: { maxSessions: 3, start: 'terminal', fireUrl: null, offerOnLeave: true, collect: 'ask', deleteBranch: true, bundleMax: 4 },
+  cloud: { maxSessions: 3, start: 'terminal', fireUrl: null, offerOnLeave: true, collect: 'ask', send: 'off', sendClasses: ['K', 'U'], deleteBranch: true, bundleMax: 4 },
   // Weekly quota (queue.mjs capacity): when it resets, and the subscription name in the text (null = "weeklyQuota").
   capacity: {
     resetDay: null, // 0-6 (0 = Sunday)
     resetClock: null, // "HH:MM"
     timeZone: null, // IANA, e.g. "Europe/Berlin"
     planName: null,
+    providerCommand: null,
+    providerTimeoutSec: 10,
+    acknowledgeMultiAccountTerms: false,
   },
+  // Non-blocking external event stream sink (SEAM-5, lib/eventStream.js, plugin/docs/events.md): argv-only, off by default.
+  events: { onEventCommand: null, filter: [], timeoutSec: 5 },
   // Queue board (queue-board.mjs).
   // Context guard (hook-context.mjs, lib/contextGuard.js). blockOtherChats: stop the message at 400k (CONTEXT_STOP) in
   // chats that are NOT the orchestrator. Default false: those chats only get the notice from 250k. The orchestrator's

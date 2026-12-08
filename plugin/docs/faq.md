@@ -137,6 +137,25 @@ and the PowerShell tool, through the hooks as Claude Code runs them.
 [`queueProposals`](../scripts/orchestrator/lib/__tests__/queueProposals.test.ts),
 [`queueBaseGate`](../scripts/orchestrator/__tests__/queueBaseGate.test.ts).
 
+### Why do I get permission prompts?
+
+Claude Code asks before a shell call unless every part of it matches an allow rule. Most prompts came from the shape
+of the call, not from what it did: a `cd` in front, `&&` chains, heredocs, `node -e`. The orchestrator now keeps to one
+command per call and uses the Read, Write and Edit tools for files ("Shell shape" in the
+[orchestration guide](orchestration.md)), which needs no new rights. Two more steps are your choice, never Ravenseat's:
+
+- **Auto mode** is Claude Code's own mode, and it is the owner's choice to turn it on. A classifier then decides most
+  calls, but ask rules still ask there, and Ravenseat's guards still ask (a push, an override, a call they cannot read).
+  An owner who wants the classifier to see every shell call can set `autoMode.classifyAllShell` in the user settings;
+  Ravenseat never sets it.
+- **`/fewer-permission-prompts`** is Claude Code's command for your project's own commands (build tools, linters). It
+  writes the shared `.claude/settings.json`, so review what it added before you commit, and `ravenseat doctor` flags a
+  rule there that is broader than it should be.
+
+**Verified by:** [`shellShapeRules`](../scripts/orchestrator/lib/__tests__/shellShapeRules.test.ts),
+[`broadPermissions`](../scripts/orchestrator/lib/__tests__/broadPermissions.test.ts),
+[`pushGuard`](../scripts/orchestrator/lib/__tests__/pushGuard.test.ts).
+
 ### Can .mcp.json leak a key?
 
 It can. `.mcp.json` is meant to be shared, so it is usually in git, and a token pasted into a server's `env`,

@@ -36,7 +36,7 @@ const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typ
 const ON_MAC = process.platform === 'darwin';
 const NOT_MAC_DEFAULT: Record<string, unknown> = {
   'loadGuard.minFreeMemoryPct': 10,
-  'loadGuard.allSlotsFreeMemoryPct': 40,
+  'loadGuard.allSlotsFreeMemoryPct': 15,
 };
 
 /** Every setting in the example (the `_` comment keys skipped) as [dotted key, example value, STANDARD value, known]. */

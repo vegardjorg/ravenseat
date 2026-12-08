@@ -124,11 +124,12 @@ async function main() {
   const input = await readIn();
   const agentType = require('./lib/projectRoot.js').bareAgentType(input.agent.type); // "ravenseat:track" (plugin) -> "track"
   if (!agentType || !V.CONTEXT_TYPES.has(agentType) || !input.agent.id) return; // main session: no effect
-  // A successful edit counts toward the loop line (lib/loopHint.js, hook-tool-trouble.mjs): the same failure only
-  // counts again after an edit. One small file per agent; off with loopHint.enabled false.
+  // A successful edit counts toward the loop line (lib/loopHint.js) and the tool-trouble card (lib/toolTrouble.js,
+  // GitHub #10: a red-gate fix loop edits between failures). Counted whether or not loopHint is on, since the card
+  // needs it either way. One small file per agent.
   try {
     const LH = require('./lib/loopHint.js');
-    if (LH.isEdit(input.tool.name) && LH.setting(config()).on) LH.noteEdit(input.agent.id);
+    if (LH.isEdit(input.tool.name)) LH.noteEdit(input.agent.id);
   } catch {
     // error-ignored: a lost edit count only delays the loop line
   }

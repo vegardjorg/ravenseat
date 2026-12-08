@@ -386,6 +386,7 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
     migr_tens: Math.max(...parts.map((o) => Number(o.migr_tens ?? 0))),
     depends_on,
     waiting_on: unionField(parts, 'waiting_on'),
+    ...(unionField(parts, 'merge_waiting_on').length ? { merge_waiting_on: unionField(parts, 'merge_waiting_on') } : {}),
     owned_files: ownedFiles,
     owner_db: unionField(parts, 'owner_db'),
     shared_patch: unionField(parts, 'shared_patch'),

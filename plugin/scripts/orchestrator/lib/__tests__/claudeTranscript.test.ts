@@ -62,12 +62,12 @@ describe('lib/clients/claude/transcript.js', () => {
     expect(T.slug('C:\\work\\Æ1')).toBe('C--work--1');
   });
 
-  it('transcriptsDir is QUEUE_TRANSCRIPTS when set (also empty), else <home>/.claude/projects/<slug>', () => {
+  it('transcriptsDir is QUEUE_TRANSCRIPTS when set (also empty), else <the Claude folder>/projects/<slug> (issue #6)', () => {
     expect(T.transcriptsDir('/srv/r', { env: {}, home: '/h' })).toBe(path.join('/h', '.claude', 'projects', '-srv-r'));
     expect(T.transcriptsDir('/srv/r', { env: { QUEUE_TRANSCRIPTS: '/x' }, home: '/h' })).toBe('/x');
     expect(T.transcriptsDir('/srv/r', { env: { QUEUE_TRANSCRIPTS: '' }, home: '/h' })).toBe('');
     expect(T.transcriptsDir('/srv/r', { env: { CLAUDE_CONFIG_DIR: '/cfg' }, home: '/h' })).toBe(
-      path.join('/h', '.claude', 'projects', '-srv-r'),
+      path.join('/cfg', 'projects', '-srv-r'),
     );
   });
 

@@ -75,7 +75,8 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
    `ravenseat project <pid> --title "<clear title>" --prefix <PREFIX>- [--plan docs/<plan>.md] [--area <oid>]`.
 4b. **Cloud or local:** set `requires` (list) when the task needs something a cloud session lacks: `db`, `web`,
    `local-files`, `unit`. Class D/D+ and DB ownership keep a task local anyway.
-5. **Make one JSON file** (e.g. `<dataFolder>/mission/<prefix>-in.json`):
+5. **Make one JSON file** (e.g. `<dataFolder>/mission/<prefix>-in.json`) with Write, as are the missions in step 2
+   (never a heredoc or redirect: "Shell shape" in the queue skill):
    ```json
    { "tasks": [{ "id": "EX-1a", "title": "short title", "domain": "web",
        "project": "example", "feature": "Login page", "labels": ["visual"],

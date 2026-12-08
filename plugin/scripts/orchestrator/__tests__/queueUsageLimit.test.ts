@@ -231,6 +231,41 @@ describe('the hook', () => {
     expect(fs.existsSync(p.file)).toBe(false);
   });
 
+  it('GitHub #5 comment #5: ignores StopFailure from an unrelated session or when no orchestrator is active, and pauses for the bound session', () => {
+    const p = project();
+    const transcript = path.join(p.folder, 'other-profile-session.jsonl');
+    const future = Math.floor(Date.now() / 1000) + 3600;
+    fs.writeFileSync(transcript, tail(limitEntry({ quotaLimits: { status: 'rejected', resetsAt: future, rateLimitType: 'seven_day' }, apiErrorParams: undefined })));
+
+    // 1. No active orchestrator cursor: a standalone claude -p session must not pause the queue.
+    expect(p.hook({ hook_event_name: 'StopFailure', session_id: 'other-2', error: 'rate_limit', transcript_path: transcript }).status).toBe(0);
+    expect(fs.existsSync(p.file)).toBe(false);
+
+    // 2. Active orchestrator cursor bound to orch-1: StopFailure from other-2 is ignored.
+    fs.writeFileSync(
+      path.join(p.folder, 'orchestrator.json'),
+      JSON.stringify({ session: 'orchestrator', session_id: 'orch-1', updated: new Date().toISOString(), event: 'pulse' }),
+    );
+    expect(p.hook({ hook_event_name: 'StopFailure', session_id: 'other-2', error: 'rate_limit', transcript_path: transcript }).status).toBe(0);
+    expect(fs.existsSync(p.file)).toBe(false);
+
+    // 3. Expired cursor: even matching session_id does not pause when the orchestrator session has expired.
+    fs.writeFileSync(
+      path.join(p.folder, 'orchestrator.json'),
+      JSON.stringify({ session: 'orchestrator', session_id: 'orch-1', updated: new Date(Date.now() - 3 * 3_600_000).toISOString(), event: 'pulse' }),
+    );
+    expect(p.hook({ hook_event_name: 'StopFailure', session_id: 'orch-1', error: 'rate_limit', transcript_path: transcript }).status).toBe(0);
+    expect(fs.existsSync(p.file)).toBe(false);
+
+    // 4. Active orchestrator cursor matching session_id: writes usage-limit.json as before.
+    fs.writeFileSync(
+      path.join(p.folder, 'orchestrator.json'),
+      JSON.stringify({ session: 'orchestrator', session_id: 'orch-1', updated: new Date().toISOString(), event: 'pulse' }),
+    );
+    expect(p.hook({ hook_event_name: 'StopFailure', session_id: 'orch-1', error: 'rate_limit', transcript_path: transcript }).status).toBe(0);
+    expect(fs.existsSync(p.file)).toBe(true);
+  });
+
   it('usageLimit.pause false turns it off', () => {
     const p = project({ usageLimit: { pause: false } });
     const transcript = path.join(p.folder, 'session.jsonl');

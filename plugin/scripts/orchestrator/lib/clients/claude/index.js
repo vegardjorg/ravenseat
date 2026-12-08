@@ -53,6 +53,7 @@ function dispatch(d) {
   return {
     subagent_type: require('../../projectRoot.js').agentRef(agent),
     model: own ?? D().modelFor(agent),
+    ...(d.explicit_effort ? { effort: d.explicit_effort } : {}),
     prompt: d.prompt_file,
     message: D().trackMessage(d.track_id, d.prompt_file),
   };
@@ -67,6 +68,8 @@ function fillEntry(d) {
     class: r.class,
     subagent_type: x.subagent_type,
     model: x.model,
+    ...(d.model && d.model !== x.model ? { task_model: d.model } : {}),
+    ...(d.explicit_effort ? { effort: d.explicit_effort } : {}),
     prompt: r.prompt,
     message: x.message,
     branch: r.branch,
@@ -76,22 +79,22 @@ function fillEntry(d) {
   };
 }
 
-/** The agent part of fill's line per track: "subagent_type=ravenseat:track" plus "  model=sonnet" when one is set. */
+/** The agent part of fill's line per track: "subagent_type=ravenseat:track" plus model/effort when explicitly set. */
 function agentLabel(d) {
   const x = dispatch(d);
-  return `subagent_type=${x.subagent_type}${x.model ? `  model=${x.model}` : ''}`;
+  return `subagent_type=${x.subagent_type}${x.model ? `  model=${x.model}` : ''}${x.effort ? `  effort=${x.effort}` : ''}`;
 }
 
 /** The agent line `ravenseat start` prints (the thinking level comes from the agent file the effort picks). */
 function startLine(d) {
   const x = dispatch(d);
-  return `Agent: subagent_type ${x.subagent_type}${x.model ? ` · model=${x.model}` : ''} (thinkingLevel ${d.effort}).`;
+  return `Agent: subagent_type ${x.subagent_type}${x.model ? ` · model=${x.model}` : ''}${x.effort ? ` · effort=${x.effort}` : ''} (thinkingLevel ${d.effort}).`;
 }
 
 /** The agent line `ravenseat resume` prints: the agent and the message for the round prompt. */
 function resumeLine(d) {
   const x = dispatch(d);
-  return `Agent: subagent_type ${x.subagent_type}${x.model ? ` · model=${x.model}` : ''}, message: ${x.message}`;
+  return `Agent: subagent_type ${x.subagent_type}${x.model ? ` · model=${x.model}` : ''}${x.effort ? ` · effort=${x.effort}` : ''}, message: ${x.message}`;
 }
 
 module.exports = {

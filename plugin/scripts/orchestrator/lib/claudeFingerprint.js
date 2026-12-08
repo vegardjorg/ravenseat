@@ -15,7 +15,6 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 
 /** Files, and folders (ending in "/") hashed with everything in them, relative to the Claude folder. */
@@ -36,10 +35,8 @@ const MAX_FILES = 2000;
 /** The fingerprint's version: 2 hashes JSON without timestamp keys and adds `fields` (IN-12 #9). */
 const FP_VERSION = 2;
 
-/** The Claude folder: RAVENSEAT_CLAUDE_DIR (tests), then Claude Code's own CLAUDE_CONFIG_DIR, then ~/.claude. */
-function claudeDir(env = process.env) {
-  return env.RAVENSEAT_CLAUDE_DIR || env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
-}
+/** The Claude folder: RAVENSEAT_CLAUDE_DIR (tests), then Claude Code's own CLAUDE_CONFIG_DIR, then ~/.claude (one place: clients/claude/folder.js). */
+const { claudeDir } = require('./clients/claude/folder.js');
 
 const sha = (data) => crypto.createHash('sha256').update(data).digest('hex');
 

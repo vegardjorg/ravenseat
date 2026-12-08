@@ -84,7 +84,7 @@ describe('approvalWait: the open tool call at the end of a transcript', () => {
       fs.writeFileSync(path.join(dir, 'agent-a2.jsonl'), lines(assistant([toolUse('t1', 'Edit')]), user([toolResult('t1')])));
       fs.writeFileSync(path.join(dir, 'agent-a.b.jsonl'), lines(assistant([toolUse('t1', 'Edit')])));
       fs.writeFileSync(path.join(dir, 'other.jsonl'), lines(assistant([toolUse('t1', 'Edit')])));
-      expect(AW.waitingAgents(dir)).toEqual([{ agent_id: 'a1', tool: 'Edit' }]);
+      expect(AW.waitingAgents(dir)).toEqual([{ agent_id: 'a1', tool: 'Edit', call: 't1', ms: expect.any(Number) }]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

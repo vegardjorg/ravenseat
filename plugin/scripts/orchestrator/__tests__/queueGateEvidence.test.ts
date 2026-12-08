@@ -16,6 +16,7 @@
 // track branch, as queueDoneCheck.test.ts. Never the main repo or the real queue. The gates are tiny `node -e` scripts.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
+import { copyRepo } from './fixtures/gitTemplate';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -51,16 +52,13 @@ function project(config: Record<string, unknown>) {
   fs.mkdirSync(scratch);
   const g = (args: string[], cwd = repo) =>
     execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  g(['init', '-q', '-b', 'develop']);
-  fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
-  g(['add', '--', 'README.md']);
-  g(['commit', '-q', '-m', 'start']);
-  g(['branch', 'queue/A']);
+  copyRepo(repo, {
+    branch: 'develop',
+    files: { 'README.md': 'start\n' },
+    message: 'start',
+    extraBranch: { name: 'queue/A', files: { 'lib/A.ts': 'export const a = 1;\n' }, message: 'feat: A' },
+  });
   g(['worktree', 'add', '-q', worktree, 'queue/A']);
-  fs.mkdirSync(path.join(worktree, 'lib'));
-  fs.writeFileSync(path.join(worktree, 'lib', 'A.ts'), 'export const a = 1;\n');
-  g(['add', '--', 'lib/A.ts'], worktree);
-  g(['commit', '-q', '-m', 'feat: A'], worktree);
   const task: Task = {
     id: 'A',
     title: 'Task A',

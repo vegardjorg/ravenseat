@@ -392,6 +392,7 @@ const BLOCK_CODES = [
   { code: 'merge-conflict', text: 'the merge hit a real conflict' },
   { code: 'merge-guard', text: 'the merge guard stopped it (protected paths)' },
   { code: 'merge-stopped', text: 'the merge step stopped without a conflict (identity guard, validation)' },
+  { code: 'merge-hold', text: 'a merge hook requested a hold (exit 2; resolve the question and continue with merge --resume)' },
   { code: 'gate-red', text: 'the gates or the done command failed' },
   { code: 'context', text: 'the agent ran out of context' },
   { code: 'quota', text: 'the usage quota or budget stopped it' },

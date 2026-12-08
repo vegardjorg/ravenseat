@@ -15,10 +15,11 @@
 // (QUEUE_MERGE_RUNNING) and a fake gh (QUEUE_CI_GH). Never the main repo, the real queue or GitHub.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEnv, runNode } from './helpers/runNode';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 type Queue = Record<string, unknown> & { tasks: Task[]; changelog?: Record<string, unknown>[] };
@@ -104,8 +105,8 @@ function project(config: Record<string, unknown>) {
       '',
     ].join('\n'),
   );
-  const env = {
-    ...process.env,
+  // TSP-1: a clean env (no QUEUE_* or RAVENSEAT_* of a gate run this test may run inside) and a time limit on every spawn.
+  const env = cleanEnv({
     QUEUE_FOLDER: folder,
     QUEUE_CONFIG: configFile,
     QUEUE_ROOT: folder,
@@ -113,12 +114,10 @@ function project(config: Record<string, unknown>) {
     QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
     QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
     QUEUE_MERGE_RUNNING: runner,
-  } as NodeJS.ProcessEnv;
-  delete env.QUEUE_SCRATCHPAD;
-  delete env.QUEUE_SESSION;
+  });
   const run = (...args: string[]) => {
-    const r = spawnSync(process.execPath, [path.join(ORCH, 'queue.mjs'), ...args], { encoding: 'utf8', env, cwd: folder });
-    return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
+    const r = runNode(path.join(ORCH, 'queue.mjs'), args, { env, cwd: folder });
+    return { code: r.code, out: r.timedOut ? r.out : r.stdout, error: r.stderr };
   };
   const queue = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as Queue;
   const setQueue = (q: Queue) => fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify(q));
@@ -449,23 +448,21 @@ describe('gateEvidence.mode external: gates.mjs --full', () => {
         '',
       ].join('\n'),
     );
-    const env = {
-      ...process.env,
+    const env = cleanEnv({
       QUEUE_FOLDER: folder,
       QUEUE_CONFIG: configFile,
       QUEUE_ROOT: repo,
       QUEUE_GIT: repo,
       QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
       QUEUE_CI_GH: gh,
-      QUEUE_GATE_QUEUE: 'off',
-    } as NodeJS.ProcessEnv;
+    });
     const sha = g(['rev-parse', 'HEAD']);
     const setRuns = (runs: unknown[]) => fs.writeFileSync(state, JSON.stringify({ runs }));
     setRuns([]);
     const full = () => {
       fs.rmSync(path.join(repo, 'ran-full.txt'), { force: true });
-      const r = spawnSync(process.execPath, [path.join(ORCH, 'gates.mjs'), '--full'], { encoding: 'utf8', env, cwd: repo });
-      return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`, ranHere: fs.existsSync(path.join(repo, 'ran-full.txt')) };
+      const r = runNode(path.join(ORCH, 'gates.mjs'), ['--full'], { env, cwd: repo });
+      return { code: r.code, out: r.out, ranHere: fs.existsSync(path.join(repo, 'ran-full.txt')) };
     };
     const evidence = () => {
       try {
@@ -523,39 +520,118 @@ describe('gateEvidence.mode external: gates.mjs --full', () => {
 // GN-1 fix round (L1): a gate command that runs gates.mjs again on the SAME store must not wait for the evidence lock its
 // parent holds (the lock has no deadline, so a wait lasts until the parent's time budget). The nested run finds the
 // store as a user's would: the scrubbed gate env drops every QUEUE_* location, so the config and data folder sit in the repo.
+// GQ-1 (incident 07.12): inside a real evidence gate this test's own gates.mjs (in a worktree of Ravenseat's repo) used the
+// REAL project's store and lock (lib/projectRoot.js read the plugin checkout as a vendored install) and waited 47 min for
+// the lock its own grandparent held. Now: the run mark (RAVENSEAT_GATE_PARENT) survives a script that drops every QUEUE_*
+// variable, a nested run on a store an ancestor holds never waits and records nothing (it says so), and the outer run's
+// store stays untouched, so the outer run is green and not tampered.
 describe('the evidence lock and a nested run on the same store', () => {
-  it('the nested gates.mjs skips its parent\'s lock and records its evidence at once', () => {
+  /** A temporary main checkout whose full gate is `full`; the store in data/ of the repo. */
+  function nestedRepo(full: (orchGates: string, folder: string) => string) {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-gn1-nested-'));
     temporary.push(folder);
     const repo = path.join(folder, 'repo');
     fs.mkdirSync(repo);
     const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
     g(['init', '-q', '-b', 'main']);
-    const nested = `node "${path.join(ORCH, 'gates.mjs')}" --quick`;
-    // The outer run drops what the nested one wrote (a store change during its run), so a second command keeps a copy.
-    const seen = path.join(folder, 'seen.json');
-    const keep = `node -e "require('fs').copyFileSync('data/gate-evidence.json', process.argv[1])" "${seen}"`;
     fs.writeFileSync(
       path.join(repo, 'queue.config.json'),
-      JSON.stringify({ baseBranch: 'main', dataFolder: 'data', gates: { quick: ['node -e "0"'], full: [nested, keep], flakyRerun: false } }),
+      JSON.stringify({ baseBranch: 'main', dataFolder: 'data', gates: { quick: ['node -e "0"'], full: [full(path.join(ORCH, 'gates.mjs'), folder)], flakyRerun: false } }),
     );
     fs.writeFileSync(path.join(repo, '.gitignore'), 'data/\n');
     g(['add', '--', 'queue.config.json', '.gitignore']);
     g(['commit', '-q', '-m', 'start']);
     const sha = g(['rev-parse', 'HEAD']);
-    const env: NodeJS.ProcessEnv = {};
-    for (const [k, v] of Object.entries(process.env)) if (!k.toUpperCase().startsWith('QUEUE_')) env[k] = v;
-    env.QUEUE_GATE_QUEUE = 'off';
-    const t0 = Date.now();
-    // The outer run in the main checkout records evidence, so it holds the store's lock while its command runs.
-    const r = spawnSync(process.execPath, [path.join(ORCH, 'gates.mjs'), '--full', '--timeout-sec', '60'], { encoding: 'utf8', env, cwd: repo });
-    const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+    // Hermetic: no queue variable and no run mark (RAVENSEAT_*) of a gate run this test itself may run inside.
+    const env = cleanEnv();
+    const outer = () => {
+      // The outer run in the main checkout records evidence, so it holds the store's lock while its command runs.
+      // TSP-1: the spawn has its own limit (90 s, under the test's 120 s): vitest's limit cannot fire while spawnSync blocks.
+      const r = runNode(path.join(ORCH, 'gates.mjs'), ['--full', '--timeout-sec', '60'], { env, cwd: repo });
+      return { ms: r.ms, code: r.code, out: r.out };
+    };
+    const entries = () => JSON.parse(fs.readFileSync(path.join(repo, 'data', 'gate-evidence.json'), 'utf8')).entries as Record<string, unknown>[];
+    return { folder, repo, sha, outer, entries, nestedOut: () => fs.readFileSync(path.join(folder, 'nested.txt'), 'utf8') };
+  }
+
+  it('the nested gates.mjs skips its parent\'s lock, records nothing and says so; the outer run stays green', () => {
+    const p = nestedRepo((gates, folder) => `node "${gates}" --quick > "${path.join(folder, 'nested.txt')}" 2>&1`);
+    const r = p.outer();
     // Well under the 60 s budget: a nested run waiting for its parent's lock would sit there until the budget kills it.
-    expect(Date.now() - t0, out).toBeLessThan(45_000);
-    expect(out).not.toMatch(/EVIDENCE: another gate run of this project is recording evidence/);
-    const entries = JSON.parse(fs.readFileSync(seen, 'utf8')).entries as Record<string, unknown>[];
-    expect(entries.find((e) => e.kind === 'quick'), out).toMatchObject({ sha, ok: true });
-    // The outer run then reads the nested write as a store change during its run (the tamper check is the whole store):
-    // the point here is only that the nested run did not wait.
+    expect(r.ms, r.out).toBeLessThan(45_000);
+    expect(r.out).not.toMatch(/EVIDENCE: another gate run of this project is recording evidence/);
+    expect(p.nestedOut()).toMatch(/NESTED: this run is inside gate run pid \d+.*records no evidence/);
+    expect(r.code, r.out).toBe(0);
+    expect(p.entries().find((e) => e.kind === 'quick')).toBeUndefined();
+    expect(p.entries().at(-1), r.out).toMatchObject({ sha: p.sha, kind: 'full', ok: true });
   }, 120_000);
+
+  it('also when the gate command drops every QUEUE_* variable before it runs gates.mjs again', () => {
+    const p = nestedRepo((gates, folder) => {
+      const script = path.join(folder, 'strip.js');
+      fs.writeFileSync(
+        script,
+        [
+          "const { spawnSync } = require('child_process');",
+          'const env = {};',
+          "for (const [k, v] of Object.entries(process.env)) if (!k.toUpperCase().startsWith('QUEUE_')) env[k] = v;",
+          "const r = spawnSync(process.execPath, [process.argv[2], '--quick'], { env, encoding: 'utf8' });",
+          "require('fs').writeFileSync(process.argv[3], (r.stdout || '') + (r.stderr || ''));",
+          'process.exit(r.status == null ? 1 : r.status);',
+        ].join('\n'),
+      );
+      return `node "${script}" "${gates}" "${path.join(folder, 'nested.txt')}"`;
+    });
+    const r = p.outer();
+    expect(r.ms, r.out).toBeLessThan(45_000);
+    expect(p.nestedOut()).toMatch(/NESTED: .*records no evidence/);
+    expect(p.nestedOut()).not.toMatch(/EVIDENCE: another gate run/);
+    expect(r.code, r.out).toBe(0);
+    expect(p.entries().at(-1), r.out).toMatchObject({ sha: p.sha, kind: 'full', ok: true });
+  }, 120_000);
+});
+
+// TSP-1 (incident 07.12): the spawn helper every gates.mjs/queue.mjs run above goes through. A child that never ends must not
+// block the vitest worker past its own limit (vitest's limit cannot fire while spawnSync blocks), and a child must not see the
+// calling gate run's QUEUE_* locations or RAVENSEAT_* run state.
+describe('runNode: a time limit and a clean environment for a nested run', () => {
+  it('a child that does not end is stopped at the limit and says so', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-runnode-'));
+    temporary.push(folder);
+    const script = path.join(folder, 'hang.js');
+    // Ends by itself after 20 s, so the test stays bounded even without a limit (then it is red: 20 s, not stopped).
+    fs.writeFileSync(script, "process.stdout.write('started\\n'); setTimeout(() => {}, 20000);\n");
+    const r = runNode(script, [], { timeoutMs: 1500 });
+    expect(r.timedOut, r.out).toBe(true);
+    expect(r.ms, r.out).toBeLessThan(10_000);
+    expect(r.out).toContain('started');
+    expect(r.out).toMatch(/TIMEOUT: hang\.js stopped after \d+ s \(limit 2 s\)/);
+  }, 30_000);
+
+  it('the child sees no QUEUE_* or RAVENSEAT_* of the calling run, QUEUE_GATE_QUEUE=off, and the values the test sets', () => {
+    const from = {
+      PATH: 'x',
+      QUEUE_FOLDER: 'C:/real/queue',
+      queue_root: 'C:/real',
+      RAVENSEAT_GATE_PARENT: '4242',
+      RAVENSEAT_TRACK: 'REAL-1',
+      RAVENSEAT_HIDE_WINDOWS: 'off',
+    } as NodeJS.ProcessEnv;
+    expect(cleanEnv({ QUEUE_ROOT: 'C:/tmp/x', PATH: undefined }, from)).toEqual({
+      QUEUE_GATE_QUEUE: 'off',
+      QUEUE_ROOT: 'C:/tmp/x',
+      RAVENSEAT_HIDE_WINDOWS: 'off',
+    });
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-runnode-'));
+    temporary.push(folder);
+    const script = path.join(folder, 'env.js');
+    fs.writeFileSync(
+      script,
+      "process.stdout.write(Object.keys(process.env).filter((k) => /^(QUEUE|RAVENSEAT)_/i.test(k) && k !== 'RAVENSEAT_HIDE_WINDOWS').sort().join(','));\n",
+    );
+    const env = cleanEnv({ QUEUE_ROOT: folder }, { ...process.env, RAVENSEAT_GATE_PARENT: '4242', QUEUE_SESSION: 's' });
+    const r = runNode(script, [], { env, timeoutMs: 30_000 });
+    expect(r.code, r.out).toBe(0);
+    expect(r.stdout).toBe('QUEUE_GATE_QUEUE,QUEUE_ROOT');
+  }, 60_000);
 });

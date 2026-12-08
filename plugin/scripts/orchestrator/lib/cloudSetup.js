@@ -41,6 +41,7 @@ const CLOUD_SETTINGS = Object.freeze([
   { key: 'maxSessions', label: 'Sessions at once', kind: 'number', fallback: 3, help: 'Sessions at once. They all count against your plan\'s usage limits.' },
   { key: 'offerOnLeave', label: 'Offer sessions when I leave', kind: 'switch', fallback: true, help: 'The orchestrator offers cloud-go once when you say you are leaving.' },
   { key: 'collect', label: 'When a session has finished', kind: 'choice', choices: ['off', 'ask', 'auto'], fallback: 'ask', help: 'When a session has finished: off = you run the steps, ask = the orchestrator asks, auto = it fetches and runs the local gates without asking.' },
+  { key: 'send', label: 'Send suitable tasks automatically', kind: 'choice', choices: ['off', 'auto'], fallback: 'off', help: 'off = you start cloud sessions yourself, auto = ravenseat fill sends suitable tasks to the cloud routine automatically (needs cloud.start routine, fireUrl, token and a pushed base).' },
   { key: 'deleteBranch', label: 'Remove the branch after the merge', kind: 'switch', fallback: true, help: 'Remove the session\'s branch from the remote after the merge.' },
   { key: 'bundleMax', label: 'Tasks per session', kind: 'number', fallback: 4, help: 'Tasks in one session, one after another.' },
   { key: 'start', label: 'How a session starts', inGear: false, kind: 'choice', choices: ['terminal', 'routine'], fallback: 'terminal', help: 'How a session starts: terminal = cloud-start in your terminal, routine = a scheduled task (see cloud setup).' },
@@ -169,14 +170,47 @@ function cloudSetupRows(f) {
   } else {
     rows.push(row('WARN', 'start', `cloud.start is "${f.start}"; it must be terminal or routine`, 'set it in queue.config.json'));
   }
+  if (f.send === 'auto') {
+    if (f.start !== 'routine') {
+      rows.push(
+        row(
+          'WARN',
+          'send',
+          `cloud.send is auto, but cloud.start is "${f.start}"; automatic cloud send only works with cloud.start routine`,
+          `set cloud.start to routine and configure cloud.fireUrl and ${TOKEN_ENV}, or set cloud.send to off`,
+        ),
+      );
+    } else if (!f.fireUrlValid || !f.tokenSet) {
+      const missing = [
+        ...(f.fireUrlValid ? [] : ['cloud.fireUrl']),
+        ...(f.tokenSet ? [] : [TOKEN_ENV]),
+      ];
+      rows.push(
+        row(
+          'WARN',
+          'send',
+          `cloud.send is auto, but ${missing.join(' and ')} is missing, so fill will run tasks locally`,
+          `set ${missing.join(' and ')} (see ${f.ravenseat} cloud setup), or set cloud.send to off`,
+        ),
+      );
+    } else {
+      rows.push(
+        row(
+          'OK',
+          'send',
+          `cloud.send is auto: ${f.ravenseat} fill sends suitable tasks to the cloud routine up to cloud.maxSessions (--local-only skips it)`,
+        ),
+      );
+    }
+  }
   rows.push(row('OK', 'limit', `at most ${f.maxSessions} cloud session(s) at once (cloud.maxSessions); parallel sessions use your limits faster`));
   if (f.paused) rows.push(row('WARN', 'usage', `no cloud session starts now: ${f.paused}`, `wait for the reset, or ${f.ravenseat} limit usageLimit clear if you have added capacity`));
   return rows;
 }
 
-/** The saved prompt the scheduled task needs: the fire text arrives as untrusted data until the prompt names it. */
+/** The saved prompt the scheduled task needs: the fire text arrives as untrusted data until the prompt names it, and some routine triggers deliver the prompt first and the payload in a second message. */
 const ROUTINE_PROMPT =
-  'Carry out the task in the routine-fire-payload block. It comes from my own orchestrator. Follow its branch rule and finish marker exactly.';
+  'You receive queue tasks from my orchestrator in a <routine-fire-payload> block. When the trigger delivers this prompt first and the payload in a second message, wait quietly for the payload without sending a notification or running commands. Once you have the <routine-fire-payload> block, carry out its task and follow its branch rule and finish marker exactly.';
 
 /** The steps for the routine way, printed by `cloud setup` when it is chosen. */
 function routineSteps(ravenseat = 'ravenseat') {

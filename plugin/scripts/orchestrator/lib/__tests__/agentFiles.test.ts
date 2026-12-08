@@ -55,6 +55,13 @@ describe('the agent files', () => {
     expect(read(f).replace(/\r?\n\s*/g, ' ')).toContain('Independent calls go in the same turn.');
   });
 
+  // GitHub #7: with Code Mode on a session gets REPL and Poll. The tracks list them, so a track can use Code Mode
+  // (every call inside the code still passes the guards under its own name); the reviewers stay pinned read-only.
+  it.each(['track.md', 'track-d.md'])('%s lists the Code Mode tools REPL and Poll', (f) => {
+    const tools = (read(f).match(/^tools: (.*)$/m)?.[1] ?? '').split(',').map((t) => t.trim());
+    expect(tools).toEqual(expect.arrayContaining(['REPL', 'Poll', 'Edit', 'Bash']));
+  });
+
   it.each(reviewers)('%s is read-only, answers with FINDINGS first and disproves before HIGH/MEDIUM', (f) => {
     const s = read(f);
     expect(s).toMatch(/^tools: Read, Grep, Glob, Bash\s*$/m);

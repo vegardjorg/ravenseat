@@ -3,9 +3,54 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
-## Unreleased
+## 0.23.3 (2026-12-08)
+
+### Changed
+- The quick-gate test pick counts a listing only when it can see the repo: a test that lists a temp folder it made, a source that lists only code files, a run-time folder or untracked files no longer pulls in most of the suite for an added data file (TSTL-1).
+
+## 0.23.2 (2026-12-08)
+
+### Changed
+- Track agents (track, track-d) list the Code Mode tools `REPL` and `Poll`, so a track can use Code Mode; reviewers stay read-only (GitHub #7).
+
+## 0.23.1 (2026-12-08)
 
 ### Added
+- `usageLimit.scope: "account"`: a launcher names the account a track runs on, and that account's usage limit pauses only it (the launcher gets `paused_accounts`); the default `queue` keeps the old rule (UL-2, GitHub #5).
+
+### Fixed
+- Windows CI: the git test template and the odd-path red-team test (RT-20) work in short 8.3 temp paths with non-ASCII names.
+
+## 0.23.0 (2026-12-08)
+
+**Headless seams (per-task model and effort, merge_waiting_on, versioned time-log rows, merge hooks, tracks.launch and run --once) and fixes for GitHub issues #5 to #10 (usage limits, approval cards, opt-in cloud auto-send, cloud collect, tool-trouble cards, Code Mode warning).**
+
+### Added
+- `ravenseat run --once`: one unattended tick (receive, optional `--auto-merge`, fill) with a tick lock and exit codes 0, 3, 14 and 1 for an outside scheduler (SEAM-5).
+- `tracks.launch`: start tracks through an argv-only command, with rollback to waiting when the launch fails; `--auto-merge` is refused while it is on (SEAM-5).
+- `merge.hooks` (`preGate`, `postGate`, `postPush`): argv-only commands at named merge steps; exit 2 holds the merge with one owner question, and push-check is BLOCKED while a hold is open (SEAM-4).
+- `merge_waiting_on`: a task can build and be reviewed, and its merge waits on named owner questions (SEAM-2).
+- Per-task `model` and `effort`, with `models.byClass` and `models.effortByClass` defaults (SEAM-1).
+- Time-log rows carry `schema_v: 1`, documented in `docs/events.md` (SEAM-3).
+- `cloud.send: "auto"` (off by default, a weakened guard): fill can send cloud-suitable K and U tasks to a cloud session, and falls back to local only on a clean refusal (GitHub #8).
+- `ravenseat cloud collect <id> --force` collects a pushed cloud branch that has no CLOUD-DONE marker (GitHub #9).
+
+### Changed
+- The test suite runs faster: shared git repository templates, guard cases in-process, and the slowest file split in three (TSP-2, TSP-3, TSP-5).
+
+### Fixed
+- A usage limit hit by a standalone `claude -p` session on another profile no longer pauses the queue (GitHub #5).
+- No more "Waits on your approval" cards for finished agents or when the main session itself is prompting (GitHub #6).
+- Cloud routines handle two-message delivery and Conventional Commit prefixes on the CLOUD-DONE marker (GitHub #9).
+- A normal red-gate fix loop no longer raises a "Refused or failing tools" card (GitHub #10).
+- `ravenseat doctor` warns when `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` sits in the project settings while Code Mode is off (GitHub #7).
+
+## 0.22.2 (2026-12-08)
+
+**Queue repair: one gate-line run per delivery (K and U tracks run targeted tests, receive runs the quick gate, merge reuses receive's green run), a quick gate that skips the slow end-to-end files and has no 60 % jump to the whole suite, gates that never hang on a nested run or a timed-out merge, Claude's folder found under CLAUDE_CONFIG_DIR (#6), a 15 % memory default with the command that changes each ceiling, and no throttling the owner did not turn on.**
+
+### Added
+- **Turns and tools in `ravenseat cost` shows the context each agent type starts with: the first turn's input (input + cache read + cache write) per group, median and max over the agents, with the count and the transcripts skipped without usage; display only (TOK-1).**
 - **A LOAD line (and a red gate run's LOAD line) names the top 5 processes by memory now, with name, MB and pid (`tasklist` or `ps`; no list when the call fails); it stops and closes nothing; `loadGuard.topProcesses` (on) (FEEDBACK #67).**
 - **push-check prints one `Next:` line: BLOCKED only by a missing full gate names `ravenseat gates --full` (or `--delta`; it pushes nothing), then push-check again, and NOT YET says the owner's word "push" overrides the batch size, the gate proof still applying; `push.nextStep` (on) (FEEDBACK #68).**
 - **A red `ravenseat gates --full` run (also in the main checkout) reruns only its failing test files once on the same commit, never the whole suite: green then is flaky-green with the files named (FLAKY lines, push-check's FLAKY line, a finding per file) and accepted by the push proof; red again names every red file and the command for only them; unknown files, a time-out, a dirty tree or more than `gates.flakyRerunMaxFiles` (10) keep the full red with one line why; `gates.flakyRerunFiles` (on) (rf1).**
@@ -28,8 +73,16 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Plainer setting titles and choice words: no time limit is called a budget, the migration command says it applies migrations (not git push), the memory twins say "this queue" or "project default", and guard choices read "Stop until you decide", "Warn only", "Ask me first"; keys, values and defaults are unchanged (SU-2).**
 - **A fix round (`ravenseat resume`) writes its common protocol to `queue-common-<client>.md` in the scratchpad, so a Codex round and a Claude round never share one file; the test now runs resume for real instead of reading its source (cx0 follow-up).**
 - **The parallel-wave skill's absolute-paths line also says that new agents inherit a `cd` in the orchestrator session (FR-11).**
+- test:changed picks more precisely: the CLI facades pass on only what a command uses, hub modules stop at their direct tests (one line names them), and a FULL --gate pick by hand in a linked worktree is NOT RUN (TSP-7).
+- A gate run stopped only by its time budget is unverified, not red: merge runs the gates once and goes on, and the base is not frozen (JAM-1).
+- **One gate-line run per delivery: K and U tracks run the precheck and targeted tests and report gates=TARGETED; receive's quick gate is the single run (GQ-2).**
+- **ravenseat merge reuses receive's green quick gate run when the branch already holds the base tip (no test step after the merge), and tests only the base's changes when the base moved (MRG-R1).**
+- **The quick gate skips the 84 end-to-end test files measured over 30 s (scripts/slow-e2e.json) unless one of them or a file it imports changed, and has no 60 % jump to the whole suite; the full gate and CI still run everything. Targeted vitest runs of up to 10 files no longer wait for the heavy queue. testChanged.adaptLoad is off by default, and testChanged.workers and testChanged.testTimeoutSec set fixed values (TSP-4).**
+- **The orchestrator keeps one shell command per call with no `cd`, writes and reads files with Write, Edit and Read, and uses `ravenseat info --json`, `ravenseat merge` and `ravenseat` itself instead of `node -e`, hand merges or `node queue.mjs`, each rule with its why ("Shell shape" in CLAUDE.queue.md, the queue skill and orchestration.md); the FAQ names auto mode and `/fewer-permission-prompts` as the owner's choices (PERM-0).**
+- **The memory limit's default `loadGuard.allSlotsFreeMemoryPct` is 15 % (was 40 %, still off on macOS), and a round a ceiling holds back (memory, maxConcurrent, gate slots) prints the command that changes it, with one over-time hint in fill, pulse and the board's status line when it repeats (LG-1).**
 
 ### Fixed
+- Gate waits can no longer hang the machine: a wait for a gate slot or the evidence lock counts against the run's budget and ends at gateQueue.maxWaitMin as NOT COMPLETED, a nested gate run never waits for its parent, a holder without progress is named STUCK, and a raised slot count reaches runs already waiting (GQ-1).
 - The evidence lock token resolves the nearest folder that exists, so a parent gate run that takes it before the store folder is made and its nested run agree (8.3 short temp paths on Windows CI, junctions).
 - **The orchestration guide's list of ways to close a review item names `review-item <id> <item> --done "<what>"` for a fix outside git, as the CLI hints already did (fb2).**
 - **Setup and doctor recognize a local copy run from its directory marketplace (`<project>/.ravenseat/plugin` installed as `ravenseat@<name>` with `--scope local`): the install is named with its scope, also when installed_plugins.json lists only the cache copy or no entry, instead of "not from an install Claude Code lists" (FEEDBACK #80).**
@@ -40,12 +93,16 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **`ravenseat cloud send` gives the same hidden-character WARNING line (code points only, on stderr) as cloud-package before it sends a mission with bidi or zero-width characters to the cloud (FR-16).**
 - **`npm run test:changed` without a ref that falls back to origin/main now says how many commits HEAD is ahead and how to narrow it (`-- HEAD~1`, `-- HEAD`), instead of silently picking most of the suite (FR-5).**
 - **A green CI watch (`push-check --watch-ci`) after a rerun clears the red base the watch itself set for that commit and cancels its waiting CI-<sha7> task, so merge no longer needs `--force-red-base`; a red from the local base gate still needs a local green run (FR-28).**
+- **`ravenseat heavy` refuses a command line too long for Windows (cmd.exe 8191) with one line naming the length, the limit and the fix, runs plain `node ...` argv without a shell, and never ends green when the shell rejected the command (FR-27).**
+- A test that starts a nested gate run can no longer hang a whole gate: its spawn has its own time limit and a clean environment (shared runNode test helper) (TSP-1).
+- **With CLAUDE_CONFIG_DIR set, Ravenseat finds Claude's folder there now (transcripts, review count, STARTED WITHOUT AGENT, user settings), through one helper, lib/clients/claude/folder.js; a test stops new hand-built ~/.claude paths (GitHub #6).**
 
 ### Hardened
 - **The push guard reads push-check's verdict for the tip with push-check's own functions: BLOCKED (a red base or full gate, the remote ahead, commits outside the queue in threshold mode) or a verdict it cannot read asks the main session with the reason and `ravenseat push-check`, also inside a `&&` chain, and denies any agent that reaches the push; a push to the base of any source but the base by name, a ref moved earlier in the same line, an agent's push without the remote tracking ref, and an agent's push after anything but git reads or `push-check` in its line have no verdict; denied in `dontAsk` and `bypassPermissions`; `push.verdictAsk` (on) (PCV, FR-20, FEEDBACK #81).**
 - **The CI proof reads up to 200 runs of the tip (was 50) and gives no proof when exactly 200 come back, since an older red run may be cut off (dp5b).**
 - **A pull_request run no longer proves the tip for the CI proof, since gh does not say which branch the PR targets (it may be another one than the base); only a green push run on the tip counts, and a red or pending pull_request run still stops it (dp5b).**
 - **In a clean copy the file rerun of a red full run reads HEAD and tracked changes in the copy itself, so a test that writes a tracked file there keeps every first-run file failing; in an archive copy (no git) the rerun is unbound and never turns red into flaky-green (rf1-L1).**
+- **A source-scan test keeps tests from handing the parent's GIT_*, HOME or RAVENSEAT_* to a child process (baseline of today's hits, red on a new one); processGuard.test.ts spawns only with a scrubbed env (HE-1, PL-FINDING-2).**
 
 ## 0.22.1 (2026-12-05)
 

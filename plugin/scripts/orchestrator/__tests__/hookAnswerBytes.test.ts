@@ -116,8 +116,8 @@ describe('the hook answers, byte for byte', () => {
     run('hook-time.mjs', { hook_event_name: 'PreToolUse', agent_id: 'x' });
     const rows = fs.readFileSync(path.join(folder, 'times.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     expect(rows.map(({ time: _t, ...r }) => r)).toEqual([
-      { wave: 'unknown', track: 'abcdef123456', event: 'start', agent_id: 'abcdef1234567890', agent_type: 'track' },
-      { wave: 'unknown', track: 'abcdef123456', event: 'done', agent_id: 'abcdef1234567890', agent_type: 'track' },
+      { schema_v: 1, wave: 'unknown', track: 'abcdef123456', event: 'start', agent_id: 'abcdef1234567890', agent_type: 'track' },
+      { schema_v: 1, wave: 'unknown', track: 'abcdef123456', event: 'done', agent_id: 'abcdef1234567890', agent_type: 'track' },
     ]);
   });
 });

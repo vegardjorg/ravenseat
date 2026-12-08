@@ -269,7 +269,7 @@
 //         creates it after your yes; never published. cli/ghWrite.mjs)
 //
 // The orchestrator's routine as a script and the cost per task (the pure logic is in lib/queueLogic.js):
-//   node scripts/orchestrator/queue.mjs fill --scratchpad <folder> [--max N] [--ids <id …>] [--over-quota] [--over-load]
+//   node scripts/orchestrator/queue.mjs fill --scratchpad <folder> [--max N] [--ids <id …>] [--over-quota] [--over-load] [--local-only]
 //        (next -> start -> trackFile -> make-queue-common -> make-mission in one call. Writes <folder>/prompt-<id>.md and
 //         <folder>/queue-fill.json { time, head, track: [{ id, class, subagent_type, model, prompt, message, branch,
 //         migr_block, new, warning }] } (subagent_type, model and message are the Claude adapter's, lib/clients/claude;
@@ -925,7 +925,7 @@
 // FULL: ...") while free memory (os.freemem / os.totalmem) is below the limit. `show` and `state` show the reason.
 // Running tracks finish. `start --force` and `fill --over-load` override. Default: 10 (off on macOS).
 // Above that hard stop, the slots are load-aware (lib/loadSlots.js): `next`, `start`, `fill`, `show` and `state` open
-// fewer than maxConcurrent slots while free memory is below loadGuard.allSlotsFreeMemoryPct (default 40), at least
+// fewer than maxConcurrent slots while free memory is below loadGuard.allSlotsFreeMemoryPct (default 15), at least
 // loadGuard.minSlots (1), and print why ("LOAD: 2 of 5 slots: free memory 18 % ..."). loadGuard.adaptive false or
 // QUEUE_LOAD_ADAPTIVE=off turns it off; `fill --over-load` and `start --force` skip it.
 // QUEUE_LOAD="free=<pct>,cpu=<pct>" replaces the measurement (tests).
@@ -1092,7 +1092,7 @@ if (command === 'init') {
 } else if (command === 'trackFile') {
   (await import('./cli/run.mjs')).cmdTrackFile();
 } else if (command === 'fill') {
-  (await import('./cli/run.mjs')).cmdFill();
+  await (await import('./cli/run.mjs')).cmdFill();
 } else if (command === 'receive') {
   (await import('./cli/merge.mjs')).cmdReceive();
 } else if (command === 'merge') {
@@ -1231,6 +1231,9 @@ if (command === 'init') {
 } else if (command === 'release-notes') {
   // ---- GH-5: a release notes draft from the merged tasks; --github --post makes a draft release (lib/releaseNotes.js) ----
   await (await import('./cli/ghWrite.mjs')).cmdReleaseNotes();
+} else if (command === 'run') {
+  // ---- SEAM-5: stateless headless tick (ravenseat run --once [--auto-merge] [--json]) ----
+  (await import('./cli/runOnce.mjs')).cmdRunOnce();
 } else if (command && command !== 'help') {
   // A mistyped command: one line with the closest known command (lib/cliHelp.js), same exit code as before.
   const scripts = fs
@@ -1246,7 +1249,7 @@ if (command === 'init') {
     'Use: ravenseat <init|add|approve|ask|show|next|start|set|edit|resolve|resolutions|question|limit|state|trackFile|' +
       'projects|project|edit-many|pickable|pick|deliver|release|qa|external|orchestrator|cloud|cloud-package|batch|' +
       'area|areas|focus|park|continue|pause|rank|undo|classify|plan|fill|receive|merge|info|explain|activeOnes|next-migr|migr|' +
-      'capacity|stats|schedule|compact|diagnose|doctor|instructions|machine|heavy|finding|cost|handover|deliveries|resume|attempt|follow|triage|wait|decide|unlock|surface|catalog|owner-log|settings|wiring|review-item|issues|pr|release-notes|pulse-check|since> ...  (see the top of the file)',
+      'capacity|stats|schedule|compact|diagnose|doctor|instructions|machine|heavy|finding|cost|handover|deliveries|resume|attempt|follow|triage|wait|decide|unlock|surface|catalog|owner-log|settings|wiring|review-item|issues|pr|release-notes|pulse-check|since|run> ...  (see the top of the file)',
     command ? 1 : 0,
   );
 }

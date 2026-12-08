@@ -21,8 +21,10 @@
 // Control), and costs no tokens while it waits.
 //
 // One waiter at a time: <dataFolder>/.waitLock (a lib/queueLock.js lock, token with pid and startedAt). A second
-// `ravenseat wait` while a live one runs prints "ALREADY WAITING (pid n)" and exits 0; a lock whose pid is dead is taken
-// over (a wait.lock file from an older version is honoured the same way). The lock and the heartbeat are removed on
+// `ravenseat wait` while a live one runs prints "ALREADY WAITING (pid n)" and exits 0; a lock whose pid is dead, whose
+// holder started before the last boot (lib/pidIdentity.js holderAlive), or whose holder has not beaten for
+// BEAT_STALE_MS (90 s, 3 beats) is taken over (LH-5: a reaped waiter's pid reused by another process). A wait.lock file
+// from an older version is honoured the same way. The lock and the heartbeat are removed on
 // exit, SIGINT and SIGTERM. The heartbeat <dataFolder>/wait-heartbeat.json ({ pid, startedAt, beatAt }) is
 // rewritten every 30 s; the board shows "Orchestrator listening" while it is fresh.
 //
@@ -40,6 +42,7 @@ import { a, CLI, die, FILE, FOLDER, require, val } from './context.mjs';
 import { findSilent, findWithoutAgent } from './tracks.mjs';
 
 const W = require('./lib/ownerWait.js');
+const PI = require('./lib/pidIdentity.js');
 
 /** The exit code for TIMEOUT: 0, a normal end (FB-1 #69; it was 10, which woke the session as a failure). */
 export const EXIT_TIMEOUT = 0;
@@ -55,6 +58,8 @@ const LEGACY_LOCK = path.join(FOLDER, 'wait.lock');
 const OTHER_HOST_STALE_MS = 8 * 3_600_000;
 const HEARTBEAT = path.join(FOLDER, W.HEARTBEAT_FILE);
 const BEAT_MS = 30_000;
+/** A waiter whose heartbeat is older than this (3 beats) is gone, whatever its pid says. */
+const BEAT_STALE_MS = 3 * BEAT_MS;
 const POLL_MS = 2_000;
 
 /** A non-negative number from a flag, or the default; anything else stops with exit 1. */
@@ -90,15 +95,26 @@ function readSeen() {
  * still a holder while its pid runs, and removed when it is gone.
  */
 function takeLock(startedAt) {
+  let beat = null;
+  try {
+    beat = JSON.parse(fs.readFileSync(HEARTBEAT, 'utf8'));
+  } catch {
+    /* none, or half written: the holder's own age decides (heartbeatStale) */
+  }
+  const now = Date.now();
+  // A waiter lives while its pid is its own (not reused since a reboot) and it still beats.
+  const isAlive = (pid, owner) =>
+    PI.holderAlive({ pid, started: owner?.started ?? owner?.startedAt }) &&
+    !PI.heartbeatStale({ pid, started: owner?.started ?? owner?.startedAt, beat, now, maxAgeMs: BEAT_STALE_MS });
   let old = null;
   try {
     old = JSON.parse(fs.readFileSync(LEGACY_LOCK, 'utf8'));
   } catch {
     /* none, or half written: no holder */
   }
-  if (old && old.pid !== process.pid && W.pidAlive(old.pid)) return { held: old };
+  if (old && old.pid !== process.pid && isAlive(old.pid, old)) return { held: old };
   fs.rmSync(LEGACY_LOCK, { force: true });
-  const got = QL.acquire(LOCK_DIR, { waitMs: 0, staleAgeMs: OTHER_HOST_STALE_MS, meta: { startedAt } });
+  const got = QL.acquire(LOCK_DIR, { waitMs: 0, staleAgeMs: OTHER_HOST_STALE_MS, isAlive, meta: { startedAt } });
   if (got.ok) return { me: got.me };
   const holder = got.state?.tokens?.[0]?.owner;
   if (holder) return { held: holder };

@@ -535,14 +535,15 @@ const capped = (names, cap = TOOL_CAP) =>
  * vitest is a dependency, `node --check` and read-only git. Pure: the caller reads package.json and the .bin folder.
  * Fix round 1 item 3: never a command the mission forbids. The whole-suite scripts (`test`, `test:*`, `gates*`) are left
  * out, since a track runs the gates instead; with heavy (processGuard.heavyQueue not off and the machine queue set up)
- * the targeted test is wrapped in `<cli> heavy --`, as the heavy guard asks.
+ * a run of more than 10 files is wrapped in `<cli> heavy --`, as the heavy guard asks (TSP-4: up to 10 run at once).
  * @param {{ pkg?: object|null, bin?: string[], cli?: string, heavy?: boolean }} [o]
  * @returns {string} the block, ending in '\n'
  */
 function toolCatalog({ pkg = null, bin = [], cli = 'ravenseat', heavy = false } = {}) {
   const keys = (o) => (o && typeof o === 'object' && !Array.isArray(o) ? Object.keys(o).filter((n) => TOOL_NAME.test(n)).sort() : []);
   const scripts = keys(pkg?.scripts).filter((n) => !/^(test|gates?)(:|$)/i.test(n));
-  const targeted = `${heavy ? `${cli} heavy -- ` : ''}npx vitest run <files>`;
+  // TSP-4: a targeted run of at most 10 test files runs at once (lib/heavyCommand.js); only a larger one is wrapped.
+  const plain = 'npx vitest run <files>';
   const dev = keys(pkg?.devDependencies);
   const deps = new Set(['dependencies', 'devDependencies', 'optionalDependencies'].flatMap((f) => keys(pkg?.[f])));
   // .bin holds a shim per platform (x, x.cmd, x.ps1): one name each, and none that devDependencies already names.
@@ -555,8 +556,8 @@ function toolCatalog({ pkg = null, bin = [], cli = 'ravenseat', heavy = false } 
     ...(scripts.length ? [`- npm run: ${capped(scripts)}`] : []),
     ...(dev.length ? [`- devDependencies: ${capped(dev)}`] : []),
     ...(bins.length ? [`- node_modules/.bin: ${capped(bins)}`] : []),
-    `- gates: ${code(`${cli} gates --precheck`)}, ${code('--quick')}, ${code('--full')} (the commands are in the line above)`,
-    ...(deps.has('vitest') ? [`- targeted tests: ${code(targeted)}`] : []),
+    `- gates: ${code(`${cli} gates --precheck`)} (K and U; receive runs the quick gate), ${code('--full')} (D and D+) (the commands are in the line above)`,
+    ...(deps.has('vitest') ? [`- targeted tests: ${code(plain)}${heavy ? ` (at most 10 files; more: ${code(`${cli} heavy -- ${plain}`)})` : ''}`] : []),
     `- always: ${code('node --check <file>')}, read-only git (${code('status')}, ${code('diff')}, ${code('log')}, ${code('show')}, ${code('grep')}, ${code('blame')})`,
     '- a tool that is missing: name it in the report; the owner can install it or add it to `guards.agentPackages`.',
     '',

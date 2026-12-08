@@ -18,7 +18,7 @@ const T1 = '2026-11-21T23:30:00.000Z';
 describe('queueSessionStep', () => {
   it('start or fill with no open session writes one queue-start row and opens the session', () => {
     const r = ER.queueSessionStep(null, { kind: 'active', command: 'fill', running: 0, time: T0 });
-    expect(r.row).toEqual({ time: T0, event: 'queue-start', command: 'fill', running: 0 });
+    expect(r.row).toEqual({ schema_v: 1, time: T0, event: 'queue-start', command: 'fill', running: 0 });
     expect(r.next).toEqual({ open: true, since: T0 });
   });
 
@@ -30,7 +30,7 @@ describe('queueSessionStep', () => {
 
   it('a quiet pulse with nothing running closes the open session with its length', () => {
     const r = ER.queueSessionStep({ open: true, since: T0 }, { kind: 'quiet', running: 0, time: T1 });
-    expect(r.row).toEqual({ time: T1, event: 'queue-idle', since: T0, duration_s: 3.5 * 3600 });
+    expect(r.row).toEqual({ schema_v: 1, time: T1, event: 'queue-idle', since: T0, duration_s: 3.5 * 3600 });
     expect(r.next).toEqual({ open: false, since: T1 });
   });
 

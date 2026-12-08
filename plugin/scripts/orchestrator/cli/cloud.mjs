@@ -171,7 +171,10 @@ function checkLine(t) {
       `git push ${REMOTE} --delete ${t.branch}. If it needs something only found locally, give the task the label not-cloud.`
     );
   if (t.state === 'pushed')
-    return `${t.id}: pushed to ${t.branch} (${t.sha.slice(0, 10)}), no finish marker yet: still working, or look at the session on claude.ai/code.`;
+    return (
+      `${t.id}: pushed to ${t.branch} (${t.sha.slice(0, 10)}), no finish marker yet: still working, or look at the session on claude.ai/code. ` +
+      `Only when that session shows it finished without the marker (never while it still works): ${CLI} cloud collect ${t.id} --force (or ${CLI} cloud done ${t.id} --branch ${t.branch}); never make a worktree by hand.`
+    );
   return `${t.id}: nothing pushed yet.`;
 }
 
@@ -244,6 +247,7 @@ export function cloudSetupFacts() {
     pushed,
     unpushed: pushed ? Number(git(['rev-list', '--count', `refs/remotes/${REMOTE}/${BASE}..${BASE}`]) ?? 0) || 0 : 0,
     start: own.start ?? 'terminal',
+    send: own.send ?? 'off',
     fireUrlValid: fireUrlOk(own.fireUrl),
     tokenSet: Boolean(process.env[CF.TOKEN_ENV]),
     maxSessions: L.cloudMax(),
@@ -387,11 +391,14 @@ function collectOne(t) {
   return node(folder, QUEUE, 'receive', t.id, '--scratchpad', scratch);
 }
 
-/** `cloud collect [<id> ...] [--dry-run]`: one at a time, so the machine runs one set of gates. A red one does not stop the next. */
+/** `cloud collect [<id> ...] [--dry-run] [--force]`: one at a time, so the machine runs one set of gates. A red one does not stop the next. With explicit ids, --force also collects a pushed branch that lacks a finish marker. */
 function cloudCollect(ids) {
   const r = cloudCheck();
   if (!r.reachable) die(`Could not read ${REMOTE}, so nothing is known about the cloud tracks. Their tasks are unchanged.`);
-  const finished = r.tasks.filter((t) => t.state === 'done' && (!ids.length || ids.includes(t.id)));
+  const force = a.includes('--force');
+  const finished = r.tasks.filter(
+    (t) => (t.state === 'done' || (force && ids.length > 0 && t.state === 'pushed')) && (!ids.length || ids.includes(t.id)),
+  );
   for (const id of ids) if (!finished.some((t) => t.id === id)) {
     const t = r.tasks.find((x) => x.id === id);
     console.log(t ? checkLine(t) : `${id}: not in a cloud session.`);
@@ -417,12 +424,17 @@ async function cloudSend(ids) {
   const force = a.includes('--force');
   if (!ids.length) die('cloud send <id> [<id> ...] [--force]');
   const own = CONFIG.cloud ?? {};
-  if (own.start !== 'routine')
-    die(`cloud send needs cloud.start set to "routine" in queue.config.json (it is "${own.start ?? 'terminal'}"). It starts a session on your plan, so it is off until you choose it. See ${CLI} cloud setup, or use ${CLI} cloud-start <id> in a terminal.`);
-  if (!fireUrlOk(own.fireUrl))
-    die(`cloud.fireUrl must be the trigger's URL, https://api.anthropic.com/v1/claude_code/routines/trig_.../fire. See ${CLI} cloud setup.`);
+  const TL = require('./lib/trackLauncher.js');
+  const useLauncher = TL.isEnabled(CONFIG, 'track') && !fireUrlOk(own.fireUrl);
+  if (!useLauncher) {
+    if (own.start !== 'routine')
+      die(`cloud send needs cloud.start set to "routine" in queue.config.json (it is "${own.start ?? 'terminal'}"). It starts a session on your plan, so it is off until you choose it. See ${CLI} cloud setup, or use ${CLI} cloud-start <id> in a terminal.`);
+    if (!fireUrlOk(own.fireUrl))
+      die(`cloud.fireUrl must be the trigger's URL, https://api.anthropic.com/v1/claude_code/routines/trig_.../fire. See ${CLI} cloud setup.`);
+    const token = process.env[CF.TOKEN_ENV];
+    if (!token) die(`The environment variable ${CF.TOKEN_ENV} is not set. See ${CLI} cloud setup.`);
+  }
   const token = process.env[CF.TOKEN_ENV];
-  if (!token) die(`The environment variable ${CF.TOKEN_ENV} is not set. See ${CLI} cloud setup.`);
   usagePauseStop(force);
   const unpushed = Number(git(['rev-list', '--count', `refs/remotes/${REMOTE}/${BASE}..${BASE}`]) ?? 0) || 0;
   if (unpushed > 0 && !force)
@@ -441,7 +453,23 @@ async function cloudSend(ids) {
     return s;
   });
   for (const x of started.newOnes) logTime(x, 'cloud-start', 'cloud send');
-  const r = await CF.fireRoutine({ url: own.fireUrl, token, text: pkg });
+  let r;
+  if (useLauncher) {
+    const CL = require('./lib/clients/index.js');
+    const pkgDir = path.join(FOLDER, 'cloud-packages');
+    fs.mkdirSync(pkgDir, { recursive: true });
+    const pkgFile = path.join(pkgDir, `cloud-${ids.join('-')}.md`);
+    fs.writeFileSync(pkgFile, pkg);
+    const firstTask = read().tasks.find((x) => x.id === ids[0]) ?? { id: ids[0], class: 'K' };
+    const payload = TL.buildLaunchPayload(
+      { task_id: firstTask.id, track_id: ids.join('+'), class: firstTask.class, branch: firstTask.branch ?? `queue/${firstTask.id}`, prompt_file: pkgFile, client: firstTask.client },
+      { root: GIT_ROOT, baseBranch: BASE, scratchpad: pkgDir, mode: 'cloud', role: 'track', reason: 'cloud-send', pausedAccounts: require('./lib/usageLimit.js').pausedAccounts(require('./lib/usageLimit.js').read(FOLDER)) },
+    );
+    const lr = CL.launchThroughClient(payload, CONFIG, { root: GIT_ROOT, launchDir: pkgDir });
+    r = lr.ok ? { ok: true, sessionId: lr.sessionId ?? lr.externalId, sessionUrl: lr.sessionUrl } : { ok: false, message: lr.error ?? 'tracks.launch failed' };
+  } else {
+    r = await CF.fireRoutine({ url: own.fireUrl, token, text: pkg });
+  }
   if (r.ok) {
     // The id first: claude -p "..." --cloud <id> needs it for a follow-up, and the address is built from it.
     const execution = r.sessionId ?? r.sessionUrl ?? null;
@@ -463,6 +491,45 @@ async function cloudSend(ids) {
     `The answer was unclear (${r.status ? `HTTP ${r.status}: ` : ''}${r.message}), so a session may have started. Not sent again: every accepted call makes a new session. ` +
       `Look on https://claude.ai/code. If there is none: ${ids.map((id) => `${CLI} cloud cancel ${id}`).join('; ')}.`,
   );
+}
+
+/**
+ * Opt-in automatic cloud routine dispatch called by `ravenseat fill` when `cloud.send` is `auto` (GitHub #8).
+ * Returns { sent, fallback, unclear, lines, skippedReason }. Never throws: an unexpected error returns cleanly so fill continues locally.
+ */
+export async function tryAutoCloudSend({ uncommitted = [], skip = new Set(), localOnly = false, cap = Infinity } = {}) {
+  try {
+    const CAS = require('./lib/cloudAutoSend.js');
+    const context = cloudContext();
+    const unpushed = context.pushedHead
+      ? Number(git(['rev-list', '--count', `refs/remotes/${REMOTE}/${BASE}..${BASE}`]) ?? 0) || 0
+      : 0;
+    return await CAS.autoCloudSend({
+      cfg: CONFIG,
+      env: process.env,
+      cli: CLI,
+      featureOn: KK.featureOn('cloud', CONFIG),
+      L,
+      readQueue: read,
+      editQueue: edit,
+      assess: (q, o) => cloudAssess(q, o, context),
+      logTime,
+      unpushed,
+      usagePaused: Boolean(L.usageLimitGuard()),
+      localOnly,
+      uncommitted,
+      skip,
+      cap,
+    });
+  } catch (e) {
+    return {
+      sent: [],
+      fallback: [],
+      unclear: [],
+      lines: [`CLOUD AUTO-SEND: failed (${e?.message ?? e}), continuing locally.`],
+      skippedReason: 'error',
+    };
+  }
 }
 
 // ---- queue.mjs external: scanning (read-only) ---------------------------------------------------------------------
@@ -966,6 +1033,6 @@ export function cmdCloud() {
     console.log(`${id}: the cloud session is aborted, the task is waiting again.`);
     if (r.warning) console.log(`WARNING: ${r.warning}`);
   } else {
-    die('cloud [setup | settings | set <setting> <value> | on | off | start <id> [--run ...] | send <id> | check | collect [<id> ...] [--dry-run] | done <id> [--branch ...] [--sha ...] | cancel <id>]');
+    die('cloud [setup | settings | set <setting> <value> | on | off | start <id> [--run ...] | send <id> | check | collect [<id> ...] [--dry-run] [--force] | done <id> [--branch ...] [--sha ...] | cancel <id>]');
   }
 }

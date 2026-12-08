@@ -28,7 +28,9 @@ import {
 } from './tracks.mjs';
 import { askedLine, triageReason, triageState, writeTriageSteps } from './triage.mjs';
 import { detectPushes, logEvent, logLoad, logQueueSession } from './events.mjs';
+import { roundHintLines } from './events.mjs';
 import { registerQuietly } from './reviewItem.mjs';
+import { tryAutoCloudSend } from './cloud.mjs';
 
 // The accepted git baseline: recorded silently on first use, before anything starts (lib/gitSurfaceBaseline.js).
 const GB = require('./lib/gitSurfaceBaseline.js');
@@ -58,6 +60,91 @@ const AT = require('./lib/logic/attempt.js');
 const CONTROLS = require('./lib/controls.js');
 // The checks before a task starts (PS-1..3): the estimate of a D/D+ without a size is marked as a guess.
 const SC = require('./lib/startChecks.js');
+// SEAM-1: provider-agnostic per-task and per-class model and effort routing (lib/modelRouting.js).
+const MR = require('./lib/modelRouting.js');
+// SEAM-5: hardened external track launcher (tracks.launch, off by default).
+const TL = require('./lib/trackLauncher.js');
+
+/** Ensures a worktree exists for an externally launched track with a bounded git timeout. */
+function ensureLaunchWorktree(d) {
+  const wt = d.worktree ?? TL.worktreePathFor(GIT_ROOT, d.task_id);
+  if (!TL.launchConfig(CONFIG).prepareWorktree) return { worktree: wt, error: null };
+  const branch = d.branch ?? branchFor(d.task_id);
+  const raw = git(['worktree', 'list', '--porcelain']);
+  if (raw) {
+    for (const block of raw.split(/\r?\n\r?\n/)) {
+      const wtLine = /^worktree\s+(.+)$/m.exec(block)?.[1]?.trim();
+      const brLine = /^branch\s+refs\/heads\/(.+)$/m.exec(block)?.[1]?.trim();
+      if (wtLine && brLine === branch && path.resolve(wtLine) !== path.resolve(GIT_ROOT)) return { worktree: wtLine, error: null };
+    }
+  }
+  if (fs.existsSync(wt)) return { worktree: wt, error: null };
+  fs.mkdirSync(path.dirname(wt), { recursive: true });
+  const exists = git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) != null;
+  const args = exists ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '-b', branch, wt, d.base_sha ?? BASE];
+  const r = spawnSync('git', args, { cwd: GIT_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, killSignal: 'SIGKILL', windowsHide: true });
+  if (r.status !== 0) return { worktree: wt, error: `git worktree add failed: ${String(r.stderr || r.stdout || r.error?.message || '').trim()}` };
+  return { worktree: wt, error: null };
+}
+
+/**
+ * Launches descriptors via tracks.launch (through lib/clients/index.js) unless --no-launch.
+ * On failure (HL-0 / C1): rolls newly started tasks back to waiting and closes the attempt as launch-failed.
+ */
+/** The accounts at their usage limit now (UL-2), for the launch file's paused_accounts. Never throws. */
+function pausedAccountsNow() {
+  try {
+    const UL = require('./lib/usageLimit.js');
+    return UL.pausedAccounts(UL.read(FOLDER));
+  } catch {
+    return []; // error-ignored: the launcher then gets an empty list
+  }
+}
+
+function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollbackOnFail = true } = {}) {
+  if (!TL.isEnabled(CONFIG, 'track') || a.includes('--no-launch')) return { unlaunched: descriptors, failed: 0 };
+  const unlaunched = [];
+  let failed = 0;
+  for (const d of descriptors) {
+    const prep = ensureLaunchWorktree(d);
+    const failTask = (msg) => {
+      failed += 1;
+      console.error(`LAUNCH FAILED ${d.task_id}: ${msg}`);
+      const now = new Date().toISOString();
+      edit((queue) => {
+        const t = queue.tasks.find((x) => x.id === d.task_id);
+        if (!t) return null;
+        t.attempts = AT.markLaunchFailed(t.attempts, { attemptId: d.attempt_id ?? null, now });
+        if (rollbackOnFail && d.new !== false && t.status === 'running') {
+          t.status = 'waiting';
+          delete t.started;
+        }
+        return t;
+      });
+    };
+    if (prep.error) {
+      failTask(prep.error);
+      continue;
+    }
+    const payload = TL.buildLaunchPayload(d, { root: GIT_ROOT, baseBranch: BASE, scratchpad: scratch, worktree: prep.worktree, mode: 'local', role: d.role ?? 'track', reason, pausedAccounts: pausedAccountsNow() });
+    const res = CL.launchThroughClient(payload, CONFIG, { root: GIT_ROOT, launchDir: scratch });
+    if (!res.ok) {
+      failTask(res.error ?? 'launch failed');
+      continue;
+    }
+    const now = new Date().toISOString();
+    edit((queue) => {
+      const t = queue.tasks.find((x) => x.id === d.task_id);
+      if (!t) return null;
+      t.attempts = AT.markLaunched(t.attempts, { attemptId: d.attempt_id ?? null, now, sessionId: res.externalId, pid: res.pid, mode: payload.mode, role: payload.role, heartbeatFile: res.heartbeatFile, account: res.account });
+      return t;
+    });
+    logEvent(TL.launchedRow({ time: now, track: d.track_id, mode: payload.mode, role: payload.role, pid: res.pid, externalId: res.externalId, note: res.note }));
+    console.log(TL.launchedLine(payload, res));
+  }
+  if (failed > 0) process.exitCode = 1;
+  return { unlaunched, failed };
+}
 
 /**
  * READS WARNING lines for a started task in reads.mode "warn" (lib/logic/conflicts.js): the read files an active task
@@ -134,6 +221,7 @@ export function cmdNext() {
   const selected = L.selectNext(queue, Date.now(), { uncommitted, load, skip: triage.skip });
   const loadLine = loadSlotsLine(queue, load);
   if (loadLine) console.log(loadLine);
+  if (L.spaceUse(queue).reviewLine) console.log(L.spaceUse(queue).reviewLine);
   // The calibrated cost estimate per task (lib/costEstimate.js); the order is selectNext's, unchanged.
   const costModel = CE.costModel(queue);
   const costFor = (v) => CE.calibratedCost(queue.tasks.find((o) => o.id === v.id), costModel);
@@ -283,7 +371,8 @@ export function cmdStart() {
     const descriptors = writeMissionFiles(read(), [{ id, new: true }], { scratch, head: r.head_start });
     for (const l of startCheckLines(r)) console.log(l);
     for (const l of readsWarningLines(r, read().tasks)) console.log(l);
-    for (const l of CL.sameTurnLines(descriptors, [])) console.log(l);
+    const { unlaunched } = launchDescriptors(descriptors, { scratch, reason: 'start', rollbackOnFail: true });
+    for (const l of CL.sameTurnLines(unlaunched, [])) console.log(l);
     pulseCursor(`start ${id}`);
     writeExternalWarning(r);
     return;
@@ -319,7 +408,7 @@ export function cmdTrackFile() {
 }
 
 /** `ravenseat fill` (the usage is at the top of queue.mjs). */
-export function cmdFill() {
+export async function cmdFill() {
   // ---- next -> start -> trackFile -> make-queue-common -> make-mission in one call ----
   const scratch = scratchpadFor();
   if (!scratch)
@@ -352,6 +441,18 @@ export function cmdFill() {
   logLoad({ command: 'fill', queue: read(), load });
   logQueueSession({ kind: 'active', command: 'fill', queue: read() }); // AW-5: opens a queue session once
   detectPushes();
+  // GitHub #8: opt-in automatic cloud routine dispatch (cloud.send: "auto") before local slot selection.
+  // Skipped on --ids, --local-only, or when any non-load start guard (drain, night, budget, wind-down, usageLimit) stops fill.
+  let autoCloud = { sent: [], fallback: [], unclear: [], lines: [], skippedReason: null };
+  if (!ids.length && !a.includes('--local-only') && CONFIG.cloud?.send === 'auto') {
+    const q0 = read();
+    const nonLoadGuard = L.startGuard(q0, usage, { cursor: readCursor(), load: null });
+    if (!nonLoadGuard) {
+      const triage0 = triageState(q0, { uncommitted });
+      autoCloud = await tryAutoCloudSend({ uncommitted, skip: triage0.skip, localOnly: false, cap: max });
+      for (const l of autoCloud.lines) console.log(l);
+    }
+  }
   const attemptLog = attemptRows(read().tasks.filter((x) => x.status === 'waiting' || x.status === 'running'));
   let quotaMessage = null;
   let loadMessage = null;
@@ -365,6 +466,7 @@ export function cmdFill() {
   const selected = edit((queue) => {
     // Done focus stages are taken out before the selection (does not change the order: a done stage has no tasks).
     autoCleanFocus(queue, 'fill');
+    for (const r of queue.tasks.filter((x) => x.status === 'running')) syncAttempts(r, attemptLog);
     const out = [];
     const triage = triageState(queue, { uncommitted });
     if (ids.length) {
@@ -412,6 +514,10 @@ export function cmdFill() {
     } else {
       const guard = L.startGuard(queue, usage, { cursor: readCursor(), load });
       if (guard) {
+        if (autoCloud.sent.length && guard.code === 7) {
+          console.log(guard.message);
+          return [];
+        }
         for (const l of L.heldBackLines(L.uncommittedSkipped(queue, uncommitted))) console.log(l);
         die(guard.message, guard.code);
       }
@@ -429,6 +535,23 @@ export function cmdFill() {
         if (t.limit != null && !a.includes('--over-quota')) quotaMax = t.limit;
       } catch (e) {
         quotaMessage = `(The quota forecast failed: ${e?.message ?? e}; ravenseat capacity)`;
+      }
+      // SEAM-5: optional external capacity provider (through lib/clients/index.js), strictly fail-open.
+      if (CONFIG.capacity?.providerCommand) {
+        try {
+          const activeOnes = queue.tasks.filter((x) => x.status === 'running').length;
+          const pr = CL.capacityThroughClient(CONFIG, { root: GIT_ROOT, activeCount: activeOnes });
+          if (pr.ok && pr.cap) {
+            if (pr.cap.message) quotaMessage = quotaMessage ? `${quotaMessage}\n${pr.cap.message}` : pr.cap.message;
+            if (pr.cap.limit != null && !a.includes('--over-quota')) quotaMax = Math.min(quotaMax, pr.cap.limit);
+          } else if (pr.enabled && !pr.ok && pr.error) {
+            const warn = `(Capacity provider failed: ${pr.error})`;
+            quotaMessage = quotaMessage ? `${quotaMessage}\n${warn}` : warn;
+          }
+        } catch (e) {
+          const warn = `(Capacity provider failed: ${e?.message ?? e})`;
+          quotaMessage = quotaMessage ? `${quotaMessage}\n${warn}` : warn;
+        }
       }
       // Load-aware slots (lib/loadSlots.js): under load selectNext opens fewer slots; the line says why.
       loadMessage = loadSlotsLine(queue, load);
@@ -467,6 +590,8 @@ export function cmdFill() {
   };
   if (quotaMessage) console.log(quotaMessage);
   if (loadMessage) console.log(loadMessage);
+  for (const l of roundHintLines({ queue: read(), printed: loadMessage })) console.log(l); // LG-1: ceilings and how to change them, once per round
+  { const rq = read(); if (L.spaceUse(rq).reviewLine) console.log(L.spaceUse(rq).reviewLine); }
   focusCleanOut();
   // The triage prompt files and lines (cli/triage.mjs); the agents join the same-turn block below.
   const triageOut = writeTriageSteps(read(), triageSteps, { scratch, head });
@@ -474,7 +599,12 @@ export function cmdFill() {
   // CX-0a: the tasks for another client that fill left out, each with the command that runs it by hand.
   const clientLines = ids.length ? [] : clientWaitLines(read(), uncommitted);
   if (!selected.length) {
-    console.log('Nothing can start now (see show and state).');
+    // A fill that only sent to the cloud still prints the triage lines and the same-turn block below: the triage
+    // steps were stamped under the lock, so dropping their agent lines would leave those tasks asked but never triaged.
+    if (autoCloud.sent.length) {
+      console.log(`No local tasks started (sent ${autoCloud.sent.length} task(s) to the cloud: ${autoCloud.sent.map((x) => x.id).join(', ')}).`);
+      pulseCursor(`fill cloud ${autoCloud.sent.map((x) => x.id).join(' ')}`);
+    } else console.log('Nothing can start now (see show and state).');
     const inBatch = read().tasks.filter((o) => o.status === 'waiting' && L.isBatched(o)).map((o) => o.id);
     if (inBatch.length)
       console.log(`In the batch queue, not started alone: ${inBatch.join(', ')}. ravenseat batch packs them; ravenseat edit <id> --json '{"batched":false}' lets one start by itself.`);
@@ -508,9 +638,9 @@ export function cmdFill() {
   resolveWarning();
   // Tracks that were just started count as active (they are running in the queue file now).
   parallelWarning({ fill: true });
-  // All the agents are started in the SAME turn (parallel Agent calls), not one per turn: the tracks and the triage
-  // helpers.
-  for (const l of CL.sameTurnLines(descriptors, triageOut.agents)) console.log(l);
+  // Launch externally via tracks.launch when configured; print in-chat agent lines for remaining descriptors + triage.
+  const { unlaunched } = launchDescriptors(descriptors, { scratch, reason: 'fill', rollbackOnFail: true });
+  for (const l of CL.sameTurnLines(unlaunched, triageOut.agents)) console.log(l);
 }
 
 /**
@@ -564,11 +694,15 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
   // subagent_type, model and the agent message) is derived from it by the task's adapter (lib/clients/).
   const descriptors = selected.map((v) => {
     const o = queue.tasks.find((x) => x.id === v.id);
+    const route = MR.resolveTaskRouting(o, CONFIG.models);
     return MD.missionDescriptor(o, {
       client: adapterFor(o).id,
       promptFile: path.join(scratch, `prompt-${o.id}.md`),
       baseSha: head,
       attemptId: AT.current(o)?.id,
+      model: route.model,
+      effort: route.effort,
+      explicitEffort: route.explicitEffort,
       isNew: v.new,
       warning: withWarning.includes(o.id),
     });
@@ -688,6 +822,7 @@ export function cmdPick() {
   // process is started. Friction: none, the steps were printed before too; the command is one more line.
   const other = L.clientWait(o) ? adapterFor(o) : null;
   const scratchNow = scratchpadFor();
+  const pickRoute = MR.resolveTaskRouting(o, CONFIG.models);
   const runLine = other
     ? other.startLine(
         MD.missionDescriptor(o, {
@@ -695,6 +830,9 @@ export function cmdPick() {
           worktree: wt,
           promptFile: scratchNow ? path.join(scratchNow, `prompt-${id}.md`) : `<scratch>/prompt-${id}.md`,
           baseSha: o.head_start ?? null,
+          model: pickRoute.model,
+          effort: pickRoute.effort,
+          explicitEffort: pickRoute.explicitEffort,
         }),
       )
     : null;
@@ -1152,8 +1290,20 @@ export function cmdResume() {
       `${adjusted.swapped ? '' : '  WARNING: could not find the setup line to add --continue to; check the prompt'}`,
   );
   // The agent line from the round's descriptor (track id <id>-r<N>, the round prompt), in the task's client format.
-  const d = MD.missionDescriptor(o, { client: adapterFor(o).id, trackId, branch, promptFile: prompt, baseSha: head, attemptId: attempt.id });
-  console.log(CL.clientFor(d.client).resumeLine(d));
+  const resumeRoute = MR.resolveTaskRouting(o, CONFIG.models);
+  const d = MD.missionDescriptor(o, {
+    client: adapterFor(o).id,
+    trackId,
+    branch,
+    promptFile: prompt,
+    baseSha: head,
+    attemptId: attempt.id,
+    model: resumeRoute.model,
+    effort: resumeRoute.effort,
+    explicitEffort: resumeRoute.explicitEffort,
+  });
+  const { unlaunched } = launchDescriptors([d], { scratch, reason: `resume:${reason}`, rollbackOnFail: false });
+  if (unlaunched.length) console.log(CL.clientFor(d.client).resumeLine(d));
   // If the branch is still checked out in a worktree, prepare-track --continue refuses: the old agent must be done.
   if (holder) {
     const where = holderPath;

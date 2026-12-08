@@ -11,7 +11,8 @@
 // `bash -c "..."` count) is a test runner: npm/pnpm/yarn/bun test, `npm run test*` or `redteam*` (not the report), vitest,
 // jest or playwright (bare, through npx/pnpx/bunx/npm exec, or a node_modules path run by node), or
 // scripts/test-changed.mjs. `--version` and `--help` are not runs. A line that already calls `ravenseat heavy` is never
-// flagged again.
+// flagged again. A targeted vitest run (TSP-4: `vitest run` naming only test files, at most TARGETED_MAX of them) is not
+// heavy: it runs at once, beside the gate slot, instead of queueing behind a whole gate run.
 //
 // The setting processGuard.heavyQueue: warn (default) gives the agent one line of context and the command runs; deny
 // refuses it with the exact wrapped command to run instead; off says nothing. The hook only builds the answer: it never
@@ -36,6 +37,16 @@ const PACKAGE_RUNNERS = new Set(['npx', 'pnpx', 'bunx']);
 const NODE_SCRIPT = /(^|[\\/])node_modules[\\/](\.bin[\\/])?(vitest|jest|playwright)([\\/]|\.|$)|(^|[\\/])test-changed\.mjs$/i;
 
 /** processGuard.heavyQueue in effect: warn, deny or off; anything else is warn. */
+/** A vitest run naming only test files, at most this many, is a targeted run (TSP-4), not a heavy one. */
+const TARGETED_MAX = 10;
+const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/i;
+
+/** Are these the words after vitest of a targeted run: `run` (or nothing) and 1 to TARGETED_MAX test files? */
+function targeted(args) {
+  const rest = args[0] === 'run' ? args.slice(1) : args;
+  return rest.length > 0 && rest.length <= TARGETED_MAX && rest.every((w) => TEST_FILE.test(w));
+}
+
 function modeOf(cfg) {
   const v = String(cfg?.processGuard?.heavyQueue ?? 'warn').trim().toLowerCase();
   return MODES.includes(v) ? v : 'warn';
@@ -47,8 +58,9 @@ function matchOne(t, i0) {
   const rest = t.slice(i0 + 1);
   if (rest.some((x) => x === '--version' || x === '--help' || x === '-v' || x === '-h')) return null;
   const words = rest.filter((x) => !x.startsWith('-'));
-  const runner = (name) => {
+  const runner = (name, after = []) => {
     const w = SC.commandWord(name);
+    if (w === 'vitest' && targeted(after)) return null;
     return RUNNERS.has(w) ? w : null;
   };
   if (PACKAGE_MANAGERS.has(word)) {
@@ -57,13 +69,14 @@ function matchOne(t, i0) {
     if ((a === 'run' || a === 'run-script') && TEST_SCRIPT.test(b ?? '') && !NOT_A_RUN.has(b)) return `${word} run ${b}`;
     // yarn and pnpm run a script by its bare name: `yarn redteam`.
     if (word !== 'npm' && TEST_SCRIPT.test(a ?? '') && !NOT_A_RUN.has(a)) return `${word} ${a}`;
-    if (a === 'exec' || a === 'dlx' || a === 'x') return runner(b);
+    if (a === 'exec' || a === 'dlx' || a === 'x') return runner(b, words.slice(2));
     return null;
   }
-  if (PACKAGE_RUNNERS.has(word)) return runner(words[0]);
-  if (RUNNERS.has(word)) return word;
+  if (PACKAGE_RUNNERS.has(word)) return runner(words[0], words.slice(1));
+  if (RUNNERS.has(word)) return runner(t[i0], words);
   if (word === 'node' || word === 'bun') {
     const m = NODE_SCRIPT.exec(words[0] ?? '');
+    if (m && m[3]?.toLowerCase() === 'vitest' && targeted(words.slice(1))) return null;
     if (m) return m[3] ? m[3].toLowerCase() : 'test:changed';
   }
   return null;
@@ -119,4 +132,52 @@ function answer({ command, match, mode, cli = 'ravenseat' }) {
   return { decision: 'context', text: `${why} This run goes ahead (processGuard.heavyQueue warn).` };
 }
 
-module.exports = { MODES, modeOf, heavyMatch, answer };
+// ---- FR-27: the command line `ravenseat heavy` starts --------------------------------------------------------------
+// `ravenseat heavy -- npx vitest run <122 files>` printed only "The syntax of the command is incorrect." on Windows: the
+// line went through cmd.exe, which takes at most 8191 characters. heavy now checks the length before it starts (and
+// before it takes a slot), runs plain `node ...` argv without a shell, and never ends green after cmd.exe rejected a line.
+
+/** cmd.exe's longest command line, and CreateProcess's (a start without a shell). */
+const SHELL_LIMIT = 8191;
+const PROCESS_LIMIT = 32767;
+
+/**
+ * Is this command line too long to start? null when it may start, else { code: 2, line } with one line naming the
+ * length, the limit and the fix. Only Windows has a limit this low; elsewhere null.
+ * @param {string} command the line as it is started (shell) or the joined argv (no shell)
+ * @param {{ platform?: string, shell?: boolean }} [o]
+ */
+function lineCheck(command, { platform = process.platform, shell = true } = {}) {
+  if (platform !== 'win32') return null;
+  const length = String(command ?? '').length;
+  const limit = shell ? SHELL_LIMIT : PROCESS_LIMIT;
+  if (length <= limit) return null;
+  const where = shell ? 'the cmd.exe limit' : 'the Windows command line limit';
+  return {
+    code: 2,
+    line:
+      `ravenseat heavy: the command line is ${length} characters, over ${where} of ${limit}, so nothing ran. ` +
+      'Split the file list into calls of about 20 files each, or use a vitest name filter (npx vitest run -t <name>).',
+  };
+}
+
+/**
+ * How heavy starts the words after `--`: several words whose first is node run as argv without a shell ({ shell: false,
+ * args } for node); anything else (one quoted line, npx, npm, vitest) goes through the shell, since on Windows the
+ * .cmd shims of npx and npm need one.
+ * @param {string[]} words
+ */
+function runPlan(words) {
+  if (Array.isArray(words) && words.length > 1 && /^node(\.exe)?$/i.test(String(words[0]))) {
+    return { shell: false, args: words.slice(1).map(String) };
+  }
+  return { shell: true };
+}
+
+/** Did cmd.exe reject the line itself (its first stderr line)? Such a run never counts as green. */
+function shellRejected(stderrStart) {
+  const first = String(stderrStart ?? '').replace(/^\s+/, '').split(/\r?\n/)[0];
+  return /^(The syntax of the command is incorrect\.|The command line is too long\.)$/.test(first.trim());
+}
+
+module.exports = { MODES, TARGETED_MAX, modeOf, heavyMatch, answer, SHELL_LIMIT, PROCESS_LIMIT, lineCheck, runPlan, shellRejected };

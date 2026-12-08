@@ -37,6 +37,9 @@
 'use strict';
 
 
+/** Stable integer schema version on every row written to times.jsonl (SEAM-3, plugin/docs/events.md). */
+const EVENT_SCHEMA_VERSION = 1;
+
 /** The gate kinds gates.mjs runs. */
 const GATE_KINDS = new Set(['quick', 'full', 'precheck']);
 
@@ -80,6 +83,7 @@ function gateAttempt(text, { kind, track = null, branch = null }) {
  */
 function gateRow(r) {
   const row = {
+    schema_v: EVENT_SCHEMA_VERSION,
     time: r.time ?? new Date().toISOString(),
     event: 'gate',
     track: r.track ?? null,
@@ -136,6 +140,7 @@ function gateRow(r) {
 /** A main session's compaction row (SessionStart with source compact). */
 function sessionCompactRow({ time, sessionId, orchestrator }) {
   return {
+    schema_v: EVENT_SCHEMA_VERSION,
     time: time ?? new Date().toISOString(),
     event: 'compact',
     scope: 'session',
@@ -155,6 +160,7 @@ function trackCompactRows({ time, agentId, agentType, track = null, before, afte
   const rows = [];
   for (let n = from + 1; n <= to; n++)
     rows.push({
+      schema_v: EVENT_SCHEMA_VERSION,
       time: time ?? new Date().toISOString(),
       event: 'compact',
       scope: 'track',
@@ -215,6 +221,7 @@ function agentsWithoutDone(rows, { from = null } = {}) {
 function killedDoneRow({ start, stat, time }) {
   const { track, ...counts } = stat ?? {};
   const row = {
+    schema_v: EVENT_SCHEMA_VERSION,
     time: time ?? new Date().toISOString(),
     wave: start?.wave ?? 'unknown',
     track: track ?? start?.track ?? String(start?.agent_id ?? '').slice(0, 12),
@@ -232,6 +239,7 @@ function killedDoneRow({ start, stat, time }) {
 }
 
 module.exports = {
+  EVENT_SCHEMA_VERSION,
   GATE_KINDS,
   trackFromBranch,
   gateAttempt,

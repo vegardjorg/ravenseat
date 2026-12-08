@@ -111,6 +111,41 @@ function commandHead(command) {
 }
 
 /**
+ * True when a shell command looks like a normal check or gate run (tests, typecheck, lint, build, ravenseat gates),
+ * where red runs with edits in between are expected work rather than a broken tool. Pure; never stores the command.
+ */
+function isExpectedCheckCommand(command) {
+  const s = String(command ?? '').trim();
+  if (!s) return false;
+  const steps = s.split(/&&|\|\||;|\|/).map((x) => x.trim()).filter(Boolean);
+  const step = steps.find((x) => !/^(?:cd|Set-Location|pushd)(?:\s|$)/i.test(x)) ?? '';
+  if (!step) return false;
+  const words = step.split(/\s+/).filter((w) => !/^[A-Za-z_]\w*=/.test(w));
+  const head = words.slice(0, 4).map((w) => w.toLowerCase());
+  const first = head[0] ?? '';
+  const second = head[1] ?? '';
+  const third = head[2] ?? '';
+  const CHECK_BIN = new Set([
+    'vitest', 'jest', 'mocha', 'pytest', 'playwright', 'cypress', 'tsc', 'tsgo', 'eslint', 'oxlint', 'biome',
+    'prettier', 'oxfmt', 'stylelint', 'ruff', 'mypy', 'pyright', 'flake8', 'rubocop', 'rspec',
+  ]);
+  if (CHECK_BIN.has(first)) return true;
+  if ((first === 'npx' || first === 'pnpx' || first === 'bunx') && CHECK_BIN.has(second)) return true;
+  if (first === 'npm' || first === 'pnpm' || first === 'yarn' || first === 'bun') {
+    const script = second === 'run' || second === 'exec' ? third : second;
+    if (CHECK_BIN.has(script)) return true;
+    if (/^(?:test|lint|typecheck|type-check|check|build|verify|format|fmt|gates)(?:[:_-]|$)/.test(script)) return true;
+  }
+  if ((first === 'cargo' || first === 'go' || first === 'dotnet') && /^(?:test|check|clippy|vet|build|fmt)$/.test(second))
+    return true;
+  if (first === 'python' || first === 'python3' || first === 'uv') {
+    if (head.some((w) => CHECK_BIN.has(w) || w === 'unittest')) return true;
+  }
+  if (/ravenseat|gates\.mjs/i.test(step) && /\bgates\b|--quick|--full|--precheck|--delta/.test(step)) return true;
+  return false;
+}
+
+/**
  * The failure's signature, or null when there is no error text to key on.
  * @param {{ tool: { name?: string, input?: { command?: string } }, error?: unknown }} h the hook payload read through
  *   the adapter (lib/clients/claude/hookInput.js; error is PostToolUseFailure's error text)
@@ -158,4 +193,4 @@ function text(sig, n) {
   return `Loop note: the same ${sig.tool} failure ("${what}") has now come back ${n} times, with file edits between the tries.`;
 }
 
-module.exports = { EDIT_TOOLS, REPEATS, MAX_SIGNATURES, STALE_MS, isEdit, setting, edits, noteEdit, pruneStale, commandHead, signature, step, prune, text };
+module.exports = { EDIT_TOOLS, REPEATS, MAX_SIGNATURES, STALE_MS, isEdit, setting, edits, noteEdit, pruneStale, commandHead, isExpectedCheckCommand, signature, step, prune, text };

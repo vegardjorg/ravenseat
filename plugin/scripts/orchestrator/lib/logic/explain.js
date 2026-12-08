@@ -4,7 +4,7 @@
 // The answer is built from the SAME rules the queue starts by, never an own copy: blockersWithPause (dependencies,
 // owner questions, file and DB conflicts, parking, paused project, focus), uncommittedCollision, startGuard (usage
 // limit, daily quota, night pause, wind-down, load), selectNext (what fill would start now) and the limits in
-// spaceUse (slots, D+, DB, per domain). For a running task: when it started, the round, an open block, and the last
+// spaceUse (slots, D+, DB, per domain, the review WIP limit maxReview). For a running task: when it started, the round, an open block, and the last
 // sign of life with its source (measured by the caller, lib/trackActivity.js), against the SILENT limit.
 // No I/O here: the caller (cli/explain.mjs) reads git and the transcripts.
 // =============================================================
@@ -95,17 +95,27 @@ function explainTask(queue, id, { L, now = Date.now(), uncommitted = [], dailyUs
   // Not selected: the limits, and the place among the ones that wait for a slot.
   const use = L.spaceUse(queue);
   const g = use.limits;
+  // The review WIP limit (JAM-3): a full review column stops every new start but fix and unblock tasks.
+  const GU = require('./guards.js');
+  const heldByReview = use.reviewFull && !GU.unblocks(o) && !GU.isFixTask(o);
+  if (heldByReview)
+    lines.push(
+      `${use.reviewLine} (limit maxReview ${use.maxReview}; a fix task or the label unblock still starts).`,
+    );
   if (use.available <= 0) lines.push(`All ${g.maxConcurrent} slots are taken (limit maxConcurrent).`);
+  if (use.available <= 0) lines.push(...require('../limitHint.js').ceilingLines('maxConcurrent'));
   if (o.class === 'D+' && use.dPlus >= g.maxDPlus) lines.push(`${use.dPlus} D+ task(s) run already (limit maxDPlus ${g.maxDPlus}).`);
   if (L.hasMigr(o) && use.db >= g.maxDb) lines.push(`${use.db} task(s) with migrations run already (limit maxDb ${g.maxDb}).`);
   if ((use.perDomain.get(o.domain) ?? 0) >= g.maxPerDomain)
     lines.push(`${use.perDomain.get(o.domain)} task(s) in the domain ${o.domain} run already (limit maxPerDomain ${g.maxPerDomain}).`);
   // Its place: what selectNext would start with every slot free.
-  const wide = L.selectNext({ ...queue, limits: { ...g, maxConcurrent: tasks.length + 1 } }, now, { uncommitted });
+  // Its place: what selectNext would start with every slot free and no review WIP limit.
+  const wide = L.selectNext({ ...queue, limits: { ...g, maxConcurrent: tasks.length + 1, maxReview: null } }, now, { uncommitted });
   const place = wide.findIndex((x) => x.id === id);
   if (place >= 0) lines.push(`Place ${place + 1} of ${wide.length} among the tasks that could start (by focus step, then score).`);
   else lines.push('A task picked ahead of it in the same round conflicts with it (files or DB objects).');
-  return head(guard ? `waiting, and held by ${guard.stop}` : 'waiting for a slot');
+  if (guard) return head(`waiting, and held by ${guard.stop}`);
+  return head(heldByReview ? 'waiting: the review column is full (maxReview)' : 'waiting for a slot');
 }
 
 module.exports = { explainTask };

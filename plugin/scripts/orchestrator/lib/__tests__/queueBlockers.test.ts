@@ -48,6 +48,7 @@ describe('blocker reasons (pure)', () => {
       'merge-conflict',
       'merge-guard',
       'merge-stopped',
+      'merge-hold',
       'gate-red',
       'context',
       'quota',

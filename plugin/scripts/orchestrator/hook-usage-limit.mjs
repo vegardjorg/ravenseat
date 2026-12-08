@@ -49,6 +49,17 @@ async function main() {
   // The payload in the core's names (lib/clients/claude/hookInput.js, through the adapter); decide reads its error.
   const input = require('./lib/clients/index.js').clientFor().hooks.read(JSON.parse(await readStdin()));
   const folder = dataFolder();
+  // GitHub #5 comment #5: ignore StopFailure from unrelated sessions (e.g. a standalone `claude -p` on another profile).
+  let runningIds = [];
+  let tasks = [];
+  try {
+    const q = JSON.parse(require('node:fs').readFileSync(require('node:path').join(folder, 'queue.json'), 'utf8'));
+    tasks = q.tasks ?? [];
+    runningIds = tasks.filter((o) => o?.status === 'running').map((o) => String(o.id));
+  } catch {
+    runningIds = []; // no queue: only the bound orchestrator counts
+  }
+  if (!UL.belongsToQueue(input, { cursor: UL.readCursor(folder), runningIds })) return;
   // Only a rate_limit stop is worth waiting for; any other stop reads the transcript once.
   const attempts = input.error === 'rate_limit' ? ATTEMPTS : 1;
   let rec = null;
@@ -57,7 +68,8 @@ async function main() {
     const tail = UL.readTail(input.transcript);
     if (UL.fromTranscriptTail(tail) || i === attempts) rec = UL.decide(input, { tail, observed: readObserved(folder) });
   }
-  if (rec) UL.write(folder, UL.merge(UL.read(folder), rec));
+  // A launched track whose launcher named its account saves the limit under that account (UL-2).
+  if (rec) UL.write(folder, UL.recordFor(UL.read(folder), rec, UL.accountForSession(input, tasks)));
 }
 
 main()

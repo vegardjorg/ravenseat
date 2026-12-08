@@ -28,6 +28,8 @@ import { containsCommit, gitPathOf, mergeCommitFor, ML, takeMergeLock } from './
 import { tidyAfterMerge } from './afterMerge.mjs';
 
 const GB = require('./lib/gitSurfaceBaseline.js');
+// The time-out rule (JAM-1): a run stopped only by its time budget is unverified, never a red stop (lib/baseHealth.js).
+const BH = require('./lib/baseHealth.js');
 const CONTROLS = require('./lib/controls.js');
 // The reviewers' findings as items that stop done, and the merge gate on the chosen reviewers (lib/reviewItems.js).
 const RI = require('./lib/reviewItems.js');
@@ -50,6 +52,15 @@ function mergeGateKnown(tip) {
     sha: tip, kinds: ['quick', 'full'], commands, setupHash: GE.setupHash(CONFIG.gates), legacy: false,
   });
   if (!known) return { stop: null, run: true };
+  // JAM-1: red only because the time budget stopped it (no red command before it): no evidence either way, so merge runs
+  // the gates once itself (mergeGateRun), and that run decides. Not a stop, and no owner's word needed.
+  if (known.ok !== true && BH.timeoutOnly({ entry: known }).only) {
+    console.log(
+      `The quick gates at ${String(tip).slice(0, 12)} were stopped by the time budget (${known.kind}, ravenseat's own run ` +
+        `at ${known.time}) with no other red command: that is no evidence either way, so merge runs them once now.`,
+    );
+    return { stop: null, run: true };
+  }
   if (known.ok !== true) return { stop: 'same-tip', run: false };
   const covered = GE.coverageLine(known);
   console.log(`Gates green at ${String(tip).slice(0, 12)} (${known.kind}, ravenseat's own run at ${known.time}${covered ? `, ${covered}` : ''}); not run again.`);
@@ -67,22 +78,50 @@ function dieGateRed(id, stop, tip) {
 }
 
 /**
+ * M1 (JAM-1): "unverified" is no lasting way past the gate. A stop at the budget is red when one of the same commands
+ * already stopped at the budget (lib/baseHealth.js repeatedTimeout) on the track's previous tip (its newest gate evidence
+ * entry on another sha: a stop on the same tip, receive's, is the one merge reruns once). The base side (one slow
+ * command carrying track after track past the gate) is closed where the base verdict is recorded (cli/baseHealth.mjs
+ * recordVerdict: unverified twice in a row on the same command is red). Returns { command, where } or null.
+ */
+function repeatedTimeoutOf({ o, branch, entry, entries, commands }) {
+  const prev = BH.previousEntry(entries, entry, (e) => e.sha !== entry.sha && (e.track === o.id || (!!branch && e.branch === branch)));
+  const onTrack = BH.repeatedTimeout({ commands, previous: prev });
+  return onTrack ? { command: onTrack, where: `the previous tip ${String(prev.sha).slice(0, 12)} stopped on it too` } : null;
+}
+
+/**
  * The quick gates run by merge itself on the track tip when there was no evidence for it (mergeGateKnown): in the
- * track's worktree (receiveGates, step merge), the record stored as the task's gate_check. Returns null (green) or
- * 'same-tip' (red), or dies for the owner when the run was tampered.
+ * track's worktree (receiveGates, step merge), the record stored as the task's gate_check. Returns { stop: null } (green),
+ * { stop: 'same-tip' } (red), { stop: null, unverified: { budgetSec } } (JAM-1: red only because the time budget stopped
+ * it, with no failed test: lib/baseHealth.js timeoutOnly on this run's own evidence entry), or dies for the owner
+ * when the run was tampered. Never twice in a row (M1, repeatedTimeoutOf): a second stop on the same command is red.
  */
 function mergeGateRun(o, { branch, scratch }) {
   const r = receiveGates(o, { branch, scratch, step: 'merge' });
   if (r.tampered)
     die(GB.tamperedMessage({ what: 'the check run at merge', reason: r.tampered, ravenseat: CLI, again: `${CLI} merge ${o.id}` }));
-  if (r.status === 'off') return null;
+  if (r.status === 'off') return { stop: null };
+  let unverified = null;
+  if (r.status === 'red' && r.record?.evidence_id) {
+    // This run's own entry (receiveGates found it by time and sha), never one a track wrote: the store is trusted only so.
+    const GE = require('./lib/gateEvidence.js');
+    const entries = GE.readStore(GE.storeFile(FOLDER)).entries;
+    const entry = entries.find((e) => e.id === r.record.evidence_id) ?? null;
+    const t = entry ? BH.timeoutOnly({ entry, log: r.log ?? '' }) : null;
+    const again = t?.only ? repeatedTimeoutOf({ o, branch, entry, entries, commands: t.commands }) : null;
+    if (again) console.log(`The quick gates stopped at the time budget on \`${again.command}\` again (${again.where}): red, not unverified.`);
+    else if (t?.only) unverified = { budgetSec: t.budgetSec ?? BH.baseGateSetup(CONFIG).timeoutSec };
+    else if (t?.reason && entry?.timed_out) console.log(`The quick gates timed out, but are red anyway: ${t.reason}.`);
+  }
   // A fresh run's record goes into the queue (red: what resume and the fix brief read); a reused green one is there already.
   if (r.record.ran)
     edit((queue) => {
       const t = queue.tasks.find((x) => x.id === o.id);
-      if (t) t.gate_check = r.record;
+      if (t) t.gate_check = unverified ? { ...r.record, timed_out: true } : r.record;
     });
-  return r.status === 'red' ? 'same-tip' : null;
+  if (unverified) return { stop: null, unverified };
+  return { stop: r.status === 'red' ? 'same-tip' : null };
 }
 
 /**
@@ -210,10 +249,28 @@ export async function mergeChecks() {
   // What receive found (lib/gateEvidence.js mergeStop): a red quick gate is a fix round, never a merge. The merge's own
   // gates run after the merge, so without this stop the red code is on the base branch before anyone says no. A resume
   // does not ask: the merge is in already.
+  if (resume) {
+    // SEAM-4: a merge paused by a merge-hold question cannot resume until that question is resolved.
+    const holdId = require('./lib/logic/conflicts.js')
+      .mergeWaitingOn(o, read().resolved)
+      .find((q) => q.startsWith(`${id}.merge-hold`));
+    if (holdId)
+      die(
+        `STOP: ${id} is still held by owner question ${holdId}. ` +
+          `Resolve first: ${CLI} resolve ${holdId} --answer "<answer>", then ${CLI} merge ${id} --resume.`,
+      );
+  }
   if (!resume) {
     // The owner rows the task relies on, against the owner log (owner decision B2): a row written into queue.json some
     // other way stops here, before any step.
     stopOnOwnerRows(id, `${CLI} merge ${id} again`);
+    // SEAM-2: hold the merge on an unresolved merge_waiting_on question (plain waiting_on holds starts only).
+    const openWaits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, read().resolved);
+    if (openWaits.length)
+      die(
+        `STOP: ${id} is held from merging while owner question(s) are open: ${openWaits.join(', ')}. ` +
+          `Resolve first: ${openWaits.map((q) => `${CLI} resolve ${q} --answer "<answer>"`).join('; ')}, then ${CLI} merge ${id}. Nothing was done.`,
+      );
     // Friction: a PARTIAL delivery stops the merge until a finished receive or --allow-partial per merge.
     // merge.partialStop false (default true, a weakened guard doctor names) merges it with one WARNING line instead; the
     // task still stays in review (afterMerge reads delivered_partial), so nothing of the task is marked done.
@@ -366,9 +423,18 @@ export async function mergeChecks() {
   const wasRed = resume ? null : guardBeforeMerge({ id, force: a.includes('--force-red-base'), folder: scratch ?? FOLDER });
   // gateEvidence.mode own and external with no evidence for the tip (mergeGateKnown above): the quick gates run now in
   // the track's worktree, before the merge. Red: a fix round, never a merge.
+  // JAM-1: a run stopped only by the time budget again: the merge goes on unverified (mergeSteps prints the UNVERIFIED line
+  // and writes the merged-unverified row once the merge commit exists). No owner ask: a slow suite is not broken code.
+  let unverified = null;
   if (!resume && gateRunPending) {
     const s = mergeGateRun(o, { branch, scratch });
-    if (s) dieGateRed(id, s, trackTip);
+    if (s.stop) dieGateRed(id, s.stop, trackTip);
+    unverified = s.unverified ?? null;
+    if (unverified)
+      console.log(
+        `The quick gates on ${String(trackTip).slice(0, 12)} stopped at the time budget again (${unverified.budgetSec} s) ` +
+          `with no failed test: ${id} is merged unverified.`,
+      );
   }
   // The done command (lib/doneCheck.js) once more before the merge, unless the last run was green on this exact tip with
   // this command (receive ran it, and no fix round has added commits since). Red: a fix round, never a merge.
@@ -406,6 +472,6 @@ export async function mergeChecks() {
   }
   return {
     id, resume, allowGuard, lockCtl, o, branch, trackTip, state0, keepReview, restLine, withoutFill, scratch, resumeCommit,
-    beforeMerge, wasRed,
+    beforeMerge, wasRed, unverified,
   };
 }

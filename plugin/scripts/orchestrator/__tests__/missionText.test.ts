@@ -60,9 +60,9 @@ const REQUIREMENT: [string, string[]][] = [
   ['never read them', ALL],
   ['offset`/`limit', ALL],
   ['NEVER write your own check script', ALL],
-  ['ravenseat gates --quick', ALL],
+  ['ravenseat gates --precheck', ALL],
   // FR-2: a green quick gate is committed before any clean-up, so a working state is never lost
-  ['commit as soon as the quick gates are green, before any clean-up', ALL],
+  ['Commit as soon as they are green,', ALL],
   ['RESULT status=DONE|PARTIAL', ALL],
   ['at most about 1,500 characters', ALL],
   ['track-result.md', ALL],
@@ -279,10 +279,9 @@ describe('the "Tools here" block (mission.toolCatalog)', () => {
     expect(t).toMatch(/read-only git/);
     expect(t).toContain('guards.agentPackages');
   });
-  it('fix round 1 item 3: with the heavy guard on, the targeted test goes through the machine queue', () => {
+  it('TSP-4: with the heavy guard on, up to 10 files run at once and only a larger run goes through the machine queue', () => {
     const t = toolCatalog({ pkg, bin: [], cli: 'ravenseat', heavy: true });
-    expect(t).toContain('`ravenseat heavy -- npx vitest run <files>`');
-    expect(t).not.toMatch(/(^|[^-] )`npx vitest run/m);
+    expect(t).toContain('- targeted tests: `npx vitest run <files>` (at most 10 files; more: `ravenseat heavy -- npx vitest run <files>`)');
     expect(toolCatalog({ pkg, cli: 'rs' })).toContain('- targeted tests: `npx vitest run <files>`');
   });
   it('no targeted test line without vitest, and no empty lists without a package.json', () => {

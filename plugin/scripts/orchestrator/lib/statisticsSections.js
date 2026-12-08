@@ -256,7 +256,7 @@ function machineSection({ queue, gateRows, loadRows, days, tz, now }) {
     if (!x) continue;
     const free = num(r.free_memory_pct);
     if (free != null) x.min_free = x.min_free == null ? free : Math.min(x.min_free, free);
-    if (r.command === 'sample') {
+    if (r.command === 'sample' || r.command === 'pulse') { // LG-1: a pulse round is a reading, not a start
       x.samples += 1;
       continue;
     }

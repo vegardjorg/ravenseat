@@ -134,12 +134,18 @@ export function tracksData(ctx) {
     }
     const agentTask = new Map();
     for (const [id, x] of ACT.agentsByTask(rows, running)) for (const a of x.agents) agentTask.set(a, id);
+    const endedAt = new Map();
+    for (const r of rows) {
+      if (r?.event !== 'done' || !r.agent_id) continue;
+      const t = Date.parse(r.time ?? '');
+      if (Number.isFinite(t) && (endedAt.get(r.agent_id) ?? -Infinity) < t) endedAt.set(r.agent_id, t);
+    }
     const root = ACT.transcriptsRoot(MAIN_TREE);
     const taskOf = (agentId) => {
       const p = ACT.findTranscript(root, agentId);
       return p ? AW.missionTask(AW.readHead(p), running, TK) : null;
     };
-    return { agentTask, taskOf, root, ACT };
+    return { agentTask, taskOf, endedAt, root, ACT };
   }
 
   /** The running tasks whose agent auto mode refused, or that fails the same tool again and again (lib/toolTrouble.js). */
@@ -163,10 +169,11 @@ export function tracksData(ctx) {
       if (!Object.keys(waits).length) return [];
       const m = agentMapping(queue);
       if (!m) return [];
-      const { agentTask, taskOf, root, ACT } = m;
+      const { agentTask, taskOf, endedAt, root, ACT } = m;
       return AW.waitingTasks(waits, {
         agentTask,
         taskOf,
+        endedAt,
         mtimeOf: (agentId) => {
           const p = ACT.findTranscript(root, agentId);
           try {

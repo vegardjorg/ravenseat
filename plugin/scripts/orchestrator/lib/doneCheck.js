@@ -52,7 +52,7 @@ const ACCEPTANCE_TEXT_MAX = 300;
  * the merge guard let a change to .claude/ or a hook through (review H2).
  */
 // risk_first (lib/riskFirst.js, DR-2): the track's own stop condition, so it must not soften it after the start.
-const LOCKED_FIELDS = Object.freeze(['done_when', 'acceptance', 'owned_files', 'shared_patch', 'owner_db', 'migr_block', 'risk_first']);
+const LOCKED_FIELDS = Object.freeze(['done_when', 'acceptance', 'owned_files', 'shared_patch', 'owner_db', 'migr_block', 'risk_first', 'merge_waiting_on']);
 const OWNER_BY = new Set(['owner', 'theBoard']);
 /** The statuses before the start; every other status (or a `started` time) locks the fields. */
 const BEFORE_START = new Set(['proposed', 'waiting']);

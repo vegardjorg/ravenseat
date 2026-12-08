@@ -11,6 +11,7 @@
 // for `claude`. No real session starts here. What the real service does is not proven by this file.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
+import { copyRepoWithOrigin } from '../../__tests__/fixtures/gitTemplate';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -52,6 +53,7 @@ const F = require('../cloudFire') as {
   }) => Promise<{ ok: boolean; created?: boolean | null; sessionUrl?: string; retryAfter?: string | null; message?: string }>;
 };
 const S = require('../cloudSetup') as {
+  ROUTINE_PROMPT: string;
   cloudSetupRows: (facts: object) => { status: string; name: string; message: string; fix: string | null }[];
 };
 /* eslint-enable @typescript-eslint/no-require-imports */
@@ -162,6 +164,23 @@ describe('cloudMarker', () => {
 
   it('a stop outranks a done in the same message, so a stopped task is never merged by accident', () => {
     expect(L.cloudMarker('CLOUD-DONE A\nCLOUD-STOP A second thoughts', 'A')?.kind).toBe('stop');
+  });
+
+  it('accepts Conventional Commit prefixes and body lines without matching free prose', () => {
+    expect(L.cloudMarker('chore: CLOUD-DONE A', 'A')).toEqual({ kind: 'done', reason: null });
+    expect(L.cloudMarker('chore(cloud): CLOUD-DONE A', 'A')).toEqual({ kind: 'done', reason: null });
+    expect(L.cloudMarker('chore!: CLOUD-DONE A abc123', 'A')).toEqual({ kind: 'done', reason: null });
+    expect(L.cloudMarker('fix(queue): CLOUD-STOP A needs db', 'A')).toEqual({ kind: 'stop', reason: 'needs db' });
+    expect(L.cloudMarker('chore: finish A\n\nCLOUD-DONE A\n', 'A')).toEqual({ kind: 'done', reason: null });
+    expect(L.cloudMarker('feat: mention of CLOUD-DONE A in a sentence', 'A')).toBeNull();
+  });
+
+  it('routine prompt and finish line handle two-message delivery and Conventional Commit hooks', () => {
+    expect(S.ROUTINE_PROMPT).toContain('<routine-fire-payload>');
+    expect(S.ROUTINE_PROMPT).toMatch(/second message.*wait/i);
+    const p = L.cloudPackage(o('A'), { tasks: [o('A')] }, { text: 'Do A.' });
+    expect(p).toContain('Conventional Commits');
+    expect(p).toContain('chore: CLOUD-DONE A');
   });
 });
 
@@ -327,14 +346,7 @@ function project(tasks: Task[], config: object = {}, extraEnv: Record<string, st
   const folder = tmp('queue-ct-folder-');
   const g = (args: string[], cwd = repo) =>
     execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  g(['init', '-q', '--bare'], origin);
-  g(['init', '-q', '-b', 'main']);
-  fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
-  g(['add', '--', 'README.md']);
-  g(['commit', '-q', '-m', 'start']);
-  g(['remote', 'add', 'origin', origin]);
-  g(['push', '-q', 'origin', 'main']);
-  g(['fetch', '-q', 'origin']);
+  copyRepoWithOrigin(repo, origin, { branch: 'main', files: { 'README.md': 'start\n' }, message: 'start' });
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ features: { cloud: true }, ...config }));
   fs.writeFileSync(

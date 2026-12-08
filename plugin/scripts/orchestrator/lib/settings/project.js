@@ -131,12 +131,29 @@ const ROWS = Object.freeze([
       whyNot: 'A track cut off by the limit leaves a worktree with partial work that has to be picked up by hand.',
       changes: 'New tracks and fix rounds start even after the limit is hit. Doctor will report it.',
     }),
+  row('usageLimit.scope', 'limits', 'choice', 'Usage limit pause covers',
+    'queue (default): any usage limit the queue sees pauses every new start. account: a limit hit by a track that ' +
+    'tracks.launch started on a named account pauses only that account (the launcher gets it as paused_accounts and ' +
+    'starts the work elsewhere or later); a limit of the orchestrator session itself still pauses the queue. To never pause, turn ' +
+    'usageLimit.pause off.', { choices: ['queue', 'account'] }),
   row('capacity.resetDay', 'limits', 'integer', 'Weekly quota reset day',
     'The day the weekly quota resets, 0-6 with 0 = Sunday. Empty = Tuesday.'),
   row('capacity.resetClock', 'limits', 'text', 'Weekly quota reset time', 'The time the weekly quota resets, "HH:MM".'),
   row('capacity.timeZone', 'limits', 'text', 'Weekly quota time zone',
     'The IANA time zone of the reset, like "Europe/Berlin". Empty = the machine\'s own.'),
   row('capacity.planName', 'limits', 'text', 'Subscription name', 'The subscription name used in the capacity text.'),
+  row('capacity.providerCommand', 'limits', 'list', 'External capacity provider command',
+    'Optional argv list (string[], no shell string) returning ravenseat.capacity.v1 JSON to cap fill slots. Strictly fail-open.', { edit: 'file' }),
+  row('capacity.providerTimeoutSec', 'limits', 'integer', 'Capacity provider timeout (seconds)',
+    'Per-call time limit for capacity.providerCommand (1 to 30 seconds, default 10).'),
+  row('capacity.acknowledgeMultiAccountTerms', 'limits', 'onoff', 'Acknowledge external multi-account terms warning',
+    'Acknowledges the provider terms-of-service warning shown in doctor when tracks.launch or capacity.providerCommand is configured.'),
+  row('events.onEventCommand', 'limits', 'list', 'External event stream command',
+    'Optional argv list (string[], no shell string) invoked asynchronously and non-blocking with ravenseat.event.v1 NDJSON on stdin.', { edit: 'file' }),
+  row('events.filter', 'limits', 'list', 'Event stream filter',
+    'Event names forwarded to events.onEventCommand. Empty list forwards every event.', { edit: 'file' }),
+  row('events.timeoutSec', 'limits', 'integer', 'Event stream timeout (seconds)',
+    'Per-invocation time limit for events.onEventCommand (1 to 30 seconds, default 5).'),
   row('models', 'limits', 'object', 'Model per agent',
     'Agent name to model (opus, sonnet, haiku, fable). Empty = the model in each agent\'s own file.'),
   row('prices', 'limits', 'object', 'Price list',
@@ -221,6 +238,12 @@ const ROWS = Object.freeze([
   row('gateQueue.staleMin', 'load', 'integer', 'Slot stale after (minutes)',
     'A run holding a slot touches it every 30 s. A slot whose heartbeat has stopped this long is taken over by the next ' +
     'run, also when the holder\'s process still exists. 0 = no heartbeat, a slot is taken over after 3 hours.'),
+  row('gateQueue.maxWaitMin', 'load', 'integer', 'Longest wait for a gate slot or the evidence lock (minutes)',
+    'A gate run that waits this long for a slot or the evidence lock ends NOT COMPLETED (not green, not red) and names who ' +
+    'held it. The run\'s time budget counts the wait too. 0 = only the budget ends the wait.'),
+  row('gateQueue.stuckMin', 'load', 'integer', 'Gate holder stuck after (minutes)',
+    'A run holding a gate slot with no output and no child CPU this long is shown as STUCK with its pid and command. ' +
+    'Nothing is stopped automatically. 0 = never.'),
   // Friction: warn adds one short note to the agent's context and stops nothing; deny stops an unwrapped test command in
   // a track until it is run as `ravenseat heavy -- <command>`, which can make a track wait for a slot. Warn by default
   // (roadmap 0s V10): the agent learns the wrapper without a hard stop, and deny is never the default. Tracks only; the
@@ -279,6 +302,16 @@ const ROWS = Object.freeze([
   row('tracks.overtimeFactor', 'load', 'number', 'Overtime warning (x estimate)',
     'A running track that has run longer than this many times its estimate gets a WARN row in doctor and a card on ' +
     'the Checks tab. It is never stopped. 0 = off.'),
+  row('tracks.launch', 'load', 'list', 'External track launcher command',
+    'Optional argv list (string[], no shell string) that launches prepared tracks (local or cloud mode) with RAVENSEAT_LAUNCH_FILE and allowlisted env vars. Empty/null = in-chat agents.', { edit: 'file' }),
+  row('tracks.launchTimeoutSec', 'load', 'integer', 'Track launcher timeout (seconds)',
+    'Time limit for tracks.launch to accept a launch (1 to 300 seconds, default 60).'),
+  row('tracks.launchEnvPass', 'load', 'list', 'Extra env vars passed to track launcher',
+    'Opt-in list of environment variable names passed through to tracks.launch (e.g. provider API keys). Ravenseat cloud tokens, QUEUE_* and guard vars are always stripped.', { edit: 'file' }),
+  row('tracks.launchRoles', 'load', 'list', 'Roles started by track launcher',
+    'Roles tracks.launch may start: track (default), reviewer, triage.', { edit: 'file' }),
+  row('tracks.launchPrepareWorktree', 'load', 'onoff', 'Prepare worktree before launching track',
+    'On (default): create or reuse the task worktree before calling tracks.launch. Off: the launcher prepares its own checkout.'),
   row('limits.parallelThreshold', 'load', 'number', 'Low parallelism threshold',
     'The share of concurrent tracks below which fill, receive and pulse write a short queue diagnosis. 0 = off.', QUEUE),
   row('limits.silentMin', 'load', 'integer', 'Silent after (minutes)',

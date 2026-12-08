@@ -37,7 +37,7 @@ const os = require('node:os');
 const DEFAULTS = Object.freeze({
   adaptive: true,
   minSlots: 1,
-  allSlotsFreeMemoryPct: 40,
+  allSlotsFreeMemoryPct: 15, // LG-1: lib/limitHint.js DEFAULT_ALL_SLOTS_PCT
   allSlotsCpuPct: null,
   minSlotsCpuPct: null,
   labelOutside: true,
@@ -291,7 +291,7 @@ function loadLine(ls, running = 0, { top } = {}) {
   const whose = ls.whose ? [`Whose: ${ls.whose}.`, ...(ls.whoseHint ? [`${cap(ls.whoseHint)}.`] : [])] : [];
   // FEEDBACK #67: what uses the memory, from the real listing unless the caller gives one (null = none).
   const procs = ls.topProcesses ? topLines(top === undefined ? topProcesses() : top) : [];
-  return [`LOAD: ${ls.reason}. Fewer tracks start until the load goes down.`, ...[...extra, ...whose, ...procs].map((l) => `  ${l}`)].join('\n');
+  return [`LOAD: ${ls.reason}. Fewer tracks start until the load goes down.`, ...[...extra, 'Off: ravenseat settings set loadGuard.adaptive off; the floor is loadGuard.minSlots.', ...whose, ...procs].map((l) => `  ${l}`)].join('\n');
 }
 
 /** Sum of the CPU times over all cores: { idle, total } (ms). Same method as bench/lib/loadSampler.js. */

@@ -46,6 +46,7 @@ const bareType = (t) => (typeof t === 'string' && t ? t.replace(/^[^:]+:/, '') :
  */
 function row({ guard, rule, decision, agentType = null, agentId = null, task = null, pkg = null, now = new Date() }) {
   const r = {
+    schema_v: 1,
     time: now.toISOString(),
     wave: 'guard',
     track: typeof task === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/.test(task) ? task : null,
@@ -209,9 +210,35 @@ function outsideCli(weakened, rows) {
   return (weakened ?? []).filter((w) => !seen(w.key, w.value)).map((w) => w.key);
 }
 
-/** The row for a weakened setting found outside the CLI; `to` is kept so the same value is reported once. */
+/** Command-bearing config keys audited like weakened settings when changed outside ravenseat settings (rule 4). */
+const COMMAND_CONFIG_KEYS = Object.freeze([
+  'merge.hooks.preGate',
+  'merge.hooks.postGate',
+  'merge.hooks.postPush',
+  'tracks.launch',
+  'capacity.providerCommand',
+  'events.onEventCommand',
+]);
+
+/** Configured (non-null) command-bearing entries from a resolved config object: [{ key, value }]. */
+function commandConfigEntries(cfg) {
+  const get = (k) => k.split('.').reduce((acc, part) => (acc && typeof acc === 'object' ? acc[part] : undefined), cfg);
+  const out = [];
+  for (const key of COMMAND_CONFIG_KEYS) {
+    const value = get(key);
+    if (value != null && (!Array.isArray(value) || value.length > 0)) out.push({ key, value });
+  }
+  return out;
+}
+
+/** Command-bearing config keys set outside the CLI (not yet explained by a setting-weakened or outside-cli row). */
+function outsideCliCommands(cfg, rows) {
+  return outsideCli(commandConfigEntries(cfg), rows);
+}
+
+/** The row for a weakened or command-bearing setting found outside the CLI; `to` is kept so the same value is reported once. */
 function outsideCliRow(key, value, { now = new Date(), where = null } = {}) {
-  return { time: now.toISOString(), event: 'config-changed-outside-cli', key, to: value, ...(where ? { where } : {}) };
+  return { schema_v: 1, time: now.toISOString(), event: 'config-changed-outside-cli', key, to: value, ...(where ? { where } : {}) };
 }
 
 // ---- FL-9: a hint when the same guard question repeats in one session ----
@@ -313,7 +340,10 @@ module.exports = {
   enabled,
   counts,
   doctorText,
+  COMMAND_CONFIG_KEYS,
+  commandConfigEntries,
   outsideCli,
+  outsideCliCommands,
   outsideCliRow,
   STANDARD_ASK_REPEAT,
   askRepeatEvery,

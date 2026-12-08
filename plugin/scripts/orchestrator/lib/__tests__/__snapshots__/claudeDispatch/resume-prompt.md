@@ -7,7 +7,7 @@ Migration block: none (the track must not have migrations; if it needs them, ask
 Made from `docs/queue/mission-template.md` for theProject. Other tracks start and finish while you work. The class (K, D, D+, U) is in the track block; the parts below are selected for it.
 Base branch: `main`. Quick gate: none set up in queue.config.json. Full gate: none set up in queue.config.json.
 **Tools here** (they run locally, without a download; `npx` of any other package is denied for queue agents):
-- gates: `ravenseat gates --precheck`, `--quick`, `--full` (the commands are in the line above)
+- gates: `ravenseat gates --precheck` (K and U; receive runs the quick gate), `--full` (D and D+) (the commands are in the line above)
 - always: `node --check <file>`, read-only git (`status`, `diff`, `log`, `show`, `grep`, `blame`)
 - a tool that is missing: name it in the report; the owner can install it or add it to `guards.agentPackages`.
 
@@ -109,20 +109,25 @@ Fake secrets in tests start with `fake-` (or `secretScan.testPrefix`), only unde
 **Gates** (`ravenseat gates`; NEVER write your own check script; one line per gate, and `--log` writes the full
 output to that file, so read the log file of a red gate instead of running it again):
 - Precheck first, every time: `ravenseat gates --precheck` (the cheapest checks on your changed files, stops at the first red
-  one, a few minutes). Only a green precheck goes on to the class's full gate below; on RED fix the first error and
-  run the precheck again. TIMEOUT (exit 3) means a check was only slow: go on to the full gate.
-- While working: `ravenseat gates --quick`; commit as soon as the quick gates are green, before any clean-up, so a
-  working state is never lost.
-- Before delivery, K and U: `ravenseat gates --quick --log "<folder>/gates.log"`. The orchestrator runs
-  `--full` after merging.
-- Your own gate runs are informational: `ravenseat receive` runs the quick gates again on your delivered tip, so commit
-  everything before you report. Never write the gate evidence or the queue files yourself (a hook denies it).
+  one, a few minutes, outside the machine's gate line). On RED fix the first error and run the precheck again.
+  TIMEOUT (exit 3) means a check was only slow: say so in the report.
+- Targeted tests while working: only the test files your change reaches (the ones you added or changed, and the ones
+  that test the code you changed), as `npx vitest run <files>`, at most 10 files a call (more: `ravenseat heavy --
+  <test command> <files>`). Commit as soon as they are green,
+  before any clean-up, so a working state is never lost. Never the whole suite.
+- Before delivery, K and U: a green `ravenseat gates --precheck --log "<folder>/gates.log"` and green targeted tests,
+  then `gates=TARGETED` on the RESULT line. Never run `--quick` or `--full` yourself: `ravenseat receive` runs the quick
+  gates on your delivered tip, and that is the single gate run per delivery (a run of your own would be a second one in
+  the machine's gate line). The orchestrator runs `--full` after merging.
+- `ravenseat receive` runs the quick gates on your delivered tip, so commit everything before you report. A gate run of
+  your own is informational and never evidence. Never write the gate evidence or the queue files yourself (a hook denies it).
 
 **Report:** write the long version with Write to `<folder>/track-result.md`, NEVER in the answer. The answer STARTS with
 one result line in a fixed format (the queue reads it with `ravenseat receive` and `set done`), with no spaces inside
 the values:
-`RESULT status=DONE|PARTIAL branch=<branch> commits=<n> migr=<first-last|-> gates=OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`,
-for example `RESULT status=DONE branch=queue/X commits=3 migr=- gates=OK probe=- ownerQuestions=0 edge=-`.
+`RESULT status=DONE|PARTIAL branch=<branch> commits=<n> migr=<first-last|-> gates=TARGETED|OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`,
+for example `RESULT status=DONE branch=queue/X commits=3 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-`
+(`gates`: `TARGETED` = K and U, precheck and targeted tests green; `OK` = D and D+, the full gate green; `RED` = red).
 The same line goes at the top of `track-result.md`. If the file is refused, do not try other names: put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say the file was refused. (`edge` = server functions that must be
 deployed.)
 **Report cap: the answer to the orchestrator is at most about 1,500 characters**: the RESULT line, then at most 5

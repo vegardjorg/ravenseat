@@ -4,7 +4,8 @@
 // Written against the code BEFORE the transcript paths moved behind lib/clients/claude/transcript.js, and kept green
 // after the move: the move changes where the rule lives, not what it does. Locks:
 //   - the folder: QUEUE_TRANSCRIPTS when set (also when empty), else <home>/.claude/projects/<slug>, where slug is the
-//     main tree path with every character outside A-Z, a-z and 0-9 replaced by "-" (CLAUDE_CONFIG_DIR is NOT read);
+//     main tree path with every character outside A-Z, a-z and 0-9 replaced by "-" (with no Claude folder override set;
+//     CLAUDE_CONFIG_DIR is read since issue #6, locked in claudeFolder.test.ts);
 //   - an agent's file: the first session folder (readdir order) with subagents/agent-<id>.jsonl, files at the top and
 //     a missing folder give null;
 //   - the subagents of a session: the ids of agent-<id>.jsonl only, a session without a subagents folder is empty;
@@ -56,6 +57,7 @@ function child(code: string, home: string, extra: Record<string, string> = {}) {
   const env: Record<string, string | undefined> = { ...process.env, HOME: home, USERPROFILE: home, ...extra };
   if (!('QUEUE_TRANSCRIPTS' in extra)) delete env.QUEUE_TRANSCRIPTS;
   delete env.CLAUDE_CONFIG_DIR;
+  delete env.RAVENSEAT_CLAUDE_DIR;
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env, cwd: ORCH });
   expect(r.status, r.stderr).toBe(0);
   return JSON.parse(r.stdout.trim().split('\n').pop() as string);
@@ -65,6 +67,10 @@ const url = (rel: string) => pathToFileURL(path.join(ORCH, rel)).href;
 describe('transcript paths (characterization)', () => {
   it('the folder is QUEUE_TRANSCRIPTS, else <home>/.claude/projects/<slug of the main tree>', () => {
     const before = process.env.QUEUE_TRANSCRIPTS;
+    // The Claude folder overrides (issue #6, claudeFolder.test.ts) are unset here, as in child() below.
+    const overrides = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, RAVENSEAT_CLAUDE_DIR: process.env.RAVENSEAT_CLAUDE_DIR };
+    delete process.env.CLAUDE_CONFIG_DIR;
+    delete process.env.RAVENSEAT_CLAUDE_DIR;
     try {
       delete process.env.QUEUE_TRANSCRIPTS;
       expect(TA.transcriptsRoot('/srv/my repo/x.y_z')).toBe(
@@ -78,6 +84,7 @@ describe('transcript paths (characterization)', () => {
     } finally {
       if (before === undefined) delete process.env.QUEUE_TRANSCRIPTS;
       else process.env.QUEUE_TRANSCRIPTS = before;
+      for (const [k, v] of Object.entries(overrides)) if (v !== undefined) process.env[k] = v;
     }
   });
 

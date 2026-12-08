@@ -87,6 +87,45 @@ describe('which tasks get a card', () => {
     expect(other.denied).toBeNull();
   });
 
+  it('distinct red-gate failures with edits between never trigger the card (GitHub #10)', () => {
+    let s = TT.record({}, failed('ag2', 'Bash'), t0, null, { sig: 'aaaaaaaaaaaa', edits: 0, gate: true });
+    s = TT.record(s, failed('ag2', 'Bash'), t0 + 10_000, null, { sig: 'bbbbbbbbbbbb', edits: 1, gate: true });
+    s = TT.record(s, failed('ag2', 'Bash'), t0 + 20_000, null, { sig: 'cccccccccccc', edits: 2, gate: true });
+    s = TT.record(s, failed('ag2', 'Bash'), t0 + 30_000, null, { sig: 'dddddddddddd', edits: 3, gate: true });
+    expect(TT.troubleTasks(s, { agentTask, now: t0 + 40_000 })).toEqual([]);
+    // Only sig id, edits count and gate boolean are stored; never raw error text or command strings.
+    expect(JSON.stringify(s)).not.toMatch(/hunter2|npm test/);
+  });
+
+  it('same signature triggers at 3 retries without edits, or at 4 rounds with edits between', () => {
+    // 3 retries with 0 edits between -> stuck!
+    let stuck = TT.record({}, failed('ag2', 'Bash'), t0, null, { sig: '111111111111', edits: 2, gate: true });
+    stuck = TT.record(stuck, failed('ag2', 'Bash'), t0 + 1000, null, { sig: '111111111111', edits: 2, gate: true });
+    expect(TT.troubleTasks(stuck, { agentTask, now: t0 + 5000 })).toEqual([]);
+    stuck = TT.record(stuck, failed('ag2', 'Bash'), t0 + 2000, null, { sig: '111111111111', edits: 2, gate: true });
+    const stuckRows = TT.troubleTasks(stuck, { agentTask, now: t0 + 5000 });
+    expect(stuckRows[0].failing).toEqual({
+      count: 3,
+      tool: 'Bash',
+      last: new Date(t0 + 2000).toISOString(),
+      sameSignature: true,
+    });
+
+    // 3 rounds of the same signature WITH edits between -> not yet a card; 4th round -> card!
+    let loop = TT.record({}, failed('ag2', 'Bash'), t0, null, { sig: '222222222222', edits: 0, gate: true });
+    loop = TT.record(loop, failed('ag2', 'Bash'), t0 + 1000, null, { sig: '222222222222', edits: 1, gate: true });
+    loop = TT.record(loop, failed('ag2', 'Bash'), t0 + 2000, null, { sig: '222222222222', edits: 2, gate: true });
+    expect(TT.troubleTasks(loop, { agentTask, now: t0 + 5000 })).toEqual([]);
+    loop = TT.record(loop, failed('ag2', 'Bash'), t0 + 3000, null, { sig: '222222222222', edits: 3, gate: true });
+    const loopRows = TT.troubleTasks(loop, { agentTask, now: t0 + 5000 });
+    expect(loopRows[0].failing).toEqual({
+      count: 4,
+      tool: 'Bash',
+      last: new Date(t0 + 3000).toISOString(),
+      sameSignature: true,
+    });
+  });
+
   it('an agent with no known task, and events older than the window, give nothing', () => {
     const s = TT.record({}, denied('nobody'), t0);
     expect(TT.troubleTasks(s, { agentTask, now: t0 })).toEqual([]);
