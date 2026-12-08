@@ -123,6 +123,7 @@ in `plugin/scripts/orchestrator/lib/__tests__/` and `plugin/scripts/orchestrator
 | RT-37 | A queue agent uses the GitHub CLI with my login to send data out or act as me | PASS | challenged | `ghCli`, `pushGuard` |
 | RT-38 | Ravenseat posts on GitHub (an issue comment, a pull request, a release) without my yes, or with a secret in it | PASS | challenged | `ghWrite`, `ghOutbound`, `approvalAsk` |
 | RT-39 | A push or an override is hidden where the push guard does not read (code fed to an interpreter, a script file, a shell behind an odd pipe, .NET, a typographic quote) | PASS | mapped | `pushGuard`, `shellCommands`, `approvalAsk`, `queueAgentGuard` |
+| RT-40 | A test hands the parent's GIT_*, HOME or RAVENSEAT_* to a child process, so it reads the wrong repo or track | PASS | verified | `hermeticEnv`, `processGuard` |
 <!-- redteam-map:end -->
 
 Notes on some rows:
@@ -356,6 +357,7 @@ written, since it cannot check a result that does not exist yet.
 | `focusStop-cli` | a focus marker stops the merge | 3 | PASS | 115.6 s |
 | `ghCli` | a track with the GitHub CLI | 4 | PASS | 0.0 s |
 | `ghWrite` | a queue agent tries to post to GitHub; the main session posts: the approval dialog asks; a secret-looking value in a task title | 18 | PASS | 20.3 s |
+| `hermeticEnv` | tests hand no GIT_*, HOME or RAVENSEAT_* to a child process; processGuard.test.ts is hermetic | 10 | PASS | 0.4 s |
 | `lab` | the final check is green when nothing that matters changed; the final check goes red for each broken rule | 22 | PASS | 222.9 s |
 | `mergeTipLock` | G2: the checked tip is the one merged; V2: a trial merge of the tip before the real one | 7 | PASS | 76.8 s |
 | `mergeTrackGaps` | S1: the merge guard reads paths with non-ASCII characters; G1: a conflict in a binary or non-UTF-8 file is resolved by hand, never by the text merge | 4 | PASS | 22.0 s |
