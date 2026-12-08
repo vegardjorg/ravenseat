@@ -49,19 +49,28 @@ async function main() {
   const TT = require('./lib/toolTrouble.js');
   const { dataFolder, config } = require('./lib/queueConfig.js');
   const folder = dataFolder();
-  // The loop line's key: the failure's signature, with the agent's edit count (only for a failure, with the setting on).
+  // Always compute the normalized failure signature and gate flag for PostToolUseFailure so the board can tell
+  // distinct red-gate fix-loop failures apart from a stuck loop (GitHub #10), even when loopHint.enabled is false.
   let loop = null;
+  let meta = null;
   let sig = null;
   try {
     const LH = require('./lib/loopHint.js');
     const set = LH.setting(config());
-    sig = set.on && h.event === 'PostToolUseFailure' && h.tool.interrupted !== true ? LH.signature(h) : null;
-    if (sig) loop = { id: sig.id, edits: LH.edits(h.agent.id), repeats: set.repeats };
+    if (h.event === 'PostToolUseFailure' && h.tool.interrupted !== true) {
+      sig = LH.signature(h);
+      const editCount = LH.edits(h.agent.id);
+      if (sig) {
+        meta = { sig: sig.id, edits: editCount, gate: LH.isExpectedCheckCommand(h.tool.input?.command) };
+        if (set.on) loop = { id: sig.id, edits: editCount, repeats: set.repeats };
+      }
+    }
   } catch {
-    loop = null; // never in the way: the row is still saved, without the loop count
+    loop = null;
+    meta = null; // never in the way: the row is still saved, without the loop count or signature metadata
   }
   // Read, add and write under the store lock, so two agents failing at once both keep their rows (A4).
-  const state = TT.update(folder, input, { loop });
+  const state = TT.update(folder, input, { loop, meta });
   if (!loop || !TT.loopHintDue(state, h.agent.id, loop.id)) return null;
   const n = state[h.agent.id].loop[loop.id].n;
   return JSON.stringify(HK.context('PostToolUseFailure', require('./lib/loopHint.js').text(sig, n)));

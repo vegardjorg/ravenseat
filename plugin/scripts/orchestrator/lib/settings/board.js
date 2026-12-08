@@ -273,6 +273,24 @@ const ROWS = Object.freeze([
       changes: 'The orchestrator fetches each finished session and runs the local gates on it without asking. The merge ' +
         'still follows the usual rules. Doctor will report it.',
     }),
+  // GitHub #8. Friction: auto dispatches suitable tasks to cloud routines during fill without asking each time, using
+  // plan quota on claude.ai; off (default) keeps every send explicit. Weakened guard, same pattern as cloud.collect auto.
+  row('cloud.send', 'cloud', 'choice', 'Send suitable tasks automatically',
+    'off: you start cloud sessions yourself (cloud-start or cloud send). auto: ravenseat fill sends suitable tasks ' +
+    'to your cloud routine automatically up to cloud.maxSessions when cloud.start is routine, the base is pushed ' +
+    'and fireUrl and RAVENSEAT_CLOUD_TOKEN are set (--local-only skips it for one fill).', {
+      choices: ['off', 'auto'],
+      weakens: (v, std) => v === 'auto' && std !== 'auto',
+      protects: 'Sending tasks to a remote cloud session and spending plan quota without choosing each send yourself.',
+      whyNot: 'Every fill can fire your cloud routine automatically on eligible tasks, and an unclear HTTP response ' +
+        'never retries or falls back locally because a remote session may already have started.',
+      changes: 'ravenseat fill automatically dispatches eligible tasks (matching cloud.sendClasses) to the cloud ' +
+        'routine before filling local slots. Doctor will report it.',
+    }),
+  // GitHub #8. Friction: none; narrows which cloud-eligible classes (K, U) auto-send may dispatch. Never widens beyond K and U.
+  row('cloud.sendClasses', 'cloud', 'list', 'Classes for automatic cloud send',
+    'Which task classes cloud.send auto may send to a cloud routine (K and U by default; cloudSuitable never allows ' +
+    'D or D+ regardless of this list).'),
   row('cloud.deleteBranch', 'cloud', 'onoff', 'Remove the branch after the merge',
     'The session\'s branch is removed from the remote after the merge.'),
   row('cloud.bundleMax', 'cloud', 'integer', 'Tasks per session',

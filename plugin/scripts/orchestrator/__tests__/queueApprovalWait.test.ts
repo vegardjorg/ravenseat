@@ -92,6 +92,79 @@ describe('which agent waits on a tool call', () => {
     expect(tied.map((r: { id: string }) => r.id)).toEqual(['B-1']);
   });
 
+  it('pendingToolUse clears stale open calls on later text turns, turn_duration, and ignores SubagentHandback', () => {
+    const textTurn = line({ type: 'assistant', message: { id: 'm2', content: [{ type: 'text', text: 'Done.' }] } });
+    const turnDone = line({ type: 'system', subtype: 'turn_duration', durationMs: 1200 });
+    const handback = line({
+      type: 'assistant',
+      message: { content: [{ type: 'tool_use', id: 'hb', name: 'SubagentHandback', input: { message: 'Report' } }] },
+    });
+    expect(AW.pendingToolUse([call('a', 'Bash'), textTurn].join('\n'))).toBeNull();
+    expect(AW.pendingToolUse([call('a', 'Bash'), turnDone].join('\n'))).toBeNull();
+    expect(AW.pendingToolUse([call('a', 'Bash'), handback].join('\n'))).toBeNull();
+    expect(AW.pendingToolUse(handback)).toBeNull();
+    // Same streamed messageId with tool_use followed by text stays open.
+    const sameMsgTool = line({ type: 'assistant', message: { id: 'm1', content: [{ type: 'tool_use', id: 't1', name: 'Write', input: {} }] } });
+    const sameMsgText = line({ type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'Writing...' }] } });
+    expect(AW.pendingToolUse([sameMsgTool, sameMsgText].join('\n'))).toEqual({ id: 't1', tool: 'Write' });
+  });
+
+  it('waitingAgents ignores stale subagent transcripts older than MAX_IDLE_MS', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-approval-idle-'));
+    temporary.push(dir);
+    const fresh = path.join(dir, 'agent-fresh.jsonl');
+    const stale = path.join(dir, 'agent-stale.jsonl');
+    fs.writeFileSync(fresh, call('1', 'Write') + '\n');
+    fs.writeFileSync(stale, call('2', 'Bash') + '\n');
+    const now = Date.now();
+    const oldSec = (now - AW.MAX_IDLE_MS - 60_000) / 1000;
+    fs.utimesSync(stale, oldSec, oldSec);
+    expect(AW.waitingAgents(dir, { now })).toEqual([{ agent_id: 'fresh', tool: 'Write', call: '1', ms: expect.any(Number) }]);
+  });
+
+  it('merge preserves the original timestamp when the same agent and call stay open', () => {
+    const firstAt = '2026-11-08T11:00:00.000Z';
+    const now = Date.parse('2026-11-08T12:00:00.000Z');
+    const out = AW.merge({ ag1: { at: firstAt, tool: 'Bash', call: 'c1' } }, [{ agent_id: 'ag1', tool: 'Bash', call: 'c1' }], now);
+    expect(out.ag1).toEqual({ at: firstAt, tool: 'Bash', call: 'c1' });
+    const changed = AW.merge({ ag1: { at: firstAt, tool: 'Bash', call: 'c1' } }, [{ agent_id: 'ag1', tool: 'Write', call: 'c2' }], now);
+    expect(changed.ag1).toEqual({ at: '2026-11-08T12:00:00.000Z', tool: 'Write', call: 'c2' });
+  });
+
+  it('waitingTasks drops finished agents (done row in time log) unless resumed afterward', () => {
+    const doneMs = Date.parse('2026-11-08T12:05:00.000Z');
+    const laterWaitAt = '2026-11-08T12:20:00.000Z';
+    const agentTask = new Map([
+      ['finished', 'A-1'],
+      ['resumed', 'B-1'],
+      ['reviewer', 'A-1'],
+    ]);
+    const waits = {
+      finished: { at: laterWaitAt, tool: 'Bash' },
+      resumed: { at: laterWaitAt, tool: 'Write' },
+      reviewer: { at: laterWaitAt, tool: 'Read' },
+    };
+    const endedAt = new Map([
+      ['finished', doneMs],
+      ['resumed', doneMs],
+    ]);
+    const mtime: Record<string, number> = {
+      finished: doneMs, // never wrote again after done
+      resumed: Date.parse('2026-11-08T12:19:55.000Z'), // resumed and wrote after done
+      reviewer: Date.parse('2026-11-08T12:19:55.000Z'), // active reviewer with no done row
+    };
+    const rows = AW.waitingTasks(waits, {
+      agentTask,
+      endedAt,
+      mtimeOf: (a: string) => mtime[a] ?? null,
+      now: Date.parse('2026-11-08T12:21:00.000Z'),
+    });
+    expect(rows).toEqual([
+      { id: 'A-1', tool: 'Read', since: laterWaitAt },
+      { id: 'B-1', tool: 'Write', since: laterWaitAt },
+    ]);
+  });
+
   it('readHead gives the start of a file, and empty text for a missing one', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-approval-head-'));
     temporary.push(dir);
@@ -149,6 +222,18 @@ describe('the hook saves the waiting agent', () => {
     expect(p.hook(prompt(p.transcript, 'idle_prompt')).status).toBe(0);
     expect(p.saved()).toBeNull();
     fs.writeFileSync(path.join(p.sub, 'agent-aaa.jsonl'), [call('2', 'Write'), answer('2')].join('\n') + '\n');
+    expect(p.hook(prompt(p.transcript)).status).toBe(0);
+    expect(p.saved()).toBeNull();
+  });
+
+  it('when the main session transcript itself has a fresh pending tool call, older subagent calls are not blamed', () => {
+    const p = project();
+    fs.writeFileSync(p.transcript, call('m1', 'Bash') + '\n');
+    const sub = path.join(p.sub, 'agent-aaa.jsonl');
+    fs.writeFileSync(sub, call('s1', 'Write') + '\n');
+    // The subagent's call was written before the main session's (GitHub #6 review: a later one may be the prompt).
+    const older = (Date.now() - 60_000) / 1000;
+    fs.utimesSync(sub, older, older);
     expect(p.hook(prompt(p.transcript)).status).toBe(0);
     expect(p.saved()).toBeNull();
   });

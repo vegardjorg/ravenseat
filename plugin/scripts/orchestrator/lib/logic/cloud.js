@@ -241,7 +241,9 @@ const branchLine = (id, explanation = '') => {
  */
 const finishLine = (id) =>
   `Finish: nobody at home can read this session, so the last thing you do for the task is one more commit on the branch, and push it: ` +
-  `git commit --allow-empty -m "CLOUD-DONE ${id}". If you cannot do the task: git commit --allow-empty -m "CLOUD-STOP ${id} <reason>" ` +
+  `git commit --allow-empty -m "CLOUD-DONE ${id}". If a commit-msg hook requires Conventional Commits, put the marker on its own line in the commit body ` +
+  `(git commit --allow-empty -m "chore: finish ${id}" -m "CLOUD-DONE ${id}") or prefix the subject ("chore: CLOUD-DONE ${id}"). ` +
+  `If you cannot do the task: git commit --allow-empty -m "CLOUD-STOP ${id} <reason>" ` +
   'and push that, even with no other commits. Without this the orchestrator keeps waiting.';
 
 /**
@@ -251,8 +253,10 @@ const finishLine = (id) =>
  */
 function cloudMarker(message, id) {
   const lines = String(message ?? '').split(/\r?\n/);
-  const stop = new RegExp(`^CLOUD-STOP ${regexSafe(id)}(?:\\s+(.*))?$`);
-  const done = new RegExp(`^CLOUD-DONE ${regexSafe(id)}(?:\\s+\\S+)?\\s*$`);
+  // Accept an optional Conventional Commit prefix (e.g. "chore(cloud): CLOUD-DONE <id>") when a commit-msg hook enforces it.
+  const prefix = '(?:[a-z][a-z0-9-]*(?:\\([^)\\r\\n]{1,60}\\))?!?:[ \\t]+)?';
+  const stop = new RegExp(`^${prefix}CLOUD-STOP ${regexSafe(id)}(?:\\s+(.*))?$`);
+  const done = new RegExp(`^${prefix}CLOUD-DONE ${regexSafe(id)}(?:\\s+\\S+)?\\s*$`);
   for (const line of lines) {
     const m = stop.exec(line);
     if (m) {

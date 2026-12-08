@@ -269,7 +269,7 @@
 //         creates it after your yes; never published. cli/ghWrite.mjs)
 //
 // The orchestrator's routine as a script and the cost per task (the pure logic is in lib/queueLogic.js):
-//   node scripts/orchestrator/queue.mjs fill --scratchpad <folder> [--max N] [--ids <id …>] [--over-quota] [--over-load]
+//   node scripts/orchestrator/queue.mjs fill --scratchpad <folder> [--max N] [--ids <id …>] [--over-quota] [--over-load] [--local-only]
 //        (next -> start -> trackFile -> make-queue-common -> make-mission in one call. Writes <folder>/prompt-<id>.md and
 //         <folder>/queue-fill.json { time, head, track: [{ id, class, subagent_type, model, prompt, message, branch,
 //         migr_block, new, warning }] } (subagent_type, model and message are the Claude adapter's, lib/clients/claude;
@@ -1092,7 +1092,7 @@ if (command === 'init') {
 } else if (command === 'trackFile') {
   (await import('./cli/run.mjs')).cmdTrackFile();
 } else if (command === 'fill') {
-  (await import('./cli/run.mjs')).cmdFill();
+  await (await import('./cli/run.mjs')).cmdFill();
 } else if (command === 'receive') {
   (await import('./cli/merge.mjs')).cmdReceive();
 } else if (command === 'merge') {

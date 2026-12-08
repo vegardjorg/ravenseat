@@ -964,7 +964,9 @@ function checkGuardDecisions() {
  */
 function checkCodeMode() {
   const CM = require('./lib/codeMode.js');
-  return CM.doctorRows({ state: CM.readState(), policy: CM.policyOf(CONFIG) }).map((r) => info(r.name, r.message, r.fix));
+  return CM.doctorRows({ state: CM.readState({ projectRoot: MAIN_TREE }), policy: CM.policyOf(CONFIG) }).map((r) =>
+    (r.status === 'WARN' ? warn : info)(r.name, r.message, r.fix),
+  );
 }
 
 /**

@@ -12,9 +12,18 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `merge_waiting_on`: a task can build and be reviewed, and its merge waits on named owner questions (SEAM-2).
 - Per-task `model` and `effort`, with `models.byClass` and `models.effortByClass` defaults (SEAM-1).
 - Time-log rows carry `schema_v: 1`, documented in `docs/events.md` (SEAM-3).
+- `cloud.send: "auto"` (off by default, a weakened guard): fill can send cloud-suitable K and U tasks to a cloud session, and falls back to local only on a clean refusal (GitHub #8).
+- `ravenseat cloud collect <id> --force` collects a pushed cloud branch that has no CLOUD-DONE marker (GitHub #9).
 
 ### Changed
 - The test suite runs faster: shared git repository templates, guard cases in-process, and the slowest file split in three (TSP-2, TSP-3, TSP-5).
+
+### Fixed
+- A usage limit hit by a standalone `claude -p` session on another profile no longer pauses the queue (GitHub #5).
+- No more "Waits on your approval" cards for finished agents or when the main session itself is prompting (GitHub #6).
+- Cloud routines handle two-message delivery and Conventional Commit prefixes on the CLOUD-DONE marker (GitHub #9).
+- A normal red-gate fix loop no longer raises a "Refused or failing tools" card (GitHub #10).
+- `ravenseat doctor` warns when `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` sits in the project settings while Code Mode is off (GitHub #7).
 
 ## 0.22.2 (2026-12-08)
 

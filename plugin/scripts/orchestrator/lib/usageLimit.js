@@ -37,6 +37,8 @@ const DEFAULT_PAUSE_MS = 60 * 60 * 1000;
 const TAIL_BYTES = 256 * 1024;
 /** The exit code of a refused start. */
 const EXIT_CODE = 12;
+/** Matches ORCHESTRATOR_EXPIRY_MS (2 h) without loading queueLogic.js in the hook. */
+const CURSOR_EXPIRY_MS = 2 * 3_600_000;
 
 const number = (x) => (typeof x === 'number' && Number.isFinite(x) ? x : null);
 
@@ -143,6 +145,38 @@ function merge(previous, next, now = Date.now()) {
   return Date.parse(next.until) > Date.parse(previous.until) ? { ...next, at: previous.at } : previous;
 }
 
+/** Reads <folder>/orchestrator.json lightly (never throws; null when missing or broken). */
+function readCursor(folder) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(folder, 'orchestrator.json'), 'utf8'));
+    return raw && typeof raw === 'object' ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Does this StopFailure belong to the queue's active orchestrator session (GitHub #5 comment #5)?
+ * An unrelated `claude -p` run in the same repo (for example under another CLAUDE_CONFIG_DIR profile) has a
+ * different session_id and must not pause the queue. A synthetic payload without a session id still passes.
+ * @param {{ session?: string|null }} input
+ * @param {{ cursor?: { session_id?: string, updated?: string }|null, now?: number, expiryMs?: number }} [o]
+ */
+function belongsToQueue(input, { cursor = null, now = Date.now(), expiryMs = CURSOR_EXPIRY_MS, runningIds = [] } = {}) {
+  const session = typeof input?.session === 'string' && input.session.trim() ? input.session.trim() : null;
+  if (!session) return true;
+  // A track started through tracks.launch (SEAM-5) is a session of its own, run in its queue worktree
+  // (.claude/worktrees/queue-<id>, lib/trackLauncher.js): its limit is the queue's limit, bound orchestrator or not.
+  const m = /[\\/]\.claude[\\/]worktrees[\\/]queue-([A-Za-z0-9._-]+)(?:[\\/]|$)/.exec(String(input?.cwd ?? ''));
+  if (m && runningIds.includes(m[1])) return true;
+  if (!cursor || typeof cursor !== 'object') return false;
+  const updated = Date.parse(cursor.updated ?? '');
+  if (!Number.isFinite(updated) || now - updated > expiryMs) return false;
+  const bound = typeof cursor.session_id === 'string' && cursor.session_id.trim() ? cursor.session_id.trim() : null;
+  if (!bound) return false;
+  return session === bound;
+}
+
 /** The saved record in `folder`, or null. */
 function read(folder) {
   try {
@@ -204,6 +238,6 @@ function runningAtLimit(tasks, rec) {
 }
 
 module.exports = {
-  FILE, DEFAULT_PAUSE_MS, EXIT_CODE,
-  fromEntry, fromTranscriptTail, readTail, decide, isActive, merge, read, write, clear, whenText, guard, runningAtLimit,
+  FILE, DEFAULT_PAUSE_MS, EXIT_CODE, CURSOR_EXPIRY_MS,
+  readCursor, belongsToQueue, fromEntry, fromTranscriptTail, readTail, decide, isActive, merge, read, write, clear, whenText, guard, runningAtLimit,
 };

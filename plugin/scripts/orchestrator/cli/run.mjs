@@ -30,6 +30,7 @@ import { askedLine, triageReason, triageState, writeTriageSteps } from './triage
 import { detectPushes, logEvent, logLoad, logQueueSession } from './events.mjs';
 import { roundHintLines } from './events.mjs';
 import { registerQuietly } from './reviewItem.mjs';
+import { tryAutoCloudSend } from './cloud.mjs';
 
 // The accepted git baseline: recorded silently on first use, before anything starts (lib/gitSurfaceBaseline.js).
 const GB = require('./lib/gitSurfaceBaseline.js');
@@ -397,7 +398,7 @@ export function cmdTrackFile() {
 }
 
 /** `ravenseat fill` (the usage is at the top of queue.mjs). */
-export function cmdFill() {
+export async function cmdFill() {
   // ---- next -> start -> trackFile -> make-queue-common -> make-mission in one call ----
   const scratch = scratchpadFor();
   if (!scratch)
@@ -430,6 +431,18 @@ export function cmdFill() {
   logLoad({ command: 'fill', queue: read(), load });
   logQueueSession({ kind: 'active', command: 'fill', queue: read() }); // AW-5: opens a queue session once
   detectPushes();
+  // GitHub #8: opt-in automatic cloud routine dispatch (cloud.send: "auto") before local slot selection.
+  // Skipped on --ids, --local-only, or when any non-load start guard (drain, night, budget, wind-down, usageLimit) stops fill.
+  let autoCloud = { sent: [], fallback: [], unclear: [], lines: [], skippedReason: null };
+  if (!ids.length && !a.includes('--local-only') && CONFIG.cloud?.send === 'auto') {
+    const q0 = read();
+    const nonLoadGuard = L.startGuard(q0, usage, { cursor: readCursor(), load: null });
+    if (!nonLoadGuard) {
+      const triage0 = triageState(q0, { uncommitted });
+      autoCloud = await tryAutoCloudSend({ uncommitted, skip: triage0.skip, localOnly: false, cap: max });
+      for (const l of autoCloud.lines) console.log(l);
+    }
+  }
   const attemptLog = attemptRows(read().tasks.filter((x) => x.status === 'waiting' || x.status === 'running'));
   let quotaMessage = null;
   let loadMessage = null;
@@ -491,6 +504,10 @@ export function cmdFill() {
     } else {
       const guard = L.startGuard(queue, usage, { cursor: readCursor(), load });
       if (guard) {
+        if (autoCloud.sent.length && guard.code === 7) {
+          console.log(guard.message);
+          return [];
+        }
         for (const l of L.heldBackLines(L.uncommittedSkipped(queue, uncommitted))) console.log(l);
         die(guard.message, guard.code);
       }
@@ -572,7 +589,12 @@ export function cmdFill() {
   // CX-0a: the tasks for another client that fill left out, each with the command that runs it by hand.
   const clientLines = ids.length ? [] : clientWaitLines(read(), uncommitted);
   if (!selected.length) {
-    console.log('Nothing can start now (see show and state).');
+    // A fill that only sent to the cloud still prints the triage lines and the same-turn block below: the triage
+    // steps were stamped under the lock, so dropping their agent lines would leave those tasks asked but never triaged.
+    if (autoCloud.sent.length) {
+      console.log(`No local tasks started (sent ${autoCloud.sent.length} task(s) to the cloud: ${autoCloud.sent.map((x) => x.id).join(', ')}).`);
+      pulseCursor(`fill cloud ${autoCloud.sent.map((x) => x.id).join(' ')}`);
+    } else console.log('Nothing can start now (see show and state).');
     const inBatch = read().tasks.filter((o) => o.status === 'waiting' && L.isBatched(o)).map((o) => o.id);
     if (inBatch.length)
       console.log(`In the batch queue, not started alone: ${inBatch.join(', ')}. ravenseat batch packs them; ravenseat edit <id> --json '{"batched":false}' lets one start by itself.`);

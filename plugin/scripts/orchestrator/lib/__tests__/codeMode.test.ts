@@ -56,6 +56,45 @@ describe('the policy and the doctor row', () => {
     expect(CM.doctorRows({ state: { on: true, source: 'environment' }, policy: 'off' })).toEqual([]);
   });
 
+  it('warns in doctor when Code Mode env var is placed in project settings while Code Mode is off (GitHub #7)', () => {
+    const state = CM.codeModeState({
+      env: {},
+      userSettingsText: null,
+      projectSettingsTexts: { '.claude/settings.json': user('1'), '.claude/settings.local.json': '{}' },
+    });
+    expect(state).toEqual({ on: false, source: null, ignoredInProject: ['.claude/settings.json'] });
+    const rows = CM.doctorRows({ state, policy: 'warn' });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].status).toBe('WARN');
+    expect(rows[0].message).toContain('.claude/settings.json');
+    expect(rows[0].message).toContain('ignores');
+    expect(rows[0].fix).toContain('~/.claude/settings.json');
+    expect(rows[0].message + rows[0].fix).not.toMatch(/[–—]/);
+    // policy off hides it too; when Code Mode is on via user settings, the INFO row wins.
+    expect(CM.doctorRows({ state, policy: 'off' })).toEqual([]);
+    const onState = CM.codeModeState({
+      env: {},
+      userSettingsText: user('1'),
+      projectSettingsTexts: { '.claude/settings.json': user('1') },
+    });
+    expect(CM.doctorRows({ state: onState, policy: 'warn' })[0].status).toBe('INFO');
+  });
+
+  it('readState detects project settings files when projectRoot is passed', () => {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-proj-'));
+    try {
+      fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
+      fs.writeFileSync(path.join(dir, '.claude', 'settings.local.json'), user('1'));
+      const st = CM.readState({ env: { CLAUDE_CONFIG_DIR: path.join(dir, 'no-user') }, projectRoot: dir });
+      expect(st).toEqual({ on: false, source: null, ignoredInProject: ['.claude/settings.local.json'] });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('readState reads the env and the user settings file it is given, never writes', () => {
     const fs = require('node:fs');
     const os = require('node:os');

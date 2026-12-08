@@ -996,8 +996,11 @@ const STANDARD = Object.freeze({
   // offerOnLeave: the orchestrator offers cloud-go once when the owner says they are leaving; false keeps it silent.
   // collect: what happens when a session has finished: off (you run the steps), ask (the orchestrator asks, then runs cloud collect),
   // auto (it runs cloud collect without asking; the local gates are heavy, so that is your choice). Merge follows the usual rules either way.
+  // send: "off" (default; every cloud send is explicit) or "auto" (`ravenseat fill` dispatches suitable tasks matching
+  // sendClasses to the cloud routine automatically when start is "routine", fireUrl + token are set and base is pushed;
+  // weakened guard, requires --i-understand --by owner). sendClasses: subset of K and U eligible for auto-send.
   // deleteBranch: remove the session's branch from the remote after the merge. bundleMax: tasks in one session.
-  cloud: { maxSessions: 3, start: 'terminal', fireUrl: null, offerOnLeave: true, collect: 'ask', deleteBranch: true, bundleMax: 4 },
+  cloud: { maxSessions: 3, start: 'terminal', fireUrl: null, offerOnLeave: true, collect: 'ask', send: 'off', sendClasses: ['K', 'U'], deleteBranch: true, bundleMax: 4 },
   // Weekly quota (queue.mjs capacity): when it resets, and the subscription name in the text (null = "weeklyQuota").
   capacity: {
     resetDay: null, // 0-6 (0 = Sunday)
