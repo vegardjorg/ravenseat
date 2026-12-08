@@ -28,8 +28,10 @@ const FILE = 'tool-trouble.json';
 const WINDOW_MS = 30 * 60 * 1000;
 /** The most events kept per agent and kind. */
 const MAX_EVENTS = 20;
-/** Failures of the same tool within the window that make a card. */
+/** Repeated identical failures without edits between (or legacy tool failures without a signature) that make a card. */
 const FAIL_CARD = 3;
+/** Repeated identical normalized failures even with file edits between that make a card. */
+const FAIL_CARD_WITH_EDITS = 4;
 /** The most agents kept in the file (the newest). */
 const MAX_AGENTS = 60;
 
@@ -51,7 +53,7 @@ const recent = (list, now) =>
  *   count and the threshold (lib/loopHint.js): the agent's `loop` entry for that id is stepped. Only the id, the counts
  *   and the times are kept, never the error text. Entries go with the agent's events (the same window).
  */
-function record(state, input, now = Date.now(), loop = null) {
+function record(state, input, now = Date.now(), loop = null, meta = null) {
   // The payload in the core's names (lib/clients/claude/hookInput.js, through the adapter).
   const h = require('./clients/index.js').clientFor().hooks.read(input);
   const id = h?.agent.id;
@@ -70,7 +72,14 @@ function record(state, input, now = Date.now(), loop = null) {
   }
   const cur = out[agent] ?? { denied: [], failed: [] };
   const at = new Date(now).toISOString();
-  cur[kind] = [...cur[kind], { at, tool }].slice(-MAX_EVENTS);
+  const entry = { at, tool };
+  // Only store the 12-hex signature id, numeric edit count and boolean gate flag: never raw error text or commands.
+  if (kind === 'failed' && meta && typeof meta === 'object') {
+    if (/^[0-9a-f]{12}$/.test(String(meta.sig ?? ''))) entry.sig = String(meta.sig);
+    if (Number.isInteger(meta.edits) && meta.edits >= 0) entry.edits = meta.edits;
+    if (meta.gate === true) entry.gate = true;
+  }
+  cur[kind] = [...cur[kind], entry].slice(-MAX_EVENTS);
   if (kind === 'failed' && loop && /^[0-9a-f]{12}$/.test(String(loop.id))) {
     const lp = { ...(cur.loop ?? {}) };
     const entry = LH().step(lp[loop.id], Number(loop.edits) || 0, loop.repeats, at);
@@ -115,12 +124,12 @@ const LOCK_WAIT_MS = 4000;
  * @param {object} input the hook's stdin as sent
  * @param {{ now?: number, lockWaitMs?: number, loop?: { id: string, edits: number, repeats: number }|null }} [o] loop: see record
  */
-function update(folder, input, { now = Date.now(), lockWaitMs = LOCK_WAIT_MS, loop = null } = {}) {
+function update(folder, input, { now = Date.now(), lockWaitMs = LOCK_WAIT_MS, loop = null, meta = null } = {}) {
   let ran = false;
   const step = () => {
     ran = true;
     const before = read(folder);
-    const after = record(before, input, now, loop);
+    const after = record(before, input, now, loop, meta);
     if (after !== before) write(folder, after);
     return after;
   };
@@ -166,13 +175,63 @@ function troubleTasks(state, { agentTask, taskOf = () => null, now = Date.now() 
       const last = deniedAll.at(-1);
       denied = { count: deniedAll.length, tool: last.tool, last: last.at };
     }
-    // The tool that failed most in the window; on a tie the one that failed last.
-    const counts = new Map();
-    for (const e of failedAll.sort(byTime)) counts.set(e.tool, { count: (counts.get(e.tool)?.count ?? 0) + 1, last: e.at });
+    // Distinguish real stuck loops from normal red-gate fix loops (GitHub #10):
+    //   - Events carrying a normalized signature id only trigger when the SAME signature repeats:
+    //     either FAIL_CARD (3) times with no edits in between (stuck retrying), or FAIL_CARD_WITH_EDITS (4)
+    //     edit rounds hitting the exact same failure signature. Different failures during a fix loop never trigger.
+    //   - Legacy events without a signature keep the per-tool count threshold (FAIL_CARD).
+    const sortedFailed = failedAll.sort(byTime);
+    const bySig = new Map();
+    const legacyCounts = new Map();
+    for (const e of sortedFailed) {
+      if (typeof e.sig === 'string' && /^[0-9a-f]{12}$/.test(e.sig)) {
+        const key = `${e.tool}:${e.sig}`;
+        const g = bySig.get(key) ?? {
+          tool: e.tool,
+          total: 0,
+          stagnant: 0,
+          maxStagnant: 0,
+          withEdits: 0,
+          lastEdits: null,
+          last: e.at,
+        };
+        g.total += 1;
+        g.last = e.at;
+        const ed = Number.isInteger(e.edits) ? e.edits : null;
+        if (g.total === 1) {
+          g.stagnant = 1;
+          g.maxStagnant = 1;
+          g.withEdits = 1;
+          g.lastEdits = ed;
+        } else if (ed !== null && g.lastEdits !== null && ed > g.lastEdits) {
+          g.withEdits += 1;
+          g.stagnant = 1;
+          g.lastEdits = ed;
+        } else {
+          g.stagnant += 1;
+          if (g.stagnant > g.maxStagnant) g.maxStagnant = g.stagnant;
+          if (ed !== null) g.lastEdits = ed;
+        }
+        bySig.set(key, g);
+      } else {
+        legacyCounts.set(e.tool, { count: (legacyCounts.get(e.tool)?.count ?? 0) + 1, last: e.at });
+      }
+    }
     let failing = null;
-    for (const [tool, c] of counts)
-      if (c.count >= FAIL_CARD && (!failing || c.count > failing.count || (c.count === failing.count && c.last > failing.last)))
-        failing = { count: c.count, tool, last: c.last };
+    const better = (cand) =>
+      !failing || cand.count > failing.count || (cand.count === failing.count && cand.last > failing.last);
+    for (const g of bySig.values()) {
+      if (g.maxStagnant >= FAIL_CARD || g.withEdits >= FAIL_CARD_WITH_EDITS) {
+        const cand = { count: g.total, tool: g.tool, last: g.last, sameSignature: true };
+        if (better(cand)) failing = cand;
+      }
+    }
+    for (const [tool, c] of legacyCounts) {
+      if (c.count >= FAIL_CARD) {
+        const cand = { count: c.count, tool, last: c.last };
+        if (better(cand)) failing = cand;
+      }
+    }
     if (denied || failing) out.push({ id, denied, failing });
   }
   return out.sort((a, b) => a.id.localeCompare(b.id));
@@ -184,4 +243,4 @@ function loopHintDue(state, agent, id) {
   return Boolean(e?.hinted) && e.hinted === e.at;
 }
 
-module.exports = { FILE, WINDOW_MS, MAX_EVENTS, FAIL_CARD, record, read, write, update, troubleTasks, loopHintDue };
+module.exports = { FILE, WINDOW_MS, MAX_EVENTS, FAIL_CARD, FAIL_CARD_WITH_EDITS, record, read, write, update, troubleTasks, loopHintDue };

@@ -72,6 +72,17 @@ describe('loopHint: the pure parts', () => {
     expect(LH.setting({ loopHint: { repeats: 5 } }).repeats).toBe(5);
   });
 
+  it('isExpectedCheckCommand spots normal test, lint, typecheck and gate commands', () => {
+    expect(LH.isExpectedCheckCommand('npx vitest run a.test.ts')).toBe(true);
+    expect(LH.isExpectedCheckCommand('cd worktree && npm run typecheck')).toBe(true);
+    expect(LH.isExpectedCheckCommand('pnpm test')).toBe(true);
+    expect(LH.isExpectedCheckCommand('eslint .')).toBe(true);
+    expect(LH.isExpectedCheckCommand('node ravenseat.mjs gates --quick')).toBe(true);
+    expect(LH.isExpectedCheckCommand('rm -rf /tmp/foo')).toBe(false);
+    expect(LH.isExpectedCheckCommand('git push origin main')).toBe(false);
+    expect(LH.isExpectedCheckCommand('')).toBe(false);
+  });
+
   it('the line mirrors the tool, the failure and the count, with no stop word and no reviewer', () => {
     const line = LH.text({ tool: 'Bash', excerpt: 'error TS2345: bad' }, 3);
     expect(line).toMatch(/Bash/);

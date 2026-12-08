@@ -639,8 +639,11 @@
     if (failing) {
       const at = clockText(failing.last);
       lines.push(
-        `${failing.count} ${failing.tool} ${calls(failing.count)} failed in the last half hour${at ? ` (last ${at})` : ''}. The track ` +
-          'may be looping on the same error; look at its session, and stop it or give it what it lacks.',
+        failing.sameSignature
+          ? `The same ${failing.tool} failure repeated ${failing.count} times in the last half hour${at ? ` (last ${at})` : ''}. The track ` +
+              'may be stuck on this error; look at its session, and stop it or give it what it lacks.'
+          : `${failing.count} ${failing.tool} ${calls(failing.count)} failed in the last half hour${at ? ` (last ${at})` : ''}. The track ` +
+              'may be looping on the same error; look at its session, and stop it or give it what it lacks.',
       );
     }
     return {
