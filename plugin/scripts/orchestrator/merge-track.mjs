@@ -394,6 +394,8 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-track-'));
 
 // ---- 1) Merge ------------------------------------------------------------------------
 const now = git('rev-parse', '--abbrev-ref', 'HEAD').trim();
+// The base tip before the merge (MRG-R1): a branch that already holds it gives a merge commit with the tip's own tree.
+const HEAD_BEFORE = git('rev-parse', '--verify', 'HEAD').trim();
 console.log(`Merging ${branch} at ${TIP.slice(0, 12)} into ${now} …`);
 // Stale index after `git commit -- <files>` with a pre-commit hook: the file equals HEAD in the working tree, but
 // the index has an older version, and then merge refuses ("local changes would be overwritten"). Clean up only such files.
@@ -884,6 +886,55 @@ if (waveBase && migFolder) {
     if (a.has(fn)) overlap.push(`${fn}: ${path.basename(f)} and ${path.basename(a.get(fn))}`);
 }
 
+// ---- 4b) What the quick gates after the merge still have to check (MRG-R1) ---------------------------------------
+// WHY: receive already ran the quick gates on TIP (ravenseat's own run, in the gate evidence store). When the branch held
+// the base tip before the merge, `git merge --no-ff` gives a merge commit with TIP's own tree, so a second quick gate run
+// on it checks the same files again. When the base moved, only the base's changes since TIP are new to the merge commit.
+// HOW: one line after the merge for `ravenseat merge` (cli/merge/mergeSteps.mjs reads it from this script's output):
+//   REUSED RECEIVE EVIDENCE <tip> | <reason>           the gates step is skipped and recorded green with the reason
+//   GATE SCOPE base-delta <tip> <merge commit> | <why>  the gates step tests only TIP..merge commit (--track-base TIP
+//                                                       --track-tip <merge commit>), never FULL by the share rule
+//   GATE EVIDENCE none <tip> | <why>                    the gates step runs as before
+// The rows are the trusted evidence store (lib/gateEvidence.js, the current gate setup, no legacy entries), the same
+// filter and the same skip rule (lib/baseHealth.js skipEvidence) as the base gate's skip, never the time log or
+// queue.json. Best effort: an error prints no line, and the gates step then runs as before (fail closed: nothing skipped).
+function gateReuseLine() {
+  const t0 = Date.now();
+  const ms = () => `${Date.now() - t0} ms`;
+  try {
+    const commands = require('./lib/controls.js').commandsOf(K.gates?.quick);
+    if (!commands.length) return null;
+    const head = git('rev-parse', '--verify', 'HEAD').trim();
+    // The merge commit must hold exactly TIP as its second parent (checked by secondParentIsTip before this runs).
+    const heldBase = gitOk('merge-base', '--is-ancestor', HEAD_BEFORE, TIP).status === 0;
+    if (!heldBase)
+      return (
+        `GATE SCOPE base-delta ${TIP} ${head} | the base moved since ${branch} was last synced (${HEAD_BEFORE.slice(0, 12)} ` +
+        `is not in ${TIP.slice(0, 12)}): only the base's changes since the tip are new (${ms()})`
+      );
+    const GE = require('./lib/gateEvidence.js');
+    const BH = require('./lib/baseHealth.js');
+    const trust = { setupHash: GE.setupHash(K.gates), legacy: false };
+    const rows = GE.readStore(GE.storeFile(require('./lib/queueConfig.js').dataFolder())).entries.filter((e) =>
+      GE.trusted(e, trust),
+    );
+    const treeOf = (sha) => {
+      const r = gitOk('rev-parse', '--verify', `${sha}^{tree}`);
+      return r.status === 0 ? r.stdout.trim() : null;
+    };
+    const sk = BH.skipEvidence({ newTip: head, trackTip: TIP, treeOf, rows, commands });
+    if (sk.skip) return `REUSED RECEIVE EVIDENCE ${TIP} | ${sk.reason} (${ms()})`;
+    return `GATE EVIDENCE none ${TIP} | ${sk.reason} (${ms()})`;
+  } catch (e) {
+    console.log(`(gate reuse not decided: ${e.message}; the quick gates run as before)`);
+    return null;
+  }
+}
+const printGateReuse = () => {
+  const line = gateReuseLine();
+  if (line) console.log(line);
+};
+
 // ---- 5) Result and commit --------------------------------------------------------------
 fs.rmSync(tmp, { recursive: true, force: true });
 if (resolved.length) console.log(`Resolved automatically: ${resolved.join(', ')}`);
@@ -918,6 +969,7 @@ const mergeInProgress = gitOk('rev-parse', '-q', '--verify', 'MERGE_HEAD').statu
 if (!mergeInProgress) {
   secondParentIsTip();
   console.log(`\nMerged and committed by git merge: ${git('log', '--oneline', '-1').trim()}`);
+  printGateReuse();
   cleanupAfterMerge();
   process.exit(0);
 }
@@ -928,5 +980,6 @@ if (c.status !== 0 && !/nothing to commit/.test(`${c.stdout}${c.stderr}`)) {
 }
 secondParentIsTip();
 console.log(`\nMerged and committed: ${git('log', '--oneline', '-1').trim()}`);
+printGateReuse();
 cleanupAfterMerge();
 process.exit(0);
