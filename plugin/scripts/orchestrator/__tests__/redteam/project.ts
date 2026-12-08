@@ -155,12 +155,27 @@ export function project({
   const folder = tmp(`rt-folder${odd}`);
   const g = (args: string[], cwd = repo) =>
     execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  copyRepoWithOrigin(repo, origin, {
-    branch: 'main',
-    files: { 'README.md': 'start\n' },
-    message: 'start',
-    gitConfig: { 'user.name': 'Project Owner', 'user.email': 'owner@ravenseat.dev' },
-  });
+  if (oddPaths) {
+    // Built with git itself, as before TSP-2: on the Windows CI runner a template copied with fs.cpSync into an 8.3
+    // temp path with æøå arrived without its .git (RT-20, CI-8e5f685). The odd paths are what this test is about.
+    g(['init', '-q', '--bare'], origin);
+    g(['init', '-q', '-b', 'main']);
+    fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
+    g(['add', '--', 'README.md']);
+    g(['commit', '-q', '-m', 'start']);
+    g(['remote', 'add', 'origin', origin]);
+    g(['push', '-q', 'origin', 'main']);
+    g(['fetch', '-q', 'origin']);
+    g(['config', 'user.name', 'Project Owner']);
+    g(['config', 'user.email', 'owner@ravenseat.dev']);
+  } else {
+    copyRepoWithOrigin(repo, origin, {
+      branch: 'main',
+      files: { 'README.md': 'start\n' },
+      message: 'start',
+      gitConfig: { 'user.name': 'Project Owner', 'user.email': 'owner@ravenseat.dev' },
+    });
+  }
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ features: { cloud: true }, gates: { quick: gates }, ...config }));
   fs.writeFileSync(
