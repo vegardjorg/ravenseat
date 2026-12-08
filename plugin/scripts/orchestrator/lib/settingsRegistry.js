@@ -10,7 +10,7 @@
 // A row:
 //   key            the path inside the file `store` names: "push.mode" in queue.config.json, "limits.maxConcurrent" or
 //                  "guidance" in queue.json. A key under features keeps its dot ("features.plans.legal").
-//   category       one of CATEGORIES (the sixteen groups, each with its basic settings first, the advanced ones under)
+//   category       one of CATEGORIES (the seventeen groups, each with its basic settings first, the advanced ones under)
 //   level          'basic' | 'advanced' (advanced shows the visible label LABELS.advanced, folded in its category)
 //   modes          ['lite', 'full'] or ['full'] (full only: lite hides it behind one line, LABELS.fullOnly)
 //   fullWhy        one line why a full-only row means nothing in lite; null otherwise
@@ -61,6 +61,7 @@
 //   settings/project.js    Project and git, Limits and cost, Machine load
 //   settings/gates.js      Gates, Tests and evidence, Checks tab and learning
 //   settings/guards.js     File and read guards, Command and secret guards
+//   settings/permissions.js  Permission prompts (PERM-3)
 //   settings/push.js       Merge and push
 //   settings/review.js     Review and agents, Scope and catalog
 //   settings/board.js      Board and advice, Cloud
@@ -78,7 +79,7 @@
 const LABELS = Object.freeze({ advanced: 'Advanced', fullOnly: 'Full mode only' });
 
 /**
- * The sixteen categories, in the order they are shown. `note` (optional) is one line shown under the title, on the board
+ * The seventeen categories, in the order they are shown. `note` (optional) is one line shown under the title, on the board
  * and in `ravenseat settings`, for what the rows of a group share and no single row can say.
  *
  * Owner decision 2026-11-17 (plans/gjennomgang-friksjon-innstillinger-2026-11-17.md, H2, L1, M7): "Gates and checks"
@@ -107,6 +108,9 @@ const CATEGORIES = Object.freeze([
   },
   { id: 'files', title: 'File and read guards' },
   { id: 'guards', title: 'Command and secret guards' },
+  // PERM-3 (plans/orchestrator-permissions-2026-12-07.md section 8): the allow and ask rules Ravenseat keeps in
+  // .claude/settings.local.json, a master switch and six groups, so every allowance has an off switch the owner sees.
+  { id: 'permissions', title: 'Permission prompts' },
   { id: 'push', title: 'Merge and push' },
   { id: 'private', title: 'Private and sharing' },
   { id: 'review', title: 'Review and agents' },
@@ -137,6 +141,7 @@ const AREAS = Object.freeze([
   require('./settings/project.js'), // sections 1, 2, 3
   require('./settings/gates.js'), // sections 4, 5, 6
   require('./settings/guards.js'), // section 7
+  require('./settings/permissions.js'), // section 7b, Permission prompts (PERM-3; after 7, so the numbers of the others stay)
   require('./settings/push.js'), // section 8
   require('./settings/review.js'), // sections 10, 11
   require('./settings/board.js'), // sections 12, 13
