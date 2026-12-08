@@ -8,6 +8,8 @@
 // tool call has no result yet (lib/approvalWait.js). The board shows it in "Waiting on you" until the transcript moves.
 //
 // Kept: the agent id, the tool name and the time, in <dataFolder>/approval-waits.json. Never the prompt text.
+// A prompt with no waiting subagent is the main session's own: it is counted as one `permission-prompt` time log row
+// (tool, first command word, permission mode, time; PERM-1, lib/approvalWait.js mainPromptRow). Never the arguments.
 // The hook must never get in the way: everything is in try/catch, it always exits 0, and a guard exits after 8 s.
 //
 // Smoke test: echo '{"hook_event_name":"Notification","notification_type":"permission_prompt","transcript_path":"<file>"}' | node hook-approval-wait.mjs
@@ -49,7 +51,15 @@ async function main() {
   // A prompt in the main session itself is for the owner looking at that session: never attribute it to a subagent.
   // Only a subagent call written after the main session's own open call can be this prompt (AW.promptWaits).
   const found = AW.promptWaits(AW.waitingAgents(dir), AW.mainSessionPending(input.transcript));
-  if (!found.length) return;
+  if (!found.length) {
+    // No subagent is this prompt, so it is the main session's own: the owner is looking at that session already, so
+    // nothing goes on the board, but it is counted (PERM-1): one time log row with the tool, the first command word
+    // and the permission mode, never the arguments or the prompt text. Only for an explicit permission prompt.
+    if (input.notification !== 'permission_prompt') return;
+    const row = AW.mainPromptRow(input.transcript, input.permissionMode);
+    if (row) require('./lib/timeLogRows.js').appendRows(require('./lib/queueConfig.js').timeLog(), row);
+    return;
+  }
   const { dataFolder } = require('./lib/queueConfig.js');
   const folder = dataFolder();
   AW.write(folder, AW.merge(AW.read(folder), found));

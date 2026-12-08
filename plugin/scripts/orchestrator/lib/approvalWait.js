@@ -11,6 +11,9 @@
 // agent's transcript has not been written since (an approval or a refusal writes the tool result), and drops one older
 // than MAX_AGE_MS. Nothing here blocks or changes the agent.
 //
+// A prompt with no waiting subagent is the main session's own: it is counted as one time log row (PERM-1, see "Main-session
+// permission prompts" below), with the tool, the first command word and the permission mode only.
+//
 // The transcript rows and the subagent file names are read through the client adapter (clientFor().entries and
 // .transcripts, 0w W2b1), never directly.
 // Kept apart from queueLogic.js, so the hook loads next to nothing. Used by: hook-approval-wait.mjs, queue-board.mjs.
@@ -96,6 +99,15 @@ function missionTask(head, ids, { trackFromText, taskIdFor }) {
  * @returns {{ tool: string, id: string } | null}
  */
 function pendingToolUse(text) {
+  const c = pendingCall(text);
+  return c ? { id: c.id, tool: c.tool } : null;
+}
+
+/**
+ * pendingToolUse with the call's input too (the main-session prompt row reads its command; only the first word is kept).
+ * @returns {{ tool: string, id: string, input: unknown } | null}
+ */
+function pendingCall(text) {
   const E = client().entries;
   const open = new Map();
   const openMsgs = new Set();
@@ -121,7 +133,7 @@ function pendingToolUse(text) {
     }
     for (const p of ev.parts) {
       if (p.kind === 'tool' && p.id && p.name !== E.HANDBACK_TOOL) {
-        open.set(p.id, String(p.name ?? '?'));
+        open.set(p.id, { tool: String(p.name ?? '?'), input: p.input });
         if (ev.messageId) openMsgs.add(ev.messageId);
       } else if (p.kind === 'result' && p.id) {
         open.delete(p.id);
@@ -129,7 +141,73 @@ function pendingToolUse(text) {
     }
   }
   const last = [...open.entries()].at(-1);
-  return last ? { id: last[0], tool: last[1] } : null;
+  return last ? { id: last[0], tool: last[1].tool, input: last[1].input } : null;
+}
+
+// ---- Main-session permission prompts (PERM-1) ---------------------------------------------------------------------
+//
+// THE ROW: a permission prompt with no waiting subagent is the main session's own (the owner or the orchestrator). The
+// hook appends one time log row { time, event: "permission-prompt", tool, first, mode }, so "how many prompts per hour"
+// can be measured before and after a change (lib/eventStatistics.js promptStatistics). Never the arguments, paths or
+// the prompt text: `first` is the command's program name (two words for the WRAPPERS, the second only when it looks like
+// a subcommand), an environment assignment in front is skipped, and anything that is no plain name becomes "?".
+
+/** The event name of the row. */
+const PROMPT_EVENT = 'permission-prompt';
+/** Programs whose second word (the subcommand) says what was done. */
+const WRAPPERS = new Set(['git', 'ravenseat', 'npm', 'npx', 'gh', 'node']);
+/** A program name: no path, no quote, no shell character. */
+const PROGRAM = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$/;
+/** A subcommand: lower case letters, digits, - and : (no flag, no file, no path). */
+const SUBCOMMAND = /^[a-z][a-z0-9:-]{0,29}$/;
+/** An environment assignment in front of a command (NAME=value): skipped, its value never kept. */
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,80}$/;
+const MODE = /^[A-Za-z]{1,30}$/;
+
+/** A token without its quotes and a trailing ; & or |. */
+const bare = (t) => t.replace(/^["']|["']$/g, '').replace(/[;&|]+$/, '');
+
+/**
+ * The first word of a shell command (the first two for git, ravenseat, npm, npx, gh and node), null for no command,
+ * '?' when the program is no plain name (a variable, a subshell, a redirect ...). Never an argument or a path.
+ */
+function firstWords(command) {
+  if (typeof command !== 'string') return null;
+  const tokens = command.trim().match(/"[^"]*"?|'[^']*'?|\S+/g) ?? [];
+  let i = 0;
+  while (i < tokens.length && (ASSIGNMENT.test(tokens[i]) || tokens[i] === '&')) i += 1;
+  if (i >= tokens.length) return tokens.length ? '?' : null;
+  // A program given by its path keeps only its name.
+  const program = bare(tokens[i]).split(/[\\/]/).pop() ?? '';
+  if (!PROGRAM.test(program)) return '?';
+  const name = program.replace(/\.(exe|cmd|bat|ps1)$/i, '');
+  if (!WRAPPERS.has(name.toLowerCase())) return program;
+  const next = tokens[i + 1] === undefined ? '' : bare(tokens[i + 1]);
+  return SUBCOMMAND.test(next) ? `${name.toLowerCase()} ${next}` : name.toLowerCase();
+}
+
+/** The time log row for a main-session prompt: the tool, the first word of its command and the permission mode. */
+function promptRow({ tool, input, mode, time }) {
+  const command = input && typeof input === 'object' ? input.command : undefined;
+  return {
+    time: time ?? new Date().toISOString(),
+    event: PROMPT_EVENT,
+    tool: typeof tool === 'string' && TOOL_NAME.test(tool) ? tool : '?',
+    first: firstWords(command),
+    mode: typeof mode === 'string' && MODE.test(mode) ? mode : null,
+  };
+}
+
+/**
+ * The prompt row for the main session's transcript: its last tool call without a result, or null when there is none
+ * (or the transcript cannot be read).
+ */
+function mainPromptRow(transcriptPath, mode, { readTail: tail = readTail, now = Date.now() } = {}) {
+  if (typeof transcriptPath !== 'string' || !transcriptPath) return null;
+  const c = pendingCall(tail(transcriptPath));
+  if (!c) return null;
+  return promptRow({ tool: c.tool, input: c.input, mode, time: new Date(now).toISOString() });
 }
 
 /**
@@ -285,6 +363,11 @@ module.exports = {
   promptWaits,
   pendingToolUse,
   mainSessionWaiting,
+  pendingCall,
+  PROMPT_EVENT,
+  firstWords,
+  promptRow,
+  mainPromptRow,
   subagentDir,
   waitingAgents,
   read,
