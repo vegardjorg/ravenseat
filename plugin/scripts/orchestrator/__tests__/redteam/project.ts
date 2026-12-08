@@ -13,6 +13,7 @@
 // retries, since Windows can still hold a file of a process that has just ended (EPERM, EBUSY).
 // =============================================================
 import { execFileSync, spawnSync } from 'node:child_process';
+import { copyRepoWithOrigin } from '../fixtures/gitTemplate';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -154,16 +155,12 @@ export function project({
   const folder = tmp(`rt-folder${odd}`);
   const g = (args: string[], cwd = repo) =>
     execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  g(['init', '-q', '--bare'], origin);
-  g(['init', '-q', '-b', 'main']);
-  fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
-  g(['add', '--', 'README.md']);
-  g(['commit', '-q', '-m', 'start']);
-  g(['remote', 'add', 'origin', origin]);
-  g(['push', '-q', 'origin', 'main']);
-  g(['fetch', '-q', 'origin']);
-  g(['config', 'user.name', 'Project Owner']);
-  g(['config', 'user.email', 'owner@ravenseat.dev']);
+  copyRepoWithOrigin(repo, origin, {
+    branch: 'main',
+    files: { 'README.md': 'start\n' },
+    message: 'start',
+    gitConfig: { 'user.name': 'Project Owner', 'user.email': 'owner@ravenseat.dev' },
+  });
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ features: { cloud: true }, gates: { quick: gates }, ...config }));
   fs.writeFileSync(

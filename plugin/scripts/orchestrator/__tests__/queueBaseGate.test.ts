@@ -20,6 +20,7 @@
 // `node check.js` that loads every file in lib/ (cmd.exe and POSIX shells read it the same).
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
+import { copyRepo } from './fixtures/gitTemplate';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -72,11 +73,11 @@ function project(config: Record<string, unknown>, queueExtra: Record<string, unk
   fs.mkdirSync(scratch);
   const g = (args: string[], cwd = repo) =>
     execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  g(['init', '-q', '-b', 'develop']);
-  fs.writeFileSync(path.join(repo, 'check.js'), CHECK_JS);
-  fs.writeFileSync(path.join(repo, 'lib', 'a.js'), "exports.name = () => 'a';\n");
-  g(['add', '--', 'check.js', 'lib/a.js']);
-  g(['commit', '-q', '-m', 'start']);
+  copyRepo(repo, {
+    branch: 'develop',
+    files: { 'check.js': CHECK_JS, 'lib/a.js': "exports.name = () => 'a';\n" },
+    message: 'start',
+  });
   const tasks: Task[] = [];
   const writeQueue = () =>
     fs.writeFileSync(

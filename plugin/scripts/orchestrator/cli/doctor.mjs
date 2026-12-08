@@ -1114,7 +1114,36 @@ export async function cmdDoctor() {
     const journal = storeJournalFix();
     if (journal.length && !a.includes('--json')) console.log(`doctor --fix: ${journal.join('; ')}\n`);
   }
-  const every = [checkNode, checkHooks, checkConfig, checkIssues, checkState, checkStore, checkSurface, checkPushBlock, checkLock, checkWorktrees, checkBranches, checkTidy, checkProjectFiles, checkPluginInstall, checkSettings, checkTaxonomy, checkCatalog, checkNotBuilding, checkDepsAudit, checkLinks, checkGuards, checkGuardDecisions, checkCanary, checkCodeMode, ...REPO_CHECKS, checkCloud, checkMachine, () => require('./lib/limitHint.js').doctorRows({ config: CONFIG, queue: readJson(FILE)?.value }), checkGateQueue, checkProcesses, checkBudget, checkTemp, checkCleanCopies, checkGit, checkCiCost, ...BASELINE_CHECKS, doctorKeyScan, checkGuardFixtures].flatMap((f) => {
+  const allChecks = [
+    ['node', checkNode], ['hooks', checkHooks], ['config', checkConfig], ['issues', checkIssues], ['queue', checkState],
+    ['store', checkStore], ['surface', checkSurface], ['push', checkPushBlock], ['lock', checkLock], ['worktrees', checkWorktrees],
+    ['branches', checkBranches], ['tidy', checkTidy], ['files', checkProjectFiles], ['plugin', checkPluginInstall],
+    ['settings', checkSettings], ['taxonomy', checkTaxonomy], ['catalog', checkCatalog], ['not-building', checkNotBuilding],
+    ['deps', checkDepsAudit], ['links', checkLinks], ['guards', checkGuards], ['guard-decisions', checkGuardDecisions],
+    ['canary', checkCanary], ['code mode', checkCodeMode],
+    ...REPO_CHECKS.map((fn) => [fn.name, fn]),
+    ['cloud', checkCloud], ['machine', checkMachine],
+    ['limit', () => require('./lib/limitHint.js').doctorRows({ config: CONFIG, queue: readJson(FILE)?.value })],
+    ['gateQueue', checkGateQueue], ['processes', checkProcesses], ['budget', checkBudget], ['temp', checkTemp],
+    ['cleanCopies', checkCleanCopies], ['git', checkGit], ['ci-cost', checkCiCost],
+    ...BASELINE_CHECKS.map((fn) => [fn.name, fn]),
+    ['keyscan', doctorKeyScan], ['fixtures', checkGuardFixtures],
+  ];
+  // QUEUE_DOCTOR_CHECKS (tests only, TSP-3): comma-separated row or check names to run only those checks instead of all ~40.
+  const ONLY_MAP = {
+    base: 'checkBaseBranch', identity: 'checkIdentity', secrets: 'checkSecrets', allowlist: 'checkAllowlistSecrets',
+    mcp: 'checkMcpSecrets', permissions: 'checkBroadPermissions', gitignore: 'checkGitignore', share: 'checkShare',
+    gates: 'checkGates', ci: 'checkCi', lockfile: 'checkLockfile', dockerignore: 'checkDockerignore',
+    prod: 'checkProductionBranch', largefile: 'checkLargeFiles', instructions: 'checkInstructions',
+    'instructions-cut': 'checkInstructions', 'agents-md': 'checkAgentsMd',
+    merge: 'checkMergeHead', 'hooks-off': 'checkDisableAllHooks', 'permission-hook': 'checkPermissionHooks', 'in-base': 'checkDoneInBase',
+  };
+  const onlyRaw = process.env.QUEUE_DOCTOR_CHECKS;
+  const onlySet = onlyRaw
+    ? new Set(onlyRaw.split(',').map((s) => s.trim()).filter(Boolean).flatMap((k) => [k, ONLY_MAP[k]].filter(Boolean)))
+    : null;
+  const selected = onlySet ? allChecks.filter(([k, fn]) => onlySet.has(k) || onlySet.has(fn.name)) : allChecks;
+  const every = selected.flatMap(([, f]) => {
     try {
       return f();
     } catch (e) {
@@ -1128,9 +1157,10 @@ export async function cmdDoctor() {
   // A newer ravenseat (cli/update.mjs): one INFO row, never WARN or FAIL. It may check GitHub with a 3 s timeout when
   // the cache is old; quiet in --json and in agent or CI context.
   // A pinned copy gets its own update command in the row (finding #18); the global install keeps the plain one.
-  every.push(...(await doctorUpdateRows({ how: require('./lib/pluginInstall.js').pinnedUpdate(pluginFacts()) ?? undefined })));
+  if (!onlySet || onlySet.has('update'))
+    every.push(...(await doctorUpdateRows({ how: require('./lib/pluginInstall.js').pinnedUpdate(pluginFacts()) ?? undefined })));
   // The GitHub CLI (TH-1, lib/ghStatus.js): only when a gh feature is in use; never FAIL.
-  every.push(...(await doctorGhRows()));
+  if (!onlySet || onlySet.has('gh')) every.push(...(await doctorGhRows()));
   // Quiet guidance (lib/guidance.js) drops the advice rows, never a FAIL, and says how many went. --all shows everything.
   const { rows: checks, hidden } = require('./lib/guidance.js').filterDoctor(every, require('./lib/guidance.js').readQuiet(FOLDER), {
     all: a.includes('--all'),

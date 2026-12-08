@@ -15,6 +15,7 @@
 // the files in tests.json (all of them, or those named on its command line) and logs each command line.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
+import { copyRepoWithOrigin } from './fixtures/gitTemplate';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -81,16 +82,16 @@ function project(tests: Record<string, string>, gates: Record<string, unknown> =
   fs.writeFileSync(path.join(bin, 'vitest'), `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`);
   fs.chmodSync(path.join(bin, 'vitest'), 0o755);
   const g = (args: string[]) => execFileSync('git', ['-C', dir, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', bare], { stdio: 'pipe' });
-  g(['init', '-q', '-b', 'main']);
-  g(['remote', 'add', 'origin', bare]);
-  fs.writeFileSync(path.join(dir, 'README.md'), 'start\n');
-  fs.writeFileSync(path.join(dir, 'tests.json'), JSON.stringify(tests));
-  fs.writeFileSync(path.join(dir, 'fail.js'), "console.log('lint red'); process.exit(1);\n");
-  fs.writeFileSync(path.join(dir, 'hang.js'), 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120000);\n');
-  g(['add', '--', 'README.md', 'tests.json', 'fail.js', 'hang.js']);
-  g(['commit', '-q', '-m', 'start']);
-  g(['push', '-q', 'origin', 'main']);
+  copyRepoWithOrigin(dir, bare, {
+    branch: 'main',
+    files: {
+      'README.md': 'start\n',
+      'tests.json': JSON.stringify(tests),
+      'fail.js': "console.log('lint red'); process.exit(1);\n",
+      'hang.js': 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120000);\n',
+    },
+    message: 'start',
+  });
   // One queue merge, so the push check has a batch to judge.
   g(['checkout', '-q', '-b', 'queue/A-1']);
   fs.writeFileSync(path.join(dir, 'A.txt'), 'a\n');

@@ -11,6 +11,7 @@
 // for `claude`. No real session starts here. What the real service does is not proven by this file.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
+import { copyRepoWithOrigin } from '../../__tests__/fixtures/gitTemplate';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -327,14 +328,7 @@ function project(tasks: Task[], config: object = {}, extraEnv: Record<string, st
   const folder = tmp('queue-ct-folder-');
   const g = (args: string[], cwd = repo) =>
     execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  g(['init', '-q', '--bare'], origin);
-  g(['init', '-q', '-b', 'main']);
-  fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
-  g(['add', '--', 'README.md']);
-  g(['commit', '-q', '-m', 'start']);
-  g(['remote', 'add', 'origin', origin]);
-  g(['push', '-q', 'origin', 'main']);
-  g(['fetch', '-q', 'origin']);
+  copyRepoWithOrigin(repo, origin, { branch: 'main', files: { 'README.md': 'start\n' }, message: 'start' });
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ features: { cloud: true }, ...config }));
   fs.writeFileSync(

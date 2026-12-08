@@ -7,6 +7,7 @@
 // key header is built at run time.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
+import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -28,16 +29,18 @@ function project({ config = {}, files = {}, loose = {}, env: extra = {} }: { con
   temporary.push(root);
   const g = (...args: string[]) =>
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'pipe' });
-  g('init', '-q', '-b', 'main');
   const write = (all: Record<string, string | Buffer>) => {
     for (const [f, text] of Object.entries(all)) {
       fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
       fs.writeFileSync(path.join(root, f), text);
     }
   };
-  write({ 'README.md': 'x\n', ...files });
-  g('add', '-f', '.');
-  g('commit', '-q', '-m', 'start');
+  copyRepo(root, { branch: 'main', files: { 'README.md': 'x\n' }, message: 'start' });
+  if (Object.keys(files).length) {
+    write(files);
+    g('add', '-f', '.');
+    g('commit', '-q', '-m', 'files');
+  }
   g('branch', 'staging');
   write(loose);
   const data = path.join(os.tmpdir(), `queue-baseline-data-${path.basename(root)}`);
@@ -68,7 +71,14 @@ function project({ config = {}, files = {}, loose = {}, env: extra = {} }: { con
     return { code: r.status, checks: (JSON.parse(r.stdout).checks as Check[]) };
   };
   const text = () => spawnSync(process.execPath, [QUEUE, 'doctor'], { encoding: 'utf8', env, cwd: root }).stdout;
-  const lines = (name: string) => run().checks.filter((c) => c.name === name);
+  const lines = (name: string) => {
+    const r = spawnSync(process.execPath, [QUEUE, 'doctor', '--json'], {
+      encoding: 'utf8',
+      env: { ...env, QUEUE_DOCTOR_CHECKS: name },
+      cwd: root,
+    });
+    return (JSON.parse(r.stdout).checks as Check[]).filter((c) => c.name === name);
+  };
   return { root, g, env, run, text, lines };
 }
 
@@ -483,7 +493,10 @@ describe('ravenseat doctor: approved commands and the project gitignore', () => 
   }, 60_000);
 
   it('off by default: no line without a gap (only --all shows one INFO line each, naming the setting); an important gap is said, never what', () => {
-    let p = project({ files: { '.gitignore': SETUP_IGNORES, '.claude/settings.json': allow(['Bash(npm test)']) }, env: globalConfig() });
+    let p = project({
+      files: { '.gitignore': SETUP_IGNORES, '.claude/settings.json': allow(['Bash(npm test)']) },
+      env: { ...globalConfig(), QUEUE_DOCTOR_CHECKS: 'allowlist,gitignore' },
+    });
     // Off is the normal state: plain doctor says nothing about it (the Checks tab keeps the card).
     expect(p.run().checks.filter((c) => c.name === 'allowlist' || c.name === 'gitignore')).toEqual([]);
     expect(p.text()).not.toMatch(/gitignoreCheck|secretScan\.allowlist/);
@@ -497,7 +510,7 @@ describe('ravenseat doctor: approved commands and the project gitignore', () => 
     expect(a[0].message).not.toMatch(/found something/);
     p = project({
       files: { '.gitignore': '.env\n', 'scripts/.queue/queue.json': '{}', '.claude/settings.json': allow([`Bash(curl -H "token ${GH}")`]) },
-      env: globalConfig(),
+      env: { ...globalConfig(), QUEUE_DOCTOR_CHECKS: 'allowlist,gitignore' },
     });
     r = p.run();
     for (const name of ['allowlist', 'gitignore']) {

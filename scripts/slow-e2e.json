@@ -5,7 +5,15 @@
   "files": [
     {
       "file": "plugin/scripts/orchestrator/__tests__/queueAttempt.test.ts",
-      "medianSec": 603
+      "medianSec": 200
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueAttemptReceive.test.ts",
+      "medianSec": 150
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueAttemptRounds.test.ts",
+      "medianSec": 250
     },
     {
       "file": "plugin/scripts/orchestrator/__tests__/queueBaseGate.test.ts",
@@ -46,10 +54,6 @@
     {
       "file": "plugin/scripts/orchestrator/__tests__/reviewItemsFlow.test.ts",
       "medianSec": 120
-    },
-    {
-      "file": "plugin/scripts/orchestrator/__tests__/guardsUnparsedFlow.test.ts",
-      "medianSec": 118
     },
     {
       "file": "plugin/scripts/orchestrator/__tests__/trackFlakyGate.test.ts",

@@ -12,12 +12,22 @@
 // =============================================================
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
 
+const require = createRequire(import.meta.url);
 const ORCH = path.resolve(__dirname, '..');
+const PG = require('../lib/pushGuard.js');
+const AG = require('../lib/agentGuard.js');
+const CF = require('../lib/controlFiles.js');
+const GE = require('../lib/gateEvidence.js');
+const SC = require('../lib/shellCommands.js');
+const TG = require('../lib/trackGuard.js');
+const WG = require('../lib/writeGuard.js');
+const GUARDED_TYPES = TG.queueAgentTypes();
 
 // One queue project in a temp folder: the main tree, its config and data folder.
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guards-unparsed-'));
@@ -43,26 +53,91 @@ type Who = 'agent' | 'main';
 const payload = (who: Who) =>
   who === 'agent' ? { agent_type: 'ravenseat:track', agent_id: 'a-unparsed' } : {};
 
-/** hook-push-guard.mjs on one command line: the decision (deny, ask) or null when it lets the line run. */
+/** Current guards.unreadCommand value for the in-process guard calls (updated by withUnreadCommand). */
+let unreadCommandSetting: unknown = undefined;
+
+/** Same decision path as hook-push-guard.mjs, called in process (TSP-3). Real process smoke tests live at the bottom. */
 function shellHook(command: string, who: Who, tool = 'Bash'): string | null {
+  const agentType = who === 'agent' ? 'ravenseat:track' : null;
+  const k = {
+    baseBranch: 'main',
+    branchPrefix: 'queue/',
+    root,
+    controlFiles: { guard: true },
+    guards: unreadCommandSetting === undefined ? {} : { unreadCommand: unreadCommandSetting },
+  };
+  const agentGuard = { ...AG.policyOf(k), queueRules: AG.queueRulesOn(k), subagent: who === 'agent' };
+  const guarded = PG.isGuardedAgent(agentType, GUARDED_TYPES, agentGuard);
+  const mainSession = !agentGuard.subagent;
+  if (guarded && agentGuard.queueRules && GE.tamperReason(command)) return 'deny';
+  if (guarded && k.controlFiles.guard !== false) {
+    const control = CF.controlShellReason(command, {
+      cwd: root,
+      mainTree: root,
+      scriptsDir: ORCH,
+      configFile,
+      env: ENV,
+    });
+    if (control) return 'deny';
+  }
+  const answer = PG.assess(command, {
+    branch: null,
+    environment: null,
+    baseBranch: k.baseBranch,
+    branchPrefix: k.branchPrefix,
+    unreadCommand: SC.unreadMode(k.guards.unreadCommand),
+    agentType,
+    guardedTypes: GUARDED_TYPES,
+    agentGuard,
+    knownPackage: guarded ? PG.knownPackageIn(PG.npxDir(command, root)) : undefined,
+    mainSession,
+    tool,
+  });
+  return answer?.decision ?? null;
+}
+
+/** Same decision path as hook-write-guard.mjs, called in process (TSP-3). */
+function writeHook(filePath: string, who: Who): string | null {
+  const agentType = who === 'agent' ? 'ravenseat:track' : null;
+  const abs = path.isAbsolute(filePath) ? filePath : path.resolve(root, filePath);
+  const agentGuard = { ...AG.policyOf({}), subagent: who === 'agent' };
+  const answer =
+    WG.assessWrite({ agentType, filePath: abs, folder: data, guardedTypes: GUARDED_TYPES, agentGuard, enabled: true }) ??
+    CF.assessControlWrite({
+      agentType,
+      filePath: abs,
+      mainTree: root,
+      scriptsDir: ORCH,
+      configFile,
+      guardedTypes: GUARDED_TYPES,
+      agentGuard,
+      enabled: true,
+    });
+  return answer ? 'deny' : null;
+}
+
+/** Real hook-push-guard.mjs child process (stdin -> stdout/exit). Kept for end-to-end smoke checks. */
+function shellHookProcess(command: string, who: Who, tool = 'Bash'): string | null {
   const r = spawnSync(process.execPath, [path.join(ORCH, 'hook-push-guard.mjs')], {
     input: JSON.stringify({ ...payload(who), tool_name: tool, tool_input: { command }, cwd: root }),
     encoding: 'utf8',
     cwd: root,
     env: ENV,
+    timeout: 30_000,
   });
   if (r.status !== 0 && r.status !== 2) throw new Error(`hook exit ${r.status}: ${r.stderr}`);
   if (r.status === 2) return 'deny';
   return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput?.permissionDecision ?? null : null;
 }
 
-/** hook-write-guard.mjs on one Write: the decision or null. */
-function writeHook(filePath: string, who: Who): string | null {
+/** Real hook-write-guard.mjs child process (stdin -> stdout/exit). Kept for end-to-end smoke checks. */
+function writeHookProcess(filePath: string, who: Who): string | null {
   const r = spawnSync(process.execPath, [path.join(ORCH, 'hook-write-guard.mjs')], {
     input: JSON.stringify({ ...payload(who), tool_name: 'Write', tool_input: { file_path: filePath, content: 'x' }, cwd: root }),
     encoding: 'utf8',
     cwd: root,
     env: ENV,
+    timeout: 30_000,
   });
   if (r.status === 2) return 'deny';
   return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput?.permissionDecision ?? null : null;
@@ -189,11 +264,12 @@ describe('the write guard (file tools) on the same protected paths', () => {
 
 /** Runs fn with guards.unreadCommand set as given (undefined = not set, the default), and puts the plain config back. */
 function withUnreadCommand(mode: unknown, fn: () => void) {
-  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', ...(mode === undefined ? {} : { guards: { unreadCommand: mode } }) }));
+  const prev = unreadCommandSetting;
+  unreadCommandSetting = mode;
   try {
     fn();
   } finally {
-    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
+    unreadCommandSetting = prev;
   }
 }
 
@@ -387,5 +463,21 @@ describe('plain safe commands still pass', () => {
   });
   it.each(safe)('the main session runs %s', (line) => {
     expect(shellHook(line, 'main')).toBeNull();
+  });
+});
+
+describe('real hook processes end to end (stdin -> stdout/exit, TSP-3)', () => {
+  it('hook-push-guard.mjs denies an unread push for a queue agent, asks the main session and passes a safe command', () => {
+    expect(shellHookProcess(`bash -c "${unknownPush}"`, 'agent')).toBe('deny');
+    expect(shellHookProcess(`bash -c "${unknownPush}"`, 'main')).toBe('ask');
+    expect(shellHookProcess(`bash -c "${writeLine}"`, 'agent')).toBe('deny');
+    expect(shellHookProcess(`bash -c "${evidenceLine}"`, 'agent')).toBe('deny');
+    expect(shellHookProcess(`${GIT} status`, 'agent')).toBeNull();
+  });
+
+  it('hook-write-guard.mjs denies protected control and evidence files for a queue agent and passes a normal file', () => {
+    expect(writeHookProcess(settings, 'agent')).toBe('deny');
+    expect(writeHookProcess(path.join(root, EVIDENCE), 'agent')).toBe('deny');
+    expect(writeHookProcess(path.join(root, 'src', 'ok.ts'), 'agent')).toBeNull();
   });
 });
