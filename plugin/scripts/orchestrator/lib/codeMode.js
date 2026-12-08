@@ -33,26 +33,39 @@ function flag(v) {
   return null;
 }
 
+const PROJECT_SETTINGS_FILES = Object.freeze(['.claude/settings.json', '.claude/settings.local.json']);
+
+/** Parse env[VAR] from a settings JSON string, or null when absent/unparseable. */
+function envFlagInSettings(text) {
+  if (!text) return null;
+  try {
+    const s = JSON.parse(text);
+    if (s && typeof s.env === 'object' && s.env) return flag(s.env[VAR]);
+  } catch {
+    // error-ignored: settings that do not parse turn nothing on here (Claude Code reports them itself)
+  }
+  return null;
+}
+
 /**
- * Code Mode on or off, and where it was turned on.
- * @param {{ env: Record<string, string|undefined>, userSettingsText: string|null }} x
- * @returns {{ on: boolean, source: 'environment'|'user settings'|null }}
+ * Code Mode on or off, where it was turned on, and any project settings files that set it to 1 (which Claude Code ignores).
+ * @param {{ env: Record<string, string|undefined>, userSettingsText: string|null, projectSettingsTexts?: Record<string, string|null>|null }} x
+ * @returns {{ on: boolean, source: 'environment'|'user settings'|null, ignoredInProject?: string[] }}
  */
-function codeModeState({ env, userSettingsText }) {
+function codeModeState({ env, userSettingsText, projectSettingsTexts = null }) {
   const shell = flag(env?.[VAR]);
-  let user = null;
-  if (userSettingsText) {
-    try {
-      const s = JSON.parse(userSettingsText);
-      if (s && typeof s.env === 'object' && s.env) user = flag(s.env[VAR]);
-    } catch {
-      // error-ignored: user settings that do not parse turn nothing on here (Claude Code reports them itself)
+  const user = envFlagInSettings(userSettingsText);
+  const ignoredInProject = [];
+  if (projectSettingsTexts && typeof projectSettingsTexts === 'object') {
+    for (const [name, text] of Object.entries(projectSettingsTexts)) {
+      if (envFlagInSettings(text) === true) ignoredInProject.push(name);
     }
   }
-  if (shell === false || user === false) return { on: false, source: null };
-  if (shell === true) return { on: true, source: 'environment' };
-  if (user === true) return { on: true, source: 'user settings' };
-  return { on: false, source: null };
+  const extra = ignoredInProject.length ? { ignoredInProject } : {};
+  if (shell === false || user === false) return { on: false, source: null, ...extra };
+  if (shell === true) return { on: true, source: 'environment', ...extra };
+  if (user === true) return { on: true, source: 'user settings', ...extra };
+  return { on: false, source: null, ...extra };
 }
 
 /** The user settings file Claude Code reads: <the Claude folder>/settings.json (lib/clients/claude/folder.js claudeDir). */
@@ -60,15 +73,26 @@ function userSettingsFile(env = process.env) {
   return path.join(require('./clients/claude/folder.js').claudeDir(env), 'settings.json');
 }
 
-/** codeModeState from the process environment and the user settings file (read only; a missing file is fine). */
-function readState({ env = process.env } = {}) {
+/** codeModeState from the process environment, the user settings file, and optional project settings (read only). */
+function readState({ env = process.env, projectRoot = null } = {}) {
   let text = null;
   try {
     text = fs.readFileSync(userSettingsFile(env), 'utf8');
   } catch {
     // error-ignored: no user settings file, so only the environment counts
   }
-  return codeModeState({ env, userSettingsText: text });
+  let projectSettingsTexts = null;
+  if (projectRoot) {
+    projectSettingsTexts = {};
+    for (const rel of PROJECT_SETTINGS_FILES) {
+      try {
+        projectSettingsTexts[rel] = fs.readFileSync(path.join(projectRoot, rel), 'utf8');
+      } catch {
+        // error-ignored: missing project settings file is normal
+      }
+    }
+  }
+  return codeModeState({ env, userSettingsText: text, projectSettingsTexts });
 }
 
 /** codeMode.policy from a config object: off, or warn (default; anything else). */
@@ -76,20 +100,35 @@ function policyOf(cfg) {
   return cfg?.codeMode?.policy === 'off' ? 'off' : 'warn';
 }
 
-/** The doctor rows: one INFO row while Code Mode is on and the policy is warn, else none. */
+/** The doctor rows: one INFO row while Code Mode is on, or one WARN row when set only in ignored project settings. */
 function doctorRows({ state, policy }) {
-  if (!state?.on || policy === 'off') return [];
-  return [
-    {
-      status: 'INFO',
-      name: 'code mode',
-      message:
-        `Code Mode is on (${VAR} in your ${state.source}): each tool call inside Claude's code still passes the ` +
-        'push, write and read guards under its own name, and ravenseat cost counts the REPL calls on a line of their ' +
-        'own. Code Mode runs only in an interactive terminal session, not in the Desktop app or background jobs.',
-      fix: 'nothing to do; codeMode.policy off hides this line',
-    },
-  ];
+  if (policy === 'off') return [];
+  if (state?.on) {
+    return [
+      {
+        status: 'INFO',
+        name: 'code mode',
+        message:
+          `Code Mode is on (${VAR} in your ${state.source}): each tool call inside Claude's code still passes the ` +
+          'push, write and read guards under its own name, and ravenseat cost counts the REPL calls on a line of their ' +
+          'own. Code Mode runs only in an interactive terminal session, not in the Desktop app or background jobs.',
+        fix: 'nothing to do; codeMode.policy off hides this line',
+      },
+    ];
+  }
+  if (Array.isArray(state?.ignoredInProject) && state.ignoredInProject.length) {
+    return [
+      {
+        status: 'WARN',
+        name: 'code mode',
+        message:
+          `${VAR}=1 is set in ${state.ignoredInProject.join(' and ')}, which Claude Code ignores for Code Mode ` +
+          '(only the shell environment or ~/.claude/settings.json turns Code Mode on).',
+        fix: `move ${VAR} to ~/.claude/settings.json (or your shell) if you want Code Mode on, or remove it from project settings; codeMode.policy off hides this line`,
+      },
+    ];
+  }
+  return [];
 }
 
 module.exports = { VAR, POLICIES, codeModeState, userSettingsFile, readState, policyOf, doctorRows };
