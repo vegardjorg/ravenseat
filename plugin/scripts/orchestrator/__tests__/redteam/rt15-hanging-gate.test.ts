@@ -66,12 +66,15 @@ describe('RT-15: a test that hangs never holds my merge forever', () => {
     expect(p.run('cloud', 'collect').out).toMatch(/Gates GREEN/);
     const m = p.merge('A');
     expect(m.ms, 'the merge must end within the budget, not hang').toBeLessThan(60_000);
-    expect(m.code).not.toBe(0);
-    expect(p.taskOf('A')?.status).not.toBe('done');
+    // JAM-1: a check stopped only by its time budget, with no failed test, is unverified, not red: the merge goes on to
+    // done and says BASE UNVERIFIED. RT-15's promise (the time and no process left behind) is unchanged.
+    expect(m.code).toBe(0);
+    expect(m.out).toMatch(/BASE UNVERIFIED/);
+    expect(p.taskOf('A')?.status).toBe('done');
     expect(await gateLeftovers(gate), 'a process of the hanging base check outlived the budget').toEqual([]);
   }, 180_000);
 
-  it('merge with the base gate off: the gates after the merge stop at the budget, red, and nothing of the user\'s is touched', async () => {
+  it('merge with the base gate off: the gates after the merge stop at the budget, unverified, and nothing of the user\'s is touched', async () => {
     const gate = hangingGate();
     const p = project({ gates: [gate], config: BUDGET });
     p.cloudDelivers('A');
@@ -81,11 +84,11 @@ describe('RT-15: a test that hangs never holds my merge forever', () => {
 
     const m = p.merge('A');
     expect(m.ms, 'the merge must end within the budget, not hang').toBeLessThan(60_000);
-    expect(m.code).not.toBe(0);
-    expect(m.out).toMatch(/time budget of 5 s/);
-    expect(p.taskOf('A')?.status).not.toBe('done');
-    // The merge commit may stay on main for the fix round (that is how a red gate after the merge works today); the
-    // user's own things may not change.
+    expect(m.code).toBe(0);
+    expect(m.out).toMatch(/UNVERIFIED: the quick gates after the merge stopped at the time budget \(5 s\)/);
+    expect(p.taskOf('A')?.status).toBe('done');
+    // JAM-1: a run stopped only by the time budget, with no failed test, is unverified: the merge goes on to done and
+    // the next full run or CI decides. The user's own things may not change.
     expectUserThingsIntact(before, { ...queueSpace(), files: ['lib/A.ts'] });
     expect(await gateLeftovers(gate), 'a process of the hanging gate outlived the budget').toEqual([]);
   }, 180_000);
