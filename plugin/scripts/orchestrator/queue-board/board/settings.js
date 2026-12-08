@@ -2,7 +2,7 @@
 // settings.js: the settings (the gear) in six tabs by goal (B8, SU-2): Cost and speed, Checks, Safety, Agents and
 // review, Git and push, Chat and board. A search box above the tabs finds a setting by its words and the plain words
 // users type (SU-2, settingsSearch); each row shows its title, control and one short line, the rest behind its "?"
-// (SU-2, helpToggle), while the warnings stay in sight. Each tab holds some of the settings registry's sixteen categories (registryCategory: basic rows first, the
+// (SU-2, helpToggle), while the warnings stay in sight. Each tab holds some of the settings registry's seventeen categories (registryCategory: basic rows first, the
 // Advanced ones folded under them, the full-only ones behind one line in lite, where each is saved) and the own
 // sections whose real switch belongs to those categories; the mode line and the banner for the weakened guards sit
 // above the tabs. "Logo and mascot" is the last thing in the last tab. A change that weakens a guard opens the warning
@@ -297,7 +297,7 @@ function blockedColumnSection() {
 // ---- The settings tabs (B8, UX review 2.10: one long page of 29 sections became six tabs) ----
 /**
  * The tabs and what each one holds, in order. A part is a registry category ('cat:<id>', lib/settingsRegistry.js
- * CATEGORIES, all sixteen used once) or an own section (OWN_PARTS). An own section goes next to the settings it is the
+ * CATEGORIES, all seventeen used once) or an own section (OWN_PARTS). An own section goes next to the settings it is the
  * real control for, and their registry rows are then left out, so each setting is in one place with its real control.
  * Auto-accept sits in "Cost and speed" next to its registry rows (category limits). "Logo and mascot" is the last part
  * of the last tab: the very bottom of Settings (owner decision). The id 'helpers' is the old Helper agents tab, so a
@@ -311,7 +311,7 @@ function blockedColumnSection() {
 const SETTINGS_TABS = [
   { id: 'queue', text: 'Cost and speed', parts: ['cat:limits', 'cat:load', 'autoAccept'] },
   { id: 'checks', text: 'Checks', parts: ['cat:gates', 'cat:tests', 'checks', 'cat:learning'] },
-  { id: 'guards', text: 'Safety', parts: ['cat:files', 'cat:guards', 'cat:private', 'cat:history', 'undo'] },
+  { id: 'guards', text: 'Safety', parts: ['cat:files', 'cat:guards', 'cat:permissions', 'cat:private', 'cat:history', 'undo'] },
   { id: 'helpers', text: 'Agents and review', parts: ['helpers', 'cat:review', 'helperAdd', 'cat:scope'] },
   { id: 'project', text: 'Git and push', parts: ['cat:project', 'cat:push', 'tidy', 'setup', 'rules'] },
   {

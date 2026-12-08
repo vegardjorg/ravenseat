@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **Settings has a Permission prompts category: the master switch `permissions.enabled` and six group switches (`queueRead`, `queueWork`, `gitLocal`, `folders`, `checkpoints`, `tests`), saved only for you in queue.json, all on but `tests`; turning `checkpoints` off counts as a weakened guard; rows only, nothing reads them yet (PERM-3).**
 - **Plan tolerance: a plan in flight that reaches `plans.tolerance` (default 1.5) x its size in tracks, or x the median cost of done plans of its size, asks the owner once `TOL-<plan>` (continue and raise the size, cut scope, or stop); its unstarted tasks wait on the answer (TOL-1).**
 - **`ravenseat guards prove <G-n>` breaks a gate guard's code on purpose in a throwaway copy of HEAD (its gate task's fix undone, or the patch the entry names) and records CATCHES, PARTIAL or BLIND in the time log (measures.proof); a BLIND guard gets a Checks card; the copy is always removed (GP-1).**
 - **Statistics has an Efficiency block and `ravenseat cost` its Efficiency lines, from one lib function: cost per accepted task (all in and the direct median, $ at list price with tokens), first pass, right first time, lead time, orchestration overhead ("no session rows yet" without them), owner interventions per task, reviewer hit rate, the build/review/fix split and the unlinked share on its own line, each with a "?" help (EFF-0b).**

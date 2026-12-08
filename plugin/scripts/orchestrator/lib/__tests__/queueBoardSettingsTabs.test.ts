@@ -7,7 +7,7 @@
 //
 // What the tests prove:
 //   1. Settings are a real tab list (role tablist/tab/tabpanel, one tab stop, aria-controls, arrow keys, Home and End)
-//      with six tabs built on the settings registry's sixteen categories; every category sits in exactly one tab, and
+//      with six tabs built on the settings registry's seventeen categories; every category sits in exactly one tab, and
 //      "Cost and speed" holds the queue limits and machine load (SU-2 regrouped the tabs by goal, same ids).
 //   2. The chosen tab is remembered in this browser; an old value ("general"), a value that is no tab and a storage that
 //      throws all give the first tab, and the page still draws.
@@ -43,7 +43,7 @@ const CLIENT = join(__dirname, '..', '..', 'queue-board');
 const TABS: [string, string, string[]][] = [
   ['queue', 'Cost and speed', ['limits', 'load']],
   ['checks', 'Checks', ['gates', 'tests', 'learning']],
-  ['guards', 'Safety', ['files', 'guards', 'private', 'history']],
+  ['guards', 'Safety', ['files', 'guards', 'permissions', 'private', 'history']],
   ['helpers', 'Agents and review', ['review', 'scope']],
   ['project', 'Git and push', ['project', 'push']],
   ['board', 'Chat and board', ['board', 'plans', 'cloud']],
@@ -177,8 +177,8 @@ describe('1. a real tab list with six logical tabs', () => {
     }
   });
 
-  it('every one of the sixteen categories is in exactly one tab, the one the grouping says', () => {
-    expect(RG.CATEGORIES).toHaveLength(16);
+  it('every one of the seventeen categories is in exactly one tab, the one the grouping says', () => {
+    expect(RG.CATEGORIES).toHaveLength(17);
     const all = TABS.flatMap((x) => x[2]);
     expect([...all].sort()).toEqual(RG.CATEGORIES.map((c: { id: string }) => c.id).sort());
     for (const [id, , cats] of TABS)

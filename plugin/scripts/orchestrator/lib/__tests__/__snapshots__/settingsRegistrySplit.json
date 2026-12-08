@@ -47,6 +47,10 @@
    "title": "Command and secret guards"
   },
   {
+   "id": "permissions",
+   "title": "Permission prompts"
+  },
+  {
    "id": "push",
    "title": "Merge and push"
   },
