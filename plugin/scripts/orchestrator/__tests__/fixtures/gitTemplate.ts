@@ -190,14 +190,16 @@ export function copyRepoWithOrigin(repoDest: string, originDest: string, spec: R
   fs.mkdirSync(repoDest, { recursive: true });
   fs.cpSync(pair.origin, originDest, { recursive: true });
   fs.cpSync(pair.repo, repoDest, { recursive: true });
-  // Rewire remote.origin.url: plain ASCII paths update .git/config directly (0 spawns); paths with spaces or non-ASCII
-  // use `git remote set-url` so git writes its own escaping.
+  // Rewire remote.origin.url in .git/config directly (0 spawns). A path with spaces or non-ASCII is written as a quoted
+  // value (forward slashes, so nothing to escape). `git -C <dest> remote set-url` is only the fallback: on the Windows
+  // CI runner it said "not a git repository" for an 8.3 temp path (RUNNER~1) with æøå in it (RT-20, CI-e3e3934).
   const normalized = originDest.replace(/\\/g, '/');
-  if (/^[\x21-\x7e]+$/.test(normalized) && !normalized.includes('"') && !normalized.includes('\\')) {
+  if (!normalized.includes('"')) {
     const cfgPath = path.join(repoDest, '.git', 'config');
     const cfg = fs.readFileSync(cfgPath, 'utf8');
     if (cfg.includes(pair.originUrl)) {
-      fs.writeFileSync(cfgPath, cfg.replace(pair.originUrl, normalized));
+      const plain = /^[\x21-\x7e]+$/.test(normalized);
+      fs.writeFileSync(cfgPath, cfg.replace(pair.originUrl, plain ? normalized : `"${normalized}"`));
       return;
     }
   }
