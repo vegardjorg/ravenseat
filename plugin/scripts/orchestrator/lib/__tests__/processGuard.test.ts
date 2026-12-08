@@ -300,9 +300,13 @@ describe('a real guard run', () => {
       `const fs=require('fs');const os=require('os');` +
       `const files=fs.readdirSync(${JSON.stringify(dir)});` +
       `console.log(JSON.stringify({prio:os.getPriority(),track:process.env.RAVENSEAT_TRACK??null,meta:process.env.RAVENSEAT_GUARD_META??null,files}))`;
+    // Hermetic: a gate run sets RAVENSEAT_TRACK (and may set the meta) for its children; drop both so the test's own tag wins.
+    const baseEnv: NodeJS.ProcessEnv = { ...process.env };
+    delete baseEnv.RAVENSEAT_TRACK;
+    delete baseEnv.RAVENSEAT_GUARD_META;
     const r = spawnSync(process.execPath, [TR_PATH, 'guard', String(process.pid), 'exec', process.execPath, '-e', script], {
       encoding: 'utf8',
-      env: PG.withMeta({ ...process.env }, meta),
+      env: PG.withMeta(baseEnv, meta),
       timeout: 30_000,
     });
     expect(r.status).toBe(0);
