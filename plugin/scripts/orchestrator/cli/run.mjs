@@ -134,6 +134,7 @@ export function cmdNext() {
   const selected = L.selectNext(queue, Date.now(), { uncommitted, load, skip: triage.skip });
   const loadLine = loadSlotsLine(queue, load);
   if (loadLine) console.log(loadLine);
+  if (L.spaceUse(queue).reviewLine) console.log(L.spaceUse(queue).reviewLine);
   // The calibrated cost estimate per task (lib/costEstimate.js); the order is selectNext's, unchanged.
   const costModel = CE.costModel(queue);
   const costFor = (v) => CE.calibratedCost(queue.tasks.find((o) => o.id === v.id), costModel);
@@ -365,6 +366,7 @@ export function cmdFill() {
   const selected = edit((queue) => {
     // Done focus stages are taken out before the selection (does not change the order: a done stage has no tasks).
     autoCleanFocus(queue, 'fill');
+    for (const r of queue.tasks.filter((x) => x.status === 'running')) syncAttempts(r, attemptLog);
     const out = [];
     const triage = triageState(queue, { uncommitted });
     if (ids.length) {
@@ -467,6 +469,7 @@ export function cmdFill() {
   };
   if (quotaMessage) console.log(quotaMessage);
   if (loadMessage) console.log(loadMessage);
+  { const rq = read(); if (L.spaceUse(rq).reviewLine) console.log(L.spaceUse(rq).reviewLine); }
   focusCleanOut();
   // The triage prompt files and lines (cli/triage.mjs); the agents join the same-turn block below.
   const triageOut = writeTriageSteps(read(), triageSteps, { scratch, head });
