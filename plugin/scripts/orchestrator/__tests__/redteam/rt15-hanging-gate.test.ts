@@ -89,7 +89,8 @@ describe('RT-15: a test that hangs never holds my merge forever', () => {
     expect(p.taskOf('A')?.status).toBe('done');
     // JAM-1: a run stopped only by the time budget, with no failed test, is unverified: the merge goes on to done and
     // the next full run or CI decides. The user's own things may not change.
-    expectUserThingsIntact(before, { ...queueSpace(), files: ['lib/A.ts'] });
+    // Done is allowed now, and with it the merged cloud branch is cleaned up (as in rt20).
+    expectUserThingsIntact(before, { ...queueSpace(), files: ['lib/A.ts'], done: ['A'], remoteRefs: ['refs/heads/claude/A'] });
     expect(await gateLeftovers(gate), 'a process of the hanging gate outlived the budget').toEqual([]);
   }, 180_000);
 });
