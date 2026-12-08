@@ -91,6 +91,16 @@ function ensureLaunchWorktree(d) {
  * Launches descriptors via tracks.launch (through lib/clients/index.js) unless --no-launch.
  * On failure (HL-0 / C1): rolls newly started tasks back to waiting and closes the attempt as launch-failed.
  */
+/** The accounts at their usage limit now (UL-2), for the launch file's paused_accounts. Never throws. */
+function pausedAccountsNow() {
+  try {
+    const UL = require('./lib/usageLimit.js');
+    return UL.pausedAccounts(UL.read(FOLDER));
+  } catch {
+    return []; // error-ignored: the launcher then gets an empty list
+  }
+}
+
 function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollbackOnFail = true } = {}) {
   if (!TL.isEnabled(CONFIG, 'track') || a.includes('--no-launch')) return { unlaunched: descriptors, failed: 0 };
   const unlaunched = [];
@@ -116,7 +126,7 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
       failTask(prep.error);
       continue;
     }
-    const payload = TL.buildLaunchPayload(d, { root: GIT_ROOT, baseBranch: BASE, scratchpad: scratch, worktree: prep.worktree, mode: 'local', role: d.role ?? 'track', reason });
+    const payload = TL.buildLaunchPayload(d, { root: GIT_ROOT, baseBranch: BASE, scratchpad: scratch, worktree: prep.worktree, mode: 'local', role: d.role ?? 'track', reason, pausedAccounts: pausedAccountsNow() });
     const res = CL.launchThroughClient(payload, CONFIG, { root: GIT_ROOT, launchDir: scratch });
     if (!res.ok) {
       failTask(res.error ?? 'launch failed');
@@ -126,7 +136,7 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
     edit((queue) => {
       const t = queue.tasks.find((x) => x.id === d.task_id);
       if (!t) return null;
-      t.attempts = AT.markLaunched(t.attempts, { attemptId: d.attempt_id ?? null, now, sessionId: res.externalId, pid: res.pid, mode: payload.mode, role: payload.role, heartbeatFile: res.heartbeatFile });
+      t.attempts = AT.markLaunched(t.attempts, { attemptId: d.attempt_id ?? null, now, sessionId: res.externalId, pid: res.pid, mode: payload.mode, role: payload.role, heartbeatFile: res.heartbeatFile, account: res.account });
       return t;
     });
     logEvent(TL.launchedRow({ time: now, track: d.track_id, mode: payload.mode, role: payload.role, pid: res.pid, externalId: res.externalId, note: res.note }));

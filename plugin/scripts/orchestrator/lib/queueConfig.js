@@ -929,8 +929,9 @@ const STANDARD = Object.freeze({
     launchPrepareWorktree: true,
   },
   // The pause at the subscription's usage limit (lib/usageLimit.js): the StopFailure hook saves the reset time, and no new
-  // tracks or fix rounds start until then (exit 12). pause false turns it off.
-  usageLimit: { pause: true },
+  // tracks or fix rounds start until then (exit 12). pause false turns it off. scope "account" (UL-2): a limit of a
+  // launched track's named account pauses only that account (the launcher gets paused_accounts), not the queue.
+  usageLimit: { pause: true, scope: 'queue' },
   // The client format canary (lib/clientCanary.js, roadmap 0w W4). canary: doctor reads the tail of the project's newest
   // transcript and names a Claude Code version newer than the fixtures and rows read differently (one row, never FAIL),
   // and the Checks tab gets one medium card while such rows are seen. It shows, it never stops. Off hides both.

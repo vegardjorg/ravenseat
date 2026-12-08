@@ -463,7 +463,7 @@ async function cloudSend(ids) {
     const firstTask = read().tasks.find((x) => x.id === ids[0]) ?? { id: ids[0], class: 'K' };
     const payload = TL.buildLaunchPayload(
       { task_id: firstTask.id, track_id: ids.join('+'), class: firstTask.class, branch: firstTask.branch ?? `queue/${firstTask.id}`, prompt_file: pkgFile, client: firstTask.client },
-      { root: GIT_ROOT, baseBranch: BASE, scratchpad: pkgDir, mode: 'cloud', role: 'track', reason: 'cloud-send' },
+      { root: GIT_ROOT, baseBranch: BASE, scratchpad: pkgDir, mode: 'cloud', role: 'track', reason: 'cloud-send', pausedAccounts: require('./lib/usageLimit.js').pausedAccounts(require('./lib/usageLimit.js').read(FOLDER)) },
     );
     const lr = CL.launchThroughClient(payload, CONFIG, { root: GIT_ROOT, launchDir: pkgDir });
     r = lr.ok ? { ok: true, sessionId: lr.sessionId ?? lr.externalId, sessionUrl: lr.sessionUrl } : { ok: false, message: lr.error ?? 'tracks.launch failed' };

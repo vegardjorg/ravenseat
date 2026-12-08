@@ -131,6 +131,11 @@ const ROWS = Object.freeze([
       whyNot: 'A track cut off by the limit leaves a worktree with partial work that has to be picked up by hand.',
       changes: 'New tracks and fix rounds start even after the limit is hit. Doctor will report it.',
     }),
+  row('usageLimit.scope', 'limits', 'choice', 'Usage limit pause covers',
+    'queue (default): any usage limit the queue sees pauses every new start. account: a limit hit by a track that ' +
+    'tracks.launch started on a named account pauses only that account (the launcher gets it as paused_accounts and ' +
+    'starts the work elsewhere or later); a limit of the orchestrator session itself still pauses the queue. To never pause, turn ' +
+    'usageLimit.pause off.', { choices: ['queue', 'account'] }),
   row('capacity.resetDay', 'limits', 'integer', 'Weekly quota reset day',
     'The day the weekly quota resets, 0-6 with 0 = Sunday. Empty = Tuesday.'),
   row('capacity.resetClock', 'limits', 'text', 'Weekly quota reset time', 'The time the weekly quota resets, "HH:MM".'),

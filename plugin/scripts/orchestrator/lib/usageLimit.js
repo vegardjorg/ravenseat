@@ -177,6 +177,79 @@ function belongsToQueue(input, { cursor = null, now = Date.now(), expiryMs = CUR
   return session === bound;
 }
 
+// ---- Per account (UL-2, GitHub #5) --------------------------------------------------------------------------------
+// tracks.launch may run tracks on several accounts, clients or local models. The launcher names the account of a track
+// in its stdout JSON (`account`, an opaque id Ravenseat never interprets), stored on the attempt (launched.account).
+// A limit hit by such a track is saved under that account: { ...queue-wide record, accounts: { <id>: record } }.
+// usageLimit.scope "queue" (default): any saved limit pauses every start, as before. "account": only the queue-wide
+// record (the orchestrator's session, in-chat agents, launched tracks that named no account) pauses starts; an
+// account's limit is handed to the launcher (paused_accounts in the launch file), which starts that account's work
+// elsewhere or later. usageLimit.pause false (a weakened guard) turns every pause off.
+
+/** An account id as the launcher may name it: 1-64 of letters, digits and . _ @ : - (else null). */
+function accountOf(x) {
+  const s = typeof x === 'string' ? x.trim() : '';
+  return /^[A-Za-z0-9._@:-]{1,64}$/.test(s) ? s : null;
+}
+
+/** The scope in effect: 'account' only when set so, else 'queue'. */
+function scopeOf(cfg) {
+  return cfg?.usageLimit?.scope === 'account' ? 'account' : 'queue';
+}
+
+/**
+ * The account of the session that hit the limit, or null (the queue's own account): the running task whose launched
+ * attempt has that session id, or whose queue worktree the session works in, and whose launcher named an account.
+ * @param {{ session?: string|null, cwd?: string|null }} input
+ * @param {object[]} tasks queue.json's tasks
+ */
+function accountForSession(input, tasks) {
+  const session = typeof input?.session === 'string' ? input.session.trim() : '';
+  const m = /[\\/]\.claude[\\/]worktrees[\\/]queue-([A-Za-z0-9._-]+)(?:[\\/]|$)/.exec(String(input?.cwd ?? ''));
+  for (const o of tasks ?? []) {
+    if (o?.status !== 'running') continue;
+    const attempts = Array.isArray(o.attempts) ? o.attempts : [];
+    const bySession = session ? attempts.find((a) => a?.session_id === session || a?.launched?.external_id === session) : null;
+    const hit = bySession ?? (m && m[1] === String(o.id) ? attempts.filter((a) => a?.launched).at(-1) : null);
+    const acc = accountOf(hit?.launched?.account);
+    if (acc) return acc;
+  }
+  return null;
+}
+
+/** Saves a new limit: under its account when it has one, else as the queue-wide record. Returns the record saved. */
+function recordFor(previous, next, account, now = Date.now()) {
+  const prev = previous && typeof previous === 'object' ? previous : {};
+  const acc = accountOf(account);
+  if (!acc) {
+    const top = merge(prev.until ? prev : null, next, now);
+    return prev.accounts ? { ...top, accounts: prev.accounts } : top;
+  }
+  const accounts = { ...(prev.accounts ?? {}) };
+  accounts[acc] = merge(accounts[acc] ?? null, next, now);
+  return { ...prev, accounts };
+}
+
+/** The accounts paused now: [{ account, until, type }], the latest reset first. */
+function pausedAccounts(rec, now = Date.now()) {
+  return Object.entries(rec?.accounts ?? {})
+    .filter(([, r]) => isActive(r, now))
+    .map(([account, r]) => ({ account, until: r.until, type: r.type ?? null }))
+    .sort((a, b) => Date.parse(b.until) - Date.parse(a.until));
+}
+
+/**
+ * The record that pauses starts under a scope: the queue-wide one, and with scope "queue" also the latest account's.
+ * Null when nothing pauses.
+ */
+function effective(rec, scope = 'queue', now = Date.now()) {
+  const top = isActive(rec, now) ? { until: rec.until, at: rec.at, type: rec.type ?? null, source: rec.source } : null;
+  if (scope === 'account') return top;
+  const acc = Object.values(rec?.accounts ?? {}).filter((r) => isActive(r, now));
+  const all = [top, ...acc].filter(Boolean).sort((a, b) => Date.parse(b.until) - Date.parse(a.until));
+  return all[0] ?? null;
+}
+
 /** The saved record in `folder`, or null. */
 function read(folder) {
   try {
@@ -240,4 +313,5 @@ function runningAtLimit(tasks, rec) {
 module.exports = {
   FILE, DEFAULT_PAUSE_MS, EXIT_CODE, CURSOR_EXPIRY_MS,
   readCursor, belongsToQueue, fromEntry, fromTranscriptTail, readTail, decide, isActive, merge, read, write, clear, whenText, guard, runningAtLimit,
+  accountOf, scopeOf, accountForSession, recordFor, pausedAccounts, effective,
 };

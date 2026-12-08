@@ -997,6 +997,15 @@ reviewer checks against the same text ([the excerpt](catalog.md#the-excerpt-in-t
   wake a stopped session. Claude Code continues an interactive session after the reset in most setups, but not in
   Remote Control or background sessions, not for a reset more than 24 hours away, and only three times in a row;
   otherwise start the queue again yourself.
+- Several accounts, clients or local models (`usageLimit.scope`): with the default `queue`, any limit the queue sees
+  pauses every new start. Only the queue's own sessions count: the orchestrator's bound session and running queue
+  tracks; a one-off `claude -p` on another profile is ignored. With `account`, a launcher started through
+  `tracks.launch` names the account a track runs on (`"account": "<id>"` in its stdout JSON, 1 to 64 of letters,
+  digits and `. _ @ : -`). A limit hit by that track pauses only that account: the launch file lists it under
+  `paused_accounts` (`[{ "account", "until" }]`) so the launcher starts the work on another account or later, and
+  the pulse names it. A limit of the orchestrator session, or of a track whose launcher named no account, still
+  pauses the queue. To never pause, set `usageLimit.pause: false` (a weakened guard: you take the responsibility for
+  tracks that start into a limit).
 - Load-aware slots: above that hard stop, the number of parallel slots follows the load instead of always being
   `maxConcurrent`. With many parallel tracks the machine, not the token quota, is often the limit: gates slow down
   and go red from memory and timeouts, and the reruns cost more than the extra tracks gain. The rule:
@@ -1425,6 +1434,7 @@ writes only under its folder (and one line in `.git/info/exclude` with `--yes`).
 | `limits.maxDPlus`, `limits.maxPerDomain` | `2`, `7` | The heaviest tracks (D+) at once, and tracks at once in one domain | Advanced, Full mode only, queue.json |
 | `limits.maxDb` | `6` | Tracks with migrations at once (only with `migrations.folder`) | Advanced, queue.json |
 | `usageLimit.pause` | `true` | At the subscription's usage limit no new tracks or fix rounds start until the reset time (`ravenseat limit usageLimit clear` lifts it early) | Advanced |
+| `usageLimit.scope` | `"queue"` | `queue`: any limit pauses every start. `account`: a launched track's named account pauses only that account (`paused_accounts` in the launch file) | Advanced |
 | `capacity.providerCommand`, `capacity.providerTimeoutSec`, `capacity.acknowledgeMultiAccountTerms` | `null`, `10`, `false` | Optional argv-only external capacity provider (`ravenseat.capacity.v1` JSON, fail-open, allowlisted env) and acknowledgement switch for the multi-account provider terms warning in `ravenseat doctor` | Advanced |
 | `events.onEventCommand`, `events.filter`, `events.timeoutSec` | `null`, `[]`, `5` | Optional non-blocking async event stream sink (`ravenseat.event.v1` NDJSON on stdin; see [events.md](events.md)) | Advanced |
 | `capacity.resetDay`, `capacity.resetClock`, `capacity.timeZone`, `capacity.planName` | Tuesday, `19:00`, the machine's zone, none | The weekly quota reset for `ravenseat capacity`, and the plan name in its text | Advanced |

@@ -57,7 +57,11 @@ function usageLimitLines() {
   const running = UL.runningAtLimit(read().tasks, rec);
   const stop = L.usageLimitGuard();
   if (stop) return [stop.message, ...(running.length ? [`Running when it hit: ${running.join(', ')}.`] : [])];
-  if (UL.isActive(rec)) return []; // turned off in the config: keep the record, say nothing
+  // An account's limit under usageLimit.scope account (UL-2) pauses no start: say which, keep the record.
+  const accounts = UL.pausedAccounts(rec);
+  if (accounts.length && UL.scopeOf(CONFIG) === 'account' && CONFIG.usageLimit?.pause !== false)
+    return [`Accounts at their usage limit (the launcher gets them as paused_accounts): ${accounts.map((x) => `${x.account} until ${UL.whenText(x)}`).join(', ')}.`];
+  if (UL.isActive(rec) || accounts.length) return []; // turned off in the config: keep the record, say nothing
   UL.clear(FOLDER);
   return running.length
     ? [

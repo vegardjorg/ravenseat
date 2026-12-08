@@ -51,9 +51,11 @@ async function main() {
   const folder = dataFolder();
   // GitHub #5 comment #5: ignore StopFailure from unrelated sessions (e.g. a standalone `claude -p` on another profile).
   let runningIds = [];
+  let tasks = [];
   try {
     const q = JSON.parse(require('node:fs').readFileSync(require('node:path').join(folder, 'queue.json'), 'utf8'));
-    runningIds = (q.tasks ?? []).filter((o) => o?.status === 'running').map((o) => String(o.id));
+    tasks = q.tasks ?? [];
+    runningIds = tasks.filter((o) => o?.status === 'running').map((o) => String(o.id));
   } catch {
     runningIds = []; // no queue: only the bound orchestrator counts
   }
@@ -66,7 +68,8 @@ async function main() {
     const tail = UL.readTail(input.transcript);
     if (UL.fromTranscriptTail(tail) || i === attempts) rec = UL.decide(input, { tail, observed: readObserved(folder) });
   }
-  if (rec) UL.write(folder, UL.merge(UL.read(folder), rec));
+  // A launched track whose launcher named its account saves the limit under that account (UL-2).
+  if (rec) UL.write(folder, UL.recordFor(UL.read(folder), rec, UL.accountForSession(input, tasks)));
 }
 
 main()

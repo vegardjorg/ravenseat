@@ -247,10 +247,17 @@ function drainGuard(queue, cli = 'ravenseat') {
  * @param {object|null} [given] the record; read from the data folder when left out
  */
 function usageLimitGuard(now = Date.now(), given) {
-  if (given !== undefined) return UL.guard(given, now);
+  // usageLimit.scope (UL-2): "queue" pauses on any saved limit, "account" only on the queue-wide one (UL.effective).
+  let scope = 'queue';
+  try {
+    scope = UL.scopeOf(cfg());
+  } catch {
+    scope = 'queue'; // no config: the default
+  }
+  if (given !== undefined) return UL.guard(UL.effective(given, scope, now), now);
   try {
     if (cfg().usageLimit?.pause === false) return null;
-    return UL.guard(UL.read(dataFolder()), now);
+    return UL.guard(UL.effective(UL.read(dataFolder()), scope, now), now);
   } catch {
     return null; // no config: off
   }

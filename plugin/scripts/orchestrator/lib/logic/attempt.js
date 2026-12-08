@@ -337,7 +337,7 @@ function recordReceive(attempts, { sha = null, outcome, evidenceId = null, now, 
  * Marks a reserved attempt as running after tracks.launch succeeds (SEAM-5).
  * Stores launched { at, pid, external_id, mode, role, heartbeat_file } for liveness checks.
  */
-function markLaunched(attempts, { attemptId = null, now, sessionId = null, pid = null, mode = 'local', role = 'track', heartbeatFile = null } = {}) {
+function markLaunched(attempts, { attemptId = null, now, sessionId = null, pid = null, mode = 'local', role = 'track', heartbeatFile = null, account = null } = {}) {
   const list = attempts ?? [];
   if (!list.length) return list;
   const idx = attemptId ? list.findIndex((x) => x.id === attemptId) : list.length - 1;
@@ -355,6 +355,7 @@ function markLaunched(attempts, { attemptId = null, now, sessionId = null, pid =
       ...(Number.isInteger(pid) && pid > 0 ? { pid } : {}),
       ...(sessionId ? { external_id: sessionId } : {}),
       ...(heartbeatFile ? { heartbeat_file: heartbeatFile } : {}),
+      ...(account ? { account } : {}),
     },
   };
   return [...list.slice(0, idx), next, ...list.slice(idx + 1)];

@@ -15,7 +15,7 @@
 //       RAVENSEAT_MODEL, RAVENSEAT_EFFORT, RAVENSEAT_REPORT_FILE, RAVENSEAT_ROLE, RAVENSEAT_LAUNCH_MODE,
 //       RAVENSEAT_LAUNCH_FILE.
 //   - Supports mode "local" and mode "cloud" (cloud send passes package path in RAVENSEAT_PROMPT_FILE and parses
-//     optional stdout JSON { sessionId?, sessionUrl?, pid?, external_id?, note? }).
+//     optional stdout JSON { sessionId?, sessionUrl?, pid?, external_id?, note?, account? }).
 //   - Exit 0 = started. Non-zero / timeout / spawn error => ok: false so the caller rolls back the task to waiting
 //     and closes the attempt as launch-failed (never leaves an orphaned running task).
 //   - Liveness: launchedLiveness checks PID via lib/pidIdentity.js holderAlive plus optional heartbeat/report mtime.
@@ -101,7 +101,7 @@ function worktreePathFor(root, taskId) {
 /** Builds the ravenseat.launch.v1 descriptor object. */
 function buildLaunchPayload(
   descriptor,
-  { root = null, baseBranch = 'main', scratchpad = null, worktree = null, reportFile = null, mode = 'local', role = 'track', reason = 'fill' } = {},
+  { root = null, baseBranch = 'main', scratchpad = null, worktree = null, reportFile = null, mode = 'local', role = 'track', reason = 'fill', pausedAccounts = [] } = {},
 ) {
   const trackId = descriptor.track_id ?? descriptor.task_id;
   const resolvedReport =
@@ -126,6 +126,8 @@ function buildLaunchPayload(
     prompt_file: descriptor.prompt_file ?? null,
     report_file: resolvedReport,
     scratchpad,
+    // Accounts at their usage limit (UL-2): [{ account, until }]; the launcher starts this work on another one or later.
+    paused_accounts: (pausedAccounts ?? []).map((x) => ({ account: x.account, until: x.until })),
   };
 }
 
@@ -181,13 +183,15 @@ function parseLaunchStdout(stdout) {
             : sessionId;
         const heartbeatFile = typeof o.heartbeat_file === 'string' && o.heartbeat_file.trim() ? o.heartbeat_file.trim() : null;
         const note = typeof o.note === 'string' && o.note.trim() ? o.note.trim().slice(0, 200) : null;
-        return { pid, sessionId, sessionUrl, externalId, heartbeatFile, note };
+        // The account the track runs on (UL-2): an opaque id for per-account usage limits; anything else is dropped.
+        const account = require('./usageLimit.js').accountOf(o.account);
+        return { pid, sessionId, sessionUrl, externalId, heartbeatFile, note, account };
       }
     } catch {
       /* ignore non-JSON output lines */
     }
   }
-  return { pid: null, sessionId: null, sessionUrl: null, externalId: null, heartbeatFile: null, note: null };
+  return { pid: null, sessionId: null, sessionUrl: null, externalId: null, heartbeatFile: null, note: null, account: null };
 }
 
 /**

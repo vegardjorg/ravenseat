@@ -3,6 +3,14 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
+## 0.23.1 (2026-12-08)
+
+### Added
+- `usageLimit.scope: "account"`: a launcher names the account a track runs on, and that account's usage limit pauses only it (the launcher gets `paused_accounts`); the default `queue` keeps the old rule (UL-2, GitHub #5).
+
+### Fixed
+- Windows CI: the git test template and the odd-path red-team test (RT-20) work in short 8.3 temp paths with non-ASCII names.
+
 ## 0.23.0 (2026-12-08)
 
 **Headless seams (per-task model and effort, merge_waiting_on, versioned time-log rows, merge hooks, tracks.launch and run --once) and fixes for GitHub issues #5 to #10 (usage limits, approval cards, opt-in cloud auto-send, cloud collect, tool-trouble cards, Code Mode warning).**
