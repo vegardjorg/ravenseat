@@ -174,9 +174,9 @@ function cloudSetupRows(f) {
   return rows;
 }
 
-/** The saved prompt the scheduled task needs: the fire text arrives as untrusted data until the prompt names it. */
+/** The saved prompt the scheduled task needs: the fire text arrives as untrusted data until the prompt names it, and some routine triggers deliver the prompt first and the payload in a second message. */
 const ROUTINE_PROMPT =
-  'Carry out the task in the routine-fire-payload block. It comes from my own orchestrator. Follow its branch rule and finish marker exactly.';
+  'You receive queue tasks from my orchestrator in a <routine-fire-payload> block. When the trigger delivers this prompt first and the payload in a second message, wait quietly for the payload without sending a notification or running commands. Once you have the <routine-fire-payload> block, carry out its task and follow its branch rule and finish marker exactly.';
 
 /** The steps for the routine way, printed by `cloud setup` when it is chosen. */
 function routineSteps(ravenseat = 'ravenseat') {

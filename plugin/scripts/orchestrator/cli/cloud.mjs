@@ -171,7 +171,10 @@ function checkLine(t) {
       `git push ${REMOTE} --delete ${t.branch}. If it needs something only found locally, give the task the label not-cloud.`
     );
   if (t.state === 'pushed')
-    return `${t.id}: pushed to ${t.branch} (${t.sha.slice(0, 10)}), no finish marker yet: still working, or look at the session on claude.ai/code.`;
+    return (
+      `${t.id}: pushed to ${t.branch} (${t.sha.slice(0, 10)}), no finish marker yet: still working, or look at the session on claude.ai/code. ` +
+      `If it finished without the marker: ${CLI} cloud collect ${t.id} --force (or ${CLI} cloud done ${t.id} --branch ${t.branch}); never make a worktree by hand.`
+    );
   return `${t.id}: nothing pushed yet.`;
 }
 
@@ -387,11 +390,14 @@ function collectOne(t) {
   return node(folder, QUEUE, 'receive', t.id, '--scratchpad', scratch);
 }
 
-/** `cloud collect [<id> ...] [--dry-run]`: one at a time, so the machine runs one set of gates. A red one does not stop the next. */
+/** `cloud collect [<id> ...] [--dry-run] [--force]`: one at a time, so the machine runs one set of gates. A red one does not stop the next. With explicit ids, --force also collects a pushed branch that lacks a finish marker. */
 function cloudCollect(ids) {
   const r = cloudCheck();
   if (!r.reachable) die(`Could not read ${REMOTE}, so nothing is known about the cloud tracks. Their tasks are unchanged.`);
-  const finished = r.tasks.filter((t) => t.state === 'done' && (!ids.length || ids.includes(t.id)));
+  const force = a.includes('--force');
+  const finished = r.tasks.filter(
+    (t) => (t.state === 'done' || (force && ids.length > 0 && t.state === 'pushed')) && (!ids.length || ids.includes(t.id)),
+  );
   for (const id of ids) if (!finished.some((t) => t.id === id)) {
     const t = r.tasks.find((x) => x.id === id);
     console.log(t ? checkLine(t) : `${id}: not in a cloud session.`);
@@ -966,6 +972,6 @@ export function cmdCloud() {
     console.log(`${id}: the cloud session is aborted, the task is waiting again.`);
     if (r.warning) console.log(`WARNING: ${r.warning}`);
   } else {
-    die('cloud [setup | settings | set <setting> <value> | on | off | start <id> [--run ...] | send <id> | check | collect [<id> ...] [--dry-run] | done <id> [--branch ...] [--sha ...] | cancel <id>]');
+    die('cloud [setup | settings | set <setting> <value> | on | off | start <id> [--run ...] | send <id> | check | collect [<id> ...] [--dry-run] [--force] | done <id> [--branch ...] [--sha ...] | cancel <id>]');
   }
 }

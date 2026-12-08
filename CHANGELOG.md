@@ -10,6 +10,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Fixed
 - **`hook-usage-limit.mjs` ignores `StopFailure` events from sessions that do not match the queue's active orchestrator session, so a standalone `claude -p` on another profile never pauses the queue (GitHub #5 comment #5).**
 - **False "Waits on your approval" cards no longer appear on finished agents or when the main session itself is prompting: `approvalWait` ignores subagent transcripts untouched for more than 2 minutes, clears stale open tool calls on later text turns / `turn_duration` / `SubagentHandback`, skips subagent scanning when the main transcript has a fresh pending tool call, preserves original wait timestamps on merge, and hides agents already marked `done` in `times.jsonl` unless resumed afterward (GitHub #6 comment #1).**
+- **Cloud routines and finish markers handle two-message routine delivery and Conventional Commit hooks: `ROUTINE_PROMPT` tells the routine to wait quietly when the payload arrives in a second message, `cloudMarker` accepts Conventional Commit prefixes (`chore: CLOUD-DONE <id>`) as well as body lines, `cloud check` steers pushed-without-marker branches to `cloud collect <id> --force` / `cloud done`, and `cloud collect <id> --force` collects a named pushed branch without a finish marker (GitHub #9).**
 
 ## 0.22.2 (2026-12-08)
 

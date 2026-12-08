@@ -53,6 +53,7 @@ const F = require('../cloudFire') as {
   }) => Promise<{ ok: boolean; created?: boolean | null; sessionUrl?: string; retryAfter?: string | null; message?: string }>;
 };
 const S = require('../cloudSetup') as {
+  ROUTINE_PROMPT: string;
   cloudSetupRows: (facts: object) => { status: string; name: string; message: string; fix: string | null }[];
 };
 /* eslint-enable @typescript-eslint/no-require-imports */
@@ -163,6 +164,23 @@ describe('cloudMarker', () => {
 
   it('a stop outranks a done in the same message, so a stopped task is never merged by accident', () => {
     expect(L.cloudMarker('CLOUD-DONE A\nCLOUD-STOP A second thoughts', 'A')?.kind).toBe('stop');
+  });
+
+  it('accepts Conventional Commit prefixes and body lines without matching free prose', () => {
+    expect(L.cloudMarker('chore: CLOUD-DONE A', 'A')).toEqual({ kind: 'done', reason: null });
+    expect(L.cloudMarker('chore(cloud): CLOUD-DONE A', 'A')).toEqual({ kind: 'done', reason: null });
+    expect(L.cloudMarker('chore!: CLOUD-DONE A abc123', 'A')).toEqual({ kind: 'done', reason: null });
+    expect(L.cloudMarker('fix(queue): CLOUD-STOP A needs db', 'A')).toEqual({ kind: 'stop', reason: 'needs db' });
+    expect(L.cloudMarker('chore: finish A\n\nCLOUD-DONE A\n', 'A')).toEqual({ kind: 'done', reason: null });
+    expect(L.cloudMarker('feat: mention of CLOUD-DONE A in a sentence', 'A')).toBeNull();
+  });
+
+  it('routine prompt and finish line handle two-message delivery and Conventional Commit hooks', () => {
+    expect(S.ROUTINE_PROMPT).toContain('<routine-fire-payload>');
+    expect(S.ROUTINE_PROMPT).toMatch(/second message.*wait/i);
+    const p = L.cloudPackage(o('A'), { tasks: [o('A')] }, { text: 'Do A.' });
+    expect(p).toContain('Conventional Commits');
+    expect(p).toContain('chore: CLOUD-DONE A');
   });
 });
 

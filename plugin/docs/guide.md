@@ -373,10 +373,13 @@ repo matters, protect that branch on GitHub (Settings > Rules > Rulesets, or Bra
 - **Limits:** at most `cloud.maxSessions` sessions at once (default 3; a bundle counts as one). Nothing documents a hard
   limit, but parallel sessions use your plan faster. During a [usage limit pause](queue.md) no cloud session starts either
   (exit 12; `--force` overrides), since the limit is the same one.
-- **Knowing it has finished:** the last commit a session pushes says `CLOUD-DONE <id>` or `CLOUD-STOP <id> <reason>`.
-  `ravenseat cloud check` reads that from the branch, in one read of the remote, and the pulse does it at most every 5
-  minutes. There is no way to ask the CLI for a list of cloud sessions, and a session that waits for an answer shows up as
-  "no finish marker yet": look at it on [claude.ai/code](https://claude.ai/code).
+- **Knowing it has finished:** the last commit a session pushes says `CLOUD-DONE <id>` or `CLOUD-STOP <id> <reason>`
+  (a Conventional Commit prefix such as `chore: CLOUD-DONE <id>` or a marker line in the commit body also counts when a
+  `commit-msg` hook enforces that style). `ravenseat cloud check` reads that from the branch, in one read of the remote,
+  and the pulse does it at most every 5 minutes. There is no way to ask the CLI for a list of cloud sessions, and a session
+  that waits for an answer or pushed without the marker shows up as "no finish marker yet": check it on
+  [claude.ai/code](https://claude.ai/code), and if it is finished, collect it with `ravenseat cloud collect <id> --force`
+  (or `ravenseat cloud done <id> --branch <branch>`).
 - **Back home:** `ravenseat cloud collect` takes what has finished, one at a time: it fetches the branch, makes a worktree and
   runs the quick gates on your machine. That run is the evidence, whatever the session says it ran. Then `ravenseat merge <id>`
   as for any other track, which also removes the branch from GitHub (`cloud.deleteBranch`). The `cloud.collect` setting says
