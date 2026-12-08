@@ -198,8 +198,15 @@ function trackFromText(text) {
   if (file) return clean(file[1]);
   // The reviewer's mission is "Read <scratchpad>\rev-<ID>\reviewer-<type>.md ..." (queue.mjs receive). Without this rule
   // the reviewers are logged with the agent id, and the review cost and the FINDINGS lines go missing.
-  const rev = t.match(/(?:^|[\\/\s])rev-([A-Za-z0-9][A-Za-z0-9._-]*?)[\\/]+reviewer-/);
+  // The reviewer is now started with the CONTENT of that file (dispatch.sameTurnBlock), which names the package
+  // "<scratchpad>\rev-<ID>\00-package.md".
+  const rev = t.match(/(?:^|[\\/\s])rev-([A-Za-z0-9][A-Za-z0-9._-]*?)[\\/]+(?:reviewer-|00-package\.md)/);
   if (rev) return clean(rev[1]);
+  // EFF-0a: the queue's own start messages (dispatch.trackMessage "You are track <id> in the work queue",
+  // queueTriage.triageMessage "... for track <id> in the work queue", results.reviewerPrompt "... for track <id> (class")
+  // also for an id that starts with a lowercase letter, which the general rule below leaves out on purpose.
+  const own = t.match(/\btrack\s+([A-Za-z0-9][A-Za-z0-9._-]{0,40}?)\s+(?:in the work queue\b|\(class\b)/);
+  if (own) return clean(own[1]);
   const word = t.match(/\b(?:TRACK|[Tt]rack)\s+([A-Z0-9][A-Za-z0-9._-]{1,40})/);
   if (word) return clean(word[1]);
   return null;
@@ -304,6 +311,7 @@ function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false } =
   let firstChange = null;
   let callForChange = 0;
   let trackFromMission = null;
+  let missionOpen = true; // false from the agent's first answer on (see the user rows below)
   let ccVersion = null;
   // detail only: the prompt the next turns answer, the result sizes and the working directories seen.
   let origin = null;
@@ -340,7 +348,9 @@ function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false } =
     }
     const parts = e.parts ?? [];
     if (e.kind === 'user') {
-      if (!trackFromMission) trackFromMission = trackFromText(e.text);
+      // EFF-0a: only the mission (the user rows before the agent's first answer) names the task. A later message (a
+      // SendMessage, a notification, a pasted report that says "track X") would GUESS a task for an agent with none.
+      if (!trackFromMission && missionOpen) trackFromMission = trackFromText(e.text);
       if (detail) {
         for (const p of parts)
           if (p.kind === 'result' && p.id && !(p.id in resultChars)) resultChars[p.id] = rows.resultText(p.content).length;
@@ -368,6 +378,7 @@ function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false } =
       continue;
     }
     if (e.kind !== 'assistant') continue;
+    missionOpen = false;
     if (e.apiError) {
       apiErrors[e.apiError.kind]++;
       continue;

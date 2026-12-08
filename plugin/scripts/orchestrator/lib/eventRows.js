@@ -334,6 +334,35 @@ function writeSessionState(file, state) {
   }
 }
 
+/**
+ * EFF-0a: does a status line write the session rows? Only the queue's status line (statusline.mjs) writes them, and
+ * only where Claude Code reads a `statusLine` setting: the user file (<CLAUDE_CONFIG_DIR or ~/.claude>/settings.json),
+ * the project's .claude/settings.json and .claude/settings.local.json. `settings` holds what each file has for
+ * `statusLine` (undefined when the file or the key is missing; an unreadable file is left out by the caller).
+ * Returns null when one of them runs statusline.mjs, else { kind: 'missing'|'other', message, fix } for doctor's
+ * one INFO row. Read only: the fix is the exact setting and `setup --settings`, which offers it; nothing is changed here.
+ * @param {{ file: string, statusLine: any }[]} settings
+ * @param {{ command: string, cli?: string }} o  the command that runs this copy's statusline.mjs
+ */
+function statusLineCheck(settings, { command, cli = 'ravenseat' }) {
+  const set = (settings ?? []).filter((s) => s && s.statusLine !== undefined && s.statusLine !== null);
+  const isOurs = (v) => /scripts[\\/]+orchestrator[\\/]+statusline\.mjs/.test(String(v?.command ?? ''));
+  if (set.some((s) => isOurs(s.statusLine))) return null;
+  const setting = JSON.stringify({ statusLine: { type: 'command', command, padding: 0 } });
+  const why = "so no session rows: the orchestrator's own cost (orchestration overhead) is missing from ravenseat cost";
+  if (set.length)
+    return {
+      kind: 'other',
+      message: `the status line in ${set.map((s) => s.file).join(', ')} is your own, not the queue's, ${why}`,
+      fix: `keep yours, or call the queue's from it; the queue's setting is ${setting}`,
+    };
+  return {
+    kind: 'missing',
+    message: `no statusLine setting, ${why}`,
+    fix: `${cli} setup --settings offers it (in .claude/settings.local.json), or add ${setting}`,
+  };
+}
+
 // ---- Pushes from the reflog of the remote tracking ref ----------------------------------------------------------
 //
 // WHY THE REFLOG: the push guard (a PreToolUse hook) sees the command but not whether the push went through, and
@@ -419,6 +448,7 @@ module.exports = {
   readSessionState,
   withSession,
   writeSessionState,
+  statusLineCheck,
   REFLOG_FORMAT,
   parseReflog,
   pushesFromReflog,
