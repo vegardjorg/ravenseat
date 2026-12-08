@@ -59,8 +59,10 @@ describe("Ravenseat's own instructions stay within a budget", () => {
     expect(sum).toBeLessThan(6500);
   });
 
-  it("the common track text (in every track's prompt) is under 15,500 chars", () => {
+  it("the common track text (in every track's prompt) is under 16,200 chars", () => {
     // 05.12: 15,000 -> 15,500 for TC-1's "Tools here" block (about 430 chars), which stops agents asking for packages.
-    expect(letters(path.join(__dirname, '__snapshots__', 'claudeDispatch', 'queue-common.md'))).toBeLessThan(15500);
+    // 08.12: 15,500 -> 16,200 for GQ-2's K and U gate protocol (precheck and targeted tests, receive as the single quick
+    // gate run, about 700 chars) and TSP-4's targeted-test line (about 60): both replace a quick gate run per track.
+    expect(letters(path.join(__dirname, '__snapshots__', 'claudeDispatch', 'queue-common.md'))).toBeLessThan(16200);
   });
 });
