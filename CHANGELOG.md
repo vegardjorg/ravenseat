@@ -8,6 +8,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Added
 - **Statistics has an Efficiency block and `ravenseat cost` its Efficiency lines, from one lib function: cost per accepted task (all in and the direct median, $ at list price with tokens), first pass, right first time, lead time, orchestration overhead ("no session rows yet" without them), owner interventions per task, reviewer hit rate, the build/review/fix split and the unlinked share on its own line, each with a "?" help (EFF-0b).**
 - **`ravenseat settings advise` and /ravenseat:tune suggest settings from the machine and project, one at a time with a recommendation (ST-1).**
+- **The audit format contract (`lib/auditLedger.js`, pure, no command yet): unit ids `<lens>:<part>:<SECTION>` and a `tree` hash of the unit's git blobs, the eight unit states with their rules, item verdicts, the finding record (CWE, checklist item, file:line trace and evidence required; severity only on confirmed) with a source-derived fingerprint, the run diff (new, still open, fixed only after a re-check, not re-checked) and a SARIF 2.1.0 export with its validator (AU-1).**
+
+### Hardened
+- A standing guard test fails on a new wait without a deadline, a child process without a timeout, or a lock without a wait bound or stale detection; today's known places are listed in wait-bounds.json (LH-T5).
 
 ## 0.23.3 (2026-12-08)
 
@@ -73,7 +77,6 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Settings on the board has a "Find a setting" box that searches every tab by title, key, group, explanation and the plain words users type ("money", "timeout", "database", "pull request"), with a synonym table and whole-word or word-start matches (SU-2).**
 - **Each settings row shows one short line that says what it does and a "?" for the rest; Weakened, No effect now, Protects against, the "Off:" line of a guard and Reset stay in sight, a row the board cannot set shows its value now, and a list row shows its entries and the command that sets it (SU-2).**
 - **The settings search also finds the board's own sections (Theme for "dark mode", Undo last, Tidy, Modules, Add a custom helper, Setup, Rules), and with "Show only what I changed" on a search with no hit says so and offers "Search all settings" (SU-2).**
-- **The audit format contract (`lib/auditLedger.js`, pure, no command yet): unit ids `<lens>:<part>:<SECTION>` and a `tree` hash of the unit's git blobs, the eight unit states with their rules, item verdicts, the finding record (CWE, checklist item, file:line trace and evidence required; severity only on confirmed) with a source-derived fingerprint, the run diff (new, still open, fixed only after a re-check, not re-checked) and a SARIF 2.1.0 export with its validator (AU-1).**
 
 ### Changed
 - **The Settings tabs are named by goal: Cost and speed, Checks, Safety, Agents and review, Git and push, Chat and board; every setting is still in one place, and a remembered tab still opens (SU-2).**
