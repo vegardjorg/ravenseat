@@ -69,6 +69,8 @@ function project({ quick = [], full = [], lastSec = 500, extra = {} }: Options) 
     QUEUE_GATE_QUEUE_DIR: queueRoot,
     QUEUE_LOAD: 'free=50',
   };
+  // Hermetic (GQ-1): the run mark of a gate run this test may itself run inside would make every run here nested.
+  delete env.RAVENSEAT_GATE_PARENT;
   const lastRow = () => {
     const rows = fs.readFileSync(timeLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     return rows[rows.length - 1];
@@ -123,23 +125,36 @@ describe('two concurrent heavy runs', () => {
   }, 90_000);
 });
 
+/** Holds slot-0 (or slot `i`) for this test's own process: a living pid that is not the run's. */
+function holdForTest(p: ReturnType<typeof project>, i = 0, extra: Record<string, unknown> = {}) {
+  fs.mkdirSync(path.join(p.queueRoot, `slot-${i}`), { recursive: true });
+  fs.writeFileSync(path.join(p.queueRoot, `slot-${i}`, 'holder.json'), JSON.stringify({ pid: process.pid, kind: 'full', project: 'other', track: 'HOLDER', started: new Date().toISOString(), ...extra }));
+}
+
 describe('the time budget', () => {
-  it('does not run during the wait', async () => {
+  // GQ-1 item 1 (incident 07.12: a wait for a lock held for 2 h was outside every budget): the wait counts.
+  it('counts the wait: a run whose budget ends while it waits ends NOT COMPLETED (exit 3), naming the holder', async () => {
     const p = project({ quick: [sleepGate(100)] });
-    // Held by this test's own process: a living pid that is not the run's.
-    fs.mkdirSync(path.join(p.queueRoot, 'slot-0'), { recursive: true });
-    fs.writeFileSync(holderFile(p), JSON.stringify({ pid: process.pid, kind: 'full', project: 'other', started: new Date().toISOString() }));
-    const run = start(p, '--quick', '--timeout-sec', '5');
-    await until('the run says it waits', () => run.output().includes('GATE QUEUE'));
-    await new Promise((r) => setTimeout(r, 6000));
-    fs.rmSync(path.join(p.queueRoot, 'slot-0'), { recursive: true });
-    const r = await run.done;
-    expect(r.out).not.toContain('time budget of');
-    expect(r.status).toBe(0);
-    const row = p.lastRow();
-    // It waited longer than the whole budget and was still not stopped.
-    expect(row.wait_sec).toBeGreaterThan(5);
-    expect(row.timed_out ?? false).toBe(false);
+    holdForTest(p);
+    const log = path.join(p.folder, 'gates.log');
+    const t0 = Date.now();
+    const r = await start(p, '--quick', '--timeout-sec', '3', '--log', log).done;
+    expect(Date.now() - t0, r.out).toBeLessThan(30_000);
+    expect(r.status, r.out).toBe(3);
+    expect(r.out).toMatch(/NOT COMPLETED: waited \d+ min for a gate queue slot, held by HOLDER of other, pid \d+; the time budget of this run \(3 s/);
+    expect(r.out).toContain('neither green nor red');
+    expect(fs.readFileSync(log, 'utf8')).toContain('NOT COMPLETED');
+    // Not a gate run: no row (so the next run is not judged light or heavy by it), and the held slot is untouched.
+    expect(p.lastRow()).toMatchObject({ duration_s: 500 });
+    expect(fs.existsSync(holderFile(p))).toBe(true);
+  }, 60_000);
+
+  it('without a budget the wait still ends at gateQueue.maxWaitMin', async () => {
+    const p = project({ quick: [sleepGate(100)], extra: { gateQueue: { maxWaitMin: 0.05 } } });
+    holdForTest(p);
+    const r = await start(p, '--quick', '--timeout-sec', '0').done;
+    expect(r.status, r.out).toBe(3);
+    expect(r.out).toMatch(/NOT COMPLETED: .*gateQueue\.maxWaitMin \(0\.05 min\)/);
   }, 60_000);
 
   it('still stops a gate over the budget, with the words ravenseat merge looks for', async () => {
@@ -199,6 +214,60 @@ describe('the slot', () => {
     const r = await start(p, '--quick').done;
     expect(r.status).toBe(0);
     expect(fs.readFileSync(path.join(p.repo, 'seen.txt'), 'utf8')).toBe('off');
+  }, 60_000);
+});
+
+describe('GQ-1: no single run freezes the queue', () => {
+  // Item 4 (incident 07.12: raising slots 1 -> 2 did not help, every waiter had read the count once).
+  it('a run that waits takes a second slot as soon as gateQueue.slots is raised in the config', async () => {
+    const p = project({ quick: [sleepGate(100)] });
+    holdForTest(p);
+    const run = start(p, '--quick');
+    await until('the run says it waits', () => run.output().includes('GATE QUEUE'));
+    const cfg = JSON.parse(fs.readFileSync(p.env.QUEUE_CONFIG as string, 'utf8'));
+    fs.writeFileSync(p.env.QUEUE_CONFIG as string, JSON.stringify({ ...cfg, gateQueue: { slots: 2 } }));
+    const r = await run.done;
+    expect(r.status, r.out).toBe(0);
+    expect(fs.existsSync(holderFile(p))).toBe(true); // slot-0 still held by the test: the run used slot-1
+  }, 60_000);
+
+  // Item 2: the parent's mark, even with the queue variable gone.
+  it('a nested run (the run mark of a living gate run) never waits for the slot, and says so', async () => {
+    const p = project({ quick: [sleepGate(100)] });
+    holdForTest(p);
+    p.env.QUEUE_GATE_QUEUE = undefined;
+    p.env.RAVENSEAT_GATE_PARENT = JSON.stringify({ pids: [process.pid], locks: [] });
+    const r = await start(p, '--quick').done;
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toMatch(/NESTED: this run is inside gate run pid \d+, so it does not wait for the gate queue/);
+    expect(r.out).not.toContain('GATE QUEUE: waiting');
+  }, 60_000);
+
+  // Item 3: alive, but no output and no child CPU for stuckMin: named in the wait line, never stopped.
+  it('a holder without progress for its stuckSec is named STUCK with its pid and command; nothing is stopped', async () => {
+    const p = project({ quick: [sleepGate(100)] });
+    holdForTest(p, 0, { stuckSec: 60, started: new Date(Date.now() - 30 * 60_000).toISOString() });
+    fs.writeFileSync(
+      path.join(p.queueRoot, 'slot-0', 'progress.json'),
+      JSON.stringify({ command: 'npx vitest run', commandAt: new Date(Date.now() - 25 * 60_000).toISOString(), outputAt: new Date(Date.now() - 21 * 60_000).toISOString() }),
+    );
+    const run = start(p, '--quick', '--timeout-sec', '3');
+    const r = await run.done;
+    expect(r.out).toMatch(/STUCK: pid \d+ is alive but has had no output and no child CPU for 21 min, command: npx vitest run/);
+    expect(r.out).toContain('nothing is stopped automatically');
+    expect(fs.existsSync(holderFile(p))).toBe(true);
+  }, 60_000);
+
+  it('the holder notes its command and output in the slot while it runs', async () => {
+    const p = project({ quick: [`node -e "console.log('tick');setTimeout(()=>{},3000)"`] });
+    const run = start(p, '--quick');
+    const progress = path.join(p.queueRoot, 'slot-0', 'progress.json');
+    await until('the holder writes its progress', () => fs.existsSync(progress));
+    const note = JSON.parse(fs.readFileSync(progress, 'utf8'));
+    expect(note.command).toContain('tick');
+    expect(Date.parse(note.commandAt)).toBeGreaterThan(Date.now() - 60_000);
+    expect(JSON.parse(fs.readFileSync(holderFile(p), 'utf8')).stuckSec).toBe(20 * 60);
+    expect((await run.done).status).toBe(0);
   }, 60_000);
 });
 
