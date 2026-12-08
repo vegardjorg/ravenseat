@@ -29,6 +29,12 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Plainer setting titles and choice words: no time limit is called a budget, the migration command says it applies migrations (not git push), the memory twins say "this queue" or "project default", and guard choices read "Stop until you decide", "Warn only", "Ask me first"; keys, values and defaults are unchanged (SU-2).**
 - **A fix round (`ravenseat resume`) writes its common protocol to `queue-common-<client>.md` in the scratchpad, so a Codex round and a Claude round never share one file; the test now runs resume for real instead of reading its source (cx0 follow-up).**
 - **The parallel-wave skill's absolute-paths line also says that new agents inherit a `cd` in the orchestrator session (FR-11).**
+- test:changed picks more precisely: the CLI facades pass on only what a command uses, hub modules stop at their direct tests (one line names them), and a FULL --gate pick by hand in a linked worktree is NOT RUN (TSP-7).
+- A gate run stopped only by its time budget is unverified, not red: merge runs the gates once and goes on, and the base is not frozen (JAM-1).
+- **One gate-line run per delivery: K and U tracks run the precheck and targeted tests and report gates=TARGETED; receive's quick gate is the single run (GQ-2).**
+- **ravenseat merge reuses receive's green quick gate run when the branch already holds the base tip (no test step after the merge), and tests only the base's changes when the base moved (MRG-R1).**
+- **The quick gate skips the 84 end-to-end test files measured over 30 s (scripts/slow-e2e.json) unless one of them or a file it imports changed, and has no 60 % jump to the whole suite; the full gate and CI still run everything. Targeted vitest runs of up to 10 files no longer wait for the heavy queue. testChanged.adaptLoad is off by default, and testChanged.workers and testChanged.testTimeoutSec set fixed values (TSP-4).**
+- **The orchestrator keeps one shell command per call with no `cd`, writes and reads files with Write, Edit and Read, and uses `ravenseat info --json`, `ravenseat merge` and `ravenseat` itself instead of `node -e`, hand merges or `node queue.mjs`, each rule with its why ("Shell shape" in CLAUDE.queue.md, the queue skill and orchestration.md); the FAQ names auto mode and `/fewer-permission-prompts` as the owner's choices (PERM-0).**
 
 ### Fixed
 - Gate waits can no longer hang the machine: a wait for a gate slot or the evidence lock counts against the run's budget and ends at gateQueue.maxWaitMin as NOT COMPLETED, a nested gate run never waits for its parent, a holder without progress is named STUCK, and a raised slot count reaches runs already waiting (GQ-1).
@@ -43,12 +49,15 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **`npm run test:changed` without a ref that falls back to origin/main now says how many commits HEAD is ahead and how to narrow it (`-- HEAD~1`, `-- HEAD`), instead of silently picking most of the suite (FR-5).**
 - **A green CI watch (`push-check --watch-ci`) after a rerun clears the red base the watch itself set for that commit and cancels its waiting CI-<sha7> task, so merge no longer needs `--force-red-base`; a red from the local base gate still needs a local green run (FR-28).**
 - **`ravenseat heavy` refuses a command line too long for Windows (cmd.exe 8191) with one line naming the length, the limit and the fix, runs plain `node ...` argv without a shell, and never ends green when the shell rejected the command (FR-27).**
+- A test that starts a nested gate run can no longer hang a whole gate: its spawn has its own time limit and a clean environment (shared runNode test helper) (TSP-1).
+- **With CLAUDE_CONFIG_DIR set, Ravenseat finds Claude's folder there now (transcripts, review count, STARTED WITHOUT AGENT, user settings), through one helper, lib/clients/claude/folder.js; a test stops new hand-built ~/.claude paths (GitHub #6).**
 
 ### Hardened
 - **The push guard reads push-check's verdict for the tip with push-check's own functions: BLOCKED (a red base or full gate, the remote ahead, commits outside the queue in threshold mode) or a verdict it cannot read asks the main session with the reason and `ravenseat push-check`, also inside a `&&` chain, and denies any agent that reaches the push; a push to the base of any source but the base by name, a ref moved earlier in the same line, an agent's push without the remote tracking ref, and an agent's push after anything but git reads or `push-check` in its line have no verdict; denied in `dontAsk` and `bypassPermissions`; `push.verdictAsk` (on) (PCV, FR-20, FEEDBACK #81).**
 - **The CI proof reads up to 200 runs of the tip (was 50) and gives no proof when exactly 200 come back, since an older red run may be cut off (dp5b).**
 - **A pull_request run no longer proves the tip for the CI proof, since gh does not say which branch the PR targets (it may be another one than the base); only a green push run on the tip counts, and a red or pending pull_request run still stops it (dp5b).**
 - **In a clean copy the file rerun of a red full run reads HEAD and tracked changes in the copy itself, so a test that writes a tracked file there keeps every first-run file failing; in an archive copy (no git) the rerun is unbound and never turns red into flaky-green (rf1-L1).**
+- **A source-scan test keeps tests from handing the parent's GIT_*, HOME or RAVENSEAT_* to a child process (baseline of today's hits, red on a new one); processGuard.test.ts spawns only with a scrubbed env (HE-1, PL-FINDING-2).**
 
 ## 0.22.1 (2026-12-05)
 
