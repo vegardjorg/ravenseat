@@ -101,10 +101,13 @@ describe('R1 (LH-4): a wait-mode run never reads as running past its cap or acro
 
   it('past startedAt + hardSec + 10 min: lost; before it: running', () => {
     const folder = temp('lh-r1b-');
-    const startedAt = new Date(Date.now() - 2 * MIN).toISOString();
-    plant(folder, 'gates-cap1', { startedAt, hardSec: 60 });
+    // The live pid is this process, so the run starts when it did: an earlier start reads as a reused pid (holderAlive),
+    // and a CI runner may have booted only minutes ago.
+    const started = Date.now() - process.uptime() * 1000;
+    plant(folder, 'gates-cap1', { startedAt: new Date(started).toISOString(), hardSec: 60 });
     expect(WM.runState(folder, 'gates-cap1')).toMatchObject({ running: true });
-    expect(WM.runState(folder, 'gates-cap1', { now: Date.now() + 10 * MIN })).toMatchObject({ lost: true });
+    expect(WM.runState(folder, 'gates-cap1', { now: started + 60_000 + 10 * MIN - 1000 })).toMatchObject({ running: true });
+    expect(WM.runState(folder, 'gates-cap1', { now: started + 60_000 + 10 * MIN + 1000 })).toMatchObject({ lost: true });
   });
 
   it('started before the last boot with a generous cap: lost', () => {

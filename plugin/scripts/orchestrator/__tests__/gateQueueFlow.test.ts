@@ -186,7 +186,8 @@ describe('the slot', () => {
     const r = await start(p, '--quick').done;
     expect(r.status).toBe(1);
     expect(fs.existsSync(path.join(p.queueRoot, 'slot-0'))).toBe(false);
-    expect(p.lastRow().wait_sec).toBe(0);
+    // No wait on a free slot; taking it can show as 0.1 s on a loaded CI runner.
+    expect(p.lastRow().wait_sec).toBeLessThan(1);
   }, 60_000);
 
   it('is not needed by a run without history', async () => {
