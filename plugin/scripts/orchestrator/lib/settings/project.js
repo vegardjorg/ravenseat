@@ -221,6 +221,12 @@ const ROWS = Object.freeze([
   row('gateQueue.staleMin', 'load', 'integer', 'Slot stale after (minutes)',
     'A run holding a slot touches it every 30 s. A slot whose heartbeat has stopped this long is taken over by the next ' +
     'run, also when the holder\'s process still exists. 0 = no heartbeat, a slot is taken over after 3 hours.'),
+  row('gateQueue.maxWaitMin', 'load', 'integer', 'Longest wait for a gate slot or the evidence lock (minutes)',
+    'A gate run that waits this long for a slot or the evidence lock ends NOT COMPLETED (not green, not red) and names who ' +
+    'held it. The run\'s time budget counts the wait too. 0 = only the budget ends the wait.'),
+  row('gateQueue.stuckMin', 'load', 'integer', 'Gate holder stuck after (minutes)',
+    'A run holding a gate slot with no output and no child CPU this long is shown as STUCK with its pid and command. ' +
+    'Nothing is stopped automatically. 0 = never.'),
   // Friction: warn adds one short note to the agent's context and stops nothing; deny stops an unwrapped test command in
   // a track until it is run as `ravenseat heavy -- <command>`, which can make a track wait for a slot. Warn by default
   // (roadmap 0s V10): the agent learns the wrapper without a hard stop, and deny is never the default. Tracks only; the
