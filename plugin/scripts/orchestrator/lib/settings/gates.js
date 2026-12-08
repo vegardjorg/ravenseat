@@ -278,7 +278,13 @@ const ROWS = Object.freeze([
   row('testChanged.adaptLoad', 'load', 'onoff', 'Adapt test runs to load',
     'test:changed measures the load before it starts vitest. With CPU at least 70 % or free memory under 20 % it runs ' +
     'with a quarter of the cores and 120 s timeouts, and says so in one line. RAVENSEAT_TEST_LOAD=off turns it off for ' +
-    'one run. Off: the vitest config\'s workers and timeouts always.'),
+    'one run. Off (the default): the vitest config\'s workers and timeouts, or the fixed values below.'),
+  row('testChanged.workers', 'load', 'integer', 'Fixed test workers',
+    'A fixed vitest worker count for every test:changed run and quick gate, said in one line. Empty = the vitest ' +
+    'config (half the cores).'),
+  row('testChanged.testTimeoutSec', 'load', 'integer', 'Fixed test time limit (seconds)',
+    'A fixed vitest test and hook time limit for every test:changed run and quick gate, said in one line. Empty = the ' +
+    'vitest config (60 s).'),
   row('testWeakening.testPaths', 'tests', 'list', 'More test paths',
     'More file patterns that count as test files for the test weakening warning, on top of the usual ones (the same ' +
     'pattern rules as protectedPaths).'),

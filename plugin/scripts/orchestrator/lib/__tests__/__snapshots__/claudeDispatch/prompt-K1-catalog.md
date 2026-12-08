@@ -112,7 +112,8 @@ output to that file, so read the log file of a red gate instead of running it ag
   one, a few minutes, outside the machine's gate line). On RED fix the first error and run the precheck again.
   TIMEOUT (exit 3) means a check was only slow: say so in the report.
 - Targeted tests while working: only the test files your change reaches (the ones you added or changed, and the ones
-  that test the code you changed), as `ravenseat heavy -- <test command> <files>`. Commit as soon as they are green,
+  that test the code you changed), as `npx vitest run <files>`, at most 10 files a call (more: `ravenseat heavy --
+  <test command> <files>`). Commit as soon as they are green,
   before any clean-up, so a working state is never lost. Never the whole suite.
 - Before delivery, K and U: a green `ravenseat gates --precheck --log "<folder>/gates.log"` and green targeted tests,
   then `gates=TARGETED` on the RESULT line. Never run `--quick` or `--full` yourself: `ravenseat receive` runs the quick

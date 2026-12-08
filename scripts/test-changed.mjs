@@ -95,7 +95,7 @@
 // pick_s, run_s, exit, tests, failed. The counts come from scripts/test-run-reporter.mjs through RAVENSEAT_TEST_RUN_OUT;
 // the same reporter logs a plain `npm test`. A failure to log never changes the exit code.
 //
-// Load-adaptive (scripts/test-load.mjs, setting testChanged.adaptLoad, default on): on a busy machine (CPU at least 70 %
+// Load-adaptive (scripts/test-load.mjs, setting testChanged.adaptLoad, default off since TSP-4): on a busy machine (CPU at least 70 %
 // or free memory under 20 %) vitest gets a quarter of the cores and 120 s timeouts, with one line saying so, and the row
 // gets load_cpu, load_free and load_workers. RAVENSEAT_TEST_LOAD=off turns it off for one run.
 //
@@ -108,7 +108,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { loadLine, measurePlan, vitestLoadArgs } from './test-load.mjs';
+import { fixedArgs, fixedLine, loadLine, measurePlan, vitestLoadArgs } from './test-load.mjs';
 import { appendRun, DEFAULT_DAYS, enabled, logPath, readRuns, runStats, statsLines } from './test-runs.mjs';
 
 const require = createRequire(import.meta.url);
@@ -119,6 +119,37 @@ export const NOT_RUN_EXIT = TD.NOT_RUN_EXIT;
 
 /** Over this share of the test files the pick is not worth it: run everything. */
 export const FULL_SHARE = 0.6;
+
+/** TSP-4: the list of slow end-to-end test files the quick gate skips (repo path). */
+export const SLOW_LIST = 'scripts/slow-e2e.json';
+
+/** Over this many characters of test file arguments, a --gate run passes excludes instead (the Windows command line). */
+export const MAX_ARGS_CHARS = 24_000;
+
+/** The file paths in the slow list's text, or [] when it cannot be read. Pure. */
+export function readSlow(text) {
+  try {
+    const d = JSON.parse(text);
+    return Array.isArray(d?.files) ? d.files.map((f) => f?.file).filter((f) => typeof f === 'string') : [];
+  } catch {
+    // error-ignored: no list means nothing is skipped
+    return [];
+  }
+}
+
+/**
+ * The slow files a quick gate skips (TSP-4): every listed file that exists, except one that changed itself or imports a
+ * changed file directly. `changed` null (no base) skips them all. Pure.
+ */
+export function slowSkips({ slow, changed, files }) {
+  const changedSet = new Set((changed ?? []).map((c) => c.path));
+  const exists = (p) => files.has(p);
+  return slow.filter((t) => {
+    if (!files.has(t) || changedSet.has(t)) return false;
+    const { specs } = scanCode(files.get(t) ?? '');
+    return !specs.some((sp) => resolve(t, sp, exists).some((d) => changedSet.has(d)));
+  });
+}
 
 /**
  * A hub module: one that over this share of the source files import (or start) directly. TSP-7, FR-42: lib/projectRoot.js
@@ -1917,13 +1948,20 @@ function main(argv) {
   const ref = gate ? gateBase ?? '(none)' : rest[0] ?? defaultRef();
   // As a gate without a base (no own commits, or git cannot tell): the whole suite, without asking git.
   const noBase = gate && !gateBase;
-  const files = noBase ? null : repoFiles();
-  const changed = files ? changedFiles(ref) : null;
+  // A --gate run reads the files even without a base: the slow list (TSP-4) is checked against them.
+  const files = noBase && !gate ? null : repoFiles();
+  const changed = files && !noBase ? changedFiles(ref) : null;
   let pick;
   if (noBase) pick = full(ctx.reason ?? 'no gate base (QUEUE_GATE_BASE)', []);
   else if (!files) pick = full('git cannot list the repo files', []);
   else if (!changed) pick = full(`git cannot give the change against ${ref}`, []);
-  else pick = selectTests({ changed, files });
+  // A --gate run has no share cliff (TSP-4): with the slow files out, the pick is always cheaper than everything.
+  else pick = selectTests({ changed, files, maxShare: gate ? 1 : FULL_SHARE });
+  // The quick gate skips the slow end-to-end files (TSP-4); the full gate (npm test) and CI run them.
+  const skip = gate && files ? slowSkips({ slow: readSlow(files.get(SLOW_LIST) ?? ''), changed, files }) : [];
+  const skipLine = skip.length
+    ? `test:changed: the quick gate skips ${skip.length} slow end-to-end test files (${SLOW_LIST}; the full gate and CI run them)`
+    : null;
   const pickS = (Date.now() - t0) / 1000;
   const secs = pickS.toFixed(1);
   // The one log row of this run (scripts/test-runs.mjs); run fields are added after vitest. Never fails the run.
@@ -1939,6 +1977,7 @@ function main(argv) {
     pick_s: Math.round(pickS * 10) / 10,
     list: list || undefined,
     gate: gate || undefined,
+    slow_skipped: skip.length || undefined,
   };
   if (pick.mode === 'full') {
     // A track's own run (GT-1 item 4) or a run by hand in a linked worktree (TSP-7 item 3): nothing runs, and the run
@@ -1948,12 +1987,25 @@ function main(argv) {
       return logged({ ...row, mode: 'not-run' }, list ? 0 : NOT_RUN_EXIT);
     }
     console.log(`test:changed: FULL: ${pick.reason} (${secs} s)`);
+    if (skipLine) console.log(skipLine);
     if (list) return logged(row, 0);
-    return vitest([], row);
+    return vitest(excludes(skip), row);
+  }
+  if (skip.length) {
+    const kept = pick.tests.filter((t) => !skip.includes(t));
+    pick = { ...pick, tests: kept, mode: kept.length ? 'some' : 'none' };
+    row.picked = kept.length;
+    if (kept.length && kept.join(' ').length > MAX_ARGS_CHARS) {
+      console.log(`test:changed: ${kept.length} of ${pick.total} test files is too long a command line: running all but the slow files`);
+      if (skipLine) console.log(skipLine);
+      if (list) return logged(row, 0);
+      return vitest(excludes(skip), row);
+    }
   }
   console.log(`test:changed: ${pick.tests.length} of ${pick.total} test files (${changed.length} changed files against ${ref}; ${pick.reason}; ${secs} s)`);
   const hubs = hubLine(pick.hubs);
   if (hubs) console.log(hubs);
+  if (skipLine) console.log(skipLine);
   if (list) {
     for (const t of pick.tests) console.log(`${t}  (${pick.why.get(t)})`);
     return logged(row, 0);
@@ -1961,6 +2013,11 @@ function main(argv) {
   if (!pick.tests.length) return logged({ ...row, run_s: 0, exit: 0, tests: 0, failed: 0 }, 0);
   console.log(`npx vitest run ${pick.tests.join(' ')}`);
   return vitest(pick.tests, row);
+}
+
+/** The vitest arguments that leave out the given files. */
+function excludes(files) {
+  return files.flatMap((f) => ['--exclude', f]);
 }
 
 /** Appends the row and gives the exit code unchanged (appendRun never throws). */
@@ -2003,8 +2060,14 @@ function vitest(testFiles, row) {
     console.log(loadLine(plan));
     row = { ...row, load_cpu: load?.cpuPct ?? undefined, load_free: load?.freeMemoryPct ?? undefined, load_workers: plan.workers };
   }
+  // Fixed workers and timeouts (testChanged.workers, testChanged.testTimeoutSec; TSP-4): the owner's values, said in one line.
+  const fixed = plan ? null : fixedArgs(ROOT);
+  if (fixed) {
+    console.log(fixedLine(fixed));
+    row = { ...row, load_workers: fixed.workers ?? undefined };
+  }
   const t0 = Date.now();
-  const r = spawnSync(process.execPath, [bin, 'run', ...vitestLoadArgs(plan), ...testFiles], { cwd: ROOT, stdio: 'inherit', env });
+  const r = spawnSync(process.execPath, [bin, 'run', ...(plan ? vitestLoadArgs(plan) : fixed?.args ?? []), ...testFiles], { cwd: ROOT, stdio: 'inherit', env });
   const code = r.status ?? 1;
   let counts = {};
   try {

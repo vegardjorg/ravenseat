@@ -28,8 +28,9 @@ branch, merging and pushing; you only do your track.
 - Shared folders (e.g. `node_modules`) are linked into the worktree by `prepare-track`: NEVER `npm install` or
   `npm ci` in the worktree.
 - Gates (K and U): run the precheck (`ravenseat gates --precheck`: the cheapest checks on the changed files, stops at
-  the first red one) and your targeted tests (only the test files your change reaches, as
-  `ravenseat heavy -- <test command> <files>`, so they take a turn in the machine's queue), then deliver with
+  the first red one) and your targeted tests (only the test files your change reaches, as `npx vitest run <files>`
+  with at most 10 files per call, which runs at once; a larger run goes through `ravenseat heavy -- <command>`, so it
+  takes a turn in the machine's queue), then deliver with
   `gates=TARGETED`. Never run the quick gate yourself: `ravenseat receive` runs it on your delivered tip, and that is
   the single gate run per delivery (a run of your own would be a second one in the machine's gate line, and it is never
   evidence). Never write your own check script, and never run the whole suite (`npm test`). Read the log file of a red

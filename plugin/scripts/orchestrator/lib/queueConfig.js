@@ -745,8 +745,10 @@ const STANDARD = Object.freeze({
   // fails a run. false = no rows.
   testRuns: { log: true },
   // Load-adaptive test:changed (scripts/test-load.mjs, roadmap 0s V9): with CPU at least 70 % or free memory under 20 %
-  // vitest gets a quarter of the cores and 120 s timeouts. false = the vitest config's values always.
-  testChanged: { adaptLoad: true },
+  // vitest gets a quarter of the cores and 120 s timeouts. Off by default (TSP-4: no throttling the owner did not turn
+  // on). workers and testTimeoutSec: fixed vitest --maxWorkers and test/hook timeouts for every test:changed run
+  // (null = the vitest config's values).
+  testChanged: { adaptLoad: false, workers: null, testTimeoutSec: null },
   // The reuse and scope facts at receive (lib/scopeNotes.js, bolk B1 of the scope drift plan): one NOTE line each and a
   // "Reuse and scope" section in 00-package.md, never a stop, no tokens. reuse: a name the diff defines (JS/TS) that the
   // base already defines in another file (git grep -w on the merge base). newFolders: an added file in a folder at depth

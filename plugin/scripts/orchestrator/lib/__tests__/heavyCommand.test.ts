@@ -24,7 +24,9 @@ describe('heavyMatch', () => {
     'npm run redteam',
     'pnpm test',
     'yarn test',
-    'npx vitest run lib/__tests__/x.test.ts',
+    'npx vitest run lib/__tests__/x.test.ts -t name',
+    'npx vitest run lib/__tests__',
+    `npx vitest run ${Array.from({ length: 11 }, (_, i) => `t${i}.test.ts`).join(' ')}`,
     'vitest run',
     'node node_modules/vitest/vitest.mjs run',
     'npx jest',
@@ -47,13 +49,26 @@ describe('heavyMatch', () => {
   ];
   for (const c of light) it(`leaves ${c}`, () => expect(H.heavyMatch(c)).toBe(null));
 
+  it('TSP-4: a targeted vitest run (only test files, at most TARGETED_MAX) is not heavy', () => {
+    expect(H.TARGETED_MAX).toBe(10);
+    const ten = Array.from({ length: 10 }, (_, i) => `lib/__tests__/t${i}.test.ts`).join(' ');
+    for (const c of [
+      'npx vitest run lib/__tests__/x.test.ts',
+      `npx vitest run ${ten}`,
+      'vitest run a.test.mjs b.spec.ts',
+      'npm exec vitest run a.test.ts',
+      'node node_modules/vitest/vitest.mjs run a.test.ts --reporter=dot',
+      'cd plugin && npx vitest run scripts/__tests__/a.test.ts 2>&1 | tail -5',
+    ]) expect(H.heavyMatch(c), c).toBe(null);
+  });
+
   it('never flags a line that is already wrapped', () => {
     expect(H.heavyMatch('ravenseat heavy -- npm test')).toBe(null);
     expect(H.heavyMatch('node plugin/scripts/orchestrator/queue.mjs heavy -- npx vitest run')).toBe(null);
   });
 
   it('names what it found', () => {
-    expect(H.heavyMatch('npx vitest run a.test.ts')).toMatchObject({ label: 'vitest' });
+    expect(H.heavyMatch('npx vitest run')).toMatchObject({ label: 'vitest' });
     expect(H.heavyMatch('npm run redteam')).toMatchObject({ label: 'npm run redteam' });
   });
 });

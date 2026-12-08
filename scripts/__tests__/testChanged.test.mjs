@@ -25,9 +25,12 @@ import {
   pathValue,
   provenBase,
   readConfig,
+  readSlow,
   scanCode,
   selectTests,
   skipsFull,
+  SLOW_LIST,
+  slowSkips,
 } from '../test-changed.mjs';
 
 const O = 'plugin/scripts/orchestrator';
@@ -678,5 +681,44 @@ describe('TSP-7: a one-file change in lib/ no longer reaches most of the suite',
     expect(names(pick([`${O}/hook-guard.mjs`], files, { maxShare: 1, hubShare: 1 }))).not.toContain('page.test.ts');
     files.set(`${O}/board/index.html`, '<script src="hook-guard.mjs"></script>');
     expect(names(pick([`${O}/hook-guard.mjs`], files, { maxShare: 1, hubShare: 1 }))).toContain('page.test.ts');
+  });
+});
+
+describe('TSP-4: the quick gate skips the slow end-to-end files', () => {
+  const slow = [`${O}/lib/__tests__/util.test.ts`, `${O}/__tests__/mergeFlow.test.ts`, `${O}/__tests__/gone.test.ts`];
+  const ch = (...paths) => paths.map((p) => ({ path: p, status: 'M' }));
+
+  it('skips every listed file that exists when neither it nor a file it imports directly changed', () => {
+    expect(slowSkips({ slow, changed: ch(`${O}/lib/other.js`), files: repo() })).toEqual([slow[0], slow[1]]);
+    expect(slowSkips({ slow, changed: null, files: repo() })).toEqual([slow[0], slow[1]]);
+  });
+
+  it('keeps a listed file whose own text changed, or that imports a changed file directly', () => {
+    expect(slowSkips({ slow, changed: ch(`${O}/lib/util.js`), files: repo() })).toEqual([slow[1]]);
+    expect(slowSkips({ slow, changed: ch(`${O}/__tests__/mergeFlow.test.ts`), files: repo() })).toEqual([slow[0]]);
+  });
+
+  it('reads the list file, and an unreadable list skips nothing', () => {
+    expect(readSlow(JSON.stringify({ files: [{ file: 'a.test.ts', medianSec: 40 }, { medianSec: 3 }] }))).toEqual(['a.test.ts']);
+    expect(readSlow('not json')).toEqual([]);
+    expect(readSlow('')).toEqual([]);
+  });
+
+  it('a --gate pick has no share cliff: maxShare 1 keeps a large pick as a pick', () => {
+    const changed = [`${O}/lib/util.js`, `${O}/lib/other.js`, `${O}/lib/settings.js`, `${O}/lib/hookList.js`, `${O}/hook-guard.mjs`];
+    expect(pick(changed).mode).toBe('full');
+    expect(pick(changed, repo(), { maxShare: 1 }).mode).toBe('some');
+  });
+
+  it(`the real list (${SLOW_LIST}): every entry exists, is a test file, and was measured at 30 s or more`, () => {
+    const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const list = JSON.parse(fs.readFileSync(path.join(root, SLOW_LIST), 'utf8'));
+    expect(list.files.length).toBeGreaterThan(0);
+    for (const f of list.files) {
+      expect(fs.existsSync(path.join(root, f.file)), f.file).toBe(true);
+      expect(f.file).toMatch(/\.test\.(ts|mjs)$/);
+      expect(f.medianSec, f.file).toBeGreaterThanOrEqual(Math.max(5, list.thresholdSec));
+    }
+    expect(new Set(list.files.map((f) => f.file)).size).toBe(list.files.length);
   });
 });

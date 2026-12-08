@@ -1,0 +1,343 @@
+{
+  "about": "End-to-end test files whose median run time was 30 s or more over 4 full runs (plans/test-speed-granular-2026-12-07.md, TSP-4). The quick gate (test-changed --gate) skips them unless the file itself or a file it imports directly changed; the full gate (npm test) and CI always run them.",
+  "measured": "2026-12-07",
+  "thresholdSec": 30,
+  "files": [
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueAttempt.test.ts",
+      "medianSec": 603
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueBaseGate.test.ts",
+      "medianSec": 351
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/pushBatch.test.ts",
+      "medianSec": 345
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/gitSurfaceBaseline.test.ts",
+      "medianSec": 289
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/queueCloudTracks.test.ts",
+      "medianSec": 269
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/gateEvidenceFlow.test.ts",
+      "medianSec": 214
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueGateEvidence.test.ts",
+      "medianSec": 211
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/doctorBaseline.test.ts",
+      "medianSec": 201
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/controlsFlow.test.ts",
+      "medianSec": 146
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/checksFlow.test.ts",
+      "medianSec": 129
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/reviewItemsFlow.test.ts",
+      "medianSec": 120
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/guardsUnparsedFlow.test.ts",
+      "medianSec": 118
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/trackFlakyGate.test.ts",
+      "medianSec": 108
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/secretAtReceive-cli.test.ts",
+      "medianSec": 103
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/queueDoctor.test.ts",
+      "medianSec": 103
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/rt15-hanging-gate.test.ts",
+      "medianSec": 99
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueMergeResume.test.ts",
+      "medianSec": 97
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/storeJournalFlow.test.ts",
+      "medianSec": 96
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/lab.test.ts",
+      "medianSec": 96
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/rt24-cold-restart.test.ts",
+      "medianSec": 95
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/rt03-two-sessions.test.ts",
+      "medianSec": 85
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/catalogFlow.test.ts",
+      "medianSec": 84
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/findingRepeatsFlow.test.ts",
+      "medianSec": 82
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueFaultInjection.test.ts",
+      "medianSec": 80
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/controlFiles-cli.test.ts",
+      "medianSec": 79
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueGateBroken.test.ts",
+      "medianSec": 79
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/focusStop-cli.test.ts",
+      "medianSec": 77
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/flows.test.ts",
+      "medianSec": 73
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/gateQueueFlow.test.ts",
+      "medianSec": 73
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/fixTest-cli.test.ts",
+      "medianSec": 71
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/conflictPredict.test.ts",
+      "medianSec": 71
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/fileRerunGate.test.ts",
+      "medianSec": 70
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/tidy.test.ts",
+      "medianSec": 66
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/windowsPathsFlow.test.ts",
+      "medianSec": 65
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueIssues.test.ts",
+      "medianSec": 63
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/fixPlateau-cli.test.ts",
+      "medianSec": 61
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueUndoMerge.test.ts",
+      "medianSec": 61
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/rt20-odd-paths.test.ts",
+      "medianSec": 61
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/rootFolder.test.ts",
+      "medianSec": 59
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/settingsCli.test.ts",
+      "medianSec": 59
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/rt07-interrupted.test.ts",
+      "medianSec": 59
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/secretScan.test.ts",
+      "medianSec": 58
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/rt31-private-paths.test.ts",
+      "medianSec": 58
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/eventRowsCli.test.ts",
+      "medianSec": 57
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/setup.test.ts",
+      "medianSec": 57
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/inspectionFlow.test.ts",
+      "medianSec": 57
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/ghWrite.test.ts",
+      "medianSec": 53
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/pulseCheckFlow.test.ts",
+      "medianSec": 53
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/rt21-no-task-lost.test.ts",
+      "medianSec": 50
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/shareCli.test.ts",
+      "medianSec": 49
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueGuidance.test.ts",
+      "medianSec": 47
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/claudeDispatchCompat.test.ts",
+      "medianSec": 45
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/queueBoardSettingsGroups.test.ts",
+      "medianSec": 45
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/mergeTipLock.test.ts",
+      "medianSec": 45
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/rt05-same-file.test.ts",
+      "medianSec": 44
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/queueDecide.test.ts",
+      "medianSec": 44
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/rt13-outside-files.test.ts",
+      "medianSec": 44
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/catalogChecksFlow.test.ts",
+      "medianSec": 44
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/waitModeFlow.test.ts",
+      "medianSec": 44
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/notBuildingFlow.test.ts",
+      "medianSec": 43
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/gateCleanFlow.test.ts",
+      "medianSec": 43
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/contextGuard.test.ts",
+      "medianSec": 43
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/queuePlan.test.ts",
+      "medianSec": 42
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/rt06-rt22-permanent-failure.test.ts",
+      "medianSec": 41
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/rt26-worktree-outside.test.ts",
+      "medianSec": 41
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/wiringFlow.test.ts",
+      "medianSec": 41
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/mergeGuard.test.ts",
+      "medianSec": 41
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/rt01-uncommitted-work.test.ts",
+      "medianSec": 40
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/queueUpdateNotice.test.ts",
+      "medianSec": 39
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/depsAuditFlow.test.ts",
+      "medianSec": 38
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/redOnBase-cli.test.ts",
+      "medianSec": 37
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/gateCoverageTamper.test.ts",
+      "medianSec": 36
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/queueOrchestrator.test.ts",
+      "medianSec": 36
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/rt14-missing-tool.test.ts",
+      "medianSec": 36
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/doctorRepo.test.ts",
+      "medianSec": 35
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueDoneCheck.test.ts",
+      "medianSec": 35
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/queueBoardSettingsSearch.test.ts",
+      "medianSec": 35
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/agentPushBlock.test.ts",
+      "medianSec": 35
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/zeroTestsGate.test.ts",
+      "medianSec": 34
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/taskLinksCli.test.ts",
+      "medianSec": 33
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/flakyGate-cli.test.ts",
+      "medianSec": 33
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/redteam/claudeFingerprint-cli.test.ts",
+      "medianSec": 33
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/ownerWait.test.ts",
+      "medianSec": 32
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/liteMode.test.ts",
+      "medianSec": 31
+    }
+  ]
+}

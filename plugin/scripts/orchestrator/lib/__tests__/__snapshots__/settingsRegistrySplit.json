@@ -305,6 +305,12 @@
   "gateQueue.staleMin": [
    "gateQueue.enabled"
   ],
+  "gateQueue.maxWaitMin": [
+   "gateQueue.enabled"
+  ],
+  "gateQueue.stuckMin": [
+   "gateQueue.enabled"
+  ],
   "processGuard.heavyQueue": [
    "gateQueue.enabled"
   ],
@@ -369,6 +375,7 @@
   ["loadGuard.minFreeMemoryPct","6f4eb7b6bf06ac54"],
   ["loadGuard.idleFloorFreeMemoryPct","e14669fd169a5ecd"],
   ["loadGuard.labelOutside","3b54ca70b9f3cb60"],
+  ["loadGuard.topProcesses","4174f5e4d50926f3"],
   ["loadGuard.adaptive","892895603e953e89"],
   ["loadGuard.minSlots","2943c87156e718a6"],
   ["loadGuard.allSlotsFreeMemoryPct","3d7524fc6c3f5005"],
@@ -379,6 +386,8 @@
   ["gateQueue.heavyAfterSec","47e7d1f9980ed12b"],
   ["gateQueue.agingMin","dd4bb801e9b53676"],
   ["gateQueue.staleMin","9e5dd9a82c4e383b"],
+  ["gateQueue.maxWaitMin","e8ec4797892ea995"],
+  ["gateQueue.stuckMin","f63ea382727a8dc3"],
   ["processGuard.heavyQueue","fb902543826faee9"],
   ["gateTemp.enabled","8213bbb48fa5c1fe"],
   ["gates.progress","07d540fa0046bf11"],
@@ -411,6 +420,9 @@
   ["windows.hideConsoles","bfb796d50063c49a"],
   ["gates.flakyRerun","546a2cae9587737d"],
   ["gates.deltaProof","eb40a224d0c4aeca"],
+  ["gates.targeted","1461b4a42aaadef3"],
+  ["gates.flakyRerunFiles","eccde35f555c3260"],
+  ["gates.flakyRerunMaxFiles","38c2733230b76002"],
   ["gates.brokenVerdict","14d046362a698e21"],
   ["gates.runner","016d6b14c546374a"],
   ["gates.clean.dependencies","520c151615c0a3e2"],
@@ -435,7 +447,9 @@
   ["testWeakening.focusStop","5fc323501c0bda25"],
   ["testWeakening.findingLog","48a82cf6bab41e51"],
   ["testRuns.log","da2ca560f95a7342"],
-  ["testChanged.adaptLoad","f6fd08ceeefca437"],
+  ["testChanged.adaptLoad","a26324d0ef34c2ce"],
+  ["testChanged.workers","255ec123631224ec"],
+  ["testChanged.testTimeoutSec","c0684cde8655c52e"],
   ["testWeakening.testPaths","f76a2d3685cb6643"],
   ["testWeakening.markers","abe81a6a974d0469"],
   ["testWeakening.silentSkip","f63a86eb4749502f"],
@@ -523,6 +537,7 @@
   ["contextGuard.blockOtherChats","d49fbd09c98face8"],
   ["push.mode","76861dde4bcee61d"],
   ["push.heldLine","ac3d918d12efa329"],
+  ["push.nextStep","fe7a8e49449c5fc4"],
   ["push.minTasks","8892413cf50c0ec4"],
   ["push.warnTasks","2d420c0a5d396264"],
   ["push.maxAgeHours","2cc768b84745d389"],
@@ -642,6 +657,7 @@
   ["instructionSize.maxChars","6e1f00cc20cf2324"],
   ["client.canary","cba8823f6b094bc1"],
   ["client.shapeLog","1dc4605a8cee77b2"],
+  ["client.waitingLine","c5390b76cd880502"],
   ["codeMode.policy","f89ed1e15a13f99c"],
   ["features.cloud","a670ebff15f3c872"],
   ["cloud.maxSessions","5ee5943151dc9151"],
