@@ -518,6 +518,7 @@ function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, befor
       gates: ran,
       failed,
       timedOut,
+      timedOutGates: [...timedOutGates],
       flaky,
       flakyFiles,
       zeroTests,
