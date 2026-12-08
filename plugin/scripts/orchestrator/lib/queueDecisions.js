@@ -58,6 +58,10 @@
       name: 'Merge stopped',
       next: (id) => `Next: fix the cause named above, then ravenseat merge ${id} again. Nothing was merged by this stop.`,
     },
+    'merge-hold': {
+      name: 'A merge hook holds the merge',
+      next: (id) => `Next: answer the hold question (ravenseat decide, ${id}.merge-hold-pre or -post), then ravenseat merge ${id} (--resume after a postGate hold).`,
+    },
     'track-question': {
       name: 'The track asks you',
       next: (id) =>

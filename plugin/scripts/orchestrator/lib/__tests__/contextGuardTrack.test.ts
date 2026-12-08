@@ -264,8 +264,8 @@ describe('the track hooks as processes (echoed payload)', () => {
       .split('\n')
       .map((l) => JSON.parse(l));
     expect(rows).toEqual([
-      { time: expect.any(String), event: 'compact', scope: 'session', session_id: 'other', orchestrator: false },
-      { time: expect.any(String), event: 'compact', scope: 'session', session_id: 'orch', orchestrator: true },
+      { schema_v: 1, time: expect.any(String), event: 'compact', scope: 'session', session_id: 'other', orchestrator: false },
+      { schema_v: 1, time: expect.any(String), event: 'compact', scope: 'session', session_id: 'orch', orchestrator: true },
     ]);
   }, 30_000);
 

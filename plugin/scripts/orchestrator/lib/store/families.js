@@ -97,6 +97,8 @@ const LIST = [
   // ---- Gates, merge and receive -----------------------------------------------------------------------------------
   { name: 'gate-evidence', file: 'gate-evidence.json', writers: ['main'], share: 'never', note: 'gate runs bound to a sha (lib/gateEvidence.js)' },
   { name: 'merge-state', match: [/^merge-state-.+\.json$/], kind: 'collection', writers: ['main'], onCorrupt: 'broken', note: 'a merge in progress, per task (lib/mergeLock.js)' },
+  { name: 'cloud-packages', dir: 'cloud-packages', kind: 'blob', backend: 'file-only', share: 'never', note: 'packages for cloud-mode launches (cli/cloud.mjs, SEAM-5)' },
+  { name: 'run-once', dir: 'run-once', kind: 'cache', share: 'never', note: 'the default scratch of ravenseat run --once (cli/runOnce.mjs)' },
   { name: 'collect', dir: 'collect', kind: 'blob', backend: 'file-only', note: 'cloud track results, per task' },
   { name: 'clean-gate', dir: 'clean-gate', kind: 'cache', note: 'clean copies for the gate (lib/gateClean.js)' },
   { name: 'base-health', file: 'base-health.json', kind: 'cache', match: [/^base-health-.+\.md$/], note: 'the base branch health (lib/baseHealth.js)' },
