@@ -129,6 +129,9 @@ describe('the hook counts a main-session permission prompt', () => {
     const p = project();
     fs.writeFileSync(p.transcript, call('9', 'Bash', { command: 'ls' }) + '\n');
     fs.writeFileSync(path.join(p.sub, 'agent-aaa.jsonl'), call('2', 'Write', { file_path: 'x' }) + '\n');
+    // The subagent's call is written after the main session's own open call (AW.promptWaits), so the prompt is its.
+    const later = new Date(Date.now() + 5000);
+    fs.utimesSync(path.join(p.sub, 'agent-aaa.jsonl'), later, later);
     expect(p.hook(prompt(p.transcript)).status).toBe(0);
     expect(Object.keys(JSON.parse(fs.readFileSync(path.join(p.folder, AW.FILE), 'utf8')))).toEqual(['aaa']);
     expect(p.rows()).toEqual([]);
