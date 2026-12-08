@@ -179,8 +179,10 @@ describe('LH-5: the ravenseat wait lock is taken over when its holder stopped be
     const folder = path.join(root, 'q');
     fs.mkdirSync(folder);
     fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [], changelog: [] }));
+    // Hermetic (HE-1): the child never sees this run's GIT_* or RAVENSEAT_* variables.
+    const parent = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|RAVENSEAT_)/.test(k)));
     const env = {
-      ...process.env,
+      ...parent,
       QUEUE_ROOT: root,
       QUEUE_FOLDER: folder,
       QUEUE_CONFIG: path.join(root, 'no-config.json'),
