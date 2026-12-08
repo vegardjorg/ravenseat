@@ -34,6 +34,11 @@
 //     and one silent for its declared stuckSec (gateQueue.stuckMin, default 20) is named STUCK with pid and command in
 //     the wait line; nothing stops it by itself. A gate run marks its children (RAVENSEAT_GATE_PARENT, childMark), so a
 //     nested gates.mjs never waits for its ancestors' slot or evidence lock (gates.mjs).
+//   - LH-T2 (lock and hang audit 07.12): a holder checks at each beat that holder.json is still its own and is told when
+//     it lost it (startBeat onLost; gates.mjs then ends NOT COMPLETED). A waiter takes a holder that only looks silent
+//     after two looks one beat interval apart, so a sleep or clock jump never takes a live holder. The evidence lock
+//     holder declares ceilingSec 0: never taken over while it lives and beats. A `ravenseat heavy` run naming a few test
+//     files gets the FAST LANE (<root>/fast, gateQueue.fastSlots/fastMaxFiles/fastMaxMin, heavyLane, startLaneCap).
 //   - Fail open: a queue that cannot be used (no write access, a full disk) runs the gate without it. This is load
 //     shaping, not a safety check, so it must never be what stops a gate.
 //
@@ -43,7 +48,8 @@
 // QUEUE_LOAD there: the test files must not queue behind each other or behind the machine's real runs.
 //
 // No lock is taken while another one is awaited here, and a slot holder never asks for the merge lock or the queue
-// lock, so no wait cycle can form. The whole argument is in plugin/docs/queue.md, "The queue for heavy gates".
+// lock, so no wait cycle can form. gates.mjs never waits for its project's evidence lock while it holds a slot (LH-1: it
+// gives the slot back and rejoins the line once it holds the lock). The whole argument is in plugin/docs/queue.md, "The queue for heavy gates".
 //
 // Pure except readSlot, takeOver, tryAcquire, release, joinLine, leaveLine, readLine, freeSlots, heldBy and acquireWait,
 // which do the small file I/O.
@@ -58,6 +64,13 @@ const { pidAlive } = require('./mergeLock.js');
 
 /** The defaults for config().gateQueue (queueConfig STANDARD holds the same values; these are the fallback). */
 const DEFAULTS = Object.freeze({ enabled: true, slots: 1, heavyAfterSec: 120, agingMin: 10, staleMin: 5, maxWaitMin: 30, stuckMin: 20 });
+/**
+ * LH-T2 FAST LANE (owner 07.12): `ravenseat heavy` on a vitest run naming at most fastMaxFiles test files gets its own
+ * fastSlots slots (0 = no lane), so it never waits behind quick or full gates; a run there longer than fastMaxMin is ended.
+ */
+const FAST_DEFAULTS = Object.freeze({ fastSlots: 1, fastMaxFiles: 5, fastMaxMin: 5 });
+/** The folder under the root that holds the fast lane's slots and line. */
+const FAST_DIR = 'fast';
 /** How often a waiter looks for a free slot. */
 const POLL_MS = 3000;
 /**
@@ -121,7 +134,13 @@ function setupFrom(cfg = {}, env = process.env) {
   const stale = Number(own.staleMin);
   const maxWait = Number(own.maxWaitMin);
   const stuck = Number(own.stuckMin);
+  const fastSlots = own.fastSlots;
+  const fastFiles = own.fastMaxFiles;
+  const fastMin = Number(own.fastMaxMin);
   return {
+    fastSlots: Number.isInteger(fastSlots) && fastSlots >= 0 ? fastSlots : FAST_DEFAULTS.fastSlots,
+    fastMaxFiles: Number.isInteger(fastFiles) && fastFiles >= 1 ? fastFiles : FAST_DEFAULTS.fastMaxFiles,
+    fastMaxMin: own.fastMaxMin != null && Number.isFinite(fastMin) && fastMin > 0 ? fastMin : FAST_DEFAULTS.fastMaxMin,
     enabled: onOff(env?.QUEUE_GATE_QUEUE) ?? own.enabled !== false,
     slots,
     heavyAfterSec: own.heavyAfterSec != null && Number.isFinite(heavy) && heavy >= 0 ? heavy : DEFAULTS.heavyAfterSec,
@@ -140,43 +159,97 @@ function setupFrom(cfg = {}, env = process.env) {
  * a beat it counts as stale. Each holder carries its own, so projects with other settings (or an older Ravenseat
  * without the fields) can share one folder: every reader judges a holder by what that holder declared.
  * staleMin 0: no fields, so the holder is judged by the old 3 hour rule.
+ * liveKept (LH-2, the evidence lock): the holder also declares ceilingSec 0, so a live holder that still beats is never
+ * taken over by age (a waiter ends NOT COMPLETED at its own deadline instead). The gate slot keeps the 6 hour ceiling.
  * @param {{ staleMin: number }} setup setupFrom()
+ * @param {{ liveKept?: boolean }} [opts]
  */
-function beatFields(setup) {
+function beatFields(setup, { liveKept = false } = {}) {
   const min = Number(setup?.staleMin);
   const stuck = Number(setup?.stuckMin);
   // GQ-1: stuckSec, so every reader judges "alive but no progress" by what the holder declared.
   const stuckPart = stuck > 0 ? { stuckSec: Math.round(stuck * 60) } : {};
   if (!(min > 0)) return stuckPart;
-  return { beatSec: HOLD_BEAT_MS / 1000, staleSec: Math.round(min * 60), ...stuckPart };
+  return { beatSec: HOLD_BEAT_MS / 1000, staleSec: Math.round(min * 60), ...(liveKept ? { ceilingSec: 0 } : {}), ...stuckPart };
+}
+
+/**
+ * Who holds a slot folder now, against the holder that took it: null while it is still `mine`, else why it is lost
+ * (LH-15). A file that cannot be read for a moment (being written, a Windows share lock) is not a loss: `undefined`.
+ */
+function lossReason(dir, mine) {
+  let text;
+  try {
+    text = fs.readFileSync(path.join(dir, HOLDER_FILE), 'utf8');
+  } catch (e) {
+    return e?.code === 'ENOENT' ? 'its slot is gone (taken over as stale)' : undefined;
+  }
+  let now;
+  try {
+    now = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (now?.pid === mine?.pid && now?.started === mine?.started) return null;
+  return `pid ${now?.pid ?? '?'} took it over (started ${now?.started ?? '?'})`;
 }
 
 /**
  * Keeps a held slot alive: touches its holder.json every `everyMs` (only the time; the text stays, which takeOver
- * compares). Stops by itself when the file is gone (the slot was released or taken over) and never writes it back.
- * The timer is unref'd, so it never keeps a process alive. Never throws.
- * @param {{ dir: string } | null} slot what tryAcquire gave
- * @returns {{ stop: () => void, stopped: () => boolean }}
+ * compares). LH-15: at each beat it first checks that holder.json is still its own (pid and start); when it is gone or
+ * another holder has it, it stops, never writes it back, and calls onLost(why) once, so the holder can end its run
+ * NOT COMPLETED instead of running beside the new holder. The caller stops the beat BEFORE it releases the slot.
+ * The timer is unref'd, so it never keeps a process alive. Never throws. `timer: false` (tests) beats only on tick().
+ * @param {{ dir: string, holder?: object } | null} slot what tryAcquire gave
+ * @returns {{ stop: () => void, stopped: () => boolean, tick: () => void }}
  */
-function startBeat(slot, { everyMs = HOLD_BEAT_MS } = {}) {
+function startBeat(slot, { everyMs = HOLD_BEAT_MS, onLost = null, timer: useTimer = true } = {}) {
   let timer = null;
+  let running = !!slot?.dir;
   const stop = () => {
     if (timer) clearInterval(timer);
     timer = null;
+    running = false;
   };
-  if (slot?.dir) {
+  const tick = () => {
+    if (!running) return;
     const file = path.join(slot.dir, HOLDER_FILE);
-    timer = setInterval(() => {
+    const lost = slot.holder ? lossReason(slot.dir, slot.holder) : null;
+    if (lost === undefined) return; // unreadable for a moment: the next beat looks again
+    if (lost) {
+      stop();
       try {
-        const t = Date.now() / 1000;
-        fs.utimesSync(file, t, t);
+        onLost?.(lost);
       } catch {
-        stop(); // released or taken over: nothing to keep alive
+        /* the caller's handler: never let it break the timer */
       }
-    }, Math.max(10, everyMs));
+      return;
+    }
+    try {
+      const t = Date.now() / 1000;
+      fs.utimesSync(file, t, t);
+    } catch {
+      stop(); // released or taken over between the read and the touch: the next holder's own beat counts
+      try {
+        onLost?.('its slot is gone (taken over as stale)');
+      } catch {
+        /* as above */
+      }
+    }
+  };
+  if (running && useTimer) {
+    timer = setInterval(tick, Math.max(10, everyMs));
     timer.unref?.();
   }
-  return { stop, stopped: () => timer === null };
+  return { stop, stopped: () => !running, tick };
+}
+
+/** The one line of a run that lost the slot or lock it held (LH-15): not completed, never red, and why. */
+function lostLine(what, why) {
+  return (
+    `NOT COMPLETED: this run lost ${what} while it ran (${why}; a sleep or a clock jump can make a live holder look silent). ` +
+    'It stops now so two runs never record at the same time; it is neither green nor red (exit 3). Run it again.'
+  );
 }
 
 /**
@@ -318,6 +391,11 @@ function budgetDeadline(startMs, budgetSec) {
   return budgetSec > 0 ? startMs + budgetSec * 1000 : null;
 }
 
+/** The start of staleReason's text for a holder whose heartbeat stopped (acquireWait looks twice before it takes one). */
+const BEAT_STOPPED = 'its heartbeat stopped';
+/** tryAcquire's confirm for a single try (LH-15): a gone or unreadable holder is taken, one that only looks silent is not. */
+const takesGoneOnly = (dir, seen, why) => !String(why).startsWith(BEAT_STOPPED);
+
 /**
  * Why a slot is stale, or null when it is held. A slot without a holder is one being created, for a minute.
  * A holder with a heartbeat (staleSec, beatFields) is stale when its holder.json (mtimeMs) was not touched for staleSec,
@@ -330,8 +408,12 @@ function staleReason(holder, { now = Date.now(), alive = pidAlive, maxAgeMs = MA
   const staleSec = Number(holder.staleSec);
   if (staleSec > 0) {
     const silent = now - mtimeMs;
-    if (silent > staleSec * 1000) return `its heartbeat stopped ${Math.round(silent / 60_000)} min ago`;
-    if (!Number.isFinite(started) || now - started > MAX_HELD_MS) return `it is older than ${Math.round(MAX_HELD_MS / 3_600_000)} hours`;
+    if (silent > staleSec * 1000) return `${BEAT_STOPPED} ${Math.round(silent / 60_000)} min ago`;
+    // LH-2: a holder that declares ceilingSec 0 (the evidence lock) is never taken over while it lives and beats.
+    const ceiling = Number(holder.ceilingSec);
+    if (holder.ceilingSec != null && ceiling === 0) return null;
+    const maxHeld = holder.ceilingSec != null && ceiling > 0 ? ceiling * 1000 : MAX_HELD_MS;
+    if (!Number.isFinite(started) || now - started > maxHeld) return `it is older than ${Math.round(maxHeld / 3_600_000)} hours`;
     return null;
   }
   if (!Number.isFinite(started) || now - started > maxAgeMs) return `it is older than ${Math.round(maxAgeMs / 3_600_000)} hours`;
@@ -393,7 +475,7 @@ function takeOver(dir, seen, { pid = process.pid, now = Date.now() } = {}) {
  * @returns {{ ok: true, slot: { dir: string, holder: object } } | { ok: false, holders: object[], failed: boolean }}
  *   failed: a file error other than "already there" kept a slot from being looked at.
  */
-function tryAcquire({ root, slots, who = {}, now = Date.now(), pid = process.pid, alive = pidAlive }) {
+function tryAcquire({ root, slots, who = {}, now = Date.now(), pid = process.pid, alive = pidAlive, confirm = null }) {
   const holder = { ...who, pid, started: new Date(now).toISOString() };
   // This process holds no slot when it asks, so a holder with its own pid is a leftover from a reused pid.
   const elseAlive = (p) => p !== pid && alive(p);
@@ -417,7 +499,9 @@ function tryAcquire({ root, slots, who = {}, now = Date.now(), pid = process.pid
         }
         const seen = readSlot(dir);
         if (seen.missing) continue;
-        if (staleReason(seen.holder, { now, alive: elseAlive, mtimeMs: seen.mtimeMs })) {
+        const why = staleReason(seen.holder, { now, alive: elseAlive, mtimeMs: seen.mtimeMs });
+        // confirm (acquireWait, LH-15): a holder judged silent is taken only on a second look; until then it is held.
+        if (why && (!confirm || confirm(dir, seen, why))) {
           if (takeOver(dir, seen, { pid, now })) continue;
           break;
         }
@@ -802,6 +886,21 @@ async function acquireWait({ root, slots, who = {}, order = null, onWait = () =>
   let file = own ? joinLine(root, own, { now: t0 }) : null;
   // This process holds no slot and has only its own ticket, so another entry with its pid is a leftover.
   const elseAlive = (p) => p !== pid && alive(p);
+  // LH-15: a holder whose heartbeat looks stopped is taken over only when this waiter saw the same silent holder.json
+  // (same text, same mtime) on an earlier poll at least one of the holder's beat intervals ago, by this waiter's own
+  // clock. After a sleep or a clock jump the holder then gets its beat in first. A gone pid is taken at once, as before.
+  const suspects = new Map();
+  const confirm = (dir, seen, why) => {
+    if (!String(why).startsWith(BEAT_STOPPED)) return true;
+    const t = now();
+    const s = suspects.get(dir);
+    if (!s || s.text !== seen.text || s.mtimeMs !== seen.mtimeMs) {
+      suspects.set(dir, { text: seen.text, mtimeMs: seen.mtimeMs, at: t });
+      return false;
+    }
+    const beatMs = Number(seen.holder?.beatSec) > 0 ? Number(seen.holder.beatSec) * 1000 : HOLD_BEAT_MS;
+    return t - s.at >= beatMs;
+  };
   try {
     for (;;) {
       // Read again on every poll (GQ-1 item 4): a raised gateQueue.slots reaches a run that already waits.
@@ -819,7 +918,7 @@ async function acquireWait({ root, slots, who = {}, order = null, onWait = () =>
         free = freeSlots(root, count, { now: now(), alive: elseAlive });
       }
       if (position == null || position <= free) {
-        const r = tryAcquire({ root, slots: count, who, now: now(), pid, alive });
+        const r = tryAcquire({ root, slots: count, who, now: now(), pid, alive, confirm });
         if (r.ok) return { slot: r.slot, waitSec: waited(), failedOpen: false, gaveUp: false, holders: [] };
         failedRounds = r.failed && !r.holders.length ? failedRounds + 1 : 0;
         if (failedRounds >= MAX_FAILED_ROUNDS) return { slot: null, waitSec: waited(), failedOpen: true, gaveUp: false, holders: [] };
@@ -848,8 +947,104 @@ async function acquireWait({ root, slots, who = {}, order = null, onWait = () =>
   }
 }
 
+// ---- LH-T2 FAST LANE (owner 07.12: two tracks waited 126 min for a 1-minute vitest run behind hour-long quick gates) ----
+
+/** A test file name as a targeted run names it. */
+const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/i;
+/** The launcher words that may come before vitest (npx vitest, npm exec -- vitest, node .../vitest.mjs). */
+const LAUNCHER = /^(npx|pnpm|yarn|bunx|npm|exec|node|--)$/i;
+/** A shell word that chains or redirects another command: never fast. */
+const CHAIN = /[;&|<>`$()]/;
+
+/**
+ * Is this `ravenseat heavy` command a small targeted run? A vitest run (`vitest run`, never watch) that names 1 to
+ * fastMaxFiles test files and nothing else positional (no folder or name filter, which can match a whole suite), with
+ * no chained command. Pure.
+ */
+function isTargetedRun(words, maxFiles) {
+  const list = (words.length === 1 ? String(words[0]).trim().split(/\s+/) : words.map(String)).map((w) => w.replace(/^["']|["']$/g, ''));
+  if (!list.length || list.some((w) => CHAIN.test(w))) return false;
+  const at = list.findIndex((w) => /(^|[\\/])vitest(\.[cm]?js)?$/i.test(w));
+  if (at < 0 || list[at + 1] !== 'run') return false;
+  if (!list.slice(0, at).every((w) => LAUNCHER.test(w))) return false;
+  let files = 0;
+  for (const w of list.slice(at + 2)) {
+    if (w.startsWith('-')) {
+      if (/^--watch\b|^-w$/.test(w)) return false;
+      continue;
+    }
+    if (!TEST_FILE.test(w)) return false;
+    files++;
+  }
+  return files >= 1 && files <= maxFiles;
+}
+
+/**
+ * The lane of a `ravenseat heavy` command: { fast, root, slots, maxMs, maxMin, line }. A targeted run (isTargetedRun) gets
+ * the fast lane, <root>/fast with fastSlots slots of its own and a cap of fastMaxMin; anything else the machine's gate
+ * slots, without a cap. QUEUE_FAST_LANE=off or fastSlots 0: never fast. Pure. The load guard still applies (the push
+ * guard reads the command before it runs).
+ * @param {string[]} words the words after `--`
+ * @param {ReturnType<typeof setupFrom>} setup
+ * @param {object} [env] process.env
+ */
+function heavyLane(words, setup, env = process.env) {
+  const normal = { fast: false, root: setup.root, slots: setup.slots, maxMs: null, maxMin: null, line: null };
+  const slots = Number.isInteger(setup?.fastSlots) ? setup.fastSlots : FAST_DEFAULTS.fastSlots;
+  const maxFiles = Number.isInteger(setup?.fastMaxFiles) ? setup.fastMaxFiles : FAST_DEFAULTS.fastMaxFiles;
+  const maxMin = Number(setup?.fastMaxMin) > 0 ? Number(setup.fastMaxMin) : FAST_DEFAULTS.fastMaxMin;
+  if (slots < 1 || onOff(env?.QUEUE_FAST_LANE) === false || !isTargetedRun(words ?? [], maxFiles)) return normal;
+  return {
+    fast: true,
+    root: path.join(setup.root, FAST_DIR),
+    slots,
+    maxMs: Math.round(maxMin * 60_000),
+    maxMin,
+    line:
+      `FAST LANE: a targeted run of at most ${maxFiles} test files, so it does not wait behind quick or full gates ` +
+      `(${slots} slot${slots === 1 ? '' : 's'} of its own); it is ended after ${maxMin} min (gateQueue.fastMaxMin).`,
+  };
+}
+
+/**
+ * The cap of a fast-lane run: after lane.maxMs it says one line and calls onOver (the caller ends the command's tree and
+ * exits 124). A normal lane has no cap. The timer is unref'd. Returns { stop, overran }.
+ */
+function startLaneCap(lane, { onOver = () => {}, say = (l) => console.error(l) } = {}) {
+  let over = false;
+  let timer = null;
+  if (lane?.fast && Number(lane.maxMs) > 0) {
+    timer = setTimeout(() => {
+      over = true;
+      say(
+        `FAST LANE: this run took longer than gateQueue.fastMaxMin (${lane.maxMin ?? '?'} min), so it was ended (exit 124). ` +
+          'A run this long belongs in the normal line: run it again with QUEUE_FAST_LANE=off, or name fewer test files.',
+      );
+      try {
+        onOver();
+      } catch {
+        /* the caller's handler */
+      }
+    }, lane.maxMs);
+    timer.unref?.();
+  }
+  return {
+    stop: () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+    },
+    overran: () => over,
+  };
+}
+
 module.exports = {
   DEFAULTS,
+  FAST_DEFAULTS,
+  heavyLane,
+  isTargetedRun,
+  startLaneCap,
+  lostLine,
+  takesGoneOnly,
   POLL_MS,
   MAX_AGE_MS,
   MAX_HELD_MS,

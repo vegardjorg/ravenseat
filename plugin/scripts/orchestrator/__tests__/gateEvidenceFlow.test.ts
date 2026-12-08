@@ -15,7 +15,7 @@
 // (QUEUE_MERGE_RUNNING) and a fake gh (QUEUE_CI_GH). Never the main repo, the real queue or GitHub.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -588,6 +588,89 @@ describe('the evidence lock and a nested run on the same store', () => {
     expect(p.nestedOut()).not.toMatch(/EVIDENCE: another gate run/);
     expect(r.code, r.out).toBe(0);
     expect(p.entries().at(-1), r.out).toMatchObject({ sha: p.sha, kind: 'full', ok: true });
+  }, 120_000);
+});
+
+// LH-T2 (lock and hang audit 07.12). LH-1: a heavy run waiting for its project's evidence lock must not hold a machine
+// gate slot meanwhile (one slow project froze every gate on the machine): it takes its slot, tries the lock once, and
+// gives the slot back while it waits.
+// LH-2: the lock holder beats like a slot holder and declares no age ceiling, so a live run is never taken over.
+describe('LH-T2: no gate slot is held while waiting for the evidence lock, and the lock has a heartbeat', () => {
+  function lockRepo(full: string, gateQueue: Record<string, unknown> = {}) {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-lht2-'));
+    temporary.push(folder);
+    const repo = path.join(folder, 'repo');
+    fs.mkdirSync(repo);
+    const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    g(['init', '-q', '-b', 'main']);
+    fs.writeFileSync(
+      path.join(repo, 'queue.config.json'),
+      JSON.stringify({ baseBranch: 'main', dataFolder: 'data', gateQueue, gates: { quick: ['node -e "0"'], full: [full], flakyRerun: false } }),
+    );
+    fs.writeFileSync(path.join(repo, '.gitignore'), 'data/\n');
+    g(['add', '--', 'queue.config.json', '.gitignore']);
+    g(['commit', '-q', '-m', 'start']);
+    // The last full run took 500 s, so this one is heavy and needs a gate slot.
+    const timeLog = path.join(folder, 'times.jsonl');
+    fs.writeFileSync(timeLog, `${JSON.stringify({ event: 'gate', kind: 'full', duration_s: 500 })}\n`);
+    const queueRoot = path.join(folder, 'gq');
+    const lock = path.join(repo, 'data', 'gate-evidence.json.lock');
+    return { folder, repo, timeLog, queueRoot, lock };
+  }
+
+  it('LH-1: while it waits for the evidence lock a live run holds, the run holds no gate slot; it ends NOT COMPLETED', async () => {
+    const p = lockRepo('node -e "0"', { maxWaitMin: 0.1 });
+    // A live foreign holder of the lock (this test process), beating.
+    const slotDir = path.join(p.lock, 'slot-0');
+    fs.mkdirSync(slotDir, { recursive: true });
+    fs.writeFileSync(path.join(slotDir, 'holder.json'), JSON.stringify({ pid: process.pid, started: new Date().toISOString(), kind: 'full', project: 'x', beatSec: 30, staleSec: 300 }));
+    const env = cleanEnv({ QUEUE_TIME_LOG: p.timeLog, QUEUE_GATE_QUEUE: 'on', QUEUE_GATE_QUEUE_DIR: p.queueRoot });
+    const child = spawn(process.execPath, [path.join(ORCH, 'gates.mjs'), '--full', '--timeout-sec', '60'], { cwd: p.repo, env, windowsHide: true });
+    let out = '';
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (out += d));
+    let sawSlot = false;
+    const watch = setInterval(() => {
+      // From the moment the run says it waits for the lock, it must hold no slot.
+      if (out.includes('EVIDENCE: another gate run')) try {
+        const h = JSON.parse(fs.readFileSync(path.join(p.queueRoot, 'slot-0', 'holder.json'), 'utf8'));
+        if (h.pid === child.pid) sawSlot = true;
+      } catch {
+        /* no slot held */
+      }
+      // Keep the fixture holder beating.
+      const t = Date.now() / 1000;
+      fs.utimesSync(path.join(slotDir, 'holder.json'), t, t);
+    }, 50);
+    const killer = setTimeout(() => child.kill(), 60_000);
+    const code = await new Promise<number | null>((resolve) => child.on('close', resolve));
+    clearInterval(watch);
+    clearTimeout(killer);
+    expect(out).toMatch(/gives its slot back while it waits for the lock/);
+    expect(out).toMatch(/EVIDENCE: another gate run of this project is recording evidence/);
+    expect(out).toMatch(/NOT COMPLETED: waited \d+ min for the evidence lock of this project/);
+    expect(code, out).toBe(3);
+    expect(sawSlot, out).toBe(false);
+    expect(JSON.parse(fs.readFileSync(path.join(slotDir, 'holder.json'), 'utf8')).pid).toBe(process.pid);
+  }, 120_000);
+
+  it('LH-2: the run that holds the evidence lock declares a heartbeat and no age ceiling, and beats', () => {
+    const copy = path.join(os.tmpdir(), `lht2-holder-${process.pid}-${Date.now()}.json`);
+    temporary.push(copy);
+    const lockFile = (repo: string) => path.join(repo, 'data', 'gate-evidence.json.lock', 'slot-0', 'holder.json');
+    const holder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-lht2-h-'));
+    temporary.push(holder);
+    const script = path.join(holder, 'copy.js');
+    fs.writeFileSync(script, "const fs = require('fs'); fs.copyFileSync(process.argv[2], process.argv[3]);\n");
+    const p = lockRepo('x');
+    const cfg = JSON.parse(fs.readFileSync(path.join(p.repo, 'queue.config.json'), 'utf8'));
+    cfg.gates.full = [`node "${script}" "${lockFile(p.repo)}" "${copy}"`];
+    fs.writeFileSync(path.join(p.repo, 'queue.config.json'), JSON.stringify(cfg));
+    execFileSync('git', ['-C', p.repo, ...ID, 'commit', '-q', '-am', 'gate'], { stdio: 'ignore' });
+    const r = runNode(path.join(ORCH, 'gates.mjs'), ['--full', '--timeout-sec', '60'], { env: cleanEnv(), cwd: p.repo });
+    expect(r.code, r.out).toBe(0);
+    expect(JSON.parse(fs.readFileSync(copy, 'utf8'))).toMatchObject({ beatSec: 30, staleSec: 300, ceilingSec: 0 });
+    expect(fs.existsSync(path.join(p.lock, 'slot-0')), r.out).toBe(false);
   }, 120_000);
 });
 
