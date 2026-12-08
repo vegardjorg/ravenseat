@@ -46,7 +46,8 @@ async function main() {
   const AW = require('./lib/approvalWait.js');
   const dir = AW.subagentDir(input.transcript);
   if (!dir) return;
-  // A prompt in the main session itself has no subagent waiting: the owner is looking at that session already.
+  // A prompt in the main session itself is for the owner looking at that session: never attribute it to a subagent.
+  if (AW.mainSessionWaiting(input.transcript)) return;
   const found = AW.waitingAgents(dir);
   if (!found.length) return;
   const { dataFolder } = require('./lib/queueConfig.js');
