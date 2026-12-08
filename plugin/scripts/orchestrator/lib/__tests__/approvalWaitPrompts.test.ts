@@ -104,6 +104,24 @@ describe('the first command word', () => {
     });
     expect(AW.promptRow({ tool: 'a tool with spaces', input: {}, mode: 'auto', time: 't' }).tool).toBe('?');
   });
+
+  it('mainPromptRow gives no row when the open call is an Agent or Task call (the prompt is the subagent\'s)', () => {
+    const p = project();
+    const now = Date.parse('2026-12-07T10:00:00.000Z');
+    fs.writeFileSync(p.transcript, call('1', 'Agent', { prompt: 'Build it', subagent_type: 'general-purpose' }) + '\n');
+    expect(AW.mainPromptRow(p.transcript, 'default', { now })).toBeNull();
+    fs.writeFileSync(p.transcript, call('1', 'Task', { prompt: 'Build it' }) + '\n');
+    expect(AW.mainPromptRow(p.transcript, 'default', { now })).toBeNull();
+    // A finished Agent call followed by an open Bash call is the main session's own prompt.
+    fs.writeFileSync(p.transcript, [call('1', 'Agent', { prompt: 'x' }), answer('1'), call('2', 'Bash', { command: 'git status' })].join('\n') + '\n');
+    expect(AW.mainPromptRow(p.transcript, 'default', { now })).toEqual({
+      time: '2026-12-07T10:00:00.000Z',
+      event: 'permission-prompt',
+      tool: 'Bash',
+      first: 'git status',
+      mode: 'default',
+    });
+  });
 });
 
 describe('the hook counts a main-session permission prompt', () => {
@@ -135,6 +153,19 @@ describe('the hook counts a main-session permission prompt', () => {
     expect(p.hook(prompt(p.transcript)).status).toBe(0);
     expect(Object.keys(JSON.parse(fs.readFileSync(path.join(p.folder, AW.FILE), 'utf8')))).toEqual(['aaa']);
     expect(p.rows()).toEqual([]);
+  });
+
+  it('a subagent call written before the main session\'s own open call is not the prompt: one prompt row, no wait saved', () => {
+    const p = project();
+    fs.writeFileSync(path.join(p.sub, 'agent-bbb.jsonl'), call('2', 'Write', { file_path: 'x' }) + '\n');
+    const earlier = new Date(Date.now() - 60_000);
+    fs.utimesSync(path.join(p.sub, 'agent-bbb.jsonl'), earlier, earlier);
+    fs.writeFileSync(p.transcript, call('9', 'Bash', { command: 'npm test' }) + '\n');
+    expect(p.hook(prompt(p.transcript)).status).toBe(0);
+    const rows = p.rows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ event: 'permission-prompt', tool: 'Bash', first: 'npm test', mode: 'default' });
+    expect(fs.existsSync(path.join(p.folder, AW.FILE))).toBe(false);
   });
 
   it('another notification, a missing notification type, or a main transcript with no pending call writes nothing', () => {

@@ -389,6 +389,8 @@
 //                                                                  transcript covers;
 //                                                                  counts and lengths only, no text; the newest transcript
 //                                                                  by default; read-only, lib/commsStats.js)
+//   node scripts/orchestrator/queue.mjs stats prompts               (the main session's permission prompts of the last 7 days,
+//                                                                  per hour of work, per tool and first word; lib/eventStatistics.js)
 //   node scripts/orchestrator/queue.mjs calibrate [--days 28] [--min 5] [--json]   (per class: n, median actual/estimate
 //                                                                  minutes and the suggested weight, median USD, the model's
 //                                                                  USD and the cost factor; lib/costEstimate.js. The ~$ cost

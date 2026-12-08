@@ -201,12 +201,13 @@ function promptRow({ tool, input, mode, time }) {
 
 /**
  * The prompt row for the main session's transcript: its last tool call without a result, or null when there is none
- * (or the transcript cannot be read).
+ * (or the transcript cannot be read). An open Agent/Task call is left out, as in mainSessionPending: the prompt then
+ * belongs to the subagent, not to the main session.
  */
 function mainPromptRow(transcriptPath, mode, { readTail: tail = readTail, now = Date.now() } = {}) {
   if (typeof transcriptPath !== 'string' || !transcriptPath) return null;
   const c = pendingCall(tail(transcriptPath));
-  if (!c) return null;
+  if (!c || AGENT_TOOLS.has(c.tool)) return null;
   return promptRow({ tool: c.tool, input: c.input, mode, time: new Date(now).toISOString() });
 }
 
