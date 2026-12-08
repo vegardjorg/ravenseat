@@ -68,7 +68,7 @@ export async function mergeSteps({
   });
   // The steps this call runs: all of them, or (resume) the ones after the merge that the state does not list as done.
   // A task already done (set by hand, or the done step ran) never gets `done` again.
-  const doneBefore = resume ? [...(state0?.steps_done ?? []), 'merge', ...(o.status === 'done' ? ['done'] : [])] : [];
+  const doneBefore = resume ? [...(state0?.steps_done ?? []), 'pre-gate', 'merge', ...(o.status === 'done' ? ['done'] : [])] : [];
   const plan = resume ? { ...fullPlan, step: ML.remainingSteps(fullPlan.step, doneBefore) } : fullPlan;
   // The merge state (lib/mergeLock.js): written as each step starts and when the flow ends, so an interruption at any
   // point leaves a record of the steps that ran. A completed flow removes it.
@@ -323,6 +323,14 @@ export async function mergeSteps({
     }
     if (x.step === 'pre-gate' || x.step === 'post-gate') {
       const hookStep = MH.STEP_TO_HOOK[x.step];
+      // A hold the owner has answered lets this step pass on the next run (never ask the same hook again in a loop).
+      const holdId = MH.holdQuestionId(id, hookStep);
+      if ((read().resolved ?? []).includes(holdId)) {
+        const out = `skipped: the owner resolved ${holdId}`;
+        logEvent(MH.mergeHookRow({ step: hookStep, task: id, tip: trackTip, outcome: 'resolved', code: 0, note: null }));
+        writeLog(`===== ${x.step} (${out}) =====`);
+        return { code: 0, out, stdout: out };
+      }
       const payload = MH.buildHookPayload({
         step: hookStep,
         task: o,

@@ -97,7 +97,10 @@ export function afterMerge({
   }
   if (!res.ok && res.stop?.hold) {
     const MH = require('./lib/mergeHooks.js');
-    const qId = `${id}.merge-hold`;
+    const hookStep = MH.STEP_TO_HOOK[res.stop.step] ?? res.stop.step;
+    const qId = MH.holdQuestionId(id, hookStep);
+    // A hold before the merge commit (preGate) leaves the base untouched: the next run is a plain merge, not a resume.
+    const beforeMerge = res.stop.step === 'pre-gate';
     const qText = MH.holdQuestionText(res.stop.stdout ?? '', { step: res.stop.step, taskId: id });
     mergeBlock(id, 'merge-hold', qText);
     edit((q) => {
@@ -106,18 +109,22 @@ export function afterMerge({
         type: 'question',
         text: qText,
         category: 'merge-hold',
-        context: `Merge hook ${res.stop.step} held ${id} (exit 2). Answer to continue with ${CLI} merge ${id} --resume.`,
+        context: `Merge hook ${res.stop.step} held ${id} (exit 2). Answer to continue with ${CLI} merge ${id}${beforeMerge ? '' : ' --resume'}.`,
       };
-      q.resolved = (q.resolved ?? []).filter((x) => x !== qId);
       const t = q.tasks.find((x) => x.id === id);
       if (t) t.merge_waiting_on = [...new Set([...(t.merge_waiting_on ?? []), qId])];
     });
     console.log(`HOLD in the step ${res.stop.step}: ${qText}`);
     console.log(`Owner question opened: ${qId} (visible in ${CLI} decide and on the board).`);
     console.log(`Answer: ${CLI} resolve ${qId} --answer "<answer>"`);
-    const left = ML.remainingSteps(plan.step, mstate.steps_done);
-    if (left.length)
-      console.log(`RESUME: after resolving ${qId}, run ${CLI} merge ${id} --resume (${left.join(', ')}).`);
+    if (beforeMerge) {
+      ML.clearState(FOLDER, id);
+      console.log(`Nothing was merged. After resolving ${qId}, run ${CLI} merge ${id} (the answered hold then passes).`);
+    } else {
+      const left = ML.remainingSteps(plan.step, mstate.steps_done);
+      if (left.length)
+        console.log(`RESUME: after resolving ${qId}, run ${CLI} merge ${id} --resume (${left.join(', ')}).`);
+    }
     console.log(`Full log: ${logFile}`);
     printBase();
     process.exit(2);

@@ -41,6 +41,8 @@ function findReadyToMerge(queue) {
       if (o.delivered_partial) return false;
       if (openBlockOf(o)) return false;
       if (mergeWaitingOn(o, resolved).length > 0) return false;
+      // An unattended merge is stricter than a manual one: any unanswered owner question on the task holds it.
+      if ((o.waiting_on ?? []).some((q) => !resolved.includes(q))) return false;
       return true;
     })
     .map((o) => o.id);

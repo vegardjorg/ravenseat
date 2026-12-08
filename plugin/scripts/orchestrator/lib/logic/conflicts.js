@@ -279,8 +279,9 @@ function blockers(o, tasks, resolved = []) {
 }
 
 /**
- * Unresolved owner question ids that hold a task from merging (SEAM-2): both `waiting_on` (also when started with
- * --force) and `merge_waiting_on` (questions that let the track build and run gates, then hold the merge for approval).
+ * Unresolved owner question ids that hold a task from merging (SEAM-2): `merge_waiting_on` only (questions that let the
+ * track build and run gates, then hold the merge for approval). A plain `waiting_on` keeps its old meaning (it holds a
+ * start, never a merge: owner decision 08.12), so existing fix-round cap and plateau questions do not stop merges.
  * Pure, deduplicated in order.
  */
 function mergeWaitingOn(o, resolved = []) {
@@ -294,7 +295,7 @@ function mergeWaitingOn(o, resolved = []) {
           : new Set();
   const out = [];
   const seen = new Set();
-  for (const sp of [...(o?.waiting_on ?? []), ...(o?.merge_waiting_on ?? [])]) {
+  for (const sp of o?.merge_waiting_on ?? []) {
     if (resolvedSet.has(sp) || seen.has(sp)) continue;
     seen.add(sp);
     out.push(sp);

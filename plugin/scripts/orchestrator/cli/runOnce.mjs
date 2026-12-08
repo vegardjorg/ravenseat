@@ -7,11 +7,10 @@
 // Exit codes: 0 work left, 3 idle, 14 waiting on owner, 1 error.
 // =============================================================
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-import { a, CLI, die, FOLDER, HERE, MAIN_TREE, read, require, val } from './context.mjs';
+import { a, CLI, CONFIG, die, FOLDER, HERE, MAIN_TREE, read, require, val } from './context.mjs';
 import { logEvent } from './events.mjs';
 
 const SUP = require('./lib/supervisor.js');
@@ -45,17 +44,28 @@ export function cmdRunOnce() {
     die(`Use: ${CLI} run --once [--auto-merge] [--dry-run] [--no-launch] [--scratchpad <dir>] [--json]`, 1);
   }
   const autoMerge = a.includes('--auto-merge');
+  // Tracks started through tracks.launch run outside Claude Code's agent guards (agentGuard.js knows an agent by its
+  // agent_type), so nothing stops such a track from editing the main tree's control files. Until launched tracks carry
+  // an identity the CLI checks, an unattended tick never merges while tracks.launch is on: merge by hand after a look.
+  if (autoMerge && require('./lib/trackLauncher.js').isEnabled(CONFIG, 'track'))
+    die(
+      `STOP: ${CLI} run --once --auto-merge is refused while tracks.launch is on: launched tracks run without the agent ` +
+        `guards. Run ${CLI} run --once without --auto-merge, and ${CLI} merge <id> by hand after a look.`,
+      1,
+    );
   const dryRun = a.includes('--dry-run');
   const noLaunch = a.includes('--no-launch');
   const asJson = a.includes('--json');
-  const scratch = val('--scratchpad') ?? process.env.QUEUE_SCRATCHPAD ?? path.join(os.tmpdir(), 'ravenseat-run-once');
+  // The default scratch lives in the queue's own data folder, never a fixed shared folder under the system temp.
+  const scratch = val('--scratchpad') ?? process.env.QUEUE_SCRATCHPAD ?? path.join(FOLDER, 'run-once');
   fs.mkdirSync(scratch, { recursive: true });
 
   const lock = SUP.acquireTickLock(FOLDER);
   if (!lock.ok) {
     if (asJson) console.log(JSON.stringify({ schema: 'ravenseat.runOnce.v1', ok: false, error: lock.reason, exit_code: SUP.EXIT_ERROR }));
     else console.error(`STOP: ${lock.reason}`);
-    process.exit(SUP.EXIT_ERROR);
+    process.exitCode = SUP.EXIT_ERROR;
+    return;
   }
 
   const summary = {
@@ -64,6 +74,7 @@ export function cmdRunOnce() {
     merged: [],
     filled: 0,
     errors: [],
+    controlChanged: [],
     waiting_on_owner: [],
     exit_code: SUP.EXIT_WORK_LEFT,
   };
@@ -80,8 +91,12 @@ export function cmdRunOnce() {
     let readyReceive = [];
     if (deliv.code === 0) {
       try {
+        // `deliveries --json` prints a list of deliveries; only tasks still running are received (review ones were).
         const parsed = JSON.parse(deliv.out);
-        readyReceive = (Array.isArray(parsed?.ready) ? parsed.ready : []).map((x) => x.id).filter(Boolean);
+        readyReceive = (Array.isArray(parsed) ? parsed : [])
+          .filter((x) => x && x.taskStatus === 'running')
+          .map((x) => x.id)
+          .filter(Boolean);
       } catch {
         readyReceive = [];
       }
@@ -92,12 +107,16 @@ export function cmdRunOnce() {
         continue;
       }
       const r = runStep(['receive', id, '--scratchpad', scratch], TIMEOUT_RECEIVE_MS);
+      // A control file changed outside git while the track ran (lib/controlFiles.js): an unattended tick merges and
+      // starts nothing more; the owner looks first.
+      if (/CONTROL FILES CHANGED/.test(`${r.out} ${r.err}`)) summary.controlChanged.push(id);
       if (r.code === 0) summary.received.push({ id, ok: true });
       else summary.errors.push(`receive ${id} exited ${r.code}`);
     }
 
     // 3. Optional --auto-merge (strict night-run rules: never --force, --allow-partial or --by owner)
-    if (autoMerge) {
+    const stopForOwner = summary.controlChanged.length > 0;
+    if (autoMerge && !stopForOwner) {
       const candidates = SUP.findReadyToMerge(read());
       for (const id of candidates) {
         if (dryRun) {
@@ -111,7 +130,7 @@ export function cmdRunOnce() {
     }
 
     // 4. Fill (invokes tracks.launch when configured unless --no-launch)
-    if (!dryRun) {
+    if (!dryRun && !stopForOwner) {
       const fillArgs = ['fill', '--scratchpad', scratch, ...(noLaunch ? ['--no-launch'] : [])];
       const f = runStep(fillArgs, TIMEOUT_FILL_MS);
       const m = /FILLED (\d+) track/.exec(f.out);
@@ -122,7 +141,9 @@ export function cmdRunOnce() {
     const finalQueue = read();
     summary.waiting_on_owner = SUP.findOwnerWaiting(finalQueue);
     const advanced = summary.received.length + summary.merged.length + summary.filled;
-    summary.exit_code = SUP.decideTickExit({ queue: finalQueue, advanced, errors: summary.errors.length });
+    summary.exit_code = stopForOwner
+      ? SUP.EXIT_WAITING_OWNER
+      : SUP.decideTickExit({ queue: finalQueue, advanced, errors: summary.errors.length });
     logEvent(
       SUP.runTickRow({
         received: summary.received.length,
@@ -141,8 +162,11 @@ export function cmdRunOnce() {
           `waiting_on_owner ${summary.waiting_on_owner.length}, exit ${summary.exit_code}.`,
       );
       for (const e of summary.errors) console.error(`  error: ${e}`);
+      if (stopForOwner)
+        console.log(`  CONTROL FILES CHANGED in ${summary.controlChanged.join(', ')}: no merge and no fill this tick; look first.`);
     }
-    process.exit(summary.exit_code);
+    // exitCode, not process.exit: the finally below must run, or the tick lock stays behind.
+    process.exitCode = summary.exit_code;
   } finally {
     lock.release();
   }

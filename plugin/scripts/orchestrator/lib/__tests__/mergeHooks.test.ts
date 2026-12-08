@@ -144,7 +144,8 @@ describe('mergeHooks real execution red-team cases (pass, hold, fail, timeout, m
       withoutFill: true,
       mergeHooks: { preGate: true, postGate: true },
     });
-    expect(plan.step).toEqual(['merge', 'pre-gate', 'gates', 'post-gate', 'done']);
+    // SEAM fix: preGate runs on the track tip before the merge commit, so a hold leaves the base untouched.
+    expect(plan.step).toEqual(['pre-gate', 'merge', 'gates', 'post-gate', 'done']);
     const ran: string[] = [];
     const res = ML.executeMerge({
       plan,
@@ -160,6 +161,6 @@ describe('mergeHooks real execution red-team cases (pass, hold, fail, timeout, m
     expect(res.ok).toBe(false);
     expect(res.hold).toBe(true);
     expect(res.stop.step).toBe('pre-gate');
-    expect(ran).toEqual(['merge', 'pre-gate']);
+    expect(ran).toEqual(['pre-gate']);
   });
 });

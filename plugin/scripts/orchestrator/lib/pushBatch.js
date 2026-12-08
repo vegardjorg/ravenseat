@@ -236,11 +236,25 @@ function nextStep({ verdict, batch, setup, health = 'unknown', fullGate = 'off',
  * commit outside the queue stops nothing: nothing is pushed before the owner's word, and it is usually the owner's commit.
  * In mode "threshold" the orchestrator pushes by itself, so it must not take such a commit along unasked.
  */
-function blockedTexts({ external = 0, behind = 0, from = 'the remote', to = 'the base', mode = 'threshold' }) {
+function blockedTexts({ external = 0, behind = 0, from = 'the remote', to = 'the base', mode = 'threshold', mergeHolds = [] }) {
   return [
     ...(external && mode !== 'owner' ? [`${external} external commit(s): ask the owner first`] : []),
     ...(behind ? [`${from} has ${behind} commit(s) not in ${to}`] : []),
+    // SEAM-4: a postGate hold is on the base branch already; nothing is pushed until the owner answers it.
+    ...(mergeHolds.length ? [`open merge hold(s) ${mergeHolds.join(', ')}: answer first (ravenseat decide)`] : []),
   ];
+}
+
+/** Open merge-hook holds in the queue (SEAM-4): unresolved `<id>.merge-hold-*` ids on unfinished tasks. Pure. */
+function openMergeHolds(queue) {
+  const resolved = new Set(queue?.resolved ?? []);
+  const out = [];
+  for (const o of queue?.tasks ?? []) {
+    if (['done', 'cancelled', 'external'].includes(o?.status)) continue;
+    for (const q of Array.isArray(o?.merge_waiting_on) ? o.merge_waiting_on : [])
+      if (typeof q === 'string' && q.startsWith(`${o.id}.merge-hold`) && !resolved.has(q)) out.push(q);
+  }
+  return out;
 }
 
 /** The verdict word as printed ("NOT YET" with a space). */
@@ -398,6 +412,7 @@ module.exports = {
   batchVerdict,
   nextStep,
   blockedTexts,
+  openMergeHolds,
   verdictWord,
   queueIdFromMerge,
   guardQuestion,

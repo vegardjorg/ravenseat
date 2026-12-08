@@ -254,10 +254,11 @@ const ROWS = Object.freeze([
     'blast radius. Receive prints them, and Decisions, decide and the PR body show them; a one-way door is marked. ' +
     'Never a stop. Off: the agents are told to leave the lines out, and nothing is shown.'),
   row('merge.hooks', 'push', 'object', 'Commands at named merge steps',
-    'Optional argv-only commands (string[]) run after the trial merge and before gates (preGate), after gates and ' +
-    'before done (postGate), and asynchronously after a detected push (postPush), with a per-hook timeoutSec (1 to 300, ' +
+    'Optional argv-only commands (string[]) run before the merge commit on the track tip (preGate: a hold or fail ' +
+    'leaves the base untouched), after gates and before done on the merge commit (postGate: a hold blocks push-check ' +
+    'until answered), and asynchronously after a detected push (postPush), with a per-hook timeoutSec (1 to 300, ' +
     'default 60). Receives allowlisted RAVENSEAT_* env vars and JSON on stdin; exit 0 passes, 2 holds with an owner ' +
-    'question for --resume, any other code fails.', { edit: 'file' }),
+    'question (answered once, the step passes on the next run), any other code fails.', { edit: 'file' }),
 ]);
 
 module.exports = { ROWS };

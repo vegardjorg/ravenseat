@@ -732,7 +732,7 @@ function inbox(
       }
     }
     if (!['done', 'cancelled', 'external'].includes(o.status)) {
-      for (const sp of [...(o.merge_waiting_on ?? []), ...(o.status !== 'waiting' ? (o.waiting_on ?? []) : [])]) {
+      for (const sp of o.merge_waiting_on ?? []) {
         if (resolved.has(sp) || isHidden(sp)) continue;
         if (!direct.has(sp)) direct.set(sp, new Set());
         direct.get(sp).add(o.id);

@@ -21,9 +21,9 @@
 const { cfg } = require('../../logic/base.js');
 const { effortFor } = require('../../logic/missionDescriptor.js');
 
-/** The agent for an effort: high on `track-d`, medium on `track` (the agent files set the thinking level). */
+/** The agent for an effort: high and max on `track-d`, the rest on `track` (the agent files set the thinking level). */
 function agentForEffort(effort) {
-  return effort === 'high' ? 'track-d' : 'track';
+  return effort === 'high' || effort === 'max' ? 'track-d' : 'track';
 }
 
 /** The agent type for a track by class: D and D+ on `track-d` (high), K and U on `track` (medium). */

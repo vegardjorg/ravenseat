@@ -459,7 +459,7 @@ function questionOverview(queue) {
       }
     }
     if (!['done', 'cancelled', 'external'].includes(o.status)) {
-      for (const sp of [...(o.merge_waiting_on ?? []), ...(o.status !== 'waiting' && o.status !== 'proposed' ? (o.waiting_on ?? []) : [])]) {
+      for (const sp of o.merge_waiting_on ?? []) {
         if (!waiting.has(sp)) waiting.set(sp, []);
         if (!waiting.get(sp).includes(o.id)) waiting.get(sp).push(o.id);
       }
@@ -637,7 +637,6 @@ function resolveWaits(queue) {
     if (o.status === 'waiting' || o.status === 'proposed') lists.push(...(Array.isArray(o.waiting_on) ? o.waiting_on : []));
     if (!['done', 'cancelled', 'external'].includes(o.status)) {
       lists.push(...(Array.isArray(o.merge_waiting_on) ? o.merge_waiting_on : []));
-      if (o.status !== 'waiting' && o.status !== 'proposed') lists.push(...(Array.isArray(o.waiting_on) ? o.waiting_on : []));
     }
     for (const sp of [...new Set(lists)]) {
       if (resolved.has(sp)) continue;

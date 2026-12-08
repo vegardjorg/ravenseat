@@ -127,9 +127,17 @@ function classifyExit({ code, timedOut = false, error = null }) {
   return { ok: false, outcome: 'fail', code: code ?? 1, reason: `hook exited ${code ?? 1}` };
 }
 
+/** The owner question a hook hold opens: one per task and hook step, so answering one never passes the other. */
+function holdQuestionId(taskId, step) {
+  return `${taskId}.merge-hold-${step === 'postGate' ? 'post' : 'pre'}`;
+}
+
 /** Extracts a clean, capped owner-question text from a hold hook's stdout. */
 function holdQuestionText(stdout, { step = 'preGate', taskId = null } = {}) {
   const cleaned = String(stdout ?? '')
+    // ANSI escapes and control characters never reach the owner question (shown in decide and on the board).
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
     .replace(/\r\n/g, '\n')
     .split('\n')
     .map((l) => l.trim())
@@ -237,6 +245,7 @@ function runPostPushAsync(payload, cfg, { root = process.cwd(), envFrom = proces
 module.exports = {
   HOOK_STEPS,
   STEP_TO_HOOK,
+  holdQuestionId,
   DEFAULT_TIMEOUT_SEC,
   MAX_TIMEOUT_SEC,
   MAX_HOLD_TEXT,

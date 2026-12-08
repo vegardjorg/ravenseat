@@ -32,10 +32,10 @@ afterAll(() => {
 });
 
 describe('merge_waiting_on pure rules (SEAM-2)', () => {
-  it('combines waiting_on and merge_waiting_on, deduplicates, and filters resolved ids', () => {
+  it('holds on merge_waiting_on only (owner decision 08.12: plain waiting_on keeps its start-only meaning)', () => {
     const task = { id: 'T1', waiting_on: ['Q1', 'Q2'], merge_waiting_on: ['Q2', 'Q3'] };
-    expect(C.mergeWaitingOn(task, [])).toEqual(['Q1', 'Q2', 'Q3']);
-    expect(C.mergeWaitingOn(task, ['Q2'])).toEqual(['Q1', 'Q3']);
+    expect(C.mergeWaitingOn(task, [])).toEqual(['Q2', 'Q3']);
+    expect(C.mergeWaitingOn(task, ['Q2'])).toEqual(['Q3']);
     expect(C.mergeWaitingOn(task, new Set(['Q1', 'Q2', 'Q3']))).toEqual([]);
     expect(C.mergeWaitingOn({ id: 'T2' }, [])).toEqual([]);
   });
@@ -86,7 +86,7 @@ describe('merge_waiting_on pure rules (SEAM-2)', () => {
 });
 
 describe('ravenseat merge honours merge_waiting_on and waiting_on end-to-end (SEAM-2)', () => {
-  it('stops merge while merge_waiting_on or waiting_on (after --force) is open, shows it in decide, and merges once resolved', () => {
+  it('stops merge while merge_waiting_on is open, shows it in decide, ignores plain waiting_on, and merges once resolved', () => {
     const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-merge-wait-')));
     temporary.push(folder);
     const repo = path.join(folder, 'repo');
@@ -174,22 +174,16 @@ describe('ravenseat merge honours merge_waiting_on and waiting_on end-to-end (SE
     const dec = JSON.parse(run(['decide', '--json']).out);
     expect(dec.items.map((x: { id: string }) => x.id)).toEqual(expect.arrayContaining(['Q-FORCE-MW1', 'Q-APPROVE-MW1']));
 
-    // 2. Merge stops cleanly while either question is open
+    // 2. Merge stops cleanly while the merge_waiting_on question is open; plain waiting_on is not named as a hold
     const held = run(['merge', 'MW1', '--without-fill']);
     expect(held.code).not.toBe(0);
     expect(`${held.out}\n${held.err}`).toContain('held from merging');
-    expect(`${held.out}\n${held.err}`).toContain('Q-FORCE-MW1');
     expect(`${held.out}\n${held.err}`).toContain('Q-APPROVE-MW1');
+    expect(`${held.out}\n${held.err}`).not.toContain('Q-FORCE-MW1');
     expect(fs.existsSync(path.join(repo, 'sensitive.txt'))).toBe(false);
 
-    // 3. Resolve Q-APPROVE-MW1 only -> Q-FORCE-MW1 (waiting_on) still holds merge
+    // 3. Resolve Q-APPROVE-MW1 -> merge succeeds, though Q-FORCE-MW1 (plain waiting_on) is still open
     expect(run(['resolve', 'Q-APPROVE-MW1', '--answer', 'Approved', '--by', 'owner']).code).toBe(0);
-    const stillHeld = run(['merge', 'MW1', '--without-fill']);
-    expect(stillHeld.code).not.toBe(0);
-    expect(`${stillHeld.out}\n${stillHeld.err}`).toContain('Q-FORCE-MW1');
-
-    // 4. Resolve Q-FORCE-MW1 -> merge succeeds!
-    expect(run(['resolve', 'Q-FORCE-MW1', '--answer', 'Yes', '--by', 'owner']).code).toBe(0);
     const merged = run(['merge', 'MW1', '--without-fill']);
     expect(merged.code, `${merged.out}\n${merged.err}`).toBe(0);
     expect(fs.existsSync(path.join(repo, 'sensitive.txt'))).toBe(true);

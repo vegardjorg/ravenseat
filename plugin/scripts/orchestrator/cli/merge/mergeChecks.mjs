@@ -251,9 +251,10 @@ export async function mergeChecks() {
   // does not ask: the merge is in already.
   if (resume) {
     // SEAM-4: a merge paused by a merge-hold question cannot resume until that question is resolved.
-    const holdId = `${id}.merge-hold`;
-    const openWaits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, read().resolved);
-    if (openWaits.includes(holdId))
+    const holdId = require('./lib/logic/conflicts.js')
+      .mergeWaitingOn(o, read().resolved)
+      .find((q) => q.startsWith(`${id}.merge-hold`));
+    if (holdId)
       die(
         `STOP: ${id} is still held by owner question ${holdId}. ` +
           `Resolve first: ${CLI} resolve ${holdId} --answer "<answer>", then ${CLI} merge ${id} --resume.`,
@@ -263,7 +264,7 @@ export async function mergeChecks() {
     // The owner rows the task relies on, against the owner log (owner decision B2): a row written into queue.json some
     // other way stops here, before any step.
     stopOnOwnerRows(id, `${CLI} merge ${id} again`);
-    // SEAM-2: hold the merge on any unresolved waiting_on (also after start --force) or merge_waiting_on question.
+    // SEAM-2: hold the merge on an unresolved merge_waiting_on question (plain waiting_on holds starts only).
     const openWaits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, read().resolved);
     if (openWaits.length)
       die(

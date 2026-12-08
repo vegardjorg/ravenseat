@@ -133,10 +133,12 @@ function mergePlan({
   }
   const hasPreGate = Boolean(mergeHooks?.preGate);
   const hasPostGate = Boolean(mergeHooks?.postGate);
+  // preGate runs before the merge commit (on the track tip), so a hold or a fail leaves the base branch untouched;
+  // postGate runs after the gates, on the merge commit.
   const step = [
+    ...(hasPreGate ? ['pre-gate'] : []),
     'merge',
     ...(migrPush ? ['migr-push'] : []),
-    ...(hasPreGate ? ['pre-gate'] : []),
     'gates',
     ...(baseGate ? ['base-gate'] : []),
     ...(hasPostGate ? ['post-gate'] : []),
