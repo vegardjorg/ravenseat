@@ -1,0 +1,30 @@
+{
+  "about": "Allowlist for __tests__/waitBounds.test.ts (LH-T5): every place that waits without a bound, runs a child without a timeout, or writes a lock holder without stale fields. One entry per hit: rule (loop|spawn|acquire|holder), file (relative to plugin/scripts/orchestrator), match (a piece of the hit's line), count (hits it covers, default 1), reason, and task (the task that removes it). The test fails on a hit without an entry and on an entry that no longer matches (take it out when the code is fixed). Source: plans/lock-hang-audit-2026-12-07.md.",
+  "entries": [
+    { "rule": "acquire", "file": "gates.mjs", "match": "const got = await GQ.acquireWait({", "count": 2, "reason": "LH-1/LH-2/LH-3: the gate slot and the evidence lock are waited for with no cap (the evidence lock is taken over only after 3 h).", "task": "LH-T2" },
+    { "rule": "acquire", "file": "cli/heavy.mjs", "match": "GQ.acquireWait({", "reason": "LH-3: `ravenseat heavy` waits for a gate-queue slot with no cap; GQ-1's waiter cap gives acquireWait a bound.", "task": "GQ-1" },
+    { "rule": "holder", "file": "lib/gateQueue.js", "match": "HOLDER_FILE", "reason": "LH-2: the slot holder gets its beat fields only through `who` (beatFields); the evidence slot has none, so it is judged by the 3 h age alone.", "task": "LH-T2" },
+    { "rule": "holder", "file": "lib/queueLock.js", "match": "JSON.stringify(me)", "reason": "LH-6: the queue-lock token has `started` but no beat or cap; a live (reused) pid on the same host is never taken over.", "task": "LH-T1" },
+    { "rule": "holder", "file": "lib/waitRunner.js", "match": "fs.writeFileSync(pidFile", "reason": "LH-4: the wait-mode run's pid file holds only the pid; runState trusts a live (reused) pid with no age check against the run's startedAt + hardSec.", "task": "LH-T1" },
+    { "rule": "spawn", "file": "cli/machine.mjs", "match": "'gates.mjs'", "reason": "LH-16: `machine --measure` runs gates with no timeout and no budget.", "task": "LH-T3" },
+    { "rule": "spawn", "file": "cli/merge/mergeSteps.mjs", "match": "spawnSync(cmd, args", "reason": "LH-7: merge steps (incl. the migration push through a shell) run with no timeout while the merge lock is held.", "task": "LH-T3" },
+    { "rule": "spawn", "file": "cli/merge/evidence.mjs", "match": "const r = spawnSync(", "reason": "LH-7: receive's child queue.mjs (resume after a red gate) has no timeout.", "task": "LH-T3" },
+    { "rule": "spawn", "file": "cli/cloud.mjs", "match": "spawnSync(process.execPath", "reason": "Child node script for the cloud flow, no timeout.", "task": "LH-T6" },
+    { "rule": "spawn", "file": "cli/decide.mjs", "match": "execFileSync(process.execPath", "reason": "Child queue.mjs per decision, no timeout.", "task": "LH-T6" },
+    { "rule": "spawn", "file": "cli/inspection.mjs", "match": "spawnSync(process.execPath, [QUEUE_PATH, 'cancel'", "reason": "Child queue.mjs cancel, no timeout.", "task": "LH-T6" },
+    { "rule": "spawn", "file": "cli/issues.mjs", "match": "spawnSync(process.execPath", "reason": "Child queue.mjs add, no timeout.", "task": "LH-T6" },
+    { "rule": "spawn", "file": "cli/kickstart.mjs", "match": "'project', 'cicd'", "reason": "Child queue.mjs project, no timeout.", "task": "LH-T6" },
+    { "rule": "spawn", "file": "cli/kickstart.mjs", "match": "'add', '--file', taskFile", "reason": "Child queue.mjs add, no timeout.", "task": "LH-T6" },
+    { "rule": "spawn", "file": "cli/planCheck.mjs", "match": "'make-index.mjs'", "reason": "Child make-index --check, no timeout.", "task": "LH-T6" },
+    { "rule": "spawn", "file": "cli/planCheck.mjs", "match": "spawnSync(process.execPath, args, {", "reason": "Child node call, no timeout.", "task": "LH-T6" },
+    { "rule": "spawn", "file": "cli/reviewItem.mjs", "match": "spawnSync(process.execPath", "reason": "Child queue.mjs add, no timeout.", "task": "LH-T6" },
+    { "rule": "spawn", "file": "cli/run.mjs", "match": "return execFileSync(process.execPath", "reason": "Child orchestrator script, no timeout.", "task": "LH-T6" },
+    { "rule": "spawn", "file": "cli/run.mjs", "match": "const out = execFileSync(process.execPath", "reason": "Child orchestrator script, no timeout.", "task": "LH-T6" },
+    { "rule": "spawn", "file": "cli/tracks.mjs", "match": "execFileSync(", "reason": "Child log-time.mjs, no timeout.", "task": "LH-T6" },
+    { "rule": "spawn", "file": "cloud-go.mjs", "match": "const listed = spawnSync(", "reason": "Child queue.mjs cloud-bundles, no timeout.", "task": "LH-T6" },
+    { "rule": "spawn", "file": "cloud-go.mjs", "match": "'cloud', 'send'", "reason": "Child queue.mjs cloud send (stdio inherit), no timeout.", "task": "LH-T6" },
+    { "rule": "spawn", "file": "cloud-go.mjs", "match": "'cloud-start.mjs'", "reason": "Child cloud-start (stdio inherit), no timeout.", "task": "LH-T6" },
+    { "rule": "spawn", "file": "cloud-start.mjs", "match": "execFileSync(process.execPath, [QUEUE", "reason": "Child queue.mjs, no timeout.", "task": "LH-T6" },
+    { "rule": "spawn", "file": "ravenseat.mjs", "match": "spawnSync(process.execPath, [file, ...args]", "reason": "The dispatcher runs the chosen command (some, like `ravenseat wait`, run for hours by design); LH-T6 decides between the command's own budget and an exemption with this reason.", "task": "LH-T6" }
+  ]
+}
