@@ -205,6 +205,14 @@ const RESOLVE_EXT = ['', '.ts', '.tsx', '.mjs', '.js', '.cjs', '.json', ...['ts'
 const GENERIC_DIRS = new Set(['plugin', 'bench', 'scripts', 'orchestrator', '__tests__', '.', '..', '']);
 /** A test or helper that lists files, or loads a computed path. */
 const LISTS_FILES = /\breaddirSync\s*\(|\breaddir\s*\(|\bglobSync\s*\(|\bopendirSync\s*\(|\bls-files\b/;
+// `git ls-files --others` lists the untracked files of a worktree (a dirty check) and `--error-unmatch` asks about one
+// named file: neither lists the repo's own files (TSTL-1: gates.mjs's dirty check made every added data file reach 445
+// tests). Nor is the word in a list of git verbs (new Set(['show', 'ls-files', 'grep'])), followed by another verb.
+const LS_FILES_OTHERS =
+  /ls-files['"`]?\s*,\s*['"`]--(?:others|error-unmatch)\b|ls-files\s+--(?:others|error-unmatch)\b|ls-files['"`]\s*,\s*['"`][a-z][\w-]*['"`]|ls-files\s+ls-\w+/g;
+/** The text without line comments and the ls-files uses above: what is left can list the repo. */
+const listingText = (text) => text.replace(/(^|[^:'"`\\])\/\/[^\n]*/g, '$1').replace(LS_FILES_OTHERS, '');
+const listsFiles = (text) => LISTS_FILES.test(listingText(text));
 /** A source file that starts processes, or reads files (then a name in it can be what it runs or reads). */
 // `exec(` alone is mostly RegExp.prototype.exec: it counts only as child_process's exec (not after a dot, module imported).
 const RUNS_CALL = /\b(spawnSync|spawn|execFileSync|execFile|execSync|fork)\s*\(/;
@@ -426,6 +434,150 @@ export function listsOwnFolder(text) {
     else up = null;
   }
   return found ? { up } : null;
+}
+
+// ---- Test folder listings: the repo, or a temp folder the test made? (TSTL-1) ---------------------------------
+//
+// A test that lists a folder was picked for every change, even when every folder it lists is a temp folder it made
+// (67 of 101 picks for one 3-file change). Each listing call is now judged by the folder it lists, its "base": the
+// argument itself, or the first argument of a path.join / path.resolve around it.
+//   repo     __dirname, import.meta, process.cwd() or HERE in the argument; a relative string literal (vitest runs from
+//            the repo root); a name defined from any of those; a name the file does not define in upper case (ROOT,
+//            PLUGIN, imported): the test can list the repo
+//   temp     a lower-case name defined from mkdtemp / tmpdir, or a field of a lower-case object (p.folder, p.repo of a
+//            fixture project): a folder the test made
+//   unknown  anything else (a function parameter such as walk(dir)): it could be either
+// A test is a folder reader when one call lists the repo, when one is unknown and the file has no marker, or when it
+// runs `git ls-files` without the marker. The marker, one line in the file:
+//   // test-pick: lists temp only (<reason>)
+// turns unknown calls and `git ls-files` into temp. It never hides a repo call (fail closed): a marked file with one is
+// still a reader, and the pick says so (markedButRepo).
+export const TEMP_ONLY_MARKER = /\/\/\s*test-pick:\s*lists temp only\b/;
+const LIST_CALL_RE = /\b(readdirSync|readdir|globSync|opendirSync)\s*\(([^;\n]*)/g;
+const TEMP_MAKER = /\bmkdtemp(Sync)?\s*\(|\btmpdir\s*\(|\btmpDir\s*\(|\bmakeTemp\w*\s*\(|\btempDir\s*\(/;
+
+/** The text of a call's argument list, from just after "(" to its closing ")" (or the line's end). */
+function callArgs(rest) {
+  let depth = 1;
+  let k = 0;
+  for (; k < rest.length && depth > 0; k++) depth += rest[k] === '(' ? 1 : rest[k] === ')' ? -1 : 0;
+  return depth === 0 ? rest.slice(0, k - 1) : rest;
+}
+
+/** The first top-level argument of an argument list. */
+function firstArg(args) {
+  let depth = 0;
+  for (let k = 0; k < args.length; k++) {
+    const ch = args[k];
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') depth--;
+    else if (ch === ',' && depth === 0) return args.slice(0, k).trim();
+  }
+  return args.trim();
+}
+
+/**
+ * Classify the folder one listing argument names: 'repo', 'temp' or 'unknown'. defs: name -> its defining expression
+ * (const/let/var and plain assignments in the file); seen guards against a loop.
+ */
+function baseKind(expr, defs, seen = new Set()) {
+  let e = expr.trim();
+  if (LOCATES_ITSELF.test(e)) return 'repo';
+  // path.join(...) / path.resolve(...) / join(...) / resolve(...): the first argument is the base folder
+  for (let m; (m = /^(?:path\.)?(?:join|resolve|normalize)\s*\(([\s\S]*)$/.exec(e)); ) e = firstArg(callArgs(m[1]));
+  if (/^['"`]/.test(e)) {
+    const lit = e.slice(1).split(/['"`$]/)[0];
+    return path.isAbsolute(lit) || /^[A-Za-z]:[\\/]/.test(lit) ? 'unknown' : 'repo';
+  }
+  if (TEMP_MAKER.test(e)) return 'temp';
+  const m = /^([A-Za-z_$][\w$]*)(\s*\.\s*[A-Za-z_$][\w$]*)?/.exec(e);
+  if (!m) return 'unknown';
+  const [, name, field] = m;
+  if (seen.has(name)) return 'unknown';
+  seen.add(name);
+  if (defs.has(name)) {
+    const kinds = defs.get(name).map((d) => (TEMP_MAKER.test(d) ? 'temp' : baseKind(d, defs, seen)));
+    const kind = kinds.includes('repo') ? 'repo' : kinds.includes('unknown') ? 'unknown' : 'temp';
+    // a field of a defined object: the object's own kind, but an object built from a call (project(), setup()) is a
+    // fixture: temp
+    if (field && kind === 'unknown' && defs.get(name).every((d) => /^[\w$.]+\s*\(/.test(d.trim()) && !LOCATES_ITSELF.test(d))) return 'temp';
+    return kind;
+  }
+  if (/^[A-Z][A-Z0-9_]*$/.test(name)) return 'repo'; // ROOT, PLUGIN, DIR from an import: the repo
+  if (field && /^[a-z]/.test(name)) return 'temp'; // p.folder of a fixture object handed in (a beforeEach variable)
+  return 'unknown';
+}
+
+/**
+ * How a test file lists folders: { repo: [args], unknown: [args], temp: n, lsFiles, marked }. Pure text analysis,
+ * no file access.
+ */
+export function testListings(text) {
+  const defs = new Map();
+  for (const m of text.matchAll(/(?:\b(?:const|let|var)\s+|(?:^|[;{}\s])(?=[A-Za-z_$][\w$]*\s*=[^=>]))([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)/gm)) {
+    if (!defs.has(m[1])) defs.set(m[1], []);
+    defs.get(m[1]).push(m[2]);
+  }
+  const out = { repo: [], unknown: [], temp: 0, lsFiles: /\bls-files\b/.test(listingText(text)), marked: TEMP_ONLY_MARKER.test(text) };
+  for (const m of text.matchAll(LIST_CALL_RE)) {
+    const arg = firstArg(callArgs(m[2]));
+    const kind = baseKind(arg, defs);
+    if (kind === 'temp') out.temp++;
+    else out[kind].push(arg.slice(0, 60));
+  }
+  return out;
+}
+
+/** Folders a product source lists at run time: the user's project and queue data, never this repo's own files. */
+const RUNTIME_ROOTS = new Set(['GIT_ROOT', 'MAIN_TREE', 'PROJECT', 'FOLDER', 'QUEUE_FOLDER', 'SOURCE_ROOT', 'DATA']);
+
+/**
+ * Does a product source list only run-time folders (TSTL-1)? True when every listing call's base folder is one of
+ * RUNTIME_ROOTS, or a lower-case name or field (a parameter, a folder it was handed), and none uses __dirname,
+ * import.meta, process.cwd(), HERE or a relative literal, and it runs no `git ls-files` (other than --others). Such a
+ * source depends on no file of the repo through its listings (only on folders it names, see the caller).
+ */
+export function listsOnlyRuntime(text) {
+  if (/\bls-files\b/.test(listingText(text))) return false;
+  for (const m of text.matchAll(LIST_CALL_RE)) {
+    let e = firstArg(callArgs(m[2]));
+    // path.join(PLUGIN_ROOT, 'docs'): a named subfolder; the caller follows it through the folder names (named)
+    const join = /^(?:path\.)?(?:join|resolve)\s*\(([\s\S]*)$/.exec(e);
+    if (join && /,\s*['"`](?!\.\.?['"`])[\w.-]+['"`]/.test(callArgs(join[1]))) continue;
+    if (LOCATES_ITSELF.test(e)) return false;
+    for (let j; (j = /^(?:path\.)?(?:join|resolve|normalize)\s*\(([\s\S]*)$/.exec(e)); ) e = firstArg(callArgs(j[1]));
+    const id = /^([A-Za-z_$][\w$]*)/.exec(e)?.[1];
+    if (!id || !(RUNTIME_ROOTS.has(id) || /^[a-z_$]/.test(id))) return false;
+  }
+  return true;
+}
+
+/**
+ * Does every listing call in a source keep only code files (TSTL-1)? True when each readdirSync/readdir/globSync/
+ * opendirSync call is followed, within its chain, by .filter(...) with x.endsWith('.mjs'|'.js'|'.cjs'|'.ts') and no
+ * other kind of file (queue.mjs and ravenseat.mjs list their own folder for the script names). An added or removed
+ * data file (json, md) then changes nothing such a source sees.
+ */
+export function listsOnlyCode(text) {
+  let any = false;
+  for (const m of text.matchAll(/\b(readdirSync|readdir|globSync|opendirSync)\s*\(/g)) {
+    any = true;
+    const after = text.slice(m.index + m[0].length);
+    const close = callArgs(after).length + 1;
+    const chain = after.slice(close, close + 240);
+    // .filter((f) => f.endsWith('.mjs')) on the result, or `for (const f of readdirSync(...)) if (f.endsWith('.mjs'))`
+    const f = /^\s*\.\s*filter\s*\(([^\n]*(?:\n[^\n]*){0,2})/.exec(chain) ?? /^\)*\s*\n?\s*if\s*\(([^\n]*)/.exec(chain);
+    if (!f) return false;
+    const exts = [...f[1].matchAll(/endsWith\(\s*['"`](\.[\w]+)['"`]\s*\)/g)].map((x) => x[1]);
+    if (!exts.length || !exts.every((x) => /^\.(mjs|cjs|js|ts|tsx|mts)$/.test(x))) return false;
+  }
+  return any && !/\bls-files\b/.test(listingText(text));
+}
+
+/** Is a test file a reader of the repo's folders (picked for every change)? See testListings. */
+export function listsRepoFolders(text) {
+  const l = testListings(text);
+  return l.repo.length > 0 || (!l.marked && (l.unknown.length > 0 || l.lsFiles));
 }
 
 // ---- Doc reads: does a test read THE REPO'S copy of a doc? ----------------------------------------------------
@@ -1342,7 +1494,10 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
   };
   const computedIn = new Map(); // source file -> the loader word with a computed argument
   const treeReaderTests = new Set();
+  const markedButRepo = []; // TSTL-1: marked temp-only but one listing reaches the repo (still a reader, said in the pick)
   const treeReaderSources = new Set();
+  const runtimeOnlySources = new Set(); // TSTL-1: sources that list only run-time folders (listsOnlyRuntime)
+  const codeOnlySources = new Set(); // TSTL-1: sources whose listings keep only code files (listsOnlyCode)
   const sourceStrings = new Map(); // folder-reading source -> its string literals
   const ownFolderReaders = new Map(); // source -> folder levels it lists (null: unknown), for listings from its own location
 
@@ -1447,14 +1602,20 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
       if (inTests) {
         // tests and helpers: the whole text counts (a comment or a computed string may still name what it runs)
         mentionEdges(p, [text], strings);
-        if ((LISTS_FILES.test(text) || computed.length) && LOCATES_ITSELF.test(text)) treeReaderTests.add(p);
-        else if (computed.length) treeReaderTests.add(p);
+        // TSTL-1: a listing counts only when it can list the repo (listsRepoFolders), not a temp folder the test made
+        if (computed.length) treeReaderTests.add(p);
+        else if (listsFiles(text) && LOCATES_ITSELF.test(text) && listsRepoFolders(text)) {
+          treeReaderTests.add(p);
+          if (TEMP_ONLY_MARKER.test(text)) markedButRepo.push(p); // fail closed: the marker never hides a repo listing
+        }
       } else {
         // the dispatch's own edges are the command map, not a dependency of queue.mjs on every cli module
         mentionEdges(p, strings, strings, true, { runs: runsProcesses(text), reads: READS.test(text) }, text);
         if (computed.length) computedIn.set(p, computed[0]);
-        if (LISTS_FILES.test(text) && LOCATES_ITSELF.test(text)) {
+        if (listsFiles(text) && LOCATES_ITSELF.test(text)) {
           treeReaderSources.add(p);
+          if (listsOnlyRuntime(text)) runtimeOnlySources.add(p);
+          if (listsOnlyCode(text)) codeOnlySources.add(p);
           sourceStrings.set(p, strings);
           const own = listsOwnFolder(text);
           if (own) ownFolderReaders.set(p, own.up);
@@ -1511,6 +1672,8 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
       // from its own location (readdirSync(HERE)); a listing of a folder it was handed (a parameter, a runtime folder)
       // is about data, not about the repo's code.
       if (isCode(c.path) && !ownFolderReaders.has(s)) continue;
+      // TSTL-1: a source whose every listing keeps only code files never sees a data file come or go.
+      if (!isCode(c.path) && codeOnlySources.has(s)) continue;
       const d = dirOf(c.path);
       const up = ownFolderReaders.get(s);
       if (isCode(c.path) && up) {
@@ -1522,7 +1685,9 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
         .split('/')
         .filter((x) => !GENERIC_DIRS.has(x))
         .some((x) => strings.some((t) => t === x || t.split(/[/\\]/).includes(x)));
-      if (d === own || d === dirOf(own) || named) addDep(s, c.path);
+      // TSTL-1: a source that lists only run-time folders (the user's project, a folder it was handed) reaches a
+      // repo file only through a folder it names, not through its own or its parent folder.
+      if (named || (!runtimeOnlySources.has(s) && (d === own || d === dirOf(own)))) addDep(s, c.path);
     }
   }
 
@@ -1651,7 +1816,9 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
     }
   }
   const r = result([...why.keys()], tests, why, onlyDocs ? 'docs only: no code affected, running the tests that read these files' : null, maxShare);
-  r.hubs = [...stoppedAt].sort();  return r;
+  r.hubs = [...stoppedAt].sort();
+  r.markedButRepo = markedButRepo.sort();
+  return r;
 }
 
 /** Every file that depends (transitively) on h: one walk over the reverse edges. */
@@ -2002,6 +2169,7 @@ function main(argv) {
       return vitest(excludes(skip), row);
     }
   }
+  for (const f of pick.markedButRepo ?? []) console.log(`test:changed: ${f} is marked "lists temp only" but one listing reaches the repo: picked as a folder reader (TSTL-1)`);
   console.log(`test:changed: ${pick.tests.length} of ${pick.total} test files (${changed.length} changed files against ${ref}; ${pick.reason}; ${secs} s)`);
   const hubs = hubLine(pick.hubs);
   if (hubs) console.log(hubs);

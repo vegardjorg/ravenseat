@@ -19,6 +19,8 @@ import {
   hubLine,
   isDoc,
   lastFullGateSec,
+  listsOnlyCode,
+  listsOnlyRuntime,
   lex,
   NOT_RUN_EXIT,
   parseNameStatus,
@@ -31,6 +33,7 @@ import {
   skipsFull,
   SLOW_LIST,
   slowSkips,
+  testListings,
 } from '../test-changed.mjs';
 
 const O = 'plugin/scripts/orchestrator';
@@ -720,5 +723,59 @@ describe('TSP-4: the quick gate skips the slow end-to-end files', () => {
       expect(f.medianSec, f.file).toBeGreaterThanOrEqual(Math.max(5, list.thresholdSec));
     }
     expect(new Set(list.files.map((f) => f.file)).size).toBe(list.files.length);
+  });
+});
+
+describe('the pick: listings that cannot see the repo (TSTL-1)', () => {
+  it('testListings sorts each listing call by its base folder: the repo, a temp folder, or unknown', () => {
+    expect(testListings("fs.readdirSync(path.join(__dirname, '..'));")).toMatchObject({ repo: [expect.any(String)], unknown: [] });
+    expect(testListings("fs.readdirSync('lib');").repo).toHaveLength(1);
+    const temp = testListings("const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'x'));\nfs.readdirSync(dir);");
+    expect(temp).toMatchObject({ repo: [], unknown: [], temp: 1 });
+    expect(testListings("function walk(d) { return fs.readdirSync(d); }").unknown).toEqual(['d']);
+  });
+
+  it('a test that locates itself but lists only a temp folder it made is not picked for every change', () => {
+    const body = "const HERE = __dirname;\nconst dir = fs.mkdtempSync(path.join(os.tmpdir(), 't'));\nexpect(fs.readdirSync(dir)).toEqual([]);";
+    const files = repo({ [`${O}/__tests__/tmpList.test.ts`]: body });
+    expect(names(pick([`${O}/lib/other.js`], files))).not.toContain('tmpList.test.ts');
+  });
+
+  it('the "lists temp only" marker turns an unknown listing into temp, and never hides a repo listing', () => {
+    const marker = '// test-pick: lists temp only\n';
+    const walk = "const HERE = __dirname;\nfunction walk(d) { return fs.readdirSync(d); }\n";
+    const files = repo({
+      [`${O}/__tests__/walkTmp.test.ts`]: marker + walk,
+      [`${O}/__tests__/walkBare.test.ts`]: walk,
+      [`${O}/__tests__/walkRepo.test.ts`]: marker + walk + "fs.readdirSync(path.join(__dirname, '..'));",
+    });
+    const r = pick([`${O}/lib/other.js`], files);
+    expect(names(r)).not.toContain('walkTmp.test.ts');
+    expect(names(r)).toEqual(expect.arrayContaining(['walkBare.test.ts', 'walkRepo.test.ts']));
+    expect(r.markedButRepo).toEqual([`${O}/__tests__/walkRepo.test.ts`]);
+  });
+
+  it('a source whose listings keep only code files does not see an added data file; one without the filter does', () => {
+    const src = (filter) =>
+      `const fs = require('fs');\nconst path = require('path');\nmodule.exports = () => fs.readdirSync(path.join(__dirname, '..'))${filter};`;
+    const files = repo({
+      [`${O}/lib/codeLister.js`]: src(".filter((f) => f.endsWith('.mjs'))"),
+      [`${O}/lib/anyLister.js`]: src(''),
+      [`${O}/__tests__/codeLister.test.ts`]: "import list from '../lib/codeLister.js';",
+      [`${O}/__tests__/anyLister.test.ts`]: "import list from '../lib/anyLister.js';",
+      [`${O}/bounds.json`]: '{}',
+    });
+    const got = names(pick([{ path: `${O}/bounds.json`, status: 'A' }], files, { maxShare: 1 }));
+    expect(got).toContain('anyLister.test.ts');
+    expect(got).not.toContain('codeLister.test.ts');
+  });
+
+  it('listsOnlyCode and listsOnlyRuntime read the listing calls of a source', () => {
+    expect(listsOnlyCode("for (const f of fs.readdirSync(path.resolve(__dirname, '..')))\n  if (f.endsWith('.mjs')) add(f);")).toBe(true);
+    expect(listsOnlyCode("fs.readdirSync(HERE).filter((f) => f.endsWith('.json'));")).toBe(false);
+    expect(listsOnlyRuntime("const untracked = git('ls-files', '--others', '--exclude-standard');")).toBe(true);
+    expect(listsOnlyRuntime("items = fs.readdirSync(path.join(root, rel));\n// status, ls-files")).toBe(true);
+    expect(listsOnlyRuntime("fs.readdirSync(path.resolve(__dirname, '..'));")).toBe(false);
+    expect(listsOnlyRuntime("execFileSync('git', ['ls-files', '-z']);")).toBe(false);
   });
 });

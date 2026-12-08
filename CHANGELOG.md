@@ -3,6 +3,11 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
+## 0.23.3 (2026-12-08)
+
+### Changed
+- The quick-gate test pick counts a listing only when it can see the repo: a test that lists a temp folder it made, a source that lists only code files, a run-time folder or untracked files no longer pulls in most of the suite for an added data file (TSTL-1).
+
 ## 0.23.2 (2026-12-08)
 
 ### Changed
