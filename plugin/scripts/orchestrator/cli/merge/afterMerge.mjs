@@ -95,6 +95,33 @@ export function afterMerge({
     console.log(`Full log: ${logFile}`);
     process.exit(4);
   }
+  if (!res.ok && res.stop?.hold) {
+    const MH = require('./lib/mergeHooks.js');
+    const qId = `${id}.merge-hold`;
+    const qText = MH.holdQuestionText(res.stop.stdout ?? '', { step: res.stop.step, taskId: id });
+    mergeBlock(id, 'merge-hold', qText);
+    edit((q) => {
+      q.question = q.question ?? {};
+      q.question[qId] = {
+        type: 'question',
+        text: qText,
+        category: 'merge-hold',
+        context: `Merge hook ${res.stop.step} held ${id} (exit 2). Answer to continue with ${CLI} merge ${id} --resume.`,
+      };
+      q.resolved = (q.resolved ?? []).filter((x) => x !== qId);
+      const t = q.tasks.find((x) => x.id === id);
+      if (t) t.merge_waiting_on = [...new Set([...(t.merge_waiting_on ?? []), qId])];
+    });
+    console.log(`HOLD in the step ${res.stop.step}: ${qText}`);
+    console.log(`Owner question opened: ${qId} (visible in ${CLI} decide and on the board).`);
+    console.log(`Answer: ${CLI} resolve ${qId} --answer "<answer>"`);
+    const left = ML.remainingSteps(plan.step, mstate.steps_done);
+    if (left.length)
+      console.log(`RESUME: after resolving ${qId}, run ${CLI} merge ${id} --resume (${left.join(', ')}).`);
+    console.log(`Full log: ${logFile}`);
+    printBase();
+    process.exit(2);
+  }
   if (!res.ok) {
     // A stop in the merge or the gates step opens a blocker reason (ravenseat blockers); the next successful merge closes it.
     // Only a real conflict counts as one (files named by git, or a merge left in progress): an identity guard or a

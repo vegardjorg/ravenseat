@@ -249,6 +249,16 @@ export async function mergeChecks() {
   // What receive found (lib/gateEvidence.js mergeStop): a red quick gate is a fix round, never a merge. The merge's own
   // gates run after the merge, so without this stop the red code is on the base branch before anyone says no. A resume
   // does not ask: the merge is in already.
+  if (resume) {
+    // SEAM-4: a merge paused by a merge-hold question cannot resume until that question is resolved.
+    const holdId = `${id}.merge-hold`;
+    const openWaits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, read().resolved);
+    if (openWaits.includes(holdId))
+      die(
+        `STOP: ${id} is still held by owner question ${holdId}. ` +
+          `Resolve first: ${CLI} resolve ${holdId} --answer "<answer>", then ${CLI} merge ${id} --resume.`,
+      );
+  }
   if (!resume) {
     // The owner rows the task relies on, against the owner log (owner decision B2): a row written into queue.json some
     // other way stops here, before any step.

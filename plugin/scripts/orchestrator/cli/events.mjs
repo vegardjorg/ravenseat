@@ -169,6 +169,14 @@ export function detectPushes({ now = Date.now() } = {}) {
       });
     });
     logEvent(rows);
+    // SEAM-4: postPush runs asynchronously with a bounded timeout so detectPushes / fill never stall.
+    const MH = require('./lib/mergeHooks.js');
+    if (MH.hasHook(CONFIG, 'postPush')) {
+      for (const row of rows) {
+        const payload = MH.buildHookPayload({ step: 'postPush', baseBranch: BASE, from: row.from, tip: row.tip, root: MAIN_TREE });
+        MH.runPostPushAsync(payload, CONFIG, { root: MAIN_TREE });
+      }
+    }
     return rows.length;
   } catch {
     return 0; // error-ignored: measurement only

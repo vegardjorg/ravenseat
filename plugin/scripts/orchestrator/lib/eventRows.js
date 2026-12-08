@@ -52,6 +52,7 @@ const EVENT_SCHEMA_VERSION = 1;
 const EVENTS = new Set([
   'fixRound',
   'mergeConflict',
+  'mergeHook',
   'baseGate',
   'flakyGate',
   'ciWatch',

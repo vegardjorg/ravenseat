@@ -106,6 +106,7 @@ function mergePlan({
   migrations,
   baseGate = false,
   keepReview = false,
+  mergeHooks = {},
 }) {
   const m = migrSetup(migrations);
   const notes = [];
@@ -130,7 +131,17 @@ function mergePlan({
       notes.push('the branch has migrations, but the task has no migration block: they are NOT pushed. Check them, and push them yourself');
     migrPush = hasMigr && !!m.pushCommand && !withoutMigrPush && mayPush;
   }
-  const step = ['merge', ...(migrPush ? ['migr-push'] : []), 'gates', ...(baseGate ? ['base-gate'] : []), ...(keepReview ? [] : ['done'])];
+  const hasPreGate = Boolean(mergeHooks?.preGate);
+  const hasPostGate = Boolean(mergeHooks?.postGate);
+  const step = [
+    'merge',
+    ...(migrPush ? ['migr-push'] : []),
+    ...(hasPreGate ? ['pre-gate'] : []),
+    'gates',
+    ...(baseGate ? ['base-gate'] : []),
+    ...(hasPostGate ? ['post-gate'] : []),
+    ...(keepReview ? [] : ['done']),
+  ];
   if (keepReview) notes.push(`${o?.id ?? 'the task'} was delivered PARTIAL: merged, but it stays in review (no done step) until a finished delivery`);
   if (!withoutFill) step.push('fill');
   return { step, migrPush, migr, notes, keepReview };
@@ -185,6 +196,12 @@ function executeMerge({
     lines,
     stop: { step, message, excerpt: errorExcerpt(out) },
   });
+  const stopHold = (step, message, out = '', stdout = '') => ({
+    ok: false,
+    hold: true,
+    lines,
+    stop: { step, hold: true, message, stdout, excerpt: errorExcerpt(out) },
+  });
   if (currentBranch !== base)
     return stop(
       'merge',
@@ -230,6 +247,23 @@ function executeMerge({
         if (!after.ok || after.environment !== ms.environment)
           return stop(step, `The environment changed during the migration push: ${after.message}`);
       }
+    } else if (step === 'pre-gate' || step === 'post-gate') {
+      const r = run({ step });
+      if (r.code === 2)
+        return stopHold(
+          step,
+          `Hook ${step} requested a hold (exit 2). Answer the owner question and continue with --resume.`,
+          r.out,
+          r.stdout ?? r.out,
+        );
+      if (r.code !== 0)
+        return stop(
+          step,
+          `Hook ${step} failed (exit ${r.code}). The task stays in review until the cause is fixed and resumed.`,
+          r.out,
+        );
+      const summary = lastLine(r.out);
+      lines.push(`${step}: OK${summary ? ` (${summary})` : ''}`);
     } else if (step === 'gates') {
       const r = run({ step });
       if (r.code !== 0)

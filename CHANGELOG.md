@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Added
+- **Hardened commands at named merge steps (`merge.hooks.preGate`, `postGate`, `postPush`): argv-only (`string[]`, no `shell: true`), named env allowlist (`RAVENSEAT_TASK_ID`, `RAVENSEAT_BASE`, `RAVENSEAT_SHA`, `RAVENSEAT_MERGE_RANGE`, `RAVENSEAT_MERGE_STEP`), bounded `timeoutSec` (default 60 s), non-blocking async `postPush`, config-change auditing in `guardLog.js`, and exit `2` opening a visible owner question and `merge-hold` blocker for `ravenseat merge <id> --resume` (SEAM-4).**
 - **Versioned event row schema (`schema_v: 1`) across all time-log writers, documented in `plugin/docs/events.md` and verified against every real writer by `eventSchema.test.ts` (SEAM-3).**
 - **Tasks can hold a merge on named owner questions with `merge_waiting_on` (letting the track build, run gates and be reviewed before stopping `ravenseat merge`), and unresolved `waiting_on` questions also stop merge even after `start --force`; open holds appear in `ravenseat decide` and on the board under Decisions (SEAM-2).**
 - **Per-task `model` and `effort` fields plus `models.byClass` and `models.effortByClass` defaults: fill, start and resume print `model=` and `effort=` only when explicitly set (default tasks keep unchanged output), keep the Claude Agent alias filter on the in-chat line, and preserve arbitrary provider-neutral model names in `queue-fill.json` as `task_model` (SEAM-1).**

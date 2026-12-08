@@ -39,6 +39,7 @@ Consumers should ignore unknown event names and unknown fields so newer Ravensea
 | `baseGate` | `tip`, `ok`, `skipped`, `duration_s`, `made_red_by`, `fix_task?`, `note?` | A base-branch health verdict is recorded (`lib/eventRows.js baseGateRow`). |
 | `flakyGate` | `tip`, `commands`, `source`, `task?` | A red gate command passed on immediate rerun on the same commit (`lib/eventRows.js flakyGateRow`). |
 | `mergeConflict` | `task`, `files`, `branch`, `guard?` | `ravenseat merge` stopped in the merge step (`lib/eventRows.js mergeConflictRow`). |
+| `mergeHook` | `step`, `outcome`, `code`, `task?`, `tip?`, `note?` | A configured `merge.hooks` command completed (`lib/mergeHooks.js mergeHookRow`). |
 | `push` | `remote`, `branch`, `from`, `tip`, `tasks`, `task_count`, `commits`, `base_health`, `verdict`, `detected_at` | `detectPushes` observes a new push on `<remote>/<baseBranch>` (`lib/eventRows.js pushRow`). |
 | `ciWatch` | `sha`, `verdict`, `runs`, `red`, `task?`, `question?`, `failures?` | `push-check --watch-ci` records a CI verdict (`lib/eventRows.js ciWatchRow`). |
 
