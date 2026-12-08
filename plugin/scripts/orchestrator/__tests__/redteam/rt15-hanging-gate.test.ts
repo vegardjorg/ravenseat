@@ -22,6 +22,7 @@ import { describe, it, expect } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { cleanEnv } from '../helpers/runNode';
 import { expectUserThingsIntact, snapshot, userMess } from './lab';
 import { FIXTURE_CAP_MS, killTree, leftovers, ownTree, project, queueSpace, SCRIPTS, stillAlive, tmp } from './project';
 
@@ -81,7 +82,7 @@ describe('RT-15: a test that hangs never holds my merge forever', () => {
     expect(p.run('cloud', 'collect').out).toMatch(/Gates GREEN/);
     // MRG-R1: a branch that holds the base tip reuses receive's green run and never starts the gates. The base moves on
     // here, so the gates after the merge must run, and they hang.
-    const moved = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '--allow-empty', '-m', 'base moves on'], { cwd: p.repo, encoding: 'utf8' });
+    const moved = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '--allow-empty', '-m', 'base moves on'], { cwd: p.repo, encoding: 'utf8', env: cleanEnv({ GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined }) });
     expect(moved.status, moved.stderr).toBe(0);
     userMess(p.repo);
     const before = snapshot(p.repo, p.folder);
