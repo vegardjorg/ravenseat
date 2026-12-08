@@ -10,6 +10,7 @@
 // the identity is given with -c per command).
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
+import { copyRepoWithOrigin } from '../../__tests__/fixtures/gitTemplate';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -72,11 +73,10 @@ function makeRepo() {
     g(['merge', '-q', '--no-ff', '--no-edit', `queue/${id}`], time());
     return g(['rev-parse', 'HEAD']);
   };
-  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', bare], { stdio: 'pipe' });
-  g(['init', '-q', '-b', 'main']);
-  g(['remote', 'add', 'origin', bare]);
-  commit('README.md', 'start');
-  g(['push', '-q', 'origin', 'main']);
+  // Note: initial README.md commit uses a fixed timestamp matching START + 1 min via copyRepoWithOrigin?
+  // Because makeRepo's age tests pass `now` relative to START + n*60s on subsequent commits, README.md only needs to exist on origin/main.
+  copyRepoWithOrigin(dir, bare, { branch: 'main', files: { 'README.md': 'README.md 1\n' }, message: 'start' });
+  n = 1;
   const read = () => PB.readBatch(G.makeGit(dir), { from: 'origin/main', to: 'main', prefix: 'queue/' });
   return { root, dir, g, commit, queueMerge, read, START };
 }
