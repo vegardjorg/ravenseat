@@ -24,7 +24,6 @@
 // =============================================================
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -74,7 +73,7 @@ export function checkMergeHead() {
 }
 
 /** The Claude Code settings files that can hold disableAllHooks, most specific first. */
-export function settingsFiles({ root = MAIN_TREE, home = os.homedir(), platform = process.platform } = {}) {
+export function settingsFiles({ root = MAIN_TREE, claude = require('./lib/clients/claude/folder.js').claudeDir(), platform = process.platform } = {}) {
   const managed =
     platform === 'win32'
       ? path.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'ClaudeCode', 'managed-settings.json')
@@ -84,7 +83,7 @@ export function settingsFiles({ root = MAIN_TREE, home = os.homedir(), platform 
   return [
     path.join(root, '.claude', 'settings.local.json'),
     path.join(root, '.claude', 'settings.json'),
-    path.join(home, '.claude', 'settings.json'),
+    path.join(claude, 'settings.json'),
     managed,
   ];
 }

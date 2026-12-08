@@ -20,7 +20,6 @@
 'use strict';
 
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 
 const VAR = 'CLAUDE_CODE_EXPERIMENTAL_CODE_MODE';
@@ -56,9 +55,9 @@ function codeModeState({ env, userSettingsText }) {
   return { on: false, source: null };
 }
 
-/** The user settings file Claude Code reads: <CLAUDE_CONFIG_DIR or ~/.claude>/settings.json. */
+/** The user settings file Claude Code reads: <the Claude folder>/settings.json (lib/clients/claude/folder.js claudeDir). */
 function userSettingsFile(env = process.env) {
-  return path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json');
+  return path.join(require('./clients/claude/folder.js').claudeDir(env), 'settings.json');
 }
 
 /** codeModeState from the process environment and the user settings file (read only; a missing file is fine). */

@@ -3,11 +3,11 @@
 // (roadmap 0w W2a; the fact is transcriptPath.layout in ./facts.js).
 //
 // The layout (undocumented apart from the hook examples, confirmed 2026-11-16):
-//   <home>/.claude/projects/<slug>/<session id>.jsonl                       a main session
-//   <home>/.claude/projects/<slug>/<session id>/subagents/agent-<id>.jsonl  a subagent of that session
-// where slug is the main tree path with every character outside A-Z, a-z and 0-9 replaced by "-". QUEUE_TRANSCRIPTS
-// overrides the folder (tests). CLAUDE_CONFIG_DIR is not read here: the core never read it for transcripts, and
-// changing that is a decision of its own, not part of the move.
+//   <claude>/projects/<slug>/<session id>.jsonl                       a main session
+//   <claude>/projects/<slug>/<session id>/subagents/agent-<id>.jsonl  a subagent of that session
+// where <claude> is Claude Code's folder (./folder.js claudeDir: RAVENSEAT_CLAUDE_DIR, CLAUDE_CONFIG_DIR, ~/.claude;
+// GitHub issue #6) and slug is the main tree path with every character outside A-Z, a-z and 0-9 replaced by "-".
+// QUEUE_TRANSCRIPTS overrides the folder (tests).
 //
 // slug, transcriptsDir, agentFileName, agentOfFile, agentTranscriptPath, subagentsDirOf and sessionOfTranscript are pure; findAgentTranscript,
 // readAgentTranscript, listSubagents, listTranscripts, newestTranscript, readSlice and readTail read the disk and never throw (a read
@@ -24,6 +24,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { claudeDir } = require('./folder.js');
 
 /** The subagent file name: agent-<id>.jsonl (the id is everything between). */
 const AGENT_FILE = /^agent-(.+)\.jsonl$/;
@@ -36,12 +37,13 @@ function slug(mainTree) {
 
 /**
  * The transcripts folder of a main tree: QUEUE_TRANSCRIPTS when it is set (an empty value counts as set, as before),
- * else <home>/.claude/projects/<slug>.
+ * else <the Claude folder>/projects/<slug>, where the Claude folder is RAVENSEAT_CLAUDE_DIR, CLAUDE_CONFIG_DIR or
+ * <home>/.claude (./folder.js claudeDir; GitHub issue #6).
  * @param {string} mainTree
  * @param {{ env?: Record<string, string|undefined>, home?: string }} [o]
  */
 function transcriptsDir(mainTree, { env = process.env, home = os.homedir() } = {}) {
-  return env.QUEUE_TRANSCRIPTS ?? path.join(home, '.claude', 'projects', slug(mainTree));
+  return env.QUEUE_TRANSCRIPTS ?? path.join(claudeDir(env, home), 'projects', slug(mainTree));
 }
 
 /** The file name of an agent's transcript: agent-<id>.jsonl. */

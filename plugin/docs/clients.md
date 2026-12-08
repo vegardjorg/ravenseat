@@ -13,6 +13,23 @@ in `scripts/orchestrator/lib/clients/<client>/`, registered in `lib/clients/inde
 A task names its client with `"client"` (or `"runner"`, the same field); see
 [Tasks for another client](queue.md#tasks-for-another-client).
 
+## Claude Code: where Ravenseat finds Claude's folder
+
+Ravenseat reads Claude Code's folder for the transcripts (agent activity, the "reviews k/n" count on a card, the
+STARTED WITHOUT AGENT check in `ravenseat show`, costs), the user settings, the memory index, the plugin list and the
+setup fingerprint. It uses the first of these that is set (an empty value counts as unset):
+
+1. `RAVENSEAT_CLAUDE_DIR`: Ravenseat's own override (tests, a sandbox).
+2. `CLAUDE_CONFIG_DIR`: Claude Code's own setting. Set it where Ravenseat runs too (the terminal of the board and the
+   CLI), or Ravenseat looks in `~/.claude` while Claude Code writes elsewhere.
+3. `~/.claude`.
+
+The transcripts are in `<that folder>/projects/<slug of the main tree>`; `QUEUE_TRANSCRIPTS` points at another
+transcripts folder instead (it wins also when empty). The rule lives in one file, `lib/clients/claude/folder.js`
+(`claudeDir`; `lib/claudeFingerprint.js` re-exports it), and `lib/__tests__/claudeFolderGate.test.ts` fails when another
+source file joins the home folder and `.claude` itself. Before GitHub issue #6 the transcript readers looked only in
+`~/.claude/projects`, so with `CLAUDE_CONFIG_DIR` set they found no agents.
+
 ## Codex
 
 The adapter (`lib/clients/codex/`) is pure: it builds text and an argument list and never starts a process.
