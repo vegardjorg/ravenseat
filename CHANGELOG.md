@@ -30,6 +30,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The parallel-wave skill's absolute-paths line also says that new agents inherit a `cd` in the orchestrator session (FR-11).**
 
 ### Fixed
+- Gate waits can no longer hang the machine: a wait for a gate slot or the evidence lock counts against the run's budget and ends at gateQueue.maxWaitMin as NOT COMPLETED, a nested gate run never waits for its parent, a holder without progress is named STUCK, and a raised slot count reaches runs already waiting (GQ-1).
 - The evidence lock token resolves the nearest folder that exists, so a parent gate run that takes it before the store folder is made and its nested run agree (8.3 short temp paths on Windows CI, junctions).
 - **The orchestration guide's list of ways to close a review item names `review-item <id> <item> --done "<what>"` for a fix outside git, as the CLI hints already did (fb2).**
 - **Setup and doctor recognize a local copy run from its directory marketplace (`<project>/.ravenseat/plugin` installed as `ravenseat@<name>` with `--scope local`): the install is named with its scope, also when installed_plugins.json lists only the cache copy or no entry, instead of "not from an install Claude Code lists" (FEEDBACK #80).**
