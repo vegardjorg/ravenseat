@@ -17,7 +17,7 @@ const { conflict, blockers } = require('./conflicts.js');
 const { blockersWithPause, parkedNow, rankingContext, ranking, compareRanking } = require('./ranking.js');
 const { migrBlockText, questionHidden } = require('./questions.js');
 const { uncommittedCollision } = require('./commits.js');
-const { spaceUse, startGuard, loadSlotsFor, loadWaitText } = require('./guards.js');
+const { spaceUse, startGuard, loadSlotsFor, loadWaitText, unblocks, isFixTask } = require('./guards.js');
 const { focusStatus } = require('./focus.js');
 const { clientOf } = require('../taskFields.js');
 const CL = require('../clients/index.js');
@@ -51,10 +51,10 @@ function clientWait(o) {
  * next ones in the order take their slots, so the parallelism is kept.
  */
 function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, skip = null } = {}) {
-  // The fix task for a red base (added by the base gate or the CI watch) is the only way forward: every delivery in review
-  // holds a slot and cannot merge until the base is green, so waiting for a free slot could wait for ever. It goes ahead
-  // of the slot count and the load-aware slots. The hard stops (the machine is full, budget, wind-down) still apply.
-  const fixesTheBase = (o) => o.added_by === 'base gate' || o.added_by === 'ci watch';
+  // The unblock lane (guards.js unblocks): the fix task for a red base (added by the base gate or the CI watch) and a task
+  // with the label `unblock` are the way out of a stop, so waiting for a free slot could wait for ever. They go ahead of
+  // the slot count, the load-aware slots and the review WIP limit. The hard stops (the machine is full, budget,
+  // wind-down) still apply in startGuard.
   const tasks = queue.tasks ?? [];
   const register = queue.projects ?? {};
   const use = spaceUse(queue);
@@ -85,7 +85,9 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
 
   const selected = [];
   for (const { o, s, r } of candidates) {
-    if (available <= 0 && !fixesTheBase(o)) continue;
+    // The review column is full (maxReview, JAM-3): nothing new starts but fix and unblock tasks, which empty it.
+    if (use.reviewFull && !unblocks(o) && !isFixTask(o)) continue;
+    if (available <= 0 && !unblocks(o)) continue;
     if (o.class === 'D+' && dPlus >= g.maxDPlus) continue;
     if (hasMigr(o) && db >= g.maxDb) continue;
     if ((perDomain.get(o.domain) ?? 0) >= g.maxPerDomain) continue;
@@ -310,6 +312,8 @@ function state(
   // A ready task held back only by the load says so (finding #40: show --full gave no reason at the waiting task).
   const loadWait = loadWaitText(guard, ls, canStart.length);
   const guardBlocker = guard?.stop === 'dailyBudget' ? 'the daily budget is used up' : (loadWait ?? guard?.summary);
+  // The review WIP limit (JAM-3): the reason for a ready task that is not a fix or unblock task.
+  const reviewLine = spaceUse(queue).reviewLine;
   const rk = rankingContext(queue, now);
   const blocked = waiting
     .filter((o) => !canStart.some((k) => k.id === o.id))
@@ -320,7 +324,11 @@ function state(
       // A task for another client (CX-0a): its own reason, before a start guard's, since no guard would start it.
       const cw = h.length ? null : clientWait(o);
       if (cw) h.push(cw);
-      const own = guard ? guardBlocker : loadWait;
+      const own = guard
+        ? guardBlocker
+        : reviewLine && !unblocks(o) && !isFixTask(o)
+          ? reviewLine
+          : loadWait;
       return {
         id: o.id,
         blockers: own && !h.length ? [own] : h,
@@ -350,6 +358,8 @@ function state(
     ...(guard?.stop === 'nightPause' ? { stop: 'nightPause', night: guard.message } : {}),
     ...(guard?.stop === 'windDown' ? { stop: 'windDown', windDown: guard.message } : {}),
     ...(guard?.stop === 'load' ? { stop: 'load', load: guard.message } : {}),
+    // Only when the review column is full (otherwise the same answer as before).
+    ...(reviewLine ? { reviewFull: reviewLine } : {}),
     // The effective slot count from the load (lib/loadSlots.js), e.g. "2 of 5 slots: free memory 18 % (...)".
     ...(ls?.active
       ? {
