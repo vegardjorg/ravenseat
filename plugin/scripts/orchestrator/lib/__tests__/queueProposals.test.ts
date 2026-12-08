@@ -227,6 +227,7 @@ describe('queue.mjs proposals, add and orchestrator pulse (against a temporary r
     const run = (...args: string[]) => {
       const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], {
         encoding: 'utf8',
+        cwd: repo,
         env,
       });
       return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };

@@ -112,7 +112,17 @@ function resolveRoots(o = {}) {
   // Vendored: <project>/scripts/orchestrator/. The tree is where the script lives (also a worktree's own copy), as before.
   const legacyTree = path.resolve(scriptDir, '..', '..');
   const legacyMain = legacyTree.split(WORKTREE_PART)[0];
-  if (configHome(legacyMain, { fs: f }).exists) {
+  // GQ-1 2b: only <project>/scripts/orchestrator or <project>/.claude/worktrees/<name>/scripts/orchestrator is vendored. A
+  // plugin checkout in a worktree (<wt>/plugin/scripts/orchestrator) is not, and a run in another project with its own
+  // queue.config.json works on that project: neither may share the main project's store or lock by accident.
+  // GQ-1-r1: the worktree -> main mapping holds only for a real git worktree of that main tree (its .git file points to
+  // <main>/.git through commondir), never for a plain folder that merely sits under .claude/worktrees.
+  const rest = legacyTree.slice(legacyMain.length + WORKTREE_PART.length);
+  const inWorktreeShape = legacyTree !== legacyMain && rest.length > 0 && !rest.includes(path.sep);
+  const realWorktree = inWorktreeShape && samePath(gitTree(legacyTree, { fs: f })?.main ?? legacyTree, legacyMain, platform);
+  const vendoredShape = legacyTree === legacyMain || realWorktree;
+  const otherProject = here && !samePath(here.main, legacyMain, platform) && configHome(here.main, { fs: f }).exists;
+  if (vendoredShape && !otherProject && configHome(legacyMain, { fs: f }).exists) {
     return { main: legacyMain, tree: legacyTree, mode: 'vendored' };
   }
 
@@ -123,6 +133,10 @@ function resolveRoots(o = {}) {
     if (project) return { main: project.main, tree: project.main, mode: 'project-dir' };
   }
 
+  // The last fallback is where the scripts live. Only a vendored-shaped copy maps to the main tree above it; a plugin
+  // checkout inside a worktree (<wt>/plugin) stays itself, as it does in the main tree, so a folder outside git is never
+  // taken for the main project (noProjectFolder sees the plugin folder and refuses to write).
+  if (!vendoredShape) return { main: legacyTree, tree: legacyTree, mode: 'fallback' };
   return { main: legacyMain, tree: legacyTree, mode: 'fallback' };
 }
 
