@@ -19,7 +19,7 @@ import {
   a, autoCleanFocus, branchFor, branchInfo, byName, checkExpect, die, edit, editLogged, focusCleanOut, FX, hasLock, L, lastEntry, LOCK, P,
   missionMovedJson, missionMovedLine, moveLongMission, PREFIX, pulseCursor, read, readCursor, readMission, readPlans, require, undoHint, val, values, CONFIG, CLI, G, git,
 } from './context.mjs';
-import { attemptRows, logTime, measurementLine, measureTask, minutes, saveMeasurement, turnWarningLines } from './tracks.mjs';
+import { attemptRows, logTime, measurementLine, measureTask, minutes, readTimeLog, saveMeasurement, turnWarningLines } from './tracks.mjs';
 import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
 import { keepAsNotBuilding, keepRefused, remarkReason } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
@@ -140,6 +140,8 @@ export function cmdSet() {
   let wiringOff = null;
   // The same when reviewItems.stop is off (or lite mode) and the task goes done with open review items.
   let reviewOff = null;
+  // The plan tolerance lines (TOL-1), said after the write.
+  let tolLines = [];
   const r = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) die(`Unknown task ${id}`);
@@ -175,6 +177,8 @@ export function cmdSet() {
       // A question the queue refuses is left out: the follow-up never stops a done.
       if (!s.error?.length) postCheckAdded = postCheck;
     }
+    // TOL-1 (lib/planTolerance.js): a done task can take its plan past its tolerance (cost included); printed below.
+    if (status === 'done' && o.plan) tolLines = require('./lib/planTolerance.js').applyForTasks(queue, [id], { cfg: CONFIG, entries: readPlans().entries ?? [], events: require('./lib/timeCost.js').usageEvents(readTimeLog()) }).lines;
     return o;
   });
   if (measurement) {
@@ -194,6 +198,7 @@ export function cmdSet() {
   console.log(
     `${id}: ${status}${qa ? ' · label visual: now in the owner QA list (ravenseat qa)' : ''}`,
   );
+  for (const l of tolLines) console.log(l);
   if (postCheckAdded)
     console.log(
       `${postCheckAdded.entry.id} is built: owner question ${postCheckAdded.id} asks whether its success measure was met ` +

@@ -590,6 +590,9 @@ const STANDARD = Object.freeze({
   //                     (size estimate against the tasks and fix rounds, estimate against the measured time, the cost)
   //                     and, only when its decision section has a success measure, one owner question PC-<plan>
   //                     ("Met, partly, not met?") that holds no task. true (default); false: neither.
+  //   tolerance         TOL-1 (lib/planTolerance.js): a plan in flight whose tasks plus fix rounds, or cost, pass this
+  //                     factor x its size registers one owner question TOL-<plan>; its unstarted tasks wait on it.
+  //                     1.5 (default); 0: off.
   //   devilsAdvocate    PG-7 (lib/devilsAdvocate.js): /plans offers a challenger run on the decision section of an XL or
   //                     zone plan (three objections and the cheapest test, appended under the section). false
   //                     (default): no offer; it costs one agent run per use, and the premortem lines come first.
@@ -605,6 +608,7 @@ const STANDARD = Object.freeze({
     readyCheck: 'advisory',
     checkpoint: 'offer',
     postCheck: true,
+    tolerance: 1.5,
     devilsAdvocate: false,
   },
   // The large batch line at add (PG-8, lib/planGate.js largeBatchLine): `ravenseat add` with at least largeBatchWarn
@@ -1546,6 +1550,8 @@ function plansView(cfg = config()) {
     checkpoint: ['off', 'offer', 'always'].includes(own.checkpoint) ? own.checkpoint : std.checkpoint,
     // PG-6 (lib/planPostCheck.js postCheckSetup has the same fallback): on unless a real false
     postCheck: typeof own.postCheck === 'boolean' ? own.postCheck : std.postCheck,
+    // TOL-1 (lib/planTolerance.js toleranceSetup has the fallback): a factor of 0 or more, 0 is off
+    tolerance: require('./planTolerance.js').toleranceSetup({ plans: own }).factor,
     // PG-7 (lib/devilsAdvocate.js setup): only a real true turns it on, since a run costs an agent
     devilsAdvocate: own.devilsAdvocate === true,
   };

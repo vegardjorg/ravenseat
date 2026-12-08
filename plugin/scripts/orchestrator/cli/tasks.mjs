@@ -430,6 +430,8 @@ export function cmdAdd() {
       if (moved) missionMoved.push(moved);
       queue.tasks.push(stored);
     }
+    // TOL-1 (lib/planTolerance.js): a task added to a plan past its tolerance registers or waits on TOL-<plan>.
+    if (newOnes.some((n) => n?.plan)) for (const l of require('./lib/planTolerance.js').applyForTasks(queue, newOnes.map((n) => n.id), { cfg: CONFIG, entries: readPlans().entries ?? [] }).lines) liteNotes.push(l);
     // New tasks must have a project and a feature. If they lack them, that is reported now, not when a later fill stops
     // on them.
     const ids = new Set(newOnes.map((n) => n.id));

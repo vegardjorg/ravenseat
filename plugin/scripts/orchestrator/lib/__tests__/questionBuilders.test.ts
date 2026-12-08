@@ -24,6 +24,7 @@ const DC = require('../doneCheck.js');
 const FP = require('../fixPlateau.js');
 const CP = require('../checkpoint.js');
 const PC = require('../planPostCheck.js');
+const TOL = require('../planTolerance.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const NOW = '2026-12-05T10:00:00.000Z';
@@ -107,6 +108,11 @@ const BUILDERS: Record<string, () => Record<string, Q>> = {
   'checkpoint (condition)': () => {
     const x = CP.checkpointQuestion({ plan: 'P-1', stage: ['S1', 'S2'], success: 'users can sign in' });
     return { [x.id]: x.question };
+  },
+  'plan tolerance': () => {
+    const q: Queue = { tasks: Array.from({ length: 11 }, (_, i) => task(`PX-${i + 1}`, { plan: 'PX' })) };
+    TOL.apply(q, { id: 'PX', size: 'L' }, { now: NOW });
+    return registered(q, 'TOL-PX');
   },
 };
 

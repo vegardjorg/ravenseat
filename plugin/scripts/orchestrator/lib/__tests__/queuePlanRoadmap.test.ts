@@ -404,6 +404,8 @@ describe('the settings: plans.* in queue.config.json (queueConfig.plansView)', (
       checkpoint: 'offer',
       // PG-6: built plans get the follow-up question; PG-7: the devil's advocate costs an agent, so off
       postCheck: true,
+      // TOL-1: one owner question when a plan in flight passes 1.5 x its size
+      tolerance: 1.5,
       devilsAdvocate: false,
     });
     expect(KK.plansView({})).toEqual(KK.STANDARD.plans);
@@ -411,6 +413,8 @@ describe('the settings: plans.* in queue.config.json (queueConfig.plansView)', (
     expect(KK.plansView({ plans: { devilsAdvocate: true } }).devilsAdvocate).toBe(true);
     expect(KK.plansView({ plans: { checkpoint: 'always' } }).checkpoint).toBe('always');
     expect(KK.plansView({ plans: { checkpoint: 'maybe' } }).checkpoint).toBe('offer');
+    expect(KK.plansView({ plans: { tolerance: 0 } }).tolerance).toBe(0);
+    expect(KK.plansView({ plans: { tolerance: -1 } }).tolerance).toBe(1.5);
   });
 
   it('a valid value is kept, an unknown one falls back to the default', () => {
@@ -428,6 +432,7 @@ describe('the settings: plans.* in queue.config.json (queueConfig.plansView)', (
       readyCheck: 'advisory',
       checkpoint: 'offer',
       postCheck: true,
+      tolerance: 1.5,
       devilsAdvocate: false,
     });
     expect(
