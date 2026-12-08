@@ -26,9 +26,13 @@
 // never applied silently. Offered as the recommended answer for gated plans, chosen per plan; nothing holds without
 // that choice. always is for an owner who wants every large plan staged.
 //
+// The plan tolerance (TOL-1, lib/planTolerance.js) uses the same question path: toleranceQuestion builds its TOL-<plan>
+// question ("Continue (raise to L)", "Cut scope", "Stop"), and ownerChoice answers it like a checkpoint: Continue lets
+// the held tasks start, Cut scope parks them for a rewrite (as Adjust), Stop parks them.
+//
 // Pure apart from ownerChoice, which changes the queue it is given (the caller holds the lock). Used by cli/plans.mjs
-// (`plan checkpoint`) and cli/owner.mjs (resolve). Tested in lib/__tests__/planCheckpoint.test.ts and
-// planCheckpointCli.test.ts.
+// (`plan checkpoint`), cli/owner.mjs (resolve) and lib/planTolerance.js. Tested in lib/__tests__/planCheckpoint.test.ts,
+// planCheckpointCli.test.ts and planTolerance.test.ts.
 // =============================================================
 'use strict';
 
@@ -138,25 +142,69 @@ function checkpointQuestion({ plan = null, stage = [], success = null } = {}) {
   };
 }
 
+/** The prefix of a plan tolerance question id (lib/planTolerance.js). */
+const TOL_PREFIX = 'TOL-';
+
 /**
- * The owner's answer to a checkpoint, under the same lock as the resolve and after it. Mutates the queue.
+ * The plan tolerance question (TOL-1): the same shape as the checkpoint, with the full owner card, since it is a choice.
+ * @param {{ id: string, plan: string, used: number, tracks: number, why: string, raise: string, recommend: 'continue'|'cut',
+ *   held?: string[], open?: number }} o used: tasks plus fix rounds; tracks: the size in tracks it is measured against;
+ *   why: what passed the tolerance, one line; raise: the label of the size Continue raises to ("L", "30 tracks");
+ *   recommend: the recommended choice; open: the plan's open tasks
+ * @returns {{ id: string, question: object }}
+ */
+function toleranceQuestion({ id, plan, used, tracks, why, raise, recommend = 'cut', open = 0 }) {
+  const choices = [`Continue (raise to ${raise})`, 'Cut scope', 'Stop'];
+  const recommendation = recommend === 'continue' ? choices[0] : choices[1];
+  return {
+    id,
+    question: {
+      type: 'question',
+      text: `Plan ${plan} has used ${used} of ${tracks} tracks. Continue (raise size), cut scope, or stop?`,
+      recommendation,
+      choices,
+      category: 'product',
+      context:
+        `${why}. New tasks of ${plan} wait on this answer; running tasks finish. ` +
+        (recommend === 'continue'
+          ? `Continue is recommended because only ${open} task${open === 1 ? ' is' : 's are'} open, so the plan is close to done.`
+          : `Cut scope is recommended because ${open} tasks are still open: keep what meets the success measure, park the rest.`),
+      if_yes:
+        recommend === 'continue'
+          ? `The held tasks start with the next fill, and the plan is measured against ${raise} from now on.`
+          : 'The held tasks are parked; rewrite or cancel the ones outside the trimmed scope, then ravenseat continue <id>.',
+      if_no:
+        recommend === 'continue'
+          ? 'Cut scope parks the held tasks for a rewrite; Stop parks them and you cancel them.'
+          : `Continue lets the held tasks start and measures the plan against ${raise}; Stop parks them and you cancel them.`,
+    },
+  };
+}
+
+/**
+ * The owner's answer to a checkpoint (or a plan tolerance question), under the same lock as the resolve and after it.
+ * Mutates the queue.
  * @returns {null | { sp: string, action: 'continue'|'adjust'|'stop'|'none', ids: string[], error: string|null }} null =
- *   not a checkpoint question
+ *   not a checkpoint question. A tolerance answer "Cut scope" is action adjust.
  */
 function ownerChoice(queue, sp, answer, { by = null, now = new Date().toISOString() } = {}) {
   const q = queue?.question?.[sp];
-  if (typeof sp !== 'string' || !sp.startsWith(PREFIX) || !Array.isArray(q?.after)) return null;
+  if (typeof sp !== 'string') return null;
+  const tolerance = sp.startsWith(TOL_PREFIX) && q != null && typeof q === 'object';
+  if (!tolerance && (!sp.startsWith(PREFIX) || !Array.isArray(q?.after))) return null;
   const s = String(answer ?? '').trim().toLowerCase();
   const ids = (queue.tasks ?? [])
     .filter((o) => o.status === 'waiting' && (o.waiting_on ?? []).includes(sp))
     .map((o) => o.id);
-  const action = s.startsWith('continue') ? 'continue' : s.startsWith('adjust') ? 'adjust' : s.startsWith('stop') ? 'stop' : 'none';
+  const adjust = s.startsWith('adjust') || (tolerance && s.startsWith('cut'));
+  const action = s.startsWith('continue') ? 'continue' : adjust ? 'adjust' : s.startsWith('stop') ? 'stop' : 'none';
   if (action === 'continue' || action === 'none' || !ids.length) return { sp, action, ids, error: null };
   const L = require('./queueLogic.js');
+  const what = tolerance ? 'plan tolerance question' : 'checkpoint';
   const reason =
     action === 'adjust'
-      ? `rewrite the mission after checkpoint ${sp}, then ravenseat continue <id>`
-      : `the owner chose stop at checkpoint ${sp}: cancel (ravenseat set <id> cancelled) or ravenseat continue <id>`;
+      ? `rewrite the mission after ${what} ${sp}, then ravenseat continue <id>`
+      : `the owner chose stop at ${what} ${sp}: cancel (ravenseat set <id> cancelled) or ravenseat continue <id>`;
   const p = L.park(queue, ids, { by: by ?? 'owner', reason, now });
   return { sp, action, ids, error: p.error?.length ? p.error.join('; ') : null };
 }
@@ -166,7 +214,9 @@ module.exports = {
   STANDARD,
   CHOICES,
   PREFIX,
+  TOL_PREFIX,
   checkpointSetup,
+  toleranceQuestion,
   stagingOffer,
   checkpointId,
   checkpointQuestion,
