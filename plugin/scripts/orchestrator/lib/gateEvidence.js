@@ -935,7 +935,7 @@ function tamperReason(command) {
   if (gateRun && /(^|\s)--(evidence|cwd)\b/.test(c))
     return (
       'a queue agent runs its gates without --evidence and --cwd (the evidence comes from ravenseat receive and ravenseat merge, ' +
-      'not from the track); run `ravenseat gates --quick` or `--full` in your own worktree'
+      'not from the track); run `ravenseat gates --precheck` (K and U) or `--full` (D and D+) in your own worktree'
     );
   const state = stateWrite(forms);
   if (state)

@@ -7,7 +7,7 @@ Migration block: none (the project has no migration flow)
 Made from `docs/queue/mission-template.md` for theProject. Other tracks start and finish while you work. The class (K, D, D+, U) is in the track block; the parts below are selected for it.
 Base branch: `main`. Quick gate: none set up in queue.config.json. Full gate: none set up in queue.config.json.
 **Tools here** (they run locally, without a download; `npx` of any other package is denied for queue agents):
-- gates: `ravenseat gates --precheck`, `--quick`, `--full` (the commands are in the line above)
+- gates: `ravenseat gates --precheck` (K and U; receive runs the quick gate), `--full` (D and D+) (the commands are in the line above)
 - always: `node --check <file>`, read-only git (`status`, `diff`, `log`, `show`, `grep`, `blame`)
 - a tool that is missing: name it in the report; the owner can install it or add it to `guards.agentPackages`.
 

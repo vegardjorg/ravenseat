@@ -580,7 +580,7 @@ backticks are the `rule:` values of the guard). Update the row when a guard is a
 | Hotspots only with `hotspot_patch`; otherwise `WIRE` lines | `merge-track.mjs` stops an unagreed hotspot change; `done` waits for each `WIRE` line (`lib/wiringItems.js`) |
 | Never write the gate evidence or the queue files | write guard (`hook-write-guard.mjs`, `lib/writeGuard.js`) denies |
 | Agent and CI setup, hooks, settings: not without ownership | write guard denies the main tree's control files (`lib/controlFiles.js`); merge guard on protected paths |
-| Precheck first, then the class gate; never your own check script | text only; `ravenseat receive` reruns the quick gates on the delivered tip (`gate_check`) |
+| Precheck and targeted tests (K and U, gates=TARGETED), then the class gate only for D and D+; never your own check script | text only; `ravenseat receive` runs the quick gates on the delivered tip, the single gate-line run per delivery (`gate_check`) |
 | D and D+: `--full` green before delivery | text only; receive reruns the quick gates |
 | Read the log of a red gate instead of rerunning it | text only; `loopHint` adds one line after three repeats (never a stop) |
 | Own test runs through `ravenseat heavy` | text only |
@@ -639,7 +639,7 @@ default). Red runs are left out, and a command needs 3 green timed runs before i
 low calm one gives a `LOAD:` line: the machine was busy, not the gate. A calm factor of 1.5 or more gives a `HINT:`: the
 gate itself became slower. `--json` has `best`, `latest`, `loadNow` and `loadCalm` per command.
 
-**Precheck (fail fast).** Before the class's full gate a track runs `ravenseat gates --precheck`. It runs the cheapest checks
+**Precheck (fail fast).** Before delivery a K or U track runs `ravenseat gates --precheck` and its targeted tests (receive runs the quick gate); a D or D+ track runs it before `--full`. It runs the cheapest checks
 first, in a fixed order, only on the files changed against `baseBranch` (committed since the fork point, staged,
 unstaged and untracked; deleted files are left out), and stops at the first red one, so a red error shows up in a few
 minutes instead of after a long full run. Only a green precheck goes on to the full gate, which is unchanged.
@@ -713,7 +713,7 @@ The base gate (`baseGate` in `queue.config.json`, `lib/baseHealth.js`) records t
 
 ## The gate evidence (what a push and a merge trust)
 
-A track's own gate runs are informational: its `RESULT gates=OK` is a claim. What the queue trusts is the gate
+A track's own gate runs are informational: its `RESULT gates=TARGETED` (K, U) or `gates=OK` (D, D+) is a claim, and K and U tracks no longer run the quick gate at all. What the queue trusts is the gate
 evidence store, `<dataFolder>/gate-evidence.json` (`lib/gateEvidence.js`), which only `gates.mjs` writes, in the main
 checkout or with ravenseat's own `--evidence` run:
 

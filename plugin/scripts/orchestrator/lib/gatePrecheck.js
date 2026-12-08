@@ -3,8 +3,8 @@
 //
 // WHY: a track that only learns about a red error after a long full gate run has spent many minutes (and tokens) on
 // waiting. The precheck runs the cheapest checks first, in a fixed order, only on what the track changed, and STOPS at
-// the first red one. A red error should show up in 3 to 5 minutes. Only a green precheck goes on to the class's full gate
-// (`--quick` or `--full`), which is unchanged.
+// the first red one. A red error should show up in 3 to 5 minutes. Only a green precheck goes on: K and U to targeted
+// tests and delivery (receive is the single quick gate run), D and D+ to `--full`.
 //
 // The checks come from `gates.precheck` in queue.config.json. Each element is a shell command (string) or an object
 // { name?, command, files?, budgetSec? }:
@@ -226,7 +226,7 @@ function precheckLines(r, { changedCount, base, totalSec }) {
     }
   }
   const total = Math.round(totalSec);
-  if (r.ok) out.push(`PRECHECK GREEN in ${total} s: go on to the class's full gate.`);
+  if (r.ok) out.push(`PRECHECK GREEN in ${total} s: K and U go on to targeted tests and deliver (receive runs the quick gate); D and D+ go on to --full.`);
   else
     out.push(
       `PRECHECK ${r.status} at "${r.stoppedAt}" (${total} s): fix it before the full gate${r.status === 'TIMEOUT' ? ', or run the full gate if the check is only slow' : ''}.`,
