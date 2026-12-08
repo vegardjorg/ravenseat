@@ -78,7 +78,7 @@ const {
 } = require('./logic/evidence.js');
 const { validate, validateNewField, dependencyCycles, cycleError } = require('./logic/validate.js');
 const {
-  fileOverlap, conflictPart, conflict, blockerParts, blockers, childrenMap, successors, lockUpCount, contenders, dbKey,
+  fileOverlap, conflictPart, conflict, blockerParts, blockers, mergeWaitingOn, childrenMap, successors, lockUpCount, contenders, dbKey,
   readsMode, readsOverlaps,
 } = require('./logic/conflicts.js');
 const {
@@ -180,6 +180,7 @@ module.exports = {
   readsOverlaps,
   blockers,
   blockerParts,
+  mergeWaitingOn,
   childrenMap,
   withIndex,
   successors,

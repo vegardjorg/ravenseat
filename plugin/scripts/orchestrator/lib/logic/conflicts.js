@@ -278,6 +278,30 @@ function blockers(o, tasks, resolved = []) {
   return blockerParts(o, tasks, resolved).map((h) => h.text);
 }
 
+/**
+ * Unresolved owner question ids that hold a task from merging (SEAM-2): both `waiting_on` (also when started with
+ * --force) and `merge_waiting_on` (questions that let the track build and run gates, then hold the merge for approval).
+ * Pure, deduplicated in order.
+ */
+function mergeWaitingOn(o, resolved = []) {
+  const resolvedSet =
+    resolved instanceof Set
+      ? resolved
+      : Array.isArray(resolved)
+        ? new Set(resolved)
+        : resolved && typeof resolved === 'object'
+          ? new Set(Object.keys(resolved))
+          : new Set();
+  const out = [];
+  const seen = new Set();
+  for (const sp of [...(o?.waiting_on ?? []), ...(o?.merge_waiting_on ?? [])]) {
+    if (resolvedSet.has(sp) || seen.has(sp)) continue;
+    seen.add(sp);
+    out.push(sp);
+  }
+  return out;
+}
+
 /** id → task (from the index when it applies; otherwise a new map). */
 function perIdFor(tasks) {
   const ix = indexFor(tasks);
@@ -410,6 +434,7 @@ module.exports = {
   conflict,
   blockerParts,
   blockers,
+  mergeWaitingOn,
   childrenMap,
   successors,
   lockUpCount,

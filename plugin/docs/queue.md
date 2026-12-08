@@ -47,7 +47,8 @@ a track adding a proposal) cannot corrupt the file. `ravenseat undo` undoes the 
 | `value` | Value 1 to 10, used for ranking |
 | `content_min` | Estimated minutes |
 | `depends_on` | Task ids that must be done first |
-| `waiting_on` | Registered owner question ids that block the task until answered |
+| `waiting_on` | Registered owner question ids that block the task from starting and from merging (also when started with `--force`) until answered |
+| `merge_waiting_on` | Optional: registered owner question ids that let the task start, build, run gates and be reviewed, then hold `ravenseat merge` until every named question is resolved; shown in `ravenseat decide` and on the board under Decisions |
 | `owned_files`, `owner_db` | Files and DB objects the task owns exclusively while it runs. A file another active task (running, in review or picked) owns stops the merge (exit 4, `--allow-guard` overrides and is logged); `receive` and the pulse say it early. A hotspot can never be in `owned_files`. In `owner_db`, `users` and `public.users` are the same object, and `fn(uuid)` the same as `fn` (another schema, like `auth.users`, is not). `merge` keeps the files a task actually changed in `changed_files`; `add` names files that earlier tasks changed together with the new task's files (OWNERSHIP HINT), so they can be owned from the start |
 | `hotspot_patch` | Optional: the hotspots (`hotspots` in `queue.config.json`) this task may change, agreed by the owner. Only one active task can hold the same hotspot (a start conflict). Without it a hotspot change stops the merge, and the track writes a wiring spec instead |
 | `shared_patch` | Shared functions the task changes in patch form |

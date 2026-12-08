@@ -384,8 +384,8 @@ export function cmdEdit() {
         queue.resolved,
       ),
     );
-    // A new waiting_on id must be a registered question (queue.mjs question <id> --text ... first).
-    f.push(...L.waitingOnError(fresh, queue, { earlier: o.waiting_on ?? [] }));
+    // A new waiting_on or merge_waiting_on id must be a registered question (queue.mjs question <id> --text ... first).
+    f.push(...L.waitingOnError(fresh, queue, { earlier: o.waiting_on ?? [], earlierMerge: o.merge_waiting_on ?? [] }));
     // No task owns a hotspot (lib/hotspots.js). Checked only when the edit touches the ownership, so a task from before
     // the hotspot was listed never blocks an unrelated edit.
     if ('owned_files' in field || 'hotspot_patch' in field) {
@@ -415,6 +415,7 @@ export function cmdEdit() {
     for (const k of ['done_when', 'acceptance', 'max_fix_rounds', 'risk_first', 'no_criteria_reason', 'model', 'effort'])
       if (k in field && field[k] == null) delete o[k];
     if ('model' in field || 'effort' in field) require('./lib/modelRouting.js').normalizeModelAndEffort(o);
+    if ('merge_waiting_on' in field && !(Array.isArray(field.merge_waiting_on) && field.merge_waiting_on.length)) delete o.merge_waiting_on;
     // `sources` is replaced as a whole; null or [] removes it (the task then reads its plan entry's sources again).
     if ('sources' in field && !(Array.isArray(field.sources) && field.sources.length)) delete o.sources;
     // An empty description (null, "" or blank, made null above) removes the field, so the queue file looks as before.

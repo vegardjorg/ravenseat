@@ -253,6 +253,13 @@ export async function mergeChecks() {
     // The owner rows the task relies on, against the owner log (owner decision B2): a row written into queue.json some
     // other way stops here, before any step.
     stopOnOwnerRows(id, `${CLI} merge ${id} again`);
+    // SEAM-2: hold the merge on any unresolved waiting_on (also after start --force) or merge_waiting_on question.
+    const openWaits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, read().resolved);
+    if (openWaits.length)
+      die(
+        `STOP: ${id} is held from merging while owner question(s) are open: ${openWaits.join(', ')}. ` +
+          `Resolve first: ${openWaits.map((q) => `${CLI} resolve ${q} --answer "<answer>"`).join('; ')}, then ${CLI} merge ${id}. Nothing was done.`,
+      );
     // Friction: a PARTIAL delivery stops the merge until a finished receive or --allow-partial per merge.
     // merge.partialStop false (default true, a weakened guard doctor names) merges it with one WARNING line instead; the
     // task still stays in review (afterMerge reads delivered_partial), so nothing of the task is marked done.
