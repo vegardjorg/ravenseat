@@ -440,6 +440,7 @@
 //   node scripts/orchestrator/queue.mjs merge <id> [--without-migr-push] [--without-fill] [--scratchpad <folder>] [--force]
 //        [--allow-guard] [--allow-partial] [--allow-focus] [--allow-secret] [--allow-unreviewed] [--allow-catalog] [--done-cwd <folder>] [--force-red-base] [--force-red-gate]
 //        [--resume]
+//   node scripts/orchestrator/queue.mjs merge --batch [<id> ...] [--plan] [--max <n>] [--resume]   (BM-2: several review-ready tasks, one full gate, ff-only; --resume finishes a cut-off batch; lib/batchMerge.js)
 //        (one merge at a time per repo: the lock <dataFolder>/.mergeLock with pid, host and start time; a held lock
 //         refuses with the holder, a stale one (the pid is gone, or another host's after 6 h) is taken over. A merge, rebase,
 //         cherry-pick or revert in progress in the main checkout (MERGE_HEAD and so on) refuses the merge with how to
@@ -1044,6 +1045,8 @@ if (command === 'init') {
   (await import('./cli/owner.mjs')).cmdResolutions();
 } else if (command === 'question') {
   (await import('./cli/owner.mjs')).cmdQuestion();
+} else if (command === 'away') {
+  (await import('./cli/away.mjs')).cmdAway();
 } else if (command === 'wait') {
   (await import('./cli/wait.mjs')).cmdWait();
 } else if (command === 'decide') {

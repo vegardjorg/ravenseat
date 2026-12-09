@@ -1302,6 +1302,7 @@ export async function cmdDoctor() {
     prod: 'checkProductionBranch', largefile: 'checkLargeFiles', instructions: 'checkInstructions',
     'instructions-cut': 'checkInstructions', 'agents-md': 'checkAgentsMd',
     merge: 'checkMergeHead', 'hooks-off': 'checkDisableAllHooks', 'permission-hook': 'checkPermissionHooks', 'in-base': 'checkDoneInBase',
+    'away-mode': 'checkAwayMode',
   };
   const onlyRaw = process.env.QUEUE_DOCTOR_CHECKS;
   const onlySet = onlyRaw

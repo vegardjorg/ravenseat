@@ -188,7 +188,9 @@ const TIP = (() => {
 })();
 // The subject git itself would write for `git merge <branch>` (with the default merge.suppressDest): the branch name
 // stays in it, so the queue still finds the task in the base's history (lib/logic/commits.js queueIdFromMerge).
-const mergeMessage = (into) => `Merge branch '${branch}'${['main', 'master'].includes(into) ? '' : ` into ${into}`}`;
+// One message writer (BM-2): lib/batchMerge.js subjectFor/messageFor, shared with the batch merge.
+const BM = require('./lib/batchMerge.js');
+const mergeMessage = (into) => BM.subjectFor(branch, into);
 
 // Windows locks large files for a moment after git has written them (virus scanner or file watcher): the write gives
 // UNKNOWN/EBUSY/EPERM. Try again a few times with a short pause before giving up.
@@ -783,7 +785,7 @@ const mergeSubject = (() => {
     if (!task?.issue) return mergeMessage(now);
     const IL = require('./lib/issueLink.js');
     const origin = IL.originRepo(require('./lib/repoVisibility.js').remoteUrlOf(process.cwd(), K.remote ?? 'origin'));
-    return IL.withRefs(mergeMessage(now), task.issue, { originRepo: origin, config: K });
+    return BM.messageFor({ branch, issue: task.issue }, { into: now, originRepo: origin, config: K });
   } catch {
     return mergeMessage(now);
   }

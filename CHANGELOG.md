@@ -18,6 +18,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Each task records which rules produced it: `rules` {plugin version, mission template and agent file git blob ids, model} at receive and set done; no prompt text (VER-1).**
 - **`ravenseat doctor` shows which MCP servers add instructions to every agent turn and about how large they are, in one INFO row `mcp-instructions` (TOK-2).**
 - **Rule generator for the Permission prompts switches: lib/permissionRules.js `rulesFor` builds the allow rules, ask rules and additional working folders per group in both Bash and PowerShell form, drops any allow that runs any code or that the broad-permissions check flags, and gives nothing with the master switch off (PERM-4).**
+- Away mode (approvals.mode queue|night, ravenseat away on|off|apply): while the owner is away a main-session guard ask becomes a deny plus owner question ask-<n>, and away apply runs each approved line once after checking it again (AUTO-2).
 
 ### Changed
 - A FLAKY test file line says "(changed by this track)" when the file is in the track's own diff, and that a fix round should look at it; still green (FLK-2).
@@ -29,6 +30,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Gate locks: a run never holds a machine gate slot while it waits for its project's evidence lock, the evidence lock has a heartbeat and a live holder is never taken over, a holder that loses its slot ends not completed, and a short targeted `ravenseat heavy` test run gets a fast lane instead of waiting behind quick or full gates.
 - **Every child a merge, receive or `machine --measure` step starts has a time cap: a migration push that hangs stops at `migrations.pushTimeoutSec` (300 s) with a resumable merge, and the measuring runs get baseGate.timeoutSec x 2 (LH-T3).**
 - **Receive: a quick gate stopped only by its time budget with no failing test is state `timeout`, not red (the package and reviewers go on, no fix round, the batch gate decides); the fix-round plateau skips rounds whose agent never ran; a wide quick gate (`receiveChecks.wideProbe`, `receiveChecks.wideShare`) is deferred to the batch gate; receive gates run one at a time (RCV-1).**
+- A main-session guard prompt is no longer booked as a wait on every running agent (PL-FINDING-9, AUTO-2).
 
 ### Hardened
 - `ravenseat limit` refuses maxConcurrent, maxDPlus, maxPerDomain or maxReview below what is in use now, with the numbers and the confirm command (--below-use) (LIM-1).

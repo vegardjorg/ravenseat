@@ -103,6 +103,8 @@ const LIST = [
   { name: 'clean-gate', dir: 'clean-gate', kind: 'cache', note: 'clean copies for the gate (lib/gateClean.js)' },
   { name: 'base-health', file: 'base-health.json', kind: 'cache', match: [/^base-health-.+\.md$/], note: 'the base branch health (lib/baseHealth.js)' },
   { name: 'away-loop', file: 'away-loop.json', writers: ['main', 'hook'], share: 'never', owner: 'lib/ownerWait.js', note: 'the away loop: its --until, tick count and why it ended (pulse-check --until, hook-context.mjs, FL-5)' },
+  { name: 'away-state', file: 'away.json', writers: ['main'], onCorrupt: 'empty', empty: { on: false }, share: 'never', owner: 'lib/awayMode.js', note: 'the away switch (ravenseat away on|off, AUTO-2); only ravenseat away writes it, under the store lock' },
+  { name: 'queued-asks', file: 'queued-asks.json', writers: ['main', 'hook'], backup: 'prev', onCorrupt: 'restorePrev', empty: {}, share: 'never', owner: 'lib/awayMode.js', note: 'main-session guard asks queued while the owner is away, ask-<n> bound to the exact line (lib/awayMode.js, under the store lock)' },
   { name: 'guard-asks', file: 'guard-asks.json', writers: ['hook'], share: 'never', owner: 'lib/guardLog.js', note: 'guard asks per session and pattern, command shape only (askHint, guards.askRepeatHint, FL-9)' },
   { name: 'held-line', file: 'held-line.json', kind: 'cache', note: 'the tip the held-push line was last said for, so it comes once per new tip (cli/baseHealth.mjs, IN-20 FL-4)' },
   // ---- Logs -------------------------------------------------------------------------------------------------------

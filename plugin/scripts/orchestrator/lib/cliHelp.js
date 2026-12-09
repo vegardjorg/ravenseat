@@ -82,13 +82,14 @@ const LITE_GROUPS = [
       { cmd: 'question', usage: 'question', text: 'the questions the agents have for you' },
       { cmd: 'resolve', usage: 'resolve <q> --answer "..."', text: 'answer one; the waiting tasks go on' },
       { cmd: 'since', usage: 'since [--mark]', text: 'what happened while you were away' },
+      { cmd: 'away', usage: 'away [on|off|apply --by owner]', text: 'no dialogs while you are away; run the lines you approved' },
     ],
   },
 ];
 
 /** The command words queue.mjs dispatches on (`command === '...'`); the test keeps this list in step with queue.mjs. */
 const QUEUE_COMMANDS = [
-  'activeOnes', 'add', 'approve', 'area', 'areas', 'ask', 'attempt', 'batch', 'board-setting', 'block', 'blockers', 'calibrate', 'cancel', 'capacity', 'catalog', 'checks', 'classify', 'cloud', 'cloud-bundles',
+  'activeOnes', 'add', 'approve', 'area', 'areas', 'ask', 'attempt', 'away', 'batch', 'board-setting', 'block', 'blockers', 'calibrate', 'cancel', 'capacity', 'catalog', 'checks', 'classify', 'cloud', 'cloud-bundles',
   'cloud-package', 'compact', 'conflicts', 'continue', 'controls', 'cost', 'decide', 'deliver', 'deliveries', 'diagnose', 'doctor', 'edit', 'edit-many', 'explain', 'external',
   'fill', 'finding', 'focus', 'follow', 'forecast', 'gate', 'guards', 'guidance', 'handover', 'heavy', 'helpers', 'info', 'init', 'inspection', 'issues', 'instructions', 'kickstart', 'limit', 'machine', 'merge', 'migr', 'mode', 'next', 'next-migr',
   'orchestrator', 'owner-log', 'park', 'pause', 'pick', 'pickable', 'pin-local', 'plan', 'pr', 'private', 'project', 'projects', 'proposals', 'pulse-check', 'qa', 'question', 'rank', 'receive',
