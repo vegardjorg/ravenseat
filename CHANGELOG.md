@@ -15,6 +15,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **The audit format contract (`lib/auditLedger.js`, pure, no command yet): unit ids `<lens>:<part>:<SECTION>` and a `tree` hash of the unit's git blobs, the eight unit states with their rules, item verdicts, the finding record (CWE, checklist item, file:line trace and evidence required; severity only on confirmed) with a source-derived fingerprint, the run diff (new, still open, fixed only after a re-check, not re-checked) and a SARIF 2.1.0 export with its validator (AU-1).**
 - **`ravenseat doctor` names a missing status line (needed for session rows and the orchestrator's own cost) in one INFO row with the exact setting; it changes no settings (EFF-0a).**
 
+### Changed
+- A FLAKY test file line says "(changed by this track)" when the file is in the track's own diff, and that a fix round should look at it; still green (FLK-2).
+- The mission template asks for one `Not run: <check> (<reason>)` line per check a track could not run, never reported as passed (KEEL-1).
+- The rule inventory in orchestration.md says for each rule what it prevents and when it can be removed (RULE-1).
+
 ### Fixed
 - **Reviewer agents and agents with a lowercase task id get their task's cost again, and a helper is never linked to a task by a later message (EFF-0a).**
 - Gate locks: a run never holds a machine gate slot while it waits for its project's evidence lock, the evidence lock has a heartbeat and a live holder is never taken over, a holder that loses its slot ends not completed, and a short targeted `ravenseat heavy` test run gets a fast lane instead of waiting behind quick or full gates.

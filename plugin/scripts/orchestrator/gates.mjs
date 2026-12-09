@@ -1561,6 +1561,7 @@ if (FILE_PLAN?.runs.length) {
     rerunSec: (Date.now() - t1) / 1000,
   });
   const at = String(START.sha).slice(0, 12);
+  const trackChanged = changedFiles().files ?? null; // FLK-2: the track's diff against its base, null when unknown
   if (result.ok) {
     // REV-L2: `flaky` keeps its meaning (the commands that were red, then green: the gate health view, flakyObserved
     // and receive read it as commands); the files go in `flaky_files`.
@@ -1568,14 +1569,13 @@ if (FILE_PLAN?.runs.length) {
     flakyFiles = result.flaky;
     failedGates.length = 0;
     failedCount = 0;
-    for (const f of flakyFiles) console.log(`FLAKY: ${f} was red, then green on a rerun of only the red files on the same commit ${at}; counted as green.`);
+    for (const f of flakyFiles) console.log(TF.fileFlakyLine(f, { at, changed: trackChanged }));
   } else {
     if (result.stopped.length) timedOutAny = true;
     if (result.accounted && result.red.length) fileRerunRed = result.red;
     // SEC-M2: a partial rerun (some files green, some red again) still names the green ones as flaky; the run stays red.
     flakyFiles = result.passed ?? [];
-    for (const f of flakyFiles)
-      console.log(`FLAKY: ${f} was red, then green on a rerun of only the red files on the same commit ${at}; the run stays red for the other files.`);
+    for (const f of flakyFiles) console.log(TF.fileFlakyLine(f, { at, partial: true, changed: trackChanged }));
     const text = `Not flaky: ${result.reason}. The run stays red.`;
     console.log(text);
     if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
