@@ -1,6 +1,24 @@
 // Test setup for Ravenseat (locally and in .github/workflows/ci.yml). The tests live in plugin/scripts/orchestrator/**/__tests__.
-// TZ is set here because several rules (night window, day, weekly quota) are computed in Europe/Oslo.
-process.env.TZ = process.env.TZ || 'Europe/Oslo';
+// One hermetic environment for the whole run (TSTL-3): the forks inherit this process's environment, and product code reads
+// many RAVENSEAT_*, QUEUE_* and CLAUDE_* names. A run started inside a gate, a track or a Claude session would otherwise
+// pass that run's own variables (RAVENSEAT_TRACK, QUEUE_SCRATCHPAD, QUEUE_ROOT, CLAUDE_PROJECT_DIR ...) to every child a
+// test spawns. So every product variable is removed first, except the short allow-list below (user and test-run
+// settings, not run state); the defaults after it then always apply. A test that needs a value sets it itself, as before.
+// Pinned in scripts/__tests__/hermeticTestEnv.test.mjs.
+const KEEP_ENV = new Set([
+  'RAVENSEAT_HIDE_WINDOWS', // a user setting (lib/hideWindows.cjs)
+  'RAVENSEAT_CI_MAX_WORKERS', // the worker count in CI (below)
+  'RAVENSEAT_TEST_ENV', // turns scripts/test-env.mjs off
+  'RAVENSEAT_TEST_RUN_OUT', // test:changed's count file for scripts/test-run-reporter.mjs
+  'RAVENSEAT_TEST_RUNS', // the local test run log (scripts/test-runs.mjs)
+  'RAVENSEAT_TEST_RUNS_LOG',
+]);
+for (const name of Object.keys(process.env)) {
+  const up = name.toUpperCase();
+  if (/^(RAVENSEAT|QUEUE|CLAUDE)_/.test(up) && !KEEP_ENV.has(up)) delete process.env[name];
+}
+// TZ is fixed because several rules (night window, day, weekly quota) are computed in Europe/Oslo.
+process.env.TZ = 'Europe/Oslo';
 // The load guard is on by default (loadGuard.minFreeMemoryPct 10): the tests measure a fixed, roomy machine, so a busy
 // developer machine never stops a test's start. Tests of the guard set QUEUE_LOAD themselves.
 process.env.QUEUE_LOAD = process.env.QUEUE_LOAD || 'free=100';
@@ -13,6 +31,7 @@ process.env.QUEUE_WAIT = process.env.QUEUE_WAIT || 'off';
 // The project root is an empty temporary folder, so a test never picks up the tree it happens to run in. Without this, the
 // same tests behave differently on a track branch (the queue treats the command as coming from that track) and in a checkout
 // with a real queue (queue.config.json, scripts/.queue/git-surface.json). A test that needs a root sets or removes QUEUE_ROOT.
+// An inherited QUEUE_ROOT is removed above, so the run always gets its own empty root.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
