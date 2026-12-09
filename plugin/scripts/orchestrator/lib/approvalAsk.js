@@ -87,14 +87,16 @@ function forMode(finding, mode, { away = null } = {}) {
  * becomes a deny that says the line is queued for the owner and the work goes on. The deny is final for this line: a
  * retry another way would be the same override without the owner. Pure.
  * @param {{ decision: string, reason: string, rule?: string }} finding
- * @param {{ id?: string|null, answers?: boolean }} away id: the queued ask; answers: the line applies or answers queued
- *   asks itself, so nothing new is queued
+ * @param {{ id?: string|null, answers?: boolean, secret?: boolean }} away id: the queued ask; answers: the line applies or
+ *   answers queued asks itself, so nothing new is queued; secret: the line holds a key or secret value, never stored
  */
 function awayDeny(finding, away) {
   const unread = /-unread$|^unread-/.test(String(finding.rule ?? ''));
   const queued = away.answers
     ? 'The owner is away (approvals.mode, ravenseat away), and this line applies or answers queued asks, which only the owner does: it is not queued again.'
-    : away.id
+    : away.secret
+      ? "The owner is away (approvals.mode, ravenseat away), and this line holds the board's key or one of the project's secret values, so it is not queued (the queue and the board would show it). Name the step, never the value, in your summary for the owner."
+      : away.id
       ? `Queued for the owner as ${away.id} (away mode): they answer it in /ravenseat:decide or on the board, and ravenseat away apply --by owner runs it.`
       : 'The owner is away (approvals.mode, ravenseat away); the line could not be queued, so name it in your summary for the owner.';
   const next = unread

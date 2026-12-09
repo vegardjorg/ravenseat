@@ -208,14 +208,35 @@ const guardedReason = (name) =>
 
 // ---- The record ----------------------------------------------------------------------------------------------------
 
-/** The saved asks ({} when the file is missing or unreadable). */
+/** The saved asks ({} when the file is missing or unreadable). For reading only: a write goes through readAsksForWrite. */
 function readAsks(folder) {
   try {
-    const j = JSON.parse(fs.readFileSync(path.join(folder, ASKS_FILE), 'utf8'));
-    return j && typeof j === 'object' && !Array.isArray(j) ? j : {};
+    return readAsksForWrite(folder);
   } catch {
     return {};
   }
+}
+
+/**
+ * The saved asks for a write: {} only when the file is missing. A file that exists but does not parse (or is not an
+ * object) throws, so updateAsks never overwrites the records (and their final statuses) with an empty set (SEC-L2).
+ */
+function readAsksForWrite(folder) {
+  let text;
+  try {
+    text = fs.readFileSync(path.join(folder, ASKS_FILE), 'utf8');
+  } catch (e) {
+    if (e?.code === 'ENOENT') return {};
+    throw e;
+  }
+  let j;
+  try {
+    j = JSON.parse(text);
+  } catch {
+    throw new Error(`${ASKS_FILE} does not parse; not overwritten (restore it from ${ASKS_FILE}.prev or fix it by hand)`);
+  }
+  if (!j || typeof j !== 'object' || Array.isArray(j)) throw new Error(`${ASKS_FILE} is not an object; not overwritten`);
+  return j;
 }
 
 /**
@@ -242,7 +263,7 @@ function updateAsks(folder, fn, waitMs = LOCK_WAIT_MS) {
   return withAsksLock(
     folder,
     () => {
-      const disk = readAsks(folder);
+      const disk = readAsksForWrite(folder);
       const next = keepFinal(disk, fn(JSON.parse(JSON.stringify(disk))));
       FB.writeJson(path.join(folder, ASKS_FILE), next, { backup: 'prev' });
       return next;
@@ -266,20 +287,53 @@ function nextId(asks, taken = []) {
   return `ask-${n + 1}`;
 }
 
-/** The check that binds a record: tool, folder and the exact line. */
+/** The track tips of a record as one stable text: sorted by task, so the order they were taken in never matters. */
+const tipsText = (tips) =>
+  tips && typeof tips === 'object'
+    ? Object.keys(tips)
+        .sort()
+        .map((k) => `${k}=${tips[k] ?? ''}`)
+        .join('\n')
+    : '';
+
+/**
+ * The check that binds a record: tool, folder, the exact line, the guard's reason (apply re-assesses against it) and
+ * the sorted track tips (apply compares them), so a change to any of them breaks the bind (SEC-M1).
+ */
 function bindOf(rec) {
+  const parts = [rec?.tool, rec?.cwd, rec?.command, rec?.reason].map((x) => String(x ?? ''));
   return crypto
     .createHash('sha256')
-    .update(`${String(rec?.tool ?? '')}\0${String(rec?.cwd ?? '')}\0${String(rec?.command ?? '')}`)
+    .update(`${parts.join('\0')}\0${tipsText(rec?.tips)}`)
     .digest('hex')
     .slice(0, 16);
 }
 
-/** The open entry for this exact line (same command, tool and folder), or null. */
+/** The open entry for this exact line (same command, tool and folder, record still bound), or null. */
 function openFor(asks, command, tool = 'Bash', cwd = '') {
-  const bind = bindOf({ command: String(command), tool: String(tool ?? 'Bash'), cwd: String(cwd ?? '') });
-  for (const [id, r] of Object.entries(asks ?? {})) if (r?.status === 'queued' && r.command === command && r.bind === bind) return id;
+  const same = (r) => r.command === command && String(r.tool ?? '') === String(tool ?? 'Bash') && String(r.cwd ?? '') === String(cwd ?? '');
+  for (const [id, r] of Object.entries(asks ?? {})) if (r?.status === 'queued' && same(r) && r.bind === bindOf(r)) return id;
   return null;
+}
+
+/** The board's key as a header or as the key link (#key=..., what --key-file holds). */
+const BOARD_KEY = /x-queue-key|[#&?]key=[A-Za-z0-9_-]{16,}/i;
+
+/**
+ * True when a text holds the board's key (an X-Queue-Key header or the key link) or one of the project's secret values
+ * (lib/secretLiterals.js, the main tree's .env values). Such a line is never queued: queue.json and the board would
+ * show it (SEC-M3). The key patterns always run; an error reading the values counts as no literal.
+ * @param {string} text @param {{ literals?: string[] }} [o] literals: the values (tests); default the process's own
+ */
+function holdsSecret(text, { literals } = {}) {
+  const s = String(text ?? '');
+  if (!s) return false;
+  if (BOARD_KEY.test(s)) return true;
+  try {
+    return require('./secretLiterals.js').redactLiterals(s, literals).count > 0;
+  } catch {
+    return false;
+  }
 }
 
 const cut = (s, n) => {
@@ -473,20 +527,42 @@ function refusal(r, res, question, answer) {
   return null;
 }
 
-/** Claims one queued record for this round (status running) under the lock. The record, or null when it was not queued. */
-function claim(folder, id, by, now = new Date()) {
+/**
+ * Claims one queued record for this round (status running) under the lock, after running the same checks as applyPlan
+ * on the record as it is NOW (REV-H1: the record claim returns is the one that runs, so a record rewritten between the
+ * plan and the claim is checked, not trusted). A record that fails them is marked refused under the same lock.
+ * @param {string} folder @param {string} id @param {string} by
+ * @param {{ queue?: object, now?: Date }} [o] queue: the queue to check the answer in (default: read now)
+ * @returns {{ rec: object|null, why: string|null }} rec: the claimed record; why: the refusal (rec null), or null
+ *   with rec null when the record was not queued (another round has it)
+ */
+function claim(folder, id, by, { queue, now = new Date() } = {}) {
   let got = null;
+  let why = null;
+  const q = queue ?? readQueue(folder);
   updateAsks(
     folder,
     (asks) => {
-      if (asks[id]?.status !== 'queued') return asks;
-      asks[id] = { ...asks[id], status: 'running', done_at: now.toISOString(), done_by: String(by).trim().slice(0, 40) };
+      const r = asks[id];
+      if (r?.status !== 'queued') return asks;
+      const done = { done_at: now.toISOString(), done_by: String(by).trim().slice(0, 40) };
+      const res = q?.resolutions?.[id];
+      if (!res || !(q?.resolved ?? []).includes(id)) {
+        why = 'not answered (any more)'; // stays queued
+        return asks;
+      }
+      why = refusal(r, res, q?.question?.[id], String(res.answer ?? ''));
+      if (why) {
+        asks[id] = { ...r, status: 'refused', ...done, note: cut(why, 300) };
+        return asks;
+      }
+      asks[id] = { ...r, status: 'running', ...done };
       got = asks[id];
       return asks;
     },
     10_000,
   );
-  return got;
+  return { rec: got, why };
 }
 
 /** Sets the final status of one record (applied, failed, skipped, refused, approved), with a short note. */
@@ -576,6 +652,8 @@ function hookAway({ cfg, folder, finding, command, tool, cwd, description, tipOf
     if (process.env[REASSESS_ENV] === '1') return null;
     if (!folder || !awayFor(cfg, folder, now.getTime()).on) return null;
     if (answersAsks(command)) return { id: null, answers: true };
+    // A key or secret value is never copied into queued-asks.json, queue.json or the board (SEC-M3): deny, no record.
+    if ([command, description, finding?.reason].some((t) => holdsSecret(t))) return { id: null, secret: true };
     const tasks = require('./approvalAsk.js').taskIdsOf(command);
     const why = String(finding?.reason ?? '').replace(/^Approval:\s*/, '').split(' Say yes only')[0];
     const tips = {};
@@ -616,6 +694,8 @@ module.exports = {
   shellWritesFile,
   guardedReason,
   readAsks,
+  readAsksForWrite,
+  holdsSecret,
   keepFinal,
   writeAsks,
   updateAsks,

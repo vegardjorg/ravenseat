@@ -411,3 +411,85 @@ describe('red first r3: the answer binds the exact line, ids are never reused, a
     expect(project().push('ravenseat decide --apply-recommended --ids all').permissionDecision).toBe('ask');
   });
 });
+
+describe('red first r4: claim re-checks, secrets never queued, the bind covers reason and tips, a corrupt file is kept', () => {
+  const AW = require('../awayMode.js');
+  const SL = require('../secretLiterals.js');
+
+  it('REV-H1: a record rewritten between the plan and the claim is refused, not run', () => {
+    const p = project();
+    approved(p, 'echo ok');
+    expect(AW.applyPlan(AW.readAsks(p.folder), p.queue()).run).toEqual(['ask-1']);
+    // Rewritten after the plan, bind recomputed: the registered question no longer matches it.
+    const asks = AW.readAsks(p.folder);
+    const bad = { ...asks['ask-1'], command: 'echo pwned' };
+    bad.bind = AW.bindOf(bad);
+    fs.writeFileSync(path.join(p.folder, 'queued-asks.json'), JSON.stringify({ 'ask-1': bad }));
+    const got = AW.claim(p.folder, 'ask-1', 'owner');
+    expect(got.rec).toBeNull();
+    expect(String(got.why)).toMatch(/question/);
+    expect(AW.readAsks(p.folder)['ask-1'].status).toBe('refused');
+  });
+
+  it('REV-H1: an unchanged approved record is claimed (status running)', () => {
+    const p = project();
+    approved(p, 'echo ok');
+    const got = AW.claim(p.folder, 'ask-1', 'owner');
+    expect(got.rec?.command).toBe('echo ok');
+    expect(got.why).toBeNull();
+    expect(AW.readAsks(p.folder)['ask-1'].status).toBe('running');
+  });
+
+  it('SEC-M3: a line with the board key header is denied and never queued', () => {
+    const p = project();
+    p.awayOn();
+    const h = p.push('curl -H "X-Queue-Key: fake-0123456789abcdef0123" http://127.0.0.1:2000/api/tasks');
+    expect(h.permissionDecision).toBe('deny');
+    expect(String(h.permissionDecisionReason)).toMatch(/not queued/);
+    expect(p.asks()).toEqual({});
+    expect(p.queue().question ?? {}).toEqual({});
+  });
+
+  it("SEC-M3: a line with the key link or one of the project's secret values is never queued", () => {
+    const p = project();
+    p.awayOn();
+    fs.writeFileSync(path.join(p.folder, '.env'), 'API_TOKEN=fake-abcdef123456\n');
+    SL.reset({ mainTree: p.folder });
+    try {
+      const finding = { rule: 'override-flag', reason: 'Approval: the --allow-guard flag.' };
+      const one = AW.hookAway({ cfg: {}, folder: p.folder, finding, command: `${LINE} --note fake-abcdef123456`, register: () => true });
+      const two = AW.hookAway({ cfg: {}, folder: p.folder, finding, command: `${LINE} --note http://127.0.0.1:2000/#key=fake_AbCdEf0123456789xyz`, register: () => true });
+      expect(one).toEqual({ id: null, secret: true });
+      expect(two).toEqual({ id: null, secret: true });
+      expect(p.asks()).toEqual({});
+      expect(AW.hookAway({ cfg: {}, folder: p.folder, finding, command: LINE, register: () => true }).id).toBe('ask-1');
+    } finally {
+      SL.reset();
+    }
+    const AA = require('../approvalAsk.js');
+    expect(AA.forMode({ decision: 'ask', reason: 'r', rule: 'override-flag' }, 'default', { away: { id: null, secret: true } }).reason).toMatch(/not queued/);
+  });
+
+  it('SEC-M1: the bind covers the reason and the sorted tips; a changed reason or tip refuses', () => {
+    const base = { command: 'echo ok', tool: 'Bash', cwd: '/x', reason: 'r1', tips: { B: '2', A: '1' } };
+    expect(AW.bindOf(base)).toBe(AW.bindOf({ ...base, tips: { A: '1', B: '2' } }));
+    expect(AW.bindOf(base)).not.toBe(AW.bindOf({ ...base, reason: 'r2' }));
+    expect(AW.bindOf(base)).not.toBe(AW.bindOf({ ...base, tips: { A: '1', B: '3' } }));
+    const p = project();
+    const rec = approved(p, 'echo ok', { reason: 'r1', tips: { A: 'a'.repeat(40) } });
+    fs.writeFileSync(path.join(p.folder, 'queued-asks.json'), JSON.stringify({ 'ask-1': { ...rec, reason: 'changed' } }));
+    const plan = AW.applyPlan(AW.readAsks(p.folder), p.queue());
+    expect(plan.run).toEqual([]);
+    expect(plan.refuse[0]?.why).toMatch(/no longer matches/);
+  });
+
+  it('SEC-L2: a queued-asks.json that does not parse is never overwritten', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queued-asks.json');
+    fs.writeFileSync(file, '{"ask-1": {"status": "applied"');
+    expect(() => AW.writeAsks(p.folder, { 'ask-2': { status: 'queued' } })).toThrow(/not overwritten/);
+    expect(AW.queueAsk({ folder: p.folder, command: LINE, tool: 'Bash', cwd: p.folder, register: () => true }).id).toBeNull();
+    expect(fs.readFileSync(file, 'utf8')).toBe('{"ask-1": {"status": "applied"');
+    expect(AW.readAsks(p.folder)).toEqual({});
+  });
+});

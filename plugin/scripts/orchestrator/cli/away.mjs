@@ -53,9 +53,10 @@ function apply() {
   for (const id of plan.wait) console.log(`${id}: not answered yet.`);
   for (const id of plan.run) {
     // Claimed under the lock first: two rounds (the board and the CLI) never run the same line.
-    const rec = AW.claim(FOLDER, id, by);
+    // REV-H1: claim checks the record it returns again under the lock (the same checks as the plan, on a fresh queue).
+    const { rec, why } = AW.claim(FOLDER, id, by, { queue: read() });
     if (!rec) {
-      console.log(`${id}: not run: another round has it.`);
+      console.log(`${id}: not run: ${why ?? 'another round has it'}.`);
       continue;
     }
     if (rec.tool === 'Write') {
