@@ -116,6 +116,28 @@ describe('the patch target parser', () => {
     // A patch without its text fails closed in the codec.
     expect(() => hooks.read({ ...envelope, tool_name: 'apply_patch', tool_input: {} })).toThrow(/Patch text/);
   });
+
+  // Fix round 2 (M1): Codex trims a line with Rust's trim (every Unicode White_Space), JS trim() keeps U+0085 (NEL).
+  // `CLAUDE.md\u0085` would reach the write rule as another file than the one Codex writes, so it is refused.
+  it('refuses a path that Unicode trimming or Win32 naming would turn into another file', () => {
+    const update = (file: string) => `*** Begin Patch\n*** Update File: ${file}\n@@\n-a\n+b\n*** End Patch`;
+    for (const file of ['CLAUDE.md\u0085', '\u0085CLAUDE.md', 'CLAUDE.md\u00a0', '\u2003CLAUDE.md', 'CLAUDE.md\u3000'])
+      expect(() => targets(update(file), cwd), JSON.stringify(file)).toThrow(/Invalid patch path/);
+    // A control character anywhere in the path is refused, not only at its edges.
+    for (const file of ['CLA\u0085UDE.md', 'a\u0007b.js', 'a\u001fb.js'])
+      expect(() => targets(update(file), cwd), JSON.stringify(file)).toThrow(/Invalid patch path/);
+    // A header hidden behind a leading U+0085 is still a header (as Codex reads it), so its target reaches the rule.
+    const hidden = '*** Begin Patch\n*** Update File: a.js\n@@\n-a\n+b\n\u0085*** Delete File: CLAUDE.md\n*** End Patch';
+    expect(targets(hidden, cwd)).toEqual([path.join(cwd, 'a.js'), path.join(cwd, 'CLAUDE.md')]);
+    // L1: Win32 drops a trailing dot or space of a path part (CLAUDE.md. is written as CLAUDE.md), and a colon names
+    // a stream of the same file (CLAUDE.md::$DATA), so neither passes.
+    for (const file of ['CLAUDE.md.', '.claude./settings.json', 'docs /a.md', 'CLAUDE.md::$DATA', 'a.md:x'])
+      expect(() => targets(update(file), cwd), JSON.stringify(file)).toThrow(/Invalid patch path/);
+    // Ordinary names, '.' and '..' parts, inner spaces and a drive letter still pass.
+    expect(targets(update('./src/my file.js'), cwd)).toEqual([path.join(cwd, 'src', 'my file.js')]);
+    expect(targets(update('../x/.env'), cwd)).toEqual([path.resolve(cwd, '../x/.env')]);
+    expect(targets(update('C:/repo/a.js'), cwd)).toEqual([path.resolve(cwd, 'C:/repo/a.js')]);
+  });
 });
 
 describe('the policy binding', () => {

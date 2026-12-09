@@ -10,6 +10,10 @@
 // Fix round 1 (M2): a line is trimmed before it is matched as a header, as Codex does, so a header hidden behind leading
 // spaces inside a body is still a target; an Add File body takes only '+' lines; a path with leading or trailing
 // whitespace is refused (the file Codex writes may differ from the one the rule checks).
+// Fix round 2 (M1, L1): the trim is Unicode White_Space, as Rust's str::trim in Codex (JS trim() keeps U+0085, so
+// `CLAUDE.md\u0085` reached the rule as another file than the one Codex writes). A path is refused when it has white
+// space or U+FEFF at an edge, a control character anywhere, or a part that Win32 would rename on write: a trailing dot
+// or space (CLAUDE.md. is written as CLAUDE.md) or a colon after a drive letter (CLAUDE.md::$DATA is CLAUDE.md).
 //
 // INERT: nothing calls this outside ./hooks.js and the tests; no hook is registered (plans/codex-orchestrator-build-
 // plan-2026-12-07.md B6). Pure, no I/O. Tested in lib/__tests__/clientCodexHooks.test.ts.
@@ -17,6 +21,32 @@
 'use strict';
 
 const path = require('node:path');
+
+// Rust's char::is_whitespace is the Unicode White_Space property; JS trim() differs (it keeps U+0085, drops U+FEFF).
+const OUTER_SPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
+const EDGE = /^[\p{White_Space}﻿]|[\p{White_Space}﻿]$/u;
+const CONTROL = /\p{Cc}/u;
+
+/** Unicode-trims a line the way Codex does before it matches a header. */
+function codexTrim(line) {
+  return line.replace(OUTER_SPACE, '');
+}
+
+/**
+ * True when Codex could write another file than the one the rule sees for this path.
+ * @param {string} file the path as the header names it
+ */
+function unsafePath(file) {
+  if (!file || EDGE.test(file) || CONTROL.test(file)) return true;
+  const parts = file.split(/[\\/]/);
+  return parts.some((part, index) => {
+    if (part === '.' || part === '..') return false;
+    // Win32 drops a trailing dot or space of a part; a colon names a stream, except in a leading drive letter.
+    if (/[.\p{White_Space}]$/u.test(part)) return true;
+    const rest = index === 0 && /^[A-Za-z]:/.test(part) ? part.slice(2) : part;
+    return rest.includes(':');
+  });
+}
 
 /**
  * The absolute target paths of a patch, in the order they appear, each once.
@@ -33,7 +63,7 @@ function targets(command, cwd) {
   let operation = null;
   let hasBody = false;
   for (const line of lines.slice(1, -1)) {
-    const bare = line.trim();
+    const bare = codexTrim(line);
     const header = /^\*\*\* (Add File|Update File|Delete File|Move to): (.*)$/.exec(bare);
     if (header) {
       const [, kind, file] = header;
@@ -45,9 +75,9 @@ function targets(command, cwd) {
         operation = kind;
         hasBody = false;
       }
-      // The header is matched on the trimmed line, so the path's own spacing is checked on the raw line.
+      // The header is matched on the trimmed line, so the path's own spacing is checked on the raw line too.
       const raw = line.slice(line.indexOf(': ') + 2);
-      if (!file.trim() || raw !== raw.trim() || /[\0\r\n]/.test(file)) throw new Error('Invalid patch path');
+      if (raw !== file || unsafePath(file)) throw new Error('Invalid patch path');
       paths.add(path.resolve(cwd, file));
       continue;
     }
