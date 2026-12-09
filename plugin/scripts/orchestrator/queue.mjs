@@ -1004,6 +1004,11 @@ if (MODULE_COMMANDS[command] && !CLOUD_WHILE_OFF && !KK.featureOn(MODULE_COMMAND
   process.exit(0);
 }
 
+// The stuck sweep's throttled run (JAM-9, lib/stuckPiggyback.js) rides on the commands that touch the queue.
+if (['show', 'fill', 'receive', 'merge', 'add', 'edit', 'wait'].includes(command)) {
+  (await import('./cli/pulseCheck.mjs')).stuckPiggyback();
+}
+
 // ---- Commands ----------------------------------------------------------------------------------------------
 if (command === 'init') {
   (await import('./cli/tasks.mjs')).cmdInit();

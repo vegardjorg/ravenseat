@@ -80,6 +80,8 @@ beforeAll(async () => {
     QUEUE_TIME_LOG: path.join(root, 'times.jsonl'),
     QUEUE_GIT: root,
     DISABLE_UPDATES: '1',
+    // `show` would write stuck-sweep.json (the JAM-9 piggyback) into the real folder this test compares byte for byte.
+    QUEUE_STUCK_PIGGYBACK: 'off',
   };
   fs.writeFileSync(path.join(root, 'queue.config.json'), '{ "mode": "full" }\n');
   expect((await run(env, root, 'queue.mjs', 'init')).code).toBe(0);

@@ -139,6 +139,7 @@ const { REQUIRES } = require('./settings/requires.js');
  */
 const AREAS = Object.freeze([
   require('./settings/project.js'), // sections 1, 2, 3
+  require('./settings/stuck.js'), // section 3b, the stuck sweep (JAM-9)
   require('./settings/gates.js'), // sections 4, 5, 6
   require('./settings/guards.js'), // section 7
   require('./settings/permissions.js'), // section 7b, Permission prompts (PERM-3; after 7, so the numbers of the others stay)

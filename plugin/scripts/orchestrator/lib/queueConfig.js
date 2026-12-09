@@ -318,6 +318,7 @@ const STANDARD = Object.freeze({
   // Evidence snapshot when a track turns SILENT (lib/silentSnapshot.js, roadmap 0y Y4): one local, redacted, capped
   // file per silence in <dataFolder>/silent-snapshots/, the newest `keep` kept. It never stops work, so it is on.
   silentSnapshot: { enabled: true, keep: 20, maxKB: 64 },
+  stuck: { delivered: true, unverified: true, ciGreen: true, fixFirst: true, silent: true, partialGates: true, staleReview: true, lostWaiter: true, stuckRun: true, pickedLong: true, cancelledDep: true, pulseStale: true, receiveAfterMin: 15, reviewDays: 3, runQuietMin: 15, pickedHours: 24, everyMin: 5, pulseEveryMin: 30, onceDays: 7 },
   // Read ownership (task field reads, lib/logic/conflicts.js): a task that reads a file an active task changes, or
   // that would change a file an active task reads. "wait" = it waits until the other is done; "warn" = it starts, and
   // start, fill, explain and the mission name the overlap. Two readers never block each other.

@@ -74,7 +74,7 @@ function setupFrom(cfg = {}, env = process.env) {
   blockSec = Math.min(MAX_BLOCK_SEC, blockSec);
   const budgets = [cfg?.gates?.timeoutSec, cfg?.baseGate?.timeoutSec, cfg?.doneCheck?.timeoutSec, 900].map((v) => wholeOrNull(v) ?? 0);
   const hardEnv = wholeOrNull(env.QUEUE_WAIT_HARD_SEC);
-  const hardSec = hardEnv && hardEnv > 0 ? hardEnv : Math.max(7200, 4 * Math.max(...budgets));
+  const hardSec = hardEnv && hardEnv > 0 ? hardEnv : Math.max(3600, Math.round(1.5 * Math.max(...budgets)) + 900);
   return { blockSec, hardSec };
 }
 
