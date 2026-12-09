@@ -74,6 +74,14 @@ export function cmdLimit() {
     const t = edit((queue) => {
       const r = L.parseLimit(name, raw, { ...L.DEFAULT_LIMITS, ...(queue.limits ?? {}) });
       if ('error' in r) die(r.error);
+      // LIM-1 (stops 09.12, S3): a slot limit below what is in use now stops fill until the use drops, so it is
+      // refused unless --below-use says it is on purpose. "off" (null) is never below.
+      const below = belowUse(name, r.val, queue);
+      if (below && !a.includes('--below-use'))
+        die(
+          `${name} ${r.val} is below what is in use now: ${below}. Fill starts nothing new for it until that drops.\n` +
+            `To set it anyway: ${CLI} limit ${name} ${raw} --below-use`,
+        );
       before = shown(queue);
       // The weakening rule of `settings set` (cli/settings.mjs): no limit row weakens a guard today, so this passes
       // through, but a limit that gets `weakens` in the registry needs --i-understand --by owner here too.
@@ -121,6 +129,25 @@ export function cmdLimit() {
   if (night.active) console.log(night.message);
   const usageStop = L.usageLimitGuard();
   if (usageStop) console.log(usageStop.message);
+}
+
+/**
+ * What a new slot limit would be below right now (LIM-1), as text for the refusal, or null when it is at or above the
+ * use (or "off", or a limit that is not a slot limit). The counts are the ones selectNext uses (L.spaceUse).
+ * @returns {string|null}
+ */
+function belowUse(name, value, queue) {
+  if (value == null || !Number.isFinite(Number(value))) return null;
+  const use = L.spaceUse(queue);
+  const n = Number(value);
+  if (name === 'maxConcurrent' && n < use.agents) return `${use.agents} running`;
+  if (name === 'maxDPlus' && n < use.dPlus) return `${use.dPlus} D+ running`;
+  if (name === 'maxReview' && n < use.review) return `${use.review} in review (${use.reviewIds.join(', ')})`;
+  if (name === 'maxPerDomain') {
+    const [domain, most] = [...use.perDomain].sort((x, y) => y[1] - x[1])[0] ?? [null, 0];
+    if (n < most) return `${most} in domain ${domain}`;
+  }
+  return null;
 }
 
 /** `ravenseat capacity` (the usage is at the top of queue.mjs). */

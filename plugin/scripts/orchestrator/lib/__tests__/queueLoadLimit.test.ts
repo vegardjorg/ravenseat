@@ -202,6 +202,66 @@ describe('queue.mjs: the load guard', () => {
     expect(run(['limit', 'maxConcurrent', '3'], 'free=50').out.split('\n')[0]).toBe('maxConcurrent: 3 (unchanged)');
   });
 
+  // LIM-1 (stops 09.12, S3): maxReview was set to 4 while 6 tracks were in review, and fill stopped until the owner
+  // raised it again. A slot limit below what is in use now is refused with the numbers and the confirm command.
+  describe('a slot limit below what is in use now (LIM-1)', () => {
+    const withTasks = (extra: Task[], limits: Record<string, number | null> = {}) =>
+      writeFileSync(
+        join(folder, 'queue.json'),
+        JSON.stringify({ ...queueWith(limits), tasks: [task('A'), ...extra], next_migr: 100 }),
+      );
+    const inReview = (n: number): Task[] =>
+      Array.from({ length: n }, (_, i) => ({ ...task(`V${i + 1}`), status: 'review' }));
+    const running = (n: number, extra: Partial<Task> = {}): Task[] =>
+      Array.from({ length: n }, (_, i) => ({ ...task(`R${i + 1}`), status: 'running', ...extra }));
+
+    it('maxReview below the tracks in review is refused with the numbers and the confirm command', () => {
+      withTasks(inReview(6), { maxConcurrent: 8, maxReview: 8 });
+      const r = run(['limit', 'maxReview', '4'], 'free=50');
+      expect(r.code).not.toBe(0);
+      expect(r.error).toContain('maxReview 4 is below what is in use now: 6 in review');
+      expect(r.error).toContain('limit maxReview 4 --below-use');
+      expect(readQueue().limits?.maxReview).toBe(8);
+    });
+
+    it('--below-use sets it on purpose', () => {
+      withTasks(inReview(6), { maxConcurrent: 8, maxReview: 8 });
+      const r = run(['limit', 'maxReview', '4', '--below-use'], 'free=50');
+      expect(r.code).toBe(0);
+      expect(r.out.split('\n')[0]).toBe('maxReview: 8 -> 4');
+      expect(readQueue().limits?.maxReview).toBe(4);
+    });
+
+    it('at or above current use works as before, and "off" is never refused', () => {
+      withTasks(inReview(6), { maxConcurrent: 8, maxReview: 8 });
+      expect(run(['limit', 'maxReview', '6'], 'free=50').code).toBe(0);
+      expect(readQueue().limits?.maxReview).toBe(6);
+      expect(run(['limit', 'maxReview', '7'], 'free=50').code).toBe(0);
+      expect(run(['limit', 'maxReview', 'off'], 'free=50').code).toBe(0);
+      expect(readQueue().limits?.maxReview).toBeNull();
+    });
+
+    it('maxConcurrent, maxDPlus and maxPerDomain count the running agents and the busiest domain', () => {
+      withTasks([...running(2, { class: 'D+' }), ...running(1, { domain: 'server' })].map((o, i) => ({ ...o, id: `R${i}` })));
+      const c = run(['limit', 'maxConcurrent', '2'], 'free=50');
+      expect(c.code).not.toBe(0);
+      expect(c.error).toContain('maxConcurrent 2 is below what is in use now: 3 running');
+      expect(c.error).toContain('limit maxConcurrent 2 --below-use');
+      const d = run(['limit', 'maxDPlus', '1'], 'free=50');
+      expect(d.code).not.toBe(0);
+      expect(d.error).toContain('maxDPlus 1 is below what is in use now: 2 D+ running');
+      const p = run(['limit', 'maxPerDomain', '1'], 'free=50');
+      expect(p.code).not.toBe(0);
+      expect(p.error).toContain('maxPerDomain 1 is below what is in use now: 2 in domain client');
+      expect(readQueue().limits).toMatchObject({ maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7 });
+      expect(run(['limit', 'maxConcurrent', '3'], 'free=50').code).toBe(0);
+      expect(run(['limit', 'maxDPlus', '2'], 'free=50').code).toBe(0);
+      expect(run(['limit', 'maxPerDomain', '2'], 'free=50').code).toBe(0);
+      expect(run(['limit', 'maxPerDomain', '1', '--below-use'], 'free=50').code).toBe(0);
+      expect(readQueue().limits?.maxPerDomain).toBe(1);
+    });
+  });
+
   it('limit shows and sets allSlotsFreeMemoryPct, and the queue value moves the slot ramp (finding #40)', () => {
     expect(run(['limit'], 'free=50').out).toMatch(/allSlotsFreeMemoryPct +(\d+|off)/);
     expect(run(['limit', 'allSlotsFreeMemoryPct', '20'], 'free=50').out.split('\n')[0]).toMatch(/^allSlotsFreeMemoryPct: (\d+|off) -> 20$/);
