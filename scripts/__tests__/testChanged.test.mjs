@@ -641,7 +641,7 @@ describe('TSP-7: a one-file change in lib/ no longer reaches most of the suite',
     expect(names(r)).not.toContain('mid1.test.ts');
     expect(names(r)).not.toContain('top3.test.ts');
     expect(transitiveImporters([`${O}/a.js`, `${O}/b.js`, `${O}/c.js`], new Map([[`${O}/a.js`, new Set([`${O}/b.js`])], [`${O}/b.js`, new Set([`${O}/c.js`])]])).get(`${O}/c.js`)).toBe(2);
-    expect(HUB_SHARE).toBe(0.2);
+    expect(HUB_SHARE).toBe(0.1); // the owner's TSP-7b answer, 09.12
   });
 
   it('never fewer than the tests that import a changed file directly', () => {

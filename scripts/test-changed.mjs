@@ -160,10 +160,11 @@ export function slowSkips({ slow, changed, files }) {
  * Why transitive at 20 % (TSP-7b, the owner's answer to TSP-7): direct importers at 5 % marked the plumbing but not the
  * modules one step below a hub's callers, so a one-file lib change still reached most of the suite through the CLI's
  * own imports (median 342 of 586 tests). Counting every source that reaches the module marks what most of the code
- * stands on, whatever the import depth; the measured numbers are in TSP-7b's track result.
+ * stands on, whatever the import depth; the measured numbers are in TSP-7b's track result. The owner lowered it to
+ * 10 % on 09.12 (answer to TSP-7b): watch for late catches, raise to 12-15 % if they show up.
  */
-export const HUB_SHARE = 0.2;
-/** And at least this many importers: in a small repo 20 % is one or two files, which says nothing. */
+export const HUB_SHARE = 0.1;
+/** And at least this many importers: in a small repo 10 % is one or two files, which says nothing. */
 export const HUB_MIN = 10;
 
 /** Changed files that every test depends on (or that change how the tests run). Paths from the repo root. */
