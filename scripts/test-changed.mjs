@@ -152,16 +152,18 @@ export function slowSkips({ slow, changed, files }) {
 }
 
 /**
- * A hub module: one that over this share of the source files import (or start) directly. TSP-7, FR-42: lib/projectRoot.js
- * and lib/queueConfig.js are loaded by most of the code, so every change to them (or below them) reached 90 % of the
- * suite through modules that only read a setting. A hub passes a change on only to the tests and test helpers that
- * import or name it directly; its own tests cover it, and the full suite before push covers the rest.
- * Why 5 %: in this repo (464 sources, 08.12) that is 24 direct importers, which marks the shared plumbing (projectRoot,
- * queueConfig, stateFile, queueLock, the logic/ base modules, about 30 modules) and no command or feature module; 10 %
- * left most of them out, 2 % reached feature modules with three or four callers.
+ * A hub module: one that over this share of the source files load (import or start), directly or through other
+ * sources (transitiveImporters). TSP-7, FR-42: lib/projectRoot.js and lib/queueConfig.js are loaded by most of the
+ * code, so every change to them (or below them) reached 90 % of the suite through modules that only read a setting. A
+ * hub passes a change on only to the tests and test helpers that import or name it directly; its own tests cover it,
+ * and the full suite before push covers the rest.
+ * Why transitive at 20 % (TSP-7b, the owner's answer to TSP-7): direct importers at 5 % marked the plumbing but not the
+ * modules one step below a hub's callers, so a one-file lib change still reached most of the suite through the CLI's
+ * own imports (median 342 of 586 tests). Counting every source that reaches the module marks what most of the code
+ * stands on, whatever the import depth; the measured numbers are in TSP-7b's track result.
  */
-export const HUB_SHARE = 0.05;
-/** And at least this many direct importers: in a small repo 5 % is one or two files, which says nothing. */
+export const HUB_SHARE = 0.2;
+/** And at least this many importers: in a small repo 20 % is one or two files, which says nothing. */
 export const HUB_MIN = 10;
 
 /** Changed files that every test depends on (or that change how the tests run). Paths from the repo root. */
@@ -1651,11 +1653,10 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
   }
   for (const f of FACADES) if (typeof files.get(f) === 'string') deps.delete(f);
 
-  // TSP-7 rule 2: hub modules (imported by over hubShare of the source files) pass a change on only to the tests and
+  // TSP-7 rule 2: hub modules (loaded, directly or not, by over hubShare of the source files) pass a change on only to the tests and
   // test helpers that import or name them directly, not to every source that loads them (see HUB_SHARE).
   const sources = all.filter((p) => isCode(p) && !underTests(p) && !isTest(p));
-  const importers = new Map();
-  for (const s of sources) for (const b of deps.get(s) ?? []) importers.set(b, (importers.get(b) ?? 0) + 1);
+  const importers = transitiveImporters(sources, deps);
   const hubs = new Set([...importers].filter(([b, n]) => n > hubShare * sources.length && n >= hubMin && isCode(b)).map(([b]) => b));
 
   // Folder readers in the source: they depend on added/removed files and non-code files in their area.
@@ -1819,6 +1820,30 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
   r.hubs = [...stoppedAt].sort();
   r.markedButRepo = markedButRepo.sort();
   return r;
+}
+
+/**
+ * TSP-7b: for each file a source loads, how many sources load it directly or through other sources (the hub count,
+ * see HUB_SHARE). One walk per loaded file over the source-to-source reverse edges; a few hundred sources, so cheap.
+ */
+export function transitiveImporters(sources, deps) {
+  const isSource = new Set(sources);
+  const rev = new Map();
+  for (const s of sources) for (const b of deps.get(s) ?? []) {
+    if (!rev.has(b)) rev.set(b, []);
+    rev.get(b).push(s);
+  }
+  const out = new Map();
+  for (const b of rev.keys()) {
+    const seen = new Set([b]);
+    const stack = [b];
+    while (stack.length) for (const a of rev.get(stack.pop()) ?? []) if (!seen.has(a)) seen.add(a), stack.push(a);
+    seen.delete(b);
+    let n = 0;
+    for (const a of seen) if (isSource.has(a)) n++;
+    out.set(b, n);
+  }
+  return out;
 }
 
 /** Every file that depends (transitively) on h: one walk over the reverse edges. */
