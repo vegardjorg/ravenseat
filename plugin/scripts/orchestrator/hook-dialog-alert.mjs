@@ -11,7 +11,8 @@
 //   (none)          Notification hook (matcher permission_prompt|idle_prompt): saves the wait under
 //                   <dataFolder>/dialog-waits/ and starts the waiter when none runs. The watched transcript is the
 //                   waiting subagent's (found as hook-approval-wait.mjs does, lib/approvalWait.js), else the main one.
-//   --session-end   SessionEnd hook: writes an end marker for the waits of the ending session, so they close now.
+//   SessionEnd      (no argument, picked by the event name): writes an end marker for the waits of the ending
+//                   session, so they close now.
 //   --wait          the waiter: one per data folder (a lock file with its pid), polls every 15 s, exits when no
 //                   wait is open.
 // The alert goes to notify.command (exec form, no shell; the text is the last argument) when set, and to the local
@@ -33,7 +34,7 @@ if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
 
 const DA = require('./lib/dialogAlert.js');
 const QC = require('./lib/queueConfig.js');
-const MODE = process.argv.includes('--wait') ? 'wait' : process.argv.includes('--session-end') ? 'session-end' : 'hook';
+const MODE = process.argv.includes('--wait') ? 'wait' : 'hook';
 const LOCK = '.waiter.lock';
 
 /** The folder of the open waits. */
@@ -179,9 +180,11 @@ function watchedFile(input) {
 }
 
 async function hook() {
+  const input = await readInput();
+  // A session that ends closes its waits, also with the alert turned off meanwhile.
+  if (input.event === 'SessionEnd') return sessionEnd(input);
   const s = DA.settings(QC.config());
   if (!s.enabled) return;
-  const input = await readInput();
   if (!DA.KINDS.includes(input.notification) || !input.transcript) return;
   const dir = waitsDir();
   DA.startWait(store(dir), input, watchedFile(input));
@@ -195,8 +198,7 @@ async function hook() {
   child.unref();
 }
 
-async function sessionEnd() {
-  const input = await readInput();
+function sessionEnd(input) {
   const main = input.transcript;
   if (!main) return;
   const dir = waitsDir();
@@ -233,7 +235,7 @@ if (MODE !== 'wait') {
   guard.unref();
 }
 
-(MODE === 'wait' ? waiter() : MODE === 'session-end' ? sessionEnd() : hook())
+(MODE === 'wait' ? waiter() : hook())
   .catch(() => {
     /* never in the way */
   })
