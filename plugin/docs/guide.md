@@ -259,6 +259,8 @@ Other skills: `/ravenseat:pick` to take one task and do it yourself in the curre
 orchestration rules, and `/ravenseat:start` to open a session cheaply before you paste a task (it only answers "ready";
 `ravenseat show` gives the queue state).
 
+To run the queue on a schedule or on your own server, see [Headless and server use](headless.md).
+
 ## How it works
 
 ```
