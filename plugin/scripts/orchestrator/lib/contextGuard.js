@@ -560,6 +560,7 @@ function afterCompactText({
   rules = null,
   ownerQuestions = undefined,
   drain = null,
+  rescue = null,
 }) {
   const header = [
     `[hook-after-compact] The session has been compacted (compaction no. ${compactions} in the session; mode: ` +
@@ -576,6 +577,7 @@ function afterCompactText({
   header.push(resumeText(mode));
   // IN-18: the owner's drain (queueLogic.drainLine), in the header so a trimmed show cannot lose it.
   if (typeof drain === 'string' && drain) header.push(drain);
+  if (typeof rescue === 'string' && rescue) header.push(rescue); // RESCUE-1: the stall offer, once per stall
   if (typeof rules === 'string' && rules.trim()) header.push(rules.trimEnd());
   header.push(ownerQuestionsModeLine(ownerQuestions));
   if (now === null)

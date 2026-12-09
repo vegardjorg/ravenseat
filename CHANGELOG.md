@@ -7,6 +7,13 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Added
 - `ravenseat add` and `edit --files` expand a glob in owned_files to the exact tracked paths and refuse a glob that matches none (OWN-3).
+- A rescue pulse: when the queue looks stalled, `pulse-check` and the after-compact text offer `ravenseat rescue on` once per stall; `rescue on|off|status` prints the `/loop` line and CronCreate prompt for docs/pulse-checklist.md and starts nothing (RESCUE-1).
+
+### Fixed
+- `pulse-check` says a finished wait-mode run once, and a track waiting in the gate queue is WAITING, not GONE (PULSE-NOISE).
+
+### Hardened
+- A gate step with no output for `gates.noProgressMin` minutes (10 by default, 0 = off) is stopped as STALLED, not completed and not red, and its gate slot is freed (GATE-WD).
 
 ## 0.24.0 (2026-12-09)
 

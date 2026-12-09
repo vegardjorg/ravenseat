@@ -99,6 +99,8 @@
 //         owner's rules would take), INSPECTION (a proposal the hourly scan would add). --include-owner adds FOR THE
 //         OWNER: open questions and finished cloud tracks waiting on a yes, never ACTION. Writes only the orchestrator
 //         marker; never starts, receives, merges, accepts or collects. Exit 2 on a usage error. cli/pulseCheck.mjs)
+//   node scripts/orchestrator/queue.mjs rescue on [--every 5m] [--hours <n>] [--scratchpad <dir>] | off | status
+//        (the rescue pulse: on prints the /loop line and the CronCreate prompt for docs/pulse-checklist.md, which end by pulse-check --until; it starts nothing. off: how to stop it. status: does it run. cli/rescuePulse.mjs)
 //   node scripts/orchestrator/queue.mjs since [--window last-seen|24h|7d] [--json] [--mark] [--max <n>]
 //        (what happened while you were away: Done, Stuck, Waiting on you and Spend, one line each, and the latest events
 //         with failures marked; the same numbers as the board's "Since you left" band (lib/awaySummary.js). The window is
@@ -1179,6 +1181,8 @@ if (command === 'init') {
   (await import('./cli/owner.mjs')).cmdQa();
 } else if (command === 'external') {
   (await import('./cli/cloud.mjs')).cmdExternal();
+} else if (command === 'rescue') {
+  (await import('./cli/rescuePulse.mjs')).cmdRescue();
 } else if (command === 'pulse-check') {
   (await import('./cli/pulseCheck.mjs')).cmdPulseCheck();
 } else if (command === 'since') {

@@ -240,7 +240,7 @@ describe('ravenseat pulse-check', () => {
     expect(lines[0]).toBe('ACTION: 1');
     expect(lines[1]).toMatch(/^RUN gates-aaa111 finished \(exit 0\): ravenseat gates --quick\./);
     expect(lines[1]).toContain('Next: ravenseat gates --wait gates-aaa111');
-    expect(changed(before, snapshot(p.folder))).toEqual(['orchestrator.json']);
+    expect(changed(before, snapshot(p.folder))).toEqual(['orchestrator.json', 'pulse-check-said.json']);
   });
 
   it('open wiring on a merged task: ACTION with the close command; on a task not merged yet: silent', () => {

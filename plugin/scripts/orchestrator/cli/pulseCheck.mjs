@@ -644,6 +644,7 @@ export function cmdPulseCheck() {
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
   lines.push(...waiting.lines, ...sweep.lines);
+  lines.push(...require('./lib/rescuePulse.js').pulseOffer({ folder: FOLDER, cfg: CONFIG, sweepItems: sweep.items, found, gate, cli: CLI })); // RESCUE-1: one offer line per stall (display, never the exit code)
   if (items.length || args.includeOwner) {
     const gq = gateQueueLine();
     if (gq) lines.push(gq);

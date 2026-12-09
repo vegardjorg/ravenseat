@@ -370,6 +370,8 @@ const ROWS = Object.freeze([
     'A full run first says the median time of the last green full runs, and a gate command that runs over a minute ' +
     'prints one "still running, N min" line per minute on a terminal (per 5 minutes in a track or for an agent). Off: ' +
     'only the result lines.'),
+  // GATE-WD. In this group, not Gates, for the same reason: the Gates group is at its 25-row cap.
+  row('gates.noProgressMin', 'load', 'integer', 'Gate no-progress limit (minutes)', 'A gate step with no output for this long is stopped as STALLED (not completed, not red), the gate slot is freed and the rest of the run is not started. 0 = off.'),
   // The process guard (lib/processGuard.js, roadmap 0s, owner 16.11).
   // Friction: none. One small file per running gate, done, base or wait run in the data folder, removed when it ends;
   // it never stops or slows a run. On: the sweep has nothing to read without it.

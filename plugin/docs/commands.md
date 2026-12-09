@@ -21,6 +21,7 @@ ravenseat review-item <ID>          # a task's review findings as items; each is
 ravenseat review-item <ID> --defer-all-L   # every open LOW that may wait into one review-rest batch task
 ravenseat explain <ID>              # why one task stands where it stands, from the rules the queue starts by
 ravenseat pulse-check               # the pulse in one read-only call: SILENT, or the actions with their next commands
+ravenseat rescue on|off|status       # the rescue pulse: prints the /loop line and CronCreate prompt for the checklist; starts nothing
 ravenseat wait                      # waits in the background at no token cost until something needs the orchestrator
 ravenseat cost                      # USD per merged change, cost per task (all runs), then per class
 ravenseat cost --reads              # the files tracks most often read whole: candidates for a catalog excerpt or a split

@@ -211,6 +211,7 @@ async function main() {
     ownerQuestions: K.ownerQuestions,
     // IN-18: the queue-wide drain, one line (null when not drained). Bound orchestrator only (the return above).
     drain: queue ? L.drainLine(queue) : null,
+    rescue: require('./lib/rescuePulse.js').afterCompactOffer({ folder: QUEUE_FOLDER, cfg: K, cli: require('./lib/projectRoot.js').cliCommand() }),
     rules: KV.readOrchestratorRules([
       // The root or the opt-in .ravenseat/ folder (IN-5): projectRoot.configHome decides.
       require('./lib/projectRoot.js').configHome(MAIN_TREE).rulesFile,

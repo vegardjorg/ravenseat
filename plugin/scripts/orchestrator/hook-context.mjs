@@ -268,6 +268,7 @@ function awayLoopAdvice({ prompt, orchestrator }) {
   try {
     const OW = require('./lib/ownerWait.js');
     const state = OW.readAwayLoop(QUEUE_FOLDER);
+    if (require('./lib/rescuePulse.js').isRescueLoop(state, QUEUE_FOLDER)) return null; // RESCUE-1: the owner writing does not end the rescue pulse
     if (!OW.ownerBack({ state, prompt, orchestrator, isSystem: KV.isSystemMessage(prompt) })) {
       // The offer (awayLoop.offer, off by default): a leaving phrase and no loop running gives one question to ask.
       const offer = OW.awayOfferLine({

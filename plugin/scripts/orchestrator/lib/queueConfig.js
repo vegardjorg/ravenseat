@@ -115,6 +115,7 @@ const STANDARD = Object.freeze({
     // its worktree, without --timeout-sec): a gate over it is red. null = baseGate.timeoutSec (900), 0 = no budget.
     // receive and merge pass baseGate.timeoutSec themselves; the main checkout has no budget unless one is passed.
     timeoutSec: null,
+    noProgressMin: 10, // GATE-WD: a gate step with no output for this many minutes is stopped as STALLED (not completed, not red) and the slot freed; 0 = off.
     // Where the full gate runs (lib/gateClean.js, GOS-1): 'worktree' = in place, as always; 'clean' = the runs in
     // clean.kinds run in a fresh copy of the exact commit under <dataFolder>/clean-gate. Off by default: clean can stop
     // work (a project whose tests need an ignored local file is red there until clean.include lists it). About 2 s
@@ -1072,6 +1073,7 @@ const STANDARD = Object.freeze({
   // leaving, the orchestrator gets one line to ask ONE question: a recurring check with `pulse-check --until <now +
   // maxHours>`. Off by default, since a loop costs tokens every tick. maxHours (10, one night) is where it ends itself.
   awayLoop: { offer: false, maxHours: 10 },
+  rescue: { offer: true, everyMin: 5, maxHours: 10 }, // RESCUE-1, lib/rescuePulse.js: the stall offer (on: it costs nothing), the loop's minutes and hours
   // The grouped digest on return (FL-3, cli/since.mjs, lib/awaySummary.js digestGroups): groupQuestions = `ravenseat
   // since` groups what waits by what the owner does and numbers it once. On, since it replaces a longer catch-up and
   // stops nothing; false = the one "Waiting on you: N" line of before.
