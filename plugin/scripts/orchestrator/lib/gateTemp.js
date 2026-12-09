@@ -21,7 +21,7 @@
 // Limits, said honestly: the commands of a separate base gate (baseGate.commands) and a task's done command keep the normal
 // temp folder, and a process that outlives the run can keep writing or hold a file on Windows.
 //
-// Used by gates.mjs and cli/doctor.mjs. Tested in lib/__tests__/gateTemp.test.ts and __tests__/gateTempFlow.test.ts.
+// Used by gates.mjs, cli/heavy.mjs (FR-22: a heavy run gets the same folder of its own) and cli/doctor.mjs. Tested in lib/__tests__/gateTemp.test.ts and __tests__/gateTempFlow.test.ts.
 // =============================================================
 'use strict';
 

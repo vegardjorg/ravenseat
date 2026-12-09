@@ -39,7 +39,10 @@ function sampleRow({ time, load, running = null }) {
   return ER.loadRow({ time, command: 'sample', load, slots: null, guard: null, running });
 }
 
-/** Free memory and CPU busy in percent, without blocking the thread. Null for a part that could not be read. */
+/**
+ * Free memory and CPU busy in percent, and free disk in GB (FR-22), without blocking the thread. Null for a part that
+ * could not be read. The sample row keeps its fields (eventRows.loadRow); the disk is for callers that read it.
+ */
 async function measureLoad({ sampleMs = 200, env = process.env.QUEUE_LOAD } = {}) {
   const override = LS.parseOverride(env);
   if (override) return override;
@@ -60,7 +63,9 @@ async function measureLoad({ sampleMs = 200, env = process.env.QUEUE_LOAD } = {}
   } catch {
     cpuPct = null; // error-ignored: as above
   }
-  return { freeMemoryPct, cpuPct };
+  // FR-22: free disk on the drive of the working folder (one statfs call, it does not block for long).
+  const d = LS.freeDisk(process.cwd());
+  return { freeMemoryPct, cpuPct, freeDiskGb: d?.freeGb ?? null, diskRoot: d?.root ?? null };
 }
 
 /**

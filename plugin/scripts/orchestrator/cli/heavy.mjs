@@ -21,6 +21,8 @@
 //   - No time budget of its own: the caller's (the Bash tool's timeout) applies. A command that is denied when run bare
 //     is denied wrapped too: the push guard reads the words after `--` as a command of their own.
 // The slot names the command (the first words, environment values masked) so doctor and the pulse check can show it.
+// FR-22: the command gets its own temp folder (TEMP, TMP, TMPDIR; lib/gateTemp.js, as a gate run), removed when the run
+// ends, so what tests leave there goes with it (06.12: tens of thousands of test folders filled the disk).
 //
 // FR-27: several words whose first is `node` run as argv without a shell; a line over the Windows limit (cmd.exe 8191,
 // without a shell 32767) is refused before start with one line (length, limit, fix); a run cmd.exe rejected never ends 0.
@@ -36,6 +38,7 @@ import { a, CONFIG, MAIN_TREE, PREFIX, require, ROOT } from './context.mjs';
 const GQ = require('./lib/gateQueue.js');
 const TR = require('./lib/treeRun.js');
 const HC = require('./lib/heavyCommand.js');
+const GT = require('./lib/gateTemp.js');
 const { hiddenWindowsEnv } = require('./lib/hideWindows.cjs');
 
 const USE = 'Use: ravenseat heavy -- <command>   (for example: ravenseat heavy -- npm test)';
@@ -72,14 +75,15 @@ function trackHere() {
  * Runs the command under the tree guard (guardArgs: TR.guardShellArgs or TR.guardExecArgs), output passed through.
  * Resolves to its exit code, unchanged (1 without one, and 1 when cmd.exe rejected the line yet ended 0: FR-27).
  */
-function runCommand(guardArgs, onChild) {
+function runCommand(guardArgs, onChild, tempDir = null) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, guardArgs, {
       cwd: process.cwd(),
       // Its own process group on POSIX (one killTree ends the guard and the command), outside this job on Windows.
       detached: true,
       windowsHide: true,
-      env: hiddenWindowsEnv({ ...process.env, QUEUE_GATE_QUEUE: 'off' }),
+      // FR-22: TEMP, TMP and TMPDIR point at this run's own folder (lib/gateTemp.js), removed when the run ends.
+      env: hiddenWindowsEnv(GT.withTemp({ ...process.env, QUEUE_GATE_QUEUE: 'off' }, tempDir)),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     onChild(child);
@@ -130,11 +134,20 @@ export async function cmdHeavy() {
   let slot = null;
   let beat = null;
   let child = null;
+  let tempDir = null;
+  // FR-22: this run's temp folder goes with the slot (on exit and on a signal too). A link inside keeps it (gateTemp).
+  const dropTemp = () => {
+    if (!tempDir) return;
+    const dir = tempDir;
+    tempDir = null;
+    if (GT.remove(dir).link) console.error(`TEMP: ${dir} was left in place: it holds a link, and removing through one can delete what it points at.`);
+  };
   const release = () => {
     beat?.stop();
     beat = null;
     if (slot) GQ.release(slot);
     slot = null;
+    dropTemp();
   };
   process.on('exit', release);
   const onSignal = (sig) => {
@@ -175,9 +188,15 @@ export async function cmdHeavy() {
   } else console.error('GATE QUEUE: off (gateQueue.enabled false or QUEUE_GATE_QUEUE=off), so the command runs at once.');
 
   const cap = GQ.startLaneCap(setup.enabled ? lane : null, { onOver: () => child && TR.killTree(child.pid) });
-  const code = await runCommand(guardArgs, (c) => {
-    child = c;
-  });
+  // FR-22: made after the wait, so a run in line holds no folder; gateTemp.enabled false keeps the shared temp folder.
+  tempDir = CONFIG?.gateTemp?.enabled === false ? null : GT.create();
+  const code = await runCommand(
+    guardArgs,
+    (c) => {
+      child = c;
+    },
+    tempDir,
+  );
   child = null;
   release();
   process.exit(cap.overran() ? 124 : code);

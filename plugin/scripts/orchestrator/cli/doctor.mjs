@@ -17,6 +17,8 @@
 //   worktrees   folders under <mainTree>/.claude/worktrees without .git (a half-deleted worktree blocks agent starts),
 //               and git worktrees whose folder is gone (`git worktree list --porcelain`)
 //   branches    queue branches of done or cancelled tasks, and merged agent branches, still there (WARN only)
+//   disk        FR-22: INFO with free disk on the worktree drive and the count of Ravenseat temp folders; WARN under
+//               loadGuard.minFreeDiskGb, with the tidy command
 //   tidy        only when there is something: one INFO row with how many merged, clean worktrees (anywhere on disk) and
 //               merged queue branches with no worktree `ravenseat tidy --execute` would remove, and their size
 //               (lib/tidy.js). Never WARN or FAIL; off with tidy.doctor false
@@ -872,6 +874,34 @@ function checkTemp() {
 }
 
 /**
+ * FR-22: free disk on the worktree drive and how many Ravenseat folders the temp folder holds. INFO, or WARN under the
+ * free-disk floor (loadGuard.minFreeDiskGb) with the tidy command. QUEUE_LOAD disk=<GB> replaces the reading (tests).
+ * It reads only and changes nothing; an unreadable disk says so.
+ */
+function checkDisk() {
+  const LS = require('./lib/loadSlots.js');
+  const T = require('./lib/gateTemp.js');
+  const override = LS.parseOverride(process.env.QUEUE_LOAD)?.freeDiskGb;
+  const real = override == null ? LS.freeDisk(GIT_ROOT) : null;
+  const free = override ?? real?.freeGb ?? null;
+  const root = real?.root ?? path.parse(path.resolve(GIT_ROOT)).root;
+  let min = LS.DEFAULTS.minFreeDiskGb;
+  try {
+    min = LS.settingsFrom(CONFIG?.loadGuard ?? {}, {}).minFreeDiskGb;
+  } catch {
+    min = LS.DEFAULTS.minFreeDiskGb; // error-ignored: a broken config is the config row's finding
+  }
+  const names = T.readNames();
+  const own = names ? `Ravenseat temp folders: ${T.usage(names).own}.` : 'The temp folder cannot be read.';
+  const floor = min ? `floor ${min} GB` : 'floor off';
+  const fix = 'display only; under the floor no new tracks start, and ravenseat tidy --execute frees merged worktrees';
+  if (free == null) return [info('disk', `free disk on the worktree drive ${root} cannot be read (${floor}, loadGuard.minFreeDiskGb). ${own}`, fix)];
+  const message = `${free} GB free on the worktree drive ${root} (${floor}, loadGuard.minFreeDiskGb). ${own}`;
+  if (LS.diskHold({ freeDiskGb: free, minFreeDiskGb: min })) return [warn('disk', message, 'no new tracks start under the floor. Free space: ravenseat tidy --execute')];
+  return [info('disk', message, fix)];
+}
+
+/**
  * Clean gate copies (gates.runner clean, lib/gateClean.js): sweeps what a killed or kept run left under
  * <dataFolder>/clean-gate after gates.clean.sweepAfterHours, links first. Nothing while the folder does not exist, so a
  * project that never used the clean copy gets no new line.
@@ -1284,7 +1314,7 @@ export async function cmdDoctor() {
     ...REPO_CHECKS.map((fn) => [fn.name, fn]),
     ['cloud', checkCloud], ['machine', checkMachine],
     ['limit', () => require('./lib/limitHint.js').doctorRows({ config: CONFIG, queue: readJson(FILE)?.value })],
-    ['gateQueue', checkGateQueue], ['processes', checkProcesses], ['budget', checkBudget], ['temp', checkTemp],
+    ['gateQueue', checkGateQueue], ['processes', checkProcesses], ['budget', checkBudget], ['temp', checkTemp], ['disk', checkDisk],
     ['cleanCopies', checkCleanCopies], ['git', checkGit], ['ci-cost', checkCiCost],
     ...BASELINE_CHECKS.map((fn) => [fn.name, fn]),
     ['keyscan', doctorKeyScan], ['fixtures', checkGuardFixtures],
