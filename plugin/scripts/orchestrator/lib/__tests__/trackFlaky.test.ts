@@ -255,6 +255,22 @@ describe('fileOutcome', () => {
     const fake = [' ✓ lib/a.test.ts (2 tests) 5ms', 'stdout | lib/a.test.ts > prints', ` ${String.fromCharCode(0x2713)} lib/b.test.ts (1 test) 1ms`, ''].join('\n');
     expect(TF.passedFiles(fake)).toEqual(['lib/a.test.ts']);
   });
+  it('FLK-2: a flaky file the track itself changed says so, and that a fix round should look at it', () => {
+    // A fixture diff of the track against its base (git diff --name-only <fork>), Windows and ./ forms included.
+    const diff = ['lib\\a.test.ts', './src/other.js'];
+    expect(TF.changedByTrack(['lib/a.test.ts', 'lib/b.test.ts'], diff)).toEqual(['lib/a.test.ts']);
+    expect(TF.changedByTrack(['lib/a.test.ts'], null)).toEqual([]);
+    const at = SHA.slice(0, 12);
+    const own = TF.fileFlakyLine('lib/a.test.ts', { at, changed: diff });
+    expect(own).toContain('FLAKY: lib/a.test.ts (changed by this track) was red, then green on a rerun of only the red files on the same commit');
+    expect(own).toContain('a fix round should look at it');
+    expect(own).toContain('counted as green');
+    const other = TF.fileFlakyLine('lib/b.test.ts', { at, changed: diff });
+    expect(other).not.toContain('changed by this track');
+    expect(other).toBe(`FLAKY: lib/b.test.ts was red, then green on a rerun of only the red files on the same commit ${at}; counted as green.`);
+    expect(TF.fileFlakyLine('lib/a.test.ts', { at, partial: true, changed: diff })).toContain('the run stays red for the other files');
+    expect(TF.fileFlakyLine('lib/a.test.ts', { at })).not.toContain('changed by this track');
+  });
   it('filesText names every file up to ten, then the count of the rest', () => {
     expect(TF.filesText(['a', 'b'])).toBe('a, b');
     const many = Array.from({ length: 13 }, (_, i) => `f${i}`);

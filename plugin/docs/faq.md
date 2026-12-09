@@ -342,6 +342,12 @@ Each git call is a process too (about 35 ms on Windows), so a command asks git w
 `ravenseat doctor` warns when every gate command checks nothing (`exit 0`, `true`, an `echo`, or an npm script that is
 one of them). It cannot tell whether a real test suite is good enough; that is yours to judge.
 
+Two worktree traps no check catches today. Parallel worktrees that share one build output folder outside the worktree
+(a cache or target directory set in the environment) can test another track's build: keep build output inside the
+worktree. Git-ignored fixtures (models, large data, local binaries) are missing in a fresh worktree, so a test that
+skips when its fixture is missing passes quietly: make such a test fail instead, or say in the project how the
+fixture is made.
+
 **Verified by:** [`rt17-empty-gate`](../scripts/orchestrator/__tests__/redteam/rt17-empty-gate.test.ts).
 
 ### My project has few or no tests. Is it still worth it?
