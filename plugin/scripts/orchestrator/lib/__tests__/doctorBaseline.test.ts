@@ -271,15 +271,20 @@ describe('ravenseat doctor: the safety baseline', () => {
 // Steps 7, 8 and 9 of plans/innstillinger-vurdering-2026-11-12.md: the doctor row `settings` (every guard weaker than its
 // default, from the settings registry's `weakens`), protectedPaths { add, remove } and gates.timeoutSec.
 describe('ravenseat doctor: the settings row', () => {
+  // The same row name also carries one INFO line of advice (lib/settingsAdvise.js doctorRow), computed from the live
+  // machine (memory, cores) and the real queue limits. These tests are about the guard lines, so they leave that line
+  // out and pass on any machine; the advice itself is tested on its own.
+  const guards = (rows: Check[]) => rows.filter((c) => !/differ from the advice for this machine and project/.test(c.message));
+
   it('protectedPaths: [] gives a WARN naming it, and the line shows with guidance quiet too', () => {
     const p = project({ config: { protectedPaths: [] } });
-    const s = p.lines('settings');
+    const s = guards(p.lines('settings'));
     expect(s).toHaveLength(1);
     expect(s[0].status).toBe('WARN');
     expect(s[0].message).toContain('protectedPaths leaves out every default path');
     // Quiet guidance hides advice, never this row (it is not in ADVICE_CHECKS).
     fs.writeFileSync(path.join(p.env.QUEUE_FOLDER, 'queue.json'), JSON.stringify({ tasks: [], projects: {}, guidance: 'quiet' }));
-    expect(p.lines('settings')).toEqual([expect.objectContaining({ status: 'WARN' })]);
+    expect(guards(p.lines('settings'))).toEqual([expect.objectContaining({ status: 'WARN' })]);
     expect(p.text()).toMatch(/WARN {2}settings +1 guard\(s\) weaker than the default: protectedPaths/);
   }, 60_000);
 
@@ -297,13 +302,13 @@ describe('ravenseat doctor: the settings row', () => {
   }, 60_000);
 
   it('nothing weakened: one OK line', () => {
-    expect(project().lines('settings')).toEqual([expect.objectContaining({ status: 'OK', message: 'no guard is weaker than its default' })]);
+    expect(guards(project().lines('settings'))).toEqual([expect.objectContaining({ status: 'OK', message: 'no guard is weaker than its default' })]);
   }, 60_000);
 
   it('protectedPaths { add, remove }: known to the config check, an INFO line per removed path; a bad shape FAILs', () => {
     let p = project({ config: { protectedPaths: { add: ['secrets/'], remove: ['Makefile', 'CLAUDE.md'] } } });
     expect(p.lines('config')).toEqual([expect.objectContaining({ status: 'OK' })]);
-    const s = p.lines('settings');
+    const s = guards(p.lines('settings'));
     expect(s.map((c) => c.status)).toEqual(['WARN', 'INFO', 'INFO']);
     expect(s[1].message).toBe('protectedPaths.remove: Makefile is no longer protected');
     expect(s[2].message).toMatch(/CLAUDE\.md stays protected \(it is in the floor/);
