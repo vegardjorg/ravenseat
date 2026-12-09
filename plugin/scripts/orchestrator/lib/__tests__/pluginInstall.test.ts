@@ -363,3 +363,63 @@ describe('the switch doctor.installCheck', () => {
     expect(run({ baseBranch: 'main', doctor: { installCheck: false } })).toEqual([]);
   }, 60_000);
 });
+
+// FX-3 (FR-43, FR-48): a session keeps the plugin folder it started with, so after an update the running copy can be
+// older than the install. doctor warns and the pulse says it once per installed version; equal versions stay quiet.
+describe('the running copy older than the installed one (FX-3)', () => {
+  /** One user install of `installed`; the session runs the old cache folder of `running` (no entry of its own). */
+  function drift(running: string, installed: string) {
+    const f = fixture({ installs: [{ key: 'ravenseat@ravenseat', scope: 'user', version: installed }], userEnabled: { 'ravenseat@ravenseat': true }, offered: installed });
+    const root = running === installed ? f.paths['ravenseat@ravenseat:user'] : pluginAt(path.join(f.dir, 'plugins', 'cache', 'ravenseat', 'ravenseat', running), running);
+    return { ...f, facts: PI.readFacts({ env: { RAVENSEAT_CLAUDE_DIR: f.dir, CLAUDE_PLUGIN_ROOT: root }, projectDir: f.project }), root };
+  }
+
+  it('running < installed: doctor WARNs with the restart, and the offered-update WARN does not double it', () => {
+    const d = drift('0.20.0', '0.22.1');
+    const rows = PI.doctorRows(d.facts);
+    const w = rows.filter((r: { status: string }) => r.status === 'WARN');
+    expect(w).toHaveLength(1);
+    expect(w[0].message).toBe('running ravenseat 0.20.0, installed 0.22.1: restart Claude Code (claude --continue keeps the session)');
+    expect(w[0].fix).toContain('claude --continue');
+    expect(PI.versionDrift(d.facts)).toEqual([{ kind: 'restart', running: '0.20.0', installed: '0.22.1' }]);
+  });
+
+  it('equal versions: no drift, no WARN, no pulse line', () => {
+    const d = drift('0.22.1', '0.22.1');
+    expect(PI.versionDrift(d.facts)).toEqual([]);
+    expect(statuses(PI.doctorRows(d.facts))).not.toContain('WARN');
+    expect(PI.pulseLines(d.facts).lines).toEqual([]);
+  });
+
+  it('the pulse names it once per installed version, and again for a newer install', () => {
+    const d = drift('0.20.0', '0.22.1');
+    const first = PI.pulseLines(d.facts);
+    expect(first.lines).toEqual(['RAVENSEAT VERSION: running ravenseat 0.20.0, installed 0.22.1: restart Claude Code (claude --continue keeps the session).']);
+    expect(PI.pulseLines(d.facts, { seen: first.seen }).lines).toEqual([]);
+    const newer = drift('0.20.0', '0.23.0');
+    expect(PI.pulseLines(newer.facts, { seen: first.seen }).lines).toHaveLength(1);
+  });
+
+  it('pulseVersionLines keeps the shown versions in its state file', () => {
+    const d = drift('0.20.0', '0.22.1');
+    const stateFile = path.join(d.project, 'data', 'version-drift.json');
+    const opts = { env: { RAVENSEAT_CLAUDE_DIR: d.dir, CLAUDE_PLUGIN_ROOT: d.root }, projectDir: d.project, stateFile };
+    expect(PI.pulseVersionLines(opts)).toHaveLength(1);
+    expect(JSON.parse(fs.readFileSync(stateFile, 'utf8')).shown).toEqual(['installed:0.22.1']);
+    expect(PI.pulseVersionLines(opts)).toEqual([]);
+    expect(PI.pulseVersionLines({ ...opts, stateFile: path.join(d.project, 'data', 'other.json'), config: { doctor: { installCheck: false } } })).toEqual([]);
+  });
+
+  it('the repo plugin.json newer than the install: an INFO in doctor with the update and the repair-mode pointer', () => {
+    const d = drift('0.22.1', '0.22.1');
+    pluginAt(path.join(d.project, 'plugin'), '0.23.3');
+    const facts = PI.readFacts({ env: { RAVENSEAT_CLAUDE_DIR: d.dir, CLAUDE_PLUGIN_ROOT: d.root }, projectDir: d.project });
+    expect(PI.versionDrift(facts)).toEqual([{ kind: 'repo', installed: '0.22.1', repo: '0.23.3' }]);
+    const info = PI.doctorRows(facts).filter((r: { message: string }) => r.message.includes('plugin.json is 0.23.3'));
+    expect(info.map((r: { status: string }) => r.status)).toEqual(['INFO']);
+    expect(info[0].fix).toContain('Repair mode');
+    // A repo manifest that names another plugin is not this repo.
+    writeJson(path.join(d.project, 'plugin', '.claude-plugin', 'plugin.json'), { name: 'other', version: '9.0.0' });
+    expect(PI.versionDrift(PI.readFacts({ env: { RAVENSEAT_CLAUDE_DIR: d.dir, CLAUDE_PLUGIN_ROOT: d.root }, projectDir: d.project }))).toEqual([]);
+  });
+});

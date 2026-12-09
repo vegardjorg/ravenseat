@@ -47,7 +47,9 @@
 //               usage, unknown API errors); never FAIL, no row without a transcript or with client.canary off. Type
 //               names and counts only, never content
 //   plugin      the Ravenseat installs Claude Code lists (lib/pluginInstall.js, IN-2, read only and offline): the running
-//               copy (WARN when older than its marketplace clone, with the update commands for that copy), every install
+//               copy (WARN when older than its marketplace clone, with the update commands for that copy; FX-3: WARN
+//               "running X, installed Y: restart Claude Code" when older than the install it belongs to, INFO when the
+//               install is older than the repo's plugin/.claude-plugin/plugin.json), every install
 //               marked active here, other project or turned off here, a WARN when two are on for this folder (with the
 //               enabledPlugins line, never written), an INFO for files that cannot be read; never FAIL; off with
 //               doctor.installCheck false
