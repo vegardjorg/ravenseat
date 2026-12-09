@@ -555,10 +555,29 @@ function innerCommand(t, i0, afterPipe) {
   return null;
 }
 
+/** The long options that make git run a program of the caller's choice (fetch, pull, ls-remote, push, archive …). */
+const GIT_PROGRAM_OPTIONS = Object.freeze(['upload-pack', 'receive-pack', 'exec']);
+
+/**
+ * Is this word one of GIT_PROGRAM_OPTIONS, in full or abbreviated (`--upl=x`, `--rec x`, `--e=x`)? git takes any
+ * unambiguous prefix of a long option, and which prefix is unambiguous depends on the sub-command (`--e` is --exec
+ * for push, `--rec` is ambiguous there with --recurse-submodules), so every prefix counts (PERM-4c, PERM-4 review L1).
+ * An ambiguous one is refused by git anyway, so counting it costs nothing. A longer word that only shares the first
+ * letters (`--recurse-submodules`, `--repo`, `--exit-code`) is not a prefix and stays readable.
+ * @param {string} a
+ */
+function isGitProgramOption(a) {
+  const m = /^--([^=]+)(=|$)/.exec(String(a));
+  if (!m) return false;
+  const name = m[1].toLowerCase();
+  return GIT_PROGRAM_OPTIONS.some((full) => full.startsWith(name));
+}
+
 /**
  * Does this git command run another command that the reading cannot follow (review 2026-11-11, S2)? The reason, or
  * null. `git rebase -x "git push …"`, `git -c core.pager="git push …" log`, `git submodule foreach "…"`, `git bisect run
- * …`, the filter-branch filters, `difftool -x`, and the program options `--upload-pack`, `--receive-pack` and `--exec`.
+ * …`, the filter-branch filters, `difftool -x`, and the program options `--upload-pack`, `--receive-pack` and `--exec`
+ * (also abbreviated, see isGitProgramOption).
  * A config key given with -c counts when lib/gitExecSurface.js says it runs a program; aliases are left out here, since
  * gitInvocation already reads an inline alias. Opaque, not denied by itself: the push guard denies only when the line
  * also looks like a push (or a queue CLI call), so `git rebase -x "npm test"` stays free.
@@ -575,7 +594,9 @@ function gitRunsCommand(t, i0, g) {
   const sub = String(g.sub).toLowerCase();
   const args = g.args;
   const has = (re) => args.some((a) => re.test(a));
-  if (has(/^--(upload-pack|receive-pack|exec)(=|$)/)) return `git ${sub} with a program option runs a command`;
+  const optionEnd = args.indexOf('--');
+  if ((optionEnd < 0 ? args : args.slice(0, optionEnd)).some(isGitProgramOption))
+    return `git ${sub} with a program option runs a command`;
   if (sub === 'rebase' && has(/^(-[A-Za-z]*x|--exec(=|$))/)) return 'git rebase -x runs a command per commit';
   if (sub === 'submodule' && args.includes('foreach')) return 'git submodule foreach runs a command per submodule';
   if (sub === 'bisect' && args.includes('run')) return 'git bisect run runs a command per step';
