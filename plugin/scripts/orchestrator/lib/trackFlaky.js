@@ -315,6 +315,31 @@ function fileOutcome({ runs, results, startSha, after, firstSec = 0, rerunSec = 
   return { ok: o.ok, ...(o.ok ? { flaky: o.flaky } : {}), reason: o.ok ? null : reason, red: stillRed, accounted, stopped, passed };
 }
 
+// FLK-2 (owner 07.12, hormesis review idea D): a flaky test file the track itself changed is named as such. Prevents: a
+// test the track just changed waved through as flaky after a green rerun, though the change made it unstable. Still
+// green (no block); the line only says a fix round should look at it. Remove when: never (cheap, one line).
+const normPath = (f) => String(f ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+
+/** The files of `files` that are in `changed` (the track's diff against its base), in the order of `files`. Pure. */
+function changedByTrack(files, changed) {
+  const own = new Set(commandList(changed).map(normPath));
+  return commandList(files).filter((f) => own.has(normPath(f)));
+}
+
+/**
+ * The FLAKY line of one test file of a file rerun (rf1). `at`: the short commit; `partial`: other files stayed red, so
+ * the run stays red; `changed`: the track's diff against its base (gates.mjs changedFiles), when known. A file in it
+ * gets "(changed by this track)" and the note that a fix round should look at it.
+ */
+function fileFlakyLine(file, { at = '', partial = false, changed = null } = {}) {
+  const own = changedByTrack([file], changed).length > 0;
+  return (
+    `FLAKY: ${file}${own ? ' (changed by this track)' : ''} was red, then green on a rerun of only the red files on the same commit ${at}; ` +
+    `${partial ? 'the run stays red for the other files' : 'counted as green'}.` +
+    (own ? ' This track changed the file, so the change may have made it unstable: a fix round should look at it.' : '')
+  );
+}
+
 /** "a, b, c (+N more)": every file up to `max`, then the count of the rest (FR-23: never only the first). */
 function filesText(files, max = 10) {
   const list = commandList(files);
@@ -335,4 +360,6 @@ module.exports = {
   passedFiles,
   fileOutcome,
   filesText,
+  changedByTrack,
+  fileFlakyLine,
 };
