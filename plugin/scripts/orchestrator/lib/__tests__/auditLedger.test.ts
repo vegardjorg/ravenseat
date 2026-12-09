@@ -81,8 +81,8 @@ function findingUnit(over: Record<string, unknown> = {}) {
 // ---------------------------------------------------------------------------------------------------------------
 describe('unit ids (criterion 1)', () => {
   it('the same path set gives the same unit, whatever the order, duplicates or separators', () => {
-    const one = A.makeUnit({ lens: 'sec', section: 'AUTHZ', files: [SERVER, AUTH] });
-    const two = A.makeUnit({ lens: 'sec', section: 'AUTHZ', files: [AUTH, `./${SERVER.replace(/\//g, '\\')}`, AUTH] });
+    const one = A.makeUnit({ lens: 'sec', section: 'AUTHZ', part: PART, files: [SERVER, AUTH] });
+    const two = A.makeUnit({ lens: 'sec', section: 'AUTHZ', part: `${PART}/`, files: [AUTH, `./${SERVER.replace(/\//g, '\\')}`, AUTH] });
     expect(one.id).toBe(UNIT);
     expect(two).toEqual(one);
     expect(one.files).toEqual([AUTH, SERVER]);
@@ -102,7 +102,37 @@ describe('unit ids (criterion 1)', () => {
     expect(() => A.unitId('sec', '../etc', 'AUTHZ')).toThrow(/part/);
     expect(() => A.unitId('sec', '/etc', 'AUTHZ')).toThrow(/part/);
     expect(() => A.unitId('sec', 'C:/x', 'AUTHZ')).toThrow(/part/);
-    expect(() => A.makeUnit({ lens: 'sec', section: 'AUTHZ', files: [] })).toThrow(/files/);
+    expect(() => A.makeUnit({ lens: 'sec', section: 'AUTHZ', part: PART, files: [] })).toThrow(/files/);
+  });
+  // M2: the id is the caller's part path, never derived from the files, and a unit list never repeats an id.
+  it('the part is the caller\'s path: required, and every file must lie under it', () => {
+    expect(() => A.makeUnit({ lens: 'sec', section: 'AUTHZ', files: [SERVER] })).toThrow(/part/);
+    expect(() => A.makeUnit({ lens: 'sec', section: 'AUTHZ', part: 'src/api', files: [SERVER] })).toThrow(/not under the part/);
+    // A file next to the part folder whose name starts the same is not under it.
+    expect(() => A.makeUnit({ lens: 'sec', section: 'AUTHZ', part: 'src/api', files: ['src/api2/x.js'] })).toThrow(/part/);
+    expect(A.makeUnit({ lens: 'sec', section: 'SUPPLY', part: '.', files: ['README.md', 'src/a.js'] }).id).toBe('sec:.:SUPPLY');
+  });
+  it('two different units can never share an id: a unit list with a duplicate id is rejected', () => {
+    // Before the fix both took the common folder "a" and got sec:a:AUTHZ; diffRuns kept one of them.
+    const grouped = A.makeUnit({ lens: 'sec', section: 'AUTHZ', part: 'a', files: ['a/b/x.js', 'a/c/y.js'] });
+    const flat = A.makeUnit({ lens: 'sec', section: 'AUTHZ', part: 'a', files: ['a/z.js'] });
+    expect(() => A.validateUnits([grouped, flat])).toThrow(/units\[1\]\.id.*already the id of units\[0\]/);
+    const split = [
+      A.makeUnit({ lens: 'sec', section: 'AUTHZ', part: 'a/b', files: ['a/b/x.js'] }),
+      A.makeUnit({ lens: 'sec', section: 'AUTHZ', part: 'a/c', files: ['a/c/y.js'] }),
+      flat,
+    ];
+    expect(A.validateUnits(split)).toHaveLength(3);
+    expect(() => A.diffRuns({ units: [], findings: [] }, { units: [grouped, flat], findings: [] })).toThrow(/already the id/);
+  });
+  it('a file is in at most one unit per section; the same file in two sections is fine', () => {
+    const outer = A.makeUnit({ lens: 'sec', section: 'AUTHZ', part: 'a', files: ['a/z.js', 'a/b/x.js'] });
+    const inner = A.makeUnit({ lens: 'sec', section: 'AUTHZ', part: 'a/b', files: ['a/b/x.js'] });
+    expect(() => A.validateUnits([outer, inner])).toThrow(/a\/b\/x\.js is already in units\[0\]/);
+    const other = A.makeUnit({ lens: 'sec', section: 'INJECTION', part: 'a/b', files: ['a/b/x.js'] });
+    expect(A.validateUnits([outer, other])).toHaveLength(2);
+    expect(() => A.validateUnits('nope')).toThrow(/list/);
+    expect(() => A.validateUnits([{ id: UNIT, state: 'covered' }], { itemIds: { AUTHZ: ITEMS } })).toThrow(/tree/);
   });
   it('the tree hash is stable for the same blobs and changes when one file changes', () => {
     const base = [
@@ -221,6 +251,15 @@ describe('the state table', () => {
     expect(() => A.validateUnit({ id: 'nope', state: 'planned' })).toThrow(/id/);
     expect(() => A.validateUnit({ id: UNIT, state: 'planned', carried: true })).toThrow(/carried/);
   });
+  it('L2: every file of a unit lies under the part of its id', () => {
+    expect(() => A.validateUnit({ id: UNIT, state: 'planned', files: [SERVER, 'src/api/db.js'] })).toThrow(
+      /files.*not under the part/,
+    );
+    expect(() => A.validateUnit(coveredUnit({ files: ['src/api/db.js'], reviewed: ['src/api/db.js'] }), { itemIds: ITEMS })).toThrow(
+      /part/,
+    );
+    expect(A.validateUnit({ id: 'sec:.:SUPPLY', state: 'planned', files: ['README.md'] }).state).toBe('planned');
+  });
   it('a re-run carries a covered unit only with the same tree and the same items', () => {
     const prev = coveredUnit();
     expect(A.carryUnit(prev, { tree: prev.tree, itemIds: ITEMS })).toEqual({
@@ -306,6 +345,21 @@ describe('the finding record (criterion 2)', () => {
     expect(() => A.makeFinding(confirmed({ verdict: 'maybe' }))).toThrow(/verdict/);
     expect(A.makeFinding(confirmed({ title: 'two\nlines\u0000 here' })).title).toBe('two lines here');
   });
+  it('M1: refuses a fingerprint path outside the unit of the finding', () => {
+    // The trace reaches src/api/db.js, but the unit is the queue-board part: a review of an unrelated unit would close it.
+    const outside = confirmed({
+      fingerprint: 'CWE-862:src/api/db.js:rawQuery',
+      trace: [...confirmed().trace, { kind: 'sink', file: 'src/api/db.js', line: 9 }],
+    });
+    expect(() => A.makeFinding(outside)).toThrow(/outside its unit/);
+    expect(A.makeFinding({ ...outside, unit: 'sec:src/api:AUTHZ' }).fingerprint).toBe('CWE-862:src/api/db.js:rawQuery');
+    expect(A.makeFinding({ ...outside, unit: 'sec:.:AUTHZ' }).unit).toBe('sec:.:AUTHZ');
+  });
+  it('L1: the fingerprint kind is the record\'s cwe or class', () => {
+    expect(() => A.makeFinding(confirmed({ fingerprint: `CWE-89:${SERVER}:handleApprove` }))).toThrow(/kind/);
+    expect(() => A.makeFinding(confirmed({ fingerprint: `injection:${SERVER}:handleApprove` }))).toThrow(/kind/);
+    expect(A.makeFinding(confirmed({ fingerprint: `access-control:${SERVER}:handleApprove` })).class).toBe('access-control');
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -365,6 +419,24 @@ describe('diffRuns (criterion 3)', () => {
     const accepted = { units: [coveredUnit()], findings: [f(FP, UNIT, SERVER, { status: 'accepted-risk' })] };
     expect(A.diffRuns({ units: [], findings: [f(FP, UNIT, SERVER)] }, accepted).dismissed).toHaveLength(1);
   });
+  it('M1: a finding whose fingerprint path is outside its unit is never fixed by a re-review of that unit', () => {
+    // A record from disk (written before makeFinding checked this): the unit is UNIT, the path is in src/api.
+    const stray = { ...f(FP2, UNIT2, 'src/api/db.js'), unit: UNIT };
+    const d = A.diffRuns({ units: [findingUnit()], findings: [stray] }, { units: [coveredUnit()], findings: [] });
+    expect(d.fixed).toHaveLength(0);
+    expect(d.not_rechecked.map((x: { fingerprint: string }) => x.fingerprint)).toEqual([FP2]);
+    // Under the part, but the file belongs to a deeper unit of the same section that was not reviewed again.
+    const OUTER = 'sec:src:INJECTION';
+    const old = { ...f(FP2, UNIT2, 'src/api/db.js'), unit: OUTER };
+    const outerUnit = { id: OUTER, state: 'covered', files: ['src/main.js'], tree: 'a'.repeat(16), reviewed: ['src/main.js'], items: { 'SEC-INJ-01': 'n/a:x' } };
+    const inner = { id: UNIT2, state: 'planned', files: ['src/api/db.js'] };
+    const d2 = A.diffRuns({ units: [], findings: [old] }, { units: [outerUnit, inner], findings: [] });
+    expect(d2.fixed).toHaveLength(0);
+    expect(d2.not_rechecked).toHaveLength(1);
+    // The same file gone from every unit (deleted) and its unit reviewed again: fixed.
+    const d3 = A.diffRuns({ units: [], findings: [old] }, { units: [outerUnit], findings: [] });
+    expect(d3.fixed).toHaveLength(1);
+  });
   it('rejected claims in the old run are never counted as open', () => {
     const rej = f(FP, UNIT, SERVER, { verdict: 'rejected', rejection_reason: 'x', severity: undefined, severity_reason: undefined, exploit: undefined });
     const d = A.diffRuns({ units: [], findings: [rej] }, { units: [coveredUnit()], findings: [] });
@@ -412,6 +484,32 @@ describe('SARIF 2.1.0 export (criterion 4)', () => {
     expect(A.validateSarif(out)).toEqual([]);
     const states = out.runs[0].results.map((r: { baselineState: string }) => r.baselineState).sort();
     expect(states).toEqual(['absent', 'new']);
+  });
+  it('M3: keeps every open finding whose unit was not reviewed again, as unchanged', () => {
+    const UNIT2 = 'sec:src/api:INJECTION';
+    const stale = A.makeFinding(
+      confirmed({ fingerprint: 'CWE-89:src/api/db.js:rawQuery', cwe: 'CWE-89', unit: UNIT2, checklist_item: 'SEC-INJ-01', trace: [{ kind: 'sink', file: 'src/api/db.js', line: 7 }] }),
+    );
+    const oldRun = { units: [findingUnit(), { id: UNIT2, state: 'finding' }], findings: [A.makeFinding(confirmed()), stale] };
+    // UNIT2 not reached this run; its finding is also marked fixed by hand, which is no re-check.
+    const newRun = {
+      units: [findingUnit(), { id: UNIT2, state: 'planned' }],
+      findings: [A.makeFinding(confirmed()), { ...stale, status: 'fixed' }],
+    };
+    const diff = A.diffRuns(oldRun, newRun);
+    expect(diff.counts.not_rechecked).toBe(1);
+    const out = A.toSarif({ runId: 'AU-SEC-20261207', lens: 'sec', findings: newRun.findings, rules, diff });
+    expect(A.validateSarif(out)).toEqual([]);
+    const byFp = Object.fromEntries(out.runs[0].results.map((r: { partialFingerprints: Record<string, string> }) => [r.partialFingerprints['ravenseat/v1'], r]));
+    expect(Object.keys(byFp).sort()).toEqual([FP, 'CWE-89:src/api/db.js:rawQuery'].sort());
+    expect(byFp['CWE-89:src/api/db.js:rawQuery']).toMatchObject({ baselineState: 'unchanged', properties: { status: 'open' } });
+    expect(byFp[FP].baselineState).toBe('unchanged');
+  });
+  it('L3: encodes each uri segment, so # and ? stay part of the path', () => {
+    const file = 'src/a#b/c?d e.js';
+    const odd = A.makeFinding(confirmed({ fingerprint: `CWE-862:${file}:x`, unit: 'sec:src:AUTHZ', trace: [{ kind: 'sink', file, line: 1 }] }));
+    const loc = A.toSarif({ findings: [odd] }).runs[0].results[0].locations[0].physicalLocation.artifactLocation;
+    expect(loc.uri).toBe('src/a%23b/c%3Fd%20e.js');
   });
   it('the validator finds what is missing or inconsistent', () => {
     const broken = JSON.parse(JSON.stringify(doc));

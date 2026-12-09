@@ -3,7 +3,8 @@
 //
 // Each adapter has an id, its capabilities as data (the six boolean keys), the interface functions, and dispatches
 // its own sample descriptor (lib/clients/<id>/fixtures/descriptor.json) into its format. A new client is done when it
-// passes here. The registry gives the default client for a missing id and a clear error for an unknown one.
+// passes here. The registry gives the default client for a missing id and a clear error for an unknown one. B1: each
+// client declares its execution facts, and host(), worker(id) and source(row) name the three roles apart.
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
@@ -58,6 +59,16 @@ describe('client adapters: the shared contract', () => {
       for (const k of CAPABILITIES) expect(typeof adapter.capabilities[k]).toBe('boolean');
     });
 
+    it('declares its execution facts (B1): host, agentOf (known host ids) and legacySource', () => {
+      const x = CL.execution(id);
+      expect(Object.keys(x).sort()).toEqual(['agentOf', 'host', 'legacySource']);
+      expect(typeof x.host).toBe('boolean');
+      expect(typeof x.legacySource).toBe('boolean');
+      expect(Array.isArray(x.agentOf)).toBe(true);
+      for (const h of x.agentOf) expect(CL.hostIds()).toContain(h);
+      expect(Object.isFrozen(x) && Object.isFrozen(x.agentOf)).toBe(true);
+    });
+
     it('has the interface functions', () => {
       for (const f of FUNCTIONS) expect(typeof (adapter as unknown as Record<string, unknown>)[f]).toBe('function');
     });
@@ -101,6 +112,67 @@ describe('client adapters: the shared contract', () => {
     expect(CL.sameTurnLines([], [])).toEqual([]);
     const lines: string[] = CL.sameTurnLines([d], []);
     expect(lines).toEqual(adapters[0].sameTurnBlock([adapters[0].dispatch(d)]));
+  });
+});
+
+describe('host, worker and source (B1)', () => {
+  it('host(): the default client hosts; a named host must declare host, an unknown one throws', () => {
+    expect(CL.host()).toBe(adapters[0]);
+    expect(CL.hostIds().length).toBeGreaterThan(0);
+    for (const a of adapters) {
+      if (CL.execution(a.id).host) expect(CL.host(a.id)).toBe(a);
+      else expect(() => CL.host(a.id)).toThrow(new RegExp(`Client "${a.id}" cannot host the orchestrator here \\(hosts: `));
+    }
+    expect(() => CL.host('no-such-client')).toThrow(/Unknown client "no-such-client"/);
+  });
+
+  it('worker(): the task client, the default for none, a clear error for an unknown one', () => {
+    for (const none of [undefined, null, '']) expect(CL.worker(none)).toBe(adapters[0]);
+    for (const a of adapters) expect(CL.worker(a.id)).toBe(a);
+    expect(CL.worker(' Claude ')).toBe(CL.clientFor('claude'));
+    expect(() => CL.worker('no-such-client')).toThrow(/Unknown client "no-such-client" \(known: /);
+  });
+
+  it('source(): mixed history reads each row through its own adapter; rows without client stay claude', () => {
+    const legacy = adapters.filter((a) => CL.execution(a.id).legacySource);
+    expect(legacy.map((a) => a.id)).toEqual(['claude']);
+    const rows = [
+      { at: '2026-11-01', tokens: 1 }, // written before the client field existed
+      { at: '2026-12-01', client: null },
+      { at: '2026-12-02', client: '' },
+      { at: '2026-12-03', client: 'claude' },
+      { at: '2026-12-04', client: 'codex' },
+      { at: '2026-12-05', client: 'CODEX ' },
+      { at: '2026-12-06', client: 'zz-not-installed' },
+    ];
+    expect(rows.map((r) => CL.source(r)?.id ?? null)).toEqual([
+      'claude', 'claude', 'claude', 'claude', 'codex', 'codex', null,
+    ]);
+    // The same through the id itself (an attempt's client).
+    expect(CL.source(undefined)).toBe(CL.clientFor('claude'));
+    expect(CL.source('codex')).toBe(CL.clientFor('codex'));
+    expect(CL.source('zz-not-installed')).toBeNull();
+    // Old rows follow legacySource, not the registry order or the host.
+    for (const a of adapters) expect(CL.source({}) === a).toBe(CL.execution(a.id).legacySource);
+  });
+
+  it('runsAsAgent reads the explicit agentOf of the worker, for every worker and host pair', () => {
+    for (const w of adapters)
+      for (const h of adapters) {
+        const want = CL.execution(h.id).host && CL.execution(w.id).agentOf.includes(h.id);
+        expect(CL.runsAsAgent(w.id, h.id)).toBe(want);
+      }
+    expect(CL.runsAsAgent('no-such-client')).toBe(false);
+    expect(CL.runsAsAgent('claude', 'no-such-client')).toBe(false);
+  });
+
+  it('no behavior change for today\'s tasks: Claude (and none) start as agents, Codex runs by hand', () => {
+    for (const none of [undefined, null, '']) expect(CL.runsAsAgent(none)).toBe(true);
+    expect(CL.runsAsAgent('claude')).toBe(true);
+    expect(CL.runsAsAgent('codex')).toBe(false);
+    expect(CL.execution('codex')).toEqual({ host: false, agentOf: [], legacySource: false });
+    expect(CL.commonArgs('codex')).toEqual(['--client', 'codex']);
+    expect(CL.commonArgs(undefined)).toEqual([]);
   });
 });
 

@@ -9,9 +9,20 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      # For a timing run by hand (SPD-2): the workers per test job, e.g. 100% against the default 75%.
+      max-workers:
+        description: vitest maxWorkers in the test jobs (a percentage or a whole number)
+        required: false
+        default: 75%
 
 permissions:
   contents: read
+
+# CI only (vitest.config.mjs reads it only when CI is set; locally it stays 50%): a runner does nothing else, so the test
+# jobs use more of its cores. A push or pull request has no inputs and takes the default.
+env:
+  RAVENSEAT_CI_MAX_WORKERS: ${{ inputs.max-workers || '75%' }}
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -32,7 +43,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm ci --prefer-offline --no-audit --no-fund
       - run: npm run lint
 
   test:
@@ -53,12 +64,26 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+      # Node 22.1+ keeps the code it compiled in NODE_COMPILE_CACHE (scripts/test-env.mjs keeps one that is already set),
+      # and the cache step carries it to the next run. A step sets it, because a job's env cannot read runner.temp.
+      # Node 20 has no compile cache, so it skips both.
+      - name: Node compile cache folder
+        if: matrix.node != 20
+        shell: bash
+        run: echo "NODE_COMPILE_CACHE=$RUNNER_TEMP/node-compile-cache" >> "$GITHUB_ENV"
+      # A new key per run, so the cache is saved after every run; restore-keys takes the newest earlier one.
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        if: matrix.node != 20
+        with:
+          path: ${{ runner.temp }}/node-compile-cache
+          key: node-compile-cache-${{ runner.os }}-node${{ matrix.node }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: node-compile-cache-${{ runner.os }}-node${{ matrix.node }}-
       # Many tests build throwaway git repos; most pass an identity with -c, this covers the rest.
       - name: Git identity for test repos
         run: |
           git config --global user.name "ravenseat-ci"
           git config --global user.email "ravenseat-ci@example.invalid"
-      - run: npm ci
+      - run: npm ci --prefer-offline --no-audit --no-fund
       - run: npm test
 
   test-windows:
@@ -78,11 +103,20 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # As in the test job: the compile cache is kept between runs, one per shard (each shard runs other files).
+      - name: Node compile cache folder
+        shell: bash
+        run: echo "NODE_COMPILE_CACHE=$RUNNER_TEMP/node-compile-cache" >> "$GITHUB_ENV"
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/node-compile-cache
+          key: node-compile-cache-${{ runner.os }}-node22-shard${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: node-compile-cache-${{ runner.os }}-node22-shard${{ matrix.shard }}-
       - name: Git identity for test repos
         run: |
           git config --global user.name "ravenseat-ci"
           git config --global user.email "ravenseat-ci@example.invalid"
-      - run: npm ci
+      - run: npm ci --prefer-offline --no-audit --no-fund
       # The normal output, plus a JSON report that shards-complete reads to see which files this shard ran.
       - run: npm test -- --shard=${{ matrix.shard }}/3 --reporter=default --reporter=json --outputFile.json=vitest-shard-${{ matrix.shard }}.json
       # Also when the tests failed: the check below must see what ran. A shard that left no report fails it.
@@ -112,7 +146,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm ci --prefer-offline --no-audit --no-fund
       # The files as vitest itself finds them (vitest.config.mjs include), without running them.
       - run: npx vitest list --filesOnly --json=vitest-files.json
       # No report at all must not stop the job here: the check below names what is missing and fails.

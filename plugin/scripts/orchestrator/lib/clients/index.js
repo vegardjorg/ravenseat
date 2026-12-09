@@ -2,10 +2,13 @@
 // clients/index.js: the registry of client adapters (Claude Code, the default and the orchestrator; Codex, run by hand
 // with a printed command; Antigravity is planned).
 //
-// adapters, clientIds, clientFor, sameTurnLines and runsAsAgent (only the default client's tasks start as agents).
+// adapters, clientIds, clientFor, sameTurnLines and runsAsAgent. B1 (build plans of 2026-12-07) names the three roles
+// apart: host() drives the orchestrator, worker(id) runs a track or reviewer, source(row) is the client a stored row or
+// attempt belongs to (rows without a client stay Claude). runsAsAgent reads the explicit execution facts, not the
+// registry position.
 //
 // Why one file: adding a client is a new folder lib/clients/<client>/ (index.js, its facts with source and date, and
-// fixtures/descriptor.json) plus ONE line in ADAPTERS below. The core asks an adapter for its format and its
+// fixtures/descriptor.json) plus ONE line in ENTRIES below (the adapter and its execution facts). The core asks an adapter for its format and its
 // capabilities, never for the client name (the gate in lib/__tests__/clientNameGate.test.ts).
 //
 // Every adapter exports { id, capabilities: { sandbox, resume, usage, hooks, cloud, structuredOutput } (booleans),
@@ -30,12 +33,34 @@ function lazyAdapter(id, load) {
   return new Proxy({ id }, { get: (target, key) => (key === 'id' ? id : (mod ??= load())[key]) });
 }
 
-/** The adapters. The FIRST one is the default (a task or call without a client). */
-const ADAPTERS = Object.freeze([
-  require('./claude/index.js'),
-  // CX-0b (owner 06.12): Codex runs tracks by hand, read-only first; never an agent of the orchestrator (runsAsAgent).
-  lazyAdapter('codex', () => require('./codex/index.js')),
+/**
+ * One registry line: the adapter plus its execution facts (B1 in plans/codex- and antigravity-orchestrator-build-plan).
+ * The facts live here, next to the line, and not in the adapter module, so reading them never loads a lazy adapter
+ * (the hooks only pay for the default client).
+ *   host          true: a session of this client can drive the orchestrator (host())
+ *   agentOf       the host client ids whose orchestrator starts this client's tasks as its own agents (runsAsAgent);
+ *                 empty: the owner runs them by hand (pick prints the command)
+ *   legacySource  true for exactly one client: a log row or attempt without a client field belongs to it (source()).
+ *                 Old rows were all written before the client field existed, so this never follows the default.
+ * @param {object} adapter
+ * @param {{ host: boolean, agentOf: string[], legacySource: boolean }} execution
+ */
+function entry(adapter, execution) {
+  return Object.freeze({
+    adapter,
+    execution: Object.freeze({ ...execution, agentOf: Object.freeze([...execution.agentOf]) }),
+  });
+}
+
+/** The registry. The FIRST adapter is the default (a task or call without a client); never reorder (old data). */
+const ENTRIES = Object.freeze([
+  entry(require('./claude/index.js'), { host: true, agentOf: ['claude'], legacySource: true }),
+  // CX-0b (owner 06.12): Codex runs tracks by hand, read-only first; never an agent of the orchestrator (agentOf empty).
+  entry(lazyAdapter('codex', () => require('./codex/index.js')), { host: false, agentOf: [], legacySource: false }),
 ]);
+
+/** The adapters, in registry order. */
+const ADAPTERS = Object.freeze(ENTRIES.map((x) => x.adapter));
 
 /** The registered client ids, in registry order. */
 function clientIds() {
@@ -72,19 +97,79 @@ function sameTurnLines(descriptors = [], helpers = []) {
     const adapter = clientFor(d.client);
     add(adapter, adapter.dispatch(d));
   }
-  for (const h of helpers) add(clientFor(), h);
+  for (const h of helpers) add(host(), h);
   return [...groups].flatMap(([adapter, list]) => adapter.sameTurnBlock(list));
 }
 
 /**
- * Does the orchestrator start a task for this client as one of its own agents? Only for the default client: the
- * orchestrator is a session of the default client (owner 06.12: Ravenseat stays a Claude Code plugin, and other clients
- * only run tracks or reviews by hand). A missing id is the default; an unknown one is false, so a typo never starts.
+ * The execution facts of a client (see entry above). A missing id is the default client; an unknown one throws, as in
+ * clientFor.
+ * @param {string|null|undefined} [id]
+ * @returns {{ host: boolean, agentOf: readonly string[], legacySource: boolean }}
+ */
+function execution(id) {
+  const a = clientFor(id);
+  return ENTRIES.find((x) => x.adapter === a).execution;
+}
+
+/**
+ * The client that drives the orchestrator (B1). Without an id it is the default client; with one it is that client.
+ * Either way it must declare `host: true`, else this throws: today only Claude Code hosts (owner 06.12), and a Codex or
+ * Antigravity host comes with its own step (B3). An unknown id throws the clientFor error.
  * @param {string|null|undefined} [id]
  */
-function runsAsAgent(id) {
+function host(id) {
+  const a = clientFor(id);
+  if (!execution(a.id).host)
+    throw new Error(
+      `Client "${a.id}" cannot host the orchestrator here (hosts: ${hostIds().join(', ')}). Run the orchestrator in a host client.`,
+    );
+  return a;
+}
+
+/** The client ids that can host the orchestrator, in registry order. */
+function hostIds() {
+  return ENTRIES.filter((x) => x.execution.host).map((x) => x.adapter.id);
+}
+
+/**
+ * The client that runs a track or a reviewer (B1): the task's client field (lib/taskFields.js clientOf). A missing id is
+ * the default client, so every older task keeps today's flow; an unknown one throws, so a typo never runs a track in the
+ * wrong format. Whether the host starts it as an agent or the owner runs it by hand is runsAsAgent.
+ * @param {string|null|undefined} [id]
+ */
+function worker(id) {
+  return clientFor(id);
+}
+
+/**
+ * The client a log row, an attempt or another stored record belongs to (B1), so mixed history is read with the right
+ * adapter. Takes the record (its `client` field) or the id itself. A record without a client was written before the
+ * field existed and belongs to the client marked `legacySource`, whatever the default or the host is now. An id no
+ * adapter has gives null: the caller skips that row instead of reading it in another client's format.
+ * @param {string|null|undefined|{ client?: string|null }} rowOrId
+ * @returns {object|null} the adapter, or null for an unknown client
+ */
+function source(rowOrId) {
+  const raw = rowOrId != null && typeof rowOrId === 'object' ? rowOrId.client : rowOrId;
+  const id = raw == null ? '' : String(raw).trim().toLowerCase();
+  if (!id) return ENTRIES.find((x) => x.execution.legacySource).adapter;
+  return ADAPTERS.find((x) => x.id === id) ?? null;
+}
+
+/**
+ * Does the host start a task for this client as one of its own agents? Read from the worker's explicit `agentOf`
+ * (never from the registry position): Claude Code tasks start as agents of a Claude Code host; Codex runs by hand
+ * (CX-0b, owner 06.12). A missing task id is the default client; a missing host id is host(). An unknown client, or a
+ * host that cannot host, is false, so a typo never starts.
+ * @param {string|null|undefined} [id] the task's client
+ * @param {string|null|undefined} [hostId] the orchestrator's client
+ */
+function runsAsAgent(id, hostId) {
   try {
-    return clientFor(id) === ADAPTERS[0];
+    const w = worker(id);
+    const h = host(hostId);
+    return execution(w.id).agentOf.includes(h.id);
   } catch {
     return false;
   }
@@ -160,6 +245,11 @@ module.exports = {
   adapters: ADAPTERS,
   clientIds,
   clientFor,
+  execution,
+  host,
+  hostIds,
+  worker,
+  source,
   sameTurnLines,
   runsAsAgent,
   readOnlyOnly,

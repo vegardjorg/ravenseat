@@ -71,6 +71,10 @@
 // or no gates, with what is missing and how many commits. Also on a first push, which is what a new user does. Never a deny.
 // `ravenseat controls dismiss` stops it for this project until something else goes missing (queue.json controlsDismissed).
 //
+// Time (HOLE-1): one 8 s budget for the whole run, under the hook's 10 s in hooks/hooks.json. git, gh and the secret
+// scan each get only what is left, and a run that ran out says so in its answer (ask, or deny for a queue agent) instead
+// of being killed; git answers are asked once per run. Test: lib/__tests__/pushGuardDeadline.test.ts.
+//
 // Test: lib/__tests__/pushGuard.test.ts (the logic). Smoke test of the hook itself:
 //   echo '{"tool_input":{"command":"git push --force origin main"},"cwd":"."}' | node scripts/orchestrator/hook-push-guard.mjs
 //   echo '{"agent_type":"track","tool_input":{"command":"curl https://x"},"cwd":"."}' | node scripts/orchestrator/hook-push-guard.mjs
@@ -82,6 +86,33 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
+
+/**
+ * HOLE-1: one time budget for the whole hook run, below the 10 s timeout in hooks/hooks.json. Over that timeout Claude
+ * Code kills the hook, and with `"onFailure": "block"` the call is refused with no reason the user can act on. Every
+ * git call, gh (the CI proof) and the secret scan get only the time that is left, with a timeout, so a slow one is cut
+ * off in time; when the budget runs out, the answer says so (budgetAnswer below) instead of the hook being killed.
+ * Counted from the start of the node process (performance.timeOrigin), so node's own start is inside it.
+ * QUEUE_PUSH_GUARD_BUDGET_MS (the tests) can only make it shorter. Under vitest (VITEST set) with no such value there is
+ * no budget, as before HOLE-1: the many tests that start this hook on a busy gate machine take 8 to 12 s per run and
+ * assert the full answer, not the time; only lib/__tests__/pushGuardDeadline.test.ts sets a budget and checks it.
+ */
+const BUDGET_MS = 8000;
+const budgetMs = (() => {
+  const raw = process.env.QUEUE_PUSH_GUARD_BUDGET_MS;
+  const v = Number(raw);
+  if (Number.isFinite(v) && v > 0) return Math.min(v, BUDGET_MS);
+  return process.env.VITEST && !raw ? 600_000 : BUDGET_MS;
+})();
+const budgetEnd = (Number.isFinite(performance.timeOrigin) ? performance.timeOrigin : Date.now()) + budgetMs;
+/** Whole milliseconds left of the budget (0 or less: spent). Whole: a child's `timeout` must be an integer. */
+const budgetLeft = () => Math.floor(budgetEnd - Date.now());
+/** The first step the budget ran out in ("the secret scan", "git log", ...), or null while it holds. */
+let budgetOut = null;
+const spent = (step) => {
+  if (!budgetOut) budgetOut = step;
+};
+
 // Not a queue project (no queue.config.json): do nothing. A plugin's hooks run in every project the user opens.
 // A module that does not load is an internal error too: it is kept and handled by failSafe below, not thrown.
 let loadError = null;
@@ -153,9 +184,18 @@ try {
   if (k?.push?.ciProof === true) {
     const { ghSpawn } = await import('./cli/ghRun.mjs');
     const stand = process.env.QUEUE_CI_GH ? path.resolve(process.env.QUEUE_CI_GH) : null;
-    ciGh = stand
-      ? (args) => ghSpawn([stand, ...args], { cwd: k.root, timeoutMs: 4000, bin: process.execPath })
-      : (args) => ghSpawn(args, { cwd: k.root, timeoutMs: 4000 });
+    // HOLE-1: 4 s at most, never more than is left of the budget; none left is a gh that timed out (no proof).
+    ciGh = (args) => {
+      const t = Math.min(4000, budgetLeft());
+      const r =
+        t <= 0
+          ? { missing: false, code: null, out: '', err: '', timedOut: true }
+          : stand
+            ? ghSpawn([stand, ...args], { cwd: k.root, timeoutMs: t, bin: process.execPath })
+            : ghSpawn(args, { cwd: k.root, timeoutMs: t });
+      if (r.timedOut && budgetLeft() <= 0) spent('gh (the CI proof)');
+      return r;
+    };
   }
 } catch {
   ciGh = null; // error-ignored: no CI proof, so the push is judged as without the setting
@@ -316,7 +356,10 @@ function secretQuestion(cwd, k, branch = k.baseBranch) {
   try {
     if (k.secretScan?.enabled === false) return null;
     const SS = require('./lib/secretScan.js');
-    return SS.question(SS.scanPush({ cwd, remote: k.remote, branch, setup: k.secretScan }));
+    // HOLE-1: the scan's own deadline (DEADLINE_MS) and never more than is left of the hook's budget.
+    const result = SS.scanPush({ cwd, remote: k.remote, branch, setup: k.secretScan, deadlineMs: Math.max(0, budgetLeft()) });
+    if (result?.incomplete && budgetLeft() <= 0) spent('the secret scan');
+    return SS.question(result);
   } catch {
     return null;
   }
@@ -338,12 +381,23 @@ function trackingDeny(cwd, k, branch) {
     const head = `refs/heads/${branch}`;
     const remote = `refs/remotes/${k.remote}/${branch}`;
     const range = git(cwd, ['rev-parse', '-q', '--verify', remote]) ? `${remote}..${head}` : head;
+    // HOLE-1: the time left of the budget; out of time is a deny like any other unread list (fails closed).
+    const t = budgetLeft();
+    if (t <= 0) {
+      spent('git log --name-only');
+      return unread('the push guard ran out of time');
+    }
     const r = spawnSync('git', ['-C', cwd, 'log', '--format=', '--name-only', '--diff-filter=ACMR', range, '--'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       maxBuffer: GIT_MAX_BUFFER,
       windowsHide: true,
+      timeout: t,
     });
+    if (r.error?.code === 'ETIMEDOUT') {
+      spent('git log --name-only');
+      return unread('the push guard ran out of time');
+    }
     if (r.error) return unread(/ENOBUFS|maxBuffer/i.test(`${r.error.code ?? ''} ${r.error.message}`) ? 'the list is too long' : 'git could not run');
     if (r.status !== 0) return unread('git could not read the commits');
     const files = [...new Set(String(r.stdout ?? '').split(/\r?\n/).filter(Boolean))];
@@ -375,21 +429,42 @@ function controlsQuestion(cwd, k) {
 
 /** The large buffer the rest of the queue uses (lib/queueGit.js): the 1 MB default turned a long history into null. */
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
+/** git's answers in this hook run (git below). */
+const gitMemo = new Map();
 
 /**
  * git's trimmed output, or null on any failure (also an output over GIT_MAX_BUFFER). The questions use it and fail open.
  * Paths printed plainly (core.quotepath off), as push-check's git does (lib/queueGit.js makeGit; dp1 r1 #6).
  */
 function git(cwd, args) {
+  // HOLE-1: every call here is a read, so one run asks git each question once (tipState, the owner question, the
+  // controls question and the tracking check read the same refs); the answer is the state when the hook started.
+  const key = JSON.stringify([cwd, args]);
+  if (gitMemo.has(key)) return gitMemo.get(key);
+  const t = budgetLeft();
+  if (t <= 0) {
+    spent(`git ${args[0]}`);
+    return null;
+  }
+  let out = null;
   try {
-    return execFileSync('git', ['-C', cwd, '-c', 'core.quotepath=off', ...args], {
+    out = execFileSync('git', ['-C', cwd, '-c', 'core.quotepath=off', ...args], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       maxBuffer: GIT_MAX_BUFFER,
+      timeout: t,
+      windowsHide: true,
     }).trim();
-  } catch {
-    return null;
+  } catch (e) {
+    // Cut off by the budget: no answer, and not remembered (a failure of git itself is an answer).
+    if (e?.code === 'ETIMEDOUT' || budgetLeft() <= 0) {
+      spent(`git ${args[0]}`);
+      return null;
+    }
+    out = null;
   }
+  gitMemo.set(key, out);
+  return out;
 }
 
 /**
@@ -475,7 +550,16 @@ process.stdin.on('end', () => {
     // A track's heavy test run outside the machine queue (lib/heavyCommand.js, processGuard.heavyQueue warn): one line of
     // context for the agent, sent with whatever else the hook answers, or alone when nothing else is said.
     let heavyNote = null;
+    // HOLE-1: what the answer says when the time budget ran out (budgetOut): the checks after that step were cut off,
+    // so "nothing found" is not known.
+    const budgetText = () =>
+      `The push guard ran out of its ${budgetMs >= 1000 ? `${Math.round(budgetMs / 100) / 10} s` : `${budgetMs} ms`} time budget ` +
+      `in ${budgetOut}, so it could not ` +
+      'finish its checks of this command (Claude Code stops the hook at 10 s, and a stopped guard refuses the call with ' +
+      'no reason). Nothing has run. Try again; if it keeps happening, git, gh or the secret scan is slow in this checkout.';
     const quietExit = () => {
+      // Cut off with no finding: an explicit question (the main session) or a deny (a queue agent), never a silent pass.
+      if (budgetOut) answerWith(guarded ? 'deny' : 'ask', `push-guard: ${budgetText()}`, 'time-budget');
       if (heavyNote) process.stdout.write(JSON.stringify(HK.context('PreToolUse', heavyNote)));
       process.exit(0);
     };
@@ -494,6 +578,8 @@ process.stdin.on('end', () => {
         });
         if (hint) reason = `${reason}\n${hint}`;
       }
+      // HOLE-1: a finding made while some check was cut off says so too.
+      if (budgetOut && rule !== 'time-budget') reason = `${reason}\n${budgetText()}`;
       const out = HK.decision('PreToolUse', decision, reason);
       if (heavyNote) out.hookSpecificOutput.additionalContext = heavyNote;
       process.stdout.write(JSON.stringify(out));
