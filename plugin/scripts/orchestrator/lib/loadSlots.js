@@ -25,13 +25,20 @@
 // FL-10: when memory limits the slots, `whose` (loadAttribution) estimates whose load it is: the queue's tracks or
 // other programs. QUEUE_LOAD="free=<pct>,cpu=<pct>,mem=<GB>" replaces the measurement (tests; vitest.config.mjs sets free=100).
 // FEEDBACK #67: the LOAD line also names the top processes by memory (topProcesses; loadGuard.topProcesses, on).
+// FR-22: a free-disk floor (loadGuard.minFreeDiskGb, default 5; 0 or empty = off) on the drive of the working folder.
+// Under it no new track starts (0 new slots, a hard floor: also with adaptive off and with nothing running), and the
+// LOAD line becomes THE DISK IS FULL with free GB and the tidy command (diskHold). An unreadable disk never holds (a
+// network drive must not give a false stop). QUEUE_LOAD "disk=<GB>" replaces the reading; an override without it reads
+// no disk, so tests never depend on the machine's real disk.
 //
 // loadSlots() is pure. measure() is the only I/O (os.freemem/os.totalmem, and os.cpus() twice for CPU).
 // Tested in lib/__tests__/loadSlots.test.ts.
 // =============================================================
 'use strict';
 
+const fs = require('node:fs');
 const os = require('node:os');
+const path = require('node:path');
 
 /** Default settings (queueConfig STANDARD.loadGuard holds the same values; these are the fallback). */
 const DEFAULTS = Object.freeze({
@@ -41,6 +48,7 @@ const DEFAULTS = Object.freeze({
   allSlotsCpuPct: null,
   minSlotsCpuPct: null,
   labelOutside: true,
+  minFreeDiskGb: 5, // FR-22: queueConfig STANDARD.loadGuard.minFreeDiskGb
 });
 
 /** A finite number, or null. */
@@ -77,6 +85,8 @@ function settingsFrom(lg = {}, env = process.env) {
     labelOutside: g.labelOutside !== false,
     // FEEDBACK #67: name the top processes by memory under the LOAD line (topProcesses). Off = no list, no process call.
     topProcesses: g.topProcesses !== false,
+    // FR-22: the free-disk floor in GB; 0, a negative number or null (empty) = off.
+    minFreeDiskGb: pick('minFreeDiskGb') > 0 ? pick('minFreeDiskGb') : null,
   };
 }
 
@@ -228,6 +238,12 @@ function loadSlots({ maxSlots, running = 0, load = null, hardMinFreeMemoryPct = 
     reason: null,
     text: `${max} of ${max} slots`,
   });
+  // FR-22: the free-disk floor first, a hard floor that the adaptive switch and minSlots do not lift.
+  const disk = load ? diskHold({ freeDiskGb: load.freeDiskGb, minFreeDiskGb: s.minFreeDiskGb, root: load.diskRoot }) : null;
+  if (disk) {
+    const { reason, detail, line } = disk;
+    return { active: true, slots: 0, max, newSlots: 0, limited: true, by: 'disk', reason, detail, text: reason, disk: line };
+  }
   if (!s.adaptive || !load || max === 0) return all(false);
   // The floor: at least 1 (so this rule alone never stops the queue), never above max.
   const floor = Math.min(max, Math.max(1, Math.floor(num(s.minSlots) ?? DEFAULTS.minSlots)));
@@ -284,6 +300,7 @@ function loadSlots({ maxSlots, running = 0, load = null, hardMinFreeMemoryPct = 
  */
 function loadLine(ls, running = 0, { top } = {}) {
   if (!ls?.limited) return null;
+  if (ls.by === 'disk') return ls.disk; // FR-22: the disk line has its own fix, not the memory advice
   const MA = require('./machineAdvice.js');
   const extra = ls.by === 'cpu' ? MA.nowLines('allSlotsCpuPct', running, 'CPU') : MA.nowLines('allSlotsFreeMemoryPct', running);
   // FL-10: whose load it is, on its own line so `show`'s 110-character cut keeps it whole.
@@ -292,6 +309,48 @@ function loadLine(ls, running = 0, { top } = {}) {
   // FEEDBACK #67: what uses the memory, from the real listing unless the caller gives one (null = none).
   const procs = ls.topProcesses ? topLines(top === undefined ? topProcesses() : top) : [];
   return [`LOAD: ${ls.reason}. Fewer tracks start until the load goes down.`, ...[...extra, 'Off: ravenseat settings set loadGuard.adaptive off; the floor is loadGuard.minSlots.', ...whose, ...procs].map((l) => `  ${l}`)].join('\n');
+}
+
+/**
+ * FR-22: the free-disk hold, or null. Pure. The same line holds new starts (loadSlots, next/fill/start) and a full gate
+ * run. Null when the floor is off or the free disk is unknown.
+ * @param {{ freeDiskGb?: number|null, minFreeDiskGb?: number|null, root?: string|null }} x
+ * @returns {{ stop: true, reason: string, detail: string, line: string } | null}
+ */
+function diskHold({ freeDiskGb = null, minFreeDiskGb = DEFAULTS.minFreeDiskGb, root = null } = {}) {
+  const free = num(freeDiskGb);
+  const min = num(minFreeDiskGb);
+  if (free == null || min == null || min <= 0 || free >= min) return null;
+  const shown = round1(free);
+  const on = root ? ` on ${root}` : '';
+  return {
+    stop: true,
+    reason: `free disk ${shown} GB${on} (below ${min} GB)`,
+    detail: `free disk ${shown} GB, below ${min} GB`,
+    // Short lines: `show` cuts each line at 110 characters.
+    line: [
+      `THE DISK IS FULL now: ${shown} GB free${on}, below ${min} GB. No new tracks start.`,
+      '  Free space: ravenseat tidy --execute removes merged, clean worktrees.',
+      '  The floor is loadGuard.minFreeDiskGb (0 = off); the owner can change it.',
+    ].join('\n'),
+  };
+}
+
+/**
+ * FR-22: free disk on the drive that holds `dir` (fs.statfsSync, Node 18.15+), as { freeGb, root }, or null when it
+ * cannot be read. The space this user may use (bavail), not the total free.
+ * @param {string} [dir]
+ * @param {{ statfs?: (p: string) => { bavail: number|bigint, bsize: number|bigint } }} [opt]
+ */
+function freeDisk(dir = process.cwd(), { statfs } = {}) {
+  try {
+    const st = (statfs ?? fs.statfsSync)(dir);
+    const gb = (Number(st.bavail) * Number(st.bsize)) / 1024 ** 3;
+    if (!Number.isFinite(gb) || gb < 0) return null;
+    return { freeGb: round1(gb), root: path.parse(path.resolve(dir)).root || null };
+  } catch {
+    return null; // error-ignored: an unreadable disk never holds
+  }
 }
 
 /** Sum of the CPU times over all cores: { idle, total } (ms). Same method as bench/lib/loadSampler.js. */
@@ -324,6 +383,8 @@ function parseOverride(env) {
     if (k === 'cpu') out.cpuPct = Number(v);
     // The total memory in GB (FL-10, the attribution); only present when given, so older overrides read as before.
     if (k === 'mem') out.memGb = Number(v);
+    // FR-22: free disk in GB; only present when given, so an override without it reads no disk.
+    if (k === 'disk') out.freeDiskGb = Number(v);
   }
   return out;
 }
@@ -333,9 +394,10 @@ function parseOverride(env) {
  * twice, `sampleMs` apart; os.loadavg() is always 0 on Windows, so the delta is the method that works everywhere).
  * An error gives null for that part, and null never limits or stops. QUEUE_LOAD replaces the measurement.
  * @param {{ cpu?: boolean, sampleMs?: number, env?: string }} [opt]
- * @returns {{ freeMemoryPct: number|null, cpuPct: number|null, memGb?: number|null }}
+ * FR-22: also free disk in GB on the drive of `diskDir` (freeDisk); null when unreadable or under an override.
+ * @returns {{ freeMemoryPct: number|null, cpuPct: number|null, memGb?: number|null, freeDiskGb?: number|null, diskRoot?: string|null }}
  */
-function measure({ cpu = false, sampleMs = 200, env = process.env.QUEUE_LOAD } = {}) {
+function measure({ cpu = false, sampleMs = 200, env = process.env.QUEUE_LOAD, diskDir = process.cwd() } = {}) {
   const override = parseOverride(env);
   if (override) return override;
   let freeMemoryPct = null;
@@ -360,7 +422,8 @@ function measure({ cpu = false, sampleMs = 200, env = process.env.QUEUE_LOAD } =
       cpuPct = null;
     }
   }
-  return { freeMemoryPct, cpuPct, memGb };
+  const d = freeDisk(diskDir);
+  return { freeMemoryPct, cpuPct, memGb, freeDiskGb: d?.freeGb ?? null, diskRoot: d?.root ?? null };
 }
 
-module.exports = { DEFAULTS, settingsFrom, cpuOn, ramp, loadAttribution, loadSlots, loadLine, parseOverride, measure, cpuTimes, parseProcessList, topProcesses, topLines };
+module.exports = { DEFAULTS, settingsFrom, cpuOn, ramp, loadAttribution, loadSlots, loadLine, diskHold, freeDisk, parseOverride, measure, cpuTimes, parseProcessList, topProcesses, topLines };

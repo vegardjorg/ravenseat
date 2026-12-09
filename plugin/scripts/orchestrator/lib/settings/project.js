@@ -303,6 +303,12 @@ const ROWS = Object.freeze([
   row('loadGuard.topProcesses', 'load', 'onoff', 'Name what uses the memory',
     'Under a LOAD line (and a red gate run\'s LOAD line), the top 5 processes by memory now: name, MB and pid. It never ' +
     'stops or closes anything. Off = no list and no process listing.'),
+  // FR-22: on 06.12 the disk hit 0 GB, commits failed and vitest crashed with ENOSPC. Friction: one statfs call per
+  // measurement; under the floor next, fill and start hold new tracks until space is freed. Default 5.
+  row('loadGuard.minFreeDiskGb', 'load', 'integer', 'Minimum free disk (GB)',
+    'No new tracks start while the drive that holds the worktrees has less free disk than this; the line says how much ' +
+    'is free and to run ravenseat tidy --execute. A disk that cannot be read never holds. 0 or empty = off.',
+    { protects: 'Tracks and gates that start on a nearly full disk and die half-way with failed commits.' }),
   row('loadGuard.adaptive', 'load', 'onoff', 'Load-aware slots',
     'Above the hard limit, the number of parallel slots follows the load instead of always being the maximum.'),
   row('loadGuard.minSlots', 'load', 'integer', 'Slots at the load limit',
