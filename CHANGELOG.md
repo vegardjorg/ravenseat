@@ -28,6 +28,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Reviewer agents and agents with a lowercase task id get their task's cost again, and a helper is never linked to a task by a later message (EFF-0a).**
 - Gate locks: a run never holds a machine gate slot while it waits for its project's evidence lock, the evidence lock has a heartbeat and a live holder is never taken over, a holder that loses its slot ends not completed, and a short targeted `ravenseat heavy` test run gets a fast lane instead of waiting behind quick or full gates.
 - **Every child a merge, receive or `machine --measure` step starts has a time cap: a migration push that hangs stops at `migrations.pushTimeoutSec` (300 s) with a resumable merge, and the measuring runs get baseGate.timeoutSec x 2 (LH-T3).**
+- **Receive: a quick gate stopped only by its time budget with no failing test is state `timeout`, not red (the package and reviewers go on, no fix round, the batch gate decides); the fix-round plateau skips rounds whose agent never ran; a wide quick gate (`receiveChecks.wideProbe`, `receiveChecks.wideShare`) is deferred to the batch gate; receive gates run one at a time (RCV-1).**
 
 ### Hardened
 - `ravenseat limit` refuses maxConcurrent, maxDPlus, maxPerDomain or maxReview below what is in use now, with the numbers and the confirm command (--below-use) (LIM-1).

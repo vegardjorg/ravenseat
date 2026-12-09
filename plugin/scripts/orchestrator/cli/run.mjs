@@ -1078,7 +1078,7 @@ export function cmdResume() {
     }
     const signature = FP.failureSignature({ doneCheck, gateCheck, findingsText });
     plateauFields = { ...(tip ? { tip } : {}), ...(signature ? { signature } : {}) };
-    const p = FP.plateauOn(CONFIG) && !DC.fixCap(o, queue, CONFIG).byOwner ? FP.plateauOf(o, { tip, signature }) : null;
+    const p = FP.plateauOn(CONFIG) && !DC.fixCap(o, queue, CONFIG).byOwner ? FP.plateauOf(o, { tip, signature, attempts: AT.deriveRunning(o.attempts, resumeRows, { taskId: id }).attempts }) : null;
     if (p && !(queue.resolved ?? []).includes(p.questionId)) {
       edit((q) => {
         const x = q.tasks.find((y) => y.id === id);

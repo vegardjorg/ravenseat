@@ -27,6 +27,7 @@ import { baseHealthLine, heldPushLine } from './baseHealth.mjs';
 import { conflictLinesNow, ownershipLinesNow } from './conflicts.mjs';
 import { inspectionPulseLines } from './inspection.mjs';
 import { logLoad, roundHintLines } from './events.mjs';
+import { pulseUpdateLines } from './update.mjs';
 
 const UL = require('./lib/usageLimit.js');
 
@@ -334,6 +335,7 @@ export function cmdOrchestrator() {
     // Adoption: track-result.md files that came since the last pulse (an adopted track does not notify this session).
     deliveryWarning({ update: true });
     for (const l of require('./lib/pluginInstall.js').pulseVersionLines({ projectDir: require('./lib/projectRoot.js').roots().main, stateFile: path.join(FOLDER, 'version-drift.json'), config: CONFIG })) console.log(l);
+    for (const l of pulseUpdateLines()) console.log(l);
     // Auto-accept (default off): older proposals that fit the owner's rules now. Only written when something is accepted.
     if (autoAcceptRules(read()).enabled) {
       const acc = withLock(() => {

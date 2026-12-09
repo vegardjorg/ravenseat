@@ -340,6 +340,9 @@ const ROWS = Object.freeze([
   // Friction: none, a threshold for a warning. 200: a fix is a few dozen lines; past 200 it is new work.
   row('receiveChecks.fixRoundMaxLines', 'tests', 'integer', 'Fix round line limit',
     'Changed lines (added plus removed) a fix round may have before receive warns. A warning only.'),
+  // RCV-1. Category load, not tests: tests is at its cap of 25 rows (settingsRegistry.test.ts); a wide gate deferred is machine load saved.
+  row('receiveChecks.wideProbe', 'load', 'text', 'Wide gate probe', 'A command receive runs in the track worktree before the quick gate (with QUEUE_GATE_BASE). A line starting with FULL, or a pick line "<n> of <total> test files" at or above receiveChecks.wideShare, means the gate would run most of the suite: receive skips it and the batch gate decides. Empty: off.'),
+  row('receiveChecks.wideShare', 'load', 'number', 'Wide gate share', 'The share of the test files (over 0, at most 1) from which the wide probe\'s pick counts as wide. Default 0.6.'),
   // Audit gap 1 (cli/merge/receiveChecks.mjs unregisteredQuestionStop). Friction: one short fix round when a track
   // wrote a question as free text. On: a free-text question reaches the owner with no context and no recommendation.
   row('receiveChecks.unregisteredQuestions', 'review', 'onoff', 'Send back unregistered owner questions',

@@ -47,12 +47,12 @@ const gateLeftovers = async (command: string) => (await stillAlive(folderOf(comm
 const BUDGET = { baseGate: { enabled: false, timeoutSec: 5 } };
 
 describe('RT-15: a test that hangs never holds my merge forever', () => {
-  it('receive: a gate that hangs is red within the time budget, and is ended with everything it started', async () => {
+  it('receive: a gate that hangs stops at the time budget as GATE TIMEOUT, and is ended with everything it started', async () => {
     const gate = hangingGate(true);
     const p = project({ gates: [gate], config: BUDGET });
     p.cloudDelivers('A');
     const c = p.run('cloud', 'collect');
-    expect(c.code).not.toBe(0);
+    expect(c.code, c.out).toBe(0); expect(c.out).toMatch(/GATE TIMEOUT: A's quick gates stopped at the time budget with no failing test/); // RCV-1: a hang with no failing test is state timeout at receive, not red
     expect(c.out).toMatch(/time budget of 5 s/);
     expect(c.ms).toBeLessThan(60_000);
     expect(await gateLeftovers(gate), 'a process of the hanging gate outlived the budget').toEqual([]);
