@@ -18,6 +18,7 @@ import path from 'node:path';
 
 import * as GE from '../gateEvidence';
 import * as GQ from '../gateQueue';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
 
 const A = 'a'.repeat(40);
 const LIB = path.resolve(__dirname, '..', 'gateEvidence.js');
@@ -55,7 +56,7 @@ const doneEntry = () => GE.doneEntry({ sha: A, command: 'node --version', ok: tr
 
 /** A pid that is certainly not running: a child that has exited. */
 function deadPid(): number {
-  const r = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8', env: cleanEnv() });
   return Number(r.stdout);
 }
 
@@ -146,7 +147,7 @@ describe('ravenseat merge --resume and the done command (RACE-1)', () => {
     const folder = tempDir('queue-race1-resume-');
     const repo = path.join(folder, 'repo');
     fs.mkdirSync(repo);
-    const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv() }).trim();
     g(['init', '-q', '-b', 'develop']);
     fs.writeFileSync(path.join(repo, 'shared.txt'), 'base\n');
     g(['add', '--', 'shared.txt']);
