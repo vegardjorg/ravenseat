@@ -54,6 +54,8 @@ const SINKS = Object.freeze([
   // Names track-result.md only in the update task's mission text; it reads no agent text.
   // Names track-result.md only as the report path in the launch descriptor; it reads no agent text (SEAM-5).
   row('lib/trackLauncher.js', 'metadata', null, 'the tracks.launch descriptor: ids, paths, mode and role, no agent text'),
+  // Names track-result.md only in a line's text; what it writes is its memory file (stuck-sweep.json).
+  row('lib/stuckSweep.js', 'metadata', null, 'the stuck sweep memory: the heartbeat and the once-keys (state, task id, times), no agent text'),
   row('lib/osv.js', 'metadata', null, 'the dependency audit cache: package names, versions and OSV.dev advisories, no agent text'),
   row('cli/orchestrator.mjs', 'metadata', null, "the orchestrator's own handover note and follow reports, no track text"),
   row('cli/merge/blocks.mjs', 'metadata', null, "migr move rewrites the block number in ravenseat's own prompt files; names track-result.md only in a message"),

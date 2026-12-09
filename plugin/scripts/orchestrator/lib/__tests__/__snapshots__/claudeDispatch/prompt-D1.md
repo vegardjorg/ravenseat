@@ -135,6 +135,7 @@ output to that file, so read the log file of a red gate instead of running it ag
   before any clean-up, so a working state is never lost. Never the whole suite.
 - Before delivery, D and D+: after a green precheck, `ravenseat gates --full --log "<folder>/gates.log"` (must be
   green), then `gates=OK`. Never `--quick` on top of it.
+- A check you could not run: `Not run: <check> (<reason>)` in `track-result.md`; no `gates=OK` without the full gate.
 - `ravenseat receive` runs the quick gates on your delivered tip, so commit everything before you report. A gate run of
   your own is informational and never evidence. Never write the gate evidence or the queue files yourself (a hook denies it).
 

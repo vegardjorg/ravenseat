@@ -117,8 +117,10 @@ output to that file, so read the log file of a red gate instead of running it ag
   before any clean-up, so a working state is never lost. Never the whole suite.
 - Before delivery, K and U: a green `ravenseat gates --precheck --log "<folder>/gates.log"` and green targeted tests,
   then `gates=TARGETED` on the RESULT line. Never run `--quick` or `--full` yourself: `ravenseat receive` runs the quick
-  gates on your delivered tip, and that is the single gate run per delivery (a run of your own would be a second one in
-  the machine's gate line). The orchestrator runs `--full` after merging.
+  gates on your delivered tip, and that is the single gate run per delivery (yours would queue a second one). The
+  orchestrator runs `--full` after merging.
+- A check you could not run (missing tool, refusal, time-out): `Not run: <check> (<reason>)` in `track-result.md`,
+  never as passed: no `gates=TARGETED` without the precheck and the tests.
 - `ravenseat receive` runs the quick gates on your delivered tip, so commit everything before you report. A gate run of
   your own is informational and never evidence. Never write the gate evidence or the queue files yourself (a hook denies it).
 

@@ -26,7 +26,7 @@ const ROWS = Object.freeze([
     'A track-result.md with a RESULT line that nobody received for stuck.receiveAfterMin minutes: the sweep starts ' +
       'ravenseat receive for it in the background, once. Off: only the line.'),
   // Friction: one full gate run in the gate queue, once per base tip; it never makes a fix round.
-  row('stuck.unverified', 'load', 'onoff', 'Stuck sweep: rerun a base gate stopped by its time budget',
+  row('stuck.unverified', 'load', 'onoff', 'Stuck sweep: rerun a base gate that ran out of time',
     'The base gate stopped only by its time budget (unverified): the pulse reruns the full gate once with no budget, in ' +
       'the gate queue. Never a fix round. Off: only the line.'),
   // Friction: one CI watch per red tip (the gh CLI); it only clears a red the CI watch set itself.
@@ -41,7 +41,7 @@ const ROWS = Object.freeze([
   row('stuck.silent', 'load', 'onoff', 'Stuck sweep: resume a silent track once',
     'A track silent past limits.silentMin with no gate run of its own: the pulse runs resume --reason context once, ' +
       'then asks. A track waiting for a gate slot is not silent. Off: only the line.'),
-  row('stuck.partialGates', 'load', 'onoff', 'Stuck sweep: PARTIAL only for gates',
+  row('stuck.partialGates', 'load', 'onoff', 'Stuck sweep: delivery unfinished only because its gates never ran',
     'A PARTIAL delivery whose only gap is gates that never ran (a full gate queue): a line with the receive command, ' +
       'which runs the gates. Off: no line.'),
   row('stuck.staleReview', 'load', 'onoff', 'Stuck sweep: old reviews',

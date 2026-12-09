@@ -34,6 +34,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { renameWithRetry } = require('./stateFile.js');
 
 /** The numbers (stuck.<name> in queue.config.json overrides each). */
 const DEFAULTS = Object.freeze({
@@ -236,7 +237,8 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
       state: 'silent',
       task: s.id,
       key: `silent:${s.id}:${o?.started ?? ''}:${o?.round ?? o?.rounds?.length ?? ''}`,
-      text: `no sign of life for ${ageText(Number(s.silent_ms ?? 0))} and no gate run of its own`,
+      // The silence snapshot (lib/silentSnapshot.js) stays named: this line replaces the SILENT line that carried it.
+      text: `no sign of life for ${ageText(Number(s.silent_ms ?? 0))} and no gate run of its own${s.snapshot ? ` (Evidence: ${s.snapshot})` : ''}`,
       next: `${cli} explain ${s.id}, then ${cli} resume ${s.id} --reason context${scratch ? ` --scratchpad ${scratch}` : ''}`,
       // resume writes the round's prompt in the scratchpad: without one it is only the line
       action: scratch ? { kind: 'sync', args: ['resume', s.id, '--reason', 'context', ...withScratch] } : null,
@@ -501,7 +503,7 @@ function writeMemory(folder, memory, { now = Date.now(), setup = setupFrom({}) }
     const file = path.join(folder, MEMORY_FILE);
     const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify({ ...memory, done: keep }, null, 2) + '\n');
-    fs.renameSync(tmp, file);
+    renameWithRetry(tmp, file);
     return true;
   } catch {
     return false;
