@@ -746,7 +746,44 @@ export function measureTask(o) {
           .map((x) => L.parseFindings(L.lastAnswer(x.text), { reviewer: x.type })),
       );
   const resultText = val('--result') ?? (o.result ? null : lastTrackReply(agents));
-  return { cost, findings, result: resultText ? L.parseResult(resultText) : null };
+  // VER-1: the rules stamp of every agent type that ran on the task (the reviewers too), saved by saveMeasurement.
+  const rules = rulesFor(agents.map((a) => ({ type: a.type, model: a.row?.model ?? null })));
+  return { cost, findings, result: resultText ? L.parseResult(resultText) : null, rules };
+}
+// ---- VER-1: the rules stamp (lib/rulesStamp.js): plugin version, mission and agent file blob ids, model ----
+/** The plugin that runs (this install's root) and the project whose mission template copy the tracks got. */
+function rulesWhere() {
+  return { pluginRoot: path.resolve(HERE, '..', '..'), main: CONFIG?.root ?? MAIN_TREE };
+}
+/** The stamp for these agents ({ type, model } each), or null. Never throws: the stamp is a record, not a check. */
+export function rulesFor(agents) {
+  try {
+    return require('./lib/rulesStamp.js').collect({ ...rulesWhere(), agents });
+  } catch {
+    return null; // error-ignored: the stamp is a record only
+  }
+}
+/**
+ * The stamp at `receive`: the agents the time log ties to the task (its track, and the reviewers of an earlier round).
+ * Read before the queue lock (receiveRecord), applied inside it with applyRules. Null on any error.
+ */
+export function receiveRules(o) {
+  try {
+    const from = o.started ?? o.picked_at ?? o.added_at ?? null;
+    const { secure } = L.agentsForTask(readTimeLog({ from }), o.id, { from });
+    return rulesFor(secure.map((a) => ({ type: a.type, model: a.row?.model ?? null })));
+  } catch {
+    return null; // error-ignored: the stamp is a record only
+  }
+}
+/**
+ * Puts the stamp on the task (the caller holds the lock). `prefer: 'next'` at receive (the newer stamp wins), `'prev'`
+ * at set done (what receive stamped stays, the reviewers are added); lib/rulesStamp.js merge.
+ */
+export function applyRules(o, rules, { prefer = 'next' } = {}) {
+  if (!o || !rules) return o;
+  o.rules = require('./lib/rulesStamp.js').merge(o.rules ?? null, rules, { prefer });
+  return o;
 }
 /**
  * The reviewers' FINDINGS lines for the task (the last answer in each reviewer transcript), for `--findings` when `merge`
@@ -821,6 +858,7 @@ export function saveMeasurement(o, m) {
   o.cost = m.cost;
   if (m.findings) o.findings = m.findings;
   if (m.result) o.result = m.result;
+  if (m.rules) applyRules(o, m.rules, { prefer: 'prev' });
 }
 /** "Cost X: $12.3 (3 agent(s), 25.1 mill. tokens, 140 turns) · findings H=0 M=1 L=2 (1 report(s))". */
 export function measurementLine(o) {
