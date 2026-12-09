@@ -47,7 +47,8 @@
 // layer's memory backend, lib/store/memoryBackend.js). The rule above is the same there; only the io differs.
 //
 // Used by: cli/context.mjs (withLock, write, die), cli/unlock.mjs, lib/store/index.js. Tested in:
-// lib/__tests__/queueLock.test.ts, lib/__tests__/storeContract.test.ts.
+// lib/__tests__/queueLock.test.ts, lib/__tests__/storeContract.test.ts, lib/__tests__/queueLockCleanup.test.ts (a delete
+// Windows refuses: see WINDOWS REFUSES A DELETE below).
 // =============================================================
 
 const crypto = require('node:crypto');
@@ -214,9 +215,65 @@ function removeFolderIfEmpty(lockDir) {
   return false;
 }
 
+// WINDOWS REFUSES A DELETE now and then (a reader, a virus scanner or the search indexer holds the file for a moment).
+// Nothing after a won takeover may throw on that: the lock is mine by then, and a throw made acquire try again with a new
+// nonce, see its own token with its own live pid, and wait the whole wait on itself (RACE-3). So:
+//   * deletes get a few tries (removeWithRetry) and never throw;
+//   * the old tokens a won takeover could not delete are kept (DEBRIS) and tried again at release;
+//   * a back-out whose own token could not be deleted is kept (LEFTOVERS: pid and nonce of that attempt). The next try
+//     deletes it first, and while it is still there, it is recognised as this process's own and never waited on.
+// Both maps are per process and keyed by the random nonce, so the memory backend's several pids in one process stay apart.
+
+/** How often a delete is tried, 25 ms apart. */
+const RM_TRIES = 5;
+
+/** Deletes a file (recursive: a folder), with a few tries. True when it is gone. Never throws. */
+function removeWithRetry(file, { recursive = false } = {}) {
+  for (let i = 1; ; i++) {
+    try {
+      IO.fs.rmSync(file, { force: true, recursive });
+      return true;
+    } catch {
+      if (i >= RM_TRIES) return false;
+      IO.sleep(25);
+    }
+  }
+}
+
+/** My tokens that a back-out could not delete: nonce -> { lockDir, name, pid, hostname }. */
+const LEFTOVERS = new Map();
+/** What a won takeover could not delete: my nonce -> [{ file, text }] (text undefined: not a token, no bytes to check). */
+const DEBRIS = new Map();
+
+/** Deletes a file only while it still holds `text` (the bytes that were judged). True when it is gone. */
+function removeIfSame(file, text) {
+  if (text === undefined) return removeWithRetry(file, { recursive: true });
+  const now = readText(file);
+  if (now == null) return true;
+  return now === text && removeWithRetry(file);
+}
+
+/** Tries again to delete my leftover tokens in this lock folder (only while they still hold my nonce). */
+function clearLeftovers(lockDir) {
+  for (const [nonce, l] of LEFTOVERS) {
+    if (l.lockDir !== lockDir) continue;
+    const file = path.join(lockDir, l.name);
+    const text = readText(file);
+    if (text == null || parseOwner(text)?.nonce !== nonce || removeWithRetry(file)) LEFTOVERS.delete(nonce);
+  }
+}
+
+/** Is this token one of my own leftovers (the pid, host and nonce of an earlier attempt of this process)? */
+function isOwnLeftover(lockDir, t, pid, hostname) {
+  const o = t.owner;
+  const l = o && typeof o === 'object' ? LEFTOVERS.get(o.nonce) : null;
+  return !!l && l.lockDir === lockDir && l.name === t.name && o.pid === pid && l.pid === pid && o.hostname === hostname;
+}
+
 /**
  * Creates my token (only one process can create a name) and checks the folder against what I saw. On a yes, the tokens I
- * saw are removed and the lock is mine. On a no, my token is taken out again and nothing else is touched.
+ * saw are removed (best effort: what Windows refuses is tried again at release) and the lock is mine. On a no, my token
+ * is taken out again and nothing else is touched. Never throws after my token is written.
  * @param {{ tokens: { name: string, text: string|null }[], other: string[] }} seen what the decision was based on
  * @returns {boolean}
  */
@@ -241,12 +298,21 @@ function placeToken(lockDir, me, seen) {
     /* the folder went away, and my token with it */
   }
   if (!unchanged) {
-    IO.fs.rmSync(path.join(lockDir, mine), { force: true });
+    if (!removeWithRetry(path.join(lockDir, mine))) LEFTOVERS.set(me.nonce, { lockDir, name: mine, pid: me.pid, hostname: me.hostname });
     removeFolderIfEmpty(lockDir);
     return false;
   }
-  for (const t of seen.tokens) IO.fs.rmSync(path.join(lockDir, t.name), { force: true });
-  for (const name of seen.other) IO.fs.rmSync(path.join(lockDir, name), { recursive: true, force: true });
+  const debris = [];
+  for (const t of seen.tokens) {
+    const file = path.join(lockDir, t.name);
+    if (removeWithRetry(file)) LEFTOVERS.delete(t.owner?.nonce);
+    else debris.push({ file, text: t.text });
+  }
+  for (const name of seen.other) {
+    const file = path.join(lockDir, name);
+    if (!removeWithRetry(file, { recursive: true })) debris.push({ file, text: undefined });
+  }
+  if (debris.length) DEBRIS.set(me.nonce, debris);
   return true;
 }
 
@@ -259,6 +325,7 @@ const NOTHING_SEEN = { tokens: [], other: [] };
  */
 function tryOnce(lockDir, { hostname, isAlive, now, pid, meta = null, staleAgeMs = STALE_AGE_MS }) {
   const lost = { ok: false, verdict: null, state: null };
+  if (LEFTOVERS.size) clearLeftovers(lockDir);
   let made = false;
   try {
     IO.fs.mkdirSync(lockDir);
@@ -274,18 +341,26 @@ function tryOnce(lockDir, { hostname, isAlive, now, pid, meta = null, staleAgeMs
   const state = readState(lockDir, now);
   if (!state) return lost;
   const judge = (owner) => assessLock({ owner, ageMs: state.ageMs, hostname, isAlive, staleAgeMs });
+  // My own leftover tokens (a back-out Windows would not let me delete) are never a holder to wait on. They stay in
+  // `state`, so the check after my token is written sees them unchanged, and the cleanup deletes them.
+  const theirs = state.tokens.filter((t) => !isOwnLeftover(lockDir, t, pid, hostname));
+  const onlyMine = theirs.length < state.tokens.length && !theirs.length && !state.other.length;
   // Any token that says wait decides: a live holder is never taken over, also not next to a leftover older token.
-  const verdicts = state.tokens.map((t) => judge(t.owner));
+  const verdicts = theirs.map((t) => judge(t.owner));
   if (!verdicts.length)
     verdicts.push(
-      !state.other.length && state.ageMs > EMPTY_AGE_MS
-        ? { action: 'take_over', reason: `an empty lock folder is older than ${EMPTY_AGE_MS / 1000} s`, holderAlive: false }
-        : judge(null),
+      onlyMine
+        ? { action: 'take_over', reason: 'only tokens this process left behind are in the lock folder', holderAlive: false }
+        : !state.other.length && state.ageMs > EMPTY_AGE_MS
+          ? { action: 'take_over', reason: `an empty lock folder is older than ${EMPTY_AGE_MS / 1000} s`, holderAlive: false }
+          : judge(null),
     );
   const waiting = verdicts.find((v) => v.action === 'wait');
-  if (waiting) return { ok: false, verdict: waiting, state };
+  if (waiting) return { ok: false, verdict: waiting, state: { ...state, tokens: theirs } };
+  // The generation goes above every token in the folder, my leftovers included (their names are taken).
   const me = newOwner({ generation: (state.tokens[0]?.generation ?? 0) + 1, pid, hostname, now: now(), meta });
-  return placeToken(lockDir, me, state) ? { ok: true, me, tookOver: verdicts[0].reason, previous: state.tokens[0]?.owner ?? null } : lost;
+  if (!placeToken(lockDir, me, state)) return lost;
+  return { ok: true, me, tookOver: onlyMine ? null : verdicts[0].reason, previous: theirs[0]?.owner ?? null };
 }
 
 /**
@@ -311,19 +386,28 @@ function acquire(lockDir, { waitMs = WAIT_MS, hostname = os.hostname(), isAlive 
     // A round that lost a race says nothing about the holder: keep the last real answer for the message.
     if (r.state) last = r;
     // >=, not >: with waitMs 0 and a clock that does not move (a test's, or a coarse timer) this is still one try.
-    if (now() - started >= waitMs) return { ok: false, waitedMs: now() - started, verdict: last.verdict, state: last.state };
+    if (now() - started >= waitMs) {
+      // Giving up: a leftover of mine from the last round would hold the others up until this process ends.
+      if (LEFTOVERS.size) clearLeftovers(lockDir);
+      return { ok: false, waitedMs: now() - started, verdict: last.verdict, state: last.state };
+    }
     IO.sleep(Math.min(POLL_MS, Math.max(1, waitMs)));
   }
 }
 
 /** Gives the lock back. False, with nothing touched, when it is not mine any more. */
 function release(lockDir, me) {
+  const debris = DEBRIS.get(me?.nonce);
+  DEBRIS.delete(me?.nonce);
   try {
     if (!isHeld(lockDir, me)) return false;
-    IO.fs.rmSync(path.join(lockDir, tokenName(me.generation)), { force: true });
   } catch {
-    return false; // Could not be removed: left to the rule (this pid is gone soon).
+    return false;
   }
+  // Could not be removed: left to the rule (this pid is gone soon).
+  if (!removeWithRetry(path.join(lockDir, tokenName(me.generation)))) return false;
+  // What my takeover could not delete, while it is still the same bytes it was judged by.
+  for (const d of debris ?? []) removeIfSame(d.file, d.text);
   removeFolderIfEmpty(lockDir);
   return true;
 }
