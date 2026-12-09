@@ -628,7 +628,21 @@ process.stdin.on('end', () => {
     });
     if (!answer) quietExit();
     // An approval ask (lib/approvalAsk.js) is a deny in dontAsk and bypassPermissions, where no one sees the dialog.
-    const final = require('./lib/approvalAsk.js').forMode(answer, p.permissionMode);
+    // Away mode (AUTO-2, lib/awayMode.js): while the owner is away a main-session ask of any kind is a deny, and the
+    // exact line is queued as owner question ask-<n>, so no dialog ever waits on an empty chair.
+    const away =
+      answer.decision === 'ask' && mainSession && !guarded
+        ? require('./lib/awayMode.js').hookAway({
+            cfg: k,
+            folder: dataFolder(),
+            finding: answer,
+            command,
+            tool: typeof p.tool?.name === 'string' ? p.tool.name : 'Bash',
+            cwd,
+            description: typeof p.tool.input?.description === 'string' ? p.tool.input.description : undefined,
+          })
+        : null;
+    const final = require('./lib/approvalAsk.js').forMode(answer, p.permissionMode, { away });
 
     answerWith(final.decision, `push-guard: ${final.reason}`, final.rule ?? 'other', 'push', final.package ?? null);
   } catch (e) {

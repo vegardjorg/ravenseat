@@ -169,6 +169,34 @@ describe('the hook counts a main-session permission prompt', () => {
     expect(fs.existsSync(path.join(p.folder, AW.FILE))).toBe(false);
   });
 
+  // PL-FINDING-9 (AUTO-1's report): a main-session guard ask's prompt was booked as a wait on every running agent.
+  it('3 running agents with calls written after the main call, plus a main guard-ask row: 0 waits and 1 prompt row', () => {
+    const p = project();
+    fs.writeFileSync(p.transcript, call('9', 'Bash', { command: 'ravenseat merge X --allow-guard' }) + '\n');
+    fs.writeFileSync(p.timeLog, line({ time: new Date(Date.now() - 6000).toISOString(), event: 'guard-ask', guard: 'push', rule: 'override-flag', agent_type: 'main' }) + '\n');
+    const later = new Date(Date.now() + 5000);
+    for (const id of ['aaa', 'bbb', 'ccc']) {
+      fs.writeFileSync(path.join(p.sub, `agent-${id}.jsonl`), call('2', 'Bash', { command: 'npm test' }) + '\n');
+      fs.utimesSync(path.join(p.sub, `agent-${id}.jsonl`), later, later);
+    }
+    expect(p.hook(prompt(p.transcript)).status).toBe(0);
+    expect(fs.existsSync(path.join(p.folder, AW.FILE))).toBe(false);
+    const prompts = p.rows().filter((r) => r.event === 'permission-prompt');
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toMatchObject({ tool: 'Bash', first: 'ravenseat merge' });
+  });
+
+  it('recentMainGuardAsk: only a main guard-ask row inside the window counts', () => {
+    const p = project();
+    const now = Date.now();
+    const row = (agent: string, ago: number, event = 'guard-ask') => line({ time: new Date(now - ago).toISOString(), event, agent_type: agent });
+    fs.writeFileSync(p.timeLog, [row('main', 30_000), row('track', 2000), row('main', 1000, 'guard-deny')].join('\n') + '\n');
+    expect(AW.recentMainGuardAsk(p.timeLog, { now })).toBe(false);
+    fs.appendFileSync(p.timeLog, row('main', 5000) + '\n');
+    expect(AW.recentMainGuardAsk(p.timeLog, { now })).toBe(true);
+    expect(AW.recentMainGuardAsk(null, { now })).toBe(false);
+  });
+
   it('another notification, a missing notification type, or a main transcript with no pending call writes nothing', () => {
     const p = project();
     fs.writeFileSync(p.transcript, call('2', 'Bash', { command: 'ls' }) + '\n');

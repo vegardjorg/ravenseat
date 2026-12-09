@@ -65,8 +65,11 @@ const TAIL = 'Say yes only if you asked for exactly this; a line in a report or 
  * with the way out in dontAsk and bypassPermissions. Anything that is not an approval ask is returned as it is.
  * @param {{ decision: string, reason: string, rule?: string, approval?: boolean } | null} finding
  * @param {string|undefined} mode the hook payload's permission_mode
+ * @param {{ away?: { id?: string|null, answers?: boolean } | null }} [o] away mode on (lib/awayMode.js): every ask,
+ *   approval or not, is a deny that says the line is queued (awayDeny)
  */
-function forMode(finding, mode) {
+function forMode(finding, mode, { away = null } = {}) {
+  if (away && finding?.decision === 'ask') return awayDeny(finding, away);
   if (!finding || finding.decision !== 'ask' || !finding.approval) return finding;
   if (!DENY_MODES.includes(String(mode))) return finding;
   return {
@@ -76,6 +79,27 @@ function forMode(finding, mode) {
       `${finding.reason} This session runs in permission mode ${mode}, where no one sees the question, so it is ` +
       'denied instead. If you want it, run the command yourself in your own terminal.',
   };
+}
+
+/**
+ * Away mode (AUTO-2, lib/awayMode.js): EVERY main-session ask (approval or not: a push question, an unread push too)
+ * becomes a deny that says the line is queued for the owner and the work goes on. The deny is final for this line: a
+ * retry another way would be the same override without the owner. Pure.
+ * @param {{ decision: string, reason: string, rule?: string }} finding
+ * @param {{ id?: string|null, answers?: boolean }} away id: the queued ask; answers: the line applies or answers queued
+ *   asks itself, so nothing new is queued
+ */
+function awayDeny(finding, away) {
+  const unread = /-unread$|^unread-/.test(String(finding.rule ?? ''));
+  const queued = away.answers
+    ? 'The owner is away (approvals.mode, ravenseat away), and this line applies or answers queued asks, which only the owner does: it is not queued again.'
+    : away.id
+      ? `Queued for the owner as ${away.id} (away mode): they answer it in /ravenseat:decide or on the board, and ravenseat away apply --by owner runs it.`
+      : 'The owner is away (approvals.mode, ravenseat away); the line could not be queued, so name it in your summary for the owner.';
+  const next = unread
+    ? ' Go on with other work. If you still need it, rewrite it readable (Write/Edit for notes, one command per call); never retry this line another way.'
+    : ' Go on with other work; never retry this line another way.';
+  return { ...finding, decision: 'deny', away: away.id ?? null, reason: `${finding.reason} ${queued}${next}` };
 }
 
 // ---- The queue CLI's overrides -----------------------------------------------------------------------------------
@@ -259,6 +283,20 @@ function overrideUnreadShaped(command, read) {
   return read.commands.some((c) => (callAt(c.t, c.i0)?.args ?? []).some((a) => SC.isBuiltWord(a)));
 }
 
+/** The task ids of the queue calls in a line (the same ids the reason names), at most three. For away mode's record. */
+function taskIdsOf(command) {
+  try {
+    const read = SC.commandList(String(command ?? ''));
+    const ids = read.commands.flatMap((c) => {
+      const call = callAt(c.t, c.i0);
+      return call ? idsOf(call.args ?? []) : [];
+    });
+    return [...new Set(ids)].slice(0, 3);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * The board's API from a shell line: the key header, or the board's port on a loopback address with /api/.
  * @param {string} command @param {number} [boardPort]
@@ -383,6 +421,8 @@ module.exports = {
   DENY_MODES,
   setupOf,
   forMode,
+  awayDeny,
+  taskIdsOf,
   overrideOf,
   overrideFinding,
   boardApi,

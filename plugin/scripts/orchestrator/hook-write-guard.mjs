@@ -214,7 +214,17 @@ function mainSessionAsk(HK, input) {
       configFile: KK.configFile(k.root),
     });
     if (!finding) return false;
-    const answer = AA.forMode(finding, input.permissionMode);
+    // Away mode (AUTO-2, lib/awayMode.js): the write is denied and queued as ask-<n> with the path and "proposed
+    // write", never the content; the owner makes the write after the answer.
+    const away = require('./lib/awayMode.js').hookAway({
+      cfg: k,
+      folder: KK.dataFolder(),
+      finding,
+      command: `${String(input.tool.name ?? 'Write')} ${abs} (proposed write)`,
+      tool: 'Write',
+      cwd: input.cwd || process.cwd(),
+    });
+    const answer = AA.forMode(finding, input.permissionMode, { away });
     let reason = `Write guard: ${answer.reason}`;
     // FL-9 (lib/guardLog.js askHint, guards.askRepeatHint): the Nth ask of the same write in this session gets one more
     // line with the smallest fix (the guard's setting, or queue a fix). It only adds text; the answer stays an ask.
