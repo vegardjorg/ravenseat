@@ -1,0 +1,539 @@
+// =============================================================
+// lib/stuckSweep.js: the stuck sweep (JAM-9). Finds the queue states that hang and fixes the safe ones by itself.
+//
+// Why (owner 07.12, plans/queue-jam-rootcause-2026-12-07.md): the queue stood still for hours because a known,
+// safe-to-fix stuck state waited for a human. Each row below has a detector, a SAFE action the sweep takes by itself
+// (or none: then it only says what to run), and asks only where the action is not safe. Every action runs ONCE per
+// instance (the key: state, task and what identifies this instance, such as the report's mtime or the base tip): the
+// second time the same instance is found, the sweep says what it did and asks, so it never loops.
+// Remove when: a month of pulse logs shows no stuck state it had to act on.
+//
+// The rows (STATES; each has the switch stuck.<state>, default on; off = only the line for a row that acts, nothing for
+// a row that only reports):
+//   delivered     track-result.md with RESULT not received for stuck.receiveAfterMin: start `receive` as a wait-mode run
+//   unverified    the base gate stopped only by its time budget (JAM-1): rerun the full gate once with no budget (heavy)
+//   ciGreen       base red set by the CI watch: run the watch again for that commit; a green rerun clears it (CIW-1)
+//   fixFirst      base red, its fix task waiting without the unblock rule: label it `unblock` (JAM-3: jumps the slots)
+//   silent        silent past limits.silentMin with no gate run of its own: `resume --reason context` once, then ask
+//   partialGates  PARTIAL whose only gap is gates that never ran: the line with the receive command (receive runs them)
+//   staleReview   in review for stuck.reviewDays: a line for the board and the morning decide list (JAM-6)
+//   lostWaiter    the background `ravenseat wait` died without ending (its heartbeat stopped): one line
+//   stuckRun      a running wait-mode run with no output for stuck.runQuietMin (STUCK-RUN, owner 08.12)
+//   pickedLong    picked for stuck.pickedHours (LH-10): a line with the way back
+//   cancelledDep  depends_on a cancelled task with ONE known replacement (LH-11, lib/queueDiagnose.js replacers): moved
+//   pulseStale    the heartbeat of the last full sweep is older than 2 x stuck.pulseEveryMin (piggyback and board only)
+// A track waiting in the gate queue with a live ticket is not silent (1e): waitingForGate gives its place instead.
+//
+// Pure apart from readMemory/writeMemory (the sweep's own small file <dataFolder>/stuck-sweep.json: the heartbeat, the
+// piggyback throttle and the once-keys). The caller gathers the facts and passes the deps that act (cli/pulseCheck.mjs
+// for the full run, lib/stuckPiggyback.js for the throttled detect run in other commands).
+//
+// Used by: cli/pulseCheck.mjs, lib/stuckPiggyback.js. Tested in: lib/__tests__/stuckSweep.test.ts.
+// =============================================================
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+/** The numbers (stuck.<name> in queue.config.json overrides each). */
+const DEFAULTS = Object.freeze({
+  receiveAfterMin: 15,
+  reviewDays: 3,
+  runQuietMin: 15,
+  pickedHours: 24,
+  everyMin: 5,
+  pulseEveryMin: 30,
+  onceDays: 7,
+});
+
+/** The memory file in the data folder. */
+const MEMORY_FILE = 'stuck-sweep.json';
+
+/**
+ * The rows. `heavy`: a piggyback run only queues it for the pulse (unless the pulse is stale). `item`: the line needs the
+ * orchestrator (counts in ACTION); otherwise it is a display line (owner matters, or a fix already taken).
+ */
+const STATES = Object.freeze([
+  { state: 'delivered', title: 'Delivered, not received', safe: true, heavy: false, item: true },
+  { state: 'unverified', title: 'Base gate stopped only by its time budget', safe: true, heavy: true, item: true },
+  { state: 'ciGreen', title: 'Base red from the CI watch', safe: true, heavy: false, item: true },
+  { state: 'fixFirst', title: 'Base fix task waiting behind the slots', safe: true, heavy: false, item: true },
+  { state: 'silent', title: 'Silent track with no process', safe: true, heavy: true, item: true },
+  { state: 'partialGates', title: 'PARTIAL only because the gates never ran', safe: false, heavy: false, item: true },
+  { state: 'staleReview', title: 'Review older than the limit', safe: false, heavy: false, item: false },
+  { state: 'lostWaiter', title: 'Background wait killed', safe: false, heavy: false, item: true },
+  { state: 'stuckRun', title: 'Wait-mode run without output', safe: false, heavy: false, item: true },
+  { state: 'pickedLong', title: 'Picked for too long', safe: false, heavy: false, item: false },
+  { state: 'cancelledDep', title: 'Dependency on a cancelled task with a known replacement', safe: true, heavy: false, item: true },
+  { state: 'pulseStale', title: 'The pulse has stopped', safe: false, heavy: false, item: false },
+]);
+
+const ROW = Object.freeze(Object.fromEntries(STATES.map((r) => [r.state, r])));
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const minutes = (ms) => Math.max(0, Math.round(ms / 60_000));
+const ageText = (ms) => {
+  const m = minutes(ms);
+  if (m < 120) return `${m} min`;
+  const h = Math.round(m / 60);
+  return h < 48 ? `${h} h` : `${Math.round(h / 24)} days`;
+};
+const short = (sha) => String(sha ?? '').slice(0, 7);
+
+/** The sweep's settings: the numbers with their defaults, and the switch per state (on unless false). */
+function setupFrom(cfg = {}) {
+  const own = isObject(cfg?.stuck) ? cfg.stuck : {};
+  const num = (k) => (typeof own[k] === 'number' && Number.isFinite(own[k]) && own[k] >= 0 ? own[k] : DEFAULTS[k]);
+  const out = { on: {} };
+  for (const k of Object.keys(DEFAULTS)) out[k] = num(k);
+  for (const r of STATES) out.on[r.state] = own[r.state] !== false;
+  return out;
+}
+
+// ---- Detectors ---------------------------------------------------------------------------------------------
+
+/**
+ * Is the PARTIAL report short only of gates that never ran (incident BASE-6aa3377, 07.12: the gate queue was full)?
+ * The RESULT line says gates=- (or NONE/NOTRUN/SKIPPED), or the report says the gates never ran, and nothing else
+ * marks it red.
+ */
+function partialOnlyGates(text) {
+  const t = String(text ?? '');
+  const m = /^RESULT\s.*$/m.exec(t);
+  if (!m || !/\bstatus=PARTIAL\b/.test(m[0])) return false;
+  if (/\bgates=RED\b/i.test(m[0])) return false;
+  if (/\bgates=(-|NONE|NOTRUN|SKIPPED)(\s|$)/i.test(m[0])) return true;
+  return /\bgates? (never ran|never run|did not run|could not run)\b|\bgate queue (was )?full\b/i.test(t);
+}
+
+/** The place in the gate queue of a track that waits there with a live ticket, or holds a slot (1e), else null. */
+function waitingForGate(id, gate = {}) {
+  const holder = (gate.holders ?? []).find((h) => h?.track === id);
+  if (holder) return { holds: true, slot: holder.slot ?? null };
+  const w = (gate.waiters ?? []).find((x) => x?.track === id);
+  return w ? { holds: false, position: w.position ?? null } : null;
+}
+
+/** The text for a track the gate queue keeps busy, instead of SILENT. */
+function gateWaitText(id, g) {
+  return g.holds
+    ? `WAITING ${id}: running its gate in slot ${g.slot ?? '?'}; not silent`
+    : `WAITING ${id}: waiting for a gate slot (place ${g.position ?? '?'}); not silent`;
+}
+
+/** The replacements for a cancelled dependency (lib/queueDiagnose.js replacers, the same rule diagnose uses). */
+function replacementsFor(dep, tasks, ownId) {
+  try {
+    const D = require('./queueDiagnose.js');
+    const perId = new Map(tasks.map((o) => [o.id, o]));
+    return D.replacers(dep, perId, tasks).filter((x) => x !== ownId);
+  } catch {
+    return [];
+  }
+}
+
+/** depends_on with `from` swapped for `to`, without duplicates. */
+function swapDependency(list, from, to) {
+  const out = [];
+  for (const d of list ?? []) {
+    const fresh = d === from ? to : d;
+    if (fresh != null && !out.includes(fresh)) out.push(fresh);
+  }
+  return out;
+}
+
+const hasLabel = (o, l) => Array.isArray(o?.labels) && o.labels.includes(l);
+const unblocks = (o) => o?.added_by === 'base gate' || o?.added_by === 'ci watch' || hasLabel(o, 'unblock');
+
+/**
+ * Every stuck state in the facts, as findings: { state, task, key, text, next, action }. `action` is what the sweep may
+ * do by itself ({ kind: 'run'|'spawn'|'sync'|'edit', command?, args?, edit? }) or null (a line only).
+ * @param {object} facts  what the caller gathered (see the fields read below; each is optional)
+ * @param {{ cli?: string, setup?: object }} [o]
+ */
+function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
+  const now = Number(facts.now ?? Date.now());
+  const tasks = Array.isArray(facts.tasks) ? facts.tasks : [];
+  const scratch = facts.scratch ?? null;
+  const withScratch = scratch ? ['--scratchpad', scratch] : [];
+  const out = [];
+
+  // delivered
+  for (const d of facts.deliveries ?? []) {
+    const age = now - Number(d.mtimeMs ?? now);
+    if (age < setup.receiveAfterMin * 60_000) continue;
+    if (d.status === 'PARTIAL' && partialOnlyGates(facts.reports?.[d.id])) {
+      out.push({
+        state: 'partialGates',
+        task: d.id,
+        key: `partialGates:${d.id}:${d.mtimeMs}`,
+        text: `PARTIAL only because the gates never ran (written ${ageText(age)} ago)`,
+        next: `${cli} receive ${d.id}${scratch ? ` --scratchpad ${scratch}` : ''} (receive runs the quick gate on the delivered tip)`,
+        action: null,
+      });
+      continue;
+    }
+    out.push({
+      state: 'delivered',
+      task: d.id,
+      key: `delivered:${d.id}:${d.mtimeMs}`,
+      text: `track-result.md ${d.status ?? '?'} not received for ${ageText(age)}`,
+      next: `${cli} receive ${d.id}${scratch ? ` --scratchpad ${scratch}` : ''}`,
+      action: { kind: 'run', command: 'receive', args: [d.id, ...withScratch] },
+    });
+  }
+
+  // base: unverified, red from the CI watch, red with a fix task that does not jump the slots
+  const base = isObject(facts.base) ? facts.base : null;
+  if (base?.status === 'unverified' && base.timed_out !== false) {
+    out.push({
+      state: 'unverified',
+      task: null,
+      key: `unverified:${base.tip}`,
+      text: `base unverified at ${short(base.tip)}: stopped only by its time budget`,
+      next: `${cli} gates --full --evidence --timeout-sec 0 (in the main checkout; the gate queue still applies)`,
+      action: { kind: 'run', command: 'gates', args: ['--full', '--evidence', '--timeout-sec', '0'] },
+    });
+  }
+  if (base?.status === 'red' && String(base.note ?? '').startsWith('ci watch:') && facts.ciWatchOn) {
+    out.push({
+      state: 'ciGreen',
+      task: base.fix_task ?? null,
+      key: `ciGreen:${base.tip}`,
+      text: `base red at ${short(base.tip)} from the CI watch`,
+      next: `${cli} push-check --watch-ci ${base.tip} (a green rerun clears the red)`,
+      action: { kind: 'spawn', args: ['push-check', '--watch-ci', String(base.tip)] },
+    });
+  }
+  if (base?.status === 'red' && base.fix_task) {
+    const fix = tasks.find((o) => o.id === base.fix_task);
+    if (fix && fix.status === 'waiting' && !unblocks(fix)) {
+      out.push({
+        state: 'fixFirst',
+        task: fix.id,
+        key: `fixFirst:${fix.id}:${base.tip}`,
+        text: `base red at ${short(base.tip)}; its fix task waits behind the run slots`,
+        next: `${cli} edit ${fix.id} --json '{"labels":[...,"unblock"]}', then ${cli} fill --ids ${fix.id}`,
+        action: {
+          kind: 'edit',
+          edit: (q) => {
+            const t = (q.tasks ?? []).find((x) => x.id === fix.id);
+            if (!t || t.status !== 'waiting' || unblocks(t)) return null;
+            t.labels = [...(Array.isArray(t.labels) ? t.labels : []), 'unblock'];
+            t.remarks = [...(t.remarks ?? []), `${new Date(now).toISOString()} stuck sweep: label unblock, the base is red and this task fixes it`];
+            return `labelled unblock, so it takes the next slot`;
+          },
+        },
+      });
+    }
+  }
+
+  // silent (a track in the gate queue is not silent: the caller filters it with waitingForGate first)
+  for (const s of facts.silent ?? []) {
+    if (waitingForGate(s.id, facts.gate)) continue;
+    const o = tasks.find((x) => x.id === s.id);
+    out.push({
+      state: 'silent',
+      task: s.id,
+      key: `silent:${s.id}:${o?.started ?? ''}:${o?.round ?? o?.rounds?.length ?? ''}`,
+      text: `no sign of life for ${ageText(Number(s.silent_ms ?? 0))} and no gate run of its own`,
+      next: `${cli} explain ${s.id}, then ${cli} resume ${s.id} --reason context${scratch ? ` --scratchpad ${scratch}` : ''}`,
+      // resume writes the round's prompt in the scratchpad: without one it is only the line
+      action: scratch ? { kind: 'sync', args: ['resume', s.id, '--reason', 'context', ...withScratch] } : null,
+      why: scratch ? null : 'resume needs --scratchpad',
+    });
+  }
+
+  // review older than the limit
+  for (const o of tasks) {
+    if (o.status !== 'review') continue;
+    const at = Date.parse(o.review_at ?? o.delivered ?? '');
+    if (!Number.isFinite(at) || now - at < setup.reviewDays * 86_400_000) continue;
+    out.push({
+      state: 'staleReview',
+      task: o.id,
+      key: `staleReview:${o.id}`,
+      text: `in review for ${ageText(now - at)} (limit ${setup.reviewDays} days)`,
+      next: `${cli} explain ${o.id}; in the morning: ${cli} decide`,
+      action: null,
+    });
+  }
+
+  // picked for too long (LH-10); a cloud track has its own checks
+  for (const o of tasks) {
+    if (o.status !== 'picked' || o.cloud) continue;
+    const at = Date.parse(o.picked_at ?? o.started ?? '');
+    if (!Number.isFinite(at) || now - at < setup.pickedHours * 3_600_000) continue;
+    out.push({
+      state: 'pickedLong',
+      task: o.id,
+      key: `pickedLong:${o.id}`,
+      text: `picked by ${o.picked_by ?? '?'} for ${ageText(now - at)}; its owned files block other tasks`,
+      next: `ask ${o.picked_by ?? 'the session'}, then ${cli} set ${o.id} waiting`,
+      action: null,
+    });
+  }
+
+  // a dependency on a cancelled task with ONE known replacement (LH-11)
+  for (const o of tasks) {
+    if (!['waiting', 'proposed'].includes(o.status)) continue;
+    for (const dep of o.depends_on ?? []) {
+      const d = tasks.find((x) => x.id === dep);
+      if (!d || d.status !== 'cancelled') continue;
+      const cand = replacementsFor(dep, tasks, o.id);
+      if (cand.length !== 1) continue;
+      const to = cand[0];
+      out.push({
+        state: 'cancelledDep',
+        task: o.id,
+        key: `cancelledDep:${o.id}:${dep}`,
+        text: `depends on ${dep}, cancelled and merged into ${to}`,
+        next: `${cli} edit ${o.id} --json '${JSON.stringify({ depends_on: swapDependency(o.depends_on, dep, to) })}'`,
+        action: {
+          kind: 'edit',
+          edit: (q) => {
+            const t = (q.tasks ?? []).find((x) => x.id === o.id);
+            if (!t || !(t.depends_on ?? []).includes(dep)) return null;
+            t.depends_on = swapDependency(t.depends_on, dep, to);
+            t.remarks = [...(t.remarks ?? []), `${new Date(now).toISOString()} stuck sweep: dependency ${dep} (cancelled, merged into ${to}) moved to ${to}`];
+            return `dependency ${dep} moved to ${to}`;
+          },
+        },
+      });
+    }
+  }
+
+  // the background waiter died (its heartbeat stopped, the pid is gone)
+  const w = isObject(facts.waiter) ? facts.waiter : null;
+  if (w && w.alive === false) {
+    const beat = Date.parse(w.beatAt ?? w.startedAt ?? '');
+    out.push({
+      state: 'lostWaiter',
+      task: null,
+      key: `lostWaiter:${w.pid}:${w.startedAt ?? ''}`,
+      text: `the background wait (pid ${w.pid ?? '?'}) stopped without ending${Number.isFinite(beat) ? `, last beat ${ageText(now - beat)} ago` : ''}; nobody is listening for the owner`,
+      next: `${cli} wait (in the background) again`,
+      action: null,
+    });
+  }
+
+  // running wait-mode runs with no output (STUCK-RUN)
+  for (const r of facts.runs ?? []) {
+    if (!r.running) continue;
+    const quiet = Number(r.quietMs ?? 0);
+    if (quiet < setup.runQuietMin * 60_000) continue;
+    out.push({
+      state: 'stuckRun',
+      task: r.track ?? null,
+      key: `stuckRun:${r.id}`,
+      run: r.id,
+      text: `${r.what ?? r.command ?? 'a run'} (run ${r.id}) running for ${ageText(Number(r.ageMs ?? quiet))}, no output for ${ageText(quiet)}`,
+      next: `${cli} ${r.command ?? 'gates'} --wait ${r.id}; if it stays quiet, the GATE QUEUE line of ${cli} pulse-check --include-owner says who holds the slot`,
+      action: null,
+    });
+  }
+
+  // the pulse's heartbeat (only where the pulse itself does not run)
+  if (facts.heartbeat !== undefined && facts.checkHeartbeat) {
+    const line = heartbeatStale(facts.heartbeat, { now, setup, cli });
+    if (line) out.push({ state: 'pulseStale', task: null, key: `pulseStale:${facts.heartbeat}`, text: line.text, next: line.next, action: null });
+  }
+  return out;
+}
+
+/**
+ * The watchdog on the pulse: { text, next } when the last full sweep is older than 2 x stuck.pulseEveryMin, else null.
+ * A heartbeat that was never written is no stale pulse (no loop was ever set up).
+ */
+function heartbeatStale(at, { now = Date.now(), setup = setupFrom({}), cli = 'ravenseat' } = {}) {
+  const t = Date.parse(at ?? '');
+  if (!Number.isFinite(t)) return null;
+  const age = now - t;
+  if (age <= 2 * setup.pulseEveryMin * 60_000) return null;
+  return {
+    text: `the pulse has not run for ${ageText(age)}`,
+    next: `start the recurring check again (${cli} pulse-check)`,
+  };
+}
+
+// ---- Plan and act ------------------------------------------------------------------------------------------
+
+/**
+ * Decides per finding: 'off' (the switch is off: only the line), 'line' (no safe action), 'again' (acted once on this
+ * instance already: ask), 'queued' (heavy in a piggyback run while the pulse is alive), or 'act'.
+ */
+function plan(findings, { setup = setupFrom({}), memory = {}, mode = 'pulse', pulseStale = false } = {}) {
+  const done = isObject(memory.done) ? memory.done : {};
+  // A row with no action whose switch is off is not shown at all (the switch is its only control).
+  return findings.filter((f) => f.action || setup.on[f.state] !== false).map((f) => {
+    const row = ROW[f.state] ?? {};
+    let step = 'act';
+    if (!f.action) step = 'line';
+    else if (!setup.on[f.state]) step = 'off';
+    else if (done[f.key]) step = 'again';
+    else if (mode === 'piggyback' && row.heavy && !pulseStale) step = 'queued';
+    return { ...f, step };
+  });
+}
+
+/**
+ * Runs the planned actions through `deps` and returns the lines and what was done.
+ *   deps.startRun(command, args) -> { id }     a wait-mode run (lib/waitMode.js): the pulse's RUN line collects it
+ *   deps.spawn(args)                           a detached ravenseat command
+ *   deps.runSync(args) -> { code, out }        a short ravenseat command, its output shown
+ *   deps.editQueue(fn) -> value                the queue under its lock
+ *   deps.log(row)                              one time-log row
+ * An action that throws is one line, never a stop. Each acted key is recorded in memory.done (the once-rule).
+ * @returns {{ items: string[], lines: string[], acted: object[], memory: object }}
+ */
+function act(planned, { deps = {}, memory = {}, now = Date.now(), cli = 'ravenseat' } = {}) {
+  const mem = { ...memory, done: { ...(isObject(memory.done) ? memory.done : {}) } };
+  const items = [];
+  const lines = [];
+  const acted = [];
+  const at = new Date(now).toISOString();
+  const label = (f) => `${f.state}${f.task ? ` ${f.task}` : ''}`;
+  for (const f of planned) {
+    const row = ROW[f.state] ?? {};
+    const push = (text, item) => (item ? items : lines).push(text);
+    if (f.step === 'line') {
+      push(`STUCK ${label(f)}: ${f.text}${f.why ? ` (${f.why})` : ''}. Next: ${f.next}`, row.item);
+      continue;
+    }
+    if (f.step === 'off') {
+      push(`STUCK ${label(f)}: ${f.text}. Not fixed by itself (stuck.${f.state} is off). Next: ${f.next}`, true);
+      continue;
+    }
+    if (f.step === 'again') {
+      push(`STUCK ${label(f)}: ${f.text}. The sweep acted once already (${mem.done[f.key]}); now it is yours. Next: ${f.next}`, true);
+      continue;
+    }
+    if (f.step === 'queued') {
+      lines.push(`STUCK ${label(f)}: ${f.text}. Left for the pulse (a heavy fix).`);
+      continue;
+    }
+    let what = null;
+    let item = false;
+    try {
+      const a = f.action;
+      if (a.kind === 'run') {
+        const r = deps.startRun(a.command, a.args);
+        what = `started ${cli} ${a.command} ${a.args.join(' ')} as run ${r?.id ?? '?'}`;
+      } else if (a.kind === 'spawn') {
+        deps.spawn(a.args);
+        what = `started ${cli} ${a.args.join(' ')} in the background`;
+      } else if (a.kind === 'sync') {
+        const r = deps.runSync(a.args) ?? {};
+        const tail = String(r.out ?? '').trim().split('\n').filter(Boolean).slice(-3).join(' | ');
+        what = `ran ${cli} ${a.args.join(' ')} (exit ${r.code ?? '?'})${tail ? `: ${tail}` : ''}`;
+        item = true; // resume prints the agent line to start
+      } else if (a.kind === 'edit') {
+        what = deps.editQueue(a.edit) ?? null;
+        if (!what) {
+          lines.push(`STUCK ${label(f)}: settled before the sweep acted.`);
+          continue;
+        }
+      }
+    } catch (e) {
+      mem.done[f.key] = at;
+      items.push(`STUCK ${label(f)}: ${f.text}. The sweep tried and failed (${String(e?.message ?? e).split('\n')[0]}). Next: ${f.next}`);
+      continue;
+    }
+    mem.done[f.key] = at;
+    acted.push({ state: f.state, task: f.task ?? null, action: what });
+    try {
+      deps.log?.(stuckRow({ time: at, state: f.state, task: f.task ?? null, action: what }));
+    } catch {
+      // error-ignored: the time log is measurement only
+    }
+    push(`FIXED ${label(f)}: ${f.text}; ${what}.`, item);
+  }
+  return { items, lines, acted, memory: mem };
+}
+
+/** The time-log row of one automatic fix (event stuck-fixed: state, task, action). */
+function stuckRow({ time, state, task = null, action = null }) {
+  return { schema_v: 1, time: new Date(time ?? Date.now()).toISOString(), event: 'stuck-fixed', state, task, action };
+}
+
+/** The ISO week of a time ("2026-W49"). */
+function isoWeek(ms) {
+  const d = new Date(ms);
+  const day = (d.getUTCDay() + 6) % 7;
+  const th = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - day + 3));
+  const first = new Date(Date.UTC(th.getUTCFullYear(), 0, 4));
+  const week = 1 + Math.round(((th - first) / 86_400_000 - 3 + ((first.getUTCDay() + 6) % 7)) / 7);
+  return `${th.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
+}
+
+/** Statistics: the stuck-fixed rows counted per week and state ({ "2026-W49": { delivered: 2 } }). */
+function weeklyCounts(rows) {
+  const out = {};
+  for (const r of rows ?? []) {
+    if (r?.event !== 'stuck-fixed') continue;
+    const t = Date.parse(r.time ?? '');
+    if (!Number.isFinite(t)) continue;
+    const w = isoWeek(t);
+    out[w] = out[w] ?? {};
+    out[w][r.state] = (out[w][r.state] ?? 0) + 1;
+  }
+  return out;
+}
+
+// ---- Memory -------------------------------------------------------------------------------------------------
+
+/** The sweep's memory ({ heartbeat, piggyback_at, done }); missing or broken: empty. */
+function readMemory(folder) {
+  try {
+    const m = JSON.parse(fs.readFileSync(path.join(folder, MEMORY_FILE), 'utf8'));
+    return isObject(m) ? m : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Writes the memory (temporary file and rename), with once-keys older than stuck.onceDays left out. Never throws. */
+function writeMemory(folder, memory, { now = Date.now(), setup = setupFrom({}) } = {}) {
+  try {
+    const keep = {};
+    for (const [k, at] of Object.entries(isObject(memory.done) ? memory.done : {}))
+      if (now - Date.parse(at) < setup.onceDays * 86_400_000) keep[k] = at;
+    const file = path.join(folder, MEMORY_FILE);
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ ...memory, done: keep }, null, 2) + '\n');
+    fs.renameSync(tmp, file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Does the memory file exist (the heartbeat is armed)? */
+function hasMemory(folder) {
+  try {
+    return fs.existsSync(path.join(folder, MEMORY_FILE));
+  } catch {
+    return false;
+  }
+}
+
+module.exports = {
+  DEFAULTS,
+  MEMORY_FILE,
+  STATES,
+  setupFrom,
+  partialOnlyGates,
+  waitingForGate,
+  gateWaitText,
+  swapDependency,
+  detect,
+  heartbeatStale,
+  plan,
+  act,
+  stuckRow,
+  isoWeek,
+  weeklyCounts,
+  readMemory,
+  writeMemory,
+  hasMemory,
+};

@@ -1,0 +1,304 @@
+// =============================================================
+// stuckSweep.test.ts: the stuck sweep (JAM-9, lib/stuckSweep.js).
+//
+// Per state, with fixtures: the detector fires, the safe action runs once, the second find asks (no loop), and the
+// switch off leaves only the line. Also the gate-queue waiter that is not silent (1e), the PARTIAL-only-gates rule,
+// the pulse watchdog, the weekly counts, the memory file and the settings rows (settings/stuck.js).
+// =============================================================
+import { describe, it, expect, afterAll } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const SW = require('../stuckSweep.js') as any;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const ST = require('../settings/stuck.js') as any;
+/* eslint-enable @typescript-eslint/no-require-imports */
+
+const NOW = Date.parse('2026-12-09T12:00:00Z');
+const MIN = 60_000;
+const ago = (ms: number) => new Date(NOW - ms).toISOString();
+const temporary: string[] = [];
+afterAll(() => {
+  for (const d of temporary) fs.rmSync(d, { recursive: true, force: true });
+});
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Any = any;
+
+/** Deps that record what they were asked to do; a queue to edit. */
+function fakeDeps(queue: Any = { tasks: [] }) {
+  const calls: Any[] = [];
+  const rows: Any[] = [];
+  return {
+    calls,
+    rows,
+    queue,
+    deps: {
+      startRun: (command: string, args: string[]) => {
+        calls.push(['run', command, ...args]);
+        return { id: `${command}-abc123` };
+      },
+      spawn: (args: string[]) => calls.push(['spawn', ...args]),
+      runSync: (args: string[]) => {
+        calls.push(['sync', ...args]);
+        return { code: 0, out: 'AGENT: start the agent for A round 2\n' };
+      },
+      editQueue: (fn: (q: Any) => unknown) => fn(queue),
+      log: (row: Any) => rows.push(row),
+    },
+  };
+}
+
+/** Detect, plan and act once; returns the result and the planned findings. */
+function sweep(facts: Any, { cfg = {}, memory = {}, deps = fakeDeps().deps, mode = 'pulse', pulseStale = false } = {}) {
+  const setup = SW.setupFrom(cfg);
+  const planned = SW.plan(SW.detect({ now: NOW, ...facts }, { setup }), { setup, memory, mode, pulseStale });
+  return { planned, ...SW.act(planned, { deps, memory, now: NOW }) };
+}
+
+/** Runs the sweep twice on the same facts (the memory carried over) and returns both runs. */
+function twice(facts: Any, o: Any = {}) {
+  const f = fakeDeps(o.queue);
+  const first = sweep(facts, { ...o, deps: f.deps });
+  const second = sweep(facts, { ...o, deps: f.deps, memory: first.memory });
+  return { f, first, second };
+}
+
+const RES = (s: string, gates = 'TARGETED') => `RESULT status=${s} branch=queue/A commits=1 migr=- gates=${gates} probe=- ownerQuestions=0 edge=-\n`;
+
+describe('delivered: receive started once', () => {
+  const facts = { deliveries: [{ id: 'A', status: 'DONE', mtimeMs: NOW - 30 * MIN }], scratch: '/s' };
+
+  it('a delivery older than receiveAfterMin starts receive as a run, once; the second find asks', () => {
+    const { f, first, second } = twice(facts);
+    expect(f.calls).toEqual([['run', 'receive', 'A', '--scratchpad', '/s']]);
+    expect(first.lines[0]).toMatch(/^FIXED delivered A: .*started ravenseat receive A --scratchpad \/s as run receive-abc123/);
+    expect(f.rows).toHaveLength(1);
+    expect(f.rows[0]).toMatchObject({ event: 'stuck-fixed', state: 'delivered', task: 'A' });
+    expect(second.items[0]).toMatch(/^STUCK delivered A: .*acted once already.*Next: ravenseat receive A --scratchpad \/s/);
+    expect(f.calls).toHaveLength(1);
+  });
+
+  it('a fresh delivery is left to the orchestrator', () => {
+    expect(sweep({ deliveries: [{ id: 'A', status: 'DONE', mtimeMs: NOW - 2 * MIN }] }).planned).toEqual([]);
+  });
+
+  it('switch off: only the line', () => {
+    const f = fakeDeps();
+    const r = sweep(facts, { cfg: { stuck: { delivered: false } }, deps: f.deps });
+    expect(f.calls).toEqual([]);
+    expect(r.items[0]).toMatch(/stuck\.delivered is off/);
+  });
+
+  it('a new report (another mtime) is a new instance', () => {
+    const f = fakeDeps();
+    const first = sweep(facts, { deps: f.deps });
+    sweep({ ...facts, deliveries: [{ id: 'A', status: 'DONE', mtimeMs: NOW - 20 * MIN }] }, { deps: f.deps, memory: first.memory });
+    expect(f.calls).toHaveLength(2);
+  });
+});
+
+describe('partialGates: PARTIAL only because the gates never ran', () => {
+  it('reads the RESULT line and the report', () => {
+    expect(SW.partialOnlyGates(RES('PARTIAL', '-'))).toBe(true);
+    expect(SW.partialOnlyGates(`${RES('PARTIAL')}\nThe gate queue was full, so the gates never ran.`)).toBe(true);
+    expect(SW.partialOnlyGates(RES('PARTIAL', 'RED'))).toBe(false);
+    expect(SW.partialOnlyGates(RES('PARTIAL'))).toBe(false);
+    expect(SW.partialOnlyGates(RES('DONE', '-'))).toBe(false);
+  });
+
+  it('a line with the receive command, never a receive of its own (receive with PARTIAL is the owner\'s)', () => {
+    const f = fakeDeps();
+    const r = sweep(
+      { deliveries: [{ id: 'A', status: 'PARTIAL', mtimeMs: NOW - 30 * MIN }], reports: { A: RES('PARTIAL', '-') } },
+      { deps: f.deps },
+    );
+    expect(f.calls).toEqual([]);
+    expect(r.items[0]).toMatch(/^STUCK partialGates A: PARTIAL only because the gates never ran.*Next: ravenseat receive A/);
+  });
+});
+
+describe('base states', () => {
+  it('unverified: the full gate rerun once with no budget; a piggyback run leaves it for the pulse', () => {
+    const facts = { base: { status: 'unverified', tip: 'abcdef1234', timed_out: true } };
+    const { f, second } = twice(facts);
+    expect(f.calls).toEqual([['run', 'gates', '--full', '--evidence', '--timeout-sec', '0']]);
+    expect(second.items[0]).toMatch(/acted once already/);
+    const p = fakeDeps();
+    const r = sweep(facts, { deps: p.deps, mode: 'piggyback' });
+    expect(p.calls).toEqual([]);
+    expect(r.lines[0]).toMatch(/Left for the pulse/);
+    // With the pulse stopped, the piggyback run takes it itself.
+    sweep(facts, { deps: p.deps, mode: 'piggyback', pulseStale: true });
+    expect(p.calls).toHaveLength(1);
+  });
+
+  it('ciGreen: a red the CI watch set runs the watch again; a local red does not', () => {
+    const red = { status: 'red', tip: 'abcdef1234', note: 'ci watch: 2 failed', fix_task: 'CI-abcdef1' };
+    const { f } = twice({ base: red, ciWatchOn: true });
+    expect(f.calls).toEqual([['spawn', 'push-check', '--watch-ci', 'abcdef1234']]);
+    expect(sweep({ base: { ...red, note: 'base gate: red' }, ciWatchOn: true }).planned.filter((x: Any) => x.state === 'ciGreen')).toEqual([]);
+    expect(sweep({ base: red, ciWatchOn: false }).planned.filter((x: Any) => x.state === 'ciGreen')).toEqual([]);
+  });
+
+  it('fixFirst: a waiting fix task without the unblock rule gets the label, once and logged', () => {
+    const queue = { tasks: [{ id: 'BASE-1', status: 'waiting', added_by: 'orchestrator' }] };
+    const facts = { base: { status: 'red', tip: 'abc1234', fix_task: 'BASE-1' }, tasks: queue.tasks };
+    const { f, first } = twice(facts, { queue });
+    expect(queue.tasks[0]).toMatchObject({ labels: ['unblock'] });
+    expect((queue.tasks[0] as Any).remarks[0]).toMatch(/stuck sweep: label unblock/);
+    expect(first.lines[0]).toMatch(/^FIXED fixFirst BASE-1: .*labelled unblock/);
+    expect(f.rows).toHaveLength(1);
+    // A fix task the base gate added already jumps the slots: nothing to do.
+    expect(sweep({ ...facts, tasks: [{ id: 'BASE-1', status: 'waiting', added_by: 'base gate' }] }).planned).toEqual([]);
+  });
+});
+
+describe('silent: resume once, then ask; a gate-queue waiter is not silent (1e)', () => {
+  const tasks = [{ id: 'A', status: 'running', started: ago(120 * MIN) }];
+  const silent = [{ id: 'A', silent_ms: 60 * MIN }];
+
+  it('resume --reason context once, its output shown as an item', () => {
+    const { f, first, second } = twice({ tasks, silent, scratch: '/s' });
+    expect(f.calls).toEqual([['sync', 'resume', 'A', '--reason', 'context', '--scratchpad', '/s']]);
+    expect(first.items[0]).toMatch(/^FIXED silent A: .*ran ravenseat resume A --reason context --scratchpad \/s \(exit 0\): AGENT: start the agent/);
+    expect(second.items[0]).toMatch(/^STUCK silent A: .*now it is yours/);
+  });
+
+  it('without a scratchpad: only the line', () => {
+    const f = fakeDeps();
+    const r = sweep({ tasks, silent }, { deps: f.deps });
+    expect(f.calls).toEqual([]);
+    expect(r.items[0]).toMatch(/resume needs --scratchpad/);
+  });
+
+  it('red first (1e): a track with a live ticket in the gate queue is waiting, not silent', () => {
+    const gate = { holders: [], waiters: [{ position: 2, track: 'A', pid: 1 }] };
+    expect(sweep({ tasks, silent, scratch: '/s', gate }).planned).toEqual([]);
+    const g = SW.waitingForGate('A', gate);
+    expect(SW.gateWaitText('A', g)).toBe('WAITING A: waiting for a gate slot (place 2); not silent');
+    expect(SW.gateWaitText('A', SW.waitingForGate('A', { holders: [{ slot: 1, track: 'A' }] }))).toMatch(/running its gate in slot 1/);
+    expect(SW.waitingForGate('B', gate)).toBe(null);
+  });
+});
+
+describe('the line-only rows', () => {
+  it('staleReview: in review for reviewDays', () => {
+    const r = sweep({ tasks: [{ id: 'R', status: 'review', delivered: ago(4 * 86_400_000) }, { id: 'S', status: 'review', delivered: ago(MIN) }] });
+    expect(r.lines).toHaveLength(1);
+    expect(r.lines[0]).toMatch(/^STUCK staleReview R: in review for 4 days \(limit 3 days\)/);
+    expect(sweep({ tasks: [{ id: 'R', status: 'review', delivered: ago(4 * 86_400_000) }] }, { cfg: { stuck: { staleReview: false } } }).lines).toEqual([]);
+  });
+
+  it('pickedLong (LH-10): picked for pickedHours, a cloud track left out', () => {
+    const r = sweep({
+      tasks: [
+        { id: 'P', status: 'picked', picked_by: 'laptop', picked_at: ago(2 * 86_400_000) },
+        { id: 'C', status: 'picked', picked_by: 'cloud', cloud: {}, picked_at: ago(2 * 86_400_000) },
+      ],
+    });
+    expect(r.lines).toHaveLength(1);
+    expect(r.lines[0]).toMatch(/^STUCK pickedLong P: picked by laptop for 2 days/);
+  });
+
+  it('lostWaiter: a waiter whose heartbeat stopped and whose pid is gone', () => {
+    const r = sweep({ waiter: { pid: 4242, beatAt: ago(20 * MIN), alive: false } });
+    expect(r.items[0]).toMatch(/^STUCK lostWaiter: the background wait \(pid 4242\) stopped without ending, last beat 20 min ago/);
+    expect(sweep({ waiter: { pid: 4242, alive: true } }).planned).toEqual([]);
+  });
+
+  it('stuckRun (STUCK-RUN): a running run quiet for runQuietMin is reported; a finished or busy one is not', () => {
+    const r = sweep({
+      runs: [
+        { id: 'gates-aaa', running: true, quietMs: 40 * MIN, ageMs: 50 * MIN, command: 'gates', what: 'ravenseat gates --full' },
+        { id: 'gates-bbb', running: true, quietMs: MIN, command: 'gates' },
+        { id: 'gates-ccc', running: false, quietMs: 90 * MIN, command: 'gates' },
+      ],
+    });
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0]).toMatch(/^STUCK stuckRun: ravenseat gates --full \(run gates-aaa\) running for 50 min, no output for 40 min.*Next: ravenseat gates --wait gates-aaa/);
+  });
+});
+
+describe('cancelledDep (LH-11): a dependency on a cancelled task with one replacement', () => {
+  it('moved to the replacement, logged in remarks; two candidates: nothing', () => {
+    const queue = {
+      tasks: [
+        { id: 'OLD', status: 'cancelled', remarks: ['2026-12-01 merged into NEW'] },
+        { id: 'NEW', status: 'waiting' },
+        { id: 'W', status: 'waiting', depends_on: ['OLD', 'X'] },
+        { id: 'X', status: 'done' },
+      ],
+    };
+    const { f, first } = twice({ tasks: queue.tasks }, { queue });
+    expect((queue.tasks[2] as Any).depends_on).toEqual(['NEW', 'X']);
+    expect((queue.tasks[2] as Any).remarks[0]).toMatch(/dependency OLD \(cancelled, merged into NEW\) moved to NEW/);
+    expect(first.lines[0]).toMatch(/^FIXED cancelledDep W/);
+    expect(f.rows).toHaveLength(1);
+    const two = [
+      { id: 'OLD', status: 'cancelled', remarks: ['merged into N1', 'merged into N2'] },
+      { id: 'N1', status: 'waiting' },
+      { id: 'N2', status: 'waiting' },
+      { id: 'W', status: 'waiting', depends_on: ['OLD'] },
+    ];
+    expect(sweep({ tasks: two }).planned).toEqual([]);
+  });
+});
+
+describe('the pulse watchdog', () => {
+  it('stale after 2 x pulseEveryMin; never written is not stale', () => {
+    const setup = SW.setupFrom({});
+    expect(SW.heartbeatStale(ago(61 * MIN), { now: NOW, setup })?.text).toBe('the pulse has not run for 61 min');
+    expect(SW.heartbeatStale(ago(59 * MIN), { now: NOW, setup })).toBe(null);
+    expect(SW.heartbeatStale(null, { now: NOW, setup })).toBe(null);
+    const r = sweep({ heartbeat: ago(3 * 3_600_000), checkHeartbeat: true });
+    expect(r.lines[0]).toMatch(/^STUCK pulseStale: the pulse has not run for 3 h/);
+  });
+});
+
+describe('an action that throws', () => {
+  it('is one item, remembered, never a stop', () => {
+    const deps = { startRun: () => { throw new Error('lock busy\nmore'); } };
+    const r = sweep({ deliveries: [{ id: 'A', status: 'DONE', mtimeMs: NOW - 30 * MIN }] }, { deps });
+    expect(r.items[0]).toMatch(/^STUCK delivered A: .*tried and failed \(lock busy\)/);
+    expect(Object.keys(r.memory.done)).toHaveLength(1);
+  });
+});
+
+describe('statistics, memory and settings', () => {
+  it('weekly counts of stuck-fixed rows', () => {
+    const rows = [
+      SW.stuckRow({ time: NOW, state: 'delivered', task: 'A', action: 'x' }),
+      SW.stuckRow({ time: NOW, state: 'delivered', task: 'B', action: 'x' }),
+      SW.stuckRow({ time: NOW - 7 * 86_400_000, state: 'silent', task: 'C', action: 'x' }),
+      { event: 'other', time: ago(0) },
+    ];
+    expect(SW.weeklyCounts(rows)).toEqual({ '2026-W50': { delivered: 2 }, '2026-W49': { silent: 1 } });
+  });
+
+  it('the memory round-trips and forgets once-keys after onceDays', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stuck-sweep-'));
+    temporary.push(dir);
+    expect(SW.readMemory(dir)).toEqual({});
+    expect(SW.hasMemory(dir)).toBe(false);
+    SW.writeMemory(dir, { heartbeat: ago(0), done: { new: ago(MIN), old: ago(8 * 86_400_000) } }, { now: NOW });
+    expect(SW.hasMemory(dir)).toBe(true);
+    expect(SW.readMemory(dir)).toEqual({ heartbeat: ago(0), done: { new: ago(MIN) } });
+  });
+
+  it('every state has a switch row and every number a row, with the defaults of the sweep', () => {
+    const keys = ST.ROWS.map((r: Any) => r.key);
+    for (const s of SW.STATES) expect(keys).toContain(`stuck.${s.state}`);
+    for (const k of Object.keys(SW.DEFAULTS)) expect(keys).toContain(`stuck.${k}`);
+    expect(keys).toHaveLength(SW.STATES.length + Object.keys(SW.DEFAULTS).length);
+    for (const r of ST.ROWS) expect(r.category).toBe('load');
+    const setup = SW.setupFrom({ stuck: { receiveAfterMin: 5, silent: false, reviewDays: -1 } });
+    expect(setup.receiveAfterMin).toBe(5);
+    expect(setup.reviewDays).toBe(3);
+    expect(setup.on.silent).toBe(false);
+    expect(setup.on.delivered).toBe(true);
+  });
+});

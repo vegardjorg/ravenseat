@@ -43,24 +43,39 @@
 // `GATE QUEUE: <who holds>; <n> waiting (...)` when a slot is held or a run waits, so a track waiting for a slot is not
 // read as hung. Display only: never an item, never the exit code, and a plain SILENT stays exactly one line.
 //
-// Read-only apart from the orchestrator marker (the same update `orchestrator pulse` makes, so the session counts as
-// active), the drain's idle_said mark (once, when DRAINED is said) and, on SILENT with no running track, one queue-idle time log row when a queue session is open (AW-5,
-// cli/events.mjs logQueueSession). It never starts, receives, merges, accepts, collects, deletes or marks anything, and
-// writes no cache the pulse keeps. Runs in-process through ravenseat.mjs like every queue command.
+// The stuck sweep (JAM-9, lib/stuckSweep.js): after the items above, the sweep looks for the states that hang and takes
+// the SAFE fix by itself, once per instance, each a `stuck-fixed` time log row:
+//   FIXED <state> <id>   what the sweep did (display; a resume is an item, since its agent line must be started)
+//   STUCK <state> <id>   a stuck state it may not fix (or fixed once already, or its switch stuck.<state> is off)
+//   WAITING <id>         a silent track that waits in the gate queue with a live ticket (1e): its place, not SILENT
+// A receive or gate rerun it starts is a wait-mode run (lib/waitMode.js), so the next tick's RUN line collects its
+// output; the RECEIVE line's own command attaches to that run. A silent track is resumed only with a scratchpad.
+// Its memory <dataFolder>/stuck-sweep.json (the heartbeat of the last full sweep, the once-keys) is written when the
+// sweep acted, when the file exists already, or with --until (the away loop): a single manual pulse-check that finds
+// nothing writes nothing. stuckPiggyback (below) is the throttled detect run other commands call (lib/stuckPiggyback.js).
+//
+// Writes, apart from the sweep's fixes: the orchestrator marker (the same update `orchestrator pulse` makes, so the
+// session counts as active), the drain's idle_said mark (once, when DRAINED is said) and, on SILENT with no running track,
+// one queue-idle time log row when a queue session is open (AW-5, cli/events.mjs logQueueSession). Outside the sweep it
+// never starts, receives, merges, accepts, collects, deletes or marks anything, and writes no cache the pulse keeps.
+// Runs in-process through ravenseat.mjs like every queue command.
 // Exit codes: 0 SILENT, 13 ACTION, 2 usage error (nothing is written then).
 //
 // Used by: queue.mjs (dispatch). Tested in: __tests__/pulseCheckFlow.test.ts.
 // =============================================================
 
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
 import { cloudPulseItems } from './cloud.mjs';
-import { logQueueSession } from './events.mjs';
+import { logEvent, logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
-import { a, autoAcceptIn, CLI, CONFIG, edit, FOLDER, L, pulseCursor, read, readCursor, require, uncommittedPaths } from './context.mjs';
+import { a, autoAcceptIn, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, pulseCursor, read, readCursor, require, uncommittedPaths } from './context.mjs';
 import { inspectionDue } from './inspection.mjs';
-import { dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findWithoutAgent, measureLoad } from './tracks.mjs';
+import { dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findWithoutAgent, measureLoad, trackReport } from './tracks.mjs';
+
+const SW = require('./lib/stuckSweep.js');
 import { triageState } from './triage.mjs';
 
 const AT = require('./lib/logic/attempt.js');
@@ -122,9 +137,9 @@ function scratchText(given) {
 }
 
 /** The delivered tracks (not received yet), as action lines. */
-function deliveryItems(queue, scratch) {
+function deliveryItems(queue, scratch, found = findDeliveries(queue)) {
   const now = Date.now();
-  return findDeliveries(queue).map(
+  return found.map(
     (d) =>
       `RECEIVE ${d.id}: track-result.md ${d.status}, written ${L.ageText(now - d.mtimeMs)} ago. ` +
       `Next: ${CLI} receive ${d.id}${scratch === '<scratchpad>' ? '' : ` --scratchpad ${scratch}`}`,
@@ -132,7 +147,7 @@ function deliveryItems(queue, scratch) {
 }
 
 /** Tracks no agent took and silent tracks, with the next command each. */
-function hungItems(queue, scratch) {
+function hungItems(queue, scratch, { silentAll = findSilent(queue), drop = new Set() } = {}) {
   const none = findWithoutAgent(queue).map((x) =>
     x.prepared
       ? `NO AGENT ${x.id}: round ${x.round} prepared ${L.ageText(x.age_ms)} ago, no agent started it. ` +
@@ -147,8 +162,9 @@ function hungItems(queue, scratch) {
   const goneList = findGone(queue);
   const goneIds = new Set(goneList.map((x) => x.id));
   const gone = goneList.map((x) => AT.goneLine(x.id, x, CLI, L.ageText));
-  const silentList = findSilent(queue).filter((x) => !goneIds.has(x.id));
-  const silent = silentList.map(
+  const silentList = silentAll.filter((x) => !goneIds.has(x.id));
+  // JAM-9: a silent track the sweep resumed, or that waits in the gate queue (1e), has its own line instead.
+  const silent = silentList.filter((x) => !drop.has(x.id)).map(
     (x) =>
       `SILENT ${x.id}: no sign of life for ${L.ageText(x.silent_ms)} (limit ${limit} min). ` +
       `Next: ${CLI} explain ${x.id}, then ${CLI} resume ${x.id} --reason context (or ${CLI} set ${x.id} waiting)` +
@@ -324,6 +340,199 @@ function gateQueueLine() {
   }
 }
 
+// ---- The stuck sweep (JAM-9) ----------------------------------------------------------------------------------
+
+/** The gate queue's holders and waiters ({} when it is off or cannot be read). */
+function gateSnapshot() {
+  try {
+    const { config } = require('./lib/queueConfig.js');
+    const setup = require('./lib/gateQueue.js').setupFrom(config());
+    if (!setup.enabled) return {};
+    return require('./lib/gateQueueView.js').snapshot({ root: setup.root, slots: setup.slots, agingMin: setup.agingMin });
+  } catch {
+    return {}; // error-ignored: no gate queue facts, so no track counts as waiting there
+  }
+}
+
+/** The running wait-mode runs, with how long each has been quiet (no new output; the newest of its files). */
+function runFacts(now) {
+  const W = require('./lib/waitMode.js');
+  const folder = W.runsFolder(FOLDER);
+  let names = [];
+  try {
+    names = fs.readdirSync(folder);
+  } catch {
+    return [];
+  }
+  const mtime = (p) => {
+    try {
+      return fs.statSync(p).mtimeMs;
+    } catch {
+      return 0;
+    }
+  };
+  const out = [];
+  for (const n of names) {
+    const m = /^([a-z]+-[a-z0-9]+)\.json$/.exec(n);
+    if (!m) continue;
+    const id = m[1];
+    const s = W.runState(folder, id, { now });
+    if (!s.running) continue;
+    const last = Math.max(mtime(path.join(folder, n)), mtime(path.join(folder, `${id}.out`)), mtime(path.join(folder, `${id}.err`)));
+    const started = Date.parse(s.meta?.startedAt ?? '');
+    const track = (s.meta?.args ?? []).find((x) => /^[A-Z][A-Z0-9]*-[A-Za-z0-9-]+$/.test(String(x))) ?? null;
+    out.push({ id, running: true, quietMs: now - last, ageMs: Number.isFinite(started) ? now - started : null, command: s.meta?.command, what: s.meta?.what, track });
+  }
+  return out;
+}
+
+/** The background waiter's heartbeat (cli/wait.mjs; removed on a clean exit): alive false = killed. Null when none. */
+function waiterFact(now) {
+  try {
+    const h = JSON.parse(fs.readFileSync(path.join(FOLDER, 'wait-heartbeat.json'), 'utf8'));
+    const beat = Date.parse(h?.beatAt ?? '');
+    if (Number.isFinite(beat) && now - beat < 5 * 60_000) return { pid: h.pid ?? null, alive: true };
+    const alive = h?.pid ? require('./lib/pidIdentity.js').holderAlive({ pid: Number(h.pid), started: h.startedAt }) : false;
+    return { pid: h?.pid ?? null, startedAt: h?.startedAt ?? null, beatAt: h?.beatAt ?? null, alive };
+  } catch {
+    return null; // no waiter file: nobody waited, or it ended cleanly
+  }
+}
+
+/** The base health entry (cli/baseHealth.mjs HEALTH_FILE), or null. */
+function baseFact() {
+  try {
+    return require('./lib/baseHealth.js').readState(path.join(FOLDER, 'base-health.json')).current;
+  } catch {
+    return null;
+  }
+}
+
+/** What the sweep looks at (lib/stuckSweep.js detect). `silent` only from the full pulse (it reads git). */
+function stuckFacts(queue, { scratch = null, found = null, silent = [], gate = {}, now = Date.now() } = {}) {
+  const deliveries = [];
+  const reports = {};
+  for (const d of found ?? findDeliveries(queue)) {
+    deliveries.push({ id: d.id, status: d.status, mtimeMs: d.mtimeMs });
+    if (d.status !== 'PARTIAL') continue;
+    try {
+      reports[d.id] = trackReport(queue.tasks.find((o) => o.id === d.id)).report?.text ?? '';
+    } catch {
+      reports[d.id] = '';
+    }
+  }
+  let ciWatchOn = false;
+  try {
+    ciWatchOn = require('./lib/ciWatch.js').ciWatchSetup(CONFIG).enabled === true;
+  } catch {
+    ciWatchOn = false;
+  }
+  return {
+    now,
+    scratch,
+    tasks: queue.tasks ?? [],
+    deliveries,
+    reports,
+    base: baseFact(),
+    ciWatchOn,
+    silent,
+    gate,
+    runs: runFacts(now),
+    waiter: waiterFact(now),
+  };
+}
+
+/** What the sweep acts with: wait-mode runs, a detached command, a short command, the queue lock and the time log. */
+function sweepDeps() {
+  const W = require('./lib/waitMode.js');
+  const entry = path.join(HERE, 'ravenseat.mjs');
+  // The commands the sweep starts never run the piggyback sweep themselves (no nesting).
+  const env = { ...process.env, QUEUE_STUCK_PIGGYBACK: 'off' };
+  return {
+    startRun(command, args) {
+      const head = spawnSync('git', ['-C', MAIN_TREE, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true });
+      const sha = head.status === 0 ? String(head.stdout).trim() : null;
+      // The same key the orchestrator's own call gets (command, arguments, folder, commit), so it attaches to this run.
+      const key = W.runKey({ command, args, cwd: MAIN_TREE, sha });
+      const run = W.startOrAttach({
+        folder: W.runsFolder(FOLDER),
+        command,
+        args,
+        key,
+        what: `${CLI} ${command} ${args.join(' ')}`,
+        childArgv: [entry, command, ...args],
+        cwd: MAIN_TREE,
+        hardSec: W.setupFrom(CONFIG, process.env).hardSec,
+        env: { ...env, QUEUE_WAIT: 'off' },
+      });
+      return { id: run.id };
+    },
+    spawn(args) {
+      const folder = W.runsFolder(FOLDER);
+      fs.mkdirSync(folder, { recursive: true });
+      const log = fs.openSync(path.join(folder, `stuck-${args[0]}-${Date.now()}.log`), 'a');
+      try {
+        spawn(process.execPath, [entry, ...args], { cwd: MAIN_TREE, detached: true, stdio: ['ignore', log, log], env, windowsHide: true }).unref();
+      } finally {
+        fs.closeSync(log);
+      }
+    },
+    runSync(args) {
+      const r = spawnSync(process.execPath, [entry, ...args], { cwd: MAIN_TREE, encoding: 'utf8', timeout: 60_000, env, windowsHide: true });
+      if (r.error) throw r.error;
+      return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+    },
+    editQueue: (fn) => edit(fn),
+    log: (row) => logEvent([row]),
+  };
+}
+
+/**
+ * The full sweep of the pulse: detect, act on the safe states once, and the lines. Returns { items, lines, drop }:
+ * `drop` is the silent tracks whose SILENT line the sweep replaced (resumed, or waiting in the gate queue). Never throws.
+ */
+function stuckSweep(queue, { scratch = null, found = null, silentAll = [], args = {}, deps = null, now = Date.now() } = {}) {
+  try {
+    const setup = SW.setupFrom(CONFIG);
+    const memory = SW.readMemory(FOLDER);
+    const gate = gateSnapshot();
+    const waitingIds = silentAll.filter((s) => SW.waitingForGate(s.id, gate)).map((s) => s.id);
+    const waiting = waitingIds.map((id) => SW.gateWaitText(id, SW.waitingForGate(id, gate)));
+    const facts = stuckFacts(queue, { scratch, found, silent: scratch ? silentAll : [], gate, now });
+    const planned = SW.plan(SW.detect(facts, { cli: CLI, setup }), { setup, memory, mode: 'pulse' });
+    const r = SW.act(planned, { deps: deps ?? sweepDeps(), memory, now, cli: CLI });
+    const changed = JSON.stringify(r.memory.done ?? {}) !== JSON.stringify(memory.done ?? {});
+    if (changed || args.until != null || SW.hasMemory(FOLDER))
+      SW.writeMemory(FOLDER, { ...r.memory, heartbeat: new Date(now).toISOString() }, { now, setup });
+    const drop = new Set([...waitingIds, ...planned.filter((f) => f.state === 'silent').map((f) => f.task)]);
+    return { items: r.items, lines: [...waiting, ...r.lines], drop };
+  } catch (e) {
+    return { items: [], lines: [`(stuck sweep: ${String(e?.message ?? e).split('\n')[0]})`], drop: new Set() };
+  }
+}
+
+/**
+ * The piggyback run (JAM-9 1b, lib/stuckPiggyback.js): the cheap detectors and safe fixes, at most once per
+ * stuck.everyMin, for the commands that touch the queue and the main-session hooks. Prints at most two lines on stderr,
+ * so no command's own output (or --json) changes. Never throws, never sets the exit code.
+ */
+export function stuckPiggyback() {
+  try {
+    const scratch = scratchText(null);
+    const r = require('./lib/stuckPiggyback.js').run({
+      folder: FOLDER,
+      cfg: CONFIG,
+      cli: CLI,
+      gather: () => stuckFacts(read(), { scratch: scratch === '<scratchpad>' ? null : scratch }),
+      deps: sweepDeps(),
+    });
+    for (const l of r.lines) console.error(l);
+    return r;
+  } catch {
+    return { lines: [], ran: false }; // error-ignored: the command it rides on goes on
+  }
+}
+
 /** `ravenseat pulse-check` (the usage is at the top of queue.mjs and of this file). */
 export function cmdPulseCheck() {
   const args = parseArgs(a.slice(1));
@@ -343,9 +552,13 @@ export function cmdPulseCheck() {
   pulseCursor('pulse-check');
   const scratch = scratchText(args.scratchpad);
   const cloud = cloudPulseItems(queue);
+  const found = findDeliveries(queue);
+  const silentAll = findSilent(queue);
+  const sweep = stuckSweep(queue, { scratch: scratch === '<scratchpad>' ? null : scratch, found, silentAll, args });
   const items = [
-    ...deliveryItems(queue, scratch),
-    ...hungItems(queue, scratch),
+    ...deliveryItems(queue, scratch, found),
+    ...hungItems(queue, scratch, { silentAll, drop: sweep.drop }),
+    ...sweep.items,
     ...cloud.action,
     ...runItems(),
     ...processItems(),
@@ -361,6 +574,8 @@ export function cmdPulseCheck() {
   // pulse after a compaction still knows not to start new tracks. A plain SILENT is two lines only while drained.
   const drain = L.drainLine(queue, CLI);
   if (drain) lines.push(drain);
+  // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
+  lines.push(...sweep.lines);
   if (items.length || args.includeOwner) {
     const gq = gateQueueLine();
     if (gq) lines.push(gq);
