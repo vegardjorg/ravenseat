@@ -202,7 +202,7 @@ function budgetStop(id, gateCheck) {
     const GE = require('./lib/gateEvidence.js');
     const entry = GE.readStore(GE.storeFile(FOLDER)).entries.find((e) => e.id === rec.evidence_id) ?? null;
     const t = entry ? BH.timeoutOnly({ entry, log }) : null;
-    if (t?.only) why = `${t.reason}${t.budgetSec ? ` (budget ${t.budgetSec} s)` : ''}`;
+    if (t?.only) why = `${t.reason}${t.budgetSec ? ` (the time budget of ${t.budgetSec} s)` : ''}`;
   } else if (rec.exit === 3 && /^NOT COMPLETED:/m.test(log) && !BH.failedTestSeen(log.split(/\r?\n/))) {
     why = 'the run did not complete (its wait for a gate queue slot or the evidence lock ran out, or it lost its hold)';
   }
