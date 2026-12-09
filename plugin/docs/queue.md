@@ -1068,7 +1068,10 @@ macOS.
   `duration_s` does not include it.
 - A slot is free again when the run ends, also on a red run or a signal. The run holding a slot touches it every 30 s; a
   slot whose process is gone, or whose heartbeat stopped `gateQueue.staleMin` minutes ago (default 5), is taken over, and
-  no slot is held past 6 hours. `0` turns the heartbeat off (a slot is then taken over after 3 hours, as in older
+  no slot is held past 6 hours. One process at a time takes a stale slot over (a guard folder `slot-<n>.takeover`),
+  and only when it still is the holder judged stale; a busy release is tried again for about half a second. An older
+  Ravenseat sharing the queue does not read the evidence lock's `ceilingSec` and still takes a live lock holder after
+  6 hours. `0` turns the heartbeat off (a slot is then taken over after 3 hours, as in older
   versions, which share the queue fine). A queue that cannot be used (no write access) runs the gate without it.
 - `ravenseat heavy -- <command>` runs any heavy command (a test suite, vitest, a red team run) in a slot the same way:
   it waits, holds the slot with a heartbeat, passes the output through, frees the slot and exits with the command's
