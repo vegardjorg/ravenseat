@@ -22,7 +22,10 @@
 //   SILENT <id>    a running track with no sign of life for limits.silentMin minutes (findSilent; 0 = off)
 //   START <n>      free slots and tasks that can start now (selectNext, after the start guards: budget, night pause,
 //                  wind-down, load, usage limit; tasks waiting on an intake triage verdict count when its step is due)
-//   RUN <id>       a wait-mode run (lib/waitMode.js) that finished while nobody waited for it
+//   RUN <id>       a wait-mode run (lib/waitMode.js) that finished while nobody waited for it; said on one tick only
+//                  (FR-57: <dataFolder>/pulse-check-said.json remembers it), so old runs do not fill every ACTION list
+// A track whose agent waits in the gate queue or holds a slot there gets `WAITING <id>` (display) instead of its GONE,
+// SILENT or SPINNING item (FR-58): following GONE then would start a second agent on the same branch.
 //   PROCESS <pid>  a process Ravenseat started that outlived its starter or its time budget (lib/processGuard.js,
 //                  processGuard.sweep), with the command that stops it and what it started
 //   WIRING <id>    open wiring items on a task whose merge ran (done, or a merge state with the merge step done)
@@ -56,7 +59,8 @@
 //
 // Writes, apart from the sweep's fixes: the orchestrator marker (the same update `orchestrator pulse` makes, so the
 // session counts as active), the drain's idle_said mark (once, when DRAINED is said) and, on SILENT with no running track,
-// one queue-idle time log row when a queue session is open (AW-5, cli/events.mjs logQueueSession). Outside the sweep it
+// one queue-idle time log row when a queue session is open (AW-5, cli/events.mjs logQueueSession), and the said-runs
+// memory pulse-check-said.json when a RUN line is said or a said run's files are gone (FR-57). Outside the sweep it
 // never starts, receives, merges, accepts, collects, deletes or marks anything, and writes no cache the pulse keeps.
 // Runs in-process through ravenseat.mjs like every queue command.
 // Exit codes: 0 SILENT, 13 ACTION, 2 usage error (nothing is written then).
@@ -147,7 +151,7 @@ function deliveryItems(queue, scratch, found = findDeliveries(queue)) {
 }
 
 /** Tracks no agent took and silent tracks, with the next command each. */
-function hungItems(queue, scratch, { silentAll = findSilent(queue), drop = new Set() } = {}) {
+function hungItems(queue, scratch, { silentAll = findSilent(queue), goneList = findGone(queue), drop = new Set(), waiting = new Set() } = {}) {
   const none = findWithoutAgent(queue).map((x) =>
     x.prepared
       ? `NO AGENT ${x.id}: round ${x.round} prepared ${L.ageText(x.age_ms)} ago, no agent started it. ` +
@@ -159,19 +163,20 @@ function hungItems(queue, scratch, { silentAll = findSilent(queue), drop = new S
   const limit = L.silentMinFor(queue);
   // GONE (IN-16, lib/logic/attempt.js goneAgent): a running attempt quiet for the SILENT limit whose session is over.
   // More precise than SILENT, so it replaces that task's SILENT and SPINNING lines. Read only, never a stop.
-  const goneList = findGone(queue);
+  // FR-58: a track whose agent waits in the gate queue (a live ticket, or a slot it holds) is alive whatever its session
+  // says: its WAITING line (gateWaiting) replaces GONE, SILENT and SPINNING, so nobody starts a second agent on its branch.
   const goneIds = new Set(goneList.map((x) => x.id));
-  const gone = goneList.map((x) => AT.goneLine(x.id, x, CLI, L.ageText));
+  const gone = goneList.filter((x) => !waiting.has(x.id)).map((x) => AT.goneLine(x.id, x, CLI, L.ageText));
   const silentList = silentAll.filter((x) => !goneIds.has(x.id));
   // JAM-9: a silent track the sweep resumed, or that waits in the gate queue (1e), has its own line instead.
-  const silent = silentList.filter((x) => !drop.has(x.id)).map(
+  const silent = silentList.filter((x) => !drop.has(x.id) && !waiting.has(x.id)).map(
     (x) =>
       `SILENT ${x.id}: no sign of life for ${L.ageText(x.silent_ms)} (limit ${limit} min). ` +
       `Next: ${CLI} explain ${x.id}, then ${CLI} resume ${x.id} --reason context (or ${CLI} set ${x.id} waiting)` +
       (x.snapshot ? `. Evidence: ${x.snapshot}` : ''),
   );
   // SPINNING (lib/trackSpin.js): busy without real work for limits.spinMin minutes. A line to look at, never a stop.
-  const spinning = findSpinning(queue, { silent: silentList }).filter((x) => !goneIds.has(x.id)).map(
+  const spinning = findSpinning(queue, { silent: silentList }).filter((x) => !goneIds.has(x.id) && !waiting.has(x.id)).map(
     (x) =>
       `SPINNING ${x.id}: no real work for ${L.ageText(x.spinning_ms)} (${x.empty_calls} calls of bookkeeping, waiting or repeated reads). ` +
       `Next: ${CLI} explain ${x.id}; if it is stuck, ${CLI} resume ${x.id} --reason context`,
@@ -214,7 +219,39 @@ function drainedItems(queue) {
   return [`DRAINED: nothing running. Next: tell the owner the queue has drained (${CLI} resume starts new tracks).`];
 }
 
-/** Finished wait-mode runs whose output nobody has collected (lib/waitMode.js): the next command is `--wait <id>`. */
+/**
+ * FR-57: the runs pulse-check has said once, in <dataFolder>/pulse-check-said.json ({ runs: { <id>: <iso> } }). A
+ * finished or lost run gets its RUN line on one tick and never again (its output stays readable with `--wait <id>`), so
+ * old runs nobody waited on no longer fill every ACTION list. Kept out of the runs folder, whose housekeeping
+ * (waitMode.sweep) reads every `<word>-<id>.json` there as a run.
+ */
+const SAID_FILE = 'pulse-check-said.json';
+
+function readSaid() {
+  try {
+    const s = JSON.parse(fs.readFileSync(path.join(FOLDER, SAID_FILE), 'utf8'));
+    return s && typeof s.runs === 'object' && s.runs ? { ...s.runs } : {};
+  } catch {
+    return {}; // no memory yet (or unreadable): every finished run is new
+  }
+}
+
+/** Writes the said-runs memory (only when it changed). Never throws: a lost write means one line said twice. */
+function writeSaid(runs) {
+  try {
+    const file = path.join(FOLDER, SAID_FILE);
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify({ runs }, null, 2)}\n`);
+    require('./lib/stateFile.js').renameWithRetry(tmp, file);
+  } catch {
+    // error-ignored: the next tick says the run once more
+  }
+}
+
+/**
+ * Finished wait-mode runs whose output nobody has collected (lib/waitMode.js): the next command is `--wait <id>`. Each
+ * is said on one tick only (FR-57, readSaid); the memory forgets runs whose files are gone.
+ */
 function runItems() {
   const W = require('./lib/waitMode.js');
   const folder = W.runsFolder(FOLDER);
@@ -239,10 +276,15 @@ function runItems() {
     }
   };
   const out = [];
+  const said = readSaid();
+  const before = JSON.stringify(said);
+  const present = new Set();
   for (const n of names.sort()) {
     const m = /^([a-z]+-[a-z0-9]+)\.json$/.exec(n);
     if (!m) continue;
     const id = m[1];
+    present.add(id);
+    if (said[id]) continue; // said on an earlier tick: never again
     const s = W.runState(folder, id);
     if (!s.done && !s.lost) continue; // still running (or not a run): nothing to do yet
     const shown = readJson(path.join(folder, `${id}.shown.json`));
@@ -255,7 +297,10 @@ function runItems() {
     const what = s.meta?.what ?? `${CLI} ${command}`;
     const how = s.lost ? 'ended without a result' : `finished (exit ${s.exit}${s.timedOut ? ', timed out' : ''})`;
     out.push(`RUN ${id} ${how}: ${what}. Next: ${CLI} ${command} --wait ${id}`);
+    said[id] = new Date().toISOString();
   }
+  for (const id of Object.keys(said)) if (!present.has(id)) delete said[id];
+  if (JSON.stringify(said) !== before) writeSaid(said);
   return out;
 }
 
@@ -352,6 +397,25 @@ function gateSnapshot() {
   } catch {
     return {}; // error-ignored: no gate queue facts, so no track counts as waiting there
   }
+}
+
+/**
+ * FR-58: the tracks (of `ids`) whose agent waits in the gate queue or holds a slot there (JAM-9's
+ * stuckSweep.waitingForGate on the snapshot), as { ids, lines }: one WAITING line each. Read only, never throws.
+ */
+function gateWaiting(ids, gate) {
+  const out = { ids: new Set(), lines: [] };
+  for (const id of new Set(ids)) {
+    try {
+      const g = SW.waitingForGate(id, gate);
+      if (!g) continue;
+      out.ids.add(id);
+      out.lines.push(SW.gateWaitText(id, g));
+    } catch {
+      // error-ignored: no gate fact for this track, its own line stays
+    }
+  }
+  return out;
 }
 
 /** The running wait-mode runs, with how long each has been quiet (no new output; the newest of its files). */
@@ -491,13 +555,12 @@ function sweepDeps() {
  * The full sweep of the pulse: detect, act on the safe states once, and the lines. Returns { items, lines, drop }:
  * `drop` is the silent tracks whose SILENT line the sweep replaced (resumed, or waiting in the gate queue). Never throws.
  */
-function stuckSweep(queue, { scratch = null, found = null, silentAll = [], args = {}, deps = null, now = Date.now() } = {}) {
+function stuckSweep(queue, { scratch = null, found = null, silentAll = [], gate = gateSnapshot(), args = {}, deps = null, now = Date.now() } = {}) {
   try {
     const setup = SW.setupFrom(CONFIG);
     const memory = SW.readMemory(FOLDER);
-    const gate = gateSnapshot();
+    // The WAITING lines themselves come from gateWaiting in cmdPulseCheck (FR-58), which also covers a GONE track.
     const waitingIds = silentAll.filter((s) => SW.waitingForGate(s.id, gate)).map((s) => s.id);
-    const waiting = waitingIds.map((id) => SW.gateWaitText(id, SW.waitingForGate(id, gate)));
     const facts = stuckFacts(queue, { scratch, found, silent: scratch ? silentAll : [], gate, now });
     const planned = SW.plan(SW.detect(facts, { cli: CLI, setup }), { setup, memory, mode: 'pulse' });
     const r = SW.act(planned, { deps: deps ?? sweepDeps(), memory, now, cli: CLI });
@@ -505,7 +568,7 @@ function stuckSweep(queue, { scratch = null, found = null, silentAll = [], args 
     if (changed || args.until != null || SW.hasMemory(FOLDER))
       SW.writeMemory(FOLDER, { ...r.memory, heartbeat: new Date(now).toISOString() }, { now, setup });
     const drop = new Set([...waitingIds, ...planned.filter((f) => f.state === 'silent').map((f) => f.task)]);
-    return { items: r.items, lines: [...waiting, ...r.lines], drop };
+    return { items: r.items, lines: r.lines, drop };
   } catch (e) {
     return { items: [], lines: [`(stuck sweep: ${String(e?.message ?? e).split('\n')[0]})`], drop: new Set() };
   }
@@ -554,10 +617,14 @@ export function cmdPulseCheck() {
   const cloud = cloudPulseItems(queue);
   const found = findDeliveries(queue);
   const silentAll = findSilent(queue);
-  const sweep = stuckSweep(queue, { scratch: scratch === '<scratchpad>' ? null : scratch, found, silentAll, args });
+  const goneList = findGone(queue);
+  // FR-58: one gate queue read for the sweep and for GONE/SILENT; a track waiting there gets WAITING instead.
+  const gate = gateSnapshot();
+  const waiting = gateWaiting([...silentAll, ...goneList].map((x) => x.id), gate);
+  const sweep = stuckSweep(queue, { scratch: scratch === '<scratchpad>' ? null : scratch, found, silentAll, gate, args });
   const items = [
     ...deliveryItems(queue, scratch, found),
-    ...hungItems(queue, scratch, { silentAll, drop: sweep.drop }),
+    ...hungItems(queue, scratch, { silentAll, goneList, drop: sweep.drop, waiting: waiting.ids }),
     ...sweep.items,
     ...cloud.action,
     ...runItems(),
@@ -575,7 +642,8 @@ export function cmdPulseCheck() {
   const drain = L.drainLine(queue, CLI);
   if (drain) lines.push(drain);
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
-  lines.push(...sweep.lines);
+  // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
+  lines.push(...waiting.lines, ...sweep.lines);
   if (items.length || args.includeOwner) {
     const gq = gateQueueLine();
     if (gq) lines.push(gq);
