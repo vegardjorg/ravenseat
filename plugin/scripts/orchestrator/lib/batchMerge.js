@@ -11,8 +11,8 @@
 //     solo with `ravenseat merge <id>`, which has the full flow for it (eligibility).
 //   * Packing (BM-1 6.4): in the given order, each task's merge is computed on top of the chain so far with
 //     `git merge-tree --write-tree` (cumulative, not pairwise) and written as a real merge commit with `git commit-tree`
-//     (parents: the chain, the task's received tip; subject "Merge branch '<prefix><id>'", what git writes for a merge into
-//     main and what pushBatch, external, undo and doctor read). A conflict only in an append-only file (unionFiles,
+//     (parents: the chain, the task's received tip; the message of merge-track.mjs, messageFor: subject "Merge branch
+//     '<prefix><id>'", what pushBatch, external, undo and doctor read, plus the "Refs: #n" issue trailer). A conflict only in an append-only file (unionFiles,
 //     default CHANGELOG.md) is resolved as a union of both sides; any other conflict moves the task to the next batch
 //     and the batch goes on. The cap (maxSize, default 5) moves the rest to the next batch too. The chain IS the batch:
 //     nothing is merged by hand, and the base is never merged into it (BM-1 6.1: that put a base merge on main's
@@ -57,6 +57,22 @@ function setupOf(cfg = {}) {
 /** The merge subject, as git writes it for `git merge <prefix><id>` into main/master (merge-track.mjs mergeMessage). */
 const subjectFor = (branch, into = 'main') =>
   `Merge branch '${branch}'${['main', 'master'].includes(into) ? '' : ` into ${into}`}`;
+
+/**
+ * The whole merge message, as merge-track.mjs writes it (mergeSubject): the subject, plus the local "Refs: #n" trailer
+ * for a task linked to a GitHub issue (GH-2, lib/issueLink.js withRefs; issues.refsTrailer false leaves it out). The
+ * repo part comes from the stored link and the origin remote, never from issue text. Fail open to the bare subject.
+ * @param {{ branch: string, issue?: object|null }} c the task's branch and its stored issue link
+ */
+function messageFor(c, { into = 'main', originRepo = null, config = {} } = {}) {
+  const subject = subjectFor(c.branch, into);
+  if (!c?.issue) return subject;
+  try {
+    return require('./issueLink.js').withRefs(subject, c.issue, { originRepo, config });
+  } catch {
+    return subject;
+  }
+}
 
 /**
  * Whether a task may go in a batch, from the facts the CLI gathered. The first reason that holds wins; each one names
@@ -216,14 +232,18 @@ const prefixAt = (base, chain, k) => (k <= 0 ? base : chain[k - 1].commit);
 
 /**
  * The first k in (lo, hi] where red(k) holds, given red(hi) and not red(lo): a binary search. Pure apart from red().
- * @returns {{ k: number, runs: number }}
+ * red(k) is three-way: true (red), false (green) or null (no verdict: the run did not complete). A null ends the search
+ * without an answer (notRun), so a run that did not complete is never read as red or as green.
+ * @returns {{ k: number|null, runs: number, notRun?: boolean }}
  */
 function firstRed(lo, hi, red) {
   let runs = 0;
   while (hi - lo > 1) {
     const mid = Math.floor((lo + hi) / 2);
     runs++;
-    if (red(mid)) hi = mid;
+    const r = red(mid);
+    if (r == null) return { k: null, runs, notRun: true };
+    if (r) hi = mid;
     else lo = mid;
   }
   return { k: hi, runs };
@@ -251,35 +271,61 @@ function parseRed(out) {
 }
 
 /**
- * Finds the task that turned the batch red. `filesRed(sha)` runs only the failing files on a commit (true = red); null
- * when the files are not known, then `gateRed(sha)` (a full run) is the test. Never blames on a red base.
- * @returns {{ id: string|null, index: number, how: string, runs: number, fullRuns: number }}
+ * Finds the task that turned the batch red. `filesRed(sha)` runs only the failing files on a commit; null when the
+ * files are not known, then `gateRed(sha)` (a full run) is the test. Both are three-way: true (red), false (green), null
+ * (no verdict: the run did not complete, the gate queue gave up, a time budget). Never blames on a red base, on a tip
+ * where the failing files are green when run alone (a flake the gate's own rerun missed), or on a run without a verdict.
+ * @returns {{ id: string|null, index: number, how: string, runs: number, fullRuns: number, notRun?: boolean }}
  */
 function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, filesOf = () => [] }) {
   const n = chain.length;
   if (!n) return { id: null, index: -1, how: 'an empty batch', runs: 0, fullRuns: 0 };
+  const noVerdict = (where, runs, fullRuns) => ({
+    id: null, index: -1, how: `a check on ${where} did not complete (no verdict), so no task is blamed`, runs, fullRuns, notRun: true,
+  });
   if (filesRed) {
     let runs = 1;
-    if (filesRed(base))
+    const tip = prefixAt(base, chain, n);
+    // The red must hold on the batch tip itself before anything is blamed: green there is a flake, not a culprit.
+    const atTip = filesRed(tip);
+    if (atTip == null) return noVerdict(`the batch tip ${short(tip)}`, runs, 0);
+    if (!atTip)
+      return {
+        id: null, index: -1, how: `the failing files are green on the batch tip ${short(tip)} when run alone: a flake, no task is blamed`,
+        runs, fullRuns: 0,
+      };
+    runs++;
+    const atBase = filesRed(base);
+    if (atBase == null) return noVerdict(`the base ${short(base)}`, runs, 0);
+    if (atBase)
       return { id: null, index: -1, how: `the failing files are red on the base ${short(base)} too: the base, not a task`, runs, fullRuns: 0 };
+    if (n === 1) return { id: chain[0].id, index: 0, how: 'the only task in the batch (red on it, green on the base)', runs, fullRuns: 0 };
     const mapped = mapFailing(failing, chain, filesOf);
     if (mapped.length === 1) {
       const i = chain.findIndex((c) => c.id === mapped[0]);
-      runs++;
-      const redAt = filesRed(prefixAt(base, chain, i + 1));
+      // Red on the tip (k = n) and green on the base (k = 0) are known already.
+      let redAt = true;
+      if (i + 1 < n) {
+        runs++;
+        redAt = filesRed(prefixAt(base, chain, i + 1));
+        if (redAt == null) return noVerdict(`the prefix up to ${chain[i].id}`, runs, 0);
+      }
       let greenBefore = i === 0;
       if (redAt && !greenBefore) {
         runs++;
-        greenBefore = !filesRed(prefixAt(base, chain, i));
+        const before = filesRed(prefixAt(base, chain, i));
+        if (before == null) return noVerdict(`the prefix before ${chain[i].id}`, runs, 0);
+        greenBefore = !before;
       }
       if (redAt && greenBefore) return { id: chain[i].id, index: i, how: 'its own diff holds a failing test file, checked on its prefix', runs, fullRuns: 0 };
     }
-    if (n === 1) return { id: chain[0].id, index: 0, how: 'the only task in the batch', runs, fullRuns: 0 };
     const s = firstRed(0, n, (k) => filesRed(prefixAt(base, chain, k)));
+    if (s.notRun) return noVerdict('a prefix of the batch', runs + s.runs, 0);
     return { id: chain[s.k - 1].id, index: s.k - 1, how: 'the first prefix on which the failing files are red', runs: runs + s.runs, fullRuns: 0 };
   }
   if (n === 1) return { id: chain[0].id, index: 0, how: 'the only task in the batch', runs: 0, fullRuns: 0 };
   const s = firstRed(0, n, (k) => gateRed(prefixAt(base, chain, k)));
+  if (s.notRun) return noVerdict('a prefix of the batch (full gate)', 0, s.runs);
   return { id: chain[s.k - 1].id, index: s.k - 1, how: 'the first prefix on which the full gate is red', runs: 0, fullRuns: s.runs };
 }
 
@@ -288,18 +334,19 @@ function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, file
  * @param {{ git: Function, base: string, candidates: object[], setup?: object,
  *   gate: (sha: string) => { ok: boolean, files?: string[], complete?: boolean, commands?: string[] },
  *   filesRun?: (sha: string, commands: string[]) => boolean, filesOf?: (c) => string[], log?: (line: string) => void }} x
- *   filesRun returns true when the files are red on that commit.
+ *   filesRun returns true when the files are red on that commit, false when green, null when the run gave no verdict.
+ *   message(c) is the merge message for a task (messageFor; default the bare subject).
  * @returns {{ landed: object[], tip: string|null, waiting: object[], culprits: object[], gateRuns: number, fileRuns: number,
  *   stop: string|null }}
  */
-function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), gate, filesRun = null, filesOf = () => [], log = () => {} }) {
+function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), gate, filesRun = null, filesOf = () => [], log = () => {}, message }) {
   let pool = [...(candidates ?? [])];
   const culprits = [];
   let waiting = [];
   let gateRuns = 0;
   let fileRuns = 0;
   for (let round = 1; round <= setup.maxRounds; round++) {
-    const packed = pack({ git, base, candidates: pool, maxSize: setup.maxSize, unionFiles: setup.unionFiles, into });
+    const packed = pack({ git, base, candidates: pool, maxSize: setup.maxSize, unionFiles: setup.unionFiles, into, message });
     // The tasks that wait for the next batch: those of this packing (a culprit's absence can free a conflict).
     waiting = packed.waiting;
     const ids = packed.chain.map((c) => c.id);
@@ -327,13 +374,19 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
       chain: packed.chain,
       failing: g.files ?? [],
       filesRed: known ? (sha) => filesRun(sha, g.commands) : null,
-      gateRed: (sha) => !gate(sha).ok,
+      // Three-way: a full run that did not complete (gates.mjs exit 3 or 4) is no verdict, never red.
+      gateRed: (sha) => {
+        const r = gate(sha);
+        return r.ok ? false : r.notRun ? null : true;
+      },
       filesOf,
     });
     fileRuns += c.runs;
     gateRuns += c.fullRuns;
-    if (!c.id)
-      return { landed: [], tip: null, waiting: [...packed.chain.map((x) => ({ id: x.id, reason: 'the batch was red' })), ...waiting], culprits, gateRuns, fileRuns, stop: c.how };
+    if (!c.id) {
+      const why = c.notRun ? 'the culprit search did not complete' : 'the batch was red';
+      return { landed: [], tip: null, waiting: [...packed.chain.map((x) => ({ id: x.id, reason: why })), ...waiting], culprits, gateRuns, fileRuns, stop: c.how };
+    }
     log(`CULPRIT ${c.id}: ${c.how}`);
     culprits.push({ id: c.id, how: c.how, files: g.files ?? [], commands: g.commands ?? [], tip: packed.chain[c.index].tip });
     pool = pool.filter((x) => x.id !== c.id);
@@ -350,6 +403,7 @@ module.exports = {
   MAX_SIZE_CAP,
   setupOf,
   subjectFor,
+  messageFor,
   eligibility,
   parseMergeTree,
   isUnionFile,

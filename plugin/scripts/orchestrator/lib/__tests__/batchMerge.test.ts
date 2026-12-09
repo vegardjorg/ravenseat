@@ -186,6 +186,58 @@ describe('merge --batch: one gate run for N merges (red first)', () => {
       expect(p.g(['rev-parse', `${shas[i]}^2`])).toBe((t.gate_check as { tip: string }).tip);
     }
     expect(p.g(['show', 'develop:c.txt'])).toBe('C');
+    // The done record a solo merge writes (set done, then afterMerge's record): one writer of done, per task.
+    const a = p.find('A');
+    expect(a.t_merge).toEqual(expect.any(String));
+    expect((a.verification as { sha: string }).sha).toBe(shas[0]);
+    expect(a.changed_files).toEqual(['a.txt']);
+    expect(a.diff_lines).toBe(1);
+    expect(JSON.stringify(a.remarks)).toContain('merged with ravenseat merge --batch');
+    expect(fs.existsSync(path.join(p.folder, 'merge-state---batch.json'))).toBe(false);
+  });
+
+  it("each merge commit carries merge-track's message: the subject and the issue's Refs trailer", () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    (p.tasks.find((t) => t.id === 'A') as Task).issue = { repo: 'acme/tool', number: 12 };
+    p.writeQueue();
+    expect(p.run('merge', '--batch', '--without-fill').code).toBe(0);
+    const a = p.find('A').merge_commit as string;
+    expect(p.g(['log', '-1', '--format=%B', a])).toBe("Merge branch 'queue/A' into develop\n\nRefs: acme/tool#12");
+    expect(p.g(['log', '-1', '--format=%B', p.find('B').merge_commit as string])).toBe("Merge branch 'queue/B' into develop");
+  });
+
+  it('a batch cut off after its gate is finished by merge --batch --resume, and a new batch waits for it', () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    expect(p.run('merge', '--batch', '--without-fill').code).toBe(0);
+    const tip = p.g(['rev-parse', 'develop']);
+    const landed = ['A', 'B'].map((id) => {
+      const t = p.find(id);
+      return { id, branch: `queue/${id}`, tip: (t.gate_check as { tip: string }).tip, commit: t.merge_commit, head_start: null, diff_lines: 1, name: `${id.toLowerCase()}.txt` };
+    });
+    // The crash: the state is written and the base has not moved yet (the fast-forward never ran), tasks still in review.
+    p.g(['reset', '-q', '--hard', p.start]);
+    p.writeQueue();
+    const state = {
+      task: '--batch', kind: 'batch', base: 'develop', base_before: p.start, tip, gate_runs: 1,
+      plan: ['ff', 'verdict', 'done', 'tidy'], steps_done: [], done_ids: [], landed,
+    };
+    fs.writeFileSync(path.join(p.folder, 'merge-state---batch.json'), JSON.stringify(state));
+    const refused = p.run('merge', '--batch', '--without-fill');
+    expect(refused.code).not.toBe(0);
+    expect(refused.out).toContain('merge --batch --resume');
+    const r = p.run('merge', '--batch', '--resume', '--without-fill');
+    expect(r.out).toContain('BATCH DONE: 2 task(s)');
+    expect(r.code).toBe(0);
+    expect(p.g(['rev-parse', 'develop'])).toBe(tip);
+    expect(p.find('A').status).toBe('done');
+    expect(p.find('B').status).toBe('done');
+    expect(p.find('B').merge_commit).toBe(landed[1].commit);
+    expect(fs.existsSync(path.join(p.folder, 'merge-state---batch.json'))).toBe(false);
+    expect(p.run('merge', '--batch', '--resume').out).toContain('No cut-off batch merge');
   });
 
   it('pushBatch counts each task, push-check sees no external commit, and undo <id> reverts a single task from the batch', () => {
@@ -220,9 +272,9 @@ describe('merge --batch: a red batch', () => {
     expect(r.out).toContain('CULPRIT B');
     expect(r.code).toBe(0);
     const ran = p.ranSteps();
-    // One full gate on A+B+C (red), the red file on the base and on two prefixes, one full gate on A+C (green).
+    // One full gate on A+B+C (red), the red file on the tip, the base and two prefixes, one full gate on A+C (green).
     expect(ran.filter((s) => s === 'batch-gate')).toHaveLength(2);
-    expect(ran.filter((s) => s === 'batch-files')).toHaveLength(3);
+    expect(ran.filter((s) => s === 'batch-files')).toHaveLength(4);
     expect(p.firstParent()).toEqual(["Merge branch 'queue/A' into develop", "Merge branch 'queue/C' into develop"]);
     expect(p.find('A').status).toBe('done');
     expect(p.find('C').status).toBe('done');
@@ -324,7 +376,8 @@ describe('lib/batchMerge.js: the pure rules', () => {
       return redFrom(4)(s);
     };
     expect(BM.findCulprit({ base: 'base', chain, failing: ['x.test.ts'], filesRed }).id).toBe('T4');
-    expect(asked.length).toBeLessThanOrEqual(4);
+    expect(asked[0]).toBe('c5'); // the batch tip first: the red must hold there before anything is blamed
+    expect(asked.length).toBeLessThanOrEqual(5);
     const filesOf = (c: { files: string[] }) => c.files;
     const mapped = BM.findCulprit({ base: 'base', chain, failing: ['T2.js'], filesRed: redFrom(2), filesOf });
     expect(mapped.id).toBe('T2');
@@ -333,5 +386,44 @@ describe('lib/batchMerge.js: the pure rules', () => {
     const full = BM.findCulprit({ base: 'base', chain, gateRed: redFrom(3) });
     expect(full.id).toBe('T3');
     expect(full.fullRuns).toBeLessThanOrEqual(3);
+  });
+
+  it('findCulprit blames no task on a flake (green on the tip) or on a run without a verdict', () => {
+    const chain = ['T1', 'T2', 'T3'].map((id, i) => ({ id, commit: `c${i + 1}` }));
+    // The failing files are green on the tip when run alone: the gate's red was a flake, not T1 or T3.
+    const flake = BM.findCulprit({ base: 'base', chain, failing: ['x'], filesRed: () => false });
+    expect(flake.id).toBeNull();
+    expect(flake.how).toMatch(/flake/);
+    expect(flake.runs).toBe(1);
+    // A file run without a verdict (cut off) on the tip, or during the search: no blame, notRun.
+    expect(BM.findCulprit({ base: 'base', chain, failing: ['x'], filesRed: () => null })).toMatchObject({ id: null, notRun: true });
+    const midNull = (s: string) => (s === 'base' ? false : s === 'c3' ? true : null);
+    expect(BM.findCulprit({ base: 'base', chain, failing: ['x'], filesRed: midNull })).toMatchObject({ id: null, notRun: true });
+    // A full gate run that did not complete (gates.mjs exit 3 or 4) is null, never red: no blame on T1.
+    expect(BM.findCulprit({ base: 'base', chain, gateRed: () => null })).toMatchObject({ id: null, notRun: true });
+    expect(BM.firstRed(0, 4, () => null)).toEqual({ k: null, runs: 1, notRun: true });
+  });
+
+  it('runBatch: a culprit search cut off by a gate without a verdict lands nothing and blames nobody', () => {
+    const calls: string[] = [];
+    const candidates = ['T1', 'T2', 'T3'].map((id, i) => ({ id, branch: `queue/${id}`, tip: `t${i + 1}` }));
+    // pack is real; a stub git gives every merge the same clean tree and a new commit id.
+    let n = 0;
+    const git = (args: string[]) => {
+      if (args[0] === 'merge-tree') return { code: 0, out: `${'a'.repeat(40)}\u0000`, err: '' };
+      if (args[0] === 'commit-tree') return { code: 0, out: `${String(++n).padStart(40, '0')}\n`, err: '' };
+      return { code: 0, out: '', err: '' };
+    };
+    // The batch gate is red with unknown files; the full-gate search's first run does not complete.
+    const gate = (sha: string) => {
+      calls.push(sha);
+      return calls.length === 1 ? { ok: false } : { ok: false, notRun: 'gates.mjs exit 3 (no verdict)' };
+    };
+    const r = BM.runBatch({ git, base: 'b'.repeat(40), candidates, gate });
+    expect(calls).toHaveLength(2);
+    expect(r.landed).toEqual([]);
+    expect(r.culprits).toEqual([]);
+    expect(r.stop).toMatch(/did not complete/);
+    expect(r.waiting.map((w: { reason: string }) => w.reason)).toContain('the culprit search did not complete');
   });
 });

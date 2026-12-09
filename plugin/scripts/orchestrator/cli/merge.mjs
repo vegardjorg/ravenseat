@@ -37,8 +37,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-import { a, BASE, CLI, CONFIG, die, edit, FOLDER, GIT_ROOT, HERE, L, branchFor, positional, read, require, val } from './context.mjs';
-import { logTime, scratchpadFor } from './tracks.mjs';
+import { a, BASE, CLI, CONFIG, die, edit, FOLDER, GIT_ROOT, HERE, L, TK, branchFor, positional, read, require, val } from './context.mjs';
+import { logTime, readTimeLog, reviewerFindingsLines, scratchpadFor } from './tracks.mjs';
 import { BASE_SETUP, guardBeforeMerge, recordVerdict } from './baseHealth.mjs';
 import { registerReviewItems, reviewReports } from './reviewItem.mjs';
 import { receiveIntake, receivePackage } from './merge/receive.mjs';
@@ -48,7 +48,7 @@ import { mergeChecks } from './merge/mergeChecks.mjs';
 import { mergeSteps } from './merge/mergeSteps.mjs';
 import { afterMerge, tidyAfterMerge } from './merge/afterMerge.mjs';
 import { GE_MODE, stopOnDrift } from './merge/evidence.mjs';
-import { gitPathOf, ML, takeMergeLock } from './merge/lock.mjs';
+import { containsCommit, gitPathOf, ML, takeMergeLock } from './merge/lock.mjs';
 import * as BLOCKS from './merge/blocks.mjs';
 
 const BM = require('./lib/batchMerge.js');
@@ -130,7 +130,9 @@ export function cmdDeliveries() {
 // base is never merged into a batch). Each task is set done in one queue edit with its own merge commit, so pushBatch,
 // push-check, undo and doctor see N ordinary merges. Red: the culprit is isolated (lib/batchMerge.js findCulprit), gets an
 // open gate-red block for its fix round, and the rest is gated again without it. --plan: the eligibility and the packing
-// only. The tests inject the gate and the file runs (QUEUE_MERGE_RUNNING, steps batch-gate and batch-files), as for merge.
+// only. After a green gate a merge state (merge-state---batch.json) is written before the fast-forward and updated per
+// step (ff, verdict, done, tidy); `merge --batch --resume` finishes a cut-off batch, and a new batch waits for it. Done is
+// the solo merge's: `set <id> done` plus afterMerge's record (doneBatchTask). The tests inject the gate and the file runs (QUEUE_MERGE_RUNNING, steps batch-gate and batch-files), as for merge.
 
 /** git in the main repo with an exit code, stdin and extra env (the packing needs all three). */
 function gitRun(args, { input = null, env = null } = {}) {
@@ -269,7 +271,15 @@ async function cmdMergeBatch() {
   if (max != null) setup.maxSize = max;
   const ids = positional(1, ['--max', '--scratchpad']);
   stopOnDrift(`${CLI} merge --batch`);
-  const lockCtl = plan ? null : takeMergeLock('batch', { resume: false });
+  // The lock and the state are keyed '--batch' (never a task id), so the lock's own hints read `merge --batch --resume`.
+  const resume = !plan && a.includes('--resume');
+  const lockCtl = plan ? null : takeMergeLock(BATCH_KEY, { resume });
+  if (resume) return resumeBatch(lockCtl);
+  if (!plan && ML.readState(FOLDER, BATCH_KEY))
+    die(
+      `A batch merge was cut off after its gate (${ML.stateFile(FOLDER, BATCH_KEY)}): run ${CLI} merge --batch --resume first, ` +
+        'which finishes it (the fast-forward, done and the cleanup). Nothing was done.',
+    );
   if (!plan) {
     const busy = ML.gitInProgress(gitPathOf);
     if (busy.length)
@@ -287,7 +297,7 @@ async function cmdMergeBatch() {
   for (const o of chosen) {
     const f = batchFacts(o, tasks, { register: !plan });
     const e = BM.eligibility(o, f);
-    if (e.ok) candidates.push({ id: o.id, branch: f.branch, tip: f.tip, files: f.files ?? [], head_start: o.head_start ?? null });
+    if (e.ok) candidates.push({ id: o.id, branch: f.branch, tip: f.tip, files: f.files ?? [], head_start: o.head_start ?? null, issue: o.issue ?? null });
     else solo.push({ id: o.id, reason: e.reason });
   }
   for (const s of solo) console.log(`SOLO ${s.id}: ${s.reason} (${CLI} merge ${s.id})`);
@@ -302,16 +312,32 @@ async function cmdMergeBatch() {
   }
   const mainHead = gitOut(['rev-parse', '--verify', `refs/heads/${BASE}`]);
   if (!mainHead) die(`${BASE} has no commit. Nothing was done.`);
+  const message = messageWriter();
   if (plan) {
-    const p = BM.pack({ git: gitRun, base: mainHead, into: BASE, candidates, maxSize: setup.maxSize, unionFiles: setup.unionFiles });
+    const p = BM.pack({ git: gitRun, base: mainHead, into: BASE, candidates, maxSize: setup.maxSize, unionFiles: setup.unionFiles, message });
     console.log(`BATCH ${p.chain.map((c) => c.id).join(' ') || '(none)'} on ${BASE} ${short(mainHead)}: one gate run for ${p.chain.length} merge(s).`);
     for (const c of p.chain) if (c.union.length) console.log(`UNION ${c.id}: ${c.union.join(', ')} (append-only, both sides kept)`);
     for (const w of p.waiting) console.log(`NEXT BATCH ${w.id}: ${w.reason}`);
     console.log(`Nothing was changed. Run it: ${CLI} merge --batch ${p.chain.map((c) => c.id).join(' ')}`);
     return;
   }
-  const result = await runBatchGated({ candidates, setup, mainHead, folder });
-  landBatch({ result, mainHead });
+  const result = await runBatchGated({ candidates, setup, mainHead, folder, message });
+  landBatch({ result, mainHead, lockCtl });
+}
+
+/**
+ * The merge message of each task, the one merge-track.mjs writes (lib/batchMerge.js messageFor): the subject and the
+ * issue's "Refs: #n" trailer, the origin repo read once. Fail open to the bare subject.
+ */
+function messageWriter() {
+  let origin = null;
+  try {
+    const IL = require('./lib/issueLink.js');
+    origin = IL.originRepo(require('./lib/repoVisibility.js').remoteUrlOf(GIT_ROOT, CONFIG.remote ?? 'origin'));
+  } catch {
+    origin = null; // no remote: no repo part, withRefs decides what it can write
+  }
+  return (c) => BM.messageFor(c, { into: BASE, originRepo: origin, config: CONFIG });
 }
 
 /**
@@ -319,7 +345,7 @@ async function cmdMergeBatch() {
  * own evidence on the tip (QUEUE_GATE_BASE = the base head), and the red files' own command for the search. The tests
  * inject both (QUEUE_MERGE_RUNNING: steps batch-gate and batch-files).
  */
-async function runBatchGated({ candidates, setup, mainHead, folder }) {
+async function runBatchGated({ candidates, setup, mainHead, folder, message }) {
   const injected = process.env.QUEUE_MERGE_RUNNING
     ? (await import(pathToFileURL(path.resolve(process.env.QUEUE_MERGE_RUNNING)).href)).default
     : null;
@@ -347,15 +373,26 @@ async function runBatchGated({ candidates, setup, mainHead, folder }) {
     if (code === 3 || code === 4) return { ok: false, notRun: `gates.mjs exit ${code} (no verdict)` };
     return { ok: false, ...BM.parseRed(out) };
   };
+  // Three-way (lib/batchMerge.js findCulprit): true red, false green, null no verdict (the run was cut off or could not
+  // start; an injected 3 or 4 is the same "no verdict" as gates.mjs).
   const filesRun = (sha, commands) => {
-    if (injected) return injected({ step: 'batch-files', cmd: commands.join(' ; '), args: [], tip: sha, base: mainHead }).code !== 0;
+    if (injected) {
+      const code = injected({ step: 'batch-files', cmd: commands.join(' ; '), args: [], tip: sha, base: mainHead }).code;
+      return code === 0 ? false : code === 3 || code === 4 || code == null ? null : true;
+    }
     const cwd = copy.at(sha);
     const { env } = require('./lib/gateEnv.js').gateEnv(process.env);
-    return commands.some((c) => spawnSync(c, { cwd, env, shell: true, stdio: 'inherit', windowsHide: true }).status !== 0);
+    let red = false;
+    for (const c of commands) {
+      const r = spawnSync(c, { cwd, env, shell: true, stdio: 'inherit', windowsHide: true });
+      if (r.error || r.status == null) return null;
+      if (r.status !== 0) red = true;
+    }
+    return red;
   };
   try {
     return BM.runBatch({
-      git: gitRun, base: mainHead, into: BASE, candidates, setup, gate, filesRun, filesOf: (c) => c.files, log: (l) => console.log(l),
+      git: gitRun, base: mainHead, into: BASE, candidates, setup, gate, filesRun, filesOf: (c) => c.files, log: (l) => console.log(l), message,
     });
   } finally {
     copy.remove();
@@ -363,9 +400,8 @@ async function runBatchGated({ candidates, setup, mainHead, folder }) {
 }
 
 /** After the gate: the culprits' blocks, then (green part only) the fast-forward, the base verdict, done, the cleanup. */
-function landBatch({ result, mainHead }) {
+function landBatch({ result, mainHead, lockCtl }) {
   console.log(`Gate runs: ${result.gateRuns} full, ${result.fileRuns} with only the red files.`);
-  const now = new Date().toISOString();
   // The culprits: an open gate-red block each, so the fix round is the next step (they stay in review, unmerged).
   if (result.culprits.length)
     edit((queue) => {
@@ -395,41 +431,189 @@ function landBatch({ result, mainHead }) {
     process.exitCode = 1;
     return;
   }
-  const checkedOut = gitOut(['rev-parse', '--abbrev-ref', 'HEAD']);
-  const ff = checkedOut === BASE
-    ? gitRun(['merge', '--ff-only', '-q', result.tip])
-    : gitRun(['update-ref', `refs/heads/${BASE}`, result.tip, mainHead]);
-  if (ff.code !== 0) {
-    console.log(`NOT MERGED: the fast-forward of ${BASE} to ${short(result.tip)} failed: ${(ff.err || ff.out).trim().split('\n')[0]}. ${BASE} is untouched.`);
+  // The merge state (lib/mergeLock.js, keyed BATCH_KEY) is written BEFORE the fast-forward: a crash anywhere after it
+  // leaves a record that `merge --batch --resume` finishes (finishBatch reads where the base is and runs what is left).
+  // The per-task facts the done record needs (the size and the files, measured before the merge) go in it too.
+  const state = {
+    task: BATCH_KEY,
+    kind: 'batch',
+    base: BASE,
+    base_before: mainHead,
+    tip: result.tip,
+    gate_runs: result.gateRuns,
+    plan: BATCH_STEPS,
+    steps_done: [],
+    done_ids: [],
+    landed: result.landed.map((c) => ({
+      id: c.id, branch: c.branch, tip: c.tip, commit: c.commit, head_start: c.head_start ?? null,
+      diff_lines: TK.diffLinesFromShortstat(gitOut(['diff', '--shortstat', `${c.head_start ?? mainHead}...${c.tip}`]) ?? ''),
+      name: gitOut(['diff', '--name-only', `${mainHead}...${c.tip}`]),
+    })),
+    started: new Date().toISOString(),
+    pid: process.pid,
+  };
+  if (!ML.writeState(FOLDER, state)) {
+    console.log(`NOT MERGED: the batch merge state could not be written in ${FOLDER}, so a cut-off merge could not be resumed. ${BASE} is untouched.`);
     process.exitCode = 1;
     return;
   }
-  const landedIds = result.landed.map((c) => c.id);
-  if (BASE_SETUP.enabled)
-    recordVerdict({ tip: result.tip, ok: true, causeId: landedIds[0], skipped: `the batch's full gate ran on this commit (${landedIds.join(', ')})` });
-  edit((queue) => {
-    for (const c of result.landed) {
-      const x = queue.tasks.find((y) => y.id === c.id);
-      if (!x) continue;
-      L.setStatus(x, 'done', now);
-      x.merge_commit = c.commit;
-      x.merge_batch = { tip: result.tip, base: mainHead, tasks: landedIds, at: now };
-      x.remarks = [...(x.remarks ?? []), `${now} merged with ravenseat merge --batch (${landedIds.length} task(s), one gate on ${short(result.tip)})`];
+  finishBatch(state, lockCtl);
+}
+
+/** The key of the batch merge's lock and state: never a task id (a task id cannot start with "--"). */
+const BATCH_KEY = '--batch';
+/** The steps after a green batch gate, in order (the merge state lists the ones that ran). */
+const BATCH_STEPS = ['ff', 'verdict', 'done', 'tidy'];
+
+/** `ravenseat merge --batch --resume`: finishes a batch that was cut off after its gate (the merge state BATCH_KEY). */
+function resumeBatch(lockCtl) {
+  const state = ML.readState(FOLDER, BATCH_KEY);
+  if (!state) {
+    console.log(`No cut-off batch merge to resume (no ${ML.stateFile(FOLDER, BATCH_KEY)}). Nothing was done.`);
+    lockCtl.release();
+    return;
+  }
+  state.resumed = (state.resumed ?? 0) + 1;
+  console.log(
+    `RESUME batch ${state.landed.map((c) => c.id).join(' ')} (tip ${short(state.tip)}): steps done: ${state.steps_done.join(', ') || 'none'}.`,
+  );
+  finishBatch(state, lockCtl);
+}
+
+/**
+ * The steps after a green batch gate, each recorded in the merge state as it ends so a cut-off run resumes where it
+ * stopped: ff (the fast-forward, only from the base the batch was packed on), verdict (the base gate's record), done (per
+ * task: `set <id> done` as the solo merge's done step runs it, then the done record afterMerge writes), tidy.
+ */
+function finishBatch(state, lockCtl) {
+  const save = () => ML.writeState(FOLDER, state);
+  const mark = (step) => {
+    if (!state.steps_done.includes(step)) state.steps_done.push(step);
+    state.current = null;
+    save();
+  };
+  lockCtl.onSignal = (sig) => {
+    state.interrupted = { step: state.current ?? null, by: sig, at: new Date().toISOString() };
+    save();
+    console.error(`\nINTERRUPTED (${sig}) in the batch merge. Continue with ${CLI} merge --batch --resume.`);
+  };
+  const ids = state.landed.map((c) => c.id);
+  const resumeLine = `RESUME: when the cause is fixed, ${CLI} merge --batch --resume runs the steps that are left.`;
+  if (!state.steps_done.includes('ff')) {
+    state.current = 'ff';
+    save();
+    const head = gitOut(['rev-parse', '--verify', `refs/heads/${BASE}`]);
+    if (head !== state.tip && !(head && containsCommit(state.tip, `refs/heads/${BASE}`))) {
+      if (head !== state.base_before) {
+        // The base moved away from where the batch was packed and the batch is not in it: nothing landed.
+        ML.clearState(FOLDER, BATCH_KEY);
+        console.log(
+          `NOT MERGED: ${BASE} is at ${short(head)}, not at ${short(state.base_before)} where the batch was packed. ` +
+            `${ids.join(', ')} stay in review: run ${CLI} merge --batch again, which packs on the new ${BASE}.`,
+        );
+        process.exitCode = 1;
+        return;
+      }
+      const ff = gitOut(['rev-parse', '--abbrev-ref', 'HEAD']) === BASE
+        ? gitRun(['merge', '--ff-only', '-q', state.tip])
+        : gitRun(['update-ref', `refs/heads/${BASE}`, state.tip, state.base_before]);
+      if (ff.code !== 0) {
+        ML.clearState(FOLDER, BATCH_KEY);
+        console.log(`NOT MERGED: the fast-forward of ${BASE} to ${short(state.tip)} failed: ${(ff.err || ff.out).trim().split('\n')[0]}. ${BASE} is untouched.`);
+        process.exitCode = 1;
+        return;
+      }
     }
+    mark('ff');
+  }
+  if (!state.steps_done.includes('verdict')) {
+    state.current = 'verdict';
+    save();
+    if (BASE_SETUP.enabled)
+      recordVerdict({ tip: state.tip, ok: true, causeId: ids[0], skipped: `the batch's full gate ran on this commit (${ids.join(', ')})` });
+    mark('verdict');
+  }
+  if (!state.steps_done.includes('done')) {
+    state.current = 'done';
+    save();
+    for (const c of state.landed) {
+      if (state.done_ids.includes(c.id)) continue;
+      const err = doneBatchTask(c, state);
+      if (err) {
+        console.log(`STOP in the step done for ${c.id}: ${err}. ${BASE} holds the batch at ${short(state.tip)}.`);
+        console.log(resumeLine);
+        process.exitCode = 1;
+        return;
+      }
+      state.done_ids.push(c.id);
+      save();
+      console.log(`MERGED ${c.id}: ${short(c.commit)} ${BM.subjectFor(c.branch, BASE)}`);
+    }
+    mark('done');
+  }
+  if (!state.steps_done.includes('tidy')) {
+    state.current = 'tidy';
+    save();
+    for (const c of state.landed) {
+      try {
+        tidyAfterMerge(c.branch, { resume: true, start: c.head_start });
+      } catch (e) {
+        console.log(`Tidy ${c.id}: the cleanup failed, the merge stands: ${e?.message ?? e}`);
+      }
+    }
+    mark('tidy');
+  }
+  lockCtl.onSignal = null;
+  ML.clearState(FOLDER, BATCH_KEY);
+  console.log(
+    `BATCH DONE: ${ids.length} task(s) on ${BASE} at ${short(state.tip)} with ${state.gate_runs ?? '?'} full gate run(s). Next: ${CLI} fill.`,
+  );
+}
+
+/**
+ * One landed task set done, as the solo merge does it: the done step's own command (`set <id> done --remark ...
+ * --findings ...`, which measures the cost, logs the done time and runs set done's own rules), then the record
+ * afterMerge writes (verification, t_merge, merge_commit, diff_lines, changed_files, t_review, the block closed) and
+ * merge_batch. A task already done is not set again. Returns an error text, or null.
+ */
+function doneBatchTask(c, state) {
+  const o = read().tasks.find((x) => x.id === c.id);
+  if (!o) return 'the task is no longer in the queue';
+  if (o.status !== 'done') {
+    const remark = `merged with ravenseat merge --batch (${state.landed.length} task(s), one gate on ${short(state.tip)})`;
+    const r = spawnSync(
+      process.execPath,
+      [path.join(HERE, 'queue.mjs'), 'set', c.id, 'done', '--remark', remark, ...reviewerFindingsLines(o).flatMap((l) => ['--findings', l])],
+      { encoding: 'utf8', env: process.env, windowsHide: true },
+    );
+    const out = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim();
+    if (out) console.log(out);
+    if (r.status !== 0) return `set ${c.id} done exited ${r.status ?? r.error?.message ?? '?'}`;
+  }
+  const CONTROLS = require('./lib/controls.js');
+  const verified = CONTROLS.verification({
+    quickGates: CONTROLS.commandsOf(CONFIG.gates?.quick).length > 0,
+    doneCommand: !!o.done_when,
+    reviewed: reviewerFindingsLines(o).length > 0,
+  });
+  const at = new Date().toISOString();
+  edit((queue) => {
+    const ox = queue.tasks.find((x) => x.id === c.id);
+    if (!ox) return null;
+    ox.verification = { ...verified, sha: c.commit };
+    ox.t_merge ??= at;
+    ox.merge_commit = c.commit;
+    ox.merge_batch = { tip: state.tip, base: state.base_before, tasks: state.landed.map((x) => x.id), at: ox.t_merge };
+    if (c.diff_lines != null) ox.diff_lines = c.diff_lines;
+    if (c.name != null) ox.changed_files = require('./lib/ownershipHints.js').changedFilesOf(c.name.split(/\r?\n/));
+    const tReview = TK.firstReviewStart(readTimeLog({ from: ox.t_receive ?? null }), c.id, {
+      types: L.REVIEWER_TYPES,
+      from: ox.t_receive ?? null,
+    });
+    if (tReview && !ox.t_review) ox.t_review = tReview;
+    L.closeBlock(ox);
+    delete ox.merge_conflict;
     return null;
   });
-  for (const c of result.landed) {
-    logTime(c.id, 'done', `merged with ravenseat merge --batch (${landedIds.length} task(s), gate on ${short(result.tip)})`);
-    console.log(`MERGED ${c.id}: ${short(c.commit)} ${BM.subjectFor(c.branch, BASE)}`);
-  }
-  for (const c of result.landed) {
-    try {
-      tidyAfterMerge(c.branch, { resume: true, start: c.head_start });
-    } catch (e) {
-      console.log(`Tidy ${c.id}: the cleanup failed, the merge stands: ${e?.message ?? e}`);
-    }
-  }
-  console.log(
-    `BATCH DONE: ${landedIds.length} task(s) on ${BASE} at ${short(result.tip)} with ${result.gateRuns} full gate run(s). Next: ${CLI} fill.`,
-  );
+  return null;
 }
