@@ -56,6 +56,7 @@ const CL = require('./lib/clients/index.js');
 const TF = require('./lib/taskFields.js');
 // The attempt: start, fill and resume reserve one under the lock, and its id goes into the descriptor.
 const AT = require('./lib/logic/attempt.js');
+const RSM = require('./lib/logic/resume.js');
 // The quick gate commands a fix round reruns (lib/controls.js commandsOf).
 const CONTROLS = require('./lib/controls.js');
 // The checks before a task starts (PS-1..3): the estimate of a D/D+ without a size is marked as a guess.
@@ -1353,30 +1354,31 @@ export function cmdResume() {
     effort: resumeRoute.effort,
     explicitEffort: resumeRoute.explicitEffort,
   });
-  const { unlaunched } = launchDescriptors([d], { scratch, reason: `resume:${reason}`, rollbackOnFail: false });
-  if (unlaunched.length) console.log(CL.worker(d.client).resumeLine(d));
   // If the branch is still checked out in a worktree, prepare-track --continue refuses: the old agent must be done.
+  // Freed before the launch, so a client with a runner never starts the new agent's prepare-track on a held branch.
   if (holder) {
     const where = holderPath;
-    // Only the continuation of a PARTIAL delivery: that agent has stopped and said so, and with a clean worktree nothing
-    // can be lost (the branch keeps the commits and no file moves). Not a fix round: it may be fixed right there, and a
-    // commit on a detached HEAD would miss the branch. Never the main checkout (the first in the list).
-    // IN-16: an agent the queue showed is gone has stopped too, whatever the reason.
-    const freed =
-      (dead || (reason === 'context' && o.delivered_partial)) && holder !== worktrees[0] && git(['-C', where, 'status', '--porcelain']) === '' &&
-      git(['-C', where, 'switch', '--detach']) != null;
+    // lib/logic/resume.js freeHolderDecision (WT-FREE-B): only with positive evidence the old agent is done (gone, a
+    // PARTIAL continuation, or receive read its DONE/PARTIAL report for a new-agent fix round; a fix round fixed in place
+    // is the continue mode above and never gets here), no running attempt, no continued agent since that report, a
+    // clean worktree (untracked files included), and never the main checkout (the first in the list). Only
+    // `git switch --detach`: no file moves and the branch keeps every commit. `o` is the task as read before this round.
+    const status = holder === worktrees[0] ? null : git(['-C', where, 'status', '--porcelain']);
+    const decision = RSM.freeHolderDecision({ dead, running, reason, task: o, holderIsMain: holder === worktrees[0], clean: status === '' });
+    const freed = decision.free && git(['-C', where, 'switch', '--detach']) != null;
     console.log(
       freed
-        ? `${branch} was checked out in ${where}, where the old agent is done: freed for the new agent (git switch --detach).`
+        ? `${branch} was checked out in ${where}, where the old agent is done (${decision.why}): freed for the new agent (git switch --detach).`
         : `NOTE: ${branch} is checked out in ${where}. If the old agent is done: git -C "${where}" switch --detach ` +
             'before the new agent starts (otherwise prepare-track --continue refuses).',
     );
+    // Why it was left (the NOTE line above keeps its exact form: receive and the red team tests read it).
+    if (!freed) console.log(`Not freed: ${decision.free ? 'git switch --detach failed' : decision.why}.`);
     // An agent that died (killed, a crash, a closed laptop) can leave work it never committed. The new agent starts from the
     // branch in a worktree of its own and never sees that work, so say so here, where the orchestrator decides (RT-24). git
     // never removes a worktree with changes in it, so leaving them loses nothing. Never about the main checkout: changes
     // there are the user's, not an agent's.
-    const dirty =
-      freed || holder === worktrees[0] ? 0 : (git(['-C', where, 'status', '--porcelain']) ?? '').split(/\r?\n/).filter(Boolean).length;
+    const dirty = freed || holder === worktrees[0] ? 0 : (status ?? '').split(/\r?\n/).filter(Boolean).length;
     if (dirty)
       console.log(
         `WARNING: ${where} has ${dirty} uncommitted change(s) the old agent left; the new agent will not see them. ` +
@@ -1384,4 +1386,6 @@ export function cmdResume() {
           'before the switch --detach. Left as they are, they stay in that worktree (it is never removed with changes in it).',
       );
   }
+  const { unlaunched } = launchDescriptors([d], { scratch, reason: `resume:${reason}`, rollbackOnFail: false });
+  if (unlaunched.length) console.log(CL.worker(d.client).resumeLine(d));
 }

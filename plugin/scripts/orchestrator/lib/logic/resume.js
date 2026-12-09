@@ -1,7 +1,7 @@
 // =============================================================
 // logic/resume.js: adoption: a new orchestrator session adopts tracks that are running.
 //
-// deliverySignal, trackFolderRound, findTrackReport, deliveryBase, assessDelivery, assessActive, deliveryLines,
+// deliverySignal, trackFolderRound, findTrackReport, deliveryBase, assessDelivery, assessActive, deliveryLines, freeHolderDecision,
 // fixWorkLines, resumeBlock and resumePromptAdjust.
 //
 // Part of the queueLogic.js split: lib/queueLogic.js re-exports every name, so callers keep requiring queueLogic.js.
@@ -403,8 +403,45 @@ function resumePromptAdjust(text, { trackId, branch, base = baseBranch() }) {
   return { text: t, swapped };
 }
 
+/**
+ * May `resume` detach the worktree that still holds the branch, so the new agent's prepare-track --continue is not refused
+ * (WT-FREE-B, stall S10)? Only `git switch --detach` follows a yes: no file moves and the branch keeps every commit.
+ * Yes only when ALL hold:
+ *   - not the main checkout (changes there are the user's);
+ *   - the worktree is clean, untracked files included (`git status --porcelain` printed nothing);
+ *   - no attempt runs that the queue has not shown gone;
+ *   - positive evidence that the old agent is done: it is gone (IN-16, `dead`), or a continuation after a PARTIAL delivery,
+ *     or a fix round after receive read its DONE or PARTIAL report (status review with a result);
+ *   - and, unless gone, no agent continued with SendMessage after the report receive last read (it may still be working).
+ * No running attempt alone is not evidence: an agent without hook rows has none either.
+ * @param {{ dead?: object|null, running?: object|null, reason: string, task: object|null, holderIsMain: boolean, clean: boolean }} input
+ * @returns {{ free: boolean, why: string }} why: the reason, printed with the freed line or the NOTE.
+ */
+function freeHolderDecision({ dead = null, running = null, reason, task, holderIsMain, clean }) {
+  if (holderIsMain) return { free: false, why: 'the main checkout is never detached' };
+  if (!clean) return { free: false, why: 'the worktree has uncommitted or untracked files' };
+  if (running && !dead) return { free: false, why: 'an attempt is still running' };
+  if (dead) return { free: true, why: 'the queue showed its agent is gone' };
+  const o = task ?? {};
+  let why = null;
+  if (reason === 'context' && o.delivered_partial) why = 'receive read its PARTIAL report';
+  else if (reason === 'fix' && o.status === 'review' && ['DONE', 'PARTIAL'].includes(o.result?.status))
+    why = `receive read its ${o.result.status} report`;
+  if (!why) return { free: false, why: 'no report says the old agent is done' };
+  // A continued agent (fix round mode continue) works on in that worktree until it delivers again and receive reads it.
+  const last = Array.isArray(o.resumed) ? o.resumed.at(-1) : null;
+  if (last?.mode === 'continue') {
+    const continued = Date.parse(last.time ?? '');
+    const received = Number(o.report_received);
+    if (!Number.isFinite(received) || !Number.isFinite(continued) || continued >= received)
+      return { free: false, why: 'the agent was continued after the last report receive read' };
+  }
+  return { free: true, why };
+}
+
 module.exports = {
   RESUME_REASONS,
+  freeHolderDecision,
   deliverySignal,
   trackFolderRound,
   findTrackReport,

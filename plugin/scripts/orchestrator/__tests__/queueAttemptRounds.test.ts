@@ -497,12 +497,48 @@ describe('test round 4, P1', () => {
     expect(r.out).toContain('NOTE: queue/A is checked out');
     expect(onBranch(p, wt)).toBe('queue/A');
   });
-  it('a fix round leaves the worktree on the branch: it may be fixed right there', () => {
+  // WT-FREE-B (S10): a fix round with a new agent was refused at prepare-track --continue, because the finished agent's
+  // worktree still held the branch. The "fixed right there" case is the continue mode now, which never gets here.
+  it("a new-agent fix round frees the branch when receive read the old agent's report and its worktree is clean", () => {
     const { p, wt } = inWorktree();
+    const tip = p.g(['rev-parse', 'queue/A']);
     p.report('A', RESULT('A'));
     p.run(['receive', 'A']);
     const r = p.run(['resume', 'A', '--reason', 'fix']);
     expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('freed for the new agent');
+    expect(r.out).toContain('receive read its DONE report');
+    expect(r.out).not.toContain('NOTE: queue/A is checked out');
+    expect(onBranch(p, wt)).toBe('');
+    expect(p.g(['rev-parse', 'queue/A'])).toBe(tip);
+  });
+  it('a new-agent fix round leaves a worktree with an untracked file alone', () => {
+    const { p, wt } = inWorktree();
+    p.report('A', RESULT('A'));
+    p.run(['receive', 'A']);
+    fs.writeFileSync(path.join(wt, 'stray.txt'), 'stray\n');
+    const r = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('NOTE: queue/A is checked out');
+    expect(onBranch(p, wt)).toBe('queue/A');
+    expect(fs.existsSync(path.join(wt, 'stray.txt'))).toBe(true);
+  });
+  it('a new-agent fix round never frees the branch while a continued agent has not delivered again', () => {
+    const { p, wt } = inWorktree();
+    p.report('A', RESULT('A'));
+    p.run(['receive', 'A']);
+    p.patch('A', (o) => {
+      const later = new Date(Number(o.report_received ?? Date.now()) + 60_000).toISOString();
+      o.resumed = [{ round: 1, reason: 'fix', mode: 'continue', time: later }];
+    });
+    const r = p.run(['resume', 'A', '--reason', 'fix', '--new-agent']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('NOTE: queue/A is checked out');
+    expect(onBranch(p, wt)).toBe('queue/A');
+  });
+  it('a fix round with no received report leaves the worktree on the branch', () => {
+    const { p, wt } = inWorktree();
+    const r = p.run(['resume', 'A', '--reason', 'fix']);
     expect(r.out).toContain('NOTE: queue/A is checked out');
     expect(onBranch(p, wt)).toBe('queue/A');
   });
@@ -513,6 +549,16 @@ describe('test round 4, P1', () => {
     p.run(['receive', 'A']);
     p.g(['checkout', '-q', 'queue/A']);
     const r = p.run(['resume', 'A', '--reason', 'context']);
+    expect(r.out).toContain('NOTE: queue/A is checked out');
+    expect(onBranch(p, p.repo)).toBe('queue/A');
+  });
+  it('a new-agent fix round never detaches the main checkout', () => {
+    const p = project([task('A', { status: 'running', branch: 'queue/A', started: new Date().toISOString() })]);
+    p.branch('A');
+    p.report('A', RESULT('A'));
+    p.run(['receive', 'A']);
+    p.g(['checkout', '-q', 'queue/A']);
+    const r = p.run(['resume', 'A', '--reason', 'fix']);
     expect(r.out).toContain('NOTE: queue/A is checked out');
     expect(onBranch(p, p.repo)).toBe('queue/A');
   });
