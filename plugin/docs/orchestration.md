@@ -581,6 +581,10 @@ When the queue itself is broken (a guard, gate or merge step that the fix must c
   the age rule; read only without `--execute`), never with hand commands (`rmdir`, `git worktree remove --force`).
   A whole `ravenseat merge` (also `--resume`) removes the worktree and deletes the
   merged queue branch with `git branch -d`; `ravenseat doctor` names merged `worktree-agent-*` branches with no worktree left.
+- Two worktree traps (WTD-1; prevents a green gate that tested the wrong build or skipped quietly; docs only, no check):
+  parallel worktrees that share one build output folder outside the worktree can test another track's build, so keep
+  build output inside the worktree; and git-ignored fixtures are missing in a fresh worktree, so a test that skips on a
+  missing fixture passes quietly: make it fail, or say how the fixture is made.
 
 ### Rule inventory: what enforces each track rule
 
