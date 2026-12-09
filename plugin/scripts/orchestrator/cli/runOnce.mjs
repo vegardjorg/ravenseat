@@ -30,20 +30,32 @@ function runStep(args, timeoutMs) {
   });
 }
 
+/**
+ * The STOP text when `run --once --auto-merge` is refused, or null when the tick may merge (AM-1). Refused only while
+ * tracks.launch starts tracks and tracks.autoMerge is not exactly true (off is the default).
+ */
+export function autoMergeRefusal(config, autoMerge) {
+  if (!autoMerge || config?.tracks?.autoMerge === true) return null;
+  if (!require('./lib/trackLauncher.js').isEnabled(config, 'track')) return null;
+  return (
+    `STOP: ${CLI} run --once --auto-merge is refused while tracks.launch is on: launched tracks run without the agent ` +
+    `guards. Run ${CLI} run --once without --auto-merge, and ${CLI} merge <id> by hand after a look. To let a tick ` +
+    `merge launched tracks anyway: ${CLI} settings set tracks.autoMerge on --i-understand --by owner.`
+  );
+}
+
 export function cmdRunOnce() {
   if (!a.includes('--once')) {
     die(`Use: ${CLI} run --once [--auto-merge] [--dry-run] [--no-launch] [--scratchpad <dir>] [--json]`, 1);
   }
   const autoMerge = a.includes('--auto-merge');
   // Tracks started through tracks.launch run outside Claude Code's agent guards (agentGuard.js knows an agent by its
-  // agent_type), so nothing stops such a track from editing the main tree's control files. Until launched tracks carry
-  // an identity the CLI checks, an unattended tick never merges while tracks.launch is on: merge by hand after a look.
-  if (autoMerge && require('./lib/trackLauncher.js').isEnabled(CONFIG, 'track'))
-    die(
-      `STOP: ${CLI} run --once --auto-merge is refused while tracks.launch is on: launched tracks run without the agent ` +
-        `guards. Run ${CLI} run --once without --auto-merge, and ${CLI} merge <id> by hand after a look.`,
-      1,
-    );
+  // agent_type), so nothing stops such a track from editing the main tree's control files. By default an unattended tick
+  // never merges while tracks.launch is on: merge by hand after a look. AM-1 (owner decision 08.12): tracks.autoMerge is
+  // the user's plain on/off for that refusal, a weakened guard set with --i-understand --by owner; on, launched tracks
+  // are auto-merged exactly like in-chat tracks, with no class limit and no extra condition.
+  const refusal = autoMergeRefusal(CONFIG, autoMerge);
+  if (refusal) die(refusal, 1);
   const dryRun = a.includes('--dry-run');
   const noLaunch = a.includes('--no-launch');
   const asJson = a.includes('--json');

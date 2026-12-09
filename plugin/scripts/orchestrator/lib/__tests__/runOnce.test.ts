@@ -1,5 +1,6 @@
 // =============================================================
-// runOnce.test.ts: stateless ravenseat run --once supervisor rules, exit codes and lock (HL-0 & SEAM-5).
+// runOnce.test.ts: stateless ravenseat run --once supervisor rules, exit codes and lock (HL-0 & SEAM-5), and the
+// tracks.autoMerge on/off for --auto-merge with tracks.launch (AM-1).
 // =============================================================
 import fs from 'node:fs';
 import os from 'node:os';
@@ -71,5 +72,39 @@ describe('lib/supervisor.js (ravenseat run --once, SEAM-5)', () => {
     const takeover = SUP.acquireTickLock(dir, { pid: process.pid + 2, isAlive: () => false });
     expect(takeover.ok).toBe(true);
     takeover.release();
+  });
+});
+
+describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12)', () => {
+  const launch = { launch: ['node', 'launch.mjs'], launchRoles: ['track'] };
+  const load = () => import('../../cli/runOnce.mjs');
+
+  it('off (default): refused while tracks.launch is on, as before, and the STOP text names the setting', async () => {
+    const { autoMergeRefusal } = await load();
+    for (const tracks of [launch, { ...launch, autoMerge: false }, { ...launch, autoMerge: 'on' }]) {
+      const stop = autoMergeRefusal({ tracks }, true);
+      expect(stop, JSON.stringify(tracks)).toMatch(/^STOP: .* run --once --auto-merge is refused while tracks\.launch is on/);
+      expect(stop).toMatch(/settings set tracks\.autoMerge on --i-understand --by owner/);
+    }
+  });
+
+  it('nothing to refuse without --auto-merge or without a launcher', async () => {
+    const { autoMergeRefusal } = await load();
+    expect(autoMergeRefusal({ tracks: launch }, false)).toBeNull();
+    expect(autoMergeRefusal({ tracks: { launch: null } }, true)).toBeNull();
+    expect(autoMergeRefusal({ tracks: { ...launch, launchRoles: ['reviewer'] } }, true)).toBeNull();
+  });
+
+  it('on: not refused, and the tick merges a launched task like an in-chat one, with no class limit', async () => {
+    const { autoMergeRefusal } = await load();
+    expect(autoMergeRefusal({ tracks: { ...launch, autoMerge: true } }, true)).toBeNull();
+    const queue = {
+      resolved: [],
+      tasks: [
+        { id: 'LAUNCHED-DPLUS', status: 'review', class: 'D+', attempts: [{ id: 'a1', launched: { mode: 'local' } }] },
+        { id: 'IN-CHAT-K', status: 'review', class: 'K' },
+      ],
+    };
+    expect(SUP.findReadyToMerge(queue)).toEqual(['LAUNCHED-DPLUS', 'IN-CHAT-K']);
   });
 });
