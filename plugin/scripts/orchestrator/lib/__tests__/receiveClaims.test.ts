@@ -104,6 +104,10 @@ describe('fixRoundWarnings (LN-2)', () => {
     expect(w.join('\n')).toMatch(/\.claude\/settings\.json/);
     expect(w.join('\n')).toMatch(/gates/);
   });
+  it('RCV-1: a gate that only timed out or was deferred proved nothing either: the gate line names the state', () => {
+    expect(RC.fixRoundWarnings({ ...ok, gates: 'timeout' })).toEqual([expect.stringMatching(/not green at receive \(timeout\)/)]);
+    expect(RC.fixRoundWarnings({ ...ok, gates: 'deferred' })).toEqual([expect.stringMatching(/not green at receive \(deferred\)/)]);
+  });
   it('with no clean delta only the gate part runs, and one NOTE says why', () => {
     const big = { ...ok, gates: 'red', lines: 900, changes: [{ status: 'M', paths: ['lib/b.js'] }], noDelta: 'the base was merged' };
     const w = RC.fixRoundWarnings(big);

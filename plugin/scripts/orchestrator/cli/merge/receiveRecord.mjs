@@ -4,7 +4,8 @@
 // missing report, QA evidence, a known bug's gate, the reviewers to start and the merge command).
 //
 // Why a module: the receive flow in steps (SPLIT-1, see cli/merge.mjs). Moved as it was: same output, exit codes and
-// files; this is the end of cmdReceive, cut at its seam.
+// files; this is the end of cmdReceive, cut at its seam. RCV-1: a gate in state timeout or deferred gets the one
+// BATCH GATE DECIDES line (tested in __tests__/redteam/fixPlateau-cli.test.ts).
 //
 // Used by: cli/merge.mjs (cmdReceive).
 // Tested in: __tests__/wiringFlow.test.ts, lib/__tests__/queueQuestionRegistered.test.ts, __tests__/queueAttempt.test.ts,
@@ -204,6 +205,15 @@ export function receiveRecord({
     }
   }
   focusCleanOut();
+  // RCV-1: a gate that stopped only at its time budget, or a wide one deferred, is neither green nor red at receive. The
+  // review goes on; the gate is run once at the merge (merge --batch for the batch, or merge itself on a tip without
+  // ravenseat's own evidence), and that run decides.
+  if (gateCheck.status === 'timeout' || gateCheck.status === 'deferred')
+    console.log(
+      `BATCH GATE DECIDES: ${id}'s quick gate ${gateCheck.status === 'timeout' ? 'stopped at its time budget with no failing test' : 'was deferred (wide)'} ` +
+        `at receive, so it is neither green nor red here. The batch gate decides: ${CLI} merge runs the quick gates once on the ` +
+        'tip (merge --batch once for the whole batch), and that run is the verdict.',
+    );
   // The reviewers (D+: two, plus the helpers that hit) are started in the SAME turn.
   for (const x of reviewerList.filter((y) => !y.fixed))
     console.log(

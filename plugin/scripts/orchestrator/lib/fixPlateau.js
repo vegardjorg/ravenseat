@@ -8,7 +8,8 @@
 //
 // Pure functions only. cli/run.mjs (cmdResume) reads the tip with git, builds the signature from the same done check
 // and gate check it writes into the fix file, and stores both on the new `resumed` entry, so the next round can
-// compare. Old entries without the fields never give a plateau.
+// compare. Old entries without the fields never give a plateau, and a round whose agent never ran is skipped (RCV-1,
+// roundRan): it is no sign that the track is stuck.
 // =============================================================
 'use strict';
 
@@ -58,14 +59,31 @@ function plateauQuestionId(id, n) {
 }
 
 /**
- * Is the task on a plateau? Compares the round about to start with the LAST fix round that has the fields.
- * @param o the task (o.resumed holds the earlier rounds)
- * @param now { tip, signature } for the round about to start
+ * Did the agent of a round run? RCV-1 (plans/reports/stops-2026-12-09.md, R2): on 09.12 receive wrote a fix round on a
+ * gate that had only timed out; no agent ever ran it, so the tip did not move, and the plateau read that as "committed
+ * nothing" and asked the owner. A round counts only when an attempt of that round (logic/attempt.js: `round`, `started`,
+ * `ended`) has both a start and an end. A round with attempts but none that started and ended never ran (a reservation
+ * that expired, was superseded, or was closed by receive without a start). A round with no attempt of its own cannot be
+ * told (a continued agent, a client without attempts, a task from before attempts) and counts as before.
+ */
+function roundRan(round, attempts) {
+  const own = (Array.isArray(attempts) ? attempts : []).filter((x) => x && x.round === round);
+  if (!own.length) return true;
+  return own.some((x) => x.started && x.ended);
+}
+
+/**
+ * Is the task on a plateau? Compares the round about to start with the LAST fix round that has the fields and whose
+ * agent ran (roundRan).
+ * @param o the task (o.resumed holds the earlier rounds, o.attempts the attempts)
+ * @param now { tip, signature } for the round about to start; `attempts` replaces o.attempts (the caller's list after
+ *   the time log rows, logic/attempt.js deriveRunning, so a stop row not yet in queue.json counts)
  * @returns {{ kind: 'tip'|'failure', previous: number, questionId: string } | null}
  */
-function plateauOf(o, { tip = null, signature = null } = {}) {
+function plateauOf(o, { tip = null, signature = null, attempts = undefined } = {}) {
   const fixes = (o?.resumed ?? []).filter((r) => r?.reason === 'fix');
-  const prev = [...fixes].reverse().find((r) => r.tip || r.signature);
+  const known = attempts ?? o?.attempts;
+  const prev = [...fixes].reverse().find((r) => (r.tip || r.signature) && roundRan(r.round, known));
   if (!prev) return null;
   const questionId = plateauQuestionId(o.id, fixes.length);
   if (tip && prev.tip && tip === prev.tip) return { kind: 'tip', previous: prev.round, questionId };
@@ -104,4 +122,4 @@ function plateauOn(cfg = {}) {
   return cfg?.fixPlateau !== false;
 }
 
-module.exports = { normalizeLine, failureSignature, plateauQuestionId, plateauOf, plateauQuestion, plateauOn };
+module.exports = { normalizeLine, failureSignature, plateauQuestionId, roundRan, plateauOf, plateauQuestion, plateauOn };
