@@ -4,8 +4,9 @@
 // Why: the write and read guards judge paths, and Antigravity's tools name them under several argument keys (Path,
 // TargetFile, AbsolutePath ...). A relative path is resolved against the hook's cwd; a path outside the worktree is
 // kept as it is (never stripped or hidden), so the policy sees it and can deny it. A write tool with no path, or a
-// path that is not a non-empty string, throws: the caller fails closed.
-// Pure (node:path only). From the prototype's tool-paths.js (2026-12-07), unchanged in behaviour.
+// path that is not a non-empty string, throws: the caller fails closed. So does a path Windows would read as another
+// file (surrounding whitespace, a name ending in a dot or space, a `:stream` suffix; see oddPath).
+// Pure (node:path only). From the prototype's tool-paths.js (2026-12-07), with oddPath added in fix round 1.
 // Tested in lib/__tests__/antigravityAdapter.test.ts.
 // =============================================================
 'use strict';
@@ -28,10 +29,26 @@ const PATH_KEYS = Object.freeze([
   'path',
 ]);
 
+/**
+ * Why a path is refused, or null. Fix round 1 (security M2): Windows drops a trailing dot or space from a name and
+ * reads `name:stream` as an alternate data stream, so the guard would judge another file than the client writes
+ * (`CLAUDE.md ` is CLAUDE.md, `queue.json:x` writes into queue.json). Such paths are refused on every platform, fail
+ * closed; a drive letter (`C:`) at the start is the only colon allowed.
+ */
+function oddPath(rawPath) {
+  if (rawPath !== rawPath.trim()) return 'leading or trailing whitespace';
+  if (rawPath.replace(/^[A-Za-z]:(?=[\\/]|$)/, '').includes(':')) return 'a colon (alternate data stream)';
+  const parts = rawPath.split(/[\\/]+/).filter((s) => s && s !== '.' && s !== '..');
+  if (parts.some((s) => /[. ]$/.test(s))) return 'a name ending in a dot or a space';
+  return null;
+}
+
 function resolveOne(rawPath, cwd) {
-  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
-    throw new Error('Tool path must be a non-empty string without NUL bytes');
+  if (typeof rawPath !== 'string' || !rawPath.trim() || /[\0\r\n]/.test(rawPath)) {
+    throw new Error('Tool path must be a non-empty string without NUL bytes or line breaks');
   }
+  const odd = oddPath(rawPath);
+  if (odd) throw new Error(`Tool path refused: ${odd}`);
   return path.isAbsolute(rawPath) ? path.normalize(rawPath) : path.resolve(cwd, rawPath);
 }
 

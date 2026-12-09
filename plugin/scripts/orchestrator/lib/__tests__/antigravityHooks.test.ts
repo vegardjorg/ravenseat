@@ -7,11 +7,13 @@
 // every role but the orchestrator; manage_task send_input goes through the shell rule; the real lib/writeGuard.js
 // denies gate-evidence forgery through write_file. The bridge's stdin read is bounded in size and time (the waitBounds
 // guard) and never prints the payload or the error text. Ported from the prototype's test/policy.test.cjs and the
-// bridge part of test/connection.test.cjs. Offline: no process, no network, no file written.
+// bridge part of test/connection.test.cjs. Offline: no network, no file written by the tests; the bridge's main() runs
+// as a node child process (runNode: time limit, clean env) with the policy fixtures in lib/clients/antigravity/fixtures/.
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import path from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
+import { runNode } from '../../__tests__/helpers/runNode';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const hooks = require('../clients/antigravity/hooks.js');
@@ -49,6 +51,12 @@ describe('antigravity hook codec', () => {
     expect(() => hooks.read({ ...envelope, toolCall: null })).toThrow(/toolCall/);
     expect(() => hooks.read({ ...envelope, conversationId: '' })).toThrow(/conversationId/);
     expect(hooks.status()).toBeNull();
+  });
+
+  it('any BypassSandbox value but missing, null or false counts as a bypass (fix round 1, security M4)', () => {
+    const bypass = (v: unknown) => hooks.read(preTool('conv-1', 'run_command', { CommandLine: 'ls', BypassSandbox: v })).tool.bypassSandbox;
+    for (const v of [true, 'true', 1, 'false', {}]) expect(bypass(v)).toBe(true);
+    for (const v of [undefined, null, false]) expect(bypass(v)).toBe(false);
   });
 
   it('evaluate refuses a conversationId that is not the trusted one, and an unknown role', async () => {
@@ -211,8 +219,9 @@ describe('antigravity bridge', () => {
       },
     };
     expect(await bridge.run({ input: Readable.from([JSON.stringify(envelope)]), output: out2, error: err2, policyModule: failing })).toBe(2);
-    expect(out2.text).toBe('');
-    expect(err2.text).not.toContain('fake-TOP_SECRET_TOKEN_12345');
+    // A failed PreToolUse also answers deny on stdout (fix round 1, security M1), with no error text in it.
+    expect(JSON.parse(out2.text).decision).toBe('deny');
+    expect(out2.text + err2.text).not.toContain('fake-TOP_SECRET_TOKEN_12345');
   });
 
   it('stdin that never ends times out to exit 2, and the stream is destroyed', async () => {
@@ -249,6 +258,16 @@ describe('antigravity bridge', () => {
     const code = await bridge.run({ input: Readable.from([JSON.stringify(envelope)]), output: out, error: err, policyModule: hang, limits: { totalMs: 50 } });
     expect(code).toBe(2);
     expect(err.text).toMatch(/failed to evaluate/);
+    expect(JSON.parse(out.text).decision).toBe('deny');
+  });
+
+  it('a policy may tighten the limits, never widen them', () => {
+    expect(bridge.limitsFor({}, { limits: { totalMs: 300 } })).toMatchObject({ totalMs: 300, hardMs: 1300 });
+    expect(bridge.limitsFor({}, { limits: { totalMs: 60_000, stdinMs: -1 } })).toMatchObject({
+      totalMs: bridge.TOTAL_TIMEOUT_MS,
+      stdinMs: bridge.STDIN_TIMEOUT_MS,
+      hardMs: bridge.HARD_EXIT_MS,
+    });
   });
 
   it('the limits stay under the 10 s hook timeout the setup plan proposes', () => {
@@ -256,5 +275,42 @@ describe('antigravity bridge', () => {
     expect(bridge.TOTAL_TIMEOUT_MS).toBeLessThan(bridge.HARD_EXIT_MS);
     expect(bridge.HARD_EXIT_MS).toBeLessThan(10_000);
     expect(bridge.MAX_BYTES).toBe(1024 * 1024);
+  });
+});
+
+describe('antigravity bridge as a child process (main, the exit code)', () => {
+  const BRIDGE = path.resolve(__dirname, '..', 'clients', 'antigravity', 'bridge.cjs');
+  const FIX = path.resolve(__dirname, '..', 'clients', 'antigravity', 'fixtures');
+  const payload = JSON.stringify(preTool('conv-1', 'run_command', { CommandLine: 'git status' }));
+  const runBridge = (policy: string) => runNode(BRIDGE, ['--policy', path.join(FIX, policy)], { input: payload, timeoutMs: 15_000 });
+
+  it('a clean policy: exit 0 and the answer on stdout', () => {
+    const r = runBridge('policyPass.cjs');
+    expect(r.timedOut, r.out).toBe(false);
+    expect(r.code, r.out).toBe(0);
+    expect(JSON.parse(r.stdout)).toEqual({});
+  });
+
+  it('a policy that never answers and keeps a handle open: exit 2 with a deny, inside the limits (reviewer L1)', () => {
+    const r = runBridge('policyHang.cjs');
+    expect(r.timedOut, r.out).toBe(false);
+    expect(r.code, r.out).toBe(2);
+    expect(JSON.parse(r.stdout).decision).toBe('deny');
+    expect(r.stderr).toMatch(/failed to evaluate/);
+    expect(r.ms).toBeLessThan(bridge.HARD_EXIT_MS);
+  });
+
+  it('an uncaught throw from a policy timer: exit 2, not node exit 1, and no error text (security M1)', () => {
+    const r = runBridge('policyTimerThrow.cjs');
+    expect(r.timedOut, r.out).toBe(false);
+    expect(r.code, r.out).toBe(2);
+    expect(JSON.parse(r.stdout.trim().split('\n')[0]).decision).toBe('deny');
+    expect(r.out).not.toContain('fake-timer-boom-777');
+  });
+
+  it('a relative or missing policy path: exit 2 with the usage line', () => {
+    const r = runNode(BRIDGE, ['--policy', 'policy.cjs'], { input: payload, timeoutMs: 15_000 });
+    expect(r.code, r.out).toBe(2);
+    expect(r.stderr).toMatch(/Usage/);
   });
 });

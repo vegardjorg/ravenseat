@@ -15,7 +15,7 @@
 'use strict';
 
 const path = require('node:path');
-const { TOOLS, PLUGIN_LAYOUT } = require('./facts.js');
+const { PLUGIN_LAYOUT } = require('./facts.js');
 
 /** The skills and agents the plugin would carry (the queue's own, renamed to Antigravity's tools in B2). */
 const SKILLS = Object.freeze([
@@ -48,15 +48,9 @@ function buildHookPlan({ node, bridge, policy, groupName = 'ravenseat-guards', t
   }
   const command = `${quote(node, platform)} ${quote(bridge, platform)} --policy ${quote(policy, platform)}`;
   const handler = Object.freeze({ type: 'command', command, timeout });
-  const preToolMatcher = [
-    ...TOOLS.shell,
-    ...TOOLS.taskControl,
-    ...TOOLS.write,
-    ...TOOLS.read,
-    ...TOOLS.subagent,
-    'schedule',
-    'search_web',
-  ].join('|');
+  // Fix round 1 (security M3): every tool reaches the hook, so MCP and unknown tools meet policy.js assessOtherTool
+  // instead of passing unseen. A fixed list of names would let any tool not on it through.
+  const preToolMatcher = '*';
 
   return {
     installed: false,

@@ -132,11 +132,63 @@ describe('antigravity dispatch', () => {
     expect(() => cli.dispatch({ ...d, attempt_id: null })).toThrow(/attempt_id/);
   });
 
-  it('refuses a relative worktree, an unsafe id or another client', () => {
-    expect(() => AG.dispatch({ ...d, worktree: 'relative/path' })).toThrow(/absolute/);
-    expect(() => AG.dispatch({ ...d, prompt_file: 'p.md' })).toThrow(/absolute/);
+  it('cli refuses a relative worktree or mission file; any form refuses an unsafe id or another client', () => {
+    const cli = AG.forExecution('cli');
+    expect(() => cli.dispatch({ ...d, worktree: 'relative/path' })).toThrow(/absolute/);
+    expect(() => cli.dispatch({ ...d, prompt_file: 'p.md' })).toThrow(/absolute/);
     expect(() => AG.dispatch({ ...d, track_id: '../escape' })).toThrow(/track_id/);
     expect(() => AG.dispatch({ ...d, client: 'claude' })).toThrow(/Antigravity descriptor/);
+    expect(() => AG.dispatch({ ...d, worktree: 'a\nb' })).toThrow(/one-line/);
+  });
+
+  it('an unknown role throws; only writing roles get write tools and the share workspace (security L1)', () => {
+    expect(() => AG.dispatch({ ...d, role: 'helper-x' })).toThrow(/Unknown Antigravity role/);
+    expect(() => AG.forExecution('cli').dispatch({ ...d, role: 'owner' })).toThrow(/Unknown Antigravity role/);
+    for (const role of ['track', 'track-d', 'researcher']) {
+      const x = AG.dispatch({ ...d, role });
+      expect(x.requirements.enableWriteTools).toBe(true);
+      expect(x.subagent.Workspace).toBe('share');
+    }
+    expect(AG.dispatch({ ...d, role: 'ask' }).requirements.enableWriteTools).toBe(false);
+  });
+
+  it('cli takes the descriptor sandbox as a string (missionDescriptor types it so), and refuses a "none" word', () => {
+    const cli = AG.forExecution('cli');
+    expect(cli.dispatch({ ...d, sandbox: 'workspace-write' }).args).toContain('--sandbox');
+    for (const sandbox of [undefined, null, '', 'none', 'off', 'false', false]) {
+      expect(() => cli.dispatch({ ...d, sandbox })).toThrow(/sandbox/);
+    }
+  });
+});
+
+describe('antigravity dispatch on the descriptors the core builds (reviewer M1)', () => {
+  // The same option sets cli/run.mjs passes to missionDescriptor() (start :383, fill :698, pick :828, resume :1294).
+  const task = { id: 'AG9', class: 'K', branch: 'queue/AG9', migr_block: null };
+  const scratch = path.resolve('/scratch');
+  const cases: [string, object][] = [
+    ['start', { client: 'antigravity', baseSha: null, attemptId: 'a1' }],
+    ['fill', { client: 'antigravity', promptFile: path.join(scratch, 'prompt-AG9.md'), baseSha: 'abc', attemptId: 'a1', isNew: true, warning: false }],
+    ['pick', { client: 'antigravity', worktree: '.claude/worktrees/queue-AG9', promptFile: '<scratch>/prompt-AG9.md', baseSha: null }],
+    ['resume', { client: 'antigravity', trackId: 'AG9-r1', branch: 'queue/AG9', promptFile: path.join(scratch, 'prompt-AG9-r1.md'), baseSha: 'abc', attemptId: 'a2' }],
+  ];
+
+  it.each(cases)('%s: dispatch, the lines and the fill entry work, with the worktree pick names', (_name, o) => {
+    const desc = MD.missionDescriptor(task, o);
+    const x = AG.dispatch(desc);
+    expect(x.cwd).toBe('.claude/worktrees/queue-AG9');
+    expect(x.report).toMatch(new RegExp(`${desc.track_id}[\\\\/]track-result\\.md$`));
+    expect(x.subagent.Workspace).toBe('share');
+    expect(AG.startLine(desc)).toContain('invoke_subagent');
+    expect(AG.resumeLine(desc)).toContain(desc.track_id);
+    expect(AG.fillEntry(desc)).toMatchObject(MD.fillRecord(desc));
+    expect(CL.clientFor().sameTurnBlock).toBeTypeOf('function');
+    expect(AG.sameTurnBlock([x])).toHaveLength(1);
+  });
+
+  it('fill: the report sits next to the mission file, in <scratch>/<track>/track-result.md', () => {
+    const desc = MD.missionDescriptor(task, cases[1][1]);
+    expect(AG.dispatch(desc).report).toBe([scratch, 'AG9', 'track-result.md'].join(scratch.includes('\\') ? '\\' : '/'));
+    expect(AG.dispatch(desc).message).toContain(JSON.stringify(desc.prompt_file));
   });
 });
 
@@ -206,6 +258,15 @@ describe('antigravity work kinds and tool paths', () => {
     expect(() => targets('write_file', { Path: 42 }, cwd)).toThrow(/non-empty string/);
     expect(() => targets('write_file', { Path: 'a' }, 'relative')).toThrow(/absolute/);
   });
+
+  it('refuses paths Windows would read as another file (security M2)', () => {
+    for (const p of [' C:\\repo\\.queue\\queue.json', 'CLAUDE.md ', 'x.txt.', 'a.txt:stream', 'dir. /a.js', 'a\nb']) {
+      expect(() => targets('write_file', { Path: p }, cwd), p).toThrow(/refused|line breaks/);
+      expect(() => targets('read_file', { Path: p }, cwd), p).toThrow(/refused|line breaks/);
+    }
+    expect(targets('write_file', { Path: 'C:\\repo\\a.js' }, cwd)).toHaveLength(1);
+    expect(targets('write_file', { Path: '../up/./a.js' }, cwd)).toEqual([path.resolve(cwd, '../up/a.js')]);
+  });
 });
 
 describe('antigravity setup plan (data only)', () => {
@@ -219,6 +280,8 @@ describe('antigravity setup plan (data only)', () => {
     expect(typeof group.PreToolUse[0].matcher).toBe('string');
     expect(Array.isArray(group.PreToolUse[0].hooks)).toBe(true);
     expect(group.PostToolUse[0].matcher).toBe('*');
+    // Every tool reaches the PreToolUse hook, MCP and unknown ones included (security M3).
+    expect(group.PreToolUse[0].matcher).toBe('*');
     for (const ev of ['SessionStart', 'PreInvocation', 'Stop']) {
       expect(group[ev][0].type).toBe('command');
       expect(group[ev][0].timeout).toBe(10);

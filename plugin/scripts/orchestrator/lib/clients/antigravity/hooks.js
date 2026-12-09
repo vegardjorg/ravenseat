@@ -62,7 +62,8 @@ function read(raw) {
       name,
       input: args,
       paths: TOOL_PATHS.targets(name, args, cwd),
-      bypassSandbox: args.BypassSandbox === true,
+      // Fix round 1 (security M4): any value but a missing one or false counts as a bypass ('true', 1 ...), fail closed.
+      bypassSandbox: !(args.BypassSandbox === undefined || args.BypassSandbox === null || args.BypassSandbox === false),
       error: str(raw.error),
     };
   }
