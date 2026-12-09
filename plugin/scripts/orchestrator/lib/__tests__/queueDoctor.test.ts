@@ -307,4 +307,54 @@ describe('ravenseat doctor', () => {
     fs.writeFileSync(path.join(p.root, 'queue.config.json'), JSON.stringify({ client: { canary: false } }));
     expect(canary()).toEqual([]);
   }, 60_000);
+
+  // TOK-2: every agent turn carries the instructions of each MCP server; the row names them so the owner can turn off
+  // the ones the tracks never use. Display only: INFO or OK, never WARN or FAIL, never the instruction text.
+  it('mcp-instructions: OK with no server, INFO naming two configured servers, the size from a fixture transcript', () => {
+    const p = project({ config: { loadGuard: { minFreeMemoryPct: null } }, checks: 'mcp-instructions' });
+    const rows = (...args: string[]) => (JSON.parse(p.run('--json', ...args).out) as { checks: Check[] }).checks.filter((c) => c.name === 'mcp-instructions');
+    // None configured and no transcript: one quiet OK row.
+    expect(rows()).toEqual([expect.objectContaining({ status: 'OK' })]);
+    // Two servers: one in the project's .mcp.json, one in the user's Claude config (read only).
+    fs.writeFileSync(path.join(p.root, '.mcp.json'), JSON.stringify({ mcpServers: { 'github-proj': { command: 'x' } } }));
+    const claude = path.join(p.data, 'claude');
+    fs.mkdirSync(claude, { recursive: true });
+    fs.writeFileSync(path.join(claude, '.claude.json'), JSON.stringify({ mcpServers: { 'notes-user': { command: 'y' } } }));
+    const before = snapshot(p.root);
+    let r = rows();
+    expect(r).toHaveLength(1);
+    expect(r[0].status).toBe('INFO');
+    expect(r[0].message).toContain('github-proj');
+    expect(r[0].message).toContain('notes-user');
+    expect(r[0].message).toMatch(/every agent turn/);
+    expect(r[0].fix).toEqual(expect.any(String));
+    expect(snapshot(p.root)).toEqual(before);
+    // A fixture transcript with the MCP instruction block: its measured size, never its text.
+    const SECRET = 'PRIVATE-INSTRUCTIONS-do-not-leak';
+    const dir = path.join(p.data, 'transcripts');
+    fs.mkdirSync(dir, { recursive: true });
+    const blocks = [`## alpha\n${SECRET}${'a'.repeat(3000 - 9 - SECRET.length)}`, `## beta\n${'b'.repeat(1000 - 8)}`];
+    const row = {
+      type: 'attachment',
+      attachment: { type: 'mcp_instructions_delta', addedNames: ['alpha', 'beta'], addedBlocks: blocks, removedNames: [] },
+    };
+    fs.writeFileSync(path.join(dir, 's1.jsonl'), `${JSON.stringify({ type: 'user', message: { content: 'hi' } })}\n${JSON.stringify(row)}\n`);
+    r = rows();
+    expect(r[0].status).toBe('INFO');
+    expect(r[0].message).toMatch(/alpha, beta/);
+    expect(r[0].message).toMatch(/4,000 chars/);
+    expect(r[0].message).toMatch(/about 1,000 tokens/);
+    const text = p.run('--all').out;
+    expect(text).toMatch(/^INFO {2}mcp-instructions/m);
+    expect(text).not.toContain(SECRET);
+    // Only servers from a transcript (claude.ai connectors, plugins): still INFO, with the size.
+    fs.rmSync(path.join(p.root, '.mcp.json'));
+    fs.rmSync(path.join(claude, '.claude.json'));
+    r = rows();
+    expect(r[0].status).toBe('INFO');
+    expect(r[0].message).toMatch(/about 1,000 tokens/);
+    // instructionSize.mode off turns the row off, as the instructions row.
+    fs.writeFileSync(path.join(p.root, 'queue.config.json'), JSON.stringify({ instructionSize: { mode: 'off' }, loadGuard: { minFreeMemoryPct: null } }));
+    expect(rows()).toEqual([]);
+  }, 60_000);
 });
