@@ -119,6 +119,8 @@ output to that file, so read the log file of a red gate instead of running it ag
   then `gates=TARGETED` on the RESULT line. Never run `--quick` or `--full` yourself: `ravenseat receive` runs the quick
   gates on your delivered tip, and that is the single gate run per delivery (a run of your own would be a second one in
   the machine's gate line). The orchestrator runs `--full` after merging.
+- A check you could not run (a missing tool, a refusal, a time-out): one line `Not run: <check> (<reason>)` in
+  `track-result.md`. It is never reported as passed: no `gates=TARGETED` without the precheck and the tests run.
 - `ravenseat receive` runs the quick gates on your delivered tip, so commit everything before you report. A gate run of
   your own is informational and never evidence. Never write the gate evidence or the queue files yourself (a hook denies it).
 
