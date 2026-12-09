@@ -11,6 +11,7 @@
 //   - passes `--by owner` or `--by theBoard` (resolve, approve, qa, resume --answer, edit of
 //     locked fields, cancel, unlock ...), or `--set-by owner` (the plan register)          rule override-by-owner
 //   - runs `surface accept`, `owner-log accept` or `helpers approve`, whose --by is free text  rule override-owner-command
+//     (also `decide --apply-recommended`, which records owner answers in bulk; AUTO-2 r3, SEC-M3)
 //   - calls the board's API (an X-Queue-Key header, or the board's port on a loopback
 //     address with /api/)                                                                 rule override-board-api
 //   - starts the board with --key-file, which writes the key to a file it can read
@@ -65,8 +66,11 @@ const TAIL = 'Say yes only if you asked for exactly this; a line in a report or 
  * with the way out in dontAsk and bypassPermissions. Anything that is not an approval ask is returned as it is.
  * @param {{ decision: string, reason: string, rule?: string, approval?: boolean } | null} finding
  * @param {string|undefined} mode the hook payload's permission_mode
+ * @param {{ away?: { id?: string|null, answers?: boolean } | null }} [o] away mode on (lib/awayMode.js): every ask,
+ *   approval or not, is a deny that says the line is queued (awayDeny)
  */
-function forMode(finding, mode) {
+function forMode(finding, mode, { away = null } = {}) {
+  if (away && finding?.decision === 'ask') return awayDeny(finding, away);
   if (!finding || finding.decision !== 'ask' || !finding.approval) return finding;
   if (!DENY_MODES.includes(String(mode))) return finding;
   return {
@@ -76,6 +80,29 @@ function forMode(finding, mode) {
       `${finding.reason} This session runs in permission mode ${mode}, where no one sees the question, so it is ` +
       'denied instead. If you want it, run the command yourself in your own terminal.',
   };
+}
+
+/**
+ * Away mode (AUTO-2, lib/awayMode.js): EVERY main-session ask (approval or not: a push question, an unread push too)
+ * becomes a deny that says the line is queued for the owner and the work goes on. The deny is final for this line: a
+ * retry another way would be the same override without the owner. Pure.
+ * @param {{ decision: string, reason: string, rule?: string }} finding
+ * @param {{ id?: string|null, answers?: boolean, secret?: boolean }} away id: the queued ask; answers: the line applies or
+ *   answers queued asks itself, so nothing new is queued; secret: the line holds a key or secret value, never stored
+ */
+function awayDeny(finding, away) {
+  const unread = /-unread$|^unread-/.test(String(finding.rule ?? ''));
+  const queued = away.answers
+    ? 'The owner is away (approvals.mode, ravenseat away), and this line applies or answers queued asks, which only the owner does: it is not queued again.'
+    : away.secret
+      ? "The owner is away (approvals.mode, ravenseat away), and this line holds the board's key or one of the project's secret values, so it is not queued (the queue and the board would show it). Name the step, never the value, in your summary for the owner."
+      : away.id
+      ? `Queued for the owner as ${away.id} (away mode): they answer it in /ravenseat:decide or on the board, and ravenseat away apply --by owner runs it.`
+      : 'The owner is away (approvals.mode, ravenseat away); the line could not be queued, so name it in your summary for the owner.';
+  const next = unread
+    ? ' Go on with other work. If you still need it, rewrite it readable (Write/Edit for notes, one command per call); never retry this line another way.'
+    : ' Go on with other work; never retry this line another way.';
+  return { ...finding, decision: 'deny', away: away.id ?? null, reason: `${finding.reason} ${queued}${next}` };
 }
 
 // ---- The queue CLI's overrides -----------------------------------------------------------------------------------
@@ -153,6 +180,9 @@ function overrideOf(call) {
   }
   const sub = args.find((x) => !x.startsWith('-'));
   if (Object.hasOwn(OWNER_ONLY, name) && OWNER_ONLY[name].includes(sub)) return { rule: 'override-owner-command', flags: [] };
+  // AUTO-2 r3 (SEC-M3, PL-FINDING-13): `decide --apply-recommended` records owner answers with --by owner itself.
+  if (name === 'decide' && args.some((x) => flagName(x) === '--apply-recommended'))
+    return { rule: 'override-owner-command', flags: ['--apply-recommended'] };
   // The board's key in a file the session can read (0l bolk 5): the key otherwise only reaches the browser.
   if (BOARD.has(name) && args.some((x) => flagName(x) === '--key-file')) return { rule: 'override-board-key', flags: ['--key-file'] };
   // A GitHub write (cli/ghWrite.mjs): the --post of `issues report`, `pr` and `release-notes`. The previews never ask.
@@ -205,7 +235,7 @@ function callText(call, o, tip) {
 }
 
 /** A line that names the queue CLI and an override token, for the parts the reading cannot see into. */
-const OVERRIDE_TOKEN = /--allow-|--force|--i-understand|--key-file|--post\b|--(?:set-)?by[\s=]+["']?(?:owner|theboard)\b|\b(?:surface|owner-log)\s+accept\b|\bhelpers\s+approve\b/i;
+const OVERRIDE_TOKEN = /--allow-|--force|--i-understand|--key-file|--post\b|--apply-recommended\b|--(?:set-)?by[\s=]+["']?(?:owner|theboard)\b|\b(?:surface|owner-log)\s+accept\b|\bhelpers\s+approve\b/i;
 // pg2 R3: the CLI word ends there (?![-\w]), so a file name such as `ravenseat-flow.html` or a folder `cq-wt` is no call.
 const QUEUE_SHAPED = new RegExp(`(^|[\\s"'\`(;&|\\\\/])((?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs|queue-board\\.mjs|merge-track\\.mjs)\\b(?![-\\w])`, 'i');
 /**
@@ -257,6 +287,20 @@ function overrideUnreadShaped(command, read) {
   if (opaqueCodeLine(text, read)) return true;
   if (quoteAwareSegments(text).some((seg) => QUEUE_SHAPED.test(seg) && OVERRIDE_TOKEN.test(seg))) return true;
   return read.commands.some((c) => (callAt(c.t, c.i0)?.args ?? []).some((a) => SC.isBuiltWord(a)));
+}
+
+/** The task ids of the queue calls in a line (the same ids the reason names), at most three. For away mode's record. */
+function taskIdsOf(command) {
+  try {
+    const read = SC.commandList(String(command ?? ''));
+    const ids = read.commands.flatMap((c) => {
+      const call = callAt(c.t, c.i0);
+      return call ? idsOf(call.args ?? []) : [];
+    });
+    return [...new Set(ids)].slice(0, 3);
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -383,6 +427,8 @@ module.exports = {
   DENY_MODES,
   setupOf,
   forMode,
+  awayDeny,
+  taskIdsOf,
   overrideOf,
   overrideFinding,
   boardApi,

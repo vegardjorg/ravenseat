@@ -217,7 +217,25 @@ async function main() {
       path.join(HERE, '..', '..', 'CLAUDE.queue.md'),
     ]),
   });
-  process.stdout.write(JSON.stringify(HK.context('SessionStart', text)));
+  process.stdout.write(JSON.stringify(HK.context('SessionStart', `${text}${awayRule()}`)));
+}
+
+/**
+ * AUTO-2 (lib/awayMode.js): while the owner is away, or asks are still queued, the rule for a queued deny survives the
+ * compaction (the skill that says it is summarized away). Empty at home with nothing queued. Never throws.
+ */
+function awayRule() {
+  try {
+    const s = require('./lib/awayMode.js').summary(K, require('./lib/queueConfig.js').dataFolder());
+    if (!s.on && !s.open) return '';
+    return (
+      `\n\nAway mode: ${s.text}. A guard deny that says "Queued for the owner as ask-<n>" is final for that line: work on ` +
+      'with everything else and name the ask in your summary; never retry the denied line another way, never answer an ' +
+      'ask-<n> yourself and never run away apply (the owner does, after /ravenseat:decide).'
+    );
+  } catch {
+    return '';
+  }
 }
 
 main().catch(() => process.exit(0));

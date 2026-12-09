@@ -141,6 +141,8 @@ async function main() {
   const input = HK.read(await readIn());
   seenInput = input;
   const agentType = PR.bareAgentType(input.agent.type);
+  // Away mode's own record (AUTO-2 r3, SEC-H1): closed to the file tools of every session, the main one too.
+  if (awayFileDeny(HK, input)) return;
   // The main session (no agent_id): never denied by the agent rules below, but a direct write to a main tree control
   // file asks (lib/approvalAsk.js, approvals.ask).
   // A main session started with --agent has an agent_type and no agent_id: after the ask it goes on as before.
@@ -193,6 +195,31 @@ async function main() {
 }
 
 /**
+ * A Write, Edit or NotebookEdit of away.json or queued-asks.json in the data folder (lib/awayMode.js guardsFile): deny,
+ * for every session. They bind the owner's answers to the exact queued lines; only `ravenseat away` and the guards write
+ * them. Returns true when it answered. Any error: false (the rules below still run).
+ */
+function awayFileDeny(HK, input) {
+  try {
+    const file = require('./lib/writeGuard.js').targetPath(input.tool.input);
+    if (!file) return false;
+    const abs = path.isAbsolute(file) ? file : path.resolve(input.cwd || process.cwd(), file);
+    const AW = require('./lib/awayMode.js');
+    const name = AW.guardsFile(abs, require('./lib/queueConfig.js').dataFolder());
+    if (!name) return false;
+    reply(HK.deny('PreToolUse', `Write guard: ${AW.guardedReason(name)}`));
+    try {
+      require('./lib/guardLog.js').recordHook({ guard: 'write', rule: 'away-file', decision: 'deny', input });
+    } catch {
+      // error-ignored: the decision is written; the row is measurement only
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The main session's write of a main tree control file: "ask" (Claude Code's own dialog), or a deny in dontAsk and
  * bypassPermissions (lib/approvalAsk.js). approvals.ask false: nothing. Any error: nothing (the guard fails open).
  * Returns true when it answered.
@@ -214,7 +241,17 @@ function mainSessionAsk(HK, input) {
       configFile: KK.configFile(k.root),
     });
     if (!finding) return false;
-    const answer = AA.forMode(finding, input.permissionMode);
+    // Away mode (AUTO-2, lib/awayMode.js): the write is denied and queued as ask-<n> with the path and "proposed
+    // write", never the content; the owner makes the write after the answer.
+    const away = require('./lib/awayMode.js').hookAway({
+      cfg: k,
+      folder: KK.dataFolder(),
+      finding,
+      command: `${String(input.tool.name ?? 'Write')} ${abs} (proposed write)`,
+      tool: 'Write',
+      cwd: input.cwd || process.cwd(),
+    });
+    const answer = AA.forMode(finding, input.permissionMode, { away });
     let reason = `Write guard: ${answer.reason}`;
     // FL-9 (lib/guardLog.js askHint, guards.askRepeatHint): the Nth ask of the same write in this session gets one more
     // line with the smallest fix (the guard's setting, or queue a fix). It only adds text; the answer stays an ask.

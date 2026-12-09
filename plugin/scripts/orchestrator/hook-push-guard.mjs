@@ -57,6 +57,8 @@
 // dialog, with the command, the task, the flags and the track tip in the reason. In push mode "owner" every plain push
 // of baseBranch by the main session asks too (push.ownerAsk, lib/pushBatch.js ownerQuestion). In the permission modes
 // dontAsk and bypassPermissions (the payload's permission_mode) such an ask is a deny with the way out instead.
+// Away mode (AUTO-2, lib/awayMode.js: approvals.mode queue or night, or `ravenseat away on`): every main-session ask is
+// a deny instead, and the exact line is queued as owner question ask-<n> for `ravenseat away apply --by owner`.
 //
 // What must stay out of git (H3 share, H4 privatePaths; lib/queueShare.js denyReason): the same push (and one of a
 // push.allowBranches branch) is DENIED when its commits track a data folder file that is not shared, a file under a
@@ -470,7 +472,7 @@ function git(cwd, args) {
  * ordinary command costs nothing more. A false hit only means the line is read.
  */
 // --post: a GitHub write (issues report, pr, release-notes; lib/approvalAsk.js rule outbound-github).
-const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--(?:set-)?by\b|\baccept\b|\bapprove\b|\/api\/|x-queue-key|--post\b/i;
+const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--(?:set-)?by\b|\baccept\b|\bapprove\b|\/api\/|x-queue-key|--post\b|--apply-recommended\b/i;
 // gh1 item 3: the GitHub CLI as a word (`gh`, `gh.exe`, a path to it), so the main session's gh writes reach the
 // gh-write ask (lib/pushGuard.js ghWriteFinding). A false hit only means the line is read.
 const GH_SHAPED = /(^|[\s;&|("'`\\/{])gh(\.exe)?(?=$|[\s;&|)"'`}])/i;
@@ -588,9 +590,32 @@ process.stdin.on('end', () => {
       }
       process.exit(0);
     };
+    // Away mode's own record (AUTO-2 r3, lib/awayMode.js shellWritesFile): away.json and queued-asks.json bind the owner's
+    // answers to the exact lines, so no session (main or agent) writes them from the shell; `ravenseat away` does.
+    const awayFile = require('./lib/awayMode.js').shellWritesFile(command);
+    if (awayFile) answerWith('deny', `push-guard: ${require('./lib/awayMode.js').guardedReason(awayFile)}`, 'away-file');
     if (k.configError) {
       const answer = require('./lib/configGuard.js').answerForHook(command, k.configError, guarded);
-      if (answer) answerWith(answer.decision, `push-guard: ${answer.reason}`, 'config-error');
+      // REV-L1: the main session's config-error ask goes through away mode like every other ask.
+      const awayCfg =
+        answer?.decision === 'ask' && !guarded && !agentGuard.subagent
+          ? require('./lib/awayMode.js').hookAway({
+              cfg: k,
+              folder: (() => {
+                try {
+                  return dataFolder();
+                } catch {
+                  return null; // no folder: the ask stays
+                }
+              })(),
+              finding: { ...answer, rule: 'config-error' },
+              command,
+              tool: typeof p.tool?.name === 'string' ? p.tool.name : 'Bash',
+              cwd: typeof p.cwd === 'string' && p.cwd ? p.cwd : process.cwd(),
+            })
+          : null;
+      const shown = answer ? require('./lib/approvalAsk.js').forMode({ ...answer, rule: 'config-error' }, p.permissionMode, { away: awayCfg }) : null;
+      if (shown) answerWith(shown.decision, `push-guard: ${shown.reason}`, 'config-error');
       if (!guarded) process.exit(0);
     }
     // A guarded agent printing secrets (lib/secretReads.js, guards.secretReads): "log" (default) records one row and
@@ -714,7 +739,23 @@ process.stdin.on('end', () => {
     });
     if (!answer) quietExit();
     // An approval ask (lib/approvalAsk.js) is a deny in dontAsk and bypassPermissions, where no one sees the dialog.
-    const final = require('./lib/approvalAsk.js').forMode(answer, p.permissionMode);
+    // Away mode (AUTO-2, lib/awayMode.js): while the owner is away a main-session ask of any kind is a deny, and the
+    // exact line is queued as owner question ask-<n>, so no dialog ever waits on an empty chair.
+    const away =
+      answer.decision === 'ask' && mainSession && !guarded
+        ? require('./lib/awayMode.js').hookAway({
+            cfg: k,
+            folder: dataFolder(),
+            finding: answer,
+            command,
+            tool: typeof p.tool?.name === 'string' ? p.tool.name : 'Bash',
+            cwd,
+            description: typeof p.tool.input?.description === 'string' ? p.tool.input.description : undefined,
+            // REV-H1: each named track branch's tip, so apply refuses the line when one moved since.
+            tipOf: (id) => git(cwd, ['rev-parse', '-q', '--verify', `refs/heads/${k.branchPrefix}${id}`]),
+          })
+        : null;
+    const final = require('./lib/approvalAsk.js').forMode(answer, p.permissionMode, { away });
 
     answerWith(final.decision, `push-guard: ${final.reason}`, final.rule ?? 'other', 'push', final.package ?? null);
   } catch (e) {

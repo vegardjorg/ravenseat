@@ -50,7 +50,11 @@ async function main() {
   if (!dir) return;
   // A prompt in the main session itself is for the owner looking at that session: never attribute it to a subagent.
   // Only a subagent call written after the main session's own open call can be this prompt (AW.promptWaits).
-  const found = AW.promptWaits(AW.waitingAgents(dir), AW.mainSessionPending(input.transcript));
+  // PL-FINDING-9: a main-session guard ask in the last 20 s with the main session's own call open makes this prompt
+  // the main session's, whatever the running agents have open (one main prompt was booked on every running agent).
+  const main = AW.mainSessionPending(input.transcript);
+  const mainAsk = main && AW.recentMainGuardAsk(require('./lib/queueConfig.js').timeLog());
+  const found = mainAsk ? [] : AW.promptWaits(AW.waitingAgents(dir), main);
   if (!found.length) {
     // No subagent is this prompt, so it is the main session's own: the owner is looking at that session already, so
     // nothing goes on the board, but it is counted (PERM-1): one time log row with the tool, the first command word

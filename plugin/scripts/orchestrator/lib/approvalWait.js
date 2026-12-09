@@ -249,6 +249,34 @@ function promptWaits(found, main) {
   return (found ?? []).filter((f) => Number.isFinite(f.ms) && f.ms > main.ms);
 }
 
+/** How far back a main-session guard ask makes a prompt the main session's own (PL-FINDING-9). */
+const GUARD_ASK_MS = 20_000;
+
+/**
+ * PL-FINDING-9 (AUTO-1's report): a guard's "ask" in the main session shows a permission prompt about 6 s later, and
+ * every running agent with an open call written after the main session's last write looked like that prompt, so one
+ * main prompt was booked as a wait on up to 35 agents and PERM-1's row was never written. Now a prompt that follows a
+ * main-session `guard-ask` row in the time log within GUARD_ASK_MS is the main session's own. Reads only the log's tail.
+ * @param {string|null} timeLogFile @param {{ now?: number, windowMs?: number, readTail?: Function }} [o]
+ */
+function recentMainGuardAsk(timeLogFile, { now = Date.now(), windowMs = GUARD_ASK_MS, readTail: tail = readTail } = {}) {
+  if (typeof timeLogFile !== 'string' || !timeLogFile) return false;
+  const lines = String(tail(timeLogFile, 16 * 1024) ?? '').split('\n').reverse();
+  for (const line of lines) {
+    if (!line.includes('"guard-ask"')) continue;
+    let r;
+    try {
+      r = JSON.parse(line);
+    } catch {
+      continue; // a cut first line
+    }
+    if (r?.event !== 'guard-ask' || r.agent_type !== 'main') continue;
+    const t = Date.parse(r.time ?? '');
+    if (Number.isFinite(t) && t <= now + 1000 && now - t <= windowMs) return true;
+  }
+  return false;
+}
+
 /** The session's subagent transcript folder from the main transcript path (<root>/<session>.jsonl → <root>/<session>/subagents). */
 function subagentDir(transcriptPath) {
   if (!transcriptPath) return null;
@@ -361,6 +389,8 @@ module.exports = {
   readHead,
   missionTask,
   mainSessionPending,
+  recentMainGuardAsk,
+  GUARD_ASK_MS,
   promptWaits,
   pendingToolUse,
   mainSessionWaiting,

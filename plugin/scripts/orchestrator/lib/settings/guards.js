@@ -280,6 +280,19 @@ const ROWS = Object.freeze([
       whyNot: 'Without the question an override from the main session cannot be told apart from yours: the CLI only sees the flag.',
       changes: 'The main session passes overrides and writes the control files without a question (its gh writes still ask). Doctor will report it.',
     }),
+  // Friction: none at home (ask, the default, is today's dialog). Away (queue, or night inside limits.nightWindow, or
+  // `ravenseat away on`) no guard asks: the line is denied and queued as owner question ask-<n>, so the owner's own
+  // overrides wait until the morning round (`ravenseat away apply --by owner`). Nothing runs without the owner's answer,
+  // so no value weakens a guard (lib/awayMode.js, AUTO-2).
+  row('approvals.mode', 'push', 'choice', 'When you are away',
+    'ask: every guard question in the main session is Claude Code\'s dialog (as before). queue: no dialog ever; the ' +
+    'guard denies the line and queues it as an owner question ask-<n> with the exact command, and the orchestrator ' +
+    'works on with everything else. night: queue inside the night window (limits.nightWindow), ask outside it. ' +
+    '`ravenseat away on|off` switches queue on and off by hand whatever this says. You answer the questions in ' +
+    '/ravenseat:decide or on the board, and `ravenseat away apply --by owner` runs the approved lines once.', {
+      choices: ['ask', 'night', 'queue'],
+      choiceLabels: { ask: 'Ask in a dialog', night: 'Queue at night', queue: 'Always queue' },
+    }),
   row('agentGuard.enabled', 'guards', 'onoff', 'Guard every agent type',
     'The push, network, queue command and state file guards apply to every subagent, also general-purpose, Explore and ' +
     'your own. Off: only the queue\'s own agent types, which are always guarded.', {

@@ -91,6 +91,8 @@ const NO_ADVICE = Object.freeze({
   guidance: TASTE,
   'ownerQuestions.mode': TASTE,
   'communication.mode': TASTE,
+  // AUTO-2: whether a guard question is a dialog or a queued owner question follows when the owner is at the screen.
+  'approvals.mode': 'Whether a guard question is a dialog or waits as a queued owner question follows when the owner is at the screen, which no machine or project fact shows.',
   ...Object.fromEntries(GUARD_KEYS.map((k) => [k, GUARD])),
 });
 
