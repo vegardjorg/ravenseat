@@ -1,0 +1,240 @@
+#!/usr/bin/env node
+// =============================================================
+// hook-dialog-alert.mjs: an alert when a dialog has waited past notify.afterMin (default 5 min), AUTO-3.
+//
+// Why: on 09.12.2026 one approval dialog froze the queue for 4 h 20 min overnight and nobody knew. Claude Code fires the
+// Notification hook once when a dialog opens and gives it a short timeout, so this hook only saves the wait and makes
+// sure one detached waiter runs; the waiter (this file with --wait) sends one alert per wait and writes one
+// `dialog-wait` time log row when the wait ends (lib/dialogAlert.js).
+//
+// Three modes:
+//   (none)          Notification hook (matcher permission_prompt|idle_prompt): saves the wait under
+//                   <dataFolder>/dialog-waits/ and starts the waiter when none runs. The watched transcript is the
+//                   waiting subagent's (found as hook-approval-wait.mjs does, lib/approvalWait.js), else the main one.
+//   --session-end   SessionEnd hook: writes an end marker for the waits of the ending session, so they close now.
+//   --wait          the waiter: one per data folder (a lock file with its pid), polls every 15 s, exits when no
+//                   wait is open.
+// The alert goes to notify.command (exec form, no shell; the text is the last argument) when set, and to the local
+// desktop notification. The text is fixed words and minutes: nothing from the queue ever leaves the machine.
+// notify.enabled false turns all of it off. The hook never gets in the way: everything is in try/catch, it exits 0.
+//
+// Smoke test: echo '{"hook_event_name":"Notification","notification_type":"permission_prompt","transcript_path":"<file>"}' | node hook-dialog-alert.mjs
+// =============================================================
+
+import { createRequire } from 'node:module';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const require = createRequire(import.meta.url);
+// Not a queue project (no queue.config.json): do nothing. A plugin's hooks run in every project the user opens.
+if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
+
+const DA = require('./lib/dialogAlert.js');
+const QC = require('./lib/queueConfig.js');
+const MODE = process.argv.includes('--wait') ? 'wait' : process.argv.includes('--session-end') ? 'session-end' : 'hook';
+const LOCK = '.waiter.lock';
+
+/** The folder of the open waits. */
+const waitsDir = () => path.join(QC.dataFolder(), 'dialog-waits');
+
+function readStdin() {
+  return new Promise((resolve) => {
+    let data = '';
+    const done = () => resolve(data);
+    const t = setTimeout(done, 3000);
+    t.unref();
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (d) => (data += d));
+    process.stdin.on('end', () => {
+      clearTimeout(t);
+      done();
+    });
+    process.stdin.on('error', done);
+  });
+}
+
+const readInput = async () => require('./lib/clients/index.js').clientFor().hooks.read(JSON.parse((await readStdin()) || '{}'));
+
+/** True when a process with this pid runs (EPERM: it runs, as another user). */
+function alive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e?.code === 'EPERM';
+  }
+}
+
+const lockPid = (dir) => {
+  try {
+    return Number.parseInt(fs.readFileSync(path.join(dir, LOCK), 'utf8'), 10);
+  } catch {
+    return null;
+  }
+};
+
+/** The file store of the waits (lib/dialogAlert.js io). Only the hook creates a file; only the waiter changes one. */
+function store(dir) {
+  const file = (key) => path.join(dir, `${key}.json`);
+  return {
+    now: () => Date.now(),
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    list: () => {
+      let names = [];
+      try {
+        names = fs.readdirSync(dir).filter((n) => /^[0-9a-f]{16}\.json$/.test(n));
+      } catch {
+        return [];
+      }
+      const out = [];
+      for (const n of names) {
+        try {
+          out.push({ key: n.slice(0, 16), wait: JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')) });
+        } catch {
+          out.push({ key: n.slice(0, 16), wait: {} }); // unreadable: ended as broken, removed without a row
+        }
+      }
+      return out;
+    },
+    create: (key, wait) => {
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(file(key), JSON.stringify(wait), { flag: 'wx' });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    markAlerted: (key, at) => {
+      try {
+        const w = JSON.parse(fs.readFileSync(file(key), 'utf8'));
+        fs.writeFileSync(file(key), JSON.stringify({ ...w, alertedAt: at }));
+      } catch {
+        /* gone meanwhile */
+      }
+    },
+    remove: (key) => {
+      for (const f of [file(key), path.join(dir, `${key}.end`)]) fs.rmSync(f, { force: true });
+    },
+    mtimeOf: (f) => {
+      try {
+        return fs.statSync(f).mtimeMs;
+      } catch {
+        return null;
+      }
+    },
+    endOf: (key) => {
+      try {
+        const t = Number(fs.readFileSync(path.join(dir, `${key}.end`), 'utf8'));
+        return Number.isFinite(t) ? t : null;
+      } catch {
+        return null;
+      }
+    },
+    appendRow: (row) => require('./lib/timeLogRows.js').appendRows(QC.timeLog(), row),
+  };
+}
+
+/** The local desktop notification, best effort. The text goes in through the environment, never into a script. */
+function desktopNotify(text) {
+  const env = { ...process.env, RAVENSEAT_ALERT: text };
+  const o = { env, stdio: 'ignore', windowsHide: true, timeout: 20_000 };
+  if (process.platform === 'win32') {
+    const ps = [
+      '$m=[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]',
+      '$x=$m::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)',
+      "$t=$x.GetElementsByTagName('text')",
+      "[void]$t.Item(0).AppendChild($x.CreateTextNode('Ravenseat'))",
+      '[void]$t.Item(1).AppendChild($x.CreateTextNode($env:RAVENSEAT_ALERT))',
+      "$m::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show([Windows.UI.Notifications.ToastNotification]::new($x))",
+    ].join(';');
+    spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], o);
+  } else if (process.platform === 'darwin') {
+    spawnSync('osascript', ['-e', 'display notification (system attribute "RAVENSEAT_ALERT") with title "Ravenseat"'], o);
+  } else {
+    spawnSync('notify-send', ['Ravenseat', text], o);
+  }
+}
+
+/** The alert: notify.command first (the owner's channel to the phone), then the desktop. */
+function sendAlert(text, command) {
+  if (command) spawnSync(command[0], [...command.slice(1), text], { stdio: 'ignore', windowsHide: true, timeout: 20_000 });
+  desktopNotify(text);
+}
+
+/** The transcript that moves when this dialog is answered: the waiting subagent's, else the main session's. */
+function watchedFile(input) {
+  const main = input.transcript;
+  if (input.notification !== 'permission_prompt') return { watch: main, who: 'main' };
+  const AW = require('./lib/approvalWait.js');
+  const dir = AW.subagentDir(main);
+  if (!dir) return { watch: main, who: 'main' };
+  const found = AW.promptWaits(AW.waitingAgents(dir), AW.mainSessionPending(main));
+  if (!found.length) return { watch: main, who: 'main' };
+  const file = path.join(dir, require('./lib/clients/index.js').clientFor().transcripts.agentFileName(found[0].agent_id));
+  return fs.existsSync(file) ? { watch: file, who: 'agent' } : { watch: main, who: 'main' };
+}
+
+async function hook() {
+  const s = DA.settings(QC.config());
+  if (!s.enabled) return;
+  const input = await readInput();
+  if (!DA.KINDS.includes(input.notification) || !input.transcript) return;
+  const dir = waitsDir();
+  DA.startWait(store(dir), input, watchedFile(input));
+  if (alive(lockPid(dir))) return;
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--wait'], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+    cwd: process.cwd(),
+  });
+  child.unref();
+}
+
+async function sessionEnd() {
+  const input = await readInput();
+  const main = input.transcript;
+  if (!main) return;
+  const dir = waitsDir();
+  const sub = require('./lib/approvalWait.js').subagentDir(main);
+  const now = Date.now();
+  for (const { key, wait } of store(dir).list()) {
+    const w = String(wait.watch ?? '');
+    if (w === main || (sub && w.startsWith(sub))) fs.writeFileSync(path.join(dir, `${key}.end`), String(now));
+  }
+}
+
+async function waiter() {
+  const dir = waitsDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const lock = path.join(dir, LOCK);
+  try {
+    fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
+  } catch {
+    if (alive(lockPid(dir))) return; // another waiter runs
+    fs.rmSync(lock, { force: true });
+    fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
+  }
+  try {
+    const s = DA.settings(QC.config());
+    const io = { ...store(dir), send: (text) => sendAlert(text, s.command) };
+    await DA.runWaiter(io, { afterMs: s.afterMs });
+  } finally {
+    if (lockPid(dir) === process.pid) fs.rmSync(lock, { force: true });
+  }
+}
+
+if (MODE !== 'wait') {
+  const guard = setTimeout(() => process.exit(0), 8000);
+  guard.unref();
+}
+
+(MODE === 'wait' ? waiter() : MODE === 'session-end' ? sessionEnd() : hook())
+  .catch(() => {
+    /* never in the way */
+  })
+  .finally(() => process.exit(0));

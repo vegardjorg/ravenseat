@@ -134,6 +134,29 @@ const QUEUE_ONLY = Object.freeze(['guidance', 'checksPanel.mode', 'checksPanel.m
 const { REQUIRES } = require('./settings/requires.js');
 
 /**
+ * The dialog alert rows (AUTO-3, owner 09.12.2026: one approval dialog froze the queue 4 h 20 min overnight). Kept here
+ * because the task owns this file and not lib/settings/board.js; they can move there unchanged. Friction: none; the
+ * hook always exits 0 and never blocks, and the alert is advice, not a guard, so off is no weakening.
+ */
+const DIALOG_ALERT = (() => {
+  const { row } = require('./settings/rowKit.js');
+  return Object.freeze({
+    ROWS: Object.freeze([
+      row('notify.enabled', 'board', 'onoff', 'Alert on a waiting dialog',
+        'When a dialog in the main session (a permission prompt, or Claude waiting for your input) has waited ' +
+        'notify.afterMin minutes, one alert per dialog goes to the desktop and to notify.command, and the wait is ' +
+        'counted in the time log. Off: no alert and no count.'),
+      row('notify.afterMin', 'board', 'number', 'Alert after (minutes)',
+        'How long a dialog waits before its one alert, 1 to 1440 minutes. Has effect only when notify.enabled is on.'),
+      row('notify.command', 'board', 'list', 'Alert command',
+        'A command that gets the alert, for example a push to your phone: the program and its arguments as a list, run ' +
+        'without a shell, with the text (fixed words and minutes, nothing from the queue) as the last argument. Empty: ' +
+        'the desktop only.'),
+    ]),
+  });
+})();
+
+/**
  * The area files, in the order their rows are shown (lib/settings/). Each holds the rows of one or a few categories,
  * in the sections the single list had (the numbers are the CATEGORIES order; Private and sharing, 9, sits in History).
  */
@@ -146,6 +169,7 @@ const AREAS = Object.freeze([
   require('./settings/review.js'), // sections 10, 11
   require('./settings/board.js'), // sections 12, 13
   require('./settings/plans.js'), // sections 14, 15
+  DIALOG_ALERT, // Board and advice: the dialog alert (AUTO-3, below)
 ]);
 
 /** Every row, the area files one after the other. */

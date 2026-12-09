@@ -1147,6 +1147,16 @@ const STANDARD = Object.freeze({
     // in its own folder, locked down on the server. On in lite and full; false hides the offer (Settings still opens it).
     demoOffer: true,
   },
+  // AUTO-3 (owner 09.12.2026: one approval dialog froze the queue 4 h 20 min overnight): when a dialog in the main
+  // session (a permission prompt, or Claude waiting for input) has waited afterMin minutes, hook-dialog-alert.mjs sends
+  // ONE alert per dialog and writes one `dialog-wait` time log row (start, end, minutes) when it closes
+  // (lib/dialogAlert.js). The alert goes to the desktop and, when command is set, to that command (exec form, no
+  // shell, e.g. ["my-phone-push", "--title", "Ravenseat"]; the text, fixed words and minutes only, is the last argument).
+  notify: {
+    enabled: true,
+    afterMin: 5,
+    command: null,
+  },
   // The modules that can be switched off (FEATURES above): { "cloud": true } turns one on. Unknown keys are ignored.
   features: FEATURES,
 });
