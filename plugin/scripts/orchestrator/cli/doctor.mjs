@@ -56,6 +56,9 @@
 //   code mode   only while Claude Code's Code Mode is on (CLAUDE_CODE_EXPERIMENTAL_CODE_MODE in the environment or in
 //               ~/.claude/settings.json, read only, lib/codeMode.js): one INFO row on what it means for the guards and
 //               the cost figures; never WARN or FAIL, none with codeMode.policy off
+//   mcp-instructions the MCP servers whose instructions load into every agent turn (TOK-2, read only): the configured ones
+//               (.mcp.json, the user's .claude.json) and the measured size in the newest transcript's head; one INFO row,
+//               OK when there are none, names and sizes only, never the text; off with instructionSize.mode off
 //   session rows only when no settings file Claude Code reads runs the queue's statusline.mjs: one INFO row with the
 //               exact statusLine setting (the orchestrator's own cost needs it); read only, never WARN, never writes
 //   cloud rows  only with features.cloud on: what cloud tracks need (lib/cloudSetup.js), read locally; the setup itself is
@@ -1007,6 +1010,103 @@ function checkCodeMode() {
   );
 }
 
+/** How much of the newest transcript's head mcpInstructionsMeasured reads: the instruction block comes in the first turn. */
+const MCP_HEAD_BYTES = 4 * 1024 * 1024;
+
+/** The keys of an mcpServers object, or [] for anything else. */
+const serverNames = (o) => (o && typeof o === 'object' && !Array.isArray(o) && kind(o.mcpServers) === 'object' ? Object.keys(o.mcpServers) : []);
+
+/**
+ * The MCP servers configured for this project, read only: the project's .mcp.json and the user's Claude config
+ * (.claude.json: its top-level mcpServers and the entry for this project). [{ name, where }]; a missing or broken file
+ * counts as none. The user file sits next to the Claude folder (~/.claude.json), or inside it when RAVENSEAT_CLAUDE_DIR
+ * or CLAUDE_CONFIG_DIR moves the folder (Claude Code keeps it there then).
+ */
+function mcpConfigured() {
+  const out = [];
+  const add = (names, where) => {
+    for (const name of names) if (!out.some((s) => s.name === name)) out.push({ name, where });
+  };
+  add(serverNames(readJson(path.join(MAIN_TREE, '.mcp.json'))?.value), '.mcp.json');
+  const dir = require('./lib/clients/claude/folder.js').claudeDir();
+  const moved = Boolean(process.env.RAVENSEAT_CLAUDE_DIR || process.env.CLAUDE_CONFIG_DIR);
+  const user = readJson(path.join(moved ? dir : path.dirname(dir), '.claude.json'))?.value;
+  add(serverNames(user), 'user config');
+  if (user && kind(user.projects) === 'object') {
+    const same = (p) => {
+      const norm = (x) => path.resolve(String(x)).replace(/[\\/]+$/, '');
+      return process.platform === 'win32' ? norm(p).toLowerCase() === norm(MAIN_TREE).toLowerCase() : norm(p) === norm(MAIN_TREE);
+    };
+    for (const [p, entry] of Object.entries(user.projects)) if (same(p)) add(serverNames(entry), 'user config, this project');
+  }
+  return out;
+}
+
+/**
+ * The MCP instruction block in the newest transcript (its head only): Claude Code writes it as attachment rows of type
+ * mcp_instructions_delta (addedNames with addedBlocks, removedNames). { names, chars } of what was loaded at the end of
+ * the head, or null without a transcript or such a row. Sizes and server names only, never the text.
+ */
+function mcpInstructionsMeasured() {
+  try {
+    const T = require('./lib/clients/index.js').clientFor().transcripts;
+    const file = T.newestTranscript(T.transcriptsDir(MAIN_TREE));
+    if (!file) return null;
+    const head = T.readSlice(file, 0, MCP_HEAD_BYTES);
+    if (!head) return null;
+    const blocks = new Map();
+    let seen = false;
+    for (const line of head.split('\n')) {
+      if (!line.includes('mcp_instructions_delta')) continue;
+      let row;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        continue; // error-ignored: a line cut by the head limit or another format; the rest still counts
+      }
+      const att = row?.attachment;
+      if (row?.type !== 'attachment' || att?.type !== 'mcp_instructions_delta') continue;
+      seen = true;
+      for (const name of Array.isArray(att.removedNames) ? att.removedNames : []) blocks.delete(String(name));
+      const names = Array.isArray(att.addedNames) ? att.addedNames : [];
+      const added = Array.isArray(att.addedBlocks) ? att.addedBlocks : [];
+      names.forEach((name, i) => blocks.set(String(name), typeof added[i] === 'string' ? added[i].length : 0));
+    }
+    if (!seen) return null;
+    return { names: [...blocks.keys()], chars: [...blocks.values()].reduce((s, c) => s + c, 0) };
+  } catch {
+    return null; // error-ignored: the size is display only
+  }
+}
+
+/**
+ * TOK-2: the MCP servers whose instructions load into every agent turn (each track, reviewer and helper pays them as
+ * input on every call), so the owner can turn off the ones the tracks never use. One INFO row naming the configured
+ * servers and, from the newest transcript, the measured size; OK when there are none. Read only, never WARN or FAIL;
+ * off with instructionSize.mode off, as the instructions row.
+ */
+function checkMcpInstructions() {
+  const n = (x) => String(Math.round(x)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  if (require('./lib/instructionSize.js').limitsOf(CONFIG).mode === 'off') return [];
+  const configured = mcpConfigured();
+  const measured = mcpInstructionsMeasured();
+  if (!configured.length && !measured?.names.length) return [ok('mcp-instructions', 'no MCP server adds instructions to the agents')];
+  const parts = [];
+  if (configured.length)
+    parts.push(`${configured.length} MCP server(s) configured: ${configured.map((s) => `${s.name} (${s.where})`).join(', ')}`);
+  if (measured?.names.length)
+    parts.push(
+      `the newest transcript carries the instructions of ${measured.names.length} server(s): ${measured.names.join(', ')}, ${n(measured.chars)} chars, about ${n(measured.chars / 4)} tokens`,
+    );
+  return [
+    info(
+      'mcp-instructions',
+      `${parts.join('; ')}. A server's instructions load into every agent turn, whether the agent uses it or not`,
+      'turn off a server the tracks never use: /mcp in Claude Code, remove it from .mcp.json (or list it in disabledMcpjsonServers in .claude/settings.json), or disconnect the connector in claude.ai; nothing is changed here',
+    ),
+  ];
+}
+
 /**
  * The plugin install facts (lib/pluginInstall.js, IN-2), read once per run: the section below and the fix texts of the
  * canary and update rows, which follow the copy that actually runs here. null on any error (the fix texts then use the
@@ -1180,7 +1280,7 @@ export async function cmdDoctor() {
     ['branches', checkBranches], ['tidy', checkTidy], ['files', checkProjectFiles], ['session rows', checkSessionRows], ['plugin', checkPluginInstall],
     ['settings', checkSettings], ['taxonomy', checkTaxonomy], ['catalog', checkCatalog], ['not-building', checkNotBuilding],
     ['deps', checkDepsAudit], ['links', checkLinks], ['guards', checkGuards], ['guard-decisions', checkGuardDecisions],
-    ['canary', checkCanary], ['code mode', checkCodeMode],
+    ['canary', checkCanary], ['code mode', checkCodeMode], ['mcp-instructions', checkMcpInstructions],
     ...REPO_CHECKS.map((fn) => [fn.name, fn]),
     ['cloud', checkCloud], ['machine', checkMachine],
     ['limit', () => require('./lib/limitHint.js').doctorRows({ config: CONFIG, queue: readJson(FILE)?.value })],
