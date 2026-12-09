@@ -47,10 +47,21 @@ afterEach(() => {
       /* gone */
     }
   }
-  for (const dir of temps.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  for (const dir of temps.splice(0)) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      /* Windows: a just-killed process can hold the folder a moment longer; the temp cleaner takes it */
+    }
+  }
 });
 
-/** A fake queue.mjs step: starts a child that runs forever, writes its pid, and runs forever itself. */
+/**
+ * A fake queue.mjs step: starts a child that runs forever, writes its pid, and runs forever itself. On Windows the child
+ * starts detached (outside the step's job object), as gates.mjs starts its gate commands under a detached guard: that is
+ * the child spawnSync's own timeout left running. On POSIX it stays in the step's process group, which spawnSync's
+ * SIGKILL to the step alone never reaches.
+ */
 function fakeHangingStep(dir: string): { script: string; pidFile: string } {
   const pidFile = path.join(dir, 'grandchild.pid');
   const script = path.join(dir, 'step.cjs');
@@ -59,7 +70,7 @@ function fakeHangingStep(dir: string): { script: string; pidFile: string } {
     [
       "const { spawn } = require('node:child_process');",
       "const fs = require('node:fs');",
-      "const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });",
+      "const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true, detached: process.platform === 'win32' });",
       `fs.writeFileSync(${JSON.stringify(pidFile)}, String(c.pid));`,
       "process.stdout.write('started\\n');",
       'setInterval(() => {}, 1000);',
