@@ -13,7 +13,7 @@
 // =============================================================
 'use strict';
 
-const { row, BASIC, QUEUE, offWeakens, rankWeakens, WHY_ONE_TYPE, WHY_ONE_DOMAIN } = require('./rowKit.js');
+const { row, BASIC, QUEUE, offWeakens, onWeakens, rankWeakens, WHY_ONE_TYPE, WHY_ONE_DOMAIN } = require('./rowKit.js');
 
 // ---- advise(facts, { now, config }) for `ravenseat settings advise` (ST-1, lib/settingsAdvise.js) ----
 // Each gives { suggest, because } or null (no opinion). The facts are read by settingsAdvise.readFacts: memGb, cores,
@@ -413,6 +413,19 @@ const ROWS = Object.freeze([
     'Roles tracks.launch may start: track (default), reviewer, triage.', { edit: 'file' }),
   row('tracks.launchPrepareWorktree', 'load', 'onoff', 'Prepare worktree before launching track',
     'On (default): create or reuse the task worktree before calling tracks.launch. Off: the launcher prepares its own checkout.'),
+  // AM-1 (owner decision 08.12): the user's plain on/off for the refusal of `run --once --auto-merge` while tracks.launch
+  // is on (cli/runOnce.mjs autoMergeRefusal). Friction while off (default): an unattended tick receives and fills but
+  // never merges launched tracks, so the owner merges them by hand after a look. On is a weakened guard (onWeakens):
+  // launched tracks are merged exactly like in-chat tracks with --auto-merge, no class limit and no extra condition.
+  row('tracks.autoMerge', 'load', 'onoff', 'Auto-merge launched tracks',
+    'Off (default): ravenseat run --once --auto-merge is refused while tracks.launch is on. On: the tick merges ' +
+    'launched tracks like in-chat ones. It gives up two things: launched tracks run without the agent guards, and ' +
+    'nobody sees their code before it is on the base branch.', {
+      weakens: onWeakens,
+      protects: 'Code from a track that ran without the agent guards reaching the base branch before anyone looked at it.',
+      whyNot: 'Launched tracks run without the agent guards, and nobody sees their code before it is on the base branch.',
+      changes: 'run --once --auto-merge merges launched tracks like in-chat ones, with no class limit. Doctor will report it.',
+    }),
   row('limits.parallelThreshold', 'load', 'number', 'Low parallelism threshold',
     'The share of concurrent tracks below which fill, receive and pulse write a short queue diagnosis. 0 = off.', QUEUE),
   row('limits.silentMin', 'load', 'integer', 'Silent after (minutes)',
