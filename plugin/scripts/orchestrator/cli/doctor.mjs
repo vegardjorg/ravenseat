@@ -642,7 +642,7 @@ function checkProjectFiles() {
  */
 function checkSessionRows() {
   const ER = require('./lib/eventRows.js');
-  const userDir = process.env.RAVENSEAT_CLAUDE_DIR || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  const userDir = require('./lib/clients/claude/folder.js').claudeDir();
   const files = [
     { file: '~/.claude/settings.json', full: path.join(userDir, 'settings.json') },
     { file: '.claude/settings.json', full: path.join(MAIN_TREE, '.claude', 'settings.json') },
