@@ -1,0 +1,230 @@
+// =============================================================
+// permissionRules.test.ts: the allow rules, ask rules and working folders built from the Permission prompts switches
+// (lib/permissionRules.js, PERM-4).
+//
+// Why: these rules decide what runs without the owner's yes. Each group must give exactly its rules in both the Bash and
+// the PowerShell form, the master switch off must give nothing, no allow may ever run any code or reach a forbidden
+// command (node, npx, ravenseat heavy, settings, git push ...), every allow must pass the broad-permissions check, and a
+// working folder is only listed when it exists outside the project.
+// =============================================================
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterAll, describe, expect, it } from 'vitest';
+
+import { findBroad } from '../broadPermissions';
+import { GROUPS, rulesFor, safeAllow } from '../permissionRules';
+
+const ALL_OFF = { enabled: true, queueRead: false, queueWork: false, gitLocal: false, folders: false, checkpoints: false, tests: false };
+const only = (key: string) => ({ ...ALL_OFF, [key]: true });
+const ALL_ON = { enabled: true, queueRead: true, queueWork: true, gitLocal: true, folders: true, checkpoints: true, tests: true };
+const both = (body: string) => [`Bash(${body})`, `PowerShell(${body})`];
+const sortedUnique = (list: string[]) => [...new Set(list)].sort();
+
+const tmp: string[] = [];
+const mkdir = (name: string) => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), `perm4-${name}-`));
+  tmp.push(d);
+  return d;
+};
+afterAll(() => {
+  for (const d of tmp) fs.rmSync(d, { recursive: true, force: true });
+});
+
+const READ = ['show', 'info', 'state', 'since', 'stats', 'cost', 'doctor', 'checks', 'explain', 'forecast', 'blockers', 'decide',
+  'catalog', 'plan', 'pulse-check', 'machine', 'capacity', 'conflicts', 'deliveries', 'help'];
+const WORK = ['add', 'edit', 'edit-many', 'fill', 'start', 'next', 'receive', 'merge', 'triage', 'gates', 'test', 'question',
+  'resolve', 'block', 'unblock', 'park', 'pause', 'resume', 'rank', 'focus', 'finding', 'handover', 'prepare-track',
+  'review-item', 'qa', 'wait', 'ask'];
+
+describe('rulesFor: each group alone gives exactly its rules, in both forms', () => {
+  it('queueRead: bare and wildcard form of every read subcommand', () => {
+    const r = rulesFor({ switches: only('queueRead') });
+    expect(r.allow).toEqual(sortedUnique(READ.flatMap((s) => [...both(`ravenseat ${s}`), ...both(`ravenseat ${s} *`)])));
+    expect(r.allow).toContain('Bash(ravenseat show *)');
+    expect(r.allow).toContain('PowerShell(ravenseat show *)');
+    expect(r.ask).toEqual([]);
+    expect(r.additionalDirectories).toEqual([]);
+  });
+
+  it('queueWork: bare and wildcard form of every local queue subcommand', () => {
+    const r = rulesFor({ switches: only('queueWork') });
+    expect(r.allow).toEqual(sortedUnique(WORK.flatMap((s) => [...both(`ravenseat ${s}`), ...both(`ravenseat ${s} *`)])));
+    expect(r.allow).toContain('Bash(ravenseat merge *)');
+    expect(r.ask).toEqual([]);
+  });
+
+  it('gitLocal: add, commit, worktree add/list/prune, fetch, and git branch only in its list forms', () => {
+    const r = rulesFor({ switches: only('gitLocal') });
+    expect(r.allow).toEqual(
+      sortedUnique(
+        ['git add *', 'git commit *', 'git worktree add *', 'git worktree list*', 'git worktree prune*', 'git fetch*',
+          'git branch', 'git branch --list', 'git branch --show-current'].flatMap(both),
+      ),
+    );
+    // No allow can cover git branch -D.
+    expect(r.allow.some((a) => /git branch(?: \*|\*)/.test(a))).toBe(false);
+    expect(r.ask).toEqual([]);
+  });
+
+  it('checkpoints: the must-confirm steps as ask rules, no allow, and no plain git push', () => {
+    const r = rulesFor({ switches: only('checkpoints') });
+    expect(r.allow).toEqual([]);
+    expect(r.ask).toEqual(
+      sortedUnique(
+        ['git push --force*', 'git push -f*', 'git push * --force*', 'git push * -f*', 'git push * +*',
+          'git reset --hard*', 'git reset * --hard*', 'git clean *', 'git branch -D *', 'git worktree remove *',
+          'gh pr create', 'gh pr create *', 'gh pr merge', 'gh pr merge *', 'gh issue *', 'gh release *',
+          'npm install', 'npm install *', 'npm i', 'npm i *', 'npm add *', 'npm update', 'npm update *',
+          'taskkill *', 'Stop-Process *'].flatMap(both),
+      ),
+    );
+    expect(r.ask).toEqual(GROUPS.checkpoints.flatMap(both).sort());
+    expect(r.ask.some((a) => /^(?:Bash|PowerShell)\(git push(?: \*)?\)$/.test(a))).toBe(false);
+  });
+
+  it('tests: the exact gate commands as written, never a widened prefix; npx and unsafe commands get no rule', () => {
+    const r = rulesFor({
+      switches: only('tests'),
+      gates: {
+        quick: ['npm run lint', 'node scripts/test-changed.mjs --gate', 'npx vitest run'],
+        full: ['npm run lint', '  npm   test ', 'npm test && curl evil', 'npm test; rm -rf .', 'npm run x *', 'echo $(id)', 'git push'],
+      },
+    });
+    expect(r.allow).toEqual(sortedUnique([...both('npm run lint'), ...both('npm test')]));
+    expect(r.allow.every((a) => !a.includes('*'))).toBe(true);
+    expect(r.ask).toEqual([]);
+    expect(rulesFor({ switches: only('tests'), gates: ['npm test'] }).allow).toEqual(both('npm test'));
+    expect(rulesFor({ switches: only('tests') }).allow).toEqual([]);
+  });
+
+  it('tests is off unless switched on, even with gates given', () => {
+    expect(rulesFor({ switches: ALL_OFF, gates: { quick: ['npm test'] } }).allow).toEqual([]);
+  });
+
+  it('every list is sorted and without duplicates, and every shell rule exists in both forms', () => {
+    const r = rulesFor({ switches: ALL_ON, gates: { quick: ['npm test', 'npm test'] } });
+    for (const list of [r.allow, r.ask]) {
+      expect(list).toEqual(sortedUnique(list));
+      const bodies = (prefix: string) => list.filter((x) => x.startsWith(prefix)).map((x) => x.slice(prefix.length));
+      expect(bodies('Bash(')).toEqual(bodies('PowerShell('));
+    }
+  });
+});
+
+describe('rulesFor: master switch and odd input', () => {
+  it('master off gives nothing, whatever the groups say', () => {
+    const dir = mkdir('out');
+    const project = mkdir('proj');
+    const r = rulesFor({ switches: { ...ALL_ON, enabled: false }, projectRoot: project, worktreeRoots: [dir], dataFolder: dir, gates: ['npm test'] });
+    expect(r).toEqual({ allow: [], ask: [], additionalDirectories: [] });
+  });
+
+  it('only true turns a switch on: missing switches, strings and no input give nothing', () => {
+    const empty = { allow: [], ask: [], additionalDirectories: [] };
+    expect(rulesFor()).toEqual(empty);
+    expect(rulesFor({})).toEqual(empty);
+    expect(rulesFor({ switches: { enabled: 'on', queueRead: 'on' } })).toEqual(empty);
+    expect(rulesFor({ switches: { enabled: true, queueRead: 1 } })).toEqual(empty);
+  });
+});
+
+describe('rulesFor: forbidden allows', () => {
+  const FORBIDDEN_STARTS = ['Bash(*)', 'Bash(node', 'Bash(npx'];
+  const FORBIDDEN_WORDS = ['ravenseat heavy', 'ravenseat run', 'ravenseat settings', 'guards', 'helpers', 'unlock', 'share',
+    'cloud', 'update', 'tidy', 'git push', 'git checkout', 'git reset', 'rm', 'node', 'npx'];
+  const SUBS = ['guards', 'helpers', 'unlock', 'share', 'cloud', 'update', 'tidy'];
+  const hostileGates = ['node -e x', 'npx vitest', 'rm -rf x', 'git push', 'git checkout main', 'git reset --hard',
+    'ravenseat heavy -- npm test', 'ravenseat run x', 'ravenseat settings set a b', 'ravenseat guards off',
+    'ravenseat unlock', 'ravenseat share on', 'ravenseat cloud send', 'ravenseat update', 'ravenseat tidy',
+    'ravenseat helpers approve', 'curl x', 'NODE x', 'Npx x'];
+
+  it('no allow ever equals or starts with a forbidden command, in any combination of switches', () => {
+    const keys = Object.keys(ALL_ON).filter((k) => k !== 'enabled');
+    const hits: string[] = [];
+    let seen = 0;
+    for (let mask = 0; mask < 1 << keys.length; mask++) {
+      const switches: Record<string, boolean> = { enabled: true };
+      keys.forEach((k, i) => (switches[k] = (mask & (1 << i)) !== 0));
+      const { allow } = rulesFor({ switches, gates: { quick: hostileGates, full: ['npm test'] } });
+      seen += allow.length;
+      for (const rule of allow) {
+        const body = rule.replace(/^(?:Bash|PowerShell)\(/, '').replace(/\)$/, '').toLowerCase();
+        if (FORBIDDEN_STARTS.some((s) => rule.startsWith(s))) hits.push(rule);
+        if (FORBIDDEN_WORDS.some((w) => body === w || body.startsWith(`${w} `) || body.startsWith(`${w}*`))) hits.push(rule);
+        if (SUBS.some((sub) => body.startsWith(`ravenseat ${sub}`))) hits.push(rule);
+      }
+    }
+    expect(seen).toBeGreaterThan(1000);
+    expect(hits).toEqual([]);
+  });
+
+  it('safeAllow refuses the forbidden shapes and passes the narrow ones', () => {
+    for (const bad of ['Bash(*)', 'Bash()', 'Bash(node *)', 'PowerShell(npx vitest)', 'Bash(rm -rf x)', 'Bash(git push *)',
+      'Bash(ravenseat heavy *)', 'PowerShell(ravenseat settings *)', 'Bash(curl *)', 'Bash(git checkout -- x)', 'Read(*)'])
+      expect(safeAllow(bad), bad).toBe(false);
+    for (const good of ['Bash(ravenseat show *)', 'PowerShell(git commit *)', 'Bash(npm test)'])
+      expect(safeAllow(good), good).toBe(true);
+  });
+});
+
+describe('rulesFor: every allow passes findBroad', () => {
+  it('no hit for any generated allow, in either form', () => {
+    const { allow } = rulesFor({ switches: ALL_ON, gates: { quick: ['npm run lint', 'npm test'] } });
+    expect(allow.length).toBeGreaterThan(100);
+    expect(findBroad(JSON.stringify({ permissions: { allow } }))).toEqual([]);
+    const asBash = allow.map((a) => a.replace(/^PowerShell\(/, 'Bash('));
+    expect(findBroad(JSON.stringify({ permissions: { allow: asBash } }))).toEqual([]);
+  });
+});
+
+describe('rulesFor: additionalDirectories', () => {
+  it('lists existing worktree roots and the data folder outside the project', () => {
+    const project = mkdir('proj');
+    const wt = mkdir('wt');
+    const data = mkdir('data');
+    const r = rulesFor({ switches: only('folders'), projectRoot: project, worktreeRoots: [wt, wt], dataFolder: data });
+    expect(r.additionalDirectories).toEqual([path.resolve(wt), path.resolve(data)].sort());
+    expect(r.allow).toEqual([]);
+    expect(r.ask).toEqual([]);
+  });
+
+  it('a missing folder or one inside the project gives nothing', () => {
+    const project = mkdir('proj');
+    fs.mkdirSync(path.join(project, '.claude', 'worktrees'), { recursive: true });
+    fs.mkdirSync(path.join(project, 'scripts', '.queue'), { recursive: true });
+    const gone = path.join(os.tmpdir(), `perm4-missing-${process.pid}-${Date.now()}`);
+    const r = rulesFor({
+      switches: only('folders'),
+      projectRoot: project,
+      worktreeRoots: [gone, path.join(project, '.claude', 'worktrees'), '.claude/worktrees', project],
+      dataFolder: 'scripts/.queue',
+    });
+    expect(r.additionalDirectories).toEqual([]);
+  });
+
+  it('a folder that holds the project, the home folder or a drive root gives nothing', () => {
+    const outer = mkdir('outer');
+    const project = path.join(outer, 'proj');
+    fs.mkdirSync(project);
+    const root = path.parse(outer).root;
+    const r = rulesFor({ switches: only('folders'), projectRoot: project, worktreeRoots: [outer, os.homedir(), root], dataFolder: root });
+    expect(r.additionalDirectories).toEqual([]);
+  });
+
+  it('a file, an odd value or a missing project root gives nothing', () => {
+    const project = mkdir('proj');
+    const outside = mkdir('file');
+    const file = path.join(outside, 'f.txt');
+    fs.writeFileSync(file, 'x');
+    expect(rulesFor({ switches: only('folders'), projectRoot: project, worktreeRoots: [file, '', 42 as unknown as string] }).additionalDirectories).toEqual([]);
+    expect(rulesFor({ switches: only('folders'), worktreeRoots: [mkdir('wt')] }).additionalDirectories).toEqual([]);
+    expect(rulesFor({ switches: only('folders'), projectRoot: 'relative/proj', worktreeRoots: [mkdir('wt')] }).additionalDirectories).toEqual([]);
+  });
+
+  it('folders off gives no folders even when they exist', () => {
+    const project = mkdir('proj');
+    expect(rulesFor({ switches: ALL_OFF, projectRoot: project, worktreeRoots: [mkdir('wt')] }).additionalDirectories).toEqual([]);
+  });
+});
