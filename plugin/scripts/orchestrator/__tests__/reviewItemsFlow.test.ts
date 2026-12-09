@@ -19,6 +19,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { copyRepo } from './fixtures/gitTemplate';
 
 type Item = {
   key: string;
@@ -64,16 +65,14 @@ function project(config: object = {}) {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
-  g(['init', '-q', '-b', 'develop']);
-  fs.writeFileSync(path.join(repo, 'src', 'routes.ts'), 'export const routes = [];\n');
-  g(['add', '--', 'src/routes.ts']);
-  g(['commit', '-q', '-m', 'start']);
-  g(['branch', 'queue/A']);
+  // SPD-4: a copy of a per-worker template (develop with src/routes.ts, queue/A with lib/A.ts) instead of init + 5 git calls.
+  copyRepo(repo, {
+    branch: 'develop',
+    files: { 'src/routes.ts': 'export const routes = [];\n' },
+    message: 'start',
+    extraBranch: { name: 'queue/A', files: { 'lib/A.ts': 'export const a = 1;\n' }, message: 'feat: A' },
+  });
   g(['worktree', 'add', '-q', worktree, 'queue/A']);
-  fs.mkdirSync(path.join(worktree, 'lib'));
-  fs.writeFileSync(path.join(worktree, 'lib', 'A.ts'), 'export const a = 1;\n');
-  g(['add', '--', 'lib/A.ts'], worktree);
-  g(['commit', '-q', '-m', 'feat: A'], worktree);
   const task: Task = {
     id: 'A',
     title: 'Task A',

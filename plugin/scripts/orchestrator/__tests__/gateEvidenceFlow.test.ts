@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanEnv, runNode } from './helpers/runNode';
+import { copyRepo } from './fixtures/gitTemplate';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 type Queue = Record<string, unknown> & { tasks: Task[]; changelog?: Record<string, unknown>[] };
@@ -53,16 +54,14 @@ function project(config: Record<string, unknown>) {
   fs.mkdirSync(scratch);
   const g = (args: string[], cwd = repo) =>
     execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  g(['init', '-q', '-b', 'develop']);
-  fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
-  g(['add', '--', 'README.md']);
-  g(['commit', '-q', '-m', 'start']);
-  g(['branch', 'queue/A']);
+  // SPD-4: a copy of a per-worker template (develop with README.md, queue/A with lib/A.ts) instead of init + 5 git calls.
+  copyRepo(repo, {
+    branch: 'develop',
+    files: { 'README.md': 'start\n' },
+    message: 'start',
+    extraBranch: { name: 'queue/A', files: { 'lib/A.ts': 'export const a = 1;\n' }, message: 'feat: A' },
+  });
   g(['worktree', 'add', '-q', worktree, 'queue/A']);
-  fs.mkdirSync(path.join(worktree, 'lib'));
-  fs.writeFileSync(path.join(worktree, 'lib', 'A.ts'), 'export const a = 1;\n');
-  g(['add', '--', 'lib/A.ts'], worktree);
-  g(['commit', '-q', '-m', 'feat: A'], worktree);
   const task: Task = {
     id: 'A',
     title: 'Task A',
@@ -424,10 +423,7 @@ describe('gateEvidence.mode external: gates.mjs --full', () => {
     const repo = path.join(folder, 'repo');
     fs.mkdirSync(repo);
     const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-    g(['init', '-q', '-b', 'main']);
-    fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
-    g(['add', '--', 'README.md']);
-    g(['commit', '-q', '-m', 'start']);
+    copyRepo(repo, { branch: 'main', files: { 'README.md': 'start\n' }, message: 'start' });
     // The full gate leaves a marker, so the test sees whether it ran here.
     const FULL = `node -e "require('fs').writeFileSync('ran-full.txt','x')"`;
     const configFile = path.join(folder, 'queue.config.json');

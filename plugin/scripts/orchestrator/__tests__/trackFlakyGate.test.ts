@@ -20,6 +20,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { copyRepo } from './fixtures/gitTemplate';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 type Queue = { tasks: Task[] };
@@ -75,17 +76,15 @@ function project(config: Record<string, unknown>) {
   fs.mkdirSync(scratch);
   const g = (args: string[], cwd = repo) =>
     execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  g(['init', '-q', '-b', 'develop']);
-  fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
-  fs.writeFileSync(path.join(repo, 'gate.js'), GATE_JS);
-  g(['add', '--', 'README.md', 'gate.js']);
-  g(['commit', '-q', '-m', 'start']);
-  g(['branch', 'queue/A']);
+  // SPD-4: a copy of a per-worker template (develop with README.md and gate.js, queue/A with lib/A.ts) instead of
+  // init + 5 git calls.
+  copyRepo(repo, {
+    branch: 'develop',
+    files: { 'README.md': 'start\n', 'gate.js': GATE_JS },
+    message: 'start',
+    extraBranch: { name: 'queue/A', files: { 'lib/A.ts': 'export const a = 1;\n' }, message: 'feat: A' },
+  });
   g(['worktree', 'add', '-q', worktree, 'queue/A']);
-  fs.mkdirSync(path.join(worktree, 'lib'));
-  fs.writeFileSync(path.join(worktree, 'lib', 'A.ts'), 'export const a = 1;\n');
-  g(['add', '--', 'lib/A.ts'], worktree);
-  g(['commit', '-q', '-m', 'feat: A'], worktree);
   const task: Task = {
     id: 'A',
     title: 'Task A',

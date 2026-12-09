@@ -14,6 +14,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const T = require('../tidy.js');
@@ -56,11 +57,8 @@ function project() {
   fs.mkdirSync(root);
   const g = (...args: string[]) =>
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'pipe', encoding: 'utf8' });
-  g('init', '-q', '-b', 'main');
-  fs.writeFileSync(path.join(root, 'README.md'), 'x\n');
-  fs.writeFileSync(path.join(root, '.gitignore'), 'node_modules\ndata/\n');
-  g('add', 'README.md', '.gitignore');
-  g('commit', '-q', '-m', 'start');
+  // SPD-4: a copy of a per-worker template (main with README.md and .gitignore) instead of init + add + commit.
+  copyRepo(root, { branch: 'main', files: { 'README.md': 'x\n', '.gitignore': 'node_modules\ndata/\n' }, message: 'start' });
   // The shared folder the worktrees link to, as the main tree's node_modules, with a sentinel file.
   const shared = path.join(root, 'node_modules');
   fs.mkdirSync(shared);

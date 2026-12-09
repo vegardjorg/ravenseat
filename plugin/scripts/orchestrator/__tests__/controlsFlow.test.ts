@@ -11,6 +11,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { copyRepo } from './fixtures/gitTemplate';
 
 const ORCH = path.resolve(__dirname, '..');
 const QUEUE = path.join(ORCH, 'queue.mjs');
@@ -59,20 +60,15 @@ function project(config: Record<string, unknown> = {}, { ci = false, trackFiles 
   delete env.QUEUE_SESSION;
   const g = (args: string[], cwd = repo) =>
     execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  g(['init', '-q', '-b', 'develop']);
-  fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
-  g(['add', '--', 'README.md']);
-  g(['commit', '-q', '-m', 'start']);
-  g(['branch', 'queue/A']);
+  // SPD-4: a copy of a per-worker template (develop with README.md, queue/A with a.txt and the track's files in the
+  // same commit, as a package.json at the tip, lr1 fix round 1 #2) instead of init + 6 or more git calls.
+  copyRepo(repo, {
+    branch: 'develop',
+    files: { 'README.md': 'start\n' },
+    message: 'start',
+    extraBranch: { name: 'queue/A', files: { 'a.txt': 'a\n', ...trackFiles }, message: 'feat: A' },
+  });
   g(['worktree', 'add', '-q', worktree, 'queue/A']);
-  fs.writeFileSync(path.join(worktree, 'a.txt'), 'a\n');
-  g(['add', '--', 'a.txt'], worktree);
-  // Files the track adds in the same commit (a package.json at the tip, lr1 fix round 1 #2).
-  for (const [name, text] of Object.entries(trackFiles)) {
-    fs.writeFileSync(path.join(worktree, name), text);
-    g(['add', '--', name], worktree);
-  }
-  g(['commit', '-q', '-m', 'feat: A'], worktree);
   if (ci) {
     fs.mkdirSync(path.join(folder, '.github', 'workflows'), { recursive: true });
     fs.writeFileSync(path.join(folder, '.github', 'workflows', 'ci.yml'), 'on: push\n');

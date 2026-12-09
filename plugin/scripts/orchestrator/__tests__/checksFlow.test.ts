@@ -10,6 +10,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { copyRepo } from './fixtures/gitTemplate';
 
 const QUEUE = path.resolve(__dirname, '..', 'queue.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
@@ -56,8 +57,8 @@ function project({ queue = true, config = {} as object, files = {} as Record<str
     RAVENSEAT_INSTRUCTIONS_TOP: repo,
   } as NodeJS.ProcessEnv;
   const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { env, stdio: 'ignore' });
-  g(['init', '-q', '-b', 'main']);
-  g(['commit', '-q', '--allow-empty', '-m', 'start']);
+  // SPD-4: a copy of a per-worker template (main with one empty commit) instead of init + commit.
+  copyRepo(repo, { branch: 'main', files: {}, message: 'start' });
   g(['remote', 'add', 'origin', 'https://github.com/x/y.git']);
   if (queue) fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ limits: {}, resolved: [], projects: {}, tasks: [] }));
   const run = (...args: string[]) => {
