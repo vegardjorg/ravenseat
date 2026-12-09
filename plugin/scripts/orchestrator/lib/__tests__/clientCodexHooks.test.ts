@@ -133,6 +133,10 @@ describe('the patch target parser', () => {
     // a stream of the same file (CLAUDE.md::$DATA), so neither passes.
     for (const file of ['CLAUDE.md.', '.claude./settings.json', 'docs /a.md', 'CLAUDE.md::$DATA', 'a.md:x'])
       expect(() => targets(update(file), cwd), JSON.stringify(file)).toThrow(/Invalid patch path/);
+    // Review r2 M1/L1: a drive-relative path (C:queue.json resolves against the process's own cwd on that drive, not
+    // the turn cwd) and a UNC or device path (two leading separators) are refused.
+    for (const file of ['C:queue.json', 'D:CLAUDE.md', '//localhost/C$/repo/a.md', '\\\\?\\UNC\\localhost\\C$\\a.md'])
+      expect(() => targets(update(file), cwd), JSON.stringify(file)).toThrow(/Invalid patch path/);
     // Ordinary names, '.' and '..' parts, inner spaces and a drive letter still pass.
     expect(targets(update('./src/my file.js'), cwd)).toEqual([path.join(cwd, 'src', 'my file.js')]);
     expect(targets(update('../x/.env'), cwd)).toEqual([path.resolve(cwd, '../x/.env')]);

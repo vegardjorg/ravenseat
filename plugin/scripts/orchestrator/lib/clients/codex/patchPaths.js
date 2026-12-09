@@ -39,6 +39,9 @@ function codexTrim(line) {
  */
 function unsafePath(file) {
   if (!file || EDGE.test(file) || CONTROL.test(file)) return true;
+  // Two leading separators name a UNC or device path; a drive letter without a separator (C:a.md) is drive-relative
+  // and resolves against the process's own cwd on that drive, not the turn cwd the rule uses.
+  if (/^[\\/]{2}/.test(file) || /^[A-Za-z]:(?![\\/])/.test(file)) return true;
   const parts = file.split(/[\\/]/);
   return parts.some((part, index) => {
     if (part === '.' || part === '..') return false;
