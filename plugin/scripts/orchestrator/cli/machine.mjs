@@ -14,7 +14,10 @@
 // It changes no setting. The measuring runs are ordinary gate runs: each appends a `gate` row to the time log, records
 // gate evidence as a run in the main checkout does, and takes a slot in the gate queue when it is heavy.
 //
-// Used by: queue.mjs (dispatch). Tested in: lib/__tests__/machineAdvice.test.ts (the rule), __tests__/gateQueueFlow.test.ts.
+// Each measuring run has a time budget (baseGate.timeoutSec x 2, LH-16) and a cap on the child over it.
+//
+// Used by: queue.mjs (dispatch). Tested in: lib/__tests__/machineAdvice.test.ts (the rule), __tests__/gateQueueFlow.test.ts,
+//   __tests__/redteam/lh7-bounded-children.test.ts (a hanging full check ends at the budget).
 // =============================================================
 
 import fs from 'node:fs';
@@ -22,6 +25,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 import { a, CONFIG, CLI, die, FILE, HERE, MAIN_TREE, read, require, TIME_LOG } from './context.mjs';
+import { cappedLine, gateChildTimeoutMs } from './merge/evidence.mjs';
 
 const M = require('./lib/machineAdvice.js');
 const LS = require('./lib/loadSlots.js');
@@ -55,11 +59,26 @@ function runningTracks() {
 /** The gate commands of one kind in queue.config.json. */
 const gatesOf = (kind) => (Array.isArray(CONFIG.gates?.[kind]) ? CONFIG.gates[kind].filter((g) => typeof g === 'string' && g.trim()) : []);
 
+/**
+ * The time budget of a measuring run (LH-16): the main checkout's default, baseGate.timeoutSec x 2. Without one a gate
+ * that hangs held the gate slot and the terminal for hours (gates.mjs gives the main checkout no budget of its own).
+ */
+export const measureBudgetSec = (config = CONFIG) => BH.baseGateSetup(config).timeoutSec * 2;
+
 /** Runs `gates.mjs --<kind>` once in the main checkout. Returns the exit code, the free memory before and the gate row. */
 function runOnce(kind) {
   const before = LS.measure().freeMemoryPct;
   const since = Date.now();
-  const r = spawnSync(process.execPath, [path.join(HERE, 'gates.mjs'), `--${kind}`, '--cwd', MAIN_TREE], { stdio: 'inherit', env: process.env });
+  const budget = measureBudgetSec();
+  // The child's own cap over the budget: the gate-queue wait and a margin (cli/merge/evidence.mjs Bounded children).
+  const capMs = gateChildTimeoutMs(budget);
+  const r = spawnSync(process.execPath, [path.join(HERE, 'gates.mjs'), `--${kind}`, '--cwd', MAIN_TREE, '--timeout-sec', String(budget)], {
+    stdio: 'inherit',
+    env: process.env,
+    timeout: capMs,
+    killSignal: 'SIGKILL',
+  });
+  if (r.error?.code === 'ETIMEDOUT') console.log(cappedLine(`the ${kind} check`, capMs));
   return { status: r.status ?? 1, before, row: rowSince(kind, since) };
 }
 

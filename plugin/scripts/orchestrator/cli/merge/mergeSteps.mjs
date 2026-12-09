@@ -11,12 +11,12 @@
 // Used by: cli/merge.mjs (cmdMerge).
 // Tested in: __tests__/queueMergeResume.test.ts, __tests__/queueFaultInjection.test.ts, __tests__/queueBaseGate.test.ts,
 //   __tests__/redteam/rt15-hanging-gate.test.ts, __tests__/redteam/rt07-interrupted.test.ts, __tests__/redteam/mergeTipLock.test.ts,
+//   __tests__/redteam/lh7-bounded-children.test.ts (every step's child has a cap; a stop at it is resumable),
 //   lib/__tests__/queueOrchestrator.test.ts.
 // =============================================================
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 import { a, BASE, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, HERE, L, MAIN_TREE, MIGR, read, require, TK } from '../context.mjs';
@@ -25,7 +25,7 @@ import { logEvent } from '../events.mjs';
 import {
   BASE_SETUP, BH, flakyRecheck, gateRowsNow, HEALTH_FILE, recordVerdict, redLines, runCheckNow, treeOf, unverifiedLine, writeReport,
 } from '../baseHealth.mjs';
-import { gatesTamperReason } from './evidence.mjs';
+import { cappedLine, gateChildTimeoutMs, gatesTamperReason, pushTimeoutSec, spawnCapped, STEP_CAP_SEC } from './evidence.mjs';
 import { containsCommit, interruptedBy, ML } from './lock.mjs';
 
 const GB = require('./lib/gitSurfaceBaseline.js');
@@ -184,6 +184,13 @@ export async function mergeSteps({
     if (step === 'fill') return [process.execPath, [queueMjs, 'fill', '--scratchpad', scratch]];
     throw new Error(`unknown step ${step}`);
   };
+  /**
+   * LH-7: the cap of one step's child (ms). The gates: their budget (--timeout-sec above) plus the gate-queue wait cap
+   * and a margin; the migration push: migrations.pushTimeoutSec (default 300 s); the rest (merge-track, set done, fill):
+   * STEP_CAP_SEC.
+   */
+  const stepCapMs = (step) =>
+    step === 'gates' ? gateChildTimeoutMs(BASE_SETUP.timeoutSec) : step === 'migr-push' ? pushTimeoutSec(MIGR) * 1000 : STEP_CAP_SEC * 1000;
   // The tests inject the runner (QUEUE_MERGE_RUNNING = a module with default export run({ step, cmd, args }) ->
   // { code, out }), so there is never a real migrationPush, merge or gate run in a test.
   const injected = process.env.QUEUE_MERGE_RUNNING
@@ -378,20 +385,27 @@ export async function mergeSteps({
       // A test runner can answer as an interrupted child would ({ signal: 'SIGINT' }).
       if (r && interruptedBy({ signal: r.signal ?? null, status: r.code })) stepInterrupted(interruptedBy({ signal: r.signal ?? null, status: r.code }));
     } else {
-      const s = spawnSync(cmd, args, {
-        cwd: GIT_ROOT,
-        encoding: 'utf8',
-        maxBuffer: 1 << 28,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        shell: shell,
-      });
-      if (interruptedBy(s)) stepInterrupted(interruptedBy(s));
+      // LH-7: every step has an end (cli/merge/evidence.mjs Bounded children). The shell line (the migration push) runs
+      // through lib/treeRun.js runBounded, which ends its whole tree at the cap: a timeout of the shell alone left the
+      // real command running on Windows.
+      const capMs = stepCapMs(x.step);
+      const s = shell
+        ? require('./lib/treeRun.js').runBounded(cmd, { cwd: GIT_ROOT, timeoutMs: capMs })
+        : spawnCapped(cmd, args, { cwd: GIT_ROOT, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] }, capMs);
+      if (!s.timedOut && interruptedBy(s)) stepInterrupted(interruptedBy(s));
       r = {
-        code: s.status ?? 1,
-        out: `${s.stdout ?? ''}${s.stderr ?? ''}${s.error ? `\n${s.error.message}` : ''}`,
+        code: s.timedOut ? 1 : s.status ?? 1,
+        out: `${s.stdout ?? ''}${s.stderr ?? ''}${s.error ? `\n${s.error.message}` : ''}${s.timedOut ? `\n${cappedLine(`the step ${x.step}`, capMs)}` : ''}`,
+        timedOut: s.timedOut === true,
       };
     }
     writeLog(`===== ${x.step}: ${cmd} ${args.join(' ')} (exit ${r.code}) =====\n${r.out}`);
+    // A step stopped at its cap: the flow stops here, with the merge state kept for --resume (afterMerge.mjs). No base
+    // verdict and no red gate from it: nothing was decided (the next merge checks the base first).
+    if (r.timedOut) {
+      console.log(cappedLine(`the step ${x.step}`, stepCapMs(x.step)));
+      return { code: 1, out: r.out };
+    }
     if (x.step === 'merge') {
       if (r.code === 0) {
         // The invariant right after the merge (M6): HEAD holds the track's tip. A merge step that says "merged" while
