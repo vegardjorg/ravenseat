@@ -18,14 +18,16 @@
 // whatever its age (before, a live merge older than 6 h was taken over too; a stuck one is now released by the owner:
 // delete the folder). A holder on another host (a network data folder) is taken over after maxAgeMs (6 h). The task and
 // command ride in the token (queueLock meta), so a refusal names the merge that holds it. Only the holder's own token
-// (its nonce) is ever released.
+// (its nonce) is ever released. A folder with no holder to see (empty, or a token that cannot be read) is retried for
+// 2.5 s before the merge is refused, so a merge starting or ending at that moment does not fail the next one (RACE-3).
 // A merge.lock FILE from an older version is still honoured by the old rule (staleReason): a live holder holds, a stale
 // one is removed before the new lock is taken.
 //
 // No I/O beyond the data folder and the lock and state files; git is reached through a `gitPath` callback, so the
 // rules can be tested without a repo.
 //
-// Used by: cli/merge.mjs (cmdMerge). Tested in: lib/__tests__/mergeLock.test.ts, __tests__/queueMergeResume.test.ts.
+// Used by: cli/merge.mjs (cmdMerge). Tested in: lib/__tests__/mergeLock.test.ts, __tests__/queueMergeResume.test.ts,
+// lib/__tests__/queueLockCleanup.test.ts.
 // =============================================================
 
 const fs = require('node:fs');
@@ -41,6 +43,11 @@ const MAX_AGE_MS = 6 * 60 * 60 * 1000;
 const LOCK_NAME = '.mergeLock';
 /** The lock file of the versions before the lock moved to lib/queueLock.js; still honoured (see acquire). */
 const LEGACY_NAME = 'merge.lock';
+
+/** How long a merge retries when it sees no holder in the lock folder (see acquire). */
+const NO_HOLDER_RETRY_MS = 2_500;
+const RETRY_POLL_MS = 100;
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /** The lock (a lib/queueLock.js folder) in the data folder. */
 function lockFile(folder) {
@@ -114,14 +121,19 @@ function readLock(file) {
 }
 
 /**
- * Takes the merge lock. Never waits: a held lock is an answer for the caller (a clear message), not a reason to queue.
+ * Takes the merge lock. Never waits on a holder: a held lock is an answer for the caller (a clear message), not a reason
+ * to queue. Only when no holder is seen at all does it retry, for up to retryMs (see below).
  * @param {string} folder the data folder
  * @param {{ task: string, command?: string, now?: number, pid?: number, host?: string, alive?: Function,
- *   maxAgeMs?: number }} x
+ *   maxAgeMs?: number, retryMs?: number, sleep?: (ms: number) => void }} x  retryMs and sleep: for the tests
  * @returns {{ ok: true, file: string, lock: object, tookOver: { holder: object|null, reason: string }|null }
- *   | { ok: false, file: string, holder: object|null }}
+ *   | { ok: false, file: string, holder: object|null, seen?: string }}  seen: what the folder showed when no holder was
+ *   seen (for heldMessage)
  */
-function acquire(folder, { task, command = 'merge', now: clock, pid = process.pid, host = os.hostname(), alive = defaultAlive(clock), maxAgeMs = MAX_AGE_MS } = {}) {
+function acquire(
+  folder,
+  { task, command = 'merge', now: clock, pid = process.pid, host = os.hostname(), alive = defaultAlive(clock), maxAgeMs = MAX_AGE_MS, retryMs = NO_HOLDER_RETRY_MS, sleep = sleepMs } = {},
+) {
   const now = clock ?? Date.now();
   fs.mkdirSync(folder, { recursive: true });
   const file = lockFile(folder);
@@ -141,11 +153,44 @@ function acquire(folder, { task, command = 'merge', now: clock, pid = process.pi
     if (fs.existsSync(legacy)) return { ok: false, file: legacy, holder: readLock(legacy).holder ?? null };
     tookOver = { holder: seen.holder, reason };
   }
-  // One try (a held merge lock is an answer, not a reason to wait). staleAgeMs: another host's holder after 6 h.
-  const got = QL.acquire(file, { waitMs: 0, pid, hostname: host, isAlive: alive, now: () => now, staleAgeMs: maxAgeMs, meta: { task, command } });
-  if (!got.ok) return { ok: false, file, holder: holderOf(got.state?.tokens?.[0]?.owner) };
+  // A held merge lock is an answer, not a reason to wait: one try when a holder is seen. With no holder in sight (an
+  // empty folder, a token that cannot be read, a race lost to a merge starting or ending) a short retry instead: an
+  // empty folder is taken after QL.EMPTY_AGE_MS, which fits in NO_HOLDER_RETRY_MS (RACE-3). staleAgeMs: another host's
+  // holder after 6 h. The clock runs while retrying (the empty-folder age needs it), unless a test fixed it.
+  const tick = clock == null ? Date.now : () => clock;
+  const deadline = Date.now() + retryMs;
+  let got;
+  for (;;) {
+    got = QL.acquire(file, { waitMs: 0, pid, hostname: host, isAlive: alive, now: tick, staleAgeMs: maxAgeMs, meta: { task, command } });
+    if (got.ok || holderSeen(got, host)) break;
+    const left = deadline - Date.now();
+    if (left <= 0) break;
+    sleep(Math.min(RETRY_POLL_MS, left));
+  }
+  if (!got.ok) {
+    const holder = holderOf(got.state?.tokens?.[0]?.owner);
+    return { ok: false, file, holder, ...(holderSeen(got, host) ? {} : { seen: seenText(got.state) }) };
+  }
   if (got.tookOver) tookOver = { holder: holderOf(got.previous), reason: got.tookOver };
   return { ok: true, file, lock: got.me, tookOver };
+}
+
+/** A token with a pid and a host (the queue lock's usable owner). */
+const namedOwner = (o) => !!o && typeof o === 'object' && Number.isInteger(o.pid) && o.pid > 0 && typeof o.hostname === 'string' && o.hostname !== '';
+
+/** Did the try see a holder: a live one on this host, or one on another host (judged by its age, never retried)? */
+function holderSeen(got, host) {
+  if (got.verdict?.holderAlive) return true;
+  return (got.state?.tokens ?? []).some((t) => namedOwner(t.owner) && t.owner.hostname !== host);
+}
+
+/** What the lock folder showed when no holder was seen, for the message. */
+function seenText(state) {
+  if (!state) return 'the lock folder changed or could not be read on every try (a merge starting or ending at that moment)';
+  const age = Number.isFinite(state.ageMs) && state.ageMs >= 0 ? `, ${Math.round(state.ageMs / 1000)} s old` : '';
+  if (state.tokens.length) return `a lock token (${state.tokens.map((t) => t.name).join(', ')}) that cannot be read${age}`;
+  if (state.other.length) return `a lock folder without a token, with ${state.other.join(', ')} in it${age}`;
+  return `an empty lock folder${age}`;
 }
 
 /** A token as the holder the messages show ({ task, command, pid, host, started }), or null when it cannot be read. */
@@ -159,8 +204,20 @@ function release(folder, lock) {
   return QL.release(lockFile(folder), lock);
 }
 
-/** The message when another merge holds the lock. */
-function heldMessage({ file, holder, ravenseat = 'ravenseat', id }) {
+/**
+ * The message when another merge holds the lock. `seen` (acquire's) says what the lock folder showed when no holder was
+ * seen; a caller that does not pass it still gets a true text for the lock folder.
+ */
+function heldMessage({ file, holder, ravenseat = 'ravenseat', id, seen = null }) {
+  if (!holder && (seen || path.basename(String(file ?? '')) === LOCK_NAME)) {
+    const what = seen ?? 'no holder that could be read (an empty lock folder or a token that cannot be read)';
+    return (
+      `The merge lock is in the way, but no running merge was seen in it: ${what}, also after ` +
+      `${NO_HOLDER_RETRY_MS / 1000} s of retrying. Nothing was done.\n` +
+      `A merge may be starting or ending at this moment: run ${ravenseat} merge ${id} again. If it stays like this, ` +
+      `no merge holds it: delete ${file}.`
+    );
+  }
   const who = holder
     ? `${holder.command ?? 'merge'} ${holder.task ?? '?'} (pid ${holder.pid ?? '?'} on ${holder.host ?? '?'}, started ${holder.started ?? '?'})`
     : 'another process (the lock file cannot be read)';
