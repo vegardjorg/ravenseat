@@ -27,6 +27,17 @@ if (!process.env.QUEUE_ROOT) {
 import { testEnv } from './scripts/test-env.mjs';
 Object.assign(process.env, testEnv(process.env));
 import { defineConfig } from 'vitest/config';
+// Workers per run. Locally half the cores: with one worker per core the tests that spawn git and node starve the machine.
+// In CI only (CI set, as on GitHub runners), RAVENSEAT_CI_MAX_WORKERS can raise it (.github/workflows/ci.yml): a runner
+// does nothing else. Only a percentage (1-100%) or a whole number (1-99) counts; anything else keeps the local value.
+const LOCAL_MAX_WORKERS = '50%';
+function ciMaxWorkers(env) {
+  const v = String(env.RAVENSEAT_CI_MAX_WORKERS || '').trim();
+  if (!env.CI || !v) return null;
+  const pct = /^(\d{1,3})%$/.exec(v);
+  if (pct) return Number(pct[1]) >= 1 && Number(pct[1]) <= 100 ? v : null;
+  return /^\d{1,2}$/.test(v) && Number(v) >= 1 ? Number(v) : null;
+}
 export default defineConfig({
   test: {
     include: ['plugin/scripts/orchestrator/**/__tests__/**/*.test.{ts,mjs}', 'bench/**/__tests__/**/*.test.{ts,mjs}', 'scripts/__tests__/**/*.test.{ts,mjs}'],
@@ -37,8 +48,7 @@ export default defineConfig({
     pool: 'forks',
     // Keeps a file of blocking spawnSync tests from timing out vitest's own progress calls (see the file).
     setupFiles: ['plugin/scripts/orchestrator/__tests__/yieldBetweenTests.setup.mjs'],
-    // Half the cores: with one worker per core the tests that spawn git and node starve the machine.
-    maxWorkers: '50%',
+    maxWorkers: ciMaxWorkers(process.env) ?? LOCAL_MAX_WORKERS,
     // The default output, plus a reporter that only counts the tests for the local test run log (scripts/test-runs.mjs,
     // testRuns.log). It prints nothing and never fails a run; without the file (a partial checkout) only the default.
     reporters: fs.existsSync(new URL('./scripts/test-run-reporter.mjs', import.meta.url)) ? ['default', './scripts/test-run-reporter.mjs'] : ['default'],
