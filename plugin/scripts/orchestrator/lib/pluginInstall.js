@@ -1,6 +1,7 @@
 // =============================================================
 // lib/pluginInstall.js: which Ravenseat installs Claude Code knows of, which one runs here, and how to update it
-// (IN-2). Read only and offline: it reads files in the Claude folder and the project's settings, and writes nothing.
+// (IN-2). Read only and offline: it reads files in the Claude folder and the project's settings, and writes nothing
+// (pulseVersionLines alone writes its own state file, the versions the pulse has named).
 //
 //   readFacts({ env, projectDir, codeRoot })  the facts (below); never throws
 //   doctorRows(facts, { cli })                the doctor section "plugin": the running version, every install, two active
@@ -10,6 +11,11 @@
 //   updateHow(facts)                          the same as data for the board's update steps: pin-local, scope or null
 //   scopeLines(facts)                         setup's PRECHECK line on the scope, and from user scope one INFO line
 //   setupOf(config)                           { on: doctor.installCheck, default true }
+//   versionDrift(facts)                       FX-3: the running copy older than the installed one (restart), or the
+//                                             install older than the repo's plugin/.claude-plugin/plugin.json (update)
+//   pulseLines(facts, { seen })               the pulse's lines for that drift, once per installed version (pure)
+//   pulseVersionLines({ stateFile, ... })     the same read from disk, with the shown versions kept in stateFile; the
+//                                             only function here that writes, and only that file; never throws
 //
 // What it reads, all under the Claude folder (lib/claudeFingerprint.js claudeDir: RAVENSEAT_CLAUDE_DIR for tests, then
 // CLAUDE_CONFIG_DIR, then ~/.claude) unless named otherwise:
@@ -200,7 +206,90 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
   // The plugin folder in the user's ravenseat marketplace clone: the newer copy a pinned one is refreshed from.
   const global = kr.value?.[MARKETPLACE];
   const globalPlugin = global && typeof global.installLocation === 'string' ? pluginDirOf(global.installLocation) : null;
-  return { dir, projectDir, running, installs, offered, unread, globalPlugin };
+  // FX-3 (FR-43): the version Claude Code has installed for the key that runs here. A session keeps the plugin folder
+  // it started with (CLAUDE_PLUGIN_ROOT and the bin folder on PATH name the old cache folder), so after an update the
+  // running copy can be older than the install until Claude Code restarts.
+  const own = running.key ? installs.filter((i) => i.key === running.key && i.mark !== 'other project' && i.version) : [];
+  const inst = own.find((i) => i.mark === 'active here') ?? own.find((i) => i.scope === running.scope) ?? own[0] ?? null;
+  running.installed = inst ? { version: inst.version, scope: inst.scope, installPath: inst.installPath } : null;
+  // FR-48: in the Ravenseat repo itself, the plugin manifest on the base branch (only when it names this plugin).
+  let repo = null;
+  if (projectDir) {
+    const file = path.join(projectDir, 'plugin', '.claude-plugin', 'plugin.json');
+    const rr = readJson(file);
+    if (rr.value?.name === PLUGIN && typeof rr.value.version === 'string') repo = { version: rr.value.version, file };
+  }
+  return { dir, projectDir, running, installs, offered, unread, globalPlugin, repo };
+}
+
+/** The restart text (FX-3): a new session is not needed, claude --continue keeps this one. */
+const RESTART = 'restart Claude Code (claude --continue keeps the session)';
+
+/**
+ * FX-3: what is older than it should be, as data (an empty list when nothing is):
+ *   { kind: 'restart', running, installed }   the running copy is older than the install Claude Code lists for its key
+ *   { kind: 'repo', installed, repo }          the install (or the running copy without one) is older than the repo's
+ *                                              plugin/.claude-plugin/plugin.json: the fixes on the base branch do not run
+ * Equal versions, an unknown version or one that does not parse give nothing.
+ */
+function versionDrift(f) {
+  const r = f?.running;
+  const out = [];
+  if (!r?.root || !r.version) return out;
+  const installed = r.installed?.version ?? null;
+  if (installed && compare(r.version, installed) === -1) out.push({ kind: 'restart', running: r.version, installed });
+  const have = installed && compare(r.version, installed) === -1 ? installed : r.version;
+  if (f.repo?.version && compare(have, f.repo.version) === -1) out.push({ kind: 'repo', installed: have, repo: f.repo.version });
+  return out;
+}
+
+/** One drift as { key, text, fix }: key says which installed version a pulse line was shown for. */
+function driftText(d, f) {
+  if (d.kind === 'restart')
+    return { key: `installed:${d.installed}`, text: `running ravenseat ${d.running}, installed ${d.installed}: ${RESTART}`, fix: RESTART };
+  return {
+    key: `repo:${d.repo}`,
+    text: `the repo's plugin/.claude-plugin/plugin.json is ${d.repo}, the installed ravenseat ${d.installed}: the fixes on the base branch do not run yet`,
+    fix: `${updateCommand(f)}, then ${RESTART}; a broken queue is repaired on one branch, not through itself (see "Repair mode" in docs/orchestration.md)`,
+  };
+}
+
+/**
+ * The pulse's lines (FX-3), once per installed version: `seen` holds the keys already shown, the answer the keys to keep.
+ * Friction: one line per new version, 0 tokens otherwise; it stops nothing. Under doctor.installCheck with the section.
+ * @returns {{ lines: string[], seen: string[] }}
+ */
+function pulseLines(f, { seen = [] } = {}) {
+  const shown = new Set(seen);
+  const lines = [];
+  for (const d of versionDrift(f)) {
+    const t = driftText(d, f);
+    if (shown.has(t.key)) continue;
+    shown.add(t.key);
+    lines.push(d.kind === 'restart' ? `RAVENSEAT VERSION: ${t.text}.` : `RAVENSEAT VERSION: ${t.text}. Next: ${t.fix}.`);
+  }
+  return { lines, seen: [...shown] };
+}
+
+/**
+ * pulseLines read from disk: the facts for this project and the keys shown before (stateFile, JSON { shown: [] }),
+ * written back only when a line is new. codeRoot defaults to the plugin folder this file lies in. Never throws.
+ */
+function pulseVersionLines({ env = process.env, projectDir, codeRoot = path.resolve(__dirname, '..', '..', '..'), stateFile, config = {} } = {}) {
+  try {
+    if (!setupOf(config).on) return [];
+    const f = readFacts({ env, projectDir, codeRoot });
+    const before = stateFile ? readJson(stateFile).value?.shown : null;
+    const seen = Array.isArray(before) ? before.filter((x) => typeof x === 'string') : [];
+    const r = pulseLines(f, { seen });
+    if (r.lines.length && stateFile) {
+      fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+      fs.writeFileSync(stateFile, JSON.stringify({ shown: r.seen }, null, 2) + '\n');
+    }
+    return r.lines;
+  } catch {
+    return []; // error-ignored: a hint only, the pulse goes on without it
+  }
 }
 
 /**
@@ -294,11 +383,18 @@ function doctorRows(f, { cli = 'ravenseat' } = {}) {
   if (r.root) {
     const what = r.key ? `${r.key}${r.scope ? `, scope ${r.scope}` : ''}` : r.inProject ? 'a copy inside the project' : 'not from an install Claude Code lists';
     const text = `running ravenseat ${r.version ?? '(version unknown)'} from ${r.root} (${what})`;
-    const older = r.version && f.offered?.version ? compare(r.version, f.offered.version) === -1 : false;
+    // FX-3: an install that already has the offered version needs a restart, not an update (the WARN below says so).
+    const installedHasIt = !!r.installed?.version && !!f.offered?.version && [0, 1].includes(compare(r.installed.version, f.offered.version));
+    const older = r.version && f.offered?.version && !installedHasIt ? compare(r.version, f.offered.version) === -1 : false;
     if (older)
       out.push(row('WARN', `${text}; the ${f.offered.marketplace} marketplace clone offers ${f.offered.version}`,
         `${updateCommand(f)}; then ${cli} setup --settings`));
     else out.push(row('OK', text));
+    // FX-3: the running copy older than the install (WARN: restart), the install older than the repo (INFO: update).
+    for (const d of versionDrift(f)) {
+      const t = driftText(d, f);
+      out.push(row(d.kind === 'restart' ? 'WARN' : 'INFO', t.text, t.fix));
+    }
   }
   for (const i of f.installs) {
     // A same-name install at a more specific scope: which of the two Claude Code loads is not claimed here (IN-4); the
@@ -351,4 +447,4 @@ function doctorRows(f, { cli = 'ravenseat' } = {}) {
   return out;
 }
 
-module.exports = { SCOPES, setupOf, readFacts, updateCommand, pinnedUpdate, updateHow, scopeLines, doctorRows };
+module.exports = { SCOPES, setupOf, readFacts, updateCommand, pinnedUpdate, updateHow, scopeLines, doctorRows, versionDrift, pulseLines, pulseVersionLines };
