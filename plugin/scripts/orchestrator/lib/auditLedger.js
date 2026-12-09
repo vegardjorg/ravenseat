@@ -9,9 +9,11 @@
 // fingerprint and verdict ideas are adapted from cloudflare/security-audit-skill (MIT), credited in NOTICE (AU-3).
 //
 // UNITS. A unit is one part (a folder of files) x one checklist section. Id: `<lens>:<part>:<section>`, for example
-// `sec:plugin/scripts/orchestrator/queue-board:AUTHZ`. The part is the common folder of the unit's files ('.' for the
-// repo root), so the same path set always gives the same id, in any order or path separator. No line, run, agent or
-// verdict is ever in an id. `tree` is a hash of the git blob ids of the unit's files (`git ls-tree`, parseLsTree):
+// `sec:plugin/scripts/orchestrator/queue-board:AUTHZ`. The part is the folder path the caller chose ('.' for the repo
+// root; partOf gives the common folder as a help), never derived from the files, and every file lies under it: two
+// file sets with the same common folder would otherwise share an id. A run's unit list (validateUnits) never repeats
+// an id and holds a file in at most one unit per lens and section. No line, run, agent or verdict is ever in an
+// id. `tree` is a hash of the git blob ids of the unit's files (`git ls-tree`, parseLsTree):
 // one sorted `<path>\t<blob>` line per file, sha256, the first TREE_LEN hex. Any changed, added, removed or renamed
 // file changes it; that is the evidence of "unchanged" a re-run needs (a commit id alone is not).
 //
@@ -23,22 +25,24 @@
 //
 // ITEM VERDICTS: `ok@<file>:<line>` (where the control is enforced), `finding`, `n/a:<reason>`, `blocked:<what>`.
 //
-// FINDINGS (makeFinding): one record per fingerprint `<CWE-n or class>:<path>:<symbol>`, the path one of the files the
-// trace reaches. Verdict confirmed | needs_validation | rejected; severity H/M/L only on confirmed (with its reason
+// FINDINGS (makeFinding): one record per fingerprint `<CWE-n or class>:<path>:<symbol>`: the kind is the record's cwe
+// or class, the path one of the files the trace reaches and under the part of the finding's unit. Verdict confirmed | needs_validation | rejected; severity H/M/L only on confirmed (with its reason
 // and the exploit as evidence); needs_validation carries blockers and a validation plan; rejected a rejection reason.
 // Every record needs a CWE, a checklist item, a unit and a trace of file:line steps. Status (lifecycle, apart from
 // the verdict): open, fixed, accepted-risk, false-positive; a rejected claim is never open. Unknown fields are
 // refused. Text is agent output and so data: one line, control characters out, a length cap.
 //
 // DIFF (diffRuns) by fingerprint over the open records (confirmed or needs_validation, status open): new, still_open,
-// fixed (gone or marked fixed, AND its unit was reviewed again in the new run: covered or finding, not carried),
-// not_rechecked (gone, but its unit was not reviewed again), and dismissed (accepted-risk, false-positive or rejected
+// fixed (gone or marked fixed, AND its unit was reviewed again in the new run: covered or finding, not carried, AND
+// the fingerprint path is a file of that unit: under its part, listed by no other unit of the section),
+// not_rechecked (gone, but its unit or its file was not reviewed again), and dismissed (accepted-risk, false-positive or rejected
 // in the new run). The not_rechecked bucket is what keeps "fixed" honest.
 //
 // SARIF 2.1.0 (toSarif) is an export, never the store: ruleId = checklist item, rules[].properties.tags = CWE ids,
 // level H/M/L = error/warning/note, needs_validation = kind review with level none, locations = the last trace step,
 // codeFlows = the whole trace, partialFingerprints['ravenseat/v1'] = the fingerprint, baselineState from a diff
-// (a fixed finding is exported as absent), accepted-risk and false-positive as external suppressions, rejected claims
+// (a fixed finding is exported as absent, a not_rechecked one as its prior record, unchanged), uri segments
+// percent-encoded, accepted-risk and false-positive as external suppressions, rejected claims
 // left out. validateSarif checks the fields SARIF 2.1.0 requires and the ones this export relies on.
 // =============================================================
 'use strict';
@@ -177,11 +181,30 @@ function parseUnitId(id) {
   return { lens: m[1], part, section: m[3] };
 }
 
-/** A new planned unit for a path set and a section. */
-function makeUnit({ lens, section, files }) {
+/** True when the repo-relative path lies under the part folder ('.' holds every path). */
+function underPart(part, p) {
+  return part === '.' || (typeof p === 'string' && p.startsWith(`${part}/`));
+}
+
+/** Throws unless every file lies under the part. */
+function filesUnderPart(part, files) {
+  const out = files.find((f) => !underPart(part, f));
+  if (out !== undefined) throw fail('unit', 'files', `${out} is not under the part ${part}`);
+}
+
+/**
+ * A new planned unit for a part, a section and the part's files. The part is the caller's path (a folder, '.' for
+ * the repo root), never derived from the files: two path sets with the same common folder would get one id.
+ */
+function makeUnit({ lens, section, part, files }) {
+  if (part === undefined || part === null || part === '') {
+    throw fail('unit', 'part', 'is required: the folder path of the part ("." for the repo root)');
+  }
+  const p = partOrThrow(part);
+  const id = unitId(lens, p, section);
   const list = fileSet(files);
-  const part = partOf(list);
-  return { id: unitId(lens, part, section), lens, part, section, state: 'planned', files: list };
+  filesUnderPart(p, list);
+  return { id, lens, part: p, section, state: 'planned', files: list };
 }
 
 /** The canonical hash input: one `<path>\t<blob>\n` line per file, sorted by path. */
@@ -304,6 +327,7 @@ function validateUnit(unit, { itemIds } = {}) {
   }
   if (!STATES.includes(unit.state)) throw fail('unit', 'state', `must be one of ${STATES.join(', ')}`);
   const files = unit.files === undefined ? null : fileSet(unit.files);
+  if (files) filesUnderPart(parsed.part, files);
   if (unit.carried !== undefined && unit.carried !== false) {
     if (unit.carried !== true || !ANSWER_STATES.includes(unit.state)) {
       throw fail('unit', 'carried', 'is only true on a covered or finding unit');
@@ -323,7 +347,7 @@ function validateUnit(unit, { itemIds } = {}) {
   }
   unit.reviewed.forEach((r, i) => {
     const p = pathOrThrow('unit', `reviewed[${i}]`, r);
-    const inside = files ? files.includes(p) : parsed.part === '.' || p.startsWith(`${parsed.part}/`);
+    const inside = files ? files.includes(p) : underPart(parsed.part, p);
     if (!inside) throw fail('unit', `reviewed[${i}]`, 'is not a file of this unit');
   });
   const c = checkItems(unit.items, itemIds);
@@ -342,6 +366,38 @@ function validateUnit(unit, { itemIds } = {}) {
     checkFingerprintList(unit.fingerprints, true);
   }
   return unit;
+}
+
+/**
+ * Check a run's unit list: every unit (validateUnit; `itemIds` is { <SECTION>: [item ids] }), no id twice, and no
+ * file in two units of the same lens and section (a file has one answer per section). Returns the list.
+ */
+function validateUnits(units, { itemIds } = {}) {
+  if (!Array.isArray(units)) throw fail('unit', 'units', 'must be a list of units');
+  const ids = new Map();
+  const fileOwner = new Map();
+  units.forEach((u, i) => {
+    const parsed = parseUnitId(u && u.id);
+    const sectionItems = parsed && itemIds && Array.isArray(itemIds[parsed.section]) ? itemIds[parsed.section] : undefined;
+    try {
+      validateUnit(u, { itemIds: sectionItems });
+    } catch (e) {
+      e.message = `${e.message} (units[${i}])`;
+      throw e;
+    }
+    if (ids.has(u.id)) {
+      throw fail('unit', `units[${i}].id`, `${u.id} is already the id of units[${ids.get(u.id)}]: two units never share an id`);
+    }
+    ids.set(u.id, i);
+    for (const f of u.files === undefined ? [] : fileSet(u.files)) {
+      const key = `${parsed.lens}:${parsed.section}\t${f}`;
+      if (fileOwner.has(key)) {
+        throw fail('unit', `units[${i}].files`, `${f} is already in units[${fileOwner.get(key)}] for section ${parsed.section}`);
+      }
+      fileOwner.set(key, i);
+    }
+  });
+  return units;
 }
 
 function checkFingerprintList(list, required) {
@@ -489,14 +545,22 @@ function makeFinding(input) {
     throw fail('finding', 'checklist_item', 'is required, as a checklist item id such as SEC-AUTHZ-01');
   }
   out.checklist_item = r.checklist_item;
-  if (!parseUnitId(r.unit)) throw fail('finding', 'unit', 'is required, as <lens>:<part>:<SECTION>');
+  const unit = parseUnitId(r.unit);
+  if (!unit) throw fail('finding', 'unit', 'is required, as <lens>:<part>:<SECTION>');
   out.unit = r.unit;
   out.trace = traceOf(r.trace);
 
   const fp = parseFingerprint(r.fingerprint);
   if (!fp) throw fail('finding', 'fingerprint', 'must be <CWE or class>:<path>:<symbol>, with no line number');
+  if (fp.kind !== out.cwe && fp.kind !== out.class) {
+    throw fail('finding', 'fingerprint', `kind ${fp.kind} must be the record's cwe or class`);
+  }
   if (!out.trace.some((s) => s.file === fp.path)) {
     throw fail('finding', 'fingerprint', 'names a path the trace never reaches');
+  }
+  // A path outside the unit would be called fixed when the unit is reviewed again, though nobody read that file.
+  if (!underPart(unit.part, fp.path)) {
+    throw fail('finding', 'fingerprint', `names ${fp.path}, which is outside its unit part ${unit.part}`);
   }
   out.fingerprint = r.fingerprint;
 
@@ -569,6 +633,24 @@ function recheckedIn(unitsById, id) {
   return Boolean(u) && ANSWER_STATES.includes(u.state) && u.carried !== true;
 }
 
+/**
+ * The finding's fingerprint path is a file of its unit in this run: under the unit's part, and listed by no other
+ * unit of the same lens and section (a deeper part owns it then). A record from disk is checked again here, since
+ * makeFinding may not have made it.
+ */
+function pathOfUnit(f, unitsById) {
+  const fp = parseFingerprint(f.fingerprint);
+  const own = parseUnitId(f.unit);
+  if (!fp || !own || !underPart(own.part, fp.path)) return false;
+  for (const u of unitsById.values()) {
+    if (u.id === f.unit || !Array.isArray(u.files)) continue;
+    const other = parseUnitId(u.id);
+    if (!other || other.lens !== own.lens || other.section !== own.section) continue;
+    if (u.files.some((p) => normalizePath(p) === fp.path)) return false;
+  }
+  return true;
+}
+
 function byFingerprint(findings) {
   const m = new Map();
   for (const f of Array.isArray(findings) ? findings : []) if (f && f.fingerprint) m.set(f.fingerprint, f);
@@ -583,7 +665,11 @@ function diffRuns(oldRun, newRun) {
   const before = byFingerprint(oldRun && oldRun.findings);
   const after = byFingerprint(newRun && newRun.findings);
   const units = new Map();
-  for (const u of (newRun && Array.isArray(newRun.units) ? newRun.units : [])) if (u && u.id) units.set(u.id, u);
+  (newRun && Array.isArray(newRun.units) ? newRun.units : []).forEach((u, i) => {
+    if (!u || !u.id) return;
+    if (units.has(u.id)) throw fail('run', `units[${i}].id`, `${u.id} is already the id of another unit: two units never share an id`);
+    units.set(u.id, u);
+  });
   const out = Object.fromEntries(DIFF_BUCKETS.map((b) => [b, []]));
   const entry = (fp, b, a) => ({ fingerprint: fp, unit: (a || b).unit, before: b || null, after: a || null });
 
@@ -593,7 +679,7 @@ function diffRuns(oldRun, newRun) {
     if (isOpen(a)) out.still_open.push(entry(fp, b, a));
     else if (a && (a.verdict === 'rejected' || a.status === 'accepted-risk' || a.status === 'false-positive')) {
       out.dismissed.push(entry(fp, b, a));
-    } else if (recheckedIn(units, b.unit)) out.fixed.push(entry(fp, b, a));
+    } else if (recheckedIn(units, b.unit) && pathOfUnit(b, units)) out.fixed.push(entry(fp, b, a));
     else out.not_rechecked.push(entry(fp, b, a));
   }
   for (const [fp, a] of after) {
@@ -622,7 +708,8 @@ function isRunId(id) {
 function sarifLocation(step) {
   const loc = {
     physicalLocation: {
-      artifactLocation: { uri: encodeURI(step.file), uriBaseId: SRCROOT },
+      // Per segment: encodeURI would keep '#' and '?', which a reader takes as fragment and query.
+      artifactLocation: { uri: step.file.split('/').map(encodeURIComponent).join('/'), uriBaseId: SRCROOT },
       region: { startLine: step.line },
     },
   };
@@ -677,13 +764,21 @@ function toSarif({ runId: id, lens, findings, rules = [], diff = null, toolVersi
     (f) => f && f.verdict !== 'rejected' && f.status !== 'fixed',
   );
   const absent = diff ? diff.fixed.map((e) => e.before).filter(Boolean) : [];
+  // An open finding whose unit was not reviewed again stays in the export (its prior record, unchanged): left out,
+  // code scanning would close the alert though nobody checked the code.
+  const exported = new Set(recs.map((f) => f.fingerprint));
+  const stale = diff ? diff.not_rechecked.map((e) => e.before).filter((f) => f && !exported.has(f.fingerprint)) : [];
   const baseline = new Map();
   if (diff) {
     for (const e of diff.new) baseline.set(e.fingerprint, 'new');
     for (const e of diff.still_open) baseline.set(e.fingerprint, sameFinding(e.before, e.after) ? 'unchanged' : 'updated');
   }
   const ruleText = new Map((Array.isArray(rules) ? rules : []).map((r) => [r.id, r]));
-  const all = [...recs.map((f) => ({ f, state: baseline.get(f.fingerprint) || (diff ? 'unchanged' : null) })), ...absent.map((f) => ({ f, state: 'absent' }))];
+  const all = [
+    ...recs.map((f) => ({ f, state: baseline.get(f.fingerprint) || (diff ? 'unchanged' : null) })),
+    ...stale.map((f) => ({ f, state: 'unchanged' })),
+    ...absent.map((f) => ({ f, state: 'absent' })),
+  ];
   all.sort((x, y) => (x.f.fingerprint < y.f.fingerprint ? -1 : x.f.fingerprint > y.f.fingerprint ? 1 : 0));
 
   const ruleIds = [...new Set(all.map((x) => x.f.checklist_item))].sort();
@@ -842,6 +937,7 @@ module.exports = {
   canTransition,
   transition,
   validateUnit,
+  validateUnits,
   carryUnit,
   fingerprint,
   parseFingerprint,
