@@ -11,7 +11,7 @@
   },
   "scripts": {
     "test": "vitest run",
-    "lint": "eslint .",
+    "lint": "eslint . --cache --cache-strategy content --cache-location node_modules/.cache/eslint/",
     "redteam": "vitest run plugin/scripts/orchestrator/__tests__/redteam",
     "redteam:report": "node scripts/redteam-report.mjs",
     "docs:checks": "node scripts/checks-doc-table.mjs",
