@@ -86,7 +86,7 @@ describe('the rules (pure)', () => {
       protectedPaths: PROT,
       named: ['src/a.js', 'plugin/scripts/orchestrator/cli/x.mjs', 'package.json'],
     });
-    expect(line).toMatch(/^WARNING: A-1 has no owned_files/);
+    expect(line).toMatch(/^WARNING: A-1: class K with no owned_files\. /);
     expect(line).toMatch(/merge stops on every protected path/);
     expect(line).toContain('ravenseat edit A-1 --files plugin/scripts/orchestrator/cli/x.mjs,package.json');
     expect(line).toContain('"folder/" allowed');
@@ -156,9 +156,9 @@ describe('queue.mjs (a temporary queue)', () => {
     const t = { ...task('N-1', 'waiting'), mission: 'Change plugin/scripts/orchestrator/cli/x.mjs and src/y.js.' };
     const r = p.ravenseat(['add', '--json', JSON.stringify({ tasks: [t] })]);
     expect(r.code, r.out).toBe(0);
-    expect(r.out).toMatch(/WARNING: N-1 has no owned_files/);
+    expect(r.out).toMatch(/WARNING: N-1: class K with no owned_files\. After the start/);
     expect(r.out).toContain('edit N-1 --files plugin/scripts/orchestrator/cli/x.mjs');
-    expect(r.out).not.toMatch(/N-1: class K with no owned_files/);
+    expect(r.out).not.toMatch(/N-1: class K with no owned_files: nothing is promised/);
   });
 
   it('a track adds a free file to its own task after the start; --files (replace) stays locked', () => {

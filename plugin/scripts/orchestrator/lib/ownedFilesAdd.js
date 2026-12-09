@@ -225,7 +225,7 @@ function noOwnedFilesWarning(task, { protectedPaths = [], named = [], cli = 'rav
     if (s && !prot.includes(s) && isProtected(s, protectedPaths)) prot.push(s);
   }
   return (
-    `WARNING: ${task.id} has no owned_files. After the start a track can only add free files (${cli} edit ${task.id} --add-files a,b); ` +
+    `WARNING: ${task.id}: class ${task.class ?? 'K'} with no owned_files. After the start a track can only add free files (${cli} edit ${task.id} --add-files a,b); ` +
     'guard and config files and files other tasks own stay the owner\'s, and the merge stops on every protected path the branch changes that the task does not own. ' +
     `List the expected files or folders now ("folder/" allowed): ${cli} edit ${task.id} --files ${prot.length ? prot.join(',') : '<files>'}` +
     (prot.length ? ` (the protected paths the mission names; add the rest).` : '.')

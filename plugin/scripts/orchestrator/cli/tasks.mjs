@@ -611,6 +611,8 @@ function noOwnedFilesLine(n, protectedPaths) {
   try {
     if ((n?.owned_files ?? []).length) return null;
     const SC = require('./lib/startChecks.js');
+    // The PS-2 switch (planChecks.emptyOwnership) and lite mode (no ownership there) turn this line off too.
+    if (!SC.setup(CONFIG).emptyOwnership || LM.isLite(CONFIG)) return null;
     const text = n?.mission == null ? '' : (readMission(n).text ?? '');
     const named = SC.missionPaths({ ...n, mission: text });
     const PR2 = require('./lib/queueProposals.js');
