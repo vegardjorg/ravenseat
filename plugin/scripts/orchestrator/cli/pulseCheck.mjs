@@ -71,7 +71,7 @@ import path from 'node:path';
 import { cloudPulseItems } from './cloud.mjs';
 import { logEvent, logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
-import { a, autoAcceptIn, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, pulseCursor, read, readCursor, require, uncommittedPaths } from './context.mjs';
+import { a, autoAcceptIn, CLI, CONFIG, edit, FOLDER, HERE, L, MAIN_TREE, pulseCursor, read, readCursor, require, uncommittedPaths } from './context.mjs';
 import { inspectionDue } from './inspection.mjs';
 import { dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findWithoutAgent, measureLoad, trackReport } from './tracks.mjs';
 
