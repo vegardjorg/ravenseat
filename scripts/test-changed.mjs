@@ -18,7 +18,9 @@
 //   - name mentions: a file that names another repo file by its base name (`'merge-track.mjs'`, `hook-push-guard.mjs`,
 //     `'contextGuard.js'` in a path.join) depends on it. In source files only string literals count (a comment runs
 //     nothing), and only in a source that starts processes (spawn, exec, fork) or reads files; in test files, test
-//     helpers and shell shims the whole text counts. Three kinds of edge:
+//     helpers and shell shims the whole text counts, except (TSTL-2) another test file named only in a comment ("the
+//     same reading as x.test.ts" runs no test) and the files a `// test-pick: stop at <names> (<reason>)` marker names
+//     (command text the test only judges, fixture names; see stopAt). Three kinds of edge:
 //       exec: the file runs or loads the other one; followed transitively.
 //       read: a source that reads files but starts no process names another file; counts only when that file itself
 //         changed (its text is the input), not for what that file depends on.
@@ -456,6 +458,27 @@ export function listsOwnFolder(text) {
 // turns unknown calls and `git ls-files` into temp. It never hides a repo call (fail closed): a marked file with one is
 // still a reader, and the pick says so (markedButRepo).
 export const TEMP_ONLY_MARKER = /\/\/\s*test-pick:\s*lists temp only\b/;
+
+// TSTL-2: a test file or helper that names a file only as text it judges or evaluates (a command line a guard reads, a
+// fixture string) says so, one line per marker, the comment first on its line:
+//   // test-pick: stop at gates.mjs, lib/push-check.mjs (<reason>)
+// The pick then does not follow this file's name edges to those files (a base name, or the end of a repo path). It is
+// fail closed: an import or a relative path the file loads is always followed, a product source has no marker, and a
+// marker without a reason in parentheses does nothing (the pick says so: unreasonedStops).
+const STOP_MARKER = /^[ \t]*\/\/[ \t]*test-pick:[ \t]*stop at\b([^\n]*)/gm;
+
+/** The names a file's "stop at" markers give: { names, unreasoned } (markers without a reason count, and give none). */
+export function stopAt(text) {
+  const names = [];
+  let unreasoned = 0;
+  for (const m of text.matchAll(STOP_MARKER)) {
+    const r = m[1].match(/^([^(]*)\(\s*[^)\s][^)]*\)\s*$/);
+    const list = r ? r[1].split(/[\s,]+/).map((s) => s.replace(/^\.\//, '')).filter(Boolean) : [];
+    if (!list.length) unreasoned++;
+    else names.push(...list);
+  }
+  return { names, unreasoned };
+}
 const LIST_CALL_RE = /\b(readdirSync|readdir|globSync|opendirSync)\s*\(([^;\n]*)/g;
 const TEMP_MAKER = /\bmkdtemp(Sync)?\s*\(|\btmpdir\s*\(|\btmpDir\s*\(|\bmakeTemp\w*\s*\(|\btempDir\s*\(/;
 
@@ -1498,6 +1521,7 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
   const computedIn = new Map(); // source file -> the loader word with a computed argument
   const treeReaderTests = new Set();
   const markedButRepo = []; // TSTL-1: marked temp-only but one listing reaches the repo (still a reader, said in the pick)
+  const unreasonedStops = []; // TSTL-2: a "stop at" marker without a reason (does nothing, said in the pick)
   const treeReaderSources = new Set();
   const runtimeOnlySources = new Set(); // TSTL-1: sources that list only run-time folders (listsOnlyRuntime)
   const codeOnlySources = new Set(); // TSTL-1: sources whose listings keep only code files (listsOnlyCode)
@@ -1551,13 +1575,15 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
    * `use`: what the source file can do with a name: { runs } (it starts processes) and { reads } (it reads files). A
    * source that does neither cannot depend on a code file by its name (a label like by: 'merge.mjs'), and only a source
    * that starts processes runs queue.mjs or the router with a command word.
+   * `keep(name, target)`: for a file under __tests__, whether its name edge to target counts (TSTL-2: not a test file
+   * named only in a comment, not a file its "stop at" marker names). Null keeps every edge.
    */
-  const mentionEdges = (p, texts, wordSource, prose = false, use = { runs: true, reads: true }, runText = null) => {
+  const mentionEdges = (p, texts, wordSource, prose = false, use = { runs: true, reads: true }, runText = null, keep = null) => {
     // A data file (json, html, css, yml) runs nothing itself: what it names is followed only for a test that reads it
     // (see dataDeps below), not for a source that reads it as settings.
     // A source that reads files but starts no process reads what it names as text (cliHelp.js reads a script's head
     // comment): it depends on that file's text, not on what that file loads (addReadDep).
-    const edge = !(isCode(p) || SHIM.test(p)) ? addDataDep : prose && !use.runs ? addReadDep : addDep;
+    let edge = !(isCode(p) || SHIM.test(p)) ? addDataDep : prose && !use.runs ? addReadDep : addDep;
     const names = new Map(); // name -> the files it can mean here
     texts.forEach((t, i) => {
       const isPath = !/\s/.test(t);
@@ -1568,14 +1594,28 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
         for (const target of namedFiles(n, t, prose ? texts[i - 1] : null, p)) into.add(target);
       }
     });
+    if (keep) {
+      for (const [n, targets] of [...names]) {
+        if (!targets.size) continue;
+        for (const target of [...targets]) if (!keep(n, target)) targets.delete(target);
+        if (!targets.size) names.delete(n);
+      }
+    }
     for (const [n, targets] of names) {
       if (!use.runs && !use.reads && CODE_EXT.test(n)) continue;
       for (const target of targets) edge(p, target);
     }
     if (!use.runs) return;
     const namesQueue = names.has('queue.mjs');
-    const namesRouter = names.has('ravenseat.mjs') || names.has('ravenseat.cmd') || texts.some((t) => /bin['"`]?\s*[,/]\s*['"`]?ravenseat\b/.test(t));
+    const routerKept = !keep || !exists(ROUTER) || keep(base(ROUTER), ROUTER);
+    const namesRouter =
+      names.has('ravenseat.mjs') || names.has('ravenseat.cmd') || (routerKept && texts.some((t) => /bin['"`]?\s*[,/]\s*['"`]?ravenseat\b/.test(t)));
     if (!namesQueue && !namesRouter) return;
+    // a cli module or script a "stop at" marker names is not followed through a command word either
+    if (keep) {
+      const inner = edge;
+      edge = (a, target) => keep(base(target), target) && inner(a, target);
+    }
     const words = new Set();
     // The command words: from string literals only, in the forms a command is given in (commandWords). A test's
     // titles and comments are full of words like "start", "next" and "show" that run nothing.
@@ -1603,8 +1643,15 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
         if (/^\.\.?\//.test(s)) for (const target of resolve(p, s.split(/[?#]/)[0], exists)) addDep(p, target);
       }
       if (inTests) {
-        // tests and helpers: the whole text counts (a comment or a computed string may still name what it runs)
-        mentionEdges(p, [text], strings);
+        // tests and helpers: the whole text counts (a comment or a computed string may still name what it runs), except
+        // TSTL-2: another test file named only in a comment ("as in queueAdopt.test.ts" runs no test), and the files
+        // this file's "stop at" marker names (text it only judges)
+        const stop = stopAt(text);
+        if (stop.unreasoned) unreasonedStops.push(p);
+        const inStrings = new Set(strings.flatMap((s) => [...namesIn(s)]));
+        const stopped = (target) => stop.names.some((n) => (n.includes('/') ? target === n || target.endsWith(`/${n}`) : base(target) === n));
+        const keep = (n, target) => !(isTest(target) && !inStrings.has(n)) && !stopped(target);
+        mentionEdges(p, [text], strings, false, undefined, null, keep);
         // TSTL-1: a listing counts only when it can list the repo (listsRepoFolders), not a temp folder the test made
         if (computed.length) treeReaderTests.add(p);
         else if (listsFiles(text) && LOCATES_ITSELF.test(text) && listsRepoFolders(text)) {
@@ -1820,6 +1867,7 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
   const r = result([...why.keys()], tests, why, onlyDocs ? 'docs only: no code affected, running the tests that read these files' : null, maxShare);
   r.hubs = [...stoppedAt].sort();
   r.markedButRepo = markedButRepo.sort();
+  r.unreasonedStops = unreasonedStops.sort();
   return r;
 }
 
@@ -2196,6 +2244,7 @@ function main(argv) {
     }
   }
   for (const f of pick.markedButRepo ?? []) console.log(`test:changed: ${f} is marked "lists temp only" but one listing reaches the repo: picked as a folder reader (TSTL-1)`);
+  for (const f of pick.unreasonedStops ?? []) console.log(`test:changed: ${f} has a "test-pick: stop at" marker without a (reason): it stops nothing (TSTL-2)`);
   console.log(`test:changed: ${pick.tests.length} of ${pick.total} test files (${changed.length} changed files against ${ref}; ${pick.reason}; ${secs} s)`);
   const hubs = hubLine(pick.hubs);
   if (hubs) console.log(hubs);

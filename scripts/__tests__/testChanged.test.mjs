@@ -5,6 +5,12 @@
 // tests pin each way a test can depend on a file (import, process by script name, command word through queue.mjs,
 // helper, text read, data file, folder reader) and each rule that falls back to the whole suite.
 // =============================================================
+// The repo file names below are keys and texts of the fake repo: nothing loads or runs them (TSTL-2). The real files
+// this test uses are test-changed.mjs (imported and started) and queue.mjs (read through a relative URL, still followed).
+// test-pick: stop at queue.mjs, context.mjs, merge.mjs, view.mjs, wiring.mjs, tracks.mjs, gates.mjs (fake repo names)
+// test-pick: stop at base.js, projectRoot.js, queueLogic.js, settings.js, turnTools.js, setup.mjs, test-env.mjs (fake repo names)
+// test-pick: stop at project.ts, projectRoot.test.ts, hooks.json, index.html, package.json, package-lock.json (fake repo names)
+// test-pick: stop at vitest.config.mjs, README.md, CHANGELOG.md, guide.md, costs.md (fake repo names)
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -34,6 +40,7 @@ import {
   skipsFull,
   SLOW_LIST,
   slowSkips,
+  stopAt,
   testListings,
   transitiveImporters,
 } from '../test-changed.mjs';
@@ -802,5 +809,67 @@ describe('the pick: listings that cannot see the repo (TSTL-1)', () => {
     expect(listsOnlyRuntime("items = fs.readdirSync(path.join(root, rel));\n// status, ls-files")).toBe(true);
     expect(listsOnlyRuntime("fs.readdirSync(path.resolve(__dirname, '..'));")).toBe(false);
     expect(listsOnlyRuntime("execFileSync('git', ['ls-files', '-z']);")).toBe(false);
+  });
+});
+
+describe('the pick: no comment edges between test files, and the "stop at" marker (TSTL-2)', () => {
+  const pickHook = (files) => pick([`${O}/hook-guard.mjs`], files, { maxShare: 1, hubShare: 1 });
+
+  it('a test file named only in a comment is no edge: nothing reaches the commenter through it', () => {
+    // a helper reads hooks.json (names hook-guard.mjs); a test imports the helper; another test says "as in" that test
+    const files = repo({
+      [`${O}/__tests__/hooksHelper.ts`]: "export const h = read(path.join(PLUGIN, 'hooks', 'hooks.json'));",
+      [`${O}/__tests__/useHooks.test.ts`]: "import { h } from './hooksHelper';",
+      [`${O}/__tests__/asIn.test.ts`]: "// the same wiring as useHooks.test.ts\nit('x', () => {});",
+      [`${O}/__tests__/runsIt.test.ts`]: "run(path.join(DIR, 'useHooks.test.ts'));",
+    });
+    const r = pickHook(files);
+    expect(names(r)).toContain('useHooks.test.ts');
+    expect(names(r)).not.toContain('asIn.test.ts');
+    // named in a string literal it is still an edge (the file may run it)
+    expect(names(r)).toContain('runsIt.test.ts');
+  });
+
+  it('a chain of comment, comment, fixture string: the marker stops the fixture string, the comments give no edge', () => {
+    const files = repo({
+      [`${O}/__tests__/guardRules.test.ts`]: [
+        '// test-pick: stop at hook-guard.mjs (the guard only judges this command text; nothing runs it)',
+        "expect(judge('node /c/r/hook-guard.mjs --x')).toBe('deny');",
+      ].join('\n'),
+      [`${O}/__tests__/guardWiring.test.ts`]: "// guardRules.test.ts has the decisions one by one\nit('x', () => {});",
+      [`${O}/__tests__/wiringHelper.ts`]: '// the same reading as guardWiring.test.ts\nexport const x = 1;',
+      [`${O}/__tests__/usesWiring.test.ts`]: "import { x } from './wiringHelper';",
+    });
+    const r = pickHook(files);
+    expect(names(r)).not.toContain('guardRules.test.ts');
+    expect(names(r)).not.toContain('guardWiring.test.ts');
+    expect(names(r)).not.toContain('usesWiring.test.ts');
+    // the tests that start the script are still picked
+    expect(names(r)).toEqual(expect.arrayContaining(['hook.test.ts', 'viaHelper.test.ts']));
+    expect(r.unreasonedStops).toEqual([]);
+  });
+
+  it('the marker is fail closed: no reason does nothing (and is said), an import is always followed, a string is no marker', () => {
+    const cmd = "\nexpect(judge('node /c/r/hook-guard.mjs --x')).toBe('deny');";
+    const files = repo({
+      [`${O}/__tests__/noReason.test.ts`]: `// test-pick: stop at hook-guard.mjs${cmd}`,
+      [`${O}/__tests__/imports.test.ts`]: "// test-pick: stop at hook-guard.mjs (only judged)\nimport G from '../hook-guard.mjs';",
+      [`${O}/__tests__/inString.test.ts`]: `const fixture = '// test-pick: stop at hook-guard.mjs (x)';${cmd}`,
+      [`${O}/__tests__/other.test.ts`]: `// test-pick: stop at lib/util.js (only judged)${cmd}`,
+    });
+    const r = pickHook(files);
+    expect(names(r)).toEqual(expect.arrayContaining(['noReason.test.ts', 'imports.test.ts', 'inString.test.ts', 'other.test.ts']));
+    expect(r.unreasonedStops).toEqual([`${O}/__tests__/noReason.test.ts`]);
+    expect(stopAt('// test-pick: stop at a.mjs, lib/b.js (why)\n  // test-pick: stop at c.mjs\nx')).toEqual({ names: ['a.mjs', 'lib/b.js'], unreasoned: 1 });
+  });
+
+  it('a stop at queue.mjs drops its command words too; product sources are followed as before', () => {
+    const files = repo({
+      [`${O}/__tests__/mergeRules.test.ts`]: "// test-pick: stop at queue.mjs (judged text)\nexpect(judge(`node ${Q} merge`)).toBe('x');\nconst Q = 'queue.mjs';",
+      [`${O}/lib/runsHook.js`]: "// test-pick: stop at hook-guard.mjs (a source never stops)\nspawnSync('node', ['hook-guard.mjs']);",
+      [`${O}/lib/__tests__/runsHook.test.ts`]: "import R from '../runsHook.js';",
+    });
+    expect(names(pick([`${O}/cli/merge.mjs`], files, { maxShare: 1, hubShare: 1 }))).not.toContain('mergeRules.test.ts');
+    expect(names(pickHook(files))).toContain('runsHook.test.ts');
   });
 });
