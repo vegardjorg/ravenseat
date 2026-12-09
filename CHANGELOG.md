@@ -5,6 +5,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+### Added
+- `ravenseat add` and `edit --files` expand a glob in owned_files to the exact tracked paths and refuse a glob that matches none (OWN-3).
+
 ## 0.24.0 (2026-12-09)
 
 ### Added

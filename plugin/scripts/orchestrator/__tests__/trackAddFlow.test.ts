@@ -4,7 +4,8 @@
 // Locks: (1) from a track branch it is always a proposal, whatever the file says; added_by comes from the branch; (2)
 // --approved is refused there; (3) a track may have 3 open proposals; (4) the same command in the main checkout still gives a
 // task that is ready, so the orchestrator's flow did not change; (5) the real hook lets a track add from its worktree and
-// refuses it from the main checkout; (6) the new dependency files are protected, and only warn with dependencyFiles warn.
+// refuses it from the main checkout; (6) the new dependency files are protected, and only warn with dependencyFiles warn;
+// (7) OWN-3: add and edit --files store a glob in owned_files as the exact tracked paths and refuse a glob that matches none.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -76,6 +77,15 @@ function project(mode = 'lite') {
     fromTrack: (...args: string[]) => runIn(worktree, ...args),
     fromMain: (...args: string[]) => runIn(repo, ...args),
     fromTrackB: (...args: string[]) => runIn(worktreeB, ...args),
+    // Tracked files in the main checkout (owned_files globs are expanded against git ls-files there).
+    track: (files: string[]) => {
+      for (const f of files) {
+        fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true });
+        fs.writeFileSync(path.join(repo, f), 'x\n');
+      }
+      g(['add', '--', ...files]);
+      g(['commit', '-q', '-m', 'files']);
+    },
     task: (id: string) => JSON.parse(fs.readFileSync(queueFile, 'utf8')).tasks.find((o: { id: string }) => o.id === id),
   };
 }
@@ -270,5 +280,42 @@ describe('ravenseat add from the main checkout', () => {
     expect(p.task('M-2').status).toBe('proposed');
     expect(p.fromMain('add', 'Approved', '--id', 'M-3', '--by', 'A-1', '--approved').code).toBe(0);
     expect(p.task('M-3').status).toBe('waiting');
+  });
+});
+
+describe('a glob in owned_files (OWN-3)', () => {
+  const NO_MATCH = 'glob matched 0 existing files; list new files by exact path';
+  it('add stores the exact tracked paths, and says so in one line', () => {
+    const p = project();
+    p.track(['src/a.ts', 'src/b.ts', 'src/c.js']);
+    const task = { id: 'G-1', title: 'Globs', mission: 'm', owned_files: ['README.md', 'src/*.ts'] };
+    const r = p.fromMain('add', '--json', JSON.stringify(task));
+    expect(r.code, r.out).toBe(0);
+    expect(p.task('G-1').owned_files).toEqual(['README.md', 'src/a.ts', 'src/b.ts']);
+    expect(r.out).toContain('owned_files glob "src/*.ts" stored as 2 exact paths: src/a.ts, src/b.ts');
+  });
+
+  it('add refuses a glob that matches no existing file, and adds nothing', () => {
+    const p = project();
+    p.track(['src/a.ts']);
+    const task = { id: 'G-2', title: 'Globs', mission: 'm', owned_files: ['lib/*.ts'] };
+    const r = p.fromMain('add', '--json', JSON.stringify(task));
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain(NO_MATCH);
+    expect(p.task('G-2')).toBeUndefined();
+  });
+
+  it('edit --files expands a glob the same way, and refuses one without a match', () => {
+    const p = project();
+    p.track(['src/a.ts', 'src/b.ts']);
+    expect(p.fromMain('add', '--json', JSON.stringify({ id: 'G-3', title: 'Globs', mission: 'm', owned_files: ['src/a.ts'] })).code).toBe(0);
+    const r = p.fromMain('edit', 'G-3', '--files', 'src/*.ts');
+    expect(r.code, r.out).toBe(0);
+    expect(p.task('G-3').owned_files).toEqual(['src/a.ts', 'src/b.ts']);
+    expect(r.out).toContain('G-3: owned_files glob "src/*.ts" stored as 2 exact paths');
+    const bad = p.fromMain('edit', 'G-3', '--files', 'lib/*.ts');
+    expect(bad.code).not.toBe(0);
+    expect(bad.out).toContain(NO_MATCH);
+    expect(p.task('G-3').owned_files).toEqual(['src/a.ts', 'src/b.ts']);
   });
 });

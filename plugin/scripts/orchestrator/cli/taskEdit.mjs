@@ -23,6 +23,7 @@ import { attemptRows, logTime, measurementLine, measureTask, minutes, readTimeLo
 import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
 import { keepAsNotBuilding, keepRefused, remarkReason } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
+import { expandOwnedGlobs } from './add.mjs';
 import { readDoc } from './planShared.mjs';
 import { logEvent } from './events.mjs';
 
@@ -355,6 +356,9 @@ export function cmdEdit() {
   if (!Object.keys(field).length && bonus == null && !read().tasks.some((x) => x.id === id)) die(`Unknown task ${id}`);
   if (!Object.keys(field).length && bonus == null)
     die(`Nothing changed: ${unknownFlags.length ? `edit does not know ${unknownFlags.join(', ')}. ` : ''}edit ${id} needs --json '{...}', --files a,b, --accept "<criterion>", --description "<text>" or --bonus "<text>". Status: ${CLI} set ${id} <status>.`);
+  // OWN-3: a glob in owned_files (--files or --json) becomes the exact tracked paths; no match refuses the edit.
+  const ownedGlobs = expandOwnedGlobs([field], { label: id });
+  if (ownedGlobs.errors.length) die(`Invalid change: ${ownedGlobs.errors.join('; ')}`);
   // The ids a `fixes` edit adds (not the ones already there): each is a new defect after merge for the finding log.
   let newFixes = [];
   // The mission this edit moved out of queue.json (moveLongMission), for the NOTE line and --answer-json.
@@ -472,10 +476,12 @@ export function cmdEdit() {
         ...(missionMoved.length ? { missionMoved: missionMovedJson(missionMoved) } : {}),
         // Only when the description is over the soft limit, for the same reason (a list, as in add).
         ...(descriptionLine ? { descriptionWarning: [descriptionLine] } : {}),
+        ...(ownedGlobs.notes.length ? { ownedGlobs: ownedGlobs.notes } : {}),
       }),
     );
   else {
     console.log(`${id} changed: ${changedField.join(', ')}`);
+    for (const x of ownedGlobs.notes) console.log(`Note: ${x}`);
     for (const m of missionMoved) console.log(missionMovedLine(m));
     printLinkWarning(links, 'changed');
     if (descriptionLine) console.log(descriptionLine);

@@ -27,6 +27,7 @@ import { configSavedLine, guardWeakening, logWeakened } from './settings.mjs';
 import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
 import { notBuildingLines } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
+import { expandOwnedGlobs } from './add.mjs';
 
 const FSRC = require('./lib/findingSources.js');
 // The task's short human summary (`description`): its stored form and the soft-limit WARNING (lib/taskDescription.js).
@@ -306,6 +307,9 @@ export function cmdAdd() {
   const planArg = a.includes('--plan') ? val('--plan') : null;
   if (a.includes('--plan') && (!planArg || planArg.startsWith('--')))
     die('--plan requires a plan entry id (ravenseat plan show)');
+  // OWN-3: a glob in owned_files becomes the exact tracked paths; a glob that matches nothing refuses the whole add.
+  const ownedGlobs = expandOwnedGlobs(newOnes);
+  if (ownedGlobs.errors.length) die(`Nothing added:\n  ${ownedGlobs.errors.join('\n  ')}`);
   const liteNotes = [];
   // The missions moved out of queue.json in this add (moveLongMission), for the NOTE lines and --answer-json.
   const missionMoved = [];
@@ -503,6 +507,7 @@ export function cmdAdd() {
         ...(notBuilding.length ? { notBuilding } : {}),
         ...(largeBatch ? { largeBatch } : {}),
         ...(zoneNotes.length ? { zones: zoneNotes } : {}),
+        ...(ownedGlobs.notes.length ? { ownedGlobs: ownedGlobs.notes } : {}),
       }),
     );
     return;
@@ -512,6 +517,7 @@ export function cmdAdd() {
   if (waiting.length) console.log(`Added: ${waiting.join(', ')}`);
   for (const m of missionMoved) console.log(missionMovedLine(m));
   for (const x of liteNotes) console.log(`Note: ${x}`);
+  for (const x of ownedGlobs.notes) console.log(`Note: ${x}`);
   for (const x of added.autoAccepted)
     console.log(`Auto-accepted ${x.id} by the owner's rules (${x.reason}); undo: ${CLI} proposals undo ${x.id}`);
   if (proposed.length)
