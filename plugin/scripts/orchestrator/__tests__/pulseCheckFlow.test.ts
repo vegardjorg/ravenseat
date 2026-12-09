@@ -15,7 +15,8 @@
 // `orchestrator pulse` does is not lost: a cloud track that finished or stopped, a new cloud tip not read yet, a
 // predicted conflict the pulse has not reported and a proposal auto-accept would take become ACTION items (a cloud
 // finish that waits on the owner's yes is an owner count), and after the pulse has run the tick is SILENT again.
-// pulse-check never fetches and never writes the pulse's caches.
+// pulse-check never fetches and never writes the pulse's caches. (8) FR-46: a prepared round no agent took is ACTION
+// with `fill --only-rounds`, which prints its agent line and starts no new task.
 // Runs ravenseat.mjs (which runs queue commands in-process) against a temporary queue and repo. Never the main repo.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
@@ -465,5 +466,79 @@ describe('ravenseat pulse-check: what only orchestrator pulse does is not lost',
     expect(lines[0]).toBe('ACTION: 1');
     expect(lines[1]).toBe("AUTO-ACCEPT 1 proposal(s) fit the owner's rules (P1). Next: ravenseat orchestrator pulse");
     expect(changed(before, snapshot(p.folder))).toEqual(['orchestrator.json']);
+  });
+});
+
+// FR-46: fix rounds that ravenseat resume prepared sat without an agent for 11 h, because the only hint was a show line.
+// pulse-check makes such a round an ACTION item after the noAgentMin grace (15 min) with `fill --only-rounds`, and that
+// command prints the agent line of the prepared round from its prompt file and selects, reserves and starts nothing new.
+describe('prepared rounds without an agent (FR-46)', () => {
+  const HOOKS = { sandbox: false, network: 'hook', hooks: true };
+
+  /** Task A in review with fix round 1 reserved 30 min ago (no agent started it), and T1 waiting. */
+  function preparedProject({ minutesAgo = 30, prompt = true } = {}) {
+    const reserved = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    const p = project([
+      task('A', {
+        status: 'review',
+        branch: 'queue/A',
+        started: OLD_ISO,
+        migr_block: null,
+        attempts: [
+          { id: 'a2', client: 'claude', role: 'track', round: 1, state: 'reserved', reserved, base_sha: null, guard: HOOKS, artifacts: { report: null, handover: null } },
+        ],
+        resumed: [{ round: 1, reason: 'fix', mode: 'new', time: reserved }],
+      }),
+      task('T1'),
+    ]);
+    p.g(['branch', 'queue/A']);
+    // Evidence that the start hook works: another track's labelled start row.
+    const row = { time: new Date(OLD_MS + 60_000).toISOString(), event: 'start', agent_id: 'agent-z1', agent_type: 'track', track: 'Z' };
+    fs.writeFileSync(path.join(p.folder, 'times.jsonl'), `${JSON.stringify(row)}\n`);
+    if (prompt) fs.writeFileSync(path.join(p.scratch, 'prompt-A-r1.md'), '# TRACK A-r1\n');
+    const queue = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8'));
+    return { ...p, queue };
+  }
+
+  it('pulse-check: a prepared round older than 15 min is ACTION with fill --only-rounds', () => {
+    const p = preparedProject();
+    const r = p.run('pulse-check', '--scratchpad', p.scratch);
+    expect(r.code).toBe(EXIT_ACTION);
+    const line = r.out.split('\n').find((l) => l.startsWith('NO AGENT A:'));
+    expect(line).toMatch(/^NO AGENT A: round 1 prepared .+ ago, no agent started it\./);
+    expect(line).toContain(`Next: ravenseat fill --only-rounds --scratchpad ${p.scratch}`);
+  });
+
+  it('pulse-check: within the 15 min grace the round is no ACTION item', () => {
+    const p = preparedProject({ minutesAgo: 5 });
+    expect(p.run('pulse-check', '--scratchpad', p.scratch).out).not.toContain('NO AGENT A');
+  });
+
+  it('fill --only-rounds prints the prepared round\'s agent line and starts no new task', () => {
+    const p = preparedProject();
+    const before = JSON.stringify(p.queue().tasks);
+    const r = p.run('fill', '--only-rounds', '--scratchpad', p.scratch);
+    expect(r.code, r.err).toBe(0);
+    const prompt = path.join(p.scratch, 'prompt-A-r1.md');
+    expect(r.out).toContain(`ROUND A-r1: prepared `);
+    expect(r.out).toContain('Start these in the SAME turn:');
+    expect(r.out).toContain(`You are track A-r1 in the work queue`);
+    expect(r.out).toContain(prompt);
+    expect(r.out).not.toContain('T1');
+    // Nothing selected, reserved or marked: T1 waits, A keeps its one reservation, no new prompt file.
+    expect(JSON.stringify(p.queue().tasks)).toBe(before);
+    expect(fs.existsSync(path.join(p.scratch, 'prompt-T1.md'))).toBe(false);
+  });
+
+  it('fill --only-rounds: no prepared round prints so; a missing prompt file gives the resume command', () => {
+    const idle = project([task('T1')]);
+    const r = idle.run('fill', '--only-rounds', '--scratchpad', idle.scratch);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out.trim()).toBe('No prepared rounds without an agent.');
+    const p = preparedProject({ prompt: false });
+    const gone = p.run('fill', '--only-rounds', '--scratchpad', p.scratch);
+    expect(gone.code, gone.err).toBe(0);
+    expect(gone.out).toContain(`A-r1: no prompt file; make the round again: ravenseat resume A --reason fix --scratchpad ${p.scratch}`);
+    expect(gone.out).not.toContain('SAME turn');
   });
 });
