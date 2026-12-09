@@ -14,7 +14,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import { findBroad } from '../broadPermissions';
-import { GROUPS, rulesFor, safeAllow } from '../permissionRules';
+import { GROUP_ASKS, GROUPS, rulesFor, safeAllow } from '../permissionRules';
 
 const ALL_OFF = { enabled: true, queueRead: false, queueWork: false, gitLocal: false, folders: false, checkpoints: false, tests: false };
 const only = (key: string) => ({ ...ALL_OFF, [key]: true });
@@ -59,13 +59,38 @@ describe('rulesFor: each group alone gives exactly its rules, in both forms', ()
     const r = rulesFor({ switches: only('gitLocal') });
     expect(r.allow).toEqual(
       sortedUnique(
-        ['git add *', 'git commit *', 'git worktree add *', 'git worktree list*', 'git worktree prune*', 'git fetch*',
-          'git branch', 'git branch --list', 'git branch --show-current'].flatMap(both),
+        ['git add *', 'git commit *', 'git worktree add *', 'git worktree list*', 'git worktree prune*', 'git fetch',
+          'git fetch *', 'git branch', 'git branch --list', 'git branch --show-current'].flatMap(both),
       ),
     );
     // No allow can cover git branch -D.
     expect(r.allow.some((a) => /git branch(?: \*|\*)/.test(a))).toBe(false);
-    expect(r.ask).toEqual([]);
+    expect(r.ask).toEqual(sortedUnique(['git fetch *--upload-pack*', 'git fetch-pack*'].flatMap(both)));
+    expect(r.ask).toEqual(GROUP_ASKS.gitLocal.flatMap(both).sort());
+  });
+
+  it('gitLocal: no allow covers git fetch-pack, and a fetch with a program option asks (review H1)', () => {
+    const r = rulesFor({ switches: only('gitLocal') });
+    // Claude Code's matcher: `*` is any run of characters, the rest is literal.
+    const matches = (rule: string, cmd: string) => {
+      const body = rule.replace(/^(?:Bash|PowerShell)\(/, '').replace(/\)$/, '');
+      const re = new RegExp(`^${body.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+      return re.test(cmd);
+    };
+    const allowed = (cmd: string) => r.allow.some((a) => a.startsWith('Bash(') && matches(a, cmd));
+    const asked = (cmd: string) => r.ask.some((a) => a.startsWith('Bash(') && matches(a, cmd));
+    expect(r.allow).not.toContain('Bash(git fetch*)');
+    expect(r.allow).not.toContain('PowerShell(git fetch*)');
+    expect(allowed('git fetch')).toBe(true);
+    expect(allowed('git fetch origin main')).toBe(true);
+    expect(asked('git fetch origin main')).toBe(false);
+    for (const cmd of ['git fetch-pack --upload-pack=evil .', 'git fetch-pack x']) {
+      expect(allowed(cmd), cmd).toBe(false);
+      expect(asked(cmd), cmd).toBe(true);
+    }
+    for (const cmd of ['git fetch --upload-pack=evil .', 'git fetch --upload-pack evil .', 'git fetch origin --upload-pack=x'])
+      expect(asked(cmd), cmd).toBe(true);
+    expect(safeAllow('Bash(git fetch-pack *)')).toBe(false);
   });
 
   it('checkpoints: the must-confirm steps as ask rules, no allow, and no plain git push', () => {
@@ -201,6 +226,14 @@ describe('rulesFor: additionalDirectories', () => {
       worktreeRoots: [gone, path.join(project, '.claude', 'worktrees'), '.claude/worktrees', project],
       dataFolder: 'scripts/.queue',
     });
+    expect(r.additionalDirectories).toEqual([]);
+  });
+
+  it('a project subfolder whose name starts with two dots is inside, not outside (review L1)', () => {
+    const project = mkdir('proj');
+    const dotted = path.join(project, '..data');
+    fs.mkdirSync(dotted);
+    const r = rulesFor({ switches: only('folders'), projectRoot: project, worktreeRoots: [dotted], dataFolder: '..data' });
     expect(r.additionalDirectories).toEqual([]);
   });
 

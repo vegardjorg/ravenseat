@@ -16,6 +16,7 @@
 //                checkpoints, tests }); only `true` turns a group on, so a missing or odd value gives nothing
 //     gates      { quick: [], full: [] } from queue.config.json (or one array of commands)
 //   GROUPS       the fixed rule words per group (read only)
+//   GROUP_ASKS   ask rules a group writes besides its allows (gitLocal: the fetch forms that run a program)
 //   FORBIDDEN    command starts that never become an allow, whatever a group or a gate command says
 //   safeAllow(rule)   true when an allow rule clears FORBIDDEN and lib/broadPermissions.js findBroad
 //
@@ -45,12 +46,20 @@ const QUEUE_WORK = Object.freeze([
 
 /**
  * Local git steps. `git branch` only in its list forms: no prefix here can cover `git branch -D`.
+ * `git fetch` and `git fetch *` with a space, never `git fetch*`: that would also cover `git fetch-pack`, and
+ * `--upload-pack=<program>` runs any program (PERM-4 review H1). The program options ask through GIT_LOCAL_ASK.
  * The strings are the rule bodies as Claude Code reads them (`*` is its wildcard).
  */
 const GIT_LOCAL = Object.freeze([
-  'git add *', 'git commit *', 'git worktree add *', 'git worktree list*', 'git worktree prune*', 'git fetch*',
-  'git branch', 'git branch --list', 'git branch --show-current',
+  'git add *', 'git commit *', 'git worktree add *', 'git worktree list*', 'git worktree prune*', 'git fetch',
+  'git fetch *', 'git branch', 'git branch --list', 'git branch --show-current',
 ]);
+
+/**
+ * Ask rules that come with gitLocal: the fetch forms that run a program of the caller's choice. An ask beats an
+ * allow, so `git fetch *` stays narrow. (git fetch has no short form of --upload-pack.)
+ */
+const GIT_LOCAL_ASK = Object.freeze(['git fetch *--upload-pack*', 'git fetch-pack*']);
 
 /**
  * The must-confirm steps of plan section 6 as ask rules (section 8). Plain `git push` is left to the push guard.
@@ -72,13 +81,18 @@ const GROUPS = Object.freeze({
   checkpoints: CHECKPOINTS,
 });
 
+/** Ask rules a group writes besides its allows (keyed like GROUPS; checkpoints is all asks and lives in GROUPS). */
+const GROUP_ASKS = Object.freeze({
+  gitLocal: GIT_LOCAL_ASK,
+});
+
 /**
  * Command starts that never become an allow: anything that runs any code, publishes, deletes, changes the guards or
  * the settings, or reaches the network. Checked on the rule body, case-insensitively, as a whole first word or words.
  */
 const FORBIDDEN = Object.freeze([
   '*', 'node', 'npx', 'bash', 'sh', 'pwsh', 'powershell', 'cmd', 'eval', 'sudo', 'rm', 'del', 'Remove-Item',
-  'Invoke-Expression', 'iex', 'git push', 'git checkout', 'git reset', 'git clean', 'git restore', 'git stash',
+  'Invoke-Expression', 'iex', 'git fetch-pack', 'git upload-pack', 'git push', 'git checkout', 'git reset', 'git clean', 'git restore', 'git stash',
   'git rebase', 'git filter-branch', 'git filter-repo', 'git branch -D', 'git branch -d', 'git branch --delete',
   'git worktree remove', 'gh', 'npm install', 'npm i', 'npm add', 'npm update', 'npm ci', 'npm exec', 'npm x',
   'taskkill', 'Stop-Process', 'kill',
@@ -148,7 +162,9 @@ const norm = (p) => {
 /** Is `inner` the same folder as `outer` or inside it? */
 const within = (inner, outer) => {
   const rel = path.relative(outer, inner);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  // `..` alone or `..` then a separator is outside; a child folder named like `..data` is inside (review L1).
+  const up = rel === '..' || rel.startsWith(`..${path.sep}`);
+  return rel === '' || (!up && !path.isAbsolute(rel));
 };
 
 const isDir = (p) => {
@@ -199,7 +215,10 @@ function rulesFor({ switches, projectRoot, worktreeRoots, dataFolder, gates } = 
 
   if (on('queueRead')) for (const sub of QUEUE_READ) allow.push(...forms(`ravenseat ${sub}`), ...forms(`ravenseat ${sub} *`));
   if (on('queueWork')) for (const sub of QUEUE_WORK) allow.push(...forms(`ravenseat ${sub}`), ...forms(`ravenseat ${sub} *`));
-  if (on('gitLocal')) for (const body of GIT_LOCAL) allow.push(...forms(body));
+  if (on('gitLocal')) {
+    for (const body of GIT_LOCAL) allow.push(...forms(body));
+    for (const body of GIT_LOCAL_ASK) ask.push(...forms(body));
+  }
   if (on('tests'))
     for (const cmd of gateCommands(gates)) {
       const body = gateBody(cmd);
@@ -215,4 +234,4 @@ function rulesFor({ switches, projectRoot, worktreeRoots, dataFolder, gates } = 
   return { allow: sorted(allow.filter(safeAllow)), ask: sorted(ask), additionalDirectories: sorted(additionalDirectories) };
 }
 
-module.exports = { rulesFor, safeAllow, GROUPS, FORBIDDEN };
+module.exports = { rulesFor, safeAllow, GROUPS, GROUP_ASKS, FORBIDDEN };
