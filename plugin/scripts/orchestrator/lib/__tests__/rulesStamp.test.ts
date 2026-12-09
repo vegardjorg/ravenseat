@@ -185,7 +185,7 @@ describe('5. process: set done and the receive call site write task.rules', () =
         done({ time: iso(20), agent_id: 'rv1', agent_type: 'ravenseat:reviewer-security', track: 'X-1', model: 'claude-sonnet-5' }),
       ].join('\n') + '\n',
     );
-    const env = {
+    const env: NodeJS.ProcessEnv = {
       ...process.env,
       QUEUE_FOLDER: folder,
       QUEUE_CONFIG: path.join(folder, 'queue.config.json'),
@@ -194,6 +194,8 @@ describe('5. process: set done and the receive call site write task.rules', () =
       QUEUE_TIME_LOG: log,
       QUEUE_TRANSCRIPTS: path.join(folder, 'no-transcripts'),
     };
+    // Hermetic (HE-1): the parent's GIT_*, HOME and RAVENSEAT_* never reach the child.
+    for (const k of Object.keys(env)) if (/^(GIT_|RAVENSEAT_)/i.test(k) || k.toUpperCase() === 'HOME') delete env[k];
     return { folder, env };
   }
 
