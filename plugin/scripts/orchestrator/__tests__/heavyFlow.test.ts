@@ -135,6 +135,22 @@ describe('ravenseat heavy', () => {
     expect(fs.existsSync(p.queueRoot)).toBe(false);
   });
 
+  it('the command gets TEMP and TMP in a per-run folder that is gone after the run (FR-22)', () => {
+    const p = project();
+    const base = path.join(p.folder, 'tmp');
+    fs.mkdirSync(base);
+    for (const k of Object.keys(p.env)) if (['TEMP', 'TMP', 'TMPDIR'].includes(k.toUpperCase())) delete p.env[k];
+    Object.assign(p.env, { TEMP: base, TMP: base, TMPDIR: base, SEEN: path.join(p.folder, 'seen.json') });
+    const js = "require('fs').writeFileSync(process.env.SEEN,JSON.stringify([process.env.TEMP,process.env.TMP]))";
+    const r = p.heavy('--', nodeLine(js));
+    expect(r.code, r.out).toBe(0);
+    const [temp, tmp] = JSON.parse(fs.readFileSync(path.join(p.folder, 'seen.json'), 'utf8'));
+    expect(tmp).toBe(temp);
+    expect(path.basename(temp)).toMatch(/^ravenseat-gate-run-/);
+    expect(path.resolve(path.dirname(temp))).toBe(path.resolve(base));
+    expect(fs.existsSync(temp)).toBe(false);
+  });
+
   it('a missing command is a usage error', () => {
     const p = project();
     expect(p.heavy().code).toBe(2);

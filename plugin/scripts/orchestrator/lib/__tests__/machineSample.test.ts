@@ -101,3 +101,61 @@ describe('machine sample (S9)', () => {
     expect(typeof m.cpuPct === 'number' || m.cpuPct === null).toBe(true);
   });
 });
+
+// FR-22: on 06.12 the disk hit 0 GB and tracks could not commit. The free-disk floor (loadGuard.minFreeDiskGb, default
+// 5) holds new starts with one line naming free GB and the tidy command; the measurement reads free disk.
+describe('the free-disk floor (FR-22)', () => {
+  const LS = require('../loadSlots.js');
+  const load = (freeDiskGb: number | null) => ({ freeMemoryPct: 90, cpuPct: null, freeDiskGb, diskRoot: 'C:\\' });
+
+  it('free disk under loadGuard.minFreeDiskGb holds starts with a line naming free GB and ravenseat tidy --execute', () => {
+    const settings = LS.settingsFrom({ minFreeDiskGb: 5 }, {});
+    const ls = LS.loadSlots({ maxSlots: 3, running: 0, load: load(2.4), settings });
+    expect(ls).toMatchObject({ limited: true, by: 'disk', slots: 0, newSlots: 0 });
+    const line = LS.loadLine(ls, 0, { top: null });
+    expect(line).toMatch(/THE DISK IS FULL/);
+    expect(line).toMatch(/2\.4 GB free/);
+    expect(line).toMatch(/below 5 GB/);
+    expect(line).toMatch(/ravenseat tidy --execute/);
+    // A hard floor: the adaptive switch does not turn it off.
+    const off = LS.loadSlots({ maxSlots: 3, load: load(2.4), settings: LS.settingsFrom({ minFreeDiskGb: 5, adaptive: false }, {}) });
+    expect(off.newSlots).toBe(0);
+  });
+
+  it('above the floor, with an unknown disk, or with the floor at 0 there is no hold', () => {
+    const settings = LS.settingsFrom({ minFreeDiskGb: 5 }, {});
+    expect(LS.loadSlots({ maxSlots: 3, load: load(5.1), settings })).toMatchObject({ limited: false, newSlots: 3 });
+    expect(LS.loadSlots({ maxSlots: 3, load: load(null), settings })).toMatchObject({ limited: false, newSlots: 3 });
+    expect(LS.loadSlots({ maxSlots: 3, load: load(1), settings: LS.settingsFrom({ minFreeDiskGb: 0 }, {}) }).newSlots).toBe(3);
+    expect(LS.diskHold({ freeDiskGb: 9, minFreeDiskGb: 5 })).toBe(null);
+  });
+
+  it('the default floor is 5 GB, and diskHold gives the same line for a full gate run', () => {
+    expect(LS.DEFAULTS.minFreeDiskGb).toBe(5);
+    expect(LS.settingsFrom({}, {}).minFreeDiskGb).toBe(5);
+    const h = LS.diskHold({ freeDiskGb: 0.3, minFreeDiskGb: 5, root: 'D:\\' });
+    expect(h.line).toMatch(/0\.3 GB free on D:\\/);
+    expect(h.line).toMatch(/ravenseat tidy --execute/);
+  });
+
+  it('QUEUE_LOAD disk=<GB> replaces the disk reading; an override without it reads no disk', () => {
+    expect(LS.parseOverride('free=50,disk=3').freeDiskGb).toBe(3);
+    expect(LS.parseOverride('free=50').freeDiskGb).toBe(undefined);
+    expect(LS.measure({ env: 'free=100' }).freeDiskGb ?? null).toBe(null);
+  });
+
+  it('measure and measureLoad read free disk on the drive of the working folder', async () => {
+    const m = LS.measure({ env: '' });
+    expect(typeof m.freeDiskGb === 'number' || m.freeDiskGb === null).toBe(true);
+    const s = await MS.measureLoad({ sampleMs: 5, env: '' });
+    expect(typeof s.freeDiskGb === 'number' || s.freeDiskGb === null).toBe(true);
+    expect(LS.freeDisk(process.cwd(), { statfs: () => ({ bavail: 2 * 1024 ** 2, bsize: 1024 }) })?.freeGb).toBe(2);
+    expect(
+      LS.freeDisk(process.cwd(), {
+        statfs: () => {
+          throw new Error('no');
+        },
+      }),
+    ).toBe(null);
+  });
+});

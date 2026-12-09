@@ -23,7 +23,7 @@ afterAll(() => {
 type Check = { status: 'OK' | 'INFO' | 'WARN' | 'FAIL'; name: string; message: string; fix: string | null };
 
 /** A temporary project: a git repo with one commit, a data folder with queue.json, a config and a hooks file. */
-function project({ config = {}, hooks = null, checks }: { config?: object | string; hooks?: object | null; checks?: string } = {}) {
+function project({ config = {}, hooks = null, checks, extraEnv = {} }: { config?: object | string; hooks?: object | null; checks?: string; extraEnv?: NodeJS.ProcessEnv } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-doctor-'));
   temporary.push(root);
   const g = (...args: string[]) =>
@@ -62,6 +62,7 @@ function project({ config = {}, hooks = null, checks }: { config?: object | stri
     // The plugin install section reads the Claude folder: an empty one inside the test, never the real ~/.claude.
     RAVENSEAT_CLAUDE_DIR: path.join(data, 'claude'),
     ...(checks ? { QUEUE_DOCTOR_CHECKS: checks } : {}),
+    ...extraEnv,
   };
   const run = (...args: string[]) => {
     const r = spawnSync(process.execPath, [QUEUE, 'doctor', ...args], { encoding: 'utf8', env, cwd: root });
@@ -98,6 +99,30 @@ describe('ravenseat doctor', () => {
     expect(r.out).not.toMatch(/stale lock/);
     expect(r.out).toMatch(/^WARN {2}lock {7}lock .*\.lockState held for \d+ s by a live process/m);
     expect(r.out).toMatch(/unlock --force --by owner/);
+  });
+
+  it('disk: an INFO row with free disk on the worktree drive and the count of Ravenseat temp folders (FR-22)', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-doctor-tmp-'));
+    temporary.push(tmp);
+    for (const n of ['ravenseat-gate-run-1-a', 'ravenseat-gate-run-2-b', 'other-x']) fs.mkdirSync(path.join(tmp, n));
+    // Every case variant of the temp variables goes, so the doctor's temp folder is this one on every platform.
+    const unset = Object.fromEntries(
+      Object.keys(process.env)
+        .filter((k) => ['TEMP', 'TMP', 'TMPDIR'].includes(k.toUpperCase()))
+        .map((k) => [k, undefined]),
+    );
+    const p = project({
+      config: { baseBranch: 'main', loadGuard: { minFreeMemoryPct: null } },
+      checks: 'disk',
+      extraEnv: { ...unset, TEMP: tmp, TMP: tmp, TMPDIR: tmp, QUEUE_LOAD: 'free=100,disk=42.5' },
+    });
+    const r = p.run();
+    expect(r.out).toMatch(/^INFO {2}disk {7}42\.5 GB free on the worktree drive .*\(floor 5 GB, loadGuard\.minFreeDiskGb\)\. Ravenseat temp folders: 2\./m);
+    // Under the floor it is a WARN with the tidy command.
+    const low = project({ config: { baseBranch: 'main', loadGuard: { minFreeMemoryPct: null } }, checks: 'disk', extraEnv: { QUEUE_LOAD: 'free=100,disk=1' } });
+    const out = low.run().out;
+    expect(out).toMatch(/^WARN {2}disk {7}1 GB free/m);
+    expect(out).toMatch(/ravenseat tidy --execute/);
   });
 
   it('a healthy project: no FAIL, exit 0, every line OK or WARN, and nothing is written', () => {

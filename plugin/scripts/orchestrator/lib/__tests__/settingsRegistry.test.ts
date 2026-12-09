@@ -731,3 +731,15 @@ describe('tracks.autoMerge (AM-1, owner decision 08.12)', () => {
     expect(off.filter((r) => /AUTO-MERGE/.test(r.message))).toEqual([]);
   });
 });
+
+// FR-22: the free-disk floor is one row in Machine load, an integer in GB, default 5 (STANDARD.loadGuard), a guard that
+// names what it protects.
+describe('loadGuard.minFreeDiskGb (FR-22)', () => {
+  it('is a load row with a title, an explanation naming the tidy command, and the default 5', () => {
+    const r = ROWS.find((x) => x.key === 'loadGuard.minFreeDiskGb');
+    expect(r).toMatchObject({ category: 'load', type: 'integer' });
+    expect(r?.title).toMatch(/disk/i);
+    expect(r?.explanation).toMatch(/tidy --execute/);
+    expect(standardOf(r as Row)).toBe(5);
+  });
+});
