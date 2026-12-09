@@ -299,7 +299,9 @@ describe('queue.mjs show writes the snapshot and names it on the SILENT line (ag
       }),
     );
     const configFile = path.join(folder, 'queue.config.json');
-    fs.writeFileSync(configFile, JSON.stringify({}));
+    // The stuck sweep (JAM-9) would resume the silent track on the pulse, which ends the silence; this test is about the
+    // snapshot, so the sweep only names it (its STUCK line carries the evidence, as the SILENT line does).
+    fs.writeFileSync(configFile, JSON.stringify({ stuck: { silent: false } }));
     const env = {
       ...process.env,
       QUEUE_FOLDER: folder,
@@ -342,7 +344,7 @@ describe('queue.mjs show writes the snapshot and names it on the SILENT line (ag
 
     // Off: nothing written and no evidence line.
     fs.rmSync(snapDir, { recursive: true, force: true });
-    fs.writeFileSync(configFile, JSON.stringify({ silentSnapshot: { enabled: false } }));
+    fs.writeFileSync(configFile, JSON.stringify({ stuck: { silent: false }, silentSnapshot: { enabled: false } }));
     const off = run('show');
     expect(off.out.split('\n')[0]).toMatch(/^SILENT \(1\)/);
     expect(off.out).not.toContain('evidence:');
