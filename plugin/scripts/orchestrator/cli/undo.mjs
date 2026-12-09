@@ -14,7 +14,8 @@
 //   6. `git revert -m 1 --no-commit` and `git commit -F -` in the main checkout (a conflict or a failing hook:
 //      `git revert --abort`, nothing changed); the task back to waiting; one time log row;
 //   7. the base gate on the new tip, as after a merge (cli/baseHealth.mjs): red records red, adds the base fix task and
-//      exits 9, so the base freezes like any other red.
+//      exits 9, so the base freezes like any other red; a check stopped only by its time budget (no failed test)
+//      records unverified, prints BASE UNVERIFIED and exits 0 (JAM-1b, as cli/baseHealth.mjs guardBeforeMerge).
 // Never force, never reset, never push. A queue agent never gets here: the push guard denies it every queue command
 // outside its short list (lib/pushGuard.js AGENT_QUEUE_COMMANDS).
 //
@@ -30,7 +31,7 @@ import {
   a, BASE, byName, CLI, die, edit, FOLDER, git, GIT_ROOT, MAIN_TREE, positional, PREFIX, queueBranchId, read, require, ROOT,
 } from './context.mjs';
 import { logTime } from './tracks.mjs';
-import { BASE_SETUP, BH, readHealth, recordVerdict, redLines, runCheckNow } from './baseHealth.mjs';
+import { BASE_SETUP, BH, readHealth, recordVerdict, redLines, runCheckNow, unverifiedLine } from './baseHealth.mjs';
 
 const UM = require('./lib/undoMerge.js');
 const ML = require('./lib/mergeLock.js');
@@ -240,7 +241,15 @@ export async function cmdUndoMerge() {
   const check = runCheckNow({ tip: revert, folder: FOLDER, cause: { task: id, merge_commit: revert } });
   if (check.run.tampered)
     die(GB.tamperedMessage({ what: 'the base check after the undo', reason: check.run.tampered, ravenseat: CLI, again: `${CLI} doctor` }));
-  const v = recordVerdict({ tip: revert, ok: check.run.ok, run: check.run, file: check.file, causeId: id, wasRed, note: `after ${CLI} undo ${id}` });
+  const v = recordVerdict({
+    tip: revert, ok: check.run.ok, run: check.run, file: check.file, causeId: id, wasRed, note: `after ${CLI} undo ${id}`,
+    unverified: check.run.unverified === true,
+  });
+  // JAM-1b: stopped only by the time budget with no failed test: unverified, not red (nothing frozen, exit 0).
+  if (v.entry.status === 'unverified') {
+    console.log(unverifiedLine(v.entry));
+    return;
+  }
   if (!check.run.ok) {
     for (const l of redLines({ entry: v.entry, run: check.run, fix: v.fix, causeId: id, undo: true })) console.log(l);
     process.exit(BH.EXIT_RED_BASE);

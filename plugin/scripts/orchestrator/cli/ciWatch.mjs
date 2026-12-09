@@ -114,6 +114,25 @@ function clearOwnRed() {
   else if (r.state === 'open') console.log(v.openFix ?? `${BASE} is green again, but ${id} is still open: cancel it if it is obsolete.`);
 }
 
+/**
+ * Green after an unverified base (JAM-1b): the base check at current.tip stopped at its time budget with no failed test
+ * (status "unverified", lib/baseHealth.js), and "the next green run or CI decides". A green CI on that tip, or on a newer
+ * commit that contains it, records green at the watched commit (note "ci watch: CI green"). A newer unverified tip
+ * (the watched commit does not contain it) is left alone: this CI says nothing about it.
+ */
+function settleUnverified() {
+  const current = readHealth().current;
+  if (current?.status !== 'unverified' || !current.tip) return false;
+  const contains =
+    current.tip === sha || spawnSync('git', ['-C', GIT_ROOT, 'merge-base', '--is-ancestor', current.tip, sha]).status === 0;
+  if (!contains) return false;
+  recordVerdict({ tip: sha, ok: true, note: `ci watch: CI green at ${sha7}` });
+  console.log(
+    `BASE GREEN: ${BASE} was unverified at ${current.tip.slice(0, 7)} (its check stopped at the time budget); CI is green at ${sha7}, so it is green now.`,
+  );
+  return true;
+}
+
 // The poll loop.
 const started = Date.now();
 let summary = null;
@@ -139,7 +158,7 @@ for (;;) {
 
 if (!summary.red.length) {
   console.log(`CI GREEN: ${summary.total} run(s) for ${sha7} on ${BASE} are green.`);
-  clearOwnRed();
+  if (!settleUnverified()) clearOwnRed();
   logRow({ verdict: 'green', runs: summary.total });
   process.exit(0);
 }
