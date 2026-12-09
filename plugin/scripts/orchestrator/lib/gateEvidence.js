@@ -43,6 +43,11 @@
 // again: the safe direction. A process that writes after gates.mjs has exited is not caught (no OS isolation, below).
 // recordRun also takes a `tamperReason` from the caller (gates.mjs: git hooks or executing config changed during the run,
 // lib/gitExecSurface.js): the run is then red with `tampered: true` and `tamper_reason` naming what changed.
+// RACE-1: every writer takes the evidence lock (`<store>.lock`, the slot gates.mjs holds for a recording run): append
+// waits for it (bounded, withStoreLock) unless its caller says it holds it (`lockHeld`, recordRun's own appends). Before,
+// the done command's entry (cli/merge/evidence.mjs) and the external CI entry (gates.mjs) were written without it, so a
+// done command at receive or merge that overlapped another track's evidence gate made that run RED tampered and its own
+// entry was dropped.
 //
 // What the evidence covers (coverage, coverageLine): a sha names the commit, but the commands can read more than it. An
 // entry says where it ran (`runner`: "local-worktree", or "clean-checkout" with gates.runner clean, lib/gateClean.js) and what it could
@@ -100,9 +105,10 @@
 // "CI GREEN at T (CI), a run that already finished on exactly this commit". Friction: none added (it removes a local
 // full run where CI already proved the tip); one gh call per push-check and per guarded base push while it is on and
 // the tip has no local proof. Off by default because it trusts the remote CI setup in place of the local gates.
-// Pure except readStoreText/readStore/writeStore/append/recordRun/pushProof (one small file, written atomically; git
-// through an injected runner).
-// Tested in lib/__tests__/gateEvidence.test.ts, __tests__/queueGateEvidence.test.ts and __tests__/queueBaseGate.test.ts.
+// Pure except readStoreText/readStore/writeStore/append/withStoreLock/recordRun/pushProof (one small file, written
+// atomically; git through an injected runner).
+// Tested in lib/__tests__/gateEvidence.test.ts, __tests__/queueGateEvidence.test.ts and __tests__/queueBaseGate.test.ts;
+// the lock in lib/__tests__/gateEvidenceAppendLock.test.ts.
 // =============================================================
 'use strict';
 
@@ -314,12 +320,98 @@ function add(store, e) {
   return { version: 1, entries: [...(store?.entries ?? []), e].slice(-MAX_ENTRIES) };
 }
 
-/** Appends one entry to the store file. Never throws: false when it could not be written (no evidence then). */
-function append(file, e) {
+/** The evidence lock's folder for a store (the gate queue's slot mechanism, lib/gateQueue.js; gates.mjs takes the same). */
+function lockRoot(file) {
+  return `${file}.lock`;
+}
+/** How long append waits for the evidence lock by default: the gate queue's own ceiling (gateQueue.maxWaitMin). */
+const LOCK_WAIT_MS = 30 * 60_000;
+/** How often append looks at the lock again while it waits. */
+const LOCK_POLL_MS = 200;
+/** A waiter goes on without the lock (fail open, as the gate queue) after this many rounds of only file errors. */
+const LOCK_FAILED_ROUNDS = 3;
+const pauseSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1, ms));
+
+/**
+ * Runs `fn` while this process holds the evidence lock of `file` (RACE-1). The same lock and protocol as gates.mjs's
+ * recording run (one slot under `<store>.lock`, lib/gateQueue.js tryAcquire; a dead holder is taken over), so a writer
+ * outside a gate run (the done command's entry, cli/merge/evidence.mjs; the external CI entry, gates.mjs) waits for a
+ * recording gate run to end instead of changing the store between its before-snapshot and its compare (recordRun), which
+ * made that run RED tampered and dropped the writer's entry.
+ * No wait, and `fn` runs at once: `lockHeld` (the caller holds the lock: recordRun's caller, gates.mjs), or an ancestor
+ * gate run holds this store's lock (QUEUE_EVIDENCE_LOCK or the run mark, as gates.mjs nestedInStore): waiting for the
+ * parent would only end at the time limit, and the parent's tamper check sees the write, as before. A lock folder that
+ * cannot be used runs `fn` without it (fail open, as the gate queue). The wait is bounded (`waitMs`): past it `fn` never
+ * runs and the result is { ran: false, gaveUp: true } (no entry is the safe direction: the caller runs again or asks).
+ * Synchronous (the callers are); `onWait` gets the holders once, when the wait starts.
+ * NOT for a caller that holds the lock in this same process without saying so: the gate queue reads a slot with this
+ * process's pid as a leftover and takes it over.
+ * @returns {{ ran: boolean, value?: unknown, gaveUp?: boolean, waitedMs: number }}
+ */
+function withStoreLock(file, fn, { lockHeld = false, waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS, env = process.env, onWait = defaultOnWait } = {}) {
+  const t0 = Date.now();
+  const done = (value) => ({ ran: true, value, waitedMs: Date.now() - t0 });
+  const GQ = require('./gateQueue.js');
+  const nested = () => {
+    if (lockHeldByParent(env, file)) return true;
+    const mark = GQ.parentMark(env);
+    return !!mark?.locks.includes(lockToken(file));
+  };
+  if (lockHeld || nested()) return done(fn());
+  const root = lockRoot(file);
+  let failedRounds = 0;
+  let announced = false;
+  for (;;) {
+    const r = GQ.tryAcquire({ root, slots: 1, who: { kind: 'evidence-append' } });
+    if (r.ok) {
+      try {
+        return done(fn());
+      } finally {
+        GQ.release(r.slot);
+      }
+    }
+    failedRounds = r.failed && !r.holders.length ? failedRounds + 1 : 0;
+    if (failedRounds >= LOCK_FAILED_ROUNDS) return done(fn());
+    if (!announced && r.holders.length) {
+      announced = true;
+      try {
+        onWait(r.holders, { file, waitMs });
+      } catch {
+        // error-ignored: the line is information only
+      }
+    }
+    const left = t0 + waitMs - Date.now();
+    if (left <= 0) return { ran: false, gaveUp: true, waitedMs: Date.now() - t0 };
+    pauseSync(Math.min(pollMs, left));
+  }
+}
+
+/** The one line a waiting append prints (stderr, so a caller's parsed stdout stays as it was). */
+function defaultOnWait(holders, { waitMs }) {
+  const who = holders.map((h) => `${h.track ?? h.kind ?? '?'}, pid ${h.pid ?? '?'}`).join('; ');
+  console.error(
+    `EVIDENCE: a gate run is recording evidence (${who}); this entry waits for it (at most ${Math.round(waitMs / 60_000)} min), ` +
+      'so neither reads the other as tampering.',
+  );
+}
+
+/**
+ * Appends one entry to the store file, under the evidence lock (withStoreLock; `o.lockHeld` when the caller holds it).
+ * Never throws: false when it could not be written, or the lock wait ended first (no evidence then).
+ * @param {{ lockHeld?: boolean, waitMs?: number, pollMs?: number, env?: object, onWait?: Function }} [o]
+ */
+function append(file, e, o = {}) {
   try {
     if (!file || !e) return false;
-    writeStore(file, add(readStore(file), e));
-    return true;
+    const r = withStoreLock(
+      file,
+      () => {
+        writeStore(file, add(readStore(file), e));
+        return true;
+      },
+      o,
+    );
+    return r.ran && r.value === true;
   } catch {
     return false; // error-ignored: missing evidence makes the caller run the gate again or ask, never pass
   }
@@ -331,7 +423,8 @@ function append(file, e) {
  * appended. When it changed during the run, the store is put back to `before` and the entry is appended as RED with
  * `tampered: true` (the tamper check at the top). A `tamperReason` from the caller also makes the entry red and tampered
  * (the store stays as it is unless it changed too); `tamper_reason` then names both, and so does `reason` in the result.
- * Never throws.
+ * Never throws. The caller holds the evidence lock (gates.mjs takes it before `before` is read): the appends here never
+ * wait for it, and every other writer waits for it (append, withStoreLock), so the compare sees only this run.
  * @param {{ file: string, before: string|null, entry: object|null, tamperReason?: string|null }} r
  * @returns {{ recorded: boolean, tampered: boolean, reason?: string }}
  */
@@ -339,11 +432,12 @@ function recordRun({ file, before, entry: e, tamperReason = null }) {
   try {
     if (!file || !e) return { recorded: false, tampered: false };
     const storeChanged = readStoreText(file) !== before;
-    if (!storeChanged && !tamperReason) return { recorded: append(file, e), tampered: false };
+    // The caller holds the evidence lock (gates.mjs), so the appends here never wait for it (withStoreLock).
+    if (!storeChanged && !tamperReason) return { recorded: append(file, e, { lockHeld: true }), tampered: false };
     const reason = [storeChanged ? 'the evidence store changed during the run' : null, tamperReason].filter(Boolean).join('; ');
     const red = { ...e, ok: false, tampered: true, tamper_reason: reason };
     if (storeChanged) writeStore(file, add(parseStore(before), red));
-    const recorded = storeChanged ? true : append(file, red);
+    const recorded = storeChanged ? true : append(file, red, { lockHeld: true });
     return { recorded, tampered: true, ...(tamperReason ? { reason } : {}) };
   } catch {
     return { recorded: false, tampered: false }; // error-ignored: no evidence is the safe direction
@@ -1094,6 +1188,8 @@ module.exports = {
   entry,
   add,
   append,
+  withStoreLock,
+  lockRoot,
   recordRun,
   isLegacy,
   trusted,

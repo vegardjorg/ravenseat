@@ -441,7 +441,9 @@ export async function mergeChecks() {
   // B2 follow-up: under gateEvidence.mode own and external the skip rests on ravenseat's own done entry in the evidence
   // store (runDoneCommand writes it), never on done_check in queue.json, which a track can write. Under off, done_check
   // decides as before.
-  if (typeof o.done_when === 'string' && o.done_when.trim()) {
+  // A resume does not run it (RACE-1), as the base gate and the quick gates above: the merge is in already, and
+  // merge-track may have removed the worktree the command must run in (runDoneCommand then stops for nothing).
+  if (!resume && typeof o.done_when === 'string' && o.done_when.trim()) {
     const tipNow = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
     const command = o.done_when.trim();
     let skip = null;
