@@ -558,6 +558,10 @@ skill, and `shellShapeRules.test.ts` keeps them there:
 The habit is plain good practice (use the tool built for the job, keep each step inspectable); it adds no rights.
 For the owner's own choices (auto mode, `/fewer-permission-prompts`) see "Why do I get permission prompts?" in the FAQ.
 
+### Repair mode (a broken queue is repaired on one branch, not through itself)
+
+When the queue itself is broken (a guard, gate or merge step that the fix must change), do not send the fix through the queue: the installed copy runs the old code, so every fix pays the cost it is meant to remove and nothing takes effect until a restart (FR-48). Repair on one collector branch instead: targeted tests per change, one full run at the end, merge, update the install (or ravenseat pin-local --refresh), then restart Claude Code (claude --continue keeps the session). doctor shows "running X, installed Y: restart Claude Code" when the running copy is older than the install, and an INFO when the install is older than the repo's plugin/.claude-plugin/plugin.json; the pulse says it once per installed version.
+
 ## Rules that matter
 
 - Tracks commit only on their own branch, with `git commit -- <files>` (pathspec), and never push or merge.
