@@ -13,6 +13,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 
 type Run = (args: string[]) => { code: number | null; stdout: string };
 type Tip = { id: string; branch: string; sha: string; status: string; depends_on: string[] };
@@ -80,7 +81,7 @@ const L = require('../queueLogic.js') as {
   resumeBlock: (p: { o: object; round: number; reason: string; original?: string }) => string;
 };
 
-// Each test makes a repo with about 25 git calls; on a loaded machine (parallel workers) that takes a while.
+// The first test builds the repo with about 25 git calls (the rest copy it); on a loaded machine that takes a while.
 vi.setConfig({ testTimeout: 240_000 });
 // The tests that expect a complete result lift the time budget, so a slow machine never makes them PARTIAL.
 const P: typeof CP.predict = (p) => CP.predict({ budgetMs: 600_000, ...p });
@@ -98,11 +99,7 @@ afterAll(() => {
  * (a conflict), queue/C adds h.txt (clean with everything), queue/D changes g.txt line 1 while main changes the same
  * line after D forked (a base conflict), queue/E changes line 5 of f.txt (same file as A, different lines: clean).
  */
-function repo() {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-conflicts-'));
-  temporary.push(folder);
-  const dir = path.join(folder, 'repo');
-  fs.mkdirSync(dir);
+function gitIn(dir: string) {
   const g = (...args: string[]) =>
     execFileSync('git', ['-C', dir, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const write = (f: string, text: string) => fs.writeFileSync(path.join(dir, f), text);
@@ -110,10 +107,19 @@ function repo() {
     g('add', '--', ...files);
     g('commit', '-q', '-m', msg);
   };
-  g('init', '-q', '-b', 'main');
-  write('f.txt', 'one\ntwo\nthree\nfour\nfive\n');
-  write('g.txt', 'alpha\nbeta\n');
-  commit('start', 'f.txt', 'g.txt');
+  return { g, write, commit };
+}
+
+// SPD-4: the repo shape is the same in every test, so it is built ONCE per file (the start commit from the shared
+// copyRepo template, then the five branches and the base move, about 25 git calls) and each test gets a copy.
+let template: string | null = null;
+function repoTemplate(): string {
+  if (template) return template;
+  const top = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-conflicts-tpl-'));
+  temporary.push(top);
+  const dir = path.join(top, 'repo');
+  copyRepo(dir, { branch: 'main', files: { 'f.txt': 'one\ntwo\nthree\nfour\nfive\n', 'g.txt': 'alpha\nbeta\n' }, message: 'start' });
+  const { g, write, commit } = gitIn(dir);
   const branch = (name: string, edit: () => string[]) => {
     g('switch', '-q', '-c', name, 'main');
     commit(name, ...edit());
@@ -126,7 +132,16 @@ function repo() {
   branch('queue/E', () => (write('f.txt', 'one\ntwo\nthree\nfour\nFIVE-E\n'), ['f.txt']));
   write('g.txt', 'ALPHA-MAIN\nbeta\n');
   commit('main moves', 'g.txt');
-  return { folder, dir, g, write, commit };
+  template = dir;
+  return dir;
+}
+
+function repo() {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-conflicts-'));
+  temporary.push(folder);
+  const dir = path.join(folder, 'repo');
+  fs.cpSync(repoTemplate(), dir, { recursive: true });
+  return { folder, dir, ...gitIn(dir) };
 }
 
 /** A runner that counts the merge-tree calls (and passes everything to the real one). */
