@@ -31,9 +31,11 @@ const cwd = path.resolve('/repo/example-worktree');
 describe('antigravity adapter: the clientContract checks, required directly', () => {
   const cli = AG.forExecution('cli');
 
-  it('is not registered (registering is a WIRE line for lib/clients/index.js)', () => {
-    expect(CL.clientIds()).not.toContain('antigravity');
-    expect(AG.readiness.registered).toBe(false);
+  it('the registry, before or after the WIRE line, gives this same adapter shape for the id', () => {
+    // Registering is one WIRE line in lib/clients/index.js (owned by CLI-B1); this test holds both before and after it.
+    if (CL.clientIds().includes('antigravity')) expect(CL.clientFor('antigravity').id).toBe(AG.id);
+    else expect(() => CL.clientFor('antigravity')).toThrow(/Unknown client/);
+    expect(Object.values(AG.readiness).every((v) => v === false)).toBe(true);
   });
 
   it.each([

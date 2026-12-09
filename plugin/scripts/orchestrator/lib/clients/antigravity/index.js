@@ -119,9 +119,11 @@ function missionAddendum() {
   };
 }
 
-/** What is not verified yet. Every flag turns true only after a real Antigravity run shows it (A1-A5). */
+/**
+ * What is not verified yet. Every flag turns true only after a real Antigravity run shows it (A1-A5). Whether the
+ * adapter is registered is not a flag here: lib/clients/index.js clientIds() is the one answer to that.
+ */
 const READINESS = Object.freeze({
-  registered: false,
   installed: false,
   nativeSubagentWorkspaceVerified: false,
   subagentHookInheritanceVerified: false,
