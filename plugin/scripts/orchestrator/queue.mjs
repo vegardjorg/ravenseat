@@ -459,6 +459,11 @@
 //         Exit 9: the base branch is red (the base gate, lib/baseHealth.js): before the merge (nothing done; only the
 //         base fix task merges, --force-red-base overrides on the owner's word and is logged as "base-red-overridden"),
 //         or after it when the base gate commands went red (the merge stays, a fix task <id>-BASE<n> is added).)
+//   node scripts/orchestrator/queue.mjs base --recheck
+//        (JAM-5: the base check on the current base tip now, as before a merge, and its verdict recorded: settles a red or
+//         unverified verdict at an unchanged tip without a forced merge. The main checkout on the base tip and clean, the
+//         merge lock held. The check diffs from the newest green ancestor in base-health.json (QUEUE_GATE_BASE), or runs
+//         the delta proof when only tests and docs changed since. Exit 0 green or unverified, 9 red. cli/baseHealth.mjs)
 //   node scripts/orchestrator/queue.mjs info <id> [--field <name>] [--json]   (short view; one field raw, also cost.usd;
 //        shows the description, plan, sources with anchors and roles, and source)
 //   node scripts/orchestrator/queue.mjs info <id> --history [--json]   (what happened with the task, oldest first, from
@@ -1103,6 +1108,8 @@ if (command === 'init') {
   (await import('./cli/merge.mjs')).cmdReceive();
 } else if (command === 'merge') {
   await (await import('./cli/merge.mjs')).cmdMerge();
+} else if (command === 'base') {
+  (await import('./cli/baseHealth.mjs')).cmdBase();
 } else if (command === 'block') {
   (await import('./cli/merge.mjs')).cmdBlock();
 } else if (command === 'unlock') {
@@ -1254,7 +1261,7 @@ if (command === 'init') {
   die(
     'Use: ravenseat <init|add|approve|ask|show|next|start|set|edit|resolve|resolutions|question|limit|state|trackFile|' +
       'projects|project|edit-many|pickable|pick|deliver|release|qa|external|orchestrator|cloud|cloud-package|batch|' +
-      'area|areas|focus|park|continue|pause|rank|undo|classify|plan|fill|receive|merge|info|explain|activeOnes|next-migr|migr|' +
+      'area|areas|focus|park|continue|pause|rank|undo|base|classify|plan|fill|receive|merge|info|explain|activeOnes|next-migr|migr|' +
       'capacity|stats|schedule|compact|diagnose|doctor|instructions|machine|heavy|finding|cost|handover|deliveries|resume|attempt|follow|triage|wait|decide|unlock|surface|catalog|owner-log|settings|wiring|review-item|issues|pr|release-notes|pulse-check|since|run> ...  (see the top of the file)',
     command ? 1 : 0,
   );

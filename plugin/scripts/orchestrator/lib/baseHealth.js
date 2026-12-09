@@ -167,6 +167,58 @@ function recordedGreen(state, tip, treeOf = null) {
   return t && treeOf(c.tip) === t ? c : null;
 }
 
+const FULL_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/i;
+
+/**
+ * JAM-5: the base the check diffs from. The newest record in the history whose tip is green and an ancestor of `tip`
+ * (isAncestor(a, b): `git merge-base --is-ancestor a b`), or null. Per tip only its NEWEST record counts, so a tip that
+ * was green and later red (a recheck) is no base. The tip itself is never its own base. Without one the check runs as
+ * before JAM-5 (the commands pick their own base). Pure apart from isAncestor.
+ * @returns {object|null} the history entry ({ tip, at, ... })
+ */
+function greenBase(state, tip, isAncestor) {
+  if (!tip || typeof isAncestor !== 'function') return null;
+  const seen = new Set();
+  const history = Array.isArray(state?.history) ? state.history : [];
+  for (let i = history.length - 1; i >= 0; i--) {
+    const e = history[i];
+    if (!isObject(e) || typeof e.tip !== 'string' || seen.has(e.tip)) continue;
+    seen.add(e.tip);
+    if (e.status !== 'green' || e.tip === tip || !FULL_SHA.test(e.tip)) continue;
+    if (isAncestor(e.tip, tip)) return e;
+  }
+  return null;
+}
+
+/**
+ * JAM-5: how the check runs, with the one line it prints first. `green`: greenBase's entry or null. `cls`: the class of
+ * green..tip (lib/deltaClass.js readDelta) or null. `delta`: { ok, why } for the delta proof (gates.mjs --delta), or
+ * null when it is not possible here. Modes:
+ *   own       no green base: the commands as before (test-changed.mjs then picks its own base, often the whole suite);
+ *   targeted  QUEUE_GATE_BASE = the green tip, so a targeted gate runs only the reach of the change since;
+ *   delta     only tests and docs changed since the green tip and the delta proof can run: gates.mjs --delta instead.
+ * Pure.
+ * @returns {{ mode: 'own'|'targeted'|'delta', base: string|null, line: string }}
+ */
+function checkPlan({ green, tip, branch = 'the base branch', cls = null, delta = null }) {
+  if (!green?.tip)
+    return {
+      mode: 'own',
+      base: null,
+      line: `BASE GATE base: no green tip in the base health history is an ancestor of ${short(tip)}, so the commands pick their own base (as before).`,
+    };
+  const from = `${short(green.tip)}, the newest green ${branch} tip before ${short(tip)}${green.at ? ` (checked ${green.at})` : ''}`;
+  const what = cls ? (cls.kind === 'delta' ? `only ${cls.tests.length} test file(s) and ${cls.docs.length} doc(s) changed since` : 'code changed since') : 'the change since could not be classified';
+  if (cls?.kind === 'delta' && delta?.ok)
+    return { mode: 'delta', base: green.tip, line: `BASE GATE base: ${from}; ${what}, so the delta proof runs (gates.mjs --delta) instead of the commands.` };
+  const why = cls?.kind === 'delta' && delta?.why ? ` (no delta proof: ${delta.why})` : '';
+  return {
+    mode: 'targeted',
+    base: green.tip,
+    line: `BASE GATE base: ${from}; ${what}${why}, so the commands get QUEUE_GATE_BASE=${short(green.tip)} and run the reach of that change.`,
+  };
+}
+
 /**
  * May `ravenseat merge <id>` go on? Only after the verdict is known (the caller runs the check first when it is unknown).
  * Allowed: green; unverified (stopped only by the time budget: no proof of red, JAM-1); red for the open base fix task itself (it is what makes the base green again); red with --force-red-base.
@@ -529,6 +581,8 @@ module.exports = {
   record,
   verdict,
   recordedGreen,
+  greenBase,
+  checkPlan,
   mergeAllowed,
   gateRows,
   skipEvidence,

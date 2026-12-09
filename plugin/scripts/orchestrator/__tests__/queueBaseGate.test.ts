@@ -679,3 +679,110 @@ describe('the base gate and the trust rules', () => {
     expect(p.queue().tasks.map((t) => t.id)).toEqual(['A']);
   });
 });
+
+// JAM-5: the check on an unknown tip diffs from the newest green tip in the history (QUEUE_GATE_BASE), a tests-and-docs
+// change since runs the delta proof, and `base --recheck` settles the current tip on demand. Before JAM-5 the check gave
+// no QUEUE_GATE_BASE, so test-changed.mjs --gate in the main checkout picked the whole suite after any hand commit.
+describe('JAM-5: the base check diffs from the last green base', () => {
+  /** A base gate command that records the QUEUE_GATE_BASE it got and the files changed since it (what a targeted gate picks). */
+  const seer = (p: ReturnType<typeof project>) => {
+    const seen = path.join(p.folder, 'base-seen.jsonl');
+    const script = path.join(p.folder, 'seen.cjs');
+    fs.writeFileSync(
+      script,
+      "const { execFileSync } = require('child_process');\n" +
+        'const base = process.env.QUEUE_GATE_BASE || null;\n' +
+        "const changed = base ? execFileSync('git', ['diff', '--name-only', base, 'HEAD'], { encoding: 'utf8' }).trim().split('\\n').filter(Boolean) : null;\n" +
+        `require('fs').appendFileSync(${JSON.stringify(seen)}, JSON.stringify({ base, changed }) + '\\n');\n`,
+    );
+    const last = () => {
+      const lines = fs.readFileSync(seen, 'utf8').trim().split('\n');
+      return JSON.parse(lines[lines.length - 1]) as { base: string | null; changed: string[] | null };
+    };
+    return { command: `node "${script.split(path.sep).join('/')}"`, last };
+  };
+  const handCommit = (p: ReturnType<typeof project>, file: string, text: string) => {
+    fs.mkdirSync(path.dirname(path.join(p.repo, file)), { recursive: true });
+    fs.writeFileSync(path.join(p.repo, file), text);
+    p.g(['add', '--', file]);
+    p.g(['commit', '-q', '-m', `hand: ${file}`]);
+    return p.tip();
+  };
+
+  it('a README-only hand commit on a green tip: the check gets the green tip as its base, sees only README.md, and records green', () => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const s = seer(p);
+    fs.writeFileSync(
+      path.join(p.folder, 'queue.config.json'),
+      JSON.stringify({ baseBranch: 'develop', gateEvidence: { mode: 'off' }, gates: { quick: [CHECK] }, baseGate: { commands: [s.command] } }),
+    );
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    expect(p.run('merge', 'A', '--without-fill').code).toBe(0);
+    const green = p.tip();
+    expect(p.health().current).toMatchObject({ tip: green, status: 'green' });
+    const readme = handCommit(p, 'README.md', 'docs\n');
+    // The next merge finds the tip unknown and checks it first, against the green tip.
+    p.track('B', { 'lib/c.js': 'exports.c = 1;\n' });
+    const m = p.run('merge', 'B', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(m.out).toContain(`BASE GATE base: ${green.slice(0, 12)}, the newest green develop tip before ${readme.slice(0, 12)}`);
+    const before = p.health().history.find((e: Record<string, unknown>) => e.tip === readme);
+    expect(before).toMatchObject({ status: 'green', gate_base: green, gate_mode: 'targeted' });
+  });
+
+  it('base --recheck: a README commit sees only README.md, a code commit only its own reach; never the whole suite', () => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const s = seer(p);
+    fs.writeFileSync(
+      path.join(p.folder, 'queue.config.json'),
+      JSON.stringify({ baseBranch: 'develop', gateEvidence: { mode: 'off' }, gates: { quick: [CHECK] }, baseGate: { commands: [s.command] } }),
+    );
+    // No green tip in the history yet: the old path (no QUEUE_GATE_BASE).
+    const first = p.run('base', '--recheck');
+    expect(first.code, first.out + first.error).toBe(0);
+    expect(first.out).toContain('BASE GATE base: no green tip in the base health history is an ancestor of');
+    expect(s.last()).toEqual({ base: null, changed: null });
+    expect(p.health().current).toMatchObject({ tip: p.tip(), status: 'green' });
+    expect(p.health().current.gate_base).toBeUndefined();
+    const green = p.tip();
+    // A docs-only commit by hand: the targeted gate sees only README.md.
+    const readme = handCommit(p, 'README.md', 'docs\n');
+    const r1 = p.run('base', '--recheck');
+    expect(r1.code, r1.out + r1.error).toBe(0);
+    expect(s.last()).toEqual({ base: green, changed: ['README.md'] });
+    expect(p.health().current).toMatchObject({ tip: readme, status: 'green', gate_base: green, gate_mode: 'targeted' });
+    // A code commit by hand on top: its base is the README tip (now the newest green), and only its own file.
+    const code = handCommit(p, 'lib/c.js', 'exports.c = 1;\n');
+    const r2 = p.run('base', '--recheck');
+    expect(r2.code, r2.out + r2.error).toBe(0);
+    expect(s.last()).toEqual({ base: readme, changed: ['lib/c.js'] });
+    expect(p.health().current).toMatchObject({ tip: code, status: 'green', gate_base: readme });
+  });
+
+  it('base --recheck refuses a dirty main checkout and a bare call shows the usage', () => {
+    const p = project({ gates: { quick: [CHECK] } });
+    fs.writeFileSync(path.join(p.repo, 'check.js'), `${CHECK_JS}// dirty\n`);
+    const r = p.run('base', '--recheck');
+    expect(r.code).toBe(1);
+    expect(r.error + r.out).toContain('uncommitted tracked changes');
+    expect(fs.existsSync(path.join(p.folder, 'base-health.json'))).toBe(false);
+    expect(p.run('base').out + p.run('base').error).toContain('base --recheck');
+  });
+
+  it('a docs-only change since a green tip with a full run on it runs the delta proof and records green', () => {
+    const p = project({ gates: { quick: [CHECK], full: [CHECK] } });
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    expect(p.run('merge', 'A', '--without-fill').code).toBe(0);
+    const green = p.tip();
+    expect(p.health().current).toMatchObject({ tip: green, status: 'green' });
+    // The full gate on the green tip in the main checkout (the proof the delta run builds on).
+    const full = spawnSync(process.execPath, [GATES, '--full'], { cwd: p.repo, encoding: 'utf8', env: p.env });
+    expect(full.status, full.stdout + full.stderr).toBe(0);
+    const readme = handCommit(p, 'README.md', 'docs\n');
+    const r = p.run('base', '--recheck');
+    expect(r.code, r.out + r.error).toBe(0);
+    expect(r.out).toContain('so the delta proof runs (gates.mjs --delta)');
+    expect(r.out).toContain(`Delta proof GREEN on ${readme.slice(0, 12)}`);
+    expect(p.health().current).toMatchObject({ tip: readme, status: 'green', gate_base: green, gate_mode: 'delta' });
+  });
+});
