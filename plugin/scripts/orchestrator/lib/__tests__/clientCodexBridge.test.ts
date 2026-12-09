@@ -11,6 +11,7 @@
 import { describe, expect, it } from 'vitest';
 import path from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
+import { runNode } from '../../__tests__/helpers/runNode';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const bridge = require('../clients/codex/bridge.cjs');
@@ -77,6 +78,47 @@ describe('the Codex hook bridge', () => {
     const hanging = { ...policyModule, resolveContext: () => new Promise(() => {}) };
     const b = io(Readable.from([JSON.stringify(envelope)]));
     expect(await bridge.run({ ...b.streams, policyModule: hanging, timeoutMs: 30 })).toBe(2);
+  });
+
+  // Fix round 1 (M1): the deadline failed open as a process. An in-process test cannot see it (vitest keeps the event
+  // loop alive), so these run the bridge as a child with a policy fixture from lib/clients/codex/fixtures/.
+  describe('as a process', () => {
+    const script = path.join(__dirname, '..', 'clients', 'codex', 'bridge.cjs');
+    const fixtures = path.join(__dirname, '..', 'clients', 'codex', 'fixtures');
+    const payload = JSON.stringify(envelope);
+    const runBridge = (policy: string) =>
+      runNode(script, ['--policy', path.join(fixtures, policy)], { input: payload, timeoutMs: 20_000 });
+
+    it('exits 2 with no answer when the policy never settles and holds no handle', () => {
+      const r = runBridge('policyHangIdle.cjs');
+      expect(r.timedOut, r.out).toBe(false);
+      expect(r.code, r.out).toBe(2);
+      expect(r.stdout).toBe('');
+      expect(r.stderr).toMatch(/failed to evaluate/);
+    }, 30_000);
+
+    it('exits 2 at the deadline when the policy keeps a live handle', () => {
+      const r = runBridge('policyHangBusy.cjs');
+      expect(r.timedOut, r.out).toBe(false);
+      expect(r.code, r.out).toBe(2);
+      expect(r.stdout).toBe('');
+      expect(r.ms).toBeLessThan(bridge.DEADLINE_MS + 10_000);
+    }, 30_000);
+
+    it('exits 0 only after the answer is written', () => {
+      const r = runBridge('policyDeny.cjs');
+      expect(r.code, r.out).toBe(0);
+      expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
+    }, 30_000);
+
+    it('exits 2 for a policy outside the orchestrator folder', () => {
+      const r = runNode(script, ['--policy', path.resolve(bridge.TRUSTED_ROOT, '..', 'x.cjs')], {
+        input: payload,
+        timeoutMs: 20_000,
+      });
+      expect(r.code, r.out).toBe(2);
+      expect(r.stdout).toBe('');
+    }, 30_000);
   });
 
   it('keeps its deadline under the hook timeout of the setup plan', () => {

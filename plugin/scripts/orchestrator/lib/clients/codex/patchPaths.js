@@ -7,6 +7,9 @@
 // The parser does not validate hunks and does not follow links; a path outside the worktree is kept as it is (resolved
 // against cwd), so the rule sees it and can refuse it. Anything it does not recognise throws: an unknown patch never
 // passes as "no files".
+// Fix round 1 (M2): a line is trimmed before it is matched as a header, as Codex does, so a header hidden behind leading
+// spaces inside a body is still a target; an Add File body takes only '+' lines; a path with leading or trailing
+// whitespace is refused (the file Codex writes may differ from the one the rule checks).
 //
 // INERT: nothing calls this outside ./hooks.js and the tests; no hook is registered (plans/codex-orchestrator-build-
 // plan-2026-12-07.md B6). Pure, no I/O. Tested in lib/__tests__/clientCodexHooks.test.ts.
@@ -30,7 +33,8 @@ function targets(command, cwd) {
   let operation = null;
   let hasBody = false;
   for (const line of lines.slice(1, -1)) {
-    const header = /^\*\*\* (Add File|Update File|Delete File|Move to): (.+)$/.exec(line);
+    const bare = line.trim();
+    const header = /^\*\*\* (Add File|Update File|Delete File|Move to): (.*)$/.exec(bare);
     if (header) {
       const [, kind, file] = header;
       if (kind === 'Move to') {
@@ -41,13 +45,16 @@ function targets(command, cwd) {
         operation = kind;
         hasBody = false;
       }
-      if (!file.trim() || /[\0\r\n]/.test(file)) throw new Error('Invalid patch path');
+      // The header is matched on the trimmed line, so the path's own spacing is checked on the raw line.
+      const raw = line.slice(line.indexOf(': ') + 2);
+      if (!file.trim() || raw !== raw.trim() || /[\0\r\n]/.test(file)) throw new Error('Invalid patch path');
       paths.add(path.resolve(cwd, file));
       continue;
     }
     if (!operation || operation === 'Delete File') throw new Error('Unexpected patch content');
-    if (line.startsWith('***') && line !== '*** End of File') throw new Error('Unknown patch directive');
-    if (line !== '*** End of File' && !/^(?:[ +\-]|@@)/.test(line)) throw new Error('Unsupported patch content');
+    if (bare.startsWith('***') && bare !== '*** End of File') throw new Error('Unknown patch directive');
+    if (operation === 'Add File' && !line.startsWith('+')) throw new Error('An Add File body takes only + lines');
+    if (bare !== '*** End of File' && !/^(?:[ +\-]|@@)/.test(line)) throw new Error('Unsupported patch content');
     hasBody = true;
   }
   if (!paths.size) throw new Error('Patch has no targets');

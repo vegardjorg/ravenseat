@@ -99,6 +99,20 @@ describe('the patch target parser', () => {
     expect(targets('*** Begin Patch\n*** Delete File: ../outside\n*** End Patch', cwd)).toEqual([
       path.resolve(cwd, '../outside'),
     ]);
+    // Fix round 1 (M2): a header hidden behind a leading space in an Add File body is still a target (Codex trims the
+    // line before it matches headers), an Add File body takes only '+' lines, and a path with outer spaces is refused.
+    const hidden = '*** Begin Patch\n*** Add File: a.txt\n+x\n *** Add File: .claude/settings.json\n+{}\n*** End Patch';
+    expect(targets(hidden, cwd)).toEqual([path.join(cwd, 'a.txt'), path.join(cwd, '.claude', 'settings.json')]);
+    expect(() => targets('*** Begin Patch\n*** Add File: a.txt\n x\n*** End Patch', cwd)).toThrow(/Add File/);
+    expect(() => targets('*** Begin Patch\n*** Add File: a.txt\n-x\n*** End Patch', cwd)).toThrow(/Add File/);
+    expect(() => targets('*** Begin Patch\n*** Update File: CLAUDE.md \n@@\n-a\n+b\n*** End Patch', cwd)).toThrow(
+      /Invalid patch path/,
+    );
+    expect(() => targets('*** Begin Patch\n*** Delete File:  x.js\n*** End Patch', cwd)).toThrow(/Invalid patch path/);
+    // An Update File body still takes context, removed and added lines.
+    expect(targets('*** Begin Patch\n*** Update File: u.js\n@@\n a\n-b\n+c\n*** End Patch', cwd)).toEqual([
+      path.join(cwd, 'u.js'),
+    ]);
     // A patch without its text fails closed in the codec.
     expect(() => hooks.read({ ...envelope, tool_name: 'apply_patch', tool_input: {} })).toThrow(/Patch text/);
   });
