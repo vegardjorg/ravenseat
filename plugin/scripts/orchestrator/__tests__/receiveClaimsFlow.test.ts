@@ -138,6 +138,10 @@ describe('receive: claims and fix round limits, wired', () => {
     fs.writeFileSync(path.join(scratch, 'findings.md'), 'FINDINGS H=1 M=0 L=0\n- H1 src/a.ts:1 the value');
     const res = run('resume', 'A', '--reason', 'fix', '--findings-file', path.join(scratch, 'findings.md'), '--new-agent');
     expect(res.code).toBe(0);
+    // WT-FREE-B: receive read the DONE report, so resume detached the old worktree; the new agent's prepare-track
+    // --continue checks the branch out again.
+    expect(res.out).toContain('freed for the new agent');
+    g(['switch', '-q', 'queue/A'], wt);
     g(['merge', '-q', '--no-edit', 'develop'], wt);
     fs.writeFileSync(path.join(wt, 'src', 'b.ts'), 'export const b = 2;\n');
     g(['add', '--', 'src/b.ts'], wt);

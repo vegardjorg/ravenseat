@@ -84,6 +84,8 @@ function setup(config: Record<string, unknown> = {}, gates: string[] = [redForA(
   const fixRound = (round: number, { commit = true, ran = true, hook = true } = {}) => {
     if (!ran) return;
     if (hook) agentRan(round);
+    // The new agent's prepare-track --continue checks the branch out again: resume detached the old worktree (WT-FREE-B).
+    p.g(['switch', '-q', 'queue/A'], wt);
     if (commit) {
       fs.appendFileSync(path.join(wt, 'lib', 'A.ts'), `fix round ${round}\n`);
       p.g(['commit', '-q', '-am', `fix: A round ${round}`], wt);
