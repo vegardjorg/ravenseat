@@ -39,6 +39,10 @@
 //     after two looks one beat interval apart, so a sleep or clock jump never takes a live holder. The evidence lock
 //     holder declares ceilingSec 0: never taken over while it lives and beats. A `ravenseat heavy` run naming a few test
 //     files gets the FAST LANE (<root>/fast, gateQueue.fastSlots/fastMaxFiles/fastMaxMin, heavyLane, startLaneCap).
+//     An older Ravenseat sharing the store does not read ceilingSec: it still takes a live evidence lock holder after
+//     MAX_HELD_MS (6 h), as it always did.
+//   - LH-T2b: one process at a time takes over a stale slot (the guard <slot>.takeover, takeOver), and it renames the slot
+//     only when it still is exactly the holder it judged stale. release tries a busy removal again for about half a second.
 //   - Fail open: a queue that cannot be used (no write access, a full disk) runs the gate without it. This is load
 //     shaping, not a safety check, so it must never be what stops a gate.
 //
@@ -440,33 +444,95 @@ function readSlot(dir) {
   }
 }
 
+/** The file errors a short retry can get past: Windows holds a handle for a moment (an indexer, a virus scan, a reader). */
+const BUSY = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY']);
+/** LH-T2b: how often and how long apart release and takeOver try a busy removal or rename again (about half a second). */
+const BUSY_TRIES = 5;
+const BUSY_PAUSE_MS = 100;
+/** The guard beside a slot while one process takes it over (LH-T2b); one older than CREATING_MS is a dead taker's. */
+const GUARD_SUFFIX = '.takeover';
+
+/** A short synchronous pause (the callers are synchronous and hold nothing another process waits for). */
+function pauseSync(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    /* no Atomics.wait here: try again at once */
+  }
+}
+
+/** Runs a file operation, trying again a few times while it fails busy. Throws the last error. */
+function busyRetry(op, { tries = BUSY_TRIES, pauseMs = BUSY_PAUSE_MS } = {}) {
+  for (let i = 1; ; i++) {
+    try {
+      return op();
+    } catch (e) {
+      if (i >= tries || !BUSY.has(e?.code)) throw e;
+      pauseSync(pauseMs);
+    }
+  }
+}
+
 /**
- * Takes a stale slot away: renames it (atomic; a second process doing the same gets an error), checks that what was
- * renamed is the slot that was judged stale and not a fresh one created in between, and removes it. A fresh one is put
- * back. Returns true when the slot name is free again as far as this process knows.
+ * Takes a stale slot away. LH-T2b: only one process takes over a slot at a time: it first creates the guard folder
+ * <slot>.takeover (mkdir is exclusive; a guard older than a minute is a dead taker's and is removed, the slot is looked at
+ * again next round). Under the guard it reads the slot again: only when it is still exactly what was judged stale (same
+ * holder text, same time) is it renamed aside. Before the guard, two waiters that judged the same dead holder could
+ * both rename: the second one renamed the FIRST one's fresh slot aside, and a third waiter could take the name in that
+ * moment, so the put-back failed and two heavy runs held one slot. After the rename the moved holder is compared once
+ * more (a holder without the guard, an older Ravenseat, can still meet it); a slot that is not the stale one is put
+ * back, with a short retry. Returns true when the slot name is free again as far as this process knows.
  */
 function takeOver(dir, seen, { pid = process.pid, now = Date.now() } = {}) {
-  const aside = `${dir}.stale-${pid}-${now}`;
+  const guard = `${dir}${GUARD_SUFFIX}`;
   try {
-    fs.renameSync(dir, aside);
-  } catch {
-    return false; // someone else took it, or Windows still holds a handle: looked at again next round
+    fs.mkdirSync(guard);
+  } catch (e) {
+    if (e?.code === 'EEXIST') dropDeadGuard(guard);
+    return false; // another process takes it over now (or a file error): looked at again next round
   }
-  const moved = readSlot(aside);
-  if ((moved.text ?? null) !== (seen.text ?? null)) {
+  try {
+    const cur = readSlot(dir);
+    if (cur.missing) return true; // released or taken away meanwhile: the name is free
+    const same = (cur.text ?? null) === (seen.text ?? null) && (seen.mtimeMs == null || cur.mtimeMs === seen.mtimeMs);
+    if (!same) return false; // changed since it was judged: a new holder, or the old one beat again
+    const aside = `${dir}.stale-${pid}-${now}`;
     try {
-      fs.renameSync(aside, dir);
+      fs.renameSync(dir, aside);
     } catch {
-      /* its owner gave it up in the meantime, or a new slot took the name */
+      return false; // Windows still holds a handle: looked at again next round
     }
-    return false;
+    const moved = readSlot(aside);
+    if ((moved.text ?? null) !== (seen.text ?? null)) {
+      try {
+        busyRetry(() => fs.renameSync(aside, dir));
+      } catch {
+        /* a new slot took the name meanwhile: the moved holder learns it at its next beat (startBeat onLost) */
+      }
+      return false;
+    }
+    try {
+      busyRetry(() => fs.rmSync(aside, { recursive: true, force: true }));
+    } catch {
+      /* a leftover name in the temp folder hurts nothing */
+    }
+    return true;
+  } finally {
+    try {
+      fs.rmdirSync(guard);
+    } catch {
+      /* gone already, or busy: it counts as dead after a minute */
+    }
   }
+}
+
+/** Removes a takeover guard left by a taker that died in it (older than CREATING_MS by the file system's clock). */
+function dropDeadGuard(guard) {
   try {
-    fs.rmSync(aside, { recursive: true, force: true });
+    if (Date.now() - fs.statSync(guard).mtimeMs > CREATING_MS) fs.rmdirSync(guard);
   } catch {
-    /* a leftover name in the temp folder hurts nothing */
+    /* gone already, or still busy: next round */
   }
-  return true;
 }
 
 /**
@@ -526,13 +592,17 @@ function tryAcquire({ root, slots, who = {}, now = Date.now(), pid = process.pid
   return { ok: false, holders, failed };
 }
 
-/** Gives a slot back, but only when it is still the one this process took. Never throws. Returns true when removed. */
+/**
+ * Gives a slot back, but only when it is still the one this process took. Never throws. Returns true when removed.
+ * LH-T2b: a removal Windows refuses for a moment (EBUSY, EPERM) is tried again briefly; before, one refusal could leave
+ * a half-removed slot without its holder file, which every waiter then counted as "being created" for a minute.
+ */
 function release(slot) {
   if (!slot) return false;
   try {
     const seen = readSlot(slot.dir);
     if (seen.holder?.pid !== slot.holder.pid || seen.holder?.started !== slot.holder.started) return false;
-    fs.rmSync(slot.dir, { recursive: true, force: true });
+    busyRetry(() => fs.rmSync(slot.dir, { recursive: true, force: true }));
     return true;
   } catch {
     return false; // the pid check is the safety net: the next waiter takes it over once this process is gone
@@ -949,8 +1019,11 @@ async function acquireWait({ root, slots, who = {}, order = null, onWait = () =>
 
 // ---- LH-T2 FAST LANE (owner 07.12: two tracks waited 126 min for a 1-minute vitest run behind hour-long quick gates) ----
 
-/** A test file name as a targeted run names it. */
-const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/i;
+/**
+ * A test file name as a targeted run names it. LH-T2b (review L1): with a name before `.test`; vitest reads a word as a
+ * substring filter, so a bare `.test.ts` (or `dir/.test.ts`) matches every test file of the suite.
+ */
+const TEST_FILE = /(^|[\\/])[^\\/.][^\\/]*\.(test|spec)\.[cm]?[jt]sx?$/i;
 /** The launcher words that may come before vitest (npx vitest, npm exec -- vitest, node .../vitest.mjs). */
 const LAUNCHER = /^(npx|pnpm|yarn|bunx|npm|exec|node|--)$/i;
 /** A shell word that chains or redirects another command: never fast. */
