@@ -2,13 +2,13 @@
 // cli/runOnce.mjs: `ravenseat run --once` stateless headless orchestrator tick (HL-0 & SEAM-5).
 //
 // Runs one bounded round: pulse -> receive deliveries -> optional --auto-merge -> fill (invoking tracks.launch).
-// Holds a single-tick lock (.lockRunOnce with pidIdentity.holderAlive), bounds every child process with timeout +
-// SIGKILL, and never passes --force, --allow-partial or --by owner.
+// Holds a single-tick lock (.lockRunOnce, the queue lock's token protocol; released on exit, SIGINT and SIGTERM), bounds
+// every step with a limit derived from the gate budget and ends the step's whole tree at it (lib/supervisor.js
+// runStepBounded, lib/treeRun.js), and never passes --force, --allow-partial or --by owner.
 // Exit codes: 0 work left, 3 idle, 14 waiting on owner, 1 error.
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 
 import { a, CLI, CONFIG, die, FOLDER, HERE, MAIN_TREE, read, require, val } from './context.mjs';
 import { logEvent } from './events.mjs';
@@ -16,27 +16,18 @@ import { logEvent } from './events.mjs';
 const SUP = require('./lib/supervisor.js');
 const QUEUE_MJS = path.join(HERE, 'queue.mjs');
 
-const TIMEOUT_PULSE_MS = 30_000;
-const TIMEOUT_RECEIVE_MS = 300_000;
-const TIMEOUT_MERGE_MS = 300_000;
-const TIMEOUT_FILL_MS = 120_000;
+// RACE-2: the limits follow the gate budget (a receive runs the quick gates for up to baseGate.timeoutSec and may wait for
+// a gate slot), never a fixed 300 s below it; and a step over its limit is ended with its whole tree (runStepBounded).
+let TIMEOUTS = null;
 
 function runStep(args, timeoutMs) {
-  const r = spawnSync(process.execPath, [QUEUE_MJS, ...args], {
+  return SUP.runStepBounded({
+    script: QUEUE_MJS,
+    args,
     cwd: MAIN_TREE,
+    timeoutMs,
     env: { ...process.env, QUEUE_WAIT: 'off' },
-    encoding: 'utf8',
-    timeout: timeoutMs,
-    killSignal: 'SIGKILL',
-    windowsHide: true,
   });
-  const timedOut = r.error?.code === 'ETIMEDOUT';
-  return {
-    code: timedOut ? 124 : (r.status ?? 1),
-    out: r.stdout ?? '',
-    err: r.stderr ?? '',
-    timedOut,
-  };
 }
 
 export function cmdRunOnce() {
@@ -67,6 +58,19 @@ export function cmdRunOnce() {
     process.exitCode = SUP.EXIT_ERROR;
     return;
   }
+  // The lock goes with the tick, also when it is ended from outside (RACE-2). A step's tree is ended by its own
+  // supervisor (lib/treeRun.js: Ctrl-C reaches it; a dead tick is seen by its guard). release() acts once, own token only.
+  process.once('exit', () => lock.release());
+  for (const [sig, code] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ]) {
+    process.once(sig, () => {
+      lock.release();
+      process.exit(code);
+    });
+  }
+  TIMEOUTS = SUP.stepTimeoutsMs(CONFIG);
 
   const summary = {
     schema: 'ravenseat.runOnce.v1',
@@ -82,12 +86,12 @@ export function cmdRunOnce() {
   try {
     // 1. Pulse (detect deliveries & status)
     if (!dryRun) {
-      const pulse = runStep(['pulse-check'], TIMEOUT_PULSE_MS);
+      const pulse = runStep(['pulse-check'], TIMEOUTS.pulse);
       if (pulse.timedOut) summary.errors.push('pulse-check timed out');
     }
 
     // 2. Receive finished deliveries (running tasks whose branch has commits & a report)
-    const deliv = runStep(['deliveries', '--json'], TIMEOUT_PULSE_MS);
+    const deliv = runStep(['deliveries', '--json'], TIMEOUTS.pulse);
     let readyReceive = [];
     if (deliv.code === 0) {
       try {
@@ -106,7 +110,7 @@ export function cmdRunOnce() {
         summary.received.push({ id, dryRun: true });
         continue;
       }
-      const r = runStep(['receive', id, '--scratchpad', scratch], TIMEOUT_RECEIVE_MS);
+      const r = runStep(['receive', id, '--scratchpad', scratch], TIMEOUTS.receive);
       // A control file changed outside git while the track ran (lib/controlFiles.js): an unattended tick merges and
       // starts nothing more; the owner looks first.
       if (/CONTROL FILES CHANGED/.test(`${r.out} ${r.err}`)) summary.controlChanged.push(id);
@@ -123,7 +127,7 @@ export function cmdRunOnce() {
           summary.merged.push({ id, dryRun: true });
           continue;
         }
-        const r = runStep(['merge', id, '--without-fill'], TIMEOUT_MERGE_MS);
+        const r = runStep(['merge', id, '--without-fill'], TIMEOUTS.merge);
         if (r.code === 0) summary.merged.push({ id, ok: true });
         else if (r.code !== 2) summary.errors.push(`merge ${id} exited ${r.code}`);
       }
@@ -132,7 +136,7 @@ export function cmdRunOnce() {
     // 4. Fill (invokes tracks.launch when configured unless --no-launch)
     if (!dryRun && !stopForOwner) {
       const fillArgs = ['fill', '--scratchpad', scratch, ...(noLaunch ? ['--no-launch'] : [])];
-      const f = runStep(fillArgs, TIMEOUT_FILL_MS);
+      const f = runStep(fillArgs, TIMEOUTS.fill);
       const m = /FILLED (\d+) track/.exec(f.out);
       if (m) summary.filled = Number(m[1]);
       if (f.timedOut) summary.errors.push('fill timed out');
