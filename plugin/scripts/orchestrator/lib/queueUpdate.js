@@ -10,6 +10,8 @@
 //   - THE CLI LINE (cli/update.mjs, roadmap 0u3): `ravenseat show` and `ravenseat doctor` say the same in one line
 //     (cliNotice). show only reads the cache and starts a detached refresh when it is old (startRefresh); at most once a
 //     day per version (`shown`); quiet in --json, agents, CI and hooks (quietReason).
+//   - NOW AND ONCE (FX-7): `ravenseat update check` fetches past the cache (latestVersion force), and the orchestrator
+//     pulse names a new version once per version with the steps for the install's scope (pulseNotice, `pulsed`).
 //   - SETUP NOT RUN (local, no network, also with the check off): `ravenseat setup --settings` or `--record` records the plugin version it set
 //     up in <dataFolder>/setup.json. A plugin install whose version differs from that record (or has none) shows that
 //     setup must be run again (the status line holds the plugin's versioned path).
@@ -223,6 +225,44 @@
   }
 
   /**
+   * FX-7 (FEEDBACK #78): what the orchestrator pulse says about a new version. Once per version (the `pulsed` field in
+   * the state file, written by markPulsed when the caller printed the lines), with the update steps for the install's
+   * scope (steps: plugin user, project or local scope, pin-local, vendored). Reads only the state file, never the
+   * network, never throws. The pulse runs every loop round, so a version is named once and not every round; a dismissed
+   * version (`ravenseat update dismiss`, the board's X) stays quiet.
+   *   lines    the text (header and one line per step), [] when there is nothing to say
+   *   version  the version the lines are about (for markPulsed), or null
+   *   refresh  the cache is missing or older than 24 hours and no refresh was started within the hour (startRefresh)
+   * @param {{ config, env?, fs, cacheFile, installed, mode, how?, projectFolder?, edited?, now? }} o
+   * @returns {{ lines: string[], version: string|null, refresh: boolean }}
+   */
+  function pulseNotice(o) {
+    const none = { lines: [], version: null, refresh: false };
+    try {
+      // The same rules as `ravenseat doctor` (no "shown today" stamp): off, not newer, dismissed.
+      const n = cliNotice({ ...o, surface: 'doctor', quiet: null });
+      if (!n.version) return { ...none, refresh: n.refresh };
+      if (readState(o.fs, o.cacheFile).pulsed === n.version) return { ...none, refresh: n.refresh };
+      const installed = String(o.installed);
+      const list = steps(o.mode, o.projectFolder, o.how ?? null, o.edited ?? null);
+      const lines = [
+        `UPDATE: ravenseat ${n.version} is out (you have ${installed}). What changed: ${CHANGELOG_URL}. To update:`,
+        ...list.map((s, i) => `  ${i + 1}. ${s.text}${s.command ? ` ${s.command}` : ''}`),
+        `  (ravenseat update dismiss hides it; ravenseat update check asks again now)`,
+      ];
+      return { lines, version: n.version, refresh: n.refresh };
+    } catch {
+      return none;
+    }
+  }
+
+  /** Records that the pulse named this version (pulseNotice stays quiet about it after). */
+  function markPulsed(fs, file, version) {
+    if (!parse(version)) return false;
+    return writeState(fs, file, { pulsed: String(version) });
+  }
+
+  /**
    * Starts `<script> update refresh` as a detached process with no stdio (the same latestVersion code and timeout as the
    * board) and records the start, so the CLI never waits on the network. false when it could not start. Never throws.
    * @param {{ spawn: Function, execPath: string, script: string, fs: object, cacheFile: string, now?: number }} o
@@ -281,13 +321,14 @@
    * @param {object} o.fs          node:fs (readFileSync, writeFileSync, mkdirSync)
    * @param {Function} o.fetch     the fetch function (globalThis.fetch on the server, a mock in the tests)
    * @param {number} [o.now]       Date.now()
+   * @param {boolean} [o.force]    fetch now even when the cache is fresh (`ravenseat update check`, FX-7)
    * @returns {Promise<{ latest: string, checkedAt: number, cached: boolean } | null>}
    */
   async function latestVersion(o) {
     try {
       if (disabledReason(o.config, o.env ?? {})) return null;
       const now = o.now ?? Date.now();
-      const cache = readCache(o.fs, o.cacheFile);
+      const cache = o.force ? null : readCache(o.fs, o.cacheFile);
       if (cache && now - cache.checkedAt >= 0 && now - cache.checkedAt < MAX_AGE_MS)
         return { ...cache, cached: true };
       const latest = await fetchLatest(o.fetch, o);
@@ -450,6 +491,8 @@
     quietReason,
     cliLine,
     cliNotice,
+    pulseNotice,
+    markPulsed,
     startRefresh,
     readCache,
     fetchLatest,

@@ -16,11 +16,14 @@
 //     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC. Off never stops any work.
 //
 // `ravenseat update`                  what is known: installed, the newest seen, when it was checked, what is dismissed
+// `ravenseat update check`            FX-7: asks now (past the 24-hour cache) and prints the update steps for this install
 // `ravenseat update dismiss [<ver>]`  hides the notice for that version (default: the newest known) in show, doctor and on
 //                                     the board (the same `dismissed` field the board's X writes) until a newer one is out
 // `ravenseat update refresh`          internal: the background refresh show starts (silent, exit 0)
 //
-// Used by: queue.mjs (dispatch), cli/view.mjs (show), cli/doctor.mjs (doctor).
+// The orchestrator pulse (pulseUpdateLines, FX-7) names a new version once per version, with the same steps.
+//
+// Used by: queue.mjs (dispatch), cli/view.mjs (show), cli/doctor.mjs (doctor), cli/orchestrator.mjs (pulse).
 // Tested in: lib/__tests__/queueUpdateCli.test.ts (rules), lib/__tests__/queueUpdateNotice.test.ts (end to end).
 // =============================================================
 
@@ -112,9 +115,83 @@ export async function doctorUpdateRows({ how } = {}) {
   }
 }
 
-/** `ravenseat update [dismiss [<version>] | refresh]` (the usage is at the top of queue.mjs). */
+/**
+ * FX-7 (FEEDBACK #78): the orchestrator pulse's lines about a new version: once per version, with the update steps for
+ * this install's scope (lib/queueUpdate.js pulseNotice). Reads the cache only; an old cache starts the same detached
+ * refresh as show, so the next pulse knows. Never throws, never waits. Wired from cli/orchestrator.mjs (pulse).
+ * @returns {string[]}
+ */
+export function pulseUpdateLines() {
+  try {
+    const inst = installInfo();
+    const how = inst.mode === 'plugin' ? howObject(inst) : null;
+    const n = U.pulseNotice({
+      config: CONFIG,
+      env: process.env,
+      fs,
+      cacheFile: UPDATE_FILE,
+      installed: inst.version,
+      mode: inst.mode,
+      how,
+      projectFolder: MAIN_TREE,
+    });
+    if (n.refresh && U.networkAllowed(process.env))
+      U.startRefresh({ spawn, execPath: process.execPath, script: path.join(HERE, 'queue.mjs'), fs, cacheFile: UPDATE_FILE });
+    if (n.lines.length) U.markPulsed(fs, UPDATE_FILE, n.version);
+    return n.lines;
+  } catch {
+    return [];
+  }
+}
+
+/** Where the plugin was read from as the board's steps want it (lib/pluginInstall.js updateHow), or null. Never throws. */
+function howObject(inst) {
+  try {
+    const PI = require('./lib/pluginInstall.js');
+    return PI.updateHow(PI.readFacts({ env: process.env, projectDir: MAIN_TREE, codeRoot: inst.pluginRoot ?? HERE })) ?? null;
+  } catch {
+    return null; // error-ignored: the plain user-install steps
+  }
+}
+
+/**
+ * `ravenseat update check` (FX-7, FEEDBACK #79): asks GitHub now, past the 24-hour cache, and says what is out with the
+ * steps for this install. Writes the cache, so show, doctor, the pulse and the board know too. Exit 1 when the check
+ * could not run (off, offline, no answer), so a script can tell.
+ */
+async function cmdUpdateCheck() {
+  const inst = installInfo();
+  const off = U.disabledReason(CONFIG, process.env);
+  if (off) {
+    console.log(`The check is off: ${off}. Nothing was fetched.`);
+    process.exit(1);
+  }
+  if (!U.networkAllowed(process.env) || typeof globalThis.fetch !== 'function') {
+    console.log('The check cannot go on the network here (a test run without a local URL, or no fetch). Nothing was fetched.');
+    process.exit(1);
+  }
+  const r = await U.latestVersion({ config: CONFIG, env: process.env, cacheFile: UPDATE_FILE, fs, fetch: globalThis.fetch, url: U.manifestUrl(process.env), force: true });
+  if (!r) {
+    const known = U.readCache(fs, UPDATE_FILE);
+    console.log(`Could not read the published version (offline, a timeout or a bad answer).${known ? ` Last seen: ${known.latest}, checked ${new Date(known.checkedAt).toISOString()}.` : ''}`);
+    process.exit(1);
+  }
+  const installed = U.parse(inst.version) ? String(inst.version) : null;
+  console.log(`Published: ravenseat ${r.latest} (checked now). Installed: ravenseat ${installed ?? 'unknown'} (${inst.mode}).`);
+  const n = U.notice({ mode: inst.mode, installed, latest: r.latest, projectFolder: MAIN_TREE, how: inst.mode === 'plugin' ? howObject(inst) : null });
+  if (!n?.newVersion) {
+    console.log(installed ? 'You have the newest version.' : 'The installed version cannot be read, so nothing is compared.');
+    return;
+  }
+  console.log(`What changed: ${n.newVersion.changelog}`);
+  console.log('To update:');
+  n.newVersion.steps.forEach((s, i) => console.log(`  ${i + 1}. ${s.text}${s.command ? ` ${s.command}` : ''}`));
+}
+
+/** `ravenseat update [check | dismiss [<version>] | refresh]` (the usage is at the top of queue.mjs). */
 export async function cmdUpdate() {
   const sub = a[1];
+  if (sub === 'check') return cmdUpdateCheck();
   if (sub === 'refresh') {
     // The background refresh: silent, and never an error exit (nobody reads it).
     try {
@@ -144,7 +221,7 @@ export async function cmdUpdate() {
     return;
   }
   if (sub && sub !== 'status') {
-    console.error('Use: ravenseat update [dismiss [<version>]]');
+    console.error('Use: ravenseat update [check | dismiss [<version>]]');
     process.exit(1);
   }
   const inst = installInfo();
