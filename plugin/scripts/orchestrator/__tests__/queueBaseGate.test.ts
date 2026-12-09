@@ -770,7 +770,8 @@ describe('JAM-5: the base check diffs from the last green base', () => {
   });
 
   it('a docs-only change since a green tip with a full run on it runs the delta proof and records green', () => {
-    const p = project({ gates: { quick: [CHECK], full: [CHECK] } });
+    // gateEvidence own (the default): with mode off no full run counts, so the delta proof is never possible.
+    const p = project({ gates: { quick: [CHECK], full: [CHECK] }, gateEvidence: { mode: 'own' } });
     p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
     expect(p.run('merge', 'A', '--without-fill').code).toBe(0);
     const green = p.tip();
