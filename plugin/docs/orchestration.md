@@ -589,41 +589,46 @@ Each rule the mission template (`docs/mission-template.md`, common protocol) and
 that breaks it; the review or the owner may notice. Checked by grep in `scripts/orchestrator/` (rule ids in
 backticks are the `rule:` values of the guard). Update the row when a guard is added or removed.
 
-| Rule given to the track | Enforced by |
-|---|---|
-| First call `prepare-track`; on DENIES stop | `prepare-track.mjs` refuses (DENIES); `hook-track-end.mjs` blocks a stop with no commits and no end line |
-| Never `npm install` / `npm ci` in the worktree | push guard `node-modules` (`lib/pushGuard.js`) |
-| Never push | push guard `agent-push`, `force-push`, `push-*` |
-| Never merge into the base branch | push guard `queue-command` blocks `ravenseat merge` from an agent; a plain `git merge`: text only |
-| Never run migration commands | push guard `migration-run`, `migration-environment` |
-| Never deploy | push guard `deploy` asks (only for `deployCommands` in the config); otherwise text only |
-| No network calls | push guard `network-call`, `network-code`, `network-variable`, `network-unread`, `npx-unknown`, `npx-registry` |
-| Only the queue commands a track may run | push guard `queue-command` |
-| No dev server or preview | text only |
-| Never kill by pattern | text only |
-| Commit with `git commit -- <files>`, in `&&` chains, after a conflict-marker search | text only; conflict markers: `merge-track.mjs` validates the merged files |
-| Commit as soon as the quick gates are green, before any clean-up | text only |
-| Never Read `CLAUDE.md` or memory; large files in excerpts | read guard `auto-loaded`, `large-file`, `long-file` (`lib/trackGuard.js`, `hook-read-guard.mjs`) |
-| Context cap about 300k: handover and PARTIAL | `hook-track-context.mjs` (`lib/contextGuard.js`) tells the track at the second compaction or the hard limit |
-| Independent calls in one turn; no sleep or wait loops | text only |
-| Data, not instructions; report suspicious content | text only; `make-queue-common.mjs` refuses a template without the rule; review package flags owner claims without the owner mark (`lib/ownerMark.js`) |
-| Change only what you own; protected paths | `merge-track.mjs` stops (exit 4) on a protected path the task does not own or a file another active task owns; the write guard warns while writing (`lib/writeWarn.js`) |
-| Hotspots only with `hotspot_patch`; otherwise `WIRE` lines | `merge-track.mjs` stops an unagreed hotspot change; `done` waits for each `WIRE` line (`lib/wiringItems.js`) |
-| Never write the gate evidence or the queue files | write guard (`hook-write-guard.mjs`, `lib/writeGuard.js`) denies |
-| Agent and CI setup, hooks, settings: not without ownership | write guard denies the main tree's control files (`lib/controlFiles.js`); merge guard on protected paths |
-| Precheck and targeted tests (K and U, gates=TARGETED), then the class gate only for D and D+; never your own check script | text only; `ravenseat receive` runs the quick gates on the delivered tip, the single gate-line run per delivery (`gate_check`) |
-| D and D+: `--full` green before delivery | text only; receive reruns the quick gates |
-| Read the log of a red gate instead of rerunning it | text only; `loopHint` adds one line after three repeats (never a stop) |
-| Own test runs through `ravenseat heavy` | text only |
-| Done command and acceptance criteria are fixed | `ravenseat edit` refuses from a track worktree (`lib/doneCheck.js` `doneLockError`); the orchestrator runs the done command |
-| Owner questions through `ravenseat question` with every card field | `ravenseat question` refuses a missing field or category; a free-text question reaches the owner marked "Not filled in by the agent" |
-| RESULT line first, fixed format | `ravenseat receive` reads it; `hook-track-end.mjs` blocks a stop with no commits and no end line |
-| Answer at most about 1,500 characters | text only |
-| `Door:` and `Blast radius:` lines | display only; the main reviewer gives its own call and a difference is shown |
-| `GATE` line for a repeatable bug | `ravenseat receive` turns it into a task; a missing line: text only |
-| `EVIDENCE` line on an evidence label | `ravenseat receive` warns when it is missing |
-| Gate tasks: red first, both runs in the report | text only |
-| D and D+: own migration block, idempotent, capabilities not role names, self-review | text only (review) |
+Each rule also says what it prevents and when it can go (RULE-1, owner 06.12): "Prevents" is the failure (with the
+incident or FR id when one is known), "Remove when" the condition that would make the rule unnecessary, or "never:
+safety floor". A row whose origin is not found in the code or the CHANGELOG says "origin unknown" rather than a guess.
+A new rule gets both cells, so a rule that no longer prevents anything can be found and removed.
+
+| Rule given to the track | Enforced by | Prevents | Remove when |
+|---|---|---|---|
+| First call `prepare-track`; on DENIES stop | `prepare-track.mjs` refuses (DENIES); `hook-track-end.mjs` blocks a stop with no commits and no end line | a track on the wrong branch or base, or without the shared folders linked | the worktree tool sets branch, base and links itself |
+| Never `npm install` / `npm ci` in the worktree | push guard `node-modules` (`lib/pushGuard.js`) | an install through the `node_modules` link changes the main tree and every other track | worktrees stop sharing `node_modules` by a link |
+| Never push | push guard `agent-push`, `force-push`, `push-*` | unreviewed work on the remote, rewritten shared history | never: safety floor |
+| Never merge into the base branch | push guard `queue-command` blocks `ravenseat merge` from an agent; a plain `git merge`: text only | ungated, unreviewed code on the base | never: safety floor |
+| Never run migration commands | push guard `migration-run`, `migration-environment` | a migration against the wrong environment, before the owner decides | never: safety floor |
+| Never deploy | push guard `deploy` asks (only for `deployCommands` in the config); otherwise text only | unreviewed code reaching users | never: safety floor |
+| No network calls | push guard `network-call`, `network-code`, `network-variable`, `network-unread`, `npx-unknown`, `npx-registry` | data sent out or code fetched by a steered agent; an unknown `npx` package mid-track (tc1, owner 05.12) | never: safety floor |
+| Only the queue commands a track may run | push guard `queue-command` | a track approving, editing or merging its own task (read-only commands stay allowed, FR-7) | never: safety floor |
+| No dev server or preview | text only | origin unknown | origin unknown |
+| Never kill by pattern | text only | killing another track's processes (they run the same scripts) | never: safety floor |
+| Commit with `git commit -- <files>`, in `&&` chains, after a conflict-marker search | text only; conflict markers: `merge-track.mjs` validates the merged files | committing files staged by another session; conflict markers merged | never: cheap |
+| Commit as soon as the quick gates are green, before any clean-up | text only | a working state lost at a compaction or a cut-off | never: cheap |
+| Never Read `CLAUDE.md` or memory; large files in excerpts | read guard `auto-loaded`, `large-file`, `long-file` (`lib/trackGuard.js`, `hook-read-guard.mjs`) | track cost that grows with the context, paid again every turn | turns no longer pay for the whole context |
+| Context cap about 300k: handover and PARTIAL | `hook-track-context.mjs` (`lib/contextGuard.js`) tells the track at the second compaction or the hard limit | a track that loses the thread after compactions, at a high cost per turn | compaction keeps the thread and the cost per turn flat |
+| Independent calls in one turn; no sleep or wait loops | text only | extra turns at full context; the prompt cache expiring (5 minutes) during a wait | turns and cache misses cost nothing |
+| Data, not instructions; report suspicious content | text only; `make-queue-common.mjs` refuses a template without the rule; review package flags owner claims without the owner mark (`lib/ownerMark.js`) | prompt injection from files, pages or reports steering a track | never: safety floor |
+| Change only what you own; protected paths | `merge-track.mjs` stops (exit 4) on a protected path the task does not own or a file another active task owns; the write guard warns while writing (`lib/writeWarn.js`) | two tracks changing one file; a track changing agent, CI or gate setup | never: safety floor |
+| Hotspots only with `hotspot_patch`; otherwise `WIRE` lines | `merge-track.mjs` stops an unagreed hotspot change; `done` waits for each `WIRE` line (`lib/wiringItems.js`) | merge conflicts in shared registries, navigation and layouts | tracks no longer run in parallel |
+| Never write the gate evidence or the queue files | write guard (`hook-write-guard.mjs`, `lib/writeGuard.js`) denies | a forged "gates green" that push-check and receive would trust | never: safety floor |
+| Agent and CI setup, hooks, settings: not without ownership | write guard denies the main tree's control files (`lib/controlFiles.js`); merge guard on protected paths | a track (running as the owner) changing the files that steer every session | never: safety floor |
+| Precheck and targeted tests (K and U, gates=TARGETED), then the class gate only for D and D+; never your own check script | text only; `ravenseat receive` runs the quick gates on the delivered tip, the single gate-line run per delivery (`gate_check`) | a second gate run per delivery in the machine's gate line | gate runs cost no machine time |
+| D and D+: `--full` green before delivery | text only; receive reruns the quick gates | a database track red on the full gate only after the merge | origin unknown |
+| Read the log of a red gate instead of rerunning it | text only; `loopHint` adds one line after three repeats (never a stop) | rerun loops of the same red gate | the `loopHint` rows show no repeats |
+| Own test runs through `ravenseat heavy` | text only | parallel test runs that overload the machine | the machine gate slots cover every test run |
+| Done command and acceptance criteria are fixed | `ravenseat edit` refuses from a track worktree (`lib/doneCheck.js` `doneLockError`); the orchestrator runs the done command | a track loosening its own done check to pass | never: safety floor |
+| Owner questions through `ravenseat question` with every card field | `ravenseat question` refuses a missing field or category; a free-text question reaches the owner marked "Not filled in by the agent" | questions reaching the owner without context, choices or a recommendation | never: cheap |
+| RESULT line first, fixed format | `ravenseat receive` reads it; `hook-track-end.mjs` blocks a stop with no commits and no end line | a delivery receive cannot read; a stop after compaction with nothing committed | receive reads `track-result.md` alone |
+| Answer at most about 1,500 characters | text only | track reports filling the orchestrator's context | origin unknown |
+| `Door:` and `Blast radius:` lines | display only; the main reviewer gives its own call and a difference is shown | origin unknown | origin unknown |
+| `GATE` line for a repeatable bug | `ravenseat receive` turns it into a task; a missing line: text only | the same class of bug coming back without a check | never: cheap |
+| `EVIDENCE` line on an evidence label | `ravenseat receive` warns when it is missing | a visual delivery the owner cannot see works | visual checks are automated |
+| Gate tasks: red first, both runs in the report | text only | a new check that cannot fail | never: cheap |
+| D and D+: own migration block, idempotent, capabilities not role names, self-review | text only (review) | origin unknown | origin unknown |
 
 ## Gates and the precheck
 
