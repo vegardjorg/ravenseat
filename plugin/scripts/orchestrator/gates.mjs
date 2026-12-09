@@ -737,9 +737,9 @@ function baseCommand(command) {
  * Runs one shell command, with a time limit when `timeoutMs` is given. Resolves to { status, out, timedOut }.
  * Async, so the event loop stays free for the memory sampling and the signal handlers.
  */
-function runShell(command, { timeoutMs = null, progressMs = null } = {}) {
+function runShell(command, { timeoutMs = null, progressMs = null, stallMs = null } = {}) {
   const filled = baseCommand(command);
-  if (filled.command == null) return Promise.resolve({ status: 1, out: `GATE SETUP: ${filled.error}.`, timedOut: false });
+  if (filled.command == null) return Promise.resolve({ status: 1, out: `GATE SETUP: ${filled.error}.`, timedOut: false, stalled: false, lastTestFile: null });
   const shellCommand = filled.command;
   return new Promise((resolve) => {
     let out = '';
@@ -748,6 +748,11 @@ function runShell(command, { timeoutMs = null, progressMs = null } = {}) {
     let grace = null;
     let timer = null;
     let settled = false;
+    // GATE-WD: the no-progress watchdog (gates.noProgressMin). Every chunk of output re-arms it; a command silent for
+    // stallMs is stopped as STALLED (not completed, never red), so a hung run frees the gate slot long before its budget.
+    let stalled = false;
+    let watchdog = null;
+    let lastTestFile = null;
     // DP-4: one "still running" line every progressMs while the command runs (null: none, as for --precheck).
     // The minutes come from the tick count, not from Date.now(): a timer can fire a few ms early, and floor() of the
     // elapsed time then said "4 min" on the 5-minute tick (CI-bfc0945).
@@ -777,12 +782,34 @@ function runShell(command, { timeoutMs = null, progressMs = null } = {}) {
       settled = true;
       clearTimeout(timer);
       clearTimeout(grace);
+      clearTimeout(watchdog);
       if (ticker) clearInterval(ticker);
       runningChild = null;
-      resolve({ status, out, timedOut });
+      resolve({ status, out, timedOut, stalled, lastTestFile });
+    };
+    const stop = () => {
+      killTree(child);
+      // A process outside the tree can keep the pipes open: the run must still end.
+      grace = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(null);
+      }, 5000);
+    };
+    const arm = () => {
+      if (stallMs == null || settled || timedOut || stalled) return;
+      clearTimeout(watchdog);
+      watchdog = setTimeout(() => {
+        if (settled || timedOut) return;
+        stalled = true;
+        stop();
+      }, Math.max(1, stallMs));
     };
     const add = (d) => {
       slotProgress?.output();
+      arm();
+      const seen = lastTestFileIn(d);
+      if (seen) lastTestFile = seen;
       if (full) return;
       out += d;
       if (out.length <= MAX_OUTPUT) return;
@@ -796,18 +823,31 @@ function runShell(command, { timeoutMs = null, progressMs = null } = {}) {
     child.stderr.on('data', add);
     if (timeoutMs != null)
       timer = setTimeout(() => {
+        if (stalled) return;
         timedOut = true;
-        killTree(child);
-        // A process outside the tree can keep the pipes open: the run must still end.
-        grace = setTimeout(() => {
-          child.stdout.destroy();
-          child.stderr.destroy();
-          finish(null);
-        }, 5000);
+        clearTimeout(watchdog);
+        stop();
       }, Math.max(1, timeoutMs));
+    arm();
     child.on('error', (e) => add(`\n${e.message}`));
     child.on('close', (status) => finish(status));
   });
+}
+
+/** The last test file a chunk of runner output names (vitest or jest per-file lines, FAIL lines), or null. */
+function lastTestFileIn(text) {
+  const all = String(text).match(/[\w./\\@-]+\.(?:test|spec)\.[cm]?[jt]sx?/g);
+  return all ? all[all.length - 1] : null;
+}
+
+/**
+ * GATE-WD: the no-progress limit in ms (gates.noProgressMin, default 10 minutes; 0 = off), or null when off. The minute
+ * is progressMinuteMs, so a test shortens it with QUEUE_GATE_MINUTE_MS.
+ */
+function noProgressMs() {
+  const raw = K.gates?.noProgressMin;
+  const min = raw == null ? 10 : Number(raw);
+  return Number.isFinite(min) && min > 0 ? min * progressMinuteMs() : null;
 }
 
 /** The length of a minute for the progress lines (DP-4): 60 s, or QUEUE_GATE_MINUTE_MS in the tests. */
@@ -1330,6 +1370,11 @@ const failedGates = [];
 // The commands the time budget stopped (GT-1): still in failedGates (not green, so every reader that means "not green"
 // stays as it is), but their result line says TIMEOUT and the closing line counts them apart from a real failure.
 const timedOutGates = new Set();
+// GATE-WD: the commands the no-progress watchdog stopped (STALLED), and the ones not started after a stall. Both are
+// "not completed": in failedGates (not green) and kept apart from a real failure, like a time-out; never rerun.
+const stalledGates = new Set();
+const skippedAfterStall = [];
+const STALL_MS = noProgressMs();
 // NOT RUN (GT-1 item 4): in a track's own run (QUEUE_GATE_RUN=own) a command that exits with lib/trackDiff.js
 // NOT_RUN_EXIT ran nothing on purpose (scripts/test-changed.mjs --gate with a FULL pick: a median 52 min against the
 // 900 s budget, so it could only time out). Neither green nor red: not in failedGates (no rerun, no fix brief), and
@@ -1451,12 +1496,35 @@ if (PROGRESS_ON && mode === 'full') {
 }
 
 for (const command of gates) {
+  if (stalledGates.size) {
+    // After a stall the rest is not started, so the slot is not held by more hung commands.
+    skippedAfterStall.push(command);
+    failedCount++;
+    failedGates.push(command);
+    continue;
+  }
   const t0 = Date.now();
   const refused = dbRefusal(command);
   const r = refused
     ? { status: 1, out: refused, timedOut: false }
-    : await runShell(command, { timeoutMs: deadline ? Math.max(1000, deadline - t0) : null, progressMs: PROGRESS_MS });
+    : await runShell(command, { timeoutMs: deadline ? Math.max(1000, deadline - t0) : null, progressMs: PROGRESS_MS, stallMs: STALL_MS });
   const sec = (Date.now() - t0) / 1000;
+  if (r.stalled) {
+    durations[command] = sec;
+    timedOutAny = true; // not completed: the evidence entry and the time log say timed_out, never a plain red
+    stalledGates.add(command);
+    failedCount++;
+    failedGates.push(command);
+    const limitMin = Math.round((STALL_MS / progressMinuteMs()) * 100) / 100;
+    const line =
+      `${command.padEnd(width)} STALLED ${Math.round(sec)} s: no output for ${limitMin} min (gates.noProgressMin), stopped; ` +
+      `not completed, not red; last test file seen: ${r.lastTestFile ?? 'none'}`;
+    console.log(line);
+    if (logFile) fs.appendFileSync(logFile, `\n===== ${command} (stalled, ${Math.round(sec)} s) =====\n${r.out}\n${line}\n`);
+    // The slot goes back at once: nothing else of this run needs it (no further command, no rerun after a stall).
+    releaseSlot();
+    continue;
+  }
   // The first run's time per command (a flaky rerun's time is not added: the health view compares like with like).
   durations[command] = sec;
   const timedOut = r.timedOut;
@@ -1503,7 +1571,7 @@ let flakyGates = [];
 // command rerun below (which would rerun the whole suite). Before the tamper checks, so they cover it too.
 const FILE_SETUP = TF.fileSetup(K);
 const FILE_PLAN =
-  mode === 'full' && FILE_SETUP.enabled && failedGates.length
+  mode === 'full' && FILE_SETUP.enabled && failedGates.length && !stalledGates.size
     ? TF.filePlan({
         ...FILE_SETUP,
         failed: failedGates,
@@ -1630,7 +1698,8 @@ const RERUN = TF.rerunPlan({
   // A command the database guard refused is not flaky: it would be refused again. Such a run is not rerun at all, so
   // a green rerun of the other red commands can never turn the refused one green.
   // rf1: a --full run whose file rerun decided (FILE_PLAN) gets no command rerun: that would rerun the whole suite.
-  failed: FILE_PLAN || failedGates.some((c) => dbRefusal(c)) ? [] : failedGates,
+  // GATE-WD: a stalled run is never rerun (its slot is already given back).
+  failed: FILE_PLAN || stalledGates.size || failedGates.some((c) => dbRefusal(c)) ? [] : failedGates,
   startSha: START.sha,
   startClean: START.clean,
   // A time-out is not rerun (lib/trackFlaky.js rerunPlan says why): a second full budget usually stops again.
@@ -1850,10 +1919,18 @@ process.exit(exitCode);
  * fields stay "not green" (a time-out says nothing about the code, but nothing proved it green either).
  */
 function closingLine() {
+  const log = logFile ? `, full log: ${logFile}` : '';
+  if (stalledGates.size) {
+    // GATE-WD: a stall is said as one, apart from a real failure (the exit code stays "not green").
+    const notDone = failedGates.filter((c) => timedOutGates.has(c) || stalledGates.has(c) || skippedAfterStall.includes(c)).length;
+    const redOnes = failedCount - notDone;
+    const skipped = skippedAfterStall.length ? `, ${skippedAfterStall.length} not started after it` : '';
+    const head = redOnes ? `RED: ${redOnes} of ${gates.length} gate(s) --${mode} failed and ` : 'STALLED: ';
+    return `${head}${[...stalledGates].join(' ; ')} stalled (no output for gates.noProgressMin)${skipped}; not completed, the slot was freed (${total} s)${log}`;
+  }
   const stopped = failedGates.filter((c) => timedOutGates.has(c)).length;
   const red = failedCount - stopped;
   const budget = `the time budget (${budgetSec} s, ${budgetSource})`;
-  const log = logFile ? `, full log: ${logFile}` : '';
   if (!stopped) return `RED: ${failedCount} of ${gates.length} gate(s) --${mode} failed (${total} s)${log}`;
   if (!red)
     return `TIMEOUT: ${stopped} of ${gates.length} gate(s) --${mode} stopped at ${budget}; not green, but nothing failed before the stop (${total} s)${log}`;
