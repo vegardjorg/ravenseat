@@ -124,6 +124,7 @@ const LIST = [
   // ---- Processes, hooks, waits --------------------------------------------------------------------------------------
   { name: 'processes', dir: 'processes', kind: 'collection', writers: ['main', 'track'], share: 'never', note: 'one file per guarded process (lib/processGuard.js)' },
   { name: 'approval-waits', file: 'approval-waits.json', writers: ['hook'], share: 'never', note: 'agents waiting on a permission prompt (lib/approvalWait.js)' },
+  { name: 'dialog-waits', dir: 'dialog-waits', kind: 'collection', writers: ['hook'], share: 'never', owner: 'lib/dialogAlert.js', note: 'one file per transcript waiting on an open dialog, <key>.json (hook-dialog-alert.mjs, lib/dialogAlert.js, AUTO-3)' },
   { name: 'silent-snapshots', dir: 'silent-snapshots', kind: 'collection', share: 'never', note: 'silent track snapshots (keep 20)' },
   { name: 'wait-runs', dir: 'runs', kind: 'collection', share: 'never', note: 'wait mode runs: output, done files, key pointers and their locks (lib/waitMode.js)' },
   // ---- Handover, release notes, ask ---------------------------------------------------------------------------------

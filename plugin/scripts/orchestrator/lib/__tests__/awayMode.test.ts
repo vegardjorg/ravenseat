@@ -286,6 +286,36 @@ describe('lib/awayMode.js', () => {
   });
 });
 
+describe('shellFor on Windows: Git Bash by path, never the System32 WSL stub', () => {
+  const AW = require('../awayMode.js');
+  const STUB = 'C:\\Windows\\System32\\bash.exe';
+  const GIT = 'D:\\Tools\\Git\\bin\\bash.exe';
+  const fakeFs = (...present: string[]) => (p: string) => present.map((x) => x.toLowerCase()).includes(p.toLowerCase());
+
+  it('takes SHELL when it is Git Bash, and skips it when it is the stub', () => {
+    expect(AW.shellFor('Bash', 'win32', { env: { SHELL: GIT }, exists: fakeFs(GIT), gitExecPath: () => null }).file).toBe(GIT);
+    const r = AW.shellFor('Bash', 'win32', { env: { SHELL: STUB }, exists: fakeFs(STUB), gitExecPath: () => null });
+    expect(r.file).not.toMatch(/system32/i);
+  });
+
+  it('finds <git root>\\bin\\bash.exe from git --exec-path when SHELL is a POSIX path', () => {
+    const r = AW.shellFor('Bash', 'win32', { env: { SHELL: '/usr/bin/bash' }, exists: fakeFs(STUB, GIT), gitExecPath: () => 'D:/Tools/Git/mingw64/libexec/git-core' });
+    expect(r).toEqual({ file: GIT, args: ['-c'] });
+  });
+
+  it('falls back to the standard install folder, never the stub, when nothing else is found', () => {
+    for (const env of [{}, { SHELL: STUB }, { ProgramFiles: 'C:\\Windows\\System32' }]) {
+      const r = AW.shellFor('Bash', 'win32', { env, exists: fakeFs(STUB, 'C:\\Windows\\System32\\Git\\bin\\bash.exe'), gitExecPath: () => 'C:\\Windows\\System32' });
+      expect(r.file).toBe('C:\\Program Files\\Git\\bin\\bash.exe');
+    }
+  });
+
+  it('keeps sh off Windows and PowerShell for PowerShell lines', () => {
+    expect(AW.shellFor('Bash', 'linux').file).toBe('sh');
+    expect(AW.shellFor('PowerShell', 'win32').file).toBe('powershell.exe');
+  });
+});
+
 describe('lib/approvalAsk.js forMode with away', () => {
   const AA = require('../approvalAsk.js');
   it('every ask, approval or not, is a deny that names the ask; unread says rewrite it readable; a deny stays', () => {

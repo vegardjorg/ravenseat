@@ -634,10 +634,50 @@ function reassess(rec, { env = process.env, hook = path.join(__dirname, '..', 'h
   return { ok: false, why: `the guard now denies it: ${cut(reason, 240)}` };
 }
 
-/** The shell that runs a queued line: the PowerShell tool's lines in PowerShell, the rest in sh (Git Bash on Windows). */
-function shellFor(tool, platform = process.platform) {
+const GIT_BASH_DEFAULT = 'C:\\Program Files\\Git\\bin\\bash.exe';
+/** Under Windows' own folder: System32\bash.exe is the WSL stub, which exits 1 without a distro. Never picked. */
+const isWindowsStub = (p) => /[\\/](?:system32|sysnative|syswow64)[\\/]/i.test(String(p)) || /^[a-z]:[\\/]windows[\\/]/i.test(String(p));
+
+/**
+ * Git Bash on Windows. A bare `bash.exe` resolves to the WSL stub in System32, so the file is found by path:
+ * SHELL when it is a Windows path that exists outside Windows' folder, then `<git root>\bin\bash.exe` from
+ * `git --exec-path`, then the standard install folder.
+ * @param {{ env?: NodeJS.ProcessEnv, exists?: (p: string) => boolean, gitExecPath?: () => string|null }} [io]
+ */
+function gitBashPath({ env = process.env, exists = (p) => fs.existsSync(p), gitExecPath } = {}) {
+  const usable = (p) => !!p && path.win32.isAbsolute(p) && /^[a-z]:/i.test(p) && !isWindowsStub(p) && exists(p);
+  const sh = String(env.SHELL ?? '').trim();
+  if (/bash(?:\.exe)?$/i.test(sh) && usable(sh)) return sh;
+  const execPath = (gitExecPath ?? (() => {
+    const r = require('node:child_process').spawnSync('git', ['--exec-path'], { encoding: 'utf8', timeout: 10_000, windowsHide: true });
+    return r.status === 0 ? String(r.stdout ?? '').trim() : null;
+  }))();
+  if (execPath) {
+    // <root>\mingw64\libexec\git-core (or <root>\libexec\git-core): walk up to the folder that holds bin\bash.exe.
+    let dir = path.win32.normalize(execPath);
+    for (let i = 0; i < 4; i++) {
+      const candidate = path.win32.join(dir, 'bin', 'bash.exe');
+      if (usable(candidate)) return candidate;
+      const up = path.win32.dirname(dir);
+      if (up === dir) break;
+      dir = up;
+    }
+  }
+  const programFiles = env.ProgramW6432 || env.ProgramFiles;
+  if (programFiles) {
+    const candidate = path.win32.join(programFiles, 'Git', 'bin', 'bash.exe');
+    if (usable(candidate)) return candidate;
+  }
+  return GIT_BASH_DEFAULT;
+}
+
+/**
+ * The shell that runs a queued line: the PowerShell tool's lines in PowerShell, the rest in sh (Git Bash on Windows,
+ * found by gitBashPath, never the System32 WSL stub).
+ */
+function shellFor(tool, platform = process.platform, io = {}) {
   if (tool === 'PowerShell') return { file: platform === 'win32' ? 'powershell.exe' : 'pwsh', args: ['-NoProfile', '-NonInteractive', '-Command'] };
-  return { file: platform === 'win32' ? 'bash.exe' : 'sh', args: ['-c'] };
+  return { file: platform === 'win32' ? gitBashPath(io) : 'sh', args: ['-c'] };
 }
 
 /**
@@ -715,6 +755,7 @@ module.exports = {
   reassess,
   hookAway,
   shellFor,
+  gitBashPath,
   summary,
 };
 
