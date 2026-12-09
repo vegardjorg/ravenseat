@@ -119,6 +119,20 @@ describe('latestVersion (fetch and cache)', () => {
     expect(existsSync(cacheFile)).toBe(false);
   });
 
+  // FX-7 (FEEDBACK #79): `ravenseat update check` asks now, so a release is seen at once and not up to a day later.
+  it('force (update check) ignores a fresh cache: one fetch, and the cache is written', async () => {
+    writeFileSync(join(dir, 'c.json'), JSON.stringify({ checkedAt: 1_000 * HOUR - HOUR, latest: '0.5.0', dismissed: '0.4.0' }));
+    cacheFile = join(dir, 'c.json');
+    const fetch = answering(JSON.stringify({ version: '0.6.0' }));
+    expect(await U.latestVersion({ ...base(), fetch, force: true })).toEqual({ latest: '0.6.0', checkedAt: 1_000 * HOUR, cached: false });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const saved = JSON.parse(readFileSync(cacheFile, 'utf8'));
+    expect(saved).toMatchObject({ latest: '0.6.0', checkedAt: 1_000 * HOUR, dismissed: '0.4.0' });
+    // Off still wins over force.
+    expect(await U.latestVersion({ ...base(), env: { DISABLE_UPDATES: '1' }, fetch, force: true })).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it('a broken cache file is ignored (fetched again)', async () => {
     writeFileSync(join(dir, 'c.json'), '{ broken');
     cacheFile = join(dir, 'c.json');
@@ -213,6 +227,61 @@ describe('notice and visible', () => {
     const newer = U.notice({ mode: 'plugin', installed: '0.3.0', latest: '0.5.0', setupVersion: '0.3.0' });
     expect(U.visible(newer, '0.4.0')).toEqual({ newVersion: true, setup: false });
     expect(U.visible(null, '0.4.0')).toEqual({ newVersion: false, setup: false });
+  });
+});
+
+// FX-7 (FEEDBACK #78): the orchestrator pulse names a new version once, with the update steps for the install's scope.
+describe('pulseNotice (the pulse line, once per version)', () => {
+  let dir: string;
+  let cacheFile: string;
+  const NOW = 1_000 * HOUR;
+  const base = () => ({ config: {}, env: {}, fs, cacheFile, installed: '0.3.0', mode: 'plugin', now: NOW });
+  const cache = (o: Record<string, unknown>) => writeFileSync(cacheFile, JSON.stringify({ checkedAt: NOW - HOUR, ...o }));
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'queue-update-pulse-'));
+    cacheFile = join(dir, 'update-check.json');
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('a newer version gives the line with the steps once; the next pulse is quiet; a newer one speaks again', () => {
+    cache({ latest: '0.4.0' });
+    const first = U.pulseNotice(base());
+    expect(first.version).toBe('0.4.0');
+    expect(first.lines[0]).toContain('ravenseat 0.4.0 is out (you have 0.3.0)');
+    const text = first.lines.join('\n');
+    expect(text).toContain('claude plugin update ravenseat@ravenseat');
+    expect(text).toContain('/reload-plugins');
+    expect(text).toContain('ravenseat setup --settings');
+    expect(U.markPulsed(fs, cacheFile, first.version)).toBe(true);
+    expect(U.pulseNotice(base()).lines).toEqual([]);
+    expect(U.pulseNotice(base()).lines).toEqual([]);
+    cache({ ...JSON.parse(readFileSync(cacheFile, 'utf8')), latest: '0.5.0' });
+    expect(U.pulseNotice(base()).lines[0]).toContain('ravenseat 0.5.0 is out');
+  });
+
+  it('the steps follow the install scope (project install, vendored)', () => {
+    cache({ latest: '0.4.0' });
+    const scoped = U.pulseNotice({ ...base(), how: { kind: 'scope', key: 'ravenseat@ravenseat', scope: 'project' } }).lines.join('\n');
+    expect(scoped).toContain('claude plugin update ravenseat@ravenseat --scope project');
+    const vendored = U.pulseNotice({ ...base(), mode: 'vendored', projectFolder: 'C:\\p\\app' }).lines.join('\n');
+    expect(vendored).toContain('git pull');
+    expect(vendored).toContain('node scripts/install.mjs "C:/p/app" --overwrite');
+  });
+
+  it('nothing when off, not newer, dismissed, or unknown; an old cache asks for a refresh', () => {
+    cache({ latest: '0.4.0' });
+    expect(U.pulseNotice({ ...base(), env: { DISABLE_UPDATES: '1' } }).lines).toEqual([]);
+    expect(U.pulseNotice({ ...base(), installed: '0.4.0' }).lines).toEqual([]);
+    expect(U.pulseNotice({ ...base(), installed: null }).lines).toEqual([]);
+    cache({ latest: '0.4.0', dismissed: '0.4.0' });
+    expect(U.pulseNotice(base()).lines).toEqual([]);
+    expect(U.pulseNotice(base()).refresh).toBe(false);
+    cache({ latest: '0.4.0', checkedAt: NOW - 25 * HOUR });
+    const old = U.pulseNotice(base());
+    expect(old.refresh).toBe(true);
+    expect(old.lines[0]).toContain('0.4.0');
+    rmSync(cacheFile);
+    expect(U.pulseNotice(base())).toMatchObject({ lines: [], refresh: true });
   });
 });
 
