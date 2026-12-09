@@ -652,7 +652,28 @@ function liteLine(config, own) {
 }
 
 /** The weakened settings doctor names on lines of their own, not in the shared WARN line (doctorRows). */
-const OWN_LINES = Object.freeze(['agentGuard.enabled', 'agentGuard.except', 'agentPushBlock.enabled', 'gateEvidence.mode']);
+const OWN_LINES = Object.freeze([
+  'agentGuard.enabled',
+  'agentGuard.except',
+  'agentPushBlock.enabled',
+  'gateEvidence.mode',
+  'tracks.autoMerge',
+]);
+
+/**
+ * Doctor's WARN when tracks.autoMerge is on (AM-1, owner decision 08.12): one line that says what it gives up. Shown
+ * whether or not tracks.launch is set now, so a later launcher does not switch the guard off unnoticed.
+ */
+function tracksAutoMergeLines(config, cli) {
+  if (config?.tracks?.autoMerge !== true) return [];
+  return [{
+    status: 'WARN',
+    message:
+      'TRACKS AUTO-MERGE ON (tracks.autoMerge: on): run --once --auto-merge merges launched tracks, which run without the ' +
+      'agent guards, and nobody sees their code before it is on the base branch',
+    fix: `turn it back off with ${cli} settings set tracks.autoMerge off`,
+  }];
+}
 
 /** Doctor's WARN for guards.agentPackages entries that are not npm names (lib/pushGuard.js agentPackagesOf ignores them). */
 function agentPackagesLines(config, cli) {
@@ -705,7 +726,8 @@ function gateEvidenceLines(config, cli) {
  *   - INFO per entry of protectedPaths.remove: taken out, kept (the floor), or not a default path;
  *   - the agent guards have lines of their own instead (OWN_LINES): WARN AGENT GUARD OFF and an INFO per agentGuard.except
  *     entry (lib/agentGuard.js doctorLines, owner decision B3), and a WARN when agentPushBlock is off (B1);
- *   - gateEvidence.mode has its own lines too (gateEvidenceLines, B2): INFO for external, WARN for off.
+ *   - gateEvidence.mode has its own lines too (gateEvidenceLines, B2): INFO for external, WARN for off;
+ *   - tracks.autoMerge on has its own WARN (tracksAutoMergeLines, AM-1) saying what it gives up.
  * Doctor shows these with quiet guidance too: a switched-off guard should not be forgotten.
  * @param {{ config: object, queue?: object, own?: object, cli?: string }} o config = config() (resolved), own = the file
  */
@@ -778,6 +800,7 @@ function doctorRows({ config, queue = {}, own = {}, cli = 'ravenseat', history =
         }]
       : []),
     ...gateEvidenceLines(config, cli),
+    ...tracksAutoMergeLines(config, cli),
     // tc1: a guards.agentPackages entry that is not an npm name is ignored by the push guard; say so.
     ...agentPackagesLines(config, cli),
   ].map((r) => ({ ...r, name }));

@@ -937,6 +937,7 @@ const STANDARD = Object.freeze({
   // stop (roadmap 0s V4, 2 by owner decision 16.11). 0 = off.
   // tracks.launch* (SEAM-5, lib/trackLauncher.js): optional argv-only external launcher (local or cloud mode),
   // timeoutSec (1..300), opt-in launchEnvPass, allowed launchRoles (['track'] default) and launchPrepareWorktree.
+  // autoMerge (AM-1): the user's on/off for run --once --auto-merge while tracks.launch is on; false refuses (default).
   tracks: {
     overtimeFactor: 2,
     launch: null,
@@ -944,6 +945,7 @@ const STANDARD = Object.freeze({
     launchEnvPass: [],
     launchRoles: ['track'],
     launchPrepareWorktree: true,
+    autoMerge: false,
   },
   // The pause at the subscription's usage limit (lib/usageLimit.js): the StopFailure hook saves the reset time, and no new
   // tracks or fix rounds start until then (exit 12). pause false turns it off. scope "account" (UL-2): a limit of a

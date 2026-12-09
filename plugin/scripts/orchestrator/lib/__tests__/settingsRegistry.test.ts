@@ -447,6 +447,7 @@ describe('the weakening rows from the design', () => {
     ['ownership.sharedPatchCollides', false],
     ['mode', 'lite'],
     ['cloud.collect', 'auto'],
+    ['tracks.autoMerge', true],
   ];
 
   it.each(WEAKER)('%s = %j weakens', (key, value) => {
@@ -700,5 +701,33 @@ describe('PERM-3: the Permission prompts category, its master switch and the six
   it('each group requires the master switch, and the master requires nothing', () => {
     expect(row('permissions.enabled').requires).toBeNull();
     for (const [k] of HELP.slice(1)) expect(row(k).requires, k).toEqual(['permissions.enabled']);
+  });
+});
+
+describe('tracks.autoMerge (AM-1, owner decision 08.12)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any
+  const SV = require('../settingsView.js') as any;
+  const row = ROWS.find((x) => x.key === 'tracks.autoMerge') as Row;
+
+  it('is off by default, and on is a weakened guard (settings set needs --i-understand --by owner)', () => {
+    expect(QC.STANDARD.tracks.autoMerge).toBe(false);
+    expect(row).toBeTruthy();
+    expect(row.weakens?.(true, false)).toBe(true);
+    expect(row.weakens?.(false, false)).toBe(false);
+  });
+
+  it('doctor says in one own line what on gives up, and not again in the shared WARN line', () => {
+    const tracks = { ...QC.STANDARD.tracks, launch: ['node', 'launch.mjs'], autoMerge: true };
+    const rows = SV.doctorRows({ config: { ...QC.STANDARD, tracks } }) as { status: string; message: string; fix: string | null }[];
+    const own = rows.filter((r) => /TRACKS AUTO-MERGE ON/.test(r.message));
+    expect(own).toHaveLength(1);
+    expect(own[0].status).toBe('WARN');
+    expect(own[0].message).toMatch(/without the agent guards/);
+    expect(own[0].message).toMatch(/nobody sees their code before it is on the base branch/);
+    expect(own[0].fix).toMatch(/settings set tracks\.autoMerge off/);
+    expect(rows.filter((r) => /guard\(s\) weaker/.test(r.message) && /tracks\.autoMerge/.test(r.message))).toEqual([]);
+
+    const off = SV.doctorRows({ config: { ...QC.STANDARD, tracks: { ...tracks, autoMerge: false } } }) as { message: string }[];
+    expect(off.filter((r) => /AUTO-MERGE/.test(r.message))).toEqual([]);
   });
 });
