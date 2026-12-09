@@ -6,10 +6,11 @@
 // Why a module: cli/merge.mjs was about 2,700 lines; it is now the entry point and a map of the receive and merge flow,
 // and this is the evidence part both flows read. Moved as it was (SPLIT-1): same output, exit codes and files.
 //
-// Used by: cli/merge/receive.mjs, cli/merge/receiveChecks.mjs, cli/merge/mergeChecks.mjs, cli/merge/mergeSteps.mjs.
+// Used by: cli/merge/receive.mjs, cli/merge/receiveChecks.mjs, cli/merge/mergeChecks.mjs, cli/merge/mergeSteps.mjs,
+//   cli/machine.mjs (the caps of Bounded children).
 // Tested in: __tests__/queueGateEvidence.test.ts, __tests__/gateEvidenceFlow.test.ts, __tests__/queueDoneCheck.test.ts,
 //   __tests__/queueGateBroken.test.ts, __tests__/trackFlakyGate.test.ts, __tests__/zeroTestsGate.test.ts,
-//   __tests__/gitSurfaceBaseline.test.ts, __tests__/gateCoverageTamper.test.ts.
+//   __tests__/gitSurfaceBaseline.test.ts, __tests__/gateCoverageTamper.test.ts, __tests__/redteam/lh7-bounded-children.test.ts.
 // =============================================================
 
 import fs from 'node:fs';
@@ -44,6 +45,42 @@ export function trackCwd(branch, tip) {
   }
   return found?.path ?? null;
 }
+
+// ---- Bounded children (LH-7, LH-16 in plans/lock-hang-audit-2026-12-07.md) ------------------------------------------
+// Every child a receive, merge or machine step starts has an end. A step without one held the merge lock (and the
+// terminal) for as long as the child hung: a migration push that asks for a password, a network that never answers.
+// gates.mjs ends itself at its --timeout-sec (the wait for the gate queue counts against it, and ends at
+// gateQueue.maxWaitMin); the cap here is the backstop over both, for a gates.mjs that cannot end. The kill is SIGKILL,
+// never SIGTERM: lock.mjs interruptedBy reads SIGTERM as the user's Ctrl-C (exit 130), and a timeout is not that.
+
+/** Margin over a gate child's own budget and gate-queue wait: its start, the evidence write and the clean-up (seconds). */
+export const GATE_CHILD_MARGIN_SEC = 120;
+/** The cap of a step that is not a gate run (merge-track, set done, fill, resume), seconds. */
+export const STEP_CAP_SEC = 600;
+/** The migration push's cap when migrations.pushTimeoutSec is not set, seconds. */
+export const PUSH_TIMEOUT_DEFAULT_SEC = 300;
+
+/** The longest a gates.mjs child with this time budget may take: the budget, the gate-queue wait cap and a margin (ms). */
+export function gateChildTimeoutMs(budgetSec, config = CONFIG) {
+  const waitMin = Number(require('./lib/gateQueue.js').setupFrom(config).maxWaitMin) || 0;
+  return (Math.max(0, Number(budgetSec) || 0) + waitMin * 60 + GATE_CHILD_MARGIN_SEC) * 1000;
+}
+
+/** migrations.pushTimeoutSec (a positive number), else PUSH_TIMEOUT_DEFAULT_SEC. */
+export function pushTimeoutSec(migrations) {
+  const n = Number(migrations?.pushTimeoutSec);
+  return Number.isFinite(n) && n > 0 ? n : PUSH_TIMEOUT_DEFAULT_SEC;
+}
+
+/** spawnSync with a cap: killed with SIGKILL at `timeoutMs`. Returns spawnSync's result with `timedOut`. */
+export function spawnCapped(file, args, options, timeoutMs) {
+  const s = spawnSync(file, args, { ...options, timeout: timeoutMs, killSignal: 'SIGKILL' });
+  return { ...s, timedOut: s.error?.code === 'ETIMEDOUT' };
+}
+
+/** The line for a child stopped at its cap. */
+export const cappedLine = (what, ms) =>
+  `STEP TIMEOUT: ${what} ran longer than its cap (${Math.round(ms / 1000)} s) and was stopped. Not red: nothing was decided by it.`;
 
 // ---- The git hooks and config against the accepted baseline (lib/gitSurfaceBaseline.js) -------------------------------
 
@@ -220,7 +257,7 @@ export function doneCommandRed(id, check, { scratch, what = 'done command' }) {
   console.log(`NOT DONE: ${id}'s ${what} is red; no review and no merge. The last lines:`);
   console.log(tail.slice(-10).map((l) => `  | ${l}`).join('\n'));
   console.log(`Output tail (${tail.length} lines): ${check.file}`);
-  const r = spawnSync(
+  const r = spawnCapped(
     process.execPath,
     [
       path.join(HERE, 'queue.mjs'),
@@ -237,9 +274,11 @@ export function doneCommandRed(id, check, { scratch, what = 'done command' }) {
       ...(scratch ? ['--scratchpad', scratch] : []),
     ],
     { encoding: 'utf8', env: process.env },
+    STEP_CAP_SEC * 1000,
   );
   if (r.stdout) process.stdout.write(r.stdout);
   if (r.stderr) process.stderr.write(r.stderr);
+  if (r.timedOut) console.log(`${cappedLine(`${CLI} resume ${id} --reason fix`, STEP_CAP_SEC * 1000)} Start the fix round by hand.`);
   if (r.status === 0) console.log(L.fixRoundLine(r.stdout, CLI, id));
   process.exit(r.status === 8 ? 8 : 1);
 }
@@ -327,7 +366,8 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
     );
   console.log(`GATES (${step}) for ${o.id} in ${cwd}: ${commands.join(' ; ')}  (the quick gates, ravenseat's own run)`);
   const t0 = Date.now();
-  const r = spawnSync(
+  const capMs = gateChildTimeoutMs(BASE_SETUP.timeoutSec);
+  const r = spawnCapped(
     process.execPath,
     [
       path.join(HERE, 'gates.mjs'),
@@ -343,8 +383,12 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
       String(BASE_SETUP.timeoutSec),
     ],
     { cwd, encoding: 'utf8', env: process.env, maxBuffer: 1 << 26 },
+    capMs,
   );
   const durationSec = Math.round((Date.now() - t0) / 100) / 10;
+  // LH-7: a gates.mjs that outlived its budget and the gate-queue wait gave no verdict on the tip: nothing is recorded.
+  if (r.timedOut)
+    die(`${o.id}: ${cappedLine(`the quick gates (${step})`, capMs)} No status changed; run ${CLI} ${step} ${o.id} again.`);
   // Mode "warn": the gates' own output is only shown when they are red, so what the run left behind is said here.
   if (GB.mode() === 'warn') GB.stopDetail(FOLDER, GIT_ROOT, { ravenseat: CLI });
   const found = GE.latest(GE.readStore(storeFile).entries, { sha: tip, kinds: ['quick'], commands, ...trust });
