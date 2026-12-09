@@ -27,6 +27,8 @@ function setup(config: Record<string, unknown> = {}) {
   const wt = path.join(p.repo, '.claude', 'worktrees', 'agent-A');
   /** The agent's fix round: optionally one more commit, and its RESULT line in the round's folder. */
   const fixRound = (round: number, { commit = true } = {}) => {
+    // The new agent's prepare-track --continue checks the branch out again: resume detached the old worktree (WT-FREE-B).
+    p.g(['switch', '-q', 'queue/A'], wt);
     if (commit) {
       fs.appendFileSync(path.join(wt, 'lib', 'A.ts'), `fix round ${round}\n`);
       p.g(['commit', '-q', '-am', `fix: A round ${round}`], wt);
