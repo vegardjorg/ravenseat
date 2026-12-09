@@ -16,6 +16,7 @@ import {
   fullLine,
   gateContext,
   globToRegex,
+  HUB_SHARE,
   hubLine,
   isDoc,
   lastFullGateSec,
@@ -34,6 +35,7 @@ import {
   SLOW_LIST,
   slowSkips,
   testListings,
+  transitiveImporters,
 } from '../test-changed.mjs';
 
 const O = 'plugin/scripts/orchestrator';
@@ -617,6 +619,29 @@ describe('TSP-7: a one-file change in lib/ no longer reaches most of the suite',
     const all = pick([`${O}/lib/projectRoot.js`], hubRepo(), { maxShare: 1, hubShare: 1 });
     expect(names(all)).toEqual(expect.arrayContaining(['projectRoot.test.ts', 'util.test.ts', 'other.test.ts', 'mergeFlow.test.ts']));
     expect(all.hubs).toEqual([]);
+  });
+
+  it('TSP-7b: a hub is counted by every source that loads it, directly or through other sources', () => {
+    // base.js has two direct importers (under hubMin), but six sources stand on it through them
+    const files = repo({
+      [`${O}/lib/base.js`]: "'use strict';\nmodule.exports = {};",
+      [`${O}/lib/mid1.js`]: "const B = require('./base.js');",
+      [`${O}/lib/mid2.js`]: "const B = require('./base.js');",
+      [`${O}/lib/top1.js`]: "const M = require('./mid1.js');",
+      [`${O}/lib/top2.js`]: "const M = require('./mid1.js');",
+      [`${O}/lib/top3.js`]: "const M = require('./mid2.js');",
+      [`${O}/lib/top4.js`]: "const M = require('./mid2.js');",
+      [`${O}/lib/__tests__/base.test.ts`]: "import B from '../base.js';",
+      [`${O}/lib/__tests__/mid1.test.ts`]: "import M from '../mid1.js';",
+      [`${O}/lib/__tests__/top3.test.ts`]: "import T from '../top3.js';",
+    });
+    const r = pick([`${O}/lib/base.js`], files, { maxShare: 1, hubShare: 0.2, hubMin: 3 });
+    expect(r.hubs).toEqual([`${O}/lib/base.js`]);
+    expect(names(r)).toContain('base.test.ts');
+    expect(names(r)).not.toContain('mid1.test.ts');
+    expect(names(r)).not.toContain('top3.test.ts');
+    expect(transitiveImporters([`${O}/a.js`, `${O}/b.js`, `${O}/c.js`], new Map([[`${O}/a.js`, new Set([`${O}/b.js`])], [`${O}/b.js`, new Set([`${O}/c.js`])]])).get(`${O}/c.js`)).toBe(2);
+    expect(HUB_SHARE).toBe(0.2);
   });
 
   it('never fewer than the tests that import a changed file directly', () => {
