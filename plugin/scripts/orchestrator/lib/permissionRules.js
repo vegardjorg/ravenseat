@@ -57,9 +57,12 @@ const GIT_LOCAL = Object.freeze([
 
 /**
  * Ask rules that come with gitLocal: the fetch forms that run a program of the caller's choice. An ask beats an
- * allow, so `git fetch *` stays narrow. (git fetch has no short form of --upload-pack.)
+ * allow, so `git fetch *` stays narrow. git fetch has no one-letter form of --upload-pack, but git accepts any
+ * unambiguous abbreviation of a long option (`--upl`, `--upload`, `--upload-p` all mean --upload-pack; `--u` and
+ * `--up` are ambiguous and refused), so the ask matches from `--upl` on (PERM-4 review r2 H1). It also asks for any
+ * other word holding `--upl`, which costs a prompt, never a hole.
  */
-const GIT_LOCAL_ASK = Object.freeze(['git fetch *--upload-pack*', 'git fetch-pack*']);
+const GIT_LOCAL_ASK = Object.freeze(['git fetch *--upl*', 'git fetch-pack*']);
 
 /**
  * The must-confirm steps of plan section 6 as ask rules (section 8). Plain `git push` is left to the push guard.

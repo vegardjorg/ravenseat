@@ -65,7 +65,7 @@ describe('rulesFor: each group alone gives exactly its rules, in both forms', ()
     );
     // No allow can cover git branch -D.
     expect(r.allow.some((a) => /git branch(?: \*|\*)/.test(a))).toBe(false);
-    expect(r.ask).toEqual(sortedUnique(['git fetch *--upload-pack*', 'git fetch-pack*'].flatMap(both)));
+    expect(r.ask).toEqual(sortedUnique(['git fetch *--upl*', 'git fetch-pack*'].flatMap(both)));
     expect(r.ask).toEqual(GROUP_ASKS.gitLocal.flatMap(both).sort());
   });
 
@@ -88,7 +88,9 @@ describe('rulesFor: each group alone gives exactly its rules, in both forms', ()
       expect(allowed(cmd), cmd).toBe(false);
       expect(asked(cmd), cmd).toBe(true);
     }
-    for (const cmd of ['git fetch --upload-pack=evil .', 'git fetch --upload-pack evil .', 'git fetch origin --upload-pack=x'])
+    // git takes any unambiguous abbreviation of a long option: --upl is the shortest one for --upload-pack (review r2 H1).
+    for (const cmd of ['git fetch --upload-pack=evil .', 'git fetch --upload-pack evil .', 'git fetch origin --upload-pack=x',
+      'git fetch --upl=evil .', 'git fetch --upload evil .', 'git fetch --uplo=evil .', 'git fetch origin --upload-p x'])
       expect(asked(cmd), cmd).toBe(true);
     expect(safeAllow('Bash(git fetch-pack *)')).toBe(false);
   });
