@@ -1,0 +1,102 @@
+// =============================================================
+// stuckPiggyback.test.ts: the stuck sweep's throttled run on the back of other commands (JAM-9 1b,
+// lib/stuckPiggyback.js): the throttle, the cheap fixes, heavy ones left for the pulse unless it stopped, the watchdog
+// line, the off switch, and an error that is one line and never a throw.
+// =============================================================
+import { describe, it, expect } from 'vitest';
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const PB = require('../stuckPiggyback.js') as any;
+/* eslint-enable @typescript-eslint/no-require-imports */
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Any = any;
+
+const NOW = Date.parse('2026-12-09T12:00:00Z');
+const MIN = 60_000;
+const ago = (ms: number) => new Date(NOW - ms).toISOString();
+
+/** An in-memory memory file and deps that record. */
+function rig(memory: Any = {}) {
+  const store: Any = { memory };
+  const calls: Any[] = [];
+  const o = {
+    folder: '/data',
+    env: {},
+    now: NOW,
+    read: () => store.memory,
+    write: (_f: string, m: Any) => {
+      store.memory = m;
+      return true;
+    },
+    deps: {
+      startRun: (command: string, args: string[]) => {
+        calls.push([command, ...args]);
+        return { id: 'run-1' };
+      },
+      log: () => undefined,
+    },
+  };
+  return { store, calls, o };
+}
+
+const delivered = { deliveries: [{ id: 'A', status: 'DONE', mtimeMs: NOW - 30 * MIN }] };
+const unverified = { base: { status: 'unverified', tip: 'abc1234' } };
+
+describe('stuck piggyback', () => {
+  it('runs the cheap fix, marks the throttle, and is quiet again within everyMin', () => {
+    const { store, calls, o } = rig();
+    const r = PB.run({ ...o, gather: () => delivered });
+    expect(calls).toEqual([['receive', 'A']]);
+    expect(r.lines).toEqual(['STUCK SWEEP: fixed 1 (delivered A).']);
+    expect(store.memory.piggyback_at).toBe(new Date(NOW).toISOString());
+    expect(Object.keys(store.memory.done)).toHaveLength(1);
+    // Two minutes later: throttled, gather is not even called.
+    let gathered = false;
+    const again = PB.run({ ...o, now: NOW + 2 * MIN, gather: () => ((gathered = true), delivered) });
+    expect(again).toMatchObject({ lines: [], ran: false });
+    expect(gathered).toBe(false);
+    expect(PB.due(store.memory, { now: NOW + 6 * MIN })).toBe(true);
+  });
+
+  it('a heavy fix is left for the pulse while the pulse is alive', () => {
+    const { calls, o } = rig({ heartbeat: ago(10 * MIN) });
+    const r = PB.run({ ...o, gather: () => unverified });
+    expect(calls).toEqual([]);
+    expect(r.lines).toEqual(['STUCK SWEEP: 1 stuck state(s) need a look (ravenseat pulse-check).']);
+  });
+
+  it('the pulse stopped: the watchdog line, and the heavy fix runs here', () => {
+    const { calls, o } = rig({ heartbeat: ago(2 * 3_600_000) });
+    const r = PB.run({ ...o, gather: () => unverified });
+    expect(calls).toEqual([['gates', '--full', '--evidence', '--timeout-sec', '0']]);
+    expect(r.lines[0]).toMatch(/^PULSE STOPPED: the pulse has not run for 2 h; this command ran the safe fixes itself\. Next: start the recurring check again/);
+    expect(r.lines[1]).toMatch(/^STUCK SWEEP: fixed 1 \(unverified\)/);
+  });
+
+  it('nothing stuck: no line', () => {
+    const { o } = rig();
+    expect(PB.run({ ...o, gather: () => ({}) }).lines).toEqual([]);
+  });
+
+  it('QUEUE_STUCK_PIGGYBACK=off: nothing read, nothing run', () => {
+    const { calls, o } = rig();
+    const r = PB.run({ ...o, env: { QUEUE_STUCK_PIGGYBACK: 'off' }, gather: () => delivered });
+    expect(r).toEqual({ lines: [], ran: false });
+    expect(calls).toEqual([]);
+  });
+
+  it('an error is one line, never a throw, and the throttle is marked first', () => {
+    const { store, o } = rig();
+    const r = PB.run({ ...o, gather: () => { throw new Error('queue locked\nstack'); } });
+    expect(r.lines).toEqual(['(stuck sweep: queue locked)']);
+    expect(store.memory.piggyback_at).toBeTruthy();
+  });
+
+  it('the board line: only when the pulse has stopped', () => {
+    expect(PB.boardLine('/x', { now: NOW, read: () => ({ heartbeat: ago(2 * 3_600_000) }) })).toMatch(/^The pulse has not run: the pulse has not run for 2 h/);
+    expect(PB.boardLine('/x', { now: NOW, read: () => ({ heartbeat: ago(MIN) }) })).toBe(null);
+    expect(PB.boardLine('/x', { now: NOW, read: () => { throw new Error('x'); } })).toBe(null);
+  });
+});
