@@ -47,6 +47,7 @@ rounds pause until the reset and running tracks are left alone. Claude Code cont
 reset in most setups, but not in Remote Control or background sessions; then start the queue again yourself. Nothing
 runs while the machine is off or asleep. Cloud sessions (off by default) run ordinary code tasks with the machine closed,
 and their work is checked on your machine when you collect it.
+To run ticks from a scheduler or on your own server, see [Headless and server use](headless.md).
 
 **Verified by:** [`queueUsageLimit`](../scripts/orchestrator/__tests__/queueUsageLimit.test.ts),
 [`rt24-cold-restart`](../scripts/orchestrator/__tests__/redteam/rt24-cold-restart.test.ts) (pickup after a cold death),
