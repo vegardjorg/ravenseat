@@ -6,11 +6,15 @@
 //
 // Why a module: the receive flow in steps (SPLIT-1, see cli/merge.mjs). Moved as it was: same output, exit codes and
 // files. receiveEvidence is the part of cmdReceive between the intake and the package, cut at that seam with no change.
+// RCV-1 (plans/reports/stops-2026-12-09.md, R2 and R3): a gate stopped only by its time budget with no failing test is
+// the state `timeout`, not red (no fix round; the package and reviewers go on); a quick gate the wide probe calls wide
+// is deferred to the batch gate; and receive gates run one at a time through the receive lane of the gate queue.
 //
 // Used by: cli/merge.mjs (cmdReceive), cli/merge/receive.mjs, cli/merge/receiveRecord.mjs, cli/merge/mergeChecks.mjs.
 // Tested in: __tests__/redteam/redOnBase-cli.test.ts, __tests__/redteam/secretAtReceive-cli.test.ts,
 //   __tests__/catalogChecksFlow.test.ts, __tests__/redteam/controlFiles-cli.test.ts, __tests__/queueDoneCheck.test.ts,
-//   __tests__/queueGateBroken.test.ts, __tests__/queueAttempt.test.ts, lib/__tests__/scopeNotes.test.ts.
+//   __tests__/queueGateBroken.test.ts, __tests__/queueAttempt.test.ts, lib/__tests__/scopeNotes.test.ts,
+//   __tests__/redteam/fixPlateau-cli.test.ts (RCV-1).
 // =============================================================
 
 import fs from 'node:fs';
@@ -40,16 +44,21 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
   const trackSaidGreen = GE_MODE === 'off' && /^ok$/i.test(String(result?.gates ?? '').trim()) && result?.status !== 'PARTIAL';
   if (result?.gates != null && result.status !== 'PARTIAL' && !trackSaidGreen)
     console.log(`The track's RESULT gates=${result.gates} is self-reported (informational only; receive checks the tip itself).`);
-  const gateCheck =
+  // RCV-1 (plans/reports/stops-2026-12-09.md, R3): a quick gate that would be wide (receiveChecks.wideProbe) is not run
+  // here; the batch gate decides. Otherwise the gate runs in the receive lane: one receive gate at a time on the machine.
+  let gateCheck =
     result?.status === 'PARTIAL'
       ? { status: 'off' }
       : trackSaidGreen
         ? trackWordGates(branch)
-        : receiveGates(o0, { branch, scratch });
+        : (wideGateDeferred(o0, { branch }) ?? receiveGatesInLane(o0, { branch, scratch }));
   // A run that changed what runs at the next git command (or the evidence store) is the owner's decision: no red path,
   // no blocker, no fix round, no attempt closed. The rerun hits the drift stop while the hook is there, else runs again.
   if (gateCheck.tampered)
     die(GB.tamperedMessage({ what: 'the check run at receive', reason: gateCheck.tampered, ravenseat: CLI, again: `${CLI} receive ${id}` }));
+  // RCV-1 (R2): stopped only by its time budget (or its wait for a slot ran out) with no failing test: not red. The
+  // package and the reviewers go on, no fix round is written, and the batch gate decides (receiveRecord says so).
+  if (gateCheck.status === 'red') gateCheck = budgetStop(id, gateCheck) ?? gateCheck;
   const recordAttempt = (o, { gateRed = false, doneRed = false } = {}) => {
     if (!o.attempts?.length) return;
     syncAttempts(o, attemptLog);
@@ -154,6 +163,214 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
   }
   unregisteredQuestionStop({ id, o0, scratch, folder, trackFound, result, asked, recordAttempt, gateCheck, doneCheck });
   return { gateCheck, recordAttempt, doneCheck };
+}
+
+// ---- RCV-1: a gate stop that is not red, a wide gate deferred, one receive gate at a time -----------------------------
+// plans/reports/stops-2026-12-09.md, R2 and R3: on 09.12 five receive gates escalated to almost the whole suite, ran in
+// parallel next to the tracks' own tests, and stopped on the 1800 s budget with no failing test. Receive called each one
+// red: no review package, no reviewers, and a fix round at once (which never ran, and the plateau then counted).
+
+/** The quick gate commands, as receiveGates reads them. */
+function quickCommands() {
+  return (Array.isArray(CONFIG.gates?.quick) ? CONFIG.gates.quick : [])
+    .filter((g) => typeof g === 'string' && g.trim())
+    .map((g) => g.trim());
+}
+
+/** Does ravenseat's own green run on this tip and gate setup exist? Then receiveGates reuses it and runs nothing. */
+function greenKnown(branch, commands) {
+  const GE = require('./lib/gateEvidence.js');
+  const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+  if (!tip) return false;
+  const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
+  return GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick', 'full'], commands, ...trust })?.ok === true;
+}
+
+/**
+ * R2: a red receive gate that was stopped only by its time budget, with no failing test (lib/baseHealth.js timeoutOnly
+ * on this run's own evidence entry and its log, as merge reads it), or that never started because its wait for a gate
+ * queue slot or the evidence lock ran out (gates.mjs NOT COMPLETED, exit 3, no evidence). Returns the gate check with
+ * state `timeout` (record ok null: neither green nor red), or null when the run is a real red.
+ */
+function budgetStop(id, gateCheck) {
+  // gateEvidence.mode off: merge reads only gate_check (mergeStop stops on ok === false) and runs no gate of its own, so
+  // a record with ok null would merge with no gate verdict at all. There the old rule stays: a budget stop is red.
+  if (gateCheck.tampered || GE_MODE === 'off') return null;
+  const BH = require('./lib/baseHealth.js');
+  const rec = gateCheck.record ?? {};
+  const log = String(gateCheck.log ?? '');
+  let why = null;
+  if (rec.evidence_id) {
+    const GE = require('./lib/gateEvidence.js');
+    const entry = GE.readStore(GE.storeFile(FOLDER)).entries.find((e) => e.id === rec.evidence_id) ?? null;
+    const t = entry ? BH.timeoutOnly({ entry, log }) : null;
+    if (t?.only) why = `${t.reason}${t.budgetSec ? ` (the time budget of ${t.budgetSec} s)` : ''}`;
+  } else if (rec.exit === 3 && /^NOT COMPLETED:/m.test(log) && !BH.failedTestSeen(log.split(/\r?\n/))) {
+    why = 'the run did not complete (its wait for a gate queue slot or the evidence lock ran out, or it lost its hold)';
+  }
+  if (!why) return null;
+  console.log(
+    `GATE TIMEOUT: ${id}'s quick gates stopped at the time budget with no failing test: ${why}. That is neither green ` +
+      'nor red, so no fix round is written; the review package and the reviewers go on.',
+  );
+  return { ...gateCheck, status: 'timeout', record: { ...rec, ok: null, timed_out: true, state: 'timeout', reason: why } };
+}
+
+/** The line a wide probe prints: `FULL` first, after an optional `name:` prefix (scripts/test-changed.mjs: `test:changed: FULL: <why>`). */
+const WIDE_LINE = /^(?:[\w.-]+:\s*)*FULL\b/;
+/**
+ * The pick line, after the same optional prefixes: `<n> of <total> test files` (scripts/test-changed.mjs prints
+ * `test:changed: 412 of 431 test files (...)`). Fix round 1 (M1): `--gate` picks with maxShare 1, so a change that
+ * reaches a core file gives almost the whole suite as a pick and never a FULL line (the 09.12 case).
+ */
+const PICK_LINE = /^(?:[\w.-]+:\s*)*(\d+) of (\d+) test files\b/;
+/** The share of the test files from which a pick counts as wide (receiveChecks.wideShare), as test-changed's FULL_SHARE. */
+const WIDE_SHARE = 0.6;
+/** The probe's time budget (seconds): it only plans, it runs no tests. */
+const WIDE_PROBE_SEC = 120;
+/** Lines of the probe's output kept: a --list prints one line per picked file AFTER the pick line, so 50 lost it. */
+const WIDE_PROBE_LINES = 20_000;
+
+/**
+ * The line that makes the probe's answer wide, or null: a FULL line, or a pick line whose share of the test files is at
+ * or above `share` (receiveChecks.wideShare, a number over 0 and at most 1; otherwise WIDE_SHARE). The first such line
+ * counts; a narrow pick line, or no line at all, is not wide.
+ */
+function wideLine(lines, share) {
+  const min = typeof share === 'number' && share > 0 && share <= 1 ? share : WIDE_SHARE;
+  for (const raw of lines ?? []) {
+    const l = String(raw).trim();
+    if (WIDE_LINE.test(l)) return l;
+    const m = PICK_LINE.exec(l);
+    if (m && Number(m[2]) > 0 && Number(m[1]) / Number(m[2]) >= min) return l;
+  }
+  return null;
+}
+
+/**
+ * R3: would the quick gate be wide (escalated to most of the suite)? `receiveChecks.wideProbe` (a command, default
+ * none = off) is asked in the track's worktree with the environment a quick gate command gets (QUEUE_GATE_BASE, the
+ * fork point; QUEUE_GATE_RUN=evidence), through the same scrubbed spawn and git surface watch as the done command. A line
+ * that starts with FULL, or a pick of `<n> of <total> test files` at or above receiveChecks.wideShare (wideLine), means
+ * wide: receive skips the gate, records `deferred to batch gate`, and goes on to the package. Anything else (a narrow
+ * pick, a probe that fails or times out) runs the gate as before. gateEvidence.mode off: never deferred (no batch gate or
+ * merge run decides there). Returns the gate check, or null.
+ */
+function wideGateDeferred(o, { branch }) {
+  const probe = typeof CONFIG.receiveChecks?.wideProbe === 'string' ? CONFIG.receiveChecks.wideProbe.trim() : '';
+  // gateEvidence.mode off: no batch gate or merge run would decide (merge reads only gate_check), so the gate runs here.
+  if (!probe || GE_MODE === 'off') return null;
+  const commands = quickCommands();
+  if (!commands.length || greenKnown(branch, commands)) return null;
+  const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+  const cwd = trackCwd(branch, tip);
+  // No worktree with the branch: receiveGates says so and stops.
+  if (!tip || !cwd || !fs.existsSync(cwd)) return null;
+  const DC = require('./lib/doneCheck.js');
+  const GV = require('./lib/gateEnv.js');
+  const TD = require('./lib/trackDiff.js');
+  const g = (...args) => {
+    const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+    return r.status === 0 ? r.stdout : null;
+  };
+  const base = TD.gateBase({ git: g, head: tip, baseBranch: BASE, remote: CONFIG.remote ?? null });
+  // The scrubbed environment of track code (lib/gateEnv.js drops every QUEUE_ name), then the two a gate command gets,
+  // set here as gates.mjs sets them (never the caller's values).
+  const env = {
+    ...GV.trackCodeEnv(process.env, { storeFile: require('./lib/gateEvidence.js').storeFile(FOLDER), root: CONFIG.root }).env,
+    [TD.GATE_RUN_ENV]: 'evidence',
+    ...(base ? { QUEUE_GATE_BASE: base } : {}),
+  };
+  const spawn = (file, argsOrOptions, maybeOptions) =>
+    Array.isArray(argsOrOptions) ? spawnSync(file, argsOrOptions, { ...maybeOptions, env }) : spawnSync(file, { ...argsOrOptions, env });
+  const watch = GB.watch(FOLDER, cwd);
+  const run = DC.runDoneWhen({
+    command: probe, cwd, timeoutSec: WIDE_PROBE_SEC, tailLines: WIDE_PROBE_LINES, spawn,
+    processGuard: { cfg: CONFIG, folder: FOLDER, kind: 'done', track: o.id },
+  });
+  const tampered = watch.finish();
+  if (tampered)
+    die(GB.tamperedMessage({ what: 'the wide gate probe run at receive', reason: tampered, ravenseat: CLI, again: `${CLI} receive ${o.id}` }));
+  if (!run.ok) {
+    console.log(
+      `NOTE wide gate probe (${o.id}): \`${probe}\` ${run.timedOut ? `took over ${WIDE_PROBE_SEC} s` : `exited ${run.exit ?? '?'}`}, ` +
+        'so receive cannot tell; the quick gate runs as usual.',
+    );
+    return null;
+  }
+  const line = wideLine(run.tail, CONFIG.receiveChecks?.wideShare);
+  if (!line) return null;
+  console.log(
+    `GATE DEFERRED: ${o.id}'s quick gate would be wide (${line}), so receive does not run it: deferred to batch gate. ` +
+      'The review package and the reviewers go on.',
+  );
+  const record = { ok: null, kind: 'quick', tip, at: new Date().toISOString(), ran: false, state: 'deferred', deferred: 'batch gate', reason: line };
+  return { status: 'deferred', record };
+}
+
+/** The receive lane: a folder of its own in the gate queue's root, so it never meets the slots gates.mjs takes. */
+const RECEIVE_LANE = 'receive';
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1, ms));
+
+/**
+ * R3 (and R7): one receive gate at a time on the machine. A heavy gate waits for a gate queue slot inside gates.mjs only
+ * when the LAST run of its kind was slow (lib/gateQueue.js needsSlot), and the tracks' own quick runs are fast, so on
+ * 09.12 five receive gates ran at once. Receive now takes the one slot of the receive lane before its gate runs (and
+ * not when ravenseat's own green run on the tip is reused), waits in line while another receive holds it, and gives it
+ * back when the gate is done (or the process ends). The wait counts against no gate budget: the gate starts after it.
+ * Every wait ends (gateQueue.maxWaitMin, default 30): then nothing ran and no status changed. gateQueue.enabled false
+ * (or QUEUE_GATE_QUEUE=off): no lane. A lane folder that cannot be used: one NOTE, and the gate runs without it.
+ */
+function takeReceiveLane(id) {
+  const GQ = require('./lib/gateQueue.js');
+  const setup = GQ.setupFrom(CONFIG);
+  if (!setup.enabled) return null;
+  const root = path.join(setup.root, RECEIVE_LANE);
+  // No heartbeat fields: the holder is judged by the old rule (its process gone, or older than 3 hours), since a sync
+  // receive cannot beat while its gate runs.
+  const who = { project: CONFIG.projectName ?? path.basename(GIT_ROOT), kind: 'receive', track: id };
+  const waitMin = setup.maxWaitMin > 0 ? setup.maxWaitMin : GQ.DEFAULTS.maxWaitMin;
+  const t0 = Date.now();
+  const end = t0 + waitMin * 60_000;
+  let said = -Infinity;
+  for (;;) {
+    const r = GQ.tryAcquire({ root, slots: 1, who });
+    if (r.ok) {
+      process.on('exit', () => GQ.release(r.slot));
+      if (Date.now() - t0 >= 1000) console.log(`RECEIVE GATE QUEUE: ${id} has the lane after ${Math.round((Date.now() - t0) / 1000)} s; its gates start now.`);
+      return r.slot;
+    }
+    if (r.failed && !r.holders.length) {
+      console.log(`NOTE: the receive lane ${root} cannot be used, so ${id}'s gates run without it.`);
+      return null;
+    }
+    const held = r.holders.map((h) => `${h.track ?? '?'} of ${h.project ?? '?'}, pid ${h.pid ?? '?'}`).join('; ') || 'a receive that is starting';
+    const now = Date.now();
+    if (now >= end)
+      die(
+        `RECEIVE GATE QUEUE: ${id} waited ${Math.round((now - t0) / 60_000)} min for the receive lane (held by ${held}); its ` +
+          `gates did not run. No status changed; run ${CLI} receive ${id} again when that receive is done.`,
+      );
+    if (now - said >= 60_000) {
+      console.log(
+        `RECEIVE GATE QUEUE: ${id} waits; another receive runs its gates now (${held}). One receive gate at a time on this ` +
+          `machine; the wait ends after ${waitMin} min (gateQueue.maxWaitMin).`,
+      );
+      said = now;
+    }
+    sleepSync(Math.min(GQ.POLL_MS, end - now));
+  }
+}
+
+/** receiveGates in the receive lane (takeReceiveLane), unless nothing will run (no quick gates, or a green run to reuse). */
+function receiveGatesInLane(o, { branch, scratch }) {
+  const commands = quickCommands();
+  const lane = commands.length && !greenKnown(branch, commands) ? takeReceiveLane(o.id) : null;
+  try {
+    return receiveGates(o, { branch, scratch });
+  } finally {
+    if (lane) require('./lib/gateQueue.js').release(lane);
+  }
 }
 
 /**

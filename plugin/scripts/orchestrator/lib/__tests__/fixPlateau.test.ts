@@ -3,11 +3,12 @@
 //
 // Why: a fix round costs a whole track session. A round that committed nothing (the branch tip did not move), or one
 // that ends in exactly the same failure as the round before, is a sign the track is stuck. Then the owner is asked
-// before the next round instead of paying for more of the same until the cap.
+// before the next round instead of paying for more of the same until the cap. A round whose agent never ran (its
+// attempt has no start and end) is no sign of anything and is skipped (RCV-1).
 // =============================================================
 import { describe, expect, it } from 'vitest';
 
-type Round = { round: number; reason: string; tip?: string | null; signature?: string | null };
+type Round = { round: number; reason: string; mode?: string; tip?: string | null; signature?: string | null };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const FP = require('../fixPlateau.js') as {
   failureSignature: (x: {
@@ -16,8 +17,8 @@ const FP = require('../fixPlateau.js') as {
     findingsText?: string | null;
   }) => string | null;
   plateauOf: (
-    o: { id: string; resumed?: Round[] },
-    now: { tip: string | null; signature: string | null },
+    o: { id: string; resumed?: Round[]; attempts?: object[] },
+    now: { tip: string | null; signature: string | null; attempts?: object[] },
   ) => { kind: 'tip' | 'failure'; previous: number; questionId: string } | null;
   plateauQuestionId: (id: string, n: number) => string;
   plateauQuestion: (
@@ -81,6 +82,71 @@ describe('plateauOf: compares with the previous fix round', () => {
     );
     expect(FP.plateauOf(o, { tip: 'ddd', signature: 's1' })).toBeNull();
     expect(FP.plateauOf(o, { tip: 'ccc', signature: 'x' })).toEqual({ kind: 'tip', previous: 3, questionId: 'A.plateau2' });
+  });
+});
+
+describe('plateauOf: only rounds whose agent ran (RCV-1, root cause R2 of 09.12)', () => {
+  // 09.12 (S8): receive wrote a fix round on a gate that only timed out; no agent ever ran it, so the tip did not move,
+  // and the plateau read that as "committed nothing" and asked the owner.
+  type Attempt = { round: number; state: string; started?: string; ended?: string; artifacts?: { report: string } };
+  const withAttempts = (attempts: Attempt[], ...r: Round[]) => ({ id: 'A', resumed: r, attempts });
+  const ran = (round: number): Attempt => ({ round, state: 'ended', started: '2026-12-09T12:00:00Z', ended: '2026-12-09T12:30:00Z' });
+  const neverRan = (round: number): Attempt => ({ round, state: 'ended', ended: '2026-12-09T12:30:00Z' });
+
+  it('a round whose attempt never started is no plateau, by tip or by failure', () => {
+    const o = withAttempts([ran(0), neverRan(1)], { round: 1, reason: 'fix', tip: 'aaa', signature: 's1' });
+    expect(FP.plateauOf(o, { tip: 'aaa', signature: 's1' })).toBeNull();
+  });
+
+  it('a round whose attempt is only reserved (never started, never ended) is no plateau either', () => {
+    const o = withAttempts([ran(0), { round: 1, state: 'reserved' }], { round: 1, reason: 'fix', tip: 'aaa', signature: 's1' });
+    expect(FP.plateauOf(o, { tip: 'aaa', signature: 's1' })).toBeNull();
+  });
+
+  it('a round whose agent started and ended still counts', () => {
+    const o = withAttempts([ran(0), ran(1)], { round: 1, reason: 'fix', tip: 'aaa', signature: 's1' });
+    expect(FP.plateauOf(o, { tip: 'aaa', signature: 's2' })).toEqual({ kind: 'tip', previous: 1, questionId: 'A.plateau1' });
+  });
+
+  it('a round with no attempt of its own (a continued agent, a client without attempts) counts as before', () => {
+    const o = withAttempts([ran(0)], { round: 1, reason: 'fix', mode: 'continue', tip: 'aaa', signature: 's1' });
+    expect(FP.plateauOf(o, { tip: 'aaa', signature: 's2' })?.kind).toBe('tip');
+  });
+
+  it('skips the never-run round and compares with the last round that ran', () => {
+    const o = withAttempts(
+      [ran(0), ran(1), neverRan(2)],
+      { round: 1, reason: 'fix', tip: 'aaa', signature: 's1' },
+      { round: 2, reason: 'fix', tip: 'bbb', signature: 's2' },
+    );
+    expect(FP.plateauOf(o, { tip: 'bbb', signature: 's9' })).toBeNull();
+    expect(FP.plateauOf(o, { tip: 'bbb', signature: 's1' })).toEqual({ kind: 'failure', previous: 1, questionId: 'A.plateau2' });
+  });
+
+  it('the attempts can be passed in (the caller derives them from the time log first)', () => {
+    const o = withAttempts([ran(0), { round: 1, state: 'reserved' }], { round: 1, reason: 'fix', tip: 'aaa', signature: 's1' });
+    expect(FP.plateauOf(o, { tip: 'aaa', signature: 's1', attempts: [ran(0), ran(1)] })?.kind).toBe('tip');
+  });
+
+  // Fix round 1 (L2): without time log rows (the hook missing, a row with no label) no attempt gets `started`.
+  it('no start row, but receive read the round\'s own report: the round ran and counts', () => {
+    const reported = (round: number, report: string) => ({ ...neverRan(round), artifacts: { report } });
+    const own = withAttempts([ran(0), reported(1, 'C:\\tmp\\scratch\\A-r1\\track-result.md')], { round: 1, reason: 'fix', tip: 'aaa', signature: 's1' });
+    expect(FP.plateauOf(own, { tip: 'aaa', signature: 's2' })?.kind).toBe('tip');
+    const slash = withAttempts([ran(0), reported(1, '/tmp/scratch/A-r1/track-result.md')], { round: 1, reason: 'fix', tip: 'aaa', signature: 's1' });
+    expect(FP.plateauOf(slash, { tip: 'aaa', signature: 's1' })?.kind).toBe('tip');
+    // An older round's report (the never-run round wrote none, so receive read round 0's) or another task's: not proof.
+    for (const report of ['/tmp/scratch/A/track-result.md', '/tmp/scratch/A-r2/track-result.md', '/tmp/scratch/B-r1/track-result.md', 'A-r1'])
+      expect(FP.plateauOf(withAttempts([ran(0), reported(1, report)], { round: 1, reason: 'fix', tip: 'aaa', signature: 's1' }), { tip: 'aaa', signature: 's1' }), report).toBeNull();
+  });
+
+  it('roundRan on its own: a start and an end, or the round\'s own report', () => {
+    expect(FP.roundRan(1, [neverRan(1)], 'A')).toBe(false);
+    expect(FP.roundRan(1, [ran(1)], 'A')).toBe(true);
+    expect(FP.roundRan(1, [{ ...neverRan(1), artifacts: { report: '/s/A-r1/track-result.md' } }], 'A')).toBe(true);
+    // Without the task id the report cannot be placed: only a start and an end count.
+    expect(FP.roundRan(1, [{ ...neverRan(1), artifacts: { report: '/s/A-r1/track-result.md' } }])).toBe(false);
+    expect(FP.roundRan(3, [ran(1)], 'A')).toBe(true);
   });
 });
 
