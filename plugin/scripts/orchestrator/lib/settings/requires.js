@@ -77,6 +77,8 @@ const REQUIRES = Object.freeze({
   // lib/logic/merge.js migrFiles and lib/logic/select.js migrTens: no folder, no migration files and no blocks.
   'migrations.filePattern': ['migrations.folder'],
   'migrations.blockSize': ['migrations.folder'],
+  // cli/merge/evidence.mjs pushTimeoutSec: without a folder there is no migration push step to cap.
+  'migrations.pushTimeoutSec': ['migrations.folder'],
   // lib/queueProposals.js: auto-accept off approves nothing, whatever the rules say.
   'proposals.autoAccept.classes': ['proposals.autoAccept.enabled'],
   'proposals.autoAccept.maxEstimateMin': ['proposals.autoAccept.enabled'],

@@ -284,6 +284,7 @@
 //         agent, is not started without a verdict; other tasks take its slot, and fill writes <folder>/triage-<id>.md and
 //         puts the `triage` helper in the same-turn block for the first triage.maxPerFill (3) of them. --ids refuses such
 //         a task; start --force on the owner's word overrides.)
+//   node scripts/orchestrator/queue.mjs fill --only-rounds --scratchpad <folder>   (FR-46: only the agent lines of prepared rounds no agent took, from their prompt files; selects and starts nothing new)
 //   node scripts/orchestrator/queue.mjs receive <id> [--scratchpad <folder>] [--result "RESULT …"] [--force]
 //                                                 [--done-cwd <folder>] [--full-review]
 //        (the track has delivered: status review, and the review package as PLAIN FILES in <folder>/rev-<id>/: 00-package.md

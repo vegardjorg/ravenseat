@@ -429,6 +429,7 @@ const STANDARD = Object.freeze({
     filePattern: '^(\\d+)_.*\\.sql$', // first group = the number
     blockSize: 10, // numbers per task that touches migrations
     pushCommand: null, // e.g. "npm run db:migrate"; null = merge never pushes
+    pushTimeoutSec: 300, // LH-7: the migration push in merge is stopped after this many seconds; the merge stays resumable
     // Optional guard: the file that says which environment is linked, and the values it is allowed to push to.
     environmentFile: null,
     allowedEnvironment: [],

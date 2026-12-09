@@ -263,6 +263,7 @@ const ROWS = Object.freeze([
   row('migrations.pushCommand', 'push', 'text', 'Apply migrations command (database)',
     'The command merge runs to apply migrations to the database (for example supabase db push); not git push. ' +
     'Empty = merge never applies them.', { edit: 'file' }),
+  row('migrations.pushTimeoutSec', 'push', 'integer', 'Migration push time limit (seconds)', 'Merge stops the migration push after this long (300 by default) and keeps the merge state, so ravenseat merge <id> --resume continues once the cause is fixed.'),
   row('migrations.environmentFile', 'push', 'text', 'Linked environment file',
     'The file that says which environment is linked, checked before a migration push.', { edit: 'file' }),
   row('migrations.allowedEnvironment', 'push', 'list', 'Allowed environments',

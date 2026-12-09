@@ -1006,10 +1006,10 @@ function loadLimit() {
 // command, on Windows a child the shell started can live on until it ends by itself.
 // Without --timeout-sec, a run outside the main checkout (a track's own `ravenseat gates --quick`) gets gates.timeoutSec
 // (null = baseGate.timeoutSec, 0 = no budget), so a hanging test cannot hold a track until its agent is stopped. The
-// main checkout keeps its old behaviour: no budget unless one is passed (its waits still end at gateQueue.maxWaitMin).
+// main checkout gets baseGate.timeoutSec x 2 unless one is passed (its waits still end at gateQueue.maxWaitMin).
 const budgetOption = option('--timeout-sec');
 const ownBudget = K.gates?.timeoutSec ?? K.baseGate?.timeoutSec ?? 0;
-const budgetSec = budgetOption != null ? Number(budgetOption) : evidenceWanted().mainTree === true ? 0 : Number(ownBudget) || 0;
+const budgetSec = budgetOption != null ? Number(budgetOption) : evidenceWanted().mainTree === true ? (Number(K.baseGate?.timeoutSec) || 900) * 2 : Number(ownBudget) || 0;
 const budgetSource = budgetOption != null ? '--timeout-sec' : K.gates?.timeoutSec != null ? 'gates.timeoutSec' : 'baseGate.timeoutSec';
 
 // Waiting comes first: everything below binds this run to the state when its commands start, not when it was asked for.
