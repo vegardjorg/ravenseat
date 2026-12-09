@@ -1,0 +1,88 @@
+// =============================================================
+// clients/codex/events.js: reads the `codex exec --json` event stream of one attempt (CX-INT-1, from
+// plans/codex-adapter-prototype/events.js, read line by line). Build plan B4 and B7.
+//
+// initial(attemptId), then reduce(state, parse(line)) per JSONL line, then finish(state, { exitCode, signal }) with the
+// real process outcome. Done needs BOTH a turn.completed event and exit code 0; a finished turn is a delivery to check,
+// never a verified task or leave to merge. After a terminal state a late event throws instead of reopening the attempt.
+// Missing token use stays null (not measured); cached input is a part of input, never added on top. Unknown event
+// types are counted, not dropped silently. A line over 1 MiB or bad JSON throws.
+//
+// Only the exec JSONL stream: the app-server stream and the private rollout files need other readers.
+// NOT VERIFIED against an installed codex (build plan A3): the event names and fields come from the prototype's reading
+// of the Codex non-interactive docs (7 Dec 2026). The adapter today (./index.js) prints a command without --json.
+//
+// INERT: nothing outside the tests calls it. Pure, no I/O. Tested in lib/__tests__/clientCodexEvents.test.ts.
+// =============================================================
+'use strict';
+
+const MAX_LINE_BYTES = 1024 * 1024;
+const TERMINAL = new Set(['completed', 'failed', 'interrupted']);
+
+/** One JSONL line as an event object. */
+function parse(line) {
+  if (typeof line !== 'string' || Buffer.byteLength(line) > MAX_LINE_BYTES)
+    throw new Error('Invalid or oversized event line');
+  const raw = JSON.parse(line);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || typeof raw.type !== 'string')
+    throw new Error('Invalid Codex exec event');
+  return raw;
+}
+
+/** The token counts of turn.completed, or null when the event has none. */
+function usage(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const keys = ['input_tokens', 'output_tokens', 'cached_input_tokens'];
+  if (keys.some((key) => !Number.isSafeInteger(raw[key]) || raw[key] < 0)) throw new Error('Invalid token usage');
+  if (raw.cached_input_tokens > raw.input_tokens) throw new Error('Cached input exceeds total input');
+  return { input: raw.input_tokens, output: raw.output_tokens, cached: raw.cached_input_tokens };
+}
+
+/** The state before the first event. */
+function initial(attemptId) {
+  if (typeof attemptId !== 'string' || !attemptId.trim()) throw new Error('An attempt id is required');
+  return { attemptId, session: null, state: 'pending', message: null, usage: null, error: null, unknownEvents: 0 };
+}
+
+/** The next state. Once terminal, a late event cannot reopen an attempt. */
+function reduce(state, event) {
+  if (TERMINAL.has(state.state)) throw new Error('Event received after terminal state');
+  switch (event.type) {
+    case 'thread.started': {
+      if (state.session || typeof event.thread_id !== 'string' || !event.thread_id)
+        throw new Error('Invalid or repeated thread start');
+      return { ...state, session: event.thread_id };
+    }
+    case 'turn.started':
+      if (!state.session || state.state !== 'pending') throw new Error('Unexpected turn start');
+      return { ...state, state: 'running' };
+    case 'item.started':
+    case 'item.updated':
+    case 'item.completed':
+      if (state.state !== 'running') throw new Error('Item outside a running turn');
+      if (event.type === 'item.completed' && event.item?.type === 'agent_message') {
+        if (typeof event.item.text !== 'string') throw new Error('Invalid agent message');
+        return { ...state, message: event.item.text };
+      }
+      return state;
+    case 'turn.completed':
+      if (state.state !== 'running') throw new Error('Completion outside a running turn');
+      return { ...state, state: 'completed', usage: usage(event.usage) };
+    case 'turn.failed':
+    case 'error':
+      return { ...state, state: 'failed', error: event.error?.message ?? event.message ?? 'Codex reported an error' };
+    default:
+      return { ...state, unknownEvents: state.unknownEvents + 1 };
+  }
+}
+
+/** The final state with the process outcome: a signal is interrupted, a nonzero exit or no turn.completed is failed. */
+function finish(state, { exitCode, signal = null }) {
+  if (signal) return { ...state, state: 'interrupted', error: `Process interrupted (${signal})` };
+  if (exitCode !== 0) return { ...state, state: 'failed', error: state.error ?? `Process exited with ${exitCode}` };
+  if (state.state !== 'completed')
+    return { ...state, state: 'failed', error: state.error ?? 'Stream ended without turn.completed' };
+  return state;
+}
+
+module.exports = { MAX_LINE_BYTES, parse, usage, initial, reduce, finish };

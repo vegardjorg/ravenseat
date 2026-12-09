@@ -13,6 +13,12 @@
 // The flags come from ./facts.js and are to be checked against the installed `codex --help` (none was run here).
 // Every adapter exports the contract in lib/clients/index.js; lib/__tests__/clientContract.test.ts checks this one too.
 // Tested in lib/__tests__/clientCodex.test.ts.
+//
+// CX-INT-1 added, inert (nothing in the core calls them; the registry and the flow above are unchanged):
+// createConnection, an overlay that names the host, the worker and the source client of old data over the registry
+// (build plan B1), and readiness, what is still unverified. The hook codec (./hooks.js, ./policy.js, ./patchPaths.js,
+// ./bridge.cjs, ./setupPlan.js) and the exec event reader (./events.js) sit next to this file, not in its exports, so
+// capabilities.hooks stays false and the registry never loads them. Tested in lib/__tests__/clientCodexConnection.test.ts.
 // =============================================================
 'use strict';
 
@@ -127,6 +133,47 @@ function sameTurnBlock(list) {
   return ['Run these by hand (Codex, read-only sandbox; not agents of this session):', ...list.map((x) => `  ${printable(x)}`)];
 }
 
+/**
+ * What is not verified on a real Codex yet (build plan A1 to A5); every flag turns true only after a recorded probe.
+ *   hookBridgeRegistered     no Codex hook runs ./bridge.cjs (no setup writes ./setupPlan.js's plan)
+ *   hookPayloadVerified      the payload and answer shapes in ./hooks.js are read from docs, not seen
+ *   nativeExecutionVerified  a Codex host starting an agent in a given worktree (A1) is not tried
+ *   execEventsVerified       the `codex exec --json` stream in ./events.js is read from docs, not seen
+ *   automaticWakeupVerified  a Codex host waking up after an owner answer (A5, B8) is not tried
+ */
+const readiness = Object.freeze({
+  hookBridgeRegistered: false,
+  hookPayloadVerified: false,
+  nativeExecutionVerified: false,
+  execEventsVerified: false,
+  automaticWakeupVerified: false,
+});
+
+/**
+ * A connection overlay over the existing registry (from the prototype's index.js, read line by line). It never changes
+ * the registry: it only says which client hosts the run, which one a task runs on, and which one wrote old data.
+ *   host()          the host client (default: this adapter's id)
+ *   worker(id)      the client a task runs on; a task without a client runs on the host
+ *   source(id)      the client a log row or task came from; data without a client is the registry's default client,
+ *                   whatever the host is, so old data keeps its meaning
+ *   dispatch(d)     the worker's dispatch for a descriptor (for Codex: today's read-only command, unchanged)
+ *   handleHook(raw, options)  ./hooks.js evaluate; loaded on first use
+ * An unknown client id throws (registry.clientFor).
+ * @param {{ registry: { clientFor: Function }, host?: string }} opts
+ */
+function createConnection({ registry, host = 'codex' } = {}) {
+  if (typeof registry?.clientFor !== 'function') throw new Error('The existing client registry is required');
+  const hostId = registry.clientFor(host).id;
+  const worker = (id) => registry.clientFor(id == null || id === '' ? hostId : id);
+  return Object.freeze({
+    host: () => registry.clientFor(hostId),
+    worker,
+    source: (id) => registry.clientFor(id),
+    dispatch: (descriptor) => worker(descriptor?.client).dispatch(descriptor),
+    handleHook: (raw, options) => require('./hooks.js').evaluate(raw, options),
+  });
+}
+
 module.exports = {
   id: 'codex',
   // Only the read-only form exists so far (CX-0b): add/edit warn on writing work (lib/taskFields.js clientWarning).
@@ -142,4 +189,6 @@ module.exports = {
   missionAddendum: M.missionAddendum,
   missionPrompt: M.missionPrompt,
   quoteArg,
+  readiness,
+  createConnection,
 };
