@@ -1121,11 +1121,18 @@ if (NEEDS_SLOT) await takeSlot();
 
 let evidenceSlot = null;
 let evidenceBeat = null;
-process.on('exit', () => {
+/**
+ * Gives the evidence lock back (beat first, then the folder). LH-T2b: called right after the evidence is recorded, so
+ * the flaky findings (a child process, up to a minute) and the clean copy's removal no longer keep every other gate run
+ * of this project waiting; again at exit, where it does nothing when the lock is already back.
+ */
+function releaseEvidenceLock() {
   evidenceBeat?.stop();
   evidenceBeat = null;
   if (evidenceSlot) GQ.release(evidenceSlot);
-});
+  evidenceSlot = null;
+}
+process.on('exit', releaseEvidenceLock);
 if (evidenceWanted().wanted && evidenceFile()) {
   const branchNow = (git('rev-parse', '--abbrev-ref', 'HEAD') || '').trim() || null;
   const lockRoot = `${evidenceFile()}.lock`;
@@ -1744,6 +1751,8 @@ const recorded = recordEvidence({
     ? { base: DELTA.base, cleanAfter: cleanAfter === true, changed: [...DELTA.cls.tests, ...DELTA.cls.docs], ranFiles: ranFilesOfRun() }
     : null,
 });
+// LH-T2b: the evidence is recorded, so the lock goes back now, before the flaky findings and the clean copy's removal.
+releaseEvidenceLock();
 // The store or the git surface changed while the gate commands ran: the run is red whatever the gates said.
 // Nothing red but a command that ran nothing (NOT RUN): 4, never 0.
 const exitCode = failedCount === 0 && !deltaProblem && !recorded.tampered && !surfaceChange ? (notRunGates.length ? 4 : 0) : 1;
