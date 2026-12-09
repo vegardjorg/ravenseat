@@ -26,7 +26,8 @@ const CL = require('../clients/index.js');
  * Why a task for another client does not start here, or null when the orchestrator starts it as one of its agents
  * (CX-0a, owner 06.12: a Claude orchestrator only starts the default client's tasks; another client runs a track by hand
  * through pick and deliver, with the command `pick` prints). An unknown client is named as such (fail closed: add and
- * edit refuse one, but a hand-edited queue file can still hold it).
+ * edit refuse one, but a hand-edited queue file can still hold it). Whether a client starts as an agent of the host is
+ * the worker's explicit execution facts (lib/clients/index.js runsAsAgent, B1), never its place in the registry.
  * Friction: such a task never starts by itself and holds no agent slot. No setting turns this off: the author gave the
  * task to that client, and an agent of the orchestrator would run it in the wrong client.
  * @returns {string|null}
