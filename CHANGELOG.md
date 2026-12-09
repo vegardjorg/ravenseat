@@ -16,6 +16,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **`ravenseat doctor` names a missing status line (needed for session rows and the orchestrator's own cost) in one INFO row with the exact setting; it changes no settings (EFF-0a).**
 - **Stuck sweep: pulse-check finds what hangs and fixes the safe cases by itself, once each (receive a waiting delivery, rerun an unverified base gate, clear a CI red that is green again, base fix task first, resume a silent track, move a dependency off a cancelled task); other commands run a throttled check and say when the pulse has stopped; every fix is logged and has a stuck.<state> switch (JAM-9).**
 - **Each task records which rules produced it: `rules` {plugin version, mission template and agent file git blob ids, model} at receive and set done; no prompt text (VER-1).**
+- **`ravenseat doctor` shows which MCP servers add instructions to every agent turn and about how large they are, in one INFO row `mcp-instructions` (TOK-2).**
 
 ### Changed
 - A FLAKY test file line says "(changed by this track)" when the file is in the track's own diff, and that a fix round should look at it; still green (FLK-2).
