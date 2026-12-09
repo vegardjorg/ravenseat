@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
 const GQ = require('../gateQueue.js');
 
@@ -787,5 +787,92 @@ describe('FAST LANE: a small targeted run never waits behind quick or full gates
     expect(ended).toBe(1);
     cap.stop();
     none.stop();
+  });
+});
+
+// LH-T2b (verify-locks 08.12): the stale-slot takeover, release and the fast-lane file names.
+describe('LH-T2b: one takeover at a time, a busy release is tried again, a bare .test.ts is no file', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('red first: a waiter late with its takeover never moves the fresh slot of the one that took it first', () => {
+    const root = rootDir();
+    const dir = holdSlot(root, { pid: 111, started: new Date(NOW - 1000).toISOString() });
+    // Waiter B judged the dead holder stale ...
+    const seenByB = GQ.readSlot(dir);
+    // ... but waiter A took the slot over first.
+    const a = GQ.tryAcquire({ root, slots: 1, who, now: NOW, pid: 7, alive: (p: number) => p !== 111 });
+    expect(a.ok).toBe(true);
+    // A third waiter C gets the name in the moment B's rename has moved A's slot away.
+    const realRename = fs.renameSync;
+    let first = true;
+    vi.spyOn(fs, 'renameSync').mockImplementation((from: fs.PathLike, to: fs.PathLike) => {
+      realRename(from, to);
+      if (first && String(from) === dir) {
+        first = false;
+        holdSlot(root, { pid: 9, started: new Date(NOW).toISOString() });
+      }
+    });
+    expect(GQ.takeOver(dir, seenByB, { pid: 8, now: NOW + 1 })).toBe(false);
+    vi.restoreAllMocks();
+    // A still holds slot-0 (no second heavy run on it), and nothing is left beside it.
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'holder.json'), 'utf8')).pid).toBe(7);
+    expect(fs.readdirSync(root)).toEqual(['slot-0']);
+  });
+
+  it("a takeover under way elsewhere is left alone; a dead taker's guard is removed and the slot taken next round", () => {
+    const root = rootDir();
+    const dir = holdSlot(root, { pid: 111, started: new Date(NOW - 1000).toISOString() });
+    const guard = `${dir}.takeover`;
+    fs.mkdirSync(guard);
+    const deadOnly = (p: number) => p !== 111;
+    expect(GQ.tryAcquire({ root, slots: 1, who, now: NOW, pid: 7, alive: deadOnly }).ok).toBe(false);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'holder.json'), 'utf8')).pid).toBe(111);
+    // The taker died in it: two minutes old.
+    const old = (Date.now() - 120_000) / 1000;
+    fs.utimesSync(guard, old, old);
+    expect(GQ.tryAcquire({ root, slots: 1, who, now: NOW, pid: 7, alive: deadOnly }).ok).toBe(false);
+    expect(fs.existsSync(guard)).toBe(false);
+    expect(GQ.tryAcquire({ root, slots: 1, who, now: NOW, pid: 7, alive: deadOnly }).ok).toBe(true);
+    expect(fs.readdirSync(root)).toEqual(['slot-0']);
+  });
+
+  it('red first: a release Windows refuses for a moment (EBUSY) is tried again and frees the slot', () => {
+    const root = rootDir();
+    const a = GQ.tryAcquire({ root, slots: 1, who, now: NOW, pid: 7, alive });
+    const realRm = fs.rmSync;
+    let refused = 0;
+    vi.spyOn(fs, 'rmSync').mockImplementation((p: fs.PathLike, o?: fs.RmOptions) => {
+      if (refused < 2) {
+        refused++;
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      realRm(p, o);
+    });
+    expect(GQ.release(a.slot)).toBe(true);
+    vi.restoreAllMocks();
+    expect(refused).toBe(2);
+    expect(fs.existsSync(a.slot.dir)).toBe(false);
+  });
+
+  it('a release that stays refused gives up after a few tries and never throws', () => {
+    const root = rootDir();
+    const a = GQ.tryAcquire({ root, slots: 1, who, now: NOW, pid: 7, alive });
+    let tries = 0;
+    vi.spyOn(fs, 'rmSync').mockImplementation(() => {
+      tries++;
+      throw Object.assign(new Error('busy'), { code: 'EPERM' });
+    });
+    expect(GQ.release(a.slot)).toBe(false);
+    vi.restoreAllMocks();
+    expect(tries).toBe(5);
+  });
+
+  it('red first: a bare .test.ts (a filter for the whole suite) is not a targeted run', () => {
+    expect(GQ.isTargetedRun(['npx', 'vitest', 'run', '.test.ts'], 5)).toBe(false);
+    expect(GQ.isTargetedRun(['npx', 'vitest', 'run', 'lib/.test.ts'], 5)).toBe(false);
+    expect(GQ.isTargetedRun(['npx', 'vitest', 'run', '.spec.mjs'], 5)).toBe(false);
+    expect(GQ.isTargetedRun(['npx', 'vitest', 'run', 'a.test.ts', 'lib\\__tests__\\b.test.ts'], 5)).toBe(true);
   });
 });
