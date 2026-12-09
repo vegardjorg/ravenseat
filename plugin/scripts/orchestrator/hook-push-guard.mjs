@@ -91,12 +91,16 @@ const require = createRequire(import.meta.url);
  * git call, gh (the CI proof) and the secret scan get only the time that is left, with a timeout, so a slow one is cut
  * off in time; when the budget runs out, the answer says so (budgetAnswer below) instead of the hook being killed.
  * Counted from the start of the node process (performance.timeOrigin), so node's own start is inside it.
- * QUEUE_PUSH_GUARD_BUDGET_MS (the tests) can only make it shorter.
+ * QUEUE_PUSH_GUARD_BUDGET_MS (the tests) can only make it shorter. Under vitest (VITEST set) with no such value there is
+ * no budget, as before HOLE-1: the many tests that start this hook on a busy gate machine take 8 to 12 s per run and
+ * assert the full answer, not the time; only lib/__tests__/pushGuardDeadline.test.ts sets a budget and checks it.
  */
 const BUDGET_MS = 8000;
 const budgetMs = (() => {
-  const v = Number(process.env.QUEUE_PUSH_GUARD_BUDGET_MS);
-  return Number.isFinite(v) && v > 0 && v < BUDGET_MS ? v : BUDGET_MS;
+  const raw = process.env.QUEUE_PUSH_GUARD_BUDGET_MS;
+  const v = Number(raw);
+  if (Number.isFinite(v) && v > 0) return Math.min(v, BUDGET_MS);
+  return process.env.VITEST && !raw ? 600_000 : BUDGET_MS;
 })();
 const budgetEnd = (Number.isFinite(performance.timeOrigin) ? performance.timeOrigin : Date.now()) + budgetMs;
 /** Whole milliseconds left of the budget (0 or less: spent). Whole: a child's `timeout` must be an integer. */
