@@ -57,6 +57,8 @@
 // dialog, with the command, the task, the flags and the track tip in the reason. In push mode "owner" every plain push
 // of baseBranch by the main session asks too (push.ownerAsk, lib/pushBatch.js ownerQuestion). In the permission modes
 // dontAsk and bypassPermissions (the payload's permission_mode) such an ask is a deny with the way out instead.
+// Away mode (AUTO-2, lib/awayMode.js: approvals.mode queue or night, or `ravenseat away on`): every main-session ask is
+// a deny instead, and the exact line is queued as owner question ask-<n> for `ravenseat away apply --by owner`.
 //
 // What must stay out of git (H3 share, H4 privatePaths; lib/queueShare.js denyReason): the same push (and one of a
 // push.allowBranches branch) is DENIED when its commits track a data folder file that is not shared, a file under a

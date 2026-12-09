@@ -17,6 +17,7 @@
 //             whose matcher takes Bash, PowerShell, Write or Edit (none, "*" or a pattern that matches one): such a hook
 //             can answer the guards' approval questions (approvals.ask, push.ownerAsk) without you. Only named, never
 //             changed: the hook may be yours on purpose (lib/approvalAsk.js permissionHookFindings).
+//   away-mode INFO with approvals.mode, whether the owner is away now, and the open queued asks (lib/awayMode.js).
 // Git runs read-only (rev-parse, diff --name-only, merge-base --is-ancestor). Nothing is written.
 //
 // Kept apart from cli/doctor.mjs so other doctor changes merge cleanly. Used by: cli/doctor.mjs (REPO_CHECKS).
@@ -27,7 +28,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-import { BASE, branchFor, FILE, GIT_ROOT, MAIN_TREE, require } from './context.mjs';
+import { BASE, branchFor, CLI, CONFIG, FILE, FOLDER, GIT_ROOT, MAIN_TREE, require } from './context.mjs';
 
 const ok = (name, message) => ({ status: 'OK', name, message, fix: null });
 const warn = (name, message, fix) => ({ status: 'WARN', name, message, fix });
@@ -179,5 +180,15 @@ export function checkDoneInBase() {
   ];
 }
 
+/**
+ * away-mode (AUTO-2, lib/awayMode.js): INFO with approvals.mode, whether the owner is away now (the switch, queue, or
+ * the night window), and the queued asks still open. Read only.
+ */
+export function checkAwayMode({ cfg = CONFIG, folder = FOLDER } = {}) {
+  const s = require('./lib/awayMode.js').summary(cfg, folder);
+  const fix = s.open ? `answer them (${CLI} decide or the board), then ${CLI} away apply --by owner` : `${CLI} away on|off switches it by hand`;
+  return [info('away-mode', s.text, fix)];
+}
+
 /** The checks in the order cmdDoctor prints them. */
-export const REPO_CHECKS = [checkMergeHead, checkDisableAllHooks, checkPermissionHooks, checkDoneInBase];
+export const REPO_CHECKS = [checkMergeHead, checkDisableAllHooks, checkPermissionHooks, checkDoneInBase, checkAwayMode];

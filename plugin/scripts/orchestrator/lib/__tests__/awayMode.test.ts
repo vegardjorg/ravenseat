@@ -99,6 +99,33 @@ describe('red first: an override line in away mode is a deny plus one owner ques
   });
 });
 
+describe('the write guard: a control file write away is a deny plus a queued "proposed write", never the content', () => {
+  it('at home ask; away deny with ask-1 holding the path', () => {
+    const p = project();
+    const hook = path.join(ORCH, 'hook-write-guard.mjs');
+    const file = path.join(p.folder, 'CLAUDE.md');
+    const write = () => {
+      const r = spawnSync(process.execPath, [hook], {
+        input: JSON.stringify({ session_id: 's1', tool_name: 'Write', tool_input: { file_path: file, content: 'fake-secret-body' }, cwd: p.folder }),
+        encoding: 'utf8',
+        env: p.env,
+        cwd: p.folder,
+        timeout: 30_000,
+      });
+      return JSON.parse(r.stdout || '{}').hookSpecificOutput ?? {};
+    };
+    expect(write().permissionDecision).toBe('ask');
+    p.awayOn();
+    const h = write();
+    expect(h.permissionDecision).toBe('deny');
+    expect(h.permissionDecisionReason).toContain('Queued for the owner as ask-1');
+    const rec = p.asks()['ask-1'];
+    expect(rec).toMatchObject({ tool: 'Write', rule: 'override-control-file', status: 'queued' });
+    expect(rec.command).toContain('CLAUDE.md (proposed write)');
+    expect(JSON.stringify(p.asks())).not.toContain('fake-secret-body');
+  });
+});
+
 describe('lib/awayMode.js', () => {
   const AW = require('../awayMode.js');
 
@@ -112,6 +139,17 @@ describe('lib/awayMode.js', () => {
     expect(AW.awayNow(night, {}, { now: at(12), nightWindow: '23-06' }).on).toBe(false);
     expect(AW.awayNow(night, {}, { now: at(3), nightWindow: 'nonsense' }).on).toBe(true); // the default 23-06
     expect(AW.modeOf({ approvals: { mode: 'sometimes' } })).toBe('ask');
+  });
+
+  it('summary: the mode, the switch and the open asks in one line (doctor row away-mode)', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-away-s-'));
+    temporary.push(folder);
+    expect(AW.summary({}, folder).text).toBe('approvals.mode ask, at home, 0 queued ask(s) open');
+    AW.writeState(folder, { on: true, by: 'owner' });
+    AW.writeAsks(folder, { 'ask-1': { status: 'queued' }, 'ask-2': { status: 'applied' } });
+    expect(AW.summary({}, folder)).toMatchObject({ on: true, open: 1, text: 'approvals.mode ask, away (ravenseat away on), 1 queued ask(s) open' });
+    AW.writeState(folder, { on: false });
+    expect(AW.summary({ approvals: { mode: 'queue' } }, folder).text).toContain('away (approvals.mode queue)');
   });
 
   it('a line that applies or answers queued asks is denied with no new entry', () => {
