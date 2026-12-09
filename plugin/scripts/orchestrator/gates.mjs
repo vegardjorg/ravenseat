@@ -1048,8 +1048,41 @@ function notCompleted(what, got, end) {
   process.exit(3);
 }
 
+/**
+ * LH-15: this run lost the slot or evidence lock it held (taken over while it ran: a sleep or a clock jump made it look
+ * silent). One line (in the log too), the running command's tree ended, no evidence, exit 3: not completed, never red.
+ */
+function lostHold(what, why) {
+  const text = GQ.lostLine(what, why);
+  console.log(text);
+  try {
+    if (logFile) fs.appendFileSync(logFile, `${text}\n`);
+  } catch {
+    // error-ignored: the line is on stdout already
+  }
+  if (runningChild) killTree(runningChild);
+  process.exit(3);
+}
+
+// The evidence lock (red team RT-03, __tests__/redteam/rt03-two-sessions.test.ts). The tamper check compares the whole
+// store before and after the run, so a second run of this project recording evidence at the same time (a second session,
+// or two tracks received at once, both quick enough to skip the gate queue) read as tampering: both runs went red and
+// receive stopped for the owner. One recording run per store at a time, the slot mechanism of the gate queue (a dead
+// holder is taken over). A nested run (a gate command that runs gates.mjs) never waits for the lock its parent holds: it
+// records no evidence (evidenceWanted, GQ-1). Every wait ends (waitDeadline); fail open as the gate queue: a lock folder
+// that cannot be used means the old behaviour, never a stuck gate.
+// LH-T2 (lock and hang audit 07.12). LH-1: a run never holds a machine gate slot while it waits for its project's lock.
+// The slot comes first (its place in line stays as it was); then ONE try at the lock. When another run holds the lock,
+// the slot is given back at once, the run waits for the lock without it, and then takes its turn in the slot line again
+// (holding the lock while it waits for a slot is the safe order: a slot holder never waits for a lock). So one slow
+// project can never block every gate on the machine. LH-2: the lock holder beats like a slot holder and declares no age
+// ceiling, so a live, beating run is never taken over (a waiter ends NOT COMPLETED at its deadline instead). LH-15: both
+// holders check at each beat that what they hold is still their own, and end NOT COMPLETED when it is not (lostHold).
 let waitSec = null;
-if (!SKIP_QUEUE && GQ.needsSlot({ setup: QUEUE_SETUP, kind: mode, lastSec: GQ.lastDurationSec(timeLogText(), mode) })) {
+const NEEDS_SLOT = !SKIP_QUEUE && GQ.needsSlot({ setup: QUEUE_SETUP, kind: mode, lastSec: GQ.lastDurationSec(timeLogText(), mode) });
+
+/** Waits for a gate queue slot (the run's place in line), and holds it with a heartbeat and a progress note. */
+async function takeSlot() {
   const branchNow = (git('rev-parse', '--abbrev-ref', 'HEAD') || '').trim() || null;
   // The place in line (lib/gateQueue.js): base runs (the main checkout: after a merge, before a push, machine --measure)
   // go before receive runs on a track's worktree, and those before a track's own runs; then first come, first served.
@@ -1077,42 +1110,64 @@ if (!SKIP_QUEUE && GQ.needsSlot({ setup: QUEUE_SETUP, kind: mode, lastSec: GQ.la
   });
   if (got.gaveUp) notCompleted('a gate queue slot', got, end);
   slot = got.slot;
-  if (slot && QUEUE_SETUP.staleMin > 0) slotBeat = GQ.startBeat(slot);
+  if (slot && QUEUE_SETUP.staleMin > 0) slotBeat = GQ.startBeat(slot, { onLost: (why) => lostHold('its gate queue slot', why) });
   if (slot && QUEUE_SETUP.stuckMin > 0) slotProgress = GQ.startProgress(slot);
-  waitSec = got.waitSec;
+  waitSec = (waitSec ?? 0) + got.waitSec;
   if (got.failedOpen) console.log(`GATE QUEUE: ${QUEUE_SETUP.root} cannot be used, so this run goes without the queue.`);
-  if (waitSec >= 1) START = startState();
+  if (got.waitSec >= 1) START = startState();
 }
 
-// The evidence lock (red team RT-03, __tests__/redteam/rt03-two-sessions.test.ts). The tamper check compares the whole
-// store before and after the run, so a second run of this project recording evidence at the same time (a second session,
-// or two tracks received at once, both quick enough to skip the gate queue) read as tampering: both runs went red and
-// receive stopped for the owner. One recording run per store at a time, the slot mechanism of the gate queue (a dead
-// holder is taken over). A nested run (a gate command that runs gates.mjs) never waits for the lock its parent holds: it
-// records no evidence (evidenceWanted, GQ-1). Every wait ends (waitDeadline); fail open as the gate queue: a lock folder
-// that cannot be used means the old behaviour, never a stuck gate.
+if (NEEDS_SLOT) await takeSlot();
+
 let evidenceSlot = null;
+let evidenceBeat = null;
 process.on('exit', () => {
+  evidenceBeat?.stop();
+  evidenceBeat = null;
   if (evidenceSlot) GQ.release(evidenceSlot);
 });
 if (evidenceWanted().wanted && evidenceFile()) {
   const branchNow = (git('rev-parse', '--abbrev-ref', 'HEAD') || '').trim() || null;
-  const end = waitDeadline();
-  const got = await GQ.acquireWait({
-    root: `${evidenceFile()}.lock`,
-    slots: 1,
-    pollMs: 250,
-    deadline: end,
-    who: { project: K.projectName ?? path.basename(K.root), kind: mode, track: option('--track') ?? TL.trackFromBranch(branchNow, K.branchPrefix) },
-    onWait: (holders) =>
-      console.log(
-        `EVIDENCE: another gate run of this project is recording evidence (${holders.map((h) => `${h.track ?? h.kind ?? '?'}, pid ${h.pid ?? '?'}`).join('; ')}); ` +
-          'this run waits for it, so neither reads the other as tampering. The wait counts against the time budget of this run and ends at gateQueue.maxWaitMin.',
-      ),
-  });
-  if (got.gaveUp) notCompleted('the evidence lock of this project', got, end);
-  evidenceSlot = got.slot;
-  if (got.waitSec >= 1) START = startState();
+  const lockRoot = `${evidenceFile()}.lock`;
+  const who = {
+    project: K.projectName ?? path.basename(K.root),
+    kind: mode,
+    track: option('--track') ?? TL.trackFromBranch(branchNow, K.branchPrefix),
+    ...GQ.beatFields(QUEUE_SETUP, { liveKept: true }),
+  };
+  // One try while the slot is held (never taking a holder that only looks silent: that needs a waiter's second look).
+  const first = slot ? GQ.tryAcquire({ root: lockRoot, slots: 1, who, confirm: GQ.takesGoneOnly }) : null;
+  // The lock holder beats from the moment it holds the lock, also while it waits for its slot again.
+  const holdLock = (s) => {
+    evidenceSlot = s;
+    if (s && QUEUE_SETUP.staleMin > 0) evidenceBeat = GQ.startBeat(s, { onLost: (why) => lostHold('the evidence lock of this project', why) });
+  };
+  if (first?.ok) holdLock(first.slot);
+  else {
+    // Only when another run holds the lock: a lock folder with a file error fails open in acquireWait, slot kept.
+    const gaveBack = !!slot && first.holders.length > 0;
+    if (gaveBack) {
+      releaseSlot();
+      console.log('GATE QUEUE: the evidence lock of this project is held by another run, so this run gives its slot back while it waits for the lock, then takes its turn in line again.');
+    }
+    const end = waitDeadline();
+    const got = await GQ.acquireWait({
+      root: lockRoot,
+      slots: 1,
+      pollMs: 250,
+      deadline: end,
+      who,
+      onWait: (holders) =>
+        console.log(
+          `EVIDENCE: another gate run of this project is recording evidence (${holders.map((h) => `${h.track ?? h.kind ?? '?'}, pid ${h.pid ?? '?'}`).join('; ')}); ` +
+            'this run waits for it, so neither reads the other as tampering. The wait counts against the time budget of this run and ends at gateQueue.maxWaitMin.',
+        ),
+    });
+    if (got.gaveUp) notCompleted('the evidence lock of this project', got, end);
+    holdLock(got.slot);
+    if (got.waitSec >= 1) START = startState();
+    if (gaveBack) await takeSlot();
+  }
 }
 
 if (logFile) fs.writeFileSync(logFile, `gates --${mode} in ${cwd}\n`);

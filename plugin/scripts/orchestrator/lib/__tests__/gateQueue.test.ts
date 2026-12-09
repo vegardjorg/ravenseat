@@ -616,3 +616,176 @@ describe('light or heavy: a NOT RUN row', () => {
     expect(GQ.lastDurationSec(notRun, 'quick')).toBe(null);
   });
 });
+
+// ---- LH-T2 (lock and hang audit 07.12: LH-2, LH-15, fast lane) ----
+const iso = (ms: number) => new Date(ms).toISOString();
+const touch = (file: string, ms: number) => fs.utimesSync(file, ms / 1000, ms / 1000);
+
+describe('LH-2: the evidence lock has a heartbeat, and a live beating holder is never taken over', () => {
+  it('the lock holder declares the beat and no age ceiling; aged 3 h 1 min (or 7 h) while beating it is held', () => {
+    const fields = GQ.beatFields({ staleMin: 5, stuckMin: 20 }, { liveKept: true });
+    expect(fields).toMatchObject({ beatSec: 30, staleSec: 300, ceilingSec: 0 });
+    const holder = { pid: 42, started: iso(NOW - (3 * 3_600_000 + 60_000)), ...fields };
+    expect(GQ.staleReason(holder, { now: NOW, alive, mtimeMs: NOW - 10_000 })).toBe(null);
+    expect(GQ.staleReason({ ...holder, started: iso(NOW - 7 * 3_600_000) }, { now: NOW, alive, mtimeMs: NOW - 10_000 })).toBe(null);
+    // A holder that stopped beating, or whose process is gone, is still stale.
+    expect(GQ.staleReason(holder, { now: NOW, alive, mtimeMs: NOW - 301_000 })).toMatch(/heartbeat stopped/);
+    expect(GQ.staleReason(holder, { now: NOW, alive: dead, mtimeMs: NOW })).toMatch(/is gone/);
+    // The gate slot keeps its 6 hour ceiling (no ceilingSec declared).
+    const slotHolder = { pid: 42, started: iso(NOW - 7 * 3_600_000), ...GQ.beatFields({ staleMin: 5 }) };
+    expect(GQ.staleReason(slotHolder, { now: NOW, alive, mtimeMs: NOW - 10_000 })).toMatch(/6 hours/);
+  });
+
+  it('repro R3: a waiter on a live beating lock holder ends at its deadline after 3 h 1 min, never with the lock', async () => {
+    const root = rootDir();
+    const dir = holdSlot(root, { pid: 42, kind: 'full', project: 'demo', started: iso(NOW), ...GQ.beatFields({ staleMin: 5 }, { liveKept: true }) });
+    const file = path.join(dir, 'holder.json');
+    let now = NOW;
+    touch(file, now);
+    const r = await GQ.acquireWait({
+      root,
+      slots: 1,
+      who,
+      pid: 7,
+      alive,
+      now: () => now,
+      pollMs: 60_000,
+      deadline: NOW + 3 * 3_600_000 + 60_000,
+      sleep: async (ms: number) => {
+        now += ms;
+        touch(file, now); // the holder beats
+      },
+    });
+    expect(r.slot).toBe(null);
+    expect(r.gaveUp).toBe(true);
+    expect(r.holders[0]).toMatchObject({ pid: 42 });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).pid).toBe(42);
+  });
+});
+
+describe('LH-15: a holder that loses its slot learns it at its next beat', () => {
+  it('checks at each beat that holder.json is still its own; on loss it says why once and stops beating', () => {
+    const root = rootDir();
+    const r = GQ.tryAcquire({ root, slots: 1, who, pid: 7, now: NOW, alive });
+    const lost: string[] = [];
+    const b = GQ.startBeat(r.slot, { timer: false, onLost: (why: string) => lost.push(why) });
+    b.tick();
+    expect(lost).toEqual([]);
+    expect(b.stopped()).toBe(false);
+    // The laptop slept 10 min: a waiter judged the slot silent and took it; a new holder now has it.
+    fs.rmSync(r.slot.dir, { recursive: true });
+    holdSlot(root, { pid: 8, started: iso(NOW + 600_000) });
+    b.tick();
+    expect(lost).toHaveLength(1);
+    expect(lost[0]).toMatch(/pid 8/);
+    expect(b.stopped()).toBe(true);
+    b.tick();
+    expect(lost).toHaveLength(1);
+    // A slot that is simply gone is a loss too.
+    const r2 = GQ.tryAcquire({ root: rootDir(), slots: 1, who, pid: 7, now: NOW, alive });
+    const lost2: string[] = [];
+    const b2 = GQ.startBeat(r2.slot, { timer: false, onLost: (why: string) => lost2.push(why) });
+    fs.rmSync(r2.slot.dir, { recursive: true });
+    b2.tick();
+    expect(lost2).toHaveLength(1);
+  });
+
+  it('a waiter whose clock jumped 10 min does not take over a holder that beats again within one beat interval', async () => {
+    const root = rootDir();
+    const dir = holdSlot(root, { pid: 42, kind: 'full', project: 'demo', started: iso(NOW - 900_000), ...GQ.beatFields({ staleMin: 5 }) });
+    const file = path.join(dir, 'holder.json');
+    touch(file, NOW - 600_000); // silent for 10 min as the waiter sees it right after resume
+    let now = NOW;
+    let polls = 0;
+    const r = await GQ.acquireWait({
+      root,
+      slots: 1,
+      who,
+      pid: 7,
+      alive,
+      now: () => now,
+      deadline: NOW + 60_000,
+      sleep: async (ms: number) => {
+        now += ms;
+        if (++polls === 2) touch(file, now); // the holder wakes too and beats on its own timer
+        else if (polls > 2) touch(file, now);
+      },
+    });
+    expect(r.slot).toBe(null);
+    expect(r.gaveUp).toBe(true);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).pid).toBe(42);
+  });
+
+  it('a holder that stays silent is taken over once two looks are a beat interval apart', async () => {
+    const root = rootDir();
+    const dir = holdSlot(root, { pid: 42, started: iso(NOW - 900_000), ...GQ.beatFields({ staleMin: 5 }) });
+    touch(path.join(dir, 'holder.json'), NOW - 600_000);
+    let now = NOW;
+    const r = await GQ.acquireWait({ root, slots: 1, who, pid: 7, alive, now: () => now, deadline: NOW + 120_000, sleep: async (ms: number) => void (now += ms) });
+    expect(r.slot).toBeTruthy();
+    expect(r.waitSec).toBeGreaterThanOrEqual(30);
+    expect(r.waitSec).toBeLessThan(40);
+  });
+});
+
+describe('FAST LANE: a small targeted run never waits behind quick or full gates', () => {
+  const setup = (gateQueue: Record<string, unknown> = {}) => GQ.setupFrom({ gateQueue }, { QUEUE_GATE_QUEUE_DIR: path.join(os.tmpdir(), 'fast-lane-x') });
+
+  it('has the defaults fastSlots 1, fastMaxFiles 5, fastMaxMin 5; 0 slots turns the lane off', () => {
+    expect(setup()).toMatchObject({ fastSlots: 1, fastMaxFiles: 5, fastMaxMin: 5 });
+    expect(setup({ fastSlots: 0, fastMaxFiles: 2, fastMaxMin: 1 })).toMatchObject({ fastSlots: 0, fastMaxFiles: 2, fastMaxMin: 1 });
+    expect(setup({ fastSlots: -1, fastMaxFiles: 'x', fastMaxMin: 0 })).toMatchObject({ fastSlots: 1, fastMaxFiles: 5, fastMaxMin: 5 });
+  });
+
+  it('a vitest run naming a few test files is fast; a suite, a filter, many files, a chain or watch mode is not', () => {
+    const s = setup();
+    const fast = (words: string[], env = {}) => GQ.heavyLane(words, s, env).fast;
+    expect(fast(['npx', 'vitest', 'run', 'a.test.ts', 'lib/__tests__/b.test.ts'])).toBe(true);
+    expect(fast(['npx vitest run a.test.ts --reporter=dot'])).toBe(true);
+    expect(fast(['node', 'node_modules/vitest/vitest.mjs', 'run', 'x.spec.mjs'])).toBe(true);
+    expect(fast(['npm', 'test'])).toBe(false);
+    expect(fast(['npx', 'vitest', 'run'])).toBe(false);
+    expect(fast(['npx', 'vitest', 'run', 'lib'])).toBe(false);
+    expect(fast(['npx', 'vitest', 'a.test.ts'])).toBe(false);
+    expect(fast(['npx', 'vitest', 'run', '--watch', 'a.test.ts'])).toBe(false);
+    expect(fast(['npx', 'vitest', 'run', ...['1', '2', '3', '4', '5', '6'].map((n) => `t${n}.test.ts`)])).toBe(false);
+    expect(fast(['npx vitest run a.test.ts && npm test'])).toBe(false);
+    expect(fast(['npx', 'vitest', 'run', 'a.test.ts'], { QUEUE_FAST_LANE: 'off' })).toBe(false);
+    expect(GQ.heavyLane(['npx', 'vitest', 'run', 'a.test.ts'], setup({ fastSlots: 0 }), {}).fast).toBe(false);
+  });
+
+  it('red first: a short heavy run starts at once while every gate slot is held; a suite still waits', async () => {
+    const root = rootDir();
+    const s = { ...setup(), root };
+    const dir = holdSlot(root, { pid: 42, kind: 'quick', project: 'other', started: new Date().toISOString(), ...GQ.beatFields(s) });
+    touch(path.join(dir, 'holder.json'), Date.now());
+    const short = GQ.heavyLane(['npx', 'vitest', 'run', 'a.test.ts'], s, {});
+    expect(short).toMatchObject({ fast: true, slots: 1, maxMs: 5 * 60_000 });
+    expect(short.root).not.toBe(root);
+    const order = { cls: 'track', agingMs: 600_000 };
+    const got = await GQ.acquireWait({ root: short.root, slots: short.slots, who, order, pid: 7, alive, deadline: Date.now() + 50, sleep: async () => {} });
+    expect(got.slot).toBeTruthy();
+    GQ.release(got.slot);
+    const suite = GQ.heavyLane(['npm', 'test'], s, {});
+    expect(suite).toMatchObject({ fast: false, root, slots: 1, maxMs: null });
+    const waited = await GQ.acquireWait({ root: suite.root, slots: suite.slots, who, order, pid: 7, alive, deadline: Date.now() + 50, sleep: async () => {} });
+    expect(waited.slot).toBe(null);
+    expect(waited.gaveUp).toBe(true);
+  });
+
+  it('a fast run that runs past fastMaxMin is ended with a clear message; a normal one has no cap', async () => {
+    const said: string[] = [];
+    let ended = 0;
+    const cap = GQ.startLaneCap({ fast: true, maxMs: 20, maxMin: 5 }, { onOver: () => ended++, say: (l: string) => said.push(l) });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(ended).toBe(1);
+    expect(cap.overran()).toBe(true);
+    expect(said[0]).toMatch(/FAST LANE: .*longer than gateQueue\.fastMaxMin \(5 min\).*ended.*QUEUE_FAST_LANE=off/);
+    const none = GQ.startLaneCap({ fast: false, maxMs: null }, { onOver: () => ended++, say: (l: string) => said.push(l) });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(none.overran()).toBe(false);
+    expect(ended).toBe(1);
+    cap.stop();
+    none.stop();
+  });
+});
