@@ -472,7 +472,7 @@ function git(cwd, args) {
  * ordinary command costs nothing more. A false hit only means the line is read.
  */
 // --post: a GitHub write (issues report, pr, release-notes; lib/approvalAsk.js rule outbound-github).
-const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--(?:set-)?by\b|\baccept\b|\bapprove\b|\/api\/|x-queue-key|--post\b/i;
+const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--(?:set-)?by\b|\baccept\b|\bapprove\b|\/api\/|x-queue-key|--post\b|--apply-recommended\b/i;
 // gh1 item 3: the GitHub CLI as a word (`gh`, `gh.exe`, a path to it), so the main session's gh writes reach the
 // gh-write ask (lib/pushGuard.js ghWriteFinding). A false hit only means the line is read.
 const GH_SHAPED = /(^|[\s;&|("'`\\/{])gh(\.exe)?(?=$|[\s;&|)"'`}])/i;
@@ -590,9 +590,32 @@ process.stdin.on('end', () => {
       }
       process.exit(0);
     };
+    // Away mode's own record (AUTO-2 r3, lib/awayMode.js shellWritesFile): away.json and queued-asks.json bind the owner's
+    // answers to the exact lines, so no session (main or agent) writes them from the shell; `ravenseat away` does.
+    const awayFile = require('./lib/awayMode.js').shellWritesFile(command);
+    if (awayFile) answerWith('deny', `push-guard: ${require('./lib/awayMode.js').guardedReason(awayFile)}`, 'away-file');
     if (k.configError) {
       const answer = require('./lib/configGuard.js').answerForHook(command, k.configError, guarded);
-      if (answer) answerWith(answer.decision, `push-guard: ${answer.reason}`, 'config-error');
+      // REV-L1: the main session's config-error ask goes through away mode like every other ask.
+      const awayCfg =
+        answer?.decision === 'ask' && !guarded && !agentGuard.subagent
+          ? require('./lib/awayMode.js').hookAway({
+              cfg: k,
+              folder: (() => {
+                try {
+                  return dataFolder();
+                } catch {
+                  return null; // no folder: the ask stays
+                }
+              })(),
+              finding: { ...answer, rule: 'config-error' },
+              command,
+              tool: typeof p.tool?.name === 'string' ? p.tool.name : 'Bash',
+              cwd: typeof p.cwd === 'string' && p.cwd ? p.cwd : process.cwd(),
+            })
+          : null;
+      const shown = answer ? require('./lib/approvalAsk.js').forMode({ ...answer, rule: 'config-error' }, p.permissionMode, { away: awayCfg }) : null;
+      if (shown) answerWith(shown.decision, `push-guard: ${shown.reason}`, 'config-error');
       if (!guarded) process.exit(0);
     }
     // A guarded agent printing secrets (lib/secretReads.js, guards.secretReads): "log" (default) records one row and
@@ -728,6 +751,8 @@ process.stdin.on('end', () => {
             tool: typeof p.tool?.name === 'string' ? p.tool.name : 'Bash',
             cwd,
             description: typeof p.tool.input?.description === 'string' ? p.tool.input.description : undefined,
+            // REV-H1: each named track branch's tip, so apply refuses the line when one moved since.
+            tipOf: (id) => git(cwd, ['rev-parse', '-q', '--verify', `refs/heads/${k.branchPrefix}${id}`]),
           })
         : null;
     const final = require('./lib/approvalAsk.js').forMode(answer, p.permissionMode, { away });

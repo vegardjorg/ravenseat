@@ -238,7 +238,8 @@ export function bulkPlan(j, ids, except = []) {
     const args = o && !(o.needsText && !o.optionalText) ? DEC.cliArgs(o.action) : null;
     if (!o) refused.push({ id, why: `no recommendation, needs your call (${CLI} resolve ${id} --answer "…" --by owner)` });
     // AUTO-2: a line queued in away mode runs as you once answered, so it is never answered in bulk (lib/awayMode.js).
-    else if (/^ask-\d+$/.test(id))
+    // r3 (SEC-M2): also any question that offers "Run it", whatever its id.
+    else if (/^ask-\d+$/.test(id) || x.options.some((op) => String(op.label ?? '').trim().startsWith('Run it')))
       refused.push({ id, why: `a line queued while you were away; answer it on its own (${CLI} resolve ${id} --choice 1 --by owner), then ${CLI} away apply --by owner` });
     else if (!args || !args.includes('owner'))
       refused.push({ id, why: `its recommendation "${o.label}" is not an owner answer to apply in bulk; answer it on its own` });

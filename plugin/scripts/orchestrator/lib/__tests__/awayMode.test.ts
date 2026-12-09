@@ -74,6 +74,38 @@ function project(config: Record<string, unknown> = {}) {
 }
 
 const LINE = 'ravenseat merge X --allow-guard';
+const AT = '2026-12-09T10:00:00.000Z';
+const LATER = '2026-12-09T10:01:00.000Z';
+type P = ReturnType<typeof project>;
+
+// A record made the way the hook makes it (lib/awayMode.js bindOf, questionText), its question, and the owner's
+// "Run it" a minute later.
+function approved(p: P, command: string, extra: Record<string, unknown> = {}, answer: Record<string, unknown> = {}) {
+  const AW = require('../awayMode.js');
+  const rec: Record<string, unknown> = { command, tool: 'Bash', rule: 'override-flag', tasks: [], cwd: p.folder, at: AT, status: 'queued', question: true, ...extra };
+  if (typeof AW.bindOf === 'function') rec.bind = AW.bindOf(rec);
+  fs.writeFileSync(path.join(p.folder, 'queued-asks.json'), JSON.stringify({ 'ask-1': rec }));
+  fs.writeFileSync(
+    path.join(p.folder, 'queue.json'),
+    JSON.stringify({
+      tasks: [],
+      question: { 'ask-1': { type: 'question', text: AW.questionText(rec), choices: ['Run it', 'Leave it'] } },
+      resolved: ['ask-1'],
+      resolutions: { 'ask-1': { answer: 'Run it', by: 'owner', time: LATER, ...answer } },
+    }),
+  );
+  return rec;
+}
+
+/** Waits (at most ms) until fn gives a truthy value: the owner question is registered by a detached child. */
+async function until<T>(fn: () => T, ms = 30_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = fn();
+    if (v || Date.now() > end) return v;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
 
 describe('red first: an override line in away mode is a deny plus one owner question; at home it still asks', () => {
   it('at home: ask, nothing queued', () => {
@@ -84,18 +116,24 @@ describe('red first: an override line in away mode is a deny plus one owner ques
     expect(p.queue().question ?? {}).toEqual({});
   });
 
-  it('away: deny that names ask-1, one queued ask with the exact line, one owner question', () => {
+  it('away: deny that names ask-1, one queued ask with the exact line, one owner question', async () => {
     const p = project();
     p.awayOn();
     const h = p.push(LINE);
     expect(h.permissionDecision).toBe('deny');
     expect(h.permissionDecisionReason).toContain('Queued for the owner as ask-1');
     expect(h.permissionDecisionReason).toContain('never retry this line another way');
+    // The question is registered by a detached child (SEC-M4): the hook does not wait for the queue CLI.
+    await until(() => p.asks()['ask-1']?.question === true);
     const asks = p.asks();
     expect(Object.keys(asks)).toEqual(['ask-1']);
     expect(asks['ask-1']).toMatchObject({ command: LINE, tool: 'Bash', rule: 'override-flag', tasks: ['X'], status: 'queued', question: true });
+    expect(asks['ask-1'].bind).toMatch(/^[0-9a-f]{16}$/);
+    expect(asks['ask-1'].reason).toContain('--allow-guard');
     const q = p.queue().question ?? {};
     expect(Object.keys(q)).toEqual(['ask-1']);
+    // Exactly the text apply compares (lib/awayMode.js questionText), with the line, the folder and the check.
+    expect(q['ask-1'].text).toBe(require('../awayMode.js').questionText(asks['ask-1']));
     expect(q['ask-1'].text).toContain(LINE);
     expect(q['ask-1']).toMatchObject({ category: 'security', recommendation: 'Run it', choices: ['Run it', 'Leave it'] });
     expect(q['ask-1'].context).toContain('Merge X past the stop');
@@ -153,8 +191,11 @@ describe('lib/awayMode.js', () => {
     temporary.push(folder);
     expect(AW.summary({}, folder).text).toBe('approvals.mode ask, at home, 0 queued ask(s) open');
     AW.writeState(folder, { on: true, by: 'owner' });
-    AW.writeAsks(folder, { 'ask-1': { status: 'queued' }, 'ask-2': { status: 'applied' } });
+    AW.writeAsks(folder, { 'ask-1': { status: 'queued', question: true }, 'ask-2': { status: 'applied' } });
     expect(AW.summary({}, folder)).toMatchObject({ on: true, open: 1, text: 'approvals.mode ask, away (ravenseat away on), 1 queued ask(s) open' });
+    // A line whose owner question was not registered (the detached child failed) is named.
+    AW.writeAsks(folder, { ...AW.readAsks(folder), 'ask-3': { status: 'queued', question: false } });
+    expect(AW.summary({}, folder).text).toBe('approvals.mode ask, away (ravenseat away on), 2 queued ask(s) open, 1 without an owner question yet');
     AW.writeState(folder, { on: false });
     expect(AW.summary({ approvals: { mode: 'queue' } }, folder).text).toContain('away (approvals.mode queue)');
   });
@@ -178,29 +219,31 @@ describe('lib/awayMode.js', () => {
     const register = (q: unknown) => (seen.push(q), false);
     const a = AW.queueAsk({ folder, command: 'git push origin main', tool: 'Bash', rule: 'push-questions', cwd: folder, register });
     expect(a).toEqual({ id: 'ask-1', reused: false, registered: false });
+    // The same line again reuses ask-1, and tries the failed registration once more.
     expect(AW.queueAsk({ folder, command: 'git push origin main', rule: 'push-questions', cwd: folder, register })).toMatchObject({ id: 'ask-1', reused: true });
-    expect(AW.queueAsk({ folder, command: 'ravenseat approve Y --by owner', rule: 'override-by-owner', cwd: folder, register }).id).toBe('ask-2');
-    expect(seen).toHaveLength(2);
+    // The same line from another folder is another approval: a new id.
+    expect(AW.queueAsk({ folder, command: 'git push origin main', rule: 'push-questions', cwd: os.tmpdir(), register }).id).toBe('ask-2');
+    expect(AW.queueAsk({ folder, command: 'ravenseat approve Y --by owner', rule: 'override-by-owner', cwd: folder, register }).id).toBe('ask-3');
+    expect(seen).toHaveLength(4);
     expect((seen[0] as Record<string, { category: string }>)['ask-1'].category).toBe('technical');
   });
 
-  it('applyPlan: only a "Run it" by the owner whose question still holds the line runs', () => {
-    const asks = {
-      'ask-1': { command: 'L1', status: 'queued' },
-      'ask-2': { command: 'L2', status: 'queued' },
-      'ask-3': { command: 'L3', status: 'queued' },
-      'ask-4': { command: 'L4', status: 'queued' },
-      'ask-5': { command: 'L5', status: 'queued' },
-      'ask-6': { command: 'L6', status: 'applied' },
+  it('applyPlan: only a "Run it" by the owner on the exact registered question runs', () => {
+    const rec = (command: string, status = 'queued') => {
+      const r: Record<string, unknown> = { command, tool: 'Bash', rule: 'override-flag', cwd: '/w', at: AT, status };
+      r.bind = AW.bindOf(r);
+      return r;
     };
+    const asks = { 'ask-1': rec('L1'), 'ask-2': rec('L2'), 'ask-3': rec('L3'), 'ask-4': rec('L4'), 'ask-5': rec('L5'), 'ask-6': rec('L6', 'applied') };
+    const text = (id: string) => ({ text: AW.questionText(asks[id as keyof typeof asks]) });
     const queue = {
-      question: { 'ask-1': { text: 'Run? L1' }, 'ask-2': { text: 'Run? L2' }, 'ask-3': { text: 'Run? changed' }, 'ask-4': { text: 'Run? L4' } },
+      question: { 'ask-1': text('ask-1'), 'ask-2': text('ask-2'), 'ask-3': { text: `${text('ask-3').text} and more` }, 'ask-4': text('ask-4') },
       resolved: ['ask-1', 'ask-2', 'ask-3', 'ask-4'],
       resolutions: {
-        'ask-1': { answer: 'Run it', by: 'owner' },
-        'ask-2': { answer: 'Run it', by: 'orchestrator' },
-        'ask-3': { answer: 'Run it', by: 'theBoard' },
-        'ask-4': { answer: 'Leave it', by: 'owner' },
+        'ask-1': { answer: 'Run it', by: 'owner', time: LATER },
+        'ask-2': { answer: 'Run it', by: 'orchestrator', time: LATER },
+        'ask-3': { answer: 'Run it', by: 'theBoard', time: LATER },
+        'ask-4': { answer: 'Leave it', by: 'owner', time: LATER },
       },
     };
     const plan = AW.applyPlan(asks, queue);
@@ -215,26 +258,31 @@ describe('lib/awayMode.js', () => {
     const p = project();
     const target = path.join(p.folder, 'applied.txt');
     const line = `node -e "require('fs').appendFileSync('applied.txt','1')"`;
-    fs.writeFileSync(path.join(p.folder, 'queued-asks.json'), JSON.stringify({ 'ask-1': { command: line, tool: 'Bash', rule: 'override-flag', cwd: p.folder, status: 'queued' } }));
-    fs.writeFileSync(
-      path.join(p.folder, 'queue.json'),
-      JSON.stringify({
-        tasks: [],
-        question: { 'ask-1': { type: 'question', text: `Run this? ${line}`, choices: ['Run it', 'Leave it'] } },
-        resolved: ['ask-1'],
-        resolutions: { 'ask-1': { answer: 'Run it', by: 'owner' } },
-      }),
-    );
-    // cli/away.mjs through a runner (the queue.mjs dispatch line is the orchestrator's wiring).
-    const runner = path.join(p.folder, 'run-away.mjs');
-    fs.writeFileSync(runner, `import(${JSON.stringify(pathToFileURL(path.join(ORCH, 'cli', 'away.mjs')).href)}).then((m) => m.cmdAway());\n`);
-    const run = () => spawnSync(process.execPath, [runner, 'away', 'apply', '--by', 'owner'], { encoding: 'utf8', env: p.env, cwd: p.folder, timeout: 60_000 });
-    const r = run();
+    approved(p, line);
+    const r = p.away('apply', '--by', 'owner');
     expect(r.stdout).toContain('ask-1: applied');
     expect(fs.readFileSync(target, 'utf8')).toBe('1');
     expect(p.asks()['ask-1']).toMatchObject({ status: 'applied', done_by: 'owner' });
-    run();
+    p.away('apply', '--by', 'owner');
     expect(fs.readFileSync(target, 'utf8')).toBe('1'); // once
+  });
+
+  it('a queued override line runs when the guard asks the same question the owner answered', () => {
+    const p = project();
+    // A queue call by a path that does not exist (it fails at once), then a marker. The guard's ask at home is the
+    // reason the hook stores with the record (hookAway, finding.reason).
+    const line = `node no-such-dir/queue.mjs merge X --allow-guard; node -e "require('fs').writeFileSync('ran.txt','1')"`;
+    const home = p.push(line);
+    expect(home.permissionDecision).toBe('ask');
+    const reason = String(home.permissionDecisionReason).replace(/^push-guard: /, '').split('\n')[0];
+    approved(p, line, { reason });
+    const r = p.away('apply', '--by', 'owner');
+    expect(r.stdout).toContain('ask-1: applied');
+    expect(fs.existsSync(path.join(p.folder, 'ran.txt'))).toBe(true);
+    // Without the stored reason the same ask is not the one answered: refused.
+    const q = project();
+    approved(q, line);
+    expect(q.away('apply', '--by', 'owner').stdout).toContain('ask-1: not run: the guard asks something else now');
   });
 });
 
@@ -255,25 +303,6 @@ describe('lib/approvalAsk.js forMode with away', () => {
 // Review round 1 (SEC-H1/H2, REV-H1, SEC-M1..M3): each test below shows the hole on the round-1 code and its refusal now.
 describe('red first r3: the answer binds the exact line, ids are never reused, apply re-assesses the line', () => {
   const AW = require('../awayMode.js');
-  const AT = '2026-12-09T10:00:00.000Z';
-  const LATER = '2026-12-09T10:01:00.000Z';
-  type P = ReturnType<typeof project>;
-  // A record made the way the hook makes it, with its question, and the owner's "Run it" a minute later.
-  function approved(p: P, command: string, extra: Record<string, unknown> = {}, answer: Record<string, unknown> = {}) {
-    const rec: Record<string, unknown> = { command, tool: 'Bash', rule: 'override-flag', tasks: [], cwd: p.folder, at: AT, status: 'queued', question: true, ...extra };
-    if (typeof AW.bindOf === 'function') rec.bind = AW.bindOf(rec);
-    fs.writeFileSync(path.join(p.folder, 'queued-asks.json'), JSON.stringify({ 'ask-1': rec }));
-    fs.writeFileSync(
-      path.join(p.folder, 'queue.json'),
-      JSON.stringify({
-        tasks: [],
-        question: { 'ask-1': { type: 'question', text: AW.questionText(rec), choices: ['Run it', 'Leave it'] } },
-        resolved: ['ask-1'],
-        resolutions: { 'ask-1': { answer: 'Run it', by: 'owner', time: LATER, ...answer } },
-      }),
-    );
-    return rec;
-  }
   const writeHook = (p: P, file: string, agent: Record<string, string> = {}) => {
     const r = spawnSync(process.execPath, [path.join(ORCH, 'hook-write-guard.mjs')], {
       input: JSON.stringify({ session_id: 's1', tool_name: 'Write', tool_input: { file_path: file, content: '{}' }, cwd: p.folder, ...agent }),

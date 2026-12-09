@@ -88,7 +88,10 @@ Lines queued while the owner was away (`ask-<n>`, away mode): each one holds the
 it word for word and answer it on its own (`ravenseat resolve ask-<n> --choice <1|2> --by owner`; never in bulk, and
 `--apply-recommended` refuses them). When at least one was answered "Run it", run `ravenseat away apply --by owner`
 ONCE after the last answer: it runs every approved line, outside Claude Code, and asks you one time for the whole
-round. Give its one line per ask in the summary.
+round. Before each line it checks that the line, its folder and its question are exactly what was answered, that no
+track branch the line names moved, and that the guard still gives the same answer; a line that fails a check is not
+run ("not run: ..."): give that reason, and the orchestrator runs the line again to queue it with what is true now.
+Give its one line per ask in the summary. (`decide --apply-recommended` answers for the owner, so it asks too.)
 
 Do not start tracks, merge, or run other queue commands after the summary (except that one `away apply`); that is the
 orchestrator's job.

@@ -11,6 +11,7 @@
 //   - passes `--by owner` or `--by theBoard` (resolve, approve, qa, resume --answer, edit of
 //     locked fields, cancel, unlock ...), or `--set-by owner` (the plan register)          rule override-by-owner
 //   - runs `surface accept`, `owner-log accept` or `helpers approve`, whose --by is free text  rule override-owner-command
+//     (also `decide --apply-recommended`, which records owner answers in bulk; AUTO-2 r3, SEC-M3)
 //   - calls the board's API (an X-Queue-Key header, or the board's port on a loopback
 //     address with /api/)                                                                 rule override-board-api
 //   - starts the board with --key-file, which writes the key to a file it can read
@@ -177,6 +178,9 @@ function overrideOf(call) {
   }
   const sub = args.find((x) => !x.startsWith('-'));
   if (Object.hasOwn(OWNER_ONLY, name) && OWNER_ONLY[name].includes(sub)) return { rule: 'override-owner-command', flags: [] };
+  // AUTO-2 r3 (SEC-M3, PL-FINDING-13): `decide --apply-recommended` records owner answers with --by owner itself.
+  if (name === 'decide' && args.some((x) => flagName(x) === '--apply-recommended'))
+    return { rule: 'override-owner-command', flags: ['--apply-recommended'] };
   // The board's key in a file the session can read (0l bolk 5): the key otherwise only reaches the browser.
   if (BOARD.has(name) && args.some((x) => flagName(x) === '--key-file')) return { rule: 'override-board-key', flags: ['--key-file'] };
   // A GitHub write (cli/ghWrite.mjs): the --post of `issues report`, `pr` and `release-notes`. The previews never ask.
@@ -229,7 +233,7 @@ function callText(call, o, tip) {
 }
 
 /** A line that names the queue CLI and an override token, for the parts the reading cannot see into. */
-const OVERRIDE_TOKEN = /--allow-|--force|--i-understand|--key-file|--post\b|--(?:set-)?by[\s=]+["']?(?:owner|theboard)\b|\b(?:surface|owner-log)\s+accept\b|\bhelpers\s+approve\b/i;
+const OVERRIDE_TOKEN = /--allow-|--force|--i-understand|--key-file|--post\b|--apply-recommended\b|--(?:set-)?by[\s=]+["']?(?:owner|theboard)\b|\b(?:surface|owner-log)\s+accept\b|\bhelpers\s+approve\b/i;
 // pg2 R3: the CLI word ends there (?![-\w]), so a file name such as `ravenseat-flow.html` or a folder `cq-wt` is no call.
 const QUEUE_SHAPED = new RegExp(`(^|[\\s"'\`(;&|\\\\/])((?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs|queue-board\\.mjs|merge-track\\.mjs)\\b(?![-\\w])`, 'i');
 /**

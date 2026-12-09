@@ -14,22 +14,38 @@
 //   - approvals.mode is "night" and now is inside limits.nightWindow (queue.json limits, default 23-06).
 // approvals.mode "ask" (the default) and no switch: today's behaviour, every ask is a dialog.
 //
-// The record (<dataFolder>/queued-asks.json, written whole through FileBackend.writeJson):
-//   { "ask-<n>": { command, tool, rule, tasks, cwd, at, status: "queued"|"applied"|"skipped"|"failed", question } }
+// The record (<dataFolder>/queued-asks.json, written whole under the store lock, lib/store/index.js withLock):
+//   { "ask-<n>": { command, tool, rule, tasks, cwd, at, bind, reason, tips, status, question } }
 // command is the exact line (the owner reads it in the question and approves exactly that); for a write it is the
-// path and "proposed write", never the content. The same open line queued again reuses its id: no second question.
-// A line that itself applies or answers queued asks (`away apply`, `resolve ask-<n>`) is denied without a new entry,
-// so the queue never asks about its own answers.
+// path and "proposed write", never the content. The same open line (same command, tool and folder) queued again reuses
+// its id: no second question. A line that itself applies or answers queued asks (`away apply`, `resolve ask-<n>`) is
+// denied without a new entry, so the queue never asks about its own answers.
 //
-// Trust: apply runs a line only when its question is resolved by the owner (`--by owner` or the board), its answer is
-// "Run it", and the question text still holds the stored line. `resolve --by owner` from the main session is itself an
-// override (lib/approvalAsk.js), so the model cannot answer for the owner; while away it is denied like the rest.
+// Trust (review round 1, SEC-H1/H2, REV-H1): the owner's "Run it" binds one record and nothing else.
+//   - bind is a hash of tool, folder and command, set at queue time and printed in the question; apply runs a record only
+//     when its bind still matches it and the question text is EXACTLY questionText(record) (a changed record or a
+//     changed question is refused);
+//   - both files are closed to Write/Edit and to shell writes for every session (guardsFile, shellWritesFile, used by the
+//     write guard and the push guard); `ravenseat away` is the only writer;
+//   - a record that left "queued" never returns to it (writeAsks keeps the final status), and apply claims each record
+//     (status running) under the lock before it runs, so no line runs twice;
+//   - ids are never reused: nextId skips every id the queue holds a question or an answer for, and an answer older than
+//     the record is refused;
+//   - apply re-assesses the line with the push guard right before it runs (reassess) and refuses it when the guard now
+//     denies it or asks something else (a moved merge tip changes the question), and refuses when a track branch the
+//     line names moved since it was queued (tips).
+// `resolve --by owner` and `away apply --by owner` from the main session are themselves overrides (lib/approvalAsk.js),
+// so the model cannot answer for the owner; while away they are denied like the rest.
+//
+// The owner question is registered by a detached child (`node awayMode.js --register <folder> <id>`), so the hook
+// answers at once and the queue CLI's own lock and time never count against the hook's 10 s (SEC-M4).
 //
 // Used by: hook-push-guard.mjs, hook-write-guard.mjs, cli/away.mjs, cli/doctorRepo.mjs, cli/decide.mjs.
 // Tested in: lib/__tests__/awayMode.test.ts.
 // =============================================================
 'use strict';
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -42,16 +58,28 @@ const RUN = 'Run it';
 const LEAVE = 'Leave it';
 /** The default night window (lib/logic/base.js DEFAULT_LIMITS.nightWindow). */
 const NIGHT_DEFAULT = '23-06';
-/** The CLI call that registers the question: the hook has 10 s in all, so this gets at most 4. */
-const REGISTER_TIMEOUT_MS = 4000;
+/** The detached child's CLI call that registers the question (outside the hook, so it may take its time). */
+const REGISTER_TIMEOUT_MS = 30_000;
+/** How long a hook waits for the store lock before it denies without an id (the hook has 10 s in all). */
+const LOCK_WAIT_MS = 2000;
 /** The --by words that are the owner's (lib/ownerLog.js OWNER_BY, any case). */
 const OWNER_BY = new Set(['owner', 'theboard']);
+/** The ids this module hands out. */
+const ID_RE = /^ask-(\d+)$/;
+/**
+ * Set by `away apply` on the push guard it runs to re-assess a line: the hook then answers as at home (an ask stays an
+ * ask) instead of queueing the line again. It can only turn a deny into an ask, never into a pass, so it opens nothing.
+ */
+const REASSESS_ENV = 'RAVENSEAT_AWAY_REASSESS';
 
 /** approvals.mode as the guards read it: one of MODES, anything else is "ask". */
 function modeOf(cfg) {
   const m = cfg?.approvals?.mode;
   return MODES.includes(m) ? m : 'ask';
 }
+
+/** Is this --by the owner's (owner or theBoard, any case)? */
+const isOwnerBy = (by) => OWNER_BY.has(String(by ?? '').trim().toLowerCase());
 
 /** The switch file ({ on: false } when it is missing or unreadable). */
 function readState(folder) {
@@ -63,11 +91,16 @@ function readState(folder) {
   }
 }
 
+/** Runs fn under the store lock (lib/store/index.js), waiting at most waitMs. Throws when the lock is held longer. */
+function withAsksLock(folder, fn, waitMs = LOCK_WAIT_MS) {
+  return require('./store/index.js').openStore({ folder, lockWaitMs: waitMs }).withLock(fn);
+}
+
 /** Writes the switch: { on, since, by }. */
 function writeState(folder, { on, by = null, now = new Date() }) {
   const FB = require('./store/fileBackend.js');
   const state = { on: Boolean(on), since: now.toISOString(), ...(by ? { by: String(by).slice(0, 40) } : {}) };
-  FB.writeJson(path.join(folder, STATE_FILE), state);
+  withAsksLock(folder, () => FB.writeJson(path.join(folder, STATE_FILE), state), 10_000);
   return state;
 }
 
@@ -92,10 +125,10 @@ function awayNow(cfg, state, { now = Date.now(), nightWindow = null } = {}) {
   return { on: false, why: null, mode };
 }
 
-/** limits.nightWindow from queue.json (only read in night mode; null when it cannot be read). */
-function nightWindowOf(folder) {
+/** queue.json as it is on disk (null when it cannot be read). */
+function readQueue(folder) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'))?.limits?.nightWindow ?? null;
+    return JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'));
   } catch {
     return null;
   }
@@ -104,7 +137,7 @@ function nightWindowOf(folder) {
 /** awayNow from the files: the config, the switch and (night mode only) the queue's night window. Never throws. */
 function awayFor(cfg, folder, now = Date.now()) {
   try {
-    const nightWindow = modeOf(cfg) === 'night' ? nightWindowOf(folder) : null;
+    const nightWindow = modeOf(cfg) === 'night' ? (readQueue(folder)?.limits?.nightWindow ?? null) : null;
     return awayNow(cfg, readState(folder), { now, nightWindow });
   } catch {
     return { on: false, why: null, mode: 'ask' };
@@ -117,6 +150,64 @@ function answersAsks(command) {
   return /\baway\s+apply\b/.test(s) || /\bresolve\b[^;&|\n]*\bask-\d+\b/.test(s);
 }
 
+// ---- The two files are the queue's: closed to the file tools and to shell writes (SEC-H1) -------------------------
+
+/** The file names (and their atomic-write temp files) only `ravenseat away` and the guards write. */
+const GUARDED_NAME = /^(?:away|queued-asks)\.json(?:\..*\.tmp)?$/i;
+
+/**
+ * The guarded file a Write, Edit or NotebookEdit targets in the data folder, or null. Paths compared the way the
+ * write guard compares them (lib/pathKey.js: the real path, case folded on win32 and darwin).
+ */
+function guardsFile(filePath, folder, { platform = process.platform } = {}) {
+  if (!filePath || !folder) return null;
+  const PK = require('./pathKey.js');
+  const dataKey = PK.key(folder, { platform });
+  for (const k of PK.keys(filePath, { platform })) {
+    const name = path.posix.basename(k);
+    if (GUARDED_NAME.test(name) && path.posix.dirname(k) === dataKey) return name;
+  }
+  return null;
+}
+
+/** The name as a word of its own (not my-away.json or away-loop.json). */
+const FILE_WORD = /(?:^|[\s/=:(,;|&<>])(away|queued-asks)\.json/;
+/** A redirection (> or >>, also &>) whose target is one of them; 2> and => are not. */
+const FILE_REDIRECT = /(?:^|[^0-9=>-])>>?\s*(?:\S*[/=:(])?(away|queued-asks)\.json/;
+/** Commands and calls that write, move, copy over or remove a file (the list of lib/gateEvidence.js stateWrite). */
+const WRITE_WORDS = [
+  'tee', 'cp', 'mv', 'rm', 'ln', 'dd', 'truncate', 'install', 'sponge', 'del', 'erase', 'copy', 'move', 'ren', 'rename',
+  'set-content', 'add-content', 'out-file', 'clear-content', 'remove-item', 'move-item', 'copy-item', 'new-item',
+  'rename-item', 'writefile(?:sync)?', 'appendfile(?:sync)?', 'writealltext', 'rmsync', 'unlink(?:sync)?', 'renamesync',
+  'copyfile(?:sync)?',
+];
+const WRITES = new RegExp(
+  `\\b(?:${WRITE_WORDS.join('|')})\\b|\\bsed\\s+(?:-[a-z]*i|--in-place)|\\bperl\\s+-[a-z]*i|\\bgit\\s+(?:checkout|restore|rm|mv)\\b`,
+);
+
+/**
+ * The guarded file a shell line writes, or null: the name in a redirection target, or the name next to a writing
+ * command or call. Text only, like lib/gateEvidence.js stateWrite: reading the files (cat, Get-Content) goes through.
+ */
+function shellWritesFile(command) {
+  const t = String(command ?? '').toLowerCase().replace(/["'`]/g, '');
+  for (const f of [t.replace(/\\/g, ''), t.replace(/\\/g, '/')]) {
+    const r = FILE_REDIRECT.exec(f);
+    if (r) return `${r[1]}.json`;
+    const w = FILE_WORD.exec(f);
+    if (w && WRITES.test(f)) return `${w[1]}.json`;
+  }
+  return null;
+}
+
+/** The deny text for a write of either file. */
+const guardedReason = (name) =>
+  `${name} is away mode's own record (the switch, or the lines queued for the owner and their answers); only ravenseat away ` +
+  'and the guards write it, so a changed record can never run a line the owner did not approve. Read it with ravenseat away ' +
+  'status; switch with ravenseat away on|off.';
+
+// ---- The record ----------------------------------------------------------------------------------------------------
+
 /** The saved asks ({} when the file is missing or unreadable). */
 function readAsks(folder) {
   try {
@@ -127,23 +218,67 @@ function readAsks(folder) {
   }
 }
 
-function writeAsks(folder, asks) {
-  require('./store/fileBackend.js').writeJson(path.join(folder, ASKS_FILE), asks);
+/**
+ * The asks to write, given what is on disk: a record is never dropped, and a record that left "queued" (running,
+ * applied, failed, skipped, refused, approved) keeps its disk version whatever the caller passes (no replay). Pure.
+ */
+function keepFinal(disk, next) {
+  const out = { ...(next ?? {}) };
+  for (const [id, d] of Object.entries(disk ?? {})) {
+    if (!out[id]) out[id] = d;
+    else if (d?.status && d.status !== 'queued' && out[id]?.status === 'queued') out[id] = d;
+  }
+  return out;
 }
 
-/** The next free id: ask-<highest + 1>. */
-function nextId(asks) {
+/** Writes the asks under the store lock, merged with the disk by keepFinal. Returns what was written. */
+function writeAsks(folder, asks) {
+  return updateAsks(folder, () => asks);
+}
+
+/** Read, change and write the asks under the store lock (fn gets the disk version and returns the new one). */
+function updateAsks(folder, fn, waitMs = LOCK_WAIT_MS) {
+  const FB = require('./store/fileBackend.js');
+  return withAsksLock(
+    folder,
+    () => {
+      const disk = readAsks(folder);
+      const next = keepFinal(disk, fn(JSON.parse(JSON.stringify(disk))));
+      FB.writeJson(path.join(folder, ASKS_FILE), next, { backup: 'prev' });
+      return next;
+    },
+    waitMs,
+  );
+}
+
+/** The ids the queue already holds a question or an answer for (never handed out again, SEC-H2). */
+function queueIds(queue) {
+  return [...Object.keys(queue?.question ?? {}), ...Object.keys(queue?.resolutions ?? {}), ...(Array.isArray(queue?.resolved) ? queue.resolved : [])];
+}
+
+/** The next free id: ask-<highest + 1> over the asks and every id the queue knows. */
+function nextId(asks, taken = []) {
   let n = 0;
-  for (const id of Object.keys(asks ?? {})) {
-    const m = /^ask-(\d+)$/.exec(id);
+  for (const id of [...Object.keys(asks ?? {}), ...taken]) {
+    const m = ID_RE.exec(String(id));
     if (m) n = Math.max(n, Number(m[1]));
   }
   return `ask-${n + 1}`;
 }
 
-/** The open entry for this exact line, or null. */
-function openFor(asks, command) {
-  for (const [id, r] of Object.entries(asks ?? {})) if (r?.status === 'queued' && r.command === command) return id;
+/** The check that binds a record: tool, folder and the exact line. */
+function bindOf(rec) {
+  return crypto
+    .createHash('sha256')
+    .update(`${String(rec?.tool ?? '')}\0${String(rec?.cwd ?? '')}\0${String(rec?.command ?? '')}`)
+    .digest('hex')
+    .slice(0, 16);
+}
+
+/** The open entry for this exact line (same command, tool and folder), or null. */
+function openFor(asks, command, tool = 'Bash', cwd = '') {
+  const bind = bindOf({ command: String(command), tool: String(tool ?? 'Bash'), cwd: String(cwd ?? '') });
+  for (const [id, r] of Object.entries(asks ?? {})) if (r?.status === 'queued' && r.command === command && r.bind === bind) return id;
   return null;
 }
 
@@ -155,13 +290,14 @@ const cut = (s, n) => {
 /** The category of the question: an override or a GitHub write is a security choice, a push a technical one. */
 const categoryOf = (rule) => (/^(override|outbound)/.test(String(rule ?? '')) ? 'security' : 'technical');
 
-/** The text of the question: the exact line. apply checks that it is still there. */
+/** The text of the question: the folder, the check and the exact line. apply runs only when the text is exactly this. */
 const questionText = (rec) =>
-  `Run this ${rec.tool === 'Write' ? 'write' : 'line'} from the main session (queued while you were away, rule ${rec.rule})? ${rec.command}`;
+  `Run this ${rec.tool === 'Write' ? 'write' : 'line'} from the main session (queued while you were away, rule ${rec.rule}, ` +
+  `in ${rec.cwd || '?'}, check ${rec.bind ?? '-'})? ${rec.command}`;
 
 /**
  * The owner question for one queued line, in the card's fields (lib/logic/questions.js setQuestion, strict).
- * @param {string} id @param {{ command: string, tool: string, rule: string, tasks: string[], cwd: string, why?: string, description?: string }} rec
+ * @param {string} id @param {{ command: string, tool: string, rule: string, tasks?: string[], cwd: string, why?: string, description?: string }} rec
  */
 function questionFor(id, rec) {
   const own = rec.description ? ` The orchestrator's own words: ${cut(rec.description, 160)}.` : '';
@@ -174,15 +310,15 @@ function questionFor(id, rec) {
       context: cut(`The guard would have asked: ${rec.why ?? rec.rule}.${tasks}${own}`, 600),
       recommendation: RUN,
       choices: [RUN, LEAVE],
-      if_yes: cut(`ravenseat away apply --by owner runs it once, outside Claude Code, in ${rec.cwd}.`, 300),
+      if_yes: cut(`ravenseat away apply --by owner checks it with the guard again and runs it once, outside Claude Code, in ${rec.cwd}.`, 300),
       if_no: 'Nothing runs; the orchestrator works on without it.',
       source: 'away mode (approvals.mode, ravenseat away)',
     },
   };
 }
 
-/** Registers the question through the queue CLI (its lock, archive and snapshot), in at most 4 s. true when it worked. */
-function registerQuestion(question, { cwd = process.cwd(), env = process.env } = {}) {
+/** Registers the question through the queue CLI (its lock, archive and snapshot). true when it worked. */
+function registerQuestion(question, { cwd = process.cwd(), env = process.env, folder = null } = {}) {
   let dir = null;
   try {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-away-'));
@@ -190,7 +326,8 @@ function registerQuestion(question, { cwd = process.cwd(), env = process.env } =
     fs.writeFileSync(file, JSON.stringify(question));
     const r = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '..', 'queue.mjs'), 'question', '--file', file], {
       cwd,
-      env,
+      // The same data folder as the record, whatever the folder the line ran in.
+      env: folder ? { ...env, QUEUE_FOLDER: folder } : env,
       encoding: 'utf8',
       timeout: REGISTER_TIMEOUT_MS,
       windowsHide: true,
@@ -209,43 +346,102 @@ function registerQuestion(question, { cwd = process.cwd(), env = process.env } =
   }
 }
 
+/** Sets the record's question flag: true (registered), false (failed, retried when the line is queued again), "conflict". */
+function markQuestion(folder, id, value) {
+  updateAsks(
+    folder,
+    (asks) => {
+      if (asks[id]) asks[id] = { ...asks[id], question: value };
+      return asks;
+    },
+    10_000,
+  );
+}
+
 /**
- * Queues one line: reuses the open entry for the same line, else writes ask-<n> and registers its question.
- * Never throws: on any error it returns { id: null } and the hook still denies (with no id).
+ * Registers the question of one queued record, create-only: an id the queue already holds is never overwritten (it is
+ * ours only when its text is exactly this record's). Runs in the detached child, or inline with a test's register.
+ * @returns {boolean} registered
+ */
+function registerNow(folder, id, { register = registerQuestion, cwd = process.cwd() } = {}) {
+  const rec = readAsks(folder)[id];
+  if (!rec || rec.status !== 'queued' || rec.question === true) return rec?.question === true;
+  const q = readQueue(folder);
+  const have = q?.question?.[id];
+  let value;
+  if (have && have.text === questionText(rec).trim()) value = true;
+  else if (have || q?.resolutions?.[id] || (q?.resolved ?? []).includes(id)) value = 'conflict';
+  else value = register(questionFor(id, rec), { cwd, folder }) === true;
+  markQuestion(folder, id, value);
+  return value === true;
+}
+
+/** Starts the detached child that registers the question; the hook does not wait for it. */
+function spawnRegister(folder, id, { cwd = process.cwd(), env = process.env } = {}) {
+  const c = require('node:child_process').spawn(process.execPath, [__filename, '--register', folder, id], {
+    cwd,
+    env,
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  c.on('error', () => {
+    // error-ignored: the record stays question:false; the same line queued again tries once more
+  });
+  c.unref();
+  return true;
+}
+
+/**
+ * Queues one line: reuses the open entry for the same line, else writes ask-<n> and registers its question (a detached
+ * child, unless a test passes register). Never throws: on any error it returns { id: null } and the hook still denies.
+ * @param {{ folder: string, command: string, tool?: string, rule?: string, tasks?: string[], cwd?: string, why?: string,
+ *   description?: string, reason?: string, tips?: Record<string, string|null>, now?: Date, register?: Function|null }} x
+ *   reason: the guard's whole ask text, compared again by apply (reassess); tips: each named track branch's tip
  * @returns {{ id: string|null, reused: boolean, registered: boolean }}
  */
-function queueAsk({ folder, command, tool, rule, tasks = [], cwd, why, description, now = new Date(), register = registerQuestion }) {
+function queueAsk({ folder, command, tool, rule, tasks = [], cwd, why, description, reason, tips, now = new Date(), register = null }) {
   try {
-    const asks = readAsks(folder);
-    const open = openFor(asks, command);
-    if (open) return { id: open, reused: true, registered: asks[open].question === true };
-    const id = nextId(asks);
-    const rec = { command: String(command), tool: String(tool ?? 'Bash'), rule: String(rule ?? 'other'), tasks, cwd: String(cwd ?? ''), at: now.toISOString(), status: 'queued' };
-    asks[id] = { ...rec, question: false };
-    writeAsks(folder, asks);
-    const registered = register(questionFor(id, { ...rec, why, description }), { cwd: rec.cwd || undefined }) === true;
-    if (registered) {
-      const again = readAsks(folder);
-      if (again[id]) {
-        again[id].question = true;
-        writeAsks(folder, again);
+    let out = null;
+    updateAsks(folder, (asks) => {
+      const open = openFor(asks, command, tool ?? 'Bash', cwd ?? '');
+      if (open) {
+        out = { id: open, reused: true, registered: asks[open].question === true };
+        return asks;
       }
-    }
-    return { id, reused: false, registered };
+      const id = nextId(asks, queueIds(readQueue(folder)));
+      const rec = { command: String(command), tool: String(tool ?? 'Bash'), rule: String(rule ?? 'other'), tasks, cwd: String(cwd ?? ''), at: now.toISOString() };
+      if (why) rec.why = cut(why, 400);
+      if (description) rec.description = cut(description, 160);
+      if (reason) rec.reason = String(reason);
+      if (tips && Object.keys(tips).length) rec.tips = tips;
+      rec.bind = bindOf(rec);
+      asks[id] = { ...rec, status: 'queued', question: false };
+      out = { id, reused: false, registered: false };
+      return asks;
+    });
+    // A question that was never registered (the child failed) is tried again when the same line comes back.
+    if (out.registered) return out;
+    if (typeof register === 'function') return { ...out, registered: registerNow(folder, out.id, { register, cwd: process.cwd() }) };
+    spawnRegister(folder, out.id);
+    return out;
   } catch {
     return { id: null, reused: false, registered: false };
   }
 }
 
+// ---- The apply round -----------------------------------------------------------------------------------------------
+
 /**
  * What one apply round does with the queued asks. Pure.
- * @param {Record<string, object>} asks @param {object} queue (question, resolutions)
+ * @param {Record<string, object>} asks @param {object} queue (question, resolved, resolutions)
  * @param {string[]} [only] the ids asked for (empty: all)
  * @returns {{ run: string[], skip: string[], wait: string[], refuse: { id: string, why: string }[] }}
  */
 function applyPlan(asks, queue, only = []) {
   const out = { run: [], skip: [], wait: [], refuse: [] };
   for (const [id, r] of Object.entries(asks ?? {})) {
+    if (!ID_RE.test(id)) continue; // only this module's ids (SEC-M2)
     if (only.length && !only.includes(id)) continue;
     if (r?.status !== 'queued') continue;
     const res = queue?.resolutions?.[id];
@@ -258,12 +454,108 @@ function applyPlan(asks, queue, only = []) {
       out.skip.push(id);
       continue;
     }
-    if (!answer.startsWith(RUN)) out.refuse.push({ id, why: 'the answer is not "Run it" or "Leave it"' });
-    else if (!OWNER_BY.has(String(res.by ?? '').trim().toLowerCase())) out.refuse.push({ id, why: 'not answered by the owner (--by owner or the board)' });
-    else if (!String(queue?.question?.[id]?.text ?? '').includes(r.command)) out.refuse.push({ id, why: 'the question no longer holds the queued line' });
+    const why = refusal(r, res, queue?.question?.[id], answer);
+    if (why) out.refuse.push({ id, why });
     else out.run.push(id);
   }
   return out;
+}
+
+/** Why a "Run it" may not run this record, or null. */
+function refusal(r, res, question, answer) {
+  if (!answer.startsWith(RUN)) return 'the answer is not "Run it" or "Leave it"';
+  if (!isOwnerBy(res.by)) return 'not answered by the owner (--by owner or the board)';
+  if (!r.bind || r.bind !== bindOf(r)) return 'the record no longer matches the line it was queued with';
+  if (String(question?.text ?? '') !== questionText(r).trim()) return 'the question is not the one registered for this line';
+  const at = Date.parse(String(r.at ?? ''));
+  const time = Date.parse(String(res.time ?? ''));
+  if (!(Number.isFinite(at) && Number.isFinite(time) && time > at)) return 'the answer is older than the queued line (an earlier ask with the same id)';
+  return null;
+}
+
+/** Claims one queued record for this round (status running) under the lock. The record, or null when it was not queued. */
+function claim(folder, id, by, now = new Date()) {
+  let got = null;
+  updateAsks(
+    folder,
+    (asks) => {
+      if (asks[id]?.status !== 'queued') return asks;
+      asks[id] = { ...asks[id], status: 'running', done_at: now.toISOString(), done_by: String(by).trim().slice(0, 40) };
+      got = asks[id];
+      return asks;
+    },
+    10_000,
+  );
+  return got;
+}
+
+/** Sets the final status of one record (applied, failed, skipped, refused, approved), with a short note. */
+function finish(folder, id, status, by, note = null, now = new Date()) {
+  updateAsks(
+    folder,
+    (asks) => {
+      if (!asks[id]) return asks;
+      asks[id] = { ...asks[id], status, done_at: now.toISOString(), done_by: String(by).trim().slice(0, 40), ...(note ? { note: cut(note, 300) } : {}) };
+      return asks;
+    },
+    10_000,
+  );
+}
+
+/** The first track branch the line names whose tip moved since it was queued, or null (REV-H1). */
+function movedTip(rec, { prefix = 'queue/', gitTip } = {}) {
+  const tipOf =
+    gitTip ??
+    ((task) => {
+      const r = require('node:child_process').spawnSync('git', ['rev-parse', '-q', '--verify', `refs/heads/${prefix}${task}`], {
+        cwd: rec.cwd || process.cwd(),
+        encoding: 'utf8',
+        timeout: 15_000,
+        windowsHide: true,
+      });
+      return r.status === 0 ? r.stdout.trim() || null : null;
+    });
+  for (const [task, tip] of Object.entries(rec.tips ?? {})) if ((tipOf(task) ?? null) !== (tip ?? null)) return task;
+  return null;
+}
+
+/**
+ * Re-assesses a queued line with the push guard, as the main session at home, right before it runs (REV-H1): a line
+ * the guard now denies, or asks something else about (a moved merge tip, another rule), is not run. The same ask the
+ * owner answered, or no finding at all, lets it run.
+ * @returns {{ ok: boolean, why?: string }}
+ */
+function reassess(rec, { env = process.env, hook = path.join(__dirname, '..', 'hook-push-guard.mjs'), timeoutMs = 30_000 } = {}) {
+  const cwd = rec.cwd || process.cwd();
+  const payload = {
+    session_id: 'away-apply',
+    hook_event_name: 'PreToolUse',
+    tool_name: rec.tool || 'Bash',
+    tool_input: { command: rec.command },
+    cwd,
+    permission_mode: 'default',
+  };
+  const r = require('node:child_process').spawnSync(process.execPath, [hook], {
+    input: JSON.stringify(payload),
+    encoding: 'utf8',
+    env: { ...env, [REASSESS_ENV]: '1' },
+    cwd,
+    timeout: timeoutMs,
+    windowsHide: true,
+  });
+  if (r.error || r.status !== 0) return { ok: false, why: 'the guard could not check it again' };
+  let h = {};
+  try {
+    h = (String(r.stdout ?? '').trim() ? JSON.parse(r.stdout) : {}).hookSpecificOutput ?? {};
+  } catch {
+    return { ok: false, why: "the guard's answer could not be read" };
+  }
+  const decision = h.permissionDecision;
+  const reason = String(h.permissionDecisionReason ?? '');
+  if (!decision || decision === 'allow') return { ok: true };
+  if (decision === 'ask' && rec.reason && reason.startsWith(`push-guard: ${rec.reason}`)) return { ok: true };
+  if (decision === 'ask') return { ok: false, why: `the guard asks something else now: ${cut(reason, 240)}` };
+  return { ok: false, why: `the guard now denies it: ${cut(reason, 240)}` };
 }
 
 /** The shell that runs a queued line: the PowerShell tool's lines in PowerShell, the rest in sh (Git Bash on Windows). */
@@ -276,15 +568,19 @@ function shellFor(tool, platform = process.platform) {
  * For a main-session hook that is about to answer "ask": null when the owner is at home (the ask stays), else the
  * `away` option of lib/approvalAsk.js forMode, with the line queued. Never throws (an error keeps the ask).
  * @param {{ cfg: object, folder: string, finding: { rule?: string, reason?: string }, command: string, tool?: string,
- *   cwd?: string, description?: string, now?: Date, register?: Function }} x
+ *   cwd?: string, description?: string, tipOf?: (task: string) => string|null, now?: Date, register?: Function }} x
  */
-function hookAway({ cfg, folder, finding, command, tool, cwd, description, now = new Date(), register }) {
+function hookAway({ cfg, folder, finding, command, tool, cwd, description, tipOf, now = new Date(), register }) {
   try {
+    // apply's own re-assessment (reassess): answer as at home, never queue the line again.
+    if (process.env[REASSESS_ENV] === '1') return null;
     if (!folder || !awayFor(cfg, folder, now.getTime()).on) return null;
     if (answersAsks(command)) return { id: null, answers: true };
     const tasks = require('./approvalAsk.js').taskIdsOf(command);
     const why = String(finding?.reason ?? '').replace(/^Approval:\s*/, '').split(' Say yes only')[0];
-    const q = queueAsk({ folder, command, tool, rule: finding?.rule, tasks, cwd, why, description, now, ...(register ? { register } : {}) });
+    const tips = {};
+    if (typeof tipOf === 'function') for (const t of tasks) tips[t] = tipOf(t) ?? null;
+    const q = queueAsk({ folder, command, tool, rule: finding?.rule, tasks, cwd, why, description, reason: finding?.reason, tips, now, ...(register ? { register } : {}) });
     return { id: q.id };
   } catch {
     return null;
@@ -294,9 +590,12 @@ function hookAway({ cfg, folder, finding, command, tool, cwd, description, now =
 /** One line for status and doctor: the mode, the switch and the open asks. */
 function summary(cfg, folder, now = Date.now()) {
   const a = awayFor(cfg, folder, now);
-  const open = Object.values(readAsks(folder)).filter((r) => r?.status === 'queued').length;
+  const queued = Object.values(readAsks(folder)).filter((r) => r?.status === 'queued');
+  const open = queued.length;
+  const loose = queued.filter((r) => r?.question !== true).length;
   const state = a.on ? `away (${{ switch: 'ravenseat away on', mode: 'approvals.mode queue', night: 'night window' }[a.why]})` : 'at home';
-  return { ...a, open, text: `approvals.mode ${a.mode}, ${state}, ${open} queued ask(s) open` };
+  const extra = loose ? `, ${loose} without an owner question yet` : '';
+  return { ...a, open, loose, text: `approvals.mode ${a.mode}, ${state}, ${open} queued ask(s) open${extra}` };
 }
 
 module.exports = {
@@ -305,22 +604,45 @@ module.exports = {
   ASKS_FILE,
   RUN,
   LEAVE,
+  REASSESS_ENV,
   modeOf,
+  isOwnerBy,
   readState,
   writeState,
   awayNow,
   awayFor,
   answersAsks,
+  guardsFile,
+  shellWritesFile,
+  guardedReason,
   readAsks,
+  keepFinal,
   writeAsks,
+  updateAsks,
+  queueIds,
   nextId,
+  bindOf,
   openFor,
   questionFor,
   questionText,
   registerQuestion,
+  registerNow,
   queueAsk,
   applyPlan,
+  claim,
+  finish,
+  movedTip,
+  reassess,
   hookAway,
   shellFor,
   summary,
 };
+
+// The detached child of queueAsk: `node awayMode.js --register <folder> <id>`.
+if (require.main === module && process.argv[2] === '--register') {
+  try {
+    registerNow(process.argv[3], process.argv[4]);
+  } catch {
+    // error-ignored: the record stays question:false; the same line queued again tries once more
+  }
+}
