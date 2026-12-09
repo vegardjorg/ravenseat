@@ -5,6 +5,12 @@
 // tests pin each way a test can depend on a file (import, process by script name, command word through queue.mjs,
 // helper, text read, data file, folder reader) and each rule that falls back to the whole suite.
 // =============================================================
+// The repo file names below are keys and texts of the fake repo: nothing loads or runs them (TSTL-2). The real files
+// this test uses are test-changed.mjs (imported and started) and queue.mjs (read through a relative URL, still followed).
+// test-pick: stop at queue.mjs, context.mjs, merge.mjs, view.mjs, wiring.mjs, tracks.mjs, gates.mjs (fake repo names)
+// test-pick: stop at base.js, projectRoot.js, queueLogic.js, settings.js, turnTools.js, setup.mjs, test-env.mjs (fake repo names)
+// test-pick: stop at project.ts, projectRoot.test.ts, hooks.json, index.html, package.json, package-lock.json (fake repo names)
+// test-pick: stop at vitest.config.mjs, README.md, CHANGELOG.md, guide.md, costs.md (fake repo names)
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

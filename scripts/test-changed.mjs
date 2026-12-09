@@ -18,7 +18,9 @@
 //   - name mentions: a file that names another repo file by its base name (`'merge-track.mjs'`, `hook-push-guard.mjs`,
 //     `'contextGuard.js'` in a path.join) depends on it. In source files only string literals count (a comment runs
 //     nothing), and only in a source that starts processes (spawn, exec, fork) or reads files; in test files, test
-//     helpers and shell shims the whole text counts. Three kinds of edge:
+//     helpers and shell shims the whole text counts, except (TSTL-2) another test file named only in a comment ("the
+//     same reading as x.test.ts" runs no test) and the files a `// test-pick: stop at <names> (<reason>)` marker names
+//     (command text the test only judges, fixture names; see stopAt). Three kinds of edge:
 //       exec: the file runs or loads the other one; followed transitively.
 //       read: a source that reads files but starts no process names another file; counts only when that file itself
 //         changed (its text is the input), not for what that file depends on.
