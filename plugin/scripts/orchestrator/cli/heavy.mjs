@@ -126,6 +126,7 @@ export async function cmdHeavy() {
   }
 
   const setup = GQ.setupFrom(CONFIG);
+  const lane = GQ.heavyLane(words, setup);
   let slot = null;
   let beat = null;
   let child = null;
@@ -152,10 +153,11 @@ export async function cmdHeavy() {
   }
 
   if (setup.enabled) {
+    if (lane.fast) console.error(lane.line);
     const mainTree = path.resolve(ROOT) === path.resolve(MAIN_TREE);
     const got = await GQ.acquireWait({
-      root: setup.root,
-      slots: setup.slots,
+      root: lane.root,
+      slots: lane.slots,
       who: {
         project: CONFIG.projectName ?? path.basename(CONFIG.root ?? ROOT),
         kind: 'heavy',
@@ -172,10 +174,11 @@ export async function cmdHeavy() {
     if (slot && setup.staleMin > 0) beat = GQ.startBeat(slot);
   } else console.error('GATE QUEUE: off (gateQueue.enabled false or QUEUE_GATE_QUEUE=off), so the command runs at once.');
 
+  const cap = GQ.startLaneCap(setup.enabled ? lane : null, { onOver: () => child && TR.killTree(child.pid) });
   const code = await runCommand(guardArgs, (c) => {
     child = c;
   });
   child = null;
   release();
-  process.exit(code);
+  process.exit(cap.overran() ? 124 : code);
 }

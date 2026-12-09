@@ -336,6 +336,15 @@ const ROWS = Object.freeze([
   row('gateQueue.stuckMin', 'load', 'integer', 'Gate holder stuck after (minutes)',
     'A run holding a gate slot with no output and no child CPU this long is shown as STUCK with its pid and command. ' +
     'Nothing is stopped automatically. 0 = never.'),
+  // Friction: none for a short targeted run, it no longer waits behind quick or full gates (LH-T2 fast lane); a run in
+  // the fast lane that runs past fastMaxMin is ended (exit 124) with a line saying to run it again in the normal line.
+  row('gateQueue.fastSlots', 'load', 'integer', 'Fast lane slots',
+    'Slots of their own for `ravenseat heavy` on a vitest run that names a few test files, so a short targeted run never ' +
+    'waits behind quick or full gates. 0 = no fast lane (QUEUE_FAST_LANE=off does the same for one run).'),
+  row('gateQueue.fastMaxFiles', 'load', 'integer', 'Fast lane: most test files',
+    'A targeted vitest run naming at most this many test files gets the fast lane.'),
+  row('gateQueue.fastMaxMin', 'load', 'integer', 'Fast lane: longest run (minutes)',
+    'A run in the fast lane that runs longer than this is ended (exit 124) with a line saying to run it in the normal line.'),
   // Friction: warn adds one short note to the agent's context and stops nothing; deny stops an unwrapped test command in
   // a track until it is run as `ravenseat heavy -- <command>`, which can make a track wait for a slot. Warn by default
   // (roadmap 0s V10): the agent learns the wrapper without a hard stop, and deny is never the default. Tracks only; the
