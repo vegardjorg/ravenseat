@@ -24,7 +24,8 @@ const path = require('node:path');
 
 // Rust's char::is_whitespace is the Unicode White_Space property; JS trim() differs (it keeps U+0085, drops U+FEFF).
 const OUTER_SPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
-const EDGE = /^[\p{White_Space}﻿]|[\p{White_Space}﻿]$/u;
+const BOM = String.fromCharCode(0xfeff);
+const EDGE = new RegExp(`^[\\p{White_Space}${BOM}]|[\\p{White_Space}${BOM}]$`, 'u');
 const CONTROL = /\p{Cc}/u;
 
 /** Unicode-trims a line the way Codex does before it matches a header. */
@@ -84,7 +85,7 @@ function targets(command, cwd) {
     if (!operation || operation === 'Delete File') throw new Error('Unexpected patch content');
     if (bare.startsWith('***') && bare !== '*** End of File') throw new Error('Unknown patch directive');
     if (operation === 'Add File' && !line.startsWith('+')) throw new Error('An Add File body takes only + lines');
-    if (bare !== '*** End of File' && !/^(?:[ +\-]|@@)/.test(line)) throw new Error('Unsupported patch content');
+    if (bare !== '*** End of File' && !/^(?:[ +-]|@@)/.test(line)) throw new Error('Unsupported patch content');
     hasBody = true;
   }
   if (!paths.size) throw new Error('Patch has no targets');
