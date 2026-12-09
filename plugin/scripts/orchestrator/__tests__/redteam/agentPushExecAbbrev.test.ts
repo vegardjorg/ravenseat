@@ -5,7 +5,8 @@
 // is `--receive-pack=x` and `--e=x` (push) is `--exec=x`. Each runs a program of the caller's choice. The reading
 // matched only the full names, so an abbreviated form with a push inside was let through. Every prefix of the three
 // names now counts as a part the reading cannot see into. Longer options that only share a few letters
-// (`--recurse-submodules`, `--repo`, `--update-head-ok`, `--exit-code`) stay readable.
+// (`--recurse-submodules`, `--repo`, `--update-head-ok`, `--exit-code`) stay readable. A bare `--` does not end
+// the check: git hands it to an option that takes a value (`-o --`), and the option after it still runs.
 // Only strings are assessed here (nothing runs).
 // =============================================================
 import { describe, it, expect } from 'vitest';
@@ -36,6 +37,10 @@ const ABBREVIATED = [
   'git push --exe=x origin HEAD',
   'git archive --exe=x --remote=. HEAD',
   'git rebase --exe="npm test" HEAD~1',
+  // git hands a bare -- to an option that takes a value, so the option after it is still read (fix round 1, H1).
+  'git fetch -o -- --upload-pack=x .',
+  'git fetch --server-option -- --upl=x .',
+  'git fetch -- --upl',
 ];
 
 describe('an abbreviated --upload-pack, --receive-pack or --exec is a part the reading cannot see into', () => {
@@ -54,6 +59,7 @@ describe('an abbreviated --upload-pack, --receive-pack or --exec is a part the r
       'git fetch --upload="git push origin HEAD:main" origin',
       'git pull --upl "git push origin HEAD:main" origin main',
       'git ls-remote --upl="git push origin HEAD:main" .',
+      'git fetch -o -- --upload-pack="git push origin HEAD:main" .',
     ]) {
       expect(decision(k), k).toBe('deny');
       expect(decision(k, main), k).toBe('ask');
@@ -70,7 +76,6 @@ describe('an abbreviated --upload-pack, --receive-pack or --exec is a part the r
       'git diff --exit-code',
       'git log --exclude=refs/tags --all',
       'git commit --edit -m x',
-      'git fetch -- --upl',
       'git log --oneline -3',
     ])
       expect(opaque(k), k).toBe(false);

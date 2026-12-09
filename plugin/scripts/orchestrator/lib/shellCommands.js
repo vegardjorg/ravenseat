@@ -594,9 +594,10 @@ function gitRunsCommand(t, i0, g) {
   const sub = String(g.sub).toLowerCase();
   const args = g.args;
   const has = (re) => args.some((a) => re.test(a));
-  const optionEnd = args.indexOf('--');
-  if ((optionEnd < 0 ? args : args.slice(0, optionEnd)).some(isGitProgramOption))
-    return `git ${sub} with a program option runs a command`;
+  // Every argument, also after a bare `--`: git hands `--` to an option that takes a value (`git fetch -o --
+  // --upload-pack=x .` still runs x), so `--` is no end of options here (fix round 1, H1). A wrong match only makes
+  // the reading opaque.
+  if (args.some(isGitProgramOption)) return `git ${sub} with a program option runs a command`;
   if (sub === 'rebase' && has(/^(-[A-Za-z]*x|--exec(=|$))/)) return 'git rebase -x runs a command per commit';
   if (sub === 'submodule' && args.includes('foreach')) return 'git submodule foreach runs a command per submodule';
   if (sub === 'bisect' && args.includes('run')) return 'git bisect run runs a command per step';
