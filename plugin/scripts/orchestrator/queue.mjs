@@ -1060,7 +1060,7 @@ if (command === 'init') {
 } else if (command === 'inspection') {
   (await import('./cli/inspection.mjs')).cmdInspection();
 } else if (command === 'guards' && a[1] === 'prove') {
-  (await import('./cli/checks.mjs')).cmdGuardsProve(a.slice(2));
+  (await import('./cli/checks.mjs')).cmdGuardsProve();
 } else if (command === 'guards') {
   (await import('./cli/inspection.mjs')).cmdGuards();
 } else if (command === 'kickstart') {
