@@ -1,0 +1,83 @@
+// =============================================================
+// hermeticTestEnv.test.mjs: the test run's environment is the same wherever the run starts (TSTL-3, 2026-12-09).
+//
+// Why: vitest.config.mjs kept any value the caller had set, and product code reads many RAVENSEAT_*, QUEUE_* and
+// CLAUDE_* names. Inside a gate or a track run, that run's own variables (RAVENSEAT_TRACK, QUEUE_SCRATCHPAD, QUEUE_ROOT,
+// CLAUDE_PROJECT_DIR) flowed into every child a test spawned (the 07.12 base incident). The config now removes every
+// product variable except a short allow-list before it sets its defaults, and sets the time zone unconditionally.
+//
+// How: a probe process gets planted run variables, loads vitest.config.mjs as vitest does, then spawns a child that prints
+// its environment. The child must see none of the planted values.
+// =============================================================
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, describe, expect, it } from 'vitest';
+import { cleanEnv, runNode } from '../../plugin/scripts/orchestrator/__tests__/helpers/runNode.ts';
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const CONFIG = path.join(REPO, 'vitest.config.mjs');
+const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hermetic-env-'));
+const PROBE = path.join(DIR, 'probe.mjs');
+fs.writeFileSync(
+  PROBE,
+  [
+    "import { spawnSync } from 'node:child_process';",
+    "import { pathToFileURL } from 'node:url';",
+    'await import(pathToFileURL(process.argv[2]).href);',
+    "const r = spawnSync(process.execPath, ['-e', 'process.stdout.write(JSON.stringify(process.env))'], { encoding: 'utf8', windowsHide: true });",
+    'process.stdout.write(r.stdout);',
+    '',
+  ].join('\n'),
+);
+afterAll(() => fs.rmSync(DIR, { recursive: true, force: true }));
+
+const PLANTED_ROOT = path.join(DIR, 'real-repo');
+
+/** The child's environment when the config is loaded with `planted` on top of a clean environment. */
+function childEnv(planted) {
+  const r = runNode(PROBE, [CONFIG], { env: cleanEnv(planted), timeoutMs: 60_000 });
+  expect(r.code, r.out).toBe(0);
+  const env = JSON.parse(r.stdout);
+  // Windows keeps the names case-insensitive; compare on upper case.
+  return Object.fromEntries(Object.entries(env).map(([k, v]) => [k.toUpperCase(), v]));
+}
+
+describe('vitest.config.mjs: one hermetic environment for the whole test run', () => {
+  it('a spawned child sees none of the calling run’s track, scratch, root or session variables', () => {
+    const env = childEnv({
+      RAVENSEAT_TRACK: 'fake-track',
+      RAVENSEAT_GUARD_META: 'fake-meta',
+      RAVENSEAT_GATE_PARENT: '12345',
+      QUEUE_SCRATCHPAD: path.join(DIR, 'scratch'),
+      QUEUE_TIME_LOG: path.join(DIR, 'time.log'),
+      QUEUE_GIT: 'fake-git',
+      QUEUE_ROOT: PLANTED_ROOT,
+      CLAUDE_PROJECT_DIR: PLANTED_ROOT,
+      CLAUDE_PLUGIN_ROOT: PLANTED_ROOT,
+    });
+    for (const name of ['RAVENSEAT_TRACK', 'RAVENSEAT_GUARD_META', 'RAVENSEAT_GATE_PARENT', 'QUEUE_SCRATCHPAD', 'QUEUE_TIME_LOG', 'QUEUE_GIT', 'CLAUDE_PROJECT_DIR', 'CLAUDE_PLUGIN_ROOT']) {
+      expect(env[name], name).toBeUndefined();
+    }
+    // The root is the config's own empty temporary folder, never the planted one.
+    expect(env.QUEUE_ROOT).toBeDefined();
+    expect(env.QUEUE_ROOT).not.toBe(PLANTED_ROOT);
+    expect(path.basename(env.QUEUE_ROOT)).toMatch(/^ravenseat-test-root-/);
+  });
+
+  it('the defaults win over planted values, and the time zone is fixed', () => {
+    const env = childEnv({ TZ: 'UTC', QUEUE_GATE_QUEUE: 'on', QUEUE_WAIT: 'on', QUEUE_LOAD: 'free=1' });
+    expect(env.TZ).toBe('Europe/Oslo');
+    expect(env.QUEUE_GATE_QUEUE).toBe('off');
+    expect(env.QUEUE_WAIT).toBe('off');
+    expect(env.QUEUE_LOAD).toBe('free=100');
+  });
+
+  it('the allow-list and non-product variables pass through', () => {
+    const env = childEnv({ RAVENSEAT_HIDE_WINDOWS: 'off', RAVENSEAT_TEST_RUNS: 'off', HERMETIC_UNRELATED: 'kept' });
+    expect(env.RAVENSEAT_HIDE_WINDOWS).toBe('off');
+    expect(env.RAVENSEAT_TEST_RUNS).toBe('off');
+    expect(env.HERMETIC_UNRELATED).toBe('kept');
+  });
+});

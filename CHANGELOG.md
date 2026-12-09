@@ -21,6 +21,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Hardened
 - A standing guard test fails on a new wait without a deadline, a child process without a timeout, or a lock without a wait bound or stale detection; today's known places are listed in wait-bounds.json (LH-T5).
+- The test run starts from one hermetic environment: vitest.config.mjs removes inherited RAVENSEAT_*, QUEUE_* and CLAUDE_* variables except a short allow-list and fixes the time zone, so a test child never sees a calling gate or track run's state (TSTL-3).
 
 ## 0.23.3 (2026-12-08)
 
