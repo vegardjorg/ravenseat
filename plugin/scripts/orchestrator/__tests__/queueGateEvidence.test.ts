@@ -451,6 +451,8 @@ describe('ravenseat merge respects what ravenseat receive found', () => {
     p.g(['config', 'user.email', 'owner@company.no']);
     p.report('A', `${RES}\n`);
     expect(p.run('receive', 'A').code).toBe(1);
+    // The fix round's resume detached the old worktree (WT-FREE-B); the new agent's prepare-track --continue re-attaches it.
+    p.g(['switch', '-q', 'queue/A'], p.worktree);
     fs.writeFileSync(path.join(p.worktree, 'lib', 'OK.ts'), 'export const ok = 1;\n');
     p.g(['add', '--', 'lib/OK.ts'], p.worktree);
     p.g(['commit', '-q', '-m', 'fix'], p.worktree);
@@ -468,6 +470,8 @@ describe('ravenseat merge respects what ravenseat receive found', () => {
     p.g(['config', 'user.email', 'owner@company.no']);
     p.report('A', `${RES_NO}\n`);
     expect(p.run('receive', 'A').code).toBe(1);
+    // The fix round's resume detached the old worktree (WT-FREE-B); the new agent's prepare-track --continue re-attaches it.
+    p.g(['switch', '-q', 'queue/A'], p.worktree);
     fs.writeFileSync(path.join(p.worktree, 'lib', 'OK.ts'), 'export const ok = 1;\n');
     p.g(['add', '--', 'lib/OK.ts'], p.worktree);
     p.g(['commit', '-q', '-m', 'fix'], p.worktree);

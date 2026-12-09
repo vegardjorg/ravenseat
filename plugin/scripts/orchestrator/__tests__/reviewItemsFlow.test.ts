@@ -555,6 +555,8 @@ describe('a fix round after the review (IN-10 #45, #41)', () => {
 
     // The fix round changes lib/A.ts:1 in a commit on the track branch.
     expect(p.run(['resume', 'A', '--reason', 'fix']).code).toBe(0);
+    // The resume detached the old worktree (WT-FREE-B); the new agent's prepare-track --continue re-attaches it.
+    p.g(['switch', '-q', 'queue/A'], p.worktree);
     fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = Number(1);\n');
     p.g(['commit', '-q', '-am', 'fix: A'], p.worktree);
     const fix = p.g(['rev-parse', 'queue/A']);

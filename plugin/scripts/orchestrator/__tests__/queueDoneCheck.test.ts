@@ -188,6 +188,8 @@ describe('queue.mjs receive, resume and merge with a done command', () => {
     const r3 = run('resume', 'A', '--reason', 'fix');
     expect(r3.code).toBe(0);
     expect(r3.out).toContain("allowed by the owner's answer to A.fixcap1");
+    // The fix round's resume detached the old worktree (WT-FREE-B); the new agent's prepare-track --continue re-attaches it.
+    g(['switch', '-q', 'queue/A'], worktree);
     const round = (find().resumed as { round: number }[]).at(-1)?.round;
     const p3 = fs.readFileSync(path.join(scratch, `prompt-A-r${round}.md`), 'utf8');
     expect(p3).toContain('Use the cache, not a retry.');

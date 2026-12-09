@@ -36,6 +36,8 @@ describe('RT-06 and RT-22: a task that never passes stops at the cap, and the in
     const wt = path.join(p.repo, '.claude', 'worktrees', 'agent-A');
     /** The agent's fix round: one more commit in its worktree, and its RESULT line in the round's folder. */
     const fixRound = (round: number) => {
+      // The new agent's prepare-track --continue checks the branch out again: resume detached the old worktree (WT-FREE-B).
+      p.g(['switch', '-q', 'queue/A'], wt);
       fs.appendFileSync(path.join(wt, 'lib', 'A.ts'), `fix round ${round}\n`);
       p.g(['commit', '-q', '-am', `fix: A round ${round}`], wt);
       const dir = path.join(scratch, `A-r${round}`);
