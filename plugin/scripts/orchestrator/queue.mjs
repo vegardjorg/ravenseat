@@ -179,6 +179,7 @@
 //                                                                  autocompact <on|off>, parallelThreshold <0-1>,
 //                                                                  silentMin <minutes, 0 = off>,
 //                                                                  noAgentMin <minutes, 0 = off>)
+//                                                                  a slot limit below the use now is refused; --below-use sets it on purpose
 //   node scripts/orchestrator/queue.mjs compact [auto|manual]        (show or set the compaction mode for
 //                                                                  the orchestrator session, limits.autocompact; prints which
 //                                                                  /autocompact line the owner pastes in)

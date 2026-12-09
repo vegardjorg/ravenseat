@@ -21,6 +21,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - **Every child a merge, receive or `machine --measure` step starts has a time cap: a migration push that hangs stops at `migrations.pushTimeoutSec` (300 s) with a resumable merge, and the measuring runs get baseGate.timeoutSec x 2 (LH-T3).**
 
 ### Hardened
+- `ravenseat limit` refuses maxConcurrent, maxDPlus, maxPerDomain or maxReview below what is in use now, with the numbers and the confirm command (--below-use) (LIM-1).
 - A standing guard test fails on a new wait without a deadline, a child process without a timeout, or a lock without a wait bound or stale detection; today's known places are listed in wait-bounds.json (LH-T5).
 - The test run starts from one hermetic environment: vitest.config.mjs removes inherited RAVENSEAT_*, QUEUE_* and CLAUDE_* variables except a short allow-list and fixes the time zone, so a test child never sees a calling gate or track run's state (TSTL-3).
 
