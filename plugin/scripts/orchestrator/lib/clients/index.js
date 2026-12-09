@@ -57,6 +57,8 @@ const ENTRIES = Object.freeze([
   entry(require('./claude/index.js'), { host: true, agentOf: ['claude'], legacySource: true }),
   // CX-0b (owner 06.12): Codex runs tracks by hand, read-only first; never an agent of the orchestrator (agentOf empty).
   entry(lazyAdapter('codex', () => require('./codex/index.js')), { host: false, agentOf: [], legacySource: false }),
+  // AG-INT-1: Antigravity adapter, like Codex never an agent of the orchestrator (agentOf empty).
+  entry(lazyAdapter('antigravity', () => require('./antigravity/index.js')), { host: false, agentOf: [], legacySource: false }),
 ]);
 
 /** The adapters, in registry order. */
