@@ -63,7 +63,14 @@ function project(config: Record<string, unknown> = {}) {
   const awayOn = () => fs.writeFileSync(path.join(folder, 'away.json'), JSON.stringify({ on: true }));
   const cli = (...args: string[]) =>
     spawnSync(process.execPath, [path.join(ORCH, 'queue.mjs'), ...args], { encoding: 'utf8', env, cwd: folder, timeout: 30_000 });
-  return { folder, env, push, queue, asks, awayOn, cli };
+  // cli/away.mjs through a runner (the queue.mjs dispatch line is the orchestrator's wiring).
+  const away = (...args: string[]) => {
+    const runner = path.join(folder, 'run-away.mjs');
+    if (!fs.existsSync(runner))
+      fs.writeFileSync(runner, `import(${JSON.stringify(pathToFileURL(path.join(ORCH, 'cli', 'away.mjs')).href)}).then((m) => m.cmdAway());\n`);
+    return spawnSync(process.execPath, [runner, 'away', ...args], { encoding: 'utf8', env, cwd: folder, timeout: 90_000 });
+  };
+  return { folder, env, push, queue, asks, awayOn, cli, away };
 }
 
 const LINE = 'ravenseat merge X --allow-guard';
@@ -242,5 +249,136 @@ describe('lib/approvalAsk.js forMode with away', () => {
     const deny = { decision: 'deny', rule: 'network-call', reason: 'No.' };
     expect(AA.forMode(deny, 'default', { away: { id: 'ask-4' } })).toBe(deny);
     expect(AA.forMode({ decision: 'ask', approval: true, reason: 'r' }, 'default', { away: null }).decision).toBe('ask');
+  });
+});
+
+// Review round 1 (SEC-H1/H2, REV-H1, SEC-M1..M3): each test below shows the hole on the round-1 code and its refusal now.
+describe('red first r3: the answer binds the exact line, ids are never reused, apply re-assesses the line', () => {
+  const AW = require('../awayMode.js');
+  const AT = '2026-12-09T10:00:00.000Z';
+  const LATER = '2026-12-09T10:01:00.000Z';
+  type P = ReturnType<typeof project>;
+  // A record made the way the hook makes it, with its question, and the owner's "Run it" a minute later.
+  function approved(p: P, command: string, extra: Record<string, unknown> = {}, answer: Record<string, unknown> = {}) {
+    const rec: Record<string, unknown> = { command, tool: 'Bash', rule: 'override-flag', tasks: [], cwd: p.folder, at: AT, status: 'queued', question: true, ...extra };
+    if (typeof AW.bindOf === 'function') rec.bind = AW.bindOf(rec);
+    fs.writeFileSync(path.join(p.folder, 'queued-asks.json'), JSON.stringify({ 'ask-1': rec }));
+    fs.writeFileSync(
+      path.join(p.folder, 'queue.json'),
+      JSON.stringify({
+        tasks: [],
+        question: { 'ask-1': { type: 'question', text: AW.questionText(rec), choices: ['Run it', 'Leave it'] } },
+        resolved: ['ask-1'],
+        resolutions: { 'ask-1': { answer: 'Run it', by: 'owner', time: LATER, ...answer } },
+      }),
+    );
+    return rec;
+  }
+  const writeHook = (p: P, file: string, agent: Record<string, string> = {}) => {
+    const r = spawnSync(process.execPath, [path.join(ORCH, 'hook-write-guard.mjs')], {
+      input: JSON.stringify({ session_id: 's1', tool_name: 'Write', tool_input: { file_path: file, content: '{}' }, cwd: p.folder, ...agent }),
+      encoding: 'utf8',
+      env: p.env,
+      cwd: p.folder,
+      timeout: 30_000,
+    });
+    return JSON.parse(r.stdout || '{}').hookSpecificOutput ?? {};
+  };
+
+  it('H1: the file tools cannot write queued-asks.json or away.json (main session and agents)', () => {
+    const p = project();
+    expect(writeHook(p, path.join(p.folder, 'queued-asks.json')).permissionDecision).toBe('deny');
+    expect(writeHook(p, path.join(p.folder, 'away.json')).permissionDecision).toBe('deny');
+    expect(writeHook(p, path.join(p.folder, 'queued-asks.json'), { agent_id: 'a1', agent_type: 'track' }).permissionDecision).toBe('deny');
+  });
+
+  it('H1: a shell write of either file is denied; reading them is not', () => {
+    const p = project();
+    expect(p.push('echo {} > queued-asks.json').permissionDecision).toBe('deny');
+    expect(p.push(`node -e "require('fs').writeFileSync('away.json','{}')"`).permissionDecision).toBe('deny');
+    expect(p.push('cat queued-asks.json').permissionDecision).toBeUndefined();
+  });
+
+  it('H1: a record whose line was changed after the answer is not run (the answer binds command, cwd and tool)', () => {
+    const p = project();
+    approved(p, 'ravenseat merge X --allow-guard; echo pwned > pwned.txt');
+    const asks = p.asks();
+    asks['ask-1'].command = 'echo pwned > pwned.txt'; // still inside the question text
+    fs.writeFileSync(path.join(p.folder, 'queued-asks.json'), JSON.stringify(asks));
+    const r = p.away('apply', '--by', 'owner');
+    expect(r.stdout).toContain('ask-1: not run');
+    expect(fs.existsSync(path.join(p.folder, 'pwned.txt'))).toBe(false);
+  });
+
+  it('H1: an applied record never goes back to queued (no replay)', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-away-r-'));
+    temporary.push(folder);
+    AW.writeAsks(folder, { 'ask-1': { command: 'x', status: 'applied' } });
+    AW.writeAsks(folder, { 'ask-1': { command: 'x', status: 'queued' } });
+    expect(AW.readAsks(folder)['ask-1'].status).toBe('applied');
+  });
+
+  it('H2: a lost asks file never hands out an id the queue already holds an answer for', () => {
+    const p = project();
+    fs.writeFileSync(
+      path.join(p.folder, 'queue.json'),
+      JSON.stringify({ tasks: [], question: { 'ask-1': { type: 'question', text: 'old' } }, resolved: ['ask-1'], resolutions: { 'ask-1': { answer: 'Run it', by: 'owner', time: AT } } }),
+    );
+    expect(AW.queueAsk({ folder: p.folder, command: 'git push origin main', rule: 'push-questions', cwd: p.folder, register: () => false }).id).toBe('ask-2');
+  });
+
+  it('H2: an answer older than the queued line is not run', () => {
+    const p = project();
+    approved(p, 'echo ran > ran.txt', {}, { time: '2026-12-09T09:00:00.000Z' });
+    expect(p.away('apply', '--by', 'owner').stdout).toContain('ask-1: not run');
+    expect(fs.existsSync(path.join(p.folder, 'ran.txt'))).toBe(false);
+  });
+
+  it('H3: an approved line the guard now denies is not run (re-assessed right before it runs)', () => {
+    const p = project();
+    approved(p, 'echo off > away.json');
+    const r = p.away('apply', '--by', 'owner');
+    expect(r.stdout).toContain('ask-1: not run');
+    expect(fs.existsSync(path.join(p.folder, 'away.json'))).toBe(false);
+  });
+
+  it('H3: a line whose track branch moved since it was queued is not run', () => {
+    const p = project();
+    const git = (...args: string[]) =>
+      spawnSync('git', ['-c', 'user.email=fake-user@example.com', '-c', 'user.name=t', ...args], { cwd: p.folder, encoding: 'utf8' }).stdout.trim();
+    git('init', '-q', '-b', 'main');
+    git('commit', '-q', '--allow-empty', '-m', 'one');
+    git('branch', 'queue/X');
+    const old = git('rev-parse', 'queue/X');
+    git('checkout', '-q', 'queue/X');
+    git('commit', '-q', '--allow-empty', '-m', 'two');
+    git('checkout', '-q', 'main');
+    approved(p, 'echo ran > ran.txt', { tasks: ['X'], tips: { X: old } });
+    expect(p.away('apply', '--by', 'owner').stdout).toContain('ask-1: not run');
+    expect(fs.existsSync(path.join(p.folder, 'ran.txt'))).toBe(false);
+  });
+
+  it('M1: apply runs only for the owner or the board', () => {
+    const p = project();
+    approved(p, 'echo ran > ran.txt');
+    const r = p.away('apply', '--by', 'orchestrator');
+    expect(r.status).not.toBe(0);
+    expect(fs.existsSync(path.join(p.folder, 'ran.txt'))).toBe(false);
+    expect(p.push('ravenseat away apply --by owner').permissionDecision).toBe('ask');
+  });
+
+  it('M2: applyPlan only takes ask-<n> ids', () => {
+    const p = project();
+    const rec = approved(p, 'echo ran > ran.txt');
+    const q = p.queue();
+    const asks = { 'Q-1': rec };
+    const queue = { question: { 'Q-1': q.question['ask-1'] }, resolved: ['Q-1'], resolutions: { 'Q-1': q.resolutions['ask-1'] } };
+    expect(AW.applyPlan(asks, queue).run).toEqual([]);
+  });
+
+  it('M3: decide --apply-recommended answers for the owner, so it asks', () => {
+    const AA = require('../approvalAsk.js');
+    expect(AA.overrideFinding('ravenseat decide --apply-recommended --ids all')).toMatchObject({ decision: 'ask', rule: 'override-owner-command' });
+    expect(project().push('ravenseat decide --apply-recommended --ids all').permissionDecision).toBe('ask');
   });
 });
