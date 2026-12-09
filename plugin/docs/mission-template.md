@@ -37,8 +37,9 @@ Before starting tracks:
 - **Ownership:** every task in the queue declares the files (`owned_files`) and DB objects (`owner_db`) it owns. `queue.mjs`
   refuses to start two tasks that own the same thing. `ravenseat add` warns about a task with no `owned_files`: list the
   expected files or folders ("folder/" allowed) before the start. Never write "ravenseat edit adds them" in a mission:
-  after the start the track can only ADD free files (`ravenseat edit <ID> --add-files a,b`, not a hotspot, not owned by
-  another active task, not a guard or config file); everything else is the owner's (`--add-files ... --by owner`, the
+  after the start the track can only ADD free files (`ravenseat edit <ID> --add-files a,b`: files, never folders; not a
+  hotspot, not owned by another active task, not a guard or config file, and in a protected code folder only NEW files);
+  everything else is the owner's (`--add-files ... --by owner`, the
   ready command `ravenseat receive` prints).
 - **Quarantine rule for unknown content:** a task that reads content we did not write ourselves (vendor PDFs, web
   pages, external files, data from outside) splits reading and writing between two agents:
@@ -143,8 +144,9 @@ names the file, so the owner can add it to the task.
 
 <OWNERSHIP>
 
-- **A file you need that your task does not own:** if it is free (no other active task owns it, not a hotspot, not a
-  guard or config file such as hooks, settings, agents, skills, CI, the queue config, package files or check configs),
+- **A file you need that your task does not own:** if it is free (a file, not a folder; no other active task owns it,
+  not a hotspot, not a guard or config file such as hooks, settings, agents, skills, CI, the queue config, package files
+  or check configs, and in a protected code folder such as the orchestrator scripts only a NEW file or its test),
   add it yourself from your worktree before you change it: `ravenseat edit <ID> --add-files a,b` (adding never removes;
   it is logged, and receive lists it as "files added during the track"). A refused file stays the owner's: put the
   command it prints in your report as an owner question, and do not build on the file.

@@ -16,7 +16,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 
 import {
-  a, autoAcceptContext, autoCleanFocus, branchFor, branchInfo, byName, checkExpect, die, edit, editLogged, focusCleanOut, FX, hasLock, L, lastEntry, LOCK, P,
+  a, autoAcceptContext, autoCleanFocus, BASE, branchFor, branchInfo, byName, checkExpect, die, edit, editLogged, focusCleanOut, FX, hasLock, L, lastEntry, LOCK, P,
   missionMovedJson, missionMovedLine, moveLongMission, PREFIX, pulseCursor, read, readCursor, readMission, readPlans, require, undoHint, val, values, CONFIG, CLI, G, git,
 } from './context.mjs';
 import { attemptRows, logTime, measurementLine, measureTask, minutes, readTimeLog, saveMeasurement, turnWarningLines } from './tracks.mjs';
@@ -521,6 +521,11 @@ function addFilesEdit(id) {
   const owner = OWNER_BY.has(by) && !inTrack;
   const H = require('./lib/hotspots.js');
   const hotspots = H.hotspotsOf(CONFIG);
+  // A file under a protected code folder is a track's only when it is NEW (not on the base branch): an existing module
+  // can carry a rule (OF-1 fix round 1, H2). No readable base branch: every file counts as existing (fail closed).
+  const baseKnown = !!BASE && git(['rev-parse', '--verify', '-q', `${BASE}^{commit}`]) != null;
+  const existsAtBase = (p) => !baseKnown || git(['cat-file', '-e', `${BASE}:${p}`]) != null;
+  const who = owner ? 'owner' : inTrack ? 'track' : by || 'orchestrator';
   let plan = null;
   editLogged('edit', (queue) => {
     const o = queue.tasks.find((x) => x.id === id);
@@ -530,17 +535,18 @@ function addFilesEdit(id) {
       protectedPaths: autoAcceptContext(queue).protectedPaths,
       isHotspot: (p) => H.isHotspot(p, hotspots),
       owner,
+      existsAtBase,
     });
     if (plan.error) die(`Not changed: ${plan.error}`);
     if (!plan.add.length) die(addFilesRefusal(id, plan, OFA));
     o.owned_files = [...(o.owned_files ?? []), ...plan.add];
     const f = H.ownershipErrors(o, hotspots);
     if (f.length) die(`Invalid change: ${f.join('; ')}`);
-    const remark = OFA.addedRemark(plan.add, { by: owner ? 'owner' : inTrack ? 'track' : by || 'orchestrator' });
+    const remark = OFA.addedRemark(plan.add, { by: who });
     o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : []), `${new Date().toISOString()} ${remark}`];
     if (owner) o.edited_at = new Date().toISOString();
   });
-  logTime(id, 'files-added', OFA.addedRemark(plan.add, { by: owner ? 'owner' : 'track' }));
+  logTime(id, 'files-added', OFA.addedRemark(plan.add, { by: who }));
   if (a.includes('--answer-json')) {
     console.log(JSON.stringify({ ok: true, id, added: plan.add, already: plan.already, refused: plan.refused, log: lastEntry?.nr ?? null }));
     return;

@@ -70,8 +70,8 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
    folder with "/". A file in `owned_files` is never also in `reads`. Leave out what everything uses (a shared
    utility nobody changes): `reads` makes the task wait while another task changes the file.
    **Never leave `owned_files` empty for a K, D or D+ task** (`add` warns): after the start a track can only add FREE
-   files (`ravenseat edit <id> --add-files a,b`: not a hotspot, not owned by another active task, not a guard or config
-   file), and the merge stops on every protected path the branch changes that the task does not own. So never write
+   files (`ravenseat edit <id> --add-files a,b`: files only, not a hotspot, not owned by another active task, not a guard
+   or config file, and in a protected code folder only new files), and the merge stops on every protected path the branch changes that the task does not own. So never write
    "find the files and list them; ravenseat edit adds them" in a mission: list the expected files or folders now
    ("folder/" allowed), and use the ready `--files` suggestion `add` prints for protected paths the mission names.
 4. **Project and feature (REQUIRED):** every task gets `project` (from `ravenseat projects`) and `feature` (a short

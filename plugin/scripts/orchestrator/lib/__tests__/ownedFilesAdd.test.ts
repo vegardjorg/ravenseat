@@ -40,9 +40,9 @@ const task = (id: string, status: string, extra: Partial<Task> = {}): Task => ({
 });
 
 describe('the rules (pure)', () => {
-  it('a track adds a free file, also an ordinary source file in the protected orchestrator folder', () => {
+  it('a track adds a free file, also a NEW source file in the protected plugin orchestrator folder', () => {
     const o = task('A-1', 'running', { owned_files: ['src/a.js'] });
-    const plan = OFA.addFilesPlan(o, ['src/b.js', 'plugin/scripts/orchestrator/lib/x.js', 'src/a.js'], { protectedPaths: PROT });
+    const plan = OFA.addFilesPlan(o, ['src/b.js', 'plugin/scripts/orchestrator/lib/x.js', 'src/a.js'], { protectedPaths: PROT, existsAtBase: () => false });
     expect(plan.error).toBeNull();
     expect(plan.add).toEqual(['src/b.js', 'plugin/scripts/orchestrator/lib/x.js']);
     expect(plan.already).toEqual(['src/a.js']);
@@ -74,6 +74,31 @@ describe('the rules (pure)', () => {
     expect(why['../x.js']).toMatch(/repo-relative/);
     expect(why['C:/x.js']).toMatch(/absolute/);
     expect(why['src/*.js']).toMatch(/glob/);
+  });
+
+  it('H1 (fix round 1): a track never adds a folder, protected or not; the owner does', () => {
+    const o = task('A-1', 'running');
+    const folders = ['src/', 'supabase/', 'apps/x/', 'plugin/scripts/orchestrator/lib/'];
+    const plan = OFA.addFilesPlan(o, folders, { protectedPaths: PROT, existsAtBase: () => false });
+    expect(plan.add).toEqual([]);
+    expect(plan.refused.map((r: { path: string; owner: boolean; reason: string }) => [r.path, r.owner, /folder/.test(r.reason)])).toEqual(
+      folders.map((f) => [f, true, true]),
+    );
+    expect(OFA.addFilesPlan(o, ['src/', 'supabase/'], { protectedPaths: PROT, owner: true }).add).toEqual(['src/', 'supabase/']);
+  });
+
+  it('H2 (fix round 1): an existing file in the plugin orchestrator folder and anything in the installed floor are the owner\'s', () => {
+    const o = task('A-1', 'running');
+    const atBase = new Set(['plugin/scripts/orchestrator/lib/queueConfig.js', 'plugin/scripts/orchestrator/lib/shellCommands.js']);
+    const existsAtBase = (p: string) => atBase.has(p);
+    const files = [...atBase, 'scripts/orchestrator/lib/queueConfig.js', 'scripts/orchestrator/lib/new.js'];
+    const plan = OFA.addFilesPlan(o, files, { protectedPaths: PROT, existsAtBase });
+    expect(plan.add).toEqual([]);
+    expect(plan.refused.map((r: { path: string; owner: boolean }) => [r.path, r.owner])).toEqual(files.map((f) => [f, true]));
+    // A new module and its test are the track's; without a base answer every file counts as existing (fail closed).
+    const fresh = ['plugin/scripts/orchestrator/lib/new.js', 'plugin/scripts/orchestrator/lib/__tests__/new.test.ts'];
+    expect(OFA.addFilesPlan(o, fresh, { protectedPaths: PROT, existsAtBase }).add).toEqual(fresh);
+    expect(OFA.addFilesPlan(o, fresh, { protectedPaths: PROT }).add).toEqual([]);
   });
 
   it('a done or cancelled task, and an empty list, are errors', () => {
@@ -110,9 +135,11 @@ describe('the rules (pure)', () => {
   });
 
   it('the push guard form: only `<id> --add-files <plain list>`', () => {
-    expect(OFA.trackAddFilesArgs(['A-1', '--add-files', 'src/a.js,lib/b/'])).toBe(true);
-    expect(OFA.trackAddFilesArgs(['--add-files', 'src/a.js', 'A-1'])).toBe(true);
+    expect(OFA.trackAddFilesArgs(['A-1', '--add-files', 'src/a.js,lib/b.js'])).toBe(true);
     for (const args of [
+      // L1 (fix round 1): the CLI reads the id first, so another order is no; H1: never a folder.
+      ['--add-files', 'src/a.js', 'A-1'],
+      ['A-1', '--add-files', 'src/a.js,lib/b/'],
       ['A-1', '--add-files', 'src/a.js', '--by', 'owner'],
       ['A-1', '--files', 'src/a.js'],
       ['A-1', '--add-files', '../x.js'],
@@ -137,11 +164,20 @@ describe('queue.mjs (a temporary queue)', () => {
     fs.mkdirSync(data);
     fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks, projects: {}, resolved: [] }, null, 2));
     const configFile = path.join(root, 'queue.config.json');
-    fs.writeFileSync(configFile, JSON.stringify({ protectedPaths: PROT }));
+    fs.writeFileSync(configFile, JSON.stringify({ protectedPaths: PROT, baseBranch: 'main' }));
     const env = cleanEnv({ QUEUE_ROOT: root, QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_GIT: root, QUEUE_TIME_LOG: path.join(root, 'times.jsonl') });
+    const gitIn = (cwd: string) => (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, stdio: 'pipe' });
+    // The base branch (main) holds an existing orchestrator module: only the owner adds it (fix round 1, H2).
+    const base = gitIn(root);
+    base('init', '-q', '-b', 'main');
+    fs.mkdirSync(path.join(root, 'plugin', 'scripts', 'orchestrator', 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'plugin', 'scripts', 'orchestrator', 'lib', 'queueConfig.js'), '// base\n');
+    base('add', 'plugin');
+    base('commit', '-q', '-m', 'base');
     const tree = path.join(root, 'tree');
     fs.mkdirSync(tree);
-    const g = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: tree, stdio: 'pipe' });
+    const g = gitIn(tree);
     g('init', '-q', '-b', 'queue/A-1');
     g('commit', '-q', '--allow-empty', '-m', 'start');
     const ravenseat = (args: string[], cwd = root) => runNode(QUEUE, args, { env, cwd, timeoutMs: 60_000 });
@@ -174,6 +210,16 @@ describe('queue.mjs (a temporary queue)', () => {
     expect(locked.code).toBe(1);
     expect(locked.out).toMatch(/track worktree/);
     expect(p.read().tasks[0].owned_files).toEqual(['src/a.js', 'src/b.js', 'plugin/scripts/orchestrator/lib/x.js']);
+  });
+
+  it('fix round 1: a track cannot add a folder or an existing orchestrator module (H1, H2)', () => {
+    const p = project([started()]);
+    const r = p.ravenseat(['edit', 'A-1', '--add-files', 'supabase/,src/,plugin/scripts/orchestrator/lib/queueConfig.js'], p.tree);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('NOT ADDED: supabase/ (a folder');
+    expect(r.out).toContain('NOT ADDED: plugin/scripts/orchestrator/lib/queueConfig.js (a guard or config file, or an existing file');
+    expect(r.out).toContain('edit A-1 --add-files supabase/,src/,plugin/scripts/orchestrator/lib/queueConfig.js --by owner');
+    expect(p.read().tasks[0].owned_files).toEqual([]);
   });
 
   it('a guard or config file is refused for the track with the ready owner command; the owner adds it', () => {

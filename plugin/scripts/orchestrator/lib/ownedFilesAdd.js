@@ -7,8 +7,9 @@
 //   1. add:     noOwnedFilesWarning, one WARNING for a task with no owned_files: what happens later and the fix, with
 //               the protected paths the title or mission names as a ready --files suggestion.
 //   2. track:   addFilesPlan, `ravenseat edit <id> --add-files a,b` (cli/taskEdit.mjs). Adding never removes. A track
-//               (or the orchestrator) adds a FREE file: repo-relative, not a hotspot, not owned by another active task,
-//               and not a guard or config file (mustConfirm). Those stay the owner's (`--by owner`). The add is a
+//               (or the orchestrator) adds a FREE file: repo-relative, never a folder, not a hotspot, not owned by
+//               another active task, and not a guard or config file or an existing file in a protected folder (only a
+//               NEW file under plugin/scripts/orchestrator/; mustConfirm). Those stay the owner's (`--by owner`). The add is a
 //               remark on the task (FILES_ADDED_PREFIX), a changelog entry (editLogged) and a time log row.
 //               Decision: a protected path added this way does NOT need the owner again at merge (it is owned, so the
 //               merge guard passes, and the review reads the "files added during the track" line). Guard and config
@@ -26,11 +27,13 @@ const G = require('./mergeGuard.js');
 const FILES_ADDED_PREFIX = 'files added during the track:';
 
 /**
- * The protected folders that hold the queue's own ordinary source code. A track may add a free file there (its tests
- * included); everything else that is protected (hooks, settings, agents, skills, CI, the queue config, manifests and
- * lockfiles, the test, lint and type configs, migrations) stays the owner's.
+ * The protected folder that holds the queue's own source code in the plugin repo. A track may add a NEW file there
+ * (one that does not exist at the base, its tests included): an existing module there can carry a rule (queueConfig.js,
+ * shellCommands.js, doneCheck.js, merge-track.mjs ...), so it stays the owner's. Everything else that is protected,
+ * the installed floor `scripts/orchestrator/` included (hooks, settings, agents, skills, CI, the queue config,
+ * manifests and lockfiles, the test, lint and type configs, migrations), stays the owner's. (OF-1 fix round 1, H2.)
  */
-const CODE_FOLDERS = Object.freeze(['scripts/orchestrator/', 'plugin/scripts/orchestrator/']);
+const CODE_FOLDERS = Object.freeze(['plugin/scripts/orchestrator/']);
 /** Inside CODE_FOLDERS: a file that is itself a guard, a hook or a permission or settings writer stays the owner's. */
 const GUARD_NAME = /(guard|hook|permission|settings|secret|sandbox)/i;
 /** A folder of hooks or agent setup anywhere in the path stays the owner's. */
@@ -95,14 +98,18 @@ function isProtected(p, protectedPaths) {
 /**
  * Must the owner add this path (never a track's own add)? A protected path that is not an ordinary source file in
  * CODE_FOLDERS: hooks, settings, agents, skills, CI, the queue config, manifests and lockfiles, check configs and
- * migrations; a guard file inside CODE_FOLDERS; and a protected folder entry (a folder hides what it covers).
+ * migrations; a FILE that exists at the base (existsAtBase); a guard file inside CODE_FOLDERS; and every folder entry,
+ * protected or not: a folder hides what it covers (a bare protected name in any folder, `.claude/` below it, a
+ * migration at any depth), and an owned folder passes the merge guard before any protected check (H1).
+ * existsAtBase: (p) => does the path exist on the base branch? Default: yes (fail closed).
  */
-function mustConfirm(p, protectedPaths) {
+function mustConfirm(p, protectedPaths, { existsAtBase = () => true } = {}) {
   const s = norm(p);
-  if (!isProtected(s, protectedPaths)) return false;
   if (s.endsWith('/')) return true;
+  if (!isProtected(s, protectedPaths)) return false;
   const low = s.toLowerCase();
   if (!CODE_FOLDERS.some((f) => low.startsWith(f))) return true;
+  if (existsAtBase(s)) return true;
   if (GUARD_FOLDER.test(low)) return true;
   if (GUARD_NAME.test(low.split('/').pop())) return true;
   return false;
@@ -117,11 +124,12 @@ function ownerAddCommand(id, files, { cli = 'ravenseat' } = {}) {
  * The plan for `edit <id> --add-files`: which files are added, which the task already owns, and which are refused.
  * @param {object} task the task (owned_files, shared_patch, status)
  * @param {string[]} files normalised entries (splitFiles)
- * @param {{ tasks?: object[], protectedPaths?: string[], isHotspot?: (p: string) => boolean, owner?: boolean }} o
- *   owner: the owner's add (--by owner outside a track): a guard or config file is added too.
+ * @param {{ tasks?: object[], protectedPaths?: string[], isHotspot?: (p: string) => boolean, owner?: boolean, existsAtBase?: (p: string) => boolean }} o
+ *   owner: the owner's add (--by owner outside a track): a guard or config file and a folder are added too.
+ *   existsAtBase: does the file exist on the base branch (mustConfirm); default yes, so a caller without it fails closed.
  * @returns {{ error: string|null, add: string[], already: string[], refused: { path: string, reason: string, owner: boolean }[] }}
  */
-function addFilesPlan(task, files, { tasks = [], protectedPaths = [], isHotspot = () => false, owner = false } = {}) {
+function addFilesPlan(task, files, { tasks = [], protectedPaths = [], isHotspot = () => false, owner = false, existsAtBase = () => true } = {}) {
   const out = { error: null, add: [], already: [], refused: [] };
   if (!task) return { ...out, error: 'unknown task' };
   if (['done', 'cancelled'].includes(task.status)) return { ...out, error: `${task.id} is ${task.status}: nothing to add files to` };
@@ -147,8 +155,11 @@ function addFilesPlan(task, files, { tasks = [], protectedPaths = [], isHotspot 
       out.refused.push({ path: p, reason: `owned by the active task ${holder.id}: only the owner changes another task's ownership`, owner: false });
       continue;
     }
-    if (!owner && mustConfirm(p, protectedPaths)) {
-      out.refused.push({ path: p, reason: 'a guard or config file (or a protected folder): the owner adds it', owner: true });
+    if (!owner && mustConfirm(p, protectedPaths, { existsAtBase })) {
+      const reason = p.endsWith('/')
+        ? 'a folder: a track adds files only, the owner adds a folder'
+        : 'a guard or config file, or an existing file in a protected folder: the owner adds it';
+      out.refused.push({ path: p, reason, owner: true });
       continue;
     }
     out.add.push(p);
@@ -225,8 +236,8 @@ function noOwnedFilesWarning(task, { protectedPaths = [], named = [], cli = 'rav
     if (s && !prot.includes(s) && isProtected(s, protectedPaths)) prot.push(s);
   }
   return (
-    `WARNING: ${task.id}: class ${task.class ?? 'K'} with no owned_files. After the start a track can only add free files (${cli} edit ${task.id} --add-files a,b); ` +
-    'guard and config files and files other tasks own stay the owner\'s, and the merge stops on every protected path the branch changes that the task does not own. ' +
+    `WARNING: ${task.id}: class ${task.class ?? 'K'} with no owned_files. After the start a track can only add free files (${cli} edit ${task.id} --add-files a,b, no folders); ` +
+    'guard and config files, existing files in protected folders and files other tasks own stay the owner\'s, and the merge stops on every protected path the branch changes that the task does not own. ' +
     `List the expected files or folders now ("folder/" allowed): ${cli} edit ${task.id} --files ${prot.length ? prot.join(',') : '<files>'}` +
     (prot.length ? ` (the protected paths the mission names; add the rest).` : '.')
   );
@@ -234,17 +245,16 @@ function noOwnedFilesWarning(task, { protectedPaths = [], named = [], cli = 'rav
 
 /**
  * Is this the track's own form of `ravenseat edit` (the push guard lets a queue track run only it): exactly the task id
- * and `--add-files <list>`, plain path characters only, no `..`, no --by. Anything else is no.
+ * first (the CLI reads it there), then `--add-files <list>`, plain path characters only, no `..`, no --by, no folder.
+ * Anything else is no.
  */
 function trackAddFilesArgs(args) {
   const list = (args ?? []).map(String);
-  if (list.length !== 3) return false;
-  const at = list.indexOf('--add-files');
-  if (at < 0 || at === list.length - 1) return false;
-  const value = list[at + 1];
-  const id = list.filter((_, i) => i !== at && i !== at + 1);
-  if (id.length !== 1 || !/^[A-Za-z0-9._-]+$/.test(id[0]) || id[0].startsWith('-')) return false;
+  if (list.length !== 3 || list[1] !== '--add-files') return false;
+  const [id, , value] = list;
+  if (!/^[A-Za-z0-9._-]+$/.test(id) || id.startsWith('-')) return false;
   if (!/^[A-Za-z0-9._/,@+-]+$/.test(value) || value.startsWith('-')) return false;
+  if (splitFiles(value).some((p) => p.endsWith('/'))) return false;
   return splitFiles(value).every((p) => !pathError(p));
 }
 
