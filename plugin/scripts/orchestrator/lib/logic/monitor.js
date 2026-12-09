@@ -287,7 +287,8 @@ function withoutAgentLines(list) {
     ...(rounds.length
       ? [
           `ROUND WITHOUT AGENT (${rounds.length}): a new round was prepared, but no agent has started it, and the task holds its slot. ` +
-            'For each: run the ravenseat resume below (it makes the same round again and prints the agent line), and start that agent in the SAME turn.',
+            'Run ravenseat fill --only-rounds --scratchpad <folder> (it prints the agent line of every prepared round and starts nothing new), ' +
+            'or for one task the ravenseat resume below (it makes the same round again and prints the agent line), and start those agents in the SAME turn.',
           ...rounds.map((x) => `  ${x.id}  round ${x.round}, prepared ${ageText(x.age_ms)} ago: ravenseat resume ${x.id} --reason ${x.reason}`),
         ]
       : []),

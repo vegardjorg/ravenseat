@@ -23,7 +23,7 @@ import {
   WIDTH, writeExternalWarning,
 } from './context.mjs';
 import {
-  attemptRows, dailyUsageFor, findGone, findTranscript, loadSlotsLine, logStart, makeTrackBlocks, markStarted, measureLoad, readTimeLog,
+  attemptRows, dailyUsageFor, findGone, findTranscript, findWithoutAgent, loadSlotsLine, logStart, makeTrackBlocks, markStarted, measureLoad, readTimeLog,
   missionMark, reserveAttempt, runningAttempt, scratchpadFor, syncAttempts, takenForMigr, trackReport, trackRoots,
 } from './tracks.mjs';
 import { askedLine, triageReason, triageState, writeTriageSteps } from './triage.mjs';
@@ -407,12 +407,60 @@ export function cmdTrackFile() {
     );
 }
 
+/**
+ * `fill --only-rounds` (FR-46): the agent line of every prepared round no agent took (findWithoutAgent, the noAgentMin
+ * grace), from the prompt file and the attempt that ravenseat resume already made. Selects, reserves and starts no task,
+ * so a waiting task stays waiting. A round whose prompt file is gone gets the resume command instead.
+ */
+function fillOnlyRounds(scratch) {
+  if (values('--ids').length) die('fill --only-rounds takes no --ids: it lists every prepared round without an agent.');
+  const queue = read();
+  const rounds = findWithoutAgent(queue).filter((x) => x.prepared);
+  if (!rounds.length) {
+    console.log('No prepared rounds without an agent.');
+    return;
+  }
+  const descriptors = [];
+  for (const x of rounds) {
+    const o = queue.tasks.find((y) => y.id === x.id);
+    const trackId = `${x.id}-r${x.round}`;
+    const prompt = [o.scratchpad ? path.resolve(o.scratchpad) : null, scratch]
+      .filter(Boolean)
+      .map((s) => path.join(s, `prompt-${trackId}.md`))
+      .find((f) => fs.existsSync(f));
+    if (!prompt) {
+      console.log(`${trackId}: no prompt file; make the round again: ${CLI} resume ${x.id} --reason ${x.reason} --scratchpad ${scratch}`);
+      continue;
+    }
+    const attempt = AT.current(o);
+    const route = MR.resolveTaskRouting(o, CONFIG.models);
+    console.log(`ROUND ${trackId}: prepared ${L.ageText(x.age_ms)} ago, no agent; prompt ${prompt}`);
+    descriptors.push(
+      MD.missionDescriptor(o, {
+        client: adapterFor(o).id,
+        trackId,
+        branch: x.branch,
+        promptFile: prompt,
+        baseSha: attempt?.base_sha ?? null,
+        attemptId: attempt?.id ?? null,
+        model: route.model,
+        effort: route.effort,
+        explicitEffort: route.explicitEffort,
+        isNew: false,
+      }),
+    );
+  }
+  const { unlaunched } = launchDescriptors(descriptors, { scratch, reason: 'fill:rounds', rollbackOnFail: false });
+  for (const l of CL.sameTurnLines(unlaunched, [])) console.log(l);
+}
+
 /** `ravenseat fill` (the usage is at the top of queue.mjs). */
 export async function cmdFill() {
   // ---- next -> start -> trackFile -> make-queue-common -> make-mission in one call ----
   const scratch = scratchpadFor();
   if (!scratch)
     die('fill --scratchpad <folder> (or QUEUE_SCRATCHPAD): the prompt files are written there.');
+  if (a.includes('--only-rounds')) return fillOnlyRounds(scratch);
   GB.ensure(FOLDER, GIT_ROOT);
   APB.ensure(GIT_ROOT, CONFIG);
   const max = val('--max') != null ? Number(val('--max')) : Infinity;

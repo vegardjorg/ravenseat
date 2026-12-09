@@ -15,7 +15,8 @@
 //   ACTION: <n>                  (exit 13), then one line per item: what, and the exact next command.
 // The items, each from the same check the other commands use (nothing is measured a second way here):
 //   RECEIVE <id>   a track delivered (track-result.md with a RESULT line, not received yet; cli/tracks.mjs findDeliveries)
-//   NO AGENT <id>  a track marked running (or a round prepared) that no agent took (findWithoutAgent, limits.noAgentMin grace, 15 min)
+//   NO AGENT <id>  a track marked running (or a round prepared) that no agent took (findWithoutAgent, limits.noAgentMin grace, 15 min);
+//                 a prepared round names fill --only-rounds (FR-46), which prints its agent line and starts nothing new
 //   GONE <id>      a running attempt whose agent is gone: quiet for limits.silentMin and its session ended or another
 //                  session took over (findGone, IN-16); replaces that task's SILENT line; resume --reason context recovers it
 //   SILENT <id>    a running track with no sign of life for limits.silentMin minutes (findSilent; 0 = off)
@@ -135,7 +136,8 @@ function hungItems(queue, scratch) {
   const none = findWithoutAgent(queue).map((x) =>
     x.prepared
       ? `NO AGENT ${x.id}: round ${x.round} prepared ${L.ageText(x.age_ms)} ago, no agent started it. ` +
-        `Next: ${CLI} resume ${x.id} --reason ${x.reason}, then start the agent line it prints`
+        `Next: ${CLI} fill --only-rounds --scratchpad ${scratch}, then start the agent lines it prints ` +
+        `(a round without a prompt file: ${CLI} resume ${x.id} --reason ${x.reason})`
       : `NO AGENT ${x.id}: marked running for ${L.ageText(x.age_ms)}, no agent started. ` +
         `Next: ${CLI} set ${x.id} waiting, then ${CLI} fill --ids ${x.id} --scratchpad ${scratch}`,
   );
