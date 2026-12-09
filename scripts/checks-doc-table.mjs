@@ -70,6 +70,7 @@ export const PHRASES = {
   'ledger-due': 'the finding log has a failure class due for a guard, not declined and with no gate yet for that place',
   'ledger-guard-failed': 'the finding log shows a failure class back where a guard for it was in place',
   'ledger-marker': '`learning.guardFailedMarker` is on',
+  'guard-blind': 'a sabotage run (`ravenseat guards prove`) left a guard green with its code broken',
   'inspection-on': 'the inspection queue is on (`inspection.mode`)',
   'not-lite': 'the project is not in lite mode',
   'client-format-changed': 'the newest Claude Code transcript has rows Ravenseat reads differently than expected (the format canary, `client.canary`)',
