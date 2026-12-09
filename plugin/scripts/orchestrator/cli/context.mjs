@@ -24,38 +24,67 @@ import { fileURLToPath } from 'node:url';
 
 // Relative to queue.mjs (one folder up), so require('./lib/...') resolves as it did in the single file.
 export const require = createRequire(new URL('../queue.mjs', import.meta.url));
-export const L = require('./lib/queueLogic.js');
-export const KV = require('./lib/contextGuard.js');
-export const TK = require('./lib/timeCost.js');
-export const G = require('./lib/queueGit.js');
-export const D = require('./lib/queueDiagnose.js');
-export const P = require('./lib/queuePlan.js');
-export const S = require('./lib/queueStatistics.js');
-export const CH = require('./lib/queueCapacity.js');
+/**
+ * A library loaded on first use (SPD-5, audit NEW-S4). Every spawn of queue.mjs loads this file, and loading all the
+ * libraries up front cost each command the ones it never touches (queuePlan.js alone is about 3,400 lines). The alias
+ * is a Proxy that requires the module at its first property access and then forwards everything to it, so `L.fn()`,
+ * `{ ...L }`, `'x' in L` and `Object.keys(L)` behave as before. The require path stays a static string inside the
+ * arrow, so scripts/test-changed.mjs still follows it. A module that fails to load now fails at first use, not here.
+ */
+function lazy(load) {
+  let mod;
+  const real = () => (mod ??= load());
+  return new Proxy(
+    {},
+    {
+      get: (_, k) => Reflect.get(real(), k),
+      set: (_, k, v) => Reflect.set(real(), k, v),
+      has: (_, k) => Reflect.has(real(), k),
+      ownKeys: () => Reflect.ownKeys(real()),
+      // configurable: a non-configurable answer for a key the empty target lacks would break the Proxy invariants.
+      getOwnPropertyDescriptor: (_, k) => {
+        const d = Reflect.getOwnPropertyDescriptor(real(), k);
+        return d && { ...d, configurable: true };
+      },
+      defineProperty: (_, k, d) => Reflect.defineProperty(real(), k, d),
+      deleteProperty: (_, k) => Reflect.deleteProperty(real(), k),
+      getPrototypeOf: () => Reflect.getPrototypeOf(real()),
+    },
+  );
+}
+export const L = lazy(() => require('./lib/queueLogic.js'));
+export const KV = lazy(() => require('./lib/contextGuard.js'));
+export const TK = lazy(() => require('./lib/timeCost.js'));
+export const G = lazy(() => require('./lib/queueGit.js'));
+export const D = lazy(() => require('./lib/queueDiagnose.js'));
+export const P = lazy(() => require('./lib/queuePlan.js'));
+export const S = lazy(() => require('./lib/queueStatistics.js'));
+export const CH = lazy(() => require('./lib/queueCapacity.js'));
+// Eager: CONFIG below needs it at once.
 export const KK = require('./lib/queueConfig.js');
-export const HELP = require('./lib/queueHelpers.js');
-export const HO = require('./lib/queueHandover.js');
-export const F = require('./lib/queueFollow.js');
+export const HELP = lazy(() => require('./lib/queueHelpers.js'));
+export const HO = lazy(() => require('./lib/queueHandover.js'));
+export const F = lazy(() => require('./lib/queueFollow.js'));
 // The forecast (`forecast`) and auto-accept of proposals (`proposals`, add, orchestrator pulse).
-export const FC = require('./lib/queueForecast.js');
-export const PR = require('./lib/queueProposals.js');
-const MG = require('./lib/mergeGuard.js');
+export const FC = lazy(() => require('./lib/queueForecast.js'));
+export const PR = lazy(() => require('./lib/queueProposals.js'));
+const MG = lazy(() => require('./lib/mergeGuard.js'));
 // The owner of the lock in withLock: the token, the takeover rule and the atomic takeover.
-const QL = require('./lib/queueLock.js');
+const QL = lazy(() => require('./lib/queueLock.js'));
 // The safe write of queue.json (queue.json.prev and the rename retry) and the recovery hint.
-export const SF = require('./lib/stateFile.js');
+export const SF = lazy(() => require('./lib/stateFile.js'));
 // The storage layer (lib/store/: the family register, FileBackend and the Store). New state files are registered in
 // lib/store/families.js and written through it.
-export const FB = require('./lib/store/fileBackend.js');
-export const ST = require('./lib/store/index.js');
+export const FB = lazy(() => require('./lib/store/fileBackend.js'));
+export const ST = lazy(() => require('./lib/store/index.js'));
 // The optional `fixes` field: the task(s) a fix task fixes (add, edit, info, state).
-export const FX = require('./lib/fixLinks.js');
+export const FX = lazy(() => require('./lib/fixLinks.js'));
 // Calibrated cost estimates (~$ in show, next, fill, info, state), `calibrate`, and USD per merged change (`cost`).
-export const CE = require('./lib/costEstimate.js');
+export const CE = lazy(() => require('./lib/costEstimate.js'));
 // Lite mode ("mode": "lite"): quick add with only a title, no small-task guard or batch queue on add, `ravenseat mode`.
-export const LM = require('./lib/liteMode.js');
+export const LM = lazy(() => require('./lib/liteMode.js'));
 // Load-aware slots: the measurement (free memory, optional CPU) for the load guard and the adaptive slot count.
-export const LS = require('./lib/loadSlots.js');
+export const LS = lazy(() => require('./lib/loadSlots.js'));
 // The project's settings (queue.config.json merged with the defaults in lib/queueConfig.js).
 export const CONFIG = KK.config();
 // queue.config.json exists but does not parse: stop instead of running on the defaults (H3). `doctor` still runs (it
@@ -116,7 +145,7 @@ export const cut = (s, n) => {
 // core.quotepath=off: a path with non-ASCII characters comes out as it is, not quoted (review 2026-11-11, S1).
 // A path question (rev-parse --git-dir, --git-path MERGE_HEAD, ...) is asked once per process (lib/gitFacts.js), and a
 // layout command (worktree, checkout, switch, a config write) run through here forgets those answers.
-const GF = require('./lib/gitFacts.js');
+const GF = lazy(() => require('./lib/gitFacts.js'));
 export function git(args) {
   return GF.run(GIT_ROOT, args, (list) => {
     try {
@@ -193,7 +222,7 @@ export function missionRef(file) {
 }
 // A long inline mission moves out of queue.json (roadmap 2c3, lib/missionInline.js; queue.missionInlineMax, default
 // 16000 characters, 0 = off).
-const MI = require('./lib/missionInline.js');
+const MI = lazy(() => require('./lib/missionInline.js'));
 /**
  * Moves the task's inline mission to <dataFolder>/mission/<id>.md when it is longer than queue.missionInlineMax, and
  * stores the path in `o.mission` (the same form as the board and batch pack, via missionRef). Call it under the queue
@@ -241,7 +270,9 @@ export const missionMovedJson = (list) =>
   list.map(({ id, path: p, kb, chars, renamed, reused }) => ({ id, path: p, kb, chars, renamed, reused }));
 // ---- Work outside the queue and the orchestrator cursor ------------------------------------------------
 // Read-only, with --no-optional-locks (queueGit.js): a scan never takes index.lock from a session that is committing.
-export const gitRead = G.makeGit(GIT_ROOT);
+// Made at its first call, so a command that never reads git does not load lib/queueGit.js.
+let gitReader = null;
+export const gitRead = (args) => (gitReader ??= G.makeGit(GIT_ROOT))(args);
 /** The paths `git status` shows in the main tree. If they cannot be read, that is reported, and nothing is skipped. */
 export function uncommittedPaths() {
   const u = G.readUncommitted(gitRead);
@@ -337,9 +368,10 @@ export function queueBranchId() {
 // The store for the families written with the queue (lib/store/index.js transaction, step 7): it uses the queue lock
 // this process holds (outerLocks) instead of waiting on itself. store.journalRecover: auto finishes a commit that stopped
 // part way, report only says so (and write() then stops instead of writing past it).
-const QUEUE_STORE = ST.openStore({ folder: FOLDER, outerLocks: { queue: () => held }, journalRecover: CONFIG.store?.journalRecover });
+// Opened at first use (like the libraries above), so a command that takes no lock does not load lib/store/.
+const QUEUE_STORE = lazy(() => ST.openStore({ folder: FOLDER, outerLocks: { queue: () => held }, journalRecover: CONFIG.store?.journalRecover }));
 /** The families the queue lock covers (a journal on them is finished as soon as the lock is held, before any read). */
-const QUEUE_LOCK_FAMILIES = ST.families.all().filter((f) => f.lock === 'queue').map((f) => f.name);
+const queueLockFamilies = () => ST.families.all().filter((f) => f.lock === 'queue').map((f) => f.name);
 /**
  * Right after the queue lock is taken: a store commit on the queue's families that stopped part way is finished first,
  * so this command reads what that commit wrote, never the half state (and never writes over it). Never stops the command.
@@ -347,7 +379,7 @@ const QUEUE_LOCK_FAMILIES = ST.families.all().filter((f) => f.lock === 'queue').
 function finishStoppedCommits() {
   try {
     if (CONFIG.store?.journalRecover === 'report') return; // the transaction says so; doctor --fix finishes it
-    const r = QUEUE_STORE.recover(QUEUE_LOCK_FAMILIES);
+    const r = QUEUE_STORE.recover(queueLockFamilies());
     for (const x of r.results) {
       const what = `journal ${x.id} (${(x.families ?? []).join(', ')})`;
       if (x.outcome === 'failed')
@@ -366,7 +398,7 @@ function finishStoppedCommits() {
  */
 function refuseOpenJournal() {
   try {
-    QUEUE_STORE.refuseOpen(QUEUE_LOCK_FAMILIES);
+    QUEUE_STORE.refuseOpen(queueLockFamilies());
   } catch (e) {
     if (e?.code === 'ESTOREJOURNAL') die(e.message.replace(/\bravenseat (?=doctor)/g, `${CLI} `));
     console.error(`WARNING: the store journal could not be checked (${e?.message ?? e}).`);
@@ -505,7 +537,7 @@ export function write(queue) {
     if (staged.ownerLog) tx.put('owner-log', staged.ownerLog);
   };
   try {
-    QUEUE_STORE.transaction(['owner-log', 'queue', 'queue-archive'], stage, { snapshots: { queue: SNAPSHOT_TIERS }, pending: 'refuse' });
+    QUEUE_STORE.transaction(['owner-log', 'queue', 'queue-archive'], stage, { snapshots: { queue: snapshotTiers() }, pending: 'refuse' });
   } catch (e) {
     if (e?.code === 'ESTOREJOURNAL') die(e.message.replace(/\bravenseat (?=doctor)/g, `${CLI} `));
     throw e;
@@ -527,7 +559,7 @@ export function saveOwnerLog(log) {
     throw e;
   }
 }
-const OL = require('./lib/ownerLog.js');
+const OL = lazy(() => require('./lib/ownerLog.js'));
 // The archive of done tasks (lib/queueArchive.js, history.archiveDoneAfterDays, owner decision B5). Every queue write,
 // under the lock:
 //   1. an archived task an open task now names (depends_on, fixes, qa_original: an edit, the board) comes back, so
@@ -582,7 +614,8 @@ function ownerKeysOnDisk() {
   }
 }
 // The rolling copies of queue.json at a few ages (lib/stateSnapshots.js; stateSnapshots in queue.config.json).
-const SNAPSHOT_TIERS = require('./lib/stateSnapshots.js').tiersFrom(CONFIG.stateSnapshots);
+// Read at the first write (the module is loaded then, not by every command).
+const snapshotTiers = () => require('./lib/stateSnapshots.js').tiersFrom(CONFIG.stateSnapshots);
 export const edit = (fn) =>
   withLock(() => {
     const queue = read();
@@ -651,7 +684,7 @@ export const undoHint = () =>
 // plans.json that does not parse throws a StoreCorruptError whose message has the way back (the .prev copy when it
 // parses). Callers that treat an unreadable register as "no plans" (autoAcceptContext, catalog planIds) catch it as
 // before; a plan command stops with the message.
-const PLAN_STORE = ST.openStore({ folder: FOLDER });
+const PLAN_STORE = lazy(() => ST.openStore({ folder: FOLDER }));
 /** What a plans.json copy holds, for the restore hint (here and in doctor). */
 export const planCount = (j) => `${Array.isArray(j?.entries) ? j.entries.length : 0} plan(s)`;
 export function readPlans() {
