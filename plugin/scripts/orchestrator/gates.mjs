@@ -935,6 +935,17 @@ if (gates.length === 0) {
   console.log('no gates set up in queue.config.json');
   process.exit(0);
 }
+// FR-22: a full gate run does not start under the free-disk floor (loadGuard.minFreeDiskGb). Exit 7, as the load
+// guard's "machine is full" stop elsewhere; an unreadable disk never holds.
+if (mode === 'full') {
+  const DL = require('./lib/loadSlots.js');
+  const dm = DL.measure();
+  const dh = DL.diskHold({ freeDiskGb: dm.freeDiskGb, minFreeDiskGb: DL.settingsFrom(K.loadGuard ?? {}, {}).minFreeDiskGb, root: dm.diskRoot });
+  if (dh) {
+    console.log(dh.line.replace('No new tracks start.', 'This full gate run does not start.'));
+    process.exit(7);
+  }
+}
 // --delta records a push proof, so it runs only where evidence is recorded, and only while gates.deltaProof is on.
 if (mode === 'delta' && !require('./lib/gateEvidence.js').deltaProofOn(K)) {
   console.log('DELTA: gates.deltaProof is off, so the push check accepts only a full run on the tip; use --full.');

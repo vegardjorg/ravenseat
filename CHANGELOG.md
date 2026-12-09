@@ -8,6 +8,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Added
 - `ravenseat add` and `edit --files` expand a glob in owned_files to the exact tracked paths and refuse a glob that matches none (OWN-3).
 - A rescue pulse: when the queue looks stalled, `pulse-check` and the after-compact text offer `ravenseat rescue on` once per stall; `rescue on|off|status` prints the `/loop` line and CronCreate prompt for docs/pulse-checklist.md and starts nothing (RESCUE-1).
+- Next and start hold new tracks under a free-disk floor (loadGuard.minFreeDiskGb, default 5 GB), heavy runs get their own TEMP folder, and doctor shows free disk (FR-22).
+
+### Changed
+- Test pick: a test file named only in a comment of another test file is no longer an edge, and a `// test-pick: stop at <names> (<reason>)` line stops the pick from following names a test only judges; imports are always followed, and a marker without a reason does nothing (TSTL-2).
 
 ### Fixed
 - `pulse-check` says a finished wait-mode run once, and a track waiting in the gate queue is WAITING, not GONE (PULSE-NOISE).

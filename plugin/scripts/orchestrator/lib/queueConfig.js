@@ -900,6 +900,7 @@ const STANDARD = Object.freeze({
   // unless free memory is below this floor. Default 5 (why: logic/guards.js idleFloorFor); null = no exception.
   loadGuard: {
     minFreeMemoryPct: process.platform === 'darwin' ? null : 10,
+    minFreeDiskGb: 5, // FR-22: no new starts and no full gate under 5 GB free on the worktree drive (lib/loadSlots.js diskHold); 0 = off
     idleFloorFreeMemoryPct: 5,
     adaptive: true,
     minSlots: 1,
