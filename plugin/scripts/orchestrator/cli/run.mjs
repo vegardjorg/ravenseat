@@ -155,10 +155,13 @@ function readsWarningLines(o, tasks) {
   return L.readsOverlaps(o, tasks).map((r) => `READS WARNING ${o.id}: ${r.text}. It started anyway (reads.mode warn); the agent reads it from the base branch and says what it assumed.`);
 }
 
-/** The adapter for a task's client, or die with the registry's error (an unknown client starts nothing). */
+/**
+ * The worker adapter for a task's client (lib/clients/index.js worker, B1), or die with the registry's error (an unknown
+ * client starts nothing).
+ */
 function adapterFor(o) {
   try {
-    return CL.clientFor(TF.clientOf(o));
+    return CL.worker(TF.clientOf(o));
   } catch (e) {
     return die(`${o.id}: ${e.message}`);
   }
@@ -381,7 +384,7 @@ export function cmdStart() {
   for (const l of startCheckLines(r)) console.log(l);
   // The agent line from the descriptor: the effort by class (K and U medium, D and D+ high) and the adapter's agent.
   const d = MD.missionDescriptor(r, { client: adapterFor(r).id, baseSha: r.head_start ?? null, attemptId: AT.current(r)?.id });
-  console.log(CL.clientFor(d.client).startLine(d));
+  console.log(CL.worker(d.client).startLine(d));
   if (a.includes('--force'))
     console.log(`Next: ravenseat fill --ids ${id} --scratchpad <dir> writes the mission prompt and the agent line.`);
   for (const l of readsWarningLines(r, read().tasks)) console.log(l);
@@ -707,7 +710,7 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
       warning: withWarning.includes(o.id),
     });
   });
-  const track = descriptors.map((d) => CL.clientFor(d.client).fillEntry(d));
+  const track = descriptors.map((d) => CL.worker(d.client).fillEntry(d));
   const jsonFile = path.join(scratch, 'queue-fill.json');
   fs.writeFileSync(
     jsonFile,
@@ -723,7 +726,7 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
   };
   for (const d of descriptors)
     console.log(
-      `${d.task_id}  ${CL.clientFor(d.client).agentLabel(d)}  migr ${d.migr_block ?? '-'}${d.new ? '' : '  (was already running)'}` +
+      `${d.task_id}  ${CL.worker(d.client).agentLabel(d)}  migr ${d.migr_block ?? '-'}${d.new ? '' : '  (was already running)'}` +
         `${d.warning ? '  NB: files it owns changed since it was added (the track is told to read the diff)' : ''}` +
         `  (${fillEstimate(d.task_id)})`,
     );
@@ -1303,7 +1306,7 @@ export function cmdResume() {
     explicitEffort: resumeRoute.explicitEffort,
   });
   const { unlaunched } = launchDescriptors([d], { scratch, reason: `resume:${reason}`, rollbackOnFail: false });
-  if (unlaunched.length) console.log(CL.clientFor(d.client).resumeLine(d));
+  if (unlaunched.length) console.log(CL.worker(d.client).resumeLine(d));
   // If the branch is still checked out in a worktree, prepare-track --continue refuses: the old agent must be done.
   if (holder) {
     const where = holderPath;
