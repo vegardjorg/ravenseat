@@ -88,7 +88,7 @@ describe('plateauOf: compares with the previous fix round', () => {
 describe('plateauOf: only rounds whose agent ran (RCV-1, root cause R2 of 09.12)', () => {
   // 09.12 (S8): receive wrote a fix round on a gate that only timed out; no agent ever ran it, so the tip did not move,
   // and the plateau read that as "committed nothing" and asked the owner.
-  type Attempt = { round: number; state: string; started?: string; ended?: string };
+  type Attempt = { round: number; state: string; started?: string; ended?: string; artifacts?: { report: string } };
   const withAttempts = (attempts: Attempt[], ...r: Round[]) => ({ id: 'A', resumed: r, attempts });
   const ran = (round: number): Attempt => ({ round, state: 'ended', started: '2026-12-09T12:00:00Z', ended: '2026-12-09T12:30:00Z' });
   const neverRan = (round: number): Attempt => ({ round, state: 'ended', ended: '2026-12-09T12:30:00Z' });
@@ -126,6 +126,27 @@ describe('plateauOf: only rounds whose agent ran (RCV-1, root cause R2 of 09.12)
   it('the attempts can be passed in (the caller derives them from the time log first)', () => {
     const o = withAttempts([ran(0), { round: 1, state: 'reserved' }], { round: 1, reason: 'fix', tip: 'aaa', signature: 's1' });
     expect(FP.plateauOf(o, { tip: 'aaa', signature: 's1', attempts: [ran(0), ran(1)] })?.kind).toBe('tip');
+  });
+
+  // Fix round 1 (L2): without time log rows (the hook missing, a row with no label) no attempt gets `started`.
+  it('no start row, but receive read the round\'s own report: the round ran and counts', () => {
+    const reported = (round: number, report: string) => ({ ...neverRan(round), artifacts: { report } });
+    const own = withAttempts([ran(0), reported(1, 'C:\\tmp\\scratch\\A-r1\\track-result.md')], { round: 1, reason: 'fix', tip: 'aaa', signature: 's1' });
+    expect(FP.plateauOf(own, { tip: 'aaa', signature: 's2' })?.kind).toBe('tip');
+    const slash = withAttempts([ran(0), reported(1, '/tmp/scratch/A-r1/track-result.md')], { round: 1, reason: 'fix', tip: 'aaa', signature: 's1' });
+    expect(FP.plateauOf(slash, { tip: 'aaa', signature: 's1' })?.kind).toBe('tip');
+    // An older round's report (the never-run round wrote none, so receive read round 0's) or another task's: not proof.
+    for (const report of ['/tmp/scratch/A/track-result.md', '/tmp/scratch/A-r2/track-result.md', '/tmp/scratch/B-r1/track-result.md', 'A-r1'])
+      expect(FP.plateauOf(withAttempts([ran(0), reported(1, report)], { round: 1, reason: 'fix', tip: 'aaa', signature: 's1' }), { tip: 'aaa', signature: 's1' }), report).toBeNull();
+  });
+
+  it('roundRan on its own: a start and an end, or the round\'s own report', () => {
+    expect(FP.roundRan(1, [neverRan(1)], 'A')).toBe(false);
+    expect(FP.roundRan(1, [ran(1)], 'A')).toBe(true);
+    expect(FP.roundRan(1, [{ ...neverRan(1), artifacts: { report: '/s/A-r1/track-result.md' } }], 'A')).toBe(true);
+    // Without the task id the report cannot be placed: only a start and an end count.
+    expect(FP.roundRan(1, [{ ...neverRan(1), artifacts: { report: '/s/A-r1/track-result.md' } }])).toBe(false);
+    expect(FP.roundRan(3, [ran(1)], 'A')).toBe(true);
   });
 });
 

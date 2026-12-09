@@ -193,7 +193,9 @@ function greenKnown(branch, commands) {
  * state `timeout` (record ok null: neither green nor red), or null when the run is a real red.
  */
 function budgetStop(id, gateCheck) {
-  if (gateCheck.tampered) return null;
+  // gateEvidence.mode off: merge reads only gate_check (mergeStop stops on ok === false) and runs no gate of its own, so
+  // a record with ok null would merge with no gate verdict at all. There the old rule stays: a budget stop is red.
+  if (gateCheck.tampered || GE_MODE === 'off') return null;
   const BH = require('./lib/baseHealth.js');
   const rec = gateCheck.record ?? {};
   const log = String(gateCheck.log ?? '');
@@ -216,19 +218,48 @@ function budgetStop(id, gateCheck) {
 
 /** The line a wide probe prints: `FULL` first, after an optional `name:` prefix (scripts/test-changed.mjs: `test:changed: FULL: <why>`). */
 const WIDE_LINE = /^(?:[\w.-]+:\s*)*FULL\b/;
+/**
+ * The pick line, after the same optional prefixes: `<n> of <total> test files` (scripts/test-changed.mjs prints
+ * `test:changed: 412 of 431 test files (...)`). Fix round 1 (M1): `--gate` picks with maxShare 1, so a change that
+ * reaches a core file gives almost the whole suite as a pick and never a FULL line (the 09.12 case).
+ */
+const PICK_LINE = /^(?:[\w.-]+:\s*)*(\d+) of (\d+) test files\b/;
+/** The share of the test files from which a pick counts as wide (receiveChecks.wideShare), as test-changed's FULL_SHARE. */
+const WIDE_SHARE = 0.6;
 /** The probe's time budget (seconds): it only plans, it runs no tests. */
 const WIDE_PROBE_SEC = 120;
+/** Lines of the probe's output kept: a --list prints one line per picked file AFTER the pick line, so 50 lost it. */
+const WIDE_PROBE_LINES = 20_000;
+
+/**
+ * The line that makes the probe's answer wide, or null: a FULL line, or a pick line whose share of the test files is at
+ * or above `share` (receiveChecks.wideShare, a number over 0 and at most 1; otherwise WIDE_SHARE). The first such line
+ * counts; a narrow pick line, or no line at all, is not wide.
+ */
+function wideLine(lines, share) {
+  const min = typeof share === 'number' && share > 0 && share <= 1 ? share : WIDE_SHARE;
+  for (const raw of lines ?? []) {
+    const l = String(raw).trim();
+    if (WIDE_LINE.test(l)) return l;
+    const m = PICK_LINE.exec(l);
+    if (m && Number(m[2]) > 0 && Number(m[1]) / Number(m[2]) >= min) return l;
+  }
+  return null;
+}
 
 /**
  * R3: would the quick gate be wide (escalated to most of the suite)? `receiveChecks.wideProbe` (a command, default
  * none = off) is asked in the track's worktree with the environment a quick gate command gets (QUEUE_GATE_BASE, the
  * fork point; QUEUE_GATE_RUN=evidence), through the same scrubbed spawn and git surface watch as the done command. A line
- * that starts with FULL means wide: receive skips the gate, records `deferred to batch gate`, and goes on to the package.
- * Anything else (a narrow pick, a probe that fails or times out) runs the gate as before. Returns the gate check, or null.
+ * that starts with FULL, or a pick of `<n> of <total> test files` at or above receiveChecks.wideShare (wideLine), means
+ * wide: receive skips the gate, records `deferred to batch gate`, and goes on to the package. Anything else (a narrow
+ * pick, a probe that fails or times out) runs the gate as before. gateEvidence.mode off: never deferred (no batch gate or
+ * merge run decides there). Returns the gate check, or null.
  */
 function wideGateDeferred(o, { branch }) {
   const probe = typeof CONFIG.receiveChecks?.wideProbe === 'string' ? CONFIG.receiveChecks.wideProbe.trim() : '';
-  if (!probe) return null;
+  // gateEvidence.mode off: no batch gate or merge run would decide (merge reads only gate_check), so the gate runs here.
+  if (!probe || GE_MODE === 'off') return null;
   const commands = quickCommands();
   if (!commands.length || greenKnown(branch, commands)) return null;
   const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
@@ -254,7 +285,7 @@ function wideGateDeferred(o, { branch }) {
     Array.isArray(argsOrOptions) ? spawnSync(file, argsOrOptions, { ...maybeOptions, env }) : spawnSync(file, { ...argsOrOptions, env });
   const watch = GB.watch(FOLDER, cwd);
   const run = DC.runDoneWhen({
-    command: probe, cwd, timeoutSec: WIDE_PROBE_SEC, tailLines: 50, spawn,
+    command: probe, cwd, timeoutSec: WIDE_PROBE_SEC, tailLines: WIDE_PROBE_LINES, spawn,
     processGuard: { cfg: CONFIG, folder: FOLDER, kind: 'done', track: o.id },
   });
   const tampered = watch.finish();
@@ -267,7 +298,7 @@ function wideGateDeferred(o, { branch }) {
     );
     return null;
   }
-  const line = run.tail.map((l) => String(l).trim()).find((l) => WIDE_LINE.test(l));
+  const line = wideLine(run.tail, CONFIG.receiveChecks?.wideShare);
   if (!line) return null;
   console.log(
     `GATE DEFERRED: ${o.id}'s quick gate would be wide (${line}), so receive does not run it: deferred to batch gate. ` +

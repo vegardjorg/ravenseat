@@ -76,9 +76,14 @@ function setup(config: Record<string, unknown> = {}, gates: string[] = [redForA(
     });
     fs.appendFileSync(p.env.QUEUE_TIME_LOG as string, `${JSON.stringify(row('start', t + 1000))}\n${JSON.stringify(row('done', t + 2000))}\n`);
   };
-  /** The agent's fix round: it ran (unless told not to), optionally one more commit, and its RESULT line. */
-  const fixRound = (round: number, { commit = true, ran = true } = {}) => {
-    if (ran) agentRan(round);
+  /**
+   * The agent's fix round: it ran, optionally one more commit, and its RESULT line. A round whose agent never ran
+   * (`ran: false`) leaves nothing: no time log rows, no commit, no report of its own. `hook: false`: the agent ran, but
+   * the time log hook wrote no rows for it.
+   */
+  const fixRound = (round: number, { commit = true, ran = true, hook = true } = {}) => {
+    if (!ran) return;
+    if (hook) agentRan(round);
     if (commit) {
       fs.appendFileSync(path.join(wt, 'lib', 'A.ts'), `fix round ${round}\n`);
       p.g(['commit', '-q', '-am', `fix: A round ${round}`], wt);
@@ -135,14 +140,25 @@ describe('the fix-round plateau', () => {
   it('RCV-1: a fix round whose agent never ran is no plateau (the round is not counted)', () => {
     const { p, A, fixRound, questions } = setup();
     expect(p.run('receive', 'A').out).toContain('RESUME A-r1 (fix)');
-    // No agent started round 1 (09.12, S8): no start row, no commit.
-    fixRound(1, { commit: false, ran: false });
+    // No agent started round 1 (09.12, S8): no start row, no commit, no report of its own.
+    fixRound(1, { ran: false });
     const next = p.run('receive', 'A');
     expect(next.out).not.toContain('FIX-ROUND PLATEAU');
     expect(next.out).toContain('RESUME A-r2 (fix)');
     expect(questions()).toEqual([]);
     const r1 = A().attempts?.find((x) => x.round === 1);
     expect(r1?.started).toBeUndefined();
+  }, 240_000);
+
+  it('RCV-1 fix round 1: no time log rows (the hook missing), but the round\'s own report was received: the plateau still asks', () => {
+    const { p, A, fixRound, questions } = setup();
+    expect(p.run('receive', 'A').out).toContain('RESUME A-r1 (fix)');
+    fixRound(1, { commit: false, hook: false });
+    const stuck = p.run('receive', 'A');
+    expect(stuck.code, stuck.out).toBe(8);
+    expect(stuck.out).toContain('fix round 1 committed nothing');
+    expect(questions()).toEqual(['A.plateau1']);
+    expect(A().attempts?.find((x) => x.round === 1)?.started).toBeUndefined();
   }, 240_000);
 
   it('"fixPlateau": false: the rounds go on until the cap', () => {
@@ -220,6 +236,123 @@ describe('RCV-1: a receive gate that is not a real red', () => {
     expect(r.out).not.toMatch(/GATE DEFERRED/);
     expect(g.runs()).toBe(1);
     expect(A().gate_check).toMatchObject({ ok: true });
+  }, 240_000);
+
+  // Fix round 1 (M1): `test-changed.mjs --gate` picks with maxShare 1, so the 09.12 case (a core file grows the pick to
+  // almost the whole suite) prints "<n> of <total> test files" and never FULL; with --list the picked files follow it.
+  it('a pick of most of the suite (no FULL line, the real --gate --list format) is wide too', () => {
+    const g = modeGate('green');
+    const probe = path.join(tmp('rcv1-probe-'), 'probe.cjs');
+    fs.writeFileSync(
+      probe,
+      [
+        "console.log('test:changed: base 0123456789ab, the newest commit with a green full gate run, 2 commit(s) back (instead of origin/main)');",
+        "console.log('test:changed: 412 of 431 test files (3 changed files against 0123456789ab; imports; 1.2 s)');",
+        "for (let i = 0; i < 412; i++) console.log('plugin/scripts/orchestrator/__tests__/t' + i + '.test.ts  (imports lib/A.ts)');",
+        '',
+      ].join('\n'),
+    );
+    const { p, A } = setup({ receiveChecks: { wideProbe: `node "${probe}"` } }, [g.command]);
+    const r = p.run('receive', 'A');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/GATE DEFERRED: A's quick gate would be wide \(test:changed: 412 of 431 test files/);
+    expect(g.runs()).toBe(0);
+    expect(A().gate_check).toMatchObject({ state: 'deferred', ok: null, ran: false });
+  }, 240_000);
+
+  it('receiveChecks.wideShare sets the share: a pick under it runs the gate', () => {
+    const g = modeGate('green');
+    const probe = path.join(tmp('rcv1-probe-'), 'probe.cjs');
+    fs.writeFileSync(probe, "console.log('test:changed: 80 of 90 test files (1 changed files against abc; imports; 0.1 s)');\n");
+    const { p, A } = setup({ receiveChecks: { wideProbe: `node "${probe}"`, wideShare: 0.95 } }, [g.command]);
+    const r = p.run('receive', 'A');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).not.toMatch(/GATE DEFERRED/);
+    expect(g.runs()).toBe(1);
+    expect(A().gate_check).toMatchObject({ ok: true });
+  }, 240_000);
+
+  // The probe's pick line is scripts/test-changed.mjs's own: a change to its wording must show here. That script is this
+  // repository's, not the plugin's, so a copy of the plugin without it has nothing to pin.
+  const testChanged = path.resolve(__dirname, '..', '..', '..', '..', '..', 'scripts', 'test-changed.mjs');
+  it.skipIf(!fs.existsSync(testChanged))('the pick line format is the one scripts/test-changed.mjs prints', () => {
+    const src = fs.readFileSync(testChanged, 'utf8');
+    expect(src).toContain('console.log(`test:changed: ${pick.tests.length} of ${pick.total} test files (');
+    expect(src).toContain('console.log(`test:changed: FULL: ${pick.reason}');
+    expect(src).toMatch(/selectTests\(\{ changed, files, maxShare: gate \? 1 : FULL_SHARE \}\)/);
+  });
+
+  // Fix round 1 (M2): with gateEvidence.mode off, merge reads only gate_check and runs no gate of its own, so a record
+  // that is neither green nor red would merge with no verdict. There a budget stop stays red and nothing is deferred.
+  it('gateEvidence.mode off: no timeout state and no deferral; the gate runs and a budget stop is red as before', () => {
+    const g = modeGate('sleep');
+    const probe = path.join(tmp('rcv1-probe-'), 'probe.cjs');
+    fs.writeFileSync(probe, "console.log('test:changed: FULL: lib/A.ts reaches a core file (0.1 s)');\n");
+    const { p, A, scratch } = setup({ ...BUDGET, gateEvidence: { mode: 'off' }, receiveChecks: { wideProbe: `node "${probe}"` } }, [g.command]);
+    // gates=OK would be taken at its word in mode off (no gate run at all): a track that did not say green.
+    fs.writeFileSync(path.join(scratch, 'A', 'track-result.md'), 'RESULT status=DONE branch=queue/A commits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-\n');
+    const r = p.run('receive', 'A');
+    expect(r.out).not.toMatch(/GATE DEFERRED|GATE TIMEOUT|BATCH GATE DECIDES/);
+    expect(g.runs()).toBe(1);
+    expect(r.out).toContain('RESUME A-r1 (fix)');
+    expect(A().gate_check).toMatchObject({ ok: false });
+    expect(A().gate_check?.state).toBeUndefined();
+  }, 240_000);
+});
+
+describe('RCV-1 fix round 1 (M3): a gate run that did not complete', () => {
+  /** The gate queue on, in its own folder, with the last quick run known as heavy (so gates.mjs waits for a slot). */
+  const heavyQueue = (p: { env: Record<string, string | undefined> }) => {
+    const root = tmp('rcv1-gq-');
+    Object.assign(p.env, { QUEUE_GATE_QUEUE: 'on', QUEUE_GATE_QUEUE_DIR: root });
+    fs.appendFileSync(p.env.QUEUE_TIME_LOG as string, `${JSON.stringify({ event: 'gate', kind: 'quick', duration_s: 500 })}\n`);
+    return root;
+  };
+
+  it('the wait for a gate queue slot ran out (NOT COMPLETED, exit 3): GATE TIMEOUT, not red, no fix round', () => {
+    const g = modeGate('green');
+    const { p, A, scratch } = setup(BUDGET, [g.command]);
+    const root = heavyQueue(p);
+    // Another run holds the one slot: a live process (this test's own) with a fresh start time.
+    fs.mkdirSync(path.join(root, 'slot-0'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'slot-0', 'holder.json'),
+      JSON.stringify({ pid: process.pid, kind: 'full', project: 'other', track: 'HOLDER', started: new Date().toISOString() }),
+    );
+    const r = p.run('receive', 'A');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/GATE TIMEOUT: A's quick gates stopped at the time budget with no failing test: the run did not complete/);
+    expect(r.out).toMatch(/BATCH GATE DECIDES: A/);
+    expect(r.out).not.toContain('RESUME A-r1');
+    expect(g.runs()).toBe(0);
+    expect(fs.existsSync(path.join(scratch, 'prompt-A-r1.md'))).toBe(false);
+    expect(A().status).toBe('review');
+    expect(A().gate_check).toMatchObject({ state: 'timeout', ok: null, timed_out: true, exit: 3 });
+  }, 240_000);
+
+  it('a run that lost its slot after a failed test (NOT COMPLETED, a FAIL line in the log) stays red: a fix round', () => {
+    const fail = path.join(tmp('rcv1-fail-'), 'fail.cjs');
+    fs.writeFileSync(fail, "console.log(' FAIL  lib/A.test.ts > adds two numbers'); process.exit(1);\n");
+    const steal = path.join(tmp('rcv1-steal-'), 'steal.cjs');
+    const { p, A } = setup({}, [`node "${fail}"`, `node "${steal}"`]);
+    const root = heavyQueue(p);
+    // The second command takes the run's slot over (as a waiter does with a holder that looks silent) and hangs: at its
+    // next beat (30 s) gates.mjs sees the slot is no longer its own and ends NOT COMPLETED (LH-15 lostHold).
+    fs.writeFileSync(
+      steal,
+      [
+        "const fs = require('fs'); const path = require('path');",
+        `const file = path.join(${JSON.stringify(root)}, 'slot-0', 'holder.json');`,
+        "fs.writeFileSync(file, JSON.stringify({ pid: process.pid, kind: 'quick', project: 'other', track: 'THIEF', started: new Date().toISOString() }));",
+        'setInterval(() => {}, 1000); setTimeout(() => process.exit(0), 90000);',
+        '',
+      ].join('\n'),
+    );
+    const r = p.run('receive', 'A');
+    expect(r.out).toMatch(/NOT COMPLETED: this run lost its gate queue slot/);
+    expect(r.out).not.toMatch(/GATE TIMEOUT/);
+    expect(r.out).toContain('RESUME A-r1 (fix)');
+    expect(A().gate_check).toMatchObject({ ok: false, exit: 3 });
   }, 240_000);
 });
 

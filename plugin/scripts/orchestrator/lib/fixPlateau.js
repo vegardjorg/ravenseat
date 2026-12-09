@@ -65,11 +65,22 @@ function plateauQuestionId(id, n) {
  * `ended`) has both a start and an end. A round with attempts but none that started and ended never ran (a reservation
  * that expired, was superseded, or was closed by receive without a start). A round with no attempt of its own cannot be
  * told (a continued agent, a client without attempts, a task from before attempts) and counts as before.
+ * A round also counts when receive read a report the round's own agent wrote (`artifacts.report` in the round's folder,
+ * `<id>-r<round>`, as logic/resume.js findTrackReport names it): without the time log rows (the hook missing, or a row
+ * with no label) no attempt ever gets `started`, and the plateau would be off without a word. The report is proof that
+ * an agent ran; a never-run round has none of its own (receive then reads an older round's report). `id` is the task id.
  */
-function roundRan(round, attempts) {
+function roundRan(round, attempts, id = null) {
   const own = (Array.isArray(attempts) ? attempts : []).filter((x) => x && x.round === round);
   if (!own.length) return true;
-  return own.some((x) => x.started && x.ended);
+  return own.some((x) => (x.started && x.ended) || reportOfRound(x.artifacts?.report, id, round));
+}
+
+/** Is `report` (a path) in the round's own folder `<id>-r<round>`? Both separators, as the path came from any client. */
+function reportOfRound(report, id, round) {
+  if (!id || !report || !(round > 0)) return false;
+  const parts = String(report).split(/[\\/]+/).filter(Boolean);
+  return parts.length >= 2 && parts[parts.length - 2] === `${id}-r${round}`;
 }
 
 /**
@@ -83,7 +94,7 @@ function roundRan(round, attempts) {
 function plateauOf(o, { tip = null, signature = null, attempts = undefined } = {}) {
   const fixes = (o?.resumed ?? []).filter((r) => r?.reason === 'fix');
   const known = attempts ?? o?.attempts;
-  const prev = [...fixes].reverse().find((r) => (r.tip || r.signature) && roundRan(r.round, known));
+  const prev = [...fixes].reverse().find((r) => (r.tip || r.signature) && roundRan(r.round, known, o?.id ?? null));
   if (!prev) return null;
   const questionId = plateauQuestionId(o.id, fixes.length);
   if (tip && prev.tip && tip === prev.tip) return { kind: 'tip', previous: prev.round, questionId };
