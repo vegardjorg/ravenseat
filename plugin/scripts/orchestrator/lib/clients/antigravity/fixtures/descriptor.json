@@ -1,0 +1,18 @@
+{
+  "task_id": "AG7",
+  "attempt_id": "a1",
+  "track_id": "AG7",
+  "role": "track",
+  "client": "antigravity",
+  "class": "K",
+  "worktree": "/repo/.claude/worktrees/queue-AG7",
+  "branch": "queue/AG7",
+  "base_sha": "0123456789abcdef0123456789abcdef01234567",
+  "prompt_file": "/scratch/prompt-AG7.md",
+  "expects": ["report", "handover", "result"],
+  "effort": "medium",
+  "sandbox": true,
+  "migr_block": null,
+  "new": true,
+  "warning": false
+}
