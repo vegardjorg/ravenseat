@@ -54,7 +54,7 @@ function missionAddendum(ctx = {}) {
         '- The push guard also denies every `git push` from a track, and every queue command except `prepare-track`, `gates`,',
         '  `show`, `info`, `help`, `blockers`, `finding`, `question`, `block`, `deliver`, `plan show|get` and `edit <id> --add-files`',
         '  (no `merge`, `set`, other `edit`, `approve`, `resolve`, `undo`, `--allow-guard`, `--force` or `--by owner`). Your ownership',
-        '  (`owned_files`, `shared_patch`) is fixed at the start, except free files you add (below).',
+        '  (`owned_files`, `shared_patch`) is fixed; `--add-files` adds a free file.',
       ].join('\n'),
       // Decide or ask: how a question that blocks the whole track reaches the orchestrator.
       ASK_BLOCKING: '; SendMessage to the orchestrator only when\n  the question blocks the whole track',

@@ -45,7 +45,7 @@ names the file, so the owner can add it to the task.
 - The push guard also denies every `git push` from a track, and every queue command except `prepare-track`, `gates`,
   `show`, `info`, `help`, `blockers`, `finding`, `question`, `block`, `deliver`, `plan show|get` and `edit <id> --add-files`
   (no `merge`, `set`, other `edit`, `approve`, `resolve`, `undo`, `--allow-guard`, `--force` or `--by owner`). Your ownership
-  (`owned_files`, `shared_patch`) is fixed at the start, except free files you add (below).
+  (`owned_files`, `shared_patch`) is fixed; `--add-files` adds a free file.
 - `merge-track.mjs` stops the merge when the branch touches a protected path the task does not own: agent and CI
   setup, orchestrator scripts, hooks, agents, `queue.config.json`, `package.json`, and test, lint and type configs. The full list is
   `protectedPaths` (`queue.config.json`, default in `scripts/orchestrator/lib/queueConfig.js`).
@@ -91,12 +91,6 @@ and nothing else in the same command. On Windows, or with quotes in the text, wr
 Mention the id in the report, and a HIGH security finding in its own section.
 Noticed something outside your scope? Run `ravenseat finding "<title>" [--detail "..."] [--files a,b]` instead of fixing it.
 
-- **A file you need that your task does not own:** if it is free (a file, not a folder; no other active task owns it,
-  not a hotspot, not a guard or config file such as hooks, settings, agents, skills, CI, the queue config, package files
-  or check configs, and in a protected code folder such as the orchestrator scripts only a NEW file or its test),
-  add it yourself from your worktree before you change it: `ravenseat edit <ID> --add-files a,b` (adding never removes;
-  it is logged, and receive lists it as "files added during the track"). A refused file stays the owner's: put the
-  command it prints in your report as an owner question, and do not build on the file.
 - Change only what you own. Files the project lists as hotspots (`hotspots` in queue.config.json: navigation, layouts,
   central registries, i18n, feature flags) are never edited by a track unless your task has the path in
   `hotspot_patch`: deliver the component and a wiring specification instead, one line per change in `track-result.md`:
