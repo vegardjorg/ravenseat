@@ -382,16 +382,7 @@ function failedFileLine(line) {
  */
 function failingTestFiles(output) {
   const text = String(output ?? '').replace(/\u001b\[[0-9;]*m/g, '');
-  // dp1 r2 #2 and #6: a type error block, or a run cut short (bail, an interrupt), is a failure the FAIL lines miss.
-  if (/Unhandled (Error|Rejection)|^\s*(Type )?Errors\s+\d+\s+errors?\b|\binterrupted\b|\bbail(ed)?\b|\baborted\b/im.test(text)) return null;
-  // dp1 r2 #2: the vitest summary must be the last block: after "Test Files" only its own lines and npm's exit lines.
-  // npm's own notices count as exit lines too (10.12: npm's once-a-day "new major version" notice after the summary made
-  // every red full run lose its failing files).
-  const lines = text.split(/\r?\n/);
-  const last = lines.findLastIndex((l) => /^\s*Test Files\s/.test(l));
-  if (last < 0) return null;
-  const tailOk = (l) => !l.trim() || /^\s*(Tests|Snapshots|Start at|Duration)\s/.test(l) || /^\s*npm (error|ERR!|notice)(\s|$)/.test(l);
-  if (!lines.slice(last + 1).every(tailOk)) return null;
+  if (!summaryLast(text) || cutShort(text)) return null;
   const files = [];
   const confirmed = new Set();
   const marked = new Set();
@@ -408,11 +399,144 @@ function failingTestFiles(output) {
   for (const p of marked) confirmed.add(p);
   // dp1 r3 #1: one "Test Files" line whose parts add up to its total, so no file was left out (a bail set where this
   // module cannot see it leaves the total above the parts), and whose failed count is the number of FAIL files.
-  const counts = [...text.matchAll(/^\s*Test Files\s+(.*)$/gim)].map((m) => testFilesParts(m[1]));
-  if (!files.length || counts.length !== 1 || !counts[0] || counts[0].failed !== files.length) return null;
+  const count = testFilesCount(text);
+  if (!files.length || !count || count.failed !== files.length) return null;
   // rf1 SEC-M1: every FAIL file confirmed by the reporter, and every file line with failures among the FAIL files.
   if (!files.every((f) => confirmed.has(f)) || [...marked].some((f) => !files.includes(f))) return null;
   return files;
+}
+
+/**
+ * dp1 r2 #2: the vitest summary is the last block: after the last "Test Files" line only its own lines and npm's exit
+ * lines. npm's own notices count as exit lines too (10.12: npm's once-a-day "new major version" notice after the summary
+ * made every red full run lose its failing files). `text` without colours. Pure.
+ */
+function summaryLast(text) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const last = lines.findLastIndex((l) => /^\s*Test Files\s/.test(l));
+  if (last < 0) return false;
+  const tailOk = (l) => !l.trim() || /^\s*(Tests|Snapshots|Start at|Duration)\s/.test(l) || /^\s*npm (error|ERR!|notice)(\s|$)/.test(l);
+  return lines.slice(last + 1).every(tailOk);
+}
+
+/**
+ * dp1 r2 #2 and #6: what vitest itself prints when a run has a failure its FAIL lines miss, or was cut short: an
+ * unhandled error or rejection (its banner, "Vitest caught n unhandled errors", the summary's "Errors  n errors"), a type
+ * error block, a startup or source error, and a cancelled, interrupted or aborted run. RP-1 (FR-52): each only as the
+ * start of a line. These words used to count anywhere in the output, so a test file or a slow test whose NAME holds
+ * "interrupted" or "aborted" (vitest lists both on a passed line: rt07-interrupted.test.ts, "a conflicting revert is
+ * aborted") made every red full run of this repo lose its failing files, and a red full run then needed a second full
+ * run where a delta run would do. A bail is shut out where it is set (bareVitest, configBails); the count checks in
+ * failingTestFiles still catch a run that left files out.
+ */
+const CUT_SHORT = [
+  /^\s*(?:⎯+\s*)?Unhandled (?:Errors?|Rejections?)\b/i,
+  /^\s*Vitest caught \d+ unhandled errors?\b/i,
+  /^\s*(?:Type )?Errors\s+\d+\s+errors?\b/,
+  /^\s*(?:⎯+\s*)?(?:Startup|Collect|Source) Errors?\b/,
+  /^\s*(?:Test run (?:was )?(?:interrupted|cancell?ed|canceled|aborted)|Cancelling test run|The test run was aborted|CANCELLED\b)/i,
+  /^\s*(?:⎯+\s*)?Bail(?:ed)?\b/i,
+];
+
+/** Whether a vitest output (without colours) shows a failure outside the FAIL lines or a run cut short (CUT_SHORT). */
+function cutShort(text) {
+  return String(text ?? '')
+    .split(/\r?\n/)
+    .some((l) => CUT_SHORT.some((re) => re.test(l)));
+}
+
+/** The one "Test Files" count of an output (without colours) as testFilesParts gives it, or null (none, or more than one). */
+function testFilesCount(text) {
+  const counts = [...String(text ?? '').matchAll(/^\s*Test Files\s+(.*)$/gim)].map((m) => testFilesParts(m[1]));
+  return counts.length === 1 ? counts[0] : null;
+}
+
+/** A path as the reporter or the cache gives it, in one form: forward slashes, no leading "./". */
+const normPath = (p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '');
+
+/**
+ * RP-1 (FR-53): vitest's own results cache, the `results` of each node_modules/.vite/vitest/<hash>/results.json under
+ * `root` (vitest 3 keeps `[ "<project>:<file>", { duration, failed } ]` per test file there and rewrites it after a
+ * run), as one object keyed "<hash>/<project>:<file>". {} when there is no cache; null when a cache file cannot be read
+ * or parsed (then nothing can be compared). `fsMod` is for tests.
+ * @param {string} root
+ * @returns {Record<string, { duration?: number, failed?: boolean }> | null}
+ */
+function readVitestResults(root, fsMod = require('node:fs')) {
+  const pathMod = require('node:path');
+  const dir = pathMod.join(String(root ?? ''), 'node_modules', '.vite', 'vitest');
+  let hashes = [];
+  try {
+    hashes = fsMod.readdirSync(dir);
+  } catch {
+    return {}; // no cache folder: vitest has not run here, or keeps its cache elsewhere
+  }
+  const out = {};
+  for (const h of hashes) {
+    const file = pathMod.join(dir, h, 'results.json');
+    let text = null;
+    try {
+      text = fsMod.readFileSync(file, 'utf8');
+    } catch {
+      continue; // a folder without a results file
+    }
+    try {
+      const results = JSON.parse(text)?.results;
+      if (!Array.isArray(results)) return null;
+      for (const r of results) if (Array.isArray(r) && typeof r[0] === 'string') out[`${h}/${r[0]}`] = r[1];
+    } catch {
+      return null;
+    }
+  }
+  return out;
+}
+
+/**
+ * RP-1 (FR-53): the failing test files of a red plain vitest run read from vitest's results cache (readVitestResults
+ * before and after the run), for when failingTestFiles cannot confirm them from the output alone (a file line lost in
+ * a test's console block). Only entries this run wrote count: an entry new since `before`, or changed (vitest writes
+ * each file's run time again). The cache is shared (node_modules is linked into every worktree, and another run may
+ * write it at the same time), so it is never believed alone: null unless the output is a whole vitest run (the summary
+ * last, nothing cut short), its one "Test Files" count adds up and its failed count is exactly the number of files, and
+ * every file is one the reporter marked as failing (a FAIL line or a file line with failures) and the other way round.
+ * Pure.
+ * @param {{ before: object|null, after: object|null, output: string }} q
+ * @returns {string[] | null}
+ */
+function cacheFailingFiles({ before, after, output }) {
+  const isObj = (x) => x != null && typeof x === 'object' && !Array.isArray(x);
+  if (!isObj(before) || !isObj(after)) return null;
+  const text = String(output ?? '').replace(/\u001b\[[0-9;]*m/g, '');
+  if (!summaryLast(text) || cutShort(text)) return null;
+  const files = [];
+  for (const [key, v] of Object.entries(after)) {
+    if (!isObj(v) || v.failed !== true) continue;
+    const was = before[key];
+    if (isObj(was) && JSON.stringify(was) === JSON.stringify(v)) continue; // not written by this run
+    const colon = key.indexOf(':');
+    if (colon < 0) continue;
+    const p = normPath(key.slice(colon + 1));
+    if (p && !files.includes(p)) files.push(p);
+  }
+  const count = testFilesCount(text);
+  if (!files.length || !count || count.failed !== files.length) return null;
+  const marked = new Set();
+  for (const line of reporterLines(text)) {
+    const f = failedFileLine(line);
+    if (f) marked.add(f);
+    const m = /^\s*FAIL\s+(?:\|[^|]*\|\s+)?(\S+)/.exec(line);
+    if (m) marked.add(normPath(m[1]));
+  }
+  if (!files.every((f) => marked.has(f)) || [...marked].some((f) => !files.includes(f))) return null;
+  return files;
+}
+
+/**
+ * RP-1 (FR-23 rest): the line a red full run prints when its failing test files are not known, instead of naming one
+ * file from the first error: where the whole output is. Pure.
+ */
+function unknownFilesText(logFile) {
+  return `Red test files: unknown (the output does not account for every failure), see ${logFile ? String(logFile) : 'the output above'}.`;
 }
 
 /** "1 failed | 2 passed | 1 skipped (4)" as { failed, passed, ... }, or null unless the parts add up to the total. */
@@ -538,6 +662,10 @@ module.exports = {
   globRe,
   testConfig,
   failingTestFiles,
+  cacheFailingFiles,
+  readVitestResults,
+  unknownFilesText,
+  cutShort,
   reporterLines,
   ranTestFiles,
   bareVitest,
