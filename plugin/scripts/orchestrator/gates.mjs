@@ -1464,7 +1464,7 @@ function noteFailing(command, output, cacheBefore = null) {
   // anything else may fail in ways its FAIL lines do not show. Read from runCwd, where the command ran.
   const DC = require('./lib/deltaClass.js');
   const bails = DC.CONFIG_NAMES.some((n) => DC.configBails(readRunFile(n)));
-  const files = DC.bareVitest(command, runScripts()) && !bails ? (DC.failingTestFiles(output) ?? DC.cacheFailingFiles({ before: cacheBefore, after: cacheBefore ? DC.readVitestResults(runCwd) : null, output })) : null;
+  const files = (DC.bareVitest(command, runScripts()) || require('./lib/trackFlaky.js').declaredWrapper(command, readRunFile)) && !bails ? (DC.failingTestFiles(output) ?? DC.cacheFailingFiles({ before: cacheBefore, after: cacheBefore ? DC.readVitestResults(runCwd) : null, output })) : null;
   failingByCommand.set(command, files);
   if (mode !== 'quick') return;
   if (DC.vitestOutput(output)) shownByCommand.set(command, files ?? (bails ? null : DC.failingTestFiles(output)));
@@ -1673,7 +1673,7 @@ const FILE_PLAN =
         ...FILE_SETUP,
         failed: failedGates,
         filesOf: (c) => failingByCommand.get(c) ?? null,
-        commandFor: (c, files) => TF.fileRerunCommand(c, files, runScripts()),
+        commandFor: (c, files) => TF.fileRerunCommand(c, files, runScripts(), readRunFile),
         startSha: START.sha,
         // A clean copy holds exactly the commit (lib/gateClean.js), as the evidence entry says.
         startClean: cleanRun ? true : START.clean,
@@ -2004,7 +2004,7 @@ if (RED_FILES?.length) {
   const only = failedGates
     .map((c) => [c, (failingByCommand.get(c) ?? []).filter((f) => RED_FILES.includes(f))])
     .filter(([, mine]) => mine.length)
-    .map(([c, mine]) => TF.fileRerunCommand(c, mine, runScripts()));
+    .map(([c, mine]) => TF.fileRerunCommand(c, mine, runScripts(), readRunFile));
   const text = `Red test files (${RED_FILES.length}): ${TF.filesText(RED_FILES)}.${only.every(Boolean) ? ` Run only them: ${only.join(' ; ')}` : ''}`;
   console.log(text);
   if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
@@ -2021,7 +2021,7 @@ if (mode === 'quick' && failedCount && !surfaceChange && !recorded.tampered) {
   // The command for only them, when each red test command has one (a plain vitest run; lib/trackFlaky.js fileRerunCommand).
   const only = testRed.map((c) => {
     const mine = (failingByCommand.get(c) ?? []).filter((f) => !fileRerunRed || fileRerunRed.includes(f));
-    return mine.length ? TF.fileRerunCommand(c, mine, runScripts()) : null;
+    return mine.length ? TF.fileRerunCommand(c, mine, runScripts(), readRunFile) : null;
   });
   if (lines.length && lines[0].startsWith('Red test files (') && only.length && only.every(Boolean)) lines[0] += ` Run only them: ${only.join(' ; ')}`;
   for (const t of lines) {

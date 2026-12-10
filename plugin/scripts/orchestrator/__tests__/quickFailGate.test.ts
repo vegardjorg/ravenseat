@@ -72,6 +72,20 @@ const wrapper = (fake: string) =>
     '',
   ].join('\n');
 
+// A wrapper that declares its file flag (QUICK-FAIL-2, as scripts/test-changed.mjs): `--files a b` runs only those
+// files, so a red quick gate can rerun only its red files through the wrapper.
+const declaredWrapper = (fake: string) =>
+  [
+    '// gate-file-rerun: --files',
+    "import { spawnSync } from 'node:child_process';",
+    'const a = process.argv.slice(2);',
+    "const i = a.indexOf('--files');",
+    'const files = i >= 0 ? a.slice(i + 1) : [];',
+    `const r = spawnSync(process.execPath, [${JSON.stringify(fake)}, 'run', ...files], { stdio: 'inherit' });`,
+    'process.exit(r.status ?? 1);',
+    '',
+  ].join('\n');
+
 // A red run whose output does not account for its failures (no FAIL line), with a passing test's line last.
 const NOISY = [
   "console.log(' ✓ lib/c.test.ts (1 test) 2ms');",
@@ -115,6 +129,7 @@ function project(tests: Record<string, string>, quick: string[]) {
       'tests.json': JSON.stringify(tests),
       'fail.js': "console.log('lint red'); process.exit(1);\n",
       'wrap.mjs': wrapper(fake),
+      'wrapd.mjs': declaredWrapper(fake),
       'noisy.js': NOISY,
     },
     message: 'start',
@@ -205,6 +220,24 @@ describe('a red --quick gate names its failing test files (gates.mjs --quick)', 
     const rows = p.runRows();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ via: 'test:changed', gate: true, exit: 1, failed: 2, failed_file_count: 2, failed_files: [A, B] });
+  }, 120_000);
+
+  it('a wrapper that declares --files: only its red files rerun through it, and a still-red file keeps the gate red', () => {
+    const p = project({ [A]: 'red', [B]: 'red', [C]: 'green' }, ['node wrapd.mjs']);
+    const r = p.gatesRun();
+    expect(r.code).toBe(1);
+    expect(p.calls()).toEqual(['run', `run ${A} ${B}`]);
+    expect(r.out).toContain(`Run only them: node wrapd.mjs --files ${A} ${B}`);
+    expect(r.out).not.toContain('ALL GREEN');
+  }, 120_000);
+
+  it('a wrapper that declares --files: a flaky file is green on its rerun through the wrapper', () => {
+    const p = project({ [A]: 'flaky', [B]: 'green' }, ['node wrapd.mjs']);
+    const r = p.gatesRun();
+    expect(r.code).toBe(0);
+    expect(p.calls()).toEqual(['run', `run ${A}`]);
+    expect(r.out).toContain(`FLAKY: ${A}`);
+    expect(r.out).toContain('ALL GREEN');
   }, 120_000);
 
   it('an output that does not account for its failures: "not known", never the passing line', () => {
