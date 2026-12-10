@@ -59,7 +59,7 @@
 //
 // The auto batch (AUTO-BATCH, owner 10.12; lib/batchMerge.js autoBatchDecision): with more than merge.autoBatch
 // (0 = off, the default for now) tasks ready to merge (received, a green quick gate on the tip, no open block), the pulse starts
-// one detached run (`pulse-check --auto-batch-run <ids>`, under <dataFolder>/auto-batch.lock, once per set of tasks on
+// one detached run (`merge --auto-batch-run <ids>`, a queueWork command; under <dataFolder>/auto-batch.lock, once per set of tasks on
 // one base head: <dataFolder>/auto-batch.json): merge --batch --plan, the batch on a BATCH verdict, then the cost-solo
 // merges in delivery order, each the CLI's own command. Display lines, never an item:
 //   AUTO BATCH started for <ids> ...; log <file>      the run was started (an auto-batch time log row)
@@ -102,13 +102,12 @@ export const EXIT_USAGE = 2;
 const OW = require('./lib/ownerWait.js');
 
 const USE = 'Use: ravenseat pulse-check [--session "<name>"] [--scratchpad <dir>] [--include-owner] [--until <HH:MM|ISO> [--max-ticks <n>]]';
-// --auto-batch-run <ids> is the auto batch's own run (autoBatchStep starts it detached); not for people.
-const WITH_VALUE = { '--session': 'session', '--scratchpad': 'scratchpad', '--until': 'until', '--max-ticks': 'maxTicks', '--auto-batch-run': 'autoRun' };
+const WITH_VALUE = { '--session': 'session', '--scratchpad': 'scratchpad', '--until': 'until', '--max-ticks': 'maxTicks' };
 const FLAGS = ['--include-owner'];
 
 /** The arguments after the command word, or the reason they are wrong. */
 function parseArgs(args) {
-  const out = { session: null, scratchpad: null, includeOwner: false, until: null, maxTicks: null, autoRun: null };
+  const out = { session: null, scratchpad: null, includeOwner: false, until: null, maxTicks: null };
   for (let i = 0; i < args.length; i += 1) {
     const x = args[i];
     if (Object.hasOwn(WITH_VALUE, x)) {
@@ -129,11 +128,6 @@ function parseArgs(args) {
     if (out.until == null) return { error: '--max-ticks needs --until' };
     if (!/^[1-9]\d*$/.test(out.maxTicks)) return { error: '--max-ticks is a whole number from 1' };
     out.maxTicks = Number(out.maxTicks);
-  }
-  if (out.autoRun != null) {
-    const ids = out.autoRun.split(',').filter(Boolean);
-    if (!ids.length || ids.some((id) => !/^[\w.-]+$/.test(id))) return { error: '--auto-batch-run takes task ids separated by commas' };
-    out.autoRun = ids;
   }
   return out;
 }
@@ -646,17 +640,42 @@ function autoReady(queue, found) {
 }
 
 /**
- * The run itself (`pulse-check --auto-batch-run <ids>`, started detached by autoBatchStep): under the lock, the plan
- * (merge --batch --plan), then the batch on a BATCH verdict and the cost-solo merges in delivery order (lib/batchMerge.js
- * autoSteps), each the CLI's own command with all its checks. What the plan leaves (another SOLO reason, NEXT BATCH) is
- * said and left to the orchestrator. One auto-batch time log row. Returns { ran, steps, left }.
+ * The run itself (`merge --auto-batch-run <ids>`, started detached by autoBatchStep; cmdAutoBatchRun): under the lock,
+ * and only when merge.autoBatch is on, the ids are exactly the set the pulse started (auto-batch.json) on the current
+ * base head and each is still ready to merge (lib/batchMerge.js autoRunRefusal). Then the plan (merge --batch --plan),
+ * the batch on a BATCH verdict and the cost-solo merges in delivery order (autoSteps), each the CLI's own command with
+ * all its checks. What the plan leaves (another SOLO reason, NEXT BATCH) is said and left to the orchestrator. A run
+ * that lost its lock stops before the next step. One auto-batch time log row. Returns { ran, steps, left, refused? }.
  */
 function runAutoBatch(ids, { say = (l) => console.log(l) } = {}) {
-  const lock = BM.takeAutoLock(FOLDER, { key: BM.autoKey(ids, baseHead()) });
+  const base = baseHead();
+  const lock = BM.takeAutoLock(FOLDER, { key: BM.autoKey(ids, base) });
   if (!lock.ok) {
     say(`AUTO BATCH: another run holds the lock${lock.held?.pid ? ` (pid ${lock.held.pid})` : ''}${lock.error ? ` (${lock.error})` : ''}; nothing was done.`);
-    return { ran: false, steps: [], left: [] };
+    return { ran: false, steps: [], left: [], refused: 'the lock is held' };
   }
+  try {
+    const queue = read();
+    const refused = BM.autoRunRefusal({
+      ids,
+      threshold: BM.autoBatchOf(CONFIG),
+      known: (queue.tasks ?? []).map((o) => o.id),
+      ready: autoReady(queue, findDeliveries(queue)),
+      memory: BM.readAutoMemory(FOLDER),
+      base,
+    });
+    if (refused) {
+      say(`AUTO BATCH: refused, ${refused}; nothing was done.`);
+      return { ran: false, steps: [], left: [], refused };
+    }
+    return autoRunSteps(ids, { say });
+  } finally {
+    BM.releaseAutoLock(FOLDER);
+  }
+}
+
+/** The steps of a run that holds the lock and passed autoRunRefusal (runAutoBatch). */
+function autoRunSteps(ids, { say }) {
   const entry = path.join(HERE, 'ravenseat.mjs');
   const run = (args, timeout) => {
     const r = spawnSync(process.execPath, [entry, ...args], {
@@ -667,30 +686,49 @@ function runAutoBatch(ids, { say = (l) => console.log(l) } = {}) {
   };
   const steps = [];
   let left = [];
-  try {
-    const plan = run(['merge', '--batch', '--plan', ...ids], AUTO_PLAN_MS);
-    say(`AUTO BATCH plan for ${ids.join(' ')} (exit ${plan.code}):`);
-    if (plan.out) say(plan.out);
-    if (plan.code === 0) {
-      const s = BM.autoSteps(BM.parsePlan(plan.out), ids);
-      left = s.left;
-      for (const step of s.steps) {
-        BM.refreshAutoLock(FOLDER);
-        const r = run(step.args, AUTO_STEP_MS);
-        say(`AUTO BATCH ${CLI} ${step.args.join(' ')}: exit ${r.code}`);
-        if (r.out) say(r.out);
-        steps.push({ command: step.args.join(' '), code: r.code });
+  let lost = false;
+  const plan = run(['merge', '--batch', '--plan', ...ids], AUTO_PLAN_MS);
+  say(`AUTO BATCH plan for ${ids.join(' ')} (exit ${plan.code}):`);
+  if (plan.out) say(plan.out);
+  if (plan.code === 0) {
+    const s = BM.autoSteps(BM.parsePlan(plan.out), ids);
+    left = s.left;
+    for (const step of s.steps) {
+      // The lock is still ours (a stale takeover elsewhere would show here): else stop before the next merge.
+      if (!BM.refreshAutoLock(FOLDER)) {
+        lost = true;
+        say(`AUTO BATCH: the lock is no longer this run's; stopped before ${CLI} ${step.args.join(' ')}.`);
+        break;
       }
-      for (const l of left) say(`AUTO BATCH left ${l.id}: ${l.reason}`);
+      const r = run(step.args, AUTO_STEP_MS);
+      say(`AUTO BATCH ${CLI} ${step.args.join(' ')}: exit ${r.code}`);
+      if (r.out) say(r.out);
+      steps.push({ command: step.args.join(' '), code: r.code });
     }
-    logEvent([{
-      schema_v: 1, time: new Date().toISOString(), event: 'auto-batch', action: 'ran', ids,
-      plan: plan.code, steps, left: left.map((l) => l.id),
-    }]);
-    return { ran: true, steps, left };
-  } finally {
-    BM.releaseAutoLock(FOLDER);
+    for (const l of left) say(`AUTO BATCH left ${l.id}: ${l.reason}`);
   }
+  logEvent([{
+    schema_v: 1, time: new Date().toISOString(), event: 'auto-batch', action: 'ran', ids,
+    plan: plan.code, steps, left: left.map((l) => l.id), ...(lost ? { lost_lock: true } : {}),
+  }]);
+  return { ran: true, steps, left, lost };
+}
+
+/**
+ * `ravenseat merge --auto-batch-run <id,id,...>`: the auto batch's own run, under the queueWork command merge (the
+ * pulse-check that starts it only reads). cli/merge.mjs cmdMerge hands the flag here. Not for people: it refuses unless
+ * the pulse started exactly this set (runAutoBatch). Exit 0 when every step was green, 1 otherwise, 2 on a usage error.
+ */
+export function cmdAutoBatchRun() {
+  const i = a.indexOf('--auto-batch-run');
+  const ids = BM.autoRunIds(i >= 0 ? a[i + 1] : null);
+  if (!ids) {
+    console.error('ravenseat merge --auto-batch-run takes task ids separated by commas (the pulse starts it; not for people).');
+    process.exitCode = EXIT_USAGE;
+    return;
+  }
+  const r = runAutoBatch(ids);
+  process.exitCode = r.ran && !r.lost && r.steps.every((s) => s.code === 0) ? 0 : 1;
 }
 
 /** Starts the run detached, its output in a log file in the runs folder (like the stuck sweep's commands). */
@@ -700,7 +738,7 @@ function spawnAutoBatch(ids) {
   const file = path.join(folder, `auto-batch-${Date.now()}.log`);
   const fd = fs.openSync(file, 'a');
   try {
-    spawn(process.execPath, [path.join(HERE, 'ravenseat.mjs'), 'pulse-check', '--auto-batch-run', ids.join(',')], {
+    spawn(process.execPath, [path.join(HERE, 'ravenseat.mjs'), 'merge', '--auto-batch-run', ids.join(',')], {
       cwd: MAIN_TREE, detached: true, stdio: ['ignore', fd, fd], env: autoEnv(), windowsHide: true,
     }).unref();
   } finally {
@@ -750,12 +788,6 @@ export function cmdPulseCheck() {
   if (args.error) {
     console.error(`ravenseat pulse-check: ${args.error}. ${USE}`);
     process.exit(EXIT_USAGE);
-  }
-  // AUTO-BATCH: the detached run the pulse started; nothing else of the pulse (no marker, no items).
-  if (args.autoRun) {
-    const r = runAutoBatch(args.autoRun);
-    process.exitCode = r.ran && r.steps.every((s) => s.code === 0) ? 0 : 1;
-    return;
   }
   // The away loop has ended: one line and nothing else (no marker, no items), so the session stops the loop.
   const end = awayLoopEnd(args);

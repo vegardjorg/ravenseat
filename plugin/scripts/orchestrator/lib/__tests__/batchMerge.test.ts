@@ -641,6 +641,46 @@ describe('AUTO-BATCH: the pure rules (threshold, 0 = off, once, the PARTIAL that
     expect(BM.readAutoMemory(folder)).toEqual({ key: 'A,B@x' });
   });
 
+  it('r1: a stale lock is moved aside atomically; one that turned live meanwhile is put back and stays held', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-autobatch-'));
+    temporary.push(folder);
+    const file = path.join(folder, 'auto-batch.lock');
+    const now = Date.parse('2026-12-10T12:00:00.000Z');
+    fs.writeFileSync(file, JSON.stringify({ pid: 303, at: new Date(now).toISOString(), key: 'old' }));
+    // The first look says dead; by the second look (after the rename) another run has made it live.
+    let looks = 0;
+    const racy = () => ++looks > 1;
+    const r = BM.takeAutoLock(folder, { pid: 404, now, alive: racy });
+    expect(r.ok).toBe(false);
+    expect(r.held).toMatchObject({ pid: 303, key: 'old' });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).pid).toBe(303);
+    // A truly stale lock is taken over, and no aside file is left behind.
+    expect(BM.takeAutoLock(folder, { pid: 404, now, alive: () => false })).toEqual({ ok: true });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).pid).toBe(404);
+    expect(fs.readdirSync(folder).filter((f) => f.includes('.stale-'))).toEqual([]);
+    // pidAlive is lib/pidIdentity.js's: this process is alive, 0 and garbage are not.
+    expect(BM.pidAlive(process.pid)).toBe(true);
+    expect(BM.pidAlive(0)).toBe(false);
+    expect(BM.pidAlive('x')).toBe(false);
+  });
+
+  it('r1: the run refuses unless merge.autoBatch is on, the ids are the started set on this base, known and still ready', () => {
+    const base = sha('9');
+    const ids = ['A', 'B', 'C', 'D'];
+    const ok = { ids, threshold: 3, known: [...ids, 'E'], ready: ids, memory: { key: BM.autoKey(ids, base) }, base };
+    expect(BM.autoRunRefusal(ok)).toBeNull();
+    expect(BM.autoRunRefusal({ ...ok, threshold: 0 })).toBe('merge.autoBatch is 0 (off)');
+    expect(BM.autoRunRefusal({ ...ok, ids: ['A', '-x'] })).toBe('the ids are not task ids');
+    expect(BM.autoRunRefusal({ ...ok, known: ['A', 'B', 'C'] })).toBe('unknown task(s) D');
+    expect(BM.autoRunRefusal({ ...ok, memory: null })).toMatch(/not the set the pulse started/);
+    expect(BM.autoRunRefusal({ ...ok, base: sha('8') })).toMatch(/not the set the pulse started/);
+    expect(BM.autoRunRefusal({ ...ok, ids: ['A', 'B', 'C'] })).toMatch(/not the set the pulse started/);
+    expect(BM.autoRunRefusal({ ...ok, ready: ['A', 'B', 'C'] })).toBe('not ready to merge any more: D');
+    // The flag value: a task id shape, never a leading dash (a flag) or an empty part.
+    expect(BM.autoRunIds('A,B-2,c.3')).toEqual(['A', 'B-2', 'c.3']);
+    for (const bad of [null, '', '-A', 'A,,B', 'A,--force', 'A B', 'A;B']) expect(BM.autoRunIds(bad)).toBeNull();
+  });
+
   it('parsePlan and autoSteps: the batch, then the cost-solo merges in delivery order; other SOLO reasons are left', () => {
     const plan = [
       'SOLO E: its test pick is 10 % of the test files, under 20 %: a solo quick gate is cheaper (ravenseat merge E)',
@@ -724,9 +764,10 @@ describe('AUTO-BATCH: pulse-check starts the batch merge itself (temp repos, the
     expect(h).not.toContain('MERGE BATCH');
     expect(held.ranSteps()).toEqual([]);
     expect(held.find('A').status).toBe('review');
-    // The run itself, started while the lock is held, does nothing either.
+    // pulse-check only reads (queueRead): it has no run flag, so it can never merge (r1 H1); the run is merge --auto-batch-run.
     const again = held.run('pulse-check', '--auto-batch-run', 'A,B,C');
-    expect(again.out).toMatch(/another run holds the lock/);
+    expect(again.code).toBe(2);
+    expect(again.out).toMatch(/unknown flag --auto-batch-run/);
     expect(held.ranSteps()).toEqual([]);
   });
 });

@@ -592,34 +592,44 @@ function autoBatchDecision({ threshold, ready = [], lock = null, memory = null, 
   return { start: true, key, state: 'start', why: `${ready.length} ready to merge, over merge.autoBatch ${threshold}` };
 }
 
-/** Whether a process id is alive (signal 0; EPERM is alive, owned by another user). */
-function pidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return e?.code === 'EPERM';
-  }
+/** A task id as the run takes it: a letter or digit first (never a dash, so never a flag), then letters, digits, _ . -. */
+const TASK_ID = /^[A-Za-z0-9][\w.-]*$/;
+
+/** The ids of `--auto-batch-run a,b,c`, or null when one is missing, empty or not a task id shape. Pure. */
+function autoRunIds(value) {
+  if (typeof value !== 'string' || !value) return null;
+  const ids = value.split(',');
+  return ids.length && ids.every((id) => TASK_ID.test(id)) ? ids : null;
 }
+
+/**
+ * Why a run (merge --auto-batch-run) must not merge, or null. It merges only what the pulse decided: merge.autoBatch is
+ * on, every id is a known task, the set is exactly the one the pulse started (the memory key, on the current base head),
+ * and every task is still ready to merge (mergeReady, read again now). Pure.
+ * @param {{ ids: string[], threshold: number, known: string[], ready: string[], memory?: { key?: string }|null, base?: string|null }} x
+ */
+function autoRunRefusal({ ids, threshold, known = [], ready = [], memory = null, base = null }) {
+  if (!Array.isArray(ids) || !ids.length || ids.some((id) => !TASK_ID.test(String(id)))) return 'the ids are not task ids';
+  if (!(threshold > 0)) return 'merge.autoBatch is 0 (off)';
+  const unknown = ids.filter((id) => !known.includes(id));
+  if (unknown.length) return `unknown task(s) ${unknown.join(', ')}`;
+  if (!memory?.key || memory.key !== autoKey(ids, base))
+    return 'these ids on this base head are not the set the pulse started (auto-batch.json)';
+  const waiting = ids.filter((id) => !ready.includes(id));
+  if (waiting.length) return `not ready to merge any more: ${waiting.join(', ')}`;
+  return null;
+}
+
+/**
+ * Whether a process id is alive: lib/pidIdentity.js pidAlive (signal 0; ESRCH dead, any other error alive, so an
+ * unclear answer never takes a lock over).
+ */
+const pidAlive = (pid) => require('./pidIdentity.js').pidAlive(pid);
 
 const autoLockFile = (folder) => path.join(folder, AUTO_LOCK);
 
-/**
- * The lock of a run that holds it, or null: no file, a dead pid, or older than AUTO_STALE_MS. A file that cannot be read
- * yet counts as held while it is under AUTO_FRESH_MS old (a run that has just created it).
- * @returns {{ pid: number|null, at: string|null, key?: string|null }|null}
- */
-function readAutoLock(folder, { now = Date.now(), alive = pidAlive } = {}) {
-  const file = autoLockFile(folder);
-  let text;
-  let mtime;
-  try {
-    text = fs.readFileSync(file, 'utf8');
-    mtime = fs.statSync(file).mtimeMs;
-  } catch {
-    return null; // no lock
-  }
+/** The holder a lock file's text names, or null when it is stale (see readAutoLock). Pure apart from alive(). */
+function lockHolder(text, mtime, { now, alive }) {
   let lock = null;
   try {
     lock = JSON.parse(text);
@@ -633,8 +643,50 @@ function readAutoLock(folder, { now = Date.now(), alive = pidAlive } = {}) {
 }
 
 /**
+ * The lock of a run that holds it, or null: no file, a dead pid, or older than AUTO_STALE_MS. A file that cannot be read
+ * yet counts as held while it is under AUTO_FRESH_MS old (a run that has just created it).
+ * @returns {{ pid: number|null, at: string|null, key?: string|null }|null}
+ */
+function readAutoLock(folder, { now = Date.now(), alive = pidAlive } = {}) {
+  const file = autoLockFile(folder);
+  try {
+    return lockHolder(fs.readFileSync(file, 'utf8'), fs.statSync(file).mtimeMs, { now, alive });
+  } catch {
+    return null; // no lock
+  }
+}
+
+/**
+ * Moves a stale lock out of the way: a rename to a name of its own (atomic, so of two runs that both found it stale only
+ * one moves it), then a second look at what was moved. A lock that turned live in between (another run took it over
+ * first) is put back with a link that never overwrites, and reported as held. Returns the holder or null (moved).
+ */
+function moveStaleLock(file, { pid, now, alive }) {
+  const aside = `${file}.stale-${pid}-${now}-${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    fs.renameSync(file, aside);
+  } catch {
+    return null; // gone already: the next create decides
+  }
+  let holder = null;
+  try {
+    holder = lockHolder(fs.readFileSync(aside, 'utf8'), fs.statSync(aside).mtimeMs, { now, alive });
+    if (holder) fs.linkSync(aside, file);
+  } catch {
+    // error-ignored: a link that finds a new lock in place leaves that one; its holder sees the change on its refresh
+  }
+  try {
+    fs.rmSync(aside, { force: true });
+  } catch {
+    // error-ignored: a leftover aside file is never read as the lock
+  }
+  return holder;
+}
+
+/**
  * Takes the lock for one run (an exclusive create, so two runs never both get it). A stale lock (readAutoLock null) is
- * removed and the create tried once more.
+ * moved aside (moveStaleLock) and the create tried once more. The run checks it still holds the lock before each step
+ * (refreshAutoLock), so a takeover race costs at most the step under way.
  * @returns {{ ok: true }|{ ok: false, held: object|null, error?: string }}
  */
 function takeAutoLock(folder, { pid = process.pid, now = Date.now(), key = null, alive = pidAlive } = {}) {
@@ -650,11 +702,8 @@ function takeAutoLock(folder, { pid = process.pid, now = Date.now(), key = null,
     }
     const held = readAutoLock(folder, { now, alive });
     if (held) return { ok: false, held };
-    try {
-      fs.rmSync(file, { force: true });
-    } catch {
-      // error-ignored: the second create says whether it is gone
-    }
+    const back = moveStaleLock(file, { pid, now, alive });
+    if (back) return { ok: false, held: back };
   }
   return { ok: false, held: readAutoLock(folder, { now, alive }) };
 }
@@ -799,4 +848,6 @@ module.exports = {
   parsePlan,
   costSolo,
   autoSteps,
+  autoRunIds,
+  autoRunRefusal,
 };
