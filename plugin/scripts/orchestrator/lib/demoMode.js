@@ -89,6 +89,8 @@ const POST_OK = new Set([
 /** POST /api/action types that only change the demo queue. */
 const ACTION_OK = new Set([
   'resolve', 'approve', 'qa-ok', 'qa-deviation', 'pause', 'continue', 'flag-stuck', 'batch-in', 'batch-out', 'batch-pack',
+  // OF-2: Approve on a "needs files it does not own" card (edit --add-files, on the demo queue only).
+  'add-files',
 ]);
 /** Known refusals by class (the message says which); anything else is refused as unknown. */
 const ACTION_CLASS = {
