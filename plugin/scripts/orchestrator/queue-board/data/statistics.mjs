@@ -50,6 +50,31 @@ const UNC = require('../../lib/scheduleUncertainty.js');
 const LOADS = require('../../lib/loadSlots.js');
 
 /** statisticsData(ctx): the builders bound to the server's context, with their caches in this closure. */
+/** A permission-prompt row in the board's slim form: the time and the counted fields only. */
+function slimPromptRow(r) {
+  return { time: r.time, event: r.event, tool: r.tool ?? null, first: r.first ?? null, mode: r.mode ?? null };
+}
+
+/**
+ * The main session's permission prompts for the Statistics tab (PERM-1B): lib/eventStatistics.js promptStatistics over
+ * the last `windowDays` days (the same window as the other figures, queueStatistics WINDOW_DAYS), from the prompt rows
+ * and the `session` rows (an hour of main-session work). The same numbers as `ravenseat stats prompts` for that window.
+ */
+export function boardPrompts(rows, { now = Date.now(), windowDays = S.WINDOW_DAYS } = {}) {
+  const out = ES.promptStatistics(rows ?? [], { from: now - windowDays * 86_400_000, to: now });
+  return { ...out, days: windowDays };
+}
+
+/** boardPrompts, or null when it fails (the card then says so; the rest of the statistics still show). */
+function boardPromptsOrNull(rows) {
+  try {
+    return boardPrompts(rows);
+  } catch (e) {
+    console.error(`the permission prompt figures failed: ${e?.message ?? e}`);
+    return null;
+  }
+}
+
 export function statisticsData(ctx) {
   const { ROOT, REAL } = ctx;
 
@@ -117,7 +142,10 @@ export function statisticsData(ctx) {
       const redGates = [];
       // The card's History (lib/taskHistory.js, J5): every track gate run, red and green, in the same slim form.
       const trackGates = [];
+      // PERM-1B: the main session's permission prompts (hook-approval-wait.mjs) in a slim form (tool, first word, mode).
+      const prompts = [];
       for (const r of all) {
+        if (r?.event === 'permission-prompt') prompts.push(slimPromptRow(r));
         if (r?.event === 'gate' || r?.event === 'flakyGate') gates.push(SX.slimGateRow(r));
         else if (r?.event === 'compact' && r.scope !== 'session') compacts.push({ time: r.time });
         if (r?.event === 'gate' && r.track) {
@@ -126,7 +154,7 @@ export function statisticsData(ctx) {
           if (r.ok === false) redGates.push(slim);
         }
       }
-      logCache = { key, rows, events, guards, gates, compacts, redGates, trackGates, error: null };
+      logCache = { key, rows, events, guards, gates, compacts, redGates, trackGates, prompts, error: null };
     }
     return logCache;
   }
@@ -278,6 +306,8 @@ export function statisticsData(ctx) {
       // The slim gate rows too: "Gates run twice" (CI-1) reads their wait_sec and sha. Only event "gate": the flakyGate
       // rows in log.gates are already in log.events, and counting them twice would double the flaky figure.
       flow: boardFlow(queue, [...(log.events ?? []), ...(log.gates ?? []).filter((r) => r?.event === 'gate')]),
+      // PERM-1B: permission prompts per hour of main-session work, over the same window as the other figures.
+      prompts: boardPromptsOrNull([...(log.prompts ?? []), ...(log.events ?? [])]),
     };
     const version = crypto.createHash('sha1').update(JSON.stringify(data)).digest('hex').slice(0, 16);
     statCache = { key, version, data };

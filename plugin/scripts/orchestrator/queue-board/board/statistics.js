@@ -531,6 +531,44 @@ function guardTable(g) {
   );
 }
 
+/**
+ * "Permission prompts in the main session" (PERM-1B): the server's lib/eventStatistics.js promptStatistics over the
+ * Statistics window (the same numbers as `ravenseat stats prompts`). Prompts per hour of main-session work, then per
+ * tool, top first words and mode. Only counts and command first words: the rows hold no arguments or text.
+ */
+function promptCard(p, windowDays) {
+  const days = p?.days ?? windowDays;
+  const title = `Permission prompts in the main session, last ${days} days`;
+  const body = [];
+  if (!p) body.push(el('p', { class: 'empty', text: 'Could not build the permission prompt figures (see the board server log).' }));
+  else if (!p.prompts && !p.work_hours)
+    body.push(el('p', { class: 'empty', text: 'No permission prompt and no main-session work recorded in the window yet.' }));
+  else {
+    body.push(
+      el('p', {
+        class: 'prompt-per-hour',
+        text:
+          (p.per_hour == null ? 'No hour of main-session work' : `${counts(p.per_hour, p.per_hour % 1 ? 1 : 0)} per hour`) +
+          `: ${counts(p.prompts)} prompt${p.prompts === 1 ? '' : 's'} in ${counts(p.work_hours)} hour${p.work_hours === 1 ? '' : 's'} of main-session work.`,
+      }),
+    );
+    const modes = Object.entries(p.by_mode ?? {}).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    const rows = [
+      ...(p.by_tool ?? []).map((x) => ['Tool', String(x.tool), counts(x.n)]),
+      ...(p.by_first ?? []).map((x) => ['First word', String(x.first), counts(x.n)]),
+      ...modes.map(([k, n]) => ['Mode', k, counts(n)]),
+    ];
+    if (rows.length) body.push(metricsTableOf(['By', 'Value', 'Prompts'], rows));
+  }
+  return el(
+    'section',
+    { class: 'blocker-stat prompt-stat', 'aria-labelledby': 'prompt-stat-title' },
+    el('h4', { id: 'prompt-stat-title', class: 'stat-card-title', text: title }),
+    ...body,
+    adviceLine('Many prompts on the same first word: an allow rule or auto mode (ravenseat setup --settings, /fewer-permission-prompts).'),
+  );
+}
+
 /** A plain table (the blocker table's style): the header cells and the rows (first cell is the row header). */
 function metricsTableOf(head, rows) {
   return el(
@@ -1179,6 +1217,7 @@ function flowSectionOf(d) {
     el('div', { class: 'graphs' }, shrink, time),
     plansFollowUp(d.sections?.plans),
     blockerTable(d.blockers),
+    promptCard(d.prompts, d.windowDays),
     // The batch queue is work status, not statistics: one quiet line here instead of a tile.
     n.batchQueue?.count
       ? el('p', {
