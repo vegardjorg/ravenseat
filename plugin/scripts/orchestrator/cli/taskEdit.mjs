@@ -16,7 +16,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 
 import {
-  a, autoCleanFocus, branchFor, branchInfo, byName, checkExpect, die, edit, editLogged, focusCleanOut, FX, hasLock, L, lastEntry, LOCK, P,
+  a, autoAcceptContext, autoCleanFocus, BASE, GIT_ROOT, branchFor, branchInfo, byName, checkExpect, die, edit, editLogged, focusCleanOut, FX, hasLock, L, lastEntry, LOCK, P,
   missionMovedJson, missionMovedLine, moveLongMission, PREFIX, pulseCursor, read, readCursor, readMission, readPlans, require, undoHint, val, values, CONFIG, CLI, G, git,
 } from './context.mjs';
 import { attemptRows, logTime, measurementLine, measureTask, minutes, readTimeLog, saveMeasurement, turnWarningLines } from './tracks.mjs';
@@ -296,6 +296,8 @@ export function cmdCancel() {
 /** `ravenseat edit` (the usage is at the top of queue.mjs). */
 export function cmdEdit() {
   const [, id] = a;
+  // --add-files a,b (OF-1): adds to owned_files, never removes; the one ownership change a track may make after start.
+  if (a.includes('--add-files')) return addFilesEdit(id);
   const field = JSON.parse(val('--json') ?? '{}');
   // --accept "<criterion>" (repeatable) replaces the acceptance criteria (null in --json removes them).
   const accepts = values('--accept');
@@ -503,6 +505,102 @@ export function cmdEdit() {
       );
     if (undoHint()) console.log(undoHint());
   }
+}
+
+/**
+ * `ravenseat edit <id> --add-files a,b [--by owner]` (OF-1, FR-40; the rules are lib/ownedFilesAdd.js addFilesPlan).
+ * Adds entries to owned_files and never removes one, so it is not the locked replace (doneCheck LOCKED_FIELDS) that
+ * `--files` is: a track adds FREE files to its own task after the start (from its worktree, only its own task), and the
+ * owner (--by owner or theBoard, outside a track) adds guard and config files too. A file another active task owns, a
+ * hotspot or a path that is not repo-relative is refused for everyone. Logged in the changelog (undo takes it back),
+ * the time log (files-added) and as a remark that receive reads ("files added during the track").
+ */
+function addFilesEdit(id) {
+  const OFA = require('./lib/ownedFilesAdd.js');
+  const other = a.filter((x) => x.startsWith('--') && !['--add-files', '--by', '--answer-json'].includes(x));
+  if (other.length) die(`Not changed: --add-files goes alone (not with ${other.join(', ')}). ${CLI} edit ${id} --add-files a,b`);
+  const files = OFA.splitFiles(val('--add-files'));
+  const inTrack = trackBranchHere();
+  if (inTrack && inTrack !== `${PREFIX}${id}`)
+    die(`Not changed: a track adds files only to its own task (this worktree is ${inTrack}). Put what ${id} needs in your report.`);
+  const by = String(byName() ?? '').trim();
+  const owner = OWNER_BY.has(by) && !inTrack;
+  const H = require('./lib/hotspots.js');
+  const hotspots = H.hotspotsOf(CONFIG);
+  // A file under a protected code folder is a track's only when it is NEW (not on the base branch): an existing module
+  // can carry a rule (OF-1 fix round 1, H2). Fix round 2: the full ref refs/heads/<base> (a tag named like the base
+  // never decides, H1), one file list compared without case (M1), and any git error means every file exists (L1).
+  const head = BASE ? `refs/heads/${BASE}` : null;
+  const baseKnown = !!head && baseGit(['rev-parse', '--verify', '-q', `${head}^{commit}`]) != null;
+  const existsAtBase = OFA.baseLookup(
+    baseKnown ? baseGit(['ls-tree', '-r', '--name-only', head, '--', ...OFA.CODE_FOLDERS]) : null,
+  );
+  const who = owner ? 'owner' : inTrack ? 'track' : by || 'orchestrator';
+  let plan = null;
+  editLogged('edit', (queue) => {
+    const o = queue.tasks.find((x) => x.id === id);
+    if (!o) die(`Unknown task ${id}`);
+    plan = OFA.addFilesPlan(o, files, {
+      tasks: queue.tasks,
+      protectedPaths: autoAcceptContext(queue).protectedPaths,
+      isHotspot: (p) => H.isHotspot(p, hotspots),
+      owner,
+      existsAtBase,
+    });
+    if (plan.error) die(`Not changed: ${plan.error}`);
+    if (!plan.add.length) die(addFilesRefusal(id, plan, OFA));
+    o.owned_files = [...(o.owned_files ?? []), ...plan.add];
+    const f = H.ownershipErrors(o, hotspots);
+    if (f.length) die(`Invalid change: ${f.join('; ')}`);
+    const remark = OFA.addedRemark(plan.add, { by: who });
+    o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : []), `${new Date().toISOString()} ${remark}`];
+    if (owner) o.edited_at = new Date().toISOString();
+  });
+  logTime(id, 'files-added', OFA.addedRemark(plan.add, { by: who }));
+  if (a.includes('--answer-json')) {
+    console.log(JSON.stringify({ ok: true, id, added: plan.add, already: plan.already, refused: plan.refused, log: lastEntry?.nr ?? null }));
+    return;
+  }
+  console.log(`${id} owned_files: added ${plan.add.join(', ')}${plan.already.length ? ` (already owned: ${plan.already.join(', ')})` : ''}.`);
+  for (const l of addFilesRefusalLines(id, plan, OFA)) console.log(l);
+  if (undoHint()) console.log(undoHint());
+}
+
+/**
+ * git for the --add-files base check (OF-1 fix round 3, H1): in the queue's repo (GIT_ROOT), with the caller's GIT_*
+ * repo variables removed (a GIT_DIR prefix must not point it at a fake repo; as gates.mjs startState) and with
+ * --no-replace-objects (a refs/replace object must not rewrite the base tree). The output trimmed, or null on any error.
+ */
+function baseGit(args) {
+  const env = { ...process.env };
+  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_REPLACE_REF_BASE', 'GIT_NAMESPACE'])
+    delete env[k];
+  try {
+    return execFileSync('git', ['--no-replace-objects', '-c', 'core.quotepath=off', '-C', GIT_ROOT, ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      env,
+      maxBuffer: 64 * 1024 * 1024,
+      windowsHide: true,
+    }).trim();
+  } catch {
+    return null; // error-ignored: null makes every file count as existing (fail closed, baseLookup)
+  }
+}
+
+/** The NOT ADDED lines and, for guard and config files, the one ready owner command. */
+function addFilesRefusalLines(id, plan, OFA) {
+  const out = plan.refused.map((r) => `NOT ADDED: ${r.path} (${r.reason})`);
+  const forOwner = plan.refused.filter((r) => r.owner).map((r) => r.path);
+  if (forOwner.length) out.push(`For the owner (ravenseat question, or the report): ${OFA.ownerAddCommand(id, forOwner, { cli: CLI })}`);
+  return out;
+}
+
+/** The refusal when nothing could be added: every reason, and the owner command when there is one. */
+function addFilesRefusal(id, plan, OFA) {
+  const lines = addFilesRefusalLines(id, plan, OFA);
+  if (!lines.length) return `Not changed: ${id} already owns ${plan.already.join(', ')}.`;
+  return `Not changed: nothing to add.\n${lines.join('\n')}`;
 }
 
 /** `ravenseat edit-many` (the usage is at the top of queue.mjs). */

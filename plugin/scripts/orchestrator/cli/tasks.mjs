@@ -574,7 +574,13 @@ export function cmdAdd() {
     // K/D/D+, a D/D+ without a size. Warnings only; start and fill say them again. The protected path has its own line.
     // Not for a track's proposal: a track needs only id, title and mission, and the owner decides the rest on approval;
     // the lines come at the start, where the orchestrator reads them.
-    if (!track) for (const l of startCheckLines(n, { skip: named ? [named] : [] })) console.log(l);
+    // OF-1 (FR-40): a task with no owned_files gets ONE line with what happens later and the fix, also for a track's
+    // proposal (the approver reads it); it replaces the shorter PS-2 line (lib/startChecks.js emptyOwnershipLine).
+    const noFiles = noOwnedFilesLine(n, protectedPaths);
+    if (noFiles) console.log(noFiles);
+    if (!track)
+      for (const l of startCheckLines(n, { skip: named ? [named] : [] }))
+        if (!(noFiles && l.startsWith(`WARNING: ${n.id}: class `) && l.includes('with no owned_files'))) console.log(l);
     // FEEDBACK #77: invisible or control characters in the mission (a bidi override the author meant as escape text),
     // one line naming the code points (lib/helperScan.js hiddenCharWarning). The mission file is read when it is one.
     const hidden = require('./lib/helperScan.js').hiddenCharWarning(n.id, readMission(n).text, 'mission');
@@ -601,6 +607,26 @@ export function cmdAdd() {
       `WARNING: question without text (shown without text in "Waiting on you"): ${added.withoutText.join(', ')}. ` +
         'Add them in "question" in the add file, or: ravenseat question <id> --text "..." --type <type>.',
     );
+}
+
+/**
+ * The OF-1 WARNING for a new task with no owned_files (lib/ownedFilesAdd.js noOwnedFilesWarning), with the protected
+ * paths its title or mission names as a ready --files suggestion; null when it has files. A failure costs the line only.
+ */
+function noOwnedFilesLine(n, protectedPaths) {
+  try {
+    if ((n?.owned_files ?? []).length) return null;
+    const SC = require('./lib/startChecks.js');
+    // The PS-2 switch (planChecks.emptyOwnership) and lite mode (no ownership there) turn this line off too.
+    if (!SC.setup(CONFIG).emptyOwnership || LM.isLite(CONFIG)) return null;
+    const text = n?.mission == null ? '' : (readMission(n).text ?? '');
+    const named = SC.missionPaths({ ...n, mission: text });
+    const PR2 = require('./lib/queueProposals.js');
+    const literal = PR2.missionNamesProtected({ ...n, mission: text }, protectedPaths);
+    return require('./lib/ownedFilesAdd.js').noOwnedFilesWarning(n, { protectedPaths, named: literal ? [...named, literal] : named, cli: CLI });
+  } catch {
+    return null; // error-ignored: a warning line, never a stop of the add
+  }
 }
 
 /**

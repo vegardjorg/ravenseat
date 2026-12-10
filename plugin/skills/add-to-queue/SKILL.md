@@ -13,7 +13,7 @@ Background: `${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md` and `docs/queu
 
 **Lite mode:** run `ravenseat mode` first. If it says `lite`, skip steps 0 to 5: add one task per thing the user asked for
 with `ravenseat add "<short title>" --mission "<self-contained mission: what, why, where, how to check it>"` (add
-`--files <paths>` when you know the files it owns, `--depends <ids>` when it must wait for other tasks, `--priority 1-10`
+`--files <paths>` when you know the files it owns (`add` warns when there are none; folders end in "/"), `--depends <ids>` when it must wait for other tasks, `--priority 1-10`
 only when the user gave a priority). No class,
 size, value, project, feature, splitting or packing; ids, class K and the defaults come by themselves, and nothing
 is refused for being small. A task that needs the owner's decision first still waits on a registered question: use
@@ -69,6 +69,11 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
    uses (the modules it imports, the functions and types it calls, the config it reads) and list those files, or a
    folder with "/". A file in `owned_files` is never also in `reads`. Leave out what everything uses (a shared
    utility nobody changes): `reads` makes the task wait while another task changes the file.
+   **Never leave `owned_files` empty for a K, D or D+ task** (`add` warns): after the start a track can only add FREE
+   files (`ravenseat edit <id> --add-files a,b`: files only, not a hotspot, not owned by another active task, not a guard
+   or config file, and in a protected code folder only new files), and the merge stops on every protected path the branch changes that the task does not own. So never write
+   "find the files and list them; ravenseat edit adds them" in a mission: list the expected files or folders now
+   ("folder/" allowed), and use the ready `--files` suggestion `add` prints for protected paths the mission names.
 4. **Project and feature (REQUIRED):** every task gets `project` (from `ravenseat projects`) and `feature` (a short
    name the owner recognises). Tasks with visible UI get `"labels": ["visual"]`. Unsure of the project:
    `ravenseat classify --file <in.json>`. No fitting project: create one first:

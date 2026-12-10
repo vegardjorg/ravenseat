@@ -1,0 +1,296 @@
+// =============================================================
+// ownedFilesAdd.js: owned files at add, during the track and at receive (OF-1, plans/friction-log.md FR-40).
+//
+// Why: CCD-1 and LG-1 were added with owned_files [] and a mission line "ravenseat edit adds them". owned_files is
+// locked after the start, and every protected path the branch changes stops the merge, so the track could not add its
+// own files and the delivery needed an owner decision for 11 files. Three places close that gap:
+//   1. add:     noOwnedFilesWarning, one WARNING for a task with no owned_files: what happens later and the fix, with
+//               the protected paths the title or mission names as a ready --files suggestion.
+//   2. track:   addFilesPlan, `ravenseat edit <id> --add-files a,b` (cli/taskEdit.mjs). Adding never removes. A track
+//               (or the orchestrator) adds a FREE file: repo-relative, never a folder, not a hotspot, not owned by
+//               another active task, and not a guard or config file or an existing file in a protected folder (only a
+//               NEW file under plugin/scripts/orchestrator/; mustConfirm). Those stay the owner's (`--by owner`). The add is a
+//               remark on the task (FILES_ADDED_PREFIX), a changelog entry (editLogged) and a time log row.
+//               Decision: a protected path added this way does NOT need the owner again at merge (it is owned, so the
+//               merge guard passes, and the review reads the "files added during the track" line). Guard and config
+//               files (mustConfirm) are never self-added, so the merge still stops on them.
+//   3. receive: receiveLines, the files added during the track, and for protected paths the branch changes and the
+//               task still does not own, ONE ready owner command with the exact list (ownerAddCommand).
+// Pure: no file or process access; the callers pass the task, the queue's tasks and the config lists.
+// Tested in lib/__tests__/ownedFilesAdd.test.ts.
+// =============================================================
+'use strict';
+
+const G = require('./mergeGuard.js');
+
+/** The remark prefix that records a file added during the track (on the task's remarks, with its time). */
+const FILES_ADDED_PREFIX = 'files added during the track:';
+
+/**
+ * The protected folder that holds the queue's own source code in the plugin repo. A track may add a NEW file there
+ * (one that does not exist at the base, its tests included): an existing module there can carry a rule (queueConfig.js,
+ * shellCommands.js, doneCheck.js, merge-track.mjs ...), so it stays the owner's. Everything else that is protected,
+ * the installed floor `scripts/orchestrator/` included (hooks, settings, agents, skills, CI, the queue config,
+ * manifests and lockfiles, the test, lint and type configs, migrations), stays the owner's. (OF-1 fix round 1, H2.)
+ */
+const CODE_FOLDERS = Object.freeze(['plugin/scripts/orchestrator/']);
+/** Inside CODE_FOLDERS: a file that is itself a guard, a hook or a permission or settings writer stays the owner's. */
+const GUARD_NAME = /(guard|hook|permission|settings|secret|sandbox)/i;
+/** A folder of hooks or agent setup anywhere in the path stays the owner's. */
+const GUARD_FOLDER = /(^|\/)(hooks|agents|\.claude|\.claude-plugin|\.github|\.husky|\.githooks)\//i;
+
+const norm = (p) =>
+  String(p ?? '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^(\.\/)+/, '');
+
+/** Do two ownership entries overlap? "folder/" owns the folder (the rule of lib/logic/conflicts.js fileOverlap). */
+function overlap(a, b) {
+  const x = norm(a).toLowerCase();
+  const y = norm(b).toLowerCase();
+  if (!x || !y) return false;
+  if (x === y) return true;
+  if (x.endsWith('/') && y.startsWith(x)) return true;
+  if (y.endsWith('/') && x.startsWith(y)) return true;
+  return false;
+}
+
+/** Is the entry covered by one of the list's entries (the same path, or inside an owned folder)? */
+function covered(p, list) {
+  const x = norm(p).toLowerCase();
+  return (list ?? []).some((e) => {
+    const y = norm(e).toLowerCase();
+    return y && (y === x || (y.endsWith('/') && x.startsWith(y)));
+  });
+}
+
+/** The comma list of a --files / --add-files value, normalised, without empties and duplicates. */
+function splitFiles(value) {
+  const out = [];
+  for (const raw of String(value ?? '').split(',')) {
+    const p = norm(raw);
+    if (p && !out.includes(p)) out.push(p);
+  }
+  return out;
+}
+
+/** Why the entry is not a repo-relative path a task can own, or null. */
+function pathError(p) {
+  if (!p) return 'empty';
+  if (/^\//.test(p) || /^[A-Za-z]:/.test(p)) return 'not repo-relative (an absolute path)';
+  if (p.split('/').includes('..')) return 'not repo-relative (it climbs out with ..)';
+  if (/[*?[\]{}]/.test(p)) return 'a glob: name the files or a folder ending in "/"';
+  if (/[\0-\x1f]/.test(p)) return 'a control character in the path';
+  return null;
+}
+
+/** Is the path protected (the configured list plus the floor in lib/mergeGuard.js, or a migration)? */
+function isProtected(p, protectedPaths) {
+  const s = norm(p);
+  if (G.isProtected(s, protectedPaths)) return true;
+  if ((protectedPaths ?? []).length && G.isMigrationPath(s)) return true;
+  // A folder entry ("plugin/") that covers a protected folder or file inside it.
+  if (s.endsWith('/')) return [...G.CORE_PROTECTED, ...(protectedPaths ?? [])].some((b) => norm(b).toLowerCase().startsWith(s.toLowerCase()));
+  return false;
+}
+
+/**
+ * Must the owner add this path (never a track's own add)? A protected path that is not an ordinary source file in
+ * CODE_FOLDERS: hooks, settings, agents, skills, CI, the queue config, manifests and lockfiles, check configs and
+ * migrations; a FILE that exists at the base (existsAtBase); a guard file inside CODE_FOLDERS; and every folder entry,
+ * protected or not: a folder hides what it covers (a bare protected name in any folder, `.claude/` below it, a
+ * migration at any depth), and an owned folder passes the merge guard before any protected check (H1).
+ * existsAtBase: (p) => does the path exist on the base branch? Default: yes (fail closed).
+ */
+function mustConfirm(p, protectedPaths, { existsAtBase = () => true } = {}) {
+  const s = norm(p);
+  if (s.endsWith('/')) return true;
+  if (!isProtected(s, protectedPaths)) return false;
+  const low = s.toLowerCase();
+  if (!CODE_FOLDERS.some((f) => low.startsWith(f))) return true;
+  if (existsAtBase(s)) return true;
+  if (GUARD_FOLDER.test(low)) return true;
+  if (GUARD_NAME.test(low.split('/').pop())) return true;
+  return false;
+}
+
+/**
+ * existsAtBase from the base branch's file list (`git ls-tree -r --name-only refs/heads/<base> -- <folder>`): compared
+ * without case, so a path that differs from a base file only in case counts as existing (on Windows it IS that file;
+ * fix round 2, M1). `null` or anything not text (the git call failed, or the branch is missing) means every file
+ * exists: fail closed (L1). An empty list means the folder has no files at the base.
+ * @param {string|null|undefined} listText
+ * @returns {(p: string) => boolean}
+ */
+function baseLookup(listText) {
+  if (typeof listText !== 'string') return () => true;
+  const names = new Set(
+    listText
+      .split(/\r?\n/)
+      .map((x) => norm(x).toLowerCase())
+      .filter(Boolean),
+  );
+  return (p) => names.has(norm(p).toLowerCase());
+}
+
+/** The ready owner command that adds `files` to task `id`. */
+function ownerAddCommand(id, files, { cli = 'ravenseat' } = {}) {
+  return `${cli} edit ${id} --add-files ${files.join(',')} --by owner`;
+}
+
+/**
+ * The plan for `edit <id> --add-files`: which files are added, which the task already owns, and which are refused.
+ * @param {object} task the task (owned_files, shared_patch, status)
+ * @param {string[]} files normalised entries (splitFiles)
+ * @param {{ tasks?: object[], protectedPaths?: string[], isHotspot?: (p: string) => boolean, owner?: boolean, existsAtBase?: (p: string) => boolean }} o
+ *   owner: the owner's add (--by owner outside a track): a guard or config file and a folder are added too.
+ *   existsAtBase: does the file exist on the base branch (mustConfirm); default yes, so a caller without it fails closed.
+ * @returns {{ error: string|null, add: string[], already: string[], refused: { path: string, reason: string, owner: boolean }[] }}
+ */
+function addFilesPlan(task, files, { tasks = [], protectedPaths = [], isHotspot = () => false, owner = false, existsAtBase = () => true } = {}) {
+  const out = { error: null, add: [], already: [], refused: [] };
+  if (!task) return { ...out, error: 'unknown task' };
+  if (['done', 'cancelled'].includes(task.status)) return { ...out, error: `${task.id} is ${task.status}: nothing to add files to` };
+  if (!files.length) return { ...out, error: '--add-files needs a,b (repo-relative files, or folders ending in "/")' };
+  const mine = [...(task.owned_files ?? [])];
+  const others = (tasks ?? []).filter((x) => x && x.id !== task.id && G.ACTIVE_OWNER_STATUSES.includes(x.status));
+  for (const p of files) {
+    const bad = pathError(p);
+    if (bad) {
+      out.refused.push({ path: p, reason: bad, owner: false });
+      continue;
+    }
+    if (covered(p, mine)) {
+      out.already.push(p);
+      continue;
+    }
+    if (isHotspot(p)) {
+      out.refused.push({ path: p, reason: 'a hotspot: no task owns one (hotspot_patch, or a WIRE line in the report)', owner: false });
+      continue;
+    }
+    const holder = others.find((x) => [...(x.owned_files ?? []), ...(x.shared_patch ?? [])].some((e) => overlap(e, p)));
+    if (holder) {
+      out.refused.push({ path: p, reason: `owned by the active task ${holder.id}: only the owner changes another task's ownership`, owner: false });
+      continue;
+    }
+    if (!owner && mustConfirm(p, protectedPaths, { existsAtBase })) {
+      const reason = p.endsWith('/')
+        ? 'a folder: a track adds files only, the owner adds a folder'
+        : 'a guard or config file, or an existing file in a protected folder: the owner adds it';
+      out.refused.push({ path: p, reason, owner: true });
+      continue;
+    }
+    out.add.push(p);
+    mine.push(p);
+  }
+  return out;
+}
+
+/** The remark text for an add (FILES_ADDED_PREFIX), with who added. */
+function addedRemark(files, { by = 'track' } = {}) {
+  return `${FILES_ADDED_PREFIX} ${files.join(', ')} (by ${by})`;
+}
+
+/** The files added during the track, read back from the task's remarks (in order, no duplicates). */
+function addedDuringTrack(task) {
+  const out = [];
+  for (const r of task?.remarks ?? []) {
+    const s = String(r ?? '');
+    const at = s.indexOf(FILES_ADDED_PREFIX);
+    if (at < 0) continue;
+    const rest = s.slice(at + FILES_ADDED_PREFIX.length).replace(/\s*\(by [^)]*\)\s*$/, '');
+    for (const p of splitFiles(rest)) if (!out.includes(p)) out.push(p);
+  }
+  return out;
+}
+
+/**
+ * The changed protected paths the task does not own (owned_files or shared_patch) and no other active task owns:
+ * the ones the merge guard stops on and the owner can add with one command. A file another task owns is receive's
+ * OWNERSHIP line, never part of this list.
+ */
+function missingProtected(task, changed, { tasks = [], protectedPaths = [] } = {}) {
+  if (!task) return [];
+  const mine = [...(task.owned_files ?? []), ...(task.shared_patch ?? [])];
+  const others = (tasks ?? []).filter((x) => x && x.id !== task.id && G.ACTIVE_OWNER_STATUSES.includes(x.status));
+  const out = [];
+  for (const raw of changed ?? []) {
+    const p = norm(raw);
+    if (!p || out.includes(p) || !isProtected(p, protectedPaths) || covered(p, mine)) continue;
+    if (others.some((x) => (x.owned_files ?? []).some((e) => overlap(e, p)))) continue;
+    out.push(p);
+  }
+  return out;
+}
+
+/**
+ * Receive's lines (OF-1 #2 and #3): the files added during the track, and one ready owner command for the protected
+ * paths the branch changes without owning them. [] when there is nothing to say.
+ */
+function receiveLines(task, changed, { tasks = [], protectedPaths = [], cli = 'ravenseat' } = {}) {
+  if (!task) return [];
+  const out = [];
+  const added = addedDuringTrack(task);
+  if (added.length) out.push(`OWNED FILES: ${task.id} added ${added.length} file(s) during the track: ${added.join(', ')}. The review reads them as part of the task.`);
+  const missing = missingProtected(task, changed, { tasks, protectedPaths });
+  if (missing.length)
+    out.push(
+      `OWNER: ${task.id} changes ${missing.length} protected path(s) it does not own; the merge stops on them. ` +
+        `Read the diff, then add them with one command: ${ownerAddCommand(task.id, missing, { cli })}`,
+    );
+  return out;
+}
+
+/**
+ * The add WARNING for a task with no owned_files (OF-1 #1), or null: a task with files, a U task (an investigation
+ * without code) and a task without an id say nothing. `named`: repo paths the title or mission names (lib/startChecks.js
+ * missionPaths); the protected ones become a ready --files suggestion.
+ */
+function noOwnedFilesWarning(task, { protectedPaths = [], named = [], cli = 'ravenseat' } = {}) {
+  if (!task?.id || (task.owned_files ?? []).length || task.class === 'U') return null;
+  const prot = [];
+  for (const p of named ?? []) {
+    const s = norm(p);
+    if (s && !prot.includes(s) && isProtected(s, protectedPaths)) prot.push(s);
+  }
+  return (
+    `WARNING: ${task.id}: class ${task.class ?? 'K'} with no owned_files. After the start a track can only add free files (${cli} edit ${task.id} --add-files a,b, no folders); ` +
+    'guard and config files, existing files in protected folders and files other tasks own stay the owner\'s, and the merge stops on every protected path the branch changes that the task does not own. ' +
+    `List the expected files or folders now ("folder/" allowed): ${cli} edit ${task.id} --files ${prot.length ? prot.join(',') : '<files>'}` +
+    (prot.length ? ` (the protected paths the mission names; add the rest).` : '.')
+  );
+}
+
+/**
+ * Is this the track's own form of `ravenseat edit` (the push guard lets a queue track run only it): exactly the task id
+ * first (the CLI reads it there), then `--add-files <list>`, plain path characters only, no `..`, no --by, no folder.
+ * Anything else is no.
+ */
+function trackAddFilesArgs(args) {
+  const list = (args ?? []).map(String);
+  if (list.length !== 3 || list[1] !== '--add-files') return false;
+  const [id, , value] = list;
+  if (!/^[A-Za-z0-9._-]+$/.test(id) || id.startsWith('-')) return false;
+  if (!/^[A-Za-z0-9._/,@+-]+$/.test(value) || value.startsWith('-')) return false;
+  if (splitFiles(value).some((p) => p.endsWith('/'))) return false;
+  return splitFiles(value).every((p) => !pathError(p));
+}
+
+module.exports = {
+  FILES_ADDED_PREFIX,
+  CODE_FOLDERS,
+  splitFiles,
+  pathError,
+  isProtected,
+  mustConfirm,
+  baseLookup,
+  ownerAddCommand,
+  addFilesPlan,
+  addedRemark,
+  addedDuringTrack,
+  missingProtected,
+  receiveLines,
+  noOwnedFilesWarning,
+  trackAddFilesArgs,
+};
