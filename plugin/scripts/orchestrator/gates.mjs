@@ -1191,7 +1191,10 @@ if (evidenceWanted().wanted && evidenceFile()) {
     project: K.projectName ?? path.basename(K.root),
     kind: mode,
     track: option('--track') ?? TL.trackFromBranch(branchNow, K.branchPrefix),
-    ...GQ.beatFields(QUEUE_SETUP, { liveKept: true }),
+    // LH-T2c (review L2): a ceiling from the budget, so a holder that beats but hangs is taken over once this run must
+    // have ended: the first run and the two reruns (command and file), each with a fresh budget, plus 10 minutes.
+    // Only a run without a budget keeps ceilingSec 0 (never taken by age while it lives and beats).
+    ...GQ.beatFields(QUEUE_SETUP, { liveKept: true, ceilingSec: budgetSec > 0 ? 3 * budgetSec + 600 : 0 }),
   };
   // One try while the slot is held (never taking a holder that only looks silent: that needs a waiter's second look).
   const first = slot ? GQ.tryAcquire({ root: lockRoot, slots: 1, who, confirm: GQ.takesGoneOnly }) : null;

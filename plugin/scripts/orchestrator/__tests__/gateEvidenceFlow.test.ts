@@ -650,7 +650,7 @@ describe('LH-T2: no gate slot is held while waiting for the evidence lock, and t
     expect(JSON.parse(fs.readFileSync(path.join(slotDir, 'holder.json'), 'utf8')).pid).toBe(process.pid);
   }, 120_000);
 
-  it('LH-2: the run that holds the evidence lock declares a heartbeat and no age ceiling, and beats', () => {
+  it('LH-2: the run that holds the evidence lock declares a heartbeat and a ceiling from its budget, and beats', () => {
     const copy = path.join(os.tmpdir(), `lht2-holder-${process.pid}-${Date.now()}.json`);
     temporary.push(copy);
     const lockFile = (repo: string) => path.join(repo, 'data', 'gate-evidence.json.lock', 'slot-0', 'holder.json');
@@ -665,7 +665,8 @@ describe('LH-T2: no gate slot is held while waiting for the evidence lock, and t
     execFileSync('git', ['-C', p.repo, ...ID, 'commit', '-q', '-am', 'gate'], { stdio: 'ignore', env: cleanEnv() });
     const r = runNode(path.join(ORCH, 'gates.mjs'), ['--full', '--timeout-sec', '60'], { env: cleanEnv(), cwd: p.repo });
     expect(r.code, r.out).toBe(0);
-    expect(JSON.parse(fs.readFileSync(copy, 'utf8'))).toMatchObject({ beatSec: 30, staleSec: 300, ceilingSec: 0 });
+    // LH-T2c: the ceiling comes from the budget, 3 x 60 s + 600 s (no longer ceilingSec 0 for a run with a budget).
+    expect(JSON.parse(fs.readFileSync(copy, 'utf8'))).toMatchObject({ beatSec: 30, staleSec: 300, ceilingSec: 780 });
     expect(fs.existsSync(path.join(p.lock, 'slot-0')), r.out).toBe(false);
   }, 120_000);
 });
