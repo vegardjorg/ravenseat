@@ -2,7 +2,7 @@
 // dialogAlert.js: one alert when a dialog in the main session has waited past notify.afterMin (AUTO-3).
 //
 // Why: on 09.12.2026 one approval dialog froze the queue for 4 h 20 min overnight and nobody knew. Claude Code's
-// Notification hook fires once when a dialog opens (permission_prompt, idle_prompt) and has a short timeout, so it
+// Notification hook fires once when a dialog opens (permission_prompt) and has a short timeout, so it
 // cannot wait 5 minutes itself. hook-dialog-alert.mjs therefore saves the wait and starts one detached waiter, which
 // polls (a file stat, no tokens), sends ONE alert per wait once the limit is passed, and writes one time log row per
 // wait when it ends, so the board's Statistics can count dialog minutes per night.
@@ -23,8 +23,9 @@
 
 const crypto = require('node:crypto');
 
-/** The notifications that mean a dialog waits on the owner. */
-const KINDS = Object.freeze(['permission_prompt', 'idle_prompt']);
+/** The notifications that mean a dialog waits on the owner. Not idle_prompt: that is a finished turn waiting for the
+ *  next message, so it would alert every time the owner steps away (defaults review 10.12). */
+const KINDS = Object.freeze(['permission_prompt']);
 /** notify.afterMin when unset or invalid, and its bounds (one day at most). */
 const DEFAULT_AFTER_MIN = 5;
 const MAX_AFTER_MIN = 1440;

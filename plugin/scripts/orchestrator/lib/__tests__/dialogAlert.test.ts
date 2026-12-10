@@ -142,8 +142,9 @@ describe('starting a wait', () => {
   it('only the dialog notifications start one', () => {
     const w = world();
     expect(DA.startWait(w.io, { notification: 'auth_success' }, { watch: w.watch, who: 'main' })).toBe(false);
-    expect(DA.startWait(w.io, { notification: 'idle_prompt' }, { watch: w.watch, who: 'main' })).toBe(true);
-    expect(w.io.list()[0].wait).toMatchObject({ kind: 'idle_prompt', start: T0 });
+    expect(DA.startWait(w.io, { notification: 'idle_prompt' }, { watch: w.watch, who: 'main' })).toBe(false);
+    expect(DA.startWait(w.io, { notification: 'permission_prompt' }, { watch: w.watch, who: 'main' })).toBe(true);
+    expect(w.io.list()[0].wait).toMatchObject({ kind: 'permission_prompt', start: T0 });
   });
 
   it('a second prompt on the same transcript keeps the first start', () => {

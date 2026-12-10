@@ -44,7 +44,7 @@
       ] }
     ],
     "Notification": [
-      { "matcher": "permission_prompt|idle_prompt", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-dialog-alert.mjs"], "timeout": 10 }] },
+      { "matcher": "permission_prompt", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-dialog-alert.mjs"], "timeout": 10 }] },
       { "matcher": "permission_prompt", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-approval-wait.mjs"], "timeout": 10 }] }
     ],
     "PermissionDenied": [

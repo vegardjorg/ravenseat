@@ -8,7 +8,7 @@
 // `dialog-wait` time log row when the wait ends (lib/dialogAlert.js).
 //
 // Three modes:
-//   (none)          Notification hook (matcher permission_prompt|idle_prompt): saves the wait under
+//   (none)          Notification hook (matcher permission_prompt): saves the wait under
 //                   <dataFolder>/dialog-waits/ and starts the waiter when none runs. The watched transcript is the
 //                   waiting subagent's (found as hook-approval-wait.mjs does, lib/approvalWait.js), else the main one.
 //   SessionEnd      (no argument, picked by the event name): writes an end marker for the waits of the ending
