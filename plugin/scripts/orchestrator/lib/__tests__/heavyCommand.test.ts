@@ -8,8 +8,16 @@
 // warn by default, off and deny are taken, anything else is warn. The answers: warn is context for the agent (the
 // command runs), deny names the exact command to run instead. The shell reader reads the inner command of the
 // wrapper, so a push or an unknown package inside it is judged as if run bare; queue agents may run `heavy`.
+// HEAVY-EXIT (real processes, cli/heavy.mjs): a program path (./x, ../x, a/b) that does not exist is refused before a
+// slot is taken (exit 127, one line); a ./ path that exists runs on Windows too (cmd.exe gets backslashes); a run whose
+// first output line is the shell's "cannot start" line never ends 0, and says so in one line.
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterAll, describe, expect, it } from 'vitest';
 
 const H = require('../heavyCommand.js');
 const SC = require('../shellCommands.js');
@@ -168,5 +176,132 @@ describe('the wrapper hides nothing from the guards', () => {
     const push = PG.assess('ravenseat heavy -- git push origin queue/A-1', ctx);
     expect(push?.decision).toBe('deny');
     expect(push?.rule).toBe('agent-push');
+  });
+});
+
+describe('HEAVY-EXIT: a command that never ran never ends green (real processes)', () => {
+  const QUEUE = path.resolve(__dirname, '..', '..', 'queue.mjs');
+  const WIN = process.platform === 'win32';
+  const made: string[] = [];
+  afterAll(() => {
+    for (const m of made) {
+      try {
+        fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+      } catch {
+        /* left for the OS */
+      }
+    }
+  });
+
+  /** A temp project with its own queue root (never the machine's real queue), and `heavy` run in it. */
+  function project() {
+    const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'heavy-exit-')));
+    made.push(folder);
+    const data = path.join(folder, 'data');
+    fs.mkdirSync(data);
+    const configFile = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
+    const queueRoot = path.join(folder, 'gate-queue');
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      QUEUE_FOLDER: data,
+      QUEUE_CONFIG: configFile,
+      QUEUE_ROOT: folder,
+      QUEUE_TIME_LOG: path.join(folder, 'time.jsonl'),
+      QUEUE_GATE_QUEUE: 'on',
+      QUEUE_GATE_QUEUE_DIR: queueRoot,
+    };
+    delete env.QUEUE_GIT;
+    const heavy = (...args: string[]) => {
+      const r = spawnSync(process.execPath, [QUEUE, 'heavy', ...args], { encoding: 'utf8', env, cwd: folder, timeout: 50_000 });
+      return { code: r.status, out: (r.stdout ?? '') + (r.stderr ?? ''), err: r.stderr ?? '' };
+    };
+    /** A program at bin/<name> that exits with `code` (a .cmd file on Windows, an sh script elsewhere). */
+    const tool = (name: string, code: number) => {
+      fs.mkdirSync(path.join(folder, 'bin'), { recursive: true });
+      if (WIN) fs.writeFileSync(path.join(folder, 'bin', `${name}.cmd`), `@echo off\r\necho tool-ran\r\nexit /b ${code}\r\n`);
+      else fs.writeFileSync(path.join(folder, 'bin', name), `#!/bin/sh\necho tool-ran\nexit ${code}\n`, { mode: 0o755 });
+    };
+    return { folder, queueRoot, heavy, tool };
+  }
+
+  it('a ./ program that does not exist is refused before a slot is taken: exit 127 and one line naming it', () => {
+    const p = project();
+    const r = p.heavy('--', './node_modules/.bin/no-such-runner', 'run', 'a.test.ts');
+    expect(r.code, r.out).toBe(127);
+    const line = r.err.split(/\r?\n/).find((l) => l.startsWith('ravenseat heavy:')) ?? '';
+    expect(line, r.out).toContain('./node_modules/.bin/no-such-runner');
+    expect(line).toMatch(/nothing ran/);
+    expect(fs.existsSync(p.queueRoot), 'no slot was taken').toBe(false);
+  });
+
+  it('the same for one quoted line, and for a ../ path', () => {
+    const p = project();
+    expect(p.heavy('--', './bin/missing --version').code).toBe(127);
+    expect(p.heavy('--', '../no-such-folder-heavy-exit/x').code).toBe(127);
+    expect(fs.existsSync(p.queueRoot)).toBe(false);
+  });
+
+  it('a ./ program that exists runs (on Windows too), and its exit code comes back unchanged', () => {
+    const p = project();
+    p.tool('tool', 5);
+    const r = p.heavy('--', './bin/tool', '--flag');
+    expect(r.code, r.out).toBe(5);
+    expect(r.out).toContain('tool-ran');
+    const zero = project();
+    zero.tool('ok', 0);
+    const z = zero.heavy('--', './bin/ok');
+    expect(z.code, z.out).toBe(0);
+  });
+
+  it('a line whose first program the shell could not start, yet ended 0, is not green: exit 1 and one line', () => {
+    const p = project();
+    // The shell carries on after the missing program, so the line itself ends 0 (cmd.exe `&`, sh `;`).
+    const r = p.heavy('--', WIN ? 'no-such-program-heavy-exit & echo after' : 'no-such-program-heavy-exit; echo after');
+    expect(r.out).toContain('after');
+    expect(r.code, r.out).toBe(1);
+    expect(r.err).toMatch(/ravenseat heavy: the shell could not start .*no-such-program-heavy-exit.*nothing ran/);
+  });
+
+  it('a missing program piped into one that ends 0 is not green either', () => {
+    const p = project();
+    const r = p.heavy('--', 'no-such-program-heavy-exit 2>&1 | node -e "process.stdin.pipe(process.stdout)"');
+    expect(r.code, r.out).not.toBe(0);
+    // cmd.exe ends such a pipe 255 and prints nothing; sh sends its "not found" line down the pipe, read from stdout.
+    if (!WIN) expect(r.err).toMatch(/ravenseat heavy: the shell could not start no-such-program-heavy-exit/);
+  });
+
+  it('startLine: Windows gets backslashes in an existing path, other words and other platforms stay as typed', async () => {
+    const { startLine } = await import('../../cli/heavy.mjs');
+    const env = { PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+    const has = (want: string) => (p: string) => p.toLowerCase() === want.toLowerCase();
+    const win = { cwd: 'C:\\w', platform: 'win32', env };
+    const vitestCmd = has('C:\\w\\node_modules\\.bin\\vitest.cmd');
+    expect(startLine('./node_modules/.bin/vitest run a/b.test.ts', { ...win, exists: vitestCmd })).toEqual({
+      command: '.\\node_modules\\.bin\\vitest run a/b.test.ts',
+    });
+    expect(startLine('"./node_modules/.bin/vitest" run', { ...win, exists: vitestCmd })).toEqual({ command: '".\\node_modules\\.bin\\vitest" run' });
+    expect(startLine('npx vitest run a/b.test.ts', { ...win, exists: () => false })).toEqual({ command: 'npx vitest run a/b.test.ts' });
+    expect(startLine('./x run', { cwd: '/w', platform: 'linux', env: {}, exists: has('/w/x') })).toEqual({ command: './x run' });
+    const refused = startLine('./x run', { cwd: '/w', platform: 'linux', env: {}, exists: () => false });
+    expect(refused.refused?.code).toBe(127);
+    expect(refused.refused?.line).toContain('/w/x');
+    expect(refused.refused?.line).not.toContain('\n');
+  });
+
+  it('notStarted: only a first line from the shell counts', async () => {
+    const { notStarted } = await import('../../cli/heavy.mjs');
+    expect(notStarted({ errHead: "'.' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n" })?.what).toBe('.');
+    expect(notStarted({ outHead: 'sh: 1: vitest: not found\n' })?.what).toBe('vitest');
+    expect(notStarted({ errHead: 'The syntax of the command is incorrect.\r\n' })?.what).toBe('the command line');
+    expect(notStarted({ outHead: ' RUN  v3.2.4\n\nsh: 1: vitest: not found\n' })).toBe(null);
+    expect(notStarted({})).toBe(null);
+  });
+
+  it('a command that ran and failed keeps its own exit code and gets no such line', () => {
+    const p = project();
+    const r = p.heavy('--', 'node', '-e', "process.stderr.write('boom\\n');process.exit(9)");
+    expect(r.code, r.out).toBe(9);
+    expect(r.err).not.toMatch(/could not start/);
   });
 });
