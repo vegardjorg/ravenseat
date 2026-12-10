@@ -39,11 +39,22 @@ const GUARD_NAME = /(guard|hook|permission|settings|secret|sandbox)/i;
 /** A folder of hooks or agent setup anywhere in the path stays the owner's. */
 const GUARD_FOLDER = /(^|\/)(hooks|agents|\.claude|\.claude-plugin|\.github|\.husky|\.githooks)\//i;
 
-const norm = (p) =>
-  String(p ?? '')
+/**
+ * The canonical form of an entry (RV-OF1): forward slashes, no "." segment and no empty segment (`src//a.js` and
+ * `./src/./a.js` are `src/a.js`), so the overlap, covered, hotspot, protected and base checks and the stored entry all
+ * see one spelling. A leading "/" stays (pathError refuses it as absolute, `//server/x` included), ".." stays (pathError
+ * refuses it), and a trailing "/" or "/." keeps the entry a folder.
+ */
+function norm(p) {
+  const s = String(p ?? '')
     .trim()
-    .replace(/\\/g, '/')
-    .replace(/^(\.\/)+/, '');
+    .replace(/\\/g, '/');
+  const parts = s.split('/');
+  const kept = parts.filter((x) => x !== '' && x !== '.');
+  if (!kept.length) return '';
+  const last = parts[parts.length - 1];
+  return (s.startsWith('/') ? '/' : '') + kept.join('/') + (last === '' || last === '.' ? '/' : '');
+}
 
 /** Do two ownership entries overlap? "folder/" owns the folder (the rule of lib/logic/conflicts.js fileOverlap). */
 function overlap(a, b) {
@@ -96,19 +107,42 @@ function isProtected(p, protectedPaths) {
 }
 
 /**
+ * Is a path inside the code folder `code` protected by more than the code folder itself (RV-OF1, review B1)? The
+ * merge guard's own matcher (mergeGuard.js inList) runs over the floor and the configured list without the folder
+ * entries that cover the whole code folder (the code folder entry, or a folder above it such as "plugin/"): what is
+ * left is a bare protected name in any folder (CLAUDE.md, queue.config.json, lefthook.yml, package.json, .npmrc), a
+ * glob (vitest.config.*), a protected subfolder or file inside the code folder, or `**\/.claude/`. A migration at any
+ * depth counts too (the merge guard stops on it). Any of those makes the path the owner's, new or not.
+ */
+function protectedBeyondCodeFolder(s, code, protectedPaths) {
+  // The same list G.isProtected reads: undefined is the default list.
+  const list = protectedPaths === undefined ? require('./queueConfig.js').STANDARD.protectedPaths : (protectedPaths ?? []);
+  const rest = [...G.CORE_PROTECTED, ...list].filter((e) => {
+    const n = norm(e).toLowerCase();
+    return !(n.endsWith('/') && !/[*?]/.test(n) && code.startsWith(n));
+  });
+  if (G.inList(s, rest)) return true;
+  return (protectedPaths ?? []).length > 0 && G.isMigrationPath(s);
+}
+
+/**
  * Must the owner add this path (never a track's own add)? A protected path that is not an ordinary source file in
  * CODE_FOLDERS: hooks, settings, agents, skills, CI, the queue config, manifests and lockfiles, check configs and
- * migrations; a FILE that exists at the base (existsAtBase); a guard file inside CODE_FOLDERS; and every folder entry,
+ * migrations; inside CODE_FOLDERS a file any other protected rule matches (protectedBeyondCodeFolder: a nested
+ * CLAUDE.md, queue.config.json, package.json, a check config, a migration; RV-OF1), a FILE that exists at the base
+ * (existsAtBase) and a guard file; an empty entry; and every folder entry,
  * protected or not: a folder hides what it covers (a bare protected name in any folder, `.claude/` below it, a
  * migration at any depth), and an owned folder passes the merge guard before any protected check (H1).
  * existsAtBase: (p) => does the path exist on the base branch? Default: yes (fail closed).
  */
 function mustConfirm(p, protectedPaths, { existsAtBase = () => true } = {}) {
   const s = norm(p);
-  if (s.endsWith('/')) return true;
+  if (!s || s.endsWith('/')) return true;
   if (!isProtected(s, protectedPaths)) return false;
   const low = s.toLowerCase();
-  if (!CODE_FOLDERS.some((f) => low.startsWith(f))) return true;
+  const code = CODE_FOLDERS.find((f) => low.startsWith(f));
+  if (!code) return true;
+  if (protectedBeyondCodeFolder(s, code, protectedPaths)) return true;
   if (existsAtBase(s)) return true;
   if (GUARD_FOLDER.test(low)) return true;
   if (GUARD_NAME.test(low.split('/').pop())) return true;
@@ -273,8 +307,31 @@ function trackAddFilesArgs(args) {
   const [id, , value] = list;
   if (!/^[A-Za-z0-9._-]+$/.test(id) || id.startsWith('-')) return false;
   if (!/^[A-Za-z0-9._/,@+-]+$/.test(value) || value.startsWith('-')) return false;
-  if (splitFiles(value).some((p) => p.endsWith('/'))) return false;
-  return splitFiles(value).every((p) => !pathError(p));
+  const files = splitFiles(value);
+  // RV-OF1: the canonical list (a value of only "./" is empty, "src/a/." is a folder).
+  if (!files.length || files.some((p) => p.endsWith('/'))) return false;
+  return files.every((p) => !pathError(p));
+}
+
+/**
+ * The task ids a track branch may add files to (RV-OF1): the id in the branch name (`<prefix><id>`, as before) and
+ * every task whose `branch` field is this branch (a batch or adopted branch that carries several tasks). Not a track
+ * branch: none. `tasks` is the queue's task list; a task that is done or cancelled is left out.
+ * @param {string|null|undefined} branch
+ * @param {object[]|null|undefined} tasks
+ * @param {string|null|undefined} branchPrefix
+ * @returns {string[]}
+ */
+function ownTaskIds(branch, tasks, branchPrefix) {
+  const b = String(branch ?? '');
+  const pre = String(branchPrefix ?? '');
+  if (!pre || !b.startsWith(pre) || b === pre) return [];
+  const ids = [b.slice(pre.length)];
+  for (const t of Array.isArray(tasks) ? tasks : []) {
+    if (!t || typeof t.id !== 'string' || t.branch !== b || ['done', 'cancelled'].includes(t.status)) continue;
+    if (!ids.includes(t.id)) ids.push(t.id);
+  }
+  return ids;
 }
 
 module.exports = {
@@ -293,4 +350,5 @@ module.exports = {
   receiveLines,
   noOwnedFilesWarning,
   trackAddFilesArgs,
+  ownTaskIds,
 };
