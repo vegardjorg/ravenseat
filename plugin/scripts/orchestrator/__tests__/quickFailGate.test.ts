@@ -15,6 +15,7 @@
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import { copyRepoWithOrigin } from './fixtures/gitTemplate';
+import { cleanEnv } from './helpers/runNode';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -106,7 +107,7 @@ function project(tests: Record<string, string>, quick: string[]) {
   fs.writeFileSync(path.join(bin, 'vitest.cmd'), `@"${process.execPath}" "${fake}" %*\r\n`);
   fs.writeFileSync(path.join(bin, 'vitest'), `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`);
   fs.chmodSync(path.join(bin, 'vitest'), 0o755);
-  const g = (args: string[]) => execFileSync('git', ['-C', dir, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const g = (args: string[]) => execFileSync('git', ['-C', dir, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv() }).trim();
   copyRepoWithOrigin(dir, bare, {
     branch: 'main',
     files: {
