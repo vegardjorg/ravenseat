@@ -66,6 +66,11 @@
 // in quiet guidance or with instructionSize.mode off. A stat of the paths last looked at is all an unchanged set costs
 // (<dataFolder>/instruction-size.json). The rules and the text: lib/instructionNotice.js, with tests.
 //
+// OWNER REMINDER (REMIND-HOOK): in every main-session message (also <task-notification> and <agent-message>) while
+// something waits on the owner, one context line "N waiting on you: <ids>, I recommend: <first recommendation>", from
+// the queue itself (the `ravenseat decide` list). Never in a track (subagent or a linked worktree), none when nothing
+// waits, none with ownerQuestions.reminder off. See waitingReminder below; tested in lib/__tests__/contextGuard.test.ts.
+//
 // Fails OPEN: any internal error gives no output and exit 0, so the hook never blocks normal work.
 // =============================================================
 import fs from 'node:fs';
@@ -287,6 +292,60 @@ function awayLoopAdvice({ prompt, orchestrator }) {
   }
 }
 
+/**
+ * The owner reminder (REMIND-HOOK): "N waiting on you: <ids>, I recommend: <first recommendation>" in every main-session
+ * turn while anything waits on the owner, read from the queue itself, so neither filtered pulse/receive output nor a
+ * skipped pulse can hide it (plans/reports/owner-flow-vs-hms-2026-12-09.md, sections 3 and 5.4).
+ * The list is the one `ravenseat decide` shows (cli/decide.mjs currentInbox: queueBoard.board's inbox on the queue with
+ * done focus stages taken out, sorted by lib/queueDecisions.js, most impact first), without the git and transcript
+ * inputs (branch state, silent or spinning tracks, a red base): those cost a git call per turn, and decide shows them.
+ * Never in a track: a subagent (agent_id in the hook input) or a session whose cwd is a linked git worktree.
+ * ownerQuestions.reminder off gives no line. Friction: one line only while something waits; it stops nothing.
+ * Null when nothing waits, in a track, with the reminder off or on any error (advice only, the hook fails open).
+ */
+const REMIND_MAX_IDS = 5;
+const REMIND_MAX_RECOMMENDATION = 60;
+function inTrack(input) {
+  if (input?.agent?.id) return true;
+  try {
+    const t = require('./lib/projectRoot.js').gitTree(input?.cwd ?? process.cwd());
+    return !!t && !require('./lib/projectRoot.js').samePath(t.top, t.main);
+  } catch {
+    return false;
+  }
+}
+function waitingReminder(input) {
+  try {
+    if (config().ownerQuestions?.reminder === 'off') return null;
+    if (inTrack(input)) return null;
+    const queue = readJson(QUEUE_FILE);
+    if (!queue) return null;
+    let shown = queue;
+    try {
+      const fe = L.focusWithoutDone(queue);
+      if (fe.focus) shown = { ...queue, focus: fe.focus };
+    } catch {
+      // the focus evaluation failed: the queue as it is (as decide does)
+    }
+    const inbox = require('./lib/queueBoard.js').board(shown, { now: Date.now() }).inbox;
+    const items = require('./lib/queueDecisions.js').decisions(inbox);
+    if (!items.length) return null;
+    const ids = items.map((x) => x.id);
+    const more = ids.length > REMIND_MAX_IDS ? ` +${ids.length - REMIND_MAX_IDS} more` : '';
+    const first = items[0];
+    let rec = String(first.recommendation ?? first.options?.find((o) => o.recommended)?.label ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (rec.length > REMIND_MAX_RECOMMENDATION) rec = `${rec.slice(0, REMIND_MAX_RECOMMENDATION - 1)}…`;
+    const line =
+      `${ids.length} waiting on you: ${ids.slice(0, REMIND_MAX_IDS).join(', ')}${more}` +
+      (rec ? `, I recommend: ${rec}` : '');
+    return { additionalContext: line };
+  } catch {
+    return null; // error-ignored: a reminder only, the hook fails open
+  }
+}
+
 /** Adds an advice's text (cost guard, pause advice) to the context hook's output (a block stands alone). */
 function merge(out, cost) {
   if (!cost) return out;
@@ -354,9 +413,11 @@ async function main() {
   } catch {
     instructions = null;
   }
+  // The owner reminder (REMIND-HOOK): every main-session turn while something waits on the owner, never in a track.
+  const waiting = waitingReminder(input);
   if (n == null || n < Math.min(g.notice, g.windDown, g.compact)) {
     if (bind.changed) writeCursor(bind.cursor);
-    const out = merge(merge(merge(merge(null, cost), pause), away), instructions);
+    const out = merge(merge(merge(merge(merge(null, cost), pause), away), instructions), waiting);
     if (out) process.stdout.write(JSON.stringify(out));
     return;
   }
@@ -380,7 +441,8 @@ async function main() {
     merge(merge(merge(KV.hookOutput(b, { n, orchestrator: bind.orchestrator, g, compactions, mode }), cost), pause), away),
     instructions,
   );
-  if (out) process.stdout.write(JSON.stringify(out));
+  const withWaiting = merge(out, waiting);
+  if (withWaiting) process.stdout.write(JSON.stringify(withWaiting));
 }
 
 main().catch(() => process.exit(0));
