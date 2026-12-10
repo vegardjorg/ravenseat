@@ -58,7 +58,7 @@
 // nothing writes nothing. stuckPiggyback (below) is the throttled detect run other commands call (lib/stuckPiggyback.js).
 //
 // The auto batch (AUTO-BATCH, owner 10.12; lib/batchMerge.js autoBatchDecision): with more than merge.autoBatch
-// (default 3, 0 = off) tasks ready to merge (received, a green quick gate on the tip, no open block), the pulse starts
+// (0 = off, the default for now) tasks ready to merge (received, a green quick gate on the tip, no open block), the pulse starts
 // one detached run (`pulse-check --auto-batch-run <ids>`, under <dataFolder>/auto-batch.lock, once per set of tasks on
 // one base head: <dataFolder>/auto-batch.json): merge --batch --plan, the batch on a BATCH verdict, then the cost-solo
 // merges in delivery order, each the CLI's own command. Display lines, never an item:

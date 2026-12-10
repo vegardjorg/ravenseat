@@ -28,7 +28,7 @@
 //     the plan's verdict weighs sum(share) x Q (quick gate, full pick) against COST_FACTOR x F (full run) from
 //     test-runs.jsonl (pickShare, runTimes, batchCost, verdictLine, batchTrigger for the pulse).
 //
-//   * Auto batch (AUTO-BATCH, owner 10.12): merge.autoBatch N (default 3, 0 = off). When more than N tasks are ready to
+//   * Auto batch (AUTO-BATCH, owner 10.12): merge.autoBatch N (0 = off, the default until RV-BM1/RV-BM2 land; the owner then sets 3). When more than N tasks are ready to
 //     merge (mergeReady: received, a green gate on the tip, no open block), the pulse starts one run (autoBatchDecision,
 //     once per set of tasks on one base head, under the lock file autoLock*) that plans, merges the BATCH verdict as one
 //     batch and then the cost-SOLO tasks one by one in delivery order (parsePlan, autoSteps; cli/pulseCheck.mjs runs it).
@@ -517,7 +517,7 @@ function batchTrigger({ eligible, review, maxReview, cost }) {
 // Kept apart from the batch rules above, so changes to those merge cleanly.
 
 /** merge.autoBatch when it is missing or not a whole number from 0 to AUTO_MAX. */
-const AUTO_DEFAULT = 3;
+const AUTO_DEFAULT = 0; // off until the batch path guards (RV-BM1, RV-BM2) are on main; the owner then sets 3
 const AUTO_MAX = 50;
 /** A lock older than this is stale even when its pid is alive (a reused pid): a batch with solo merges is well under it. */
 const AUTO_STALE_MS = 6 * 60 * 60 * 1000;
@@ -526,7 +526,7 @@ const AUTO_FRESH_MS = 60 * 1000;
 const AUTO_LOCK = 'auto-batch.lock';
 const AUTO_MEMORY = 'auto-batch.json';
 
-/** The threshold: merge.autoBatch as a whole number from 0 (off) to AUTO_MAX, else the default 3. Pure. */
+/** The threshold: merge.autoBatch as a whole number from 0 (off) to AUTO_MAX, else the default 0 (off). Pure. */
 function autoBatchOf(cfg = {}) {
   const v = cfg?.merge?.autoBatch;
   return isInt(v, 0, AUTO_MAX) ? v : AUTO_DEFAULT;

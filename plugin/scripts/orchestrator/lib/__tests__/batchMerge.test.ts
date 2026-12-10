@@ -574,11 +574,11 @@ describe('AUTO-BATCH: the pure rules (threshold, 0 = off, once, the PARTIAL that
     expect(BM.partialReason({ id: 'X', delivered_partial: false }, { tip: sha('d') })).toBeNull();
   });
 
-  it('autoBatchOf: default 3, 0 is off, anything else invalid falls back to 3', () => {
-    expect(BM.autoBatchOf({})).toBe(3);
+  it('autoBatchOf: missing is 0 (off for now), 0 is off, anything else invalid falls back to off', () => {
+    expect(BM.autoBatchOf({})).toBe(0);
     expect(BM.autoBatchOf({ merge: { autoBatch: 0 } })).toBe(0);
     expect(BM.autoBatchOf({ merge: { autoBatch: 5 } })).toBe(5);
-    for (const bad of [-1, 2.5, '4', null, true, 51]) expect(BM.autoBatchOf({ merge: { autoBatch: bad } })).toBe(3);
+    for (const bad of [-1, 2.5, '4', null, true, 51]) expect(BM.autoBatchOf({ merge: { autoBatch: bad } })).toBe(0);
   });
 
   it('mergeReady: received, the quick gate green on exactly the tip, no open block', () => {
@@ -684,8 +684,8 @@ describe('AUTO-BATCH: pulse-check starts the batch merge itself (temp repos, the
     return p;
   };
 
-  it('four ready tasks over the default 3: one run plans, merges them as one batch (one gate run), and starts once', () => {
-    const p = autoProject(null);
+  it('four ready tasks over merge.autoBatch 3: one run plans, merges them as one batch (one gate run), and starts once', () => {
+    const p = autoProject(3);
     for (const id of ['A', 'B', 'C', 'D']) p.track(id, { [`${id.toLowerCase()}.txt`]: `${id}\n` });
     const r = p.run('pulse-check');
     expect(r.out).toMatch(/AUTO BATCH started for A B C D \(4 ready to merge, over merge\.autoBatch 3\)/);
@@ -700,13 +700,13 @@ describe('AUTO-BATCH: pulse-check starts the batch merge itself (temp repos, the
     expect(p.run('pulse-check').out).not.toContain('AUTO BATCH');
   });
 
-  it('the threshold itself starts nothing, 0 is off (the MERGE BATCH item stays), and a held lock waits', () => {
-    const three = autoProject(null);
+  it('the threshold itself starts nothing, no setting is off for now (the MERGE BATCH item stays), and a held lock waits', () => {
+    const three = autoProject(3);
     for (const id of ['A', 'B', 'C']) three.track(id, { [`${id.toLowerCase()}.txt`]: `${id}\n` });
     expect(three.run('pulse-check', '--include-owner').out).not.toContain('AUTO BATCH');
     expect(three.ranSteps()).toEqual([]);
 
-    const off = autoProject(0);
+    const off = autoProject(null); // merge.autoBatch missing: the default 0, off
     for (const id of ['A', 'B', 'C', 'D']) off.track(id, { [`${id.toLowerCase()}.txt`]: `${id}\n` });
     fs.writeFileSync(path.join(off.folder, 'test-runs.jsonl'), runRows(600, 600));
     const o = off.run('pulse-check', '--include-owner').out;
