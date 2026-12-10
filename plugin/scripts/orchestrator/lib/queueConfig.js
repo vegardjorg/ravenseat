@@ -531,7 +531,10 @@ const STANDARD = Object.freeze({
   // shown as "size not set" (the estimate still counts 30), ownerQuestionCount = at receive, ownerQuestions=<n> against
   // the items in the report's owner question section, maxTaskMin = a task whose content_min is over this many minutes
   // gets one line suggesting a split (PS-6, full mode, 0 = off), criteriaClasses = a task of these classes with no
-  // acceptance, no done_when and no no_criteria_reason gets one line (PS-7, [] = off).
+  // acceptance, no done_when and no no_criteria_reason gets one line (PS-7, [] = off), ownershipProse = the mission's
+  // "Owned files:" statement against owned_files (PS-5, OWN-1): warn (one line at add and start), refuse (add stops
+  // with the same line; for a repo where every unowned file is a merge stop) or off. warn: the one PS check that can
+  // stop is opt-in.
   planChecks: {
     missionPaths: true,
     emptyOwnership: true,
@@ -539,6 +542,7 @@ const STANDARD = Object.freeze({
     ownerQuestionCount: true,
     maxTaskMin: 180,
     criteriaClasses: ['D', 'D+'],
+    ownershipProse: 'warn',
   },
   // The checks at receive that hold the track's word against the record (lib/receiveClaims.js), each a WARN line in the
   // output and the review package, never a stop, 0 tokens (so on): claims = gates=OK, probe red then green and added

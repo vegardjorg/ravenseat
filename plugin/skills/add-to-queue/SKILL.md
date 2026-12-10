@@ -74,6 +74,9 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
    or config file, and in a protected code folder only new files), and the merge stops on every protected path the branch changes that the task does not own. So never write
    "find the files and list them; ravenseat edit adds them" in a mission: list the expected files or folders now
    ("folder/" allowed), and use the ready `--files` suggestion `add` prints for protected paths the mission names.
+   **One ownership source: the field.** Do not restate ownership in the mission ("Owned files: ..., and their tests"):
+   the track gets only `owned_files`, and `add` warns (or refuses, `planChecks.ownershipProse`) on a statement that
+   names a path the field lacks or words that are no path.
 4. **Project and feature (REQUIRED):** every task gets `project` (from `ravenseat projects`) and `feature` (a short
    name the owner recognises). Tasks with visible UI get `"labels": ["visual"]`. Unsure of the project:
    `ravenseat classify --file <in.json>`. No fitting project: create one first:
