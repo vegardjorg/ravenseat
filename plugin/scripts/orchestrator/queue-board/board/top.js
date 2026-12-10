@@ -428,8 +428,8 @@ function onboardingCard() {
       el(
         'li',
         null,
-        el('strong', { text: 'Answer questions ' }),
-        'in Decisions (the red count on the menu item) when the queue needs you.',
+        el('strong', { text: 'Waiting on you: ' }),
+        'answer questions in Decisions (the red count on the menu item) when the queue needs you.',
       ),
     ),
     t.data?.checks?.next
