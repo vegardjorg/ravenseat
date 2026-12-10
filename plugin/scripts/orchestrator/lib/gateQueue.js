@@ -37,7 +37,8 @@
 //   - LH-T2 (lock and hang audit 07.12): a holder checks at each beat that holder.json is still its own and is told when
 //     it lost it (startBeat onLost; gates.mjs then ends NOT COMPLETED). A waiter takes a holder that only looks silent
 //     after two looks one beat interval apart, so a sleep or clock jump never takes a live holder. The evidence lock
-//     holder declares ceilingSec 0: never taken over while it lives and beats. A `ravenseat heavy` run naming a few test
+//     holder declares its own ceiling (LH-T2c: about 3 x the run's budget + 10 min, ceilingSec 0 only for a run without a
+//     budget): not taken over by age before it while it lives and beats. A `ravenseat heavy` run naming a few test
 //     files gets the FAST LANE (<root>/fast, gateQueue.fastSlots/fastMaxFiles/fastMaxMin, heavyLane, startLaneCap).
 //     An older Ravenseat sharing the store does not read ceilingSec: it still takes a live evidence lock holder after
 //     MAX_HELD_MS (6 h), as it always did.
@@ -163,18 +164,20 @@ function setupFrom(cfg = {}, env = process.env) {
  * a beat it counts as stale. Each holder carries its own, so projects with other settings (or an older Ravenseat
  * without the fields) can share one folder: every reader judges a holder by what that holder declared.
  * staleMin 0: no fields, so the holder is judged by the old 3 hour rule.
- * liveKept (LH-2, the evidence lock): the holder also declares ceilingSec 0, so a live holder that still beats is never
- * taken over by age (a waiter ends NOT COMPLETED at its own deadline instead). The gate slot keeps the 6 hour ceiling.
+ * liveKept (LH-2, the evidence lock): the holder also declares ceilingSec, its own age ceiling. LH-T2c (review L2): the
+ * caller passes one from its time budget (gates.mjs: 3 x budgetSec + 600), so a holder that beats but hangs is taken
+ * over once its run must have ended; ceilingSec 0 (never taken by age while it lives and beats; a waiter ends NOT
+ * COMPLETED at its own deadline instead) is left only for a run without a budget. The gate slot keeps the 6 hour ceiling.
  * @param {{ staleMin: number }} setup setupFrom()
- * @param {{ liveKept?: boolean }} [opts]
+ * @param {{ liveKept?: boolean, ceilingSec?: number }} [opts]
  */
-function beatFields(setup, { liveKept = false } = {}) {
+function beatFields(setup, { liveKept = false, ceilingSec = 0 } = {}) {
   const min = Number(setup?.staleMin);
   const stuck = Number(setup?.stuckMin);
   // GQ-1: stuckSec, so every reader judges "alive but no progress" by what the holder declared.
   const stuckPart = stuck > 0 ? { stuckSec: Math.round(stuck * 60) } : {};
   if (!(min > 0)) return stuckPart;
-  return { beatSec: HOLD_BEAT_MS / 1000, staleSec: Math.round(min * 60), ...(liveKept ? { ceilingSec: 0 } : {}), ...stuckPart };
+  return { beatSec: HOLD_BEAT_MS / 1000, staleSec: Math.round(min * 60), ...(liveKept ? { ceilingSec: Number(ceilingSec) > 0 ? Math.round(Number(ceilingSec)) : 0 } : {}), ...stuckPart };
 }
 
 /**
@@ -413,15 +416,21 @@ function staleReason(holder, { now = Date.now(), alive = pidAlive, maxAgeMs = MA
   if (staleSec > 0) {
     const silent = now - mtimeMs;
     if (silent > staleSec * 1000) return `${BEAT_STOPPED} ${Math.round(silent / 60_000)} min ago`;
-    // LH-2: a holder that declares ceilingSec 0 (the evidence lock) is never taken over while it lives and beats.
+    // LH-2: a holder that declares ceilingSec 0 (an evidence lock run without a budget) is never taken over while it
+    // lives and beats; one with a ceiling (LH-T2c) is taken over past it.
     const ceiling = Number(holder.ceilingSec);
     if (holder.ceilingSec != null && ceiling === 0) return null;
     const maxHeld = holder.ceilingSec != null && ceiling > 0 ? ceiling * 1000 : MAX_HELD_MS;
-    if (!Number.isFinite(started) || now - started > maxHeld) return `it is older than ${Math.round(maxHeld / 3_600_000)} hours`;
+    if (!Number.isFinite(started) || now - started > maxHeld) return `it is older than ${heldText(maxHeld)}`;
     return null;
   }
   if (!Number.isFinite(started) || now - started > maxAgeMs) return `it is older than ${Math.round(maxAgeMs / 3_600_000)} hours`;
   return null;
+}
+
+/** A ceiling as text: minutes under 2 hours (LH-T2c: a budget-based ceiling such as 40 min), hours from there. */
+function heldText(ms) {
+  return ms < 2 * 3_600_000 ? `${Math.round(ms / 60_000)} min` : `${Math.round(ms / 3_600_000)} hours`;
 }
 
 /** What a slot folder holds: { missing: true }, or { text, holder, mtimeMs } (holder null when it cannot be read). */

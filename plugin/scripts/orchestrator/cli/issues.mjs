@@ -36,6 +36,8 @@ import { editPlans } from './planShared.mjs';
 import { ghRunner } from './ghRun.mjs';
 
 const GI = require('./lib/githubIssues.js');
+/** The cap of the queue.mjs add child (LH-T6). */
+const CHILD_TIMEOUT_MS = 120_000;
 const IL = require('./lib/issueLink.js');
 const RV = require('./lib/repoVisibility.js');
 const I = require('./lib/planInbox.js');
@@ -269,7 +271,10 @@ async function cmdImport(json) {
           encoding: 'utf8',
           env: { ...process.env, QUEUE_WAIT: 'off' },
           windowsHide: true,
+          timeout: CHILD_TIMEOUT_MS,
+          killSignal: 'SIGKILL',
         });
+        if (r.error?.code === 'ETIMEDOUT') die(`ISSUES: adding the tasks was stopped after ${CHILD_TIMEOUT_MS / 1000} s (its time cap); check ${CLI} show before running it again.`);
         if (r.status !== 0) die(`ISSUES: the tasks were not added:\n${String(r.stderr || r.stdout).trim()}`);
         const answer = JSON.parse(String(r.stdout).trim().split('\n').pop());
         for (const x of answer.added ?? []) {

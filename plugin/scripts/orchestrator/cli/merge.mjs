@@ -227,7 +227,103 @@ function batchFacts(o, tasks, { register }) {
   const QS = require('./lib/queueShare.js');
   if (QS.shareOf(CONFIG).on && files.some((p) => QS.sharedFile(p, CONFIG)))
     f.shareStop = 'it changes a shared queue file (the tracking guard runs in a solo merge)';
+  f.pick = receivePick(o);
   return f;
+}
+
+// ---- The cost verdict of merge --batch --plan and the pulse trigger (MB-1, BM-1 section 2) -----------------------------
+
+/**
+ * The share of the test files receive's quick gate picked on the task (lib/batchMerge.js pickShare), from its newest
+ * gates-receive-<id>.log (cli/merge/evidence.mjs receiveGates: in the receive scratchpad, else the queue folder). null
+ * when there is no log or no pick line: unknown, counted as a full pick in the cost and never a reason to merge solo.
+ */
+function receivePick(o) {
+  const roots = [...new Set([scratchpadFor(o.scratchpad ?? null), FOLDER].filter(Boolean))];
+  let best = null;
+  for (const root of roots) {
+    const file = path.join(root, `gates-receive-${o.id}.log`);
+    try {
+      const at = fs.statSync(file).mtimeMs;
+      if (!best || at > best.at) best = { file, at };
+    } catch {
+      // error-ignored: no log in this folder
+    }
+  }
+  if (!best) return null;
+  try {
+    return BM.pickShare(fs.readFileSync(best.file, 'utf8'));
+  } catch {
+    return null; // error-ignored: an unreadable log is an unknown share
+  }
+}
+
+/** Q and F (seconds) from the local test run log, as scripts/test-runs.mjs writes it (RAVENSEAT_TEST_RUNS_LOG, else <dataFolder>/test-runs.jsonl). */
+function runTimesNow() {
+  const file = process.env.RAVENSEAT_TEST_RUNS_LOG || path.join(FOLDER, 'test-runs.jsonl');
+  let text = '';
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return { Q: null, F: null, file };
+  }
+  const rows = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      rows.push(JSON.parse(line));
+    } catch {
+      // error-ignored: a cut or broken row
+    }
+  }
+  return { ...BM.runTimes(rows), file };
+}
+
+/** The plan's cost lines: one per task in the chain with its pick, the COST line and the one VERDICT line. */
+function planVerdict(chain, setup) {
+  for (const c of chain)
+    console.log(
+      `BATCH ${c.id}: ${c.pick == null ? 'pick unknown (no pick line in its receive gate log; counted as a full pick)' : `pick ${Math.round(c.pick * 100)} % of the test files`}`,
+    );
+  const t = runTimesNow();
+  const cost = BM.batchCost({ shares: chain.map((c) => c.pick ?? null), Q: t.Q, F: t.F });
+  console.log(`COST: ${cost.text} (run times from ${t.file})`);
+  console.log(`VERDICT: ${BM.verdictLine({ ids: chain.map((c) => c.id), cost, minSize: setup.minSize })}`);
+}
+
+/**
+ * The pulse's batch item (cli/pulseCheck.mjs): with at least two tasks in review, their batch facts read-only (no review
+ * items registered, nothing packed), and one `MERGE BATCH` line when lib/batchMerge.js batchTrigger holds. Never throws.
+ * @returns {{ ids: string[], line: string }|null}
+ */
+export function batchPulseItem(queue) {
+  try {
+    const use = L.spaceUse(queue);
+    if (use.review < 2) return null;
+    const setup = BM.setupOf(CONFIG);
+    const tasks = queue.tasks ?? [];
+    const review = tasks
+      .filter((x) => x.status === 'review')
+      .sort((x, y) => String(x.delivered ?? '').localeCompare(String(y.delivered ?? '')));
+    const eligible = [];
+    for (const o of review) {
+      const f = batchFacts(o, tasks, { register: false });
+      if (BM.eligibility(o, f).ok) eligible.push({ id: o.id, pick: f.pick ?? null });
+    }
+    const first = eligible.slice(0, setup.maxSize);
+    const t = runTimesNow();
+    const cost = BM.batchCost({ shares: first.map((e) => e.pick), Q: t.Q, F: t.F });
+    if (!BM.batchTrigger({ eligible: eligible.length, review: use.review, maxReview: use.maxReview, cost })) return null;
+    const ids = first.map((e) => e.id);
+    return {
+      ids,
+      line:
+        `MERGE BATCH ${ids.join(' ')}: ${eligible.length} task(s) in review may merge in one batch (${cost.text}). ` +
+        `Next: ${CLI} merge --batch --plan ${ids.join(' ')}`,
+    };
+  } catch {
+    return null; // error-ignored: the rest of the pulse
+  }
 }
 
 /** The copy of the repo the batch gate and the file runs use: one worktree, its dependencies linked (lib/gateClean.js). */
@@ -297,7 +393,7 @@ async function cmdMergeBatch() {
   for (const o of chosen) {
     const f = batchFacts(o, tasks, { register: !plan });
     const e = BM.eligibility(o, f);
-    if (e.ok) candidates.push({ id: o.id, branch: f.branch, tip: f.tip, files: f.files ?? [], head_start: o.head_start ?? null, issue: o.issue ?? null });
+    if (e.ok) candidates.push({ id: o.id, branch: f.branch, tip: f.tip, files: f.files ?? [], head_start: o.head_start ?? null, issue: o.issue ?? null, pick: f.pick ?? null });
     else solo.push({ id: o.id, reason: e.reason });
   }
   for (const s of solo) console.log(`SOLO ${s.id}: ${s.reason} (${CLI} merge ${s.id})`);
@@ -306,6 +402,7 @@ async function cmdMergeBatch() {
       `No batch: ${candidates.length} task(s) may go in one, and a batch needs ${setup.minSize}. ` +
         `${candidates.length ? `Merge ${candidates.map((c) => c.id).join(', ')} with ${CLI} merge <id>.` : ''}`.trim(),
     );
+    if (plan) console.log(`VERDICT: ${BM.verdictLine({ ids: candidates.map((c) => c.id), minSize: setup.minSize })}`);
     if (lockCtl) lockCtl.release();
     process.exitCode = plan ? 0 : 1;
     return;
@@ -318,6 +415,7 @@ async function cmdMergeBatch() {
     console.log(`BATCH ${p.chain.map((c) => c.id).join(' ') || '(none)'} on ${BASE} ${short(mainHead)}: one gate run for ${p.chain.length} merge(s).`);
     for (const c of p.chain) if (c.union.length) console.log(`UNION ${c.id}: ${c.union.join(', ')} (append-only, both sides kept)`);
     for (const w of p.waiting) console.log(`NEXT BATCH ${w.id}: ${w.reason}`);
+    planVerdict(p.chain, setup);
     console.log(`Nothing was changed. Run it: ${CLI} merge --batch ${p.chain.map((c) => c.id).join(' ')}`);
     return;
   }

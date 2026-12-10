@@ -38,6 +38,8 @@ import { a, CLI, CONFIG, die, FILE, FOLDER, HERE, LM, MAIN_TREE, read, require, 
 import { addTask, ensureProject } from './kickstart.mjs';
 
 const I = require('./lib/inspection.js');
+/** The cap of the queue.mjs cancel child (LH-T6). */
+const CHILD_TIMEOUT_MS = 120_000;
 const GR = require('./lib/guardRegistry.js');
 const FS = require('./lib/failureSignature.js');
 const QA = require('./lib/queueArchive.js');
@@ -336,7 +338,10 @@ function cmdSnooze() {
     if (task && ['proposed', 'waiting'].includes(task.status)) {
       const c = spawnSync(process.execPath, [QUEUE_PATH, 'cancel', r.proposal, '--remark', `snoozed by the inspection queue until ${r.until.slice(0, 10)}`], {
         encoding: 'utf8',
+        timeout: CHILD_TIMEOUT_MS,
+        killSignal: 'SIGKILL',
       });
+      if (c.error?.code === 'ETIMEDOUT') die(`Snoozed, but cancelling ${r.proposal} was stopped after ${CHILD_TIMEOUT_MS / 1000} s (its time cap). Run: ${CLI} cancel ${r.proposal}`);
       if (c.status !== 0) die(`Snoozed, but ${r.proposal} could not be cancelled: ${`${c.stdout ?? ''}${c.stderr ?? ''}`.trim()}`);
     }
   }

@@ -92,6 +92,12 @@
 // readDelta, read again at push time, never taken from the entry). The words say what was proven: "full GREEN at A, only tests/docs since
 // (delta GREEN at T, n tests)". Friction: none added; it accepts a narrower proof that still ran every changed test
 // (and the doc readers) on T, and a red full run on T still wins.
+// The repair proof (RP-1, FR-52) is the same rule on a red A: its entry names every failing test file (failing_files,
+// from the vitest output, or vitest's own results cache when the output alone cannot confirm them), git's diff A..T
+// touches every one of them with tests and docs only, and the green delta run on T showed it ran them. push-check says
+// "full RED at A repaired: delta GREEN at T, files ..." (repairText), and before the delta run it names `gates --delta`
+// (repairableText). A red A with unknown failing files, a failing file the change did not touch, or any code change
+// since A is no proof: that still needs a full run.
 //
 // DP-5, the CI proof (ciProof, setting push.ciProof, OFF by default; turning it on needs the owner's confirmation):
 // when neither a full run on T nor a delta proof holds, the push check and the push guard accept T when every workflow
@@ -785,7 +791,13 @@ function deltaCheck(entries, { sha, cfg, git }) {
   if (!d) {
     if (docsOnly) return docsProof();
     // dp1 r1 #9: when the change would be a delta, only the delta run is missing, and the hint says so (`ready`).
-    return { ok: false, why: `no delta run on ${at}`, ready: docsPlan.ok ? docsPlan.base : null };
+    // RP-1: on a red base, with its failing files (all changed since), so push-check can say what the run would repair.
+    return {
+      ok: false,
+      why: `no delta run on ${at}`,
+      ready: docsPlan.ok ? docsPlan.base : null,
+      ...(docsPlan.ok && docsPlan.red ? { readyRed: docsPlan.red } : {}),
+    };
   }
   if (d.ok !== true) return { ok: false, why: `the delta run on ${at} is red` };
   if (docsOnly) return docsProof();
@@ -800,6 +812,7 @@ function deltaCheck(entries, { sha, cfg, git }) {
     return {
       ok: false,
       ready: plan.base,
+      ...(plan.red ? { readyRed: plan.red } : {}),
       why: `the delta run on ${at} ran against ${base.slice(0, 7)}, but the newest full gate run on an ancestor is at ${plan.base.slice(0, 7)}; run ravenseat gates --delta again`,
     };
   // dp1 r2 #3: the run must show it ran every changed test, and so every failing file of a red base (all of which
@@ -812,6 +825,32 @@ function deltaCheck(entries, { sha, cfg, git }) {
       why: `the delta run on ${at} did not show that it ran ${unseen.slice(0, 3).join(', ')}${unseen.length > 3 ? ', ...' : ''} (it needs vitest's per-file lines for every changed test)`,
     };
   return { ok: true, base, tests: d.tests_seen, changed: { tests: plan.cls.tests, docs: plan.cls.docs }, red: plan.red, ...(plan.flaky ? { flaky: plan.flaky } : {}) };
+}
+
+/** At most `max` paths of a list, joined, with "+N more" after them. */
+const someFiles = (files, max = 10) => {
+  const list = commandList(files);
+  return `${list.slice(0, max).join(', ')}${list.length > max ? ` +${list.length - max} more` : ''}`;
+};
+
+/**
+ * RP-1 (FR-52): the repair proof's own words: a red full run on `base` whose failing test files (`files`) a
+ * tests/docs-only change fixed, proven by a green delta run on `sha`. Pure.
+ */
+function repairText({ base, sha, files }) {
+  return `full RED at ${String(base).slice(0, 7)} repaired: delta GREEN at ${String(sha).slice(0, 7)}, files ${someFiles(files)}`;
+}
+
+/**
+ * RP-1 (FR-52): the hint before the delta run: the newest full run on an ancestor is red in known files, and the
+ * change since is tests and docs only and touches every one of them. Pure.
+ */
+function repairableText({ base, files }) {
+  const list = commandList(files);
+  return (
+    `the full gate at ${String(base).slice(0, 7)} was red in ${list.length} test file(s) (${someFiles(list)}), and only tests and docs ` +
+    'changed since, touching all of them: a green delta run on the tip repairs it, no second full run'
+  );
 }
 
 /** dp1 item 15: the one text for a docs-only change since a green full run (pushProof, and gates --delta's line). */
@@ -928,9 +967,11 @@ function ciProof({ entries = [], sha, cfg, gh, git = null }) {
  *   gh?: ((args: string[]) => { missing?: boolean, code: number|null, out: string, timedOut?: boolean }) | null }} q
  * @returns {{ verdict: 'green'|'red'|'missing'|'off', proof: 'full'|'delta'|'ci'|null, base?: string, tests?: number,
  *   text: string|null, why: string|null, ciWhy: string|null, checks?: object[], deltaBase?: string|null,
- *   flaky?: string[], failing?: string[] }}  flaky: the full run's test files that were green only on the file rerun
- *   (rf1, the entry's flaky_files; on a red run the ones that passed while others stayed red), or a red delta base's;
- *   failing: a red full run's failing test files
+ *   flaky?: string[], failing?: string[], repaired?: { base: string, files: string[], line: string },
+ *   repairable?: { base: string, files: string[] } }}  flaky: the full run's test files that were green only on the file
+ *   rerun (rf1, the entry's flaky_files; on a red run the ones that passed while others stayed red), or a red delta
+ *   base's; failing: a red full run's failing test files; repaired (RP-1): a delta proof on a red base, its failing files
+ *   and repairText's line; repairable (RP-1): only the delta run is missing, on a red base whose failing files all changed
  */
 function pushProof({ folder, sha, cfg, git = null, gh = null }) {
   try {
@@ -967,7 +1008,17 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
     }
     const d = git && deltaProofOn(cfg) ? deltaCheck(entries, { sha, cfg, git }) : null;
     if (!d?.ok) {
-      const none = { verdict: 'missing', proof: null, text: null, why: d?.why ?? null, ciWhy: null, ...(d ? { deltaBase: d.ready ?? null } : {}) };
+      const none = {
+        verdict: 'missing',
+        proof: null,
+        text: null,
+        why: d?.why ?? null,
+        ciWhy: null,
+        ...(d ? { deltaBase: d.ready ?? null } : {}),
+        // RP-1: the newest full run is red, its failing files are known and the change since touches every one of
+        // them with tests and docs only: a green delta run on the tip repairs it, no second full run.
+        ...(d?.ready && d.readyRed?.length ? { repairable: { base: d.ready, files: d.readyRed } } : {}),
+      };
       const ci = typeof gh === 'function' ? ciProof({ entries, sha, cfg, gh, git }) : null;
       if (!ci) return none;
       if (!ci.ok) return { ...none, ciWhy: ci.why };
@@ -992,6 +1043,8 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
       ciWhy: null,
       // SEC-M2: a red base whose file rerun found some files flaky: the delta proof names them, as a green full run does.
       ...(d.flaky?.length ? { flaky: d.flaky } : {}),
+      // RP-1 (FR-52): a red full run repaired by a tests/docs-only change, proven by the green delta run on the tip.
+      ...(d.red?.length ? { repaired: { base: d.base, files: d.red, line: repairText({ base: d.base, sha, files: d.red }) } } : {}),
     };
   } catch {
     return { verdict: 'missing', proof: null, text: null, why: null, ciWhy: null };
@@ -1204,6 +1257,8 @@ module.exports = {
   newestFullBase,
   deltaPlan,
   docsOnlyText,
+  repairText,
+  repairableText,
   deltaProofOn,
   deltaCheck,
   pushProof,

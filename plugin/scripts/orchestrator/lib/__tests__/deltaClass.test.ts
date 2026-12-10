@@ -283,6 +283,114 @@ describe('failingTestFiles: the failing test files of a red vitest run, only whe
     const skipped = [' ❯ lib/__tests__/a.test.ts (1 test | 1 failed) 3ms', ' FAIL  lib/__tests__/a.test.ts > x', ' Test Files  1 failed | 1 passed | 1 skipped (3)', '      Tests  1 failed (1)'].join('\n');
     expect(DC.failingTestFiles(skipped)).toEqual(['lib/__tests__/a.test.ts']);
   });
+  // RP-1 (FR-52): the shape of this repo's red full run (25c799f): passed files and slow tests whose names hold
+  // "interrupted" and "aborted" (vitest lists slow tests by name on a passed file), one failing test file.
+  const fullRun = (extra: string[] = []) =>
+    [
+      '> ravenseat@0.24.0 test',
+      '> vitest run',
+      '',
+      ' RUN  v3.2.4 C:/prosjekter/x',
+      '',
+      ' ✓ plugin/scripts/orchestrator/__tests__/redteam/rt07-interrupted.test.ts (2 tests) 65110ms',
+      "   ✓ RT-07: interrupted in the middle, the user works on, and the queue finishes it > killed in the gates  32349ms",
+      ' ✓ plugin/scripts/orchestrator/lib/__tests__/undoMerge.test.ts (9 tests) 6001ms',
+      '   ✓ ravenseat undo <id>: a conflicting revert is aborted > a later task changed the same lines  5515ms',
+      ' ❯ plugin/scripts/orchestrator/lib/__tests__/queueBlockers.test.ts (5 tests | 1 failed) 4415ms',
+      '   × blocker reasons (pure) > the fixed table has exactly the agreed codes 8ms',
+      '     → expected [ …(12) ] to deeply equal [ …(13) ]',
+      ...extra,
+      '',
+      '⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯',
+      '',
+      ' FAIL  plugin/scripts/orchestrator/lib/__tests__/queueBlockers.test.ts > blocker reasons (pure) > the fixed table has exactly the agreed codes',
+      "AssertionError: expected [ 'merge-conflict', 'aborted' ] to deeply equal [ 'merge-conflict' ]",
+      '',
+      '⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯',
+      '',
+      ' Test Files  1 failed | 2 passed (3)',
+      '      Tests  1 failed | 15 passed (16)',
+      '   Start at  16:47:12',
+      '   Duration  1310.2s (transform 9ms, setup 21ms, collect 221ms, tests 1300s, environment 0ms, prepare 220ms)',
+      '',
+      'npm notice',
+      'npm notice New major version of npm available! 11.13.0 -> 12.2.3',
+    ].join('\n');
+  const QB = 'plugin/scripts/orchestrator/lib/__tests__/queueBlockers.test.ts';
+  it('RP-1 (FR-52): a test file or slow test NAMED with interrupted or aborted no longer hides the failing files', () => {
+    // Before: the words counted anywhere, so every red full run of this repo recorded no failing files.
+    expect(DC.failingTestFiles(fullRun())).toEqual([QB]);
+    // A test's console output with the words, mid-line in a reporter line, or in an assertion: still known.
+    expect(DC.failingTestFiles(fullRun(['', 'stdout | x.test.ts > y', 'the run was interrupted, bail out, aborted', '']))).toEqual([QB]);
+  });
+  it("RP-1: vitest's own cut-short and outside-a-test failure lines still give no failing files", () => {
+    const at = (line: string) => fullRun(['', line]);
+    for (const line of [
+      '⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯',
+      '⎯⎯⎯⎯ Unhandled Rejection ⎯⎯⎯⎯',
+      ' Unhandled Rejection',
+      'Vitest caught 1 unhandled error during the test run.',
+      ' Type Errors  1 error',
+      '⎯⎯⎯⎯ Startup Error ⎯⎯⎯⎯',
+      'Cancelling test run. Press CTRL+c again to exit forcefully.',
+      ' Test run was interrupted',
+      ' CANCELLED  Test run cancelled.',
+      'Bail: 1 failure',
+    ])
+      expect(DC.failingTestFiles(at(line)), line).toBeNull();
+    expect(DC.cutShort(fullRun())).toBe(false);
+    // The summary's own "Errors  n errors" line (an error outside a test file) is no tail line either.
+    expect(DC.failingTestFiles(fullRun().replace('      Tests ', '     Errors  1 error\n      Tests '))).toBeNull();
+  });
+  it("RP-1 (FR-53): the failing files from vitest's results cache, only entries this run wrote, confirmed by the output", () => {
+    const H = 'da39a3ee';
+    const k = (p: string) => `${H}/:${p}`;
+    const OK = 'plugin/scripts/orchestrator/lib/__tests__/undoMerge.test.ts';
+    const before = { [k(QB)]: { duration: 10, failed: false }, [k(OK)]: { duration: 5, failed: false }, [k('old/stale.test.ts')]: { duration: 3, failed: true } };
+    const after = { ...before, [k(QB)]: { duration: 4415.2, failed: true }, [k(OK)]: { duration: 6001.1, failed: false } };
+    // A file line swallowed by a console block (no empty line before it), so the output alone cannot confirm QB.
+    const swallowed = fullRun().replace(
+      ` ❯ ${QB}`,
+      ['stdout | plugin/x.test.ts > prints', 'hello', ` ❯ ${QB}`].join('\n'),
+    );
+    expect(DC.failingTestFiles(swallowed)).toBeNull();
+    expect(DC.cacheFailingFiles({ before, after, output: swallowed })).toEqual([QB]);
+    // The old failed entry (not written by this run) never counts.
+    expect(DC.cacheFailingFiles({ before, after, output: fullRun() })).toEqual([QB]);
+    // Another run wrote a failing file at the same time: more files than the output's failed count, so null.
+    const other = { ...after, [k('y/other.test.ts')]: { duration: 2, failed: true } };
+    expect(DC.cacheFailingFiles({ before, after: other, output: swallowed })).toBeNull();
+    // ... or swapped ours for its own (the count matches, but the reporter never marked that file): null.
+    const swapped = { ...before, [k(OK)]: { duration: 6001.1, failed: false }, [k('y/other.test.ts')]: { duration: 2, failed: true } };
+    expect(DC.cacheFailingFiles({ before, after: swapped, output: swallowed })).toBeNull();
+    // Our entry left unchanged (a concurrent writer put the old value back): fewer files than the count, null.
+    expect(DC.cacheFailingFiles({ before, after: before, output: swallowed })).toBeNull();
+    // No snapshot from before the run, a cut-short run, or a summary that is not last: null.
+    expect(DC.cacheFailingFiles({ before: null, after, output: swallowed })).toBeNull();
+    expect(DC.cacheFailingFiles({ before, after, output: fullRun(['', ' Unhandled Rejection']) })).toBeNull();
+    expect(DC.cacheFailingFiles({ before, after, output: `${fullRun()}\nsrc/a.ts(3,1): error TS2304: x` })).toBeNull();
+  });
+  it('RP-1 (FR-53): readVitestResults reads every results.json under node_modules/.vite/vitest; none is {}, a broken one null', () => {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-vitest-cache-'));
+    try {
+      expect(DC.readVitestResults(root)).toEqual({});
+      const dir = path.join(root, 'node_modules', '.vite', 'vitest', 'da39a3ee');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'results.json'), JSON.stringify({ version: '3.2.4', results: [[`:${QB}`, { duration: 1, failed: true }]] }));
+      expect(DC.readVitestResults(root)).toEqual({ [`da39a3ee/:${QB}`]: { duration: 1, failed: true } });
+      fs.writeFileSync(path.join(dir, 'results.json'), '{ broken');
+      expect(DC.readVitestResults(root)).toBeNull();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it('RP-1 (FR-23 rest): unknown failing files point to the log instead of naming one file', () => {
+    expect(DC.unknownFilesText('C:/s/gates.log')).toBe('Red test files: unknown (the output does not account for every failure), see C:/s/gates.log.');
+    expect(DC.unknownFilesText(null)).toMatch(/see the output above\.$/);
+  });
   it('dp1 r3 #3: a run that shows skipped or todo tests is never counted as ran', () => {
     const files = ' ✓ lib/__tests__/a.test.ts (3 tests) 5ms\n Test Files  1 passed (1)\n';
     expect(DC.ranTestFiles(`${files}      Tests  3 passed (3)`)).toEqual(['lib/__tests__/a.test.ts']);

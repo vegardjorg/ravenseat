@@ -213,6 +213,9 @@ if (AS_JSON) {
           ...(PROOF.proof === 'delta' ? { delta_base: PROOF.base, delta_tests: PROOF.tests, proof_text: PROOF.text } : {}),
           ...(PROOF.why ? { delta_not_proven: PROOF.why } : {}),
           ...(PROOF.deltaBase ? { delta_ready_base: PROOF.deltaBase } : {}),
+          // RP-1: the repair proof (a red full run fixed by a tests/docs-only change), done or only its delta run missing.
+          ...(PROOF.repaired ? { repaired: { base: PROOF.repaired.base, files: PROOF.repaired.files } } : {}),
+          ...(PROOF.repairable ? { repairable: PROOF.repairable } : {}),
           ...(PROOF.proof === 'ci' ? { proof_text: PROOF.text, ci_runs: PROOF.checks } : {}),
           ...(PROOF.ciWhy ? { ci_not_proven: PROOF.ciWhy } : {}),
           verdict: verdict.verdict,
@@ -334,6 +337,10 @@ function batchLines() {
               `${require('./lib/trackFlaky.js').filesText(PROOF.flaky)}. Make them deterministic.`,
         ]
       : []),
+    // RP-1 (FR-52): a red full run repaired by a tests/docs-only change is named as such; before its delta run, the
+    // line says that run is all it takes (BLOCKED's Next line names `gates --delta`, deltaBase).
+    ...(PROOF.repaired?.line ? [`Repair: ${PROOF.repaired.line}.`] : []),
+    ...(PROOF.repairable?.files?.length ? [`Repair: ${GE.repairableText(PROOF.repairable)}.`] : []),
     // A delta run that exists but does not count says why (no line when there simply is none).
     ...(PROOF.why && !/^no (delta run|quick gates)/.test(PROOF.why) ? [`Delta proof: not counted (${PROOF.why}).`] : []),
     // DP-5: the CI proof reads runs that already finished and never waits, so it fits a commit CI already ran on a

@@ -414,6 +414,65 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
     expect(proof([full({ exit: 1 }), delta()], git).why).toMatch(/recorded no failing test files/);
   });
 
+  it('RP-1 (FR-52): a red full run fixed by a tests-only commit is a repair proof with a green delta run on the tip', () => {
+    const DC = require('../deltaClass.js');
+    // The red full run on A as this repo's npm test prints it (25c799f): a passed file and a slow test NAMED with
+    // "interrupted" and "aborted", one failing test file. Red first: before RP-1 those words anywhere made the failing
+    // files unknown, so the entry recorded none and only a second full run could prove the fixed tip.
+    const output = [
+      ' ✓ plugin/scripts/orchestrator/__tests__/redteam/rt07-interrupted.test.ts (2 tests) 65110ms',
+      '   ✓ ravenseat undo <id>: a conflicting revert is aborted > a later task changed the same lines  5515ms',
+      ` ❯ ${T} (5 tests | 1 failed) 4415ms`,
+      '   × blocker reasons (pure) > the fixed table has exactly the agreed codes 8ms',
+      '',
+      '⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯',
+      '',
+      ` FAIL  ${T} > blocker reasons (pure) > the fixed table has exactly the agreed codes`,
+      'AssertionError: expected [ …(12) ] to deeply equal [ …(13) ]',
+      '',
+      ' Test Files  1 failed | 2 passed (3)',
+      '      Tests  1 failed | 15 passed (16)',
+    ].join('\n');
+    const failingFiles = DC.failingTestFiles(output);
+    expect(failingFiles).toEqual([T]);
+    const red = full({ exit: 1, failingFiles });
+    expect(red).toMatchObject({ ok: false, failing_files: [T] });
+    // A tests-only fix commit A..B touching the failing file: before the delta run BLOCKED-able, with the repair named
+    // and `gates --delta` as the hint (deltaBase); after it, green as a repair proof.
+    const fix = gitWith([`M\t${T}`]);
+    const before = proof([red], fix);
+    expect(before).toMatchObject({ verdict: 'missing', deltaBase: A, repairable: { base: A, files: [T] } });
+    expect(GE.repairableText(before.repairable)).toBe(
+      `the full gate at ${A.slice(0, 7)} was red in 1 test file(s) (${T}), and only tests and docs changed since, touching all of them: a green delta run on the tip repairs it, no second full run`,
+    );
+    const after = proof([red, delta()], fix);
+    expect(after).toMatchObject({ verdict: 'green', proof: 'delta', base: A, repaired: { base: A, files: [T] } });
+    expect(after.repaired.line).toBe(`full RED at ${A.slice(0, 7)} repaired: delta GREEN at ${B.slice(0, 7)}, files ${T}`);
+    // The same run as before RP-1 recorded it (no failing files): still blocked, with no repair offered.
+    const unknown = proof([full({ exit: 1 }), delta()], fix);
+    expect(unknown).toMatchObject({ verdict: 'missing' });
+    expect(unknown.why).toMatch(/recorded no failing test files/);
+    expect(unknown).not.toHaveProperty('repairable');
+    // A code change since the red run still blocks, with or without the delta run.
+    const code = gitWith([`M\t${T}`, 'M\tplugin/scripts/orchestrator/lib/queueBlockers.js']);
+    for (const entries of [[red], [red, delta()]]) {
+      const r = proof(entries, code);
+      expect(r).toMatchObject({ verdict: 'missing', deltaBase: null });
+      expect(r).not.toHaveProperty('repairable');
+      expect(r).not.toHaveProperty('repaired');
+    }
+    expect(proof([red, delta()], code).why).toMatch(/more than tests and docs changed/);
+    // A failing file the fix did not touch: blocked, no repair offered; a red delta run: blocked.
+    const elsewhere = proof([full({ exit: 1, failingFiles: [T, 'x/b.test.ts'] }), delta()], fix);
+    expect(elsewhere.verdict).toBe('missing');
+    expect(elsewhere).not.toHaveProperty('repairable');
+    expect(proof([red, delta({ exit: 1 })], fix).verdict).toBe('missing');
+    // A green base never says repaired; a long list is cut at 10 with "+N more".
+    expect(proof([full(), delta()], fix)).not.toHaveProperty('repaired');
+    const many = Array.from({ length: 12 }, (_, i) => `x/f${i}.test.ts`);
+    expect(GE.repairText({ base: A, sha: B, files: many })).toMatch(/x\/f9\.test\.ts \+2 more$/);
+  });
+
   it('dp1 item 15: a docs-only change reuses the green full run at A, without a delta run; a red base stays not proven', () => {
     const docs = gitWith(['M\tREADME.md', 'M\tCHANGELOG.md']);
     const words = `full GREEN at ${A.slice(0, 7)}, only docs since (no tests to run)`;

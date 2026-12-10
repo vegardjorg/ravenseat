@@ -289,6 +289,9 @@ function buildBoard(
     baseRed = false,
     approval = [],
     toolTrouble = [],
+    // OF-2: tasks in review whose branch changes protected paths they do not own ([{ id, files }], measured by the
+    // server with ownedFilesAdd.missingProtected, as receive's OWNER line). A Decisions card with one Approve each.
+    missingFiles = [],
     blockedColumn = false,
     captureAnswers = null,
     // PG-5: the accepted sensitive zones a task meets (catalogZones.zonesOnDisk()'s function); null: no zone badges.
@@ -532,7 +535,7 @@ function buildBoard(
   columns.built.sort((a, b) => time(b.done) - time(a.done) || a.id.localeCompare(b.id));
   const next = nextUp(queue, { now, uncommitted, dailyUsage });
   // "Waiting on you" reads the columns as they are without the Blocked column, so it is the same with the switch on or off.
-  const inboxNow = inbox(queue, columns, { map, context: fk, now, withoutAgent, silent, spinning, baseRed, approval, toolTrouble });
+  const inboxNow = inbox(queue, columns, { map, context: fk, now, withoutAgent, silent, spinning, baseRed, approval, toolTrouble, missingFiles });
   // catalog.captureAnswers suggest (roadmap 0z Z-A): a plain question whose text, recommendation or choices read like a
   // lasting rule gets keep_suggested, and the Decisions room marks its "Keep as design choice" button. A hint only.
   if (captureAnswers === 'suggest') {
@@ -708,7 +711,7 @@ function nextUp(queue, { now = Date.now(), uncommitted = [], dailyUsage } = {}) 
 function inbox(
   queue,
   columns,
-  { map = chainMap(queue.tasks ?? []), context = null, now = Date.now(), withoutAgent = [], silent = [], spinning = [], baseRed = false, approval = [], toolTrouble = [] } = {},
+  { map = chainMap(queue.tasks ?? []), context = null, now = Date.now(), withoutAgent = [], silent = [], spinning = [], baseRed = false, approval = [], toolTrouble = [], missingFiles = [] } = {},
 ) {
   const tasks = queue.tasks ?? [];
   const register = queue.projects ?? {};
@@ -900,12 +903,30 @@ function inbox(
       ...(k.status === 'review' && map.perId.get(k.id)?.merge_danger ? { merge_danger: map.perId.get(k.id).merge_danger } : {}),
     }));
 
+  // OF-2: a delivery in review whose branch changes protected paths it does not own (receive's OWNER line). Only
+  // tasks still in the Review column, so a merged or cancelled one drops out on the next poll.
+  const inReview = new Map((columns.review ?? []).map((k) => [k.id, k]));
+  const missing_files = [];
+  for (const m of missingFiles ?? []) {
+    const k = inReview.get(m?.id);
+    const files = (Array.isArray(m?.files) ? m.files : []).filter((f) => typeof f === 'string' && f);
+    if (!k || !files.length || missing_files.some((x) => x.id === k.id)) continue;
+    missing_files.push({
+      id: k.id,
+      title: k.title,
+      files,
+      unlocks: k.unlocks ?? null,
+      focus_step: focusStep(k.id),
+      ...(map.perId.get(k.id)?.merge_danger ? { merge_danger: map.perId.get(k.id).merge_danger } : {}),
+    });
+  }
+
   const unlogged = L.unlogged(queue).map((x) => ({ sp: x.sp, time: x.time ?? null, by: x.by ?? null }));
   const sort = sortList(queue);
   return {
     // "Sort" is not counted in count: it is cleanup, not something that stops the queue (and without a project register everything
     // would end up there).
-    count: question.length + qaCount + proposed.length + stuck.length,
+    count: question.length + qaCount + proposed.length + stuck.length + missing_files.length,
     // True when the questions are sorted by what they unlock in focus.
     focus_sorted: countStep > 0,
     question,
@@ -914,6 +935,7 @@ function inbox(
     qaCount,
     proposed,
     stuck,
+    missing_files,
     unlogged: unlogged,
     // What the owner decided today (queueDecisions.decidedToday), for "Decided today" in the Decisions view.
     decided: DEC.decidedToday(queue, { now }),

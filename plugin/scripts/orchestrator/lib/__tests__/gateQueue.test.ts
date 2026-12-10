@@ -636,6 +636,25 @@ describe('LH-2: the evidence lock has a heartbeat, and a live beating holder is 
     expect(GQ.staleReason(slotHolder, { now: NOW, alive, mtimeMs: NOW - 10_000 })).toMatch(/6 hours/);
   });
 
+  it('LH-T2c: a lock holder with a budget-based ceiling is held while it beats under it and stale past it, in minutes', () => {
+    // gates.mjs: 3 x budgetSec + 600; a budget of 600 s gives 2400 s (40 min).
+    const fields = GQ.beatFields({ staleMin: 5 }, { liveKept: true, ceilingSec: 3 * 600 + 600 });
+    expect(fields).toEqual({ beatSec: 30, staleSec: 300, ceilingSec: 2400 });
+    const holder = { pid: 42, started: iso(NOW - 39 * 60_000), ...fields };
+    expect(GQ.staleReason(holder, { now: NOW, alive, mtimeMs: NOW - 10_000 })).toBe(null);
+    expect(GQ.staleReason({ ...holder, started: iso(NOW - 41 * 60_000) }, { now: NOW, alive, mtimeMs: NOW - 10_000 })).toBe(
+      'it is older than 40 min',
+    );
+    // From 2 hours the ceiling is said in hours.
+    const long = { ...holder, ...GQ.beatFields({ staleMin: 5 }, { liveKept: true, ceilingSec: 3 * 3600 + 600 }), started: iso(NOW - 4 * 3_600_000) };
+    expect(GQ.staleReason(long, { now: NOW, alive, mtimeMs: NOW - 10_000 })).toBe('it is older than 3 hours');
+    // No budget, or a nonsense ceiling: 0, never taken by age while it beats.
+    expect(GQ.beatFields({ staleMin: 5 }, { liveKept: true, ceilingSec: 0 }).ceilingSec).toBe(0);
+    expect(GQ.beatFields({ staleMin: 5 }, { liveKept: true, ceilingSec: Number.NaN }).ceilingSec).toBe(0);
+    // A gate slot (no liveKept) never carries a ceiling, even when one is passed.
+    expect(GQ.beatFields({ staleMin: 5 }, { ceilingSec: 2400 })).not.toHaveProperty('ceilingSec');
+  });
+
   it('repro R3: a waiter on a live beating lock holder ends at its deadline after 3 h 1 min, never with the lock', async () => {
     const root = rootDir();
     const dir = holdSlot(root, { pid: 42, kind: 'full', project: 'demo', started: iso(NOW), ...GQ.beatFields({ staleMin: 5 }, { liveKept: true }) });

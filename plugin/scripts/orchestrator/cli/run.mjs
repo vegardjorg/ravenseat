@@ -57,6 +57,11 @@ const TF = require('./lib/taskFields.js');
 // The attempt: start, fill and resume reserve one under the lock, and its id goes into the descriptor.
 const AT = require('./lib/logic/attempt.js');
 const RSM = require('./lib/logic/resume.js');
+/** The cap of a mission-building child (make-queue-common.mjs, make-mission.mjs) (LH-T6): seconds of work, never hours. */
+const CHILD_TIMEOUT_MS = 120_000;
+/** Why a capped execFileSync child failed: the cap, or its own stderr. */
+const childFailure = (e) =>
+  e?.code === 'ETIMEDOUT' ? `stopped after ${CHILD_TIMEOUT_MS / 1000} s (its time cap)` : String(e?.stderr || e?.message || e).trim();
 // The quick gate commands a fix round reruns (lib/controls.js commandsOf).
 const CONTROLS = require('./lib/controls.js');
 // The checks before a task starts (PS-1..3): the estimate of a D/D+ without a size is marked as a guess.
@@ -720,10 +725,12 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
       return execFileSync(process.execPath, [path.join(HERE, name), ...args], {
         stdio: ['ignore', 'pipe', 'pipe'],
         encoding: 'utf8',
+        timeout: CHILD_TIMEOUT_MS,
+        killSignal: 'SIGKILL',
       });
     } catch (e) {
       return die(
-        `${name} failed: ${String(e?.stderr ?? e?.message ?? e).trim()}\n` +
+        `${name} failed: ${childFailure(e)}\n` +
           (newIds.length ? `Started (running): ${newIds.join(', ')}. ` : '') +
           `When the error is fixed: ravenseat fill --ids ${selected.map((v) => v.id).join(' ')} --scratchpad "${scratch}"`,
       );
@@ -1269,11 +1276,13 @@ export function cmdResume() {
       const out = execFileSync(process.execPath, [path.join(HERE, name), ...args], {
         stdio: ['ignore', 'pipe', 'pipe'],
         encoding: 'utf8',
+        timeout: CHILD_TIMEOUT_MS,
+        killSignal: 'SIGKILL',
       });
       // FEEDBACK #77: a hidden bidi or control character in the new prompt, one line.
       for (const l of hiddenWarnings(out)) console.log(l);
     } catch (e) {
-      die(`${name} failed: ${String(e?.stderr ?? e?.message ?? e).trim()}`);
+      die(`${name} failed: ${childFailure(e)}`);
     }
   }
   const prompt = path.join(scratch, `prompt-${trackId}.md`);

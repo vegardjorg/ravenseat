@@ -117,6 +117,8 @@ function project() {
     QUEUE_MERGE_RUNNING: runner,
     QUEUE_LOAD: 'free=100,cpu=5',
     QUEUE_WAIT: 'off',
+    // MB-1: the run times of the cost verdict come from this file only, never the caller's log.
+    RAVENSEAT_TEST_RUNS_LOG: path.join(folder, 'test-runs.jsonl'),
   });
   const run = (...args: string[]) => {
     const r = spawnSync(process.execPath, [QUEUE, ...args], { encoding: 'utf8', env, cwd: repo, timeout: 120_000 });
@@ -425,5 +427,130 @@ describe('lib/batchMerge.js: the pure rules', () => {
     expect(r.culprits).toEqual([]);
     expect(r.stop).toMatch(/did not complete/);
     expect(r.waiting.map((w: { reason: string }) => w.reason)).toContain('the culprit search did not complete');
+  });
+});
+
+// ---- MB-1: the cost verdict of merge --batch --plan and the pulse trigger ----------------------------------------------
+
+/** test-runs.jsonl rows: quick gates with a full pick at `quick` s and whole-suite runs at `full` s, plus rows that do not count. */
+function runRows(quick: number, full: number): string {
+  const rows = [
+    { via: 'test:changed', mode: 'some', gate: true, run_s: 5 },
+    { via: 'test:changed', mode: 'full', gate: true, list: true, run_s: 1 },
+    { via: 'test:changed', mode: 'full', gate: true, run_s: quick },
+    { via: 'vitest', mode: 'some', run_s: 3 },
+    { via: 'vitest', mode: 'full', run_s: full },
+  ];
+  return `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`;
+}
+/** receive's quick-gate log for a task, with the pick line test-changed prints. */
+const pickLog = (folder: string, id: string, line: string) =>
+  fs.writeFileSync(path.join(folder, `gates-receive-${id}.log`), `gates --quick in x\ntest:changed: some note\n${line}\nALL GREEN\n`);
+/** Sets the queue's limits (a test fixture in the temp queue folder). */
+const setLimits = (folder: string, limits: Record<string, unknown>) => {
+  const file = path.join(folder, 'queue.json');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), limits }));
+};
+
+describe('MB-1: the pure cost rules', () => {
+  it('pickShare reads the last pick line: FULL is 1, <n> of <total> is the share, none is unknown', () => {
+    expect(BM.pickShare('test:changed: 62 of 620 test files (3 changed files)')).toBeCloseTo(0.1);
+    expect(BM.pickShare('test:changed: FULL: package.json changed')).toBe(1);
+    expect(BM.pickShare('x\ntest:changed: 10 of 100 test files\ntest:changed: 50 of 100 test files\n')).toBe(0.5);
+    // A test title that mentions FULL inside a line is no pick line.
+    expect(BM.pickShare('   ✓ the parts > without it the whole suite (FULL)\nALL GREEN')).toBeNull();
+    expect(BM.pickShare('NOT COMPLETED: waited 30 min for a gate queue slot')).toBeNull();
+  });
+
+  it('runTimes takes the median of the newest quick gates with a full pick (Q) and of the whole-suite runs (F)', () => {
+    const rows = runRows(600, 1500).trim().split('\n').map((l) => JSON.parse(l));
+    expect(BM.runTimes(rows)).toEqual({ Q: 600, F: 1500 });
+    const many = [100, 200, 300, 400, 500, 600, 700].map((s) => ({ via: 'vitest', mode: 'full', run_s: s }));
+    expect(BM.runTimes(many).F).toBe(500); // the newest five: 300..700
+    expect(BM.runTimes([])).toEqual({ Q: null, F: null });
+  });
+
+  it('batchCost and verdictLine: BATCH when sum(share) x Q >= 1.5 x F, SOLO when not, BATCH unchecked without run times', () => {
+    const pays = BM.batchCost({ shares: [1, 0.5, null], Q: 600, F: 600 });
+    expect(pays).toMatchObject({ sum: 2.5, pays: true });
+    expect(BM.verdictLine({ ids: ['A', 'B', 'C'], cost: pays })).toMatch(/^BATCH A B C \(picks 2\.50 x quick 10\.0 min = 25\.0 min >= 1\.5 x full 10\.0 min/);
+    const cheap = BM.batchCost({ shares: [0.3, 0.3], Q: 600, F: 600 });
+    expect(cheap.pays).toBe(false);
+    expect(BM.verdictLine({ ids: ['A', 'B'], cost: cheap })).toMatch(/^SOLO A B \(.*solo quick gates are cheaper\)$/);
+    const unknown = BM.batchCost({ shares: [1, 1], Q: null, F: 600 });
+    expect(unknown.pays).toBeNull();
+    expect(BM.verdictLine({ ids: ['A', 'B'], cost: unknown })).toMatch(/^BATCH A B \(one gate run for 2; .*not checked\)$/);
+    expect(BM.verdictLine({ ids: ['A'], cost: pays })).toBe('SOLO A (a batch needs 2 in the chain)');
+  });
+
+  it('eligibility: a known pick under 20 % merges solo; an unknown pick does not', () => {
+    const o = { id: 'X', status: 'review', class: 'K' };
+    const ok = { tip: 'a'.repeat(40), ahead: 1, gate: 'green', done: 'off' };
+    expect(BM.eligibility(o, { ...ok, pick: 0.09 }).reason).toBe('its test pick is 9 % of the test files, under 20 %: a solo quick gate is cheaper');
+    expect(BM.eligibility(o, { ...ok, pick: 0.2 }).ok).toBe(true);
+    expect(BM.eligibility(o, { ...ok, pick: null }).ok).toBe(true);
+  });
+
+  it('batchTrigger: three eligible, or two with review at maxReview, and only when the cost rule holds', () => {
+    const yes = { pays: true };
+    expect(BM.batchTrigger({ eligible: 3, review: 3, maxReview: 5, cost: yes })).toBe(true);
+    expect(BM.batchTrigger({ eligible: 2, review: 3, maxReview: 5, cost: yes })).toBe(false);
+    expect(BM.batchTrigger({ eligible: 2, review: 3, maxReview: 3, cost: yes })).toBe(true);
+    expect(BM.batchTrigger({ eligible: 2, review: 3, maxReview: null, cost: yes })).toBe(false);
+    expect(BM.batchTrigger({ eligible: 4, review: 4, maxReview: 5, cost: { pays: false } })).toBe(false);
+    expect(BM.batchTrigger({ eligible: 4, review: 4, maxReview: 5, cost: { pays: null } })).toBe(false);
+  });
+});
+
+describe('MB-1: merge --batch --plan with the cost verdict, and the pulse trigger (temp repos)', () => {
+  it('the plan names each pick, a COST line and one VERDICT line: BATCH when it pays', () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    p.track('C', { 'c.txt': 'C\n' });
+    pickLog(p.folder, 'A', 'test:changed: 50 of 100 test files (1 changed file)');
+    pickLog(p.folder, 'B', 'test:changed: FULL: package.json changed');
+    fs.writeFileSync(path.join(p.folder, 'test-runs.jsonl'), runRows(600, 600));
+    const r = p.run('merge', '--batch', '--plan');
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('BATCH A B C on develop');
+    expect(r.out).toContain('BATCH A: pick 50 % of the test files');
+    expect(r.out).toContain('BATCH B: pick 100 % of the test files');
+    expect(r.out).toContain('BATCH C: pick unknown');
+    expect(r.out).toMatch(/COST: picks 2\.50 x quick 10\.0 min = 25\.0 min >= 1\.5 x full 10\.0 min = 15\.0 min/);
+    expect(r.out).toMatch(/^VERDICT: BATCH A B C \(/m);
+    expect(p.ranSteps()).toEqual([]);
+  });
+
+  it('a pick under 20 % is SOLO with why, and a chain whose picks cost less than 1.5 full runs is SOLO', () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    p.track('C', { 'c.txt': 'C\n' });
+    pickLog(p.folder, 'A', 'test:changed: 30 of 100 test files');
+    pickLog(p.folder, 'B', 'test:changed: 30 of 100 test files');
+    pickLog(p.folder, 'C', 'test:changed: 10 of 100 test files');
+    fs.writeFileSync(path.join(p.folder, 'test-runs.jsonl'), runRows(600, 600));
+    const r = p.run('merge', '--batch', '--plan');
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('SOLO C: its test pick is 10 % of the test files, under 20 %');
+    expect(r.out).toMatch(/^VERDICT: SOLO A B \(picks 0\.60 x quick 10\.0 min = 6\.0 min < 1\.5 x full 10\.0 min = 15\.0 min: solo quick gates are cheaper\)$/m);
+  });
+
+  it('pulse-check raises MERGE BATCH for three eligible tasks that pay, or two with review at maxReview, and not when it does not pay', () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    fs.writeFileSync(path.join(p.folder, 'test-runs.jsonl'), runRows(600, 600));
+    // Two eligible, review under maxReview (default maxConcurrent 5): no item.
+    expect(p.run('pulse-check').out).not.toContain('MERGE BATCH');
+    // Two eligible with review at maxReview 2: the item.
+    setLimits(p.folder, { maxReview: 2 });
+    expect(p.run('pulse-check').out).toMatch(/MERGE BATCH A B: 2 task\(s\) in review .*Next: .*merge --batch --plan A B/);
+    // Three eligible (track() writes the default limits again): the item; then picks that make solo cheaper: no item.
+    p.track('C', { 'c.txt': 'C\n' });
+    expect(p.run('pulse-check').out).toMatch(/MERGE BATCH A B C: 3 task\(s\)/);
+    for (const id of ['A', 'B', 'C']) pickLog(p.folder, id, 'test:changed: 25 of 100 test files');
+    expect(p.run('pulse-check').out).not.toContain('MERGE BATCH');
   });
 });

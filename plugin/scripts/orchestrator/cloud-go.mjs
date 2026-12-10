@@ -37,6 +37,10 @@ if (!featureOn('cloud', K)) {
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
+/** The cap of the cloud-bundles list child (LH-T6): it reads the queue and prints JSON. */
+const LIST_TIMEOUT_MS = 120_000;
+/** The cap of one `cloud send` child (LH-T6): a routine fire (30 s per request) and a few git reads, never an hour. */
+const SEND_TIMEOUT_MS = 600_000;
 const has = (flag) => args.includes(flag);
 const asked = args.find((x) => !x.startsWith('--'));
 if (asked !== undefined && !/^[1-9]\d*$/.test(asked)) {
@@ -48,8 +52,12 @@ if (asked !== undefined && !/^[1-9]\d*$/.test(asked)) {
 const listed = spawnSync(
   process.execPath,
   [path.join(HERE, 'queue.mjs'), 'cloud-bundles', '--json', ...(has('--single') ? ['--max', '1'] : [])],
-  { cwd: K.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] },
+  { cwd: K.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: LIST_TIMEOUT_MS, killSignal: 'SIGKILL' },
 );
+if (listed.error?.code === 'ETIMEDOUT') {
+  console.error(`The list of cloud-suitable tasks was stopped after ${LIST_TIMEOUT_MS / 1000} s (its time cap). Nothing started.`);
+  process.exit(1);
+}
 let plan;
 try {
   plan = JSON.parse(listed.stdout);
@@ -97,12 +105,33 @@ const routine = K.cloud?.start === 'routine';
 const passOn = [...(has('--force') ? ['--force'] : []), ...(has('--allow-upload') && !routine ? ['--allow-upload'] : [])];
 // Seen in practice: the first start in a folder stops on a question from claude, and nothing runs until it is answered.
 if (!routine) console.log('\nStay until this says the sessions have started. The first time in a folder, claude asks whether you trust it: answer in this terminal.');
+/** One `cloud send` child for a bundle, capped at SEND_TIMEOUT_MS. */
+function sendRoutine(ids) {
+  return spawnSync(process.execPath, [path.join(HERE, 'queue.mjs'), 'cloud', 'send', ...ids, ...passOn], {
+    cwd: K.root,
+    stdio: 'inherit',
+    timeout: SEND_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
+  });
+}
+/**
+ * One cloud-start.mjs child for a bundle. No cap on purpose (wait-bounds.json): its `claude --cloud` may stop on a trust
+ * question that the owner answers in this terminal, and a cap would cut that answer off.
+ */
+function startSession(ids) {
+  return spawnSync(process.execPath, [path.join(HERE, 'cloud-start.mjs'), ...ids, ...passOn], { cwd: K.root, stdio: 'inherit' });
+}
 let started = 0;
 for (const b of chosen) {
   console.log(`\n--- ${b.ids.join(', ')} ---`);
-  const r = routine
-    ? spawnSync(process.execPath, [path.join(HERE, 'queue.mjs'), 'cloud', 'send', ...b.ids, ...passOn], { cwd: K.root, stdio: 'inherit' })
-    : spawnSync(process.execPath, [path.join(HERE, 'cloud-start.mjs'), ...b.ids, ...passOn], { cwd: K.root, stdio: 'inherit' });
+  const r = routine ? sendRoutine(b.ids) : startSession(b.ids);
+  if (r.error?.code === 'ETIMEDOUT') {
+    console.error(
+      `\nStopped: cloud send for ${b.ids.join(', ')} was stopped after ${SEND_TIMEOUT_MS / 1000} s (its time cap). ` +
+        `${started} session(s) had started before it. ${CLI} cloud check says whether it started anyway.`,
+    );
+    process.exit(1);
+  }
   if (r.status !== 0) {
     console.error(`\nStopped: the start of ${b.ids.join(', ')} failed. ${started} session(s) had started before it, and the rest were not tried.`);
     process.exit(r.status ?? 1);

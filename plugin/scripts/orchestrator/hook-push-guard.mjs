@@ -322,7 +322,9 @@ function batchQuestion(cwd, k) {
     const { batch, setup, health, proof } = s;
     if (s.error || !batch || batch.firstParent === 0) return null;
     if (s.verdict?.verdict === 'BLOCKED') return null;
-    return PB.guardQuestion({ batch, setup, health, fullGate: proof.verdict, fullGateAsk: PB.fullGateAskOn(k), proofText: proof.text, deltaBase: proof.deltaBase ?? null });
+    // RP-1 (FR-52): a repair proof (a red full run fixed by a tests/docs-only change) says so in the question's words.
+    const proofText = proof.repaired?.line ? `${proof.repaired.line} (${proof.text})` : proof.text;
+    return PB.guardQuestion({ batch, setup, health, fullGate: proof.verdict, fullGateAsk: PB.fullGateAskOn(k), proofText, deltaBase: proof.deltaBase ?? null });
   } catch {
     return null;
   }

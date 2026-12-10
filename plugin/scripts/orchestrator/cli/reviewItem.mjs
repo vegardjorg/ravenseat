@@ -59,6 +59,8 @@ import { taskAgents } from './tracks.mjs';
 import { trackBranchHere } from './taskEdit.mjs';
 
 const RI = require('./lib/reviewItems.js');
+/** The cap of the queue.mjs add child (LH-T6). */
+const CHILD_TIMEOUT_MS = 120_000;
 const FLOG = require('./lib/findingLog.js');
 const LM = require('./lib/liteMode.js');
 
@@ -238,10 +240,13 @@ function addTask(task) {
     fs.writeFileSync(file, JSON.stringify(task));
     const r = spawnSync(process.execPath, [path.join(HERE, 'queue.mjs'), 'add', '--file', file, '--approved'], {
       encoding: 'utf8',
+      timeout: CHILD_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
     });
+    const capped = r.error?.code === 'ETIMEDOUT' ? `stopped after ${CHILD_TIMEOUT_MS / 1000} s (its time cap)` : '';
     return {
       ok: r.status === 0,
-      output: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim(),
+      output: [`${r.stdout ?? ''}${r.stderr ?? ''}`.trim(), capped].filter(Boolean).join('\n'),
     };
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
