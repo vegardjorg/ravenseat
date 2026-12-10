@@ -222,6 +222,7 @@ const ROWS = Object.freeze([
       whyNot: 'The track said the work is not done, and no gates ran on a PARTIAL delivery at receive.',
       changes: 'A PARTIAL delivery is merged with only a warning. Doctor will report it.',
     }),
+  row('merge.autoBatch', 'push', 'integer', 'Auto batch merge above this many ready tasks', 'With more than this many tasks ready to merge (received, the quick gate green on the tip, no open block), the pulse starts one run by itself: merge --batch --plan, the batch, then the cost-solo merges in delivery order, under a lock and once per set of tasks. 0 = off (the default for now; set 3 once RV-BM1 and RV-BM2 are merged): the pulse only names MERGE BATCH.'),
   row('push.ciWatch', 'push', 'choice', 'CI watch after push',
     'off, or github: after a batch push the CI runs are followed, and a failure gives a fix task.',
     { choices: ['off', 'github'], choiceLabels: { off: 'Off', github: 'Watch the GitHub Actions run' } }),
