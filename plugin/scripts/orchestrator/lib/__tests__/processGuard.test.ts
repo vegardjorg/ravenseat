@@ -11,7 +11,7 @@
 // (7) priority: BELOW_NORMAL, never IDLE, and a failure is no error; (8) a real guard run registers itself while it
 // runs, removes the file at the end, lowers its command's priority and tags it. Only processes this test starts run.
 // =============================================================
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -298,7 +298,43 @@ describe('the hook-ins (doctor, pulse, Checks)', () => {
 });
 
 describe('a real guard run', () => {
-  it('registers while it runs, removes the file after, lowers the command and tags it', () => {
+  // PG-FLAKE-1: these runs wait on the guard's own exit (the 'close' event), never on a fixed budget. With
+  // lowerPriority on, the guard and its command run BELOW_NORMAL, so on a machine busy with normal-priority work (a full
+  // suite, other gates) the OS starves them: two node starts then took over 30 s, spawnSync's timeout killed only the
+  // guard (status null) and still waited for the command's pipes ('expected null to be +0' after 39-62 s). The ceiling
+  // below only ends a run that truly hangs, and then the whole tree, so nothing is left behind.
+  const CEILING_MS = 240_000;
+  const TR = require('../treeRun.js') as { killTree: (pid: number) => void; alive: (pid: number) => boolean };
+  type Run = { status: number | null; signal: string | null; stdout: string; stderr: string; ms: number; hung: boolean };
+  const runGuard = (args: string[], env: NodeJS.ProcessEnv): Promise<Run> =>
+    new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      const c = spawn(process.execPath, [TR_PATH, 'guard', String(process.pid), ...args], {
+        env,
+        windowsHide: true,
+        detached: process.platform !== 'win32', // POSIX: its own group, so killTree at the ceiling ends the command too
+      });
+      let stdout = '';
+      let stderr = '';
+      let hung = false;
+      c.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += d));
+      c.stderr.setEncoding('utf8').on('data', (d: string) => (stderr += d));
+      const ceiling = setTimeout(() => {
+        hung = true;
+        TR.killTree(c.pid as number);
+      }, CEILING_MS);
+      c.on('error', (e) => {
+        clearTimeout(ceiling);
+        reject(e);
+      });
+      c.on('close', (status, signal) => {
+        clearTimeout(ceiling);
+        resolve({ status, signal, stdout, stderr, ms: Date.now() - t0, hung });
+      });
+    });
+  const why = (r: Run) => `status ${r.status}, signal ${r.signal}, ${r.ms} ms${r.hung ? ', hit the ceiling' : ''}, stderr: ${r.stderr.slice(0, 500)}`;
+
+  it('registers while it runs, removes the file after, lowers the command and tags it', async () => {
     const data = tempDir();
     const meta = PG.metaFor({ processGuard: { lowerPriority: true } }, { folder: data, kind: 'gate', track: 'T-REAL', maxMs: 60_000, command: 'node -e probe' });
     const dir = path.join(data, 'processes');
@@ -307,22 +343,16 @@ describe('a real guard run', () => {
       `const fs=require('fs');const os=require('os');` +
       `const files=fs.readdirSync(${JSON.stringify(dir)});` +
       `console.log(JSON.stringify({prio:os.getPriority(),track:process.env.RAVENSEAT_TRACK??null,meta:process.env.RAVENSEAT_GUARD_META??null,files}))`;
-    const r = spawnSync(process.execPath, [TR_PATH, 'guard', String(process.pid), 'exec', process.execPath, '-e', script], {
-      encoding: 'utf8',
-      env: PG.withMeta(hermeticEnv(), meta),
-      timeout: 30_000,
-    });
-    expect(r.status).toBe(0);
+    const r = await runGuard(['exec', process.execPath, '-e', script], PG.withMeta(hermeticEnv(), meta));
+    expect(r.status, why(r)).toBe(0);
     const seen = JSON.parse(r.stdout.trim().split('\n').pop() as string);
     expect(seen.files).toHaveLength(1);
     expect(seen.track).toBe('T-REAL');
     expect(seen.meta).toBeNull();
     expect(seen.prio).toBe(os.constants.priority.PRIORITY_BELOW_NORMAL);
     expect(fs.readdirSync(dir)).toEqual([]);
-  }, 60_000);
+  }, CEILING_MS + 30_000);
   it('identify confirms a real guard (one this test started, and ends)', async () => {
-    const { spawn } = await import('node:child_process');
-    const TR = require('../treeRun.js') as { killTree: (pid: number) => void; alive: (pid: number) => boolean };
     const g = spawn(process.execPath, [TR_PATH, 'guard', String(process.pid), 'exec', process.execPath, '-e', 'setTimeout(()=>{},60000)'], {
       stdio: 'ignore',
       env: hermeticEnv(),
@@ -330,22 +360,30 @@ describe('a real guard run', () => {
       windowsHide: true,
     });
     try {
-      await new Promise((r) => setTimeout(r, 500));
-      const I = PG as unknown as { identify: (pid: number) => boolean };
-      expect(I.identify(g.pid as number)).toBe(true);
+      // The guard's command line exists from its start, so no wait is needed. identify asks PowerShell (Windows) with a
+      // 15 s budget, which a loaded machine can exceed (seen: false after 14.7 s); the test hands it the same spawnSync
+      // with the ceiling instead, so it still proves the real lookup and the real match.
+      const I = PG as unknown as { identify: (pid: number, x?: { spawnSync?: typeof spawnSync }) => boolean };
+      const patient = ((cmd: string, args: string[], opts: object) => spawnSync(cmd, args, { ...opts, timeout: CEILING_MS })) as unknown as typeof spawnSync;
+      expect(I.identify(g.pid as number, { spawnSync: patient })).toBe(true);
     } finally {
       TR.killTree(g.pid as number);
     }
-    for (let i = 0; i < 50 && TR.alive(g.pid as number); i++) await new Promise((r) => setTimeout(r, 100));
+    // Wait on the exit event (killTree is synchronous, so it may have fired already), with the ceiling.
+    if (g.exitCode === null && g.signalCode === null) {
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, CEILING_MS);
+        g.once('exit', () => {
+          clearTimeout(t);
+          resolve();
+        });
+      });
+    }
     expect(TR.alive(g.pid as number)).toBe(false);
-  }, 60_000);
-  it('without meta registers nothing and leaves the priority alone', () => {
-    const r = spawnSync(process.execPath, [TR_PATH, 'guard', String(process.pid), 'exec', process.execPath, '-e', 'console.log(require("os").getPriority())'], {
-      encoding: 'utf8',
-      env: PG.childEnv(hermeticEnv()),
-      timeout: 30_000,
-    });
-    expect(r.status).toBe(0);
+  }, 2 * CEILING_MS + 30_000);
+  it('without meta registers nothing and leaves the priority alone', async () => {
+    const r = await runGuard(['exec', process.execPath, '-e', 'console.log(require("os").getPriority())'], PG.childEnv(hermeticEnv()));
+    expect(r.status, why(r)).toBe(0);
     expect(Number(r.stdout.trim())).toBe(os.getPriority());
-  }, 60_000);
+  }, CEILING_MS + 30_000);
 });
