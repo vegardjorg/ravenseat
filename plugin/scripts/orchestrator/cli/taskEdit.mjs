@@ -16,7 +16,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 
 import {
-  a, autoAcceptContext, autoCleanFocus, BASE, branchFor, branchInfo, byName, checkExpect, die, edit, editLogged, focusCleanOut, FX, hasLock, L, lastEntry, LOCK, P,
+  a, autoAcceptContext, autoCleanFocus, BASE, GIT_ROOT, branchFor, branchInfo, byName, checkExpect, die, edit, editLogged, focusCleanOut, FX, hasLock, L, lastEntry, LOCK, P,
   missionMovedJson, missionMovedLine, moveLongMission, PREFIX, pulseCursor, read, readCursor, readMission, readPlans, require, undoHint, val, values, CONFIG, CLI, G, git,
 } from './context.mjs';
 import { attemptRows, logTime, measurementLine, measureTask, minutes, readTimeLog, saveMeasurement, turnWarningLines } from './tracks.mjs';
@@ -525,9 +525,9 @@ function addFilesEdit(id) {
   // can carry a rule (OF-1 fix round 1, H2). Fix round 2: the full ref refs/heads/<base> (a tag named like the base
   // never decides, H1), one file list compared without case (M1), and any git error means every file exists (L1).
   const head = BASE ? `refs/heads/${BASE}` : null;
-  const baseKnown = !!head && git(['rev-parse', '--verify', '-q', `${head}^{commit}`]) != null;
+  const baseKnown = !!head && baseGit(['rev-parse', '--verify', '-q', `${head}^{commit}`]) != null;
   const existsAtBase = OFA.baseLookup(
-    baseKnown ? git(['ls-tree', '-r', '--name-only', head, '--', ...OFA.CODE_FOLDERS]) : null,
+    baseKnown ? baseGit(['ls-tree', '-r', '--name-only', head, '--', ...OFA.CODE_FOLDERS]) : null,
   );
   const who = owner ? 'owner' : inTrack ? 'track' : by || 'orchestrator';
   let plan = null;
@@ -558,6 +558,28 @@ function addFilesEdit(id) {
   console.log(`${id} owned_files: added ${plan.add.join(', ')}${plan.already.length ? ` (already owned: ${plan.already.join(', ')})` : ''}.`);
   for (const l of addFilesRefusalLines(id, plan, OFA)) console.log(l);
   if (undoHint()) console.log(undoHint());
+}
+
+/**
+ * git for the --add-files base check (OF-1 fix round 3, H1): in the queue's repo (GIT_ROOT), with the caller's GIT_*
+ * repo variables removed (a GIT_DIR prefix must not point it at a fake repo; as gates.mjs startState) and with
+ * --no-replace-objects (a refs/replace object must not rewrite the base tree). The output trimmed, or null on any error.
+ */
+function baseGit(args) {
+  const env = { ...process.env };
+  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_REPLACE_REF_BASE', 'GIT_NAMESPACE'])
+    delete env[k];
+  try {
+    return execFileSync('git', ['--no-replace-objects', '-c', 'core.quotepath=off', '-C', GIT_ROOT, ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      env,
+      maxBuffer: 64 * 1024 * 1024,
+      windowsHide: true,
+    }).trim();
+  } catch {
+    return null; // error-ignored: null makes every file count as existing (fail closed, baseLookup)
+  }
 }
 
 /** The NOT ADDED lines and, for guard and config files, the one ready owner command. */

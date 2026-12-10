@@ -190,7 +190,8 @@ describe('queue.mjs (a temporary queue)', () => {
     const g = gitIn(tree);
     g('init', '-q', '-b', 'queue/A-1');
     g('commit', '-q', '--allow-empty', '-m', 'start');
-    const ravenseat = (args: string[], cwd = root) => runNode(QUEUE, args, { env, cwd, timeoutMs: 60_000 });
+    const ravenseat = (args: string[], cwd = root, extra: Record<string, string> = {}) =>
+      runNode(QUEUE, args, { env: { ...env, ...extra }, cwd, timeoutMs: 60_000 });
     const read = () => JSON.parse(fs.readFileSync(path.join(data, 'queue.json'), 'utf8')) as { tasks: Task[] };
     const timeRows = () => (fs.existsSync(path.join(root, 'times.jsonl')) ? fs.readFileSync(path.join(root, 'times.jsonl'), 'utf8') : '');
     return { root, tree, ravenseat, read, timeRows };
@@ -246,6 +247,38 @@ describe('queue.mjs (a temporary queue)', () => {
       expect(r.code, `${f}: ${r.out}`).toBe(1);
       expect(r.out).toContain(`NOT ADDED: ${f} (a guard or config file, or an existing file`);
     }
+    expect(p.read().tasks[0].owned_files).toEqual([]);
+  });
+
+  it('fix round 3: a GIT_DIR from the caller and a refs/replace object do not decide the base (H1)', () => {
+    const p = project([started()]);
+    const gitIn = (cwd: string) => (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, stdio: 'pipe', encoding: 'utf8' });
+    const f = 'plugin/scripts/orchestrator/lib/queueConfig.js';
+    // A fake repo whose main has no orchestrator folder, named by GIT_DIR.
+    const fake = path.join(p.root, 'fake');
+    fs.mkdirSync(fake);
+    const fg = gitIn(fake);
+    fg('init', '-q', '-b', 'main');
+    fg('commit', '-q', '--allow-empty', '-m', 'empty');
+    const viaEnv = p.ravenseat(['edit', 'A-1', '--add-files', f], p.tree, { GIT_DIR: path.join(fake, '.git') });
+    expect(viaEnv.code, viaEnv.out).toBe(1);
+    expect(viaEnv.out).toContain(`NOT ADDED: ${f} (a guard or config file, or an existing file`);
+    expect(p.read().tasks[0].owned_files).toEqual([]);
+  });
+
+  it('fix round 3: a refs/replace object does not decide the base (H1)', () => {
+    const p = project([started()]);
+    const f = 'plugin/scripts/orchestrator/lib/queueConfig.js';
+    const base = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: p.root, stdio: 'pipe', encoding: 'utf8' });
+    // A replace object that swaps main's commit for one with an empty tree.
+    const emptyTree = execFileSync('git', ['mktree'], { cwd: p.root, input: '', encoding: 'utf8' }).trim();
+    const empty = base('commit-tree', emptyTree, '-m', 'empty').trim();
+    base('replace', base('rev-parse', 'refs/heads/main').trim(), empty);
+    const viaReplace = p.ravenseat(['edit', 'A-1', '--add-files', f], p.tree);
+    expect(viaReplace.code, viaReplace.out).toBe(1);
+    expect(viaReplace.out).toContain(`NOT ADDED: ${f} (a guard or config file, or an existing file`);
     expect(p.read().tasks[0].owned_files).toEqual([]);
   });
 
