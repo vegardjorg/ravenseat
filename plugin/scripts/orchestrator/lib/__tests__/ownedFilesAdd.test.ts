@@ -177,7 +177,7 @@ describe('queue.mjs (a temporary queue)', () => {
     fs.writeFileSync(configFile, JSON.stringify({ protectedPaths: PROT, baseBranch: 'main' }));
     const env = cleanEnv({ QUEUE_ROOT: root, QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_GIT: root, QUEUE_TIME_LOG: path.join(root, 'times.jsonl') });
     const gitIn = (cwd: string) => (...args: string[]) =>
-      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, stdio: 'pipe' });
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, stdio: 'pipe', env: cleanEnv() });
     // The base branch (main) holds an existing orchestrator module: only the owner adds it (fix round 1, H2).
     const base = gitIn(root);
     base('init', '-q', '-b', 'main');
@@ -235,7 +235,7 @@ describe('queue.mjs (a temporary queue)', () => {
 
   it('fix round 2: a tag named after the base (H1) and a case variant (M1) do not make an existing module new', () => {
     const p = project([started()]);
-    const base = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: p.root, stdio: 'pipe' });
+    const base = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: p.root, stdio: 'pipe', env: cleanEnv() });
     // A root commit without the module, and a tag `main` on it: git resolves refs/tags/main before refs/heads/main.
     base('checkout', '-q', '--orphan', 'empty');
     base('rm', '-rq', '--cached', 'plugin');
@@ -253,7 +253,7 @@ describe('queue.mjs (a temporary queue)', () => {
   it('fix round 3: a GIT_DIR from the caller and a refs/replace object do not decide the base (H1)', () => {
     const p = project([started()]);
     const gitIn = (cwd: string) => (...args: string[]) =>
-      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, stdio: 'pipe', encoding: 'utf8' });
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, stdio: 'pipe', encoding: 'utf8', env: cleanEnv() });
     const f = 'plugin/scripts/orchestrator/lib/queueConfig.js';
     // A fake repo whose main has no orchestrator folder, named by GIT_DIR.
     const fake = path.join(p.root, 'fake');
@@ -271,9 +271,9 @@ describe('queue.mjs (a temporary queue)', () => {
     const p = project([started()]);
     const f = 'plugin/scripts/orchestrator/lib/queueConfig.js';
     const base = (...args: string[]) =>
-      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: p.root, stdio: 'pipe', encoding: 'utf8' });
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: p.root, stdio: 'pipe', encoding: 'utf8', env: cleanEnv() });
     // A replace object that swaps main's commit for one with an empty tree.
-    const emptyTree = execFileSync('git', ['mktree'], { cwd: p.root, input: '', encoding: 'utf8' }).trim();
+    const emptyTree = execFileSync('git', ['mktree'], { cwd: p.root, input: '', encoding: 'utf8', env: cleanEnv() }).trim();
     const empty = base('commit-tree', emptyTree, '-m', 'empty').trim();
     base('replace', base('rev-parse', 'refs/heads/main').trim(), empty);
     const viaReplace = p.ravenseat(['edit', 'A-1', '--add-files', f], p.tree);

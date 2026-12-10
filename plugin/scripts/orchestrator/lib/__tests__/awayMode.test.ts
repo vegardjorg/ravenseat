@@ -404,7 +404,7 @@ describe('red first r3: the answer binds the exact line, ids are never reused, a
   it('H3: a line whose track branch moved since it was queued is not run', () => {
     const p = project();
     const git = (...args: string[]) =>
-      spawnSync('git', ['-c', 'user.email=fake-user@example.com', '-c', 'user.name=t', ...args], { cwd: p.folder, encoding: 'utf8' }).stdout.trim();
+      spawnSync('git', ['-c', 'user.email=fake-user@example.com', '-c', 'user.name=t', ...args], { cwd: p.folder, encoding: 'utf8', env: cleanEnv() }).stdout.trim();
     git('init', '-q', '-b', 'main');
     git('commit', '-q', '--allow-empty', '-m', 'one');
     git('branch', 'queue/X');

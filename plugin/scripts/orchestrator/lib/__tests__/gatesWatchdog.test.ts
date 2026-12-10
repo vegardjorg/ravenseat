@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
 
 const GATES = path.join(__dirname, '..', '..', 'gates.mjs');
 const MINUTE_MS = 1000;
@@ -22,7 +23,7 @@ describe('gates.mjs no-progress watchdog', () => {
     temporary.push(folder);
     const repo = path.join(folder, 'repo');
     fs.mkdirSync(repo);
-    const g = (...a: string[]) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { encoding: 'utf8' });
+    const g = (...a: string[]) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { encoding: 'utf8', env: cleanEnv() });
     g('init', '-q', '-b', 'develop');
     fs.writeFileSync(path.join(repo, 'README.md'), 'x\n');
     g('add', '--', 'README.md');
@@ -38,15 +39,14 @@ describe('gates.mjs no-progress watchdog', () => {
     const t0 = Date.now();
     const r = spawnSync(process.execPath, [GATES, '--quick', '--cwd', repo, '--timeout-sec', '60'], {
       encoding: 'utf8',
-      env: {
-        ...process.env,
+      env: cleanEnv({
         QUEUE_FOLDER: folder,
         QUEUE_CONFIG: configFile,
         QUEUE_ROOT: repo,
         QUEUE_GIT: repo,
         QUEUE_TIME_LOG: log,
         QUEUE_GATE_MINUTE_MS: String(MINUTE_MS),
-      },
+      }),
       timeout: 90_000,
     });
     const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
