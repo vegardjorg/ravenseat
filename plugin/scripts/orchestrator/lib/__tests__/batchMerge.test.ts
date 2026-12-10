@@ -554,3 +554,179 @@ describe('MB-1: merge --batch --plan with the cost verdict, and the pulse trigge
     expect(p.run('pulse-check').out).not.toContain('MERGE BATCH');
   });
 });
+
+// ---- AUTO-BATCH: the pulse starts the batch merge itself above merge.autoBatch (owner 10.12) ----------------------------
+
+describe('AUTO-BATCH: the pure rules (threshold, 0 = off, once, the PARTIAL that a later round replaced)', () => {
+  const sha = (c: string) => c.repeat(40);
+
+  it('a PARTIAL that a later round replaced names "receive it first", not PARTIAL', () => {
+    const o = { id: 'OF-2', status: 'review', class: 'K', delivered_partial: true, attempts: [{ delivered_sha: sha('a') }] };
+    const ok = { tip: sha('a'), ahead: 1, gate: 'green', done: 'off' };
+    // Red first: before AUTO-BATCH every one of these said only "the last delivery was PARTIAL".
+    expect(BM.eligibility(o, ok).reason).toBe('the last delivery was PARTIAL');
+    expect(BM.eligibility(o, { ...ok, unreceived: 'DONE' }).reason).toMatch(/later round delivered DONE .*receive it first/);
+    expect(BM.eligibility(o, { ...ok, tip: sha('b') }).reason).toMatch(/moved past the PARTIAL delivery receive read \(aaaaaaaaaaaa\).*receive it first/);
+    // Without attempts the gate record's tip is the tip receive read.
+    const picked = { id: 'FX-6', status: 'review', delivered_partial: true, gate_check: { ok: true, tip: sha('c') } };
+    expect(BM.partialReason(picked, { tip: sha('d') })).toMatch(/receive it first/);
+    expect(BM.partialReason(picked, { tip: sha('c') })).toBe('the last delivery was PARTIAL');
+    expect(BM.partialReason({ id: 'X', delivered_partial: false }, { tip: sha('d') })).toBeNull();
+  });
+
+  it('autoBatchOf: default 3, 0 is off, anything else invalid falls back to 3', () => {
+    expect(BM.autoBatchOf({})).toBe(3);
+    expect(BM.autoBatchOf({ merge: { autoBatch: 0 } })).toBe(0);
+    expect(BM.autoBatchOf({ merge: { autoBatch: 5 } })).toBe(5);
+    for (const bad of [-1, 2.5, '4', null, true, 51]) expect(BM.autoBatchOf({ merge: { autoBatch: bad } })).toBe(3);
+  });
+
+  it('mergeReady: received, the quick gate green on exactly the tip, no open block', () => {
+    const tip = sha('e');
+    const o = { id: 'A', status: 'review', gate_check: { ok: true, tip } };
+    expect(BM.mergeReady(o, { tip })).toEqual({ ok: true, reason: null });
+    expect(BM.mergeReady({ ...o, status: 'running' }, { tip }).ok).toBe(false);
+    expect(BM.mergeReady(o, { tip: null }).reason).toMatch(/branch does not exist/);
+    expect(BM.mergeReady(o, { tip, unreceived: 'DONE' }).reason).toMatch(/not received yet/);
+    expect(BM.mergeReady({ ...o, delivered_partial: true }, { tip }).reason).toMatch(/PARTIAL/);
+    expect(BM.mergeReady(o, { tip, blockCode: 'gate-red' }).reason).toMatch(/open block \(gate-red\)/);
+    expect(BM.mergeReady(o, { tip: sha('f') }).reason).toMatch(/no green quick gate/);
+    expect(BM.mergeReady({ ...o, gate_check: { ok: false, tip } }, { tip }).reason).toMatch(/no green quick gate/);
+  });
+
+  it('the trigger: more than the threshold starts, the threshold itself does not, 0 is off, a lock or the same set waits', () => {
+    const four = ['A', 'B', 'C', 'D'];
+    expect(BM.autoBatchDecision({ threshold: 3, ready: four.slice(0, 3), base: sha('1') })).toMatchObject({ start: false, state: 'below' });
+    const go = BM.autoBatchDecision({ threshold: 3, ready: four, base: sha('1') });
+    expect(go).toMatchObject({ start: true, state: 'start', key: 'A,B,C,D@111111111111' });
+    expect(BM.autoBatchDecision({ threshold: 0, ready: four, base: sha('1') })).toMatchObject({ start: false, state: 'off' });
+    expect(BM.autoBatchDecision({ threshold: 2, ready: four.slice(0, 3), base: sha('1') }).start).toBe(true);
+    expect(BM.autoBatchDecision({ threshold: 3, ready: four, base: sha('1'), lock: { pid: 7, at: 'x' } })).toMatchObject({ start: false, state: 'running' });
+    // Once per set on one base head: the same set again waits; a moved base or another set starts anew.
+    expect(BM.autoBatchDecision({ threshold: 3, ready: [...four].reverse(), base: sha('1'), memory: { key: go.key } })).toMatchObject({ start: false, state: 'once' });
+    expect(BM.autoBatchDecision({ threshold: 3, ready: four, base: sha('2'), memory: { key: go.key } }).start).toBe(true);
+    expect(BM.autoBatchDecision({ threshold: 3, ready: [...four, 'E'], base: sha('1'), memory: { key: go.key } }).start).toBe(true);
+  });
+
+  it('the lock: one holder, a dead or stale holder is taken over, only the holder releases it', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-autobatch-'));
+    temporary.push(folder);
+    const alive = (pid: number) => pid === 101 || pid === 202;
+    const now = Date.parse('2026-12-10T12:00:00.000Z');
+    expect(BM.readAutoLock(folder, { now, alive })).toBeNull();
+    expect(BM.takeAutoLock(folder, { pid: 101, now, key: 'k', alive })).toEqual({ ok: true });
+    // A second run never gets it while the first is alive.
+    const second = BM.takeAutoLock(folder, { pid: 202, now, alive });
+    expect(second.ok).toBe(false);
+    expect(second.held).toMatchObject({ pid: 101, key: 'k' });
+    // Only the holder releases it.
+    expect(BM.releaseAutoLock(folder, { pid: 202 })).toBe(false);
+    expect(BM.readAutoLock(folder, { now, alive })).toMatchObject({ pid: 101 });
+    // A dead holder: taken over.
+    expect(BM.takeAutoLock(folder, { pid: 202, now, alive: (pid: number) => pid === 202 })).toEqual({ ok: true });
+    expect(BM.readAutoLock(folder, { now, alive })).toMatchObject({ pid: 202 });
+    // Older than AUTO_STALE_MS (a reused pid): stale, unless the holder refreshed it.
+    const later = now + BM.AUTO_STALE_MS + 1000;
+    expect(BM.readAutoLock(folder, { now: later, alive })).toBeNull();
+    expect(BM.refreshAutoLock(folder, { pid: 202, now: later })).toBe(true);
+    expect(BM.readAutoLock(folder, { now: later, alive })).toMatchObject({ pid: 202 });
+    expect(BM.releaseAutoLock(folder, { pid: 202 })).toBe(true);
+    expect(BM.readAutoLock(folder, { now, alive })).toBeNull();
+    // A lock file that cannot be read yet (just created) is held for a minute, then stale.
+    fs.writeFileSync(path.join(folder, 'auto-batch.lock'), '');
+    expect(BM.readAutoLock(folder, { alive })).toMatchObject({ pid: null });
+    expect(BM.readAutoLock(folder, { now: Date.now() + 2 * 60_000, alive })).toBeNull();
+    // The memory of a start.
+    expect(BM.writeAutoMemory(folder, { key: 'A,B@x' })).toBe(true);
+    expect(BM.readAutoMemory(folder)).toEqual({ key: 'A,B@x' });
+  });
+
+  it('parsePlan and autoSteps: the batch, then the cost-solo merges in delivery order; other SOLO reasons are left', () => {
+    const plan = [
+      'SOLO E: its test pick is 10 % of the test files, under 20 %: a solo quick gate is cheaper (ravenseat merge E)',
+      'SOLO F: a migration (3600-3609) merges solo (node x/queue.mjs merge F)',
+      'BATCH A B C on main 0123456789ab: one gate run for 3 merge(s).',
+      'NEXT BATCH D: a conflict with the batch so far in x.txt',
+      'BATCH A: pick 50 % of the test files',
+      'COST: no quick or full run times in test-runs.jsonl: the cost rule was not checked (run times from x)',
+      'VERDICT: BATCH A B C (one gate run for 3; the cost rule was not checked)',
+    ].join('\n');
+    const p = BM.parsePlan(plan);
+    expect(p.verdict).toBe('BATCH');
+    expect(p.chain).toEqual(['A', 'B', 'C']);
+    expect(p.solo.map((s: { id: string }) => s.id)).toEqual(['E', 'F']);
+    expect(p.solo[1].reason).toBe('a migration (3600-3609) merges solo');
+    expect(p.next).toEqual([{ id: 'D', reason: 'a conflict with the batch so far in x.txt' }]);
+    const s = BM.autoSteps(p, ['E', 'A', 'B', 'C', 'D', 'F']);
+    expect(s.steps.map((x: { args: string[] }) => x.args.join(' '))).toEqual(['merge --batch A B C', 'merge E']);
+    expect(s.left.map((x: { id: string }) => x.id)).toEqual(['F', 'D']);
+    // A SOLO verdict: the chain merges one by one, in delivery order.
+    const solo = BM.parsePlan('VERDICT: SOLO B A (picks 0.60 x quick 10.0 min = 6.0 min < 1.5 x full 10.0 min = 15.0 min: solo quick gates are cheaper)');
+    expect(BM.autoSteps(solo, ['A', 'B']).steps.map((x: { args: string[] }) => x.args.join(' '))).toEqual(['merge A', 'merge B']);
+    expect(BM.parsePlan('VERDICT: SOLO (none) (a batch needs 2 in the chain)')).toMatchObject({ verdict: 'SOLO', chain: [] });
+    expect(BM.autoSteps(BM.parsePlan(''), []).steps).toEqual([]);
+  });
+});
+
+describe('AUTO-BATCH: pulse-check starts the batch merge itself (temp repos, the run in-process)', () => {
+  /** A project whose pulse runs the auto batch in its own process (RAVENSEAT_AUTO_BATCH=inline), with merge.autoBatch. */
+  const autoProject = (autoBatch: number | null) => {
+    process.env.RAVENSEAT_AUTO_BATCH = 'inline';
+    let p: ReturnType<typeof project>;
+    try {
+      p = project();
+    } finally {
+      delete process.env.RAVENSEAT_AUTO_BATCH;
+    }
+    const file = path.join(p.folder, 'queue.config.json');
+    const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (autoBatch != null) fs.writeFileSync(file, JSON.stringify({ ...cfg, merge: { autoBatch } }));
+    return p;
+  };
+
+  it('four ready tasks over the default 3: one run plans, merges them as one batch (one gate run), and starts once', () => {
+    const p = autoProject(null);
+    for (const id of ['A', 'B', 'C', 'D']) p.track(id, { [`${id.toLowerCase()}.txt`]: `${id}\n` });
+    const r = p.run('pulse-check');
+    expect(r.out).toMatch(/AUTO BATCH started for A B C D \(4 ready to merge, over merge\.autoBatch 3\)/);
+    expect(r.out).toMatch(/AUTO BATCH .* merge --batch A B C D: exit 0/);
+    expect(r.out).not.toContain('MERGE BATCH');
+    expect(p.ranSteps().filter((s) => s === 'batch-gate')).toEqual(['batch-gate']);
+    expect(p.firstParent()).toEqual(['A', 'B', 'C', 'D'].map((id) => `Merge branch 'queue/${id}' into develop`));
+    for (const id of ['A', 'B', 'C', 'D']) expect(p.find(id).status).toBe('done');
+    // The lock is released, the memory has the set; the next pulse finds nothing ready and starts nothing.
+    expect(fs.existsSync(path.join(p.folder, 'auto-batch.lock'))).toBe(false);
+    expect(JSON.parse(fs.readFileSync(path.join(p.folder, 'auto-batch.json'), 'utf8')).ids).toEqual(['A', 'B', 'C', 'D']);
+    expect(p.run('pulse-check').out).not.toContain('AUTO BATCH');
+  });
+
+  it('the threshold itself starts nothing, 0 is off (the MERGE BATCH item stays), and a held lock waits', () => {
+    const three = autoProject(null);
+    for (const id of ['A', 'B', 'C']) three.track(id, { [`${id.toLowerCase()}.txt`]: `${id}\n` });
+    expect(three.run('pulse-check', '--include-owner').out).not.toContain('AUTO BATCH');
+    expect(three.ranSteps()).toEqual([]);
+
+    const off = autoProject(0);
+    for (const id of ['A', 'B', 'C', 'D']) off.track(id, { [`${id.toLowerCase()}.txt`]: `${id}\n` });
+    fs.writeFileSync(path.join(off.folder, 'test-runs.jsonl'), runRows(600, 600));
+    const o = off.run('pulse-check', '--include-owner').out;
+    expect(o).not.toContain('AUTO BATCH');
+    expect(o).toMatch(/MERGE BATCH A B C D/);
+    expect(off.ranSteps()).toEqual([]);
+    expect(off.find('A').status).toBe('review');
+
+    const held = autoProject(2);
+    for (const id of ['A', 'B', 'C']) held.track(id, { [`${id.toLowerCase()}.txt`]: `${id}\n` });
+    // A live run (this test's own pid) holds the lock: the pulse starts nothing and says so.
+    fs.writeFileSync(path.join(held.folder, 'auto-batch.lock'), JSON.stringify({ pid: process.pid, at: new Date().toISOString(), key: 'x' }));
+    const h = held.run('pulse-check', '--include-owner').out;
+    expect(h).toMatch(/AUTO BATCH running: a run is going \(pid \d+/);
+    expect(h).not.toContain('MERGE BATCH');
+    expect(held.ranSteps()).toEqual([]);
+    expect(held.find('A').status).toBe('review');
+    // The run itself, started while the lock is held, does nothing either.
+    const again = held.run('pulse-check', '--auto-batch-run', 'A,B,C');
+    expect(again.out).toMatch(/another run holds the lock/);
+    expect(held.ranSteps()).toEqual([]);
+  });
+});
