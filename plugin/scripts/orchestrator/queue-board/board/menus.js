@@ -26,10 +26,10 @@ const HELP = [
   },
   {
     id: 'waiting',
-    title: 'Waiting on you and Decisions',
+    title: 'Decisions',
     text: [
-      'The button at the top opens Decisions and carries the only count: owner questions, QA, proposed and what is stuck, ' +
-        'one card each. The board opens there only when something is new since your last visit; otherwise it opens the ' +
+      'The red count on the Decisions menu item is what waits on you: owner questions, QA, proposed and what is stuck, ' +
+        'one card each. Checks has the same kind of count for what needs you there. The board opens there only when something is new since your last visit; otherwise it opens the ' +
         'queue view you used last. With a focus, the questions are sorted by what the answer unlocks in the focus (step 1 ' +
         'first).',
       'Number keys pick a choice (the number is its --choice number), Enter takes the recommendation, u undoes. ' +
@@ -126,13 +126,15 @@ const HELP = [
     text: [
       'Checks shows what your project has for checking its code (CI, gates, scripts, git hooks and config), read from ' +
         'your files. Ravenseat did not run any of it, so it shows what is set up, not that it works. "Read again" reads ' +
-        'the files again.',
-      'The suggestions under it are grouped by category, the most important first in each group, and all of them are ' +
-        'optional. "How it works" at the top of the room shows the four steps: "Add investigation to queue" puts an ' +
-        'investigation in the queue (the click is your yes), it ends in a plan with recommended steps and changes no ' +
-        'files, you choose which steps become tasks, and nothing is built before you approve it. "Turn on" and "Use as ' +
-        'gates" need no agent. The Important box leads to its cards. "Set aside" hides a suggestion until you bring it ' +
-        'back. The tab can be turned off in Settings.',
+        'the files again; the time next to it says when they were read.',
+      'The strip at the top has one row per group, the worst first (Broken, Needs you, Warning, Due, OK, Off), with the ' +
+        'next step. The tabs under it (Suggestions, In place, Guards and failures, Secret reads) each show one group; ' +
+        'the arrow keys move between them, and the address keeps the tab (#view=checks&sub=guards).',
+      'How a suggestion becomes work, in four steps: "Add investigation to queue" puts an investigation in the queue ' +
+        '(the click is your yes); an agent writes a plan with recommendation, cost, risk and build steps and changes no ' +
+        'files; you choose which steps become tasks; the queue builds the ones you approve. "Turn on" and "Use as ' +
+        'gates" need no agent: your click writes the change to queue.config.json. "Set aside" hides a suggestion until ' +
+        'you bring it back. The tab can be turned off in Settings.',
     ],
   },
   {

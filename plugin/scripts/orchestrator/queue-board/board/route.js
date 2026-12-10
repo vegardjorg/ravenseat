@@ -36,6 +36,9 @@ function drawTabTitle() {
   const n = t.data && displayOn('titleCount') ? (DV() ? decisionItems().length : (t.data.inbox?.count ?? 0)) : 0;
   const want = n > 0 ? `(${n}) ${base}` : base;
   if (document.title !== want) document.title = want;
+  // The same number on the Decisions menu item (CHK-UI, top.js): this runs after every change to the decide list
+  // (board/decide.js drawWaitingButton), so the marker never lags behind a hidden or answered card.
+  if (typeof drawMenuMarkers === 'function') drawMenuMarkers();
 }
 
 // ---- J2: deep links ----
@@ -43,21 +46,36 @@ const ROUTE_VIEWS = new Set([...VIEWS, 'decisions', 'checks']);
 /** A task id as the queue writes them (letters, digits, dot, dash, underscore); anything else is ignored. */
 const ROUTE_TASK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
-/** The view and task in a hash ('#view=flat&task=EX-1'); unknown values are null. The key is never read here. */
+/** The Checks sub-tabs a link may name (CHK-UI, board/checks.js CHECKS_SUBS); anything else is ignored. */
+const ROUTE_CHECKS_SUBS = new Set(['suggestions', 'inplace', 'guards', 'secrets']);
+
+/**
+ * The view, task and Checks sub-tab in a hash ('#view=flat&task=EX-1', '#view=checks&sub=guards'); unknown values are
+ * null, and sub only counts with view=checks. The key is never read here.
+ */
 function readRoute(hash) {
   const p = new URLSearchParams(String(hash ?? '').replace(/^#/, ''));
   const view = p.get('view');
   const task = p.get('task');
-  return { view: ROUTE_VIEWS.has(view) ? view : null, task: task && ROUTE_TASK.test(task) ? task : null };
+  const sub = p.get('sub');
+  return {
+    view: ROUTE_VIEWS.has(view) ? view : null,
+    task: task && ROUTE_TASK.test(task) ? task : null,
+    sub: view === 'checks' && ROUTE_CHECKS_SUBS.has(sub) ? sub : null,
+  };
 }
 
-/** The hash for a view and a task: only these two fields, so the key can never be written back. */
-function routeHash({ view, task }) {
+/** The hash for a view, a task and a Checks sub-tab: only these fields, so the key can never be written back. */
+function routeHash({ view, task, sub }) {
   const parts = [];
   if (view && ROUTE_VIEWS.has(view)) parts.push(`view=${encodeURIComponent(view)}`);
+  if (view === 'checks' && ROUTE_CHECKS_SUBS.has(sub)) parts.push(`sub=${encodeURIComponent(sub)}`);
   if (task && ROUTE_TASK.test(task)) parts.push(`task=${encodeURIComponent(task)}`);
   return parts.length ? `#${parts.join('&')}` : '';
 }
+
+/** Where the board is now, as routeHash takes it. */
+const routeNow = () => ({ view: t.view, task: t.selected, sub: t.view === 'checks' ? t.checks?.sub : null });
 
 /** False until the first state has applied the link in the address: until then nothing may overwrite it. */
 let routeReady = false;
@@ -70,7 +88,7 @@ let routeApplying = false;
  */
 function syncRoute() {
   if (!routeReady || routeApplying || document.body.classList.contains('room-plans')) return;
-  const want = routeHash({ view: t.view, task: t.selected });
+  const want = routeHash(routeNow());
   if (want === hashWithoutKey(location.hash)) return;
   history.pushState(null, '', location.pathname + location.search + want);
 }
@@ -87,10 +105,13 @@ function applyRoute(r) {
     if (view === 'timeline' && $('show-timeline')?.hidden) view = null;
     // A card alone opens over a queue view, not over Statistics or Cloud.
     if (!view && r.task && ['statistics', 'cloud'].includes(t.view)) view = 'flat';
+    // A Checks sub-tab in the link is chosen before the view is drawn (an unknown or absent one leaves the default).
+    const sub = view === 'checks' && r.sub && t.checks && r.sub !== t.checks.sub ? r.sub : null;
+    if (sub) t.checks.sub = sub;
     if (view && view !== t.view) {
       setView(view);
       draw();
-    }
+    } else if (sub && t.view === 'checks') draw();
     if (r.task && r.task !== t.selected) {
       if (t.perId.has(r.task)) {
         openPanel(r.task);
@@ -110,7 +131,7 @@ function routeFirstState() {
   if (r.view || r.task) applyRoute(r);
   if (document.body.classList.contains('room-plans')) return;
   // The address now says where the board is, without adding a history step.
-  history.replaceState(null, '', location.pathname + location.search + routeHash({ view: t.view, task: t.selected }));
+  history.replaceState(null, '', location.pathname + location.search + routeHash(routeNow()));
 }
 
 // Back, forward or a pasted link: a key in it is stored and taken out at once (getKey), then the rest is applied.
