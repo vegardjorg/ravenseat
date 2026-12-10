@@ -196,7 +196,9 @@ describe('GUARD-ARGV: only a real argument of a queue call counts, never text in
     expect(find(`node scripts/orchestrator/queue.mjs note Q-1 ${note('merge --allow-guard')} | cut -c1-80 | tail -1`)).toBeNull();
   });
 
-  // findings-GUARD-ARGV-r1 M1: bash 3.2 (macOS /bin/bash) scans a heredoc body in $( ) for the closing `)`.
+  // findings-GUARD-ARGV-r1 M1: bash 3.2 (macOS /bin/bash) scans a heredoc body in $( ) for the closing `)`. Owner
+  // decision (10.12): the refusal holds only on darwin; bash 4 and newer (Git Bash, Linux) read the body whole.
+  const onPlatform = (c: string, platform: string) => AA.overrideFinding(c, { boardPort: 2000, platform });
   it.each([
     ['a body that ends $( ) and the quote early', `ravenseat note Q-1 ${note('x)"; ravenseat merge 1 --force; echo "')}`],
     ['a double quote in the body', `ravenseat note Q-1 ${note('say "merge --allow-guard"')}`],
@@ -204,9 +206,17 @@ describe('GUARD-ARGV: only a real argument of a queue call counts, never text in
     ['a lone (', `ravenseat note Q-1 ${note('merge (with --force')}`],
     ['a lone )', `ravenseat note Q-1 ${note('merge with --force)')}`],
     [') before (', `ravenseat note Q-1 ${note(') --allow-guard (')}`],
-  ])('a body bash 3.2 could end early still asks, on every platform: %s', (_name, command) => {
-    expect(find(command)?.decision, command).toBe('ask');
-    expect(AA.overrideFinding(command, { boardPort: 2000, platform: 'darwin' })?.decision, command).toBe('ask');
+  ])('a body bash 3.2 could end early asks on darwin, and is data on win32 and linux: %s', (_name, command) => {
+    expect(onPlatform(command, 'darwin')?.decision, command).toBe('ask');
+    expect(onPlatform(command, 'win32'), command).toBeNull();
+    expect(onPlatform(command, 'linux'), command).toBeNull();
+  });
+
+  it('a real override flag next to such a body still asks on every platform', () => {
+    for (const platform of ['darwin', 'win32', 'linux']) {
+      const c = `ravenseat merge Q-1 --note ${note('say "merge (with --force"')} --allow-guard`;
+      expect(onPlatform(c, platform)?.rule, `${platform}: ${c}`).toBe('override-flag');
+    }
   });
 
   it("on darwin, a body bash 3.2 reads another way (a quote, a backtick, $( ) still asks; elsewhere it is data", () => {

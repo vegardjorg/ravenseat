@@ -345,13 +345,16 @@ const SMART_QUOTES = /[‘-‟]/;
 
 /**
  * Whether bash 3.2 (macOS /bin/bash) could end `$( )` or the double quote around it inside this heredoc body. Bash 4
- * and newer read a heredoc in `$( )` whole; 3.2 scans the body for the closing `)` like any other text. Fail closed
- * (findings-GUARD-ARGV-r1 M1): everywhere, a double quote or parentheses that do not pair up (counted plainly); on
- * darwin, where /bin/bash is 3.2, also the body read the way 3.2 reads it: a single quote that does not close, a
- * backtick, `$(` `${` `$[`, or parentheses that do not pair up outside single quotes (`'(' )` ends `$( )` there).
+ * and newer read a heredoc in `$( )` whole; 3.2 scans the body for the closing `)` like any other text. Only on
+ * darwin, where /bin/bash is 3.2 (owner decision GUARD-ARGV, 10.12, om-b9d2473e26d9: macOS only; other platforms
+ * keep the bash 4 reading, so a JSON mission in a heredoc stays data there). Fail closed there
+ * (findings-GUARD-ARGV-r1 M1): a double quote or parentheses that do not pair up (counted plainly), and the body read
+ * the way 3.2 reads it: a single quote that does not close, a backtick, `$(` `${` `$[`, or parentheses that do not
+ * pair up outside single quotes (`'(' )` ends `$( )` there).
  * @param {string} text @param {string} platform
  */
 function bash3Unsafe(text, platform) {
+  if (platform !== 'darwin') return false;
   if (text.includes('"')) return true;
   let depth = 0;
   for (const c of text) {
@@ -359,7 +362,6 @@ function bash3Unsafe(text, platform) {
     else if (c === ')' && --depth < 0) return true;
   }
   if (depth) return true;
-  if (platform !== 'darwin') return false;
   depth = 0;
   for (let k = 0; k < text.length; k++) {
     const c = text[k];
