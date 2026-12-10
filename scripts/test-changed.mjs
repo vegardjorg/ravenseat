@@ -154,6 +154,41 @@ export function slowSkips({ slow, changed, files }) {
 }
 
 /**
+ * CONSIST-QUICK (load review 10.12, 5.2): the repo-wide consistency tests every --gate pick (a track's quick gate,
+ * receive and the batch gate) always runs, whatever changed. THE one list: add or remove a file here only. They read the
+ * whole repo (registries, docs tables, allowlists), so no import edge leads a change to them, and a red one used to show
+ * up only at the end of a full run. Each was red in a full run on 09.12 or 10.12 (b0912f-0425/0805, batch-0912e,
+ * JAM-3b); together they run in about 5 s. Keep each entry fast (under about 5 s) and read-only.
+ */
+export const CONSISTENCY_TESTS = {
+  'scripts/__tests__/checksDocTable.test.mjs': 'the checks doc table',
+  'plugin/scripts/orchestrator/__tests__/redteam/docs.test.ts': 'the red-team map',
+  'plugin/scripts/orchestrator/__tests__/redteam/hermeticEnv.test.ts': 'the hermetic env baseline',
+  'plugin/scripts/orchestrator/__tests__/waitBounds.test.ts': 'the wait-bounds allowlist',
+  'plugin/scripts/orchestrator/lib/__tests__/claudeFolderGate.test.ts': 'the Claude folder gate',
+  'plugin/scripts/orchestrator/lib/__tests__/clientCouplingGate.test.ts': 'the client coupling allowlist',
+  'plugin/scripts/orchestrator/lib/__tests__/ownInstructionBudget.test.ts': 'the instruction budget',
+  'plugin/scripts/orchestrator/lib/__tests__/settingsRegistry.test.ts': 'the settings registry',
+  'plugin/scripts/orchestrator/lib/__tests__/settingsRegistrySplit.test.ts': 'the settings registry split',
+  'plugin/scripts/orchestrator/lib/__tests__/sinkRegister.test.ts': 'the register of agent text write sites',
+};
+
+/**
+ * A --gate pick with the consistency tests added (CONSIST-QUICK): a 'some' or 'none' pick gets every listed file that
+ * exists and is not picked already, with its reason in `why`; a 'full' pick runs everything anyway and is returned as
+ * it is. `added` names the files it added. Pure.
+ */
+export function withConsistency(pick, files, list = CONSISTENCY_TESTS) {
+  if (pick.mode === 'full') return { ...pick, added: [] };
+  const have = new Set(pick.tests);
+  const added = Object.keys(list).filter((t) => files.has(t) && !have.has(t));
+  if (!added.length) return { ...pick, added };
+  const why = new Map(pick.why);
+  for (const t of added) why.set(t, `consistency: ${list[t]} (always in a --gate pick)`);
+  return { ...pick, mode: 'some', tests: [...pick.tests, ...added].sort(), why, added };
+}
+
+/**
  * A hub module: one that over this share of the source files load (import or start), directly or through other
  * sources (transitiveImporters). TSP-7, FR-42: lib/projectRoot.js and lib/queueConfig.js are loaded by most of the
  * code, so every change to them (or below them) reached 90 % of the suite through modules that only read a setting. A
@@ -2243,9 +2278,18 @@ function main(argv) {
       return vitest(excludes(skip), row);
     }
   }
+  // CONSIST-QUICK: every --gate pick also runs the repo-wide consistency tests (CONSISTENCY_TESTS), after the slow skip.
+  if (gate) {
+    pick = withConsistency(pick, files);
+    row.picked = pick.tests.length;
+    if (pick.added.length) row.consistency = pick.added.length;
+  }
   for (const f of pick.markedButRepo ?? []) console.log(`test:changed: ${f} is marked "lists temp only" but one listing reaches the repo: picked as a folder reader (TSTL-1)`);
   for (const f of pick.unreasonedStops ?? []) console.log(`test:changed: ${f} has a "test-pick: stop at" marker without a (reason): it stops nothing (TSTL-2)`);
   console.log(`test:changed: ${pick.tests.length} of ${pick.total} test files (${changed.length} changed files against ${ref}; ${pick.reason}; ${secs} s)`);
+  if (pick.added?.length) {
+    console.log(`test:changed: the pick includes ${pick.added.length} repo-wide consistency test files (CONSISTENCY_TESTS, always in a --gate pick)`);
+  }
   const hubs = hubLine(pick.hubs);
   if (hubs) console.log(hubs);
   if (skipLine) console.log(skipLine);

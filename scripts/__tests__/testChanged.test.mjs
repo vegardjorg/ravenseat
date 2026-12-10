@@ -18,6 +18,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  CONSISTENCY_TESTS,
   commandMap,
   fullLine,
   gateContext,
@@ -43,6 +44,7 @@ import {
   stopAt,
   testListings,
   transitiveImporters,
+  withConsistency,
 } from '../test-changed.mjs';
 
 const O = 'plugin/scripts/orchestrator';
@@ -871,5 +873,56 @@ describe('the pick: no comment edges between test files, and the "stop at" marke
     });
     expect(names(pick([`${O}/cli/merge.mjs`], files, { maxShare: 1, hubShare: 1 }))).not.toContain('mergeRules.test.ts');
     expect(names(pickHook(files))).toContain('runsHook.test.ts');
+  });
+});
+
+describe('CONSIST-QUICK: every --gate pick runs the repo-wide consistency tests', () => {
+  const list = { [`${O}/__tests__/readme.test.ts`]: 'the readme check', [`${O}/__tests__/gone.test.ts`]: 'a file that is not there' };
+
+  it('a some pick gets every listed file that exists, once, with its reason; the rest of the pick stays', () => {
+    const r = withConsistency(pick([`${O}/lib/other.js`]), repo(), list);
+    expect(r.mode).toBe('some');
+    expect(r.tests).toEqual([`${O}/__tests__/readme.test.ts`, `${O}/lib/__tests__/other.test.ts`]);
+    expect(r.added).toEqual([`${O}/__tests__/readme.test.ts`]);
+    expect(r.why.get(`${O}/__tests__/readme.test.ts`)).toBe('consistency: the readme check (always in a --gate pick)');
+    expect(r.why.get(`${O}/lib/__tests__/other.test.ts`)).toBeTruthy();
+    // already picked: not added twice
+    const again = withConsistency(r, repo(), list);
+    expect(again.added).toEqual([]);
+    expect(again.tests).toEqual(r.tests);
+  });
+
+  it('a none pick (only docs changed) becomes a some pick of the consistency tests; a full pick is left as it is', () => {
+    const none = pick(['plugin/docs/guide.md']);
+    expect(none.mode).toBe('none');
+    const r = withConsistency(none, repo(), list);
+    expect(r.mode).toBe('some');
+    expect(names(r)).toEqual(['readme.test.ts']);
+    const full = pick(['package.json']);
+    expect(withConsistency(full, repo(), list)).toEqual({ ...full, added: [] });
+  });
+
+  it('the real list: every entry exists, is a test file the vitest config includes, and has a reason', () => {
+    const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const config = readConfig(fs.readFileSync(path.join(root, 'vitest.config.mjs'), 'utf8'));
+    const res = config.include.map(globToRegex);
+    const entries = Object.entries(CONSISTENCY_TESTS);
+    expect(entries.length).toBeGreaterThan(0);
+    for (const [f, why] of entries) {
+      expect(fs.existsSync(path.join(root, f)), f).toBe(true);
+      expect(res.some((r) => r.test(f)), f).toBe(true);
+      expect(why, f).toMatch(/\S/);
+    }
+  });
+
+  it('--gate --list on this repo lists every consistency test', () => {
+    const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'test-changed.mjs');
+    const env = { ...process.env, RAVENSEAT_TEST_RUNS: 'off', QUEUE_GATE_RUN: 'evidence', QUEUE_GATE_BASE: 'HEAD' };
+    const r = spawnSync(process.execPath, [SCRIPT, '--gate', '--list'], { encoding: 'utf8', env });
+    expect(r.status).toBe(0);
+    // A dirty tree that touches a FULL file runs everything anyway; otherwise the list names each consistency test.
+    if (/test:changed: FULL:/.test(r.stdout)) return;
+    const listed = new Set(r.stdout.split(/\r?\n/).map((l) => l.split('  (')[0]));
+    for (const f of Object.keys(CONSISTENCY_TESTS)) expect(listed.has(f), f).toBe(true);
   });
 });
