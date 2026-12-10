@@ -4,7 +4,7 @@
 // scripts/install.mjs (vendored install), so both install paths write the same project files.
 //
 // Usage:
-//   ravenseat setup [--dry] [--update | --overwrite] [--claude-md] [--settings] [--ci] [--data-folder <dir>] [--root .ravenseat] [--target <dir>]
+//   ravenseat setup [--dry] [--update | --overwrite] [--claude-md] [--settings [--adopt-permissions]] [--ci] [--data-folder <dir>] [--root .ravenseat] [--target <dir>]
 //   ravenseat setup --record [--dry] [--target <dir>]   only the setup record (step 7), nothing else (IN-13)
 //
 // First, the git prechecks (gitPrechecks): a missing repo, first commit or identity is named in one PRECHECK line that
@@ -35,6 +35,11 @@
 //      run --settings again after a plugin update; a status line of your own is kept. Plain --settings writes the
 //      personal settings.local.json instead when the owner chose local earlier or the values are already there
 //      (settingsChoice, IN-13), and says which file it used.
+//   6b. --settings (plain and local, not the vendored install): the permission rules of the Permission prompts switches
+//      (lib/permissionRules.js) go into .claude/settings.local.json, always the personal file (lib/permissionSync.js,
+//      PERM-5). Only the rules Ravenseat recorded in <dataFolder>/permissions-managed.json are ever removed; the owner's
+//      own rules, deny and ask stay. --dry prints what it would add and remove. Old `Bash(ravenseat <sub>:*)` hand rules
+//      are offered for adoption and taken only with --adopt-permissions. A file that does not parse: exit 1.
 //   7. --settings in a plugin install records the plugin version in <dataFolder>/setup.json, so the board can show
 //      that setup must be run again after an update (lib/queueUpdate.js).
 //   8. --ci: writes the GitHub Actions template <plugin>/templates/ci-github.yml to .github/workflows/ravenseat-gates.yml (it
@@ -334,7 +339,9 @@ export function refreshedLines(names, dry) {
  * @param {boolean} [o.dry]                 only report
  * @param {boolean} [o.overwrite]           replace existing docs and CLAUDE.queue.md
  * @param {boolean} [o.claudeMd]            add @CLAUDE.queue.md to CLAUDE.md
- * @param {boolean} [o.settings]            add the recommended keys to .claude/settings.json
+ * @param {boolean} [o.settings]            add the recommended keys to .claude/settings.json, and the managed
+ *                                          permission rules to .claude/settings.local.json (step 6b; log.permissions)
+ * @param {boolean} [o.adoptPermissions]    with settings: take the old Bash(ravenseat <sub>:*) hand rules under the switches
  * @param {boolean} [o.ci]                  write the GitHub Actions template (never over an existing file)
  * @param {boolean} [o.hooks]               also merge the hooks into .claude/settings.json (vendored install only;
  *                                          a plugin has its own hooks/hooks.json)
@@ -454,7 +461,11 @@ export function setupProject(o) {
   // The configuration the later steps use: with --dry the new config is not on disk, so the data folder is laid over.
   const cfgNow = () => {
     const k = require('./lib/queueConfig.js').config({ root: t });
-    return dataFolder ? { ...k, dataFolder, timeLog: `${dataFolder}/times.jsonl` } : k;
+    if (!dataFolder) return k;
+    const over = { ...k, dataFolder, timeLog: `${dataFolder}/times.jsonl` };
+    // The spread drops the non-enumerable configError; step 6b fails closed on it (PERM-5), so it is carried over.
+    if (k.configError) Object.defineProperty(over, 'configError', { value: k.configError, enumerable: false });
+    return over;
   };
   for (const [from, to] of copyPairs(t, home)) copy(from, to);
 
@@ -502,6 +513,14 @@ export function setupProject(o) {
   }
   log.notes.push(...mergeSettings(t, { dry: o.dry, keys: !!settings, local: settings === 'local', hooks: o.hooks }));
 
+  // 6b: the managed permission rules (PERM-5, lib/permissionSync.js), after the merge above, always in the personal
+  // settings.local.json. Not for the vendored install: its rules would name `ravenseat`, which it does not run.
+  if (settings && !o.hooks) {
+    const out = syncPermissions(t, { dataDir: data, config: cfgNow(), dry: o.dry, adopt: !!o.adoptPermissions });
+    log.permissions = { ok: out.ok, error: out.error ?? null };
+    log.notes.push(...out.lines);
+  }
+
   // 7: --settings in a plugin install records the plugin version it set up, so the board can tell when setup has not
   // been run after a plugin update (lib/queueUpdate.js). It lives in the queue's data folder (gitignored). The record
   // also keeps which settings file was used, so the next plain --settings stays local (settingsChoice).
@@ -517,6 +536,41 @@ export function setupProject(o) {
   // setup-tips.json in the queue's data folder, so a second setup or --update does not ask again.
   log.tips.push(...setupTips(t, { dry: o.dry }));
   return log;
+}
+
+/**
+ * Step 6b (PERM-5): the switches in force (queue.config.json permissions, queue.json permissions on top, owner answer
+ * Q1), the rules for them (lib/permissionRules.js rulesFor) and the managed write (lib/permissionSync.js sync).
+ * A queue.config.json that does not parse (config.configError: queueConfig.config then holds the defaults, every group
+ * on) or a queue.json that exists but does not parse stops it (fail closed: a switch the owner turned off there must not
+ * come back on). Returns sync's { ok, error, lines }.
+ */
+export function syncPermissions(target, { dataDir, config, dry = false, adopt = false } = {}) {
+  const PS = require('./lib/permissionSync.js');
+  const PRL = require('./lib/permissionRules.js');
+  if (config?.configError) {
+    const at = config.configError.line != null ? ` at line ${config.configError.line}` : '';
+    const error = `${config.configError.file ?? 'queue.config.json'} does not parse${at} (${config.configError.message}), so the permission switches are unknown; .claude/settings.local.json not changed`;
+    return { ok: false, error, lines: [`permissions (.claude/settings.local.json): not changed: ${error}`] };
+  }
+  let queue = null;
+  try {
+    queue = JSON.parse(fs.readFileSync(path.join(dataDir, 'queue.json'), 'utf8'));
+  } catch (e) {
+    if (e?.code !== 'ENOENT') {
+      const error = `queue.json in ${dataDir} could not be read (${e.message}), so the permission switches are unknown; .claude/settings.local.json not changed`;
+      return { ok: false, error, lines: [`permissions (.claude/settings.local.json): not changed: ${error}`] };
+    }
+  }
+  const rules = PRL.rulesFor({
+    switches: PS.switchesFor(config, queue),
+    projectRoot: target,
+    // Owner answer Q4 (07.12): queue worktrees live inside the project, so no worktree root is offered as a folder.
+    worktreeRoots: [],
+    dataFolder: dataDir,
+    gates: config?.gates,
+  });
+  return PS.sync({ target, dataFolder: dataDir, rules, dry, adopt });
 }
 
 /** The import line that keeps a project's AGENTS.md loading once a CLAUDE file exists (TTM-1). */
@@ -999,10 +1053,16 @@ if (isMain) {
   const args = process.argv.slice(2);
   const flags = new Set(args.filter((a) => a.startsWith('--')));
   const i = args.indexOf('--target');
-  const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--ci', '--target', '--data-folder', '--record'];
+  const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--adopt-permissions', '--ci', '--target', '--data-folder', '--record'];
   const unknown = [...flags].filter((f) => !known.includes(f));
   if (unknown.length) {
-    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local]] [--ci] [--data-folder <dir>] [--target <dir>], or ravenseat setup --record`);
+    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local] [--adopt-permissions]] [--ci] [--data-folder <dir>] [--target <dir>], or ravenseat setup --record`);
+    process.exit(2);
+  }
+  // --adopt-permissions (PERM-5, owner answer Q3): takes the old `Bash(ravenseat <sub>:*)` hand rules under the
+  // switches; only with --settings, which writes the rules. A setup flag, not a setting.
+  if (flags.has('--adopt-permissions') && !flags.has('--settings')) {
+    console.error('setup: --adopt-permissions goes with --settings (it changes the permission rules setup --settings writes): ravenseat setup --settings --adopt-permissions');
     process.exit(2);
   }
   // --record (IN-13 #1): only the setup record (<dataFolder>/setup.json, recordSetupVersion), nothing else. The last step
@@ -1085,6 +1145,7 @@ if (isMain) {
       update: flags.has('--update'),
       claudeMd: localOr('--claude-md'),
       settings: localOr('--settings'),
+      adoptPermissions: flags.has('--adopt-permissions'),
       ci: flags.has('--ci'),
     });
   } catch (e) {
@@ -1148,5 +1209,11 @@ if (isMain) {
     if (open) console.log(`  NOTE: ${open} path(s) are uncommitted here (${paths.slice(0, 6).join(', ')}${open > 6 ? ', ...' : ''}). Commit them before the first ravenseat fill: a task that owns one of them is held back.`);
     if (!fs.existsSync(path.join(path.dirname(setupRecordFile(target)), 'queue.json')))
       console.log('  Next: ravenseat init makes the empty queue (lite; ravenseat init --full for full mode), then ravenseat add.');
+  }
+  // PERM-5, fail closed: the permission rules were not written (a settings file or record that does not parse, a write
+  // error). The rest of setup is done; the reason is named once more and setup exits 1.
+  if (log.permissions && !log.permissions.ok) {
+    console.error(`setup: permission rules not written: ${log.permissions.error}`);
+    process.exit(1);
   }
 }

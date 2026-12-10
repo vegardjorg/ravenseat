@@ -662,7 +662,7 @@ describe('setup.mjs --settings local and --claude-md local', () => {
     const notes = setupProject({ target, settings: 'local' }).notes.join(' | ');
     expect(existsSync(shared())).toBe(false);
     const l = JSON.parse(readFileSync(local(), 'utf8'));
-    expect(l.permissions).toEqual({ allow: ['Bash(ls)'] });
+    expect(l.permissions.allow[0]).toBe('Bash(ls)'); // PERM-5: the managed rules are appended after the owner's own
     expect(l.statusLine.command).toContain('statusline.mjs');
     expect(l.autoCompactWindow).toBeDefined();
     expect(notes).toContain('.claude/settings.local.json: added');
