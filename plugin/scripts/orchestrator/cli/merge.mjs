@@ -37,7 +37,9 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-import { a, BASE, CLI, CONFIG, die, edit, FOLDER, GIT_ROOT, HERE, L, TK, branchFor, positional, read, require, val } from './context.mjs';
+import {
+  a, BASE, CLI, CONFIG, die, edit, FOLDER, GIT_ROOT, HERE, L, TK, branchFor, positional, read, require, saveOwnerLog, underLock, val,
+} from './context.mjs';
 import { logTime, readTimeLog, reviewerFindingsLines, scratchpadFor } from './tracks.mjs';
 import { BASE_SETUP, guardBeforeMerge, recordVerdict } from './baseHealth.mjs';
 import { registerReviewItems, reviewReports } from './reviewItem.mjs';
@@ -125,7 +127,8 @@ export function cmdDeliveries() {
 //
 // merge --batch [<id> ...] [--plan] [--max <n>]: the review-ready tasks (the ids given, else every task in review, oldest
 // delivery first) that may go together (lib/batchMerge.js eligibility; the rest is named SOLO with why, and merges with
-// `ravenseat merge <id>`) are packed onto the base head as one chain of ordinary merge commits, gated ONCE with the full
+// `ravenseat merge <id>`; RV-BM1: batchFacts runs the solo merge's own guards per task too, so a batch never lands what
+// a solo merge refuses: the git identity, the custom helper paths, the hotspots, share and privatePaths, the owner rows) are packed onto the base head as one chain of ordinary merge commits, gated ONCE with the full
 // gate (gates.mjs, recording evidence) in a copy of the chain tip, and on green the base is fast-forwarded to the tip
 // under the merge lock (only when the base has not moved: else nothing lands and the next run packs on the new base; the
 // base is never merged into a batch). Each task is set done in one queue edit with its own merge commit, so pushBatch,
@@ -153,14 +156,70 @@ const gitOut = (args) => {
 };
 const short = (sha) => String(sha ?? '').slice(0, 12);
 
-/** The facts lib/batchMerge.js eligibility reads, for one task (no writes unless `register`: the review items, as merge). */
-function batchFacts(o, tasks, { register }) {
+/**
+ * What the solo merge checks once per merge and is the same for every task of a batch run (RV-BM1), read once:
+ *   identityStop: merge-track.mjs's identity guard (lib/gitIdentity.js readIdentity): every merge commit of the batch
+ *     carries this git identity, so a test identity (or none) sends every task solo, where merge-track.mjs stops it.
+ *   helperPaths: the custom helpers' agent files (lib/queueHelpers.js customPaths), which merge-track.mjs adds to the
+ *     merge guard's protected paths. helperError: they could not be read, which sends every task solo (fail closed).
+ */
+function batchShared() {
+  const GI = require('./lib/gitIdentity.js');
+  const { ident, refused } = GI.readIdentity(GIT_ROOT);
+  const out = {
+    identityStop: refused
+      ? `the git identity looks like a test or is missing (${ident || 'none'}), and every merge commit would carry it. Set it first: ${GI.IDENTITY_FIX}`
+      : null,
+    helperPaths: [],
+    helperError: null,
+  };
+  try {
+    const HELP = require('./lib/queueHelpers.js');
+    out.helperPaths = HELP.customPaths(HELP.helperSetup(CONFIG, read()));
+  } catch (e) {
+    out.helperError = `the custom helper paths could not be read (${e?.message ?? e})`;
+  }
+  return out;
+}
+
+/**
+ * The owner rows a task relies on, against the owner log, as cli/merge/evidence.mjs stopOnOwnerRows checks them at
+ * receive and merge (RV-BM1: a row forged after receive): a reason when one is missing, else null. `write` (a real
+ * run): under the queue lock with the first use's baseline written, as the solo merge does. Read-only (the plan, the
+ * pulse): no log yet is nothing missing (the first use's baseline would record every row), and nothing is written.
+ */
+function ownerRowsStop(id, { write }) {
+  if (GE_MODE === 'off' || CONFIG.ownerLog?.check === false) return null;
+  const OL = require('./lib/ownerLog.js');
+  try {
+    let r;
+    if (write) r = underLock(() => OL.check(FOLDER, read(), id, { save: saveOwnerLog }));
+    else if (OL.load(FOLDER).state === 'missing') return null;
+    else r = OL.check(FOLDER, read(), id);
+    if (r.baseline) console.log(`Owner log started (${OL.logFile(FOLDER)}): the owner rows in the queue now are its baseline.`);
+    if (!r.missing.length) return null;
+    const labels = r.missing.slice(0, 3).map((x) => x.label).join('; ');
+    return (
+      `it relies on ${r.missing.length} owner row(s) in queue.json that no ${CLI} write recorded in the owner log (${labels}); ` +
+      `if they are yours: ${CLI} owner-log accept ${id} --by owner`
+    );
+  } catch (e) {
+    return `the owner log could not be checked (${e?.message ?? e})`;
+  }
+}
+
+/**
+ * The facts lib/batchMerge.js eligibility reads, for one task (no writes unless `register`: the review items and the
+ * owner log's first baseline, as merge). `shared`: batchShared(), read once per run.
+ */
+function batchFacts(o, tasks, { register, shared = batchShared() }) {
   const branch = o.branch ?? branchFor(o.id);
   const tip = gitOut(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]);
-  const f = { branch, tip };
+  const f = { branch, tip, identityStop: shared.identityStop };
   if (!tip) return f;
   f.ahead = Number(gitOut(['rev-list', '--count', `refs/heads/${BASE}..${tip}`]) ?? 0);
-  // The merge guard on the task's OWN diff (base...tip), as merge-track.mjs runs it.
+  // The merge guard on the task's OWN diff (base...tip), as merge-track.mjs runs it: the custom helpers' agent files
+  // are protected paths there too (RV-BM1).
   const MG = require('./lib/mergeGuard.js');
   const nameStatus = gitRun(['diff', '--name-status', '-z', '-M', `refs/heads/${BASE}...${tip}`]);
   const changes = nameStatus.code === 0 ? MG.readDiff(nameStatus.out) : [];
@@ -172,13 +231,17 @@ function batchFacts(o, tasks, { register }) {
     sharedPatch: o.shared_patch ?? [],
     migrBlock: o.migr_block ?? null,
     migrations: CONFIG.migrations,
-    protectedPaths: Array.isArray(CONFIG.protectedPaths) ? CONFIG.protectedPaths : undefined,
+    protectedPaths: MG.withPaths(Array.isArray(CONFIG.protectedPaths) ? CONFIG.protectedPaths : undefined, shared.helperPaths),
     dependencyFiles: CONFIG.dependencyFiles,
     mode: CONFIG.mergeGuard?.mode === 'warn' ? 'warn' : 'stop',
   });
   if (nameStatus.code !== 0) f.guardStop = 'its diff could not be read';
+  else if (shared.helperError) f.guardStop = shared.helperError;
   else if (guard.stop) f.guardStop = guard.violations.slice(0, 3).map((v) => v.path).join(', ');
   f.foreign = MG.foreignOwners(files, o, tasks).map((x) => (typeof x === 'string' ? x : (x.path ?? JSON.stringify(x))));
+  // A hotspot changed without the task's hotspot_patch (lib/hotspots.js unagreed, the paths merge-track.mjs reads).
+  const H = require('./lib/hotspots.js');
+  f.hotspots = H.unagreed(changes.flatMap((e) => (e.status === 'C' ? e.paths.slice(1) : e.paths)), o, H.hotspotsOf(CONFIG));
   f.migration = o.migr_block ? null : (files.find((p) => MG.isMigrationPath(p, CONFIG.migrations)) ?? null);
   const MH = require('./lib/mergeHooks.js');
   f.mergeHooks = MH.HOOK_STEPS.some((s) => MH.hasHook(CONFIG, s));
@@ -225,9 +288,23 @@ function batchFacts(o, tasks, { register }) {
   f.noTest = Boolean(require('./lib/fixTests.js').mergeStop(o, { config: CONFIG, cli: CLI }));
   if (require('./lib/catalog.js').setupOf(CONFIG).checkStop)
     f.catalogStop = Boolean(require('./lib/catalogChecks.js').mergeStop(catalogRulesFor(o.id, diff).result, { id: o.id, cli: CLI }));
+  // What must stay out of git (H3 share, H4 privatePaths), as cli/merge/mergeChecks.mjs refuses it: lib/queueShare.js
+  // denyReason on the files the task adds or changes (RV-BM1). A shared queue file merges solo as before, where the
+  // repo's visibility is asked (an async lookup this read does not make). With share.trackingGuard "warn" the solo merge
+  // merges it with a WARNING line, so the task still goes solo to print it.
   const QS = require('./lib/queueShare.js');
   if (QS.shareOf(CONFIG).on && files.some((p) => QS.sharedFile(p, CONFIG)))
     f.shareStop = 'it changes a shared queue file (the tracking guard runs in a solo merge)';
+  else {
+    const added = gitRun(['diff', '--name-only', '-z', '--diff-filter=ACMR', `refs/heads/${BASE}...${tip}`, '--']);
+    const refused =
+      added.code !== 0
+        ? 'its diff could not be read for what must stay out of git'
+        : QS.denyReason({ files: added.out.split('\0').filter(Boolean), cfg: CONFIG, cache: null, cli: CLI });
+    if (refused)
+      f.shareStop = `${CONFIG.share?.trackingGuard === 'warn' ? 'share.trackingGuard warn (the solo merge merges it with a WARNING): ' : ''}${refused}`;
+  }
+  f.ownerRowsStop = ownerRowsStop(o.id, { write: register });
   f.pick = receivePick(o);
   return f;
 }
@@ -307,8 +384,9 @@ export function batchPulseItem(queue) {
       .filter((x) => x.status === 'review')
       .sort((x, y) => String(x.delivered ?? '').localeCompare(String(y.delivered ?? '')));
     const eligible = [];
+    const shared = batchShared();
     for (const o of review) {
-      const f = batchFacts(o, tasks, { register: false });
+      const f = batchFacts(o, tasks, { register: false, shared });
       if (BM.eligibility(o, f).ok) eligible.push({ id: o.id, pick: f.pick ?? null });
     }
     const first = eligible.slice(0, setup.maxSize);
@@ -391,8 +469,9 @@ async function cmdMergeBatch() {
     : tasks.filter((x) => x.status === 'review').sort((x, y) => String(x.delivered ?? '').localeCompare(String(y.delivered ?? '')));
   const candidates = [];
   const solo = [];
+  const shared = batchShared();
   for (const o of chosen) {
-    const f = batchFacts(o, tasks, { register: !plan });
+    const f = batchFacts(o, tasks, { register: !plan, shared });
     const e = BM.eligibility(o, f);
     if (e.ok) candidates.push({ id: o.id, branch: f.branch, tip: f.tip, files: f.files ?? [], head_start: o.head_start ?? null, issue: o.issue ?? null, pick: f.pick ?? null });
     else solo.push({ id: o.id, reason: e.reason });
