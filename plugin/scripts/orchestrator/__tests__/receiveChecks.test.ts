@@ -11,6 +11,7 @@
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import { copyRepo } from './fixtures/gitTemplate';
+import { cleanEnv } from './helpers/runNode';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -45,7 +46,7 @@ function project(taskExtra: Record<string, unknown> = {}) {
   fs.mkdirSync(repo);
   fs.mkdirSync(scratch);
   const g = (args: string[], cwd = repo) =>
-    execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv() }).trim();
   copyRepo(repo, {
     branch: 'develop',
     files: { 'README.md': 'start\n' },
