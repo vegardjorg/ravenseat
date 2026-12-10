@@ -1439,13 +1439,13 @@ const testsByCommand = new Map();
 // its output does not account for every failure). The entry gets them only when every red command's do and nothing
 // stopped at the time budget, so a later --delta can show that exactly those files were fixed.
 const failingByCommand = new Map();
-function noteFailing(command, output) {
+function noteFailing(command, output, cacheBefore = null) {
   if (mode !== 'full') return;
   // dp1 r2 #2 and #6: only a single plain vitest run (through package.json scripts too) whose config sets no bail;
   // anything else may fail in ways its FAIL lines do not show. Read from runCwd, where the command ran.
   const DC = require('./lib/deltaClass.js');
   const bails = DC.CONFIG_NAMES.some((n) => DC.configBails(readRunFile(n)));
-  failingByCommand.set(command, DC.bareVitest(command, runScripts()) && !bails ? DC.failingTestFiles(output) : null);
+  failingByCommand.set(command, DC.bareVitest(command, runScripts()) && !bails ? (DC.failingTestFiles(output) ?? DC.cacheFailingFiles({ before: cacheBefore, after: cacheBefore ? DC.readVitestResults(runCwd) : null, output })) : null);
 }
 /** A file of the folder the commands ran in (runCwd), or null. */
 function readRunFile(name) {
@@ -1519,6 +1519,7 @@ for (const command of gates) {
   }
   const t0 = Date.now();
   const refused = dbRefusal(command);
+  const vitestCacheBefore = mode === 'full' && !refused ? require('./lib/deltaClass.js').readVitestResults(runCwd) : null;
   const r = refused
     ? { status: 1, out: refused, timedOut: false }
     : await runShell(command, { timeoutMs: deadline ? Math.max(1000, deadline - t0) : null, progressMs: PROGRESS_MS, stallMs: STALL_MS });
@@ -1553,7 +1554,7 @@ for (const command of gates) {
   if (!green && !notRun) {
     failedCount++;
     failedGates.push(command);
-    noteFailing(command, r.out);
+    noteFailing(command, r.out, vitestCacheBefore);
     try {
       errors[command] = require('./lib/failureSignature.js').gateExcerpt({ command, output: r.out, timedOut, roots: [...new Set([runCwd, cwd, K.root])] });
     } catch {
@@ -1924,6 +1925,7 @@ if (RED_FILES?.length) {
   console.log(text);
   if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
 }
+if (!RED_FILES?.length && mode === 'full' && failedCount && !surfaceChange && !recorded.tampered) { const t = require('./lib/deltaClass.js').unknownFilesText(logFile); console.log(t); if (logFile) fs.appendFileSync(logFile, `\n${t}\n`); }
 process.exit(exitCode);
 
 /**
