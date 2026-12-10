@@ -4,7 +4,8 @@
 //
 // initial(attemptId), then reduce(state, parse(line)) per JSONL line, then finish(state, { exitCode, signal }) with the
 // real process outcome. Done needs BOTH a turn.completed event and exit code 0; a finished turn is a delivery to check,
-// never a verified task or leave to merge. After a terminal state a late event throws instead of reopening the attempt.
+// never a verified task or leave to merge. After a terminal state a late event throws instead of reopening the attempt;
+// the one exception is a turn.failed right after an `error` (CX-INT-1b, review L4), which keeps the state failed.
 // Missing token use stays null (not measured); cached input is a part of input, never added on top. Unknown event
 // types are counted, not dropped silently. A line over 1 MiB or bad JSON throws.
 //
@@ -41,11 +42,24 @@ function usage(raw) {
 /** The state before the first event. */
 function initial(attemptId) {
   if (typeof attemptId !== 'string' || !attemptId.trim()) throw new Error('An attempt id is required');
-  return { attemptId, session: null, state: 'pending', message: null, usage: null, error: null, unknownEvents: 0 };
+  return {
+    attemptId,
+    session: null,
+    state: 'pending',
+    message: null,
+    usage: null,
+    error: null,
+    failedBy: null,
+    unknownEvents: 0,
+  };
 }
 
 /** The next state. Once terminal, a late event cannot reopen an attempt. */
 function reduce(state, event) {
+  // CX-INT-1b (review L4): Codex can report a failure as an `error` event and then end the turn with turn.failed. That
+  // one turn.failed closes the failure the error opened (the first message is kept); anything else still throws.
+  if (state.state === 'failed' && state.failedBy === 'error' && event.type === 'turn.failed')
+    return { ...state, failedBy: 'turn.failed' };
   if (TERMINAL.has(state.state)) throw new Error('Event received after terminal state');
   switch (event.type) {
     case 'thread.started': {
@@ -70,7 +84,12 @@ function reduce(state, event) {
       return { ...state, state: 'completed', usage: usage(event.usage) };
     case 'turn.failed':
     case 'error':
-      return { ...state, state: 'failed', error: event.error?.message ?? event.message ?? 'Codex reported an error' };
+      return {
+        ...state,
+        state: 'failed',
+        failedBy: event.type,
+        error: event.error?.message ?? event.message ?? 'Codex reported an error',
+      };
     default:
       return { ...state, unknownEvents: state.unknownEvents + 1 };
   }

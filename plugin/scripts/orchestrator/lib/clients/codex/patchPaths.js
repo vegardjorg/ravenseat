@@ -15,7 +15,11 @@
 // space or U+FEFF at an edge, a control character anywhere, or a part that Win32 would rename on write: a trailing dot
 // or space (CLAUDE.md. is written as CLAUDE.md) or a colon after a drive letter (CLAUDE.md::$DATA is CLAUDE.md).
 //
-// INERT: nothing calls this outside ./hooks.js and the tests; no hook is registered (plans/codex-orchestrator-build-
+// CX-INT-1b (review L3): fromShell(command, cwd) reads the patch a shell call runs (`apply_patch <<'EOF'`, which Codex
+// applies as a patch), so ./policy.js sends its targets to the write rule; any other form that runs apply_patch is
+// refused with a reason, and a line that only names apply_patch (grep apply_patch) is not a patch.
+//
+// INERT: nothing calls this outside ./hooks.js, ./policy.js and the tests; no hook is registered (plans/codex-orchestrator-build-
 // plan-2026-12-07.md B6). Pure, no I/O. Tested in lib/__tests__/clientCodexHooks.test.ts.
 // =============================================================
 'use strict';
@@ -95,4 +99,59 @@ function targets(command, cwd) {
   return [...paths];
 }
 
-module.exports = { targets };
+/** The names Codex runs a patch under (codex-rs apply-patch: `apply_patch` and the `applypatch` alias). */
+const PATCH_COMMANDS = new Set(['apply_patch', 'applypatch']);
+/** What starts a new command in a shell line, quotes too, so `bash -c "apply_patch ..."` is seen. */
+const COMMAND_BREAK = /\$\(|[;&|(){}`'"\n]/;
+/** Words that run the next word as the command. */
+const RUNNERS = new Set(['env', 'exec', 'command', 'sudo', 'nohup', 'time', 'xargs', 'nice', 'builtin']);
+/**
+ * The two forms read: `apply_patch <<'EOF'` and `cd <dir> && apply_patch <<'EOF'`, the body, then the delimiter
+ * alone on its last line. The dir is a plain word or single- or double-quoted without shell expansion.
+ */
+const SHELL_PATCH =
+  /^\s*(?:cd\s+(?:'([^']+)'|"([^"$`\\]+)"|([^\s'"$`\\;&|<>()~*?[\]{}]+))\s*&&\s*)?(?:apply_patch|applypatch)\s*<<\s*(['"]?)(\w+)\4[ \t]*\n([\s\S]*?)\n\5[ \t]*\n?$/;
+
+/** True when one command in the shell line runs apply_patch (also by path, or after env, exec, xargs and the like). */
+function runsPatch(command) {
+  return command.split(COMMAND_BREAK).some((segment) => {
+    const words = segment.trim().split(/\s+/);
+    let index = 0;
+    // Skip environment assignments, runner words and their flags (env -i, xargs -0).
+    while (
+      index < words.length &&
+      (/^\w+=/.test(words[index]) || RUNNERS.has(words[index]) || (index > 0 && words[index].startsWith('-')))
+    )
+      index++;
+    const word = words[index] ?? '';
+    return PATCH_COMMANDS.has(word.split(/[\\/]/).pop());
+  });
+}
+
+/**
+ * The patch a shell command runs. CX-INT-1b (review L3): Codex runs `apply_patch <<'EOF'` from the shell tool as a
+ * patch, so its targets must reach the write rule as an apply_patch call's do, not the shell rule.
+ * @param {string} command the shell command line
+ * @param {string} cwd the absolute working directory of the call
+ * @returns {null | { paths: string[] } | { refused: string }} null when no command in the line runs apply_patch;
+ *   the targets of the forms SHELL_PATCH reads; refused (with a reason) for any other form or an unreadable patch
+ */
+function fromShell(command, cwd) {
+  if (typeof command !== 'string' || !runsPatch(command)) return null;
+  const normalized = command.replace(/\r\n/g, '\n');
+  const match = SHELL_PATCH.exec(normalized);
+  if (!match)
+    return { refused: "apply_patch through the shell is read only as apply_patch <<'EOF' (optionally after cd <dir> &&)" };
+  const [, singleDir, doubleDir, bareDir, tagQuote, , body] = match;
+  // Without a quoted delimiter the shell expands $, backtick and backslash in the body: the file written may differ.
+  if (!tagQuote && /[$`\\]/.test(body)) return { refused: 'apply_patch with an unquoted heredoc that the shell would expand' };
+  try {
+    if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) throw new Error('Absolute cwd required');
+    const dir = singleDir ?? doubleDir ?? bareDir;
+    return { paths: targets(body, dir ? path.resolve(cwd, dir) : cwd) };
+  } catch {
+    return { refused: 'apply_patch through the shell with a patch the reader cannot follow' };
+  }
+}
+
+module.exports = { targets, fromShell };

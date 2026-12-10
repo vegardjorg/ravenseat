@@ -2,7 +2,7 @@
 // clients/codex/setupPlan.js: the Codex hook registration as DATA for the owner to review (CX-INT-1, from
 // plans/codex-adapter-prototype/setup-plan.js, read line by line). Build plan B2, B6 and B9.
 //
-// buildHookPlan({ node, bridge, policy, platform }) returns { installed: false, verified: false, hooks, requiredChecks }:
+// buildHookPlan({ node, bridge, policy, platform, worktrees }) returns { installed: false, verified: false, hooks, requiredChecks }:
 // one command per event that runs ./bridge.cjs with the trusted policy, quoted for the platform's shell. It writes
 // nothing and registers nothing; a later setup step shows the plan, merges it with the user's own Codex settings and
 // asks before it writes. The plan registers SessionStart (compact re-injection runs there) and not PostCompact, so the
@@ -10,7 +10,9 @@
 //
 // NOT VERIFIED (build plan A4, B6): the config shape (`hooks.<Event>[].hooks[] { type, command, timeout,
 // additionalContextLimit }`) and the event names come from the prototype's reading of the Codex hook docs (7 Dec 2026).
-// Pure, no I/O. Tested in lib/__tests__/clientCodexBridge.test.ts.
+// CX-INT-1b: a Windows path with $ or backtick is refused (PowerShell), and so is a bridge or policy path inside one
+// of the listed worktrees (./bridge.cjs judges its policy by real path, but cannot tell that it runs from a worktree).
+// Pure, no I/O. Tested in lib/__tests__/clientCodexBridge.test.ts and clientCodexHardening.test.ts.
 // =============================================================
 'use strict';
 
@@ -39,22 +41,64 @@ const REQUIRED_CHECKS = Object.freeze([
   'policy event idempotency',
 ]);
 
+/**
+ * What a Windows hook command cannot hold inside double quotes. cmd.exe: " % ! & | < > ^. PowerShell (CX-INT-1b,
+ * review L2): $ and backtick expand inside double quotes, and the typographic quotes U+2018 to U+201E end a quoted
+ * string there as " and ' do.
+ */
+const WINDOWS_UNSAFE = /["%!&|<>^$`‘-„]/;
+
+/** The path API of the TARGET platform, not the host's: a Windows plan built on Linux CI is still absolute. */
+function pathApiFor(platform) {
+  return platform === 'win32' ? path.win32 : path.posix;
+}
+
 /** One absolute path quoted for the platform's shell; throws when it cannot be quoted safely. */
 function quote(value, platform) {
-  // Judge the path by the TARGET platform's rules, not the host's: a Windows plan built on Linux CI is still absolute.
-  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const pathApi = pathApiFor(platform);
   if (typeof value !== 'string' || !pathApi.isAbsolute(value) || /[\r\n\0]/.test(value))
     throw new Error('Absolute local path required');
   if (platform === 'win32') {
-    if (/["%!&|<>^]/.test(value)) throw new Error('Path cannot be safely used in a Windows hook command');
+    if (WINDOWS_UNSAFE.test(value)) throw new Error('Path cannot be safely used in a Windows hook command');
     return `"${value}"`;
   }
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-/** Returns data only. The caller must review, merge and install it later. */
-function buildHookPlan({ node, bridge, policy, platform = process.platform }) {
+/**
+ * Throws when file lies inside one of the worktrees (absolute roots, as `git worktree list` gives them). CX-INT-1b
+ * (review L1): a bridge in a worktree trusts the policy files of that worktree, and a worker can write them. Windows
+ * paths compare without case. Pure: the caller lists the worktrees, so a worktree outside the main tree is covered too.
+ */
+function refuseInWorktree(file, worktrees, platform) {
+  const pathApi = pathApiFor(platform);
+  const fold = (p) => (platform === 'win32' ? p.toLowerCase() : p);
+  for (const root of worktrees) {
+    const rel = pathApi.relative(fold(pathApi.resolve(root)), fold(pathApi.resolve(file)));
+    if (rel === '' || (rel !== '..' && !rel.startsWith(`..${pathApi.sep}`) && !pathApi.isAbsolute(rel)))
+      throw new Error('The bridge and the policy cannot be registered from inside a worktree');
+  }
+}
+
+/** The worktree roots as a checked list of absolute paths. */
+function worktreeRoots(worktrees, platform) {
+  if (!Array.isArray(worktrees)) throw new Error('worktrees must be a list of absolute worktree paths');
+  const pathApi = pathApiFor(platform);
+  for (const root of worktrees) {
+    if (typeof root !== 'string' || !pathApi.isAbsolute(root) || /[\r\n\0]/.test(root))
+      throw new Error('worktrees must be a list of absolute worktree paths');
+  }
+  return worktrees;
+}
+
+/**
+ * Returns data only. The caller must review, merge and install it later. worktrees: the absolute roots of the repo's
+ * worktrees (`git worktree list`); a bridge or policy inside one is refused.
+ */
+function buildHookPlan({ node, bridge, policy, platform = process.platform, worktrees = [] }) {
+  const roots = worktreeRoots(worktrees, platform);
   const command = `${quote(node, platform)} ${quote(bridge, platform)} --policy ${quote(policy, platform)}`;
+  for (const file of [bridge, policy]) refuseInWorktree(file, roots, platform);
   const hooks = Object.fromEntries(
     PLAN_EVENTS.map((event) => [
       event,
