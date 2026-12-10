@@ -186,7 +186,7 @@ describe('ravenseat receive with gate evidence', () => {
     expect(r3.out).toContain('GATES (receive) for A');
   });
 
-  it('refuses a dirty worktree and a branch without a worktree (exit 1, nothing changed)', () => {
+  it('refuses a dirty worktree; a branch without a worktree gets one (FR-29)', () => {
     const p = project({ gates: { quick: [GATE] } });
     p.report('A', `${RES}\n\n# Report A\n`);
     fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = 2;\n');
@@ -197,11 +197,14 @@ describe('ravenseat receive with gate evidence', () => {
     expect(p.evidence()).toHaveLength(0);
 
     p.g(['checkout', '-q', '--', 'lib/A.ts'], p.worktree);
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'OK.ts'), 'export const ok = 1;\n');
+    p.g(['add', '--', 'lib/OK.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'feat: ok'], p.worktree);
     p.g(['worktree', 'remove', '--force', p.worktree]);
     const r2 = p.run('receive', 'A');
-    expect(r2.code).toBe(1);
-    expect(r2.error).toContain('no worktree has queue/A checked out');
-    expect(p.find().status).toBe('running');
+    expect(r2.code, r2.error + r2.out).toBe(0);
+    expect(r2.out).toMatch(/No worktree held queue\/A/);
+    expect(p.find().status).toBe('review');
   });
 
   it('runs no gate for a PARTIAL track or without quick gates', () => {
