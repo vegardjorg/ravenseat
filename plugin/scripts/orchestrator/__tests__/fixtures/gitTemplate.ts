@@ -13,7 +13,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', '-c', 'commit.gpgsign=false'];
+// maintenance.auto/gc.auto off: a commit may start `git maintenance run --auto --detach`, whose objects/maintenance.lock
+// then appears and vanishes while fs.cpSync copies the template (ENOENT lstat on the Linux CI runner, CI-08a9c23).
+const ID = [
+  '-c', 'user.name=queue-test',
+  '-c', 'user.email=queue-test@example.invalid',
+  '-c', 'commit.gpgsign=false',
+  '-c', 'maintenance.auto=false',
+  '-c', 'gc.auto=0',
+];
 const TEMPLATE_ROOTS: string[] = [];
 let cleanupRegistered = false;
 
