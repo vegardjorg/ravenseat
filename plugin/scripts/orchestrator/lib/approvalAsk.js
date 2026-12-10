@@ -334,7 +334,9 @@ function boardApi(command, boardPort = 2000) {
 // in an assignment or any other command. Lines PowerShell would read another way are left alone: smart quotes,
 // `@'`/`@"` here-strings, a backslash before a quote, $ or backtick, and `--%` (PowerShell passes the rest of the line
 // on unread, and would run the body lines). With those out, PowerShell cannot parse `<<` at all, so a rewritten line
-// only ever runs in bash. Assumes bash 4 or newer (Git Bash ships 5.x), which reads a heredoc inside $( ) whole.
+// only ever runs in bash. Bash 4 and newer read a heredoc inside $( ) whole; for bash 3.2 (macOS /bin/bash) a body
+// that could end the $( ) or its quote early is refused (bash3Unsafe). And `cat` is only /bin/cat when nothing else in
+// the line can rebind it: every command in the line must be a queue call, `git commit` or an inert pipe tail.
 
 /** A word that needs no quoting and holds nothing the reading treats as built (no $, @, %). */
 const DATA_PLAIN = /^[A-Za-z0-9_.:/+,=-]+$/;
@@ -342,10 +344,41 @@ const DATA_PLAIN = /^[A-Za-z0-9_.:/+,=-]+$/;
 const SMART_QUOTES = /[‘-‟]/;
 
 /**
- * `$(cat <<'D' … D)` at s[i] (the `$`): { end, value } (end is past the `)`), or null when it is anything else.
- * @param {string} s @param {number} i
+ * Whether bash 3.2 (macOS /bin/bash) could end `$( )` or the double quote around it inside this heredoc body. Bash 4
+ * and newer read a heredoc in `$( )` whole; 3.2 scans the body for the closing `)` like any other text. Fail closed
+ * (findings-GUARD-ARGV-r1 M1): everywhere, a double quote or parentheses that do not pair up (counted plainly); on
+ * darwin, where /bin/bash is 3.2, also the body read the way 3.2 reads it: a single quote that does not close, a
+ * backtick, `$(` `${` `$[`, or parentheses that do not pair up outside single quotes (`'(' )` ends `$( )` there).
+ * @param {string} text @param {string} platform
  */
-function catHeredocAt(s, i) {
+function bash3Unsafe(text, platform) {
+  if (text.includes('"')) return true;
+  let depth = 0;
+  for (const c of text) {
+    if (c === '(') depth++;
+    else if (c === ')' && --depth < 0) return true;
+  }
+  if (depth) return true;
+  if (platform !== 'darwin') return false;
+  depth = 0;
+  for (let k = 0; k < text.length; k++) {
+    const c = text[k];
+    if (c === '\\') k++;
+    else if (c === "'") {
+      k = text.indexOf("'", k + 1);
+      if (k < 0) return true;
+    } else if (c === '`' || (c === '$' && '({['.includes(text[k + 1] ?? ''))) return true;
+    else if (c === '(') depth++;
+    else if (c === ')' && --depth < 0) return true;
+  }
+  return depth !== 0;
+}
+
+/**
+ * `$(cat <<'D' … D)` at s[i] (the `$`): { end, value } (end is past the `)`), or null when it is anything else.
+ * @param {string} s @param {number} i @param {string} [platform] process.platform by default
+ */
+function catHeredocAt(s, i, platform = process.platform) {
   const head = /^\$\([ \t]*cat[ \t]+<<(-?)[ \t]*(?:'([A-Za-z_][\w-]*)'|"([A-Za-z_][\w-]*)"|([A-Za-z_]\w*))[ \t]*\n/.exec(s.slice(i));
   if (!head) return null;
   const tabs = head[1] === '-';
@@ -365,6 +398,7 @@ function catHeredocAt(s, i) {
   const text = body.join('\n');
   // An unquoted delimiter expands $, ` and \ in the body: then it is not a known text.
   if (head[4] != null && /[$`\\]/.test(text)) return null;
+  if (bash3Unsafe(text, platform)) return null;
   const close = /^[ \t\n]*\)/.exec(s.slice(at));
   if (!close) return null;
   return { end: at + close[0].length, value: text.replace(/\n+$/, '') };
@@ -383,11 +417,11 @@ const OVERRIDE_START = /^--(?:allow-|force|i-understand|key-file|post|apply-reco
 const dashPlainOf = (x) => (OVERRIDE_START.test(x.trimStart()) ? null : '-TEXT');
 
 /** A `$` at s[i] in word w (inQuotes: inside double quotes): the index past it, or 0 when the reading stops. */
-function dollarAt(s, i, w, inQuotes) {
+function dollarAt(s, i, w, inQuotes, platform) {
   const n = s[i + 1];
   if (n === '(') {
     if (!inQuotes) return 0; // an unquoted $( ) is split into words: not one known word
-    const h = catHeredocAt(s, i);
+    const h = catHeredocAt(s, i, platform);
     if (!h) return 0;
     if (!w.subs) w.lit = w.value;
     w.subs++;
@@ -415,13 +449,14 @@ function dollarAt(s, i, w, inQuotes) {
  * or null when the line is outside the grammar (see above). value: the word's text with known heredocs filled in;
  * built: a part only known at run time; subs: how many known heredocs; lit: the literal text before the first one.
  * A redirection and its file are left out of the words.
- * @param {string} s
+ * @param {string} s @param {string} platform
  */
-function strictCommands(s) {
+function strictCommands(s, platform) {
   const commands = [];
   let words = [];
   let w = null;
   let target = false; // the next word is a redirection's file
+  let sep = ''; // the separator before the command being read: '|' for a pipe ('|' or '|&'), else ';' '&&' '\n' …
   const endWord = (at) => {
     if (w) {
       w.end = at;
@@ -433,7 +468,7 @@ function strictCommands(s) {
   const endCommand = (at) => {
     endWord(at);
     if (target) return false; // a redirection with no file
-    if (words.length) commands.push({ words });
+    if (words.length) commands.push({ words, after: sep });
     words = [];
     return true;
   };
@@ -448,7 +483,9 @@ function strictCommands(s) {
     }
     if (c === '\n' || c === ';' || c === '|' || (c === '&' && s[i + 1] !== '>')) {
       if (!endCommand(i)) return null;
-      i += (c === '|' && (s[i + 1] === '|' || s[i + 1] === '&')) || (c === '&' && s[i + 1] === '&') ? 2 : 1;
+      const two = (c === '|' && (s[i + 1] === '|' || s[i + 1] === '&')) || (c === '&' && s[i + 1] === '&');
+      sep = c === '|' && s[i + 1] !== '|' ? '|' : two ? s.slice(i, i + 2) : c;
+      i += two ? 2 : 1;
       continue;
     }
     if (c === '<' || c === '>' || c === '&') {
@@ -480,7 +517,7 @@ function strictCommands(s) {
       continue;
     }
     if (c === '$') {
-      i = dollarAt(s, i, w, false);
+      i = dollarAt(s, i, w, false, platform);
       if (!i) return null;
       continue;
     }
@@ -503,7 +540,7 @@ function strictCommands(s) {
           continue;
         }
         if (q === '$') {
-          j = dollarAt(s, j, w, true);
+          j = dollarAt(s, j, w, true, platform);
           if (!j) return null;
           continue;
         }
@@ -519,23 +556,33 @@ function strictCommands(s) {
   return endCommand(s.length) ? commands : null;
 }
 
+/** The programs that may only read the output of a queue call behind a pipe (`… 2>&1 | tail -5`). */
+const INERT_TAIL = new Set(['tail', 'head', 'cut', 'grep']);
+
+/** A word with only literal text (no heredoc, nothing built at run time). */
+const lit = (x) => Boolean(x) && !x.subs && !x.built;
+
+/** A command after a pipe that is one of INERT_TAIL by its plain name, with only literal words. */
+const inertTail = (words, after) => after === '|' && INERT_TAIL.has(words[0].value) && words.every((x) => !x.subs && !x.built);
+
 /**
  * The line with each heredoc note that is only data written as one plain word, or null when there is none or the
  * strict reading stops (see the section comment). Pure.
- * @param {string} command
+ * @param {string} command @param {string} [platform] process.platform by default (darwin: bash 3.2, see bash3Unsafe)
  */
-function dataWordsLine(command) {
+function dataWordsLine(command, platform = process.platform) {
   const s = String(command ?? '');
   if (!/<</.test(s) || /(^|\s)--%(\s|$)/.test(s)) return null;
   let commands = null;
   try {
-    commands = strictCommands(s);
+    commands = strictCommands(s, platform);
   } catch {
     commands = null; // fail closed: today's reading
   }
   if (!commands) return null;
   const edits = [];
-  for (const { words } of commands) {
+  const parts = [];
+  for (const { words, after } of commands) {
     const t = words.map((x) => x.value);
     // The command name must be literal text: a heredoc there could be `heavy`, which runs the words after `--`.
     const named = callAt(
@@ -543,11 +590,19 @@ function dataWordsLine(command) {
       0,
     );
     const call = named && !String(named.name).includes('\u0000') ? named : null;
+    const isCommit = lit(words[0]) && lit(words[1]) && SC.commandWord(t[0]) === 'git' && t[1] === 'commit';
+    // findings-GUARD-ARGV-r1 H1: `cat` in the heredoc is only /bin/cat when nothing else in the line can rebind it
+    // (hash, alias, enable, command, builtin, a PATH assignment, any other program): every command is a queue call,
+    // `git commit`, or a literal tail/head/cut/grep behind a pipe. Anything else: no rewrite (today's reading).
+    if (!call && !isCommit && !inertTail(words, after)) return null;
+    parts.push({ words, t, call, isCommit });
+  }
+  for (const { words, t, call, isCommit } of parts) {
     for (let k = 1; k < words.length; k++) {
       const x = words[k];
       if (!x.subs || x.built || words.slice(0, k).some((y) => y.built)) continue;
       const queue = Boolean(call) && call.name !== 'heavy' && !t.slice(1, k).includes('--');
-      const commit = SC.commandWord(t[0]) === 'git' && t[1] === 'commit' && ['-m', '--message', '-am'].includes(t[k - 1]);
+      const commit = !call && isCommit && ['-m', '--message', '-am'].includes(t[k - 1]);
       const m = /^(--?[A-Za-z][\w-]*)=([\s\S]*)$/.exec(x.value);
       let plain = null;
       if (queue && !/^\s*-/.test(x.value)) plain = plainOf(x.value);
@@ -567,10 +622,11 @@ function dataWordsLine(command) {
 /**
  * The approval ask for a main session shell line, or null: { decision: 'ask', rule, reason, approval: true }.
  * @param {string} command
- * @param {{ boardPort?: number, tipOf?: (id: string) => string|null }} [o] tipOf: the short tip of a track's branch
+ * @param {{ boardPort?: number, tipOf?: (id: string) => string|null, platform?: string }} [o] tipOf: the short tip of a
+ *   track's branch; platform: process.platform by default (darwin reads heredoc notes the bash 3.2 way)
  */
 function overrideFinding(command, o = {}) {
-  const plain = dataWordsLine(command);
+  const plain = dataWordsLine(command, o.platform ?? process.platform);
   if (plain != null) {
     const clean = findingOf(plain, o, true);
     if (clean !== UNREAD) return clean;

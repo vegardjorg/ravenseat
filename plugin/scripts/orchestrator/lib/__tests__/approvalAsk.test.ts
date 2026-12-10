@@ -108,7 +108,7 @@ describe('GUARD-ARGV: only a real argument of a queue call counts, never text in
       `ravenseat question Q-1 --text "Merge?" --context ${note('The --i-understand and --key-file flags are the owner\'s (see S1).')} --if-yes "a" --if-no "b" --recommendation "a" --choice "a" --choice "b"`,
     ],
     ['a whole command in the note', `ravenseat finding "guard" --detail ${note('ravenseat merge Q-1 --allow-guard\nravenseat surface accept --by owner')}`],
-    ['a mission in add --json', `ravenseat add --json ${note('{"id":"N-1","mission":"merge with --force; decide --apply-recommended; pr --post"}')}`],
+    ['a mission text in add --mission', `ravenseat add "New task" --mission ${note('merge with --force; decide --apply-recommended; pr --post')}`],
     ['an unquoted delimiter with nothing to expand', `ravenseat note Q-1 "$(cat <<EOF\nhelpers approve x, owner-log accept\nEOF\n)"`],
     ['<<- with tab indented lines', `ravenseat note Q-1 "$(cat <<-'EOF'\n\tmerge --allow-guard\n\tEOF\n)"`],
     ['the note as --note=', `ravenseat set Q-1 --note="$(cat <<'EOF'\nsee --allow-unreviewed\nEOF\n)"`],
@@ -174,6 +174,51 @@ describe('GUARD-ARGV: only a real argument of a queue call counts, never text in
     ['a heredoc at the top of the line', `bash <<'EOF'\nravenseat merge Q-1 --allow-guard\nEOF`],
   ])('a line the reading cannot follow still asks: %s', (_name, command) => {
     expect(find(command)?.decision, command).toBe('ask');
+  });
+
+  // findings-GUARD-ARGV-r1 H1: an earlier command in the line can make `cat` run the note as code.
+  it.each([
+    ['hash -p', `hash -p /bin/sh cat; ravenseat note Q-1 ${note('ravenseat merge Q-1 --force')}`],
+    ['an alias on its own line', `alias cat=sh\nravenseat note Q-1 ${note('ravenseat merge Q-1 --force')}`],
+    ['a PATH assignment', `PATH=/tmp/x:/usr/bin; ravenseat note Q-1 ${note('ravenseat merge Q-1 --allow-guard')}`],
+    ['a PATH prefix and a link', `ln -s /bin/sh cat; PATH=.:/usr/bin ravenseat note Q-1 ${note('ravenseat merge Q-1 --force')}`],
+    ['enable -n', `enable -n cat && ravenseat note Q-1 ${note('ravenseat merge Q-1 --force')}`],
+    ['another program first', `cd /tmp && ravenseat note Q-1 ${note('merge --allow-guard')}`],
+    ['grep before, not behind a pipe', `grep x a.txt; ravenseat note Q-1 ${note('merge --allow-guard')}`],
+    ['a pipe tail that is not inert', `ravenseat note Q-1 ${note('merge --allow-guard')} | sed -n 1p`],
+    ['git, but not commit', `git -c alias.x=y commit -m ${note('ravenseat merge Q-1 --force')}`],
+  ])('a line where another command could rebind cat still asks: %s', (_name, command) => {
+    expect(find(command)?.decision, command).toBe('ask');
+  });
+
+  it('queue calls, git commit and an inert pipe tail (tail, head, cut, grep) together still read the note as data', () => {
+    expect(find(`ravenseat limit 3 && git commit -m ${note('merge --force')} -- a.js && ravenseat note Q-1 ${note('named --allow-guard')} 2>&1 | grep -v x | head -3`)).toBeNull();
+    expect(find(`node scripts/orchestrator/queue.mjs note Q-1 ${note('merge --allow-guard')} | cut -c1-80 | tail -1`)).toBeNull();
+  });
+
+  // findings-GUARD-ARGV-r1 M1: bash 3.2 (macOS /bin/bash) scans a heredoc body in $( ) for the closing `)`.
+  it.each([
+    ['a body that ends $( ) and the quote early', `ravenseat note Q-1 ${note('x)"; ravenseat merge 1 --force; echo "')}`],
+    ['a double quote in the body', `ravenseat note Q-1 ${note('say "merge --allow-guard"')}`],
+    ['a mission in add --json (JSON has double quotes)', `ravenseat add --json ${note('{"id":"N-1","mission":"merge with --force"}')}`],
+    ['a lone (', `ravenseat note Q-1 ${note('merge (with --force')}`],
+    ['a lone )', `ravenseat note Q-1 ${note('merge with --force)')}`],
+    [') before (', `ravenseat note Q-1 ${note(') --allow-guard (')}`],
+  ])('a body bash 3.2 could end early still asks, on every platform: %s', (_name, command) => {
+    expect(find(command)?.decision, command).toBe('ask');
+    expect(AA.overrideFinding(command, { boardPort: 2000, platform: 'darwin' })?.decision, command).toBe('ask');
+  });
+
+  it("on darwin, a body bash 3.2 reads another way (a quote, a backtick, $( ) still asks; elsewhere it is data", () => {
+    const mac = (c: string) => AA.overrideFinding(c, { boardPort: 2000, platform: 'darwin' });
+    const win = (c: string) => AA.overrideFinding(c, { boardPort: 2000, platform: 'win32' });
+    for (const body of ["'(' ) $(ravenseat merge 1 --force)", "the owner's --allow-guard", 'see `merge --force`', 'x ${y} --force']) {
+      const c = `ravenseat note Q-1 ${note(body)}`;
+      expect(mac(c)?.decision, c).toBe('ask');
+      expect(win(c), c).toBeNull();
+    }
+    // Balanced single quotes and parentheses (outside the quotes) read the same in 3.2: data on darwin too.
+    expect(mac(`ravenseat note Q-1 ${note("the 'merge (with --force)' note (and --allow-guard)")}`)).toBeNull();
   });
 });
 
