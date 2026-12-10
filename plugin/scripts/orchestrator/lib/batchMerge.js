@@ -28,6 +28,12 @@
 //     the plan's verdict weighs sum(share) x Q (quick gate, full pick) against COST_FACTOR x F (full run) from
 //     test-runs.jsonl (pickShare, runTimes, batchCost, verdictLine, batchTrigger for the pulse).
 //
+//   * Auto batch (AUTO-BATCH, owner 10.12): merge.autoBatch N (0 = off, the default until RV-BM1/RV-BM2 land; the owner then sets 3). When more than N tasks are ready to
+//     merge (mergeReady: received, a green gate on the tip, no open block), the pulse starts one run (autoBatchDecision,
+//     once per set of tasks on one base head, under the lock file autoLock*) that plans, merges the BATCH verdict as one
+//     batch and then the cost-SOLO tasks one by one in delivery order (parsePlan, autoSteps; cli/pulseCheck.mjs runs it).
+//     A PARTIAL delivery that a later round has replaced names "receive it first" (partialReason), not PARTIAL.
+//
 // Pure apart from the git and gate functions it is handed (git(args, { input, env }) -> { code, out, err }; the gate and
 // the file runs are callbacks), so the tests drive it against temporary repos. The I/O (the queue, the lock, the copy
 // the gate runs in, the fast-forward, done) is in cli/merge.mjs cmdMergeBatch.
@@ -94,7 +100,8 @@ function eligibility(o, f = {}) {
   if (o.class === 'D+') return no('class D+ always merges solo');
   if (!f.tip) return no('its branch does not exist');
   if (!(f.ahead > 0)) return no('its branch has no commits ahead of the base');
-  if (o.delivered_partial) return no('the last delivery was PARTIAL');
+  const partial = partialReason(o, f);
+  if (partial) return no(partial);
   if (o.secret_found) return no('receive found a possible secret');
   if (f.blockCode) return no(`an open block (${f.blockCode})`);
   if (o.migr_block || f.migration) return no(`a migration (${f.migration ?? o.migr_block}) merges solo`);
@@ -501,6 +508,315 @@ function batchTrigger({ eligible, review, maxReview, cost }) {
   return Boolean(enough && cost?.pays === true);
 }
 
+// ---- Auto batch (AUTO-BATCH) -------------------------------------------------------------------------------------------
+//
+// The owner (10.12): when merges pile up, the pulse should start the batch merge itself, as a setting with a value.
+// merge.autoBatch N: more than N tasks ready to merge starts one run; 0 turns it off. The run is the CLI's own flow
+// (merge --batch --plan, merge --batch, merge <id>), so every check of a merge still holds; this part only decides when
+// to start, keeps two runs apart (the lock file) and starts once per set of ready tasks on one base head (the memory).
+// Kept apart from the batch rules above, so changes to those merge cleanly.
+
+/** merge.autoBatch when it is missing or not a whole number from 0 to AUTO_MAX. */
+const AUTO_DEFAULT = 0; // off until the batch path guards (RV-BM1, RV-BM2) are on main; the owner then sets 3
+const AUTO_MAX = 50;
+/** A lock older than this is stale even when its pid is alive (a reused pid): a batch with solo merges is well under it. */
+const AUTO_STALE_MS = 6 * 60 * 60 * 1000;
+/** A lock file that cannot be read yet (just created, not written) counts as held for this long. */
+const AUTO_FRESH_MS = 60 * 1000;
+const AUTO_LOCK = 'auto-batch.lock';
+const AUTO_MEMORY = 'auto-batch.json';
+
+/** The threshold: merge.autoBatch as a whole number from 0 (off) to AUTO_MAX, else the default 0 (off). Pure. */
+function autoBatchOf(cfg = {}) {
+  const v = cfg?.merge?.autoBatch;
+  return isInt(v, 0, AUTO_MAX) ? v : AUTO_DEFAULT;
+}
+
+/** The tip receive last read for a task: the newest attempt's delivered_sha, else the tip of its gate record. Pure. */
+function receivedTip(o) {
+  const att = [...(o?.attempts ?? [])].reverse().find((x) => x && typeof x.delivered_sha === 'string' && x.delivered_sha);
+  return att?.delivered_sha ?? (typeof o?.gate_check?.tip === 'string' ? o.gate_check.tip : null);
+}
+
+/**
+ * Why a PARTIAL delivery keeps a task out of a batch, or null when the last delivery was not PARTIAL. A later round that
+ * delivered (f.unreceived: the status of its report, not received yet) or moved the branch past the tip receive read
+ * is named "receive it first": the PARTIAL verdict is stale then, and receive decides anew. Pure.
+ * @param {object} o the task
+ * @param {{ tip?: string|null, unreceived?: string|null }} f
+ */
+function partialReason(o, f = {}) {
+  if (!o?.delivered_partial) return null;
+  if (f.unreceived) return `a later round delivered ${f.unreceived} after the PARTIAL one and is not received yet (receive it first)`;
+  const read = receivedTip(o);
+  if (read && f.tip && f.tip !== read)
+    return `its branch moved past the PARTIAL delivery receive read (${short(read)}): a later round is not received yet (receive it first)`;
+  return 'the last delivery was PARTIAL';
+}
+
+/**
+ * Whether a task counts as ready to merge for the auto batch: in review, received (no newer delivery waiting, not a
+ * PARTIAL), the quick gate green on exactly its branch tip, and no open block. The merge itself checks everything else
+ * (eligibility, the solo merge's checks); this is only the count that starts a run. Pure.
+ * @param {object} o the task
+ * @param {{ tip?: string|null, unreceived?: string|null, blockCode?: string|null }} f
+ * @returns {{ ok: boolean, reason: string|null }}
+ */
+function mergeReady(o, f = {}) {
+  const no = (reason) => ({ ok: false, reason });
+  if (!o || o.status !== 'review') return no(`status ${o?.status ?? 'unknown'}, not review`);
+  if (!f.tip) return no('its branch does not exist');
+  if (f.unreceived) return no(`a delivery (${f.unreceived}) is not received yet`);
+  const partial = partialReason(o, f);
+  if (partial) return no(partial);
+  if (f.blockCode) return no(`an open block (${f.blockCode})`);
+  if (o.gate_check?.ok !== true || o.gate_check.tip !== f.tip) return no('no green quick gate on its tip');
+  return { ok: true, reason: null };
+}
+
+/** The once-key of a run: the ready ids (sorted) and the base head. Pure. */
+const autoKey = (ids, base) => `${[...(ids ?? [])].sort().join(',')}@${short(base) || '-'}`;
+
+/**
+ * Whether the pulse starts an auto batch run now. Pure.
+ * @param {{ threshold: number, ready: string[], lock?: object|null, memory?: { key?: string }|null, base?: string|null }} x
+ * @returns {{ start: boolean, key: string|null, state: 'off'|'below'|'running'|'once'|'start', why: string }}
+ */
+function autoBatchDecision({ threshold, ready = [], lock = null, memory = null, base = null }) {
+  if (!(threshold > 0)) return { start: false, key: null, state: 'off', why: 'merge.autoBatch is 0 (off)' };
+  if (ready.length <= threshold)
+    return { start: false, key: null, state: 'below', why: `${ready.length} ready to merge, a run starts above ${threshold}` };
+  const key = autoKey(ready, base);
+  if (lock) return { start: false, key, state: 'running', why: `a run is going (pid ${lock.pid ?? '?'} since ${lock.at ?? '?'})` };
+  if (memory?.key === key) return { start: false, key, state: 'once', why: 'a run was started once already for these tasks on this base head' };
+  return { start: true, key, state: 'start', why: `${ready.length} ready to merge, over merge.autoBatch ${threshold}` };
+}
+
+/** A task id as the run takes it: a letter or digit first (never a dash, so never a flag), then letters, digits, _ . -. */
+const TASK_ID = /^[A-Za-z0-9][\w.-]*$/;
+
+/** The ids of `--auto-batch-run a,b,c`, or null when one is missing, empty or not a task id shape. Pure. */
+function autoRunIds(value) {
+  if (typeof value !== 'string' || !value) return null;
+  const ids = value.split(',');
+  return ids.length && ids.every((id) => TASK_ID.test(id)) ? ids : null;
+}
+
+/**
+ * Why a run (merge --auto-batch-run) must not merge, or null. It merges only what the pulse decided: merge.autoBatch is
+ * on, every id is a known task, the set is exactly the one the pulse started (the memory key, on the current base head),
+ * and every task is still ready to merge (mergeReady, read again now). Pure.
+ * @param {{ ids: string[], threshold: number, known: string[], ready: string[], memory?: { key?: string }|null, base?: string|null }} x
+ */
+function autoRunRefusal({ ids, threshold, known = [], ready = [], memory = null, base = null }) {
+  if (!Array.isArray(ids) || !ids.length || ids.some((id) => !TASK_ID.test(String(id)))) return 'the ids are not task ids';
+  if (!(threshold > 0)) return 'merge.autoBatch is 0 (off)';
+  const unknown = ids.filter((id) => !known.includes(id));
+  if (unknown.length) return `unknown task(s) ${unknown.join(', ')}`;
+  if (!memory?.key || memory.key !== autoKey(ids, base))
+    return 'these ids on this base head are not the set the pulse started (auto-batch.json)';
+  const waiting = ids.filter((id) => !ready.includes(id));
+  if (waiting.length) return `not ready to merge any more: ${waiting.join(', ')}`;
+  return null;
+}
+
+/**
+ * Whether the pulse runs the auto batch in its own process instead of starting it detached: only the tests' seam
+ * RAVENSEAT_AUTO_BATCH=inline, and only under the test runner (VITEST set). Outside it the variable is ignored, so an
+ * inherited value can never turn the read-only pulse-check into a process that merges. Pure.
+ * @param {NodeJS.ProcessEnv|Record<string, string|undefined>} env
+ */
+function autoInline(env) {
+  const vitest = String(env?.VITEST ?? '').trim().toLowerCase();
+  return env?.RAVENSEAT_AUTO_BATCH === 'inline' && vitest !== '' && vitest !== 'false' && vitest !== '0';
+}
+
+/**
+ * Whether a process id is alive: lib/pidIdentity.js pidAlive (signal 0; ESRCH dead, any other error alive, so an
+ * unclear answer never takes a lock over).
+ */
+const pidAlive = (pid) => require('./pidIdentity.js').pidAlive(pid);
+
+const autoLockFile = (folder) => path.join(folder, AUTO_LOCK);
+
+/** The holder a lock file's text names, or null when it is stale (see readAutoLock). Pure apart from alive(). */
+function lockHolder(text, mtime, { now, alive }) {
+  let lock = null;
+  try {
+    lock = JSON.parse(text);
+  } catch {
+    lock = null;
+  }
+  if (!lock || typeof lock !== 'object') return now - mtime < AUTO_FRESH_MS ? { pid: null, at: null, key: null } : null;
+  const at = Date.parse(lock.at ?? '');
+  if (!Number.isFinite(at) || now - at > AUTO_STALE_MS) return null;
+  return alive(lock.pid) ? { pid: lock.pid, at: lock.at, key: lock.key ?? null } : null;
+}
+
+/**
+ * The lock of a run that holds it, or null: no file, a dead pid, or older than AUTO_STALE_MS. A file that cannot be read
+ * yet counts as held while it is under AUTO_FRESH_MS old (a run that has just created it).
+ * @returns {{ pid: number|null, at: string|null, key?: string|null }|null}
+ */
+function readAutoLock(folder, { now = Date.now(), alive = pidAlive } = {}) {
+  const file = autoLockFile(folder);
+  try {
+    return lockHolder(fs.readFileSync(file, 'utf8'), fs.statSync(file).mtimeMs, { now, alive });
+  } catch {
+    return null; // no lock
+  }
+}
+
+/**
+ * Moves a stale lock out of the way: a rename to a name of its own (atomic, so of two runs that both found it stale only
+ * one moves it), then a second look at what was moved. A lock that turned live in between (another run took it over
+ * first) is put back with a link that never overwrites, and reported as held. Returns the holder or null (moved).
+ */
+function moveStaleLock(file, { pid, now, alive }) {
+  const aside = `${file}.stale-${pid}-${now}-${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    // Through stateFile.js renameWithRetry (a Windows lock retried; ENOENT, the lock gone already, is not).
+    require('./stateFile.js').renameWithRetry(file, aside);
+  } catch {
+    return null; // gone already: the next create decides
+  }
+  let holder = null;
+  try {
+    holder = lockHolder(fs.readFileSync(aside, 'utf8'), fs.statSync(aside).mtimeMs, { now, alive });
+    if (holder) fs.linkSync(aside, file);
+  } catch {
+    // error-ignored: a link that finds a new lock in place leaves that one; its holder sees the change on its refresh
+  }
+  try {
+    fs.rmSync(aside, { force: true });
+  } catch {
+    // error-ignored: a leftover aside file is never read as the lock
+  }
+  return holder;
+}
+
+/**
+ * Takes the lock for one run (an exclusive create, so two runs never both get it). A stale lock (readAutoLock null) is
+ * moved aside (moveStaleLock) and the create tried once more. The run checks it still holds the lock before each step
+ * (refreshAutoLock), so a takeover race costs at most the step under way.
+ * @returns {{ ok: true }|{ ok: false, held: object|null, error?: string }}
+ */
+function takeAutoLock(folder, { pid = process.pid, now = Date.now(), key = null, alive = pidAlive } = {}) {
+  const file = autoLockFile(folder);
+  const body = JSON.stringify({ pid, at: new Date(now).toISOString(), key });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(file, body, { flag: 'wx' });
+      return { ok: true };
+    } catch (e) {
+      if (e?.code !== 'EEXIST') return { ok: false, held: null, error: String(e?.message ?? e) };
+    }
+    const held = readAutoLock(folder, { now, alive });
+    if (held) return { ok: false, held };
+    const back = moveStaleLock(file, { pid, now, alive });
+    if (back) return { ok: false, held: back };
+  }
+  return { ok: false, held: readAutoLock(folder, { now, alive }) };
+}
+
+/** Removes the lock, only when this pid holds it (a stale lock another run took over is left alone). */
+function releaseAutoLock(folder, { pid = process.pid } = {}) {
+  const file = autoLockFile(folder);
+  try {
+    const lock = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (lock?.pid !== pid) return false;
+    fs.rmSync(file, { force: true });
+    return true;
+  } catch {
+    return false; // error-ignored: no lock, or not readable: nothing of ours to remove
+  }
+}
+
+/** Moves the lock's time to now, only when this pid holds it (a long run stays under AUTO_STALE_MS per step). */
+function refreshAutoLock(folder, { pid = process.pid, now = Date.now() } = {}) {
+  const file = autoLockFile(folder);
+  try {
+    const lock = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (lock?.pid !== pid) return false;
+    fs.writeFileSync(file, JSON.stringify({ ...lock, at: new Date(now).toISOString() }));
+    return true;
+  } catch {
+    return false; // error-ignored: no lock of ours to refresh
+  }
+}
+
+/** The memory of the last start ({ key, at, ids }), or null. */
+function readAutoMemory(folder) {
+  try {
+    const m = JSON.parse(fs.readFileSync(path.join(folder, AUTO_MEMORY), 'utf8'));
+    return m && typeof m === 'object' ? m : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Saves the memory of a start; false when it could not be written. */
+function writeAutoMemory(folder, memory) {
+  try {
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, AUTO_MEMORY), `${JSON.stringify(memory, null, 2)}\n`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The lines of `merge --batch --plan` the run acts on: the VERDICT (BATCH or SOLO with the chain's ids), the SOLO
+ * <id>: <reason> lines and the NEXT BATCH <id>: <reason> lines. Pure.
+ * @returns {{ verdict: 'BATCH'|'SOLO'|null, chain: string[], solo: { id: string, reason: string }[], next: { id: string, reason: string }[] }}
+ */
+function parsePlan(text) {
+  const out = { verdict: null, chain: [], solo: [], next: [] };
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const v = /^VERDICT: (BATCH|SOLO) (.*?) \(/.exec(line);
+    if (v) {
+      out.verdict = v[1];
+      out.chain = v[2] === '(none)' ? [] : v[2].split(' ').filter(Boolean);
+      continue;
+    }
+    const s = /^SOLO ([^\s:]+): (.*?)(?: \([^()]* merge \S+\))?$/.exec(line);
+    if (s) {
+      out.solo.push({ id: s[1], reason: s[2] });
+      continue;
+    }
+    const n = /^NEXT BATCH ([^\s:]+): (.*)$/.exec(line);
+    if (n) out.next.push({ id: n[1], reason: n[2] });
+  }
+  return out;
+}
+
+/** Whether a SOLO reason is the cost rule's (a pick under MIN_SHARE): such a task is ready, only cheaper alone. Pure. */
+const costSolo = (reason) => String(reason ?? '').startsWith('its test pick is ');
+
+/**
+ * The steps of one run from its plan: the batch when the verdict is BATCH, then the solo merges in delivery order (the
+ * order of `order`): the chain when the verdict is SOLO, and the tasks the cost rule put solo. Every other SOLO (a
+ * migration, D+, an owner question, a review stop ...) and NEXT BATCH is left to the orchestrator and the next run. Pure.
+ * @returns {{ steps: { args: string[], ids: string[] }[], left: { id: string, reason: string }[] }}
+ */
+function autoSteps(plan, order = []) {
+  const steps = [];
+  const at = (id) => {
+    const i = order.indexOf(id);
+    return i < 0 ? order.length : i;
+  };
+  if (plan?.verdict === 'BATCH' && plan.chain.length >= 2) steps.push({ args: ['merge', '--batch', ...plan.chain], ids: [...plan.chain] });
+  const solo = [
+    ...(plan?.verdict === 'SOLO' ? plan.chain : []),
+    ...(plan?.solo ?? []).filter((s) => costSolo(s.reason)).map((s) => s.id),
+  ];
+  for (const id of [...new Set(solo)].sort((x, y) => at(x) - at(y))) steps.push({ args: ['merge', id], ids: [id] });
+  const left = [...(plan?.solo ?? []).filter((s) => !costSolo(s.reason)), ...(plan?.next ?? [])];
+  return { steps, left };
+}
+
 module.exports = {
   MIN_SHARE,
   COST_FACTOR,
@@ -525,4 +841,26 @@ module.exports = {
   parseRed,
   findCulprit,
   runBatch,
+  // AUTO-BATCH: the auto batch of the pulse
+  AUTO_DEFAULT,
+  AUTO_STALE_MS,
+  autoBatchOf,
+  receivedTip,
+  partialReason,
+  mergeReady,
+  autoKey,
+  autoBatchDecision,
+  pidAlive,
+  readAutoLock,
+  takeAutoLock,
+  releaseAutoLock,
+  refreshAutoLock,
+  readAutoMemory,
+  writeAutoMemory,
+  parsePlan,
+  costSolo,
+  autoSteps,
+  autoRunIds,
+  autoRunRefusal,
+  autoInline,
 };
