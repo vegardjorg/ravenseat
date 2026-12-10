@@ -8,16 +8,11 @@
 //   - B10: the suggestions are grouped by category, one real heading (h4) per group, in the order of
 //     checks-catalog/categories.json; a category with no suggestion gets no group; a quiet low card stays in the
 //     "More ideas" fold and is not in a group; a card's title in a group is the heading level under its group.
-//   - B11: "How it works" sits at the top, under the header: a button with aria-expanded and aria-controls, and a
-//     region named by it. It is open until the owner closes it; the choice is remembered in localStorage and survives
-//     a redraw, and with storage that throws it still opens and closes (held in memory). Four steps, each with an icon,
-//     in the order the code runs them (the click is the yes, the plan changes no files, you choose the steps, the
-//     approved ones are built), and one line for the cards that need no agent ("Turn on", "Use as gates").
-//   - B34 (C1): the Important box names each open important suggestion as a button that scrolls to its card and puts
-//     focus on it (also when the category filter hid it), and "Go to suggestions" moves focus to the suggestions
-//     heading.
-//   - B34 (C3): while the first read runs, the view shows placeholders in the cards' shape (hidden from a screen
-//     reader) and one polite status line, not an empty view; they go when the report comes.
+//   - CHK-UI: "How it works" (now in the room help), the Important box and the category select are gone; checksGoTo
+//     (the Next step bar's "Show suggestion") still scrolls to a card and puts focus on it, choosing the Suggestions
+//     sub-tab first when another one is open.
+//   - B34 (C3): while the first read runs, the view shows placeholder rows (hidden from a screen reader) and one
+//     polite status line, not an empty view; they go when the report comes.
 //   - The header still has only "Read again" next to the room's "?" (B28).
 // CSS rules are read from board.css (render tests do not work in jsdom); the behaviour runs the whole board in jsdom.
 // =============================================================
@@ -123,21 +118,21 @@ beforeAll(async () => {
 }, 60_000);
 
 describe('B34 (C3): placeholders while the checks are read', () => {
-  it('shows placeholders in the cards shape and one status line, not an empty view', () => {
+  it('shows placeholder rows (4 strip rows, 5 table rows) and one status line, not an empty view', () => {
     const v = view();
     expect(v.getAttribute('aria-busy')).toBe('true');
     const skeleton = v.querySelector('.checks-skeleton') as HTMLElement;
     expect(skeleton).not.toBeNull();
     expect(skeleton.getAttribute('aria-hidden')).toBe('true');
-    expect(skeleton.querySelectorAll('.checks-skeleton-card').length).toBeGreaterThanOrEqual(3);
+    expect(skeleton.querySelectorAll('.checks-skeleton-strip .checks-skeleton-row')).toHaveLength(4);
+    expect(skeleton.querySelectorAll('.checks-skeleton-table .checks-skeleton-row')).toHaveLength(5);
     const status = v.querySelector('[role="status"]') as HTMLElement;
     expect(status?.textContent).toMatch(/Reading the project/);
-    // "How it works" needs no report, so it is there from the start and does not move when the cards come.
-    expect(v.querySelector('.checks-how')).not.toBeNull();
+    expect(v.querySelector('.checks-how')).toBeNull();
   });
 
   it('the placeholders take the space without animating for someone who asked for less motion', () => {
-    expect(css).toMatch(/\.checks-skeleton-card\s*\{[^}]*min-height/);
+    expect(css).toMatch(/\.checks-skeleton-bar\s*\{[^}]*min-height/);
     expect(css).toMatch(/@media \(prefers-reduced-motion: no-preference\)\s*\{[^@]*\.checks-skeleton/);
   });
 
@@ -200,114 +195,29 @@ describe('B10: the suggestions grouped by category', () => {
   });
 });
 
-describe('B11: How it works', () => {
-  const toggle = () => $('checks-how-toggle') as HTMLButtonElement;
-  const body = () => $('checks-how-body');
-
-  it('sits at the top under the header, open, as a button that controls a region', () => {
-    const how = view().querySelector('.checks-how') as HTMLElement;
-    // The severity tally sits inside the header, on the heading's line (owner QA 19.11), and "How it works" comes
-    // right under the header.
-    const head = view().querySelector('.checks-head') as HTMLElement;
-    expect(head.querySelector('.checks-tally')).not.toBeNull();
-    expect(head.querySelector('.checks-tally-caption')?.textContent).toBe('Recommendations for your project');
-    expect(head.nextElementSibling).toBe(how);
-    expect(toggle().tagName).toBe('BUTTON');
-    expect(toggle().getAttribute('aria-expanded')).toBe('true');
-    expect(toggle().getAttribute('aria-controls')).toBe('checks-how-body');
-    expect(toggle().closest('h3')).not.toBeNull();
-    expect(body().getAttribute('role')).toBe('region');
-    expect(body().getAttribute('aria-labelledby')).toBe('checks-how-toggle');
-    expect(body().hidden).toBe(false);
-  });
-
-  it('four steps with an icon each, in the order the code runs them', () => {
-    const steps = [...body().querySelectorAll('ol > li')] as HTMLElement[];
-    expect(steps).toHaveLength(4);
-    for (const s of steps) expect(s.querySelector('svg.icon')).not.toBeNull();
-    const text = steps.map((s) => s.textContent ?? '');
-    expect(text[0]).toMatch(/Add investigation to queue/);
-    expect(text[0]).toMatch(/KS-PLAN-/);
-    expect(text[0]).toMatch(/your yes/);
-    expect(text[1]).toMatch(/plan/);
-    expect(text[1]).toMatch(/not worth it/);
-    expect(text[1]).toMatch(/no files/);
-    expect(text[2]).toMatch(/You choose/);
-    expect(text[3]).toMatch(/built in the queue/);
-    // The cards that need no agent, in one line.
-    expect(body().textContent).toMatch(/"Turn on" and "Use as gates"/);
-  });
-
-  it('closes on a click, remembers it in localStorage, and stays closed across a redraw', async () => {
-    toggle().click();
-    expect(toggle().getAttribute('aria-expanded')).toBe('false');
-    expect(body().hidden).toBe(true);
-    expect(localStorage.getItem(HOW_KEY)).toBe('closed');
-    (view().querySelector('.checks-head button:not(.room-help)') as HTMLButtonElement).click();
-    await flush();
-    expect(toggle().getAttribute('aria-expanded')).toBe('false');
-    expect(body().hidden).toBe(true);
-    toggle().click();
-    expect(localStorage.getItem(HOW_KEY)).toBe('open');
-    expect(body().hidden).toBe(false);
-  });
-
-  it('opens and closes also when the storage throws', async () => {
-    const w = window as any;
-    const real = Object.getOwnPropertyDescriptor(w, 'localStorage');
-    Object.defineProperty(w, 'localStorage', {
-      configurable: true,
-      get() {
-        throw new Error('blocked');
-      },
-    });
-    try {
-      toggle().click();
-      expect(body().hidden).toBe(true);
-      (view().querySelector('.checks-head button:not(.room-help)') as HTMLButtonElement).click();
-      await flush();
-      expect(body().hidden).toBe(true);
-      toggle().click();
-      expect(body().hidden).toBe(false);
-    } finally {
-      if (real) Object.defineProperty(w, 'localStorage', real);
-    }
-  });
-
-  it('only its own height changes: the box keeps no fixed height and the steps sit in a grid', () => {
-    expect(css).toMatch(/\.checks-how-steps\s*\{[^}]*display:\s*grid/);
-    expect(css).toMatch(/\.checks-how-toggle\s*\{[^}]*min-height:\s*36px/);
+describe('CHK-UI: the old boxes are gone', () => {
+  it('no How it works, Important box, tally or category select, and none of their texts', () => {
+    const v = view();
+    for (const sel of ['.checks-how', '.checks-summary', '.checks-tally', '#checks-category'])
+      expect(v.querySelector(sel), sel).toBeNull();
+    const text = v.textContent ?? '';
+    for (const words of ['How it works', 'Recommendations for your project', 'Go to suggestions', 'Important:', 'All categories'])
+      expect(text, words).not.toContain(words);
+    expect(localStorage.getItem(HOW_KEY)).toBeNull();
   });
 });
 
-describe('B34 (C1): the Important box leads to the suggestions', () => {
-  const summary = () => view().querySelector('.checks-summary') as HTMLElement;
-
-  it('names each open important suggestion as a button to its card', () => {
-    const buttons = [...summary().querySelectorAll('.checks-summary-go')] as HTMLButtonElement[];
-    expect(buttons.map((b) => b.textContent)).toEqual(['Card use-gates', 'Card first-test']);
-    buttons[1].click();
-    const target = $('checks-card-first-test');
+describe('checksGoTo: a way to one suggestion', () => {
+  it('chooses the Suggestions sub-tab first, then scrolls to the card and puts focus on it', async () => {
+    $('checks-tab-inplace').click();
+    await flush();
+    expect($('checks-panel-suggestions').hidden).toBe(true);
+    // The strip's "Show suggestion" (as the Next step bar's button) goes to the top open suggestion.
+    const show = [...view().querySelectorAll<HTMLButtonElement>('.checks-strip tr[data-group="suggestions"] button')].find((b) => b.textContent === 'Show suggestion');
+    show!.click();
+    const target = $('checks-card-use-gates');
+    expect($('checks-panel-suggestions').hidden).toBe(false);
     expect(target.dataset.scrolled).toBe('1');
     expect(document.activeElement).toBe(target);
-  });
-
-  it('shows the card also when the category filter hid it', async () => {
-    const select = $('checks-category') as HTMLSelectElement;
-    select.value = 'quality';
-    select.dispatchEvent(new Event('change'));
-    await flush();
-    expect(document.getElementById('checks-card-first-test')).toBeNull();
-    ([...summary().querySelectorAll('.checks-summary-go')][1] as HTMLButtonElement).click();
-    await flush();
-    expect(document.activeElement).toBe($('checks-card-first-test'));
-    expect(($('checks-category') as HTMLSelectElement).value).toBe('all');
-  });
-
-  it('"Go to suggestions" moves focus to the suggestions heading', () => {
-    const go = [...summary().querySelectorAll('button')].find((b) => b.textContent === 'Go to suggestions') as HTMLButtonElement;
-    expect(go).toBeDefined();
-    go.click();
-    expect(document.activeElement).toBe($('checks-suggestions-title'));
   });
 });

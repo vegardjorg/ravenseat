@@ -8,7 +8,8 @@
 //   Q1. The settings gear toggles: a click while Settings is open closes the panel (as the X does), a click while it
 //       is closed opens it, a click while another panel (a card) is open opens Settings, and the gear carries
 //       aria-expanded that follows the panel. A second click during the loading state also closes.
-//   Q2. Checks severity is visible: a tally of the open suggestions per level (High, Medium, Low) stands at the top of
+//   Q2. Checks severity is visible (CHK-UI: the strip's Suggestions row replaced the tally; the rest below is history):
+//       a tally of the open suggestions per level (High, Medium, Low) stands at the top of
 //       the view, with one screen-reader sentence and zero counts shown muted; each card's level word is a pill whose
 //       class names its level (checks-pill-high, -medium, -low), and the tally uses the same pill classes. The CSS
 //       gives each pill its tone pair (danger, caution, warn) and uses tokens only.
@@ -209,38 +210,23 @@ describe('Q2: Checks severity is visible', () => {
     await flush();
   });
 
-  it('a tally of the open suggestions stands at the top, before the Important box and the lists', () => {
+  // CHK-UI: the tally pills moved into the status strip's Suggestions row, above the sub-tabs and the cards.
+  it('the strip names the open suggestions per level, before the sub-tabs and the first card', () => {
     const view = document.querySelector('.checks-view') as HTMLElement;
-    const tally = view.querySelector('.checks-tally') as HTMLElement;
-    expect(tally).not.toBeNull();
-    const summary = view.querySelector('.checks-summary') as HTMLElement;
-    // The tally comes before the Important box and before the first card.
-    expect(tally.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const row = view.querySelector('.checks-strip tr[data-group="suggestions"]') as HTMLElement;
+    expect(row).not.toBeNull();
     const firstCard = view.querySelector('.checks-suggestion') as HTMLElement;
-    expect(tally.compareDocumentPosition(firstCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(row.compareDocumentPosition(firstCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(view.querySelector('.checks-tally')).toBeNull();
   });
 
-  it('counts only open suggestions that apply: High 2, Medium 1, Low 0', () => {
-    const items = [...document.querySelectorAll('.checks-tally .checks-tally-item')] as HTMLElement[];
-    expect(items.map((x) => x.dataset.level)).toEqual(['high', 'medium', 'low']);
-    expect(items.map((x) => (x.textContent ?? '').replace(/\s+/g, ' ').trim())).toEqual(['High 2', 'Medium 1', 'Low 0']);
-  });
-
-  it('each level in the tally is a pill in its color, and a zero count is muted', () => {
-    const items = [...document.querySelectorAll('.checks-tally .checks-tally-item')] as HTMLElement[];
-    expect(items[0].classList.contains('checks-pill-high')).toBe(true);
-    expect(items[1].classList.contains('checks-pill-medium')).toBe(true);
-    expect(items[2].classList.contains('checks-pill-low')).toBe(true);
-    expect(items.every((x) => x.classList.contains('checks-pill'))).toBe(true);
-    expect(items[2].classList.contains('checks-pill-zero')).toBe(true);
-    expect(items[0].classList.contains('checks-pill-zero')).toBe(false);
-  });
-
-  it('has one screen-reader sentence, and the visual pills are hidden from it', () => {
-    const tally = document.querySelector('.checks-tally') as HTMLElement;
-    const sr = tally.querySelector('.hidden-for-eye') as HTMLElement;
-    expect(sr.textContent).toBe('Open suggestions: 2 high, 1 medium, 0 low.');
-    expect(tally.querySelector('.checks-tally-pills')?.getAttribute('aria-hidden')).toBe('true');
+  it('counts only open suggestions that apply: 2 high, 1 medium, 0 low', () => {
+    const row = document.querySelector('.checks-strip tr[data-group="suggestions"]') as HTMLElement;
+    expect(row.textContent).toContain('2 high, 1 medium, 0 low open.');
+    // An open high suggestion: the row says Needs you, in the danger pill.
+    const pill = row.querySelector('.checks-pill') as HTMLElement;
+    expect(pill.textContent).toBe('Needs you');
+    expect(pill.classList.contains('checks-pill-high')).toBe(true);
   });
 
   it('the level word on each card is a pill with its level class', () => {
@@ -258,7 +244,7 @@ describe('Q2: Checks severity is visible', () => {
     }
   });
 
-  it('the CSS gives each pill its tone pair (danger, caution, warn) with tokens only', () => {
+  it('the CSS gives each pill its tone pair (danger, caution, warn, ok, neutral) with tokens only', () => {
     const css = readFileSync(join(CLIENT, 'board.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
     const rule = (sel: string) => {
       const m = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].find((x) => x[1].split(',').map((s) => s.trim()).includes(sel));
@@ -270,8 +256,10 @@ describe('Q2: Checks severity is visible', () => {
     expect(rule('.checks-pill-medium')).toMatch(/color:\s*var\(--color-on-tone-caution\)/);
     expect(rule('.checks-pill-low')).toMatch(/background:\s*var\(--color-tone-warn\)/);
     expect(rule('.checks-pill-low')).toMatch(/color:\s*var\(--color-on-tone-warn\)/);
-    expect(rule('.checks-pill-zero')).toMatch(/var\(--color-tone-neutral\)/);
-    for (const sel of ['.checks-pill', '.checks-pill-high', '.checks-pill-medium', '.checks-pill-low', '.checks-pill-zero', '.checks-tally'])
+    expect(rule('.checks-pill-ok')).toMatch(/background:\s*var\(--color-tone-ok\)/);
+    expect(rule('.checks-pill-ok')).toMatch(/color:\s*var\(--color-on-tone-ok\)/);
+    expect(rule('.checks-pill-off')).toMatch(/var\(--color-tone-neutral\)/);
+    for (const sel of ['.checks-pill', '.checks-pill-high', '.checks-pill-medium', '.checks-pill-low', '.checks-pill-ok', '.checks-pill-off'])
       expect(rule(sel), sel).not.toMatch(/#[0-9a-f]{3,6}\b|rgb\(/i);
   });
 });

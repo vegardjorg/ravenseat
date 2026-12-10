@@ -429,7 +429,7 @@ function onboardingCard() {
         'li',
         null,
         el('strong', { text: 'Answer questions ' }),
-        'in Decisions ("Waiting on you" at the top) when the queue needs you.',
+        'in Decisions (the red count on the menu item) when the queue needs you.',
       ),
     ),
     t.data?.checks?.next
@@ -458,6 +458,35 @@ function tabIntoView(tab) {
   else if (b.right > r.right) row.scrollLeft += b.right - r.right + 8;
 }
 
+/**
+ * The red dot with a count on a room menu item (CHK-UI, owner 10.12): Decisions counts the decide list, Checks what
+ * needs the owner there (checks.js checksAttention). Both the same marker (board.css .has-marker[data-count]); no
+ * marker at 0. `n` null means "something, count not known yet": the plain dot. The accessible name says the number.
+ */
+function drawMenuMarker(tab, name, n, words) {
+  if (!tab) return;
+  const on = n == null || n > 0;
+  tab.classList.toggle('has-marker', on);
+  if (on && n) tab.dataset.count = String(n);
+  else delete tab.dataset.count;
+  tab.setAttribute('aria-label', !on ? name : n ? `${name}, ${n} ${n === 1 ? words[0] : words[1]}` : `${name}, ${words[2]}`);
+}
+
+/**
+ * The markers on Decisions and Checks. The count on Decisions replaces the "Waiting on you" button (owner 10.12: both led
+ * to the same place). Called with every state (checks.js drawChecksTab) and after a checks read.
+ */
+function drawMenuMarkers() {
+  const decisions = typeof DV === 'function' && DV() && typeof decisionItems === 'function' ? decisionItems().length : (t.data?.inbox?.count ?? 0);
+  drawMenuMarker($('show-decisions'), 'Decisions', decisions, ['waiting', 'waiting', 'something waiting']);
+  const checks = $('show-checks');
+  if (!checks) return;
+  // Before the first report the server's marker (a high suggestion is open) gives the dot without a number.
+  const known = typeof checksAttention === 'function' ? checksAttention(t.checks?.report) : null;
+  const n = !t.data?.checksPanel ? 0 : known == null ? (t.data?.checksMarker === true ? null : 0) : known;
+  drawMenuMarker(checks, 'Checks', n, ['needs attention', 'need attention', 'an important suggestion is open']);
+}
+
 function setView(v) {
   t.view = v;
   // 'decisions' (board/decide.js) and 'checks' (board/checks.js) are not VIEWS tabs and are not saved: the board picks
@@ -476,6 +505,9 @@ function setView(v) {
     tab.tabIndex = x === stop ? 0 : -1;
   }
   tabIntoView($(`show-${stop}`));
+  // The view tabs stay in place on Decisions and Checks (hiding them would move the top), but muted: none is chosen
+  // there, so none has the tint (CHK-UI, board.css .toggles.is-muted).
+  $('tabs').classList.toggle('is-muted', v === 'decisions' || v === 'checks');
   if (v === 'statistics') {
     closeFilter(false);
     getStatistics();

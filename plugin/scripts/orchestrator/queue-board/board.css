@@ -400,6 +400,22 @@ textarea {
   font-weight: 600;
 }
 
+/* CHK-UI (owner 10.12: the chosen tab was easy to miss): the chosen tab of every tab list (rooms, views, Settings, the
+   Checks sub-tabs) also gets a subtle tint, the tone-info surface, under the underline and the 600 text. The tint is
+   only 1.12:1 (light) and 1.38:1 (dark) against the surface, so the underline (primary on tone-info 5.8:1 and 6.05:1)
+   and the weight carry the meaning; the text is 14.2:1 and 9.9:1. background-color, so the hover and press layers
+   (background-image) still show on it. Forced colors keep their outline (see @media (forced-colors: active)). */
+.toggles[role='tablist'] .toggles-button[aria-selected='true']:not([hidden]) {
+  background-color: var(--color-tone-info);
+}
+
+/* On Decisions and Checks no view tab is chosen: the row stays where it is (hiding it would move the top) and its tabs
+   are muted, the variant text in normal weight, with no tint (CHK-UI, top.js setView). */
+.toggles.is-muted .toggles-button {
+  color: var(--color-on-surface-variant);
+  font-weight: 400;
+}
+
 /* The room tabs (Plans, Queue, Decisions, Checks): a fixed width at the start of row 1, each with a 16 px icon before its
    text (B6; the icon is aria-hidden, the text names the tab). :not([hidden]) so a module that is off keeps its tab gone.
    The underline on the chosen tab says which room is open; there is no colored line under the top. */
@@ -438,7 +454,8 @@ textarea {
   margin-left: 0;
 }
 
-/* The small red dot on the Checks tab: a high suggestion is open (state.checksMarker; ravenseat checks marker off hides it). */
+/* The small red dot: on a Checks sub-tab whose group is Broken or Needs you, and on a room menu item before its count is
+   known (state.checksMarker; ravenseat checks marker off hides it). */
 .toggles-button.has-marker::after {
   content: '';
   display: inline-block;
@@ -450,9 +467,30 @@ textarea {
   vertical-align: super;
 }
 
-/* The summary at the top of the Checks suggestions: important open, and important set aside. */
-.checks-summary {
-  border-left: 4px solid var(--color-error);
+/* The count on Decisions and Checks (CHK-UI, owner 10.12, top.js drawMenuMarkers): the same red marker grown to hold the
+   number, in the tab's top right corner and out of the flow, so a count never widens the tab. The number is the
+   surface color on error (6.2:1 light, 10.1:1 dark); the accessible name of the tab says it in words. */
+.room-option .toggles-button.has-marker[data-count]::after {
+  content: attr(data-count);
+  top: calc(-1 * var(--distance-xs));
+  right: calc(-1 * var(--distance-sm));
+  width: auto;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 var(--distance-xs);
+  box-sizing: border-box;
+  border-radius: var(--radius-lg);
+  color: var(--color-surface);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  vertical-align: baseline;
+}
+
+/* The "Waiting on you" button is replaced by the count on Decisions (owner 10.12: both led to the same place). */
+.top-row1 .inbox-button {
+  display: none;
 }
 
 /* ---- Search and the Filter menu (the logo sits in the mascot zone above) ---- */
@@ -6791,18 +6829,93 @@ body.stale .summary.stuck::before {
 .checks-note {
   flex-basis: 100%;
 }
-.checks-filter {
+/* CHK-UI: "Read N min ago" on the right of the header line; its help (the "not run" caveat) is the title and a hidden
+   description, so it takes focus to be reachable by the keyboard. */
+.checks-stamp {
   margin-left: auto;
   font-size: var(--text-xs);
   color: var(--color-on-surface-variant);
+  border-radius: var(--radius);
 }
-.checks-select {
+.checks-stamp:focus-visible {
+  outline: var(--focus);
+  outline-offset: 2px;
+}
+/* A refetch that failed with a report on screen: one line with the danger pair, the old result stays below. */
+.checks-alert {
+  margin: 0;
+  padding: var(--distance-xs) var(--distance-sm);
+  border-radius: var(--radius-md);
+  background: var(--color-tone-danger);
+  color: var(--color-on-tone-danger);
+}
+.checks-alert .link-button {
+  margin: 0;
+  font-size: inherit;
+}
+/* The status strip (and CHK-UI-B's panel tables) are lines, not boxes: the Timeline table's rhythm (.tl-table) without
+   its outer frame, so the rows read as lines on the page. */
+.checks-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.checks-table {
+  width: 100%;
+  min-width: 40rem;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+.checks-table th,
+.checks-table td {
+  padding: var(--distance-xs) var(--distance-sm);
+  border-top: 1px solid var(--color-outline-variant);
+  text-align: start;
+  vertical-align: middle;
+}
+.checks-table thead th {
+  color: var(--color-on-surface-variant);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.checks-table tbody th {
+  font-weight: 400;
+  white-space: nowrap;
+}
+.checks-table tbody tr:last-child > * {
+  border-bottom: 1px solid var(--color-outline-variant);
+}
+.checks-strip .link-button {
+  margin: 0;
   font: inherit;
-  color: var(--color-on-surface);
-  background: var(--color-surface-container-lowest);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--radius-lg);
-  padding: var(--distance-xs);
+  font-weight: 600;
+  text-align: left;
+}
+.checks-nowrap {
+  white-space: nowrap;
+}
+/* The sub-tabs: the shared underlined tablist (with the tint of the chosen tab), on a line of their own under the
+   strip. The red dot of a Broken or Needs you group sits after the label, in the flow. */
+.toggles.checks-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--color-outline-variant);
+}
+.checks-tabs .toggles-button {
+  min-height: 36px;
+}
+.checks-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--distance-md);
+  border-radius: var(--radius-md);
+}
+.checks-panel[hidden] {
+  display: none;
+}
+.checks-panel:focus-visible {
+  outline: var(--focus);
+  outline-offset: 2px;
 }
 .checks-grid {
   list-style: none;
@@ -6889,42 +7002,15 @@ body.stale .summary.stuck::before {
   background: var(--color-tone-warn);
   color: var(--color-on-tone-warn);
 }
-/* A zero count in the tally keeps its slot but is muted: the neutral tone, normal weight. After the level rules, so
-   it wins over them. */
-.checks-pill-zero {
+/* The strip's OK and Off status pills (CHK-UI): the ok pair, and the neutral pair in normal weight. */
+.checks-pill-ok {
+  background: var(--color-tone-ok);
+  color: var(--color-on-tone-ok);
+}
+.checks-pill-off {
   background: var(--color-tone-neutral);
   color: var(--color-on-tone-neutral);
   font-weight: 400;
-}
-/* The tally at the top of the Checks view: the three pills in a row. The pending placeholder has the same height, so
-   nothing below moves when the report comes. */
-.checks-tally {
-  /* On the heading's line, pushed to the right edge (owner QA 19.11); the pills and the caption are right-aligned
-     under each other. The min-height covers pills plus caption, so the placeholder is as tall as the real tally. */
-  margin-left: auto;
-  min-height: 44px;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: var(--distance-2xs);
-}
-.checks-tally-pills {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: var(--distance-sm);
-}
-.checks-tally-caption {
-  margin: 0;
-  font-size: var(--text-xs);
-  color: var(--color-on-surface-variant);
-  text-align: right;
-}
-.checks-tally-count {
-  font-variant-numeric: tabular-nums;
 }
 .checks-suggestion.checks-high {
   border-color: var(--color-primary);
@@ -6960,25 +7046,6 @@ body.stale .summary.stuck::before {
   padding-left: var(--distance-md);
 }
 
-/* The Important box's way to the cards (B34, UX review C1): each open important suggestion as a link button. */
-.checks-summary-list {
-  list-style: none;
-  /* The link buttons' own padding is pulled back, so their text lines up with the heading above. */
-  margin: 0 0 0 calc(-1 * var(--distance-sm));
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 var(--distance-xs);
-}
-.checks-summary-list .link-button {
-  margin: 0;
-  min-height: 36px;
-  font: inherit;
-  text-align: left;
-}
-.checks-summary-list .link-button:hover {
-  background: var(--state-hover);
-}
 /* Where the Important box moved the focus (a card or the suggestions heading), until the focus leaves it. A plain
    click inside a card shows no ring. */
 .checks-target {
@@ -7017,137 +7084,36 @@ body.stale .summary.stuck::before {
   margin-top: var(--distance-xs);
 }
 
-/* "How it works" (B11): a box that opens and closes in place. Only its own body changes height; nothing has a fixed
-   height, and the toggle is 36 px on a mouse, 44 px on touch. */
-.checks-how {
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface-container-lowest);
-  color: var(--color-on-surface);
-}
-.checks-how-title {
-  margin: 0;
-  font-size: var(--text-md);
-}
-.checks-how-toggle {
-  display: flex;
-  align-items: center;
-  gap: var(--distance-sm);
-  width: 100%;
-  min-height: 36px;
-  padding: var(--distance-xs) var(--distance-md);
-  border: 0;
-  border-radius: var(--radius-lg);
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-weight: 600;
-  text-align: left;
-  cursor: pointer;
-}
-.checks-how-toggle:hover {
-  background: var(--state-hover);
-}
-.checks-how-toggle .icon {
-  margin-left: auto;
-  color: var(--color-on-surface-variant);
-}
-.checks-how.is-closed .checks-how-toggle .icon {
-  transform: rotate(-90deg);
-}
-.checks-how-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--distance-sm);
-  padding: 0 var(--distance-md) var(--distance-md);
-}
-.checks-how-body[hidden] {
-  display: none;
-}
-.checks-how-steps {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
-  gap: var(--distance-sm);
-}
-.checks-how-step {
-  display: flex;
-  flex-direction: column;
-  gap: var(--distance-xs);
-  padding: var(--distance-sm) var(--distance-md);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-container-low);
-}
-.checks-how-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-md);
-  background: var(--color-tone-info);
-  color: var(--color-on-tone-info);
-}
-.checks-how-icon .icon {
-  width: 20px;
-  height: 20px;
-}
-.checks-how-step-title {
-  display: flex;
-  align-items: baseline;
-  gap: var(--distance-xs);
-  font-weight: 600;
-}
-.checks-how-num {
-  font-variant-numeric: tabular-nums;
-  color: var(--color-on-surface-variant);
-}
-.checks-how-step-text {
-  margin: 0;
-  font-size: var(--text-xs);
-  color: var(--color-on-surface-variant);
-  overflow-wrap: anywhere;
-}
-@media (hover: none) {
-  .checks-how-toggle,
-  .checks-summary-list .link-button {
-    min-height: 44px;
-  }
-}
-
-/* Placeholders while the first read runs (B34, UX review C3), in the cards' shape so the view keeps its form. Still
-   for someone who asked for less motion; a slow pulse otherwise. */
+/* Placeholders while the first read runs (B34, UX review C3; rows since CHK-UI): four strip rows and five table rows,
+   so the view keeps its form. Still for someone who asked for less motion; a slow pulse otherwise. */
 .checks-skeleton {
   display: flex;
   flex-direction: column;
   gap: var(--distance-md);
 }
-.checks-skeleton-box {
-  min-height: 88px;
+.checks-skeleton-strip,
+.checks-skeleton-table {
+  display: flex;
+  flex-direction: column;
+  gap: var(--distance-sm);
 }
-.checks-skeleton-card {
-  min-height: 148px;
-}
+.checks-skeleton-row,
 .checks-skeleton-bar {
   display: block;
-  height: 12px;
-  width: 80%;
+  min-height: 20px;
+  width: 100%;
   border-radius: var(--radius);
   background: var(--color-surface-container-high);
 }
-.checks-skeleton-short {
-  width: 30%;
-}
 .checks-skeleton-mid {
-  width: 55%;
+  width: 70%;
 }
 .checks-skeleton-heading {
-  width: 160px;
-  height: 16px;
+  width: 320px;
+  min-height: 28px;
 }
 @media (prefers-reduced-motion: no-preference) {
+  .checks-skeleton .checks-skeleton-row,
   .checks-skeleton .checks-skeleton-bar {
     animation: checks-skeleton-pulse 1.6s ease-in-out infinite;
   }
