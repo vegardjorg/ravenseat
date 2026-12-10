@@ -356,6 +356,7 @@ export function cmdAdd() {
       // No task owns a hotspot (shared config, lib/hotspots.js): an agreed change goes in hotspot_patch.
       const H = require('./lib/hotspots.js');
       f.push(...H.ownershipErrors(n, H.hotspotsOf(CONFIG)));
+      if (!track) f.push(...SC.ownershipProseErrors({ ...n, mission: n?.mission == null ? '' : (readMission(n).text ?? '') }, { config: CONFIG, lite: LM.isLite(CONFIG), ravenseat: CLI }));
       if (f.length) error.push(`${n.id ?? '(without id)'}: ${f.join('; ')}`);
     }
     if (new Set(newOnes.map((n) => n.id)).size !== newOnes.length)
