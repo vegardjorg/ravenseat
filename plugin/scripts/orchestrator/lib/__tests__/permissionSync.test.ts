@@ -195,6 +195,23 @@ describe('permissionSync: switching groups off', () => {
     expect(readLocal(target).permissions).toEqual({ allow: ['Bash(ravenseat add *)', 'Bash(make test)'], ask: ['Bash(git push --force*)'] });
   });
 
+  it('a forged record cannot take away an ask rule Ravenseat never writes', () => {
+    const { target, dataFolder } = project();
+    writeLocal(target, { permissions: { allow: ['Bash(make test)'], ask: ['Bash(git push *)', 'Bash(git clean *)'] } });
+    fs.mkdirSync(dataFolder, { recursive: true });
+    fs.writeFileSync(
+      record(dataFolder),
+      JSON.stringify({ version: 1, file: '.claude/settings.local.json', allow: ['Bash(make test)'], ask: ['Bash(git push *)', 'Bash(git clean *)'], additionalDirectories: [] }),
+    );
+    const out = PS.sync({ target, dataFolder, rules: rulesFor({ switches: { enabled: false } }) });
+    expect(out.ok).toBe(true);
+    // git clean * is one of ours (checkpoints), so the record may take it; git push * never is, so it stays.
+    expect(out.plan.remove.ask).toEqual(['Bash(git clean *)']);
+    expect(readLocal(target).permissions.ask).toEqual(['Bash(git push *)']);
+    // Taking an allow away only narrows: the safe direction.
+    expect(out.plan.remove.allow).toEqual(['Bash(make test)']);
+  });
+
   it('never writes deny, defaultMode or another key, even when the rules object carries them', () => {
     const { target, dataFolder } = project();
     writeLocal(target, OWNER);

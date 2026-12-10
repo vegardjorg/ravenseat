@@ -50,6 +50,16 @@ const HAND_RULE = /^(Bash|PowerShell)\(ravenseat ([A-Za-z0-9][A-Za-z0-9-]*):\*\)
 const settingsFile = (target) => path.join(target, '.claude', 'settings.local.json');
 const recordFile = (dataFolder) => path.join(dataFolder, RECORD_NAME);
 const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** Every ask rule Ravenseat can write (all switches on; ask rules depend on no folder or gate). */
+let asks = null;
+const askUniverse = () => {
+  if (!asks) {
+    const all = { enabled: true, queueRead: true, queueWork: true, gitLocal: true, folders: false, checkpoints: true, tests: false };
+    asks = new Set(require('./permissionRules.js').rulesFor({ switches: all }).ask);
+  }
+  return asks;
+};
 const emptyLists = () => ({ allow: [], ask: [], additionalDirectories: [] });
 const stringsOf = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
 
@@ -149,6 +159,9 @@ function plan({ target, dataFolder, rules, adopt = false, fsImpl } = {}) {
     // Out: what the record names and the rules no longer want (the last copy, ours were appended), and adopted rules.
     for (const entry of rec.lists[k]) {
       if (want[k].includes(entry)) continue;
+      // An ask rule is a guard: only one Ravenseat can write is ever taken out, so a forged record cannot remove the
+      // owner's own ask (taking out an allow or a folder only narrows, the safe direction).
+      if (k === 'ask' && !askUniverse().has(entry)) continue;
       const at = list.lastIndexOf(entry);
       if (at >= 0) {
         list.splice(at, 1);
