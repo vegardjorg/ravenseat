@@ -38,6 +38,7 @@ const MG = require('../../lib/mergeGuard.js');
 const OFA = require('../../lib/ownedFilesAdd.js');
 // A missing queue.json reads as an empty queue on the board (an empty board with the demo offer); a broken one throws.
 const SF = require('../../lib/stateFile.js');
+const PB = require('../../lib/stuckPiggyback.js');
 
 /** stateData(ctx): the builders bound to the server's context, with their caches in this closure. */
 export function stateData(ctx) {
@@ -264,7 +265,11 @@ export function stateData(ctx) {
     // LG-1: a ceiling (memory, maxConcurrent, gate slots) that held work back in K of the last N rounds, as one short
     // line for the status line with the command that changes it (lib/limitHint.js), or null.
     const limitHint = limitHintNow();
-    const baseKey = JSON.stringify([baseHealth, pushBatch, checks, checksPanel, checksMarker, limitHint]);
+    // JAM-9c: the stuck sweep's watchdog on the pulse (lib/stuckPiggyback.js boardLine over <dataFolder>/stuck-sweep.json),
+    // "Pulse stopped: the pulse has not run for 2 h; ..." for the status line, or null. One small file read per state;
+    // its age text is in the key, so the line follows the clock and goes away on the next full sweep.
+    const stuckPulse = PB.boardLine(ctx.FOLDER, { cfg: fresh });
+    const baseKey = JSON.stringify([baseHealth, pushBatch, checks, checksPanel, checksMarker, limitHint, stuckPulse]);
     // Is a `ravenseat wait` listening (its heartbeat is fresh)? Read every time, so the line flips without a queue change.
     const listening = OW.heartbeatState(ctx.FOLDER).listening;
     // How the side panel sits on a wide screen (board.panelMode, QA-1c Q5): read fresh and part of the cache key, so a
@@ -372,6 +377,8 @@ export function stateData(ctx) {
       baseHealth,
       // LG-1: a ceiling that held work back in K of the last N rounds, with the command (null = none); the status line.
       limitHint,
+      // JAM-9c: the stuck sweep's pulse watchdog (null = the pulse runs, or no full sweep has run yet); the status line.
+      stuckPulse,
       // The push batch (lib/pushBatch.js boardBatch): "4 of 10 tasks, NOT YET"; null without a remote ref.
       pushBatch,
       // The checks overview: the steps of `ravenseat kickstart`; null until the first answer is in.
