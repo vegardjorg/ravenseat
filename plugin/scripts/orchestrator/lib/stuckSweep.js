@@ -23,6 +23,8 @@
 //   cancelledDep  depends_on a cancelled task with ONE known replacement (LH-11, lib/queueDiagnose.js replacers): moved
 //   pulseStale    the heartbeat of the last full sweep is older than 2 x stuck.pulseEveryMin (piggyback and board only)
 // A track waiting in the gate queue with a live ticket is not silent (1e): waitingForGate gives its place instead.
+// JAM-9b: partialGatesCandidate and partialUpgrade are receive's rule for such a PARTIAL (run the quick gate, DONE when
+// green; never with WIRE lines, owner questions or unfinished work). Tested in __tests__/receivePartialGates.test.ts.
 //
 // Pure apart from readMemory/writeMemory (the sweep's own small file <dataFolder>/stuck-sweep.json: the heartbeat, the
 // piggyback throttle and the once-keys). The caller gathers the facts and passes the deps that act (cli/pulseCheck.mjs
@@ -105,6 +107,52 @@ function partialOnlyGates(text) {
   if (/\bgates=RED\b/i.test(m[0])) return false;
   if (/\bgates=(-|NONE|NOTRUN|SKIPPED)(\s|$)/i.test(m[0])) return true;
   return /\bgates? (never ran|never run|did not run|could not run)\b|\bgate queue (was )?full\b/i.test(t);
+}
+
+/** Signs in a report that more than the gates is missing (JAM-9b): each one keeps the delivery PARTIAL. */
+const UNFINISHED_SIGNS = Object.freeze([
+  [/^\s*WIRE\s+\S+\s*\|/m, 'open WIRE lines'],
+  [/^#+\s*(remaining|not done|left to do|todo|unfinished)\b/im, 'a section with work that remains'],
+  [/\b(NOT MET|UNCLEAR)\b/, 'an acceptance criterion not met'],
+  [/\b(unfinished|not finished|not implemented|still to do|context cap)\b/i, 'the report says the work is unfinished'],
+]);
+
+/**
+ * JAM-9b, step 1 (before receive runs anything): may this PARTIAL delivery have its gates run by receive, so that a
+ * green run counts it as DONE? Only when the sole gap is gates that never ran (partialOnlyGates): no owner question
+ * (asked, or ownerQuestions=<n> above 0), no handover, at least one commit, and no sign of unfinished work in the report
+ * or the reply (UNFINISHED_SIGNS). Pure.
+ * @param {{ result?: object, reportText?: string, reply?: string, asked?: unknown, handover?: boolean, commits?: number }} o
+ * @returns {{ ok: boolean, why: string }}
+ */
+function partialGatesCandidate({ result = null, reportText = '', reply = '', asked = null, handover = false, commits = null } = {}) {
+  const no = (why) => ({ ok: false, why });
+  if (result?.status !== 'PARTIAL') return no('not a PARTIAL delivery');
+  const text = [reportText, reply].filter((t) => typeof t === 'string' && t).join('\n');
+  if (!partialOnlyGates(reportText) && !partialOnlyGates(reply)) return no('the report does not say the gates are the only gap');
+  if (asked) return no('unanswered owner questions');
+  const m = /^RESULT\s.*$/m.exec(text);
+  const q = m ? /\bownerQuestions=(\d+)/.exec(m[0]) : null;
+  if (q && Number(q[1]) > 0) return no('unanswered owner questions');
+  if (handover) return no('a handover (unfinished work)');
+  if (commits != null && Number(commits) < 1) return no('no commits');
+  for (const [re, why] of UNFINISHED_SIGNS) if (re.test(text)) return no(why);
+  return { ok: true, why: 'the only gap is gates that never ran' };
+}
+
+/**
+ * JAM-9b, step 2 (after receive's own quick gate on the delivered tip): does the PARTIAL count as DONE? Only for a
+ * candidate (partialGatesCandidate) whose gate check is green from ravenseat's own run (fresh or its stored evidence for
+ * the same tip), never from the track's word (source "track") and never off, deferred or timed out. Pure.
+ * @param {object} o  the partialGatesCandidate fields, and `gate` (receiveGates' { status, record })
+ * @returns {{ upgrade: boolean, why: string }}
+ */
+function partialUpgrade({ gate = null, ...o } = {}) {
+  const c = partialGatesCandidate(o);
+  if (!c.ok) return { upgrade: false, why: c.why };
+  if (gate?.status !== 'green' || gate?.record?.ok !== true) return { upgrade: false, why: `receive's gates are not green (${gate?.status ?? 'not run'})` };
+  if (gate.record.source === 'track') return { upgrade: false, why: "the gates are only the track's word" };
+  return { upgrade: true, why: "the only gap was gates that never ran, and receive's own gates are green" };
 }
 
 /** The place in the gate queue of a track that waits there with a live ticket, or holds a slot (1e), else null. */
@@ -525,6 +573,8 @@ module.exports = {
   STATES,
   setupFrom,
   partialOnlyGates,
+  partialGatesCandidate,
+  partialUpgrade,
   waitingForGate,
   gateWaitText,
   swapDependency,
