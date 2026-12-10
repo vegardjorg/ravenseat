@@ -5,7 +5,13 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+## 0.25.0 (2026-12-10)
+
 ### Added
+- Away mode: a guard ask in the main session becomes a deny plus a queued owner question (`ask-<n>`), and `away apply` runs only the exact lines the owner approved (AUTO-2).
+- A desktop alert when a permission prompt has waited past `notify.afterMin`, once per wait (AUTO-3).
+- `ravenseat merge --batch` packs review-ready tasks onto one chain, gates it once and fast-forwards the base (BM-2).
+- `ravenseat update check` looks for a new plugin version now, and the pulse names a new version once with the steps (FX-7).
 - `ravenseat add` and `edit --files` expand a glob in owned_files to the exact tracked paths and refuse a glob that matches none (OWN-3).
 - A rescue pulse: when the queue looks stalled, `pulse-check` and the after-compact text offer `ravenseat rescue on` once per stall; `rescue on|off|status` prints the `/loop` line and CronCreate prompt for docs/pulse-checklist.md and starts nothing (RESCUE-1).
 - Next and start hold new tracks under a free-disk floor (loadGuard.minFreeDiskGb, default 5 GB), heavy runs get their own TEMP folder, and doctor shows free disk (FR-22).
@@ -17,8 +23,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Fixed
 - `pulse-check` says a finished wait-mode run once, and a track waiting in the gate queue is WAITING, not GONE (PULSE-NOISE).
 - A red full run keeps its failing test files when npm prints its update notice after the vitest summary.
+- A receive gate that runs out of time is a timeout, not a red that starts a fix round, and receive gates run one at a time (RCV-1).
 
 ### Hardened
+- The push guard treats an abbreviated `--upload-pack`, `--receive-pack` or `--exec`, also after a bare `--`, as a program option (PERM-4c).
 - A gate step with no output for `gates.noProgressMin` minutes (10 by default, 0 = off) is stopped as STALLED, not completed and not red, and its gate slot is freed (GATE-WD).
 
 ## 0.24.0 (2026-12-09)
