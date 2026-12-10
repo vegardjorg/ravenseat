@@ -26,11 +26,20 @@
 //
 // FR-27: several words whose first is `node` run as argv without a shell; a line over the Windows limit (cmd.exe 8191,
 // without a shell 32767) is refused before start with one line (length, limit, fix); a run cmd.exe rejected never ends 0.
-// Exit codes: the command's, unchanged; 2 for a usage error (no `--` or no command) or a line too long to start. Used by: queue.mjs (dispatch).
-// Tested in: __tests__/heavyFlow.test.ts.
+// HEAVY-EXIT (10.12: `ravenseat heavy ./node_modules/.bin/vitest run ...` waited 53 minutes for a slot, then cmd.exe read
+// `./node_modules/...` as the program `.` and nothing ran): a shell line whose first word is a program path (./x, ../x,
+// a/b, C:/x) is checked before the slot. A path that does not exist is refused with exit 127 and one line; on Windows an
+// existing one is passed to cmd.exe with backslashes (resolved, still through the shell: the .cmd shims in
+// node_modules/.bin need cmd.exe, and cmd.exe finds them by PATHEXT). After the run, a first output line (stderr, or
+// stdout when the line piped it) that is the shell's own "cannot start <program>" line (lib/gateBroken.js patterns) or
+// its syntax error (lib/heavyCommand.js shellRejected) gets one line saying nothing ran, and such a run never ends 0.
+// Exit codes: the command's, unchanged; 2 for a usage error (no `--` or no command) or a line too long to start; 127 for
+// a program path that does not exist; 1 when the shell could not start the command yet the line ended 0.
+// Used by: queue.mjs (dispatch). Tested in: __tests__/heavyFlow.test.ts and lib/__tests__/heavyCommand.test.ts.
 // =============================================================
 
 import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 
 import { a, CONFIG, MAIN_TREE, PREFIX, require, ROOT } from './context.mjs';
@@ -39,6 +48,7 @@ const GQ = require('./lib/gateQueue.js');
 const TR = require('./lib/treeRun.js');
 const HC = require('./lib/heavyCommand.js');
 const GT = require('./lib/gateTemp.js');
+const GB = require('./lib/gateBroken.js');
 const { hiddenWindowsEnv } = require('./lib/hideWindows.cjs');
 
 const USE = 'Use: ravenseat heavy -- <command>   (for example: ravenseat heavy -- npm test)';
@@ -71,9 +81,75 @@ function trackHere() {
   }
 }
 
+/** Is this a file (not a folder, not missing)? */
+function isFile(p) {
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * HEAVY-EXIT: the shell line to start, its first program checked. A first word that is a program path (a slash, or on
+ * Windows a backslash, in it) must name a file: on Windows the path itself or with a PATHEXT extension, as cmd.exe looks.
+ * { command } with, on Windows, that word's slashes as backslashes (cmd.exe reads `./x` as the program `.`), or
+ * { refused: { code: 127, line } } when the file is not there. Any other line comes back unchanged.
+ * @param {string} command the shell line
+ * @param {{ cwd?: string, platform?: string, env?: Record<string, string|undefined>, exists?: (p: string) => boolean }} [o]
+ */
+export function startLine(command, { cwd = process.cwd(), platform = process.platform, env = process.env, exists = isFile } = {}) {
+  const line = String(command);
+  const m = /^(\s*)(?:"([^"]+)"|([^\s"|;&<>()]+))/.exec(line);
+  const word = m ? (m[2] ?? m[3]) : '';
+  const win = platform === 'win32';
+  // A word the shell expands (~, $VAR, %VAR%) or an env prefix (FOO=a/b) is not a literal path: leave it as typed (review M1).
+  if (/^~|[$%=]/.test(word)) return { command: line };
+  if (!word || !(win ? /[\\/]/ : /\//).test(word) || word.includes('://')) return { command: line };
+  const pathApi = win ? path.win32 : path.posix;
+  const file = pathApi.resolve(cwd, word);
+  const exts = win ? String(env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean) : [];
+  if (![file, ...exts.map((e) => file + e.toLowerCase())].some((p) => exists(p))) {
+    const tried = win ? ` (also with ${exts.map((e) => e.toLowerCase()).join(', ')})` : '';
+    return {
+      refused: {
+        code: 127,
+        line:
+          `ravenseat heavy: ${word} is not there: no file ${file}${tried}, so nothing ran and no slot was taken. ` +
+          'Check the path from the folder you run in, or start the runner by name (npx vitest run <files>).',
+      },
+    };
+  }
+  if (!win) return { command: line };
+  const fixed = word.replace(/\//g, '\\');
+  const start = m[1].length;
+  const end = start + m[0].length - m[1].length;
+  return { command: `${line.slice(0, start)}${m[2] != null ? `"${fixed}"` : fixed}${line.slice(end)}` };
+}
+
+/**
+ * HEAVY-EXIT: did the shell fail to start the command? Read from the first line of the child's stderr, then of its
+ * stdout (a line that piped 2>&1 into another program). The shell's syntax error (FR-27) or its "cannot start
+ * <program>" line (sh not found, cmd.exe not recognized, PowerShell, spawn ENOENT: lib/gateBroken.js). Null when it ran.
+ * Only the first line counts: a test run that prints such a line later did start.
+ * @param {{ errHead?: string, outHead?: string }} heads the first few hundred characters of each stream
+ * @returns {{ what: string, first: string } | null}
+ */
+export function notStarted({ errHead = '', outHead = '' } = {}) {
+  for (const head of [errHead, outHead]) {
+    const first = String(head ?? '').replace(/^\s+/, '').split(/\r?\n/)[0].trim();
+    if (!first) continue;
+    if (HC.shellRejected(first)) return { what: 'the command line', first };
+    const [program] = GB.missingPrograms(`${first}\n`);
+    if (program) return { what: program, first };
+  }
+  return null;
+}
+
 /**
  * Runs the command under the tree guard (guardArgs: TR.guardShellArgs or TR.guardExecArgs), output passed through.
- * Resolves to its exit code, unchanged (1 without one, and 1 when cmd.exe rejected the line yet ended 0: FR-27).
+ * Resolves to its exit code, unchanged (1 without one, and 1 when the shell could not start it or rejected the line
+ * yet ended 0: FR-27, HEAVY-EXIT).
  */
 function runCommand(guardArgs, onChild, tempDir = null) {
   return new Promise((resolve) => {
@@ -87,7 +163,11 @@ function runCommand(guardArgs, onChild, tempDir = null) {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     onChild(child);
-    child.stdout.on('data', (d) => process.stdout.write(d));
+    let outStart = '';
+    child.stdout.on('data', (d) => {
+      if (outStart.length < 400) outStart += String(d);
+      process.stdout.write(d);
+    });
     let errStart = '';
     child.stderr.on('data', (d) => {
       if (errStart.length < 400) errStart += String(d);
@@ -98,10 +178,13 @@ function runCommand(guardArgs, onChild, tempDir = null) {
       resolve(1);
     });
     child.on('close', (code) => {
-      if (code === 0 && HC.shellRejected(errStart)) {
-        process.stderr.write('ravenseat heavy: the shell rejected the command line, so this run is not green (exit 1).\n');
-        resolve(1);
-      } else resolve(code ?? 1);
+      const failed = notStarted({ errHead: errStart, outHead: outStart });
+      const exit = code ?? 1;
+      if (!failed) return resolve(exit);
+      const how = exit === 0 ? 'the line still ended 0, so this run is not green (exit 1)' : `exit ${exit}`;
+      const what = failed.what === 'the command line' ? 'the shell rejected the command line' : `the shell could not start ${failed.what}`;
+      process.stderr.write(`ravenseat heavy: ${what} ("${failed.first}"), so nothing ran: ${how}.\n`);
+      resolve(exit === 0 ? 1 : exit);
     });
   });
 }
@@ -116,10 +199,18 @@ export async function cmdHeavy() {
     process.exit(2);
   }
   // One word: a whole command line in quotes, run as it is. Several: joined back as the shell would read them.
-  const command = words.length === 1 ? words[0] : words.map(shellWord).join(' ');
+  const asTyped = words.length === 1 ? words[0] : words.map(shellWord).join(' ');
   // Plain `node ...` argv starts without a shell; anything else through it. A line too long to start is refused
   // before a slot is taken, with its length, the limit and the fix (FR-27).
   const plan = HC.runPlan(words);
+  // HEAVY-EXIT: a program path that is not there is refused before the slot; on Windows the path goes to cmd.exe with
+  // backslashes. A `node` argv start has no shell to misread it.
+  const start = plan.shell ? startLine(asTyped) : { command: asTyped };
+  if (start.refused) {
+    console.error(start.refused.line);
+    process.exit(start.refused.code);
+  }
+  const { command } = start;
   const guardArgs = plan.shell ? TR.guardShellArgs(command) : TR.guardExecArgs(plan.args);
   const tooLong = plan.shell
     ? HC.lineCheck(command, { shell: true })
