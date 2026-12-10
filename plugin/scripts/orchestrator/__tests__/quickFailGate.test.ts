@@ -223,6 +223,8 @@ describe('a red --quick gate names its failing test files (gates.mjs --quick)', 
     expect(r.code).toBe(1);
     expect(redLine(r.out, 'node fail.js')).toContain('lint red');
     expect(r.out).not.toContain('Red test files');
+    // Not a test run: no file rerun and no line about one (the command rerun path, as before).
+    expect(r.out).not.toContain('No file rerun');
   }, 120_000);
 });
 

@@ -1659,10 +1659,11 @@ let flakyGates = [];
 // command rerun below (which would rerun the whole suite). Before the tamper checks, so they cover it too.
 // QUICK-FAIL (load review 10.12): a red --quick run too, so a flaky file no longer reruns the whole quick command. Where
 // its file rerun cannot run (the failing files not known, a wrapper with no command for only them), a --quick run keeps
-// the command rerun below; a --full run never does.
+// the command rerun below; a --full run never does. A --quick run with a red command that ran no tests (a linter) is
+// left to the command rerun as before, without a file rerun line.
 const FILE_SETUP = TF.fileSetup(K);
 const FILE_PLAN =
-  (mode === 'full' || mode === 'quick') && FILE_SETUP.enabled && failedGates.length && !stalledGates.size
+  (mode === 'full' || (mode === 'quick' && failedGates.every((c) => shownByCommand.has(c)))) && FILE_SETUP.enabled && failedGates.length && !stalledGates.size
     ? TF.filePlan({
         ...FILE_SETUP,
         failed: failedGates,
