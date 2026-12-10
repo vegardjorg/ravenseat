@@ -5,8 +5,12 @@
 // (an extension or an existing tree entry; never URLs, prose, globs or absolute paths), at most 5 named plus "and N
 // more"; (2) PS-2 warns on an empty owned_files for K, D and D+ only; (3) PS-3 says "size not set" for a D or D+ without
 // content_min and marks the 30-minute fallback as a guess; (4) PS-4 notes a mismatch between ownerQuestions=<n> and the
-// items under the report's owner question heading; (5) each check is off with its setting.
+// items under the report's owner question heading; (5) each check is off with its setting; (6) OWN-1 PS-5: the
+// mission's ownership statement against owned_files, warn or refuse; (7) OWN-1 P3: on six real missions (fixtures/
+// startChecks, copied from the queue on 06.12 with owned_files as they were then) PS-1 names at most 6 paths in all.
 // =============================================================
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const SC = require('../startChecks.js');
@@ -75,13 +79,13 @@ describe('PS-1: paths the mission names outside the task files', () => {
     ]);
   });
 
-  it('one line lists at most 5 paths plus "and N more"', () => {
+  it('one line lists at most 3 paths plus "and N more"', () => {
     const paths = ['a/1.js', 'a/2.js', 'a/3.js', 'a/4.js', 'a/5.js', 'a/6.js', 'a/7.js'];
     const t = task({ mission: paths.join(' '), owned_files: ['b/x.js'] });
     const line = SC.missionPathLine(t, SC.missionPaths(t, { exists: () => false }), { ravenseat: 'ravenseat' });
     expect(line).toMatch(/^WARNING: T1: /);
-    expect(line).toContain('a/1.js, a/2.js, a/3.js, a/4.js, a/5.js and 2 more');
-    expect(line).not.toContain('a/6.js');
+    expect(line).toContain('a/1.js, a/2.js, a/3.js and 4 more');
+    expect(line).not.toContain('a/4.js');
     expect(line.split('\n')).toHaveLength(1);
   });
 
@@ -93,6 +97,137 @@ describe('PS-1: paths the mission names outside the task files', () => {
   it('says the same path once', () => {
     const t = task({ mission: 'lib/z.js, then lib/z.js again (lib/z.js).', owned_files: ['lib/a.js'] });
     expect(SC.missionPaths(t, { exists: () => false })).toEqual(['lib/z.js']);
+  });
+
+  it('OWN-1: a short path owned by suffix, a gitignored path, a Source paragraph and an inline "Do NOT touch" are quiet', () => {
+    const t = task({
+      mission: [
+        'Source (data, read it first): plans/a.md, chapters 1 and 2, and',
+        'plans/b.md.',
+        '',
+        'Change lib/timeCost.js, statusline.mjs and lib/y.js in place, and write notes/z.md. Also scripts/.queue/q.json.',
+        'Keep to that. Do NOT touch lib/other.js or the board UI (EFF-0b owns them). Then fix src/gap.ts.',
+      ].join('\n'),
+      owned_files: ['plugin/o/lib/timeCost.js', 'plugin/o/statusline.mjs', 'plugin/o/lib/'],
+    });
+    const ignored = (p: string) => /^(plans|scripts\/\.queue)(\/|$)/.test(p);
+    expect(SC.missionPaths(t, { exists: (p: string) => p === 'statusline.mjs', ignored })).toEqual(['notes/z.md', 'src/gap.ts']);
+    // Without `ignored` a gitignored path still counts: the caller decides what is ignored.
+    expect(SC.missionPaths(t, { exists: () => false })).toContain('scripts/.queue/q.json');
+  });
+});
+
+// The tasks as they were in the queue on 06.12 (owned_files before the owner questions widened them); the missions are
+// the files in fixtures/startChecks, verbatim.
+const O = 'plugin/scripts/orchestrator/';
+const OWNED: Record<string, string[]> = {
+  'EFF-0a': [`${O}lib/timeCost.js`, `${O}statusline.mjs`, `${O}lib/eventRows.js`, `${O}cli/doctor.mjs`],
+  'EFF-0b': [`${O}lib/statisticsSections.js`, `${O}cli/cost.mjs`],
+  'EFF-1': [`${O}lib/costMeasures.js`, `${O}lib/statisticsSections.js`, `${O}cli/cost.mjs`],
+  'CIW-1': [`${O}cli/ciWatch.mjs`, `${O}__tests__/queueCiWatchGreen.test.ts`, 'CHANGELOG.md'],
+  'OWN-1': [
+    `${O}lib/startChecks.js`,
+    `${O}lib/__tests__/startChecks.test.ts`,
+    `${O}lib/queueConfig.js`,
+    `${O}lib/settings/plans.js`,
+    'plugin/docs/mission-template.md',
+    'plugin/skills/add-to-queue/SKILL.md',
+    'plugin/docs/queue.md',
+  ],
+  'OWN-2': [
+    `${O}lib/mergeGuard.js`,
+    `${O}lib/__tests__/mergeGuard.test.ts`,
+    `${O}lib/queueConfig.js`,
+    `${O}lib/settings/guards.js`,
+    'plugin/docs/queue.md',
+  ],
+};
+const FIXTURES = path.join(__dirname, 'fixtures', 'startChecks');
+const fixture = (id: string) =>
+  task({ id, title: id, mission: fs.readFileSync(path.join(FIXTURES, `${id}.md`), 'utf8'), owned_files: OWNED[id] });
+// The tree: bare names and folders the missions name that exist at the repo root; plans/ and scripts/.queue/ are
+// gitignored there.
+const TREE = new Set(['CHANGELOG.md', 'README.md', 'plans', 'scripts', 'scripts/.queue']);
+const exists = (p: string) => TREE.has(p);
+const ignored = (p: string) => /^(plans|scripts\/\.queue)(\/|$)/.test(p);
+const proseLines = (lines: string[]) => lines.filter((l) => l.includes("the mission's ownership text"));
+
+describe('OWN-1 PS-5: the ownership statement against owned_files', () => {
+  it('EFF-0a and EFF-0b: one ownership-prose line each, naming the unowned paths and phrases', () => {
+    const a = proseLines(SC.warningLines(fixture('EFF-0a'), { config: {}, exists, ignored }));
+    expect(a).toHaveLength(1);
+    expect(a[0]).toMatch(/^WARNING: EFF-0a: /);
+    for (const x of ['lib/costMeasures.js', 'hook-time*.mjs', 'cli/run.mjs', 'make-mission.mjs', '"their tests"'])
+      expect(a[0]).toContain(x);
+    for (const x of ['lib/timeCost.js', 'lib/eventRows.js', 'cli/doctor.mjs', 'one row']) expect(a[0]).not.toContain(x);
+    expect(a[0]).toContain('ravenseat edit EFF-0a --files <files>');
+    expect(a[0].split('\n')).toHaveLength(1);
+
+    const b = proseLines(SC.warningLines(fixture('EFF-0b'), { config: {}, exists, ignored }));
+    expect(b).toHaveLength(1);
+    expect(SC.ownershipProse(fixture('EFF-0b'))).toEqual({
+      paths: [],
+      phrases: ['the board statistics UI files', 'new or existing lib statistics helpers', 'their tests'],
+    });
+    for (const x of ['lib/statisticsSections.js', 'cli/cost.mjs']) expect(b[0]).not.toContain(x);
+  });
+
+  it('quiet when the statement agrees with the fields (by suffix, a folder or a glob in the field), or there is none', () => {
+    const t = task({
+      mission: 'Do it.\n\nOwned files: lib/a.js, `docs/x.md` (one line), hook-*.mjs and src/ui/b.ts. Tests red first.',
+      owned_files: ['plugin/lib/a.js', 'docs/x.md', 'plugin/hook-*.mjs'],
+      shared_patch: ['src/ui/'],
+    });
+    expect(SC.ownershipProse(t)).toEqual({ paths: [], phrases: [] });
+    expect(SC.ownershipProseLine(t)).toBeNull();
+    expect(SC.ownershipProseLine(task({ mission: 'Change lib/a.js.' }))).toBeNull();
+  });
+
+  it('reads a heading section and an inline label, and the line names at most 8 items', () => {
+    const heading = task({ mission: '## Ownership\n- lib/a.js\n- the helpers\n\n## Steps\nThen lib/b.js.', owned_files: ['lib/a.js'] });
+    expect(SC.ownershipProse(heading)).toEqual({ paths: [], phrases: ['the helpers'] });
+    const inline = task({ mission: 'Reuse x. Owns: lib/c.js, their tests. CHANGELOG one line.', owned_files: [] });
+    expect(SC.ownershipProse(inline)).toEqual({ paths: ['lib/c.js'], phrases: ['their tests'] });
+    const many = task({ mission: `Owned files: ${Array.from({ length: 10 }, (_, i) => `a/${i}.js`).join(', ')}.` });
+    expect(SC.ownershipProseLine(many)).toContain('a/7.js and 2 more');
+  });
+
+  it('refuse mode stops add with the line; warn mode stores the task (a warning only); off and lite say nothing', () => {
+    const t = fixture('EFF-0b');
+    const refuse = { planChecks: { ownershipProse: 'refuse' } };
+    const errors = SC.ownershipProseErrors(t, { config: refuse });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('"the board statistics UI files"');
+    expect(errors[0]).toContain('planChecks.ownershipProse is refuse');
+    // warn (the default): add has no error, so the task is stored, and the same text is a WARNING line.
+    expect(SC.ownershipProseErrors(t, { config: {} })).toEqual([]);
+    expect(SC.ownershipProseErrors(t, { config: { planChecks: { ownershipProse: 'warn' } } })).toEqual([]);
+    expect(proseLines(SC.warningLines(t, { config: {} }))[0]).toContain(errors[0].split(' (planChecks')[0]);
+    // At start and fill the task is already stored: refuse mode warns there.
+    expect(proseLines(SC.warningLines(t, { config: refuse }))).toHaveLength(1);
+    expect(SC.ownershipProseErrors(t, { config: refuse, lite: true })).toEqual([]);
+    expect(proseLines(SC.warningLines(t, { config: { planChecks: { ownershipProse: 'off' } } }))).toEqual([]);
+    expect(proseLines(SC.warningLines(t, { config: {}, lite: true }))).toEqual([]);
+    // An agreeing task is never refused.
+    expect(SC.ownershipProseErrors(fixture('CIW-1'), { config: refuse })).toEqual([]);
+  });
+});
+
+describe('OWN-1 P3: PS-1 on the six real missions', () => {
+  it('names at most 6 paths in all, none of them owned by suffix', () => {
+    const all: string[] = [];
+    for (const id of Object.keys(OWNED)) {
+      const t = fixture(id);
+      const named = SC.missionPaths(t, { exists, ignored, withoutOwnership: true });
+      for (const p of named) {
+        const bare = p.replace(/\/$/, '').toLowerCase();
+        expect(OWNED[id].some((o) => o.toLowerCase() === bare || o.toLowerCase().endsWith(`/${bare}`)), `${id} ${p}`).toBe(false);
+      }
+      all.push(...named.map((p: string) => `${id}:${p}`));
+    }
+    expect(all.length, all.join(', ')).toBeLessThanOrEqual(6);
+    // The real gap PS-1 found on 06.12 is still named.
+    expect(all).toContain('EFF-0a:lib/costMeasures.js');
   });
 });
 
@@ -173,11 +308,14 @@ describe('PS-4: ownerQuestions against the report', () => {
 
 describe('the settings', () => {
   it('every check is on by default and off by its own key', () => {
-    expect(SC.setup({})).toEqual({ missionPaths: true, emptyOwnership: true, sizeNotSet: true, ownerQuestionCount: true, maxTaskMin: 180, criteriaClasses: ['D', 'D+'] });
+    expect(SC.setup({})).toEqual({ missionPaths: true, emptyOwnership: true, sizeNotSet: true, ownerQuestionCount: true, maxTaskMin: 180, criteriaClasses: ['D', 'D+'], ownershipProse: 'warn' });
     const off = SC.setup({ planChecks: { missionPaths: false, emptyOwnership: false, sizeNotSet: false, ownerQuestionCount: false } });
-    const { maxTaskMin, criteriaClasses, ...flags } = off;
+    const { maxTaskMin, criteriaClasses, ownershipProse, ...flags } = off;
     expect(maxTaskMin).toBe(180);
     expect(criteriaClasses).toEqual(['D', 'D+']);
+    expect(ownershipProse).toBe('warn');
+    expect(SC.setup({ planChecks: { ownershipProse: 'refuse' } }).ownershipProse).toBe('refuse');
+    expect(SC.setup({ planChecks: { ownershipProse: 'stop' } }).ownershipProse).toBe('warn');
     expect(Object.values(flags).every((v) => v === false)).toBe(true);
   });
   it('warningLines gives nothing for a check that is off', () => {

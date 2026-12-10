@@ -9,6 +9,17 @@
 //                           hotspot_patch or reads. Only real paths: one with a folder and an extension, a folder or file
 //                           that exists in the tree, or a bare file name that exists. Never a URL, an absolute path, a
 //                           glob, "and/or" or other prose. One line per task, at most MAX_NAMED paths plus "and N more".
+//                           OWN-1 (P3, plans/task-format-research-2026-12-06.md 2b: 2 real gaps in 27 flagged paths): a
+//                           short path owned by suffix (lib/x.js for plugin/.../lib/x.js) is covered, a gitignored path
+//                           (the caller's `ignored`) is skipped, and so are a "Source" paragraph, an inline "Do NOT
+//                           touch" / "Read also" sentence and the ownership statement (PS-5 reads that one).
+//   PS-5 ownershipProse     OWN-1 (P2): the mission's own ownership statement ("Owned files:", "Owns:", "Ownership:",
+//                           a line or a heading) must agree with the fields. One line naming each path in it that
+//                           owned_files / shared_patch / hotspot_patch does not cover and each phrase that is no path
+//                           ("their tests", "the board UI files"). warn (default) at add and start; refuse stops add
+//                           with the same text (ownershipProseErrors, a track's proposal excepted); off. Friction: a few
+//                           seconds for the author to list paths they had to find anyway; both owner questions of
+//                           06.12 were exactly this gap.
 //   PS-2 emptyOwnership     a K, D or D+ task with no owned_files: nothing is promised, so the merge guard reports no
 //                           drift and parallel tracks are not kept off its files.
 //   PS-3 sizeNotSet         a D or D+ task without content_min. `add` stores null instead of 30 (the estimate still
@@ -23,17 +34,23 @@
 //                           owner question heading. A mismatch is a NOTE, so a question the count left out is still read.
 //
 // Settings: planChecks.missionPaths, .emptyOwnership, .sizeNotSet, .ownerQuestionCount (all on by default, since none
-// can stop work), .maxTaskMin (180, 0 = off) and .criteriaClasses (["D", "D+"], [] = off). Friction: one line per task at add and start, only when the check finds something.
+// can stop work), .maxTaskMin (180, 0 = off), .criteriaClasses (["D", "D+"], [] = off) and .ownershipProse ("warn",
+// "refuse" or "off"). Friction: one line per task at add and start, only when the check finds something.
 //
-// Pure logic: the caller passes `exists` (does a repo-relative path exist in the tree). Used by cli/tasks.mjs (add),
+// Pure logic: the caller passes `exists` (does a repo-relative path exist in the tree) and may pass `ignored` (is it
+// gitignored). Used by cli/tasks.mjs (add),
 // cli/run.mjs (start, fill) and cli/merge.mjs (receive). Tested in lib/__tests__/startChecks.test.ts.
 // =============================================================
 'use strict';
 
 const G = require('./mergeGuard.js');
 
-/** At most this many paths are named on the PS-1 line. */
-const MAX_NAMED = 5;
+/** At most this many paths are named on the PS-1 line (OWN-1: 3, so the real gap is not lost in a list). */
+const MAX_NAMED = 3;
+/** PS-5: the values of planChecks.ownershipProse; anything else is the first (warn). */
+const OWNERSHIP_PROSE_MODES = Object.freeze(['warn', 'refuse', 'off']);
+/** PS-5: at most this many unowned items are named on the line. */
+const MAX_PROSE_NAMED = 8;
 /** The classes whose empty owned_files is worth a warning (U is an investigation without code). */
 const OWNERSHIP_CLASSES = new Set(['K', 'D', 'D+']);
 /** The classes whose missing content_min is worth a warning (K defaults to 30 by design, U is fixed work). */
@@ -58,6 +75,8 @@ function setup(config) {
     maxTaskMin: Number.isFinite(own.maxTaskMin) && own.maxTaskMin >= 0 ? own.maxTaskMin : MAX_TASK_MIN,
     // PS-7: a list of classes, [] = off; anything that is not a list is the default.
     criteriaClasses: Array.isArray(own.criteriaClasses) ? own.criteriaClasses : [...CRITERIA_CLASSES],
+    // PS-5: warn, refuse or off; anything else is warn.
+    ownershipProse: OWNERSHIP_PROSE_MODES.includes(own.ownershipProse) ? own.ownershipProse : OWNERSHIP_PROSE_MODES[0],
   };
 }
 
@@ -100,6 +119,220 @@ function covered(p, lists) {
 }
 
 /**
+ * OWN-1 (P3): is the path the short form of a listed one? `lib/x.js` or `x.js` for `plugin/scripts/lib/x.js`, and a
+ * path under the tail of a listed folder (`lib/y.js` for `plugin/scripts/lib/`). A glob is compared as text.
+ */
+function suffixCovered(p, lists) {
+  const bare = norm(p).replace(/\/$/, '').toLowerCase();
+  if (!bare) return false;
+  return lists.some((x) => {
+    const raw = norm(x).toLowerCase();
+    const e = raw.replace(/\/$/, '');
+    if (!e) return false;
+    if (e === bare || e.endsWith(`/${bare}`)) return true;
+    if (!raw.endsWith('/')) return false;
+    const segs = e.split('/');
+    return segs.some((_, i) => bare.startsWith(`${segs.slice(i).join('/')}/`));
+  });
+}
+
+/**
+ * The index just past the sentence that starts at `from`: a "." (or "!" / "?") outside brackets followed by white
+ * space or the end, or a blank line, or a markdown heading line. A dot inside a path (lib/x.js) never ends it.
+ */
+function sentenceEnd(text, from) {
+  let depth = 0;
+  for (let i = from; i < text.length; i++) {
+    const c = text[i];
+    if (c === '(' || c === '[') depth++;
+    else if ((c === ')' || c === ']') && depth > 0) depth--;
+    else if (c === '\n') {
+      const rest = text.slice(i + 1);
+      if (/^[ \t]*(\r?\n|$)/.test(rest) || MD_HEADING.test(rest)) return i;
+    } else if (depth === 0 && /[.!?]/.test(c) && (i + 1 >= text.length || /\s/.test(text[i + 1]))) return i + 1;
+  }
+  return text.length;
+}
+
+/**
+ * OWN-1 (P3): an inline "Do NOT touch ..." / "Read also ..." sentence (not only the heading or label line
+ * LISTED_HEADING finds) names paths on purpose, so its sentence is dropped. The lookahead stands in for \b after "rør".
+ */
+const INLINE_LISTED = /(^|[^\p{L}])(do not touch|read also|les også|ikke rør)(?=[\s:*_.,`]|$)/giu;
+
+function withoutInlineListed(text) {
+  let s = String(text ?? '');
+  for (let guard = 0; guard < 100; guard++) {
+    INLINE_LISTED.lastIndex = 0;
+    const m = INLINE_LISTED.exec(s);
+    if (!m) break;
+    const start = m.index + m[1].length;
+    s = s.slice(0, start) + s.slice(sentenceEnd(s, start));
+  }
+  return s;
+}
+
+/** OWN-1 (P3): a paragraph that starts with "Source" / "Sources" (the gitignored notes a mission points to) is dropped. */
+const SOURCE_PARAGRAPH = /^\s*(?:[-*+]\s+)?(?:\*\*|__)?\s*sources?\b/i;
+
+function withoutSourceParagraphs(text) {
+  const out = [];
+  let skip = false;
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    if (!line.trim() || MD_HEADING.test(line)) skip = false;
+    if (!skip && SOURCE_PARAGRAPH.test(line)) skip = true;
+    if (!skip) out.push(line);
+  }
+  return out.join('\n');
+}
+
+/**
+ * PS-5: the label of an ownership statement, at the start of a line or a sentence: "Owned files:", "Owns:",
+ * "Ownership:", "Owned:" (bold, a list mark or a heading around it is fine). As a markdown heading without a colon
+ * ("## Ownership") its section runs to the next heading.
+ */
+const OWNERSHIP_LABEL = /(^|[.!?][ \t]+|\n)[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?(owned files|owns|ownership|owned)(?:\*\*|__)?[ \t]*:(?:\*\*|__)?/gi;
+const OWNERSHIP_HEADING = /^[ \t]*#{1,6}[ \t]+(?:owned files|ownership|owns)[ \t]*:?[ \t]*$/i;
+
+/**
+ * PS-5: the ownership statements of a mission as { start, end, body } (start/end in `text`), in order. A label line's
+ * statement runs to the end of its sentence (sentenceEnd), a heading's section to the next markdown heading.
+ */
+function ownershipStatements(text) {
+  const s = String(text ?? '');
+  const out = [];
+  // The heading form.
+  const lines = s.split('\n');
+  let at = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (OWNERSHIP_HEADING.test(lines[i])) {
+      const bodyStart = at + lines[i].length + 1;
+      let end = bodyStart;
+      for (let j = i + 1; j < lines.length && !MD_HEADING.test(lines[j]); j++) end += lines[j].length + 1;
+      end = Math.min(end, s.length);
+      out.push({ start: at, end, body: s.slice(bodyStart, end) });
+    }
+    at += lines[i].length + 1;
+  }
+  // The label form.
+  OWNERSHIP_LABEL.lastIndex = 0;
+  for (let m = OWNERSHIP_LABEL.exec(s); m; m = OWNERSHIP_LABEL.exec(s)) {
+    const start = m.index + m[1].length;
+    const bodyStart = m.index + m[0].length;
+    if (out.some((o) => start >= o.start && start < o.end)) continue;
+    const end = sentenceEnd(s, bodyStart);
+    out.push({ start, end, body: s.slice(bodyStart, end) });
+    OWNERSHIP_LABEL.lastIndex = Math.max(end, bodyStart);
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
+/** The text without its ownership statements (PS-1 leaves those to PS-5). */
+function withoutOwnershipStatements(text) {
+  const s = String(text ?? '');
+  let out = '';
+  let from = 0;
+  for (const o of ownershipStatements(s)) {
+    if (o.start < from) continue;
+    out += `${s.slice(from, o.start)}\n`;
+    from = o.end;
+  }
+  return out + s.slice(from);
+}
+
+/** The text with every bracketed remark removed: "(only the unlinked-reason part)" qualifies, it names no file. */
+function withoutBrackets(text) {
+  let depth = 0;
+  let out = '';
+  for (const c of String(text ?? '')) {
+    if (c === '(') depth++;
+    else if (c === ')' && depth > 0) depth--;
+    else if (!depth) out += c;
+  }
+  return out;
+}
+
+/** One token of an ownership statement as a path or glob (`hook-time*.mjs`), or null. Prose and URLs are not paths. */
+function ownedToken(raw) {
+  const s = norm(String(raw).replace(/^[`'"([{<]+/, '').replace(/[`'")\]}>,;:!.]+$/, ''));
+  if (!s || s.length > 200 || /:\/\/|^www\./i.test(s)) return null;
+  if (!/^[\w.\-/*?]+$/.test(s) || !/[A-Za-z]/.test(s)) return null;
+  const parts = s.replace(/\/$/, '').split('/');
+  if (parts.some((x) => !x || x === '.' || x === '..')) return null;
+  const last = parts[parts.length - 1];
+  const hasExt = /\.[A-Za-z*][A-Za-z0-9*]{0,7}$/.test(last) && !/^\.+$/.test(last);
+  if (hasExt || (parts.length > 1 && s.includes('/')) || s.endsWith('/')) return s;
+  return null;
+}
+
+/**
+ * PS-5: what the mission's ownership statements name that the task's fields do not cover: { paths, phrases }, each in
+ * the order it appears. An item (split on commas, semicolons and "and") with a path is judged by its paths; an item
+ * without one is a phrase ("their tests"), since only a path can be owned. Bracketed remarks are qualifiers.
+ */
+function ownershipProse(task) {
+  const lists = [...(task?.owned_files ?? []), ...(task?.shared_patch ?? []), ...(task?.hotspot_patch ?? [])]
+    .map(norm)
+    .filter(Boolean);
+  const paths = [];
+  const phrases = [];
+  const seen = new Set();
+  const add = (list, x) => {
+    const k = x.toLowerCase();
+    if (seen.has(k)) return;
+    seen.add(k);
+    list.push(x);
+  };
+  for (const st of ownershipStatements(task?.mission ?? '')) {
+    // Bold marks go ("__" stays, it is part of names like __tests__); a list item is an item of its own.
+    const body = withoutBrackets(st.body)
+      .replace(/\*\*/g, '')
+      .replace(/^\s*(?:[-*+]|\d+[.)])\s+/gm, ', ')
+      .replace(/\s+/g, ' ');
+    for (let item of body.split(/[,;]|\s+and\s+|\s\.\.\.(?=\s|$)/i)) {
+      item = item.replace(/\.\.\.$/, '').replace(/^\s*(?:and|or)\s+/i, '').replace(/[\s.:]+$/, '').trim();
+      if (!item || !/[A-Za-z]/.test(item)) continue;
+      const found = item.split(/\s+/).map(ownedToken).filter(Boolean);
+      if (found.length) {
+        for (const p of found) if (!covered(p, lists) && !suffixCovered(p, lists)) add(paths, p);
+      } else add(phrases, item.replace(/`/g, ''));
+    }
+  }
+  return { paths, phrases };
+}
+
+/** The PS-5 text without the WARNING prefix (add's refusal uses it as is), or null when the statement agrees. */
+function ownershipProseText(task, { ravenseat = 'ravenseat' } = {}) {
+  const { paths, phrases } = ownershipProse(task);
+  const items = [...paths, ...phrases.map((x) => `"${x}"`)];
+  if (!items.length) return null;
+  const named = items.slice(0, MAX_PROSE_NAMED).join(', ');
+  const more = items.length > MAX_PROSE_NAMED ? ` and ${items.length - MAX_PROSE_NAMED} more` : '';
+  return (
+    `the mission's ownership text names what owned_files does not hold: ${named}${more}. Name the exact paths in ` +
+    `owned_files (${ravenseat} edit ${task.id} --files <files>) or take them out of the text: the track gets its files ` +
+    'from the field, never from the prose.'
+  );
+}
+
+/** The PS-5 WARNING line, or null. */
+function ownershipProseLine(task, o = {}) {
+  const body = ownershipProseText(task, o);
+  return body ? `WARNING: ${task.id}: ${body}` : null;
+}
+
+/**
+ * PS-5 at add: with planChecks.ownershipProse "refuse", the text as one error (add says "Nothing added"); [] in warn
+ * or off mode, in lite mode (no ownership) and when the statement agrees. The caller leaves a track's proposal out.
+ * @param {object} task the mission as text
+ */
+function ownershipProseErrors(task, { config = {}, lite = false, ravenseat = 'ravenseat' } = {}) {
+  if (lite || setup(config).ownershipProse !== 'refuse') return [];
+  const body = ownershipProseText(task, { ravenseat });
+  return body ? [`${body} (planChecks.ownershipProse is refuse)`] : [];
+}
+
+/**
  * A heading whose paths are named on purpose (IN-10 #33/#49): "Read also" / "Les også" (to read) and "Do NOT touch" /
  * "Ikke rør" (to keep off). As a markdown heading, or a line that starts with the label (bold or plain). A lookahead
  * instead of \b, since \b does not see the end of "også" or "rør".
@@ -130,13 +363,17 @@ function withoutListedSections(text) {
 
 /**
  * PS-1: the repo paths the title or mission names that the task does not own, share or read, in the order they appear.
- * Paths under a "Read also" or "Do NOT touch" heading are left out (withoutListedSections).
+ * Paths under a "Read also" or "Do NOT touch" heading are left out (withoutListedSections), and (OWN-1) those in such
+ * an inline sentence, in a "Source" paragraph, in a gitignored place (`ignored`), owned by suffix, and with
+ * `withoutOwnership` those in the ownership statement (PS-5 names them).
  * @param {object} task `mission` is the text (the caller reads a mission file first)
- * @param {{ exists: (p: string) => boolean, skip?: string[] }} o
+ * @param {{ exists: (p: string) => boolean, ignored?: (p: string) => boolean, skip?: string[], withoutOwnership?: boolean }} o
  * @returns {string[]}
  */
-function missionPaths(task, { exists = () => false, skip = [] } = {}) {
-  const text = `${task?.title ?? ''}\n${withoutListedSections(task?.mission ?? '')}`;
+function missionPaths(task, { exists = () => false, ignored = () => false, skip = [], withoutOwnership = false } = {}) {
+  let mission = withoutSourceParagraphs(withoutListedSections(task?.mission ?? ''));
+  if (withoutOwnership) mission = withoutOwnershipStatements(mission);
+  const text = `${task?.title ?? ''}\n${withoutInlineListed(mission)}`;
   const lists = [
     ...(task?.owned_files ?? []),
     ...(task?.shared_patch ?? []),
@@ -154,7 +391,14 @@ function missionPaths(task, { exists = () => false, skip = [] } = {}) {
     const key = p.toLowerCase();
     if (seen.has(key) || skipped.has(key)) continue;
     seen.add(key);
-    if (!covered(p, lists)) out.push(p);
+    if (covered(p, lists) || suffixCovered(p, lists)) continue;
+    let gone = false;
+    try {
+      gone = ignored(p.replace(/\/$/, '')) === true;
+    } catch {
+      gone = false; // error-ignored: an unanswered question keeps the path, the line is a warning only
+    }
+    if (!gone) out.push(p);
   }
   return out;
 }
@@ -227,13 +471,22 @@ function estimateText(task, minutes) {
 /**
  * The checks for one task at add or start, as lines (nothing when every check is quiet or off).
  * @param {object} task the mission as text
- * @param {{ config?: object, exists?: (p: string) => boolean, skip?: string[], ravenseat?: string, lite?: boolean }} o
- *   lite: lite mode has no ownership, so PS-1 and PS-2 say nothing there
+ * @param {{ config?: object, exists?: (p: string) => boolean, ignored?: (p: string) => boolean, skip?: string[], ravenseat?: string, lite?: boolean }} o
+ *   lite: lite mode has no ownership, so PS-1, PS-2 and PS-5 say nothing there. PS-5 is a WARNING in refuse mode too:
+ *   at start and fill the task is already in the queue (add refuses through ownershipProseErrors).
  */
-function warningLines(task, { config = {}, exists = () => false, skip = [], ravenseat = 'ravenseat', lite = false } = {}) {
+function warningLines(
+  task,
+  { config = {}, exists = () => false, ignored = () => false, skip = [], ravenseat = 'ravenseat', lite = false } = {},
+) {
   const on = setup(config);
+  const prose = on.ownershipProse !== 'off' && !lite;
   const lines = [];
-  if (on.missionPaths && !lite) lines.push(missionPathLine(task, missionPaths(task, { exists, skip }), { ravenseat }));
+  if (prose) lines.push(ownershipProseLine(task, { ravenseat }));
+  if (on.missionPaths && !lite)
+    lines.push(
+      missionPathLine(task, missionPaths(task, { exists, ignored, skip, withoutOwnership: prose }), { ravenseat }),
+    );
   if (on.emptyOwnership && !lite) lines.push(emptyOwnershipLine(task, { ravenseat }));
   if (on.sizeNotSet) lines.push(sizeNotSetLine(task, { ravenseat }));
   if (!lite) lines.push(tooBigLine(task, { ravenseat, max: on.maxTaskMin }));
@@ -277,9 +530,13 @@ module.exports = {
   MAX_NAMED,
   SIZE_NOT_SET,
   MAX_TASK_MIN,
+  OWNERSHIP_PROSE_MODES,
   setup,
   missionPaths,
   withoutListedSections,
+  ownershipProse,
+  ownershipProseLine,
+  ownershipProseErrors,
   missionPathLine,
   emptyOwnershipLine,
   sizeNotSet,
