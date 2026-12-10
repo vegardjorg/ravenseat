@@ -287,6 +287,12 @@ describe('HEAVY-EXIT: a command that never ran never ends green (real processes)
     expect(refused.refused?.code).toBe(127);
     expect(refused.refused?.line).toContain('/w/x');
     expect(refused.refused?.line).not.toContain('\n');
+    // Review M1/M2: a word the shell expands, an env prefix, or a path followed by a shell operator stays as typed.
+    const lin = { cwd: '/w', platform: 'linux', env: {}, exists: has('/w/x') };
+    for (const c of ['~/bin/tool run', '$HOME/bin/x run', 'FOO=a/b npm test'])
+      expect(startLine(c, { ...lin, exists: () => false })).toEqual({ command: c });
+    expect(startLine('%LOCALAPPDATA%\\x\\y.exe', { ...win, exists: () => false })).toEqual({ command: '%LOCALAPPDATA%\\x\\y.exe' });
+    for (const c of ['./x|tee log', './x;echo ok', './x&echo hi', './x>out.txt']) expect(startLine(c, lin)).toEqual({ command: c });
   });
 
   it('notStarted: only a first line from the shell counts', async () => {

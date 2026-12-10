@@ -100,9 +100,11 @@ function isFile(p) {
  */
 export function startLine(command, { cwd = process.cwd(), platform = process.platform, env = process.env, exists = isFile } = {}) {
   const line = String(command);
-  const m = /^(\s*)(?:"([^"]+)"|([^\s"]+))/.exec(line);
+  const m = /^(\s*)(?:"([^"]+)"|([^\s"|;&<>()]+))/.exec(line);
   const word = m ? (m[2] ?? m[3]) : '';
   const win = platform === 'win32';
+  // A word the shell expands (~, $VAR, %VAR%) or an env prefix (FOO=a/b) is not a literal path: leave it as typed (review M1).
+  if (/^~|[$%=]/.test(word)) return { command: line };
   if (!word || !(win ? /[\\/]/ : /\//).test(word) || word.includes('://')) return { command: line };
   const pathApi = win ? path.win32 : path.posix;
   const file = pathApi.resolve(cwd, word);
