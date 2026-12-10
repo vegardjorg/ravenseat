@@ -17,6 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
 
 type Entry = Record<string, unknown> & { pid: number; file?: string };
 type Sweep = { left: (Entry & { why: string; ageMs: number })[]; untagged: (Entry & { ageMs: number })[]; gone: string[] };
@@ -364,7 +365,7 @@ describe('a real guard run', () => {
       // 15 s budget, which a loaded machine can exceed (seen: false after 14.7 s); the test hands it the same spawnSync
       // with the ceiling instead, so it still proves the real lookup and the real match.
       const I = PG as unknown as { identify: (pid: number, x?: { spawnSync?: typeof spawnSync }) => boolean };
-      const patient = ((cmd: string, args: string[], opts: object) => spawnSync(cmd, args, { ...opts, timeout: CEILING_MS })) as unknown as typeof spawnSync;
+      const patient = ((cmd: string, args: string[], opts: object) => spawnSync(cmd, args, { ...opts, timeout: CEILING_MS, env: cleanEnv() })) as unknown as typeof spawnSync;
       expect(I.identify(g.pid as number, { spawnSync: patient })).toBe(true);
     } finally {
       TR.killTree(g.pid as number);
