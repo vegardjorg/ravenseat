@@ -16,10 +16,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import {
   CONSISTENCY_TESTS,
   commandMap,
+  filesArg,
   fullLine,
   gateContext,
   globToRegex,
@@ -924,5 +926,60 @@ describe('CONSIST-QUICK: every --gate pick runs the repo-wide consistency tests'
     if (/test:changed: FULL:/.test(r.stdout)) return;
     const listed = new Set(r.stdout.split(/\r?\n/).map((l) => l.split('  (')[0]));
     for (const f of Object.keys(CONSISTENCY_TESTS)) expect(listed.has(f), f).toBe(true);
+  });
+});
+
+describe('QUICK-FAIL-2: --files runs only the named test files, and the quick gate declares that form', () => {
+  const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'test-changed.mjs');
+  const TF = createRequire(import.meta.url)('../../plugin/scripts/orchestrator/lib/trackFlaky.js');
+  const A = 'plugin/scripts/orchestrator/lib/__tests__/a.test.ts';
+  const B = 'scripts/__tests__/b.test.mjs';
+
+  it('filesArg: the names after --files, once each; --gate and --list may stand beside it; anything else is an error', () => {
+    expect(filesArg(['--gate'])).toBe(null);
+    expect(filesArg(['--gate', '--files', A, B, A])).toEqual({ files: [A, B] });
+    expect(filesArg(['--files', `.\\${B.replace(/\//g, '\\')}`, '--list'])).toEqual({ files: [B] });
+    expect(filesArg(['--files'])).toMatchObject({ error: expect.stringContaining('at least one') });
+    expect(filesArg(['origin/main', '--files', A])).toMatchObject({ error: expect.stringContaining('origin/main') });
+    for (const bad of ['--bail', '../x.test.ts', 'lib/a.ts', 'a.test.ts;rm', '$(x).test.ts'])
+      expect(filesArg(['--files', bad]), bad).toMatchObject({ error: expect.stringContaining('test file paths only') });
+  });
+
+  it('--files --list: no pick, exactly the named files; a bad name is a usage error', () => {
+    const env = { ...process.env, RAVENSEAT_TEST_RUNS: 'off', QUEUE_GATE_RUN: 'own' };
+    delete env.QUEUE_GATE_BASE;
+    const r = spawnSync(process.execPath, [SCRIPT, '--gate', '--list', '--files', A, B], { encoding: 'utf8', env, timeout: 60_000 });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('test:changed: only the 2 named test file(s), no pick');
+    expect(r.stdout.trim().split(/\r?\n/).slice(1)).toEqual([A, B]);
+    expect(r.stdout).not.toMatch(/NOT RUN|FULL:|consistency/);
+    const bad = spawnSync(process.execPath, [SCRIPT, '--gate', '--files', '--bail'], { encoding: 'utf8', env, timeout: 60_000 });
+    expect(bad.status).toBe(2);
+  });
+
+  it('declaredWrapper: the repo quick gate declares --files, and its file rerun runs only the red files', () => {
+    const read = (rel) => {
+      try {
+        return fs.readFileSync(path.join(path.dirname(SCRIPT), '..', rel), 'utf8');
+      } catch {
+        return null;
+      }
+    };
+    const gate = 'node scripts/test-changed.mjs --gate';
+    expect(TF.declaredWrapper(gate, read)).toBe('--files');
+    expect(TF.fileRerunCommand(gate, [A, B], null, read)).toBe(`${gate} --files ${A} ${B}`);
+    // Without a reader, or with a script that declares nothing: no command for only its files, as before.
+    expect(TF.fileRerunCommand(gate, [A], null)).toBe(null);
+    expect(TF.declaredWrapper('node scripts/test-load.mjs', read)).toBe(null);
+    // Never shell text, a path out of the repo, a command that already has the flag, or an unsafe file name.
+    const yes = () => '// gate-file-rerun: --files\n';
+    expect(TF.declaredWrapper('node w.mjs --gate', yes)).toBe('--files');
+    for (const c of ['node w.mjs && rm -rf x', 'node ../w.mjs', 'node w.mjs --files a.test.ts', 'node -e w.mjs', 'npx w.mjs', 'node w.mjs | tee'])
+      expect(TF.declaredWrapper(c, yes), c).toBe(null);
+    expect(TF.declaredWrapper('node w.mjs', () => '  // gate-file-rerun: --files\n')).toBe(null);
+    expect(TF.declaredWrapper('node w.mjs', () => "const s = '// gate-file-rerun: --files';\n")).toBe(null);
+    expect(TF.fileRerunCommand('node w.mjs', ['a.test.ts; rm x'], null, yes)).toBe(null);
+    // A plain vitest gate is unchanged by the reader.
+    expect(TF.fileRerunCommand('npx vitest run', [A], null, yes)).toBe(`npx vitest run ${A}`);
   });
 });

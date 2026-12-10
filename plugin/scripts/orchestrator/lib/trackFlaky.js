@@ -47,6 +47,9 @@
 //   - Only the reporter's own lines count (lib/deltaClass.js reporterLines): a FAIL or check mark line a test printed
 //     in its console output never names a file.
 //   - In a --full run with the switch on, the file rerun replaces the command rerun (which would rerun the whole suite).
+//   - QUICK-FAIL-2: a wrapper around one vitest run (this repo's quick gate `node scripts/test-changed.mjs --gate`)
+//     counts as a plain vitest run when its script declares a file flag (declaredWrapper: `// gate-file-rerun: --files`),
+//     so its rerun is `<command> --files a b` and a red quick gate reruns only its red files.
 // Friction: none added; it turns a flaky red into green with the files named, and costs the rerun of at most the cap's
 // files (seconds), never the suite. Off: a red full run stays red (and a track's --full run reruns whole commands again).
 //
@@ -174,6 +177,35 @@ function fileSetup(cfg = {}) {
   return { enabled: cfg?.gates?.flakyRerunFiles !== false, maxFiles: Number.isInteger(n) && n >= 1 ? n : MAX_FILES };
 }
 
+/** QUICK-FAIL-2: the declaration line a wrapper script carries: `// gate-file-rerun: --files` (its own flag). */
+const WRAPPER_MARKER = /^\/\/[ \t]*gate-file-rerun:[ \t]*(--[a-z][\w-]*)[ \t]*$/m;
+/** `node <script> [plain words]`: a repo-relative .js/.mjs/.cjs script, words of plain characters only (no shell text). */
+const WRAPPER_COMMAND = /^node\s+((?!-)[\w@+./-]+\.(?:mjs|cjs|js))((?:\s+[\w@+./=-]+)*)$/;
+
+/**
+ * QUICK-FAIL-2 (load review 10.12): a gate command that is a declared wrapper around one vitest run, as this repo's
+ * `node scripts/test-changed.mjs --gate`, which bareVitest does not follow. Gives the wrapper's file flag, or null.
+ * Declared means: the command is `node <script> [words]` (a repo-relative script, plain words only, never `..`, an
+ * absolute path or shell text) and the script, read where the commands ran (`readFile(relPath)`, the committed text),
+ * has a line `// gate-file-rerun: --<flag>`. By that line the script promises what bareVitest checks for a plain run:
+ * at most one vitest run, no bail, reporter, coverage or shard flags, nothing printed after it, and with `--<flag> a b`
+ * one such run of exactly those files. gates.mjs then records its failing files as for a plain vitest run (the config
+ * bail check still applies) and fileRerunCommand gives `<command> --<flag> a b`. Pure apart from `readFile`.
+ * @param {string} command
+ * @param {(relPath: string) => string|null} readFile
+ * @returns {string|null}
+ */
+function declaredWrapper(command, readFile) {
+  const m = WRAPPER_COMMAND.exec(String(command ?? '').trim());
+  if (!m || typeof readFile !== 'function') return null;
+  const script = m[1].replace(/^\.\//, '');
+  if (script.startsWith('/') || script.split('/').includes('..')) return null;
+  const flag = WRAPPER_MARKER.exec(String(readFile(script) ?? ''))?.[1] ?? null;
+  // The command must not already carry the flag (its files would mix with the rerun's).
+  if (!flag || m[2].split(/\s+/).includes(flag)) return null;
+  return flag;
+}
+
 /**
  * The command that runs only `files` of a gate command, or null: a plain vitest run (lib/deltaClass.js bareVitest, the
  * rule failingTestFiles needs) with the files added, `npm test -- a b` / `npm run x -- a b` through npm (pnpm and yarn
@@ -182,10 +214,16 @@ function fileSetup(cfg = {}) {
  * @param {string} command  the configured gate command
  * @param {string[]} files
  * @param {Record<string, string> | null} [scripts] package.json scripts (bareVitest follows them)
+ * @param {((relPath: string) => string|null) | null} [readFile] reads a file where the commands ran; with it, a declared
+ *   wrapper (declaredWrapper, QUICK-FAIL-2) gives `<command> --<flag> a b`
  */
-function fileRerunCommand(command, files, scripts = null) {
+function fileRerunCommand(command, files, scripts = null, readFile = null) {
   const list = commandList(files);
-  if (!list.length || !list.every(safeFile) || !DC.bareVitest(command, scripts)) return null;
+  if (!list.length || !list.every(safeFile)) return null;
+  // QUICK-FAIL-2: a declared wrapper (declaredWrapper) takes the files after its own flag.
+  const flag = typeof readFile === 'function' ? declaredWrapper(command, readFile) : null;
+  if (flag) return `${String(command).trim()} ${flag} ${list.join(' ')}`;
+  if (!DC.bareVitest(command, scripts)) return null;
   const plain = DC.fillBase(command, null).command;
   if (plain == null) return null;
   const c = plain.trim();
@@ -356,6 +394,7 @@ module.exports = {
   MAX_FILES,
   fileSetup,
   fileRerunCommand,
+  declaredWrapper,
   filePlan,
   passedFiles,
   fileOutcome,
