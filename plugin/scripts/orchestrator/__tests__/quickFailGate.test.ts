@@ -1,0 +1,273 @@
+// =============================================================
+// quickFailGate.test.ts: a red --quick gate names its failing test files (QUICK-FAIL, FR-26) through the real gates.mjs,
+// and the pure helpers in lib/deltaClass.js behind it (vitestOutput, quickFilesLines, quickFirstText, addRunRowFields).
+//
+// Why: two tracks (fr2, fb2) got a red quick gate twice, 15 minutes each, and could not say which test file failed: the
+// result line showed the last output line (a passing test), noteFailing recorded nothing outside --full, and the test run
+// log row (scripts/test-runs.mjs) had no file list. Locks: (1) a red quick run of a plain vitest gate names both failing
+// files on the result line and in a "Red test files (2)" line with the command for only them, reruns only those files
+// (load review 10.12: never the whole quick command), and its evidence entry gets no failing_files; (2) a flaky file is
+// green on that rerun; (3) a wrapper around one vitest run (as `node scripts/test-changed.mjs --gate`) is named from its
+// output, keeps the command rerun path (no file rerun for it), and its test run log row gets failed_files and
+// failed_file_count; (4) an output that does not account for its failures says "not known" and never prints a passing
+// line as the failure; (5) a red linter beside green tests gets no "Red test files" line.
+// Runs against a temporary repo with a bare remote and a temporary data folder, never the main repo or the real queue.
+// =============================================================
+import { afterAll, describe, expect, it } from 'vitest';
+import { copyRepoWithOrigin } from './fixtures/gitTemplate';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const DC = require('../lib/deltaClass.js');
+
+const ORCH = path.resolve(__dirname, '..');
+const TEST_RUNS = path.resolve(__dirname, '../../../../scripts/test-runs.mjs');
+const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
+const A = 'lib/a.test.ts';
+const B = 'lib/b.test.ts';
+const C = 'lib/c.test.ts';
+
+// The fake vitest (as in fileRerunGate.test.ts): modes per file in tests.json (green, red, flaky = red until its marker
+// exists); it prints vitest's per-file, FAIL and summary lines for the files in tests.json (all, or those named).
+const FAKE_VITEST = [
+  "const fs = require('fs'); const path = require('path');",
+  "const plan = JSON.parse(fs.readFileSync('tests.json', 'utf8'));",
+  'const args = process.argv.slice(2);',
+  "fs.appendFileSync(path.join(process.env.MARK_DIR, 'calls.txt'), args.join(' ') + '\\n');",
+  "const named = args.filter((a) => a !== 'run' && !a.startsWith('-'));",
+  'const files = Object.keys(plan).filter((f) => !named.length || named.some((n) => f.includes(n)));',
+  'const red = [];',
+  'for (const f of files) {',
+  '  const mode = plan[f];',
+  "  const marker = path.join(process.env.MARK_DIR, f.replace(/[\\\\/]/g, '_'));",
+  "  let isRed = mode === 'red';",
+  "  if (mode === 'flaky' && !fs.existsSync(marker)) { fs.writeFileSync(marker, '1'); isRed = true; }",
+  '  if (isRed) red.push(f);',
+  "  console.log(isRed ? ` ❯ ${f} (1 test | 1 failed) 3ms` : ` ✓ ${f} (1 test) 2ms`);",
+  '}',
+  "for (const f of red) console.log(` FAIL  ${f} > it works\\nAssertionError: expected 1 to be 2`);",
+  'const ok = files.length - red.length;',
+  "const parts = [red.length ? `${red.length} failed` : null, ok ? `${ok} passed` : null].filter(Boolean).join(' | ');",
+  "console.log(`\\n Test Files  ${parts} (${files.length})\\n      Tests  ${parts} (${files.length})\\n   Start at  10:00:00\\n   Duration  1.00s`);",
+  'process.exit(red.length ? 1 : 0);',
+  '',
+].join('\n');
+
+// A wrapper around one vitest run, as scripts/test-changed.mjs --gate: a line of its own, the run with its output passed
+// through, then its row in the test run log through the real scripts/test-runs.mjs.
+const wrapper = (fake: string) =>
+  [
+    "import { spawnSync } from 'node:child_process';",
+    `import { appendRun } from ${JSON.stringify(pathToFileURL(TEST_RUNS).href)};`,
+    "console.log('test:changed: FULL: the change reaches most of the suite (0.1 s)');",
+    `const r = spawnSync(process.execPath, [${JSON.stringify(fake)}, 'run'], { stdio: 'inherit' });`,
+    "appendRun({ time: new Date().toISOString(), via: 'test:changed', mode: 'full', gate: true, run_s: 1, exit: r.status, tests: 3, failed: 2 }, { root: process.cwd() });",
+    'process.exit(r.status ?? 1);',
+    '',
+  ].join('\n');
+
+// A red run whose output does not account for its failures (no FAIL line), with a passing test's line last.
+const NOISY = [
+  "console.log(' ✓ lib/c.test.ts (1 test) 2ms');",
+  "console.log('\\n Test Files  1 failed | 1 passed (2)\\n      Tests  1 failed | 1 passed (2)');",
+  "console.log(' ✓ lib/passing-last.test.ts (1 test) 2ms');",
+  'process.exit(1);',
+  '',
+].join('\n');
+
+const temporary: string[] = [];
+afterAll(() => {
+  for (const d of temporary) {
+    try {
+      fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    } catch {
+      /* left for the OS */
+    }
+  }
+});
+
+/** A main checkout with a bare remote, a data folder, the fake vitest on PATH, tests.json and the wrappers committed. */
+function project(tests: Record<string, string>, quick: string[]) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-quick-fail-'));
+  temporary.push(root);
+  const bare = path.join(root, 'remote.git');
+  const dir = path.join(root, 'work');
+  const data = path.join(root, 'data');
+  const marks = path.join(root, 'marks');
+  const bin = path.join(root, 'bin');
+  for (const d of [dir, data, marks, bin]) fs.mkdirSync(d);
+  const fake = path.join(bin, 'fake-vitest.js');
+  fs.writeFileSync(fake, FAKE_VITEST);
+  fs.writeFileSync(path.join(bin, 'vitest.cmd'), `@"${process.execPath}" "${fake}" %*\r\n`);
+  fs.writeFileSync(path.join(bin, 'vitest'), `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`);
+  fs.chmodSync(path.join(bin, 'vitest'), 0o755);
+  const g = (args: string[]) => execFileSync('git', ['-C', dir, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  copyRepoWithOrigin(dir, bare, {
+    branch: 'main',
+    files: {
+      'README.md': 'start\n',
+      'tests.json': JSON.stringify(tests),
+      'fail.js': "console.log('lint red'); process.exit(1);\n",
+      'wrap.mjs': wrapper(fake),
+      'noisy.js': NOISY,
+    },
+    message: 'start',
+  });
+  fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [], projects: { app: { title: 'App', prefixes: ['A'] } } }));
+  const configFile = path.join(root, 'queue.config.json');
+  fs.writeFileSync(
+    configFile,
+    JSON.stringify({ baseBranch: 'main', remote: 'origin', branchPrefix: 'queue/', gates: { quick, full: ['vitest run'] } }),
+  );
+  // Outside the data folder: the gate drops a variable that points into the evidence store's folder (lib/gateEnv.js).
+  const runsLog = path.join(root, 'runs', 'test-runs.jsonl');
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    QUEUE_ROOT: dir,
+    QUEUE_FOLDER: data,
+    QUEUE_CONFIG: configFile,
+    QUEUE_GIT: dir,
+    QUEUE_TIME_LOG: path.join(data, 'times.jsonl'),
+    QUEUE_GATE_QUEUE: 'off',
+    MARK_DIR: marks,
+    RAVENSEAT_TEST_RUNS_LOG: runsLog,
+  };
+  delete env.QUEUE_GATE_QUEUE_DIR;
+  delete env.QUEUE_SCRATCHPAD;
+  delete env.QUEUE_SESSION;
+  delete env.RAVENSEAT_TEST_RUNS;
+  delete env.RAVENSEAT_GATE_ROW_OUT;
+  const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+  env[pathKey] = `${bin}${path.delimiter}${env[pathKey] ?? ''}`;
+  const gatesRun = () => {
+    const r = spawnSync(process.execPath, [path.join(ORCH, 'gates.mjs'), '--quick'], { encoding: 'utf8', env, cwd: dir });
+    return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+  };
+  const calls = () => {
+    const f = path.join(marks, 'calls.txt');
+    return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean) : [];
+  };
+  const evidence = () => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(data, 'gate-evidence.json'), 'utf8')).entries as Record<string, unknown>[];
+    } catch {
+      return [];
+    }
+  };
+  const runRows = () =>
+    fs.existsSync(runsLog) ? fs.readFileSync(runsLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : [];
+  return { gatesRun, calls, evidence, runRows };
+}
+
+/** The RED result line of a command in a run's output. */
+const redLine = (out: string, command: string) => out.split(/\r?\n/).find((l) => l.startsWith(command) && / RED \d+ s/.test(l)) ?? '';
+
+describe('a red --quick gate names its failing test files (gates.mjs --quick)', () => {
+  it('a plain vitest gate: both files on the result line and the summary, only they rerun, no failing_files in the evidence', () => {
+    const p = project({ [A]: 'red', [B]: 'red', [C]: 'green' }, ['vitest run']);
+    const r = p.gatesRun();
+    expect(r.code).toBe(1);
+    expect(redLine(r.out, 'vitest run')).toContain(`failing test files: ${A}, ${B}`);
+    // Load review 10.12: the red files only, never the whole quick command again.
+    expect(p.calls()).toEqual(['run', `run ${A} ${B}`]);
+    expect(r.out).toContain(`Red test files (2): ${A}, ${B}. Run only them: vitest run ${A} ${B}`);
+    const entry = p.evidence().at(-1);
+    expect(entry).toMatchObject({ kind: 'quick', ok: false });
+    expect(entry).not.toHaveProperty('failing_files');
+  }, 120_000);
+
+  it('a flaky file is green on the file rerun of a quick run', () => {
+    const p = project({ [A]: 'flaky', [B]: 'green' }, ['vitest run']);
+    const r = p.gatesRun();
+    expect(r.code).toBe(0);
+    expect(p.calls()).toEqual(['run', `run ${A}`]);
+    expect(r.out).toContain(`FLAKY: ${A} was red, then green on a rerun of only the red files`);
+    expect(r.out).toContain('ALL GREEN');
+    expect(r.out).not.toContain('Red test files');
+  }, 120_000);
+
+  it('a wrapper around one vitest run: named from its output, no file rerun, and its test run log row gets the files', () => {
+    const p = project({ [A]: 'red', [B]: 'red', [C]: 'green' }, ['node wrap.mjs']);
+    const r = p.gatesRun();
+    expect(r.code).toBe(1);
+    expect(redLine(r.out, 'node wrap.mjs')).toContain(`failing test files: ${A}, ${B}`);
+    expect(r.out).toContain(`Red test files (2): ${A}, ${B}.`);
+    expect(r.out).not.toContain('Run only them');
+    expect(r.out).toContain('No file rerun: the failing test files of `node wrap.mjs` are not known');
+    // The main checkout: no command rerun either (the base gate's), so vitest ran once.
+    expect(p.calls()).toEqual(['run']);
+    const rows = p.runRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ via: 'test:changed', gate: true, exit: 1, failed: 2, failed_file_count: 2, failed_files: [A, B] });
+  }, 120_000);
+
+  it('an output that does not account for its failures: "not known", never the passing line', () => {
+    const p = project({ [C]: 'green' }, ['node noisy.js']);
+    const r = p.gatesRun();
+    expect(r.code).toBe(1);
+    const line = redLine(r.out, 'node noisy.js');
+    expect(line).toContain('failing test files not known');
+    expect(line).not.toContain('passing-last');
+    expect(r.out).toContain('Red test files of `node noisy.js`: not known (its output does not account for every failure)');
+    expect(r.out).not.toMatch(/Red test files \(\d+\)/);
+  }, 120_000);
+
+  it('a red linter beside green tests: no Red test files line', () => {
+    const p = project({ [C]: 'green' }, ['node fail.js', 'vitest run']);
+    const r = p.gatesRun();
+    expect(r.code).toBe(1);
+    expect(redLine(r.out, 'node fail.js')).toContain('lint red');
+    expect(r.out).not.toContain('Red test files');
+  }, 120_000);
+});
+
+describe('the quick failing-file helpers (lib/deltaClass.js)', () => {
+  const RED = [` ❯ ${A} (1 test | 1 failed) 3ms`, ` FAIL  ${A} > it works`, '', ' Test Files  1 failed (1)', '      Tests  1 failed (1)'].join('\n');
+
+  it('vitestOutput: a vitest summary, FAIL or failing file line is a test run; a linter is not', () => {
+    expect(DC.vitestOutput(RED)).toBe(true);
+    expect(DC.vitestOutput(` FAIL  ${A} > x`)).toBe(true);
+    expect(DC.vitestOutput('src/x.js\n  1:1  error  no-undef\n\n✖ 1 problem')).toBe(false);
+    // A test's console block is not the reporter's.
+    expect(DC.vitestOutput('stdout | lib/a.test.ts > x\nTest Files  printed by a test\n')).toBe(false);
+  });
+
+  it('quickFilesLines: every file once, ten then +N more with the log; unknown says not known; nothing for none', () => {
+    expect(DC.quickFilesLines([['vitest run', [A, B]], ['other', [B, C]]], 'C:/s/gates.log')).toEqual([`Red test files (3): ${A}, ${B}, ${C}.`]);
+    const many = Array.from({ length: 12 }, (_, i) => `t/f${i}.test.ts`);
+    expect(DC.quickFilesLines([['vitest run', many]], 'C:/s/gates.log')).toEqual([
+      `Red test files (12): ${many.slice(0, 10).join(', ')} (+2 more); all of them in C:/s/gates.log.`,
+    ]);
+    expect(DC.quickFilesLines([['node w.mjs', null]], null)).toEqual([
+      'Red test files of `node w.mjs`: not known (its output does not account for every failure), see the output above.',
+    ]);
+    expect(DC.quickFilesLines([], 'x')).toEqual([]);
+  });
+
+  it('quickFirstText: the files, three then +N more, or not known', () => {
+    expect(DC.quickFirstText([A, B, C, 'd.test.ts'])).toBe(`failing test files: ${A}, ${B}, ${C} (+1 more)`);
+    expect(DC.quickFirstText(null)).toBe('failing test files not known (see the Red test files line)');
+    expect(DC.quickFirstText([])).toBe('failing test files not known (see the Red test files line)');
+  });
+
+  it('addRunRowFields: adds to the newest exact line only, never overwrites, and respects since', () => {
+    const row = JSON.stringify({ time: '2026-12-10T10:00:00.000Z', via: 'test:changed', exit: 1 });
+    const other = JSON.stringify({ time: '2026-12-10T09:00:00.000Z', via: 'vitest' });
+    const text = `${other}\n${row}\n${row}\n`;
+    const out = DC.addRunRowFields(text, row, { failed_files: [A], failed_file_count: 1, exit: 0, gone: null });
+    const lines = out.split('\n');
+    expect(lines[0]).toBe(other);
+    expect(lines[1]).toBe(row);
+    expect(JSON.parse(lines[2])).toEqual({ time: '2026-12-10T10:00:00.000Z', via: 'test:changed', exit: 1, failed_files: [A], failed_file_count: 1 });
+    expect(lines[3]).toBe('');
+    expect(DC.addRunRowFields(text, '{"missing":1}', { a: 1 })).toBeNull();
+    expect(DC.addRunRowFields(text, row, { a: 1 }, { since: Date.parse('2026-12-10T11:00:00.000Z') })).toBeNull();
+    expect(DC.addRunRowFields('[1]\n', '[1]', { a: 1 })).toBeNull();
+    expect(DC.addRunRowFields(text, row, { exit: 0 })).toBeNull();
+  });
+});

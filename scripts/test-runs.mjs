@@ -11,7 +11,10 @@
 //
 // A row (fields left out when not known):
 //   { time (UTC ISO), via ('test:changed' | 'vitest'), ref, mode ('full' | 'some' | 'none'), reason, picked, total,
-//     changed, pick_s, run_s, exit, tests, failed }
+//     changed, pick_s, run_s, exit, tests, failed, failed_files, failed_file_count }
+//   failed_files (the first 50) and failed_file_count: the failing test files of a red quick gate run, added to the row by
+//   gates.mjs once it has read them from the output (QUICK-FAIL, FR-26): for a gate command gates.mjs names a file in
+//   RAVENSEAT_GATE_ROW_OUT, and appendRun writes the log's path and the exact line to it (gateRowNote).
 //   via test:changed: one row per run, --list included (no run_s and no exit then, list: true). via vitest: a plain
 //   `npm test` / `vitest run` (the reporter scripts/test-run-reporter.mjs); mode full without file filters, some with.
 //
@@ -63,6 +66,7 @@ export function appendRun(row, { root, env = process.env, file = null, maxBytes 
     const clean = Object.fromEntries(Object.entries(row).filter(([, v]) => v !== undefined && v !== null));
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.appendFileSync(target, JSON.stringify(clean) + '\n');
+    gateRowNote(target, clean, env);
     if (fs.statSync(target).size > maxBytes) {
       const lines = fs.readFileSync(target, 'utf8').split('\n').filter(Boolean);
       fs.writeFileSync(target, lines.slice(-keepLines).join('\n') + '\n');
@@ -70,6 +74,23 @@ export function appendRun(row, { root, env = process.env, file = null, maxBytes 
     return true;
   } catch {
     // error-ignored: the log is a convenience; a run must never fail because of it
+    return false;
+  }
+}
+
+/**
+ * QUICK-FAIL (FR-26): under a gate command (RAVENSEAT_GATE_ROW_OUT, set by gates.mjs), the log's path and the row's exact
+ * line, one JSON line in that file, so gates.mjs can add the run's failing test files to this row once it knows them
+ * (lib/deltaClass.js addRunRowFields). Never throws: a gate that gets no note only leaves the row without them.
+ */
+export function gateRowNote(target, row, env = process.env) {
+  const out = env.RAVENSEAT_GATE_ROW_OUT;
+  if (!out) return false;
+  try {
+    fs.appendFileSync(out, JSON.stringify({ file: path.resolve(target), line: JSON.stringify(row) }) + '\n');
+    return true;
+  } catch {
+    // error-ignored: the note is a convenience, like the log
     return false;
   }
 }
