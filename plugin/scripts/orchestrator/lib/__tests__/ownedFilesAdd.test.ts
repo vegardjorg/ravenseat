@@ -158,6 +158,149 @@ describe('the rules (pure)', () => {
       ['A-1'],
     ])
       expect(OFA.trackAddFilesArgs(args), args.join(' ')).toBe(false);
+    // RV-OF1: a list that is empty once canonical (only ./ and //) is no add either.
+    expect(OFA.trackAddFilesArgs(['A-1', '--add-files', './'])).toBe(false);
+    expect(OFA.trackAddFilesArgs(['A-1', '--add-files', 'src/a/.'])).toBe(false);
+  });
+});
+
+describe('RV-OF1: protected names and canonical paths', () => {
+  const STANDARD: string[] = require('../queueConfig.js').STANDARD.protectedPaths;
+  const nothingAtBase = () => false;
+
+  it('B1: a NEW file in the code folder that a protected name, glob or migration rule matches is the owner\'s', () => {
+    const o = task('A-1', 'running');
+    const names = [
+      'plugin/scripts/orchestrator/lib/CLAUDE.md',
+      'plugin/scripts/orchestrator/queue.config.json',
+      'plugin/scripts/orchestrator/cli/lefthook.yml',
+      'plugin/scripts/orchestrator/vitest.config.mjs',
+      'plugin/scripts/orchestrator/.npmrc',
+      'plugin/scripts/orchestrator/cli/package.json',
+      'plugin/scripts/orchestrator/lib/settings.queue.json',
+      'plugin/scripts/orchestrator/lib/migrations/001_x.sql',
+    ];
+    // PROT replaces the defaults and has no .npmrc: there the floor (CLAUDE.md, lefthook.yml, queue.config.json ...), its
+    // own names and the migration rule still hold.
+    for (const [list, files] of [
+      [STANDARD, names],
+      [PROT, names.filter((f) => !f.endsWith('.npmrc'))],
+    ] as [string[], string[]][]) {
+      const plan = OFA.addFilesPlan(o, files, { protectedPaths: list, existsAtBase: nothingAtBase });
+      expect(plan.add, JSON.stringify(plan.refused)).toEqual([]);
+      expect(plan.refused.map((r: { path: string; owner: boolean }) => [r.path, r.owner])).toEqual(files.map((f) => [f, true]));
+      for (const f of files) expect(OFA.mustConfirm(f, list, { existsAtBase: nothingAtBase }), f).toBe(true);
+    }
+    // The owner still adds them.
+    expect(OFA.addFilesPlan(o, names, { protectedPaths: STANDARD, owner: true }).add).toEqual(names);
+  });
+
+  it('B1: a protected subfolder inside the code folder is the owner\'s; an ordinary new module stays the track\'s', () => {
+    const o = task('A-1', 'running');
+    const list = [...STANDARD, 'plugin/scripts/orchestrator/lib/rules/'];
+    expect(OFA.addFilesPlan(o, ['plugin/scripts/orchestrator/lib/rules/new.js'], { protectedPaths: list, existsAtBase: nothingAtBase }).add).toEqual([]);
+    const fresh = ['plugin/scripts/orchestrator/lib/newThing.js', 'plugin/scripts/orchestrator/lib/__tests__/newThing.test.ts', 'plugin/scripts/orchestrator/cli/newCmd.mjs'];
+    expect(OFA.addFilesPlan(o, fresh, { protectedPaths: list, existsAtBase: nothingAtBase }).add).toEqual(fresh);
+    // A folder above the code folder ("plugin/") protects it as a whole, the same as the code folder entry.
+    expect(OFA.addFilesPlan(o, fresh, { protectedPaths: ['plugin/'], existsAtBase: nothingAtBase }).add).toEqual(fresh);
+  });
+
+  it('canonical paths: ./ and // segments are folded before every check, and the canonical form is stored', () => {
+    expect(OFA.splitFiles('src//a.js,./src/./b.js,src/c/.,.//x.js,/abs.js,src\\\\d.js')).toEqual(['src/a.js', 'src/b.js', 'src/c/', 'x.js', '/abs.js', 'src/d.js']);
+    expect(OFA.pathError(OFA.splitFiles('//server/x.js')[0])).toMatch(/absolute/);
+    const atBase = OFA.baseLookup('plugin/scripts/orchestrator/lib/queueConfig.js\n');
+    const o = task('A-1', 'running', { owned_files: ['src/a.js'] });
+    const tasks = [o, task('B-1', 'running', { owned_files: ['src/b/'] })];
+    const plan = OFA.addFilesPlan(
+      o,
+      OFA.splitFiles('plugin//scripts/orchestrator/lib/./queueConfig.js,src/./a.js,src//b/x.js,src//routes.js,plugin/scripts/orchestrator//lib/CLAUDE.md,src/./new.js,plugin/scripts/orchestrator/./x/'),
+      { tasks, protectedPaths: STANDARD, existsAtBase: atBase, isHotspot: (p: string) => p === 'src/routes.js' },
+    );
+    expect(plan.add).toEqual(['src/new.js']);
+    expect(plan.already).toEqual(['src/a.js']);
+    const why = Object.fromEntries(plan.refused.map((r: { path: string; reason: string }) => [r.path, r.reason]));
+    expect(why['plugin/scripts/orchestrator/lib/queueConfig.js']).toMatch(/existing file/);
+    expect(why['plugin/scripts/orchestrator/lib/CLAUDE.md']).toMatch(/guard or config/);
+    expect(why['src/b/x.js']).toMatch(/B-1/);
+    expect(why['src/routes.js']).toMatch(/hotspot/);
+    expect(why['plugin/scripts/orchestrator/x/']).toMatch(/folder/);
+    // Another task's entry in a non-canonical form still overlaps.
+    const odd = [o, task('C-1', 'running', { owned_files: ['./lib//c.js'] })];
+    expect(OFA.addFilesPlan(o, ['lib/c.js'], { tasks: odd }).refused[0].reason).toMatch(/C-1/);
+  });
+});
+
+describe('RV-OF1: the push guard reads a track\'s own task ids', () => {
+  const PG = require('../pushGuard.js');
+  const ctx = (branch: string | null, extra: Record<string, unknown> = {}) => ({
+    branch,
+    baseBranch: 'main',
+    branchPrefix: 'queue/',
+    agentType: 'track',
+    guardedTypes: new Set(),
+    migrations: {},
+    deployCommands: [],
+    ...extra,
+  });
+
+  it('the id of its own branch passes, as before', () => {
+    expect(PG.assess('ravenseat edit A-1 --add-files src/a.js', ctx('queue/A-1', { trackTaskIds: () => [] }))).toBe(null);
+  });
+
+  it('a track on a shared branch adds to every task on that branch; another task is refused with its own ids named', () => {
+    const c = ctx('queue/batch-0912f', { trackTaskIds: () => ['OF-1', 'OF-2'] });
+    expect(PG.assess('ravenseat edit OF-2 --add-files src/a.js,lib/b.js', c)).toBe(null);
+    expect(PG.assess('ravenseat edit OF-1 --add-files src/a.js', c)).toBe(null);
+    const other = PG.assess('ravenseat edit B-1 --add-files src/a.js', c);
+    expect(other?.decision).toBe('deny');
+    expect(other?.reason).toMatch(/B-1 is not this track's task/);
+    expect(other?.reason).toContain('batch-0912f, OF-1, OF-2');
+  });
+
+  it('a broken task list never widens: only the branch id counts', () => {
+    const c = ctx('queue/A-1', {
+      trackTaskIds: () => {
+        throw new Error('broken');
+      },
+    });
+    expect(PG.assess('ravenseat edit A-1 --add-files src/a.js', c)).toBe(null);
+    expect(PG.assess('ravenseat edit B-1 --add-files src/a.js', c)?.decision).toBe('deny');
+  });
+
+  it('a clear refusal line for the wrong form and for a call outside a track branch', () => {
+    const folder = PG.assess('ravenseat edit A-1 --add-files src/', ctx('queue/A-1', { trackTaskIds: () => [] }));
+    expect(folder?.decision).toBe('deny');
+    expect(folder?.reason).toMatch(/edit <your id> --add-files a,b/);
+    expect(folder?.reason).toMatch(/no folder/);
+    const byOwner = PG.assess('ravenseat edit A-1 --add-files src/a.js --by owner', ctx('queue/A-1'));
+    expect(byOwner?.decision).toBe('deny');
+    const onMain = PG.assess('ravenseat edit A-1 --add-files src/a.js', ctx('main', { trackTaskIds: () => ['A-1'] }));
+    expect(onMain?.decision).toBe('deny');
+    expect(onMain?.reason).toMatch(/own track worktree/);
+    const noBranch = PG.assess('ravenseat edit A-1 --add-files src/a.js', ctx(null));
+    expect(noBranch?.decision).toBe('deny');
+  });
+
+  it('taskIdsOnBranch reads the queue file: the tasks whose branch is this one; a missing or broken file gives none', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rv-of1-'));
+    try {
+      const file = path.join(dir, 'queue.json');
+      const tasks = [
+        task('OF-1', 'running', { branch: 'queue/batch-0912f' }),
+        task('OF-2', 'review', { branch: 'queue/batch-0912f' }),
+        task('OF-3', 'running', { branch: 'queue/OF-3' }),
+        task('OF-4', 'cancelled', { branch: 'queue/batch-0912f' }),
+      ];
+      fs.writeFileSync(file, JSON.stringify({ tasks }));
+      expect(PG.taskIdsOnBranch('queue/batch-0912f', { file })).toEqual(['OF-1', 'OF-2']);
+      expect(PG.taskIdsOnBranch('queue/none', { file })).toEqual([]);
+      expect(PG.taskIdsOnBranch(null, { file })).toEqual([]);
+      fs.writeFileSync(file, '{ not json');
+      expect(PG.taskIdsOnBranch('queue/batch-0912f', { file })).toEqual([]);
+      expect(PG.taskIdsOnBranch('queue/batch-0912f', { file: path.join(dir, 'missing.json') })).toEqual([]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

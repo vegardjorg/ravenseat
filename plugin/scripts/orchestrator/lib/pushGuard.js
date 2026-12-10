@@ -920,6 +920,72 @@ function agentAddReason(call, { branch, branchPrefix, moved }) {
   return null;
 }
 
+/**
+ * The task ids on a track branch, read from the queue file (RV-OF1): the tasks whose `branch` field is this branch and
+ * that are not done or cancelled. `file` default: queue.json in the data folder (lib/queueConfig.js dataFolder). A
+ * missing or broken file, or no branch, gives none (the branch name's own id still counts in trackAddFilesReason).
+ * @param {string|null|undefined} branch
+ * @param {{ file?: string }} [o]
+ * @returns {string[]}
+ */
+function taskIdsOnBranch(branch, { file } = {}) {
+  if (!branch) return [];
+  try {
+    const f = file ?? path.join(require('./queueConfig.js').dataFolder(), 'queue.json');
+    const tasks = JSON.parse(fs.readFileSync(f, 'utf8'))?.tasks;
+    if (!Array.isArray(tasks)) return [];
+    return tasks
+      .filter((t) => t && typeof t.id === 'string' && t.branch === branch && !['done', 'cancelled'].includes(t.status))
+      .map((t) => t.id);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The deny reason for a queue agent's `ravenseat edit … --add-files …`, or null (allowed). Allowed only in the track
+ * form (lib/ownedFilesAdd.js trackAddFilesArgs: `edit <id> --add-files a,b`, plain files, no folder, no --by), from a
+ * track branch with no cd or QUEUE_ variable in the line (agentAddReason), and for one of the track's own task ids
+ * (lib/ownedFilesAdd.js ownTaskIds): the id in the branch name, or a task whose `branch` is this branch (RV-OF1: a batch
+ * or adopted branch carries several tasks). where.trackTaskIds: () => string[] (the hook's queue read; default
+ * taskIdsOnBranch). A failed read never widens: only the branch name's id counts. Each refusal says what to do.
+ */
+function trackAddFilesReason(call, where = {}) {
+  const OFA = require('./ownedFilesAdd.js');
+  const cli = NAMES.CLI_NAME;
+  const form = `${cli} edit <your id> --add-files a,b`;
+  if (!OFA.trackAddFilesArgs(call.args))
+    return (
+      `\`${cli} edit ${call.args.join(' ')}\`: a track adds files only in the form \`${form}\`: the id first, then one comma ` +
+      'list of repo-relative files with plain characters (no space, no folder, no glob, no .., no --by or other flag). ' +
+      'A folder, a guard or config file or a file of another task is the owner\'s: ask with ravenseat question.'
+    );
+  if (agentAddReason(call, where))
+    return (
+      `\`${cli} edit ${call.args[0]} --add-files\` runs only from your own track worktree (a ${where.branchPrefix ?? 'queue/'}<id> branch), ` +
+      'on its own, with no cd or QUEUE_ variable in the same command. Elsewhere put the files in your report.'
+    );
+  // The branch name's own id needs no queue read.
+  if (OFA.ownTaskIds(where.branch, [], where.branchPrefix).includes(call.args[0])) return null;
+  let fromQueue = [];
+  try {
+    const got = typeof where.trackTaskIds === 'function' ? where.trackTaskIds() : taskIdsOnBranch(where.branch);
+    fromQueue = Array.isArray(got) ? got.filter((x) => typeof x === 'string') : [];
+  } catch {
+    fromQueue = [];
+  }
+  const own = OFA.ownTaskIds(
+    where.branch,
+    fromQueue.map((id) => ({ id, branch: where.branch })),
+    where.branchPrefix,
+  );
+  if (own.includes(call.args[0])) return null;
+  return (
+    `\`${cli} edit ${call.args[0]} --add-files\`: ${call.args[0]} is not this track's task (branch ${where.branch}; its tasks: ` +
+    `${own.join(', ') || 'none'}). A track adds files only to its own task; put what ${call.args[0]} needs in your report.`
+  );
+}
+
 /** The queue commands that write queue.config.json: denied to an agent even with agentGuard.queueRules off. */
 const CONFIG_WRITERS = Object.freeze(['settings', 'share', 'private', 'checks', 'cloud', 'kickstart', 'doctor']);
 
@@ -963,13 +1029,7 @@ function agentQueueReason(call, where = {}) {
       : null;
   if (name === 'add') return agentAddReason(call, where);
   // OF-1: a track adds free files to its own task, only as `edit <own id> --add-files <files>` (no --by, no folder).
-  if (
-    name === 'edit' &&
-    require('./ownedFilesAdd.js').trackAddFilesArgs(call.args) &&
-    !agentAddReason(call, where) &&
-    call.args[0] === where.branch.slice(where.branchPrefix.length)
-  )
-    return null;
+  if (name === 'edit' && call.args.some((x) => x === '--add-files' || x.startsWith('--add-files='))) return trackAddFilesReason(call, where);
   const rule = Object.hasOwn(AGENT_QUEUE_COMMANDS, name) ? AGENT_QUEUE_COMMANDS[name] : false;
   if (rule === true) return null;
   if (typeof rule === 'function') {
@@ -1338,6 +1398,9 @@ const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(
  *                                  program, with no push word left, is denied for a queue agent ('agents', the
  *                                  default) and also asked in the main session ('all'),
  *   branchPrefix?: string          config().branchPrefix: a queue agent's `ravenseat add` must run on such a branch,
+ *   trackTaskIds?: () => string[]  RV-OF1: the ids of the tasks whose `branch` is this branch, for a track's
+ *                                  `edit <id> --add-files` (trackAddFilesReason); default taskIdsOnBranch (queue.json),
+ *                                  read only for such a call whose id is not the branch name's,
  *   mainSession?: boolean          the call came from the main session (no agent_id); default: no agentType,
  *   tool?: string                  the hook's tool_name (Bash, PowerShell, Monitor); 'PowerShell' reads expression
  *                                  statements as PowerShell does, for the main session only (pg2 R2),
@@ -1573,7 +1636,7 @@ function assess(command, context = {}) {
 
     if (guarded) {
       const call = SC.queueCall(t, i0);
-      const reason = call ? agentQueueReason(call, { branch: context.branch, branchPrefix: context.branchPrefix, moved, relaxed: !agentRules }) : null;
+      const reason = call ? agentQueueReason(call, { branch: context.branch, branchPrefix: context.branchPrefix, trackTaskIds: context.trackTaskIds, moved, relaxed: !agentRules }) : null;
       if (['cd', 'pushd', 'popd', 'chdir', 'set-location', 'push-location', 'pop-location', 'sl'].includes(String(SC.commandWord(t[i0])).toLowerCase())) moved = true;
       if (reason) findings.push({ decision: 'deny', rule: 'queue-command', reason });
       const migration = agentRules ? migrationMatch(t, migrations) : null;
@@ -1903,6 +1966,7 @@ module.exports = {
   pushVerdictReason,
   AGENT_PUSH_REASON,
   AGENT_QUEUE_COMMANDS,
+  taskIdsOnBranch,
   readEnvironment,
   isCommand,
   isTrackAgent,
