@@ -102,9 +102,16 @@ function setPath(o, segs, value) {
 
 // ---- Values: now, default, as text ---------------------------------------------------------------
 
-/** The limit's default (the registry's `limits.<name>`): DEFAULT_LIMITS, the project's load limit, or the built-in one. */
-function limitStandard(name, config) {
+/**
+ * The limit's default (the registry's `limits.<name>`): DEFAULT_LIMITS, the project's load limit, or the built-in one.
+ * maxReview (JAM-3b) defaults to the queue's maxConcurrent (maxReviewFor), so `queue` is read for it when given.
+ */
+function limitStandard(name, config, queue) {
   if (Object.hasOwn(L.DEFAULT_LIMITS, name)) return L.DEFAULT_LIMITS[name];
+  if (name === 'maxReview') {
+    const own = isObject(queue?.limits) && Object.hasOwn(queue.limits, 'maxConcurrent') ? queue.limits.maxConcurrent : undefined;
+    return own ?? L.DEFAULT_LIMITS.maxConcurrent;
+  }
   if (name === 'minFreeMemoryPct') return config?.loadGuard?.minFreeMemoryPct ?? null;
   // The config's line, or the built-in default (lib/loadSlots.js), never QUEUE_LOAD_ADAPTIVE (env left out).
   if (name === 'allSlotsFreeMemoryPct') return require('./loadSlots.js').settingsFrom(config?.loadGuard ?? {}, {}).allSlotsFreeMemoryPct;
@@ -116,9 +123,9 @@ function limitStandard(name, config) {
 }
 
 /** The default of a row for the mode (defaultByMode first, then STANDARD or the queue.json default). */
-function standardOf(row, { config, mode = 'full' } = {}) {
+function standardOf(row, { config, mode = 'full', queue } = {}) {
   if (row.defaultByMode && Object.hasOwn(row.defaultByMode, mode)) return row.defaultByMode[mode];
-  if (row.key.startsWith('limits.')) return limitStandard(row.key.slice('limits.'.length), config);
+  if (row.key.startsWith('limits.')) return limitStandard(row.key.slice('limits.'.length), config, queue);
   if (row.key === 'guidance') return 'guided';
   if (row.key === 'checksPanel.mode') return true;
   if (row.key === 'checksPanel.marker') return true;
@@ -133,7 +140,7 @@ function valueOf(row, { config, queue }) {
   if (row.key.startsWith('limits.')) {
     const name = row.key.slice('limits.'.length);
     const own = isObject(q.limits) && Object.hasOwn(q.limits, name) ? q.limits[name] : undefined;
-    return own === undefined ? limitStandard(name, config) : own;
+    return own === undefined ? limitStandard(name, config, q) : own;
   }
   if (row.key === 'guidance') return GU.modeOf(q);
   if (row.key === 'checksPanel.mode') return GU.checksPanelOn(q);
@@ -349,7 +356,7 @@ function settingsView({ config, queue = {}, migrations = true, rows = R.SETTINGS
   const all = (rows ?? R.SETTINGS).filter((r) => r && (migrations || r.key !== 'limits.maxDb'));
   const view = (r) => {
     const value = valueOf(r, { config, queue });
-    const standard = standardOf(r, { config, mode });
+    const standard = standardOf(r, { config, mode, queue });
     const fullOnly = !r.modes.includes('lite');
     const options = optionsOf(r);
     return {

@@ -214,6 +214,10 @@ const ROWS = Object.freeze([
   row('limits.maxDb', 'limits', 'integer', 'Tracks with migrations',
     'Tracks with migrations at once, the load on the database. Only shown with migrations.folder set.',
     { ...QUEUE, advise: adviseMaxDb }),
+  // JAM-3b: the review WIP limit (JAM-3, maxReviewFor). Not set: the queue's maxConcurrent; "off": no limit.
+  row('limits.maxReview', 'limits', 'integer', 'Review column (WIP limit)',
+    'At most this many tracks in review or delivered at once; when it is full, only fix and unblock tasks start. ' +
+    'Default: the concurrent tracks. "off" = no limit.', QUEUE),
   row('usageLimit.pause', 'limits', 'onoff', 'Pause at the usage limit',
     'At the subscription\'s usage limit, no new tracks or fix rounds start until the reset time.', {
       weakens: offWeakens,

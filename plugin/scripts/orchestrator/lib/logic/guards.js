@@ -497,7 +497,7 @@ const LIMIT_NAME = [
  * minutes before a track marked running with no agent is NO AGENT (startedWithoutAgent); default 15, 0 = off. spinMin:
  * the minutes without real work before a busy track is SPINNING (lib/trackSpin.js); default 15, 0 = off.
  */
-const LIMIT_EXTRA = ['parallelThreshold', 'minFreeMemoryPct', 'allSlotsFreeMemoryPct', 'silentMin', 'noAgentMin', 'spinMin'];
+const LIMIT_EXTRA = ['parallelThreshold', 'minFreeMemoryPct', 'allSlotsFreeMemoryPct', 'silentMin', 'noAgentMin', 'spinMin', 'maxReview'];
 
 /** The review WIP limit's name (JAM-3, `ravenseat limit maxReview <n>`); parsed by parseLimit, read by maxReviewFor. */
 const LIMIT_REVIEW = 'maxReview';
@@ -519,7 +519,7 @@ function limitText(name, v) {
  */
 function parseLimit(name, raw, current) {
   // The review WIP limit (JAM-3): an integer ≥ 0, or "off" (stored as null: no limit). Not set: maxConcurrent
-  // (maxReviewFor). Kept out of LIMIT_EXTRA until the settings registry has its row (a follow-up task).
+  // (maxReviewFor). In LIMIT_EXTRA since its settings row limits.maxReview (JAM-3b).
   if (name === LIMIT_REVIEW) {
     const s = String(raw ?? '').trim();
     if (['off', 'none', 'null'].includes(s.toLowerCase())) return { val: null };
@@ -527,7 +527,7 @@ function parseLimit(name, raw, current) {
     return { val: Number(s) };
   }
   if (!LIMIT_NAME.includes(name) && !LIMIT_EXTRA.includes(name))
-    return { error: `unknown limit ${name} (${[...LIMIT_NAME, ...LIMIT_EXTRA, LIMIT_REVIEW].join(', ')})` };
+    return { error: `unknown limit ${name} (${[...LIMIT_NAME, ...LIMIT_EXTRA].join(', ')})` };
   // Interpreted in queueDiagnose (loaded here, not at the top, because queueDiagnose itself uses this file).
   if (name === 'parallelThreshold') return require('../queueDiagnose.js').parseThreshold(raw);
   const s = String(raw ?? '').trim();
