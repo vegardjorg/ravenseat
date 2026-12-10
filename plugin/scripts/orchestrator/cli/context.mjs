@@ -202,7 +202,6 @@ export function startCheckLines(o, { skip = [] } = {}) {
   const m = o?.mission == null ? { text: '' } : readMission(o);
   const roots = [...new Set([ROOT, MAIN_TREE, GIT_ROOT])];
   const exists = (p) => roots.some((r) => fs.existsSync(path.resolve(r, p)));
-  const ignored = (p) => roots.some((r) => { try { execFileSync('git', ['check-ignore', '-q', '--', p], { cwd: r, stdio: 'ignore' }); return true; } catch { return false; } });
   // FB-1 #76: the task's own mission file is never a path it should own, also when its text names itself (a source
   // line): skipped as the field says it and relative to each root. Friction: none, it only drops a WARNING.
   const own = [];
@@ -213,7 +212,7 @@ export function startCheckLines(o, { skip = [] } = {}) {
   }
   return SC.warningLines(
     { ...o, mission: m.text ?? '' },
-    { config: CONFIG, exists, ignored, skip: [...skip, ...own], ravenseat: CLI, lite: LM.isLite(CONFIG) },
+    { config: CONFIG, exists, skip: [...skip, ...own], ravenseat: CLI, lite: LM.isLite(CONFIG) },
   );
 }
 /** The `mission` field for a new mission file: relative to the main tree (<dataFolder>/mission/<id>.md), otherwise absolute. */
