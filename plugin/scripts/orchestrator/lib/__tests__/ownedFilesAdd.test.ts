@@ -290,6 +290,9 @@ describe('RV-OF1: the push guard reads a track\'s own task ids', () => {
         task('OF-2', 'review', { branch: 'queue/batch-0912f' }),
         task('OF-3', 'running', { branch: 'queue/OF-3' }),
         task('OF-4', 'cancelled', { branch: 'queue/batch-0912f' }),
+        // Review M1: a proposal or waiting task can carry a branch field its author set; only started tasks count.
+        task('OF-5', 'proposed', { branch: 'queue/batch-0912f' }),
+        task('OF-6', 'waiting', { branch: 'queue/batch-0912f' }),
       ];
       fs.writeFileSync(file, JSON.stringify({ tasks }));
       expect(PG.taskIdsOnBranch('queue/batch-0912f', { file })).toEqual(['OF-1', 'OF-2']);

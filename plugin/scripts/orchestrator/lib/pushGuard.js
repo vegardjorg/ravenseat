@@ -922,7 +922,7 @@ function agentAddReason(call, { branch, branchPrefix, moved }) {
 
 /**
  * The task ids on a track branch, read from the queue file (RV-OF1): the tasks whose `branch` field is this branch and
- * that are not done or cancelled. `file` default: queue.json in the data folder (lib/queueConfig.js dataFolder). A
+ * that are started (running or review: a proposal or a waiting task can carry a branch field its author set, review M1). `file` default: queue.json in the data folder (lib/queueConfig.js dataFolder). A
  * missing or broken file, or no branch, gives none (the branch name's own id still counts in trackAddFilesReason).
  * @param {string|null|undefined} branch
  * @param {{ file?: string }} [o]
@@ -935,7 +935,7 @@ function taskIdsOnBranch(branch, { file } = {}) {
     const tasks = JSON.parse(fs.readFileSync(f, 'utf8'))?.tasks;
     if (!Array.isArray(tasks)) return [];
     return tasks
-      .filter((t) => t && typeof t.id === 'string' && t.branch === branch && !['done', 'cancelled'].includes(t.status))
+      .filter((t) => t && typeof t.id === 'string' && t.branch === branch && ['running', 'review'].includes(t.status))
       .map((t) => t.id);
   } catch {
     return [];
