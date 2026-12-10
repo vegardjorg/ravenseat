@@ -36,7 +36,8 @@ Before starting tracks:
 - **Start tracks together.** Staggered starts did not help in practice.
 - **Ownership:** every task in the queue declares the files (`owned_files`) and DB objects (`owner_db`) it owns. `queue.mjs`
   refuses to start two tasks that own the same thing. `ravenseat add` warns about a task with no `owned_files`; after the
-  start a track can only add free files.
+  start a track can only add free files. Do not restate ownership in the mission prose ("Owned files: ..."): `<OWNERSHIP>`
+  comes from the field, and `add` warns or refuses (`planChecks.ownershipProse`) when the two disagree.
 - **Quarantine rule for unknown content:** a task that reads content we did not write ourselves (vendor PDFs, web
   pages, external files, data from outside) splits reading and writing between two agents:
   - The reader has only Read, Grep and Glob and returns a fixed schema (JSON with typed fields, given in the mission),

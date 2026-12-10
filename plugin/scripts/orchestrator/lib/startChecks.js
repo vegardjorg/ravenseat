@@ -199,7 +199,7 @@ const OWNERSHIP_HEADING = /^[ \t]*#{1,6}[ \t]+(?:owned files|ownership|owns)[ \t
  * statement runs to the end of its sentence (sentenceEnd), a heading's section to the next markdown heading.
  */
 function ownershipStatements(text) {
-  const s = String(text ?? '');
+  const s = String(text ?? '').replace(/\r\n/g, '\n');
   const out = [];
   // The heading form.
   const lines = s.split('\n');
@@ -229,7 +229,7 @@ function ownershipStatements(text) {
 
 /** The text without its ownership statements (PS-1 leaves those to PS-5). */
 function withoutOwnershipStatements(text) {
-  const s = String(text ?? '');
+  const s = String(text ?? '').replace(/\r\n/g, '\n');
   let out = '';
   let from = 0;
   for (const o of ownershipStatements(s)) {

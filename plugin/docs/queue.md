@@ -354,16 +354,21 @@ field (and outside a zone) the mission is unchanged.
 ### Checks before a task starts
 
 `add` and again `start` / `fill` print one WARNING line per task when something is cheap to fix now and expensive
-after a track: a repo path the mission names that the task does not own, share or read (at most five named, plus "and
-N more"; only real paths with an extension or in the tree, never links or prose), a K, D or D+ task with no
+after a track: a repo path the mission names that the task does not own, share or read (at most three named, plus "and
+N more"; only real paths with an extension or in the tree, never links or prose; a short path the task owns by suffix,
+such as `lib/x.js` for `plugin/scripts/lib/x.js`, a gitignored path, a "Source" paragraph and an inline "Do NOT touch"
+or "Read also" sentence are left out), the mission's own ownership statement (`Owned files:`, `Owns:` or `Ownership:`,
+as a line or a heading) when it names a path the task's fields do not cover or words that are no path, such as "their
+tests" (`planChecks.ownershipProse`: `"warn"`, or `"refuse"`, where `add` stops with the same line; name the exact
+paths in `owned_files` and keep ownership out of the prose), a K, D or D+ task with no
 `owned_files`, and a D or D+ task without `content_min`. Such a task is stored with `content_min: null`: the estimate
 still counts 30 minutes for planning, and `show`, `info`, `start`, `fill` and the board say "size not set". A task
 whose `content_min` is over `planChecks.maxTaskMin` (180 minutes) gets one line suggesting it be split. A D or D+ task (`planChecks.criteriaClasses`) with no `acceptance` and no
 `done_when` gets one line, unless it says why it has none: `ravenseat add ... --no-criteria-reason "<why>"` or `ravenseat
 edit <id> --no-criteria-reason "<why>"` stores `no_criteria_reason` on the task (`""` removes it). At
 `receive`, an `ownerQuestions=<n>` on the RESULT line that does not match the items under the report's owner question
-heading gives one NOTE. None of these ever stops a task; each has its own `planChecks.*` setting (all on). Lite mode
-skips the two ownership checks and the size limit.
+heading gives one NOTE. None of these ever stops a task, except the ownership statement in `"refuse"` mode at `add`;
+each has its own `planChecks.*` setting (all on). Lite mode skips the three ownership checks and the size limit.
 
 ### Decided for you
 
@@ -1829,6 +1834,7 @@ hidden without a run, so it has no setting ([Reviews you run by hand](#reviews-y
 | `links.doctor` | `true` | `ravenseat doctor` shows one INFO row `links` with counts for open tasks: dead links, anchors without a heading, gitignored sources, private links and tasks that link to a plan or sources but have nothing to read. Only when there is a finding; counts only, never content. It stops nothing, so `false` weakens no guard | Advanced |
 | `planChecks.maxTaskMin` | `180` | A task whose `content_min` is over this many minutes gets one line at add and start suggesting it be split; never a stop, `0` turns it off ([checks before a task starts](#checks-before-a-task-starts)) | Advanced, Full mode only |
 | `planChecks.criteriaClasses` | `["D", "D+"]` | A task of these classes with no `acceptance`, no `done_when` and no `no_criteria_reason` gets one line at add and start; never a stop. Add `"K"` to include it, `[]` turns it off ([checks before a task starts](#checks-before-a-task-starts)) | Advanced |
+| `planChecks.ownershipProse` | `"warn"` | The mission's ownership statement (`Owned files:`, `Owns:`, `Ownership:`, a line or a heading) against `owned_files`, `shared_patch` and `hotspot_patch`: a path it names that the fields do not cover, or words that are no path ("their tests"), give one line at add and start. `"refuse"` stops add with that line (a track's proposal is never stopped), `"off"` turns it off ([checks before a task starts](#checks-before-a-task-starts)) | Advanced, Full mode only |
 
 ### History and storage
 

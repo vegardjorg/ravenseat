@@ -186,6 +186,10 @@ describe('OWN-1 PS-5: the ownership statement against owned_files', () => {
   it('reads a heading section and an inline label, and the line names at most 8 items', () => {
     const heading = task({ mission: '## Ownership\n- lib/a.js\n- the helpers\n\n## Steps\nThen lib/b.js.', owned_files: ['lib/a.js'] });
     expect(SC.ownershipProse(heading)).toEqual({ paths: [], phrases: ['the helpers'] });
+    // A mission file checked out with CRLF reads the same.
+    const crlf = { ...heading, mission: heading.mission.replace(/\n/g, '\r\n') };
+    expect(SC.ownershipProse(crlf)).toEqual({ paths: [], phrases: ['the helpers'] });
+    expect(SC.missionPaths(crlf, { withoutOwnership: true })).toEqual(['lib/b.js']);
     const inline = task({ mission: 'Reuse x. Owns: lib/c.js, their tests. CHANGELOG one line.', owned_files: [] });
     expect(SC.ownershipProse(inline)).toEqual({ paths: ['lib/c.js'], phrases: ['their tests'] });
     const many = task({ mission: `Owned files: ${Array.from({ length: 10 }, (_, i) => `a/${i}.js`).join(', ')}.` });

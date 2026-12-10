@@ -228,6 +228,16 @@ const ROWS = Object.freeze([
     'At add and start, a task of these classes (default D and D+) with no acceptance and no done_when gets one ' +
     'warning, unless it has a reason (add or edit --no-criteria-reason "<why>"). Never a stop. Add K to include it; ' +
     'an empty list: no such line.'),
+  // PS-5 (OWN-1, lib/startChecks.js, placed here for the same cap). Friction: warn is one line at add and start when the
+  // mission's ownership statement names a path or a phrase ("their tests") the fields do not hold, 0 tokens; refuse
+  // costs the author a few seconds to list the paths at add, and saves the owner question a track asks after its start
+  // (both of 06.12's were this gap). warn by default, since a stop at add is the owner's choice. Like the other
+  // planChecks rows no value weakens a guard: the merge guard still stops an unowned change.
+  row('planChecks.ownershipProse', 'plans', 'choice', 'Mission ownership text against the task files',
+    'At add and start, an "Owned files:" (or "Owns:", "Ownership:") statement in the mission that names a path the ' +
+    'task does not own, or words that are no path such as "their tests", gets one warning. Refuse: add stops with the ' +
+    'same line until they agree (a track\'s proposal is never stopped). Off: no such line.',
+    { fullWhy: 'lite has no task ownership', choices: ['warn', 'refuse', 'off'] }),
 
   // ---- 15. History and storage (private and sharing, 9, are in it) ----
   row('stateSnapshots.enabled', 'history', 'onoff', 'Snapshots of the queue',
