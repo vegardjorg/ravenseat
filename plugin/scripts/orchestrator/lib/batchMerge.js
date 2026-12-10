@@ -664,7 +664,8 @@ function readAutoLock(folder, { now = Date.now(), alive = pidAlive } = {}) {
 function moveStaleLock(file, { pid, now, alive }) {
   const aside = `${file}.stale-${pid}-${now}-${Math.random().toString(36).slice(2, 8)}`;
   try {
-    fs.renameSync(file, aside);
+    // Through stateFile.js renameWithRetry (a Windows lock retried; ENOENT, the lock gone already, is not).
+    require('./stateFile.js').renameWithRetry(file, aside);
   } catch {
     return null; // gone already: the next create decides
   }
