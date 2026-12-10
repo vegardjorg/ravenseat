@@ -76,6 +76,12 @@
 //           (lib/trackDiff.js gateBase, baseBranch from the config), said in one line; the main checkout, no own
 //           commits, or git cannot tell: FULL with the reason (GT-1 item 3).
 //   --list  print the pick (one path per line) and do not run vitest
+//   --files a b ...  (QUICK-FAIL-2) no pick: one plain vitest run of exactly these test files (with --gate or without;
+//           no ref beside it). The file rerun of a red quick gate (lib/trackFlaky.js fileRerunCommand) runs
+//           `node scripts/test-changed.mjs --gate --files <red files>`, so a red quick gate reruns only its red files,
+//           never the whole pick. The line below declares that form to gates.mjs (lib/trackFlaky.js declaredWrapper):
+//           this script runs at most one vitest run, with only worker and timeout flags added, and prints nothing after it.
+// gate-file-rerun: --files
 //   --stats the local test run log over the last N days (default 14): runs, full/some/none, median picked share, times
 // Exit code: vitest's; 0 when no test is affected; 2 for a usage error; 78 (lib/trackDiff.js NOT_RUN_EXIT) for a
 // track's own gate run that ran nothing (below).
@@ -2202,10 +2208,45 @@ export function hubLine(hubs) {
 
 const USAGE = 'Use: npm run test:changed [-- <ref>] [--list]   (ref default: the newest commit with a green full gate run, else origin/main)\n' +
   '     node scripts/test-changed.mjs --gate [--list]   (as a quick gate: the ref is QUEUE_GATE_BASE from gates.mjs)\n' +
+  '     node scripts/test-changed.mjs [--gate] [--list] --files <test files>   (only these files, no pick)\n' +
   '     node scripts/test-changed.mjs --stats [--days N]   (the local test run log)';
+
+/** A test file name `--files` takes: plain path characters, never a flag, never `..`, a test file by its name. */
+const FILES_ARG = /^(?!-)[\w@+./-]+$/;
+const TEST_NAME = /\.test\.[cm]?[jt]sx?$/;
+
+/**
+ * QUICK-FAIL-2: `--files a b ...` from the arguments: { files } (the names after --files, once each, `\` as `/`), null
+ * when there is no --files, or { error } when it has no file, a name that is not a plain test file path, or another
+ * word than --gate or --list beside it (a ref would be a second answer to what runs). Pure.
+ * @param {string[]} argv
+ * @returns {{ files: string[] } | { error: string } | null}
+ */
+export function filesArg(argv) {
+  const i = argv.indexOf('--files');
+  if (i < 0) return null;
+  const before = argv.slice(0, i).filter((a) => a !== '--gate' && a !== '--list');
+  const after = argv.slice(i + 1).filter((a) => a !== '--gate' && a !== '--list');
+  if (before.length) return { error: `--files takes only --gate and --list beside it, not ${before[0]}` };
+  if (!after.length) return { error: '--files needs at least one test file' };
+  const files = [];
+  for (const a of after) {
+    const f = a.replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!FILES_ARG.test(f) || f.split('/').includes('..') || !TEST_NAME.test(f)) return { error: `--files takes test file paths only, not ${a}` };
+    if (!files.includes(f)) files.push(f);
+  }
+  return { files };
+}
 
 function main(argv) {
   if (argv.includes('--stats')) return stats(argv);
+  const only = filesArg(argv);
+  if (only?.error) {
+    console.error(`test:changed: ${only.error}`);
+    console.error(USAGE);
+    return 2;
+  }
+  if (only) return runFiles(only.files, { list: argv.includes('--list'), gate: argv.includes('--gate') });
   const list = argv.includes('--list');
   const gate = argv.includes('--gate');
   const rest = argv.filter((a) => a !== '--list' && a !== '--gate');
@@ -2300,6 +2341,21 @@ function main(argv) {
   if (!pick.tests.length) return logged({ ...row, run_s: 0, exit: 0, tests: 0, failed: 0 }, 0);
   console.log(`npx vitest run ${pick.tests.join(' ')}`);
   return vitest(pick.tests, row);
+}
+
+/**
+ * QUICK-FAIL-2: `--files`: one plain vitest run of exactly `files` (no pick, no slow skip, no consistency files), one
+ * line before it and nothing after it, so its output is vitest's for the file rerun to read. A name that is not in the
+ * repo still goes to vitest, which then finds no such file and says so. Logged as mode 'files'.
+ */
+function runFiles(files, { list, gate }) {
+  const row = { time: new Date().toISOString(), via: 'test:changed', ref: '(files)', mode: 'files', picked: files.length, list: list || undefined, gate: gate || undefined };
+  console.log(`test:changed: only the ${files.length} named test file(s), no pick: ${files.join(' ')}`);
+  if (list) {
+    for (const f of files) console.log(f);
+    return logged(row, 0);
+  }
+  return vitest(files, row);
 }
 
 /** The vitest arguments that leave out the given files. */
