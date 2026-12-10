@@ -46,6 +46,50 @@ export function trackCwd(branch, tip) {
   return found?.path ?? null;
 }
 
+/**
+ * FR-29: a delivered branch that no worktree holds (the track ran `git switch --detach` as the protocol says, and its
+ * worktree was then removed or moved on) gets a worktree of its own before receive runs anything: `git worktree add` in
+ * the queue's worktree folder (lib/trackLauncher.js worktreePathFor, `.claude/worktrees/queue-<id>`, a free `-<n>`
+ * suffix when taken), then `prepare-track <id> --branch <branch> --continue` there for the shared links, the same steps
+ * an owner did by hand. Before this, receive stopped with "no worktree has <branch> checked out".
+ * Does nothing (null) with --done-cwd, when the branch does not exist (the callers' refusal stays, with the same message),
+ * or when a worktree holds the branch or is detached at its tip (trackCwd uses it). A failed `git worktree add` gives one
+ * NOTE and null: the callers then refuse as before. Returns the new folder.
+ */
+export function ensureTrackWorktree(o, { branch, scratch = null }) {
+  if (val('--done-cwd')) return null;
+  const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+  if (!tip) return null;
+  const DC = require('./lib/doneCheck.js');
+  if (DC.trackWorktree(git(['worktree', 'list', '--porcelain']), branch, tip)) return null;
+  const TL = require('./lib/trackLauncher.js');
+  const first = TL.worktreePathFor(GIT_ROOT, o.id);
+  let folder = first;
+  for (let n = 2; fs.existsSync(folder); n++) folder = `${first}-${n}`;
+  fs.mkdirSync(path.dirname(folder), { recursive: true });
+  const add = spawnCapped('git', ['-C', GIT_ROOT, 'worktree', 'add', '-q', folder, branch], { encoding: 'utf8' }, 60_000);
+  // A worktree was added: the path answers kept for this process go (lib/gitFacts.js).
+  require('./lib/gitFacts.js').invalidate();
+  if (add.status !== 0) {
+    const why = String(add.stderr || add.stdout || add.error?.message || '').trim().split(/\r?\n/)[0];
+    console.log(`NOTE: no worktree holds ${branch}, and receive could not add one in ${folder} (${why || `exit ${add.status ?? '?'}`}).`);
+    return null;
+  }
+  const prep = spawnCapped(
+    process.execPath,
+    [path.join(HERE, 'prepare-track.mjs'), o.id, '--branch', branch, '--continue', ...(scratch ? ['--scratchpad', scratch] : [])],
+    { cwd: folder, encoding: 'utf8', env: process.env },
+    STEP_CAP_SEC * 1000,
+  );
+  const said = `${prep.stdout ?? ''}${prep.stderr ?? ''}`.split(/\r?\n/).find((l) => /^(READY|DENIES)\b/.test(l.trim()))?.trim();
+  console.log(
+    `No worktree held ${branch} (its track detached or removed it), so receive checked it out in ${folder} and ran ` +
+      `prepare-track --continue there${said ? `: ${said}` : prep.status === 0 ? '' : ` (exit ${prep.status ?? '?'}; the shared links may be missing)`}.`,
+  );
+  require('./lib/gitFacts.js').invalidate();
+  return folder;
+}
+
 // ---- Bounded children (LH-7, LH-16 in plans/lock-hang-audit-2026-12-07.md) ------------------------------------------
 // Every child a receive, merge or machine step starts has an end. A step without one held the merge lock (and the
 // terminal) for as long as the child hung: a migration push that asks for a password, a network that never answers.
