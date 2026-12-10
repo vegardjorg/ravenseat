@@ -41,7 +41,9 @@ const REQUIRED_CHECKS = Object.freeze([
 
 /** One absolute path quoted for the platform's shell; throws when it cannot be quoted safely. */
 function quote(value, platform) {
-  if (typeof value !== 'string' || !path.isAbsolute(value) || /[\r\n\0]/.test(value))
+  // Judge the path by the TARGET platform's rules, not the host's: a Windows plan built on Linux CI is still absolute.
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  if (typeof value !== 'string' || !pathApi.isAbsolute(value) || /[\r\n\0]/.test(value))
     throw new Error('Absolute local path required');
   if (platform === 'win32') {
     if (/["%!&|<>^]/.test(value)) throw new Error('Path cannot be safely used in a Windows hook command');
