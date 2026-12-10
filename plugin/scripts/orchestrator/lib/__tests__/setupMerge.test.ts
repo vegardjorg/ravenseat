@@ -228,3 +228,112 @@ describe('setup --update in a project', () => {
     expect(fs.readFileSync(copy(), 'utf8')).toBe('from before bases were kept\n');
   });
 });
+
+// PERM-5: --settings (plain and local) also writes the managed permission rules into .claude/settings.local.json
+// (lib/permissionSync.js), from the Permission prompts switches. --dry prints them and writes nothing; the old
+// `Bash(ravenseat <sub>:*)` hand rules are offered for adoption and taken only with --adopt-permissions.
+describe('setup --settings and the managed permission rules', () => {
+  let target: string;
+  const saved = process.env.QUEUE_FOLDER;
+  beforeEach(() => {
+    target = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-setup-perm-'));
+    delete process.env.QUEUE_FOLDER;
+  });
+  afterEach(() => {
+    fs.rmSync(target, { recursive: true, force: true });
+    if (saved === undefined) delete process.env.QUEUE_FOLDER;
+    else process.env.QUEUE_FOLDER = saved;
+  });
+  const SETUP = path.resolve(__dirname, '..', '..', 'setup.mjs');
+  const env = () => {
+    const e = { ...process.env } as NodeJS.ProcessEnv;
+    delete e.QUEUE_FOLDER;
+    return e;
+  };
+  const local = () => path.join(target, '.claude', 'settings.local.json');
+  const managed = () => path.join(target, 'scripts', '.queue', 'permissions-managed.json');
+  const HAND = ['add', 'edit', 'resolve', 'show', 'receive', 'fill', 'merge'].map((s) => `Bash(ravenseat ${s}:*)`);
+  const withHandRules = () => {
+    fs.mkdirSync(path.join(target, '.claude'), { recursive: true });
+    fs.writeFileSync(local(), `${JSON.stringify({ permissions: { allow: HAND } }, null, 2)}\n`);
+    return fs.readFileSync(local(), 'utf8');
+  };
+
+  it('--settings local --dry prints the rules it would add and the hand rules it can adopt, and writes nothing', () => {
+    setupProject({ target });
+    const before = withHandRules();
+    const log = setupProject({ target, settings: 'local', dry: true });
+    const text = log.notes.join('\n');
+    expect(text).toContain('would add');
+    expect(text).toContain('Bash(ravenseat show *)');
+    expect(text).toContain('PowerShell(git commit *)');
+    expect(text).toContain('ravenseat settings permissions');
+    expect(text).toContain('can be adopted');
+    for (const h of HAND) expect(text).toContain(h);
+    expect(fs.readFileSync(local(), 'utf8')).toBe(before);
+    expect(fs.existsSync(managed())).toBe(false);
+  });
+
+  it('the command line: --settings local --dry prints the lists and writes nothing', () => {
+    setupProject({ target });
+    const before = withHandRules();
+    const r = spawnSync(process.execPath, [SETUP, '--settings', 'local', '--dry', '--target', target], { encoding: 'utf8', env: env() });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('would add');
+    expect(r.stdout).toContain('Bash(ravenseat show *)');
+    expect(r.stdout).toContain('can be adopted');
+    expect(r.stdout).toContain('Bash(ravenseat merge:*)');
+    expect(fs.readFileSync(local(), 'utf8')).toBe(before);
+    expect(fs.existsSync(managed())).toBe(false);
+  });
+
+  it('plain --settings writes the rules to settings.local.json, never to the shared settings.json', () => {
+    setupProject({ target });
+    const log = setupProject({ target, settings: true });
+    expect(log.permissions.ok).toBe(true);
+    const allow = JSON.parse(fs.readFileSync(local(), 'utf8')).permissions.allow;
+    expect(allow).toContain('Bash(ravenseat show *)');
+    const shared = path.join(target, '.claude', 'settings.json');
+    if (fs.existsSync(shared)) expect(JSON.parse(fs.readFileSync(shared, 'utf8')).permissions).toBeUndefined();
+    expect(JSON.parse(fs.readFileSync(managed(), 'utf8')).allow).toEqual(allow);
+  });
+
+  it('the switches in queue.json decide: the master off writes no rule', () => {
+    setupProject({ target });
+    fs.writeFileSync(path.join(target, 'scripts', '.queue', 'queue.json'), '{"tasks":[],"permissions":{"enabled":false}}\n');
+    const log = setupProject({ target, settings: 'local' });
+    expect(log.permissions.ok).toBe(true);
+    const s = JSON.parse(fs.readFileSync(local(), 'utf8'));
+    expect(s.permissions?.allow ?? []).toEqual([]);
+  });
+
+  it('--adopt-permissions takes the hand rules under the switches; without it they stay', () => {
+    setupProject({ target });
+    withHandRules();
+    setupProject({ target, settings: 'local' });
+    expect(JSON.parse(fs.readFileSync(local(), 'utf8')).permissions.allow.slice(0, 7)).toEqual(HAND);
+    const log = setupProject({ target, settings: 'local', adoptPermissions: true });
+    expect(log.notes.join('\n')).toContain('adopted');
+    const allow = JSON.parse(fs.readFileSync(local(), 'utf8')).permissions.allow;
+    for (const h of HAND) expect(allow).not.toContain(h);
+    expect(allow).toContain('Bash(ravenseat merge *)');
+  });
+
+  it('the command line: a settings.local.json that does not parse is left untouched and setup exits 1 with the reason', () => {
+    setupProject({ target });
+    fs.mkdirSync(path.join(target, '.claude'), { recursive: true });
+    const broken = '{ "permissions": { "allow": [ }\n';
+    fs.writeFileSync(local(), broken);
+    const r = spawnSync(process.execPath, [SETUP, '--settings', 'local', '--target', target], { encoding: 'utf8', env: env() });
+    expect(r.status).toBe(1);
+    expect(`${r.stdout}${r.stderr}`).toMatch(/settings\.local\.json.*does not parse/);
+    expect(fs.readFileSync(local(), 'utf8')).toBe(broken);
+    expect(fs.existsSync(managed())).toBe(false);
+  });
+
+  it('the command line: --adopt-permissions without --settings is refused', () => {
+    const r = spawnSync(process.execPath, [SETUP, '--adopt-permissions', '--target', target], { encoding: 'utf8', env: env() });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('--settings');
+  });
+});
