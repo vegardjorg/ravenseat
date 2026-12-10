@@ -70,6 +70,7 @@ export async function cmdMerge() {
   // in one call. The steps, the stop rules and the environment check are in queueLogic (mergePlan, executeMerge, environmentCheck); here is only
   // the I/O. With --resume: the steps after the merge that have not run yet (the merge state, lib/mergeLock.js). ----
   // --batch (BM-2): several review-ready tasks with one gate run (cmdMergeBatch below, the rules in lib/batchMerge.js).
+  if (a.includes('--auto-batch-run')) return (await import('./pulseCheck.mjs')).cmdAutoBatchRun(); // AUTO-BATCH: the pulse's own run, under queueWork merge
   if (a.includes('--batch')) return cmdMergeBatch();
   const checked = await mergeChecks();
   if (!checked) return;
