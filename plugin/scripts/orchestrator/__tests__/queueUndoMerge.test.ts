@@ -8,7 +8,8 @@
 // changed: a dirty tree, the main checkout on another branch, a held merge lock, a merge in progress, a commit not in
 // base, a second undo of the same merge, a track worktree, no terminal without --yes; (5) a revert that conflicts is
 // aborted (clean tree, same tip, task still done) with what to do by hand; (6) a revert that turns the base red exits 9
-// with a base fix task, as a red merge does; (7) a queue agent's `ravenseat undo <id>` is denied by the push guard.
+// with a base fix task, as a red merge does; (6b) a base gate that stops only at baseGate.timeoutSec leaves the
+// base unverified at the revert (exit 0, BASE UNVERIFIED, no base fix task; JAM-1b); (7) a queue agent's `ravenseat undo <id>` is denied by the push guard.
 // Runs queue.mjs against a temporary queue (QUEUE_FOLDER) and repo (QUEUE_GIT, QUEUE_ROOT). Never the main repo.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
@@ -182,6 +183,26 @@ describe('ravenseat undo <id>: the plan and the revert', () => {
     expect(r.out).toContain(`revert ${p.tip()}`);
     expect(r.out).not.toMatch(/revert -m 1 [0-9a-f]+;/);
   });
+});
+
+describe('ravenseat undo <id>: a base gate past its time budget (JAM-1b)', () => {
+  it('the base gate after the revert stops only at baseGate.timeoutSec: exit 0, BASE UNVERIFIED, no base fix task', () => {
+    // A gate that sleeps past the 2 s budget, ended by itself after 15 s at the latest (never left running).
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-undo-sleep-'));
+    temporary.push(dir);
+    const sleeper = path.join(dir, 'sleep-gate.cjs');
+    fs.writeFileSync(sleeper, "console.log('RUN  v3.2.4'); setInterval(() => {}, 1000); setTimeout(() => process.exit(0), 15000);\n");
+    const p = project({ gates: { quick: [`node "${sleeper}"`] }, baseGate: { timeoutSec: 2 } });
+    p.merged('A-1', { 'lib/a.js': "exports.name = () => 'A';\n" });
+    const r = p.run(['undo', 'A-1', '--yes']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('BASE UNVERIFIED');
+    expect(r.out).not.toContain('BASE RED');
+    expect(p.find('A-1').status).toBe('waiting');
+    const health = JSON.parse(fs.readFileSync(path.join(p.folder, 'base-health.json'), 'utf8'));
+    expect(health.current).toMatchObject({ tip: p.tip(), status: 'unverified' });
+    expect(p.queue().tasks.some((t) => /BASE/.test(t.id))).toBe(false);
+  }, 120_000);
 });
 
 describe('ravenseat undo <id>: the refusals change nothing', () => {
