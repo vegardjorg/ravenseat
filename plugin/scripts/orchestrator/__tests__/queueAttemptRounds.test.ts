@@ -50,7 +50,7 @@ describe('ravenseat edit --files (test round 3: N11, N14)', () => {
     p.branch('A');
     p.report('A', 'RESULT status=PARTIAL branch=queue/A commits=0 migr=- gates=- probe=- ownerQuestions=1 edge=-\n\nOwner questions:\n1. May I change a file?');
     p.run(['receive', 'A']);
-    expect(p.run(['decide']).out).toContain('--files <files> --by owner');
+    expect(p.run(['decide']).out).toContain('--add-files <files> --by owner');
   });
 });
 
