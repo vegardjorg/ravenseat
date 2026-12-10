@@ -440,12 +440,29 @@ function registered(folder, { gitCwd, runGit = runGitDefault }) {
     .some((l) => norm(l.slice(9).trim()) === norm(folder));
 }
 
+/** The long, canonical form of base/name (the folder's own real path, else its parent's); the plain join when neither resolves. */
+function canonicalPath(base, name) {
+  const folder = path.join(base, name);
+  try {
+    return fs.realpathSync.native(folder);
+  } catch {
+    try {
+      return path.join(fs.realpathSync.native(base), name);
+    } catch {
+      return folder;
+    }
+  }
+}
+
 /**
  * Removes one copy: links first, then the folder, then git's record of it. Never throws, never removes through a link.
  * @returns {{ removed: boolean, reason?: string }}
  */
 function removeCopy({ base, name, gitCwd, runGit = runGitDefault }) {
   const folder = path.join(base, name);
+  // git lists a worktree by its long path; base can be an 8.3 short path (C:\Users\RUNNER~1 on the Windows CI runner),
+  // so step 4 also looks for the canonical path, taken while the folder still exists (CI-08a9c23).
+  const canon = canonicalPath(base, name);
   const meta = readMeta(base, name) ?? {};
   try {
     // 1. Our own dependency links, as links. A real folder where a link should be is never deleted.
@@ -476,7 +493,9 @@ function removeCopy({ base, name, gitCwd, runGit = runGitDefault }) {
     }
   }
   // 4. The folder is gone: drop git's record of that one path (with nothing left there, --force deletes no file).
-  if (gitCwd && registered(folder, { gitCwd, runGit })) runGit(['-C', gitCwd, 'worktree', 'remove', '--force', folder], { cwd: gitCwd });
+  for (const p of canon === folder ? [folder] : [canon, folder]) {
+    if (gitCwd && registered(p, { gitCwd, runGit })) runGit(['-C', gitCwd, 'worktree', 'remove', '--force', p], { cwd: gitCwd });
+  }
   try {
     fs.rmSync(metaFile(base, name), { force: true });
   } catch {
