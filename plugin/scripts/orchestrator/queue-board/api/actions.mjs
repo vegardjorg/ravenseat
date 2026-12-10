@@ -2,7 +2,7 @@
 // queue-board/api/actions.mjs: the card and inbox actions and the cloud reads.
 //
 // POST /api/action: the card and inbox actions (pause, continue, resolve, QA ok, approve, pick, release, the batch
-// queue, the cloud actions, the board switches, requeue and flag-stuck), and the cloud reads GET /api/cloudPackage
+// queue, the cloud actions, the board switches, requeue, flag-stuck and add-files), and the cloud reads GET /api/cloudPackage
 // and /api/cloud-bundles.
 //
 // Moved out of queue-board.mjs unchanged (SPLIT-1). A handler that needs the server takes its context `ctx` first:
@@ -21,6 +21,7 @@ const CATALOG = require('../../lib/catalog.js');
 const DEC = require('../../lib/queueDecisions.js');
 const KK = require('../../lib/queueConfig.js');
 const L = require('../../lib/queueLogic.js');
+const OFA = require('../../lib/ownedFilesAdd.js');
 const R = require('../../lib/settingsRegistry.js');
 const SV = require('../../lib/settingsView.js');
 
@@ -173,6 +174,19 @@ function action(ctx, b, c) {
     if (!o) return no(`unknown task ${id}`);
     if (L.openBlockOf(o)) return no(`${id} already has an open blocker (${L.openBlockOf(o).code})`);
     return run(['block', id, 'other', '--note', DEC.FLAG_NOTE], `block ${id} other (flagged stuck)`);
+  }
+  // OF-2: "Approve" on a Decisions card for a delivery that changes protected paths it does not own (receive's OWNER
+  // line). Adds exactly the listed files, never replaces the list (cli/taskEdit.mjs addFilesEdit checks the rest: a
+  // file another active task owns, a hotspot, a path that does not exist).
+  if (type === 'add-files') {
+    if (!(queueNow().tasks ?? []).some((x) => x.id === id)) return no(`unknown task ${id}`);
+    if (!Array.isArray(b.files) || !b.files.length || b.files.length > 50 || b.files.some((f) => typeof f !== 'string'))
+      return no('invalid file list');
+    const files = OFA.splitFiles(b.files.join(','));
+    if (files.length !== b.files.length) return no('invalid file list');
+    const bad = files.find((f) => OFA.pathError(f));
+    if (bad) return no(`invalid path ${bad}: ${OFA.pathError(bad)}`);
+    return run(['edit', id, '--add-files', files.join(','), '--by', 'theBoard'], `edit ${id} --add-files (${files.length})`);
   }
   // The context the guard rules need: the orchestrator cursor (pick) and commits on the branch (release).
   const queue = queueNow();

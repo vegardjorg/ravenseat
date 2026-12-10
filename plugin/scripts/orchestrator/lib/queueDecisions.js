@@ -66,7 +66,7 @@
       name: 'The track asks you',
       next: (id) =>
         `Next: answer it, and a new agent gets the answer (ravenseat resume ${id} --reason context --answer "<text>"), or ravenseat set ${id} cancelled. ` +
-        `If it needs a file the task does not own: ravenseat edit ${id} --files <files> --by owner first. A finished delivery that needs no answer can be merged.`,
+        `If it needs a file the task does not own: ravenseat edit ${id} --add-files <files> --by owner first (it adds, and keeps the files the task owns). A finished delivery that needs no answer can be merged.`,
     },
     'gate-red': {
       name: 'Gates red',
@@ -203,7 +203,62 @@
         for (const o of f.tasks ?? []) out.push({ ...qaItem(o, p, f), danger: dangerView(o.merge_danger) });
     for (const f of inbox.proposed ?? []) out.push(proposedItem(f));
     for (const h of inbox.stuck ?? []) out.push({ ...stuckItem(h), danger: dangerView(h.merge_danger) });
+    // OF-2: a delivery whose branch changes protected paths it does not own (receive's OWNER line, lib/ownedFilesAdd.js
+    // receiveLines). One card with the exact list and one Approve button that adds them.
+    for (const m of inbox.missing_files ?? []) {
+      const item = missingFilesItem(m);
+      if (item) out.push({ ...item, danger: dangerView(m.merge_danger) });
+    }
     return out;
+  }
+
+  // ---- Owned files a delivery needs (OF-2) -------------------------------------------------------------------------
+
+  /** The repo-relative paths of a --add-files list: text, trimmed, "/" separators, no commas or empties, no duplicates. */
+  function addFilesList(files) {
+    const out = [];
+    for (const raw of Array.isArray(files) ? files : []) {
+      if (typeof raw !== 'string') continue;
+      const p = raw.trim().replace(/\\/g, '/');
+      if (p && !p.includes(',') && !/\s/.test(p) && !out.includes(p)) out.push(p);
+    }
+    return out;
+  }
+
+  /**
+   * The card for `inbox.missing_files` entries: { id, title, files: string[], unlocks?, focus_step?, merge_danger? }
+   * (a task in review whose branch changes protected paths it does not own). Null without an id or files.
+   */
+  function missingFilesItem(m) {
+    const files = addFilesList(m?.files);
+    if (!m?.id || !files.length) return null;
+    const approve = { label: 'Approve', recommended: true, action: { type: 'add-files', id: m.id, files } };
+    return {
+      key: `files:${m.id}`,
+      verb: 'unstick',
+      heading: 'FILES',
+      kind: 'missing-files',
+      kindName: 'Needs files it does not own',
+      id: m.id,
+      title: m.title || m.id,
+      text: null,
+      context: [
+        `The branch changes ${plural(files.length, 'protected path', 'protected paths')} the task does not own, so the merge stops on ${files.length === 1 ? 'it' : 'them'}: ${files.join(', ')}.`,
+        'Read the diff first. Approve adds exactly these files to the task (it keeps the files it owns); then the merge can go on.',
+        `The same command: ravenseat edit ${m.id} --add-files ${files.join(',')} --by owner`,
+      ],
+      files,
+      recommendation: approve.label,
+      ...cardFields(
+        'security',
+        'The task owns these files, and the merge guard lets them through.',
+        'Nothing changes: the merge keeps stopping until a fix round leaves the files alone.',
+      ),
+      impact: taskImpact(0, m),
+      options: [approve],
+      free: null,
+      open: m.id,
+    };
   }
 
   // ---- Door and blast radius (MS-1) --------------------------------------------------------------------------------
@@ -848,6 +903,11 @@
         return ['resume', a.id, '--reason', 'context', '--answer', String(a.text ?? ''), '--by', 'owner'];
       case 'flag-stuck':
         return ['block', a.id, 'other', '--note', FLAG_NOTE];
+      case 'add-files': {
+        // OF-2: adds, never replaces (--files would replace the list). Nothing to add writes nothing.
+        const files = addFilesList(a.files);
+        return files.length ? ['edit', a.id, '--add-files', files.join(','), '--by', 'owner'] : null;
+      }
       default:
         return null;
     }
@@ -887,6 +947,11 @@
         return { path: '/api/action', body: { type: 'qa-deviation', id: a.id, text: String(a.text ?? '') } };
       case 'track-answer':
         return { path: '/api/action', body: { type: 'track-answer', id: a.id, text: String(a.text ?? '') } };
+      case 'add-files': {
+        // The server runs `edit <id> --add-files <files> --by theBoard` (queue-board/api/actions.mjs).
+        const files = addFilesList(a.files);
+        return files.length ? { path: '/api/action', body: { type: 'add-files', id: a.id, files } } : null;
+      }
       case 'decline':
         return { path: '/api/task-edit', body: { type: 'decline', id: a.id, ...(a.reason ? { reason: a.reason } : {}), ...(a.keep === true ? { keep: true } : {}) } };
       default:
@@ -906,6 +971,7 @@
     if (a.type === 'requeue') return `${item.id} back in the queue`;
     if (a.type === 'track-answer') return `${item.id}: answered. The new round is ready; the orchestrator starts its agent`;
     if (a.type === 'flag-stuck') return `${item.id} flagged for the orchestrator`;
+    if (a.type === 'add-files') return `${item.id}: ${plural(addFilesList(a.files).length, 'file', 'files')} added to the task`;
     return `${item.id}: kept as it is`;
   }
 
@@ -1083,6 +1149,8 @@
     questionItem,
     fromPlanDecision,
     landInDecisions,
+    addFilesList,
+    missingFilesItem,
     FLAG_NOTE,
     STOP_TEXT,
     minutesText,

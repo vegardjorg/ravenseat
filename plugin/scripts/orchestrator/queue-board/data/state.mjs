@@ -33,6 +33,9 @@ const CATALOG = require('../../lib/catalog.js');
 const NOT_BUILDING = require('../../lib/notBuilding.js');
 const ZONES = require('../../lib/catalogZones.js');
 const DOOR = require('../../lib/doorShow.js');
+const G = require('../../lib/queueGit.js');
+const MG = require('../../lib/mergeGuard.js');
+const OFA = require('../../lib/ownedFilesAdd.js');
 // A missing queue.json reads as an empty queue on the board (an empty board with the demo offer); a broken one throws.
 const SF = require('../../lib/stateFile.js');
 
@@ -52,6 +55,45 @@ export function stateData(ctx) {
       const inline = typeof o.mission === 'string' && !/\.md$/i.test(o.mission.trim()) ? o.mission : '';
       return zf(o, { missionText: [inline, o.description ?? ''].filter(Boolean).join('\n') });
     };
+  }
+
+  // ---- Owned files a delivery needs (OF-2) ---------------------------------------------------------------------------
+  // Per task in review: the protected paths its branch changes without owning them, the same question receive asks
+  // (cli/merge/receive.mjs, ownedFilesAdd.receiveLines on `git diff --name-only --no-renames <base>...<branch>`). The
+  // diff is cached on the base and branch commits, so a poll only asks git rev-parse. Demo mode has no git: empty.
+  const realGitRead = G.makeGit(ctx.REAL?.GIT_ROOT ?? ctx.GIT_ROOT);
+  const BRANCH_OK = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$/;
+  let changedCache = new Map();
+  /** [{ id, files }] for the tasks in review whose branch changes protected paths they do not own. */
+  function missingFilesNow(queue, fresh) {
+    if (ctx.demoOn) return [];
+    const tasks = queue.tasks ?? [];
+    const review = tasks.filter((o) => o?.status === 'review' && o.id);
+    if (!review.length) return [];
+    const head = (ref) => String(realGitRead(['rev-parse', '-q', '--verify', ref]) ?? '').trim() || null;
+    const baseHead = head(`refs/heads/${BASE}`) ?? head(BASE);
+    if (!baseHead) return [];
+    const protectedPaths = MG.withPaths(fresh?.protectedPaths ?? CONFIG.protectedPaths);
+    const next = new Map();
+    const out = [];
+    for (const o of review) {
+      const branch = ctx.branchFor(o);
+      if (!BRANCH_OK.test(branch) || branch.includes('..')) continue;
+      const tip = head(`refs/heads/${branch}`);
+      if (!tip) continue;
+      const key = `${baseHead}...${tip}`;
+      let changed = changedCache.get(key);
+      if (!changed) {
+        const raw = realGitRead(['diff', '--name-only', '--no-renames', key]);
+        if (raw == null) continue;
+        changed = String(raw).split(/\r?\n/).filter(Boolean);
+      }
+      next.set(key, changed);
+      const files = OFA.missingProtected(o, changed, { tasks, protectedPaths });
+      if (files.length) out.push({ id: o.id, files });
+    }
+    changedCache = next;
+    return out;
   }
 
   /** The summary the mascot fills its placeholders from (queueMascot.numbers). null on error (the mascot skips numbers). */
@@ -305,6 +347,8 @@ export function stateData(ctx) {
         approval: ctx.approvalNow(queue),
         // Tracks that auto mode refused, or that fail the same tool again and again (one small file, not cached either).
         toolTrouble: ctx.toolTroubleNow(queue),
+        // OF-2: deliveries that change protected paths they do not own (a Decisions card with one Approve each).
+        missingFiles: missingFilesNow(queue, fresh),
         baseRed: baseHealth?.status === 'red',
         dailyUsage: s?.data.keyFigures.usageToday,
         // Suitability with the same rules as queue.mjs cloud-package (queueLogic.cloudSuitable).
@@ -462,6 +506,7 @@ export function stateData(ctx) {
       checksCache = { time: 0, data: null, running: false };
       notBuildingCache = { key: null, list: [] };
       checksReport = { time: 0, report: null };
+      changedCache = new Map();
       quick = null;
     },
   };
