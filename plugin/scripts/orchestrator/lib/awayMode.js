@@ -603,14 +603,9 @@ function movedTip(rec, { prefix = 'queue/', gitTip } = {}) {
  */
 function reassess(rec, { env = process.env, hook = path.join(__dirname, '..', 'hook-push-guard.mjs'), timeoutMs = 30_000 } = {}) {
   const cwd = rec.cwd || process.cwd();
-  const payload = {
-    session_id: 'away-apply',
-    hook_event_name: 'PreToolUse',
-    tool_name: rec.tool || 'Bash',
-    tool_input: { command: rec.command },
-    cwd,
-    permission_mode: 'default',
-  };
+  // The payload and the answer go through the client adapter (lib/clients/claude/hookInput.js, coupling gate).
+  const HK = require('./clients/index.js').clientFor().hooks;
+  const payload = HK.toolCall({ session: 'away-apply', tool: rec.tool || 'Bash', input: { command: rec.command }, cwd });
   const r = require('node:child_process').spawnSync(process.execPath, [hook], {
     input: JSON.stringify(payload),
     encoding: 'utf8',
@@ -622,12 +617,12 @@ function reassess(rec, { env = process.env, hook = path.join(__dirname, '..', 'h
   if (r.error || r.status !== 0) return { ok: false, why: 'the guard could not check it again' };
   let h = {};
   try {
-    h = (String(r.stdout ?? '').trim() ? JSON.parse(r.stdout) : {}).hookSpecificOutput ?? {};
+    h = HK.decisionOf(String(r.stdout ?? '').trim() ? JSON.parse(r.stdout) : {});
   } catch {
     return { ok: false, why: "the guard's answer could not be read" };
   }
-  const decision = h.permissionDecision;
-  const reason = String(h.permissionDecisionReason ?? '');
+  const decision = h.decision;
+  const reason = String(h.reason ?? '');
   if (!decision || decision === 'allow') return { ok: true };
   if (decision === 'ask' && rec.reason && reason.startsWith(`push-guard: ${rec.reason}`)) return { ok: true };
   if (decision === 'ask') return { ok: false, why: `the guard asks something else now: ${cut(reason, 240)}` };

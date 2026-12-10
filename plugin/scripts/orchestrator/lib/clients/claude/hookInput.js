@@ -11,6 +11,9 @@
 // decision(event, decision, reason), deny(event, reason), ask(event, reason), context(event, text), contextOf(answer)
 //              the hookSpecificOutput answers (PreToolUse allow/deny/ask with a reason, additionalContext). ask is
 //              Claude Code's own permission dialog, which shows the reason to the person who answers (lib/approvalAsk.js).
+// toolCall({ tool, input, cwd, session, permissionMode }), decisionOf(answer)
+//              a PreToolUse payload the queue sends a hook itself (lib/awayMode.js reassess runs the push guard
+//              again on a queued call), and the permission decision and reason of a hook's answer.
 // message(text), block(reason)
 //              the top-level answers (systemMessage to the owner; decision 'block' with its reason). Since 0w W3 the core
 //              builds them only here (lib/contextGuard.js, lib/costGuard.js, hook-context.mjs); the coupling gate
@@ -109,4 +112,18 @@ function block(reason) {
   return { decision: 'block', reason };
 }
 
-module.exports = { read, status, decision, deny, ask, context, contextOf, message, block };
+/**
+ * A PreToolUse payload for a hook the queue runs itself (the inverse of read for the fields a guard reads).
+ * @param {{ tool?: string, input?: object, cwd?: string, session?: string, permissionMode?: string }} call
+ */
+function toolCall({ tool = 'Bash', input = {}, cwd, session, permissionMode = 'default' } = {}) {
+  return { session_id: session, hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input, cwd, permission_mode: permissionMode };
+}
+
+/** The permission decision and its reason in a hook's answer: { decision, reason }, both undefined when it has none. */
+function decisionOf(answer) {
+  const h = answer?.hookSpecificOutput ?? {};
+  return { decision: h.permissionDecision, reason: h.permissionDecisionReason };
+}
+
+module.exports = { read, status, decision, deny, ask, context, contextOf, message, block, toolCall, decisionOf };

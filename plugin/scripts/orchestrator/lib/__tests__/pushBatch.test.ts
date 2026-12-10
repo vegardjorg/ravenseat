@@ -738,7 +738,9 @@ describe('push-check batch status', () => {
   }, 90_000);
   it('DP-4: a full run says the median of the last green full runs and prints one "still running" line per minute', () => {
     const SLOW = 'node -e "setTimeout(() => {}, 2600)"';
-    const p = project({ minTasks: 1 }, { extra: { gates: { quick: [SLOW], full: [SLOW] } } });
+    // The silent 2.6 s command is 13 test "minutes": GATE-WD's no-progress watchdog (gates.noProgressMin, same minute)
+    // would stop it as STALLED, so it is off here; this test is about the progress lines.
+    const p = project({ minTasks: 1 }, { extra: { gates: { quick: [SLOW], full: [SLOW], noProgressMin: 0 } } });
     const row = (kind: string, sec: number, exit = 0) => JSON.stringify({ time: 't', event: 'gate', kind, gates: [SLOW], failed: [], duration_s: sec, ok: exit === 0, exit });
     fs.writeFileSync(path.join(p.data, 'times.jsonl'), [row('full', 600), row('full', 1200), row('full', 1800), row('full', 30, 1), row('quick', 5)].join('\n') + '\n');
     // A "minute" of 0.2 s (QUEUE_GATE_MINUTE_MS, for tests only).

@@ -581,14 +581,14 @@ function doneBatchTask(c, state) {
   if (!o) return 'the task is no longer in the queue';
   if (o.status !== 'done') {
     const remark = `merged with ravenseat merge --batch (${state.landed.length} task(s), one gate on ${short(state.tip)})`;
-    const r = spawnSync(
+    const setRun = spawnSync(
       process.execPath,
       [path.join(HERE, 'queue.mjs'), 'set', c.id, 'done', '--remark', remark, ...reviewerFindingsLines(o).flatMap((l) => ['--findings', l])],
       { encoding: 'utf8', env: process.env, windowsHide: true },
     );
-    const out = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim();
+    const out = `${setRun.stdout ?? ''}${setRun.stderr ?? ''}`.trim();
     if (out) console.log(out);
-    if (r.status !== 0) return `set ${c.id} done exited ${r.status ?? r.error?.message ?? '?'}`;
+    if (setRun.status !== 0) return `set ${c.id} done exited ${setRun.status ?? setRun.error?.message ?? '?'}`;
   }
   const CONTROLS = require('./lib/controls.js');
   const verified = CONTROLS.verification({

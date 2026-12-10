@@ -82,7 +82,7 @@ const LITE_GROUPS = [
       { cmd: 'question', usage: 'question', text: 'the questions the agents have for you' },
       { cmd: 'resolve', usage: 'resolve <q> --answer "..."', text: 'answer one; the waiting tasks go on' },
       { cmd: 'since', usage: 'since [--mark]', text: 'what happened while you were away' },
-      { cmd: 'away', usage: 'away [on|off|apply --by owner]', text: 'no dialogs while you are away; run the lines you approved' },
+      { cmd: 'away', usage: 'away [on|off|apply --by owner]', text: 'no dialogs while you are away; run the lines you said yes to' },
     ],
   },
 ];
