@@ -4,6 +4,8 @@
 // Locks that the expensive/irreversible commands are stopped (forced push, push of branches other than baseBranch,
 // migration push to an environment that is not allowed), and that normal work runs freely. See lib/pushGuard.js.
 // =============================================================
+// test-pick: stop at queue.mjs, gates.mjs, push-check.mjs, prepare-track.mjs, merge-track.mjs (command text the guard only judges; this file starts only hook-push-guard.mjs)
+// test-pick: stop at queue-board.mjs, cq.mjs (command text the guard only judges; nothing here runs them)
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
