@@ -315,12 +315,274 @@ function boardApi(command, boardPort = 2000) {
   return false;
 }
 
+// ---- GUARD-ARGV: a heredoc note that is only an argument ---------------------------------------------------------
+//
+// Why (R1 in plans/reports/stops-2026-12-09.md; S1 and S5 hung the queue for hours): the orchestrator writes notes,
+// question cards and missions as `ravenseat set X --note "$(cat <<'EOF' … EOF)"`. The reading above sees a built
+// argument and a heredoc, so override-unread asked whenever the note only NAMED a flag, and the heredoc reading even
+// took a body line such as `ravenseat merge 3 --force` for a real call (override-flag). In bash that word is one argv
+// word with exactly the body as its text: data, not code. So a strict POSIX reading (dataWordsLine) finds the words
+// whose only expansion is such a `cat` heredoc, inside double quotes, as an argument of a queue call (or the -m of
+// `git commit`), and writes the line again with each of them as one plain word: the text itself when it is a plain
+// word (so `--by "$(cat … owner …)"` still reads `--by owner`), else TEXT (`--name=TEXT` keeps a literal flag name).
+// overrideFinding judges that line, and only when it then has nothing unread; anything else keeps today's reading.
+//
+// Fail closed, on purpose: no rewrite (today's answer) for anything outside the narrow grammar: an unclosed quote or
+// heredoc, a heredoc at the top of the line or into anything but cat, an unquoted delimiter whose body has $ ` or \,
+// backticks, $' $" or an unquoted $( ), ( ) { } # * ? [ ], a heredoc word that starts with - (it could be the flag
+// itself), an earlier word that is built, `ravenseat heavy` or any word after `--` (they run a command), and a word
+// in an assignment or any other command. Lines PowerShell would read another way are left alone: smart quotes,
+// `@'`/`@"` here-strings, a backslash before a quote, $ or backtick, and `--%` (PowerShell passes the rest of the line
+// on unread, and would run the body lines). With those out, PowerShell cannot parse `<<` at all, so a rewritten line
+// only ever runs in bash. Assumes bash 4 or newer (Git Bash ships 5.x), which reads a heredoc inside $( ) whole.
+
+/** A word that needs no quoting and holds nothing the reading treats as built (no $, @, %). */
+const DATA_PLAIN = /^[A-Za-z0-9_.:/+,=-]+$/;
+/** Quote characters PowerShell reads as quotes and bash does not. */
+const SMART_QUOTES = /[‘-‟]/;
+
+/**
+ * `$(cat <<'D' … D)` at s[i] (the `$`): { end, value } (end is past the `)`), or null when it is anything else.
+ * @param {string} s @param {number} i
+ */
+function catHeredocAt(s, i) {
+  const head = /^\$\([ \t]*cat[ \t]+<<(-?)[ \t]*(?:'([A-Za-z_][\w-]*)'|"([A-Za-z_][\w-]*)"|([A-Za-z_]\w*))[ \t]*\n/.exec(s.slice(i));
+  if (!head) return null;
+  const tabs = head[1] === '-';
+  const delim = head[2] ?? head[3] ?? head[4];
+  const body = [];
+  let at = i + head[0].length;
+  for (;;) {
+    const nl = s.indexOf('\n', at);
+    if (nl < 0) return null; // no closing line followed by `)`
+    const raw = s.slice(at, nl);
+    if (raw.includes('\r')) return null;
+    at = nl + 1;
+    const line = tabs ? raw.replace(/^\t+/, '') : raw;
+    if (line === delim) break;
+    body.push(line);
+  }
+  const text = body.join('\n');
+  // An unquoted delimiter expands $, ` and \ in the body: then it is not a known text.
+  if (head[4] != null && /[$`\\]/.test(text)) return null;
+  const close = /^[ \t\n]*\)/.exec(s.slice(at));
+  if (!close) return null;
+  return { end: at + close[0].length, value: text.replace(/\n+$/, '') };
+}
+
+/** One plain word for a known heredoc text: the text when it is a plain word, else TEXT. */
+const plainOf = (x) => (DATA_PLAIN.test(x.trim()) && !x.trim().startsWith('-') ? x.trim() : 'TEXT');
+
+/** The flags a heredoc text may not start with (OVERRIDE_TOKEN's flags), any case, as a prefix (fail closed). */
+const OVERRIDE_START = /^--(?:allow-|force|i-understand|key-file|post|apply-recommended|by|set-by)/i;
+
+/**
+ * One word for a heredoc text that starts with `-` (a bullet list, `-- note`): -TEXT, which keeps "starts with a dash"
+ * and nothing else; null (no rewrite, today's reading) when its first word starts like an override flag.
+ */
+const dashPlainOf = (x) => (OVERRIDE_START.test(x.trimStart()) ? null : '-TEXT');
+
+/** A `$` at s[i] in word w (inQuotes: inside double quotes): the index past it, or 0 when the reading stops. */
+function dollarAt(s, i, w, inQuotes) {
+  const n = s[i + 1];
+  if (n === '(') {
+    if (!inQuotes) return 0; // an unquoted $( ) is split into words: not one known word
+    const h = catHeredocAt(s, i);
+    if (!h) return 0;
+    if (!w.subs) w.lit = w.value;
+    w.subs++;
+    w.value += h.value;
+    return h.end;
+  }
+  if (n === "'" || n === '"') return 0; // $'…' and $"…" (in quotes, `"$"` is rare enough to leave to today's reading)
+  if (n === '{') {
+    const e = s.indexOf('}', i + 2);
+    if (e < 0 || /["'`$(\\]/.test(s.slice(i + 2, e))) return 0;
+    w.built = true;
+    return e + 1;
+  }
+  const v = /^\$(?:[A-Za-z_]\w*|[0-9?#@*!$-])/.exec(s.slice(i));
+  if (v) {
+    w.built = true;
+    return i + v[0].length;
+  }
+  w.value += '$';
+  return i + 1;
+}
+
+/**
+ * The simple commands of a line read the strict POSIX way: [{ words: [{ start, end, value, built, subs, lit }] }],
+ * or null when the line is outside the grammar (see above). value: the word's text with known heredocs filled in;
+ * built: a part only known at run time; subs: how many known heredocs; lit: the literal text before the first one.
+ * A redirection and its file are left out of the words.
+ * @param {string} s
+ */
+function strictCommands(s) {
+  const commands = [];
+  let words = [];
+  let w = null;
+  let target = false; // the next word is a redirection's file
+  const endWord = (at) => {
+    if (w) {
+      w.end = at;
+      if (target) target = false;
+      else words.push(w);
+    }
+    w = null;
+  };
+  const endCommand = (at) => {
+    endWord(at);
+    if (target) return false; // a redirection with no file
+    if (words.length) commands.push({ words });
+    words = [];
+    return true;
+  };
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (SMART_QUOTES.test(c)) return null;
+    if (c === ' ' || c === '\t') {
+      endWord(i);
+      i++;
+      continue;
+    }
+    if (c === '\n' || c === ';' || c === '|' || (c === '&' && s[i + 1] !== '>')) {
+      if (!endCommand(i)) return null;
+      i += (c === '|' && (s[i + 1] === '|' || s[i + 1] === '&')) || (c === '&' && s[i + 1] === '&') ? 2 : 1;
+      continue;
+    }
+    if (c === '<' || c === '>' || c === '&') {
+      // A redirection: an fd number right before it belongs to it; it takes the next word as its file unless >&N.
+      if (s.startsWith('<<', i) || s.startsWith('<#', i) || s.startsWith('<(', i) || s.startsWith('>(', i)) return null;
+      if (w && !(/^\d+$/.test(w.value) && !w.built && !w.subs)) endWord(i);
+      w = null;
+      const r = /^(?:&>>?|[<>]>?\|?)(&(?:\d+|-))?/.exec(s.slice(i));
+      if (!r) return null;
+      i += r[0].length;
+      if (!r[1]) target = true;
+      continue;
+    }
+    if ('(){}`#*?[]'.includes(c)) return null;
+    if (c === '@' && (s[i + 1] === "'" || s[i + 1] === '"')) return null;
+    w = w ?? { start: i, end: i, value: '', built: false, subs: 0, lit: null };
+    if (c === "'") {
+      const e = s.indexOf("'", i + 1);
+      if (e < 0 || SMART_QUOTES.test(s.slice(i + 1, e))) return null;
+      w.value += s.slice(i + 1, e);
+      i = e + 1;
+      continue;
+    }
+    if (c === '\\') {
+      const n = s[i + 1];
+      if (n == null || `"'\`$#\n\r \t\\`.includes(n)) return null;
+      w.value += n;
+      i += 2;
+      continue;
+    }
+    if (c === '$') {
+      i = dollarAt(s, i, w, false);
+      if (!i) return null;
+      continue;
+    }
+    if (c === '"') {
+      let j = i + 1;
+      for (;;) {
+        const q = s[j];
+        if (q == null || SMART_QUOTES.test(q) || q === '`') return null;
+        if (q === '"') break;
+        if (q === '\\') {
+          // bash and PowerShell end the string at the same quote only when no backslash stands before ", $ or `.
+          if (s[j + 1] === '\\') {
+            w.value += '\\';
+            j += 2;
+            continue;
+          }
+          if (s[j + 1] == null || `"$\`\n\r`.includes(s[j + 1])) return null;
+          w.value += '\\';
+          j++;
+          continue;
+        }
+        if (q === '$') {
+          j = dollarAt(s, j, w, true);
+          if (!j) return null;
+          continue;
+        }
+        w.value += q;
+        j++;
+      }
+      i = j + 1;
+      continue;
+    }
+    w.value += c;
+    i++;
+  }
+  return endCommand(s.length) ? commands : null;
+}
+
+/**
+ * The line with each heredoc note that is only data written as one plain word, or null when there is none or the
+ * strict reading stops (see the section comment). Pure.
+ * @param {string} command
+ */
+function dataWordsLine(command) {
+  const s = String(command ?? '');
+  if (!/<</.test(s) || /(^|\s)--%(\s|$)/.test(s)) return null;
+  let commands = null;
+  try {
+    commands = strictCommands(s);
+  } catch {
+    commands = null; // fail closed: today's reading
+  }
+  if (!commands) return null;
+  const edits = [];
+  for (const { words } of commands) {
+    const t = words.map((x) => x.value);
+    // The command name must be literal text: a heredoc there could be `heavy`, which runs the words after `--`.
+    const named = callAt(
+      words.map((x) => (x.subs || x.built ? '\u0000' : x.value)),
+      0,
+    );
+    const call = named && !String(named.name).includes('\u0000') ? named : null;
+    for (let k = 1; k < words.length; k++) {
+      const x = words[k];
+      if (!x.subs || x.built || words.slice(0, k).some((y) => y.built)) continue;
+      const queue = Boolean(call) && call.name !== 'heavy' && !t.slice(1, k).includes('--');
+      const commit = SC.commandWord(t[0]) === 'git' && t[1] === 'commit' && ['-m', '--message', '-am'].includes(t[k - 1]);
+      const m = /^(--?[A-Za-z][\w-]*)=([\s\S]*)$/.exec(x.value);
+      let plain = null;
+      if (queue && !/^\s*-/.test(x.value)) plain = plainOf(x.value);
+      // `--note="$(cat …)"`: the flag name is literal text, so it stays as written and only its value is replaced.
+      else if (queue && m && x.lit != null && x.lit.length > m[1].length) plain = `${m[1]}=${plainOf(m[2])}`;
+      else if (queue) plain = dashPlainOf(x.value);
+      else if (commit) plain = 'TEXT';
+      if (plain != null) edits.push({ start: x.start, end: x.end, plain });
+    }
+  }
+  if (!edits.length) return null;
+  let out = s;
+  for (const e of edits.sort((a, b) => b.start - a.start)) out = out.slice(0, e.start) + e.plain + out.slice(e.end);
+  return out;
+}
+
 /**
  * The approval ask for a main session shell line, or null: { decision: 'ask', rule, reason, approval: true }.
  * @param {string} command
  * @param {{ boardPort?: number, tipOf?: (id: string) => string|null }} [o] tipOf: the short tip of a track's branch
  */
-function overrideFinding(command, { boardPort = 2000, tipOf, outboundPreview } = {}) {
+function overrideFinding(command, o = {}) {
+  const plain = dataWordsLine(command);
+  if (plain != null) {
+    const clean = findingOf(plain, o, true);
+    if (clean !== UNREAD) return clean;
+  }
+  return findingOf(command, o, false);
+}
+
+/** findingOf's answer for a rewritten line that still has something unread: judge the line as written instead. */
+const UNREAD = Symbol('unread');
+
+/** overrideFinding for one line as given; cleanOnly: return UNREAD instead of reading a line with an unread part. */
+function findingOf(command, { boardPort = 2000, tipOf, outboundPreview } = {}, cleanOnly = false) {
   const read = SC.commandList(String(command ?? ''));
   const texts = [];
   let rule = null;
@@ -355,6 +617,9 @@ function overrideFinding(command, { boardPort = 2000, tipOf, outboundPreview } =
     ? ['a queue command argument known only at run time']
     : [];
   const unread = [...read.unsure, ...read.commands.map((c) => c.opaque).filter(Boolean), ...evals, ...builtArgs];
+  // A rewritten line (GUARD-ARGV) counts only when nothing in it is unread, and, when it still names an override token,
+  // only when the reading saw all of it (an alias, a function, `start` …): else the line is judged as written.
+  if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
   if (!texts.length && unread.length && overrideUnreadShaped(command, read)) {
     rule = 'override-unread';
     texts.push(`A queue command with an override flag that the guard cannot read (${[...new Set(unread)].join('; ')}), from the main session.`);

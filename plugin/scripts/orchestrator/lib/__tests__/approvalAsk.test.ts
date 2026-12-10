@@ -93,6 +93,90 @@ describe('overrideFinding behind a package runner', () => {
   });
 });
 
+// GUARD-ARGV (R1 in plans/reports/stops-2026-12-09.md, S1 and S5): a heredoc note that is only an argument of a
+// queue call (or a commit message) is data, so a flag word in it never asks. Every real flag still asks, and a line
+// the reading cannot follow still asks as before (fail closed).
+describe('GUARD-ARGV: only a real argument of a queue call counts, never text in a heredoc note', () => {
+  const find = (c: string) => AA.overrideFinding(c, { boardPort: 2000, tipOf: () => 'abc1234def' });
+  const note = (text: string) => `"$(cat <<'EOF'\n${text}\nEOF\n)"`;
+
+  it.each([
+    ['set --note (S5)', `ravenseat set Q-1 --note ${note('use --allow-guard only when the owner asks')}`],
+    ['a note after another queue call (S1)', `ravenseat limit 3 && ravenseat note Q-1 ${note('the owner runs merge --force-red-gate and --by owner')}`],
+    [
+      'a question card',
+      `ravenseat question Q-1 --text "Merge?" --context ${note('The --i-understand and --key-file flags are the owner\'s (see S1).')} --if-yes "a" --if-no "b" --recommendation "a" --choice "a" --choice "b"`,
+    ],
+    ['a whole command in the note', `ravenseat finding "guard" --detail ${note('ravenseat merge Q-1 --allow-guard\nravenseat surface accept --by owner')}`],
+    ['a mission in add --json', `ravenseat add --json ${note('{"id":"N-1","mission":"merge with --force; decide --apply-recommended; pr --post"}')}`],
+    ['an unquoted delimiter with nothing to expand', `ravenseat note Q-1 "$(cat <<EOF\nhelpers approve x, owner-log accept\nEOF\n)"`],
+    ['<<- with tab indented lines', `ravenseat note Q-1 "$(cat <<-'EOF'\n\tmerge --allow-guard\n\tEOF\n)"`],
+    ['the note as --note=', `ravenseat set Q-1 --note="$(cat <<'EOF'\nsee --allow-unreviewed\nEOF\n)"`],
+    ['text around the heredoc', `ravenseat set Q-1 --note "why: $(cat <<'EOF'\n--force was named\nEOF\n) (done)"`],
+    ['through npx, with 2>&1 and a pipe', `npx ravenseat set Q-1 --note ${note('merge --allow-guard')} 2>&1 | tail -5`],
+    ['a bullet list note', `ravenseat set Q-1 --note ${note('- merged without --allow-guard\n- --force was not needed')}`],
+    ['two heredoc notes in one call', `ravenseat question Q-1 --text ${note('merge --force?')} --context ${note('and --by owner is asked')}`],
+    ['a commit message', `git commit -m ${note('ravenseat merge Q-1 --force asks now\n\nand --by owner too')} -- a.js`],
+  ])('%s: no ask', (_name, command) => {
+    expect(find(command), command).toBeNull();
+  });
+
+  // One row per alternative of OVERRIDE_TOKEN in lib/approvalAsk.js.
+  const REAL: [string, string, string][] = [
+    ['--allow-', 'ravenseat merge Q-1 --allow-guard', 'override-flag'],
+    ['--force', 'ravenseat merge Q-1 --force-red-gate', 'override-flag'],
+    ['--i-understand', 'ravenseat settings set secretScan.enabled false --i-understand', 'override-weaken'],
+    ['--key-file', 'ravenseat board --key-file k.txt', 'override-board-key'],
+    ['--post', 'ravenseat pr --post', 'outbound-github'],
+    ['--apply-recommended', 'ravenseat decide --apply-recommended', 'override-owner-command'],
+    ['--by owner', 'ravenseat resolve Q-1 --answer yes --by owner', 'override-by-owner'],
+    ['--set-by theBoard', 'ravenseat plan prioritize P-1 now --set-by theBoard', 'override-by-owner'],
+    ['surface accept', 'ravenseat surface accept', 'override-owner-command'],
+    ['owner-log accept', 'ravenseat owner-log accept Q-1', 'override-owner-command'],
+    ['helpers approve', 'ravenseat helpers approve my-helper', 'override-owner-command'],
+  ];
+  it.each(REAL)('%s: the real flag asks alone, next to a heredoc note and after one', (_token, command, rule) => {
+    expect(find(command)?.rule).toBe(rule);
+    expect(find(`${command} --note ${note('only a note')}`)?.rule).toBe(rule);
+    expect(find(`ravenseat note Q-1 ${note('a note')} && ${command}`)?.rule).toBe(rule);
+  });
+
+  it('a heredoc whose text IS the flag, the owner word or the subcommand still asks', () => {
+    expect(find(`ravenseat merge Q-1 ${note('--allow-guard')}`)?.decision).toBe('ask');
+    expect(find(`ravenseat merge Q-1 ${note('  --force')}`)?.decision).toBe('ask');
+    expect(find(`ravenseat settings set a.b false ${note('--i-understand and more text')}`)?.decision).toBe('ask');
+    expect(find(`ravenseat resolve Q-1 --answer yes --by ${note('owner')}`)?.rule).toBe('override-by-owner');
+    expect(find(`ravenseat resolve Q-1 --answer yes --by="$(cat <<'EOF'\n theBoard \nEOF\n)"`)?.rule).toBe('override-by-owner');
+    expect(find(`ravenseat surface ${note('accept')}`)?.rule).toBe('override-owner-command');
+    expect(find(`ravenseat merge Q-1 --allow-guard="$(cat <<'EOF'\nany text\nEOF\n)"`)?.rule).toBe('override-flag');
+  });
+
+  it('heredoc text that can reach code or a variable still asks', () => {
+    // heavy runs the words after -- as a command; an assignment feeds a later word; a pipe into a shell runs the output.
+    expect(find(`ravenseat heavy -- bash -c ${note('ravenseat merge Q-1 --force')}`)?.decision).toBe('ask');
+    expect(find(`X=${note('Q-1 --allow-guard')}; ravenseat merge $X`)?.decision).toBe('ask');
+    expect(find(`ravenseat show Q-1 ${note('merge Q-1 --force')} | sh`)?.decision).toBe('ask');
+    expect(find(`echo ${note('ravenseat merge Q-1 --force')} | sh`)?.decision).toBe('ask');
+    // The rewritten line still names a token and is not fully read (an alias): judged as written.
+    expect(find(`alias m='ravenseat merge Q-1'; ravenseat note Q-1 ${note('fine')}; m --allow-guard`)?.decision).toBe('ask');
+    // Not fully read (start), but the only tokens were in the note: no ask.
+    expect(find(`ravenseat start Q-2 && ravenseat note Q-1 ${note('merge --force named')}`)).toBeNull();
+  });
+
+  it.each([
+    ['no closing delimiter line', `ravenseat note Q-1 "$(cat <<'EOF'\nmerge --allow-guard\n)"`],
+    ['an unclosed quote', `ravenseat note Q-1 "$(cat <<'EOF'\nmerge --allow-guard\nEOF\n)`],
+    ['a backtick', `ravenseat note Q-1 \`echo x\` ${note('merge --allow-guard')}`],
+    ['PowerShell stop-parsing (--%)', `ravenseat note Q-1 --% ${note('ravenseat merge Q-1 --force')}`],
+    ['PowerShell smart quotes', `ravenseat note Q-1 ‘x’ ${note('ravenseat merge Q-1 --force')}`],
+    ['an expansion in an unquoted delimiter body', `ravenseat note Q-1 "$(cat <<EOF\n$(echo --allow-guard)\nEOF\n)"`],
+    ['a heredoc into code, not cat', `ravenseat note Q-1 "$(bash <<'EOF'\nravenseat merge Q-1 --allow-guard\nEOF\n)"`],
+    ['a heredoc at the top of the line', `bash <<'EOF'\nravenseat merge Q-1 --allow-guard\nEOF`],
+  ])('a line the reading cannot follow still asks: %s', (_name, command) => {
+    expect(find(command)?.decision, command).toBe('ask');
+  });
+});
+
 describe('pushBatch ownerQuestion (push.ownerAsk)', () => {
   const batch = { tasks: ['A', 'B'], taskCount: 2, commits: 5, firstParent: 3, tip: 'abcdef1234', oldestAt: null };
   it('owner mode (the default): asks with the base, the tip and the tasks', () => {
