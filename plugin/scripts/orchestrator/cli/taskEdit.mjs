@@ -522,9 +522,13 @@ function addFilesEdit(id) {
   const H = require('./lib/hotspots.js');
   const hotspots = H.hotspotsOf(CONFIG);
   // A file under a protected code folder is a track's only when it is NEW (not on the base branch): an existing module
-  // can carry a rule (OF-1 fix round 1, H2). No readable base branch: every file counts as existing (fail closed).
-  const baseKnown = !!BASE && git(['rev-parse', '--verify', '-q', `${BASE}^{commit}`]) != null;
-  const existsAtBase = (p) => !baseKnown || git(['cat-file', '-e', `${BASE}:${p}`]) != null;
+  // can carry a rule (OF-1 fix round 1, H2). Fix round 2: the full ref refs/heads/<base> (a tag named like the base
+  // never decides, H1), one file list compared without case (M1), and any git error means every file exists (L1).
+  const head = BASE ? `refs/heads/${BASE}` : null;
+  const baseKnown = !!head && git(['rev-parse', '--verify', '-q', `${head}^{commit}`]) != null;
+  const existsAtBase = OFA.baseLookup(
+    baseKnown ? git(['ls-tree', '-r', '--name-only', head, '--', ...OFA.CODE_FOLDERS]) : null,
+  );
   const who = owner ? 'owner' : inTrack ? 'track' : by || 'orchestrator';
   let plan = null;
   editLogged('edit', (queue) => {

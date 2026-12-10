@@ -115,6 +115,25 @@ function mustConfirm(p, protectedPaths, { existsAtBase = () => true } = {}) {
   return false;
 }
 
+/**
+ * existsAtBase from the base branch's file list (`git ls-tree -r --name-only refs/heads/<base> -- <folder>`): compared
+ * without case, so a path that differs from a base file only in case counts as existing (on Windows it IS that file;
+ * fix round 2, M1). `null` or anything not text (the git call failed, or the branch is missing) means every file
+ * exists: fail closed (L1). An empty list means the folder has no files at the base.
+ * @param {string|null|undefined} listText
+ * @returns {(p: string) => boolean}
+ */
+function baseLookup(listText) {
+  if (typeof listText !== 'string') return () => true;
+  const names = new Set(
+    listText
+      .split(/\r?\n/)
+      .map((x) => norm(x).toLowerCase())
+      .filter(Boolean),
+  );
+  return (p) => names.has(norm(p).toLowerCase());
+}
+
 /** The ready owner command that adds `files` to task `id`. */
 function ownerAddCommand(id, files, { cli = 'ravenseat' } = {}) {
   return `${cli} edit ${id} --add-files ${files.join(',')} --by owner`;
@@ -265,6 +284,7 @@ module.exports = {
   pathError,
   isProtected,
   mustConfirm,
+  baseLookup,
   ownerAddCommand,
   addFilesPlan,
   addedRemark,

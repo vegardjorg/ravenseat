@@ -101,6 +101,16 @@ describe('the rules (pure)', () => {
     expect(OFA.addFilesPlan(o, fresh, { protectedPaths: PROT }).add).toEqual([]);
   });
 
+  it('fix round 2: the base lookup ignores case, and no answer (an error) means every file exists (M1, L1)', () => {
+    const at = OFA.baseLookup('plugin/scripts/orchestrator/lib/queueConfig.js\nplugin/scripts/orchestrator/cli/x.mjs\n');
+    expect(at('plugin/scripts/orchestrator/lib/QueueConfig.js')).toBe(true);
+    expect(at('plugin/scripts/orchestrator/lib/queueconfig.JS')).toBe(true);
+    expect(at('plugin/scripts/orchestrator/lib/new.js')).toBe(false);
+    expect(OFA.baseLookup('')('plugin/scripts/orchestrator/lib/new.js')).toBe(false);
+    expect(OFA.baseLookup(null)('plugin/scripts/orchestrator/lib/new.js')).toBe(true);
+    expect(OFA.baseLookup(undefined)('x.js')).toBe(true);
+  });
+
   it('a done or cancelled task, and an empty list, are errors', () => {
     expect(OFA.addFilesPlan(task('A-1', 'done'), ['x.js']).error).toMatch(/done/);
     expect(OFA.addFilesPlan(task('A-1', 'running'), []).error).toMatch(/--add-files/);
@@ -219,6 +229,23 @@ describe('queue.mjs (a temporary queue)', () => {
     expect(r.out).toContain('NOT ADDED: supabase/ (a folder');
     expect(r.out).toContain('NOT ADDED: plugin/scripts/orchestrator/lib/queueConfig.js (a guard or config file, or an existing file');
     expect(r.out).toContain('edit A-1 --add-files supabase/,src/,plugin/scripts/orchestrator/lib/queueConfig.js --by owner');
+    expect(p.read().tasks[0].owned_files).toEqual([]);
+  });
+
+  it('fix round 2: a tag named after the base (H1) and a case variant (M1) do not make an existing module new', () => {
+    const p = project([started()]);
+    const base = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: p.root, stdio: 'pipe' });
+    // A root commit without the module, and a tag `main` on it: git resolves refs/tags/main before refs/heads/main.
+    base('checkout', '-q', '--orphan', 'empty');
+    base('rm', '-rq', '--cached', 'plugin');
+    base('commit', '-q', '--allow-empty', '-m', 'empty');
+    base('tag', 'main');
+    base('checkout', '-q', '-f', 'main');
+    for (const f of ['plugin/scripts/orchestrator/lib/queueConfig.js', 'plugin/scripts/orchestrator/lib/QueueConfig.js']) {
+      const r = p.ravenseat(['edit', 'A-1', '--add-files', f], p.tree);
+      expect(r.code, `${f}: ${r.out}`).toBe(1);
+      expect(r.out).toContain(`NOT ADDED: ${f} (a guard or config file, or an existing file`);
+    }
     expect(p.read().tasks[0].owned_files).toEqual([]);
   });
 
