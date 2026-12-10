@@ -254,6 +254,8 @@ export function bulkPlan(j, ids, except = []) {
  * writes; a write that fails costs only the positions (ids still work).
  */
 const LAST_LIST_FILE = 'decide-last-list.json';
+/** The cap of one queue.mjs child per applied decision (LH-T6): a hung child must not hold the whole bulk apply. */
+const CHILD_TIMEOUT_MS = 120_000;
 function saveLastList(j) {
   saveListIds(j.items.map((x) => x.id), 'decide');
 }
@@ -387,11 +389,17 @@ function applyRecommended(j) {
   let failed = 0;
   for (const p of apply) {
     try {
-      execFileSync(process.execPath, [path.join(HERE, 'queue.mjs'), ...p.args], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+      execFileSync(process.execPath, [path.join(HERE, 'queue.mjs'), ...p.args], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        encoding: 'utf8',
+        timeout: CHILD_TIMEOUT_MS,
+        killSignal: 'SIGKILL',
+      });
       console.log(`Applied ${p.id}: ${DEC.cliText(p.args, CLI)}`);
     } catch (e) {
       failed += 1;
-      console.error(`Failed ${p.id}: ${DEC.cliText(p.args, CLI)}: ${String(e.stderr ?? e.message).trim().split('\n')[0]}`);
+      const why = e.code === 'ETIMEDOUT' ? `stopped after ${CHILD_TIMEOUT_MS / 1000} s (its time cap); run it again on its own` : String(e.stderr || e.message).trim().split('\n')[0];
+      console.error(`Failed ${p.id}: ${DEC.cliText(p.args, CLI)}: ${why}`);
     }
   }
   if (refused.length || failed) process.exit(1);
