@@ -1453,6 +1453,11 @@ const failingByCommand = new Map();
 // (failingTestFiles: the summary last, nothing cut short, the counts adding up), else null ("not known"). Shown only:
 // never a rerun or evidence.
 const shownByCommand = new Map();
+// QUICK-FAIL review M1: a rerun's result line names its failing test files when the output is vitest's (never a passing line).
+function rerunFirst(command, out, runCwd) {
+  const DC = require('./lib/deltaClass.js');
+  return DC.vitestOutput(out) ? DC.quickFirstText(DC.failingTestFiles(out)) : firstErrorLine(gateType(command), out, runCwd);
+}
 function noteFailing(command, output, cacheBefore = null) {
   if (mode !== 'full' && mode !== 'quick') return;
   // dp1 r2 #2 and #6: only a single plain vitest run (through package.json scripts too) whose config sets no bail;
@@ -1706,7 +1711,7 @@ if (FILE_PLAN?.runs.length) {
     const green = r.status === 0 && !r.timedOut;
     console.log(
       resultLine(
-        { name: `${run.rerun} (rerun)`, status: green ? 'GREEN' : r.timedOut ? 'TIMEOUT' : 'RED', sec, first: green ? '' : firstErrorLine(gateType(run.command), out, runCwd) },
+        { name: `${run.rerun} (rerun)`, status: green ? 'GREEN' : r.timedOut ? 'TIMEOUT' : 'RED', sec, first: green ? '' : rerunFirst(run.command, out, runCwd) },
         width,
       ),
     );
@@ -1831,7 +1836,7 @@ if (RERUN.commands.length) {
     else noteZeroTests(command, r.out);
     console.log(
       resultLine(
-        { name: `${command} (rerun)`, status: green ? 'GREEN' : r.timedOut ? 'TIMEOUT' : 'RED', sec, first: green ? '' : firstErrorLine(gateType(command), out, runCwd) },
+        { name: `${command} (rerun)`, status: green ? 'GREEN' : r.timedOut ? 'TIMEOUT' : 'RED', sec, first: green ? '' : rerunFirst(command, out, runCwd) },
         width,
       ),
     );
