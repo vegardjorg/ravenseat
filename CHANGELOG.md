@@ -10,6 +10,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The pulse can merge waiting tasks itself when more than merge.autoBatch are ready (off by default for now): one locked run plans, merges the batch, then the cost-solo tasks in order; a PARTIAL that a later round replaced now says receive first (AUTO-BATCH).
 - `ravenseat setup --settings` writes the permission rules of the Permission prompts switches into .claude/settings.local.json, removes only what it recorded, and offers old hand rules for adoption (`--adopt-permissions`) (PERM-5).
 
+### Fixed
+- A red quick gate names every failing test file (or "not known"), reruns only those files, and logs them in test-runs.jsonl (QUICK-FAIL, FR-26).
+
 ## 0.25.0 (2026-12-10)
 
 ### Added
