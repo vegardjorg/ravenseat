@@ -50,7 +50,7 @@ describe('ravenseat edit --files (test round 3: N11, N14)', () => {
     p.branch('A');
     p.report('A', 'RESULT status=PARTIAL branch=queue/A commits=0 migr=- gates=- probe=- ownerQuestions=1 edge=-\n\nOwner questions:\n1. May I change a file?');
     p.run(['receive', 'A']);
-    expect(p.run(['decide']).out).toContain('--files <files> --by owner');
+    expect(p.run(['decide']).out).toContain('--add-files <files> --by owner');
   });
 });
 
@@ -817,7 +817,7 @@ describe('receive: a worktree detached at the branch tip (IN-16)', () => {
     expect(p.find('A').gate_check).toMatchObject({ ok: true });
   });
 
-  it('detached at another commit: the refusal stays', () => {
+  it('detached at another commit: that worktree is not used; receive adds one for the branch (FR-29)', () => {
     const p = project([task('A')], GREEN);
     p.run(['start', 'A']);
     p.branch('A');
@@ -825,8 +825,8 @@ describe('receive: a worktree detached at the branch tip (IN-16)', () => {
     p.g(['checkout', '-q', '--detach', 'main'], wt);
     p.report('A', RESULT('A'));
     const r = p.run(['receive', 'A']);
-    expect(r.code).toBe(1);
-    expect(r.error).toMatch(/no worktree has queue\/A checked out/);
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).toMatch(/No worktree held queue\/A/);
     expect(r.out).not.toMatch(/whose HEAD is detached/);
   });
 });

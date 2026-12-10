@@ -26,7 +26,9 @@ import {
 } from '../context.mjs';
 import { controlWhere, gitLarge, gitShowAt, logTime, readTimeLog, syncAttempts } from '../tracks.mjs';
 import { catalogRules, stackChoicesNow } from '../catalog.mjs';
-import { brokenGate, doneCommandRed, GE_MODE, receiveGates, runDoneCommand, trackCwd, trackWordGates } from './evidence.mjs';
+import {
+  brokenGate, doneCommandRed, ensureTrackWorktree, GE_MODE, receiveGates, runDoneCommand, trackCwd, trackWordGates,
+} from './evidence.mjs';
 
 const AT = require('./lib/logic/attempt.js');
 const GB = require('./lib/gitSurfaceBaseline.js');
@@ -42,6 +44,9 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
   // gateEvidence.mode off (owner decision B2): a track that says gates=OK is taken at its word, nothing runs; without
   // that claim receive runs them as in own.
   const trackSaidGreen = GE_MODE === 'off' && /^ok$/i.test(String(result?.gates ?? '').trim()) && result?.status !== 'PARTIAL';
+  // FR-29: a branch no worktree holds gets one (git worktree add, prepare-track --continue) before anything runs on it.
+  if (result?.status !== 'PARTIAL' && (quickCommands().length || String(o0.done_when ?? '').trim()))
+    ensureTrackWorktree(o0, { branch, scratch });
   if (result?.gates != null && result.status !== 'PARTIAL' && !trackSaidGreen)
     console.log(`The track's RESULT gates=${result.gates} is self-reported (informational only; receive checks the tip itself).`);
   // RCV-1 (plans/reports/stops-2026-12-09.md, R3): a quick gate that would be wide (receiveChecks.wideProbe) is not run
