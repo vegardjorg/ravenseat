@@ -10,17 +10,20 @@
 //                    from any role but the orchestrator is denied before assessShell runs; reads through assessRead
 //                    when given; subagent tools are denied for every role but the orchestrator unless assessSubagent
 //                    decides; everything else through assessOtherTool. Other events go to onEvent (default: pass).
-// The hook guard (AG-INT-1b, review L2) comes first: a write into a `.agents` or `.gemini` folder or into this folder
-// (bridge.cjs, the policy) is denied for every role but the orchestrator, who gets force_ask (a deny from assessWrite
-// still wins); a shell line or send_input that names `.agents` or `.gemini` is denied the same way before assessShell.
-// The shell part reads text only, so like lib/writeGuard.js it stops mistakes and casual tampering, not a determined
-// script; the write part checks the real path (lib/pathKey.js), so a link into a protected folder counts.
+// The hook guard (AG-INT-1b, review L2) comes first: a write into a `.agents` or `.gemini` folder (not Antigravity's
+// app data under `.gemini/antigravity`, see GEMINI_APP_DATA) or into this folder (bridge.cjs, the policy) is denied for
+// every role but the orchestrator, who gets force_ask (a deny from assessWrite still wins). A shell call (run_command,
+// send_input) is treated the same way before assessShell when its working folder (the hook's cwd or a `Cwd` argument)
+// is such a folder or its line names `.agents` or `.gemini`. The line check reads text only, so like lib/writeGuard.js
+// it stops mistakes and casual tampering, not a determined script; paths (write targets, working folders) are checked
+// as real paths (lib/pathKey.js), so a link into a protected folder counts.
 // No defaults that allow: the four required callbacks must be given, and a callback answer outside pass, ask,
 // force_ask and deny throws. Pure apart from the real path lookup (no writes). Tested in
 // lib/__tests__/antigravityHooks.test.ts.
 // =============================================================
 'use strict';
 
+const path = require('node:path');
 const { TOOLS } = require('./facts.js');
 const { WRITE_TOOLS, READ_TOOLS } = require('./toolPaths.js');
 const PK = require('../../pathKey.js');
@@ -34,17 +37,27 @@ const PRECEDENCE = Object.freeze({ pass: 0, ask: 1, force_ask: 2, deny: 3 });
  * and a policy path. An agent that could write any of them could point the hook at a policy of its own. Folder names
  * compare case folded on every platform (stricter than the file system needs, never looser).
  */
-const HOOK_FOLDERS = Object.freeze(['.agents', '.gemini']);
-/** The same folder names in a shell line, as a whole path part (so `my.agents` or `.agentsx` is not one). */
+/**
+ * Antigravity's own app data under `.gemini` (fix round 1, reviewer M1): conversation artifacts and transcripts
+ * (`antigravity/brain/<id>`, the artifactDirectoryPath) and playground workspaces. Not hook files, so a track may write
+ * there; everything else under `.gemini` (config, plugins, settings, mcp_config.json, a folder this file does not know)
+ * stays guarded, and a `.agents` or `.gemini` folder inside the app data is guarded again.
+ */
+const GEMINI_APP_DATA = Object.freeze(['antigravity/brain', 'antigravity/playground']);
+/** The folder names in a shell line, as a whole path part (so `my.agents` or `.agentsx` is not one). */
 const HOOK_FOLDER_IN_SHELL = /(?:^|[\s"'`=\\/(;,|&<>])\.(?:agents|gemini)(?=$|[\s"'`\\/);,|&<>])/i;
+
+/** A path part as Windows reads it: no `:stream` suffix, no trailing dots or spaces (`.agents.` is `.agents`). */
+const asWindowsReads = (part) => part.replace(/:.*$/, '').replace(/[. ]+$/, '');
 
 /** What the hook guard protects at this path (a label), or null. Real paths through lib/pathKey.js, so a link counts. */
 function hookFileOf(filePath) {
   if (typeof filePath !== 'string' || !filePath) return null;
   for (const k of PK.keys(filePath)) {
-    const parts = k.toLowerCase().split('/');
-    const folder = HOOK_FOLDERS.find((f) => parts.includes(f));
-    if (folder) return `${folder}/`;
+    const parts = k.toLowerCase().split('/').map(asWindowsReads);
+    if (parts.includes('.agents')) return '.agents/';
+    const appData = (i) => GEMINI_APP_DATA.includes(parts.slice(i + 1, i + 3).join('/'));
+    if (parts.some((p, i) => p === '.gemini' && !appData(i))) return '.gemini/';
   }
   return PK.rels(filePath, __dirname).length > 0 ? 'the Antigravity bridge and policy folder' : null;
 }
@@ -56,9 +69,39 @@ const hookGuard = (what, role) => {
     : { kind: 'deny', reason: `${reason} Role "${role}" may not change it.` };
 };
 
-/** A shell line that names a hook folder: denied for every role but the orchestrator (a mistake guard; see the header). */
-function shellHookGuard(text, context) {
-  return context.role !== 'orchestrator' && HOOK_FOLDER_IN_SHELL.test(text) ? hookGuard('.agents/ or .gemini/', context.role) : null;
+/**
+ * The folders a shell call runs in (fix round 1, security M1): the hook's cwd and a `Cwd` argument (run_command's
+ * working folder; relative: from the hook's cwd). A Cwd that is not a usable string throws, fail closed.
+ */
+function shellDirs(input) {
+  const dirs = [input.cwd];
+  const cwdArg = input.tool.input?.Cwd;
+  if (cwdArg !== undefined && cwdArg !== null) {
+    if (typeof cwdArg !== 'string' || !cwdArg.trim() || /[\0\r\n]/.test(cwdArg)) {
+      throw new Error('run_command Cwd must be a non-empty string without NUL bytes or line breaks');
+    }
+    dirs.push(path.resolve(input.cwd, cwdArg));
+  }
+  return dirs;
+}
+
+/**
+ * The hook guard for a shell call: a working folder in a hook folder, or a line that names `.agents` or `.gemini` (a
+ * mistake guard; see the header). Denied for every role but the orchestrator, who gets force_ask (fix round 1, L1).
+ */
+function shellHookGuard(text, input, context) {
+  for (const dir of shellDirs(input)) {
+    const what = hookFileOf(dir);
+    if (what) return hookGuard(`${what} (the command's working folder)`, context.role);
+  }
+  return HOOK_FOLDER_IN_SHELL.test(text) ? hookGuard('.agents/ or .gemini/', context.role) : null;
+}
+
+/** A guard deny wins at once; otherwise the stricter of the guard and the queue's own rule (a rule deny still wins). */
+async function guarded(guard, assessRule) {
+  if (guard?.kind === 'deny') return guard;
+  const rule = await assessRule();
+  return guard && PRECEDENCE[guard.kind] > PRECEDENCE[rule.kind] ? guard : rule;
 }
 
 function checkResult(result, label) {
@@ -105,28 +148,29 @@ function createPolicy({ lookupRun, assessWrite, assessShell, assessOtherTool, as
       if (WRITE_TOOLS.has(name)) {
         return strictest(
           input.tool.paths,
-          async (filePath) => {
+          (filePath) => {
             const what = hookFileOf(filePath);
-            const guard = what ? hookGuard(what, context.role) : null;
-            if (guard?.kind === 'deny') return guard;
-            const rule = checkResult(await assessWrite({ input, context, filePath }), 'write');
-            return guard && PRECEDENCE[guard.kind] > PRECEDENCE[rule.kind] ? guard : rule;
+            return guarded(what ? hookGuard(what, context.role) : null, async () =>
+              checkResult(await assessWrite({ input, context, filePath }), 'write'),
+            );
           },
           'write',
         );
       }
+
+      const shell = (text) => guarded(shellHookGuard(text, input, context), async () => checkResult(await assessShell(input, context), 'shell'));
 
       if (name === 'run_command') {
         if (typeof input.tool.input?.CommandLine !== 'string') throw new Error('Missing run_command CommandLine');
         if (input.tool.bypassSandbox && context.role !== 'orchestrator') {
           return { kind: 'deny', reason: `Sandbox guard: role "${context.role}" may not run commands with BypassSandbox=true.` };
         }
-        return shellHookGuard(input.tool.input.CommandLine, context) ?? checkResult(await assessShell(input, context), 'shell');
+        return shell(input.tool.input.CommandLine);
       }
 
       if (name === 'manage_task' && input.tool.input?.Action === 'send_input') {
         if (typeof input.tool.input?.Input !== 'string') throw new Error('Missing manage_task send_input Input');
-        return shellHookGuard(input.tool.input.Input, context) ?? checkResult(await assessShell(input, context), 'shell');
+        return shell(input.tool.input.Input);
       }
 
       if (READ_TOOLS.has(name)) {
