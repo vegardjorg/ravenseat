@@ -621,6 +621,17 @@ function autoRunRefusal({ ids, threshold, known = [], ready = [], memory = null,
 }
 
 /**
+ * Whether the pulse runs the auto batch in its own process instead of starting it detached: only the tests' seam
+ * RAVENSEAT_AUTO_BATCH=inline, and only under the test runner (VITEST set). Outside it the variable is ignored, so an
+ * inherited value can never turn the read-only pulse-check into a process that merges. Pure.
+ * @param {NodeJS.ProcessEnv|Record<string, string|undefined>} env
+ */
+function autoInline(env) {
+  const vitest = String(env?.VITEST ?? '').trim().toLowerCase();
+  return env?.RAVENSEAT_AUTO_BATCH === 'inline' && vitest !== '' && vitest !== 'false' && vitest !== '0';
+}
+
+/**
  * Whether a process id is alive: lib/pidIdentity.js pidAlive (signal 0; ESRCH dead, any other error alive, so an
  * unclear answer never takes a lock over).
  */
@@ -851,4 +862,5 @@ module.exports = {
   autoSteps,
   autoRunIds,
   autoRunRefusal,
+  autoInline,
 };

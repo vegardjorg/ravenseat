@@ -152,7 +152,7 @@ function project() {
   };
   const firstParent = () =>
     g(['log', '--first-parent', '--format=%s', `${start}..develop`]).split('\n').filter(Boolean).reverse();
-  return { folder, repo, g, run, ranSteps, find, track, start, firstParent, tasks, writeQueue };
+  return { folder, repo, g, run, ranSteps, find, track, start, firstParent, tasks, writeQueue, env };
 }
 
 describe('merge --batch: one gate run for N merges (red first)', () => {
@@ -681,6 +681,15 @@ describe('AUTO-BATCH: the pure rules (threshold, 0 = off, once, the PARTIAL that
     for (const bad of [null, '', '-A', 'A,,B', 'A,--force', 'A B', 'A;B']) expect(BM.autoRunIds(bad)).toBeNull();
   });
 
+  it('r3: RAVENSEAT_AUTO_BATCH=inline counts only under the test runner (VITEST set); outside it the variable is ignored', () => {
+    expect(BM.autoInline({ RAVENSEAT_AUTO_BATCH: 'inline', VITEST: 'true' })).toBe(true);
+    expect(BM.autoInline({ RAVENSEAT_AUTO_BATCH: 'inline' })).toBe(false);
+    for (const off of ['', '0', 'false', ' FALSE ']) expect(BM.autoInline({ RAVENSEAT_AUTO_BATCH: 'inline', VITEST: off })).toBe(false);
+    expect(BM.autoInline({ RAVENSEAT_AUTO_BATCH: 'detached', VITEST: 'true' })).toBe(false);
+    expect(BM.autoInline({ VITEST: 'true' })).toBe(false);
+    expect(BM.autoInline(undefined)).toBe(false);
+  });
+
   it('parsePlan and autoSteps: the batch, then the cost-solo merges in delivery order; other SOLO reasons are left', () => {
     const plan = [
       'SOLO E: its test pick is 10 % of the test files, under 20 %: a solo quick gate is cheaper (ravenseat merge E)',
@@ -769,5 +778,89 @@ describe('AUTO-BATCH: pulse-check starts the batch merge itself (temp repos, the
     expect(again.code).toBe(2);
     expect(again.out).toMatch(/unknown flag --auto-batch-run/);
     expect(held.ranSteps()).toEqual([]);
+  });
+
+  it('r3: outside the test runner (no VITEST) the pulse ignores RAVENSEAT_AUTO_BATCH=inline and takes the detached path', () => {
+    const p = autoProject(3);
+    for (const id of ['A', 'B', 'C', 'D']) p.track(id, { [`${id.toLowerCase()}.txt`]: `${id}\n` });
+    // The detached path starts with the runs folder; a file in its place makes that path stop right there with its own
+    // line, so this test never leaves a detached merge behind. The inline path never touches the runs folder.
+    fs.writeFileSync(path.join(p.folder, 'runs'), 'not a folder\n');
+    const env: NodeJS.ProcessEnv = { ...p.env, QUEUE_STUCK_PIGGYBACK: 'off' };
+    for (const k of Object.keys(env)) if (/^VITEST/.test(k)) delete env[k];
+    expect(env.RAVENSEAT_AUTO_BATCH).toBe('inline');
+    const r = spawnSync(process.execPath, [QUEUE, 'pulse-check'], { encoding: 'utf8', env, cwd: p.repo, timeout: 120_000 });
+    const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+    expect(out).toMatch(/\(auto batch: /);
+    expect(out).not.toMatch(/AUTO BATCH (plan|started)/);
+    expect(p.ranSteps()).toEqual([]);
+    for (const id of ['A', 'B', 'C', 'D']) expect(p.find(id).status).toBe('review');
+    // The same project under the runner (VITEST set, as every other test here): the seam runs the batch in-process.
+    fs.rmSync(path.join(p.folder, 'runs'), { force: true });
+    fs.rmSync(path.join(p.folder, 'auto-batch.json'), { force: true });
+    expect(p.run('pulse-check').out).toMatch(/AUTO BATCH .* merge --batch A B C D: exit 0/);
+    for (const id of ['A', 'B', 'C', 'D']) expect(p.find(id).status).toBe('done');
+  });
+});
+
+describe('AUTO-BATCH r3: the run itself (cmdAutoBatchRun, temp repos) refuses what the pulse did not decide', () => {
+  it('a set the pulse did not start, a moved base and merge.autoBatch 0 are refused with no step run; the started set runs', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.config.json');
+    const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const setAuto = (autoBatch: number) => fs.writeFileSync(file, JSON.stringify({ ...cfg, merge: { autoBatch } }));
+    setAuto(3);
+    const ids = ['A', 'B', 'C', 'D'];
+    for (const id of ids) p.track(id, { [`${id.toLowerCase()}.txt`]: `${id}\n` });
+    // cmdAutoBatchRun called directly (the dispatch in cli/merge.mjs is a WIRE line): its argv is merge --auto-batch-run <ids>.
+    const driver = path.join(p.folder, 'auto-run.mjs');
+    const pulse = path.resolve(__dirname, '..', '..', 'cli', 'pulseCheck.mjs');
+    fs.writeFileSync(
+      driver,
+      [
+        "import { pathToFileURL } from 'node:url';",
+        `const m = await import(pathToFileURL(${JSON.stringify(pulse)}).href);`,
+        'm.cmdAutoBatchRun();',
+        '',
+      ].join('\n'),
+    );
+    const autoRun = (list: string[]) => {
+      const r = spawnSync(process.execPath, [driver, 'merge', '--auto-batch-run', list.join(',')], {
+        encoding: 'utf8', env: { ...p.env, QUEUE_STUCK_PIGGYBACK: 'off' }, cwd: p.repo, timeout: 120_000,
+      });
+      return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+    };
+    const remember = (list: string[]) =>
+      expect(BM.writeAutoMemory(p.folder, { key: BM.autoKey(list, p.g(['rev-parse', 'develop'])), at: new Date().toISOString(), ids: list })).toBeTruthy();
+    const refused = (list: string[], why: RegExp) => {
+      const r = autoRun(list);
+      expect(r.out).toMatch(/AUTO BATCH: refused, /);
+      expect(r.out).toMatch(why);
+      expect(r.out).not.toMatch(/AUTO BATCH plan/);
+      expect(r.code).toBe(1);
+      expect(p.ranSteps()).toEqual([]);
+      expect(fs.existsSync(path.join(p.folder, 'auto-batch.lock'))).toBe(false);
+      for (const id of ids) expect(p.find(id).status).toBe('review');
+    };
+    const notStarted = /not the set the pulse started/;
+
+    // (a) The pulse started nothing (no auto-batch.json), then a set other than the one it started.
+    refused(ids, notStarted);
+    remember(ids);
+    refused(['A', 'B', 'C'], notStarted);
+    // (b) The base moved after the pulse started this set.
+    p.g(['commit', '-q', '--allow-empty', '-m', 'base moved']);
+    refused(ids, notStarted);
+    // (c) merge.autoBatch 0, with the memory right for this base.
+    remember(ids);
+    setAuto(0);
+    refused(ids, /merge\.autoBatch is 0 \(off\)/);
+    // The control: on again, the started set on this base runs, one batch gate.
+    setAuto(3);
+    const ok = autoRun(ids);
+    expect(ok.out).toMatch(/AUTO BATCH .* merge --batch A B C D: exit 0/);
+    expect(ok.code).toBe(0);
+    expect(p.ranSteps().filter((s) => s === 'batch-gate')).toEqual(['batch-gate']);
+    for (const id of ids) expect(p.find(id).status).toBe('done');
   });
 });

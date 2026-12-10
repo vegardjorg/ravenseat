@@ -749,8 +749,8 @@ function spawnAutoBatch(ids) {
 
 /**
  * The pulse's auto batch: with more than merge.autoBatch tasks ready to merge, no run holding the lock and no start for
- * this set on this base head yet, it starts one run (detached; RAVENSEAT_AUTO_BATCH=inline runs it in this process, for the
- * tests). Returns { started, active, lines, quiet }: active (a run started or going) drops the MERGE BATCH item, which
+ * this set on this base head yet, it starts one run (detached; RAVENSEAT_AUTO_BATCH=inline runs it in this process, only
+ * under the test runner: lib/batchMerge.js autoInline). Returns { started, active, lines, quiet }: active (a run started or going) drops the MERGE BATCH item, which
  * would only point at the same merge; `quiet` lines are shown like GATE QUEUE (with items or --include-owner). Never throws.
  */
 function autoBatchStep(queue, { found = [], now = Date.now() } = {}) {
@@ -769,7 +769,7 @@ function autoBatchStep(queue, { found = [], now = Date.now() } = {}) {
     if (!BM.writeAutoMemory(FOLDER, { key: d.key, at: new Date(now).toISOString(), ids: ready }))
       return { ...none, lines: [`(auto batch: its memory could not be written in ${FOLDER}, so nothing was started)`] };
     const head = `AUTO BATCH started for ${list} (${d.why}): the plan, the batch, then the cost-solo merges in delivery order`;
-    if (process.env.RAVENSEAT_AUTO_BATCH === 'inline') {
+    if (BM.autoInline(process.env)) {
       const out = [];
       runAutoBatch(ready, { say: (l) => out.push(l) });
       return { started: true, active: true, lines: [`${head}.`, ...out], quiet: [] };
