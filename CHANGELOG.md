@@ -16,6 +16,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Fixed
 - `pulse-check` says a finished wait-mode run once, and a track waiting in the gate queue is WAITING, not GONE (PULSE-NOISE).
+- A red full run keeps its failing test files when npm prints its update notice after the vitest summary.
 
 ### Hardened
 - A gate step with no output for `gates.noProgressMin` minutes (10 by default, 0 = off) is stopped as STALLED, not completed and not red, and its gate slot is freed (GATE-WD).

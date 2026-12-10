@@ -385,10 +385,12 @@ function failingTestFiles(output) {
   // dp1 r2 #2 and #6: a type error block, or a run cut short (bail, an interrupt), is a failure the FAIL lines miss.
   if (/Unhandled (Error|Rejection)|^\s*(Type )?Errors\s+\d+\s+errors?\b|\binterrupted\b|\bbail(ed)?\b|\baborted\b/im.test(text)) return null;
   // dp1 r2 #2: the vitest summary must be the last block: after "Test Files" only its own lines and npm's exit lines.
+  // npm's own notices count as exit lines too (10.12: npm's once-a-day "new major version" notice after the summary made
+  // every red full run lose its failing files).
   const lines = text.split(/\r?\n/);
   const last = lines.findLastIndex((l) => /^\s*Test Files\s/.test(l));
   if (last < 0) return null;
-  const tailOk = (l) => !l.trim() || /^\s*(Tests|Snapshots|Start at|Duration)\s/.test(l) || /^\s*npm (error|ERR!)\s/.test(l);
+  const tailOk = (l) => !l.trim() || /^\s*(Tests|Snapshots|Start at|Duration)\s/.test(l) || /^\s*npm (error|ERR!|notice)(\s|$)/.test(l);
   if (!lines.slice(last + 1).every(tailOk)) return null;
   const files = [];
   const confirmed = new Set();

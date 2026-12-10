@@ -166,6 +166,20 @@ describe('failingTestFiles: the failing test files of a red vitest run, only whe
     ].join('\n');
     expect(DC.failingTestFiles(out)).toEqual(['lib/__tests__/a.test.ts', 'scripts/__tests__/b.test.mjs']);
   });
+  it("npm's update notice after the summary is an exit line, not output after it (10.12)", () => {
+    const out = [
+      ' ❯ lib/__tests__/a.test.ts (4 tests | 1 failed) 12ms',
+      ' FAIL  lib/__tests__/a.test.ts > group > one',
+      ' Test Files  1 failed | 5 passed (6)',
+      '      Tests  1 failed | 40 passed (41)',
+      '',
+      'npm notice',
+      'npm notice New major version of npm available! 11.13.0 -> 12.2.3',
+      'npm notice To update run: npm install -g npm@12.2.3',
+    ].join('\n');
+    expect(DC.failingTestFiles(out)).toEqual(['lib/__tests__/a.test.ts']);
+    expect(DC.failingTestFiles(`${out}\n some test output`)).toBeNull();
+  });
   it('null when it cannot account for every failure: no summary, a count that differs, unhandled errors, no FAIL line', () => {
     const fail = ' FAIL  lib/__tests__/a.test.ts > x';
     expect(DC.failingTestFiles(fail)).toBeNull();
