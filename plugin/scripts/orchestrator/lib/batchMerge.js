@@ -24,6 +24,10 @@
 //     with full gate runs (bors). The culprit is dropped, the rest is packed again from the base head and gated once more
 //     (K-1). A culprit that cannot be isolated leaves the base untouched.
 //
+//   * Cost (MB-1, BM-1 section 2): a task whose quick-gate pick is under MIN_SHARE of the test files merges solo, and
+//     the plan's verdict weighs sum(share) x Q (quick gate, full pick) against COST_FACTOR x F (full run) from
+//     test-runs.jsonl (pickShare, runTimes, batchCost, verdictLine, batchTrigger for the pulse).
+//
 // Pure apart from the git and gate functions it is handed (git(args, { input, env }) -> { code, out, err }; the gate and
 // the file runs are callbacks), so the tests drive it against temporary repos. The I/O (the queue, the lock, the copy
 // the gate runs in, the fast-forward, done) is in cli/merge.mjs cmdMergeBatch.
@@ -81,7 +85,7 @@ function messageFor(c, { into = 'main', originRepo = null, config = {} } = {}) {
  * @param {{ tip?: string|null, ahead?: number, gate?: 'green'|'red'|'missing'|'off', done?: 'green'|'red'|'missing'|'off',
  *   guardStop?: string|null, foreign?: string[], migration?: string|null, mergeHooks?: boolean, wiringOpen?: number,
  *   reviewStop?: string|null, ownerWaits?: string[], focus?: number, noTest?: boolean, catalogStop?: boolean,
- *   shareStop?: string|null }} f
+ *   shareStop?: string|null, pick?: number|null }} f  (pick: the share of the test files receive's quick gate picked, MB-1)
  * @returns {{ ok: boolean, reason: string|null }}
  */
 function eligibility(o, f = {}) {
@@ -108,6 +112,7 @@ function eligibility(o, f = {}) {
   if (f.noTest) return no('a fix without a proven red test');
   if (f.catalogStop) return no('a catalog stop rule');
   if (f.shareStop) return no(f.shareStop);
+  if (f.pick != null && f.pick < MIN_SHARE) return no(pickReason(f.pick));
   return { ok: true, reason: null };
 }
 
@@ -398,7 +403,112 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
   };
 }
 
+// ---- The cost verdict (MB-1, BM-1 section 2) ---------------------------------------------------------------------------
+//
+// A batch replaces N quick gates on the tips (each runs its own test pick, share s of the suite, at Q for a full pick)
+// with one full gate on the chain (F). It pays when sum(s) x Q >= COST_FACTOR x F; the factor leaves room for the culprit
+// search a red batch costs. A task whose own pick is under MIN_SHARE is cheaper solo in any case. The shares come from
+// receive's quick-gate log on the task (pickShare), Q and F from the local test run log test-runs.jsonl (runTimes).
+
+/** Under this share of the test files a task's quick gate is cheaper than its part of a full batch gate. */
+const MIN_SHARE = 0.2;
+/** The batch pays when the solo quick gates cost at least this many full runs. */
+const COST_FACTOR = 1.5;
+/** Q and F are the median of at most this many newest rows. */
+const RUN_ROWS = 5;
+
+const pct = (s) => `${Math.round(s * 100)} %`;
+const mins = (sec) => `${(sec / 60).toFixed(1)} min`;
+const pickReason = (s) => `its test pick is ${pct(s)} of the test files, under ${pct(MIN_SHARE)}: a solo quick gate is cheaper`;
+
+// The same lines cli/merge/receiveChecks.mjs reads (WIDE_LINE, PICK_LINE): scripts/test-changed.mjs prints
+// `test:changed: FULL: <why>` or `test:changed: <n> of <total> test files (...)`.
+const WIDE_PICK = /^(?:[\w.-]+:\s*)*FULL\b/;
+const SOME_PICK = /^(?:[\w.-]+:\s*)*(\d+) of (\d+) test files\b/;
+
+/**
+ * The share of the test files a quick gate picked, from its log: a FULL line is 1, `<n> of <total> test files` is
+ * n/total; the last pick line wins (a rerun prints its own). null when the log has no pick line. Pure.
+ */
+function pickShare(text) {
+  let share = null;
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    if (WIDE_PICK.test(line)) share = 1;
+    else {
+      const m = SOME_PICK.exec(line);
+      if (m && Number(m[2]) > 0) share = Math.min(1, Number(m[1]) / Number(m[2]));
+    }
+  }
+  return share;
+}
+
+const median = (xs) => {
+  if (!xs.length) return null;
+  const s = [...xs].sort((x, y) => x - y);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+
+/**
+ * Q and F in seconds from test-runs.jsonl rows (oldest first, as the log appends): Q = the median run_s of the newest
+ * RUN_ROWS quick gate runs with a full pick (via test:changed, gate true, mode full, not a --list); F = the median of the
+ * newest RUN_ROWS whole-suite runs (via vitest, mode full). null when there is no such row. Pure.
+ */
+function runTimes(rows) {
+  const ok = (r) => r && typeof r === 'object' && Number.isFinite(r.run_s) && r.run_s > 0 && r.mode === 'full';
+  const newest = (pred) => median((rows ?? []).filter((r) => ok(r) && pred(r)).slice(-RUN_ROWS).map((r) => r.run_s));
+  return {
+    Q: newest((r) => r.via === 'test:changed' && r.gate === true && !r.list),
+    F: newest((r) => r.via === 'vitest'),
+  };
+}
+
+/**
+ * The cost rule for a chain: sum(share) x Q against COST_FACTOR x F. A share that is not known counts as a full pick (1).
+ * pays: true, false, or null when Q or F is not known (the rule is not checked then). Pure.
+ * @param {{ shares: (number|null)[], Q: number|null, F: number|null }} x
+ */
+function batchCost({ shares, Q, F }) {
+  const sum = (shares ?? []).reduce((t, s) => t + (s == null ? 1 : s), 0);
+  if (!(Q > 0) || !(F > 0)) return { sum, solo: null, batch: null, pays: null, text: 'no quick or full run times in test-runs.jsonl: the cost rule was not checked' };
+  const solo = sum * Q;
+  const batch = COST_FACTOR * F;
+  const pays = solo >= batch;
+  return {
+    sum, solo, batch, pays,
+    text: `picks ${sum.toFixed(2)} x quick ${mins(Q)} = ${mins(solo)} ${pays ? '>=' : '<'} ${COST_FACTOR} x full ${mins(F)} = ${mins(batch)}`,
+  };
+}
+
+/**
+ * The one verdict line of a plan: `BATCH <ids> (<why>)` or `SOLO <ids> (<why>)`. SOLO when the chain is under minSize or
+ * the cost rule says the solo quick gates are cheaper; BATCH otherwise (also when the rule could not be checked). Pure.
+ */
+function verdictLine({ ids, cost, minSize = DEFAULTS.minSize }) {
+  const list = (ids ?? []).join(' ') || '(none)';
+  if ((ids ?? []).length < minSize) return `SOLO ${list} (a batch needs ${minSize} in the chain)`;
+  if (cost?.pays === false) return `SOLO ${list} (${cost.text}: solo quick gates are cheaper)`;
+  if (cost?.pays === true) return `BATCH ${list} (${cost.text})`;
+  return `BATCH ${list} (one gate run for ${ids.length}; ${cost?.text ?? 'the cost rule was not checked'})`;
+}
+
+/**
+ * The pulse trigger (BM-1 section 2): eligible >= 3, or >= 2 with the review column at maxReview, and the cost rule
+ * holds (not just unknown). Pure.
+ */
+function batchTrigger({ eligible, review, maxReview, cost }) {
+  const enough = eligible >= 3 || (eligible >= 2 && maxReview != null && review >= maxReview);
+  return Boolean(enough && cost?.pays === true);
+}
+
 module.exports = {
+  MIN_SHARE,
+  COST_FACTOR,
+  pickShare,
+  runTimes,
+  batchCost,
+  verdictLine,
+  batchTrigger,
   DEFAULTS,
   MAX_SIZE_CAP,
   setupOf,

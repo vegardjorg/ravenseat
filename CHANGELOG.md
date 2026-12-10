@@ -5,6 +5,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+### Added
+- `merge --batch --plan` weighs the batch against solo quick gates (picks from receive's gate log, run times from test-runs.jsonl) and prints one BATCH or SOLO verdict; a pick under 20 % merges solo, and the pulse names a batch that pays (MB-1).
+
 ## 0.25.0 (2026-12-10)
 
 ### Added

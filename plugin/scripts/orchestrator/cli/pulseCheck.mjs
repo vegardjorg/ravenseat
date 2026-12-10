@@ -77,6 +77,7 @@ import { logEvent, logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
 import { a, autoAcceptIn, CLI, CONFIG, edit, FOLDER, HERE, L, MAIN_TREE, pulseCursor, read, readCursor, require, uncommittedPaths } from './context.mjs';
 import { inspectionDue } from './inspection.mjs';
+import { batchPulseItem } from './merge.mjs';
 import { dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findWithoutAgent, measureLoad, trackReport } from './tracks.mjs';
 
 const SW = require('./lib/stuckSweep.js');
@@ -349,6 +350,15 @@ function autoAcceptItems(queue) {
   } catch {
     return [];
   }
+}
+
+/**
+ * MB-1: review tasks that pay to merge as one batch (cli/merge.mjs batchPulseItem, lib/batchMerge.js batchTrigger):
+ * one MERGE BATCH item while the rule holds, with the read-only plan as the next command. Nothing is merged here.
+ */
+function batchItems(queue) {
+  const b = batchPulseItem(queue);
+  return b ? [b.line] : [];
 }
 
 /** Inspection proposals the pulse's next hourly scan would add. */
@@ -630,6 +640,7 @@ export function cmdPulseCheck() {
     ...runItems(),
     ...processItems(),
     ...wiringItems(queue),
+    ...batchItems(queue),
     ...conflictPulseItems(),
     ...autoAcceptItems(queue),
     ...inspectionItems(),
