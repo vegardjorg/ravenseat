@@ -16,7 +16,6 @@ const TK = require('./timeCost.js');
 const EVENT = 'dialog-wait';
 /** The number of nights on the chart (the same window as the other Statistics charts). */
 const NIGHTS = 14;
-const DAY_MS = 86_400_000;
 /** Time zone offsets are whole quarter hours, so the local hour is constant within a UTC quarter hour. */
 const QUARTER_MS = 15 * 60_000;
 
