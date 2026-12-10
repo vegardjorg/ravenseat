@@ -5,6 +5,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+### Fixed
+- A red full run keeps its failing test files when npm prints its update notice after the vitest summary.
+
 ## 0.24.0 (2026-12-09)
 
 ### Added
