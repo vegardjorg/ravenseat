@@ -574,9 +574,10 @@ export function cmdAdd() {
     // K/D/D+, a D/D+ without a size. Warnings only; start and fill say them again. The protected path has its own line.
     // Not for a track's proposal: a track needs only id, title and mission, and the owner decides the rest on approval;
     // the lines come at the start, where the orchestrator reads them.
-    // OF-1 (FR-40): a task with no owned_files gets ONE line with what happens later and the fix, also for a track's
-    // proposal (the approver reads it); it replaces the shorter PS-2 line (lib/startChecks.js emptyOwnershipLine).
-    const noFiles = noOwnedFilesLine(n, protectedPaths);
+    // OF-1 (FR-40): a task with no owned_files gets ONE line with what happens later and the fix; it replaces the
+    // shorter PS-2 line (lib/startChecks.js emptyOwnershipLine). Not for a track's proposal: the track cannot run the
+    // `edit <id> --files` fix it names, and the orchestrator gets the PS-2 line at start and fill, like the lines above.
+    const noFiles = track ? null : noOwnedFilesLine(n, protectedPaths);
     if (noFiles) console.log(noFiles);
     if (!track)
       for (const l of startCheckLines(n, { skip: named ? [named] : [] }))
