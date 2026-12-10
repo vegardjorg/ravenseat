@@ -104,6 +104,11 @@
 // push-check's FLAKY line, a finding per file in an evidence run, filed after the tamper checks); red again names every
 // red file and the command for only them, and the files that did pass this time are still flaky_files. Unknown files,
 // a time-out, a dirty tree or more files than gates.flakyRerunMaxFiles (10): no rerun, one line why, the full red stands.
+// QUICK-FAIL (FR-26, load review 10.12): a red --quick run gets the same file rerun; where it cannot run, a --quick run
+// keeps the command rerun above. Its summary names every red test file it knows ("Red test files (n): ...", ten, then
+// "+N more" and the log) or says "not known", and the result line never shows a line of a red test run's output; the
+// command's row in the test run log (scripts/test-runs.mjs) gets failed_files and failed_file_count. Its evidence entry
+// stays without failing files.
 //
 // The database guard (lib/dbGuard.js, opt-in: dbGuard.localOnly): with it on, a probe gate command (pg_prove, supabase
 // test db, sqlx test, also through a package.json script) whose database URL or host is not local is not run. It is red
@@ -737,7 +742,7 @@ function baseCommand(command) {
  * Runs one shell command, with a time limit when `timeoutMs` is given. Resolves to { status, out, timedOut }.
  * Async, so the event loop stays free for the memory sampling and the signal handlers.
  */
-function runShell(command, { timeoutMs = null, progressMs = null, stallMs = null } = {}) {
+function runShell(command, { timeoutMs = null, progressMs = null, stallMs = null, rowOut = null } = {}) {
   const filled = baseCommand(command);
   if (filled.command == null) return Promise.resolve({ status: 1, out: `GATE SETUP: ${filled.error}.`, timedOut: false, stalled: false, lastTestFile: null });
   const shellCommand = filled.command;
@@ -770,7 +775,8 @@ function runShell(command, { timeoutMs = null, progressMs = null, stallMs = null
       detached: true,
       // Hidden windows passed on to the gate command and its children (lib/hideWindows.cjs: windowsHide here does not reach what the run starts).
       // The process guard's meta (lib/processGuard.js): the guard registers itself, lowers its priority and tags the track.
-      env: hiddenWindowsEnv(guardEnv(gateCommandEnv(), command, timeoutMs)), // scrubbed (lib/gateEnv.js): the check runs the track's code. With its own temp folder (lib/gateTemp.js)
+      // QUICK-FAIL (FR-26): rowOut, where scripts/test-runs.mjs notes the test run log row a --quick command wrote.
+      env: hiddenWindowsEnv(guardEnv(rowOut ? { ...gateCommandEnv(), RAVENSEAT_GATE_ROW_OUT: rowOut } : gateCommandEnv(), command, timeoutMs)), // scrubbed (lib/gateEnv.js): the check runs the track's code. With its own temp folder (lib/gateTemp.js)
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'], // no stdin: a command that reads it gets end of file instead of hanging
     });
@@ -1438,14 +1444,80 @@ const testsByCommand = new Map();
 // dp1 r1 #8: the failing test files of each red command of a --full run (lib/deltaClass.js failingTestFiles; null when
 // its output does not account for every failure). The entry gets them only when every red command's do and nothing
 // stopped at the time budget, so a later --delta can show that exactly those files were fixed.
+// QUICK-FAIL (FR-26): a --quick run records them the same way (the same plain vitest and no-bail rule), for its file
+// rerun and its summary; its evidence entry never gets them (failingFilesOfRun stays --full only).
 const failingByCommand = new Map();
+// QUICK-FAIL (FR-26): what a red --quick run's summary names, per red command whose output holds a vitest run
+// (lib/deltaClass.js vitestOutput): the recorded files, else for a wrapper around one vitest run (this repo's
+// `node scripts/test-changed.mjs --gate`, which bareVitest does not follow) what its output alone accounts for
+// (failingTestFiles: the summary last, nothing cut short, the counts adding up), else null ("not known"). Shown only:
+// never a rerun or evidence.
+const shownByCommand = new Map();
+// QUICK-FAIL review M1: a rerun's result line names its failing test files when the output is vitest's (never a passing line).
+function rerunFirst(command, out, runCwd) {
+  const DC = require('./lib/deltaClass.js');
+  return DC.vitestOutput(out) ? DC.quickFirstText(DC.failingTestFiles(out)) : firstErrorLine(gateType(command), out, runCwd);
+}
 function noteFailing(command, output, cacheBefore = null) {
-  if (mode !== 'full') return;
+  if (mode !== 'full' && mode !== 'quick') return;
   // dp1 r2 #2 and #6: only a single plain vitest run (through package.json scripts too) whose config sets no bail;
   // anything else may fail in ways its FAIL lines do not show. Read from runCwd, where the command ran.
   const DC = require('./lib/deltaClass.js');
   const bails = DC.CONFIG_NAMES.some((n) => DC.configBails(readRunFile(n)));
-  failingByCommand.set(command, DC.bareVitest(command, runScripts()) && !bails ? (DC.failingTestFiles(output) ?? DC.cacheFailingFiles({ before: cacheBefore, after: cacheBefore ? DC.readVitestResults(runCwd) : null, output })) : null);
+  const files = DC.bareVitest(command, runScripts()) && !bails ? (DC.failingTestFiles(output) ?? DC.cacheFailingFiles({ before: cacheBefore, after: cacheBefore ? DC.readVitestResults(runCwd) : null, output })) : null;
+  failingByCommand.set(command, files);
+  if (mode !== 'quick') return;
+  if (DC.vitestOutput(output)) shownByCommand.set(command, files ?? (bails ? null : DC.failingTestFiles(output)));
+  else shownByCommand.delete(command);
+}
+/** QUICK-FAIL: a new file name for a --quick command's test run log note (scripts/test-runs.mjs gateRowNote). */
+let rowOutCount = 0;
+function newRowOut() {
+  return path.join(require('node:os').tmpdir(), `ravenseat-gate-row-${process.pid}-${Date.now()}-${++rowOutCount}.jsonl`);
+}
+/**
+ * QUICK-FAIL (FR-26): adds a red --quick command's failing test files (failed_files, the first 50, and failed_file_count)
+ * to the test run log row the command wrote (scripts/test-runs.mjs), then removes the note. The note is written by the
+ * command, so only a file named test-runs.jsonl (or the RAVENSEAT_TEST_RUNS_LOG the command got) is touched, only a row
+ * written since the command started, and only by adding fields (lib/deltaClass.js addRunRowFields). Fail open: never a
+ * changed result.
+ */
+function addFilesToRunRow(rowOut, files, since) {
+  if (!rowOut) return;
+  try {
+    let notes = '';
+    try {
+      notes = fs.readFileSync(rowOut, 'utf8');
+    } catch {
+      return; // the command logged no row
+    }
+    if (!Array.isArray(files) || !files.length) return;
+    const DC = require('./lib/deltaClass.js');
+    const namedLog = gateCommandEnv().RAVENSEAT_TEST_RUNS_LOG;
+    const named = namedLog ? path.resolve(namedLog) : null;
+    for (const raw of notes.split('\n')) {
+      let note = null;
+      try {
+        note = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      const file = typeof note?.file === 'string' ? path.resolve(note.file) : null;
+      if (!file || typeof note.line !== 'string' || (path.basename(file) !== 'test-runs.jsonl' && file !== named)) continue;
+      const before = fs.readFileSync(file, 'utf8');
+      const after = DC.addRunRowFields(before, note.line, { failed_file_count: files.length, failed_files: files.slice(0, 50) }, { since: since - 1000 });
+      // Written only when no other run appended in between (everyone else only appends to the log).
+      if (after != null && fs.statSync(file).size === Buffer.byteLength(before)) fs.writeFileSync(file, after);
+    }
+  } catch {
+    // error-ignored: the log is a convenience; the gate's result never depends on it
+  } finally {
+    try {
+      fs.rmSync(rowOut, { force: true });
+    } catch {
+      // error-ignored: a temp file
+    }
+  }
 }
 /** A file of the folder the commands ran in (runCwd), or null. */
 function readRunFile(name) {
@@ -1519,12 +1591,14 @@ for (const command of gates) {
   }
   const t0 = Date.now();
   const refused = dbRefusal(command);
-  const vitestCacheBefore = mode === 'full' && !refused ? require('./lib/deltaClass.js').readVitestResults(runCwd) : null;
+  const vitestCacheBefore = (mode === 'full' || mode === 'quick') && !refused ? require('./lib/deltaClass.js').readVitestResults(runCwd) : null;
+  const rowOut = mode === 'quick' && !refused ? newRowOut() : null;
   const r = refused
     ? { status: 1, out: refused, timedOut: false }
-    : await runShell(command, { timeoutMs: deadline ? Math.max(1000, deadline - t0) : null, progressMs: PROGRESS_MS, stallMs: STALL_MS });
+    : await runShell(command, { timeoutMs: deadline ? Math.max(1000, deadline - t0) : null, progressMs: PROGRESS_MS, stallMs: STALL_MS, rowOut });
   const sec = (Date.now() - t0) / 1000;
   if (r.stalled) {
+    if (rowOut) addFilesToRunRow(rowOut, null, t0);
     durations[command] = sec;
     timedOutAny = true; // not completed: the evidence entry and the time log say timed_out, never a plain red
     stalledGates.add(command);
@@ -1567,13 +1641,17 @@ for (const command of gates) {
         name: command,
         status: green ? 'GREEN' : timedOut ? 'TIMEOUT' : notRun ? 'NOT RUN' : 'RED',
         sec,
-        first: green || notRun ? '' : firstErrorLine(gateType(command), out, runCwd),
+        // QUICK-FAIL (FR-26): a red --quick test run names its failing files or says "not known", never a line of its
+        // output (the last line of a red run can be a passing test's).
+        first: green || notRun ? '' : shownByCommand.has(command) ? require('./lib/deltaClass.js').quickFirstText(shownByCommand.get(command)) : firstErrorLine(gateType(command), out, runCwd),
       },
       width,
     ),
   );
   if (logFile)
     fs.appendFileSync(logFile, `\n===== ${command} (exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s) =====\n${out}`);
+  // QUICK-FAIL: the failing files into the command's test run log row (a green or NOT RUN one: the note is only removed).
+  if (rowOut) addFilesToRunRow(rowOut, green || notRun ? null : shownByCommand.get(command), t0);
   // Green, but did any test run (lib/zeroTests.js, GS-1)? Only the tail of this command's own output is read.
   if (green) noteZeroTests(command, r.out);
 }
@@ -1584,9 +1662,13 @@ let flakyGates = [];
 // ---- The file rerun of a red full run (rf1, lib/trackFlaky.js filePlan, gates.flakyRerunFiles) ----
 // Only the failing test files, once, on the same commit, also in the main checkout; in a --full run it replaces the
 // command rerun below (which would rerun the whole suite). Before the tamper checks, so they cover it too.
+// QUICK-FAIL (load review 10.12): a red --quick run too, so a flaky file no longer reruns the whole quick command. Where
+// its file rerun cannot run (the failing files not known, a wrapper with no command for only them), a --quick run keeps
+// the command rerun below; a --full run never does. A --quick run with a red command that ran no tests (a linter) is
+// left to the command rerun as before, without a file rerun line.
 const FILE_SETUP = TF.fileSetup(K);
 const FILE_PLAN =
-  mode === 'full' && FILE_SETUP.enabled && failedGates.length && !stalledGates.size
+  (mode === 'full' || (mode === 'quick' && failedGates.every((c) => shownByCommand.has(c)))) && FILE_SETUP.enabled && failedGates.length && !stalledGates.size
     ? TF.filePlan({
         ...FILE_SETUP,
         failed: failedGates,
@@ -1606,7 +1688,7 @@ let fileRerunRed = null;
 // evidence entry's and the gate row's `flaky_files`, push-check's FLAKY line and a finding each (after the tamper checks).
 let flakyFiles = [];
 if (FILE_PLAN?.reason) {
-  const text = `No file rerun: ${FILE_PLAN.reason}. The full red stands.`;
+  const text = `No file rerun: ${FILE_PLAN.reason}.${mode === 'full' ? ' The full red stands.' : ''}`;
   console.log(text);
   if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
 }
@@ -1629,7 +1711,7 @@ if (FILE_PLAN?.runs.length) {
     const green = r.status === 0 && !r.timedOut;
     console.log(
       resultLine(
-        { name: `${run.rerun} (rerun)`, status: green ? 'GREEN' : r.timedOut ? 'TIMEOUT' : 'RED', sec, first: green ? '' : firstErrorLine(gateType(run.command), out, runCwd) },
+        { name: `${run.rerun} (rerun)`, status: green ? 'GREEN' : r.timedOut ? 'TIMEOUT' : 'RED', sec, first: green ? '' : rerunFirst(run.command, out, runCwd) },
         width,
       ),
     );
@@ -1694,7 +1776,7 @@ function fileFlakyFindings(files, { green }) {
         'finding',
         `Flaky test file: ${f}`.slice(0, 200),
         '--detail',
-        `Red in a full gate run, then green on a rerun of only the red test files on the same commit ${at}. ` +
+        `Red in a --${mode} gate run, then green on a rerun of only the red test files on the same commit ${at}. ` +
           `${green ? 'Counted as green' : 'The run stayed red for other files'}. Make the test deterministic.`,
         ...(projects.length === 1 ? ['--project', projects[0]] : []),
       ],
@@ -1714,7 +1796,8 @@ const RERUN = TF.rerunPlan({
   // a green rerun of the other red commands can never turn the refused one green.
   // rf1: a --full run whose file rerun decided (FILE_PLAN) gets no command rerun: that would rerun the whole suite.
   // GATE-WD: a stalled run is never rerun (its slot is already given back).
-  failed: FILE_PLAN || stalledGates.size || failedGates.some((c) => dbRefusal(c)) ? [] : failedGates,
+  // QUICK-FAIL: a --quick run whose file rerun could not run (FILE_PLAN with only a reason) keeps the command rerun.
+  failed: (FILE_PLAN && (mode === 'full' || FILE_PLAN.runs.length)) || stalledGates.size || failedGates.some((c) => dbRefusal(c)) ? [] : failedGates,
   startSha: START.sha,
   startClean: START.clean,
   // A time-out is not rerun (lib/trackFlaky.js rerunPlan says why): a second full budget usually stops again.
@@ -1753,7 +1836,7 @@ if (RERUN.commands.length) {
     else noteZeroTests(command, r.out);
     console.log(
       resultLine(
-        { name: `${command} (rerun)`, status: green ? 'GREEN' : r.timedOut ? 'TIMEOUT' : 'RED', sec, first: green ? '' : firstErrorLine(gateType(command), out, runCwd) },
+        { name: `${command} (rerun)`, status: green ? 'GREEN' : r.timedOut ? 'TIMEOUT' : 'RED', sec, first: green ? '' : rerunFirst(command, out, runCwd) },
         width,
       ),
     );
@@ -1830,7 +1913,8 @@ const recorded = recordEvidence({
   flakyFiles,
   zeroTests,
   testsSeen: TESTS_SEEN,
-  failingFiles: fileRerunRed ?? failingFilesOfRun(),
+  // A --full entry only (QUICK-FAIL: a --quick file rerun's red files never reach the evidence).
+  failingFiles: mode === 'full' ? (fileRerunRed ?? failingFilesOfRun()) : null,
   deltaFields: DELTA
     ? { base: DELTA.base, cleanAfter: cleanAfter === true, changed: [...DELTA.cls.tests, ...DELTA.cls.docs], ranFiles: ranFilesOfRun() }
     : null,
@@ -1926,6 +2010,25 @@ if (RED_FILES?.length) {
   if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
 }
 if (!RED_FILES?.length && mode === 'full' && failedCount && !surfaceChange && !recorded.tampered) { const t = require('./lib/deltaClass.js').unknownFilesText(logFile); console.log(t); if (logFile) fs.appendFileSync(logFile, `\n${t}\n`); }
+// QUICK-FAIL (FR-26): a red --quick run names every red test file it knows (ten, then "+N more" and the log), per red
+// command that ran tests, or says "not known" and where the output is; a red linter gets no such line. After a file
+// rerun that accounted for every file, only the files still red.
+if (mode === 'quick' && failedCount && !surfaceChange && !recorded.tampered) {
+  const DC = require('./lib/deltaClass.js');
+  const testRed = failedGates.filter((c) => shownByCommand.has(c) && !timedOutGates.has(c) && !stalledGates.has(c));
+  const byCommand = fileRerunRed ? [['', fileRerunRed]] : testRed.map((c) => [c, shownByCommand.get(c)]);
+  const lines = DC.quickFilesLines(byCommand, logFile);
+  // The command for only them, when each red test command has one (a plain vitest run; lib/trackFlaky.js fileRerunCommand).
+  const only = testRed.map((c) => {
+    const mine = (failingByCommand.get(c) ?? []).filter((f) => !fileRerunRed || fileRerunRed.includes(f));
+    return mine.length ? TF.fileRerunCommand(c, mine, runScripts()) : null;
+  });
+  if (lines.length && lines[0].startsWith('Red test files (') && only.length && only.every(Boolean)) lines[0] += ` Run only them: ${only.join(' ; ')}`;
+  for (const t of lines) {
+    console.log(t);
+    if (logFile) fs.appendFileSync(logFile, `\n${t}\n`);
+  }
+}
 process.exit(exitCode);
 
 /**

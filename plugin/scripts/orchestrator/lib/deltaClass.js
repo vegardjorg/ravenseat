@@ -539,6 +539,81 @@ function unknownFilesText(logFile) {
   return `Red test files: unknown (the output does not account for every failure), see ${logFile ? String(logFile) : 'the output above'}.`;
 }
 
+/**
+ * QUICK-FAIL (FR-26): whether an output holds a vitest run: one of the reporter's own lines (reporterLines), a "Test
+ * Files" summary, a FAIL line or a file line with failures. A red command without one (a linter, a script that stopped
+ * before its tests) is not a test run, and a red --quick run names no test files for it. Pure.
+ */
+function vitestOutput(output) {
+  return reporterLines(output).some((l) => /^\s*Test Files\s/.test(l) || /^\s*FAIL\s+\S/.test(l) || failedFileLine(l) != null);
+}
+
+/** "a, b, c (+N more)": the first `max` entries, then the count of the rest. */
+const listText = (files, max) => `${files.slice(0, max).join(', ')}${files.length > max ? ` (+${files.length - max} more)` : ''}`;
+
+/**
+ * QUICK-FAIL (FR-26): the lines a red --quick run prints about its failing test files, from `[command, files|null]` for
+ * each red command whose output holds a vitest run (vitestOutput). Every known file once (the first ten, then "+N more"
+ * and where the whole list is); a command whose files are not known says "not known" and where its whole output is, never
+ * a line of that output (the last line of a red run can be a passing test's). [] when no red command ran tests. Pure.
+ * @param {Array<[string, string[]|null]>} byCommand
+ * @param {string|null} logFile
+ * @returns {string[]}
+ */
+function quickFilesLines(byCommand, logFile) {
+  const where = logFile ? String(logFile) : 'the output above';
+  const known = [];
+  const unknown = [];
+  for (const [command, files] of byCommand ?? []) {
+    if (!Array.isArray(files) || !files.length) {
+      unknown.push(command);
+      continue;
+    }
+    for (const f of files) if (!known.includes(f)) known.push(f);
+  }
+  const out = [];
+  if (known.length) out.push(`Red test files (${known.length}): ${listText(known, 10)}${known.length > 10 ? `; all of them in ${where}` : ''}.`);
+  for (const c of unknown) out.push(`Red test files of \`${c}\`: not known (its output does not account for every failure), see ${where}.`);
+  return out;
+}
+
+/**
+ * QUICK-FAIL (FR-26): the short failure text of a red --quick command's result line when its output holds a vitest run:
+ * its failing files (three, then "+N more"), or "not known". Never a line of the output. Pure.
+ * @param {string[]|null} files
+ */
+function quickFirstText(files) {
+  return Array.isArray(files) && files.length ? `failing test files: ${listText(files, 3)}` : 'failing test files not known (see the Red test files line)';
+}
+
+/**
+ * QUICK-FAIL (FR-26): the test run log (test-runs.jsonl) with `fields` added to the newest line that is exactly `line`,
+ * or null (no such line, it is not a JSON object, or its time is before `since`). Only adds: a field the row already has
+ * keeps its value, and an undefined or null value is left out. Pure.
+ * @param {string} text  the log file's text
+ * @param {string} line  the row as its writer wrote it (scripts/test-runs.mjs appendRun reports it to gates.mjs)
+ * @param {Record<string, unknown>} fields
+ * @param {{ since?: number|null }} [opts]
+ * @returns {string|null}
+ */
+function addRunRowFields(text, line, fields, { since = null } = {}) {
+  const lines = String(text ?? '').split('\n');
+  const at = lines.lastIndexOf(String(line ?? ''));
+  if (!line || at < 0) return null;
+  let row = null;
+  try {
+    row = JSON.parse(lines[at]);
+  } catch {
+    return null;
+  }
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+  if (since != null && !(Date.parse(row.time) >= since)) return null;
+  const add = Object.entries(fields ?? {}).filter(([k, v]) => v !== undefined && v !== null && !Object.prototype.hasOwnProperty.call(row, k));
+  if (!add.length) return null;
+  lines[at] = JSON.stringify({ ...row, ...Object.fromEntries(add) });
+  return lines.join('\n');
+}
+
 /** "1 failed | 2 passed | 1 skipped (4)" as { failed, passed, ... }, or null unless the parts add up to the total. */
 function testFilesParts(text) {
   const m = /^((?:\d+ (?:failed|passed|skipped|todo)(?: \| |\s+(?=\()))+)\((\d+)\)$/.exec(String(text ?? '').trim());
@@ -665,6 +740,10 @@ module.exports = {
   cacheFailingFiles,
   readVitestResults,
   unknownFilesText,
+  vitestOutput,
+  quickFilesLines,
+  quickFirstText,
+  addRunRowFields,
   cutShort,
   reporterLines,
   ranTestFiles,
