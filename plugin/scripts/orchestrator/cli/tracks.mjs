@@ -27,6 +27,8 @@ import { missionLinkLines } from './taskLinksCheck.mjs';
 
 const AT = require('./lib/logic/attempt.js');
 const CL = require('./lib/clients/index.js');
+/** The cap of the log-time.mjs child (LH-T6): one line in the time log, so a hung child is cut and the queue goes on. */
+const LOG_TIME_TIMEOUT_MS = 120_000;
 
 export function logTime(id, event, remark) {
   try {
@@ -42,10 +44,12 @@ export function logTime(id, event, remark) {
       ],
       {
         stdio: 'ignore',
+        timeout: LOG_TIME_TIMEOUT_MS,
+        killSignal: 'SIGKILL',
       },
     );
   } catch {
-    /* the time log is an aid; the queue must not stop if it fails */
+    /* the time log is an aid; the queue must not stop if it fails (or hits its cap, LH-T6) */
   }
 }
 /**

@@ -23,6 +23,11 @@ import { docFindingsLine, existsSource, planError, readDoc, SOURCE_ROOT } from '
 
 // ---- plan check, plan modules and plan backup ----------------------------------------
 
+/** The cap of the make-index.mjs --check child (LH-T6). */
+const CHILD_TIMEOUT_MS = 120_000;
+/** The cap of the plan backup script (LH-T6): it copies the plans and may push them, so it gets more than a short child. */
+const BACKUP_TIMEOUT_MS = 600_000;
+
 /** The .md files under queuePlan.DOCUMENT_FOLDERS (relative paths with slashes), without hidden folders and node_modules. */
 function planDocuments() {
   const out = [];
@@ -76,7 +81,10 @@ function indexDrift() {
     cwd: KK.config().root,
     encoding: 'utf8',
     env: { ...process.env, QUEUE_FOLDER: FOLDER },
+    timeout: CHILD_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
   });
+  if (s.error?.code === 'ETIMEDOUT') return { status: 'error', text: `make-index.mjs --check was stopped after ${CHILD_TIMEOUT_MS / 1000} s (its time cap)` };
   if (s.error) return { status: 'error', text: `make-index.mjs did not start: ${s.error.message}` };
   const text = `${s.stdout ?? ''}${s.stderr ?? ''}`.trim();
   if (s.status === 1) return { status: 'drift', text };
@@ -268,7 +276,10 @@ export function planBackup() {
     cwd: path.dirname(SYNC),
     stdio: 'inherit',
     env: { ...process.env, QUEUE_ROOT: MAIN_TREE },
+    timeout: BACKUP_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
   });
+  if (s.error?.code === 'ETIMEDOUT') die(`${name} was stopped after ${BACKUP_TIMEOUT_MS / 1000} s (its time cap); see the output above, then run it again.`);
   if (s.error) die(`${name} did not start: ${s.error.message}`);
   if (s.status !== 0)
     die(`${name} stopped (exit ${s.status}); see the output above.`, s.status ?? 1);

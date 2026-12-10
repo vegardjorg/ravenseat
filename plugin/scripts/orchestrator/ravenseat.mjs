@@ -140,6 +140,8 @@ if (file === path.join(HERE, 'queue.mjs')) {
   process.argv = [process.execPath, file, ...args];
   await import('./queue.mjs');
 } else {
+  // No outer timeout on purpose (LH-T6, wait-bounds.json): the command runs in the foreground and owns its budget
+  // (gates.mjs its gate budget; the board server and `ravenseat wait` run for hours by design).
   const r = spawnSync(process.execPath, [file, ...args], { stdio: 'inherit' });
   if (r.error) {
     console.error(`ravenseat: could not start ${path.basename(file)}: ${r.error.message}`);

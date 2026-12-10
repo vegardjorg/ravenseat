@@ -82,16 +82,24 @@ if (!isGitHubRemote(gitText(['remote', 'get-url', K.remote])) && !args.includes(
 }
 
 const file = path.join(os.tmpdir(), `cloud-package-${process.pid}-${Date.now()}.md`);
+/** The cap of the queue.mjs cloud-package child (LH-T6): it writes one package file. */
+const PACKAGE_TIMEOUT_MS = 120_000;
 const queue = (...a) =>
   execFileSync(process.execPath, [QUEUE, ...a], {
     cwd: ROOT,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'inherit'],
+    timeout: PACKAGE_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
   });
 const flags = force ? ['--force'] : [];
 try {
   process.stdout.write(queue('cloud-package', ...ids, '--out', file, ...flags));
-} catch {
+} catch (e) {
+  if (e?.code === 'ETIMEDOUT') {
+    console.error(`Making the cloud package was stopped after ${PACKAGE_TIMEOUT_MS / 1000} s (its time cap). Nothing was sent.`);
+    process.exit(1);
+  }
   console.error('Could not make the cloud package (see above). Add --force if you want to send it anyway.');
   process.exit(1);
 }

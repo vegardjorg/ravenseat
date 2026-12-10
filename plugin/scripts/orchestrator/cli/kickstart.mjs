@@ -23,6 +23,9 @@ const K = require('./lib/kickstart.js');
 const CONTROLS = require('./lib/controls.js');
 const KNOWN = require('./lib/knownBugGate.js');
 const QUEUE_PATH = fileURLToPath(new URL('../queue.mjs', import.meta.url));
+/** The cap of a queue.mjs child (project, add) (LH-T6): a hung child must not hold kickstart. */
+const CHILD_TIMEOUT_MS = 120_000;
+const timedOut = (r) => (r.error?.code === 'ETIMEDOUT' ? `stopped after ${CHILD_TIMEOUT_MS / 1000} s (its time cap)` : '');
 
 // Outside a git repo the project root falls back to where the scripts live, which is the plugin's own folder in a plugin
 // install. This command is meant to work before git exists, so it then reads the folder the user stands in.
@@ -147,8 +150,12 @@ function needsGit() {
 /** Full mode needs a project for the tasks; lite mode has its own. */
 export function ensureProject() {
   if (LM.isLite(CONFIG) || read().projects?.cicd) return;
-  const r = spawnSync(process.execPath, [QUEUE_PATH, 'project', 'cicd', '--title', 'CI setup', '--prefix', 'KS-', 'GATE-'], { encoding: 'utf8' });
-  if (r.status !== 0) die(`Could not create the project cicd: ${r.stderr || r.stdout}`);
+  const r = spawnSync(process.execPath, [QUEUE_PATH, 'project', 'cicd', '--title', 'CI setup', '--prefix', 'KS-', 'GATE-'], {
+    encoding: 'utf8',
+    timeout: CHILD_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
+  });
+  if (r.status !== 0) die(`Could not create the project cicd: ${timedOut(r) || r.stderr || r.stdout}`);
 }
 
 /** Adds one task through `ravenseat add`, under its lock and its checks. { ok, output } */
@@ -157,8 +164,12 @@ export function addTask(task, { approved = false } = {}) {
   const taskFile = path.join(tmp, 'task.json');
   try {
     fs.writeFileSync(taskFile, JSON.stringify(task));
-    const r = spawnSync(process.execPath, [QUEUE_PATH, 'add', '--file', taskFile, ...(approved ? ['--approved'] : [])], { encoding: 'utf8' });
-    return { ok: r.status === 0, output: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() };
+    const r = spawnSync(process.execPath, [QUEUE_PATH, 'add', '--file', taskFile, ...(approved ? ['--approved'] : [])], {
+      encoding: 'utf8',
+      timeout: CHILD_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+    });
+    return { ok: r.status === 0, output: [`${r.stdout ?? ''}${r.stderr ?? ''}`.trim(), timedOut(r)].filter(Boolean).join('\n') };
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -36,6 +36,8 @@ const CHECK_EVERY_MS = 5 * 60 * 1000;
 const REMOTE_TIMEOUT_MS = 15_000;
 /** `cloud done` fetches a whole delivered branch, which may take longer than a pulse's check, but never forever. */
 const DONE_FETCH_MS = 120_000;
+/** A short child step of cloud collect (cloud done, prepare-track): its cap, so a hung child cannot hold the loop (LH-T6). */
+const STEP_CHILD_MS = 120_000;
 const SCRIPTS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // ---- queue.mjs cloud: suitability with git --------------------------------------------------------------------
@@ -371,9 +373,20 @@ function worktreeOf(branch) {
 
 /** One finished session: cloud done, a worktree, prepare-track, receive. Returns the exit code of the step that stopped it. */
 function collectOne(t) {
-  const node = (cwd, script, ...args) => spawnSync(process.execPath, [path.join(SCRIPTS, script), ...args], { cwd, stdio: 'inherit' }).status ?? 1;
+  // LH-T6: every step has a cap. prepare-track is short (STEP_CHILD_MS), cloud done also fetches (DONE_FETCH_MS);
+  // receive runs the quick gates and the done command, so it gets the same budget as a tick's receive
+  // (lib/supervisor.js stepTimeoutsMs, from the gate budget).
+  const node = (capMs, cwd, script, ...args) => {
+    const r = spawnSync(process.execPath, [path.join(SCRIPTS, script), ...args], { cwd, stdio: 'inherit', timeout: capMs, killSignal: 'SIGKILL' });
+    if (r.error?.code === 'ETIMEDOUT') {
+      console.error(`${t.id}: ${script} ${args[0] ?? ''} was stopped after ${Math.round(capMs / 1000)} s (its time cap). Run that step again by hand.`);
+      return 1;
+    }
+    return r.status ?? 1;
+  };
   const QUEUE = 'queue.mjs';
-  const done = node(GIT_ROOT, QUEUE, 'cloud', 'done', t.id, '--branch', t.branch, '--sha', t.sha, '--quiet-steps');
+  const receiveMs = require('./lib/supervisor.js').stepTimeoutsMs(CONFIG).receive;
+  const done = node(DONE_FETCH_MS + STEP_CHILD_MS, GIT_ROOT, QUEUE, 'cloud', 'done', t.id, '--branch', t.branch, '--sha', t.sha, '--quiet-steps');
   if (done !== 0) return done;
   const local = branchFor(t.id);
   let folder = worktreeOf(local);
@@ -386,9 +399,9 @@ function collectOne(t) {
   }
   const scratch = path.join(FOLDER, 'collect', t.id);
   fs.mkdirSync(scratch, { recursive: true });
-  const prepared = node(folder, 'prepare-track.mjs', t.id, '--branch', local, '--continue', '--scratchpad', scratch);
+  const prepared = node(STEP_CHILD_MS, folder, 'prepare-track.mjs', t.id, '--branch', local, '--continue', '--scratchpad', scratch);
   if (prepared !== 0) return prepared;
-  return node(folder, QUEUE, 'receive', t.id, '--scratchpad', scratch);
+  return node(receiveMs, folder, QUEUE, 'receive', t.id, '--scratchpad', scratch);
 }
 
 /** `cloud collect [<id> ...] [--dry-run] [--force]`: one at a time, so the machine runs one set of gates. A red one does not stop the next. With explicit ids, --force also collects a pushed branch that lacks a finish marker. */
