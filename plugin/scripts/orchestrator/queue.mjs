@@ -73,6 +73,7 @@
 //        (logged in the changelog, so `undo` rolls it back; --answer-json: the answer as JSON with the changelog no.)
 //   node scripts/orchestrator/queue.mjs edit <id> --files a,b [--by owner]   (replaces the files the task owns; "" empties the
 //        list. Locked after the start, like done_when: only --by owner or the board then. An edit that changes nothing is an error.)
+//   node scripts/orchestrator/queue.mjs edit <id> --add-files a,b [--by owner]   (adds, never removes; a track adds free files to its own task after the start, lib/ownedFilesAdd.js)
 //   node scripts/orchestrator/queue.mjs edit <id> --accept "<criterion>" [--accept "..."]   (replaces the acceptance
 //        criteria; null in --json removes them. done_when and acceptance are LOCKED once the task has started: only
 //        --by owner (or the board, theBoard) changes them then, and never from inside a track worktree (the cwd on a

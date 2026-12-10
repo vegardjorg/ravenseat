@@ -315,6 +315,7 @@ reviewer's verdict against criteria the track could not change).
   locked as above. The prompt file `fill` wrote may still name the old values: `fill --ids <id>` writes it again.
 - **From inside a track worktree** (the cwd is on a `<branchPrefix><id>` branch, `queue/<id>` by default) the change
   is refused whatever `--by` says, before or after the start: `--by` is only a name, and a track can type it too.
+- **Adding files after the start:** `edit <id> --add-files a,b` adds free files (not a hotspot, not another active task's, not a guard or config file) also from the track's worktree; the owner adds the rest with `--by owner`. Logged as "files added during the track", which receive lists.
 - An edit that sets the same value again is not a change, and other fields in the same edit are not affected by the
   lock (an edit that touches a locked field stops as a whole).
 

@@ -902,7 +902,7 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
     }),
 });
 /** For the reasons: the allowed commands as text. */
-const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, question, block, deliver, plan show|get, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), setup --dry, heavy -- <command>, add (on its own, from your own track branch, with no cd)';
+const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, question, block, deliver, plan show|get, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), setup --dry, heavy -- <command>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
 
 /**
  * The deny reason for a queue agent's ravenseat add, or null. It is only allowed from the agent's own track branch, because
@@ -962,6 +962,14 @@ function agentQueueReason(call, where = {}) {
       ? `\`${shown}\` writes queue.config.json, which only the owner changes (agentGuard.queueRules off does not cover it).`
       : null;
   if (name === 'add') return agentAddReason(call, where);
+  // OF-1: a track adds free files to its own task, only as `edit <own id> --add-files <files>` (no --by, no folder).
+  if (
+    name === 'edit' &&
+    require('./ownedFilesAdd.js').trackAddFilesArgs(call.args) &&
+    !agentAddReason(call, where) &&
+    call.args[0] === where.branch.slice(where.branchPrefix.length)
+  )
+    return null;
   const rule = Object.hasOwn(AGENT_QUEUE_COMMANDS, name) ? AGENT_QUEUE_COMMANDS[name] : false;
   if (rule === true) return null;
   if (typeof rule === 'function') {

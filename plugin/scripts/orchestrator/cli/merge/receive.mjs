@@ -551,6 +551,13 @@ export function receivePackage({
           ? 'The merge goes on with a warning (ownership.foreignStop is "warn").'
           : `The merge stops on them. A fix round that leaves them alone, or merge the owner task first (${CLI} merge --allow-guard overrides, logged).`),
     );
+  // OF-1: the files added during the track, and one ready owner command for protected paths the task does not own.
+  for (const l of require('./lib/ownedFilesAdd.js').receiveLines(o0, changedNames, {
+    tasks: read().tasks ?? [],
+    protectedPaths: require('./lib/mergeGuard.js').withPaths(CONFIG.protectedPaths),
+    cli: CLI,
+  }))
+    console.log(l);
   // The reuse and scope facts (lib/scopeNotes.js, bolk B1 of the scope drift plan): a name the base already defines, a
   // new folder, a second library for the same job, drift in numbers. NOTE lines and a package section, never a stop.
   // M4 of the friction review: each kind of fact is ONE summary line here (the details are in 00-package.md); --all

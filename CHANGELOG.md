@@ -12,6 +12,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Changed
 - Test pick: a test file named only in a comment of another test file is no longer an edge, and a `// test-pick: stop at <names> (<reason>)` line stops the pick from following names a test only judges; imports are always followed, and a marker without a reason does nothing (TSTL-2).
+- Owned files: `add` warns about a task with no owned_files with a ready --files suggestion, a track adds free files after start with `edit <id> --add-files`, and receive prints one owner command for unowned protected paths (OF-1, FR-40).
 
 ### Fixed
 - `pulse-check` says a finished wait-mode run once, and a track waiting in the gate queue is WAITING, not GONE (PULSE-NOISE).

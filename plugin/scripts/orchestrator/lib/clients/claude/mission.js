@@ -52,9 +52,9 @@ function missionAddendum(ctx = {}) {
         '  `npm install` and `npx` of a package not in `package.json` or `node_modules/.bin` are denied: use "Tools here"',
         '  or name it in the report.',
         '- The push guard also denies every `git push` from a track, and every queue command except `prepare-track`, `gates`,',
-        '  `show`, `info`, `help`, `blockers`, `finding`, `question`, `block`, `deliver` and `plan show|get` (no `merge`, `set`,',
-        '  `edit`, `approve`, `resolve`, `undo`, `--allow-guard`, `--force` or `--by owner`). Your ownership (`owned_files`,',
-        '  `shared_patch`) is fixed at the start: a path you need beyond it goes in the report.',
+        '  `show`, `info`, `help`, `blockers`, `finding`, `question`, `block`, `deliver`, `plan show|get` and `edit <id> --add-files`',
+        '  (no `merge`, `set`, other `edit`, `approve`, `resolve`, `undo`, `--allow-guard`, `--force` or `--by owner`). Your ownership',
+        '  (`owned_files`, `shared_patch`) is fixed at the start, except free files you add (below).',
       ].join('\n'),
       // Decide or ask: how a question that blocks the whole track reaches the orchestrator.
       ASK_BLOCKING: '; SendMessage to the orchestrator only when\n  the question blocks the whole track',
