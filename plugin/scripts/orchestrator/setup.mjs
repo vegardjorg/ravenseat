@@ -461,7 +461,11 @@ export function setupProject(o) {
   // The configuration the later steps use: with --dry the new config is not on disk, so the data folder is laid over.
   const cfgNow = () => {
     const k = require('./lib/queueConfig.js').config({ root: t });
-    return dataFolder ? { ...k, dataFolder, timeLog: `${dataFolder}/times.jsonl` } : k;
+    if (!dataFolder) return k;
+    const over = { ...k, dataFolder, timeLog: `${dataFolder}/times.jsonl` };
+    // The spread drops the non-enumerable configError; step 6b fails closed on it (PERM-5), so it is carried over.
+    if (k.configError) Object.defineProperty(over, 'configError', { value: k.configError, enumerable: false });
+    return over;
   };
   for (const [from, to] of copyPairs(t, home)) copy(from, to);
 
@@ -537,12 +541,18 @@ export function setupProject(o) {
 /**
  * Step 6b (PERM-5): the switches in force (queue.config.json permissions, queue.json permissions on top, owner answer
  * Q1), the rules for them (lib/permissionRules.js rulesFor) and the managed write (lib/permissionSync.js sync).
- * A queue.json that exists but does not parse stops it (fail closed: a switch the owner turned off there must not come
- * back on). Returns sync's { ok, error, lines }.
+ * A queue.config.json that does not parse (config.configError: queueConfig.config then holds the defaults, every group
+ * on) or a queue.json that exists but does not parse stops it (fail closed: a switch the owner turned off there must not
+ * come back on). Returns sync's { ok, error, lines }.
  */
 export function syncPermissions(target, { dataDir, config, dry = false, adopt = false } = {}) {
   const PS = require('./lib/permissionSync.js');
   const PRL = require('./lib/permissionRules.js');
+  if (config?.configError) {
+    const at = config.configError.line != null ? ` at line ${config.configError.line}` : '';
+    const error = `${config.configError.file ?? 'queue.config.json'} does not parse${at} (${config.configError.message}), so the permission switches are unknown; .claude/settings.local.json not changed`;
+    return { ok: false, error, lines: [`permissions (.claude/settings.local.json): not changed: ${error}`] };
+  }
   let queue = null;
   try {
     queue = JSON.parse(fs.readFileSync(path.join(dataDir, 'queue.json'), 'utf8'));

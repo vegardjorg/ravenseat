@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PLUGIN_ROOT, setupProject } from '../../setup.mjs';
+import { PLUGIN_ROOT, setupProject, syncPermissions } from '../../setup.mjs';
 
 const require = createRequire(import.meta.url);
 const SM = require('../setupMerge.js');
@@ -328,6 +328,46 @@ describe('setup --settings and the managed permission rules', () => {
     expect(r.status).toBe(1);
     expect(`${r.stdout}${r.stderr}`).toMatch(/settings\.local\.json.*does not parse/);
     expect(fs.readFileSync(local(), 'utf8')).toBe(broken);
+    expect(fs.existsSync(managed())).toBe(false);
+  });
+
+  it('the command line: a queue.json that does not parse stops the sync: exit 1, settings.local.json untouched', () => {
+    setupProject({ target });
+    withHandRules();
+    fs.writeFileSync(path.join(target, 'scripts', '.queue', 'queue.json'), '{"tasks":[,\n');
+    const r = spawnSync(process.execPath, [SETUP, '--settings', 'local', '--target', target], { encoding: 'utf8', env: env() });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/permission rules not written: queue\.json .*could not be read/);
+    // Step 6 may still add its keys (status line); the permission rules stay exactly the owner's.
+    expect(JSON.parse(fs.readFileSync(local(), 'utf8')).permissions).toEqual({ allow: HAND });
+    expect(fs.existsSync(managed())).toBe(false);
+  });
+
+  it('a queue.config.json that does not parse fails closed: no rule from the default switches, exit 1 on the command line', () => {
+    setupProject({ target });
+    const cfg = path.join(target, 'queue.config.json');
+    expect(fs.existsSync(cfg)).toBe(true);
+    fs.writeFileSync(cfg, '{ "permissions": { "enabled": false, }\n');
+    withHandRules();
+    const log = setupProject({ target, settings: 'local' });
+    expect(log.permissions.ok).toBe(false);
+    expect(log.permissions.error).toMatch(/queue\.config\.json does not parse/);
+    expect(JSON.parse(fs.readFileSync(local(), 'utf8')).permissions).toEqual({ allow: HAND });
+    expect(fs.existsSync(managed())).toBe(false);
+    const r = spawnSync(process.execPath, [SETUP, '--settings', 'local', '--target', target], { encoding: 'utf8', env: env() });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/permission rules not written: .*queue\.config\.json does not parse/);
+    expect(JSON.parse(fs.readFileSync(local(), 'utf8')).permissions.allow).toEqual(HAND);
+    expect(fs.existsSync(managed())).toBe(false);
+  });
+
+  it('syncPermissions refuses a config that carries configError, also with a data folder laid over it', () => {
+    const config = { permissions: {} };
+    Object.defineProperty(config, 'configError', { value: { file: 'queue.config.json', message: 'Unexpected token', line: 3, column: 1 }, enumerable: false });
+    const out = syncPermissions(target, { dataDir: path.join(target, 'scripts', '.queue'), config });
+    expect(out.ok).toBe(false);
+    expect(out.error).toContain('queue.config.json does not parse at line 3 (Unexpected token)');
+    expect(fs.existsSync(local())).toBe(false);
     expect(fs.existsSync(managed())).toBe(false);
   });
 
