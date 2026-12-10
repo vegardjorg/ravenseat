@@ -9,6 +9,10 @@
 //     review gate and review items clear, no open wiring item, the merge guard clean on the task's OWN diff, not D+, no
 //     migration, no merge.hooks step, not a PARTIAL delivery, no secret, no open owner question. Anything else merges
 //     solo with `ravenseat merge <id>`, which has the full flow for it (eligibility).
+//   * The solo merge's guards (RV-BM1): every check merge-track.mjs and merge's mergeChecks run on a task's own diff
+//     runs here per task too (the git identity, the custom helper paths in the protected paths, the hotspots, what
+//     must stay out of git: share and privatePaths, the owner rows), from the same library functions; any refusal
+//     sends that task solo with the reason, so a batch never lands what a solo merge would refuse.
 //   * Packing (BM-1 6.4): in the given order, each task's merge is computed on top of the chain so far with
 //     `git merge-tree --write-tree` (cumulative, not pairwise) and written as a real merge commit with `git commit-tree`
 //     (parents: the chain, the task's received tip; the message of merge-track.mjs, messageFor: subject "Merge branch
@@ -91,13 +95,19 @@ function messageFor(c, { into = 'main', originRepo = null, config = {} } = {}) {
  * @param {{ tip?: string|null, ahead?: number, gate?: 'green'|'red'|'missing'|'off', done?: 'green'|'red'|'missing'|'off',
  *   guardStop?: string|null, foreign?: string[], migration?: string|null, mergeHooks?: boolean, wiringOpen?: number,
  *   reviewStop?: string|null, ownerWaits?: string[], focus?: number, noTest?: boolean, catalogStop?: boolean,
- *   shareStop?: string|null, pick?: number|null }} f  (pick: the share of the test files receive's quick gate picked, MB-1)
+ *   shareStop?: string|null, pick?: number|null, identityStop?: string|null, hotspots?: string[],
+ *   ownerRowsStop?: string|null }} f  (pick: the share of the test files receive's quick gate picked, MB-1)
+ *   RV-BM1, the solo merge's own guards: identityStop (lib/gitIdentity.js readIdentity, merge-track.mjs), hotspots
+ *   (lib/hotspots.js unagreed, merge-track.mjs), ownerRowsStop (lib/ownerLog.js check, cli/merge/evidence.mjs
+ *   stopOnOwnerRows) and shareStop (lib/queueShare.js denyReason, cli/merge/mergeChecks.mjs); the custom helper paths
+ *   are in the guard's protected paths (guardStop). A task one of them stops merges solo, where the same check stops it.
  * @returns {{ ok: boolean, reason: string|null }}
  */
 function eligibility(o, f = {}) {
   const no = (reason) => ({ ok: false, reason });
   if (!o || o.status !== 'review') return no(`status ${o?.status ?? 'unknown'}, not review`);
   if (o.class === 'D+') return no('class D+ always merges solo');
+  if (f.identityStop) return no(f.identityStop);
   if (!f.tip) return no('its branch does not exist');
   if (!(f.ahead > 0)) return no('its branch has no commits ahead of the base');
   const partial = partialReason(o, f);
@@ -113,12 +123,14 @@ function eligibility(o, f = {}) {
   if (f.done === 'missing') return no('the done command has not run green on its tip');
   if (f.guardStop) return no(`the merge guard stops its own diff: ${f.guardStop}`);
   if (f.foreign?.length) return no(`it changes file(s) another active task owns: ${f.foreign.slice(0, 3).join(', ')}`);
+  if (f.hotspots?.length) return no(`it changes hotspot(s) not agreed in its hotspot_patch: ${f.hotspots.slice(0, 3).join(', ')}`);
+  if (f.shareStop) return no(f.shareStop);
+  if (f.ownerRowsStop) return no(f.ownerRowsStop);
   if (f.wiringOpen > 0) return no(`${f.wiringOpen} open wiring item(s) (done waits for them)`);
   if (f.reviewStop) return no(f.reviewStop);
   if (f.focus > 0) return no(`${f.focus} focus marker(s) in its diff`);
   if (f.noTest) return no('a fix without a proven red test');
   if (f.catalogStop) return no('a catalog stop rule');
-  if (f.shareStop) return no(f.shareStop);
   if (f.pick != null && f.pick < MIN_SHARE) return no(pickReason(f.pick));
   return { ok: true, reason: null };
 }
