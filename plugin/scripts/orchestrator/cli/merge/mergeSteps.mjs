@@ -27,6 +27,7 @@ import {
 } from '../baseHealth.mjs';
 import { cappedLine, gateChildTimeoutMs, gatesTamperReason, pushTimeoutSec, spawnCapped, STEP_CAP_SEC } from './evidence.mjs';
 import { containsCommit, interruptedBy, ML } from './lock.mjs';
+import { gatesNotCompletedAfterMerge } from './mergeChecks.mjs';
 
 const GB = require('./lib/gitSurfaceBaseline.js');
 const WI = require('./lib/wiringItems.js');
@@ -465,6 +466,10 @@ export async function mergeSteps({
     if (x.step === 'gates' && r.code !== 0) {
       const tampered = gatesTamperReason({ id, since: stepStarted });
       if (tampered) ownerStop('gates', 'the quick gates after the merge', tampered);
+      {
+        const notRun = gatesNotCompletedAfterMerge({ r, gatesLog, mergeCommit, settleBase, writeLog });
+        if (notRun) return notRun;
+      }
       // JAM-1: stopped only by the time budget, with no failed test: unverified, not red. No flaky rerun (it would only
       // stop again), no base fix task, and the merge flow goes on to done and fill. The base gate on (sameAsQuick): the
       // verdict for the merge commit is unverified; with its own commands the base-gate step decides.
