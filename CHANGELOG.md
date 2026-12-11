@@ -18,6 +18,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The push guard lets a track on a batch branch add files for the started tasks of that batch, never for a proposed or waiting task (RV-OF1).
 
 ### Added
+- `ravenseat gates --in <id>` runs the gates in that task's worktree from any folder of the project, and `ravenseat test <id> <files>` runs tests.runFiles on named test files there in a heavy slot; no `cd` or raw `npx` first (PERM-2).
 - A quick gate's time limit follows its pick: pick size x the p90 seconds per file from test-runs.jsonl, or the full-suite budget for a FULL pick, between the run's own limit and gates.budgetCeilingSec (5400 s), said in one GATE BUDGET line before the tests start (gates.dynamicBudget, GT-1).
 - gateQueue.priority (classes, merge-first, fifo): merge-first serves merges, base gates and receives before track runs and keeps the slot wait out of the run's time budget; a merge gate whose slot wait ran out is NOT RUN, never a fix round (GQ-PRIO).
 - `ravenseat fold --suggest` shows which waiting tasks would fold into another waiting task, with band and reason; it changes nothing (FOLD-1).
