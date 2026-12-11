@@ -994,11 +994,13 @@ describe('PLF-27: a spread of literal lists beside queue.mjs is read, not taken 
   // kickstart.mjs: [QUEUE_PATH, 'add', '--file', f, ...(approved ? ['--approved'] : [])] made every one-word string in
   // the file a command word ('next' in step.state !== 'next' -> cli/run.mjs), and through it hook-push-guard.mjs picked
   // every change to gates.mjs and prepare-track.mjs.
-  const kick = (spread) =>
+  // the command comes from a name (cmd), so the list's words and its spread are read as before; a one-word literal
+  // right after queue.mjs fixes the command (PICK-GATEWAY-3, below)
+  const kick = (spread, head = "cmd, 'show'") =>
     repo({
       [`${O}/cli/kick.mjs`]: [
         "const Q = fileURLToPath(new URL('../queue.mjs', import.meta.url));",
-        `spawnSync(process.execPath, [Q, 'show', '--file', f, ${spread}]);`,
+        `spawnSync(process.execPath, [Q, ${head}, '--file', f, ${spread}]);`,
         "if (step.state !== 'merge') x();",
       ].join('\n'),
       [`${O}/lib/__tests__/kick.test.ts`]: "import K from '../../cli/kick.mjs';",
@@ -1022,7 +1024,7 @@ describe('PLF-27: a spread of literal lists beside queue.mjs is read, not taken 
   });
 
   it('runWords: the words of a literal spread, null for any other', () => {
-    const w = (s) => runWords(`spawnSync(node, ['queue.mjs', 'add', ${s}]);`);
+    const w = (s) => runWords(`spawnSync(node, ['queue.mjs', cmd, 'add', ${s}]);`);
     expect([...w("...(ok ? ['--approved'] : [])")]).toEqual(['add']);
     expect([...w("...(ok ? ['next', '--x',] : ['done'])")].sort()).toEqual(['add', 'done', 'next']);
     expect([...w('...(((ok)) ? [] : [])')]).toEqual(['add']);
@@ -1030,6 +1032,96 @@ describe('PLF-27: a spread of literal lists beside queue.mjs is read, not taken 
     expect(w("...(ok ? ['a'] : more)")).toBe(null);
     expect(w("...(ok) ? ['a'] : (['b'])")).toBe(null);
     expect(w('...[`${x}`]')).toBe(null);
+  });
+});
+
+describe('PICK-GATEWAY-3: labels, the picker itself and test files are not dependency edges', () => {
+  const picks = (files, changed) => names(pick([changed], files, { maxShare: 1, hubShare: 1 }));
+
+  it('a fixed command word after queue.mjs: a spread after it gives no command word', () => {
+    // gates.mjs: [Q, 'finding', ..., ...(projects.length === 1 ? ['--project', projects[0]] : [])] made every one-word
+    // string a command word ('external' in modeOf(K) === 'external' -> cli/cloud.mjs -> cli/merge.mjs)
+    const gatesLike = [
+      "const Q = fileURLToPath(new URL('./queue.mjs', import.meta.url));",
+      "spawnSync(node, [Q, 'finding', '--detail', d, ...(p.length === 1 ? ['--project', p[0]] : [])]);",
+      "if (modeOf(K) === 'external') x();",
+    ].join('\n');
+    expect([...runWords(gatesLike)]).toEqual(['finding']);
+    expect([...runWords("spawnSync(node, ['queue.mjs', 'add', ...args]);")]).toEqual(['add']);
+    // the command not fixed: as before (a spread before the command word, a flag or a name first)
+    expect(runWords("spawnSync(node, ['queue.mjs', ...pre, 'add']);")).toBe(null);
+    expect(runWords("spawnSync(node, ['queue.mjs', '--json', ...args]);")).toBe(null);
+    expect(runWords("spawnSync(node, ['queue.mjs', cmd, ...args]);")).toBe(null);
+  });
+
+  it('the pick: a spread after a fixed command word reaches only that command', () => {
+    const PLF = (spread) =>
+      repo({
+        [`${O}/cli/kick.mjs`]: [
+          "const Q = fileURLToPath(new URL('../queue.mjs', import.meta.url));",
+          `spawnSync(process.execPath, [Q, 'show', '--file', f, ${spread}]);`,
+          "if (step.state !== 'merge') x();",
+        ].join('\n'),
+        [`${O}/lib/__tests__/kick.test.ts`]: "import K from '../../cli/kick.mjs';",
+      });
+    for (const spread of ["...(a ? ['--x', b] : [])", '...args']) {
+      expect(picks(PLF(spread), `${O}/cli/merge.mjs`)).not.toContain('kick.test.ts');
+      expect(picks(PLF(spread), `${O}/cli/view.mjs`)).toContain('kick.test.ts');
+    }
+  });
+
+  it('a source that reads files but only names a code file as a label does not depend on it', () => {
+    const files = repo({
+      // queueBoard.js: QUEUE_HOOKS names every hook for a settings.json check, it never reads a hook file
+      [`${O}/lib/board.js`]: [
+        "const fs = require('fs');",
+        "const HOOKS = [{ file: 'hook-guard.mjs', what: 'guard' }];",
+        "const s = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude', 'settings.json'), 'utf8'));",
+      ].join('\n'),
+      [`${O}/lib/__tests__/board.test.ts`]: "import B from '../board.js';",
+      // a table of names it reads from its own folder: a read call reaches them (kept)
+      [`${O}/lib/table.js`]: "const fs = require('fs');\nfor (const f of ['hook-guard.mjs']) fs.readFileSync(path.join(__dirname, '..', f), 'utf8');",
+      [`${O}/lib/__tests__/table.test.ts`]: "import T from '../table.js';",
+    });
+    const r = picks(files, `${O}/hook-guard.mjs`);
+    expect(r).not.toContain('board.test.ts');
+    expect(r).toEqual(expect.arrayContaining(['hookList.test.ts', 'table.test.ts', 'hook.test.ts']));
+    // a named data file is still a read edge (a source that names one mostly reads it)
+    const j = repo({
+      [`${O}/lib/cat.js`]: "const fs = require('fs');\nconst NAMES = ['recipes.json'];\nconst t = NAMES.map((n) => fs.readFileSync(n));",
+      [`${O}/recipes.json`]: '{}',
+      [`${O}/lib/__tests__/cat.test.ts`]: "import C from '../cat.js';",
+    });
+    expect(picks(j, `${O}/recipes.json`)).toContain('cat.test.ts');
+  });
+
+  it("the picker's own file depends only on what it imports", () => {
+    const text = "import x from './test-load.mjs';\nspawnSync(process.execPath, [path.join(HERE, 'hook-guard.mjs')]);";
+    const files = repo({
+      'scripts/test-changed.mjs': text,
+      'scripts/test-load.mjs': 'export default 1;',
+      'scripts/other.mjs': text,
+      [`${O}/__tests__/picker.test.ts`]: "import P from '../../../../scripts/test-changed.mjs';",
+      [`${O}/__tests__/other.test.ts`]: "import P from '../../../../scripts/other.mjs';",
+    });
+    const r = picks(files, `${O}/lib/util.js`);
+    expect(r).not.toContain('picker.test.ts');
+    expect(r).toContain('other.test.ts'); // the same text in another source still runs the hook
+    expect(picks(files, 'scripts/test-load.mjs')).toContain('picker.test.ts');
+  });
+
+  it('a test file is a leaf for a source: a source that names it does not take on what it loads', () => {
+    const files = repo({
+      [`${O}/lib/phases.js`]: "spawnSync('npx', ['vitest', 'run', 'plugin/scripts/orchestrator/__tests__/mergeFlow.test.ts']);",
+      [`${O}/lib/__tests__/phases.test.ts`]: "import P from '../phases.js';",
+      // a helper under __tests__ that runs a test file still passes it on (it is test code, not a source)
+      [`${O}/__tests__/runFlow.ts`]: "export const run = () => spawnSync('npx', ['vitest', 'run', 'mergeFlow.test.ts']);",
+      [`${O}/__tests__/viaRunFlow.test.ts`]: "import { run } from './runFlow';",
+    });
+    const r = picks(files, `${O}/cli/merge.mjs`);
+    expect(r).toContain('mergeFlow.test.ts');
+    expect(r).not.toContain('phases.test.ts');
+    expect(r).toContain('viaRunFlow.test.ts');
   });
 });
 
