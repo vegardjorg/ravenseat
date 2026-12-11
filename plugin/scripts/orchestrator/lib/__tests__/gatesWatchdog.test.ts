@@ -104,12 +104,11 @@ describe('gates.mjs no-progress watchdog', () => {
     expect(r.entry?.timed_out_gates).toEqual([r.quick[0]]);
     expect(r.entry?.failed).toEqual(r.quick);
     const t = BH.timeoutOnly({ entry: r.entry, log: r.logText });
-    if (r.entry && 'not_started' in r.entry) {
-      expect(r.entry.not_started).toEqual([r.quick[1]]);
-      expect(t.only, t.reason).toBe(true);
-      expect(t.reason).toMatch(/stalled/);
-      expect(t.commands).toEqual([r.quick[0]]);
-    } else expect(t.only, 'without not_started the not-started command counts as red').toBe(false);
+    // The WIRE is in (lib/gateEvidence.js): the field must be written, so a missing or wrong WIRE fails here.
+    expect(r.entry?.not_started).toEqual([r.quick[1]]);
+    expect(t.only, t.reason).toBe(true);
+    expect(t.reason).toMatch(/stalled/);
+    expect(t.commands).toEqual([r.quick[0]]);
     // The same entry with the field the WIRE adds: unverified, and only the stalled command counts as stopped.
     const wired = BH.timeoutOnly({ entry: { ...r.entry, not_started: [r.quick[1]] }, log: r.logText });
     expect(wired.only, wired.reason).toBe(true);
