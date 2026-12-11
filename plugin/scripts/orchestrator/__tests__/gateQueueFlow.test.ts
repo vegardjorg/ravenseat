@@ -164,6 +164,23 @@ describe('the time budget', () => {
     expect(r.status).toBe(1);
     expect(fs.readFileSync(log, 'utf8')).toMatch(/time budget/);
   }, 60_000);
+
+  // GQ-PRIO: with gateQueue.priority merge-first the slot wait is outside the budget. Runs once gates.mjs reads it (the
+  // WIRE lines of GQ-PRIO in gates.mjs); until then it is skipped, as gates.mjs still counts the wait.
+  const WIRED = fs.readFileSync(GATES, 'utf8').includes('GQ.budgetAfterWait(');
+  it.skipIf(!WIRED)('merge-first: a wait longer than the budget is not counted; the run is green once the slot is free', async () => {
+    const p = project({ quick: [sleepGate(500)], extra: { gateQueue: { priority: 'merge-first', maxWaitMin: 0.5 } } });
+    holdForTest(p);
+    const run = start(p, '--quick', '--timeout-sec', '2');
+    await until('the run says it waits', () => run.output().includes('GATE QUEUE'));
+    expect(run.output()).toContain('does not count against the time budget');
+    await new Promise((r) => setTimeout(r, 4000)); // twice the budget
+    fs.rmSync(path.join(p.queueRoot, 'slot-0'), { recursive: true });
+    const r = await run.done;
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).not.toMatch(/^NOT COMPLETED:/m);
+    expect(p.lastRow().wait_sec).toBeGreaterThanOrEqual(3);
+  }, 60_000);
 });
 
 describe('the slot', () => {
