@@ -366,7 +366,7 @@ describe("RV-BM1: merge --batch runs the solo merge's guards (red first: each ta
     expect(p.find('X').status).toBe('review');
     expect(p.find('X').merge_commit).toBeUndefined();
     expect(p.firstParent()).toEqual(["Merge branch 'queue/A' into develop", "Merge branch 'queue/B' into develop"]);
-    expect(spawnSync('git', ['-C', p.repo, 'cat-file', '-e', `develop:${file}`]).status).not.toBe(0);
+    expect(spawnSync('git', ['-C', p.repo, 'cat-file', '-e', `develop:${file}`], { env: cleanEnv({}) }).status).not.toBe(0);
   };
 
   it('a file under a private path (privatePaths) merges solo, where denyReason refuses it', () => {
