@@ -2,7 +2,8 @@
 // queue-board/api/planEdits.mjs: the Plans room row edits.
 //
 // The Plans room row edits: POST /api/plan-capture ("+ New plan"), /api/plan-proposal (accept, decline, merge on an
-// Inbox row), /api/plan-bulk (multi select and change in the row), /api/plan-undo and /api/lawyerPackage.
+// Inbox row), /api/plan-bulk (multi select and change in the row), /api/plan-undo, /api/lawyerPackage and
+// /api/plan-to-task ("Add to queue" on a plan entry, PC-3: a PROPOSED task through `ravenseat add --plan`).
 //
 // Moved out of queue-board.mjs unchanged (SPLIT-1). A handler that needs the server takes its context `ctx` first:
 // the live paths and caches as getters (demo mode switches them), the data builders and the write plumbing
@@ -10,7 +11,8 @@
 // planEditRoutes(ctx) binds them, so queue-board.mjs calls them with the old arguments.
 //
 // Used by: queue-board.mjs (write()).
-// Tested in: lib/__tests__/queueBoardPlansCapture.test.ts, queueBoardPlansTriage.test.ts, queuePlanWork.test.ts and queuePlanLegal.test.ts.
+// Tested in: lib/__tests__/queueBoardPlansCapture.test.ts, queueBoardPlansTriage.test.ts, queuePlanWork.test.ts,
+// queuePlanLegal.test.ts and queueBoardPlanToTask.test.ts.
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
@@ -273,6 +275,173 @@ function lawyerPackageWrite(ctx, b) {
   };
 }
 
+// ---- "Add to queue" on a plan entry (PC-3, owner 10.12) ---------------------------------------------------------
+// POST /api/plan-to-task { plan, form: { id, title, class, domain, mission, files }, dry, expect }. The form in the
+// entry's Documents tab and on a cleanup row's "Add as task" (plans/read.js). The task is always a PROPOSAL: the call is
+// `ravenseat add --file <tmp> --plan <id> --proposed --answer-json --by theBoard` (cli/tasks.mjs), so it waits for the
+// owner's approve like a track's proposal, and the plan entry becomes in-queue through the link. dry = preview
+// (`add --dry`: every check under the lock, nothing written); otherwise --expect-changed with the queue's version from
+// the preview, so a queue changed meanwhile gives 409 with outdated: true. The task goes in a temporary file, never on
+// the command line. Off with features.plans.
+const PLAN_ID = /^PL-[A-Za-z0-9ÆØÅæøå-]{1,60}$/;
+const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
+const DOMAIN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
+const TASK_CLASSES = ['K', 'D', 'D+', 'U'];
+const TITLE_MAX = 160;
+const MISSION_MAX = 20000;
+const FILES_MAX = 50;
+
+/** One line of text: control characters out, trimmed, no leading "-" (it would read as a flag). */
+const oneLine = (x) =>
+  String(x ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .trim()
+    .replace(/^-+\s*/, '');
+
+/** The owned files from the form: a list, or text split on commas and line breaks. Repo-relative paths only. */
+function formFiles(x) {
+  const raw = Array.isArray(x) ? x : String(x ?? '').split(/[,\n]/);
+  const files = [];
+  const error = [];
+  for (const f of raw.map((y) => String(y ?? '').trim()).filter(Boolean)) {
+    const p = f.replace(/\\/g, '/');
+    if (/[\u0000-\u001f\u007f]/.test(p) || p.startsWith('-') || p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.split('/').includes('..'))
+      error.push(`files: ${f.slice(0, 80)} is not a path inside the project`);
+    else if (!files.includes(p)) files.push(p);
+  }
+  if (files.length > FILES_MAX) error.push(`files: at most ${FILES_MAX}`);
+  return { files, error };
+}
+
+/**
+ * The checked call for POST /api/plan-to-task (pure, exported for the tests): the task to add and the queue.mjs
+ * arguments for a temporary file, or the errors in words. The task never gets a status: add decides it (--proposed).
+ * @returns {{ error: string[], plan?: string, task?: object, args?: (file: string) => string[] }}
+ */
+export function planToTaskCall(b) {
+  const error = [];
+  const form = b?.form && typeof b.form === 'object' ? b.form : {};
+  const plan = String(b?.plan ?? '');
+  if (!PLAN_ID.test(plan)) error.push('invalid plan entry');
+  const id = String(form.id ?? '').trim();
+  if (!TASK_ID.test(id)) error.push('Id: letters, digits, dot, dash or underscore, up to 41, starting with a letter or digit');
+  const title = oneLine(form.title);
+  if (!title) error.push('Title is missing');
+  else if (title.length > TITLE_MAX) error.push(`Title is over ${TITLE_MAX} characters`);
+  const cls = String(form.class ?? 'K');
+  if (!TASK_CLASSES.includes(cls)) error.push(`Class must be one of ${TASK_CLASSES.join(', ')}`);
+  const domain = String(form.domain ?? '').trim();
+  if (!DOMAIN.test(domain)) error.push('Domain: one short word (letters, digits, dot, dash or underscore)');
+  const mission = String(form.mission ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ')
+    .trim();
+  if (!mission) error.push('Mission is missing');
+  else if (mission.length > MISSION_MAX) error.push(`Mission is over ${MISSION_MAX} characters`);
+  const f = formFiles(form.files);
+  error.push(...f.error);
+  if (b?.dry !== true && !expectValid(b?.expect)) error.push('invalid expect');
+  if (error.length) return { error };
+  const task = { id, title, class: cls, domain, mission, owned_files: f.files };
+  const expect = b.dry === true || b.expect == null ? null : String(b.expect);
+  const args = (file) => [
+    'add',
+    '--file',
+    file,
+    '--plan',
+    plan,
+    '--proposed',
+    '--answer-json',
+    '--by',
+    'theBoard',
+    ...(b.dry === true ? ['--dry'] : []),
+    ...(expect ? ['--expect-changed', expect] : []),
+  ];
+  return { error, plan, task, args };
+}
+
+async function planToTask(ctx, b) {
+  const { FEATURES, queueJson, tmpDir } = ctx;
+  const no = (message, status = 400) => ({ status, answer: { ok: false, message } });
+  if (!FEATURES.plans) return no('The Plans room is off (features.plans in queue.config.json).', 403);
+  const c = planToTaskCall(b);
+  if (c.error.length) return no(c.error.join('\n'));
+  const tmp = path.join(tmpDir(), `queue-board-${process.pid}-${crypto.randomUUID()}.json`);
+  fs.writeFileSync(tmp, JSON.stringify(c.task));
+  const clock = () => new Date().toLocaleTimeString('en-GB');
+  try {
+    const r = await queueJson(c.args(tmp));
+    const ok = r.ok && r.data?.ok === true;
+    if (b.dry === true) {
+      // A refusal is part of the preview (can: false with the reason), as in POST /api/plan-bulk.
+      return {
+        status: 200,
+        answer: ok
+          ? {
+              ok: true,
+              dry: true,
+              changed: r.data.changed ?? null,
+              added: r.data.added ?? [],
+              tasks: r.data.tasks ?? [],
+              warnings: [...(r.data.warnings ?? []), ...(r.data.linkProblems ?? []).flatMap(linkProblemLines)],
+              error: [],
+              can: true,
+            }
+          : { ok: true, dry: true, changed: null, added: [], tasks: [], warnings: [], error: [errorText(r, 'ravenseat add failed')], can: false },
+      };
+    }
+    ctx.clearQuick?.();
+    if (!ok) {
+      const outdated = r.code === 6 || r.data?.outdated === true;
+      console.log(`${clock()} plan to task ${c.task.id} (${c.plan}): failed`);
+      return {
+        status: outdated ? 409 : 400,
+        answer: {
+          ok: false,
+          outdated,
+          message: outdated
+            ? 'The queue has changed since the preview. Preview again.'
+            : errorText(r, 'ravenseat add failed'),
+        },
+      };
+    }
+    console.log(`${clock()} plan to task ${c.task.id} (${c.plan}): ok`);
+    const row = (r.data.added ?? []).find((x) => x?.id === c.task.id);
+    const status = row?.status ?? 'proposed';
+    return {
+      status: 200,
+      answer: {
+        ok: true,
+        id: c.task.id,
+        plan: c.plan,
+        status,
+        message:
+          status === 'proposed'
+            ? `Added ${c.task.id} for ${c.plan} as a proposed task. It starts when approved (Approve on the board, or ravenseat approve ${c.task.id}).`
+            : `Added ${c.task.id} for ${c.plan}; your auto-accept rules approved it, so it waits in the queue.`,
+      },
+    };
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+/**
+ * A task's link problems from `add --answer-json` ({ id, problems: [{ kind, path?, anchor?, id? }] }, cli/taskLinksCheck.mjs
+ * linkProblemsJson, lib/taskLinks.js) as lines for the preview. Exported for the tests.
+ */
+export function linkProblemLines(row) {
+  const what = {
+    plan: (p) => `the plan entry ${p.id ?? ''} is unknown or merged${p.mergedTo ? ` into ${p.mergedTo}` : ''}`,
+    dead: (p) => `${p.path ?? '?'} does not exist`,
+    anchor: (p) => `${p.path ?? '?'} has no heading ${p.anchor ?? ''}`.trim(),
+    ignored: (p) => `${p.path ?? '?'} is gitignored, so a track cannot read it`,
+  };
+  return (Array.isArray(row?.problems) ? row.problems : []).map(
+    (p) => `${row.id ?? 'task'}: ${(what[p?.kind] ?? (() => `link problem (${p?.kind ?? '?'})`))(p ?? {})}`,
+  );
+}
+
 /** The handlers bound to the server's context (queue-board.mjs builds ctx once and calls them with the old arguments). */
 export function planEditRoutes(ctx) {
   return {
@@ -281,5 +450,6 @@ export function planEditRoutes(ctx) {
     planBulk: (...args) => planBulk(ctx, ...args),
     planUndo: (...args) => planUndo(ctx, ...args),
     lawyerPackageWrite: (...args) => lawyerPackageWrite(ctx, ...args),
+    planToTask: (...args) => planToTask(ctx, ...args),
   };
 }
