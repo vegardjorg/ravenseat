@@ -20,20 +20,22 @@ import {
   writePlans,
 } from './context.mjs';
 
-const BH = require('./lib/baseHealth.js');
-const FI = require('./lib/queueFindings.js');
-const TL = require('./lib/timeLogRows.js');
-const ER = require('./lib/eventRows.js');
-const FSRC = require('./lib/findingSources.js');
-const GE = require('./lib/gateEvidence.js');
-const GV = require('./lib/gateEnv.js');
-const GX = require('./lib/gitExecSurface.js');
-const GB = require('./lib/gitSurfaceBaseline.js');
-const GQ = require('./lib/gateQueue.js');
-const TF = require('./lib/trackFlaky.js');
+// Loaded on first use (SPD-7): BH is exported (cli/undo.mjs, cli/merge/afterMerge.mjs), so it stays an object whose
+// properties read lib/baseHealth.js when first touched, and a command that never asks for base health does not load it.
+const BH = new Proxy({}, { get: (_, key) => require('./lib/baseHealth.js')[key] });
+const FI = () => require('./lib/queueFindings.js');
+const TL = () => require('./lib/timeLogRows.js');
+const ER = () => require('./lib/eventRows.js');
+const FSRC = () => require('./lib/findingSources.js');
+const GE = () => require('./lib/gateEvidence.js');
+const GV = () => require('./lib/gateEnv.js');
+const GX = () => require('./lib/gitExecSurface.js');
+const GB = () => require('./lib/gitSurfaceBaseline.js');
+const GQ = () => require('./lib/gateQueue.js');
+const TF = () => require('./lib/trackFlaky.js');
 
 /** The base gate commands run the merged tracks' code: the same scrubbed environment as the gates (lib/gateEnv.js). */
-const trackCodeSpawn = () => GV.trackCodeSpawn(process.env, { storeFile: GE.storeFile(FOLDER), root: CONFIG.root });
+const trackCodeSpawn = () => GV().trackCodeSpawn(process.env, { storeFile: GE().storeFile(FOLDER), root: CONFIG.root });
 /**
  * JAM-5: the same scrubbed environment plus QUEUE_GATE_BASE = `gateBase` (the newest green base tip, BH.greenBase), so
  * a targeted gate (scripts/test-changed.mjs --gate) diffs from it instead of picking the whole suite. BASE-SLOT: `mark`
@@ -43,9 +45,9 @@ const trackCodeSpawn = () => GV.trackCodeSpawn(process.env, { storeFile: GE.stor
 function gateBaseSpawn(gateBase, mark = null) {
   if (!gateBase && !mark) return trackCodeSpawn();
   const env = {
-    ...GV.trackCodeEnv(process.env, { storeFile: GE.storeFile(FOLDER), root: CONFIG.root }).env,
+    ...GV().trackCodeEnv(process.env, { storeFile: GE().storeFile(FOLDER), root: CONFIG.root }).env,
     ...(gateBase ? { QUEUE_GATE_BASE: gateBase } : {}),
-    ...(mark ? { [GQ.PARENT_ENV]: mark } : {}),
+    ...(mark ? { [GQ().PARENT_ENV]: mark } : {}),
   };
   return (command, argsOrOptions, maybeOptions) =>
     Array.isArray(argsOrOptions)
@@ -58,7 +60,7 @@ function gateBaseSpawn(gateBase, mark = null) {
  * BASE-SLOT: plus the child mark while the check holds a slot (gateBaseSpawn).
  */
 const ownSpawn = (mark = null) => {
-  const env = mark ? { ...process.env, [GQ.PARENT_ENV]: mark } : process.env;
+  const env = mark ? { ...process.env, [GQ().PARENT_ENV]: mark } : process.env;
   return (command, argsOrOptions, maybeOptions) =>
     Array.isArray(argsOrOptions)
       ? spawnSync(command, argsOrOptions, { ...maybeOptions, env })
@@ -118,7 +120,7 @@ function takeLaneSync({ setup, who, deadline, slotsNow }) {
   let said = -Infinity;
   let holders = [];
   for (;;) {
-    const r = GQ.tryAcquire({ root, slots: slotsNow(), who });
+    const r = GQ().tryAcquire({ root, slots: slotsNow(), who });
     if (r.ok) return { slot: r.slot, waitSec: (Date.now() - t0) / 1000 };
     if (r.failed && !r.holders.length) {
       console.log(`NOTE: the receive lane ${root} cannot be used, so the base check runs without it.`);
@@ -132,7 +134,7 @@ function takeLaneSync({ setup, who, deadline, slotsNow }) {
       console.log(`GATE QUEUE: the base check waits for the receive lane (${held}): no base check beside a receive gate.`);
       said = now;
     }
-    sleepSync(Math.min(GQ.POLL_MS, deadline - now));
+    sleepSync(Math.min(GQ().POLL_MS, deadline - now));
   }
 }
 
@@ -145,24 +147,24 @@ export function takeGateSlot(cause = null) {
   const none = { release: () => {}, mark: null };
   let setup;
   try {
-    setup = GQ.setupFrom(CONFIG);
+    setup = GQ().setupFrom(CONFIG);
   } catch {
     return none;
   }
   if (!setup.enabled) return none;
   // Inside a gate run already (a base check started by a gate command): never wait for an ancestor's slot.
-  if (GQ.parentMark(process.env) && !QUEUE_ON.test(String(process.env.QUEUE_GATE_QUEUE ?? '').trim())) {
+  if (GQ().parentMark(process.env) && !QUEUE_ON.test(String(process.env.QUEUE_GATE_QUEUE ?? '').trim())) {
     console.log('NESTED: the base check runs inside a gate run, so it does not wait for the gate queue.');
     return none;
   }
   const t0 = Date.now();
-  const waitMin = setup.maxWaitMin > 0 ? setup.maxWaitMin : GQ.DEFAULTS.maxWaitMin;
+  const waitMin = setup.maxWaitMin > 0 ? setup.maxWaitMin : GQ().DEFAULTS.maxWaitMin;
   const deadline = t0 + waitMin * 60_000;
   let configFile = null;
   let slotsNow = () => setup.slots;
   try {
     configFile = require('./lib/queueConfig.js').configFile();
-    slotsNow = GQ.slotsReader(configFile, setup.slots);
+    slotsNow = GQ().slotsReader(configFile, setup.slots);
   } catch {
     // error-ignored: no config file to read again; the count at the start stays
   }
@@ -183,13 +185,13 @@ export function takeGateSlot(cause = null) {
     } catch {
       /* gone already */
     }
-    if (slot) GQ.release(slot);
-    if (lane) GQ.release(lane);
+    if (slot) GQ().release(slot);
+    if (lane) GQ().release(lane);
   };
   process.on('exit', release);
   const giveUp = (holders, what) => {
     release();
-    const line = GQ.giveUpLine({ what, holders, waitSec: (Date.now() - t0) / 1000, because: `the wait reached gateQueue.maxWaitMin (${waitMin} min)` });
+    const line = GQ().giveUpLine({ what, holders, waitSec: (Date.now() - t0) / 1000, because: `the wait reached gateQueue.maxWaitMin (${waitMin} min)` });
     console.log(line);
     return { notCompleted: line, release, mark: null };
   };
@@ -205,11 +207,11 @@ export function takeGateSlot(cause = null) {
       root: setup.root,
       slots: setup.slots,
       configFile,
-      who: { ...who, ...GQ.beatFields({ ...setup, stuckMin: 0 }) },
+      who: { ...who, ...GQ().beatFields({ ...setup, stuckMin: 0 }) },
       pid: process.pid,
       deadline,
       order: { cls: 'base', agingMs: setup.agingMin * 60_000, prio: setup.priority },
-      afterWait: GQ.budgetAfterWait(setup),
+      afterWait: GQ().budgetAfterWait(setup),
       out,
     };
     spawnSync(process.execPath, ['-e', ACQUIRE_JS, GQ_FILE, JSON.stringify(options)], { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true });
@@ -241,7 +243,7 @@ export function takeGateSlot(cause = null) {
       console.log('NOTE: the heartbeat of the base check slot could not start; the slot is held under the pid rule.');
     }
   }
-  return { release, mark: GQ.childMark(process.env) };
+  return { release, mark: GQ().childMark(process.env) };
 }
 
 /**
@@ -284,10 +286,10 @@ export function checkPlanNow(tip) {
   let delta = null;
   if (cls?.kind === 'delta') {
     if (!BASE_SETUP.sameAsQuick) delta = { ok: false, why: 'the base gate commands are not the quick gates the delta proof runs' };
-    else if (!GE.deltaProofOn(CONFIG)) delta = { ok: false, why: 'gates.deltaProof is off' };
+    else if (!GE().deltaProofOn(CONFIG)) delta = { ok: false, why: 'gates.deltaProof is off' };
     else {
       try {
-        const plan = GE.deltaPlan(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, cfg: CONFIG, git: gitOut });
+        const plan = GE().deltaPlan(GE().readStore(GE().storeFile(FOLDER)).entries, { sha: tip, cfg: CONFIG, git: gitOut });
         delta = plan.ok ? { ok: true } : { ok: false, why: plan.why };
       } catch {
         delta = { ok: false, why: 'the gate evidence store cannot be read' };
@@ -437,7 +439,7 @@ function trackedChanges() {
  * @returns {{ run: object, file: string }}
  */
 export function runCheckNow({ tip, folder, cause = null }) {
-  const watch = GB.watch(FOLDER, GIT_ROOT);
+  const watch = GB().watch(FOLDER, GIT_ROOT);
   const before = trackedChanges();
   if (before)
     console.log(`WARNING: the main checkout ${GIT_ROOT} has uncommitted changes; the base gate also sees them (they are not on ${BASE}).`);
@@ -465,14 +467,14 @@ export function runCheckNow({ tip, folder, cause = null }) {
   }
   const tamperReason = watch.finish();
   if (tamperReason) {
-    console.log(`TAMPERED: ${tamperReason}. ${GX.INSPECT}.`);
+    console.log(`TAMPERED: ${tamperReason}. ${GX().INSPECT}.`);
     run = {
       ...run,
       ok: false,
       unverified: false,
       tampered: tamperReason,
       failed: run.failed ?? 'git hooks or config changed',
-      tail: [...run.tail, `${tamperReason}. ${GX.INSPECT}`],
+      tail: [...run.tail, `${tamperReason}. ${GX().INSPECT}`],
     };
   }
   const after = trackedChanges();
@@ -568,7 +570,7 @@ function runInSlot({ tip, plan, cause, mark }) {
  */
 function fileRerun({ tip, command, tail }) {
   try {
-    const setup = TF.fileSetup(CONFIG);
+    const setup = TF().fileSetup(CONFIG);
     if (!setup.enabled || !command) return null;
     const files = require('./lib/deltaClass.js').failingTestFiles((tail ?? []).join('\n'));
     if (!Array.isArray(files) || !files.length || files.length > setup.maxFiles) return null;
@@ -578,7 +580,7 @@ function fileRerun({ tip, command, tail }) {
     } catch {
       scripts = null;
     }
-    return TF.fileRerunCommand(command, files, scripts, (rel) => gitOut(['show', `${tip}:${rel}`]));
+    return TF().fileRerunCommand(command, files, scripts, (rel) => gitOut(['show', `${tip}:${rel}`]));
   } catch {
     return null; // never fatal: the whole command is rerun
   }
@@ -621,13 +623,13 @@ export function fileFlaky({ commands, tip, causeId = null, source, row = true, d
   if (row) {
     let flakyRow = null;
     try {
-      flakyRow = ER.flakyGateRow({ tip, commands, source, task: causeId });
-      TL.appendRows(TIME_LOG, flakyRow);
+      flakyRow = ER().flakyGateRow({ tip, commands, source, task: causeId });
+      TL().appendRows(TIME_LOG, flakyRow);
     } catch {
       // error-ignored: measurement only
     }
     // The finding log (lib/findingSources.js), next to the row: with `row: false` gates.mjs wrote both itself.
-    if (flakyRow) FSRC.record(() => FSRC.fromTimeRow(flakyRow));
+    if (flakyRow) FSRC().record(() => FSRC().fromTimeRow(flakyRow));
   }
   try {
     return withLock(() => {
@@ -645,7 +647,7 @@ export function fileFlaky({ commands, tip, causeId = null, source, row = true, d
       const before = JSON.parse(JSON.stringify({ entries: reg.entries, archive: reg.archive, documents: reg.documents }));
       let first = null;
       for (const c of commands) {
-        const r = FI.recordFinding(
+        const r = FI().recordFinding(
           reg,
           {
             title: `Flaky gate command: ${c}`.slice(0, 200),
@@ -683,7 +685,7 @@ export function flakyRecheck({ tip, causeId = null }) {
   const entry = gateRowsNow().filter((e) => e?.sha === tip && e.kind === 'quick').at(-1);
   if (entry?.tampered) return null;
   const failed = entry?.failed?.length ? entry.failed : quick;
-  const watch = GB.watch(FOLDER, GIT_ROOT);
+  const watch = GB().watch(FOLDER, GIT_ROOT);
   // BASE-SLOT: the rerun in a gate queue slot too; a wait that ran out reruns nothing (null: as a rerun that is off).
   const held = takeGateSlot({ task: causeId });
   let again = null;
@@ -695,7 +697,7 @@ export function flakyRecheck({ tip, causeId = null }) {
   if (!again) return null;
   const tamperReason = watch.finish();
   if (tamperReason) {
-    console.log(`TAMPERED: ${tamperReason}. ${GX.INSPECT}.`);
+    console.log(`TAMPERED: ${tamperReason}. ${GX().INSPECT}.`);
     return { tampered: tamperReason };
   }
   const run = BH.flakyResult({ first: { durationSec: null }, rerun: again, firstFailed: failed });
@@ -851,7 +853,7 @@ export function recordVerdict({
   logBaseGate({ entry, run });
   // The finding log (lib/findingSources.js): a new base fix task is one finding. A reused fix task is the same red
   // still open, and the CI watch's own task (fixTask) is already logged by the CI watch, so neither adds a row.
-  if (fix && !fix.reused && !fixTask) FSRC.record(() => FSRC.baseFix({ run, causeId, madeRedBy }));
+  if (fix && !fix.reused && !fixTask) FSRC().record(() => FSRC().baseFix({ run, causeId, madeRedBy }));
   return { entry, previous, fix, openFix: null };
 }
 
@@ -881,9 +883,9 @@ function settleFixTask({ candidate, causeId, tip, at }) {
 /** The baseGate row for a recorded verdict (lib/eventRows.js). Fail open: never stops the merge flow. */
 function logBaseGate({ entry, run }) {
   try {
-    TL.appendRows(
+    TL().appendRows(
       TIME_LOG,
-      ER.baseGateRow({
+      ER().baseGateRow({
         time: entry.at,
         tip: entry.tip,
         ok: entry.status === 'green',
@@ -987,7 +989,7 @@ export function guardBeforeMerge({ id, force, folder }) {
     // Never a red verdict with a base fix task for an agent: the owner decides. The verdict stays unknown, so the next
     // merge checks again.
     if (check.run.tampered)
-      die(GB.tamperedMessage({ what: 'the base check', reason: check.run.tampered, ravenseat: CLI, again: `${CLI} merge ${id}` }));
+      die(GB().tamperedMessage({ what: 'the base check', reason: check.run.tampered, ravenseat: CLI, again: `${CLI} merge ${id}` }));
     const v = recordVerdict({
       tip, ok: check.run.ok, run: check.run, file: check.file, note: `checked before merging ${id}`, unverified: check.run.unverified === true,
     });
@@ -1015,7 +1017,7 @@ export function guardBeforeMerge({ id, force, folder }) {
   }
   if (BH.verdict(state, tip) !== 'red') return null;
   if (m.forced) {
-    TL.appendRows(TIME_LOG, {
+    TL().appendRows(TIME_LOG, {
       time: new Date().toISOString(),
       event: 'base-red-overridden',
       track: id,
@@ -1076,7 +1078,7 @@ export function cmdBase() {
   console.log(`Rechecking ${BASE} at ${short(tip)} (recorded: ${was}).`);
   const check = runCheckNow({ tip, folder: FOLDER });
   if (check.run.tampered)
-    die(GB.tamperedMessage({ what: 'the base recheck', reason: check.run.tampered, ravenseat: CLI, again: `${CLI} base --recheck` }));
+    die(GB().tamperedMessage({ what: 'the base recheck', reason: check.run.tampered, ravenseat: CLI, again: `${CLI} base --recheck` }));
   if (baseTip() !== tip) die(`${BASE} moved during the check (it was ${short(tip)}); nothing was recorded. Run ${CLI} base --recheck again.`);
   const wasRed = was === 'red' ? before.current : null;
   const v = recordVerdict({
@@ -1100,8 +1102,8 @@ export function cmdBase() {
  * GE.readStore itself.
  */
 export function gateRowsNow() {
-  const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
-  return GE.readStore(GE.storeFile(FOLDER)).entries.filter((e) => GE.trusted(e, trust));
+  const trust = { setupHash: GE().setupHash(CONFIG.gates), legacy: false };
+  return GE().readStore(GE().storeFile(FOLDER)).entries.filter((e) => GE().trusted(e, trust));
 }
 
 /** The tree of a commit (for the skip rule), or null. */

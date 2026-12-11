@@ -56,9 +56,9 @@ export function configSavedLine(file) {
   return require('./lib/settingsView.js').configSavedText(committable);
 }
 
-const R = require('./lib/settingsRegistry.js');
-const SV = require('./lib/settingsView.js');
-const PR = require('./lib/queueProposals.js');
+const R = () => require('./lib/settingsRegistry.js');
+const SV = () => require('./lib/settingsView.js');
+const PR = () => require('./lib/queueProposals.js');
 
 const USAGE = `${CLI} settings [<category>|<key>|<key prefix>] [--advanced] [--all] [--changed] [--json] | ${CLI} settings advise [--json] | ${CLI} settings set <key> <value> [--i-understand --by owner] [--via advise]`;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -92,14 +92,14 @@ function showSettings() {
   const category = a.slice(1).find((x) => !x.startsWith('--')) ?? null;
   const queue = queueOrEmpty();
   // One setting in full (finding M1): an exact key, without case. No category id is a key, so a category keeps its list.
-  const exact = category ? R.SETTINGS.find((r) => r.key.toLowerCase() === category.toLowerCase()) : null;
+  const exact = category ? R().SETTINGS.find((r) => r.key.toLowerCase() === category.toLowerCase()) : null;
   if (exact) {
-    const lines = SV.detailLines(exact.key, { config: CONFIG, queue, own: ownConfig(), cli: CLI });
+    const lines = SV().detailLines(exact.key, { config: CONFIG, queue, own: ownConfig(), cli: CLI });
     if (flags.has('--json')) console.log(JSON.stringify({ key: exact.key, lines }, null, 2));
     else console.log(lines.join('\n'));
     return;
   }
-  const view = SV.settingsView({ config: CONFIG, queue, migrations: !!CONFIG.migrations?.folder });
+  const view = SV().settingsView({ config: CONFIG, queue, migrations: !!CONFIG.migrations?.folder });
   if (flags.has('--json')) {
     console.log(JSON.stringify(view, null, 2));
     return;
@@ -108,18 +108,18 @@ function showSettings() {
   const isCategory = !!wanted && view.categories.some((c) => c.id === wanted || c.title.toLowerCase().startsWith(wanted));
   if (category && !isCategory) {
     // The start of a key (`settings learning.`) lists those rows; anything else names the nearest keys and exits 1.
-    if (SV.matchKeys(category).length) {
-      console.log(SV.matchLines(view, category, { cli: CLI }).join('\n'));
+    if (SV().matchKeys(category).length) {
+      console.log(SV().matchLines(view, category, { cli: CLI }).join('\n'));
       return;
     }
-    const near = SV.suggestKeys(category);
+    const near = SV().suggestKeys(category);
     die(
       `No setting or category "${category}".` +
         (near.length ? ` Did you mean ${near.join(', ')}?` : '') +
         ` The categories: ${view.categories.map((c) => c.id).join(', ')}. Every key: ${CLI} settings --all.`,
     );
   }
-  const lines = SV.cliLines(view, {
+  const lines = SV().cliLines(view, {
     cli: CLI,
     advanced: flags.has('--advanced'),
     all: flags.has('--all'),
@@ -154,16 +154,16 @@ export function logWeakened(row, from, to, by) {
  */
 export function guardWeakening(key, value, { now, queue = {}, raw = String(value), confirmWith = null } = {}) {
   const by = a.includes('--by') ? String(a[a.indexOf('--by') + 1] ?? '').trim() : 'ravenseat';
-  const row = R.rowFor(key);
+  const row = R().rowFor(key);
   if (!row?.weakens) return { weak: false, by, row, now };
-  const before = now === undefined ? SV.valueOf(row, { config: CONFIG, queue }) : now;
-  const standard = SV.standardOf(row, { config: CONFIG, mode: CONFIG.mode === 'lite' ? 'lite' : 'full' });
-  if (!SV.needsConfirm(row, value, { now: before, standard })) return { weak: false, by, row, now: before };
+  const before = now === undefined ? SV().valueOf(row, { config: CONFIG, queue }) : now;
+  const standard = SV().standardOf(row, { config: CONFIG, mode: CONFIG.mode === 'lite' ? 'lite' : 'full' });
+  if (!SV().needsConfirm(row, value, { now: before, standard })) return { weak: false, by, row, now: before };
   const track = trackBranchHere();
   if (track)
     die(`this weakens a guard (${key}) and cannot be done from inside a track worktree (branch ${track}); ask the owner (ravenseat question). Nothing was changed.`);
   if (a.includes('--i-understand') && by === 'owner') return { weak: true, by, row, now: before };
-  die(SV.warningLines(row, SV.valueText(row, value), { cli: CLI, raw, confirmWith }).join('\n'));
+  die(SV().warningLines(row, SV().valueText(row, value), { cli: CLI, raw, confirmWith }).join('\n'));
   return { weak: false, by, row, now: before };
 }
 
@@ -175,11 +175,11 @@ function setQueueValue(queue, row, value) {
   else if (k === 'checksPanel.marker') queue.checksPanel = { ...(queue.checksPanel ?? {}), marker: !!value };
   else if (k.startsWith('proposals.autoAccept.')) {
     const field = k.slice('proposals.autoAccept.'.length);
-    const error = PR.rulesError({ [field]: value });
+    const error = PR().rulesError({ [field]: value });
     if (error.length) die(`Nothing changed: ${error.join('; ')}`);
     const own = isObject(queue.proposals?.autoAccept) ? queue.proposals.autoAccept : {};
     queue.proposals = { ...(queue.proposals ?? {}), autoAccept: { ...own, [field]: value } };
-  } else Object.assign(queue, SV.setPath(queue, SV.pathOf(k), value));
+  } else Object.assign(queue, SV().setPath(queue, SV().pathOf(k), value));
 }
 
 /**
@@ -267,7 +267,7 @@ function setSetting() {
   const track = trackBranchHere();
   if (track)
     die(`${CLI} settings set cannot be run from inside a track worktree (branch ${track}); ask the owner (ravenseat question). Nothing was changed.`);
-  const row = R.rowFor(key);
+  const row = R().rowFor(key);
   if (!row) die(`unknown setting ${key}. See ${CLI} settings --all.`);
   const by = a.includes('--by') ? String(a[a.indexOf('--by') + 1] ?? '').trim() : 'ravenseat';
   const via = viaOf();
@@ -276,25 +276,25 @@ function setSetting() {
     const field = permissionField(row.key);
     let before = null;
     const done = edit((queue) => {
-      const p = SV.parseValue(row, raw, { limits: queue.limits });
+      const p = SV().parseValue(row, raw, { limits: queue.limits });
       if ('error' in p) die(p.error);
-      const now = SV.valueOf(row, { config: CONFIG, queue });
+      const now = SV().valueOf(row, { config: CONFIG, queue });
       if (guardWeakening(row.key, p.value, { now, raw }).weak) logWeakened(row, now, p.value, by);
       if (field) before = ownSwitch(queue, field);
       setQueueValue(queue, row, p.value);
       if (via && JSON.stringify(now) !== JSON.stringify(p.value)) logChanged(row, now, p.value, by, via);
       return p.value;
     });
-    console.log(`${key} = ${SV.valueText(row, done)} (${SV.STORE_TEXT.queue}).`);
+    console.log(`${key} = ${SV().valueText(row, done)} (${SV().STORE_TEXT.queue}).`);
     // PERM-6: a Permission prompts switch changes the rules in the same call (the board's POST /api/setting runs this
     // command too). Every permissions.* row is stored in queue.json (lib/settings/permissions.js), so only this branch.
     if (field) syncPermissionRules(row, field, before, done);
     return;
   }
 
-  const p = SV.parseValue(row, raw);
+  const p = SV().parseValue(row, raw);
   if ('error' in p) die(p.error);
-  const now = SV.valueOf(row, { config: CONFIG, queue: {} });
+  const now = SV().valueOf(row, { config: CONFIG, queue: {} });
   const weak = guardWeakening(row.key, p.value, { now, raw }).weak;
   const file = KK.configFile();
   let text = null;
@@ -305,16 +305,16 @@ function setSetting() {
   }
   let next;
   try {
-    next = SV.setJsonText(text, SV.pathOf(key), p.value);
+    next = SV().setJsonText(text, SV().pathOf(key), p.value);
     // learning.idleGuardDays is the one row for the idle guard line (0x L2). The old switch learning.idleGuardInfo false
     // still turns the line off, so a number above 0 turns that switch on with it; otherwise the number would do nothing.
     if (key === 'learning.idleGuardDays' && p.value > 0 && JSON.parse(next).learning?.idleGuardInfo === false)
-      next = SV.setJsonText(next, ['learning', 'idleGuardInfo'], true);
+      next = SV().setJsonText(next, ['learning', 'idleGuardInfo'], true);
   } catch (e) {
     die(`settings set: ${file} is not a JSON object (${e.message}). Nothing was changed.`);
   }
   if (next === text) {
-    console.log(`${key} = ${SV.valueText(row, p.value)} already (nothing changed).`);
+    console.log(`${key} = ${SV().valueText(row, p.value)} already (nothing changed).`);
     // A copy that does not match the mode yet (setup from before EM-2, a hand edit) is brought in line all the same.
     if (key === 'communication.mode') styleLines(p.value);
     return;
@@ -326,7 +326,7 @@ function setSetting() {
     die(`settings set: could not write ${file} (${e.message}).`);
   }
   if (via) logChanged(row, now, p.value, by, via);
-  console.log(`${key} = ${SV.valueText(row, p.value)} (${configSavedLine(file)}).`);
+  console.log(`${key} = ${SV().valueText(row, p.value)} (${configSavedLine(file)}).`);
   if (key === 'communication.mode') styleLines(p.value);
   // The agent push block follows its setting at once, not only at the next fill, start or resume (owner decision B1).
   if (key === 'agentPushBlock.enabled') {

@@ -15,14 +15,14 @@ import path from 'node:path';
 
 import { BASE, CONFIG, FOLDER, L, MAIN_TREE, REMOTE, require, TIME_LOG, TK, gitRead } from './context.mjs';
 
-const ER = require('./lib/eventRows.js');
-const TL = require('./lib/timeLogRows.js');
-const LH = require('./lib/limitHint.js');
+const ER = () => require('./lib/eventRows.js');
+const TL = () => require('./lib/timeLogRows.js');
+const LH = () => require('./lib/limitHint.js');
 
 /** Appends one or more rows. Never throws. */
 export function logEvent(rows) {
   try {
-    const ok = TL.appendRows(TIME_LOG, rows);
+    const ok = TL().appendRows(TIME_LOG, rows);
     if (CONFIG.events?.onEventCommand) {
       require('./lib/eventStream.js').dispatchEvents(rows, CONFIG, { root: MAIN_TREE });
     }
@@ -42,7 +42,7 @@ export function logLoad({ command, queue, load }) {
     const running = (queue?.tasks ?? []).filter((o) => o.status === 'running').length;
     const slots = L.loadSlotsFor(queue, load);
     const guard = load ? L.loadGuard(queue, load) : null;
-    const row = ER.loadRow({ command, load, slots, guard, running, override: !load });
+    const row = ER().loadRow({ command, load, slots, guard, running, override: !load });
     // LG-1: every slot taken (maxConcurrent) while a ready task waits, for the over-time hint (lib/limitHint.js).
     if (slotsFullNow(queue)) row.full = true;
     logEvent(row);
@@ -54,7 +54,7 @@ export function logLoad({ command, queue, load }) {
 /** Is every slot taken (maxConcurrent) while a ready task waits? false on any error. */
 function slotsFullNow(queue) {
   try {
-    return LH.slotsFull(L.spaceUse(queue), queue, (o) => L.blockers(o, queue.tasks, queue.resolved));
+    return LH().slotsFull(L.spaceUse(queue), queue, (o) => L.blockers(o, queue.tasks, queue.resolved));
   } catch {
     return false; // error-ignored: measurement only
   }
@@ -72,15 +72,15 @@ export function roundHintLines({ queue, printed = null, now = Date.now() }) {
   try {
     const out = [];
     const done = [];
-    if (LH.hasChangeLines(printed)) done.push('memory');
+    if (LH().hasChangeLines(printed)) done.push('memory');
     if (slotsFullNow(queue)) {
-      out.push(...LH.fullLines(L.spaceUse(queue).limits.maxConcurrent));
+      out.push(...LH().fullLines(L.spaceUse(queue).limits.maxConcurrent));
       done.push('maxConcurrent');
     }
-    const from = now - LH.DEFAULTS.windowMin * 60_000;
+    const from = now - LH().DEFAULTS.windowMin * 60_000;
     const rows = TK.readRows(require('./lib/timeLogArchive.js').readText(TIME_LOG, { from }));
     const queueOwn = L.allSlotsFreeMemoryFor(queue) !== undefined;
-    const hint = LH.overTimeHint(rows, { now, printed: done, queueOwn });
+    const hint = LH().overTimeHint(rows, { now, printed: done, queueOwn });
     if (hint) out.push(...hint.lines);
     return out;
   } catch {
@@ -95,7 +95,7 @@ export function roundHintLines({ queue, printed = null, now = Date.now() }) {
  */
 export function logQueueSession({ kind, command = null, queue }) {
   try {
-    const file = path.join(FOLDER, ER.QUEUE_SESSION_FILE);
+    const file = path.join(FOLDER, ER().QUEUE_SESSION_FILE);
     let prev = null;
     try {
       prev = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -103,7 +103,7 @@ export function logQueueSession({ kind, command = null, queue }) {
       prev = null; // no file yet, or a broken one: no open session
     }
     const running = (queue?.tasks ?? []).filter((o) => o.status === 'running').length;
-    const { row, next } = ER.queueSessionStep(prev, { kind, command, running });
+    const { row, next } = ER().queueSessionStep(prev, { kind, command, running });
     if (!row) return;
     fs.writeFileSync(file, `${JSON.stringify(next)}\n`);
     logEvent(row);
@@ -126,7 +126,7 @@ const PUSH_BACKFILL_MAX = 100;
 export function detectPushes({ now = Date.now() } = {}) {
   try {
     const ref = `refs/remotes/${REMOTE}/${BASE}`;
-    const out = gitRead(['reflog', 'show', '--date=unix', `--format=${ER.REFLOG_FORMAT}`, ref, '--']);
+    const out = gitRead(['reflog', 'show', '--date=unix', `--format=${ER().REFLOG_FORMAT}`, ref, '--']);
     if (out == null) return 0;
     let seen = null;
     try {
@@ -136,11 +136,11 @@ export function detectPushes({ now = Date.now() } = {}) {
     }
     // The reflog has whole seconds, so the state is the newest push entry's time and the tips at that second (not the
     // time of the check): a push in the same second as the last check is still found, and none is logged twice.
-    const entries = ER.parseReflog(out);
+    const entries = ER().parseReflog(out);
     const known = Number.isFinite(seen?.last);
     const since = known ? seen.last : now - PUSH_BACKFILL_MS;
     const tipsAt = new Set(known && Array.isArray(seen.tips) ? seen.tips : []);
-    let pushes = ER.pushesFromReflog(entries, { since: since - 1 }).filter((p) => !(p.time === since && tipsAt.has(p.tip)));
+    let pushes = ER().pushesFromReflog(entries, { since: since - 1 }).filter((p) => !(p.time === since && tipsAt.has(p.tip)));
     if (!known) pushes = pushes.slice(-PUSH_BACKFILL_MAX);
     const byPush = entries.filter((e) => /^update by push/.test(e.subject));
     const newest = Math.max(known ? seen.last : since, ...byPush.map((e) => e.time));
@@ -160,7 +160,7 @@ export function detectPushes({ now = Date.now() } = {}) {
       const batch = PB.readBatch(gitRead, { from: p.from, to: p.tip, prefix: CONFIG.branchPrefix });
       const health = BH.verdict(state, p.tip);
       const verdict = batch ? PB.batchVerdict({ batch, setup, health, now: p.time }).verdict : null;
-      return ER.pushRow({
+      return ER().pushRow({
         time: p.time,
         detectedAt: now,
         remote: REMOTE,
