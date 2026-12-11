@@ -14,7 +14,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Every track class, D and D+ included, delivers after its precheck, done command and targeted tests; receive runs the quick gate (TPL-1).
 - `ravenseat heavy` prints a short form of the output (failing tests, errors and one summary line with the log path); `--verbose` prints it all (OUT-TRIM-1).
 - The pulse reads the time log once, from a saved offset, and reads only the head of a transcript for its label (PULSE-PARSE).
-- The FAQ says how to keep the machine awake during a night run: Claude Code's Keep awake setting, or the system's own tool (KW-1).
+- The FAQ says how to keep the machine awake during a night run: lid open, Claude Code's `/config` where it has a keep-awake option, or the system's own tool (KW-1).
 - `npm test` runs the consistency tests first and stops on red, then the rest with no bail, longest files first (CONSIST-PHASE-1).
 - The push guard lets a track on a batch branch add files for the started tasks of that batch, never for a proposed or waiting task (RV-OF1).
 

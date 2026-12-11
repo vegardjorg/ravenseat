@@ -47,9 +47,10 @@ rounds pause until the reset and running tracks are left alone. Claude Code cont
 reset in most setups, but not in Remote Control or background sessions; then start the queue again yourself. Nothing
 runs while the machine is off or asleep. Cloud sessions (off by default) run ordinary code tasks with the machine closed,
 and their work is checked on your machine when you collect it.
-To keep a laptop awake for a night run, turn on Claude Code's own Keep awake setting (`keepAwakeWhileWorking`, recent
-versions; on Windows it holds only on mains power), or the system's own way: PowerToys Awake or
-`powercfg /change standby-timeout-ac 0` on Windows, `caffeinate -i` on macOS, `systemd-inhibit` on Linux.
+To keep a laptop awake for a night run, keep the lid open (a closed lid still sleeps). Claude Code may hold the machine
+awake on some platforms and versions, so check `/config` in yours; otherwise use the system's tool: PowerToys Awake or
+`powercfg /change standby-timeout-ac 0` on Windows (set it back to your old value afterwards, for example 30),
+`caffeinate -i` on macOS, `systemd-inhibit` on Linux.
 To run ticks from a scheduler or on your own server, see [Headless and server use](headless.md).
 
 **Verified by:** [`queueUsageLimit`](../scripts/orchestrator/__tests__/queueUsageLimit.test.ts),
