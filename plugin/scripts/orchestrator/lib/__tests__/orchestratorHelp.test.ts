@@ -9,6 +9,7 @@ import {
   continueDecision,
   gateType,
   branchDecision,
+  pnpmRows,
   resultLine,
   trackLinks,
   worktreeWithBranch,
@@ -233,5 +234,83 @@ describe('the link list (sharedLinks)', () => {
   it('tolerates an empty and an invalid list', () => {
     expect(trackLinks([])).toEqual([]);
     expect(trackLinks('node_modules' as unknown as string[])).toEqual([]);
+  });
+});
+
+describe('glob paths in sharedLinks (TTM-6)', () => {
+  // A main tree in memory: folder -> its sub folders. "" is the root.
+  const tree: Record<string, string[]> = {
+    '': ['packages', 'apps', 'node_modules'],
+    packages: ['a', 'b', 'c', '.cache'],
+    'packages/a': ['node_modules', 'src'],
+    'packages/b': ['src'],
+    'packages/c': ['node_modules'],
+    apps: ['web'],
+    'apps/web': ['node_modules'],
+  };
+  const listDirs = (rel: string) => tree[rel] ?? [];
+
+  it('expands packages/*/node_modules to the existing folders only', () => {
+    expect(trackLinks(['node_modules', 'packages/*/node_modules'], { listDirs })).toEqual([
+      'node_modules',
+      'packages/a/node_modules',
+      'packages/c/node_modules',
+    ]);
+  });
+  it('matches a * inside a segment, one level per *', () => {
+    expect(trackLinks(['*/*/node_modules'], { listDirs })).toEqual([
+      'apps/web/node_modules',
+      'packages/a/node_modules',
+      'packages/c/node_modules',
+    ]);
+    expect(trackLinks(['pack*/a/node_modules', 'packages/*/node_modules/x'], { listDirs })).toEqual([
+      'packages/a/node_modules',
+    ]);
+  });
+  it('drops "..", absolute, empty and ** paths with a glob', () => {
+    expect(
+      trackLinks(['packages/*/../node_modules', '../*/node_modules', '/x/*', 'C:/*', '**/node_modules', 'p/**'], {
+        listDirs,
+      }),
+    ).toEqual([]);
+  });
+  it('never matches hidden folders with *', () => {
+    expect(trackLinks(['packages/*'], { listDirs })).toEqual(['packages/a', 'packages/b', 'packages/c']);
+  });
+  it('stops at 500 links', () => {
+    const many: Record<string, string[]> = { '': ['p'], p: Array.from({ length: 700 }, (_, i) => `x${i}`) };
+    const out = trackLinks(['node_modules', 'p/*'], { listDirs: (r: string) => many[r] ?? [] });
+    expect(out).toHaveLength(500);
+    expect(out[0]).toBe('node_modules');
+  });
+  it('a folder that cannot be read gives no links', () => {
+    const broken = () => {
+      throw new Error('EACCES');
+    };
+    expect(trackLinks(['node_modules', 'packages/*/node_modules'], { listDirs: broken })).toEqual(['node_modules']);
+  });
+});
+
+describe('pnpmRows (TTM-6)', () => {
+  it('says nothing without pnpm-lock.yaml', () => {
+    expect(pnpmRows({ lockFile: false, worktreeDir: 'C:/r/.claude/worktrees', storeDir: 'D:/s', sameDisk: false })).toEqual([]);
+  });
+  it('gives the worktree tip as INFO', () => {
+    const rows = pnpmRows({ lockFile: true, worktreeDir: 'C:/r/.claude/worktrees', storeDir: 'C:/s', sameDisk: true });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].status).toBe('INFO');
+    expect(rows[0].message).toMatch(/virtualStoreType: global/);
+    expect(rows[0].fix).toMatch(/sharedLinks/);
+  });
+  it('warns when the worktree folder and the store are on different drives', () => {
+    const rows = pnpmRows({ lockFile: true, worktreeDir: 'C:/r/.claude/worktrees', storeDir: 'D:/pnpm-store', sameDisk: false });
+    expect(rows.map((r) => r.status)).toEqual(['INFO', 'WARN']);
+    expect(rows[1].message).toMatch(/D:\/pnpm-store/);
+    expect(rows[1].fix).toMatch(/store-dir/);
+  });
+  it('an unknown drive gives no WARN', () => {
+    expect(pnpmRows({ lockFile: true, worktreeDir: 'C:/r', storeDir: null, sameDisk: null }).map((r) => r.status)).toEqual([
+      'INFO',
+    ]);
   });
 });
