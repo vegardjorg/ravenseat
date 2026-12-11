@@ -521,8 +521,6 @@ function addFilesEdit(id) {
   if (other.length) die(`Not changed: --add-files goes alone (not with ${other.join(', ')}). ${CLI} edit ${id} --add-files a,b`);
   const files = OFA.splitFiles(val('--add-files'));
   const inTrack = trackBranchHere();
-  if (inTrack && inTrack !== `${PREFIX}${id}`)
-    die(`Not changed: a track adds files only to its own task (this worktree is ${inTrack}). Put what ${id} needs in your report.`);
   const by = String(byName() ?? '').trim();
   const owner = OWNER_BY.has(by) && !inTrack;
   const H = require('./lib/hotspots.js');
@@ -540,6 +538,10 @@ function addFilesEdit(id) {
   editLogged('edit', (queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) die(`Unknown task ${id}`);
+    // A track adds files to every task on its branch (the branch id, and each active task whose `branch` is this one):
+    // the same rule as the push guard (lib/pushGuard.js trackAddFilesReason; OF-1c).
+    if (inTrack && !OFA.ownTaskIds(inTrack, queue.tasks, PREFIX).includes(id))
+      die(`Not changed: a track adds files only to its own task (this worktree is ${inTrack}). Put what ${id} needs in your report.`);
     plan = OFA.addFilesPlan(o, files, {
       tasks: queue.tasks,
       protectedPaths: autoAcceptContext(queue).protectedPaths,
