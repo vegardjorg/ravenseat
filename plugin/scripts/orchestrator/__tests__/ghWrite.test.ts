@@ -103,16 +103,16 @@ describe('GH-3: issues report after a push', () => {
     expect(p.rs(['issues', 'report']).out).toContain('acme/tool#12');
   });
 
-  it('--post refuses when the approval dialog is off and no terminal can ask', () => {
+  it('--post with approvals.ask off: the push guard dialog is the yes (ASK-OFF), so the CLI posts', () => {
     const p = setup({ issues: { onPush: 'comment' }, approvals: { ask: false } });
     const sha = p.merge('A-1');
     p.pushed();
     p.writeQueue([done('A-1', sha, { issue: { repo: 'acme/tool', number: 12 } })]);
     p.rs(['issues', 'report']);
     const r = p.rs(['issues', 'report', '--post']);
-    expect(r.code).toBe(1);
-    expect(r.out).toMatch(/approvals\.ask/);
-    expect(p.writes()).toEqual([]);
+    expect(r.code).toBe(0);
+    expect(r.out).not.toMatch(/approvals\.ask is off/);
+    expect(p.writes().length).toBeGreaterThan(0);
   });
 });
 

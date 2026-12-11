@@ -655,7 +655,7 @@ process.stdin.on('end', () => {
     const mainSession = !agentGuard.subagent;
     const approvalsOn = !guarded && mainSession && require('./lib/approvalAsk.js').setupOf(k).ask;
     // gh1 round 5 (owner decision): a main-session gh line is read on whatever approvals.ask says.
-    const maybeOverride = !guarded && mainSession && ((approvalsOn && OVERRIDE_SHAPED.test(command)) || GH_SHAPED.test(command));
+    const maybeOverride = !guarded && mainSession && ((approvalsOn && OVERRIDE_SHAPED.test(command)) || GH_SHAPED.test(command) || /--post\b/i.test(command));
     if (!gitContext && !guarded && !maybeOverride) quietExit();
     // Gate evidence (lib/gateEvidence.js): a queue agent may not record or touch it (deny; the orchestrator is free).
     // agentGuard.queueRules false lifts it with the other queue agent rules.
@@ -712,9 +712,9 @@ process.stdin.on('end', () => {
       // pg2 R2: the PowerShell tool's expression statements are no call (main session only, lib/pushGuard.js).
       tool: typeof p.tool?.name === 'string' ? p.tool.name : null,
       // The track branch's tip in the reason: one git call, only when an override of a merge is found.
-      approvals: approvalsOn
+      approvals: !guarded && mainSession
         ? {
-            ask: true,
+            ask: approvalsOn,
             boardPort: Number(k.board?.port ?? 2000),
             tipOf: (id) => git(cwd, ['rev-parse', '-q', '--verify', '--short=7', `refs/heads/${k.branchPrefix}${id}`]),
             // A GitHub write's --post (cli/ghWrite.mjs): the saved preview's targets and visibility for the question.

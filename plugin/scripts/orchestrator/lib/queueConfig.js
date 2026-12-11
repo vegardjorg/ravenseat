@@ -363,8 +363,8 @@ const STANDARD = Object.freeze({
   // The main session's overrides (lib/approvalAsk.js): ask, Claude Code's own permission dialog, before a merge with
   // --allow-* or --force*, --i-understand, --by owner, surface/owner-log accept, helpers approve, a call to the board's
   // API and a direct write of a main tree control file. A deny in dontAsk and bypassPermissions. false = no question
-  // (a weakened guard: the model and the owner can no longer be told apart on these).
-  approvals: { ask: true, mode: 'ask' },
+  // (ASK-OFF, owner 10.12: false is the default; true asks. Off from on asks for --i-understand, the default is never weakened).
+  approvals: { ask: false, mode: 'ask' },
   // Which agent types the agent guards (push, network, queue CLI, the write guard) apply to (lib/agentGuard.js, owner
   // decision B3): every subagent by default. except: agent types left out ("general-purpose", "myplugin:helper"; no
   // case). enabled false: only the queue's own types, as before. The queue's own types (track, track-d, the shipped

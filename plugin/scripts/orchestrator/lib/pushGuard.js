@@ -1774,7 +1774,7 @@ function assess(command, context = {}) {
   // --by owner, the owner's own acceptances and the board's API get Claude Code's permission dialog. Never for a
   // subagent: a queue agent is denied all of them above, and the ordinary commands never match.
   const main = context.mainSession ?? !context.agentType;
-  if (!guarded && main && context.approvals?.ask) {
+  if (!guarded && main && context.approvals) {
     const override = require('./approvalAsk.js').overrideFinding(command, context.approvals);
     if (override) findings.push(override);
   }

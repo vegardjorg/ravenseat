@@ -26,7 +26,7 @@
 //
 // The yes: in the owner's own terminal (stdin a TTY) --post asks y/N here. From Claude Code the push guard asks first,
 // with Claude Code's own dialog (lib/approvalAsk.js, rule outbound-github, approvals.ask), and names the targets and
-// whether the repo is public; with approvals.ask off and no terminal, --post refuses. In dontAsk and bypassPermissions
+// whether the repo is public, whatever approvals.ask says (ASK-OFF). In dontAsk and bypassPermissions
 // the guard denies instead. Queue agents are denied all of these by the push guard (they may run only the read-only
 // queue commands), and the command refuses on a queue branch or in a linked worktree.
 //
@@ -129,7 +129,7 @@ async function confirmed(label, summary) {
       rl.close();
     }
   }
-  if (!AA.setupOf(CONFIG).ask)
+  if (!AA.setupOf(CONFIG).post)
     die(
       `${label}: --post needs your yes, and approvals.ask is off, so the approval dialog cannot ask. Run it in your own ` +
         'terminal (it asks y/N there), or turn approvals.ask on. Nothing posted.',

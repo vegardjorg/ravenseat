@@ -132,7 +132,7 @@ describe('through the hooks as hooks.json wires them', () => {
   };
 
   it('merge --allow-guard from the main session asks with the tip, logs guard-ask, and denies in bypassPermissions', () => {
-    const p = project({ tasks: [task('A')] });
+    const p = project({ config: { approvals: { ask: true } }, tasks: [task('A')] });
     p.g(['branch', 'queue/A']);
     const tip = p.g(['rev-parse', '--short=7', 'queue/A']);
     const d = decide(p, 'Bash', { command: 'ravenseat merge A --allow-guard' }, undefined, { permission_mode: 'default' });
@@ -164,7 +164,7 @@ describe('through the hooks as hooks.json wires them', () => {
   }, 60_000);
 
   it('the main session writing CLAUDE.md or the queue config asks; an ordinary file does not; approvals.ask false turns it off', () => {
-    const p = project({ tasks: [task('A')] });
+    const p = project({ config: { approvals: { ask: true } }, tasks: [task('A')] });
     const d = decide(p, 'Write', { file_path: path.join(p.repo, 'CLAUDE.md'), content: 'x' }, undefined, { permission_mode: 'acceptEdits' });
     expect(d.decision).toBe('ask');
     expect(d.reason).toContain('CLAUDE.md');

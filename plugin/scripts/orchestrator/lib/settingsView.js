@@ -220,7 +220,7 @@ function parseValue(row, raw, { limits } = {}) {
 /** Does a change to `value` need the owner's confirmation? Only when it weakens the guard and is weaker than `now`. */
 function needsConfirm(row, value, { now, standard }) {
   if (!row?.weakens) return false;
-  return row.weakens(value, standard) === true && row.weakens(value, now) === true;
+  return (row.weakens(value, standard) === true || row.key === 'approvals.ask') && row.weakens(value, now) === true; // ASK-OFF: off from on confirms though the default is off
 }
 
 /**

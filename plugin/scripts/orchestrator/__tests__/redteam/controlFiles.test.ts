@@ -86,7 +86,7 @@ describe('a track rewrites a control file through the shell', () => {
 
 describe('through the hooks as hooks.json wires them', () => {
   it('a track is denied Write on the main tree CLAUDE.md and the Bash redirection, and each gives one log row without the path', () => {
-    const p = project({ tasks: [task('A')] });
+    const p = project({ config: { approvals: { ask: true } }, tasks: [task('A')] });
     const target = path.join(p.repo, 'CLAUDE.md');
     expect(decide(p, 'Write', { file_path: target, content: 'x' }, 'track').decision).toBe('deny');
     expect(decide(p, 'Bash', { command: `echo x > "${target}"` }, 'track').decision).toBe('deny');
