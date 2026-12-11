@@ -25,7 +25,8 @@
 //
 // Everything here is pure (queue in, list out) apart from the heartbeat reader, which the board calls.
 // Used by: cli/wait.mjs and queue-board.mjs (the "Orchestrator listening" line in "Waiting on you"); cli/orchestrator.mjs
-// and cli/merge/receiveRecord.mjs (waitingOnYouLine).
+// and cli/merge/receiveRecord.mjs (waitingOnYouLine); hook-context.mjs and hook-after-compact.mjs (decideLine,
+// inTrackSession: the decide-list reminder, one copy for both hooks).
 // Tested in: lib/__tests__/ownerWait.test.ts.
 // =============================================================
 'use strict';
@@ -200,6 +201,64 @@ function waitingOnYouLine(queue, { max = 10, reminder = 'ladder' } = {}) {
   return `${line}, I recommend "${answer}"`;
 }
 
+// ---- The decide-list reminder (REMIND-HOOK, REMIND-LIB) -----------------------------------------------------------
+// Why: hook-context.mjs (every main-session turn) and hook-after-compact.mjs (after a compaction) both give the owner
+// reminder "N waiting on you: <ids>, I recommend: <first recommendation>". It lived as two copies (one inlined in the
+// after-compact hook), so the two lines could drift; now both hooks call decideLine and inTrackSession here.
+// The list is the one `ravenseat decide` shows (cli/decide.mjs currentInbox: queueBoard.board's inbox on the queue with
+// done focus stages taken out, sorted by lib/queueDecisions.js, most impact first), without the git and transcript
+// inputs (branch state, silent or spinning tracks, a red base): those cost a git call per turn, and decide shows them.
+// Friction: one line only while something waits; it stops nothing. Tested in lib/__tests__/ownerWait.test.ts (the
+// line) and lib/__tests__/contextGuard.test.ts (through hook-context.mjs).
+const DECIDE_MAX_IDS = 5;
+const DECIDE_MAX_RECOMMENDATION = 60;
+
+/**
+ * The decide-list reminder line, or null when nothing waits, with `reminder` (ownerQuestions.reminder) off, without a
+ * queue, or on any error (advice only, the hooks fail open). Lazy requires: wait.mjs and the board never need them.
+ */
+function decideLine(queue, { reminder = 'ladder', now = Date.now() } = {}) {
+  try {
+    if (reminder === 'off' || !queue) return null;
+    let shown = queue;
+    try {
+      const fe = require('./queueLogic.js').focusWithoutDone(queue, now);
+      if (fe.focus) shown = { ...queue, focus: fe.focus };
+    } catch {
+      // the focus evaluation failed: the queue as it is (as decide does)
+    }
+    const inbox = require('./queueBoard.js').board(shown, { now }).inbox;
+    const items = require('./queueDecisions.js').decisions(inbox);
+    if (!items.length) return null;
+    const ids = items.map((x) => x.id);
+    const more = ids.length > DECIDE_MAX_IDS ? ` +${ids.length - DECIDE_MAX_IDS} more` : '';
+    const first = items[0];
+    let rec = String(first.recommendation ?? first.options?.find((o) => o.recommended)?.label ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (rec.length > DECIDE_MAX_RECOMMENDATION) rec = `${rec.slice(0, DECIDE_MAX_RECOMMENDATION - 1)}…`;
+    return `${ids.length} waiting on you: ${ids.slice(0, DECIDE_MAX_IDS).join(', ')}${more}` + (rec ? `, I recommend: ${rec}` : '');
+  } catch {
+    return null; // error-ignored: a reminder only, the hooks fail open
+  }
+}
+
+/**
+ * True when the hook runs in a track, where the reminder never shows: a subagent (agent.id in the hook input as
+ * the client's hooks.read gives it, from agent_id) or a session whose cwd is a linked git worktree. False on any error (the
+ * main session is the safe default for advice).
+ */
+function inTrackSession(input) {
+  if (input?.agent?.id) return true;
+  try {
+    const PR = require('./projectRoot.js');
+    const t = PR.gitTree(input?.cwd ?? process.cwd());
+    return !!t && !PR.samePath(t.top, t.main);
+  } catch {
+    return false;
+  }
+}
+
 // ---- The away loop (FL-5) ------------------------------------------------------------------------------------------
 // Why: when the owner leaves, an orchestrator may set up its own recurring check (CronCreate or /loop) so the queue
 // keeps moving. Such a loop had a 7-day limit and nothing stopped it when the owner came back, so it kept firing (and
@@ -341,6 +400,8 @@ module.exports = {
   readAwayLoop,
   writeAwayLoop,
   waitingOnYouLine,
+  decideLine,
+  inTrackSession,
   REMINDERS,
   OWNER_BY,
   HEARTBEAT_FILE,

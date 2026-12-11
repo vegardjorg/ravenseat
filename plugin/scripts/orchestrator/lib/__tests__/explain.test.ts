@@ -13,14 +13,19 @@ import os from 'node:os';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const L = require('../queueLogic.js');
+const { hasMigr, openBlockOf } = require('../logic/base.js');
+const { selectNext } = require('../logic/select.js');
+const { silentMinFor } = require('../logic/monitor.js');
+const { spaceUse, startGuard } = require('../logic/guards.js');
 const EX = require('../logic/explain.js');
+// The members explainTask reads on its L, from their own lib/logic modules.
+const LM = { hasMigr, openBlockOf, selectNext, silentMinFor, spaceUse, startGuard };
 
 const NOW = Date.parse('2026-11-08T12:00:00.000Z');
 const base = { domain: 'dom', class: 'K', value: 5, content_min: 30, depends_on: [], waiting_on: [], mission: 'x' };
 const task = (id: string, over: Record<string, unknown> = {}) => ({ ...base, id, title: id, status: 'waiting', owned_files: [`${id}.txt`], ...over });
 const queueOf = (tasks: object[], limits: object = {}) => ({ created: '2026-01-01T00:00:00.000Z', limits, resolved: [], tasks });
-const explain = (q: object, id: string, o: Record<string, unknown> = {}) => EX.explainTask(q, id, { L, now: NOW, ...o });
+const explain = (q: object, id: string, o: Record<string, unknown> = {}) => EX.explainTask(q, id, { L: LM, now: NOW, ...o });
 
 describe('a waiting task', () => {
   it('a task fill would start says so', () => {

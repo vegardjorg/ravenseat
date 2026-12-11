@@ -122,6 +122,8 @@
 //
 //   --evidence  record evidence also outside the main checkout (the push guard denies it to queue agents).
 //   --cwd <folder>  run in that folder (ravenseat receive: the track's worktree).
+//   --in <task-id>  (PERM-2) run in that task's worktree, found as receive finds it (cli/testRun.mjs trackFolder), from any
+//            folder of the project, so no `cd` first. Unknown id or no worktree: exit 1 with the reason; with --cwd: exit 2.
 //   --clean  (--quick/--full) run the gate commands in a clean copy of the HEAD commit this once, whatever gates.runner
 //            says (`ravenseat gates --full --clean`: try clean before switching it on).
 //
@@ -134,8 +136,8 @@
 // receive asks the owner through the "gate cannot run" path (lib/gateBroken.js). The evidence line says which runner ran;
 // a worktree run that saw ignored files or a shared folder from another lockfile gets one hint about gates.runner clean.
 //
-// Use: node scripts/orchestrator/gates.mjs --quick|--full [--track <id>] [--log <file>] [--timeout-sec <n> [--dynamic-budget]] [--evidence] [--cwd <folder>] [--clean]
-//      node scripts/orchestrator/gates.mjs --precheck [--json] [--base <ref>] [--track <id>] [--log <file>]
+// Use: node scripts/orchestrator/gates.mjs --quick|--full [--track <id>] [--log <file>] [--timeout-sec <n> [--dynamic-budget]] [--evidence] [--cwd <folder> | --in <task-id>] [--clean]
+//      node scripts/orchestrator/gates.mjs --precheck [--json] [--base <ref>] [--track <id>] [--log <file>] [--in <task-id>]
 //      node scripts/orchestrator/gates.mjs --health [--json]
 //
 //   --health  read-only: per gate command the runs, red, flaky, p50/p95 seconds and the commands never red over 50 or
@@ -216,9 +218,9 @@ if (args.includes('--health')) {
 }
 if ([quick, full, precheck, delta].filter(Boolean).length !== 1) {
   console.error(
-    'use: gates.mjs --quick|--full [--track <id>] [--log <file>] [--timeout-sec <n> [--dynamic-budget]] [--evidence] [--cwd <folder>] [--clean]\n' +
+    'use: gates.mjs --quick|--full [--track <id>] [--log <file>] [--timeout-sec <n> [--dynamic-budget]] [--evidence] [--cwd <folder> | --in <task-id>] [--clean]\n' +
       '     gates.mjs --delta [--log <file>] [--timeout-sec <n>] [--evidence] [--cwd <folder>]   (tests/docs only since a green full run)\n' +
-      '     gates.mjs --precheck [--json] [--base <ref>] [--track-base <sha> --track-tip <sha>] [--track <id>] [--log <file>]\n' +
+      '     gates.mjs --precheck [--json] [--base <ref>] [--track-base <sha> --track-tip <sha>] [--track <id>] [--log <file>] [--in <task-id>]\n' +
       '     gates.mjs --health [--json]',
   );
   process.exit(2);
@@ -254,8 +256,29 @@ function inProject(filePath) {
   const mine = commonGitDir(filePath);
   return mine !== null && mine === commonGitDir(K.root);
 }
+/**
+ * PERM-2: --in <task-id>: the task's worktree, found the way receive finds it (cli/testRun.mjs trackFolder), so the
+ * orchestrator checks a track from any folder of the project without `cd`. An unknown id or a task without a worktree
+ * ends the run with exit 1 and the reason before anything runs; --in without an id, or with --cwd, is a usage error (2).
+ */
+async function inFolder() {
+  if (!args.includes('--in')) return null;
+  const id = option('--in');
+  if (!id || option('--cwd')) {
+    console.error(id ? 'gates: --in <task-id> and --cwd <folder> name the folder twice; give one.' : 'gates: --in needs a task id: --in <task-id>.');
+    process.exit(2);
+  }
+  const where = (await import('./cli/testRun.mjs')).trackFolder(id, K);
+  if (where.error) {
+    console.error(`gates: ${where.error}`);
+    process.exit(1);
+  }
+  console.log(`gates --in ${id}: ${where.folder}${where.detached ? ' (detached at the branch tip)' : ''}`);
+  return where.folder;
+}
+const IN_FOLDER = await inFolder();
 // --cwd <folder>: run there (ravenseat receive runs the quick gate in the track's worktree, which need not be under the root).
-const cwd = option('--cwd') ? path.resolve(option('--cwd')) : inProject(process.cwd()) ? process.cwd() : K.root;
+const cwd = IN_FOLDER ?? (option('--cwd') ? path.resolve(option('--cwd')) : inProject(process.cwd()) ? process.cwd() : K.root);
 // Where the gate commands run: `cwd`, or the clean copy of the commit (lib/gateClean.js). git questions still go to `cwd`.
 let runCwd = cwd;
 // The clean copy while it exists ({ base, name, folder }), for the removal at the end, on exit and on a signal.

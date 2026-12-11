@@ -473,6 +473,7 @@ async function write(filePath, b) {
   // Multi select and change in the row, and undo what the board just saved.
   if (filePath === '/api/plan-bulk') return planBulk(b);
   if (filePath === '/api/plan-undo') return planUndo(b);
+  if (filePath === '/api/plan-keep') return planKeep(b);
   // The lawyer package (local draft, never sent).
   if (filePath === '/api/lawyerPackage') return lawyerPackageWrite(b);
   // "Since you left": the seen mark (AW-3).
@@ -624,6 +625,7 @@ const STATIC = {
   '/plans/capture.js': [path.join('plans', 'capture.js'), 'text/javascript; charset=utf-8'],
   // P7: Accept, Edit, Decline and Merge on an Inbox row.
   '/plans/triage.js': [path.join('plans', 'triage.js'), 'text/javascript; charset=utf-8'],
+  '/plans/cleanup.js': [path.join('plans', 'cleanup.js'), 'text/javascript; charset=utf-8'],
   '/queuePlanView.js': [path.join('..', 'lib', 'queuePlanView.js'), 'text/javascript; charset=utf-8'],
 };
 
@@ -860,7 +862,7 @@ const { queueMjs, oneAtATime } = WRITE_TOOLS;
 const { getState, getFollow, getSince, getSchedule, getStatistics, seen } = viewRoutes(ctx);
 const { bulk, undo, taskEdit, move, lane, getTask, getArchive } = taskRoutes(ctx);
 const { focus, area } = focusRoutes(ctx);
-const { planPrioritize, planNew, planSource, getPlans, getPlanSearch, getDoc, getPlanCheck } = planRoutes(ctx);
+const { planPrioritize, planNew, planSource, getPlans, getPlanSearch, getDoc, getPlanCheck, getPlanCleanup, planKeep } = planRoutes(ctx);
 const { planCapture, planProposal, planBulk, planUndo, lawyerPackageWrite } = planEditRoutes(ctx);
 const { action, getCloudPackage, getCloudBundles } = actionRoutes(ctx);
 const { updateDismiss, setupRecord, limit, setting, guidance, checks, helper, proposals, proposalsUndo, helperAdd, getChecks, getSettings } =
@@ -989,6 +991,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && filePath === '/api/plan-search') return await getPlanSearch(req, res, url);
     if (req.method === 'GET' && filePath === '/api/doc') return await getDoc(req, res, url);
     if (req.method === 'GET' && filePath === '/api/plan-check') return await getPlanCheck(req, res, url);
+    if (req.method === 'GET' && filePath === '/api/plan-cleanup') return await getPlanCleanup(req, res, url);
     if (req.method === 'GET' && filePath === '/api/checks') return await getChecks(req, res, url);
     if (req.method === 'GET' && filePath === '/api/settings') return await getSettings(req, res, url);
     if (req.method === 'GET' && filePath === '/api/task') return await getTask(req, res, url);

@@ -1,4 +1,4 @@
-// Model per agent (config `models`, queueLogic.modelFor / modelPart / concurrentBlock).
+// Model per agent (config `models`, modelFor / modelPart from logic/agents.js, concurrentBlock from logic/merge.js).
 // The config is read once per process, so each case runs in its own node process with QUEUE_CONFIG.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -6,7 +6,8 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-const LOGIC = join(__dirname, '..', 'queueLogic.js');
+const AGENTS = join(__dirname, '..', 'logic', 'agents.js');
+const MERGE = join(__dirname, '..', 'logic', 'merge.js');
 
 describe('models: model per agent', () => {
   let folder: string;
@@ -15,11 +16,11 @@ describe('models: model per agent', () => {
   });
   afterEach(() => rmSync(folder, { recursive: true, force: true }));
 
-  /** Runs `code` with L = queueLogic and the given config; returns what it prints. */
+  /** Runs `code` with L = the agents and merge modules and the given config; returns what it prints. */
   function withConfig(config: object, code: string): string {
     const file = join(folder, 'queue.config.json');
     writeFileSync(file, JSON.stringify(config));
-    const r = spawnSync(process.execPath, ['-e', `const L = require(${JSON.stringify(LOGIC)}); ${code}`], {
+    const r = spawnSync(process.execPath, ['-e', `const L = { ...require(${JSON.stringify(AGENTS)}), ...require(${JSON.stringify(MERGE)}) }; ${code}`], {
       env: { ...process.env, QUEUE_CONFIG: file },
       encoding: 'utf8',
     });

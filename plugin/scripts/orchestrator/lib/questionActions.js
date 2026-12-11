@@ -1,0 +1,218 @@
+// =============================================================
+// questionActions.js: an owner question whose option carries a machine-readable action (OWN-APPLY, FR-59).
+//
+// Why: the owner answered "add both files" to an ownership question (Q-<id>-FILES, OWN-TESTS, PERM-4c) through decide,
+// and the orchestrator then had to type `ravenseat edit <id> --files ... --by owner`, which raised a second guard ask on
+// the owner's phone at night. Now the option carries the change itself and resolve applies it in the same command.
+//
+// The shape, on the registered question (beside `choices`):
+//   actions: { "<choice text>": { task: "<task id>", addFiles: ["a", "b"] } }
+// Keyed by the choice's TEXT, not its number: a later change of the choices can never move an action to another option
+// (an option whose text is gone has no action).
+//
+// The rules (the callers enforce them; cli/owner.mjs question and resolve):
+//   - Written only with `ravenseat question <id> --action "<n|choice>=<task>:a,b"` (or `actions` in a --file), checked
+//     here (actionsError), and never on a question that already has an answer (a track cannot add an action to a
+//     question the owner has answered).
+//   - Applied only by resolve --choice with --by owner (or theBoard), outside a track, on a question that had NO answer
+//     before this resolve, from the question as it is under the same lock as the answer. Append, never replace; the same
+//     checks as `edit --add-files --by owner` (lib/ownedFilesAdd.js addFilesPlan with owner: no hotspot, no file another
+//     active task owns, repo-relative).
+//   - An option without an action changes nothing.
+// Pure: no file or process access. Tested in lib/__tests__/questionActions.test.ts.
+// =============================================================
+'use strict';
+
+const OFA = require('./ownedFilesAdd.js');
+
+/** A task id as the queue writes them (the same form as a question's `after` ids). */
+const TASK_ID = /^[A-Za-z0-9ÆØÅæøå][A-Za-z0-9ÆØÅæøå._-]{0,59}$/;
+/** At most this many files per action: an ownership answer, not a bulk import. */
+const ACTION_MAX_FILES = 30;
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * Reads one `--action` value: `<choice number or text>=<task>:<a,b>`. The task and files come after the LAST "=" so a
+ * choice text with "=" in it still reads; the files are splitFiles (normalised, no duplicates).
+ * @returns {{ choice: string, task: string, addFiles: string[] } | { error: string }}
+ */
+function parseActionArg(text) {
+  const s = String(text ?? '').trim();
+  const eq = s.lastIndexOf('=');
+  const usage = '--action "<choice number or text>=<task>:a,b"';
+  if (eq <= 0) return { error: `${usage}: missing "="` };
+  const choice = s.slice(0, eq).trim();
+  const rest = s.slice(eq + 1).trim();
+  const colon = rest.indexOf(':');
+  if (colon <= 0) return { error: `${usage}: missing "<task>:" before the files` };
+  const task = rest.slice(0, colon).trim();
+  const addFiles = OFA.splitFiles(rest.slice(colon + 1));
+  return { choice, task, addFiles };
+}
+
+/**
+ * The choice text an --action names (a 1-based number or the text, ignoring case), or null.
+ * @param {string[]} choices
+ */
+function choiceOf(choices, pick) {
+  const list = Array.isArray(choices) ? choices : [];
+  const s = String(pick ?? '').trim();
+  if (/^\d+$/.test(s)) return list[Number(s) - 1] ?? null;
+  return list.find((c) => String(c).toLowerCase() === s.toLowerCase()) ?? null;
+}
+
+/**
+ * The errors for an `actions` value against the question's choices. Empty when valid.
+ * @param {unknown} actions { "<choice text>": { task, addFiles } }
+ * @param {string[]} choices the question's choices (after the write)
+ * @param {{ taskIds?: string[]|null }} o taskIds: the queue's task ids (an unknown task is refused); null skips that check
+ */
+function actionsError(actions, choices, { taskIds = null } = {}) {
+  if (!isObject(actions)) return ['actions must be an object { "<choice text>": { task, addFiles: [...] } }'];
+  const list = Array.isArray(choices) ? choices : [];
+  if (!list.length) return ['actions need choices: an action belongs to one option (--choice ...)'];
+  const out = [];
+  for (const [key, act] of Object.entries(actions)) {
+    if (!list.includes(key)) {
+      out.push(`action for "${key}": not one of the choices (${list.join(' / ')}), word for word`);
+      continue;
+    }
+    if (!isObject(act)) {
+      out.push(`action for "${key}": must be { task, addFiles: [...] }`);
+      continue;
+    }
+    const unknown = Object.keys(act).filter((k) => !['task', 'addFiles'].includes(k));
+    if (unknown.length) out.push(`action for "${key}": unknown field ${unknown.join(', ')}`);
+    if (typeof act.task !== 'string' || !TASK_ID.test(act.task)) out.push(`action for "${key}": task must be a task id`);
+    else if (Array.isArray(taskIds) && !taskIds.includes(act.task)) out.push(`action for "${key}": unknown task ${act.task}`);
+    const files = act.addFiles;
+    if (!Array.isArray(files) || !files.length || files.some((f) => typeof f !== 'string'))
+      out.push(`action for "${key}": addFiles must be a list of 1-${ACTION_MAX_FILES} repo-relative files`);
+    else if (files.length > ACTION_MAX_FILES) out.push(`action for "${key}": at most ${ACTION_MAX_FILES} files`);
+    else
+      for (const f of files) {
+        const p = OFA.splitFiles(f)[0] ?? '';
+        const bad = OFA.pathError(p);
+        if (bad || p !== f) out.push(`action for "${key}": ${JSON.stringify(f)} ${bad ?? `is not in canonical form (${p})`}`);
+      }
+  }
+  return out;
+}
+
+/**
+ * The actions from parsed `--action` values, merged over the question's earlier ones. Errors when a value does not
+ * parse or names no choice.
+ * @returns {{ actions: object, error: string[] }}
+ */
+function actionsFromArgs(values, choices, previous = null) {
+  const actions = isObject(previous) ? { ...previous } : {};
+  const error = [];
+  for (const v of values ?? []) {
+    const p = parseActionArg(v);
+    if (p.error) {
+      error.push(p.error);
+      continue;
+    }
+    const key = choiceOf(choices, p.choice);
+    if (key == null) {
+      error.push(`--action "${p.choice}": not one of the choices (${(choices ?? []).map((c, i) => `${i + 1}. ${c}`).join(', ')})`);
+      continue;
+    }
+    actions[key] = { task: p.task, addFiles: p.addFiles };
+  }
+  return { actions, error };
+}
+
+/** The action of the picked choice on question `q`, or null (no actions, or none for that option). */
+function actionFor(q, choiceText) {
+  if (!isObject(q?.actions) || choiceText == null) return null;
+  if (!Array.isArray(q.choices) || !q.choices.includes(choiceText)) return null;
+  const act = q.actions[choiceText];
+  return isObject(act) && typeof act.task === 'string' && Array.isArray(act.addFiles) ? act : null;
+}
+
+/** The option text for decide and the lists: "adds 2 files to OF-1". */
+function actionText(act) {
+  if (!act) return '';
+  const n = act.addFiles.length;
+  return `adds ${n} file${n === 1 ? '' : 's'} to ${act.task}`;
+}
+
+/** The choice lines with the action after each option that has one ("1. Add both (recommended) · adds 2 files to OF-1"). */
+function choiceActionLines(q, lines) {
+  return (lines ?? []).map((line, i) => {
+    const act = actionFor(q, q?.choices?.[i]);
+    return act ? `${line} · ${actionText(act)}` : line;
+  });
+}
+
+/**
+ * Applies an action to the queue (append to owned_files, never replace) with the owner's add rules. Changes `queue`
+ * only when something is added.
+ * @param {object} queue
+ * @param {{ task: string, addFiles: string[] }} act
+ * @param {{ protectedPaths?: string[], isHotspot?: (p: string) => boolean, ownershipErrors?: (o: object) => string[], now?: string, by?: string }} o
+ * @returns {{ task: string, error: string|null, add: string[], already: string[], refused: { path: string, reason: string }[] }}
+ */
+function applyAction(queue, act, { protectedPaths = [], isHotspot = () => false, ownershipErrors = () => [], now = new Date().toISOString(), by = 'owner' } = {}) {
+  const out = { task: act?.task ?? '?', error: null, add: [], already: [], refused: [] };
+  const o = (queue?.tasks ?? []).find((x) => x?.id === act?.task);
+  if (!o) return { ...out, error: `unknown task ${act?.task}` };
+  const plan = OFA.addFilesPlan(o, OFA.splitFiles((act.addFiles ?? []).join(',')), {
+    tasks: queue.tasks,
+    protectedPaths,
+    isHotspot,
+    owner: true,
+  });
+  if (plan.error) return { ...out, error: plan.error };
+  const result = { ...out, add: plan.add, already: plan.already, refused: plan.refused.map((r) => ({ path: r.path, reason: r.reason })) };
+  if (!plan.add.length) return result;
+  const next = [...(o.owned_files ?? []), ...plan.add];
+  const bad = ownershipErrors({ ...o, owned_files: next });
+  if (bad.length) return { ...result, add: [], error: `invalid change: ${bad.join('; ')}` };
+  o.owned_files = next;
+  o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : []), `${now} ${OFA.addedRemark(plan.add, { by })}`];
+  o.edited_at = now;
+  return result;
+}
+
+/** The one line resolve prints for an applied (or refused) action. */
+function resultLine(sp, r) {
+  if (r.error) return `ACTION ${sp}: not applied (${r.error}); nothing changed.`;
+  const parts = [];
+  if (r.add.length) parts.push(`added ${r.add.join(', ')} to ${r.task} owned_files`);
+  if (r.already.length) parts.push(`already owned: ${r.already.join(', ')}`);
+  if (r.refused.length) parts.push(`NOT ADDED: ${r.refused.map((x) => `${x.path} (${x.reason})`).join('; ')}`);
+  return `ACTION ${sp}: ${parts.join('; ') || 'nothing to add'}.`;
+}
+
+/**
+ * The ready `question` command for an ownership question whose first option adds `files` to task `id` (receive's
+ * OWNER line, and add/fill for protected paths a mission names): the full card, and `--action` on option 1, so the
+ * owner's one answer applies the change. Paths are joined as given (normalised by the caller, no quotes or spaces).
+ */
+function filesQuestionCommand(id, files, { cli = 'ravenseat' } = {}) {
+  const list = (files ?? []).join(',');
+  const n = (files ?? []).length;
+  return (
+    `${cli} question Q-${id}-FILES --text "Add ${n} protected path(s) to ${id}'s owned_files: ${list}?" --category technical ` +
+    `--context "${id} changes or needs them and does not own them; the merge stops on them." ` +
+    `--if-yes "${id} owns them; the answer adds them, no second command." --if-no "They stay unowned; the merge stops until they are reverted." ` +
+    `--recommendation "Add the files" --choice "Add the files" --choice "Leave them out" --action "1=${id}:${list}"`
+  );
+}
+
+module.exports = {
+  filesQuestionCommand,
+  ACTION_MAX_FILES,
+  parseActionArg,
+  choiceOf,
+  actionsError,
+  actionsFromArgs,
+  actionFor,
+  actionText,
+  choiceActionLines,
+  applyAction,
+  resultLine,
+};

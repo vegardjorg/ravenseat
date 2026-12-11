@@ -28,28 +28,30 @@ import { baseHealthLine } from './baseHealth.mjs';
 import { installInfo, showUpdateLine } from './update.mjs';
 
 // The checks before a task starts (PS-3): a D or D+ without its own size is marked where the size is shown.
-const SC = require('./lib/startChecks.js');
+// Each library is loaded on first use (SPD-6): a plain `show` or `state` never needs the history join. The paths stay
+// static strings, so scripts/test-changed.mjs still follows them; require caches, so a second call costs a lookup.
+const sc = () => require('./lib/startChecks.js');
 // `info <id> --history` (roadmap 0ø J5): the same join as the board's History in the detail panel.
-const HIST = require('./lib/taskHistory.js');
-const TA = require('./lib/timeLogArchive.js');
-const FLOG = require('./lib/findingLog.js');
+const hist = () => require('./lib/taskHistory.js');
+const ta = () => require('./lib/timeLogArchive.js');
+const flog = () => require('./lib/findingLog.js');
 
 /** The history of one task from the queue, the time log (with its archives) and the finding log. Read-only. */
 function historyOf(o, queue) {
   const since = Date.parse(o.added_at ?? '');
   let rows = [];
   try {
-    rows = TK.readRows(TA.readText(TIME_LOG, Number.isFinite(since) ? { from: since } : {}));
+    rows = TK.readRows(ta().readText(TIME_LOG, Number.isFinite(since) ? { from: since } : {}));
   } catch {
     rows = []; // no time log yet: the queue's own times still count
   }
   let findings = [];
   try {
-    findings = FLOG.read(null, { since: Number.isFinite(since) ? since : null, includeArchive: true }).rows;
+    findings = flog().read(null, { since: Number.isFinite(since) ? since : null, includeArchive: true }).rows;
   } catch {
     findings = [];
   }
-  return HIST.taskHistory({ task: o, queue, rows, findings, now: Date.now() });
+  return hist().taskHistory({ task: o, queue, rows, findings, now: Date.now() });
 }
 
 /** "picked by X 3 h ago · 2 commits · OLD" for a picked task. */
@@ -213,7 +215,7 @@ export function cmdShow() {
           const r = rows.find((x) => x.o === o);
           const col = `    ${o.id.padEnd(12)} ${o.status.padEnd(8)} ${String(o.class ?? '?').padEnd(2)} ${`${L.estimate(o)}m`.padEnd(5)} ${costCol(o).padEnd(6)} `;
           // A D or D+ without its own size (PS-3, lib/startChecks.js): the 30-minute estimate is a guess, so say it.
-          console.log(col + cut(`${SC.sizeNotSet(o) ? `[${SC.SIZE_NOT_SET}] ` : ''}${o.title}`, WIDTH - col.length));
+          console.log(col + cut(`${sc().sizeNotSet(o) ? `[${sc().SIZE_NOT_SET}] ` : ''}${o.title}`, WIDTH - col.length));
           if (o.status === 'picked') under(pickLine(o), 6);
           else if (r.h.length) under(r.h.join(' · '), 6);
         }
@@ -233,7 +235,7 @@ export function cmdShow() {
         ...(rk.applies
           ? [(r ? (r.parked ? 'parked' : L.stepText(r).split(' ')[0]) : '').padEnd(7)]
           : []),
-        `${SC.sizeNotSet(o) ? `[${SC.SIZE_NOT_SET}] ` : ''}${o.title}`,
+        `${sc().sizeNotSet(o) ? `[${sc().SIZE_NOT_SET}] ` : ''}${o.title}`,
       ];
       console.log(col.join(' '));
       if (o.status === 'picked') console.log(`${' '.repeat(13)}↳ ${pickLine(o)}`);
@@ -359,10 +361,10 @@ export function cmdDiagnose() {
   else console.log(D.diagnoseFull(d).join('\n'));
 }
 
-const QA = require('./lib/queueArchive.js');
+const qa = () => require('./lib/queueArchive.js');
 /** The line that says a task is archived and where (info, explain). */
 const archivedLine = (o) =>
-  `ARCHIVED (read-only): ${o.id} is ${o.status}, moved ${o.archived_at ?? '(time unknown)'} to ${QA.archiveFile(FOLDER)} ` +
+  `ARCHIVED (read-only): ${o.id} is ${o.status}, moved ${o.archived_at ?? '(time unknown)'} to ${qa().archiveFile(FOLDER)} ` +
   '(history.archiveDoneAfterDays). A new task that depends on it brings it back.';
 
 /** `ravenseat info` (the usage is at the top of queue.mjs). */
@@ -371,14 +373,14 @@ export function cmdInfo() {
   const id = positional(1, ['--field'])[0];
   if (!id) die('info <id> [--field <name>] [--json] [--history]');
   // An archived task (lib/queueArchive.js, history.archiveDoneAfterDays) is shown read-only, with a line that says so.
-  const infoQueue = QA.withArchive(read(), FOLDER);
+  const infoQueue = qa().withArchive(read(), FOLDER);
   const o = infoQueue.tasks.find((x) => x.id === id);
   if (!o) die(`Unknown task ${id}`);
   if (a.includes('--history')) {
     // J5: what happened with the task, oldest first (lib/taskHistory.js); --json gives the steps as data.
     const h = historyOf(o, infoQueue);
     if (a.includes('--json')) console.log(JSON.stringify(h, null, 2));
-    else for (const l of HIST.historyLines(h)) console.log(l);
+    else for (const l of hist().historyLines(h)) console.log(l);
     return;
   }
   if (o.archived && !val('--field') && !a.includes('--json')) console.log(archivedLine(o));
@@ -410,7 +412,7 @@ export function cmdExplain() {
   const o = queue.tasks.find((x) => x.id === id);
   if (!o) {
     // Archived (lib/queueArchive.js): finished, so nothing holds it; said plainly instead of "unknown".
-    const arch = QA.lookup(FOLDER, id);
+    const arch = qa().lookup(FOLDER, id);
     if (!arch) die(`Unknown task ${id}`);
     const verdict = `archived (read-only): ${arch.status}, moved to the archive ${arch.archived_at ?? ''}`.trim();
     const lines = [archivedLine(arch), `${CLI} info ${id} shows the task as it was.`];

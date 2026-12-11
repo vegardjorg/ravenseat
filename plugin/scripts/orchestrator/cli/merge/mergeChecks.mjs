@@ -33,6 +33,7 @@ const BH = require('./lib/baseHealth.js');
 const CONTROLS = require('./lib/controls.js');
 // The reviewers' findings as items that stop done, and the merge gate on the chosen reviewers (lib/reviewItems.js).
 const RI = require('./lib/reviewItems.js');
+const RH = require('./lib/logic/reviewHold.js');
 
 /** Set by cmdMerge when mergeGateKnown found no evidence for the tip: the gates run after the base gate check. */
 let gateRunPending = false;
@@ -148,6 +149,8 @@ export async function mergeChecks() {
   // The merge guard's override (see lib/mergeGuard.js): passed on to merge-track.mjs, which logs it.
   const allowGuard = a.includes('--allow-guard');
   if (!read().tasks.some((x) => x.id === id)) die(`Unknown task ${id}`);
+  const reviewHeld = resume ? null : RH.mergeRefusal(read().tasks.find((x) => x.id === id), { cli: CLI });
+  if (reviewHeld) die(reviewHeld);
   // Before any git merge step, and also for --resume: the merge itself is what would run a planted hook. A merge cut off
   // part-way is still named, so whoever settles this knows what is left.
   stopOnDrift(`${CLI} merge ${id}${resume ? ' --resume' : ''}`, () => {

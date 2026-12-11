@@ -7,7 +7,7 @@
 //   - the measurement per helper (runs, median and sum of minutes, tokens and USD, share, findings) and the empty state;
 //   - the board's write (helperSwitchArgs turns { name, enabled } into `ravenseat helpers on|off <name>`, nothing else);
 //   - `ravenseat helpers on|off` in queue.mjs against a temporary queue (QUEUE_FOLDER), and the cost from set done keeping the
-//     per-agent numbers the measurement reads (queueLogic.sumCost).
+//     per-agent numbers the measurement reads (sumCost in lib/logic/results.js).
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -18,7 +18,8 @@ import path from 'node:path';
 /* eslint-disable @typescript-eslint/no-require-imports */
 const H = require('../queueHelpers.js');
 const KK = require('../queueConfig.js');
-const L = require('../queueLogic.js');
+const RES = require('../logic/results.js');
+const AG = require('../logic/agents.js');
 const B = require('../queueBoard.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -187,7 +188,7 @@ describe('switches and backward compatibility', () => {
     expect(types({ class: 'D+' }, c)).toEqual(['reviewer', 'reviewer-security']);
     expect(H.fixedClasses(c, 'reviewer-challenger')).toEqual(['U']);
   });
-  it('without a config at all the plugin defaults apply (queueLogic falls back to them)', () => {
+  it('without a config at all the plugin defaults apply (the logic modules fall back to them)', () => {
     expect(H.fixedFor({}, 'D+')).toEqual(['reviewer', 'reviewer-security']);
     expect(types({ class: 'U' }, {})).toEqual([]);
   });
@@ -204,14 +205,14 @@ describe('switches and backward compatibility', () => {
       // The intake triage helper (phase intake): counted for the cost, never a reviewer.
       'triage',
     ]);
-    expect(L.REVIEWER_TYPES).toEqual(expect.arrayContaining(['reviewer-docs', 'reviewer-challenger']));
-    expect(L.TASK_AGENT_TYPES).toEqual(expect.arrayContaining(['track', 'track-d', 'reviewer-gap']));
+    expect(AG.reviewerTypes()).toEqual(expect.arrayContaining(['reviewer-docs', 'reviewer-challenger']));
+    expect(RES.taskAgentTypes()).toEqual(expect.arrayContaining(['track', 'track-d', 'reviewer-gap']));
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const V = require('../trackGuard.js');
     expect([...V.readRules({}, {}).types]).toEqual(expect.arrayContaining(['reviewer-challenger', 'reviewer-design']));
   });
   it('the review package lists the reviewers with a "why" line each', () => {
-    const s = L.reviewPackageIndex({
+    const s = RES.reviewPackageIndex({
       o: { id: 'A-1', class: 'D', title: 'x' },
       branch: 'queue/A-1',
       stat: '',
@@ -228,20 +229,20 @@ describe('switches and backward compatibility', () => {
   // R5 (2026-11-08): a track chose a public API behaviour itself, wrote it under Assumptions, and nobody read it.
   it('the Assumptions section is read to the next heading, and "none" counts as empty', () => {
     const report = '## Owner questions\nnone\n\n## Assumptions\n- parse throws on bad input\n- keeps the old file name\n\n## Gates\nall green';
-    expect(L.assumptionSection(report)).toBe('- parse throws on bad input\n- keeps the old file name');
-    expect(L.assumptionSection('## Assumptions\nNone.\n## Gates\nx')).toBeNull();
-    expect(L.assumptionSection('## Assumptions\n- none\n')).toBeNull();
-    expect(L.assumptionSection('## Gates\nall green')).toBeNull();
-    expect(L.assumptionSection(null)).toBeNull();
-    expect(L.assumptionSection(`## Assumptions\n${'x'.repeat(5000)}`)!.length).toBe(1500);
+    expect(RES.assumptionSection(report)).toBe('- parse throws on bad input\n- keeps the old file name');
+    expect(RES.assumptionSection('## Assumptions\nNone.\n## Gates\nx')).toBeNull();
+    expect(RES.assumptionSection('## Assumptions\n- none\n')).toBeNull();
+    expect(RES.assumptionSection('## Gates\nall green')).toBeNull();
+    expect(RES.assumptionSection(null)).toBeNull();
+    expect(RES.assumptionSection(`## Assumptions\n${'x'.repeat(5000)}`)!.length).toBe(1500);
   });
   it('the review package carries the assumptions with the "should have asked" note, and leaves the section out without them', () => {
     const base = { o: { id: 'A-1', class: 'K', title: 'x' }, branch: 'queue/A-1', stat: '', base: 'main', migrFolder: null, files: {} };
-    const s = L.reviewPackageIndex({ ...base, assumptions: '- parse throws on bad input' });
+    const s = RES.reviewPackageIndex({ ...base, assumptions: '- parse throws on bad input' });
     expect(s).toContain("## The track's assumptions");
     expect(s).toContain('should have asked');
     expect(s).toContain('- parse throws on bad input');
-    expect(L.reviewPackageIndex(base)).not.toContain("## The track's assumptions");
+    expect(RES.reviewPackageIndex(base)).not.toContain("## The track's assumptions");
   });
 });
 
@@ -328,7 +329,7 @@ describe('the measurement per helper', () => {
     expect(rows[0].when).toBe('When: class U or label bug.');
   });
   it('sumCost keeps the per-agent tokens, minutes and findings the measurement reads', () => {
-    const k = L.sumCost([
+    const k = RES.sumCost([
       {
         agent: 'a',
         type: 'reviewer-tests',

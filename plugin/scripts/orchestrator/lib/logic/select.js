@@ -15,6 +15,7 @@ const { cfg, estimate, hasMigr, isBatched, inBatchQueue } = require('./base.js')
 const { projectFor } = require('./projects.js');
 const { conflict, blockers } = require('./conflicts.js');
 const { blockersWithPause, parkedNow, rankingContext, ranking, compareRanking } = require('./ranking.js');
+const RH = require('./reviewHold.js');
 const { migrBlockText, questionHidden } = require('./questions.js');
 const { uncommittedCollision } = require('./commits.js');
 const { spaceUse, startGuard, loadSlotsFor, loadWaitText, unblocks, isFixTask } = require('./guards.js');
@@ -361,6 +362,7 @@ function state(
     ...(guard?.stop === 'load' ? { stop: 'load', load: guard.message } : {}),
     // Only when the review column is full (otherwise the same answer as before).
     ...(reviewLine ? { reviewFull: reviewLine } : {}),
+    ...(RH.reviewHeldList(tasks, now).length ? { reviewHeld: RH.reviewHeldList(tasks, now) } : {}),
     // The effective slot count from the load (lib/loadSlots.js), e.g. "2 of 5 slots: free memory 18 % (...)".
     ...(ls?.active
       ? {

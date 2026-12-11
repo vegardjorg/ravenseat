@@ -3,7 +3,8 @@
 //
 // setFocus, removeFocus, saveFocusPlan and focusStatus; evaluateFocusStep, focusWithoutDone, cleanFocus and the rest
 // texts (done stages are evaluated and taken out); focusEnd, syncFocusEnd and focusEndLine (what happens when the focus
-// has ended: the record finished_at and the owner question, see "When the focus has ended" in ranking.js); setArea, areaOverview, park and proceed (`continue`). How the focus
+// has ended: the record finished_at and the owner question, see "When the focus has ended" in ranking.js); setArea, areaOverview, park and proceed (`continue`; a task in review is held,
+// the rule in logic/reviewHold.js). How the focus
 // changes the order lives in logic/ranking.js.
 //
 // Part of the queueLogic.js split: lib/queueLogic.js re-exports every name, so callers keep requiring queueLogic.js.
@@ -21,6 +22,7 @@ const {
 } = require('./ranking.js');
 const { cloneJson, equalValue, logChange } = require('./edit.js');
 const { setQuestion } = require('./questions.js');
+const RH = require('./reviewHold.js');
 
 /**
  * The one focus step limit (QA-1c Q12): `focus set` (setFocus), `focus add` (addFocusStep) and the board's plan save
@@ -972,10 +974,12 @@ function areaOverview(queue, now = Date.now()) {
 }
 
 /**
- * Parks tasks ("put on hold", queue.mjs park). Only `waiting` and `proposed` can be parked. `to` (YYYY-MM-DD or
+ * Parks tasks ("put on hold", queue.mjs park). `waiting` and `proposed` can be parked; a task in `review` is held
+ * (REVIEW-HOLD-1, logic/reviewHold.js): the same parked field, the status stays review, nothing else on the task
+ * changes, and only the owner or the orchestrator may do it (an agent `by` is refused). `to` (YYYY-MM-DD or
  * ISO) must be in the future. Warns when a task is pulled along by something in the focus (then the focus task waits too). All or
  * nothing; a parked task can be parked again (reason and date are updated).
- * @returns {{ error: string[], parked?: string[], warnings?: string[] }}
+ * @returns {{ error: string[], parked?: string[], held?: string[], warnings?: string[] }}
  */
 function park(queue, ids, { by, reason = null, to = null, now = new Date().toISOString() } = {}) {
   const error = [];
@@ -997,10 +1001,13 @@ function park(queue, ids, { by, reason = null, to = null, now = new Date().toISO
   for (const id of list) {
     const o = perId.get(id);
     if (!o || isExternalRow(o)) error.push(`unknown task ${id}`);
-    else if (o.status !== 'waiting' && o.status !== 'proposed')
-      error.push(`${id}: status ${o.status} (only waiting and proposed can be parked)`);
+    else if (o.status !== 'waiting' && o.status !== 'proposed' && o.status !== RH.HOLD_STATUS)
+      error.push(`${id}: status ${o.status} (only waiting and proposed can be parked, and review held)`);
     else selected.push(o);
   }
+  // A task in review is held only by the owner or the orchestrator (REVIEW-HOLD-1).
+  const actor = selected.some((o) => o.status === RH.HOLD_STATUS) ? RH.holdActorError(by, queue.tasks) : null;
+  if (actor) error.push(actor);
   if (error.length) return { error };
   const warnings = [];
   const k = rankingContext(queue, nowMs);
@@ -1018,19 +1025,28 @@ function park(queue, ids, { by, reason = null, to = null, now = new Date().toISO
       ...(g ? { reason: g } : {}),
       ...(toIso ? { to: toIso } : {}),
     };
-  return { error: [], parked: selected.map((o) => o.id), warnings };
+  return {
+    error: [],
+    parked: selected.map((o) => o.id),
+    held: selected.filter((o) => o.status === RH.HOLD_STATUS).map((o) => o.id),
+    warnings,
+  };
 }
 
 /**
  * Takes tasks off hold (queue.mjs continue). Unknown ids are errors (nothing is changed); one that was not parked is reported.
+ * A task held in review is continued only by the owner or the orchestrator (`by`; an agent is refused, all or nothing).
  * @returns {{ error: string[], still?: string[], notParked?: string[] }}
  */
-function proceed(queue, ids) {
+function proceed(queue, ids, { by = null } = {}) {
   const list = [...new Set(ids ?? [])];
   if (!list.length) return { error: ['continue <id> …'] };
   const perId = new Map((queue.tasks ?? []).map((o) => [o.id, o]));
   const error = list.filter((id) => !perId.has(id)).map((id) => `unknown task ${id}`);
   if (error.length) return { error };
+  const heldOnes = list.filter((id) => perId.get(id).parked && perId.get(id).status === RH.HOLD_STATUS);
+  const actor = heldOnes.length ? RH.holdActorError(by, queue.tasks) : null;
+  if (actor) return { error: [actor] };
   const still = [];
   const notParked = [];
   for (const id of list) {

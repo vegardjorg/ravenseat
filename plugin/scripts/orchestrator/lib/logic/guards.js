@@ -12,6 +12,7 @@
 
 const { cfg, DEFAULT_LIMITS, NIGHT_TZ, ACTIVE, hasMigr, isExternalRow } = require('./base.js');
 const { counterAsAgent, reviewHolder, hasLabel } = require('./projects.js');
+const RH = require('./reviewHold.js');
 const { orchestratorStatus } = require('./commits.js');
 /** Load-aware slots (pure rule + measurement; no dependency back on this file). */
 const LS = require('../loadSlots.js');
@@ -51,7 +52,7 @@ function spaceUse(queue) {
   const agents = tasks.filter(counterAsAgent);
   const perDomain = new Map();
   for (const a of owners) perDomain.set(a.domain, (perDomain.get(a.domain) ?? 0) + 1);
-  const inReview = tasks.filter(reviewHolder).map((o) => o.id);
+  const inReview = tasks.filter((o) => reviewHolder(o) && !RH.heldInReview(o)).map((o) => o.id);
   const maxReview = maxReviewFor(g);
   const reviewFull = maxReview != null && inReview.length >= maxReview;
   return {
@@ -65,6 +66,7 @@ function spaceUse(queue) {
     maxReview,
     reviewIds: inReview,
     reviewFull,
+    reviewHeld: RH.reviewHeldList(tasks),
     reviewLine: reviewFull
       ? `REVIEW FULL (${inReview.length} of ${maxReview}): receive or merge first: ${inReview.join(', ') || '-'}`
       : null,

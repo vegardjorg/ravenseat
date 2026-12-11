@@ -13,8 +13,29 @@ const AW = require('../approvalWait.js') as any;
 const TT = require('../toolTrouble.js') as any;
 const UL = require('../usageLimit.js') as any;
 const CAS = require('../cloudAutoSend.js') as any;
-const L = require('../queueLogic.js') as any;
+const CL = require('../logic/cloud.js') as any;
+const { spaceUse } = require('../logic/guards.js');
+const { rankingContext, ranking, score } = require('../logic/ranking.js');
+const { clientWait } = require('../logic/select.js');
+const { isBatched } = require('../logic/base.js');
+const { uncommittedCollision } = require('../logic/commits.js');
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+
+// The members autoCloudSend and pickAutoCloudCandidates read on their L, from their own lib/logic modules.
+const LM = {
+  spaceUse,
+  rankingContext,
+  ranking,
+  score,
+  clientWait,
+  isBatched,
+  uncommittedCollision,
+  cloudMax: CL.cloudMax,
+  cloudSessions: CL.cloudSessions,
+  cloudPackage: CL.cloudPackage,
+  cloudStart: CL.cloudStart,
+  cloudCancel: CL.cloudCancel,
+};
 
 const temporary: string[] = [];
 afterAll(() => {
@@ -124,10 +145,10 @@ describe('cloud auto-send holds back what a local start holds back (#8 review)',
   });
   const cfg = { cloud: { sendClasses: ['K', 'U'] } };
   const assess = (q: { tasks: unknown[] }, o: { id: string; mission: string }) => ({
-    suitability: L.cloudSuitable(q, o.id, { pushedHead: 'abc1234', changed: [], missionText: o.mission }),
+    suitability: CL.cloudSuitable(q, o.id, { pushedHead: 'abc1234', changed: [], missionText: o.mission }),
   });
   const pick = (queue: object) =>
-    CAS.pickAutoCloudCandidates(queue, { cfg, L, assess, now: NOW, max: 5 }).map((c: { o: { id: string } }) => c.o.id);
+    CAS.pickAutoCloudCandidates(queue, { cfg, L: LM, assess, now: NOW, max: 5 }).map((c: { o: { id: string } }) => c.o.id);
 
   it('leaves out parked tasks and paused projects', () => {
     expect(pick({ tasks: [task('A'), task('B', { parked: { reason: 'later' } })], resolved: [], projects: {} })).toEqual(['A']);
@@ -137,7 +158,7 @@ describe('cloud auto-send holds back what a local start holds back (#8 review)',
   it('sends nothing while the review column is full', () => {
     const review = Array.from({ length: 12 }, (_, i) => task(`R${i}`, { status: 'review', owned_files: [`r/${i}.ts`] }));
     const queue = { tasks: [...review, task('A')], resolved: [], projects: {}, limits: { maxReview: 2 } };
-    expect(L.spaceUse(queue).reviewFull).toBeTruthy();
+    expect(spaceUse(queue).reviewFull).toBeTruthy();
     expect(pick(queue)).toEqual([]);
     // The same queue with room in review sends A.
     expect(pick({ ...queue, tasks: [task('A')] })).toEqual(['A']);
@@ -150,7 +171,7 @@ describe('cloud auto-send holds back what a local start holds back (#8 review)',
         cfg: { cloud: { maxSessions: 2, start: 'routine', send: 'auto', sendClasses: ['K', 'U'], fireUrl: 'https://api.anthropic.com/v1/claude_code/routines/trig_01TEST/fire' } },
         env: { RAVENSEAT_CLOUD_TOKEN: 'sk-ant-oat01-TEST' },
         featureOn: true,
-        L,
+        L: LM,
         readQueue: () => queue,
         editQueue: (fn: (q: typeof queue) => unknown) => fn(queue),
         assess,

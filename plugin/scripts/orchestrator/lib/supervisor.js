@@ -26,6 +26,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { mergeWaitingOn } = require('./logic/conflicts.js');
 const { openBlockOf } = require('./logic/monitor.js');
+const RH = require('./logic/reviewHold.js');
 const PI = require('./pidIdentity.js');
 
 const EXIT_WORK_LEFT = 0;
@@ -41,6 +42,7 @@ function findReadyToMerge(queue) {
   return (queue?.tasks ?? [])
     .filter((o) => {
       if (o?.status !== 'review') return false;
+      if (RH.heldInReview(o)) return false;
       if (o.delivered_partial) return false;
       if (openBlockOf(o)) return false;
       if (mergeWaitingOn(o, resolved).length > 0) return false;

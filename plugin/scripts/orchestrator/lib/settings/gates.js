@@ -76,6 +76,7 @@ const ROWS = Object.freeze([
   row('gates.timeoutSec', 'gates', 'integer', 'Gate time limit for a track\'s own run (seconds)',
     'The timeout for the gate run a track starts itself; a gate over it is red. Empty = the gate time limit above ' +
     '(baseGate.timeoutSec); 0 = no limit.', { advise: adviseTrackGateTimeout }),
+  row('tests.runFiles', 'load', 'text', 'Test runner for named files', 'The command ravenseat test <id> <files> runs in the task\'s worktree, e.g. npx vitest run {files} ({files} = the files; without it they are appended). Empty = ravenseat test refuses.', { edit: 'file' }),
   row('wait.blockSec', 'gates', 'integer', 'Longest wait before a command hands back (seconds)',
     'Gates, receive and merge wait at most this long, then print RUNNING with the command that waits on. At most 590; 0 = wait until done.'),
   // Friction: none. A hidden window changes no output, exit code or stdio; it only stops a console window opening for

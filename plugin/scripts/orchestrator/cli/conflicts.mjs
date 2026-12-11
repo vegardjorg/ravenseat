@@ -15,6 +15,7 @@ import path from 'node:path';
 import { a, BASE, CLI, CONFIG, FOLDER, GIT_ROOT, PREFIX, read, require, val } from './context.mjs';
 
 const CP = require('./lib/conflictPredict.js');
+const RH = require('./lib/logic/reviewHold.js');
 
 export const CACHE_FILE = path.join(FOLDER, 'conflict-predict.json');
 
@@ -40,7 +41,7 @@ export function predictionNow({ budgetMs, maxChecks, save = true } = {}) {
       ...(maxChecks != null ? { maxChecks } : {}),
     });
     if (save && !r.unchanged) CP.writeCache(CACHE_FILE, cache);
-    return r;
+    return RH.withHeldOrder(r, read().tasks ?? [], { cli: CLI });
   } catch (e) {
     return { error: `WARNING: conflict prediction failed (${e?.message ?? e}).` };
   }
@@ -110,7 +111,7 @@ export function conflictLinesNow() {
   const r = predictionNow();
   if (!r) return [];
   if (r.error) return [r.error];
-  return CP.pulseLines(r, { ravenseat: CLI });
+  return [...CP.pulseLines(r, { ravenseat: CLI }), ...RH.heldOrderLines(r)];
 }
 
 /**
@@ -145,6 +146,7 @@ export function cmdConflicts() {
   if (!r) return console.log(`No ${BASE} branch to predict against.`);
   if (r.error) return console.log(r.error);
   const lines = CP.pulseLines(r, { ravenseat: CLI });
+  lines.push(...RH.heldOrderLines(r));
   if (!r.pairs.length && !r.baseConflicts.length)
     lines.unshift(`No predicted conflicts: ${r.tips.length} track tip(s) checked against ${BASE} and each other.`);
   lines.push(

@@ -25,8 +25,10 @@ import {
 } from './context.mjs';
 import { missionLinkLines } from './taskLinksCheck.mjs';
 
-const AT = require('./lib/logic/attempt.js');
-const CL = require('./lib/clients/index.js');
+// Loaded on first use (SPD-6): most commands import this module for one helper and never touch the attempts or the
+// client adapters. The paths stay static strings, so scripts/test-changed.mjs still follows them; require caches.
+const at = () => require('./lib/logic/attempt.js');
+const cl = () => require('./lib/clients/index.js');
 /** The cap of the log-time.mjs child (LH-T6): one line in the time log, so a hung child is cut and the queue goes on. */
 const LOG_TIME_TIMEOUT_MS = 120_000;
 
@@ -184,13 +186,18 @@ export function costEstimateState(queue, uncommitted, usage) {
 // ---- The orchestrator's routine as a script and cost per task ---------------------------------------------
 // The agent transcripts, from the default client's adapter (lib/clients/claude/transcript.js, the same source as
 // hook-time.mjs). QUEUE_TRANSCRIPTS overrides (tests).
-const TR = CL.clientFor().transcripts;
-const TRANSCRIPTS = TR.transcriptsDir(MAIN_TREE);
+// Resolved at first use (SPD-6), not at import: the same adapter and folder, without loading the clients for every command.
+let transcriptsAt;
+const transcripts = () => (transcriptsAt ??= (() => {
+  const tr = cl().clientFor().transcripts;
+  return { tr, dir: tr.transcriptsDir(MAIN_TREE) };
+})());
 // As in hook-time.mjs: huge transcripts are not analyzed (the time log's last row is used instead).
 const MAX_TRANSCRIPT = 300 * 1024 * 1024;
 /** The path to the transcript for an agent, or null. */
 export function findTranscript(agentId) {
-  return TR.findAgentTranscript(TRANSCRIPTS, agentId);
+  const { tr, dir } = transcripts();
+  return tr.findAgentTranscript(dir, agentId);
 }
 /** The transcript text, or null when the file is missing or too large. */
 function readTranscript(filePath) {
@@ -564,7 +571,7 @@ export function mergeBlock(id, code, note) {
 }
 // ---- Attempts (the rules in lib/logic/attempt.js) ----
 /** The report and handover for a task: its current attempt's folder when it names one, otherwise the mtime rule. */
-export const trackReport = (o, roots = trackRoots(o)) => L.findTrackReport(o.id, roots, undefined, undefined, AT.current(o));
+export const trackReport = (o, roots = trackRoots(o)) => L.findTrackReport(o.id, roots, undefined, undefined, at().current(o));
 /** The label an agent's mission gives it, from its transcript; null when there is none yet. */
 function labelFromTranscript(agentId) {
   const text = readTranscript(findTranscript(agentId));
@@ -577,20 +584,20 @@ function labelFromTranscript(agentId) {
  * start reads nothing. The hook only appends to the log: it never writes queue.json or waits for the lock.
  */
 export function attemptRows(tasks) {
-  const open = tasks.filter((o) => AT.hasOpen(o?.attempts));
+  const open = tasks.filter((o) => at().hasOpen(o?.attempts));
   if (!open.length) return [];
   const from = Math.min(...open.flatMap((o) => o.attempts.filter((x) => x.state !== 'ended').map((x) => Date.parse(x.reserved))));
-  return AT.relabelRows(readTimeLog({ from }), labelFromTranscript, { from });
+  return at().relabelRows(readTimeLog({ from }), labelFromTranscript, { from });
 }
 /** Brings a task's attempts up to date with the rows (the caller holds the lock). True when something changed. */
 export function syncAttempts(o, rows) {
-  const r = AT.deriveRunning(o.attempts, rows, { taskId: o.id });
+  const r = at().deriveRunning(o.attempts, rows, { taskId: o.id });
   if (r.changed) o.attempts = r.attempts;
   return r.changed;
 }
 /** Would a new attempt be refused? The running attempt that blocks it, after the rows, or null. Changes nothing on disk. */
 export function runningAttempt(o, rows) {
-  return AT.startBlock(AT.deriveRunning(o.attempts, rows, { taskId: o.id }).attempts);
+  return at().startBlock(at().deriveRunning(o.attempts, rows, { taskId: o.id }).attempts);
 }
 /**
  * The running attempts whose agent is gone (IN-16, lib/trackActivity.js goneAttempts): quiet for limits.silentMin and
@@ -600,7 +607,7 @@ export function findGone(queue, tasks = queue?.tasks ?? [], rows = null) {
   try {
     const quietMin = L.silentMinFor(queue);
     if (!(quietMin > 0)) return [];
-    const open = tasks.filter((o) => ['running', 'review'].includes(o?.status) && AT.hasOpen(o.attempts));
+    const open = tasks.filter((o) => ['running', 'review'].includes(o?.status) && at().hasOpen(o.attempts));
     if (!open.length) return [];
     // The session rows (SessionEnd) are in the same log; attemptRows reads from the oldest open reservation.
     const list = rows ?? attemptRows(open);
@@ -609,7 +616,7 @@ export function findGone(queue, tasks = queue?.tasks ?? [], rows = null) {
       rows: list,
       cursor: readCursor(),
       find: findTranscript,
-      sessionOf: (p) => CL.clientFor().transcripts.sessionOfTranscript(p),
+      sessionOf: (p) => cl().clientFor().transcripts.sessionOfTranscript(p),
       quietMin,
     });
   } catch {
@@ -622,8 +629,8 @@ export function findGone(queue, tasks = queue?.tasks ?? [], rows = null) {
  */
 export function reserveAttempt(o, { round = 0, head = null, scratch = null, rows = [] } = {}) {
   syncAttempts(o, rows);
-  const adapter = CL.clientFor(o.client);
-  const r = AT.reserve(o.attempts, {
+  const adapter = cl().clientFor(o.client);
+  const r = at().reserve(o.attempts, {
     client: adapter.id,
     capabilities: adapter.capabilities,
     round,
@@ -631,9 +638,9 @@ export function reserveAttempt(o, { round = 0, head = null, scratch = null, rows
     now: new Date().toISOString(),
     scratch,
     taskId: o.id,
-    ttlMin: AT.reservationTtlMin(CONFIG),
+    ttlMin: at().reservationTtlMin(CONFIG),
   });
-  if (r.blocked) die(AT.blockMessage(o.id, r.blocked, CLI));
+  if (r.blocked) die(at().blockMessage(o.id, r.blocked, CLI));
   o.attempts = r.attempts;
   return r.attempt;
 }
@@ -688,7 +695,7 @@ export function logStart(r) {
  * the queue. Shared by `trackFile` and `fill`.
  */
 /** The owner mark for the task's current mission (lib/ownerMark.js, roadmap 0æ N4): its attempt's round. */
-export function missionMark(o, round = AT.current(o)?.round ?? 0) {
+export function missionMark(o, round = at().current(o)?.round ?? 0) {
   return require('./lib/ownerMark.js').markFor(o.id, round, { folder: FOLDER, config: CONFIG });
 }
 

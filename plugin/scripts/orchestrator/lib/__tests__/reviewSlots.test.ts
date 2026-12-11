@@ -28,7 +28,20 @@ type Queue = { tasks: Task[]; limits?: Record<string, unknown>; resolved?: strin
 type Load = { freeMemoryPct?: number | null } | null;
 
 /* eslint-disable @typescript-eslint/no-require-imports */
-const L = require('../queueLogic.js') as {
+const SEL = require('../logic/select.js');
+const GU = require('../logic/guards.js');
+const PRJ = require('../logic/projects.js');
+const BASE = require('../logic/base.js');
+const MON = require('../logic/monitor.js');
+// The members this file reads, each from its own lib/logic module.
+const L = {
+  selectNext: SEL.selectNext,
+  state: SEL.state,
+  spaceUse: GU.spaceUse,
+  loadSlotsFor: GU.loadSlotsFor,
+  parseLimit: GU.parseLimit,
+  counterAsAgent: PRJ.counterAsAgent,
+} as {
   selectNext: (queue: Queue, now?: number, opt?: { uncommitted?: string[]; load?: Load }) => { id: string }[];
   spaceUse: (queue: Queue) => {
     agents: number;
@@ -169,7 +182,9 @@ describe('the review WIP limit (maxReview)', () => {
 
   it('explain names the review WIP limit when it is the reason', () => {
     const q = night({ maxConcurrent: 5, maxReview: 3 });
-    const e = EX.explainTask(q, 'NEW', { L });
+    // the members explainTask reads on its L
+    const LX = { ...L, hasMigr: BASE.hasMigr, openBlockOf: BASE.openBlockOf, silentMinFor: MON.silentMinFor, startGuard: GU.startGuard };
+    const e = EX.explainTask(q, 'NEW', { L: LX });
     expect(e?.verdict).toBe('waiting: the review column is full (maxReview)');
     expect(e?.lines.join('\n')).toMatch(/REVIEW FULL \(3 of 3\).*limit maxReview 3/);
   });

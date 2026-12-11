@@ -49,6 +49,10 @@ When `ravenseat mode` says lite, follow `references/lite-mode.md` instead of the
 - **Limits, projects' pause and priority** change only on the owner's word.
 - **Shell shape:** follow "Shell shape" in `${CLAUDE_PLUGIN_ROOT}/skills/queue/SKILL.md` (one command per call, no
   `cd`, Write/Edit and Read for files, no `node -e`).
+- **Commit message from a file:** Write it, then `git commit -F <file> -- <files>`; a multi-line `-m` or `$(...)` raises a dialog and stalls the round.
+- **Background work only via the tool's `run_in_background`,** never `&` or `nohup` in a subshell: a detached process sends no notification, so the loop stops silently.
+- **No inline `node -e` edits in track worktrees:** use Edit/Write; an inline file write raises a permission dialog on the owner's phone.
+- **Never filter `ravenseat pulse-check` lines** (no `grep`, `head`, `tail`): a filtered-out `STUCK` or delivered line leaves a finished track unreceived.
 
 ## The loop (event driven, never polling)
 

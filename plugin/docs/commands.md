@@ -67,6 +67,8 @@ ravenseat secrets ignore|unignore <hash>   # sets a false alarm from the scan as
 ravenseat instructions [--plan]     # what Claude loads at start, and where each section could go; changes none of your files (--json)
 ravenseat machine [--measure]       # cores, memory, free memory and a suggested maxConcurrent (an estimate); --measure times one quick and one full check when no track runs
 ravenseat heavy -- <command>        # runs a heavy command (npm test, vitest, a red team run) in a slot of the machine's gate queue; exits with its code
+ravenseat gates --quick --in <ID>   # the quick gates in that task's worktree, from any folder of the project (no cd first); --full and --precheck take --in too
+ravenseat test <ID> <files...>      # the runner in tests.runFiles (e.g. "npx vitest run {files}") on those test files in the task's worktree, in a heavy slot; files must exist inside it
 ravenseat surface                   # git hooks and config that run code, against what was accepted; changes nothing
 ravenseat surface accept --by owner # accept the current state (after installing a hook tool, changing git config)
 ravenseat unlock                    # who holds the queue lock; changes nothing (--force --by owner releases it)

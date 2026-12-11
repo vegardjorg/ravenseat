@@ -302,45 +302,16 @@ function awayLoopAdvice({ prompt, orchestrator }) {
  * Never in a track: a subagent (agent_id in the hook input) or a session whose cwd is a linked git worktree.
  * ownerQuestions.reminder off gives no line. Friction: one line only while something waits; it stops nothing.
  * Null when nothing waits, in a track, with the reminder off or on any error (advice only, the hook fails open).
+ * The line itself is lib/ownerWait.js decideLine (REMIND-LIB), shared with hook-after-compact.mjs so the two never drift.
  */
-const REMIND_MAX_IDS = 5;
-const REMIND_MAX_RECOMMENDATION = 60;
-function inTrack(input) {
-  if (input?.agent?.id) return true;
-  try {
-    const t = require('./lib/projectRoot.js').gitTree(input?.cwd ?? process.cwd());
-    return !!t && !require('./lib/projectRoot.js').samePath(t.top, t.main);
-  } catch {
-    return false;
-  }
-}
 function waitingReminder(input) {
   try {
-    if (config().ownerQuestions?.reminder === 'off') return null;
-    if (inTrack(input)) return null;
-    const queue = readJson(QUEUE_FILE);
-    if (!queue) return null;
-    let shown = queue;
-    try {
-      const fe = L.focusWithoutDone(queue);
-      if (fe.focus) shown = { ...queue, focus: fe.focus };
-    } catch {
-      // the focus evaluation failed: the queue as it is (as decide does)
-    }
-    const inbox = require('./lib/queueBoard.js').board(shown, { now: Date.now() }).inbox;
-    const items = require('./lib/queueDecisions.js').decisions(inbox);
-    if (!items.length) return null;
-    const ids = items.map((x) => x.id);
-    const more = ids.length > REMIND_MAX_IDS ? ` +${ids.length - REMIND_MAX_IDS} more` : '';
-    const first = items[0];
-    let rec = String(first.recommendation ?? first.options?.find((o) => o.recommended)?.label ?? '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (rec.length > REMIND_MAX_RECOMMENDATION) rec = `${rec.slice(0, REMIND_MAX_RECOMMENDATION - 1)}…`;
-    const line =
-      `${ids.length} waiting on you: ${ids.slice(0, REMIND_MAX_IDS).join(', ')}${more}` +
-      (rec ? `, I recommend: ${rec}` : '');
-    return { additionalContext: line };
+    const reminder = config().ownerQuestions?.reminder;
+    if (reminder === 'off') return null;
+    const OW = require('./lib/ownerWait.js');
+    if (OW.inTrackSession(input)) return null;
+    const line = OW.decideLine(readJson(QUEUE_FILE), { reminder, now: Date.now() });
+    return line ? { additionalContext: line } : null;
   } catch {
     return null; // error-ignored: a reminder only, the hook fails open
   }

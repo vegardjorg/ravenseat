@@ -20,6 +20,7 @@ import {
 import { guardWeakening, logWeakened } from './settings.mjs';
 import { captureOn, draftFromAnswer, notFromTrack, writeProposal } from './catalog.mjs';
 import { logEvent } from './events.mjs';
+import { logTime } from './tracks.mjs';
 
 // The decision rows in the time log (section 7.1 of plans/autonomi-nivaa-utredning.md): one per answer, fail open.
 const DROWS = require('./lib/decisionRows.js');
@@ -33,6 +34,10 @@ const T = require('./lib/queueTriage.js');
 const CP = require('./lib/checkpoint.js');
 // A QA deviation is a defect after merge: a row in the finding log (lib/findingSources.js).
 const FSRC = require('./lib/findingSources.js');
+// OWN-APPLY: an option's machine-readable action ({ task, addFiles }) that resolve --by owner applies itself.
+const QACT = require('./lib/questionActions.js');
+const { OWNER_BY } = require('./lib/ownerLog.js');
+const HOT = require('./lib/hotspots.js');
 
 /** The values of a repeated flag (`--choice A --choice B`): the argument right after each occurrence. */
 const repeated = (flag) => a.flatMap((x, i) => (x === flag ? [a[i + 1] ?? ''] : []));
@@ -54,6 +59,14 @@ export function cmdResolve() {
   const choice = a.includes('--choice') ? (val('--choice') ?? '') : null;
   const r = edit((queue) => {
     const now = new Date().toISOString();
+    // OWN-APPLY: the question as it is now, under the same lock as the answer, and whether it had an answer before.
+    const before =
+      choice != null && sp.length === 1
+        ? {
+            answered: queue.resolutions?.[sp[0]]?.answer != null,
+            q: L.cloneJson(queue.question?.[sp[0]] ?? null),
+          }
+        : null;
     // --early: answer a checkpoint (PG-4) before its stage is done; without it resolve refuses one that is still hidden.
     const s = L.resolve(queue, sp, { answer, choice, by: val('--by') ?? null, early: a.includes('--early'), now });
     if (s.error.length) die(`Nothing resolved:\n  ${s.error.join('\n  ')}`);
@@ -68,9 +81,14 @@ export function cmdResolve() {
     // One decision row per answered question, and `category` and `followed` on its resolution (section 7.1). A resolve
     // without an answer (a condition marked met) is no decision. The rows are written after the save, below.
     const rows = s.answer == null ? [] : decisionRowsFor(queue, sp, { answer, choice, now });
-    return { stored: s.answer, added, triage, checkpoint, rows };
+    const action = before ? applyChoiceAction(queue, sp[0], before, choice, now) : null;
+    return { stored: s.answer, added, triage, checkpoint, rows, action };
   });
   logEvent(r.rows);
+  if (r.action) {
+    console.log(r.action.line);
+    if (r.action.added?.length) logTime(r.action.task, 'files-added', QACT.resultLine(sp[0], r.action.result));
+  }
   const added = r.added;
   console.log(
     `Resolved: ${sp.join(', ')}${choice != null ? ` (choice: ${r.stored})` : answer != null ? ' (with answer)' : ''}`,
@@ -100,6 +118,39 @@ export function cmdResolve() {
     else console.log(`Checkpoint ${c.sp}: the answer is not Continue, Adjust or Stop, so ${list} can start; park or cancel them by hand if that was not meant.`);
   }
   keepAnswers(sp, { keep, answered: r.stored != null });
+}
+
+/**
+ * OWN-APPLY (FR-59): the picked option's action (lib/questionActions.js) applied in the same write as the answer, so
+ * the orchestrator never types `edit --add-files --by owner` after an owner answer. Only from the question as it was
+ * when the owner answered (`before`, read under this lock), only when it had no answer before (a track cannot add an
+ * action to an answered question and have a second resolve apply it), and only for --by owner (or theBoard) outside a
+ * track. The task change goes in the changelog (ravenseat undo takes it back). null when the option has no action.
+ */
+function applyChoiceAction(queue, sp, before, choice, now) {
+  const picked = L.pickChoice(before.q, choice).choice;
+  const act = QACT.actionFor(before.q, picked);
+  if (!act) return null;
+  const by = String(val('--by') ?? '').trim();
+  const manual = `${CLI} edit ${act.task} --add-files ${act.addFiles.join(',')} --by owner`;
+  if (before.answered)
+    return { line: `ACTION ${sp}: not applied: the question was answered before, so its action is not taken (by hand: ${manual}).` };
+  if (!OWNER_BY.has(by) || queueBranchId())
+    return { line: `ACTION ${sp}: not applied: only an answer --by owner, outside a track, applies "${QACT.actionText(act)}" (by hand: ${manual}).` };
+  const hotspots = HOT.hotspotsOf(CONFIG);
+  const forQueue = L.cloneJson({ tasks: queue.tasks ?? [], projects: queue.projects ?? {} });
+  const result = QACT.applyAction(queue, act, {
+    protectedPaths: autoAcceptContext(queue).protectedPaths,
+    isHotspot: (p) => HOT.isHotspot(p, hotspots),
+    ownershipErrors: (o) => HOT.ownershipErrors(o, hotspots),
+    now,
+    by: 'owner (answer to ' + sp + ')',
+  });
+  let entry = null;
+  if (result.add.length)
+    entry = L.logChange(queue, { by, action: 'resolve-action', changes: L.bulkDiff(forQueue, queue), now });
+  const undo = entry ? ` Changelog no. ${entry.nr}; undo: ${CLI} undo` : '';
+  return { line: `${QACT.resultLine(sp, result)}${undo}`, task: act.task, added: result.add, result };
 }
 
 /**
@@ -212,7 +263,7 @@ export function cmdResolutions() {
       const badge = r.answer == null ? 'without answer' : r.logged ? 'logged' : 'NOT LOGGED';
       console.log(`${r.sp}  ${r.time ?? '?'}  by ${r.by ?? '?'}  [${badge}]`);
       if (q?.text) console.log(`  ${q.type ?? 'question'}: ${q.text}`);
-      for (const line of L.choiceLines(q)) console.log(`    ${line}`);
+      for (const line of QACT.choiceActionLines(q, L.choiceLines(q))) console.log(`    ${line}`);
       if (r.answer != null) console.log(`  answer: ${r.answer}`);
       if (q?.source) console.log(`  source: ${q.source}`);
     }
@@ -229,19 +280,29 @@ export function cmdQuestion() {
   const file = val('--file');
   // The card fields (section 6.1 of plans/autonomi-nivaa-utredning.md): the flag and the field it sets.
   const card = [['--category', 'category'], ['--if-yes', 'if_yes'], ['--if-no', 'if_no']];
-  const [id] = positional(1, ['--file', '--text', '--type', '--recommendation', '--context', '--source', '--choice', ...card.map((c) => c[0])]);
-  const fields = ['--text', '--type', '--recommendation', '--context', '--source', '--choice', '--no-choices', ...card.map((c) => c[0])].some((f) =>
+  const [id] = positional(1, ['--file', '--text', '--type', '--recommendation', '--context', '--source', '--choice', '--action', ...card.map((c) => c[0])]);
+  const fields = ['--text', '--type', '--recommendation', '--context', '--source', '--choice', '--no-choices', '--action', ...card.map((c) => c[0])].some((f) =>
     a.includes(f),
   );
   if (file || id || fields) {
     if (!file && !id)
       die(
         'question <id> --text "..." --category <key> --context "..." --if-yes "..." --if-no "..." --recommendation "..." ' +
-          '[--choice "..." (2-4 times) | --no-choices] [--type ...] [--source "..."]',
+          '[--choice "..." (2-4 times) | --no-choices] [--action "<n|choice>=<task>:a,b" ...] [--type ...] [--source "..."]',
       );
     let input;
-    if (file) input = JSON.parse(fs.readFileSync(file, 'utf8'));
-    else {
+    // OWN-APPLY: the options' actions (lib/questionActions.js) are kept out of setQuestion and written here.
+    const wanted = {};
+    if (file) {
+      input = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (input && typeof input === 'object' && !Array.isArray(input))
+        for (const [qid, s] of Object.entries(input))
+          if (s && typeof s === 'object' && !Array.isArray(s) && Object.hasOwn(s, 'actions')) {
+            const { actions, ...rest } = s;
+            wanted[qid] = { actions };
+            input[qid] = rest;
+          }
+    } else {
       // Only the fields that are given are passed on; the rest are kept.
       const field = {};
       for (const k of ['text', 'type', 'recommendation', 'context', 'source'])
@@ -250,13 +311,20 @@ export function cmdQuestion() {
       // Each --choice is one answer option (setQuestion checks 2-4, length and duplicates); --no-choices removes them.
       if (a.includes('--choice')) field.choices = repeated('--choice');
       else if (a.includes('--no-choices')) field.choices = null;
+      if (a.includes('--action')) wanted[id] = { args: repeated('--action') };
       input = { [id]: field };
     }
     // strict: a new plain question must carry the card (owner question 7); the branch says which track asked.
     const track = queueBranchId();
     const r = edit((queue) => {
+      // A track cannot write an action into a question the owner has already answered (OWN-APPLY).
+      const late = Object.keys(wanted).filter((qid) => queue.resolutions?.[qid]?.answer != null || (queue.resolved ?? []).includes(qid));
+      if (late.length) die(`Nothing changed: ${late.join(', ')} already answered; an action can only be written before the owner answers.`);
+      const earlier = Object.fromEntries(Object.keys(input ?? {}).map((qid) => [qid, queue.question?.[qid]?.actions ?? null]));
       const s = L.setQuestion(queue, input, undefined, { strict: true, track });
       if (s.error.length) die(`Nothing changed (${s.error.length} error(s)):\n  ${s.error.join('\n  ')}`);
+      const bad = writeActions(queue, s.set, earlier, wanted);
+      if (bad.length) die(`Nothing changed (${bad.length} error(s)):\n  ${bad.join('\n  ')}`);
       return s;
     });
     if (!r.set.length) console.log('Nothing to set (empty object).');
@@ -277,7 +345,7 @@ export function cmdQuestion() {
       console.log(
         `  ${cut(r.text ?? '(missing text: ravenseat question <id> --text "...")', WIDTH - 2)}`,
       );
-      for (const line of L.choiceLines(r)) console.log(`    ${cut(line, WIDTH - 4)}`);
+      for (const line of QACT.choiceActionLines(queue.question?.[r.sp], L.choiceLines(r))) console.log(`    ${cut(line, WIDTH - 4)}`);
       if (r.category !== 'uncategorized') console.log(`  category: ${r.category}`);
       if (r.recommendation) console.log(`  ${cut(`recommendation: ${r.recommendation}`, WIDTH - 2)}`);
       else if (r.type === 'question' && !r.resolved) console.log(`  ${cut(`no recommendation: ${r.no_recommendation_reason ?? 'none was given, so this needs your call'}`, WIDTH - 2)}`);
@@ -288,6 +356,40 @@ export function cmdQuestion() {
         console.log(`  answer: ravenseat resolve ${r.sp} --choice <1-${r.choices.length}> [--answer "note"]`);
     }
   }
+}
+
+/**
+ * The options' actions after a setQuestion (OWN-APPLY): an earlier action is kept while its choice still exists,
+ * `--action` values are merged over it, and `actions` in a --file replaces it (null removes). Checked against the
+ * choices and the queue's tasks (lib/questionActions.js actionsError). Returns the errors; the caller stops on any.
+ */
+function writeActions(queue, ids, earlier, wanted) {
+  const errors = [];
+  const taskIds = (queue.tasks ?? []).map((o) => o?.id);
+  for (const qid of ids) {
+    const q = queue.question?.[qid];
+    if (!q) continue;
+    const choices = Array.isArray(q.choices) ? q.choices : [];
+    const kept = Object.fromEntries(Object.entries(earlier?.[qid] ?? {}).filter(([k]) => choices.includes(k)));
+    let next = kept;
+    const w = wanted[qid];
+    if (w?.args) {
+      const p = QACT.actionsFromArgs(w.args, choices, kept);
+      if (p.error.length) {
+        errors.push(...p.error.map((e) => `${qid}: ${e}`));
+        continue;
+      }
+      next = p.actions;
+    } else if (w) next = w.actions ?? {};
+    if (!next || (typeof next === 'object' && !Array.isArray(next) && !Object.keys(next).length)) {
+      delete q.actions;
+      continue;
+    }
+    const bad = QACT.actionsError(next, choices, { taskIds });
+    if (bad.length) errors.push(...bad.map((e) => `${qid}: ${e}`));
+    else q.actions = next;
+  }
+  return errors;
 }
 
 /** `ravenseat approve` (the usage is at the top of queue.mjs). */

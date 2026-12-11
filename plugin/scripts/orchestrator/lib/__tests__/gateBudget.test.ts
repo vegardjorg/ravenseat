@@ -15,6 +15,16 @@ import { afterAll, describe, expect, it } from 'vitest';
 /* eslint-disable @typescript-eslint/no-require-imports */
 const GB = require('../gateBudget.js');
 
+/** The environment a child gets: none of the caller's GIT_*, QUEUE_* or RAVENSEAT_* settings, plus `extra` (HE-1). */
+function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (/^(GIT_|QUEUE_|RAVENSEAT_)/.test(k)) continue;
+    env[k] = v;
+  }
+  return { ...env, ...extra };
+}
+
 const NOW = Date.parse('2026-12-11T12:00:00Z');
 const at = (daysBack: number) => new Date(NOW - daysBack * 86_400_000).toISOString();
 
@@ -155,7 +165,7 @@ function gateProject(line: string, gates: Record<string, unknown> = {}) {
   const repo = path.join(folder, 'repo');
   const data = path.join(folder, 'data');
   for (const d of [repo, data]) fs.mkdirSync(d);
-  const g = (...a: string[]) => execFileSync('git', ['-C', repo, ...ID, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const g = (...a: string[]) => execFileSync('git', ['-C', repo, ...ID, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv({}) }).trim();
   g('init', '-q', '-b', 'main');
   fs.writeFileSync(path.join(repo, 'pick.cjs'), PICKER);
   g('add', '--', 'pick.cjs');
@@ -173,8 +183,7 @@ function gateProject(line: string, gates: Record<string, unknown> = {}) {
   const configFile = path.join(folder, 'queue.config.json');
   const quick = [`node pick.cjs ${JSON.stringify(line)} ${JSON.stringify(log)} ${JSON.stringify(seen)}`];
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', gates: { quick, budgetCeilingSec: 60, ...gates } }));
-  const env: Record<string, string | undefined> = {
-    ...process.env,
+  const env = cleanEnv({
     QUEUE_FOLDER: data,
     QUEUE_CONFIG: configFile,
     QUEUE_ROOT: repo,
@@ -183,10 +192,10 @@ function gateProject(line: string, gates: Record<string, unknown> = {}) {
     QUEUE_GATE_QUEUE: 'off',
     QUEUE_LOAD: 'free=50',
     RAVENSEAT_TEST_RUNS_LOG: runs,
-  };
+  });
   const run = (...extra: string[]) => {
     const r = spawnSync(process.execPath, [GATES, '--quick', '--cwd', repo, '--log', log, '--timeout-sec', '8', ...extra], {
-      env: env as NodeJS.ProcessEnv,
+      env,
       encoding: 'utf8',
     });
     return { code: r.status, all: `${r.stdout ?? ''}${r.stderr ?? ''}`, seen: fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8') : null };
