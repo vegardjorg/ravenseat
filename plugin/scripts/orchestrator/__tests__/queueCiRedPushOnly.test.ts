@@ -24,7 +24,11 @@ const ROOT = path.resolve(__dirname, '..', '..', '..');
 const PUSH_CHECK = path.join(ROOT, 'scripts', 'orchestrator', 'push-check.mjs');
 const QUEUE = path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
-const BH = createRequire(__filename)('../lib/baseHealth.js');
+const req = createRequire(__filename);
+const BH = req('../lib/baseHealth.js');
+const WG = req('../lib/writeGuard.js');
+const GE = req('../lib/gateEvidence.js');
+const HOOK = path.join(ROOT, 'scripts', 'orchestrator', 'hook-push-guard.mjs');
 
 const temporary: string[] = [];
 afterAll(() => {
@@ -184,7 +188,13 @@ function project(push: Record<string, unknown>) {
     } as Task);
     writeQueue(q.tasks);
   };
-  return { folder, setGh, watch, pushCheck, merge, queue, ci: () => readJson('ci-health.json'), health: () => readJson('base-health.json'), ghCalls, tip, commit, track };
+  /** The push guard hook (hook-push-guard.mjs) on a Bash command from the main session: its hookSpecificOutput or null. */
+  const hook = (command: string) => {
+    const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ tool_input: { command }, cwd: repo }), encoding: 'utf8', env, timeout: 120_000 });
+    expect(r.status).toBe(0);
+    return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
+  };
+  return { folder, setGh, watch, pushCheck, merge, queue, ci: () => readJson('ci-health.json'), health: () => readJson('base-health.json'), ghCalls, tip, commit, track, hook };
 }
 
 describe('JAM-2: a red CI stops the push, not the merges', { timeout: 240_000 }, () => {
@@ -274,6 +284,31 @@ describe('JAM-2: a red CI stops the push, not the merges', { timeout: 240_000 },
     expect(p.ci().current).toBeNull();
     expect(p.queue().tasks).toHaveLength(0);
     expect(p.pushCheck().out).not.toContain('CI RED');
+  });
+});
+
+// Review r1 (M1, M2): the CI verdict is trusted state like base-health.json, and the push guard hook reads it. Both are
+// in files this track does not own (WIRE lines in its report); these stay red until those lines are applied.
+describe('JAM-2: ci-health.json is guarded, and the push guard asks while a CI red is open', { timeout: 240_000 }, () => {
+  it('a queue agent may not write ci-health.json, with the file tools or a shell write', () => {
+    const folder = path.resolve(os.tmpdir(), 'ravenseat-jam2', 'q');
+    for (const name of ['ci-health.json', 'ci-health.json.123.tmp'])
+      expect(WG.assessWrite({ agentType: 'track', filePath: path.join(folder, name), folder })?.reason, name).toMatch(/ci-health\.json/);
+    expect(GE.tamperReason('echo {"current":{"status":"green"}} > ci-health.json')).toMatch(/ci-health\.json/);
+    expect(GE.tamperReason('cat ci-health.json')).toBeNull();
+  });
+
+  it('a plain push of the base branch asks while ci-health.json holds an open CI red, not before', () => {
+    const p = project({ minTasks: 0, ownerAsk: false, controlsWarning: false });
+    const sha = p.commit('x.txt');
+    expect(p.hook('git push origin develop')).toBeNull();
+    fs.writeFileSync(
+      path.join(p.folder, 'ci-health.json'),
+      JSON.stringify({ current: { sha, status: 'red', at: new Date().toISOString(), fix_task: `CI-${sha.slice(0, 7)}`, workflows: ['CI'] }, history: [] }),
+    );
+    const h = p.hook('git push origin develop');
+    expect(h?.permissionDecision).toBe('ask');
+    expect(h?.permissionDecisionReason).toContain(sha.slice(0, 7));
   });
 });
 
