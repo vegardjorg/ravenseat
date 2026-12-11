@@ -1101,7 +1101,7 @@ function shellForms(command) {
 }
 
 /** The queue's state files a shell write is checked for (lib/writeGuard.js covers the file tools). */
-const STATE_NAME = '(queue|base-health|ci-health|queue\\.config)\\.json';
+const STATE_NAME = '(queue|base-health|ci-health|queue\\.config|permissions-managed)\\.json';
 /** The name as a word of its own (after a space, a path separator, = : ( , or the start), not my-queue.json. */
 const STATE_WORD = new RegExp(`(?:^|[\\s/=:(,;|&<>])${STATE_NAME}`);
 /** A redirection (> or >>, also &>) whose target is one of them; 2> and => are not, and >&2 targets no file. */
