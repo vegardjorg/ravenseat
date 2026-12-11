@@ -56,8 +56,23 @@ function project() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-plan-to-task-'));
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-plan-to-task-home-'));
   temporary.push(root, home);
+  const data = path.join(root, 'data');
+  const configFile = path.join(root, 'queue.config.json');
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    QUEUE_ROOT: root,
+    QUEUE_FOLDER: data,
+    QUEUE_CONFIG: configFile,
+    QUEUE_GIT: root,
+    QUEUE_HOOKS: path.join(PLUGIN, 'hooks', 'hooks.json'),
+    QUEUE_TIME_LOG: path.join(data, 'times.jsonl'),
+    HOME: home,
+    USERPROFILE: home,
+  };
+  delete env.QUEUE_PLAN_SOURCE_ROOT;
+  for (const k of Object.keys(env)) if (/^(GIT_|RAVENSEAT_)/i.test(k)) delete env[k];
   const g = (...args: string[]) =>
-    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'pipe' });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'pipe', env });
   g('init', '-q', '-b', 'main');
   fs.mkdirSync(path.join(root, 'docs'), { recursive: true });
   fs.mkdirSync(path.join(root, 'src'), { recursive: true });
@@ -67,7 +82,6 @@ function project() {
   fs.writeFileSync(path.join(root, 'src', 'b.js'), '// b\n');
   g('add', '.');
   g('commit', '-q', '-m', 'start');
-  const data = path.join(root, 'data');
   fs.mkdirSync(data);
   fs.writeFileSync(
     path.join(data, 'queue.json'),
@@ -91,20 +105,7 @@ function project() {
       changelog: [],
     }),
   );
-  const configFile = path.join(root, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', loadGuard: { minFreeMemoryPct: null } }));
-  const env: Record<string, string | undefined> = {
-    ...process.env,
-    QUEUE_ROOT: root,
-    QUEUE_FOLDER: data,
-    QUEUE_CONFIG: configFile,
-    QUEUE_GIT: root,
-    QUEUE_HOOKS: path.join(PLUGIN, 'hooks', 'hooks.json'),
-    QUEUE_TIME_LOG: path.join(data, 'times.jsonl'),
-    HOME: home,
-    USERPROFILE: home,
-  };
-  delete env.QUEUE_PLAN_SOURCE_ROOT;
   const run = (...args: string[]) => {
     const r = spawnSync(process.execPath, [QUEUE, ...args], { encoding: 'utf8', env, cwd: root });
     return { code: r.status, out: r.stdout ?? '', err: r.stderr ?? '' };
