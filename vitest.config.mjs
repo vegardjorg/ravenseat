@@ -57,6 +57,7 @@ import { sequencerClass } from './scripts/test-phases.mjs';
 // In CI only (CI set, as on GitHub runners), RAVENSEAT_CI_MAX_WORKERS can raise it (.github/workflows/ci.yml): a runner
 // does nothing else. Only a percentage (1-100%) or a whole number (1-99) counts; anything else keeps the local value.
 const LOCAL_MAX_WORKERS = '50%';
+const E2E_LOCAL_FORKS = 2;
 function ciMaxWorkers(env) {
   const v = String(env.RAVENSEAT_CI_MAX_WORKERS || '').trim();
   if (!env.CI || !v) return null;
@@ -129,6 +130,10 @@ export default defineConfig({
     setupFiles: ['tests/orchestrator/__tests__/yieldBetweenTests.setup.mjs'],
     globalSetup: ['tests/orchestrator/__tests__/redteam/project.ts'],
     maxWorkers: ciMaxWorkers(process.env) ?? LOCAL_MAX_WORKERS,
+    // LOAD-2 (owner 11.12): locally at most 2 forks (the e2e project; unit runs in threads and keeps maxWorkers). Each e2e
+    // file spawns the CLI, git and at times a whole nested vitest, so 4 forks reached about 480 node processes and left
+    // 1 GB free (run 11.12 22:07). vitest reads poolOptions from the root config only, not per project. CI keeps its own.
+    ...(ciMaxWorkers(process.env) ? {} : { poolOptions: { forks: { minForks: 1, maxForks: E2E_LOCAL_FORKS } } }),
     // The default output, plus a reporter that only counts the tests for the local test run log (scripts/test-runs.mjs,
     // testRuns.log). It prints nothing and never fails a run; without the file (a partial checkout) only the default.
     reporters: fs.existsSync(new URL('./scripts/test-run-reporter.mjs', import.meta.url)) ? ['default', './scripts/test-run-reporter.mjs'] : ['default'],
