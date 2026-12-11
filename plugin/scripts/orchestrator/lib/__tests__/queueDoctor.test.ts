@@ -382,4 +382,31 @@ describe('ravenseat doctor', () => {
     fs.writeFileSync(path.join(p.root, 'queue.config.json'), JSON.stringify({ instructionSize: { mode: 'off' }, loadGuard: { minFreeMemoryPct: null } }));
     expect(rows()).toEqual([]);
   }, 60_000);
+
+  it('pnpm rows (TTM-6): no row without pnpm-lock.yaml, the worktree tip with it, WARN for a store on another drive', () => {
+    const unset = Object.fromEntries(
+      Object.keys(process.env)
+        .filter((k) => k.toLowerCase() === 'npm_config_store_dir')
+        .map((k) => [k, undefined]),
+    );
+    const p = project({ config: { baseBranch: 'main', loadGuard: { minFreeMemoryPct: null } }, checks: 'pnpm', extraEnv: unset });
+    const rows = () =>
+      (JSON.parse(p.run('--json', '--all').out) as { checks: Check[] }).checks.filter((c) => c.name.startsWith('pnpm'));
+    expect(rows()).toEqual([]);
+    fs.writeFileSync(path.join(p.root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+    // The store on the project's own drive: the tip only.
+    fs.writeFileSync(path.join(p.root, '.npmrc'), `store-dir=${path.join(p.root, '.pnpm-store').split('\\').join('/')}\n`);
+    let r = rows();
+    expect(r.map((c) => c.status)).toEqual(['INFO']);
+    expect(r[0].message).toMatch(/virtualStoreType: global/);
+    if (process.platform === 'win32') {
+      // Another drive letter than the project's: a WARN that names the store.
+      const own = path.parse(p.root).root.slice(0, 1).toUpperCase();
+      const other = own === 'Q' ? 'R' : 'Q';
+      fs.writeFileSync(path.join(p.root, '.npmrc'), `store-dir=${other}:/pnpm-store\n`);
+      r = rows();
+      expect(r.map((c) => c.status)).toEqual(['INFO', 'WARN']);
+      expect(r[1].message).toContain(`${other}:/pnpm-store`);
+    }
+  }, 60_000);
 });
