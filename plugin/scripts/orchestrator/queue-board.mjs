@@ -474,6 +474,7 @@ async function write(filePath, b) {
   if (filePath === '/api/plan-bulk') return planBulk(b);
   if (filePath === '/api/plan-undo') return planUndo(b);
   if (filePath === '/api/plan-keep') return planKeep(b);
+  if (filePath === '/api/plan-to-task') return planToTask(b); // PC-3: "Add to queue" on a plan entry, always a proposed task
   // The lawyer package (local draft, never sent).
   if (filePath === '/api/lawyerPackage') return lawyerPackageWrite(b);
   // "Since you left": the seen mark (AW-3).
@@ -864,7 +865,7 @@ const { getState, getFollow, getSince, getSchedule, getStatistics, seen } = view
 const { bulk, undo, taskEdit, move, lane, getTask, getArchive } = taskRoutes(ctx);
 const { focus, area } = focusRoutes(ctx);
 const { planPrioritize, planNew, planSource, getPlans, getPlanSearch, getDoc, getPlanCheck, getPlanCleanup, planKeep } = planRoutes(ctx);
-const { planCapture, planProposal, planBulk, planUndo, lawyerPackageWrite } = planEditRoutes(ctx);
+const { planCapture, planProposal, planBulk, planUndo, lawyerPackageWrite, planToTask } = planEditRoutes(ctx);
 const { action, getCloudPackage, getCloudBundles } = actionRoutes(ctx);
 const { updateDismiss, setupRecord, limit, setting, guidance, checks, helper, proposals, proposalsUndo, helperAdd, getChecks, getSettings } =
   settingRoutes(ctx);
