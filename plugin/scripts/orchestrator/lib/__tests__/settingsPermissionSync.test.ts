@@ -48,8 +48,9 @@ const setupRan = () =>
 
 beforeEach(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-permsync-'));
+  // Hermetic: no GIT_* (a hook's GIT_DIR would point the CLI's git at another repo) and no RAVENSEAT_* from outside.
   env = {
-    ...process.env,
+    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|RAVENSEAT_)/i.test(k))),
     QUEUE_ROOT: root,
     QUEUE_FOLDER: data(),
     QUEUE_CONFIG: path.join(root, 'queue.config.json'),

@@ -232,7 +232,8 @@ function grantOf(name, args) {
   if (!SC.isBuiltWord(value) && OFF_WORDS.has(value.trim().toLowerCase())) return null;
   const keyBuilt = SC.isBuiltWord(key);
   if (!keyBuilt && !PERMISSION_KEY.test(key)) return null;
-  return { rule: 'permission-grant', flags: [], key: keyBuilt ? null : key };
+  // The reason names the key only in the registry's own shape (never free text in the dialog, like idsOf).
+  return { rule: 'permission-grant', flags: [], key: !keyBuilt && /^permissions\.[A-Za-z]\w{0,39}$/.test(key) ? key : null };
 }
 
 /** A line the reading cannot see into that may turn a Permission prompts switch on (the unread rule, PERM-6). */
@@ -276,7 +277,7 @@ function callText(call, o, tip) {
   const at = tip ? ` (track tip ${String(tip).slice(0, 7)})` : '';
   if (o.rule === 'permission-grant')
     return (
-      `\`${shown}\`${flags}: turns on the Permission prompts switch ${o.key ?? '(a key known only at run time)'}, from the ` +
+      `\`${shown}\`${flags}: turns on the Permission prompts switch ${o.key ?? '(a key the guard does not show: built at run time or not a plain key)'}, from the ` +
       'main session. It writes rules to .claude/settings.local.json at once, so later steps can run without asking you. ' +
       'Turning a switch off never asks.'
     );
