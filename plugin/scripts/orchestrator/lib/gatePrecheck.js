@@ -17,6 +17,9 @@
 // and always when nothing at all has changed against the base branch. When no check ran at all (none set, or every
 // one skipped) the status is NONE and the final line says OFF or NOTHING RAN, never GREEN (PL-FINDING-21: a project
 // with gates.precheck [] printed `PRECHECK GREEN in 0 s` while its lint was red). NONE still exits 0.
+// When checks ran green but none of them lints (custom gates.precheck without lint, or the standard checks without a
+// local eslint) while code files changed, the result has lint 'not run' and the final line says GREEN ... WITHOUT LINT,
+// never a plain GREEN (PRECHECK-LINT-1, PL-FINDING-45). Exit stays 0: nothing that ran is red.
 // `gates.precheck` null (the default) = the standard checks the project has (standardChecks): syntax check of changed
 // .js/.mjs/.cjs, `tsc --noEmit` when tsconfig.json and a local tsc exist, eslint on the changed files when an eslint
 // config and a local eslint exist, and the tests related to the changed files (vitest related / jest
@@ -210,7 +213,23 @@ async function runPrecheck({ checks, changed, run, now = Date.now, root }) {
   // nothing is red, and a project with the precheck off must not block its tracks; the final line says it.
   const ran = results.some((x) => x.status !== 'SKIP' && x.status !== 'NOT RUN');
   if (status === 'GREEN' && !ran) status = 'NONE';
-  return { ok: status === 'GREEN' || status === 'NONE', status, stoppedAt, results };
+  return { ok: status === 'GREEN' || status === 'NONE', status, stoppedAt, results, ...lintState(checks, results, changed) };
+}
+
+/** A check that lints: its name or its command names a linter (eslint, `npm run lint`, biome, ruff, ...). */
+const LINT_LIKE = /lint|\bbiome\b|\bruff\b/i;
+
+/**
+ * PRECHECK-LINT-1 (PL-FINDING-45): did a lint check run on the changed code? `lint`: 'ran' (a lint-like check ran,
+ * green or red), 'not run' (code files changed, but no check that ran lints: a custom gates.precheck without lint, the
+ * standard checks without a local eslint, or a lint check stopped or skipped) or 'no code' (no code file changed).
+ * `codeFiles` is the count of changed code files.
+ */
+function lintState(checks, results, changed) {
+  const codeFiles = changed.filter((f) => matchesAny(f, CODE_FILES)).length;
+  if (codeFiles === 0) return { lint: 'no code', codeFiles };
+  const linted = results.some((x, i) => ['GREEN', 'RED', 'TIMEOUT'].includes(x.status) && LINT_LIKE.test(`${x.name} ${checks[i]?.command ?? ''}`));
+  return { lint: linted ? 'ran' : 'not run', codeFiles };
 }
 
 /**
@@ -245,7 +264,18 @@ function precheckLines(r, { changedCount, base, totalSec }) {
       `PRECHECK NOTHING RAN in ${total} s: every check was skipped (see above), so this is not a green result. ` +
         'Fine for a change without code; otherwise check the files and the base branch.',
     );
-  else if (r.ok) out.push(`PRECHECK GREEN in ${total} s: go on to targeted tests and deliver (receive runs the quick gate).`);
+  else if (r.ok && r.lint === 'not run') {
+    // PRECHECK-LINT-1 (PL-FINDING-45): green on what ran, but lint did not run; say so, never a plain GREEN.
+    out.push(
+      `${'lint'.padEnd(width)} NOT RUN (no check that ran lints the ${r.codeFiles} changed code file(s); ` +
+        'gates.precheck has no lint check, or the standard checks found no local eslint)',
+    );
+    out.push(
+      `PRECHECK GREEN in ${total} s WITHOUT LINT: the checks above are green, but lint did not run on the changed code. ` +
+        "Run the project's lint (for example npm run lint) before you deliver, or add a lint check to gates.precheck; " +
+        'receive runs the quick gate.',
+    );
+  } else if (r.ok) out.push(`PRECHECK GREEN in ${total} s: go on to targeted tests and deliver (receive runs the quick gate).`);
   else
     out.push(
       `PRECHECK ${r.status} at "${r.stoppedAt}" (${total} s): fix it before the full gate${r.status === 'TIMEOUT' ? ', or run the full gate if the check is only slow' : ''}.`,
