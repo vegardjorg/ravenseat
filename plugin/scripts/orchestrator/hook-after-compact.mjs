@@ -28,8 +28,13 @@
 // stdout from a PreCompact hook to the compaction instruction, also on automatic compaction. Nothing when the user
 // typed /compact <focus> (custom_instructions not blank) or compact.focus is false. Static on purpose: live state
 // comes back through SessionStart below, read from source. The hook NEVER blocks a compaction (exit 2 would stop it,
-// and with a small autocompact window the session could then lock up). Requires that PreCompact is registered in
-// .claude/settings.json.
+// and with a small autocompact window the session could then lock up). Registered in plugin/hooks/hooks.json.
+//
+// Once per compaction (COMPACT-HOOK-ONCE): the file is registered on two events, but they do different jobs. PreCompact
+// runs BEFORE the summary and only shapes it (the static focus, no queue view, no time-log row, no cursor change, and it
+// never starts `queue.mjs show`); SessionStart(compact) runs AFTER it and is the one run that injects the resume context
+// and writes the compaction row. Claude Code's hook docs: PreCompact (matcher manual|auto) has no additionalContext
+// output, and SessionStart with source `compact` is the event for context after a compaction.
 //
 // SessionStart only for the active orchestrator: the cursor <dataFolder>/orchestrator.json must be bound to this session (session_id =
 // session_id, see contextGuard.orchestratorBinding). All other sessions (tracks, reviewers, the owner's own) get nothing.
@@ -54,9 +59,11 @@ const require = createRequire(import.meta.url);
 // Not a queue project (no queue.config.json): do nothing. A plugin's hooks run in every project the user opens.
 if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
 const KV = require('./lib/contextGuard.js');
-const L = require('./lib/queueLogic.js');
 const { config, dataFolder, timeLog } = require('./lib/queueConfig.js');
-const TL = require('./lib/timeLogRows.js');
+// queueLogic and timeLogRows are only for the SessionStart run, so they are loaded there (main below): the PreCompact
+// run of the same file stays a short process that writes the fixed focus and nothing else (COMPACT-HOOK-ONCE).
+let L;
+let TL;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const K = config();
@@ -169,8 +176,11 @@ async function main() {
     if (text) process.stdout.write(text);
     return;
   }
-  // The matcher in settings.json is `compact`; the check here makes the hook safe also without a matcher.
+  // The matcher in hooks.json is `compact`; the check here makes the hook safe also without a matcher. `source` is a
+  // SessionStart field only, so the resume context comes from SessionStart(compact) alone: once per compaction.
   if (input.source !== 'compact') return;
+  L = require('./lib/queueLogic.js');
+  TL = require('./lib/timeLogRows.js');
   const cursor = readJson(CURSOR);
   const bound = KV.afterCompactBound({ cursor, sessionId });
   // One compaction row for every main session. Fail open: the log is for measurement only.
