@@ -298,6 +298,7 @@ function entry(r) {
   // all of them; on a red one the files that passed while others stayed red. Kept apart from `flaky` (commands).
   const flakyFiles = commandList(r.flakyFiles);
   if (r.kind === 'full' && flakyFiles.length && flakyFiles.length <= 200) e.flaky_files = flakyFiles;
+  if (e.ok && commandList(r.quarantined).length) e.quarantined = commandList(r.quarantined).slice(0, 200); // FLAKY-Q: green only with these quarantined files (or load-note commands) red, lib/quarantine.js
   // Green, but no tests ran (lib/zeroTests.js, GS-1): which green command, which runner and which fixed signal. A caveat
   // for receive and the board, never part of the verdict; only on a green entry.
   const zero = zeroTestsList(r.zeroTests);

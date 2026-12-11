@@ -124,6 +124,7 @@ const ROWS = Object.freeze([
       whyNot: 'Many red files at once is rarely flakiness; a higher cap lets a real break pass if its files happen to pass alone.',
       changes: 'Full runs with more red test files than the standard cap are rerun file by file and may count as flaky-green.',
     }),
+  row('gates.quarantine', 'load', 'choice', 'Flaky-test quarantine', 'report: a gate red only in test files the owner listed in quarantine.json in the queue data folder (reason, owner, expiry) ends green with a note naming them, and a vitest worker RPC timeout with no failing test is a load note. An expired entry counts as red and pulse names it. off: every red blocks.', { choices: ['off', 'report'], weakens: (v, std) => v === 'report' && std !== 'report', protects: 'A gate red on a quarantined test passing as green while the entry lives.', whyNot: 'Only the owner lists tests, each with a reason and an expiry; any red outside the list stays red.', changes: 'Gate runs whose only red is quarantined test files or an RPC timeout count as green with a note.' }),
   // Friction: it stops a fix round, but only one that could never help (the gate's own program is missing on this
   // machine, on the tip and on the base), and replaces it with one owner question. On by default for that reason; the
   // rule is narrow (first program only, never "Cannot find module"), so a code failure still gets its fix round.

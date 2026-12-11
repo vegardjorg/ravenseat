@@ -502,7 +502,7 @@ function evidenceBefore(want) {
  * Fail open: a write error only means no evidence, so the caller runs the gate again or asks.
  * @returns {{ recorded: boolean, tampered: boolean, reason?: string, covered?: string }}
  */
-function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, before, coverage = null, tamperReason = null, flaky = [], flakyFiles = [], zeroTests = [], testsSeen = null, failingFiles = null, deltaFields = null }) {
+function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, before, coverage = null, tamperReason = null, flaky = [], flakyFiles = [], quarantined = [], zeroTests = [], testsSeen = null, failingFiles = null, deltaFields = null }) {
   try {
     if (!want?.wanted) return { recorded: false, tampered: false };
     const GE = require('./lib/gateEvidence.js');
@@ -526,6 +526,7 @@ function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, befor
       timedOutGates: [...timedOutGates],
       flaky,
       flakyFiles,
+      quarantined,
       zeroTests,
       testsSeen,
       failingFiles,
@@ -1447,6 +1448,7 @@ const testsByCommand = new Map();
 // QUICK-FAIL (FR-26): a --quick run records them the same way (the same plain vitest and no-bail rule), for its file
 // rerun and its summary; its evidence entry never gets them (failingFilesOfRun stays --full only).
 const failingByCommand = new Map();
+const outputByCommand = new Map(); // FLAKY-Q: the last red output per command, for lib/quarantine.js's load note
 // QUICK-FAIL (FR-26): what a red --quick run's summary names, per red command whose output holds a vitest run
 // (lib/deltaClass.js vitestOutput): the recorded files, else for a wrapper around one vitest run (this repo's
 // `node scripts/test-changed.mjs --gate`, which bareVitest does not follow) what its output alone accounts for
@@ -1459,6 +1461,7 @@ function rerunFirst(command, out, runCwd) {
   return DC.vitestOutput(out) ? DC.quickFirstText(DC.failingTestFiles(out)) : firstErrorLine(gateType(command), out, runCwd);
 }
 function noteFailing(command, output, cacheBefore = null) {
+  outputByCommand.set(command, output);
   if (mode !== 'full' && mode !== 'quick') return;
   // dp1 r2 #2 and #6: only a single plain vitest run (through package.json scripts too) whose config sets no bail;
   // anything else may fail in ways its FAIL lines do not show. Read from runCwd, where the command ran.
@@ -1865,6 +1868,7 @@ if (RERUN.commands.length) {
   }
 }
 
+const QUAR = require('./lib/quarantine.js').applyToRun({ config: K, folder: require('./lib/queueConfig.js').dataFolder(), failed: failedGates, filesOf: (c) => { const f = failingByCommand.get(c); if (!Array.isArray(f)) return null; const still = f.filter((x) => !fileRerunRed || fileRerunRed.includes(x)); return still.length ? still : null; }, outputOf: (c) => outputByCommand.get(c) ?? null, notEligible: (c) => timedOutGates.has(c) || stalledGates.has(c) || skippedAfterStall.includes(c) || Boolean(dbRefusal(c)), timedOut: timedOutAny }); for (const t of QUAR.lines) { console.log(t); if (logFile) fs.appendFileSync(logFile, `\n${t}\n`); } if (QUAR.green) { failedGates.length = 0; failedCount = 0; fileRerunRed = null; }
 const total = Math.round((Date.now() - start) / 1000);
 const minFreeMemoryPct = sampler ? sampler.stop() : null;
 // The free memory when the commands started (the sampler's first sample): the gate health view's calm or busy run.
@@ -1911,6 +1915,7 @@ const recorded = recordEvidence({
   tamperReason: surfaceChange,
   flaky: flakyGates,
   flakyFiles,
+  quarantined: [...QUAR.files, ...QUAR.loadNotes],
   zeroTests,
   testsSeen: TESTS_SEEN,
   // A --full entry only (QUICK-FAIL: a --quick file rerun's red files never reach the evidence).
@@ -1994,7 +1999,7 @@ else
         `reaches most of the suite, so the full run is left to ${require('./lib/projectRoot.js').cliCommand()} receive and ` +
         `the full suite before push. Not green and not red (${total} s)`
       : failedCount === 0
-      ? `ALL GREEN: ${gates.length} gate(s) --${mode} in ${total} s${flakyFiles.length ? ` (flaky: green on a rerun of only ${TF.filesText(flakyFiles)})` : flakyGates.length ? ` (flaky: green on a rerun of ${flakyGates.join(' ; ')})` : ''}`
+      ? `ALL GREEN: ${gates.length} gate(s) --${mode} in ${total} s${flakyFiles.length ? ` (flaky: green on a rerun of only ${TF.filesText(flakyFiles)})` : flakyGates.length ? ` (flaky: green on a rerun of ${flakyGates.join(' ; ')})` : ''}${QUAR.green ? ` (quarantined: ${[...QUAR.files, ...QUAR.loadNotes.map((c) => `load note on ${c}`)].join(', ')})` : ''}`
       : closingLine(),
   );
 // rf1 (FR-23): a red full run names every red test file it knows (not only the first), and the command that runs only

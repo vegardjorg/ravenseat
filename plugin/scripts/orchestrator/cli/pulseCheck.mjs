@@ -990,6 +990,7 @@ export function cmdPulseCheck() {
     ...conflictPulseItems(),
     ...autoAcceptItems(queue),
     ...inspectionItems(),
+    ...require('./lib/quarantine.js').pulseItems({ config: CONFIG, folder: FOLDER }),
     ...startItems(queue, scratch),
     ...drainedItems(queue),
   ];

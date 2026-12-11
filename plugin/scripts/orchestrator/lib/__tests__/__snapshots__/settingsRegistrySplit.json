@@ -208,6 +208,9 @@
   "migrations.blockSize": [
    "migrations.folder"
   ],
+  "migrations.pushTimeoutSec": [
+   "migrations.folder"
+  ],
   "proposals.autoAccept.classes": [
    "proposals.autoAccept.enabled"
   ],
@@ -315,6 +318,15 @@
   "gateQueue.stuckMin": [
    "gateQueue.enabled"
   ],
+  "gateQueue.fastSlots": [
+   "gateQueue.enabled"
+  ],
+  "gateQueue.fastMaxFiles": [
+   "gateQueue.enabled"
+  ],
+  "gateQueue.fastMaxMin": [
+   "gateQueue.enabled"
+  ],
   "processGuard.heavyQueue": [
    "gateQueue.enabled"
   ],
@@ -332,6 +344,24 @@
   ],
   "processGuard.autoKill": [
    "processGuard.sweep"
+  ],
+  "permissions.queueRead": [
+   "permissions.enabled"
+  ],
+  "permissions.queueWork": [
+   "permissions.enabled"
+  ],
+  "permissions.gitLocal": [
+   "permissions.enabled"
+  ],
+  "permissions.folders": [
+   "permissions.enabled"
+  ],
+  "permissions.checkpoints": [
+   "permissions.enabled"
+  ],
+  "permissions.tests": [
+   "permissions.enabled"
   ]
  },
  "rows": [
@@ -363,10 +393,17 @@
   ["limits.maxPerDomain","400227d4a8f110e2"],
   ["limits.maxDb","58d3f45c46e1e56d"],
   ["usageLimit.pause","3513b2a30a9fdc6b"],
+  ["usageLimit.scope","e7782b2fcf938a77"],
   ["capacity.resetDay","6ee83614931ebe3c"],
   ["capacity.resetClock","df0eca74b5ce6f62"],
   ["capacity.timeZone","539e9843de1928c9"],
   ["capacity.planName","6cd9a12dd21c5cf1"],
+  ["capacity.providerCommand","2093fe3690f45310"],
+  ["capacity.providerTimeoutSec","672187a3dd974959"],
+  ["capacity.acknowledgeMultiAccountTerms","def11d978136733b"],
+  ["events.onEventCommand","6450d244d90f931d"],
+  ["events.filter","ee0923390bf3ff0d"],
+  ["events.timeoutSec","b9d574603adba019"],
   ["models","4c15168d5d725845"],
   ["prices","03b9d055fb59f2d2"],
   ["cost.contextThresholdK","8bc53fd4bfb3f4ba"],
@@ -380,6 +417,7 @@
   ["loadGuard.idleFloorFreeMemoryPct","e14669fd169a5ecd"],
   ["loadGuard.labelOutside","3b54ca70b9f3cb60"],
   ["loadGuard.topProcesses","4174f5e4d50926f3"],
+  ["loadGuard.minFreeDiskGb","aed739e12c2aca33"],
   ["loadGuard.adaptive","892895603e953e89"],
   ["loadGuard.minSlots","2943c87156e718a6"],
   ["loadGuard.allSlotsFreeMemoryPct","3d7524fc6c3f5005"],
@@ -392,14 +430,24 @@
   ["gateQueue.staleMin","9e5dd9a82c4e383b"],
   ["gateQueue.maxWaitMin","e8ec4797892ea995"],
   ["gateQueue.stuckMin","f63ea382727a8dc3"],
+  ["gateQueue.fastSlots","4d1dfc587a3857bc"],
+  ["gateQueue.fastMaxFiles","85c3d62f7a552ca2"],
+  ["gateQueue.fastMaxMin","a13cbcb39806a3c1"],
   ["processGuard.heavyQueue","fb902543826faee9"],
   ["gateTemp.enabled","8213bbb48fa5c1fe"],
   ["gates.progress","07d540fa0046bf11"],
+  ["gates.noProgressMin","bcec7b8f1a5e0e89"],
   ["processGuard.register","bc15d91f975403c7"],
   ["processGuard.sweep","bd30a08ccb7ad7c2"],
   ["processGuard.autoKill","6ac1637911262e02"],
   ["processGuard.lowerPriority","39e7f82dd287bccc"],
   ["tracks.overtimeFactor","870ad8e841bd5496"],
+  ["tracks.launch","fd0518a6dae546ab"],
+  ["tracks.launchTimeoutSec","db2d9b3fd4049a3e"],
+  ["tracks.launchEnvPass","cc48e776afce6cd6"],
+  ["tracks.launchRoles","f8a95fd361741695"],
+  ["tracks.launchPrepareWorktree","fa88bcb35cbee2e0"],
+  ["tracks.autoMerge","616ef4241189b02d"],
   ["limits.parallelThreshold","2988dc8e3be4a5a9"],
   ["limits.silentMin","f9a18ae8879c0e9d"],
   ["silentSnapshot.enabled","ab5d3bf664116af0"],
@@ -408,6 +456,25 @@
   ["limits.noAgentMin","e60e2ccc6ec98982"],
   ["resume.saveUncommitted","aa85bbc343c00ad7"],
   ["limits.spinMin","8f2da07368ae87eb"],
+  ["stuck.delivered","7446b8fffc3c4971"],
+  ["stuck.unverified","4cc8292396583a0d"],
+  ["stuck.ciGreen","0c58cb1f0fae238a"],
+  ["stuck.fixFirst","d2c8bf450be951a7"],
+  ["stuck.silent","9a4246752fc1f6e5"],
+  ["stuck.partialGates","1eb903a12e76fa20"],
+  ["stuck.staleReview","0d16b56f8ae55bfb"],
+  ["stuck.lostWaiter","2bf394a27d0300c9"],
+  ["stuck.stuckRun","929b1fd188a4cd73"],
+  ["stuck.pickedLong","3f02c991bf13c2e0"],
+  ["stuck.cancelledDep","d3dc80d0eb8f8690"],
+  ["stuck.pulseStale","eda7539f77bc203a"],
+  ["stuck.receiveAfterMin","31768badeda5231d"],
+  ["stuck.reviewDays","68d6bedd19e46b13"],
+  ["stuck.runQuietMin","5bdb80605ff7b772"],
+  ["stuck.pickedHours","9ffa1a81886f36cf"],
+  ["stuck.everyMin","f7eb40a19432f6a8"],
+  ["stuck.pulseEveryMin","6b78267f61d0c9cb"],
+  ["stuck.onceDays","cfe6b48d4d6125a0"],
   ["gates.quick","412336febb3f1f15"],
   ["gates.full","500019442999acc2"],
   ["maxFixRounds","1f9b9ef463156cea"],
@@ -427,6 +494,7 @@
   ["gates.targeted","1461b4a42aaadef3"],
   ["gates.flakyRerunFiles","eccde35f555c3260"],
   ["gates.flakyRerunMaxFiles","38c2733230b76002"],
+  ["gates.quarantine","4a7bc6caceff4071"],
   ["gates.brokenVerdict","14d046362a698e21"],
   ["gates.runner","016d6b14c546374a"],
   ["gates.clean.dependencies","520c151615c0a3e2"],
@@ -465,6 +533,8 @@
   ["receiveChecks.claims","7f76ab653b9c363b"],
   ["receiveChecks.fixRoundLimits","0e1735d471629b8a"],
   ["receiveChecks.fixRoundMaxLines","6e293ef061b58fbe"],
+  ["receiveChecks.wideProbe","d700e2d9b53c7011"],
+  ["receiveChecks.wideShare","0e11f155a7d6f2c1"],
   ["receiveChecks.unregisteredQuestions","0f6a24fb664c5002"],
   ["checksPanel.mode","7b644cd93386b397"],
   ["checksPanel.marker","93c836da29cb6e28"],
@@ -520,6 +590,7 @@
   ["guards.askRepeatHint","5ffcab8b1e88d592"],
   ["redact.envValues","ef7d74ee3761f826"],
   ["approvals.ask","aed826f39d39051a"],
+  ["approvals.mode","7acfd2aecde5fca0"],
   ["agentGuard.enabled","057096605c2f694f"],
   ["agentGuard.except","f321b271ddcc07f6"],
   ["agentGuard.queueRules","b1513053e73b6972"],
@@ -539,6 +610,13 @@
   ["reads.mode","472b6b945be6a759"],
   ["hotspots","30b6a6b989f716bd"],
   ["contextGuard.blockOtherChats","d49fbd09c98face8"],
+  ["permissions.enabled","358efdc45d4609d0"],
+  ["permissions.queueRead","ea9874c5d395cf3a"],
+  ["permissions.queueWork","56887a6c6ca4af89"],
+  ["permissions.gitLocal","383d70d57bd1f52a"],
+  ["permissions.folders","db308435104cbd23"],
+  ["permissions.checkpoints","4762f802d2ec4199"],
+  ["permissions.tests","b9bb919cf726bef7"],
   ["push.mode","76861dde4bcee61d"],
   ["push.heldLine","ac3d918d12efa329"],
   ["push.nextStep","fe7a8e49449c5fc4"],
@@ -560,6 +638,7 @@
   ["reviewItems.ownFiles","d6f30ccf91e65cbc"],
   ["review.requireFindings","25186dda537cead2"],
   ["merge.partialStop","957ee1bd0ec34f2a"],
+  ["merge.autoBatch","da79aee7c784364b"],
   ["push.ciWatch","e5ae95034cf3a967"],
   ["push.ciWatchIntervalSec","a4c11a48f279f699"],
   ["push.ciWatchTimeoutMin","8302ebbae98bb0d1"],
@@ -569,9 +648,11 @@
   ["migrations.filePattern","4d809417164ba9f7"],
   ["migrations.blockSize","1d0659c215080b86"],
   ["migrations.pushCommand","16783b20b72b2e32"],
+  ["migrations.pushTimeoutSec","b043fe2cad426f94"],
   ["migrations.environmentFile","9f954c73072f5d75"],
   ["migrations.allowedEnvironment","6bcc3c304bf2d9aa"],
   ["mergeDanger.show","52d50a82bcb502ba"],
+  ["merge.hooks","2cd5fe2c4ff965fb"],
   ["helpers","c1b7662dd9552228"],
   ["helpers.reviewer-gap.acceptance","d28b20030a8052d5"],
   ["reviewers","efcdb77061567624"],
@@ -648,6 +729,9 @@
   ["communication.mode","f9182dfc08d664b2"],
   ["awayLoop.offer","e7484c08f8ba4ae4"],
   ["awayLoop.maxHours","a1b9dffa30e82645"],
+  ["rescue.offer","b620a61c5d8bc261"],
+  ["rescue.everyMin","a9871ecb68411b5f"],
+  ["rescue.maxHours","fd4d3b6886175b50"],
   ["report.groupQuestions","000b6ec660ecc4e1"],
   ["board.port","7f7f8e279d7f5185"],
   ["board.title","c6631d2f52d5ae33"],
@@ -667,6 +751,8 @@
   ["cloud.maxSessions","5ee5943151dc9151"],
   ["cloud.offerOnLeave","156933d3e36645cf"],
   ["cloud.collect","ed24ea1190284df9"],
+  ["cloud.send","fca40f15d206f69b"],
+  ["cloud.sendClasses","429d91a6ac98db60"],
   ["cloud.deleteBranch","47ec1dd0858d048e"],
   ["cloud.bundleMax","07e76f218a2804d7"],
   ["cloud.start","a65f440f40ee8cab"],
@@ -692,6 +778,7 @@
   ["plans.checkpoint","07f544954409b90a"],
   ["zones.detect","bd103071eef0d06d"],
   ["plans.postCheck","d6e7221d140677b1"],
+  ["plans.tolerance","716f5740d96f61e7"],
   ["plans.devilsAdvocate","83e8dea2fdefbd30"],
   ["add.largeBatchWarn","b4a78267542fbc73"],
   ["focus.continueWhenEmpty","3caa4b567dc8ae1b"],
@@ -709,6 +796,7 @@
   ["links.doctor","f212556b7e2983fd"],
   ["planChecks.maxTaskMin","a3491b977d6caf75"],
   ["planChecks.criteriaClasses","74eb6eb930110225"],
+  ["planChecks.ownershipProse","5b32e97ebe4d808b"],
   ["stateSnapshots.enabled","3174ffdee42da3a2"],
   ["stateSnapshots.tiers","0ab2fef9122721e1"],
   ["store.journalRecover","7465a0fa39bbe37e"],
@@ -724,6 +812,9 @@
   ["deps.auditStop","7e2d2288ff3bba32"],
   ["history.rotateTimeLog","f0d68b672dacb885"],
   ["history.archiveDoneAfterDays","71dcbf144968d615"],
-  ["queue.missionInlineMax","0c3ec3edd86a2fba"]
+  ["queue.missionInlineMax","0c3ec3edd86a2fba"],
+  ["notify.enabled","8fcfc00c2eb3db37"],
+  ["notify.afterMin","bb0e04295be030dd"],
+  ["notify.command","3725997c64efbf13"]
  ]
 }
