@@ -9,9 +9,9 @@
 // The git parts run against TEMPORARY repos with a bare remote in os.tmpdir() (never the main repo, never git config:
 // the identity is given with -c per command).
 // =============================================================
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { copyRepoWithOrigin } from '../../__tests__/fixtures/gitTemplate';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,6 +24,27 @@ const C = require('../logic/commits.js');
 
 const ORCH = path.resolve(__dirname, '..', '..');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
+/**
+ * spawnSync's result, without blocking the worker (TEST-HEAVY-1): each test builds its own temporary repos, so the
+ * describes run concurrently and their hook, push-check and gates children run side by side. `input` goes to stdin.
+ */
+function spawnAsync(cmd: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; input?: string; encoding?: string }) {
+  const { input, encoding: _encoding, ...rest } = options;
+  return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+    const child = spawn(cmd, args, { ...rest, stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (d: string) => { stdout += d; });
+    child.stderr.setEncoding('utf8').on('data', (d: string) => { stderr += d; });
+    child.on('error', (e) => resolve({ status: null, stdout, stderr: stderr + String(e) }));
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+    if (input != null) child.stdin?.end(input);
+  });
+}
+// The tests wait on child processes, not on this worker's CPU: more of them at once than vitest's default 5. Read when
+// the run starts, after this file is collected; reset by vitest after the file.
+vi.setConfig({ maxConcurrency: 32 });
+
 const temporary: string[] = [];
 afterAll(() => {
   for (const d of temporary) {
@@ -83,8 +104,8 @@ function makeRepo() {
 
 // ---- Pure ---------------------------------------------------------------------------------------------------------
 // rf1: a red full run with known failing files names them and the narrow next step, never a bare "run gates --full".
-describe('fullGateText with failing test files (rf1)', () => {
-  it('names every file up to ten and the narrow next step; without files the old hint', () => {
+describe('fullGateText with failing test files (rf1)', { concurrent: true, timeout: 240_000 }, () => {
+  it('names every file up to ten and the narrow next step; without files the old hint', async () => {
     const tip = 'c'.repeat(40);
     const t = PB.fullGateText('red', tip, null, ['lib/a.test.ts', 'lib/b.test.ts']);
     expect(t).toBe(
@@ -99,8 +120,8 @@ describe('fullGateText with failing test files (rf1)', () => {
   });
 });
 
-describe('the setup', () => {
-  it('defaults: mode owner, minTasks 10, warnTasks 50, no age rule', () => {
+describe('the setup', { concurrent: true, timeout: 240_000 }, () => {
+  it('defaults: mode owner, minTasks 10, warnTasks 50, no age rule', async () => {
     expect(PB.pushSetup({})).toEqual({ mode: 'owner', minTasks: 10, warnTasks: 50, maxAgeHours: null });
     expect(PB.pushSetup({ push: { mode: 'threshold', minTasks: 0, warnTasks: 5, maxAgeHours: 24 } })).toEqual({
       mode: 'threshold',
@@ -109,7 +130,7 @@ describe('the setup', () => {
       maxAgeHours: 24,
     });
   });
-  it('invalid values fall back to the defaults, and setupProblems names them', () => {
+  it('invalid values fall back to the defaults, and setupProblems names them', async () => {
     const bad = { mode: 'auto', minTasks: -1, warnTasks: 2.5, maxAgeHours: 0 };
     expect(PB.pushSetup({ push: bad })).toEqual(PB.DEFAULTS);
     expect(PB.setupProblems(bad)).toHaveLength(4);
@@ -117,7 +138,7 @@ describe('the setup', () => {
     expect(PB.setupProblems(undefined)).toEqual([]);
     expect(PB.setupProblems([1])).toEqual(['push must be an object']);
   });
-  it('reads the merge id like logic/commits.js', () => {
+  it('reads the merge id like logic/commits.js', async () => {
     for (const s of ["Merge branch 'queue/A-1' into main", "Merge branch 'hotfix/x' into main", 'feat: x', "Merge branch 'queue/B.2'"])
       expect(PB.queueIdFromMerge(s, 'queue/')).toBe(C.queueIdFromMerge(s, 'queue/'));
   });
@@ -138,11 +159,11 @@ function fake(n: number, { extra = 0, oldestAt = '2026-09-01T10:00:00.000Z' } = 
 }
 
 // FEEDBACK #68: the one next step after a verdict, or null.
-describe('nextStep (#68)', () => {
+describe('nextStep (#68)', { concurrent: true, timeout: 240_000 }, () => {
   const tip = 'c'.repeat(40);
   const batch = { taskCount: 1, firstParent: 1, tip } as never;
   const v = (x: object) => PB.batchVerdict({ batch, setup: SETUP, ...x });
-  it('BLOCKED only by a missing full gate: the command that runs it, then push-check again', () => {
+  it('BLOCKED only by a missing full gate: the command that runs it, then push-check again', async () => {
     expect(PB.nextStep({ verdict: v({ fullGate: 'missing' }), batch, setup: SETUP, fullGate: 'missing' })).toBe(
       'Next: ravenseat gates --full in the main checkout (runs the full gate on the tip, pushes nothing), then ravenseat push-check again.',
     );
@@ -150,14 +171,14 @@ describe('nextStep (#68)', () => {
       'Next: ravenseat gates --delta in the main checkout',
     );
   });
-  it('no line when anything else blocks too (red base, remote ahead, red gate) or nothing to push', () => {
+  it('no line when anything else blocks too (red base, remote ahead, red gate) or nothing to push', async () => {
     expect(PB.nextStep({ verdict: v({ fullGate: 'missing', health: 'red' }), batch, setup: SETUP, fullGate: 'missing', health: 'red' })).toBeNull();
     expect(PB.nextStep({ verdict: v({ fullGate: 'missing', blocked: ['x'] }), batch, setup: SETUP, fullGate: 'missing', blocked: ['x'] })).toBeNull();
     expect(PB.nextStep({ verdict: v({ fullGate: 'red' }), batch, setup: SETUP, fullGate: 'red' })).toBeNull();
     const one = { ...SETUP, minTasks: 1 };
     expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: one }), batch, setup: one })).toBeNull();
   });
-  it('NOT YET: the owner word overrides the batch size, in both modes', () => {
+  it('NOT YET: the owner word overrides the batch size, in both modes', async () => {
     expect(PB.nextStep({ verdict: v({}), batch, setup: SETUP })).toBe(
       'Next: the batch size is only information in push mode owner. When the owner has said "push", their word overrides minTasks (1 of 10): push now; the full gate proof above still applies.',
     );
@@ -168,9 +189,9 @@ describe('nextStep (#68)', () => {
   });
 });
 
-describe('the verdict', () => {
+describe('the verdict', { concurrent: true, timeout: 240_000 }, () => {
   const now = Date.parse('2026-09-01T12:00:00Z');
-  it('NOTHING, NOT YET, READY, LARGE', () => {
+  it('NOTHING, NOT YET, READY, LARGE', async () => {
     expect(PB.batchVerdict({ batch: fake(0), setup: SETUP, now }).verdict).toBe('NOTHING');
     expect(PB.batchVerdict({ batch: null, setup: SETUP, now }).verdict).toBe('NOTHING');
     const notYet = PB.batchVerdict({ batch: fake(4), setup: SETUP, now });
@@ -181,10 +202,10 @@ describe('the verdict', () => {
     // warnTasks 0 = no LARGE.
     expect(PB.batchVerdict({ batch: fake(80), setup: { ...SETUP, warnTasks: 0 }, now }).verdict).toBe('READY');
   });
-  it('minTasks 0: any batch with something on it is READY, also without merged tasks', () => {
+  it('minTasks 0: any batch with something on it is READY, also without merged tasks', async () => {
     expect(PB.batchVerdict({ batch: fake(0, { extra: 1 }), setup: { ...SETUP, minTasks: 0 }, now }).verdict).toBe('READY');
   });
-  it('BLOCKED on a red base or a failing push-check check, before LARGE', () => {
+  it('BLOCKED on a red base or a failing push-check check, before LARGE', async () => {
     expect(PB.batchVerdict({ batch: fake(60), setup: SETUP, health: 'red', now })).toMatchObject({
       verdict: 'BLOCKED',
       reason: 'base is red at m0',
@@ -192,7 +213,7 @@ describe('the verdict', () => {
     expect(PB.batchVerdict({ batch: fake(12), setup: SETUP, blocked: ['1 external commit(s)'], now }).verdict).toBe('BLOCKED');
     expect(PB.batchVerdict({ batch: fake(12), setup: SETUP, health: 'unknown', now }).verdict).toBe('READY');
   });
-  it('BLOCKED without a green full gate on the tip when it is required (fullGate), never when it is off', () => {
+  it('BLOCKED without a green full gate on the tip when it is required (fullGate), never when it is off', async () => {
     expect(PB.batchVerdict({ batch: fake(12), setup: SETUP, fullGate: 'missing', now })).toMatchObject({
       verdict: 'BLOCKED',
       reason: 'no green full gate recorded on m0 (run ravenseat gates --full in the main checkout, on the tip, with no uncommitted changes)',
@@ -202,7 +223,7 @@ describe('the verdict', () => {
     expect(PB.batchVerdict({ batch: fake(12), setup: SETUP, fullGate: 'off', now }).verdict).toBe('READY');
     expect(PB.batchVerdict({ batch: fake(12), setup: SETUP, now }).verdict).toBe('READY');
   });
-  it('maxAgeHours: old work makes the batch READY below minTasks', () => {
+  it('maxAgeHours: old work makes the batch READY below minTasks', async () => {
     const setup = { ...SETUP, maxAgeHours: 24 };
     const young = fake(2, { oldestAt: new Date(now - 3 * HOUR).toISOString() });
     const old = fake(2, { oldestAt: new Date(now - 30 * HOUR).toISOString() });
@@ -213,7 +234,7 @@ describe('the verdict', () => {
     // Without the setting, age never matters.
     expect(PB.batchVerdict({ batch: old, setup: SETUP, now }).verdict).toBe('NOT_YET');
   });
-  it('the board text', () => {
+  it('the board text', async () => {
     expect(PB.boardBatch({ batch: fake(4), setup: SETUP, now })?.text).toBe('4 of 10 tasks, NOT YET');
     expect(PB.boardBatch({ batch: fake(0), setup: SETUP, now })?.text).toBe('nothing to push');
     expect(PB.boardBatch({ batch: fake(3), setup: SETUP, health: 'red', now })?.verdict).toBe('BLOCKED');
@@ -221,28 +242,28 @@ describe('the verdict', () => {
   });
 });
 
-describe('the guard question', () => {
+describe('the guard question', { concurrent: true, timeout: 240_000 }, () => {
   const now = Date.parse('2026-09-01T12:00:00Z');
-  it('asks below minTasks and on a red base, not at the threshold', () => {
+  it('asks below minTasks and on a red base, not at the threshold', async () => {
     expect(PB.guardQuestion({ batch: fake(4), setup: SETUP, now })).toMatch(/^4 of 10 merged tasks since the last push .*push anyway\?$/);
     expect(PB.guardQuestion({ batch: fake(10), setup: SETUP, now })).toBeNull();
     expect(PB.guardQuestion({ batch: fake(60), setup: SETUP, now })).toBeNull();
     expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, health: 'red', now })).toBe('base is red at m0; push anyway?');
     expect(PB.guardQuestion({ batch: fake(0), setup: SETUP, now })).toBeNull();
   });
-  it('asks without a green full gate on the tip, also above the threshold and with minTasks 0', () => {
+  it('asks without a green full gate on the tip, also above the threshold and with minTasks 0', async () => {
     expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'missing', now })).toMatch(/^no green full gate recorded on m0 .*push anyway\?$/);
     expect(PB.guardQuestion({ batch: fake(1), setup: { ...SETUP, minTasks: 0 }, fullGate: 'red', now })).toMatch(/^the full gate is red at m0/);
     expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'green', now })).toBeNull();
     expect(PB.guardQuestion({ batch: fake(0), setup: SETUP, fullGate: 'missing', now })).toBeNull();
   });
-  it('DP-1: a question asked anyway names what a delta proof proved', () => {
+  it('DP-1: a question asked anyway names what a delta proof proved', async () => {
     const proofText = 'full GREEN at aaaaaaa, only tests/docs since (delta GREEN at bbbbbbb, 3 tests)';
     const q = PB.guardQuestion({ batch: fake(1), setup: SETUP, fullGate: 'green', proofText, now });
     expect(q).toContain(`; ${proofText}; push anyway?`);
     expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'green', proofText, now })).toBeNull();
   });
-  it('dp1 r1 #9: when only the delta run is missing, BLOCKED and the question say gates --delta, not gates --full', () => {
+  it('dp1 r1 #9: when only the delta run is missing, BLOCKED and the question say gates --delta, not gates --full', async () => {
     const deltaBase = 'a'.repeat(40);
     const b = PB.batchVerdict({ batch: fake(12), setup: SETUP, fullGate: 'missing', deltaBase, now });
     expect(b.verdict).toBe('BLOCKED');
@@ -253,7 +274,7 @@ describe('the guard question', () => {
     // Without a delta base: the full run, as before.
     expect(PB.batchVerdict({ batch: fake(12), setup: SETUP, fullGate: 'missing', now }).reason).toMatch(/gates --full/);
   });
-  it('push.fullGateAsk false (off switch, owner request 02.12) drops the full gate question; on by default', () => {
+  it('push.fullGateAsk false (off switch, owner request 02.12) drops the full gate question; on by default', async () => {
     expect(PB.fullGateAskOn({})).toBe(true);
     expect(PB.fullGateAskOn({ push: { fullGateAsk: false } })).toBe(false);
     expect(PB.fullGateAskOn({ push: { fullGateAsk: 'no' } })).toBe(true); // malformed reads as on, never weaker
@@ -264,14 +285,14 @@ describe('the guard question', () => {
     expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, health: 'red', fullGateAsk: false, now })).toMatch(/^base is red/);
     expect(PB.guardQuestion({ batch: fake(4), setup: SETUP, fullGate: 'missing', fullGateAsk: false, now })).toMatch(/^4 of 10/);
   });
-  it('minTasks 0 turns the count question off but keeps the red-base one; maxAgeHours counts', () => {
+  it('minTasks 0 turns the count question off but keeps the red-base one; maxAgeHours counts', async () => {
     const zero = { ...SETUP, minTasks: 0 };
     expect(PB.guardQuestion({ batch: fake(1), setup: zero, now })).toBeNull();
     expect(PB.guardQuestion({ batch: fake(1), setup: zero, health: 'red', now })).toMatch(/^base is red/);
     const old = fake(1, { oldestAt: new Date(now - 30 * HOUR).toISOString() });
     expect(PB.guardQuestion({ batch: old, setup: { ...SETUP, maxAgeHours: 24 }, now })).toBeNull();
   });
-  it('assess: ask only for a plain push of baseBranch by the main session, never deny, stricter findings win', () => {
+  it('assess: ask only for a plain push of baseBranch by the main session, never deny, stricter findings win', async () => {
     const ctx = { baseBranch: 'main', migrations: {}, batchQuestion: () => '4 of 10 merged tasks since the last push; push anyway?' };
     expect(assess('git push origin main', ctx)).toEqual({ decision: 'ask', rule: 'push-questions', reason: ctx.batchQuestion() });
     expect(assess('git push', { ...ctx, branch: 'main' })?.decision).toBe('ask');
@@ -290,8 +311,8 @@ describe('the guard question', () => {
 });
 
 // ---- Against temporary repos with a bare remote ----------------------------------------------------------------------
-describe('counting against a temporary repo', () => {
-  it('counts merged tasks (distinct ids) since the remote tip, commits as the secondary figure', () => {
+describe('counting against a temporary repo', { concurrent: true, timeout: 240_000 }, () => {
+  it('counts merged tasks (distinct ids) since the remote tip, commits as the secondary figure', async () => {
     const r = makeRepo();
     expect(r.read()).toMatchObject({ taskCount: 0, commits: 0, firstParent: 0 });
     r.queueMerge('A-1', 2);
@@ -309,11 +330,11 @@ describe('counting against a temporary repo', () => {
     r.queueMerge('B-1', 1);
     expect(r.read()).toMatchObject({ tasks: ['B-1'], taskCount: 1, commits: 2 });
     // About 20 git calls against a temporary repo: a loaded Windows CI runner took 73 s, so this one gets 180 s.
-  }, 180_000);
-  it('null when the remote ref does not exist (no push yet)', () => {
+  }, 240_000);
+  it('null when the remote ref does not exist (no push yet)', async () => {
     const r = makeRepo();
     expect(PB.readBatch(G.makeGit(r.dir), { from: 'origin/nothing', to: 'main', prefix: 'queue/' })).toBeNull();
-  }, 60_000);
+  }, 240_000);
 });
 
 /** A queue project on a temporary repo: config, data folder (optionally base-health.json), env for the scripts. */
@@ -339,8 +360,8 @@ function project(push: object, { red = false, extra = {} as Record<string, unkno
       JSON.stringify({ current: { tip, branch: 'main', status: red ? 'red' : 'green', at: new Date().toISOString() }, history: [] }),
     );
   };
-  const hook = (command: string, extra: object = {}) => {
-    const out = spawnSync(process.execPath, [path.join(ORCH, 'hook-push-guard.mjs')], {
+  const hook = async (command: string, extra: object = {}) => {
+    const out = await spawnAsync(process.execPath, [path.join(ORCH, 'hook-push-guard.mjs')], {
       input: JSON.stringify({ tool_input: { command }, cwd: r.dir, ...extra }),
       encoding: 'utf8',
       env,
@@ -348,35 +369,35 @@ function project(push: object, { red = false, extra = {} as Record<string, unkno
     expect(out.status).toBe(0);
     return out.stdout ? JSON.parse(out.stdout).hookSpecificOutput : null;
   };
-  const pushCheck = (...args: string[]) => {
-    const out = spawnSync(process.execPath, [path.join(ORCH, 'push-check.mjs'), ...args], { encoding: 'utf8', env, cwd: r.dir });
+  const pushCheck = async (...args: string[]) => {
+    const out = await spawnAsync(process.execPath, [path.join(ORCH, 'push-check.mjs'), ...args], { env, cwd: r.dir });
     return { code: out.status, out: `${out.stdout}${out.stderr}` };
   };
   /** gates.mjs as the orchestrator runs it (the main checkout unless `cwd` says otherwise). */
   const gates = (args: string[], cwd = r.dir) =>
-    spawnSync(process.execPath, [path.join(ORCH, 'gates.mjs'), ...args], { encoding: 'utf8', env, cwd });
+    spawnAsync(process.execPath, [path.join(ORCH, 'gates.mjs'), ...args], { env, cwd });
   return { ...r, data, env, markHealth, hook, pushCheck, gates };
 }
 
-describe('the push guard hook', () => {
-  it('asks below minTasks with the count, lets through at the threshold', () => {
+describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
+  it('asks below minTasks with the count, lets through at the threshold', async () => {
     const p = project({ minTasks: 2 });
     p.queueMerge('A-1');
-    const h = p.hook('git push origin main');
+    const h = (await p.hook('git push origin main'));
     expect(h).toMatchObject({ permissionDecision: 'ask' });
     expect(h.permissionDecisionReason).toMatch(/^push-guard: 1 of 2 merged tasks since the last push .*push anyway\?$/);
     p.queueMerge('A-2');
-    expect(p.hook('git push origin main')).toBeNull();
+    expect((await p.hook('git push origin main'))).toBeNull();
     // A track is never asked about the batch: it may not push at all (H1), so the hook denies it.
     p.g(['reset', '-q', '--hard', 'HEAD~1']);
-    expect(p.hook('git push origin main', { agent_type: 'track' })?.permissionDecision).toBe('deny');
-  }, 60_000);
-  it('asks on a red base at the tip even above the threshold and with minTasks 0', () => {
+    expect((await p.hook('git push origin main', { agent_type: 'track' }))?.permissionDecision).toBe('deny');
+  }, 240_000);
+  it('asks on a red base at the tip even above the threshold and with minTasks 0', async () => {
     const p = project({ minTasks: 0 }, { red: true });
     p.queueMerge('A-1');
-    expect(p.hook('git push origin main')).toBeNull();
+    expect((await p.hook('git push origin main'))).toBeNull();
     p.markHealth();
-    const h = p.hook('git push origin main');
+    const h = (await p.hook('git push origin main'));
     const at = p.g(['rev-parse', 'main']).slice(0, 7);
     expect(h.permissionDecision).toBe('ask');
     // PCV: push-check's verdict for the tip is BLOCKED, and its reason holds the red base (no second question).
@@ -387,14 +408,14 @@ describe('the push guard hook', () => {
     const off = project({ minTasks: 0, verdictAsk: false }, { red: true });
     off.queueMerge('A-1');
     off.markHealth();
-    expect(off.hook('git push origin main').permissionDecisionReason).toBe(`push-guard: base is red at ${off.g(['rev-parse', 'main']).slice(0, 7)}; push anyway?`);
-  }, 60_000);
-  it('asks when the tip has no green full gate from ravenseat; a forged time log row or another sha does not count', () => {
+    expect((await off.hook('git push origin main')).permissionDecisionReason).toBe(`push-guard: base is red at ${off.g(['rev-parse', 'main']).slice(0, 7)}; push anyway?`);
+  }, 240_000);
+  it('asks when the tip has no green full gate from ravenseat; a forged time log row or another sha does not count', async () => {
     const FULL = 'node -e "process.exit(0)"';
     const p = project({ minTasks: 1 }, { extra: { gates: { full: [FULL] } } });
     p.queueMerge('A-1');
     const tip = p.g(['rev-parse', 'main']);
-    const ask = () => p.hook('git push origin main');
+    const ask = async () => (await p.hook('git push origin main'));
     // The forgeries: a green full row in the time log for the tip, and a green evidence entry for another commit.
     fs.writeFileSync(
       path.join(p.data, 'times.jsonl'),
@@ -404,76 +425,76 @@ describe('the push guard hook', () => {
       path.join(p.data, 'gate-evidence.json'),
       JSON.stringify({ version: 1, entries: [{ sha: p.g(['rev-parse', 'main~1']), kind: 'full', ok: true, exit: 0, clean: true, gates: [FULL] }] }),
     );
-    const h = ask();
+    const h = (await ask());
     expect(h?.permissionDecision).toBe('ask');
     expect(h.permissionDecisionReason).toBe(
       `push-guard: push-check says BLOCKED for main at ${tip.slice(0, 7)}: no green full gate recorded on ${tip.slice(0, 7)} (run ravenseat gates --full in the main checkout, on the tip, with no uncommitted changes). Run \`ravenseat push-check\` to see it; push when it says READY or LARGE. Say yes only if you mean to push past it.`,
     );
     // The orchestrator's own full gate in the main checkout records the evidence: no question any more.
-    expect(p.gates(['--full']).status).toBe(0);
-    expect(ask()).toBeNull();
+    expect((await p.gates(['--full'])).status).toBe(0);
+    expect((await ask())).toBeNull();
     // A new commit moves the tip: asked again.
     p.queueMerge('A-2');
-    expect(ask()?.permissionDecision).toBe('ask');
-  }, 60_000);
-  it('denies a queue agent a command that could forge gate evidence; the orchestrator and plain gate runs are free', () => {
+    expect((await ask())?.permissionDecision).toBe('ask');
+  }, 240_000);
+  it('denies a queue agent a command that could forge gate evidence; the orchestrator and plain gate runs are free', async () => {
     const p = project({ minTasks: 1 });
-    const decision = (command: string, agent_type?: string) =>
-      p.hook(command, agent_type ? { agent_type } : {})?.permissionDecision ?? null;
-    expect(decision('node scripts/orchestrator/gates.mjs --quick --evidence', 'track')).toBe('deny');
-    expect(decision('node "C:/x/ravenseat.mjs" gates --full --cwd ../main', 'track')).toBe('deny');
-    expect(decision('echo {} > scripts/.queue/gate-evidence.json', 'track-d')).toBe('deny');
-    expect(decision('node scripts/orchestrator/gates.mjs --quick --log x', 'track')).toBeNull();
-    expect(decision('git commit -m "gates: add --cwd note"', 'track')).toBeNull();
+    const decision = async (command: string, agent_type?: string) =>
+      (await p.hook(command, agent_type ? { agent_type } : {}))?.permissionDecision ?? null;
+    expect(await decision('node scripts/orchestrator/gates.mjs --quick --evidence', 'track')).toBe('deny');
+    expect(await decision('node "C:/x/ravenseat.mjs" gates --full --cwd ../main', 'track')).toBe('deny');
+    expect(await decision('echo {} > scripts/.queue/gate-evidence.json', 'track-d')).toBe('deny');
+    expect(await decision('node scripts/orchestrator/gates.mjs --quick --log x', 'track')).toBeNull();
+    expect(await decision('git commit -m "gates: add --cwd note"', 'track')).toBeNull();
     // The orchestrator (no agent_type) may run the gates with --evidence.
-    expect(decision('node scripts/orchestrator/gates.mjs --quick --evidence')).toBeNull();
-  }, 60_000);
-  it('PCV: asks when push-check says BLOCKED (the remote is ahead); an agent that reaches the push is denied', () => {
+    expect(await decision('node scripts/orchestrator/gates.mjs --quick --evidence')).toBeNull();
+  }, 240_000);
+  it('PCV: asks when push-check says BLOCKED (the remote is ahead); an agent that reaches the push is denied', async () => {
     const p = project({ minTasks: 0 }, { extra: { agentGuard: { enabled: false } } });
     p.commit('x.txt', 'chore: x');
     p.g(['push', '-q', 'origin', 'main']);
     p.g(['reset', '-q', '--hard', 'HEAD~1']);
     p.queueMerge('A-1');
-    expect(p.pushCheck().out).toContain('Verdict: BLOCKED (origin/main has 1 commit(s) not in main)');
-    const h = p.hook('git push origin main');
+    expect((await p.pushCheck()).out).toContain('Verdict: BLOCKED (origin/main has 1 commit(s) not in main)');
+    const h = (await p.hook('git push origin main'));
     expect(h?.permissionDecision).toBe('ask');
     expect(h.permissionDecisionReason).toContain('push-check says BLOCKED for main at');
     expect(h.permissionDecisionReason).toContain('origin/main has 1 commit(s) not in main');
     // dontAsk: no one sees the question, so it is a deny with the way out.
-    expect(p.hook('git push origin main', { permission_mode: 'dontAsk' })?.permissionDecision).toBe('deny');
-    expect(p.hook('git push origin main', { agent_type: 'general-purpose', agent_id: 'a1' })?.permissionDecision).toBe('deny');
+    expect((await p.hook('git push origin main', { permission_mode: 'dontAsk' }))?.permissionDecision).toBe('deny');
+    expect((await p.hook('git push origin main', { agent_type: 'general-purpose', agent_id: 'a1' }))?.permissionDecision).toBe('deny');
     // Merged in: READY, no question.
     p.g(['merge', '-q', '--no-edit', 'origin/main']);
-    expect(p.hook('git push origin main')).toBeNull();
-  }, 90_000);
-  it('pcv fix round 1: another source, a ref moved earlier in the line, or an agent without the tracking ref get no verdict', () => {
+    expect((await p.hook('git push origin main'))).toBeNull();
+  }, 240_000);
+  it('pcv fix round 1: another source, a ref moved earlier in the line, or an agent without the tracking ref get no verdict', async () => {
     const p = project({ minTasks: 0 }, { extra: { agentGuard: { enabled: false } } });
     p.queueMerge('A-1');
-    expect(p.hook('git push origin main')).toBeNull();
+    expect((await p.hook('git push origin main'))).toBeNull();
     // M1: the verdict is for main; a push that sends another commit to main has none.
     p.g(['checkout', '-q', '-b', 'feat']);
     p.commit('z.txt', 'chore: z');
     for (const c of ['git push origin feat:main', 'git push origin HEAD:main', 'git push origin refs/heads/feat:refs/heads/main']) {
-      const h = p.hook(c);
+      const h = (await p.hook(c));
       expect(h?.permissionDecision, c).toBe('ask');
       expect(h.permissionDecisionReason, c).toContain('push-check has no verdict for main');
     }
-    expect(p.hook('git push origin feat:main', { agent_type: 'general-purpose', agent_id: 'a1' })?.permissionDecision).toBe('deny');
-    expect(p.hook('git push origin main')).toBeNull();
+    expect((await p.hook('git push origin feat:main', { agent_type: 'general-purpose', agent_id: 'a1' }))?.permissionDecision).toBe('deny');
+    expect((await p.hook('git push origin main'))).toBeNull();
     p.g(['checkout', '-q', 'main']);
     // M2: a commit (or any ref move) earlier in the same line ships a tip push-check never read.
-    const m = p.hook('git commit --allow-empty -m x && git push origin main');
+    const m = (await p.hook('git commit --allow-empty -m x && git push origin main'));
     expect(m?.permissionDecision).toBe('ask');
     expect(m.permissionDecisionReason).toContain('`git commit` earlier in the same line');
-    expect(p.hook('git status && git push origin main')).toBeNull();
+    expect((await p.hook('git status && git push origin main'))).toBeNull();
     // M3: the first-push skip is the main session's; an agent that removed the tracking ref is denied.
     p.g(['update-ref', '-d', 'refs/remotes/origin/main']);
-    expect(p.hook('git push origin main')).toBeNull();
-    const a = p.hook('git push origin main', { agent_type: 'general-purpose', agent_id: 'a1' });
+    expect((await p.hook('git push origin main'))).toBeNull();
+    const a = (await p.hook('git push origin main', { agent_type: 'general-purpose', agent_id: 'a1' }));
     expect(a?.permissionDecision).toBe('deny');
     expect(a.permissionDecisionReason).toContain('no origin/main tracking ref');
-  }, 90_000);
-  it('pcv fix round 2: a source is the base by name only; an agent pushes the base alone or after reads', () => {
+  }, 240_000);
+  it('pcv fix round 2: a source is the base by name only; an agent pushes the base alone or after reads', async () => {
     const p = project({ minTasks: 0 }, { extra: { agentGuard: { enabled: false } } });
     p.queueMerge('A-1');
     const green = p.g(['rev-parse', 'main']).trim();
@@ -482,157 +503,115 @@ describe('the push guard hook', () => {
     p.commit('w.txt', 'chore: w');
     p.g(['checkout', '-q', 'main']);
     p.g(['update-ref', 'refs/x', green]);
-    const h = p.hook('git push origin x:main');
+    const h = (await p.hook('git push origin x:main'));
     expect(h?.permissionDecision).toBe('ask');
     expect(h.permissionDecisionReason).toContain('the push sends x');
-    expect(p.hook('git push origin HEAD:main')).toBeNull();
-    expect(p.hook('git push origin refs/heads/main')).toBeNull();
+    expect((await p.hook('git push origin HEAD:main'))).toBeNull();
+    expect((await p.hook('git push origin refs/heads/main'))).toBeNull();
     const agent = { agent_type: 'general-purpose', agent_id: 'a1' };
-    expect(p.hook('git push origin main', agent)).toBeNull();
-    expect(p.hook('git status && git push origin main', agent)).toBeNull();
-    const r = p.hook('npm run release && git push origin main', agent);
+    expect((await p.hook('git push origin main', agent))).toBeNull();
+    expect((await p.hook('git status && git push origin main', agent))).toBeNull();
+    const r = (await p.hook('npm run release && git push origin main', agent));
     expect(r?.permissionDecision).toBe('deny');
     expect(r.permissionDecisionReason).toContain('`npm` runs earlier in the same line');
     // The main session keeps the ref rule only: a script before the push is the owner's call.
-    expect(p.hook('npm run release && git push origin main')).toBeNull();
-  }, 90_000);
-  it('FR-19: a tag on a commit the remote base has asks; on an unpushed commit, or as a branch name too, it is denied', () => {
+    expect((await p.hook('npm run release && git push origin main'))).toBeNull();
+  }, 240_000);
+  it('FR-19: a tag on a commit the remote base has asks; on an unpushed commit, or as a branch name too, it is denied', async () => {
     const p = project({ minTasks: 0, tagAsk: true });
     p.g(['tag', 'v1']);
-    const h = p.hook('git push origin v1');
+    const h = (await p.hook('git push origin v1'));
     expect(h?.permissionDecision).toBe('ask');
     expect(h.permissionDecisionReason).toContain('tag v1');
-    expect(p.hook('git push origin v1', { agent_type: 'track', agent_id: 'a1' })?.permissionDecision).toBe('deny');
+    expect((await p.hook('git push origin v1', { agent_type: 'track', agent_id: 'a1' }))?.permissionDecision).toBe('deny');
     p.commit('y.txt', 'chore: y');
     p.g(['tag', 'v2']);
-    expect(p.hook('git push origin v2')?.permissionDecision).toBe('deny');
+    expect((await p.hook('git push origin v2'))?.permissionDecision).toBe('deny');
     p.g(['branch', 'v1']);
-    expect(p.hook('git push origin v1')?.permissionDecision).toBe('deny');
-  }, 90_000);
-  it('nothing to push, or no remote ref: no question (fails open)', () => {
+    expect((await p.hook('git push origin v1'))?.permissionDecision).toBe('deny');
+  }, 240_000);
+  it('nothing to push, or no remote ref: no question (fails open)', async () => {
     const p = project({ minTasks: 5 });
-    expect(p.hook('git push origin main')).toBeNull();
+    expect((await p.hook('git push origin main'))).toBeNull();
     p.g(['update-ref', '-d', 'refs/remotes/origin/main']);
     p.queueMerge('A-1');
-    expect(p.hook('git push origin main')).toBeNull();
-  }, 60_000);
+    expect((await p.hook('git push origin main'))).toBeNull();
+  }, 240_000);
 });
 
-describe('push-check batch status', () => {
-  it('NOT YET and READY lines, and the batch in --json', () => {
+describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () => {
+  it('NOT YET and READY lines, and the batch in --json', async () => {
     const p = project({ mode: 'threshold', minTasks: 2, warnTasks: 3 });
     p.queueMerge('A-1');
-    let c = p.pushCheck();
+    let c = (await p.pushCheck());
     expect(c.code).toBe(0);
     expect(c.out).toMatch(/Batch: 1 merged task\(s\) \/ 3 commit\(s\) unpushed, oldest .* old; base not checked at this tip/);
     expect(c.out).toContain('Verdict: NOT YET (1 of 2 merged tasks).');
     expect(c.out).toContain('Push mode threshold: push when the verdict below is READY or LARGE, never BLOCKED.');
     p.queueMerge('A-2');
-    expect(p.pushCheck().out).toContain('Verdict: READY (2 of 2 merged tasks).');
+    expect((await p.pushCheck()).out).toContain('Verdict: READY (2 of 2 merged tasks).');
     p.queueMerge('A-3');
-    expect(p.pushCheck().out).toContain('Verdict: LARGE (3 merged tasks unpushed');
-    const j = JSON.parse(p.pushCheck('--json').out);
+    expect((await p.pushCheck()).out).toContain('Verdict: LARGE (3 merged tasks unpushed');
+    const j = JSON.parse((await p.pushCheck('--json')).out);
     expect(j.batch).toMatchObject({ mode: 'threshold', task_count: 3, tasks: ['A-1', 'A-2', 'A-3'], verdict: 'LARGE', base_health: 'unknown' });
-  }, 60_000);
+  }, 240_000);
   // FEEDBACK #68: BLOCKED only by a missing full gate names the one command that runs it (and pushes nothing); NOT YET
   // only by the batch size says the owner's word overrides it. push.nextStep false drops the line.
-  it('#68: the Next line after BLOCKED (missing full gate) and NOT YET (batch size), and in --json', () => {
+  it('#68: the Next line after BLOCKED (missing full gate) and NOT YET (batch size), and in --json', async () => {
     const p = project({ minTasks: 2 }, { extra: { gates: { full: ['node -e "process.exit(0)"'] } } });
     p.queueMerge('A-1');
-    let c = p.pushCheck();
+    let c = (await p.pushCheck());
     expect(c.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
     expect(c.out).toContain('Next: ravenseat gates --full in the main checkout (runs the full gate on the tip, pushes nothing), then ravenseat push-check again.');
-    expect(JSON.parse(p.pushCheck('--json').out).batch.next_step).toContain('ravenseat gates --full');
-    expect(p.gates(['--full']).status).toBe(0);
-    c = p.pushCheck();
+    expect(JSON.parse((await p.pushCheck('--json')).out).batch.next_step).toContain('ravenseat gates --full');
+    expect((await p.gates(['--full'])).status).toBe(0);
+    c = (await p.pushCheck());
     expect(c.out).toContain('Verdict: NOT YET (1 of 2 merged tasks).');
     expect(c.out).toContain(
       'Next: the batch size is only information in push mode owner. When the owner has said "push", their word overrides minTasks (1 of 2): push now; the full gate proof above still applies.',
     );
-  }, 60_000);
-  it('BLOCKED without a green full gate from ravenseat on the tip, READY after ravenseat gates --full in the main checkout', () => {
+  }, 240_000);
+  it('BLOCKED without a green full gate from ravenseat on the tip, READY after ravenseat gates --full in the main checkout', async () => {
     const p = project({ mode: 'threshold', minTasks: 1 }, { extra: { gates: { full: ['node -e "process.exit(0)"'] } } });
     p.queueMerge('A-1');
-    let c = p.pushCheck();
+    let c = (await p.pushCheck());
     expect(c.out).toContain('full gate not run on this tip');
     expect(c.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
     // The track's own run in a linked worktree (where agent worktrees live) is not evidence.
     const wt = path.join(p.dir, '.claude', 'worktrees', 'wt');
     p.g(['worktree', 'add', '-q', '--detach', wt, 'main']);
-    expect(p.gates(['--full'], wt).status).toBe(0);
-    expect(p.pushCheck().out).toContain('Verdict: BLOCKED (no green full gate recorded on');
-    expect(p.gates(['--full']).status).toBe(0);
-    c = p.pushCheck();
+    expect((await p.gates(['--full'], wt)).status).toBe(0);
+    expect((await p.pushCheck()).out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+    expect((await p.gates(['--full'])).status).toBe(0);
+    c = (await p.pushCheck());
     expect(c.out).toContain('full gate GREEN');
     expect(c.out).toContain('Verdict: READY (1 of 1 merged tasks).');
-    expect(JSON.parse(p.pushCheck('--json').out).batch.full_gate).toBe('green');
-  }, 60_000);
-  /**
-   * DP-5: a project with push.ciProof on, one merged task, and a stand-in for gh (QUEUE_CI_GH): it logs each call and
-   * answers with runs.json, as a module (push-check imports it) and as a script (the push guard runs it as a child
-   * process with gh's 4 s limit); with hang.flag present the script never answers. Never the real gh. The remote's URL
-   * is set to a GitHub one after the first push (gh gets --repo from it; nothing is pushed again here).
-   */
-  function ciProject() {
-    const p = project(
-      { minTasks: 1, ciProof: true, ciProofWorkflows: ['CI'] },
-      { extra: { gates: { full: ['node -e "process.exit(0)"'] }, agentGuard: { enabled: false } } },
-    );
-    p.queueMerge('A-1');
-    p.g(['remote', 'set-url', 'origin', 'https://github.com/acme/app.git']);
-    const tip = p.g(['rev-parse', 'main']);
-    const fake = path.join(p.root, 'fake-gh');
-    fs.mkdirSync(fake);
-    const runsFile = path.join(fake, 'runs.json');
-    const callsFile = path.join(fake, 'calls.jsonl');
-    const hangFile = path.join(fake, 'hang.flag');
-    fs.writeFileSync(
-      path.join(fake, 'gh.mjs'),
-      [
-        "import fs from 'node:fs';",
-        `const answer = (args) => { fs.appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify(args) + '\\n'); return { code: 0, out: fs.readFileSync(${JSON.stringify(runsFile)}, 'utf8') }; };`,
-        'export default answer;',
-        "if (String(process.argv[1] ?? '').endsWith('gh.mjs')) {",
-        `  if (fs.existsSync(${JSON.stringify(hangFile)})) setInterval(() => {}, 1000);`,
-        '  else { const r = answer(process.argv.slice(2)); process.stdout.write(r.out); process.exitCode = r.code; }',
-        '}',
-      ].join('\n'),
-    );
-    p.env.QUEUE_CI_GH = path.join(fake, 'gh.mjs');
-    const runs = (x: Record<string, unknown> = {}) =>
-      fs.writeFileSync(
-        runsFile,
-        JSON.stringify([{ databaseId: 5, name: 'CI', workflowName: 'CI', workflowDatabaseId: 100, event: 'push', status: 'completed', conclusion: 'success', headSha: tip, ...x }]),
-      );
-    const callList = () => (fs.existsSync(callsFile) ? fs.readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
-    const calls = () => callList().length;
-    const hang = () => fs.writeFileSync(hangFile, '1');
-    return { p, tip, runs, calls, callList, hang, agent: { agent_type: 'general-purpose', agent_id: 'a1' } };
-  }
-  it('DP-5: a green CI run on exactly the tip is the full proof for push-check and the push guard; pending, another sha or off is not', () => {
+    expect(JSON.parse((await p.pushCheck('--json')).out).batch.full_gate).toBe('green');
+  }, 240_000);
+  it('DP-5: a green CI run on exactly the tip is the full proof for push-check and the push guard; pending, another sha or off is not', async () => {
     const { p, tip, runs, calls, callList, agent } = ciProject();
 
     // Pending: no proof, today's verdict, with one line saying why; the guard asks the main session and denies an agent.
     runs({ status: 'in_progress', conclusion: '' });
-    let c = p.pushCheck();
+    let c = (await p.pushCheck());
     expect(c.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
     expect(c.out).toContain(`CI proof: not counted (CI on ${tip.slice(0, 12)} is not done (in_progress)). It only counts runs that already finished on exactly ${tip.slice(0, 8)}`);
-    expect(p.hook('git push origin main')?.permissionDecisionReason).toContain('push-check says BLOCKED for main at');
-    expect(p.hook('git push origin main', agent)?.permissionDecision).toBe('deny');
+    expect((await p.hook('git push origin main'))?.permissionDecisionReason).toContain('push-check says BLOCKED for main at');
+    expect((await p.hook('git push origin main', agent))?.permissionDecision).toBe('deny');
     // A green run, but for another commit: no proof either.
     runs({ headSha: p.g(['rev-parse', 'main~1']) });
-    expect(p.pushCheck().out).toContain('Verdict: BLOCKED (no green full gate recorded on');
-    expect(p.hook('git push origin main', agent)?.permissionDecision).toBe('deny');
+    expect((await p.pushCheck()).out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+    expect((await p.hook('git push origin main', agent))?.permissionDecision).toBe('deny');
 
     // Green on exactly the tip: READY by the CI proof, and the guard reads the same verdict through pushProof.
     runs();
-    c = p.pushCheck();
+    c = (await p.pushCheck());
     expect(c.out).toContain(`full gate by CI proof: CI GREEN at ${tip.slice(0, 7)} (CI), a run that already finished on exactly this commit`);
     expect(c.out).toContain('push-check never waits for CI');
     expect(c.out).toContain('Verdict: READY (1 of 1 merged tasks).');
-    expect(JSON.parse(p.pushCheck('--json').out).batch).toMatchObject({ full_gate: 'green', full_gate_proof: 'ci', ci_runs: [{ name: 'CI', id: 5 }] });
-    expect(p.hook('git push origin main')).toBeNull();
-    expect(p.hook('git push origin main', agent)).toBeNull();
+    expect(JSON.parse((await p.pushCheck('--json')).out).batch).toMatchObject({ full_gate: 'green', full_gate_proof: 'ci', ci_runs: [{ name: 'CI', id: 5 }] });
+    expect((await p.hook('git push origin main'))).toBeNull();
+    expect((await p.hook('git push origin main', agent))).toBeNull();
     // Fix round 1 L1: every call names the push remote's repo.
     expect(callList().every((a: string[]) => a.slice(-2).join(' ') === '--repo github.com/acme/app')).toBe(true);
 
@@ -641,24 +620,12 @@ describe('push-check batch status', () => {
     const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
     fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, push: { ...cfg.push, ciProof: false } }));
     const before = calls();
-    c = p.pushCheck();
+    c = (await p.pushCheck());
     expect(c.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
     expect(c.out).not.toContain('CI proof');
-    expect(p.hook('git push origin main', agent)?.permissionDecision).toBe('deny');
+    expect((await p.hook('git push origin main', agent))?.permissionDecision).toBe('deny');
     expect(calls()).toBe(before);
-  }, 120_000);
-  it('dp5 fix round 1 L3: a gh that hangs past the guard\'s 4 s limit is no proof: the main session is asked, an agent denied', () => {
-    const { p, runs, hang, agent } = ciProject();
-    runs();
-    hang();
-    const started = Date.now();
-    const h = p.hook('git push origin main');
-    expect(h?.permissionDecision).toBe('ask');
-    expect(h.permissionDecisionReason).toContain('push-check says BLOCKED for main at');
-    expect(p.hook('git push origin main', agent)?.permissionDecision).toBe('deny');
-    // Each hook run waited for the limit, not for the stand-in (it never ends by itself), and stayed inside the 10 s.
-    expect(Date.now() - started).toBeLessThan(2 * 10_000);
-  }, 120_000);
+  }, 240_000);
   /**
    * dp1 r2 #3: a stand-in quick gate that reads the test files under src/__tests__ (fixtures aside) and prints vitest's
    * per-file lines: FAIL for a file that still holds "stale", a check mark otherwise, then the summary (3 tests in all).
@@ -674,52 +641,52 @@ describe('push-check batch status', () => {
     "console.log('      Tests  3 passed (3)');",
   ].join('\n') + '\n';
   /** A project whose quick gate is RUN_TESTS (or QUICK) and whose full gate is green; A = the full-green tip. */
-  function deltaProject(quick = 'node run-tests.mjs') {
+  async function deltaProject(quick = 'node run-tests.mjs') {
     const p = project({ minTasks: 1 }, { extra: { gates: { quick: [quick], full: ['node -e "process.exit(0)"'] } } });
     fs.writeFileSync(path.join(p.dir, 'run-tests.mjs'), RUN_TESTS);
     p.g(['add', '--', 'run-tests.mjs']);
     p.g(['commit', '-q', '-m', 'the test runner']);
     p.queueMerge('A-1');
-    expect(p.gates(['--full']).status).toBe(0);
+    expect((await p.gates(['--full'])).status).toBe(0);
     fs.mkdirSync(path.join(p.dir, 'src', '__tests__', 'fixtures'), { recursive: true });
     return { ...p, A: p.g(['rev-parse', 'main']) };
   }
-  it('DP-1: only a test changed since a green full run: gates --delta proves the tip, push-check and the guard say what', () => {
-    const p = deltaProject();
+  it('DP-1: only a test changed since a green full run: gates --delta proves the tip, push-check and the guard say what', async () => {
+    const p = await deltaProject();
     const T = p.commit('src/__tests__/a.test.ts', 'test: a stale expectation');
     // dp1 r1 #9: only the delta run is missing, and both the push check and the guard say so.
-    const before = p.pushCheck().out;
+    const before = (await p.pushCheck()).out;
     expect(before).toContain('Verdict: BLOCKED (no green full gate recorded on');
     expect(before).toContain(`only tests and docs changed since the full run on ${p.A.slice(0, 7)}: run ravenseat gates --delta in the main checkout`);
-    expect(p.hook('git push origin main')?.permissionDecisionReason).toMatch(/ravenseat gates --delta/);
-    const d = p.gates(['--delta']);
+    expect((await p.hook('git push origin main'))?.permissionDecisionReason).toMatch(/ravenseat gates --delta/);
+    const d = (await p.gates(['--delta']));
     expect(d.stdout).toContain(`DELTA: base ${p.A.slice(0, 12)} has a green full gate run (1 commit(s) back); since then 1 test file(s), 0 doc(s)`);
     expect(d.stdout).toContain(`DELTA GREEN: full GREEN at ${p.A.slice(0, 7)}, only tests/docs since (delta GREEN at ${T.slice(0, 7)}, 3 tests)`);
     expect(d.status).toBe(0);
     const words = `full gate by delta proof: full GREEN at ${p.A.slice(0, 7)}, only tests/docs since (delta GREEN at ${T.slice(0, 7)}, 3 tests)`;
-    const c = p.pushCheck();
+    const c = (await p.pushCheck());
     expect(c.out).toContain(words);
     expect(c.out).toContain('Verdict: READY (1 of 1 merged tasks).');
-    expect(JSON.parse(p.pushCheck('--json').out).batch).toMatchObject({ full_gate: 'green', full_gate_proof: 'delta', delta_base: p.A, delta_tests: 3 });
+    expect(JSON.parse((await p.pushCheck('--json')).out).batch).toMatchObject({ full_gate: 'green', full_gate_proof: 'delta', delta_base: p.A, delta_tests: 3 });
     // The push guard reads the same verdict: no question about the full gate.
-    expect(p.hook('git push origin main')).toBeNull();
+    expect((await p.hook('git push origin main'))).toBeNull();
     // A track's own run (a linked worktree, no --evidence) refuses: it would prove nothing.
     const wt = path.join(p.dir, '.claude', 'worktrees', 'wt');
     p.g(['worktree', 'add', '-q', '--detach', wt, 'main']);
-    const own = p.gates(['--delta'], wt);
+    const own = (await p.gates(['--delta'], wt));
     expect(own.status).toBe(2);
     expect(own.stdout).toMatch(/main checkout/);
     // gates.deltaProof false: the push check needs a full run on the tip again.
     const cfgFile = String(p.env.QUEUE_CONFIG);
     const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
     fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, gates: { ...cfg.gates, deltaProof: false } }));
-    expect(p.pushCheck().out).toContain('Verdict: BLOCKED (no green full gate recorded on');
-  }, 90_000);
-  it('DP-1: a fixture named like a test, a source change and a forged delta entry never count', () => {
-    const p = deltaProject();
+    expect((await p.pushCheck()).out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+  }, 240_000);
+  it('DP-1: a fixture named like a test, a source change and a forged delta entry never count', async () => {
+    const p = await deltaProject();
     // The faked class: a fixture under __tests__/fixtures named like a test.
     const T = p.commit('src/__tests__/fixtures/b.test.ts', 'test: looks like a test');
-    const d = p.gates(['--delta']);
+    const d = (await p.gates(['--delta']));
     expect(d.status).toBe(1);
     expect(d.stdout).toMatch(/DELTA NOT POSSIBLE: .*fixture/);
     // A forged green delta entry for the tip, as the orchestrator would write it: git's diff still decides.
@@ -728,15 +695,15 @@ describe('push-check batch status', () => {
     const cfg = JSON.parse(fs.readFileSync(String(p.env.QUEUE_CONFIG), 'utf8'));
     const forged = GE.entry({ kind: 'delta', sha: T, base: p.A, clean: true, cleanAfter: true, exit: 0, gates: cfg.gates.quick, testsSeen: 3, setupHash: GE.setupHash(cfg.gates) });
     GE.append(GE.storeFile(p.data), forged);
-    const c = p.pushCheck();
+    const c = (await p.pushCheck());
     expect(c.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
     expect(c.out).toMatch(/Delta proof: not counted \(more than tests and docs changed since .*fixture/);
-    expect(p.hook('git push origin main')?.permissionDecision).toBe('ask');
+    expect((await p.hook('git push origin main'))?.permissionDecision).toBe('ask');
     // A source change: refused the same way.
     p.commit('src/app.js', 'feat: code');
-    expect(p.gates(['--delta']).stdout).toMatch(/DELTA NOT POSSIBLE: .*src\/app\.js: cannot place/);
-  }, 90_000);
-  it('DP-4: a full run says the median of the last green full runs and prints one "still running" line per minute', () => {
+    expect((await p.gates(['--delta'])).stdout).toMatch(/DELTA NOT POSSIBLE: .*src\/app\.js: cannot place/);
+  }, 240_000);
+  it('DP-4: a full run says the median of the last green full runs and prints one "still running" line per minute', async () => {
     const SLOW = 'node -e "setTimeout(() => {}, 2600)"';
     // The silent 2.6 s command is 13 test "minutes": GATE-WD's no-progress watchdog (gates.noProgressMin, same minute)
     // would stop it as STALLED, so it is off here; this test is about the progress lines.
@@ -745,8 +712,8 @@ describe('push-check batch status', () => {
     fs.writeFileSync(path.join(p.data, 'times.jsonl'), [row('full', 600), row('full', 1200), row('full', 1800), row('full', 30, 1), row('quick', 5)].join('\n') + '\n');
     // A "minute" of 0.2 s (QUEUE_GATE_MINUTE_MS, for tests only).
     const run = (args: string[], env: Record<string, string> = {}) =>
-      spawnSync(process.execPath, [path.join(ORCH, 'gates.mjs'), ...args], { encoding: 'utf8', env: { ...p.env, QUEUE_GATE_MINUTE_MS: '200', ...env }, cwd: p.dir });
-    const full = run(['--full']);
+      spawnAsync(process.execPath, [path.join(ORCH, 'gates.mjs'), ...args], { env: { ...p.env, QUEUE_GATE_MINUTE_MS: '200', ...env }, cwd: p.dir });
+    const full = await run(['--full']);
     expect(full.status).toBe(0);
     expect(full.stdout).toContain('Last full runs: median 20 min (the last 3 green full run(s) in the time log).');
     // dp1 r1 #14: stdout is not a terminal here (as in an agent's transcript), so one line per 5 minutes, even in the
@@ -755,18 +722,18 @@ describe('push-check batch status', () => {
     expect(full.stdout).toMatch(/still running, 10 min: node -e/);
     expect(full.stdout).not.toMatch(/still running, 1 min/);
     // A quick run: the progress lines, but no median line (that is for the full run).
-    const quick = run(['--quick']);
+    const quick = await run(['--quick']);
     expect(quick.stdout).toMatch(/still running, 5 min/);
     expect(quick.stdout).not.toContain('Last full runs');
     // gates.progress false: neither.
     const cfgFile = String(p.env.QUEUE_CONFIG);
     const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
     fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, gates: { ...cfg.gates, progress: false } }));
-    const off = run(['--full']);
+    const off = await run(['--full']);
     expect(off.stdout).not.toMatch(/still running|Last full runs/);
-  }, 90_000);
-  it('dp1 r1 #8: a red full run records its failing test files; a delta that changed exactly those proves the tip', () => {
-    const redProject = () => {
+  }, 240_000);
+  it('dp1 r1 #8: a red full run records its failing test files; a delta that changed exactly those proves the tip', async () => {
+    const redProject = async () => {
       const p = project({ minTasks: 1 }, { extra: { gates: { quick: ['node run-tests.mjs'], full: ['npm test'] } } });
       fs.writeFileSync(path.join(p.dir, 'run-tests.mjs'), RUN_TESTS);
       // dp1 r2 #2: failing files are recorded only for a plain vitest run, here `npm test` -> `vitest run`, with a stand-in
@@ -792,121 +759,121 @@ describe('push-check batch status', () => {
       p.g(['add', '--', 'run-tests.mjs', 'full.mjs', 'src/__tests__/a.test.ts', 'package.json', '.gitignore']);
       p.g(['commit', '-q', '-m', 'the runners and a stale test']);
       p.queueMerge('A-1');
-      expect(p.gates(['--full']).status).toBe(1);
+      expect((await p.gates(['--full'])).status).toBe(1);
       const A = p.g(['rev-parse', 'main']);
       const store = JSON.parse(fs.readFileSync(path.join(p.data, 'gate-evidence.json'), 'utf8'));
       expect(store.entries.at(-1)).toMatchObject({ kind: 'full', ok: false, failing_files: ['src/__tests__/a.test.ts'] });
       return { ...p, A };
     };
-    const p = redProject();
+    const p = await redProject();
     fs.writeFileSync(path.join(p.dir, 'src', '__tests__', 'a.test.ts'), 'fixed\n');
     p.g(['commit', '-q', '-am', 'test: the stale expectation']);
     const T = p.g(['rev-parse', 'HEAD']);
-    const d = p.gates(['--delta']);
+    const d = (await p.gates(['--delta']));
     expect(d.stdout).toContain(`DELTA: base ${p.A.slice(0, 12)} has a red full gate run (1 commit(s) back) whose 1 failing test file(s) all changed since`);
     const words = `full RED at ${p.A.slice(0, 7)} only in 1 test file(s) changed since, only tests/docs since (delta GREEN at ${T.slice(0, 7)}, 3 tests)`;
     expect(d.stdout).toContain(`DELTA GREEN: ${words}`);
     expect(d.status).toBe(0);
-    expect(p.pushCheck().out).toContain(`full gate by delta proof: ${words}`);
+    expect((await p.pushCheck()).out).toContain(`full gate by delta proof: ${words}`);
     // dp1 r2 #3: the failing file changed but is still stale: the quick gate reads it and is red, so nothing is proven.
-    const s = redProject();
+    const s = await redProject();
     fs.writeFileSync(path.join(s.dir, 'src', '__tests__', 'a.test.ts'), 'stale again\n');
     s.g(['commit', '-q', '-am', 'test: still stale']);
-    const still = s.gates(['--delta']);
+    const still = (await s.gates(['--delta']));
     expect(still.status).toBe(1);
-    expect(s.pushCheck().out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+    expect((await s.pushCheck()).out).toContain('Verdict: BLOCKED (no green full gate recorded on');
     // The failing file did not change (another test did): not possible, with the file named.
-    const q = redProject();
+    const q = await redProject();
     q.commit('src/__tests__/b.test.ts', 'test: another one');
-    const n = q.gates(['--delta']);
+    const n = (await q.gates(['--delta']));
     expect(n.status).toBe(1);
     expect(n.stdout).toMatch(/DELTA NOT POSSIBLE: .*not every failing test file changed since \(src\/__tests__\/a\.test\.ts\)/);
-  }, 120_000);
-  it('dp1 item 15: only root docs changed since a green full run: READY with no delta run; gates --delta runs the quick gates', () => {
-    const p = deltaProject();
+  }, 240_000);
+  it('dp1 item 15: only root docs changed since a green full run: READY with no delta run; gates --delta runs the quick gates', async () => {
+    const p = await deltaProject();
     p.commit('README.md', 'docs: readme');
     const words = `full gate by delta proof: full GREEN at ${p.A.slice(0, 7)}, only docs since (no tests to run)`;
-    const c = p.pushCheck();
+    const c = (await p.pushCheck());
     expect(c.out).toContain(words);
     expect(c.out).toContain('Verdict: READY (1 of 1 merged tasks).');
-    expect(p.hook('git push origin main')).toBeNull();
+    expect((await p.hook('git push origin main'))).toBeNull();
     // gates --delta still runs the quick gates (lint in a real project) and is green with no test to run.
-    const d = p.gates(['--delta']);
+    const d = (await p.gates(['--delta']));
     expect(d.status, d.stdout).toBe(0);
     expect(d.stdout).toContain(`DELTA GREEN: full GREEN at ${p.A.slice(0, 7)}, only docs since (no tests to run)`);
-  }, 90_000);
-  it('dp1 r1 #13: the quick gate of a delta run gets QUEUE_GATE_BASE = the proven base A', () => {
+  }, 240_000);
+  it('dp1 r1 #13: the quick gate of a delta run gets QUEUE_GATE_BASE = the proven base A', async () => {
     const seen = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-base-')), 'base.txt').replace(/\\/g, '/');
-    const p = deltaProject(`node -e "require('fs').writeFileSync('${seen}', process.env.QUEUE_GATE_BASE || 'none')" && node run-tests.mjs`);
+    const p = await deltaProject(`node -e "require('fs').writeFileSync('${seen}', process.env.QUEUE_GATE_BASE || 'none')" && node run-tests.mjs`);
     p.commit('src/__tests__/a.test.ts', 'test: a');
-    const d = p.gates(['--delta']);
+    const d = (await p.gates(['--delta']));
     expect(d.status, d.stdout).toBe(0);
     expect(fs.readFileSync(seen, 'utf8')).toBe(p.A);
-  }, 90_000);
-  it('base1: a targeted quick gate (`--changed {base}`) gets the proven base A in its text and proves the tip; 0 tests found is no proof', () => {
+  }, 240_000);
+  it('base1: a targeted quick gate (`--changed {base}`) gets the proven base A in its text and proves the tip; 0 tests found is no proof', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-base1-')).replace(/\\/g, '/');
     const seen = `${dir}/args.txt`;
     fs.writeFileSync(`${dir}/args.cjs`, "require('node:fs').writeFileSync(process.argv[2], process.argv.slice(3).join(' '));");
     fs.writeFileSync(`${dir}/none.cjs`, "console.log('No test files found, exiting with code 0');");
-    const p = deltaProject(`node ${dir}/args.cjs ${seen} --changed {base} && node run-tests.mjs`);
+    const p = await deltaProject(`node ${dir}/args.cjs ${seen} --changed {base} && node run-tests.mjs`);
     const T = p.commit('src/__tests__/a.test.ts', 'test: a');
-    const d = p.gates(['--delta']);
+    const d = (await p.gates(['--delta']));
     expect(d.status, d.stdout).toBe(0);
     expect(fs.readFileSync(seen, 'utf8')).toBe(`--changed ${p.A}`);
     expect(d.stdout).toContain(`DELTA GREEN: full GREEN at ${p.A.slice(0, 7)}, only tests/docs since (delta GREEN at ${T.slice(0, 7)}, 3 tests)`);
     // vitest --changed with --passWithNoTests found nothing: green exit, but none of the changed tests ran.
-    const none = deltaProject(`node ${dir}/none.cjs --changed {base} --passWithNoTests`);
+    const none = await deltaProject(`node ${dir}/none.cjs --changed {base} --passWithNoTests`);
     none.commit('src/__tests__/a.test.ts', 'test: a');
-    const r = none.gates(['--delta']);
+    const r = (await none.gates(['--delta']));
     expect(r.status).toBe(1);
     expect(r.stdout).toMatch(/DELTA NOT PROVEN: no tests ran \(the targeted quick gate found no test related to the change since \w{7}; --passWithNoTests/);
-  }, 120_000);
-  it('DP-1: a delta run that writes into the tree, or runs no tests, is not proven', () => {
-    const p = deltaProject(`node -e "require('fs').writeFileSync('left-behind.txt','x'); console.log('Tests  3 passed (3)')"`);
+  }, 240_000);
+  it('DP-1: a delta run that writes into the tree, or runs no tests, is not proven', async () => {
+    const p = await deltaProject(`node -e "require('fs').writeFileSync('left-behind.txt','x'); console.log('Tests  3 passed (3)')"`);
     p.commit('src/__tests__/a.test.ts', 'test: a');
-    const d = p.gates(['--delta']);
+    const d = (await p.gates(['--delta']));
     expect(d.status).toBe(1);
     expect(d.stdout).toMatch(/DELTA NOT PROVEN: the run changed the working tree/);
-    expect(p.pushCheck().out).toMatch(/Delta proof: not counted \(the delta run on \w+ is red\)/);
-    const none = deltaProject('node -e "process.exit(0)"');
+    expect((await p.pushCheck()).out).toMatch(/Delta proof: not counted \(the delta run on \w+ is red\)/);
+    const none = await deltaProject('node -e "process.exit(0)"');
     none.commit('src/__tests__/a.test.ts', 'test: a');
-    const r = none.gates(['--delta']);
+    const r = (await none.gates(['--delta']));
     expect(r.status).toBe(1);
     expect(r.stdout).toMatch(/DELTA NOT PROVEN: no tests ran/);
     // dp1 r2 #3: a fixed count that never names the changed test proves nothing.
-    const count = deltaProject(`node -e "console.log(' Test Files  1 passed (1)'); console.log('      Tests  3 passed (3)')"`);
+    const count = await deltaProject(`node -e "console.log(' Test Files  1 passed (1)'); console.log('      Tests  3 passed (3)')"`);
     count.commit('src/__tests__/a.test.ts', 'test: a');
-    const c = count.gates(['--delta']);
+    const c = (await count.gates(['--delta']));
     expect(c.status).toBe(1);
     expect(c.stdout).toMatch(/DELTA NOT PROVEN: the quick gate did not show that it ran src\/__tests__\/a\.test\.ts/);
-    expect(count.pushCheck().out).toContain('Verdict: BLOCKED (no green full gate recorded on');
-  }, 90_000);
-  it('BLOCKED on a red base and on external commits; owner mode keeps the owner rule', () => {
+    expect((await count.pushCheck()).out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+  }, 240_000);
+  it('BLOCKED on a red base and on external commits; owner mode keeps the owner rule', async () => {
     const p = project({ minTasks: 1 }, { red: true });
     p.queueMerge('A-1');
     p.markHealth();
-    let c = p.pushCheck();
+    let c = (await p.pushCheck());
     expect(c.out).toContain('Verdict: BLOCKED (base is red at');
     expect(c.out).toContain('Push only when the owner has said "push".');
     const q = project({ minTasks: 1 });
     q.queueMerge('A-1');
     q.commit('x.txt', 'docs: from another session');
-    c = q.pushCheck();
+    c = (await q.pushCheck());
     expect(c.code).toBe(0);
     expect(c.out).toContain('1 commit(s) outside the queue go along with the next push');
     expect(c.out).not.toContain('BLOCKED');
     const t = project({ minTasks: 1, mode: 'threshold' });
     t.queueMerge('A-1');
     t.commit('x.txt', 'docs: from another session');
-    c = t.pushCheck();
+    c = (await t.pushCheck());
     expect(c.code).toBe(2);
     expect(c.out).toContain('Verdict: BLOCKED (1 external commit(s): ask the owner first).');
-  }, 60_000);
+  }, 240_000);
 });
 
 // IN-20 FL-4: after a merge and in the pulse, one quiet line on what is held, once per new base tip, never a question.
-describe('the held-push line (IN-20 FL-4)', () => {
-  it('heldLine: the count and the base in owner mode; nothing for 0 commits, threshold mode or the setting off', () => {
+describe('the held-push line (IN-20 FL-4)', { concurrent: true, timeout: 240_000 }, () => {
+  it('heldLine: the count and the base in owner mode; nothing for 0 commits, threshold mode or the setting off', async () => {
     expect(PB.heldLine({ commits: 3, base: 'main', cfg: {} })).toBe('3 commits held on main, not pushed (say "push" when ready)');
     expect(PB.heldLine({ commits: 1, base: 'main', cfg: {} })).toBe('1 commit held on main, not pushed (say "push" when ready)');
     expect(PB.heldLine({ commits: 0, base: 'main', cfg: {} })).toBeNull();
@@ -915,23 +882,23 @@ describe('the held-push line (IN-20 FL-4)', () => {
     expect(PB.heldLine({ commits: 3, base: 'main', cfg: { push: { heldLine: true } } })).toContain('3 commits held');
   });
 
-  it('orchestrator pulse prints it once per new tip, never as a question', () => {
+  it('orchestrator pulse prints it once per new tip, never as a question', async () => {
     const p = project({ minTasks: 5 });
-    const pulse = () =>
-      spawnSync(process.execPath, [path.join(ORCH, 'queue.mjs'), 'orchestrator', 'pulse', '--session', 't'], {
-        encoding: 'utf8', env: { ...p.env, DISABLE_UPDATES: '1' }, cwd: p.dir,
-      }).stdout;
+    const pulse = async () =>
+      (await spawnAsync(process.execPath, [path.join(ORCH, 'queue.mjs'), 'orchestrator', 'pulse', '--session', 't'], {
+        env: { ...p.env, DISABLE_UPDATES: '1' }, cwd: p.dir,
+      })).stdout;
     p.queueMerge('A-1');
-    const first = pulse();
+    const first = (await pulse());
     expect(first).toContain('3 commits held on main, not pushed (say "push" when ready)');
     expect(first).not.toMatch(/held on main.*\?/);
     // The same tip: said once, not again every round.
-    expect(pulse()).not.toContain('held on main');
+    expect((await pulse())).not.toContain('held on main');
     p.queueMerge('A-2');
-    expect(pulse()).toContain('6 commits held on main');
-  }, 60_000);
+    expect((await pulse())).toContain('6 commits held on main');
+  }, 240_000);
 
-  it('the settings: ownerQuestions.reminder ladder|full|off and push.heldLine on, each a row and a docs table row', () => {
+  it('the settings: ownerQuestions.reminder ladder|full|off and push.heldLine on, each a row and a docs table row', async () => {
     const QC = require('../queueConfig.js');
     const R = require('../settingsRegistry.js');
     expect(QC.STANDARD.ownerQuestions.reminder).toBe('ladder');
@@ -943,18 +910,18 @@ describe('the held-push line (IN-20 FL-4)', () => {
     expect(doc).toMatch(/^\| `push\.heldLine` \| `true` \|/m);
   });
 
-  it('push.heldLine false: no line', () => {
+  it('push.heldLine false: no line', async () => {
     const p = project({ minTasks: 5, heldLine: false });
     p.queueMerge('A-1');
-    const out = spawnSync(process.execPath, [path.join(ORCH, 'queue.mjs'), 'orchestrator', 'pulse', '--session', 't'], {
-      encoding: 'utf8', env: { ...p.env, DISABLE_UPDATES: '1' }, cwd: p.dir,
-    }).stdout;
+    const out = (await spawnAsync(process.execPath, [path.join(ORCH, 'queue.mjs'), 'orchestrator', 'pulse', '--session', 't'], {
+      env: { ...p.env, DISABLE_UPDATES: '1' }, cwd: p.dir,
+    })).stdout;
     expect(out).not.toContain('held on main');
-  }, 60_000);
+  }, 240_000);
 });
 
-describe('the workflow scan (ravenseat doctor ci-cost)', () => {
-  it('push trigger, concurrency, path filter', () => {
+describe('the workflow scan (ravenseat doctor ci-cost)', { concurrent: true, timeout: 240_000 }, () => {
+  it('push trigger, concurrency, path filter', async () => {
     const full = [
       'name: ci',
       'on:',
@@ -981,4 +948,64 @@ describe('the workflow scan (ravenseat doctor ci-cost)', () => {
     expect(PB.workflowCost('on: push\nconcurrency:\n  cancel-in-progress: false\n').concurrency).toBe(false);
     expect(PB.workflowCost('on: push\njobs:\n  a:\n    paths:\n      - x\n').pathFilter).toBe(false);
   });
+});
+
+/**
+ * DP-5: a project with push.ciProof on, one merged task, and a stand-in for gh (QUEUE_CI_GH): it logs each call and
+ * answers with runs.json, as a module (push-check imports it) and as a script (the push guard runs it as a child
+ * process with gh's 4 s limit); with hang.flag present the script never answers. Never the real gh. The remote's URL
+ * is set to a GitHub one after the first push (gh gets --repo from it; nothing is pushed again here).
+ */
+function ciProject() {
+  const p = project(
+    { minTasks: 1, ciProof: true, ciProofWorkflows: ['CI'] },
+    { extra: { gates: { full: ['node -e "process.exit(0)"'] }, agentGuard: { enabled: false } } },
+  );
+  p.queueMerge('A-1');
+  p.g(['remote', 'set-url', 'origin', 'https://github.com/acme/app.git']);
+  const tip = p.g(['rev-parse', 'main']);
+  const fake = path.join(p.root, 'fake-gh');
+  fs.mkdirSync(fake);
+  const runsFile = path.join(fake, 'runs.json');
+  const callsFile = path.join(fake, 'calls.jsonl');
+  const hangFile = path.join(fake, 'hang.flag');
+  fs.writeFileSync(
+    path.join(fake, 'gh.mjs'),
+    [
+      "import fs from 'node:fs';",
+      `const answer = (args) => { fs.appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify(args) + '\\n'); return { code: 0, out: fs.readFileSync(${JSON.stringify(runsFile)}, 'utf8') }; };`,
+      'export default answer;',
+      "if (String(process.argv[1] ?? '').endsWith('gh.mjs')) {",
+      `  if (fs.existsSync(${JSON.stringify(hangFile)})) setInterval(() => {}, 1000);`,
+      '  else { const r = answer(process.argv.slice(2)); process.stdout.write(r.out); process.exitCode = r.code; }',
+      '}',
+    ].join('\n'),
+  );
+  p.env.QUEUE_CI_GH = path.join(fake, 'gh.mjs');
+  const runs = (x: Record<string, unknown> = {}) =>
+    fs.writeFileSync(
+      runsFile,
+      JSON.stringify([{ databaseId: 5, name: 'CI', workflowName: 'CI', workflowDatabaseId: 100, event: 'push', status: 'completed', conclusion: 'success', headSha: tip, ...x }]),
+    );
+  const callList = () => (fs.existsSync(callsFile) ? fs.readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const calls = () => callList().length;
+  const hang = () => fs.writeFileSync(hangFile, '1');
+  return { p, tip, runs, calls, callList, hang, agent: { agent_type: 'general-purpose', agent_id: 'a1' } };
+}
+
+// Not concurrent, so it runs after the concurrent describes above, on its own: it bounds the hook's wall time, which
+// the tests running at the same time would stretch (TEST-HEAVY-1). ciProject is at the top level for it.
+describe('push-check batch status: the gh time limit (alone)', { timeout: 240_000 }, () => {
+  it('dp5 fix round 1 L3: a gh that hangs past the guard\'s 4 s limit is no proof: the main session is asked, an agent denied', async () => {
+    const { p, runs, hang, agent } = ciProject();
+    runs();
+    hang();
+    const started = Date.now();
+    const h = (await p.hook('git push origin main'));
+    expect(h?.permissionDecision).toBe('ask');
+    expect(h.permissionDecisionReason).toContain('push-check says BLOCKED for main at');
+    expect((await p.hook('git push origin main', agent))?.permissionDecision).toBe('deny');
+    // Each hook run waited for the limit, not for the stand-in (it never ends by itself), and stayed inside the 10 s.
+    expect(Date.now() - started).toBeLessThan(2 * 10_000);
+  }, 240_000);
 });
