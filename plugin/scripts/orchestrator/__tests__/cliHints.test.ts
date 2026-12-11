@@ -141,3 +141,35 @@ describe('resolve with a suffixed question id: questionIdSlip', () => {
     expect(r[4]).toContain('resolve X-1 --answer "go on"');
   });
 });
+
+// example-RV21: the two helpers above run on their own; these run the real commands, so an unwired CLI path turns red.
+describe('the CLI paths of the two hints', () => {
+  it('resume without --scratchpad prints the command again with the last saved scratchpad', async () => {
+    seedQueue(path.join(root, 'q'), {
+      mode: 'full',
+      tasks: [
+        { id: 'EX-1', title: 'One', mission: 'Do one.', domain: 'cli', class: 'K', status: 'running' },
+        { id: 'EX-2', title: 'Two', mission: 'Do two.', domain: 'cli', class: 'K', started: '2026-12-10T00:00:00Z', scratchpad: 'C:/last pad' },
+      ] as any,
+    });
+    const r = await ravenseat(['resume', 'EX-1']);
+    const text = r.out + r.err;
+    expect(r.code, text).not.toBe(0);
+    expect(text).toContain('Needs --scratchpad <folder>');
+    expect(text).toContain('resume EX-1 --scratchpad "C:/last pad"');
+  });
+
+  it('resolve with a suffixed question id is refused with the command for the real id; nothing is resolved', async () => {
+    seedQueue(path.join(root, 'q'), {
+      mode: 'full',
+      extra: { question: { 'EX-1': { text: 'Which one?', choices: ['A', 'B'] } } },
+      tasks: [{ id: 'EX-1', title: 'One', mission: 'Do one.', domain: 'cli', class: 'K' }] as any,
+    });
+    const r = await ravenseat(['resolve', 'EX-1.q1', '--choice', '1']);
+    const text = r.out + r.err;
+    expect(r.code, text).toBe(1);
+    expect(text).toContain('EX-1.q1 is not a question; the question is EX-1.');
+    expect(text).toContain('resolve EX-1 --choice 1');
+    expect(queueJson().resolved).toEqual([]);
+  });
+});
