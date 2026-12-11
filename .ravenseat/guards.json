@@ -121,6 +121,66 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-7",
+      "title": "Passing line taken as failure signature (Checks tab)",
+      "explain": "The signature is a passing test line picked by the error pattern, the same misread as G-6; SIG-PASSLINE fixes the picker.",
+      "kind": "none",
+      "against": {
+        "signature": "91910cccadee",
+        "lesson": "node scripts/test-changed.mjs --gate: ✓ the board server: Build as gate on the Checks tab (0i step <n>) > refuses a missing or malformed item before anything runs, needs the key, and passes a valid one to checks build-gate <dur>"
+      },
+      "command": null,
+      "task": "INSP-16",
+      "built": "2026-12-11",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-8",
+      "title": "Red team map covers every red team test",
+      "explain": "A new red team test file needs a map row in plugin/docs/redteam.md and a regenerated result, checked before merge.",
+      "kind": "gate",
+      "against": {
+        "signature": "04045a52ffda",
+        "lesson": "node scripts/test-phases.mjs: ❯ consistency-phase plugin/scripts/orchestrator/__tests__/redteam/docs.test.ts (<n> tests | <n> failed) <dur>"
+      },
+      "command": "npx vitest run plugin/scripts/orchestrator/__tests__/redteam/docs.test.ts",
+      "task": "INSP-17",
+      "built": "2026-12-11",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-9",
+      "title": "Vitest root with upper-case drive letter",
+      "explain": "Scripts that start vitest pass their root through upperDrive, or vitest loads twice and fails to find the runner on Windows.",
+      "kind": "gate",
+      "against": {
+        "signature": "4457888bcd2a",
+        "lesson": "node scripts/test-phases.mjs: Error: Vitest failed to find the runner. This is a bug in Vitest. Please, open an issue with reproduction."
+      },
+      "command": "node --test tests/guards/vitestUpperDrive.test.mjs",
+      "task": "INSP-18",
+      "built": "2026-12-11",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
