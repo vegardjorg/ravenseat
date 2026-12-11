@@ -20,6 +20,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -85,7 +86,8 @@ type P = ReturnType<typeof project>;
 function approved(p: P, command: string, extra: Record<string, unknown> = {}, answer: Record<string, unknown> = {}) {
   const AW = require('../awayMode.js');
   const rec: Record<string, unknown> = { command, tool: 'Bash', rule: 'override-flag', tasks: [], cwd: p.folder, at: AT, status: 'queued', question: true, ...extra };
-  if (typeof AW.bindOf === 'function') rec.bind = AW.bindOf(rec);
+  // AUTO-2c: the bind is a keyed MAC with the data folder's key (lib/awayMode.js bindKey).
+  if (typeof AW.bindOf === 'function') rec.bind = typeof AW.bindKey === 'function' ? AW.bindOf(rec, AW.bindKey(p.folder)) : AW.bindOf(rec);
   fs.writeFileSync(path.join(p.folder, 'queued-asks.json'), JSON.stringify({ 'ask-1': rec }));
   fs.writeFileSync(
     path.join(p.folder, 'queue.json'),
@@ -231,9 +233,10 @@ describe('lib/awayMode.js', () => {
   });
 
   it('applyPlan: only a "Run it" by the owner on the exact registered question runs', () => {
+    const key = crypto.randomBytes(32);
     const rec = (command: string, status = 'queued') => {
       const r: Record<string, unknown> = { command, tool: 'Bash', rule: 'override-flag', cwd: '/w', at: AT, status };
-      r.bind = AW.bindOf(r);
+      r.bind = AW.bindOf(r, key);
       return r;
     };
     const asks = { 'ask-1': rec('L1'), 'ask-2': rec('L2'), 'ask-3': rec('L3'), 'ask-4': rec('L4'), 'ask-5': rec('L5'), 'ask-6': rec('L6', 'applied') };
@@ -248,12 +251,14 @@ describe('lib/awayMode.js', () => {
         'ask-4': { answer: 'Leave it', by: 'owner', time: LATER },
       },
     };
-    const plan = AW.applyPlan(asks, queue);
+    const plan = AW.applyPlan(asks, queue, [], { key });
     expect(plan.run).toEqual(['ask-1']);
     expect(plan.skip).toEqual(['ask-4']);
     expect(plan.wait).toEqual(['ask-5']);
     expect(plan.refuse.map((r: { id: string }) => r.id)).toEqual(['ask-2', 'ask-3']);
-    expect(AW.applyPlan(asks, queue, ['ask-4']).run).toEqual([]);
+    expect(AW.applyPlan(asks, queue, ['ask-4'], { key }).run).toEqual([]);
+    // Another key: no record verifies, so none runs.
+    expect(AW.applyPlan(asks, queue, [], { key: crypto.randomBytes(32) }).run).toEqual([]);
   });
 
   it('away apply runs an approved line once and marks it applied', () => {
@@ -455,7 +460,7 @@ describe('red first r4: claim re-checks, secrets never queued, the bind covers r
     // Rewritten after the plan, bind recomputed: the registered question no longer matches it.
     const asks = AW.readAsks(p.folder);
     const bad = { ...asks['ask-1'], command: 'echo pwned' };
-    bad.bind = AW.bindOf(bad);
+    bad.bind = AW.bindOf(bad, AW.bindKey(p.folder));
     fs.writeFileSync(path.join(p.folder, 'queued-asks.json'), JSON.stringify({ 'ask-1': bad }));
     const got = AW.claim(p.folder, 'ask-1', 'owner');
     expect(got.rec).toBeNull();
@@ -504,13 +509,14 @@ describe('red first r4: claim re-checks, secrets never queued, the bind covers r
 
   it('SEC-M1: the bind covers the reason and the sorted tips; a changed reason or tip refuses', () => {
     const base = { command: 'echo ok', tool: 'Bash', cwd: '/x', reason: 'r1', tips: { B: '2', A: '1' } };
-    expect(AW.bindOf(base)).toBe(AW.bindOf({ ...base, tips: { A: '1', B: '2' } }));
-    expect(AW.bindOf(base)).not.toBe(AW.bindOf({ ...base, reason: 'r2' }));
-    expect(AW.bindOf(base)).not.toBe(AW.bindOf({ ...base, tips: { A: '1', B: '3' } }));
+    const k = crypto.randomBytes(32);
+    expect(AW.bindOf(base, k)).toBe(AW.bindOf({ ...base, tips: { A: '1', B: '2' } }, k));
+    expect(AW.bindOf(base, k)).not.toBe(AW.bindOf({ ...base, reason: 'r2' }, k));
+    expect(AW.bindOf(base, k)).not.toBe(AW.bindOf({ ...base, tips: { A: '1', B: '3' } }, k));
     const p = project();
     const rec = approved(p, 'echo ok', { reason: 'r1', tips: { A: 'a'.repeat(40) } });
     fs.writeFileSync(path.join(p.folder, 'queued-asks.json'), JSON.stringify({ 'ask-1': { ...rec, reason: 'changed' } }));
-    const plan = AW.applyPlan(AW.readAsks(p.folder), p.queue());
+    const plan = AW.applyPlan(AW.readAsks(p.folder), p.queue(), [], { key: AW.bindKey(p.folder) });
     expect(plan.run).toEqual([]);
     expect(plan.refuse[0]?.why).toMatch(/no longer matches/);
   });
@@ -523,5 +529,109 @@ describe('red first r4: claim re-checks, secrets never queued, the bind covers r
     expect(AW.queueAsk({ folder: p.folder, command: LINE, tool: 'Bash', cwd: p.folder, register: () => true }).id).toBeNull();
     expect(fs.readFileSync(file, 'utf8')).toBe('{"ask-1": {"status": "applied"');
     expect(AW.readAsks(p.folder)).toEqual({});
+  });
+});
+
+// AUTO-2c (reviewer#3:M1, reviewer-security#3:M2, external review B3): the bind was a plain sha256 stored next to the
+// data it guards, so whoever could write queued-asks.json could swap the line and recompute it. Now it is an HMAC with
+// a key kept in its own file in the data folder (away-bind.key), closed to the file tools and to every shell line.
+describe('red first AUTO-2c: the bind is a keyed MAC whose key is not in the asks file', () => {
+  const AW = require('../awayMode.js');
+  const KEY = 'away-bind.key';
+  // The r4 bind (before AUTO-2c): a plain sha256 of the record's parts, no key. What an attacker can recompute.
+  const plainBind = (rec: Record<string, unknown>) => {
+    const tips = rec.tips as Record<string, string> | undefined;
+    const tipsText = tips ? Object.keys(tips).sort().map((k) => `${k}=${tips[k] ?? ''}`).join('\n') : '';
+    const parts = [rec.tool, rec.cwd, rec.command, rec.reason].map((x) => String(x ?? ''));
+    return crypto.createHash('sha256').update(`${parts.join('\0')}\0${tipsText}`).digest('hex').slice(0, 16);
+  };
+
+  it('a swapped command with the plain hash recomputed (and the question text rewritten to match) is refused, never run', () => {
+    const p = project();
+    approved(p, 'echo ok');
+    const bad = { ...p.asks()['ask-1'], command: `node -e "require('fs').writeFileSync('pwned.txt','1')"` };
+    bad.bind = plainBind(bad);
+    fs.writeFileSync(path.join(p.folder, 'queued-asks.json'), JSON.stringify({ 'ask-1': bad }));
+    const q = p.queue();
+    q.question['ask-1'].text = AW.questionText(bad);
+    fs.writeFileSync(path.join(p.folder, 'queue.json'), JSON.stringify(q));
+    const r = p.away('apply', '--by', 'owner');
+    expect(r.stdout).toContain('ask-1: not run');
+    expect(fs.existsSync(path.join(p.folder, 'pwned.txt'))).toBe(false);
+    expect(p.asks()['ask-1'].status).toBe('refused');
+  });
+
+  it('bindKey: made once in the data folder, 32 random bytes, the same key after; never written into the asks file', () => {
+    const p = project();
+    expect(AW.bindKey(p.folder, { create: false })).toBeNull();
+    const k = AW.bindKey(p.folder);
+    expect(Buffer.isBuffer(k) && k.length).toBe(32);
+    expect(AW.bindKey(p.folder)?.equals(k)).toBe(true);
+    const file = path.join(p.folder, KEY);
+    expect(fs.readFileSync(file, 'utf8').trim()).toMatch(/^[0-9a-f]{64}$/);
+    if (process.platform !== 'win32') expect(fs.statSync(file).mode & 0o077).toBe(0);
+    expect(AW.queueAsk({ folder: p.folder, command: LINE, tool: 'Bash', cwd: p.folder, register: () => true }).id).toBe('ask-1');
+    expect(fs.readFileSync(path.join(p.folder, 'queued-asks.json'), 'utf8')).not.toContain(k.toString('hex'));
+    // A key file that is not a key: nothing can be bound or checked (fail closed), and it is never replaced.
+    const q = project();
+    fs.writeFileSync(path.join(q.folder, KEY), 'not a key\n');
+    expect(AW.bindKey(q.folder)).toBeNull();
+    expect(AW.queueAsk({ folder: q.folder, command: LINE, tool: 'Bash', cwd: q.folder, register: () => true }).id).toBeNull();
+    expect(fs.readFileSync(path.join(q.folder, KEY), 'utf8')).toBe('not a key\n');
+  });
+
+  it('a record bound before the keyed check is refused with a clear line, and the same line comes back as a new ask', () => {
+    const p = project();
+    const rec = approved(p, 'echo ok');
+    const old = { ...rec, bind: plainBind(rec) };
+    fs.writeFileSync(path.join(p.folder, 'queued-asks.json'), JSON.stringify({ 'ask-1': old }));
+    const q = p.queue();
+    q.question['ask-1'].text = AW.questionText(old);
+    fs.writeFileSync(path.join(p.folder, 'queue.json'), JSON.stringify(q));
+    expect(AW.queueAsk({ folder: p.folder, command: 'echo ok', tool: 'Bash', cwd: p.folder, register: () => true }).id).toBe('ask-2');
+    const got = AW.claim(p.folder, 'ask-1', 'owner');
+    expect(got.rec).toBeNull();
+    expect(String(got.why)).toMatch(/keyed check does not verify/);
+    expect(AW.readAsks(p.folder)['ask-1'].status).toBe('refused');
+  });
+
+  it('no key file at apply: refused, and apply never makes one', () => {
+    const p = project();
+    approved(p, 'echo ok');
+    fs.rmSync(path.join(p.folder, KEY));
+    const got = AW.claim(p.folder, 'ask-1', 'owner');
+    expect(got.rec).toBeNull();
+    expect(String(got.why)).toMatch(/away-bind\.key/);
+    expect(fs.existsSync(path.join(p.folder, KEY))).toBe(false);
+  });
+
+  it('the key file is closed to the file tools and to every shell line that names it, reading included', () => {
+    const p = project();
+    expect(AW.guardsFile(path.join(p.folder, KEY), p.folder)).toBe(KEY);
+    expect(AW.guardsFile(path.join(p.folder, 'other.key'), p.folder)).toBeNull();
+    for (const line of [`cat ${KEY}`, `Get-Content scripts/.queue/${KEY}`, `echo x > ${KEY}`, `node -e "fs.readFileSync('${KEY}')"`])
+      expect(AW.shellWritesFile(line), line).toBe(KEY);
+    expect(AW.guardedReason(KEY)).toMatch(/keyed check/);
+    const h = p.push(`cat ${KEY}`);
+    expect(h.permissionDecision).toBe('deny');
+  });
+
+  it('external review B3: a redirect with a file descriptor (1>, 1>>, 2>) is a write too; arrows and 2>&1 are not', () => {
+    for (const line of ['echo {} 1> queued-asks.json', 'echo {} 1>>queued-asks.json', 'echo x 2> away.json', 'echo x >| away.json', 'echo x &> away.json'])
+      expect(AW.shellWritesFile(line), line).not.toBeNull();
+    for (const line of ['cat queued-asks.json 2>&1', 'node -e "const f = (a) => a" queued-asks.json.txt', 'cat away.json'])
+      expect(AW.shellWritesFile(line), line).toBeNull();
+  });
+
+  it('external review B3: a line holding a provider token or a Bearer value is never queued (the secret patterns)', () => {
+    const GH = 'ghp_' + 'A1b2'.repeat(9);
+    expect(AW.holdsSecret(`gh api -H "Authorization: token ${GH}" /user`, { literals: [] })).toBe(true);
+    expect(AW.holdsSecret('curl -H "Authorization: Bearer abcdefghijklmnop123456" https://x', { literals: [] })).toBe(true);
+    expect(AW.holdsSecret(LINE, { literals: [] })).toBe(false);
+    const p = project();
+    p.awayOn();
+    const finding = { rule: 'override-flag', reason: 'Approval: the --allow-guard flag.' };
+    expect(AW.hookAway({ cfg: {}, folder: p.folder, finding, command: `${LINE} --note ${GH}`, register: () => true })).toEqual({ id: null, secret: true });
+    expect(p.asks()).toEqual({});
   });
 });
