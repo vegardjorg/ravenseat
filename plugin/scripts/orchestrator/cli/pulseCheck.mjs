@@ -89,6 +89,7 @@ import { conflictPulseItems } from './conflicts.mjs';
 import { a, autoAcceptIn, BASE, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, PREFIX, pulseCursor, read, readCursor, require, TIME_LOG, TK, uncommittedPaths } from './context.mjs';
 import { inspectionDue } from './inspection.mjs';
 import { batchPulseItem } from './merge.mjs';
+import { autoThreshold, batchDecision } from './merge/batchSlotLine.mjs';
 import { activeFrom, dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findTranscript, findWithoutAgent, measureLoad, readTimeLog, trackReport } from './tracks.mjs';
 
 const SW = require('./lib/stuckSweep.js');
@@ -660,7 +661,7 @@ function runAutoBatch(ids, { say = (l) => console.log(l) } = {}) {
     const queue = read();
     const refused = BM.autoRunRefusal({
       ids,
-      threshold: BM.autoBatchOf(CONFIG),
+      threshold: autoThreshold(),
       known: (queue.tasks ?? []).map((o) => o.id),
       ready: autoReady(queue, findDeliveries(queue)),
       memory: BM.readAutoMemory(FOLDER),
@@ -758,16 +759,15 @@ function spawnAutoBatch(ids) {
 function autoBatchStep(queue, { found = [], now = Date.now() } = {}) {
   const none = { started: false, active: false, lines: [], quiet: [] };
   try {
-    const threshold = BM.autoBatchOf(CONFIG);
+    const threshold = autoThreshold();
     if (!threshold) return none;
-    const ready = autoReady(queue, found);
-    const d = BM.autoBatchDecision({
-      threshold, ready, lock: BM.readAutoLock(FOLDER, { now }), memory: BM.readAutoMemory(FOLDER), base: baseHead(),
-    });
-    if (d.state === 'below') return none;
+    const d = batchDecision({ queue, ready: autoReady(queue, found), lock: BM.readAutoLock(FOLDER, { now }), memory: BM.readAutoMemory(FOLDER), base: baseHead() });
+    const ready = d.ids;
+    const slots = d.line ? [d.line] : [];
+    if (d.state === 'below') return slots.length ? { ...none, quiet: slots } : none;
     const list = ready.join(' ');
-    if (d.state === 'running') return { ...none, active: true, quiet: [`AUTO BATCH running: ${d.why}; ${ready.length} task(s) ready to merge (${list}).`] };
-    if (d.state === 'once') return { ...none, quiet: [`AUTO BATCH ${list}: ${d.why}. What is left: ${CLI} merge --batch --plan ${list}`] };
+    if (d.state === 'running') return { ...none, active: true, quiet: [`AUTO BATCH running: ${d.why}; ${ready.length} task(s) ready to merge (${list}).`, ...slots] };
+    if (d.state === 'once') return { ...none, quiet: [`AUTO BATCH ${list}: ${d.why}. What is left: ${CLI} merge --batch --plan ${list}`, ...slots] };
     if (!BM.writeAutoMemory(FOLDER, { key: d.key, at: new Date(now).toISOString(), ids: ready }))
       return { ...none, lines: [`(auto batch: its memory could not be written in ${FOLDER}, so nothing was started)`] };
     const head = `AUTO BATCH started for ${list} (${d.why}): the plan, the batch, then the cost-solo merges in delivery order`;
