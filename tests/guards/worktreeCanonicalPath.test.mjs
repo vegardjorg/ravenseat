@@ -109,6 +109,10 @@ test('removeCopy never removes a record that is not this copy', (t) => {
 // call). Reported as a finding (F-216), not fixed here (gateClean.js is a protected orchestrator file); todo until
 // that fix lands. A todo never fails the run, so the case says out loud which way it went (review GATE-1 L2): while the
 // gap is open, a diagnostic names the finding; once sweep prunes the record, a diagnostic asks to drop the todo flag.
+// REMINDER (review KS-S2 L1): while F-216 is open the assert below fails by design, and only node:test's `todo` keeps
+// that out of the exit code. So: the change that fixes F-216 in gateClean.js sweep drops the `todo` option here in the
+// same commit (it then guards the sweep site); and this file runs only under `node --test` (guards.json G-1), never
+// under a runner that ignores the option (vitest's include in vitest.config.mjs leaves tests/guards/ out on purpose).
 test('sweep prunes a stale record by its long path when base is a short alias', { todo: 'F-216: sweep compares git paths with a non-canonical base' }, (t) => {
   const { real, alias } = aliasedBase(t);
   const git = fakeGit([path.join(real, NAME)]);
