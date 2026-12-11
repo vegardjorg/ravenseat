@@ -1012,6 +1012,8 @@ export function mergeSettings(target, o = {}) {
         changes.push(`hook ${event}: ${added.map(hookKey).join(', ')}`);
       }
     }
+    // HOOK-TIMEOUT: an older install's 10 s guard timeout follows the 25 s budget (raise only, to 30 s).
+    for (const gs of Object.values(existing.hooks)) for (const g of gs ?? []) for (const h of g.hooks ?? []) if (/^hook-(?:push|write)-guard\.mjs$/.test(hookKey(h)) && typeof h.timeout === 'number' && h.timeout < 30) { changes.push(`guard timeout ${h.timeout} s to 30 s: ${hookKey(h)}`); h.timeout = 30; }
     // C2 (lib/hookFailure.js, guards.onHookFailure): the push and write guard's onFailure follows the project's setting,
     // also on an older install whose guard hooks have none. A config that does not read gives the default (block).
     const HF = require('./lib/hookFailure.js');

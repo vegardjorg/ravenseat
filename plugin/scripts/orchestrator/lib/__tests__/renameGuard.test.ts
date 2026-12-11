@@ -21,6 +21,10 @@ const ROOTS = ['plugin', 'scripts'].map((d) => path.join(REPO, d));
 const ALLOWED: Record<string, { count: number; why: string }> = {
   'plugin/scripts/orchestrator/lib/store/memoryBackend.js': { count: 1, why: 'the in-memory fs defines renameSync itself; it renames nothing on disk' },
   'plugin/scripts/orchestrator/lib/stateFile.js': { count: 1, why: 'renameWithRetry itself' },
+  'scripts/test-changed.mjs': {
+    count: 1,
+    why: 'the test-pick scan cache (TC-CACHE-1): a failed rename only skips this run\'s cache write, the pick never depends on it; scripts/ does not import the plugin',
+  },
   'plugin/scripts/orchestrator/lib/gateQueue.js': {
     count: 2,
     why: 'taking over a stale gate slot: the rename aside is the atomic claim (a second taker must fail at once); a failed claim is looked at again next round by design',
