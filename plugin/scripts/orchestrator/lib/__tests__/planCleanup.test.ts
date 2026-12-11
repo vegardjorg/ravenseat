@@ -17,6 +17,12 @@ import { execFileSync } from 'child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
+
+/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
+function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+}
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const C = require('../planCleanup.js') as any;
@@ -146,6 +152,7 @@ describe('ravenseat plan cleanup (CLI)', () => {
       cwd,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
+      env: childEnv(),
     });
 
   it('answers with the verdicts from the queue, the plan check and the base branch, and writes nothing', () => {

@@ -12,6 +12,12 @@ import os from 'node:os';
 import path from 'node:path';
 
 import * as AU from '../../cli/audit.mjs';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
+
+/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
+function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+}
 
 /* eslint-disable-next-line @typescript-eslint/no-require-imports */
 const FL = require('../findingLog.js');
@@ -25,7 +31,7 @@ let root = '';
 let dataDir = '';
 
 function git(...args: string[]) {
-  return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: childEnv() });
 }
 
 function write(rel: string, text: string) {
@@ -165,7 +171,7 @@ describe('queue.mjs audit (spawned in a fixture repo): flags, and the bridge lan
   beforeAll(() => {
     repo = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-cli-'));
     answerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-answer-'));
-    const g = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'ignore' });
+    const g = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'ignore', env: childEnv() });
     g('init', '-q');
     g('config', 'user.email', 'audit@example.invalid');
     g('config', 'user.name', 'Audit Test');

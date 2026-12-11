@@ -12,6 +12,12 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
+
+/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
+function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+}
 
 const ORCH = path.resolve(__dirname, '..', '..');
 const TEST_RUN = path.join(ORCH, 'cli', 'testRun.mjs');
@@ -43,7 +49,7 @@ function project(runFiles: string | null = 'node seen.cjs {files}') {
   const seen = path.join(folder, 'seen.json');
   const gateQueue = path.join(folder, 'gate-queue');
   for (const d of [repo, data]) fs.mkdirSync(d);
-  const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: childEnv() });
   g(['init', '-q', '-b', 'main']);
   fs.writeFileSync(path.join(repo, 'seen.cjs'), SEEN);
   fs.mkdirSync(path.join(repo, 'src'));
@@ -59,8 +65,7 @@ function project(runFiles: string | null = 'node seen.cjs {files}') {
   );
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', ...(runFiles === null ? {} : { tests: { runFiles } }) }));
-  const env: Record<string, string | undefined> = {
-    ...process.env,
+  const env: Record<string, string | undefined> = childEnv({
     QUEUE_FOLDER: data,
     QUEUE_CONFIG: configFile,
     QUEUE_ROOT: repo,
@@ -69,7 +74,7 @@ function project(runFiles: string | null = 'node seen.cjs {files}') {
     QUEUE_GATE_QUEUE: 'on',
     QUEUE_GATE_QUEUE_DIR: gateQueue,
     SEEN_FILE: seen,
-  };
+  });
   const run = (...args: string[]) => {
     const r = spawnSync(process.execPath, [TEST_RUN, ...args], { env: env as NodeJS.ProcessEnv, cwd: repo, encoding: 'utf8', timeout: 60_000 });
     return { code: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };

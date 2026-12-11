@@ -9,6 +9,11 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { cleanEnv } from '../../__tests__/helpers/runNode';
 
+/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
+function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+}
+
 /* eslint-disable @typescript-eslint/no-require-imports */
 const SUP = require('../supervisor.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
@@ -125,7 +130,7 @@ function tick(tracks: object) {
   temps.push(folder);
   const repo = path.join(folder, 'repo');
   fs.mkdirSync(repo);
-  const gitEnv = cleanEnv({}, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+  const gitEnv = childEnv();
   const git = (args: string[]) => execFileSync('git', ['-C', repo, ...GIT_ID, ...args], { env: gitEnv, stdio: 'ignore', timeout: 30_000 });
   git(['init', '-q', '-b', 'main']);
   fs.writeFileSync(path.join(repo, 'README.md'), 'init\n');

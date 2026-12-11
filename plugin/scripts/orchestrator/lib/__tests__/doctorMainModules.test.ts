@@ -11,6 +11,12 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
+
+/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
+function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+}
 
 const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..');
 const QUEUE = path.join(PLUGIN, 'scripts', 'orchestrator', 'queue.mjs');
@@ -29,7 +35,7 @@ function project(
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-doctor-nm-home-'));
   temporary.push(root, home);
   const g = (...args: string[]) =>
-    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'pipe' });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'pipe', env: childEnv() });
   g('init', '-q', '-b', 'main');
   fs.writeFileSync(path.join(root, 'README.md'), 'x\n');
   g('add', 'README.md');
@@ -41,8 +47,7 @@ function project(
   fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [], projects: {} }));
   const configFile = path.join(root, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', loadGuard: { minFreeMemoryPct: null }, ...extra }));
-  const env = {
-    ...process.env,
+  const env = childEnv({
     QUEUE_ROOT: root,
     QUEUE_FOLDER: data,
     QUEUE_CONFIG: configFile,
@@ -52,7 +57,7 @@ function project(
     QUEUE_DOCTOR_CHECKS: check,
     HOME: home,
     USERPROFILE: home,
-  };
+  });
   const rows = (): Check[] => {
     const r = spawnSync(process.execPath, [QUEUE, 'doctor', '--json'], { encoding: 'utf8', env, cwd: root });
     return (JSON.parse(r.stdout) as { checks: Check[] }).checks.filter((c) => c.name === row);

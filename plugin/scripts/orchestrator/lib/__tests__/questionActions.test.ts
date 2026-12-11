@@ -11,6 +11,12 @@ import { execFileSync } from 'child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
+
+/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
+function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+}
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const QA = require('../questionActions.js') as {
@@ -104,7 +110,7 @@ describe('queue.mjs: resolve applies the picked option\'s action', () => {
     try {
       const out = execFileSync(process.execPath, [QUEUE_MJS, ...args], {
         cwd: folder,
-        env: { ...process.env, QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') },
+        env: childEnv({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') }),
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       });

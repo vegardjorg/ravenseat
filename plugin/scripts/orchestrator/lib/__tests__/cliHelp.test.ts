@@ -11,6 +11,12 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
+
+/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
+function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+}
 
 type Group = { title: string; commands: { cmd: string; usage: string; text: string }[] };
 const H = require('../cliHelp') as {
@@ -224,7 +230,7 @@ describe('queue.mjs (spawned) with a command only ravenseat.mjs has', () => {
   it('says to run it through ravenseat, exit 1, and never "Did you mean" the same word', () => {
     const r = spawnSync(process.execPath, [path.join(DIR, 'queue.mjs'), 'push-check'], {
       encoding: 'utf8',
-      env: { ...process.env, QUEUE_FOLDER: path.join(os.tmpdir(), 'ravenseat-help-test-unused') },
+      env: childEnv({ QUEUE_FOLDER: path.join(os.tmpdir(), 'ravenseat-help-test-unused') }),
     });
     expect(r.status).toBe(1);
     expect(r.stderr.trim()).toMatch(/^"push-check" is a ravenseat command: run \S.* push-check\.$/);
@@ -237,7 +243,7 @@ describe('ravenseat.mjs (spawned)', () => {
   const run = (...args: string[]) =>
     spawnSync(process.execPath, [CLI, ...args], {
       encoding: 'utf8',
-      env: { ...process.env, QUEUE_FOLDER: path.join(os.tmpdir(), 'ravenseat-help-test-unused') },
+      env: childEnv({ QUEUE_FOLDER: path.join(os.tmpdir(), 'ravenseat-help-test-unused') }),
     });
 
   it('ravenseat help prints the short grouped list and exits 0', () => {
@@ -271,7 +277,7 @@ describe('ravenseat.mjs (spawned)', () => {
   it('queue.mjs without a command lists every command word, exit 0', () => {
     const r = spawnSync(process.execPath, [path.join(DIR, 'queue.mjs')], {
       encoding: 'utf8',
-      env: { ...process.env, QUEUE_FOLDER: path.join(os.tmpdir(), 'ravenseat-help-test-unused') },
+      env: childEnv({ QUEUE_FOLDER: path.join(os.tmpdir(), 'ravenseat-help-test-unused') }),
     });
     expect(r.status).toBe(0);
     const out = r.stdout + r.stderr;

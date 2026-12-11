@@ -12,6 +12,12 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
+
+/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
+function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+}
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
@@ -34,7 +40,7 @@ function setup(ids: string[]) {
   const repo = path.join(folder, 'repo');
   fs.mkdirSync(repo);
   const g = (args: string[]) =>
-    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: childEnv() });
   g(['init', '-q', '-b', 'main']);
   fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
   g(['add', '--', 'README.md']);
@@ -49,8 +55,7 @@ function setup(ids: string[]) {
   const fill = () => {
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'fill', '--scratchpad', scratch], {
       encoding: 'utf8',
-      env: {
-        ...process.env,
+      env: childEnv({
         QUEUE_FOLDER: folder,
         QUEUE_CONFIG: configFile,
         QUEUE_ROOT: folder,
@@ -59,7 +64,7 @@ function setup(ids: string[]) {
         QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
         QUEUE_LOAD: 'free=90',
         QUEUE_LOAD_ADAPTIVE: 'off',
-      },
+      }),
     });
     return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
   };

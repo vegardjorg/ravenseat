@@ -12,9 +12,16 @@ import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
 
+import { cleanEnv } from './helpers/runNode';
+
 const HERE = path.resolve(__dirname, '..');
 const GATES = path.join(HERE, 'gates.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
+
+/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either. */
+function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+}
 
 const temporary: string[] = [];
 afterAll(() => {
@@ -37,7 +44,7 @@ function project() {
   const data = path.join(folder, 'data');
   const seen = path.join(folder, 'seen.txt');
   for (const d of [repo, data]) fs.mkdirSync(d);
-  const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: childEnv() });
   g(['init', '-q', '-b', 'main']);
   fs.writeFileSync(path.join(repo, 'where.cjs'), WHERE);
   g(['add', '--', 'where.cjs']);
@@ -107,7 +114,7 @@ describe('gates --quick --in <id>', () => {
 
   it('a task whose branch is checked out in the main checkout: exit 1, nothing runs (review PERM-2 M1)', () => {
     const p = project();
-    execFileSync('git', ['-C', p.repo, 'switch', '-q', 'queue/U'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', p.repo, 'switch', '-q', 'queue/U'], { stdio: 'ignore', env: childEnv() });
     const r = p.run('--in', 'U');
     expect(r.code, r.out).toBe(1);
     expect(r.out).toMatch(/main checkout/);

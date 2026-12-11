@@ -15,6 +15,12 @@ import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
+
+/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
+function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+}
 
 type Tokens = Record<string, number>;
 type Row = Record<string, unknown>;
@@ -426,15 +432,14 @@ describe('queue.mjs cost measure: a killed agent is measured from its transcript
     write('fresh1', [mission(0, 'Read prompt-X-1.md'), turn('m1', 5, 'claude-opus-5-5', usage)].join('\n'), null);
     // Another task's agent: never part of X-1.
     write('other1', [mission(0, 'Read prompt-Y-9.md'), turn('m1', 5, 'claude-opus-5-5', usage)].join('\n'), 60);
-    const env = {
-      ...process.env,
+    const env = childEnv({
       QUEUE_FOLDER: folder,
       QUEUE_CONFIG: configFile,
       QUEUE_ROOT: folder,
       QUEUE_GIT: folder,
       QUEUE_TIME_LOG: log,
       QUEUE_TRANSCRIPTS: transcripts,
-    };
+    });
     const run = (...args: string[]) => {
       const r = spawnSync(process.execPath, [path.join(ORCHESTRATOR, 'queue.mjs'), ...args], { encoding: 'utf8', env });
       return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
@@ -642,7 +647,7 @@ describe('TM-1: transcripts are streamed, never read whole', () => {
     const hook = path.join(__dirname, '..', '..', 'hook-time.mjs');
     const r = spawnSync(process.execPath, [hook, '--analyser', f], {
       encoding: 'utf8',
-      env: { ...process.env, QUEUE_TRANSCRIPTS: path.dirname(f) },
+      env: childEnv({ QUEUE_TRANSCRIPTS: path.dirname(f) }),
     });
     expect(r.status, r.stderr).toBe(0);
     expect(JSON.parse(r.stdout)).toEqual(JSON.parse(JSON.stringify(T.analyzeTranscript(transcript))));
