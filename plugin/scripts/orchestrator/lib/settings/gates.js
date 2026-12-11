@@ -103,6 +103,19 @@ const ROWS = Object.freeze([
     'A gate command may hold `--changed {base}` (e.g. `npx vitest run --changed {base} --passWithNoTests`). In a quick ' +
     'or delta run with a base commit it gets that commit, so only the tests the change reaches run; a full run, or a run ' +
     'with no base, leaves that part out and runs the whole suite. Off: always the whole suite.'),
+  // Friction: none added; it removes a sure time-out (GT-1, FR-30/FR-31: a wide or FULL quick gate pick under the fixed
+  // 900 s budget was stopped with no failed test). On by default: the budget only grows above the run's own budget,
+  // from the measured test run log, and one GATE BUDGET line says it before the tests start. Off: the fixed budget.
+  // In the load group: the gates group is at its 25-row cap.
+  row('gates.dynamicBudget', 'load', 'onoff', 'Gate time limit from the pick size',
+    'A quick gate command that prints its pick (scripts/test-changed.mjs --gate) gets the pick x the p90 seconds per ' +
+    'file of the test run log (77 s with too few runs) x a load factor, or for a full-suite pick the p90 of the full ' +
+    'runs x 1.25 (75 min with too few), between its own time limit and the ceiling below. A fixed gates.timeoutSec ' +
+    'stays fixed. Off: the fixed limit only.'),
+  // Friction: none; a cap only. 5400 s (90 min) by default: above the p90 of a full-suite run x 1.25 on this machine.
+  row('gates.budgetCeilingSec', 'load', 'integer', 'Gate time limit ceiling (seconds)',
+    'The most a quick gate command\'s time limit from its pick (gates.dynamicBudget) can grow to; never under the ' +
+    'command\'s own limit.'),
   // Friction: none added; it stops nothing and costs no tokens, and it saves a 35-45 minute full run for a few flaky
   // tests (rf1, owner 06.12: "run that test again, not all of them ... all users also get this"). On by default for
   // that reason. The tradeoff: a test that fails only now and then can pass as flaky-green; it is never hidden (FLAKY
