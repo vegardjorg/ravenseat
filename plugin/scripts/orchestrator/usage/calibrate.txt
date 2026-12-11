@@ -1,0 +1,5 @@
+node scripts/orchestrator/queue.mjs calibrate [--days 28] [--min 5] [--json]   (per class: n, median actual/estimate
+                                                               minutes and the suggested weight, median USD, the model's
+                                                               USD and the cost factor; lib/costEstimate.js. The ~$ cost
+                                                               estimates in show, next, fill, info and state use it;
+                                                               the weights and the order are never changed by it)

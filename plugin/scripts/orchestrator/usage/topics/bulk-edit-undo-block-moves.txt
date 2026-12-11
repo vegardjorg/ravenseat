@@ -1,0 +1,6 @@
+Bulk edit, undo, block moves and project proposals. Everything happens under the lock and is all or nothing.
+  edit-many: the fields `parked` (true | { reason?, to? } | null = take off hold; only waiting and proposed, like park) and
+       `batched` (true | false/null; same rules as add/edit), and the register fields area, fileRoot and features.
+       --dry: preview (what changed, warnings, the queue's version `changed`), writes nothing.
+       --expect-changed <iso>: refuses with exit 6 when the queue has changed after that time (the board previewed an
+       older queue). --json: the answer as JSON (for the board).

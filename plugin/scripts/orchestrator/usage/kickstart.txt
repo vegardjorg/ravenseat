@@ -1,0 +1,6 @@
+node scripts/orchestrator/queue.mjs kickstart [--json]          (which controls the project has and one next step, in plain words;
+                                                               read-only, works before init and without git)
+node scripts/orchestrator/queue.mjs kickstart gates [--apply]   (the project's own checks as gates; --apply writes them to
+                                                               queue.config.json, never over gates already set)
+node scripts/orchestrator/queue.mjs kickstart add [gates|secrets|ci]   (proposes the next step, or the named one, as a task;
+                                                               it starts only after approve; cli/kickstart.mjs)

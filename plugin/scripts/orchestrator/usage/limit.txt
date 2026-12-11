@@ -1,0 +1,8 @@
+node scripts/orchestrator/queue.mjs limit [<name> <val>]       (show or set limits: maxConcurrent, maxDPlus,
+                                                               maxPerDomain, maxDb (integer >= 0; maxDPlus at most
+                                                               maxConcurrent), dailyBudget <usd|off>,
+                                                               nightRun <on|off>, nightWindow <HH-HH>,
+                                                               autocompact <on|off>, parallelThreshold <0-1>,
+                                                               silentMin <minutes, 0 = off>,
+                                                               noAgentMin <minutes, 0 = off>)
+                                                               a slot limit below the use now is refused; --below-use sets it on purpose

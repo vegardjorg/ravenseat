@@ -1,0 +1,3 @@
+node scripts/orchestrator/queue.mjs edit-many --file <json> [--dry] [--expect-changed <iso>] [--json] [--by "..."]
+     ([{ id, project?, feature?, labels?, requires?, priority_bonus?, parked?, batched?, plan? }] or
+      { projects: {...}, tasks: [...] }; all or nothing. See bulk edit below.)

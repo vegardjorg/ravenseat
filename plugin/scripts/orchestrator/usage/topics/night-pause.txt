@@ -1,0 +1,4 @@
+Night pause: with limits.nightRun = false (`queue.mjs limit nightRun off`) `next` proposes nothing (exit 5,
+"Night pause until 06:00 ...") and `start` refuses (exit 5) within the night window (limits.nightWindow, default 23-06, Norwegian
+time). Running tasks finish, and `set`/`deliver`/merge continue; only new starts stop. As with
+the budget guard (exit 4) this is not an empty queue. `start --force` overrides. Default: on (no night pause).

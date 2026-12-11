@@ -1,0 +1,7 @@
+node scripts/orchestrator/queue.mjs set <id> <proposed|waiting|running|review|done|cancelled> [--remark "..."]
+
+node scripts/orchestrator/queue.mjs set <id> done [--findings "FINDINGS H=0 M=1 L=3 …"] [--result "…"] [--without-cost]
+     (measures the cost: the agents in the time log that belong to the task (the track label, fix rounds, and reviewers without
+      a label when their mission mentions the id), usage from the transcripts; saves cost {usd, tokens, turns,
+      agents} and findings {H, M, L, deferrable, reports} from the reviewers' FINDINGS lines or --findings (repeatable).
+      If the measurement fails, the task is set done anyway.)

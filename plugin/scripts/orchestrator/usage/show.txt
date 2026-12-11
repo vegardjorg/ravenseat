@@ -1,0 +1,7 @@
+node scripts/orchestrator/queue.mjs show                           (short: active ones, startable now and counts)
+node scripts/orchestrator/queue.mjs show <id>                      (one task, the same as info <id>)
+node scripts/orchestrator/queue.mjs show --full [--all]           (table: status, class, estimate, priority, blocker;
+                                                               the proposals separately at the bottom; --all/--grouped/
+                                                               --project also give the full one)
+
+node scripts/orchestrator/queue.mjs show [--all] [--project <pid>] [--grouped]   (--grouped: project → feature → tasks)

@@ -1,0 +1,3 @@
+node scripts/orchestrator/queue.mjs forecast [--project <pid>] [--days 28] [--json]   (Monte Carlo: when the
+                                                               remaining tasks (the focus stages, otherwise all open)
+                                                               are done at 50/85/95 %, from the daily throughput)

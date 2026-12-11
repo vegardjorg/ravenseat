@@ -1,0 +1,1 @@
+node scripts/orchestrator/queue.mjs test <id> <files...>          (runs tests.runFiles on the named test files in the task's worktree, in a heavy slot; refuses a file outside it; cli/testRun.mjs)

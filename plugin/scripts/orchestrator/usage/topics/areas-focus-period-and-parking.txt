@@ -1,0 +1,2 @@
+Areas, focus period and parking (the logic is in lib/queueLogic.js). All fields are optional; without focus and without parked
+the queue is ranked by priority alone.

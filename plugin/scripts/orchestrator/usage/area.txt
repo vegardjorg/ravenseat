@@ -1,0 +1,4 @@
+node scripts/orchestrator/queue.mjs area <oid> --title "..." [--description "..."] [--projects <pid> ...] [--remove <pid> ...]
+     [--expect-changed <iso>] [--json]
+     (creates/changes an area and sets the projects' `area`; a project belongs to one area. --delete refuses
+      when a project or the focus uses the area.) Also: queue.mjs project <pid> --area <oid|none>.

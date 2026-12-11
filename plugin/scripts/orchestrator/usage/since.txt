@@ -1,0 +1,7 @@
+node scripts/orchestrator/queue.mjs since [--window last-seen|24h|7d] [--json] [--mark] [--max <n>]
+     (what happened while you were away: Done, Stuck, Waiting on you and Spend, one line each, and the latest events
+      with failures marked; the same numbers as the board's "Since you left" band (lib/awaySummary.js). The window is
+      since the seen mark (<dataFolder>/seen.json), 24 hours without one; --mark sets the mark to now after printing.
+      What waits on you is grouped (FL-3): Decide before build, You must do yourself, Before release, Small findings
+      to batch, Operations, numbered 1..n once with the [id] (report.groupQuestions false: one count line).
+      Read only without --mark. Exit 2 on a usage error. cli/since.mjs)

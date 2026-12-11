@@ -1,0 +1,2 @@
+node scripts/orchestrator/queue.mjs explain <id> [--json]   (why one task stands where it stands: what holds it and what
+     it waits on; an archived task is said to be finished. Read-only, lib/logic/explain.js)

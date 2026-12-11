@@ -1,0 +1,8 @@
+node scripts/orchestrator/queue.mjs wiring <id> [--json]       (the task's wiring items, lib/wiringItems.js: receive
+                                                               records each `WIRE <file> | <what>` line of the track's
+                                                               report as an open item W1, W2, ...; set done and the
+                                                               done step of merge refuse while one is open, unless
+                                                               wiring.stop is false)
+node scripts/orchestrator/queue.mjs wiring <id> <item> --commit <sha> | --reject "<reason>" [--by "..."]
+     (closes one: --commit needs a commit in baseBranch that changes the item's file, --reject a non-empty reason;
+      both kept on the item with the time. Refused inside a track worktree; logged, so ravenseat undo takes it back.)

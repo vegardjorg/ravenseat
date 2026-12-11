@@ -1,0 +1,7 @@
+node scripts/orchestrator/queue.mjs away [status]   (the mode (approvals.mode), the switch, and the queued asks)
+node scripts/orchestrator/queue.mjs away on | off   (the switch in the data folder; approvals.mode queue or night works
+     without it. Neither asks)
+node scripts/orchestrator/queue.mjs away apply [ask-<n> ...] --by owner|theBoard
+     (runs every queued line whose question the owner answered "Run it", once, outside Claude Code, in the folder it was
+      queued from; marks it applied (or failed), and "Leave it" as skipped. A line whose record, branch or push guard
+      answer changed since it was queued is refused and not run. cli/away.mjs, lib/awayMode.js)

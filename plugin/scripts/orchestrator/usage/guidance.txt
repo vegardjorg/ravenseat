@@ -1,0 +1,2 @@
+node scripts/orchestrator/queue.mjs guidance [guided|quiet]     (one switch for advice about CI, gates and lockfiles, the
+                                                               light review, triage and gate proposals; never a guard)

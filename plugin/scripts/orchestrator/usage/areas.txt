@@ -1,0 +1,1 @@
+node scripts/orchestrator/queue.mjs areas                        (area -> projects, waiting, ready ones, min left, parked)

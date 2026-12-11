@@ -1,0 +1,5 @@
+node scripts/orchestrator/queue.mjs conflicts [--json] [--budget-ms <n>] [--max-checks <n>]   (read-only: each running,
+     picked or review track tip against baseBranch and against the other tips with git merge-tree --write-tree
+     (git >= 2.38; older git: changed-file overlap, with a note), cached per sha pair in <dataFolder>/conflict-predict.json,
+     and a suggested merge order. `orchestrator pulse` prints the same PREDICTED CONFLICT / CONFLICTS WITH BASE lines.
+     lib/conflictPredict.js)

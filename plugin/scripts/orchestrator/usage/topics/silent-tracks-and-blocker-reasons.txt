@@ -1,0 +1,4 @@
+Silent tracks and blocker reasons (the logic is in lib/queueLogic.js, the activity measurement in lib/trackActivity.js):
+  SILENT: `show`, `state` (the field `silent`) and `orchestrator pulse` warn about a running track whose worktree
+  has the branch but that has shown no sign of life (commit, worktree or track folder mtime, time log or transcript)
+  for limits.silentMin minutes (default 20; `limit silentMin <n>`, 0 = off).

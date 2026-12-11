@@ -11,7 +11,8 @@
 //   ravenseat <script> [args]            <script>.mjs, e.g. `ravenseat prepare-track EX-1 --branch queue/EX-1 --scratchpad <dir>`
 //   ravenseat help                       the key commands in groups (lib/cliHelp.js); in lite mode only the core loop
 //   ravenseat help all                   every command
-//   ravenseat help <command>             one queue command in full, or a script's header
+//   ravenseat help <command>             one queue command in full (usage/<command>.txt), or a script's header
+//   ravenseat help <topic>               a note that belongs to no single command (usage/topics/<topic>.txt)
 //   ravenseat --version                  the plugin's version ("unknown" in a vendored copy without the plugin manifest)
 //
 // In a plugin, bin/ravenseat (and bin/ravenseat.cmd on Windows) calls this file; the plugin's bin/ folder is on the Bash tool's PATH.
@@ -68,17 +69,21 @@ if (first && first !== 'help' && !HELP.ALIASES[first] && !scripts().includes(fir
 }
 
 if (!first || first === 'help' || first === '--help' || first === '-h') {
-  // The texts and the parsing are in lib/cliHelp.js; the full usage list lives as the comment at the top of queue.mjs.
+  // The short help and the suggestion are in lib/cliHelp.js; the usage text is one file per command in usage/
+  // (usage/index.js), and the notes that belong to no single command are the topics in usage/topics/.
+  const USAGE = createRequire(import.meta.url)('./usage/index.js');
   const what = rest[0];
-  const source = () => fs.readFileSync(path.join(HERE, 'queue.mjs'), 'utf8');
   let lines;
   if (!what) lines = HELP.shortHelp('ravenseat', { lite: liteMode() });
-  else if (what === 'all') lines = HELP.fullHelp(source(), scripts());
-  else if (HELP.ALIASES[what] || scripts().includes(what)) {
+  else if (what === 'all') {
+    lines = HELP.fullHelp(USAGE.usageSource(), scripts());
+    // The topics go before the last line (the internal scripts).
+    lines.splice(lines.length - 1, 0, `Topics (ravenseat help <topic>): ${USAGE.topics().join(', ')}`, '');
+  } else if (HELP.ALIASES[what] || scripts().includes(what)) {
     lines = HELP.scriptHeader(fs.readFileSync(path.join(HERE, `${HELP.ALIASES[what] ?? what}.mjs`), 'utf8'));
-  } else lines = HELP.commandHelp(source(), what);
+  } else lines = USAGE.commandLines(what) ?? USAGE.topicLines(what);
   if (!lines) {
-    console.error(HELP.unknownCommandMessage(what, HELP.knownCommands(scripts())));
+    console.error(HELP.unknownCommandMessage(what, [...HELP.knownCommands(scripts()), ...USAGE.topics()]));
     process.exit(1);
   }
   console.log(lines.join('\n'));
