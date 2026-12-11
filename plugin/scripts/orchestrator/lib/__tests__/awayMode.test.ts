@@ -742,3 +742,69 @@ describe('red first AUTO-2d: a spent record outside the asks file, so a rolled-b
     expect(p.push(`rm ${SPENT}`).permissionDecision).toBe('deny');
   });
 });
+
+// AUTO-2b (AUTO-2 round 4 security re-review lows). L1: the deny text of a line that holds a secret value carried the
+// override reason, and that reason names up to three id-shaped arguments (lib/approvalAsk.js idsOf), so a .env value
+// given as a positional argument came back in permissionDecisionReason. L2: readAsks gives {} for a file that does not
+// parse, so away status, summary and apply said 0 queued while the owner's queued lines sat in a broken file.
+describe('red first AUTO-2b: no secret value in the away deny text; a broken queued-asks.json is named', () => {
+  const AW = require('../awayMode.js');
+  const AA = require('../approvalAsk.js');
+  const SL = require('../secretLiterals.js');
+  const VALUE = 'fake-abcdef123456';
+
+  it('L1: through the push guard, a .env value as a positional override argument never reaches the deny text', () => {
+    const p = project();
+    p.awayOn();
+    fs.writeFileSync(path.join(p.folder, '.env'), `API_TOKEN=${VALUE}\n`);
+    const h = p.push(`ravenseat merge ${VALUE} --allow-guard`);
+    expect(h.permissionDecision).toBe('deny');
+    expect(String(h.permissionDecisionReason)).toMatch(/not queued/);
+    expect(String(h.permissionDecisionReason)).not.toContain(VALUE);
+    expect(p.asks()).toEqual({});
+  });
+
+  it('L1: awayDeny redacts the reason (secret, queued and answers alike); the rest of the reason stays', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-away-lit-'));
+    temporary.push(dir);
+    fs.writeFileSync(path.join(dir, '.env'), `API_TOKEN=${VALUE}\n`);
+    SL.reset({ mainTree: dir });
+    try {
+      const finding = { decision: 'ask', rule: 'override-flag', reason: `\`ravenseat merge ${VALUE}\` with --allow-guard: an override of a merge stop.` };
+      for (const away of [{ id: null, secret: true }, { id: 'ask-7' }, { id: null, answers: true }]) {
+        const r = AA.forMode(finding, 'default', { away });
+        expect(r.decision).toBe('deny');
+        expect(r.reason).not.toContain(VALUE);
+        expect(r.reason).toContain('an override of a merge stop');
+      }
+    } finally {
+      SL.reset();
+    }
+  });
+
+  it('L2: summary names a queued-asks.json that does not parse instead of 0 queued; readAsks keeps {}', () => {
+    const p = project();
+    fs.writeFileSync(path.join(p.folder, 'queued-asks.json'), '{"ask-1": {"status": "queued"');
+    const s = AW.summary({}, p.folder);
+    expect(s.text).toMatch(/queued-asks\.json does not parse/);
+    expect(s.text).toMatch(/queued-asks\.json\.prev/);
+    expect(s.text).not.toMatch(/0 queued ask/);
+    expect(AW.readAsks(p.folder)).toEqual({});
+    // A missing file is no trouble: 0 queued, as before.
+    const q = project();
+    expect(AW.summary({}, q.folder).text).toMatch(/0 queued ask\(s\) open/);
+  });
+
+  it('L2: away status and away apply name the broken file, and apply leaves it as it is', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queued-asks.json');
+    fs.writeFileSync(file, '{"ask-1": {"status": "queued"');
+    const st = p.away('status');
+    expect(st.stdout).toMatch(/queued-asks\.json does not parse/);
+    const ap = p.away('apply', '--by', 'owner');
+    expect(ap.stdout).toMatch(/queued-asks\.json.*does not parse/);
+    expect(ap.stdout).toMatch(/queued-asks\.json\.prev/);
+    expect(ap.stdout).not.toContain('No queued asks.');
+    expect(fs.readFileSync(file, 'utf8')).toBe('{"ask-1": {"status": "queued"');
+  });
+});

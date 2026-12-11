@@ -108,7 +108,9 @@ function forMode(finding, mode, { away = null } = {}) {
 /**
  * Away mode (AUTO-2, lib/awayMode.js): EVERY main-session ask (approval or not: a push question, an unread push too)
  * becomes a deny that says the line is queued for the owner and the work goes on. The deny is final for this line: a
- * retry another way would be the same override without the owner. Pure.
+ * retry another way would be the same override without the owner. AUTO-2b (L1): the reason names up to three id-shaped
+ * arguments (idsOf), so a .env value given as a positional argument would come back in the deny text; the reason goes
+ * through awayReason first. Reads the project's secret values (lib/secretLiterals.js), else pure.
  * @param {{ decision: string, reason: string, rule?: string }} finding
  * @param {{ id?: string|null, answers?: boolean, secret?: boolean }} away id: the queued ask; answers: the line applies or
  *   answers queued asks itself, so nothing new is queued; secret: the line holds a key or secret value, never stored
@@ -125,7 +127,25 @@ function awayDeny(finding, away) {
   const next = unread
     ? ' Go on with other work. If you still need it, rewrite it readable (Write/Edit for notes, one command per call); never retry this line another way.'
     : ' Go on with other work; never retry this line another way.';
-  return { ...finding, decision: 'deny', away: away.id ?? null, reason: `${finding.reason} ${queued}${next}` };
+  return { ...finding, decision: 'deny', away: away.id ?? null, reason: `${awayReason(finding)} ${queued}${next}` };
+}
+
+/** The board's key in a text: an X-Queue-Key header value or the key link (as lib/awayMode.js BOARD_KEY). */
+const BOARD_KEY_VALUE = /(x-queue-key\s*:?\s*["']?)[^\s"']+|([#&?]key=)[A-Za-z0-9_-]{16,}/gi;
+
+/**
+ * The guard's reason for the away deny, with every secret value replaced (AUTO-2b, L1): the project's .env values and
+ * secret patterns (lib/askBundle.js redact, which runs lib/secretLiterals.js redactLiterals first) and the board's key.
+ * Fails closed: when the redaction cannot run, the reason is left out and only the rule is named.
+ * @param {{ reason?: string, rule?: string }} finding
+ */
+function awayReason(finding) {
+  try {
+    const text = require('./askBundle.js').redact(String(finding?.reason ?? '')).text;
+    return text.replace(BOARD_KEY_VALUE, (_, h, k) => `${h ?? k}[REDACTED:board-key]`);
+  } catch {
+    return `A guard stopped this line (rule ${String(finding?.rule ?? 'unknown')}); its reason is left out here.`;
+  }
 }
 
 // ---- The queue CLI's overrides -----------------------------------------------------------------------------------
