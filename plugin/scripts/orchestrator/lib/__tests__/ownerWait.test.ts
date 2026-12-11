@@ -12,7 +12,9 @@
 //   - one waiter at a time (ALREADY WAITING), a stale lock is taken over, the lock and the heartbeat are removed on exit,
 //   - the heartbeat file is written, and the board's heartbeatState reads it.
 // And the reminder line (IN-9 #61): waitingOnYouLine gives "N waiting on you: <ids>" for the open owner questions, and
-// `orchestrator pulse` prints it every round, so the orchestrator can repeat it in the chat instead of a blocking dialog.
+// `orchestrator pulse` prints it, so the orchestrator can repeat it in the chat instead of a blocking dialog.
+// OQ-QUIET: with `quiet` the line comes only when the set of open ids changed since the last print in the session
+// (again after compaction through forgetQuiet, or when asked with force), from a small state file.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -31,6 +33,7 @@ type Queue = {
   [k: string]: unknown;
 };
 type Act = { action: string; id: string };
+type Quiet = { folder?: string; file?: string; session?: string | null; kind?: string; force?: boolean; now?: number };
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const W = require('../ownerWait.js') as {
@@ -45,7 +48,15 @@ const W = require('../ownerWait.js') as {
   tracksLine: (keys: string[]) => string;
   pidAlive: (pid: unknown) => boolean;
   heartbeatState: (folder: string, now?: number) => { listening: boolean; beatAt: string | null };
-  waitingOnYouLine: (q: Queue, o?: { max?: number; reminder?: string }) => string | null;
+  waitingOnYouLine: (q: Queue, o?: { max?: number; reminder?: string; quiet?: Quiet | null }) => string | null;
+  QUIET_KEEP: number;
+  quietFile: (folder: string | null | undefined) => string | null;
+  quietStep: (
+    state: unknown,
+    o: { key: string; ids: string[]; force?: boolean; now?: number },
+  ) => { print: boolean; write: boolean; state: { lines: Record<string, { ids: string[]; at: string }> } };
+  quietSays: (ids: string[], o?: Quiet) => boolean;
+  forgetQuiet: (folder: string | null, o?: { file?: string | null }) => boolean;
   decideLine: (q: Queue | null, o?: { reminder?: string; now?: number }) => string | null;
   inTrackSession: (input: { agent?: { id?: string }; cwd?: string }) => boolean;
 };
@@ -473,7 +484,7 @@ describe('waitingOnYouLine: the reminder the orchestrator repeats in the chat', 
     });
   });
 
-  it('queue.mjs orchestrator pulse prints the line every round, and none without open questions', () => {
+  it('queue.mjs orchestrator pulse prints the line, and none without open questions', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-waiting-'));
     try {
       const env = {
@@ -500,6 +511,131 @@ describe('waitingOnYouLine: the reminder the orchestrator repeats in the chat', 
     } finally {
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
+  });
+});
+
+// OQ-QUIET: the same 7 ids came on 13 pulses in a row. With quiet, the line comes only when the open set changed since
+// the last print in the session, again after compaction (forgetQuiet) or when asked (force).
+describe('the quiet reminder (OQ-QUIET): the line only when the set of open ids changes', () => {
+  const NOW = Date.parse(T1);
+  const open = (...ids: string[]): Queue => ({
+    tasks: [],
+    question: Object.fromEntries(
+      ids.map((id, i) => [id, { type: 'question', text: `${id}?`, added_at: new Date(Date.parse(T0) + i * 60_000).toISOString() }]),
+    ),
+  });
+  let dir = '';
+  let file = '';
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-quiet-'));
+    file = path.join(dir, 'quiet-state.json');
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+
+  describe('quietStep (pure)', () => {
+    it('prints the first time, stays quiet on the same set in any order, prints when the set grows or shrinks', () => {
+      const a = W.quietStep(null, { key: 'waiting s', ids: ['Q-2', 'Q-1'], now: NOW });
+      expect(a).toMatchObject({ print: true, write: true });
+      expect(a.state.lines['waiting s']).toEqual({ ids: ['Q-1', 'Q-2'], at: T1 });
+      const b = W.quietStep(a.state, { key: 'waiting s', ids: ['Q-1', 'Q-2', 'Q-2'], now: NOW + 1 });
+      expect(b).toMatchObject({ print: false, write: false });
+      expect(b.state).toEqual(a.state);
+      expect(W.quietStep(a.state, { key: 'waiting s', ids: ['Q-1', 'Q-2', 'Q-3'] }).print).toBe(true);
+      expect(W.quietStep(a.state, { key: 'waiting s', ids: ['Q-2'] }).print).toBe(true);
+      // The same count with another id is a change too.
+      expect(W.quietStep(a.state, { key: 'waiting s', ids: ['Q-1', 'Q-9'] }).print).toBe(true);
+    });
+
+    it('nothing open never prints; the empty set is remembered, so the same ids opening again print again', () => {
+      expect(W.quietStep(null, { key: 'k', ids: [] })).toMatchObject({ print: false, write: false });
+      const a = W.quietStep(null, { key: 'k', ids: ['Q-1'], now: NOW });
+      const none = W.quietStep(a.state, { key: 'k', ids: [], now: NOW + 1 });
+      expect(none).toMatchObject({ print: false, write: true });
+      expect(W.quietStep(none.state, { key: 'k', ids: ['Q-1'] }).print).toBe(true);
+    });
+
+    it('force prints an unchanged set (when asked); another key (session or kind) has its own record', () => {
+      const a = W.quietStep(null, { key: 'waiting s1', ids: ['Q-1'], now: NOW });
+      expect(W.quietStep(a.state, { key: 'waiting s1', ids: ['Q-1'], force: true })).toMatchObject({ print: true, write: false });
+      expect(W.quietStep(a.state, { key: 'waiting s2', ids: ['Q-1'] }).print).toBe(true);
+    });
+
+    it('keeps the newest QUIET_KEEP records, and a broken state counts as nothing printed', () => {
+      let state: unknown = null;
+      for (let i = 0; i < W.QUIET_KEEP + 5; i++) state = W.quietStep(state, { key: `k${i}`, ids: ['Q-1'], now: NOW + i * 1000 }).state;
+      const keys = Object.keys((state as { lines: object }).lines);
+      expect(keys).toHaveLength(W.QUIET_KEEP);
+      expect(keys).toContain(`k${W.QUIET_KEEP + 4}`);
+      expect(keys).not.toContain('k0');
+      for (const broken of ['text', [], { lines: [] }, { lines: 'x' }, { lines: { k: { ids: 'Q-1' } } }])
+        expect(W.quietStep(broken, { key: 'k', ids: ['Q-1'] }).print).toBe(true);
+    });
+  });
+
+  describe('waitingOnYouLine with quiet (the state file)', () => {
+    it('the first round prints, an unchanged round is quiet, a resolved question prints the new set', () => {
+      const quiet = { file, session: 's1' };
+      expect(W.waitingOnYouLine(open('Q-1', 'Q-2'), { quiet })).toBe('2 waiting on you: Q-1, Q-2');
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')).lines['waiting s1'].ids).toEqual(['Q-1', 'Q-2']);
+      for (let i = 0; i < 12; i++) expect(W.waitingOnYouLine(open('Q-1', 'Q-2'), { quiet })).toBeNull();
+      expect(W.waitingOnYouLine({ ...open('Q-1', 'Q-2'), resolved: ['Q-1'] }, { quiet })).toBe('1 waiting on you: Q-2');
+      expect(W.waitingOnYouLine({ ...open('Q-1', 'Q-2'), resolved: ['Q-1'] }, { quiet })).toBeNull();
+      // All answered: no line; the same question opening again (an undo) prints again.
+      expect(W.waitingOnYouLine({ ...open('Q-2'), resolved: ['Q-2'] }, { quiet })).toBeNull();
+      expect(W.waitingOnYouLine(open('Q-2'), { quiet })).toBe('1 waiting on you: Q-2');
+    });
+
+    it('when asked (force) and after compaction (forgetQuiet) it prints again', () => {
+      const quiet = { file, session: 's1' };
+      W.waitingOnYouLine(open('Q-1'), { quiet });
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBeNull();
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet: { ...quiet, force: true } })).toBe('1 waiting on you: Q-1');
+      expect(W.forgetQuiet(null, { file })).toBe(true);
+      expect(fs.existsSync(file)).toBe(false);
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBe('1 waiting on you: Q-1');
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBeNull();
+    });
+
+    it('the session comes from the orchestrator cursor: a new pulse name or a newly bound session prints again', () => {
+      const cursor = (x: Record<string, unknown>) => fs.writeFileSync(path.join(dir, 'orchestrator.json'), JSON.stringify(x));
+      const quiet = { file, folder: dir };
+      cursor({ session: 'main', session_id: 'abc' });
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBe('1 waiting on you: Q-1');
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBeNull();
+      cursor({ session: 'main', session_id: 'def' });
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBe('1 waiting on you: Q-1');
+      cursor({ session: 'rotated', session_id: 'def' });
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBe('1 waiting on you: Q-1');
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBeNull();
+    });
+
+    it('reminder full prints every round, off never; without quiet the line comes every time', () => {
+      const quiet = { file, session: 's1' };
+      for (let i = 0; i < 3; i++) expect(W.waitingOnYouLine(open('Q-1'), { quiet, reminder: 'full' })).toBe('1 waiting on you: Q-1');
+      expect(fs.existsSync(file)).toBe(false);
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet, reminder: 'off' })).toBeNull();
+      for (let i = 0; i < 3; i++) expect(W.waitingOnYouLine(open('Q-1'))).toBe('1 waiting on you: Q-1');
+    });
+
+    it('fails open: a broken state file, an unwritable place or no family row prints the line', () => {
+      fs.writeFileSync(file, '{ not json');
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet: { file, session: 's1' } })).toBe('1 waiting on you: Q-1');
+      // A state "file" that is a folder: it can be neither read nor replaced, so every round prints.
+      const folderFile = path.join(dir, 'a-folder');
+      fs.mkdirSync(folderFile);
+      for (let i = 0; i < 2; i++) expect(W.quietSays(['Q-1'], { file: folderFile, session: 's1' })).toBe(true);
+      // No folder: no state file, so the line comes.
+      expect(W.quietSays(['Q-1'], {})).toBe(true);
+      expect(W.quietFile(null)).toBeNull();
+      expect(W.forgetQuiet(null)).toBe(false);
+    });
+
+    it('quietFile: the waiting-line family file in the data folder (null until lib/store/families.js has the row)', () => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const FAM = require('../store/families.js') as { all: () => { name: string; file?: string }[] };
+      const row = FAM.all().find((f) => f.name === 'waiting-line');
+      expect(W.quietFile(dir)).toBe(row?.file ? path.join(dir, row.file) : null);
+    });
   });
 });
 
