@@ -3,14 +3,14 @@
 //
 // planCommand dispatches the plan sub-commands (show, get, new, edit, prioritize, prioritize-many, combine, drop,
 // verify, undo, capture, inbox, propose, accept, decline, merge, rules, check, modules, backup, active, doc, shape,
-// checkpoint, postcheck and challenge); the rules are in lib/queuePlan.js (the plan gate in lib/planGate.js,
-// lib/checkpoint.js, lib/planPostCheck.js and lib/devilsAdvocate.js).
+// checkpoint, postcheck, challenge and cleanup); the rules are in lib/queuePlan.js (the plan gate in lib/planGate.js,
+// lib/checkpoint.js, lib/planPostCheck.js, lib/devilsAdvocate.js and lib/planCleanup.js).
 //
 // Why a module: queue.mjs was one file of about 6,300 lines. It is now a thin entry point (the usage comment and the
 // dispatch on the command word) plus the modules in cli/. The code was moved as it was: same output, exit codes and files.
 //
 // Used by: queue.mjs (dispatch).
-// Tested in: lib/__tests__/queuePlan.test.ts, queuePlanDoc.test.ts, queuePlanMap.test.ts, queuePlanWork.test.ts, queueFeatures.test.ts.
+// Tested in: lib/__tests__/queuePlan.test.ts, queuePlanDoc.test.ts, queuePlanMap.test.ts, queuePlanWork.test.ts, queueFeatures.test.ts, planCleanup.test.ts.
 // =============================================================
 
 import fs from 'node:fs';
@@ -225,6 +225,53 @@ function planChallenge(json) {
   }
   console.log(`Appended the devil's advocate (3 objections and the cheapest test) under ${source.path}${source.anchor ? ` ${source.anchor}` : ''}.`);
   console.log('It changes nothing by itself: weigh it with the owner before the plan goes to ready.');
+}
+
+/** How many base-branch commit subjects `plan cleanup` reads for the ids (newest first). */
+const CLEANUP_COMMITS = 5000;
+
+/**
+ * `plan cleanup [--json]` (PC-1, lib/planCleanup.js): one computed verdict per plan entry that is not dropped, each with
+ * one line of evidence (built? close, in queue, maybe fixed, dead source path, anchor without heading, possible
+ * duplicate, add-as-task candidate, stale?). Read-only: git log on the base branch and the plan check, nothing written.
+ */
+function planCleanup(json) {
+  const PCU = require('./lib/planCleanup.js');
+  const base = require('./lib/queueConfig.js').config().baseBranch ?? 'main';
+  const queue = readQueueForPlan();
+  const reg = readPlans();
+  const commits = String(gitRead(['log', base, `--max-count=${CLEANUP_COMMITS}`, '--format=%h%x09%s']) ?? '')
+    .split('\n')
+    .map((l) => {
+      const i = l.indexOf('\t');
+      return i > 0 ? { sha: l.slice(0, i), subject: l.slice(i + 1) } : null;
+    })
+    .filter(Boolean);
+  const changedSince = (files, since) => {
+    const t = Date.parse(since);
+    const safe = files.filter((f) => typeof f === 'string' && f && !f.startsWith('-'));
+    if (!Number.isFinite(t) || !safe.length) return [];
+    const out = gitRead(['log', '--format=', '--name-only', `--since=${new Date(t).toISOString()}`, base, '--', ...safe]);
+    return [...new Set(String(out ?? '').split('\n').map((s) => s.trim()).filter(Boolean))].sort();
+  };
+  const check = P.check(reg, queue, { existsPath: existsSource, readDoc });
+  const r = PCU.cleanup(reg, queue, { commits, changedSince, check });
+  if (json) {
+    console.log(JSON.stringify({ ok: true, changed: reg.changed ?? null, base, ...r }));
+    return;
+  }
+  const open = r.rows.filter((x) => x.verdict !== 'ok');
+  console.log(
+    `Plan cleanup: ${r.rows.length} entries (${r.dropped} dropped not listed), ${open.length} with a verdict. ` +
+      `Read-only; close, keep or add through the board or the plan commands.`,
+  );
+  let previous = null;
+  for (const x of open) {
+    if (x.verdict !== previous) console.log(`\n${x.label} (${r.counts[x.verdict]})`);
+    previous = x.verdict;
+    console.log(`  ${cut(`${x.id}: ${x.evidence}`, WIDTH - 2)}`);
+  }
+  if (r.counts.ok) console.log(`\nNo action: ${r.counts.ok} entr(ies).`);
 }
 
 /**
@@ -582,9 +629,11 @@ function planSubcommand() {
     planPostcheck(json);
   } else if (under === 'challenge') {
     planChallenge(json);
+  } else if (under === 'cleanup') {
+    planCleanup(json);
   } else {
     die(
-      'Use: ravenseat plan <show|get|new|edit|prioritize|prioritize-many|combine|verify|undo|capture|inbox|propose|accept|decline|merge|active|rules|check|areas|backup|doc|shape|checkpoint|postcheck|challenge> ...  (see the top of the file)',
+      'Use: ravenseat plan <show|get|new|edit|prioritize|prioritize-many|combine|verify|undo|capture|inbox|propose|accept|decline|merge|active|rules|check|areas|backup|doc|shape|checkpoint|postcheck|challenge|cleanup> ...  (see the top of the file)',
       under ? 1 : 0,
     );
   }
