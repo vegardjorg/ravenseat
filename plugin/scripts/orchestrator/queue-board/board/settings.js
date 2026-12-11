@@ -1887,7 +1887,7 @@ async function saveLimit(f, val, errorEl, extra = null) {
         type: 'button',
         class: 'button button-muted limit-below-use',
         text: 'Set it anyway',
-        'aria-label': `Set ${f.title.toLowerCase()} to ${body.val} anyway`,
+        'aria-label': `Set it anyway: ${f.title.toLowerCase()} to ${body.val}`,
         onclick: () => saveLimit(f, body.val, errorEl, { belowUse: true, ...(e.answer.guardConfirmed ? { confirm: true } : {}) }),
       });
       errorEl.append(' ', again);
