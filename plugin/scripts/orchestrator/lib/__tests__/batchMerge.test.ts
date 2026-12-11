@@ -731,6 +731,25 @@ describe('RV-BM2: the pure verdict rules', { concurrent: true, timeout: 240_000 
     expect(cut.out).toMatch(/BATCH GATE CUT OFF/);
     expect(cut.out).not.toContain('ALL GREEN');
     expect(BM.gateVerdict({ code: cut.code, out: fs.readFileSync(cutFile, 'utf8') }).notRun).toEqual(expect.any(String));
+    // r2 L1: a spawn that fails (a missing program: 'error', then 'close') ends once with exit 3 and NOT STARTED, never
+    // exit 1 (red first: the second close of the file threw EBADF and the tee exited 1, read as red).
+    const failed = await new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+      const failFile = path.join(dir, 'fail.log');
+      const child = spawn(
+        process.execPath,
+        BM.teeArgs({ outFile: failFile, maxMs: 60_000, gateArgs: [script], program: path.join(dir, 'no-such-node.exe') }),
+        { env: cleanEnv({}), stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      let out = '';
+      let err = '';
+      child.stdout.setEncoding('utf8').on('data', (d: string) => { out += d; });
+      child.stderr.setEncoding('utf8').on('data', (d: string) => { err += d; });
+      child.on('close', (code) => resolve({ code, out, err }));
+    });
+    expect(failed.err).not.toMatch(/EBADF/);
+    expect(failed.code).toBe(3);
+    expect(failed.out).toMatch(/BATCH GATE NOT STARTED/);
+    expect(BM.gateVerdict({ code: failed.code, out: failed.out }).notRun).toEqual(expect.any(String));
     // L3: gates.mjs exit 2 (a usage stop) is no verdict.
     expect(BM.gateVerdict({ code: 2, out: 'use: gates.mjs --quick|--full' }).notRun).toMatch(/usage/);
   });

@@ -374,46 +374,58 @@ function gateVerdict({ code, out }) {
  * plain CommonJS and uses nothing from this module's scope. gates.mjs runs under lib/treeRun.js's guard (its tree ends
  * when the tee dies). At `maxMs` the tree is ended, a BATCH GATE CUT OFF line written, and the tee exits 3 (not
  * completed: no verdict, as gates.mjs's own exit 3); a gate that ended without an exit code is exit 3 too.
- * argv: <outFile> <maxMs> <treeRun.js> <node args of the gate...>
+ * r2: a spawn that fails (Node fires 'error', then 'close' with a negative code) ends once, with BATCH GATE NOT STARTED
+ * and exit 3: whatever comes after the first end does nothing, so the file is closed once and the exit code stays 3.
+ * argv: <outFile> <maxMs> <treeRun.js> <program (node)> <node args of the gate...>
  */
 function batchGateTee() {
   const fs = require('node:fs');
   const { spawn } = require('node:child_process');
-  const [outFile, maxMs, treeRun, ...gateArgs] = process.argv.slice(1);
+  const [outFile, maxMs, treeRun, program, ...gateArgs] = process.argv.slice(1);
   const TR = require(treeRun);
   const fd = fs.openSync(outFile, 'w');
+  let ended = false;
   const both = (chunk) => {
     process.stdout.write(chunk);
-    fs.writeSync(fd, chunk);
+    if (!ended) fs.writeSync(fd, chunk);
   };
-  const child = spawn(process.execPath, TR.guardExecArgs(gateArgs), {
+  /** Ends the tee once: its last line, the file closed, the exit code. */
+  const end = (line, code) => {
+    if (ended) return;
+    if (line) both(line);
+    ended = true;
+    fs.closeSync(fd);
+    process.exitCode = code;
+  };
+  let cut = false;
+  let timer = null;
+  const child = spawn(program, TR.guardExecArgs(gateArgs), {
     stdio: ['ignore', 'pipe', 'inherit'],
     detached: process.platform !== 'win32',
     windowsHide: true,
   });
-  let cut = false;
-  const timer = setTimeout(() => {
-    cut = true;
-    TR.killTree(child.pid);
-  }, Number(maxMs));
-  child.stdout.on('data', both);
   child.on('error', (e) => {
     clearTimeout(timer);
-    both(`BATCH GATE NOT STARTED: ${e.message}\n`);
-    fs.closeSync(fd);
-    process.exitCode = 3;
+    end(`BATCH GATE NOT STARTED: ${e.message} (no verdict)\n`, 3);
   });
   child.on('close', (code) => {
     clearTimeout(timer);
-    if (cut) both(`BATCH GATE CUT OFF: the gate ran past its bound of ${Math.round(Number(maxMs) / 1000)} s; its tree was ended (no verdict)\n`);
-    fs.closeSync(fd);
-    process.exitCode = cut || !Number.isInteger(code) ? 3 : code;
+    if (cut) end(`BATCH GATE CUT OFF: the gate ran past its bound of ${Math.round(Number(maxMs) / 1000)} s; its tree was ended (no verdict)\n`, 3);
+    else end(null, Number.isInteger(code) && code >= 0 ? code : 3);
   });
+  if (child.stdout) child.stdout.on('data', both);
+  timer = setTimeout(() => {
+    cut = true;
+    if (child.pid) TR.killTree(child.pid);
+  }, Number(maxMs));
 }
 
-/** The node argv that runs `gateArgs` (node arguments: the script and its options) under batchGateTee. Pure. */
-const teeArgs = ({ outFile, maxMs, gateArgs }) => [
-  '-e', `(${batchGateTee.toString()})()`, '--', outFile, String(maxMs), path.join(__dirname, 'treeRun.js'), ...gateArgs,
+/**
+ * The node argv that runs `gateArgs` (node arguments: the script and its options) under batchGateTee. `program` is the
+ * node the gate runs on (process.execPath; a test names a missing one to see a failed spawn). Pure.
+ */
+const teeArgs = ({ outFile, maxMs, gateArgs, program = process.execPath }) => [
+  '-e', `(${batchGateTee.toString()})()`, '--', outFile, String(maxMs), path.join(__dirname, 'treeRun.js'), program, ...gateArgs,
 ];
 
 /**
