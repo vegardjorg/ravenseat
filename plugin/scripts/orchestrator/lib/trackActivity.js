@@ -150,14 +150,63 @@ function lastActivity({
 }
 
 /**
+ * The newest beat in a launcher heartbeat file (GONE-LAUNCHED): its JSON `beatAt` when it has one (as lib/pidIdentity.js
+ * heartbeatStale reads { pid, beatAt }), else the file's mtime. A file that cannot be read: null (no beat yet).
+ * @param {string} file
+ * @returns {number|null}
+ */
+function heartbeatMs(file) {
+  let st;
+  try {
+    st = fs.statSync(file);
+  } catch {
+    return null; // error-ignored: no heartbeat file yet is no beat
+  }
+  try {
+    const at = Date.parse(JSON.parse(fs.readFileSync(file, 'utf8'))?.beatAt ?? '');
+    if (Number.isFinite(at)) return at;
+  } catch {
+    // error-ignored: not JSON, the mtime is the beat
+  }
+  return st.mtimeMs;
+}
+
+/**
+ * What the queue can see of a launched track's life (GONE-LAUNCHED), the `launch` input of lib/logic/attempt.js goneAgent:
+ * null when the attempt was not launched with a pid or a heartbeat file (nothing to check, as before).
+ * @param {{ at?: unknown, pid?: unknown, heartbeat_file?: unknown, mode?: string }|null|undefined} launched
+ * @param {{ alive?: ((holder: { pid: number, started: unknown }) => boolean)|null, readBeat?: (file: string) => number|null }} [o]
+ * @returns {null | { pid: number|null, pidDead: boolean, heartbeat: boolean, beatMs: number|null, atMs: number|null }}
+ */
+function launchedLife(launched, { alive = null, readBeat = heartbeatMs } = {}) {
+  if (!launched || typeof launched !== 'object') return null;
+  const pid = Number.isInteger(launched.pid) && launched.pid > 0 && launched.mode !== 'cloud' ? launched.pid : null;
+  const file = typeof launched.heartbeat_file === 'string' && launched.heartbeat_file ? launched.heartbeat_file : null;
+  if (!pid && !file) return null;
+  const isAlive = alive ?? ((h) => require('./pidIdentity.js').holderAlive(h));
+  let pidDead = false;
+  try {
+    pidDead = pid ? !isAlive({ pid, started: launched.at ?? null }) : false;
+  } catch {
+    pidDead = false; // error-ignored: a pid that cannot be judged is not called dead
+  }
+  const atMs = Date.parse(String(launched.at ?? ''));
+  return { pid, pidDead, heartbeat: !!file, beatMs: file ? readBeat(file) : null, atMs: Number.isFinite(atMs) ? atMs : null };
+}
+
+/**
  * The running attempts whose agent is gone (IN-16, lib/logic/attempt.js goneAgent): per task in running or review, the
  * current attempt after the rows, its agent's transcript (mtime and session), the agent's newest row, the sessions with a
- * SessionEnd row and the orchestrator cursor. Read only; a source that cannot be read gives nothing, so nothing is said.
+ * SessionEnd row and the orchestrator cursor. An attempt started by tracks.launch (GONE-LAUNCHED: markLaunched stored
+ * `launched` { at, pid, heartbeat_file, mode }) is checked too, also without a session id: its pid through
+ * lib/pidIdentity.js holderAlive (pid reuse: started = launched.at; not for mode cloud, whose pid is not on this machine)
+ * and its heartbeat file (launchedLife). Read only; a source that cannot be read gives nothing, so nothing is said.
  * @param {{ tasks: object[], rows: object[], cursor?: object|null, find: (agentId: string) => string|null,
- *   sessionOf: (p: string) => string|null, now?: number, quietMin: number }} x
- * @returns {{ id: string, attempt: string, agent: string|null, quietMs: number, sign: string }[]}
+ *   sessionOf: (p: string) => string|null, now?: number, quietMin: number,
+ *   alive?: (holder: { pid: number, started: unknown }) => boolean, readBeat?: (file: string) => number|null }} x
+ * @returns {{ id: string, attempt: string, agent: string|null, quietMs: number, sign: string, by?: string, pid?: number }[]}
  */
-function goneAttempts({ tasks, rows, cursor = null, find, sessionOf, now = Date.now(), quietMin }) {
+function goneAttempts({ tasks, rows, cursor = null, find, sessionOf, now = Date.now(), quietMin, alive = null, readBeat = heartbeatMs }) {
   const AT = require('./logic/attempt.js');
   if (!(quietMin > 0)) return [];
   const ended = (rows ?? []).filter((r) => r?.event === 'session' && r.trigger === 'end' && r.session_id).map((r) => r.session_id);
@@ -165,21 +214,25 @@ function goneAttempts({ tasks, rows, cursor = null, find, sessionOf, now = Date.
   for (const o of tasks ?? []) {
     if (!['running', 'review'].includes(o?.status) || o.cloud || !AT.hasOpen(o.attempts)) continue;
     const x = AT.current({ attempts: AT.deriveRunning(o.attempts, rows ?? [], { taskId: o.id }).attempts });
-    if (x?.state !== 'running' || !x.session_id) continue;
+    if (x?.state !== 'running') continue;
+    const launch = launchedLife(x.launched, { alive, readBeat });
+    if (!x.session_id && !launch) continue;
     let transcript = null;
     try {
-      const p = find(x.session_id);
+      const p = x.session_id ? find(x.session_id) : null;
       if (p) transcript = { session: sessionOf(p), mtimeMs: fs.statSync(p).mtimeMs };
     } catch {
       transcript = null; // error-ignored: no transcript known, nothing is said
     }
-    const lastRowMs = (rows ?? [])
-      .filter((r) => r?.agent_id === x.session_id)
-      .reduce((m, r) => Math.max(m, Date.parse(r.time ?? '') || -Infinity), -Infinity);
-    const gone = AT.goneAgent({ attempt: x, transcript, lastRowMs, ended, cursor, now, quietMin });
+    const lastRowMs = x.session_id
+      ? (rows ?? [])
+          .filter((r) => r?.agent_id === x.session_id)
+          .reduce((m, r) => Math.max(m, Date.parse(r.time ?? '') || -Infinity), -Infinity)
+      : null;
+    const gone = AT.goneAgent({ attempt: x, transcript, lastRowMs, ended, cursor, now, quietMin, launch });
     if (gone) out.push({ id: o.id, attempt: x.id, ...gone });
   }
   return out;
 }
 
-module.exports = { newestMtime, agentsByTask, transcriptsRoot, findTranscript, lastActivity, goneAttempts, SKIP_DIRS };
+module.exports = { newestMtime, agentsByTask, transcriptsRoot, findTranscript, lastActivity, goneAttempts, launchedLife, heartbeatMs, SKIP_DIRS };
