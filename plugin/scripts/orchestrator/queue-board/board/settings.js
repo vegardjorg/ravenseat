@@ -1866,10 +1866,11 @@ async function undoAutoAccept(id, errorEl) {
   }
 }
 
-async function saveLimit(f, val, errorEl) {
+async function saveLimit(f, val, errorEl, extra = null) {
   errorEl.hidden = true;
+  const body = { name: f.name, val: String(val).trim(), ...(extra ?? {}) };
   try {
-    const answer = await writeWithGuard('/api/limit', { name: f.name, val: String(val).trim() });
+    const answer = await writeWithGuard('/api/limit', body);
     if (!answer) return; // aborted
     messageWithInfo(`${f.title}: saved`, answer);
     await getSettings();
@@ -1878,6 +1879,20 @@ async function saveLimit(f, val, errorEl) {
     // The message from queue.mjs (or the guard rules) is shown by the field.
     errorEl.textContent = e.message;
     errorEl.hidden = false;
+    // LIM-BELOW (PL-FINDING-19): a slot limit below what is in use now is refused (LIM-1). The refusal stays in sight
+    // and one button sets it anyway (`ravenseat limit <name> <value> --below-use`). Guard warnings the owner already
+    // confirmed for this value are not asked again.
+    if (e.status === 409 && e.answer?.belowUse && !extra?.belowUse) {
+      const again = el('button', {
+        type: 'button',
+        class: 'button button-muted limit-below-use',
+        text: 'Set it anyway',
+        'aria-label': `Set ${f.title.toLowerCase()} to ${body.val} anyway`,
+        onclick: () => saveLimit(f, body.val, errorEl, { belowUse: true, ...(e.answer.guardConfirmed ? { confirm: true } : {}) }),
+      });
+      errorEl.append(' ', again);
+      again.focus();
+    }
   }
 }
 
