@@ -110,14 +110,30 @@ describe('partialGates: PARTIAL only because the gates never ran', () => {
     expect(SW.partialOnlyGates(RES('DONE', '-'))).toBe(false);
   });
 
-  it('a line with the receive command, never a receive of its own (receive with PARTIAL is the owner\'s)', () => {
+  it('JAM-9b: starts receive once (receive runs the quick gate and counts it DONE when green); the second find asks', () => {
+    const facts = { deliveries: [{ id: 'A', status: 'PARTIAL', mtimeMs: NOW - 30 * MIN }], reports: { A: RES('PARTIAL', '-') }, scratch: '/s' };
+    const { f, first, second } = twice(facts);
+    expect(f.calls).toEqual([['run', 'receive', 'A', '--scratchpad', '/s']]);
+    expect(first.lines[0]).toMatch(/^FIXED partialGates A: PARTIAL only because the gates never ran.*started ravenseat receive A --scratchpad \/s/);
+    expect(f.rows[0]).toMatchObject({ event: 'stuck-fixed', state: 'partialGates', task: 'A' });
+    expect(second.items[0]).toMatch(/^STUCK partialGates A: .*acted once already.*Next: ravenseat receive A/);
+  });
+
+  it('JAM-9b: a PARTIAL with open WIRE lines or owner questions is no partialGates row (a plain delivered row)', () => {
+    for (const report of [`${RES('PARTIAL', '-')}WIRE src/nav.js | add X\n`, RES('PARTIAL', '-').replace('ownerQuestions=0', 'ownerQuestions=1')]) {
+      const r = sweep({ deliveries: [{ id: 'A', status: 'PARTIAL', mtimeMs: NOW - 30 * MIN }], reports: { A: report } });
+      expect(r.planned.map((p: Any) => p.state)).toEqual(['delivered']);
+    }
+  });
+
+  it('switch off: only the line', () => {
     const f = fakeDeps();
     const r = sweep(
       { deliveries: [{ id: 'A', status: 'PARTIAL', mtimeMs: NOW - 30 * MIN }], reports: { A: RES('PARTIAL', '-') } },
-      { deps: f.deps },
+      { cfg: { stuck: { partialGates: false } }, deps: f.deps },
     );
     expect(f.calls).toEqual([]);
-    expect(r.items[0]).toMatch(/^STUCK partialGates A: PARTIAL only because the gates never ran.*Next: ravenseat receive A/);
+    expect(r.items[0]).toMatch(/stuck\.partialGates is off/);
   });
 });
 
