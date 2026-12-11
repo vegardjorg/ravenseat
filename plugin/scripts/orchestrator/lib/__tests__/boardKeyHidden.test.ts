@@ -17,6 +17,8 @@ import path from 'node:path';
 import { boardOpen, keyFileArgs } from './boardKey';
 
 const SCRIPTS = path.resolve(__dirname, '..', '..');
+/** The board's gap between two opens here (QUEUE_BOARD_OPEN_GAP_MS; 2000 by default). */
+const OPEN_GAP_MS = 200;
 
 const freePort = () =>
   new Promise<number>((done) => {
@@ -87,6 +89,8 @@ beforeAll(async () => {
     QUEUE_TIME_LOG: path.join(root, 'times.jsonl'),
     QUEUE_GIT: root,
     DISABLE_UPDATES: '1',
+    // One board open per 0.2 s instead of 2 s (SLEEPS-1); the waits below follow it.
+    QUEUE_BOARD_OPEN_GAP_MS: String(OPEN_GAP_MS),
   };
   fs.writeFileSync(configFile(), '{}\n');
   const init = await run(env, root, 'queue.mjs', 'init');
@@ -137,7 +141,7 @@ describe('board.hideKey on (the default)', () => {
     expect(r.out).not.toMatch(/#key=/);
     expect(fs.readFileSync(b!.keyFile!, 'utf8')).toContain(`#key=${b!.key}`);
     // Through the CLI name too (ravenseat board open).
-    await new Promise((done) => setTimeout(done, 2100)); // one open per 2 s
+    await new Promise((done) => setTimeout(done, OPEN_GAP_MS + 100)); // one open per OPEN_GAP_MS
     const cli = await run(env, root, 'ravenseat.mjs', 'board', 'open', '--port', String(b!.port));
     expect(cli.code).toBe(0);
     expect(cli.out.includes(b!.key!), 'ravenseat board open printed the key').toBe(false);
@@ -166,7 +170,7 @@ describe('board.hideKey on (the default)', () => {
 // address at once, board/api.js); what the command prints never carries it.
 describe('board open --task <id> (the J2 deep link)', () => {
   let b: Board | null = null;
-  const wait = () => new Promise((done) => setTimeout(done, 2100)); // one open per 2 s
+  const wait = () => new Promise((done) => setTimeout(done, OPEN_GAP_MS + 100)); // one open per OPEN_GAP_MS
   beforeAll(async () => {
     const file = path.join(root, 'q', 'queue.json');
     const q = JSON.parse(fs.readFileSync(file, 'utf8'));

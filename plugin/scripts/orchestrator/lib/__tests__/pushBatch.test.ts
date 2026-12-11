@@ -704,15 +704,16 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     expect((await p.gates(['--delta'])).stdout).toMatch(/DELTA NOT POSSIBLE: .*src\/app\.js: cannot place/);
   }, 240_000);
   it('DP-4: a full run says the median of the last green full runs and prints one "still running" line per minute', async () => {
-    const SLOW = 'node -e "setTimeout(() => {}, 2600)"';
-    // The silent 2.6 s command is 13 test "minutes": GATE-WD's no-progress watchdog (gates.noProgressMin, same minute)
-    // would stop it as STALLED, so it is off here; this test is about the progress lines.
+    const SLOW = 'node -e "setTimeout(() => {}, 1600)"';
+    // The silent 1.6 s command is 16 test "minutes": GATE-WD's no-progress watchdog (gates.noProgressMin, same minute)
+    // would stop it as STALLED, so it is off here; this test is about the progress lines. SLEEPS-1: a 0.1 s minute and
+    // a 1.6 s command (was 0.2 s and 2.6 s), the same 0.6 s past the 10-minute line.
     const p = project({ minTasks: 1 }, { extra: { gates: { quick: [SLOW], full: [SLOW], noProgressMin: 0 } } });
     const row = (kind: string, sec: number, exit = 0) => JSON.stringify({ time: 't', event: 'gate', kind, gates: [SLOW], failed: [], duration_s: sec, ok: exit === 0, exit });
     fs.writeFileSync(path.join(p.data, 'times.jsonl'), [row('full', 600), row('full', 1200), row('full', 1800), row('full', 30, 1), row('quick', 5)].join('\n') + '\n');
-    // A "minute" of 0.2 s (QUEUE_GATE_MINUTE_MS, for tests only).
+    // A "minute" of 0.1 s (QUEUE_GATE_MINUTE_MS, for tests only).
     const run = (args: string[], env: Record<string, string> = {}) =>
-      spawnAsync(process.execPath, [path.join(ORCH, 'gates.mjs'), ...args], { env: { ...p.env, QUEUE_GATE_MINUTE_MS: '200', ...env }, cwd: p.dir });
+      spawnAsync(process.execPath, [path.join(ORCH, 'gates.mjs'), ...args], { env: { ...p.env, QUEUE_GATE_MINUTE_MS: '100', ...env }, cwd: p.dir });
     const full = await run(['--full']);
     expect(full.status).toBe(0);
     expect(full.stdout).toContain('Last full runs: median 20 min (the last 3 green full run(s) in the time log).');

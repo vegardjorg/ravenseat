@@ -22,7 +22,8 @@ const GE = require('../gateEvidence.js') as {
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const GATES = path.join(__dirname, '..', '..', 'gates.mjs');
-const MINUTE_MS = 1000;
+// SLEEPS-1: half a second (was 1 s), so a 2-minute limit waits 1 s of silence.
+const MINUTE_MS = 500;
 
 describe('gates.mjs no-progress watchdog', () => {
   const temporary: string[] = [];
@@ -82,7 +83,7 @@ describe('gates.mjs no-progress watchdog', () => {
       },
       { noProgressMin: 2, evidence: true },
     );
-    // Stopped after about 2 s of silence and two CPU samples (on a loaded Windows machine a sample can take seconds), far
+    // Stopped after about 1 s of silence and two CPU samples (on a loaded Windows machine a sample can take seconds), far
     // below the 120 s the step would hang and the 120 s budget.
     expect(r.ms, r.out).toBeLessThan(60_000);
     expect(r.out).toMatch(/hang\.js" +STALLED \d+ s: no output and no child CPU for 2 min \(gates\.noProgressMin\)/);
@@ -165,10 +166,11 @@ describe('gates.mjs no-progress watchdog', () => {
   it('lets a silent step whose process tree keeps using CPU run past the no-progress limit', () => {
     const r = run(
       {
-        // No output for about 14 s, against a 6 s limit (2 minutes of 3 s), while one core is busy the whole time: two
-        // checks (at 6 s and 12 s), each over a 3 s window. r1: 3 s windows, so ps's whole-second cputime (Linux, macOS)
-        // still shows at least 2 s of CPU per window, far over the 5 % (0.15 s) that counts.
-        crunch: "const end = Date.now() + 14000; let x = 0; while (Date.now() < end) x += Math.sqrt(x + 1); console.log('done ' + (x > 0));",
+        // No output for about 9 s, against a 6 s limit (2 minutes of 3 s), while one core is busy the whole time: the
+        // check at 6 s, over a 3 s window, finds it busy and lets it run on. r1: 3 s windows, so ps's whole-second cputime
+        // (Linux, macOS) still shows at least 2 s of CPU per window, far over the 5 % (0.15 s) that counts. SLEEPS-1: 9 s
+        // (was 14 s, a second check at 12 s): one busy check past the limit proves it.
+        crunch: "const end = Date.now() + 9000; let x = 0; while (Date.now() < end) x += Math.sqrt(x + 1); console.log('done ' + (x > 0));",
       },
       { noProgressMin: 2, minuteMs: 3000 },
     );
@@ -181,11 +183,11 @@ describe('gates.mjs no-progress watchdog', () => {
     const r = run(
       {
         busy:
-          "let n = 0; const t = setInterval(() => { console.log(' \\u2713 a' + n + '.test.ts'); if (++n >= 30) { clearInterval(t); process.exit(0); } }, 200);",
+          "let n = 0; const t = setInterval(() => { console.log(' \\u2713 a' + n + '.test.ts'); if (++n >= 15) { clearInterval(t); process.exit(0); } }, 200);",
       },
       { noProgressMin: 3 },
     );
-    // About 6 s of output, a line every 0.2 s, against a 3 s limit: longer than the limit, never stopped.
+    // About 3 s of output, a line every 0.2 s, against a 1.5 s limit: longer than the limit, never stopped.
     expect(r.out).not.toContain('STALLED');
     expect(r.out).toMatch(/busy\.js" +GREEN/);
     expect(r.out).toContain('ALL GREEN');
@@ -193,7 +195,8 @@ describe('gates.mjs no-progress watchdog', () => {
   }, 160_000);
 
   it('gates.noProgressMin 0 turns the watchdog off', () => {
-    const r = run({ quiet: 'setTimeout(() => process.exit(0), 2500);' }, { noProgressMin: 0 });
+    // 1.5 s of silence: past the 1 s a 2-minute limit would allow.
+    const r = run({ quiet: 'setTimeout(() => process.exit(0), 1500);' }, { noProgressMin: 0 });
     expect(r.out).not.toContain('STALLED');
     expect(r.status, r.out).toBe(0);
   }, 160_000);

@@ -5,7 +5,7 @@
 // full-suite fallback (p90 about 68 min), so such runs were stopped by time with no failed test. The budget now follows
 // the pick and the measured history, between a floor and a ceiling, and a full fallback says so before it starts.
 // =============================================================
-import { spawnSync, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -152,12 +152,13 @@ afterAll(() => {
 
 /**
  * A quick gate command: prints `line`, then waits 1.5 s and notes whether the gate log already holds the GATE BUDGET
- * line (so it was said before the "tests"), then waits until 14 s and exits 0.
+ * line (so it was said before the "tests"), then waits until 10 s and exits 0. It starts after gates.mjs, so it always
+ * ends past the 8 s floor (SLEEPS-1: was 14 s).
  */
 const PICKER =
   "const fs = require('fs'); console.log(process.argv[2]);" +
   "setTimeout(() => { let t = ''; try { t = fs.readFileSync(process.argv[3], 'utf8'); } catch {} fs.writeFileSync(process.argv[4], /GATE BUDGET/.test(t) ? 'announced' : 'not yet'); }, 1500);" +
-  'setTimeout(() => process.exit(0), 14000);';
+  'setTimeout(() => process.exit(0), 10000);';
 
 function gateProject(line: string, gates: Record<string, unknown> = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-budget-'));
@@ -172,7 +173,7 @@ function gateProject(line: string, gates: Record<string, unknown> = {}) {
   g('commit', '-q', '-m', 'start');
   const log = path.join(folder, 'gates.log');
   const seen = path.join(folder, 'seen.txt');
-  // Measured now: 10 targeted rows at 15 s per file, 5 full rows of 40 s (x 1.25 = 50 s): wide margins over the 14 s command on a busy machine.
+  // Measured now: 10 targeted rows at 15 s per file, 5 full rows of 40 s (x 1.25 = 50 s): wide margins over the 10 s command on a busy machine.
   const now = Date.now();
   const rows = [
     ...Array.from({ length: 10 }, () => ({ time: new Date(now - 3600_000).toISOString(), mode: 'some', picked: 1, source: 'gates.mjs', run_s: 15 })),
@@ -198,7 +199,19 @@ function gateProject(line: string, gates: Record<string, unknown> = {}) {
     });
     return { code: r.status, all: `${r.stdout ?? ''}${r.stderr ?? ''}`, seen: fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8') : null };
   };
-  return { run };
+  // The same run without blocking, so two runs that both wait out the floor can share the wait.
+  const runAsync = (...extra: string[]) =>
+    new Promise<{ code: number | null; all: string }>((resolve) => {
+      const child = spawn(process.execPath, [GATES, '--quick', '--cwd', repo, '--log', log, '--timeout-sec', '8', ...extra], { env });
+      let all = '';
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', (d: string) => (all += d));
+      child.stderr.on('data', (d: string) => (all += d));
+      child.on('error', (e) => (all += `\n${e.message}`));
+      child.on('close', (code) => resolve({ code, all }));
+    });
+  return { run, runAsync };
 }
 
 describe('gates.mjs --dynamic-budget', () => {
@@ -217,15 +230,15 @@ describe('gates.mjs --dynamic-budget', () => {
     expect(r.all).toContain('GATE BUDGET: 45 s (45 s) for this command: 3 of 9 files x 15 s per file (p90 of 10 targeted runs) = 45 s.');
   }, 60_000);
 
-  it('without --dynamic-budget beside --timeout-sec, or with gates.dynamicBudget false: the fixed budget stops it', () => {
+  it('without --dynamic-budget beside --timeout-sec, or with gates.dynamicBudget false: the fixed budget stops it', async () => {
     const p = gateProject('test:changed: FULL: package-lock.json changed (0.1 s)');
-    let r = p.run();
+    const off = gateProject('test:changed: FULL: package-lock.json changed (0.1 s)', { dynamicBudget: false });
+    // Both wait out the 8 s floor; side by side in their own folders, so the file waits it once (SLEEPS-1).
+    const [r, rOff] = await Promise.all([p.runAsync(), off.runAsync('--dynamic-budget')]);
     expect(r.code, r.all).not.toBe(0);
     expect(r.all).not.toContain('GATE BUDGET');
     expect(r.all).toMatch(/TIMEOUT/);
-    const off = gateProject('test:changed: FULL: package-lock.json changed (0.1 s)', { dynamicBudget: false });
-    r = off.run('--dynamic-budget');
-    expect(r.code, r.all).not.toBe(0);
-    expect(r.all).not.toContain('GATE BUDGET');
+    expect(rOff.code, rOff.all).not.toBe(0);
+    expect(rOff.all).not.toContain('GATE BUDGET');
   }, 60_000);
 });
