@@ -6,6 +6,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Hardened
+- A new hook (hook-owner-first.mjs) holds back queue steps (fill, start, merge, receive, resume, approve, triage, batch pack, wait) and track, reviewer and triage agent starts while an owner message has no answer in the main session; `RAVENSEAT_OWNER_FIRST=off` turns it off (OWNER-FIRST).
+- A task in review holds its run slot until merged (`limits.reviewTakesSlot`), resolve closes an answered question block, pulse-check lists idle review tasks, and the merge guard only warns on a test file under a protected folder (REVIEW-PILE).
 - A quick gate's time limit is sized only from rows gates.mjs measured itself (gate-budget-runs.jsonl), takes a pick only from the exact test:changed: prefix, and its lease ceiling follows the granted budget; queue agents cannot write that history (GT-1b).
 - AGENTS.md, .agents/, .cursor/, .codex/ and .github/copilot-instructions.md are protected paths by default, so a track that changes them without owning them stops at the merge guard (TTM-3).
 - `merge --batch` applies the solo merge's guards to each task (git identity, helper paths, hotspots, deny reasons, owner rows); a task any of them refuses is merged alone (RV-BM1).

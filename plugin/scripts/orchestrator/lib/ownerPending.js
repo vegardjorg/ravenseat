@@ -1,0 +1,82 @@
+'use strict';
+// =============================================================
+// ownerPending.js: is there a message from the owner that the main session has not answered yet? (OWNER-FIRST, owner
+// 11.12: "spørsmål mellom oppgaver fanges"; the queue ran on for 20 min while the owner's questions waited.)
+//
+// Reads the tail of the session transcript (JSON lines) and compares two times:
+//   - the newest owner message: a `user` entry or a mid-turn `queued_command` attachment whose origin.kind is "human",
+//     or a queued prompt still waiting (a `queue-operation` enqueue with no dequeue/remove after it);
+//   - the newest assistant text (an assistant entry with a non-empty text block), which is what the owner reads.
+// Owner message newer than the last assistant text, or a queued prompt still waiting: pending. The hook
+// (hook-owner-first.mjs) then denies the next queue step until the session has written to the owner.
+// Pure: no file access; the hook passes the text.
+// =============================================================
+
+function textOf(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((c) => (c && c.type === 'text' ? c.text || '' : c && c.type === 'image' ? '[image]' : ''))
+    .join(' ');
+}
+
+function ownerPending(jsonlText) {
+  let lastOwner = null; // { at, text }
+  let lastAnswerAt = '';
+  const queued = [];
+  for (const line of String(jsonlText || '').split('\n')) {
+    if (!line || line[0] !== '{') continue;
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      continue; // the first line of a tail read is usually cut
+    }
+    const at = e.timestamp || '';
+    if (e.type === 'queue-operation') {
+      if (e.operation === 'enqueue') queued.push({ at, text: typeof e.content === 'string' ? e.content : '[message]' });
+      else if (e.operation === 'dequeue' || e.operation === 'remove') queued.shift();
+      continue;
+    }
+    if (e.isSidechain) continue;
+    if (e.type === 'user' && e.origin && e.origin.kind === 'human' && !e.isCompactSummary) {
+      lastOwner = { at, text: textOf(e.message && e.message.content) };
+    } else if (
+      e.type === 'attachment' &&
+      e.attachment &&
+      e.attachment.type === 'queued_command' &&
+      ((e.attachment.origin && e.attachment.origin.kind === 'human') || e.attachment.humanTurn === true)
+    ) {
+      lastOwner = { at: e.attachment.timestamp || at, text: textOf(e.attachment.prompt) };
+    } else if (e.type === 'assistant' && e.message && Array.isArray(e.message.content)) {
+      if (e.message.content.some((c) => c && c.type === 'text' && String(c.text || '').trim())) lastAnswerAt = at;
+    }
+  }
+  if (queued.length) return { pending: true, waiting: true, at: queued[0].at, text: queued.map((q) => q.text).join(' / ') };
+  if (lastOwner && lastOwner.at > lastAnswerAt) return { pending: true, waiting: false, at: lastOwner.at, text: lastOwner.text };
+  return { pending: false };
+}
+
+// The queue steps the guard holds back: they start or move work, so they wait until the owner has been answered.
+// Reads (show, info, pulse, changelog), owner records (resolve, undo) and gates are not steps.
+const STEP = /\b(?:ravenseat|queue\.mjs)\s+(fill|start|merge|receive|resume|approve|triage|batch\s+pack|wait)\b/;
+function isQueueStep(command) {
+  const m = STEP.exec(String(command || ''));
+  return m ? m[1].replace(/\s+/g, ' ') : null;
+}
+
+// An Agent call that starts queue work: a track, a reviewer or triage (plugin-scoped or bare).
+function isQueueAgent(subagentType) {
+  return /^(?:ravenseat:)?(?:track(?:-d)?|reviewer(?:-[a-z]+)?|triage)$/.test(String(subagentType || ''));
+}
+
+function denyReason(p, step) {
+  const quote = String(p.text || '').replace(/\s+/g, ' ').slice(0, 300);
+  return (
+    `OWNER FIRST: ${p.waiting ? 'a queued message (from the owner or a scheduled prompt) is waiting to be read' : 'the owner wrote at ' + p.at + ' and has no answer yet'}` +
+    ` ("${quote}"). ${step} waits: ${p.waiting ? 'end this turn so the message comes in, then answer it' : 'answer the owner in plain text first'}.` +
+    ' A queue the owner stopped stays stopped until they say otherwise.'
+  );
+}
+
+module.exports = { ownerPending, isQueueStep, isQueueAgent, denyReason };

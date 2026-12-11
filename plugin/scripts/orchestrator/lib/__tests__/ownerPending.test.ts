@@ -1,0 +1,86 @@
+// OWNER-FIRST (owner 11.12): a queue step waits while an owner message has no answer. Locks lib/ownerPending.js and
+// the hook's deny on a real payload.
+import { describe, it, expect } from 'vitest';
+import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const require = createRequire(import.meta.url);
+const { ownerPending, isQueueStep, isQueueAgent } = require('../ownerPending.js');
+const HOOK = path.resolve(__dirname, '../../hook-owner-first.mjs');
+
+const J = (o: object) => JSON.stringify(o);
+const owner = (at: string, text: string) => J({ type: 'user', origin: { kind: 'human' }, timestamp: at, message: { role: 'user', content: text } });
+const said = (at: string, text: string) => J({ type: 'assistant', timestamp: at, message: { role: 'assistant', content: [{ type: 'text', text }] } });
+const tool = (at: string) => J({ type: 'assistant', timestamp: at, message: { role: 'assistant', content: [{ type: 'tool_use', name: 'Bash', input: {} }] } });
+const midTurn = (at: string, text: string) =>
+  J({ type: 'attachment', timestamp: at, attachment: { type: 'queued_command', prompt: text, origin: { kind: 'human' }, timestamp: at } });
+const notification = (at: string) => J({ type: 'user', origin: { kind: 'task-notification' }, timestamp: at, message: { content: '<task-notification>' } });
+
+describe('ownerPending', () => {
+  it('an owner message followed only by tool calls is pending; a text answer clears it', () => {
+    const t = [said('2026-12-11T10:00:00Z', 'hi'), owner('2026-12-11T10:01:00Z', 'Stopp'), tool('2026-12-11T10:02:00Z')];
+    expect(ownerPending(t.join('\n'))).toMatchObject({ pending: true, text: 'Stopp' });
+    expect(ownerPending([...t, said('2026-12-11T10:03:00Z', 'Stopped.')].join('\n')).pending).toBe(false);
+  });
+
+  it('a mid-turn message (queued_command, human) counts; a task notification does not', () => {
+    const base = [owner('2026-12-11T10:00:00Z', 'go'), said('2026-12-11T10:00:10Z', 'ok')];
+    expect(ownerPending([...base, notification('2026-12-11T10:01:00Z')].join('\n')).pending).toBe(false);
+    expect(ownerPending([...base, midTurn('2026-12-11T10:01:00Z', 'why no answer?'), tool('2026-12-11T10:02:00Z')].join('\n'))).toMatchObject({
+      pending: true,
+      text: 'why no answer?',
+    });
+  });
+
+  it('a queued prompt not yet dequeued is pending (waiting), and clears on dequeue', () => {
+    const t = [said('2026-12-11T10:00:00Z', 'ok'), J({ type: 'queue-operation', operation: 'enqueue', timestamp: '2026-12-11T10:01:00Z', content: 'Stoppet køen.' })];
+    expect(ownerPending(t.join('\n'))).toMatchObject({ pending: true, waiting: true });
+    expect(ownerPending([...t, J({ type: 'queue-operation', operation: 'dequeue', timestamp: '2026-12-11T10:02:00Z' })].join('\n')).pending).toBe(false);
+  });
+
+  it('a cut first line and a compact summary are ignored', () => {
+    const t = ['ype":"user","origin":{"kind":"human"}}', J({ type: 'user', origin: { kind: 'human' }, isCompactSummary: true, timestamp: '2026-12-11T11:00:00Z', message: { content: 'summary' } })];
+    expect(ownerPending(t.join('\n')).pending).toBe(false);
+  });
+
+  it('steps and agents the guard holds back', () => {
+    for (const c of ['ravenseat fill --scratchpad x', 'node plugin/scripts/orchestrator/queue.mjs merge A-1', 'ravenseat batch pack --auto', 'ravenseat resume X --reason fix'])
+      expect(isQueueStep(c), c).toBeTruthy();
+    for (const c of ['ravenseat show', 'ravenseat resolve Q1 --answer y --by owner', 'ravenseat gates --quick', 'git status', 'ravenseat undo'])
+      expect(isQueueStep(c), c).toBeNull();
+    for (const a of ['ravenseat:track', 'track-d', 'ravenseat:reviewer-gap', 'triage']) expect(isQueueAgent(a), a).toBe(true);
+    for (const a of ['ravenseat:researcher', 'Explore', 'general-purpose']) expect(isQueueAgent(a), a).toBe(false);
+  });
+});
+
+describe('hook-owner-first.mjs', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-first-'));
+  fs.writeFileSync(path.join(dir, 'queue.config.json'), '{}');
+  const tr = path.join(dir, 't.jsonl');
+  const run = (payload: object) =>
+    spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), encoding: 'utf8', env: { ...process.env, RAVENSEAT_OWNER_FIRST: '' } });
+
+  it('denies fill while the owner waits, allows it after an answer, ignores subagents and other commands', () => {
+    fs.writeFileSync(tr, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:01:00Z', 'Hvorfor svarer du ikke?')].join('\n') + '\n');
+    const p = { cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command: 'ravenseat fill --scratchpad s' } };
+    const r = run(p);
+    expect(r.status).toBe(0);
+    const out = JSON.parse(r.stdout);
+    expect(out.hookSpecificOutput.permissionDecision).toBe('deny');
+    expect(out.hookSpecificOutput.permissionDecisionReason).toMatch(/OWNER FIRST.*Hvorfor svarer du ikke\?/);
+    expect(run({ ...p, agent_id: 'a1' }).stdout).toBe('');
+    expect(run({ ...p, tool_input: { command: 'ravenseat show' } }).stdout).toBe('');
+    expect(JSON.parse(run({ ...p, tool_name: 'Agent', tool_input: { subagent_type: 'ravenseat:track' } }).stdout).hookSpecificOutput.permissionDecision).toBe('deny');
+    fs.appendFileSync(tr, said('2026-12-11T10:02:00Z', 'Svar: ...') + '\n');
+    expect(run(p).stdout).toBe('');
+  });
+
+  it('fails open on a missing transcript', () => {
+    const r = run({ cwd: dir, transcript_path: path.join(dir, 'none.jsonl'), tool_name: 'Bash', tool_input: { command: 'ravenseat fill' } });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe('');
+  });
+});
