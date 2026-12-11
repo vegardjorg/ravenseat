@@ -319,7 +319,9 @@ export function receivePackage({
   const missionFile = path.join(scratch, `prompt-${id}.md`);
   let missionText = null;
   if (fs.existsSync(missionFile)) {
-    missionText = fs.readFileSync(missionFile, 'utf8');
+    // PERF (11.12): the shared track protocol (about 4,000 tokens) is for the track, not the reviewers, and its numbered
+    // points are not the mission's: the review copy keeps the title, the read-first list and the task's own block.
+    missionText = require('./lib/sharedProtocol.js').stripSharedProtocol(fs.readFileSync(missionFile, 'utf8'), id);
     fs.writeFileSync(path.join(folder, 'mission.md'), missionText);
     files.mission = true;
   }
