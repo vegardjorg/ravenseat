@@ -60,7 +60,7 @@ function setupRecord(ctx) {
 }
 
 /** POST /api/limit. */
-function limit(ctx, b, c) {
+async function limit(ctx, b, c) {
   const { no, queueNow, run } = c;
   const { guard, statistics } = ctx;
   const name = String(b.name ?? '');
@@ -78,7 +78,30 @@ function limit(ctx, b, c) {
   );
   if (v.stop) return v.stop;
   c.info = v.info;
-  return run(['limit', name, val], `limit ${name} ${val}`);
+  // LIM-BELOW (PL-FINDING-19): a slot limit below what is in use now is refused by the CLI (LIM-1, cli/cost.mjs) unless
+  // --below-use says it is on purpose. The board's "Set it anyway" sends belowUse: true, and only then is the flag
+  // passed; the board key is the owner's yes, as for every other board write.
+  const below = b.belowUse === true;
+  const r = await run(['limit', name, val, ...(below ? ['--below-use'] : [])], `limit ${name} ${val}${below ? ' --below-use' : ''}`);
+  return below ? r : belowUseRefusal(r, b);
+}
+
+/**
+ * The CLI's below-use refusal as an answer the board can offer a confirm for: `belowUse: true`, the refusal without
+ * its CLI hint (the board's button replaces it), and `guardConfirmed` when the owner already confirmed the guard
+ * warnings for this value, so the confirm does not ask them again. Any other answer is returned unchanged.
+ */
+export function belowUseRefusal(r, b) {
+  const message = String(r?.answer?.message ?? '');
+  if (r?.answer?.ok !== false || !/\bis below what is in use now\b/.test(message) || !message.includes('--below-use')) return r;
+  const text = message
+    .split(/\r?\n/)
+    .filter((l) => l.trim() && !l.includes('--below-use'))
+    .join('\n');
+  return {
+    status: 409,
+    answer: { ok: false, belowUse: true, guardConfirmed: b?.confirm === true, message: text || message },
+  };
 }
 
 // One registry row from the gear (lib/settingsRegistry.js, edit "set"): goes through `ravenseat settings set <key> <value>`,
