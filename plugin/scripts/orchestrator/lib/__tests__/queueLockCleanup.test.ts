@@ -135,6 +135,77 @@ describe('queueLock: a delete that Windows refuses', () => {
     expect(fs.existsSync(own)).toBe(false);
     expect(fs.readdirSync(lock)).toEqual(['owner-2.json']);
   });
+
+  it('release retries a delete of its own token that fails for a moment', () => {
+    const lock = path.join(tmp(), '.lockState');
+    const t = fakeTime();
+    let refusals = 0;
+    let tries = 0;
+    const rmSync = (p: string, o?: object) => {
+      if (path.basename(p) === 'owner-1.json') {
+        tries++;
+        if (refusals-- > 0) throw eperm(p);
+      }
+      return fs.rmSync(p, o as fs.RmOptions);
+    };
+    const L = QL.lockOn({ fs: faultyFs({ rmSync }), pid: ME, pidAlive: (pid: number) => pid === ME, ...t });
+    const got = L.acquire(lock, { waitMs: 0 });
+    expect(got.ok).toBe(true);
+    refusals = 2;
+    expect(L.release(lock, got.me)).toBe(true);
+    expect(tries).toBe(3);
+    expect(fs.existsSync(lock)).toBe(false);
+  });
+
+  it('a release that cannot delete its own token leaves a leftover: the next acquire in this process takes it over, never waits on itself', () => {
+    const lock = path.join(tmp(), '.lockState');
+    const t = fakeTime();
+    let failing = false;
+    const rmSync = (p: string, o?: object) => {
+      if (failing && path.basename(p) === 'owner-1.json') throw eperm(p);
+      return fs.rmSync(p, o as fs.RmOptions);
+    };
+    const L = QL.lockOn({ fs: faultyFs({ rmSync }), pid: ME, pidAlive: (pid: number) => pid === ME, ...t });
+    const first = L.acquire(lock, { waitMs: 0 });
+    expect(first.ok).toBe(true);
+    failing = true;
+    expect(L.release(lock, first.me)).toBe(false);
+    expect(fs.readdirSync(lock)).toEqual(['owner-1.json']);
+    // Still refused: only my own leftover is in the folder (onlyMine), so it is taken, with no takeover to report.
+    const again = L.acquire(lock, { waitMs: 0 });
+    expect(again.ok).toBe(true);
+    expect(again.me.generation).toBe(2);
+    expect(again.tookOver).toBeNull();
+    expect(again.previous).toBeNull();
+    failing = false;
+    expect(L.release(lock, again.me)).toBe(true);
+    expect(fs.existsSync(lock)).toBe(false);
+  });
+
+  it('giving up clears a leftover of this round, so the others are not held up by it until this process ends', () => {
+    const lock = path.join(tmp(), '.lockState');
+    const own = path.join(lock, 'owner-1.json');
+    let refusals = 5; // RM_TRIES: the back-out's delete fails every time, the give-up's succeeds
+    let intruded = false;
+    const writeFileSync = (p: string, data: string, o?: fs.WriteFileOptions) => {
+      fs.writeFileSync(p, data, o);
+      if (!intruded && path.resolve(p) === path.resolve(own)) {
+        intruded = true;
+        token(lock, 2, ME + 1); // a live holder: the lock is not ours to take
+      }
+    };
+    const rmSync = (p: string, o?: object) => {
+      if (path.resolve(p) === path.resolve(own) && refusals-- > 0) throw eperm(p);
+      return fs.rmSync(p, o as fs.RmOptions);
+    };
+    const t = fakeTime();
+    const L = QL.lockOn({ fs: faultyFs({ rmSync, writeFileSync }), pid: ME, pidAlive: (pid: number) => pid === ME || pid === ME + 1, ...t });
+    const got = L.acquire(lock, { waitMs: 0 });
+    expect(got.ok).toBe(false);
+    expect(refusals).toBeLessThan(0);
+    expect(fs.existsSync(own)).toBe(false);
+    expect(fs.readdirSync(lock)).toEqual(['owner-2.json']);
+  });
 });
 
 describe('mergeLock: a lock folder without a readable holder', () => {
@@ -188,6 +259,19 @@ describe('mergeLock: a lock folder without a readable holder', () => {
     expect(b).toMatchObject({ ok: false, holder: { task: 'A', pid: 100 } });
     expect(slept).toBe(0);
     expect(ML.heldMessage({ ...b, id: 'B' })).toMatch(/merge A \(pid 100/);
+  });
+
+  it('a live holder below a newer token that cannot be read is named as the holder, not "no running merge"', () => {
+    const d = tmp();
+    const lock = ML.lockFile(d);
+    fs.mkdirSync(lock);
+    fs.writeFileSync(path.join(lock, 'owner-1.json'), `${JSON.stringify(QL.newOwner({ generation: 1, pid: 100, hostname: 'h', meta: { task: 'A', command: 'merge' } }))}\n`);
+    fs.writeFileSync(path.join(lock, 'owner-2.json'), '{"pid": 12');
+    const b = ML.acquire(d, { task: 'B', pid: 200, host: 'h', alive: () => true, retryMs: 0 });
+    expect(b).toMatchObject({ ok: false, holder: { task: 'A', pid: 100 } });
+    const text = ML.heldMessage({ ...b, id: 'B' });
+    expect(text).not.toMatch(/no running merge/);
+    expect(text).toMatch(/merge A \(pid 100/);
   });
 
   it('a holder on another host is refused at once too (it is a real holder, judged by age)', () => {
