@@ -15,11 +15,32 @@ import { describe, it, expect } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const CAS = require('../cloudAutoSend.js') as any;
-const L = require('../queueLogic.js') as any;
+const CL = require('../logic/cloud.js') as any;
+const { spaceUse } = require('../logic/guards.js');
+const { rankingContext, ranking, score } = require('../logic/ranking.js');
+const { clientWait } = require('../logic/select.js');
+const { isBatched } = require('../logic/base.js');
+const { uncommittedCollision } = require('../logic/commits.js');
 const CS = require('../cloudSetup.js') as any;
 const R = require('../settingsRegistry.js') as any;
 const CF = require('../cloudFire.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+
+// The members autoCloudSend and pickAutoCloudCandidates read on their L, from their own lib/logic modules.
+const LM = {
+  spaceUse,
+  rankingContext,
+  ranking,
+  score,
+  clientWait,
+  isBatched,
+  uncommittedCollision,
+  cloudMax: CL.cloudMax,
+  cloudSessions: CL.cloudSessions,
+  cloudPackage: CL.cloudPackage,
+  cloudStart: CL.cloudStart,
+  cloudCancel: CL.cloudCancel,
+};
 
 const FIRE_URL = 'https://api.anthropic.com/v1/claude_code/routines/trig_01TEST/fire';
 const NOW = Date.parse('2026-12-08T12:00:00.000Z');
@@ -54,7 +75,7 @@ function harness(tasks: ReturnType<typeof task>[], over: Record<string, unknown>
   const assess = (q: typeof queue, o: ReturnType<typeof task>) => ({
     text: String(o.mission ?? ''),
     ownPath: null,
-    suitability: L.cloudSuitable(q, o.id, { pushedHead: 'abc1234', changed: [], missionText: String(o.mission ?? '') }),
+    suitability: CL.cloudSuitable(q, o.id, { pushedHead: 'abc1234', changed: [], missionText: String(o.mission ?? '') }),
   });
   return {
     queue,
@@ -65,7 +86,7 @@ function harness(tasks: ReturnType<typeof task>[], over: Record<string, unknown>
         env: { [CF.TOKEN_ENV]: 'sk-ant-oat01-TEST' },
         cli: 'ravenseat',
         featureOn: true,
-        L,
+        L: LM,
         readQueue: () => queue,
         editQueue: (fn: (q: typeof queue) => unknown) => fn(queue),
         assess,
