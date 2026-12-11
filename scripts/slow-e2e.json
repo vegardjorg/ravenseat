@@ -5,7 +5,19 @@
   "files": [
     {
       "file": "plugin/scripts/orchestrator/__tests__/queueAttempt.test.ts",
-      "medianSec": 200
+      "medianSec": 49
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueAttempt-hook.test.ts",
+      "medianSec": 54
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueAttempt-records.test.ts",
+      "medianSec": 59
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueAttempt-compat.test.ts",
+      "medianSec": 38
     },
     {
       "file": "plugin/scripts/orchestrator/__tests__/queueAttemptReceive.test.ts",
@@ -13,7 +25,19 @@
     },
     {
       "file": "plugin/scripts/orchestrator/__tests__/queueAttemptRounds.test.ts",
-      "medianSec": 250
+      "medianSec": 68
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueAttemptRounds-round3.test.ts",
+      "medianSec": 55
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueAttemptRounds-round4.test.ts",
+      "medianSec": 51
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueAttemptRounds-in16.test.ts",
+      "medianSec": 76
     },
     {
       "file": "plugin/scripts/orchestrator/__tests__/queueBaseGate.test.ts",
@@ -25,19 +49,55 @@
     },
     {
       "file": "plugin/scripts/orchestrator/__tests__/gitSurfaceBaseline.test.ts",
-      "medianSec": 289
+      "medianSec": 71
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/gitSurfaceBaseline-defaults.test.ts",
+      "medianSec": 103
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/gitSurfaceBaseline-setting.test.ts",
+      "medianSec": 64
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/gitSurfaceBaseline-legit.test.ts",
+      "medianSec": 51
     },
     {
       "file": "plugin/scripts/orchestrator/lib/__tests__/queueCloudTracks.test.ts",
-      "medianSec": 269
+      "medianSec": 92
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/queueCloudTracks-check.test.ts",
+      "medianSec": 85
+    },
+    {
+      "file": "plugin/scripts/orchestrator/lib/__tests__/queueCloudTracks-collect.test.ts",
+      "medianSec": 92
     },
     {
       "file": "plugin/scripts/orchestrator/__tests__/gateEvidenceFlow.test.ts",
-      "medianSec": 214
+      "medianSec": 56
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/gateEvidenceFlow-done.test.ts",
+      "medianSec": 74
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/gateEvidenceFlow-lock.test.ts",
+      "medianSec": 84
     },
     {
       "file": "plugin/scripts/orchestrator/__tests__/queueGateEvidence.test.ts",
-      "medianSec": 211
+      "medianSec": 80
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueGateEvidence-done.test.ts",
+      "medianSec": 80
+    },
+    {
+      "file": "plugin/scripts/orchestrator/__tests__/queueGateEvidence-merge.test.ts",
+      "medianSec": 51
     },
     {
       "file": "plugin/scripts/orchestrator/lib/__tests__/doctorBaseline.test.ts",
