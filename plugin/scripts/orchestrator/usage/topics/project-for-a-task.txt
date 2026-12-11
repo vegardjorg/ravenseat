@@ -1,0 +1,3 @@
+Project for a task: an explicit `project`, otherwise the project with the LONGEST prefix that matches the id (equal
+length: the first in the register), otherwise "without-project". `next`/`start` skip paused projects (start
+--force overrides) and add the project's priority_bonus to the task's priority.

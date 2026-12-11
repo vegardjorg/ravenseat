@@ -1,0 +1,5 @@
+node scripts/orchestrator/queue.mjs cancel <id> [--remark "..."] [--keep] [--by "..."] [--expect-changed <iso>] [--json]
+     (a waiting (also on hold or batched) or proposed task -> cancelled, the same result as set <id> cancelled
+      --remark, but logged in the changelog so `undo` puts it back. Declining a proposal is cancel with the
+      remark "declined: <reason>". Running, picked and review tasks are refused: use set <id> cancelled.
+      --keep: the no also becomes a proposed "Not building" entry in the catalog, roadmap 0f.)

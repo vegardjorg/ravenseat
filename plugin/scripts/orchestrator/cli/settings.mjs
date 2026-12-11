@@ -18,6 +18,10 @@
 //        "setting-weakened" row goes to the time log (key, old and new value, who). A stronger value needs no flag.
 //        --via <word> (advise, from /ravenseat:tune) adds a "setting-changed" row with via to the time log when the
 //        value changed.
+//        A permissions.* key (PERM-6) also syncs the managed rules in .claude/settings.local.json in the same call
+//        (setup.mjs syncPermissions); a sync error puts the switch back and exits 1. Before `setup --settings` ever
+//        ran, the switch is saved and no file is written. Turning one on from the main session asks (lib/approvalAsk.js
+//        rule permission-grant).
 //   ravenseat settings advise [--json]
 //        Read only (ST-1). The rows whose value differs from their advice for this machine and project
 //        (lib/settingsAdvise.js), each with "Recommend: X, because Y" and the exact command. Writes no file.
@@ -34,8 +38,8 @@
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { a, CLI, CONFIG, die, edit, FILE, GIT_ROOT, KK, PREFIX, read, require, TIME_LOG } from './context.mjs';
-import { applyCommunicationMode, gitWouldCommit } from '../setup.mjs';
+import { a, CLI, CONFIG, die, edit, FILE, FOLDER, GIT_ROOT, KK, PREFIX, read, require, TIME_LOG } from './context.mjs';
+import { applyCommunicationMode, gitWouldCommit, syncPermissions } from '../setup.mjs';
 
 /**
  * The line after queue.config.json was written: "remember to commit" only when git tracks or would track the file
@@ -52,9 +56,9 @@ export function configSavedLine(file) {
   return require('./lib/settingsView.js').configSavedText(committable);
 }
 
-const R = require('./lib/settingsRegistry.js');
-const SV = require('./lib/settingsView.js');
-const PR = require('./lib/queueProposals.js');
+const R = () => require('./lib/settingsRegistry.js');
+const SV = () => require('./lib/settingsView.js');
+const PR = () => require('./lib/queueProposals.js');
 
 const USAGE = `${CLI} settings [<category>|<key>|<key prefix>] [--advanced] [--all] [--changed] [--json] | ${CLI} settings advise [--json] | ${CLI} settings set <key> <value> [--i-understand --by owner] [--via advise]`;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -88,14 +92,14 @@ function showSettings() {
   const category = a.slice(1).find((x) => !x.startsWith('--')) ?? null;
   const queue = queueOrEmpty();
   // One setting in full (finding M1): an exact key, without case. No category id is a key, so a category keeps its list.
-  const exact = category ? R.SETTINGS.find((r) => r.key.toLowerCase() === category.toLowerCase()) : null;
+  const exact = category ? R().SETTINGS.find((r) => r.key.toLowerCase() === category.toLowerCase()) : null;
   if (exact) {
-    const lines = SV.detailLines(exact.key, { config: CONFIG, queue, own: ownConfig(), cli: CLI });
+    const lines = SV().detailLines(exact.key, { config: CONFIG, queue, own: ownConfig(), cli: CLI });
     if (flags.has('--json')) console.log(JSON.stringify({ key: exact.key, lines }, null, 2));
     else console.log(lines.join('\n'));
     return;
   }
-  const view = SV.settingsView({ config: CONFIG, queue, migrations: !!CONFIG.migrations?.folder });
+  const view = SV().settingsView({ config: CONFIG, queue, migrations: !!CONFIG.migrations?.folder });
   if (flags.has('--json')) {
     console.log(JSON.stringify(view, null, 2));
     return;
@@ -104,18 +108,18 @@ function showSettings() {
   const isCategory = !!wanted && view.categories.some((c) => c.id === wanted || c.title.toLowerCase().startsWith(wanted));
   if (category && !isCategory) {
     // The start of a key (`settings learning.`) lists those rows; anything else names the nearest keys and exits 1.
-    if (SV.matchKeys(category).length) {
-      console.log(SV.matchLines(view, category, { cli: CLI }).join('\n'));
+    if (SV().matchKeys(category).length) {
+      console.log(SV().matchLines(view, category, { cli: CLI }).join('\n'));
       return;
     }
-    const near = SV.suggestKeys(category);
+    const near = SV().suggestKeys(category);
     die(
       `No setting or category "${category}".` +
         (near.length ? ` Did you mean ${near.join(', ')}?` : '') +
         ` The categories: ${view.categories.map((c) => c.id).join(', ')}. Every key: ${CLI} settings --all.`,
     );
   }
-  const lines = SV.cliLines(view, {
+  const lines = SV().cliLines(view, {
     cli: CLI,
     advanced: flags.has('--advanced'),
     all: flags.has('--all'),
@@ -150,16 +154,16 @@ export function logWeakened(row, from, to, by) {
  */
 export function guardWeakening(key, value, { now, queue = {}, raw = String(value), confirmWith = null } = {}) {
   const by = a.includes('--by') ? String(a[a.indexOf('--by') + 1] ?? '').trim() : 'ravenseat';
-  const row = R.rowFor(key);
+  const row = R().rowFor(key);
   if (!row?.weakens) return { weak: false, by, row, now };
-  const before = now === undefined ? SV.valueOf(row, { config: CONFIG, queue }) : now;
-  const standard = SV.standardOf(row, { config: CONFIG, mode: CONFIG.mode === 'lite' ? 'lite' : 'full' });
-  if (!SV.needsConfirm(row, value, { now: before, standard })) return { weak: false, by, row, now: before };
+  const before = now === undefined ? SV().valueOf(row, { config: CONFIG, queue }) : now;
+  const standard = SV().standardOf(row, { config: CONFIG, mode: CONFIG.mode === 'lite' ? 'lite' : 'full' });
+  if (!SV().needsConfirm(row, value, { now: before, standard })) return { weak: false, by, row, now: before };
   const track = trackBranchHere();
   if (track)
     die(`this weakens a guard (${key}) and cannot be done from inside a track worktree (branch ${track}); ask the owner (ravenseat question). Nothing was changed.`);
   if (a.includes('--i-understand') && by === 'owner') return { weak: true, by, row, now: before };
-  die(SV.warningLines(row, SV.valueText(row, value), { cli: CLI, raw, confirmWith }).join('\n'));
+  die(SV().warningLines(row, SV().valueText(row, value), { cli: CLI, raw, confirmWith }).join('\n'));
   return { weak: false, by, row, now: before };
 }
 
@@ -171,11 +175,11 @@ function setQueueValue(queue, row, value) {
   else if (k === 'checksPanel.marker') queue.checksPanel = { ...(queue.checksPanel ?? {}), marker: !!value };
   else if (k.startsWith('proposals.autoAccept.')) {
     const field = k.slice('proposals.autoAccept.'.length);
-    const error = PR.rulesError({ [field]: value });
+    const error = PR().rulesError({ [field]: value });
     if (error.length) die(`Nothing changed: ${error.join('; ')}`);
     const own = isObject(queue.proposals?.autoAccept) ? queue.proposals.autoAccept : {};
     queue.proposals = { ...(queue.proposals ?? {}), autoAccept: { ...own, [field]: value } };
-  } else Object.assign(queue, SV.setPath(queue, SV.pathOf(k), value));
+  } else Object.assign(queue, SV().setPath(queue, SV().pathOf(k), value));
 }
 
 /**
@@ -188,35 +192,124 @@ function styleLines(mode) {
   else if (r.result === 'error') console.log(`${r.file}: could not update the writing-style lines; see ${CLI} doctor.`);
 }
 
+// ---- PERM-6: a permissions.* switch syncs the managed rules at once ---------------------------------------------
+//
+// Why (plans/orchestrator-permissions-2026-12-07.md section 8): a switch that says off while its rule is still in
+// .claude/settings.local.json is a lie in the CLI and on the board. So after a successful set of a permissions.* key
+// the rules are written in the same call (setup.mjs syncPermissions, lib/permissionSync.js sync). A sync error puts the
+// switch back as queue.json had it (set, or not set at all), exits 1 and names the reason. Before the owner ever ran
+// `setup --settings` (no record of managed rules in the data folder) no file is written: the switch is saved and the
+// line says to run setup once, which applies it (no hook or command writes Claude Code's settings by itself first).
+
+/** The field of a Permission prompts key (`permissions.queueWork` gives `queueWork`), or null for any other key. */
+function permissionField(key) {
+  return /^permissions\.[A-Za-z]\w*$/.test(key) ? key.slice('permissions.'.length) : null;
+}
+
+/** What queue.json itself holds for the switch: { had, value }, so a failed sync can put exactly that back. */
+function ownSwitch(queue, field) {
+  const own = isObject(queue.permissions) ? queue.permissions : null;
+  return own && Object.hasOwn(own, field) ? { had: true, value: own[field] } : { had: false, value: undefined };
+}
+
+/**
+ * Puts the switch back as it was in queue.json (under the queue lock); a permissions object left empty goes. Only when
+ * queue.json still holds the value this call set: a change made in between (another session, the board) is kept.
+ * Returns true when it put the switch back.
+ */
+function putBack(field, before, set) {
+  return edit((queue) => {
+    const cur = ownSwitch(queue, field);
+    if (!cur.had || JSON.stringify(cur.value) !== JSON.stringify(set)) return false;
+    const own = isObject(queue.permissions) ? { ...queue.permissions } : {};
+    if (before?.had) own[field] = before.value;
+    else delete own[field];
+    if (Object.keys(own).length) queue.permissions = own;
+    else delete queue.permissions;
+    return true;
+  });
+}
+
+/** The sync after a permissions.* set; see the section comment. */
+function syncPermissionRules(row, field, before, set) {
+  const PS = require('./lib/permissionSync.js');
+  const head = `permissions (${PS.FILE_REL})`;
+  if (!fs.existsSync(PS.recordFile(FOLDER))) {
+    console.log(`${head}: not written; Ravenseat writes its permission rules only after you ran ${CLI} setup --settings once, which then applies this switch.`);
+    return;
+  }
+  let out;
+  try {
+    out = syncPermissions(GIT_ROOT, { dataDir: FOLDER, config: CONFIG });
+  } catch (e) {
+    out = { ok: false, wrote: false, error: e?.message ?? String(e) };
+  }
+  if (out.ok) {
+    for (const line of out.lines ?? []) console.log(line);
+    return;
+  }
+  let back = 'the switch was put back';
+  try {
+    if (!putBack(field, before, set)) back = 'the switch was changed again in the meantime, so it was left as it is now';
+    // A rules file already written (only the record write failed): bring it in line with the switch again.
+    else if (out.wrote && !syncPermissions(GIT_ROOT, { dataDir: FOLDER, config: CONFIG }).ok)
+      back += `, but the rules still follow the new value; run ${CLI} setup --settings`;
+  } catch (e) {
+    back = `the switch could not be put back (${e?.message ?? e}); set it again`;
+  }
+  die(`${row.key}: the permission rules could not be synced (${out.error}); ${back}.`);
+}
+
+/**
+ * The value as parseValue takes it (CMD-HINTS-1): a choice row whose choices are true and false (baseGate.enabled:
+ * auto, on, off) also takes true, yes, false and no, as an on/off row does. `settings set baseGate.enabled false` was a
+ * dead end ("takes auto, on or off"); it now means off and goes through the same weakening rule.
+ * @param {{ type?: string, choices?: unknown[] }} row
+ * @param {string} raw
+ */
+export function choiceAlias(row, raw) {
+  if (row?.type !== 'choice' || !row.choices?.includes(true) || !row.choices?.includes(false)) return raw;
+  const x = String(raw).trim().toLowerCase();
+  return ['true', 'yes'].includes(x) ? 'on' : ['false', 'no'].includes(x) ? 'off' : raw;
+}
+
 function setSetting() {
-  const [, , key, raw] = a;
+  const [, , key, typed] = a;
+  let raw = typed;
   if (key == null || raw == null || key.startsWith('--') || raw.startsWith('--')) die(`Use: ${CLI} settings set <key> <value>`);
   // Refused from a track worktree before anything is read: an agent never changes its own guards.
   const track = trackBranchHere();
   if (track)
     die(`${CLI} settings set cannot be run from inside a track worktree (branch ${track}); ask the owner (ravenseat question). Nothing was changed.`);
-  const row = R.rowFor(key);
+  const row = R().rowFor(key);
   if (!row) die(`unknown setting ${key}. See ${CLI} settings --all.`);
+  raw = choiceAlias(row, raw);
   const by = a.includes('--by') ? String(a[a.indexOf('--by') + 1] ?? '').trim() : 'ravenseat';
   const via = viaOf();
 
   if (row.store === 'queue') {
+    const field = permissionField(row.key);
+    let before = null;
     const done = edit((queue) => {
-      const p = SV.parseValue(row, raw, { limits: queue.limits });
+      const p = SV().parseValue(row, raw, { limits: queue.limits });
       if ('error' in p) die(p.error);
-      const now = SV.valueOf(row, { config: CONFIG, queue });
+      const now = SV().valueOf(row, { config: CONFIG, queue });
       if (guardWeakening(row.key, p.value, { now, raw }).weak) logWeakened(row, now, p.value, by);
+      if (field) before = ownSwitch(queue, field);
       setQueueValue(queue, row, p.value);
       if (via && JSON.stringify(now) !== JSON.stringify(p.value)) logChanged(row, now, p.value, by, via);
       return p.value;
     });
-    console.log(`${key} = ${SV.valueText(row, done)} (${SV.STORE_TEXT.queue}).`);
+    console.log(`${key} = ${SV().valueText(row, done)} (${SV().STORE_TEXT.queue}).`);
+    // PERM-6: a Permission prompts switch changes the rules in the same call (the board's POST /api/setting runs this
+    // command too). Every permissions.* row is stored in queue.json (lib/settings/permissions.js), so only this branch.
+    if (field) syncPermissionRules(row, field, before, done);
     return;
   }
 
-  const p = SV.parseValue(row, raw);
+  const p = SV().parseValue(row, raw);
   if ('error' in p) die(p.error);
-  const now = SV.valueOf(row, { config: CONFIG, queue: {} });
+  const now = SV().valueOf(row, { config: CONFIG, queue: {} });
   const weak = guardWeakening(row.key, p.value, { now, raw }).weak;
   const file = KK.configFile();
   let text = null;
@@ -227,16 +320,16 @@ function setSetting() {
   }
   let next;
   try {
-    next = SV.setJsonText(text, SV.pathOf(key), p.value);
+    next = SV().setJsonText(text, SV().pathOf(key), p.value);
     // learning.idleGuardDays is the one row for the idle guard line (0x L2). The old switch learning.idleGuardInfo false
     // still turns the line off, so a number above 0 turns that switch on with it; otherwise the number would do nothing.
     if (key === 'learning.idleGuardDays' && p.value > 0 && JSON.parse(next).learning?.idleGuardInfo === false)
-      next = SV.setJsonText(next, ['learning', 'idleGuardInfo'], true);
+      next = SV().setJsonText(next, ['learning', 'idleGuardInfo'], true);
   } catch (e) {
     die(`settings set: ${file} is not a JSON object (${e.message}). Nothing was changed.`);
   }
   if (next === text) {
-    console.log(`${key} = ${SV.valueText(row, p.value)} already (nothing changed).`);
+    console.log(`${key} = ${SV().valueText(row, p.value)} already (nothing changed).`);
     // A copy that does not match the mode yet (setup from before EM-2, a hand edit) is brought in line all the same.
     if (key === 'communication.mode') styleLines(p.value);
     return;
@@ -248,7 +341,7 @@ function setSetting() {
     die(`settings set: could not write ${file} (${e.message}).`);
   }
   if (via) logChanged(row, now, p.value, by, via);
-  console.log(`${key} = ${SV.valueText(row, p.value)} (${configSavedLine(file)}).`);
+  console.log(`${key} = ${SV().valueText(row, p.value)} (${configSavedLine(file)}).`);
   if (key === 'communication.mode') styleLines(p.value);
   // The agent push block follows its setting at once, not only at the next fill, start or resume (owner decision B1).
   if (key === 'agentPushBlock.enabled') {

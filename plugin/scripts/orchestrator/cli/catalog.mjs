@@ -58,20 +58,20 @@ import { a, CLI, CONFIG, die, edit, FILE, FOLDER, LM, MAIN_TREE, queueBranchId, 
 import { addTask, ensureProject } from './kickstart.mjs';
 import { trackBranchHere } from './settings.mjs';
 
-const C = require('./lib/catalog.js');
-const CC = require('./lib/catalogChecks.js');
-const CI = require('./lib/catalogIndex.js');
-const K = require('./lib/kickstart.js');
-const MF = require('./lib/manifests.js');
-const CD = require('./lib/catalogDeps.js');
-const NB = require('./lib/notBuilding.js');
-const RP = require('./lib/reviewPacks.js');
+const C = () => require('./lib/catalog.js');
+const CC = () => require('./lib/catalogChecks.js');
+const CI = () => require('./lib/catalogIndex.js');
+const K = () => require('./lib/kickstart.js');
+const MF = () => require('./lib/manifests.js');
+const CD = () => require('./lib/catalogDeps.js');
+const NB = () => require('./lib/notBuilding.js');
+const RP = () => require('./lib/reviewPacks.js');
 
 const USAGE = `${CLI} catalog init | show [<D-id>] [--json] | check [--json] | accept <D-id> --by owner | propose (--title "..." --invariant "..." --paths "<glob>" | --from-answer <question>) [--kind design|stack|dependency] [--except "<glob>"] [--applies class:D,label:visual] [--uses <job>:<tool>] [--alternatives a,b] [--stack a,b] [--supersedes <D-id>] [--plan <PL-id>] [--why "..."] [--json] | propose --not-building --title "..." [--why "..."] [--keywords a,b] [--revisit "..."] [--source "..."] | find <word...> [--json] | index [--json] | zones [--write] [--json] | deps --audit [--dry] [--yes] [--anyway] [--json]`;
 const json = a.includes('--json');
 
 /** The catalog folder in a tree (the main tree for a write, the current one for a read). */
-export const catalogDir = (root) => C.dirIn(root);
+export const catalogDir = (root) => C().dirIn(root);
 /** The main tree's catalog folder relative to it, in / form: docs/queue/catalog, or .ravenseat/queue/catalog (IN-5). */
 const catalogRel = () => path.relative(MAIN_TREE, catalogDir(MAIN_TREE)).split(path.sep).join('/');
 
@@ -86,26 +86,26 @@ export const catalogHome = (root) => (root === ROOT ? MAIN_TREE : root);
 // The storage layer (lib/store/, LAGRING-1a): the 'ledger' family (catalog-accepted.json, backup prev, onCorrupt empty)
 // and the D id scheme. propose reserves its id with store.nextId and accept writes under the store lock, so two at once
 // never share an id or lose a record.
-const ST = require('./lib/store/index.js');
-const storeAt = (folder = FOLDER) => ST.openStore({ folder, tree: MAIN_TREE, journalRecover: CONFIG.store?.journalRecover });
+const ST = () => require('./lib/store/index.js');
+const storeAt = (folder = FOLDER) => ST().openStore({ folder, tree: MAIN_TREE, journalRecover: CONFIG.store?.journalRecover });
 
 /** The owner's record of the accepted design choices; a missing or broken file reads as empty. */
 export function readLedger(folder = FOLDER) {
   try {
     // C.parseLedger keeps only well-formed records, and reads anything broken as empty: nothing is confirmed, never
     // everything (the family's onCorrupt 'empty').
-    return C.parseLedger(fs.readFileSync(storeAt(folder).path('ledger'), 'utf8'));
+    return C().parseLedger(fs.readFileSync(storeAt(folder).path('ledger'), 'utf8'));
   } catch {
-    return C.emptyLedger();
+    return C().emptyLedger();
   }
 }
 
 /** The ledger from its text inside a transaction: missing or broken reads as empty, as readLedger does. */
 function ledgerOf(text) {
   try {
-    return text == null ? C.emptyLedger() : C.parseLedger(text);
+    return text == null ? C().emptyLedger() : C().parseLedger(text);
   } catch {
-    return C.emptyLedger();
+    return C().emptyLedger();
   }
 }
 
@@ -158,14 +158,14 @@ function treeFs(root) {
 /** The generated block of stack.md as init would write it now, from the manifests in `root`. */
 export function freshStackBlock(root) {
   const t = treeFs(root);
-  const { stacks, checks } = K.detectChecks({ exists: t.exists, read: t.read });
+  const { stacks, checks } = K().detectChecks({ exists: t.exists, read: t.read });
   let packs = [];
   try {
-    packs = RP.detectStacks(t).packs;
+    packs = RP().detectStacks(t).packs;
   } catch {
     packs = []; // error-ignored: the block names no framework rather than a wrong one
   }
-  return C.stackBlock({ stacks, packs, checks, jobs: C.jobsOf(rootManifests(t)) });
+  return C().stackBlock({ stacks, packs, checks, jobs: C().jobsOf(rootManifests(t)) });
 }
 
 /**
@@ -173,14 +173,14 @@ export function freshStackBlock(root) {
  * go.mod (lib/manifests.js reads them all since roadmap 0å KD-3).
  */
 function rootManifests(t) {
-  return [...MF.MANIFEST_NAMES, ...t.list('').filter((n) => /^requirements[\w.-]*\.txt$/i.test(n))]
+  return [...MF().MANIFEST_NAMES, ...t.list('').filter((n) => /^requirements[\w.-]*\.txt$/i.test(n))]
     .filter((f) => t.exists(f))
     .map((f) => ({ path: f, text: t.read(f) }));
 }
 
 /** The ids of the design choices in a tree's catalog (for the plan link warning), or null without a catalog. */
 export function decisionIds(root = ROOT) {
-  const cat = C.readCatalog(catalogDir(catalogHome(root)));
+  const cat = C().readCatalog(catalogDir(catalogHome(root)));
   if (!cat.exists) return null;
   return new Set(cat.decisions.map((d) => d.decision?.id).filter(Boolean));
 }
@@ -199,7 +199,7 @@ function knownApplies() {
       archived = []; // error-ignored: the live tasks and the project list still count
     }
     // Read here, not with read(): a broken queue.json must not stop catalog check.
-    return C.knownValues(JSON.parse(fs.readFileSync(FILE, 'utf8')), archived);
+    return C().knownValues(JSON.parse(fs.readFileSync(FILE, 'utf8')), archived);
   } catch {
     return null;
   }
@@ -207,8 +207,8 @@ function knownApplies() {
 
 /** Everything check says about a tree's catalog. */
 export function checkTree(root = ROOT) {
-  const cat = C.readCatalog(catalogDir(catalogHome(root)));
-  const r = C.checkCatalog(cat, {
+  const cat = C().readCatalog(catalogDir(catalogHome(root)));
+  const r = C().checkCatalog(cat, {
     known: cat.exists && cat.decisions.some((x) => x.decision?.applies) ? knownApplies() : null,
     files: trackedFiles(root),
     readFile: treeFs(root).read,
@@ -244,21 +244,21 @@ function init() {
   // gets them as its table; an existing one is the owner's, so they are only printed.
   let proposed = [];
   try {
-    proposed = CD.proposals({ files: trackedFiles(MAIN_TREE) ?? [], io: treeFs(MAIN_TREE) });
+    proposed = CD().proposals({ files: trackedFiles(MAIN_TREE) ?? [], io: treeFs(MAIN_TREE) });
   } catch {
     proposed = []; // error-ignored: no proposals rather than a failed init
   }
-  let stack = C.stackWithBlock(existing, block);
-  if (existing == null && stack != null) stack = `${stack.replace(/\n*$/, '\n')}\n${CD.tableText(proposed).join('\n')}`;
+  let stack = C().stackWithBlock(existing, block);
+  if (existing == null && stack != null) stack = `${stack.replace(/\n*$/, '\n')}\n${CD().tableText(proposed).join('\n')}`;
   if (stack == null) kept.push('stack.md (no generated block in it, so it is left as it is)');
   else if (stack === existing) kept.push('stack.md (the generated block is up to date)');
   else {
     put('stack.md', stack);
     done.push(existing == null ? `stack.md${proposed.length ? ` (with ${proposed.length} proposed Dependencies rows)` : ''}` : 'stack.md (the generated block refreshed)');
   }
-  const inTable = new Set((existing == null ? [] : C.parseStack(existing).deps).map((r) => r.package.toLowerCase()));
+  const inTable = new Set((existing == null ? [] : C().parseStack(existing).deps).map((r) => r.package.toLowerCase()));
   const more = existing == null ? [] : proposed.filter((r) => !inTable.has(r.package.toLowerCase()));
-  for (const [name, content] of [['reuse.md', C.REUSE_TEMPLATE], ['decisions/README.md', C.DECISIONS_README]]) {
+  for (const [name, content] of [['reuse.md', C().REUSE_TEMPLATE], ['decisions/README.md', C().DECISIONS_README]]) {
     if (fs.existsSync(path.join(dir, ...name.split('/')))) kept.push(name);
     else {
       put(name, content);
@@ -270,9 +270,9 @@ function init() {
   // written again. Always proposed; check runs on it, so a rule that already hits the tree is named right away.
   let draft = null;
   if (done.includes('decisions/README.md')) {
-    const cat = C.readCatalog(dir);
+    const cat = C().readCatalog(dir);
     const hasDesign = cat.decisions.some((x) => x.decision?.kind === 'design');
-    const d = hasDesign ? null : C.designDraft({ files: trackedFiles(MAIN_TREE) ?? [], readFile: treeFs(MAIN_TREE).read });
+    const d = hasDesign ? null : C().designDraft({ files: trackedFiles(MAIN_TREE) ?? [], readFile: treeFs(MAIN_TREE).read });
     if (d) {
       try {
         draft = writeProposal(d);
@@ -288,7 +288,7 @@ function init() {
   for (const k of kept) console.log(`  kept ${k}`);
   if (more.length) {
     console.log(`Rows you could add under ## Dependencies in stack.md (from local metadata; init does not change your text):`);
-    for (const l of CD.tableText(more.slice(0, 10)).slice(4, -1)) console.log(`  ${l}`);
+    for (const l of CD().tableText(more.slice(0, 10)).slice(4, -1)) console.log(`  ${l}`);
   }
   console.log(
     `Next: write what to prefer per job in stack.md, the building blocks in reuse.md, and a design choice per file in ` +
@@ -308,30 +308,30 @@ function init() {
 }
 
 /** One row of the overview: id, the status that counts, title. */
-const row = (d, ledger) => `  ${String(d.id).padEnd(7)} ${String(C.effectiveStatus(d, ledger) ?? '?').padEnd(11)} ${d.title ?? ''}`;
+const row = (d, ledger) => `  ${String(d.id).padEnd(7)} ${String(C().effectiveStatus(d, ledger) ?? '?').padEnd(11)} ${d.title ?? ''}`;
 
 function show() {
   const id = a.slice(2).find((x) => !x.startsWith('--')) ?? null;
-  const cat = C.readCatalog(catalogDir(catalogHome(ROOT)));
+  const cat = C().readCatalog(catalogDir(catalogHome(ROOT)));
   const ledger = readLedger();
   const ds = cat.decisions.map((x) => x.decision).filter(Boolean);
   if (id) {
     const d = ds.find((x) => x.id === id);
-    if (!d) die(`${id} is not in ${C.DIR}/decisions (${CLI} catalog show lists them).`);
+    if (!d) die(`${id} is not in ${C().DIR}/decisions (${CLI} catalog show lists them).`);
     let linked = [];
     try {
       linked = readPlans().entries.filter((p) => (p.decisions ?? []).includes(id)).map((p) => p.id);
     } catch {
       linked = []; // error-ignored: no register, no links
     }
-    const status = C.effectiveStatus(d, ledger);
+    const status = C().effectiveStatus(d, ledger);
     if (json) {
       console.log(JSON.stringify({ ok: true, decision: { ...d, status_counts: status }, linked_from: linked }, null, 2));
       return;
     }
     console.log(`${d.id}: ${d.title ?? ''}  (${d.file})`);
     console.log(`status: ${status}${status !== d.status ? ` (the file says ${d.status})` : ''}${d.accepted ? `, accepted ${d.accepted} by ${d.accepted_by ?? '?'}` : ''}`);
-    if (C.isNotBuilding(d)) {
+    if (C().isNotBuilding(d)) {
       // A "Not building" entry (roadmap 0f): what a new proposal is matched against and when to look again.
       console.log('kind: not building (it binds no code; a new proposal with a keyword gets an INFO line)');
       console.log(`keywords: ${d.keywords.join(', ') || '(none)'}`);
@@ -343,7 +343,7 @@ function show() {
       console.log(`paths: ${d.paths.join(', ')}`);
       if (d.except.length) console.log(`except: ${d.except.join(', ')}`);
       // The task categories it reaches besides its paths (KD-6), as written and in plain words.
-      if (d.applies) console.log(`applies: ${Object.entries(d.applies).map(([k, v]) => `${k} ${v.join(' or ')}`).join(', ')} (${C.appliesWords(d.applies)})`);
+      if (d.applies) console.log(`applies: ${Object.entries(d.applies).map(([k, v]) => `${k} ${v.join(' or ')}`).join(', ')} (${C().appliesWords(d.applies)})`);
       // A design entry's source (KD-1): where its tokens live.
       if (d.source) console.log(`source: ${[].concat(d.source).join(', ')}`);
       if (d.check) console.log(`check: ${d.check.mode ?? 'warn'}, forbid ${JSON.stringify(d.check.forbid ?? '')}`);
@@ -367,7 +367,7 @@ function show() {
           prefer: cat.stack?.prefer ?? [],
           reuse: cat.reuse?.rows ?? [],
           dependencies: cat.stack?.deps ?? [],
-          decisions: ds.map((d) => ({ id: d.id, kind: d.kind, title: d.title, status: d.status, status_counts: C.effectiveStatus(d, ledger), paths: d.paths, except: d.except, applies: d.applies, source: d.source, uses: d.uses, alternatives: d.alternatives, stack: d.stack, invariant: d.invariant, ...(d.kind === 'zone' ? { keywords: d.keywords, reason: d.reason } : {}) })),
+          decisions: ds.map((d) => ({ id: d.id, kind: d.kind, title: d.title, status: d.status, status_counts: C().effectiveStatus(d, ledger), paths: d.paths, except: d.except, applies: d.applies, source: d.source, uses: d.uses, alternatives: d.alternatives, stack: d.stack, invariant: d.invariant, ...(d.kind === 'zone' ? { keywords: d.keywords, reason: d.reason } : {}) })),
         },
         null,
         2,
@@ -389,15 +389,15 @@ function show() {
   const deps = cat.stack?.deps ?? [];
   if (deps.length) console.log('Dependencies (stack.md):');
   for (const r of deps) console.log(`  ${r.package}${r.purpose ? `: ${r.purpose}` : ''}${r.docs ? ` (${r.docs})` : ''}`);
-  const choices = ds.filter((d) => !C.isNotBuilding(d));
-  const nb = ds.filter((d) => C.isNotBuilding(d));
+  const choices = ds.filter((d) => !C().isNotBuilding(d));
+  const nb = ds.filter((d) => C().isNotBuilding(d));
   // Grouped by kind (roadmap 0å KD-0): design language, stack, dependencies, then the plain design choices. A kind with
   // no entry gets no heading, except the design choices, which say "none yet" as before.
-  for (const [kind, title] of Object.entries(C.KIND_TITLES)) {
+  for (const [kind, title] of Object.entries(C().KIND_TITLES)) {
     const mine = choices.filter((d) => d.kind === kind);
     if (!mine.length && kind !== 'decision') continue;
     console.log(`${title} (decisions/): ${mine.length ? '' : choices.length ? 'none' : 'none yet'}`);
-    for (const d of mine) console.log(`${row(d, ledger)}${d.applies ? `  (applies to: ${C.appliesWords(d.applies)})` : ''}`);
+    for (const d of mine) console.log(`${row(d, ledger)}${d.applies ? `  (applies to: ${C().appliesWords(d.applies)})` : ''}`);
   }
   // Sensitive zones (PG-5 step 0): only when there is one, so a catalog without zones shows as before.
   const zones = choices.filter((d) => d.kind === 'zone');
@@ -426,10 +426,10 @@ function check() {
   for (const e of r.errors) console.log(`ERROR  ${e}`);
   for (const w of r.warnings) console.log(`WARN   ${w}`);
   // The not-building entries (roadmap 0f) are counted apart, so the design choices' count stays what it was.
-  const nb = r.cat.decisions.filter((x) => x?.decision && C.isNotBuilding(x.decision)).length;
+  const nb = r.cat.decisions.filter((x) => x?.decision && C().isNotBuilding(x.decision)).length;
   const n = r.cat.decisions.length - nb;
   console.log(
-    `${r.errors.length} error(s), ${r.warnings.length} warning(s) in ${C.DIR}/ (${n} design choice(s)${nb ? `, ${nb} not building` : ''}).${r.errors.length ? ' (exit 1)' : ''}`,
+    `${r.errors.length} error(s), ${r.warnings.length} warning(s) in ${C().DIR}/ (${n} design choice(s)${nb ? `, ${nb} not building` : ''}).${r.errors.length ? ' (exit 1)' : ''}`,
   );
   if (r.errors.length) process.exit(1);
 }
@@ -462,7 +462,7 @@ function accept() {
   const id = a[2];
   if (!id || id.startsWith('--')) die(USAGE);
   const by = String(a.includes('--by') ? (a[a.indexOf('--by') + 1] ?? '') : '').trim();
-  if (!C.OWNER_BY.has(by))
+  if (!C().OWNER_BY.has(by))
     die(`${CLI} catalog accept needs --by owner: accepting a design choice is the owner's decision. Nothing was changed.`);
   notFromTrack('accept');
   // A commit that stopped part way on the ledger or the decision files is settled BEFORE the reads below (fix round 1,
@@ -470,13 +470,13 @@ function accept() {
   // would land first and then be written over with content from the half state. Finished here (journalRecover auto),
   // or the accept refuses here with the doctor --fix line; the transaction then only refuses (pending 'refuse').
   settleJournal(['decisions', 'ledger']);
-  const cat = C.readCatalog(catalogDir(MAIN_TREE));
+  const cat = C().readCatalog(catalogDir(MAIN_TREE));
   const hit = cat.decisions.find((x) => x.decision?.id === id);
-  if (!hit) die(`${id} is not in ${C.DIR}/decisions. Nothing was changed.`);
+  if (!hit) die(`${id} is not in ${C().DIR}/decisions. Nothing was changed.`);
   if (hit.errors.length) die(`${id} has errors; fix them first:\n  ${hit.errors.join('\n  ')}\nNothing was changed.`);
-  const r = C.acceptText(hit.source, { by });
+  const r = C().acceptText(hit.source, { by });
   if (r.error) die(`${CLI} catalog accept: ${r.error}. Nothing was changed.`);
-  const after = C.parseDecision(hit.name, r.text);
+  const after = C().parseDecision(hit.name, r.text);
   if (after.errors.length || !after.decision) die(`${CLI} catalog accept: ${after.errors.join('; ')}. Nothing was changed.`);
   // Z-C (roadmap 0z): a choice with supersedes marks the old one superseded in the same step. Checked before anything is
   // written, so a supersedes that points nowhere changes nothing.
@@ -484,9 +484,9 @@ function accept() {
   let old = null;
   if (sup) {
     old = cat.decisions.find((x) => x.decision?.id === sup) ?? null;
-    if (!old) die(`${id} supersedes ${sup}, which is not in ${C.DIR}/decisions. Fix the supersedes line first. Nothing was changed.`);
+    if (!old) die(`${id} supersedes ${sup}, which is not in ${C().DIR}/decisions. Fix the supersedes line first. Nothing was changed.`);
     if (old.decision.status !== 'superseded') {
-      const s = C.supersededText(old.source);
+      const s = C().supersededText(old.source);
       if (s.error) die(`${sup} cannot be marked superseded: ${s.error}. Nothing was changed.`);
       old = { ...old, text: s.text };
     } else old = null; // already superseded: nothing to write
@@ -498,7 +498,7 @@ function accept() {
   // (store.journalRecover report) the accept refuses with the doctor --fix line instead of writing past it.
   try {
     storeAt().transaction(['decisions', 'ledger'], (tx) => {
-      tx.put('ledger', C.recordAccept(ledgerOf(tx.text('ledger')), after.decision, { by }));
+      tx.put('ledger', C().recordAccept(ledgerOf(tx.text('ledger')), after.decision, { by }));
       tx.put('decisions', hit.name, r.text);
       if (old) tx.put('decisions', old.name, old.text);
     }, { pending: 'refuse' });
@@ -506,14 +506,14 @@ function accept() {
     if (e?.code === 'ESTOREJOURNAL') die(e.message.replace(/\bravenseat (?=doctor)/g, `${CLI} `));
     throw e;
   }
-  if (C.isNotBuilding(after.decision))
+  if (C().isNotBuilding(after.decision))
     console.log(
       `Accepted ${id} as not building (${after.decision.title}). The file says status: not-building; a new proposal with ` +
         `one of its keywords now gets an INFO line, never a stop. A later change to the keywords needs a new accept. Commit the file yourself.`,
     );
   else
     console.log(
-      `Accepted ${id} (${after.decision.title}). The file says status: accepted, and the record in ${C.LEDGER_FILE} holds ` +
+      `Accepted ${id} (${after.decision.title}). The file says status: accepted, and the record in ${C().LEDGER_FILE} holds ` +
         'this invariant, these paths and this check: a later change to them needs a new accept. Commit the file yourself.',
     );
   if (old) console.log(`${sup} is now superseded (decisions/${old.name}): ${id} replaces it. Commit that file too.`);
@@ -535,7 +535,7 @@ export function writeProposal({ title, invariant, paths, supersedes = null, plan
   // kind not-building (roadmap 0f, lib/notBuilding.js draft): a rejection with its keywords, revisit and source.
   const fields = { title, invariant, paths, supersedes, plan, why, kind, keywords, revisit, source, except, check, uses, alternatives, stack, applies, reason, accepts, review_by };
   // The draft is checked first with a stand-in id, so a broken proposal reserves no number.
-  const draft = C.proposalFile({ id: 'D-0000', ...fields });
+  const draft = C().proposalFile({ id: 'D-0000', ...fields });
   if (draft.errors.length) throw new Error(draft.errors.join('; '));
   // The id (LAGRING-1a): one above the files and the owner's record (C.nextDecisionId), and above every id handed out
   // before (store.nextId reserves it in <dataFolder>/id-reservations.json). All under the store lock, the file too: a
@@ -547,13 +547,13 @@ export function writeProposal({ title, invariant, paths, supersedes = null, plan
     } catch {
       names = []; // error-ignored: no folder yet, the first id is D-0001
     }
-    const floor = Number(C.nextDecisionId(names, readLedger()).slice(2));
+    const floor = Number(C().nextDecisionId(names, readLedger()).slice(2));
     const id = st.nextId('D', { atLeast: floor });
-    const r = C.proposalFile({ id, ...fields });
+    const r = C().proposalFile({ id, ...fields });
     if (r.errors.length) throw new Error(r.errors.join('; '));
     fs.mkdirSync(decisionsDir, { recursive: true });
     const readme = path.join(decisionsDir, 'README.md');
-    if (!fs.existsSync(readme)) fs.writeFileSync(readme, C.DECISIONS_README);
+    if (!fs.existsSync(readme)) fs.writeFileSync(readme, C().DECISIONS_README);
     // wx: a file of that name that came in meanwhile is never written over.
     fs.writeFileSync(path.join(decisionsDir, r.name), r.text, { flag: 'wx' });
     return { id, r };
@@ -573,14 +573,14 @@ export function draftFromAnswer(queue, sp, over = {}) {
   const answer = queue.resolutions?.[sp]?.answer;
   if (answer == null || !String(answer).trim()) throw new Error(`${sp} has no stored answer to keep (${CLI} resolve ${sp} --answer "..." first)`);
   const tasks = (queue.tasks ?? []).filter((t) => (t.waiting_on ?? []).includes(sp));
-  const d = C.answerDraft({ sp, question: queue.question?.[sp] ?? null, answer, tasks });
+  const d = C().answerDraft({ sp, question: queue.question?.[sp] ?? null, answer, tasks });
   for (const [k, v] of Object.entries(over)) if (v != null && !(Array.isArray(v) && !v.length)) d[k] = v;
   return d;
 }
 
 /** Dies when catalog.captureAnswers is off: then nothing turns an answer, or a request, into a draft. */
 export function captureOn(what) {
-  if (C.setupOf(CONFIG).captureAnswers === 'off')
+  if (C().setupOf(CONFIG).captureAnswers === 'off')
     die(`${what} is off: catalog.captureAnswers is off in queue.config.json (${CLI} settings set catalog.captureAnswers explicit turns it on). Nothing was written.`);
 }
 
@@ -607,7 +607,7 @@ function propose() {
   // binds no code. The keywords default to the title's words; the owner accepts it like any choice.
   if (a.includes('--not-building')) {
     if (!title) die(`${CLI} catalog propose --not-building --title "<what we do not build>" [--why "..."] [--keywords a,b] [--revisit "<date or condition>"] [--source "..."] [--supersedes <D-id>]`);
-    const d = NB.draft({ title, why, source: flag('--source'), keywords: listFlag('--keywords'), revisit: flag('--revisit') });
+    const d = NB().draft({ title, why, source: flag('--source'), keywords: listFlag('--keywords'), revisit: flag('--revisit') });
     let r;
     try {
       r = writeProposal({ ...d, supersedes, plan });
@@ -643,8 +643,8 @@ function propose() {
       const at = item.indexOf(':');
       const dim = at > 0 ? item.slice(0, at).trim() : '';
       const value = at > 0 ? item.slice(at + 1).trim() : '';
-      if (!C.APPLIES_DIMS.includes(dim) || !value)
-        die(`${CLI} catalog propose --applies takes <dimension>:<value> items, e.g. --applies class:D,label:visual (dimensions: ${C.APPLIES_DIMS.join(', ')}). Nothing was written.`);
+      if (!C().APPLIES_DIMS.includes(dim) || !value)
+        die(`${CLI} catalog propose --applies takes <dimension>:<value> items, e.g. --applies class:D,label:visual (dimensions: ${C().APPLIES_DIMS.join(', ')}). Nothing was written.`);
       applies[dim] ??= [];
       if (!applies[dim].includes(value)) applies[dim].push(value);
     }
@@ -657,16 +657,16 @@ function propose() {
     die(`${CLI} catalog propose --title "..." --invariant "<one sentence that can be checked>" --paths "<glob>[,<glob>]" [--applies class:D,label:visual] [--supersedes D-0001] [--plan PL-...] [--why "..."]`);
   if (supersedes) {
     // Idea C: a choice that replaces another starts from its paths and plan; the owner narrows them before the accept.
-    const old = C.readCatalog(catalogDir(MAIN_TREE)).decisions.find((x) => x.decision?.id === supersedes)?.decision;
-    if (!old) die(`${supersedes} is not in ${C.DIR}/decisions, so nothing can supersede it. Nothing was written.`);
+    const old = C().readCatalog(catalogDir(MAIN_TREE)).decisions.find((x) => x.decision?.id === supersedes)?.decision;
+    if (!old) die(`${supersedes} is not in ${C().DIR}/decisions, so nothing can supersede it. Nothing was written.`);
     if (!paths.length && !applies) paths = old.paths;
     applies ??= old.applies ?? null;
     plan ??= old.plan;
   }
   // --kind and --except (roadmap 0å KD-0): a design or stack entry, and the paths inside --paths it does not apply to.
   const kind = flag('--kind');
-  if (kind != null && !C.KINDS.filter((k) => k !== 'not-building').includes(kind))
-    die(`${CLI} catalog propose --kind must be one of ${C.KINDS.filter((k) => k !== 'not-building').join(', ')} (a rejection is --not-building). Nothing was written.`);
+  if (kind != null && !C().KINDS.filter((k) => k !== 'not-building').includes(kind))
+    die(`${CLI} catalog propose --kind must be one of ${C().KINDS.filter((k) => k !== 'not-building').join(', ')} (a rejection is --not-building). Nothing was written.`);
   const except = listFlag('--except');
   // A stack entry (roadmap 0å KD-2): --uses job:tool, --alternatives a,b (chosen against), --stack a,b (check words).
   const usesFlag = flag('--uses');
@@ -707,7 +707,7 @@ function propose() {
 /** The starter scan's zone candidates for a tree, against the zones already in its catalog (any status). */
 export function zoneCandidatesIn(root) {
   const ZS = require('./lib/zoneScan.js');
-  const existing = C.readCatalog(catalogDir(catalogHome(root)))
+  const existing = C().readCatalog(catalogDir(catalogHome(root)))
     .decisions.map((x) => x.decision)
     .filter((d) => d?.kind === 'zone');
   return ZS.zoneCandidates({
@@ -773,7 +773,7 @@ function zones() {
 
 /** The code index of the tree the command runs in, refreshed from the cache; dies when git cannot list the tree. */
 function indexHere() {
-  const r = CI.refresh(ROOT, { dataFolder: FOLDER, fresh: true });
+  const r = CI().refresh(ROOT, { dataFolder: FOLDER, fresh: true });
   if (!r) die(`${CLI} catalog: git cannot list the files of ${ROOT}, so there is no code index.`);
   return r;
 }
@@ -782,12 +782,12 @@ function index() {
   const { index: idx, stats } = indexHere();
   const problems = Object.entries(idx.files).flatMap(([f, e]) => e.problems.map((p) => `${f}: ${p}`));
   if (json) {
-    console.log(JSON.stringify({ ok: true, file: CI.FILE, stats, problems }, null, 2));
+    console.log(JSON.stringify({ ok: true, file: CI().FILE, stats, problems }, null, 2));
     return;
   }
   console.log(
     `Code index: ${stats.files} files, ${stats.scanned} read, ${stats.reused} from the cache; ` +
-      `${stats.shared} tagged @shared, ${stats.exports} exports (${CI.FILE} in the data folder).`,
+      `${stats.shared} tagged @shared, ${stats.exports} exports (${CI().FILE} in the data folder).`,
   );
   for (const p of problems.slice(0, 20)) console.log(`  ${p}`);
   if (problems.length > 20) console.log(`  and ${problems.length - 20} more`);
@@ -801,13 +801,13 @@ function find() {
     .trim();
   if (!query) die(`${CLI} catalog find <word...>: say what to look for, e.g. ${CLI} catalog find date`);
   const { index: idx } = indexHere();
-  const cat = C.readCatalog(catalogDir(catalogHome(ROOT)));
-  const r = CI.search({ index: idx, catalog: cat, query, ledger: readLedger() });
+  const cat = C().readCatalog(catalogDir(catalogHome(ROOT)));
+  const r = CI().search({ index: idx, catalog: cat, query, ledger: readLedger() });
   if (json) {
     console.log(JSON.stringify({ ok: true, query, total: r.total, rows: r.rows }, null, 2));
     return;
   }
-  for (const l of CI.findLines(r, { query, index: idx })) console.log(l);
+  for (const l of CI().findLines(r, { query, index: idx })) console.log(l);
 }
 
 export async function cmdCatalog() {
@@ -826,7 +826,7 @@ export async function cmdCatalog() {
 }
 
 // The settings this command reads (config().catalog through lib/catalog.js setupOf): doctor and the plan commands use them.
-export const catalogSetup = () => C.setupOf(CONFIG);
+export const catalogSetup = () => C().setupOf(CONFIG);
 
 // ---- The check rules at receive and merge (lib/catalogChecks.js, bolk B6) ------------------------------------------
 
@@ -837,13 +837,13 @@ export const catalogSetup = () => C.setupOf(CONFIG);
  * callers say so in one line and go on.
  */
 export function catalogRules(diff) {
-  const setup = C.setupOf(CONFIG);
+  const setup = C().setupOf(CONFIG);
   if (!setup.checks) return null;
-  const cat = C.readCatalog(catalogDir(MAIN_TREE));
+  const cat = C().readCatalog(catalogDir(MAIN_TREE));
   if (!cat.exists) return null;
   const decisions = cat.decisions.map((x) => x.decision).filter((d) => d && d.check != null);
   if (!decisions.length) return null;
-  return CC.assess({ decisions, ledger: readLedger(), diff, setup });
+  return CC().assess({ decisions, ledger: readLedger(), diff, setup });
 }
 
 /**
@@ -851,8 +851,8 @@ export function catalogRules(diff) {
  * receive: a dependency note names the entry an added package goes against. [] without a catalog.
  */
 export function stackChoicesNow() {
-  const cat = C.readCatalog(catalogDir(MAIN_TREE));
-  return cat.exists ? C.stackChoices(cat, readLedger()) : [];
+  const cat = C().readCatalog(catalogDir(MAIN_TREE));
+  return cat.exists ? C().stackChoices(cat, readLedger()) : [];
 }
 
 /**
@@ -867,11 +867,11 @@ export function proposeRuleGates(result, { from = null } = {}) {
     if (!require('./lib/findingRepeats.js').setupOf(CONFIG).proposals || !fs.existsSync(FILE)) return out;
     const KBG = require('./lib/knownBugGate.js');
     const archived = require('./lib/queueArchive.js').load(FOLDER).tasks;
-    const due = CC.dueRules(result, [...(read().tasks ?? []), ...archived], { gateAfter: C.setupOf(CONFIG).gateAfter });
+    const due = CC().dueRules(result, [...(read().tasks ?? []), ...archived], { gateAfter: C().setupOf(CONFIG).gateAfter });
     for (const x of due) {
       const queue = read();
       const known = [...(queue.tasks ?? []), ...archived];
-      const d = KBG.decide({ title: CC.gateTitle(x.rule), tasks: known, mode: 'propose' });
+      const d = KBG.decide({ title: CC().gateTitle(x.rule), tasks: known, mode: 'propose' });
       if (d.action === 'extend') {
         const h = x.rule.hits[0];
         const seen = { from, where: h ? `${h.file}:${h.line}` : null, detail: `the check rule of ${x.rule.id} was broken again` };
@@ -896,7 +896,7 @@ export function proposeRuleGates(result, { from = null } = {}) {
       if (d.action !== 'add') continue; // exists or declined: nothing new
       if (!LM.isLite(CONFIG)) ensureProject();
       const id = KBG.nextId(known);
-      const task = { ...CC.proposalTask(x, { id, from }), ...(queue.projects?.cicd ? { project: 'cicd' } : {}) };
+      const task = { ...CC().proposalTask(x, { id, from }), ...(queue.projects?.cicd ? { project: 'cicd' } : {}) };
       const r = addTask(task);
       if (!r.ok) {
         out.push(`CATALOG: the lint proposal for ${x.rule.id} could not be added (${r.output}); nothing is blocked on it.`);

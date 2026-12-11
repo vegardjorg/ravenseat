@@ -14,10 +14,18 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Every track class, D and D+ included, delivers after its precheck, done command and targeted tests; receive runs the quick gate (TPL-1).
 - `ravenseat heavy` prints a short form of the output (failing tests, errors and one summary line with the log path); `--verbose` prints it all (OUT-TRIM-1).
 - The pulse reads the time log once, from a saved offset, and reads only the head of a transcript for its label (PULSE-PARSE).
+- The FAQ says how to keep the machine awake during a night run: lid open, Claude Code's `/config` where it has a keep-awake option, or the system's own tool (KW-1).
 - `npm test` runs the consistency tests first and stops on red, then the rest with no bail, longest files first (CONSIST-PHASE-1).
 - The push guard lets a track on a batch branch add files for the started tasks of that batch, never for a proposed or waiting task (RV-OF1).
+- The parallel-wave skill is a core with references read on need; the core names the full-gate push rule and says to read the push reference before every push and the review reference before the first review of a session (SKILL-SLIM-1, SKILL-SLIM-1-RV1).
 
 ### Added
+- kickstart and the checks scan read workspace layouts (pnpm, npm, yarn, Nx, Turborepo) and list packages with their scripts (TTM-4).
+- `ravenseat wait --pulse`: a background wait that wakes the orchestrator only when the pulse finds work (a delivery, a finished run, a package without reviewers, a new owner question, a stuck run), so a timed pulse prompt is no longer needed (WAIT-PULSE).
+- Board: cards slide to their new place when the queue changes, with a Board animations switch in Chat and board (reduced motion always wins).
+- sharedLinks accepts `*` paths such as `packages/*/node_modules`, and `ravenseat doctor` gives a pnpm worktree tip (TTM-6).
+- `ravenseat audit init|next|record|resume|diff|report|sarif`: a periodic, resumable audit over the whole repo with the versioned security checklist (8 sections, CWE and ASVS per item); confirmed findings also land in the finding log as stage audit (AU-2).
+- `/ravenseat:review audit <area|all>` drives `ravenseat audit` end to end: threat model first, a verdict for every checklist item per unit from reviewer-area, a fresh challenger on every confirmed HIGH and MEDIUM finding, then the review's one question and its fix tasks, gates and owner questions; Cloudflare wording credited in NOTICE (AU-3).
 - `ravenseat gates --in <id>` runs the gates in that task's worktree from any folder of the project, and `ravenseat test <id> <files>` runs tests.runFiles on named test files there in a heavy slot; no `cd` or raw `npx` first (PERM-2).
 - A quick gate's time limit follows its pick: pick size x the p90 seconds per file from test-runs.jsonl, or the full-suite budget for a FULL pick, between the run's own limit and gates.budgetCeilingSec (5400 s), said in one GATE BUDGET line before the tests start (gates.dynamicBudget, GT-1).
 - gateQueue.priority (classes, merge-first, fifo): merge-first serves merges, base gates and receives before track runs and keeps the slot wait out of the run's time budget; a merge gate whose slot wait ran out is NOT RUN, never a fix round (GQ-PRIO).
@@ -26,9 +34,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `merge --batch --plan` weighs the batch against solo quick gates (picks from receive's gate log, run times from test-runs.jsonl) and prints one BATCH or SOLO verdict; a pick under 20 % merges solo, and the pulse names a batch that pays (MB-1).
 - The pulse can merge waiting tasks itself when more than merge.autoBatch are ready (off by default for now): one locked run plans, merges the batch, then the cost-solo tasks in order; a PARTIAL that a later round replaced now says receive first (AUTO-BATCH).
 - `ravenseat setup --settings` writes the permission rules of the Permission prompts switches into .claude/settings.local.json, removes only what it recorded, and offers old hand rules for adoption (`--adopt-permissions`) (PERM-5).
+- `settings set permissions.*` (and the board's switch) syncs those rules in the same call and puts the switch back if the sync fails; turning a switch on from the Claude Code session asks you, also with approvals.ask off (rule permission-grant, PERM-6).
 - add and start check a mission's "Owned files:" statement against owned_files (planChecks.ownershipProse: warn, refuse or off), and the mission-path warning skips paths owned by suffix, gitignored paths, Source paragraphs and inline "Do NOT touch" sentences, naming at most 3 (OWN-1).
 
 ### Fixed
+- A stalled gate step is now unverified in receive, merge and merge --batch (exit 3, named in timed_out_gates), and a silent step that keeps using CPU is no longer stopped as STALLED (RV-GWD).
 - A red quick gate names every failing test file (or "not known"), reruns only those files, and logs them in test-runs.jsonl (QUICK-FAIL, FR-26).
 - `ravenseat heavy` refuses a program path that does not exist (exit 127, no slot taken), and a command the shell could not start never ends green (HEAVY-EXIT).
 

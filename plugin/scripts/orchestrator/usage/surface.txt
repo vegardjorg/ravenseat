@@ -1,0 +1,4 @@
+node scripts/orchestrator/queue.mjs surface [accept --by owner]   (the git hooks and config that run code against the
+                                                               accepted baseline: prints each difference; with accept
+                                                               takes the current state. Refused from a track worktree;
+                                                               the guard denies it to queue agents. lib/gitSurfaceBaseline.js)

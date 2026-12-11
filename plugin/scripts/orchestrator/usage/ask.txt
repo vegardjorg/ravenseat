@@ -1,0 +1,5 @@
+node scripts/orchestrator/queue.mjs ask <id> ["<question>"] [--bundle] [--json] [--max-chars <n>] [--out <file>]
+     [--scratchpad <dir>]   (a question about an earlier track without resuming its agent: a size-capped,
+      secret-redacted bundle of the mission, track-result.md, handover.md, the queue's notes and owner answers, the
+      commits and diffstat, and the transcript tail. Prints it with an answer instruction; --bundle writes it to
+      <scratchpad>/ask-<id>/bundle.md and prints the path, for /ravenseat:ask. Read-only. cli/ask.mjs, lib/askBundle.js)

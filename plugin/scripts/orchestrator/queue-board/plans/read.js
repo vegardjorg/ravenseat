@@ -8,6 +8,9 @@
 //   - The Unregistered box above the list: documents `plan check` finds that no entry points to, grouped by folder
 //     with count, and for each document "Read", "New entry" and "Add as source". Both writes have a preview
 //     first and save with --expect-changed (POST /api/plan-new and /api/plan-source, which run queue.mjs).
+//   - "Add to queue" (PC-3) on the Documents tab and a cleanup row's "Add as task": a dialog with the task form,
+//     prefilled from the entry, a dry preview and then the add as a PROPOSED task (POST /api/plan-to-task,
+//     window.QueuePlanToTask).
 //
 // The document is fetched with GET /api/doc?path=… (only markdown under the document folders in queue.config.json,
 // default docs/; the server has the path guard). Markdown is split into blocks by the pure functions in
@@ -367,9 +370,12 @@
     const selected = s.show[context];
     if (selected && !s.scroll && !s.doc.has(selected.path) && selected.anchor)
       s.scroll = { context, anchor: selected.anchor };
+    attach(h, null);
     return h.el(
       'div',
       {},
+      // PC-3: "Add to queue" opens the form for a proposed task linked to this entry.
+      h.el('div', { class: 'unregistered-buttons' }, addButton(h, p)),
       h.list(
         p.sources.map((k) => {
           const error = V.readPathError(k.path);
@@ -753,6 +759,8 @@
   /** The Unregistered box above the list (only on the Plan entries surface). Closed by default, with the count visible. */
   function unregisteredBox(h, d) {
     const u = s.unreg;
+    // PC-3: the entries for "Add to queue" opened from the cleanup panel (QueuePlanToTask.open).
+    attach(h, d);
     if (u.version !== (d.changed ?? null) && !u.fetching) getUnregistered(h, d.changed ?? null);
     const list = u.data?.unregistered ?? [];
     const count = u.data ? list.length : null;
@@ -817,5 +825,368 @@
     );
   }
 
+  // ---- "Add to queue": a plan entry becomes a PROPOSED task (PC-3, owner 10.12) ----
+  // The form opens as a dialog over the room (the guard dialog's frame, .guard.bulk), from the entry's Documents tab
+  // ("Add to queue") and from a cleanup row ("Add as task", plans/cleanup.js; plans.js cleanupHelp.addTask). It is
+  // prefilled from the entry (prefill); Preview sends POST /api/plan-to-task with dry: true (`ravenseat add --dry`, every
+  // check, nothing written), and "Add to queue" sends the same form with `expect` = the queue's version from the preview,
+  // so a queue changed meanwhile asks for a new preview. The task is always a proposal: it starts when approved.
+  const TASK_CLASSES = Object.freeze(['K', 'D', 'D+', 'U']);
+  const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
+  const DOMAIN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
+  const TITLE_MAX = 160;
+  // h (readHelp) and the plans data from the last drawing, so open(id) from the cleanup panel finds the entry.
+  const pt = { h: null, data: null, form: null, background: null, box: null };
+
+  /** A task id from the plan entry id: PL-FINDING-12 → FINDING-12 (the dry preview says if it is taken). */
+  function suggestId(planId) {
+    const id = String(planId ?? '')
+      .replace(/^PL-/, '')
+      .replace(/[^A-Za-z0-9._-]+/g, '-')
+      .replace(/^[^A-Za-z0-9]+/, '')
+      .replace(/-+$/, '')
+      .slice(0, 41);
+    return id || 'TASK-1';
+  }
+
+  /** The mission text from the entry: title, summary, where it came from, and its sources under "Read also". */
+  function missionFrom(p) {
+    const sources = (Array.isArray(p?.sources) ? p.sources : [])
+      .filter((k) => k?.path)
+      .map((k) => (k.anchor ? `${k.path}#${k.anchor}` : k.path));
+    return [
+      p?.title ? String(p.title).trim() : null,
+      p?.summary ? String(p.summary).trim() : null,
+      `From plan entry ${p?.id ?? '?'}.`,
+      // "Read also" names the paths on purpose, so the ownership check does not read them as files to change.
+      sources.length ? `Read also: ${sources.join(', ')}` : null,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
+  /** The form's first values from a plan entry (pure; on window.QueuePlanToTask for the tests). */
+  function prefill(p) {
+    const files = Array.isArray(p?.finding?.files) ? p.finding.files.filter((x) => typeof x === 'string') : [];
+    return {
+      id: suggestId(p?.id),
+      title: String(p?.title ?? '').trim().slice(0, TITLE_MAX),
+      class: 'K',
+      domain: DOMAIN.test(String(p?.project ?? '')) ? String(p.project) : 'general',
+      files: files.join(', '),
+      mission: missionFrom(p),
+    };
+  }
+
+  /** What the board checks before it asks the server (the server checks the same and more). */
+  function localErrors(field) {
+    const error = [];
+    if (!TASK_ID.test(String(field.id ?? '').trim()))
+      error.push('Id: letters, digits, dot, dash or underscore, up to 41, starting with a letter or digit.');
+    if (!String(field.title ?? '').trim()) error.push('Title is missing.');
+    else if (String(field.title).trim().length > TITLE_MAX) error.push(`Title is over ${TITLE_MAX} characters.`);
+    if (!TASK_CLASSES.includes(field.class)) error.push(`Class must be one of ${TASK_CLASSES.join(', ')}.`);
+    if (!DOMAIN.test(String(field.domain ?? '').trim())) error.push('Domain: one short word.');
+    if (!String(field.mission ?? '').trim()) error.push('Mission is missing.');
+    return error;
+  }
+
+  /** The body for POST /api/plan-to-task (the preview adds dry: true, the save adds expect). */
+  function formBody(plan, field, extra = {}) {
+    return {
+      plan,
+      form: {
+        id: String(field.id ?? '').trim(),
+        title: String(field.title ?? '').trim(),
+        class: field.class,
+        domain: String(field.domain ?? '').trim(),
+        mission: String(field.mission ?? ''),
+        files: String(field.files ?? ''),
+      },
+      ...extra,
+    };
+  }
+
+  /** A small element builder for the dialog (it lives outside the room, so it does not wait for the room's h.el). */
+  function mk(tag, attr, ...children) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attr ?? {})) {
+      if (v == null || v === false) continue;
+      if (k === 'class') e.className = String(v);
+      else if (k === 'text') e.textContent = String(v);
+      else if (k === 'value') e.value = String(v);
+      else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v === true ? '' : String(v));
+    }
+    for (const c of children.flat()) if (c != null && c !== false) e.append(c);
+    return e;
+  }
+
+  function frame() {
+    if (pt.background?.isConnected) return;
+    pt.box = mk('div', {
+      class: 'guard bulk plans-to-task',
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-labelledby': 'plans-to-task-heading',
+      'aria-describedby': 'plans-to-task-explanation',
+      onkeydown: (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          closeTask();
+        } else window.QueueA11y?.trapKey?.(e, pt.box);
+      },
+    });
+    pt.background = mk('div', { class: 'guard-background plans-to-task-background' }, pt.box);
+    pt.background.hidden = true;
+    pt.background.addEventListener('click', (e) => {
+      if (e.target === pt.background) closeTask();
+    });
+    document.body.append(pt.background);
+  }
+
+  /**
+   * Opens the form for plan entry `id`. `opts.entry` is the entry when the caller has it (the Documents tab); otherwise
+   * it is looked up in the plans data from the last drawing. `opts.done` runs after a save (the cleanup panel reloads).
+   */
+  function openTask(id, opts = {}) {
+    const entry = opts.entry ?? (pt.data?.entries ?? []).find((p) => p.id === id) ?? { id };
+    frame();
+    pt.form = {
+      plan: String(id),
+      title: entry.title ?? '',
+      field: prefill(entry),
+      preview: null,
+      saves: false,
+      from: document.activeElement,
+      done: typeof opts.done === 'function' ? opts.done : null,
+    };
+    pt.background.hidden = false;
+    renderTask({ focus: 'title' });
+  }
+
+  function closeTask() {
+    const from = pt.form?.from;
+    pt.form = null;
+    if (pt.background) pt.background.hidden = true;
+    pt.box?.replaceChildren();
+    if (from?.isConnected) from.focus();
+  }
+
+  const message = (text, error = false) => {
+    if (pt.h?.message) pt.h.message(text, error);
+  };
+
+  async function previewTask() {
+    const f = pt.form;
+    if (!f || f.saves) return;
+    const error = localErrors(f.field);
+    if (error.length) {
+      f.preview = { error, warnings: [], added: [], tasks: [], can: false };
+      renderTask({ focus: 'preview' });
+      return;
+    }
+    f.preview = { loading: true };
+    renderTask({ focus: 'preview-button' });
+    let answer;
+    try {
+      answer = await postJson('/api/plan-to-task', formBody(f.plan, f.field, { dry: true }));
+    } catch (e) {
+      answer = { error: [e.message], warnings: [], can: false };
+    }
+    if (pt.form !== f) return;
+    f.preview = {
+      changed: answer?.changed ?? null,
+      added: Array.isArray(answer?.added) ? answer.added : [],
+      tasks: Array.isArray(answer?.tasks) ? answer.tasks : [],
+      warnings: Array.isArray(answer?.warnings) ? answer.warnings : [],
+      error: Array.isArray(answer?.error) ? answer.error : [],
+      can: answer?.can === true,
+    };
+    renderTask({ focus: 'preview' });
+  }
+
+  async function saveTask() {
+    const f = pt.form;
+    if (!f?.preview?.can || f.saves) return;
+    f.saves = true;
+    renderTask({ focus: 'save' });
+    let answer;
+    try {
+      answer = await postJson('/api/plan-to-task', formBody(f.plan, f.field, { expect: f.preview.changed ?? null }));
+    } catch (e) {
+      f.saves = false;
+      const outdated = e.answer?.outdated === true;
+      f.preview = {
+        ...f.preview,
+        error: [outdated ? 'The queue has changed since the preview. Preview again.' : `Not added: ${e.message}`],
+        can: false,
+      };
+      if (pt.form === f) renderTask({ focus: 'preview' });
+      return;
+    }
+    closeTask();
+    message(answer?.message ?? `Added ${f.field.id} as a proposed task.`);
+    if (f.done) await f.done(answer);
+    if (pt.h?.get) {
+      await pt.h.get(true);
+      pt.h.draw?.();
+    }
+  }
+
+  /** One field: the label over the control, with an optional help line (the bulk dialog's .field). */
+  function fieldRow(name, label, control, help) {
+    const id = `plans-to-task-${name}`;
+    control.id = id;
+    control.setAttribute('data-focus', `task-${name}`);
+    if (help) control.setAttribute('aria-describedby', `${id}-help`);
+    const edit = (e) => {
+      pt.form.field[name] = e.target.value;
+      if (pt.form.preview && !pt.form.preview.loading) {
+        pt.form.preview = null;
+        renderTask({ focus: name, keepCaret: e.target });
+      }
+    };
+    control.addEventListener(control.tagName === 'SELECT' ? 'change' : 'input', edit);
+    return mk(
+      'div',
+      { class: 'field' },
+      mk('label', { for: id, text: label }),
+      control,
+      help ? mk('p', { id: `${id}-help`, class: 'field-help', text: help }) : null,
+    );
+  }
+
+  function taskPreviewEl(f) {
+    const p = f.preview;
+    if (!p) return mk('div', { class: 'bulk-preview', 'aria-live': 'polite' });
+    if (p.loading)
+      return mk(
+        'div',
+        { class: 'bulk-preview', 'aria-live': 'polite', tabindex: '-1', 'data-focus': 'task-preview' },
+        mk('p', { text: 'Previewing …' }),
+      );
+    const task = p.tasks.find((x) => x.id === f.field.id.trim()) ?? p.tasks[0] ?? null;
+    const row = p.added.find((x) => x.id === task?.id) ?? p.added[0] ?? null;
+    const status = row?.status === 'waiting' ? 'waiting (your auto-accept rules approve it)' : (row?.status ?? 'proposed');
+    return mk(
+      'div',
+      { class: 'bulk-preview', 'aria-live': 'polite', tabindex: '-1', 'data-focus': 'task-preview' },
+      p.error.length
+        ? mk('ul', { class: 'guard-list bulk-stop' }, p.error.map((x) => mk('li', { text: x })))
+        : mk('p', {
+            class: 'bulk-summary',
+            text: `Preview, nothing is added yet: ${task?.id ?? f.field.id} for ${f.plan}, as ${status}.`,
+          }),
+      task && !p.error.length
+        ? mk('p', {
+            class: 'bulk-count',
+            text:
+              `Class ${task.class}, domain ${task.domain}` +
+              (task.project ? `, project ${task.project}` : '') +
+              (task.owned_files?.length ? `, ${task.owned_files.length} owned file${task.owned_files.length === 1 ? '' : 's'}` : ', no owned files'),
+          })
+        : null,
+      p.warnings.length
+        ? mk('ul', { class: 'guard-list guard-info' }, p.warnings.map((x) => mk('li', { text: `Warning: ${x}` })))
+        : null,
+    );
+  }
+
+  /** Draws the dialog from pt.form and puts the focus back where it was (a field keeps its caret). */
+  function renderTask({ focus = null, keepCaret = null } = {}) {
+    const f = pt.form;
+    if (!f || !pt.box) return;
+    const caret = keepCaret && typeof keepCaret.selectionStart === 'number' ? keepCaret.selectionStart : null;
+    const v = f.field;
+    const p = f.preview;
+    pt.box.replaceChildren(
+      mk('h2', { id: 'plans-to-task-heading', text: `Add to queue: ${f.plan}` }),
+      mk('p', {
+        id: 'plans-to-task-explanation',
+        class: 'bulk-explanation',
+        text: `A task for ${f.title ? `"${f.title}"` : f.plan}, linked to the plan entry. It is added as a proposal: nothing starts until you approve it. Preview first; nothing is saved before "Add to queue".`,
+      }),
+      fieldRow('title', 'Title', mk('input', { type: 'text', value: v.title, maxlength: String(TITLE_MAX), autocomplete: 'off' })),
+      fieldRow('id', 'Task id', mk('input', { type: 'text', value: v.id, maxlength: '41', autocomplete: 'off' }), 'Suggested from the plan entry; the preview says if it is taken.'),
+      fieldRow(
+        'class',
+        'Class',
+        mk('select', {}, TASK_CLASSES.map((c) => mk('option', { value: c, selected: v.class === c, text: c }))),
+        'K for code, D or D+ for database work, U for a read-only investigation.',
+      ),
+      fieldRow('domain', 'Domain', mk('input', { type: 'text', value: v.domain, maxlength: '41', autocomplete: 'off' })),
+      fieldRow(
+        'files',
+        'Owned files (optional)',
+        mk('input', { type: 'text', value: v.files, autocomplete: 'off' }),
+        'Repo-relative paths, separated by commas. The track may change only these.',
+      ),
+      fieldRow('mission', 'Mission', mk('textarea', { class: 'plans-triage-input', rows: '8', value: v.mission })),
+      taskPreviewEl(f),
+      mk(
+        'div',
+        { class: 'guard-buttons' },
+        mk('button', { type: 'button', class: 'button button-outline', text: 'Cancel', title: 'Close without adding anything (Esc)', onclick: closeTask }),
+        mk('button', {
+          type: 'button',
+          class: 'button button-muted',
+          text: p?.loading ? 'Previewing …' : 'Preview',
+          disabled: p?.loading || f.saves,
+          'data-focus': 'task-preview-button',
+          onclick: previewTask,
+        }),
+        mk('button', {
+          type: 'button',
+          class: 'button button-filled',
+          text: f.saves ? 'Adding …' : 'Add to queue',
+          disabled: !p?.can || f.saves,
+          title: p?.can ? null : 'Preview first',
+          'data-focus': 'task-save',
+          onclick: saveTask,
+        }),
+      ),
+    );
+    const target = focus ? pt.box.querySelector(`[data-focus="task-${focus}"]`) : null;
+    if (target && !target.disabled) {
+      target.focus();
+      if (caret != null && typeof target.setSelectionRange === 'function') target.setSelectionRange(caret, caret);
+    } else if (focus) pt.box.querySelector('[data-focus="task-preview"]')?.focus();
+  }
+
+  /** The "Add to queue" button on an entry (its Documents tab). */
+  function addButton(h, p) {
+    return h.el('button', {
+      type: 'button',
+      class: 'button-small button-outline plans-to-task-open',
+      text: 'Add to queue',
+      'aria-label': `Add to queue: a proposed task for ${p.id}`,
+      'aria-haspopup': 'dialog',
+      title: 'Add a task for this plan entry to the queue, as a proposal you approve',
+      onclick: () => openTask(p.id, { entry: p }),
+    });
+  }
+
+  /** The room's helpers and plans data, kept for a form opened from outside the Documents tab (the cleanup panel). */
+  function attach(h, d) {
+    if (h) pt.h = h;
+    if (d) pt.data = d;
+  }
+
+  window.QueuePlanToTask = {
+    open: openTask,
+    close: closeTask,
+    preview: previewTask,
+    save: saveTask,
+    attach,
+    prefill,
+    suggestId,
+    missionFrom,
+    localErrors,
+    formBody,
+    addButton,
+    TASK_CLASSES,
+  };
   window.QueuePlanRead = { sourceTab, unregisteredBox, planDocument };
 })();

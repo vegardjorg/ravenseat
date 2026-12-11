@@ -151,9 +151,9 @@ describe('the board shows the drain as it shows a pause (read only)', () => {
 
 describe('plain phrases: "stop new tasks" means pause --drain', () => {
   // The line did not fit CLAUDE.queue.md: it is under 80 lines, but its 6,000-char budget (ownInstructionBudget.test.ts)
-  // had about 50 chars left, and the budget is not raised. So the phrases live in plugin/docs/queue.md.
+  // had about 50 chars left, and the budget is not raised. So the phrases live in plugin/docs/queue/limits-and-safety.md (QUEUE-MD-SPLIT).
   it('docs/queue.md maps the owner phrases to pause --drain and names resume', () => {
-    const doc = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', 'docs', 'queue.md'), 'utf8');
+    const doc = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', 'docs', 'queue', 'limits-and-safety.md'), 'utf8');
     const bullet = doc.split('\n').findIndex((l) => l.startsWith('- The drain:') && l.includes('pause --drain'));
     expect(bullet).toBeGreaterThan(-1);
     const near = doc.split('\n').slice(bullet, bullet + 8).join('\n');
@@ -164,7 +164,7 @@ describe('plain phrases: "stop new tasks" means pause --drain', () => {
 
   // IN-20 FL-6: the other plain phrases of a calm flow, as guidance in docs/queue.md and one pointer line in CLAUDE.queue.md.
   it('docs/queue.md maps leaving, back, cut to n tracks and back to normal; CLAUDE.queue.md points there in one line', () => {
-    const doc = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', 'docs', 'queue.md'), 'utf8');
+    const doc = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', 'docs', 'queue', 'limits-and-safety.md'), 'utf8');
     const lines = doc.split('\n');
     const at = lines.findIndex((l) => l.startsWith('- Plain phrases:'));
     expect(at).toBeGreaterThan(-1);
@@ -191,7 +191,7 @@ describe('help and the command table name the drain', () => {
     const p = project();
     const h = p.run('help', 'pause');
     expect(h.out).toContain('pause --drain');
-    const doc = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', 'docs', 'queue.md'), 'utf8');
+    const doc = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', 'docs', 'queue', 'commands.md'), 'utf8');
     expect(doc).toMatch(/^\| `pause --drain \[--reason "…"\]` \/ `resume` \|/m);
   });
 });

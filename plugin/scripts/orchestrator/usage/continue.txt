@@ -1,0 +1,2 @@
+node scripts/orchestrator/queue.mjs continue <id> ...                (takes it off hold)
+Warning when the focus has nothing ready or the period is over: in `next`, `show`, `focus` and `state` (the field focus).

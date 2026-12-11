@@ -171,7 +171,7 @@ describe('ravenseat since', () => {
     /* eslint-enable @typescript-eslint/no-require-imports */
     expect(KK.STANDARD.report.groupQuestions).toBe(true);
     expect(R.rowFor('report.groupQuestions')?.type).toBe('onoff');
-    expect(fs.readFileSync(path.resolve(__dirname, '..', '..', '..', 'docs', 'queue.md'), 'utf8')).toContain('| `report.groupQuestions` | `true` |');
+    expect(fs.readFileSync(path.resolve(__dirname, '..', '..', '..', 'docs', 'queue', 'configuration.md'), 'utf8')).toContain('| `report.groupQuestions` | `true` |');
   });
 
   it('a usage error is exit 2 and writes nothing', () => {

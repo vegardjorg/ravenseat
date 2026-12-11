@@ -6842,7 +6842,7 @@ body.stale .summary.stuck::before {
   }
 }
 
-/* ---- Checks (board/checks.js): what the project has, and suggestions, as cards ---- */
+/* ---- Checks (board/checks.js): what the project has, and suggestions, as table rows ---- */
 .board.checks {
   padding: var(--distance-md) var(--distance-lg);
 }
@@ -6913,7 +6913,84 @@ body.stale .summary.stuck::before {
 }
 .checks-table tbody th {
   font-weight: 400;
+}
+.checks-strip tbody th {
   white-space: nowrap;
+}
+/* CHK-UI-B: the panel rows. A row's name may wrap (a long suggestion title); the cells line up at the top, so a row
+   with a second line in one cell still reads as one line of the table. */
+.checks-panel .checks-table th,
+.checks-panel .checks-table td {
+  vertical-align: top;
+}
+/* Review L3: no fixed width for the panel tables, so in a narrow window the name and text cells wrap and shrink and
+   the Action column stays in view instead of scrolling out to the side. */
+.checks-panel .checks-table {
+  min-width: 0;
+}
+.checks-panel .checks-table tbody th,
+.checks-panel .checks-table td {
+  overflow-wrap: anywhere;
+}
+.checks-panel .checks-table tbody th {
+  min-width: 8rem;
+}
+/* A second line in a cell (a guard's explanation, a failure's excerpt, the kinds of a guard). */
+.checks-line {
+  display: block;
+  margin-top: var(--distance-xs);
+}
+.checks-panel .checks-table .link-button,
+.checks-panel .checks-table .checks-task-link {
+  margin: 0;
+  font: inherit;
+}
+.checks-panel .checks-table .button {
+  margin: 0;
+}
+/* A row's details (lists, the text for Claude) under the row, on the quiet surface so it reads as part of it. */
+.checks-detail > td {
+  background: var(--color-surface-container-low);
+}
+/* A task id is a real link in the primary token (as the issue link), underlined so it reads as going to the task. */
+.checks-task-link,
+.checks-task-link:visited {
+  color: var(--color-primary);
+  text-underline-offset: 2px;
+  border-radius: var(--radius);
+}
+.checks-task-link:focus-visible {
+  outline: var(--focus);
+  outline-offset: 2px;
+}
+/* A command shown as code with its "Copy" beside it. */
+.checks-command {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-xs);
+  overflow-wrap: anywhere;
+}
+.checks-command .checks-copy {
+  min-height: 24px;
+  padding: 0 var(--distance-xs);
+}
+/* The heads of the closed row groups ("More ideas", "Set aside", "Recipe precision") and the "Details" of a row. */
+.checks-fold-head {
+  margin: 0;
+}
+.checks-fold-head .link-button,
+.checks-expand {
+  margin: 0;
+  font: inherit;
+  font-weight: 600;
+}
+.checks-fold[hidden],
+.checks-detail[hidden] {
+  display: none;
+}
+.checks-badge {
+  margin-left: var(--distance-xs);
 }
 .checks-table tbody tr:last-child > * {
   border-bottom: 1px solid var(--color-outline-variant);
@@ -6949,37 +7026,6 @@ body.stale .summary.stuck::before {
 .checks-panel:focus-visible {
   outline: var(--focus);
   outline-offset: 2px;
-}
-.checks-grid {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
-  gap: var(--distance-sm);
-  align-items: start;
-}
-.checks-card {
-  display: flex;
-  flex-direction: column;
-  gap: var(--distance-xs);
-  min-width: 0;
-  padding: var(--distance-md);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface-container-lowest);
-  color: var(--color-on-surface);
-}
-.checks-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--distance-sm);
-}
-.checks-card-title {
-  margin: 0;
-  font-size: var(--text-md);
-  overflow-wrap: anywhere;
 }
 .checks-text {
   margin: 0;
@@ -7045,16 +7091,7 @@ body.stale .summary.stuck::before {
   color: var(--color-on-tone-neutral);
   font-weight: 400;
 }
-.checks-suggestion.checks-high {
-  border-color: var(--color-primary);
-}
-.checks-details summary {
-  cursor: pointer;
-  font-size: var(--text-xs);
-  color: var(--color-on-surface-variant);
-}
-.checks-details h5,
-.checks-ask h5 {
+.checks-ask .checks-where {
   margin: var(--distance-xs) 0 0;
   font-size: var(--text-xs);
 }
@@ -7070,51 +7107,13 @@ body.stale .summary.stuck::before {
   align-items: center;
   gap: var(--distance-xs) var(--distance-sm);
 }
-.checks-state {
-  font-size: var(--text-xs);
-  font-weight: 600;
-}
-.checks-aside {
-  margin: var(--distance-xs) 0 0;
-  padding-left: var(--distance-md);
-}
 
-/* Where the Important box moved the focus (a card or the suggestions heading), until the focus leaves it. A plain
-   click inside a card shows no ring. */
+/* Where checksGoTo moved the focus (a suggestion row or the panel), until the focus leaves it. A plain click inside a
+   row shows no ring. */
 .checks-target {
   scroll-margin-top: var(--distance-md);
   outline: var(--focus);
   outline-offset: 2px;
-}
-
-/* The suggestions in category groups (B10): a group heading, its one line, then the cards. The groups sit in the same
-   grid as the cards (owner QA 21.11: stacked one under the other, the one-card groups left a narrow column in a wide
-   view). A one-card group takes one column; a group with more cards (checks-group-wide) takes the whole row and lays
-   its cards out in its own grid. No fixed width, so a phone gets one column and no sideways scroll. */
-.checks-groups {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
-  column-gap: var(--distance-sm);
-  row-gap: var(--distance-lg);
-  align-items: start;
-}
-.checks-group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--distance-xs);
-  min-width: 0;
-}
-.checks-group-wide {
-  grid-column: 1 / -1;
-}
-.checks-group-title {
-  margin: 0;
-  font-size: var(--text-sm);
-  font-weight: 600;
-  color: var(--color-on-surface);
-}
-.checks-group > .checks-grid {
-  margin-top: var(--distance-xs);
 }
 
 /* Placeholders while the first read runs (B34, UX review C3; rows since CHK-UI): four strip rows and five table rows,
@@ -8088,4 +8087,136 @@ body.stale .summary.stuck::before {
    cards fit the screen instead of spanning the four 220 px column tracks and being cut at the right edge. */
 .board.flat:has(> .onboarding) {
   grid-template-columns: minmax(0, 1fr);
+}
+
+/* Card motion (queue-board/motion.js, BANIM-A): a card moving to another column flies above its neighbours with the
+   overlay shadow, and lands with a short neutral ring (the ok tone is kept for a merge, BANIM-B below). motion.js adds
+   and removes the classes; it never runs with "Board animations" off or with reduced motion, and data-motion="off"
+   stops the ring here too. */
+.summary.motion-flying {
+  z-index: 2;
+  box-shadow: var(--elevation-overlay);
+}
+
+.summary.motion-landed {
+  animation: motion-landed 900ms ease-out 1;
+}
+
+@keyframes motion-landed {
+  from {
+    box-shadow: 0 0 0 2px var(--color-outline);
+  }
+
+  to {
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
+
+html[data-motion='off'] .summary.motion-landed {
+  animation: none;
+}
+
+/* Event effects (queue-board/motion.js, BANIM-B): a state diff between two polls marks the events that tell the owner
+   something, each once (no loops). A status change: a tone-info wash; a fix round (Review back to In progress): a
+   tone-warn wash; a red gate: a short tone-danger wash and an error edge that stays until the card is seen; a merge:
+   a tone-ok ring after the flight. "Waiting on you" pulses twice when it rises. The wash fades to the card's own
+   surface (no to-frame), so a muted or dimmed card keeps its look. */
+.summary.motion-changed {
+  --motion-wash: var(--color-tone-info);
+  --motion-wash-ms: 1200ms;
+}
+
+.summary.motion-fixround {
+  --motion-wash: var(--color-tone-warn);
+  --motion-wash-ms: 1200ms;
+}
+
+.summary.motion-failed-flash {
+  --motion-wash: var(--color-tone-danger);
+  --motion-wash-ms: 600ms;
+}
+
+.summary:is(.motion-changed, .motion-fixround, .motion-failed-flash) {
+  animation: motion-wash var(--motion-wash-ms) ease-out 1;
+}
+
+/* The landing ring of a move comes after the wash has started: both run (the wash keeps going, matched by name). */
+.summary:is(.motion-changed, .motion-fixround, .motion-failed-flash).motion-landed {
+  animation:
+    motion-wash var(--motion-wash-ms) ease-out 1,
+    motion-landed 900ms ease-out 1;
+}
+
+@keyframes motion-wash {
+  from {
+    background-color: var(--motion-wash);
+  }
+}
+
+/* A merge: the ok ring waits for the flight to end (380 ms, DURATION.move), and replaces the neutral landing ring. */
+.summary.motion-merged,
+.summary.motion-merged.motion-landed {
+  animation: motion-merged 900ms ease-out 380ms 1;
+}
+
+@keyframes motion-merged {
+  from {
+    box-shadow: 0 0 0 2px var(--color-on-tone-ok);
+  }
+
+  to {
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
+
+/* A failed gate: the error edge on the left is state, not motion, so it shows with "Board animations" off and with
+   reduced motion too, and stays until the card is opened or pressed. A screen reader hears "gate failed, not yet seen"
+   (hidden text in the card button, motion.js edges()). A card in the Blocked column already has a 3 px left stripe
+   (.stuck::before), so there the edge runs along the top instead. */
+.summary.motion-failed::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--color-error);
+}
+
+.summary.stuck.motion-failed::after {
+  inset: 0 0 auto;
+  width: auto;
+  height: 3px;
+}
+
+/* "Waiting on you" rose: two calm pulses, then still. */
+#inbox.motion-waiting {
+  animation: motion-waiting 700ms ease-in-out 2;
+}
+
+@keyframes motion-waiting {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+
+  50% {
+    box-shadow: 0 0 0 var(--distance-xs) var(--color-primary-container);
+  }
+}
+
+html[data-motion='off'] .summary:is(.motion-changed, .motion-fixround, .motion-failed-flash, .motion-merged),
+html[data-motion='off'] #inbox.motion-waiting {
+  animation: none;
+}
+
+/* Forced colors drop the edge's surface: the failed card gets a system outline instead, whatever the motion setting
+   (washes and rings are skipped, the system draws no surfaces or shadows there). */
+@media (forced-colors: active) {
+  .summary.motion-failed::after {
+    content: none;
+  }
+
+  .summary.motion-failed {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }

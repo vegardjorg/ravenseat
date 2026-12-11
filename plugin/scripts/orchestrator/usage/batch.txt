@@ -1,0 +1,13 @@
+node scripts/orchestrator/queue.mjs batch                          (the groups project -> class, the features in them and
+                                                               shared files, sum of contentMinutes against the target; "READY
+                                                               FOR PACKING" from the lower target: K 90, D 30, U 45)
+node scripts/orchestrator/queue.mjs batch pack <id> <id> ... --id <new-id> [--title "..."] [--expect-changed <iso>]
+     (one new track: same class, never D+, same open owner question; content_min summed, value/migr_tens max,
+      depends_on union minus the parts, ownership/requires/labels union, project/feature shared or the first,
+      merged_from; mission file <dataFolder>/mission/<new-id>.md with the parts' missions in full; the parts
+      cancelled with the remark "merged into <new-id>"; depends_on in other tasks repointed. All or nothing.
+      The parts' bonus findings go along: in the mission under each part, their files owned, 5 min each, counted
+      in the default title, and the answer says "N bonuses taken along".)
+node scripts/orchestrator/queue.mjs batch pack --auto [--execute]   (proposals for the ready groups, with id <prefix>S<n>;
+                                                               --execute packs all of them in one write)
+node scripts/orchestrator/queue.mjs batch pack --by-file [--execute]   (one track per hot file: small tasks and review rests that share an owned file; prints the gate cycles saved)

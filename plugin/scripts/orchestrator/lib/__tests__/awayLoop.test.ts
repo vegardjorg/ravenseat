@@ -211,7 +211,7 @@ describe('the away loop settings (FL-5 item 3)', () => {
     expect(KK.STANDARD.awayLoop).toEqual({ offer: false, maxHours: 10 });
     expect(R.rowFor('awayLoop.offer')?.type).toBe('onoff');
     expect(R.rowFor('awayLoop.maxHours')?.type).toBe('integer');
-    const md = readFileSync(join(__dirname, '..', '..', '..', '..', 'docs', 'queue.md'), 'utf8');
+    const md = readFileSync(join(__dirname, '..', '..', '..', '..', 'docs', 'queue', 'configuration.md'), 'utf8');
     expect(md).toContain('| `awayLoop.offer` | `false` |');
     expect(md).toContain('| `awayLoop.maxHours` | `10` |');
   });

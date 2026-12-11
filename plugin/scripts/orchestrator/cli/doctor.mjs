@@ -19,6 +19,8 @@
 //   branches    queue branches of done or cancelled tasks, and merged agent branches, still there (WARN only)
 //   disk        FR-22: INFO with free disk on the worktree drive and the count of Ravenseat temp folders; WARN under
 //               loadGuard.minFreeDiskGb, with the tidy command
+//   pnpm        TTM-6: only with pnpm-lock.yaml: INFO with the worktree tip (virtualStoreType: global, sharedLinks for
+//               packages/*/node_modules); WARN when the worktree folder and the pnpm store are on different drives
 //   tidy        only when there is something: one INFO row with how many merged, clean worktrees (anywhere on disk) and
 //               merged queue branches with no worktree `ravenseat tidy --execute` would remove, and their size
 //               (lib/tidy.js). Never WARN or FAIL; off with tidy.doctor false
@@ -905,6 +907,59 @@ function checkDisk() {
 }
 
 /**
+ * TTM-6: pnpm projects (pnpm-lock.yaml in the main tree). One INFO row with the worktree tip, and a WARN when the worktree
+ * folder (<main tree>/.claude/worktrees) and the pnpm store are on different drives (lib/orchestratorHelp.js pnpmRows).
+ * The store: npm_config_store_dir, else store-dir in the project's .npmrc, else pnpm's default under the home folder.
+ * Read only; it never runs pnpm.
+ */
+function checkPnpm() {
+  const root = CONFIG.root ?? MAIN_TREE ?? GIT_ROOT;
+  const lockFile = fs.existsSync(path.join(root, 'pnpm-lock.yaml'));
+  if (!lockFile) return [];
+  const worktreeDir = path.join(root, '.claude', 'worktrees');
+  const storeDir = pnpmStoreDir(root);
+  const sameDisk = storeDir ? sameDrive(worktreeDir, storeDir) : null;
+  return require('./lib/orchestratorHelp.js')
+    .pnpmRows({ lockFile, worktreeDir, storeDir, sameDisk })
+    .map((r) => (r.status === 'WARN' ? warn : info)(r.name, r.message, r.fix));
+}
+
+/** Where pnpm keeps its store for this project, without running pnpm. */
+function pnpmStoreDir(root) {
+  const fromEnv = Object.entries(process.env).find(([k, v]) => k.toLowerCase() === 'npm_config_store_dir' && v)?.[1];
+  if (fromEnv) return path.resolve(root, fromEnv);
+  try {
+    const m = fs.readFileSync(path.join(root, '.npmrc'), 'utf8').match(/^\s*store-dir\s*=\s*(.+?)\s*$/m);
+    if (m) return path.resolve(root, m[1].replace(/^["']|["']$/g, '').replace(/^~(?=[\\/])/, os.homedir()));
+  } catch {
+    // error-ignored: no .npmrc, so pnpm's default store
+  }
+  if (process.platform === 'win32') return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'pnpm', 'store');
+  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'pnpm', 'store');
+  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'pnpm', 'store');
+}
+
+/** Same drive: the drive root on Windows; elsewhere the device of the nearest folder that exists. null when unknown. */
+function sameDrive(a, b) {
+  if (process.platform === 'win32') return path.parse(path.resolve(a)).root.toLowerCase() === path.parse(path.resolve(b)).root.toLowerCase();
+  const dev = (p) => {
+    let at = path.resolve(p);
+    for (;;) {
+      try {
+        return fs.statSync(at).dev;
+      } catch {
+        const up = path.dirname(at);
+        if (up === at) return null;
+        at = up;
+      }
+    }
+  };
+  const da = dev(a);
+  const db = dev(b);
+  return da == null || db == null ? null : da === db;
+}
+
+/**
  * Clean gate copies (gates.runner clean, lib/gateClean.js): sweeps what a killed or kept run left under
  * <dataFolder>/clean-gate after gates.clean.sweepAfterHours, links first. Nothing while the folder does not exist, so a
  * project that never used the clean copy gets no new line.
@@ -1318,7 +1373,7 @@ export async function cmdDoctor() {
     ['cloud', checkCloud], ['machine', checkMachine],
     ['limit', () => require('./lib/limitHint.js').doctorRows({ config: CONFIG, queue: readJson(FILE)?.value })],
     ['gateQueue', checkGateQueue], ['processes', checkProcesses], ['budget', checkBudget], ['temp', checkTemp], ['disk', checkDisk],
-    ['cleanCopies', checkCleanCopies], ['git', checkGit], ['ci-cost', checkCiCost],
+    ['cleanCopies', checkCleanCopies], ['git', checkGit], ['ci-cost', checkCiCost], ['pnpm', checkPnpm],
     ...BASELINE_CHECKS.map((fn) => [fn.name, fn]),
     ['keyscan', doctorKeyScan], ['fixtures', checkGuardFixtures],
     ['external-terms', () => {

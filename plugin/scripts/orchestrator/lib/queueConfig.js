@@ -1059,6 +1059,10 @@ const STANDARD = Object.freeze({
   // Track PARTIAL (hook-track-context.mjs, contextGuard.trackPartial): at the 2nd compaction or this many thousand
   // tokens a track is told to deliver PARTIAL. 0 = off. TRACK_CONTEXT_WARNING (tokens) wins.
   trackContext: { partialK: 280 },
+  // The cost guard (hook-context.mjs, lib/costGuard.js settings; COST-OPT, owner 10.12): mode 'notify' = the orchestrator
+  // gets a notice when a running track passes factor x its baseline (the class average or its own estimate); 'off' = no
+  // measurement, no notice, no log row. factor: the multiple (3). A track that has delivered never gets a notice.
+  costGuard: { mode: 'notify', factor: 3 },
   // The compaction focus (hook-after-compact.mjs as PreCompact, contextGuard.COMPACT_FOCUS): one fixed short text added
   // to every compaction in every session, unless the user typed /compact <focus>. About 175 tokens once per
   // compaction, never a block. false = Claude Code's own summary instruction alone.

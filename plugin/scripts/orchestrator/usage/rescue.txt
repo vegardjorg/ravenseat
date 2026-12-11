@@ -1,0 +1,2 @@
+node scripts/orchestrator/queue.mjs rescue on [--every 5m] [--hours <n>] [--scratchpad <dir>] | off | status
+     (the rescue pulse: on prints the /loop line and the CronCreate prompt for docs/pulse-checklist.md, which end by pulse-check --until; it starts nothing. off: how to stop it. status: does it run. cli/rescuePulse.mjs)

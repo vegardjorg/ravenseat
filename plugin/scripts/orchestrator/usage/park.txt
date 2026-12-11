@@ -1,0 +1,3 @@
+node scripts/orchestrator/queue.mjs park <id> ... [--reason "..."] [--to <date>] [--by "..."]   (put on hold: status stays
+                                                               waiting; next, start and pickable skip it; pick
+                                                               and start require --force. Only waiting and proposed.)

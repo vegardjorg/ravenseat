@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  a, autoAcceptContext, autoAcceptIn, byName, CONFIG, CLI, die, edit, editLogged, FILE, FOLDER, FX, KK, L, lastEntry, LM, MIGR, P,
+  a, autoAcceptContext, autoAcceptIn, byName, checkExpect, CONFIG, CLI, die, edit, editLogged, FILE, FOLDER, FX, KK, L, lastEntry, LM, MIGR, P,
   missionMovedJson, missionMovedLine, moveLongMission, namedIds, positional, PR, queueBranchId, read, readPlans, restoreArchived, undoHint, val, values, withLock, write,
   require, startCheckLines, readMission,
 } from './context.mjs';
@@ -202,7 +202,7 @@ export function cmdAdd() {
   // Lite: `add "<title>" [--mission ...] [--priority N] [--files a,b] [--depends a,b] [--id X] [--by ...]` builds the task from the flags.
   const quickTitle = val('--title') ?? positional(1, [
     '--file', '--json', '--title', '--mission', '--priority', '--files', '--depends', '--id', '--by', '--plan', '--accept',
-    '--description', '--issue', '--risk-first', '--no-criteria-reason',
+    '--description', '--issue', '--risk-first', '--no-criteria-reason', '--expect-changed',
   ])[0];
   let source = val('--file') ? fs.readFileSync(val('--file'), 'utf8') : val('--json');
   if (!source && quickTitle != null) {
@@ -304,6 +304,13 @@ export function cmdAdd() {
   // From a track's own branch it is always a proposal from that track (the agents' rule is in lib/pushGuard.js agentAddReason).
   const track = queueBranchId();
   if (track && approved) die(`Nothing added: a track's task is a proposal, so --approved does not apply on ${track}'s branch.`);
+  // --proposed (PC-3): the tasks are added as proposals from the main tree too, so they wait for an approve like a
+  // track's proposal. The board's "Add to queue" on a plan entry sends it (POST /api/plan-to-task, api/planEdits.mjs).
+  const asProposal = a.includes('--proposed');
+  if (asProposal && approved) die('Nothing added: --proposed and --approved say opposite things; use one.');
+  // --dry (PC-3): every check runs under the lock as in a real add, and nothing is written (no task, no mission file, no
+  // finding log). With --answer-json the answer is the preview the board shows before the owner confirms.
+  const dry = a.includes('--dry');
   // --plan <id> links tasks (that do not have their own `plan`) to a plan entry. Set in the file or with --plan:
   // the plan entry must exist in the plan register (an unknown or merged entry is refused), and the entry becomes in-queue automatically.
   const planArg = a.includes('--plan') ? val('--plan') : null;
@@ -315,7 +322,16 @@ export function cmdAdd() {
   const liteNotes = [];
   // The missions moved out of queue.json in this add (moveLongMission), for the NOTE lines and --answer-json.
   const missionMoved = [];
-  const added = edit((queue) => {
+  // OWN-ADDQ: the ownership questions registered in this add ({ id, question, files } or { id, error }).
+  let filesQuestions = [];
+  // The tasks as they would be stored, for the dry answer.
+  const storedOnes = [];
+  // --dry reads under the same lock and never writes; otherwise edit (read, change, write).
+  const change = dry ? (fn) => withLock(() => fn(read())) : edit;
+  const added = change((queue) => {
+    // --expect-changed <iso> (the queue's `changed` from a dry preview): exit 6 when the queue has changed since.
+    checkExpect(queue);
+    const changedBefore = queue.changed ?? null;
     const error = [];
     let planWarnings = [];
     // Lite: fill id, class, domain, mission, project, feature, value and content_min when missing (under the lock, so
@@ -402,7 +418,7 @@ export function cmdAdd() {
     for (const n of newOnes) {
       // An agent (track, reviewer, fold/investigation agent) adds proposals, not work that starts by itself.
       // The status is computed against the queue BEFORE the new ones are added (a new task cannot make another one an agent source).
-      const status = track ? 'proposed' : L.statusAtAdd(n, queue.tasks, { approved });
+      const status = track || asProposal ? 'proposed' : L.statusAtAdd(n, queue.tasks, { approved });
       result.push({ id: n.id, status });
       // `fixes` is stored as a list (one id is accepted); an empty one is left out.
       const fixes = FX.fixesList(n.fixes);
@@ -433,12 +449,15 @@ export function cmdAdd() {
       // passed (cli/context.mjs moveLongMission), so queue.json stays small; the agent reads the file as before. Only
       // the stored copy gets the path: `n` keeps the text, so the warnings after the write (a protected path the
       // mission names, the project proposal) read the mission as they always did.
-      const moved = moveLongMission(stored);
+      const moved = dry ? null : moveLongMission(stored);
       if (moved) missionMoved.push(moved);
       queue.tasks.push(stored);
+      storedOnes.push(stored);
     }
     // TOL-1 (lib/planTolerance.js): a task added to a plan past its tolerance registers or waits on TOL-<plan>.
     if (newOnes.some((n) => n?.plan)) for (const l of require('./lib/planTolerance.js').applyForTasks(queue, newOnes.map((n) => n.id), { cfg: CONFIG, entries: readPlans().entries ?? [] }).lines) liteNotes.push(l);
+    // OWN-ADDQ: the protected paths a new task names without owning them become Q-<id>-FILES before the track starts.
+    if (!track) filesQuestions = registerFilesQuestions(queue, newOnes);
     // New tasks must have a project and a feature. If they lack them, that is reported now, not when a later fill stops
     // on them.
     const ids = new Set(newOnes.map((n) => n.id));
@@ -475,8 +494,13 @@ export function cmdAdd() {
       projectWarnings,
       planWarnings,
       phaseEnded,
+      changedBefore,
     };
   });
+  if (dry) {
+    dryAddAnswer(added, storedOnes, newOnes, { track, json: a.includes('--answer-json') });
+    return;
+  }
   // The finding log (lib/findingSources.js), after the write: a new task that fixes another is a defect after merge,
   // one row per fixed task (the ids only). At most a warning.
   fsrc().record(() => newOnes.flatMap((n) => fsrc().fixLinks({ id: n.id, fixes: FX.fixesList(n.fixes) ?? [] })));
@@ -511,6 +535,7 @@ export function cmdAdd() {
         ...(largeBatch ? { largeBatch } : {}),
         ...(zoneNotes.length ? { zones: zoneNotes } : {}),
         ...(ownedGlobs.notes.length ? { ownedGlobs: ownedGlobs.notes } : {}),
+        ...(filesQuestions.length ? { filesQuestions: filesQuestions.map((x) => ({ task: x.id, question: x.question ?? null, files: x.files, ...(x.error ? { error: x.error } : {}) })) } : {}),
       }),
     );
     return;
@@ -568,7 +593,10 @@ export function cmdAdd() {
       console.log(
         `WARNING: ${n.id} owns the protected path ${owned}, so the merge guard will not stop its changes there. Remove it from the task's files unless that is what you want.`,
       );
-    const named = PR.missionNamesProtected(n, protectedPaths);
+    // OWN-ADDQ: a registered ownership question replaces the protected-path WARNING (and PS-1 skips its files).
+    const fq = filesQuestions.find((x) => x.id === n.id);
+    if (fq) console.log(filesQuestionAddLine(fq));
+    const named = fq?.question ? null : PR.missionNamesProtected(n, protectedPaths);
     if (named)
       console.log(
         `WARNING: ${n.id} names the protected path ${named} without owning it. If the task is to change it, add it with --files (ravenseat edit ${n.id} --files <files>): the agent will otherwise refuse, or the merge guard stops the change.`,
@@ -583,7 +611,7 @@ export function cmdAdd() {
     const noFiles = track ? null : noOwnedFilesLine(n, protectedPaths);
     if (noFiles) console.log(noFiles);
     if (!track)
-      for (const l of startCheckLines(n, { skip: named ? [named] : [] }))
+      for (const l of startCheckLines({ ...n, waiting_on: fq?.question ? [...(n.waiting_on ?? []), fq.question] : n.waiting_on }, { skip: [...(named ? [named] : []), ...(fq?.question ? fq.files : [])] }))
         if (!(noFiles && l.startsWith(`WARNING: ${n.id}: class `) && l.includes('with no owned_files'))) console.log(l);
     // FEEDBACK #77: invisible or control characters in the mission (a bidi override the author meant as escape text),
     // one line naming the code points (lib/helperScan.js hiddenCharWarning). The mission file is read when it is one.
@@ -611,6 +639,127 @@ export function cmdAdd() {
       `WARNING: question without text (shown without text in "Waiting on you"): ${added.withoutText.join(', ')}. ` +
         'Add them in "question" in the add file, or: ravenseat question <id> --text "..." --type <type>.',
     );
+}
+
+/**
+ * The answer of `add --dry` (PC-3): what would be added, with the status each task would get, and the warnings; nothing
+ * is written. With --answer-json one JSON line { ok, dry, changed, added, tasks, warnings, linkProblems }: the board's
+ * "Add to queue" shows it as the preview and sends `changed` (the queue's version it was built on) back as
+ * --expect-changed when the owner confirms.
+ */
+function dryAddAnswer(added, stored, newOnes, { track, json }) {
+  const links = linkProblems(newOnes);
+  const warnings = [
+    ...(track ? [] : added.projectWarnings),
+    ...added.planWarnings,
+    ...newOnes.map((n) => desc().descriptionWarning(n.id, n.description)).filter(Boolean),
+  ];
+  const { withoutProject, withoutFeature } = added.missing;
+  if (withoutProject.length && !track)
+    warnings.push(`without project (ends up in ${L.WITHOUT_PROJECT}): ${withoutProject.join(', ')}`);
+  for (const x of added.autoAccepted) warnings.push(`${x.id} would be auto-accepted by the owner's rules (${x.reason})`);
+  const tasks = stored.map((o) => ({
+    id: o.id,
+    title: o.title,
+    class: o.class,
+    domain: o.domain,
+    project: o.project ?? null,
+    feature: o.feature ?? null,
+    plan: o.plan ?? null,
+    status: o.status,
+    owned_files: o.owned_files ?? [],
+  }));
+  if (json) {
+    console.log(
+      JSON.stringify({
+        ok: true,
+        dry: true,
+        changed: added.changedBefore,
+        added: added.result,
+        tasks,
+        warnings,
+        ...(withoutFeature.length ? { withoutFeature } : {}),
+        linkProblems: linkProblemsJson(links),
+      }),
+    );
+    return;
+  }
+  console.log(`Dry run, nothing added. Would add: ${added.result.map((r) => `${r.id} (${r.status})`).join(', ')}`);
+  for (const w of warnings) console.log(w.startsWith('WARNING') ? w : `WARNING: ${w}`);
+  printLinkWarning(links, 'checked');
+}
+
+/**
+ * OWN-ADDQ: registers Q-<id>-FILES for each new task whose title, mission or done_when names protected paths it does
+ * not own (lib/startChecks.js protectedNamedPaths and filesQuestion), with the action on option 1 (lib/questionActions.js,
+ * as cli/owner.mjs writeActions), and puts the question on the task's waiting_on, so the task waits for one owner
+ * answer and `resolve Q-<id>-FILES --choice 1 --by owner` adds the files. Inside the add's edit (the caller holds the
+ * lock; the tasks are already in queue.tasks). Off with planChecks.missionPaths false and in lite mode. A question id
+ * that is taken is left alone. A failure costs the question (the error is returned for the line), never the add.
+ * @returns {{ id: string, question?: string, files: string[], error?: string }[]}
+ */
+function registerFilesQuestions(queue, newOnes) {
+  const out = [];
+  try {
+    const SC = sc();
+    if (!SC.setup(CONFIG).missionPaths || LM.isLite(CONFIG)) return out;
+    const QACT = require('./lib/questionActions.js');
+    const protectedPaths = autoAcceptContext(queue).protectedPaths;
+    for (const n of newOnes) {
+      const o = queue.tasks.find((x) => x?.id === n?.id);
+      if (!o || o.class === 'U') continue;
+      const text = n?.mission == null ? '' : (readMission(n).text ?? '');
+      const files = SC.protectedNamedPaths({ ...o, mission: text }, protectedPaths);
+      const fq = SC.filesQuestion({ ...o, mission: text }, files);
+      if (!fq) continue;
+      const command = SC.filesQuestionCommandFor(fq, { ravenseat: CLI });
+      const old = queue.question?.[fq.id];
+      if (old) {
+        // L1 (fix round 1): an existing Q-<id>-FILES is left alone, but the warning names what its action adds and
+        // which of the named files it does not cover, so a stale action is never taken for this task's answer.
+        const answered = queue.resolutions?.[fq.id]?.answer != null || (queue.resolved ?? []).includes(fq.id);
+        const acts = Object.values(old.actions ?? {}).filter((x) => x && typeof x === 'object');
+        const theirs = acts.flatMap((x) => (Array.isArray(x.addFiles) ? x.addFiles.map(String) : []));
+        const other = [...new Set(acts.map((x) => x.task).filter((t) => t && t !== o.id))];
+        const missing = files.filter((f) => !theirs.some((x) => x.toLowerCase() === f.toLowerCase()));
+        const what = theirs.length ? `its action adds ${theirs.join(', ')}${other.length ? ` to ${other.join(', ')}` : ''}` : 'it has no action';
+        out.push({
+          id: o.id,
+          files,
+          error: `${fq.id} already exists (${answered ? 'answered' : 'open'}; ${what}${missing.length ? `; it does not cover ${missing.join(', ')}` : ''})`,
+          command: answered ? null : command,
+        });
+        continue;
+      }
+      const s = L.setQuestion(queue, { [fq.id]: fq.question }, undefined, { strict: true });
+      const bad = s.error.length ? s.error : QACT.actionsError(fq.actions, fq.question.choices, { taskIds: queue.tasks.map((x) => x?.id) });
+      if (bad.length) {
+        if (!s.error.length) delete queue.question[fq.id];
+        out.push({ id: o.id, files, error: bad.join('; '), command });
+        continue;
+      }
+      queue.question[fq.id].actions = fq.actions;
+      o.waiting_on = [...new Set([...(o.waiting_on ?? []), fq.id])];
+      out.push({ id: o.id, question: fq.id, files, recommendation: fq.question.recommendation });
+    }
+  } catch (e) {
+    out.push({ id: '(add)', files: [], error: String(e?.message ?? e) }); // error-ignored: the question only, never the add
+  }
+  return out;
+}
+
+/** OWN-ADDQ: the line after the add for one registered (or failed) ownership question. */
+function filesQuestionAddLine(fq) {
+  if (fq.error)
+    return (
+      `WARNING: ${fq.id} names protected path(s) it does not own (${fq.files.join(', ')}), and the owner question was not registered: ${fq.error}.` +
+      (fq.command ? ` Ask with: ${fq.command}` : ' Ask under a new id, or add the files with edit --files.')
+    );
+  return (
+    `OWNER QUESTION ${fq.question}: ${fq.id} names protected path(s) it does not own (${fq.files.join(', ')}); it waits for the answer ` +
+    `(recommended: ${fq.recommendation}). ` +
+    `${CLI} resolve ${fq.question} --choice 1 --by owner adds them, --choice 2 leaves them out.`
+  );
 }
 
 /**

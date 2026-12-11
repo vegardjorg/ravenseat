@@ -161,6 +161,30 @@ function applyMode(pluginRoot, target, mode, o = {}) {
 }
 
 /**
+ * The plugin's doc files setup copies, relative to <plugin>/docs in / form and sorted: docs/*.md, and *.md one folder
+ * down (QUEUE-MD-SPLIT: queue.md is an index, its topics are docs/queue/*.md, copied to <docs folder>/queue/).
+ * Throws when docs/ is unreadable; an unreadable subfolder is left out.
+ * @param {string} pluginRoot
+ * @returns {string[]}
+ */
+function pluginDocFiles(pluginRoot) {
+  const dir = path.join(pluginRoot, 'docs');
+  const out = [];
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (e.isFile() && e.name.endsWith('.md')) out.push(e.name);
+    else if (e.isDirectory()) {
+      try {
+        for (const f of fs.readdirSync(path.join(dir, e.name), { withFileTypes: true }))
+          if (f.isFile() && f.name.endsWith('.md')) out.push(`${e.name}/${f.name}`);
+      } catch {
+        /* unreadable subfolder: nothing to copy from it */
+      }
+    }
+  }
+  return out.sort();
+}
+
+/**
  * The project's copies against the plugin's files.
  * @returns {null | { version: string, changed: string[], missing: string[], mission: boolean }} null when there is
  *   nothing to compare: not a plugin install, or a project without docs/queue/ (not set up).
@@ -171,8 +195,7 @@ function staleFiles(pluginRoot, target) {
   if (!version || !fs.existsSync(path.join(target, ...at.docs.split('/')))) return null;
   const pairs = [['CLAUDE.queue.md', at.rules]];
   try {
-    for (const f of fs.readdirSync(path.join(pluginRoot, 'docs')).filter((x) => x.endsWith('.md')).sort())
-      pairs.push([`docs/${f}`, `${at.docs}/${f}`]);
+    for (const f of pluginDocFiles(pluginRoot)) pairs.push([`docs/${f}`, `${at.docs}/${f}`]);
   } catch {
     return null;
   }
@@ -206,7 +229,7 @@ function editedCopies(pluginRoot, target, dataDir, o = {}) {
   if (!fs.existsSync(path.join(target, ...at.docs.split('/')))) return out;
   let docs = [];
   try {
-    docs = fs.readdirSync(path.join(pluginRoot, 'docs')).filter((x) => x.endsWith('.md')).sort();
+    docs = pluginDocFiles(pluginRoot);
   } catch {
     return out;
   }
@@ -295,4 +318,4 @@ function staleStatusLines(pluginRoot, target) {
   return out;
 }
 
-module.exports = { pluginVersion, staleFiles, editedCopies, rulesMissing, RULES_FIX, staleMessage, staleStatusLines, STALE_FIX, MISSION, MODES, forMode, modeOf, upstreamText, applyMode };
+module.exports = { pluginVersion, pluginDocFiles, staleFiles, editedCopies, rulesMissing, RULES_FIX, staleMessage, staleStatusLines, STALE_FIX, MISSION, MODES, forMode, modeOf, upstreamText, applyMode };

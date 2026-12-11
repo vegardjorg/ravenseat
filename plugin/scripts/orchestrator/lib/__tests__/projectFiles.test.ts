@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { setupRecordFile } from '../../setup.mjs';
+import { copyPairs, setupRecordFile } from '../../setup.mjs';
 
 const require = createRequire(import.meta.url);
 const PF = require('../projectFiles.js');
@@ -84,6 +84,26 @@ describe('staleFiles', () => {
     expect(s).toMatchObject({ mission: false, changed: ['docs/queue/guide.md'], missing: ['docs/queue/new.md'] });
     expect(PF.staleMessage(s)).toContain('docs/queue/guide.md');
     expect(PF.staleMessage(s)).toContain('docs/queue/new.md');
+  });
+  // QUEUE-MD-SPLIT: queue.md's topics live in the plugin's docs/queue/*.md; the copies one folder down count too.
+  it('compares the topic files in a docs subfolder, one level down', () => {
+    const { plugin, project } = pair();
+    put(plugin, 'docs/queue/commands.md', 'commands\n');
+    put(plugin, 'docs/queue/tasks.md', 'tasks\n');
+    put(plugin, 'docs/queue/notes.txt', 'not markdown\n');
+    put(project, 'docs/queue/queue/tasks.md', 'old tasks\n');
+    const s = PF.staleFiles(plugin, project);
+    expect(s).toMatchObject({ changed: ['docs/queue/queue/tasks.md'], missing: ['docs/queue/queue/commands.md'] });
+    expect(PF.pluginDocFiles(plugin)).toEqual(['guide.md', 'mission-template.md', 'queue/commands.md', 'queue/tasks.md']);
+    const data = path.join(project, 'scripts', '.queue');
+    expect(PF.editedCopies(plugin, project, data)).toEqual(['docs/queue/queue/tasks.md']);
+  });
+  it('setup copies the plugin topic files to <docs folder>/queue/', () => {
+    const project = tmp();
+    const to = copyPairs(project).map(([, b]: string[]) => path.relative(project, b).split(path.sep).join('/'));
+    expect(to).toContain('docs/queue/queue.md');
+    expect(to).toContain('docs/queue/queue/commands.md');
+    expect(to).toContain('docs/queue/queue/configuration.md');
   });
   it('says nothing for a project that is not set up, or an install without a plugin manifest', () => {
     const { plugin, project } = pair();
@@ -191,7 +211,7 @@ describe('communication.mode (EM-2)', () => {
     expect(row).toMatchObject({ type: 'choice', title: 'Writing style', level: 'basic', weakens: null });
     expect(row.choices).toEqual(['default', 'coworker', 'engineer']);
     expect(PF.MODES).toEqual(row.choices);
-    expect(fs.readFileSync(path.join(PLUGIN, 'docs', 'queue.md'), 'utf8')).toMatch(/^\| `communication\.mode` \| `coworker` \|.*\| Basic \|$/m);
+    expect(fs.readFileSync(path.join(PLUGIN, 'docs', 'queue', 'configuration.md'), 'utf8')).toMatch(/^\| `communication\.mode` \| `coworker` \|.*\| Basic \|$/m);
   });
   it('ravenseat doctor FAILs a value that is not one of the three', () => {
     const root = tmp();

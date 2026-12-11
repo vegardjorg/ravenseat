@@ -1,0 +1,13 @@
+node scripts/orchestrator/queue.mjs decide [--json] [--max N] [--today]   (the decision overview, read-only: everything
+                                                               waiting on the owner (questions, QA, proposed, stuck work)
+                                                               as one list, most impact first (what the answer unlocks,
+                                                               focus stage 1 first), each option with its exact ravenseat
+                                                               command (--by owner, the same commands the board runs);
+                                                               --today: what was decided today. The /ravenseat:decide skill
+                                                               walks it; lib/queueDecisions.js, cli/decide.mjs)
+node scripts/orchestrator/queue.mjs decide --apply-recommended --ids <id,...> [--except <id,...>] [--partial]
+                                                               (the owner's bulk answer "as recommended": runs each id's
+                                                               recommended command as printed above; refuses an id with no
+                                                               recommendation, applies the rest only with --partial;
+                                                               --ids also takes the numbers of the list decide printed
+                                                               last: 1-5,7, all, "all except 4", "explain 2")

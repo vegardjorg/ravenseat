@@ -1,0 +1,2 @@
+node scripts/orchestrator/queue.mjs pick <id> --by "<who>" [--force]   (a person/session does the task: own branch and, if any,
+                                                               migration block; does not count against maxConcurrent/maxDPlus)

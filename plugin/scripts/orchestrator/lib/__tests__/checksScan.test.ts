@@ -209,3 +209,32 @@ jobs:
     expect(scan(fsLike({ '.env': 'A=1', '.env.sample': 'A=' }))).toMatchObject({ envFile: true, envExample: true });
   });
 });
+
+describe('scan in a monorepo (TTM-4: workspace layouts)', () => {
+  const files = {
+    'package.json': JSON.stringify({ name: 'root', private: true, scripts: { build: 'turbo run build' } }),
+    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
+    'turbo.json': '{}',
+    'packages/a/package.json': JSON.stringify({ name: '@x/a', scripts: { lint: 'eslint .' }, devDependencies: { eslint: '9', prettier: '3' } }),
+    'packages/a/.oxlintrc.json': '{}',
+    'packages/b/package.json': JSON.stringify({ name: '@x/b', scripts: { build: 'tsc -b' } }),
+  };
+  it('a fixture monorepo with eslint only in packages/a: the linter is seen there', () => {
+    const r = scan(fsLike(files));
+    const lint = r.kinds.find((k: { key: string }) => k.key === 'lint')?.places ?? [];
+    expect(lint).toContainEqual({ where: 'script', file: 'packages/a/package.json', job: null, command: 'lint: eslint .' });
+    expect(lint).toContainEqual({ where: 'config', file: 'packages/a/.oxlintrc.json', job: null, command: null });
+    expect(placesOf(r, 'format')).toEqual(['config']);
+    expect(r.workspace).toMatchObject({ tools: ['pnpm', 'turbo'], total: 2, more: 0 });
+    expect(scan(fsLike({ 'package.json': '{}' })).workspace).toBeNull();
+  });
+  it('a gate that runs a package script counts as what that script does', () => {
+    const r = scan({ ...fsLike(files), gates: { quick: ['pnpm --filter @x/a run lint'] } });
+    expect(placesOf(r, 'lint')).toContain('gate');
+  });
+  it('a package check kickstart found is one row with the package script, not two', () => {
+    const checks = [{ kind: 'lint', command: 'pnpm --filter @x/a run lint', source: 'packages/a/package.json' }];
+    const rows = scan({ ...fsLike(files), checks }).kinds.find((k: { key: string }) => k.key === 'lint').places.filter((p: { where: string }) => p.where === 'script');
+    expect(rows).toHaveLength(1);
+  });
+});

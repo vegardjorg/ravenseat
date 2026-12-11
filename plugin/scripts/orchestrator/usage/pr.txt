@@ -1,0 +1,4 @@
+node scripts/orchestrator/queue.mjs pr [--post] [--json]
+     (one draft pull request for the batch: the local branch ravenseat/batch-<date> (must match push.allowBranches)
+      at the base tip, the push for the main session to run through the push guard, then --post opens the draft
+      with a fixed body after your yes. Never per track. push.pr "draft" makes push-check point here. cli/ghWrite.mjs)

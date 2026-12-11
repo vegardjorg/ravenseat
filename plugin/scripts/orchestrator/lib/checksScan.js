@@ -9,7 +9,12 @@
 //   scan(input)               { ci: [one per CI file], kinds: [one per kind of check found, with where it runs], and the
 //                             project facts below }
 //   A place found through a beta tool (BETA_TOOLS: Oxfmt) carries `beta: true`.
-//   withScriptBody(c, scripts) a command plus the package.json script it runs (also used by lib/dbGuard.js)
+//   withScriptBody(c, scripts) a command plus the package.json script it runs (also used by lib/dbGuard.js); with the
+//                             workspace packages as a third argument, a command that selects a package uses its scripts
+//
+// TTM-4: in a monorepo (lib/workspaces.js: pnpm, npm, yarn, Nx, Turborepo) each package's scripts, its linter and
+// formatter config files and its formatter/linter packages count too, with the package's own files as the place.
+//   workspace        { tools, total, more, dirs } of the layout, or null when the project has none
 //
 // The facts scan() adds besides the kinds (each read from files only, for the Checks cards):
 //   hasDatabase      the project has a database: migrations.folder is set, supabase/, prisma/ or migrations/ exists, or a
@@ -286,10 +291,30 @@ const plainLines = (text) =>
     .map((l) => l.trim().replace(/^-\s+/, '').replace(/^(?:script|sh|bat|powershell|command|run)\s*:\s*/, '').trim())
     .filter((l) => l && !l.startsWith('#'));
 
-/** A command that runs a package.json script also counts as what that script does (`npm run check` -> tsc && eslint). */
-function withScriptBody(command, scripts) {
-  const m = /\b(?:(?:npm|pnpm|bun)\s+run|yarn(?:\s+run)?)\s+([\w:.-]+)/.exec(command) ?? /\b(?:npm|pnpm|bun)\s+(test)\b/.exec(command);
-  return m && typeof scripts[m[1]] === 'string' ? `${command} ${scripts[m[1]]}` : command;
+/**
+ * TTM-4: the workspace package a command selects (pnpm --filter, npm --workspace / -w, yarn workspace, --cwd, --prefix),
+ * by its name or its folder, or null.
+ */
+function selectedPackage(command, packages) {
+  if (!Array.isArray(packages) || !packages.length) return null;
+  const m =
+    /\s(?:--filter|-F|--workspace|-w|--cwd|--prefix|-C)(?:=|\s+)["']?([^\s"']+)/.exec(command) ?? /\byarn\s+workspace\s+["']?([^\s"']+)/.exec(command);
+  if (!m) return null;
+  const sel = m[1].replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  return packages.find((p) => p.name === m[1] || p.dir === sel) ?? null;
+}
+
+/**
+ * A command that runs a package.json script also counts as what that script does (`npm run check` -> tsc && eslint).
+ * TTM-4: with `packages` (lib/workspaces.js), a command that selects a workspace package uses that package's scripts.
+ */
+function withScriptBody(command, scripts, packages = null) {
+  const own = selectedPackage(String(command), packages);
+  const from = own ? own.scripts ?? {} : scripts;
+  const m =
+    (own ? /\brun\s+([\w:.-]+)/.exec(command) : /\b(?:(?:npm|pnpm|bun)\s+run|yarn(?:\s+run)?)\s+([\w:.-]+)/.exec(command)) ??
+    /\b(?:npm|pnpm|bun)\s+(test)\b/.exec(command);
+  return m && typeof from[m[1]] === 'string' ? `${command} ${from[m[1]]}` : command;
 }
 
 /**
@@ -304,6 +329,9 @@ function withScriptBody(command, scripts) {
 function scan({ exists, read, list, gates = {}, checks = [], migrationsFolder = null, unrunnable = [] }) {
   const pkg = parseJson(read('package.json') ?? '');
   const scripts = pkg && typeof pkg.scripts === 'object' && pkg.scripts ? pkg.scripts : {};
+  // TTM-4: the workspace packages (lib/workspaces.js), so a check that lives in a package folder is seen.
+  const workspace = require('./workspaces.js').readWorkspaces({ exists, read, list });
+  const packages = workspace?.packages ?? [];
   const places = new Map();
   const add = (kind, rawPlace) => {
     const place = isBeta(kind, rawPlace) ? { ...rawPlace, beta: true } : rawPlace;
@@ -314,7 +342,7 @@ function scan({ exists, read, list, gates = {}, checks = [], migrationsFolder = 
   const ci = [];
   let unpinnedActions = 0;
   const addCommand = (command, file, job) => {
-    for (const kind of classify(withScriptBody(command, scripts))) add(kind, { where: 'ci', file, job, command: short(command) });
+    for (const kind of classify(withScriptBody(command, scripts, packages))) add(kind, { where: 'ci', file, job, command: short(command) });
   };
   for (const [host, p, dir] of CI_FILES) {
     if (dir) {
@@ -335,11 +363,23 @@ function scan({ exists, read, list, gates = {}, checks = [], migrationsFolder = 
     if (typeof body !== 'string' || /no test specified/i.test(body)) continue;
     for (const kind of classify(body)) add(kind, { where: 'script', file: 'package.json', job: null, command: `${name}: ${short(body)}` });
   }
+  // TTM-4: each workspace package's scripts, and its linter and formatter config files and packages.
+  for (const p of packages) {
+    const file = `${p.dir}/package.json`;
+    for (const [name, body] of Object.entries(p.scripts ?? {})) {
+      if (typeof body !== 'string' || /no test specified/i.test(body)) continue;
+      for (const kind of classify(body)) add(kind, { where: 'script', file, job: null, command: `${name}: ${short(body)}` });
+    }
+    for (const [kind, marker] of MARKER_FILES)
+      if ((kind === 'lint' || kind === 'format') && exists(`${p.dir}/${marker}`)) add(kind, { where: 'config', file: `${p.dir}/${marker}`, job: null, command: null });
+    for (const [kind, name] of PACKAGE_MARKERS) if ((p.deps ?? []).includes(name)) add(kind, { where: 'config', file, job: null, command: name });
+  }
   // A check found in package.json is usually the script above in other words (`npm test` and `test: vitest run`): one row.
-  // It still counts when the script itself says nothing (`test: node run-tests.js`).
-  const hasScriptRow = (kind) => (places.get(kind) ?? []).some((p) => p.where === 'script' && p.file === 'package.json');
+  // It still counts when the script itself says nothing (`test: node run-tests.js`). The same for a package's own
+  // package.json (TTM-4: a check kickstart found in a workspace package carries that file as its source).
+  const hasScriptRow = (kind, file) => (places.get(kind) ?? []).some((p) => p.where === 'script' && p.file === file);
   for (const c of checks) {
-    if (c.source === 'package.json' && hasScriptRow(c.kind)) continue;
+    if (/(?:^|\/)package\.json$/.test(String(c.source)) && hasScriptRow(c.kind, c.source)) continue;
     add(c.kind, { where: 'script', file: c.source, job: null, command: short(c.command) });
   }
   const gateList = [...(Array.isArray(gates.quick) ? gates.quick : []), ...(Array.isArray(gates.full) ? gates.full : [])];
@@ -347,7 +387,7 @@ function scan({ exists, read, list, gates = {}, checks = [], migrationsFolder = 
   // it is shown as "configured, but not runnable" and never counts as in place (finding #16).
   const notRunnable = new Map((Array.isArray(unrunnable) ? unrunnable : []).map((u) => [String(u.command ?? '').trim(), u.reason]));
   for (const c of new Set(gateList.map((g) => String(g ?? '').trim()).filter(Boolean)))
-    for (const kind of classify(withScriptBody(c, scripts)))
+    for (const kind of classify(withScriptBody(c, scripts, packages)))
       add(kind, { where: 'gate', file: 'queue.config.json', job: null, command: short(c), ...(notRunnable.has(c) ? { notRunnable: notRunnable.get(c) } : {}) });
   for (const [kind, file] of MARKER_FILES) if (exists(file) || list(file).length > 0) add(kind, { where: kind === 'hooks' ? 'hook' : 'config', file, job: null, command: null });
   const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) };
@@ -373,6 +413,7 @@ function scan({ exists, read, list, gates = {}, checks = [], migrationsFolder = 
       /^go\s+\d/m.test(read('go.mod') ?? ''),
     envFile: exists('.env'),
     envExample: ENV_EXAMPLES.some((f) => exists(f)),
+    workspace: workspace ? { tools: workspace.tools, total: workspace.total, more: workspace.more, dirs: packages.map((p) => p.dir) } : null,
   };
 }
 

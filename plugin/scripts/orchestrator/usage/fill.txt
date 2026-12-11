@@ -1,0 +1,16 @@
+node scripts/orchestrator/queue.mjs fill --scratchpad <folder> [--max N] [--ids <id …>] [--over-quota] [--over-load] [--local-only]
+     (next -> start -> trackFile -> make-queue-common -> make-mission in one call. Writes <folder>/prompt-<id>.md and
+      <folder>/queue-fill.json { time, head, track: [{ id, class, subagent_type, model, prompt, message, branch,
+      migr_block, new, warning }] } (subagent_type, model and message are the Claude adapter's, lib/clients/claude;
+      model null = the agent file's; new false = was already running; warning = changed outside the queue), and
+      one line + the agent message per track. Saves head_start (HEAD on baseBranch, --wave-base for merge-track) and scratchpad
+      on the task. --ids: only these; one that is already running only gets new prompt files (after an error).
+      QUEUE_SCRATCHPAD can replace --scratchpad. Without --ids, fill prints a quota line when the forecast
+      empties weeklyQuota before the reset; with capacity --mode cap at most that many new ones start, and --over-quota
+      overrides. The load guard (exit 7, the machine is full) stops new starts; --over-load overrides. The usage
+      limit (exit 12, lib/usageLimit.js) stops new starts and resume until the reset; limit usageLimit clear lifts it.
+      Intake triage (lib/queueTriage.js): a task added or last edited triage.minAgeDays (3) ago or more, or added by an
+      agent, is not started without a verdict; other tasks take its slot, and fill writes <folder>/triage-<id>.md and
+      puts the `triage` helper in the same-turn block for the first triage.maxPerFill (3) of them. --ids refuses such
+      a task; start --force on the owner's word overrides.)
+node scripts/orchestrator/queue.mjs fill --only-rounds --scratchpad <folder>   (FR-46: only the agent lines of prepared rounds no agent took, from their prompt files; selects and starts nothing new)

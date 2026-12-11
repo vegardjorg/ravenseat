@@ -105,7 +105,7 @@ describe('makeRow', () => {
 
   it('keeps the stage of the pipeline (GF-1): one of the fixed list or null, never a guess', () => {
     for (const st of FL.STAGES) expect(FL.makeRow(review({ stage: st })).stage).toBe(st);
-    expect(FL.STAGES).toEqual(['track-gate', 'pre-check', 'merge-gate', 'test-after-merge', 'ci', 'review', 'fix-round', 'qa', 'post-merge']);
+    expect(FL.STAGES).toEqual(['track-gate', 'pre-check', 'merge-gate', 'test-after-merge', 'ci', 'review', 'fix-round', 'qa', 'post-merge', 'audit']);
     expect(FL.makeRow(review()).stage).toBeNull();
     expect(FL.makeRow(review({ stage: null })).stage).toBeNull();
     expect(() => FL.makeRow(review({ stage: 'somewhere' }))).toThrow(/stage/);

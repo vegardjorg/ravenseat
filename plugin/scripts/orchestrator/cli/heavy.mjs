@@ -157,7 +157,8 @@ export function notStarted({ errHead = '', outHead = '' } = {}) {
 function runCommand(guardArgs, onChild, tempDir = null) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, guardArgs, {
-      cwd: process.cwd(),
+      // DRIVE-CASE-1: an upper-case drive letter, so `ravenseat heavy -- npx vitest run` works from a c:\ folder.
+      cwd: process.platform === 'win32' && /^[a-z]:/.test(process.cwd()) ? process.cwd()[0].toUpperCase() + process.cwd().slice(1) : process.cwd(),
       // Its own process group on POSIX (one killTree ends the guard and the command), outside this job on Windows.
       detached: true,
       windowsHide: true,

@@ -10,6 +10,10 @@
 //   lockGaps(tracked, existsOnDisk)    [{ manifest, local }] per tracked manifest with no tracked lockfile; `local` is a
 //                                      lockfile that is on disk but not in git (null when there is none)
 //   hasManifest(tracked)               is any known manifest tracked?
+//   workspaceRoot(tracked, rootPackageJson?)  TTM-4: the workspace layout files that make the root a workspace root
+//                                      (pnpm-workspace.yaml, nx.json, turbo.json, lerna.json, or package.json
+//                                      `workspaces`), or [] for a single package. In a workspace the root lockfile pins
+//                                      every package, so a package folder needs no lockfile of its own.
 //
 // The locked versions (roadmap 0å KD-3, plans/katalog-design-stack-avhengigheter-2026-11-18.md § 5.1): the catalog
 // excerpt tells a track which version of a library is installed, so it reads the right API instead of the one it
@@ -56,6 +60,27 @@ const hasManifest = (tracked) => {
   const set = tracked instanceof Set ? tracked : new Set(tracked ?? []);
   return LOCKS.some(([m]) => set.has(m));
 };
+
+/**
+ * TTM-4: what makes the root a workspace root (see the header): the tracked layout files, and `package.json` when its
+ * text (optional) has a `workspaces` field. Pure; [] for a single package.
+ * @param {Set<string>|string[]} tracked
+ * @param {string|null} [rootPackageJson] the text of the root package.json
+ * @returns {string[]}
+ */
+function workspaceRoot(tracked, rootPackageJson = null) {
+  const set = tracked instanceof Set ? tracked : new Set(tracked ?? []);
+  const out = require('./workspaces.js').LAYOUT_FILES.filter((f) => set.has(f));
+  let pkg = null;
+  try {
+    pkg = rootPackageJson ? JSON.parse(rootPackageJson) : null;
+  } catch {
+    // error-ignored: a broken package.json names no workspaces
+    pkg = null;
+  }
+  if (isObject(pkg) && pkg.workspaces != null) out.push('package.json');
+  return out;
+}
 
 // ---- locked versions (roadmap 0å KD-3) --------------------------------------------------------------------------------
 
@@ -558,4 +583,4 @@ function auditPackages(file, text) {
   }
 }
 
-module.exports = { LOCKS, lockGaps, hasManifest, LOCK_FORMATS, parseLock, lockedVersion, compareVersions, pyName, auditPackages };
+module.exports = { LOCKS, lockGaps, hasManifest, workspaceRoot, LOCK_FORMATS, parseLock, lockedVersion, compareVersions, pyName, auditPackages };

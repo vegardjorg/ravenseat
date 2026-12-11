@@ -1,0 +1,4 @@
+node scripts/orchestrator/queue.mjs run --once [--auto-merge] [--dry-run] [--no-launch] [--scratchpad <dir>] [--json]
+     (one stateless headless orchestrator tick: pulse -> receive deliveries -> optional --auto-merge -> fill through
+      tracks.launch, under a single-tick lock, each step bounded by the gate budget. Never passes --force,
+      --allow-partial or --by owner. Exit 0 work left, 3 idle, 14 waiting on the owner, 1 error. cli/runOnce.mjs)

@@ -1,0 +1,71 @@
+# Work queue reference: the done command
+
+Part of the [work queue reference](../queue.md). The done command, the fix-round cap and the locked finish line.
+
+## The done command and the fix-round cap
+
+`done_when` is a command the owner or the orchestrator picks, so "done" means more than the track's own RESULT line.
+
+- **The mission** states it (`**Done command (binding):**` in the track block): the track runs it from its worktree
+  root before it reports DONE.
+- **`ravenseat receive <id>`** runs it first, through the shell, in the worktree that has the track branch checked out
+  (`--done-cwd <folder>` overrides; with none, a worktree detached at exactly the branch tip; with neither, receive
+  stops and changes nothing). A PARTIAL delivery is
+  not checked. Green: receive goes on as before and saves `done_check` (`ok`, `exit`, `tip`, `step`, `at`, and `zeroTests` when its output says no test ran).
+  Red, or over the time budget: no review package for reviewers, the blocker `gate-red`, and a fix round
+  (`ravenseat resume <id> --reason fix`, run by receive) whose brief carries the command and its last output lines. Exit 1.
+- **`ravenseat merge <id>`** runs it again unless the last green run was on the same branch tip with the same command. Red
+  is handled as in receive, and nothing is merged.
+- **Only the tail is kept** (`doneCheck.tailLines`, default 40 lines, each cut to 400 characters) in
+  `<scratchpad>/done-<id>.md` and the fix brief; the full output is never stored, so a secret printed early in a
+  long run is not copied around. The tail is redacted before it is cut (`lib/storeText.js`, the shared route for agent
+  text on disk; a redaction that fails stores `[withheld: ...]`, never the raw text). Every module that stores agent
+  text is listed in `lib/sinkRegister.js`, and a guard test fails when a new one is not. `doneCheck.timeoutSec` (default 600) is the time budget per run. On Windows a
+  timeout stops cmd.exe; a process it started can live on until it ends by itself.
+
+**The fix-round cap.** Every `ravenseat resume <id> --reason fix` counts (the task's `resumed` list; a `context`
+continuation does not). At `max_fix_rounds` (the task) or `maxFixRounds` (the config, default 3) the queue stops
+retrying by itself and asks the owner the usual way: it registers the owner question `<id>.fixcap<N>`, puts it in
+the task's `waiting_on` and opens the blocker `owner-question`, prints `FIX-ROUND CAP` and exits 8 (`receive` and
+`merge` pass the 8 on). `ravenseat resolve <id>.fixcap<N> --answer "…"` allows exactly one more round, and the answer is in
+its brief; the next one asks again. A higher cap: `ravenseat edit <id> --json '{"max_fix_rounds": 5}'`; giving up:
+`ravenseat set <id> cancelled`.
+
+**The fix-round plateau.** Before a fix round the queue also asks the owner, the same way, when the previous fix round
+committed nothing (the branch tip did not move) or the check fails exactly as before it (same kind, exit and output
+tail; durations, clock times and shas do not count). The question is `<id>.plateau<N>` and the output says
+`FIX-ROUND PLATEAU` (exit 8). The cap is checked first, and a round the owner allowed past the cap is not asked again.
+Each fix round saves `tip` and `signature` in `resumed`, so the next one can compare. `"fixPlateau": false` in
+`queue.config.json` turns it off.
+
+**The gate cannot run.** A red quick gate at `receive` whose own first program is not found (sh exit 127 "not found",
+cmd.exe "is not recognized" or 9009, PowerShell "The term ... is not recognized", spawn ENOENT) is run once more on the
+base (the main checkout, at most 30 s). When the program is missing there too, no agent can fix it: `receive` prints
+`GATE CANNOT RUN`, registers the owner question `<id>.nogate<hash8>` (the first 8 hex of the gates setup hash), keeps
+`gate_broken` on the task and exits 8. The same setup asks once; a changed `gates` setup forgets the verdict. A program
+missing only inside a script (`npm run lint` without eslint), "Cannot find module" from the track's code, or a base that
+runs the command gives the fix round as before. Answering the question allows a fix round. `gates.brokenVerdict: false`
+turns it off.
+
+### The finish line is locked after the start
+
+`done_when` and `acceptance` are fixed before a task starts and checked by someone else than the track, so a track
+cannot move its own finish line ("implementation complete" is the track's claim, "verified complete" is the gap
+reviewer's verdict against criteria the track could not change).
+
+- **Before the start** (status `proposed` or `waiting`, no `started` time) anyone may change them, as any field.
+- **After the start** (`running`, `picked`, `review`, `done`, `cancelled`, or a `started` time kept after a release)
+  `ravenseat edit` and `ravenseat undo` refuse a change unless `--by owner` (or the board, which passes `--by theBoard`). Anyone
+  else gets `done_when is locked after start; ask the owner (ravenseat question)`, and nothing is written.
+- **The start is the agent's start**: a task `fill` marked `running` (or released with `set <id> waiting`) whose attempt
+  never started (no start row of its agent in the time log, so no agent picked it up) is still editable, for example
+  `edit <id> --files ...`. Status `review` or later, or a task with no attempt record at all (`pick`, `cloud`), stays
+  locked as above. The prompt file `fill` wrote may still name the old values: `fill --ids <id>` writes it again.
+- **From inside a track worktree** (the cwd is on a `<branchPrefix><id>` branch, `queue/<id>` by default) the change
+  is refused whatever `--by` says, before or after the start: `--by` is only a name, and a track can type it too.
+- **Adding files after the start:** `edit <id> --add-files a,b` adds free files (not a hotspot, not another active task's, not a guard or config file) also from the track's worktree; the owner adds the rest with `--by owner`. Logged as "files added during the track", which receive lists.
+- An edit that sets the same value again is not a change, and other fields in the same edit are not affected by the
+  lock (an edit that touches a locked field stops as a whole).
+
+The lock is a guard against a track editing its own criteria, not an access control: a session in the main tree can
+still pass `--by owner`, and the changelog (`ravenseat undo --show`) records who did.

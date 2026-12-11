@@ -1,0 +1,3 @@
+node scripts/orchestrator/queue.mjs unlock [--force --by owner]   (the queue lock: prints the holder; with both flags
+                                                               releases it. Refused from a track worktree; the guard
+                                                               denies it to queue agents. lib/queueLock.js)

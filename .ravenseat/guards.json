@@ -41,6 +41,86 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-3",
+      "title": "Literal-list spread beside queue.mjs is read",
+      "explain": "runWords must read a spread made only of literal lists in a queue.mjs argument list instead of returning null, which makes every one-word string in the file a command word.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "A spread beside queue.mjs made of literal lists was treated as unknown, turning every one-word strin"
+      },
+      "command": "node --test tests/guards/literalSpreadCommandWords.test.mjs",
+      "task": "GATE-3",
+      "built": "2026-12-11",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-4",
+      "title": "npm test budget timeout",
+      "explain": "A gate stopped by its time budget is unverified since JAM and npm test is no longer a gate, so a repeated timeout signature lumps unrelated slow runs and needs no guard.",
+      "kind": "none",
+      "against": {
+        "signature": "ffe07b5355ab",
+        "lesson": "npm test: timed out"
+      },
+      "command": null,
+      "task": "INSP-10",
+      "built": "2026-12-11",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-5",
+      "title": "Wall-clock test on an external tool",
+      "explain": "A test that runs an external tool such as gitleaks against a wall-clock deadline needs a retry or a deadline above a cold start.",
+      "kind": "review",
+      "against": {
+        "signature": "2ca00b538385",
+        "lesson": "npm test: × test fakes (IN-<n>): the fixed prefix under test paths is let through at receive, and named > with gitleaks on PATH: the fake in a test passes, the same value in src/ stops, nothing shows the value…"
+      },
+      "command": null,
+      "task": "INSP-12",
+      "built": "2026-12-11",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-6",
+      "title": "Passing line taken as failure signature",
+      "explain": "The signature was a passing test line picked by the generic error pattern; the real fix is SIG-PASSLINE in orchestratorHelp.firstErrorLine.",
+      "kind": "none",
+      "against": {
+        "signature": "440096d1a1dd",
+        "lesson": "node scripts/test-changed.mjs --gate: ✓ JAM-<n>: a gate run stopped only by its time budget is unverified > a real failure in the same run stays red: a failed test before the budget stops the merge as before <dur>"
+      },
+      "command": null,
+      "task": "INSP-15",
+      "built": "2026-12-11",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }

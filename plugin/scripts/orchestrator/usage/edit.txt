@@ -1,0 +1,17 @@
+node scripts/orchestrator/queue.mjs edit <id> --json '{"value":8,"priority_bonus":50}' [--by "..."] [--answer-json]
+     (logged in the changelog, so `undo` rolls it back; --answer-json: the answer as JSON with the changelog no.)
+node scripts/orchestrator/queue.mjs edit <id> --files a,b [--by owner]   (replaces the files the task owns; "" empties the
+     list. Locked after the start, like done_when: only --by owner or the board then. An edit that changes nothing is an error.)
+node scripts/orchestrator/queue.mjs edit <id> --add-files a,b [--by owner]   (adds, never removes; a track adds free files to its own task after the start, lib/ownedFilesAdd.js)
+node scripts/orchestrator/queue.mjs edit <id> --accept "<criterion>" [--accept "..."]   (replaces the acceptance
+     criteria; null in --json removes them. done_when and acceptance are LOCKED once the task has started: only
+     --by owner (or the board, theBoard) changes them then, and never from inside a track worktree (the cwd on a
+     queue/<id> branch), whatever --by says; undo follows the same rule. lib/doneCheck.js doneLockError)
+
+node scripts/orchestrator/queue.mjs edit <id> --description "<text>"   (sets or replaces the short human summary;
+     "" removes it, as null in --json does. Over 320 characters: one WARNING line, saved anyway)
+node scripts/orchestrator/queue.mjs edit <id> --risk-first "<assumption>"   (sets or replaces the riskiest assumption;
+     "" removes it. Locked after the start: only --by owner changes it then)
+
+node scripts/orchestrator/queue.mjs edit <id> --bonus "<text>"  (to the mission, in the track block from the next
+                                                               trackFile/fill, and to the remarks, with a timestamp)

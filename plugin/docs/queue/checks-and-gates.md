@@ -1,0 +1,318 @@
+# Work queue reference: checks and gates
+
+Part of the [work queue reference](../queue.md). No checks yet, the Checks tab, kickstart, known bugs as gates, red on base, repeats, hand reviews, flaky and empty gates, scope notes.
+
+## When a project has no checks
+
+A project with no gates or no CI config still runs. You are told, and you decide:
+
+- **Before a push:** the push guard asks, with what is missing and how many commits go out. It never blocks.
+  CI is detected by its config file (GitHub, GitLab, Bitbucket, Azure, CircleCI, Jenkins), which does not prove that it
+  runs on this push. `ravenseat controls dismiss` stops the question for this project: it remembers what was missing
+  and asks again if something else goes missing. `ravenseat controls restore` brings it back, and `ravenseat controls`
+  shows where it stands. The dismissal is yours (queue.json in the data folder, not in git), and push-check and doctor
+  still show the fact on one quiet line. `push.controlsWarning: false` turns the question off for everyone.
+- **At `ravenseat receive`:** with no quick gates and no done command it says `NO CHECKS RAN`. On a K task it also prepares the
+  light review (`reviewer-light`) until real tests have run: it stays on unless a CI config exists, gates.quick has a
+  command that checks something (not only no-ops such as `true` or `echo`, judged with the package.json at the
+  delivered tip; gates.full alone does not count), and this delivery's quick gate ran green with a positive test count
+  (`tests_seen`, read from vitest, jest, mocha, pytest, unittest, cargo, rspec, go, `node --test` or AVA output; a no-op
+  command's output never counts). A lint-only gate, an unrecognised runner, 0 tests or a red gate keep it on, and so
+  does a delivery that changed what the quick gate runs: package.json `scripts` (any key; formatting does not count) or
+  a file a quick gate command names, compared from the fork point to the tip (an unreadable package.json counts as
+  changed). The count is read from patterns such as `N passed` anywhere in the output tail, so a non-test line like
+  `links: 40 passed` from another tool also counts as tests (a known limit). One line says why it was added or skipped. `ravenseat helpers off reviewer-light` turns the review off, the warning stays.
+- **At `ravenseat merge`:** the task gets a verification status, shown in the output, on the card and in the detail panel.
+
+| Status | Means | On the card |
+|---|---|---|
+| verified | Your gates or done command passed. The code can still be wrong | no badge |
+| audited | An agent reviewed the change, but no check ran | **Audited** |
+| unverified | No gates, no done command and no agent review ran | **Merged, not verified** |
+
+Tasks merged before this came have no status and no badge. `/ravenseat:setup` sets up gates and offers a CI template,
+and the [Checks tab](../checks.md) shows what the project has and what to add.
+
+### The Checks tab and `ravenseat checks`
+
+The board's Checks tab and `ravenseat checks` show, as cards, what the project has for checking its code (CI files, and
+each kind of check with where it runs) and prioritized suggestions for what to add. It only reads the project's files and
+runs nothing, so it shows what is set up, not that it works. A suggestion's button adds an investigation that ends in a
+plan, never code (`ravenseat checks plan <key>`), or does a step that needs no agent: turn on an opt-in check
+(`checks turn-on <key>`), turn on the stack packs (`checks packs --apply`), use the checks found as gates, or copy a
+text to give Claude. Nothing changes your gates or guards without you. "Set aside" keeps a card away until you bring it
+back, and a small red dot on the tab shows while a high suggestion is open. The tab also shows the guard registry and
+the failures that went red the same way more than once.
+
+Everything about it is on its own page, [The Checks tab](../checks.md): how to read it, exactly when the red dot lights,
+[every card](../checks.md#every-card) with when it shows and what makes it important, the
+[three thresholds for repeats](../checks.md#three-thresholds-for-repeats), the
+[guard registry and repeated failures](../checks.md#the-guard-registry-and-repeated-failures), lite mode, turning it off,
+[your own cards](../checks.md#your-own-cards) and [the commands](../checks.md#commands).
+
+### Kickstart
+
+`ravenseat kickstart` (or `/ravenseat:kickstart`, which explains it in plain words) shows what the project has and one next step: git,
+gates, secret files, then CI. It works before `ravenseat init` and in a folder without git, and it changes nothing. You can
+stop at any step, and no step is required.
+
+- `ravenseat kickstart gates --apply` writes the checks it found to `gates.quick` and `gates.full`, never over gates already
+  set. It reads Node/TypeScript (`package.json` scripts, `tsconfig.json`) and Python (`pyproject.toml`, `tests/`). The
+  skill reads other stacks itself. For vitest, when the `test` script is itself a plain `vitest run`, the proposed quick
+  test gate is the targeted form, the script with `--changed {base} --passWithNoTests` through npx (`gates.targeted`):
+  a quick or delta run then runs only the tests related to the change, and `gates.full` keeps the whole suite. Not with
+  `gates.targeted` false; jest and pytest keep their plain test command for now.
+- `ravenseat kickstart gates` also says in one line (`Fast push proof:`, and `facts.fastProof` in `kickstart --json`)
+  whether the delta proof before push (`gates.deltaProof`, `ravenseat gates --delta`, see orchestration.md) works with
+  those gates, or with the gates already set: `ready` when the tests run with vitest and a quick gate is a plain
+  `vitest run` (also through `npm test`); for jest, mocha, `node --test` and pytest it says "not yet" (the delta proof
+  reads vitest's output only), and with no runner it knows, it says so. With gates already set to a plain vitest quick
+  gate it names the targeted form you can put in its place (`facts.fastProof.targeted`). It writes nothing itself: the
+  proof reads only the gate lists, the vitest config and the run's output.
+- `ravenseat kickstart add [gates|secrets|ci]` proposes the step as a task (`KS-CHECK`, `KS-SECRETS`, `KS-CI`). It starts only
+  when you approve it, and it uses tokens like any other task. Cancel it and the step stays declined.
+
+The board shows the same steps under Settings, and a short line in the status bar while something is missing.
+
+### Known bugs become gates
+
+A bug that can happen again should be caught next time. A track says so with one line `GATE <failure class> @ <file:line>` in
+`track-result.md`, and `ravenseat gate "<failure class>" [--from <task>] [--where <file:line>]` does the same by hand. It becomes a
+gate task (`GATE-<n>`, label `gate`), and `gates.fromKnownBugs` decides how:
+
+- `propose` (default): the task waits for your yes.
+- `auto`: it is approved at once and runs when the queue gets to it. It uses tokens without asking.
+- `off`: nothing happens.
+
+At most three gate tasks are open at a time. The same class again adds the new place to the open task. A class you
+cancelled is not proposed again.
+
+### Red on base
+
+The mission asks a track for red first: a test that fails before the change and passes after it. Without a check that is
+only what the track says. Set `gates.redOnBase` to your test command, and `receive` checks it:
+
+1. The track's new or changed test files run on the delivered tip. They must pass.
+2. In the track's worktree, the rest of its change is taken away (changed and deleted files get their merge-base version,
+   added files go), and each test file runs on its own. At least one must fail.
+3. The worktree is put back (`git reset --hard` to the tip, which `receive` checked was clean).
+
+`Red on base A: 1 of 2 ...` means it held. `RED ON BASE A: ...` names the tests that pass without the change too, or says
+they fail on the tip or could not be checked. It is a warning in the receive output and a `Red on base` section in
+`00-package.md`, never a stop: a pure refactor under existing tests is right to have no failing test on the base. Only
+the verdict and the file names are kept (task field `red_on_base`), never the test output.
+
+The files go where `{files}` is in the command, quoted, else at the end: `"npx vitest run {files}"`,
+`"npx jest {files}"`, `"python -m pytest {files}"`. `{dirs}` is the folders of the files instead (once each, as
+`./<folder>`), for a runner that runs packages rather than files: `"go test {dirs}"`. A test file is what the
+test-weakening check counts as one, plus `testWeakening.testPaths`. While the setting is off, the Checks tab has a card
+(`red-on-base`) with the command read from the project's own files (vitest, jest, mocha, `node --test`, pytest with
+uv or poetry, Go); it is a suggestion for Claude in your own session, never a change to the config.
+
+#### A fix needs a red test first
+
+A fix whose test passes without the fix too, or a fix with no test at all, shows nothing about the bug it fixed, and
+the same bug can come back unseen. `receive` treats these tasks as fixes, from the fields they already have: a task
+with `fixes`, a QA fix (`qa_original`), a base or CI fix task (`added_by` "base gate" or "ci watch"), a task made from
+a finding (`plan` `PL-FINDING-<n>`), and a task whose report has a GATE line. When red on base says `no-tests` or
+`unproven` for a fix, `receive` prints one line in place of the red on base warning:
+
+```
+FIX WITHOUT TEST F: a fix task (it fixes A), and red on base says unproven: nothing shows the fix works. ...
+```
+
+The finding log gets the verdict as `test_added` (`{ verdict, files }`) and the row the status `fixed-without-test`,
+which the repeat count reads. That is all by default: a warning, never a stop. `gates.redOnBaseStrict` (off by default)
+is the strict mode: `merge` also stops on a fix without a proven red test (only `proven` passes, and with
+`gates.redOnBase` off nothing is proven, which `ravenseat doctor` points out), and `merge <id> --allow-no-test` goes
+past it on the owner's word, logged as `no-test-overridden`. The queue's agents cannot pass the flag.
+`gates.fixWithoutTestWarning` (on by default, since it costs one line and stops nothing) can turn the fix line off:
+`receive` then prints only the plain red on base line, and the row keeps its mark. The strict mode prints the line
+anyway, since it explains the stop.
+
+### Repeats on class and area
+
+The finding log is counted per failure class and area (`lib/findingRepeats.js`, plain JS, no tokens, no output of its
+own). A class is due when it came back in 2 separate tasks in one area within 90 days, or in 3 across the project when
+no single area is. Only rows with `counts: true` count; `confidence: low` and the class `other` never do. An incident
+whose row is `fixed-without-test` weighs twice (the verdict is read from `test_added` again; an old row whose
+`test_added` is a path or a list reads as verdict null and counts once), but a repeat always needs two incidents.
+
+**Guard failed** is the one important gap: the class back in an area where a guard for it was already in place (an
+active registry entry with `against.class`, a done gate task proposed from the log, a row that names its guard), after a
+fix there with a proven red test, or after an untested fix when either one is H. It gives the card "A guard did not
+hold" on the Checks tab and the red marker, until a newer guard or a fix with a proven red test is in place there.
+`learning.guardFailedMarker` off keeps the card without the marker.
+
+**Proposals** (`learning.proposals`, off by default, one setup tip and one Checks card) turn a due class and area into
+one gate task, `Gate: <class> in <area>`, always proposed, never approved here (also with `gates.fromKnownBugs` auto).
+The inspection scan makes them (`ravenseat inspection` and the pulse, hourly; they ride on `inspection.mode on`). They
+share one cap with the inspection queue and the GATE lines: at most 3 proposals of the three kinds wait for the owner at
+a time. The same class and area again extends the open task, a done one is a guard from then on, and a cancelled one is
+not proposed again.
+
+**Catchable findings** ride on the same switch (`learning.proposals`; there is no switch of their own). An H or M finding
+whose `catchable_by` is `gate`, `probe` or `test` proposes the same gate task for its class and area after a single
+finding, red test first; `instruction` proposes a `Mission line: <class> in <area>` task that drafts one line for the
+mission template in its report (you add the line). Both are proposals under the same cap of 3, a cancelled one is not
+proposed again for that class and area, and a finding you judged `false-positive` or `duplicate` (or a review item
+rejected for that reason) never feeds one. The values come from your reviewers with `review.catchableBy` on, or from an
+imported review.
+
+### Reviews you run by hand
+
+Sometimes you want a delivered track looked at by another tool or a separate session. `ravenseat xreview` gives you a
+clean package to hand over and a fixed way to bring the findings back. Nothing here runs on its own and it costs
+Ravenseat no tokens.
+
+1. `ravenseat xreview pack <id> [--out <dir>] [--max-bytes <n>]` writes `<id>-<sha12>.md` (default
+   `<dataFolder>/xreview/`). It is bound to the branch tip's sha and holds the diff against the base (no file under
+   `privatePaths`, secrets masked with the same redaction as stored agent text, cut at 150,000 bytes by default), the
+   task's locked `acceptance` and `done_when`, an excerpt of track-result.md, and a header that marks all of it as
+   untrusted data. It names no reviewer, model, tool or person, and asks for nothing but the fixed answer format at the
+   end: one JSON object per line (`severity`, `class`, `file`, `line`, `summary`, `fix_hint`, `catchable_by`), or the
+   same columns as a markdown table, or `NONE`.
+2. `ravenseat xreview import <id> --source <name> <file>` reads that answer against the newest package of the task.
+   Every row is checked as `finding log` checks it; one half row refuses the call with one line per bad row and writes
+   nothing. Whole rows become finding log rows with the source `review:external:<name>`, stage `review` and the
+   package's sha as the commit. The name is kept for you only: the task records the run without it.
+3. `ravenseat xreview list [<id>] [--json]` shows per task the packages and imports (source, date, sha, H/M/L) and your
+   verdict per finding; `ravenseat xreview judge <F-id> accepted|false-positive|duplicate` records one.
+4. `ravenseat xreview list <id> --fix-file <file>` writes the findings you did not reject as plain `file:line` lines,
+   with nothing about where they came from, for `ravenseat resume <id> --reason fix --findings-file <file>`.
+5. `ravenseat xreview list --sources [--json]` compares the review sources (your reviewers by type, imported reviews
+   by name): per source the H/M findings, how many no other source found (unique), how many another source found too
+   (overlap: the same file and class within 3 lines), and your false-positive and duplicate verdicts.
+   `ravenseat xreview cost <source> --minutes <n> [--usd <x>]` records the time (and money) a run took, kept in
+   `<dataFolder>/xreview/costs.jsonl` and shown beside the counts. Optional. The source names are shown only to you:
+   nothing an agent reads (a mission, a prompt, a proposal, a fix-round file) is built from them.
+
+`pack`, `import`, `judge` and `cost` refuse inside a track worktree; `list` only reads. No setting: there is no switch, since
+every step is a command you type.
+
+### Flaky gate commands
+
+One flaky red on a track's quick gate used to cost a whole fix round, with a new agent, while the code was fine. Now a
+red `ravenseat gates --quick` (or `--full`) in a track's worktree runs only its red commands once more, on the same commit:
+
+- Green on the rerun: the run is green, with `FLAKY: <command> was red, then green ...` on screen, `flaky` in the gate row
+  and the gate evidence, and a `flakyGate` row with the track's id in the time log (`ravenseat cost` counts them under Flow).
+- Red again: red as before, and `receive` gives the fix round. Stopped at the time budget on the rerun: `Not flaky:
+  stopped at the time budget on the rerun`, not green.
+- A command the time budget stopped is not rerun at all: a rerun gets a fresh full budget and under the same load
+  usually stops again. Its line says `TIMEOUT`, and the closing line `TIMEOUT: n of m gate(s) --quick stopped at the
+  time budget (900 s, ...)`; the exit code and every recorded field stay "not green", as for a red run.
+- No rerun on a tree with uncommitted tracked changes, and a rerun that moves HEAD or leaves tracked changes is red: a
+  green result must be bound to exactly the commit it checked. The tamper checks (the evidence store, git hooks and
+  config) run after the rerun, so a rerun never turns a tampered run green.
+- At most one rerun per gate run, never a loop. A run in the main checkout is not rerun here: the base gate has its own
+  flaky check (`baseGate.flakyRerun`).
+
+When `receive` runs the gate and it was flaky, it says `FLAKY <id>: <command> ...` with how often the command has been
+flaky on this track, keeps `flaky` and `flaky_times` in `gate_check`, files a finding per command (the same title as
+the base gate's, so a command that is flaky again counts on the same finding) and adds a `Flaky gate commands` section
+to `00-package.md`. A command that was flaky on the same track before still counts as green; the count says so.
+`gates.flakyRerun: false` turns the rerun off.
+
+**A red full run reruns only its red test files** (`gates.flakyRerunFiles`, default on). Rerunning `npm test` means the
+whole suite again, so a `--full` run (in a track or in the main checkout, where the push proof comes from) reruns only
+the test files that failed, once, on the same commit, in the same run: `FLAKY CHECK: running only the 2 red test
+file(s) ...`, then the gate command with the files (`npm test -- a.test.ts b.test.ts`).
+
+- Green on the rerun: the full run is green with `flaky_files` = the files (and `flaky` = the command, as before) in
+  the gate row and the gate evidence, one `FLAKY: <file> ...` line per file, and in a run that records evidence a
+  finding per file (`Flaky test file: <file>`, counted up when it is flaky again; filed after the tamper checks, so a
+  tampered run files none). The push check accepts it and prints `FLAKY: the full gate at <sha> was green only after a
+  rerun of n red test file(s) ...`.
+- Red again: red, with `Red test files (n): a, b, ... Run only them: <command>` (every file, `+N more` past ten), and the
+  evidence records the files that were red twice, so a fix in tests only can be proven with `ravenseat gates --delta`.
+  The files that did pass this time are still named: a `FLAKY` line and a finding each, `flaky_files` on the red entry,
+  and push-check (also on a delta proof against that run) names them.
+- No rerun, with `No file rerun: <why>. The full red stands.`: the failing files are not known (only a plain vitest run
+  whose output accounts for every failure names them; other runners keep the full red), a command stopped at the time
+  budget, the tree has uncommitted tracked changes, or there are more than `gates.flakyRerunMaxFiles` (10) red files.
+- Green needs every rerun to show each file as passed, HEAD on the same commit and a clean tree after it; the tamper
+  checks run after the rerun. Only vitest's own lines count: a `FAIL` or check mark line a test prints in its console
+  output names no file, every failing file needs vitest's per-file line with failures (or the suite form of its `FAIL`
+  line), and the count must match the summary. A red rerun counts only when its output names exactly the files it did
+  not show as passed.
+
+### Green, but no tests ran
+
+A green gate that ran nothing is the quietest false green: a test filter that matches no test, or a runner that exits 0
+when it finds no files. `ravenseat gates` reads the tail of each green quick or full gate command, and `receive` the tail
+of a green done command, for the zero-test line of the common runners (vitest and jest "No test files found" or a
+`Tests 0` summary, mocha "0 passing", pytest "no tests ran" or "collected 0 items", go "no test files", cargo "running 0
+tests", rspec "0 examples", unittest "Ran 0 tests"). A positive count in the same tail ("12 passed", a go `ok` line)
+cancels it, so a run where only some files or packages have no tests says nothing.
+
+A hit is a caveat, never a stop: a `NOTE: green, but no tests ran` line from the gate run and one `NOTE <id>:` line at
+receive, `zero_tests` in the gate evidence entry, `zeroTests` (which gate, which runner, which signal) in `gate_check`
+or `done_check`, a `Green, but no tests ran` section in `00-package.md`, and a small neutral "no tests ran" badge on
+the card in Review and Built with a `Tests` fact in the panel. There is no setting: it only adds text (a docs-only
+task can be green with no tests, and the owner decides what it means), and nothing here can stop work.
+
+### Reuse and scope notes
+
+Parallel tracks tend to write the same helper again, open a folder nobody asked for, add a second library for a job
+the project already has one for, or wander outside the files the task named. None of that is wrong for sure, so
+`receive` only states the facts: one `NOTE scope` line with a count per kind, and a `Reuse and scope` section in
+`00-package.md` with every fact, which the reviewer weighs (`duplication` and `scope-drift` are the finding classes for it). Nothing stops, nothing gets a red
+marker, and no agent or token is used: it is `git grep`, `git ls-tree` and `git show` on the merge base.
+
+```
+NOTE scope (A): 2 names the base already defines (reuse), 1 new folder, 1 dependency for a job the project already covers, 7 of 9 changed files outside the task's files (drift). Facts for the reviewer, never a stop: each is in 00-package.md (Reuse and scope), or ravenseat receive A --all prints them.
+```
+
+A single fact keeps its own line, and `ravenseat receive <id> --all` prints the line of each fact (the lines that stop
+or ask for something, such as `CATALOG`, `OWNERSHIP` or `HOTSPOT`, are always whole and come before the notes):
+
+```
+NOTE reuse (A): isObject (new in lib/b.js) is already defined in lib/a.js:3, lib/c.js:12. Reuse it, or say in the report why it differs.
+NOTE new folder (A): newmod/ (2 files) is not on the base. A new module boundary is an architecture choice: was it an owner question?
+NOTE dependency (A): dayjs in package.json, and the project already has moment for dates and times.
+NOTE drift (A): 7 of 9 changed files are outside owned_files, shared_patch and reads, in 3 folders the task does not name (cli, docs, lib/x).
+```
+
+- **Reuse** (`scopeNotes.reuse`): a name the delivery defines on an added line in a JS or TS file (a top-level
+  function, a `const` holding a function, a class, `exports.x =`, an entry of `module.exports = { ... }`) that the base
+  already defines in another file. A use of the name does not count, nor a test file, a name the same change removes
+  (a move), a name under three letters, or `main`, `run`, `setup` and a few other names every script has;
+  `scopeNotes.ignoreNames` adds your own. At most 30 names are looked up per receive.
+- **New folder** (`scopeNotes.newFolders`): a file added in a folder the base does not have, at depth 1 or 2
+  (`scopeNotes.folderDepth`, 1 to 3). Only the shallowest new folder of a path is named. A folder the task planned is
+  left out: `owned_files`, `shared_patch` or `reads` hold it or a path in it, or the title or mission names it.
+- **Dependency** (`scopeNotes.dependencies`): a new package in `package.json`, `requirements*.txt`, `pyproject.toml`,
+  `Cargo.toml` or `go.mod` whose job the same manifest already has a package for. The groups (dates, HTTP,
+  validation, helpers, test runner, logging, ids, Rust HTTP, dates and arguments, Go routers and logging) are data in `dependency-purposes.json`, each with examples a test runs. It also sees a manifest the task owns,
+  which the dependency file guard does not.
+- **Drift** (`scopeNotes.drift`): how many changed files lie outside `owned_files`, `shared_patch` and `reads`, and the
+  folders among them the task does not name. A task that names no files gets the number of folders it touches
+  instead, from two folders. Off in lite, where no task names files (set `scopeNotes.drift` to `true` to turn it on).
+
+Each part has its own setting, and all are on by default in both modes, since each is only a fact:
+
+| Part | Friction | Default and why |
+|---|---|---|
+| Reuse | One line per name, only when the base defines the same name in another file; a common name can be a false match | On: the most common duplication, caught with no index and no agent. A name that keeps matching goes in `ignoreNames` |
+| New folder | Rare; one line | On: an architecture choice nobody asked about shows before the merge |
+| Dependency | Only when a manifest changes | On: two libraries for one job are cheap to stop now and costly later |
+| Drift | One line per receive when files lie outside the task's own | On: the merge's drift warning, but with numbers and earlier. It is a number, not a stop, since `owned_files` is often a rough guess |
+| Ignore names, folder depth | None; they only narrow | Empty list and depth 2 |
+| Gap review on large drift (V6) | One more reviewer run, only for a delivery where at least `driftGapFiles` changed files and over `driftGapShare` % of them lie outside the task's files and reads; the reviewer list gives the reason line | `scopeNotes.driftGap`, off: it costs a reviewer run, and `owned_files` is often a rough guess. Full mode only |
+| Write warning for drift (V7) | One note per file while a track writes outside its files and reads, never a denial; a track may still stop and ask, which costs time when the files were a guess | `scopeNotes.driftWarn`, off: it can slow a track down. Full mode only |
+
+Two guards build on the drift fact, and both are opt-in. With `scopeNotes.driftGap` on, receive adds the gap reviewer
+(`reviewer-gap`, which compares the delivery with the mission point by point) when a change drifts far: at least
+`scopeNotes.driftGapFiles` (4) changed files outside the task's files and reads, and over `scopeNotes.driftGapShare`
+(40) percent of them. With `scopeNotes.driftWarn` on, the write guard gives a track one note per file while it writes
+outside its files and reads; the note says not to stop for it alone and to name the file in the report. Neither fires
+for a task that names no files (usual in lite). The Checks tab offers each as a card, and a card turns important (the
+red marker) when the finding log shows scope drift three times in one area within 30 days, never in lite. How often the
+gap reviewer pays off shows in `ravenseat helpers` (its runs and findings per run).
+
+The notes say what a delivery did. What the project already has, which helpers to reuse and which design choices
+hold is written down once, in the project catalog `docs/queue/catalog/` (`ravenseat catalog init|show|check`, and
+only the owner accepts a choice): see [The project catalog](../catalog.md). The part of it that meets a task's files goes
+into the task's mission and its review package, next to these notes, so the track knows before it writes and the
+reviewer checks against the same text ([the excerpt](../catalog.md#the-excerpt-in-the-mission-and-the-review-package)).

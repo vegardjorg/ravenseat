@@ -294,6 +294,47 @@ function blockedColumnSection() {
   );
 }
 
+/**
+ * "Board animations" (BANIM-A): cards slide to their new place when the queue changes (queue-board/motion.js). Saved
+ * in this browser only (setMotion in board/draw.js). The system's reduced motion always wins: the switch is then off
+ * and locked, and the text says why.
+ */
+function motionSection() {
+  const reduced = !!reducedMotion?.matches;
+  const box = el('input', {
+    id: 'board-motion',
+    type: 'checkbox',
+    role: 'switch',
+    class: 'switch',
+    checked: motionSaved() && !reduced,
+    disabled: reduced || !window.QueueMotion,
+    'aria-describedby': 'board-motion-help',
+    onchange: (e) => setMotion(e.target.checked),
+  });
+  return el(
+    'section',
+    { class: 'setting', id: 'setting-motion', 'aria-labelledby': 'setting-motion-title' },
+    el('h3', { id: 'setting-motion-title', class: 'setting-title', text: 'Board animations' }),
+    el('div', { class: 'helper-head' }, box, el('label', { for: 'board-motion', text: 'Cards move when the queue changes' })),
+    el('p', { id: 'board-motion-help', class: 'setting-explanation', text: motionHelp(reduced) }),
+  );
+}
+function motionHelp(reduced) {
+  return reduced
+    ? 'Off: your system asks for reduced motion.'
+    : 'A card lifts and slides to its new column, and the others close the gap. Saved in this browser.';
+}
+/** Reduced motion changed while the gear is open: the switch and its text follow (called from board/draw.js). */
+function motionSwitchSync() {
+  const box = document.getElementById('board-motion');
+  if (!box) return;
+  const reduced = !!reducedMotion?.matches;
+  box.checked = motionSaved() && !reduced;
+  box.disabled = reduced || !window.QueueMotion;
+  const help = document.getElementById('board-motion-help');
+  if (help) help.textContent = motionHelp(reduced);
+}
+
 // ---- The settings tabs (B8, UX review 2.10: one long page of 29 sections became six tabs) ----
 /**
  * The tabs and what each one holds, in order. A part is a registry category ('cat:<id>', lib/settingsRegistry.js
@@ -317,7 +358,7 @@ const SETTINGS_TABS = [
   {
     id: 'board',
     text: 'Chat and board',
-    parts: ['guidance', 'cat:board', 'theme', 'blocked', 'cat:plans', 'modules', 'cloud', 'cat:cloud', 'mascot'],
+    parts: ['guidance', 'cat:board', 'theme', 'motion', 'blocked', 'cat:plans', 'modules', 'cloud', 'cat:cloud', 'mascot'],
   },
 ];
 
@@ -368,6 +409,7 @@ const OWN_PARTS = {
       return s;
     },
   },
+  motion: { draw: () => motionSection() },
   guidance: { covers: (k) => k === 'guidance', at: () => 'guidance-quiet', draw: (d) => guidanceSection(d) },
   blocked: { covers: (k) => k === 'board.blockedColumn', at: () => 'board-blocked-column', draw: () => blockedColumnSection() },
   cloud: {
@@ -1001,6 +1043,8 @@ function tabOfCategory(id) {
 const SEARCH_SECTIONS = [
   { part: 'theme', id: 'setting-theme', title: 'Theme', what: 'Light, dark or the system’s colors for the board.',
     keywords: ['dark mode', 'light mode', 'colors', 'contrast', 'appearance'] },
+  { part: 'motion', id: 'setting-motion', title: 'Board animations', what: 'Cards slide to their new place when the queue changes.',
+    keywords: ['animation', 'motion', 'reduced motion', 'movement', 'transitions'] },
   { part: 'undo', id: 'setting-undo', title: 'Undo last', what: 'Takes back the last change made on the board.',
     keywords: ['undo', 'revert', 'go back', 'mistake', 'take back'] },
   { part: 'tidy', id: 'setting-tidy', title: 'Tidy', what: 'Merged worktrees and branches that can be removed, and the command.',
@@ -1822,10 +1866,11 @@ async function undoAutoAccept(id, errorEl) {
   }
 }
 
-async function saveLimit(f, val, errorEl) {
+async function saveLimit(f, val, errorEl, extra = null) {
   errorEl.hidden = true;
+  const body = { name: f.name, val: String(val).trim(), ...(extra ?? {}) };
   try {
-    const answer = await writeWithGuard('/api/limit', { name: f.name, val: String(val).trim() });
+    const answer = await writeWithGuard('/api/limit', body);
     if (!answer) return; // aborted
     messageWithInfo(`${f.title}: saved`, answer);
     await getSettings();
@@ -1834,6 +1879,20 @@ async function saveLimit(f, val, errorEl) {
     // The message from queue.mjs (or the guard rules) is shown by the field.
     errorEl.textContent = e.message;
     errorEl.hidden = false;
+    // LIM-BELOW (PL-FINDING-19): a slot limit below what is in use now is refused (LIM-1). The refusal stays in sight
+    // and one button sets it anyway (`ravenseat limit <name> <value> --below-use`). Guard warnings the owner already
+    // confirmed for this value are not asked again.
+    if (e.status === 409 && e.answer?.belowUse && !extra?.belowUse) {
+      const again = el('button', {
+        type: 'button',
+        class: 'button button-muted limit-below-use',
+        text: 'Set it anyway',
+        'aria-label': `Set it anyway: ${f.title.toLowerCase()} to ${body.val}`,
+        onclick: () => saveLimit(f, body.val, errorEl, { belowUse: true, ...(e.answer.guardConfirmed ? { confirm: true } : {}) }),
+      });
+      errorEl.append(' ', again);
+      again.focus();
+    }
   }
 }
 

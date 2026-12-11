@@ -6,6 +6,9 @@
 //   - killed agents: a done row with killed: true from the transcript (lib/timeLogRows.js and `ravenseat cost measure`),
 //     never counted twice when a real done row arrives later
 //   - older rows without the new fields still work (lib/transcriptMetrics.js metricsSummary)
+//   - TM-3 guard: a ratchet on the whole-file transcript reads in plugin/scripts (no new one, a removed one stays out)
+//   - TM-1 streaming: readLines (chunk edges, multibyte, offset), analyzeTranscript over lines = over the text,
+//     transcriptDigest gives the text readers the same answers, and hook-time.mjs streams the file
 // =============================================================
 import { describe, it, expect, afterEach } from 'vitest';
 import { spawnSync } from 'child_process';
@@ -22,7 +25,8 @@ const T = require('../timeCost') as {
   costOf: (r: Row) => number;
   priceFor: (m: string) => { price: Record<string, number>; family: string; known: boolean };
   setPriceOverrides: (o: unknown) => void;
-  analyzeTranscript: (t: string, o?: { idleGapMin?: number }) => {
+  transcriptDigest: (l: Iterable<string>) => { stat: Row; text: string; lines: number };
+  analyzeTranscript: (t: string | Iterable<string>, o?: { idleGapMin?: number }) => {
     tokens: Tokens;
     modelTurns: number;
     toolCall: number;
@@ -453,5 +457,200 @@ describe('queue.mjs cost measure: a killed agent is measured from its transcript
     const second = run('cost', 'measure', 'X-1');
     expect(second.out).toMatch(/Cost X-1: \$20 \(1 agent\(s\)/);
     expect(killedRows()).toHaveLength(1);
+  });
+});
+
+// ---- TM-3 guard: no new whole-file read of a transcript (review 2026-12-10 section 6.2) ----
+// Subagent transcripts are 0.5 MB median and up to 25 MB; a whole-file read on every SubagentStop is the memory spike.
+// A transcript is read as a stream, from a saved offset or as a tail (lib/clients/claude/transcript.js readSlice and
+// readTail, or readLines, the streaming reader from TM-1). The sites below are the whole reads left after TM-1 (in
+// files TM-STREAM did not own; follow-up tasks replace them). The guard is a ratchet:
+//   - a file with MORE whole reads than its count here, or a file not listed, fails (a new whole read came in);
+//   - a file with FEWER fails too, so the count here is lowered in the same change and the read cannot come back.
+// Detection: a `readFileSync(` call (or `fs.readFile(` / `fsp.readFile(`) whose own line or the 4 lines above it say "transcript",
+// and that is not the read of a .json file (JSON.parse on the line). Plain heuristics, on purpose: a site the guard
+// cannot see is a gap to close here, never a reason to make the reader cleverer.
+const WHOLE_TRANSCRIPT_READS: Record<string, number> = {
+  'orchestrator/cli/cost.mjs': 2, // ravenseat cost: analyzeTranscript(fs.readFileSync(f.file)) per agent (detail)
+  'orchestrator/lib/clients/claude/transcript.js': 1, // readAgentTranscript (hook-context.mjs cost guard)
+  // TM-1 (streamed, now 0): hook-time.mjs (SubagentStop and --analyser), cli/tracks.mjs readTranscript, the board's
+  // readSmallTranscript (queue-board/data/tracks.mjs).
+};
+
+/** The whole-file transcript reads in one source text: the 1-based line numbers. */
+function wholeTranscriptReads(text: string): number[] {
+  const lines = text.split('\n');
+  const out: number[] = [];
+  lines.forEach((line, i) => {
+    if (!/\breadFileSync\s*\(|\b(fs|fsp|promises)\.readFile\s*\(/.test(line)) return;
+    if (/JSON\.parse|\.json['"`]/.test(line)) return;
+    const window = lines.slice(Math.max(0, i - 4), i + 1).join('\n');
+    if (/transcript/i.test(window)) out.push(i + 1);
+  });
+  return out;
+}
+
+/** The product sources under plugin/scripts (no tests, no node_modules, no dot folders). */
+function sourceFiles(root: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (e.name === 'node_modules' || e.name === '__tests__' || e.name.startsWith('.')) continue;
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (/\.(c|m)?js$/.test(e.name)) out.push(p);
+    }
+  };
+  walk(root);
+  return out;
+}
+
+describe('TM-3 guard: whole-file transcript reads', () => {
+  it('the detector sees a whole read near a transcript and leaves tails, slices and .json reads alone', () => {
+    const hookLike = [
+      'const tp = input.agent.transcript;',
+      'if (tp && fs.statSync(tp).size <= MAX) {',
+      "  stat = analyser(fs.readFileSync(tp, 'utf8'));",
+      '}',
+    ].join('\n');
+    expect(wholeTranscriptReads(hookLike)).toEqual([3]);
+    const ok = [
+      '// the transcript tail',
+      'const tail = TR.readTail(transcriptPath, 64 * 1024);',
+      'const head = readSlice(transcriptPath, 0, 4096);',
+      'return file ? C.canary.readFile(file) : null; // the transcript tail summary',
+      "const meta = JSON.parse(fs.readFileSync(transcriptMeta, 'utf8'));",
+      '',
+      '',
+      '',
+      '',
+      '',
+      "const log = fs.readFileSync('test-runs.jsonl', 'utf8');",
+    ].join('\n');
+    expect(wholeTranscriptReads(ok)).toEqual([]);
+  });
+
+  it('no file has more (or fewer) whole transcript reads than the ratchet allows', () => {
+    const root = path.join(__dirname, '..', '..', '..');
+    const found: Record<string, number[]> = {};
+    for (const file of sourceFiles(root)) {
+      const at = wholeTranscriptReads(fs.readFileSync(file, 'utf8'));
+      if (at.length) found[path.relative(root, file).split(path.sep).join('/')] = at;
+    }
+    const problems: string[] = [];
+    for (const [file, at] of Object.entries(found)) {
+      const allowed = WHOLE_TRANSCRIPT_READS[file] ?? 0;
+      if (at.length > allowed)
+        problems.push(
+          `${file}:${at.join(',')} reads a transcript whole (${at.length}, allowed ${allowed}): ` +
+            'read it as a stream, from a saved offset or as a tail (lib/clients/claude/transcript.js readSlice/readTail)',
+        );
+    }
+    for (const [file, allowed] of Object.entries(WHOLE_TRANSCRIPT_READS)) {
+      const n = found[file]?.length ?? 0;
+      if (n < allowed)
+        problems.push(
+          `${file}: ${n} whole transcript read(s), the ratchet says ${allowed}: lower WHOLE_TRANSCRIPT_READS in ` +
+            'transcriptMetrics.test.ts so the read cannot come back',
+        );
+    }
+    expect(problems).toEqual([]);
+  });
+});
+
+// ---- TM-1: the streaming reader (lib/clients/claude/transcript.js readLines) and its readers ----
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const TRS = require('../clients/claude/transcript.js') as {
+  readLines: (f: string, o?: { start?: number; chunkBytes?: number }) => Generator<string>;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const RES = require('../logic/results.js') as {
+  lastAnswer: (t: string) => string | null;
+  firstUserMessage: (t: string) => string | null;
+};
+
+describe('TM-1: transcripts are streamed, never read whole', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+  });
+  const tmpFile = (text: string) => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-stream-'));
+    dirs.push(d);
+    const f = path.join(d, 'agent-x.jsonl');
+    fs.writeFileSync(f, text, 'utf8');
+    return f;
+  };
+  const answer = (s: number, text: string) =>
+    JSON.stringify({
+      type: 'assistant',
+      timestamp: at(s),
+      message: {
+        id: `a${s}`,
+        model: 'claude-opus-5-5',
+        usage: { input_tokens: 1, output_tokens: 1 },
+        content: [{ type: 'text', text }],
+      },
+    });
+  const transcript = [
+    mission(0, 'track TM-9: do the thing (æøå 漢字)'),
+    turn('m1', 10, 'claude-opus-5-5', { input_tokens: 100, output_tokens: 50 }, [{ id: 't1', name: 'Edit' }]),
+    results(20, [{ id: 't1', error: true }]),
+    answer(30, 'first answer ✓'),
+    results(40, [{ id: 'none' }]),
+    answer(50, 'RESULT status=DONE ünïcödé'),
+    '{"type":"assistant","half',
+  ].join('\n');
+
+  it('readLines gives the same lines at every chunk size, multibyte characters kept whole', () => {
+    const f = tmpFile(transcript);
+    const want = transcript.split('\n');
+    for (const chunkBytes of [1, 2, 3, 7, 64, 1 << 16]) expect([...TRS.readLines(f, { chunkBytes })]).toEqual(want);
+  });
+
+  it('readLines starts at a saved byte offset and gives nothing for a missing file', () => {
+    const f = tmpFile('a\nbb\nccc\n');
+    expect([...TRS.readLines(f, { start: 2 })]).toEqual(['bb', 'ccc']);
+    expect([...TRS.readLines(f + '.missing')]).toEqual([]);
+  });
+
+  it('readLines closes the file when the loop breaks early (the file can be removed at once)', () => {
+    const f = tmpFile(transcript);
+    for (const l of TRS.readLines(f, { chunkBytes: 4 })) if (l) break;
+    expect(() => fs.rmSync(f)).not.toThrow();
+  });
+
+  it('analyzeTranscript over the streamed lines equals the analysis of the whole text', () => {
+    const f = tmpFile(transcript);
+    expect(T.analyzeTranscript(TRS.readLines(f, { chunkBytes: 5 }))).toEqual(T.analyzeTranscript(transcript));
+  });
+
+  it('transcriptDigest: the same stat, and the text readers give the same answers on its small text', () => {
+    const f = tmpFile(transcript);
+    const d = T.transcriptDigest(TRS.readLines(f));
+    expect(d.stat).toEqual(T.analyzeTranscript(transcript));
+    expect(d.lines).toBe(6);
+    expect(d.text.split('\n')).toHaveLength(2);
+    expect(RES.firstUserMessage(d.text)).toBe(RES.firstUserMessage(transcript));
+    expect(RES.lastAnswer(d.text)).toBe('RESULT status=DONE ünïcödé');
+    expect(RES.lastAnswer(d.text)).toBe(RES.lastAnswer(transcript));
+    expect(T.transcriptDigest(TRS.readLines(f + '.missing')).lines).toBe(0);
+  });
+
+  it('hook-time.mjs --analyser streams the file and gives the same numbers as the whole text', () => {
+    const f = tmpFile(transcript);
+    const hook = path.join(__dirname, '..', '..', 'hook-time.mjs');
+    const r = spawnSync(process.execPath, [hook, '--analyser', f], {
+      encoding: 'utf8',
+      env: { ...process.env, QUEUE_TRANSCRIPTS: path.dirname(f) },
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout)).toEqual(JSON.parse(JSON.stringify(T.analyzeTranscript(transcript))));
+  });
+
+  it('hook-time.mjs gives the SubagentStop analyser the lines, not the whole text', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', '..', 'hook-time.mjs'), 'utf8');
+    expect(src).toMatch(/stat = analyser\(linesOf\(tp\)\)/);
+    expect(src).toMatch(/\.transcripts\.readLines\(file\)/);
   });
 });

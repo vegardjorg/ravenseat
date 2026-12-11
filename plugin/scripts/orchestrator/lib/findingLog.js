@@ -103,6 +103,9 @@ const STAGES = Object.freeze([
   'fix-round',
   'qa',
   'post-merge',
+  // AU-2: the periodic audit (`ravenseat audit record`, caught_by review:audit). Last, since it runs beside the
+  // pipeline on the whole repo, not at one point of a task's path; the funnel's early and review stages are unchanged.
+  'audit',
 ]);
 /** The sources that have a failure signature (lib/failureSignature.js): the gates and CI. */
 const SIGNATURE_SOURCES = Object.freeze(['gate', 'ci', 'base-gate']);

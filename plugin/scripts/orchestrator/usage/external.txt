@@ -1,0 +1,13 @@
+node scripts/orchestrator/queue.mjs external [--since <24h|3d|2026-09-30|sha>] [--all] [--max N] [--untracked] [--json]
+     (read-only: (a) commits on baseBranch that are not merges of queue branches and lack the trailer
+      "Queue: orchestrator", with files and the task ids they mention; (b) branches/worktrees outside the queue branches with commits
+      that are not in baseBranch; (c) uncommitted changes in the main tree; collisions with the owned files. The default window is what
+      has not been pushed.)
+node scripts/orchestrator/queue.mjs external --id <id>             (only one task, since it was added)
+node scripts/orchestrator/queue.mjs external accept <id> <sha>     (a pending task completed outside the queue -> done; never automatic)
+node scripts/orchestrator/queue.mjs external add --name "<session or person>" --files <path ...> [--db <fn ...>] [--branch <g>]
+     (a row with status external that owns the files like a picked task; the same name again adds files)
+node scripts/orchestrator/queue.mjs external done "<name>"      (the files are free again)
+`next` and `start` skip tasks that own an uncommitted file in the main tree (start --force overrides);
+`start`, `pick` and `trackFile` warn when the owned files have changed outside the queue since the task was added (the track file
+gets the warning, so the track reads the diff). Push: scripts/orchestrator/push-check.mjs.

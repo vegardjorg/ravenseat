@@ -1,0 +1,6 @@
+node scripts/orchestrator/queue.mjs attempt list <id> [--json]   (the task's attempts, lib/logic/attempt.js: reserved, running or
+                                              ended, derived from the agents' start and stop rows in the time log;
+                                              a reservation past attempts.reservationTtlMin reads as expired)
+node scripts/orchestrator/queue.mjs attempt close <id> --outcome <delivered|failed|interrupted|abandoned> [--by "..."]
+     (a running attempt blocks a new one, so close it when its agent is gone. For Claude the guard is best effort; the
+      cases are at the top of lib/logic/attempt.js. Refused inside a track worktree; logged, so ravenseat undo takes it back.)

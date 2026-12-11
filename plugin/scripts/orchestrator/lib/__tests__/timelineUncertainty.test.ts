@@ -64,7 +64,7 @@ describe('board.timelineUncertainty', () => {
   });
 
   it('is in the settings table of queue.md and in board.md', () => {
-    expect(readFileSync(join(DOCS, 'queue.md'), 'utf8')).toMatch(/\| `board\.timelineUncertainty`/);
+    expect(readFileSync(join(DOCS, 'queue', 'configuration.md'), 'utf8')).toMatch(/\| `board\.timelineUncertainty`/);
     expect(readFileSync(join(DOCS, 'board.md'), 'utf8')).toContain('board.timelineUncertainty');
   });
 });

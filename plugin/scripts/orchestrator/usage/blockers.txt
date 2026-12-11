@@ -1,0 +1,2 @@
+node scripts/orchestrator/queue.mjs blockers [--days 7] [--json]   (per code: count and blocked time in the period,
+                                                               top first)

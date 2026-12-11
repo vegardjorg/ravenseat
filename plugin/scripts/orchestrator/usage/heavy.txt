@@ -1,0 +1,5 @@
+node scripts/orchestrator/queue.mjs heavy -- <command>            (runs a heavy command, such as npm test or vitest, in a slot
+                                                               of the machine queue shared by every worktree and project,
+                                                               so parallel tracks take turns; waits for a free slot, gives
+                                                               the command's exit code back. Without the queue it just
+                                                               runs. cli/heavy.mjs)

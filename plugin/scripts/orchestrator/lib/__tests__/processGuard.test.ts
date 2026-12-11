@@ -52,6 +52,10 @@ const hermeticEnv = (): NodeJS.ProcessEnv => {
   return env;
 };
 
+// The budget a test hands the real process lookup instead of identify's production budget (PG-FLAKE-1/2): it only ends
+// a lookup that truly hangs.
+const PATIENT_MS = 240_000;
+
 const temps: string[] = [];
 const tempDir = () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-'));
@@ -201,6 +205,23 @@ describe('the automatic stop', () => {
     expect(PG.autoStop(left, { on: true, identify: (p) => p === 12, killTree: (p) => killed.push(p) })).toEqual([12]);
     expect(killed).toEqual([12]);
   });
+  // PG-FLAKE-2 (L1): the real-run tests hand identify a patient spawnSync, so the production budget is locked here.
+  it('identify keeps its production budget: 15 s for the PowerShell lookup, 5 s for ps; a timeout is false', () => {
+    const I = PG as unknown as { identify: (pid: number, x?: { platform?: string; spawnSync?: unknown }) => boolean };
+    const seen: { cmd: string; timeout: unknown }[] = [];
+    const fake = (stdout: string, status: number | null) => (cmd: string, _args: string[], opts: { timeout?: number }) => {
+      seen.push({ cmd, timeout: opts.timeout });
+      return { status, stdout };
+    };
+    expect(I.identify(42, { platform: 'win32', spawnSync: fake('node C:/x/lib/treeRun.js guard 1 exec y', 0) })).toBe(true);
+    expect(I.identify(42, { platform: 'linux', spawnSync: fake('node /x/lib/treeRun.js guard 1 exec y', 0) })).toBe(true);
+    expect(seen).toEqual([
+      { cmd: 'powershell.exe', timeout: 15_000 },
+      { cmd: 'ps', timeout: 5000 },
+    ]);
+    // A lookup cut by its budget has no status: never confirmed, so never stopped.
+    expect(I.identify(42, { platform: 'win32', spawnSync: fake('node C:/x/lib/treeRun.js guard 1 exec y', null) })).toBe(false);
+  });
 });
 
 describe('overtime per track', () => {
@@ -277,9 +298,29 @@ describe('the hook-ins (doctor, pulse, Checks)', () => {
   it('autoKill on still leaves a process it cannot confirm as its own guard', () => {
     const { folder } = setUp();
     const killed: number[] = [];
-    H.rowsFor({ folder, cfg: { processGuard: { autoKill: true } }, tasks: [], killTree: (p: number) => killed.push(p) });
+    // PG-FLAKE-2: rowsFor runs the real identify, which asks PowerShell (Windows, 15 s budget) or ps (5 s). On a loaded
+    // machine that budget ran out, so identify said false for the wrong reason and the test could outlast its own
+    // timeout. As in PG-FLAKE-1, the real lookup gets a patient spawnSync: identify reads child_process.spawnSync at each
+    // call, so the test swaps it in for this call only and checks that the lookup really finished.
+    const cp = require('node:child_process') as { spawnSync: typeof spawnSync };
+    const original = cp.spawnSync;
+    const lookups: { pid: string; status: number | null }[] = [];
+    cp.spawnSync = ((cmd: string, args: string[], opts: object) => {
+      const r = original(cmd, args, { ...opts, timeout: PATIENT_MS, env: cleanEnv() });
+      lookups.push({ pid: String(args[args.length - 1]), status: r.status });
+      return r;
+    }) as unknown as typeof spawnSync;
+    try {
+      H.rowsFor({ folder, cfg: { processGuard: { autoKill: true } }, tasks: [], killTree: (p: number) => killed.push(p) });
+    } finally {
+      cp.spawnSync = original;
+    }
     expect(killed).toEqual([]);
-  }, 30_000);
+    // The lookup ran for this test's own process and answered (status 0), so false means "not a guard", not a timeout.
+    expect(lookups).toHaveLength(1);
+    expect(lookups[0].pid).toContain(String(process.pid));
+    expect(lookups[0].status).toBe(0);
+  }, PATIENT_MS + 30_000);
   it('the pulse names it; sweep off gives no row and no line', () => {
     const { folder } = setUp();
     expect(H.pulseFor({ folder, cfg: {}, killTree: () => {} })[0]).toMatch(new RegExp(`^PROCESS ${process.pid}: `));

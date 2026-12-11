@@ -631,7 +631,7 @@ function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = 
   const sep = String(folder).includes('\\') ? '\\' : '/';
   return [
     `You are ${type} for track ${o.id} (class ${o.class}, branch ${o.branch ?? queueBranch(o.id)}) in the work queue.`,
-    `Read the review package: ${folder}${sep}00-package.md first, then diff.patch and the files under files${sep} (full version from the`,
+    `Read the review package: ${folder}${sep}00-package.md first, then diff-index.md and only the diffs${sep} files you need (diff.patch when there is no index), and the files under files${sep} (full version from the`,
     "branch), and the track's answer and report when they are there. Look things up in the rest of the repo only for a concrete",
     `question, with grep -n and excerpts. At most approx. ${type === 'reviewer-light' ? 15 : 40} turns; rather leave the question open in the report.`,
     'Your answer is at most approx. 1,500 characters. Do not repeat the package.',

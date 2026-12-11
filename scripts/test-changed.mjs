@@ -104,7 +104,8 @@
 //
 // The run log (scripts/test-runs.mjs, setting testRuns.log, default on): every run, FULL and --list included, appends
 // one JSON row to <dataFolder>/test-runs.jsonl (gitignored, capped): time, ref, mode, reason, picked, total, changed,
-// pick_s, run_s, exit, tests, failed. The counts come from scripts/test-run-reporter.mjs through RAVENSEAT_TEST_RUN_OUT;
+// pick_s, run_s, exit, tests, failed, task. The log is the MAIN tree's (the folder of the git common dir), also for a
+// run in a track worktree or a receive's gate run, and `task` is the queue task id (GATE-LOG-1: taskIdFor). The counts come from scripts/test-run-reporter.mjs through RAVENSEAT_TEST_RUN_OUT;
 // the same reporter logs a plain `npm test`. A failure to log never changes the exit code.
 //
 // The scan cache (TC-CACHE-1): each code and json file's scan (scanCode: its import specifiers and string literals) is
@@ -2228,7 +2229,17 @@ function summary(why) {
 
 // ---- The command ---------------------------------------------------------------------------------------------
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+/**
+ * DRIVE-CASE-1 (FR-82): on Windows a lower-case drive letter (c:\prosjekter\... after a worktree switch) made vitest
+ * load itself twice under two spellings of one path and fail every file with "Vitest failed to find the runner".
+ * Gives the path with an upper-case drive letter on win32, unchanged elsewhere (and when it has no drive letter).
+ */
+export function upperDrive(p, platform = process.platform) {
+  if (platform !== 'win32' || typeof p !== 'string') return p;
+  return /^[a-z]:/.test(p) ? p[0].toUpperCase() + p.slice(1) : p;
+}
+
+const ROOT = upperDrive(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
 
 function git(args) {
   const r = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
@@ -2310,6 +2321,56 @@ function linkedWorktree(git) {
   const [dir, common] = String(out ?? '').split(/\r?\n/).map((s) => s.trim());
   if (out == null || !dir || !common) return null;
   return path.resolve(dir) !== path.resolve(common);
+}
+
+// GATE-LOG-1 (FR-75): a run in a track worktree, a receive's gate run on a delivered tip included, wrote its row to
+// that worktree's own test-runs.jsonl, so the main tree's log missed it. The row now goes to the main tree's log (the
+// folder the git common dir sits in), with the task id, wherever the run is. RAVENSEAT_TEST_RUNS_LOG still names
+// another file (tests).
+
+const TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/;
+
+/** The main tree's folder from the absolute git common dir (`<main>/.git`); null when it is not a `.git` folder. */
+export function mainTreeRoot(commonDir) {
+  const dir = String(commonDir ?? '').trim();
+  if (!dir || path.basename(dir).toLowerCase() !== '.git') return null;
+  return upperDrive(path.dirname(path.resolve(dir)));
+}
+
+/**
+ * The task id of a run: RAVENSEAT_TASK_ID (the track launcher sets it), else the current branch `<prefix><id>`, else
+ * (a detached HEAD, as in a clean gate copy) the one branch `<prefix><id>` that points at HEAD. Null when none fits.
+ * `git` takes an argument list and gives stdout or null.
+ */
+export function taskIdFor({ git, env = process.env, prefix = 'queue/' }) {
+  const given = String(env.RAVENSEAT_TASK_ID ?? '').trim();
+  if (TASK_ID_RE.test(given)) return given;
+  if (typeof prefix !== 'string' || !prefix) return null;
+  const strip = (b) => (b.startsWith(prefix) && TASK_ID_RE.test(b.slice(prefix.length)) ? b.slice(prefix.length) : null);
+  const branch = String(git(['symbolic-ref', '--quiet', '--short', 'HEAD']) ?? '').trim();
+  if (branch) return strip(branch);
+  const out = git(['for-each-ref', '--points-at', 'HEAD', '--format=%(refname:short)', `refs/heads/${prefix}`]);
+  const ids = [...new Set(String(out ?? '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean).map(strip).filter(Boolean))];
+  return ids.length === 1 ? ids[0] : null;
+}
+
+/** branchPrefix from the repo's queue.config.json, default `queue/`. */
+function branchPrefix() {
+  try {
+    const p = JSON.parse(fs.readFileSync(path.join(ROOT, 'queue.config.json'), 'utf8'))?.branchPrefix;
+    return typeof p === 'string' && p ? p : 'queue/';
+  } catch {
+    // error-ignored: no config means the default prefix
+    return 'queue/';
+  }
+}
+
+let logRootMemo = null;
+/** The folder whose test run log this run writes and reads: the main tree, or ROOT when git cannot tell. */
+function logRoot() {
+  if (logRootMemo) return logRootMemo;
+  logRootMemo = mainTreeRoot(git(['rev-parse', '--path-format=absolute', '--git-common-dir'])) ?? ROOT;
+  return logRootMemo;
 }
 
 /**
@@ -2563,7 +2624,7 @@ function main(argv) {
     // A track's own run (GT-1 item 4) or a run by hand in a linked worktree (TSP-7 item 3): nothing runs, and the run
     // ends as NOT RUN (never green, never red).
     if (gate && skipsFull(ctx)) {
-      console.log(fullLine({ ctx, reason: pick.reason, lastSec: ctx.run ? null : lastFullGateSec(readRuns(logPath(ROOT))) }));
+      console.log(fullLine({ ctx, reason: pick.reason, lastSec: ctx.run ? null : lastFullGateSec(readRuns(logPath(logRoot()))) }));
       return logged({ ...row, mode: 'not-run' }, list ? 0 : NOT_RUN_EXIT);
     }
     console.log(`test:changed: FULL: ${pick.reason} (${secs} s)`);
@@ -2628,7 +2689,13 @@ function excludes(files) {
 
 /** Appends the row and gives the exit code unchanged (appendRun never throws). */
 function logged(row, code) {
-  appendRun(row, { root: ROOT });
+  let task = null;
+  try {
+    task = taskIdFor({ git, prefix: branchPrefix() });
+  } catch {
+    // error-ignored: a row without a task id is still a row
+  }
+  appendRun({ ...row, task: task ?? undefined }, { root: logRoot() });
   return code;
 }
 
@@ -2640,9 +2707,9 @@ function stats(argv) {
     console.error(USAGE);
     return 2;
   }
-  const file = logPath(ROOT);
+  const file = logPath(logRoot());
   for (const line of statsLines(runStats(readRuns(file), { days }), file)) console.log(line);
-  if (!enabled(ROOT)) console.log('  (logging is off: testRuns.log false in queue.config.json or RAVENSEAT_TEST_RUNS=off)');
+  if (!enabled(logRoot())) console.log('  (logging is off: testRuns.log false in queue.config.json or RAVENSEAT_TEST_RUNS=off)');
   return 0;
 }
 

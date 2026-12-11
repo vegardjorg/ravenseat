@@ -1,0 +1,4 @@
+node scripts/orchestrator/queue.mjs audit <init|next|record|resume|diff|report|sarif> ...   (the periodic,
+     reproducible audit, AU-2: a unit map of parts x checklist sections, units handed out within a cap and a token
+     budget, whole answers only, shallow answers never covered, confirmed findings also in the finding log with
+     stage audit, diff by fingerprint, report.md and SARIF; cli/audit.mjs, lib/auditLedger.js)

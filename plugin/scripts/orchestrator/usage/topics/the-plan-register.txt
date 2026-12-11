@@ -1,0 +1,4 @@
+The plan register (the logic is in lib/queuePlan.js; see docs/plan-register.md). The register is <dataFolder>/plans.json, its own file
+alongside queue.json (plan work never bumps the queue's version), with the same lock, atomic writes, --expect-changed (against
+plans.json), changelog and undo. The file is created by the first writing plan command. Module = area (`queue.mjs area`),
+project = `queue.mjs project`; a plan entry points to documents, it does not copy them.

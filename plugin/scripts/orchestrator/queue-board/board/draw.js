@@ -442,12 +442,109 @@ function columnHeader(col, summary) {
   return header;
 }
 
+// ---- Card motion (queue-board/motion.js) ----
+// Cards slide to their new place when the queue changed since the last drawing (a poll brought a new version). A view
+// switch, a filter or search, the first drawing, a drag or a keyboard lift never animate. "Board animations" in the
+// gear (Chat and board) turns it off in this browser (store key QueueMotion.STORAGE_KEY), and the system's reduced
+// motion always wins. <html data-motion="on|off"> follows, so CSS can key off it too.
+const MOTION_SELECTOR = '.summary[data-id]';
+const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+let motionVersion = null; // the queue version and view of the last drawing
+let motionView = null;
+/** The saved "Board animations" choice (on unless turned off). */
+function motionSaved() {
+  return window.QueueMotion ? window.QueueMotion.savedOn(store.getItem(window.QueueMotion.STORAGE_KEY)) : false;
+}
+/** Whether cards move now: the setting, reduced motion and a visible page. */
+function motionAllowed() {
+  return !!window.QueueMotion?.allowed({
+    saved: motionSaved(),
+    reduced: !!reducedMotion?.matches,
+    hidden: document.hidden,
+  });
+}
+function applyMotionMark() {
+  document.documentElement.dataset.motion = motionAllowed() ? 'on' : 'off';
+}
+/** The switch in the gear: saves the choice in this browser. */
+function setMotion(on) {
+  if (!window.QueueMotion) return;
+  if (on) store.removeItem(window.QueueMotion.STORAGE_KEY);
+  else store.setItem(window.QueueMotion.STORAGE_KEY, 'off');
+  applyMotionMark();
+}
+// ---- Event effects (BANIM-B, queue-board/motion.js) ----
+// A state diff between two polls (only the column and the gate colour of each card, and the "Waiting on you" count)
+// finds the events that tell the owner something; draw() shows each once. The red edge of a failed gate is state, not
+// motion: it shows with animations off and reduced motion too, is seeded from gate_red after a load, and stays until
+// the owner opens or presses the card, or the gate is green again. The washes, rings and pulse only run when motion is
+// allowed ("Board animations" on, no reduced motion, a visible page).
+let eventVersion = null; // the queue version of the last diff
+let eventBefore = null; // QueueMotion.snapshot of that version
+let waitingBefore = null; // the "Waiting on you" count then
+let failedUnseen = new Set(); // ids with a red gate the owner has not looked at yet
+/** The "Waiting on you" count as the button shows it (board/decide.js), or the server's count. */
+function waitingCount() {
+  if (typeof decisionItems === 'function' && window.QueueDecisions) return decisionItems().length;
+  return t.data?.inbox?.count ?? 0;
+}
+/** The events since the last queue version (null when the version is the same, or on the first one). */
+function diffEvents() {
+  const M = window.QueueMotion;
+  if (!M?.events || !t.data || eventVersion === t.version) return null;
+  const after = M.snapshot(t.data.columns);
+  const waitingNow = waitingCount();
+  const first = eventBefore === null;
+  const result = first ? null : M.events(eventBefore, after);
+  // The first poll after a load seeds the edges from gate_red, so a reload keeps them (the edge is state, not motion).
+  failedUnseen = M.unseenFailed(failedUnseen, result, after, first);
+  const on = motionAllowed();
+  if (!first && on && M.waitingRose(waitingBefore, waitingNow)) M.mark($('inbox'), 'waiting');
+  eventBefore = after;
+  waitingBefore = waitingNow;
+  eventVersion = t.version ?? null;
+  return on ? result : null;
+}
+/**
+ * Seen: opening the card (the panel, see draw()), pressing it with the pointer, or Enter or Space on it takes the red
+ * edge away. Moving past it with Tab or the arrow keys does not.
+ */
+function failedSeen(e) {
+  if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+  const card = e.target?.closest?.(MOTION_SELECTOR);
+  const id = card?.dataset.id;
+  if (!id || !failedUnseen.has(id)) return;
+  failedUnseen.delete(id);
+  window.QueueMotion?.edges?.(main, MOTION_SELECTOR, failedUnseen);
+}
+main.addEventListener('pointerdown', failedSeen);
+main.addEventListener('keydown', failedSeen);
+
+applyMotionMark();
+reducedMotion?.addEventListener?.('change', () => {
+  applyMotionMark();
+  // The switch in the gear follows when the panel is open (board/settings.js).
+  if (typeof motionSwitchSync === 'function') motionSwitchSync();
+});
+
 // ---- Drawing ----
 function draw() {
   t.pending = false;
   // The selection menu and "Select all matches" follow the state and the filter in all views.
   drawOptionLine();
   drawMarkMatch();
+  // Motion only when the version changed in the same view, outside a drag or keyboard lift, and not on the first drawing.
+  const animate =
+    motionVersion !== null &&
+    motionVersion !== t.version &&
+    motionView === t.view &&
+    !drag &&
+    !boosted &&
+    motionAllowed();
+  const motionBefore = animate ? window.QueueMotion.capture(main, MOTION_SELECTOR) : null;
+  motionVersion = t.version ?? null;
+  motionView = t.view;
+  const events = diffEvents();
   const focus = document.activeElement?.closest?.('[data-id], [data-pid]');
   const focusKey = focus ? (focus.dataset.id ?? `lane:${focus.dataset.pid}`) : null;
   const scrolling = new Map(
@@ -675,6 +772,15 @@ function draw() {
           .querySelector(`.summary[data-id="${CSS.escape(focusKey)}"]`)
           ?.querySelector('.summary-button');
     e?.focus({ preventScroll: true });
+  }
+  // After focus and scroll are back: the cards slide from where they were (t.lastMotion: what moved and the cost in ms).
+  if (motionBefore) t.lastMotion = window.QueueMotion.play(main, motionBefore, { selector: MOTION_SELECTOR });
+  // The event effects (BANIM-B): the red edges on every drawing (new nodes too), the one-shot washes and rings once.
+  if (window.QueueMotion?.edges) {
+    if (t.selected) failedUnseen.delete(String(t.selected));
+    window.QueueMotion.edges(main, MOTION_SELECTOR, failedUnseen);
+    if (events?.items.length) window.QueueMotion.markAll(main, MOTION_SELECTOR, events.items);
+    t.lastEvents = events ?? t.lastEvents ?? null;
   }
   markChain();
   drawStripe();

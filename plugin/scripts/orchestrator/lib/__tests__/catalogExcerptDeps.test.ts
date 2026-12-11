@@ -111,7 +111,7 @@ describe('forTask and catalog.depsExcerpt', () => {
     expect(C.setupProblems({ depsExcerpt: 'yes' })).toEqual(['catalog.depsExcerpt must be true or false']);
     const row = REG.rowFor('catalog.depsExcerpt');
     expect(row).toMatchObject({ category: 'scope', type: 'onoff' });
-    const docs = fs.readFileSync(path.join(__dirname, '..', '..', '..', '..', 'docs', 'queue.md'), 'utf8');
+    const docs = fs.readFileSync(path.join(__dirname, '..', '..', '..', '..', 'docs', 'queue', 'configuration.md'), 'utf8');
     expect(docs).toMatch(/\| `catalog\.depsExcerpt` \| `true` \|/);
   });
 });

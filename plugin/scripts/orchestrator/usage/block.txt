@@ -1,0 +1,5 @@
+node scripts/orchestrator/queue.mjs block <id> <code> [--note "..."]   (opens a blocker reason; code: merge-conflict, merge-guard, merge-stopped,
+                                                               gate-red, context, quota, owner-question, dependency,
+                                                               no-agent, silent, other. One open per task; merge opens
+                                                               merge-conflict/merge-guard/merge-stopped/gate-red when it stops there and closes
+                                                               the open one after a successful merge)

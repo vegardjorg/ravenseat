@@ -1,0 +1,4 @@
+node scripts/orchestrator/queue.mjs gate "<failure class>" [--from <task>] [--where <file:line>] [--detail "..."]
+                                                               (a known bug that can happen again becomes a gate task: proposed,
+                                                               or by gates.fromKnownBugs auto or off; cli/gate.mjs)
+node scripts/orchestrator/queue.mjs gate list                   (the gate tasks and their status)

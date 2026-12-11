@@ -228,8 +228,9 @@ STOP: ravenseat run --once --auto-merge is refused while tracks.launch is on: la
 The reason: a launched track runs outside Claude Code's agent guards, so nothing stops it from editing the main tree's
 control files. Run `ravenseat run --once` without `--auto-merge`, and `ravenseat merge <id>` by hand after a look.
 
-Planned: an option to turn `--auto-merge` with `tracks.launch` on or off explicitly (AM-1). It is not in this
-release; until it is, the refusal above always applies.
+`tracks.autoMerge` on (`ravenseat settings set tracks.autoMerge on --i-understand --by owner`, a weakened guard) lets the
+tick merge launched tracks like in-chat ones. The refusal reads only `tracks.launch`: a `launcher.command` setting (the
+parked feat/extension-seams branch, `supervise --auto-merge`) is not covered by it.
 
 ## Commands at merge steps: merge.hooks
 

@@ -1,0 +1,3 @@
+node scripts/orchestrator/queue.mjs resolutions [--unlogged]       (the answers with time; --unlogged: not yet entered in
+                                                               the decision log)
+node scripts/orchestrator/queue.mjs resolutions --mark-logged <question> [...]   (the orchestrator has entered them)

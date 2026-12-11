@@ -292,6 +292,10 @@ function entry(r) {
   }
   if (r.timedOut) e.timed_out = true;
   if (r.timedOut && commandList(r.timedOutGates).length) e.timed_out_gates = commandList(r.timedOutGates);
+  // RV-GWD: commands gates.mjs did not start after a stall. They stay in failed (flakyRecheck reruns them) and
+  // lib/baseHealth.js timeoutOnly does not count them red. Only on a stalled run, and only names that are in failed.
+  const notStarted = r.timedOut ? commandList(r.notStarted).filter((c) => e.failed.includes(c)) : [];
+  if (notStarted.length) e.not_started = notStarted;
   // Red, then green on a rerun on the same commit (lib/trackFlaky.js): only on a green entry.
   if (e.ok && commandList(r.flaky).length) e.flaky = commandList(r.flaky);
   // rf1: the test files a full run's file rerun found flaky (red, then green alone on the same commit). On a green entry
@@ -1101,7 +1105,7 @@ function shellForms(command) {
 }
 
 /** The queue's state files a shell write is checked for (lib/writeGuard.js covers the file tools). */
-const STATE_NAME = '(queue|base-health|ci-health|queue\\.config)\\.json';
+const STATE_NAME = '(queue|base-health|ci-health|queue\\.config|permissions-managed)\\.json';
 /** The name as a word of its own (after a space, a path separator, = : ( , or the start), not my-queue.json. */
 const STATE_WORD = new RegExp(`(?:^|[\\s/=:(,;|&<>])${STATE_NAME}`);
 /** A redirection (> or >>, also &>) whose target is one of them; 2> and => are not, and >&2 targets no file. */

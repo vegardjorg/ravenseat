@@ -1,0 +1,5 @@
+Budget guard: with limits.dailyBudget set (USD API equivalent per local day, the owner sets the number) `next`
+proposes nothing and `start` refuses when today's usage has reached the limit. The usage is read from the time log
+(config().timeLog), deduplicated per agent (lib/timeCost.js, the same numbers as `log-time.mjs --cost`). Default: off.
+With a budget, `next`, `show` and `state` (costEstimate.budget) add a budget outlook: the calibrated estimate of what can
+start now (lib/costEstimate.js) against what is left today. Information only; the guard stops on measured usage.

@@ -196,13 +196,16 @@ export function tracksData(ctx) {
   // opened here. review.requireFindings false: no badge, like no gate.
   let reviewsCache = { key: null, list: [] };
   /**
-   * A transcript, or null when it is missing or over 50 MB (the CLI reads up to 300 MB, cli/tracks.mjs readTranscript;
+   * The rows of a reviewer's transcript the review progress reads (the mission row and the last answer row, as JSONL
+   * text: lib/timeCost.js transcriptDigest), streamed in chunks and never held whole (TM-1, lib/clients/claude/transcript.js
+   * readLines). Null when it is missing, empty or over 50 MB (the CLI reads up to 300 MB, cli/tracks.mjs readTranscript;
    * the board must not stall on one, so a reviewer with a larger transcript shows as missing here, never as reported).
    */
   function readSmallTranscript(filePath) {
     try {
       if (!filePath || fs.statSync(filePath).size > 50 * 1024 * 1024) return null;
-      return fs.readFileSync(filePath, 'utf8');
+      const d = TK.transcriptDigest(require('../../lib/clients/index.js').clientFor().transcripts.readLines(filePath));
+      return d.lines ? d.text : null;
     } catch {
       return null;
     }
