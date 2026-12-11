@@ -80,7 +80,7 @@ file, say) is written as a wiring item, and the task is not done until each item
 
 ### Can an agent fake a green result?
 
-An agent's own "gates=OK" is not believed. The orchestrator runs the gates itself on the delivered commit and records
+An agent's own "gates=TARGETED" is not believed. The orchestrator runs the gates itself on the delivered commit and records
 the result bound to that commit; a gate that writes to the evidence store is red as tampered. Two gate runs at the same
 moment once read each other's evidence as tampering; they now take turns.
 
