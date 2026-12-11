@@ -21,6 +21,7 @@ creates `<ROOT>/scratch/D1/` (`<folder>` below) and sets the branch. Answer: `RE
   `node -e "…"` containing backticks.
 
 **Reading and context** (every turn re-reads the whole context, so cost is roughly turns times context):
+- Start from `<folder>/context-pack.md` (per owned file: exports, importers, tests and how to run them, last 5 commits). A map: open a file before you edit it. No pack: work as usual.
 - `CLAUDE.md` and memory files are loaded automatically: never read them.
 - The source the track block names: read only the part that applies to this track (`grep -n` on the id or
   heading, then excerpts with `offset`/`limit`).

@@ -95,6 +95,7 @@ creates `<scratchpad>\<TRACK>\` (`<folder>` below) and sets the branch. Answer: 
 - Scratchpad: only `<folder>`. File lock errors: try again.<CLIENT_SCRIPTS>
 
 **Reading and context** (every turn re-reads the whole context, so cost is roughly turns times context):
+- Start from `<folder>\context-pack.md` (per owned file: exports, importers, tests and how to run them, last 5 commits). A map: open a file before you edit it. No pack: work as usual.
 <CLIENT_AUTOLOAD>
 - <READ_ALSO>
 <CLIENT_READING>
