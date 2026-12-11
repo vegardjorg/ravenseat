@@ -19,7 +19,7 @@ const ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 const RAW = /writeFileSync\(.*('queue\.json'|\bqueueFile\b|\bqf\b|\bqueuePath\b|\bqPath\b).*JSON\.stringify\(/;
 const SKIP = new Set(['node_modules', '.git', '.claude', 'dist', 'coverage']);
 
-// Raw queue writes per file left after SEED-QUEUE-2 package 1. Lower or remove an entry when a file is converted.
+// Raw queue writes per file left after SEED-QUEUE-2 package 1 (with the ones main added before it merged). Lower or remove an entry when a file is converted.
 const BASELINE: Record<string, number> = {
   'bench/__tests__/cli.test.ts': 1,
   'plugin/scripts/orchestrator/__tests__/approvalLive.test.ts': 1,
@@ -42,9 +42,11 @@ const BASELINE: Record<string, number> = {
   'plugin/scripts/orchestrator/__tests__/sinceFlow.test.ts': 2,
   'plugin/scripts/orchestrator/__tests__/storeJournalFlow.test.ts': 4,
   'plugin/scripts/orchestrator/__tests__/taskDescriptionFlow.test.ts': 1,
+  'plugin/scripts/orchestrator/__tests__/waitModeFlow.test.ts': 1,
+  'plugin/scripts/orchestrator/lib/__tests__/addFilesQuestion.test.ts': 1,
   'plugin/scripts/orchestrator/lib/__tests__/agentGuard.test.ts': 1,
   'plugin/scripts/orchestrator/lib/__tests__/awayLoop.test.ts': 1,
-  'plugin/scripts/orchestrator/lib/__tests__/awayMode.test.ts': 3,
+  'plugin/scripts/orchestrator/lib/__tests__/awayMode.test.ts': 4,
   'plugin/scripts/orchestrator/lib/__tests__/claudeDispatchCompat.test.ts': 1,
   'plugin/scripts/orchestrator/lib/__tests__/commsStats.test.ts': 1,
   'plugin/scripts/orchestrator/lib/__tests__/contextGuard.test.ts': 2,
@@ -53,10 +55,12 @@ const BASELINE: Record<string, number> = {
   'plugin/scripts/orchestrator/lib/__tests__/costEstimate.test.ts': 1,
   'plugin/scripts/orchestrator/lib/__tests__/costLink.test.ts': 1,
   'plugin/scripts/orchestrator/lib/__tests__/doctorBaseline.test.ts': 5,
+  'plugin/scripts/orchestrator/lib/__tests__/doctorMainModules.test.ts': 1,
   'plugin/scripts/orchestrator/lib/__tests__/doctorRepo.test.ts': 1,
   'plugin/scripts/orchestrator/lib/__tests__/doorShow.test.ts': 1,
   'plugin/scripts/orchestrator/lib/__tests__/efficiencyStatistics.test.ts': 1,
   'plugin/scripts/orchestrator/lib/__tests__/explain.test.ts': 1,
+  'plugin/scripts/orchestrator/lib/__tests__/fillContinue.test.ts': 1,
   'plugin/scripts/orchestrator/lib/__tests__/fold.test.ts': 1,
   'plugin/scripts/orchestrator/lib/__tests__/gateEvidenceAppendLock.test.ts': 2,
   'plugin/scripts/orchestrator/lib/__tests__/hookFailMode.test.ts': 2,
@@ -105,6 +109,7 @@ const BASELINE: Record<string, number> = {
   'plugin/scripts/orchestrator/lib/__tests__/queueUpdateNotice.test.ts': 1,
   'plugin/scripts/orchestrator/lib/__tests__/readOutline.test.ts': 1,
   'plugin/scripts/orchestrator/lib/__tests__/reviewHold.test.ts': 1,
+  'plugin/scripts/orchestrator/lib/__tests__/runOnce.test.ts': 1,
   'plugin/scripts/orchestrator/lib/__tests__/scopeDriftOptIn.test.ts': 1,
   'plugin/scripts/orchestrator/lib/__tests__/seamFixes.test.ts': 1,
   'plugin/scripts/orchestrator/lib/__tests__/secretReads.test.ts': 1,

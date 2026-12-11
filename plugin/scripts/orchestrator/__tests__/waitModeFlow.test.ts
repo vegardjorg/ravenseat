@@ -197,7 +197,7 @@ describe('wait --pulse: the event pulse', () => {
     const p = project([]);
     const scratch = path.join(p.folder, 'scratch');
     fs.mkdirSync(scratch);
-    fs.writeFileSync(path.join(p.folder, 'queue.json'), JSON.stringify({ limits: {}, resolved: [], projects: {}, tasks, ...queueExtra }));
+    seedQueue(p.folder, { projects: {}, tasks, extra: queueExtra });
     return { ...p, scratch };
   };
   /** Starts the waiter in the background; `onLine` sees each stdout chunk (to act once it waits). */
