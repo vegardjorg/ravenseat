@@ -14,6 +14,9 @@
 // start rows as candidates; the caller (hook-context.mjs) keeps an uncertain candidate only when the mission in
 // the transcript mentions the task id (queueLogic.mentionsTask), as in queue.mjs.
 //
+// Settings (COST-OPT, owner 10.12; `settings` below): costGuard.mode 'notify' (default) or 'off' (no measurement, no
+// notice, no log row), costGuard.factor (default FACTOR). A track that has delivered never gets a notice.
+//
 // Pure logic (no file I/O), tested in lib/__tests__/costGuard.test.ts.
 // =============================================================
 const TK = require('./timeCost.js');
@@ -32,6 +35,21 @@ const CLASSES = ['K', 'D', 'D+', 'U'];
 const taskAgentTypes = () => require('./queueLogic.js').TASK_AGENT_TYPES;
 
 const round2 = (x) => Math.round(x * 100) / 100;
+
+/**
+ * The cost guard's settings from the config (COST-OPT, owner 10.12): costGuard.mode 'notify' (default, the notice as
+ * before) or 'off' (no measurement, no notice, no log row), and costGuard.factor (default FACTOR). An unknown mode keeps
+ * the notice and an unusable factor (not a number above 0) keeps FACTOR, so a typo never silently turns the guard off.
+ * @returns {{ mode: 'notify'|'off', factor: number }}
+ */
+function settings(cfg) {
+  const c = cfg?.costGuard ?? {};
+  const f = c.factor == null || c.factor === '' ? Number.NaN : Number(c.factor);
+  return { mode: c.mode === 'off' ? 'off' : 'notify', factor: Number.isFinite(f) && f > 0 ? f : FACTOR };
+}
+
+/** Has the track delivered? Status review or done, or `delivered` (the queue has seen its delivery while it still runs). */
+const delivered = (m) => m?.delivered === true || m?.status === 'review' || m?.status === 'done';
 
 /**
  * The class from the mission file: the table row "| Class | K (weight 1.0) ..." (the make-mission format), otherwise
@@ -141,6 +159,8 @@ function assess({
   );
   const notices = [];
   for (const m of measurements ?? []) {
+    // A track that has delivered is past the point a "wrap up" helps (COST-OPT: OF-1 was notified after delivery, 10.12).
+    if (delivered(m)) continue;
     const b = baselineFor(m, average, minN);
     if (!b) continue;
     const limit = round2(factor * b.usd);
@@ -166,29 +186,29 @@ function baselineText(v) {
   return `its own estimate ($${v.estimate}, ${from}; class ${v.class ?? '?'} has fewer than ${MIN_N} finished tasks in 7 days)`;
 }
 
-/** The short message the orchestrator forwards to the track (SendMessage). */
-function trackMessage(v) {
+/** The short message the orchestrator forwards to the track (SendMessage). `factor`: the one assess used (costGuard.factor). */
+function trackMessage(v, factor = FACTOR) {
   return (
-    `COST_GUARD ${v.id}: usage is $${v.usd}, over ${FACTOR}x ${baselineText(v)}. ` +
+    `COST_GUARD ${v.id}: usage is $${v.usd}, over ${factor}x ${baselineText(v)}. ` +
     'Wrap up: finish what you are doing, commit, and deliver. If the task is not done, deliver PARTIAL with ' +
     'what remains in the report. Do not start new parts.'
   );
 }
 
 /** Hook output (systemMessage to the owner, additionalContext to the orchestrator), or null without notices. */
-function hookText(notices) {
+function hookText(notices, { factor = FACTOR } = {}) {
   if (!notices?.length) return null;
   const lines = notices.map((v) =>
     v.baseline === 'estimate'
-      ? `${v.id} (${v.class ?? '?'}) $${v.usd} > ${FACTOR}x its estimate $${v.estimate} (limit $${v.limit}; baseline: the task's estimate, ${BASIS_TEXT[v.basis] ?? 'the estimate'}, since the class has n=${v.n} finished last 7d, fewer than ${MIN_N})`
-      : `${v.id} (${v.class}) $${v.usd} > ${FACTOR}x average $${v.average} (limit $${v.limit}; baseline: the class average, n=${v.n} last 7d)`,
+      ? `${v.id} (${v.class ?? '?'}) $${v.usd} > ${factor}x its estimate $${v.estimate} (limit $${v.limit}; baseline: the task's estimate, ${BASIS_TEXT[v.basis] ?? 'the estimate'}, since the class has n=${v.n} finished last 7d, fewer than ${MIN_N})`
+      : `${v.id} (${v.class}) $${v.usd} > ${factor}x average $${v.average} (limit $${v.limit}; baseline: the class average, n=${v.n} last 7d)`,
   );
   return {
     ...require('./clients/index.js').clientFor().hooks.message(`Cost guard: ${lines.join('; ')}.`),
     additionalContext:
-      `[costGuard] ${notices.length} track(s) have passed ${FACTOR}x their baseline (the average cost for their class, or the task's own estimate while the class has too little history): ${lines.join('; ')}. ` +
+      `[costGuard] ${notices.length} track(s) have passed ${factor}x their baseline (the average cost for their class, or the task's own estimate while the class has too little history): ${lines.join('; ')}. ` +
       'No automatic stop. Send each track this message with SendMessage (agent id from start/the time log): ' +
-      notices.map((v) => `"${trackMessage(v)}"`).join(' ') +
+      notices.map((v) => `"${trackMessage(v, factor)}"`).join(' ') +
       ' Judge for yourself whether the track should be stopped or split.',
   };
 }
@@ -199,6 +219,7 @@ module.exports = {
   INTERVAL_MS,
   SINCE_MS,
   CLASSES,
+  settings,
   classFromMission,
   averagePerClass,
   liveAgents,

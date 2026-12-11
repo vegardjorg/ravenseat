@@ -236,5 +236,16 @@ export function checkMainNodeModules({ root = MAIN_TREE } = {}) {
   return [warn('node-modules', `the main checkout's node_modules has no .bin and none of the ${names.length} packages in package.json`, fix)];
 }
 
+/**
+ * cost-guard (COST-OPT, owner 10.12): INFO with costGuard.mode and costGuard.factor (lib/costGuard.js settings), so the
+ * owner sees whether the orchestrator gets cost notices and at what multiple. Read only.
+ */
+export function checkCostGuard({ cfg = CONFIG } = {}) {
+  const s = require('./lib/costGuard.js').settings(cfg);
+  return s.mode === 'off'
+    ? [info('cost-guard', 'costGuard.mode off: no cost measurement, no notice and no log row', `${CLI} settings set costGuard.mode notify turns it on`)]
+    : [info('cost-guard', `costGuard.mode notify: a running track that passes ${s.factor}x its baseline (class average or own estimate) gives the orchestrator one notice`, null)];
+}
+
 /** The checks in the order cmdDoctor prints them. */
-export const REPO_CHECKS = [checkMergeHead, checkDisableAllHooks, checkPermissionHooks, checkDoneInBase, checkAwayMode, checkMainNodeModules];
+export const REPO_CHECKS = [checkMergeHead, checkDisableAllHooks, checkPermissionHooks, checkDoneInBase, checkAwayMode, checkMainNodeModules, checkCostGuard];

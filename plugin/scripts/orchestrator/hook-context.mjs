@@ -48,7 +48,8 @@
 // the mission file; while the class has fewer than 3 such tasks, the task's own calibrated estimate), the owner gets a systemMessage and the orchestrator a ready-made message to send the track (wrap up or
 // deliver PARTIAL). No automatic stop. Each track is notified once (<dataFolder>/costGuard.json), and each notice is logged in
 // <dataFolder>/cost-guard-log.jsonl (read with cost-guard-statistics.mjs). The thresholds and text live in lib/costGuard.js,
-// with tests. COST_GUARD_BY=1 turns the guard off.
+// with tests. costGuard.mode off in queue.config.json (or COST_GUARD_BY=1) turns the guard off: no measurement, no
+// notice, no log row; costGuard.factor replaces FACTOR. A track whose delivery the queue has seen gets no notice.
 //
 // PAUSE ADVICE: when the owner's message says they are leaving the machine ("have to go", "be back", "good night",
 // "pause" and so on, whole words, English and Norwegian) and the active orchestrator session is over 150k
@@ -205,6 +206,9 @@ function measureTask(o, rows) {
 /** The cost guard: hook text when a track has passed the threshold, otherwise null. Only in the active orchestrator session. */
 function costGuard(now) {
   if (process.env.COST_GUARD_BY === '1') return null;
+  // costGuard.mode off: nothing at all, not even the state file (COST-OPT).
+  const set = COST.settings(config());
+  if (set.mode === 'off') return null;
   const state = readJson(COST_GUARD_FILE) ?? {};
   const min = Number(process.env.COST_GUARD_INTERVAL_MIN);
   const interval = Number.isFinite(min) && min >= 0 ? min * 60_000 : COST.INTERVAL_MS;
@@ -235,9 +239,12 @@ function costGuard(now) {
       class: cls,
       usd: measureTask(o, rows),
       estimate: CE.calibratedCost({ ...o, class: cls ?? o.class }, model),
+      status: o.status,
+      // Delivered but not yet received (a pulse saw its track-result.md, or its attempt ended): no notice.
+      delivered: require('./lib/logic/projects.js').deliverySeen(o),
     };
   });
-  const v = COST.assess({ measurements, average, notified: state.notified, now });
+  const v = COST.assess({ measurements, average, notified: state.notified, factor: set.factor, now });
   try {
     const tmp = `${COST_GUARD_FILE}.${process.pid}.tmp`;
     fs.writeFileSync(
@@ -254,13 +261,13 @@ function costGuard(now) {
     for (const x of v.notices) {
       fs.appendFileSync(
         COST_GUARD_LOG,
-        JSON.stringify({ time: new Date(now).toISOString(), factor: COST.FACTOR, ...x }) + '\n',
+        JSON.stringify({ time: new Date(now).toISOString(), factor: set.factor, ...x }) + '\n',
       );
     }
   } catch {
     // error-ignored: the statistics are an aid; the notice must come even if the log cannot be written
   }
-  return COST.hookText(v.notices);
+  return COST.hookText(v.notices, { factor: set.factor });
 }
 
 /**
