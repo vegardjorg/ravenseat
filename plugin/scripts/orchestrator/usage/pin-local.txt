@@ -1,0 +1,5 @@
+node scripts/orchestrator/queue.mjs pin-local [--dir .ravenseat] [--refresh] [--yes]   (a pinned copy of the running
+                                                               plugin in <dir>/plugin without its tests, a marketplace
+                                                               named ravenseat-<folder>, and the claude plugin commands to
+                                                               run; --yes adds /<dir>/ to .git/info/exclude, --refresh
+                                                               replaces the copy. cli/pinLocal.mjs)

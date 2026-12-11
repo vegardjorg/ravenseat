@@ -1,0 +1,5 @@
+node scripts/orchestrator/queue.mjs migr move <id> <block> [--scratchpad <folder>] [--force]
+      (only with the migration flow: moves the block (3470 or 3470-3479) in the queue and in the prompt files
+      ("Migration block:" line and mentions); refuses a taken block. start, fill and pick skip taken blocks by
+      themselves: a migration file, the block of a task that is not finished, or one named in an active prompt file.)
+Test: QUEUE_MERGE_RUNNING=<module> injects the runner into merge (no real merge, push or gates).

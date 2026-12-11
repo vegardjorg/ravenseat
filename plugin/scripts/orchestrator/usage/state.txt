@@ -1,0 +1,3 @@
+node scripts/orchestrator/queue.mjs state                      (exit 3 when the queue is empty of work, also when
+                                                               the daily budget or the night pause stops new tasks;
+                                                               the field stop says which)

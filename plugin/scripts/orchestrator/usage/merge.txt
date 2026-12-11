@@ -1,0 +1,27 @@
+node scripts/orchestrator/queue.mjs merge <id> [--without-migr-push] [--without-fill] [--scratchpad <folder>] [--force]
+     [--allow-guard] [--allow-partial] [--allow-focus] [--allow-secret] [--allow-unreviewed] [--allow-catalog] [--done-cwd <folder>] [--force-red-base] [--force-red-gate]
+     [--resume]
+node scripts/orchestrator/queue.mjs merge --batch [<id> ...] [--plan] [--max <n>] [--resume [--skip <id>]]   (BM-2: several review-ready tasks, one full gate, ff-only; --resume finishes a cut-off batch, --skip <id> passes a landed task whose done step cannot run (BM-2b); lib/batchMerge.js)
+     (one merge at a time per repo: the lock <dataFolder>/.mergeLock with pid, host and start time; a held lock
+      refuses with the holder, a stale one (the pid is gone, or another host's after 6 h) is taken over. A merge, rebase,
+      cherry-pick or revert in progress in the main checkout (MERGE_HEAD and so on) refuses the merge with how to
+      finish or undo it. The track tip must be in baseBranch (git merge-base --is-ancestor) after the merge and before
+      done, otherwise nothing is marked; the merge commit is stored on the task as merge_commit. Every step is
+      recorded in <dataFolder>/merge-state-<id>.json; --resume (after Ctrl-C, a crash, a stop after the merge or a
+      conflict resolved and committed by hand) runs the steps after the merge that have not run: migration push,
+      gates, base gate, done, fill. lib/mergeLock.js.)
+     (--allow-partial on a PARTIAL delivery: every step but done; the task stays in review with a remark, keeps
+      delivered_partial, its branch and worktree, and `resume <id> --reason context` continues the rest.)
+     (with a done command: run again first unless the last green run was on the same branch tip; red = a fix round
+      as in receive, never a merge, exit 1 or 8.)
+     (after an approved review; run from Bash (merge-track calls sh), with a long timeout: the gates can take minutes. In one
+      call: merge-track.mjs <branch> --wave-base <head_start> -> the migration step (only when config().migrations is
+      enabled and the branch has migration files: the environment guard (environmentFile/allowedEnvironment) and the push guard are asked, then
+      migrations.pushCommand) -> gates.mjs --quick -> set <id> done (cost measurement) -> fill (unless
+      --without-fill). Stops at the first error with the step and an error excerpt; full log in <scratchpad>/merge-<id>.log.
+      Exit 0 ok, 1 stop, 4 the merge guard stopped it before the merge: the branch touches protected paths
+      (config().protectedPaths) the task does not own. Read the diff; then add the path to owned_files/shared_patch,
+      or run again with --allow-guard, which is passed on to merge-track.mjs and logged as "guard-overridden".
+      Exit 9: the base branch is red (the base gate, lib/baseHealth.js): before the merge (nothing done; only the
+      base fix task merges, --force-red-base overrides on the owner's word and is logged as "base-red-overridden"),
+      or after it when the base gate commands went red (the merge stays, a fix task <id>-BASE<n> is added).)

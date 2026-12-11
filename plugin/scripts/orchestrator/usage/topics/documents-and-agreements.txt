@@ -1,0 +1,2 @@
+Documents and agreements: the register `documents` in plans.json (metadata only; the text stays where it is), with
+the same lock, --expect-changed, changelog and `plan undo` as the plan entries.

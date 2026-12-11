@@ -1,0 +1,20 @@
+node scripts/orchestrator/queue.mjs resume <id> [--reason fix|context] [--round N] [--findings-file <file>]
+                                             [--from <reviewer,...>] [--answer "<text>"] [--new-agent] [--scratchpad <folder>]
+     (--answer: the owner's answer to what the track asked; first in the brief, and kept as an addition to the mission.)
+     (a running attempt is refused, unless its agent is gone (the GONE line: quiet for limits.silentMin and its session
+      ended or replaced): then resume ends it (interrupted) and, with resume.saveUncommitted (on), first commits the
+      agent's uncommitted work in its worktree as one WIP commit on the branch, naming how many files.)
+     (--from: the reviewer types whose findings caused the fix round, saved in `resumed[].from` and the fixRound
+      row; the reviewer hit rate in ravenseat cost and the board's Flow box counts them.)
+     (fix-round cap: at max_fix_rounds (task) or config().maxFixRounds (default 3) fix rounds, --reason fix registers
+      the owner question <id>.fixcap<N>, puts it in waiting_on, opens the blocker owner-question and exits 8; a resolved
+      question allows exactly one more round. A red done command's tail goes into the fix brief.)
+     (adoption: prompt-<id>-r<N>.md for a NEW agent on the same branch, fix round (default) or continuation after the
+      context guard: the same template as fill, with prepare-track --continue, the paths to track-result.md, handover.md,
+      the review package and the findings, and the original mission (a fix round: the ownership and a pointer to
+      <folder>/mission-<id>.md instead of the text). N is the next free round. Not `continue`, which takes tasks off hold.)
+     (continuation first, lib/fixRound.js: for --reason fix, when the agent that delivered is still addressable and was
+      last active within config().fixRound.continueWithinMin minutes, it prints CONTINUE, the fix brief
+      <folder>/fix-<id>-r<N>.md and the SendMessage line instead, and writes no prompt. --new-agent forces a new agent.)
+
+node scripts/orchestrator/queue.mjs resume   (no id: lifts the drain; resume <id> is the fix round below)

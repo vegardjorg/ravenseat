@@ -1,0 +1,10 @@
+node scripts/orchestrator/queue.mjs doctor [--json] [--fix]       (health check, OK/WARN/FAIL with a fix hint each, read only;
+                                                               --fix first writes the project's .gitignore from the
+                                                               settings (data folder or share pattern, private paths):
+                                                               node and the node the hooks find on PATH, the hooks file and
+                                                               its scripts, queue.config.json keys and types, the state
+                                                               files, a stale lock, half-deleted worktree folders and git
+                                                               worktrees without a folder, branches of finished tasks,
+                                                               CI cost and the safety baseline (secret files, gates, CI,
+                                                               lockfiles, productionBranch, large files; offline);
+                                                               exit 1 on any FAIL; cli/doctor.mjs)

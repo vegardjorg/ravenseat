@@ -1,0 +1,1 @@
+Work outside the queue (the git reading is in lib/queueGit.js, the decisions in lib/queueLogic.js):

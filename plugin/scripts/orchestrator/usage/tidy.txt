@@ -1,0 +1,9 @@
+node scripts/orchestrator/queue.mjs tidy [--execute [--yes]] [--demo] [--json]   (merged worktrees and branches left
+                                                               behind: lists every worktree git knows, wherever it
+                                                               lives, merged or not, clean or not, locked, active task;
+                                                               merged queue branches with no worktree; demo folders.
+                                                               Read only by default. --execute removes only merged,
+                                                               clean, unlocked worktrees no active task uses (links
+                                                               first, then the folder, git worktree prune, git branch
+                                                               -d) after y/N; no terminal and no --yes deletes nothing.
+                                                               --demo --execute removes the demo folders. lib/tidy.js)

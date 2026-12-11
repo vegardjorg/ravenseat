@@ -1,0 +1,4 @@
+node scripts/orchestrator/queue.mjs schedule [--json] [--next <n>]   (read-only: plays the queue forward with the
+                                                               same ranking and limits as next/fill; per focus step
+                                                               the expected end, the next tasks, rough per task;
+                                                               lib/queueSchedule.js. Exit 2 on a usage error)

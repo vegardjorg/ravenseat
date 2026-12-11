@@ -1,0 +1,12 @@
+node scripts/orchestrator/queue.mjs follow                          (the list: status, period, number of log entries)
+node scripts/orchestrator/queue.mjs follow add --file <json>        ({ id: "F-...", title, why, start, end, owner,
+                                                               goals: [{ name, how, expected }], related?,
+                                                               close_action? }; end after start, unique id)
+node scripts/orchestrator/queue.mjs follow log <id> [--text "..."] [--value name=x ...] [--source "..."]
+node scripts/orchestrator/queue.mjs follow show <id>
+node scripts/orchestrator/queue.mjs follow report <id>              (writes <dataFolder>/follow/<id>-report.md from the
+                                                               template, status reported; the assessment is the
+                                                               orchestrator's)
+node scripts/orchestrator/queue.mjs follow close <id> --decision "..." [--cancelled]   (the owner decision; writes the
+                                                               report again with the decision and shows the close action)
+node scripts/orchestrator/queue.mjs follow extend <id> --to <YYYY-MM-DD>

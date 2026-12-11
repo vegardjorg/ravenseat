@@ -1,0 +1,4 @@
+node scripts/orchestrator/queue.mjs owner-log <id> | owner-log accept <id> --by owner   (the owner rows a task relies on
+                                                               that no ravenseat write recorded in the owner log; accept
+                                                               confirms them as the owner's. Refused from a track worktree;
+                                                               the guard denies it to queue agents. lib/ownerLog.js)

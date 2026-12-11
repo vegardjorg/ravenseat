@@ -1,0 +1,3 @@
+node scripts/orchestrator/queue.mjs compact [auto|manual]        (show or set the compaction mode for
+                                                               the orchestrator session, limits.autocompact; prints which
+                                                               /autocompact line the owner pastes in)

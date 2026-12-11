@@ -1,0 +1,4 @@
+node scripts/orchestrator/queue.mjs release-notes [<from-tag>] [--save] [--json] [--github --tag <name> [--post]]
+     (a draft grouped Added / Changed / Fixed / Hardened from the merged tasks since the tag (the newest by default);
+      local, no network; --save writes it under the data folder. --github previews a DRAFT release for --tag, --post
+      creates it after your yes; never published. cli/ghWrite.mjs)

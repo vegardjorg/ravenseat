@@ -1,0 +1,16 @@
+node scripts/orchestrator/queue.mjs helpers [--json]            (the helper agents: on/off, when they run, and the
+                                                               measurement: runs, minutes, tokens, USD, share, findings)
+node scripts/orchestrator/queue.mjs helpers on|off <agent>      (switches a helper in queue.json; wins over
+                                                               helpers.<agent>.enabled in queue.config.json; a custom
+                                                               helper only goes on when approved for its file as it is)
+node scripts/orchestrator/queue.mjs helpers add <file.md> [--name <name>] [--classes K,U] [--labels a,b] [--paths p,q]
+     (a custom helper: copies the file to .claude/agents/<name>.md, registers it in queue.json as source custom with
+      path, sha256 and added_at, scans it, and leaves it OFF until it is reviewed and approved)
+node scripts/orchestrator/queue.mjs helpers scan <agent> [--json]   (the machine scan, lib/helperScan.js: red/yellow/green)
+node scripts/orchestrator/queue.mjs helpers approve <agent> [--by "<who>"] [--sha256 <hash>] [--force]
+     (binds the approval to the file's sha256; a red scan needs --force and the owner's explicit yes; --sha256 refuses
+      when the file is not the one that was read)
+node scripts/orchestrator/queue.mjs helpers when <agent> [--classes ..] [--labels ..] [--paths ..] [--mostly-paths ..]
+     (the conditions of a custom helper; "none" clears a list)
+node scripts/orchestrator/queue.mjs helpers remove <agent> [--delete-file]   (drops the registration; the copied
+                                                               file is only deleted with --delete-file)

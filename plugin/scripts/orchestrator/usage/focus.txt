@@ -1,0 +1,36 @@
+node scripts/orchestrator/queue.mjs focus                          (current focus, the stages, dragged along, Next up, notice)
+node scripts/orchestrator/queue.mjs focus set <stage> [<stage> ...] [--rest wait|fill] [--to <date>] [--name "..."]
+     [--without-dependencies] [--continue-when-empty on|off] [--by "..."]
+     (stage = area:<oid>, project:<pid>, feature:<pid>/<name>, task:<id> (one task) or a bare area/project/task
+      name (written with its type when it names more than one). Everything in stage 1 before everything in stage 2,
+      regardless of score; within a stage, score applies. The most specific stage wins (task, feature, project, area).
+      --rest fill: tasks outside the focus fill slots the focus does not use; wait: they do not start. Left out = the
+      config focus.restDefault (fill by default, B22); an explicit --rest wins, and a stored focus keeps its rest.
+      Dependencies of focus tasks are dragged along (transitively) unless --without-dependencies. --to YYYY-MM-DD = up to
+      and including that day (UTC). Pause on a project takes precedence.
+      When the focus has ENDED (every stage done, or the period over), the setting continueWhenEmpty decides:
+      off (the default, config focus.continueWhenEmpty) = the queue is paused (fill starts nothing), focus.finished_at
+      is stamped and ONE owner question focus-done-<from> is registered (Waiting on you: "Set a new focus" or
+      "Continue the regular queue"; the second lifts the pause). on = the queue continues as without focus, with
+      one line. --continue-when-empty on|off overrides the config for this focus. No focus set = not affected.)
+node scripts/orchestrator/queue.mjs focus add <step|id> [--at <n>] [--by "..."]
+node scripts/orchestrator/queue.mjs focus remove <step|id> [--by "..."]
+     (change the list in place, the rest of the focus stays as it is. A bare task id = task:<id>. --at is the
+      1-based place (default: last). Adding a step already in the list changes nothing (exit 0, with a message).
+      Refused with exit 1 and nothing changed: no focus set (use focus set), an unknown step or task id, --at out
+      of range, a step not in the list, and the last step (use focus off). One changelog entry: queue.mjs undo.
+      focus add takes several steps too: they go in together at --at, in the given order, one changelog entry;
+      a step already in the list is skipped and named. --json answers with one JSON line and --expect-changed
+      <iso> refuses with exit 6 when the queue changed after that version: the board's card actions use both.)
+node scripts/orchestrator/queue.mjs focus evaluate [--json] [--all]
+     (each stage with open, ready, minutes left, rests (batch queue, proposals, waiting only on owner questions,
+      QA with the owner) with a suggestion per rest, and status active | done-with-rests | done.)
+node scripts/orchestrator/queue.mjs focus clean [--dry] [--by "..."]
+     (takes out the stages with status done; done-with-rests stays until the rests are settled. The removal is
+      recorded in focus.history and the changelog (queue.mjs undo). The last stage is never taken out by itself.
+      receive, set <id> done|cancelled and fill do the same automatically, with one line per stage in the output.)
+node scripts/orchestrator/queue.mjs focus off
+node scripts/orchestrator/queue.mjs focus save --file <plan.json> [--dry] [--expect-changed <iso>] [--json] [--by "..."]
+     (the plan view on the board: { order, now_count?, rest?, to?, name?, drag_with_dependencies?,
+      pause?: [pid], continue?: [pid] } in ONE change, all or nothing. Empty order = focus off. now_count =
+      how many stages the board shows in "Now".)

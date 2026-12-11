@@ -1,0 +1,6 @@
+node scripts/orchestrator/queue.mjs instructions [--json] [--plan]   (read-only: what Claude Code loads as instructions at
+                                                               the start of every session, track and subagent, per file and
+                                                               per scope (project, ~/.claude, Ravenseat), the files loaded on
+                                                               demand, a suggestion per section and duplicate lines. --plan
+                                                               saves it as instructions-plan.md in the data folder; it never
+                                                               writes CLAUDE.md or .claude/. cli/instructions.mjs)
