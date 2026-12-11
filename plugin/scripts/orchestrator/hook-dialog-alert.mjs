@@ -14,7 +14,8 @@
 //   SessionEnd      (no argument, picked by the event name): writes an end marker for the waits of the ending
 //                   session, so they close now.
 //   --wait          the waiter: one per data folder (a lock file with its pid), polls every 15 s, exits when no
-//                   wait is open.
+//                   wait is open; it removes the lock, then looks once more and takes the lock back when a wait came
+//                   in meanwhile (lib/dialogAlert.js serve, RV-AUTO3).
 // The alert goes to notify.command (exec form, no shell; the text is the last argument) when set, and to the local
 // desktop notification. The text is fixed words and minutes: nothing from the queue ever leaves the machine.
 // notify.enabled false turns all of it off. The hook never gets in the way: everything is in try/catch, it exits 0.
@@ -166,17 +167,18 @@ function sendAlert(text, command) {
   desktopNotify(text);
 }
 
-/** The transcript that moves when this dialog is answered: the waiting subagent's, else the main session's. */
+/** The transcript that moves when this dialog is answered (lib/dialogAlert.js watchedFile, with the real files). */
 function watchedFile(input) {
-  const main = input.transcript;
-  if (input.notification !== 'permission_prompt') return { watch: main, who: 'main' };
   const AW = require('./lib/approvalWait.js');
-  const dir = AW.subagentDir(main);
-  if (!dir) return { watch: main, who: 'main' };
-  const found = AW.promptWaits(AW.waitingAgents(dir), AW.mainSessionPending(main));
-  if (!found.length) return { watch: main, who: 'main' };
-  const file = path.join(dir, require('./lib/clients/index.js').clientFor().transcripts.agentFileName(found[0].agent_id));
-  return fs.existsSync(file) ? { watch: file, who: 'agent' } : { watch: main, who: 'main' };
+  return DA.watchedFile(input, {
+    subagentDir: AW.subagentDir,
+    mainSessionPending: (t) => AW.mainSessionPending(t),
+    recentMainGuardAsk: () => AW.recentMainGuardAsk(QC.timeLog()),
+    waitingAgents: (d) => AW.waitingAgents(d),
+    promptWaits: AW.promptWaits,
+    agentFile: (dir, id) => path.join(dir, require('./lib/clients/index.js').clientFor().transcripts.agentFileName(id)),
+    exists: (f) => fs.existsSync(f),
+  });
 }
 
 async function hook() {
@@ -214,19 +216,33 @@ async function waiter() {
   const dir = waitsDir();
   fs.mkdirSync(dir, { recursive: true });
   const lock = path.join(dir, LOCK);
-  try {
-    fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
-  } catch {
-    if (alive(lockPid(dir))) return; // another waiter runs
-    fs.rmSync(lock, { force: true });
-    fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
-  }
+  /** Takes the lock: false when another live waiter holds it. A dead holder's lock is taken over. */
+  const acquire = () => {
+    try {
+      fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
+      return true;
+    } catch {
+      if (alive(lockPid(dir))) return false; // another waiter runs
+      try {
+        fs.rmSync(lock, { force: true });
+        fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
+        return true;
+      } catch {
+        return false; // another waiter took it in between
+      }
+    }
+  };
+  const release = () => {
+    if (lockPid(dir) === process.pid) fs.rmSync(lock, { force: true });
+  };
+  if (!acquire()) return;
   try {
     const s = DA.settings(QC.config());
-    const io = { ...store(dir), send: (text) => sendAlert(text, s.command) };
-    await DA.runWaiter(io, { afterMs: s.afterMs });
+    // RV-AUTO3: serve lets go of the lock, then looks once more, so a wait saved in between is never stranded.
+    const io = { ...store(dir), send: (text) => sendAlert(text, s.command), release, acquire };
+    await DA.serve(io, { afterMs: s.afterMs });
   } finally {
-    if (lockPid(dir) === process.pid) fs.rmSync(lock, { force: true });
+    release();
   }
 }
 

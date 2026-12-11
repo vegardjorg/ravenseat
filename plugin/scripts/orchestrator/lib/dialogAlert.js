@@ -17,7 +17,7 @@
 // id, a tool argument or the prompt text. THE ALERT: fixed words and minutes (alertText), nothing from the queue.
 //
 // Pure: every file, clock and channel access goes through the `io` object, so the tests run on a fake clock
-// (lib/__tests__/dialogAlert.test.ts). Used by hook-dialog-alert.mjs.
+// (lib/__tests__/dialogAlert.test.ts, lib/__tests__/dialogAlertRace.test.ts). Used by hook-dialog-alert.mjs.
 // =============================================================
 'use strict';
 
@@ -158,4 +158,71 @@ async function runWaiter(io, { afterMs, pollMs = POLL_MS, maxMs = MAX_MS }) {
   return sent;
 }
 
-module.exports = { KINDS, DEFAULT_AFTER_MIN, SLACK_MS, POLL_MS, MAX_MS, EVENT, settings, waitKey, startWait, tick, alertText, endRow, runWaiter };
+/** How many times one waiter takes the lock back after a wait came in while it let go (RV-AUTO3). Bounded, so a
+ *  wait file that can never be removed cannot keep the process alive forever. */
+const MAX_PASSES = 4;
+
+/**
+ * The waiter's whole life (RV-AUTO3): runWaiter, then let go of the lock and look once more. A hook that saved a wait
+ * after the waiter's last empty look but before the lock went saw a live lock and started no waiter; the look after
+ * letting go finds that wait and takes the lock back. A wait saved after that look meets no lock, so its hook starts
+ * a waiter itself. The same look picks up a wait left open when runWaiter stopped at its round cap.
+ * @param {{ list, release: () => void, acquire: () => boolean }} io runWaiter's io plus the lock: release removes the
+ *   lock when it is this waiter's, acquire takes it (false when another live waiter holds it)
+ * @param {{ afterMs: number, pollMs?: number, maxMs?: number }} o runWaiter's options
+ * @param {{ passes?: number }} [limits]
+ * @returns {Promise<number>} the number of alerts sent
+ */
+async function serve(io, o, { passes = MAX_PASSES } = {}) {
+  let sent = 0;
+  for (let i = 0; i < passes; i += 1) {
+    sent += await runWaiter(io, o);
+    io.release();
+    if (i === passes - 1 || !io.list().length) break;
+    if (!io.acquire()) break; // another waiter took over
+  }
+  return sent;
+}
+
+/**
+ * The transcript that moves when this dialog is answered: the waiting subagent's, else the main session's.
+ * RV-AUTO3: a main-session guard ask in the last seconds with the main session's own call open makes the prompt the
+ * main session's, whatever the running agents have open; the same rule as hook-approval-wait.mjs (PL-FINDING-9).
+ * @param {{ transcript?: string, notification?: string }} input the hook input (core names)
+ * @param {{ subagentDir, mainSessionPending, recentMainGuardAsk: () => boolean, waitingAgents, promptWaits,
+ *   agentFile: (dir: string, agentId: string) => string, exists: (f: string) => boolean }} aw lib/approvalWait.js and
+ *   the file checks, injected so this stays pure
+ * @returns {{ watch: string, who: 'main'|'agent' }}
+ */
+function watchedFile(input, aw) {
+  const main = input?.transcript;
+  const mainOnly = { watch: main, who: 'main' };
+  if (input?.notification !== 'permission_prompt') return mainOnly;
+  const dir = aw.subagentDir(main);
+  if (!dir) return mainOnly;
+  const pending = aw.mainSessionPending(main);
+  if (pending && aw.recentMainGuardAsk()) return mainOnly;
+  const found = aw.promptWaits(aw.waitingAgents(dir), pending);
+  if (!found.length) return mainOnly;
+  const file = aw.agentFile(dir, found[0].agent_id);
+  return aw.exists(file) ? { watch: file, who: 'agent' } : mainOnly;
+}
+
+module.exports = {
+  KINDS,
+  DEFAULT_AFTER_MIN,
+  SLACK_MS,
+  POLL_MS,
+  MAX_MS,
+  MAX_PASSES,
+  EVENT,
+  settings,
+  waitKey,
+  startWait,
+  tick,
+  alertText,
+  endRow,
+  runWaiter,
+  serve,
+  watchedFile,
+};
