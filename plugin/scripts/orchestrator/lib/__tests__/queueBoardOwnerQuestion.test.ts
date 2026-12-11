@@ -13,7 +13,7 @@
 //   - the one-click answer is "As recommended" (not "Use the recommendation (recommended)"), and a choice equal to the
 //     recommendation reads "As recommended: <choice>" without a "(recommended)" suffix; the aria-label says what is
 //     answered ("Answer Q-SSO as recommended: ..."),
-//   - "Other decision" opens the free text field,
+//   - "Answer with a comment" opens the optional comment field (DEC-UI),
 //   - the optional `context` field on a question (setQuestion, `ravenseat question <id> --context`) reaches the card,
 //     and a question without it works as before,
 //   - the colors are token pairs with at least 4.5:1 in light and dark.
@@ -180,7 +180,7 @@ describe('the Decisions card: a question reads like a question in a chat', () =>
     const c = card('Q-SSO');
     const rec = c.querySelector('.sp-recommendation') as HTMLElement;
     expect(rec.classList.contains('sp-meta')).toBe(false);
-    expect(rec.querySelector('.sp-recommendation-label')?.textContent).toBe('Recommendation');
+    expect(rec.querySelector('.sp-recommendation-label')?.textContent).toBe('Recommended');
     expect(rec.querySelector('.sp-recommendation-text')?.textContent).toBe(SSO_REC);
     expect([...c.querySelectorAll('.sp-meta, .decide-context')].some((m) => /Recommendation/.test(m.textContent ?? ''))).toBe(false);
   });
@@ -197,23 +197,24 @@ describe('the Decisions card: a question reads like a question in a chat', () =>
     expect(c.querySelector('.decide-impact')).toBeNull();
   });
 
-  it('a choice equal to the recommendation says "As recommended", without a "(recommended)" suffix, in the written order', () => {
+  it('a choice equal to the recommendation says "As recommended", without a "(recommended)" suffix', () => {
     const c = card('PICK');
     const buttons = [...c.querySelectorAll('.decide-options button:not(.link-button)')] as HTMLButtonElement[];
-    expect(buttons.map(label)).toEqual(['Vendor A', 'As recommended: Vendor B']);
+    // Owner 10.12: ONE filled "As recommended" and ONE outline "Answer with a comment"; the other choices are in the comment.
+    expect(buttons.map(label)).toEqual(['As recommended: Vendor B', 'Answer with a comment']);
     // The number on the button is the --choice number.
-    expect(buttons.map((x) => x.querySelector('.decide-key')?.textContent)).toEqual(['1', '2']);
-    expect(buttons[1].className).toContain('button-filled');
-    expect(buttons[1].getAttribute('aria-label')).toBe('Answer PICK as recommended: Vendor B');
-    expect(buttons[0].getAttribute('aria-label')).toBe('Answer PICK: Vendor A');
+    expect(buttons[0].querySelector('.decide-key')?.textContent).toBe('2');
+    expect(buttons[0].className).toContain('button-filled');
+    expect(buttons[0].getAttribute('aria-label')).toBe('Answer PICK as recommended: Vendor B');
+    expect(buttons[1].className).toContain('button-outline');
     // The recommended choice is the one-click answer, so there is no second "As recommended" button.
     expect(c.querySelectorAll('.button-filled')).toHaveLength(1);
     expect(c.textContent).not.toContain('(recommended)');
   });
 
-  it('"Other decision" opens the text field; an owner task without a recommendation is answered with its verb', async () => {
+  it('"Answer with a comment" opens the text field; an owner task without a recommendation is answered with its verb', async () => {
     const other = [...card('PICK').querySelectorAll('.decide-options button')].find(
-      (x) => x.textContent === 'Other decision',
+      (x) => x.textContent === 'Answer with a comment',
     ) as HTMLButtonElement;
     expect(other).toBeTruthy();
     expect(other.className).not.toContain('button-filled');

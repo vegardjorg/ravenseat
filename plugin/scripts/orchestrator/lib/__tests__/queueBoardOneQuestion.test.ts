@@ -181,10 +181,10 @@ describe('the choices keep their order, the recommended one marked', () => {
     expect(pick.options.map((o: any) => o.action.choice)).toEqual([1, 2, 3]);
   });
 
-  it('the Decisions card: same order, the number on the button is the choice number', () => {
+  it('the Decisions card: one filled "As recommended" (owner 10.12), its number is the choice number', () => {
     const c = card('decide:PICK');
-    expect(answerLabels(c)).toEqual(['7 days', 'As recommended: 14 days', '30 days', 'Other decision']);
-    expect(keys(c)).toEqual(['1', '2', '3']);
+    expect(answerLabels(c)).toEqual(['As recommended: 14 days', 'Answer with a comment']);
+    expect(keys(c)).toEqual(['2']);
     expect(c.querySelector('.decide-options .button-filled')?.textContent).toContain('14 days');
   });
 
