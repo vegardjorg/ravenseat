@@ -244,9 +244,17 @@ export function takeGateSlot(cause = null) {
   return { release, mark: GQ.childMark(process.env) };
 }
 
-/** BASE-SLOT: a gate command that ended NOT COMPLETED (gates.mjs exit 3: its own wait ran out), not red. */
-const notCompletedLine = (run) =>
-  run && !run.ok && run.exit === 3 && !run.timedOut ? ((run.tail ?? []).find((l) => /^\s*NOT COMPLETED:/.test(String(l))) ?? null) : null;
+/**
+ * BASE-SLOT: a gate command that ended NOT COMPLETED (gates.mjs exit 3: its own wait ran out, or it lost its hold), not
+ * red. Never when a failed test shows in its output (a run that lost its hold after a test failed stays red), as
+ * receiveChecks waitGaveUp.
+ */
+const notCompletedLine = (run) => {
+  if (!run || run.ok || run.exit !== 3 || run.timedOut) return null;
+  const tail = run.tail ?? [];
+  if (BH.failedTestSeen(tail)) return null;
+  return tail.find((l) => /^\s*NOT COMPLETED:/.test(String(l))) ?? null;
+};
 /** The delta proof as one shell command, in the main checkout, with the base gate's time budget. */
 const deltaCommand = () =>
   `"${process.execPath}" "${path.join(HERE, 'gates.mjs')}" --delta --cwd "${GIT_ROOT}" --timeout-sec ${BASE_SETUP.timeoutSec}`;
@@ -288,16 +296,26 @@ export function checkPlanNow(tip) {
   }
   return BH.checkPlan({ green, tip, branch: BASE, cls, delta });
 }
+/** The newest base health record for `sha` (the current one first, then the history, newest last) is green. */
+function parentGreen(state, sha) {
+  if (state?.current?.tip === sha) return state.current.status === 'green';
+  const history = Array.isArray(state?.history) ? state.history : [];
+  const last = history.filter((e) => e && e.tip === sha).at(-1);
+  return last?.status === 'green';
+}
 /**
  * BASE-SLOT (measured 10.12: six base checks on main ran the whole suite, "no gate base (QUEUE_GATE_BASE)"): with no
  * green tip in the history, a merge commit is checked against its first parent (the base before the merge), as receive
  * checks a track against the base, so a targeted gate runs the reach of the merge, not the whole suite. What counts as
- * green or red does not change; only the pick of a targeted command does. Null for a commit that is not a merge.
+ * green or red does not change; only the pick of a targeted command does. Null for a commit that is not a merge, and
+ * when the first parent has no green verdict (review fix round 2: a targeted run against an unverified or red parent
+ * would record green for a base it never proved; then the full run as before).
  */
 function mergeParentPlan(tip) {
   const second = gitOut(['rev-parse', '--verify', '-q', `${tip}^2`]);
   const parent = second ? gitOut(['rev-parse', '--verify', '-q', `${tip}^1`])?.trim() : null;
   if (!parent) return null;
+  if (!parentGreen(readHealth(), parent)) return null;
   return {
     mode: 'merge-parent',
     base: parent,

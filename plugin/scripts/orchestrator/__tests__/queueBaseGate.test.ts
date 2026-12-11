@@ -912,7 +912,8 @@ describe('BASE-SLOT: the base check runs in a gate queue slot', { concurrent: tr
     expect(p.find('A')?.status).toBe('done');
   });
 
-  it('a merge commit with no green tip in the history: the check diffs from the merge\'s first parent, not the whole suite', async () => {
+  /** A project whose base gate command records QUEUE_GATE_BASE and what it saw changed, with the base tip recorded as `status`. */
+  const parentSeen = (status: string) => {
     const p = project({ gates: { quick: [CHECK] } });
     const seenFile = path.join(p.folder, 'base-seen.jsonl');
     const script = path.join(p.folder, 'seen.cjs');
@@ -927,19 +928,54 @@ describe('BASE-SLOT: the base check runs in a gate queue slot', { concurrent: tr
       path.join(p.folder, 'queue.config.json'),
       JSON.stringify({ baseBranch: 'develop', gateEvidence: { mode: 'off' }, gates: { quick: [CHECK] }, baseGate: { commands: [`node "${script.split(path.sep).join('/')}"`] } }),
     );
-    // The base tip is known but not green (unverified): no green ancestor for the merge commit.
+    // The base tip is recorded as `status` only in the current record, with no history: greenBase finds no green ancestor.
     const before = p.tip();
     fs.writeFileSync(
       path.join(p.folder, 'base-health.json'),
-      JSON.stringify({ current: { tip: before, branch: 'develop', status: 'unverified', at: new Date().toISOString(), commands: [] }, history: [] }),
+      JSON.stringify({ current: { tip: before, branch: 'develop', status, at: new Date().toISOString(), commands: [] }, history: [] }),
+    );
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    const runs = () => fs.readFileSync(seenFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    return { p, before, runs };
+  };
+
+  it('a merge commit with no green tip in the history and a green first parent: the check diffs from that parent, not the whole suite', async () => {
+    const { p, before, runs } = parentSeen('green');
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(runs().at(-1)).toEqual({ base: before, changed: ['lib/b.js'] });
+    expect(m.out).toContain(`first parent ${before.slice(0, 12)}`);
+    expect(p.health().current).toMatchObject({ tip: p.tip(), status: 'green', gate_base: before, gate_mode: 'merge-parent' });
+  });
+
+  it('fix round 2: a first parent that is only unverified is no base for the check: the full run as before', async () => {
+    const { p, runs } = parentSeen('unverified');
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(runs().at(-1)).toEqual({ base: null, changed: null });
+    expect(m.out).not.toContain('first parent');
+    expect(p.health().current.tip).toBe(p.tip());
+    expect(p.health().current.gate_mode).toBeUndefined();
+  });
+
+  it('fix round 2: a base command that lost its hold after a test failed (exit 3, FAIL line) stays red, not unverified', async () => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const lost = path.join(p.folder, 'lost.cjs');
+    fs.writeFileSync(
+      lost,
+      "console.log(' FAIL  lib/a.test.ts > it works');\n" +
+        "console.log('NOT COMPLETED: this run lost the gate queue slot while it ran (taken over).');\n" +
+        'process.exit(3);\n',
+    );
+    fs.writeFileSync(
+      path.join(p.folder, 'queue.config.json'),
+      JSON.stringify({ baseBranch: 'develop', gateEvidence: { mode: 'off' }, gates: { quick: [CHECK] }, baseGate: { commands: [`node "${lost.split(path.sep).join('/')}"`] } }),
     );
     p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
     const m = await p.run('merge', 'A', '--without-fill');
-    expect(m.code, m.out + m.error).toBe(0);
-    const runs = fs.readFileSync(seenFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-    expect(runs.at(-1)).toEqual({ base: before, changed: ['lib/b.js'] });
-    expect(m.out).toContain(`first parent ${before.slice(0, 12)}`);
-    expect(p.health().current).toMatchObject({ tip: p.tip(), status: 'green', gate_base: before, gate_mode: 'merge-parent' });
+    expect(m.out).not.toContain('Base gate NOT COMPLETED');
+    expect(p.health().current).toMatchObject({ status: 'red' });
+    expect(p.health().current.not_completed).toBeUndefined();
   });
 
   it('a red declared vitest wrapper is rerun for its red files only, not the whole command', async () => {
@@ -1038,6 +1074,39 @@ describe('BASE-SLOT: the base check runs in a gate queue slot', { concurrent: tr
     expect(out.lines.join('\n')).toContain('gates: unverified');
     expect(out.settled).toBe(1);
     expect(p.health().current).toMatchObject({ tip: p.tip(), status: 'unverified', not_completed: true, unverified_by: 'A' });
+    expect(p.queue().tasks).toEqual([]);
+  });
+
+  it('fix round 2: on a base already red that this merge does not fix, NOT COMPLETED keeps the red record and the step result as it was', async () => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const gatesLog = path.join(p.folder, 'merge-B-gates');
+    fs.writeFileSync(gatesLog, 'NOT COMPLETED: waited 3 min for a gate queue slot, held by other (X); the wait ran out.\n');
+    const mod = (f: string) => JSON.stringify(pathToFileURL(path.join(ROOT, 'scripts', 'orchestrator', 'cli', ...f.split('/'))).href);
+    // The base was made red by A (fix task A-BASE1, still open); B's merge is not the fix task.
+    const wasRed = { status: 'red', fix_task: 'A-BASE1', made_red_by: { task: 'A', merge_commit: p.tip() } };
+    const script = [
+      `const M = await import(${mod('merge/mergeChecks.mjs')});`,
+      `const B = await import(${mod('baseHealth.mjs')});`,
+      'const tip = process.argv[2]; const gatesLog = process.argv[3]; const wasRed = JSON.parse(process.argv[4]);',
+      "const settleBase = (o) => B.recordVerdict({ tip, ok: o.ok, run: o.check, causeId: 'B', wasRed, unverified: o.unverified });",
+      "const r = { code: 3, out: 'the step output' };",
+      'const res = M.gatesNotCompletedAfterMerge({ r, gatesLog, mergeCommit: tip, settleBase, writeLog: () => {} });',
+      "console.log('RESULT ' + JSON.stringify({ same: res === r, res }));",
+      '',
+    ].join('\n');
+    const file = path.join(p.folder, 'after-red.mjs');
+    fs.writeFileSync(file, script);
+    const r = await spawnAsync(process.execPath, [file, p.tip(), gatesLog, JSON.stringify(wasRed)], { cwd: p.repo, env: p.env });
+    const line = r.stdout.split('\n').find((l) => l.startsWith('RESULT '));
+    expect(line, r.stdout + r.stderr).toBeTruthy();
+    const out = JSON.parse(String(line).slice(7));
+    // The step result is the one it got (code 3, its own output), so mergeSteps stops as on any red base.
+    expect(out.same).toBe(true);
+    expect(out.res).toEqual({ code: 3, out: 'the step output' });
+    // The red record stays: its cause and fix task, no unverified, and no new fix task.
+    const current = p.health().current;
+    expect(current).toMatchObject({ tip: p.tip(), status: 'red', fix_task: 'A-BASE1', made_red_by: { task: 'A' } });
+    expect(current.not_completed).toBeUndefined();
     expect(p.queue().tasks).toEqual([]);
   });
 });
