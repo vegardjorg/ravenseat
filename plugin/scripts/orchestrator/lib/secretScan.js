@@ -337,8 +337,33 @@ function addedLines(diff) {
   let file = null;
   let line = 0;
   let commit = null;
+  // The lines left in the current hunk (from its @@ header). Inside a hunk, "+++ x" is an added line "++ x", never a
+  // file header: before, such a line took over `file` and the rest of the hunk was not scanned (audit, 11.12).
+  let oldLeft = 0;
+  let newLeft = 0;
   for (const raw of String(diff || '').split('\n')) {
     const l = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    if (file && (oldLeft > 0 || newLeft > 0)) {
+      if (l.startsWith('+')) {
+        out.push(commit ? { file, line, text: l.slice(1), commit } : { file, line, text: l.slice(1) });
+        line++;
+        newLeft--;
+        continue;
+      }
+      if (l.startsWith('-')) {
+        oldLeft--;
+        continue;
+      }
+      if (l.startsWith(' ') || l === '') {
+        line++;
+        oldLeft--;
+        newLeft--;
+        continue;
+      }
+      if (l.startsWith('\\')) continue; // "\ No newline at end of file"
+      oldLeft = 0;
+      newLeft = 0;
+    }
     const c = /^commit ([0-9a-f]{40}|[0-9a-f]{64})$/.exec(l);
     if (c) {
       commit = c[1].slice(0, 7);
@@ -351,9 +376,11 @@ function addedLines(diff) {
       continue;
     }
     if (l.startsWith('--- ') || l.startsWith('diff --git ')) continue;
-    const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);
+    const h = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(l);
     if (h) {
-      line = Number(h[1]);
+      line = Number(h[2]);
+      oldLeft = h[1] == null ? 1 : Number(h[1]);
+      newLeft = h[3] == null ? 1 : Number(h[3]);
       continue;
     }
     if (!file) continue;
@@ -418,11 +445,13 @@ function matchLine(text, file = '') {
  */
 function matchValue(text, file = '') {
   const s = String(text ?? '');
-  if (s.length > 4000) return null; // a minified bundle or a data blob: not a place a key is typed in
   for (const x of PATTERNS) {
     const m = x.re.exec(s);
     if (m) return { rule: x.id, value: m[0] };
   }
+  // Over 4000 chars (a minified bundle or a data blob) only the provider patterns above are tried: a key pasted into a
+  // long JSON line was not scanned at all (audit, 11.12). The generic rules below stay off there, as before.
+  if (s.length > 4000) return null;
   if (isQuietFile(file)) return null;
   // Every match of the URI and generic rules is judged, not only the first (review round 5 M1): the assumption that
   // kept failing in rounds 1 to 4 was that a rejected FIRST match means the line is clean. isTestFake's rest-of-line

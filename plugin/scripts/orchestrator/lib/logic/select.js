@@ -89,11 +89,14 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
   for (const { o, s, r } of candidates) {
     // The review column is full (maxReview, JAM-3): nothing new starts but fix and unblock tasks, which empty it.
     if (use.reviewFull && !unblocks(o) && !isFixTask(o)) continue;
-    if (available <= 0 && !unblocks(o)) continue;
+    // A fix task empties review, which now holds its slots (reviewTakesSlot): it may not wait on those slots itself.
+    if (available <= 0 && !unblocks(o) && !isFixTask(o)) continue;
     if (o.class === 'D+' && dPlus >= g.maxDPlus) continue;
     if (hasMigr(o) && db >= g.maxDb) continue;
     if ((perDomain.get(o.domain) ?? 0) >= g.maxPerDomain) continue;
-    if (selected.some((v) => conflict(o, v.o) || conflict(v.o, o))) continue;
+    // conflict is symmetric (conflicts.js conflictPart: file, shared_patch, db, patch, hotspot and reads both ways), so
+    // one call per pair (audit 11.12).
+    if (selected.some((v) => conflict(o, v.o))) continue;
     selected.push({ o, s, r });
     available -= 1;
     if (o.class === 'D+') dPlus += 1;

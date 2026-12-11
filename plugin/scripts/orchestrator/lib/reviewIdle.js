@@ -9,6 +9,7 @@
 // queue in, lines out.
 
 const OWNER_CODES = new Set(['track-question', 'owner-question']);
+const RH = require('./logic/reviewHold.js');
 
 function lastTouch(o) {
   const times = [o.review_at, o.report_received, o.started];
@@ -32,6 +33,22 @@ function openBlock(o) {
 }
 
 /**
+ * The newest block when it is a closed owner block whose registered questions are all answered and no round has
+ * started since it closed. `resolve` closes such a block at once (questions.js closeAnsweredBlocks), so an open-block
+ * check alone never saw an answered question (audit P0-1, 11.12).
+ */
+function answeredClosedBlock(o, resolved) {
+  const list = Array.isArray(o.blocks) ? o.blocks : [];
+  const b = list[list.length - 1];
+  if (!b || !b.to || !OWNER_CODES.has(b.code)) return null;
+  const reg = Array.isArray(b.registered) ? b.registered : [];
+  if (!reg.length || !reg.every((id) => resolved.has(id))) return null;
+  const closed = Date.parse(b.to);
+  const roundSince = (Array.isArray(o.attempts) ? o.attempts : []).some((x) => Date.parse(x?.started ?? '') > closed);
+  return roundSince ? null : b;
+}
+
+/**
  * @param {object} queue
  * @param {{ now?: number, idleMin?: number, cli?: string }} [opts]
  * @returns {string[]} one ACTION line per idle review task
@@ -43,12 +60,16 @@ function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravense
   const out = [];
   for (const o of queue?.tasks ?? []) {
     if (o.status !== 'review' || o.picked_by) continue;
-    const block = openBlock(o);
+    // Held in review (park): set aside on purpose until its time ends or someone continues it.
+    if (RH.heldInReview(o, now)) continue;
+    const open = openBlock(o);
+    const block = open ?? answeredClosedBlock(o, resolved);
     const reg = Array.isArray(block?.registered) ? block.registered : [];
-    const answered = block && OWNER_CODES.has(block.code) && reg.length > 0 && reg.every((id) => resolved.has(id));
-    if (block && OWNER_CODES.has(block.code) && !answered) continue;
-    // A question registered on the task without a block (waiting_on) waits on the owner as well.
-    if (!answered && (Array.isArray(o.waiting_on) ? o.waiting_on : []).some((q) => !resolved.has(q))) continue;
+    const answered = !!block && OWNER_CODES.has(block.code) && reg.length > 0 && reg.every((id) => resolved.has(id));
+    if (open && OWNER_CODES.has(open.code) && !answered) continue;
+    // A question registered on the task without a block (waiting_on, merge_waiting_on) waits on the owner as well.
+    const waits = [...(Array.isArray(o.waiting_on) ? o.waiting_on : []), ...(Array.isArray(o.merge_waiting_on) ? o.merge_waiting_on : [])];
+    if (!answered && waits.some((q) => !resolved.has(q))) continue;
     const touched = lastTouch(o);
     const idle = touched ? Math.round((now - touched) / 60_000) : null;
     // An answered question is reported at once: the round is ready and waits on nobody but the orchestrator.
@@ -56,7 +77,7 @@ function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravense
     const since = idle == null ? '' : ` (untouched ${idle >= 120 ? `${Math.round(idle / 60)} h` : `${idle} min`})`;
     if (answered)
       out.push(`RESUME ${o.id}${since}: every question it asked is answered (${reg.join(', ')}). Next: ${cli} resume ${o.id} --reason context, and start the agent line it prints.`);
-    else if (block)
+    else if (open)
       out.push(`STUCK ${o.id}${since}: in review with block ${block.code}${block.note ? ` (${String(block.note).slice(0, 80)})` : ''}. Next: ${cli} show ${o.id}, then a fix round (${cli} resume ${o.id} --reason fix) or ${cli} unblock ${o.id} and merge.`);
     else
       out.push(`IDLE ${o.id}${since}: in review, nothing open on it. Next: ${cli} review-item ${o.id} (close or map the findings), then ${cli} merge ${o.id}; or a fix round when a finding needs one.`);

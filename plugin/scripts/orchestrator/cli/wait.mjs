@@ -332,7 +332,22 @@ export function cmdWait() {
     if (acting) return;
     const now = readQueue();
     if (!now) return;
-    const keys = W.trackKeys(findWithoutAgent(now), findSilent(now));
+    // A track waiting in the gate queue is not silent, as pulse-check and the stuck sweep say (audit 11.12).
+    let gate = {};
+    try {
+      gate = require('./lib/pulseRuns.js').gateSnapshot();
+    } catch {
+      gate = {};
+    }
+    const SWW = require('./lib/stuckSweep.js');
+    const notGated = (list) => (list ?? []).filter((x) => {
+      try {
+        return !SWW.waitingForGate(x?.id ?? x, gate);
+      } catch {
+        return true;
+      }
+    });
+    const keys = W.trackKeys(notGated(findWithoutAgent(now)), notGated(findSilent(now)));
     const seen = readSeen();
     const fresh = keys.filter((k) => !seen.includes(k));
     // Written also when nothing is new: a finding that went away may wake it again if it comes back.

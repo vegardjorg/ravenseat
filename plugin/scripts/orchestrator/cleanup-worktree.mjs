@@ -297,7 +297,10 @@ export function assess(w, { against = 'HEAD', minAgeHours = 0, main, abandon = f
   input.forNew = forNewTime(w.path, minAgeHours);
   if (input.forNew) return shouldCleanUp(input);
   const s = git(['-C', w.path, 'status', '--porcelain'], main);
-  input.dirty = s.ok ? s.out.split('\n').filter(Boolean).length : -1;
+  // As lib/tidy.js: an untracked file on IGNORE_UNTRACKED (track-result.md) in a merged worktree is not work (audit 11.12).
+  const ignore = new Set(require('./lib/tidy.js').IGNORE_UNTRACKED);
+  const harmless = (l) => input.merged && l.startsWith('?? ') && ignore.has(l.slice(3).trim().replace(/^"|"$/g, ''));
+  input.dirty = s.ok ? s.out.split('\n').filter(Boolean).filter((l) => !harmless(l)).length : -1;
   input.realLinkFolder = realLinkFolderIn(w.path);
   const answer = shouldCleanUp(input);
   // --abandon did not ask whether it is merged, so the answer must not say it is.

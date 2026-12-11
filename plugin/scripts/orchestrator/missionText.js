@@ -190,7 +190,10 @@ function filterClass(text, cls) {
  */
 function classFromBlock(body) {
   const lines = String(body).split(/\r?\n/);
-  const own = lines.find((l) => /^CLASS:/.test(l));
+  // Only the header (the lines above the first "## " heading): a "CLASS: K" line in the mission text below, such as a
+  // quoted example, must never strip a D/D+ task's rules (audit P0-3, 11.12).
+  const first = lines.findIndex((l) => l.startsWith('## '));
+  const own = (first >= 0 ? lines.slice(0, first) : lines).find((l) => /^CLASS:/.test(l));
   const candidate = own
     ? own.slice('CLASS:'.length).trim()
     : (lines.find((l) => /^## TRACK\b/.test(l))?.match(/\bclass\s+(D\+|[KDU])(?![\w+])/)?.[1] ??

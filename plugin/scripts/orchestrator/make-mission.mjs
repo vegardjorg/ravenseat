@@ -172,13 +172,16 @@ if (parts.length === 0) {
 for (let i = 0; i < parts.length; i += 2) {
   const id = parts[i];
   const lines = parts[i + 1].split(/\r?\n/);
-  const title = (lines.find((l) => l.startsWith('TITLE:')) ?? `TITLE: TRACK ${id}`)
+  const start = lines.findIndex((l) => l.startsWith('## '));
+  // TITLE, BLOCK and BRANCH come from the header only (above the "## " heading), never from the mission text, where a
+  // quoted line could change the branch or the migration block (audit P0-3, 11.12).
+  const head0 = start >= 0 ? lines.slice(0, start) : lines;
+  const title = (head0.find((l) => l.startsWith('TITLE:')) ?? `TITLE: TRACK ${id}`)
     .slice('TITLE:'.length)
     .trim();
-  const block = (lines.find((l) => l.startsWith('BLOCK:')) ?? 'BLOCK: (none)').slice('BLOCK:'.length).trim();
+  const block = (head0.find((l) => l.startsWith('BLOCK:')) ?? 'BLOCK: (none)').slice('BLOCK:'.length).trim();
   // Optional BRANCH: line; otherwise <branchPrefix><id> (default queue/<id>).
-  const branch = (lines.find((l) => l.startsWith('BRANCH:')) ?? `BRANCH: ${K.branchPrefix}${id}`).slice('BRANCH:'.length).trim();
-  const start = lines.findIndex((l) => l.startsWith('## '));
+  const branch = (head0.find((l) => l.startsWith('BRANCH:')) ?? `BRANCH: ${K.branchPrefix}${id}`).slice('BRANCH:'.length).trim();
   const raw = lines
     .slice(start >= 0 ? start : 0)
     .join('\n')

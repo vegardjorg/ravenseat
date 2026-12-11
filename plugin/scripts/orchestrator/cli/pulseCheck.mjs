@@ -424,6 +424,15 @@ function stuckFacts(queue, { scratch = null, found = null, silent = [], gate = {
     reports,
     base: baseFact(),
     ciWatchOn,
+    // The CI file's own red (ci-health.json): with push.ciRedBlocksMerge off the base file never says it (audit 11.12).
+    ciRed: (() => {
+      try {
+        const BH = require('./lib/baseHealth.js');
+        return BH.ciRedOpen(BH.readCiState(FOLDER));
+      } catch {
+        return null;
+      }
+    })(),
     silent,
     gate,
     runs: runFacts(now),
@@ -481,6 +490,11 @@ function sweepDeps() {
  * `drop` is the silent tracks whose SILENT line the sweep replaced (resumed, or waiting in the gate queue). Never throws.
  */
 function stuckSweep(queue, { scratch = null, found = null, silentAll = [], gate = gateSnapshot(), args = {}, deps = null, now = Date.now() } = {}) {
+  // The same lock as the piggyback run (JAM-9d): before, the pulse read and wrote stuck-sweep.json without it, so a
+  // fill's piggyback and the pulse could both act on one state (audit P0-11, 11.12). Busy: this pulse skips the sweep.
+  const lock = require('./lib/stuckPiggyback.js').lockFor(FOLDER);
+  const held = lock ? lock.take() : true;
+  if (!held) return { items: [], lines: ['(stuck sweep: another command holds stuck-sweep.json; skipped this pulse)'], drop: new Set() };
   try {
     const setup = SW.setupFrom(CONFIG);
     const memory = SW.readMemory(FOLDER);
@@ -496,6 +510,8 @@ function stuckSweep(queue, { scratch = null, found = null, silentAll = [], gate 
     return { items: r.items, lines: r.lines, drop };
   } catch (e) {
     return { items: [], lines: [`(stuck sweep: ${String(e?.message ?? e).split('\n')[0]})`], drop: new Set() };
+  } finally {
+    if (lock && held) lock.give();
   }
 }
 
@@ -531,8 +547,11 @@ export function stuckPiggyback({ readOnly = false } = {}) {
 
 const BM = require('./lib/batchMerge.js');
 const RH = require('./lib/logic/reviewHold.js');
-/** One merge step of a run may take this long (a gate slot wait and a full gate); the lock is refreshed per step. */
-const AUTO_STEP_MS = 3 * 60 * 60 * 1000;
+/**
+ * One merge step of a run may take this long; the lock is refreshed per step. A batch step is up to maxRounds gates
+ * plus a culprit search, so 3 h killed it part-way (audit 11.12): lib/batchMerge.js autoStepMs derives it.
+ */
+const AUTO_STEP_MS = BM.autoStepMs(CONFIG);
 const AUTO_PLAN_MS = 10 * 60 * 1000;
 
 /** The environment of the run and its commands: no piggyback sweep, no wait mode (the run itself waits). */
@@ -742,7 +761,8 @@ function rowsWithStarts(buf) {
     const line = buf.toString('utf8', pos, end).trim();
     if (line) {
       try {
-        out.push({ row: JSON.parse(line), start: pos });
+        // end: the byte after the row's newline (null for a last line with no newline yet, which may still grow).
+        out.push({ row: JSON.parse(line), start: pos, end: nl < 0 ? null : nl + 1 });
       } catch {
         /* half line from a concurrent writer */
       }
@@ -789,14 +809,21 @@ export function timeLogRowsFrom(log, fromMs, { fallback = (from) => readTimeLog(
     let before = trusted ? saved.before : 0;
     let offset = start;
     const cut = fromMs - PULSE_IDX_SLACK_MS;
+    let hit = false;
+    let pastOld = null; // the end of the last complete row read so far, when no row in the window came yet
     for (const x of list) {
       const t = Date.parse(x.row?.time ?? '');
       if (Number.isFinite(t) && t >= cut) {
         offset = start + x.start;
+        hit = true;
         break;
       }
       if (Number.isFinite(t)) before = Math.max(before, t + 1);
+      if (x.end != null) pastOld = x.end;
     }
+    // Every row older than the window: the offset moves past them, or the same chunk was read again each pulse (audit
+    // 11.12). A last line without a newline is left for the next read.
+    if (!hit && pastOld != null) offset = start + pastOld;
     if (!trusted || offset !== start) {
       const headLen = Math.min(PULSE_IDX_HEAD, size);
       try {
@@ -861,7 +888,6 @@ export function pulseLog(queue) {
 
 /** `ravenseat pulse-check` (the usage is at the top of queue.mjs and of this file). */
 export function cmdPulseCheck() {
-  if (require('./lib/baseHealth.js').ciRedOpenIn(FOLDER)) spawnSync(process.execPath, [path.join(HERE, 'push-check.mjs'), '--ci-recheck'], { stdio: 'inherit', timeout: 30_000 });
   const args = parseArgs(a.slice(1));
   if (args.error) {
     console.error(`ravenseat pulse-check: ${args.error}. ${USE}`);
@@ -873,6 +899,14 @@ export function cmdPulseCheck() {
     console.log(end);
     process.exitCode = 0;
     return;
+  }
+  // The CI recheck runs after the away-loop end (whose contract is one line and nothing else) and its output is
+  // piped: it printed straight into the pulse before (audit 11.12). Its last line is carried as a pulse line.
+  let ciRecheckLine = null;
+  if (require('./lib/baseHealth.js').ciRedOpenIn(FOLDER)) {
+    const r = spawnSync(process.execPath, [path.join(HERE, 'push-check.mjs'), '--ci-recheck'], { encoding: 'utf8', stdio: 'pipe', timeout: 30_000 });
+    const last = String(r.stdout ?? '').trim().split('\n').filter(Boolean).pop();
+    if (last) ciRecheckLine = last.trim();
   }
   const queue = read();
   // The marker, as orchestrator pulse writes it (--session, otherwise QUEUE_SESSION, otherwise the previous name).
@@ -919,6 +953,7 @@ export function cmdPulseCheck() {
   // pulse after a compaction still knows not to start new tracks. A plain SILENT is two lines only while drained.
   const drain = L.drainLine(queue, CLI);
   if (drain) lines.push(drain);
+  if (ciRecheckLine) lines.push(`CI recheck: ${ciRecheckLine}`);
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
   lines.push(...waiting.lines, ...sweep.lines, ...auto.lines);

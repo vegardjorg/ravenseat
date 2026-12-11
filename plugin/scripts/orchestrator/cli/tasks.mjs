@@ -20,7 +20,7 @@ import path from 'node:path';
 import {
   a, autoAcceptContext, autoAcceptIn, byName, checkExpect, CONFIG, CLI, die, edit, editLogged, FILE, FOLDER, FX, KK, L, lastEntry, LM, MIGR, P,
   missionMovedJson, missionMovedLine, moveLongMission, namedIds, positional, PR, queueBranchId, read, readPlans, restoreArchived, undoHint, val, values, withLock, write,
-  require, startCheckLines, readMission,
+  require, startCheckLines, readMission, pathProbes,
 } from './context.mjs';
 import { highestMigr } from './tracks.mjs';
 import { configSavedLine, guardWeakening, logWeakened } from './settings.mjs';
@@ -403,8 +403,9 @@ export function cmdAdd() {
     const after = [...queue.tasks, ...newOnes.map((n) => ({ status: 'waiting', ...n }))];
     // A dependency cycle (X1 waits on X2, X2 on X1) would leave every task in it waiting forever, without a word.
     // Checked in lite mode too: a cycle stalls the queue whatever the mode.
+    const cycles = L.dependencyCycles(after);
     for (const n of newOnes) {
-      const f = L.cycleError({ status: 'waiting', ...n }, after);
+      const f = L.cycleError({ status: 'waiting', ...n }, after, { cycles });
       if (f.length) error.push(`${n.id ?? '(without id)'}: ${f.join('; ')}`);
     }
     for (const n of LITE ? [] : newOnes) {
@@ -711,7 +712,8 @@ function registerFilesQuestions(queue, newOnes) {
       const o = queue.tasks.find((x) => x?.id === n?.id);
       if (!o || o.class === 'U') continue;
       const text = n?.mission == null ? '' : (readMission(n).text ?? '');
-      const files = SC.protectedNamedPaths({ ...o, mission: text }, protectedPaths);
+      // The same exists / ignored probes as the start check: without them a gitignored path made a false question.
+      const files = SC.protectedNamedPaths({ ...o, mission: text }, protectedPaths, pathProbes());
       const fq = SC.filesQuestion({ ...o, mission: text }, files);
       if (!fq) continue;
       const command = SC.filesQuestionCommandFor(fq, { ravenseat: CLI });

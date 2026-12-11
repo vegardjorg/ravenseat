@@ -483,7 +483,10 @@ function git(cwd, args) {
  * ordinary command costs nothing more. A false hit only means the line is read.
  */
 // --post: a GitHub write (issues report, pr, release-notes; lib/approvalAsk.js rule outbound-github).
-const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--(?:set-)?by\b|\baccept\b|\bapprove\b|\/api\/|x-queue-key|--post\b|--apply-recommended\b/i;
+// --key-file and settings set (PERM-6) were missing, so both rules in lib/approvalAsk.js were never reached (audit P0-4).
+const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--(?:set-)?by\b|\baccept\b|\bapprove\b|\/api\/|x-queue-key|--post\b|--apply-recommended\b|--key-file\b|\bsettings\s+set\b/i;
+// A permission grant (PERM-6) still asks with approvals.ask off (approvalAsk.js ASK-OFF), so it is read on either way.
+const GRANT_SHAPED = /\bsettings\s+set\s+\S*permissions\./i;
 // gh1 item 3: the GitHub CLI as a word (`gh`, `gh.exe`, a path to it), so the main session's gh writes reach the
 // gh-write ask (lib/pushGuard.js ghWriteFinding). A false hit only means the line is read.
 const GH_SHAPED = /(^|[\s;&|("'`\\/{])gh(\.exe)?(?=$|[\s;&|)"'`}])/i;
@@ -657,7 +660,7 @@ export function decideShell(p, ctx = {}) {
   const mainSession = !agentGuard.subagent;
   const approvalsOn = !guarded && mainSession && require('./lib/approvalAsk.js').setupOf(k).ask;
   // gh1 round 5 (owner decision): a main-session gh line is read on whatever approvals.ask says.
-  const maybeOverride = !guarded && mainSession && ((approvalsOn && OVERRIDE_SHAPED.test(command)) || GH_SHAPED.test(command) || /--post\b/i.test(command));
+  const maybeOverride = !guarded && mainSession && ((approvalsOn && OVERRIDE_SHAPED.test(command)) || GH_SHAPED.test(command) || /--post\b/i.test(command) || GRANT_SHAPED.test(command));
   if (!gitContext && !guarded && !maybeOverride) return quiet();
   // Gate evidence (lib/gateEvidence.js): a queue agent may not record or touch it (deny; the orchestrator is free).
   // agentGuard.queueRules false lifts it with the other queue agent rules.
@@ -700,7 +703,13 @@ export function decideShell(p, ctx = {}) {
     agentType,
     guardedTypes,
     agentGuard,
-    knownPackage: guarded ? c.knownPackage(command, cwd) : undefined,
+    // Lazy: npxDir costs four git spawns, and most guarded lines never ask about a package (audit 11.12).
+    knownPackage: guarded
+      ? (() => {
+          let kp = null;
+          return (name) => (kp ??= c.knownPackage(command, cwd))(name);
+        })()
+      : undefined,
     // guards.agentPackages (tc1): the owner's extra npx names; lib/pushGuard.js checks each name.
     agentPackages: guarded ? k.guards?.agentPackages : undefined,
     batchQuestion: () => Q.batchQuestion(cwd, k),

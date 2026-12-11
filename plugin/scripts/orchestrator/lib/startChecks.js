@@ -432,7 +432,12 @@ function protectedNamedPaths(task, protectedPaths, { exists = () => false, ignor
   const OFA = require('./ownedFilesAdd.js');
   const { ACTION_MAX_FILES } = require('./questionActions.js');
   const list = Array.isArray(protectedPaths) ? protectedPaths : [];
-  const prot = (p) => OFA.isProtected(norm(p), list);
+  // A folder named without its "/" (".claude", "scripts/orchestrator") is also tried as the folder entry "x/" in the
+  // list; asPath strips the slash, so a folder entry never matched (audit 11.12).
+  const prot = (p) => {
+    const n = norm(p);
+    return OFA.isProtected(n, list) || (!n.endsWith('/') && OFA.isProtected(`${n}/`, list));
+  };
   const doneWhen = typeof task?.done_when === 'string' ? task.done_when : '';
   // done_when first: a "Do NOT touch" section at the end of the mission would otherwise swallow it.
   const mission = [doneWhen, task?.mission ?? ''].filter(Boolean).join('\n\n');

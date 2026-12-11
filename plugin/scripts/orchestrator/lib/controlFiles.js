@@ -147,8 +147,12 @@ const WRITES = new RegExp(
     '\\bgit\\b.*\\b(?:checkout|restore|rm|mv|apply|stash|reset)\\b|\\bopen\\s*\\([^)]*,\\s*[wax]b?\\+?\\s*\\)',
   'i',
 );
-/** A redirection (> or >>, also &> and *>) and its target word; 2>&1, => and -> are not. */
-const REDIRECT = /(?:^|[^0-9=>-])(?:&|\*)?>>?\|?\s*([^\s;|&<>()]+)/g;
+/**
+ * A redirection (> or >>, also &>, *> and one with a file descriptor: 1>, 2>>) and its target word; 2>&1 (no target
+ * word after the &), => and -> are not. A digit before > used to pass, so `echo x 1> CLAUDE.md` was let through (audit
+ * P0-5, as awayMode.js B3).
+ */
+const REDIRECT = /(?:^|[^=>-])(?:&|\*)?>>?\|?\s*([^\s;|&<>()]+)/g;
 /** The words a path can stand in, after quotes are gone. */
 const SPLIT = /[\s=(),;|&<>{}[\]+]+/;
 

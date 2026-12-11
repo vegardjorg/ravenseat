@@ -367,7 +367,8 @@ function isAutoLoaded(file, rules = readRules()) {
   const name = path.posix.basename(n);
   return rules.autoLoaded.some((a) => {
     const x = norm(a).replace(/^\.\//, '');
-    if (!x.includes('/')) return name === x;
+    // Without case, as the path form below: claude.md is CLAUDE.md on Windows and macOS (audit 11.12).
+    if (!x.includes('/')) return name.toLowerCase() === x.toLowerCase();
     return n === x || n.toLowerCase().endsWith(`/${x.toLowerCase()}`);
   });
 }

@@ -90,6 +90,13 @@ export function receiveRecord({
       result?.status !== 'PARTIAL' && reviewTip
         ? DR.reviewRecord({ tip: reviewTip, mergeBase: reviewBase, now: new Date().toISOString(), reviewers })
         : null;
+    // A receive again on the same tip with the same reviewers keeps review_at: a new time hid the reviews already
+    // written for this tip from the review gate (it counts only reports after review_at; audit 11.12).
+    const sameReview =
+      record &&
+      record.review_sha === o.review_sha &&
+      JSON.stringify([...record.review_reviewers].sort()) === JSON.stringify([...(o.review_reviewers ?? [])].sort());
+    if (record && sameReview && o.review_at) record.review_at = o.review_at;
     if (record) Object.assign(o, record);
     // The gates and the done command are green on this delivery: an earlier gate-red is over.
     if (result?.status !== 'PARTIAL' && L.openBlockOf(o)?.code === 'gate-red') L.closeBlock(o);

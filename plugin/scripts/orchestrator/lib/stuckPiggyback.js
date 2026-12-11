@@ -125,4 +125,4 @@ function boardLine(folder, { cfg = {}, now = Date.now(), cli = 'ravenseat', read
   }
 }
 
-module.exports = { due, run, summary, boardLine };
+module.exports = { due, run, summary, boardLine, lockFor };

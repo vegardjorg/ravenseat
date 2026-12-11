@@ -99,7 +99,8 @@ export function registerReviewItems(id, reports) {
       }),
     );
     const m = RI.mergeItems(o.review_items, items, { now });
-    if (m.added.length) o.review_items = m.items;
+    // Saved when anything changed, also when a finding only joined an existing item as `also` (that was lost; audit 11.12).
+    if (m.added.length || JSON.stringify(m.items) !== JSON.stringify(o.review_items ?? [])) o.review_items = m.items;
     // IN-10 #41: a green delta review closes the H and M items it was asked to check as "fixed <tip>". Friction: none
     // (no stop, no tokens); it closes items the delta review confirmed, so the orchestrator does not run --commit per
     // item. reviewItems.deltaClose false leaves them open, as before.

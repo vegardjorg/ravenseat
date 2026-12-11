@@ -25,8 +25,10 @@ function norm(p) {
  * Exact path otherwise. (Deliberately simple: glob patterns would give false security.)
  */
 function fileOverlap(a, b) {
-  const x = norm(a);
-  const y = norm(b);
+  // Without case, as mergeGuard.js and hotspots: Src/A.js is src/a.js on Windows and macOS, so two owners of the same
+  // file were let through (audit 11.12). On Linux it only makes two near-same names wait on each other.
+  const x = norm(a).toLowerCase();
+  const y = norm(b).toLowerCase();
   if (x === y) return true;
   if (x.endsWith('/') && y.startsWith(x)) return true;
   if (y.endsWith('/') && x.startsWith(y)) return true;

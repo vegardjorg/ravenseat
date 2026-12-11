@@ -43,7 +43,7 @@ export function currentInbox(queue, { now = Date.now() } = {}) {
   }
   let ageLimits = {};
   try {
-    ageLimits = S.ageBounds(queue, { now });
+    ageLimits = S.ageBounds(require('./lib/queueArchive.js').withArchive(queue, FOLDER), { now });
   } catch {
     /* no time history: no aging */
   }

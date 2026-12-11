@@ -265,9 +265,16 @@ function lookup(folder, id) {
  * The queue with the archived tasks added last, each marked archived: true (a new object; the queue is not changed).
  * A task in both files is the queue's copy.
  */
+const brokenSaid = new Set();
 function withArchive(queue, folder) {
   const tasks = Array.isArray(queue?.tasks) ? queue.tasks : [];
-  const extra = folder ? load(folder).tasks : [];
+  const got = folder ? load(folder) : { state: 'missing', tasks: [] };
+  // A broken archive was left out without a word, so history looked empty (audit, 11.12): one stderr line per process.
+  if (got.state === 'broken' && !brokenSaid.has(folder)) {
+    brokenSaid.add(folder);
+    process.stderr.write(`WARNING: ${got.error}\n`);
+  }
+  const extra = got.tasks;
   if (!extra.length) return queue;
   const have = new Set(tasks.map((o) => String(o?.id)));
   return { ...queue, tasks: [...tasks, ...extra.filter((o) => !have.has(String(o.id))).map((o) => ({ ...o, archived: true }))] };

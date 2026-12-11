@@ -272,7 +272,8 @@ function batchId(pid, register, used) {
 function batchSuggestion(queue) {
   const register = queue.projects ?? {};
   const perId = new Map((queue.tasks ?? []).map((o) => [o.id, o]));
-  const used = new Set(perId.keys());
+  // An archived task's id is taken too (add refuses it; audit 11.12).
+  const used = new Set([...perId.keys(), ...Object.keys(queue.archived ?? {})]);
   const out = [];
   for (const g of batchGroups(queue)) {
     if (!g.ready || g.invalid) continue;
@@ -374,6 +375,40 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
 
   const first = parts[0];
   const pids = parts.map((o) => projectFor(o, register));
+  /**
+   * Audit P0-12 (11.12): the pack dropped done_when, acceptance, hotspot_patch, plan, risk_first, sources, issue, model
+   * and effort without a word. Lists are joined; a part's acceptance keeps its id in front; one done command shared by
+   * every part stays the done command, otherwise each part's goes into acceptance; a value that differs between the
+   * parts (plan, issue, model, effort) is only kept when they all agree.
+   */
+  const packKeptFields = (out, list) => {
+    const same = (f) => {
+      const v = list.map((o) => (o[f] == null ? null : JSON.stringify(o[f])));
+      return v.every((x) => x != null && x === v[0]) ? list[0][f] : undefined;
+    };
+    const asList = (v) => (Array.isArray(v) ? v : v == null || v === '' ? [] : [v]);
+    const acceptance = [];
+    for (const o of list) for (const a of asList(o.acceptance)) acceptance.push(`${o.id}: ${typeof a === 'string' ? a : JSON.stringify(a)}`);
+    const done = same('done_when');
+    if (done !== undefined) out.done_when = done;
+    else for (const o of list) if (o.done_when) acceptance.push(`${o.id}: its done command is green: \`${o.done_when}\``);
+    if (acceptance.length) out.acceptance = acceptance;
+    const hot = unionField(list, 'hotspot_patch');
+    if (hot.length) out.hotspot_patch = hot;
+    if (list.some((o) => o.risk_first === true)) out.risk_first = true;
+    const src = [];
+    const seenSrc = new Set();
+    for (const o of list)
+      for (const s of Array.isArray(o.sources) ? o.sources : []) {
+        const k = JSON.stringify(s);
+        if (!seenSrc.has(k)) (seenSrc.add(k), src.push(s));
+      }
+    if (src.length) out.sources = src;
+    for (const f of ['plan', 'issue', 'model', 'effort']) {
+      const v = same(f);
+      if (v !== undefined) out[f] = v;
+    }
+  };
   const sources = parts.filter((o) => o.source).map((o) => `${o.id}: ${o.source}`);
   // IN-10c #4: the parts' bonus entries (review findings placed in them, and the orchestrator's additions) go along:
   // batchMissionText writes them under each part, the files they name are owned, and the title and minutes count them.
@@ -411,6 +446,7 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
     const u = unionField(parts, field);
     if (u.length) fresh[field] = u;
   }
+  packKeptFields(fresh, parts);
   if (fresh.project === WITHOUT_PROJECT) delete fresh.project;
   // The parts' client (all the same, checked above); a default pack stays without the field, as before.
   if (packClient(first) !== DEFAULT_CLIENT()) fresh.client = packClient(first);

@@ -45,7 +45,7 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
     if (e.type === 'user' && e.origin && e.origin.kind === 'human' && !e.isCompactSummary) {
       lastOwner = { at, text: textOf(e.message && e.message.content) };
       // A new owner turn has taken everything queued before it.
-      while (queued.length && queued[0].at <= at) queued.shift();
+      while (queued.length && !(Date.parse(queued[0].at) > Date.parse(at))) queued.shift();
     } else if (
       e.type === 'attachment' &&
       e.attachment &&
@@ -57,15 +57,22 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
       if (e.message.content.some((c) => c && c.type === 'text' && String(c.text || '').trim())) lastAnswerAt = at;
     }
   }
-  const live = queued.filter((q) => !(now - Date.parse(q.at) > QUEUED_MAX_MS));
+  // A time that does not parse never holds steps (NaN compared with anything is false, which kept such an entry forever).
+  const live = queued.filter((q) => {
+    const t = Date.parse(q.at);
+    return Number.isFinite(t) && now - t <= QUEUED_MAX_MS;
+  });
   if (live.length) return { pending: true, waiting: true, at: live[0].at, text: live.map((q) => q.text).join(' / ') };
-  if (lastOwner && lastOwner.at > lastAnswerAt) return { pending: true, waiting: false, at: lastOwner.at, text: lastOwner.text };
+  const ownerMs = lastOwner ? Date.parse(lastOwner.at) : NaN;
+  const answerMs = lastAnswerAt ? Date.parse(lastAnswerAt) : -Infinity;
+  if (lastOwner && Number.isFinite(ownerMs) && ownerMs > answerMs) return { pending: true, waiting: false, at: lastOwner.at, text: lastOwner.text };
   return { pending: false };
 }
 
 // The queue steps the guard holds back: they start or move work, so they wait until the owner has been answered.
 // Reads (show, info, pulse, changelog), owner records (resolve, undo) and gates are not steps.
-const STEP = /\b(?:ravenseat|queue\.mjs)\s+(fill|start|merge|receive|resume|approve|triage|batch\s+pack|wait)\b/;
+// ravenseat.mjs: the vendored install (`node scripts/orchestrator/ravenseat.mjs fill`).
+const STEP = /\b(?:ravenseat(?:\.mjs)?|queue\.mjs)["']?\s+(fill|start|merge|receive|resume|approve|triage|batch\s+pack|wait)\b/;
 function isQueueStep(command) {
   const m = STEP.exec(String(command || ''));
   return m ? m[1].replace(/\s+/g, ' ') : null;

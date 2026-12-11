@@ -732,9 +732,12 @@ const inNodeModules = (x) => /(^|[\\/])node_modules([\\/]|$)/i.test(String(x).re
 function writesNodeModules(t, i0) {
   const word = commandWord(t[i0]);
   if (['npm', 'pnpm', 'yarn', 'bun'].includes(word)) {
-    const sub = t.slice(i0 + 1).find((x) => !x.startsWith('-'));
-    if (sub == null) return word === 'yarn';
-    return NODE_MODULES_WRITERS.has(String(sub).toLowerCase());
+    // pmSubcommand skips an option's value (`npm --prefix . ci` read "." as the subcommand and passed; audit 11.12). A
+    // subcommand it cannot place is read as a write (fail closed).
+    const p = pmSubcommand(t.slice(i0 + 1));
+    if (p.unplaced) return true;
+    if (p.sub == null) return word === 'yarn';
+    return NODE_MODULES_WRITERS.has(String(p.sub).toLowerCase());
   }
   if (REMOVERS.has(word)) return t.slice(i0 + 1).some((x) => !x.startsWith('-') && inNodeModules(x));
   return false;

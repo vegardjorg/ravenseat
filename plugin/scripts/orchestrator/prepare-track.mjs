@@ -109,6 +109,14 @@ const ps = (s) => `'${s.split("'").join("''")}'`;
 function makeLink(filePath, measure) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   if (process.platform === 'win32') {
+    // A junction through node itself (no admin rights needed, as New-Item -ItemType Junction): one powershell.exe start
+    // per link cost about a second (audit 11.12). PowerShell stays as the fallback when node's call fails.
+    try {
+      fs.symlinkSync(path.resolve(measure), filePath, 'junction');
+      return '';
+    } catch {
+      /* below */
+    }
     const r = spawnSync(
       'powershell.exe',
       [
@@ -194,7 +202,9 @@ const measureCommits = measureExists
 const otherWorktree = (() => {
   if (!CONTINUE) return null;
   const filePath = worktreeWithBranch(git('worktree', 'list', '--porcelain').out, BRANCH);
-  return filePath && path.resolve(filePath) !== WT ? filePath : null;
+  // Without case on Windows: C:\x and c:\x are one folder, so a drive-letter difference gave a false "other worktree".
+  const key = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+  return filePath && key(filePath) !== key(WT) ? filePath : null;
 })();
 const b = CONTINUE
   ? continueDecision({

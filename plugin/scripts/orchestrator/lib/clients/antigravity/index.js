@@ -2,8 +2,7 @@
 // clients/antigravity/index.js: the Antigravity adapter (AG-INT-1). Pure functions only: it builds what to start, it
 // never starts a process, registers a hook or writes a file.
 //
-// NOT REGISTERED: this folder is not in ADAPTERS in lib/clients/index.js, so nothing in the queue reaches it yet.
-// Registering it is one line there (owned by CLI-B1); until A1-A5 in plans/antigravity-orchestrator-build-plan-2026-12-07.md
+// Registered in lib/clients/index.js (ENTRIES). Until A1-A5 in plans/antigravity-orchestrator-build-plan-2026-12-07.md
 // are answered by a real Antigravity run, `readiness` says what is still unverified.
 //
 // What it does: turns a mission descriptor (lib/logic/missionDescriptor.js) into a dispatch intent, in one of two

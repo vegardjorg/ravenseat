@@ -190,6 +190,9 @@ function readJson(file, { onCorrupt = 'fail', fallback = null, describe, cache =
     if (hit && 'value' in hit) return hit.value;
   }
   let text;
+  // The stat is taken BEFORE the read: a write between the read and a later stat would cache old content under the new
+  // file's stat (audit, 11.12). Marked good only when the file did not change around the read.
+  const before = statOf(file, f);
   try {
     text = f.readFileSync(file, 'utf8');
   } catch (e) {
@@ -198,7 +201,9 @@ function readJson(file, { onCorrupt = 'fail', fallback = null, describe, cache =
   }
   try {
     const value = JSON.parse(String(text).replace(/^\uFEFF/, ''));
-    markGood(file, f, cache ? value : undefined);
+    const after = statOf(file, f);
+    if (before && after && sameStat(before, after))
+      seenOf(f).set(path.resolve(file), { ...after, good: true, ...(cache ? { value } : {}) });
     return value;
   } catch (e) {
     if (onCorrupt === 'fail') throw new StoreCorruptError(file, e, SF.recoveryHint(file, { fs: f, describe }));

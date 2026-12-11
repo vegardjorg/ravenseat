@@ -652,6 +652,13 @@ function removeCleanCopy() {
 function onSignal(sig) {
   if (runningChild) killTree(runningChild);
   releaseSlot();
+  // Ending by the signal below fires no 'exit' on POSIX, so the evidence lock is given back here (audit P0-7). Before
+  // its variables exist (a signal during start-up) there is nothing to give back.
+  try {
+    releaseEvidenceLock();
+  } catch {
+    /* error-ignored: no lock taken yet */
+  }
   removeGateTemp(); // ending by the signal below fires no 'exit' on POSIX
   removeCleanCopy(); // after the tree is killed, so no process holds its files
   if (process.platform === 'win32') process.exit(3221225786);
@@ -1978,7 +1985,8 @@ if (FILE_PLAN?.runs.length) {
   const results = [];
   for (const run of FILE_PLAN.runs) {
     const t0 = Date.now();
-    const r = await runShell(run.rerun, { timeoutMs: rerunDeadline ? Math.max(1000, rerunDeadline - t0) : null, progressMs: PROGRESS_MS });
+    // stallMs as on the main run: a hung rerun ends as STALLED instead of holding the slot for its whole budget (audit P0-7).
+    const r = await runShell(run.rerun, { timeoutMs: rerunDeadline ? Math.max(1000, rerunDeadline - t0) : null, progressMs: PROGRESS_MS, stallMs: STALL_MS });
     const sec = (Date.now() - t0) / 1000;
     results.push(r);
     const out = `${r.out}${r.timedOut ? `\n(stopped after the time budget of ${budgetSec} s: ${budgetSource})` : ''}`;
@@ -2093,7 +2101,7 @@ if (RERUN.commands.length) {
   let rerunTimedOut = false;
   for (const command of RERUN.commands) {
     const t0 = Date.now();
-    const r = await runShell(command, { timeoutMs: rerunDeadline ? Math.max(1000, rerunDeadline - t0) : null, progressMs: PROGRESS_MS });
+    const r = await runShell(command, { timeoutMs: rerunDeadline ? Math.max(1000, rerunDeadline - t0) : null, progressMs: PROGRESS_MS, stallMs: STALL_MS });
     const sec = (Date.now() - t0) / 1000;
     // A rerun only follows a real red (a time-out is never rerun), so a stop here leaves the command red: the first run
     // failed. Only the verdict line names the stop; timedOutGates (the closing line's TIMEOUT count) stays first-run only.

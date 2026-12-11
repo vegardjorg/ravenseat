@@ -537,7 +537,10 @@ const FINISHED = new Set(['done', 'cancelled']);
 function questionPending(queue, sp) {
   const q = Object.hasOwn(queue?.question ?? {}, sp) ? queue.question[sp] : null;
   if (!Array.isArray(q?.after) || !q.after.length) return [];
-  const perId = new Map((queue?.tasks ?? []).map((o) => [o.id, o]));
+  // The withIndex map when one is open (projects.js indexFor), else a new one: no map per question in a loop (audit 11.12).
+  const tasks = queue?.tasks ?? [];
+  const ix = require('./projects.js').indexFor(tasks);
+  const perId = ix ? (ix.perId ??= new Map(tasks.map((o) => [o.id, o]))) : new Map(tasks.map((o) => [o.id, o]));
   return q.after.filter((id) => {
     const o = perId.get(id);
     return o != null && !FINISHED.has(o.status);
@@ -712,6 +715,18 @@ function resolveWaitsLines(list, { max = 10 } = {}) {
  * not added again. Without an answer nothing happens. Mutates the queue.
  * @returns {{ id: string, sp: string }[]} the additions that were made
  */
+/**
+ * The question ids a track registered on its track-question or owner-question blocks (open or closed). A track's
+ * question lives there, not in waiting_on, so without this an answer to it never reached the mission (audit P0-1, 11.12).
+ */
+function registeredOn(o) {
+  const out = new Set();
+  for (const b of Array.isArray(o?.blocks) ? o.blocks : [])
+    if (b && (b.code === 'track-question' || b.code === 'owner-question') && Array.isArray(b.registered))
+      for (const id of b.registered) out.add(id);
+  return out;
+}
+
 function ownerAnswerBonus(queue, ids, answer, now = new Date().toISOString()) {
   const s = answer == null ? '' : String(answer).trim();
   if (!s) return [];
@@ -720,7 +735,7 @@ function ownerAnswerBonus(queue, ids, answer, now = new Date().toISOString()) {
   for (const sp of [...new Set(ids ?? [])]) {
     for (const o of queue?.tasks ?? []) {
       if (['done', 'cancelled', 'external'].includes(o.status)) continue;
-      if (!(o.waiting_on ?? []).includes(sp) && !(o.merge_waiting_on ?? []).includes(sp)) continue;
+      if (!(o.waiting_on ?? []).includes(sp) && !(o.merge_waiting_on ?? []).includes(sp) && !registeredOn(o).has(sp)) continue;
       const fromFor = (Array.isArray(o.bonus) ? o.bonus : []).some(
         (t) =>
           typeof t?.text === 'string' &&
@@ -740,7 +755,7 @@ function ownerAnswerBonus(queue, ids, answer, now = new Date().toISOString()) {
  */
 function answerBlock(o, queue, { mark = null } = {}) {
   const resolved = new Set(queue.resolved ?? []);
-  const sp = (o.waiting_on ?? []).filter((x) => resolved.has(x));
+  const sp = [...new Set([...(o.waiting_on ?? []), ...registeredOn(o)])].filter((x) => resolved.has(x));
   if (!sp.length) return null;
   const lines = sp.map((id) => {
     const q = queue.question?.[id];

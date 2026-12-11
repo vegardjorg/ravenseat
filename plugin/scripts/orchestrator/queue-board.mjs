@@ -905,6 +905,8 @@ const server = http.createServer(async (req, res) => {
         } catch {
           /* broken queue file: no task either (a missing file already reads as empty) */
         }
+        // An archived task is on the board too (api/tasks.mjs reads it with QARCH.lookup); /open gave 404 (audit 11.12).
+        if (!ids.includes(task) && QARCH.lookup(FOLDER, task)) ids.push(task);
         if (!ids.includes(task)) return json(res, 404, { ok: false, message: `There is no task ${task} in the queue.` });
         route = `view=flat&task=${encodeURIComponent(task)}`;
         // --no-open: only the link without the key, for the owner to paste into the board's tab (which keeps its key).

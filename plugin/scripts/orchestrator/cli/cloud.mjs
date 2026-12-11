@@ -1004,9 +1004,11 @@ export function cmdCloud() {
       if (git(['branch', '-f', local, remove]) == null)
         die(`Could not set ${local} to ${REMOTE}/${branch} (is it checked out in a worktree?).`);
     } else if (git(['rev-parse', '-q', '--verify', `refs/heads/${local}`]) == null) {
-      git(['branch', local, remove]);
+      if (git(['branch', local, remove]) == null) die(`Could not create ${local} at ${REMOTE}/${branch}.`);
     } else if (git(['merge-base', '--is-ancestor', `refs/heads/${local}`, remove]) != null) {
-      git(['branch', '-f', local, remove]);
+      // A failed move was ignored, so cloud done recorded a branch that still pointed at the old tip (audit 11.12).
+      if (git(['branch', '-f', local, remove]) == null)
+        die(`Could not set ${local} to ${REMOTE}/${branch} (is it checked out in a worktree?).`);
     } else {
       die(`Local ${local} has commits that are not on ${REMOTE}/${branch}; merge by hand.`);
     }

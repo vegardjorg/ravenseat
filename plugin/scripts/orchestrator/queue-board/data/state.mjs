@@ -334,8 +334,8 @@ export function stateData(ctx) {
         uncommitted: g.uncommitted,
         branches,
         branchPrefix: ctx.BRANCH_PREFIX,
-        // Aging work against p85 for the class (only from queue.json).
-        ageLimits: S.ageBounds(queue),
+        // Aging work against p85 for the class, with the archive's done tasks (archiveDoneAfterDays; audit 11.12).
+        ageLimits: S.ageBounds(require('../../lib/queueArchive.js').withArchive(queue, ctx.FOLDER)),
         // SILENT tracks (the badge on the card; cached 60 s).
         silent: ctx.silentNow(queue),
         // SPINNING tracks (a Decisions card after an hour; cached 60 s, as the silent ones).

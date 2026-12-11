@@ -155,6 +155,8 @@ function recordPlanReview(queue, id, { result, note = null, setup, by = null, no
   if (result !== 'ok' && !text) return { error: `--plan ${result} needs --plan-note "..." (each point with file:line)` };
   if (text.length > NOTE_MAX) return { error: `the plan note is longer than ${NOTE_MAX.toLocaleString('en-US')} characters; keep it short` };
   const day = String(now).slice(0, 10);
+  // The review is in: the ask marker goes, as recordTriage clears it (audit 11.12).
+  delete o.triage_asked;
   // file:line or no note: a vague note is dropped, the review counts as ok.
   if (result !== 'ok' && !FILE_LINE.test(text)) {
     o.plan_review = { result: 'ok', at: now, dropped: result, ...(by ? { by: String(by) } : {}) };
@@ -189,7 +191,9 @@ function recordPlanReview(queue, id, { result, note = null, setup, by = null, no
     );
     if (s.error.length) return { error: s.error.join('; ') };
     o.waiting_on = [...new Set([...(o.waiting_on ?? []), question])];
-    L.openBlock(o, 'owner-question', { now: Date.parse(now), note: `plan review ask (${question})` });
+    const ob = L.openBlock(o, 'owner-question', { now: Date.parse(now), note: `plan review ask (${question})` });
+    // registered: closeAnsweredBlocks closes the block when this question is answered, also in free text (audit 11.12).
+    if (ob?.block) ob.block.registered = [...new Set([...(ob.block.registered ?? []), question])];
   }
   if (result !== 'ok') {
     const f = L.addToBonus(o, `PLAN REVIEW ${result} (${day}): ${text} (a read-only review before the start: check each point against the code)`, now);

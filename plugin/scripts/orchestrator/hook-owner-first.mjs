@@ -21,7 +21,7 @@ const TAIL = 3 * 1024 * 1024;
 function projectHasQueue(dir) {
   let d = path.resolve(dir || '.');
   for (let i = 0; i < 12; i++) {
-    if (fs.existsSync(path.join(d, 'queue.config.json'))) return true;
+    if (fs.existsSync(path.join(d, 'queue.config.json')) || fs.existsSync(path.join(d, '.ravenseat', 'queue.config.json'))) return true;
     const up = path.dirname(d);
     if (up === d) return false;
     d = up;
@@ -56,8 +56,16 @@ function main(raw) {
   else if (p.tool.name === 'Bash' || p.tool.name === 'PowerShell') step = isQueueStep(input.command);
   const ack = process.env.RAVENSEAT_OWNER_ACK !== 'off';
   if (!step && !ack) return;
-  const state = ownerPending(readTail(p.transcript));
+  let state = ownerPending(readTail(p.transcript));
   if (!state.pending) return;
+  // The receipt is often written in the same assistant message as this tool call, and Claude Code may not have flushed
+  // that text line to the transcript yet when the hook runs (seen 11.12: text 17:36:54.5, hook denied, next call
+  // passed). Wait once, briefly, and read again before denying.
+  if (!state.waiting) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
+    state = ownerPending(readTail(p.transcript));
+    if (!state.pending) return;
+  }
   // A queue step waits for the answer (OWNER-FIRST). Any other tool call waits only for a receipt (OWNER-ACK), and only
   // for a message that has come in: one still waiting in the input queue arrives after this tool call.
   if (step) process.stdout.write(JSON.stringify(H.deny('PreToolUse', denyReason(state, step))));
@@ -73,5 +81,6 @@ process.stdin.on('end', () => {
   } catch (e) {
     process.stderr.write(`hook-owner-first: ${e && e.message} (no decision)\n`);
   }
-  process.exit(0);
+  // exitCode, not exit(): a piped stdout on Windows is written asynchronously, and exit() can cut the decision off.
+  process.exitCode = 0;
 });

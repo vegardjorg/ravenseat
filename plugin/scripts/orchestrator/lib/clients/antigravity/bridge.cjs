@@ -151,7 +151,12 @@ async function main() {
   // Last line of defence: a policy that leaves a handle open cannot keep the hook running past its deadline.
   setTimeout(() => process.exit(process.exitCode ?? 2), HARD_EXIT_MS).unref();
   const policyPath = process.argv[3];
-  if (process.argv.length !== 4 || process.argv[2] !== '--policy' || !path.isAbsolute(policyPath) || !/\.c?js$/.test(policyPath)) {
+  // The policy must lie inside the orchestrator folder, as in the Codex bridge (trustedPolicyPath): any absolute .js
+  // path was loaded before (audit, 11.12).
+  const trustedRoot = path.resolve(__dirname, '..', '..', '..');
+  const rel = typeof policyPath === 'string' ? path.relative(trustedRoot, path.resolve(policyPath)) : '..';
+  const inside = !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+  if (process.argv.length !== 4 || process.argv[2] !== '--policy' || !path.isAbsolute(policyPath) || !/\.c?js$/.test(policyPath) || !inside) {
     process.stderr.write('Usage: node bridge.cjs --policy <absolute trusted integration module (.js or .cjs)>\n');
     process.exitCode = 2;
     return;

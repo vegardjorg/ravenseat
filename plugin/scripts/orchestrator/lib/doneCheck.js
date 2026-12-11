@@ -303,12 +303,23 @@ function fixCap(o, queue, cfg = {}) {
   const max = maxFixRoundsFor(o, cfg);
   const questionId = capQuestionId(o?.id, used);
   const reached = used >= max;
-  const byOwner = reached && (queue?.resolved ?? []).includes(questionId);
+  const byOwner = reached && answerAllowsRound(queue, questionId);
   return { used, max, reached, questionId, allowed: !reached || byOwner, byOwner };
 }
 
 /** The choices of a stuck-task question (the fix-round cap here, the plateau in fixPlateau.js); the first is recommended. */
 const STUCK_CHOICES = Object.freeze(['Another fix round', 'Take it over', 'Cancel the task']);
+
+/**
+ * Does the owner's answer to a stuck-task question allow a new round? Resolved, and not answered with "Take it over"
+ * or "Cancel the task" (choiceAnswer keeps the label first). Before, being resolved was enough, so "Cancel the task"
+ * still let the next fix round start (audit P0-10, 11.12). A free-text answer allows it, as before.
+ */
+function answerAllowsRound(queue, questionId) {
+  if (!(queue?.resolved ?? []).includes(questionId)) return false;
+  const a = String(queue?.resolutions?.[questionId]?.answer ?? '').trim();
+  return !STUCK_CHOICES.slice(1).some((c) => a === c || a.startsWith(`${c} (note:`));
+}
 
 /** if_yes and if_no of a stuck-task question: the commands each answer leads to. */
 function stuckLines(id, questionId) {
@@ -405,6 +416,7 @@ module.exports = {
   fixRoundsUsed,
   capQuestionId,
   fixCap,
+  answerAllowsRound,
   capQuestion,
   STUCK_CHOICES,
   stuckLines,

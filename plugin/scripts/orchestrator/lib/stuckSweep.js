@@ -309,6 +309,17 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
       next: `${cli} push-check --watch-ci ${base.tip} (a green rerun clears the red)`,
       action: { kind: 'spawn', args: ['push-check', '--watch-ci', String(base.tip)] },
     });
+  } else if (facts.ciRed?.sha && facts.ciWatchOn) {
+    // A CI red only in ci-health.json (push.ciRedBlocksMerge off): the same recheck (audit 11.12).
+    const sha = String(facts.ciRed.sha);
+    out.push({
+      state: 'ciGreen',
+      task: typeof facts.ciRed.fix_task === 'string' ? facts.ciRed.fix_task : null,
+      key: `ciGreen:${sha}`,
+      text: `CI red at ${short(sha)} (the CI file)`,
+      next: `${cli} push-check --watch-ci ${sha} (a green rerun clears the red)`,
+      action: { kind: 'spawn', args: ['push-check', '--watch-ci', sha] },
+    });
   }
   if (base?.status === 'red' && base.fix_task) {
     const fix = tasks.find((o) => o.id === base.fix_task);
@@ -340,7 +351,8 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
     out.push({
       state: 'silent',
       task: s.id,
-      key: `silent:${s.id}:${o?.started ?? ''}:${o?.round ?? o?.rounds?.length ?? ''}`,
+      // The round is in attempts (lib/logic/attempt.js) or resumed; o.round / o.rounds were never written (audit 11.12).
+      key: `silent:${s.id}:${o?.started ?? ''}:${o ? (require('./logic/attempt.js').current(o)?.round ?? o.resumed?.length ?? '') : ''}`,
       // The silence snapshot (lib/silentSnapshot.js) stays named: this line replaces the SILENT line that carried it.
       text: `no sign of life for ${ageText(Number(s.silent_ms ?? 0))} and no gate run of its own${s.snapshot ? ` (Evidence: ${s.snapshot})` : ''}`,
       next: `${cli} explain ${s.id}, then ${cli} resume ${s.id} --reason context${scratch ? ` --scratchpad ${scratch}` : ''}`,

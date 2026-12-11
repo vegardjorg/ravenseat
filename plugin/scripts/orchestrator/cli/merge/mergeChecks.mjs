@@ -232,6 +232,13 @@ export async function mergeChecks() {
       }),
     );
   }
+  // A batch merge cut off after its gate holds a fast-forward still to come: a solo merge in between moved the base
+  // under it (audit 11.12). '--batch' is merge.mjs BATCH_KEY.
+  if (ML.readState(FOLDER, '--batch'))
+    die(
+      `A batch merge was cut off after its gate (${ML.stateFile(FOLDER, '--batch')}): run ${CLI} merge --batch --resume ` +
+        `first, then merge ${id}. Nothing was done.`,
+    );
   const state0 = ML.readState(FOLDER, id);
   const force = a.includes('--force');
   // A PARTIAL delivery (receive sets delivered_partial, a later finished delivery clears it): merged only with

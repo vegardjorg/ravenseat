@@ -277,7 +277,13 @@ function scan(o) {
   const listed = parseWorktrees(list.out).filter((w) => !w.bare);
   // TIDY-FAST-1: `only` (one target path) inspects the main checkout and that worktree, not every worktree in the
   // repo (git status and merge-base per worktree made tidy --execute O(N^2) over 100+ worktrees).
-  const all = o.only ? listed.filter((w, i) => i === 0 || same(w.path, o.only)) : listed;
+  // onlyBranch (tidyBranch): the main checkout and the worktrees with that branch, so tidy.afterMerge does not probe
+  // every worktree after each merge (audit 11.12).
+  const all = o.only
+    ? listed.filter((w, i) => i === 0 || same(w.path, o.only))
+    : o.onlyBranch
+      ? listed.filter((w, i) => i === 0 || w.branch === o.onlyBranch)
+      : listed;
   // TIDY-FAST-1: untracked files that never block removal of a merged worktree (a track's own report).
   const ignoreUntracked = new Set((o.ignoreUntracked ?? IGNORE_UNTRACKED).map((x) => String(x).replace(/\\/g, '/')));
   const mainPath = all[0]?.path ?? main;
@@ -548,7 +554,7 @@ function execute(o) {
  * worktrees with that branch checked out are looked at; everything else is left alone.
  */
 function tidyBranch(branch, o) {
-  const picture = scan({ ...o, sizes: false });
+  const picture = scan({ ...o, sizes: false, onlyBranch: branch });
   const git = gitIn(o.main);
   const out = [];
   for (const w of picture.worktrees.filter((x) => x.branch === branch && !x.isMain)) {

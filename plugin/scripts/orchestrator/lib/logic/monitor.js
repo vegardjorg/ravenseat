@@ -278,9 +278,12 @@ function noAgentTracks(queue, { worktreeBranches, reportOf = () => null, rows = 
     } catch {
       ms = null; // unknown: the line stays
     }
-    return !(Number.isFinite(ms) && ms > now - x.age_ms);
+    // A sign of life since the start counts only while it is fresh: an agent that wrote once and then died before its
+    // worktree existed was hidden for good (audit P0-11, 11.12). Older than NO_AGENT_GRACE_MS: the line comes back.
+    return !(Number.isFinite(ms) && ms > now - x.age_ms && ms > now - NO_AGENT_GRACE_MS);
   });
 }
+const NO_AGENT_GRACE_MS = 15 * 60 * 1000;
 
 /** The warning lines for `noAgentTracks` (show, orchestrator pulse). Empty list when all is well. */
 function withoutAgentLines(list) {

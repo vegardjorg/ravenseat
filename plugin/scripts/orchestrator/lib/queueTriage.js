@@ -98,7 +98,8 @@ const ownTriageText = (text) => /^(?:TRIAGE |PLAN REVIEW |OWNER_ANSWER (?:triage
  * content field (CONTENT_FIELDS) of this task, and `missionMtimeMs` (the mission file, when the caller read it).
  */
 function lastEdit(o, queue, { missionMtimeMs = null } = {}) {
-  const times = [ms(o?.added_at), ms(o?.approved)];
+  // edited_at too: the changelog keeps only its last entries now (QUEUE-SIZE), so an older edit fell out (audit 11.12).
+  const times = [ms(o?.added_at), ms(o?.approved), ms(o?.edited_at)];
   for (const b of Array.isArray(o?.bonus) ? o.bonus : []) if (!ownTriageText(b?.text)) times.push(ms(b?.time));
   for (const e of Array.isArray(queue?.changelog) ? queue.changelog : []) {
     if (e?.undone) continue;
@@ -251,7 +252,9 @@ function recordVerdict(queue, id, { verdict, note = null, by = null, head = null
     );
     if (s.error.length) return { error: s.error.join('; ') };
     o.waiting_on = [...new Set([...(o.waiting_on ?? []), question])];
-    L.openBlock(o, 'owner-question', { now: Date.parse(now), note: `triage ${verdict} (${question})` });
+    const ob = L.openBlock(o, 'owner-question', { now: Date.parse(now), note: `triage ${verdict} (${question})` });
+    // registered: closeAnsweredBlocks closes the block when this question is answered, also in free text (audit 11.12).
+    if (ob?.block) ob.block.registered = [...new Set([...(ob.block.registered ?? []), question])];
   }
   if (verdict === 'adjust') {
     const f = L.addToBonus(o, `TRIAGE adjust (${String(now).slice(0, 10)}): ${text}`, now);

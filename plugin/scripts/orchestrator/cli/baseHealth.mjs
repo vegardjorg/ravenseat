@@ -794,6 +794,23 @@ export function recordVerdict({
     logBaseGate({ entry, run });
     return { entry, previous, fix: wasRed.fix_task ? { id: wasRed.fix_task, reused: true } : null, openFix: null };
   }
+  // Audit P0-8 (11.12): the red base's own fix task merged, but its check stopped at the time budget or never completed.
+  // That proves nothing, so the base stays red (with its cause and fix task) instead of turning unverified, which let
+  // merges through on a base that may still be broken. Only a complete green run turns it green.
+  if (!ok && (unverified || notCompleted) && !fixTask && wasRed && wasRed.fix_task && wasRed.fix_task === causeId) {
+    const entry = {
+      tip, branch: BASE, status: 'red', at, commands: BASE_SETUP.commands,
+      ...(wasRed.made_red_by ? { made_red_by: wasRed.made_red_by } : {}),
+      fix_task: wasRed.fix_task,
+      ...(notCompleted ? { not_completed: true } : { timed_out: true }),
+      ...(stopped.length ? { timed_out_gates: stopped } : {}),
+      ...(file ? { tail_file: file } : {}),
+      note: note ?? `the fix task ${causeId} merged, but its base check did not complete: still red until a complete green run`,
+    };
+    BH.writeState(HEALTH_FILE, BH.record(state, entry));
+    logBaseGate({ entry, run });
+    return { entry, previous, fix: { id: wasRed.fix_task, reused: true }, openFix: null };
+  }
   if (!ok && unverified && !repeated && !fixTask && (notCompleted || !(wasRed && wasRed.fix_task !== causeId))) {
     const entry = {
       tip,

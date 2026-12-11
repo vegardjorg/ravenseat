@@ -197,12 +197,19 @@ export function readMission(o) {
  * a stop. The mission is read from its file first, so the file's own path is not taken for a path the mission names.
  * A path "exists" when it is in the tree we run in or in the main tree. `skip`: paths another line already names.
  */
-export function startCheckLines(o, { skip = [] } = {}) {
-  const SC = require('./lib/startChecks.js');
-  const m = o?.mission == null ? { text: '' } : readMission(o);
+/** The exists / ignored probes the start checks read paths with (OWN-ADDQ at add uses the same; audit 11.12). */
+export function pathProbes() {
   const roots = [...new Set([ROOT, MAIN_TREE, GIT_ROOT])];
   const exists = (p) => roots.some((r) => fs.existsSync(path.resolve(r, p)));
   const ignored = (p) => roots.some((r) => { try { execFileSync('git', ['check-ignore', '-q', '--', p], { cwd: r, stdio: 'ignore' }); return true; } catch { return false; } });
+  return { exists, ignored };
+}
+
+export function startCheckLines(o, { skip = [] } = {}) {
+  const SC = require('./lib/startChecks.js');
+  const m = o?.mission == null ? { text: '' } : readMission(o);
+  const { exists, ignored } = pathProbes();
+  const roots = [...new Set([ROOT, MAIN_TREE, GIT_ROOT])];
   // FB-1 #76: the task's own mission file is never a path it should own, also when its text names itself (a source
   // line): skipped as the field says it and relative to each root. Friction: none, it only drops a WARNING.
   const own = [];
