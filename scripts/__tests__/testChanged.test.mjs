@@ -38,6 +38,7 @@ import {
   provenBase,
   readConfig,
   readSlow,
+  runWords,
   scanCode,
   selectTests,
   skipsFull,
@@ -981,5 +982,48 @@ describe('QUICK-FAIL-2: --files runs only the named test files, and the quick ga
     expect(TF.fileRerunCommand('node w.mjs', ['a.test.ts; rm x'], null, yes)).toBe(null);
     // A plain vitest gate is unchanged by the reader.
     expect(TF.fileRerunCommand('npx vitest run', [A], null, yes)).toBe(`npx vitest run ${A}`);
+  });
+});
+
+describe('PLF-27: a spread of literal lists beside queue.mjs is read, not taken as "any word"', () => {
+  // kickstart.mjs: [QUEUE_PATH, 'add', '--file', f, ...(approved ? ['--approved'] : [])] made every one-word string in
+  // the file a command word ('next' in step.state !== 'next' -> cli/run.mjs), and through it hook-push-guard.mjs picked
+  // every change to gates.mjs and prepare-track.mjs.
+  const kick = (spread) =>
+    repo({
+      [`${O}/cli/kick.mjs`]: [
+        "const Q = fileURLToPath(new URL('../queue.mjs', import.meta.url));",
+        `spawnSync(process.execPath, [Q, 'show', '--file', f, ${spread}]);`,
+        "if (step.state !== 'merge') x();",
+      ].join('\n'),
+      [`${O}/lib/__tests__/kick.test.ts`]: "import K from '../../cli/kick.mjs';",
+    });
+  const picks = (files, changed) => names(pick([changed], files, { maxShare: 1, hubShare: 1 }));
+
+  it('a word elsewhere in the file is no command word when the spread holds only literal lists', () => {
+    expect(picks(kick("...(approved ? ['--approved'] : [])"), `${O}/cli/merge.mjs`)).not.toContain('kick.test.ts');
+    expect(picks(kick("...['--approved']"), `${O}/cli/merge.mjs`)).not.toContain('kick.test.ts');
+    // the words in the list beside queue.mjs still count
+    expect(picks(kick("...(approved ? ['--approved'] : [])"), `${O}/cli/view.mjs`)).toContain('kick.test.ts');
+    // and a command word inside the spread too
+    expect(picks(kick("...(a ? ['merge'] : [])"), `${O}/cli/merge.mjs`)).toContain('kick.test.ts');
+  });
+
+  it('any other spread still takes every one-word string (safety first)', () => {
+    expect(picks(kick('...args'), `${O}/cli/merge.mjs`)).toContain('kick.test.ts');
+    expect(picks(kick('...(a ? extra : [])'), `${O}/cli/merge.mjs`)).toContain('kick.test.ts');
+    expect(picks(kick("...(a ? ['--x', b] : [])"), `${O}/cli/merge.mjs`)).toContain('kick.test.ts');
+    expect(picks(kick("...(a?.b ? ['--x'] : c ? ['y'] : [])"), `${O}/cli/merge.mjs`)).toContain('kick.test.ts');
+  });
+
+  it('runWords: the words of a literal spread, null for any other', () => {
+    const w = (s) => runWords(`spawnSync(node, ['queue.mjs', 'add', ${s}]);`);
+    expect([...w("...(ok ? ['--approved'] : [])")]).toEqual(['add']);
+    expect([...w("...(ok ? ['next', '--x',] : ['done'])")].sort()).toEqual(['add', 'done', 'next']);
+    expect([...w('...(((ok)) ? [] : [])')]).toEqual(['add']);
+    expect(w('...args')).toBe(null);
+    expect(w("...(ok ? ['a'] : more)")).toBe(null);
+    expect(w("...(ok) ? ['a'] : (['b'])")).toBe(null);
+    expect(w('...[`${x}`]')).toBe(null);
   });
 });
