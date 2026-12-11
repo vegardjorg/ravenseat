@@ -964,7 +964,7 @@ function cpuProgress(before, after) {
  * NOT COMPLETED verdict quoted ("> NOT COMPLETED:"). A stall exits 3 too, and the readers of an exit 3 look for that
  * line in the log (cli/merge/mergeChecks.mjs notCompletedWhy, receiveChecks waitGaveUp): a test that printed one and then
  * hung must not pass for a wait that gave up (no repeatedTimeout there). `^` with the m flag also matches after \r and
- *  , as those readers' /^NOT COMPLETED:/m does; leading blanks (not \n) are kept before the quote mark. Pure.
+ * U+2028, as those readers' /^NOT COMPLETED:/m does; leading blanks (not \n) are kept before the quote mark. Pure.
  */
 function logQuoted(text) {
   return String(text ?? '').replace(/^([^\S\n]*)(NOT COMPLETED:)/gm, '$1> $2');
