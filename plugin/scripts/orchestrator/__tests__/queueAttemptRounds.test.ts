@@ -830,3 +830,116 @@ describe('receive: a worktree detached at the branch tip (IN-16)', () => {
     expect(r.out).not.toMatch(/whose HEAD is detached/);
   });
 });
+
+// RES-CAUSE-1: every extra round records its cause, the findings' severity counts, and the round before it gets its
+// agent and cost (lib/roundCause.js). reason=context alone said nothing: 14 of 15 such rounds were ownership stops.
+describe('RES-CAUSE-1: the cause of every extra round', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const RC = require('../lib/roundCause.js') as {
+    CAUSES: string[];
+    severityCounts: (t: string | null) => { H: number; M: number; L: number } | null;
+    inferCause: (x: Record<string, unknown>) => { cause: string; why: string };
+    roundCost: (x: Record<string, unknown>) => { agent: string; usd: number } | null;
+    causeSummary: (tasks: object[]) => { cause: string; rounds: number; tasks: number; usd: number; unpriced: number; H: number; M: number; L: number }[];
+    causeLines: (s: object[]) => string[];
+  };
+  const running = () => {
+    const p = project([task('A', { status: 'running', branch: 'queue/A', started: new Date().toISOString() })]);
+    p.branch('A');
+    return p;
+  };
+
+  it('counts the severities of a findings file in its usual forms', () => {
+    const text = ['# Findings', 'H1 a.js:1: bad', '- M1 b.js:2: x', '**M2** c.js:3', '[L] d', 'HIGH: e', 'Merge notes are not findings', 'Mostly fine'].join('\n');
+    expect(RC.severityCounts(text)).toEqual({ H: 2, M: 2, L: 1 });
+    expect(RC.severityCounts('')).toBeNull();
+  });
+
+  it('a fix round: HIGH before MEDIUM before a red check; a time-out is gate-infra', () => {
+    expect(RC.inferCause({ reason: 'fix', severity: { H: 1, M: 3, L: 0 } }).cause).toBe('review-H');
+    expect(RC.inferCause({ reason: 'fix', severity: { H: 0, M: 1, L: 2 } }).cause).toBe('review-M');
+    expect(RC.inferCause({ reason: 'fix', doneCheck: { exit: 1, tail: ['expected 2 got 3'] } }).cause).toBe('gate-red');
+    expect(RC.inferCause({ reason: 'fix', doneCheck: { exit: null, timedOut: true, tail: [] } }).cause).toBe('gate-infra');
+    expect(RC.inferCause({ reason: 'fix', gateCheck: { exit: 1, tail: ['Error: spawn npx ENOENT'] } }).cause).toBe('gate-infra');
+    expect(RC.inferCause({ reason: 'fix' }).cause).toBe('unclear');
+  });
+
+  it('a continuation is context only when a compaction or a turn limit ended the track', () => {
+    expect(RC.inferCause({ reason: 'context', handoverText: 'Context cap reached at about 300k; remaining: tests' }).cause).toBe('context');
+    expect(RC.inferCause({ reason: 'context', reportText: 'PARTIAL: needs lib/x.js, not owned; please --add-files it' }).cause).toBe('ownership');
+    expect(RC.inferCause({ reason: 'context', reportText: 'RESULT status=PARTIAL', answer: 'Call it halv2' }).cause).toBe('unclear');
+    expect(RC.inferCause({ reason: 'context', reportText: 'RESULT status=PARTIAL' }).cause).toBe('unclear');
+  });
+
+  it('the cost of a continued round is its agent since the round began; a new-agent round is the round agents in full', () => {
+    const cost: Record<string, [string, number][]> = {
+      ag1: [['2026-12-10T10:00:00Z', 2], ['2026-12-10T12:00:00Z', 5]],
+      ag2: [['2026-12-10T12:00:00Z', 1.5]],
+      ag3: [['2026-12-10T12:00:00Z', 0.25]],
+    };
+    const costBefore = (_rows: object[], agent: string, time: string) => {
+      const seen = (cost[agent] ?? []).filter(([t]) => Date.parse(t) <= Date.parse(time));
+      return seen.length ? seen[seen.length - 1][1] : null;
+    };
+    const now = '2026-12-10T13:00:00Z';
+    expect(RC.roundCost({ entry: { round: 1, mode: 'continue', agent: 'ag1', time: '2026-12-10T11:00:00Z' }, taskId: 'A', rows: [], now, costBefore })).toEqual({ agent: 'ag1', usd: 3 });
+    const rows = [{ track: 'A-r2', agent_id: 'ag2' }, { track: 'A-r2', agent_id: 'ag3' }, { track: 'A', agent_id: 'ag1' }];
+    expect(RC.roundCost({ entry: { round: 2, mode: 'new' }, taskId: 'A', rows, now, costBefore })).toEqual({ agent: 'ag2,ag3', usd: 1.75 });
+    expect(RC.roundCost({ entry: { round: 3 }, taskId: 'A', rows, now, costBefore })).toBeNull();
+  });
+
+  it('the summary counts rounds, tasks, cost and severities by cause; old entries are unrecorded', () => {
+    const s = RC.causeSummary([
+      { id: 'A', resumed: [{ round: 1, cause: 'review-H', severity: { H: 1, M: 2, L: 0 }, usd: 1.2 }, { round: 2, cause: 'ownership' }] },
+      { id: 'B', resumed: [{ round: 1, cause: 'review-H', severity: { H: 2, M: 0, L: 1 }, usd: 0.8 }, { round: 2, reason: 'context' }] },
+    ]);
+    expect(s.map((x) => x.cause)).toEqual(['review-H', 'ownership', 'unrecorded']);
+    expect(s[0]).toMatchObject({ rounds: 2, tasks: 2, usd: 2, unpriced: 0, H: 3, M: 2, L: 1 });
+    expect(s[1]).toMatchObject({ rounds: 1, unpriced: 1 });
+    expect(RC.causeLines(s)[1]).toContain('review-H');
+    expect(RC.causeLines([])).toEqual(['Extra rounds by cause: none recorded.']);
+  });
+
+  it('resume --reason context after an ownership PARTIAL records cause ownership and says it is not a context stop', () => {
+    const p = running();
+    p.report('A', 'RESULT status=PARTIAL branch=queue/A commits=1 migr=- gates=- probe=- ownerQuestions=0 edge=-\n\nNeeds lib/x.js, which the track does not own (--add-files).');
+    const r = p.run(['resume', 'A', '--reason', 'context']);
+    expect(r.code, r.error).toBe(0);
+    expect(p.find('A').resumed[0]).toMatchObject({ reason: 'context', cause: 'ownership' });
+    expect(r.out).toContain('Round cause: ownership');
+    expect(r.out).toContain('Not a context stop');
+  });
+
+  it('resume --reason fix with findings records review-H and the severity counts', () => {
+    const p = running();
+    const f = path.join(p.scratch, 'findings-in.md');
+    fs.mkdirSync(p.scratch, { recursive: true });
+    fs.writeFileSync(f, 'H1 a.js:1: the check is missing\nM1 b.js:2: no test\nL1 c.js:3: a typo\n');
+    const r = p.run(['resume', 'A', '--reason', 'fix', '--findings-file', f, '--from', 'reviewer']);
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(p.find('A').resumed.at(-1)).toMatchObject({ reason: 'fix', cause: 'review-H', severity: { H: 1, M: 1, L: 1 } });
+  });
+
+  it('--cause sets the cause, and an unknown cause stops before any round is made', () => {
+    const p = running();
+    const bad = p.run(['resume', 'A', '--reason', 'context', '--cause', 'tired']);
+    expect(bad.code).not.toBe(0);
+    expect(bad.out + bad.error).toContain('--cause takes one of');
+    expect(p.find('A').resumed).toBeUndefined();
+    const ok = p.run(['resume', 'A', '--reason', 'context', '--cause', 'context']);
+    expect(ok.code, ok.error).toBe(0);
+    expect(p.find('A').resumed[0].cause).toBe('context');
+    expect(ok.out).not.toContain('Not a context stop');
+  });
+
+  it('a red quick gate at receive gives a gate-red fix round', () => {
+    const p = project([task('A')], { gates: { quick: ['node -e "process.exit(3)"'] } });
+    p.run(['start', 'A']);
+    p.branch('A');
+    p.worktree('A');
+    p.report('A', RESULT('A'));
+    p.run(['receive', 'A']);
+    p.run(['resume', 'A', '--reason', 'fix']);
+    expect(p.find('A').resumed.at(-1).cause).toBe('gate-red');
+  });
+});
