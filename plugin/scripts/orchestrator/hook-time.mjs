@@ -76,14 +76,20 @@ function idleGapMin() {
   }
 }
 
-/** Computes usage from a transcript (JSONL). The logic lives in lib/timeCost.js (tested). */
+/**
+ * Computes usage from a transcript (JSONL text or an iterable of its lines). The logic lives in lib/timeCost.js (tested).
+ * The hook passes the file as a stream (readLines, TM-1): a whole read of a 25 MB transcript on every SubagentStop was
+ * the memory spike in the review of 2026-12-10, section 6.2.
+ */
 export const analyser = (text) => T.analyzeTranscript(text, { idleGapMin: idleGapMin() });
+/** The transcript file as a stream of lines (lib/clients/claude/transcript.js readLines, through the adapter). */
+const linesOf = (file) => require('./lib/clients/index.js').clientFor().transcripts.readLines(file);
 
 async function main() {
   // Manual analysis of a transcript (for checking): node hook-time.mjs --analyser <file>
   const i = process.argv.indexOf('--analyser');
   if (i >= 0) {
-    console.log(JSON.stringify(analyser(fs.readFileSync(process.argv[i + 1], 'utf8')), null, 1));
+    console.log(JSON.stringify(analyser(linesOf(process.argv[i + 1])), null, 1));
     return;
   }
   // The payload in the core's names (lib/clients/claude/hookInput.js, through the adapter).
@@ -137,7 +143,7 @@ async function main() {
   const tp = input.agent.transcript;
   try {
     if (tp && fs.existsSync(tp) && fs.statSync(tp).size <= MAX_TRANSCRIPT) {
-      stat = analyser(fs.readFileSync(tp, 'utf8'));
+      stat = analyser(linesOf(tp));
     }
   } catch {
     stat = null;
