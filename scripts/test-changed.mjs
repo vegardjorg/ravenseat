@@ -2228,7 +2228,17 @@ function summary(why) {
 
 // ---- The command ---------------------------------------------------------------------------------------------
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+/**
+ * DRIVE-CASE-1 (FR-82): on Windows a lower-case drive letter (c:\prosjekter\... after a worktree switch) made vitest
+ * load itself twice under two spellings of one path and fail every file with "Vitest failed to find the runner".
+ * Gives the path with an upper-case drive letter on win32, unchanged elsewhere (and when it has no drive letter).
+ */
+export function upperDrive(p, platform = process.platform) {
+  if (platform !== 'win32' || typeof p !== 'string') return p;
+  return /^[a-z]:/.test(p) ? p[0].toUpperCase() + p.slice(1) : p;
+}
+
+const ROOT = upperDrive(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
 
 function git(args) {
   const r = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
