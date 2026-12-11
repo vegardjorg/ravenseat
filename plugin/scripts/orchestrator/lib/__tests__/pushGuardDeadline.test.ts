@@ -1,15 +1,18 @@
 // =============================================================
-// pushGuardDeadline.test.ts: the push guard hook keeps one time budget below its 10 s hook timeout (HOLE-1).
+// pushGuardDeadline.test.ts: the push guard hook keeps one time budget below its 30 s hook timeout (HOLE-1,
+// HOOK-TIMEOUT).
 //
-// Why: hooks/hooks.json gives hook-push-guard.mjs 10 s and `"onFailure": "block"`. gh (the CI proof, up to 4 s), the
-// secret scan (up to 6 s) and git calls with no timeout ran one after another, so a slow checkout could pass 10 s;
-// Claude Code then kills the hook and refuses the call with no reason the user can act on. The hook now gives every
-// call only what is left of one budget (8 s; QUEUE_PUSH_GUARD_BUDGET_MS makes it shorter for the tests) and, when it
-// runs out, answers with the reason: ask for the main session, deny for a queue agent.
+// Why: hooks/hooks.json gives hook-push-guard.mjs a timeout and `"onFailure": "block"`. gh (the CI proof, up to 4 s),
+// the secret scan (up to 6 s) and git calls with no timeout ran one after another, so a slow checkout could pass the
+// timeout; Claude Code then kills the hook and refuses the call with no reason the user can act on. The hook now gives
+// every call only what is left of one budget (25 s under the 30 s timeout, HOOK-TIMEOUT; 8 s under 10 s before, which a
+// machine loaded by gates kept passing; QUEUE_PUSH_GUARD_BUDGET_MS makes it shorter for the tests) and, when it runs
+// out, answers with the reason: ask for the main session, deny for a queue agent.
 //
 // Locks: with a gh stand-in that never answers and a short budget, the hook answers within the budget (not after gh's
 // own 4 s) and names the budget and the step; a run with time to spare says nothing about the budget; a budget
-// override can only shorten it.
+// override can only shorten it. HOOK-TIMEOUT: the decision row carries the hook's run time (`ms`), and a run that
+// decides nothing but passes the slow threshold (QUEUE_GUARD_SLOW_MS in the test) writes one guard-slow row.
 //
 // The git parts run against a TEMPORARY repo with a bare remote in os.tmpdir() (never the main repo, never git config).
 // =============================================================
@@ -73,24 +76,36 @@ function project() {
   fs.mkdirSync(fake);
   // As a script (the push guard runs it as a child process): never answers.
   fs.writeFileSync(path.join(fake, 'gh.mjs'), 'setInterval(() => {}, 1000);\n');
-  const env = (budget?: number) =>
+  const timeLog = path.join(data, 'times.jsonl');
+  const env = (budget?: number, more: Record<string, string> = {}) =>
     cleanEnv({
       QUEUE_ROOT: dir,
       QUEUE_FOLDER: data,
       QUEUE_CONFIG: configFile,
       QUEUE_GIT: dir,
-      QUEUE_TIME_LOG: path.join(data, 'times.jsonl'),
+      QUEUE_TIME_LOG: timeLog,
       QUEUE_CI_GH: path.join(fake, 'gh.mjs'),
       QUEUE_SECRET_SCANNER: 'builtin',
       QUEUE_PUSH_GUARD_BUDGET_MS: budget === undefined ? undefined : String(budget),
+      ...more,
     });
-  const hook = (command: string, budget?: number, extra: object = {}) => {
-    const r = runNode(HOOK, [], { input: JSON.stringify({ tool_input: { command }, cwd: dir, ...extra }), env: env(budget), timeoutMs: 30_000 });
+  const hook = (command: string, budget?: number, extra: object = {}, more: Record<string, string> = {}) => {
+    const r = runNode(HOOK, [], { input: JSON.stringify({ tool_input: { command }, cwd: dir, ...extra }), env: env(budget, more), timeoutMs: 40_000 });
     expect(r.timedOut, r.out).toBe(false);
     expect(r.code, r.out).toBe(0);
     return { ms: r.ms, out: r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null };
   };
-  return { hook, agent: { agent_type: 'general-purpose', agent_id: 'a1' } };
+  /** The guard rows in the time log so far. */
+  const rows = (): any[] =>
+    fs.existsSync(timeLog)
+      ? fs
+          .readFileSync(timeLog, 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map((l) => JSON.parse(l))
+          .filter((r) => r.wave === 'guard')
+      : [];
+  return { hook, rows, agent: { agent_type: 'general-purpose', agent_id: 'a1' } };
 }
 
 describe('the push guard hook keeps one time budget (HOLE-1)', () => {
@@ -113,6 +128,15 @@ describe('the push guard hook keeps one time budget (HOLE-1)', () => {
     expect(agent.out?.permissionDecision).toBe('deny');
     expect(agent.out.permissionDecisionReason).toContain('time budget');
     expect(agent.ms).toBeLessThan(4000);
+
+    // HOOK-TIMEOUT: each decision row carries the hook's own run time, whole ms, no more than the run took outside.
+    const logged = p.rows();
+    expect(logged.map((r) => r.event)).toEqual(['guard-' + main.out.permissionDecision, 'guard-deny']);
+    for (const r of logged) {
+      expect(Number.isInteger(r.ms), JSON.stringify(r)).toBe(true);
+      expect(r.ms).toBeGreaterThan(0);
+      expect(r.ms).toBeLessThan(4000);
+    }
   }, 60_000);
 
   it('a budget spent before git could answer is an explicit question, never a silent pass', () => {
@@ -123,18 +147,42 @@ describe('the push guard hook keeps one time budget (HOLE-1)', () => {
     expect(main.out.permissionDecisionReason).toContain('ran out of its 1 ms time budget in git rev-parse');
   }, 60_000);
 
-  it('with time to spare the answer is the plain verdict; an override above 8 s keeps 8 s', () => {
+  it('with time to spare the answer is the plain verdict; an override above 25 s keeps 25 s', () => {
     const p = project();
-    // 60 s asked for, 8 s given: gh is cut off at its own 4 s, inside the budget, so the answer is the plain verdict.
-    // Only on a machine too busy to finish in 8 s does the budget text appear, and then it says 8 s, never 60.
+    // 60 s asked for, 25 s given (HOOK-TIMEOUT; 8 s before): gh is cut off at its own 4 s, inside the budget, so the
+    // answer is the plain verdict. Only on a machine too busy to finish in 25 s does the budget text appear, and then it
+    // says 25 s, never 60.
     const main = p.hook('git push origin main', 60_000);
     const reason = String(main.out?.permissionDecisionReason);
     expect(main.out?.permissionDecision, reason).toBe('ask');
     expect(reason).toContain('push-check');
-    if (reason.includes('time budget')) expect(reason).toContain('ran out of its 8 s time budget');
+    if (reason.includes('time budget')) expect(reason).toContain('ran out of its 25 s time budget');
     else expect(reason).toContain('push-check says BLOCKED for main at');
     expect(reason).not.toContain('60 s');
     // A command the guard does not read needs no git, so even a spent budget says nothing.
     expect(p.hook('echo hello', 1).out).toBeNull();
+  }, 60_000);
+
+  it('a run that decides nothing writes a guard-slow row only past the slow threshold (HOOK-TIMEOUT)', () => {
+    const p = project();
+    // Under vitest the threshold is off unless QUEUE_GUARD_SLOW_MS sets it: a quiet pass writes nothing.
+    expect(p.hook('echo hello').out).toBeNull();
+    expect(p.rows()).toEqual([]);
+    // 1 ms: every run is slow. The quiet pass still answers nothing; its row says how long it took, never the command.
+    expect(p.hook('echo hello', undefined, {}, { QUEUE_GUARD_SLOW_MS: '1' }).out).toBeNull();
+    const slow = p.rows();
+    expect(slow).toHaveLength(1);
+    expect(slow[0]).toMatchObject({ wave: 'guard', event: 'guard-slow', guard: 'push', rule: 'pass', agent_type: 'main' });
+    expect(Number.isInteger(slow[0].ms)).toBe(true);
+    expect(JSON.stringify(slow[0])).not.toContain('hello');
+    // A high threshold: a quick pass is not slow, so no row.
+    expect(p.hook('echo hello', undefined, {}, { QUEUE_GUARD_SLOW_MS: '600000' }).out).toBeNull();
+    expect(p.rows()).toHaveLength(1);
+    // A decision has its own row (with ms), never a second slow row.
+    const agent = p.hook('git push origin main', undefined, p.agent, { QUEUE_GUARD_SLOW_MS: '1' });
+    expect(agent.out?.permissionDecision).toBe('deny');
+    const after = p.rows();
+    expect(after.map((r) => r.event)).toEqual(['guard-slow', 'guard-deny']);
+    expect(Number.isInteger(after[1].ms)).toBe(true);
   }, 60_000);
 });

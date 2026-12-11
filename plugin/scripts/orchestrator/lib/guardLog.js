@@ -5,8 +5,8 @@
 // often the guards stop or ask before deciding on approval with presence (bolk 10), and a track that keeps hitting a
 // guard is worth a look whatever the reason. So every deny and ask from the push guard (hook-push-guard.mjs), the write
 // guard (hook-write-guard.mjs) and the read guard (hook-read-guard.mjs) appends one row to the time log:
-//   { time, wave: "guard", track: <task id or null>, event: "guard-deny"|"guard-ask"|"guard-log",
-//     guard: "push"|"write"|"read"|"secrets", rule, agent_type ("main" for the main session), agent_id? }
+//   { time, wave: "guard", track: <task id or null>, event: "guard-deny"|"guard-ask"|"guard-log"|"guard-slow",
+//     guard: "push"|"write"|"read"|"secrets", rule, agent_type ("main" for the main session), agent_id?, ms? }
 // guard-log is an allowed read of secrets that is logged (guards.secretReads "log", lib/secretReads.js).
 // Never the command, a path or a file's content: the rule is a short word the guard sets, cut to [a-z0-9-] here, so a
 // command text cannot ride along even by mistake. That is also why the literal redaction of the project's .env values
@@ -19,6 +19,10 @@
 // and doctor log once as "config-changed-outside-cli".
 // guardLog.enabled false: no deny or ask rows (the override rows force-merged and config-changed-outside-cli stay, like
 // the other override rows). Turning it off is a weakened guard: the decisions can no longer be seen afterwards.
+// Run time (HOOK-TIMEOUT): the push and write guards put their own run time on every row they write (`ms`, whole
+// milliseconds from node's start), and a run that decided nothing but took SLOW_MS or more writes one "guard-slow" row
+// (rule "pass"), so a guard slowed down by a loaded machine shows in doctor and on the board before it reaches the hook
+// timeout (30 s, hooks/hooks.json). counts().slow sums both kinds; a fast pass writes nothing.
 // Pure except record. Tested in lib/__tests__/guardLog.test.ts.
 // =============================================================
 'use strict';
@@ -26,7 +30,28 @@
 const GUARDS = new Set(['push', 'write', 'read', 'secrets']);
 // guard-log: an allowed decision that is logged on purpose (guard "secrets", lib/secretReads.js: an agent printed a
 // secret file or the environment). Not counted as deny or ask; lib/secretReads.js counts it for the Checks tab.
-const EVENTS = Object.freeze({ deny: 'guard-deny', ask: 'guard-ask', log: 'guard-log' });
+// guard-slow: a run that decided nothing but took SLOW_MS or more (HOOK-TIMEOUT). Not a deny or ask either.
+const EVENTS = Object.freeze({ deny: 'guard-deny', ask: 'guard-ask', log: 'guard-log', slow: 'guard-slow' });
+
+// A guard run this long is slow: half the old 10 s hook limit, a fifth of the 25 s budget the guards keep now.
+const SLOW_MS = 5000;
+
+/**
+ * The slow threshold in ms, or null (off). QUEUE_GUARD_SLOW_MS (a whole number > 0) sets it (the tests). Under vitest
+ * with no such value it is off, like the push guard's budget: the many hook tests on a busy gate machine run 8 to 12 s
+ * and count the rows they expect, so a slow row there would be noise.
+ */
+function slowMs(env = process.env) {
+  const v = Number(env.QUEUE_GUARD_SLOW_MS);
+  if (Number.isInteger(v) && v > 0) return v;
+  return env.VITEST ? null : SLOW_MS;
+}
+
+/** Whole milliseconds since `start` (ms since the epoch; default node's own start, performance.timeOrigin). */
+function elapsedMs(start = performance.timeOrigin, now = Date.now()) {
+  const s = Number.isFinite(start) ? start : now;
+  return Math.max(0, Math.round(now - s));
+}
 
 /** A short word: lower case, [a-z0-9-] only, at most 40 characters. Anything else becomes "other". */
 function word(x) {
@@ -42,9 +67,11 @@ const bareType = (t) => (typeof t === 'string' && t ? t.replace(/^[^:]+:/, '') :
  * One row. decision "deny" or "ask"; agentType null = the main session.
  * pkg (tc1 item 5): the npm package name of an npx-unknown decision, kept only when it is an npm name
  * (lib/pushGuard.js agentPackagesOf) and only on that rule, never command text.
- * @param {{ guard: string, rule: string, decision: string, agentType?: string|null, agentId?: string|null, task?: string|null, pkg?: string|null, now?: Date }} x
+ * ms (HOOK-TIMEOUT): the hook's own run time so far, kept as whole milliseconds when it is a number from 0 up.
+ * decision "slow": a guard-slow row (a run that decided nothing but took SLOW_MS or more).
+ * @param {{ guard: string, rule: string, decision: string, agentType?: string|null, agentId?: string|null, task?: string|null, pkg?: string|null, ms?: number|null, now?: Date }} x
  */
-function row({ guard, rule, decision, agentType = null, agentId = null, task = null, pkg = null, now = new Date() }) {
+function row({ guard, rule, decision, agentType = null, agentId = null, task = null, pkg = null, ms = null, now = new Date() }) {
   const r = {
     schema_v: 1,
     time: now.toISOString(),
@@ -56,6 +83,7 @@ function row({ guard, rule, decision, agentType = null, agentId = null, task = n
     agent_type: word(bareType(agentType) ?? 'main'),
   };
   if (typeof agentId === 'string' && /^[\w.-]{1,80}$/.test(agentId)) r.agent_id = agentId;
+  if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) r.ms = Math.round(ms);
   if (r.rule === 'npx-unknown' && pkg != null) {
     const [name] = require('./pushGuard.js').agentPackagesOf([pkg]).names;
     if (name) r.package = name;
@@ -100,13 +128,29 @@ function taskFor(input) {
   }
 }
 
-/** A hook's decision as a row: the payload gives the agent and the task. Never throws. */
-function recordHook({ guard, rule, decision, input, pkg = null }, o = {}) {
+/** A hook's decision as a row: the payload gives the agent and the task; ms is the hook's run time. Never throws. */
+function recordHook({ guard, rule, decision, input, pkg = null, ms = null }, o = {}) {
   try {
     return record(
-      { guard, rule, decision, agentType: input?.agent?.type ?? null, agentId: input?.agent?.id ?? null, task: taskFor(input), pkg },
+      { guard, rule, decision, agentType: input?.agent?.type ?? null, agentId: input?.agent?.id ?? null, task: taskFor(input), pkg, ms },
       o,
     );
+  } catch {
+    return false; // error-ignored: measurement only
+  }
+}
+
+/**
+ * A guard run that decided nothing (no row of its own) but took `ms` >= the slow threshold (slowMs): one guard-slow row
+ * with rule "pass" and the run time. Below the threshold, or with the threshold off, nothing. Never throws.
+ * @param {{ guard: string, ms: number, input?: object|null }} x
+ * @param {{ log?: string, cfg?: object, env?: object }} [o]
+ */
+function recordSlow({ guard, ms, input = null }, o = {}) {
+  try {
+    const limit = slowMs(o.env ?? process.env);
+    if (limit == null || !(ms >= limit)) return false;
+    return recordHook({ guard, rule: 'pass', decision: 'slow', input, ms }, o);
   } catch {
     return false; // error-ignored: measurement only
   }
@@ -159,17 +203,27 @@ const OVERRIDES = ['force-merged', 'config-changed-outside-cli', 'guard-overridd
 /**
  * Deny and ask per track (the main session as "main"), from `from` (ms) on, with the rules seen; and the override
  * events in the same window. Sorted: most denials first, then by name.
+ * slow (HOOK-TIMEOUT): the guard runs that took `slowAt` ms or more (a guard-slow row, or a deny or ask row whose `ms`
+ * says so): how many, the slowest, and per guard. count 0 when none.
  */
-function counts(rows, { from = null } = {}) {
+function counts(rows, { from = null, slowAt = SLOW_MS } = {}) {
   const per = new Map();
   const total = { deny: 0, ask: 0 };
   const over = new Map();
+  const slow = { count: 0, maxMs: 0, thresholdMs: slowAt, byGuard: {} };
   for (const r of rows ?? []) {
     const t = Date.parse(r?.time ?? '');
     if (from != null && !(t >= from)) continue;
     if (OVERRIDES.includes(r?.event)) {
       over.set(r.event, (over.get(r.event) ?? 0) + 1);
       continue;
+    }
+    const ms = typeof r?.ms === 'number' && Number.isFinite(r.ms) ? r.ms : null;
+    if ((r?.event === EVENTS.slow || r?.event === EVENTS.deny || r?.event === EVENTS.ask) && ms != null && ms >= slowAt) {
+      slow.count++;
+      slow.maxMs = Math.max(slow.maxMs, ms);
+      const g = GUARDS.has(r.guard) ? r.guard : 'other';
+      slow.byGuard[g] = (slow.byGuard[g] ?? 0) + 1;
     }
     const kind = r?.event === EVENTS.deny ? 'deny' : r?.event === EVENTS.ask ? 'ask' : null;
     if (!kind) continue;
@@ -184,19 +238,38 @@ function counts(rows, { from = null } = {}) {
     .map((x) => ({ ...x, rules: [...x.rules].sort() }))
     .sort((a, b) => (a.track === 'main') - (b.track === 'main') || b.deny + b.ask - (a.deny + a.ask) || a.track.localeCompare(b.track));
   const overrides = [...over.entries()].map(([event, count]) => ({ event, count })).sort((a, b) => b.count - a.count || a.event.localeCompare(b.event));
-  return { total, byTrack, overrides };
+  return { total, byTrack, overrides, slow };
 }
 
-/** doctor's sentence for the counts (`days` = the window). */
+/** "3.2 s" for milliseconds (one decimal). */
+const seconds = (ms) => `${Math.round(ms / 100) / 10} s`;
+
+/**
+ * The slow guard runs as one clause ("2 slow guard runs (5 s or more; push 2), the slowest 12.4 s"), or '' when none.
+ * Also the board's remark under "Guard decisions last 7 days".
+ */
+function slowText(c) {
+  const s = c?.slow;
+  if (!s?.count) return '';
+  const by = Object.entries(s.byGuard ?? {})
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([g, n]) => `${g} ${n}`)
+    .join(', ');
+  return `${s.count} slow guard run${s.count === 1 ? '' : 's'} (${seconds(s.thresholdMs)} or more; ${by}), the slowest ${seconds(s.maxMs)}`;
+}
+
+/** doctor's sentence for the counts (`days` = the window); the slow runs (slowText) after it when there are any. */
 function doctorText(c, days) {
   const n = c.total.deny + c.total.ask;
-  if (!n) return `no guard decisions logged in the last ${days} days`;
+  const slow = slowText(c);
+  const tail = slow ? `; ${slow}` : '';
+  if (!n) return `no guard decisions logged in the last ${days} days${tail}`;
   const list = c.byTrack
     .slice(0, 8)
     .map((x) => `${x.track} ${x.deny + x.ask}`)
     .join(', ');
   const more = c.byTrack.length > 8 ? ` and ${c.byTrack.length - 8} more` : '';
-  return `${c.total.deny} denied and ${c.total.ask} asked in the last ${days} days: ${list}${more}`;
+  return `${c.total.deny} denied and ${c.total.ask} asked in the last ${days} days: ${list}${more}${tail}`;
 }
 
 /**
@@ -337,8 +410,13 @@ module.exports = {
   record,
   taskFor,
   recordHook,
+  recordSlow,
+  SLOW_MS,
+  slowMs,
+  elapsedMs,
   enabled,
   counts,
+  slowText,
   doctorText,
   COMMAND_CONFIG_KEYS,
   commandConfigEntries,

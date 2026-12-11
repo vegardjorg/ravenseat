@@ -9,7 +9,7 @@
             "type": "command",
             "command": "node",
             "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/orchestrator/hook-push-guard.mjs"],
-            "timeout": 10,
+            "timeout": 30,
             "onFailure": "block"
           }
         ]
@@ -32,7 +32,7 @@
             "type": "command",
             "command": "node",
             "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/orchestrator/hook-write-guard.mjs"],
-            "timeout": 10,
+            "timeout": 30,
             "onFailure": "block"
           }
         ]
