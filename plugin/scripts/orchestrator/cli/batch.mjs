@@ -8,7 +8,7 @@
 // dispatch on the command word) plus the modules in cli/. The code was moved as it was: same output, exit codes and files.
 //
 // Used by: queue.mjs (dispatch), cli/view.mjs (batchGroupLine).
-// Tested in: lib/__tests__/queueBatch.test.ts, queueBoardBulk.test.ts.
+// Tested in: lib/__tests__/queueBatch.test.ts, queueBoardBulk.test.ts, batchByFile.test.ts (pack --by-file).
 // =============================================================
 
 import fs from 'node:fs';
@@ -121,12 +121,180 @@ function printExecuted(p) {
   if (p.hidden) console.log(p.hidden);
 }
 
+// ---- Packing by hot file (BATCH-BYFILE) -------------------------------------------------------------------
+// Load review 10.12 (section 10.4): each task costs a gate cycle, a review and about $8 whatever its size. Review rests
+// and b/c/d follow-ups were packed by the task they came from (and batched tasks by project and class), so three small
+// changes to gates.mjs from three origins were three tracks, three gates and WIRE hand-offs between them.
+// `batch pack --by-file` packs them by the owned file they share: one track per hot file group. It only proposes;
+// --execute packs through the same all-or-nothing path as pack --auto (batchPackExecute, logic batchPack).
+
+/** At 7 or more owned files the fix-round rate rises from 16% to 46% (load review 11.2); a package stays under it. */
+const BY_FILE_MAX_FILES = 7;
+/** The fixed cost a track removes, as the load review measured it (an estimate, never billed). */
+const BY_FILE_TRACK_USD = 8;
+const REVIEW_REST_LABEL = 'review-rest';
+
+const isReviewRest = (o) =>
+  (Array.isArray(o.labels) && o.labels.includes(REVIEW_REST_LABEL)) || /^Review rest\b/.test(String(o.title ?? ''));
+const normFile = (p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '');
+const ownedSet = (o) => [...new Set((o.owned_files ?? []).map(normFile).filter(Boolean))];
+
+/**
+ * The tasks --by-file may pack: waiting or proposed, class K, D or U, no migration, not deliberately its own track,
+ * with owned files, and small: in the batch queue, a review rest, or an explicit content_min under the class's lower
+ * target (a b/c/d follow-up is usually that). A task without content_min is not taken for small.
+ */
+function byFileCandidate(o) {
+  if (!o || L.isExternalRow(o)) return false;
+  if (o.status !== 'waiting' && o.status !== 'proposed') return false;
+  const measure = L.BATCH_MEASURE[o.class];
+  if (!measure || L.hasMigr(o)) return false;
+  if (typeof o.own_track === 'string' && o.own_track.trim()) return false;
+  if (!ownedSet(o).length) return false;
+  return (
+    L.inBatchQueue(o) ||
+    isReviewRest(o) ||
+    (typeof o.content_min === 'number' && o.content_min < measure.min)
+  );
+}
+
+/** A free id for a by-file package: the project's first prefix + "F<n>" (VA-F1), otherwise BYFILE-<n>. */
+function byFileId(pid, register, used) {
+  const pre = register?.[pid]?.prefixes?.[0];
+  const base = pre ? (/[-._]$/.test(pre) ? pre : `${pre}-`) : 'BYFILE-';
+  for (let n = 1; ; n++) {
+    const id = `${base}F${n}`;
+    if (!used.has(id)) return id;
+  }
+}
+
+/**
+ * The by-file plan over the queue. Groups never mix project, class, client or open owner questions (batchPack refuses
+ * those). Within a group the hottest file (most unpacked candidates own it, ties by name) is taken first; its tasks are
+ * filled first-fit in id order into packages up to the class's upper target and under 7 owned files. A package of one
+ * goes back to the pool (it may share another file); the file is not tried again. Each package is tried on a copy of
+ * the queue with batchPack, so one that would be refused (a cycle) is dropped with its reason, never half executed.
+ * Deterministic; changes nothing.
+ * @returns {{ packages: {id, pid, class, file, parts, sum, files, rests, origins}[], dropped: string[], candidates: number, rests: number }}
+ */
+function byFilePlan(queue) {
+  const register = queue.projects ?? {};
+  const tasks = queue.tasks ?? [];
+  const used = new Set(tasks.map((o) => o.id));
+  const candidates = tasks.filter(byFileCandidate);
+  const groups = new Map();
+  for (const o of candidates) {
+    const pid = L.projectFor(o, register);
+    const key = [pid, o.class, String(o.client ?? o.runner ?? '').trim().toLowerCase(), L.openQuestion(o, queue.resolved).join(',')].join('\u0000');
+    if (!groups.has(key)) groups.set(key, { pid, class: o.class, tasks: [] });
+    groups.get(key).tasks.push(o);
+  }
+  const packages = [];
+  const dropped = [];
+  for (const key of [...groups.keys()].sort()) {
+    const g = groups.get(key);
+    const max = L.BATCH_MEASURE[g.class].max;
+    const pool = [...g.tasks].sort((x, y) => x.id.localeCompare(y.id));
+    const tried = new Set();
+    for (;;) {
+      const count = new Map();
+      for (const o of pool) for (const f of ownedSet(o)) if (!tried.has(f)) count.set(f, (count.get(f) ?? 0) + 1);
+      const hot = [...count.entries()].filter(([, n]) => n > 1).sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]))[0];
+      if (!hot) break;
+      const file = hot[0];
+      tried.add(file);
+      const open = [];
+      for (const o of pool.filter((x) => ownedSet(x).includes(file))) {
+        const min = Number(o.content_min ?? 30) || 0;
+        const files = ownedSet(o);
+        const fit = open.find(
+          (p) => p.sum + min <= max && new Set([...p.files, ...files]).size < BY_FILE_MAX_FILES,
+        );
+        if (fit) {
+          fit.parts.push(o);
+          fit.sum += min;
+          fit.files = [...new Set([...fit.files, ...files])];
+        } else open.push({ parts: [o], sum: min, files });
+      }
+      for (const p of open.filter((x) => x.parts.length > 1)) {
+        for (const o of p.parts) pool.splice(pool.indexOf(o), 1);
+        const id = byFileId(g.pid, register, used);
+        used.add(id);
+        packages.push({
+          id,
+          pid: g.pid,
+          class: g.class,
+          file,
+          parts: p.parts.map((o) => o.id),
+          sum: p.sum,
+          files: p.files.sort(),
+          rests: p.parts.filter(isReviewRest).length,
+          origins: new Set(p.parts.map((o) => o.source ?? o.id)).size,
+        });
+      }
+    }
+  }
+  // Try each package on a copy: what batchPack would refuse is dropped here with its reason.
+  const kept = [];
+  for (const p of packages) {
+    const r = L.batchPack(structuredClone(queue), p.parts, { newId: p.id, title: null, mission: 'x.md', by: 'probe' });
+    if (r.error.length) dropped.push(`${p.parts.join(' ')}: ${r.error.join('; ')}`);
+    else kept.push(p);
+  }
+  return {
+    packages: kept,
+    dropped,
+    candidates: candidates.length,
+    rests: candidates.filter(isReviewRest).length,
+  };
+}
+
+/** The title of a by-file package: the hot file and the parts. */
+const byFileTitle = (p) => cut(`Packed by file ${p.file}: ${p.parts.join(', ')}`, 100);
+
+/** `batch pack --by-file [--execute]`. */
+function cmdBatchByFile(execute) {
+  const plan = byFilePlan(read());
+  if (!plan.packages.length) {
+    console.log('No two small tasks or review rests share an owned file. Nothing to pack by file.');
+    for (const d of plan.dropped) console.log(cut(`  not packable: ${d}`, WIDTH));
+    return;
+  }
+  const n = plan.packages.reduce((s, p) => s + p.parts.length, 0);
+  const saved = n - plan.packages.length;
+  const rests = plan.packages.reduce((s, p) => s + p.rests, 0);
+  console.log(
+    `BY_FILE: ${n} task(s) into ${plan.packages.length} track(s), ${saved} gate cycle(s) saved ` +
+      `(about $${saved * BY_FILE_TRACK_USD} at $${BY_FILE_TRACK_USD} a track; an estimate). ` +
+      `Of ${plan.candidates} small task(s) and rest(s) that can be packed, review rests: ${rests} of ${plan.rests} waiting.`,
+  );
+  if (!execute) {
+    console.log('Proposed (execute all with ravenseat batch pack --by-file --execute):');
+    for (const p of plan.packages)
+      console.log(
+        cut(
+          `  ${p.file}  ${p.class}, ${p.sum} min, ${p.files.length} file(s), ${p.origins} origin(s): ` +
+            `ravenseat batch pack ${p.parts.join(' ')} --id ${p.id}`,
+          WIDTH,
+        ),
+      );
+    for (const d of plan.dropped) console.log(cut(`  not packable: ${d}`, WIDTH));
+    return;
+  }
+  // Recomputed inside the lock, so the packages match the queue that is written.
+  const r = batchPackExecute((queue) =>
+    byFilePlan(queue).packages.map((p) => ({ id: p.id, parts: p.parts, title: byFileTitle(p), out: false })),
+  );
+  for (const p of r) printExecuted(p);
+}
+
 /** `ravenseat batch` (the usage is at the top of queue.mjs). */
 export function cmdBatch() {
   // Batch queue. Without arguments: the groups with their sum against the target. `pack`: one new track from the given ids, or
   // proposals for the ready groups (--auto), executed only with --execute.
   if (a[1] !== 'pack') {
-    if (a[1]) die('batch [pack <id> <id> ... --id <new-id> [--title "..."] | pack --auto [--execute]]');
+    if (a[1])
+      die('batch [pack <id> <id> ... --id <new-id> [--title "..."] | pack --auto [--execute] | pack --by-file [--execute]]');
     const queue = read();
     const gr = L.batchGroups(queue);
     if (!gr.length) {
@@ -162,6 +330,8 @@ export function cmdBatch() {
       if (gr.some((g) => g.ready))
         console.log('\nSuggested packages: ravenseat batch pack --auto (executed with --execute).');
     }
+  } else if (a.includes('--by-file')) {
+    cmdBatchByFile(a.includes('--execute'));
   } else if (a.includes('--auto')) {
     const execute = a.includes('--execute');
     const proposed = L.batchSuggestion(read());
