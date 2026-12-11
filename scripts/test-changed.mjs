@@ -103,6 +103,12 @@
 // pick_s, run_s, exit, tests, failed. The counts come from scripts/test-run-reporter.mjs through RAVENSEAT_TEST_RUN_OUT;
 // the same reporter logs a plain `npm test`. A failure to log never changes the exit code.
 //
+// The scan cache (TC-CACHE-1): each code and json file's scan (scanCode: its import specifiers and string literals) is
+// kept in <git common dir>/ravenseat/test-pick-scan.json, keyed by path and git blob sha, at most 4 texts a path, 30 days.
+// Only the scan is cached: the edges are built again from the current files on every run, so a stale entry can never
+// drop a test; a changed text, another version of this script or a broken entry is parsed again. The row gets
+// scan_hits and scan_misses. RAVENSEAT_TEST_PICK_CACHE=off turns it off for one run.
+//
 // Load-adaptive (scripts/test-load.mjs, setting testChanged.adaptLoad, default off since TSP-4): on a busy machine (CPU at least 70 %
 // or free memory under 20 %) vitest gets a quarter of the cores and 120 s timeouts, with one line saying so, and the row
 // gets load_cpu, load_free and load_workers. RAVENSEAT_TEST_LOAD=off turns it off for one run.
