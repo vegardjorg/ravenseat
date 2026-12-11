@@ -3244,7 +3244,7 @@ function ownerDecisions(reg, queue, { now = new Date() } = {}) {
       // lib/queueBoard.js), so Plans > Decisions draws the same question card as the Decisions room (B24).
       context: q?.context ?? null,
       choices: Array.isArray(q?.choices)
-        ? q.choices.map((label) => ({ label, recommended: isRecommendedChoice(q, label) }))
+        ? q.choices.map((label) => ({ label, recommended: isRecommendedChoice(q, label), effect: require('./questionActions.js').actionText(require('./questionActions.js').actionFor(q, label)) || null }))
         : [],
       source: q?.source ?? null,
       added_at: added,

@@ -1,12 +1,12 @@
 // =============================================================
-// reviewFindings.test.ts: the review report's FINDINGS line with the FINDING lines under it (lib/logic/results.js
-// through lib/queueLogic.js): old reports read as before, new ones derive deferrable from the marks, the sum keys codes
+// reviewFindings.test.ts: the review report's FINDINGS line with the FINDING lines under it (lib/logic/results.js):
+// old reports read as before, new ones derive deferrable from the marks, the sum keys codes
 // per reviewer, and the reviewer prompt asks for the new contract.
 // =============================================================
 import { describe, expect, it } from 'vitest';
 
 /* eslint-disable-next-line @typescript-eslint/no-require-imports */
-const L = require('../queueLogic.js');
+const RES = require('../logic/results.js');
 
 const NEW = [
   'FINDINGS H=0 M=1 L=2',
@@ -17,17 +17,17 @@ const NEW = [
 
 describe('parseFindings with FINDING lines', () => {
   it('an old report reads exactly as before', () => {
-    const a = L.parseFindings('FINDINGS H=0 M=1 L=3 deferrable=L2,L3');
+    const a = RES.parseFindings('FINDINGS H=0 M=1 L=3 deferrable=L2,L3');
     expect(a).toEqual({ line: 'FINDINGS H=0 M=1 L=3 deferrable=L2,L3', H: 0, M: 1, L: 3, deferrable: ['L2', 'L3'] });
   });
   it('a new report derives deferrable from the defer marks', () => {
-    expect(L.parseFindings(NEW)).toMatchObject({ H: 0, M: 1, L: 2, deferrable: ['L1'] });
+    expect(RES.parseFindings(NEW)).toMatchObject({ H: 0, M: 1, L: 2, deferrable: ['L1'] });
   });
   it('the marks win over a deferrable= that is also there', () => {
-    expect(L.parseFindings(NEW.replace('L=2', 'L=2 deferrable=L1,L2')).deferrable).toEqual(['L1']);
+    expect(RES.parseFindings(NEW.replace('L=2', 'L=2 deferrable=L1,L2')).deferrable).toEqual(['L1']);
   });
   it('counts that differ from the lines: the lines count and the note says so', () => {
-    const f = L.parseFindings(NEW.replace('M=1', 'M=4'));
+    const f = RES.parseFindings(NEW.replace('M=1', 'M=4'));
     expect(f.M).toBe(1);
     expect(f.note).toMatch(/differ/);
   });
@@ -36,35 +36,35 @@ describe('parseFindings with FINDING lines', () => {
 describe('batchFindings keys codes per reviewer', () => {
   it('two reviewers with L1 give two deferrable findings', () => {
     const line = 'FINDINGS H=0 M=0 L=1\nFINDING L1 L defer - @ - | x';
-    const a = L.parseFindings(line, { reviewer: 'reviewer' });
-    const b = L.parseFindings(line, { reviewer: 'reviewer-security' });
-    expect(L.batchFindings([a, b])).toEqual({ H: 0, M: 0, L: 2, deferrable: ['reviewer:L1', 'reviewer-security:L1'], reports: 2 });
+    const a = RES.parseFindings(line, { reviewer: 'reviewer' });
+    const b = RES.parseFindings(line, { reviewer: 'reviewer-security' });
+    expect(RES.batchFindings([a, b])).toEqual({ H: 0, M: 0, L: 2, deferrable: ['reviewer:L1', 'reviewer-security:L1'], reports: 2 });
   });
   it('the same reviewer twice is still one', () => {
-    const a = L.parseFindings('FINDINGS H=0 M=0 L=1 deferrable=L1', { reviewer: 'reviewer' });
-    expect(L.batchFindings([a, a]).deferrable).toEqual(['reviewer:L1']);
+    const a = RES.parseFindings('FINDINGS H=0 M=0 L=1 deferrable=L1', { reviewer: 'reviewer' });
+    expect(RES.batchFindings([a, a]).deferrable).toEqual(['reviewer:L1']);
   });
 });
 
 describe('reportFindings: the findings of one report', () => {
   it('gives the items with the reviewer and the round', () => {
-    const r = L.reportFindings(NEW, { reviewer: 'reviewer-security', round: 2 });
+    const r = RES.reportFindings(NEW, { reviewer: 'reviewer-security', round: 2 });
     expect(r.items.map((x: { code: string }) => x.code)).toEqual(['M1', 'L1', 'L2']);
     expect(r).toMatchObject({ reviewer: 'reviewer-security', round: 2, counts: { H: 0, M: 1, L: 2 } });
   });
   it('an old report with counts and no lines gives one summary item', () => {
-    const r = L.reportFindings('FINDINGS H=0 M=2 L=3 deferrable=L1');
+    const r = RES.reportFindings('FINDINGS H=0 M=2 L=3 deferrable=L1');
     expect(r.items).toHaveLength(1);
     expect(r.items[0].invalid).toBe('no lines');
   });
   it('no FINDINGS line and no FINDING lines: null', () => {
-    expect(L.reportFindings('nothing here')).toBeNull();
+    expect(RES.reportFindings('nothing here')).toBeNull();
   });
 });
 
 describe('reviewerPrompt asks for the new contract', () => {
   it('the counts line first, then one FINDING line per finding with the class ids', () => {
-    const p = L.reviewerPrompt({ o: { id: 'A', class: 'D' }, type: 'reviewer', folder: '/x' });
+    const p = RES.reviewerPrompt({ o: { id: 'A', class: 'D' }, type: 'reviewer', folder: '/x' });
     expect(p).toContain('FINDINGS H=<n> M=<n> L=<n>');
     expect(p).not.toContain('deferrable=');
     expect(p).toContain('FINDING <code> <H|M|L> <mark> <class> @ <file:line|-> | <one sentence>');
@@ -75,13 +75,13 @@ describe('reviewerPrompt asks for the new contract', () => {
 describe('reviewerPrompt and review.catchableBy (GF-3)', () => {
   const x = { o: { id: 'A', class: 'D' }, type: 'reviewer', folder: '/x' };
   it('off (the default): the prompt is unchanged byte for byte', () => {
-    const before = L.reviewerPrompt(x);
-    expect(L.reviewerPrompt({ ...x, catchable: false })).toBe(before);
+    const before = RES.reviewerPrompt(x);
+    expect(RES.reviewerPrompt({ ...x, catchable: false })).toBe(before);
     expect(before).not.toContain('catchable_by');
   });
   it('on: exactly one more line, neutral, asking for the field', () => {
-    const off = L.reviewerPrompt(x).split('\n');
-    const on = L.reviewerPrompt({ ...x, catchable: true }).split('\n');
+    const off = RES.reviewerPrompt(x).split('\n');
+    const on = RES.reviewerPrompt({ ...x, catchable: true }).split('\n');
     expect(on.length).toBe(off.length + 1);
     const added = on.filter((l: string) => !off.includes(l));
     expect(added).toHaveLength(1);

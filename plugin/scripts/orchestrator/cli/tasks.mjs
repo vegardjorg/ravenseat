@@ -29,11 +29,13 @@ import { notBuildingLines } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
 import { expandOwnedGlobs } from './add.mjs';
 
-const FSRC = require('./lib/findingSources.js');
+// Loaded on first use (SPD-6): only `add` needs these, so init, mode and classify skip them. The paths stay static
+// strings, so scripts/test-changed.mjs still follows them; require caches, so a second call costs a lookup.
+const fsrc = () => require('./lib/findingSources.js');
 // The task's short human summary (`description`): its stored form and the soft-limit WARNING (lib/taskDescription.js).
-const DESC = require('./lib/taskDescription.js');
+const desc = () => require('./lib/taskDescription.js');
 // The checks before a task starts (PS-1..3): the size a D or D+ task lacks is stored as null (lib/startChecks.js).
-const SC = require('./lib/startChecks.js');
+const sc = () => require('./lib/startChecks.js');
 
 /**
  * Adds the data folder and the agents' worktrees to the repo's .gitignore on a fresh init, so a new user does not have to.
@@ -293,7 +295,7 @@ export function cmdAdd() {
   // below, which refuses it with "description must be text".
   for (const n of newOnes) {
     if (!n || typeof n !== 'object' || !Object.hasOwn(n, 'description')) continue;
-    const d = DESC.descriptionValue(n.description);
+    const d = desc().descriptionValue(n.description);
     if (d.error) continue;
     if (d.value == null) delete n.description;
     else n.description = d.value;
@@ -356,7 +358,7 @@ export function cmdAdd() {
       // No task owns a hotspot (shared config, lib/hotspots.js): an agreed change goes in hotspot_patch.
       const H = require('./lib/hotspots.js');
       f.push(...H.ownershipErrors(n, H.hotspotsOf(CONFIG)));
-      if (!track) f.push(...SC.ownershipProseErrors({ ...n, mission: n?.mission == null ? '' : (readMission(n).text ?? '') }, { config: CONFIG, lite: LM.isLite(CONFIG), ravenseat: CLI }));
+      if (!track) f.push(...sc().ownershipProseErrors({ ...n, mission: n?.mission == null ? '' : (readMission(n).text ?? '') }, { config: CONFIG, lite: LM.isLite(CONFIG), ravenseat: CLI }));
       if (f.length) error.push(`${n.id ?? '(without id)'}: ${f.join('; ')}`);
     }
     if (new Set(newOnes.map((n) => n.id)).size !== newOnes.length)
@@ -412,7 +414,7 @@ export function cmdAdd() {
         value: 5,
         // A D or D+ without its own size is stored as null, not 30 (PS-3, lib/startChecks.js): the estimate still counts
         // 30 for planning, but the views can then say the size is a guess. planChecks.sizeNotSet false: 30 as before.
-        content_min: SC.setup(CONFIG).sizeNotSet && SC.sizeNotSet(n) ? null : 30,
+        content_min: sc().setup(CONFIG).sizeNotSet && sc().sizeNotSet(n) ? null : 30,
         migr_tens: 0,
         depends_on: [],
         waiting_on: [],
@@ -477,13 +479,13 @@ export function cmdAdd() {
   });
   // The finding log (lib/findingSources.js), after the write: a new task that fixes another is a defect after merge,
   // one row per fixed task (the ids only). At most a warning.
-  FSRC.record(() => newOnes.flatMap((n) => FSRC.fixLinks({ id: n.id, fixes: FX.fixesList(n.fixes) ?? [] })));
+  fsrc().record(() => newOnes.flatMap((n) => fsrc().fixLinks({ id: n.id, fixes: FX.fixesList(n.fixes) ?? [] })));
   // The task links (V1, cli/taskLinksCheck.mjs): a dead link, an anchor without a heading or a gitignored source, after
   // the write and outside the lock (it reads files and asks git). The tasks are added either way; links.addWarn off
   // skips the check.
   const links = linkProblems(newOnes);
   // A description over the soft limit (lib/taskDescription.js): one WARNING line per task; it is stored anyway.
-  const descriptionWarning = newOnes.map((n) => DESC.descriptionWarning(n.id, n.description)).filter(Boolean);
+  const descriptionWarning = newOnes.map((n) => desc().descriptionWarning(n.id, n.description)).filter(Boolean);
   // "Not building" (roadmap 0f, notBuilding.match): a new task that reads like an entry the owner chose not to build
   // gets one INFO line. Advice only: the task is added either way.
   const notBuilding = notBuildingLines(newOnes.map((n) => ({ id: n.id, text: [n.title, n.description].filter(Boolean).join(' ') })));

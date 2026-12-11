@@ -447,7 +447,7 @@ function undoEntry(queue, { by = null, now = new Date().toISOString(), show = fa
       const o = perId.get(id);
       for (const f of validateNewField(o, register, { stringProject: true }))
         error.push(`${id}: ${f}`);
-      if (o.parked && o.status !== 'waiting' && o.status !== 'proposed')
+      if (o.parked && o.status !== 'waiting' && o.status !== 'proposed' && o.status !== 'review')
         error.push(`${id}: status ${o.status} (only waiting and proposed can be parked)`);
       if (batchedAffected.has(id))
         for (const f of batchedError(o, tasks, queue.resolved)) error.push(`${id}: ${f}`);

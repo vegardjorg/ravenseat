@@ -14,6 +14,7 @@ import { a, CLI, CONFIG, die, FOLDER, HERE, MAIN_TREE, read, require, val } from
 import { logEvent } from './events.mjs';
 
 const SUP = require('./lib/supervisor.js');
+const RH = require('./lib/logic/reviewHold.js');
 const QUEUE_MJS = path.join(HERE, 'queue.mjs');
 
 // RACE-2: the limits follow the gate budget (a receive runs the quick gates for up to baseGate.timeoutSec and may wait for
@@ -134,6 +135,7 @@ export function cmdRunOnce() {
     const stopForOwner = summary.controlChanged.length > 0;
     if (autoMerge && !stopForOwner) {
       const candidates = SUP.findReadyToMerge(read());
+      summary.held = RH.heldLines(read().tasks ?? [], { cli: CLI, what: 'auto-merge' });
       for (const id of candidates) {
         if (dryRun) {
           summary.merged.push({ id, dryRun: true });
@@ -178,6 +180,7 @@ export function cmdRunOnce() {
           `waiting_on_owner ${summary.waiting_on_owner.length}, exit ${summary.exit_code}.`,
       );
       for (const e of summary.errors) console.error(`  error: ${e}`);
+      for (const l of summary.held ?? []) console.log(`  ${l}`);
       if (stopForOwner)
         console.log(`  CONTROL FILES CHANGED in ${summary.controlChanged.join(', ')}: no merge and no fill this tick; look first.`);
     }

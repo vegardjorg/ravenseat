@@ -4362,3 +4362,191 @@ textarea.plans-triage-input {
 }
 
 /* ---- end of P9 polish ---- */
+
+/* ---- PC-2: Clean up plans (plans/cleanup.js) ---- */
+/* A panel under the Plan entries toolbar: a card (surface-container-lowest), one row per entry with the verdict chip,
+   one line of evidence and one button. The chip tones follow what the verdict asks: ok for "built? close", info for
+   "in queue" and "add-as-task", warn for "maybe fixed" and "stale?", danger for broken sources. */
+.plans-cleanup-open {
+  min-height: 36px;
+  white-space: nowrap;
+}
+
+.plans-cleanup {
+  display: grid;
+  gap: var(--distance-sm);
+  margin: 0 var(--distance-md) var(--distance-md);
+  padding: var(--distance-md);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-container-lowest);
+  color: var(--color-on-surface);
+}
+
+.plans-cleanup-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--distance-sm);
+}
+
+.plans-cleanup-heading {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.plans-cleanup-group-heading,
+.plans-cleanup-preview h3 {
+  margin: var(--distance-sm) 0 var(--distance-xs);
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.plans-cleanup-hint,
+.plans-cleanup-summary,
+.plans-cleanup-evidence {
+  margin: 0;
+  color: var(--color-on-surface-variant);
+  font-size: var(--text-sm);
+}
+
+.plans-cleanup-error {
+  margin: 0;
+  color: var(--color-error);
+  font-size: var(--text-sm);
+}
+
+.plans-cleanup-warning {
+  margin: 0;
+  color: var(--color-on-surface);
+  font-size: var(--text-sm);
+}
+
+.plans-cleanup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-sm);
+}
+
+.plans-cleanup-bar {
+  padding: var(--distance-sm);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-low);
+}
+
+.plans-cleanup-preview {
+  display: grid;
+  gap: var(--distance-xs);
+  padding: var(--distance-sm) var(--distance-md);
+  border: 1px solid var(--color-outline-variant);
+  border-left: 3px solid var(--color-primary);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.plans-cleanup-changes {
+  margin: 0;
+  padding-left: var(--distance-md);
+  font-size: var(--text-sm);
+}
+
+.plans-cleanup-list {
+  display: grid;
+  gap: var(--distance-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plans-cleanup-row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--distance-sm);
+  padding: var(--distance-sm);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-md);
+}
+
+.plans-cleanup-row.picked {
+  border-color: var(--color-primary);
+}
+
+.plans-cleanup-pick {
+  margin-top: var(--distance-xs);
+}
+
+.plans-cleanup-text {
+  display: grid;
+  gap: var(--distance-xs);
+  min-width: 0;
+}
+
+.plans-cleanup-title {
+  justify-self: start;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.plans-cleanup-chip {
+  padding: 0 var(--distance-sm);
+  border-radius: var(--radius);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--color-tone-neutral);
+  color: var(--color-on-tone-neutral);
+}
+
+.plans-cleanup-chip.verdict-built-close {
+  background: var(--color-tone-ok);
+  color: var(--color-on-tone-ok);
+}
+
+.plans-cleanup-chip.verdict-in-queue,
+.plans-cleanup-chip.verdict-add-task {
+  background: var(--color-tone-info);
+  color: var(--color-on-tone-info);
+}
+
+.plans-cleanup-chip.verdict-maybe-fixed,
+.plans-cleanup-chip.verdict-stale {
+  background: var(--color-tone-warn);
+  color: var(--color-on-tone-warn);
+}
+
+.plans-cleanup-chip.verdict-dead-path,
+.plans-cleanup-chip.verdict-anchor-miss,
+.plans-cleanup-chip.verdict-duplicate {
+  background: var(--color-tone-danger);
+  color: var(--color-on-tone-danger);
+}
+
+@media (max-width: 600px) {
+  .plans-cleanup-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .plans-cleanup-chip,
+  .plans-cleanup-act {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+
+@media (pointer: coarse) {
+  .plans-cleanup-pick {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+@media (forced-colors: active) {
+  .plans-cleanup-chip {
+    border: 1px solid CanvasText;
+  }
+}
+
+/* ---- end of PC-2 ---- */

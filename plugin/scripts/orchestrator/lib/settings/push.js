@@ -223,6 +223,7 @@ const ROWS = Object.freeze([
       changes: 'A PARTIAL delivery is merged with only a warning. Doctor will report it.',
     }),
   row('merge.autoBatch', 'push', 'integer', 'Auto batch merge above this many ready tasks', 'With more than this many tasks ready to merge (received, the quick gate green on the tip, no open block), the pulse starts one run by itself: merge --batch --plan, the batch, then the cost-solo merges in delivery order, under a lock and once per set of tasks. 0 = off (the default for now; set 3 once RV-BM1 and RV-BM2 are merged): the pulse only names MERGE BATCH.'),
+  row('merge.maxTracks', 'push', 'integer', 'Small batches: merge at this many green tracks', 'Closes a batch once it holds this many tasks ready to merge (received, the quick gate green on the tip, no open block), oldest delivery first: the pulse runs that batch alone (its plan, one full gate, a fast-forward of the base), and the next batch starts from the new base head. A class K task whose green receive gate ran on a branch that already contains the base head counts alone. Pulse and receive name the batch and the slots left. 0 = off (the default): merge.autoBatch decides as before. Wins over merge.autoBatch when both are set; cut to mergeBatch.maxSize.'),
   row('push.ciWatch', 'push', 'choice', 'CI watch after push',
     'off, or github: after a batch push the CI runs are followed, and a failure gives a fix task.',
     { choices: ['off', 'github'], choiceLabels: { off: 'Off', github: 'Watch the GitHub Actions run' } }),

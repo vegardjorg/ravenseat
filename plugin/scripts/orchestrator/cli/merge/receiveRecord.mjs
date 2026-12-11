@@ -20,6 +20,7 @@ import { logEvent } from '../events.mjs';
 import { coveredLine, proposeGate } from '../gate.mjs';
 import { proposeRuleGates } from '../catalog.mjs';
 import { secretWhere } from './receiveChecks.mjs';
+import { batchSlotLine } from './batchSlotLine.mjs';
 
 const GUIDANCE = require('./lib/guidance.js');
 const WI = require('./lib/wiringItems.js');
@@ -240,6 +241,7 @@ export function receiveRecord({
     `Merge (${prompts.length ? 'after an approved review, ' : ''}from Bash): ${CLI} merge ${id}${o0.scratchpad || process.env.QUEUE_SCRATCHPAD ? '' : ` --scratchpad "${scratch}"`}  ` +
       `(by hand: merge-track.mjs ${branch} --wave-base ${o0.head_start ?? '<HEAD at start>'})`,
   );
+  if (result?.status !== 'PARTIAL') { const slot = batchSlotLine(id); if (slot) console.log(slot); }
   // The end of a track is a natural checkpoint for the parallelism.
   parallelWarning();
   // IN-9 #61: the open owner questions in one line the orchestrator repeats in the chat (never a blocking dialog).

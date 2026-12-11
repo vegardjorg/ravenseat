@@ -151,7 +151,7 @@ describe('the evidence lock a parent gate run holds (GN-1)', () => {
 describe('tamperReason', () => {
   it('hits the store and --evidence/--cwd on the gate runner only', () => {
     expect(GE.tamperReason('cat scripts/.queue/gate-evidence.json')).toMatch(/only by the orchestrator/);
-    expect(GE.tamperReason('node scripts/orchestrator/gates.mjs --quick --evidence')).toMatch(/without --evidence and --cwd/);
+    expect(GE.tamperReason('node scripts/orchestrator/gates.mjs --quick --evidence')).toMatch(/without --evidence, --cwd and --in/);
     expect(GE.tamperReason('node "C:/p/ravenseat.mjs" gates --full --cwd ..')).toMatch(/without --evidence/);
     expect(GE.tamperReason('ravenseat gates --quick --evidence')).toMatch(/without --evidence/);
     expect(GE.tamperReason('node scripts/orchestrator/gates.mjs --quick --log x')).toBeNull();

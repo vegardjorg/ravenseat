@@ -253,6 +253,7 @@
 //                                                                  so parallel tracks take turns; waits for a free slot, gives
 //                                                                  the command's exit code back. Without the queue it just
 //                                                                  runs. cli/heavy.mjs)
+//   node scripts/orchestrator/queue.mjs test <id> <files...>          (runs tests.runFiles on the named test files in the task's worktree, in a heavy slot; refuses a file outside it; cli/testRun.mjs)
 //   node scripts/orchestrator/queue.mjs issues list [--label <name>] [--limit <n>] [--json]   (GitHub only, read only, on
 //                                                                  command: the origin repo's open issues through gh, and
 //                                                                  where an import would put each; writes nothing)
@@ -1112,6 +1113,8 @@ if (command === 'init') {
   (await import('./cli/machine.mjs')).cmdMachine();
 } else if (command === 'heavy') {
   await (await import('./cli/heavy.mjs')).cmdHeavy();
+} else if (command === 'test') {
+  await (await import('./cli/testRun.mjs')).cmdTest();
 } else if (command === 'conflicts') {
   (await import('./cli/conflicts.mjs')).cmdConflicts();
 } else if (command === 'finding') {
@@ -1286,7 +1289,7 @@ if (command === 'init') {
     'Use: ravenseat <init|add|approve|ask|show|next|start|set|edit|resolve|resolutions|question|limit|state|trackFile|' +
       'projects|project|edit-many|pickable|pick|deliver|release|qa|external|orchestrator|cloud|cloud-package|batch|' +
       'area|areas|focus|park|continue|pause|rank|undo|base|classify|plan|fill|receive|merge|info|explain|activeOnes|next-migr|migr|' +
-      'capacity|stats|schedule|compact|diagnose|doctor|instructions|machine|heavy|finding|cost|handover|deliveries|resume|attempt|follow|triage|wait|decide|unlock|surface|catalog|owner-log|settings|wiring|review-item|issues|pr|release-notes|pulse-check|since|run> ...  (see the top of the file)',
+      'capacity|stats|schedule|compact|diagnose|doctor|instructions|machine|heavy|test|finding|cost|handover|deliveries|resume|attempt|follow|triage|wait|decide|unlock|surface|catalog|owner-log|settings|wiring|review-item|issues|pr|release-notes|pulse-check|since|run> ...  (see the top of the file)',
     command ? 1 : 0,
   );
 }

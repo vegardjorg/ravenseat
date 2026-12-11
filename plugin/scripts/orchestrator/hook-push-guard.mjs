@@ -616,6 +616,8 @@ process.stdin.on('end', () => {
     // answers to the exact lines, so no session (main or agent) writes them from the shell; `ravenseat away` does.
     const awayFile = require('./lib/awayMode.js').shellWritesFile(command);
     if (awayFile) answerWith('deny', `push-guard: ${require('./lib/awayMode.js').guardedReason(awayFile)}`, 'away-file');
+    const orchShell = !agentGuard.subagent && !guarded ? require('./lib/orchShellRule.js').finding(command, { powershell: p.tool?.name === 'PowerShell' }) : null;
+    if (orchShell) answerWith('deny', `push-guard: ${orchShell.reason}`, orchShell.rule);
     if (k.configError) {
       const answer = require('./lib/configGuard.js').answerForHook(command, k.configError, guarded);
       // REV-L1: the main session's config-error ask goes through away mode like every other ask.

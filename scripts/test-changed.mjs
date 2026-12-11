@@ -23,7 +23,11 @@
 //     (command text the test only judges, fixture names; see stopAt). Three kinds of edge:
 //       exec: the file runs or loads the other one; followed transitively.
 //       read: a source that reads files but starts no process names another file; counts only when that file itself
-//         changed (its text is the input), not for what that file depends on.
+//         changed (its text is the input), not for what that file depends on. A named code file counts only when a read
+//         call or a path expression can reach it (PICK-GATEWAY-3: a list of hook names used as labels is not a read).
+//     Two more rules (PICK-GATEWAY-3): this picker's own file depends only on what it imports (the test files and
+//     scripts it names are data), and a test file is a leaf for a source: a source that names a test file does not
+//     take on what that test loads.
 //       data: a json, html, css or yml file names a file; followed only for tests and helpers that read the data file.
 //   - docs (md, txt, images outside plugin/scripts) are never followed through sources: a docs-only change picks only
 //     the tests and helpers that read the repo's own copy of the doc, and otherwise reports "no tests affected". A base
@@ -232,6 +236,8 @@ const QUEUE = 'plugin/scripts/orchestrator/queue.mjs';
 const ROUTER = 'plugin/scripts/orchestrator/ravenseat.mjs';
 const ORCH = 'plugin/scripts/orchestrator';
 const CLI_HELP = 'plugin/scripts/orchestrator/lib/cliHelp.js';
+/** This file: it depends only on what it imports (PICK-GATEWAY-3), the files it names are data. */
+const PICKER = 'scripts/test-changed.mjs';
 
 /** Code files: lexed for imports and string literals. */
 const CODE_EXT = /\.(js|mjs|cjs|ts|tsx)$/;
@@ -1374,8 +1380,16 @@ export function runWords(text) {
     }
     els.push(tokens.slice(start, i));
     if (!els.some((el) => el.some(isCli))) continue;
-    for (const el of els) {
+    // PICK-GATEWAY-3: the command is the first argument after queue.mjs or the router. When that is a one-word string
+    // literal ([Q, 'finding', ..., ...(x ? ['--project', p] : [])]), a spread after it holds arguments, never the
+    // command, so it cannot give a command word (before, gates.mjs's flaky-finding spread made every one-word string in
+    // it a command word: 'external' from modeOf(K) === 'external' gave an edge to cli/cloud.mjs and on to cli/merge.mjs).
+    const cliAt = els.findIndex((el) => el.some(isCli));
+    const next = els[cliAt + 1];
+    const fixed = next?.length === 1 && next[0].t === 'str' && /^[a-z][\w-]*$/.test(next[0].v);
+    for (const [ei, el] of els.entries()) {
       if (!(isP(el[0], '.') && isP(el[1], '.') && isP(el[2], '.'))) continue;
+      if (fixed && ei > cliAt + 1) continue;
       // PLF-27: a spread of literal lists only (...(approved ? ['--approved'] : [])) is read, its words count; any other
       // spread ([Q, ...args]) can hold any word, so the caller takes every one-word string (null, as before)
       const lit = literalSpread(el.slice(3));
@@ -1771,6 +1785,14 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
   const codeOnlySources = new Set(); // TSTL-1: sources whose listings keep only code files (listsOnlyCode)
   const sourceStrings = new Map(); // folder-reading source -> its string literals
   const ownFolderReaders = new Map(); // source -> folder levels it lists (null: unknown), for listings from its own location
+  // What a file's path expressions and read calls can reach (pathFacts), once a run: the docs rule and the read edges.
+  const facts = new Map();
+  const factsOf = (a) => {
+    if (!facts.has(a)) facts.set(a, pathFacts(files.get(a) ?? '', a));
+    return facts.get(a);
+  };
+  /** Can source a read the repo file target (readsDoc's rule: a path to it, a read call or a path expression)? */
+  const readsFile = (a, target) => readsDoc(factsOf(a), files.get(a) ?? '', a, target, exists);
 
   const queueText = files.get(QUEUE);
   const cm = typeof queueText === 'string' ? commandMap(queueText) : { map: new Map(), unmapped: new Set(), ok: false };
@@ -1903,8 +1925,16 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
           if (TEMP_ONLY_MARKER.test(text)) markedButRepo.push(p); // fail closed: the marker never hides a repo listing
         }
       } else {
-        // the dispatch's own edges are the command map, not a dependency of queue.mjs on every cli module
-        mentionEdges(p, strings, strings, true, { runs: runsProcesses(text), reads: READS.test(text) }, text);
+        // the dispatch's own edges are the command map, not a dependency of queue.mjs on every cli module.
+        // PICK-GATEWAY-3: the picker's own file depends only on what it imports (above): the files it names (the
+        // consistency test list, gates.mjs in a message, command words) are data it hands to vitest or prints.
+        // A source that reads files but starts no process (a read edge) depends on a named code file only when a read
+        // call or a path expression can reach it (readsFile): a label (queueBoard.js's QUEUE_HOOKS names every
+        // hook-*.mjs for a settings.json check) is not a read. A named data file (json, html) is kept as before: a
+        // source that names one mostly reads it, through a table of names the path rule cannot follow.
+        const use = { runs: runsProcesses(text), reads: READS.test(text) };
+        const readKeep = use.runs ? null : (n, target) => !CODE_EXT.test(target) || readsFile(p, target);
+        if (p !== PICKER) mentionEdges(p, strings, strings, true, use, text, readKeep);
         if (computed.length) computedIn.set(p, computed[0]);
         if (listsFiles(text) && LOCATES_ITSELF.test(text)) {
           treeReaderSources.add(p);
@@ -2035,6 +2065,10 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
       }
       // TSP-7: a test file passes a change on only to a file that loads it, not to one that names it in a comment
       if (isTest(x) && !reason.has(a) && !loads(a, x)) continue;
+      // PICK-GATEWAY-3: a test file is a leaf for the source. A source that names or runs a test file (a list of
+      // tests to run) does not take on what that test loads: package.json -> test-phases.mjs -> test-changed.mjs ->
+      // redteam/docs.test.ts -> redteam/project.ts -> cli/merge.mjs picked 18-39 tests on most merges.
+      if (isTest(x) && !underTests(a) && !isTest(a)) continue;
       if (!reason.has(a)) {
         reason.set(a, reason.get(x));
         parent.set(a, x);
@@ -2058,11 +2092,6 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
   }
   // A changed doc: the tests and helpers that name it and have a path that can land on the repo's file (readsDoc: a
   // README.md written into a temp repo, or a fixture folder's docs/x.md, is the test's own file). Not code: as before.
-  const facts = new Map();
-  const factsOf = (a) => {
-    if (!facts.has(a)) facts.set(a, pathFacts(files.get(a) ?? '', a));
-    return facts.get(a);
-  };
   const codeText = (a) => isCode(a) && typeof files.get(a) === 'string';
   for (const d of changedDocs) {
     for (const a of rev.get(d) ?? []) {

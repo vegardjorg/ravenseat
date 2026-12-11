@@ -311,7 +311,7 @@
     // The choices as options in the order they were written, so option n is `ravenseat resolve --choice n` and key n on
     // the board: one order on every surface (B24). The recommended one is marked, not moved.
     let options = choices.map((c, i) => ({
-      label: c.label,
+      label: c.effect ? `${c.label} (${c.effect})` : c.label,
       recommended: !!c.recommended,
       action: { type: 'resolve', sp: s.sp, choice: i + 1 },
     }));

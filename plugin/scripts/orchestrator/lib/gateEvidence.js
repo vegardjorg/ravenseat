@@ -1080,9 +1080,9 @@ function tamperReason(command) {
     return 'the code index (catalog-index.json) is built by the queue (ravenseat catalog find); a queue agent may not touch it';
   // The gate runner itself (gates.mjs, `ravenseat gates`, `queue.mjs gates`), not any command that mentions the word.
   const gateRun = /\bgates\.mjs\b/.test(c) || new RegExp(`\\b((?:${CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs)["']?\\s+gates\\b`).test(c);
-  if (gateRun && /(^|\s)--(evidence|cwd)\b/.test(c))
+  if (gateRun && /(^|\s)--(evidence|cwd|in)\b/.test(c))
     return (
-      'a queue agent runs its gates without --evidence and --cwd (the evidence comes from ravenseat receive and ravenseat merge, ' +
+      'a queue agent runs its gates without --evidence, --cwd and --in (the evidence comes from ravenseat receive and ravenseat merge, ' +
       'not from the track); run `ravenseat gates --precheck` in your own worktree'
     );
   const state = stateWrite(forms);
