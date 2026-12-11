@@ -51,9 +51,9 @@ To keep a laptop awake for a night run, keep the lid open (a closed lid still sl
 awake on some platforms and versions: look in `/config` for "Keep computer awake while Claude works (plugged in)",
 which holds on mains power only. Otherwise use the system's tool. On Windows the simplest is PowerToys Awake (turn it
 off afterwards); with `powercfg`, run `powercfg /change standby-timeout-ac 0` and, on battery,
-`powercfg /change standby-timeout-dc 0`, plus `powercfg /change hibernate-timeout-ac 0` (and `-dc`), since standby 0
-does not stop the separate hibernate timer; set each back to your old value afterwards (for example
-`powercfg /change standby-timeout-ac 30`). Use `caffeinate -i` on macOS and
+`powercfg /change standby-timeout-dc 0`, plus `powercfg /change hibernate-timeout-ac 0` and
+`powercfg /change hibernate-timeout-dc 0`, since standby 0 does not stop the separate hibernate timer; set all four
+back to your old values afterwards (`powercfg /query` shows them before you change anything). Use `caffeinate -i` on macOS and
 `systemd-inhibit --what=idle:sleep sleep infinity` on Linux (stop it with Ctrl+C).
 To run ticks from a scheduler or on your own server, see [Headless and server use](headless.md).
 
