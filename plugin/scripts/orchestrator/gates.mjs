@@ -1124,6 +1124,32 @@ if (mode === 'full' && require('./lib/gateEvidence.js').modeOf(K) === 'external'
   console.log(`EXTERNAL CI: ${reason}. The full gate runs here.`);
 }
 
+// FULL-HINT (FR-50): when only tests and docs changed since the newest full run on the first-parent line (the same plan
+// --delta and the push check read, lib/gateEvidence.js deltaPlan), a --delta run proves this tip in about a minute.
+// One line, then the full run goes on (no stop). Only where --delta could run: evidence recorded, deltaProof on, a
+// clean committed tip. Any error reading the store or git just leaves the line out.
+if (mode === 'full' && START.sha && START.clean === true && evidenceWanted().wanted) {
+  try {
+    const GE = require('./lib/gateEvidence.js');
+    const file = evidenceFile();
+    if (file && GE.deltaProofOn(K)) {
+      const plan = GE.deltaPlan(GE.readStore(file).entries, { sha: START.sha, cfg: K, git: (a) => git(...a) });
+      if (plan.ok) {
+        // Review L2 (fix round 2): a red base is worded apart: --delta proves the tip only when that run's failing files
+        // pass in it, so the line says "can prove" and names the rerun.
+        const since = `only tests and docs changed since the ${plan.red ? 'red' : 'green'} full run at ${plan.base.slice(0, 12)}, ${plan.back} commit(s) back`;
+        const hint = plan.red
+          ? `FULL: delta can prove this: ravenseat gates --delta (${since}; it proves the tip only if that run's failing files pass now). The full run goes on.`
+          : `FULL: delta proves this: ravenseat gates --delta (${since}). The full run goes on.`;
+        console.log(hint);
+        if (logFile) fs.appendFileSync(logFile, `${hint}\n`);
+      }
+    }
+  } catch {
+    /* error-ignored: the hint is advice only; the full run goes on without it */
+  }
+}
+
 /** gh run list for a sha: { runs } or { error }. The real gh, or the QUEUE_CI_GH test module. Never throws. */
 async function ghRunList(sha) {
   const args = ['run', 'list', '--commit', sha, '--json', 'databaseId,name,workflowName,status,conclusion,headSha', '--limit', '100'];
@@ -1330,8 +1356,10 @@ if (evidenceWanted().wanted && evidenceFile()) {
     track: option('--track') ?? TL.trackFromBranch(branchNow, K.branchPrefix),
     // LH-T2c (review L2): a ceiling from the budget, so a holder that beats but hangs is taken over once this run must
     // have ended: the first run and the two reruns (command and file), each with a fresh budget, plus 10 minutes.
-    // Only a run without a budget keeps ceilingSec 0 (never taken by age while it lives and beats).
-    ...GQ.beatFields(QUEUE_SETUP, { liveKept: true, ceilingSec: budgetSec > 0 ? 3 * MAX_BUDGET_SEC + 600 : 0 }),
+    // Only a run without a budget keeps ceilingSec 0 (never taken by age while it lives and beats). GT-1b (review L3):
+    // from the budget granted now, not the ceiling a pick could reach; a pick that raises the budget raises it
+    // (raiseLease, from dynamicBudgetFor).
+    ...GQ.beatFields(QUEUE_SETUP, { liveKept: true, ceilingSec: GBUD.leaseCeilingSec(budgetSec) }),
   };
   // One try while the slot is held (never taking a holder that only looks silent: that needs a waiter's second look).
   const first = slot ? GQ.tryAcquire({ root: lockRoot, slots: 1, who, confirm: GQ.takesGoneOnly }) : null;
@@ -1723,18 +1751,34 @@ if (PROGRESS_ON && mode === 'full') {
   }
 }
 
-/** GT-1: the test run log rows (RAVENSEAT_TEST_RUNS_LOG, else <dataFolder>/test-runs.jsonl), read once; [] when none. */
+/**
+ * GT-1b (review L2): the budget history is gates.mjs's own rows, <dataFolder>/gate-budget-runs.jsonl (lib/gateBudget.js
+ * BUDGET_LOG), never test-runs.jsonl: the gated command writes that one itself (scripts/test-runs.mjs, and the note in
+ * RAVENSEAT_GATE_ROW_OUT), so its rows could raise its own budget to the ceiling. A row here is written by this process
+ * after a command that announced its pick ran to its end, with the time measured here (appendBudgetRow); only rows
+ * that say so count (ownRows). Read once; [] when none (the defaults: 77 s per file, 75 min for the full suite).
+ */
 let budgetRows = null;
+let commandPick = null;
+function budgetLogFile() {
+  return path.join(require('./lib/queueConfig.js').dataFolder(), GBUD.BUDGET_LOG);
+}
 function testRunRows() {
   if (budgetRows) return budgetRows;
-  let file = process.env.RAVENSEAT_TEST_RUNS_LOG;
   try {
-    if (!file) file = path.join(require('./lib/queueConfig.js').dataFolder(), 'test-runs.jsonl');
-    budgetRows = GBUD.parseRuns(fs.readFileSync(file, 'utf8'));
+    budgetRows = GBUD.ownRows(GBUD.parseRuns(fs.readFileSync(budgetLogFile(), 'utf8')));
   } catch {
-    budgetRows = []; // error-ignored: no log yet: the defaults (77 s per file, 75 min for the full suite)
+    budgetRows = []; // error-ignored: no own rows yet: the defaults
   }
   return budgetRows;
+}
+/** Appends this run's row for a command that ran its pick to the end. Fail open: never a changed result. */
+function appendBudgetRow(pick, sec) {
+  try {
+    fs.appendFileSync(budgetLogFile(), `${JSON.stringify(GBUD.ownRow({ pick, runSec: sec }))}\n`);
+  } catch {
+    // error-ignored: one row less in the history
+  }
 }
 
 /**
@@ -1746,6 +1790,9 @@ function dynamicBudgetFor(t0) {
   if (!DYNAMIC_BUDGET) return null;
   const floorSec = BUDGET_FLOOR_SEC;
   return (pick) => {
+    // Review L3 (fix round 2): the pick is the command's own output, so a command can claim `test:changed: FULL:` and
+    // get the full-suite budget and a full row. Bounded by gates.budgetCeilingSec, not closed (docs/orchestration.md).
+    commandPick = pick;
     let factor = 1;
     try {
       factor = GBUD.loadFactor(LS.measure({ diskDir: cwd }));
@@ -1761,8 +1808,39 @@ function dynamicBudgetFor(t0) {
     deadline = end;
     budgetSec = b.sec;
     budgetSource = 'gates.dynamicBudget';
+    raiseLease(budgetSec);
     return Math.max(1000, deadline - Date.now());
   };
+}
+
+/**
+ * GT-1b (review L3): the evidence lock holder's age ceiling follows the granted budget, so a pick that raises the
+ * budget raises the ceiling in holder.json (lib/gateBudget.js raisedHolderText: only this holder's own file, only up).
+ * Written to a temp file in the slot folder and renamed over, so a waiter never reads half a file; a waiter that judged
+ * the old text sees a changed text and does not take the slot. Any error leaves the ceiling as it was.
+ */
+function raiseLease(grantedSec) {
+  const s = evidenceSlot;
+  if (!s?.dir || !s.holder) return;
+  try {
+    const file = path.join(s.dir, 'holder.json');
+    const ceiling = GBUD.leaseCeilingSec(grantedSec);
+    const text = GBUD.raisedHolderText(fs.readFileSync(file, 'utf8'), s.holder, ceiling);
+    if (!text) return;
+    const tmp = path.join(s.dir, `holder.json.${process.pid}.tmp`);
+    fs.writeFileSync(tmp, text);
+    // Review L1 (fix round 2): the holder is checked again right before the rename, so a waiter that took the slot
+    // while the temp file was written is not overwritten. This narrows the window to the rename itself (no
+    // compare-and-swap on every platform); a waiter only takes a slot it judged stale, and this holder is alive.
+    if (!GBUD.raisedHolderText(fs.readFileSync(file, 'utf8'), s.holder, ceiling)) {
+      fs.rmSync(tmp, { force: true });
+      return;
+    }
+    fs.renameSync(tmp, file);
+    s.holder.ceilingSec = JSON.parse(text).ceilingSec;
+  } catch {
+    // error-ignored: the lease keeps its first ceiling; the run itself is not affected
+  }
 }
 
 for (const command of gates) {
@@ -1777,6 +1855,7 @@ for (const command of gates) {
   const refused = dbRefusal(command);
   const vitestCacheBefore = (mode === 'full' || mode === 'quick') && !refused ? require('./lib/deltaClass.js').readVitestResults(runCwd) : null;
   const rowOut = mode === 'quick' && !refused ? newRowOut() : null;
+  commandPick = null;
   const r = refused
     ? { status: 1, out: refused, timedOut: false }
     : await runShell(command, { timeoutMs: deadline ? Math.max(1000, deadline - t0) : null, progressMs: PROGRESS_MS, stallMs: STALL_MS, rowOut, onPick: dynamicBudgetFor(t0) });
@@ -1809,6 +1888,9 @@ for (const command of gates) {
   const green = r.status === 0 && !timedOut;
   const notRun = !green && !timedOut && OWN_RUN && r.status === NOT_RUN_EXIT;
   if (notRun) notRunGates.push(command);
+  // GT-1b (review L2): a command that announced its pick and ran to its end (green or red, not stopped) is one row of
+  // the budget history, measured here.
+  if (commandPick && !timedOut && !notRun && !refused) appendBudgetRow(commandPick, sec);
   if (!green && !notRun) {
     failedCount++;
     failedGates.push(command);

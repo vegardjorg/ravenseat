@@ -6,11 +6,14 @@
 // the suite, and never a full-suite fallback (p90 about 68 min): such a run was stopped by time with no failed test,
 // then read as red (FR-26, FR-30, FR-31). The budget now follows what the command will run.
 //
-// HOW: a command such as `node scripts/test-changed.mjs --gate` prints its pick before the tests start:
+// HOW: `node scripts/test-changed.mjs --gate` prints its pick before the tests start (only lines with exactly the
+// `test:changed: ` prefix count, GT-1b):
 // `test:changed: <n> of <total> test files (...)` or `test:changed: FULL: <why> (...)`. gates.mjs reads the first such
 // line (pickFromLine) and sets the command's budget (budgetFor):
 //   - a pick of n files: n x the p90 seconds per picked file of the targeted runs in the last 14 days of
-//     <dataFolder>/test-runs.jsonl (default 77 s with fewer than 10 rows) x a load factor (1.5 on a busy machine, else 1);
+//     <dataFolder>/gate-budget-runs.jsonl, the rows gates.mjs measured itself (BUDGET_LOG, ownRow, ownRows; never
+//     test-runs.jsonl, which the gated command writes) (default 77 s with fewer than 10 rows) x a load factor (1.5 on a
+//     busy machine, else 1);
 //   - the full suite: the p90 of the full runs x 1.25 (default 75 min with fewer than 5 rows), said before it starts;
 // both clamped between the run's own budget (the floor: baseGate.timeoutSec, --timeout-sec or gates.timeoutSec) and
 // gates.budgetCeilingSec (default 5400). One line says the budget and why. A budget only grows: never under the floor.
@@ -84,10 +87,14 @@ function history(rows, { now = Date.now(), days = DEFAULTS.days, minRows = DEFAU
 
 const round1 = (n) => Math.round(n * 10) / 10;
 
-/** `FULL` first after optional `name:` prefixes (scripts/test-changed.mjs: `test:changed: FULL: <why> (<n> s)`). */
-const FULL_LINE = /^(?:[\w.-]+:\s*)*FULL\b:?\s*(.*)$/;
-/** The pick line after the same prefixes: `<n> of <total> test files`. */
-const PICK_LINE = /^(?:[\w.-]+:\s*)*(\d+) of (\d+) test files\b/;
+/**
+ * The pick lines scripts/test-changed.mjs prints, and only those: the exact `test:changed: ` prefix (GT-1b, review L1).
+ * Any other `name:` prefix (a test's own output, `vitest: FULL ...`) is no pick, so it cannot raise a budget.
+ * `test:changed: FULL: <why> (<n> s)`.
+ */
+const FULL_LINE = /^test:changed:[ \t]+FULL:[ \t]*(.*)$/;
+/** `test:changed: <n> of <total> test files ...`. */
+const PICK_LINE = /^test:changed:[ \t]+(\d+) of (\d+) test files\b/;
 
 /** The pick a line announces: { full: true, reason } or { full: false, picked, total }, or null. */
 function pickFromLine(line) {
@@ -146,7 +153,7 @@ function budgetFor({ pick, hist, floorSec, ceilingSec = DEFAULTS.ceilingSec, fac
     raw = h.full.sec;
     basis = h.full.measured
       ? `the full-suite budget: p90 ${minutes(Math.round(h.full.p90))} of ${h.full.n} full runs x ${DEFAULTS.fullFactor}`
-      : `the full-suite budget: default ${minutes(DEFAULTS.fullSec)} (${h.full.n} full runs in test-runs.jsonl, fewer than ${DEFAULTS.minFullRows})`;
+      : `the full-suite budget: default ${minutes(DEFAULTS.fullSec)} (${h.full.n} full runs measured, fewer than ${DEFAULTS.minFullRows})`;
   } else {
     raw = Math.round(pick.picked * h.perFile.sec * factor);
     const per = h.perFile.measured
@@ -168,4 +175,97 @@ function budgetLine(b, pick) {
   return `GATE BUDGET: ${b.sec} s (${minutes(b.sec)}) for this command: ${b.why}.`;
 }
 
-module.exports = { DEFAULTS, parseRuns, p90, history, pickFromLine, loadFactor, setupFrom, applies, capSec, budgetFor, budgetLine };
+/**
+ * The age ceiling (seconds) an evidence lock holder declares for a granted budget (LH-T2c, GT-1b review L3): the first
+ * run and the two reruns, each with that budget, plus 10 minutes; 0 for a run without a budget (never taken by age).
+ * From the budget granted so far, never the ceiling a pick could reach: a pick raises it (gates.mjs raiseLease).
+ */
+function leaseCeilingSec(grantedSec) {
+  const s = Number(grantedSec);
+  return Number.isFinite(s) && s > 0 ? Math.round(3 * s + 600) : 0;
+}
+
+/**
+ * The holder text with a raised ceilingSec, or null when nothing changes or the text is not this holder's: `mine` is the
+ * holder as acquired ({ pid, started }); the ceiling only grows. Pure: gates.mjs reads and writes the file.
+ */
+function raisedHolderText(text, mine, ceilingSec) {
+  let h;
+  try {
+    h = JSON.parse(String(text ?? ''));
+  } catch {
+    return null;
+  }
+  if (!h || typeof h !== 'object' || h.pid !== mine?.pid || h.started !== mine?.started) return null;
+  const now = Number(h.ceilingSec);
+  const next = Math.round(Number(ceilingSec));
+  if (!(next > 0) || h.ceilingSec == null || now === 0 || now >= next) return null;
+  return `${JSON.stringify({ ...h, ceilingSec: next })}\n`;
+}
+
+/**
+ * GT-1b (review L2): the budget history file in the data folder. Only gates.mjs writes it (never a gate command: the
+ * command is never told where it is), one row per command that announced its pick and ran to its end.
+ */
+const BUDGET_LOG = 'gate-budget-runs.jsonl';
+const OWN_SOURCE = 'gates.mjs';
+
+/** The row gates.mjs appends: the shape history() reads (time, mode, picked, run_s), marked as its own. */
+function ownRow({ pick, runSec, now = Date.now() }) {
+  const row = { time: new Date(now).toISOString(), source: OWN_SOURCE, mode: pick?.full ? 'full' : 'some', run_s: round1(Math.max(0, Number(runSec) || 0)) };
+  if (!pick?.full) Object.assign(row, { picked: Number(pick?.picked) || 0, total: Number(pick?.total) || 0 });
+  return row;
+}
+
+/** Only the rows gates.mjs wrote itself (source gates.mjs); a test run log row or a hand-written line without it is no row. */
+function ownRows(rows) {
+  return (rows ?? []).filter((r) => r?.source === OWN_SOURCE);
+}
+
+/**
+ * BATCH-S5 fix round 2 (review M1): the budget history is a trusted input (forged rows would raise a track's budget to
+ * the ceiling and, through raiseLease, hold the evidence slot for hours), so a queue agent may not touch it. The hooks
+ * call these two under the same conditions as the state file rules (hook-write-guard.mjs decideWrite, hook-push-guard.mjs
+ * decideShell). The shell rule is name based, like the code index's: any line that names the file, reads too.
+ */
+const BUDGET_WORD = BUDGET_LOG.replace(/\.jsonl$/, '');
+const BUDGET_DENIAL = `the gate budget history (${BUDGET_LOG}) is written only by gates.mjs (ravenseat gates); a queue agent may not touch it`;
+
+/** The denial for a queue agent's shell line that names the budget history, or null (read as gateEvidence.js shellForms). */
+function budgetLogShellReason(command) {
+  const t = String(command ?? '').toLowerCase().replace(/["'`]/g, '');
+  return [t.replace(/\\/g, ''), t.replace(/\\/g, '/')].some((f) => f.includes(BUDGET_WORD)) ? BUDGET_DENIAL : null;
+}
+
+/** The denial for a queue agent's file tool write to the budget history (or a temp file of it) in the data folder, or null. */
+function budgetLogWriteReason({ filePath, folder, platform = process.platform }) {
+  if (!filePath || !folder) return null;
+  const path = require('node:path');
+  const PK = require('./pathKey.js');
+  const dataKey = PK.key(folder, { platform });
+  const re = new RegExp(`^${BUDGET_WORD}\\.jsonl(?:\\..*)?$`, 'i');
+  for (const k of PK.keys(filePath, { platform }))
+    if (path.posix.dirname(k) === dataKey && re.test(path.posix.basename(k))) return `Write guard: ${BUDGET_DENIAL}.`;
+  return null;
+}
+
+module.exports = {
+  DEFAULTS,
+  BUDGET_LOG,
+  budgetLogShellReason,
+  budgetLogWriteReason,
+  parseRuns,
+  p90,
+  history,
+  pickFromLine,
+  loadFactor,
+  setupFrom,
+  applies,
+  capSec,
+  budgetFor,
+  budgetLine,
+  leaseCeilingSec,
+  raisedHolderText,
+  ownRow,
+  ownRows,
+};

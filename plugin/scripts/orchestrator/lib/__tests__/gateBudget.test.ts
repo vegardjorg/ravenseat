@@ -172,14 +172,13 @@ function gateProject(line: string, gates: Record<string, unknown> = {}) {
   g('commit', '-q', '-m', 'start');
   const log = path.join(folder, 'gates.log');
   const seen = path.join(folder, 'seen.txt');
-  const runs = path.join(folder, 'test-runs.jsonl');
   // Measured now: 10 targeted rows at 15 s per file, 5 full rows of 40 s (x 1.25 = 50 s): wide margins over the 14 s command on a busy machine.
   const now = Date.now();
   const rows = [
-    ...Array.from({ length: 10 }, () => ({ time: new Date(now - 3600_000).toISOString(), mode: 'some', picked: 1, run_s: 15 })),
-    ...Array.from({ length: 5 }, () => ({ time: new Date(now - 3600_000).toISOString(), mode: 'full', picked: 9, run_s: 40 })),
+    ...Array.from({ length: 10 }, () => ({ time: new Date(now - 3600_000).toISOString(), mode: 'some', picked: 1, source: 'gates.mjs', run_s: 15 })),
+    ...Array.from({ length: 5 }, () => ({ time: new Date(now - 3600_000).toISOString(), mode: 'full', picked: 9, source: 'gates.mjs', run_s: 40 })),
   ];
-  fs.writeFileSync(runs, rows.map((r) => JSON.stringify(r)).join('\n'));
+  fs.writeFileSync(path.join(data, 'gate-budget-runs.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n'));
   const configFile = path.join(folder, 'queue.config.json');
   const quick = [`node pick.cjs ${JSON.stringify(line)} ${JSON.stringify(log)} ${JSON.stringify(seen)}`];
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', gates: { quick, budgetCeilingSec: 60, ...gates } }));
@@ -191,7 +190,6 @@ function gateProject(line: string, gates: Record<string, unknown> = {}) {
     QUEUE_TIME_LOG: path.join(folder, 'time.jsonl'),
     QUEUE_GATE_QUEUE: 'off',
     QUEUE_LOAD: 'free=50',
-    RAVENSEAT_TEST_RUNS_LOG: runs,
   });
   const run = (...extra: string[]) => {
     const r = spawnSync(process.execPath, [GATES, '--quick', '--cwd', repo, '--log', log, '--timeout-sec', '8', ...extra], {
