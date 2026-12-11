@@ -232,6 +232,14 @@ const ROWS = Object.freeze([
   row('push.ciWatchTimeoutMin', 'push', 'integer', 'CI watch limit (minutes)',
     'The CI watch stops with a timeout when CI has not finished after this many minutes, so it never waits forever. A ' +
     'timeout gives no fix task.'),
+  // JAM-2 (owner 07.12, FR-28; lib/baseHealth.js CI_FILE). Friction: none added by default; it removes one. A red CI
+  // stops the next push until the CI fix task is merged or a newer run of the same workflow is green, but merges go on
+  // (a flaky CI test froze every merge for 11.5 h on 07.12). True is the stricter side (today's behaviour before JAM-2:
+  // merges refused until it clears), so it weakens nothing.
+  row('push.ciRedBlocksMerge', 'push', 'onoff', 'A red CI also stops merges',
+    'Off (default): a failed CI check after a push stops the next push of the base branch until its fix task is merged ' +
+    'or a newer run of the same workflow is green, and ravenseat merge goes on. On: the base is marked red as well, so ' +
+    'merge lets only the CI fix task through until CI is green again. Needs push.ciWatch github to have any effect.'),
   // DP-5 (lib/gateEvidence.js pushProof). Friction: none added; it removes a local full run (often the longest wait before a push) when CI
   // already ran green on exactly the tip, at the cost of one gh call per push-check and per guarded base push while on.
   // Default off: it trusts the remote CI setup in place of the local full gate, so turning it on needs --i-understand

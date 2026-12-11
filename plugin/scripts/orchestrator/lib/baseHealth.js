@@ -24,7 +24,9 @@
 //     commands run once more on the same sha in the main checkout (afterFailed, flakyResult). Green on the rerun: the
 //     verdict is green with `flaky` = those commands, a finding is filed (ravenseat finding, deduplicated on the command) and a
 //     `flakyGate` row goes to the time log (ravenseat cost Flow counts them); nothing is frozen. Red twice: frozen as above.
-//   - CI (cli/ciWatch.mjs, the optional CI watch after a push) can mark a tip red too, with its own fix task CI-<sha7>.
+//   - CI (cli/ciWatch.mjs, the optional CI watch after a push) records its own verdict in CI_FILE (JAM-2, see the end of
+//     this file): a CI red stops the next push, not the merges. Only with push.ciRedBlocksMerge true does it also mark
+//     the tip red here, with its own fix task CI-<sha7>.
 //   - Unverified (JAM-1, owner 07.12: "one stopped task must not stop the rest"): a check or a quick gates run that was
 //     stopped only by its time budget (no red command before it and no failed test in its output) proves nothing either
 //     way. It records `status: "unverified"` with `timed_out: true`, adds no fix task and freezes nothing: mergeAllowed
@@ -569,7 +571,143 @@ function boardHealth({ state, tip, setup, branch, now = Date.now() }) {
   return { status: verdict(state, tip), tip: short(tip), fixTask: state?.current?.fix_task ?? null, text };
 }
 
+// ---- JAM-2: the CI verdict, apart from the local base verdict ----
+//
+// Why (owner 07.12, FR-28): a red CI run (often a flaky test on one runner) used to write a red base verdict here, and
+// mergeAllowed then refused every merge until someone ran the watch again or the owner passed --force-red-base (11.5 h
+// on 07.12). As in HMS (scripts/lib/ciVakt.js), a red CI now stops the next PUSH of the base branch, not the merges: the
+// CI watch writes its verdict to its own file, CI_FILE, with the same { current, history } shape and readState,
+// writeState and record as base-health.json. A separate file, not a `source: "ci"` entry in base-health.json: the
+// local base gate rewrites `current` after every merge, so a CI red kept there would be overwritten by the next green
+// merge and never reach push-check. push.ciRedBlocksMerge true keeps the old behaviour as well (the watch also records
+// red here). A red local base verdict (a failed test after a merge) still refuses merges as before.
+//
+// The CI file's entry: { sha, status: "red"|"green", at, fix_task?, report?, workflows?: [names], note? }.
+
+/** The CI verdict file in the data folder (cli/ciWatch.mjs writes it; push-check and the push guard read it). */
+const CI_FILE = 'ci-health.json';
+/** Conclusions that make a run red. Cancelled, skipped, neutral and stale are not red (a cancelled run alone is not red). */
+const CI_RED_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure', 'action_required']);
+const CI_GREEN_CONCLUSIONS = new Set(['success', 'skipped', 'neutral']);
+
+/** push.ciRedBlocksMerge (default false): true makes a CI red refuse `ravenseat merge` too, as before JAM-2. */
+function ciRedBlocksMerge(cfg = {}) {
+  return cfg?.push?.ciRedBlocksMerge === true;
+}
+
+/**
+ * The newest run per workflow (by workflowName, else name, else databaseId): a rerun of the same workflow on the same
+ * commit replaces the older run. Newer = later createdAt when both have one, else the higher databaseId, else the
+ * higher attempt (a rerun keeps its databaseId and raises attempt). Pure.
+ * @returns {object[]} the runs kept, in the order first seen
+ */
+function newestPerWorkflow(runs) {
+  const list = (Array.isArray(runs) ? runs : []).filter(isObject);
+  const key = (r) => String(r.workflowName ?? r.name ?? r.databaseId ?? '?');
+  const time = (r) => Date.parse(r.createdAt ?? '') || 0;
+  const newer = (a, b) => {
+    if (time(a) && time(b) && time(a) !== time(b)) return time(a) > time(b);
+    const ia = Number(a.databaseId) || 0;
+    const ib = Number(b.databaseId) || 0;
+    if (ia !== ib) return ia > ib;
+    return (Number(a.attempt) || 1) >= (Number(b.attempt) || 1);
+  };
+  const kept = new Map();
+  for (const r of list) {
+    const k = key(r);
+    const was = kept.get(k);
+    if (!was || newer(r, was)) kept.set(k, r);
+  }
+  return [...kept.values()];
+}
+
+/**
+ * Where the CI runs of one commit stand by the newest run per workflow (newestPerWorkflow):
+ *   none      no run;
+ *   pending   one is not completed;
+ *   red       one finished red (CI_RED_CONCLUSIONS);
+ *   cancelled none red, but one cancelled or stale (no proof either way, never red);
+ *   green     every one finished green (success, skipped or neutral).
+ * Pure.
+ * @returns {{ verdict: 'none'|'pending'|'red'|'cancelled'|'green', runs: object[], red: object[] }}
+ */
+function ciRunsVerdict(runs) {
+  const kept = newestPerWorkflow(runs);
+  if (!kept.length) return { verdict: 'none', runs: kept, red: [] };
+  if (kept.some((r) => r.status !== 'completed')) return { verdict: 'pending', runs: kept, red: [] };
+  const red = kept.filter((r) => CI_RED_CONCLUSIONS.has(String(r.conclusion ?? '')));
+  if (red.length) return { verdict: 'red', runs: kept, red };
+  if (kept.every((r) => CI_GREEN_CONCLUSIONS.has(String(r.conclusion ?? '')))) return { verdict: 'green', runs: kept, red: [] };
+  return { verdict: 'cancelled', runs: kept, red: [] };
+}
+
+/** The open CI red (the CI file's current entry when it is red), or null. Pure. */
+function ciRedOpen(state) {
+  const c = state?.current;
+  return isObject(c) && c.status === 'red' && typeof c.sha === 'string' && c.sha ? c : null;
+}
+
+/**
+ * Does the open CI red stop the next push of the base branch? Yes while it is open and its fix task is not done (as
+ * HMS: once the CI fix is merged, the push that carries it may go out, and the watch on that push decides). `tasks`:
+ * the queue's tasks (an unknown fix task counts as open). Pure.
+ * @returns {{ sha: string, fixTask: string|null, text: string }|null}
+ */
+function ciPushBlock({ state, tasks = [] }) {
+  const red = ciRedOpen(state);
+  if (!red) return null;
+  const fixTask = typeof red.fix_task === 'string' ? red.fix_task : null;
+  const task = fixTask ? (Array.isArray(tasks) ? tasks : []).find((t) => t?.id === fixTask) : null;
+  if (task && task.status === 'done') return null;
+  const names = Array.isArray(red.workflows) && red.workflows.length ? ` (${red.workflows.join(', ')})` : '';
+  return {
+    sha: red.sha,
+    fixTask,
+    text: `CI is red at ${short(red.sha).slice(0, 7)}${names}: merge ${fixTask ?? 'the CI fix'} first, or rerun the failed jobs (a newer green run of the same workflow clears it)`,
+  };
+}
+
+/** The CI file's state in a data folder (readState: an empty state when it is missing or broken). */
+function readCiState(folder) {
+  return readState(require('node:path').join(String(folder ?? '.'), CI_FILE));
+}
+
+/** ciPushBlock for a data folder: reads the CI file and queue.json there. Never throws (null on any error). */
+function ciPushBlockIn(folder) {
+  try {
+    const state = readCiState(folder);
+    if (!ciRedOpen(state)) return null;
+    let tasks = [];
+    try {
+      tasks = JSON.parse(fs.readFileSync(require('node:path').join(String(folder), 'queue.json'), 'utf8'))?.tasks ?? [];
+    } catch {
+      tasks = []; // no queue: the fix task is unknown, so the red stays open
+    }
+    return ciPushBlock({ state, tasks });
+  } catch {
+    return null;
+  }
+}
+
+/** Is a CI red open in this data folder (the pulse's cheap test before it starts a recheck)? Never throws. */
+function ciRedOpenIn(folder) {
+  try {
+    return ciRedOpen(readCiState(folder)) !== null;
+  } catch {
+    return false;
+  }
+}
+
 module.exports = {
+  CI_FILE,
+  ciRedBlocksMerge,
+  newestPerWorkflow,
+  ciRunsVerdict,
+  ciRedOpen,
+  ciPushBlock,
+  readCiState,
+  ciPushBlockIn,
+  ciRedOpenIn,
   DEFAULT_TIMEOUT_SEC,
   HISTORY_MAX,
   EXIT_RED_BASE,

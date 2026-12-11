@@ -19,7 +19,9 @@
 // "owner" (the default) only on the owner's word. The verdict does not change the exit code.
 //
 // Read only: it never pushes, does not fetch and does not rewrite history (--watch-ci, the CI watch, is the exception
-// that writes: the fix task or the owner question, and the base health).
+// that writes: the fix task or the owner question, the CI verdict and the base health). JAM-2: an open CI red
+// (ci-health.json) is rechecked first with one gh read, and cleared (a write) when the newest run of each workflow is
+// green; while it stays open the verdict is BLOCKED with the CI line. --ci-recheck does only that recheck (the pulse).
 //
 // Use: node scripts/orchestrator/push-check.mjs [--from <remote>/<baseBranch>] [--to <baseBranch>] [--json]
 //      node scripts/orchestrator/push-check.mjs --watch-ci <sha> [--interval <sec>] [--timeout <min>]
@@ -48,9 +50,10 @@ const GE = require('./lib/gateEvidence.js');
 require('./lib/queueConfig.js').stopIfConfigUnreadable();
 const CW = require('./lib/ciWatch.js');
 
-if (process.argv.includes('--watch-ci')) {
-  // The CI watch is its own flow (it writes the queue); the read-only push check below does not run.
-  // It ends with process.exit; the line after it only guards a module that returns.
+if (process.argv.includes('--watch-ci') || process.argv.includes('--ci-recheck')) {
+  // The CI watch is its own flow (it writes the queue); the read-only push check below does not run. So is the
+  // recheck of an open CI red (JAM-2; the pulse starts it while one is open).
+  // Both end with process.exit; the line after it only guards a module that returns.
   await import('./cli/ciWatch.mjs');
   process.exit(process.exitCode ?? 0);
 }
@@ -79,6 +82,18 @@ if (surfaceDrift) {
   console.log(AS_JSON ? JSON.stringify({ surface_drift: surfaceDrift.reason, message }, null, 2) : message);
   process.exit(2);
 }
+
+// JAM-2: an open CI red (lib/baseHealth.js CI_FILE) is rechecked once here, newest run per workflow (one gh read, no
+// write to GitHub): green clears it. Only imported while one is open, so a normal push-check never asks GitHub for it.
+if (BH.ciRedOpenIn(dataFolder())) {
+  try {
+    const { recheckCiRed } = await import('./cli/ciWatch.mjs');
+    await recheckCiRed();
+  } catch {
+    // error-ignored: the CI red stays as recorded, and the verdict below says so
+  }
+}
+const ciBlock = BH.ciPushBlockIn(dataFolder());
 
 const sha = (ref) =>
   String(git(['rev-parse', '-q', '--verify', `${ref}^{commit}`]) ?? '').trim() || null;
@@ -139,7 +154,11 @@ try {
 } catch {
   mergeHolds = []; // no queue: nothing held
 }
-const blocked = PB.blockedTexts({ external: plan.externalOnes.length, behind: back, from: FROM, to: TO, mode: SETUP.mode, mergeHolds });
+const blocked = [
+  ...PB.blockedTexts({ external: plan.externalOnes.length, behind: back, from: FROM, to: TO, mode: SETUP.mode, mergeHolds }),
+  // JAM-2: a red CI stops the push (not the merges) until its fix task is merged or a newer run is green.
+  ...(ciBlock ? [ciBlock.text] : []),
+];
 // dp1 r1 #9: when only the delta run is missing, BLOCKED names `gates --delta` (PROOF.deltaBase).
 // rf1: a red full run's failing test files go into the hint, with the narrow next step.
 const verdict = PB.batchVerdict({ batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null, failing: PROOF.failing ?? null });
@@ -218,6 +237,7 @@ if (AS_JSON) {
           ...(PROOF.repairable ? { repairable: PROOF.repairable } : {}),
           ...(PROOF.proof === 'ci' ? { proof_text: PROOF.text, ci_runs: PROOF.checks } : {}),
           ...(PROOF.ciWhy ? { ci_not_proven: PROOF.ciWhy } : {}),
+          ...(ciBlock ? { ci_red: { sha: ciBlock.sha, fix_task: ciBlock.fixTask, text: ciBlock.text } } : {}),
           verdict: verdict.verdict,
           reason: verdict.reason,
           ...(NEXT ? { next_step: NEXT } : {}),
@@ -350,6 +370,8 @@ function batchLines() {
       : PROOF.ciWhy
         ? [`CI proof: not counted (${PROOF.ciWhy}). It only counts runs that already finished on exactly ${summary(toSha)}, such as on a pushed PR branch; push-check never waits for CI.`]
         : []),
+    // JAM-2: the CI red stops the push, never the merges (push.ciRedBlocksMerge false, the default).
+    ...(ciBlock ? [`CI RED: ${ciBlock.text}. Merges go on; only the push waits.`] : []),
     `Verdict: ${PB.verdictWord(verdict.verdict)} (${verdict.reason}).`,
     ...(NEXT ? [NEXT] : []),
     ...(missingControls.length && K.push?.controlsWarning !== false && !require('./lib/guidance.js').readQuiet(dataFolder())
