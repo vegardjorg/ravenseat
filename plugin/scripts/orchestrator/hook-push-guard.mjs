@@ -64,16 +64,19 @@
 // push.allowBranches branch) is DENIED when its commits track a data folder file that is not shared, a file under a
 // private path, or, while share is on, a shared file in a repo not known to be private (unless share.publicOk). The
 // files come from one git call (`git log --name-only <remote>/<branch>..<branch>`, the branch on a first push), the
-// visibility from the cache only (lib/repoVisibility.js, any age): never the network inside the hook's 10 s. This check
+// visibility from the cache only (lib/repoVisibility.js, any age): never the network inside the hook's 30 s. This check
 // fails CLOSED: a file list git cannot give (an error, more than the 256 MB buffer) is a deny with how to retry.
 //
 // The missing controls (lib/controls.js, push.controlsWarning): the same plain push asks when the project has no CI config
 // or no gates, with what is missing and how many commits. Also on a first push, which is what a new user does. Never a deny.
 // `ravenseat controls dismiss` stops it for this project until something else goes missing (queue.json controlsDismissed).
 //
-// Time (HOLE-1): one 8 s budget for the whole run, under the hook's 10 s in hooks/hooks.json. git, gh and the secret
-// scan each get only what is left, and a run that ran out says so in its answer (ask, or deny for a queue agent) instead
-// of being killed; git answers are asked once per run. Test: lib/__tests__/pushGuardDeadline.test.ts.
+// Time (HOLE-1, HOOK-TIMEOUT): one 25 s budget for the whole run, under the hook's 30 s in hooks/hooks.json (10 s was
+// too short on a machine loaded by gates: every timeout blocked a harmless call). git, gh and the secret scan each get
+// only what is left, and a run that ran out says so in its answer (ask, or deny for a queue agent) instead of being
+// killed; git answers are asked once per run. Every row the hook writes carries its run time (`ms`), and a run that
+// decided nothing but was slow writes one guard-slow row (lib/guardLog.js recordSlow), so a slow guard shows in doctor
+// and on the board. Test: lib/__tests__/pushGuardDeadline.test.ts.
 //
 // Test: lib/__tests__/pushGuard.test.ts (the logic). Smoke test of the hook itself:
 //   echo '{"tool_input":{"command":"git push --force origin main"},"cwd":"."}' | node scripts/orchestrator/hook-push-guard.mjs
@@ -88,7 +91,7 @@ import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 
 /**
- * HOLE-1: one time budget for the whole hook run, below the 10 s timeout in hooks/hooks.json. Over that timeout Claude
+ * HOLE-1: one time budget for the whole hook run, below the 30 s timeout in hooks/hooks.json. Over that timeout Claude
  * Code kills the hook, and with `"onFailure": "block"` the call is refused with no reason the user can act on. Every
  * git call, gh (the CI proof) and the secret scan get only the time that is left, with a timeout, so a slow one is cut
  * off in time; when the budget runs out, the answer says so (budgetAnswer below) instead of the hook being killed.
@@ -96,8 +99,10 @@ const require = createRequire(import.meta.url);
  * QUEUE_PUSH_GUARD_BUDGET_MS (the tests) can only make it shorter. Under vitest (VITEST set) with no such value there is
  * no budget, as before HOLE-1: the many tests that start this hook on a busy gate machine take 8 to 12 s per run and
  * assert the full answer, not the time; only lib/__tests__/pushGuardDeadline.test.ts sets a budget and checks it.
+ * HOOK-TIMEOUT: 25 s (was 8 s under a 10 s timeout), 5 s under the 30 s timeout for node's exit and Claude Code's own
+ * overhead. Keep it below the timeout in hooks/hooks.json and settings.queue.json (hookFailMode.test.ts checks it).
  */
-const BUDGET_MS = 8000;
+const BUDGET_MS = 25_000;
 const budgetMs = (() => {
   const raw = process.env.QUEUE_PUSH_GUARD_BUDGET_MS;
   const v = Number(raw);
@@ -170,7 +175,7 @@ function read(stdin) {
 /**
  * DP-5: the gh runner for the CI proof (push.ciProof, off by default), made before stdin is read since loading it is
  * async. null while the setting is off, so an ordinary hook run loads nothing more. The real gh through cli/ghRun.mjs
- * with a 4 s limit (the hook has 10 s; a gh that does not answer is no proof, so the push asks or is denied as without
+ * with a 4 s limit (the hook has a 25 s budget; a gh that does not answer is no proof, so the push asks or is denied as without
  * it). QUEUE_CI_GH (the tests, as for the CI watch and gates.mjs): the stand-in module runs as a child process
  * (`node <module> <gh args>`, printing gh's output) through the same ghSpawn and 4 s limit, so a stand-in that hangs is
  * cut off as gh would be (dp5 fix round 1 L3). Asked only from pushProof, only for a plain push of the base whose tip
@@ -529,6 +534,18 @@ process.stdin.on('end', () => {
     const command = p?.tool.input?.command;
     if (!p || typeof command !== 'string') process.exit(0);
     const k = config();
+    // HOOK-TIMEOUT: a run that decides nothing (no row of its own, `logged`) but was slow writes one guard-slow row with
+    // its run time (lib/guardLog.js recordSlow), on whichever exit it takes. Synchronous, as an exit listener must be.
+    let logged = false;
+    process.on('exit', () => {
+      if (logged) return;
+      try {
+        const GL = require('./lib/guardLog.js');
+        GL.recordSlow({ guard: 'push', ms: GL.elapsedMs(), input: p }, { cfg: k });
+      } catch {
+        // error-ignored: the row is measurement only
+      }
+    });
     // agent_type exists only when the hook fires in a subagent (tracks, reviewers and helpers get the network guard).
     const agentType = typeof p.agent.type === 'string' ? p.agent.type : null;
     // The guarded types are read once (config + queue.json), and only in a subagent.
@@ -557,7 +574,7 @@ process.stdin.on('end', () => {
     const budgetText = () =>
       `The push guard ran out of its ${budgetMs >= 1000 ? `${Math.round(budgetMs / 100) / 10} s` : `${budgetMs} ms`} time budget ` +
       `in ${budgetOut}, so it could not ` +
-      'finish its checks of this command (Claude Code stops the hook at 10 s, and a stopped guard refuses the call with ' +
+      'finish its checks of this command (Claude Code stops the hook at 30 s, and a stopped guard refuses the call with ' +
       'no reason). Nothing has run. Try again; if it keeps happening, git, gh or the secret scan is slow in this checkout.';
     const quietExit = () => {
       // Cut off with no finding: an explicit question (the main session) or a deny (a queue agent), never a silent pass.
@@ -585,8 +602,11 @@ process.stdin.on('end', () => {
       const out = HK.decision('PreToolUse', decision, reason);
       if (heavyNote) out.hookSpecificOutput.additionalContext = heavyNote;
       process.stdout.write(JSON.stringify(out));
+      logged = true;
       try {
-        require('./lib/guardLog.js').recordHook({ guard, rule, decision, input: p, pkg }, { cfg: k });
+        // ms (HOOK-TIMEOUT): the hook's run time up to this answer, so a slow guard shows next to its decision.
+        const GL = require('./lib/guardLog.js');
+        GL.recordHook({ guard, rule, decision, input: p, pkg, ms: GL.elapsedMs() }, { cfg: k });
       } catch {
         // error-ignored: the decision is written; the row is measurement only
       }
@@ -629,7 +649,8 @@ process.stdin.on('end', () => {
       if (rule && mode === 'block') answerWith('deny', `push-guard: ${SR.blockReason(rule)}`, rule, 'secrets');
       if (rule) {
         try {
-          require('./lib/guardLog.js').recordHook({ guard: 'secrets', rule, decision: 'log', input: p }, { cfg: k });
+          const GL = require('./lib/guardLog.js');
+          GL.recordHook({ guard: 'secrets', rule, decision: 'log', input: p, ms: GL.elapsedMs() }, { cfg: k });
         } catch {
           // error-ignored: the row is measurement only; the command is allowed either way
         }
@@ -637,7 +658,7 @@ process.stdin.on('end', () => {
     }
     // A track's heavy test run outside the machine queue (lib/heavyCommand.js, roadmap 0s V10): warn (default) adds a
     // line of context and the command runs; deny refuses it with the wrapped command to run instead. Only while the gate
-    // queue is on (the wrapper would not queue otherwise). Never waits: the hook has 10 s (hooks.json).
+    // queue is on (the wrapper would not queue otherwise). Never waits: the hook has 30 s (hooks.json).
     if (guarded && isTrackAgent(agentType)) {
       try {
         const HC = require('./lib/heavyCommand.js');

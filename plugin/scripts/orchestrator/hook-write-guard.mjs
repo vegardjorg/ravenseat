@@ -12,12 +12,14 @@
 // .claude/ (not .claude/worktrees/), CLAUDE*.md, .git/hooks/, .git/config and the plugin's own scripts (this folder).
 // Every denial is one row in the time log (lib/guardLog.js, guardLog.enabled): guard, rule, agent type, task. The
 // time-out deny too (rule "timeout"), written after the deny is flushed so a failing log never undoes the block.
+// Every row carries the hook's run time (`ms`), and a run that decided nothing but was slow writes one guard-slow row
+// (HOOK-TIMEOUT, lib/guardLog.js recordSlow), so a slow guard shows in doctor and on the board.
 // A track (track, track-d) also gets a soft warning, never a denial, for a write the merge guard or receive flags later:
 // a protected path the task does not own, a new skip or focus marker in a test file, a test file that loses its last
 // assertion (lib/writeWarn.js), and with scopeNotes.driftWarn on (off by default) a file outside the task's files and
 // reads. Once per agent, file and kind.
 // Fails OPEN on an internal error (a rule that throws): no output and exit 0. Fails CLOSED on the slow path: no answer
-// within 8 s is a deny with how to retry (guards.onHookFailure "allow": no answer), never a timer that exits 0.
+// within 25 s is a deny with how to retry (guards.onHookFailure "allow": no answer), never a timer that exits 0.
 // Smoke test: echo '{"agent_type":"track","tool_input":{"file_path":"gate-evidence.json"}}' | node scripts/orchestrator/hook-write-guard.mjs
 // =============================================================
 import fs from 'node:fs';
@@ -62,14 +64,38 @@ try {
 if (!PR.queueActive()) process.exit(0);
 
 // The slow path fails CLOSED (ARK-1 T1, architecture review B): hooks.json marks this hook `"onFailure": "block"` with a
-// 10 s limit, so a guard that is too slow to decide must not let the write through. After BUDGET_MS (8 s, inside the
-// 10 s) the hook answers with a deny that says what happened and how to retry. guards.onHookFailure "allow"
+// 30 s limit, so a guard that is too slow to decide must not let the write through. After BUDGET_MS (25 s, inside the
+// 30 s) the hook answers with a deny that says what happened and how to retry. guards.onHookFailure "allow"
 // (lib/hookFailure.js) keeps the owner's choice: no answer, the write runs. WRITE_GUARD_BUDGET_MS only shortens the
 // budget (the tests use it); it can never make the guard wait past Claude Code's own limit.
-const BUDGET_MS = Math.min(8000, Math.max(50, Number(process.env.WRITE_GUARD_BUDGET_MS) || 8000));
+// HOOK-TIMEOUT: 25 s (was 8 s under a 10 s limit, too short while gates load the machine). Keep BUDGET_CAP_MS below the
+// timeout in hooks/hooks.json and settings.queue.json (hookFailMode.test.ts checks it).
+const BUDGET_CAP_MS = 25_000;
+const BUDGET_MS = Math.min(BUDGET_CAP_MS, Math.max(50, Number(process.env.WRITE_GUARD_BUDGET_MS) || BUDGET_CAP_MS));
 let answered = false;
 // The payload once main() has read it (null while stdin is still open): the time-out row names the agent when it can.
 let seenInput = null;
+// A row of this run is written (a deny or ask): a slow run then writes no guard-slow row of its own.
+let logged = false;
+
+/** The hook's run time so far in whole ms (lib/guardLog.js elapsedMs, from node's start); null if it will not load. */
+function runMs() {
+  try {
+    return require('./lib/guardLog.js').elapsedMs();
+  } catch {
+    return null;
+  }
+}
+
+/** One decision row (lib/guardLog.js recordHook) with the run time. Never throws. */
+function logDecision(rule, decision, input) {
+  logged = true;
+  try {
+    require('./lib/guardLog.js').recordHook({ guard: 'write', rule, decision, input, ms: runMs() });
+  } catch {
+    // error-ignored: the decision is written; the row is measurement only
+  }
+}
 
 /**
  * The time-out deny as one guard log row, like every other deny (lib/guardLog.js): guard "write", rule "timeout", the
@@ -79,8 +105,10 @@ let seenInput = null;
 function logTimeout() {
   try {
     const GL = require('./lib/guardLog.js');
-    if (seenInput) GL.recordHook({ guard: 'write', rule: 'timeout', decision: 'deny', input: seenInput });
-    else GL.record({ guard: 'write', rule: 'timeout', decision: 'deny', agentType: 'unknown' });
+    logged = true;
+    const ms = GL.elapsedMs();
+    if (seenInput) GL.recordHook({ guard: 'write', rule: 'timeout', decision: 'deny', input: seenInput, ms });
+    else GL.record({ guard: 'write', rule: 'timeout', decision: 'deny', agentType: 'unknown', ms });
   } catch {
     // error-ignored: the row is measurement; the deny stands without it
   }
@@ -89,6 +117,8 @@ function logTimeout() {
 const guard = setTimeout(() => {
   if (answered) return;
   answered = true;
+  // The time-out row (logTimeout) is this run's row: main's end writes no guard-slow row as well.
+  logged = true;
   let mode = 'block';
   try {
     mode = require('./lib/hookFailure.js').settingOf(require('./lib/queueConfig.js').config());
@@ -183,7 +213,7 @@ async function main() {
   if (answer) {
     reply(HK.deny('PreToolUse', answer.reason));
     // One row in the time log (lib/guardLog.js): the guard and the rule, never the path or the content.
-    require('./lib/guardLog.js').recordHook({ guard: 'write', rule: answer.rule ?? 'state-file', decision: 'deny', input });
+    logDecision(answer.rule ?? 'state-file', 'deny', input);
     return;
   }
   // Not denied: a track (only track and track-d, not the reviewers) gets a soft warning for a write the merge guard or
@@ -208,11 +238,7 @@ function awayFileDeny(HK, input) {
     const name = AW.guardsFile(abs, require('./lib/queueConfig.js').dataFolder());
     if (!name) return false;
     reply(HK.deny('PreToolUse', `Write guard: ${AW.guardedReason(name)}`));
-    try {
-      require('./lib/guardLog.js').recordHook({ guard: 'write', rule: 'away-file', decision: 'deny', input });
-    } catch {
-      // error-ignored: the decision is written; the row is measurement only
-    }
+    logDecision('away-file', 'deny', input);
     return true;
   } catch {
     return false;
@@ -268,11 +294,7 @@ function mainSessionAsk(HK, input) {
       if (hint) reason = `${reason}\n${hint}`;
     }
     reply(answer.decision === 'ask' ? HK.ask('PreToolUse', reason) : HK.deny('PreToolUse', reason));
-    try {
-      require('./lib/guardLog.js').recordHook({ guard: 'write', rule: answer.rule, decision: answer.decision, input });
-    } catch {
-      // error-ignored: the decision is written; the row is measurement only
-    }
+    logDecision(answer.rule, answer.decision, input);
     return true;
   } catch {
     return false; // error-ignored: the guard fails open and must never stop the main session by a bug of its own
@@ -379,4 +401,13 @@ main()
   .finally(() => {
     answered = true;
     clearTimeout(guard);
+    // HOOK-TIMEOUT: a run that decided nothing but was slow writes one guard-slow row with its run time. A run the
+    // budget timer answered has its own row (rule timeout, `logged` set by the timer).
+    if (!logged) {
+      try {
+        require('./lib/guardLog.js').recordSlow({ guard: 'write', ms: runMs(), input: seenInput });
+      } catch {
+        // error-ignored: the row is measurement only
+      }
+    }
   });

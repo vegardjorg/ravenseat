@@ -56,7 +56,8 @@ Optional non-blocking sink: configure `events.onEventCommand` (argv `string[]`, 
 | `runTick` | `received`, `merged`, `filled`, `waiting_on_owner`, `exit_code` | `ravenseat run --once` finishes a stateless headless tick (`lib/supervisor.js runTickRow`). |
 | `compact` | `scope`, `session_id?`, `orchestrator?`, `agent_id?`, `agent_type?`, `track?`, `compactions?` | Main session or track context compaction occurs (`lib/timeLogRows.js sessionCompactRow` / `trackCompactRows`). |
 | `session` | `session_id`, `usd`, `duration_s`, `api_duration_s`, `context_tokens`, `model`, `five_hour_pct`, `seven_day_pct`, `orchestrator`, `trigger` | Cumulative main-session cost checkpoint (`lib/eventRows.js sessionRow`). |
-| `guard-deny` | `wave`, `track`, `guard`, `rule`, `agent_type`, `agent_id?`, `package?` | A guard hook denies an action (`lib/guardLog.js row`; never logs raw commands or secrets). |
-| `guard-ask` | `wave`, `track`, `guard`, `rule`, `agent_type`, `agent_id?`, `package?` | A guard hook asks the owner (`lib/guardLog.js row`). |
-| `guard-log` | `wave`, `track`, `guard`, `rule`, `agent_type`, `agent_id?` | An allowed secret-read decision is logged (`lib/guardLog.js row`). |
+| `guard-deny` | `wave`, `track`, `guard`, `rule`, `agent_type`, `agent_id?`, `package?`, `ms?` | A guard hook denies an action (`lib/guardLog.js row`; never logs raw commands or secrets). `ms`: the hook's run time in whole milliseconds. |
+| `guard-ask` | `wave`, `track`, `guard`, `rule`, `agent_type`, `agent_id?`, `package?`, `ms?` | A guard hook asks the owner (`lib/guardLog.js row`). |
+| `guard-log` | `wave`, `track`, `guard`, `rule`, `agent_type`, `agent_id?`, `ms?` | An allowed secret-read decision is logged (`lib/guardLog.js row`). |
+| `guard-slow` | `wave`, `track`, `guard`, `rule`, `agent_type`, `agent_id?`, `ms` | A push or write guard run that decided nothing took 5 s or more (rule `pass`, `lib/guardLog.js recordSlow`); counted in doctor's decisions row. |
 | `config-changed-outside-cli` | `key`, `to`, `where?` | A weakened or command-bearing setting changed outside `ravenseat settings` (`lib/guardLog.js outsideCliRow`). |
