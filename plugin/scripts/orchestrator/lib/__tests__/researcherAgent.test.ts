@@ -21,6 +21,7 @@ const TG = require('../trackGuard.js');
 const PG = require('../pushGuard.js');
 const HELP = require('../queueHelpers.js');
 const HF = require('../helperFiles.js');
+const { taskAgentTypes } = require('../logic/results.js');
 const C = require('../../../../../bench/lib/collect.js');
 
 const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..');
@@ -85,7 +86,7 @@ describe('researcher is a guarded queue agent', () => {
 
   it('is not a task agent: it never counts as a reviewer or helper of a queue task', () => {
     expect(HELP.CATALOG).not.toHaveProperty('researcher');
-    expect(require('../queueLogic.js').TASK_AGENT_TYPES).not.toContain('researcher');
+    expect(taskAgentTypes()).not.toContain('researcher');
   });
 });
 
