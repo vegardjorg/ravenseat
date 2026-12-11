@@ -870,6 +870,7 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
   info: true,
   blockers: true,
   finding: true,
+  'draft-result': true,
   question: true,
   block: true,
   deliver: true,
@@ -902,7 +903,7 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
     }),
 });
 /** For the reasons: the allowed commands as text. */
-const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, question, block, deliver, plan show|get, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), setup --dry, heavy -- <command>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
+const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, draft-result, question, block, deliver, plan show|get, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), setup --dry, heavy -- <command>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
 
 /**
  * The deny reason for a queue agent's ravenseat add, or null. It is only allowed from the agent's own track branch, because

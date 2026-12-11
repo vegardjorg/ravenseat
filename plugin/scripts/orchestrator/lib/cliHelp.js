@@ -90,7 +90,7 @@ const LITE_GROUPS = [
 /** The command words queue.mjs dispatches on (`command === '...'`); the test keeps this list in step with queue.mjs. */
 const QUEUE_COMMANDS = [
   'activeOnes', 'add', 'approve', 'area', 'areas', 'ask', 'attempt', 'away', 'base', 'batch', 'board-setting', 'block', 'blockers', 'calibrate', 'cancel', 'capacity', 'catalog', 'checks', 'classify', 'cloud', 'cloud-bundles',
-  'cloud-package', 'compact', 'conflicts', 'continue', 'controls', 'cost', 'decide', 'deliver', 'deliveries', 'diagnose', 'doctor', 'edit', 'edit-many', 'explain', 'external',
+  'cloud-package', 'compact', 'conflicts', 'continue', 'controls', 'cost', 'decide', 'deliver', 'deliveries', 'diagnose', 'doctor', 'draft-result', 'edit', 'edit-many', 'explain', 'external',
   'fill', 'finding', 'focus', 'fold', 'follow', 'forecast', 'gate', 'guards', 'guidance', 'handover', 'heavy', 'helpers', 'info', 'init', 'inspection', 'issues', 'instructions', 'kickstart', 'limit', 'machine', 'merge', 'migr', 'mode', 'next', 'next-migr',
   'orchestrator', 'owner-log', 'park', 'pause', 'pick', 'pickable', 'pin-local', 'plan', 'pr', 'private', 'project', 'projects', 'proposals', 'pulse-check', 'qa', 'question', 'rank', 'receive',
   'release', 'release-notes', 'rescue', 'resolutions', 'resolve', 'resume', 'review-item', 'run', 'schedule', 'secrets', 'set', 'settings', 'share', 'show', 'since', 'start', 'state', 'stats', 'store', 'surface', 'tidy', 'trackFile', 'triage', 'unblock', 'undo', 'unlock', 'update', 'wait', 'wiring', 'xreview',

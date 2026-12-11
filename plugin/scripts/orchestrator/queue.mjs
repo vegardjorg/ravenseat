@@ -870,6 +870,7 @@
 //   --set-by agent|owner (default agent). An agent never changes a priority the owner has set, except rule 1
 //   (security lifts to now; the field agent_boost shows it), and must always give priority_reason.
 //   node scripts/orchestrator/queue.mjs finding "<title>" [--detail "..."] [--task <id>] [--files a,b] [--project <pid>] [--dry] [--json]
+//   node scripts/orchestrator/queue.mjs draft-result [<id>] [--scratchpad <root>] [--out <file>] [--log <file>]... [--force] [--print]   (a track's track-result.md skeleton from git and its gate runs; status stays TODO. cli/draftResult.mjs)
 //        (a track reports something it noticed outside its scope instead of fixing it: an idea in the plan register,
 //         PL-FINDING-<n>, priority later, linked to the task (default: the task of the worktree's queue branch) and
 //         deduplicated on the normalized title (the same title again adds the task and files and counts it). New until
@@ -1115,6 +1116,8 @@ if (command === 'init') {
   (await import('./cli/conflicts.mjs')).cmdConflicts();
 } else if (command === 'finding') {
   (await import('./cli/finding.mjs')).cmdFinding();
+} else if (command === 'draft-result') {
+  (await import('./cli/draftResult.mjs')).cmdDraftResult();
 } else if (command === 'xreview') {
   (await import('./cli/xreview.mjs')).cmdXreview();
 } else if (command === 'trackFile') {
