@@ -764,7 +764,7 @@ function inbox(
         no_recommendation_reason: q?.no_recommendation_reason ?? null,
         // The answer options (2-4, optional) as buttons; `recommended` = the one equal to the recommendation.
         choices: Array.isArray(q?.choices)
-          ? q.choices.map((label) => ({ label, recommended: L.isRecommendedChoice(q, label) }))
+          ? q.choices.map((label) => ({ label, recommended: L.isRecommendedChoice(q, label), effect: require('./questionActions.js').actionText(require('./questionActions.js').actionFor(q, label)) || null }))
           : [],
         direct: [...ids].sort(),
         count: all.size,

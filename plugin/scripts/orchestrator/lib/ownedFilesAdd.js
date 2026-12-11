@@ -273,6 +273,7 @@ function receiveLines(task, changed, { tasks = [], protectedPaths = [], cli = 'r
       `OWNER: ${task.id} changes ${missing.length} protected path(s) it does not own; the merge stops on them. ` +
         `Read the diff, then add them with one command: ${ownerAddCommand(task.id, missing, { cli })}`,
     );
+  if (missing.length) out.push(`OWNER QUESTION (one answer applies it): ${require('./questionActions.js').filesQuestionCommand(task.id, missing, { cli })}`);
   return out;
 }
 
