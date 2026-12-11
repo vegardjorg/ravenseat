@@ -48,6 +48,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const RH = require('./logic/reviewHold.js');
 
 /** The defaults for config().mergeBatch. */
 const DEFAULTS = Object.freeze({ maxSize: 5, minSize: 2, unionFiles: ['CHANGELOG.md'], maxRounds: 3 });
@@ -106,6 +107,7 @@ function messageFor(c, { into = 'main', originRepo = null, config = {} } = {}) {
 function eligibility(o, f = {}) {
   const no = (reason) => ({ ok: false, reason });
   if (!o || o.status !== 'review') return no(`status ${o?.status ?? 'unknown'}, not review`);
+  if (RH.heldInReview(o)) return no(`${RH.holdText(o)} (ravenseat continue ${o.id} first)`);
   if (o.class === 'D+') return no('class D+ always merges solo');
   if (f.identityStop) return no(f.identityStop);
   if (!f.tip) return no('its branch does not exist');
@@ -577,6 +579,7 @@ function partialReason(o, f = {}) {
 function mergeReady(o, f = {}) {
   const no = (reason) => ({ ok: false, reason });
   if (!o || o.status !== 'review') return no(`status ${o?.status ?? 'unknown'}, not review`);
+  if (RH.heldInReview(o)) return no(`${RH.holdText(o)} (ravenseat continue ${o.id} first)`);
   if (!f.tip) return no('its branch does not exist');
   if (f.unreceived) return no(`a delivery (${f.unreceived}) is not received yet`);
   const partial = partialReason(o, f);

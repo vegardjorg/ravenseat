@@ -54,6 +54,7 @@ import { containsCommit, gitPathOf, ML, takeMergeLock } from './merge/lock.mjs';
 import * as BLOCKS from './merge/blocks.mjs';
 
 const BM = require('./lib/batchMerge.js');
+const RH = require('./lib/logic/reviewHold.js');
 
 // Exported from here before the split; kept so the import path stays.
 export { controlFileLines, outsideCliLines } from './merge/receiveChecks.mjs';
@@ -470,7 +471,9 @@ async function cmdMergeBatch() {
   const candidates = [];
   const solo = [];
   const shared = batchShared();
-  for (const o of chosen) {
+  const heldSplit = RH.splitHeld(chosen, { cli: CLI, what: 'merge --batch' });
+  for (const l of heldSplit.lines) console.log(l);
+  for (const o of heldSplit.keep) {
     const f = batchFacts(o, tasks, { register: !plan, shared });
     const e = BM.eligibility(o, f);
     if (e.ok) candidates.push({ id: o.id, branch: f.branch, tip: f.tip, files: f.files ?? [], head_start: o.head_start ?? null, issue: o.issue ?? null, pick: f.pick ?? null });

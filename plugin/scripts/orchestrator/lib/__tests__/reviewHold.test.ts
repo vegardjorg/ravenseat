@@ -20,9 +20,6 @@ const BM = require('../batchMerge.js') as any;
 const NOW_ISO = '2026-12-11T08:00:00.000Z';
 const NOW = Date.parse(NOW_ISO);
 
-const wired = (file: string) => readFileSync(join(__dirname, '..', file), 'utf8').includes('reviewHold.js');
-const guardsWired = wired('logic/guards.js');
-const batchWired = wired('batchMerge.js');
 
 const task = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -74,7 +71,7 @@ describe('red first: a held review task does not count against maxReview', () =>
     expect(w.held).toEqual([{ id: 'R-5', by: 'owner', at: NOW_ISO, reason: 'low value, later', to: null }]);
   });
 
-  it.runIf(guardsWired)('selectNext: 13 in review block the start; one held, the start is allowed', () => {
+  it('selectNext: 13 in review block the start; one held, the start is allowed', () => {
     const queue = queueWith([...thirteenInReview(), task('W-1')], { maxReview: 13 });
     expect(L.spaceUse(queue).reviewFull).toBe(true);
     expect(L.selectNext(queue, NOW).map((v: { id?: string; o?: { id: string } }) => v.id ?? v.o?.id)).not.toContain('W-1');
@@ -96,7 +93,7 @@ describe('red first: a held review task is not merged by a batch', () => {
     ]);
   });
 
-  it.runIf(batchWired)('batchMerge eligibility and mergeReady refuse a held task', () => {
+  it('batchMerge eligibility and mergeReady refuse a held task', () => {
     const queue = queueWith([reviewTask('A-1')]);
     L.park(queue, ['A-1'], { by: 'owner', now: NOW_ISO });
     const o = queue.tasks[0];

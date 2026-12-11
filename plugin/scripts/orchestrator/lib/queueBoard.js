@@ -105,6 +105,7 @@ function wip(queue) {
     maxDPlus: g.maxDPlus,
     picked: tasks.filter((o) => o.status === 'picked').length,
     external: tasks.filter((o) => L.isExternalRow(o) && o.status === 'external').length,
+    reviewHeld: require('./logic/reviewHold.js').reviewHeldList(tasks),
   };
 }
 

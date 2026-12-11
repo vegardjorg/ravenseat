@@ -621,6 +621,7 @@ export function stuckPiggyback() {
 // ---- The auto batch (AUTO-BATCH, lib/batchMerge.js autoBatchDecision) ------------------------------------------------
 
 const BM = require('./lib/batchMerge.js');
+const RH = require('./lib/logic/reviewHold.js');
 /** One merge step of a run may take this long (a gate slot wait and a full gate); the lock is refreshed per step. */
 const AUTO_STEP_MS = 3 * 60 * 60 * 1000;
 const AUTO_PLAN_MS = 10 * 60 * 1000;
@@ -763,7 +764,7 @@ function autoBatchStep(queue, { found = [], now = Date.now() } = {}) {
     if (!threshold) return none;
     const d = batchDecision({ queue, ready: autoReady(queue, found), lock: BM.readAutoLock(FOLDER, { now }), memory: BM.readAutoMemory(FOLDER), base: baseHead() });
     const ready = d.ids;
-    const slots = d.line ? [d.line] : [];
+    const slots = [...(d.line ? [d.line] : []), ...RH.heldLines(queue.tasks ?? [], { cli: CLI, what: 'auto-batch' })];
     if (d.state === 'below') return slots.length ? { ...none, quiet: slots } : none;
     const list = ready.join(' ');
     if (d.state === 'running') return { ...none, active: true, quiet: [`AUTO BATCH running: ${d.why}; ${ready.length} task(s) ready to merge (${list}).`, ...slots] };

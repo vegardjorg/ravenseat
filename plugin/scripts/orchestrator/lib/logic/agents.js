@@ -55,6 +55,7 @@ function stateLine(t) {
     `${t.batched ? ` · ${t.batched} in the batch queue (ravenseat batch)` : ''}` +
     `${t.qa ? ` · ${t.qa} in the QA list (ravenseat qa)` : ''}${t.external ? ` · ${t.external} outside the queue (ravenseat external)` : ''}` +
     `${t.parked ? ` · ${t.parked} parked (ravenseat continue)` : ''}` +
+    `${t.reviewHeld?.length ? ` · ${t.reviewHeld.length} held in review (ravenseat continue)` : ''}` +
     `${t.focus?.notice ? ' · FOCUS WARNING (ravenseat focus)' : ''}` +
     `${t.empty ? (t.waiting ? ' · NOTHING CAN START (ravenseat show --full says why)' : t.batched ? ' · ONLY THE BATCH QUEUE IS LEFT (ravenseat batch)' : ' · THE QUEUE IS OUT OF WORK') : ''}`
   );
