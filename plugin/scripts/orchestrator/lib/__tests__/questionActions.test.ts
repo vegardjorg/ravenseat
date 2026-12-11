@@ -1,0 +1,172 @@
+// =============================================================
+// questionActions.test.ts: an owner answer to an ownership question applies the owned_files change itself (OWN-APPLY).
+//
+// The pure rules (lib/questionActions.js: parse, validate, apply) and queue.mjs against a copy of the queue in a
+// temporary folder (QUEUE_FOLDER, cwd outside any git tree), never the real one: resolve --choice --by owner applies
+// the picked option's action in the same command; an option without an action, a non-owner answer and a question
+// that was already answered change nothing; question --action is refused on an answered question.
+// =============================================================
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { execFileSync } from 'child_process';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const QA = require('../questionActions.js') as {
+  parseActionArg: (s: string) => { choice?: string; task?: string; addFiles?: string[]; error?: string };
+  actionsError: (a: unknown, choices: string[], o?: { taskIds?: string[] | null }) => string[];
+  actionFor: (q: unknown, choice: string) => { task: string; addFiles: string[] } | null;
+  actionText: (a: unknown) => string;
+  applyAction: (queue: Queue, act: { task: string; addFiles: string[] }, o?: Record<string, unknown>) => {
+    error: string | null;
+    add: string[];
+    refused: { path: string; reason: string }[];
+  };
+};
+
+type Task = { id: string; status: string; owned_files?: string[]; remarks?: string[]; class?: string; title?: string };
+type Queue = {
+  tasks: Task[];
+  resolved?: string[];
+  question?: Record<string, Record<string, unknown>>;
+  resolutions?: Record<string, { answer: string | null }>;
+  changelog?: { action: string }[];
+  limits?: Record<string, unknown>;
+  next_migr?: number;
+};
+
+const CHOICES = ['Add both files', 'Keep as is'];
+const ACTIONS = { 'Add both files': { task: 'OF-1', addFiles: ['src/b.js', 'src/d.js'] } };
+const card = (extra: Record<string, unknown> = {}) => ({
+  type: 'question',
+  text: 'OF-1 needs two files it does not own. Add them?',
+  category: 'technical',
+  context: 'The branch changes src/b.js and src/d.js.',
+  if_yes: 'OF-1 owns them and merges.',
+  if_no: 'The merge stops on them.',
+  recommendation: 'Add both files',
+  choices: CHOICES,
+  added_at: '2026-12-10T00:00:00.000Z',
+  ...extra,
+});
+const baseQueue = (): Queue => ({
+  tasks: [
+    { id: 'OF-1', status: 'running', class: 'K', title: 'x', owned_files: ['src/a.js'] },
+    { id: 'OTHER', status: 'running', class: 'K', title: 'y', owned_files: ['src/c.js'] },
+  ],
+  resolved: [],
+  question: { 'Q-OF1-FILES': card({ actions: ACTIONS }) },
+  limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 6 },
+  next_migr: 100,
+});
+
+describe('questionActions: the pure rules', () => {
+  it('parses --action "<n|text>=<task>:a,b"', () => {
+    expect(QA.parseActionArg('1=OF-1:src/b.js,src/d.js')).toEqual({ choice: '1', task: 'OF-1', addFiles: ['src/b.js', 'src/d.js'] });
+    expect(QA.parseActionArg('OF-1:src/b.js').error).toMatch(/missing "="/);
+    expect(QA.parseActionArg('1=src/b.js').error).toMatch(/<task>:/);
+  });
+
+  it('validates the actions against the choices and the tasks', () => {
+    expect(QA.actionsError(ACTIONS, CHOICES, { taskIds: ['OF-1'] })).toEqual([]);
+    expect(QA.actionsError(ACTIONS, CHOICES, { taskIds: ['X'] })[0]).toMatch(/unknown task OF-1/);
+    expect(QA.actionsError({ Other: ACTIONS['Add both files'] }, CHOICES)[0]).toMatch(/not one of the choices/);
+    expect(QA.actionsError({ 'Add both files': { task: 'OF-1', addFiles: ['../x'] } }, CHOICES)[0]).toMatch(/climbs out/);
+    expect(QA.actionsError(ACTIONS, [])[0]).toMatch(/need choices/);
+  });
+
+  it('actionFor finds only the picked option; actionText reads "adds 2 files to OF-1"', () => {
+    const q = card({ actions: ACTIONS });
+    expect(QA.actionFor(q, 'Add both files')).toEqual(ACTIONS['Add both files']);
+    expect(QA.actionFor(q, 'Keep as is')).toBeNull();
+    expect(QA.actionText(ACTIONS['Add both files'])).toBe('adds 2 files to OF-1');
+  });
+
+  it('applyAction appends, never replaces, and refuses a hotspot and another task\'s file', () => {
+    const queue = baseQueue();
+    const r = QA.applyAction(queue, { task: 'OF-1', addFiles: ['src/b.js', 'src/c.js', 'nav.js', 'src/a.js'] }, {
+      isHotspot: (p: string) => p === 'nav.js',
+    });
+    expect(r.error).toBeNull();
+    expect(r.add).toEqual(['src/b.js']);
+    expect(r.refused.map((x) => x.path)).toEqual(['src/c.js', 'nav.js']);
+    expect(queue.tasks[0].owned_files).toEqual(['src/a.js', 'src/b.js']);
+  });
+});
+
+describe('queue.mjs: resolve applies the picked option\'s action', () => {
+  const QUEUE_MJS = join(__dirname, '..', '..', 'queue.mjs');
+  let folder: string;
+
+  function run(args: string[]): { code: number; out: string; error: string } {
+    try {
+      const out = execFileSync(process.execPath, [QUEUE_MJS, ...args], {
+        cwd: folder,
+        env: { ...process.env, QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') },
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      return { code: 0, out, error: '' };
+    } catch (e) {
+      const x = e as { status: number; stdout: string; stderr: string };
+      return { code: x.status, out: String(x.stdout ?? ''), error: String(x.stderr ?? '') };
+    }
+  }
+  const readQueue = (): Queue => JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8'));
+  const writeQueue = (q: Queue) => writeFileSync(join(folder, 'queue.json'), JSON.stringify(q));
+  const owned = () => readQueue().tasks.find((t) => t.id === 'OF-1')?.owned_files;
+
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'queue-own-apply-'));
+    writeQueue(baseQueue());
+  });
+  afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+  it('the option with the action: owned_files gets the files (append), one ACTION line, a changelog entry', () => {
+    const r = run(['resolve', 'Q-OF1-FILES', '--choice', '1', '--by', 'owner']);
+    expect(r.error).toBe('');
+    expect(r.code).toBe(0);
+    expect(owned()).toEqual(['src/a.js', 'src/b.js', 'src/d.js']);
+    expect(r.out).toMatch(/ACTION Q-OF1-FILES: added src\/b\.js, src\/d\.js to OF-1 owned_files/);
+    expect(readQueue().changelog?.some((c) => c.action === 'resolve-action')).toBe(true);
+  });
+
+  it('an option without the action changes nothing', () => {
+    const r = run(['resolve', 'Q-OF1-FILES', '--choice', '2', '--by', 'owner']);
+    expect(r.code).toBe(0);
+    expect(owned()).toEqual(['src/a.js']);
+    expect(r.out).not.toMatch(/ACTION/);
+  });
+
+  it('not the owner, or a question that was already answered: nothing is applied', () => {
+    const notOwner = run(['resolve', 'Q-OF1-FILES', '--choice', '1', '--by', 'orchestrator']);
+    expect(notOwner.code).toBe(0);
+    expect(owned()).toEqual(['src/a.js']);
+    expect(notOwner.out).toMatch(/not applied: only an answer --by owner/);
+
+    const again = run(['resolve', 'Q-OF1-FILES', '--choice', '1', '--by', 'owner']);
+    expect(again.code).toBe(0);
+    expect(owned()).toEqual(['src/a.js']);
+    expect(again.out).toMatch(/answered before/);
+  });
+
+  it('question --action writes the action; it is refused on an answered question', () => {
+    const q = baseQueue();
+    delete q.question;
+    writeQueue(q);
+    const args = ['question', 'Q-OF1-FILES', '--text', 'Add them?', '--category', 'technical', '--context', 'ctx', '--if-yes', 'owns them', '--if-no', 'merge stops', '--recommendation', 'Add both files', '--choice', 'Add both files', '--choice', 'Keep as is'];
+    const ok = run([...args, '--action', '1=OF-1:src/b.js,src/d.js']);
+    expect(ok.error).toBe('');
+    expect(readQueue().question?.['Q-OF1-FILES'].actions).toEqual(ACTIONS);
+    expect(run(['question']).out).toMatch(/1\. Add both files \(recommended\) · adds 2 files to OF-1/);
+
+    const bad = run([...args, '--action', '1=OF-1:../x']);
+    expect(bad.code).toBe(1);
+
+    run(['resolve', 'Q-OF1-FILES', '--choice', '2', '--by', 'owner']);
+    const late = run(['question', 'Q-OF1-FILES', '--action', '1=OF-1:src/e.js']);
+    expect(late.code).toBe(1);
+    expect(late.error).toMatch(/already answered/);
+  });
+});
