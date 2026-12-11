@@ -234,9 +234,11 @@ async function commitDecision() {
       messageWithInfo(p.label, answer);
       t.decide.keep.delete(p.item.key);
     } else t.decide.hidden.delete(p.item.key); // the owner cancelled at the guard: the card comes back
-  } catch (e) {
-    message(`${p.item.id}: ${e.message}`, true);
+  } catch {
+    // L5: a plain sentence, never the raw error text; the card comes back so the owner can answer again.
+    message(`${p.item.id}: the answer could not be saved. The card is back, so you can try again.`, true);
     t.decide.hidden.delete(p.item.key);
+    t.decide.focusKey = p.item.key;
   }
   await update(true);
   // Written (or failed): the server's list is the truth again for this key.
@@ -370,11 +372,14 @@ function keepRow(item) {
   );
 }
 
-/** One option: straight to the undo window, or the text field first when the answer needs text. */
+/**
+ * One option: straight to the undo window, or the text field first when the answer needs text. A recommended option
+ * never waits for text (owner 10.12): one with optional text (Decline on a guess) is sent as it is.
+ */
 function pickOption(item, i) {
   const o = item.options[i];
   if (!o) return;
-  if (o.needsText) return openForm(item, i);
+  if (o.needsText && !(o.recommended && o.optionalText)) return openForm(item, i);
   scheduleDecision(item, o, null);
 }
 
@@ -400,7 +405,6 @@ function decisionForm(item) {
     onSave: (text) => scheduleDecision(item, option ?? { ...item.free, recommended: false }, text),
     onOptionWithText: (i, text) => scheduleDecision(item, item.options[i], text),
     onCancel: close,
-    onError: (m) => message(m, true),
   });
 }
 
@@ -458,8 +462,9 @@ function decisionCard(item, focusKey, { check = false } = {}) {
           // A machine card (approval, QA): what follows from each answer, from code (question.js consequenceBlock).
           consequenceBlock(item),
         ]),
-    open ? decisionForm(item) : decisionButtons(item),
+    // L2: the "Keep as ..." toggle comes before the answers in tab order, so it is set before an answer is sent.
     keepRow(item),
+    open ? decisionForm(item) : decisionButtons(item),
   );
 }
 

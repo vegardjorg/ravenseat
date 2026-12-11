@@ -9,8 +9,9 @@
 // So the type names, the order of the choices (as written: the number on a button is the --choice number), the
 // recommended one ("As recommended", filled) and the button words are the same wherever the owner answers.
 //
-// The card reads like a question in a chat (B15): the question, the recommendation as its own block, why it is asked
-// and one muted line (what it unlocks, what waits, the source), then the answers.
+// The card reads top to bottom (owner 10.12, DEC-UI): a bold "Context" block (why it is asked, then the question), a
+// bold "Recommended" block, what follows from the answer, one muted line (what it unlocks, what waits, the source), then
+// ONE filled "As recommended" and ONE outline "Answer with a comment" (an optional comment; only "Own answer" needs text).
 //
 // One of the board's classic scripts in queue-board/board/ (see docs/board.md). They load in order with defer and share
 // the page's global scope; the Plans scripts (IIFEs, loaded later) use window.QueueQuestion.
@@ -34,14 +35,41 @@ const asRecommendedChoice = (label) => `${AS_RECOMMENDED}: ${label}`;
  */
 function recommendationBlock(text, noRecommendation = null) {
   if (!text && !noRecommendation) return null;
+  // No recommendation: one bold line "No recommendation: <reason>", so the owner sees at once that every answer is equal.
+  if (!text)
+    return el(
+      'div',
+      { class: 'sp-recommendation sp-no-recommendation' },
+      el(
+        'p',
+        { class: 'sp-recommendation-text' },
+        el('strong', { class: 'sp-recommendation-label', text: QD()?.NO_RECOMMENDATION_LABEL ?? 'No recommendation' }),
+        el('strong', { text: `: ${noRecommendation}` }),
+      ),
+    );
   return el(
     'div',
-    { class: text ? 'sp-recommendation' : 'sp-recommendation sp-no-recommendation' },
-    el('p', {
-      class: 'sp-recommendation-label',
-      text: text ? 'Recommendation' : (QD()?.NO_RECOMMENDATION_LABEL ?? 'No recommendation'),
-    }),
-    el('p', { class: 'sp-recommendation-text', text: text || noRecommendation }),
+    { class: 'sp-recommendation' },
+    el('p', { class: 'sp-recommendation-label', text: QD()?.RECOMMENDED_LABEL ?? 'Recommended' }),
+    el('p', { class: 'sp-recommendation-text', text }),
+  );
+}
+
+/**
+ * The card's first block (M3, owner 10.12): a bold "Context" label, the background (why it is asked) and the question.
+ * `title: false` leaves the question out (the surface has its own heading). Null when there is nothing to show.
+ */
+function contextBlock(item, { title = true } = {}) {
+  const ask = title
+    ? el('p', { class: `decide-title sp-ask${item.text === null ? ' missing' : ''}`, text: item.title })
+    : null;
+  if (!ask && !item.background) return null;
+  return el(
+    'div',
+    { class: 'sp-context-block' },
+    el('p', { class: 'sp-context-label', text: QD()?.CONTEXT_LABEL ?? 'Context' }),
+    item.background ? el('p', { class: 'sp-why', text: item.background }) : null,
+    ask,
   );
 }
 
@@ -151,19 +179,17 @@ function consequenceBlock(item) {
 }
 
 /**
- * The question's own blocks in the fixed order: the question (unless `title: false`, where the surface has its own
- * heading), the recommendation, what follows from following it or not, why it is asked, and (with `meta`) the muted
- * line: what it unlocks, what waits, the source.
+ * The question's own blocks in the fixed order (owner 10.12): the bold "Context" block with why it is asked and the
+ * question (unless `title: false`, where the surface has its own heading), the bold "Recommended" block, what follows
+ * from following it or not, and (with `meta`) the muted line: what it unlocks, what waits, the source.
  */
 function questionBody(item, { title = true, meta = true } = {}) {
   return [
-    title
-      ? el('p', { class: `decide-title sp-ask${item.text === null ? ' missing' : ''}`, text: item.title })
-      : null,
+    contextBlock(item, { title }),
     recommendationBlock(item.recommendation, item.noRecommendation),
     consequenceBlock(item),
     questionContext({
-      background: item.background,
+      background: null,
       unlocks: meta ? (QD()?.impactLine(item) ?? null) : null,
       waiting: meta ? item.waiting : null,
       source: meta ? item.source : null,
@@ -178,13 +204,15 @@ function questionBody(item, { title = true, meta = true } = {}) {
  * `extra`: more buttons after these (the Decisions room adds "Open <task>").
  */
 function answerButtons(item, { keys = false, onOption, onFree, extra = [], focus = item.key } = {}) {
+  if (item.verb === 'decide' && item.options.length && item.free)
+    return questionAnswers(item, { keys, onOption, onFree, extra, focus });
   const buttons = item.options.map((o, i) => {
     const words = optionWords(item, o);
     return el(
       'button',
       {
         type: 'button',
-        class: `button ${o.recommended ? 'button-filled' : 'button-outline'}`,
+        class: `button ${o.recommended ? 'button-filled decide-recommended' : 'button-outline'}`,
         'data-focus': `decide:${focus}:${i}`,
         'aria-keyshortcuts': keys ? (o.recommended ? `Enter ${i + 1}` : String(i + 1)) : null,
         title: keys ? (o.recommended ? `The recommendation (key: Enter or ${i + 1})` : `Key: ${i + 1}`) : null,
@@ -218,17 +246,192 @@ function answerButtons(item, { keys = false, onOption, onFree, extra = [], focus
 }
 
 /**
+ * The answers of an owner question with options (owner 10.12, M1/M2). With a recommendation: ONE filled "As
+ * recommended" (the recommended choice, or the recommendation's text without choices) and ONE outline "Answer with a
+ * comment", which opens the optional comment (answerForm). The other choices are under the comment field; their number
+ * keys still answer straight away. Without one: every choice as an equal outline button, then "Answer with a comment".
+ */
+function questionAnswers(item, { keys, onOption, onFree, extra, focus }) {
+  const rec = item.options.findIndex((o) => o.recommended);
+  const optionButton = (o, i, filled) => {
+    const words = optionWords(item, o);
+    return el(
+      'button',
+      {
+        type: 'button',
+        class: `button ${filled ? 'button-filled decide-recommended' : 'button-outline'}`,
+        'data-focus': `decide:${focus}:${i}`,
+        'aria-keyshortcuts': keys ? (filled ? `Enter ${i + 1}` : String(i + 1)) : null,
+        title: keys ? (filled ? `The recommendation (key: Enter or ${i + 1})` : `Key: ${i + 1}`) : null,
+        'aria-label': words.name,
+        onclick: () => onOption?.(i),
+      },
+      keys && i < (QD()?.NUMBER_KEYS ?? 4) ? el('span', { class: 'decide-key', 'aria-hidden': 'true', text: String(i + 1) }) : null,
+      words.text,
+    );
+  };
+  const comment = el('button', {
+    type: 'button',
+    class: 'button button-outline',
+    'data-focus': `decide:${focus}:free`,
+    'aria-keyshortcuts': keys && rec < 0 ? 'Enter' : null,
+    'aria-label': `${item.free.label}: ${item.id}`,
+    text: item.free.label,
+    onclick: () => onFree?.(),
+  });
+  return el(
+    'div',
+    { class: 'decide-options', role: 'group', 'aria-label': `Answers for ${item.id}` },
+    rec >= 0 ? optionButton(item.options[rec], rec, true) : item.options.map((o, i) => optionButton(o, i, false)),
+    comment,
+    extra,
+  );
+}
+
+/**
+ * The error under a text field (L1, WCAG 3.3.1): the field gets aria-invalid and aria-describedby, and the message is
+ * read out (role alert). Returns { node, show(message), clear() }.
+ */
+function fieldError(field, id) {
+  const node = el('p', { id, class: 'decide-field-error', role: 'alert', hidden: true });
+  return {
+    node,
+    show(message) {
+      node.textContent = message;
+      node.hidden = false;
+      field.setAttribute('aria-invalid', 'true');
+      field.setAttribute('aria-describedby', id);
+      field.focus?.();
+    },
+    clear() {
+      if (node.hidden) return;
+      node.hidden = true;
+      node.textContent = '';
+      field.removeAttribute('aria-invalid');
+      field.removeAttribute('aria-describedby');
+    },
+  };
+}
+
+/**
+ * The optional comment of an owner question with options ("Answer with a comment", owner 10.12, M1). The field may stay
+ * empty. The main button is "As recommended, with this comment" (the recommended choice with the comment as its note);
+ * under it each other choice as "<choice>, with this comment"; "Own answer" is the only one that needs text, and it is
+ * saved with the type's verb (the old "Other decision"). Ctrl+Enter is the main button, Esc cancels.
+ */
+function commentForm(item, { value, onInput, onSave, onOptionWithText, onCancel, id, busy }) {
+  const D = QD();
+  const rec = item.options.findIndex((o) => o.recommended);
+  const field = el('textarea', {
+    id,
+    rows: 3,
+    maxlength: '4000',
+    'data-focus': `decide:${item.key}:text`,
+  });
+  field.value = value ?? '';
+  const error = fieldError(field, `${id}-error`);
+  field.addEventListener('input', (e) => {
+    error.clear();
+    onInput?.(e.target.value);
+  });
+  const sendWith = (i) => {
+    const o = item.options[i];
+    onOptionWithText?.(i, D?.withComment ? D.withComment(o, field.value) : field.value.trim() || null);
+  };
+  const own = () => {
+    const text = D?.freeAnswer(item, field.value) ?? field.value.trim();
+    if (!text) return error.show(`${D?.OWN_ANSWER ?? 'Own answer'}: write your answer in the field first.`);
+    onSave?.(text);
+  };
+  field.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      if (rec >= 0) sendWith(rec);
+      else own();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      onCancel?.();
+    }
+  });
+  const withComment = D?.WITH_COMMENT ?? ', with this comment';
+  const others = item.options
+    .map((o, i) =>
+      i === rec
+        ? null
+        : el('button', {
+            type: 'button',
+            class: 'button button-outline button-small',
+            'data-focus': `decide:${item.key}:note:${i}`,
+            'aria-label': `${optionWords(item, o).name}${withComment}`,
+            text: `${o.label}${withComment}`,
+            disabled: busy,
+            onclick: () => sendWith(i),
+          }),
+    )
+    .filter(Boolean);
+  const ownLabel = item.kind === 'question' ? (D?.OWN_ANSWER ?? 'Own answer') : item.free.save;
+  return el(
+    'div',
+    { class: 'decide-form decide-comment' },
+    el('label', { for: id, text: D?.COMMENT_FIELD ?? 'Comment (optional)' }),
+    field,
+    error.node,
+    rec >= 0
+      ? el(
+          'div',
+          { class: 'decide-form-buttons decide-comment-main' },
+          el('button', {
+            type: 'button',
+            class: 'button button-filled',
+            'data-focus': `decide:${item.key}:note:${rec}`,
+            'aria-label': `${optionWords(item, item.options[rec]).name}${withComment}`,
+            text: busy ? 'Saving …' : (D?.AS_RECOMMENDED_WITH_COMMENT ?? 'As recommended, with this comment'),
+            title: 'Ctrl+Enter',
+            disabled: busy,
+            onclick: () => sendWith(rec),
+          }),
+        )
+      : null,
+    others.length
+      ? el(
+          'div',
+          { class: 'decide-options', role: 'group', 'aria-label': `Other answers for ${item.id}, with this comment` },
+          others,
+        )
+      : null,
+    el(
+      'div',
+      { class: 'decide-form-buttons' },
+      el('button', {
+        type: 'button',
+        class: 'button button-outline',
+        'data-focus': `decide:${item.key}:own`,
+        text: ownLabel,
+        title: rec >= 0 ? 'Your own answer instead of a choice (needs text)' : 'Your own answer (needs text; Ctrl+Enter)',
+        disabled: busy,
+        onclick: own,
+      }),
+      el('button', { type: 'button', class: 'button button-outline', text: 'Cancel', onclick: () => onCancel?.() }),
+    ),
+  );
+}
+
+/**
  * The text field for an answer: the free text answer (`option` null: labelled with the type's field, saved with its
  * verb), or an option that needs text (a QA deviation, a reason for declining). An optional text may stay empty; the
  * free answer of an owner task then sends "Done" (QueueDecisions.freeAnswer). `onSave(text)` gets the text to send
  * (null for an option left empty); `onError(message)` when required text is missing. Ctrl+Enter saves, Esc cancels.
- * `onOptionWithText(i, text)`: on a question with choices, the choices under the field send that choice with the text
- * as its note (what the old side panel did).
+ * `onOptionWithText(i, text)`: on an owner question with options, the field is the optional comment (commentForm) and
+ * the choices under it send that choice with the comment as its note. A missing required text is shown under the field
+ * (aria-invalid, aria-describedby); `onError` is no longer needed and is ignored.
  */
 function answerForm(
   item,
-  { option = null, value = '', onInput, onSave, onOptionWithText, onCancel, onError, id = 'decide-text', busy = false } = {},
+  { option = null, value = '', onInput, onSave, onOptionWithText, onCancel, id = 'decide-text', busy = false } = {},
 ) {
+  if (!option && item.verb === 'decide' && item.options.length)
+    return commentForm(item, { value, onInput, onSave, onOptionWithText, onCancel, id, busy });
   const label = option ? option.needsText : item.free.field;
   const optional = option ? !!option.optionalText : !!item.free.optional;
   const field = el('textarea', {
@@ -236,12 +439,16 @@ function answerForm(
     rows: 3,
     maxlength: '4000',
     'data-focus': `decide:${item.key}:text`,
-    oninput: (e) => onInput?.(e.target.value),
   });
   field.value = value ?? '';
+  const error = fieldError(field, `${id}-error`);
+  field.addEventListener('input', (e) => {
+    error.clear();
+    onInput?.(e.target.value);
+  });
   const save = () => {
     const text = option ? field.value.trim() : (QD()?.freeAnswer(item, field.value) ?? field.value.trim());
-    if (!text && !optional) return onError?.(`${label.replace(/\?$/, '')}: write it first.`);
+    if (!text && !optional) return error.show(`${label.replace(/\?$/, '')}: write it in the field first.`);
     onSave?.(text || null);
   };
   field.addEventListener('keydown', (e) => {
@@ -254,52 +461,15 @@ function answerForm(
       onCancel?.();
     }
   });
-  // Start from the recommendation's text and change it (the answer is still saved with the button).
-  const fromRecommendation =
-    !option && item.verb === 'decide' && item.recommendation
-      ? el('button', {
-          type: 'button',
-          class: 'button button-outline',
-          text: QD()?.START_FROM_RECOMMENDATION ?? 'Start from the recommendation',
-          onclick: () => {
-            field.value = item.recommendation;
-            onInput?.(field.value);
-            field.focus();
-          },
-        })
-      : null;
-  // A question with choices: the text can also go along with a choice as its note (resolve --choice n --answer).
-  const withNote =
-    !option && onOptionWithText && item.options.some((o) => o.action?.choice != null)
-      ? el(
-          'div',
-          { class: 'decide-options', role: 'group', 'aria-label': `Choose for ${item.id} with this note` },
-          el('span', { class: 'decide-hint', text: 'Choose with this note:' }),
-          item.options.map((o, i) =>
-            o.action?.choice != null
-              ? el('button', {
-                  type: 'button',
-                  class: 'button button-outline button-small',
-                  'data-focus': `decide:${item.key}:note:${i}`,
-                  'aria-label': `${optionWords(item, o).name}, with the note`,
-                  text: optionWords(item, o).text,
-                  disabled: busy,
-                  onclick: () => onOptionWithText(i, field.value.trim() || null),
-                })
-              : null,
-          ),
-        )
-      : null;
   return el(
     'div',
     { class: 'decide-form' },
     el('label', { for: id, text: label }),
     field,
-    withNote,
+    error.node,
     el(
       'div',
       { class: 'decide-form-buttons' },
-      fromRecommendation,
       el('button', { type: 'button', class: 'button button-outline', text: 'Cancel', onclick: () => onCancel?.() }),
       el('button', {
         type: 'button',
@@ -347,6 +517,7 @@ window.QueueQuestion = {
   fromPlan: (row) => QD()?.fromPlanDecision(row) ?? null,
   head: questionHead,
   body: questionBody,
+  context: contextBlock,
   consequences: consequenceBlock,
   answers: answerButtons,
   form: answerForm,

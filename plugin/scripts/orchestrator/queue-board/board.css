@@ -3143,9 +3143,11 @@ body.with-option-line .toaster {
   color: var(--color-on-tone-info);
 }
 
-.sp-recommendation-label {
+/* "Recommended" and "Context" (owner 10.12, M2/M3): bold labels at body size, never the tiny caption size. */
+.sp-recommendation-label,
+.sp-context-label {
   margin: 0;
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-weight: 600;
 }
 
@@ -3153,6 +3155,24 @@ body.with-option-line .toaster {
   margin: var(--distance-xs) 0 0;
   font-size: var(--text-md);
   overflow-wrap: anywhere;
+}
+
+/* No recommendation: the one bold line "No recommendation: <reason>". */
+.sp-no-recommendation .sp-recommendation-text {
+  margin: 0;
+}
+.sp-no-recommendation strong {
+  font-weight: 600;
+}
+
+/* The card's first block: the bold "Context" label, why it is asked, then the question. */
+.sp-context-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--distance-xs);
+}
+.sp-context-block p {
+  margin: 0;
 }
 
 .sp-context {
@@ -6351,9 +6371,9 @@ body.stale .summary.stuck::before {
 .decide-card.current {
   border-color: var(--color-primary);
 }
-/* One filled button per view (B6): the recommendation is filled only on the current card (the one Enter answers); on
-   the other cards it is drawn as a secondary button. The class stays, so the order and the keys are unchanged. */
-.decide-card:not(.current) .button-filled {
+/* The recommended answer is filled on every card (owner 10.12, M2), so the recommended line is clear without focus.
+   Any other filled button (an answer field alone) is drawn as a secondary button on the cards that are not current. */
+.decide-card:not(.current) .button-filled:not(.decide-recommended) {
   background: var(--color-surface-container-lowest);
   border-color: var(--color-outline);
   color: var(--color-on-surface);
@@ -6439,6 +6459,19 @@ body.stale .summary.stuck::before {
   display: flex;
   justify-content: flex-end;
   gap: var(--distance-sm);
+}
+/* A missing required text, shown under the field (L1, WCAG 3.3.1): words in the error colour, never only a colour. */
+.decide-field-error {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-error);
+}
+.decide-form textarea[aria-invalid='true'] {
+  border-color: var(--color-error);
+}
+/* "Answer with a comment": the main "As recommended, with this comment" first, the other choices under it. */
+.decide-comment-main {
+  justify-content: flex-start;
 }
 .decide-done {
   border-top: 1px solid var(--color-outline-variant);
