@@ -322,8 +322,15 @@ describe('3. every command shown has a copy button', () => {
   it('each code in a command has "Copy <command>" beside it', () => {
     const shown = [...view().querySelectorAll('.checks-command')];
     const commands = shown.map((c) => c.querySelector('code')?.textContent);
-    for (const cmd of ['npm test', 'npm run test:unit', 'npm run lint:api', 'ravenseat doctor', 'ravenseat guards add --from-task INSP-2 --kind ...', 'ravenseat checks recipe r-type show'])
+    for (const cmd of ['npm test', 'npm run test:unit', 'npm run lint:api', 'ravenseat doctor', 'ravenseat checks recipe r-type show'])
       expect(commands, cmd).toContain(cmd);
+    // Fix round 1 (L2): the guards add line needs the owner's kind, so it names the kinds and has no Copy (nothing
+    // with a literal "..." is copied).
+    const guardsAdd = [...panelOf('guards').querySelectorAll('code')].find((c) => c.textContent?.startsWith('ravenseat guards add')) as HTMLElement;
+    expect(guardsAdd.textContent).toBe('ravenseat guards add --from-task INSP-2 --kind <kind>');
+    expect(guardsAdd.closest('.checks-command')).toBeNull();
+    expect(guardsAdd.closest('td')?.textContent).toContain('Kind: gate, instruction, review or none.');
+    expect(view().querySelector('button[aria-label*="--kind"]')).toBeNull();
     for (const c of shown) {
       const cmd = c.querySelector('code')?.textContent;
       const b = c.querySelector('button') as HTMLButtonElement;
@@ -353,7 +360,7 @@ describe('4. one primary action per row, Set aside beside it, Bring back from th
       expect(aside.closest('td')).toBe(r.querySelector('.button-filled')!.closest('td'));
     }
     // In the queue or planned: no action, the link says where it is.
-    expect(row('dep-audit').querySelectorAll('button')).toHaveLength(0);
+    expect([...row('dep-audit').querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Details']);
   });
 
   it('Bring back works from the "Set aside" row group', async () => {
@@ -368,16 +375,33 @@ describe('4. one primary action per row, Set aside beside it, Bring back from th
 });
 
 describe('5. long help is reachable without a mouse', () => {
-  it('each name with help has aria-describedby to the help text, the same text as its title', () => {
+  it('each name with help has aria-describedby to an existing help text, and keeps a title for the mouse', () => {
     const named = [...view().querySelectorAll<HTMLElement>('.checks-panel [aria-describedby]')];
     expect(named.length).toBeGreaterThanOrEqual(6);
     for (const n of named) {
       const help = $(n.getAttribute('aria-describedby') as string);
       expect(help, n.textContent ?? '').not.toBeNull();
-      expect(help.textContent).toBe(n.title);
+      expect(help.textContent?.length, n.textContent ?? '').toBeGreaterThan(0);
+      expect(n.title.length, n.textContent ?? '').toBeGreaterThan(0);
     }
+  });
+
+  // Fix round 1 (review M1): a row's long text is on the page for everyone, not only in a title and a hidden span.
+  it('a row name is described by visible text: the suggestion details, the guard explanation, the failure excerpt', () => {
+    const rowNames = [...view().querySelectorAll<HTMLElement>('.checks-panel tbody .checks-name[aria-describedby]')];
+    for (const n of rowNames) expect($(n.getAttribute('aria-describedby')!).classList.contains('hidden-for-eye'), n.textContent ?? '').toBe(false);
     const name = row('first-test').querySelector('.checks-name') as HTMLElement;
-    expect($(name.getAttribute('aria-describedby')!).textContent).toMatch(/^Why first-test[\s\S]*Investigate: Look at it\./);
+    const help = $(name.getAttribute('aria-describedby')!);
+    expect(help.textContent).toMatch(/^Why first-test[\s\S]*Investigate: Look at it\.[\s\S]*Plan and build: Plan it\./);
+    // It sits in the row's details, which a real button opens.
+    const details = row('first-test').querySelector('.checks-expand') as HTMLButtonElement;
+    expect($(details.getAttribute('aria-controls')!).contains(help)).toBe(true);
+    expect(panelOf('guards').textContent).toContain('Stops a result that is used without a check.');
+    expect(panelOf('guards').querySelector('code.checks-line')?.textContent).toBe('Error: value missing');
+  });
+
+  it('the panel tables have no fixed width, so the Action column stays in a narrow window', () => {
+    expect(css).toMatch(/\.checks-panel \.checks-table\s*\{\s*min-width:\s*0;?\s*\}/);
   });
 });
 

@@ -204,6 +204,20 @@ function checksName(text, help, id) {
   return help ? checksHelp(name, id, help) : [name];
 }
 
+/**
+ * A row's name described by text that is on the page for everyone (fix round 1, review M1: help only in a title and a
+ * hidden span cannot be read by a sighted keyboard or touch user). The name points at the visible text with
+ * aria-describedby (also while its details row is closed) and keeps the title as an extra for the mouse.
+ */
+function checksNameFor(text, help, id) {
+  const name = el('span', { class: 'checks-name', text });
+  if (help) {
+    name.title = help;
+    name.setAttribute('aria-describedby', id);
+  }
+  return name;
+}
+
 /** Copies the text of an `ask` suggestion. Where the clipboard is refused, the text is in the row's details. */
 async function copyChecksAsk(s) {
   try {
@@ -404,7 +418,11 @@ function checksQuickGateList(items) {
 
 /** What a suggestion's details row holds (the lists and the text for Claude), or null when it has none. */
 function checksSuggestionDetail(s) {
+  // Why, and for an investigation what it involves: visible in the details (review M1), the name's description.
+  const why = el('div', { id: `checks-help-${checksIdPart(s.key)}`, class: 'checks-why' }, el('p', { class: 'checks-text', text: s.why ?? '' }));
+  if (!s.action) why.append(el('p', { class: 'checks-template', text: `Investigate: ${s.investigate ?? ''}` }), el('p', { class: 'checks-template', text: `Plan and build: ${s.plan ?? ''}` }));
   const parts = [
+    why,
     s.quickGate?.length
       ? checksQuickGateList(s.quickGate)
       : s.ledger?.items?.length
@@ -418,10 +436,10 @@ function checksSuggestionDetail(s) {
       ? el('div', { class: 'checks-ask' }, el('p', { class: 'checks-where', text: 'Ask Claude in your session' }), el('p', { class: 'checks-template', text: s.ask }))
       : null,
   ].filter(Boolean);
-  return parts.length ? parts : null;
+  return parts;
 }
 
-/** The long help on a suggestion's name: why, and for an investigation what it involves. */
+/** The title on a suggestion's name (a mouse extra; the same text is in the details): why, and what it involves. */
 function checksSuggestionHelp(s) {
   const steps = s.action ? '' : `\n\nInvestigate: ${s.investigate ?? ''}\n\nPlan and build: ${s.plan ?? ''}`;
   return `${s.why ?? ''}${steps}`.trim();
@@ -430,7 +448,7 @@ function checksSuggestionHelp(s) {
 const CHECKS_SUGGESTION_HEADS = ['Level', 'Suggestion', 'Category', 'State', 'Effort', 'Action'];
 
 /**
- * One suggestion as a row group (a tbody: the row, and its details row when it has lists). The row has the old card's
+ * One suggestion as a row group (a tbody: the row, and its details row: why, what it involves and any lists). The row has the old card's
  * id and tabindex -1, so checksGoTo (the strip and the Next step bar) can scroll to it and put focus on it. The
  * Action cell holds the one primary button; "Set aside" (and "keep as not building") are link-style buttons beside it.
  */
@@ -481,8 +499,9 @@ function checksSuggestionRows(s, categories) {
     el(
       'th',
       { scope: 'row' },
-      ...checksName(s.title, checksSuggestionHelp(s), `checks-help-${id}`),
-      detail ? checksExpand(`detail:${s.key}`, 'Details', detailId, `Details: ${s.title}`) : null,
+      checksNameFor(s.title, checksSuggestionHelp(s), `checks-help-${id}`),
+      ' ',
+      checksExpand(`detail:${s.key}`, 'Details', detailId, `Details: ${s.title}`),
     ),
     el('td', { text: category }),
     el('td', null, ...state),
@@ -602,7 +621,13 @@ function checksGuardRow(g) {
       el('span', { text: GUARD_KIND[g.kind] ?? g.kind }),
       g.status === 'retired' ? el('span', { class: 'badge checks-badge', text: 'Retired' }) : null,
     ),
-    el('th', { scope: 'row' }, ...checksName(g.title, g.explain, `checks-help-guard-${checksIdPart(g.id)}`)),
+    // The explanation is a visible second line (review M1), the name's description; the title stays as a mouse extra.
+    el(
+      'th',
+      { scope: 'row' },
+      checksNameFor(g.title, g.explain, `checks-help-guard-${checksIdPart(g.id)}`),
+      g.explain ? el('span', { id: `checks-help-guard-${checksIdPart(g.id)}`, class: 'checks-source checks-line', text: g.explain }) : null,
+    ),
     el('td', { text: against || '-' }),
     el('td', null, g.command ? checksCommand(g.command) : '-'),
     el('td', { text: caught }),
@@ -712,7 +737,10 @@ function checksInspectionRow(e) {
   const status = INSPECTION_STATUS[e.status] ?? e.status;
   const linked = e.proposal && ['proposed', 'approved', 'built'].includes(e.status);
   const where = (e.sources ?? []).map((x) => (x === 'ci' ? 'CI' : 'gates')).join(', ');
-  const command = `ravenseat guards add --from-task ${e.proposal} --kind ...`;
+  // The kind is the owner's choice (lib/guardRegistry.js KINDS), so this is no command to copy as it is (review L2): the
+  // code names the placeholder and the line lists the kinds, with no Copy button.
+  const command = `ravenseat guards add --from-task ${e.proposal} --kind <kind>`;
+  const failureId = `checks-help-failure-${checksIdPart(e.id ?? e.key ?? e.name)}`;
   return el(
     'tr',
     { 'data-focus-row': `checks:failure:${e.id ?? e.key ?? e.name}` },
@@ -722,10 +750,22 @@ function checksInspectionRow(e) {
       el('span', { class: `checks-pill checks-pill-${INSPECTION_PILL[e.status] ?? 'off'}`, text: status }),
       linked ? [el('span', { class: 'hidden-for-eye', text: ':' }), ' ', checksTaskLink(e.proposal)] : null,
     ),
-    el('th', { scope: 'row' }, ...checksName(e.name, e.excerpt ? `Excerpt: ${e.excerpt}` : null, `checks-help-failure-${checksIdPart(e.id ?? e.key ?? e.name)}`)),
+    // The excerpt is a visible second line (review M1), the name's description; the title stays as a mouse extra.
+    el(
+      'th',
+      { scope: 'row' },
+      checksNameFor(e.name, e.excerpt ? `Excerpt: ${e.excerpt}` : null, failureId),
+      e.excerpt ? el('code', { id: failureId, class: 'checks-line', text: e.excerpt }) : null,
+    ),
     el('td', { text: `${checksPlural(e.count, 'red run')}, ${checksPlural(e.incidents, 'incident')} (${where})` }),
     el('td', { class: 'checks-nowrap', text: `${checksDay(e.lastSeen)}${e.snoozedUntil ? `, snoozed until ${checksDay(e.snoozedUntil)}` : ''}` }),
-    el('td', null, e.unregistered ? ['Not in the guard registry yet: ', checksCommand(command)] : null),
+    el(
+      'td',
+      null,
+      e.unregistered
+        ? ['Not in the guard registry yet: ', el('code', { text: command }), el('span', { class: 'checks-source checks-line', text: 'Kind: gate, instruction, review or none.' })]
+        : null,
+    ),
   );
 }
 

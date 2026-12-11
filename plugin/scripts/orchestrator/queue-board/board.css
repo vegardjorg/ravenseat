@@ -6923,9 +6923,22 @@ body.stale .summary.stuck::before {
 .checks-panel .checks-table td {
   vertical-align: top;
 }
-.checks-panel .checks-table tbody th {
-  min-width: 12rem;
+/* Review L3: no fixed width for the panel tables, so in a narrow window the name and text cells wrap and shrink and
+   the Action column stays in view instead of scrolling out to the side. */
+.checks-panel .checks-table {
+  min-width: 0;
+}
+.checks-panel .checks-table tbody th,
+.checks-panel .checks-table td {
   overflow-wrap: anywhere;
+}
+.checks-panel .checks-table tbody th {
+  min-width: 8rem;
+}
+/* A second line in a cell (a guard's explanation, a failure's excerpt, the kinds of a guard). */
+.checks-line {
+  display: block;
+  margin-top: var(--distance-xs);
 }
 .checks-panel .checks-table .link-button,
 .checks-panel .checks-table .checks-task-link {
