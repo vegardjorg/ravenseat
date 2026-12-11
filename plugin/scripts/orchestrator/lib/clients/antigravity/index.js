@@ -278,15 +278,16 @@ function forExecution(execution) {
   };
 
   if (execution === 'native') {
-    /** A fix round continues the agent that delivered: send_message to its conversationId, one line each. */
+    /**
+     * A fix round continues the agent that delivered: send_message to its conversationId, one line each. Both fields
+     * are JSON-quoted (AG-INT-1b, review L4), so a message with " Recipient=" or a quote in it cannot add a field or end
+     * one early; U+2028 and U+2029, which JSON leaves as they are, are refused with the line breaks.
+     */
     adapter.continueLine = ({ agent, message }) => {
-      if (typeof agent !== 'string' || !agent.trim() || /[\r\n]/.test(agent)) {
-        throw new Error('Valid single-line conversationId required for continueLine');
-      }
-      if (typeof message !== 'string' || !message.trim() || /[\r\n]/.test(message)) {
-        throw new Error('Valid single-line message required for continueLine');
-      }
-      return `send_message Recipient=${agent} Message=${message}`;
+      const oneLine = (v) => typeof v === 'string' && v.trim() && !/[\r\n\u2028\u2029]/.test(v);
+      if (!oneLine(agent)) throw new Error('Valid single-line conversationId required for continueLine');
+      if (!oneLine(message)) throw new Error('Valid single-line message required for continueLine');
+      return `send_message Recipient=${JSON.stringify(agent)} Message=${JSON.stringify(message)}`;
     };
   }
   return Object.freeze(adapter);

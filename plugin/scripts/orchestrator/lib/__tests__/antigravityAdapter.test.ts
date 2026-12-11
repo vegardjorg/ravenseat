@@ -1,11 +1,11 @@
 // =============================================================
-// antigravityAdapter.test.ts: the Antigravity adapter (lib/clients/antigravity/, AG-INT-1), required directly because
-// it is not in the registry yet.
+// antigravityAdapter.test.ts: the Antigravity adapter (lib/clients/antigravity/, AG-INT-1).
 //
-// It runs the same checks lib/__tests__/clientContract.test.ts runs on each registered adapter, then the adapter's own
-// behaviour: native and CLI dispatch, the stream-json reducer (a soft-deny with exit 0 is blocked, never completed), the
-// work kinds, the tool paths and the setup plan (data only). Ported from the prototype's test/connection.test.cjs
-// (node:test). Offline: no process, no network, no file written.
+// The registered (native) form meets the contract in lib/__tests__/clientContract.test.ts; this file checks the cli
+// form against it, then the adapter's own behaviour: native and CLI dispatch, continueLine's quoting, the stream-json
+// reducer (a soft-deny with exit 0 is blocked, a result without a status fails, neither completes), the work kinds, the
+// tool paths and the setup plan (data only, the shell it names on Windows). Ported from the prototype's
+// test/connection.test.cjs (node:test). Offline: no process, no network, no file written.
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
@@ -23,57 +23,44 @@ const turnTools = require('../turnTools.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const DIR = path.resolve(__dirname, '..', 'clients', 'antigravity');
-const CAPABILITIES = ['cloud', 'hooks', 'resume', 'sandbox', 'structuredOutput', 'usage'];
-const FUNCTIONS = ['dispatch', 'fillEntry', 'agentLabel', 'startLine', 'resumeLine', 'sameTurnBlock', 'missionAddendum'];
 const fixture = () => JSON.parse(fs.readFileSync(path.join(DIR, 'fixtures', 'descriptor.json'), 'utf8'));
 const cwd = path.resolve('/repo/example-worktree');
 
-describe('antigravity adapter: the clientContract checks, required directly', () => {
+describe('antigravity adapter: registry and the cli form', () => {
   const cli = AG.forExecution('cli');
 
-  it('the registry, before or after the WIRE line, gives this same adapter shape for the id', () => {
-    // Registering is one WIRE line in lib/clients/index.js (owned by CLI-B1); this test holds both before and after it.
-    if (CL.clientIds().includes('antigravity')) expect(CL.clientFor('antigravity').id).toBe(AG.id);
-    else expect(() => CL.clientFor('antigravity')).toThrow(/Unknown client/);
+  it('the registry gives this adapter for the id; lib/__tests__/clientContract.test.ts runs the contract on it', () => {
+    // The contract checks themselves live in clientContract.test.ts only (reviewer L2, AG-INT-1b): no copy here.
+    expect(CL.clientIds()).toContain('antigravity');
+    expect(CL.clientFor('antigravity').id).toBe(AG.id);
     expect(Object.values(AG.readiness).every((v) => v === false)).toBe(true);
   });
 
-  it.each([
-    ['native', AG],
-    ['cli', cli],
-  ])('%s: the contract', (_name, adapter) => {
-    expect(adapter.id).toMatch(/^[a-z][a-z0-9-]*$/);
-    expect(fs.existsSync(path.join(DIR, 'index.js'))).toBe(true);
-    expect(Object.keys(adapter.capabilities).sort()).toEqual(CAPABILITIES);
-    for (const k of CAPABILITIES) expect(typeof adapter.capabilities[k]).toBe('boolean');
-    for (const f of FUNCTIONS) expect(typeof adapter[f]).toBe('function');
-
-    const d = fixture();
-    expect(d.client).toBe(adapter.id);
-    expect(d.expects).toEqual([...MD.EXPECTS]);
-    for (const k of ['task_id', 'track_id', 'role', 'branch', 'base_sha', 'prompt_file', 'effort']) expect(d).toHaveProperty(k);
-
-    const x = adapter.dispatch(d);
-    expect(x && typeof x).toBe('object');
-    expect(adapter.fillEntry(d)).toMatchObject(MD.fillRecord(d));
-    for (const line of [adapter.agentLabel(d), adapter.startLine(d), adapter.resumeLine(d)]) {
-      expect(typeof line).toBe('string');
-      expect(line.length).toBeGreaterThan(0);
+  it('cli (not in the registry): the same interface and capability keys as the registered native form', () => {
+    expect(cli.id).toBe(AG.id);
+    expect(Object.keys(cli.capabilities).sort()).toEqual(Object.keys(AG.capabilities).sort());
+    for (const k of Object.keys(AG)) {
+      if (k !== 'continueLine') expect(typeof cli[k], k).toBe(typeof AG[k]);
     }
-    expect(adapter.resumeLine(d)).toContain(d.track_id);
-    expect(adapter.sameTurnBlock([])).toEqual([]);
-    expect(adapter.sameTurnBlock([x]).length).toBeGreaterThan(0);
-    const a = adapter.missionAddendum({});
-    expect(Object.keys(a.template).length).toBeGreaterThan(0);
-    expect(typeof a.reportOutside).toBe('string');
+    const d = fixture();
+    const x = cli.dispatch(d);
+    expect(cli.fillEntry(d)).toMatchObject(MD.fillRecord(d));
+    expect(cli.resumeLine(d)).toContain(d.track_id);
+    expect(cli.sameTurnBlock([x])).toHaveLength(1);
   });
 
-  it('continueLine names the agent and carries the message as given (native only)', () => {
+  it('continueLine names the agent and carries the message JSON-quoted (native only, review L4)', () => {
     const out = AG.continueLine({ agent: 'agent-x1', message: 'Fix round 1 for A: read brief.md' });
-    expect(out).toContain('agent-x1');
-    expect(out).toContain('Fix round 1 for A: read brief.md');
+    expect(out).toBe('send_message Recipient="agent-x1" Message="Fix round 1 for A: read brief.md"');
     expect(out).not.toMatch(/\n/);
+    // A field cannot add another field or end early: each value reads back as it was given.
+    const tricky = AG.continueLine({ agent: 'a b Message=x', message: 'say "hi" Recipient=other \\ done' });
+    const m = /^send_message Recipient=("(?:[^"\\]|\\.)*") Message=("(?:[^"\\]|\\.)*")$/.exec(tricky);
+    expect(m).not.toBeNull();
+    expect(JSON.parse(m![1])).toBe('a b Message=x');
+    expect(JSON.parse(m![2])).toBe('say "hi" Recipient=other \\ done');
     expect(() => AG.continueLine({ agent: 'a\nb', message: 'x' })).toThrow(/single-line/);
+    expect(() => AG.continueLine({ agent: 'a', message: 'x\u2028y' })).toThrow(/single-line/);
     expect(cli.continueLine).toBeUndefined();
   });
 
@@ -234,6 +221,18 @@ describe('antigravity stream-json reducer', () => {
     expect(() => events.parse('[]')).toThrow(/Invalid/);
     expect(() => run([{ type: 'init' }, { type: 'init' }])).toThrow(/init/);
   });
+
+  it('a result event without a status never completes (review L4)', () => {
+    for (const status of [undefined, null, '', '  ', 7]) {
+      const state = run([{ type: 'init' }, { type: 'result', status, result: 'RESULT status=DONE' }]);
+      expect(state.state, String(status)).toBe('failed');
+      expect(state.error).toMatch(/without a status/);
+      expect(events.finish(state, { exitCode: 0 }).state).toBe('failed');
+    }
+    // An error or a soft-deny still says what happened, status or not.
+    expect(run([{ type: 'init' }, { type: 'result', error: 'boom' }]).error).toBe('boom');
+    expect(run([{ type: 'init' }, { type: 'result', soft_denied: true }]).state).toBe('blocked');
+  });
 });
 
 describe('antigravity work kinds and tool paths', () => {
@@ -289,6 +288,28 @@ describe('antigravity setup plan (data only)', () => {
     expect(() => buildHookPlan({ node: 'node', bridge: abs('b'), policy: abs('p') })).toThrow(/Absolute/);
     expect(() => buildHookPlan({ node: abs('n'), bridge: abs('b'), policy: abs('p'), timeout: 0 })).toThrow(/timeout/);
     expect(() => buildHookPlan({ node: 'C:\\a&b\\node.exe', bridge: abs('b'), policy: abs('p'), platform: 'win32' })).toThrow();
+  });
+
+  it('win32: the plan names the shell, PowerShell gets the call operator, and $ and backtick are refused (review L3)', () => {
+    const win = { node: 'C:\\Program Files\\nodejs\\node.exe', bridge: 'C:\\rs\\bridge.cjs', policy: 'C:\\rs\\policy.cjs', platform: 'win32' };
+    const cmdOf = (plan: { hooksJson: Record<string, { Stop: { command: string }[] }> }) => plan.hooksJson['ravenseat-guards'].Stop[0].command;
+
+    const cmd = buildHookPlan(win);
+    expect(cmd.shell).toBe('cmd');
+    expect(cmdOf(cmd)).toBe('"C:\\Program Files\\nodejs\\node.exe" "C:\\rs\\bridge.cjs" --policy "C:\\rs\\policy.cjs"');
+    const ps = buildHookPlan({ ...win, shell: 'powershell' });
+    expect(ps.shell).toBe('powershell');
+    expect(cmdOf(ps)).toBe('& "C:\\Program Files\\nodejs\\node.exe" "C:\\rs\\bridge.cjs" --policy "C:\\rs\\policy.cjs"');
+    for (const plan of [cmd, ps]) expect(plan.requiredChecks.join(' ')).toMatch(new RegExp(`shell.*${plan.shell}`));
+
+    for (const shell of ['cmd', 'powershell']) {
+      for (const bad of ['C:\\a$b\\node.exe', 'C:\\a`b\\node.exe', 'C:\\$(evil)\\node.exe', 'C:\\a\u201Cb\\node.exe']) {
+        expect(() => buildHookPlan({ ...win, shell, node: bad }), `${shell} ${bad}`).toThrow(/safely quoted/);
+      }
+    }
+    expect(() => buildHookPlan({ ...win, shell: 'bash' })).toThrow(/shell/);
+    expect(() => buildHookPlan({ node: abs('n'), bridge: abs('b'), policy: abs('p'), platform: 'linux', shell: 'powershell' })).toThrow(/shell/);
+    expect(buildHookPlan({ node: abs('n'), bridge: abs('b'), policy: abs('p'), platform: 'linux' }).shell).toBe('sh');
   });
 
   it('plugin plan with the version the caller gives, 13 skills and 14 agents', () => {

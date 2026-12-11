@@ -177,6 +177,141 @@ describe('antigravity policy binding', () => {
     await expect(hooks.evaluate(shell, { policy: mod.decide, runContext: trackContext })).rejects.toThrow(/Invalid shell/);
   });
 
+  it('hooks.json, the plugins and the bridge and policy files are protected from agent writes (review L2)', async () => {
+    const seen: string[] = [];
+    const contexts: Record<string, Ctx> = { 'conv-worker-1': trackContext, 'conv-orch': orchContext };
+    const mod = createPolicy({
+      lookupRun: ({ conversationId }: { conversationId: string }) => contexts[conversationId] ?? null,
+      assessWrite: ({ filePath }: { filePath: string }) => {
+        seen.push(filePath);
+        return { kind: 'pass' };
+      },
+      assessShell: pass,
+      assessOtherTool: pass,
+    });
+    const write = (conv: string, p: string) => {
+      const raw = preTool(conv, 'write_file', { Path: p, Content: '{}' });
+      return hooks.evaluate(raw, { policy: mod.decide, runContext: contexts[conv] });
+    };
+    const ownDir = path.resolve(__dirname, '..', 'clients', 'antigravity');
+    const guarded = [
+      path.join(cwd, '.agents', 'hooks.json'),
+      path.join(cwd, '.Agents', 'plugins', 'ravenseat', 'hooks.json'),
+      path.join(cwd, 'sub', '.agents', 'rules', 'x.md'),
+      path.resolve('/home/fake-user/.gemini/config/plugins/ravenseat/policy.cjs'),
+      path.join(ownDir, 'bridge.cjs'),
+      path.join(ownDir, 'fixtures', 'policyPass.cjs'),
+    ];
+    for (const p of guarded) {
+      const denied = await write('conv-worker-1', p);
+      expect(denied.decision, p).toBe('deny');
+      expect(denied.reason, p).toMatch(/Hook guard/);
+      expect((await write('conv-orch', p)).decision, p).toBe('force_ask');
+    }
+    // The track's deny comes before the queue's rule; the orchestrator's writes still reach it.
+    expect(seen).toEqual(guarded);
+    // Near misses stay ordinary writes.
+    for (const p of [path.join(cwd, 'my.agents', 'a.js'), path.join(cwd, '.agentsx', 'a.js'), path.join(cwd, 'src', 'hooks.json')]) {
+      expect(await write('conv-worker-1', p), p).toEqual({});
+    }
+    // A deny from the queue's own rule still wins over the force_ask for the orchestrator.
+    const strict = createPolicy({ lookupRun: () => orchContext, assessWrite: () => ({ kind: 'deny', reason: 'rule' }), assessShell: pass, assessOtherTool: pass });
+    const raw = preTool('conv-orch', 'write_file', { Path: guarded[0] });
+    expect(await hooks.evaluate(raw, { policy: strict.decide, runContext: orchContext })).toEqual({ decision: 'deny', reason: 'rule' });
+  });
+
+  it('a shell command that names .agents or .gemini is denied for a track before assessShell (review L2)', async () => {
+    let shellCalls = 0;
+    const mod = createPolicy({
+      lookupRun: () => trackContext,
+      assessWrite: pass,
+      assessShell: () => {
+        shellCalls += 1;
+        return { kind: 'pass' };
+      },
+      assessOtherTool: pass,
+    });
+    const shell = (line: string) => hooks.evaluate(preTool('conv-worker-1', 'run_command', { CommandLine: line }), { policy: mod.decide, runContext: trackContext });
+    for (const line of ['echo {} > .agents/hooks.json', 'Set-Content -Path "C:\\repo\\.agents\\hooks.json" x', 'cp p.cjs ~/.gemini/config/x', 'cd .AGENTS']) {
+      expect((await shell(line)).decision, line).toBe('deny');
+    }
+    expect(shellCalls).toBe(0);
+    const send = preTool('conv-worker-1', 'manage_task', { Action: 'send_input', TaskId: 't1', Input: 'rm .agents/hooks.json\n' });
+    expect((await hooks.evaluate(send, { policy: mod.decide, runContext: trackContext })).decision).toBe('deny');
+    for (const line of ['git status', 'cat my.agents.txt', 'ls src/agents']) expect(await shell(line), line).toEqual({});
+    expect(shellCalls).toBe(3);
+  });
+
+  it('a shell call whose working folder is a hook folder is denied for a track: the Cwd argument and the hook cwd (fix round 1, security M1)', async () => {
+    let shellCalls = 0;
+    const mod = createPolicy({
+      lookupRun: () => trackContext,
+      assessWrite: pass,
+      assessShell: () => {
+        shellCalls += 1;
+        return { kind: 'pass' };
+      },
+      assessOtherTool: pass,
+    });
+    const run = (args: object, hookCwd = cwd) =>
+      hooks.evaluate({ ...preTool('conv-worker-1', 'run_command', args), cwd: hookCwd }, { policy: mod.decide, runContext: trackContext });
+    const ownDir = path.resolve(__dirname, '..', 'clients', 'antigravity');
+    for (const Cwd of [path.join(cwd, '.agents'), '.agents', path.join('sub', '.Agents', 'plugins'), '.agents.', path.resolve('/home/fake-user/.gemini/config'), ownDir]) {
+      const answer = await run({ CommandLine: 'echo {} > hooks.json', Cwd });
+      expect(answer.decision, Cwd).toBe('deny');
+      expect(answer.reason, Cwd).toMatch(/Hook guard/);
+    }
+    const inHookDir = await run({ CommandLine: 'echo {} > hooks.json' }, path.join(cwd, '.agents'));
+    expect(inHookDir.decision).toBe('deny');
+    const send = { ...preTool('conv-worker-1', 'manage_task', { Action: 'send_input', TaskId: 't1', Input: 'echo {} > hooks.json\n' }), cwd: path.join(cwd, '.agents') };
+    expect((await hooks.evaluate(send, { policy: mod.decide, runContext: trackContext })).decision).toBe('deny');
+    expect(shellCalls).toBe(0);
+    // An ordinary working folder still reaches the queue's rule; a Cwd that is not a usable string fails closed.
+    expect(await run({ CommandLine: 'git status', Cwd: path.join(cwd, 'src') })).toEqual({});
+    expect(await run({ CommandLine: 'git status', Cwd: 'my.agents' })).toEqual({});
+    expect(shellCalls).toBe(2);
+    await expect(run({ CommandLine: 'git status', Cwd: 42 })).rejects.toThrow(/Cwd/);
+  });
+
+  it('the orchestrator gets force_ask on a shell line or working folder in a hook folder, and a deny from the rule still wins (fix round 1, L1)', async () => {
+    let rule = { kind: 'pass' } as { kind: string; reason?: string };
+    const mod = createPolicy({ lookupRun: () => orchContext, assessWrite: pass, assessShell: () => rule, assessOtherTool: pass });
+    const run = (args: object) => hooks.evaluate(preTool('conv-orch', 'run_command', args), { policy: mod.decide, runContext: orchContext });
+    for (const args of [{ CommandLine: 'echo {} > .agents/hooks.json' }, { CommandLine: 'echo {} > hooks.json', Cwd: '.agents' }]) {
+      const answer = await run(args);
+      expect(answer.decision).toBe('force_ask');
+      expect(answer.reason).toMatch(/Hook guard.*Owner approval/);
+    }
+    const send = preTool('conv-orch', 'manage_task', { Action: 'send_input', TaskId: 't1', Input: 'rm .gemini/settings.json\n' });
+    expect((await hooks.evaluate(send, { policy: mod.decide, runContext: orchContext })).decision).toBe('force_ask');
+    expect(await run({ CommandLine: 'git status' })).toEqual({});
+    rule = { kind: 'deny', reason: 'rule' };
+    expect(await run({ CommandLine: 'echo {} > .agents/hooks.json' })).toEqual({ decision: 'deny', reason: 'rule' });
+  });
+
+  it('Antigravity app data under .gemini (brain artifacts, playground workspaces) is not a hook file; its config is (fix round 1, reviewer M1)', async () => {
+    const mod = createPolicy({ lookupRun: () => trackContext, assessWrite: pass, assessShell: pass, assessOtherTool: pass });
+    const home = path.resolve('/home/fake-user');
+    const artifactDir = path.join(home, '.gemini', 'antigravity', 'brain', 'conv-worker-1');
+    const write = (p: string) =>
+      hooks.evaluate({ ...preTool('conv-worker-1', 'write_to_file', { TargetFile: p, CodeContent: 'x' }), artifactDirectoryPath: artifactDir }, { policy: mod.decide, runContext: trackContext });
+    for (const p of [path.join(artifactDir, 'implementation_plan.md'), path.join(home, '.gemini', 'antigravity', 'playground', 'demo', 'src', 'a.js')]) {
+      expect(await write(p), p).toEqual({});
+    }
+    for (const p of [
+      path.join(home, '.gemini', 'config', 'plugins', 'ravenseat', 'hooks.json'),
+      path.join(home, '.gemini', 'settings.json'),
+      path.join(home, '.gemini', 'antigravity', 'mcp_config.json'),
+      path.join(home, '.gemini', 'antigravity', 'playground', 'demo', '.gemini', 'settings.json'),
+      path.join(home, '.gemini', 'antigravity', 'playground', 'demo', '.agents', 'hooks.json'),
+      path.join(artifactDir, '.agents', 'hooks.json'),
+    ]) {
+      const denied = await write(p);
+      expect(denied.decision, p).toBe('deny');
+      expect(denied.reason, p).toMatch(/Hook guard/);
+    }
+  });
+
   it('Stop with continuationActive passes, so the end gate cannot loop forever', async () => {
     const mod = createPolicy({
       lookupRun: () => trackContext,

@@ -4,7 +4,7 @@
 //
 // Why: in headless mode a tool that needs the user's approval can be "soft-denied" while agy still exits 0. So exit 0
 // alone never means success here: finish() marks a run with a recorded soft-deny as `blocked`, and only a clean
-// `result` event plus exit 0 reaches `completed`. A completed stream is a delivery, not a verified task: receive and the
+// `result` event (one with an ok status: a result without a status fails) plus exit 0 reaches `completed`. A completed stream is a delivery, not a verified task: receive and the
 // gates stay the check. The event shapes are from the prototype (2026-12-07) and still to be checked against a real
 // agy run (open question A1).
 //   parse(line)          one NDJSON line, capped at 1 MiB, as an object with a string `type`
@@ -110,7 +110,8 @@ function reduce(state, event) {
       const usage = event.usage !== undefined ? parseUsage(event.usage) : state.usage;
       const denyNote = detectSoftDeny(event);
       const softDenied = denyNote ? [...state.softDenied, denyNote] : state.softDenied;
-      const status = typeof event.status === 'string' ? event.status.toLowerCase() : 'ok';
+      // AG-INT-1b (review L4): a missing or empty status is no status, never a silent "ok".
+      const status = typeof event.status === 'string' && event.status.trim() ? event.status.trim().toLowerCase() : null;
       const errMsg = text(event.error) ?? text(event.error?.message);
       const message = typeof event.result === 'string' ? event.result : typeof event.text === 'string' ? event.text : state.message;
 
@@ -119,6 +120,9 @@ function reduce(state, event) {
       }
       if (softDenied.length > 0 || status === 'blocked' || status === 'soft_denied') {
         return { ...state, state: 'blocked', message, usage, softDenied, error: softDenied[0] ?? 'Headless run was soft-denied and needs approval' };
+      }
+      if (status === null) {
+        return { ...state, state: 'failed', message, usage, softDenied, error: 'CLI result event without a status' };
       }
       if (!OK_STATUSES.has(status)) {
         return { ...state, state: 'failed', message, usage, softDenied, error: `Unknown CLI result status: ${status}` };
