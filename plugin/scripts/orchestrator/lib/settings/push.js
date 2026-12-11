@@ -8,8 +8,7 @@
 // ./requires.js. The row's place in this list is its place on the board and in `ravenseat settings`.
 //
 // Used by: lib/settingsRegistry.js.
-// Tested in: lib/__tests__/settingsRegistry.test.ts (coverage, complete rows) and
-// lib/__tests__/settingsRegistrySplit.test.ts (no row lost, moved or changed by the split).
+// Tested in: lib/__tests__/settingsRegistry.test.ts (coverage, complete rows).
 // =============================================================
 'use strict';
 

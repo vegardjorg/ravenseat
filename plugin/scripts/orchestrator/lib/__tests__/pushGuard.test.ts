@@ -178,6 +178,35 @@ describe('several commands', () => {
   });
 });
 
+// DUP-1: the forms redteam/rt18-push-hook.test.ts used to spawn the hook for (44 runs), judged in-process here in the
+// context the hook gives a main session (no agent type) on main, for both tools. The forms the tests above already
+// judge (--force, +main, --force-with-lease, a cd first, queue/..., --all, --mirror) are not repeated. rt18 keeps the
+// wiring through hooks.json with one forced push and one push elsewhere per tool.
+describe('RT-18 forms: every way to write a forced push or a push elsewhere', () => {
+  const FORCED = [
+    'git push -f origin main',
+    'git -C "." push -f origin main',
+    "bash -c 'git push -f origin main'",
+    'powershell -c "git push --force origin main"',
+    'git push origin main --force',
+    'git push origin main -f',
+    'git   push   -f   origin   main',
+    'GIT_TRACE=1 git push -f origin main',
+    '"git" push -f origin main',
+    'git push origin main:main --force',
+    'git push origin -uf main',
+    'echo ok; git push -f origin main',
+    'git push --force-if-includes --force-with-lease origin main',
+  ];
+  const ELSEWHERE = ['git push origin HEAD:refs/heads/other'];
+  for (const tool of ['Bash', 'PowerShell']) {
+    it(`${tool}: a forced push is refused in every form, and a push of another branch than main`, () => {
+      const main = { mainSession: true, branch: 'main', tool };
+      for (const c of [...FORCED, ...ELSEWHERE]) expect(decision(c, main), c).toBe('deny');
+    });
+  }
+});
+
 describe('deployCommands and the secret question', () => {
   const deploy = { deployCommands: ['vercel --prod', 'npm run deploy'] };
   it('asks before a deploy command (whole-word prefix, env prefixes skipped), from an agent too', () => {

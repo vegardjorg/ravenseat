@@ -8,7 +8,7 @@
 //   2. The migration command is not mixed up with git push: its title says it applies migrations to the database.
 //   3. The near-twin memory rows say which one is this queue and which one is the project default.
 //   4. Titles do not lean on internal words (base run, blocking call, shared patch, delta review, PARTIAL).
-// Text only: keys, defaults, types and weakens rules stay as they are (settingsRegistrySplit.test.ts holds the rest).
+// Text only: keys, defaults, types and weakens rules stay as they are (settingsRegistry.test.ts holds the rest).
 // =============================================================
 import { describe, it, expect } from 'vitest';
 

@@ -5,7 +5,7 @@
 // Moved unchanged out of lib/settingsRegistry.js (SPLIT-1); the header there explains every field of a row.
 //
 // Used by: the area files in this folder (project.js, gates.js, guards.js, push.js, review.js, board.js, plans.js).
-// Tested in: lib/__tests__/settingsRegistry.test.ts, lib/__tests__/settingsRegistrySplit.test.ts and (advise)
+// Tested in: lib/__tests__/settingsRegistry.test.ts and (advise)
 // lib/__tests__/settingsAdvise.test.ts.
 // =============================================================
 'use strict';
@@ -85,8 +85,8 @@ function row(key, category, type, title, explanation, o = {}) {
     ...(o.choiceLabels ? { choiceLabels: Object.freeze({ ...o.choiceLabels }) } : {}),
   };
   // ST-1: advise(facts, { now, config }) gives { suggest, because } or null (no opinion), read by lib/settingsAdvise.js
-  // for `ravenseat settings advise`. Not enumerable, so the row as data stays as it was: the split snapshot
-  // (settingsRegistrySplit.test.ts), the board's JSON and Object.keys() do not see it. A basic or weakening row without
+  // for `ravenseat settings advise`. Not enumerable, so the row as data stays as it was: the board's JSON
+  // and Object.keys() do not see it. A basic or weakening row without
   // it needs a reason in lib/settingsAdvise.js NO_ADVICE (settingsAdvise.test.ts checks the coverage).
   if (typeof o.advise === 'function') Object.defineProperty(r, 'advise', { value: o.advise, enumerable: false });
   return Object.freeze(r);

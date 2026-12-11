@@ -8,7 +8,8 @@
 // tree or moves HEAD is red; (5) a run in the main checkout is the base gate's and reruns nothing here; (6) receive:
 // a flaky gate gives green evidence for exactly the delivered tip with `flaky`, gate_check.flaky, a finding (deduplicated
 // on the command, its count going up when the command is flaky on the same track again), the FLAKY line and a section in
-// the review package; red twice is a fix round as before.
+// the review package; red twice is a fix round as before; a rerun at receive that moves HEAD gives the delivered tip
+// no green evidence (moved here from redteam/flakyGate-cli.test.ts, DUP-1).
 // (7) the time budget (gates.timeoutSec, default baseGate.timeoutSec): a track's own run without --timeout-sec turns a
 // hanging gate not green within it, said as TIMEOUT (never RED or "red again") and not rerun (GT-1).
 // Runs against a temporary queue (QUEUE_FOLDER) and git repo (QUEUE_GIT) with a worktree for the track branch, as
@@ -330,9 +331,24 @@ describe('the flaky check at receive', () => {
     expect(r.out).toContain('NOT DONE');
     expect(r.out).toContain('RESUME A-r1 (fix)');
     expect(r.out).not.toContain('FLAKY A');
+    expect(p.counts()).toEqual({ lint: 1, test: 2 });
     expect(p.evidence().at(-1)).toMatchObject({ sha: p.tip(), ok: false });
     expect(p.evidence().at(-1)).not.toHaveProperty('flaky');
+    expect(p.find().gate_check).toMatchObject({ ok: false });
     expect(p.findings()).toHaveLength(0);
+  }, 240_000);
+
+  // Moved from redteam/flakyGate-cli.test.ts (DUP-1): a rerun that moves HEAD proves nothing about the delivered tip.
+  it('a rerun that moves HEAD at receive is no green: the delivered tip gets no green evidence', () => {
+    const p = project({ gates: { quick: [gate('test', 'commit')] } });
+    p.report('A', `${RES}\n\n# Report A\n`);
+    const tip = p.tip();
+    const r = p.run('receive', 'A');
+    expect(r.code, r.out).not.toBe(0);
+    expect(r.out).not.toContain('FLAKY A');
+    expect(p.tip()).not.toBe(tip);
+    expect(p.evidence().some((e) => e.ok === true && e.sha === tip)).toBe(false);
+    expect((p.find().gate_check as { ok?: boolean } | undefined)?.ok).not.toBe(true);
   }, 240_000);
 });
 

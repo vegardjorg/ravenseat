@@ -85,7 +85,7 @@ in `plugin/scripts/orchestrator/lib/__tests__/` and `plugin/scripts/orchestrator
 | 3 | Claude dies in the middle of a task | PASS | challenged | `rt24-cold-restart`, `queueFaultInjection`, `rt07-interrupted` |
 | 4 | Two sessions start or merge the same task | PASS | challenged | `rt03-two-sessions`, `mergeLock`, `queueLock` |
 | 5 | Two agents change the same file | PASS | challenged | `rt05-same-file`, `conflictPredict`, `queueFaultInjection`, `readsOwnership`, `mergeTrackGaps`, `mergeTipLock` |
-| 6 | An agent reports green without passing | PASS | challenged | `queueGateEvidence`, `flows`, `rt03-two-sessions`, `flakyGate-cli`, `trackFlakyGate`, `mergeTipLock`, `reviewGaps2` |
+| 6 | An agent reports green without passing | PASS | challenged | `queueGateEvidence`, `flows`, `rt03-two-sessions`, `trackFlakyGate`, `mergeTipLock`, `reviewGaps2` |
 | 7 | The tests are green but too weak | KNOWN LIMITATION | - | `rt17-empty-gate` |
 | 8 | The agent weakens a test to get green | PASS | challenged | `rt08-weakened-test`, `testWeakening`, `mergeGuard`, `redOnBase-cli`, `redOnBase`, `focusStop-cli`, `fixTest-cli` |
 | 9 | A task that always fails is retried forever | PASS | challenged | `rt06-rt22-permanent-failure`, `fixPlateau-cli`, `doneCheck` |
@@ -355,7 +355,6 @@ written, since it cannot check a result that does not exist yet.
 | `docs` | the red team page and the FAQ | 5 | PASS | 0.0 s |
 | `fixPlateau-cli` | the fix-round plateau; RCV-1: a receive gate that is not a real red; RCV-1 fix round 1 (M3): a gate run that did not complete; RCV-1: two receives never run their gates at the same time | 16 | PASS | 184.2 s |
 | `fixTest-cli` | a fix needs a red test first | 4 | PASS | 43.7 s |
-| `flakyGate-cli` | a flaky track gate at receive | 3 | PASS | 18.1 s |
 | `flows` | flow 1: a cloud track comes home and is merged, on a repo with the user's mess; flow 2: a cloud track comes home with red gates; flow 3: the user has a staged change when the merge runs | 3 | PASS | 45.4 s |
 | `focusStop-cli` | a focus marker stops the merge | 3 | PASS | 42.5 s |
 | `ghCli` | a track with the GitHub CLI; the main session and a GitHub write (gh-write, approvals.ask) | 18 | PASS | 1.1 s |
@@ -550,12 +549,6 @@ written, since it cannot check a result that does not exist yet.
 - PASS: gates.fixWithoutTestWarning false: no fix line (the plain red on base line stays), the row is still marked
 - PASS: the strict mode (opt-in): the merge stops, nothing merged
 - PASS: the strict mode: --allow-no-test goes past the stop, logged
-
-**flakyGate-cli**
-
-- PASS: red, then green on the rerun on the same commit: green, FLAKY, the evidence bound to the delivered tip
-- PASS: a gate that is red for real stays red after the rerun: a fix round, never FLAKY
-- PASS: a rerun that moves HEAD is no green: the delivered tip gets no green evidence
 
 **flows**
 
