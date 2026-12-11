@@ -7,7 +7,8 @@
 // (`ravenseat plan cleanup --json`, lib/planCleanup.js, read only). The buttons:
 //   Close        priority drop with the reason prefilled from the verdict (POST /api/plan-bulk, the existing route),
 //   Keep         `plan verify` by the owner, which resets the entry's age (POST /api/plan-keep),
-//   Add as task  the "Add to queue" form when it is loaded (h.addTask, PC-3), else the entry is opened,
+//   Add as task  the "Add to queue" form (window.QueuePlanToTask in plans/read.js, PC-3; the verdicts reload after a
+//                save), else h.addTask, else the entry is opened,
 //   Open entry   for a dead path, an anchor miss or a duplicate: the entry's detail, where it is edited or combined.
 // Rows can be selected (a checkbox each) and closed or kept together. Every write is an owner click with a dry preview
 // first (dry: true, then the same body with `expect` from the preview, so a register changed meanwhile gives 409 in
@@ -213,7 +214,10 @@
   function act(h, row) {
     if (row.action === 'close' || row.action === 'keep') preview(h, row.action, [row.id]);
     else if (row.action === 'add-task') {
-      if (h.addTask) h.addTask(row.id);
+      // PC-3: the form in plans/read.js, which reloads the verdicts after a save (the row becomes "in queue").
+      const T = window.QueuePlanToTask;
+      if (typeof T?.open === 'function') T.open(row.id, { done: () => load(h) });
+      else if (h.addTask) h.addTask(row.id);
       else {
         h.message(`The Add to queue form is not loaded yet: ${row.id} is opened, so a task can be added for it.`);
         h.selectEntry(row.id);
