@@ -2,7 +2,8 @@
 // timeCost.js: correct measurement of agent usage. See docs/orchestration.md.
 //
 // Pure logic, no I/O. Used by:
-//   hook-time.mjs   analyzeTranscript(): the numbers in the "done" row per agent
+//   hook-time.mjs   analyzeTranscript(): the numbers in the "done" row per agent (the lines streamed by the caller)
+//   cli/tracks.mjs, the board   transcriptDigest(): the numbers plus the two rows the text readers need (TM-1)
 //   log-time.mjs   --show (deduplicated) and --cost [--day]: usage per agent type and total
 //   queue.mjs         dailyUsage() for the budget guard in `next`
 // Tested in lib/__tests__/timeCost.test.ts.
@@ -292,10 +293,13 @@ function apiErrorKind(r) {
  *               text. cwd = the working directory the entries record most often. replTools = REPL tool_use id -> the
  *               tool names its code used (the result row's toolsUsed, C3 Code Mode), only for a REPL call whose
  *               result row has that list (an assumed transcript field: absent is the normal case).
- * @param {string} text
- * @param {{ idleGapMin?: number, detail?: boolean }} [option]
+ * `text` is the whole JSONL text OR an iterable of its lines (TM-1: the hook and the CLI pass
+ * lib/clients/claude/transcript.js readLines, so a transcript is streamed, never held whole). `onEntry(line, row, entry)`
+ * is called once per parsed row (transcriptDigest uses it to keep the rows it needs in the same pass).
+ * @param {string|Iterable<string>} text
+ * @param {{ idleGapMin?: number, detail?: boolean, onEntry?: (line: string, row: object, entry: object) => void }} [option]
  */
-function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false } = {}) {
+function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false, onEntry = null } = {}) {
   const idleMs = (Number(idleGapMin) > 0 ? Number(idleGapMin) : IDLE_GAP_MIN) * 60_000;
   const turns = new Map(); // message.id -> { usage, ts, model }
   const tool = new Set();
@@ -320,12 +324,13 @@ function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false } =
   const replTools = {};
   const cwds = new Map();
   const rows = E();
-  for (const line of String(text).split('\n')) {
+  for (const line of linesOf(text)) {
     if (!line.trim()) continue;
     const r = rows.parse(line);
     if (r === undefined) continue; // a half line
     // The row in the adapter's terms; nothing below reads the raw row.
     const e = rows.entry(r);
+    if (onEntry) onEntry(line, r, e);
     const ts = e.timestamp ? (e.at ?? NaN) : NaN;
     if (!Number.isNaN(ts)) {
       if (first === null) first = ts;
@@ -509,6 +514,36 @@ function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false } =
         }
       : {}),
   };
+}
+
+/** The lines of a transcript given as text (split) or as an iterable of lines (a stream, passed on as it is). */
+function linesOf(text) {
+  if (text != null && typeof text !== 'string' && typeof text[Symbol.iterator] === 'function') return text;
+  return String(text).split('\n');
+}
+
+/**
+ * One streamed pass over a transcript for the readers that used to hold it whole (cli/tracks.mjs, the board; TM-1):
+ * { stat, text, lines }. stat = analyzeTranscript; text = a small JSONL with only the rows the text readers use: the first
+ * user row with a message (logic/results.js firstUserMessage, missionNamesTask, the mission's track label) and the
+ * last assistant row with an answer, a non-empty text part or a handback (results.js lastAnswer, parseFindings). Both
+ * readers give the same result on this text as on the whole transcript. lines = the rows read (0: an empty or
+ * missing file, the caller treats it as no transcript).
+ * @param {string|Iterable<string>} lines
+ * @param {{ idleGapMin?: number }} [option]
+ */
+function transcriptDigest(lines, { idleGapMin = IDLE_GAP_MIN } = {}) {
+  let firstUser = null;
+  let lastAnswer = null;
+  let n = 0;
+  const onEntry = (line, r, e) => {
+    n++;
+    if (firstUser === null && r?.type === 'user' && r.message) firstUser = line;
+    if (e.kind === 'assistant' && e.parts?.some((p) => (p.kind === 'text' && String(p.text ?? '').trim()) || (p.kind === 'tool' && p.handback)))
+      lastAnswer = line;
+  };
+  const stat = analyzeTranscript(lines, { idleGapMin, onEntry });
+  return { stat, text: [firstUser, lastAnswer].filter((x) => x !== null).join('\n'), lines: n };
 }
 
 /**
@@ -823,6 +858,7 @@ module.exports = {
   addUsage,
   trackFromText,
   analyzeTranscript,
+  transcriptDigest,
   isNotification,
   dayFor,
   readRows,
