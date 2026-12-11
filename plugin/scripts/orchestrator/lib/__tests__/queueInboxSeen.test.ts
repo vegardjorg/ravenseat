@@ -2,10 +2,10 @@
  * @vitest-environment jsdom
  */
 // =============================================================
-// queueInboxSeen.test.ts: a card set aside with Seen in Decisions also leaves "Waiting on you" (Q4 in test round 5).
+// queueInboxSeen.test.ts: a card set aside with Seen in Decisions also leaves the count (Q4 in test round 5).
 //
 // Why: the counter once said one thing and the list behind it another. Since B24 there is one list (the Decisions room)
-// and one counter (on "Waiting on you", which opens that room), and both agree. Here the real board client runs in
+// and one counter (on the Decisions tab since CHK-UI, which opens that room), and both agree. Here the real board client runs in
 // jsdom with a small synthetic queue.
 // =============================================================
 import { describe, it, expect, beforeAll } from 'vitest';
@@ -83,16 +83,17 @@ describe('Seen on the Decisions tab', () => {
 
   const roomText = () => document.querySelector('.decide')?.textContent ?? '';
   const openWaiting = async () => {
-    (document.getElementById('inbox') as HTMLButtonElement).click();
+    (document.getElementById('show-decisions') as HTMLButtonElement).click();
     await flush();
   };
 
-  it('before: "Waiting on you" opens Decisions, which lists the silent track', async () => {
+  it('before: the Decisions tab opens the room, which lists the silent track', async () => {
     await openWaiting();
     expect(document.getElementById('show-decisions')?.getAttribute('aria-selected')).toBe('true');
     expect(document.getElementById('panel')?.hidden).toBe(true);
     expect(roomText()).toContain('EX-1');
-    expect(document.querySelector('#inbox .inbox-count')?.textContent).toBe('1');
+    expect(document.getElementById('show-decisions')?.dataset.count).toBe('1');
+    expect(document.getElementById('inbox')).toBeNull();
   });
 
   it('after: the counter is gone and the room it opens says nothing is waiting', async () => {
@@ -100,8 +101,8 @@ describe('Seen on the Decisions tab', () => {
     expect(seen).toBeTruthy();
     seen!.click();
     await flush();
-    expect(document.querySelector('#inbox .inbox-count')).toBeNull();
-    expect(document.getElementById('inbox')?.getAttribute('aria-label')).toBe('Waiting on you: nothing, opens Decisions');
+    expect(document.getElementById('show-decisions')?.dataset.count).toBeUndefined();
+    expect(document.getElementById('show-decisions')?.getAttribute('aria-label')).toBe('Decisions');
     await openWaiting();
     expect(roomText()).not.toContain('EX-1');
     expect(roomText()).toContain('Nothing waiting on you');

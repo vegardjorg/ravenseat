@@ -178,10 +178,13 @@ describe('the top: the markup in the top', () => {
     expect(top).toMatch(/<div id="mascot" class="mascot empty"><\/div>/);
   });
 
-  it('row 1 has "Waiting on you", title, status and the gear; row 2 has the tabs, the search and the grouping', () => {
+  it('row 1 has the room tabs, title, status and the gear; row 2 has the tabs, the search and the grouping', () => {
     const row1 = top.slice(top.indexOf('top-row1'), top.indexOf('top-row2'));
     const row2 = top.slice(top.indexOf('top-row2'));
-    for (const id of ['status', 'inbox', 'settings']) expect(row1).toContain(`id="${id}"`);
+    for (const id of ['room-option', 'show-decisions', 'status', 'settings']) expect(row1).toContain(`id="${id}"`);
+    // CHK-UI-C: the "Waiting on you" button is gone; the count is on the Decisions tab.
+    expect(html).not.toContain('id="inbox"');
+    expect(html).not.toContain('Waiting on you');
     expect(row1).toContain('class="title"');
     for (const id of ['tabs', 'search', 'filter-button', 'grouping'])
       expect(row2).toContain(`id="${id}"`);

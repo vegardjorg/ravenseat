@@ -116,11 +116,12 @@ beforeAll(async () => {
 }, 60_000);
 
 describe('the Decisions view', () => {
-  it('lands on Decisions on a first visit when something waits, with the one count on "Waiting on you"', () => {
+  it('lands on Decisions on a first visit when something waits, with the one count on the Decisions tab', () => {
     expect($('show-decisions').getAttribute('aria-selected')).toBe('true');
     expect($('room-queue').getAttribute('aria-selected')).toBe('false');
-    expect($('inbox').querySelector('.inbox-count')?.textContent).toBe('2');
+    expect($('show-decisions').dataset.count).toBe('2');
     expect($('show-decisions').querySelector('.inbox-count')).toBeNull();
+    expect(document.getElementById('inbox')).toBeNull();
     expect(document.querySelector('.decide-group-title')?.textContent).toContain('Approve');
     expect(cards()).toHaveLength(2);
     const first = cards()[0];
@@ -142,7 +143,7 @@ describe('the Decisions view', () => {
     // The state in words, only the command as code.
     expect(rows[1]).toContain('Undo (merged): ravenseat undo EX-4');
     expect(box.querySelectorAll('.decide-for-undo')[1].textContent).toBe('ravenseat undo EX-4');
-    expect($('inbox').querySelector('.inbox-count')?.textContent).toBe('2');
+    expect($('show-decisions').dataset.count).toBe('2');
   });
 
   it('Enter takes the recommendation behind an undo window; u takes it back and nothing is written', async () => {

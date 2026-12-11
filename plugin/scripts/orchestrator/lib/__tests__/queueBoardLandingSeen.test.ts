@@ -94,9 +94,9 @@ describe('the landing rule: nothing new since the last visit', () => {
     expect(document.querySelector('.decide')).toBeNull();
   });
 
-  it('the counter on "Waiting on you" still shows what waits, and the button opens Decisions', async () => {
-    expect($('inbox').querySelector('.inbox-count')?.textContent).toBe('1');
-    $('inbox').click();
+  it('the counter on the Decisions tab still shows what waits, and the tab opens Decisions', async () => {
+    expect($('show-decisions').dataset.count).toBe('1');
+    $('show-decisions').click();
     await flush();
     expect($('show-decisions').getAttribute('aria-selected')).toBe('true');
     expect(document.querySelector('.decide-card[data-key="approve:EX-1"]')).not.toBeNull();

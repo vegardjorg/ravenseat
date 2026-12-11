@@ -98,7 +98,7 @@ beforeAll(async () => {
   for (const f of ['a11y.js', '../lib/queueGraph.js', 'graph.js', 'plan.js', 'performance.js', '../lib/queueDecisions.js', 'board/'])
     (0, eval)(clientSource(f));
   await flush();
-  (document.getElementById('inbox') as HTMLButtonElement).click();
+  (document.getElementById('show-decisions') as HTMLButtonElement).click();
   await flush();
 }, 60_000);
 

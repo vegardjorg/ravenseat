@@ -279,7 +279,7 @@ textarea {
 
 /* The status ("Updated at ...", "Checks: 3 of 4 in place", an error) varies in length, so it comes last in row 1,
    right before the gear, and is clipped with an ellipsis (the full text is its tooltip, set in board/top.js; a
-   screen reader gets the live region's whole text). It never moves "Waiting on you" or the gear (B27). */
+   screen reader gets the live region's whole text). It never moves the room tabs or the gear (B27). */
 .status {
   flex: 0 1 auto;
   min-width: 0;
@@ -393,20 +393,16 @@ textarea {
   color: var(--color-on-surface);
 }
 
+/* CHK-UI (owner 10.12: the chosen tab was easy to miss): the chosen tab of every tab list (rooms, views, Settings, the
+   Checks sub-tabs) has a subtle tint, the tone-info surface, under the underline and the 600 text. The tint is only
+   1.12:1 (light) and 1.38:1 (dark) against the surface, so the underline (primary on tone-info 5.8:1 and 6.05:1) and
+   the weight carry the meaning; the text is 14.2:1 and 9.9:1. background-color, so the hover and press layers
+   (background-image) still show on it. Forced colors keep their outline (see @media (forced-colors: active)). */
 .toggles[role='tablist'] .toggles-button[aria-selected='true'] {
   box-shadow: inset 0 -2px 0 var(--color-primary);
-  background: transparent;
+  background-color: var(--color-tone-info);
   color: var(--color-on-surface);
   font-weight: 600;
-}
-
-/* CHK-UI (owner 10.12: the chosen tab was easy to miss): the chosen tab of every tab list (rooms, views, Settings, the
-   Checks sub-tabs) also gets a subtle tint, the tone-info surface, under the underline and the 600 text. The tint is
-   only 1.12:1 (light) and 1.38:1 (dark) against the surface, so the underline (primary on tone-info 5.8:1 and 6.05:1)
-   and the weight carry the meaning; the text is 14.2:1 and 9.9:1. background-color, so the hover and press layers
-   (background-image) still show on it. Forced colors keep their outline (see @media (forced-colors: active)). */
-.toggles[role='tablist'] .toggles-button[aria-selected='true']:not([hidden]) {
-  background-color: var(--color-tone-info);
 }
 
 /* On Decisions and Checks no view tab is chosen: the row stays where it is (hiding it would move the top) and its tabs
@@ -486,11 +482,6 @@ textarea {
   line-height: 16px;
   text-align: center;
   vertical-align: baseline;
-}
-
-/* The "Waiting on you" button is replaced by the count on Decisions (owner 10.12: both led to the same place). */
-.top-row1 .inbox-button {
-  display: none;
 }
 
 /* ---- Search and the Filter menu (the logo sits in the mascot zone above) ---- */
@@ -2859,19 +2850,9 @@ body.with-option-line .toaster {
   white-space: nowrap;
 }
 
-/* ---- The "Waiting on you" button ---- */
+/* ---- The counter on the Decisions group headings ---- */
 
-/* A fixed place right after the room tabs (B27): nothing before it changes length. */
-.inbox-button {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--distance-sm);
-  padding: 0 var(--distance-md);
-}
-
-/* The counter is the warning tone (something waits on you), not a filled accent (B6). The button itself stays a plain
-   secondary button; the count carries the signal. The same counter sits on the Decisions group headings. */
+/* The counter is the warning tone (something waits on you), not a filled accent (B6). */
 .inbox-count {
   min-width: 22px;
   height: 22px;
@@ -6104,7 +6085,6 @@ body.stale .summary.stuck::before {
   }
 
   .filter-button.active,
-  .inbox-button.active,
   .plan-draft.active {
     outline: 2px solid Highlight;
   }

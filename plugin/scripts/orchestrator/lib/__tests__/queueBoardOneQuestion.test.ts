@@ -223,20 +223,21 @@ describe('no drawer, one counter', () => {
     expect(document.querySelector('.decide')).not.toBeNull();
   });
 
-  it('the count is on "Waiting on you" only, not on the Decisions tab', () => {
+  it('the one count is the marker on the Decisions tab (CHK-UI), and the old button at the top is gone', () => {
     expect($('show-decisions').querySelector('.inbox-count')).toBeNull();
     expect($('show-decisions').textContent?.trim()).toBe('Decisions');
-    expect($('inbox').querySelector('.inbox-count')?.textContent).toBe('5');
-    expect($('inbox').getAttribute('aria-label')).toBe('Waiting on you: 5, opens Decisions');
+    expect($('show-decisions').dataset.count).toBe('5');
+    expect($('show-decisions').getAttribute('aria-label')).toBe('Decisions, 5 waiting');
+    expect(document.getElementById('inbox')).toBeNull();
   });
 
-  it('the button opens the Decisions room, not a side panel', async () => {
-    expect($('inbox').hasAttribute('aria-haspopup')).toBe(false);
-    expect($('inbox').hasAttribute('aria-expanded')).toBe(false);
+  it('the Decisions tab opens the room, not a side panel', async () => {
+    expect($('show-decisions').hasAttribute('aria-haspopup')).toBe(false);
+    expect($('show-decisions').hasAttribute('aria-expanded')).toBe(false);
     $('room-queue').click();
     await flush();
     expect($('show-decisions').getAttribute('aria-selected')).toBe('false');
-    $('inbox').click();
+    $('show-decisions').click();
     await flush();
     expect($('show-decisions').getAttribute('aria-selected')).toBe('true');
     expect($('panel').hidden).toBe(true);
