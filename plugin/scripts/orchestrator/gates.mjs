@@ -2209,11 +2209,12 @@ function closingLine() {
   const log = logFile ? `, full log: ${logFile}` : '';
   if (stalledGates.size) {
     // GATE-WD: a stall is said as one, apart from a real failure (not green; exit STALL_EXIT when nothing else failed, see stallOnly).
+    // The words "stalled (no output for gates.noProgressMin)" stay as they are: lib/batchMerge.js STALL_LINE matches them.
     const notDone = failedGates.filter((c) => timedOutGates.has(c) || stalledGates.has(c) || skippedAfterStall.includes(c)).length;
     const redOnes = failedCount - notDone;
     const skipped = skippedAfterStall.length ? `, ${skippedAfterStall.length} not started after it` : '';
     const head = redOnes ? `RED: ${redOnes} of ${gates.length} gate(s) --${mode} failed and ` : 'STALLED: ';
-    return `${head}${[...stalledGates].join(' ; ')} stalled (no output and no child CPU for gates.noProgressMin)${skipped}; not completed, the slot was freed (${total} s)${log}`;
+    return `${head}${[...stalledGates].join(' ; ')} stalled (no output for gates.noProgressMin)${skipped}; not completed, the slot was freed (${total} s)${log}`;
   }
   const stopped = failedGates.filter((c) => timedOutGates.has(c)).length;
   const red = failedCount - stopped;

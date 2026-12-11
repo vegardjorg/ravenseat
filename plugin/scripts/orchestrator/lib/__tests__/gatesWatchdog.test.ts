@@ -109,6 +109,8 @@ describe('gates.mjs no-progress watchdog', () => {
       { noProgressMin: 2, evidence: true },
     );
     expect(r.out).toMatch(/hang\.js" +STALLED/);
+    // The closing line's words are what lib/batchMerge.js STALL_LINE reads: keep them.
+    expect(r.out).toMatch(/^RED: .* stalled \(no output for gates\.noProgressMin\)/m);
     expect(r.status, r.out).toBe(1);
     expect(BH.timeoutOnly({ entry: r.entry, log: r.logText }).only).toBe(false);
   }, 60_000);
