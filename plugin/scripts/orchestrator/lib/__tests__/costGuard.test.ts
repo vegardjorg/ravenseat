@@ -11,7 +11,7 @@
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -23,20 +23,21 @@ const K = require('../costGuard') as {
   FACTOR: number;
   MIN_N: number;
   INTERVAL_MS: number;
+  settings: (cfg: unknown) => { mode: 'notify' | 'off'; factor: number };
   classFromMission: (t: string | null) => string | null;
   averagePerClass: (s: unknown) => Record<string, { average: number; n: number }>;
   liveAgents: (rows: unknown[], id: string, o?: { from?: string | null }) => Candidate[];
   shouldMeasure: (t: unknown, now: number, interval?: number) => boolean;
   assess: (a: {
-    measurements: { id: string; class: string | null; usd: number; estimate?: { usd: number; basis: string } }[];
+    measurements: { id: string; class: string | null; usd: number; estimate?: { usd: number; basis: string }; status?: string; delivered?: boolean }[];
     average: Record<string, { average: number; n: number }>;
     notified?: Record<string, { usd: number; time: string }>;
     factor?: number;
     minN?: number;
     now?: number;
   }) => { notices: Warning[]; notified: Record<string, { usd: number; time: string }> };
-  trackMessage: (v: Warning) => string;
-  hookText: (v: Warning[]) => { systemMessage: string; additionalContext: string } | null;
+  trackMessage: (v: Warning, factor?: number) => string;
+  hookText: (v: Warning[], o?: { factor?: number }) => { systemMessage: string; additionalContext: string } | null;
 };
 
 const NOW = Date.parse('2026-10-07T12:00:00Z');
@@ -158,6 +159,48 @@ describe('assess (the threshold)', () => {
     expect(t).not.toHaveProperty('decision');
     expect(K.hookText([])).toBeNull();
   });
+
+  // COST-OPT (owner 10.12): a track that has delivered (status review or done, or a delivery the queue has seen while it
+  // is still running) never gets a notice; on 10.12 OF-1 got one after it had delivered, which was only noise.
+  it('a delivered track never gets a notice, whatever its usage', () => {
+    const r = K.assess({
+      measurements: [
+        { id: 'R', class: 'K', usd: 99, status: 'review' },
+        { id: 'D', class: 'K', usd: 99, status: 'done' },
+        { id: 'S', class: 'K', usd: 99, status: 'running', delivered: true },
+        { id: 'A', class: 'K', usd: 99, status: 'running' },
+      ],
+      average: AVERAGE,
+      now: NOW,
+    });
+    expect(r.notices.map((v) => v.id)).toEqual(['A']);
+    expect(Object.keys(r.notified)).toEqual(['A']);
+  });
+
+  it('a configured factor moves the threshold and is named in both texts', () => {
+    const at4 = (usd: number) =>
+      K.assess({ measurements: [{ id: 'A', class: 'K', usd }], average: AVERAGE, factor: 4, now: NOW }).notices;
+    expect(at4(35)).toEqual([]);
+    const v = at4(41);
+    expect(v).toEqual([{ id: 'A', class: 'K', usd: 41, baseline: 'average', average: 10, limit: 40, n: 4 }]);
+    expect(K.hookText(v, { factor: 4 })?.systemMessage).toMatch(/A \(K\) \$41 > 4x average \$10/);
+    expect(K.trackMessage(v[0], 4)).toMatch(/over 4x the average for class K/);
+  });
+});
+
+describe('settings (costGuard.mode and costGuard.factor)', () => {
+  it('defaults to notify at FACTOR, today\'s behaviour', () => {
+    expect(K.settings({})).toEqual({ mode: 'notify', factor: K.FACTOR });
+    expect(K.settings(undefined)).toEqual({ mode: 'notify', factor: 3 });
+  });
+
+  it('reads off and a positive factor; an unusable factor keeps the default', () => {
+    expect(K.settings({ costGuard: { mode: 'off' } }).mode).toBe('off');
+    expect(K.settings({ costGuard: { mode: 'notify', factor: 2.5 } })).toEqual({ mode: 'notify', factor: 2.5 });
+    for (const factor of [0, -1, 'x', null]) expect(K.settings({ costGuard: { factor } }).factor, String(factor)).toBe(3);
+    // An unknown mode keeps the notice (the safe side: the guard stays on).
+    expect(K.settings({ costGuard: { mode: 'quiet' } }).mode).toBe('notify');
+  });
 });
 
 describe('shouldMeasure', () => {
@@ -245,6 +288,8 @@ describe('hook-context.mjs: the cost guard end to end', () => {
     QUEUE_GIT: folder,
     QUEUE_TIME_LOG: join(folder, 'times.jsonl'),
     QUEUE_TRANSCRIPTS: join(folder, 'transcripts'),
+    // The test's own config (written in beforeEach), so the project's costGuard setting never decides these tests.
+    QUEUE_CONFIG: join(folder, 'queue.config.json'),
     COST_GUARD_INTERVAL_MIN: '0',
     COST_GUARD_BY: '',
     CONTEXT_WARNING: '',
@@ -308,6 +353,7 @@ describe('hook-context.mjs: the cost guard end to end', () => {
   beforeEach(() => {
     folder = mkdtempSync(join(tmpdir(), 'queue-cost-guard-'));
     mkdirSync(join(folder, 'transcripts'));
+    writeFileSync(join(folder, 'queue.config.json'), '{}\n');
     const mission = join(folder, 'X.md');
     writeFileSync(mission, '# X\n\n| | |\n|---|---|\n| Class | K (weight 1.0) |\n');
     const done = new Date(Date.now() - 86_400_000).toISOString();
@@ -392,5 +438,35 @@ describe('hook-context.mjs: the cost guard end to end', () => {
 
   it('does nothing without an active orchestrator', () => {
     expect(hook('s2')).toBeNull();
+  });
+
+  // COST-OPT: the setting. off = no check, no notice, no log row (and no state written).
+  it('costGuard.mode off: no notice, no state file and no log row', () => {
+    writeFileSync(join(folder, 'queue.config.json'), JSON.stringify({ costGuard: { mode: 'off' } }));
+    run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']);
+    expect(hook('s4')).toBeNull();
+    expect(existsSync(join(folder, 'costGuard.json'))).toBe(false);
+    expect(existsSync(join(folder, 'cost-guard-log.jsonl'))).toBe(false);
+  });
+
+  it('costGuard.mode notify with a factor: today\'s notice, at the configured factor, and the log row carries it', () => {
+    writeFileSync(join(folder, 'queue.config.json'), JSON.stringify({ costGuard: { mode: 'notify', factor: 4 } }));
+    run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']);
+    const out = hook('s5');
+    expect(out.systemMessage).toMatch(/Cost guard: X \(K\) \$[\d.]+ > 4x average \$10 \(limit \$40;/);
+    expect(out.hookSpecificOutput.additionalContext).toMatch(/COST_GUARD X: usage is \$[\d.]+, over 4x the average/);
+    const log = readFileSync(join(folder, 'cost-guard-log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(log[0]).toMatchObject({ id: 'X', limit: 40, factor: 4 });
+  });
+
+  it('a running track whose delivery the queue has seen gets no notice', () => {
+    const file = join(folder, 'queue.json');
+    const q = JSON.parse(readFileSync(file, 'utf8'));
+    const x = q.tasks.find((o: { id: string }) => o.id === 'X');
+    // A pulse read its track-result.md after the start (report_seen newer than started): delivered, not yet received.
+    x.report_seen = Date.now() - 60_000;
+    writeFileSync(file, JSON.stringify(q));
+    run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']);
+    expect(hook('s6')).toBeNull();
   });
 });

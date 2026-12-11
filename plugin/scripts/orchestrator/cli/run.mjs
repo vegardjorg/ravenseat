@@ -10,7 +10,7 @@
 //
 // Used by: queue.mjs (dispatch).
 // Tested in: lib/__tests__/queueLoadLimit.test.ts, queueNight.test.ts, loadSlots.test.ts, contextGuard.test.ts, queueQuestion.test.ts,
-//   queueOrchestrator.test.ts, queueBoard.test.ts.
+//   queueOrchestrator.test.ts, queueBoard.test.ts, fillContinue.test.ts (the CONTINUE and STAGGER lines).
 // =============================================================
 
 import fs from 'node:fs';
@@ -697,7 +697,66 @@ export async function cmdFill() {
   parallelWarning({ fill: true });
   // Launch externally via tracks.launch when configured; print in-chat agent lines for remaining descriptors + triage.
   const { unlaunched } = launchDescriptors(descriptors, { scratch, reason: 'fill', rollbackOnFail: true });
-  for (const l of CL.sameTurnLines(unlaunched, triageOut.agents)) console.log(l);
+  for (const l of staggeredStartLines(unlaunched, triageOut.agents)) console.log(l);
+}
+
+/** FILL-CONT: at most this many agent starts per turn; more are printed as groups (staggeredStartLines). */
+export const STAGGER_SIZE = 4;
+
+/**
+ * The same-turn lines for fill, in groups of at most `size` agents (FILL-CONT, stall log 09.12 18:27: when 9 agents
+ * started in one turn, Claude Code refused one isolation worktree, "git identity not verifiable", and a relaunch worked).
+ * Up to `size` starts: CL.sameTurnLines unchanged. More: a STAGGER line, then one same-turn block per group; the first
+ * group starts now, each next group once the one before is running. Tracks come first, then the helper agents.
+ * @param {object[]} descriptors mission descriptors not launched by a runner
+ * @param {object[]} helpers helper agents (triage) in the default client's format
+ */
+export function staggeredStartLines(descriptors = [], helpers = [], size = STAGGER_SIZE) {
+  const items = [...descriptors.map((d) => ({ d })), ...helpers.map((h) => ({ h }))];
+  if (items.length <= size) return CL.sameTurnLines(descriptors, helpers);
+  const groups = [];
+  for (let i = 0; i < items.length; i += size) groups.push(items.slice(i, i + size));
+  const out = [
+    `STAGGER: ${items.length} agent starts in ${groups.length} groups: start these ${groups[0].length} now, the next ` +
+      `${groups[1].length} after the first are running (many starts in one turn can make Claude Code refuse an isolation worktree).`,
+  ];
+  groups.forEach((g, i) => {
+    if (i > 0) out.push(`Group ${i + 1} of ${groups.length}: start these ${g.length} after group ${i} is running.`);
+    out.push(...CL.sameTurnLines(g.filter((x) => x.d).map((x) => x.d), g.filter((x) => x.h).map((x) => x.h)));
+  });
+  return out;
+}
+
+/**
+ * FILL-CONT: a task whose branch already has commits ahead of the base gets the continue start, not a fresh one
+ * (stall log 09.12: fill gave AM-1 a fresh start although queue/AM-1 had a commit, and a fresh prepare-track runs
+ * `git checkout -B <branch> <base>`, which resets the branch and drops that work). The prompt gets the same adjustment
+ * as resume (L.resumePromptAdjust: `prepare-track ... --continue`, `git switch` instead of `checkout -B`), and one
+ * CONTINUE line per task says so. A branch that does not exist, or has nothing ahead, keeps the fresh start.
+ * @returns {string[]} the CONTINUE lines (empty when no branch has commits)
+ */
+function continueExistingBranches(descriptors, head) {
+  const lines = [];
+  for (const d of descriptors) {
+    const branch = d.branch ?? branchFor(d.task_id);
+    if (git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) == null) continue;
+    const ahead = Number(git(['rev-list', '--count', `${head}..refs/heads/${branch}`]));
+    if (!Number.isInteger(ahead) || ahead < 1 || !d.prompt_file) continue;
+    let adjusted;
+    try {
+      adjusted = L.resumePromptAdjust(fs.readFileSync(d.prompt_file, 'utf8'), { trackId: d.track_id ?? d.task_id, branch, base: BASE });
+      fs.writeFileSync(d.prompt_file, adjusted.text);
+    } catch {
+      // error-ignored: the prompt stays as written; the line below still warns before the agent starts
+      adjusted = { swapped: 0 };
+    }
+    lines.push(
+      `CONTINUE ${d.task_id}: ${branch} has ${ahead} commit(s) ahead of ${BASE}, so its prompt continues the branch ` +
+        `(prepare-track --continue, no reset) instead of a fresh start.` +
+        `${adjusted.swapped ? '' : `  WARNING: could not add --continue to the setup line in ${d.prompt_file}; add it by hand, or the commits are reset.`}`,
+    );
+  }
+  return lines;
 }
 
 /**
@@ -786,6 +845,8 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
         `${d.warning ? '  NB: files it owns changed since it was added (the track is told to read the diff)' : ''}` +
         `  (${fillEstimate(d.task_id)})`,
     );
+  // FILL-CONT: a branch with commits ahead of the base gets the continue start (the prompt is adjusted in place).
+  for (const l of continueExistingBranches(descriptors, head)) console.log(l);
   // The catalog excerpt's size per track, from the heading in each mission (lib/catalogExcerpt.js, bolk B4 of the scope
   // drift plan), so its cost can be measured. No line without a catalog.
   {
