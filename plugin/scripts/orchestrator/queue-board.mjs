@@ -602,6 +602,7 @@ const STATIC = {
   '/a11y.js': ['a11y.js', 'text/javascript; charset=utf-8'],
   // The card buffer, the keyboard between the columns and the compression choice (the same file the tests use).
   '/performance.js': ['performance.js', 'text/javascript; charset=utf-8'],
+  '/motion.js': ['motion.js', 'text/javascript; charset=utf-8'],
   // The Plans space (its own files in plans/) and the pure rules in lib/queuePlanView.js (the same file the tests use),
   // served unchanged to the browser.
   '/plans/plans.js': [path.join('plans', 'plans.js'), 'text/javascript; charset=utf-8'],

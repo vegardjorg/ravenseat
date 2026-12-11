@@ -18,6 +18,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The push guard lets a track on a batch branch add files for the started tasks of that batch, never for a proposed or waiting task (RV-OF1).
 
 ### Added
+- Board: cards slide to their new place when the queue changes, with a Board animations switch in Chat and board (reduced motion always wins).
 - sharedLinks accepts `*` paths such as `packages/*/node_modules`, and `ravenseat doctor` gives a pnpm worktree tip (TTM-6).
 - `ravenseat audit init|next|record|resume|diff|report|sarif`: a periodic, resumable audit over the whole repo with the versioned security checklist (8 sections, CWE and ASVS per item); confirmed findings also land in the finding log as stage audit (AU-2).
 - `ravenseat gates --in <id>` runs the gates in that task's worktree from any folder of the project, and `ravenseat test <id> <files>` runs tests.runFiles on named test files there in a heavy slot; no `cd` or raw `npx` first (PERM-2).
