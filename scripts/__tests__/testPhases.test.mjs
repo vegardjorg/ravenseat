@@ -1,0 +1,157 @@
+// CONSIST-PHASE-1: `npm test` in two phases (scripts/test-phases.mjs). The consistency phase runs THE one list of
+// CONSIST-QUICK first and stops the run before the main suite when it is red; the main suite never bails and starts the
+// longest files first; the output and the test run log say which phase was red.
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { CONSISTENCY_TESTS } from '../test-changed.mjs';
+import { CONSISTENCY_LABEL, consistencyFiles, longestFirst, measuredTime, phaseOutput, runPhases, slowTimes, verdictLine } from '../test-phases.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const SRC = fs.readFileSync(path.join(ROOT, 'scripts', 'test-phases.mjs'), 'utf8');
+
+/** A fake phase runner: the exits per phase, and the phases it was asked for, in order. */
+function fakeRunner(exits) {
+  const ran = [];
+  return {
+    ran,
+    async runPhase(name) {
+      ran.push(name);
+      return { exit: exits[name], sec: 1.5, counts: { modules: 2, tests: 10, failed: exits[name] ? 1 : 0 } };
+    },
+  };
+}
+
+describe('runPhases: fail fast between the phases', () => {
+  it('a red consistency phase stops the run: the main suite is never started (red first)', async () => {
+    const r = fakeRunner({ consistency: 1, main: 0 });
+    const rows = [];
+    const lines = [];
+    const code = await runPhases({ runPhase: r.runPhase, log: (row) => rows.push(row), say: (l) => lines.push(l) });
+    expect(code).toBe(1);
+    expect(r.ran).toEqual(['consistency']);
+    expect(lines.join('\n')).not.toMatch(/phase 2 of 2/);
+    // the run log: one row, the consistency phase, never a full-suite row
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ via: 'test-phases', phase: 'consistency', mode: 'some', exit: 1, failed: 1 });
+  });
+
+  it('a green consistency phase starts the main suite, and its exit is the run exit', async () => {
+    const r = fakeRunner({ consistency: 0, main: 1 });
+    const rows = [];
+    const lines = [];
+    const code = await runPhases({ runPhase: r.runPhase, log: (row) => rows.push(row), say: (l) => lines.push(l) });
+    expect(code).toBe(1);
+    expect(r.ran).toEqual(['consistency', 'main']);
+    expect(rows.map((x) => [x.phase, x.mode, x.exit])).toEqual([
+      ['consistency', 'some', 0],
+      ['main', 'full', 1],
+    ]);
+    expect(lines.at(-1)).toMatch(/phase 2 of 2, the main suite \(never bails/);
+  });
+
+  it('--consistency-only: phase 1 alone, never the main suite', async () => {
+    const r = fakeRunner({ consistency: 0, main: 1 });
+    expect(await runPhases({ runPhase: r.runPhase, say: () => {}, consistencyOnly: true })).toBe(0);
+    expect(r.ran).toEqual(['consistency']);
+  });
+
+  it('both green: exit 0', async () => {
+    const r = fakeRunner({ consistency: 0, main: 0 });
+    expect(await runPhases({ runPhase: r.runPhase, say: () => {} })).toBe(0);
+  });
+});
+
+describe('the consistency phase uses the one list of CONSIST-QUICK', () => {
+  it('the files are the keys of CONSISTENCY_TESTS that exist, no second list', () => {
+    expect(consistencyFiles(ROOT)).toEqual(Object.keys(CONSISTENCY_TESTS).filter((f) => fs.existsSync(path.join(ROOT, f))));
+    expect(consistencyFiles(ROOT, { 'no/such.test.mjs': 'x', 'scripts/__tests__/testPhases.test.mjs': 'y' })).toEqual(['scripts/__tests__/testPhases.test.mjs']);
+    expect(SRC).toMatch(/import \{ CONSISTENCY_TESTS, SLOW_LIST \} from '\.\/test-changed\.mjs'/);
+  });
+
+  it('the consistency phase is labelled, the main suite excludes it, never bails and sorts longest first', () => {
+    expect(CONSISTENCY_LABEL).toBe('consistency-phase');
+    expect(SRC).toMatch(/name: CONSISTENCY_LABEL/);
+    expect(SRC).toMatch(/bail: 0, cliExclude: consistency, sequence: \{ sequencer: LongestFirst \}/);
+  });
+
+  it('npm test runs this script', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    expect(pkg.scripts.test).toBe('node scripts/test-phases.mjs');
+  });
+});
+
+describe('longestFirst: the main suite order from the measured times', () => {
+  it('measured files longest first, then unmeasured by size, ties by path', () => {
+    const times = { a: 1000, b: 5000, c: null, d: 5000, e: undefined };
+    const sizes = { a: 1, b: 1, c: 10, d: 1, e: 99 };
+    expect(longestFirst(['a', 'b', 'c', 'd', 'e'], (f) => times[f], (f) => sizes[f])).toEqual(['b', 'd', 'a', 'e', 'c']);
+  });
+
+  it('measuredTime: the results cache first, then the slow list median in ms, else null', () => {
+    const slow = slowTimes(JSON.stringify({ files: [{ file: 'x.test.ts', medianSec: 200 }, { file: 'bad' }] }));
+    expect([...slow]).toEqual([['x.test.ts', 200]]);
+    expect(measuredTime('x.test.ts', { cached: { duration: 1234 }, slow })).toBe(1234);
+    expect(measuredTime('x.test.ts', { cached: null, slow })).toBe(200000);
+    expect(measuredTime('y.test.ts', { slow })).toBeNull();
+    expect(slowTimes('not json').size).toBe(0);
+  });
+});
+
+describe('the output says which phase was red', () => {
+  it('verdict lines: a red consistency phase is never read as a full-suite result', () => {
+    const red = { exit: 1, sec: 12.3, counts: { failed: 2 } };
+    expect(verdictLine('consistency', red)).toBe(
+      'test-phases: RED in the consistency phase (2 failed tests, 12.3 s); the main suite was not started, so this is not a full-suite result',
+    );
+    expect(verdictLine('main', red)).toBe('test-phases: RED in the main suite (2 failed tests, 12.3 s), after a green consistency phase');
+    const green = { exit: 0, sec: 5, counts: { modules: 10, tests: 127 } };
+    expect(verdictLine('consistency', green, { last: true })).toBe('test-phases: consistency phase green (10 files, 127 tests, 5 s)');
+    expect(verdictLine('consistency', green)).toBe('test-phases: consistency phase green (10 files, 127 tests, 5 s); the main suite starts next');
+    expect(verdictLine('main', green)).toMatch(/main suite green/);
+    // never a line the gate reads as a vitest summary or a FAIL line
+    for (const l of [verdictLine('consistency', red), verdictLine('main', red)]) expect(l).not.toMatch(/^\s*(Test Files|FAIL|×)/);
+  });
+
+  it('a green phase that another follows leaves its summary out: one vitest summary in the whole output', () => {
+    const f = phaseOutput({ label: CONSISTENCY_LABEL });
+    const out = [' ✓ |consistency-phase| a.test.ts (1 test) 1ms', ' Test Files  1 passed (1)', '      Tests  1 passed (1)'].flatMap((l) => f.line(l));
+    out.push(...f.end('verdict', { summary: false }));
+    expect(out).toEqual([' ✓ |consistency-phase| a.test.ts (1 test) 1ms', 'verdict']);
+  });
+
+  it('the gate follows it as a declared wrapper: the file rerun is `--files <red files>`', () => {
+    const require = createRequire(import.meta.url);
+    const TF = require('../../plugin/scripts/orchestrator/lib/trackFlaky.js');
+    const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    expect(TF.declaredWrapper('node scripts/test-phases.mjs', read)).toBe('--files');
+    expect(TF.fileRerunCommand('node scripts/test-phases.mjs', ['scripts/__tests__/testPhases.test.mjs'], null, read)).toBe(
+      'node scripts/test-phases.mjs --files scripts/__tests__/testPhases.test.mjs',
+    );
+    expect(SRC).toMatch(/if \(argv\[0\] === '--files'\) return argv\.length > 1 \? plainVitest\(argv\.slice\(1\)\) : 2;/);
+  });
+
+  it('phaseOutput: a failed test line gets the label, and the verdict goes before the summary block, which stays last', () => {
+    const f = phaseOutput({ label: CONSISTENCY_LABEL });
+    const input = [
+      ' ❯ |consistency-phase| a/x.test.ts (2 tests | 1 failed) 9ms',
+      '   × fails here 3ms',
+      '   ✓ passes 1ms',
+      ' FAIL  |consistency-phase| a/x.test.ts > fails here',
+      ' Test Files  1 failed (1)',
+      '      Tests  1 failed | 1 passed (2)',
+      '   Duration  1.00s',
+    ];
+    const out = input.flatMap((l) => f.line(l));
+    out.push(...f.end('test-phases: RED in the consistency phase'));
+    expect(out).toEqual([input[0], '   × |consistency-phase| fails here 3ms', input[2], input[3], 'test-phases: RED in the consistency phase', ...input.slice(4)]);
+  });
+
+  it('phaseOutput without a label leaves the lines as they are; no summary: the verdict alone', () => {
+    const f = phaseOutput();
+    expect(f.line('   × fails 1ms')).toEqual(['   × fails 1ms']);
+    expect(f.end('v')).toEqual(['v']);
+  });
+});
