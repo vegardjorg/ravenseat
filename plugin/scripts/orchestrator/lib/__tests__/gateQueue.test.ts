@@ -895,3 +895,123 @@ describe('LH-T2b: one takeover at a time, a busy release is tried again, a bare 
     expect(GQ.isTargetedRun(['npx', 'vitest', 'run', 'a.test.ts', 'lib\\__tests__\\b.test.ts'], 5)).toBe(true);
   });
 });
+
+// GQ-PRIO (FR-78: a base check after a merge waited 13+ min behind three track heavy runs that had aged into base).
+describe('GQ-PRIO: gateQueue.priority', () => {
+  const at = (m: number) => new Date(NOW - m * MIN).toISOString();
+  const pids = (line: { pid: number }[]) => line.map((t) => t.pid);
+
+  it('defaults to classes (the order as before), takes merge-first and fifo, and refuses anything else', () => {
+    expect(GQ.PRIORITIES).toEqual(['classes', 'merge-first', 'fifo']);
+    expect(GQ.setupFrom({}, {}).priority).toBe('classes');
+    expect(GQ.setupFrom({ gateQueue: { priority: 'merge-first' } }, {}).priority).toBe('merge-first');
+    expect(GQ.setupFrom({ gateQueue: { priority: 'fifo' } }, {}).priority).toBe('fifo');
+    expect(GQ.setupFrom({ gateQueue: { priority: 'MERGE' } }, {}).priority).toBe('classes');
+  });
+
+  it('merge-first: a base or receive run goes before a track run that has aged, unlike classes', () => {
+    const tickets = (prio?: string) => [
+      { pid: 1, class: 'track', arrived: at(14), ...(prio ? { prio } : {}) },
+      { pid: 2, class: 'track', arrived: at(13), ...(prio ? { prio } : {}) },
+      { pid: 3, class: 'receive', arrived: at(2), ...(prio ? { prio } : {}) },
+      { pid: 4, class: 'base', arrived: at(1), ...(prio ? { prio } : {}) },
+    ];
+    expect(pids(GQ.orderWaiters(tickets(), { now: NOW, agingMs: 10 * MIN }))).toEqual([1, 2, 4, 3]);
+    expect(pids(GQ.orderWaiters(tickets('merge-first'), { now: NOW, agingMs: 10 * MIN }))).toEqual([4, 3, 1, 2]);
+  });
+
+  it('fifo: arrival alone decides, whatever the class', () => {
+    const line = GQ.orderWaiters(
+      [
+        { pid: 1, class: 'base', arrived: at(1), prio: 'fifo' },
+        { pid: 2, class: 'track', arrived: at(3), prio: 'fifo' },
+        { pid: 3, class: 'receive', arrived: at(2), prio: 'fifo' },
+      ],
+      { now: NOW, agingMs: 10 * MIN },
+    );
+    expect(pids(line)).toEqual([2, 3, 1]);
+  });
+
+  it('a track ticket that says merge-first gains nothing: only the base and receive classes go first', () => {
+    expect(GQ.effectiveRank({ class: 'track', prio: 'merge-first', arrived: at(1) }, { now: NOW, agingMs: 10 * MIN })).toBe(GQ.CLASSES.track);
+    expect(GQ.effectiveRank({ class: 'base', prio: 'merge-first', arrived: at(1) }, { now: NOW })).toBeLessThan(GQ.CLASSES.base);
+  });
+
+  // Acceptance 1: a merge run queued after a track run gets the slot first with merge-first, second with fifo.
+  async function mergeAfterTrack(prio: string) {
+    const root = rootDir();
+    const dir = holdSlot(root, { pid: 111, kind: 'quick', project: 'demo', track: 'T0', started: new Date(NOW).toISOString() });
+    const trackTicket = path.join(root, 'waiting', `801-${NOW - MIN}.json`);
+    fs.mkdirSync(path.dirname(trackTicket), { recursive: true });
+    fs.writeFileSync(trackTicket, JSON.stringify({ pid: 801, class: 'track', arrived: at(1), prio, project: 'demo', kind: 'heavy', track: 'T1' }));
+    let now = NOW;
+    const infos: { position: number }[] = [];
+    let polls = 0;
+    const r = await GQ.acquireWait({
+      root,
+      slots: 1,
+      who: { project: 'demo', kind: 'quick', track: null },
+      order: { cls: 'receive', agingMs: 10 * MIN, prio },
+      pid: 7,
+      alive,
+      now: () => now,
+      onWait: (_h: unknown[], info: { position: number }) => infos.push(info),
+      sleep: async (ms: number) => {
+        now += ms;
+        polls++;
+        if (fs.existsSync(trackTicket)) fs.utimesSync(trackTicket, now / 1000, now / 1000); // the track waiter still polls
+        if (polls === 1) fs.rmSync(dir, { recursive: true, force: true }); // the holder is done
+        if (polls === 3) fs.rmSync(trackTicket); // the track run took its turn and left
+      },
+    });
+    return { got: !!r.slot, position: infos[0]?.position, polls };
+  }
+
+  it('acceptance: merge-first gives the merge run the slot first, fifo second', async () => {
+    expect(await mergeAfterTrack('merge-first')).toMatchObject({ got: true, position: 1, polls: 1 });
+    expect(await mergeAfterTrack('fifo')).toMatchObject({ got: true, position: 2, polls: 3 });
+  });
+
+  it('the wait line says the order of its mode', () => {
+    const base = { now: NOW, slots: 1, position: 2, ahead: [] };
+    expect(GQ.waitLine([], { ...base, prio: 'merge-first' })).toContain('always go before track runs (gateQueue.priority merge-first)');
+    expect(GQ.waitLine([], { ...base, prio: 'fifo' })).toContain('first come, first served (gateQueue.priority fifo)');
+    expect(GQ.waitLine([], base)).toContain('base runs go before track runs');
+  });
+});
+
+describe('GQ-PRIO: the slot wait and the time budget', () => {
+  it('merge-first: the budget starts after the wait (budgetAfterWait)', () => {
+    expect(GQ.budgetAfterWait(GQ.setupFrom({ gateQueue: { priority: 'merge-first' } }, {}))).toBe(true);
+    expect(GQ.budgetAfterWait(GQ.setupFrom({}, {}))).toBe(false);
+    expect(GQ.budgetAfterWait(GQ.setupFrom({ gateQueue: { priority: 'fifo' } }, {}))).toBe(false);
+  });
+
+  // Acceptance 2: a long slot wait is never reported red by the budget.
+  it('acceptance: a long wait under budgetAfterWait ends at maxWaitMin, never at the budget, and gives up NOT COMPLETED', async () => {
+    const runT0 = NOW - 20 * MIN; // the run was asked for 20 min ago; its budget (15 min) is long gone
+    const e = GQ.waitEnd({ runT0, budgetSec: 900, maxWaitMin: 30, now: NOW, afterWait: true });
+    expect(e).toEqual({ end: NOW + 30 * MIN, by: 'maxWait' });
+    // Without it the budget, counted from the run's start, ends the wait at once (as before).
+    expect(GQ.waitEnd({ runT0, budgetSec: 900, maxWaitMin: 30, now: NOW })).toEqual({ end: runT0 + 900_000, by: 'budget' });
+    const root = rootDir();
+    holdSlot(root, { pid: 111, kind: 'full', project: 'other', track: 'X', started: new Date(NOW).toISOString() });
+    let now = NOW;
+    const r = await GQ.acquireWait({ root, slots: 1, who, pid: 7, alive, now: () => now, deadline: e.end, sleep: async (ms: number) => void (now += ms) });
+    expect(r).toMatchObject({ slot: null, gaveUp: true });
+    expect(r.waitSec).toBe(30 * 60);
+    const line = GQ.giveUpLine({ what: 'a gate queue slot', holders: r.holders, waitSec: r.waitSec, because: 'the wait reached gateQueue.maxWaitMin (30 min)' });
+    expect(line).toMatch(/^NOT COMPLETED: waited 30 min/);
+    expect(line).not.toMatch(/\bRED\b|budget/);
+  });
+
+  it('with maxWaitMin 0 and budgetAfterWait the wait still has an end: the budget from the wait start', () => {
+    expect(GQ.waitEnd({ runT0: NOW - 20 * MIN, budgetSec: 600, maxWaitMin: 0, now: NOW, afterWait: true })).toEqual({ end: NOW + 600_000, by: 'budget' });
+    expect(GQ.waitEnd({ runT0: NOW, budgetSec: 0, maxWaitMin: 0, now: NOW, afterWait: true })).toEqual({ end: null, by: null });
+  });
+
+  it('the wait line says the wait is apart from the budget', () => {
+    expect(GQ.waitLine([], { now: NOW, slots: 1, afterWait: true })).toContain('does not count against the time budget');
+    expect(GQ.waitLine([], { now: NOW, slots: 1 })).toContain('The wait counts against the time budget');
+  });
+});
