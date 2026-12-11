@@ -44,10 +44,20 @@ const rest = (id: string, files: string[], field: Partial<Task> = {}) =>
 const QUEUE_MJS = join(__dirname, '..', '..', 'queue.mjs');
 let folder: string;
 
+/** The environment a child gets: none of the caller's GIT_*, QUEUE_* or RAVENSEAT_* settings, plus `extra` (HE-1). */
+function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (/^(GIT_|QUEUE_|RAVENSEAT_)/.test(k)) continue;
+    env[k] = v;
+  }
+  return { ...env, ...extra };
+}
+
 function run(args: string[]): { code: number; out: string; error: string } {
   try {
     const out = execFileSync(process.execPath, [QUEUE_MJS, ...args], {
-      env: { ...process.env, QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') },
+      env: cleanEnv({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') }),
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
