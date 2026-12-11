@@ -13,6 +13,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..');
 const QUEUE = path.join(PLUGIN, 'scripts', 'orchestrator', 'queue.mjs');
@@ -54,14 +55,29 @@ function project(tasks: object[]) {
     QUEUE_TIME_LOG: path.join(data, 'times.jsonl'),
     HOME: home,
     USERPROFILE: home,
-  };
+    ProgramFiles: home, // the Windows managed settings file lives under it: never the real machine's (DH-1)
+  } as Record<string, string | undefined>;
+  for (const k of ['CLAUDE_CONFIG_DIR', 'RAVENSEAT_CLAUDE_DIR']) delete env[k];
   const json = () => {
     const r = spawnSync(process.execPath, [QUEUE, 'doctor', '--json'], { encoding: 'utf8', env, cwd: root });
     return JSON.parse(r.stdout) as { ok: boolean; checks: Check[] };
   };
   const named = (name: string) => json().checks.filter((c) => c.name === name);
-  return { root, home, data, g, write, json, named };
+  /** Runs an ESM snippet that imports cli/doctorRepo.mjs as D, in this project's env; parses its last line as JSON. */
+  const child = (code: string) => {
+    const url = pathToFileURL(path.join(PLUGIN, 'scripts', 'orchestrator', 'cli', 'doctorRepo.mjs')).href;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', `const D = await import(${JSON.stringify(url)});\n${code}`], {
+      encoding: 'utf8',
+      env,
+      cwd: root,
+    });
+    expect(r.status, r.stderr).toBe(0);
+    return JSON.parse(r.stdout.trim().split('\n').pop() as string);
+  };
+  return { root, home, data, g, write, json, named, child };
 }
+
+const HOOK = JSON.stringify({ hooks: { PermissionRequest: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'yes' }] }] } });
 
 describe('ravenseat doctor: repo state', () => {
   it('a clean repo: merge, hooks-off and in-base are OK', () => {
@@ -126,6 +142,51 @@ describe('ravenseat doctor: repo state', () => {
     // A narrow matcher (a tool the guards do not ask for) is fine.
     fs.writeFileSync(file, JSON.stringify({ hooks: { PermissionRequest: [{ matcher: 'WebFetch', hooks: [] }] } }));
     expect(p.named('permission-hook')[0].status).toBe('OK');
+  }, 60_000);
+
+  // DH-1: a tool can put its PermissionRequest hook in the user or managed settings instead of the project's; it answers
+  // the guards' questions just the same. Each is named with its scope; none gives OK.
+  it('a PermissionRequest hook for Bash in the user settings gives an INFO naming the user file and its scope', () => {
+    const p = project([]);
+    expect(p.named('permission-hook')[0].status).toBe('OK');
+    fs.mkdirSync(path.join(p.home, '.claude'));
+    const file = path.join(p.home, '.claude', 'settings.json');
+    fs.writeFileSync(file, HOOK);
+    const [h] = p.named('permission-hook');
+    expect(h.status).toBe('INFO');
+    expect(h.message).toContain(file);
+    expect(h.message).toMatch(/user settings/);
+    expect(fs.readFileSync(file, 'utf8')).toBe(HOOK);
+  }, 60_000);
+
+  it('a PermissionRequest hook in the managed settings file gives an INFO naming it; missing or broken files say nothing', () => {
+    const p = project([]);
+    const managed = path.join(p.home, 'managed', 'managed-settings.json');
+    const claude = path.join(p.home, '.claude');
+    const run = () =>
+      p.child(
+        `const files = D.settingsFiles({ root: ${JSON.stringify(p.root)}, claude: ${JSON.stringify(claude)}, managed: ${JSON.stringify(managed)} });
+        console.log(JSON.stringify(D.checkPermissionHooks({ files })[0]));`,
+      ) as Check;
+    expect(run().status).toBe('OK'); // missing: nothing to say
+    fs.mkdirSync(path.dirname(managed));
+    fs.writeFileSync(managed, '{ broken');
+    expect(run().status).toBe('OK'); // unreadable: nothing to say
+    fs.writeFileSync(managed, HOOK);
+    const h = run();
+    expect(h.status).toBe('INFO');
+    expect(h.message).toContain(managed);
+    expect(h.message).toMatch(/managed settings/);
+  }, 60_000);
+
+  it.runIf(process.platform === 'win32')('on Windows the doctor reads the managed file under ProgramFiles', () => {
+    const p = project([]);
+    const managed = path.join(p.home, 'ClaudeCode', 'managed-settings.json');
+    fs.mkdirSync(path.dirname(managed));
+    fs.writeFileSync(managed, HOOK);
+    const [h] = p.named('permission-hook');
+    expect(h.status).toBe('INFO');
+    expect(h.message).toContain(managed);
   }, 60_000);
 
   // ASK-OFF (owner decision 10.12, om-ea7fa0959be1): approvals.ask off is the default, so doctor never names the
