@@ -40,6 +40,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat heavy` refuses a program path that does not exist (exit 127, no slot taken), and a command the shell could not start never ends green (HEAVY-EXIT).
 - The dialog alert watches the main session for a main-session guard ask, and a dialog that opens while the waiter exits is still watched (RV-AUTO3).
 - `rescue off` ends only the rescue loop, not another live away loop (RV-SMALL).
+- `ravenseat setup` in the plugin source repo copies no docs or CLAUDE.queue.md and says so in one line (SETUP-SRC, FR-44).
 
 ## 0.25.0 (2026-12-10)
 

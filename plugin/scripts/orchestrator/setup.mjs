@@ -22,7 +22,8 @@
 //      @.ravenseat/CLAUDE.queue.md. lib/projectRoot.js configHome decides; an existing root config wins (setupHome).
 //   2. <plugin>/docs/*.md -> docs/queue/, and <plugin>/docs/queue/*.md (queue.md's topic files) -> docs/queue/queue/ (the mission template there is the project's own copy and may be edited).
 //   3. CLAUDE.queue.md (the queue's rules for Claude), when missing.
-//   2-3: an existing copy that still equals its base (nobody edited it) gets the plugin's new text, one line per file;
+//   2-3: skipped in the plugin source repo (it holds plugin/.claude-plugin/plugin.json): one note line, no copies
+//   (isPluginSource, SETUP-SRC). An existing copy that still equals its base (nobody edited it) gets the plugin's new text, one line per file;
 //   an edited copy, or one with no base, is kept and named with --update (refreshCopy, IN-21). --record does the same.
 //   4. .gitignore: the data folder (the configured dataFolder and timeLog too), the agents' worktrees, the personal
 //      settings and local secret files (requiredIgnores). A line whose path the project's own rules already ignore is
@@ -244,6 +245,19 @@ export function copyPairs(target, home = require('./lib/projectRoot.js').configH
 }
 
 /**
+ * SETUP-SRC (FR-44, FEEDBACK #22): true when `t` is the plugin's own source repo (it holds
+ * plugin/.claude-plugin/plugin.json). There the plugin's docs and CLAUDE.queue.md are the originals, so steps 2 and 3
+ * copy nothing: a copy next to its original only goes stale, and agents read the stale one.
+ */
+export function isPluginSource(t) {
+  return fs.existsSync(path.join(t, 'plugin', '.claude-plugin', 'plugin.json'));
+}
+
+/** The one line setup prints instead of steps 2 and 3 in the plugin source repo. */
+export const PLUGIN_SOURCE_NOTE =
+  'docs and CLAUDE.queue.md: not copied (this is the plugin source repo, plugin/.claude-plugin/plugin.json; the originals are in plugin/)';
+
+/**
  * IN-5 item 6: the layout this setup run writes. Without --root it is configHome's (an existing folder layout stays a
  * folder layout); --root .ravenseat on a project with no config yet gives the folder layout's paths before its config
  * exists. An existing root config always wins (an existing project never moves), and a note says so.
@@ -319,6 +333,7 @@ export function refreshCopies(target, o = {}) {
   const t = path.resolve(target);
   const dataDir = path.dirname(setupRecordFile(t));
   const out = { refreshed: [], edited: [] };
+  if (isPluginSource(t)) return out; // SETUP-SRC: no copies in the plugin source repo
   for (const [from, to] of copyPairs(t)) {
     if (!fs.existsSync(to)) continue;
     const name = path.relative(t, to).split(path.sep).join('/');
@@ -468,7 +483,9 @@ export function setupProject(o) {
     if (k.configError) Object.defineProperty(over, 'configError', { value: k.configError, enumerable: false });
     return over;
   };
-  for (const [from, to] of copyPairs(t, home)) copy(from, to);
+  // 2-3: in the plugin source repo nothing is copied, said in one line (SETUP-SRC); an existing copy is left as it is.
+  if (isPluginSource(t)) log.notes.push(PLUGIN_SOURCE_NOTE);
+  else for (const [from, to] of copyPairs(t, home)) copy(from, to);
 
   // 4: .gitignore: the fixed lines, the configured dataFolder and timeLog, the share pattern and the private paths
   // (requiredIgnores, through gitignoreEdit, which also takes out a line share on makes wrong).
