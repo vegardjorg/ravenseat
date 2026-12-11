@@ -738,6 +738,7 @@
 //         in the default title, and the answer says "N bonuses taken along".)
 //   node scripts/orchestrator/queue.mjs batch pack --auto [--execute]   (proposals for the ready groups, with id <prefix>S<n>;
 //                                                                  --execute packs all of them in one write)
+//   node scripts/orchestrator/queue.mjs fold --suggest [--json] [--no-pick]   (FOLD-1: per waiting task the best waiting host, its band and reason, and the count per band; changes nothing)
 //
 // Areas, focus period and parking (the logic is in lib/queueLogic.js). All fields are optional; without focus and without parked
 // the queue is ranked by priority alone.
@@ -1209,6 +1210,8 @@ if (command === 'init') {
   (await import('./cli/cloud.mjs')).cmdCloud();
 } else if (command === 'batch') {
   (await import('./cli/batch.mjs')).cmdBatch();
+} else if (command === 'fold') {
+  await (await import('./cli/fold.mjs')).cmdFold();
 } else if (command === 'area') {
   (await import('./cli/projects.mjs')).cmdArea();
 } else if (command === 'areas') {
