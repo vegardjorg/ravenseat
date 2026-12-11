@@ -377,6 +377,10 @@ context size. The system keeps both small:
   headings, JS/TS top-level declarations and exports, SQL `create` statements, with line numbers, at most 60), so the
   agent can Read with offset and limit without a Grep round first (`lib/readOutline.js`). It scans at most 1 MiB for at
   most 200 ms and fails open to the plain denial; `readGuard.outline` false leaves it out.
+- **Dialog guard.** `hook-prompt-shape.mjs` denies Bash commands whose shape makes Claude Code ask for approval
+  (command substitution, a heredoc, an inline script that writes files, a multi-line `sed -i`), with the way around
+  (the Edit or Write tool, or plain separate commands). A dialog waits for the owner; the deny goes straight back to the
+  agent (`lib/promptShape.js`; `QUEUE_PROMPT_SHAPE=off` turns it off).
 - **Push guard.** `hook-push-guard.mjs` asks before force pushes, pushes of other branches than the base, and
   migration pushes to environments not listed as allowed, and denies deleting the base on the remote (`--delete`,
   `:<base>`). It reads the whole command line (`lib/shellCommands.js`): `bash -c`, `sh -c`, `powershell -Command`,
