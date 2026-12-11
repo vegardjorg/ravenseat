@@ -25,6 +25,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 type Queue = { tasks: Task[] };
@@ -981,5 +982,62 @@ describe('BASE-SLOT: the base check runs in a gate queue slot', { concurrent: tr
     expect(lines[0]).toBe('');
     expect(lines[1]).toBe('--files b.test.ts');
     expect(p.health().current).toMatchObject({ status: 'green' });
+  });
+
+  it('bonus 3: a done command that ends NOT COMPLETED (exit 3) before the merge is NOT RUN: no fix round, no blocker, not merged', async () => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const script = path.join(p.folder, 'notdone.cjs');
+    fs.writeFileSync(script, "console.log('NOT COMPLETED: waited 3 min for a gate queue slot, held by other (X); the wait ran out.');\nprocess.exit(3);\n");
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    const q = p.queue();
+    const a = q.tasks.find((t) => t.id === 'A') as Task;
+    a.done_when = `node "${script.split(path.sep).join('/')}"`;
+    fs.writeFileSync(path.join(p.folder, 'queue.json'), JSON.stringify(q));
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(3);
+    expect(m.out + m.error).toContain('DONE COMMAND NOT RUN: A is not merged');
+    expect(m.out + m.error).not.toContain('NOT DONE:');
+    const after = p.find('A') as Task;
+    expect(after.status).toBe('review');
+    expect(JSON.stringify(after.blockers ?? [])).not.toContain('gate-red');
+    expect(after.fix_round ?? 0).toBe(0);
+    expect(p.queue().tasks.map((t) => t.id)).toEqual(['A']);
+    expect(p.stepsRun()).not.toContain('merge');
+  });
+
+  it('bonus 3: quick gates after the merge that end NOT COMPLETED (exit 3) are unverified, never a base fix task', async () => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const gatesLog = path.join(p.folder, 'merge-A-gates');
+    const notDone = 'NOT COMPLETED: waited 3 min for a gate queue slot, held by other (X); the wait ran out.';
+    fs.writeFileSync(gatesLog, `gates --quick in ${p.repo}\n${notDone}\n`);
+    const mod = (f: string) => JSON.stringify(pathToFileURL(path.join(ROOT, 'scripts', 'orchestrator', 'cli', ...f.split('/'))).href);
+    // mergeSteps' closures stand in: settleBase records the verdict with the real recordVerdict, as mergeSteps does.
+    const script = [
+      `const M = await import(${mod('merge/mergeChecks.mjs')});`,
+      `const B = await import(${mod('baseHealth.mjs')});`,
+      "const tip = process.argv[2]; const gatesLog = process.argv[3]; const lines = []; const settled = [];",
+      "const settleBase = (o) => { settled.push(o); return B.recordVerdict({ tip, ok: o.ok, run: o.check, causeId: 'A', unverified: o.unverified }); };",
+      "const writeLog = (l) => lines.push(l);",
+      "const red = M.gatesNotCompletedAfterMerge({ r: { code: 1, out: 'red' }, gatesLog, mergeCommit: tip, settleBase, writeLog });",
+      "const failed = M.gatesNotCompletedAfterMerge({ r: { code: 3, out: ' FAIL  a.test.ts > it' }, gatesLog: gatesLog + '-none', mergeCommit: tip, settleBase, writeLog });",
+      "const res = M.gatesNotCompletedAfterMerge({ r: { code: 3, out: '' }, gatesLog, mergeCommit: tip, settleBase, writeLog });",
+      "console.log('RESULT ' + JSON.stringify({ red, failed, res, lines, settled: settled.length }));",
+      '',
+    ].join('\n');
+    const file = path.join(p.folder, 'after.mjs');
+    fs.writeFileSync(file, script);
+    const r = await spawnAsync(process.execPath, [file, p.tip(), gatesLog], { cwd: p.repo, env: p.env });
+    const line = r.stdout.split('\n').find((l) => l.startsWith('RESULT '));
+    expect(line, r.stdout + r.stderr).toBeTruthy();
+    const out = JSON.parse(String(line).slice(7));
+    // Red with a code other than 3, or a failed test in the output: not this rule (red stays red).
+    expect(out.red).toBeNull();
+    expect(out.failed).toBeNull();
+    expect(out.res.code).toBe(0);
+    expect(out.res.out).toContain('unverified: the quick gates after the merge did not complete');
+    expect(out.lines.join('\n')).toContain('gates: unverified');
+    expect(out.settled).toBe(1);
+    expect(p.health().current).toMatchObject({ tip: p.tip(), status: 'unverified', not_completed: true, unverified_by: 'A' });
+    expect(p.queue().tasks).toEqual([]);
   });
 });

@@ -20,7 +20,7 @@ import path from 'node:path';
 
 import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, L, positional, read, require } from '../context.mjs';
 import { gitLarge, logTime, scratchpadFor } from '../tracks.mjs';
-import { guardBeforeMerge } from '../baseHealth.mjs';
+import { BASE_SETUP, guardBeforeMerge, HEALTH_FILE } from '../baseHealth.mjs';
 import { registerQuietly, registerReviewerDanger, registerReviewItems, reviewReports } from '../reviewItem.mjs';
 import { doneCommandRed, GE_MODE, receiveGates, runDoneCommand, stopOnDrift, stopOnOwnerRows } from './evidence.mjs';
 import { catalogRulesFor, secretWhere, waitGaveUp } from './receiveChecks.mjs';
@@ -132,6 +132,47 @@ function mergeGateRun(o, { branch, scratch }) {
     });
   if (unverified) return { stop: null, unverified };
   return { stop: r.status === 'red' ? 'same-tip' : null };
+}
+
+/**
+ * BASE-SLOT (FR-73 class, owner om-ab6494dc29cd): a run that ended NOT COMPLETED (exit 3: its wait for a gate queue
+ * slot or the evidence lock ran out, or it lost its hold) with no failed test in its output proves nothing either way.
+ * Returns the reason (receiveChecks waitGaveUp), or null for any other run. `code` is the exit, `text` the output.
+ */
+export function notCompletedWhy(code, text) {
+  return code === 3 ? waitGaveUp({ record: { exit: 3 }, log: String(text ?? '') }) : null;
+}
+
+/**
+ * BASE-SLOT bonus 3 (FR-73 class): the quick gates after the merge (mergeSteps, step gates) ended NOT COMPLETED. That
+ * is unverified, never red: no flaky rerun (it would wait again), no base fix task, and the merge flow goes on to done
+ * and fill. With the base gate on the quick gates (sameAsQuick) the verdict for the merge commit is recorded unverified
+ * (recordVerdict: not_completed); a base already red stays red, and then the step result stays as it was. Called by
+ * mergeSteps with its own closures. Returns the step result to use, or null when the run was not a NOT COMPLETED one.
+ */
+export function gatesNotCompletedAfterMerge({ r, gatesLog, mergeCommit, settleBase, writeLog }) {
+  if (r?.code !== 3) return null;
+  let text = '';
+  try {
+    text = fs.readFileSync(gatesLog, 'utf8');
+  } catch {
+    // error-ignored: no log file, the step's output below still carries the NOT COMPLETED line
+  }
+  const all = `${text}\n${r.out ?? ''}`;
+  const why = notCompletedWhy(3, all);
+  if (!why) return null;
+  const line = all.split(/\r?\n/).find((l) => /^\s*NOT COMPLETED:/.test(l))?.trim() ?? 'NOT COMPLETED';
+  const what = `the quick gates after the merge did not complete (${why}), so they are neither green nor red`;
+  writeLog?.(`===== gates: unverified, ${what} =====`);
+  if (BASE_SETUP.enabled && BASE_SETUP.sameAsQuick && mergeCommit && settleBase) {
+    const check = {
+      ok: false, failed: null, exit: 3, timedOut: false, unverified: true, notCompleted: line, durationSec: null, tail: [line],
+    };
+    settleBase({ ok: false, check, unverified: true, stayedInReview: true });
+  } else console.log(`UNVERIFIED: ${what}. No fix round; the next gate run decides.`);
+  if (!BASE_SETUP.enabled || !mergeCommit || BH.verdict(BH.readState(HEALTH_FILE), mergeCommit) !== 'red')
+    return { code: 0, out: `${r.out ?? ''}\nunverified: ${what}` };
+  return r;
 }
 
 /**
@@ -472,6 +513,15 @@ export async function mergeChecks() {
       if (check) {
         if (check.record.tampered)
           die(GB.tamperedMessage({ what: 'the done command', reason: check.record.tamper_reason, ravenseat: CLI, again: `${CLI} merge ${id}` }));
+        // BASE-SLOT (FR-73 class): a done command that ended NOT COMPLETED (exit 3: a gate queue wait ran out, with no
+        // failed test) is NOT RUN, as the quick gates above: no gate-red blocker, no fix round, nothing merged; run again.
+        const notRun = check.ok ? null : notCompletedWhy(check.run.exit, (check.run.tail ?? []).join('\n'));
+        if (notRun)
+          die(
+            `DONE COMMAND NOT RUN: ${id} is not merged. Its done command did not complete: ${notRun}. That is neither ` +
+              `green nor red, so no fix round; nothing was done. Run ${CLI} merge ${id} again when the gate slot is free.`,
+            3,
+          );
         edit((queue) => {
           const x = queue.tasks.find((y) => y.id === id);
           x.done_check = check.record;
