@@ -2,7 +2,8 @@
 // cli/projects.mjs: the project and priority commands: projects, project, area, areas, focus, park, continue and rank.
 //
 // The project register (prefixes, names), the areas, the focus stages (the order work is taken in), park/continue of a
-// project, and rank (the order inside the queue). The writes that undo can take back go through editLogged.
+// project, and rank (the order inside the queue). The writes that undo can take back go through editLogged. park and
+// continue also hold a task in review (REVIEW-HOLD-1, the rule in lib/logic/reviewHold.js).
 //
 // Why a module: queue.mjs was one file of about 6,300 lines. It is now a thin entry point (the usage comment and the
 // dispatch on the command word) plus the modules in cli/. The code was moved as it was: same output, exit codes and files.
@@ -14,9 +15,11 @@
 import fs from 'node:fs';
 
 import {
-  a, byName, checkExpect, CLI, cut, die, edit, editLogged, hasLock, L, lastEntry, LOCK, P, positional, read, readPlans,
-  uncommittedPaths, undoHint, val, values, WIDTH, withLock, write, writePlans,
+  a, byName, checkExpect, CLI, cut, die, edit, editLogged, hasLock, L, lastEntry, LOCK, P, positional, queueBranchId,
+  read, readPlans, require, uncommittedPaths, undoHint, val, values, WIDTH, withLock, write, writePlans,
 } from './context.mjs';
+
+const RH = require('./lib/logic/reviewHold.js');
 
 /** `ravenseat projects` (the usage is at the top of queue.mjs). */
 export function cmdProjects() {
@@ -518,10 +521,27 @@ export function cmdFocus() {
   }
 }
 
+/**
+ * A task in review is held or continued only by the owner or the orchestrator (REVIEW-HOLD-1, lib/logic/reviewHold.js):
+ * refused from inside a track worktree whatever --by says (the push guard also denies park and continue to queue
+ * agents, and the logic refuses an agent --by). Null when allowed, else the refusal.
+ */
+function reviewHoldFromTrack(queue, ids, what) {
+  const track = queueBranchId();
+  if (!track) return null;
+  const review = ids.filter((id) => queue.tasks?.find((o) => o.id === id)?.status === RH.HOLD_STATUS);
+  return review.length
+    ? `${what} of a task in review (${review.join(', ')}) cannot be run from inside a track worktree (${track}): ` +
+        'only the owner or the orchestrator holds or continues a review task.'
+    : null;
+}
+
 /** `ravenseat park` (the usage is at the top of queue.mjs). */
 export function cmdPark() {
   const ids = positional(1, ['--reason', '--to', '--by', '--expect-changed']);
   const r = editLogged('park', (queue) => {
+    const fromTrack = reviewHoldFromTrack(queue, ids, 'park');
+    if (fromTrack) die(`Nothing parked: ${fromTrack}`);
     const s = L.park(queue, ids, {
       by: val('--by'),
       reason: val('--reason') ?? null,
@@ -530,9 +550,15 @@ export function cmdPark() {
     if (s.error.length) die(`Nothing parked:\n  ${s.error.join('\n  ')}`);
     return s;
   });
-  console.log(
-    `Parked (stays until ravenseat continue${val('--to') ? ' or the date' : ''}): ${r.parked.join(', ')}`,
-  );
+  const until = `stays until ravenseat continue${val('--to') ? ' or the date' : ''}`;
+  const parkedOnly = r.parked.filter((id) => !(r.held ?? []).includes(id));
+  if (parkedOnly.length) console.log(`Parked (${until}): ${parkedOnly.join(', ')}`);
+  // A held review task: the status stays review; it does not count against maxReview, and merges skip it.
+  if (r.held?.length)
+    console.log(
+      `Held in review (${until}; not counted against maxReview, skipped by merge --batch, auto-merge and the ` +
+        `suggested merge order, and merge <id> refuses): ${r.held.join(', ')}`,
+    );
   for (const x of r.warnings) console.log(`WARNING: ${x}`);
   if (undoHint()) console.log(undoHint());
 }
@@ -541,7 +567,9 @@ export function cmdPark() {
 export function cmdContinue() {
   const ids = positional(1, ['--by', '--expect-changed']);
   const r = editLogged('continue', (queue) => {
-    const s = L.continue(queue, ids);
+    const fromTrack = reviewHoldFromTrack(queue, ids, 'continue');
+    if (fromTrack) die(`Nothing changed: ${fromTrack}`);
+    const s = L.continue(queue, ids, { by: val('--by') ?? null });
     if (s.error.length) die(`Nothing changed:\n  ${s.error.join('\n  ')}`);
     return s;
   });
