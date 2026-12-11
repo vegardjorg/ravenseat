@@ -698,7 +698,8 @@ describe('npm/pnpm/yarn with an option before the subcommand (npx-unknown, fail 
     expect(decision('npm --silent run lint', own)).toBeNull();
     expect(decision('npm -C X run lint', own)).toBeNull();
     expect(decision('npm --prefix X test', own)).toBeNull();
-    expect(assess(`npm --foo bar ${PKG}`, { ...STD, ...own })?.rule).toBe('npx-unknown');
+    // Denied, fail closed: since audit 11.12 the node_modules check reads an unplaced subcommand as a write first.
+    expect(decision(`npm --foo bar ${PKG}`, own)).toBe('deny');
   });
 });
 

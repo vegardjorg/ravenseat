@@ -1355,6 +1355,9 @@ function lostCalls(command, read, start, keyOf) {
     }
     const t = SC.stripRedirects(SC.tokens(SC.withoutComments(piece.trim(), 'posix')));
     const i0 = SC.firstWordIndex(t);
+    // `node --check` / `node -c` only parses the script (shellCommands queueCall gives null for it): no lost call.
+    if (SC.commandWord(t[i0]) === 'node' && t.slice(i0 + 1).some((x, k, a) => (x === '--check' || x === '-c') && a.slice(0, k).every((y) => y.startsWith('-'))))
+      continue;
     pieces.push({ t, i0, key: keyOf(t, i0) ?? '?' });
   }
   if (!pieces.length) return [];

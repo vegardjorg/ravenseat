@@ -103,16 +103,20 @@ export default defineConfig({
   test: {
     // No include here: a project that extends the root adds to the root's list, so each project names its own. The e2e
     // include below is the whole suite's (scripts/test-changed.mjs readConfig reads this first literal include list).
+    // groupOrder: vitest runs projects with different pools at the same time, each with maxWorkers of its own. Run at
+    // once, threads (unit) and forks (e2e) gave twice the workers, filled the 32 GB with about 330 node processes and
+    // failed 256 files on worker timeouts (main run 11.12 20:25). So unit runs first, alone, then e2e.
     projects: [
       {
         extends: true,
         test: {
           name: 'e2e',
+          sequence: { groupOrder: 1 },
           include: ['plugin/scripts/orchestrator/**/__tests__/**/*.test.{ts,mjs}', 'bench/**/__tests__/**/*.test.{ts,mjs}', 'scripts/__tests__/**/*.test.{ts,mjs}'],
           exclude: [...UNIT_FILES, ...(WITH_REDTEAM ? [] : RED_HEAVY), '**/node_modules/**'],
         },
       },
-      { extends: true, test: { name: 'unit', include: UNIT_FILES, pool: 'threads', isolate: false } },
+      { extends: true, test: { name: 'unit', include: UNIT_FILES, pool: 'threads', isolate: false, sequence: { groupOrder: 0 } } },
     ],
     testTimeout: 60000,
     // The same limit for hooks: an afterAll that removes many temporary git repos can take over the default 10 s on Windows
