@@ -200,3 +200,71 @@ describe('modeOf and stats', () => {
     expect(TA.stats(log)).toMatchObject({ rows: 1, archives: 1, archiveRows: 2 });
   });
 });
+
+// QUEUE-ARCHIVE-1: why B5 history never moved anything.
+// The rotation ran only on a write that found the mtime in an earlier month. When that first write of a month could not
+// rotate (lock busy, rename refused), it still appended, the mtime moved into the new month, and no later write ever saw
+// the log as due: times.jsonl kept every row from 31 Oct on. The CATCH-UP rule in lib/timeLogArchive.js fixes it.
+describe('the catch-up: a rotation missed on the first write of a month is not lost (QUEUE-ARCHIVE-1)', () => {
+  const NOV_30 = new Date('2026-11-30T10:00:00.000Z');
+  const DEC_1 = Date.parse('2026-12-01T22:12:37.000Z');
+  const row = (time: string, i = 0) => `${JSON.stringify({ time, event: 'gate', n: i, pad: 'x'.repeat(200) })}\n`;
+  /** A log of `rows` rows from 31 October on, last written 30 November (about 90 KB for 400 rows). */
+  const novemberLog = (rows: number) => {
+    let text = '';
+    for (let i = 0; i < rows; i++) text += row(new Date(Date.parse('2026-10-31T22:41:53.000Z') + i * 60_000).toISOString(), i);
+    fs.writeFileSync(log, text);
+    fs.utimesSync(log, NOV_30, NOV_30);
+  };
+  /** Another live writer on this machine holds the rotate lock (this process's pid, a nonce it never made). */
+  const busyLock = () => {
+    const lock = TA.lockDir(log);
+    fs.mkdirSync(lock);
+    const token = { generation: 1, pid: process.pid, nonce: 'other-writer', hostname: os.hostname(), started: new Date().toISOString() };
+    fs.writeFileSync(path.join(lock, 'owner-1.json'), JSON.stringify(token));
+    return lock;
+  };
+  const rowsIn = (text: string) => text.split('\n').filter((l) => l.trim()).length;
+
+  it('the first December write finds the lock busy and appends; the next write still moves the November log', () => {
+    novemberLog(400);
+    const lock = busyLock();
+    expect(TA.rotateIfDue(log, { now: DEC_1, mode: 'monthly', waitMs: 0 })).toEqual({ rotated: false, reason: 'lock' });
+    TA.appendText(log, row('2026-12-01T22:12:37.000Z', 400), { now: DEC_1, mode: 'monthly', waitMs: 0 });
+    // The append moved the mtime into December (fixed here, so the test does not depend on the machine's clock).
+    fs.utimesSync(log, new Date(DEC_1), new Date(DEC_1));
+    fs.rmSync(lock, { recursive: true, force: true });
+
+    TA.appendText(log, row('2026-12-01T22:15:40.000Z', 401), { now: DEC_1 + 183_000, mode: 'monthly' });
+
+    const list = TA.archives(log);
+    expect(list.map((a: any) => a.month)).toEqual(['2026-12']); // named after its last write, so a window never skips a row in it
+    expect(rowsIn(fs.readFileSync(list[0].file, 'utf8'))).toBe(401);
+    expect(rowsIn(fs.readFileSync(log, 'utf8'))).toBe(1);
+    expect(rowsIn(TA.readText(log))).toBe(402); // nothing lost, nothing doubled
+  });
+
+  it('a log whose mtime is this month but whose first row is from an earlier month moves on the next write', () => {
+    novemberLog(400);
+    fs.utimesSync(log, new Date(DEC_1), new Date(DEC_1));
+    expect(TA.rotateIfDue(log, { now: DEC_1 + 1000, mode: 'monthly' }).rotated).toBe(true);
+    // Once moved, the new file starts with a December row and stays until January.
+    TA.appendText(log, row('2026-12-01T22:13:00.000Z'), { now: DEC_1 + 2000, mode: 'monthly' });
+    fs.utimesSync(log, new Date(DEC_1 + 2000), new Date(DEC_1 + 2000));
+    expect(TA.rotateIfDue(log, { now: DEC_1 + 3000, mode: 'monthly' }).rotated).toBe(false);
+  });
+
+  it('a small new file that starts with a late row from last month (a backfilled push) does not move at once', () => {
+    fs.writeFileSync(log, row('2026-11-25T14:48:07.000Z') + row('2026-12-02T08:00:00.000Z'));
+    fs.utimesSync(log, new Date(DEC_1 + 36e5), new Date(DEC_1 + 36e5));
+    expect(fs.statSync(log).size).toBeLessThan(TA.CATCH_UP_BYTES);
+    expect(TA.rotateIfDue(log, { now: DEC_1 + 2 * 36e5, mode: 'monthly' }).rotated).toBe(false);
+  });
+
+  it('rotation off: the catch-up never moves anything either', () => {
+    novemberLog(400);
+    fs.utimesSync(log, new Date(DEC_1), new Date(DEC_1));
+    expect(TA.rotateIfDue(log, { now: DEC_1 + 1000, mode: 'off' })).toEqual({ rotated: false, reason: 'off' });
+    expect(TA.archives(log)).toEqual([]);
+  });
+});

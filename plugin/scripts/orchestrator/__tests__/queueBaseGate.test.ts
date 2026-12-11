@@ -25,6 +25,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 type Queue = { tasks: Task[] };
@@ -60,6 +61,7 @@ const FLAKY = 'node flaky.js';
  */
 function spawnAsync(cmd: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
   return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+    // hermetic-env: options.env is the project's own env (project().env), passed in by every caller
     const child = spawn(cmd, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
@@ -807,5 +809,304 @@ describe('JAM-5: the base check diffs from the last green base', { concurrent: t
     expect(r.out).toContain('so the delta proof runs (gates.mjs --delta)');
     expect(r.out).toContain(`Delta proof GREEN on ${readme.slice(0, 12)}`);
     expect(p.health().current).toMatchObject({ tip: readme, status: 'green', gate_base: green, gate_mode: 'delta' });
+  });
+});
+
+// BASE-SLOT (load review 10.12): the base check ran its commands outside the machine's gate queue, so near-full runs went
+// beside receive gates. It now holds a slot of the machine queue (lib/gateQueue.js) for its commands: it waits in line,
+// beats, and is named on the GATE QUEUE line; a wait that runs out is NOT COMPLETED (unverified, never a fix task: FR-73).
+describe('BASE-SLOT: the base check runs in a gate queue slot', { concurrent: true, timeout: 240_000 }, () => {
+  /** A project whose base gate command records when it ran and who held slot 0 of the machine queue then. */
+  const slotted = (gateQueue: Record<string, unknown>) => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const gq = path.join(p.folder, 'gq');
+    const stamps = path.join(p.folder, 'stamps.jsonl');
+    const script = path.join(p.folder, 'stamp.cjs');
+    fs.writeFileSync(
+      script,
+      "const fs = require('fs'); const path = require('path');\n" +
+        `const dir = path.join(${JSON.stringify(gq)}, 'slot-0');\n` +
+        "let holder = null; let mtimeMs = null;\n" +
+        "try { holder = JSON.parse(fs.readFileSync(path.join(dir, 'holder.json'), 'utf8')); mtimeMs = fs.statSync(path.join(dir, 'holder.json')).mtimeMs; } catch {}\n" +
+        `fs.appendFileSync(${JSON.stringify(stamps)}, JSON.stringify({ at: Date.now(), holder, mtimeMs, mark: process.env.RAVENSEAT_GATE_PARENT || null }) + '\\n');\n`,
+    );
+    const command = `node "${script.split(path.sep).join('/')}"`;
+    fs.writeFileSync(
+      path.join(p.folder, 'queue.config.json'),
+      JSON.stringify({ baseBranch: 'develop', gateEvidence: { mode: 'off' }, gates: { quick: [CHECK] }, baseGate: { commands: [command] }, gateQueue }),
+    );
+    p.env.QUEUE_GATE_QUEUE = 'on';
+    p.env.QUEUE_GATE_QUEUE_DIR = gq;
+    delete p.env.RAVENSEAT_GATE_PARENT;
+    /** Slot 0 held by a live process (this test's own pid) that is not the base check. */
+    const hold = () => {
+      fs.mkdirSync(path.join(gq, 'slot-0'), { recursive: true });
+      fs.writeFileSync(
+        path.join(gq, 'slot-0', 'holder.json'),
+        `${JSON.stringify({ project: 'other', kind: 'quick', track: 'X', pid: process.pid, started: new Date().toISOString() })}\n`,
+      );
+    };
+    const seen = () =>
+      fs.existsSync(stamps)
+        ? fs.readFileSync(stamps, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+        : [];
+    return { p, gq, hold, seen };
+  };
+
+  it('waits for the held slot, then runs its commands in a slot of its own with a heartbeat (never beside another gate run)', async () => {
+    const { p, gq, hold, seen } = slotted({ maxWaitMin: 3 });
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    hold();
+    const merging = p.run('merge', 'A', '--without-fill');
+    // The other run holds the slot until the base check waits in line for it (its ticket, class base, in gq/waiting) and
+    // has had a poll to say so; the base check must not run its command before the slot is given back.
+    const waiting = path.join(gq, 'waiting');
+    const inLine = () =>
+      fs.existsSync(waiting) &&
+      fs.readdirSync(waiting).some((f) => {
+        try {
+          return JSON.parse(fs.readFileSync(path.join(waiting, f), 'utf8')).class === 'base';
+        } catch {
+          return false;
+        }
+      });
+    const until = Date.now() + 120_000;
+    while (!inLine() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(inLine()).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(seen()).toEqual([]);
+    const freed = Date.now();
+    fs.rmSync(path.join(gq, 'slot-0'), { recursive: true, force: true });
+    const m = await merging;
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(m.out).toContain('GATE QUEUE: waiting for a free slot');
+    expect(m.out).toContain('quick gates of other (X)');
+    const runs = seen();
+    // Once before the merge (the base was unknown) and once as the base gate step after it, each in its own slot.
+    expect(runs.length).toBeGreaterThanOrEqual(2);
+    for (const r of runs) {
+      expect(r.at).toBeGreaterThanOrEqual(freed);
+      expect(r.holder).toMatchObject({ kind: 'base', project: expect.any(String) });
+      expect(r.holder.pid).not.toBe(process.pid);
+      // The heartbeat: declared in the holder, and the holder file touched after it was taken.
+      expect(r.holder.staleSec).toBeGreaterThan(0);
+      expect(r.mtimeMs).toBeGreaterThan(Date.parse(r.holder.started));
+      // The commands are marked as inside a gate run, so a nested gates.mjs never waits for this slot.
+      expect(JSON.parse(r.mark).pids).toContain(r.holder.pid);
+    }
+    // The slot is given back after the check.
+    expect(fs.existsSync(path.join(gq, 'slot-0'))).toBe(false);
+    expect(p.health().current).toMatchObject({ tip: p.tip(), status: 'green' });
+  });
+
+  it('FR-73: a wait for the slot that runs out is NOT COMPLETED: unverified, nothing ran, no fix task, merges go on', async () => {
+    const { p, hold, seen } = slotted({ maxWaitMin: 0.05 });
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    hold();
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(m.out).toContain('NOT COMPLETED');
+    expect(m.out).not.toContain('BASE RED');
+    expect(seen()).toEqual([]);
+    expect(p.health().current).toMatchObject({ status: 'unverified' });
+    expect(p.queue().tasks.map((t) => t.id)).toEqual(['A']);
+    expect(p.find('A')?.status).toBe('done');
+  });
+
+  /** A project whose base gate command records QUEUE_GATE_BASE and what it saw changed, with the base tip recorded as `status`. */
+  const parentSeen = (status: string) => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const seenFile = path.join(p.folder, 'base-seen.jsonl');
+    const script = path.join(p.folder, 'seen.cjs');
+    fs.writeFileSync(
+      script,
+      "const { execFileSync } = require('child_process');\n" +
+        'const base = process.env.QUEUE_GATE_BASE || null;\n' +
+        "const changed = base ? execFileSync('git', ['diff', '--name-only', base, 'HEAD'], { encoding: 'utf8' }).trim().split('\\n').filter(Boolean) : null;\n" +
+        `require('fs').appendFileSync(${JSON.stringify(seenFile)}, JSON.stringify({ base, changed }) + '\\n');\n`,
+    );
+    fs.writeFileSync(
+      path.join(p.folder, 'queue.config.json'),
+      JSON.stringify({ baseBranch: 'develop', gateEvidence: { mode: 'off' }, gates: { quick: [CHECK] }, baseGate: { commands: [`node "${script.split(path.sep).join('/')}"`] } }),
+    );
+    // The base tip is recorded as `status` only in the current record, with no history: greenBase finds no green ancestor.
+    const before = p.tip();
+    fs.writeFileSync(
+      path.join(p.folder, 'base-health.json'),
+      JSON.stringify({ current: { tip: before, branch: 'develop', status, at: new Date().toISOString(), commands: [] }, history: [] }),
+    );
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    const runs = () => fs.readFileSync(seenFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    return { p, before, runs };
+  };
+
+  it('a merge commit with no green tip in the history and a green first parent: the check diffs from that parent, not the whole suite', async () => {
+    const { p, before, runs } = parentSeen('green');
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(runs().at(-1)).toEqual({ base: before, changed: ['lib/b.js'] });
+    expect(m.out).toContain(`first parent ${before.slice(0, 12)}`);
+    expect(p.health().current).toMatchObject({ tip: p.tip(), status: 'green', gate_base: before, gate_mode: 'merge-parent' });
+  });
+
+  it('fix round 2: a first parent that is only unverified is no base for the check: the full run as before', async () => {
+    const { p, runs } = parentSeen('unverified');
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(runs().at(-1)).toEqual({ base: null, changed: null });
+    expect(m.out).not.toContain('first parent');
+    expect(p.health().current.tip).toBe(p.tip());
+    expect(p.health().current.gate_mode).toBeUndefined();
+  });
+
+  it('fix round 2: a base command that lost its hold after a test failed (exit 3, FAIL line) stays red, not unverified', async () => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const lost = path.join(p.folder, 'lost.cjs');
+    fs.writeFileSync(
+      lost,
+      "console.log(' FAIL  lib/a.test.ts > it works');\n" +
+        "console.log('NOT COMPLETED: this run lost the gate queue slot while it ran (taken over).');\n" +
+        'process.exit(3);\n',
+    );
+    fs.writeFileSync(
+      path.join(p.folder, 'queue.config.json'),
+      JSON.stringify({ baseBranch: 'develop', gateEvidence: { mode: 'off' }, gates: { quick: [CHECK] }, baseGate: { commands: [`node "${lost.split(path.sep).join('/')}"`] } }),
+    );
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(m.out).not.toContain('Base gate NOT COMPLETED');
+    expect(p.health().current).toMatchObject({ status: 'red' });
+    expect(p.health().current.not_completed).toBeUndefined();
+  });
+
+  it('a red declared vitest wrapper is rerun for its red files only, not the whole command', async () => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const calls = path.join(p.folder, 'calls.txt');
+    const marker = path.join(p.folder, 'b.marker');
+    // A wrapper around one vitest run (QUICK-FAIL-2): b.test.ts is red once, then green; a.test.ts is green.
+    const wrapper = [
+      '// gate-file-rerun: --files',
+      "const fs = require('fs');",
+      'const args = process.argv.slice(2);',
+      `fs.appendFileSync(${JSON.stringify(calls)}, args.join(' ') + '\\n');`,
+      "const at = args.indexOf('--files');",
+      "const files = at >= 0 ? args.slice(at + 1) : ['a.test.ts', 'b.test.ts'];",
+      'const red = [];',
+      'for (const f of files) {',
+      `  if (f === 'b.test.ts' && !fs.existsSync(${JSON.stringify(marker)})) { fs.writeFileSync(${JSON.stringify(marker)}, '1'); red.push(f); }`,
+      "  console.log(red.includes(f) ? ` ❯ ${f} (1 test | 1 failed) 3ms` : ` ✓ ${f} (1 test) 2ms`);",
+      '}',
+      "for (const f of red) console.log(` FAIL  ${f} > it works\\nAssertionError: expected 1 to be 2`);",
+      'const ok = files.length - red.length;',
+      "const parts = [red.length ? `${red.length} failed` : null, ok ? `${ok} passed` : null].filter(Boolean).join(' | ');",
+      "console.log(`\\n Test Files  ${parts} (${files.length})\\n      Tests  ${parts} (${files.length})\\n   Start at  10:00:00\\n   Duration  1.00s`);",
+      'process.exit(red.length ? 1 : 0);',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(p.repo, 'wrap.js'), wrapper);
+    p.g(['add', '--', 'wrap.js']);
+    p.g(['commit', '-q', '-m', 'the wrapper']);
+    fs.writeFileSync(
+      path.join(p.folder, 'queue.config.json'),
+      JSON.stringify({ baseBranch: 'develop', gateEvidence: { mode: 'off' }, gates: { quick: [CHECK] }, baseGate: { commands: ['node wrap.js'] } }),
+    );
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(m.out).toContain('FLAKY: `node wrap.js`');
+    const lines = fs.readFileSync(calls, 'utf8').split('\n');
+    // The check before the merge: the whole run, then only its red file.
+    expect(lines[0]).toBe('');
+    expect(lines[1]).toBe('--files b.test.ts');
+    expect(p.health().current).toMatchObject({ status: 'green' });
+  });
+
+  it('bonus 3: a done command that ends NOT COMPLETED (exit 3) before the merge is NOT RUN: no fix round, no blocker, not merged', async () => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const script = path.join(p.folder, 'notdone.cjs');
+    fs.writeFileSync(script, "console.log('NOT COMPLETED: waited 3 min for a gate queue slot, held by other (X); the wait ran out.');\nprocess.exit(3);\n");
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    const q = p.queue();
+    const a = q.tasks.find((t) => t.id === 'A') as Task;
+    a.done_when = `node "${script.split(path.sep).join('/')}"`;
+    fs.writeFileSync(path.join(p.folder, 'queue.json'), JSON.stringify(q));
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(3);
+    expect(m.out + m.error).toContain('DONE COMMAND NOT RUN: A is not merged');
+    expect(m.out + m.error).not.toContain('NOT DONE:');
+    const after = p.find('A') as Task;
+    expect(after.status).toBe('review');
+    expect(JSON.stringify(after.blockers ?? [])).not.toContain('gate-red');
+    expect(after.fix_round ?? 0).toBe(0);
+    expect(p.queue().tasks.map((t) => t.id)).toEqual(['A']);
+    expect(p.stepsRun()).not.toContain('merge');
+  });
+
+  it('bonus 3: quick gates after the merge that end NOT COMPLETED (exit 3) are unverified, never a base fix task', async () => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const gatesLog = path.join(p.folder, 'merge-A-gates');
+    const notDone = 'NOT COMPLETED: waited 3 min for a gate queue slot, held by other (X); the wait ran out.';
+    fs.writeFileSync(gatesLog, `gates --quick in ${p.repo}\n${notDone}\n`);
+    const mod = (f: string) => JSON.stringify(pathToFileURL(path.join(ROOT, 'scripts', 'orchestrator', 'cli', ...f.split('/'))).href);
+    // mergeSteps' closures stand in: settleBase records the verdict with the real recordVerdict, as mergeSteps does.
+    const script = [
+      `const M = await import(${mod('merge/mergeChecks.mjs')});`,
+      `const B = await import(${mod('baseHealth.mjs')});`,
+      "const tip = process.argv[2]; const gatesLog = process.argv[3]; const lines = []; const settled = [];",
+      "const settleBase = (o) => { settled.push(o); return B.recordVerdict({ tip, ok: o.ok, run: o.check, causeId: 'A', unverified: o.unverified }); };",
+      "const writeLog = (l) => lines.push(l);",
+      "const red = M.gatesNotCompletedAfterMerge({ r: { code: 1, out: 'red' }, gatesLog, mergeCommit: tip, settleBase, writeLog });",
+      "const failed = M.gatesNotCompletedAfterMerge({ r: { code: 3, out: ' FAIL  a.test.ts > it' }, gatesLog: gatesLog + '-none', mergeCommit: tip, settleBase, writeLog });",
+      "const res = M.gatesNotCompletedAfterMerge({ r: { code: 3, out: '' }, gatesLog, mergeCommit: tip, settleBase, writeLog });",
+      "console.log('RESULT ' + JSON.stringify({ red, failed, res, lines, settled: settled.length }));",
+      '',
+    ].join('\n');
+    const file = path.join(p.folder, 'after.mjs');
+    fs.writeFileSync(file, script);
+    const r = await spawnAsync(process.execPath, [file, p.tip(), gatesLog], { cwd: p.repo, env: p.env });
+    const line = r.stdout.split('\n').find((l) => l.startsWith('RESULT '));
+    expect(line, r.stdout + r.stderr).toBeTruthy();
+    const out = JSON.parse(String(line).slice(7));
+    // Red with a code other than 3, or a failed test in the output: not this rule (red stays red).
+    expect(out.red).toBeNull();
+    expect(out.failed).toBeNull();
+    expect(out.res.code).toBe(0);
+    expect(out.res.out).toContain('unverified: the quick gates after the merge did not complete');
+    expect(out.lines.join('\n')).toContain('gates: unverified');
+    expect(out.settled).toBe(1);
+    expect(p.health().current).toMatchObject({ tip: p.tip(), status: 'unverified', not_completed: true, unverified_by: 'A' });
+    expect(p.queue().tasks).toEqual([]);
+  });
+
+  it('fix round 2: on a base already red that this merge does not fix, NOT COMPLETED keeps the red record and the step result as it was', async () => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const gatesLog = path.join(p.folder, 'merge-B-gates');
+    fs.writeFileSync(gatesLog, 'NOT COMPLETED: waited 3 min for a gate queue slot, held by other (X); the wait ran out.\n');
+    const mod = (f: string) => JSON.stringify(pathToFileURL(path.join(ROOT, 'scripts', 'orchestrator', 'cli', ...f.split('/'))).href);
+    // The base was made red by A (fix task A-BASE1, still open); B's merge is not the fix task.
+    const wasRed = { status: 'red', fix_task: 'A-BASE1', made_red_by: { task: 'A', merge_commit: p.tip() } };
+    const script = [
+      `const M = await import(${mod('merge/mergeChecks.mjs')});`,
+      `const B = await import(${mod('baseHealth.mjs')});`,
+      'const tip = process.argv[2]; const gatesLog = process.argv[3]; const wasRed = JSON.parse(process.argv[4]);',
+      "const settleBase = (o) => B.recordVerdict({ tip, ok: o.ok, run: o.check, causeId: 'B', wasRed, unverified: o.unverified });",
+      "const r = { code: 3, out: 'the step output' };",
+      'const res = M.gatesNotCompletedAfterMerge({ r, gatesLog, mergeCommit: tip, settleBase, writeLog: () => {} });',
+      "console.log('RESULT ' + JSON.stringify({ same: res === r, res }));",
+      '',
+    ].join('\n');
+    const file = path.join(p.folder, 'after-red.mjs');
+    fs.writeFileSync(file, script);
+    const r = await spawnAsync(process.execPath, [file, p.tip(), gatesLog, JSON.stringify(wasRed)], { cwd: p.repo, env: p.env });
+    const line = r.stdout.split('\n').find((l) => l.startsWith('RESULT '));
+    expect(line, r.stdout + r.stderr).toBeTruthy();
+    const out = JSON.parse(String(line).slice(7));
+    // The step result is the one it got (code 3, its own output), so mergeSteps stops as on any red base.
+    expect(out.same).toBe(true);
+    expect(out.res).toEqual({ code: 3, out: 'the step output' });
+    // The red record stays: its cause and fix task, no unverified, and no new fix task.
+    const current = p.health().current;
+    expect(current).toMatchObject({ tip: p.tip(), status: 'red', fix_task: 'A-BASE1', made_red_by: { task: 'A' } });
+    expect(current.not_completed).toBeUndefined();
+    expect(p.queue().tasks).toEqual([]);
   });
 });

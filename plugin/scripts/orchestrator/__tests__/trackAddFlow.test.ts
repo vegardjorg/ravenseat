@@ -12,6 +12,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue, type SeedTask } from './helpers/seedQueue';
 
 const QUEUE = path.resolve(__dirname, '..', 'queue.mjs');
 const HOOK = path.resolve(__dirname, '..', 'hook-push-guard.mjs');
@@ -39,11 +40,14 @@ function project(mode = 'lite') {
   fs.writeFileSync(globalConfig, '');
   const data = path.join(folder, 'data');
   fs.mkdirSync(data);
-  const queueFile = path.join(data, 'queue.json');
-  fs.writeFileSync(
-    queueFile,
-    JSON.stringify({ limits: {}, resolved: [], projects: { p: { title: 'P' } }, tasks: [{ id: 'A-1', title: 'a', domain: 'x', class: 'K', status: 'running', mission: 'm', project: 'p', feature: 'f' }, { id: 'B-1', title: 'b', domain: 'y', class: 'D', status: 'running', mission: 'm' }] }),
-  );
+  // The two running tracks, seeded by file through validate (SEED-QUEUE-1). Always seeded as full: in lite, add's
+  // defaults would give B-1 the project p, and B-1 is the track without a project.
+  const RUNNING: SeedTask[] = [
+    { id: 'A-1', title: 'a', domain: 'x', class: 'K', status: 'running', mission: 'm', project: 'p', feature: 'f' },
+    { id: 'B-1', title: 'b', domain: 'y', class: 'D', status: 'running', mission: 'm' },
+  ];
+  const seed = (more: SeedTask[] = []) => seedQueue(data, { projects: { p: { title: 'P' } }, tasks: [...RUNNING, ...more] }).file;
+  const queueFile = seed();
   const configFile = path.join(repo, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', mode }));
   const env = {
@@ -74,6 +78,7 @@ function project(mode = 'lite') {
     repo,
     worktree,
     hook,
+    seed,
     fromTrack: (...args: string[]) => runIn(worktree, ...args),
     fromMain: (...args: string[]) => runIn(repo, ...args),
     fromTrackB: (...args: string[]) => runIn(worktreeB, ...args),
@@ -308,7 +313,8 @@ describe('a glob in owned_files (OWN-3)', () => {
   it('edit --files expands a glob the same way, and refuses one without a match', () => {
     const p = project();
     p.track(['src/a.ts', 'src/b.ts']);
-    expect(p.fromMain('add', '--json', JSON.stringify({ id: 'G-3', title: 'Globs', mission: 'm', owned_files: ['src/a.ts'] })).code).toBe(0);
+    // The task edit works on, seeded (add with a glob is the test above).
+    p.seed([{ id: 'G-3', title: 'Globs', domain: 'x', class: 'K', mission: 'm', owned_files: ['src/a.ts'] }]);
     const r = p.fromMain('edit', 'G-3', '--files', 'src/*.ts');
     expect(r.code, r.out).toBe(0);
     expect(p.task('G-3').owned_files).toEqual(['src/a.ts', 'src/b.ts']);

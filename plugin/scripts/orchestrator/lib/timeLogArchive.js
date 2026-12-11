@@ -14,6 +14,13 @@
 //
 // WHEN: lazily, on the first write of a new UTC month (appendText, which every writer of the log calls), never from a
 // background job. Before an append the writer stats the log: a file whose mtime is in an earlier month is due.
+// CATCH-UP (QUEUE-ARCHIVE-1): when that first write cannot rotate (the lock busy, a rename Windows refuses, a writer
+// without the rotation), it still appends, and that append moves the mtime into the new month: with the mtime rule alone
+// the rotation was then lost for the whole month (times.jsonl kept every row from 31 Oct on). So a log of at least
+// CATCH_UP_BYTES whose FIRST row (its "time", read from the first FIRST_ROW_BYTES) is from an earlier month than now is
+// due too, and moves under the month of its mtime (the rule for names below holds: every row in it was written by
+// then). The size floor keeps a new file whose first row is a late row with an older time (a backfilled push) from
+// moving at once; such a file moves at most once more that month.
 //
 // SAFE UNDER CONCURRENT WRITERS: the rotation itself is one rename, which is atomic. The rotators agree through a lock
 // folder next to the log (<log>.rotate-lock, the owner token and takeover rule of lib/queueLock.js, waited on for at most
@@ -25,7 +32,7 @@
 // A CRASH: before the rename nothing changed; after it the current file is simply missing until the next write creates
 // it, and readText reads the archives meanwhile. A lock left by a dead process is taken over (queueLock's rule). When
 // the rotation cannot run (lock busy, rename refused on Windows), the row is appended to the current file and the next
-// write tries again.
+// write tries again (CATCH-UP above makes that true after the append has moved the mtime).
 //
 // READING (readText): the archives oldest first, then the current file, as one text. With `from` (a window's start, ms
 // or ISO) an archive whose month ended more than MARGIN_MS before it is skipped. The margin is there because the usage
@@ -49,6 +56,10 @@ const DAY_MS = 86_400_000;
 const MARGIN_MS = 7 * DAY_MS;
 /** How long a rotator waits for another one before it leaves the rotation to the next write. */
 const LOCK_WAIT_MS = 2_000;
+/** The size from which a log whose first row is from an earlier month is moved too (see CATCH-UP in the header). */
+const CATCH_UP_BYTES = 64 * 1024;
+/** How much of the log's start is read for its first row's time. */
+const FIRST_ROW_BYTES = 4096;
 
 /** 'YYYY-MM' (UTC) of a time in ms. */
 function monthOf(ms) {
@@ -122,7 +133,29 @@ function archives(log) {
   return out.sort((a, b) => a.month.localeCompare(b.month) || a.n - b.n);
 }
 
-/** Is the log due: it exists, has content and was last written in an earlier UTC month than `now`? */
+/** 'YYYY-MM' of the first row's `time` in the log (its first FIRST_ROW_BYTES), or null when it has none. Never throws. */
+function firstRowMonth(log) {
+  let fd;
+  try {
+    fd = fs.openSync(log, 'r');
+    const buf = Buffer.alloc(FIRST_ROW_BYTES);
+    const n = fs.readSync(fd, buf, 0, FIRST_ROW_BYTES, 0);
+    const text = buf.subarray(0, n).toString('utf8');
+    const end = text.indexOf('\n');
+    const m = /"time"\s*:\s*"(\d{4}-\d{2})-\d{2}T/.exec(end < 0 ? text : text.slice(0, end));
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/**
+ * Is the log due (see WHEN in the header)? The month to name its archive after (its mtime's), or null. Due when it has
+ * content and was last written in an earlier UTC month than `now`, or (CATCH-UP) it holds at least CATCH_UP_BYTES and its
+ * first row is from an earlier month than `now`.
+ */
 function dueMonth(log, now) {
   let st;
   try {
@@ -132,7 +165,11 @@ function dueMonth(log, now) {
   }
   if (!st.isFile() || st.size === 0) return null;
   const month = monthOf(st.mtimeMs);
-  return month < monthOf(now) ? month : null;
+  const current = monthOf(now);
+  if (month < current) return month;
+  if (st.size < CATCH_UP_BYTES) return null;
+  const first = firstRowMonth(log);
+  return first && first < current ? month : null;
 }
 
 /** A rename with a few tries for the moment Windows holds the file (another process appending). */
@@ -265,6 +302,7 @@ function stats(log) {
 module.exports = {
   MODES,
   MARGIN_MS,
+  CATCH_UP_BYTES,
   monthOf,
   monthEnd,
   modeOf,

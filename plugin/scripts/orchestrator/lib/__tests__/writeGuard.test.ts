@@ -4,7 +4,9 @@
 // Locks: (1) a queue agent's Write, Edit or NotebookEdit on the gate evidence store (anywhere, also its temporary file),
 // on the data folder's queue.json or base-health.json is denied; (2) the orchestrator (no agent_type), agent types the
 // agent guard leaves out (agentGuard, owner decision B3) and other files are let through; (3) the hook end to end denies a track's Write on the store and says nothing
-// for the orchestrator; (4) outside a queue project (no queue.config.json, no QUEUE_* variable) the hook is inert.
+// for the orchestrator; (4) outside a queue project (no queue.config.json, no QUEUE_* variable) the hook is inert;
+// (5) PLF-28: the permission record (permissions-managed.json) in the data folder is denied to the file tools, and once
+// the push guard is wired (lib/gateEvidence.js STATE_NAME) to a shell write too.
 // =============================================================
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -51,6 +53,47 @@ describe('writeGuard (pure)', () => {
     expect(WG.assessWrite({ agentType: 'track', filePath: at('A-1/track-result.md'), folder: FOLDER, guardedTypes: types })).toBeNull();
     expect(WG.assessWrite({ agentType: 'track', filePath: path.join(os.tmpdir(), 'app', 'queue.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
   });
+
+  // PLF-28 (PL-FINDING-28): the record of the permission rules Ravenseat wrote (lib/permissionSync.js, PERM-5). Only
+  // recorded rules are removed, so an edited record would make the next setup --settings remove the owner's own rules.
+  it('denies a queue agent the permission record in the data folder, also its temporary file', () => {
+    const at = (f: string) => path.join(FOLDER, f);
+    for (const agentType of ['track', 'ravenseat:track', 'track-d', 'ravenseat:reviewer', 'general-purpose']) {
+      expect(WG.assessWrite({ agentType, filePath: at('permissions-managed.json'), folder: FOLDER, guardedTypes: types })?.reason).toMatch(/permission rules/);
+      expect(WG.assessWrite({ agentType, filePath: at('permissions-managed.json.7.tmp'), folder: FOLDER, guardedTypes: types })).not.toBeNull();
+      expect(WG.assessWrite({ agentType, filePath: at('PERMISSIONS-MANAGED.json'), folder: FOLDER, guardedTypes: types, platform: 'win32' } as never)).not.toBeNull();
+    }
+    // Let through: the orchestrator, a file of the same name outside the data folder, a look-alike name.
+    expect(WG.assessWrite({ agentType: null, filePath: at('permissions-managed.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
+    expect(WG.assessWrite({ agentType: 'track', filePath: path.join(os.tmpdir(), 'app', 'permissions-managed.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
+    expect(WG.assessWrite({ agentType: 'track', filePath: at('my-permissions-managed.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
+  });
+});
+
+// PLF-28: the push guard's shell-write check (lib/gateEvidence.js tamperReason) is not this task's file; the change is a
+// WIRE line (STATE_NAME gets permissions-managed). Until it is applied the block is skipped; once the source names the
+// record, a shell write must be refused and a read let through.
+const GE_FILE = path.resolve(__dirname, '..', 'gateEvidence.js');
+const shellWired = fs.readFileSync(GE_FILE, 'utf8').includes('permissions-managed');
+
+describe('push guard shell writes to the permission record (PLF-28)', () => {
+  it.skipIf(!shellWired)('refuses a redirect, a copy and a PowerShell write, lets a read through', () => {
+    const GE = require('../gateEvidence.js') as { tamperReason: (c: string) => string | null };
+    const rec = '.queue/permissions-managed.json';
+    for (const c of [
+      `echo '{}' > ${rec}`,
+      `echo x >> ${rec}`,
+      `cp /tmp/forged.json ${rec}`,
+      `rm ${rec}`,
+      `Set-Content -Path .queue\\permissions-managed.json -Value '{}'`,
+      `node -e "require('fs').writeFileSync('${rec}', '{}')"`,
+    ]) {
+      expect(GE.tamperReason(c), c).toMatch(/permissions-managed\.json/);
+    }
+    for (const c of [`cat ${rec}`, `grep -n allow ${rec}`, 'git grep -n permissions-managed', `echo x > my-permissions-managed.json.bak`]) {
+      expect(GE.tamperReason(c), c).toBeNull();
+    }
+  });
 });
 
 describe('hook-write-guard.mjs', () => {
@@ -72,6 +115,13 @@ describe('hook-write-guard.mjs', () => {
       expect(JSON.parse(write.out).hookSpecificOutput.permissionDecisionReason).toContain('gate evidence');
       const editQueue = run(env, { agent_type: 'track', tool_name: 'Edit', tool_input: { file_path: path.join(folder, 'queue.json') }, cwd: root });
       expect(editQueue.decision).toBe('deny');
+      // PLF-28: the permission record (lib/permissionSync.js), by Edit and by Write.
+      const record = path.join(folder, 'permissions-managed.json');
+      for (const tool_name of ['Edit', 'Write']) {
+        const r = run(env, { agent_type: 'ravenseat:track', tool_name, tool_input: { file_path: record, content: '{}' }, cwd: root });
+        expect(r.decision, tool_name).toBe('deny');
+        expect(JSON.parse(r.out).hookSpecificOutput.permissionDecisionReason).toContain('permission rules');
+      }
       expect(run(env, { tool_name: 'Write', tool_input: { file_path: store }, cwd: root }).decision).toBeNull();
       expect(run(env, { agent_type: 'track', tool_name: 'Write', tool_input: { file_path: path.join(root, 'src', 'a.ts') }, cwd: root }).decision).toBeNull();
     } finally {

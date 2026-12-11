@@ -416,6 +416,121 @@ function missionPathLine(task, paths, { ravenseat = 'ravenseat' } = {}) {
   );
 }
 
+/** OWN-ADDQ: the id of a task's ownership question (the same id receive's OWNER line and lib/questionActions.js use). */
+const filesQuestionId = (id) => `Q-${id}-FILES`;
+/** OWN-ADDQ: the two options; the first carries the action that adds the files. */
+const FILES_CHOICES = Object.freeze(['Add the files', 'Leave them out']);
+
+/**
+ * OWN-ADDQ: the protected paths the title, mission or done_when names that the task does not own, share, patch or read,
+ * in canonical repo-relative form (at most questionActions.ACTION_MAX_FILES). The same reading as PS-1 (missionPaths:
+ * "Read also" / "Do NOT touch" / "Source" text left out), except that a bare protected name (package.json, CLAUDE.md)
+ * counts as a path. Pure: `exists` / `ignored` as for missionPaths.
+ * @returns {string[]}
+ */
+function protectedNamedPaths(task, protectedPaths, { exists = () => false, ignored = () => false, skip = [] } = {}) {
+  const OFA = require('./ownedFilesAdd.js');
+  const { ACTION_MAX_FILES } = require('./questionActions.js');
+  const list = Array.isArray(protectedPaths) ? protectedPaths : [];
+  const prot = (p) => OFA.isProtected(norm(p), list);
+  const doneWhen = typeof task?.done_when === 'string' ? task.done_when : '';
+  // done_when first: a "Do NOT touch" section at the end of the mission would otherwise swallow it.
+  const mission = [doneWhen, task?.mission ?? ''].filter(Boolean).join('\n\n');
+  const paths = missionPaths({ ...task, mission }, { exists: (p) => prot(p) || exists(p), ignored, skip });
+  const out = [];
+  for (const p of paths) {
+    const s = OFA.splitFiles(p)[0];
+    if (s && !OFA.pathError(s) && prot(s) && !out.some((x) => x.toLowerCase() === s.toLowerCase())) out.push(s);
+  }
+  return out.slice(0, ACTION_MAX_FILES);
+}
+
+/**
+ * OWN-ADDQ fix round 1 (M1): a sentence that forbids a change ("do not edit X", "never touch X", "X must not change",
+ * "leave X alone", "without touching X"). Such a sentence names the path to keep it OUT of the track, so the question
+ * must not recommend adding it. Wide on purpose: a false hit only flips the recommendation, the owner still decides.
+ */
+const FORBIDS =
+  /(^|[^\p{L}])(do not|don't|dont|does not|doesn't|never|must not|mustn't|should not|shouldn't|may not|cannot|can't|not allowed|not to|without (?:changing|editing|touching|modifying)|leave\b.*\b(?:alone|untouched|as is)|ikke)(?=[^\p{L}]|$)/iu;
+
+/**
+ * OWN-ADDQ (M1): the files of `files` that the title, mission or done_when names ONLY in a sentence that forbids a
+ * change (FORBIDS). A path also named in a plain sentence is not forbidden. Pure.
+ * @returns {string[]}
+ */
+function forbiddenPaths(task, files) {
+  const doneWhen = typeof task?.done_when === 'string' ? task.done_when : '';
+  const text = [task?.title ?? '', doneWhen, task?.mission ?? ''].join('\n').replace(/\\/g, '/');
+  // Sentences: split at a line break or at ". " / "! " / "? " (a dot inside a path has no white space after it).
+  const sentences = text.split(/\r?\n|(?<=[.!?])\s+/).filter((x) => x.trim());
+  const out = [];
+  for (const f of files ?? []) {
+    const key = String(f).replace(/\/$/, '').toLowerCase();
+    const hits = sentences.filter((x) => x.toLowerCase().includes(key));
+    if (hits.length && hits.every((x) => FORBIDS.test(x))) out.push(f);
+  }
+  return out;
+}
+
+/**
+ * OWN-ADDQ: the owner question for the protected paths a task names without owning them, ready for setQuestion
+ * (the card: text, category, context, if_yes, if_no, recommendation, choices) plus the `actions` cli/owner.mjs writes
+ * (option 1 adds the files, so resolve --choice 1 --by owner applies it). Null when `files` is empty. Pure.
+ * M1: when the task text names any of the files only in a sentence that forbids a change (forbiddenPaths), the
+ * recommendation is "Leave them out" and the context says which; option 1 still carries the add action.
+ * @param {object} task `mission` is the text (the caller reads a mission file first)
+ * @returns {{ id: string, question: object, actions: object, forbidden: string[] } | null}
+ */
+function filesQuestion(task, files) {
+  if (!task?.id || !files?.length) return null;
+  const id = task.id;
+  const list = files.join(', ');
+  const forbidden = forbiddenPaths(task, files);
+  const adds = `${id} owns them and can start; the answer adds them, no second command.`;
+  const leaves = `They stay unowned and ${id} starts without them; the merge stops on any change there.`;
+  const why = forbidden.length
+    ? ` The mission names ${forbidden.join(', ')} only in a sentence that forbids changing ${forbidden.length === 1 ? 'it' : 'them'}, so the recommendation is to leave them out.`
+    : '';
+  return {
+    id: filesQuestionId(id),
+    question: {
+      type: 'question',
+      text: `Add ${files.length} protected path(s) to ${id}'s owned_files: ${list}?`,
+      category: 'technical',
+      context: `${id}'s title or mission names them and it does not own them, so the track would refuse them or the merge would stop on them. ${id} waits for this answer.${why}`,
+      if_yes: forbidden.length ? leaves : adds,
+      if_no: forbidden.length ? adds : leaves,
+      recommendation: forbidden.length ? FILES_CHOICES[1] : FILES_CHOICES[0],
+      choices: [...FILES_CHOICES],
+    },
+    actions: { [FILES_CHOICES[0]]: { task: id, addFiles: [...files] } },
+    forbidden,
+  };
+}
+
+/** OWN-ADDQ: the ready `question` command for a filesQuestion result (the card, and --action on option 1). */
+function filesQuestionCommandFor(fq, { ravenseat = 'ravenseat' } = {}) {
+  const q = fq.question;
+  const quote = (v) => `"${String(v).replace(/"/g, "'")}"`;
+  const act = fq.actions[FILES_CHOICES[0]];
+  return (
+    `${ravenseat} question ${fq.id} --text ${quote(q.text)} --category ${q.category} --context ${quote(q.context)} ` +
+    `--if-yes ${quote(q.if_yes)} --if-no ${quote(q.if_no)} --recommendation ${quote(q.recommendation)} ` +
+    `${q.choices.map((c) => `--choice ${quote(c)}`).join(' ')} --action "1=${act.task}:${act.addFiles.join(',')}"`
+  );
+}
+
+/**
+ * OWN-ADDQ: the line for a task about to start that names protected paths it does not own and has no ownership
+ * question yet (none on waiting_on): the ready `question` command with the action, or null.
+ */
+function filesQuestionLine(task, files, { ravenseat = 'ravenseat' } = {}) {
+  if (!task?.id || !files?.length) return null;
+  if ((task.waiting_on ?? []).includes(filesQuestionId(task.id))) return null;
+  const cmd = filesQuestionCommandFor(filesQuestion(task, files), { ravenseat });
+  return `OWNER QUESTION (one answer applies it): ${task.id} names protected path(s) it does not own: ${files.join(', ')}. ${cmd}`;
+}
+
 /** PS-2: the line for a K, D or D+ task with no owned_files, or null. */
 function emptyOwnershipLine(task, { ravenseat = 'ravenseat' } = {}) {
   if (!OWNERSHIP_CLASSES.has(task?.class) || (task?.owned_files ?? []).length) return null;
@@ -487,6 +602,10 @@ function warningLines(
     lines.push(
       missionPathLine(task, missionPaths(task, { exists, ignored, skip, withoutOwnership: prose }), { ravenseat }),
     );
+  // OWN-ADDQ: at start and fill, the ready ownership question for named protected paths (add registers it itself).
+  // Only with a protected list in the config (the loaded config always has one).
+  if (on.missionPaths && !lite && Array.isArray(config?.protectedPaths))
+    lines.push(filesQuestionLine(task, protectedNamedPaths(task, config.protectedPaths, { exists, ignored, skip }), { ravenseat }));
   if (on.emptyOwnership && !lite) lines.push(emptyOwnershipLine(task, { ravenseat }));
   if (on.sizeNotSet) lines.push(sizeNotSetLine(task, { ravenseat }));
   if (!lite) lines.push(tooBigLine(task, { ravenseat, max: on.maxTaskMin }));
@@ -538,6 +657,13 @@ module.exports = {
   ownershipProseLine,
   ownershipProseErrors,
   missionPathLine,
+  filesQuestionId,
+  FILES_CHOICES,
+  protectedNamedPaths,
+  forbiddenPaths,
+  filesQuestion,
+  filesQuestionCommandFor,
+  filesQuestionLine,
   emptyOwnershipLine,
   sizeNotSet,
   sizeNotSetLine,

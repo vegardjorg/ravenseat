@@ -29,6 +29,7 @@ import { missionLinkLines } from './taskLinksCheck.mjs';
 // client adapters. The paths stay static strings, so scripts/test-changed.mjs still follows them; require caches.
 const at = () => require('./lib/logic/attempt.js');
 const cl = () => require('./lib/clients/index.js');
+const TR = { readLines: (...a) => require('./lib/clients/claude/transcript.js').readLines(...a) };
 /** The cap of the log-time.mjs child (LH-T6): one line in the time log, so a hung child is cut and the queue goes on. */
 const LOG_TIME_TIMEOUT_MS = 120_000;
 
@@ -199,11 +200,16 @@ export function findTranscript(agentId) {
   const { tr, dir } = transcripts();
   return tr.findAgentTranscript(dir, agentId);
 }
-/** The transcript text, or null when the file is missing or too large. */
+/**
+ * One streamed pass over an agent's transcript (TM-1: never the whole file in memory; readLines and
+ * timeCost.transcriptDigest): { stat, text }, where stat is the analysis and text a small JSONL with the mission row and
+ * the last answer row (all the text readers here use). Null when the file is missing, empty or too large.
+ */
 function readTranscript(filePath) {
   try {
     if (!filePath || fs.statSync(filePath).size > MAX_TRANSCRIPT) return null;
-    return fs.readFileSync(filePath, 'utf8');
+    const d = TK.transcriptDigest(TR.readLines(filePath), { idleGapMin: idleGapMin() });
+    return d.lines ? d : null;
   } catch {
     return null;
   }
@@ -237,10 +243,12 @@ export function taskAgents(o, to = new Date().toISOString()) {
   const out = [];
   for (const a of [...secure, ...uncertainOnes.map((x) => ({ ...x, uncertain: true }))]) {
     const filePath = findTranscript(a.agent);
-    const text = readTranscript(filePath);
+    const d = readTranscript(filePath);
+    const text = d?.text ?? null;
     // The mission names the task as a word or in the reviewer's path (logic/results.js missionNamesTask).
     if (a.uncertain && !L.missionNamesTask(text, o.id)) continue;
-    out.push({ ...a, path: filePath, text });
+    // text: the mission and last answer rows only (readTranscript); stat: the analysis of the whole transcript.
+    out.push({ ...a, path: filePath, text, stat: d?.stat ?? null });
   }
   return out;
 }
@@ -271,10 +279,10 @@ export function recordKilledAgents(o, to = new Date().toISOString()) {
       const filePath = findTranscript(start.agent_id);
       if (!filePath) continue;
       if (Date.now() - fs.statSync(filePath).mtimeMs < KILLED_QUIET_MS) continue;
-      const text = readTranscript(filePath);
-      if (!text) continue;
-      const stat = TK.analyzeTranscript(text, { idleGapMin: idleGapMin() });
-      const firstMessage = L.firstUserMessage(text);
+      const d = readTranscript(filePath);
+      if (!d) continue;
+      const { stat } = d;
+      const firstMessage = L.firstUserMessage(d.text);
       const belongs =
         (stat.track && TK.taskIdFor(stat.track, isId) === o.id) ||
         (firstMessage != null && L.mentionsTask(firstMessage, o.id));
@@ -290,8 +298,8 @@ export function recordKilledAgents(o, to = new Date().toISOString()) {
 function measureCost(agents) {
   return L.sumCost(
     agents.map((a) => {
-      if (a.text) {
-        const t = TK.analyzeTranscript(a.text, { idleGapMin: idleGapMin() });
+      if (a.stat || a.text) {
+        const t = a.stat ?? TK.analyzeTranscript(a.text, { idleGapMin: idleGapMin() });
         // Time spent = active time (idle gaps left out); older analyses without it use the wall time.
         const seconds = t.active_s ?? t.duration_s;
         return {
@@ -574,8 +582,13 @@ export function mergeBlock(id, code, note) {
 export const trackReport = (o, roots = trackRoots(o)) => L.findTrackReport(o.id, roots, undefined, undefined, at().current(o));
 /** The label an agent's mission gives it, from its transcript; null when there is none yet. */
 function labelFromTranscript(agentId) {
-  const text = readTranscript(findTranscript(agentId));
-  const first = text ? L.firstUserMessage(text) : null;
+  // Only the lines up to the mission row are read (the loop stops there; readLines closes the file).
+  const filePath = findTranscript(agentId);
+  let first = null;
+  for (const line of filePath ? TR.readLines(filePath) : []) {
+    first = line.includes('"user"') ? L.firstUserMessage(line) : null;
+    if (first != null) break;
+  }
   return first ? TK.trackFromText(first) : null;
 }
 /**

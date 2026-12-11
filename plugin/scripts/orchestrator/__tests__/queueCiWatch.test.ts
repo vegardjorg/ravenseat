@@ -1,7 +1,7 @@
 // =============================================================
 // queueCiWatch.test.ts: `push-check.mjs --watch-ci <sha>` (cli/ciWatch.mjs), the optional CI safety net after a push.
 //
-// Locks: (1) a red CI check gives ONE fix task CI-<sha7> (value 10, waiting, the redacted log tail only in the report
+// Locks: (1) a red CI check (push.ciRedBlocksMerge true, the old behaviour; the default is in queueCiRedPushOnly.test.ts) gives ONE fix task CI-<sha7> (value 10, waiting, the redacted log tail only in the report
 // file) and marks the base red at that tip with the task as its fix task (exit 9); a second watch of the same sha (a
 // rerun that is red again) adds no second task; (2) an infrastructure failure (a cancelled run) gives an owner
 // question and no task, and the base stays as it was; a second watch adds no second question; (3) pending runs are
@@ -134,7 +134,7 @@ function project(config: Record<string, unknown>) {
 
 describe('push-check --watch-ci', () => {
   it('a red check gives one CI task and a red base; a rerun that is red again adds nothing', () => {
-    const p = project({ push: { ciWatch: 'github' } });
+    const p = project({ push: { ciWatch: 'github', ciRedBlocksMerge: true } });
     const sha = p.tip();
     const secret = `ghp_${'b'.repeat(40)}`;
     p.setGh({

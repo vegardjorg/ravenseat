@@ -104,16 +104,15 @@ beforeAll(async () => {
 }, 60_000);
 
 describe('Decisions: choices on an owner question', () => {
-  it('shows one button per choice in the written order (the recommended one filled, "As recommended: <choice>"); no choice buttons without choices', () => {
+  it('shows ONE filled "As recommended: <choice>" (owner 10.12) and "Answer with a comment"; no choice buttons without choices', () => {
     const buttons = choices('PICK');
-    expect(buttons.map(label)).toEqual(['Vendor A', 'As recommended: Vendor B']);
-    expect(buttons[1].className).toContain('button-filled');
-    expect(buttons[0].className).toContain('button-outline');
+    expect(buttons.map(label)).toEqual(['As recommended: Vendor B']);
+    expect(buttons[0].className).toContain('button-filled');
     expect(card('PICK').querySelector('.decide-options')?.getAttribute('role')).toBe('group');
-    // The free text answer stays available, as "Other decision".
-    expect([...card('PICK').querySelectorAll('.decide-options > .link-button')].map((b) => b.textContent)).toContain(
-      'Other decision',
-    );
+    // The other choices and the own answer are behind "Answer with a comment".
+    expect([...card('PICK').querySelectorAll('.decide-options > [data-focus$=":free"]')].map((b) => b.textContent)).toEqual([
+      'Answer with a comment',
+    ]);
     expect(choices('FREE')).toHaveLength(0);
     expect([...card('FREE').querySelectorAll('.decide-options > .button')].map((b) => b.textContent)).toContain('Answer');
   });
@@ -133,19 +132,20 @@ describe('Decisions: choices on an owner question', () => {
     expect(posts.filter((p) => p.path === '/api/action').at(-1)?.body).toEqual({
       type: 'resolve',
       sp: 'PICK',
-      choice: 1,
+      choice: 2,
     });
-    // With the text field open and filled in, "Choose with this note" sends the choice with the text.
-    const open = [...card('PICK').querySelectorAll('.decide-options > .link-button')].find(
-      (b) => b.textContent === 'Other decision',
-    ) as HTMLButtonElement;
+    // "Answer with a comment": the comment goes with the recommended choice as its note (or with another choice).
+    const open = card('PICK').querySelector('.decide-options > [data-focus$=":free"]') as HTMLButtonElement;
     open.click();
     await flush();
     const field = card('PICK').querySelector('textarea') as HTMLTextAreaElement;
     field.value = 'from March';
-    const withNote = [...card('PICK').querySelectorAll('.decide-form .decide-options button')] as HTMLButtonElement[];
-    expect(withNote.map((b) => b.textContent)).toEqual(['Vendor A', 'As recommended: Vendor B']);
-    withNote[1].click();
+    const others = [...card('PICK').querySelectorAll('.decide-form .decide-options button')] as HTMLButtonElement[];
+    expect(others.map((b) => b.textContent)).toEqual(['Vendor A, with this comment']);
+    const withNote = [...card('PICK').querySelectorAll('.decide-form button')].find(
+      (b) => b.textContent === 'As recommended, with this comment',
+    ) as HTMLButtonElement;
+    withNote.click();
     await flush();
     window.dispatchEvent(new Event('pagehide'));
     await flush();

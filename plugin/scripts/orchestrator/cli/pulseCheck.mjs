@@ -952,6 +952,7 @@ export function pulseLog(queue) {
 
 /** `ravenseat pulse-check` (the usage is at the top of queue.mjs and of this file). */
 export function cmdPulseCheck() {
+  if (require('./lib/baseHealth.js').ciRedOpenIn(FOLDER)) spawnSync(process.execPath, [path.join(HERE, 'push-check.mjs'), '--ci-recheck'], { stdio: 'inherit', timeout: 30_000 });
   const args = parseArgs(a.slice(1));
   if (args.error) {
     console.error(`ravenseat pulse-check: ${args.error}. ${USE}`);

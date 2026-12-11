@@ -11,6 +11,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { project, task } from './project';
+import { merge } from './merge';
 
 const SUM = 'export const sum = (a, b) => a + b;\n';
 // A test that passes with or without the change: it proves nothing about the fix.
@@ -43,7 +44,7 @@ describe('a fix needs a red test first', () => {
     expect(rowsOf(p.folder)).toMatchObject([
       { caught_by: 'red-on-base', task: 'F', cause_task: 'A', fix: 'fixes', status: 'fixed-without-test', test_added: { verdict: 'unproven' } },
     ]);
-    expect(p.merge('F').out).not.toMatch(/STOP: F is not merged\. .*red test/);
+    expect(merge(p, 'F').out).not.toMatch(/STOP: F is not merged\. .*red test/);
   }, 240_000);
 
   it('gates.fixWithoutTestWarning false: no fix line (the plain red on base line stays), the row is still marked', () => {
@@ -56,7 +57,7 @@ describe('a fix needs a red test first', () => {
 
   it('the strict mode (opt-in): the merge stops, nothing merged', () => {
     const { p } = delivered({ redOnBaseStrict: true });
-    const m = p.merge('F');
+    const m = merge(p, 'F');
     expect(m.code).not.toBe(0);
     expect(m.out).toMatch(/STOP: F is not merged\. .*red test/);
     expect(m.out).toContain('--allow-no-test');

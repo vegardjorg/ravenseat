@@ -74,7 +74,7 @@ function project() {
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(
     configFile,
-    JSON.stringify({ baseBranch: 'develop', gates: { quick: ['node -e "process.exit(0)"'] }, push: { ciWatch: 'github' } }),
+    JSON.stringify({ baseBranch: 'develop', gates: { quick: ['node -e "process.exit(0)"'] }, push: { ciWatch: 'github', ciRedBlocksMerge: true } }),
   );
   const state = path.join(folder, 'gh-state.json');
   const calls = path.join(folder, 'gh-calls.log');

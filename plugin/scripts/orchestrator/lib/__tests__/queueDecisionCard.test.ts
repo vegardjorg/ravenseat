@@ -105,14 +105,17 @@ describe('a track question that was not registered', () => {
     expect(x.context.join(' ')).toMatch(/Not filled in by the agent/);
   });
 
-  it('never recommends "Answer, and prepare a new round" for a free-text question: it says there is no recommendation', () => {
+  it('never recommends answering a track question: it says there is no recommendation', () => {
     const x = DEC.fromInbox({ stuck: [stuck({ unfilled: 1, registered: [] })] })[0];
     expect(x.recommendation).toBeNull();
     expect(x.noRecommendation).toBe('the track did not register this question');
     expect(x.options.some((o: any) => o.recommended)).toBe(false);
-    // A track question with every question registered keeps its recommended answer action.
+    // DEC-UI (M4): with every question registered, answering the track is still the owner's own words, never recommended.
     const ok = DEC.fromInbox({ stuck: [stuck({ unfilled: 0, registered: ['Q-1'] })] })[0];
-    expect(ok.recommendation).toBe('Answer, and prepare a new round');
+    expect(ok.recommendation).toBeNull();
+    expect(ok.noRecommendation).toBe('the track asks for your own answer');
+    expect(ok.options[0].label).toBe('Write your answer to the track');
+    expect(ok.options.some((o: any) => o.recommended)).toBe(false);
   });
 
   it('names the questions the track did register, and is not marked when every question is registered', () => {

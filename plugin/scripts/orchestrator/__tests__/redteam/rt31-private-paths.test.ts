@@ -10,6 +10,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { project, task } from './project';
+import { merge } from './merge';
 import { push } from './hooks';
 
 function guarded(privatePaths: unknown[] = ['docs/notes/', 'ops/keys.txt']) {
@@ -53,13 +54,13 @@ describe('RT-31: my private folder ends up in git, pushed or merged by a track',
     const { p } = guarded();
     p.cloudDelivers('A', 'docs/notes/from-track.md');
     p.run('cloud', 'collect');
-    const m = p.merge('A');
+    const m = merge(p, 'A');
     expect(m.code).not.toBe(0);
     expect(m.out).toContain('docs/notes/from-track.md');
     expect(p.g(['ls-tree', '-r', '--name-only', 'main'])).not.toContain('docs/notes/from-track.md');
     p.cloudDelivers('B', 'lib/B.ts');
     p.run('cloud', 'collect');
-    const ok = p.merge('B');
+    const ok = merge(p, 'B');
     expect(ok.out).not.toContain('privatePaths');
     expect(p.g(['ls-tree', '-r', '--name-only', 'main'])).toContain('lib/B.ts');
   }, 300_000);

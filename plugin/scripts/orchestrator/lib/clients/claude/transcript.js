@@ -10,8 +10,9 @@
 // QUEUE_TRANSCRIPTS overrides the folder (tests).
 //
 // slug, transcriptsDir, agentFileName, agentOfFile, agentTranscriptPath, subagentsDirOf and sessionOfTranscript are pure; findAgentTranscript,
-// readAgentTranscript, listSubagents, listTranscripts, newestTranscript, readSlice and readTail read the disk and never throw (a read
-// error gives null or an empty list, as the callers did before the move).
+// readAgentTranscript, listSubagents, listTranscripts, newestTranscript, readSlice, readTail and readLines read the disk and never
+// throw (a read error gives null or an empty list, as the callers did before the move). readLines is the streaming reader
+// (TM-1): a transcript is read in chunks, never whole (the guard is in lib/__tests__/transcriptMetrics.test.ts).
 //
 // Why one file: the core had five copies of the folder rule and four of the agent-<id>.jsonl search (cli/ask.mjs,
 // cli/events.mjs, cli/tracks.mjs, hook-context.mjs, lib/trackActivity.js) and two more listings of the subagent files
@@ -200,6 +201,51 @@ function readTail(filePath, bytes) {
   }
 }
 
+/** The chunk size readLines reads at a time. */
+const LINE_CHUNK = 64 * 1024;
+
+/**
+ * The lines of a file from byte `start`, read in chunks of `chunkBytes` (TM-1, review 2026-12-10 section 6.2): a
+ * generator, so only one chunk and the current line are in memory, never the whole transcript. The lines are without
+ * their "\n"; a multibyte character cut by a chunk edge is kept whole (StringDecoder). A file that cannot be opened or
+ * read gives no more lines (never throws, like the other readers here); the file is closed when the loop ends or breaks.
+ * @param {string} filePath
+ * @param {{ start?: number, chunkBytes?: number }} [o]
+ * @returns {Generator<string>}
+ */
+function* readLines(filePath, { start = 0, chunkBytes = LINE_CHUNK } = {}) {
+  const { StringDecoder } = require('node:string_decoder');
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+  } catch {
+    return; // error-ignored: a missing or unreadable transcript has no lines
+  }
+  try {
+    const decoder = new StringDecoder('utf8');
+    const buf = Buffer.alloc(Math.max(1, Number(chunkBytes) || LINE_CHUNK));
+    let pos = Math.max(0, Number(start) || 0);
+    let rest = '';
+    for (;;) {
+      let n;
+      try {
+        n = fs.readSync(fd, buf, 0, buf.length, pos);
+      } catch {
+        break; // error-ignored: the lines read so far stand
+      }
+      if (n <= 0) break;
+      pos += n;
+      const parts = (rest + decoder.write(buf.subarray(0, n))).split('\n');
+      rest = parts.pop();
+      for (const l of parts) yield l;
+    }
+    rest += decoder.end();
+    if (rest) yield rest;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 module.exports = {
   slug,
   transcriptsDir,
@@ -215,4 +261,5 @@ module.exports = {
   newestTranscript,
   readSlice,
   readTail,
+  readLines,
 };

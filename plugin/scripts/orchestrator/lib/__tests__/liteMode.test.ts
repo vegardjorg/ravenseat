@@ -12,6 +12,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue, type SeedTask } from '../../__tests__/helpers/seedQueue';
 
 type Task = Record<string, unknown>;
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -158,6 +159,15 @@ const run = (script: string, ...args: string[]) =>
 const ravenseat = (...args: string[]) => run('queue.mjs', ...args);
 const configFile = () => path.join(root, 'queue.config.json');
 const queue = () => JSON.parse(fs.readFileSync(path.join(root, 'q', 'queue.json'), 'utf8'));
+/**
+ * What a fresh `ravenseat init --lite` leaves, by file (SEED-QUEUE-1): the config with mode lite and the lite queue, with
+ * `tasks` added the way lite add stores them (seedQueue.test.ts holds both to the CLI). The init tests above and the
+ * first test below still run init and add themselves.
+ */
+const liteInit = (tasks: SeedTask[] = []) => {
+  fs.writeFileSync(configFile(), `${JSON.stringify({ mode: 'lite' }, null, 2)}\n`);
+  seedQueue(path.join(root, 'q'), { mode: 'lite', tasks });
+};
 
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-lite-'));
@@ -283,7 +293,7 @@ describe('ravenseat init, add, help and mode', () => {
   });
 
   it('lite refuses a new owner question without the card fields, like full mode (owner 22.11)', async () => {
-    expect((await ravenseat('init', '--lite')).status).toBe(0);
+    liteInit();
     const bare = await ravenseat(
       'add',
       '--json',
@@ -299,7 +309,7 @@ describe('ravenseat init, add, help and mode', () => {
   });
 
   it('bare undo says which undo it is and points to undo <id>; the JSON the board reads has no extra line', async () => {
-    expect((await ravenseat('init', '--lite')).status).toBe(0);
+    liteInit();
     const u = await ravenseat('undo', '--show');
     expect(u.stdout.split('\n')[0]).toBe('Undo the last queue edit. To take a merged task back out: ravenseat undo <id>.');
     const j = await ravenseat('undo', '--show', '--json');
@@ -308,7 +318,7 @@ describe('ravenseat init, add, help and mode', () => {
   });
 
   it('ravenseat mode full switches back: the guard and the JSON-only add return', async () => {
-    expect((await ravenseat('init', '--lite')).status).toBe(0);
+    liteInit();
     const m = await ravenseat('mode', 'full');
     expect(m.status, m.stderr).toBe(0);
     expect(JSON.parse(fs.readFileSync(configFile(), 'utf8')).mode).toBe('full');
@@ -326,13 +336,11 @@ describe('ravenseat init, add, help and mode', () => {
   });
 
   it('lite to full and back (red team 17): the queue is untouched, the other config keys stay, and the work goes on', async () => {
-    expect((await ravenseat('init', '--lite')).status).toBe(0);
+    // Two tasks made in lite, the second a tiny one lite accepts and full mode would refuse at add.
+    liteInit([{ title: 'First' }, { title: 'Tiny', content_min: 5, value: 2 }]);
     // The owner's own config next to the mode, in their own layout.
     const own = '{\n  "mode": "lite",\n  "gates": { "quick": ["npm test"] },\n  "push": { "mode": "owner" }\n}\n';
     fs.writeFileSync(configFile(), own);
-    expect((await ravenseat('add', 'First')).status).toBe(0);
-    // A tiny task lite accepts and full mode would refuse at add.
-    expect((await ravenseat('add', '--json', '{"title":"Tiny","content_min":5,"value":2}')).status).toBe(0);
     const queueFile = path.join(root, 'q', 'queue.json');
     const tasksBefore = fs.readFileSync(queueFile, 'utf8');
 

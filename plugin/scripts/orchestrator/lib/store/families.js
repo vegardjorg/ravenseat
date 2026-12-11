@@ -102,11 +102,13 @@ const LIST = [
   { name: 'collect', dir: 'collect', kind: 'blob', backend: 'file-only', note: 'cloud track results, per task' },
   { name: 'clean-gate', dir: 'clean-gate', kind: 'cache', note: 'clean copies for the gate (lib/gateClean.js)' },
   { name: 'base-health', file: 'base-health.json', kind: 'cache', match: [/^base-health-.+\.md$/], note: 'the base branch health (lib/baseHealth.js)' },
+  { name: 'ci-health', file: 'ci-health.json', kind: 'cache', note: 'the CI verdict after a push (lib/baseHealth.js CI_FILE, JAM-2)' },
   { name: 'away-loop', file: 'away-loop.json', writers: ['main', 'hook'], share: 'never', owner: 'lib/ownerWait.js', note: 'the away loop: its --until, tick count and why it ended (pulse-check --until, hook-context.mjs, FL-5)' },
   { name: 'rescue-pulse', file: 'rescue-pulse.json', writers: ['main', 'hook'], share: 'never', owner: 'lib/rescuePulse.js', note: 'the rescue pulse: the last stall pulse-check saw, the stalls offered per surface, the loop marker (RESCUE-1)' },
   { name: 'away-state', file: 'away.json', writers: ['main'], onCorrupt: 'empty', empty: { on: false }, share: 'never', owner: 'lib/awayMode.js', note: 'the away switch (ravenseat away on|off, AUTO-2); only ravenseat away writes it, under the store lock' },
   { name: 'queued-asks', file: 'queued-asks.json', writers: ['main', 'hook'], backup: 'prev', onCorrupt: 'restorePrev', empty: {}, share: 'never', owner: 'lib/awayMode.js', note: 'main-session guard asks queued while the owner is away, ask-<n> bound to the exact line (lib/awayMode.js, under the store lock)' },
   { name: 'away-bind-key', file: 'away-bind.key', kind: 'cache', onCorrupt: 'skip', writers: ['main', 'hook'], share: 'never', owner: 'lib/awayMode.js', note: 'the key of the away-mode bind (HMAC of each queued ask, AUTO-2c); made once, never shared' },
+  { name: 'away-bind-spent', file: 'away-bind.spent', writers: ['main', 'hook'], onCorrupt: 'broken', share: 'never', owner: 'lib/awayMode.js', note: 'the ids away apply claimed, sealed with the bind key (AUTO-2d); no .prev copy; a missing or broken one spends every known id' },
   { name: 'guard-asks', file: 'guard-asks.json', writers: ['hook'], share: 'never', owner: 'lib/guardLog.js', note: 'guard asks per session and pattern, command shape only (askHint, guards.askRepeatHint, FL-9)' },
   { name: 'held-line', file: 'held-line.json', kind: 'cache', note: 'the tip the held-push line was last said for, so it comes once per new tip (cli/baseHealth.mjs, IN-20 FL-4)' },
   // ---- Logs -------------------------------------------------------------------------------------------------------

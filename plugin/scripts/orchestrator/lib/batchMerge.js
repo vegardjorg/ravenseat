@@ -8,7 +8,12 @@
 //   * Eligible (BM-1 section 2 and 3): in review, the receive gate green on the tip, the done command green on it, the
 //     review gate and review items clear, no open wiring item, the merge guard clean on the task's OWN diff, not D+, no
 //     migration, no merge.hooks step, not a PARTIAL delivery, no secret, no open owner question. Anything else merges
-//     solo with `ravenseat merge <id>`, which has the full flow for it (eligibility).
+//     solo with `ravenseat merge <id>`, which has the full flow for it (eligibility). RV-BM2: a receive gate that was
+//     deferred (wide) or stopped at its time budget with nothing red goes in too, as receive says (receiveWaived).
+//   * Honest verdicts (RV-BM2): the batch gate is read from its exit code and the gate's own output (gateVerdict): a run
+//     cut off by its bound, exit 3, 4 or 7, a stall or a budget stop with nothing red is no verdict (nothing lands, no
+//     culprit search); the red files come only from the gate's own last "Red test files" line (parseRed). A red-files
+//     run is read the same way (filesVerdict). The full-gate culprit search checks the base first (findCulprit).
 //   * The solo merge's guards (RV-BM1): every check merge-track.mjs and merge's mergeChecks run on a task's own diff
 //     runs here per task too (the git identity, the custom helper paths in the protected paths, the hotspots, what
 //     must stay out of git: share and privatePaths, the owner rows), from the same library functions; any refusal
@@ -90,10 +95,33 @@ function messageFor(c, { into = 'main', originRepo = null, config = {} } = {}) {
 }
 
 /**
+ * RV-BM2: a receive gate that was neither green nor red (RCV-1, cli/merge/receiveChecks.mjs), recorded on exactly this
+ * tip: 'deferred' (a wide gate deferred to the batch gate) or 'timeout' (stopped at its time budget with no failing
+ * test, or its wait for a slot gave up). Receive tells the owner "BATCH GATE DECIDES" (cli/merge/receiveRecord.mjs), so
+ * such a task joins a batch, and the batch's full gate on the chain is its verdict. `known` is the newest trusted
+ * quick/full evidence entry on the tip: any other run than the one receive judged (a newer red, a green) decides
+ * instead, so this is null then. null too for any other gate record. Pure.
+ * @param {object} o the task
+ * @param {string|null} tip its branch tip
+ * @param {{ id?: string, ok?: boolean }|null} known
+ * @returns {'deferred'|'timeout'|null}
+ */
+function receiveWaived(o, tip, known = null) {
+  const rc = o?.gate_check;
+  if (!rc || typeof rc !== 'object' || !tip || rc.tip !== tip || rc.ok !== null) return null;
+  if (rc.state === 'deferred') return known ? null : 'deferred';
+  if (rc.state === 'timeout') {
+    if (!known) return 'timeout';
+    return known.ok !== true && rc.evidence_id && known.id === rc.evidence_id ? 'timeout' : null;
+  }
+  return null;
+}
+
+/**
  * Whether a task may go in a batch, from the facts the CLI gathered. The first reason that holds wins; each one names
  * why the task merges solo instead. Pure.
  * @param {object} o the task
- * @param {{ tip?: string|null, ahead?: number, gate?: 'green'|'red'|'missing'|'off', done?: 'green'|'red'|'missing'|'off',
+ * @param {{ tip?: string|null, ahead?: number, gate?: 'green'|'red'|'missing'|'off'|'deferred'|'timeout', done?: 'green'|'red'|'missing'|'off',
  *   guardStop?: string|null, foreign?: string[], migration?: string|null, mergeHooks?: boolean, wiringOpen?: number,
  *   reviewStop?: string|null, ownerWaits?: string[], focus?: number, noTest?: boolean, catalogStop?: boolean,
  *   shareStop?: string|null, pick?: number|null, identityStop?: string|null, hotspots?: string[],
@@ -121,6 +149,7 @@ function eligibility(o, f = {}) {
   if (f.ownerWaits?.length) return no(`held by owner question(s) ${f.ownerWaits.join(', ')}`);
   if (f.gate === 'red') return no('the quick gates were red on its tip');
   if (f.gate === 'missing') return no('no green gate on its tip (receive it first)');
+  // RV-BM2: 'deferred' and 'timeout' (receiveWaived) go on: receive said the batch gate decides, and it does.
   if (f.done === 'red') return no('the done command was red on its tip');
   if (f.done === 'missing') return no('the done command has not run green on its tip');
   if (f.guardStop) return no(`the merge guard stops its own diff: ${f.guardStop}`);
@@ -284,11 +313,16 @@ function mapFailing(failing, chain, filesOf) {
 
 /**
  * The red lines of a gates.mjs --full run: "Red test files (N): a, b." and "Run only them: <cmd> ; <cmd>". Pure.
+ * RV-BM2: only the gate's OWN summary counts. gates.mjs writes it as the last "Red test files" line of a red full run
+ * (the count form, or "Red test files: unknown ..." when the output did not account for every failure), after every
+ * command's output; so only the LAST line that starts with "Red test files" is read, and only in the count form. An
+ * earlier such line (a test's own stdout, which the log holds) is never read as the gate's verdict.
  * @returns {{ files: string[], complete: boolean, commands: string[] }}
  */
 function parseRed(out) {
-  const text = String(out ?? '');
-  const f = /^Red test files \((\d+)\): (.*?)\.(?: Run only them: (.*))?$/m.exec(text);
+  const lines = String(out ?? '').split(/\r?\n/).filter((l) => l.startsWith('Red test files'));
+  const last = lines.length ? lines[lines.length - 1].trimEnd() : '';
+  const f = /^Red test files \((\d+)\): (.*?)\.(?: Run only them: (.*))?$/.exec(last);
   if (!f) return { files: [], complete: false, commands: [] };
   const more = /\(\+\d+ more\)$/.test(f[2]);
   const files = f[2].replace(/ \(\+\d+ more\)$/, '').split(', ').map((s) => s.trim()).filter(Boolean);
@@ -297,13 +331,125 @@ function parseRed(out) {
 }
 
 /**
+ * gates.mjs exit codes that are no verdict, neither green nor red (RV-BM2): 2 a usage stop (r1), 3 not completed (a wait for a slot or the
+ * evidence lock gave up, a hold was lost), 4 NOT RUN, 7 the disk under loadGuard.minFreeDiskGb (the run never started).
+ */
+const NO_VERDICT_EXITS = Object.freeze({
+  2: 'a usage stop, the run did not start',
+  3: 'not completed',
+  4: 'not run',
+  7: 'the disk is under the free-disk floor, the run did not start',
+});
+/**
+ * The exit codes of one red-files run (through `ravenseat heavy`, cli/heavy.mjs) that are no verdict: 2 a usage error or
+ * a line too long to start, 124 the lane's time cap, 127 a program that is not there, 130 a signal; and gates.mjs's own.
+ */
+const FILES_NO_VERDICT_EXITS = Object.freeze([2, 3, 4, 7, 124, 127, 130]);
+/** gates.mjs's closing line of a run in which a command stalled (GATE-WD): "STALLED: ..." or "RED: ... and <cmd> stalled (...)". */
+const STALL_LINE = /^(?:STALLED: |RED: .* stalled \(no output for gates\.noProgressMin\))/;
+/** gates.mjs's closing line of a run that only stopped at its time budget, nothing red (GT-1). */
+const TIMEOUT_ONLY_LINE = /^TIMEOUT: \d+ of \d+ gate\(s\) --\w+ stopped at /;
+
+/**
+ * The verdict of one batch gate run (RV-BM2), from its exit code and the gate's OWN output (gates.mjs's stdout, which
+ * never holds a command's output: that goes to the log). Green on exit 0. No verdict (notRun: nothing lands, nothing is
+ * blamed, no culprit search) on a run cut off by its bound (no exit code), on exit 3, 4 or 7, on a stall, and on a run
+ * that only stopped at its time budget. Anything else is red, with the gate's own red files (parseRed). Pure.
+ * @returns {{ ok: true } | { ok: false, notRun: string } | { ok: false, files: string[], complete: boolean, commands: string[] }}
+ */
+function gateVerdict({ code, out }) {
+  if (code === 0) return { ok: true };
+  if (code == null) return { ok: false, notRun: 'gates.mjs was cut off by its time bound (no exit code, no verdict)' };
+  if (NO_VERDICT_EXITS[code]) return { ok: false, notRun: `gates.mjs exit ${code}: ${NO_VERDICT_EXITS[code]} (no verdict)` };
+  const lines = String(out ?? '').split(/\r?\n/);
+  if (lines.some((l) => STALL_LINE.test(l)))
+    return { ok: false, notRun: 'a gate command stalled (no output for gates.noProgressMin): not completed (no verdict)' };
+  if (lines.some((l) => TIMEOUT_ONLY_LINE.test(l)))
+    return { ok: false, notRun: 'the gate stopped at its time budget with nothing red (no verdict)' };
+  return { ok: false, ...parseRed(out) };
+}
+
+/**
+ * The tee the batch gate runs under (RV-BM2 r1). gates.mjs's stdout is passed on live (the console, or a wait-mode run's
+ * <id>.out, so its "still running" lines keep the pulse's quiet-time check fed) AND written to a file of its own, which
+ * gateVerdict reads (the commands' output never reaches gates.mjs's stdout). Started as `node -e` with teeArgs, so it is
+ * plain CommonJS and uses nothing from this module's scope. gates.mjs runs under lib/treeRun.js's guard (its tree ends
+ * when the tee dies). At `maxMs` the tree is ended, a BATCH GATE CUT OFF line written, and the tee exits 3 (not
+ * completed: no verdict, as gates.mjs's own exit 3); a gate that ended without an exit code is exit 3 too.
+ * r2: a spawn that fails (Node fires 'error', then 'close' with a negative code) ends once, with BATCH GATE NOT STARTED
+ * and exit 3: whatever comes after the first end does nothing, so the file is closed once and the exit code stays 3.
+ * argv: <outFile> <maxMs> <treeRun.js> <program (node)> <node args of the gate...>
+ */
+function batchGateTee() {
+  const fs = require('node:fs');
+  const { spawn } = require('node:child_process');
+  const [outFile, maxMs, treeRun, program, ...gateArgs] = process.argv.slice(1);
+  const TR = require(treeRun);
+  const fd = fs.openSync(outFile, 'w');
+  let ended = false;
+  const both = (chunk) => {
+    process.stdout.write(chunk);
+    if (!ended) fs.writeSync(fd, chunk);
+  };
+  /** Ends the tee once: its last line, the file closed, the exit code. */
+  const end = (line, code) => {
+    if (ended) return;
+    if (line) both(line);
+    ended = true;
+    fs.closeSync(fd);
+    process.exitCode = code;
+  };
+  let cut = false;
+  let timer = null;
+  const child = spawn(program, TR.guardExecArgs(gateArgs), {
+    stdio: ['ignore', 'pipe', 'inherit'],
+    detached: process.platform !== 'win32',
+    windowsHide: true,
+  });
+  child.on('error', (e) => {
+    clearTimeout(timer);
+    end(`BATCH GATE NOT STARTED: ${e.message} (no verdict)\n`, 3);
+  });
+  child.on('close', (code) => {
+    clearTimeout(timer);
+    if (cut) end(`BATCH GATE CUT OFF: the gate ran past its bound of ${Math.round(Number(maxMs) / 1000)} s; its tree was ended (no verdict)\n`, 3);
+    else end(null, Number.isInteger(code) && code >= 0 ? code : 3);
+  });
+  if (child.stdout) child.stdout.on('data', both);
+  timer = setTimeout(() => {
+    cut = true;
+    if (child.pid) TR.killTree(child.pid);
+  }, Number(maxMs));
+}
+
+/**
+ * The node argv that runs `gateArgs` (node arguments: the script and its options) under batchGateTee. `program` is the
+ * node the gate runs on (process.execPath; a test names a missing one to see a failed spawn). Pure.
+ */
+const teeArgs = ({ outFile, maxMs, gateArgs, program = process.execPath }) => [
+  '-e', `(${batchGateTee.toString()})()`, '--', outFile, String(maxMs), path.join(__dirname, 'treeRun.js'), program, ...gateArgs,
+];
+
+/**
+ * The verdict of one red-files run from its exit code: false green (0), null no verdict (no exit code: cut off or not
+ * started; or one of FILES_NO_VERDICT_EXITS), true red. Pure.
+ */
+function filesVerdict(code) {
+  if (code === 0) return false;
+  if (code == null || FILES_NO_VERDICT_EXITS.includes(code)) return null;
+  return true;
+}
+
+/**
  * Finds the task that turned the batch red. `filesRed(sha)` runs only the failing files on a commit; null when the
  * files are not known, then `gateRed(sha)` (a full run) is the test. Both are three-way: true (red), false (green), null
  * (no verdict: the run did not complete, the gate queue gave up, a time budget). Never blames on a red base, on a tip
  * where the failing files are green when run alone (a flake the gate's own rerun missed), or on a run without a verdict.
- * @returns {{ id: string|null, index: number, how: string, runs: number, fullRuns: number, notRun?: boolean }}
+ * baseGreen (RV-BM2): the caller knows the base is green under the full gate (trusted evidence, or an earlier round's
+ * check); else the full-gate search runs the gate on the base first. baseChecked: this search ran that check, green.
+ * @returns {{ id: string|null, index: number, how: string, runs: number, fullRuns: number, notRun?: boolean, baseChecked?: boolean }}
  */
-function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, filesOf = () => [] }) {
+function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, filesOf = () => [], baseGreen = false }) {
   const n = chain.length;
   if (!n) return { id: null, index: -1, how: 'an empty batch', runs: 0, fullRuns: 0 };
   const noVerdict = (where, runs, fullRuns) => ({
@@ -349,10 +495,22 @@ function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, file
     if (s.notRun) return noVerdict('a prefix of the batch', runs + s.runs, 0);
     return { id: chain[s.k - 1].id, index: s.k - 1, how: 'the first prefix on which the failing files are red', runs: runs + s.runs, fullRuns: 0 };
   }
-  if (n === 1) return { id: chain[0].id, index: 0, how: 'the only task in the batch', runs: 0, fullRuns: 0 };
+  // RV-BM2: the full-gate search assumes the base is green (firstRed's lo = 0). That is checked first, with a full run on
+  // the base, unless trusted evidence already holds it green (baseGreen): red there is the base, no task is blamed.
+  let fullRuns = 0;
+  let baseChecked = false;
+  if (!baseGreen) {
+    fullRuns++;
+    const atBase = gateRed(base);
+    if (atBase == null) return noVerdict(`the base ${short(base)} (full gate)`, 0, fullRuns);
+    if (atBase)
+      return { id: null, index: -1, how: `the full gate is red on the base ${short(base)} too: the base, not a task`, runs: 0, fullRuns };
+    baseChecked = true;
+  }
+  if (n === 1) return { id: chain[0].id, index: 0, how: 'the only task in the batch (red on it, green on the base)', runs: 0, fullRuns, baseChecked };
   const s = firstRed(0, n, (k) => gateRed(prefixAt(base, chain, k)));
-  if (s.notRun) return noVerdict('a prefix of the batch (full gate)', 0, s.runs);
-  return { id: chain[s.k - 1].id, index: s.k - 1, how: 'the first prefix on which the full gate is red', runs: 0, fullRuns: s.runs };
+  if (s.notRun) return { ...noVerdict('a prefix of the batch (full gate)', 0, fullRuns + s.runs), baseChecked };
+  return { id: chain[s.k - 1].id, index: s.k - 1, how: 'the first prefix on which the full gate is red', runs: 0, fullRuns: fullRuns + s.runs, baseChecked };
 }
 
 /**
@@ -362,11 +520,13 @@ function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, file
  *   filesRun?: (sha: string, commands: string[]) => boolean, filesOf?: (c) => string[], log?: (line: string) => void }} x
  *   filesRun returns true when the files are red on that commit, false when green, null when the run gave no verdict.
  *   message(c) is the merge message for a task (messageFor; default the bare subject).
+ *   baseGreen: trusted evidence holds the base green under the full gate, so a full-gate culprit search skips its base run.
  * @returns {{ landed: object[], tip: string|null, waiting: object[], culprits: object[], gateRuns: number, fileRuns: number,
  *   stop: string|null }}
  */
-function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), gate, filesRun = null, filesOf = () => [], log = () => {}, message }) {
+function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), gate, filesRun = null, filesOf = () => [], log = () => {}, message, baseGreen = false }) {
   let pool = [...(candidates ?? [])];
+  let baseKnownGreen = Boolean(baseGreen);
   const culprits = [];
   let waiting = [];
   let gateRuns = 0;
@@ -400,13 +560,15 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
       chain: packed.chain,
       failing: g.files ?? [],
       filesRed: known ? (sha) => filesRun(sha, g.commands) : null,
-      // Three-way: a full run that did not complete (gates.mjs exit 3 or 4) is no verdict, never red.
+      // Three-way: a full run without a verdict (gateVerdict: cut off, exit 3, 4 or 7, a stall) is null, never red.
       gateRed: (sha) => {
         const r = gate(sha);
         return r.ok ? false : r.notRun ? null : true;
       },
       filesOf,
+      baseGreen: baseKnownGreen,
     });
+    if (c.baseChecked) baseKnownGreen = true;
     fileRuns += c.runs;
     gateRuns += c.fullRuns;
     if (!c.id) {
@@ -585,7 +747,8 @@ function mergeReady(o, f = {}) {
   const partial = partialReason(o, f);
   if (partial) return no(partial);
   if (f.blockCode) return no(`an open block (${f.blockCode})`);
-  if (o.gate_check?.ok !== true || o.gate_check.tip !== f.tip) return no('no green quick gate on its tip');
+  // RV-BM2: a receive gate deferred or stopped at its budget on this tip counts too (the batch gate decides it).
+  if ((o.gate_check?.ok !== true || o.gate_check.tip !== f.tip) && !receiveWaived(o, f.tip, null)) return no('no green quick gate on its tip');
   return { ok: true, reason: null };
 }
 
@@ -854,6 +1017,13 @@ module.exports = {
   firstRed,
   mapFailing,
   parseRed,
+  // RV-BM2: honest verdicts of the batch gate and the red-files runs
+  NO_VERDICT_EXITS,
+  FILES_NO_VERDICT_EXITS,
+  gateVerdict,
+  filesVerdict,
+  teeArgs,
+  receiveWaived,
   findCulprit,
   runBatch,
   // AUTO-BATCH: the auto batch of the pulse

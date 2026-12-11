@@ -19,6 +19,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { project, SCRIPTS, tmp } from './redteam/project';
+import { merge } from './redteam/merge';
 
 type Mode = 'green' | 'sleep' | 'fail-then-sleep';
 
@@ -85,7 +86,7 @@ describe('JAM-1: a gate run stopped only by its time budget is unverified', () =
     const own = gatesOnTrack(p, 'A');
     expect(own.status).not.toBe(0);
 
-    const m = p.merge('A');
+    const m = merge(p, 'A');
     expect(m.out).not.toMatch(/STOP:/);
     expect(m.out).toMatch(/stopped by the time budget .* so merge runs them once now/);
     expect(m.out).toMatch(
@@ -117,7 +118,7 @@ describe('JAM-1: a gate run stopped only by its time budget is unverified', () =
     g.set('fail-then-sleep', 'green');
     expect(gatesOnTrack(p, 'A').status).not.toBe(0);
 
-    const m = p.merge('A');
+    const m = merge(p, 'A');
     expect(m.code).not.toBe(0);
     expect(m.out).toMatch(/a failed test showed before the budget stopped the run/);
     expect(m.out).toMatch(/STOP: A is not merged\. The quick gates were red on this exact commit/);
@@ -138,7 +139,7 @@ describe('JAM-1: a gate run stopped only by its time budget is unverified', () =
     const wt = p.worktree('A');
     p.g(['commit', '-q', '--allow-empty', '-m', 'fix round'], wt);
 
-    const m = p.merge('A');
+    const m = merge(p, 'A');
     expect(m.out).toMatch(/stopped at the time budget on `.*` again \(the previous tip [0-9a-f]{12} stopped on it too\): red, not unverified/);
     expect(m.out).toMatch(/STOP: A is not merged\. The quick gates were red on this exact commit/);
     expect(m.out).not.toMatch(/UNVERIFIED: A merged/);
@@ -156,12 +157,12 @@ describe('JAM-1: a gate run stopped only by its time budget is unverified', () =
     g.set('sleep');
     // A as in the first test: its newest evidence stopped at the budget, so it merges unverified and the base too.
     expect(gatesOnTrack(p, 'A').status).not.toBe(0);
-    const a = p.merge('A');
+    const a = merge(p, 'A');
     expect(a.out).toMatch(/BASE UNVERIFIED: main at [0-9a-f]{12}/);
     expect(health(p).current).toMatchObject({ status: 'unverified', unverified_by: 'A' });
 
     // B: its own gates were green at collect; after its merge the base stops at the budget again on the same command.
-    const b = p.merge('B');
+    const b = merge(p, 'B');
     expect(b.out).toMatch(/twice in a row.*: red, not unverified/);
     expect(b.out).not.toMatch(/BASE UNVERIFIED/);
     expect(health(p).current).toMatchObject({ status: 'red' });

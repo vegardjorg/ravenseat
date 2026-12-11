@@ -18,6 +18,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The push guard lets a track on a batch branch add files for the started tasks of that batch, never for a proposed or waiting task (RV-OF1).
 
 ### Added
+- `ravenseat audit init|next|record|resume|diff|report|sarif`: a periodic, resumable audit over the whole repo with the versioned security checklist (8 sections, CWE and ASVS per item); confirmed findings also land in the finding log as stage audit (AU-2).
 - `ravenseat gates --in <id>` runs the gates in that task's worktree from any folder of the project, and `ravenseat test <id> <files>` runs tests.runFiles on named test files there in a heavy slot; no `cd` or raw `npx` first (PERM-2).
 - A quick gate's time limit follows its pick: pick size x the p90 seconds per file from test-runs.jsonl, or the full-suite budget for a FULL pick, between the run's own limit and gates.budgetCeilingSec (5400 s), said in one GATE BUDGET line before the tests start (gates.dynamicBudget, GT-1).
 - gateQueue.priority (classes, merge-first, fifo): merge-first serves merges, base gates and receives before track runs and keeps the slot wait out of the run's time budget; a merge gate whose slot wait ran out is NOT RUN, never a fix round (GQ-PRIO).
@@ -26,6 +27,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `merge --batch --plan` weighs the batch against solo quick gates (picks from receive's gate log, run times from test-runs.jsonl) and prints one BATCH or SOLO verdict; a pick under 20 % merges solo, and the pulse names a batch that pays (MB-1).
 - The pulse can merge waiting tasks itself when more than merge.autoBatch are ready (off by default for now): one locked run plans, merges the batch, then the cost-solo tasks in order; a PARTIAL that a later round replaced now says receive first (AUTO-BATCH).
 - `ravenseat setup --settings` writes the permission rules of the Permission prompts switches into .claude/settings.local.json, removes only what it recorded, and offers old hand rules for adoption (`--adopt-permissions`) (PERM-5).
+- `settings set permissions.*` (and the board's switch) syncs those rules in the same call and puts the switch back if the sync fails; turning a switch on from the Claude Code session asks you, also with approvals.ask off (rule permission-grant, PERM-6).
 - add and start check a mission's "Owned files:" statement against owned_files (planChecks.ownershipProse: warn, refuse or off), and the mission-path warning skips paths owned by suffix, gitignored paths, Source paragraphs and inline "Do NOT touch" sentences, naming at most 3 (OWN-1).
 
 ### Fixed
