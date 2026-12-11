@@ -27,6 +27,10 @@ branch, merging and pushing; you only do your track.
   handover and PARTIAL, as the mission describes.
 - Shared folders (e.g. `node_modules`) are linked into the worktree by `prepare-track`: NEVER `npm install` or
   `npm ci` in the worktree.
+- **Shell:** use Bash for every shell command. Use PowerShell only when Bash is missing on the machine (no Bash tool,
+  or it cannot start) or a command needs a Windows-only cmdlet (for example `Get-CimInstance`), and say why in
+  `track-result.md`. The push guard denies PowerShell lines it cannot read (`$env:X = …`, `$LASTEXITCODE`, `$_` in a
+  script block, a variable as the command); in Bash write `X=value command` instead.
 - Gates: run the precheck first (`ravenseat gates --precheck`: the cheapest checks on the changed files, stops at the
   first red one). Only a green precheck goes on to the class's full gate, as the mission says (D and D+:
   `ravenseat gates --full`, must be green before delivery). Never run the quick gate on top of it: `ravenseat receive`
