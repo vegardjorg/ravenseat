@@ -85,4 +85,17 @@ function denyReason(p, step) {
   );
 }
 
-module.exports = { ownerPending, isQueueStep, isQueueAgent, denyReason };
+/**
+ * OWNER-ACK (owner 11.12): a message from the owner that has come in (not one still waiting in the input queue) gets
+ * a visible receipt before any other tool call: one line of text that says it was received and what happens with it.
+ * Owner: "Now I send in questions and there is no confirmation that you have seen them."
+ */
+function ackReason(p, tool) {
+  const quote = String(p.text || '').replace(/\s+/g, ' ').slice(0, 300);
+  return (
+    `OWNER ACK: the owner wrote at ${p.at} ("${quote}") and has had no receipt. Before ${tool || 'the next tool call'}, write` +
+    ' one line to the owner: that the message is received and what you do with it now (answer, or when). Then go on.'
+  );
+}
+
+module.exports = { ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason };

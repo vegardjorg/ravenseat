@@ -8,6 +8,8 @@
 // Only the main session (no agent_id in the payload) and only in a project with queue.config.json. Fails OPEN: a
 // missing or unreadable transcript, a bad payload or any error gives no decision. Off with
 // RAVENSEAT_OWNER_FIRST=off. Reads at most the last 3 MB of the transcript.
+// OWNER-ACK (owner 11.12): every tool call (matcher "*") is denied while an owner message that has come in has had no
+// line of text since, so the owner always gets a receipt first. Off with RAVENSEAT_OWNER_ACK=off.
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
@@ -47,15 +49,19 @@ function main(raw) {
   const p = H.read(JSON.parse(String(raw || '{}').replace(/^\uFEFF/, '')));
   if (!p || p.agent.id || p.agent.type) return; // a subagent: the owner talks to the main session
   if (!p.transcript || !projectHasQueue(p.cwd)) return;
-  const { ownerPending, isQueueStep, isQueueAgent, denyReason } = require('./lib/clients/claude/ownerPending.js');
+  const { ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason } = require('./lib/clients/claude/ownerPending.js');
   const input = p.tool.input || {};
   let step = null;
   if (p.tool.name === 'Agent' || p.tool.name === 'Task') step = isQueueAgent(input.subagent_type) ? `Starting ${input.subagent_type}` : null;
-  else step = isQueueStep(input.command);
-  if (!step) return;
+  else if (p.tool.name === 'Bash' || p.tool.name === 'PowerShell') step = isQueueStep(input.command);
+  const ack = process.env.RAVENSEAT_OWNER_ACK !== 'off';
+  if (!step && !ack) return;
   const state = ownerPending(readTail(p.transcript));
   if (!state.pending) return;
-  process.stdout.write(JSON.stringify(H.deny('PreToolUse', denyReason(state, step))));
+  // A queue step waits for the answer (OWNER-FIRST). Any other tool call waits only for a receipt (OWNER-ACK), and only
+  // for a message that has come in: one still waiting in the input queue arrives after this tool call.
+  if (step) process.stdout.write(JSON.stringify(H.deny('PreToolUse', denyReason(state, step))));
+  else if (!state.waiting) process.stdout.write(JSON.stringify(H.deny('PreToolUse', ackReason(state, p.tool.name))));
 }
 
 let raw = '';
