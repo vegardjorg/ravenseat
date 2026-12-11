@@ -264,7 +264,9 @@ describe('lib/awayMode.js', () => {
   it('away apply runs an approved line once and marks it applied', () => {
     const p = project();
     const target = path.join(p.folder, 'applied.txt');
-    const line = `node -e "require('fs').appendFileSync('applied.txt','1')"`;
+    // A script file, not inline node -e: an inline file write is an orchestrator shell-shape deny (ORCH-SHELL-1).
+    fs.writeFileSync(path.join(p.folder, 'w.mjs'), "import fs from 'node:fs'; fs.appendFileSync('applied.txt', '1');\n");
+    const line = 'node w.mjs';
     approved(p, line);
     const r = p.away('apply', '--by', 'owner');
     expect(r.stdout).toContain('ask-1: applied');
@@ -274,11 +276,19 @@ describe('lib/awayMode.js', () => {
     expect(fs.readFileSync(target, 'utf8')).toBe('1'); // once
   });
 
+  it('the push guard denies a main-session heredoc file write with the Write pointer (ORCH-SHELL-1, FR-85)', () => {
+    const p = project();
+    const r = p.push(`cat > notes.md <<'EOF'\nx\nEOF`);
+    expect(r.permissionDecision).toBe('deny');
+    expect(String(r.permissionDecisionReason)).toMatch(/Write/);
+  });
+
   it('a queued override line runs when the guard asks the same question the owner answered', () => {
     const p = project();
     // A queue call by a path that does not exist (it fails at once), then a marker. The guard's ask at home is the
     // reason the hook stores with the record (hookAway, finding.reason).
-    const line = `node no-such-dir/queue.mjs merge X --allow-guard; node -e "require('fs').writeFileSync('ran.txt','1')"`;
+    fs.writeFileSync(path.join(p.folder, 'ran.mjs'), "import fs from 'node:fs'; fs.writeFileSync('ran.txt', '1');\n");
+    const line = `node no-such-dir/queue.mjs merge X --allow-guard; node ran.mjs`;
     const home = p.push(line);
     expect(home.permissionDecision).toBe('ask');
     const reason = String(home.permissionDecisionReason).replace(/^push-guard: /, '').split('\n')[0];
