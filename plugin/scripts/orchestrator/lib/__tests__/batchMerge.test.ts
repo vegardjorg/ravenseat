@@ -281,7 +281,31 @@ describe('merge --batch: one gate run for N merges (red first)', { concurrent: t
     expect((await p.run('merge', '--batch', '--resume')).out).toContain('No cut-off batch merge');
   });
 
-  // ---- BM-2b L5: the resume on the other bases and a half-done done step (the test above covers only base_before) ----
+  it('pushBatch counts each task, push-check sees no external commit, and undo <id> reverts a single task from the batch', async () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    p.track('C', { 'c.txt': 'C\n' });
+    expect((await p.run('merge', '--batch', '--without-fill')).code).toBe(0);
+    const git = G.makeGit(p.repo);
+    const batch = PB.readBatch(git, { from: p.start, to: 'develop', prefix: 'queue/' });
+    expect(batch.tasks).toEqual(['A', 'B', 'C']);
+    const rows = G.classify(git, G.readFirstParents(git, { from: p.start, to: 'develop' }), { from: p.start });
+    expect(rows.filter((x: { source: string }) => x.source === 'external')).toEqual([]);
+
+    const u = await p.run('undo', 'B', '--yes');
+    expect(u.code).toBe(0);
+    expect(fs.existsSync(path.join(p.repo, 'b.txt'))).toBe(false);
+    expect(fs.existsSync(path.join(p.repo, 'a.txt'))).toBe(true);
+    expect(fs.existsSync(path.join(p.repo, 'c.txt'))).toBe(true);
+    expect(p.find('B').status).toBe('waiting');
+    expect(p.find('A').status).toBe('done');
+  });
+});
+
+// ---- BM-2b L5: the resume on the other bases and a half-done done step (the test above covers only base_before) ------
+// A describe of its own: its temp repos run after the one above, not on top of it (each test merges a batch first).
+describe('BM-2b L5: merge --batch --resume on a moved base, a base at or past the tip, a half-done done step', { concurrent: true, timeout: 240_000 }, () => {
 
   /** A batch of `ids` merged for real, then the merge state a cut-off run leaves (`cutOff`), the queue as `p.tasks`. */
   async function landedBatch(ids: string[]) {
@@ -327,7 +351,7 @@ describe('merge --batch: one gate run for N merges (red first)', { concurrent: t
     expect(fs.existsSync(stateFile)).toBe(false);
   });
 
-  it('BM-2b L5: a resume on a base already at the tip, or past it with the tip in it, skips the fast-forward and finishes', async () => {
+  it('BM-2b L5: a resume on a base already at the tip skips the fast-forward and finishes', async () => {
     // At the tip: the crash came after the fast-forward, before it was recorded.
     const at = await landedBatch(['A', 'B']);
     at.p.writeQueue();
@@ -342,7 +366,9 @@ describe('merge --batch: one gate run for N merges (red first)', { concurrent: t
       expect(at.p.find(id).merge_commit).toBe(at.landed[i].commit);
     }
     expect(fs.existsSync(at.stateFile)).toBe(false);
+  });
 
+  it('BM-2b L5: a resume on a base past the tip (the tip in it) never moves the base back and finishes', async () => {
     // Past it: someone merged on top meanwhile; the base holds the tip, so it is never moved back.
     const past = await landedBatch(['A', 'B']);
     const later = past.commitOn('later.txt');
@@ -383,27 +409,6 @@ describe('merge --batch: one gate run for N merges (red first)', { concurrent: t
     expect(p.find('C').status).toBe('done');
     expect(p.find('C').merge_commit).toBe(landed[2].commit);
     expect(fs.existsSync(stateFile)).toBe(false);
-  });
-
-  it('pushBatch counts each task, push-check sees no external commit, and undo <id> reverts a single task from the batch', async () => {
-    const p = project();
-    p.track('A', { 'a.txt': 'A\n' });
-    p.track('B', { 'b.txt': 'B\n' });
-    p.track('C', { 'c.txt': 'C\n' });
-    expect((await p.run('merge', '--batch', '--without-fill')).code).toBe(0);
-    const git = G.makeGit(p.repo);
-    const batch = PB.readBatch(git, { from: p.start, to: 'develop', prefix: 'queue/' });
-    expect(batch.tasks).toEqual(['A', 'B', 'C']);
-    const rows = G.classify(git, G.readFirstParents(git, { from: p.start, to: 'develop' }), { from: p.start });
-    expect(rows.filter((x: { source: string }) => x.source === 'external')).toEqual([]);
-
-    const u = await p.run('undo', 'B', '--yes');
-    expect(u.code).toBe(0);
-    expect(fs.existsSync(path.join(p.repo, 'b.txt'))).toBe(false);
-    expect(fs.existsSync(path.join(p.repo, 'a.txt'))).toBe(true);
-    expect(fs.existsSync(path.join(p.repo, 'c.txt'))).toBe(true);
-    expect(p.find('B').status).toBe('waiting');
-    expect(p.find('A').status).toBe('done');
   });
 });
 
