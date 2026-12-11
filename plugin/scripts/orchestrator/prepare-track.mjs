@@ -245,9 +245,11 @@ const branchText = CONTINUE
   let note = 'context pack skipped (no owned files)';
   try {
     const { dataFolder } = require('./lib/queueConfig.js');
-    const queue = JSON.parse(fs.readFileSync(path.join(dataFolder(), 'queue.json'), 'utf8'));
+    const queueFile = path.join(dataFolder(), 'queue.json');
+    const queue = fs.existsSync(queueFile) ? JSON.parse(fs.readFileSync(queueFile, 'utf8')) : { tasks: [] };
     const ids = [TRACK, TRACK.replace(/-r\d+$/i, '')];
     const task = (queue.tasks ?? []).find((t) => ids.includes(t?.id));
+    if (!task) note = 'context pack skipped (no task in the queue)';
     const owned = [...(task?.owned_files ?? []), ...(task?.shared_patch ?? [])].filter((p) => typeof p === 'string');
     if (owned.length) {
       const CP = require('./lib/contextPack.js');
