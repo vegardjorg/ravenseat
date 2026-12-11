@@ -20,7 +20,7 @@ import {
 import { guardWeakening, logWeakened } from './settings.mjs';
 import { captureOn, draftFromAnswer, notFromTrack, writeProposal } from './catalog.mjs';
 import { logEvent } from './events.mjs';
-import { logTime } from './tracks.mjs';
+import { logTime, questionIdSlip } from './tracks.mjs';
 
 // The decision rows in the time log (section 7.1 of plans/autonomi-nivaa-utredning.md): one per answer, fail open.
 const DROWS = require('./lib/decisionRows.js');
@@ -68,6 +68,7 @@ export function cmdResolve() {
           }
         : null;
     // --early: answer a checkpoint (PG-4) before its stage is done; without it resolve refuses one that is still hidden.
+    const slip = questionIdSlip(queue, sp, a); if (slip) die(slip);
     const s = L.resolve(queue, sp, { answer, choice, by: val('--by') ?? null, early: a.includes('--early'), now });
     if (s.error.length) die(`Nothing resolved:\n  ${s.error.join('\n  ')}`);
     // The answer (with a choice: the choice's text and the note) is written into the mission of every task that waits

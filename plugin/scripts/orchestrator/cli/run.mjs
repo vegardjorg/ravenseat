@@ -24,7 +24,7 @@ import {
 } from './context.mjs';
 import {
   attemptRows, dailyUsageFor, findGone, findTranscript, findWithoutAgent, loadSlotsLine, logStart, makeTrackBlocks, markStarted, measureLoad, readTimeLog,
-  missionMark, reserveAttempt, runningAttempt, scratchpadFor, syncAttempts, takenForMigr, trackReport, trackRoots,
+  missionMark, reserveAttempt, runningAttempt, scratchpadFor, scratchpadHint, syncAttempts, takenForMigr, trackReport, trackRoots,
 } from './tracks.mjs';
 import { askedLine, triageReason, triageState, writeTriageSteps } from './triage.mjs';
 import { detectPushes, logEvent, logLoad, logQueueSession } from './events.mjs';
@@ -996,7 +996,7 @@ export function cmdResume() {
   const dead = running ? (findGone(queue, [o], resumeRows).find((x) => x.id === id) ?? null) : null;
   if (running && !dead) die(AT.blockMessage(id, running, CLI));
   const scratch = scratchpadFor(o.scratchpad ?? null);
-  if (!scratch) die(`${use}\nNeeds --scratchpad <folder> (or QUEUE_SCRATCHPAD).`);
+  if (!scratch) die(`${use}\nNeeds --scratchpad <folder> (or QUEUE_SCRATCHPAD).${scratchpadHint(queue, a)}`);
   const branch = o.branch ?? branchFor(id);
   if (!branchInfo(branch).exists)
     die(`Branch ${branch} does not exist; resume continues a branch that exists (otherwise fill --ids).`);
