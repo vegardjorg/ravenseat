@@ -1,4 +1,4 @@
-node scripts/orchestrator/queue.mjs tidy [--execute [--yes]] [--demo] [--json]   (merged worktrees and branches left
+node scripts/orchestrator/queue.mjs tidy [--execute [--yes]] [--demo] [--json] [--unlock-agent-locked]   (merged worktrees and branches left
                                                                behind: lists every worktree git knows, wherever it
                                                                lives, merged or not, clean or not, locked, active task;
                                                                merged queue branches with no worktree; demo folders.
@@ -6,4 +6,7 @@ node scripts/orchestrator/queue.mjs tidy [--execute [--yes]] [--demo] [--json]  
                                                                clean, unlocked worktrees no active task uses (links
                                                                first, then the folder, git worktree prune, git branch
                                                                -d) after y/N; no terminal and no --yes deletes nothing.
-                                                               --demo --execute removes the demo folders. lib/tidy.js)
+                                                               --demo --execute removes the demo folders.
+                                                               --unlock-agent-locked: Claude Code's own agent lock
+                                                               no longer keeps a merged, clean worktree (a manual lock
+                                                               does). lib/tidy.js)

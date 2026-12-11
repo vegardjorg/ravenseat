@@ -434,3 +434,56 @@ describe('ravenseat tidy: fast paths (TIDY-FAST-1)', () => {
     expect(p.cli('--sizes').out).not.toMatch(/size not measured/);
   });
 });
+
+describe('ravenseat tidy: Claude Code agent locks (TIDY-LOCK-1)', () => {
+  const AGENT = 'claude agent agent-a2c7d591891494877 (pid 4242)';
+
+  it('isAgentLock knows only the agent lock, and the porcelain keeps the lock reason', () => {
+    expect(T.isAgentLock(AGENT)).toBe(true);
+    expect(T.isAgentLock('owner keeps this one')).toBe(false);
+    expect(T.isAgentLock('')).toBe(false);
+    const w = T.parseWorktrees(`worktree /r\nHEAD 1\nbranch refs/heads/main\n\nworktree /r/w\nHEAD 2\nlocked ${AGENT}\n`);
+    expect(w[1]).toMatchObject({ locked: true, lockReason: AGENT });
+  });
+
+  it('an agent lock keeps a merged, clean worktree without the flag; with it the worktree goes and its record is pruned', () => {
+    const p = project();
+    const wt = p.worktree('agent-1');
+    p.g('worktree', 'lock', '--reason', AGENT, wt);
+    expect(T.tidyWorktree(wt, p.opts({ execute: true })).reason).toBe('locked');
+    expect(fs.existsSync(wt)).toBe(true);
+    expect(T.tidyWorktree(wt, p.opts({ execute: true, unlockAgentLocked: true })).status).toBe('removed');
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(p.g('worktree', 'list')).not.toContain('agent-1');
+    expect(fs.readFileSync(path.join(p.shared, 'sentinel.txt'), 'utf8')).toBe('keep me\n');
+  });
+
+  it('a manual lock, an active task and uncommitted work stay even with the flag', () => {
+    const p = project();
+    const manual = p.worktree('manual-2');
+    p.g('worktree', 'lock', '--reason', 'owner keeps this one', manual);
+    const active = p.worktree('queue-C-2');
+    p.g('worktree', 'lock', '--reason', AGENT, active);
+    const dirty = p.worktree('dirty-2');
+    p.g('worktree', 'lock', '--reason', AGENT, dirty);
+    fs.writeFileSync(path.join(dirty, 'wip.txt'), 'x\n');
+    const o = p.opts({ execute: true, unlockAgentLocked: true, tasks: [{ id: 'C-2', status: 'running', branch: 'queue-C-2' }] });
+    expect(T.tidyWorktree(manual, o).reason).toBe('locked');
+    expect(T.tidyWorktree(active, o).reason).toMatch(/active task C-2/);
+    expect(T.tidyWorktree(dirty, o).reason).toMatch(/uncommitted/);
+    for (const wt of [manual, active, dirty]) expect(fs.existsSync(wt), wt).toBe(true);
+    expect(p.g('worktree', 'list', '--porcelain')).toContain(`locked ${AGENT}`);
+  });
+
+  it('a removal that does not go through locks the worktree again with the original reason', () => {
+    const p = project();
+    const wt = p.worktree('relock-3', { withLink: false });
+    p.g('worktree', 'lock', '--reason', AGENT, wt);
+    // A link the tidy rules do not know makes removeFolderSafely refuse.
+    link(path.join(wt, 'other-link'), p.shared);
+    const r = T.removeWorktreeFolder({ path: wt, agentLock: AGENT, locked: false }, p.opts({ unlockAgentLocked: true, sharedLinks: [] }));
+    expect(r.status).not.toBe('removed');
+    expect(fs.existsSync(wt)).toBe(true);
+    expect(p.g('worktree', 'list', '--porcelain')).toContain(`locked ${AGENT}`);
+  });
+});

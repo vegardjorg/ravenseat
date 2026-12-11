@@ -16,6 +16,8 @@
 //                                      without --execute; with it, no question, and the merged branch goes too
 //   --json                             the read-only picture as JSON
 //   --sizes                            also the folder sizes (off by default: it walks every file of every worktree)
+//   --unlock-agent-locked              TIDY-LOCK-1: Claude Code's own agent lock ("claude agent agent-<id>") no longer keeps
+//                                      a merged, clean worktree; it is unlocked, removed, and locked again if removal fails
 //
 // Never touches the main checkout or the worktree it runs in, never `git worktree remove`, never `git branch -D`.
 // The push guard denies the command to queue agents (it is not in lib/pushGuard.js AGENT_QUEUE_COMMANDS): deleting is
@@ -105,12 +107,12 @@ async function askYes(question) {
  * --worktree <path> [--execute]: one named worktree (FR-18, lib/tidy.js tidyWorktree). No y/N question: naming the
  * folder and --execute is the choice, and the orchestrator runs it with no terminal. Exit 1 when it stays.
  */
-function tidyOne(target, execute) {
+function tidyOne(target, execute, unlockAgentLocked = false) {
   if (!target || target.startsWith('--')) {
     console.error(`Usage: ${CLI} tidy --worktree <path> [--execute]`);
     process.exit(2);
   }
-  const r = T.tidyWorktree(target, tidyOptions({ execute }));
+  const r = T.tidyWorktree(target, tidyOptions({ execute, unlockAgentLocked }));
   const name = `${r.path}${r.branchName ? ` (${r.branchName})` : ''}`;
   if (r.status === 'would-remove') {
     console.log(`${name} can go: ${r.reason} (the age rule tidy.minAgeHours is skipped for a named worktree).`);
@@ -129,11 +131,13 @@ function tidyOne(target, execute) {
 
 export async function cmdTidy() {
   const execute = a.includes('--execute');
-  if (a.includes('--worktree')) return tidyOne(a[a.indexOf('--worktree') + 1], execute);
+  // TIDY-LOCK-1: a worktree kept only by Claude Code's agent lock may go (a manual lock always stays).
+  const unlockAgentLocked = a.includes('--unlock-agent-locked');
+  if (a.includes('--worktree')) return tidyOne(a[a.indexOf('--worktree') + 1], execute, unlockAgentLocked);
   const demo = a.includes('--demo');
   const yes = a.includes('--yes');
   // TIDY-FAST-1: no folder sizes by default (a walk of up to 400k files per worktree); --sizes asks for them.
-  const picture = T.scan(tidyOptions({ sizes: a.includes('--sizes') }));
+  const picture = T.scan(tidyOptions({ sizes: a.includes('--sizes'), unlockAgentLocked }));
   if (a.includes('--json')) {
     console.log(JSON.stringify(picture, null, 2));
     return;
@@ -161,7 +165,7 @@ export async function cmdTidy() {
       return;
     }
   }
-  const r = T.execute(tidyOptions({ demo }));
+  const r = T.execute(tidyOptions({ demo, unlockAgentLocked }));
   console.log(`\nRemoved: ${r.removed.length}`);
   for (const x of r.removed) console.log(`  ${x.kind}: ${x.name}`);
   console.log(`Kept: ${r.skipped.length}`);

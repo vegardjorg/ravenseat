@@ -285,7 +285,7 @@ export function tidyAfterMerge(branch, { resume, start, keepTrack = false }) {
   // proved the work is in the base. The branch itself goes below with git branch -d, as before.
   if (CONFIG.tidy?.afterMerge === true) {
     try {
-      for (const line of require('./lib/tidy.js').tidyBranch(branch, tidyOptions({ minAgeHours: 0 }))) console.log(line);
+      for (const line of require('./lib/tidy.js').tidyBranch(branch, tidyOptions({ minAgeHours: 0, unlockAgentLocked: true }))) console.log(line);
     } catch (e) {
       console.log(`Tidy: the cleanup failed, the merge stands: ${e?.message ?? e}`);
     }
