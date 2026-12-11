@@ -145,3 +145,31 @@ describe('writeReviewIndex', () => {
     }
   });
 });
+
+// (7) The wiring: receive writes the index from the same diff it writes to diff.patch (after a fix round that is the
+// delta, so index and diff.patch never disagree), and every reviewer agent reads diff-index.md first.
+describe('reviewIndex wiring (receive and the reviewer agents)', () => {
+  const ORCH = path.resolve(__dirname, '..', '..');
+  const AGENTS = path.resolve(ORCH, '..', '..', 'agents');
+
+  it('receive writes diff-index.md from the package diff, next to diff.patch', () => {
+    const src = fs.readFileSync(path.join(ORCH, 'cli', 'merge', 'receive.mjs'), 'utf8');
+    expect(src).toMatch(/writeFileSync\(path\.join\(folder, 'diff\.patch'\), packageDiff\)/);
+    expect(src).toMatch(/writeReviewIndex\(\{[\s\S]{0,80}diff: packageDiff/);
+  });
+
+  it.each([
+    'reviewer.md',
+    'reviewer-security.md',
+    'reviewer-tests.md',
+    'reviewer-design.md',
+    'reviewer-docs.md',
+    'reviewer-gap.md',
+    'reviewer-challenger.md',
+    'reviewer-light.md',
+  ])('%s tells the reviewer to read diff-index.md first', (name) => {
+    const text = fs.readFileSync(path.join(AGENTS, name), 'utf8');
+    expect(text).toMatch(/Read `(00-package\.md` and `)?diff-index\.md` first/);
+    expect(text).not.toMatch(/Read `00-package\.md` and `diff\.patch` first/);
+  });
+});

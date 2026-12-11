@@ -407,7 +407,20 @@ export function receivePackage({
       )
     : { copy, skipped };
   const packageStat = delta ? (gitLarge(['diff', '--stat', range]) ?? '') : stat;
-  fs.writeFileSync(path.join(folder, 'diff.patch'), delta ? (gitLarge(['diff', range]) ?? '') : diff);
+  const packageDiff = delta ? (gitLarge(['diff', range]) ?? '') : diff;
+  fs.writeFileSync(path.join(folder, 'diff.patch'), packageDiff);
+  // REVIEW-INDEX: the same diff split per file (diffs/) with diff-index.md (file, lines changed, risk hint), so a
+  // reviewer reads the index first and opens only the files it needs. diff.patch stays whole beside it.
+  try {
+    const RS = require('./lib/reviewSignals.js');
+    require('./lib/reviewIndex.js').writeReviewIndex({
+      folder,
+      diff: packageDiff,
+      riskOf: (e) => RS.signalHits({ config: CONFIG, changedPaths: [e.file], diff: e.text }).map((h) => h.name),
+    });
+  } catch (err) {
+    console.log(`WARN ${id}: diff index not written (${String(err?.message ?? err).slice(0, 200)}); reviewers read diff.patch.`);
+  }
   if (delta) {
     fs.writeFileSync(path.join(folder, 'diff-full.patch'), diff);
     if (delta.findings && fs.existsSync(delta.findings)) {
