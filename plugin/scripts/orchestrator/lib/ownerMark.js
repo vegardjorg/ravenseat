@@ -192,6 +192,36 @@ function verifyRelay(message, id, round, opts = {}) {
   return same ? { ok: true, line: m[2] } : { ok: false, why: "the mark is not this mission's" };
 }
 
+/**
+ * Why a task cannot take a relay now, or null. A track works on it while the task is running, and in a fix round in
+ * continue mode, where the task stays in review while the agent that delivered goes on (cli/run.mjs, `resumed` mode
+ * continue; neither status nor attempt changes, so the mark is still that agent's mission mark). A cloud task's
+ * mission is built elsewhere and carries no mark (receive does not check it either), so a mark would mean nothing there.
+ */
+function relayRefusal(o) {
+  if (!o) return 'unknown task';
+  if (o.cloud) return "it is a cloud task: its mission is built elsewhere and has no owner mark, so the track could not check one";
+  if (o.status === 'running') return null;
+  const last = Array.isArray(o.resumed) ? o.resumed[o.resumed.length - 1] : null;
+  if (o.status === 'review' && last?.mode === 'continue') return null;
+  return `the task is ${o.status}, not running (nor in a fix round in continue mode), so no track is there to receive it`;
+}
+
+/**
+ * The task id and the owner's line from the arguments after `relay`. Every word after the id is the line, those that
+ * start with `--` too ("merge, but not with --force"), except the `--by <who>` pair.
+ * @returns {{ id: string|null, line: string }}
+ */
+function relayArgs(args) {
+  const rest = [];
+  for (let i = 0; i < (args ?? []).length; i++) {
+    if (args[i] === '--by') i++;
+    else if (!String(args[i]).startsWith('--by=')) rest.push(String(args[i]));
+  }
+  const [id = null, ...words] = rest;
+  return { id: id && !id.startsWith('--') ? id : null, line: words.join(' ') };
+}
+
 /** The bonus text the relay records on the task (the owner's words and the round, never the mark). */
 function relayRecord(line, round, now) {
   return `OWNER_RELAY (${String(now).slice(0, 10)}, round ${Number(round) || 0}): ${oneLine(line)}`;
@@ -199,5 +229,5 @@ function relayRecord(line, round, now) {
 
 module.exports = {
   KEY_FILE, WHY, RELAY_MAX, on, keyOf, markFor, frameLines, tag, suspicious, foreignClaims, receiveLines, packageSection,
-  relayLineError, relayMessage, verifyRelay, relayRecord,
+  relayLineError, relayMessage, verifyRelay, relayRecord, relayRefusal, relayArgs,
 };

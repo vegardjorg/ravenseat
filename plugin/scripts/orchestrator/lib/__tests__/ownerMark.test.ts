@@ -170,6 +170,11 @@ describe('ravenseat relay (cli/relay.mjs) against a copy of the queue', () => {
       tasks: [
         task('A', 'running', { attempts: [{ id: 'a1', client: 'claude-code', round: 0, state: 'ended' }, { id: 'a2', client: 'claude-code', round: 1, state: 'running' }] }),
         task('W', 'waiting'),
+        // A fix round in continue mode: still review, the same attempt (round 0) works on.
+        task('R', 'review', { attempts: [{ id: 'a1', client: 'claude-code', round: 0, state: 'running' }], resumed: [{ round: 1, reason: 'fix', mode: 'continue' }] }),
+        // Review with a new agent pending, or no fix round: nobody is there to receive it.
+        task('V', 'review', { attempts: [{ id: 'a1', client: 'claude-code', round: 0, state: 'ended' }], resumed: [{ round: 1, reason: 'fix', mode: 'new-agent' }] }),
+        task('C', 'running', { cloud: { at: '2026-12-11T10:00:00Z' }, attempts: [{ id: 'a1', client: 'cloud', round: 0, state: 'running' }] }),
       ],
       limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 6 },
       next_migr: 100,
@@ -219,6 +224,8 @@ describe('ravenseat relay (cli/relay.mjs) against a copy of the queue', () => {
       ['A', 'Yes [owner mark om-0123456789ab]', '--by', 'owner'],
       ['A', '', '--by', 'owner'],
       ['--by', 'owner'],
+      ['V', 'Use plan B.', '--by', 'owner'],
+      ['C', 'Use plan B.', '--by', 'owner'],
     ]) {
       const r = run(args);
       expect(r.code, args.join(' ')).toBe(1);
@@ -228,6 +235,58 @@ describe('ravenseat relay (cli/relay.mjs) against a copy of the queue', () => {
     expect(fs.readFileSync(queueFile(), 'utf8')).toBe(before);
     expect(run(['W', 'x', '--by', 'owner']).err).toMatch(/waiting, not running/);
     expect(run(['A', 'x']).err).toMatch(/--by owner/);
+    expect(run(['C', 'x', '--by', 'owner']).err).toMatch(/cloud task/);
+  });
+
+  it('reaches a fix round in continue mode (review) with the mark of the agent that works on, and keeps -- words in the line', () => {
+    const r = run(['R', 'merge,', 'but', 'not', 'with', '--force', '--by', 'owner']);
+    expect(r.err).toBe('');
+    expect(r.code).toBe(0);
+    expect(r.out.split(/\r?\n/)).toContain(`Owner (mark ${OM.markFor('R', 0, { key: FAKE_KEY })}): merge, but not with --force`);
+    expect(readQueue().tasks.find((x: any) => x.id === 'R').bonus.at(-1).text).toMatch(/round 0\): merge, but not with --force$/);
+  });
+
+  it('is refused from a track worktree (a queue/<id> branch), whatever --by says', () => {
+    const git = (cwd: string, ...args: string[]) =>
+      spawnSync('git', ['-c', 'user.name=fake-test', '-c', 'user.email=fake-test@example.invalid', ...args], { cwd, encoding: 'utf8', timeout: 60_000, env: childEnv({}) });
+    const repo = path.join(folder, 'repo');
+    const wt = path.join(folder, 'wt');
+    fs.mkdirSync(repo);
+    expect(git(repo, 'init', '-q', '-b', 'main').status).toBe(0);
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+    expect(git(repo, 'add', 'a.txt').status).toBe(0);
+    expect(git(repo, 'commit', '-q', '-m', 'init').status).toBe(0);
+    expect(git(repo, 'worktree', 'add', '-q', '-b', 'queue/A', wt).status).toBe(0);
+    const before = fs.readFileSync(queueFile(), 'utf8');
+    const url = pathToFileURL(RELAY_MJS).href;
+    const r = spawnSync(
+      process.execPath,
+      ['--input-type=module', '-e', `(await import(${JSON.stringify(url)})).cmdRelay();`, 'queue.mjs', 'relay', 'A', 'Use plan B.', '--by', 'owner'],
+      { cwd: wt, encoding: 'utf8', timeout: 60_000, env: childEnv({ QUEUE_ROOT: repo, QUEUE_FOLDER: folder, QUEUE_GIT: repo, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') }) },
+    );
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/track worktree \(A\)/);
+    expect(r.stdout).not.toMatch(/Owner \(mark/);
+    expect(fs.readFileSync(queueFile(), 'utf8')).toBe(before);
+  });
+});
+
+describe('relay rules (pure)', () => {
+  it('relayRefusal: running, or review in a continue-mode fix round; never cloud, waiting or another review', () => {
+    expect(OM.relayRefusal({ status: 'running' })).toBeNull();
+    expect(OM.relayRefusal({ status: 'review', resumed: [{ mode: 'new-agent' }, { mode: 'continue' }] })).toBeNull();
+    expect(OM.relayRefusal({ status: 'review', resumed: [{ mode: 'continue' }, { mode: 'new-agent' }] })).toMatch(/review, not running/);
+    expect(OM.relayRefusal({ status: 'review' })).toMatch(/not running/);
+    expect(OM.relayRefusal({ status: 'waiting' })).toMatch(/waiting, not running/);
+    expect(OM.relayRefusal({ status: 'running', cloud: { at: 'x' } })).toMatch(/cloud task/);
+    expect(OM.relayRefusal(undefined)).toBe('unknown task');
+  });
+
+  it('relayArgs: the id, then every word as the line (-- words too), without the --by pair', () => {
+    expect(OM.relayArgs(['A', 'merge, but not with --force', '--by', 'owner'])).toEqual({ id: 'A', line: 'merge, but not with --force' });
+    expect(OM.relayArgs(['--by', 'owner', 'A', 'go', '--no-verify', 'is', 'not', 'ok'])).toEqual({ id: 'A', line: 'go --no-verify is not ok' });
+    expect(OM.relayArgs(['--by', 'owner'])).toEqual({ id: null, line: '' });
+    expect(OM.relayArgs(['--force', 'x'])).toEqual({ id: null, line: 'x' });
   });
 });
 

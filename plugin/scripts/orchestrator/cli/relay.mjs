@@ -7,8 +7,9 @@
 //        lib/ownerMark.js). The tool computes the mark from the local key; the key is never printed. The owner's words
 //        are recorded on the task (bonus and remarks, so a later round's mission carries them under its own mark) and
 //        in the changelog (`ravenseat undo` takes it back).
-//        Refused (exit 1, nothing written): without --by owner, from a track worktree, for a task that is not running,
-//        for an empty line, a line over 2000 characters or a line with a mark in it, and when the mission has no
+//        Every word after the id is the line, words that start with `--` too, except the `--by <who>` pair.
+//        Refused (exit 1, nothing written): without --by owner, from a track worktree, for a task that is not running
+//        (a fix round in continue mode, still in review, counts as running), for a cloud task, for an empty line, a line over 2000 characters or a line with a mark in it, and when the mission has no
 //        mark (injection.ownerMark off, or no key).
 //
 // Why: a track reads only text with its mission's mark as the owner's word, so a decision the orchestrator relayed
@@ -18,7 +19,7 @@
 // Tested in: lib/__tests__/ownerMark.test.ts.
 // =============================================================
 
-import { CLI, die, editLogged, L, lastEntry, positional, queueBranchId, require, val } from './context.mjs';
+import { a, CLI, die, editLogged, L, lastEntry, queueBranchId, require, val } from './context.mjs';
 import { missionMark } from './tracks.mjs';
 
 const OM = require('./lib/ownerMark.js');
@@ -26,7 +27,8 @@ const AT = require('./lib/logic/attempt.js');
 
 export function cmdRelay() {
   const usage = `${CLI} relay <id> "<owner chat line>" --by owner`;
-  const [id, ...words] = positional(1, ['--by']);
+  // Every word after the id is the owner's line, words that start with `--` too (fix round 1, L1), except `--by <who>`.
+  const { id, line } = OM.relayArgs(a.slice(1));
   if (!id) die(`relay: no task. Usage: ${usage}`);
   // Only the owner's own words: the CLI cannot see who typed the command, so --by owner is the caller's statement,
   // and the permission rules ask the owner for it (an override with --by owner always asks).
@@ -38,19 +40,16 @@ export function cmdRelay() {
   // A track never relays: its branch says who it is, whatever --by says.
   const inTrack = queueBranchId();
   if (inTrack) die(`relay ${id}: refused: run from a track worktree (${inTrack}); only the main session relays the owner's words.`);
-  const line = words.join(' ');
   const lineError = OM.relayLineError(line);
   if (lineError) die(`relay ${id}: refused: ${lineError}. Usage: ${usage}`);
 
   const now = new Date().toISOString();
   const r = editLogged('relay', (queue) => {
     const o = (queue.tasks ?? []).find((x) => x.id === id);
-    if (!o) die(`relay ${id}: refused: unknown task ${id}.`);
-    if (o.status !== 'running')
-      die(
-        `relay ${id}: refused: the task is ${o.status}, not running, so no track is there to receive it. ` +
-          `A decision for its next mission: ${CLI} edit ${id} --bonus "<line>".`,
-      );
+    // Running, or a fix round in continue mode (still review); never a cloud task (lib/ownerMark.js relayRefusal).
+    const refusal = OM.relayRefusal(o);
+    if (refusal)
+      die(`relay ${id}: refused: ${refusal}.${o && !o.cloud ? ` A decision for its next mission: ${CLI} edit ${id} --bonus "<line>".` : ''}`);
     const round = AT.current(o)?.round ?? 0;
     const mark = missionMark(o, round);
     if (!mark)
