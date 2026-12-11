@@ -672,6 +672,16 @@ const STANDARD = Object.freeze({
     '.mcp.json',
     'CLAUDE.md', // instructions to the orchestrator session (any folder: Claude Code loads nested ones too)
     'CLAUDE.local.md',
+    // Other tools' instruction files (TTM-3): they steer Codex, Cursor, Copilot and other agents the way CLAUDE.md and
+    // .claude/ steer Claude. AGENTS.md in any folder (nested ones are read too); copilot-instructions.md by its exact
+    // path, so it stays protected when a project removes .github/.
+    'AGENTS.md',
+    '.agents/', // agent skills and settings shared across tools
+    '**/.agents/',
+    '.cursor/', // Cursor rules and settings (nested .cursor/rules are read too)
+    '**/.cursor/',
+    '.codex/', // Codex project config
+    '.github/copilot-instructions.md',
     '.npmrc', // npm config (any folder): script-shell, registries and tokens
     '.yarnrc', // yarn 1 config (yarn-path runs a file)
     '.yarnrc.yml', // yarn 2+ config: yarnPath runs arbitrary JavaScript
