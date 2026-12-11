@@ -1124,6 +1124,27 @@ if (mode === 'full' && require('./lib/gateEvidence.js').modeOf(K) === 'external'
   console.log(`EXTERNAL CI: ${reason}. The full gate runs here.`);
 }
 
+// FULL-HINT (FR-50): when only tests and docs changed since the newest full run on the first-parent line (the same plan
+// --delta and the push check read, lib/gateEvidence.js deltaPlan), a --delta run proves this tip in about a minute.
+// One line, then the full run goes on (no stop). Only where --delta could run: evidence recorded, deltaProof on, a
+// clean committed tip. Any error reading the store or git just leaves the line out.
+if (mode === 'full' && START.sha && START.clean === true && evidenceWanted().wanted) {
+  try {
+    const GE = require('./lib/gateEvidence.js');
+    const file = evidenceFile();
+    if (file && GE.deltaProofOn(K)) {
+      const plan = GE.deltaPlan(GE.readStore(file).entries, { sha: START.sha, cfg: K, git: (a) => git(...a) });
+      if (plan.ok) {
+        const hint = `FULL: delta proves this: ravenseat gates --delta (only tests and docs changed since the ${plan.red ? 'red' : 'green'} full run at ${plan.base.slice(0, 12)}, ${plan.back} commit(s) back). The full run goes on.`;
+        console.log(hint);
+        if (logFile) fs.appendFileSync(logFile, `${hint}\n`);
+      }
+    }
+  } catch {
+    /* error-ignored: the hint is advice only; the full run goes on without it */
+  }
+}
+
 /** gh run list for a sha: { runs } or { error }. The real gh, or the QUEUE_CI_GH test module. Never throws. */
 async function ghRunList(sha) {
   const args = ['run', 'list', '--commit', sha, '--json', 'databaseId,name,workflowName,status,conclusion,headSha', '--limit', '100'];

@@ -789,7 +789,8 @@ checkout or with ravenseat's own `--evidence` run:
   when A..T is only those root docs and no test file, and A's full run is green, the push check, the push guard, the
   board and the GitHub texts accept T with no delta run, saying "full GREEN at A, only docs since (no tests to run)";
   `gates --delta` there still runs the quick gates (lint) and says the same. A red A with a docs-only change is never
-  proven (nothing was fixed).
+  proven (nothing was fixed). `ravenseat gates --full` on such a tip prints `FULL: delta proves this: ravenseat gates
+  --delta` at its start (the same plan) and goes on (FR-50).
 - Out of the agents' reach: the push guard denies a queue agent's shell command that names the store or passes
   `--evidence` or `--cwd` to the gate runner, or that writes `queue.json`, `base-health.json` or `queue.config.json`
   (a redirection to one, or one named with a writing command such as `cp`, `mv`, `rm`, `tee`, `sed -i`, `Set-Content`
@@ -1154,6 +1155,8 @@ commit. Projects with gates and the harness as their safety net push 20 to 500+ 
   `ravenseat/batch-<date>` to the base tip and prints its push (the branch must be in `push.allowBranches`, so the push
   guard judges it), then `ravenseat pr --post` opens the PR. Ravenseat never runs `git push` itself, every `--post`
   asks first, and a failed post never fails the push. The details: [GitHub issues](queue.md#github-issues).
+- **A release (the order, FR-49).** Fixes and the version bump first, each with its targeted tests, then one
+  `ravenseat gates --full` on the release tip, never a full run before the bump and another after it.
 
 | Key | Default | Meaning |
 |---|---|---|
