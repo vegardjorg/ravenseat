@@ -1335,8 +1335,12 @@ Windows, so there are four layers:
   locally: a script file the agent writes and then runs, a path built at run time or held in an unknown variable, and a
   process that outlives its run; the fingerprint at receive is the net for those, and the agents run as the same OS
   user, so this is a guard against mistakes and casual tampering, not a security boundary (`lib/controlFiles.js`).
-- **The main session's overrides ask the owner.** A queue agent is denied the overrides; the orchestrator may use
-  them, so a line in a report or a document that talks it into one is the risk there. With `approvals.ask` (on) the
+- **The main session's overrides ask the owner, when the owner turns it on.** A queue agent is denied the overrides;
+  the orchestrator may use them, so a line in a report or a document that talks it into one is the risk there.
+  `approvals.ask` is off by default (owner decision 10.12.2026: the owner's chat yes is the owner's word; turning it on
+  needs no confirmation, turning it off from on asks for `--i-understand`, and the default is never listed as
+  weakened). Off, only the GitHub writes (`gh-write`, `outbound-github`) and an owner-mode push ask in the main
+  session; the agents' denies are the same either way. With `approvals.ask` on the
   push guard answers `ask` on the main session's `merge` or `merge-track` with `--allow-*` or `--force*`,
   `--i-understand`, `--by owner` or `--by theBoard` (also `--set-by`), `surface accept`, `owner-log accept`,
   `helpers approve` and a call to the board's `/api/` (a loopback address on `board.port`, or the `X-Queue-Key`

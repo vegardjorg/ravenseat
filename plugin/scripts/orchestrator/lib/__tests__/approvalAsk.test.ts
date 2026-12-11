@@ -17,10 +17,51 @@ const PB = require('../pushBatch.js');
 const ROOT = path.resolve('/work/repo');
 
 describe('setupOf', () => {
-  it('on unless approvals.ask is exactly false', () => {
-    expect(AA.setupOf({}).ask).toBe(true);
-    expect(AA.setupOf({ approvals: { ask: 'no' } }).ask).toBe(true);
+  // ASK-OFF (owner decision 10.12): off by default, on only when the project sets approvals.ask true.
+  it('off unless approvals.ask is exactly true', () => {
+    expect(AA.setupOf({}).ask).toBe(false);
+    expect(AA.setupOf(undefined).ask).toBe(false);
+    expect(AA.setupOf({ approvals: {} }).ask).toBe(false);
+    expect(AA.setupOf({ approvals: { ask: 'yes' } }).ask).toBe(false);
     expect(AA.setupOf({ approvals: { ask: false } }).ask).toBe(false);
+    expect(AA.setupOf({ approvals: { ask: true } }).ask).toBe(true);
+    // A GitHub write's --post asks whatever ask says (cli/ghWrite.mjs takes that dialog as the yes).
+    expect(AA.setupOf({}).post).toBe(true);
+    expect(AA.setupOf({ approvals: { ask: false } }).post).toBe(true);
+  });
+});
+
+describe('ASK-OFF: overrideFinding with approvals.ask off keeps only a GitHub write', () => {
+  const R = 'raven' + 'seat';
+  const OFF = { ask: false, boardPort: 2000 };
+  it.each([
+    `${R} merge Q-1 --allow-guard`,
+    `${R} settings set secretScan.enabled false --i-understand`,
+    `${R} resolve Q-1 --answer "yes" --by owner`,
+    `${R} helpers approve my-helper --sha256 abc`,
+    `${R} board --key-file k.txt`,
+    'curl -s -H "X-Queue-Key: k" -X POST http://127.0.0.1:2000/api/action',
+    `x=--allow-guard; ${R} merge Q-1 $x`,
+  ])('off: %s gives no ask; on and a caller that does not say still ask', (command) => {
+    expect(AA.overrideFinding(command, OFF)).toBeNull();
+    expect(AA.overrideFinding(command, { ...OFF, ask: true })?.decision).toBe('ask');
+    expect(AA.overrideFinding(command, { boardPort: 2000 })?.decision).toBe('ask');
+  });
+  it.each([
+    [`${R} issues report --post`, 'outbound-github'],
+    [`${R} pr --post`, 'outbound-github'],
+    [`${R} merge Q-1 --allow-guard && ${R} release-notes --github --tag v1 --post`, 'outbound-github'],
+    [`x=--post; ${R} pr $x`, 'override-unread'],
+  ])('off: %s still asks (%s)', (command, rule) => {
+    const f = AA.overrideFinding(command, OFF);
+    expect(f?.decision).toBe('ask');
+    expect(f?.rule).toBe(rule);
+    expect(f?.approval).toBe(true);
+  });
+  it('off: the reason of a mixed line names only the GitHub write', () => {
+    const f = AA.overrideFinding(`${R} merge Q-1 --allow-guard; ${R} pr --post`, OFF);
+    expect(f?.reason).toContain('pr --post');
+    expect(f?.reason).not.toContain('merge');
   });
 });
 

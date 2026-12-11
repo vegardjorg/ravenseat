@@ -39,7 +39,9 @@ function project(config: Record<string, unknown> = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-away-'));
   temporary.push(folder);
   const configFile = path.join(folder, 'queue.config.json');
-  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', ...config }));
+  // ASK-OFF (owner 10.12): approvals.ask is off by default; away mode turns the main session's asks into queued
+  // denies, so these projects switch the asks on.
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', approvals: { ask: true }, ...config }));
   fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
   const env = cleanEnv({ QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') });
   const push = (command: string) => {

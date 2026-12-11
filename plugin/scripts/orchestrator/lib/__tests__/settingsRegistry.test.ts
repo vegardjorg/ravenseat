@@ -436,7 +436,6 @@ describe('the weakening rows from the design', () => {
     ['controlFiles.guard', false],
     ['controlFiles.fingerprint', false],
     ['guardLog.enabled', false],
-    ['approvals.ask', false],
     ['push.ownerAsk', false],
     ['gates.fromKnownBugs', 'auto'],
     ['gateEvidence.mode', 'external'],
@@ -464,6 +463,20 @@ describe('the weakening rows from the design', () => {
     const more = { ...QC.STANDARD.reviewers, D: ['reviewer', 'reviewer-security'] };
     expect(row('reviewers').weakens?.(more, QC.STANDARD.reviewers)).toBe(false);
     expect(row('push.mode').weakens?.('owner', 'owner')).toBe(false);
+  });
+
+  // ASK-OFF (owner decision 10.12, om-ea7fa0959be1): approvals.ask is off by default. Off never weakens against an off
+  // default (doctor and the board list nothing), off from on weakens (the confirm, lib/settingsView.js needsConfirm),
+  // and on never weakens (no confirm). Judged against both standards, so it holds before and after the default moves.
+  it('ASK-OFF: approvals.ask off weakens only against on, and on never weakens', () => {
+    const r = ROWS.find((x) => x.key === 'approvals.ask') as Row;
+    expect(r.weakens?.(false, false)).toBe(false);
+    expect(r.weakens?.(false, true)).toBe(true);
+    expect(r.weakens?.(true, false)).toBe(false);
+    expect(r.weakens?.(true, true)).toBe(false);
+    expect(r.explanation).toMatch(/^Off by default\./);
+    expect(r.whyNot).toMatch(/\S{3}/);
+    expect(r.changes).toMatch(/agents stay denied/);
   });
 
   it('B4: ownership.sharedPatchCollides is an advanced guard row, full mode only, with its reason', () => {

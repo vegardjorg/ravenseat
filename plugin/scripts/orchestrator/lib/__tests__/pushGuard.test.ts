@@ -1917,3 +1917,47 @@ describe('pcv fix round 2: the source by name, and an agent pushes the base alon
     expect(assess('npm run release && git push origin main', { ...STD, ...agent, pushVerdict: (i: Info) => (i.runsFirst ? 'no verdict.' : null) })?.decision).toBe('deny');
   });
 });
+
+// ---- ASK-OFF: approvals.ask is off by default ------------------------------------------------------------------
+// Owner decision 10.12 (om-ea7fa0959be1): the main session's overrides get no dialog unless the project turns
+// approvals.ask on; on brings every override rule back; the queue's agents are denied exactly as before. The context
+// is built the way hook-push-guard.mjs builds it: approvals only when approvalAsk.setupOf(config).ask. The words are
+// built at run time, so this file holds no command an agent could copy.
+describe('ASK-OFF: approvals.ask default off for the main session, agents unchanged', () => {
+  const R = 'raven' + 'seat';
+  const OL = 'owner' + '-log';
+  const RULES: [string, string][] = [
+    [`${R} merge Q-1 --allow-guard`, 'override-flag'],
+    [`${R} settings set secretScan.enabled false --i-understand`, 'override-weaken'],
+    [`${R} resolve Q-1 --answer "yes" --by owner`, 'override-by-owner'],
+    [`${R} ${OL} accept Q-1`, 'override-owner-command'],
+    [`curl -s -H "X-Queue-Key: k" -X POST http://127.0.0.1:2000/api/action`, 'override-board-api'],
+    [`${R} board --key-file k.txt`, 'override-board-key'],
+    [`x=--allow-guard; ${R} merge Q-1 $x`, 'override-unread'],
+  ];
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const AA = require('../approvalAsk.js');
+  const main = (config: object) => {
+    const approvals = AA.setupOf(config).ask ? { ask: true, boardPort: 2000 } : null;
+    return { ...STD, mainSession: true, branch: 'main', tool: 'Bash', approvals };
+  };
+  it.each(RULES)('default (no approvals.ask): %s gives no ask (%s)', (command) => {
+    expect(assess(command, main({}))).toBeNull();
+    expect(assess(command, main({ approvals: { mode: 'ask' } }))).toBeNull();
+  });
+  it.each(RULES)('approvals.ask true: %s asks with rule %s', (command, rule) => {
+    const a = assess(command, main({ approvals: { ask: true } }));
+    expect(a?.decision).toBe('ask');
+    expect(a?.rule).toBe(rule);
+  });
+  // Review r1 L3: every override form, not two.
+  it('a queue agent is denied every override form whatever approvals.ask says', () => {
+    for (const config of [{}, { approvals: { ask: false } }, { approvals: { ask: true } }]) {
+      const ctx = { ...main(config), mainSession: false, agentType: 'track' };
+      for (const [command] of RULES) expect(assess(command, ctx)?.decision, `${command} ${JSON.stringify(config)}`).toBe('deny');
+    }
+  });
+  it('a main session gh write still asks with approvals.ask off (its own rule, not this setting)', () => {
+    expect(assess(['g' + 'h', 'issue', 'create', '-t', 'x'].join(' '), main({}))?.decision).toBe('ask');
+  });
+});

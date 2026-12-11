@@ -128,6 +128,14 @@ describe('ravenseat doctor: repo state', () => {
     expect(p.named('permission-hook')[0].status).toBe('OK');
   }, 60_000);
 
+  // ASK-OFF (owner decision 10.12, om-ea7fa0959be1): approvals.ask off is the default, so doctor never names the
+  // default as a weakened guard.
+  it('a project that never set approvals.ask: no settings line names it as weakened', () => {
+    const p = project([]);
+    const lines = p.json().checks.filter((c) => c.name === 'settings' || /weaken/i.test(c.message));
+    for (const c of lines) expect(`${c.message} ${c.fix ?? ''}`, c.name).not.toContain('approvals.ask');
+  }, 60_000);
+
   it('a broken settings file is not this check’s business (no crash, no FAIL)', () => {
     const p = project([]);
     fs.mkdirSync(path.join(p.root, '.claude'));

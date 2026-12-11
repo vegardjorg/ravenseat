@@ -61,7 +61,7 @@ const GUARD_KEYS = [
   'secretScan.enabled', 'secretScan.atReceive', 'secretScan.testPrefix', 'secretScan.allowlist',
   'permissionsCheck.enabled', 'dbGuard.localOnly', 'gitignoreCheck.enabled', 'claudeFingerprint', 'controlFiles.guard',
   'guards.stateFiles', 'controlFiles.fingerprint', 'guardLog.enabled', 'guards.secretReads', 'guards.onHookFailure',
-  'guards.unreadCommand', 'redact.envValues', 'approvals.ask', 'agentGuard.enabled', 'agentGuard.except',
+  'guards.unreadCommand', 'redact.envValues', 'agentGuard.enabled', 'agentGuard.except',
   'agentGuard.queueRules', 'guards.agentNetwork', 'guards.agentPackages', 'agentPushBlock.enabled',
   'ownership.sharedPatchCollides', 'mergeGuard.mode', 'ownership.foreignStop', 'push.ownerAsk', 'push.irreversible',
   'push.unreadAsk', 'push.fullGateAsk', 'push.verdictAsk', 'push.tagAsk', 'wiring.stop', 'reviewItems.stop',
@@ -93,6 +93,8 @@ const NO_ADVICE = Object.freeze({
   'communication.mode': TASTE,
   // AUTO-2: whether a guard question is a dialog or a queued owner question follows when the owner is at the screen.
   'approvals.mode': 'Whether a guard question is a dialog or waits as a queued owner question follows when the owner is at the screen, which no machine or project fact shows.',
+  // ASK-OFF (owner 10.12): off by default, so GUARD ("its default is the safe value") does not fit; on is the owner's choice.
+  'approvals.ask': 'Whether the main session\'s overrides wait for a dialog is how far the owner trusts their own chat yes; no machine or project fact shows it.',
   ...Object.fromEntries(GUARD_KEYS.map((k) => [k, GUARD])),
 });
 
