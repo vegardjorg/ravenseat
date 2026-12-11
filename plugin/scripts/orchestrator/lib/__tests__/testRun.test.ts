@@ -167,6 +167,22 @@ describe('the pure parts', async () => {
     expect(T.findTrackWorktree({ tasks, id: 'a;b', porcelain, tipOf }).error).toMatch(/not a task id/);
   });
 
+  it('findTrackWorktree refuses the main checkout, even with the task branch checked out there', () => {
+    const porcelain = ['worktree /main', 'HEAD aaa', 'branch refs/heads/queue/M', '', 'worktree /wt/T', 'HEAD bbb', 'branch refs/heads/queue/T', ''].join('\n');
+    const tipOf = (b: string) => ({ 'queue/M': 'aaa', 'queue/T': 'bbb' } as Record<string, string>)[b] ?? null;
+    const tasks = [{ id: 'M' }, { id: 'T' }];
+    expect(T.findTrackWorktree({ tasks, id: 'M', porcelain, tipOf }).error).toMatch(/main checkout/);
+    expect(T.findTrackWorktree({ tasks, id: 'T', porcelain, tipOf }).folder).toBe(path.resolve('/wt/T'));
+  });
+
+  it('checkFiles refuses a file name that starts with "-"', () => {
+    const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'test-run-dash-')));
+    temporary.push(folder);
+    fs.writeFileSync(path.join(folder, '-a.test.ts'), '');
+    expect(T.checkFiles(folder, ['-a.test.ts'], { platform: 'linux' }).error).toMatch(/may not start with "-"/);
+    expect(T.checkFiles(folder, ['--reporter=x'], { platform: 'linux' }).error).toMatch(/Refused/);
+  });
+
   it('checkFiles on Windows reads a backslash as a slash; elsewhere it is refused', () => {
     const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'test-run-files-')));
     temporary.push(folder);

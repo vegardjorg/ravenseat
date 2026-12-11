@@ -17,6 +17,8 @@
 // No files: refused, because the whole suite is the quick gate's job (`ravenseat gates --quick --in <id>`).
 // The worktree is found the way receive finds it (cli/merge/evidence.mjs trackCwd, lib/doneCheck.js trackWorktree):
 // the task's branch (its `branch`, else <branchPrefix><id>) checked out, else a worktree detached at the branch's tip.
+// The main checkout is refused even when it has the branch checked out (no track evidence from the main tree).
+// A file name may not start with "-" (it would reach the runner as an option).
 // The run is `queue.mjs heavy -- <line>` with the worktree as its folder, so it waits for a slot of the machine queue
 // (lib/gateQueue.js), gets its own temp folder and the short output, exactly as `ravenseat heavy` does by hand.
 // Exit codes: the runner's (through heavy); 1 refused (unknown task, no worktree, a bad file, no runner set); 2 usage.
@@ -54,7 +56,24 @@ export function findTrackWorktree({ tasks, id, prefix = 'queue/', porcelain, tip
   const branch = typeof task.branch === 'string' && task.branch ? task.branch : `${prefix}${key}`;
   const found = require('../lib/doneCheck.js').trackWorktree(porcelain, branch, tipOf(branch));
   if (!found) return { error: `Task ${key} has no worktree: no worktree has ${branch} checked out or sits at its tip.` };
-  return { folder: path.resolve(found.path), branch, detached: found.detached };
+  const folder = path.resolve(found.path);
+  // The main checkout (the first porcelain block) is never a track's worktree: a run there with --in would count as the
+  // main tree's run and write gate evidence without --evidence (review PERM-2 M1).
+  const main = mainCheckout(porcelain);
+  if (main && sameFolder(main, folder))
+    return { error: `Task ${key}'s branch ${branch} is checked out in the main checkout ${folder}, not in a track worktree; refused.` };
+  return { folder, branch, detached: found.detached };
+}
+
+/** The main checkout's folder: the `worktree` line of the first porcelain block, or null. */
+function mainCheckout(porcelain) {
+  const first = String(porcelain ?? '').split(/\r?\n/).find((l) => l.startsWith('worktree '));
+  return first ? path.resolve(first.slice('worktree '.length)) : null;
+}
+
+/** Whether two resolved folders are the same (case-insensitive on Windows). */
+function sameFolder(a, b) {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
 /** The real path of `p`, or null when it does not exist. */
@@ -80,6 +99,8 @@ export function checkFiles(folder, files, { platform = process.platform } = {}) 
   for (const raw of files) {
     const f = platform === 'win32' ? String(raw).replace(/\\/g, '/') : String(raw);
     if (!SAFE_FILE.test(f)) return { error: `Refused "${raw}": a test file name may only hold letters, digits and . _ / @ -.` };
+    // A leading "-" would reach the runner as an option (review PERM-2 L2).
+    if (f.startsWith('-')) return { error: `Refused "${raw}": a test file name may not start with "-" (the runner would read it as an option).` };
     if (f.startsWith('/') || f.split('/').includes('..')) return { error: `Refused "${raw}": give the path relative to the worktree root, without "..".` };
     const real = realOrNull(path.resolve(root, f));
     if (!real) return { error: `Refused "${raw}": no such file in ${root}.` };

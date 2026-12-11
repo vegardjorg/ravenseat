@@ -105,6 +105,15 @@ describe('gates --quick --in <id>', () => {
     expect(p.folders()).toEqual([]);
   });
 
+  it('a task whose branch is checked out in the main checkout: exit 1, nothing runs (review PERM-2 M1)', () => {
+    const p = project();
+    execFileSync('git', ['-C', p.repo, 'switch', '-q', 'queue/U'], { stdio: 'ignore' });
+    const r = p.run('--in', 'U');
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/main checkout/);
+    expect(p.folders()).toEqual([]);
+  });
+
   it('--in with --cwd, or without an id, is a usage error', () => {
     const p = project();
     expect(p.run('--in', 'T', '--cwd', p.repo).code).toBe(2);
