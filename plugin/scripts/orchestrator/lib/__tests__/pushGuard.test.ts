@@ -1950,11 +1950,29 @@ describe('ASK-OFF: approvals.ask default off for the main session, agents unchan
     expect(a?.decision).toBe('ask');
     expect(a?.rule).toBe(rule);
   });
+  // GH-POST-SPLIT-1: the GitHub writes' --post (rule outbound-github in the main session), also built from split tokens.
+  const P = '--po' + 'st';
+  const OUTBOUND: [string, string][] = [
+    [`${R} pr ${P}`, 'outbound-github'],
+    [`${R} issues report ${P}`, 'outbound-github'],
+    [`${R} release-notes --github --tag v1.0.0 ${P}`, 'outbound-github'],
+    [`a=--po; ${R} pr \${a}st`, 'override-unread'],
+  ];
   // Review r1 L3: every override form, not two.
   it('a queue agent is denied every override form whatever approvals.ask says', () => {
     for (const config of [{}, { approvals: { ask: false } }, { approvals: { ask: true } }]) {
       const ctx = { ...main(config), mainSession: false, agentType: 'track' };
-      for (const [command] of RULES) expect(assess(command, ctx)?.decision, `${command} ${JSON.stringify(config)}`).toBe('deny');
+      for (const [command] of [...RULES, ...OUTBOUND]) expect(assess(command, ctx)?.decision, `${command} ${JSON.stringify(config)}`).toBe('deny');
+    }
+  });
+  it('a main session --post asks with rule outbound-github whatever approvals.ask says (ASK-OFF)', () => {
+    for (const ask of [false, true]) {
+      const ctx = { ...STD, mainSession: true, branch: 'main', tool: 'Bash', approvals: { ask, boardPort: 2000 } };
+      for (const [command, rule] of OUTBOUND.slice(0, 3)) {
+        const a = assess(command, ctx);
+        expect(a?.decision, `${command} ask=${ask}`).toBe('ask');
+        expect(a?.rule).toBe(rule);
+      }
     }
   });
   it('a main session gh write still asks with approvals.ask off (its own rule, not this setting)', () => {

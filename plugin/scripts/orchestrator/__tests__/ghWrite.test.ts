@@ -16,6 +16,7 @@
 // =============================================================
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { done, setup } from './ghWriteFixture';
 import * as GE from '../lib/gateEvidence';
@@ -222,6 +223,98 @@ describe('GH-5: release notes', () => {
     expect(w[0]).toContain('--draft');
     expect(w[0]).not.toContain('--latest');
     expect(w[0][w[0].indexOf('--target') + 1]).toBe(a);
+  });
+});
+
+// GH-POST-SPLIT-1 (ASK-OFF security review 11.12): the push guard asks for a post only when the shell line Claude Code
+// ran holds a literal --post, so a --post built at run time (`a=--po; ravenseat pr ${a}st`) got no dialog and posted
+// with no TTY. ghWrite now reads that line from the process tree (QUEUE_POST_PROCESSES: a list file, honoured only
+// with QUEUE_GH, tests) and refuses a --post it does not hold. The words are built at run time.
+describe('GH-POST-SPLIT-1: --post must be literal in the command line Claude Code ran', () => {
+  const R = 'raven' + 'seat';
+  const P = '--po' + 'st';
+  const CLAUDE = { pid: 4242, ppid: 1, name: 'claude.exe', cmd: 'claude --continue' };
+  /** setup() with the process list (the CLI's parent is this process) and CLAUDECODE as given. */
+  type Proc = { pid: number; ppid: number; name: string; cmd: string };
+  const withTree = (shell: { name: string; cmd: string } | Proc[] | null, { claudeCode = '1' as string | null } = {}) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-post-split-'));
+    const file = path.join(dir, 'processes.json');
+    const list = Array.isArray(shell)
+      ? shell
+      : shell
+        ? [{ pid: process.pid, ppid: CLAUDE.pid, ...shell }, CLAUDE]
+        : [{ pid: process.pid, ppid: 1, name: 'node', cmd: 'node vitest' }];
+    fs.writeFileSync(file, JSON.stringify(list));
+    const before = { list: process.env.QUEUE_POST_PROCESSES, cc: process.env.CLAUDECODE };
+    process.env.QUEUE_POST_PROCESSES = file;
+    if (claudeCode == null) delete process.env.CLAUDECODE;
+    else process.env.CLAUDECODE = claudeCode;
+    try {
+      const p = setup({ issues: { onPush: 'comment' } });
+      const sha = p.merge('A-1');
+      p.pushed();
+      p.writeQueue([done('A-1', sha, { issue: { repo: 'acme/tool', number: 12 } })]);
+      expect(p.rs(['issues', 'report']).code).toBe(0);
+      return p;
+    } finally {
+      for (const [k, v] of [['QUEUE_POST_PROCESSES', before.list], ['CLAUDECODE', before.cc]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  };
+  const bash = (line: string) => ({ name: 'bash.exe', cmd: `"C:\\Program Files\\Git\\bin\\bash.exe" -c "source /c/x.sh && eval '${line}' < /dev/null"` });
+
+  it('a --post built from split tokens is refused: no gh write', () => {
+    const p = withTree(bash(`a=--po; ${R} issues report \${a}st`));
+    const r = p.rs(['issues', 'report', P]);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/not written as one literal word/);
+    expect(r.out).toMatch(/Nothing posted/);
+    expect(p.writes()).toEqual([]);
+  });
+
+  it('a literal --post in the line posts (the push guard asked for it)', () => {
+    const p = withTree(bash(`${R} issues report ${P}`));
+    const r = p.rs(['issues', 'report', P]);
+    expect(r.code, r.out).toBe(0);
+    expect(p.writes().length).toBe(1);
+  });
+
+  it('a shell copy named claude below the tool line does not count: the outermost Claude Code process does', () => {
+    const p = withTree([
+      { pid: process.pid, ppid: 5150, name: 'claude.exe', cmd: `./claude.exe -c "${R} issues report ${P}"` },
+      { pid: 5150, ppid: CLAUDE.pid, ...bash(`cp /usr/bin/bash.exe claude.exe; a=--po; ./claude.exe -c "${R} issues report \${a}st"`) },
+      CLAUDE,
+    ]);
+    const r = p.rs(['issues', 'report', P]);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/not written as one literal word/);
+    expect(p.writes()).toEqual([]);
+  });
+
+  it('a line that cannot be seen (the PowerShell tool runs its script from an env value) is refused', () => {
+    const p = withTree({
+      name: 'powershell.exe',
+      cmd: 'powershell.exe -NoProfile -NonInteractive -Command "$__claudeCodeScript = $env:CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT; Invoke-Expression -Command $__claudeCodeScript"',
+    });
+    const r = p.rs(['issues', 'report', P]);
+    expect(r.code, r.out).toBe(1);
+    expect(p.writes()).toEqual([]);
+  });
+
+  it('run by Claude Code (CLAUDECODE=1) with no Claude Code process to read is refused', () => {
+    const p = withTree(null);
+    const r = p.rs(['issues', 'report', P]);
+    expect(r.code, r.out).toBe(1);
+    expect(p.writes()).toEqual([]);
+  });
+
+  it('outside Claude Code (no CLAUDECODE, no Claude Code process: a script or CI) the post is not judged here', () => {
+    const p = withTree(null, { claudeCode: null });
+    const r = p.rs(['issues', 'report', P]);
+    expect(r.code, r.out).toBe(0);
+    expect(p.writes().length).toBe(1);
   });
 });
 

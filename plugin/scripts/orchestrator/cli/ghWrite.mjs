@@ -26,7 +26,9 @@
 //
 // The yes: in the owner's own terminal (stdin a TTY) --post asks y/N here. From Claude Code the push guard asks first,
 // with Claude Code's own dialog (lib/approvalAsk.js, rule outbound-github, approvals.ask), and names the targets and
-// whether the repo is public, whatever approvals.ask says (ASK-OFF). In dontAsk and bypassPermissions
+// whether the repo is public, whatever approvals.ask says (ASK-OFF). The guard sees only the shell line, so without a
+// TTY this command reads that line from the process tree and refuses a --post it does not hold literally
+// (GH-POST-SPLIT-1, postLineRefusal: `a=--po; ravenseat pr ${a}st` got no dialog). In dontAsk and bypassPermissions
 // the guard denies instead. Queue agents are denied all of these by the push guard (they may run only the read-only
 // queue commands), and the command refuses on a queue branch or in a linked worktree.
 //
@@ -134,7 +136,95 @@ async function confirmed(label, summary) {
       `${label}: --post needs your yes, and approvals.ask is off, so the approval dialog cannot ask. Run it in your own ` +
         'terminal (it asks y/N there), or turn approvals.ask on. Nothing posted.',
     );
+  const why = postLineRefusal();
+  if (why)
+    die(
+      `${label}: ${why}, so the approval dialog did not ask for this post. Write --post as one literal word in a ` +
+        'Bash tool line, or run it in your own terminal (it asks y/N there). Nothing posted.',
+    );
   return true;
+}
+
+// GH-POST-SPLIT-1: the push guard (hook-push-guard.mjs, lib/approvalAsk.js rule outbound-github) asks for a post only
+// when the shell line holds a literal --post, so `a=--po; ravenseat pr ${a}st` reached here with no dialog. Without a
+// TTY, ghWrite reads the line Claude Code ran (the command line of the shell that Claude Code started, from the process
+// tree) and refuses a --post it does not hold. Fail closed under Claude Code (CLAUDECODE=1): a tree that cannot be read,
+// no Claude Code process in it, or a line that is not visible (the PowerShell tool hands its script over in an env
+// value) all refuse. Outside Claude Code (a script, CI) there is no dialog to match and the check does not apply.
+// QUEUE_POST_PROCESSES: a JSON list of { pid, ppid, name, cmd } instead of the machine's (tests); honoured only with
+// QUEUE_GH, so it never judges a real gh. With QUEUE_GH alone (the gh test module) the check is skipped: that module,
+// not gh, does the post.
+const CLAUDE_PROCESS = /^claude(?:\.exe)?$/i;
+const CLAUDE_CLI = /@anthropic-ai[\\/]claude-code[\\/]/i;
+const LITERAL_POST = /--post\b/i;
+
+/** The process list for the walk, or null when it cannot be read. */
+function processTree() {
+  if (process.env.QUEUE_GH && process.env.QUEUE_POST_PROCESSES) {
+    try {
+      return JSON.parse(fs.readFileSync(process.env.QUEUE_POST_PROCESSES, 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+  try {
+    if (process.platform === 'win32') {
+      // One process query, then only the chain above this process goes back (the whole list's JSON is large).
+      const script =
+        '[Console]::OutputEncoding = [Text.Encoding]::UTF8; $p = ' +
+        Number(process.ppid) +
+        '; $all = @{}; foreach ($x in (Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine)) { $all[[int]$x.ProcessId] = $x }; ' +
+        '$out = @(); for ($i = 0; $i -lt 64 -and $p; $i++) { $o = $all[[int]$p]; ' +
+        'if (-not $o) { break }; $out += [pscustomobject]@{ pid = $o.ProcessId; ppid = $o.ParentProcessId; name = $o.Name; cmd = $o.CommandLine }; ' +
+        'if ($o.ParentProcessId -eq $p) { break }; $p = $o.ParentProcessId }; ConvertTo-Json -InputObject $out -Compress';
+      const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+        encoding: 'utf8',
+        timeout: 45_000,
+        windowsHide: true,
+        maxBuffer: 16 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const parsed = JSON.parse(out || '[]');
+      return Array.isArray(parsed) ? parsed : [parsed];
+    }
+    // -ww: the whole command line (ps cuts it to the screen width otherwise, and the --post may be in the cut part).
+    const out = execFileSync('ps', ['-ww', '-eo', 'pid=,ppid=,comm=,args='], { encoding: 'utf8', timeout: 45_000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+    const list = [];
+    for (const l of out.split('\n')) {
+      const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(l);
+      if (m) list.push({ pid: Number(m[1]), ppid: Number(m[2]), name: m[3], cmd: m[4] });
+    }
+    return list;
+  } catch {
+    return null;
+  }
+}
+
+/** Why a --post without a TTY is refused (the line Claude Code ran does not hold it literally), or null. */
+function postLineRefusal() {
+  if (process.env.QUEUE_GH && !process.env.QUEUE_POST_PROCESSES) return null;
+  const claudeCode = process.env.CLAUDECODE === '1';
+  const list = processTree();
+  if (!Array.isArray(list)) return claudeCode ? 'the process tree could not be read to see the command line Claude Code ran' : null;
+  const byPid = new Map(list.filter((p) => p && Number.isFinite(Number(p.pid))).map((p) => [Number(p.pid), p]));
+  const isClaude = (p) => CLAUDE_PROCESS.test(path.basename(String(p.name ?? '').replace(/\\/g, '/'))) || CLAUDE_CLI.test(String(p.cmd ?? ''));
+  // The chain from the parent up to the root. The OUTERMOST Claude Code process counts: a line can start a copy of a
+  // shell named claude below it, never above it.
+  const chain = [];
+  const seen = new Set();
+  for (let at = byPid.get(Number(process.ppid)); at && chain.length < 64 && !seen.has(Number(at.pid)); at = byPid.get(Number(at.ppid))) {
+    seen.add(Number(at.pid));
+    chain.push(at);
+  }
+  let top = -1;
+  chain.forEach((p, i) => {
+    if (isClaude(p)) top = i;
+  });
+  if (top < 0) return claudeCode ? 'no Claude Code process was found above this command, so the line it ran cannot be read' : null;
+  const child = top > 0 ? chain[top - 1] : null;
+  if (!child) return 'the command line Claude Code ran could not be read';
+  if (/CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT/.test(String(child.cmd ?? ''))) return 'the PowerShell tool hands its line over out of sight, so the line cannot be read';
+  return LITERAL_POST.test(String(child.cmd ?? '')) ? null : '--post was not written as one literal word in the command line Claude Code ran';
 }
 
 /**
