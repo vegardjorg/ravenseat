@@ -41,6 +41,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-3",
+      "title": "Literal-list spread beside queue.mjs is read",
+      "explain": "runWords must read a spread made only of literal lists in a queue.mjs argument list instead of returning null, which makes every one-word string in the file a command word.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "A spread beside queue.mjs made of literal lists was treated as unknown, turning every one-word strin"
+      },
+      "command": "node --test tests/guards/literalSpreadCommandWords.test.mjs",
+      "task": "GATE-3",
+      "built": "2026-12-11",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
