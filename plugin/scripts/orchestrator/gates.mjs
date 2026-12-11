@@ -32,7 +32,9 @@
 //
 // Output: one line per gate (GREEN/RED + duration, and the first error line for red ones) and a final line.
 // Exit 0 when all are green (or no gates are set up), 1 otherwise, and 4 (NOT RUN) for a track's own --quick/--full run
-// where a command ran nothing on purpose and nothing was red (GT-1 item 4, see "NOT RUN" at the run loop).
+// where a command ran nothing on purpose and nothing was red (GT-1 item 4, see "NOT RUN" at the run loop), and 3 (NOT
+// COMPLETED) when the no-progress watchdog stopped a command (STALLED: no output and no child CPU for
+// gates.noProgressMin) and nothing else was red (RV-GWD, see STALL_EXIT).
 //   --log <file>  writes the whole output of each gate to the file (for debugging without filling the context).
 //   --timeout-sec <n>  (--quick/--full) one time budget for the whole list; a gate over it is red (ravenseat merge passes the
 //                 base gate's budget when the quick gates are the base gate, lib/baseHealth.js). GQ-1: the budget starts
@@ -552,7 +554,9 @@ function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, befor
       gates: ran,
       failed,
       timedOut,
-      timedOutGates: [...timedOutGates],
+      // RV-GWD: a stalled command and the ones not started after it are not completed either, so they are named with
+      // the time-outs (lib/baseHealth.js timeoutOnly: unverified, never red, unless a command was red before).
+      timedOutGates: [...new Set([...timedOutGates, ...stalledGates, ...skippedAfterStall])],
       flaky,
       flakyFiles,
       quarantined,
@@ -788,8 +792,15 @@ function runShell(command, { timeoutMs = null, progressMs = null, stallMs = null
     let settled = false;
     // GATE-WD: the no-progress watchdog (gates.noProgressMin). Every chunk of output re-arms it; a command silent for
     // stallMs is stopped as STALLED (not completed, never red), so a hung run frees the gate slot long before its budget.
+    // RV-GWD: rising child CPU is progress too (a silent step that computes is not hung). At half the limit of silence
+    // the CPU of the command's process tree is sampled (lib/gateQueue.js treeCpuMs), at the limit once more; a tree that
+    // used at least STALL_CPU_SHARE of one core in between re-arms the watchdog as output does. No reading (the tree is
+    // gone, the listing failed) is no progress: the stall stands.
     let stalled = false;
     let watchdog = null;
+    let probe = null;
+    let armed = 0; // bumped by every re-arm, so a sample or a check from before newer progress is dropped
+    let baseline = null; // Promise of the sample at half the limit ({ ms, at } or null), for the current `armed`
     let lastTestFile = null;
     // DP-4: one "still running" line every progressMs while the command runs (null: none, as for --precheck).
     // The minutes come from the tick count, not from Date.now(): a timer can fire a few ms early, and floor() of the
@@ -822,6 +833,7 @@ function runShell(command, { timeoutMs = null, progressMs = null, stallMs = null
       clearTimeout(timer);
       clearTimeout(grace);
       clearTimeout(watchdog);
+      clearTimeout(probe);
       if (ticker) clearInterval(ticker);
       runningChild = null;
       resolve({ status, out, timedOut, stalled, lastTestFile });
@@ -835,14 +847,32 @@ function runShell(command, { timeoutMs = null, progressMs = null, stallMs = null
         finish(null);
       }, 5000);
     };
+    const sampleCpu = async () => {
+      const ms = await GQ.treeCpuMs(child.pid);
+      return Number.isFinite(ms) ? { ms, at: Date.now() } : null;
+    };
     const arm = () => {
       if (stallMs == null || settled || timedOut || stalled) return;
+      const mine = ++armed;
+      baseline = null;
       clearTimeout(watchdog);
-      watchdog = setTimeout(() => {
-        if (settled || timedOut) return;
-        stalled = true;
-        stop();
-      }, Math.max(1, stallMs));
+      clearTimeout(probe);
+      probe = setTimeout(() => {
+        if (mine === armed && !settled) baseline = sampleCpu();
+      }, Math.max(1, Math.floor(stallMs / 2)));
+      watchdog = setTimeout(() => void judge(mine), Math.max(1, stallMs));
+    };
+    // The limit of silence is reached: busy (CPU rose since the half-way sample) re-arms, otherwise STALLED.
+    const judge = async (mine) => {
+      const moved = () => mine !== armed || settled || timedOut || stalled;
+      if (moved()) return;
+      const before = baseline ? await baseline : null;
+      if (moved()) return;
+      const after = before ? await sampleCpu() : null;
+      if (moved()) return;
+      if (cpuProgress(before, after)) return arm();
+      stalled = true;
+      stop();
     };
     // GT-1: the first pick line of the command's output (lib/gateBudget.js pickFromLine), read only in its first
     // PICK_SCAN_CHARS; onPick gives the new time left (ms) or null, and the time-out timer is set again to it.
@@ -886,6 +916,7 @@ function runShell(command, { timeoutMs = null, progressMs = null, stallMs = null
       if (stalled) return;
       timedOut = true;
       clearTimeout(watchdog);
+      clearTimeout(probe);
       stop();
     }
     if (timeoutMs != null) timer = setTimeout(onTime, Math.max(1, timeoutMs));
@@ -909,6 +940,21 @@ function noProgressMs() {
   const raw = K.gates?.noProgressMin;
   const min = raw == null ? 10 : Number(raw);
   return Number.isFinite(min) && min > 0 ? min * progressMinuteMs() : null;
+}
+
+/**
+ * RV-GWD: the CPU share of one core that counts as progress for the watchdog (5 %, as lib/gateQueue.js MIN_CPU_SHARE for
+ * STUCK): a hung test that only waits stays far under it, a step that computes goes far over.
+ */
+const STALL_CPU_SHARE = 0.05;
+
+/**
+ * RV-GWD: did the process tree use at least STALL_CPU_SHARE of one core between two samples ({ ms, at } from
+ * lib/gateQueue.js treeCpuMs)? A missing sample is no progress. Pure.
+ */
+function cpuProgress(before, after) {
+  if (!before || !after || !(after.at > before.at)) return false;
+  return after.ms - before.ms >= STALL_CPU_SHARE * (after.at - before.at);
 }
 
 /** The length of a minute for the progress lines (DP-4): 60 s, or QUEUE_GATE_MINUTE_MS in the tests. */
@@ -1458,9 +1504,17 @@ const failedGates = [];
 const timedOutGates = new Set();
 // GATE-WD: the commands the no-progress watchdog stopped (STALLED), and the ones not started after a stall. Both are
 // "not completed": in failedGates (not green) and kept apart from a real failure, like a time-out; never rerun.
+// RV-GWD: the evidence names them in timed_out_gates (recordEvidence), and a run whose only failures are these ends
+// with STALL_EXIT, never 1 (stallOnly).
 const stalledGates = new Set();
 const skippedAfterStall = [];
 const STALL_MS = noProgressMs();
+// RV-GWD: the exit code of a run that only stalled: 3, gates.mjs's NOT COMPLETED (as a wait that gave up, notCompleted):
+// merge --batch reads it as no verdict, lib/draftResult.js as TIMEOUT; receive and merge read the evidence (timeoutOnly).
+const STALL_EXIT = 3;
+/** RV-GWD: did this run stall, with nothing else keeping it from green (every failed command stalled or not started)? */
+const stallOnly = () =>
+  stalledGates.size > 0 && failedCount === failedGates.length && failedGates.every((c) => stalledGates.has(c) || skippedAfterStall.includes(c));
 // NOT RUN (GT-1 item 4): in a track's own run (QUEUE_GATE_RUN=own) a command that exits with lib/trackDiff.js
 // NOT_RUN_EXIT ran nothing on purpose (scripts/test-changed.mjs --gate with a FULL pick: a median 52 min against the
 // 900 s budget, so it could only time out). Neither green nor red: not in failedGates (no rerun, no fix brief), and
@@ -1717,7 +1771,7 @@ for (const command of gates) {
     failedGates.push(command);
     const limitMin = Math.round((STALL_MS / progressMinuteMs()) * 100) / 100;
     const line =
-      `${command.padEnd(width)} STALLED ${Math.round(sec)} s: no output for ${limitMin} min (gates.noProgressMin), stopped; ` +
+      `${command.padEnd(width)} STALLED ${Math.round(sec)} s: no output and no child CPU for ${limitMin} min (gates.noProgressMin), stopped; ` +
       `not completed, not red; last test file seen: ${r.lastTestFile ?? 'none'}`;
     console.log(line);
     if (logFile) fs.appendFileSync(logFile, `\n===== ${command} (stalled, ${Math.round(sec)} s) =====\n${r.out}\n${line}\n`);
@@ -2015,7 +2069,7 @@ const recorded = recordEvidence({
   kind: mode,
   ran: gates,
   failed: failedGates,
-  exit: failedCount === 0 && !deltaProblem ? 0 : 1,
+  exit: failedCount === 0 && !deltaProblem ? 0 : stallOnly() && !deltaProblem ? STALL_EXIT : 1,
   timedOut: timedOutAny,
   want: WANT,
   before: BEFORE,
@@ -2035,8 +2089,9 @@ const recorded = recordEvidence({
 // LH-T2b: the evidence is recorded, so the lock goes back now, before the flaky findings and the clean copy's removal.
 releaseEvidenceLock();
 // The store or the git surface changed while the gate commands ran: the run is red whatever the gates said.
-// Nothing red but a command that ran nothing (NOT RUN): 4, never 0.
-const exitCode = failedCount === 0 && !deltaProblem && !recorded.tampered && !surfaceChange ? (notRunGates.length ? 4 : 0) : 1;
+// Nothing red but a command that ran nothing (NOT RUN): 4, never 0. RV-GWD: nothing red but a stall: STALL_EXIT (3).
+const untouched = !deltaProblem && !recorded.tampered && !surfaceChange;
+const exitCode = failedCount === 0 && untouched ? (notRunGates.length ? 4 : 0) : stallOnly() && untouched ? STALL_EXIT : 1;
 logRun({
   kind: mode,
   // A NOT RUN command is left out of `gates` (and named in not_run), so the health view never counts it as a run.
@@ -2153,12 +2208,12 @@ process.exit(exitCode);
 function closingLine() {
   const log = logFile ? `, full log: ${logFile}` : '';
   if (stalledGates.size) {
-    // GATE-WD: a stall is said as one, apart from a real failure (the exit code stays "not green").
+    // GATE-WD: a stall is said as one, apart from a real failure (not green; exit STALL_EXIT when nothing else failed, see stallOnly).
     const notDone = failedGates.filter((c) => timedOutGates.has(c) || stalledGates.has(c) || skippedAfterStall.includes(c)).length;
     const redOnes = failedCount - notDone;
     const skipped = skippedAfterStall.length ? `, ${skippedAfterStall.length} not started after it` : '';
     const head = redOnes ? `RED: ${redOnes} of ${gates.length} gate(s) --${mode} failed and ` : 'STALLED: ';
-    return `${head}${[...stalledGates].join(' ; ')} stalled (no output for gates.noProgressMin)${skipped}; not completed, the slot was freed (${total} s)${log}`;
+    return `${head}${[...stalledGates].join(' ; ')} stalled (no output and no child CPU for gates.noProgressMin)${skipped}; not completed, the slot was freed (${total} s)${log}`;
   }
   const stopped = failedGates.filter((c) => timedOutGates.has(c)).length;
   const red = failedCount - stopped;
