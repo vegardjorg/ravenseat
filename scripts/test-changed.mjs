@@ -1237,8 +1237,67 @@ export function runWords(text) {
     }
     els.push(tokens.slice(start, i));
     if (!els.some((el) => el.some(isCli))) continue;
-    if (els.some((el) => isP(el[0], '.') && isP(el[1], '.') && isP(el[2], '.'))) return null;
+    for (const el of els) {
+      if (!(isP(el[0], '.') && isP(el[1], '.') && isP(el[2], '.'))) continue;
+      // PLF-27: a spread of literal lists only (...(approved ? ['--approved'] : [])) is read, its words count; any other
+      // spread ([Q, ...args]) can hold any word, so the caller takes every one-word string (null, as before)
+      const lit = literalSpread(el.slice(3));
+      if (!lit) return null;
+      for (const w of lit) words.add(w);
+    }
     for (const el of els) if (el.length === 1 && el[0].t === 'str' && /^[a-z][\w-]*$/.test(el[0].v)) words.add(el[0].v);
+  }
+  return words;
+}
+
+/**
+ * PLF-27: the one-word strings of a spread made only of literal lists: `[...]` or `cond ? [...] : [...]` (in parentheses
+ * or not), each list holding string literals only. Null for anything else (a name, a call, a template): its words cannot
+ * be read. Before, kickstart.mjs's `[QUEUE_PATH, 'add', '--file', f, ...(approved ? ['--approved'] : [])]` made every
+ * one-word string in the file a command word ('next' from `step.state !== 'next'`), which gave kickstart.mjs a false
+ * edge to cli/run.mjs and through it hook-push-guard.mjs one to gates.mjs and prepare-track.mjs.
+ */
+function literalSpread(tokens) {
+  let t = tokens;
+  while (t.length >= 2 && isP(t[0], '(') && isP(t[t.length - 1], ')')) {
+    // only strip parentheses that wrap the whole expression: (a) ? [x] : [y] is not one group
+    let depth = 0;
+    let whole = true;
+    for (let i = 0; i < t.length - 1; i++) {
+      if (isP(t[i], '(')) depth++;
+      else if (isP(t[i], ')') && --depth === 0) {
+        whole = false;
+        break;
+      }
+    }
+    if (!whole) break;
+    t = t.slice(1, -1);
+  }
+  // the depth-0 ternary: `?` not followed by `.` (optional chaining), then its `:`
+  let depth = 0;
+  let q = -1;
+  let colon = -1;
+  for (let i = 0; i < t.length; i++) {
+    const x = t[i];
+    if (isP(x, '(') || isP(x, '[') || isP(x, '{')) depth++;
+    else if (isP(x, ')') || isP(x, ']') || isP(x, '}')) depth--;
+    else if (depth === 0 && q < 0 && isP(x, '?') && !isP(t[i + 1], '.') && !isP(t[i + 1], '?')) q = i;
+    else if (depth === 0 && q >= 0 && isP(x, ':')) {
+      colon = i;
+      break;
+    }
+  }
+  const branches = q < 0 ? [t] : colon < 0 ? null : [t.slice(q + 1, colon), t.slice(colon + 1)];
+  if (!branches) return null;
+  const words = new Set();
+  for (const b of branches) {
+    if (!(b.length >= 2 && isP(b[0], '[') && isP(b[b.length - 1], ']'))) return null;
+    const inner = b.slice(1, -1);
+    for (let i = 0; i < inner.length; i++) {
+      const x = inner[i];
+      if (i % 2 === 0 ? x.t !== 'str' : !isP(x, ',')) return null;
+      if (x.t === 'str' && /^[a-z][\w-]*$/.test(x.v)) words.add(x.v);
+    }
   }
   return words;
 }
