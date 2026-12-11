@@ -26,7 +26,10 @@
 //      `git switch <branch>` without reset. Refuses (with the path and `git -C <path> switch --detach`) when the branch is
 //      checked out in another worktree. Own commits are counted on the branch against the base, so it does not matter that
 //      the base is ahead of the branch.
-//   6. Writes one status line (READY / DENIES).
+//   6. Writes <scratchpad>/<TRACK>/context-pack.md (CTX-PACK-1, lib/contextPack.js): per owned file of the task its
+//      exports with line numbers, importers, tests with the run command and last 5 commits, capped at about 2,500
+//      tokens. Best effort: a failure is one "context pack skipped (...)" part of the READY line, never a DENIES.
+//   7. Writes one status line (READY / DENIES).
 //
 // Use:
 //   node scripts/orchestrator/prepare-track.mjs <TRACK> [--branch <name>] [--scratchpad <root-folder>] [--base <ref>]
@@ -41,6 +44,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const {
@@ -231,4 +235,31 @@ const branchText = CONTINUE
     : b.action === 'switch'
       ? ` (existing branch taken over, ${measureCommits} commit(s) ahead of ${BASE} ${baseSha})`
       : ` (base ${BASE} ${baseSha})`;
+
+// ---------- 6. context pack (CTX-PACK-1, lib/contextPack.js) ----------
+// A short map of the task's owned files in <scratchpad>/<TRACK>/context-pack.md: exports with lines, importers, tests
+// with the run command, the last 5 commits. Best effort on the branch just set: it never denies, and a track works
+// the same without it. The task is read from the queue file (a fix round X-r1 is task X).
+{
+  const t0 = Date.now();
+  let note = 'context pack skipped (no owned files)';
+  try {
+    const { dataFolder } = require('./lib/queueConfig.js');
+    const queue = JSON.parse(fs.readFileSync(path.join(dataFolder(), 'queue.json'), 'utf8'));
+    const ids = [TRACK, TRACK.replace(/-r\d+$/i, '')];
+    const task = (queue.tasks ?? []).find((t) => ids.includes(t?.id));
+    const owned = [...(task?.owned_files ?? []), ...(task?.shared_patch ?? [])].filter((p) => typeof p === 'string');
+    if (owned.length) {
+      const CP = require('./lib/contextPack.js');
+      // The test pick's lexer, read-only, from the plugin's own repo copy (absent in an installed plugin: regex then).
+      const here = path.dirname(fileURLToPath(import.meta.url));
+      const scan = await CP.loadScanner(path.resolve(here, '..', '..', '..', 'scripts', 'test-changed.mjs'));
+      const r = await CP.writeContextPack({ root: WT, track: TRACK, owned, folder: SCRATCH, scan, started: t0 });
+      note = r.error ? `context pack skipped (${r.error})` : `context pack ${r.file} (${r.ms} ms)`;
+    }
+  } catch (e) {
+    note = `context pack skipped (${String(e?.message ?? e).slice(0, 120)})`;
+  }
+  status.push(note);
+}
 console.log(`READY ${TRACK}: branch ${BRANCH} @ ${sha}${branchText}, ${status.join(', ')}`);

@@ -1,0 +1,561 @@
+// =============================================================
+// contextPack.js: the context pack prepare-track writes for a track (CTX-PACK-1): a short map of the owned files, made
+// from code, so the track can start editing instead of searching.
+//
+// Why: measured in times.jsonl (10.12), a writing track made a median 18 tool calls (about 3 min) before its first
+// edit, mostly searching, and its context grew from 16k to a 74k median, re-read as cache on every later turn. The map
+// it searched for is cheap to make from code: per owned file its exported names with line numbers, the files that
+// import it, its test files with the exact run command, and the last 5 commits touching it.
+//
+// How (no LLM, no network, about 3 process starts):
+//   - exports: a plain line scan (exportNames): ESM `export function|const|class|...`, `export { a, b as c }`,
+//     `export default`, TypeScript `interface|type|enum`, CommonJS `module.exports = { ... }`, `module.exports.x =` and
+//     `exports.x =`. The line is the definition's line when the file has one, else the export line.
+//   - importers: one `git grep -l -F` for the owned files' base names (tracked) gives the candidates; each
+//     candidate's import specifiers come from scripts/test-changed.mjs's scanCode (the same lexer the test pick builds
+//     its import graph with; loaded read-only by loadScanner, only from the plugin's own repo copy) or, without it, a
+//     regex. A relative specifier is resolved from the file's folder and each folder above it, with the usual
+//     extensions (the cli/context.mjs rule test-changed.mjs uses).
+//   - tests: importers that are test files, test files that name the file (spawned scripts), and a test named after it
+//     (<stem>.test.*). Only direct ones: the gate's pick (test-changed.mjs) may add more.
+//   - commits: one `git log -n 200 --name-only -- <owned files>`, the newest 5 per file.
+// Capped (DEFAULT_MAX_CHARS, about 2,500 tokens at 4 characters a token): lists are capped first, then whole file
+// sections are dropped from the end; the pack ends with a "Cut:" line that says what was left out. A time limit
+// (DEFAULT_TIME_LIMIT_MS) stops the importer scan early and says so. The pack is a help, never a gate: prepare-track
+// writes it best effort and a track works the same without it.
+//
+// Pure (buildPack and the scans) except writeContextPack and loadScanner. Tested in lib/__tests__/contextPack.test.ts.
+// =============================================================
+'use strict';
+
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const DEFAULT_MAX_CHARS = 10_000; // about 2,500 tokens
+const DEFAULT_TIME_LIMIT_MS = 900;
+const MAX_EXPORTS = 40;
+const MAX_IMPORTERS = 12;
+const MAX_TESTS = 10; // the mission's "at most 10 files per vitest call"
+const MAX_COMMITS = 5;
+const CODE_EXT = /\.(js|mjs|cjs|ts|tsx|jsx|mts|cts)$/;
+const RESOLVE_EXT = ['', '.ts', '.tsx', '.mjs', '.js', '.cjs', '.json', '/index.ts', '/index.mjs', '/index.js'];
+const TEST_FILE = /(^|\/)__tests__\/|\.(test|spec)\.[cm]?[jt]sx?$/;
+const ID = '[A-Za-z_$][\\w$]*';
+
+const posix = (p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '');
+const isTestFile = (p) => TEST_FILE.test(posix(p));
+const baseName = (p) => posix(p).split('/').pop();
+const stemOf = (p) => baseName(p).replace(/\.[^.]+$/, '');
+const dirOf = (p) => {
+  const i = posix(p).lastIndexOf('/');
+  return i < 0 ? '' : posix(p).slice(0, i);
+};
+
+/** The line (1-based) where `name` is defined in the file, or null. */
+function definitionLine(lines, name) {
+  const re = new RegExp(
+    `^\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?(?:function\\*?|class|const|let|var|interface|type|enum)\\s+${name.replace(/\$/g, '\\$')}\\b`,
+  );
+  for (let i = 0; i < lines.length; i++) if (re.test(lines[i])) return i + 1;
+  return null;
+}
+
+/** Splits the text inside a `{ ... }` at commas on depth 0. */
+function topLevelParts(inner) {
+  const parts = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of inner) {
+    if ('{[('.includes(ch)) depth++;
+    else if ('}])'.includes(ch)) depth--;
+    if (ch === ',' && depth === 0) {
+      parts.push(cur);
+      cur = '';
+    } else cur += ch;
+  }
+  if (cur.trim()) parts.push(cur);
+  return parts;
+}
+
+/**
+ * The exported names of a code file with their line: [{ name, line }] in file order, each name once.
+ * @param {string} text
+ */
+function exportNames(text) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const out = [];
+  const seen = new Set();
+  const add = (name, exportLine) => {
+    if (!name || seen.has(name)) return;
+    seen.add(name);
+    out.push({ name, line: (name !== 'default' && definitionLine(lines, name)) || exportLine });
+  };
+  const decl = new RegExp(
+    `^\\s*export\\s+(?:declare\\s+)?(?:async\\s+)?(?:abstract\\s+)?(?:function\\*?|class|const|let|var|interface|type|enum)\\s+(${ID})`,
+  );
+  const named = /^\s*export\s*(?:type\s*)?\{([^}]*)\}/;
+  const cjsBlock = /^\s*module\.exports\s*=\s*\{/;
+  const cjsOne = new RegExp(`^\\s*(?:module\\.)?exports\\.(${ID})\\s*=`);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    let m;
+    if ((m = decl.exec(line))) add(m[1], i + 1);
+    else if (/^\s*export\s+default\b/.test(line)) add('default', i + 1);
+    else if ((m = named.exec(line))) {
+      for (const part of m[1].split(',')) {
+        const words = part.trim().split(/\s+as\s+/);
+        const name = (words[1] ?? words[0]).trim();
+        if (new RegExp(`^${ID}$`).test(name)) add(name, i + 1);
+      }
+    } else if (cjsBlock.test(line)) {
+      // Collect the block to its closing brace (depth 0), keeping the line of each top-level entry.
+      let depth = 0;
+      let j = i;
+      let started = false;
+      let cur = '';
+      let curLine = i + 1;
+      const entries = [];
+      for (; j < lines.length; j++) {
+        const text0 = j === i ? line.slice(line.indexOf('{')) : lines[j];
+        const t = text0.replace(/\/\/.*$/, '');
+        for (const ch of t) {
+          if (ch === '{' || ch === '[' || ch === '(') {
+            depth++;
+            if (!started) {
+              started = true;
+              continue;
+            }
+          } else if (ch === '}' || ch === ']' || ch === ')') {
+            depth--;
+            if (depth === 0) break;
+          }
+          if (depth === 1 && ch === ',') {
+            entries.push({ text: cur, line: curLine });
+            cur = '';
+            continue;
+          }
+          if (!cur.trim() && /\S/.test(ch)) curLine = j + 1;
+          cur += ch;
+        }
+        if (started && depth === 0) break;
+        cur += '\n';
+      }
+      if (cur.trim()) entries.push({ text: cur, line: curLine });
+      for (const e of entries) {
+        const m2 = new RegExp(`^\\s*(?:async\\s+)?(?:\\.\\.\\.)?(?:['"]([^'"]+)['"]|(${ID}))`).exec(e.text);
+        if (m2 && !/^\s*\.\.\./.test(e.text)) add(m2[1] ?? m2[2], e.line);
+      }
+      i = j;
+    } else if ((m = cjsOne.exec(line))) add(m[1], i + 1);
+  }
+  return out;
+}
+
+/**
+ * The module specifiers a code file names: from the injected scanner (test-changed.mjs scanCode) when there is one,
+ * else a regex over import/export from, import() and require() with a string literal.
+ * @param {string} text
+ * @param {((text: string) => { specs: string[] }) | null} [scan]
+ */
+function importSpecs(text, scan) {
+  if (typeof scan === 'function') {
+    try {
+      return [...(scan(String(text ?? '')).specs ?? [])];
+    } catch {
+      // error-ignored: the scanner is a better reading, the regex below still gives the common forms
+    }
+  }
+  const out = [];
+  const re = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)(['"`])([^'"`\n]+)\1/gm;
+  let m;
+  while ((m = re.exec(String(text ?? '')))) out.push(m[2]);
+  return out;
+}
+
+/**
+ * The repo files a relative specifier can mean, tried from the file's folder and each folder above it (the cli/context
+ * rule in scripts/test-changed.mjs), with the usual extensions. A bare specifier (node:fs, vitest) gives nothing.
+ */
+function resolveSpec(from, spec, exists) {
+  if (!/^\.\.?\//.test(spec)) return [];
+  const out = [];
+  let dir = dirOf(from);
+  for (;;) {
+    const joined = path.posix.normalize(path.posix.join(dir || '.', spec));
+    if (!joined.startsWith('..')) {
+      for (const ext of RESOLVE_EXT) {
+        if (exists(joined + ext)) {
+          out.push(joined + ext);
+          break;
+        }
+      }
+    }
+    if (!dir) break;
+    dir = dirOf(dir);
+  }
+  return out;
+}
+
+/** The exact command that runs the given test files. */
+function runCommand(tests, runner) {
+  const files = tests.join(' ');
+  if (runner === 'jest') return `npx jest ${files}`;
+  if (runner === 'vitest' || !runner) return `npx vitest run ${files}`;
+  return `${runner} ${files}`;
+}
+
+/** `git log --format=%x1e%h %ad %s --date=short --name-only` output to Map(file -> [{ sha, date, subject }]). */
+function parseLog(out) {
+  const by = new Map();
+  for (const rec of String(out ?? '').split('\u001e')) {
+    const lines = rec.split(/\r?\n/);
+    const head = lines.shift()?.trim();
+    if (!head) continue;
+    const m = /^(\S+)\s+(\S+)\s+(.*)$/.exec(head);
+    if (!m) continue;
+    for (const f of lines.map((l) => posix(l.trim())).filter(Boolean)) {
+      if (!by.has(f)) by.set(f, []);
+      by.get(f).push({ sha: m[1], date: m[2], subject: m[3] });
+    }
+  }
+  return by;
+}
+
+const isPattern = (p) => /[*?[\]{}]/.test(p) || /\/$/.test(p);
+const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 3)}...` : s);
+
+/**
+ * The pack text for a track, from injected reads (pure).
+ * @param {object} o
+ * @param {string} o.track
+ * @param {string[]} o.owned the task's owned_files (and shared_patch)
+ * @param {(p: string) => string | null} o.read the text of a repo file, null when it does not exist
+ * @param {(stems: string[]) => string[]} o.grep candidate files that contain one of the stems
+ * @param {(files: string[]) => string} o.log git log output (see parseLog)
+ * @param {string[]} [o.files] the repo's files (else exists() asks read)
+ * @param {(p: string) => boolean} [o.exists]
+ * @param {Function | null} [o.scan] test-changed.mjs scanCode
+ * @param {string | null} [o.runner] 'vitest', 'jest' or a command
+ * @param {number} [o.maxChars]
+ * @param {() => number} [o.now]
+ * @param {number} [o.deadline] a now() value after which the scanner no longer confirms the regex reading
+ * @param {number} [o.stopAt] a now() value after which the importer search stops reading candidates
+ * @param {string} [o.scanner] how the import specifiers were read, for the header
+ * @returns {{ text: string, cut: string[] }}
+ */
+function buildPack(o) {
+  const maxChars = o.maxChars ?? DEFAULT_MAX_CHARS;
+  const now = o.now ?? Date.now;
+  const fileSet = o.files ? new Set(o.files.map(posix)) : null;
+  const exists = o.exists ?? ((p) => (fileSet ? fileSet.has(p) : o.read(p) !== null));
+  const cut = [];
+  const owned = [...new Set((o.owned ?? []).map(posix).filter(Boolean))];
+  const files = owned.filter((p) => !isPattern(p));
+  const patterns = owned.filter(isPattern);
+  const codeOwned = files.filter((p) => CODE_EXT.test(p));
+
+  // Importers and tests: candidates from one grep, then the specifiers of each candidate.
+  const importers = new Map(files.map((f) => [f, new Set()]));
+  const tests = new Map(files.map((f) => [f, new Set()]));
+  const stems = [...new Set(codeOwned.map(stemOf))];
+  let candidates = [];
+  if (stems.length) {
+    try {
+      candidates = (o.grep(stems) ?? []).map(posix).filter((p) => CODE_EXT.test(p));
+    } catch {
+      cut.push('importers (the search for them failed)');
+    }
+  }
+  const ownedSet = new Set(codeOwned);
+  // Only a specifier whose last part can name an owned file is resolved (each resolve asks exists() per folder level).
+  const specNames = new Set(stems);
+  for (const f of codeOwned) if (stemOf(f) === 'index' && dirOf(f)) specNames.add(baseName(dirOf(f)));
+  const hitsIn = (c, specs) => {
+    const hits = new Set();
+    for (const spec of specs) {
+      if (!specNames.has(stemOf(spec.replace(/\/+$/, '')))) continue;
+      for (const r of resolveSpec(c, spec, exists)) if (ownedSet.has(r) && r !== c) hits.add(r);
+    }
+    return hits;
+  };
+  // The regex reads every candidate (cheap); the scanner (it skips comments and strings) confirms the files the regex
+  // links to an owned file, while the time allows. Past the time limit the regex reading stands, said in the Cut line.
+  // Past the hard limit (stopAt) the reading stops, also said there (a hub file can have hundreds of candidates).
+  let regexOnly = 0;
+  let readCount = 0;
+  for (const c of candidates) {
+    if (o.stopAt !== undefined && now() > o.stopAt) {
+      cut.push(`the importer search at the time limit (${readCount} of ${candidates.length} candidate files read)`);
+      break;
+    }
+    readCount++;
+    const text = o.read(c);
+    if (text === null || text === undefined) continue;
+    let hits = hitsIn(c, importSpecs(text, null));
+    if (hits.size && typeof o.scan === 'function') {
+      if (o.deadline === undefined || now() <= o.deadline) hits = hitsIn(c, importSpecs(text, o.scan));
+      else regexOnly++;
+    }
+    for (const f of codeOwned) {
+      if (f === c) continue;
+      if (hits.has(f)) {
+        importers.get(f).add(c);
+        if (isTestFile(c)) tests.get(f).add(c);
+      } else if (isTestFile(c) && (text.includes(baseName(f)) || baseName(c).startsWith(`${stemOf(f)}.`))) {
+        tests.get(f).add(c);
+      }
+    }
+  }
+  if (regexOnly) cut.push(`the scanner check of ${regexOnly} importer(s) at the time limit (the regex reading is shown)`);
+  // A test named after the file counts even before it imports it (a new file in red first).
+  for (const f of codeOwned) {
+    if (isTestFile(f)) continue;
+    for (const c of [...(fileSet ?? candidates), ...codeOwned])
+      if (isTestFile(c) && c !== f && baseName(c).startsWith(`${stemOf(f)}.`)) tests.get(f).add(c);
+  }
+
+  let logBy = new Map();
+  if (files.length) {
+    try {
+      logBy = parseLog(o.log(files));
+    } catch {
+      cut.push('commits (git log failed)');
+    }
+  }
+
+  // Sections, one per owned file.
+  const sections = [];
+  for (const f of files) {
+    const lines = [`## ${f}`];
+    const text = o.read(f);
+    if (text === null || text === undefined) {
+      lines.push('- new file (not in the tree yet)');
+    }
+    if (CODE_EXT.test(f) && isTestFile(f)) {
+      lines.push(`- test file, run it: \`${runCommand([f], o.runner)}\``);
+    } else if (text !== null && text !== undefined && CODE_EXT.test(f)) {
+      const ex = exportNames(text);
+      const shown = ex.slice(0, MAX_EXPORTS).map((e) => `${e.name}:${e.line}`);
+      let extra = '';
+      if (ex.length > MAX_EXPORTS) {
+        extra = ` (+${ex.length - MAX_EXPORTS} more exports not shown)`;
+        cut.push(`${f}: ${ex.length - MAX_EXPORTS} exports`);
+      }
+      lines.push(`- exports (${ex.length}): ${shown.length ? shown.join(', ') : 'none'}${extra}`);
+    }
+    if (CODE_EXT.test(f) && !isTestFile(f)) {
+      const imp =[...importers.get(f)].filter((p) => !isTestFile(p)).sort();
+      let extra = '';
+      if (imp.length > MAX_IMPORTERS) {
+        extra = ` (+${imp.length - MAX_IMPORTERS} more importers not shown)`;
+        cut.push(`${f}: ${imp.length - MAX_IMPORTERS} importers`);
+      }
+      lines.push(`- imported by (${imp.length}): ${imp.length ? imp.slice(0, MAX_IMPORTERS).join(', ') : 'none found'}${extra}`);
+      const ts = [...tests.get(f)].sort();
+      if (!ts.length) lines.push('- tests: none found (direct imports and name mentions only)');
+      else {
+        let more = '';
+        if (ts.length > MAX_TESTS) {
+          more = ` (+${ts.length - MAX_TESTS} more tests not shown; the gate's pick runs them)`;
+          cut.push(`${f}: ${ts.length - MAX_TESTS} tests from the command`);
+        }
+        lines.push(`- tests (${ts.length}): \`${runCommand(ts.slice(0, MAX_TESTS), o.runner)}\`${more}`);
+      }
+    }
+    const commits = (logBy.get(f) ?? []).slice(0, MAX_COMMITS);
+    if (commits.length) {
+      lines.push('- last commits:');
+      for (const c of commits) lines.push(`  - ${c.sha} ${c.date} ${clip(c.subject, 90)}`);
+    } else if (text !== null && text !== undefined) lines.push('- last commits: none');
+    sections.push({ file: f, text: lines.join('\n') });
+  }
+
+  const header = [
+    `# Context pack: ${o.track}`,
+    '',
+    'Made by prepare-track from code (export scan, imports' +
+      `${o.scanner ? ` via ${o.scanner}` : ''}, git log), not by a model. A map to start from: open a file before you ` +
+      'edit it, and the gate may pick more tests than listed here.',
+  ];
+  if (patterns.length) header.push('', ...patterns.map((p) => `- ${p}: a folder or pattern, not mapped`));
+  const head = `${header.join('\n')}\n`;
+
+  // The cap: whole sections from the end, then a hard cut.
+  const footer = () => (cut.length ? `\nCut: ${cut.join('; ')}.\n` : '');
+  let body = sections.map((s) => s.text);
+  let dropped = [];
+  const total = () =>
+    `${head}\n${body.join('\n\n')}\n${dropped.length ? `\nnot shown: ${dropped.join(', ')}\n` : ''}${footer()}`;
+  let text = total();
+  while (text.length > maxChars && body.length > 0) {
+    body = body.slice(0, -1);
+    const f = sections[body.length].file;
+    dropped = [f, ...dropped];
+    if (!cut.some((c) => c.startsWith('file sections over the cap'))) cut.push('file sections over the cap');
+    cut[cut.findIndex((c) => c.startsWith('file sections over the cap'))] =
+      `file sections over the cap (about ${Math.round(maxChars / 4)} tokens): ${dropped.join(', ')}`;
+    text = total();
+  }
+  if (text.length > maxChars) {
+    cut.push('the text past the cap');
+    const end = footer();
+    text = `${text.slice(0, Math.max(0, maxChars - end.length - 2))}\n${end}`.slice(0, maxChars);
+  }
+  return { text, cut };
+}
+
+/**
+ * The test-changed.mjs scanCode, loaded read-only from the given file when it is the Ravenseat test pick (its head and
+ * export are checked first, so a project's own script with the same name is never run). Null otherwise.
+ * @param {string} file
+ */
+async function loadScanner(file) {
+  try {
+    const text = fs.readFileSync(file, 'utf8');
+    if (!/scripts\/test-changed\.mjs: runs only the test files/.test(text) || !/export function scanCode\(/.test(text))
+      return null;
+    const { pathToFileURL } = require('node:url');
+    const mod = await import(pathToFileURL(file).href);
+    return typeof mod.scanCode === 'function' ? mod.scanCode : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The project's test runner from package.json: 'vitest', 'jest' or null. */
+function detectRunner(root) {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
+    if (deps.vitest) return 'vitest';
+    if (deps.jest) return 'jest';
+  } catch {
+    // error-ignored: no package.json gives the vitest form, the pack's default
+  }
+  return null;
+}
+
+/**
+ * Writes <folder>/context-pack.md for the owned files of a track, best effort. Never throws.
+ * @param {object} o
+ * @param {string} o.root the worktree
+ * @param {string} o.track
+ * @param {string[]} o.owned
+ * @param {string} o.folder the track's scratchpad folder
+ * @param {Function | null} [o.scan]
+ * @param {number} [o.maxChars]
+ * @param {number} [o.timeLimitMs]
+ * @param {number} [o.started] Date.now() when the work started (to count the scanner load)
+ * @returns {Promise<{ file?: string, ms: number, cut: string[], error?: string }>}
+ */
+async function writeContextPack(o) {
+  const t0 = o.started ?? Date.now();
+  const limit = o.timeLimitMs ?? DEFAULT_TIME_LIMIT_MS;
+  // The two git calls run side by side (a git start alone can take 200 ms on a busy Windows machine).
+  const git = (args) =>
+    new Promise((resolve) => {
+      let out = '';
+      let done = false;
+      const finish = (v) => {
+        if (!done) (done = true), resolve(v);
+      };
+      try {
+        const child = spawn('git', args, { cwd: o.root, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+        const timer = setTimeout(() => {
+          child.kill();
+          finish(null);
+        }, Math.max(300, limit - (Date.now() - t0)));
+        child.stdout.setEncoding('utf8');
+        child.stdout.on('data', (d) => (out += d));
+        child.on('error', () => (clearTimeout(timer), finish(null)));
+        child.on('close', (code) => (clearTimeout(timer), finish({ status: code, out })));
+      } catch {
+        finish(null);
+      }
+    });
+  const owned = [...new Set((o.owned ?? []).map(posix).filter(Boolean))];
+  const codeStems = [...new Set(owned.filter((p) => !isPattern(p) && CODE_EXT.test(p)).map(stemOf))];
+  const files = owned.filter((p) => !isPattern(p));
+  const grepArgs = ['grep', '-l', '-F', ...codeStems.flatMap((s) => ['-e', s])];
+  grepArgs.push('--', '*.js', '*.mjs', '*.cjs', '*.ts', '*.tsx', '*.jsx', '*.mts', '*.cts');
+  const [g, l] = await Promise.all([
+    codeStems.length ? git(grepArgs) : Promise.resolve({ status: 1, out: '' }),
+    files.length
+      ? git(['log', '-n', '200', '--format=%x1e%h %ad %s', '--date=short', '--name-only', '--', ...files])
+      : Promise.resolve({ status: 0, out: '' }),
+  ]);
+  const cache = new Map();
+  const read = (p) => {
+    if (cache.has(p)) return cache.get(p);
+    let text = null;
+    try {
+      const abs = path.join(o.root, p);
+      const st = fs.statSync(abs);
+      if (st.isFile() && st.size < 2 * 1024 * 1024) text = fs.readFileSync(abs, 'utf8');
+    } catch {
+      text = null;
+    }
+    cache.set(p, text);
+    return text;
+  };
+  const existsCache = new Map();
+  const exists = (p) => {
+    if (!existsCache.has(p)) {
+      let ok = false;
+      try {
+        ok = fs.statSync(path.join(o.root, p)).isFile();
+      } catch {
+        ok = false;
+      }
+      existsCache.set(p, ok);
+    }
+    return existsCache.get(p);
+  };
+  try {
+    const pack = buildPack({
+      track: o.track,
+      owned: o.owned,
+      read,
+      exists,
+      scan: o.scan ?? null,
+      scanner: o.scan ? 'scripts/test-changed.mjs scanCode' : 'a regex',
+      runner: detectRunner(o.root),
+      maxChars: o.maxChars,
+      deadline: t0 + Math.round(limit * 0.7),
+      stopAt: t0 + limit,
+      // Tracked files only: prepare-track runs on a fresh branch, and `--untracked` made the search five times slower.
+      grep: () => {
+        if (!g || (g.status !== 0 && g.status !== 1)) throw new Error('git grep failed or took too long');
+        return g.out.split(/\r?\n/).filter(Boolean);
+      },
+      log: () => {
+        if (!l || l.status !== 0) throw new Error('git log failed or took too long');
+        return l.out;
+      },
+    });
+    const ms = Date.now() - t0;
+    const text = pack.text.replace(/^(# Context pack: .*)$/m, `$1 (made in ${ms} ms)`);
+    fs.mkdirSync(o.folder, { recursive: true });
+    const file = path.join(o.folder, 'context-pack.md');
+    fs.writeFileSync(file, text);
+    return { file, ms, cut: pack.cut };
+  } catch (e) {
+    return { ms: Date.now() - t0, cut: [], error: String(e?.message ?? e) };
+  }
+}
+
+module.exports = {
+  DEFAULT_MAX_CHARS,
+  DEFAULT_TIME_LIMIT_MS,
+  exportNames,
+  importSpecs,
+  resolveSpec,
+  isTestFile,
+  runCommand,
+  parseLog,
+  buildPack,
+  loadScanner,
+  detectRunner,
+  writeContextPack,
+};
