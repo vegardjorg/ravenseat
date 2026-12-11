@@ -136,7 +136,7 @@ describe('runPrecheck: order, stop at the first red, budget', () => {
     expect(r.results[0]).toMatchObject({ status: 'RED', command: 'node --check "b.js"' });
     expect(r.results[0].errors).toEqual(['b.js:1', 'SyntaxError: Unexpected token']);
   });
-  it('only .md changed: everything is skipped and the precheck is green', async () => {
+  it('only .md changed: everything is skipped and the precheck passes as NONE (nothing ran), not GREEN', async () => {
     const f = fakeRun({});
     const r = await runPrecheck({
       checks: [checks[0], checks[1], checks[3]],
@@ -144,7 +144,7 @@ describe('runPrecheck: order, stop at the first red, budget', () => {
       run: f.run,
     });
     expect(f.ran).toEqual([]);
-    expect(r.ok).toBe(true);
+    expect(r).toMatchObject({ ok: true, status: 'NONE' });
     expect(r.results.every((x: { status: string }) => x.status === 'SKIP')).toBe(true);
   });
   it('the time budget: a timed out run gives TIMEOUT with a clear message, and stops', async () => {
@@ -187,6 +187,42 @@ describe('errorLines and precheckLines', () => {
     expect(text).toMatch(/^ {2}error: broken$/m);
     expect(text).toMatch(/^z +NOT RUN \(stopped at y\)$/m);
     expect(text).toMatch(/PRECHECK RED at "y"/);
+  });
+});
+
+// PL-FINDING-21 (with PL-FINDING-18): `PRECHECK GREEN in 0 s` while lint was red. The cause: gates.precheck `[]` in the
+// project's queue.config.json turns the precheck off, so no check ran, and the final line still said GREEN.
+describe('no check ran: never PRECHECK GREEN (PL-FINDING-21)', () => {
+  it('gates.precheck [] (off): status NONE, exit stays 0 (ok), and the final line says OFF and not green', async () => {
+    const f = fakeRun({});
+    const r = await runPrecheck({ checks: checksFrom({ precheck: [] }, nothing), changed: ['src/broken.mjs'], run: f.run });
+    expect(f.ran).toEqual([]);
+    expect(r).toMatchObject({ ok: true, status: 'NONE', stoppedAt: null });
+    const text = precheckLines(r, { changedCount: 1, base: 'main', totalSec: 0 }).join('\n');
+    expect(text).not.toMatch(/PRECHECK GREEN/);
+    expect(text).toMatch(/^PRECHECK OFF in 0 s: .*gates\.precheck.*not a green result/m);
+  });
+  it('every check skipped: status NONE and the final line says nothing ran, not green', async () => {
+    const checks = checksFrom({ precheck: [{ name: 'lint', command: 'eslint {changed}', files: ['*.mjs'] }] }, nothing);
+    const r = await runPrecheck({ checks, changed: ['README.md'], run: fakeRun({}).run });
+    expect(r).toMatchObject({ ok: true, status: 'NONE' });
+    const text = precheckLines(r, { changedCount: 1, base: 'main', totalSec: 0 }).join('\n');
+    expect(text).not.toMatch(/PRECHECK GREEN/);
+    expect(text).toMatch(/^PRECHECK NOTHING RAN in 0 s: .*not a green result/m);
+  });
+  it('one check ran green and the rest skipped: GREEN as before', async () => {
+    const checks = checksFrom({ precheck: [{ command: 'a {changed}', files: ['*.mjs'] }, { command: 'b {changed}', files: ['*.ts'] }] }, nothing);
+    const r = await runPrecheck({ checks, changed: ['x.mjs'], run: fakeRun({}).run });
+    expect(r).toMatchObject({ ok: true, status: 'GREEN' });
+    expect(precheckLines(r, { changedCount: 1, base: 'main', totalSec: 1 }).at(-1)).toMatch(/^PRECHECK GREEN in 1 s/);
+  });
+  it('standard checks: eslint runs on a changed .mjs and a red eslint stops the precheck RED', async () => {
+    const has = (f: string) => ['eslint.config.js', 'node_modules/.bin/eslint', 'node_modules/.bin/vitest'].includes(f);
+    const f = fakeRun({ 'npx eslint': { status: 1, out: 'src/broken.mjs\n  1:7  error  \'b\' is assigned a value but never used  no-unused-vars' } });
+    const r = await runPrecheck({ checks: checksFrom({ precheck: null }, has), changed: ['src/broken.mjs', 'notes.md'], run: f.run });
+    expect(f.ran).toEqual(['node --check "src/broken.mjs"', 'npx eslint "src/broken.mjs"']);
+    expect(r).toMatchObject({ ok: false, status: 'RED', stoppedAt: 'eslint (changed files)' });
+    expect(r.results.map((x: { status: string }) => x.status)).toEqual(['GREEN', 'RED', 'NOT RUN']);
   });
 });
 
@@ -281,6 +317,62 @@ describe('gates.mjs --precheck (end to end)', () => {
       expect(r.status).toBe(1);
       expect(r.stdout).toMatch(/RED: 1 of 1 gate/);
       fs.rmSync(blocked, { recursive: true, force: true });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(`${root}-times.jsonl`, { force: true });
+    }
+  });
+
+  it('PL-FINDING-21: a broken .mjs never gets PRECHECK GREEN in 0 s (off, eslint red, syntax red)', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-precheck-lint-'));
+    try {
+      const sh = (...a: string[]) => spawnSync('git', ['-C', root, ...a], { encoding: 'utf8' });
+      sh('init', '-q', '-b', 'main');
+      sh('config', 'user.email', 't@example.com');
+      sh('config', 'user.name', 'test');
+      const config = (precheck: unknown) =>
+        fs.writeFileSync(
+          path.join(root, 'queue.config.json'),
+          JSON.stringify({ baseBranch: 'main', gates: { quick: [], full: [], precheck } }),
+        );
+      config([]);
+      // An eslint config without imports, so the repo's own eslint runs it from the fixture folder.
+      fs.writeFileSync(path.join(root, 'eslint.config.mjs'), "export default [{ rules: { 'no-unused-vars': 'error' } }];\n");
+      fs.writeFileSync(path.join(root, '.gitignore'), 'queue.config.json\n');
+      sh('add', '-A');
+      sh('commit', '-q', '-m', 'init');
+      sh('checkout', '-q', '-b', 'queue/L');
+      // Lint red, syntax fine: node --check passes it, eslint does not.
+      fs.writeFileSync(path.join(root, 'broken.mjs'), 'const b = 1;\nexport const a = 2;\n');
+      const env = { ...process.env, QUEUE_ROOT: root, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_TIME_LOG: `${root}-times.jsonl` };
+      const run = () => spawnSync(process.execPath, [gates, '--precheck'], { cwd: root, encoding: 'utf8', env });
+
+      // gates.precheck [] (the cause of the finding): nothing ran, so the line says OFF, never GREEN; exit 0.
+      const off = run();
+      expect(off.status, off.stdout + off.stderr).toBe(0);
+      expect(off.stdout).not.toMatch(/PRECHECK GREEN/);
+      expect(off.stdout).toMatch(/PRECHECK OFF in \d+ s: .*not a green result/);
+
+      // eslint on {changed} (the repo's own eslint, never npx): RED on the .mjs, exit 1.
+      const eslint = path.resolve(__dirname, '..', '..', '..', '..', '..', 'node_modules', 'eslint', 'bin', 'eslint.js');
+      config([
+        { name: 'syntax', command: 'node --check {file}', files: ['*.mjs'] },
+        { name: 'eslint', command: `"${process.execPath}" "${eslint}" {changed}`, files: ['*.mjs'] },
+      ]);
+      const red = run();
+      expect(red.status, red.stdout + red.stderr).toBe(1);
+      expect(red.stdout).toMatch(/^syntax +GREEN/m);
+      expect(red.stdout).toMatch(/^eslint +RED/m);
+      expect(red.stdout).toContain('no-unused-vars');
+      expect(red.stdout).toMatch(/PRECHECK RED at "eslint"/);
+
+      // The standard checks (gates.precheck null) and a syntax-broken .mjs: RED at the syntax check.
+      config(null);
+      fs.writeFileSync(path.join(root, 'broken.mjs'), 'export const b = ;\n');
+      const syntax = run();
+      expect(syntax.status, syntax.stdout + syntax.stderr).toBe(1);
+      expect(syntax.stdout).toMatch(/syntax \(node --check\) +RED/);
+      expect(syntax.stdout).not.toMatch(/PRECHECK GREEN/);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(`${root}-times.jsonl`, { force: true });
