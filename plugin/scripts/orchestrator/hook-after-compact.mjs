@@ -196,7 +196,17 @@ async function main() {
   const queue = readJson(QUEUE_FILE);
   // A checkpoint whose stage is not done yet (PG-4) is not an open question for the owner yet.
   const question = queue ? L.questionOverview(queue).filter((r) => !r.resolved && !r.hidden) : [];
-  const waitingLine = (() => { try { if (K.ownerQuestions?.reminder === 'off' || !queue) return ''; if (input?.agent?.id) return ''; try { const PR = require('./lib/projectRoot.js'); const t = PR.gitTree(input?.cwd ?? process.cwd()); if (t && !PR.samePath(t.top, t.main)) return ''; } catch { /* not a track */ } let q = queue; try { const fe = L.focusWithoutDone(queue); if (fe.focus) q = { ...queue, focus: fe.focus }; } catch { /* the queue as it is */ } const items = require('./lib/queueDecisions.js').decisions(require('./lib/queueBoard.js').board(q, { now: Date.now() }).inbox); if (!items.length) return ''; const rec = String(items[0].recommendation ?? items[0].options?.find((o) => o.recommended)?.label ?? '').replace(/\s+/g, ' ').trim(); return `\n${items.length} waiting on you: ${items.slice(0, 5).map((x) => x.id).join(', ')}${items.length > 5 ? ` +${items.length - 5} more` : ''}${rec ? `, I recommend: ${rec.length > 60 ? `${rec.slice(0, 59)}…` : rec}` : ''}`; } catch { return ''; } })(); // REMIND-HOOK: the same line as hook-context.mjs waitingReminder
+  // The owner reminder (REMIND-HOOK): the same decide-list line as hook-context.mjs, from one lib function (REMIND-LIB).
+  const waitingLine = (() => {
+    try {
+      const OW = require('./lib/ownerWait.js');
+      if (K.ownerQuestions?.reminder === 'off' || OW.inTrackSession(input)) return '';
+      const line = OW.decideLine(queue, { reminder: K.ownerQuestions?.reminder, now: Date.now() });
+      return line ? `\n${line}` : '';
+    } catch {
+      return ''; // error-ignored: a reminder only, the hook fails open
+    }
+  })();
   const text = KV.afterCompactText({
     show: queueShow(),
     question,
