@@ -19,8 +19,13 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import {
+  blobSha,
   CONSISTENCY_TESTS,
   commandMap,
+  GRAPH_CACHE_VERSION,
+  loadScanCache,
+  saveScanCache,
+  scanCache,
   filesArg,
   fullLine,
   gateContext,
@@ -1025,5 +1030,110 @@ describe('PLF-27: a spread of literal lists beside queue.mjs is read, not taken 
     expect(w("...(ok ? ['a'] : more)")).toBe(null);
     expect(w("...(ok) ? ['a'] : (['b'])")).toBe(null);
     expect(w('...[`${x}`]')).toBe(null);
+  });
+});
+
+// TC-CACHE-1: the scan of each code file (its import specifiers and string literals) is cached on disk, keyed by the
+// file's path and its git blob sha; every edge is still built from the current files on each run.
+describe('the scan cache (TC-CACHE-1)', () => {
+  // the files the pick scans: code and json (a json file's string values are scanned the same way)
+  const codeCount = (files) => [...files].filter(([p, t]) => /\.(js|mjs|cjs|ts|tsx|json)$/.test(p) && typeof t === 'string').length;
+  const same = (a, b) => {
+    expect(a.mode).toBe(b.mode);
+    expect(a.tests).toEqual(b.tests);
+    expect([...(a.why ?? [])]).toEqual([...(b.why ?? [])]);
+  };
+
+  it('blobSha is the git blob sha of the text', () => {
+    // `git hash-object` of an empty file and of "hello\n"
+    expect(blobSha('')).toBe('e69de29bb2d1d6434b8b29ae775ad8c2e48c5391');
+    expect(blobSha('hello\n')).toBe('ce013625030ba8dba906f756967f9e9ca394464a');
+  });
+
+  it('a second run over unchanged files parses nothing and picks the same tests', () => {
+    const files = repo();
+    const plain = pick([`${O}/lib/util.js`], files, { maxShare: 1 });
+    const first = scanCache(null, 'salt');
+    same(pick([`${O}/lib/util.js`], files, { maxShare: 1, cache: first }), plain);
+    expect(first.stats.misses).toBe(codeCount(files));
+    const second = scanCache(JSON.parse(JSON.stringify(first.toJSON())), 'salt');
+    same(pick([`${O}/lib/util.js`], files, { maxShare: 1, cache: second }), plain);
+    expect(second.stats.misses).toBe(0);
+    expect(second.stats.hits).toBeGreaterThanOrEqual(codeCount(files));
+  });
+
+  it('a changed file invalidates only its own entry', () => {
+    const files = repo();
+    const first = scanCache(null, 'salt');
+    pick([`${O}/lib/util.js`], files, { maxShare: 1, cache: first });
+    files.set(`${O}/lib/other.js`, "'use strict';\nmodule.exports = { changed: true };");
+    const second = scanCache(first.toJSON(), 'salt');
+    pick([`${O}/lib/other.js`], files, { maxShare: 1, cache: second });
+    expect(second.stats.misses).toBe(1);
+  });
+
+  it('a stale cache never drops a test: a file whose text changed is parsed again', () => {
+    const files = repo();
+    const old = scanCache(null, 'salt');
+    // other.test.ts does not import util.js yet
+    expect(names(pick([`${O}/lib/util.js`], files, { maxShare: 1, cache: old }))).not.toContain('other.test.ts');
+    // same path, new text: now it imports util.js; the cached scan of the old text must not be used
+    files.set(`${O}/lib/__tests__/other.test.ts`, "import O from '../other.js';\nimport U from '../util.js';");
+    const next = scanCache(JSON.parse(JSON.stringify(old.toJSON())), 'salt');
+    expect(names(pick([`${O}/lib/util.js`], files, { maxShare: 1, cache: next }))).toContain('other.test.ts');
+    expect(next.stats.misses).toBe(1);
+  });
+
+  it('a cache from another version of the script, or with a broken entry, is parsed again (when unsure, parse)', () => {
+    const files = repo();
+    const first = scanCache(null, 'salt-a');
+    pick([`${O}/lib/util.js`], files, { maxShare: 1, cache: first });
+    const other = scanCache(first.toJSON(), 'salt-b');
+    pick([`${O}/lib/util.js`], files, { maxShare: 1, cache: other });
+    expect(other.stats.hits).toBe(0);
+    // a broken entry under the right sha: not trusted, parsed again
+    const data = JSON.parse(JSON.stringify(first.toJSON()));
+    const util = `${O}/lib/__tests__/util.test.ts`;
+    for (const e of data.entries[util]) e.scan = { specs: 'nope' };
+    const broken = scanCache(data, 'salt-a');
+    expect(names(pick([`${O}/lib/util.js`], files, { maxShare: 1, cache: broken }))).toContain('util.test.ts');
+    expect(broken.stats.misses).toBe(1);
+    for (const bad of [null, 'x', [], { version: 0 }, { version: GRAPH_CACHE_VERSION, salt: 'salt-a', entries: [] }]) {
+      const c = scanCache(bad, 'salt-a');
+      pick([`${O}/lib/util.js`], files, { maxShare: 1, cache: c });
+      expect(c.stats.hits).toBe(0);
+    }
+  });
+
+  it('saves to disk, merges with a concurrent writer, and reads a broken file as empty', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tc-cache-'));
+    try {
+      const file = path.join(dir, 'graph.json');
+      const files = repo();
+      const a = loadScanCache(file, 'salt');
+      pick([`${O}/lib/util.js`], files, { maxShare: 1, cache: a });
+      expect(saveScanCache(file, a)).toBe(true);
+      // another run (another worktree) with one file at other text writes in between: both texts stay cached
+      const b = loadScanCache(file, 'salt');
+      const otherFiles = repo({ [`${O}/lib/other.js`]: 'module.exports = { b: 1 };' });
+      pick([`${O}/lib/other.js`], otherFiles, { maxShare: 1, cache: b });
+      expect(b.stats.misses).toBe(1);
+      expect(saveScanCache(file, b)).toBe(true);
+      const c = loadScanCache(file, 'salt');
+      pick([`${O}/lib/util.js`], files, { maxShare: 1, cache: c });
+      expect(c.stats.misses).toBe(0);
+      const d = loadScanCache(file, 'salt');
+      pick([`${O}/lib/other.js`], otherFiles, { maxShare: 1, cache: d });
+      expect(d.stats.misses).toBe(0);
+      // nothing new parsed: nothing to write
+      expect(saveScanCache(file, d)).toBe(false);
+      fs.writeFileSync(file, '{ broken');
+      const e = loadScanCache(file, 'salt');
+      pick([`${O}/lib/util.js`], files, { maxShare: 1, cache: e });
+      expect(e.stats.hits).toBe(0);
+      expect(loadScanCache(path.join(dir, 'missing.json'), 'salt').stats.hits).toBe(0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -111,6 +111,7 @@
 // tested without git: scripts/__tests__/testChanged.test.mjs.
 // =============================================================
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -433,6 +434,136 @@ export function scanCode(text) {
     }
   }
   return { specs, strings, computed };
+}
+
+/**
+ * TC-CACHE-1: the scan cache. scanCode (the lexer) is about half of the pick's time, and its result depends on the
+ * file's text only, so it is cached on disk, keyed by the file's path and its git blob sha (blobSha). Only the scan is
+ * cached: every edge (resolve, names, the command map, hubs, folder readers) is built again from the current files on
+ * every run, so a stale entry can never drop a test. A file whose text changed has another sha and is parsed again;
+ * an entry from another version of this script (`salt`, the hash of its own text), or one of the wrong shape, is never
+ * trusted. When unsure, parse.
+ */
+export const GRAPH_CACHE_VERSION = 1;
+/** Texts kept per path (several worktrees share one cache file, each at its own text). */
+const CACHE_PER_PATH = 4;
+/** An entry not used for this long is dropped on the next save. */
+const CACHE_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
+
+/** The git blob sha of a text (as `git hash-object`). */
+export function blobSha(text) {
+  const bytes = Buffer.from(text, 'utf8');
+  return createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+}
+
+const strArray = (a) => Array.isArray(a) && a.every((s) => typeof s === 'string');
+const validScan = (s) => !!s && typeof s === 'object' && strArray(s.specs) && strArray(s.strings) && strArray(s.computed);
+const validEntries = (e) => !!e && typeof e === 'object' && !Array.isArray(e);
+
+/**
+ * A scan cache over `data` (the parsed cache file, or null). `scan(path, text)` gives scanCode(text), from the cache
+ * when the path has an entry at the text's sha. `stats` counts hits and misses; `toJSON()` is the file to write.
+ * The scans it gives are shared: callers never change them.
+ */
+export function scanCache(data = null, salt = '', now = Date.now()) {
+  const ok = validEntries(data) && data.version === GRAPH_CACHE_VERSION && data.salt === salt && validEntries(data.entries);
+  const old = ok ? data.entries : {};
+  const used = new Map(); // path -> { sha, scan, t } (this run)
+  const stats = { hits: 0, misses: 0 };
+  return {
+    stats,
+    salt,
+    old,
+    used,
+    scan(p, text) {
+      const sha = blobSha(text);
+      const mine = used.get(p);
+      if (mine?.sha === sha) return mine.scan;
+      const list = Object.hasOwn(old, p) && Array.isArray(old[p]) ? old[p] : [];
+      const hit = list.find((e) => e && e.sha === sha && validScan(e.scan));
+      if (hit) {
+        stats.hits++;
+        used.set(p, { sha, scan: hit.scan, t: now, fresh: false });
+        return hit.scan;
+      }
+      stats.misses++;
+      const scan = scanCode(text);
+      used.set(p, { sha, scan, t: now, fresh: true });
+      return scan;
+    },
+    toJSON() {
+      return { version: GRAPH_CACHE_VERSION, salt, entries: mergeEntries(old, used, now) };
+    },
+  };
+}
+
+/** The old entries plus this run's: newest first, at most CACHE_PER_PATH texts a path, none older than CACHE_MAX_AGE_MS. */
+function mergeEntries(old, used, now) {
+  const out = {};
+  const paths = new Set([...Object.keys(old), ...used.keys()]);
+  for (const p of paths) {
+    const list = [];
+    const u = used.get(p);
+    if (u) list.push({ sha: u.sha, scan: u.scan, t: u.t });
+    for (const e of Array.isArray(old[p]) ? old[p] : []) {
+      if (!e || typeof e.sha !== 'string' || !validScan(e.scan)) continue;
+      const t = Number.isFinite(e.t) ? e.t : 0;
+      const seen = list.find((x) => x.sha === e.sha);
+      if (seen) seen.t = Math.max(seen.t, t);
+      else if (now - t <= CACHE_MAX_AGE_MS) list.push({ sha: e.sha, scan: e.scan, t });
+    }
+    list.sort((a, b) => b.t - a.t);
+    if (list.length) out[p] = list.slice(0, CACHE_PER_PATH);
+  }
+  return out;
+}
+
+/** Reads the cache file; a missing or broken file gives an empty cache (everything is parsed). */
+export function loadScanCache(file, salt) {
+  let data = null;
+  try {
+    data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    // error-ignored: no cache file yet, or a broken one: parse everything
+  }
+  return scanCache(data, salt);
+}
+
+/**
+ * Writes the cache when this run parsed something, merged with what is on disk now (another worktree's run may have
+ * written since the load), through a temp file and a rename. True when written; never throws (a failed write only costs
+ * the next run a parse).
+ */
+export function saveScanCache(file, cache) {
+  if (![...cache.used.values()].some((u) => u.fresh)) return false;
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    let disk = null;
+    try {
+      disk = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      // error-ignored: nothing (readable) on disk: this run's entries only
+    }
+    const now = Date.now();
+    const onDisk = scanCache(disk, cache.salt, now).old; // {} when it is from another version of the script
+    const both = {};
+    for (const src of [cache.old, onDisk]) {
+      for (const [p, list] of Object.entries(src)) if (Array.isArray(list)) (both[p] ??= []).push(...list);
+    }
+    const data = { version: GRAPH_CACHE_VERSION, salt: cache.salt, entries: mergeEntries(both, cache.used, now) };
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(data));
+    fs.renameSync(tmp, file);
+    return true;
+  } catch {
+    // error-ignored: the cache is an optimization; the pick does not depend on it
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // error-ignored: a temp file left behind is harmless
+    }
+    return false;
+  }
 }
 
 /** import(pathToFileURL(path.resolve(process.env.X)).href): a module the test names in an env variable. */
@@ -1561,8 +1692,15 @@ function stmtsInside(tokens) {
  * file whose text is not needed, e.g. an image). Gives { mode: 'full' | 'some' | 'none', reason, tests, total, why }.
  * `why` maps each picked test to one short reason.
  */
-export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE, hubMin = HUB_MIN }) {
+export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE, hubMin = HUB_MIN, cache = null }) {
   const all = [...files.keys()];
+  // TC-CACHE-1: each file's scan once a run, from the scan cache when one is given (keyed by path and blob sha)
+  const scans = new Map();
+  const scanOf = (p, text) => {
+    if (cache) return cache.scan(p, text);
+    if (!scans.has(p)) scans.set(p, scanCode(text));
+    return scans.get(p);
+  };
   const config = readConfig(files.get('vitest.config.mjs'));
   if (!config) return full('the include list in vitest.config.mjs cannot be read', []);
   const includeRes = config.include.map(globToRegex);
@@ -1737,7 +1875,7 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
     if (typeof text !== 'string') continue;
     const inTests = underTests(p);
     if (isCode(p)) {
-      const { specs, strings, computed } = scanCode(text);
+      const { specs, strings, computed } = scanOf(p, text);
       for (const s of specs) for (const target of resolve(p, s, exists)) addDep(p, target);
       for (const s of strings) {
         if (/^\.\.?\//.test(s)) for (const target of resolve(p, s.split(/[?#]/)[0], exists)) addDep(p, target);
@@ -1773,7 +1911,7 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
       }
     } else if (/\.json$/.test(p)) {
       // json: its string values, with the same rule as a source's strings (hooks.json's commands start node)
-      const { strings } = scanCode(text);
+      const { strings } = scanOf(p, text);
       mentionEdges(p, strings, strings, true);
     } else if (DATA_EXT.test(p) || SHIM.test(p)) {
       // an html comment names nothing the page loads (TSP-7: "Served by scripts/orchestrator/queue-board.mjs" in the
@@ -1878,7 +2016,7 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
   const loads = (t, h) => {
     const text = files.get(t);
     if (typeof text !== 'string' || !isCode(t)) return true;
-    const { specs, strings } = scanCode(text);
+    const { specs, strings } = scanOf(t, text);
     return specs.some((s) => resolve(t, s, exists).includes(h)) || strings.some((s) => namesIn(s).has(base(h)));
   };
   const stoppedAt = new Set(); // hubs whose source dependents were not followed (named in one line of the output)
@@ -2111,6 +2249,26 @@ function repoFiles() {
   return files;
 }
 
+/**
+ * TC-CACHE-1: the scan cache file, in the git common dir (shared by the main checkout and every worktree, never
+ * tracked). Null when git cannot tell, or with RAVENSEAT_TEST_PICK_CACHE=off (then every file is parsed).
+ */
+function scanCacheFile() {
+  if (/^(off|0|false|no)$/i.test(process.env.RAVENSEAT_TEST_PICK_CACHE ?? '')) return null;
+  const dir = String(git(['rev-parse', '--path-format=absolute', '--git-common-dir']) ?? '').trim();
+  return dir ? path.join(dir, 'ravenseat', 'test-pick-scan.json') : null;
+}
+
+/** The cache salt: this script's own text (the lexer lives here), so a change to it parses everything again. */
+function ownSalt() {
+  try {
+    return blobSha(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8'));
+  } catch {
+    // error-ignored: no salt that can match: every entry is parsed again
+    return `unreadable-${Date.now()}`;
+  }
+}
+
 /** Is the repo `git` runs in a linked worktree? true/false, or null when git cannot tell. */
 function linkedWorktree(git) {
   const out = git(['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir']);
@@ -2328,11 +2486,20 @@ function main(argv) {
   const files = noBase && !gate ? null : repoFiles();
   const changed = files && !noBase ? changedFiles(ref) : null;
   let pick;
+  let scanCounts = null;
   if (noBase) pick = full(ctx.reason ?? 'no gate base (QUEUE_GATE_BASE)', []);
   else if (!files) pick = full('git cannot list the repo files', []);
   else if (!changed) pick = full(`git cannot give the change against ${ref}`, []);
   // A --gate run has no share cliff (TSP-4): with the slow files out, the pick is always cheaper than everything.
-  else pick = selectTests({ changed, files, maxShare: gate ? 1 : FULL_SHARE });
+  else {
+    const cacheFile = scanCacheFile();
+    const cache = cacheFile ? loadScanCache(cacheFile, ownSalt()) : null;
+    pick = selectTests({ changed, files, maxShare: gate ? 1 : FULL_SHARE, cache });
+    if (cache) {
+      saveScanCache(cacheFile, cache);
+      scanCounts = cache.stats;
+    }
+  }
   // The quick gate skips the slow end-to-end files (TSP-4); the full gate (npm test) and CI run them.
   const skip = gate && files ? slowSkips({ slow: readSlow(files.get(SLOW_LIST) ?? ''), changed, files }) : [];
   const skipLine = skip.length
@@ -2351,6 +2518,8 @@ function main(argv) {
     total: pick.total,
     changed: changed?.length,
     pick_s: Math.round(pickS * 10) / 10,
+    scan_hits: scanCounts?.hits,
+    scan_misses: scanCounts?.misses,
     list: list || undefined,
     gate: gate || undefined,
     slow_skipped: skip.length || undefined,
