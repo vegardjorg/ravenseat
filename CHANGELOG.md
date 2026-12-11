@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Hardened
+- AGENTS.md, .agents/, .cursor/, .codex/ and .github/copilot-instructions.md are protected paths by default, so a track that changes them without owning them stops at the merge guard (TTM-3).
 - `merge --batch` applies the solo merge's guards to each task (git identity, helper paths, hotspots, deny reasons, owner rows); a task any of them refuses is merged alone (RV-BM1).
 
 ### Changed
