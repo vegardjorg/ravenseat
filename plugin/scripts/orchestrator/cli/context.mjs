@@ -455,6 +455,7 @@ export function read() {
     // These bytes parse: the next write's queue.json.prev copy needs no parse of its own (lib/store/fileBackend.js),
     // as long as the file is still the one read here (same mtime and size before and after the read).
     FB.markGoodIf(FILE, before);
+    keepOwnerKeys(queue, before);
     return queue;
   } catch (e) {
     // A broken queue.json: stop with the error and, when queue.json.prev parses, how to get the last good state back
@@ -524,7 +525,7 @@ export function write(queue) {
   queue.changed = new Date().toISOString();
   const staged = { archive: null, ownerLog: null };
   keepArchiveConsistent(queue, (tasks) => (staged.archive = tasks));
-  const before = ownerKeysOnDisk();
+  const before = ownerKeysOnDisk(queue);
   // A restored task's owner rows are not new (they were recorded when they were written, and the owner log keeps them):
   // they count as on disk, so a row put into the archive file by hand is still missing at a check.
   if (before) for (const id of restoredNow) for (const r of OL.rowsOf(queue, id)) before.add(r.key);
@@ -542,7 +543,10 @@ export function write(queue) {
   } catch (e) {
     if (e?.code === 'ESTOREJOURNAL') die(e.message.replace(/\bravenseat (?=doctor)/g, `${CLI} `));
     throw e;
+  } finally {
+    keysAtRead.delete(queue); // the file on disk is no longer the one read
   }
+  writeCounts(queue);
 }
 /**
  * Saves the owner log on its own (owner-log accept, the first check's baseline: lib/ownerLog.js check and accept take
@@ -606,12 +610,59 @@ function keepArchiveConsistent(queue, save) {
   const r = QA.archiveDone(queue, { folder: FOLDER, days: ARCHIVE_DAYS, save });
   if (r.error) console.error(`WARNING: done tasks were not archived: ${r.error}`);
 }
-/** The owner row keys in queue.json as it is on disk now (an empty set when there is no file yet), or null on an error. */
-function ownerKeysOnDisk() {
+// The owner row keys of queue.json as read() parsed it under the queue lock (load review 10.12, 6.3): write() takes them
+// from here instead of reading and parsing the whole file a second time. Keyed by the queue object read() returned,
+// with the file's stat at that read: the keys only stand for the file while it still has that stat (nothing wrote it
+// since), and a write forgets them. Only under the lock (a write needs the lock), so a read-only command pays nothing.
+const keysAtRead = new WeakMap();
+function keepOwnerKeys(queue, stat) {
+  if (!held || !stat || !queue || typeof queue !== 'object') return;
   try {
+    const now = FB.statOf(FILE);
+    if (now && now.mtimeMs === stat.mtimeMs && now.size === stat.size) keysAtRead.set(queue, { keys: OL.keySet(queue), stat });
+  } catch {
+    // error-ignored: no kept keys, so write() parses the file as before
+  }
+}
+/**
+ * The owner row keys in queue.json as it is on disk now (an empty set when there is no file yet), or null on an error.
+ * From what read() kept for this queue object when the file is unchanged since; otherwise read and parsed here.
+ */
+function ownerKeysOnDisk(queue) {
+  try {
+    const kept = keysAtRead.get(queue);
+    if (kept) {
+      const now = FB.statOf(FILE);
+      if (now && now.mtimeMs === kept.stat.mtimeMs && now.size === kept.stat.size) return new Set(kept.keys);
+    }
     return fs.existsSync(FILE) ? OL.keySet(JSON.parse(fs.readFileSync(FILE, 'utf8'))) : new Set();
   } catch {
     return null; // error-ignored: nothing recorded, so a new row asks for an accept at receive and merge
+  }
+}
+/**
+ * The counts file for the status line (load review 10.12, 6.3): <dataFolder>/queue-counts.json with the running and
+ * review task counts and `key` = "<mtimeMs>:<size>" of queue.json as this write left it. statusline.mjs takes the
+ * counts from it when the key still matches queue.json, instead of parsing the whole queue on every change.
+ * Written after the queue commit, through a temp file and a rename; a failure never stops the write (the status line
+ * then counts from queue.json as before).
+ */
+export const COUNTS_FILE = path.join(FOLDER, 'queue-counts.json');
+function writeCounts(queue) {
+  try {
+    const st = FB.statOf(FILE);
+    if (!st) return;
+    let running = 0;
+    let review = 0;
+    for (const o of Array.isArray(queue?.tasks) ? queue.tasks : []) {
+      if (o?.status === 'running') running++;
+      else if (o?.status === 'review') review++;
+    }
+    const tmp = `${COUNTS_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ key: `${st.mtimeMs}:${st.size}`, running, review }) + '\n');
+    SF.renameWithRetry(tmp, COUNTS_FILE);
+  } catch {
+    // error-ignored: no counts file, so the status line counts from queue.json
   }
 }
 // The rolling copies of queue.json at a few ages (lib/stateSnapshots.js; stateSnapshots in queue.config.json).
