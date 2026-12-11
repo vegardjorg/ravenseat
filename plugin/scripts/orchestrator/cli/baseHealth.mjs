@@ -11,8 +11,9 @@
 // =============================================================
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 import {
   BASE, CONFIG, CLI, die, edit, FOLDER, git, GIT_ROOT, HERE, L, P, readPlans, readQueueForPlan, require, TIME_LOG, withLock,
@@ -28,17 +29,24 @@ const GE = require('./lib/gateEvidence.js');
 const GV = require('./lib/gateEnv.js');
 const GX = require('./lib/gitExecSurface.js');
 const GB = require('./lib/gitSurfaceBaseline.js');
+const GQ = require('./lib/gateQueue.js');
+const TF = require('./lib/trackFlaky.js');
 
 /** The base gate commands run the merged tracks' code: the same scrubbed environment as the gates (lib/gateEnv.js). */
 const trackCodeSpawn = () => GV.trackCodeSpawn(process.env, { storeFile: GE.storeFile(FOLDER), root: CONFIG.root });
 /**
  * JAM-5: the same scrubbed environment plus QUEUE_GATE_BASE = `gateBase` (the newest green base tip, BH.greenBase), so
- * a targeted gate (scripts/test-changed.mjs --gate) diffs from it instead of picking the whole suite. Without a base:
- * trackCodeSpawn as before.
+ * a targeted gate (scripts/test-changed.mjs --gate) diffs from it instead of picking the whole suite. BASE-SLOT: `mark`
+ * (the gate queue's child mark, GQ.childMark) while the check holds a slot, so a gates.mjs among the commands never waits
+ * for the slot its parent holds. Without either: trackCodeSpawn as before.
  */
-function gateBaseSpawn(gateBase) {
-  if (!gateBase) return trackCodeSpawn();
-  const env = { ...GV.trackCodeEnv(process.env, { storeFile: GE.storeFile(FOLDER), root: CONFIG.root }).env, QUEUE_GATE_BASE: gateBase };
+function gateBaseSpawn(gateBase, mark = null) {
+  if (!gateBase && !mark) return trackCodeSpawn();
+  const env = {
+    ...GV.trackCodeEnv(process.env, { storeFile: GE.storeFile(FOLDER), root: CONFIG.root }).env,
+    ...(gateBase ? { QUEUE_GATE_BASE: gateBase } : {}),
+    ...(mark ? { [GQ.PARENT_ENV]: mark } : {}),
+  };
   return (command, argsOrOptions, maybeOptions) =>
     Array.isArray(argsOrOptions)
       ? spawnSync(command, argsOrOptions, { ...maybeOptions, env })
@@ -47,11 +55,206 @@ function gateBaseSpawn(gateBase) {
 /**
  * JAM-5: gates.mjs itself (the delta proof) is the orchestrator's own script, not track code: it gets the caller's
  * environment (its data folder and evidence store, as cli/machine.mjs runs it) and scrubs its own commands' environment.
+ * BASE-SLOT: plus the child mark while the check holds a slot (gateBaseSpawn).
  */
-const ownSpawn = () => (command, argsOrOptions, maybeOptions) =>
-  Array.isArray(argsOrOptions)
-    ? spawnSync(command, argsOrOptions, { ...maybeOptions, env: process.env })
-    : spawnSync(command, { ...argsOrOptions, env: process.env });
+const ownSpawn = (mark = null) => {
+  const env = mark ? { ...process.env, [GQ.PARENT_ENV]: mark } : process.env;
+  return (command, argsOrOptions, maybeOptions) =>
+    Array.isArray(argsOrOptions)
+      ? spawnSync(command, argsOrOptions, { ...maybeOptions, env })
+      : spawnSync(command, { ...argsOrOptions, env });
+};
+
+// ---- BASE-SLOT: the base check in the machine's gate queue (lib/gateQueue.js) ----
+//
+// Why (load review 10.12): the base check ran a near-full test pick in the main checkout outside the gate queue, so 2 to
+// 3 hidden heavy runs a day went beside receive gates and the one slot. Now its commands run only while it holds BOTH
+// the receive lane (cli/merge/receiveChecks.mjs takeReceiveLane: no receive gate beside it, light or heavy) and a slot of
+// the machine queue (class base: it shows on the GATE QUEUE line of doctor and pulse-check, waits in line before the
+// receive and track runs, and beats). The order is the receive's own (lane first, then a slot inside gates.mjs), so no
+// wait cycle can form. Its commands get the child mark, so a nested gates.mjs never waits for this slot (as gates.mjs
+// does for its own commands). Every wait ends at gateQueue.maxWaitMin: then no command ran and the check is NOT
+// COMPLETED, recorded unverified, never red and never a fix task (FR-73). Fail open as the queue: a queue that cannot be
+// used runs the check without it. gateQueue.enabled false (or QUEUE_GATE_QUEUE=off): as before, no wait.
+//
+// The process is synchronous (spawnSync runs the commands), so it cannot beat on a timer itself: the wait runs in a
+// child (GQ.acquireWait with this pid as the holder, so its line, ticket and confirm rules are the queue's own) and a
+// second child beats the held slot (GQ.startBeat) until this process gives it back or is gone.
+
+/** The receive lane's folder in the gate queue root (cli/merge/receiveChecks.mjs RECEIVE_LANE). */
+const RECEIVE_LANE = 'receive';
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1, ms));
+const GQ_FILE = path.join(HERE, 'lib', 'gateQueue.js');
+/** The wait for a slot (child): argv [gateQueue.js, options JSON]; the result goes to options.out, the lines to stdout. */
+const ACQUIRE_JS = [
+  'const fs = require("fs"); const GQ = require(process.argv[1]); const o = JSON.parse(process.argv[2]);',
+  'let slots = () => o.slots;',
+  'try { if (o.configFile) slots = GQ.slotsReader(o.configFile, o.slots); } catch { /* the count at the start stays */ }',
+  'GQ.acquireWait({ root: o.root, slots, who: o.who, pid: o.pid, deadline: o.deadline, order: o.order,',
+  '  onWait: (h, info) => console.log(GQ.waitLine(h, { slots: slots(), ...info, prio: o.order.prio, afterWait: o.afterWait })) })',
+  '  .then((r) => fs.writeFileSync(o.out, JSON.stringify(r)), (e) => fs.writeFileSync(o.out, JSON.stringify({ error: String((e && e.message) || e) })));',
+].join('\n');
+/** The heartbeat (child): argv [gateQueue.js, options JSON]; ends when the slot is lost or the holder process is gone. */
+const BEAT_JS = [
+  'const GQ = require(process.argv[1]); const o = JSON.parse(process.argv[2]);',
+  'const alive = (p) => { try { process.kill(p, 0); return true; } catch (e) { return e.code === "EPERM"; } };',
+  'const beat = GQ.startBeat(o.slot, { everyMs: o.everyMs, onLost: () => process.exit(0) });',
+  'beat.tick();',
+  'setInterval(() => { if (!alive(o.parent)) { beat.stop(); process.exit(0); } }, 2000);',
+].join('\n');
+const QUEUE_ON = /^(1|on|true|yes)$/i;
+const mtimeOf = (file) => {
+  try {
+    return fs.statSync(file).mtimeMs;
+  } catch {
+    return null;
+  }
+};
+
+/** Holds the receive lane (sync, as receive does), or gives up at `deadline`: { slot } | { gaveUp, holders } | { slot: null }. */
+function takeLaneSync({ setup, who, deadline, slotsNow }) {
+  const root = path.join(setup.root, RECEIVE_LANE);
+  const t0 = Date.now();
+  let said = -Infinity;
+  let holders = [];
+  for (;;) {
+    const r = GQ.tryAcquire({ root, slots: slotsNow(), who });
+    if (r.ok) return { slot: r.slot, waitSec: (Date.now() - t0) / 1000 };
+    if (r.failed && !r.holders.length) {
+      console.log(`NOTE: the receive lane ${root} cannot be used, so the base check runs without it.`);
+      return { slot: null, waitSec: (Date.now() - t0) / 1000 };
+    }
+    if (r.holders.length) holders = r.holders;
+    const now = Date.now();
+    if (now >= deadline) return { gaveUp: true, holders, waitSec: (now - t0) / 1000 };
+    if (now - said >= 60_000) {
+      const held = holders.map((h) => `${h.track ?? '?'} of ${h.project ?? '?'}, pid ${h.pid ?? '?'}`).join('; ') || 'a receive that is starting';
+      console.log(`GATE QUEUE: the base check waits for the receive lane (${held}): no base check beside a receive gate.`);
+      said = now;
+    }
+    sleepSync(Math.min(GQ.POLL_MS, deadline - now));
+  }
+}
+
+/**
+ * BASE-SLOT: waits for the receive lane and a gate queue slot, and holds both with a heartbeat. Returns
+ * { release, mark } (mark: the child mark for the commands, null without a slot), or { notCompleted, release } when a
+ * wait ran out (nothing may run). Never throws: a part that fails opens (the check runs without it).
+ */
+export function takeGateSlot(cause = null) {
+  const none = { release: () => {}, mark: null };
+  let setup;
+  try {
+    setup = GQ.setupFrom(CONFIG);
+  } catch {
+    return none;
+  }
+  if (!setup.enabled) return none;
+  // Inside a gate run already (a base check started by a gate command): never wait for an ancestor's slot.
+  if (GQ.parentMark(process.env) && !QUEUE_ON.test(String(process.env.QUEUE_GATE_QUEUE ?? '').trim())) {
+    console.log('NESTED: the base check runs inside a gate run, so it does not wait for the gate queue.');
+    return none;
+  }
+  const t0 = Date.now();
+  const waitMin = setup.maxWaitMin > 0 ? setup.maxWaitMin : GQ.DEFAULTS.maxWaitMin;
+  const deadline = t0 + waitMin * 60_000;
+  let configFile = null;
+  let slotsNow = () => setup.slots;
+  try {
+    configFile = require('./lib/queueConfig.js').configFile();
+    slotsNow = GQ.slotsReader(configFile, setup.slots);
+  } catch {
+    // error-ignored: no config file to read again; the count at the start stays
+  }
+  const who = {
+    project: CONFIG.projectName ?? path.basename(GIT_ROOT),
+    kind: 'base',
+    track: cause?.task ? `base check after ${cause.task}` : 'base check',
+  };
+  let lane = null;
+  let slot = null;
+  let beater = null;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    try {
+      beater?.kill();
+    } catch {
+      /* gone already */
+    }
+    if (slot) GQ.release(slot);
+    if (lane) GQ.release(lane);
+  };
+  process.on('exit', release);
+  const giveUp = (holders, what) => {
+    release();
+    const line = GQ.giveUpLine({ what, holders, waitSec: (Date.now() - t0) / 1000, because: `the wait reached gateQueue.maxWaitMin (${waitMin} min)` });
+    console.log(line);
+    return { notCompleted: line, release, mark: null };
+  };
+  // 1. The receive lane: no receive gate runs beside the base check, light or heavy.
+  const l = takeLaneSync({ setup, who, deadline, slotsNow });
+  if (l.gaveUp) return giveUp(l.holders, 'the receive lane');
+  lane = l.slot;
+  // 2. A slot of the machine queue, in line as a base run, waited for in a child (acquireWait) with this pid as holder.
+  const out = path.join(os.tmpdir(), `ravenseat-base-slot-${process.pid}-${t0}.json`);
+  let got = null;
+  try {
+    const options = {
+      root: setup.root,
+      slots: setup.slots,
+      configFile,
+      who: { ...who, ...GQ.beatFields({ ...setup, stuckMin: 0 }) },
+      pid: process.pid,
+      deadline,
+      order: { cls: 'base', agingMs: setup.agingMin * 60_000, prio: setup.priority },
+      afterWait: GQ.budgetAfterWait(setup),
+      out,
+    };
+    spawnSync(process.execPath, ['-e', ACQUIRE_JS, GQ_FILE, JSON.stringify(options)], { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true });
+    got = JSON.parse(fs.readFileSync(out, 'utf8'));
+  } catch {
+    got = null;
+  } finally {
+    fs.rmSync(out, { force: true });
+  }
+  if (got?.gaveUp) return giveUp(got.holders ?? [], 'a gate queue slot');
+  if (!got?.slot) {
+    console.log(`GATE QUEUE: ${setup.root} cannot be used${got?.error ? ` (${got.error})` : ''}, so the base check runs without a slot.`);
+    return { release, mark: null };
+  }
+  slot = got.slot;
+  if (got.waitSec >= 1) console.log(`GATE QUEUE: the base check has a slot after ${Math.round(got.waitSec)} s; its commands start now.`);
+  // 3. The heartbeat, in a child (this process blocks in spawnSync while the commands run). Its first beat is awaited
+  // briefly, so a holder that declared a heartbeat has one; when it does not come, the slot is still held (fail open).
+  const holderFile = path.join(slot.dir, 'holder.json');
+  if (setup.staleMin > 0) {
+    const before = mtimeOf(holderFile);
+    try {
+      beater = spawn(process.execPath, ['-e', BEAT_JS, GQ_FILE, JSON.stringify({ slot, parent: process.pid })], { stdio: 'ignore', windowsHide: true });
+      beater.on('error', () => {});
+      beater.unref();
+      const until = Date.now() + 5000;
+      while (Date.now() < until && mtimeOf(holderFile) === before) sleepSync(50);
+    } catch {
+      console.log('NOTE: the heartbeat of the base check slot could not start; the slot is held under the pid rule.');
+    }
+  }
+  return { release, mark: GQ.childMark(process.env) };
+}
+
+/**
+ * BASE-SLOT: a gate command that ended NOT COMPLETED (gates.mjs exit 3: its own wait ran out, or it lost its hold), not
+ * red. Never when a failed test shows in its output (a run that lost its hold after a test failed stays red), as
+ * receiveChecks waitGaveUp.
+ */
+const notCompletedLine = (run) => {
+  if (!run || run.ok || run.exit !== 3 || run.timedOut) return null;
+  const tail = run.tail ?? [];
+  if (BH.failedTestSeen(tail)) return null;
+  return tail.find((l) => /^\s*NOT COMPLETED:/.test(String(l))) ?? null;
+};
 /** The delta proof as one shell command, in the main checkout, with the base gate's time budget. */
 const deltaCommand = () =>
   `"${process.execPath}" "${path.join(HERE, 'gates.mjs')}" --delta --cwd "${GIT_ROOT}" --timeout-sec ${BASE_SETUP.timeoutSec}`;
@@ -70,7 +273,7 @@ function gitOut(args) {
 export function checkPlanNow(tip) {
   const isAncestor = (a, b) => spawnSync('git', ['-C', GIT_ROOT, 'merge-base', '--is-ancestor', a, b]).status === 0;
   const green = BH.greenBase(readHealth(), tip, isAncestor);
-  if (!green) return BH.checkPlan({ green: null, tip, branch: BASE });
+  if (!green) return mergeParentPlan(tip) ?? BH.checkPlan({ green: null, tip, branch: BASE });
   const DCL = require('./lib/deltaClass.js');
   let cls = null;
   try {
@@ -93,6 +296,35 @@ export function checkPlanNow(tip) {
   }
   return BH.checkPlan({ green, tip, branch: BASE, cls, delta });
 }
+/** The newest base health record for `sha` (the current one first, then the history, newest last) is green. */
+function parentGreen(state, sha) {
+  if (state?.current?.tip === sha) return state.current.status === 'green';
+  const history = Array.isArray(state?.history) ? state.history : [];
+  const last = history.filter((e) => e && e.tip === sha).at(-1);
+  return last?.status === 'green';
+}
+/**
+ * BASE-SLOT (measured 10.12: six base checks on main ran the whole suite, "no gate base (QUEUE_GATE_BASE)"): with no
+ * green tip in the history, a merge commit is checked against its first parent (the base before the merge), as receive
+ * checks a track against the base, so a targeted gate runs the reach of the merge, not the whole suite. What counts as
+ * green or red does not change; only the pick of a targeted command does. Null for a commit that is not a merge, and
+ * when the first parent has no green verdict (review fix round 2: a targeted run against an unverified or red parent
+ * would record green for a base it never proved; then the full run as before).
+ */
+function mergeParentPlan(tip) {
+  const second = gitOut(['rev-parse', '--verify', '-q', `${tip}^2`]);
+  const parent = second ? gitOut(['rev-parse', '--verify', '-q', `${tip}^1`])?.trim() : null;
+  if (!parent) return null;
+  if (!parentGreen(readHealth(), parent)) return null;
+  return {
+    mode: 'merge-parent',
+    base: parent,
+    line:
+      `BASE GATE base: the first parent ${short(parent)} of the merge commit ${short(tip)} (no green tip in the base ` +
+      `health history is an ancestor), so the commands get QUEUE_GATE_BASE=${short(parent)} and run the reach of the merge.`,
+  };
+}
+
 /** The process guard for the base gate's commands (lib/processGuard.js): registered, lower priority, no track. */
 const PROCESS_GUARD = { cfg: CONFIG, folder: FOLDER, kind: 'base', track: null };
 /**
@@ -216,7 +448,56 @@ export function runCheckNow({ tip, folder, cause = null }) {
   // JAM-5: diff from the newest green base tip (and the delta proof for a tests-and-docs-only change), said in one line.
   const plan = checkPlanNow(tip);
   console.log(plan.line);
-  const spawn = gateBaseSpawn(plan.base);
+  // BASE-SLOT: the commands run only in the receive lane and a gate queue slot (takeGateSlot); a wait that ran out is NOT
+  // COMPLETED: nothing ran, unverified, never a fix task (FR-73).
+  const t0 = Date.now();
+  const held = takeGateSlot(cause);
+  let run = null;
+  try {
+    if (held.notCompleted)
+      run = {
+        ok: false, failed: null, exit: null, timedOut: false, durationSec: Math.round((Date.now() - t0) / 100) / 10,
+        tail: [held.notCompleted], unverified: true, notCompleted: held.notCompleted,
+      };
+    else run = runInSlot({ tip, plan, cause, mark: held.mark });
+  } finally {
+    held.release();
+  }
+  const tamperReason = watch.finish();
+  if (tamperReason) {
+    console.log(`TAMPERED: ${tamperReason}. ${GX.INSPECT}.`);
+    run = {
+      ...run,
+      ok: false,
+      unverified: false,
+      tampered: tamperReason,
+      failed: run.failed ?? 'git hooks or config changed',
+      tail: [...run.tail, `${tamperReason}. ${GX.INSPECT}`],
+    };
+  }
+  const after = trackedChanges();
+  if (after !== before)
+    console.log(
+      `WARNING: the base gate changed tracked files in the main checkout (${GIT_ROOT}); they are left as they are. ` +
+        'See git status there; a gate should not write tracked files.',
+    );
+  console.log(
+    run.notCompleted
+      ? `Base gate NOT COMPLETED (${run.durationSec} s): its wait ran out, so it is neither green nor red: unverified, no fix task.`
+      : run.unverified
+      ? `Base gate stopped by the time budget (${BASE_SETUP.timeoutSec} s, ${run.durationSec} s) with no failed test: unverified, not red.`
+      : run.repeatedTimeout
+        ? `Base gate RED: \`${run.repeatedTimeout}\` stopped at the time budget (${BASE_SETUP.timeoutSec} s) again; the ` +
+          `verdict before was already unverified on it, so a second stop is red (${run.durationSec} s).`
+        : `Base gate ${run.ok ? 'GREEN' : 'RED'} (${run.timedOut ? 'time budget' : `exit ${run.exit ?? '?'}`}, ${run.durationSec} s).`,
+  );
+  const file = writeReport({ folder, tip, run, cause });
+  return { run, file };
+}
+
+/** The check's commands (or the delta proof) while the slot is held: the run, with the time-out and flaky rules. */
+function runInSlot({ tip, plan, cause, mark }) {
+  const spawn = gateBaseSpawn(plan.base, mark);
   let run = null;
   if (plan.mode === 'delta') {
     const proof = BH.runBaseGate({
@@ -224,7 +505,7 @@ export function runCheckNow({ tip, folder, cause = null }) {
       cwd: GIT_ROOT,
       timeoutSec: BASE_SETUP.timeoutSec,
       tailLines: BASE_SETUP.tailLines,
-      spawn: ownSpawn(),
+      spawn: ownSpawn(mark),
       processGuard: PROCESS_GUARD,
     });
     if (proof.ok) {
@@ -247,8 +528,12 @@ export function runCheckNow({ tip, folder, cause = null }) {
         guard: dbGuard(),
         processGuard: PROCESS_GUARD,
       }),
-      ...(plan.base ? { gateBase: plan.base, gateMode: 'targeted' } : {}),
+      ...(plan.base ? { gateBase: plan.base, gateMode: plan.mode === 'merge-parent' ? 'merge-parent' : 'targeted' } : {}),
     };
+  // FR-73: a gate command that ended NOT COMPLETED (gates.mjs exit 3: its own wait for a slot or the evidence lock ran
+  // out) ran no gate: unverified, never red, never rerun and never a fix task.
+  const nc = notCompletedLine(run);
+  if (nc) return { ...run, unverified: true, notCompleted: nc };
   // JAM-1: stopped only by the time budget (no failed test in the tail): unverified, and never rerun (as gates.mjs never
   // reruns a time-out: a second full budget usually stops again, and the check would hold the merge twice as long).
   // M1: never twice in a row. When the base verdict before is already unverified on the same command by another merge,
@@ -257,43 +542,46 @@ export function runCheckNow({ tip, folder, cause = null }) {
     const again = repeatedOnBase([run.failed], readHealth().current, cause?.task ?? null);
     run = again ? { ...run, repeatedTimeout: again } : { ...run, unverified: true, timedOutGates: [run.failed] };
   }
-  // The flaky check: the red command (and the ones after it, which never ran) once more on the same sha.
+  // The flaky check: the red command (and the ones after it, which never ran) once more on the same sha; a declared
+  // vitest run (or wrapper, QUICK-FAIL-2) only for its red files (fileRerun).
   if (!run.ok && !run.unverified && !run.repeatedTimeout) {
-    const again = rerunFailed({ tip, commands: BH.afterFailed(BASE_SETUP.commands, run.failed), spawn });
+    const rest = BH.afterFailed(BASE_SETUP.commands, run.failed);
+    const files = fileRerun({ tip, command: run.failed, tail: run.tail });
+    const commands = files ? [files, ...rest.slice(1)] : rest;
+    const again = rerunFailed({ tip, commands, spawn });
     if (again) {
+      // The rerun of the red files stands for the red command: the verdict names the configured command.
+      const rerun = files && again.failed === files ? { ...again, failed: run.failed } : again;
       const used = { gateBase: run.gateBase, gateMode: run.gateMode };
-      run = { ...BH.flakyResult({ first: run, rerun: again, firstFailed: [run.failed] }), ...(used.gateBase ? used : {}) };
+      run = { ...BH.flakyResult({ first: run, rerun, firstFailed: [run.failed] }), ...(used.gateBase ? used : {}) };
       flakyLines({ tip, run, causeId: cause?.task ?? null, source: 'base gate' });
     }
   }
-  const tamperReason = watch.finish();
-  if (tamperReason) {
-    console.log(`TAMPERED: ${tamperReason}. ${GX.INSPECT}.`);
-    run = {
-      ...run,
-      ok: false,
-      unverified: false,
-      tampered: tamperReason,
-      failed: run.failed ?? 'git hooks or config changed',
-      tail: [...run.tail, `${tamperReason}. ${GX.INSPECT}`],
-    };
+  return run;
+}
+
+/**
+ * The flaky rerun of only the red files of `command` (QUICK-FAIL-2 trackFlaky.fileRerunCommand: a plain vitest run, or a
+ * wrapper whose committed script declares its file flag), or null: gates.flakyRerunFiles off, the output does not
+ * account for every failure (deltaClass.failingTestFiles), more red files than gates.flakyRerunMaxFiles, or no file
+ * rerun form. Null keeps the rerun of the whole command, as before.
+ */
+function fileRerun({ tip, command, tail }) {
+  try {
+    const setup = TF.fileSetup(CONFIG);
+    if (!setup.enabled || !command) return null;
+    const files = require('./lib/deltaClass.js').failingTestFiles((tail ?? []).join('\n'));
+    if (!Array.isArray(files) || !files.length || files.length > setup.maxFiles) return null;
+    let scripts = null;
+    try {
+      scripts = JSON.parse(gitOut(['show', `${tip}:package.json`]) ?? 'null')?.scripts ?? null;
+    } catch {
+      scripts = null;
+    }
+    return TF.fileRerunCommand(command, files, scripts, (rel) => gitOut(['show', `${tip}:${rel}`]));
+  } catch {
+    return null; // never fatal: the whole command is rerun
   }
-  const after = trackedChanges();
-  if (after !== before)
-    console.log(
-      `WARNING: the base gate changed tracked files in the main checkout (${GIT_ROOT}); they are left as they are. ` +
-        'See git status there; a gate should not write tracked files.',
-    );
-  console.log(
-    run.unverified
-      ? `Base gate stopped by the time budget (${BASE_SETUP.timeoutSec} s, ${run.durationSec} s) with no failed test: unverified, not red.`
-      : run.repeatedTimeout
-        ? `Base gate RED: \`${run.repeatedTimeout}\` stopped at the time budget (${BASE_SETUP.timeoutSec} s) again; the ` +
-          `verdict before was already unverified on it, so a second stop is red (${run.durationSec} s).`
-        : `Base gate ${run.ok ? 'GREEN' : 'RED'} (${run.timedOut ? 'time budget' : `exit ${run.exit ?? '?'}`}, ${run.durationSec} s).`,
-  );
-  const file = writeReport({ folder, tip, run, cause });
-  return { run, file };
 }
 
 /**
@@ -396,7 +684,14 @@ export function flakyRecheck({ tip, causeId = null }) {
   if (entry?.tampered) return null;
   const failed = entry?.failed?.length ? entry.failed : quick;
   const watch = GB.watch(FOLDER, GIT_ROOT);
-  const again = rerunFailed({ tip, commands: failed });
+  // BASE-SLOT: the rerun in a gate queue slot too; a wait that ran out reruns nothing (null: as a rerun that is off).
+  const held = takeGateSlot({ task: causeId });
+  let again = null;
+  try {
+    if (!held.notCompleted) again = rerunFailed({ tip, commands: failed, spawn: held.mark ? gateBaseSpawn(null, held.mark) : null });
+  } finally {
+    held.release();
+  }
   if (!again) return null;
   const tamperReason = watch.finish();
   if (tamperReason) {
@@ -454,25 +749,41 @@ export function recordVerdict({
   const at = new Date().toISOString();
   // JAM-5: the green tip the check diffed from and how (targeted or delta), when it had one.
   const from = run?.gateBase ? { gate_base: run.gateBase, gate_mode: run.gateMode ?? 'targeted' } : {};
-  const stopped = Array.isArray(run?.timedOutGates) && run.timedOutGates.length ? run.timedOutGates : run?.failed ? [run.failed] : [];
-  const repeated = !ok && unverified ? repeatedOnBase(stopped, previous, causeId) : null;
+  // BASE-SLOT (FR-73): a check that never completed (its wait for the gate queue ran out) stopped at no command.
+  const notCompleted = !ok && !!run?.notCompleted;
+  const stopped = notCompleted ? [] : Array.isArray(run?.timedOutGates) && run.timedOutGates.length ? run.timedOutGates : run?.failed ? [run.failed] : [];
+  const repeated = !ok && unverified && !notCompleted ? repeatedOnBase(stopped, previous, causeId) : null;
   if (repeated) {
     note = `stopped at the time budget on \`${repeated}\` again; the verdict before was already unverified on it, so red`;
     console.log(`The base check stopped at the time budget on \`${repeated}\` twice in a row: red, not unverified.`);
   }
-  if (!ok && unverified && !repeated && !fixTask && !(wasRed && wasRed.fix_task !== causeId)) {
+  // FR-73: on a base already red that this merge does not fix, a check that did not complete proves nothing either way:
+  // the red record stays as it was (its cause and fix task), and no fix task is added or touched.
+  if (notCompleted && !fixTask && wasRed && wasRed.fix_task !== causeId) {
+    const entry = {
+      tip, branch: BASE, status: 'red', at, commands: BASE_SETUP.commands,
+      ...(wasRed.made_red_by ? { made_red_by: wasRed.made_red_by } : {}),
+      ...(wasRed.fix_task ? { fix_task: wasRed.fix_task } : {}),
+      ...(file ? { tail_file: file } : {}),
+      note: note ?? 'not completed (the wait for the gate queue ran out): still red as before',
+    };
+    BH.writeState(HEALTH_FILE, BH.record(state, entry));
+    logBaseGate({ entry, run });
+    return { entry, previous, fix: wasRed.fix_task ? { id: wasRed.fix_task, reused: true } : null, openFix: null };
+  }
+  if (!ok && unverified && !repeated && !fixTask && (notCompleted || !(wasRed && wasRed.fix_task !== causeId))) {
     const entry = {
       tip,
       branch: BASE,
       status: 'unverified',
       at,
       commands: BASE_SETUP.commands,
-      timed_out: true,
+      ...(notCompleted ? { not_completed: true } : { timed_out: true }),
       ...(stopped.length ? { timed_out_gates: stopped } : {}),
       ...(causeId ? { unverified_by: causeId } : {}),
       ...(file ? { tail_file: file } : {}),
       ...(run?.failed ? { failed: run.failed } : {}),
-      note: note ?? 'unverified: stopped by the time budget with no failed test',
+      note: note ?? (notCompleted ? 'unverified: not completed (a wait for the gate queue ran out), no gate verdict' : 'unverified: stopped by the time budget with no failed test'),
       ...from,
     };
     BH.writeState(HEALTH_FILE, BH.record(state, entry));
@@ -590,6 +901,12 @@ function logBaseGate({ entry, run }) {
 
 /** The one line after an unverified verdict (JAM-1): nothing frozen, no fix task, what decides instead. */
 export function unverifiedLine(entry) {
+  if (entry.not_completed)
+    return (
+      `BASE UNVERIFIED: ${BASE} at ${short(entry.tip)}: the check did not complete (a wait for the gate queue ran out, so ` +
+      'no gate verdict). Not red: no fix task, merges go on. The next check or CI decides.' +
+      `${entry.tail_file ? ` Output tail: ${entry.tail_file}` : ''}`
+    );
   return (
     `BASE UNVERIFIED: ${BASE} at ${short(entry.tip)}: ${entry.failed ? `\`${entry.failed}\` ` : 'the check '}stopped at the ` +
     `time budget (${BASE_SETUP.timeoutSec} s) with no failed test. Not red: no fix task, merges go on. The next green run ` +
