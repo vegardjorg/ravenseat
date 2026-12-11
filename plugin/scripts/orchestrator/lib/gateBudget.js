@@ -1,0 +1,171 @@
+// =============================================================
+// scripts/orchestrator/lib/gateBudget.js: the dynamic time budget of a quick gate command, from the size of its pick and
+// the measured history in the test run log (GT-1).
+//
+// WHY: one fixed budget (baseGate.timeoutSec, 900 s) fits a targeted run (p90 about 480 s) but not a pick of most of
+// the suite, and never a full-suite fallback (p90 about 68 min): such a run was stopped by time with no failed test,
+// then read as red (FR-26, FR-30, FR-31). The budget now follows what the command will run.
+//
+// HOW: a command such as `node scripts/test-changed.mjs --gate` prints its pick before the tests start:
+// `test:changed: <n> of <total> test files (...)` or `test:changed: FULL: <why> (...)`. gates.mjs reads the first such
+// line (pickFromLine) and sets the command's budget (budgetFor):
+//   - a pick of n files: n x the p90 seconds per picked file of the targeted runs in the last 14 days of
+//     <dataFolder>/test-runs.jsonl (default 77 s with fewer than 10 rows) x a load factor (1.5 on a busy machine, else 1);
+//   - the full suite: the p90 of the full runs x 1.25 (default 75 min with fewer than 5 rows), said before it starts;
+// both clamped between the run's own budget (the floor: baseGate.timeoutSec, --timeout-sec or gates.timeoutSec) and
+// gates.budgetCeilingSec (default 5400). One line says the budget and why. A budget only grows: never under the floor.
+// It applies (applies) when gates.dynamicBudget is on (default), the run has a budget, the budget is not the owner's
+// fixed gates.timeoutSec, and the caller either passed no --timeout-sec or passed --dynamic-budget too (its own cap on
+// the child then has to allow the ceiling: capSec).
+//
+// Pure: no file or process access; gates.mjs reads the log and the load.
+// Used by: gates.mjs. Tested in: lib/__tests__/gateBudget.test.ts.
+// =============================================================
+
+const DEFAULTS = Object.freeze({
+  perFileSec: 77,
+  fullSec: 75 * 60,
+  ceilingSec: 5400,
+  floorSec: 900,
+  days: 14,
+  minRows: 10,
+  minFullRows: 5,
+  fullFactor: 1.25,
+  busyFactor: 1.5,
+});
+
+/** The rows of a test-runs.jsonl text; lines that are not JSON objects are skipped. */
+function parseRuns(text) {
+  const rows = [];
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const r = JSON.parse(line);
+      if (r && typeof r === 'object' && !Array.isArray(r)) rows.push(r);
+    } catch {
+      // error-ignored: a broken line is one row less, never a failed gate
+    }
+  }
+  return rows;
+}
+
+/** The 90th percentile by nearest rank, or null for an empty list. */
+function p90(values) {
+  const s = values.filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
+  if (!s.length) return null;
+  return s[Math.min(s.length - 1, Math.ceil(0.9 * s.length) - 1)];
+}
+
+const positive = (v) => Number.isFinite(Number(v)) && Number(v) > 0;
+
+/**
+ * What the history says: { perFile: { sec, n, measured }, full: { sec, n, measured } } from the rows of the last `days`
+ * days. perFile: p90 of run_s / picked over targeted runs (mode some, not --list). full: p90 of run_s over full runs (not
+ * --list) x fullFactor. Too few rows: the default, with measured false.
+ */
+function history(rows, { now = Date.now(), days = DEFAULTS.days, minRows = DEFAULTS.minRows, minFullRows = DEFAULTS.minFullRows } = {}) {
+  const since = now - days * 86_400_000;
+  const recent = (rows ?? []).filter((r) => {
+    const t = Date.parse(r?.time);
+    return Number.isFinite(t) && t >= since && t <= now + 60_000 && !r.list && positive(r.run_s);
+  });
+  const perFiles = recent.filter((r) => r.mode === 'some' && positive(r.picked)).map((r) => Number(r.run_s) / Number(r.picked));
+  const fulls = recent.filter((r) => r.mode === 'full').map((r) => Number(r.run_s));
+  const pf = perFiles.length >= minRows ? p90(perFiles) : null;
+  const fl = fulls.length >= minFullRows ? p90(fulls) : null;
+  return {
+    perFile: pf != null ? { sec: round1(pf), n: perFiles.length, measured: true } : { sec: DEFAULTS.perFileSec, n: perFiles.length, measured: false },
+    full:
+      fl != null
+        ? { sec: Math.round(fl * DEFAULTS.fullFactor), n: fulls.length, measured: true, p90: round1(fl) }
+        : { sec: DEFAULTS.fullSec, n: fulls.length, measured: false },
+  };
+}
+
+const round1 = (n) => Math.round(n * 10) / 10;
+
+/** `FULL` first after optional `name:` prefixes (scripts/test-changed.mjs: `test:changed: FULL: <why> (<n> s)`). */
+const FULL_LINE = /^(?:[\w.-]+:\s*)*FULL\b:?\s*(.*)$/;
+/** The pick line after the same prefixes: `<n> of <total> test files`. */
+const PICK_LINE = /^(?:[\w.-]+:\s*)*(\d+) of (\d+) test files\b/;
+
+/** The pick a line announces: { full: true, reason } or { full: false, picked, total }, or null. */
+function pickFromLine(line) {
+  const l = String(line ?? '').trim();
+  const f = FULL_LINE.exec(l);
+  if (f) return { full: true, reason: f[1].replace(/\s*\(\d+(?:\.\d+)? s\)\s*$/, '').trim() || 'the whole suite' };
+  const p = PICK_LINE.exec(l);
+  if (p) return { full: false, picked: Number(p[1]), total: Number(p[2]) };
+  return null;
+}
+
+/** The load factor: busyFactor when free memory is under 20 % or the CPU at 70 % or more (as test-load.mjs), else 1. */
+function loadFactor(load) {
+  const free = Number(load?.freeMemoryPct);
+  const cpu = Number(load?.cpuPct);
+  const busy = (load?.freeMemoryPct != null && Number.isFinite(free) && free < 20) || (load?.cpuPct != null && Number.isFinite(cpu) && cpu >= 70);
+  return busy ? DEFAULTS.busyFactor : 1;
+}
+
+/** The settings: { dynamic, ceilingSec } from the config (gates.dynamicBudget, gates.budgetCeilingSec). */
+function setupFrom(config) {
+  const g = config?.gates ?? {};
+  return { dynamic: g.dynamicBudget !== false, ceilingSec: positive(g.budgetCeilingSec) ? Number(g.budgetCeilingSec) : DEFAULTS.ceilingSec };
+}
+
+/**
+ * Whether the dynamic budget applies to a run: on, a budget at all (floorSec > 0), not the owner's fixed
+ * gates.timeoutSec, and either no --timeout-sec or --dynamic-budget beside it.
+ */
+function applies({ setup, floorSec, source, timeoutOption, dynamicFlag }) {
+  if (!setup?.dynamic || !positive(floorSec)) return false;
+  if (source === 'gates.timeoutSec') return false;
+  return timeoutOption == null || dynamicFlag === true;
+}
+
+/** The longest budget a run can get (seconds): the ceiling, never under the floor. A caller sizes its cap with it. */
+function capSec(config, floorSec) {
+  const s = setupFrom(config);
+  const floor = Math.max(0, Number(floorSec) || 0);
+  return s.dynamic ? Math.max(floor, s.ceilingSec) : floor;
+}
+
+const minutes = (sec) => (sec < 120 ? `${sec} s` : `${Math.round(sec / 60)} min`);
+
+/**
+ * The budget of one command (seconds) and why: { sec, raw, full, clamped, why }. `floorSec` is the run's own budget,
+ * `ceilingSec` the ceiling (raised to the floor when under it), `factor` the load factor.
+ */
+function budgetFor({ pick, hist, floorSec, ceilingSec = DEFAULTS.ceilingSec, factor = 1 }) {
+  const floor = Math.max(1, Number(floorSec) || DEFAULTS.floorSec);
+  const ceiling = Math.max(floor, Number(ceilingSec) || DEFAULTS.ceilingSec);
+  const h = hist ?? history([]);
+  let raw;
+  let basis;
+  if (pick.full) {
+    raw = h.full.sec;
+    basis = h.full.measured
+      ? `the full-suite budget: p90 ${minutes(Math.round(h.full.p90))} of ${h.full.n} full runs x ${DEFAULTS.fullFactor}`
+      : `the full-suite budget: default ${minutes(DEFAULTS.fullSec)} (${h.full.n} full runs in test-runs.jsonl, fewer than ${DEFAULTS.minFullRows})`;
+  } else {
+    raw = Math.round(pick.picked * h.perFile.sec * factor);
+    const per = h.perFile.measured
+      ? `${h.perFile.sec} s per file (p90 of ${h.perFile.n} targeted runs)`
+      : `${h.perFile.sec} s per file (default: ${h.perFile.n} targeted runs, fewer than ${DEFAULTS.minRows})`;
+    basis = `${pick.picked} of ${pick.total} files x ${per}${factor !== 1 ? ` x load ${factor}` : ''} = ${raw} s`;
+  }
+  const sec = Math.min(ceiling, Math.max(floor, Math.round(raw)));
+  const clamped = sec === floor && raw < floor ? 'floor' : sec === ceiling && raw > ceiling ? 'ceiling' : null;
+  const bound = clamped === 'floor' ? `; the floor ${floor} s` : clamped === 'ceiling' ? `; capped at gates.budgetCeilingSec ${ceiling} s` : '';
+  const why = `${basis}${bound}`;
+  return { sec, raw: Math.round(raw), full: !!pick.full, clamped, why };
+}
+
+/** The one line gates.mjs prints when a command's pick is known, before its tests run. */
+function budgetLine(b, pick) {
+  if (b.full)
+    return `GATE BUDGET: the pick is the full suite (${pick.reason}), so this command gets ${b.sec} s (${minutes(b.sec)}): ${b.why}.`;
+  return `GATE BUDGET: ${b.sec} s (${minutes(b.sec)}) for this command: ${b.why}.`;
+}
+
+module.exports = { DEFAULTS, parseRuns, p90, history, pickFromLine, loadFactor, setupFrom, applies, capSec, budgetFor, budgetLine };
