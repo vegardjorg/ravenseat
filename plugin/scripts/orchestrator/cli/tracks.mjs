@@ -438,8 +438,9 @@ export function activityFor(queue, o) {
  * Silent tracks (queueLogic.silentTracks): running, a worktree has the branch, but no sign of life for limits.silentMin
  * minutes. The last activity is measured by lib/trackActivity.js (commit, track folder, time log and transcript,
  * worktree mtime; it stops at the first fresh source). Read-only, like findWithoutAgent; an error never stops the command.
+ * `rows`: a function giving the time log rows (pulse-check reads the log once, cli/pulseCheck.mjs pulseLog); else read here.
  */
-export function findSilent(queue) {
+export function findSilent(queue, { rows = null } = {}) {
   try {
     const limitMin = L.silentMinFor(queue);
     if (!(limitMin > 0)) return [];
@@ -451,7 +452,7 @@ export function findSilent(queue) {
     const now = Date.now();
     const freshMs = now - limitMin * 60_000;
     const agents = ACT.agentsByTask(
-      readTimeLog({ from: activeFrom(candidates) }),
+      rows ? rows() : readTimeLog({ from: activeFrom(candidates) }),
       candidates.map((o) => o.id),
     );
     const lastActivity = {};
@@ -510,8 +511,9 @@ export function findSilent(queue) {
  * SPINNING tracks (lib/trackSpin.js): running with an agent worktree, busy, but no real work for limits.spinMin minutes
  * (only bookkeeping, waiting or repeated reads in the agent's newest transcript, and no commit). `silent` is the
  * caller's findSilent list (a SILENT track is not SPINNING). Read-only; an error never stops the command.
+ * `rows`: a function giving the time log rows (pulse-check reads the log once, cli/pulseCheck.mjs pulseLog); else read here.
  */
-export function findSpinning(queue, { silent = [] } = {}) {
+export function findSpinning(queue, { silent = [], rows = null } = {}) {
   try {
     const SP = require('./lib/trackSpin.js');
     const limitMin = SP.spinMinFor(queue);
@@ -520,7 +522,7 @@ export function findSpinning(queue, { silent = [] } = {}) {
     const candidates = L.silentCandidates(queue, worktreeBranches);
     if (!candidates.length) return [];
     const ACT = require('./lib/trackActivity.js');
-    const agents = ACT.agentsByTask(readTimeLog({ from: activeFrom(candidates) }), candidates.map((o) => o.id));
+    const agents = ACT.agentsByTask((rows ? rows() : readTimeLog({ from: activeFrom(candidates) })),candidates.map((o) => o.id));
     const measures = {};
     const lastCommit = {};
     const skip = new Set((silent ?? []).map((x) => x.id));
