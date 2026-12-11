@@ -17,6 +17,9 @@
 // file's RUN_MARK starts with, and the leak check runs once, in the teardown it returns, over every mark of the run. A
 // file then only ends its own trees and notes its mark in the run's ledger (which file it was, for the message). A leak
 // still fails the run, with the file and the command line. Without the globalSetup, each file checks itself as before.
+// A file whose folder is still held after its own trees ended lists itself at once (a leak holds it), so that leak fails
+// its own file. Known gap of the run-wide mode: a leak that does not hold the folder and ends by itself before the run
+// ends (FIXTURE_CAP_MS) is not seen; the per-file mode saw it.
 // =============================================================
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyRepoWithOrigin } from '../fixtures/gitTemplate';
@@ -123,22 +126,46 @@ const leakError = (left: { pid: number; command: string }[], mark: string, where
       left.map((p) => `${p.pid} ${p.command.split(mark).join('<run>').slice(0, 200)}`).join(' | '),
   );
 
+/** One full turn of the event loop, so the worker reads vitest's RPC answers between blocking calls (see yieldBetweenTests). */
+const loopTurn = async () => {
+  for (let i = 0; i < 2; i++) await new Promise((r) => setImmediate(r));
+};
+
+/**
+ * Removes a run folder without blocking the worker: fs.promises.rm retries with timers, where fs.rmSync's retries sleep
+ * the whole thread (up to about 27 s with these values), long enough for vitest's 60 s RPC timeout together with a
+ * file's blocking spawnSync calls. Returns false when a file was still held after the retries.
+ */
+export async function removeRunFolder(dir: string, retries = 10) {
+  try {
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: retries, retryDelay: 500 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 if (vt)
   vt.afterAll(async () => {
     // A file that never made a temporary folder or started a process has nothing to check (and skips the listing's cost).
     if (!owned.length && !fs.existsSync(RUN_ROOT)) return;
     for (const pid of owned) killTree(pid);
-    // Run-wide check wired (the mark is in the ledger since the file's first folder or process): no listing here.
-    // A moment for processes that are ending anyway, then whatever still runs is a leak (a listing takes seconds on Windows).
-    const left = RUN_ID ? [] : await stillAlive(RUN_MARK);
-    for (const p of left) killTree(p.pid);
-    try {
-      fs.rmSync(RUN_ROOT, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
-    } catch (e) {
-      // error-ignored: a file still held after the retries (a virus scanner, the indexer, a leak the run-wide check ends
-      // later) is the system's temp folder's to clear; the leak check is what this hook is for
-      console.warn(`could not remove ${RUN_ROOT}: ${(e as Error).message}`);
+    await loopTurn();
+    let left: ReturnType<typeof leftovers> = [];
+    if (!RUN_ID) {
+      // Per file: a moment for processes that are ending anyway, then whatever still runs is a leak.
+      left = await stillAlive(RUN_MARK);
+    } else if (!(await removeRunFolder(RUN_ROOT, 4))) {
+      // Run-wide check wired: no listing here, unless the folder is still held after the owned trees ended. That is
+      // the sign of a leak, so the listing runs for this file alone: the leak is ended before the folder is removed,
+      // and this file fails with it (not only the run at its end).
+      left = await stillAlive(RUN_MARK);
     }
+    for (const p of left) killTree(p.pid);
+    if (fs.existsSync(RUN_ROOT) && !(await removeRunFolder(RUN_ROOT)))
+      // error-ignored: a file still held after the retries (a virus scanner, the indexer) is the system's temp folder's
+      // to clear; the run-wide teardown tries again after its own check. The leak check is what this hook is for.
+      console.warn(`could not remove ${RUN_ROOT}`);
     if (left.length) throw leakError(left, RUN_MARK);
   }, 90_000);
 
@@ -162,6 +189,13 @@ export function setup(project: { provide: (key: 'rsRtRun', value: string) => voi
     );
     const left = await stillAlive(run);
     for (const p of left) killTree(p.pid);
+    // A folder a file could not remove (a leak held it) goes now that the leaks are ended.
+    for (const mark of files.keys()) {
+      // Only this run's own marks (a plain name with the run id first), never a path read from the ledger.
+      if (!new RegExp(`^${run}-[0-9a-f]{12}$`).test(mark)) continue;
+      const dir = path.join(os.tmpdir(), mark);
+      if (fs.existsSync(dir) && !(await removeRunFolder(dir))) console.warn(`could not remove ${dir}`);
+    }
     fs.rmSync(ledger, { force: true });
     if (!left.length) return;
     const byFile = new Map<string, typeof left>();
