@@ -252,6 +252,18 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
   for (const d of facts.deliveries ?? []) {
     const age = now - Number(d.mtimeMs ?? now);
     if (age < setup.receiveAfterMin * 60_000) continue;
+    // JAM-9d: a branch with no commits over the base has nothing to receive: the work is already on main. A line
+    // with the question, never a receive run (14 such runs on 11.12 ended in exit 1 or never ended).
+    if (d.ahead === 0) {
+      out.push({
+        state: 'delivered',
+        task: d.id,
+        key: `delivered:${d.id}:${d.mtimeMs}`,
+        text: `track-result.md ${d.status ?? '?'} not received for ${ageText(age)}, but the branch has no commits over the base: the work is already on main`,
+        next: `set done? ${cli} set ${d.id} done`,
+      });
+      continue;
+    }
     // JAM-9b: only a real candidate (no WIRE lines, owner questions or unfinished work) gets this row; any other
     // PARTIAL is a plain delivered row below (receive records it as PARTIAL, as before).
     if (d.status === 'PARTIAL' && partialGatesCandidate({ result: { status: 'PARTIAL' }, reportText: facts.reports?.[d.id] ?? '' }).ok) {

@@ -100,3 +100,38 @@ describe('stuck piggyback', () => {
     expect(PB.boardLine('/x', { now: NOW, read: () => { throw new Error('x'); } })).toBe(null);
   });
 });
+
+// JAM-9d: read-only commands never act; work already on main is never received; a busy lock skips the run.
+describe('stuck piggyback (JAM-9d)', () => {
+  it('a read-only run (show) reports the delivery but starts no receive, and leaves the acting throttle alone', () => {
+    const { store, calls, o } = rig();
+    const r = PB.run({ ...o, readOnly: true, gather: () => delivered });
+    expect(calls).toEqual([]);
+    expect(r.acted).toEqual([]);
+    expect(r.lines.join(' ')).toMatch(/1 stuck state\(s\) need a look/);
+    expect(store.memory.piggyback_at).toBeUndefined();
+    expect(store.memory.report_at).toBe(new Date(NOW).toISOString());
+    // The next acting command (fill) still runs and acts.
+    PB.run({ ...o, now: NOW + MIN, gather: () => delivered });
+    expect(calls).toEqual([['receive', 'A']]);
+  });
+
+  it('a delivery whose branch has no commits over the base gets a "set done?" line, never a receive', () => {
+    const { calls, o } = rig();
+    const r = PB.run({ ...o, gather: () => ({ deliveries: [{ id: 'A', status: 'DONE', mtimeMs: NOW - 30 * MIN, ahead: 0 }] }) });
+    expect(calls).toEqual([]);
+    expect(r.acted).toEqual([]);
+    // ahead unknown (null) or > 0: the receive as before.
+    PB.run({ ...o, now: NOW + 6 * MIN, gather: () => ({ deliveries: [{ id: 'B', status: 'DONE', mtimeMs: NOW - 30 * MIN, ahead: 2 }] }) });
+    expect(calls).toEqual([['receive', 'B']]);
+  });
+
+  it('a lock held by another run skips this run without reading the memory', () => {
+    const { calls, o } = rig();
+    let read = false;
+    const r = PB.run({ ...o, read: () => ((read = true), {}), lock: { take: () => false, give: () => undefined }, gather: () => delivered });
+    expect(r).toMatchObject({ lines: [], ran: false });
+    expect(read).toBe(false);
+    expect(calls).toEqual([]);
+  });
+});

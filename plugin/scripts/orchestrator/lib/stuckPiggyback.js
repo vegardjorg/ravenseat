@@ -42,22 +42,64 @@ function run(o) {
   const now = o.now ?? Date.now();
   const read = o.read ?? SW.readMemory;
   const write = o.write ?? SW.writeMemory;
+  // JAM-9d: a read-only command (show, merge --plan) only reports; it never acts, and it has its own throttle mark,
+  // so a show does not use up the acting run of the next fill or receive.
+  const mark = o.readOnly ? 'report_at' : 'piggyback_at';
+  // JAM-9d: the read-modify-write of stuck-sweep.json under a lock, so two commands at once do not both act on the
+  // same state. Busy: this run is skipped (the other one does the work). Tests pass lock: null.
+  const lock = o.lock === undefined ? lockFor(o.folder) : o.lock;
+  const held = lock ? lock.take() : true;
+  if (!held) return { lines: [], ran: false };
   try {
     const setup = SW.setupFrom(o.cfg ?? {});
     const memory = read(o.folder);
-    if (!due(memory, { now, setup })) return { lines: [], ran: false };
+    if (!due({ piggyback_at: memory[mark] }, { now, setup })) return { lines: [], ran: false };
     // The throttle mark first, so a run that throws is not tried again on the next command.
-    const marked = { ...memory, piggyback_at: new Date(now).toISOString() };
+    const marked = { ...memory, [mark]: new Date(now).toISOString() };
     write(o.folder, marked, { now, setup });
     // The watchdog is the PULSE STOPPED line below, so the detector's pulseStale row is not asked for here.
     const facts = { ...(o.gather?.() ?? {}), now, checkHeartbeat: false };
     const stale = SW.heartbeatStale(memory.heartbeat, { now, setup, cli });
-    const planned = SW.plan(SW.detect(facts, { cli, setup }), { setup, memory: marked, mode: 'piggyback', pulseStale: !!stale });
-    const r = SW.act(planned, { deps: o.deps ?? {}, memory: marked, now, cli });
+    let planned = SW.plan(SW.detect(facts, { cli, setup }), { setup, memory: marked, mode: 'piggyback', pulseStale: !!stale });
+    if (o.readOnly) planned = planned.map((f) => (f.step === 'act' || f.step === 'queued' ? { ...f, step: 'line' } : f));
+    const r = SW.act(planned, { deps: o.readOnly ? {} : (o.deps ?? {}), memory: marked, now, cli });
     if (r.acted.length) write(o.folder, r.memory, { now, setup });
-    return { lines: summary(r, { stale, cli }), ran: true, acted: r.acted };
+    return { lines: summary(r, { stale: o.readOnly ? null : stale, cli }), ran: true, acted: r.acted };
   } catch (e) {
     return { lines: [`(stuck sweep: ${String(e?.message ?? e).split('\n')[0]})`], ran: false };
+  } finally {
+    if (lock && held) lock.give();
+  }
+}
+
+/** The lock next to stuck-sweep.json (lib/queueLock.js), with a short wait. null when it cannot be set up. */
+function lockFor(folder) {
+  try {
+    const QL = require('./queueLock.js');
+    const dir = require('node:path').join(folder, 'stuck-sweep.json.lock');
+    let me = null;
+    return {
+      // Fails open: no data folder or a lock error runs without the lock; only a lock another run holds skips.
+      take: () => {
+        try {
+          if (!require('node:fs').existsSync(folder)) return true;
+          const got = QL.acquire(dir, { waitMs: 1500 });
+          me = got.ok ? got.me : null;
+          return got.ok;
+        } catch {
+          return true;
+        }
+      },
+      give: () => {
+        try {
+          if (me) QL.release(dir, me);
+        } catch {
+          // error-ignored: a stale lock is taken over after its age limit
+        }
+      },
+    };
+  } catch {
+    return null;
   }
 }
 

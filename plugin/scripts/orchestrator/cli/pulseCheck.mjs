@@ -396,7 +396,11 @@ function stuckFacts(queue, { scratch = null, found = null, silent = [], gate = {
   const deliveries = [];
   const reports = {};
   for (const d of found ?? findDeliveries(queue)) {
-    deliveries.push({ id: d.id, status: d.status, mtimeMs: d.mtimeMs });
+    // JAM-9d: commits the branch has over the base (0: the work is already on main, so no receive). null: not known.
+    const t = queue.tasks.find((o) => o.id === d.id);
+    const n = gitRead(['rev-list', '--count', `refs/heads/${BASE}..refs/heads/${t?.branch ?? `${PREFIX}${d.id}`}`]);
+    const ahead = n == null || String(n).trim() === '' ? null : Number(String(n).trim());
+    deliveries.push({ id: d.id, status: d.status, mtimeMs: d.mtimeMs, ahead: Number.isFinite(ahead) ? ahead : null });
     if (d.status !== 'PARTIAL') continue;
     try {
       reports[d.id] = trackReport(queue.tasks.find((o) => o.id === d.id)).report?.text ?? '';
@@ -498,10 +502,11 @@ function stuckSweep(queue, { scratch = null, found = null, silentAll = [], gate 
  * stuck.everyMin, for the commands that touch the queue and the main-session hooks. Prints at most two lines on stderr,
  * so no command's own output (or --json) changes. Never throws, never sets the exit code.
  */
-export function stuckPiggyback() {
+export function stuckPiggyback({ readOnly = false } = {}) {
   try {
     const scratch = scratchText(null);
     const r = require('./lib/stuckPiggyback.js').run({
+      readOnly,
       folder: FOLDER,
       cfg: CONFIG,
       cli: CLI,
