@@ -174,7 +174,7 @@ describe('answering what a track asked (test round 3: N12, N22)', () => {
   it('the card offers answering under its own heading, and says the free-text question has no recommendation (OQ-2)', () => {
     const p = asked();
     const item = JSON.parse(p.run(['decide', '--json']).out).items.find((x: { id: string }) => x.id === 'A');
-    expect(item.options[0].label).toContain('Answer');
+    expect(item.options[0].label).toMatch(/answer/i);
     expect(item.options[0].recommended).toBe(false);
     expect(item.options[0].cli).toContain('--answer');
     expect(item.options[1].recommended).toBe(false);

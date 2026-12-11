@@ -181,7 +181,7 @@ describe('ravenseat doctor', () => {
     expect(r.out).toMatch(/^ {17}fix: git branch -d queue\/A-1 /m);
     const j = p.json();
     expect(j.ok).toBe(false);
-    for (const c of j.checks) if (c.status !== 'OK') expect(c.fix).toEqual(expect.any(String));
+    for (const c of j.checks) if (c.status !== 'OK') expect(c.fix, JSON.stringify(c)).toEqual(expect.any(String));
     // Read-only: the lock, the broken folder, the branches and the worktree record are all still there.
     expect(snapshot(p.root)).toEqual(before);
     expect(fs.existsSync(lock)).toBe(true);
