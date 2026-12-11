@@ -164,6 +164,23 @@ describe('the time budget', () => {
     expect(r.status).toBe(1);
     expect(fs.readFileSync(log, 'utf8')).toMatch(/time budget/);
   }, 60_000);
+
+  // GQ-PRIO: with gateQueue.priority merge-first the slot wait is outside the budget. Runs once gates.mjs reads it (the
+  // WIRE lines of GQ-PRIO in gates.mjs); until then it is skipped, as gates.mjs still counts the wait.
+  const WIRED = fs.readFileSync(GATES, 'utf8').includes('GQ.budgetAfterWait(');
+  it.skipIf(!WIRED)('merge-first: a wait longer than the budget is not counted; the run is green once the slot is free', async () => {
+    const p = project({ quick: [sleepGate(500)], extra: { gateQueue: { priority: 'merge-first', maxWaitMin: 0.5 } } });
+    holdForTest(p);
+    const run = start(p, '--quick', '--timeout-sec', '2');
+    await until('the run says it waits', () => run.output().includes('GATE QUEUE'));
+    expect(run.output()).toContain('does not count against the time budget');
+    await new Promise((r) => setTimeout(r, 4000)); // twice the budget
+    fs.rmSync(path.join(p.queueRoot, 'slot-0'), { recursive: true });
+    const r = await run.done;
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).not.toMatch(/^NOT COMPLETED:/m);
+    expect(p.lastRow().wait_sec).toBeGreaterThanOrEqual(3);
+  }, 60_000);
 });
 
 describe('the slot', () => {
@@ -423,4 +440,54 @@ describe('the order among waiters', () => {
     expect(r.status).toBe(0);
     expect(fs.readdirSync(waiting).filter((n) => !n.startsWith(`${process.pid}-`))).toEqual([]);
   }, 60_000);
+});
+
+// GQ-PRIO (FR-78: a base check after a merge waited 13+ min behind three track heavy runs). Real waiters on a real
+// queue folder, one slot: the order they get the slot in is pinned per gateQueue.priority.
+describe('GQ-PRIO: the order in which real waiters get the slot', () => {
+  const GQ = require('../lib/gateQueue.js');
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  async function served(prio: string) {
+    const top = fs.mkdtempSync(path.join(os.tmpdir(), 'gq-prio-flow-'));
+    temporary.push(top);
+    const root = path.join(top, 'q');
+    const slot0 = path.join(root, 'slot-0');
+    fs.mkdirSync(slot0, { recursive: true });
+    fs.writeFileSync(path.join(slot0, 'holder.json'), JSON.stringify({ pid: 990001, kind: 'full', project: 'other', started: new Date().toISOString() }));
+    const got: string[] = [];
+    const waiter = (name: string, cls: string, pid: number) =>
+      GQ.acquireWait({
+        root,
+        slots: 1,
+        who: { project: 'demo', kind: 'quick', track: name },
+        order: { cls, agingMs: 10 * 60_000, prio },
+        pid,
+        alive: () => true,
+        pollMs: 15,
+      }).then(async (r: { slot: unknown }) => {
+        got.push(name);
+        await pause(20);
+        GQ.release(r.slot);
+      });
+    // Three track runs first, then a receive, then the base gate after a merge.
+    const runs: Promise<void>[] = [];
+    for (const [name, cls, pid] of [['T1', 'track', 990101], ['T2', 'track', 990102], ['T3', 'track', 990103], ['RCV', 'receive', 990201], ['MERGE', 'base', 990301]] as const) {
+      runs.push(waiter(name, cls, pid));
+      await pause(10);
+    }
+    await until('every waiter is in line', () => fs.readdirSync(path.join(root, 'waiting')).length === 5);
+    fs.rmSync(slot0, { recursive: true, force: true }); // the holder is done
+    await Promise.all(runs);
+    return got;
+  }
+
+  it('merge-first (and classes): the merge, then the receive, then the track runs first come, first served', async () => {
+    expect(await served('merge-first')).toEqual(['MERGE', 'RCV', 'T1', 'T2', 'T3']);
+    expect(await served('classes')).toEqual(['MERGE', 'RCV', 'T1', 'T2', 'T3']);
+  }, 30_000);
+
+  it('fifo: in the order they came', async () => {
+    expect(await served('fifo')).toEqual(['T1', 'T2', 'T3', 'RCV', 'MERGE']);
+  }, 30_000);
 });

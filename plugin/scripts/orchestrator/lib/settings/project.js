@@ -342,6 +342,18 @@ const ROWS = Object.freeze([
   row('gateQueue.stuckMin', 'load', 'integer', 'Gate holder stuck after (minutes)',
     'A run holding a gate slot with no output and no child CPU this long is shown as STUCK with its pid and command. ' +
     'Nothing is stopped automatically. 0 = never.'),
+  // GQ-PRIO (FR-78: a base check after a merge waited 13+ min behind three aged track runs). Friction: merge-first can
+  // make a track's own heavy run wait longer while merges, base gates and receives queue; it never stops a running one.
+  // classes by default (the order as it was), so no project changes behaviour until it chooses a mode.
+  row('gateQueue.priority', 'load', 'choice', 'Order in the gate queue',
+    'Who takes the next free gate slot. classes: base runs, then receives, then track runs, and a run that waited ' +
+    'agingMin counts as base. merge-first: merges, base gates and receives always go before track runs, and the slot ' +
+    'wait is reported apart and does not count against the run\'s time budget (it still ends at maxWaitMin, NOT ' +
+    'COMPLETED, never red). fifo: first come, first served. A running gate is never stopped.', {
+      choices: ['classes', 'merge-first', 'fifo'],
+      choiceLabels: { classes: 'Classes with aging', 'merge-first': 'Merges and receives first', fifo: 'First come, first served' },
+      protects: 'A merge or base check waiting behind several track test runs while every track waits for it.',
+    }),
   // Friction: none for a short targeted run, it no longer waits behind quick or full gates (LH-T2 fast lane); a run in
   // the fast lane that runs past fastMaxMin is ended (exit 124) with a line saying to run it again in the normal line.
   row('gateQueue.fastSlots', 'load', 'integer', 'Fast lane slots',

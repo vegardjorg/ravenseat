@@ -128,6 +128,8 @@ const REQUIRES = Object.freeze({
   'gateQueue.staleMin': ['gateQueue.enabled'],
   'gateQueue.maxWaitMin': ['gateQueue.enabled'],
   'gateQueue.stuckMin': ['gateQueue.enabled'],
+  // GQ-PRIO: the order only exists among runs that wait for a slot.
+  'gateQueue.priority': ['gateQueue.enabled'],
   'gateQueue.fastSlots': ['gateQueue.enabled'],
   'gateQueue.fastMaxFiles': ['gateQueue.enabled'],
   'gateQueue.fastMaxMin': ['gateQueue.enabled'],

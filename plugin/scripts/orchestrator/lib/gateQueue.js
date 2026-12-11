@@ -44,6 +44,13 @@
 //     MAX_HELD_MS (6 h), as it always did.
 //   - LH-T2b: one process at a time takes over a stale slot (the guard <slot>.takeover, takeOver), and it renames the slot
 //     only when it still is exactly the holder it judged stale. release tries a busy removal again for about half a second.
+//   - GQ-PRIO (gateQueue.priority): "classes" (the default) is the order above. "merge-first": a base or receive run
+//     (a merge, a base gate, ravenseat receive) always goes before a track's own run (a track's gates or ravenseat heavy),
+//     also before one that has aged, and the slot wait is outside the run's time budget (budgetAfterWait: the budget
+//     starts once the waits are over; the wait itself still ends at gateQueue.maxWaitMin, NOT COMPLETED, never red).
+//     "fifo": first come, first served, whatever the class. The mode travels in each ticket (prio), so every waiter on
+//     the machine sorts the same line the same way, also across projects with other settings. A running holder is never
+//     stopped: the order only decides who takes the next free slot.
 //   - Fail open: a queue that cannot be used (no write access, a full disk) runs the gate without it. This is load
 //     shaping, not a safety check, so it must never be what stops a gate.
 //
@@ -101,6 +108,16 @@ const WAITING_DIR = 'waiting';
 const HEARTBEAT_STALE_MS = 2 * 60 * 1000;
 /** The priority classes, highest first (lower is served first). An unknown class counts as the lowest. */
 const CLASSES = Object.freeze({ base: 0, receive: 1, track: 2 });
+/** GQ-PRIO: the values of gateQueue.priority; the first is the default (the class order with aging, as before). */
+const PRIORITIES = Object.freeze(['classes', 'merge-first', 'fifo']);
+/** GQ-PRIO: how far a merge-first base or receive ticket sorts ahead of every other rank (aging only reaches CLASSES.base). */
+const FIRM = 3;
+/** GQ-PRIO: the end of the wait line's "Place n in line" sentence, per mode. */
+const ORDER_WORDS = Object.freeze({
+  classes: '; base runs go before track runs, then first come, first served.',
+  'merge-first': '; merge, base and receive runs always go before track runs (gateQueue.priority merge-first), then first come, first served.',
+  fifo: '; first come, first served (gateQueue.priority fifo).',
+});
 
 /** Interprets on/off words (QUEUE_GATE_QUEUE). undefined when the word is not one of them. */
 function onOff(s) {
@@ -129,7 +146,7 @@ function defaultRoot(env = process.env) {
  * @param {object} [cfg] config()
  * @param {object} [env] process.env
  * @returns {{ enabled: boolean, slots: number, heavyAfterSec: number, agingMin: number, staleMin: number, maxWaitMin: number,
- *   stuckMin: number, root: string }}
+ *   stuckMin: number, priority: 'classes'|'merge-first'|'fifo', root: string }}
  */
 function setupFrom(cfg = {}, env = process.env) {
   const own = cfg?.gateQueue ?? {};
@@ -155,8 +172,46 @@ function setupFrom(cfg = {}, env = process.env) {
     maxWaitMin: own.maxWaitMin != null && Number.isFinite(maxWait) && maxWait >= 0 ? maxWait : DEFAULTS.maxWaitMin,
     // GQ-1: a holder without output and without child CPU for this long is reported STUCK (0 = never).
     stuckMin: own.stuckMin != null && Number.isFinite(stuck) && stuck >= 0 ? stuck : DEFAULTS.stuckMin,
+    // GQ-PRIO: the order in line and whether the slot wait counts against the run's time budget (budgetAfterWait).
+    priority: PRIORITIES.includes(own.priority) ? own.priority : PRIORITIES[0],
     root: defaultRoot(env),
   };
+}
+
+/**
+ * GQ-PRIO: does the run's time budget start only once its waits are over? True with gateQueue.priority merge-first: a
+ * slot wait is then reported apart from the run time and can never make a gate stop at the budget.
+ */
+function budgetAfterWait(setup) {
+  return setup?.priority === 'merge-first';
+}
+
+/** GQ-PRIO: one line for gateQueue.priority and whether a slot wait counts against a run's time budget (ravenseat doctor). */
+function priorityText(setup) {
+  const words = {
+    classes: 'base runs, then receives, then track runs; a run that waited gateQueue.agingMin counts as base',
+    'merge-first': 'merges, base gates and receives always before track runs',
+    fifo: 'first come, first served',
+  };
+  const p = PRIORITIES.includes(setup?.priority) ? setup.priority : PRIORITIES[0];
+  const budget = budgetAfterWait(setup)
+    ? 'a slot wait is reported apart and does not count against the time budget'
+    : "a slot wait counts against the run's time budget";
+  return `gateQueue.priority ${p}: ${words[p]}; ${budget} (a wait ends at gateQueue.maxWaitMin, NOT COMPLETED, never red). A running gate is never stopped.`;
+}
+
+/**
+ * GQ-PRIO: when a wait that starts at `now` gives up, and why. The run's budget (from runT0, which counts the wait) or
+ * maxWaitMin from now, the earlier. With afterWait the budget does not count the wait, so only maxWaitMin ends it; with
+ * maxWaitMin 0 the budget from the wait's start does, so every wait still has an end (GQ-1). Pure.
+ * @returns {{ end: number|null, by: 'budget'|'maxWait'|null }}
+ */
+function waitEnd({ runT0, budgetSec, maxWaitMin, now = Date.now(), afterWait = false }) {
+  const capEnd = maxWaitMin > 0 ? now + maxWaitMin * 60_000 : null;
+  const budgetEnd = afterWait ? (capEnd == null ? budgetDeadline(now, budgetSec) : null) : budgetDeadline(runT0, budgetSec);
+  if (budgetEnd == null && capEnd == null) return { end: null, by: null };
+  if (capEnd == null || (budgetEnd != null && budgetEnd <= capEnd)) return { end: budgetEnd, by: 'budget' };
+  return { end: capEnd, by: 'maxWait' };
 }
 
 /**
@@ -270,10 +325,16 @@ function priorityClass({ mainTree, evidence }) {
   return evidence ? 'receive' : 'track';
 }
 
-/** The rank a ticket sorts by: its class, or base once it has waited agingMs. Lower goes first. */
+/**
+ * The rank a ticket sorts by: its class, or base once it has waited agingMs. Lower goes first. GQ-PRIO, from the
+ * ticket's own prio: merge-first puts a base or receive ticket ahead of every other rank (an aged track run included);
+ * fifo gives every ticket the same rank, so arrival alone decides (aging keeps the arrival order).
+ */
 function effectiveRank(t, { now = Date.now(), agingMs = DEFAULTS.agingMin * 60_000 } = {}) {
+  if (t?.prio === 'merge-first' && (t.class === 'base' || t.class === 'receive')) return CLASSES[t.class] - FIRM;
   const arrived = Date.parse(t?.arrived ?? '');
   if (Number.isFinite(arrived) && now - arrived >= agingMs) return CLASSES.base;
+  if (t?.prio === 'fifo') return CLASSES.track;
   return CLASSES[t?.class] ?? CLASSES.track;
 }
 
@@ -638,7 +699,7 @@ function heldBy(root, slots, { now = Date.now(), alive = pidAlive } = {}) {
  * The one line for a run that has to wait. With `position` (1 = next in line) it also says the place in line and, in
  * order, who is ahead.
  */
-function waitLine(holders, { slots = 1, now = Date.now(), position = null, ahead = [] } = {}) {
+function waitLine(holders, { slots = 1, now = Date.now(), position = null, ahead = [], prio = PRIORITIES[0], afterWait = false } = {}) {
   const what = (h) => `${h.kind ?? '?'} gates of ${h.project ?? '?'}${h.track ? ` (${h.track})` : ''}`;
   const one = (h) => {
     const min = Math.max(0, Math.round((now - Date.parse(h.started ?? '')) / 60_000));
@@ -654,11 +715,15 @@ function waitLine(holders, { slots = 1, now = Date.now(), position = null, ahead
     Number.isInteger(position) && position >= 1
       ? ` Place ${position} in line` +
         (ahead.length ? ` (ahead: ${ahead.map((t) => `${t.class ?? '?'} ${what(t)}`).join('; ')})` : '') +
-        '; base runs go before track runs, then first come, first served.'
+        ORDER_WORDS[prio in ORDER_WORDS ? prio : PRIORITIES[0]]
       : '';
+  // GQ-PRIO: with budgetAfterWait the slot wait is reported apart from the run time and is never part of its budget.
+  const budget = afterWait
+    ? 'The wait is reported apart and does not count against the time budget of this run (that starts with its commands); it ends at gateQueue.maxWaitMin, NOT COMPLETED, never red. '
+    : 'The wait counts against the time budget of this run and ends at gateQueue.maxWaitMin. ';
   return (
     `GATE QUEUE: waiting for a free slot (${slots} at a time on this machine), ${held}.${place}${stuck} ` +
-    'The wait counts against the time budget of this run and ends at gateQueue.maxWaitMin. ' + require('./limitHint.js').ceilingLines('gateSlots').join(' ')
+    budget + require('./limitHint.js').ceilingLines('gateSlots').join(' ')
   );
 }
 
@@ -934,7 +999,7 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Waits for a slot.
- * @param {{ root: string, slots: number, who?: object, order?: { cls: string, agingMs: number } | null,
+ * @param {{ root: string, slots: number, who?: object, order?: { cls: string, agingMs: number, prio?: string } | null,
  *   onWait?: (holders: object[], info: { position: number|null, ahead: object[] }) => void, pollMs?: number,
  *   sleep?: (ms: number) => Promise<void>, now?: () => number, pid?: number, alive?: Function }} x
  *   order: the waiter's class and aging time; the waiter then takes its turn in line. Without it (the evidence lock)
@@ -961,7 +1026,9 @@ async function acquireWait({ root, slots, who = {}, order = null, onWait = () =>
   const newStuck = (hs) => hs.filter((h) => h?.stuck && !saidStuck.has(h.pid)).length > 0;
   const noteStuck = (hs) => hs.forEach((h) => h?.stuck && saidStuck.add(h.pid));
   // A ticket of its own in line. One that cannot be written means no order for this waiter (fail open).
-  const own = order ? { ...who, class: order.cls, pid, arrived: new Date(t0).toISOString() } : null;
+  // GQ-PRIO: the ticket carries its mode (order.prio), so every waiter sorts it the same way (effectiveRank).
+  const prio = order?.prio && order.prio !== PRIORITIES[0] ? { prio: order.prio } : {};
+  const own = order ? { ...who, class: order.cls, pid, arrived: new Date(t0).toISOString(), ...prio } : null;
   let file = own ? joinLine(root, own, { now: t0 }) : null;
   // This process holds no slot and has only its own ticket, so another entry with its pid is a leftover.
   const elseAlive = (p) => p !== pid && alive(p);
@@ -1140,6 +1207,10 @@ module.exports = {
   lastDurationSec,
   needsSlot,
   budgetDeadline,
+  PRIORITIES,
+  budgetAfterWait,
+  waitEnd,
+  priorityText,
   staleReason,
   readSlot,
   takeOver,

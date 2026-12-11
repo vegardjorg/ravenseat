@@ -23,7 +23,7 @@ import { gitLarge, logTime, scratchpadFor } from '../tracks.mjs';
 import { guardBeforeMerge } from '../baseHealth.mjs';
 import { registerQuietly, registerReviewerDanger, registerReviewItems, reviewReports } from '../reviewItem.mjs';
 import { doneCommandRed, GE_MODE, receiveGates, runDoneCommand, stopOnDrift, stopOnOwnerRows } from './evidence.mjs';
-import { catalogRulesFor, secretWhere } from './receiveChecks.mjs';
+import { catalogRulesFor, secretWhere, waitGaveUp } from './receiveChecks.mjs';
 import { containsCommit, gitPathOf, mergeCommitFor, ML, takeMergeLock } from './lock.mjs';
 import { tidyAfterMerge } from './afterMerge.mjs';
 
@@ -102,6 +102,16 @@ function mergeGateRun(o, { branch, scratch }) {
   if (r.tampered)
     die(GB.tamperedMessage({ what: 'the check run at merge', reason: r.tampered, ravenseat: CLI, again: `${CLI} merge ${o.id}` }));
   if (r.status === 'off') return { stop: null };
+  // GQ-PRIO (owner 10.12, GATE-INFRA-1): a run that never ran a gate command because its wait for a gate queue slot or
+  // the evidence lock ran out (NOT COMPLETED, exit 3) is NOT RUN: nothing is recorded, no fix round, the merge stops
+  // with exit 3 and is simply run again. 16 fix rounds were gate infrastructure, not code.
+  const gaveUp = r.status === 'red' ? waitGaveUp(r) : null;
+  if (gaveUp)
+    die(
+      `GATE NOT RUN: ${o.id} is not merged. Its quick gates never started: ${gaveUp}. That is neither green nor red, so ` +
+        `no fix round and no gate record; nothing was done. Run ${CLI} merge ${o.id} again when the gate slot is free.`,
+      3,
+    );
   let unverified = null;
   if (r.status === 'red' && r.record?.evidence_id) {
     // This run's own entry (receiveGates found it by time and sha), never one a track wrote: the store is trusted only so.
