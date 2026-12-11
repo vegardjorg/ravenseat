@@ -269,7 +269,7 @@ export async function cmdHeavy() {
     const mainTree = path.resolve(ROOT) === path.resolve(MAIN_TREE);
     const got = await GQ.acquireWait({
       root: lane.root,
-      slots: lane.slots,
+      slots: lane.fast ? lane.slots : GQ.slotsReader(require('./lib/queueConfig.js').configFile(), lane.slots),
       who: {
         project: CONFIG.projectName ?? path.basename(CONFIG.root ?? ROOT),
         kind: 'heavy',
@@ -277,8 +277,8 @@ export async function cmdHeavy() {
         command: shownCommand(command),
         ...GQ.beatFields(setup),
       },
-      order: { cls: GQ.priorityClass({ mainTree, evidence: false }), agingMs: setup.agingMin * 60_000 },
-      onWait: (holders, info) => console.error(GQ.waitLine(holders, { slots: setup.slots, ...info }).replace(/ The time budget starts when this check starts\.$/, '')),
+      order: { cls: GQ.priorityClass({ mainTree, evidence: false }), agingMs: setup.agingMin * 60_000, prio: setup.priority },
+      onWait: (holders, info) => console.error(GQ.waitLine(holders, { slots: setup.slots, ...info, prio: setup.priority }).replace(/ The time budget starts when this check starts\.$/, '')),
     });
     slot = got.slot;
     if (got.failedOpen) console.error(`GATE QUEUE: ${setup.root} cannot be used, so this command runs without the queue.`);

@@ -18,6 +18,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The push guard lets a track on a batch branch add files for the started tasks of that batch, never for a proposed or waiting task (RV-OF1).
 
 ### Added
+- gateQueue.priority (classes, merge-first, fifo): merge-first serves merges, base gates and receives before track runs and keeps the slot wait out of the run's time budget; a merge gate whose slot wait ran out is NOT RUN, never a fix round (GQ-PRIO).
 - `ravenseat fold --suggest` shows which waiting tasks would fold into another waiting task, with band and reason; it changes nothing (FOLD-1).
 - Flaky-test quarantine (`gates.quarantine`, off by default): a gate red only in owner-listed test files, each with reason and expiry, ends green with a note (FLAKY-Q).
 - `merge --batch --plan` weighs the batch against solo quick gates (picks from receive's gate log, run times from test-runs.jsonl) and prints one BATCH or SOLO verdict; a pick under 20 % merges solo, and the pulse names a batch that pays (MB-1).

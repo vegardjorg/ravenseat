@@ -1088,16 +1088,13 @@ if (PARENT && (mode === 'quick' || mode === 'full' || mode === 'delta') && (SKIP
  * Null when neither applies.
  */
 function waitDeadline() {
-  const budgetEnd = GQ.budgetDeadline(RUN_T0, budgetSec);
-  const capEnd = QUEUE_SETUP.maxWaitMin > 0 ? Date.now() + QUEUE_SETUP.maxWaitMin * 60_000 : null;
-  const ends = [budgetEnd, capEnd].filter((v) => v != null);
-  return ends.length ? Math.min(...ends) : null;
+  return GQ.waitEnd({ runT0: RUN_T0, budgetSec, maxWaitMin: QUEUE_SETUP.maxWaitMin, afterWait: GQ.budgetAfterWait(QUEUE_SETUP) }).end;
 }
 
 /** A wait that gave up: one line (in the log too), no gate command, no evidence, exit 3 (not completed, never red). */
 function notCompleted(what, got, end) {
   const because =
-    budgetSec > 0 && end >= GQ.budgetDeadline(RUN_T0, budgetSec)
+    budgetSec > 0 && !GQ.budgetAfterWait(QUEUE_SETUP) && end >= GQ.budgetDeadline(RUN_T0, budgetSec)
       ? `the time budget of this run (${budgetSec} s, ${budgetSource}) counts the wait and ran out`
       : `the wait reached gateQueue.maxWaitMin (${QUEUE_SETUP.maxWaitMin} min)`;
   const text = GQ.giveUpLine({ what, holders: got.holders ?? [], waitSec: got.waitSec, because });
@@ -1163,8 +1160,8 @@ async function takeSlot() {
       track: option('--track') ?? TL.trackFromBranch(branchNow, K.branchPrefix),
       ...GQ.beatFields(QUEUE_SETUP),
     },
-    order: { cls, agingMs: QUEUE_SETUP.agingMin * 60_000 },
-    onWait: (holders, info) => console.log(GQ.waitLine(holders, { slots: slotsNow(), ...info })),
+    order: { cls, agingMs: QUEUE_SETUP.agingMin * 60_000, prio: QUEUE_SETUP.priority },
+    onWait: (holders, info) => console.log(GQ.waitLine(holders, { slots: slotsNow(), ...info, prio: QUEUE_SETUP.priority, afterWait: GQ.budgetAfterWait(QUEUE_SETUP) })),
   });
   if (got.gaveUp) notCompleted('a gate queue slot', got, end);
   slot = got.slot;
@@ -1406,7 +1403,7 @@ const OWN_RUN = require('./lib/trackDiff.js').gateRunKind(WANT) === 'own';
 const notRunGates = [];
 
 // The time budget (budgetSec, above the waits): its deadline counts from RUN_T0, so the waits came out of it (GQ-1).
-const deadline = GQ.budgetDeadline(RUN_T0, budgetSec);
+const deadline = GQ.budgetDeadline(GQ.budgetAfterWait(QUEUE_SETUP) ? Date.now() : RUN_T0, budgetSec);
 let timedOutAny = false;
 
 // The lowest free memory during the run, with the load guard's own measure and macOS exception (lib/gateLoad.js).
