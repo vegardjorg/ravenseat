@@ -12,6 +12,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const PRL = require('../permissionRules.js');
@@ -48,17 +49,20 @@ const setupRan = () =>
 
 beforeEach(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-permsync-'));
-  // Hermetic: no GIT_* (a hook's GIT_DIR would point the CLI's git at another repo) and no RAVENSEAT_* from outside.
-  env = {
-    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|RAVENSEAT_)/i.test(k))),
-    QUEUE_ROOT: root,
-    QUEUE_FOLDER: data(),
-    QUEUE_CONFIG: path.join(root, 'queue.config.json'),
-    QUEUE_TIME_LOG: path.join(root, 'times.jsonl'),
-    QUEUE_GIT: root,
-    DISABLE_UPDATES: '1',
-  };
-  delete env.QUEUE_SESSION;
+  // Hermetic (cleanEnv: no QUEUE_* or RAVENSEAT_* of the calling run), and no GIT_*: a hook's GIT_DIR would point the
+  // CLI's git at another repo.
+  const outside = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
+  env = cleanEnv(
+    {
+      QUEUE_ROOT: root,
+      QUEUE_FOLDER: data(),
+      QUEUE_CONFIG: path.join(root, 'queue.config.json'),
+      QUEUE_TIME_LOG: path.join(root, 'times.jsonl'),
+      QUEUE_GIT: root,
+      DISABLE_UPDATES: '1',
+    },
+    outside,
+  );
   fs.writeFileSync(path.join(root, 'queue.config.json'), '{\n  "mode": "full"\n}\n');
   expect((await ravenseat(['init'])).code).toBe(0);
 });

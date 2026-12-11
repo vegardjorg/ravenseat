@@ -212,19 +212,26 @@ function ownSwitch(queue, field) {
   return own && Object.hasOwn(own, field) ? { had: true, value: own[field] } : { had: false, value: undefined };
 }
 
-/** Puts the switch back as it was in queue.json (under the queue lock); a permissions object left empty goes. */
-function putBack(field, before) {
-  edit((queue) => {
+/**
+ * Puts the switch back as it was in queue.json (under the queue lock); a permissions object left empty goes. Only when
+ * queue.json still holds the value this call set: a change made in between (another session, the board) is kept.
+ * Returns true when it put the switch back.
+ */
+function putBack(field, before, set) {
+  return edit((queue) => {
+    const cur = ownSwitch(queue, field);
+    if (!cur.had || JSON.stringify(cur.value) !== JSON.stringify(set)) return false;
     const own = isObject(queue.permissions) ? { ...queue.permissions } : {};
     if (before?.had) own[field] = before.value;
     else delete own[field];
     if (Object.keys(own).length) queue.permissions = own;
     else delete queue.permissions;
+    return true;
   });
 }
 
 /** The sync after a permissions.* set; see the section comment. */
-function syncPermissionRules(row, field, before) {
+function syncPermissionRules(row, field, before, set) {
   const PS = require('./lib/permissionSync.js');
   const head = `permissions (${PS.FILE_REL})`;
   if (!fs.existsSync(PS.recordFile(FOLDER))) {
@@ -243,9 +250,9 @@ function syncPermissionRules(row, field, before) {
   }
   let back = 'the switch was put back';
   try {
-    putBack(field, before);
-    // A rules file already written (only the record write failed): bring it in line with the old switch again.
-    if (out.wrote && !syncPermissions(GIT_ROOT, { dataDir: FOLDER, config: CONFIG }).ok)
+    if (!putBack(field, before, set)) back = 'the switch was changed again in the meantime, so it was left as it is now';
+    // A rules file already written (only the record write failed): bring it in line with the switch again.
+    else if (out.wrote && !syncPermissions(GIT_ROOT, { dataDir: FOLDER, config: CONFIG }).ok)
       back += `, but the rules still follow the new value; run ${CLI} setup --settings`;
   } catch (e) {
     back = `the switch could not be put back (${e?.message ?? e}); set it again`;
@@ -281,7 +288,7 @@ function setSetting() {
     console.log(`${key} = ${SV.valueText(row, done)} (${SV.STORE_TEXT.queue}).`);
     // PERM-6: a Permission prompts switch changes the rules in the same call (the board's POST /api/setting runs this
     // command too). Every permissions.* row is stored in queue.json (lib/settings/permissions.js), so only this branch.
-    if (field) syncPermissionRules(row, field, before);
+    if (field) syncPermissionRules(row, field, before, done);
     return;
   }
 

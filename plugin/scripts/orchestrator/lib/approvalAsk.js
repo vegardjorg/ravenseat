@@ -24,7 +24,8 @@
 //   - pushes the base branch while push.mode is "owner" (push.ownerAsk; lib/pushBatch.js) rule push-questions
 //   - turns a Permission prompts switch on: `settings set permissions.<key> on|true|yes`  rule permission-grant
 //     (PERM-6, plans/orchestrator-permissions-2026-12-07.md M6: the model granting itself fewer prompts; the set
-//     writes the rules at once, cli/settings.mjs). Asks whatever approvals.ask says, like outbound-github; any off
+//     writes the rules at once, cli/settings.mjs). Asks whatever approvals.ask says, like outbound-github; off asks
+//     only for a row whose off weakens a guard (permissions.checkpoints: its ask rules go at once), any other off
 //     never asks; a key or value known only at run time asks. In dontAsk and bypassPermissions the deny says to run it
 //     in the owner's own terminal or on the board. Queue agents are denied `settings set` itself (lib/pushGuard.js).
 // The dialog's reason (permissionDecisionReason) names the command, the task ids, the flags and, for merge, the track
@@ -221,19 +222,52 @@ const OFF_WORDS = new Set(['off', 'false', 'no']);
 /** A Permission prompts key (lib/settings/permissions.js), any case (fail closed: the CLI refuses other cases). */
 const PERMISSION_KEY = /^permissions\./i;
 
+/** The registry row of a Permission prompts key, or null (loaded only for such a key). */
+function permissionRow(key) {
+  try {
+    return require('./settingsRegistry.js').rowFor(key);
+  } catch {
+    return null; // error-ignored: no row known; an off value then counts as a weakening (fail closed below)
+  }
+}
+
 /**
- * PERM-6: `settings set permissions.<key> <value>` that may turn a switch on, or null. The positions are the CLI's own
- * (cli/settings.mjs setSetting: set, key, value). A value that is literally off never asks; a key or value known only
- * at run time asks (fail closed); a set with no value writes nothing and does not ask.
+ * PERM-6: `settings set permissions.<key> <value>` that may turn a switch on, or turns off one whose row `weakens` when
+ * off (permissions.checkpoints: its ask rules leave settings.local.json in the same call; plan M6), or null. The
+ * positions are the CLI's own (cli/settings.mjs setSetting: set, key, value). Off on any other permissions row never
+ * asks; a key or value known only at run time asks (fail closed); a set with no value writes nothing and does not ask.
+ * The other settings' weakenings keep rule override-weaken (approvals.ask; owner decision ASK-OFF, 10.12).
  */
 function grantOf(name, args) {
   if (name !== 'settings' || args[0] !== 'set' || args[1] == null || args[2] == null) return null;
   const [, key, value] = args;
-  if (!SC.isBuiltWord(value) && OFF_WORDS.has(value.trim().toLowerCase())) return null;
   const keyBuilt = SC.isBuiltWord(key);
   if (!keyBuilt && !PERMISSION_KEY.test(key)) return null;
   // The reason names the key only in the registry's own shape (never free text in the dialog, like idsOf).
-  return { rule: 'permission-grant', flags: [], key: !keyBuilt && /^permissions\.[A-Za-z]\w{0,39}$/.test(key) ? key : null };
+  const shown = !keyBuilt && /^permissions\.[A-Za-z]\w{0,39}$/.test(key) ? key : null;
+  if (!SC.isBuiltWord(value) && OFF_WORDS.has(value.trim().toLowerCase())) {
+    if (keyBuilt) return { rule: 'permission-grant', flags: [], key: null, turn: 'off' };
+    const row = permissionRow(key);
+    const weakens = !row || (typeof row.weakens === 'function' && row.weakens(false, undefined) === true);
+    return weakens ? { rule: 'permission-grant', flags: [], key: shown, turn: 'off' } : null;
+  }
+  return { rule: 'permission-grant', flags: [], key: shown, turn: 'on' };
+}
+
+/** The dialog text for a permission grant: what the switch does to .claude/settings.local.json. */
+function grantText(o) {
+  const key = o.key ?? '(a key the guard does not show: built at run time or not a plain key)';
+  if (o.turn === 'off')
+    return (
+      `turns off the Permission prompts switch ${key}, from the main session. A switch whose off weakens a guard ` +
+      '(checkpoints) removes its ask rules from .claude/settings.local.json at once, so the must-confirm steps no ' +
+      'longer ask you. Turning off an allowance never asks.'
+    );
+  const what =
+    o.key === 'permissions.checkpoints'
+      ? 'It writes the ask rules for the must-confirm steps to .claude/settings.local.json at once.'
+      : 'It writes rules to .claude/settings.local.json at once, so later steps can run without asking you.';
+  return `turns on the Permission prompts switch ${key}, from the main session. ${what} Turning off an allowance never asks.`;
 }
 
 /** A line the reading cannot see into that may turn a Permission prompts switch on (the unread rule, PERM-6). */
@@ -275,12 +309,7 @@ function callText(call, o, tip) {
   const shown = [NAMES.CLI_NAME, call.name === 'merge-track' ? 'merge' : call.name, ...ids].filter(Boolean).join(' ');
   const flags = o.flags.length ? ` with ${o.flags.join(', ')}` : '';
   const at = tip ? ` (track tip ${String(tip).slice(0, 7)})` : '';
-  if (o.rule === 'permission-grant')
-    return (
-      `\`${shown}\`${flags}: turns on the Permission prompts switch ${o.key ?? '(a key the guard does not show: built at run time or not a plain key)'}, from the ` +
-      'main session. It writes rules to .claude/settings.local.json at once, so later steps can run without asking you. ' +
-      'Turning a switch off never asks.'
-    );
+  if (o.rule === 'permission-grant') return `\`${shown}\`${flags}: ${grantText(o)}`;
   const what = {
     'override-flag': 'an override of a merge stop',
     'override-weaken': 'a confirmed weakening of a guard',

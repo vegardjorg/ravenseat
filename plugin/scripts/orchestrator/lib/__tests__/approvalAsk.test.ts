@@ -93,10 +93,30 @@ describe('PERM-6: permission-grant', () => {
     `${R} settings set permissions.queueWork off`,
     `${R} settings set permissions.enabled false`,
     `${R} settings set permissions.gitLocal no`,
-    `${R} settings set permissions.checkpoints off --i-understand --by owner`,
-  ])('off never asks as permission-grant: %s', (command) => {
+  ])('off of an allowance never asks as permission-grant: %s', (command) => {
     expect(AA.overrideFinding(command, OFF)).toBeNull();
     expect(AA.overrideFinding(command, ON)?.rule ?? null).not.toBe('permission-grant');
+  });
+  // Review H1 (plan M6 covers a weakening too): checkpoints off strips the must-confirm ask rules in the same call.
+  it.each([
+    `${R} settings set permissions.checkpoints off --i-understand --by owner`,
+    `${R} settings set permissions.checkpoints off`,
+    `${R} settings set permissions.checkpoints false --i-understand --by owner`,
+    `k=permissions.checkpoints; ${R} settings set $k off --i-understand --by owner`,
+  ])('off of a row whose off weakens a guard asks as permission-grant, approvals.ask on or off: %s', (command) => {
+    for (const o of [OFF, ON]) {
+      const f = AA.overrideFinding(command, o);
+      expect(f?.decision, command).toBe('ask');
+      expect(f?.rule).toBe('permission-grant');
+      expect(f?.reason).toContain('turns off');
+    }
+    expect(AA.forMode(AA.overrideFinding(command, OFF), 'dontAsk').decision).toBe('deny');
+  });
+  it('the reason says what the switch does: checkpoints on adds ask rules, an allowance on removes prompts', () => {
+    const cp = AA.overrideFinding(`${R} settings set permissions.checkpoints on`, OFF);
+    expect(cp?.reason).toContain('ask rules for the must-confirm steps');
+    expect(cp?.reason).not.toContain('without asking you');
+    expect(AA.overrideFinding(`${R} settings set permissions.queueWork on`, OFF)?.reason).toContain('without asking you');
   });
   it('a key or value known only at run time asks (fail closed); a read or another setting does not', () => {
     expect(AA.overrideFinding(`k=permissions.queueWork; ${R} settings set $k on`, OFF)?.rule).toBe('permission-grant');
