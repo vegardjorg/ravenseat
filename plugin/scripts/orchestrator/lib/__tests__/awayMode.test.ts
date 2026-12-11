@@ -645,3 +645,100 @@ describe('red first AUTO-2c: the bind is a keyed MAC whose key is not in the ask
     expect(p.asks()).toEqual({});
   });
 });
+
+// AUTO-2d: the bind (AUTO-2c) does not cover the status, and claim read the status only from the asks file, so whoever
+// could write queued-asks.json could set an applied record back to queued (or put back an older copy, such as the
+// .prev the claim's own write leaves) and the next apply ran the line again. Now claim records every id it hands out
+// in a sealed spent record next to the key (away-bind.spent) and refuses an id already in it.
+describe('red first AUTO-2d: a spent record outside the asks file, so a rolled-back status never runs a line twice', () => {
+  const AW = require('../awayMode.js');
+  const SPENT = 'away-bind.spent';
+  const asksFile = (p: P) => path.join(p.folder, 'queued-asks.json');
+  // An approved line that appends "1" to applied.txt each time it runs (a script file, ORCH-SHELL-1).
+  const counter = (p: P) => {
+    fs.writeFileSync(path.join(p.folder, 'w.mjs'), "import fs from 'node:fs'; fs.appendFileSync('applied.txt', '1');\n");
+    approved(p, 'node w.mjs');
+    return () => (fs.existsSync(path.join(p.folder, 'applied.txt')) ? fs.readFileSync(path.join(p.folder, 'applied.txt'), 'utf8') : '');
+  };
+  const flipToQueued = (p: P) => {
+    const asks = p.asks();
+    asks['ask-1'] = { ...asks['ask-1'], status: 'queued' };
+    delete asks['ask-1'].done_at;
+    delete asks['ask-1'].done_by;
+    fs.writeFileSync(asksFile(p), JSON.stringify(asks));
+  };
+
+  it('an applied ask flipped back to queued in the asks file is not run again', () => {
+    const p = project();
+    const ran = counter(p);
+    expect(p.away('apply', '--by', 'owner').stdout).toContain('ask-1: applied');
+    expect(ran()).toBe('1');
+    flipToQueued(p);
+    const r = p.away('apply', '--by', 'owner');
+    expect(r.stdout).toContain('ask-1: not run');
+    expect(ran()).toBe('1'); // once
+    expect(p.asks()['ask-1'].status).toBe('refused');
+  });
+
+  it('putting back the .prev the claim left (the record still queued) does not run it again', () => {
+    const p = project();
+    const ran = counter(p);
+    const got = AW.claim(p.folder, 'ask-1', 'owner');
+    expect(got.rec?.command).toBe('node w.mjs');
+    // The claim's write kept the version before it: the record as it was, queued.
+    const prev = fs.readFileSync(`${asksFile(p)}.prev`, 'utf8');
+    expect(JSON.parse(prev)['ask-1'].status).toBe('queued');
+    spawnSync(process.execPath, ['w.mjs'], { cwd: p.folder, timeout: 30_000 });
+    AW.finish(p.folder, 'ask-1', 'applied', 'owner');
+    expect(ran()).toBe('1');
+    fs.writeFileSync(asksFile(p), prev); // the restore
+    const r = p.away('apply', '--by', 'owner');
+    expect(r.stdout).toContain('ask-1: not run');
+    expect(ran()).toBe('1');
+    const again = AW.claim(p.folder, 'ask-1', 'owner');
+    expect(again.rec).toBeNull();
+  });
+
+  it('a removed or rewritten spent record refuses every id it may have held (fail closed), sealed again after', () => {
+    const p = project();
+    counter(p);
+    expect(AW.claim(p.folder, 'ask-1', 'owner').rec).not.toBeNull();
+    AW.finish(p.folder, 'ask-1', 'applied', 'owner');
+    const spentFile = path.join(p.folder, SPENT);
+    const sealed = JSON.parse(fs.readFileSync(spentFile, 'utf8'));
+    expect(sealed.ids).toEqual(['ask-1']);
+    // Rewritten without the id (the seal no longer verifies).
+    fs.writeFileSync(spentFile, JSON.stringify({ ...sealed, ids: [] }));
+    flipToQueued(p);
+    let got = AW.claim(p.folder, 'ask-1', 'owner');
+    expect(got.rec).toBeNull();
+    expect(String(got.why)).toMatch(/already/);
+    // Removed.
+    fs.rmSync(spentFile);
+    flipToQueued(p);
+    got = AW.claim(p.folder, 'ask-1', 'owner');
+    expect(got.rec).toBeNull();
+    expect(String(got.why)).toMatch(/already/);
+    // Written again, sealed, with every id up to the highest known one spent.
+    expect(JSON.parse(fs.readFileSync(spentFile, 'utf8')).floor).toBe(1);
+  });
+
+  it('a spent id is never handed out again, even when the asks file and the question are gone', () => {
+    const p = project();
+    counter(p);
+    expect(AW.claim(p.folder, 'ask-1', 'owner').rec).not.toBeNull();
+    fs.rmSync(asksFile(p));
+    fs.writeFileSync(path.join(p.folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+    expect(AW.queueAsk({ folder: p.folder, command: LINE, tool: 'Bash', cwd: p.folder, register: () => true }).id).toBe('ask-2');
+  });
+
+  it('the spent record is closed to the file tools and to every shell line that names it', () => {
+    const p = project();
+    expect(AW.guardsFile(path.join(p.folder, SPENT), p.folder)).toBe(SPENT);
+    for (const line of [`cat ${SPENT}`, `rm scripts/.queue/${SPENT}`, `echo {} > ${SPENT}`, `Copy-Item x ${SPENT}`])
+      expect(AW.shellWritesFile(line), line).toBe(SPENT);
+    expect(AW.shellWritesFile('rm away-bind*')).not.toBeNull();
+    expect(AW.guardedReason(SPENT)).toMatch(/spent/);
+    expect(p.push(`rm ${SPENT}`).permissionDecision).toBe('deny');
+  });
+});

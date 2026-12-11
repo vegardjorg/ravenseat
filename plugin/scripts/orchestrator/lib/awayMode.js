@@ -28,11 +28,15 @@
 //     in the data folder (<dataFolder>/away-bind.key, bindKey: 32 random bytes, made once, owner-only file mode), never
 //     in the asks file, so whoever can write queued-asks.json cannot recompute the bind of a swapped line. A record
 //     bound before AUTO-2c (a plain sha256) does not verify: apply refuses it and the same line is queued again;
-//   - the three files are closed to Write/Edit and to shell writes for every session (guardsFile, shellWritesFile, used
+//   - the four files (with the spent record below) are closed to Write/Edit and to shell writes for every session (guardsFile, shellWritesFile, used
 //     by the write guard and the push guard); `ravenseat away` is the only writer; a shell line that names the key file
 //     is denied even when it only reads it;
 //   - a record that left "queued" never returns to it (writeAsks keeps the final status), and apply claims each record
 //     (status running) under the lock before it runs, so no line runs twice;
+//   - the asks file is not what says a line ran (AUTO-2d): claim writes each id it hands out into the spent record
+//     (<dataFolder>/away-bind.spent, sealed with the bind key, no .prev copy, closed like the key) before the claim,
+//     and refuses an id already spent, so a status set back to queued (or an older asks file put back) never runs a
+//     line twice; a spent record that is missing or does not verify spends every id known (readSpent, fail closed);
 //   - ids are never reused: nextId skips every id the queue holds a question or an answer for, and an answer older than
 //     the record is refused;
 //   - apply re-assesses the line with the push guard right before it runs (reassess) and refuses it when the guard now
@@ -61,6 +65,8 @@ const ASKS_FILE = 'queued-asks.json';
 /** The key of the bind (AUTO-2c): 64 hex characters, in the data folder, never in the asks file. */
 const KEY_FILE = 'away-bind.key';
 const KEY_RE = /^[0-9a-f]{64}$/;
+/** The ids claim handed out, sealed with the key (AUTO-2d): next to the key, never in the asks file, no .prev copy. */
+const SPENT_FILE = 'away-bind.spent';
 const RUN = 'Run it';
 const LEAVE = 'Leave it';
 /** The default night window (lib/logic/base.js DEFAULT_LIMITS.nightWindow). */
@@ -159,8 +165,11 @@ function answersAsks(command) {
 
 // ---- The two files are the queue's: closed to the file tools and to shell writes (SEC-H1) -------------------------
 
-/** The file names (and their atomic-write temp files) only `ravenseat away` and the guards write, and the bind key. */
-const GUARDED_NAME = /^(?:(?:away|queued-asks)\.json|away-bind\.key)(?:\..*\.tmp)?$/i;
+/**
+ * The file names (and their atomic-write temp files) only `ravenseat away` and the guards write, the bind key and the
+ * spent record (AUTO-2d).
+ */
+const GUARDED_NAME = /^(?:(?:away|queued-asks)\.json|away-bind\.(?:key|spent))(?:\..*\.tmp)?$/i;
 
 /**
  * The guarded file a Write, Edit or NotebookEdit targets in the data folder, or null. Paths compared the way the
@@ -185,10 +194,11 @@ const FILE_WORD = /(?:^|[\s/=:(,;|&<>])((?:away|queued-asks)\.json)/;
  */
 const FILE_REDIRECT = /(?:^|[^=>-])>>?\|?\s*(?:\S*[/=:(])?((?:away|queued-asks)\.json)/;
 /**
- * The key file by name, or its name as a glob (away-bind*, away-bind.?ey): any line that names it, read or write. Text
- * only, like the rest: a wider glob (*.key) is not seen, so the key also relies on the file mode (bindKey).
+ * The key file or the spent record by name, or their name as a glob (away-bind*, away-bind.?ey): any line that names
+ * them, read or write. Text only, like the rest: a wider glob (*.key) is not seen, so the key also relies on the file
+ * mode (bindKey) and the spent record on its seal (readSpent: a removed or changed record spends every known id).
  */
-const KEY_WORD = /(?:^|[^a-z0-9_.-])away-bind(?:\.key\b|[*?[]|\.[*?[])/;
+const KEY_WORD = /(?:^|[^a-z0-9_.-])away-bind(\.key\b|\.spent\b|[*?[]|\.[*?[])/;
 /** Commands and calls that write, move, copy over or remove a file (the list of lib/gateEvidence.js stateWrite). */
 const WRITE_WORDS = [
   'tee', 'cp', 'mv', 'rm', 'ln', 'dd', 'truncate', 'install', 'sponge', 'del', 'erase', 'copy', 'move', 'ren', 'rename',
@@ -204,12 +214,14 @@ const WRITES = new RegExp(
  * The guarded file a shell line writes, or null: the name in a redirection target, or the name next to a writing
  * command or call. Text only, like lib/gateEvidence.js stateWrite: reading away.json or queued-asks.json (cat,
  * Get-Content) goes through. The key file is different: a line that names it at all gives its name (AUTO-2c), since
- * reading the key is what recomputing a bind needs.
+ * reading the key is what recomputing a bind needs; the spent record too (AUTO-2d), so no line copies it aside to put
+ * an older one back.
  */
 function shellWritesFile(command) {
   const t = String(command ?? '').toLowerCase().replace(/["'`]/g, '');
   for (const f of [t.replace(/\\/g, ''), t.replace(/\\/g, '/')]) {
-    if (KEY_WORD.test(f)) return KEY_FILE;
+    const k = KEY_WORD.exec(f);
+    if (k) return k[1] === '.spent' ? SPENT_FILE : KEY_FILE;
     const r = FILE_REDIRECT.exec(f);
     if (r) return r[1];
     const w = FILE_WORD.exec(f);
@@ -218,9 +230,13 @@ function shellWritesFile(command) {
   return null;
 }
 
-/** The deny text for a write of either file, or for any line that names the key file. */
+/** The deny text for a write of either file, or for any line that names the key file or the spent record. */
 const guardedReason = (name) =>
-  String(name ?? '').toLowerCase() === KEY_FILE
+  String(name ?? '').toLowerCase() === SPENT_FILE
+    ? `${SPENT_FILE} is away mode's spent record (every queued line apply took, sealed with the bind key), so a line ` +
+      'the owner approved runs once, whatever the asks file says; no session reads, copies or writes it. Read the ' +
+      'queued lines with ravenseat away status.'
+    : String(name ?? '').toLowerCase() === KEY_FILE
     ? `${KEY_FILE} is the key of away mode's keyed check (it binds the owner's "Run it" to the exact line queued); no ` +
       'session reads, copies or writes it. ravenseat away makes it once in the data folder; read the queued lines with ' +
       'ravenseat away status.'
@@ -354,9 +370,11 @@ function bindKey(folder, { create = true, platform = process.platform, restrict 
   } catch (e) {
     if (e?.code !== 'ENOENT' || !create) return null;
   }
+  let made = false;
   try {
     fs.mkdirSync(folder, { recursive: true });
     const fd = fs.openSync(file, 'wx', 0o600);
+    made = true;
     try {
       fs.writeSync(fd, `${crypto.randomBytes(32).toString('hex')}\n`);
     } finally {
@@ -370,11 +388,21 @@ function bindKey(folder, { create = true, platform = process.platform, restrict 
   } catch (e) {
     if (e?.code !== 'EEXIST') return null;
   }
+  let key;
   try {
-    return read();
+    key = read();
   } catch {
     return null;
   }
+  // A new key starts its spent record (AUTO-2d), with every id known now spent: none can verify with this key anyway.
+  if (made && key) {
+    try {
+      writeSpent(folder, key, readSpent(folder, key));
+    } catch {
+      // error-ignored: without the record the next queueAsk or claim rebuilds it the same way (readSpent, fail closed)
+    }
+  }
+  return key;
 }
 
 /**
@@ -401,6 +429,60 @@ function bindHolds(rec, key) {
   const got = Buffer.from(rec.bind);
   return got.length === want.length && crypto.timingSafeEqual(got, want);
 }
+
+// ---- The spent record (AUTO-2d) -------------------------------------------------------------------------------------
+// The bind covers the line, not the status, and the asks file can be written or put back (its .prev holds the record
+// as it was before the claim). So the ids claim handed out are kept apart: <dataFolder>/away-bind.spent,
+// { floor, ids, seal }, where an id is spent when it is in ids or its number is at most floor, and seal is an HMAC with
+// the bind key (so nobody without the key makes a record that verifies). It is written whole, under the asks lock, with
+// no .prev copy (nothing to put back), and closed to the file tools and the shell like the key (guardsFile,
+// shellWritesFile). A record that is missing, does not parse or does not verify is rebuilt with floor = the highest id
+// the asks file or the queue knows: every id that may have run counts as spent (fail closed). The price: a line queued
+// but not yet applied when that happens is refused once and queued again, as with a record bound before AUTO-2c.
+
+/** The number of an ask-<n> id, or 0. */
+const idNumber = (id) => {
+  const m = ID_RE.exec(String(id ?? ''));
+  return m ? Number(m[1]) : 0;
+};
+
+/** The seal of a spent record: HMAC-SHA256 with the bind key, over its own label, the floor and the sorted ids. */
+function spentSeal(key, floor, ids) {
+  return crypto.createHmac('sha256', key).update(`away-spent\0${floor}\0${[...ids].sort().join('\n')}`).digest('hex');
+}
+
+/**
+ * The spent record as it is now. Never throws.
+ * @param {string} folder @param {Buffer} key the bind key
+ * @param {{ asks?: object, queue?: object|null }} [o] what the floor of a rebuilt record is taken from (default: read)
+ * @returns {{ floor: number, ids: string[], rebuilt: boolean }} rebuilt: missing or not verified, so write it
+ */
+function readSpent(folder, key, { asks, queue } = {}) {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(folder, SPENT_FILE), 'utf8'));
+    const floor = j?.floor;
+    const ids = j?.ids;
+    if (Number.isSafeInteger(floor) && floor >= 0 && Array.isArray(ids) && ids.every((x) => typeof x === 'string' && ID_RE.test(x)) && typeof j.seal === 'string') {
+      const want = Buffer.from(spentSeal(key, floor, ids));
+      const got = Buffer.from(j.seal);
+      if (got.length === want.length && crypto.timingSafeEqual(got, want)) return { floor, ids: [...ids], rebuilt: false };
+    }
+  } catch {
+    // error-ignored: a missing or broken record is rebuilt below, with every known id spent (fail closed)
+  }
+  let floor = 0;
+  for (const id of [...Object.keys(asks ?? readAsks(folder)), ...queueIds(queue === undefined ? readQueue(folder) : queue)]) floor = Math.max(floor, idNumber(id));
+  return { floor, ids: [], rebuilt: true };
+}
+
+/** Writes the spent record whole (no .prev). Throws when the write fails, so the caller's claim fails closed. */
+function writeSpent(folder, key, { floor, ids }) {
+  const sorted = [...new Set(ids)].sort((a, b) => idNumber(a) - idNumber(b));
+  require('./store/fileBackend.js').writeJson(path.join(folder, SPENT_FILE), { floor, ids: sorted, seal: spentSeal(key, floor, sorted) });
+}
+
+/** Is this id spent (in ids, or at most floor)? Pure. */
+const isSpent = (spent, id) => spent.ids.includes(id) || idNumber(id) <= spent.floor;
 
 /** The open entry for this exact line (same command, tool and folder, record still bound with this key), or null. */
 function openFor(asks, command, tool = 'Bash', cwd = '', key = null) {
@@ -566,7 +648,12 @@ function queueAsk({ folder, command, tool, rule, tasks = [], cwd, why, descripti
         out = { id: open, reused: true, registered: asks[open].question === true };
         return asks;
       }
-      const id = nextId(asks, queueIds(readQueue(folder)));
+      // A spent id is never handed out again (AUTO-2d), even when the asks file and its question are gone; a missing
+      // record is written now, so its floor is set before a new id exists.
+      const queue = readQueue(folder);
+      const spent = readSpent(folder, key, { asks, queue });
+      if (spent.rebuilt) writeSpent(folder, key, spent);
+      const id = nextId(asks, [...queueIds(queue), ...spent.ids, `ask-${spent.floor}`]);
       const rec = { command: String(command), tool: String(tool ?? 'Bash'), rule: String(rule ?? 'other'), tasks, cwd: String(cwd ?? ''), at: now.toISOString() };
       if (why) rec.why = cut(why, 400);
       if (description) rec.description = cut(description, 160);
@@ -663,11 +750,26 @@ function claim(folder, id, by, { queue, now = new Date() } = {}) {
         return asks;
       }
       // The key as it is now; apply never makes one (a missing key refuses every record).
-      why = refusal(r, res, q?.question?.[id], String(res.answer ?? ''), bindKey(folder, { create: false }));
+      const key = bindKey(folder, { create: false });
+      // AUTO-2d: an id claim handed out once never runs again, whatever status the asks file shows now (set back to
+      // queued, or an older copy put back). The spent record is kept apart from the asks file (readSpent).
+      const spent = key ? readSpent(folder, key, { asks, queue: q }) : null;
+      why =
+        spent && isSpent(spent, id)
+          ? `already run once (${SPENT_FILE} holds it; a record set back to queued never runs again; queue the line again)`
+          : refusal(r, res, q?.question?.[id], String(res.answer ?? ''), key);
       if (why) {
+        try {
+          if (spent?.rebuilt) writeSpent(folder, key, spent);
+        } catch {
+          // error-ignored: nothing runs here; the next claim rebuilds the same record (readSpent, fail closed)
+        }
         asks[id] = { ...r, status: 'refused', ...done, note: cut(why, 300) };
         return asks;
       }
+      // Spent before the claim is written: when this write fails nothing runs, and when the asks write after it fails
+      // the id stays spent (fail closed).
+      writeSpent(folder, key, { floor: spent.floor, ids: [...spent.ids, id] });
       asks[id] = { ...r, status: 'running', ...done };
       got = asks[id];
       return asks;
@@ -828,6 +930,7 @@ module.exports = {
   STATE_FILE,
   ASKS_FILE,
   KEY_FILE,
+  SPENT_FILE,
   RUN,
   LEAVE,
   REASSESS_ENV,
@@ -852,6 +955,7 @@ module.exports = {
   bindKey,
   bindOf,
   bindHolds,
+  readSpent,
   openFor,
   questionFor,
   questionText,
