@@ -51,6 +51,31 @@ function spawnAsync(cmd: string, args: string[], options: { cwd: string; env: No
 // the run starts, after this file is collected; reset by vitest after the file.
 vi.setConfig({ maxConcurrency: 32 });
 
+// TEST-HEAVY-1-RV1: the speedup above rests on vitest 3.2.4 reading maxConcurrency from vi.setConfig at collection. A
+// later vitest that ignores it would fall back to 5 at once and only slow the file, silently. So 8 tests (over the
+// default 5) meet at a barrier: they all pass only when at least 8 run at the same time; at 5 the barrier runs out.
+// The describe itself is NOT concurrent, so vitest runs it alone, before the concurrent describes below (it groups a
+// suite's children by their concurrent flag, in order): the slow tests never hold the slots the barrier needs.
+const BARRIER_SIZE = 8;
+let arrived = 0;
+let openBarrier: () => void = () => {};
+const barrier = new Promise<void>((resolve) => { openBarrier = resolve; });
+describe('the file runs more than vitest\'s default 5 tests at once (maxConcurrency via vi.setConfig)', { timeout: 20_000 }, () => {
+  for (let i = 0; i < BARRIER_SIZE; i++) {
+    it.concurrent(`barrier member ${i + 1} of ${BARRIER_SIZE}`, async () => {
+      arrived += 1;
+      if (arrived >= BARRIER_SIZE) openBarrier();
+      let timer: NodeJS.Timeout | undefined;
+      const outcome = await Promise.race([
+        barrier.then(() => 'met'),
+        new Promise<string>((resolve) => { timer = setTimeout(() => resolve(`only ${arrived} ran at once: vi.setConfig({ maxConcurrency }) is not applied`), 10_000); }),
+      ]);
+      clearTimeout(timer);
+      expect(outcome).toBe('met');
+    });
+  }
+});
+
 const temporary: string[] = [];
 afterAll(() => {
   for (const m of temporary) {
