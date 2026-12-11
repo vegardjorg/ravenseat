@@ -204,3 +204,40 @@ describe('daysOf', () => {
     expect(QA.daysOf({})).toBeNull();
   });
 });
+
+// The queue archive itself was never broken: it counts from queue.terminal_since, and the live queue's first finished
+// task was stamped 2026-12-05, so with 30 days nothing is due before 2027-01-04. These lock that the clock is the only
+// thing between the live queue and the move, and that a pass moves exactly the right tasks once it has run.
+describe('the queue archive moves on time once the clock has run (QUEUE-ARCHIVE-1)', () => {
+  it('stamped on the day it was done: not due a day before N days, due a day after, and every task is still readable', () => {
+    const DONE = Date.parse('2026-12-05T19:36:13.552Z');
+    const q: any = {
+      tasks: [
+        { id: 'A', title: 'A', status: 'done', added_at: '2026-12-05T10:00:00.000Z', done: new Date(DONE).toISOString() },
+        { id: 'B', title: 'B', status: 'waiting', added_at: '2026-12-05T10:00:00.000Z' },
+      ],
+      changelog: [],
+    };
+    expect(QA.archiveDone(q, { folder, days: 30, now: DONE }).moved).toEqual([]); // stamps A
+    expect(q.terminal_since).toEqual({ A: new Date(DONE).toISOString() });
+    expect(QA.archiveDone(q, { folder, days: 30, now: DONE + 29 * DAY }).moved).toEqual([]);
+    expect(QA.archiveDone(q, { folder, days: 30, now: DONE + 31 * DAY }).moved).toEqual(['A']);
+    expect(ids(q)).toEqual(['B']);
+    expect(QA.withArchive(q, folder).tasks.map((t: any) => t.id)).toEqual(['B', 'A']);
+  });
+
+  it('with 7 days (this project: history.archiveDoneAfterDays 7) the same task moves on 12 December, not in January', () => {
+    const DONE = Date.parse('2026-12-05T19:36:13.552Z');
+    const q: any = {
+      tasks: [{ id: 'A', title: 'A', status: 'done', added_at: '2026-12-05T10:00:00.000Z', done: new Date(DONE).toISOString() }],
+      changelog: [],
+    };
+    const days = QA.daysOf({ history: { archiveDoneAfterDays: 7 } });
+    expect(days).toBe(7);
+    expect(QA.archiveDone(q, { folder, days, now: DONE }).moved).toEqual([]); // stamps A
+    expect(QA.archiveDone(q, { folder, days, now: Date.parse('2026-12-11T12:00:00.000Z') }).moved).toEqual([]);
+    expect(QA.archiveDone(q, { folder, days, now: Date.parse('2026-12-12T20:00:00.000Z') }).moved).toEqual(['A']);
+    expect(ids(q)).toEqual([]);
+    expect(QA.withArchive(q, folder).tasks.map((t: any) => t.id)).toEqual(['A']);
+  });
+});
