@@ -29,6 +29,7 @@ import { missionLinkLines } from './taskLinksCheck.mjs';
 // client adapters. The paths stay static strings, so scripts/test-changed.mjs still follows them; require caches.
 const at = () => require('./lib/logic/attempt.js');
 const cl = () => require('./lib/clients/index.js');
+const TR = { readLines: (...a) => require('./lib/clients/claude/transcript.js').readLines(...a) };
 /** The cap of the log-time.mjs child (LH-T6): one line in the time log, so a hung child is cut and the queue goes on. */
 const LOG_TIME_TIMEOUT_MS = 120_000;
 
