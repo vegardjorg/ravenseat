@@ -14,6 +14,7 @@
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 
 import {
   a, autoAcceptContext, autoCleanFocus, BASE, GIT_ROOT, branchFor, branchInfo, byName, checkExpect, die, edit, editLogged, focusCleanOut, FX, hasLock, L, lastEntry, LOCK, P,
@@ -548,6 +549,20 @@ function addFilesEdit(id) {
   const other = a.filter((x) => x.startsWith('--') && !['--add-files', '--by', '--answer-json'].includes(x));
   if (other.length) die(`Not changed: --add-files goes alone (not with ${other.join(', ')}). ${CLI} edit ${id} --add-files a,b`);
   const files = OFA.splitFiles(val('--add-files'));
+  // REVIEW-PILE 11.12: a typo in a path (PERM-1B got queue-board/... for plugin/scripts/orchestrator/queue-board/...)
+  // was only caught by the merge guard hours later. Refused now: a path whose folder is not in the repo while a tracked
+  // file of the same name is (the likely meaning). A new file, also in a new folder, with a new name is fine.
+  const misplaced = [];
+  for (const p of files) {
+    const rel = String(p).replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!rel || /[*?]/.test(rel) || !GIT_ROOT || !rel.includes('/')) continue;
+    if (fs.existsSync(path.join(GIT_ROOT, rel)) || fs.existsSync(path.join(GIT_ROOT, rel.slice(0, rel.lastIndexOf('/'))))) continue;
+    const name = rel.split('/').pop();
+    const hits = (baseGit(['ls-files', '--', `*/${name}`, name]) ?? '').split('\n').filter(Boolean).slice(0, 3);
+    if (hits.length) misplaced.push(`  ${p}: its folder is not in the repo; did you mean ${hits.join(' or ')}?`);
+  }
+  if (misplaced.length)
+    die(`Not changed: ${misplaced.length} path(s) look misplaced (paths are from the repo root):\n${misplaced.join('\n')}`);
   const inTrack = trackBranchHere();
   const by = String(byName() ?? '').trim();
   const owner = OWNER_BY.has(by) && !inTrack;
