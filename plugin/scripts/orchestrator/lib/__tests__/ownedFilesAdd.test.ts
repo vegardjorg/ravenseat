@@ -450,4 +450,18 @@ describe('queue.mjs (a temporary queue)', () => {
     expect(taken.out).toMatch(/owned by the active task B-1/);
     expect(p.read().tasks.map((x) => x.owned_files)).toEqual([[], ['src/b.js']]);
   });
+
+  it('OF-1c: a track on a shared branch adds files to every task on that branch; another task is refused', () => {
+    const on = { started: '2026-12-09T09:00:00.000Z', branch: 'queue/batch-x' };
+    const p = project([task('X-1', 'running', on), task('X-2', 'review', on), task('C-1', 'running', { started: on.started })]);
+    execFileSync('git', ['checkout', '-q', '-b', 'queue/batch-x'], { cwd: p.tree, stdio: 'pipe', env: cleanEnv() });
+    const one = p.ravenseat(['edit', 'X-1', '--add-files', 'src/x1.js'], p.tree);
+    expect(one.code, one.out).toBe(0);
+    const two = p.ravenseat(['edit', 'X-2', '--add-files', 'src/x2.js'], p.tree);
+    expect(two.code, two.out).toBe(0);
+    const third = p.ravenseat(['edit', 'C-1', '--add-files', 'src/c.js'], p.tree);
+    expect(third.code).toBe(1);
+    expect(third.out).toMatch(/only to its own task \(this worktree is queue\/batch-x\)/);
+    expect(p.read().tasks.map((x) => x.owned_files)).toEqual([['src/x1.js'], ['src/x2.js'], []]);
+  });
 });
