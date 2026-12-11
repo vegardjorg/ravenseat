@@ -48,15 +48,16 @@ function spawnAsync(cmd: string, args: string[], options: { cwd: string; env: No
   });
 }
 // The tests wait on child processes, not on this worker's CPU: more of them at once than vitest's default 5. Read when
-// the run starts, after this file is collected; reset by vitest after the file.
-vi.setConfig({ maxConcurrency: 32 });
+// the run starts, after this file is collected; reset by vitest after the file. LOAD-3 (owner 11.12): 6, not 32 (see
+// queueBaseGate.test.ts: 32 at once in the heavy files reached about 575 node processes and 1 GB free).
+vi.setConfig({ maxConcurrency: 6 });
 
 // TEST-HEAVY-1-RV1: the speedup above rests on vitest 3.2.4 reading maxConcurrency from vi.setConfig at collection. A
-// later vitest that ignores it would fall back to 5 at once and only slow the file, silently. So 8 tests (over the
-// default 5) meet at a barrier: they all pass only when at least 8 run at the same time; at 5 the barrier runs out.
+// later vitest that ignores it would fall back to 5 at once and only slow the file, silently. So 6 tests (over the
+// default 5) meet at a barrier: they all pass only when at least 6 run at the same time; at 5 the barrier runs out.
 // The describe itself is NOT concurrent, so vitest runs it alone, before the concurrent describes below (it groups a
 // suite's children by their concurrent flag, in order): the slow tests never hold the slots the barrier needs.
-const BARRIER_SIZE = 8;
+const BARRIER_SIZE = 6;
 let arrived = 0;
 let openBarrier: () => void = () => {};
 const barrier = new Promise<void>((resolve) => { openBarrier = resolve; });

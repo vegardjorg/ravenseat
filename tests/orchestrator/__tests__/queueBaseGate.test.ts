@@ -73,8 +73,10 @@ function spawnAsync(cmd: string, args: string[], options: { cwd: string; env: No
 }
 
 // The tests wait on child processes, not on this worker's CPU: more of them at once than vitest's default 5. Read when
-// the run starts, after this file is collected; reset by vitest after the file.
-vi.setConfig({ maxConcurrency: 32 });
+// the run starts, after this file is collected; reset by vitest after the file. LOAD-3 (owner 11.12): 6, not 32. Each
+// test spawns a tree of queue.mjs, gates.mjs and their children; 32 at once in two or three such files reached about
+// 575 node processes and 1 GB free (runs 11.12 22:07 and 23:00).
+vi.setConfig({ maxConcurrency: 6 });
 
 const temporary: string[] = [];
 afterAll(() => {

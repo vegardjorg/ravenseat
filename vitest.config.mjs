@@ -94,6 +94,12 @@ function testFilesIn(dir, test = () => true) {
 }
 const UNIT_FILES = testFilesIn(LIB_TESTS, (f, text) => !UNIT_SIGNS.test(text));
 const RED_HEAVY = testFilesIn(RED_TESTS, (f, text) => !RED_ALWAYS.has(f) && RED_HEAVY_SIGNS.test(text));
+// LOAD-4 (owner 11.12): the e2e files that run several tests at once (vi.setConfig maxConcurrency, each test a
+// queue.mjs/gates.mjs process tree) run in a group of their own, after unit and before the other e2e files, so they
+// never overlap the ordinary files. Found by reading the files, like UNIT_FILES.
+const E2E_CONCURRENT = ['tests/orchestrator/__tests__', LIB_TESTS].flatMap((dir) =>
+  testFilesIn(dir, (f, text) => /vi\.setConfig\(\{\s*maxConcurrency/.test(text)),
+);
 // Owner 11.12: the heavy files run only before push (gates.full: npm run redteam), never with other tests. So also on
 // when every file named on the command line is a red-team path (npm run redteam, a red-team file by hand), and never
 // in a run that names other files or none (npm test, test:changed, which leaves them out with a line).
@@ -107,17 +113,19 @@ export default defineConfig({
     // include below is the whole suite's (scripts/test-changed.mjs readConfig reads this first literal include list).
     // groupOrder: vitest runs projects with different pools at the same time, each with maxWorkers of its own. Run at
     // once, threads (unit) and forks (e2e) gave twice the workers, filled the 32 GB with about 330 node processes and
-    // failed 256 files on worker timeouts (main run 11.12 20:25). So unit runs first, alone, then e2e.
+    // failed 256 files on worker timeouts (main run 11.12 20:25). So unit runs first, alone, then the e2e files that run
+    // several tests at once (e2e-concurrent, LOAD-4), then the other e2e files.
     projects: [
       {
         extends: true,
         test: {
           name: 'e2e',
-          sequence: { groupOrder: 1 },
+          sequence: { groupOrder: 2 },
           include: ['tests/orchestrator/**/__tests__/**/*.test.{ts,mjs}','bench/**/__tests__/**/*.test.{ts,mjs}', 'scripts/__tests__/**/*.test.{ts,mjs}'],
-          exclude: [...UNIT_FILES, ...(WITH_REDTEAM ? [] : RED_HEAVY), '**/node_modules/**'],
+          exclude: [...UNIT_FILES, ...E2E_CONCURRENT, ...(WITH_REDTEAM ? [] : RED_HEAVY), '**/node_modules/**'],
         },
       },
+      { extends: true, test: { name: 'e2e-concurrent', include: E2E_CONCURRENT, sequence: { groupOrder: 1 } } },
       { extends: true, test: { name: 'unit', include: UNIT_FILES, pool: 'threads', isolate: false, sequence: { groupOrder: 0 } } },
     ],
     testTimeout: 60000,
@@ -133,7 +141,8 @@ export default defineConfig({
     // LOAD-2 (owner 11.12): locally at most 2 forks (the e2e project; unit runs in threads and keeps maxWorkers). Each e2e
     // file spawns the CLI, git and at times a whole nested vitest, so 4 forks reached about 480 node processes and left
     // 1 GB free (run 11.12 22:07). vitest reads poolOptions from the root config only, not per project. CI keeps its own.
-    ...(ciMaxWorkers(process.env) ? {} : { poolOptions: { forks: { minForks: 1, maxForks: E2E_LOCAL_FORKS } } }),
+    // Any CI (also ci-weekly.yml, which sets no RAVENSEAT_CI_MAX_WORKERS) keeps vitest's own fork count.
+    ...(process.env.CI ? {} : { poolOptions: { forks: { minForks: 1, maxForks: E2E_LOCAL_FORKS } } }),
     // The default output, plus a reporter that only counts the tests for the local test run log (scripts/test-runs.mjs,
     // testRuns.log). It prints nothing and never fails a run; without the file (a partial checkout) only the default.
     reporters: fs.existsSync(new URL('./scripts/test-run-reporter.mjs', import.meta.url)) ? ['default', './scripts/test-run-reporter.mjs'] : ['default'],
