@@ -41,7 +41,9 @@
 //     the record is refused;
 //   - apply re-assesses the line with the push guard right before it runs (reassess) and refuses it when the guard now
 //     denies it or asks something else (a moved merge tip changes the question), and refuses when a track branch the
-//     line names moved since it was queued (tips).
+//     line names moved since it was queued (tips);
+//   - an asks file that exists but does not parse is never overwritten (readAsksForWrite throws), and summary (status,
+//     doctor) and applyPlan (apply) name it with the way back from its .prev copy, never "0 queued" (AUTO-2b).
 // `resolve --by owner` and `away apply --by owner` from the main session are themselves overrides (lib/approvalAsk.js),
 // so the model cannot answer for the owner; while away they are denied like the rest.
 //

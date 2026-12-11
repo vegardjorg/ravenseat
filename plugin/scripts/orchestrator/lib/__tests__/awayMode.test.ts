@@ -14,7 +14,9 @@
 //   - forMode with away: every ask (approval or not) is a deny that names the ask; an unread rule says rewrite it
 //     readable (lib/approvalAsk.js awayDeny);
 //   - applyPlan: runs only a "Run it" answered by the owner whose question still holds the line (lib/awayMode.js);
-//   - away apply runs an approved line once and marks it applied (cli/away.mjs).
+//   - away apply runs an approved line once and marks it applied (cli/away.mjs);
+//   - AUTO-2b: no .env value in the away deny text (approvalAsk.js awayReason), and a queued-asks.json that does not
+//     parse is named by away status, summary and apply (awayMode.js ASKS_BROKEN, asksTrouble).
 // Runs against a temporary project (QUEUE_FOLDER, QUEUE_ROOT, QUEUE_TIME_LOG). Never the main repo or the real log.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
