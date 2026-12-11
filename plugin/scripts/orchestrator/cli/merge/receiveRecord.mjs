@@ -48,6 +48,7 @@ export function receiveRecord({
     // ravenseat merge stops on this. Every receive sets it anew, so the next round's delivery clears it.
     if (result?.status === 'PARTIAL') o.delivered_partial = true;
     else delete o.delivered_partial;
+    require('./lib/logic/foldParts.js').receiveParts(queue, o, reportText, { status: result?.status, now: new Date().toISOString() });
     if (gateCheck.record) o.gate_check = gateCheck.record;
     // The project no longer has quick gates: an old red result has nothing to say, and must not stop the merge for good.
     else if (result?.status !== 'PARTIAL') delete o.gate_check;

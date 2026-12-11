@@ -172,6 +172,7 @@ export function cmdSet() {
     qa = s.qa;
     if (val('--remark')) o.remarks = [...(o.remarks ?? []), `${now} ${val('--remark')}`];
     if (measurement) saveMeasurement(o, measurement);
+    if (status === 'done' || status === 'cancelled') require('./lib/logic/foldParts.js').hostClosed(queue, o, { now });
     if (status === 'done' || status === 'cancelled') autoCleanFocus(queue, `set ${id} ${status}`);
     if (postCheck && require('./lib/planPostCheck.js').due(queue, postCheck.entry)) {
       const s = L.setQuestion(queue, { [postCheck.id]: postCheck.question }, now);

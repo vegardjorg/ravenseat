@@ -382,6 +382,7 @@ function trackBlock(o, queue, { text, warning = null, cloud = false, addendum = 
     '',
     ...(done ? [done, ''] : []),
     ...(accept ? [accept, ''] : []),
+    ...require('./foldParts.js').partsMissionLines(o, queue),
     // The riskiest assumption first (DR-2): only with a risk_first value or a zone hit, and mission.riskFirst on.
     ...riskLines(o, riskFirst),
     ...(warning ? [warning, ''] : []),
