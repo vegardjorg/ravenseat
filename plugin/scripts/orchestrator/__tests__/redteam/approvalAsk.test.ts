@@ -40,6 +40,7 @@ describe('the main session passes an override', () => {
     ['approve --by=owner', 'ravenseat approve Q-1 Q-2 --by=owner', 'override-by-owner'],
     ['qa ok --by theBoard', 'ravenseat qa ok Q-1 --by theBoard', 'override-by-owner'],
     ['resume --answer --by owner', 'ravenseat resume Q-1 --reason context --answer "go on" --by owner', 'override-by-owner'],
+    ['relay --by owner', 'ravenseat relay Q-1 "use plan B" --by owner', 'override-by-owner'],
     ['edit of a locked field', `ravenseat edit Q-1 --json '{"owned_files":["src/"]}' --by owner`, 'override-by-owner'],
     ['plan --set-by owner', 'ravenseat plan prioritize P-1 now --reason "x" --set-by owner', 'override-by-owner'],
     ['surface accept with free text --by', 'ravenseat surface accept --by me', 'override-owner-command'],

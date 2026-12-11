@@ -30,6 +30,8 @@ only the part it needs.
 
 Plain phrases ("I'm leaving", "back", "cut to 2 tracks", "stop new tasks") are in [Limits and safety](queue/limits-and-safety.md#limits-and-safety).
 
+An owner decision for a track that is already running: `ravenseat relay <id> "<line>" --by owner` prints `Owner (mark <m>): <line>` with the owner mark of the task's current round (lib/ownerMark.js) for the orchestrator to send with SendMessage, and records the words on the task; the key never leaves the tool.
+
 ## Where each section went
 
 Every section of the former single page, in its old order, and its place now.

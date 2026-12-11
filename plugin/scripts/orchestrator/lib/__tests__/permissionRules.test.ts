@@ -36,7 +36,7 @@ const READ = ['show', 'info', 'state', 'since', 'stats', 'cost', 'doctor', 'chec
   'catalog', 'plan', 'pulse-check', 'machine', 'capacity', 'conflicts', 'deliveries', 'help'];
 const WORK = ['add', 'edit', 'edit-many', 'fill', 'start', 'next', 'receive', 'merge', 'triage', 'gates', 'test', 'question',
   'resolve', 'block', 'unblock', 'park', 'pause', 'resume', 'rank', 'focus', 'finding', 'handover', 'prepare-track',
-  'review-item', 'qa', 'wait', 'ask'];
+  'review-item', 'qa', 'wait', 'ask', 'relay'];
 
 describe('rulesFor: each group alone gives exactly its rules, in both forms', () => {
   it('queueRead: bare and wildcard form of every read subcommand', () => {
