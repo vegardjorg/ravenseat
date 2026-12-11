@@ -6,6 +6,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Hardened
+- A quick gate's time limit is sized only from rows gates.mjs measured itself (gate-budget-runs.jsonl), takes a pick only from the exact test:changed: prefix, and its lease ceiling follows the granted budget; queue agents cannot write that history (GT-1b).
 - AGENTS.md, .agents/, .cursor/, .codex/ and .github/copilot-instructions.md are protected paths by default, so a track that changes them without owning them stops at the merge guard (TTM-3).
 - `merge --batch` applies the solo merge's guards to each task (git identity, helper paths, hotspots, deny reasons, owner rows); a task any of them refuses is merged alone (RV-BM1).
 - The permission rule generator refuses an allow or gate command that starts with `VAR=val` or names a forbidden program by its path (RV-SMALL).
