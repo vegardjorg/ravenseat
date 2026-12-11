@@ -55,7 +55,6 @@ function project(tasks: object[]) {
     QUEUE_TIME_LOG: path.join(data, 'times.jsonl'),
     HOME: home,
     USERPROFILE: home,
-    ProgramFiles: home, // the Windows managed settings file lives under it: never the real machine's (DH-1)
   } as Record<string, string | undefined>;
   for (const k of ['CLAUDE_CONFIG_DIR', 'RAVENSEAT_CLAUDE_DIR']) delete env[k];
   const json = () => {
@@ -179,14 +178,21 @@ describe('ravenseat doctor: repo state', () => {
     expect(h.message).toMatch(/managed settings/);
   }, 60_000);
 
-  it.runIf(process.platform === 'win32')('on Windows the doctor reads the managed file under ProgramFiles', () => {
+  // Windows sets ProgramFiles for each process itself (a child cannot be given another), so the platform paths are
+  // checked as values and the doctor's default list is checked to end with the managed file.
+  it('the managed settings file is the documented one per platform, and the doctor reads it by default', () => {
     const p = project([]);
-    const managed = path.join(p.home, 'ClaudeCode', 'managed-settings.json');
-    fs.mkdirSync(path.dirname(managed));
-    fs.writeFileSync(managed, HOOK);
-    const [h] = p.named('permission-hook');
-    expect(h.status).toBe('INFO');
-    expect(h.message).toContain(managed);
+    const r = p.child(`console.log(JSON.stringify({
+      win: D.managedSettingsFile('win32', { ProgramFiles: 'P' }),
+      mac: D.managedSettingsFile('darwin'),
+      linux: D.managedSettingsFile('linux'),
+      last: D.settingsFiles().at(-1),
+      here: D.managedSettingsFile(),
+    }));`);
+    expect(r.win).toBe(path.join('P', 'ClaudeCode', 'managed-settings.json'));
+    expect(r.mac).toBe('/Library/Application Support/ClaudeCode/managed-settings.json');
+    expect(r.linux).toBe('/etc/claude-code/managed-settings.json');
+    expect(r.last).toBe(r.here);
   }, 60_000);
 
   // ASK-OFF (owner decision 10.12, om-ea7fa0959be1): approvals.ask off is the default, so doctor never names the
