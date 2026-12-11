@@ -8,9 +8,11 @@
 // so a content line starting with "+++" or "---" counts and the headers do not; (3) new, deleted, renamed, binary and
 // paths with spaces are read right; (4) risk hints put the review signals first, then new/deleted/binary/large/test/
 // config; (5) diff file names are numbered and safe on Windows; (6) writeReviewIndex writes one file per changed file
-// and the index, and a throwing riskOf only drops that file's signal words.
+// and the index, and a throwing riskOf only drops that file's signal words; (7) receive and the 8 reviewer agents are
+// wired to it; (8) a real `queue.mjs receive` leaves diff-index.md and diffs/ in the review package.
 // =============================================================
 import { describe, it, expect } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -171,5 +173,95 @@ describe('reviewIndex wiring (receive and the reviewer agents)', () => {
     const text = fs.readFileSync(path.join(AGENTS, name), 'utf8');
     expect(text).toMatch(/Read `(00-package\.md` and `)?diff-index\.md` first/);
     expect(text).not.toMatch(/Read `00-package\.md` and `diff\.patch` first/);
+  });
+});
+
+// (8) A real receive: queue.mjs receive against a temporary queue and git repo (harness as mergeDangerReceive.test.ts,
+// never the main repo or the real queue) leaves diff-index.md and one diffs/ file per changed file in the package.
+describe('queue.mjs receive writes the diff index into the review package', () => {
+  const ROOT = path.resolve(__dirname, '..', '..', '..', '..');
+  const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
+
+  it('the package has diff-index.md and diffs/ next to diff.patch', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-rix-'));
+    try {
+      const repo = path.join(folder, 'repo');
+      const scratch = path.join(folder, 'scratch');
+      fs.mkdirSync(repo);
+      fs.mkdirSync(scratch);
+      const g = (args: string[]) =>
+        execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      const put = (file: string, text: string) => {
+        fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+        fs.writeFileSync(path.join(repo, file), text);
+        g(['add', '--', file]);
+      };
+      g(['init', '-q', '-b', 'main']);
+      put('src/a.js', 'module.exports = 1;\n');
+      g(['commit', '-q', '-m', 'start']);
+      g(['switch', '-q', '-c', 'queue/A']);
+      put('src/a.js', 'module.exports = 2;\n');
+      put('src/b.js', 'module.exports = 3;\n');
+      g(['commit', '-q', '-m', 'track A']);
+      g(['switch', '-q', 'main']);
+      const task = {
+        id: 'A',
+        title: 'Task A',
+        domain: 'dom-A',
+        class: 'K',
+        status: 'running',
+        mission: 'The mission for A.',
+        value: 5,
+        content_min: 60,
+        depends_on: [],
+        waiting_on: [],
+        owned_files: ['src/a.js', 'src/b.js'],
+        started: '2026-01-01T00:00:00.000Z',
+        branch: 'queue/A',
+        migr_block: null,
+        scratchpad: scratch,
+      };
+      const queueFile = path.join(folder, 'queue.json');
+      fs.writeFileSync(
+        queueFile,
+        JSON.stringify({ created: task.started, limits: {}, next_migr: 3600, resolved: [], tasks: [task] }),
+      );
+      const configFile = path.join(folder, 'queue.config.json');
+      fs.writeFileSync(configFile, '{}');
+      fs.mkdirSync(path.join(scratch, 'A'), { recursive: true });
+      fs.writeFileSync(
+        path.join(scratch, 'A', 'track-result.md'),
+        'RESULT status=DONE branch=queue/A commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-\n',
+      );
+      const env = {
+        ...process.env,
+        QUEUE_FOLDER: folder,
+        QUEUE_CONFIG: configFile,
+        QUEUE_ROOT: folder,
+        QUEUE_GIT: repo,
+        QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+        QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+      } as NodeJS.ProcessEnv;
+      delete env.QUEUE_SCRATCHPAD;
+      delete env.QUEUE_SESSION;
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'receive', 'A'], {
+        encoding: 'utf8',
+        env,
+        cwd: folder,
+      });
+      expect(r.status).toBe(0);
+      expect(r.stdout).not.toMatch(/diff index not written/);
+      const pkg = JSON.parse(fs.readFileSync(queueFile, 'utf8')).tasks[0].review_package;
+      const whole = fs.readFileSync(path.join(pkg, 'diff.patch'), 'utf8');
+      expect(whole).toContain('+module.exports = 2;');
+      const index = fs.readFileSync(path.join(pkg, 'diff-index.md'), 'utf8');
+      expect(index).toContain('src/a.js');
+      expect(index).toContain('src/b.js');
+      const diffs = fs.readdirSync(path.join(pkg, 'diffs')).sort();
+      expect(diffs).toHaveLength(2);
+      expect(diffs.map((f) => fs.readFileSync(path.join(pkg, 'diffs', f), 'utf8')).join('')).toBe(whole);
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
   });
 });
