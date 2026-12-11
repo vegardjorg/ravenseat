@@ -46,6 +46,8 @@ const W = require('../ownerWait.js') as {
   pidAlive: (pid: unknown) => boolean;
   heartbeatState: (folder: string, now?: number) => { listening: boolean; beatAt: string | null };
   waitingOnYouLine: (q: Queue, o?: { max?: number; reminder?: string }) => string | null;
+  decideLine: (q: Queue | null, o?: { reminder?: string; now?: number }) => string | null;
+  inTrackSession: (input: { agent?: { id?: string }; cwd?: string }) => boolean;
 };
 
 const T0 = '2026-10-01T00:00:00.000Z';
@@ -495,6 +497,76 @@ describe('waitingOnYouLine: the reminder the orchestrator repeats in the chat', 
       fs.writeFileSync(path.join(root, 'queue.json'), JSON.stringify(q()));
       fs.writeFileSync(path.join(root, 'no-config.json'), JSON.stringify({ ownerQuestions: { reminder: 'off' } }));
       expect(pulse()).not.toContain('waiting on you');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+});
+
+// REMIND-LIB: the decide-list reminder both hooks give (hook-context.mjs every main-session turn, hook-after-compact.mjs
+// after a compaction) is one function here, so the two lines cannot drift. The hook side is in contextGuard.test.ts.
+describe('decideLine and inTrackSession: the decide-list reminder both hooks share', () => {
+  const NOW = Date.parse('2026-12-01T12:00:00.000Z');
+  /** n open owner questions, each with a waiting task; added in order, so Q-1 is the oldest. */
+  const withQuestions = (n: number, recommendation: string | null = 'Option A, because it is simpler'): Queue => {
+    const question: Record<string, unknown> = {};
+    const tasks: Task[] = [];
+    for (let i = 1; i <= n; i++) {
+      question[`Q-${i}`] = {
+        text: `Pick ${i}?`,
+        ...(recommendation ? { recommendation } : {}),
+        added_at: new Date(NOW - (n - i + 1) * 60_000).toISOString(),
+      };
+      tasks.push(task(`T${i}`, { waiting_on: [`Q-${i}`] }));
+    }
+    return { tasks, question };
+  };
+
+  it('an open owner question: the id and the first recommendation', () => {
+    expect(W.decideLine(withQuestions(1), { now: NOW })).toBe('1 waiting on you: Q-1, I recommend: Option A, because it is simpler');
+  });
+
+  it('nothing waits, no queue, or the reminder off: null', () => {
+    expect(W.decideLine({ tasks: [] }, { now: NOW })).toBeNull();
+    expect(W.decideLine(null, { now: NOW })).toBeNull();
+    expect(W.decideLine(withQuestions(1), { reminder: 'off', now: NOW })).toBeNull();
+    // ladder, full and an unset value all give the line
+    expect(W.decideLine(withQuestions(1), { reminder: 'full', now: NOW })).toMatch(/^1 waiting on you: Q-1/);
+    expect(W.decideLine(withQuestions(1))).toMatch(/^1 waiting on you: Q-1/);
+  });
+
+  it('kept to one line: at most 5 ids, then +k more', () => {
+    const line = W.decideLine(withQuestions(7), { now: NOW }) ?? '';
+    expect(line).toMatch(/^7 waiting on you: (Q-\d, ){4}Q-\d \+2 more, I recommend: Option A/);
+    expect(line.split('\n')).toHaveLength(1);
+  });
+
+  it('no recommendation: ids only; a long one is cut to 60 characters with an ellipsis', () => {
+    expect(W.decideLine(withQuestions(1, null), { now: NOW })).toBe('1 waiting on you: Q-1');
+    const line = W.decideLine(withQuestions(1, `x${' y'.repeat(100)}\n`), { now: NOW }) ?? '';
+    const rec = line.split('I recommend: ')[1] ?? '';
+    expect(rec).toHaveLength(60);
+    expect(rec.endsWith('…')).toBe(true);
+    expect(line).not.toMatch(/\n|  /);
+  });
+
+  it('a broken queue never throws: null (the hooks fail open)', () => {
+    expect(W.decideLine({ tasks: 'not a list' } as unknown as Queue, { now: NOW })).toBeNull();
+  });
+
+  it('inTrackSession: a subagent or a linked git worktree is a track; the main tree and a plain folder are not', () => {
+    expect(W.inTrackSession({ agent: { id: 'a1' } })).toBe(true);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-intrack-'));
+    try {
+      const main = path.join(root, 'main');
+      const meta = path.join(main, '.git', 'worktrees', 'wt');
+      fs.mkdirSync(meta, { recursive: true });
+      fs.writeFileSync(path.join(meta, 'commondir'), '../..\n');
+      const wt = path.join(root, 'wt');
+      fs.mkdirSync(wt);
+      fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${meta}\n`);
+      expect(W.inTrackSession({ cwd: wt })).toBe(true);
+      expect(W.inTrackSession({ cwd: main })).toBe(false);
     } finally {
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
