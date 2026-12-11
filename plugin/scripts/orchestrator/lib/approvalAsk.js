@@ -29,7 +29,17 @@
 // when measured), and the ordinary commands (merge, receive, settings set without --i-understand, a push in threshold
 // mode) never ask, so the orchestrator's own loop is not slowed. The owner who says "use --allow-guard" in chat gets
 // the dialog too: that double step is the proof. The board is not affected: it runs the CLI with execFile, outside
-// Claude Code. Off (`approvals.ask` false, `push.ownerAsk` false) counts as a weakened guard.
+// Claude Code. `push.ownerAsk` false counts as a weakened guard.
+//
+// ASK-OFF (owner decision 10.12.2026, om-ea7fa0959be1): approvals.ask is OFF by default. The owner's yes in the chat is
+// the owner's word, and three dialogs in five minutes (override-by-owner, override-unread, override-weaken) cost more
+// than they protect at the screen. Off: the main session's overrides and control file writes pass without a dialog.
+// On (`ravenseat settings set approvals.ask on`, a strengthening, no confirmation) brings every rule above back. Only
+// turning it off again on a project that set it on asks for --i-understand (lib/settingsView.js needsConfirm); the
+// default itself is never listed as a weakened guard. Not affected either way: the queue's agents are denied every
+// override exactly as before (lib/pushGuard.js, lib/agentGuard.js, lib/controlFiles.js), the main session's own `gh`
+// writes ask (pushGuard ghWriteFinding), an owner-mode push asks (push.ownerAsk), and a GitHub write's --post asks
+// (rule outbound-github: overrideFinding with ask false keeps only that rule).
 //
 // The permission mode (the hook payload's permission_mode; plans/ask-spike-2026-11-17.md): "ask" reaches a person in
 // default, acceptEdits, plan and auto (in auto a hook's ask goes to the dialog, not the classifier). dontAsk turns
@@ -53,9 +63,13 @@ const ASK_MODES = Object.freeze(['default', 'acceptEdits', 'plan', 'auto']);
 /** The modes where it does not: the guard denies instead, with the way out. */
 const DENY_MODES = Object.freeze(['dontAsk', 'bypassPermissions']);
 
-/** The setting as the guards read it: on unless approvals.ask is exactly false. */
+/**
+ * The setting as the guards read it. ask: on only when approvals.ask is exactly true (ASK-OFF: off by default). post:
+ * the push guard asks before a GitHub write's --post from the main session (rule outbound-github), whatever ask says,
+ * so cli/ghWrite.mjs may take that dialog as the owner's yes. Always true today; the seam for a later per-rule setting.
+ */
 function setupOf(cfg) {
-  return { ask: cfg?.approvals?.ask !== false };
+  return { ask: cfg?.approvals?.ask === true, post: true };
 }
 
 /** The tail every approval reason ends with: who should say yes, and the setting. */
@@ -628,6 +642,10 @@ function dataWordsLine(command, platform = process.platform) {
  *   track's branch; platform: process.platform by default (darwin reads heredoc notes the bash 3.2 way)
  */
 function overrideFinding(command, o = {}) {
+  // ASK-OFF: with approvals.ask off (o.ask exactly false) only a GitHub write's --post still asks (also when the reading
+  // cannot see the --post), like a gh write (lib/pushGuard.js ghWriteFinding, gh1 round 5): a post to GitHub stays the
+  // owner's click. A caller that does not pass ask gets every rule.
+  if (o.ask === false) o = { ...o, outboundOnly: true };
   const plain = dataWordsLine(command, o.platform ?? process.platform);
   if (plain != null) {
     const clean = findingOf(plain, o, true);
@@ -640,14 +658,14 @@ function overrideFinding(command, o = {}) {
 const UNREAD = Symbol('unread');
 
 /** overrideFinding for one line as given; cleanOnly: return UNREAD instead of reading a line with an unread part. */
-function findingOf(command, { boardPort = 2000, tipOf, outboundPreview } = {}, cleanOnly = false) {
+function findingOf(command, { boardPort = 2000, tipOf, outboundPreview, outboundOnly = false } = {}, cleanOnly = false) {
   const read = SC.commandList(String(command ?? ''));
   const texts = [];
   let rule = null;
   for (const c of read.commands) {
     const call = callAt(c.t, c.i0);
     const o = call ? overrideOf(call) : null;
-    if (!o) continue;
+    if (!o || (outboundOnly && o.rule !== 'outbound-github')) continue;
     rule = rule ?? o.rule;
     const id = MERGE.has(call.name) ? idsOf(call.args ?? [])[0] : null;
     let tip = null;
@@ -658,7 +676,7 @@ function findingOf(command, { boardPort = 2000, tipOf, outboundPreview } = {}, c
     }
     texts.push(o.rule === 'outbound-github' ? outboundText(call, o, outboundPreview) : callText(call, o, tip));
   }
-  if (boardApi(command, boardPort)) {
+  if (!outboundOnly && boardApi(command, boardPort)) {
     rule = rule ?? 'override-board-api';
     texts.push("A call to the board's API, from the main session: the board is the owner's, and it runs every owner action.");
   }
@@ -678,7 +696,7 @@ function findingOf(command, { boardPort = 2000, tipOf, outboundPreview } = {}, c
   // A rewritten line (GUARD-ARGV) counts only when nothing in it is unread, and, when it still names an override token,
   // only when the reading saw all of it (an alias, a function, `start` …): else the line is judged as written.
   if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
-  if (!texts.length && unread.length && overrideUnreadShaped(command, read)) {
+  if (!texts.length && unread.length && overrideUnreadShaped(command, read) && (!outboundOnly || /--post\b/i.test(text))) {
     rule = 'override-unread';
     texts.push(`A queue command with an override flag that the guard cannot read (${[...new Set(unread)].join('; ')}), from the main session.`);
   }

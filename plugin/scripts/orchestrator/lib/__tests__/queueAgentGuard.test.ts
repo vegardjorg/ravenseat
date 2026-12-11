@@ -339,8 +339,9 @@ describe('hook-push-guard.mjs: queue agents', () => {
       expect(run('ravenseat merge R --allow-guard', 'ravenseat:track')).toBe('deny');
       expect(run('bash -c "git push origin HEAD:main"', 'ravenseat:ask')).toBe('deny');
       expect(run('ravenseat show', 'ravenseat:track')).toBeNull();
-      // The orchestrator is not denied; the override asks the owner (approvals.ask, see redteam/approvalAsk.test.ts).
-      expect(run('ravenseat merge R --allow-guard')).toBe('ask');
+      // The orchestrator is not denied: the override asks the owner with approvals.ask on, and passes with it off (the
+      // default since ASK-OFF, owner 10.12; see redteam/approvalAsk.test.ts and pushGuard.test.ts ASK-OFF).
+      expect(run('ravenseat merge R --allow-guard')).not.toBe('deny');
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

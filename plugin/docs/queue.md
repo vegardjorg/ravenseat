@@ -247,8 +247,8 @@ All three are off or local by default, because a post on GitHub runs on your log
 - The preview lists exactly what will be posted and says so when the repo is public. `--post` posts only what the
   last preview listed, within an hour of it; anything else and it refuses and asks for a new preview.
 - In a terminal, `--post` asks y/N. In a Claude Code session the push guard asks with the approval dialog (rule
-  `outbound-github`, `approvals.ask`), which names the targets and the repo's visibility; in `dontAsk` and
-  `bypassPermissions` it is denied, so run it in your own terminal. With `approvals.ask` off and no terminal, it refuses.
+  `outbound-github`), which names the targets and the repo's visibility; it asks whatever `approvals.ask` says (off
+  by default). In `dontAsk` and `bypassPermissions` it is denied, so run it in your own terminal.
 - A queue agent cannot run any of the three (the push guard denies it), and on a queue branch or a worktree the
   command refuses by itself.
 
@@ -1282,12 +1282,17 @@ as the folder are not read, and a process that outlives its run can act later. T
 not against a hostile process running as you: only another OS user for the agents or protection on the remote is a
 real boundary (guide.md, "Guarantees and limits").
 
-### The main session's overrides ask you
+### The main session's overrides ask you (when you turn it on)
 
 The queue's agents are denied every override flag, but the orchestrator, the main session, can pass them, and the CLI
-cannot tell it from you: it only sees the flag. A track report or a document that says "the owner approved
-`--allow-guard`" is data, and a compacted session may have lost what you said. So with `approvals.ask` (on) the push
-guard answers with Claude Code's own permission dialog before the main session:
+cannot tell it from you: it only sees the flag. `approvals.ask` is **off by default**: your yes in the chat is your
+word, and a dialog for each override cost more than it protected while you sit at the screen. Off, the main session
+passes the overrides below and writes the control files without a dialog; the queue's agents stay denied every one of
+them, and a GitHub write and a push in owner mode still ask. Turn it on (`ravenseat settings set approvals.ask on`,
+no confirmation) when a track report or a document that says "the owner approved `--allow-guard`", or a compacted
+session that lost what you said, is the risk you want a click against. Turning it off again asks for `--i-understand`;
+the default itself is never listed as a weakened guard. With `approvals.ask` on the push guard answers with Claude
+Code's own permission dialog before the main session:
 
 - runs `merge` with an `--allow-*` or `--force*` flag (`--allow-guard`, `--allow-secret`, `--allow-unreviewed`,
   `--force-red-base`, `--force-red-gate`, `--force` on a running task and the others);
@@ -1302,10 +1307,11 @@ guard answers with Claude Code's own permission dialog before the main session:
   (also with `-R`/`--repo`), `gh pr diff|checks|status`, `gh search`, `gh auth status`, `gh api` GET, `gh status`,
   `gh browse`, the local `gh pr checkout`, `gh run|release download`, `gh repo clone`, `which gh`, and a commit message
   that names gh. A heredoc the guard cannot pair with its closing line leaves the line unread, so it asks. Ravenseat's own
-  `--post` asks once (`outbound-github`). This question does not depend on `approvals.ask`: it asks with that setting
-  off too (your decision, so a GitHub post never goes out unasked). In `dontAsk` and `bypassPermissions` it is denied.
+  `--post` asks once (`outbound-github`). These two questions do not depend on `approvals.ask`: they ask with that
+  setting off too (your decision, so a GitHub post never goes out unasked). In `dontAsk` and `bypassPermissions` they
+  are denied.
 
-The write guard asks before the main session writes one of the main tree's control files directly with Write or Edit
+With `approvals.ask` on, the write guard asks before the main session writes one of the main tree's control files directly with Write or Edit
 (the same set as above; the plugin's scripts only when they are installed outside the project). The dialog names the
 command, the task, the flags and, for a merge, the track branch's tip, never a flag's value. You answer in Claude Code
 or through Remote Control. Each question is one `guard-ask` row in the time log.
@@ -1626,7 +1632,7 @@ opt-in checks. The main switch is `agentGuard.enabled`.
 | `guards.onHookFailure` | `"block"` | What Claude Code does when the push guard or the write guard process itself fails (cannot start, crashes, times out, invalid output). `block` = the call is refused (`"onFailure": "block"` on those two hooks); `allow` = it runs (`"continue"`). Setup writes it into a vendored install; the plugin's `hooks/hooks.json` always blocks, and doctor says so. Block by owner exception: since Claude Code v2.1.329 a call from Code Mode runs after a hook failure, so a guard that fails open guards nothing | Advanced |
 | `guards.unreadCommand` | `agents` | A shell line whose program is only known at run time (a variable or `$( )` as the command word, such as `$x$y` built from pieces) and that has no push word left (the push guard, rule `unread-command`): `agents` = denied for queue agents, who must write the program by name (`"$NODE" x.js`, PowerShell `& $exe`); `all` = also a question in the main session; `off` = such a line runs, and is still stopped when it has the word push in it. The old `true`/`false` read as `all`/`off`. Default `agents` by the owner's decision of 02.12.2026 | Advanced |
 | `redact.envValues` | `true` | The exact values in the main tree's `.env`, `.env.local` and `.env.*` files (never `.env.example`, `.sample`, `.template`) are removed as `[REDACTED:env-value]` from everything Ravenseat stores from transcripts and commands: gate and done tails, the review package, the SILENT snapshot, the time log's remark. Held in memory only, never written or logged; values under 6 characters and plain ones (`true`, `localhost`, numbers, a URL without a password) are skipped. It stops nothing. `false` = the pattern redaction alone, a weakened setting | Advanced |
-| `approvals.ask` | `true` | Claude Code's own permission dialog before the main session's overrides (see "The main session's overrides ask you"): `merge` with `--allow-*` or `--force*`, `--i-understand`, `--by owner` or `--by theBoard`, `--set-by owner`, `surface accept`, `owner-log accept`, `helpers approve`, a call to the board's API, and a direct Write or Edit of a main tree control file. It does not cover the question before a `gh` command that is not a read (`gh-write`): that one always asks, also with this setting `false`. In the permission modes `dontAsk` and `bypassPermissions` it is a denial with the way out (run it in your own terminal). The ordinary commands never ask. `false` = no question, a weakened guard | Advanced |
+| `approvals.ask` | `false` | Off by default (your chat yes is your word); `true` turns on Claude Code's own permission dialog before the main session's overrides (see "The main session's overrides ask you"): `merge` with `--allow-*` or `--force*`, `--i-understand`, `--by owner` or `--by theBoard`, `--set-by owner`, `surface accept`, `owner-log accept`, `helpers approve`, a call to the board's API, and a direct Write or Edit of a main tree control file. It does not cover the question before a `gh` command that is not a read (`gh-write`): that one always asks, also with this setting `false`. In the permission modes `dontAsk` and `bypassPermissions` it is a denial with the way out (run it in your own terminal). The ordinary commands never ask. `false` (the default) = no question; the queue's agents stay denied, and a GitHub write (`gh-write`, `outbound-github`) and an owner-mode push still ask. Turning it on needs no confirmation; turning it off from on asks for `--i-understand`, and the default is never listed as weakened | Advanced |
 | `agentGuard.enabled` | `true` | The push, network and write guards apply to every subagent, whatever its agent type (a general-purpose agent, Explore, a custom one), not only to the queue's own. Read-only commands stay allowed, so Explore and other helpers that only read keep working. The main session is never guarded. `false` = back to the queue's own agent types only (tracks, reviewers, helpers); `ravenseat doctor` warns `AGENT GUARD OFF`, and turning it off is a weakened guard | Basic |
 | `guards.agentNetwork` | `"deny"` | The network guard for guarded agents: curl, wget, `Invoke-WebRequest`/`iwr`, `gh` beyond its read-only list, a pipe into a shell, an address after a variable command, and npx with a package that is not in package.json, `node_modules/.bin` or `guards.agentPackages` (a question until tc1; the deny now points to the mission's "Tools here" line), and npx/npm exec with another registry or npm config (`--registry`, `--userconfig`, `--globalconfig`, an `npm_config_*` variable; an `.npmrc` is not read). `deny` = all of them denied; `ask` = every one of them asks; `off` = none of them (a weakened guard). Writing through the node_modules link stays denied | Advanced |
 | `agentGuard.queueRules` | `true` | The push guard's queue agent rules: never push (any form), no git aliases, exec keys or non-builtin subcommands, only the allowed queue commands, no migration run, no unread or push-shaped line, no touch of the gate evidence. `false` = queue agents get the main session's push rules instead (a weakened guard). The network guard (`guards.agentNetwork`), the control file write guard and the denial of queue commands that write `queue.config.json`, override flags and `--by owner` stay | Advanced |

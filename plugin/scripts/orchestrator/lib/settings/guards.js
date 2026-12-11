@@ -267,18 +267,21 @@ const ROWS = Object.freeze([
       whyNot: 'The pattern redaction misses values without a known format or shorter than 16 characters.',
       changes: 'Only the patterns redact stored text; your own .env values can be stored in clear text.',
     }),
-  // Friction: one click per override from the main session, which is rare (0 such rows in 312 when measured); the
-  // orchestrator's ordinary commands never ask. On by default by the owner's decision of 16.11.2026 (bolk 3): the one
-  // cheap thing that tells the owner apart from a misled model on the usual path (lib/approvalAsk.js).
+  // Friction: off by default (ASK-OFF, owner decision 10.12.2026, om-ea7fa0959be1: "default av", the owner's yes in the
+  // chat is the owner's word; it was on since 16.11, bolk 3, and gave three dialogs in five minutes). On: one click per
+  // override from the main session (lib/approvalAsk.js). Turning it on strengthens and never asks; turning it off from on
+  // asks for --i-understand (lib/settingsView.js needsConfirm), and the default off is never listed as weakened. The
+  // queue's agents are denied every override whatever this says.
   row('approvals.ask', 'guards', 'onoff', 'Ask before the main session overrides',
-    'Claude Code asks you before the main session merges with --allow-* or --force*, passes --i-understand or --by owner, ' +
-    'accepts the git surface, an owner row or a helper, calls the board\'s API or writes a control file directly. In ' +
-    'dontAsk and bypassPermissions it is denied instead: run the command yourself in your terminal. It does not turn ' +
-    'off the question before the main session\'s own GitHub writes with gh: that one always asks.', {
+    'Off by default. On: Claude Code asks you before the main session merges with --allow-* or --force*, passes ' +
+    '--i-understand or --by owner, accepts the git surface, an owner row or a helper, calls the board\'s API or writes a ' +
+    'control file directly; in dontAsk and bypassPermissions it is denied instead (run the command yourself in your ' +
+    'terminal). Either way the queue\'s agents are denied all of these, the main session\'s own GitHub writes (gh, and ' +
+    'the --post of issues report, pr and release-notes) ask, and an owner-mode push asks (push.ownerAsk).', {
       weakens: offWeakens,
       protects: 'The model passing an override or acting as you because a report, a document or a compacted session said you agreed.',
-      whyNot: 'Without the question an override from the main session cannot be told apart from yours: the CLI only sees the flag.',
-      changes: 'The main session passes overrides and writes the control files without a question (its gh writes still ask). Doctor will report it.',
+      whyNot: 'You turned it on so that an override from the main session waits for your click; off, the CLI only sees the flag and cannot tell the model\'s from yours.',
+      changes: 'Back to the default: the main session passes overrides and writes the control files without a question. The queue\'s agents stay denied, and GitHub writes (gh, --post) and an owner-mode push still ask.',
     }),
   // Friction: none at home (ask, the default, is today's dialog). Away (queue, or night inside limits.nightWindow, or
   // `ravenseat away on`) no guard asks: the line is denied and queued as owner question ask-<n>, so the owner's own
