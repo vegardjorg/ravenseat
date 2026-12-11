@@ -15,7 +15,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 import {
-  BASE, CONFIG, CLI, die, edit, FOLDER, git, GIT_ROOT, L, P, readPlans, readQueueForPlan, require, TIME_LOG, withLock,
+  BASE, CONFIG, CLI, die, edit, FOLDER, git, GIT_ROOT, HERE, L, P, readPlans, readQueueForPlan, require, TIME_LOG, withLock,
   writePlans,
 } from './context.mjs';
 
@@ -31,6 +31,68 @@ const GB = require('./lib/gitSurfaceBaseline.js');
 
 /** The base gate commands run the merged tracks' code: the same scrubbed environment as the gates (lib/gateEnv.js). */
 const trackCodeSpawn = () => GV.trackCodeSpawn(process.env, { storeFile: GE.storeFile(FOLDER), root: CONFIG.root });
+/**
+ * JAM-5: the same scrubbed environment plus QUEUE_GATE_BASE = `gateBase` (the newest green base tip, BH.greenBase), so
+ * a targeted gate (scripts/test-changed.mjs --gate) diffs from it instead of picking the whole suite. Without a base:
+ * trackCodeSpawn as before.
+ */
+function gateBaseSpawn(gateBase) {
+  if (!gateBase) return trackCodeSpawn();
+  const env = { ...GV.trackCodeEnv(process.env, { storeFile: GE.storeFile(FOLDER), root: CONFIG.root }).env, QUEUE_GATE_BASE: gateBase };
+  return (command, argsOrOptions, maybeOptions) =>
+    Array.isArray(argsOrOptions)
+      ? spawnSync(command, argsOrOptions, { ...maybeOptions, env })
+      : spawnSync(command, { ...argsOrOptions, env });
+}
+/**
+ * JAM-5: gates.mjs itself (the delta proof) is the orchestrator's own script, not track code: it gets the caller's
+ * environment (its data folder and evidence store, as cli/machine.mjs runs it) and scrubs its own commands' environment.
+ */
+const ownSpawn = () => (command, argsOrOptions, maybeOptions) =>
+  Array.isArray(argsOrOptions)
+    ? spawnSync(command, argsOrOptions, { ...maybeOptions, env: process.env })
+    : spawnSync(command, { ...argsOrOptions, env: process.env });
+/** The delta proof as one shell command, in the main checkout, with the base gate's time budget. */
+const deltaCommand = () =>
+  `"${process.execPath}" "${path.join(HERE, 'gates.mjs')}" --delta --cwd "${GIT_ROOT}" --timeout-sec ${BASE_SETUP.timeoutSec}`;
+
+/** git in the main checkout: stdout, or null on a non-zero exit (for lib/deltaClass.js and lib/gateEvidence.js). */
+function gitOut(args) {
+  const r = spawnSync('git', ['-C', GIT_ROOT, ...args], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  return r.status === 0 ? r.stdout : null;
+}
+
+/**
+ * JAM-5: how the check on `tip` runs (BH.checkPlan): the newest green ancestor in the history as QUEUE_GATE_BASE, and
+ * the delta proof when only tests and docs changed since it, the base gate commands are the quick gates (the delta proof
+ * runs those) and gates.mjs --delta would accept the tip (lib/gateEvidence.js deltaPlan: a full run on an ancestor).
+ */
+export function checkPlanNow(tip) {
+  const isAncestor = (a, b) => spawnSync('git', ['-C', GIT_ROOT, 'merge-base', '--is-ancestor', a, b]).status === 0;
+  const green = BH.greenBase(readHealth(), tip, isAncestor);
+  if (!green) return BH.checkPlan({ green: null, tip, branch: BASE });
+  const DCL = require('./lib/deltaClass.js');
+  let cls = null;
+  try {
+    cls = DCL.readDelta({ git: gitOut, base: green.tip, tip });
+  } catch {
+    cls = null; // never fatal: the targeted run
+  }
+  let delta = null;
+  if (cls?.kind === 'delta') {
+    if (!BASE_SETUP.sameAsQuick) delta = { ok: false, why: 'the base gate commands are not the quick gates the delta proof runs' };
+    else if (!GE.deltaProofOn(CONFIG)) delta = { ok: false, why: 'gates.deltaProof is off' };
+    else {
+      try {
+        const plan = GE.deltaPlan(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, cfg: CONFIG, git: gitOut });
+        delta = plan.ok ? { ok: true } : { ok: false, why: plan.why };
+      } catch {
+        delta = { ok: false, why: 'the gate evidence store cannot be read' };
+      }
+    }
+  }
+  return BH.checkPlan({ green, tip, branch: BASE, cls, delta });
+}
 /** The process guard for the base gate's commands (lib/processGuard.js): registered, lower priority, no track. */
 const PROCESS_GUARD = { cfg: CONFIG, folder: FOLDER, kind: 'base', track: null };
 /**
@@ -151,15 +213,42 @@ export function runCheckNow({ tip, folder, cause = null }) {
     `BASE GATE on ${BASE} at ${short(tip)} in ${GIT_ROOT}: ${BASE_SETUP.commands.join(' ; ')}  ` +
       `(time budget ${BASE_SETUP.timeoutSec} s)`,
   );
-  let run = BH.runBaseGate({
-    commands: BASE_SETUP.commands,
-    cwd: GIT_ROOT,
-    timeoutSec: BASE_SETUP.timeoutSec,
-    tailLines: BASE_SETUP.tailLines,
-    spawn: trackCodeSpawn(),
-    guard: dbGuard(),
-    processGuard: PROCESS_GUARD,
-  });
+  // JAM-5: diff from the newest green base tip (and the delta proof for a tests-and-docs-only change), said in one line.
+  const plan = checkPlanNow(tip);
+  console.log(plan.line);
+  const spawn = gateBaseSpawn(plan.base);
+  let run = null;
+  if (plan.mode === 'delta') {
+    const proof = BH.runBaseGate({
+      commands: [deltaCommand()],
+      cwd: GIT_ROOT,
+      timeoutSec: BASE_SETUP.timeoutSec,
+      tailLines: BASE_SETUP.tailLines,
+      spawn: ownSpawn(),
+      processGuard: PROCESS_GUARD,
+    });
+    if (proof.ok) {
+      console.log(`Delta proof GREEN on ${short(tip)} (${proof.durationSec} s).`);
+      run = { ...proof, gateBase: plan.base, gateMode: 'delta' };
+    } else
+      console.log(
+        `Delta proof not green (${proof.timedOut ? 'time budget' : `exit ${proof.exit ?? '?'}`}, ${proof.durationSec} s): ` +
+          `running the base gate commands against ${short(plan.base)} instead.`,
+      );
+  }
+  if (!run)
+    run = {
+      ...BH.runBaseGate({
+        commands: BASE_SETUP.commands,
+        cwd: GIT_ROOT,
+        timeoutSec: BASE_SETUP.timeoutSec,
+        tailLines: BASE_SETUP.tailLines,
+        spawn,
+        guard: dbGuard(),
+        processGuard: PROCESS_GUARD,
+      }),
+      ...(plan.base ? { gateBase: plan.base, gateMode: 'targeted' } : {}),
+    };
   // JAM-1: stopped only by the time budget (no failed test in the tail): unverified, and never rerun (as gates.mjs never
   // reruns a time-out: a second full budget usually stops again, and the check would hold the merge twice as long).
   // M1: never twice in a row. When the base verdict before is already unverified on the same command by another merge,
@@ -170,9 +259,10 @@ export function runCheckNow({ tip, folder, cause = null }) {
   }
   // The flaky check: the red command (and the ones after it, which never ran) once more on the same sha.
   if (!run.ok && !run.unverified && !run.repeatedTimeout) {
-    const again = rerunFailed({ tip, commands: BH.afterFailed(BASE_SETUP.commands, run.failed) });
+    const again = rerunFailed({ tip, commands: BH.afterFailed(BASE_SETUP.commands, run.failed), spawn });
     if (again) {
-      run = BH.flakyResult({ first: run, rerun: again, firstFailed: [run.failed] });
+      const used = { gateBase: run.gateBase, gateMode: run.gateMode };
+      run = { ...BH.flakyResult({ first: run, rerun: again, firstFailed: [run.failed] }), ...(used.gateBase ? used : {}) };
       flakyLines({ tip, run, causeId: cause?.task ?? null, source: 'base gate' });
     }
   }
@@ -210,11 +300,11 @@ export function runCheckNow({ tip, folder, cause = null }) {
  * The flaky check's rerun: `commands` once more in the main checkout, only when baseGate.flakyRerun is on and the
  * checkout is still on exactly `tip` (a rerun on another commit would prove nothing). null when it does not run.
  */
-function rerunFailed({ tip, commands }) {
+function rerunFailed({ tip, commands, spawn = null }) {
   if (!BASE_SETUP.flakyRerun || !commands.length) return null;
   if (git(['rev-parse', 'HEAD']) !== tip) return null;
   console.log(`Base gate red: running the failed command(s) once more on the same sha (${short(tip)}): ${commands.join(' ; ')}`);
-  return BH.runBaseGate({ commands, cwd: GIT_ROOT, timeoutSec: BASE_SETUP.timeoutSec, tailLines: BASE_SETUP.tailLines, spawn: trackCodeSpawn(), guard: dbGuard(), processGuard: PROCESS_GUARD });
+  return BH.runBaseGate({ commands, cwd: GIT_ROOT, timeoutSec: BASE_SETUP.timeoutSec, tailLines: BASE_SETUP.tailLines, spawn: spawn ?? trackCodeSpawn(), guard: dbGuard(), processGuard: PROCESS_GUARD });
 }
 
 /** The lines after a flaky check, and on green the finding and the flakyGate row (fileFlaky). */
@@ -362,6 +452,8 @@ export function recordVerdict({
   const state = readHealth();
   const previous = state.current;
   const at = new Date().toISOString();
+  // JAM-5: the green tip the check diffed from and how (targeted or delta), when it had one.
+  const from = run?.gateBase ? { gate_base: run.gateBase, gate_mode: run.gateMode ?? 'targeted' } : {};
   const stopped = Array.isArray(run?.timedOutGates) && run.timedOutGates.length ? run.timedOutGates : run?.failed ? [run.failed] : [];
   const repeated = !ok && unverified ? repeatedOnBase(stopped, previous, causeId) : null;
   if (repeated) {
@@ -381,6 +473,7 @@ export function recordVerdict({
       ...(file ? { tail_file: file } : {}),
       ...(run?.failed ? { failed: run.failed } : {}),
       note: note ?? 'unverified: stopped by the time budget with no failed test',
+      ...from,
     };
     BH.writeState(HEALTH_FILE, BH.record(state, entry));
     logBaseGate({ entry, run });
@@ -389,7 +482,7 @@ export function recordVerdict({
   const base = { tip, branch: BASE, status: ok ? 'green' : 'red', at, commands: BASE_SETUP.commands };
   if (ok) {
     const flaky = run?.flaky?.length ? { flaky: run.flaky, note: note ?? `flaky: green on a rerun of ${run.flaky.join(', ')}` } : {};
-    const entry = { ...base, ...(skipped ? { skipped } : {}), ...(note ? { note } : {}), ...flaky };
+    const entry = { ...base, ...(skipped ? { skipped } : {}), ...(note ? { note } : {}), ...flaky, ...from };
     BH.writeState(HEALTH_FILE, BH.record(state, entry));
     logBaseGate({ entry, run });
     const candidate = wasRed?.fix_task ?? (previous?.status === 'red' ? previous.fix_task : null);
@@ -441,6 +534,7 @@ export function recordVerdict({
     ...(run && run.exit != null ? { exit: run.exit } : {}),
     ...(run?.timedOut ? { timed_out: true } : {}),
     ...(note ? { note } : {}),
+    ...from,
   };
   BH.writeState(HEALTH_FILE, BH.record(state, entry));
   logBaseGate({ entry, run });
@@ -615,6 +709,68 @@ export function guardBeforeMerge({ id, force, folder }) {
     console.log(`WARNING: --force-red-base: merging ${id} on a red ${BASE} (${short(tip)}); logged as "base-red-overridden".`);
   } else console.log(`${BASE} is red at ${short(tip)}; merging the base fix task ${id}.`);
   return current;
+}
+
+/**
+ * `ravenseat base --recheck` (JAM-5; FR-28 found no such command): the base check on the current base tip on demand,
+ * the same as before a merge (runCheckNow: the green base, the delta proof, the flaky rerun, the tamper check), so a red
+ * or unverified verdict at an unchanged tip can be settled without a forced merge. It only records what the gates say,
+ * so no owner ask. Refused, nothing done: the base gate off, no base branch, the main checkout not on the base tip,
+ * uncommitted tracked changes there, or a merge or undo running (the merge lock, lib/mergeLock.js, held for the check).
+ * A tip that moved during the check records nothing. Exit 0 green or unverified, 9 red.
+ */
+export function cmdBase() {
+  const args = process.argv.slice(3);
+  if (!args.includes('--recheck'))
+    die(`Use: ${CLI} base --recheck   (runs the base check on the current ${BASE} tip now and records its verdict)`, args.length ? 1 : 0);
+  if (!BASE_SETUP.enabled) {
+    console.log(`The base gate is ${BASE_SETUP.reason}; nothing to check.`);
+    return;
+  }
+  const tip = baseTip();
+  if (!tip) die(`There is no ${BASE} branch: nothing to check.`);
+  const [shaLine, branchLine] = (git(['rev-parse', 'HEAD', '--abbrev-ref', 'HEAD']) ?? '').split(/\r?\n/).map((l) => l.trim());
+  if ((branchLine || null) !== BASE || (shaLine || null) !== tip)
+    die(`${CLI} base --recheck: the main checkout ${GIT_ROOT} is not on ${BASE} at ${short(tip)}. Check ${BASE} out there first. Nothing was done.`);
+  if (trackedChanges())
+    die(`${CLI} base --recheck: the main checkout ${GIT_ROOT} has uncommitted tracked changes; the check would see files that are not on ${BASE}. Nothing was done.`);
+  const ML = require('./lib/mergeLock.js');
+  const got = ML.acquire(FOLDER, { task: null, command: 'base-recheck' });
+  if (!got.ok) {
+    const h = got.holder;
+    die(
+      `${CLI} base --recheck: ${h ? `${h.command ?? 'merge'} ${h.task ?? ''} is running (pid ${h.pid ?? '?'})` : 'another merge is running'}; ` +
+        `run it again when that is done. Nothing was done.`,
+    );
+  }
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    try {
+      ML.release(FOLDER, got.lock);
+    } catch {
+      /* a lock that cannot be removed is taken over as stale by the next merge (the pid is gone) */
+    }
+  };
+  process.on('exit', release);
+  const before = readHealth();
+  const was = BH.verdict(before, tip);
+  console.log(`Rechecking ${BASE} at ${short(tip)} (recorded: ${was}).`);
+  const check = runCheckNow({ tip, folder: FOLDER });
+  if (check.run.tampered)
+    die(GB.tamperedMessage({ what: 'the base recheck', reason: check.run.tampered, ravenseat: CLI, again: `${CLI} base --recheck` }));
+  if (baseTip() !== tip) die(`${BASE} moved during the check (it was ${short(tip)}); nothing was recorded. Run ${CLI} base --recheck again.`);
+  const wasRed = was === 'red' ? before.current : null;
+  const v = recordVerdict({
+    tip, ok: check.run.ok, run: check.run, file: check.file, wasRed, note: `${CLI} base --recheck`, unverified: check.run.unverified === true,
+  });
+  if (v.entry.status === 'unverified') console.log(unverifiedLine(v.entry));
+  else if (!check.run.ok) for (const l of redLines({ entry: v.entry, run: check.run, fix: v.fix })) console.log(l);
+  if (v.openFix) console.log(v.openFix);
+  console.log(`${BASE} at ${short(tip)}: ${v.entry.status} (was ${was}).`);
+  release();
+  if (v.entry.status === 'red') process.exit(BH.EXIT_RED_BASE);
 }
 
 /**
