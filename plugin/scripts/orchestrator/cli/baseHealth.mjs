@@ -214,7 +214,10 @@ export function takeGateSlot(cause = null) {
       afterWait: GQ().budgetAfterWait(setup),
       out,
     };
-    spawnSync(process.execPath, ['-e', ACQUIRE_JS, GQ_FILE, JSON.stringify(options)], { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true });
+    // The child gives up at `deadline` itself; the timeout is the outer cap (deadline plus a grace minute), so a hung child
+    // cannot hold the base check forever. Killed: no out file, so the check runs without a slot (fail open, as above).
+    const timeout = Math.max(0, deadline - Date.now()) + 60_000;
+    spawnSync(process.execPath, ['-e', ACQUIRE_JS, GQ_FILE, JSON.stringify(options)], { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true, timeout });
     got = JSON.parse(fs.readFileSync(out, 'utf8'));
   } catch {
     got = null;
@@ -471,17 +474,17 @@ export function runCheckNow({ tip, folder, cause = null }) {
   // BASE-SLOT: the commands run only in the receive lane and a gate queue slot (takeGateSlot); a wait that ran out is NOT
   // COMPLETED: nothing ran, unverified, never a fix task (FR-73).
   const t0 = Date.now();
-  const held = takeGateSlot(cause);
+  const slotHold = takeGateSlot(cause);
   let run = null;
   try {
-    if (held.notCompleted)
+    if (slotHold.notCompleted)
       run = {
         ok: false, failed: null, exit: null, timedOut: false, durationSec: Math.round((Date.now() - t0) / 100) / 10,
-        tail: [held.notCompleted], unverified: true, notCompleted: held.notCompleted,
+        tail: [slotHold.notCompleted], unverified: true, notCompleted: slotHold.notCompleted,
       };
-    else run = runInSlot({ tip, plan, cause, mark: held.mark });
+    else run = runInSlot({ tip, plan, cause, mark: slotHold.mark });
   } finally {
-    held.release();
+    slotHold.release();
   }
   const tamperReason = watch.finish();
   if (tamperReason) {
@@ -705,12 +708,12 @@ export function flakyRecheck({ tip, causeId = null }) {
   const failed = entry?.failed?.length ? entry.failed : quick;
   const watch = GB().watch(FOLDER, GIT_ROOT);
   // BASE-SLOT: the rerun in a gate queue slot too; a wait that ran out reruns nothing (null: as a rerun that is off).
-  const held = takeGateSlot({ task: causeId });
+  const slotHold = takeGateSlot({ task: causeId });
   let again = null;
   try {
-    if (!held.notCompleted) again = rerunFailed({ tip, commands: failed, spawn: held.mark ? gateBaseSpawn(null, held.mark) : null });
+    if (!slotHold.notCompleted) again = rerunFailed({ tip, commands: failed, spawn: slotHold.mark ? gateBaseSpawn(null, slotHold.mark) : null });
   } finally {
-    held.release();
+    slotHold.release();
   }
   if (!again) return null;
   const tamperReason = watch.finish();
