@@ -38,7 +38,7 @@ const GB = require('./lib/gitSurfaceBaseline.js');
  * then the done command. A red one does not return (a fix round, exit 1 or 8; an owner question, exit 8; tampered: the
  * owner's stop). Returns { gateCheck, recordAttempt, doneCheck } for the package and the record.
  */
-export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, trackFound, result, asked = null }) {
+export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, trackFound, result, asked = null, reportText = '', trackReply = '', gi = null }) {
   // The quick gates bound to the delivered tip (receiveGates), BEFORE the done command and any reviewer: the track's own
   // claim is informational only. A PARTIAL track is known to be unfinished, so no gate runs for it.
   // gateEvidence.mode off (owner decision B2): a track that says gates=OK is taken at its word, nothing runs; without
@@ -51,8 +51,9 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
     console.log(`The track's RESULT gates=${result.gates} is self-reported (informational only; receive checks the tip itself).`);
   // RCV-1 (plans/reports/stops-2026-12-09.md, R3): a quick gate that would be wide (receiveChecks.wideProbe) is not run
   // here; the batch gate decides. Otherwise the gate runs in the receive lane: one receive gate at a time on the machine.
+  const partialGates = require('./lib/stuckSweep.js').partialGatesReceive({ result, reportText, trackReply, asked, trackFound, gi, tip: git(['rev-parse', '--verify', `refs/heads/${branch}`]) });
   let gateCheck =
-    result?.status === 'PARTIAL'
+    result?.status === 'PARTIAL' && !partialGates.run
       ? { status: 'off' }
       : trackSaidGreen
         ? trackWordGates(branch)
@@ -64,6 +65,8 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
   // RCV-1 (R2): stopped only by its time budget (or its wait for a slot ran out) with no failing test: not red. The
   // package and the reviewers go on, no fix round is written, and the batch gate decides (receiveRecord says so).
   if (gateCheck.status === 'red') gateCheck = budgetStop(id, gateCheck) ?? gateCheck;
+  const upgrade = partialGates.run ? partialGates.after(gateCheck) : null;
+  if (upgrade?.upgrade) { result = upgrade.result; logTime(id, 'partial-gates-upgraded', upgrade.why); console.log(`UPGRADED ${id}: PARTIAL -> DONE (${upgrade.why}).`); } else if (upgrade) console.log(`${id} stays PARTIAL: ${upgrade.why}.`);
   const recordAttempt = (o, { gateRed = false, doneRed = false } = {}) => {
     if (!o.attempts?.length) return;
     syncAttempts(o, attemptLog);
@@ -167,7 +170,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
     doneCommandRed(id, doneCheck, { scratch });
   }
   unregisteredQuestionStop({ id, o0, scratch, folder, trackFound, result, asked, recordAttempt, gateCheck, doneCheck });
-  return { gateCheck, recordAttempt, doneCheck };
+  return { gateCheck, recordAttempt, doneCheck, ...(upgrade?.upgrade ? { result } : {}) };
 }
 
 // ---- RCV-1: a gate stop that is not red, a wide gate deferred, one receive gate at a time -----------------------------
