@@ -15,6 +15,27 @@
 //        so starting it again does not loop on a track the owner has chosen to leave. An owner answer through ravenseat resume
 //        (the board) counts as an action; the waiter then says the round still needs its agent.
 //
+//   ravenseat wait --pulse [--check-min <n>] [--scratchpad <dir>] ...
+//        The event pulse (WAIT-PULSE, owner 10.12: 78 of 165 timed pulse turns only answered OK, about $0.21 each). Every
+//        --check-min minutes the periodic check is a read-only pulse instead of the track check, and the waiter exits
+//        only when it finds an item the orchestrator must handle, one line each with the next command:
+//          RECEIVE <id>    a track delivered (cli/tracks.mjs findDeliveries, the check pulse-check's RECEIVE uses)
+//          RUN <id>        a wait-mode run (receive, gates, merge) finished or lost and its output unread, not said by
+//                          pulse-check already (lib/waitMode.js runState; pulse-check-said.json read, never written)
+//          REVIEWERS <id>  a review package made REVIEWERS_GRACE_MIN ago with chosen reviewers and none started
+//                          (lib/timeCost.js firstReviewStart on the time log, the check merge uses for t_review)
+//          QUESTION <id>   an owner question opened after the waiter started (lib/statisticsSections.js openQuestions)
+//          STUCK <id>      a running wait-mode run with no output for stuck.runQuietMin (lib/stuckSweep.js detect, stuckRun)
+//          NO AGENT / SILENT <id>  the track check above (findWithoutAgent, findSilent)
+//        then `run: ravenseat pulse-check` and exit 0 (EXIT_PULSE: not 13, pulse-check's ACTION, nor 11; a wake is a
+//        normal end, FB-1 #69). Wait-only states never wake it: no item (SILENT), a run still going (a gate run, or a
+//        receive waiting on the lock), a silent track that waits in the gate queue or holds a slot there
+//        (stuckSweep.waitingForGate), an open question that was open when it started.
+//        Read-only on purpose: the waiter never moves the orchestrator cursor, never marks a run said and never runs the
+//        stuck sweep or the auto batch, so the pulse-check the woken session runs next does each step once. Each item
+//        wakes once (<dataFolder>/wait-pulse-seen.json { at, keys }, rewritten every pulse), so a restarted waiter does not
+//        loop on an item the orchestrator chose to leave; an item that went away and comes back wakes it again.
+//
 // Why: the orchestrator only runs when an agent finishes or the owner types in the session, so an answer given on the
 // board sits unseen while everything waits on the owner. Claude Code starts a new turn when a run_in_background Bash
 // command exits; this command is that exit. It only works while the Claude Code session is open (also via Remote
@@ -32,14 +53,14 @@
 // plus a stat every 2 s, because fs.watch is unreliable on Windows and network drives.
 //
 // Used by: queue.mjs (dispatch).
-// Tested in: lib/__tests__/ownerWait.test.ts.
+// Tested in: lib/__tests__/ownerWait.test.ts, __tests__/waitModeFlow.test.ts (the event pulse).
 // =============================================================
 
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, CLI, die, FILE, FOLDER, require, val } from './context.mjs';
-import { findSilent, findWithoutAgent } from './tracks.mjs';
+import { a, CLI, CONFIG, die, FILE, FOLDER, L, require, TK, val } from './context.mjs';
+import { findDeliveries, findSilent, findWithoutAgent, readTimeLog } from './tracks.mjs';
 
 const W = require('./lib/ownerWait.js');
 const PI = require('./lib/pidIdentity.js');
@@ -121,6 +142,181 @@ function takeLock(startedAt) {
   die(`Could not take ${LOCK_DIR} (try again, or look with ${CLI} unlock).`);
 }
 
+// ---- The event pulse (--pulse) ------------------------------------------------------------------------------------
+
+/** The exit code when the pulse found work: 0, a normal end (not pulse-check's 13 nor the track check's 11). */
+export const EXIT_PULSE = 0;
+const PULSE_SEEN = path.join(FOLDER, 'wait-pulse-seen.json');
+/** Minutes a review package may wait for its first reviewer before the pulse names it (receive prints their lines). */
+export const REVIEWERS_GRACE_MIN = 10;
+
+/** The pulse items seen already ({ at, keys }); missing or broken: none. */
+function readPulseSeen() {
+  try {
+    const s = JSON.parse(fs.readFileSync(PULSE_SEEN, 'utf8'));
+    return Array.isArray(s?.keys) ? s.keys : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The runs pulse-check has said once (FR-57, pulse-check-said.json). Read only: the woken pulse-check marks them. */
+function saidRuns() {
+  try {
+    const s = JSON.parse(fs.readFileSync(path.join(FOLDER, 'pulse-check-said.json'), 'utf8'));
+    return s?.runs && typeof s.runs === 'object' ? s.runs : {};
+  } catch {
+    return {};
+  }
+}
+
+/** The wait-mode runs (lib/waitMode.js runState) as pulse facts, read only. The same reading as pulse-check's RUN and runFacts. */
+function runFacts(now) {
+  const WM = require('./lib/waitMode.js');
+  const folder = WM.runsFolder(FOLDER);
+  let names = [];
+  try {
+    names = fs.readdirSync(folder);
+  } catch {
+    return [];
+  }
+  const stat = (p) => {
+    try {
+      return fs.statSync(p);
+    } catch {
+      return null;
+    }
+  };
+  const readJson = (p) => {
+    try {
+      return JSON.parse(fs.readFileSync(p, 'utf8'));
+    } catch {
+      return null;
+    }
+  };
+  const said = saidRuns();
+  const out = [];
+  for (const n of names.sort()) {
+    const m = /^([a-z]+-[a-z0-9]+)\.json$/.exec(n);
+    if (!m) continue;
+    const id = m[1];
+    const s = WM.runState(folder, id, { now });
+    if (s.missing) continue;
+    const out1 = stat(path.join(folder, `${id}.out`));
+    const err1 = stat(path.join(folder, `${id}.err`));
+    const shown = readJson(path.join(folder, `${id}.shown.json`));
+    const unread = !shown || Number(shown.out) < (out1?.size ?? 0) || Number(shown.err) < (err1?.size ?? 0);
+    const last = Math.max(stat(path.join(folder, n))?.mtimeMs ?? 0, out1?.mtimeMs ?? 0, err1?.mtimeMs ?? 0);
+    const started = Date.parse(s.meta?.startedAt ?? '');
+    const track = (s.meta?.args ?? []).find((x) => /^[A-Z][A-Z0-9]*-[A-Za-z0-9-]+$/.test(String(x))) ?? null;
+    out.push({
+      id,
+      running: Boolean(s.running),
+      done: Boolean(s.done),
+      lost: Boolean(s.lost),
+      exit: s.exit ?? null,
+      timedOut: Boolean(s.timedOut),
+      unread,
+      said: Boolean(said[id]),
+      quietMs: now - last,
+      ageMs: Number.isFinite(started) ? now - started : null,
+      command: s.meta?.command ?? id.split('-')[0],
+      what: s.meta?.what ?? null,
+      track,
+    });
+  }
+  return out;
+}
+
+/** The gate queue's holders and waiters ({} when it is off or cannot be read), as pulse-check reads it. */
+function gateSnapshot() {
+  try {
+    const setup = require('./lib/gateQueue.js').setupFrom(CONFIG);
+    if (!setup.enabled) return {};
+    return require('./lib/gateQueueView.js').snapshot({ root: setup.root, slots: setup.slots, agingMin: setup.agingMin });
+  } catch {
+    return {}; // error-ignored: no gate queue facts, so no track counts as waiting there
+  }
+}
+
+/** Review packages with chosen reviewers: when receive made it, and when the first reviewer started (null: none yet). */
+function reviewFacts(queue) {
+  const out = [];
+  for (const o of queue.tasks ?? []) {
+    if (o?.status !== 'review' || !o.review_package) continue;
+    const chosen = Array.isArray(o.review_reviewers) ? o.review_reviewers : [];
+    const from = o.review_at ?? o.t_receive ?? null;
+    if (!chosen.length || !from) continue;
+    const types = [...new Set([...L.REVIEWER_TYPES, ...chosen])];
+    out.push({ id: o.id, at: from, started: TK.firstReviewStart(readTimeLog({ from }), o.id, { types, from }) });
+  }
+  return out;
+}
+
+/** Everything the pulse looks at, read only (no cursor, no said mark, no sweep). `base` is the waiter's start facts. */
+function pulseFacts(queue, base, now = Date.now()) {
+  const SS = require('./lib/statisticsSections.js');
+  const silent = findSilent(queue);
+  const gate = silent.length ? gateSnapshot() : {};
+  const SW = require('./lib/stuckSweep.js');
+  return {
+    now,
+    deliveries: findDeliveries(queue).map((d) => ({ id: d.id, status: d.status, mtimeMs: d.mtimeMs })),
+    runs: runFacts(now),
+    reviews: reviewFacts(queue),
+    questions: SS.openQuestions(queue).map((q) => q.id).filter((id) => !base.questions.has(id)),
+    noAgent: findWithoutAgent(queue),
+    // A track that waits in the gate queue (a live ticket, or a slot it holds) is alive: wait-only, never a wake.
+    silent: silent.filter((x) => !SW.waitingForGate(x.id, gate)),
+  };
+}
+
+/**
+ * The pure check: the pulse items in `facts`, each { key, line }, and which of them are new against `seen` (the keys
+ * that woke a waiter already). Wait-only states give no item. `setup` is lib/stuckSweep.js setupFrom (runQuietMin).
+ */
+export function pulseWake(facts, { seen = [], cli = 'ravenseat', scratch = null, setup = null } = {}) {
+  const now = Number(facts.now ?? Date.now());
+  const age = (ms) => L.ageText(Math.max(0, ms));
+  const items = [];
+  for (const d of facts.deliveries ?? [])
+    items.push({
+      key: `receive ${d.id} ${Math.round(Number(d.mtimeMs) || 0)}`,
+      line: `RECEIVE ${d.id}: track-result.md ${d.status}, written ${age(now - Number(d.mtimeMs ?? now))} ago. Next: ${cli} receive ${d.id}${scratch ? ` --scratchpad ${scratch}` : ''}`,
+    });
+  for (const r of facts.runs ?? []) {
+    if (r.running || r.said || !r.unread || !(r.done || r.lost)) continue; // still going, or said or read already
+    const how = r.lost ? 'ended without a result' : `finished (exit ${r.exit}${r.timedOut ? ', timed out' : ''})`;
+    items.push({ key: `run ${r.id}`, line: `RUN ${r.id} ${how}: ${r.what ?? `${cli} ${r.command}`}. Next: ${cli} ${r.command} --wait ${r.id}` });
+  }
+  // STUCK-RUN: the sweep's own rule on the running runs only (a run that still writes output is wait-only).
+  const SW = require('./lib/stuckSweep.js');
+  const running = (facts.runs ?? []).filter((r) => r.running);
+  if (running.length)
+    for (const x of SW.detect({ now, runs: running }, { cli, setup: setup ?? SW.setupFrom({}) }).filter((y) => y.state === 'stuckRun'))
+      items.push({ key: x.key, line: `STUCK ${x.task ?? x.run}: ${x.text}. Next: ${x.next}` });
+  for (const v of facts.reviews ?? []) {
+    if (v.started) continue;
+    const made = now - Date.parse(v.at);
+    if (!(made >= REVIEWERS_GRACE_MIN * 60_000)) continue;
+    items.push({
+      key: `reviewers ${v.id} ${v.at}`,
+      line: `REVIEWERS ${v.id}: review package made ${age(made)} ago, no reviewer started. Next: start the reviewer agents ${cli} receive ${v.id} named`,
+    });
+  }
+  for (const id of facts.questions ?? [])
+    items.push({ key: `question ${id}`, line: `QUESTION ${id}: a new owner question. Next: ${cli} decide, then put it to the owner` });
+  for (const x of facts.noAgent ?? [])
+    items.push({
+      key: W.trackKeys([x], [])[0],
+      line: `NO AGENT ${x.id}: ${x.prepared ? `round ${x.round} prepared` : 'marked running'}, no agent started. Next: ${cli} pulse-check`,
+    });
+  for (const x of facts.silent ?? [])
+    items.push({ key: W.trackKeys([], [x])[0], line: `SILENT ${x.id}: no sign of life for ${age(Number(x.silent_ms ?? 0))}. Next: ${cli} explain ${x.id}` });
+  const known = new Set(seen);
+  return { keys: items.map((x) => x.key), fresh: items.filter((x) => !known.has(x.key)) };
+}
+
 /** Removes a file only when it is ours (a waiter that took over a stale lock must not lose it to the old one). */
 function removeOwn(file) {
   try {
@@ -136,6 +332,8 @@ export function cmdWait() {
   const timeoutMs = number('--timeout', 8) * 3_600_000;
   const since = a.includes('--since') ? number('--since', 0) : null;
   const checkMs = number('--check-min', 5) * 60_000;
+  const pulse = a.includes('--pulse');
+  if (pulse && checkMs <= 0) die('--pulse checks every --check-min minutes: give a number above 0');
   if (timeoutMs <= 0) die('--timeout needs a number of hours above 0');
   // setTimeout takes at most about 24 days.
   if (timeoutMs > 2_000_000_000) die('--timeout is at most 500 hours');
@@ -172,8 +370,17 @@ export function cmdWait() {
   setInterval(beat, BEAT_MS);
   console.log(
     `Waiting for the owner (pid ${process.pid}, after changelog no. ${base.nr}, ` +
-      `debounce ${debounceMs / 1000} s, timeout ${timeoutMs / 3_600_000} h).`,
+      `debounce ${debounceMs / 1000} s, timeout ${timeoutMs / 3_600_000} h${pulse ? `, pulse every ${checkMs / 60_000} min` : ''}).`,
   );
+  // The questions open now are known to the session already: only one opened later is a QUESTION item.
+  const pulseBase = { questions: new Set() };
+  if (pulse) {
+    try {
+      for (const q of require('./lib/statisticsSections.js').openQuestions(queue)) pulseBase.questions.add(q.id);
+    } catch {
+      /* none known: each open question may wake it once */
+    }
+  }
 
   let acting = false;
   let first = [];
@@ -252,7 +459,36 @@ export function cmdWait() {
     console.log(`run: ${CLI} show`);
     process.exit(EXIT_TRACKS);
   };
-  if (checkMs > 0) setInterval(checkTracks, checkMs);
+  // The event pulse: one read-only look every --check-min minutes; it exits only on an item that is new (wait-pulse-seen.json).
+  const checkPulse = () => {
+    if (acting) return;
+    const now = readQueue();
+    if (!now) return;
+    let found;
+    try {
+      const scratch = val('--scratchpad') ?? process.env.QUEUE_SCRATCHPAD ?? null;
+      const setup = require('./lib/stuckSweep.js').setupFrom(CONFIG);
+      found = pulseWake(pulseFacts(now, pulseBase), { seen: readPulseSeen(), cli: CLI, scratch: scratch ? path.resolve(scratch) : null, setup });
+    } catch (e) {
+      // A pulse that cannot read its facts wakes nobody; the next one tries again.
+      console.error(`(pulse check failed: ${e?.message ?? e}; waiting goes on)`);
+      return;
+    }
+    try {
+      // Every pulse: the current keys (an item that went away may wake it again) and the time, which shows the pulse runs.
+      const tmp = `${PULSE_SEEN}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, `${JSON.stringify({ at: new Date().toISOString(), keys: found.keys })}\n`);
+      require('./lib/stateFile.js').renameWithRetry(tmp, PULSE_SEEN);
+    } catch {
+      /* then it may wake once more; waiting goes on */
+    }
+    if (!found.fresh.length) return;
+    console.log(`PULSE ACTION: ${found.fresh.length}`);
+    for (const x of found.fresh) console.log(x.line);
+    console.log(`run: ${CLI} pulse-check`);
+    process.exit(EXIT_PULSE);
+  };
+  if (checkMs > 0) setInterval(pulse ? checkPulse : checkTracks, checkMs);
   setTimeout(() => {
     if (acting) return;
     console.log('TIMEOUT, nothing changed');
