@@ -156,6 +156,7 @@ describe('ravenseat relay (cli/relay.mjs) against a copy of the queue', () => {
       {
         cwd: folder,
         encoding: 'utf8',
+        timeout: 60_000,
         env: childEnv({ QUEUE_ROOT: folder, QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') }),
       },
     );
@@ -194,6 +195,17 @@ describe('ravenseat relay (cli/relay.mjs) against a copy of the queue', () => {
     const entry = q.changelog.at(-1);
     expect(entry).toMatchObject({ by: 'owner', action: 'relay' });
     expect(JSON.stringify(entry)).toContain('Use plan B for the export.');
+  });
+
+  it('is the queue command word: queue.mjs relay dispatches to it', () => {
+    const r = spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'queue.mjs'), 'relay', 'A', 'Ship it.', '--by', 'owner'], {
+      cwd: folder,
+      encoding: 'utf8',
+      timeout: 60_000,
+      env: childEnv({ QUEUE_ROOT: folder, QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') }),
+    });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(`Owner (mark ${OM.markFor('A', 1, { key: FAKE_KEY })}): Ship it.`);
   });
 
   it('refuses without --by owner, for a task that is not running or unknown, and for a line with a mark; nothing changes', () => {
