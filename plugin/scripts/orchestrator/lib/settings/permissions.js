@@ -15,8 +15,7 @@
 // set` (PERM-6) do. A switch changes the rules only after the owner ran `ravenseat setup --settings` once.
 //
 // Used by: lib/settingsRegistry.js.
-// Tested in: lib/__tests__/settingsRegistry.test.ts (coverage, complete rows, the PERM-3 block) and
-// lib/__tests__/settingsRegistrySplit.test.ts (no row of the snapshot lost, moved or changed).
+// Tested in: lib/__tests__/settingsRegistry.test.ts (coverage, complete rows, the PERM-3 block).
 // =============================================================
 'use strict';
 

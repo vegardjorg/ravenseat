@@ -417,6 +417,59 @@ describe('requires: a row that has an effect only while another one is on (M3)',
     for (const k of ['gates.redOnBaseStrict', 'limits.nightWindow', 'scopeNotes.ignoreNames', 'instructionSize.maxLines', 'learning.proposals'])
       expect(req(k), k).toBeNull();
   });
+
+  // Moved from settingsRegistrySplit.test.ts (DUP-1), which held them in its SPLIT-1 snapshot: every REQUIRES entry as it
+  // stood after the split. A new entry passes; an entry here that is dropped or changed is red. When one is changed on
+  // purpose, change it here too.
+  it('keeps every REQUIRES entry from the split unchanged', () => {
+    const one = (parent: string, ...keys: string[]) => keys.map((k) => [k, [parent]] as [string, string[]]);
+    const pinned: [string, string[]][] = [
+      ['fixRound.continueMaxContextK', ['fixRound.continueWithinMin']],
+      ['gateEvidence.external', ['gateEvidence.mode=external']],
+      ...one('gates.runner=clean', 'gates.clean.dependencies', 'gates.clean.copy', 'gates.clean.include', 'gates.clean.kinds', 'gates.clean.keepOnRed'),
+      ...one('baseGate.enabled', 'baseGate.commands', 'baseGate.tailLines', 'baseGate.flakyRerun'),
+      ...one('testWeakening.enabled', 'testWeakening.focusStop', 'testWeakening.findingLog', 'testWeakening.markers', 'testWeakening.silentSkip'),
+      ...one('decisionSignals.enabled', 'decisionSignals.deleteMin', 'decisionSignals.bigDiffLines'),
+      ['loopHint.repeats', ['loopHint.enabled']],
+      ['gates.fixWithoutTestWarning', ['gates.redOnBase']],
+      ['checksPanel.marker', ['checksPanel.mode']],
+      ...one('inspection.mode', 'inspection.minRepeats', 'inspection.windowDays'),
+      ...one('learning.repeats', 'learning.windowDays', 'learning.areaRepeats', 'learning.projectRepeats', 'learning.guardFailedMarker'),
+      ['learning.dbProbes', ['inspection.mode', 'learning.repeats']],
+      ['learning.recipeDamping', ['inspection.mode', 'learning.repeats']],
+      ['learning.recipeMinProposals', ['learning.recipeDamping']],
+      ['learning.recipeMinProposalsDb', ['learning.recipeDamping', 'learning.dbProbes']],
+      ['learning.recipeMinAccepted', ['learning.recipeDamping']],
+      ['agentGuard.except', ['agentGuard.enabled']],
+      ['push.ownerAsk', ['push.mode=owner']],
+      ...one('push.ciWatch=github', 'push.ciWatchIntervalSec', 'push.ciWatchTimeoutMin'),
+      ['push.ciProofWorkflows', ['push.ciProof']],
+      ...one('migrations.folder', 'migrations.filePattern', 'migrations.blockSize', 'migrations.pushTimeoutSec'),
+      ...one('proposals.autoAccept.enabled', 'proposals.autoAccept.classes', 'proposals.autoAccept.maxEstimateMin', 'proposals.autoAccept.maxValue'),
+      ['scopeNotes.folderDepth', ['scopeNotes.newFolders']],
+      ...one('scopeNotes.driftGap', 'scopeNotes.driftGapFiles', 'scopeNotes.driftGapShare'),
+      ['catalog.checkStop', ['catalog.checks']],
+      ['catalog.gateAfter', ['learning.proposals', 'catalog.checks']],
+      ['board.showCloud', ['features.cloud']],
+      ...one('board.timeline', 'board.timelineHorizonDays', 'board.timelineRows', 'board.timelineDrag', 'board.timelineUncertainty'),
+      ['board.timelineDragPreview', ['board.timeline', 'board.timelineDrag']],
+      ['board.palette', ['board.shortcuts']],
+      ['client.shapeLog', ['client.canary']],
+      ...one('features.plans', 'features.plans.legal', 'features.plans.launch', 'features.plans.documents', 'features.plans.inbox'),
+      ...one('features.plans', 'plans.startView', 'plans.roadmapLayout', 'plans.roadmapFoldAfter', 'plans.leadFromDocument', 'plans.searchDocuments'),
+      ...one('loadGuard.adaptive', 'loadGuard.minSlots', 'loadGuard.allSlotsFreeMemoryPct', 'loadGuard.allSlotsCpuPct', 'loadGuard.minSlotsCpuPct'),
+      ...one('gateQueue.enabled', 'gateQueue.slots', 'gateQueue.heavyAfterSec', 'gateQueue.agingMin', 'gateQueue.staleMin', 'gateQueue.maxWaitMin'),
+      ...one('gateQueue.enabled', 'gateQueue.stuckMin', 'gateQueue.fastSlots', 'gateQueue.fastMaxFiles', 'gateQueue.fastMaxMin', 'processGuard.heavyQueue'),
+      ['stateSnapshots.tiers', ['stateSnapshots.enabled']],
+      ...one('silentSnapshot.enabled', 'silentSnapshot.keep', 'silentSnapshot.maxKB'),
+      ['processGuard.sweep', ['processGuard.register']],
+      ['processGuard.autoKill', ['processGuard.sweep']],
+      ...one('permissions.enabled', 'permissions.queueRead', 'permissions.queueWork', 'permissions.gitLocal', 'permissions.folders', 'permissions.checkpoints', 'permissions.tests'),
+    ];
+    expect(pinned).toHaveLength(88);
+    expect(new Set(pinned.map(([k]) => k)).size).toBe(88);
+    for (const [key, needs] of pinned) expect(R.REQUIRES[key], key).toEqual(needs);
+  });
 });
 
 describe('the weakening rows from the design', () => {

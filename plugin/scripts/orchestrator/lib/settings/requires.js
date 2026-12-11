@@ -6,8 +6,8 @@
 // copies the entry onto the row, and lib/settingsRegistry.js exports the table as REQUIRES.
 //
 // Used by: ./rowKit.js, lib/settingsRegistry.js (and through it lib/settingsView.js).
-// Tested in: lib/__tests__/settingsRegistry.test.ts (every key is a row, no cycles) and
-// lib/__tests__/settingsRegistrySplit.test.ts.
+// Tested in: lib/__tests__/settingsRegistry.test.ts (every key is a row, no cycles, and every
+// entry from the split kept unchanged).
 // =============================================================
 'use strict';
 

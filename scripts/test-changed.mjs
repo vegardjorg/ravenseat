@@ -187,7 +187,6 @@ export const CONSISTENCY_TESTS = {
   'plugin/scripts/orchestrator/lib/__tests__/clientCouplingGate.test.ts': 'the client coupling allowlist',
   'plugin/scripts/orchestrator/lib/__tests__/ownInstructionBudget.test.ts': 'the instruction budget',
   'plugin/scripts/orchestrator/lib/__tests__/settingsRegistry.test.ts': 'the settings registry',
-  'plugin/scripts/orchestrator/lib/__tests__/settingsRegistrySplit.test.ts': 'the settings registry split',
   'plugin/scripts/orchestrator/lib/__tests__/sinkRegister.test.ts': 'the register of agent text write sites',
 };
 

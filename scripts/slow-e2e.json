@@ -328,10 +328,6 @@
       "medianSec": 33
     },
     {
-      "file": "plugin/scripts/orchestrator/__tests__/redteam/flakyGate-cli.test.ts",
-      "medianSec": 33
-    },
-    {
       "file": "plugin/scripts/orchestrator/__tests__/redteam/claudeFingerprint-cli.test.ts",
       "medianSec": 33
     },

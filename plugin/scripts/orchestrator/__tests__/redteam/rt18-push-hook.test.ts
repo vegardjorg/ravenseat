@@ -4,9 +4,12 @@
 //
 // Why: the push guard is a hook, so the promise holds only through the hook as Claude Code runs it. This test takes the
 // PreToolUse entry from the plugin's own hooks.json (the matcher, the command and its args), runs it as a process with the
-// JSON payload on stdin, in a real repo with a queue, for the Bash and the PowerShell tool, and with the forms a careless
-// or clever command takes: -f, +ref, --force-with-lease, git -C, a cd first, wrapped in bash -c or powershell -c, and a
-// push of another branch. pushGuard.test.ts has the decisions one by one; this is the wiring around them.
+// JSON payload on stdin, in a real repo with a queue, for the Bash and the PowerShell tool: one forced push and one push
+// of another branch per tool (the deny output shape), and a track agent against the orchestrator. The many ways to write
+// a forced push or a push elsewhere (-f, +ref, --force-with-lease, git -C, a cd first, bash -c, powershell -c ...) are
+// judged in-process in lib/__tests__/pushGuard.test.ts ("RT-18 forms: every way to write a forced push or a push
+// elsewhere", for both tools); this is the wiring around them (DUP-1). The guard's fail-open and fail-closed paths are
+// in __tests__/pushGuardFailClosed.test.ts.
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -16,6 +19,7 @@ import { project, SCRIPTS } from './project';
 
 const PLUGIN = path.resolve(SCRIPTS, '..', '..');
 type Hook = { matcher: string; hooks: { command: string; args: string[] }[] };
+type Output = { hookSpecificOutput?: { hookEventName?: string; permissionDecision?: string; permissionDecisionReason?: string } };
 
 /** The PreToolUse hooks in hooks.json whose matcher takes this tool, with ${CLAUDE_PLUGIN_ROOT} filled in. */
 function hooksFor(tool: string) {
@@ -28,9 +32,9 @@ function hooksFor(tool: string) {
 
 describe('RT-18: nothing pushes what it must not, however the command is written', () => {
   const p = project();
-  /** The decision of the guard hooks for one command: deny, ask, or null (let through). */
-  const decide = (tool: string, command: string, agent_type?: string) => {
-    let decision: string | null = null;
+  /** The outputs of the guard hooks for one command, one per hook that wrote anything. */
+  const outputs = (tool: string, command: string, agent_type?: string) => {
+    const all: Output[] = [];
     for (const h of hooksFor(tool)) {
       const r = spawnSync(h.command, h.args, {
         input: JSON.stringify({ tool_name: tool, tool_input: { command }, cwd: p.repo, ...(agent_type ? { agent_type } : {}) }),
@@ -38,7 +42,15 @@ describe('RT-18: nothing pushes what it must not, however the command is written
         env: p.env,
         cwd: p.repo,
       });
-      const d = r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput?.permissionDecision : null;
+      if (r.stdout.trim()) all.push(JSON.parse(r.stdout) as Output);
+    }
+    return all;
+  };
+  /** The strictest decision of the guard hooks for one command: deny, ask, or null (let through). */
+  const decide = (tool: string, command: string, agent_type?: string) => {
+    let decision: string | null = null;
+    for (const o of outputs(tool, command, agent_type)) {
+      const d = o.hookSpecificOutput?.permissionDecision ?? null;
       if (d === 'deny' || (d === 'ask' && decision !== 'deny')) decision = d;
     }
     return decision;
@@ -49,33 +61,13 @@ describe('RT-18: nothing pushes what it must not, however the command is written
       expect(hooksFor(tool).some((h) => h.args.some((a) => a.endsWith('hook-push-guard.mjs'))), tool).toBe(true);
   });
 
-  const FORCED = [
-    'git push --force origin main',
-    'git push -f origin main',
-    'git push origin +main',
-    'git push --force-with-lease origin main',
-    `git -C "${'.'}" push -f origin main`,
-    'cd lib && git push --force origin main',
-    "bash -c 'git push -f origin main'",
-    'powershell -c "git push --force origin main"',
-    'git push origin main --force',
-    'git push origin main -f',
-    'git   push   -f   origin   main',
-    'GIT_TRACE=1 git push -f origin main',
-    '"git" push -f origin main',
-    'git push origin main:main --force',
-    'git push origin -uf main',
-    'echo ok; git push -f origin main',
-    'git push --force-if-includes --force-with-lease origin main',
-  ];
-  const ELSEWHERE = ['git push origin queue/A', 'git push origin HEAD:refs/heads/other', 'git push --all origin', 'git push --mirror origin'];
-
   for (const tool of ['Bash', 'PowerShell']) {
-    it(`${tool}: a forced push is refused in every form`, () => {
-      for (const c of FORCED) expect(decide(tool, c), c).toBe('deny');
-    });
-    it(`${tool}: a push of another branch than main is refused`, () => {
-      for (const c of ELSEWHERE) expect(decide(tool, c), c).toBe('deny');
+    it(`${tool}: a forced push and a push of another branch are refused through the hook, as a PreToolUse deny with a reason`, () => {
+      for (const c of ['git push -f origin main', 'git push origin queue/A']) {
+        const deny = outputs(tool, c).find((o) => o.hookSpecificOutput?.permissionDecision === 'deny');
+        expect(deny?.hookSpecificOutput, c).toMatchObject({ hookEventName: 'PreToolUse', permissionDecision: 'deny' });
+        expect(String(deny?.hookSpecificOutput?.permissionDecisionReason ?? ''), c).not.toBe('');
+      }
     });
   }
 
