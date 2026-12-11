@@ -475,9 +475,10 @@ function setMotion(on) {
 }
 // ---- Event effects (BANIM-B, queue-board/motion.js) ----
 // A state diff between two polls (only the column and the gate colour of each card, and the "Waiting on you" count)
-// finds the events that tell the owner something; draw() shows each once. The red edge of a failed gate stays until
-// the owner opens or touches the card, or the gate is green again. With "Board animations" off or reduced motion
-// nothing is marked (html[data-motion='off'] in board.css also hides an edge that is already there).
+// finds the events that tell the owner something; draw() shows each once. The red edge of a failed gate is state, not
+// motion: it shows with animations off and reduced motion too, is seeded from gate_red after a load, and stays until
+// the owner opens or presses the card, or the gate is green again. The washes, rings and pulse only run when motion is
+// allowed ("Board animations" on, no reduced motion, a visible page).
 let eventVersion = null; // the queue version of the last diff
 let eventBefore = null; // QueueMotion.snapshot of that version
 let waitingBefore = null; // the "Waiting on you" count then
@@ -495,7 +496,8 @@ function diffEvents() {
   const waitingNow = waitingCount();
   const first = eventBefore === null;
   const result = first ? null : M.events(eventBefore, after);
-  failedUnseen = M.unseenFailed(failedUnseen, result, after);
+  // The first poll after a load seeds the edges from gate_red, so a reload keeps them (the edge is state, not motion).
+  failedUnseen = M.unseenFailed(failedUnseen, result, after, first);
   const on = motionAllowed();
   if (!first && on && M.waitingRose(waitingBefore, waitingNow)) M.mark($('inbox'), 'waiting');
   eventBefore = after;
@@ -503,14 +505,17 @@ function diffEvents() {
   eventVersion = t.version ?? null;
   return on ? result : null;
 }
-/** Seen: opening or touching a card with a red edge takes the edge away. */
+/**
+ * Seen: opening the card (the panel, see draw()), pressing it with the pointer, or Enter or Space on it takes the red
+ * edge away. Moving past it with Tab or the arrow keys does not.
+ */
 function failedSeen(e) {
+  if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
   const card = e.target?.closest?.(MOTION_SELECTOR);
   const id = card?.dataset.id;
   if (!id || !failedUnseen.has(id)) return;
   failedUnseen.delete(id);
-  for (const c of main.querySelectorAll(`.summary[data-id="${CSS.escape(id)}"]`))
-    c.classList.remove(window.QueueMotion?.FAILED_EDGE ?? 'motion-failed');
+  window.QueueMotion?.edges?.(main, MOTION_SELECTOR, failedUnseen);
 }
 main.addEventListener('pointerdown', failedSeen);
 main.addEventListener('keydown', failedSeen);

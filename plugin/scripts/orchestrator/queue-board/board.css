@@ -8169,13 +8169,22 @@ html[data-motion='off'] .summary.motion-landed {
   }
 }
 
-/* A failed gate: the error edge on the left is state, not motion, and stays until the card is opened or touched. */
+/* A failed gate: the error edge on the left is state, not motion, so it shows with "Board animations" off and with
+   reduced motion too, and stays until the card is opened or pressed. A screen reader hears "gate failed, not yet seen"
+   (hidden text in the card button, motion.js edges()). A card in the Blocked column already has a 3 px left stripe
+   (.stuck::before), so there the edge runs along the top instead. */
 .summary.motion-failed::after {
   content: '';
   position: absolute;
   inset: 0 auto 0 0;
   width: 3px;
   background: var(--color-error);
+}
+
+.summary.stuck.motion-failed::after {
+  inset: 0 0 auto;
+  width: auto;
+  height: 3px;
 }
 
 /* "Waiting on you" rose: two calm pulses, then still. */
@@ -8199,18 +8208,14 @@ html[data-motion='off'] #inbox.motion-waiting {
   animation: none;
 }
 
-html[data-motion='off'] .summary.motion-failed::after {
-  content: none;
-}
-
-/* Forced colors drop the edge's surface: the failed card gets a system outline instead (washes and rings are skipped,
-   the system draws no surfaces or shadows there). */
+/* Forced colors drop the edge's surface: the failed card gets a system outline instead, whatever the motion setting
+   (washes and rings are skipped, the system draws no surfaces or shadows there). */
 @media (forced-colors: active) {
   .summary.motion-failed::after {
     content: none;
   }
 
-  html[data-motion='on'] .summary.motion-failed {
+  .summary.motion-failed {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }

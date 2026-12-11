@@ -191,8 +191,52 @@ describe('board.css: tokens only, never a loop, off with the switch', () => {
     }
   });
 
-  it('data-motion off stops the washes, rings, pulse and hides the edge', () => {
+  it('data-motion off stops the washes, rings and pulse', () => {
     expect(block).toMatch(/html\[data-motion='off'\] \.summary:is\([^)]*motion-merged[^)]*\),\s*html\[data-motion='off'\] #inbox\.motion-waiting \{\s*animation: none;/);
-    expect(block).toMatch(/html\[data-motion='off'\] \.summary\.motion-failed::after \{\s*content: none;/);
+  });
+
+  it('M1: the failed edge is state, not motion: no motion setting hides it, and forced colors outline it always', () => {
+    const without = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(without).not.toMatch(/data-motion[^{]*motion-failed(?!-flash)/);
+    // The block's forced-colors part is the last one in the file.
+    const fc = without.slice(without.lastIndexOf('@media (forced-colors: active)'));
+    expect(fc).toContain('.summary.motion-failed::after');
+    expect(fc).toMatch(/\n\s*\.summary\.motion-failed \{\s*outline: 2px solid Highlight;/);
+  });
+
+  it('L3: on a Blocked card (its own 3 px left stripe) the edge runs along the top', () => {
+    expect(css).toMatch(/\.summary\.stuck\.motion-failed::after \{\s*inset: 0 0 auto;\s*width: auto;\s*height: 3px;/);
+  });
+});
+
+describe('M2: a reload keeps the edges', () => {
+  it('the first poll seeds the unseen set from gate_red; later polls do not re-add a seen card', () => {
+    const first = M.snapshot(cols({ review: [{ id: 'A', gate_red: true }, { id: 'B' }], built: [{ id: 'C', gate_red: true }] }));
+    const unseen = M.unseenFailed(new Set(), null, first, true);
+    expect([...unseen].sort()).toEqual(['A', 'C']);
+    // The owner opened A (the board deletes it); the next poll, with A still red and nothing new, keeps it seen.
+    unseen.delete('A');
+    expect([...M.unseenFailed(unseen, M.events(first, first), first, false)]).toEqual(['C']);
+  });
+});
+
+describe('L2: a screen reader hears the edge', () => {
+  it('the card button gets hidden text while the edge is on, and loses it when seen', () => {
+    const root = document.createElement('main');
+    const card = document.createElement('li');
+    card.className = 'summary';
+    card.dataset.id = 'A';
+    const button = document.createElement('button');
+    button.className = 'summary-button';
+    button.textContent = 'Title';
+    card.append(button);
+    root.append(card);
+    M.edges(root, '.summary[data-id]', new Set(['A']));
+    M.edges(root, '.summary[data-id]', new Set(['A']));
+    expect(button.textContent).toBe(`Title${M.FAILED_NOTE}`);
+    expect(button.querySelector('.hidden-for-eye')).not.toBeNull();
+    M.edges(root, '.summary[data-id]', new Set());
+    expect(button.textContent).toBe('Title');
+    expect(card.classList.contains('motion-failed')).toBe(false);
   });
 });

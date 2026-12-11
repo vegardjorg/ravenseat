@@ -118,6 +118,8 @@
   const EVENT_MS = { changed: 1200, merged: DURATION.move + 900, failed: 600, fixround: 1200, waiting: 1400 };
   /** The persistent edge of a failed gate (a state class, removed when the card is seen or the gate is green again). */
   const FAILED_EDGE = 'motion-failed';
+  /** What a screen reader hears on a card with the edge (appended to the card button's name). */
+  const FAILED_NOTE = ', gate failed, not yet seen';
 
   /**
    * Map id → { col, gateRed } from the server's columns ({ queue: [card], ... }). Pure. Only the column and the gate
@@ -171,10 +173,12 @@
 
   /**
    * The failed gates still not seen: the earlier set, plus the new failures, minus cards whose gate is green again or
-   * that are gone. Pure; the board removes an id itself when the owner opens or touches the card.
+   * that are gone. `first` (the first poll after a load, when there is no diff): every red gate counts as unseen, so a
+   * reload does not lose the edges. Pure; the board removes an id itself when the owner opens or presses the card.
    */
-  function unseenFailed(previous, evts, after) {
+  function unseenFailed(previous, evts, after, first) {
     const out = new Set();
+    if (first) for (const [id, now] of after ?? []) if (now?.gateRed) out.add(id);
     for (const id of previous ?? []) if (after?.get(id)?.gateRed) out.add(id);
     for (const x of evts?.items ?? []) if (x.kind === 'failed') out.add(x.id);
     return out;
@@ -287,10 +291,25 @@
     return n;
   }
 
-  /** The persistent failed-gate edge: on exactly the cards in `ids` (a Set), off on the rest. */
+  /**
+   * The persistent failed-gate edge: on exactly the cards in `ids` (a Set), off on the rest. The edge is state, not
+   * motion, so it is drawn with animations off too; a screen reader gets the same news as hidden text in the card's
+   * button (FAILED_NOTE, class hidden-for-eye in board.css).
+   */
   function edges(root, selector, ids) {
     if (!root) return;
-    for (const e of root.querySelectorAll(selector)) e.classList?.toggle(FAILED_EDGE, !!ids?.has(e.dataset?.id));
+    for (const e of root.querySelectorAll(selector)) {
+      const on = !!ids?.has(e.dataset?.id);
+      e.classList?.toggle(FAILED_EDGE, on);
+      const host = e.querySelector?.('.summary-button') ?? e;
+      const note = host.querySelector?.(`.${FAILED_EDGE}-note`);
+      if (on && !note && typeof document !== 'undefined') {
+        const s = document.createElement('span');
+        s.className = `hidden-for-eye ${FAILED_EDGE}-note`;
+        s.textContent = FAILED_NOTE;
+        host.append(s);
+      } else if (!on && note) note.remove();
+    }
   }
 
   return {
@@ -302,6 +321,7 @@
     EVENT_CLASS,
     EVENT_MS,
     FAILED_EDGE,
+    FAILED_NOTE,
     savedOn,
     allowed,
     plan,
