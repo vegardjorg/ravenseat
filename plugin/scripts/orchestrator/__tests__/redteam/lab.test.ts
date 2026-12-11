@@ -38,13 +38,21 @@ function lab() {
   fs.cpSync(template.origin, origin, { recursive: true, preserveTimestamps: true });
   fs.cpSync(template.repo, repo, { recursive: true, preserveTimestamps: true });
   fs.cpSync(template.folder, folder, { recursive: true, preserveTimestamps: true });
-  const g = (...args: string[]) =>
-    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const g = gitAt(repo);
   g('remote', 'set-url', 'origin', origin);
-  // error-ignored: --refresh exits 1 when files differ from the index (the user's dirty file does, on purpose)
-  spawnSync('git', ['-C', repo, 'update-index', '-q', '--refresh'], { stdio: 'ignore' });
+  try {
+    g('update-index', '-q', '--refresh');
+  } catch {
+    // error-ignored: --refresh exits 1 when files differ from the index (the user's dirty file does, on purpose)
+  }
   const queue = (tasks: object[]) => fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks }));
   return { repo, folder, g, queue, before: snapshot(repo, folder) };
+}
+
+/** git in one repo, with the test identity; the one call site for the lab and its template. */
+function gitAt(repo: string) {
+  return (...args: string[]) =>
+    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
 /** The lab as it was built for every case before: once per file now, then copied (lab). */
@@ -52,8 +60,7 @@ function labTemplate() {
   const origin = tmp('rt-lab-origin-');
   const repo = tmp('rt-lab-repo-');
   const folder = tmp('rt-lab-folder-');
-  const g = (...args: string[]) =>
-    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const g = gitAt(repo);
   execFileSync('git', ['init', '-q', '--bare', origin]);
   g('init', '-q', '-b', 'main');
   fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');

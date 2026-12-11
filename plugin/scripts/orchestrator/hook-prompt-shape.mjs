@@ -24,15 +24,16 @@ try {
   // error-ignored: unreadable input lets the call through
   process.exit(0);
 }
-if (input.tool_name !== 'Bash') process.exit(0);
-const shape = require('./lib/promptShape.js').shapeOf(input.tool_input?.command);
+const HK = require('./lib/clients/index.js').clientFor().hooks;
+const tool = HK.read(input)?.tool;
+if (tool?.name !== 'Bash') process.exit(0);
+const shape = require('./lib/promptShape.js').shapeOf(tool.input?.command);
 if (!shape) process.exit(0);
 process.stdout.write(
-  JSON.stringify({
-    hookSpecificOutput: {
-      hookEventName: 'PreToolUse',
-      permissionDecision: 'deny',
-      permissionDecisionReason: `DIALOG GUARD: a ${shape.kind} makes Claude Code ask the owner for approval, which stops the work until they answer. Instead: ${shape.fix}.`,
-    },
-  }),
+  JSON.stringify(
+    HK.deny(
+      'PreToolUse',
+      `DIALOG GUARD: a ${shape.kind} makes Claude Code ask the owner for approval, which stops the work until they answer. Instead: ${shape.fix}.`,
+    ),
+  ),
 );
