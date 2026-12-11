@@ -1,0 +1,1 @@
+node scripts/orchestrator/queue.mjs archive [--dry-run] [--json]   (moves the done and cancelled tasks past history.archiveDoneAfterDays to queue-archive.json now, and says when the next pass moves something; --dry-run writes nothing. Refused from a track worktree. lib/queueArchive.js, cli/archive.mjs)

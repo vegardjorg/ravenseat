@@ -161,6 +161,8 @@ if (command === 'init') {
   (await import('./cli/unlock.mjs')).cmdUnlock();
 } else if (command === 'tidy') {
   await (await import('./cli/tidy.mjs')).cmdTidy();
+} else if (command === 'archive') {
+  (await import('./cli/archive.mjs')).cmdArchive();
 } else if (command === 'store') {
   (await import('./cli/store.mjs')).cmdStore();
 } else if (command === 'surface') {
