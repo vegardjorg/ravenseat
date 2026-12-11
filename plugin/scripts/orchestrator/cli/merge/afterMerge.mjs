@@ -15,7 +15,7 @@
 
 import { spawnSync } from 'node:child_process';
 
-import { BASE, CLI, CONFIG, edit, FOLDER, G, git, GIT_ROOT, L, read, require, TK } from '../context.mjs';
+import { a, BASE, CLI, CONFIG, edit, FOLDER, G, git, GIT_ROOT, L, read, require, TK } from '../context.mjs';
 
 /** The cloud branch delete talks to the remote: a remote that does not answer must not hold the merge's last step. */
 const DELETE_TIMEOUT_MS = 60_000;
@@ -30,6 +30,7 @@ const ER = require('./lib/eventRows.js');
 const CP = require('./lib/conflictPredict.js');
 const CONTROLS = require('./lib/controls.js');
 const GUIDANCE = require('./lib/guidance.js');
+const AA = require('./lib/autoAgreed.js');
 
 /** What is left of `ravenseat merge` after executeMerge (mergeSteps' result): the reports, the record and the cleanup. */
 export function afterMerge({
@@ -203,7 +204,7 @@ export function afterMerge({
     if (keepReview)
       ox.remarks = [
         ...(ox.remarks ?? []),
-        `${new Date().toISOString()} merged with --allow-partial at ${short(mstate.merge_commit ?? trackTip)}; the rest of the task remains, so it stays in review until a finished delivery (${CLI} resume ${id} --reason context)`,
+        `${new Date().toISOString()} merged ${AA.partialHow(AA.partialMode(CONFIG, o, { flag: a.includes('--allow-partial') }))} at ${short(mstate.merge_commit ?? trackTip)}; the rest of the task remains, so it stays in review until a finished delivery (${CLI} resume ${id} --reason context)`,
       ];
     return ox;
   });

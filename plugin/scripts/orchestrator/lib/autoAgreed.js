@@ -1,0 +1,200 @@
+// =============================================================
+// autoAgreed.js: merge.autoAgreed, agreed work goes on without an owner yes; only push needs the owner (AUTO-MERGE-1).
+//
+// Why: owner 11.12, "auto merge agreed work, only push is sacred". A PARTIAL delivery stopped the merge until the
+// owner's --allow-partial, a track's own test file or a file its mission names (an existing file in the protected code
+// folder) needed `--add-files --by owner`, and a track could register a small technical choice as an owner question.
+// Each became an owner question that held a slot. With merge.autoAgreed on (the default):
+//   1. partialMode: a PARTIAL delivery of an agreed task (any task past the proposal: the owner added it, approved it,
+//      or the orchestrator added it approved) merges its finished part as "partial-auto" (a time log row, not an
+//      override); the task stays in review for the rest, the same as --allow-partial. merge.partialStop then holds only
+//      a task that is not agreed. Off: today's stop until --allow-partial.
+//   2. grantReason: `edit <id> --add-files` grants a file the add would refuse only because it already exists in the
+//      protected code folder (ownedFilesAdd.js mustConfirm), when it is a test file of the track (not a red team test)
+//      or a file the title, mission or a bonus line names. Logged as "files-auto-granted" and in the files remark. A
+//      guard, hook, settings or config file, a folder and anything outside the code folder stay the owner's.
+//   3. questionRefusal: a track's question in the category "technical" (small technical choices, the agent's own
+//      judgment in ask-catalog/categories.json) is refused with "decide it and record it under Assumptions". Genuine
+//      choices (product, architecture, security, legal, database, dependency, delete, ui, followups) stay questions.
+// Push is never affected: nothing here reads or changes a push rule. Night runs (cli/runOnce.mjs, lib/supervisor.js)
+// still skip a PARTIAL delivery: an unattended tick never merges unfinished work.
+// Pure: no file or process access. Tested in lib/__tests__/autoAgreed.test.ts.
+// =============================================================
+'use strict';
+
+const OFA = require('./ownedFilesAdd.js');
+
+/** The time log event of a PARTIAL delivery merged by merge.autoAgreed (not an override: the setting decided it). */
+const PARTIAL_AUTO_EVENT = 'partial-auto';
+/** The time log event of a file granted by merge.autoAgreed. */
+const FILES_GRANTED_EVENT = 'files-auto-granted';
+/** The question category a track decides itself while merge.autoAgreed is on. */
+const TRACK_DECIDES = Object.freeze(['technical']);
+
+/** Is merge.autoAgreed on (default true; only an explicit false turns it off)? */
+function on(config) {
+  return config?.merge?.autoAgreed !== false;
+}
+
+/** Is the task agreed work: past the proposal (the owner added or approved it), and not cancelled? */
+function agreed(task) {
+  return !!task && typeof task === 'object' && !['proposed', 'cancelled'].includes(task.status);
+}
+
+/**
+ * How merge treats a PARTIAL delivery: 'flag' (--allow-partial, the owner's override), 'off' (merge.partialStop false,
+ * a weakened guard), 'auto' (merge.autoAgreed on and the task agreed) or 'stop' (today's stop).
+ * @param {object} config the queue config
+ * @param {object} task the task
+ * @param {{ flag?: boolean }} o flag: --allow-partial was given
+ */
+function partialMode(config, task, { flag = false } = {}) {
+  if (flag) return 'flag';
+  if (config?.merge?.partialStop === false) return 'off';
+  if (on(config) && agreed(task)) return 'auto';
+  return 'stop';
+}
+
+/** The merge output line of a partial merge in `mode` (not 'stop'). */
+function partialLine(id, mode) {
+  if (mode === 'auto')
+    return (
+      `PARTIAL-AUTO: merging the finished part of ${id} (merge.autoAgreed on, agreed work; logged as "${PARTIAL_AUTO_EVENT}"). ` +
+      `${id} stays in review for the rest.`
+    );
+  const why = mode === 'flag' ? '--allow-partial' : 'merge.partialStop off';
+  return `WARNING: ${why}: merging ${id}, which the track itself called unfinished; logged as "partial-overridden".`;
+}
+
+/** What the remark on the task says about how it was merged while PARTIAL. */
+function partialHow(mode) {
+  if (mode === 'auto') return 'as partial-auto (merge.autoAgreed)';
+  if (mode === 'off') return 'with merge.partialStop off';
+  return 'with --allow-partial';
+}
+
+/** A test file: in a test folder, a snapshot folder, or named *.test.* / *.spec.*. */
+const TEST_FILE = /(^|\/)(__tests__|__snapshots__|tests?)\/|\.(test|spec)\.[cm]?[jt]sx?$/i;
+/** Red team tests check the guards themselves: changing one stays the owner's. */
+const RED_TEAM = /(^|\/)redteam\//i;
+
+/** Is the path a test file of the track (not a red team test)? */
+function isTrackTest(p) {
+  const s = String(p ?? '').toLowerCase();
+  return TEST_FILE.test(s) && !RED_TEAM.test(s);
+}
+
+/** The text that says what the task is for: title, mission and the bonus lines. */
+function missionText(task) {
+  const bonus = Array.isArray(task?.bonus) ? task.bonus.map((b) => (typeof b === 'string' ? b : (b?.text ?? ''))) : [];
+  return [task?.title ?? '', task?.mission ?? '', ...bonus].join('\n');
+}
+
+/**
+ * The file names the mission text names: tokens with a file extension, without quotes, brackets, a `:line` or
+ * `:a-b` suffix or the punctuation that ends a sentence, lower case and with "/" separators.
+ */
+function namedFiles(task) {
+  const out = new Set();
+  for (const raw of missionText(task).split(/[\s,;()[\]{}<>]+/)) {
+    let s = String(raw)
+      .replace(/^[`'"]+/, '')
+      .replace(/[`'"]+$/, '')
+      .replace(/\\/g, '/');
+    s = s.replace(/(:\d+(-\d+)?)+[.:]?$/, '').replace(/[.:!?]+$/, '');
+    s = s.replace(/^\.\//, '');
+    if (!s || s.length > 200 || s.includes('..') || /^[a-z]+:/i.test(s)) continue;
+    if (!/^[\w.\-/]+$/.test(s) || !/\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(s)) continue;
+    out.add(s.toLowerCase());
+  }
+  return out;
+}
+
+/** Does the mission name the path (the whole path, or its end from a folder or file name on)? */
+function missionNames(task, p) {
+  const s = String(p ?? '').toLowerCase();
+  if (!s) return false;
+  for (const n of namedFiles(task)) if (s === n || s.endsWith(`/${n}`)) return true;
+  return false;
+}
+
+/**
+ * Why merge.autoAgreed grants a file the add refuses, or null. Only a path the add refuses because it already exists
+ * in the protected code folder (mustConfirm with no base file says no): never a folder, a guard, hook, settings or
+ * config file, a red team test or a path outside the code folder. Then a test file of the track, or a file the
+ * mission names.
+ * @param {object} task the task (title, mission, bonus)
+ * @param {string} p a normalised entry (ownedFilesAdd.splitFiles)
+ * @param {{ config?: object, protectedPaths?: string[] }} o
+ */
+function grantReason(task, p, { config, protectedPaths = [] } = {}) {
+  if (!on(config) || !agreed(task)) return null;
+  const s = String(p ?? '');
+  if (!s || s.endsWith('/')) return null;
+  // Granted only when the existing file at the base is the one reason to refuse it.
+  if (OFA.mustConfirm(s, protectedPaths, { existsAtBase: () => false })) return null;
+  if (isTrackTest(s)) return 'a test file of the track';
+  if (missionNames(task, s)) return 'named in the mission';
+  return null;
+}
+
+/** The function addFilesPlan and receiveLines take as `autoGrant`: (p) => reason or null. */
+function grantFor(task, { config, protectedPaths = [] } = {}) {
+  return (p) => grantReason(task, p, { config, protectedPaths });
+}
+
+/**
+ * Why a question is refused while merge.autoAgreed is on, or null: a track's question in a category the track decides
+ * itself (TRACK_DECIDES). The owner and the orchestrator ask what they like.
+ * @param {object} config
+ * @param {{ track?: string|null, category?: string|null }} o
+ */
+function questionRefusal(config, { track = null, category = null } = {}) {
+  if (!on(config) || !track || !TRACK_DECIDES.includes(String(category ?? ''))) return null;
+  return (
+    `a small technical choice (category ${category}) is the track's to decide while merge.autoAgreed is on: decide it, ` +
+    'record it under Assumptions in track-result.md, and go on. Owner questions are for genuine choices: product ' +
+    'direction, architecture, security, legal, the database, a new dependency, deleting, user-facing defaults (ui) and ' +
+    'scope outside the mission'
+  );
+}
+
+/** Doctor's row (cli/doctor.mjs): what the setting does now. INFO only, never WARN: both values are a choice. */
+function doctorRow(config) {
+  if (on(config))
+    return {
+      status: 'INFO',
+      name: 'auto-agreed',
+      message:
+        'merge.autoAgreed on: a PARTIAL delivery of agreed work merges its finished part as partial-auto (logged; the ' +
+        'task stays in review), a track\'s own test files and files its mission names are granted (logged), and small ' +
+        'technical choices are the track\'s; merge.partialStop holds only tasks that are not agreed. Push still needs the owner',
+      fix: null,
+    };
+  return {
+    status: 'INFO',
+    name: 'auto-agreed',
+    message:
+      'merge.autoAgreed off: a PARTIAL delivery waits for --allow-partial (merge.partialStop), and existing files in the ' +
+      'protected code folder need --add-files --by owner',
+    fix: null,
+  };
+}
+
+module.exports = {
+  PARTIAL_AUTO_EVENT,
+  FILES_GRANTED_EVENT,
+  TRACK_DECIDES,
+  on,
+  agreed,
+  partialMode,
+  partialLine,
+  partialHow,
+  isTrackTest,
+  namedFiles,
+  missionNames,
+  grantReason,
+  grantFor,
+  questionRefusal,
+  doctorRow,
+};

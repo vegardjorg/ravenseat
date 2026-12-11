@@ -451,10 +451,11 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
     expect(p.find('A')).toMatchObject({ status: 'review', delivered_partial: true });
   });
 
-  it('a merge without the flag still stops, and a merge of a finished delivery still ends done', () => {
+  it('merge.autoAgreed false: a merge without the flag still stops, and a merge of a finished delivery still ends done', () => {
     const p = project();
     p.track('A', { 'a.txt': 'from A\n' });
     patch(p.folder, 'A', markPartial);
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', merge: { autoAgreed: false } }));
     const stop = p.run('merge', 'A', '--without-fill');
     expect(stop.code).not.toBe(0);
     expect(stop.error).toContain('--allow-partial');
@@ -475,6 +476,35 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
     expect(p.contains(tip)).toBe(true);
     expect(m.out).toMatch(/WARNING: merge\.partialStop off/);
     expect(p.find('A')).toMatchObject({ status: 'review', delivered_partial: true });
+  });
+
+  // AUTO-MERGE-1 (lib/autoAgreed.js): agreed work merges without an owner yes; only push needs the owner.
+  it('merge.autoAgreed default: an agreed PARTIAL delivery merges as partial-auto, logged, and the task stays in review', () => {
+    const p = project();
+    const tip = p.track('A', { 'a.txt': 'from A\n' });
+    patch(p.folder, 'A', markPartial);
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.error).toBe('');
+    expect(m.code).toBe(0);
+    expect(p.contains(tip)).toBe(true);
+    expect(m.out).toMatch(/PARTIAL-AUTO: merging the finished part of A/);
+    expect(m.out).not.toMatch(/partial-overridden/);
+    const a = p.find('A') as Task;
+    expect(a).toMatchObject({ status: 'review', delivered_partial: true });
+    expect((a.remarks as string[]).join('\n')).toMatch(/merged as partial-auto \(merge\.autoAgreed\).*the rest of the task remains/);
+    expect(m.out).toMatch(/A stays in review/);
+  });
+
+  it('merge.autoAgreed false: the same PARTIAL delivery is refused, nothing is merged', () => {
+    const p = project();
+    const tip = p.track('A', { 'a.txt': 'from A\n' });
+    patch(p.folder, 'A', markPartial);
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', merge: { autoAgreed: false } }));
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code).not.toBe(0);
+    expect(m.error).toContain('--allow-partial');
+    expect(p.contains(tip)).toBe(false);
+    expect(p.ranSteps()).toEqual([]);
   });
 });
 
