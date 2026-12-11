@@ -10,6 +10,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue } from './helpers/seedQueue';
 
 const QUEUE = path.resolve(__dirname, '..', 'queue.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
@@ -54,7 +55,7 @@ function project({ git = true, remote = '', config = {}, files = {} as Record<st
     g(['commit', '-q', '--allow-empty', '-m', 'start']);
     if (remote) g(['remote', 'add', 'origin', remote]);
   }
-  if (queue) fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ limits: {}, resolved: [], projects: {}, tasks: [] }));
+  if (queue) seedQueue(folder, { projects: {} });
   const run = (...args: string[]) => {
     const r = spawnSync(process.execPath, [QUEUE, ...args], { encoding: 'utf8', env, cwd: repo });
     return { code: r.status, all: `${r.stdout ?? ''}${r.stderr ?? ''}` };

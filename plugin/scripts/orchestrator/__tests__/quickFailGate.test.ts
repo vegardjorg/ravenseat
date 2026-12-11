@@ -22,6 +22,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
+import { seedQueue } from './helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
 const DC = require('../lib/deltaClass.js');
@@ -134,7 +135,7 @@ function project(tests: Record<string, string>, quick: string[]) {
     },
     message: 'start',
   });
-  fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [], projects: { app: { title: 'App', prefixes: ['A'] } } }));
+  seedQueue(data, { projects: { app: { title: 'App', prefixes: ['A'] } } });
   const configFile = path.join(root, 'queue.config.json');
   fs.writeFileSync(
     configFile,

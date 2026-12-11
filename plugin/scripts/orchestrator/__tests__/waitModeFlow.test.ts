@@ -18,6 +18,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue } from './helpers/seedQueue';
 
 const RAVENSEAT = path.resolve(__dirname, '..', 'ravenseat.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
@@ -65,7 +66,7 @@ function project(gates: string[], extra: object = {}) {
   fs.writeFileSync(path.join(repo, '.gitignore'), '*.log\nran*.txt\n');
   execFileSync('git', ['-C', repo, 'add', '-A'], { env, stdio: 'ignore' });
   execFileSync('git', ['-C', repo, ...ID, 'commit', '-q', '-m', 'init'], { env, stdio: 'ignore' });
-  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ limits: {}, resolved: [], projects: {}, tasks: [] }));
+  seedQueue(folder, { projects: {} });
   const run = (args: string[], more: Record<string, string> = {}) => {
     const t0 = Date.now();
     const r = spawnSync(process.execPath, [RAVENSEAT, ...args], { encoding: 'utf8', env: { ...env, ...more }, cwd: repo });

@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { seedQueue } from './helpers/seedQueue';
 
 const ORCH = path.resolve(__dirname, '..');
 const temporary: string[] = [];
@@ -35,7 +36,7 @@ function brokenHook(broken: string | null, files: Record<string, string> = {}) {
   const project = path.join(folder, 'project');
   const data = path.join(project, 'data');
   fs.mkdirSync(data, { recursive: true });
-  fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [], resolved: [] }));
+  seedQueue(data, { projects: {} });
   const configFile = path.join(project, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
   const env = { ...process.env, QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: project, QUEUE_GIT: project };

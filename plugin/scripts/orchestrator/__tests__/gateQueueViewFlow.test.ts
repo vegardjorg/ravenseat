@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
+import { seedQueue } from './helpers/seedQueue';
 
 const QUEUE = path.resolve(__dirname, '..', 'queue.mjs');
 
@@ -31,7 +32,7 @@ function project({ held = true } = {}) {
   temporary.push(folder);
   const data = path.join(folder, 'data');
   fs.mkdirSync(data);
-  fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ limits: {}, resolved: [], tasks: [] }));
+  seedQueue(data, { projects: {} });
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
   const queueRoot = path.join(folder, 'gate-queue');

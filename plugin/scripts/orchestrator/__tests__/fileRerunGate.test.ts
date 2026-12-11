@@ -20,6 +20,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue } from './helpers/seedQueue';
 
 const ORCH = path.resolve(__dirname, '..');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
@@ -99,7 +100,7 @@ function project(tests: Record<string, string>, gates: Record<string, unknown> =
   g(['commit', '-q', '-m', 'feat: A-1']);
   g(['checkout', '-q', 'main']);
   g(['merge', '-q', '--no-ff', '--no-edit', 'queue/A-1']);
-  fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [], projects: { app: { title: 'App', prefixes: ['A'] } } }));
+  seedQueue(data, { projects: { app: { title: 'App', prefixes: ['A'] } } });
   const configFile = path.join(root, 'queue.config.json');
   fs.writeFileSync(
     configFile,

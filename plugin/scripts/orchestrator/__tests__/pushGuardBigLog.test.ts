@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { seedQueue } from './helpers/seedQueue';
 
 const HOOK = path.resolve(__dirname, '..', 'hook-push-guard.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
@@ -38,7 +39,7 @@ function bigRepo(names: number) {
   g(['update-ref', 'refs/heads/main', commit]);
   const data = path.join(root, 'data');
   fs.mkdirSync(data);
-  fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [], resolved: [] }));
+  seedQueue(data, { projects: {} });
   const configFile = path.join(root, 'queue.config.json');
   // Only the tracking deny is under test: the other push questions are off.
   fs.writeFileSync(

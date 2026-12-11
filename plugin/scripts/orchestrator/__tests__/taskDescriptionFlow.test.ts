@@ -16,6 +16,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue } from './helpers/seedQueue';
 
 const PLUGIN = path.resolve(__dirname, '..', '..', '..');
 const ORCH = path.join(PLUGIN, 'scripts', 'orchestrator');
@@ -41,7 +42,7 @@ function setup() {
   g(['add', '--', 'README.md']);
   g(['commit', '-q', '-m', 'start']);
   const queueFile = path.join(folder, 'queue.json');
-  fs.writeFileSync(queueFile, JSON.stringify({ created: '2026-01-01T00:00:00.000Z', limits: {}, next_migr: 3600, resolved: [], tasks: [] }));
+  seedQueue(path.dirname(queueFile), { projects: {}, extra: { next_migr: 3600 }, now: '2026-01-01T00:00:00.000Z' });
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop' }));
   const env = {
