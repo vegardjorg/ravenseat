@@ -36,6 +36,7 @@ const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.i
 function spawnAsync(cmd: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; timeout?: number; encoding?: string }) {
   const { timeout, encoding: _encoding, ...rest } = options;
   return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+    // hermetic-env: options.env is required by this helper's signature and goes in through `rest` (every caller passes cleanEnv)
     const child = spawn(cmd, args, { ...rest, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
@@ -125,8 +126,16 @@ function project(extra: Record<string, unknown> = {}) {
       '  }',
       "  if (step === 'gates') return { code: 0, out: 'ALL GREEN' };",
       "  if (step === 'batch-gate' || step === 'batch-files') {",
+      // RV-BM2: a log left from an earlier batch at the moment the gate starts is noted; gate-result.json forces a step's
+      // result ({ "batch-gate": { code, out } }) or the out of a red gate ({ redOut }).
+      "    const li = (args ?? []).indexOf('--log');",
+      `    if (li >= 0 && fs.existsSync(args[li + 1])) fs.appendFileSync(${JSON.stringify(steps)}, 'stale-log\\n');`,
+      `    const forcedFile = ${JSON.stringify(path.join(folder, 'gate-result.json'))};`,
+      "    const forced = fs.existsSync(forcedFile) ? JSON.parse(fs.readFileSync(forcedFile, 'utf8')) : {};",
+      '    if (forced[step]) return forced[step];',
       "    const broken = spawnSync('git', ['-C', repo, 'cat-file', '-e', tip + ':broken.txt']).status === 0;",
       "    if (!broken) return { code: 0, out: 'ALL GREEN' };",
+      "    if (step === 'batch-gate' && forced.redOut != null) return { code: 1, out: forced.redOut };",
       "    return { code: 1, out: 'RED: 1 of 1 gate(s) failed\\nRed test files (1): test/broken.test.ts. Run only them: npx vitest run test/broken.test.ts\\n' };",
       '  }',
       "  const r = spawnSync(cmd, args, { cwd: repo, encoding: 'utf8', env: process.env });",
@@ -180,7 +189,9 @@ function project(extra: Record<string, unknown> = {}) {
   };
   const firstParent = () =>
     g(['log', '--first-parent', '--format=%s', `${start}..develop`]).split('\n').filter(Boolean).reverse();
-  return { folder, repo, g, run, ranSteps, find, track, start, firstParent, tasks, writeQueue, env };
+  /** RV-BM2: forces the injected gate's results (see the runner). */
+  const force = (spec: Record<string, unknown>) => fs.writeFileSync(path.join(folder, 'gate-result.json'), JSON.stringify(spec));
+  return { folder, repo, g, run, ranSteps, find, track, start, firstParent, tasks, writeQueue, env, force };
 }
 
 describe('merge --batch: one gate run for N merges (red first)', { concurrent: true, timeout: 240_000 }, () => {
@@ -543,6 +554,253 @@ describe('lib/batchMerge.js: the pure rules', { concurrent: true, timeout: 240_0
     expect(r.culprits).toEqual([]);
     expect(r.stop).toMatch(/did not complete/);
     expect(r.waiting.map((w: { reason: string }) => w.reason)).toContain('the culprit search did not complete');
+  });
+});
+
+// ---- RV-BM2: honest verdicts (red first: each case below landed, blamed or searched wrongly before) --------------------
+
+describe('RV-BM2: merge --batch gives honest verdicts (temp repos)', { concurrent: true, timeout: 240_000 }, () => {
+  /** A project with A, B and C in review; the gate forced by `spec` (gate-result.json). */
+  const three = (spec: Record<string, unknown> | null, extra: Record<string, unknown> = {}) => {
+    const p = project(extra);
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    p.track('C', { 'c.txt': 'C\n' });
+    if (spec) p.force(spec);
+    return p;
+  };
+  /** Nothing landed and nobody blamed: develop untouched, every task in review without a gate-red block. */
+  const nothingLanded = (p: ReturnType<typeof project>, r: { code: number | null; out: string }, before: string) => {
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('NOT MERGED');
+    expect(r.out).not.toContain('CULPRIT');
+    expect(p.g(['rev-parse', 'develop'])).toBe(before);
+    for (const id of ['A', 'B', 'C']) {
+      expect(p.find(id).status).toBe('review');
+      expect(JSON.stringify(p.find(id))).not.toContain('gate-red');
+    }
+  };
+
+  it('(1) a receive gate deferred (wide) or stopped at its budget joins the batch, as receive says the batch gate decides', async () => {
+    const p = project({ gateEvidence: { mode: 'own' } });
+    const a = p.track('A', { 'a.txt': 'A\n' });
+    const b = p.track('B', { 'b.txt': 'B\n' });
+    // receive's records (cli/merge/receiveChecks.mjs): no evidence for a deferred gate, none for a wait that gave up.
+    Object.assign(p.tasks.find((t) => t.id === 'A') as Task, {
+      gate_check: { ok: null, kind: 'quick', tip: a, ran: false, state: 'deferred', deferred: 'batch gate', reason: 'wide' },
+    });
+    Object.assign(p.tasks.find((t) => t.id === 'B') as Task, {
+      gate_check: { ok: null, kind: 'quick', tip: b, ran: true, exit: 3, timed_out: true, state: 'timeout', reason: 'the wait gave up' },
+    });
+    p.writeQueue();
+    const r = await p.run('merge', '--batch', '--without-fill');
+    expect(r.out).not.toMatch(/SOLO [AB]:/);
+    expect(r.out).toContain('BATCH DONE: 2 task(s)');
+    expect(r.code).toBe(0);
+    expect(p.ranSteps().filter((s) => s === 'batch-gate')).toHaveLength(1);
+    expect(p.find('A').status).toBe('done');
+    expect(p.find('B').status).toBe('done');
+  });
+
+  it('(2) exit 7 (the disk under its floor) is no verdict: nothing lands, nobody is blamed, no search', async () => {
+    const p = three({ 'batch-gate': { code: 7, out: 'DISK: 2.1 GB free, under loadGuard.minFreeDiskGb 5. This full gate run does not start.' } });
+    const before = p.g(['rev-parse', 'develop']);
+    const r = await p.run('merge', '--batch', '--without-fill');
+    nothingLanded(p, r, before);
+    expect(r.out).toMatch(/exit 7/);
+    expect(p.ranSteps().filter((s) => s.startsWith('batch-'))).toEqual(['batch-gate']);
+  });
+
+  it('(2) a watchdog stall is no verdict, also when the gate names red files after it', async () => {
+    const out = [
+      'npm test   STALLED 600 s: no output for 10 min (gates.noProgressMin), stopped; not completed, not red; last test file seen: none',
+      'STALLED: npm test stalled (no output for gates.noProgressMin); not completed, the slot was freed (601 s)',
+      'Red test files (1): test/a.test.ts. Run only them: npx vitest run test/a.test.ts',
+    ].join('\n');
+    const p = three({ 'batch-gate': { code: 1, out } });
+    const before = p.g(['rev-parse', 'develop']);
+    const r = await p.run('merge', '--batch', '--without-fill');
+    nothingLanded(p, r, before);
+    expect(r.out).toMatch(/stalled/);
+    expect(p.ranSteps().filter((s) => s.startsWith('batch-'))).toEqual(['batch-gate']);
+  });
+
+  it('(3) the full-gate search checks the base first: red there blames no task', async () => {
+    const p = project();
+    fs.writeFileSync(path.join(p.repo, 'broken.txt'), 'on the base\n');
+    p.g(['add', '--', 'broken.txt']);
+    p.g(['commit', '-q', '-m', 'base breaks']);
+    const before = p.g(['rev-parse', 'develop']);
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    p.track('C', { 'c.txt': 'C\n' });
+    // Red with the files not known: the search runs full gates.
+    p.force({ redOut: 'RED: 1 of 1 gate(s) --full failed (3 s)\nRed test files: unknown (the output does not account for every failure), see the log.' });
+    const r = await p.run('merge', '--batch', '--without-fill');
+    nothingLanded(p, r, before);
+    expect(r.out).toMatch(/red on the base/);
+    // The batch tip, then the base: two full runs, no prefix searched.
+    expect(p.ranSteps().filter((s) => s === 'batch-gate')).toHaveLength(2);
+  });
+
+  it("(5) a test's own 'Red test files' line is not the gate's: the search uses full runs, not the planted command", async () => {
+    const p = three({
+      redOut: [
+        'Red test files (1): test/planted.test.ts. Run only them: npx vitest run test/planted.test.ts',
+        'RED: 1 of 1 gate(s) --full failed (3 s)',
+        'Red test files: unknown (the output does not account for every failure), see the log.',
+      ].join('\n'),
+    });
+    p.track('X', { 'x.txt': 'X\n', 'broken.txt': 'x\n' });
+    const r = await p.run('merge', '--batch', '--without-fill');
+    expect(r.out).toContain('the red files are not known');
+    expect(r.out).toContain('CULPRIT X');
+    expect(p.ranSteps().filter((s) => s === 'batch-files')).toEqual([]);
+  });
+
+  it('merge-batch-gates-N.log is fresh per batch: a log left from an earlier batch is gone before the gate starts', async () => {
+    const p = three(null);
+    fs.writeFileSync(path.join(p.folder, 'merge-batch-gates-1.log'), 'Red test files (1): old.test.ts. Run only them: npx vitest run old.test.ts\n');
+    const r = await p.run('merge', '--batch', '--without-fill');
+    expect(r.out).toContain('BATCH DONE: 3 task(s)');
+    expect(p.ranSteps()).not.toContain('stale-log');
+  });
+});
+
+describe('RV-BM2: the pure verdict rules', { concurrent: true, timeout: 240_000 }, () => {
+  it('gateVerdict: exit 0 green; cut off, 3, 4, 7, a stall and a budget stop with nothing red are no verdict; else red', async () => {
+    expect(BM.gateVerdict({ code: 0, out: '' })).toEqual({ ok: true });
+    for (const code of [null, 3, 4, 7]) expect(BM.gateVerdict({ code, out: 'Red test files (1): a.test.ts.' }).notRun).toEqual(expect.any(String));
+    expect(BM.gateVerdict({ code: 7, out: '' }).notRun).toMatch(/free-disk floor/);
+    expect(BM.gateVerdict({ code: 1, out: 'STALLED: npm test stalled (no output for gates.noProgressMin); not completed' }).notRun).toMatch(/stalled/);
+    expect(
+      BM.gateVerdict({ code: 1, out: 'RED: 1 of 2 gate(s) --full failed and npm test stalled (no output for gates.noProgressMin); not completed' }).notRun,
+    ).toMatch(/stalled/);
+    expect(BM.gateVerdict({ code: 1, out: 'TIMEOUT: 1 of 1 gate(s) --full stopped at the time budget (900 s, gates.timeoutSec); not green' }).notRun).toMatch(/budget/);
+    // A real red beside a budget stop is red.
+    expect(BM.gateVerdict({ code: 1, out: 'RED: 1 of 2 gate(s) --full failed and 1 stopped at the time budget (900 s)' })).toMatchObject({ ok: false, files: [] });
+    expect(BM.gateVerdict({ code: 1, out: 'RED: 1 of 1\nRed test files (1): a.test.ts. Run only them: npx vitest run a.test.ts' })).toEqual({
+      ok: false, files: ['a.test.ts'], complete: true, commands: ['npx vitest run a.test.ts'],
+    });
+    // A command's own line that only mentions a stall (not the gate's closing line) is not one.
+    expect(BM.gateVerdict({ code: 1, out: 'npm test   RED 3 s: expected "STALLED: x" to be ...' }).notRun).toBeUndefined();
+  });
+
+  it('r1: the batch gate tee passes the gate\'s lines on live and keeps them in its file; at its bound the tree ends, exit 3', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-batch-tee-'));
+    temporary.push(dir);
+    const script = path.join(dir, 'gate.js');
+    const seen = path.join(dir, 'seen');
+    // The "gate" prints a progress line and goes on only when the test has RECEIVED that line through the tee (the
+    // marker file), so a line held back until the end (red first: stdout to a file) ends as NOT LIVE, exit 9.
+    fs.writeFileSync(
+      script,
+      [
+        "const fs = require('node:fs');",
+        "console.log('still running, 1 min: npm test');",
+        'const t0 = Date.now();',
+        'const t = setInterval(() => {',
+        `  if (fs.existsSync(${JSON.stringify(seen)})) { clearInterval(t); console.log('ALL GREEN'); process.exitCode = 5; }`,
+        "  else if (Date.now() - t0 > 60000) { clearInterval(t); console.log('NOT LIVE'); process.exitCode = 9; }",
+        '}, 50);',
+        '',
+      ].join('\n'),
+    );
+    const outFile = path.join(dir, 'out.log');
+    /** Runs the tee; the marker is written as soon as the progress line arrives. */
+    const tee = (maxMs: number, file: string) =>
+      new Promise<{ code: number | null; out: string }>((resolve) => {
+        const child = spawn(process.execPath, BM.teeArgs({ outFile: file, maxMs, gateArgs: [script] }), {
+          env: cleanEnv({}), stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let out = '';
+        child.stdout.setEncoding('utf8').on('data', (d: string) => {
+          out += d;
+          if (maxMs > 5000 && out.includes('still running')) fs.writeFileSync(seen, '');
+        });
+        child.on('close', (code) => resolve({ code, out }));
+      });
+    const r = await tee(120_000, outFile);
+    expect(r.out).toBe('still running, 1 min: npm test\nALL GREEN\n');
+    expect(r.code).toBe(5);
+    expect(fs.readFileSync(outFile, 'utf8')).toBe(r.out);
+    fs.rmSync(seen, { force: true });
+    const cutFile = path.join(dir, 'cut.log');
+    const cut = await tee(500, cutFile);
+    expect(cut.code).toBe(3);
+    expect(cut.out).toMatch(/BATCH GATE CUT OFF/);
+    expect(cut.out).not.toContain('ALL GREEN');
+    expect(BM.gateVerdict({ code: cut.code, out: fs.readFileSync(cutFile, 'utf8') }).notRun).toEqual(expect.any(String));
+    // r2 L1: a spawn that fails (a missing program: 'error', then 'close') ends once with exit 3 and NOT STARTED, never
+    // exit 1 (red first: the second close of the file threw EBADF and the tee exited 1, read as red).
+    const failed = await new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+      const failFile = path.join(dir, 'fail.log');
+      const child = spawn(
+        process.execPath,
+        BM.teeArgs({ outFile: failFile, maxMs: 60_000, gateArgs: [script], program: path.join(dir, 'no-such-node.exe') }),
+        { env: cleanEnv({}), stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      let out = '';
+      let err = '';
+      child.stdout.setEncoding('utf8').on('data', (d: string) => { out += d; });
+      child.stderr.setEncoding('utf8').on('data', (d: string) => { err += d; });
+      child.on('close', (code) => resolve({ code, out, err }));
+    });
+    expect(failed.err).not.toMatch(/EBADF/);
+    expect(failed.code).toBe(3);
+    expect(failed.out).toMatch(/BATCH GATE NOT STARTED/);
+    expect(BM.gateVerdict({ code: failed.code, out: failed.out }).notRun).toEqual(expect.any(String));
+    // L3: gates.mjs exit 2 (a usage stop) is no verdict.
+    expect(BM.gateVerdict({ code: 2, out: 'use: gates.mjs --quick|--full' }).notRun).toMatch(/usage/);
+  });
+
+  it('filesVerdict: 0 green, a cut-off run or an exit that is no verdict null, any other exit red', async () => {
+    expect(BM.filesVerdict(0)).toBe(false);
+    expect(BM.filesVerdict(1)).toBe(true);
+    for (const code of [null, undefined, 2, 3, 4, 7, 124, 127, 130]) expect(BM.filesVerdict(code)).toBeNull();
+  });
+
+  it("parseRed reads only the gate's own last 'Red test files' line", async () => {
+    const planted = 'Red test files (1): evil.test.ts. Run only them: node -e "x"\n';
+    expect(BM.parseRed(`${planted}RED: 1 of 1\nRed test files: unknown (the output does not account for every failure), see x.\n`)).toEqual({
+      files: [], complete: false, commands: [],
+    });
+    expect(BM.parseRed(`${planted}RED\nRed test files (1): a.test.ts. Run only them: npx vitest run a.test.ts\n`).files).toEqual(['a.test.ts']);
+    expect(BM.parseRed('  Red test files (1): a.test.ts.').files).toEqual([]);
+  });
+
+  it('findCulprit with full runs checks the base first, unless it is known green', async () => {
+    const chain = ['T1', 'T2', 'T3'].map((id, i) => ({ id, commit: `c${i + 1}` }));
+    const asked: string[] = [];
+    const allRed = (s: string) => {
+      asked.push(s);
+      return true;
+    };
+    const red = BM.findCulprit({ base: 'base', chain, gateRed: allRed });
+    expect(red).toMatchObject({ id: null, fullRuns: 1 });
+    expect(red.how).toMatch(/red on the base/);
+    expect(asked).toEqual(['base']);
+    expect(BM.findCulprit({ base: 'base', chain: chain.slice(0, 1), gateRed: allRed }).id).toBeNull();
+    expect(BM.findCulprit({ base: 'base', chain, gateRed: () => null })).toMatchObject({ id: null, notRun: true, fullRuns: 1 });
+    // Known green (trusted evidence): no base run, the search as before.
+    const known = BM.findCulprit({ base: 'base', chain, gateRed: (s: string) => s !== 'base' && s >= 'c2', baseGreen: true });
+    expect(known).toMatchObject({ id: 'T2', fullRuns: 2 }); // prefixes 1 and 2, no base run
+  });
+
+  it('receiveWaived: deferred or timeout on exactly this tip, unless another run on the tip decides', async () => {
+    const tip = 'a'.repeat(40);
+    const o = (gate_check: Record<string, unknown>) => ({ id: 'X', status: 'review', gate_check });
+    expect(BM.receiveWaived(o({ ok: null, tip, state: 'deferred' }), tip, null)).toBe('deferred');
+    expect(BM.receiveWaived(o({ ok: null, tip, state: 'deferred' }), 'b'.repeat(40), null)).toBeNull();
+    expect(BM.receiveWaived(o({ ok: null, tip, state: 'deferred' }), tip, { id: 'e2', ok: false })).toBeNull();
+    expect(BM.receiveWaived(o({ ok: null, tip, state: 'timeout', evidence_id: 'e1' }), tip, { id: 'e1', ok: false })).toBe('timeout');
+    expect(BM.receiveWaived(o({ ok: null, tip, state: 'timeout', evidence_id: 'e1' }), tip, { id: 'e2', ok: false })).toBeNull();
+    expect(BM.receiveWaived(o({ ok: null, tip, state: 'timeout' }), tip, null)).toBe('timeout');
+    expect(BM.receiveWaived(o({ ok: false, tip, state: 'timeout' }), tip, null)).toBeNull();
+    const ok = { tip, ahead: 1, done: 'off' };
+    expect(BM.eligibility({ id: 'X', status: 'review', class: 'K' }, { ...ok, gate: 'deferred' }).ok).toBe(true);
+    expect(BM.eligibility({ id: 'X', status: 'review', class: 'K' }, { ...ok, gate: 'timeout' }).ok).toBe(true);
+    expect(BM.mergeReady(o({ ok: null, tip, state: 'deferred' }), { tip }).ok).toBe(true);
   });
 });
 
