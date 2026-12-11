@@ -349,7 +349,7 @@ export function project({
     return scratch;
   };
   const worktree = (id: string) => path.join(repo, '.claude', 'worktrees', `cloud-${id}`);
-  // The scratchpad cloud collect uses itself (cli/cloud.mjs collectOne). Never the worktree: the merge removes it, and
+  // The scratchpad cloud collect uses itself (collectOne in the cloud command). Never the worktree: the merge removes it, and
   // the gates' log would then have nowhere to go.
   const merge = (id: string) => run('merge', id, '--scratchpad', path.join(folder, 'collect', id));
   const taskOf = (id: string) =>

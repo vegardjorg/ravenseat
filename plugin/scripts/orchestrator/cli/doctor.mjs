@@ -5,7 +5,7 @@
 //   node        the Node version (>= 20, package.json engines), and that `node` is found on PATH the way the hooks
 //               start it (exec form: command "node" spawned without a shell)
 //   hooks       the hooks file (plugin: <plugin>/hooks/hooks.json, vendored: .claude/settings.json) parses, lists every
-//               queue hook under its events (queueBoard.hooksCoverage) and every hook script it names exists; the push
+//               queue hook under its events (setupSources.hooksCoverage) and every hook script it names exists; the push
 //               and write guard's onFailure against guards.onHookFailure (lib/hookFailure.js: WARN on a mismatch, INFO
 //               for allow in a plugin install, whose hooks.json always blocks)
 //   config      queue.config.json parses, has no unknown keys (WARN) and no value of the wrong type (FAIL)
@@ -102,7 +102,7 @@ import { tidyOptions } from './tidy.mjs';
 // keyscan: the last `secrets scan` from its file (roadmap 6b); never a scan here.
 import { doctorKeyScan } from './secrets.mjs';
 
-const BOARD = require('./lib/queueBoard.js');
+const SETUP = require('./lib/setupSources.js'); // setupSources, hooksCoverage, QUEUE_HOOKS (PICK-GATEWAY-4: not the whole board)
 const QL = require('./lib/queueLock.js');
 const PB = require('./lib/pushBatch.js');
 const TW = require('./lib/testWeakening.js');
@@ -247,7 +247,7 @@ function expandHookPath(script, pluginRoot) {
 
 /** Hooks: the file parses, every queue hook is listed, and every script it names exists. */
 function checkHooks() {
-  const src = BOARD.setupSources(HERE, MAIN_TREE, (p) => fs.existsSync(p));
+  const src = SETUP.setupSources(HERE, MAIN_TREE, (p) => fs.existsSync(p));
   const file = process.env.QUEUE_HOOKS ?? src.hooksFile;
   const where = src.mode === 'plugin' ? 'the plugin' : 'the project';
   const reinstall = src.mode === 'plugin' ? 'reinstall or update the plugin' : `run ${CLI} setup again (vendored: node scripts/install.mjs)`;
@@ -259,7 +259,7 @@ function checkHooks() {
     return [fail('hooks', `${file} does not parse: ${e.message}`, 'fix the JSON (a trailing comma is the usual cause)')];
   }
   const out = [];
-  const cover = BOARD.hooksCoverage(settings);
+  const cover = SETUP.hooksCoverage(settings);
   if (!cover.all) out.push(fail('hooks', `missing in ${file}: ${cover.missing.join(', ')}`, reinstall));
   const missing = hookScripts(settings).filter((h) => !fs.existsSync(expandHookPath(h.script, src.pluginRoot)));
   if (missing.length)
@@ -270,7 +270,7 @@ function checkHooks() {
         reinstall,
       ),
     );
-  if (!out.length) out.push(ok('hooks', `${BOARD.QUEUE_HOOKS.length} queue hooks listed in ${file}, all scripts exist`));
+  if (!out.length) out.push(ok('hooks', `${SETUP.QUEUE_HOOKS.length} queue hooks listed in ${file}, all scripts exist`));
   // C2 (lib/hookFailure.js): the push and write guard's onFailure against guards.onHookFailure; no row when they match.
   const HF = require('./lib/hookFailure.js');
   const fl = HF.doctorLine({ hooks: settings.hooks, setting: HF.settingOf(CONFIG), mode: src.mode === 'plugin' ? 'plugin' : 'vendored' });
@@ -1149,7 +1149,7 @@ let installFacts;
 function pluginFacts() {
   if (installFacts !== undefined) return installFacts;
   try {
-    const src = BOARD.setupSources(HERE, MAIN_TREE, (p) => fs.existsSync(p));
+    const src = SETUP.setupSources(HERE, MAIN_TREE, (p) => fs.existsSync(p));
     installFacts = require('./lib/pluginInstall.js').readFacts({ env: process.env, projectDir: MAIN_TREE, codeRoot: src.pluginRoot ?? HERE });
   } catch {
     installFacts = null; // error-ignored: no facts, the plain update command
