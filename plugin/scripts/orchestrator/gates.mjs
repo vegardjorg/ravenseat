@@ -554,9 +554,11 @@ function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, befor
       gates: ran,
       failed,
       timedOut,
-      // RV-GWD: a stalled command and the ones not started after it are not completed either, so they are named with
-      // the time-outs (lib/baseHealth.js timeoutOnly: unverified, never red, unless a command was red before).
-      timedOutGates: [...new Set([...timedOutGates, ...stalledGates, ...skippedAfterStall])],
+      // RV-GWD: a stalled command is not completed either, so it is named with the time-outs (lib/baseHealth.js
+      // timeoutOnly: unverified, never red, unless a command was red before). The ones not started after it are in
+      // neither list (the caller leaves them out of `failed`): they never ran, so a later budget stop on one of them is
+      // a first stop, not a second (repeatedTimeout).
+      timedOutGates: [...new Set([...timedOutGates, ...stalledGates])],
       flaky,
       flakyFiles,
       quarantined,
@@ -955,6 +957,17 @@ const STALL_CPU_SHARE = 0.05;
 function cpuProgress(before, after) {
   if (!before || !after || !(after.at > before.at)) return false;
   return after.ms - before.ms >= STALL_CPU_SHARE * (after.at - before.at);
+}
+
+/**
+ * RV-GWD r1: a gate command's output as it goes into the --log file, with every line that would read as gates.mjs's own
+ * NOT COMPLETED verdict quoted ("> NOT COMPLETED:"). A stall exits 3 too, and the readers of an exit 3 look for that
+ * line in the log (cli/merge/mergeChecks.mjs notCompletedWhy, receiveChecks waitGaveUp): a test that printed one and then
+ * hung must not pass for a wait that gave up (no repeatedTimeout there). `^` with the m flag also matches after \r and
+ *  , as those readers' /^NOT COMPLETED:/m does; leading blanks (not \n) are kept before the quote mark. Pure.
+ */
+function logQuoted(text) {
+  return String(text ?? '').replace(/^([^\S\n]*)(NOT COMPLETED:)/gm, '$1> $2');
 }
 
 /** The length of a minute for the progress lines (DP-4): 60 s, or QUEUE_GATE_MINUTE_MS in the tests. */
@@ -1774,7 +1787,7 @@ for (const command of gates) {
       `${command.padEnd(width)} STALLED ${Math.round(sec)} s: no output and no child CPU for ${limitMin} min (gates.noProgressMin), stopped; ` +
       `not completed, not red; last test file seen: ${r.lastTestFile ?? 'none'}`;
     console.log(line);
-    if (logFile) fs.appendFileSync(logFile, `\n===== ${command} (stalled, ${Math.round(sec)} s) =====\n${r.out}\n${line}\n`);
+    if (logFile) fs.appendFileSync(logFile, `\n===== ${command} (stalled, ${Math.round(sec)} s) =====\n${logQuoted(r.out)}\n${line}\n`);
     // The slot goes back at once: nothing else of this run needs it (no further command, no rerun after a stall).
     releaseSlot();
     continue;
@@ -1814,7 +1827,7 @@ for (const command of gates) {
     ),
   );
   if (logFile)
-    fs.appendFileSync(logFile, `\n===== ${command} (exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s) =====\n${out}`);
+    fs.appendFileSync(logFile, `\n===== ${command} (exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s) =====\n${logQuoted(out)}`);
   // QUICK-FAIL: the failing files into the command's test run log row (a green or NOT RUN one: the note is only removed).
   if (rowOut) addFilesToRunRow(rowOut, green || notRun ? null : shownByCommand.get(command), t0);
   // Green, but did any test run (lib/zeroTests.js, GS-1)? Only the tail of this command's own output is read.
@@ -1880,7 +1893,7 @@ if (FILE_PLAN?.runs.length) {
         width,
       ),
     );
-    if (logFile) fs.appendFileSync(logFile, `\n===== ${run.rerun} (rerun, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s) =====\n${out}`);
+    if (logFile) fs.appendFileSync(logFile, `\n===== ${run.rerun} (rerun, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s) =====\n${logQuoted(out)}`);
   }
   const result = TF.fileOutcome({
     runs: FILE_PLAN.runs,
@@ -2006,7 +2019,7 @@ if (RERUN.commands.length) {
       ),
     );
     if (logFile)
-      fs.appendFileSync(logFile, `\n===== ${command} (rerun, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s) =====\n${out}`);
+      fs.appendFileSync(logFile, `\n===== ${command} (rerun, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s) =====\n${logQuoted(out)}`);
   }
   const result = TF.outcome({
     first: { failed: failedGates, durationSec: firstSec },
@@ -2068,7 +2081,8 @@ const deltaProblem =
 const recorded = recordEvidence({
   kind: mode,
   ran: gates,
-  failed: failedGates,
+  // RV-GWD r1: a command not started after a stall neither failed nor stopped (see recordEvidence timedOutGates).
+  failed: failedGates.filter((c) => !skippedAfterStall.includes(c)),
   exit: failedCount === 0 && !deltaProblem ? 0 : stallOnly() && !deltaProblem ? STALL_EXIT : 1,
   timedOut: timedOutAny,
   want: WANT,
