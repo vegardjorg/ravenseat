@@ -21,6 +21,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-2",
+      "title": "No hidden write flag on read-only commands",
+      "explain": "A command auto-allowed as read-only must not take, or be started with, a flag its usage hides, since that runs a write step without asking.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "a read-only command that can run a write step through a hidden flag"
+      },
+      "command": "node --test tests/guards/readOnlyHiddenWrite.test.mjs",
+      "task": "GATE-2",
+      "built": "2026-12-11",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
