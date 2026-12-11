@@ -281,6 +281,9 @@ if (command === 'init') {
 } else if (command === 'wiring') {
   // ---- The wiring spec's open items (lib/wiringItems.js) ----
   (await import('./cli/wiring.mjs')).cmdWiring();
+} else if (command === 'relay') {
+  // ---- RELAY-1: an owner line for a running track, with its round's owner mark (lib/ownerMark.js) ----
+  (await import('./cli/relay.mjs')).cmdRelay();
 } else if (command === 'review-item') {
   // ---- The reviewers' findings as items on the task (lib/reviewItems.js) ----
   (await import('./cli/reviewItem.mjs')).cmdReviewItem();
