@@ -8,7 +8,7 @@
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -17,6 +17,7 @@ type Task = { id: string; title?: string; mission?: string; class?: string; done
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const SC = require('../startChecks.js') as {
   protectedNamedPaths: (t: Task, p: string[], o?: Record<string, unknown>) => string[];
+  forbiddenPaths: (t: Task, files: string[]) => string[];
   filesQuestion: (t: Task, files: string[]) => { id: string; question: Record<string, unknown>; actions: Record<string, { task: string; addFiles: string[] }> } | null;
   filesQuestionLine: (t: Task, files: string[], o?: { ravenseat?: string }) => string | null;
   warningLines: (t: Task, o?: Record<string, unknown>) => string[];
@@ -48,6 +49,24 @@ describe('startChecks: the ownership question for named protected paths', () => 
     expect(q.actions).toEqual({ 'Add the files': { task: 'T-1', addFiles: ['.github/workflows/ci.yml', 'package.json'] } });
     expect(QA.actionsError(q.actions, q.question.choices as string[], { taskIds: ['T-1'] })).toEqual([]);
     expect(SC.filesQuestion({ id: 'T-1' }, [])).toBeNull();
+  });
+
+  it('M1: a path named only in a sentence that forbids a change gets "Leave them out" recommended', () => {
+    const t: Task = { id: 'T-1', title: 'Speed up the build', mission: 'Make src/build.js faster. Do not edit .github/workflows/ci.yml.' };
+    expect(SC.forbiddenPaths(t, ['.github/workflows/ci.yml'])).toEqual(['.github/workflows/ci.yml']);
+    const q = SC.filesQuestion(t, ['.github/workflows/ci.yml'])!;
+    expect(q.question.recommendation).toBe('Leave them out');
+    expect(String(q.question.context)).toMatch(/forbids changing it/);
+    expect(q.question.if_yes).toMatch(/stay unowned/);
+    expect(q.question.if_no).toMatch(/owns them/);
+    // The action stays on option 1 (the owner can still add them), checked as resolve would.
+    expect(QA.actionsError(q.actions, q.question.choices as string[], { taskIds: ['T-1'] })).toEqual([]);
+    // Named once to change and once to forbid: not forbidden, "Add the files" stays recommended.
+    const both: Task = { id: 'T-2', mission: 'Change .github/workflows/ci.yml. Never touch .github/workflows/ci.yml on Fridays.' };
+    expect(SC.forbiddenPaths(both, ['.github/workflows/ci.yml'])).toEqual([]);
+    expect(SC.filesQuestion(both, ['.github/workflows/ci.yml'])!.question.recommendation).toBe('Add the files');
+    // The start/fill command carries the same recommendation.
+    expect(SC.filesQuestionLine(t, ['.github/workflows/ci.yml'])).toMatch(/--recommendation "Leave them out"/);
   });
 
   it('start and fill print the ready question command, unless the task already waits on it', () => {
@@ -111,6 +130,40 @@ describe('queue.mjs: add registers Q-<id>-FILES and resolve applies it', () => {
     expect(readQueue().resolved).toContain('Q-CI-1-FILES');
   });
 
+  it('M1 at add: "do not edit .github/workflows/ci.yml" registers the question with "Leave them out" recommended', () => {
+    const r = add({ id: 'CI-4', mission: 'Make src/build.js faster. Do not edit .github/workflows/ci.yml.', owned_files: ['src/build.js'] });
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/recommended: Leave them out/);
+    const q = readQueue().question?.['Q-CI-4-FILES'];
+    expect(q?.recommendation).toBe('Leave them out');
+    expect(q?.actions).toEqual({ 'Add the files': { task: 'CI-4', addFiles: ['.github/workflows/ci.yml'] } });
+  });
+
+  it('L2: resolve without --by owner leaves owned_files unchanged', () => {
+    add({ id: 'CI-5', mission: 'Change .github/workflows/ci.yml.', owned_files: ['src/a.js'] });
+    const res = run(['resolve', 'Q-CI-5-FILES', '--choice', '1', '--by', 'orchestrator']);
+    expect(res.code).toBe(0);
+    expect(res.out).not.toMatch(/ACTION Q-CI-5-FILES: added/);
+    expect(task('CI-5').owned_files).toEqual(['src/a.js']);
+  });
+
+  it('L1: an existing Q-<id>-FILES whose action names other files is left alone and named in the warning', () => {
+    const q0 = readQueue();
+    q0.question = {
+      'Q-CI-6-FILES': {
+        type: 'question', text: 'Old question?', category: 'technical', context: 'c', if_yes: 'y', if_no: 'n',
+        recommendation: 'Add', choices: ['Add', 'No'], actions: { Add: { task: 'OLD-1', addFiles: ['package.json'] } },
+        added_at: '2026-12-01T00:00:00.000Z',
+      },
+    };
+    writeFileSync(join(folder, 'queue.json'), JSON.stringify(q0));
+    const r = add({ id: 'CI-6', mission: 'Change .github/workflows/ci.yml.', owned_files: ['src/a.js'] });
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/Q-CI-6-FILES already exists \(open; its action adds package\.json to OLD-1; it does not cover \.github\/workflows\/ci\.yml\)/);
+    expect(readQueue().question['Q-CI-6-FILES'].actions).toEqual({ Add: { task: 'OLD-1', addFiles: ['package.json'] } });
+    expect(task('CI-6').waiting_on).toEqual([]);
+  });
+
   it('nothing protected named, or the path owned: no question, nothing to wait on', () => {
     add({ id: 'CI-2', mission: 'Change src/a.js.', owned_files: ['src/a.js'] });
     add({ id: 'CI-3', mission: 'Change .github/workflows/ci.yml.', owned_files: ['.github/workflows/ci.yml'] });
@@ -118,5 +171,51 @@ describe('queue.mjs: add registers Q-<id>-FILES and resolve applies it', () => {
     expect(readQueue().question?.['Q-CI-3-FILES']).toBeUndefined();
     expect(task('CI-2').waiting_on).toEqual([]);
     expect(task('CI-3').waiting_on).toEqual([]);
+  });
+});
+
+describe('queue.mjs: an add from a queue/ track branch registers no question (L2)', () => {
+  const QUEUE_MJS = join(__dirname, '..', '..', 'queue.mjs');
+  let folder: string;
+  afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+  it('the proposal is stored, with no Q-<id>-FILES and nothing on waiting_on', () => {
+    folder = mkdtempSync(join(tmpdir(), 'queue-own-addq-track-'));
+    const repo = join(folder, 'repo');
+    const wt = join(folder, 'wt');
+    mkdirSync(repo);
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    git(repo, 'init', '-q', '-b', 'main');
+    git(repo, 'config', 'user.email', 'test@example.invalid');
+    git(repo, 'config', 'user.name', 'test');
+    writeFileSync(join(repo, 'a.txt'), 'a\n');
+    git(repo, 'add', 'a.txt');
+    git(repo, 'commit', '-q', '-m', 'start');
+    git(repo, 'worktree', 'add', '-q', '-b', 'queue/TR-1', wt);
+    writeFileSync(
+      join(folder, 'queue.json'),
+      JSON.stringify({
+        tasks: [{ id: 'TR-1', title: 't', class: 'K', domain: 'ci', status: 'running', owned_files: ['src/t.js'], mission: 'm', value: 5, content_min: 30, migr_tens: 0, depends_on: [], waiting_on: [] }],
+        resolved: [],
+        limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 6 },
+        next_migr: 100,
+      }),
+    );
+    const out = execFileSync(
+      process.execPath,
+      [QUEUE_MJS, 'add', '--json', JSON.stringify({ id: 'TR-P1', title: 'Fix CI', mission: 'Change .github/workflows/ci.yml.' })],
+      {
+        cwd: wt,
+        env: { ...process.env, QUEUE_ROOT: repo, QUEUE_FOLDER: folder, QUEUE_GIT: repo, QUEUE_TIME_LOG: join(folder, 'times.jsonl') },
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+    const queue = JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8'));
+    const p = queue.tasks.find((t: Task) => t.id === 'TR-P1');
+    expect(p?.status).toBe('proposed');
+    expect(queue.question?.['Q-TR-P1-FILES']).toBeUndefined();
+    expect(p?.waiting_on ?? []).toEqual([]);
+    expect(out).not.toMatch(/OWNER QUESTION/);
   });
 });

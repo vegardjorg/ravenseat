@@ -642,22 +642,37 @@ function registerFilesQuestions(queue, newOnes) {
       if (!o || o.class === 'U') continue;
       const text = n?.mission == null ? '' : (readMission(n).text ?? '');
       const files = SC.protectedNamedPaths({ ...o, mission: text }, protectedPaths);
-      const fq = SC.filesQuestion(o, files);
+      const fq = SC.filesQuestion({ ...o, mission: text }, files);
       if (!fq) continue;
-      if (queue.question?.[fq.id]) {
-        out.push({ id: o.id, files, error: `${fq.id} already exists` });
+      const command = SC.filesQuestionCommandFor(fq, { ravenseat: CLI });
+      const old = queue.question?.[fq.id];
+      if (old) {
+        // L1 (fix round 1): an existing Q-<id>-FILES is left alone, but the warning names what its action adds and
+        // which of the named files it does not cover, so a stale action is never taken for this task's answer.
+        const answered = queue.resolutions?.[fq.id]?.answer != null || (queue.resolved ?? []).includes(fq.id);
+        const acts = Object.values(old.actions ?? {}).filter((x) => x && typeof x === 'object');
+        const theirs = acts.flatMap((x) => (Array.isArray(x.addFiles) ? x.addFiles.map(String) : []));
+        const other = [...new Set(acts.map((x) => x.task).filter((t) => t && t !== o.id))];
+        const missing = files.filter((f) => !theirs.some((x) => x.toLowerCase() === f.toLowerCase()));
+        const what = theirs.length ? `its action adds ${theirs.join(', ')}${other.length ? ` to ${other.join(', ')}` : ''}` : 'it has no action';
+        out.push({
+          id: o.id,
+          files,
+          error: `${fq.id} already exists (${answered ? 'answered' : 'open'}; ${what}${missing.length ? `; it does not cover ${missing.join(', ')}` : ''})`,
+          command: answered ? null : command,
+        });
         continue;
       }
       const s = L.setQuestion(queue, { [fq.id]: fq.question }, undefined, { strict: true });
       const bad = s.error.length ? s.error : QACT.actionsError(fq.actions, fq.question.choices, { taskIds: queue.tasks.map((x) => x?.id) });
       if (bad.length) {
         if (!s.error.length) delete queue.question[fq.id];
-        out.push({ id: o.id, files, error: bad.join('; ') });
+        out.push({ id: o.id, files, error: bad.join('; '), command });
         continue;
       }
       queue.question[fq.id].actions = fq.actions;
       o.waiting_on = [...new Set([...(o.waiting_on ?? []), fq.id])];
-      out.push({ id: o.id, question: fq.id, files });
+      out.push({ id: o.id, question: fq.id, files, recommendation: fq.question.recommendation });
     }
   } catch (e) {
     out.push({ id: '(add)', files: [], error: String(e?.message ?? e) }); // error-ignored: the question only, never the add
@@ -668,9 +683,13 @@ function registerFilesQuestions(queue, newOnes) {
 /** OWN-ADDQ: the line after the add for one registered (or failed) ownership question. */
 function filesQuestionAddLine(fq) {
   if (fq.error)
-    return `WARNING: ${fq.id} names protected path(s) it does not own (${fq.files.join(', ')}), and the owner question was not registered: ${fq.error}. Ask with: ${require('./lib/questionActions.js').filesQuestionCommand(fq.id, fq.files, { cli: CLI })}`;
+    return (
+      `WARNING: ${fq.id} names protected path(s) it does not own (${fq.files.join(', ')}), and the owner question was not registered: ${fq.error}.` +
+      (fq.command ? ` Ask with: ${fq.command}` : ' Ask under a new id, or add the files with edit --files.')
+    );
   return (
-    `OWNER QUESTION ${fq.question}: ${fq.id} names protected path(s) it does not own (${fq.files.join(', ')}); it waits for the answer. ` +
+    `OWNER QUESTION ${fq.question}: ${fq.id} names protected path(s) it does not own (${fq.files.join(', ')}); it waits for the answer ` +
+    `(recommended: ${fq.recommendation}). ` +
     `${CLI} resolve ${fq.question} --choice 1 --by owner adds them, --choice 2 leaves them out.`
   );
 }
