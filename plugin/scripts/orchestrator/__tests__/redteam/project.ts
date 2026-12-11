@@ -11,6 +11,15 @@
 // then any process that still has RUN_MARK in its command line is a leak: it is ended too, and the file fails with
 // what it was. Another run at the same time has its own mark, so it is never counted. The folder is then removed with
 // retries, since Windows can still hold a file of a process that has just ended (EPERM, EBUSY).
+//
+// One listing per run (SPD-3): a listing costs about a CPU second and 3 to 5 s on Windows (PowerShell and CIM), once per
+// file. When this file is also the run's globalSetup (vitest.config.mjs), setup gives the run an id (RUN_ID) that every
+// file's RUN_MARK starts with, and the leak check runs once, in the teardown it returns, over every mark of the run. A
+// file then only ends its own trees and notes its mark in the run's ledger (which file it was, for the message). A leak
+// still fails the run, with the file and the command line. Without the globalSetup, each file checks itself as before.
+// A file whose folder is still held after its own trees ended lists itself at once (a leak holds it), so that leak fails
+// its own file. Known gap of the run-wide mode: a leak that does not hold the folder and ends by itself before the run
+// ends (FIXTURE_CAP_MS) is not seen; the per-file mode saw it.
 // =============================================================
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyRepoWithOrigin } from '../fixtures/gitTemplate';
@@ -18,13 +27,29 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll } from 'vitest';
+
+/** True in a test worker; false when vitest loads this file as the globalSetup in its main process. */
+const IN_WORKER = '__vitest_worker__' in globalThis;
+/** vitest only in a test worker: vitest refuses to be imported in a globalSetup, which this file also is (see the top). */
+const vt = IN_WORKER ? await import('vitest') : undefined;
+
+declare module 'vitest' {
+  interface ProvidedContext {
+    /** The run id the globalSetup below provides; missing when it is not wired. */
+    rsRtRun?: string;
+  }
+}
 
 export const SCRIPTS = path.resolve(__dirname, '..', '..');
 const ID = ['-c', 'user.email=t@example.com', '-c', 'user.name=Test', '-c', 'commit.gpgsign=false'];
 
+/** The run's id when the globalSetup is wired: the run-wide leak check then lists every mark that starts with it. */
+const RUN_ID: string | undefined = vt?.inject('rsRtRun');
+/** The run's ledger: one line per file that made a folder or started a process, `<mark>\t<test file>`. */
+const ledgerOf = (run: string) => path.join(os.tmpdir(), `${run}.ledger`);
+
 /** Unique to this test file's run: the name of the folder every temporary folder of it is made in. */
-export const RUN_MARK = `rs-rt-${crypto.randomBytes(6).toString('hex')}`;
+export const RUN_MARK = `${RUN_ID ?? 'rs-rt'}-${crypto.randomBytes(6).toString('hex')}`;
 const RUN_ROOT = path.join(os.tmpdir(), RUN_MARK);
 /** What a hanging fixture waits at most before it ends by itself, so a red run never leaves it for days. */
 export const FIXTURE_CAP_MS = 120_000;
@@ -47,6 +72,15 @@ const owned: number[] = [];
 /** A process a scenario started: ended with its tree after the file, also when the scenario failed before its own kill. */
 export function ownTree(pid: number | undefined) {
   if (pid) owned.push(pid);
+  noteInLedger();
+}
+
+let noted = false;
+/** With the run-wide check: the file's mark and path in the run's ledger, once, at its first folder or process. */
+function noteInLedger() {
+  if (!RUN_ID || noted) return;
+  noted = true;
+  fs.appendFileSync(ledgerOf(RUN_ID), `${RUN_MARK}\t${vt?.expect.getState().testPath ?? '?'}\n`);
 }
 
 /**
@@ -85,28 +119,100 @@ export async function stillAlive(mark: string) {
   return left;
 }
 
-afterAll(async () => {
-  // A file that never made a temporary folder or started a process has nothing to check (and skips the listing's cost).
-  if (!owned.length && !fs.existsSync(RUN_ROOT)) return;
-  for (const pid of owned) killTree(pid);
-  // A moment for processes that are ending anyway, then whatever still runs is a leak (a listing takes seconds on Windows).
-  const left = await stillAlive(RUN_MARK);
-  for (const p of left) killTree(p.pid);
+/** The error a leak check throws: how many, and each one's pid and command line with the mark shortened. */
+const leakError = (left: { pid: number; command: string }[], mark: string, where = 'this run') =>
+  new Error(
+    `${left.length} process(es) of ${where} outlived it (ended now): ` +
+      left.map((p) => `${p.pid} ${p.command.split(mark).join('<run>').slice(0, 200)}`).join(' | '),
+  );
+
+/** One full turn of the event loop, so the worker reads vitest's RPC answers between blocking calls (see yieldBetweenTests). */
+const loopTurn = async () => {
+  for (let i = 0; i < 2; i++) await new Promise((r) => setImmediate(r));
+};
+
+/**
+ * Removes a run folder without blocking the worker: fs.promises.rm retries with timers, where fs.rmSync's retries sleep
+ * the whole thread (up to about 27 s with these values), long enough for vitest's 60 s RPC timeout together with a
+ * file's blocking spawnSync calls. Returns false when a file was still held after the retries.
+ */
+export async function removeRunFolder(dir: string, retries = 10) {
   try {
-    fs.rmSync(RUN_ROOT, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
-  } catch (e) {
-    // error-ignored: a file still held after the retries (a virus scanner, the indexer) is the system's temp folder's to
-    // clear; the leak check above is what this hook is for
-    console.warn(`could not remove ${RUN_ROOT}: ${(e as Error).message}`);
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: retries, retryDelay: 500 });
+    return true;
+  } catch {
+    return false;
   }
-  if (left.length)
-    throw new Error(
-      `${left.length} process(es) of this run outlived it (ended now): ` +
-        left.map((p) => `${p.pid} ${p.command.split(RUN_MARK).join('<run>').slice(0, 200)}`).join(' | '),
+}
+
+if (vt)
+  vt.afterAll(async () => {
+    // A file that never made a temporary folder or started a process has nothing to check (and skips the listing's cost).
+    if (!owned.length && !fs.existsSync(RUN_ROOT)) return;
+    for (const pid of owned) killTree(pid);
+    await loopTurn();
+    let left: ReturnType<typeof leftovers> = [];
+    if (!RUN_ID) {
+      // Per file: a moment for processes that are ending anyway, then whatever still runs is a leak.
+      left = await stillAlive(RUN_MARK);
+    } else if (!(await removeRunFolder(RUN_ROOT, 4))) {
+      // Run-wide check wired: no listing here, unless the folder is still held after the owned trees ended. That is
+      // the sign of a leak, so the listing runs for this file alone: the leak is ended before the folder is removed,
+      // and this file fails with it (not only the run at its end).
+      left = await stillAlive(RUN_MARK);
+    }
+    for (const p of left) killTree(p.pid);
+    if (fs.existsSync(RUN_ROOT) && !(await removeRunFolder(RUN_ROOT)))
+      // error-ignored: a file still held after the retries (a virus scanner, the indexer) is the system's temp folder's
+      // to clear; the run-wide teardown tries again after its own check. The leak check is what this hook is for.
+      console.warn(`could not remove ${RUN_ROOT}`);
+    if (left.length) throw leakError(left, RUN_MARK);
+  }, 90_000);
+
+/**
+ * The run-wide leak check, as a vitest globalSetup (vitest.config.mjs `globalSetup`): gives the run its id and returns
+ * the teardown that lists every process of the run once, after the last file. A run without a red team file (no ledger)
+ * skips the listing. A leak is ended, printed with its file, and fails the run (exit code 1 and the thrown error).
+ */
+export function setup(project: { provide: (key: 'rsRtRun', value: string) => void }) {
+  const run = `rs-rtrun-${crypto.randomBytes(6).toString('hex')}`;
+  project.provide('rsRtRun', run);
+  return async () => {
+    const ledger = ledgerOf(run);
+    if (!fs.existsSync(ledger)) return;
+    const files = new Map(
+      fs
+        .readFileSync(ledger, 'utf8')
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map((l) => l.split('\t') as [string, string]),
     );
-}, 90_000);
+    const left = await stillAlive(run);
+    for (const p of left) killTree(p.pid);
+    // A folder a file could not remove (a leak held it) goes now that the leaks are ended.
+    for (const mark of files.keys()) {
+      // Only this run's own marks (a plain name with the run id first), never a path read from the ledger.
+      if (!new RegExp(`^${run}-[0-9a-f]{12}$`).test(mark)) continue;
+      const dir = path.join(os.tmpdir(), mark);
+      if (fs.existsSync(dir) && !(await removeRunFolder(dir))) console.warn(`could not remove ${dir}`);
+    }
+    fs.rmSync(ledger, { force: true });
+    if (!left.length) return;
+    const byFile = new Map<string, typeof left>();
+    for (const p of left) {
+      const mark = [...files.keys()].find((m) => p.command.includes(m));
+      const file = mark ? path.relative(process.cwd(), files.get(mark)!) : `an unknown file of ${run}`;
+      byFile.set(file, [...(byFile.get(file) ?? []), p]);
+    }
+    const msg = [...byFile].map(([file, ps]) => leakError(ps, run, file).message).join('\n');
+    console.error(`Red team leak check: ${msg}`);
+    process.exitCode = 1;
+    throw new Error(msg);
+  };
+}
 
 export const tmp = (prefix: string) => {
+  noteInLedger();
   fs.mkdirSync(RUN_ROOT, { recursive: true });
   return fs.mkdtempSync(path.join(RUN_ROOT, prefix));
 };
