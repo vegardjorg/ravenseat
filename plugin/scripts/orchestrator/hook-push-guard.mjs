@@ -661,7 +661,11 @@ export function decideShell(p, ctx = {}) {
   if (!gitContext && !guarded && !maybeOverride) return quiet();
   // Gate evidence (lib/gateEvidence.js): a queue agent may not record or touch it (deny; the orchestrator is free).
   // agentGuard.queueRules false lifts it with the other queue agent rules.
-  const tamper = guarded && agentGuard.queueRules ? require('./lib/gateEvidence.js').tamperReason(command) : null;
+  // BATCH-S5 fix round 2 (review M1): the gate budget history (lib/gateBudget.js BUDGET_LOG) the same way.
+  const tamper =
+    guarded && agentGuard.queueRules
+      ? (require('./lib/gateEvidence.js').tamperReason(command) ?? require('./lib/gateBudget.js').budgetLogShellReason(command))
+      : null;
   // FR-6 (wired by gh1 item 4): the way out for a file of the agent's own whose text names a state file.
   if (tamper) return out('deny', `push-guard: ${tamper}. ${require('./lib/controlFiles.js').SHELL_WAY_OUT}`, 'state-file');
   // The main tree's control files (lib/controlFiles.js, controlFiles.guard): a queue agent's shell line that writes

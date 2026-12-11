@@ -803,6 +803,12 @@ checkout or with ravenseat's own `--evidence` run:
   direct write to `gate-evidence.json` anywhere, and to the data folder's `queue.json` and `base-health.json`. The
   main session is never stopped, and the hook is inert without `queue.config.json`. Both are guards against mistakes
   and casual forgery, not a security boundary: the agents run as the same OS user.
+- The gate budget history (`gate-budget-runs.jsonl` in the data folder, `lib/gateBudget.js`): only `gates.mjs` writes
+  it, one row per `--quick` command that printed its pick and ran to its end. A queue agent's shell line that names it
+  and a file tool write to it are denied, the same way as the state files. What stays open, bounded and not closed:
+  a gated command can print its own `test:changed: FULL:` line, so its run gets the full-suite budget and adds a
+  full row. `gates.budgetCeilingSec` (default 5400 s) caps every budget, and so the evidence lease
+  (3 x the granted budget + 600 s).
 - Write warnings for tracks: the same hook never stops a track's write, but it tells the track (once per file and kind,
   as added context) when the write will be stopped later: a protected path the task does not own (merge stops on it),
   a new skip or focus marker in a test file, or a test file that loses all its assertions (receive flags it as

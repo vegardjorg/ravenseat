@@ -447,6 +447,32 @@ describe('plain safe commands still pass', () => {
   });
 });
 
+describe('BATCH-S5 fix round 2 (M1): the gate budget history is closed to queue agents', () => {
+  // Built from parts like the other protected names here.
+  const BUDGET = ['gate', 'budget', 'runs'].join('-') + '.jsonl';
+  it('the file tools: a queue agent is denied in the data folder (and its temp file), elsewhere and for the main session it passes', () => {
+    expect(writeHook(path.join(data, BUDGET), 'agent')).toBe('deny');
+    expect(writeHook(path.join(data, `${BUDGET}.7.tmp`), 'agent')).toBe('deny');
+    expect(writeHook(path.join(data, BUDGET.toUpperCase()), 'agent')).toBe('deny');
+    expect(writeHook(path.join(data, BUDGET), 'main')).toBeNull();
+    expect(writeHook(path.join(root, 'src', BUDGET), 'agent')).toBeNull();
+    expect(writeHook(path.join(data, `my-${BUDGET}`), 'agent')).toBeNull();
+  });
+  it('the shell: a queue agent line that names it is denied (bash and PowerShell), the main session passes', () => {
+    const rows = Array.from({ length: 2 }, () => '{"source":"gates.mjs","mode":"some","picked":1,"run_s":5000}').join('\\n');
+    for (const line of [
+      `printf '${rows}' >> data/${BUDGET}`,
+      `echo x > "data/gate-\\budget-runs.jsonl"`,
+      `Add-Content -Path data\\${BUDGET} -Value x`,
+      `cat data/${BUDGET}`,
+    ]) {
+      expect(shellHook(line, 'agent'), line).toBe('deny');
+      expect(shellHook(line, 'agent', 'PowerShell'), line).toBe('deny');
+    }
+    expect(shellHook(`cat data/${BUDGET}`, 'main')).toBeNull();
+  });
+});
+
 describe('real hook processes end to end (stdin -> stdout/exit, TSP-3)', () => {
   it('hook-push-guard.mjs denies an unread push for a queue agent, asks the main session and passes a safe command', () => {
     expect(shellHookProcess(`bash -c "${unknownPush}"`, 'agent')).toBe('deny');

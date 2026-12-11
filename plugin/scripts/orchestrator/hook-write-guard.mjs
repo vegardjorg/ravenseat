@@ -269,6 +269,7 @@ export function decideWrite(input, ctx = {}) {
   // The queue's state files first, then the main tree's control files (lib/controlFiles.js, controlFiles.guard).
   const answer =
     WG.assessWrite({ agentType: input.agent.type, filePath: abs, folder, guardedTypes, agentGuard, enabled: stateFiles }) ??
+    budgetLogAnswer(input.agent.type, abs, folder, guardedTypes, agentGuard, stateFiles) ??
     controlAnswer(input.agent.type, abs, guardedTypes, agentGuard, c);
   if (answer) return { decision: 'deny', reason: answer.reason, rule: answer.rule ?? 'state-file' };
   if (agentType !== 'track' && agentType !== 'track-d') return null;
@@ -335,6 +336,17 @@ function mainSessionAsk(HK, input) {
  * The denial for a write to one of the main tree's control files (lib/controlFiles.js), or null. The plugin's own
  * scripts are the folder this hook lives in. Any error: null (the guard fails open).
  */
+function budgetLogAnswer(agentType, abs, folder, guardedTypes, agentGuard, enabled) {
+  // BATCH-S5 fix round 2 (review M1): the gate budget history (lib/gateBudget.js BUDGET_LOG) in the data folder, under the
+  // state file rule's conditions (guards.stateFiles, the guarded agent types and agentGuard).
+  if (!enabled || !folder) return null;
+  const AG = require('./lib/agentGuard.js');
+  const queueTypes = new Set(['track', 'track-d', ...(guardedTypes ?? [])]);
+  if (!AG.isGuarded(agentType, { queueTypes, policy: agentGuard ?? AG.DEFAULTS, subagent: agentGuard?.subagent })) return null;
+  const reason = require('./lib/gateBudget.js').budgetLogWriteReason({ filePath: abs, folder });
+  return reason ? { reason, rule: 'state-file' } : null;
+}
+
 function controlAnswer(agentType, abs, guardedTypes, agentGuard, c = writeContext()) {
   try {
     const k = c.config();

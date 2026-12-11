@@ -222,9 +222,38 @@ function ownRows(rows) {
   return (rows ?? []).filter((r) => r?.source === OWN_SOURCE);
 }
 
+/**
+ * BATCH-S5 fix round 2 (review M1): the budget history is a trusted input (forged rows would raise a track's budget to
+ * the ceiling and, through raiseLease, hold the evidence slot for hours), so a queue agent may not touch it. The hooks
+ * call these two under the same conditions as the state file rules (hook-write-guard.mjs decideWrite, hook-push-guard.mjs
+ * decideShell). The shell rule is name based, like the code index's: any line that names the file, reads too.
+ */
+const BUDGET_WORD = BUDGET_LOG.replace(/\.jsonl$/, '');
+const BUDGET_DENIAL = `the gate budget history (${BUDGET_LOG}) is written only by gates.mjs (ravenseat gates); a queue agent may not touch it`;
+
+/** The denial for a queue agent's shell line that names the budget history, or null (read as gateEvidence.js shellForms). */
+function budgetLogShellReason(command) {
+  const t = String(command ?? '').toLowerCase().replace(/["'`]/g, '');
+  return [t.replace(/\\/g, ''), t.replace(/\\/g, '/')].some((f) => f.includes(BUDGET_WORD)) ? BUDGET_DENIAL : null;
+}
+
+/** The denial for a queue agent's file tool write to the budget history (or a temp file of it) in the data folder, or null. */
+function budgetLogWriteReason({ filePath, folder, platform = process.platform }) {
+  if (!filePath || !folder) return null;
+  const path = require('node:path');
+  const PK = require('./pathKey.js');
+  const dataKey = PK.key(folder, { platform });
+  const re = new RegExp(`^${BUDGET_WORD}\\.jsonl(?:\\..*)?$`, 'i');
+  for (const k of PK.keys(filePath, { platform }))
+    if (path.posix.dirname(k) === dataKey && re.test(path.posix.basename(k))) return `Write guard: ${BUDGET_DENIAL}.`;
+  return null;
+}
+
 module.exports = {
   DEFAULTS,
   BUDGET_LOG,
+  budgetLogShellReason,
+  budgetLogWriteReason,
   parseRuns,
   p90,
   history,

@@ -77,6 +77,23 @@ describe('(2) own rows: ownRow and ownRows', () => {
   });
 });
 
+describe('(2) fix round 2 (M1): the budget history is closed to a queue agent', () => {
+  const data = path.join(os.tmpdir(), 'gb-data');
+  it('the file tools: the data folder file and its temp files, in any case; not elsewhere or a longer name', () => {
+    expect(GB.budgetLogWriteReason({ filePath: path.join(data, 'gate-budget-runs.jsonl'), folder: data })).toMatch(/only by gates\.mjs/);
+    expect(GB.budgetLogWriteReason({ filePath: path.join(data, 'gate-budget-runs.jsonl.4.tmp'), folder: data })).toBeTruthy();
+    expect(GB.budgetLogWriteReason({ filePath: path.join(data, 'GATE-BUDGET-RUNS.JSONL'), folder: data, platform: 'win32' })).toBeTruthy();
+    expect(GB.budgetLogWriteReason({ filePath: path.join(data, 'sub', 'gate-budget-runs.jsonl'), folder: data })).toBe(null);
+    expect(GB.budgetLogWriteReason({ filePath: path.join(data, 'my-gate-budget-runs.jsonl'), folder: data })).toBe(null);
+    expect(GB.budgetLogWriteReason({ filePath: path.join(data, 'gate-budget-runs.jsonl'), folder: null })).toBe(null);
+  });
+  it('the shell: any line naming it, as the shell reads it; other lines pass', () => {
+    for (const c of ['cat .queue/gate-budget-runs.jsonl', 'echo x >> .queue\\GATE-BUDGET-RUNS.jsonl', 'rm gate-"budget"-runs.jsonl', 'rm gate\\-budget-runs.jsonl'])
+      expect(GB.budgetLogShellReason(c), c).toMatch(/gate-budget-runs\.jsonl/);
+    for (const c of ['cat .queue/test-runs.jsonl', 'ravenseat gates --precheck', '']) expect(GB.budgetLogShellReason(c), c).toBe(null);
+  });
+});
+
 // ---- gates.mjs end to end: rows in test-runs.jsonl do not move the budget; gates.mjs's own rows do ----
 
 const GATES = path.join(path.resolve(__dirname, '..', '..'), 'gates.mjs');

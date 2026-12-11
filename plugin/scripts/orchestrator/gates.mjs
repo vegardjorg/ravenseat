@@ -1135,7 +1135,12 @@ if (mode === 'full' && START.sha && START.clean === true && evidenceWanted().wan
     if (file && GE.deltaProofOn(K)) {
       const plan = GE.deltaPlan(GE.readStore(file).entries, { sha: START.sha, cfg: K, git: (a) => git(...a) });
       if (plan.ok) {
-        const hint = `FULL: delta proves this: ravenseat gates --delta (only tests and docs changed since the ${plan.red ? 'red' : 'green'} full run at ${plan.base.slice(0, 12)}, ${plan.back} commit(s) back). The full run goes on.`;
+        // Review L2 (fix round 2): a red base is worded apart: --delta proves the tip only when that run's failing files
+        // pass in it, so the line says "can prove" and names the rerun.
+        const since = `only tests and docs changed since the ${plan.red ? 'red' : 'green'} full run at ${plan.base.slice(0, 12)}, ${plan.back} commit(s) back`;
+        const hint = plan.red
+          ? `FULL: delta can prove this: ravenseat gates --delta (${since}; it proves the tip only if that run's failing files pass now). The full run goes on.`
+          : `FULL: delta proves this: ravenseat gates --delta (${since}). The full run goes on.`;
         console.log(hint);
         if (logFile) fs.appendFileSync(logFile, `${hint}\n`);
       }
@@ -1785,6 +1790,8 @@ function dynamicBudgetFor(t0) {
   if (!DYNAMIC_BUDGET) return null;
   const floorSec = BUDGET_FLOOR_SEC;
   return (pick) => {
+    // Review L3 (fix round 2): the pick is the command's own output, so a command can claim `test:changed: FULL:` and
+    // get the full-suite budget and a full row. Bounded by gates.budgetCeilingSec, not closed (docs/orchestration.md).
     commandPick = pick;
     let factor = 1;
     try {
@@ -1817,10 +1824,18 @@ function raiseLease(grantedSec) {
   if (!s?.dir || !s.holder) return;
   try {
     const file = path.join(s.dir, 'holder.json');
-    const text = GBUD.raisedHolderText(fs.readFileSync(file, 'utf8'), s.holder, GBUD.leaseCeilingSec(grantedSec));
+    const ceiling = GBUD.leaseCeilingSec(grantedSec);
+    const text = GBUD.raisedHolderText(fs.readFileSync(file, 'utf8'), s.holder, ceiling);
     if (!text) return;
     const tmp = path.join(s.dir, `holder.json.${process.pid}.tmp`);
     fs.writeFileSync(tmp, text);
+    // Review L1 (fix round 2): the holder is checked again right before the rename, so a waiter that took the slot
+    // while the temp file was written is not overwritten. This narrows the window to the rename itself (no
+    // compare-and-swap on every platform); a waiter only takes a slot it judged stale, and this holder is alive.
+    if (!GBUD.raisedHolderText(fs.readFileSync(file, 'utf8'), s.holder, ceiling)) {
+      fs.rmSync(tmp, { force: true });
+      return;
+    }
     fs.renameSync(tmp, file);
     s.holder.ceilingSec = JSON.parse(text).ceilingSec;
   } catch {
