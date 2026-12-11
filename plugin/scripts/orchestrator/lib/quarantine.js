@@ -105,7 +105,7 @@ function read(file) {
     return e?.code === 'ENOENT' ? { entries: [], invalid: [] } : { entries: [], invalid: [{ index: null, why: 'the file could not be read' }] };
   }
   try {
-    return parse(JSON.parse(raw.replace(/^﻿/, '')));
+    return parse(JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw));
   } catch {
     return { entries: [], invalid: [{ index: null, why: 'the file is not valid JSON' }] };
   }
@@ -120,7 +120,6 @@ function expired(entry, day) {
   return !realDay(entry?.expires) || String(entry.expires) < String(day);
 }
 
-// eslint-disable-next-line no-control-regex
 const ANSI = /\u001b\[[0-9;]*m/g;
 const RPC = /\[vitest-(?:worker|pool)\]:\s*Timeout calling "|Timeout calling "on[A-Za-z]+"/;
 
