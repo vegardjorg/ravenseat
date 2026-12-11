@@ -9,6 +9,12 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'fs
 import { createRequire } from 'module';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { cleanEnv } from './helpers/runNode';
+
+// Hermetic child env (hermeticEnv.test.ts): no inherited QUEUE_*, RAVENSEAT_* or GIT_*.
+function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+}
 
 const ORCH = join(__dirname, '..');
 const require = createRequire(import.meta.url);
@@ -35,15 +41,14 @@ describe('one compaction (PreCompact, then SessionStart compact) for the bound o
   let folder: string;
   const run = (input: object) =>
     execFileSync(process.execPath, [join(ORCH, 'hook-after-compact.mjs')], {
-      env: {
-        ...process.env,
+      env: childEnv({
         QUEUE_ROOT: folder,
         QUEUE_FOLDER: folder,
         QUEUE_CONFIG: join(folder, 'queue.config.json'),
         QUEUE_TIME_LOG: join(folder, 'times.jsonl'),
         // Not a repo: the unpushed count never reads the real repo.
         QUEUE_GIT: folder,
-      },
+      }),
       encoding: 'utf8',
       input: JSON.stringify(input),
     });

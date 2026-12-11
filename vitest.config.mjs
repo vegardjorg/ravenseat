@@ -12,6 +12,7 @@ const KEEP_ENV = new Set([
   'RAVENSEAT_TEST_RUN_OUT', // test:changed's count file for scripts/test-run-reporter.mjs
   'RAVENSEAT_TEST_RUNS', // the local test run log (scripts/test-runs.mjs)
   'RAVENSEAT_TEST_RUNS_LOG',
+  'RAVENSEAT_REDTEAM_REPORT',
 ]);
 for (const name of Object.keys(process.env)) {
   const up = name.toUpperCase();

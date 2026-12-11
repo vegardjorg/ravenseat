@@ -12,6 +12,11 @@ import path from 'node:path';
 import { cleanEnv, runNode } from './helpers/runNode';
 import { copyRepo } from './fixtures/gitTemplate';
 
+// Hermetic child env (hermeticEnv.test.ts): no inherited QUEUE_*, RAVENSEAT_* or GIT_*.
+function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+}
+
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 const ORCH = path.join(ROOT, 'scripts', 'orchestrator');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
@@ -33,7 +38,7 @@ function main() {
   temporary.push(folder);
   const repo = path.join(folder, 'repo');
   fs.mkdirSync(repo);
-  const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: childEnv() }).trim();
   copyRepo(repo, { branch: 'main', files: { 'README.md': 'start\n', 'src/a.js': 'module.exports = 1;\n' }, message: 'start' });
   const FULL = `node -e "process.exit(0)"`;
   const configFile = path.join(folder, 'queue.config.json');
