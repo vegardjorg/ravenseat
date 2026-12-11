@@ -10,6 +10,9 @@
 //   (lib/logic/validate.js) against the tasks before it and the project register, the cycle check, then the stored
 //   defaults (value, content_min, the empty lists), status (statusAtAdd unless the spec sets one), added_at and the
 //   client/model normalizing. A task validate refuses throws, so a test can never seed a queue the CLI would refuse.
+// A status the spec sets is kept (validate still refuses an unknown one): that is the test's start state, past what add
+// writes, and nothing of the step that reaches it is done (no started, branch or attempts for `running`, no merge for
+// `done`). A test that reads those fields sets them in the spec too (example-RV15).
 // What it does not do: the add guards that need the CLI's context (the small-task guard, the batch queue, a track's
 // proposal rules, owned_files globs, moving a long mission to a file). A test of those runs `add` itself.
 // The contract test (__tests__/seedQueue.test.ts) seeds the same tasks here and through the CLI and compares the fields,
@@ -73,6 +76,7 @@ export function addSeedTask(queue: Record<string, any>, task: SeedTask, opts: { 
   const errors: string[] = L.validate(n, queue.tasks, queue.projects);
   if (!errors.length) errors.push(...L.cycleError({ status: 'waiting', ...n }, [...queue.tasks, { status: 'waiting', ...n }]));
   if (errors.length) throw new Error(`seedQueue: ${n.id ?? '(without id)'} would be refused by add: ${errors.join('; ')}`);
+  // A set status is the test's start state, kept as given (see the header): add itself writes only statusAtAdd's.
   const status = n.status ?? L.statusAtAdd(n, queue.tasks, { approved: false });
   const stored: SeedTask = {
     value: 5,

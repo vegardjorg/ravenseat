@@ -404,8 +404,13 @@ function release(lockDir, me) {
   } catch {
     return false;
   }
-  // Could not be removed: left to the rule (this pid is gone soon).
-  if (!removeWithRetry(path.join(lockDir, tokenName(me.generation)))) return false;
+  // Could not be removed: a leftover, as a back-out's (RACE-3b), so a later acquire of this folder in this process
+  // knows it as its own and never waits on its own live pid; the next round (or the give-up) tries the delete again.
+  const name = tokenName(me.generation);
+  if (!removeWithRetry(path.join(lockDir, name))) {
+    LEFTOVERS.set(me.nonce, { lockDir, name, pid: me.pid, hostname: me.hostname });
+    return false;
+  }
   // What my takeover could not delete, while it is still the same bytes it was judged by.
   for (const d of debris ?? []) removeIfSame(d.file, d.text);
   removeFolderIfEmpty(lockDir);

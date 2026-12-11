@@ -168,7 +168,8 @@ function acquire(
     sleep(Math.min(RETRY_POLL_MS, left));
   }
   if (!got.ok) {
-    const holder = holderOf(got.state?.tokens?.[0]?.owner);
+    // The first token with a usable owner (RACE-3b): an unreadable or vanished newer token never hides a live one below it.
+    const holder = holderOf((got.state?.tokens ?? []).find((t) => namedOwner(t.owner))?.owner);
     return { ok: false, file, holder, ...(holderSeen(got, host) ? {} : { seen: seenText(got.state) }) };
   }
   if (got.tookOver) tookOver = { holder: holderOf(got.previous), reason: got.tookOver };
