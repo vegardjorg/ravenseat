@@ -83,9 +83,10 @@ export function cmdResolve() {
     // without an answer (a condition marked met) is no decision. The rows are written after the save, below.
     const rows = s.answer == null ? [] : decisionRowsFor(queue, sp, { answer, choice, now });
     const action = before ? applyChoiceAction(queue, sp[0], before, choice, now) : null;
-    return { stored: s.answer, added, triage, checkpoint, rows, action };
+    return { stored: s.answer, added, triage, checkpoint, rows, action, unblocked: s.unblocked ?? [] };
   });
   logEvent(r.rows);
+  for (const id of r.unblocked ?? []) console.log(`${id}: every question it asked is answered; its block is closed. RESUME: ravenseat resume ${id} --reason context (the answer is in its mission).`);
   if (r.action) {
     console.log(r.action.line);
     if (r.action.added?.length) logTime(r.action.task, 'files-added', QACT.resultLine(sp[0], r.action.result));

@@ -417,7 +417,30 @@ function resolve(queue, ids, { answer = null, choice = null, by = null, early = 
     if (s != null) resolutions[id].logged = false;
   }
   queue.resolutions = resolutions;
-  return { resolved: list, error: [], answer: s };
+  return { resolved: list, error: [], answer: s, unblocked: closeAnsweredBlocks(queue, { now }) };
+}
+
+/**
+ * Closes each open track-question or owner-question block whose registered questions are all resolved (mutates the
+ * tasks). Before, only `resume` closed it, so an answered PARTIAL track sat in review with an open block and fell out
+ * of decide, pulse and merge until someone remembered it (REVIEW-PILE 11.12). The task is then ready for the
+ * orchestrator: pulse-check lists it as RESUME.
+ * @returns {string[]} the ids of the tasks whose block was closed
+ */
+function closeAnsweredBlocks(queue, { now = new Date().toISOString() } = {}) {
+  const M = require('./monitor.js');
+  const resolved = new Set(queue?.resolved ?? []);
+  const out = [];
+  for (const o of queue?.tasks ?? []) {
+    if (['done', 'cancelled', 'external'].includes(o.status)) continue;
+    const open = M.openBlockOf(o);
+    if (!open || (open.code !== 'track-question' && open.code !== 'owner-question')) continue;
+    const reg = Array.isArray(open.registered) ? open.registered : [];
+    if (!reg.length || !reg.every((id) => resolved.has(id))) continue;
+    M.closeBlock(o, { now: Date.parse(now) });
+    out.push(o.id);
+  }
+  return out;
 }
 
 /** Resolutions with an answer that is not entered in the decision log yet (the orchestrator enters them and runs --mark-logged). */
@@ -763,6 +786,7 @@ module.exports = {
   pickChoice,
   choiceAnswer,
   resolve,
+  closeAnsweredBlocks,
   unlogged,
   markLogged,
   questionOverview,

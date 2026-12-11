@@ -1,0 +1,60 @@
+'use strict';
+// REVIEW-PILE (owner 11.12): pulse-check was blind to the review column. A task delivered, got its answer or its
+// reviews, and then sat in review for hours with nothing listing it (stuckSweep's staleReview waits 3 days and is no
+// ACTION). These are the ACTION lines for a review task nobody has touched for `idleMin` minutes:
+//   RESUME   every question it asked is answered, but no round runs (the answer is in its mission)
+//   STUCK    an open block that is not the owner's (gate-red, merge-guard, merge-stopped, ...)
+//   IDLE     no block: close its review items and merge it, or start the fix round its findings need
+// A task that waits on an unanswered owner question is the owner's, never an ACTION (pulse-check rule). Pure: the
+// queue in, lines out.
+
+const OWNER_CODES = new Set(['track-question', 'owner-question']);
+
+function lastTouch(o) {
+  const times = [o.review_at, o.report_received, o.started];
+  for (const b of Array.isArray(o.blocks) ? o.blocks : []) times.push(b.from, b.to);
+  for (const r of Array.isArray(o.remarks) ? o.remarks.slice(-3) : []) times.push(r?.time);
+  for (const x of Array.isArray(o.attempts) ? o.attempts.slice(-1) : []) times.push(x?.started, x?.ended);
+  let best = 0;
+  for (const t of times) {
+    const ms = typeof t === 'number' ? t : Date.parse(t ?? '');
+    if (Number.isFinite(ms) && ms > best) best = ms;
+  }
+  return best;
+}
+
+function openBlock(o) {
+  const list = Array.isArray(o.blocks) ? o.blocks : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) if (list[i] && !list[i].to) return list[i];
+  return null;
+}
+
+/**
+ * @param {object} queue
+ * @param {{ now?: number, idleMin?: number, cli?: string }} [opts]
+ * @returns {string[]} one ACTION line per idle review task
+ */
+function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravenseat' } = {}) {
+  const resolved = new Set(queue?.resolved ?? []);
+  const out = [];
+  for (const o of queue?.tasks ?? []) {
+    if (o.status !== 'review' || o.picked_by) continue;
+    const block = openBlock(o);
+    const reg = Array.isArray(block?.registered) ? block.registered : [];
+    const answered = block && OWNER_CODES.has(block.code) && reg.length > 0 && reg.every((id) => resolved.has(id));
+    if (block && OWNER_CODES.has(block.code) && !answered) continue;
+    const touched = lastTouch(o);
+    const idle = touched ? Math.round((now - touched) / 60_000) : null;
+    if (idle != null && idle < idleMin) continue;
+    const since = idle == null ? '' : ` (untouched ${idle >= 120 ? `${Math.round(idle / 60)} h` : `${idle} min`})`;
+    if (answered)
+      out.push(`RESUME ${o.id}${since}: every question it asked is answered (${reg.join(', ')}). Next: ${cli} resume ${o.id} --reason context, and start the agent line it prints.`);
+    else if (block)
+      out.push(`STUCK ${o.id}${since}: in review with block ${block.code}${block.note ? ` (${String(block.note).slice(0, 80)})` : ''}. Next: ${cli} show ${o.id}, then a fix round (${cli} resume ${o.id} --reason fix) or ${cli} unblock ${o.id} and merge.`);
+    else
+      out.push(`IDLE ${o.id}${since}: in review, nothing open on it. Next: ${cli} review-item ${o.id} (close or map the findings), then ${cli} merge ${o.id}; or a fix round when a finding needs one.`);
+  }
+  return out;
+}
+
+module.exports = { reviewIdleItems, lastTouch };

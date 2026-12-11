@@ -885,6 +885,7 @@ export function cmdPulseCheck() {
     ...runItems(),
     ...processItems(),
     ...wiringItems(queue),
+    ...require('./lib/reviewIdle.js').reviewIdleItems(queue, { idleMin: CONFIG.stuck?.reviewIdleMin ?? 60, cli: CLI }),
     ...(auto.active ? [] : batchItems(queue)),
     ...conflictPulseItems(),
     ...autoAcceptItems(queue),
