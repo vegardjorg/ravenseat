@@ -473,6 +473,48 @@ function setMotion(on) {
   else store.setItem(window.QueueMotion.STORAGE_KEY, 'off');
   applyMotionMark();
 }
+// ---- Event effects (BANIM-B, queue-board/motion.js) ----
+// A state diff between two polls (only the column and the gate colour of each card, and the "Waiting on you" count)
+// finds the events that tell the owner something; draw() shows each once. The red edge of a failed gate stays until
+// the owner opens or touches the card, or the gate is green again. With "Board animations" off or reduced motion
+// nothing is marked (html[data-motion='off'] in board.css also hides an edge that is already there).
+let eventVersion = null; // the queue version of the last diff
+let eventBefore = null; // QueueMotion.snapshot of that version
+let waitingBefore = null; // the "Waiting on you" count then
+let failedUnseen = new Set(); // ids with a red gate the owner has not looked at yet
+/** The "Waiting on you" count as the button shows it (board/decide.js), or the server's count. */
+function waitingCount() {
+  if (typeof decisionItems === 'function' && window.QueueDecisions) return decisionItems().length;
+  return t.data?.inbox?.count ?? 0;
+}
+/** The events since the last queue version (null when the version is the same, or on the first one). */
+function diffEvents() {
+  const M = window.QueueMotion;
+  if (!M?.events || !t.data || eventVersion === t.version) return null;
+  const after = M.snapshot(t.data.columns);
+  const waitingNow = waitingCount();
+  const first = eventBefore === null;
+  const result = first ? null : M.events(eventBefore, after);
+  failedUnseen = M.unseenFailed(failedUnseen, result, after);
+  const on = motionAllowed();
+  if (!first && on && M.waitingRose(waitingBefore, waitingNow)) M.mark($('inbox'), 'waiting');
+  eventBefore = after;
+  waitingBefore = waitingNow;
+  eventVersion = t.version ?? null;
+  return on ? result : null;
+}
+/** Seen: opening or touching a card with a red edge takes the edge away. */
+function failedSeen(e) {
+  const card = e.target?.closest?.(MOTION_SELECTOR);
+  const id = card?.dataset.id;
+  if (!id || !failedUnseen.has(id)) return;
+  failedUnseen.delete(id);
+  for (const c of main.querySelectorAll(`.summary[data-id="${CSS.escape(id)}"]`))
+    c.classList.remove(window.QueueMotion?.FAILED_EDGE ?? 'motion-failed');
+}
+main.addEventListener('pointerdown', failedSeen);
+main.addEventListener('keydown', failedSeen);
+
 applyMotionMark();
 reducedMotion?.addEventListener?.('change', () => {
   applyMotionMark();
@@ -497,6 +539,7 @@ function draw() {
   const motionBefore = animate ? window.QueueMotion.capture(main, MOTION_SELECTOR) : null;
   motionVersion = t.version ?? null;
   motionView = t.view;
+  const events = diffEvents();
   const focus = document.activeElement?.closest?.('[data-id], [data-pid]');
   const focusKey = focus ? (focus.dataset.id ?? `lane:${focus.dataset.pid}`) : null;
   const scrolling = new Map(
@@ -727,6 +770,13 @@ function draw() {
   }
   // After focus and scroll are back: the cards slide from where they were (t.lastMotion: what moved and the cost in ms).
   if (motionBefore) t.lastMotion = window.QueueMotion.play(main, motionBefore, { selector: MOTION_SELECTOR });
+  // The event effects (BANIM-B): the red edges on every drawing (new nodes too), the one-shot washes and rings once.
+  if (window.QueueMotion?.edges) {
+    if (t.selected) failedUnseen.delete(String(t.selected));
+    window.QueueMotion.edges(main, MOTION_SELECTOR, failedUnseen);
+    if (events?.items.length) window.QueueMotion.markAll(main, MOTION_SELECTOR, events.items);
+    t.lastEvents = events ?? t.lastEvents ?? null;
+  }
   markChain();
   drawStripe();
   // The selection menu was drawn before the board was rebuilt: place it next to its box on the new board.
