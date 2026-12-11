@@ -25,6 +25,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `merge --batch --plan` weighs the batch against solo quick gates (picks from receive's gate log, run times from test-runs.jsonl) and prints one BATCH or SOLO verdict; a pick under 20 % merges solo, and the pulse names a batch that pays (MB-1).
 - The pulse can merge waiting tasks itself when more than merge.autoBatch are ready (off by default for now): one locked run plans, merges the batch, then the cost-solo tasks in order; a PARTIAL that a later round replaced now says receive first (AUTO-BATCH).
 - `ravenseat setup --settings` writes the permission rules of the Permission prompts switches into .claude/settings.local.json, removes only what it recorded, and offers old hand rules for adoption (`--adopt-permissions`) (PERM-5).
+- `settings set permissions.*` (and the board's switch) syncs those rules in the same call and puts the switch back if the sync fails; turning a switch on from the Claude Code session asks you, also with approvals.ask off (rule permission-grant, PERM-6).
 - add and start check a mission's "Owned files:" statement against owned_files (planChecks.ownershipProse: warn, refuse or off), and the mission-path warning skips paths owned by suffix, gitignored paths, Source paragraphs and inline "Do NOT touch" sentences, naming at most 3 (OWN-1).
 
 ### Fixed
