@@ -329,10 +329,15 @@ function parseRed(out) {
 }
 
 /**
- * gates.mjs exit codes that are no verdict, neither green nor red (RV-BM2): 3 not completed (a wait for a slot or the
+ * gates.mjs exit codes that are no verdict, neither green nor red (RV-BM2): 2 a usage stop (r1), 3 not completed (a wait for a slot or the
  * evidence lock gave up, a hold was lost), 4 NOT RUN, 7 the disk under loadGuard.minFreeDiskGb (the run never started).
  */
-const NO_VERDICT_EXITS = Object.freeze({ 3: 'not completed', 4: 'not run', 7: 'the disk is under the free-disk floor, the run did not start' });
+const NO_VERDICT_EXITS = Object.freeze({
+  2: 'a usage stop, the run did not start',
+  3: 'not completed',
+  4: 'not run',
+  7: 'the disk is under the free-disk floor, the run did not start',
+});
 /**
  * The exit codes of one red-files run (through `ravenseat heavy`, cli/heavy.mjs) that are no verdict: 2 a usage error or
  * a line too long to start, 124 the lane's time cap, 127 a program that is not there, 130 a signal; and gates.mjs's own.
@@ -361,6 +366,55 @@ function gateVerdict({ code, out }) {
     return { ok: false, notRun: 'the gate stopped at its time budget with nothing red (no verdict)' };
   return { ok: false, ...parseRed(out) };
 }
+
+/**
+ * The tee the batch gate runs under (RV-BM2 r1). gates.mjs's stdout is passed on live (the console, or a wait-mode run's
+ * <id>.out, so its "still running" lines keep the pulse's quiet-time check fed) AND written to a file of its own, which
+ * gateVerdict reads (the commands' output never reaches gates.mjs's stdout). Started as `node -e` with teeArgs, so it is
+ * plain CommonJS and uses nothing from this module's scope. gates.mjs runs under lib/treeRun.js's guard (its tree ends
+ * when the tee dies). At `maxMs` the tree is ended, a BATCH GATE CUT OFF line written, and the tee exits 3 (not
+ * completed: no verdict, as gates.mjs's own exit 3); a gate that ended without an exit code is exit 3 too.
+ * argv: <outFile> <maxMs> <treeRun.js> <node args of the gate...>
+ */
+function batchGateTee() {
+  const fs = require('node:fs');
+  const { spawn } = require('node:child_process');
+  const [outFile, maxMs, treeRun, ...gateArgs] = process.argv.slice(1);
+  const TR = require(treeRun);
+  const fd = fs.openSync(outFile, 'w');
+  const both = (chunk) => {
+    process.stdout.write(chunk);
+    fs.writeSync(fd, chunk);
+  };
+  const child = spawn(process.execPath, TR.guardExecArgs(gateArgs), {
+    stdio: ['ignore', 'pipe', 'inherit'],
+    detached: process.platform !== 'win32',
+    windowsHide: true,
+  });
+  let cut = false;
+  const timer = setTimeout(() => {
+    cut = true;
+    TR.killTree(child.pid);
+  }, Number(maxMs));
+  child.stdout.on('data', both);
+  child.on('error', (e) => {
+    clearTimeout(timer);
+    both(`BATCH GATE NOT STARTED: ${e.message}\n`);
+    fs.closeSync(fd);
+    process.exitCode = 3;
+  });
+  child.on('close', (code) => {
+    clearTimeout(timer);
+    if (cut) both(`BATCH GATE CUT OFF: the gate ran past its bound of ${Math.round(Number(maxMs) / 1000)} s; its tree was ended (no verdict)\n`);
+    fs.closeSync(fd);
+    process.exitCode = cut || !Number.isInteger(code) ? 3 : code;
+  });
+}
+
+/** The node argv that runs `gateArgs` (node arguments: the script and its options) under batchGateTee. Pure. */
+const teeArgs = ({ outFile, maxMs, gateArgs }) => [
+  '-e', `(${batchGateTee.toString()})()`, '--', outFile, String(maxMs), path.join(__dirname, 'treeRun.js'), ...gateArgs,
+];
 
 /**
  * The verdict of one red-files run from its exit code: false green (0), null no verdict (no exit code: cut off or not
@@ -953,6 +1007,7 @@ module.exports = {
   FILES_NO_VERDICT_EXITS,
   gateVerdict,
   filesVerdict,
+  teeArgs,
   receiveWaived,
   findCulprit,
   runBatch,

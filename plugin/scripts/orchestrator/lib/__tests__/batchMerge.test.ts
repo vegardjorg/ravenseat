@@ -686,6 +686,55 @@ describe('RV-BM2: the pure verdict rules', { concurrent: true, timeout: 240_000 
     expect(BM.gateVerdict({ code: 1, out: 'npm test   RED 3 s: expected "STALLED: x" to be ...' }).notRun).toBeUndefined();
   });
 
+  it('r1: the batch gate tee passes the gate\'s lines on live and keeps them in its file; at its bound the tree ends, exit 3', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-batch-tee-'));
+    temporary.push(dir);
+    const script = path.join(dir, 'gate.js');
+    const seen = path.join(dir, 'seen');
+    // The "gate" prints a progress line and goes on only when the test has RECEIVED that line through the tee (the
+    // marker file), so a line held back until the end (red first: stdout to a file) ends as NOT LIVE, exit 9.
+    fs.writeFileSync(
+      script,
+      [
+        "const fs = require('node:fs');",
+        "console.log('still running, 1 min: npm test');",
+        'const t0 = Date.now();',
+        'const t = setInterval(() => {',
+        `  if (fs.existsSync(${JSON.stringify(seen)})) { clearInterval(t); console.log('ALL GREEN'); process.exitCode = 5; }`,
+        "  else if (Date.now() - t0 > 60000) { clearInterval(t); console.log('NOT LIVE'); process.exitCode = 9; }",
+        '}, 50);',
+        '',
+      ].join('\n'),
+    );
+    const outFile = path.join(dir, 'out.log');
+    /** Runs the tee; the marker is written as soon as the progress line arrives. */
+    const tee = (maxMs: number, file: string) =>
+      new Promise<{ code: number | null; out: string }>((resolve) => {
+        const child = spawn(process.execPath, BM.teeArgs({ outFile: file, maxMs, gateArgs: [script] }), {
+          env: cleanEnv({}), stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let out = '';
+        child.stdout.setEncoding('utf8').on('data', (d: string) => {
+          out += d;
+          if (maxMs > 5000 && out.includes('still running')) fs.writeFileSync(seen, '');
+        });
+        child.on('close', (code) => resolve({ code, out }));
+      });
+    const r = await tee(120_000, outFile);
+    expect(r.out).toBe('still running, 1 min: npm test\nALL GREEN\n');
+    expect(r.code).toBe(5);
+    expect(fs.readFileSync(outFile, 'utf8')).toBe(r.out);
+    fs.rmSync(seen, { force: true });
+    const cutFile = path.join(dir, 'cut.log');
+    const cut = await tee(500, cutFile);
+    expect(cut.code).toBe(3);
+    expect(cut.out).toMatch(/BATCH GATE CUT OFF/);
+    expect(cut.out).not.toContain('ALL GREEN');
+    expect(BM.gateVerdict({ code: cut.code, out: fs.readFileSync(cutFile, 'utf8') }).notRun).toEqual(expect.any(String));
+    // L3: gates.mjs exit 2 (a usage stop) is no verdict.
+    expect(BM.gateVerdict({ code: 2, out: 'use: gates.mjs --quick|--full' }).notRun).toMatch(/usage/);
+  });
+
   it('filesVerdict: 0 green, a cut-off run or an exit that is no verdict null, any other exit red', async () => {
     expect(BM.filesVerdict(0)).toBe(false);
     expect(BM.filesVerdict(1)).toBe(true);

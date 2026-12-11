@@ -564,7 +564,7 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message }) {
   const copy = stagingCopy();
   let gateNo = 0;
   // RV-BM2: the gate's verdict comes from its exit code and its OWN output (lib/batchMerge.js gateVerdict): gates.mjs's
-  // stdout goes to a file of this run (the commands' output is in the log, never on gates.mjs's stdout), so a test that
+  // stdout is teed live to this process's stdout and to a file of this run (the commands' output is in the log, never on gates.mjs's stdout), so a test that
   // prints a "Red test files" or "STALLED" line is never read as the gate's. Both files are removed before each run:
   // the numbers start at 1 in every batch, and a run that ends before gates.mjs writes its log (exit 7, a usage stop)
   // must not leave the last batch's log to be read as this one's.
@@ -580,23 +580,20 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message }) {
     if (injected) ({ code, out } = injected({ step: 'batch-gate', cmd: process.execPath, args, tip: sha, base: mainHead, env }));
     else {
       const cwd = copy.at(sha);
-      console.log(`Batch gate ${gateNo} on ${short(sha)}: its lines in ${outFile}, the commands' output in ${logFile}.`);
-      const fd = fs.openSync(outFile, 'w');
-      let r;
-      try {
-        r = spawnSync(process.execPath, [...args, '--cwd', cwd], {
-          cwd, env, stdio: ['ignore', fd, 'inherit'], windowsHide: true, timeout: BATCH_TIMEOUT_MS.gate,
-        });
-      } finally {
-        fs.closeSync(fd);
-      }
+      // r1: through the tee (lib/batchMerge.js batchGateTee): gates.mjs's lines stay live here (a wait-mode run's <id>.out
+      // keeps moving, so the pulse sees no quiet run) and land in outFile too. The tee holds the gate to
+      // BATCH_TIMEOUT_MS.gate and ends its tree there; this bound is the backstop around the tee.
+      const r = spawnSync(
+        process.execPath,
+        BM.teeArgs({ outFile, maxMs: BATCH_TIMEOUT_MS.gate, gateArgs: [...args, '--cwd', cwd] }),
+        { cwd, env, stdio: 'inherit', windowsHide: true, timeout: BATCH_TIMEOUT_MS.gate + 5 * 60_000 },
+      );
       code = r.status;
       try {
         out = fs.readFileSync(outFile, 'utf8');
       } catch {
         out = '';
       }
-      if (out) process.stdout.write(out.endsWith('\n') ? out : `${out}\n`);
     }
     return BM.gateVerdict({ code, out });
   };
