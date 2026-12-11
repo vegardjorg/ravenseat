@@ -331,8 +331,10 @@ What these tests cannot show, or show to be weak. Read this before you trust the
   contents of a script the agent runs, and an agent runs with your user account. See
   [guarantees and limits](guide.md#guarantees-and-limits).
 - **One machine.** The result below comes from one run on one machine. The same tests run in CI on Ubuntu and Windows
-  on every push, in their own `redteam` job. A local `npm test` leaves out the heavy ones (the files that build a
-  whole project); `npm run redteam`, or naming a red team file on the command line, runs them.
+  on every push, in their own `redteam` job. Locally the heavy ones (the files that build a whole project) run only
+  before a push, on their own: `npm run redteam` is the last step of the full gate. `npm test` and `npm run
+  test:changed` leave them out (test:changed says which), and a run that names other files with them leaves them out
+  too.
 
 ## Result
 

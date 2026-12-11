@@ -2755,11 +2755,33 @@ function stats(argv) {
 }
 
 /**
+ * A heavy red-team file: in __tests__/redteam, builds a whole project (imports ./project, ./merge or ./lab), not
+ * docs.test.ts. The same rule as RED_HEAVY in vitest.config.mjs.
+ */
+export function heavyRedteam(file, read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8')) {
+  const rel = String(file).replace(/\\/g, '/');
+  if (!/__tests__\/redteam\/[^/]+\.test\.(ts|mjs)$/.test(rel) || rel.endsWith('/docs.test.ts')) return false;
+  try {
+    return /from '\.\/(project|merge|lab)'/.test(read(rel));
+  } catch {
+    // error-ignored: an unreadable file is not left out
+    return false;
+  }
+}
+
+/**
  * Runs vitest from node_modules with node itself (no shell, so no quoting or .cmd differences). Gives its exit code.
  * The counting reporter (scripts/test-run-reporter.mjs) writes the test and failed counts to a temp file named in
  * RAVENSEAT_TEST_RUN_OUT, and the row of this run gets them with the run time and exit code.
  */
 function vitest(testFiles, row) {
+  // Owner 11.12: the heavy red-team files run only before push (gates.full: npm run redteam), never with other tests.
+  const heavy = testFiles.filter((f) => heavyRedteam(f));
+  if (heavy.length) {
+    console.log(`test-changed: ${heavy.length} heavy red-team file(s) left out; they run before push (npm run redteam): ${heavy.join(', ')}`);
+    testFiles = testFiles.filter((f) => !heavy.includes(f));
+    if (!testFiles.length) return 0;
+  }
   const bin = path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs');
   let out = null;
   try {

@@ -92,9 +92,12 @@ function testFilesIn(dir, test = () => true) {
 }
 const UNIT_FILES = testFilesIn(LIB_TESTS, (f, text) => !UNIT_SIGNS.test(text));
 const RED_HEAVY = testFilesIn(RED_TESTS, (f, text) => !RED_ALWAYS.has(f) && RED_HEAVY_SIGNS.test(text));
-// Also when the command line names the red-team folder or one of its files (npm run redteam, test:changed picking an
-// edited red-team file, a targeted run by hand): a named file is never dropped without a word.
-const WITH_REDTEAM = process.env.RAVENSEAT_REDTEAM === '1' || process.argv.some((a) => /__tests__[\\/]redteam/.test(a));
+// Owner 11.12: the heavy files run only before push (gates.full: npm run redteam), never with other tests. So also on
+// when every file named on the command line is a red-team path (npm run redteam, a red-team file by hand), and never
+// in a run that names other files or none (npm test, test:changed, which leaves them out with a line).
+const NAMED = process.argv.slice(2).filter((a) => !a.startsWith('-') && !/^(run|list|watch|related|bench)$/.test(a));
+const WITH_REDTEAM =
+  process.env.RAVENSEAT_REDTEAM === '1' || (NAMED.length > 0 && NAMED.every((a) => /__tests__[\\/]redteam/.test(a)));
 
 export default defineConfig({
   test: {
