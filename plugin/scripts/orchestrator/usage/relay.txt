@@ -1,0 +1,11 @@
+node scripts/orchestrator/queue.mjs relay <id> "<owner chat line>" --by owner   (an owner decision for a track that is
+                                                               already running: prints `Owner (mark <m>): <line>` with
+                                                               the owner mark of the task's current round, for the
+                                                               orchestrator to send with SendMessage; records the words
+                                                               on the task (bonus, remarks, changelog). The key is never
+                                                               printed. Every word after the id is the line, words that
+                                                               start with -- too, except --by <who>. A fix round in
+                                                               continue mode (still review) counts as running. Refused
+                                                               without --by owner, from a track worktree, for a task
+                                                               that is not running, for a cloud task, and for a line
+                                                               that is empty, over 2000 characters or carries a mark)
