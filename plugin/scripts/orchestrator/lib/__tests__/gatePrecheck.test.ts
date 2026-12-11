@@ -37,6 +37,13 @@ function clock(step = 1000) {
 
 const nothing = () => false;
 
+/** The child's env: the parent's without GIT_*, HOME and RAVENSEAT_* (hermeticEnv.test.ts), plus `extra`. */
+const childEnv = (extra: Record<string, string>): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const k of Object.keys(env)) if (/^(GIT_|RAVENSEAT_)/i.test(k) || k.toUpperCase() === 'HOME') delete env[k];
+  return { ...env, ...extra };
+};
+
 describe('checksFrom and standardChecks', () => {
   it('gates.precheck as a list: strings and objects, the global budget as the default', () => {
     const c = checksFrom(
@@ -326,7 +333,7 @@ describe('gates.mjs --precheck (end to end)', () => {
   it('PL-FINDING-21: a broken .mjs never gets PRECHECK GREEN in 0 s (off, eslint red, syntax red)', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-precheck-lint-'));
     try {
-      const sh = (...a: string[]) => spawnSync('git', ['-C', root, ...a], { encoding: 'utf8' });
+      const sh = (...a: string[]) => spawnSync('git', ['-C', root, ...a], { encoding: 'utf8', env: childEnv({}) });
       sh('init', '-q', '-b', 'main');
       sh('config', 'user.email', 't@example.com');
       sh('config', 'user.name', 'test');
@@ -344,7 +351,7 @@ describe('gates.mjs --precheck (end to end)', () => {
       sh('checkout', '-q', '-b', 'queue/L');
       // Lint red, syntax fine: node --check passes it, eslint does not.
       fs.writeFileSync(path.join(root, 'broken.mjs'), 'const b = 1;\nexport const a = 2;\n');
-      const env = { ...process.env, QUEUE_ROOT: root, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_TIME_LOG: `${root}-times.jsonl` };
+      const env = childEnv({ QUEUE_ROOT: root, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_TIME_LOG: `${root}-times.jsonl` });
       const run = () => spawnSync(process.execPath, [gates, '--precheck'], { cwd: root, encoding: 'utf8', env });
 
       // gates.precheck [] (the cause of the finding): nothing ran, so the line says OFF, never GREEN; exit 0.
