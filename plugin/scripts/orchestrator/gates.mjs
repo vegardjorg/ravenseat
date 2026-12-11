@@ -555,10 +555,14 @@ function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, befor
       failed,
       timedOut,
       // RV-GWD: a stalled command is not completed either, so it is named with the time-outs (lib/baseHealth.js
-      // timeoutOnly: unverified, never red, unless a command was red before). The ones not started after it are in
-      // neither list (the caller leaves them out of `failed`): they never ran, so a later budget stop on one of them is
-      // a first stop, not a second (repeatedTimeout).
+      // timeoutOnly: unverified, never red, unless a command was red before). The ones not started after it are not
+      // (r1 L1: they never ran, so a later budget stop on one of them is a first stop, not a second: repeatedTimeout).
+      // r2: they stay in `failed` (cli/baseHealth.mjs flakyRecheck reruns entry.failed after a merge, so none is ever
+      // taken for green unrun) and are named apart in notStarted (not_started, which timeoutOnly does not count as red).
+      // lib/gateEvidence.js entry writes not_started only once wired (WIRE in RV-GWD's track result); until then a stall
+      // with commands after it reads red there (fail closed).
       timedOutGates: [...new Set([...timedOutGates, ...stalledGates])],
+      notStarted: [...skippedAfterStall],
       flaky,
       flakyFiles,
       quarantined,
@@ -994,7 +998,7 @@ function medianFullSec(text, n = 5) {
 /** One precheck command: runShell, and the output in the --log file. */
 async function runCommand(command, { timeoutMs }) {
   const r = await runShell(command, { timeoutMs });
-  if (logFile) fs.appendFileSync(logFile, `\n===== ${command} (exit ${r.status ?? 'unknown'}${r.timedOut ? ', timeout' : ''}) =====\n${r.out}`);
+  if (logFile) fs.appendFileSync(logFile, `\n===== ${command} (exit ${r.status ?? 'unknown'}${r.timedOut ? ', timeout' : ''}) =====\n${logQuoted(r.out)}`);
   return r;
 }
 
@@ -1431,7 +1435,7 @@ async function setUpCleanCopy() {
     console.log(`CLEAN COPY: installing the dependencies from the commit's lockfile: ${command}`);
     // The track's code (its postinstall scripts) runs here: the scrubbed environment, as for every gate command.
     const r = await runShell(command, { timeoutMs: (Number(K.baseGate?.timeoutSec) || 900) * 1000 });
-    if (logFile) fs.appendFileSync(logFile, `\n===== clean copy install: ${command} (exit ${r.status ?? 'unknown'}) =====\n${r.out}`);
+    if (logFile) fs.appendFileSync(logFile, `\n===== clean copy install: ${command} (exit ${r.status ?? 'unknown'}) =====\n${logQuoted(r.out)}`);
     if (r.status !== 0 || r.timedOut) {
       const program = require('./lib/gateBroken.js').cannotRun({ command, exit: r.status ?? 1, output: r.out, timedOut: false });
       setupRed(
@@ -2081,8 +2085,8 @@ const deltaProblem =
 const recorded = recordEvidence({
   kind: mode,
   ran: gates,
-  // RV-GWD r1: a command not started after a stall neither failed nor stopped (see recordEvidence timedOutGates).
-  failed: failedGates.filter((c) => !skippedAfterStall.includes(c)),
+  // RV-GWD r2: a command not started after a stall stays in failed (see recordEvidence: timedOutGates, notStarted).
+  failed: failedGates,
   exit: failedCount === 0 && !deltaProblem ? 0 : stallOnly() && !deltaProblem ? STALL_EXIT : 1,
   timedOut: timedOutAny,
   want: WANT,

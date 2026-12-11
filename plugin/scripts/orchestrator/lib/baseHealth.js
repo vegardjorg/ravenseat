@@ -37,8 +37,8 @@
 //     (timed_out_gates), never from output. Never twice in a row (repeatedTimeout): when the run before (the same track's,
 //     the base branch's, or the base verdict) stopped at the budget on the same command, the second stop is red.
 //     RV-GWD: a command gates.mjs's no-progress watchdog stopped (STALLED) is in timed_out_gates too, so a stall is
-//     unverified on the same terms (and red the second time in a row); the ones not started after it are in neither
-//     failed nor timed_out_gates (they never ran, so a later stop on one of them is a first stop).
+//     unverified on the same terms (and red the second time in a row); the ones not started after it are in failed (a
+//     flaky rerun runs them) and not_started, never in timed_out_gates (a later stop on one of them is a first stop).
 //
 // Where the check runs: the main checkout (config root / QUEUE_GIT), which `ravenseat merge` already requires to be on the base
 // branch and where the merge and the quick gates run. A separate worktree would need the shared links (node_modules) to
@@ -369,7 +369,10 @@ function timeoutOnly({ entry = null, log = null } = {}) {
   if (entry.timed_out !== true) return no('red without a time-out');
   const stopped = stoppedCommands(entry);
   if (!stopped.length) return no('the evidence entry does not name the stopped commands');
-  const realRed = commandList(entry.failed).find((c) => !stopped.includes(c));
+  // RV-GWD r2: a command gates.mjs did not start after a stall is in failed (so a flaky rerun runs it) and in
+  // not_started; it is not a real red. An entry without not_started counts every failed command, as before.
+  const notStarted = commandList(entry.not_started);
+  const realRed = commandList(entry.failed).find((c) => !stopped.includes(c) && !notStarted.includes(c));
   if (realRed) return no(`\`${realRed}\` was red before the budget`);
   const text = typeof log === 'string' ? log : '';
   const lines = text.split(/\r?\n/);

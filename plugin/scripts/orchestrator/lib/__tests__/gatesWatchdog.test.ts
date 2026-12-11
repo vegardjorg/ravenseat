@@ -92,20 +92,40 @@ describe('gates.mjs no-progress watchdog', () => {
     expect(r.out).not.toContain('should not start');
     expect(r.out).not.toMatch(/^RED:/m);
     // RV-GWD: not completed, never red. Exit 3 (gates.mjs's NOT COMPLETED code, no verdict for merge --batch), and the
-    // evidence names the stalled command, so timeoutOnly (receive, merge) does not read it as red. The command not started
-    // after it is in neither failed nor timed_out_gates (r1 L1: a later budget stop on it is a first stop, not a second).
+    // evidence names the stalled command in timed_out_gates. The command not started after it is not there (r1 L1: a later
+    // budget stop on it is a first stop, not a second), but it stays in failed (r2: cli/baseHealth.mjs flakyRecheck reruns
+    // entry.failed after a merge, so it is never taken for green unrun) and is named in not_started once
+    // lib/gateEvidence.js writes that field (WIRE); until then timeoutOnly reads the entry as red (fail closed).
     expect(r.status, r.out).toBe(3);
     expect(r.row?.timed_out ?? r.row?.timedOut).toBe(true);
     expect(r.entry, r.out).toBeTruthy();
     expect(r.entry?.ok).toBe(false);
     expect(r.entry?.timed_out).toBe(true);
     expect(r.entry?.timed_out_gates).toEqual([r.quick[0]]);
-    expect(r.entry?.failed).toEqual([r.quick[0]]);
+    expect(r.entry?.failed).toEqual(r.quick);
     const t = BH.timeoutOnly({ entry: r.entry, log: r.logText });
-    expect(t.only, t.reason).toBe(true);
-    expect(t.reason).toMatch(/stalled/);
-    expect(t.commands).toEqual([r.quick[0]]);
+    if (r.entry && 'not_started' in r.entry) {
+      expect(r.entry.not_started).toEqual([r.quick[1]]);
+      expect(t.only, t.reason).toBe(true);
+      expect(t.reason).toMatch(/stalled/);
+      expect(t.commands).toEqual([r.quick[0]]);
+    } else expect(t.only, 'without not_started the not-started command counts as red').toBe(false);
+    // The same entry with the field the WIRE adds: unverified, and only the stalled command counts as stopped.
+    const wired = BH.timeoutOnly({ entry: { ...r.entry, not_started: [r.quick[1]] }, log: r.logText });
+    expect(wired.only, wired.reason).toBe(true);
+    expect(wired.reason).toMatch(/stalled/);
+    expect(wired.commands).toEqual([r.quick[0]]);
   }, 160_000);
+
+  it('every --log write of a command output goes through logQuoted (run loop, stall, reruns, precheck, clean copy install)', () => {
+    // r2: a postinstall or a precheck command could print gates.mjs's own NOT COMPLETED line too. Each `===== <what> =====`
+    // section of the log holds a command's output; none may be written raw.
+    const src = fs.readFileSync(GATES, 'utf8');
+    const writes = src.split(/\r?\n/).filter((l) => /(?:append|write)FileSync\(logFile,.*=====/.test(l));
+    expect(writes.length).toBeGreaterThanOrEqual(6);
+    expect(writes.some((l) => l.includes('clean copy install'))).toBe(true);
+    for (const l of writes) expect(l, l.trim()).toMatch(/=====\\n\$\{logQuoted\((?:r\.)?out\)\}/);
+  });
 
   it("quotes a hung step's own NOT COMPLETED line in the log, so a stall (exit 3) never reads as a wait that gave up", () => {
     const r = run(
@@ -124,6 +144,8 @@ describe('gates.mjs no-progress watchdog', () => {
       expect(text).not.toMatch(/^NOT COMPLETED:/m);
       expect(text.split(/\r?\n/).some((l) => /^\s*NOT COMPLETED:/.test(l))).toBe(false);
     }
+    // A single stalled step, nothing after it: unverified today, with or without not_started.
+    expect(BH.timeoutOnly({ entry: r.entry, log: r.logText }).only).toBe(true);
   }, 160_000);
 
   it('a red step before a stall keeps the run red (exit 1) and timeoutOnly says so', () => {
