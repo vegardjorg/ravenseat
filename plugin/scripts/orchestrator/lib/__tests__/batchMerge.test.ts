@@ -36,6 +36,7 @@ const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.i
 function spawnAsync(cmd: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; timeout?: number; encoding?: string }) {
   const { timeout, encoding: _encoding, ...rest } = options;
   return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+    // hermetic-env: options.env is required by this helper's signature and goes in through `rest` (every caller passes cleanEnv)
     const child = spawn(cmd, args, { ...rest, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
