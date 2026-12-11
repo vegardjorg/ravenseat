@@ -589,6 +589,7 @@ export function cmdStats() {
     for (const l of ES.promptLines(s, 'last 7 days')) console.log(l);
     return;
   }
+  if (a[1] === 'rounds') { const RC = require('./lib/roundCause.js'); const s = RC.causeSummary(read().tasks); if (a.includes('--json')) console.log(JSON.stringify(s, null, 2)); else for (const l of RC.causeLines(s)) console.log(l); return; }
   if (a[1] !== 'comms') die('Use: ravenseat stats comms [--days n] [--transcript <path>] [--json] | ravenseat stats prompts');
   const days = a.includes('--days') ? Number(val('--days')) : 7;
   if (!Number.isInteger(days) || days < 1 || days > 365) die('--days must be a whole number 1-365');
