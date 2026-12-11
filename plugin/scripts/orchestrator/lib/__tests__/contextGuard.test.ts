@@ -14,7 +14,7 @@
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -1069,5 +1069,91 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     const q = JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8'));
     writeFileSync(join(folder, 'queue.json'), JSON.stringify({ ...q, guidance: 'quiet' }));
     expect(hook('s9', 1_000, 'hello', false)).toBeNull();
+  });
+
+  // REMIND-HOOK (plans/reports/owner-flow-vs-hms-2026-12-09.md 5.4): the "N waiting on you" line comes from the queue
+  // itself in every main-session turn, so filtered pulse output or a skipped pulse cannot hide it.
+  describe('owner reminder: "N waiting on you" from the queue in every main-session turn', () => {
+    /** Adds open owner questions (with a waiting task each) to the test queue. */
+    function withQuestions(n: number, recommendation: string | null = 'Option A, because it is simpler') {
+      const q = JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8'));
+      const question: Record<string, unknown> = {};
+      for (let i = 1; i <= n; i++) {
+        question[`Q-${i}`] = {
+          text: `Pick ${i}?`,
+          ...(recommendation ? { recommendation } : {}),
+          added_at: iso(NOW + i * MIN),
+        };
+        q.tasks.push({ id: `T${i}`, title: `T${i}`, domain: 'client', class: 'K', status: 'waiting', mission: 'x', waiting_on: [`Q-${i}`] });
+      }
+      writeFileSync(join(folder, 'queue.json'), JSON.stringify({ ...q, question }));
+    }
+    /** A hook run with the input's own cwd and agent fields (the track checks read them). */
+    const hookWith = (extra: Record<string, unknown>, prompt = 'hello', n = 1_000) => {
+      const r = run(
+        'hook-context.mjs',
+        [],
+        JSON.stringify({ session_id: 's9', transcript_path: transcript(n, false), prompt, cwd: folder, ...extra }),
+      );
+      return r.out ? JSON.parse(r.out) : null;
+    };
+    const context = (out: { hookSpecificOutput?: { additionalContext?: string } } | null) =>
+      out?.hookSpecificOutput?.additionalContext ?? '';
+
+    it('an open owner question gives the line with the id and the recommendation', () => {
+      withQuestions(1);
+      const out = hookWith({});
+      expect(context(out)).toBe('1 waiting on you: Q-1, I recommend: Option A, because it is simpler');
+      // Only the model gets it (it repeats it in the chat); no owner dialog text.
+      expect(out.systemMessage).toBeFalsy();
+    });
+
+    it('also on a background notification, and next to the context notice above the notice limit', () => {
+      withQuestions(1);
+      expect(context(hookWith({}, '<task-notification><task-id>x</task-id>'))).toMatch(/^1 waiting on you: Q-1/);
+      const big = hookWith({}, 'hello', 410_000);
+      expect(big.hookSpecificOutput.additionalContext).toMatch(/Keep answers short/);
+      expect(big.hookSpecificOutput.additionalContext).toMatch(/1 waiting on you: Q-1/);
+    });
+
+    it('nothing waits: no line (the hook stays silent)', () => {
+      expect(hookWith({})).toBeNull();
+    });
+
+    it('never in a track: a subagent, or a session in a linked git worktree', () => {
+      withQuestions(1);
+      expect(hookWith({ agent_id: 'a1', agent_type: 'track' })).toBeNull();
+      // A linked worktree: its .git file points through commondir to the main tree's .git folder.
+      const main = join(folder, 'main');
+      const meta = join(main, '.git', 'worktrees', 'wt');
+      mkdirSync(meta, { recursive: true });
+      writeFileSync(join(meta, 'commondir'), '../..\n');
+      const wt = join(folder, 'wt');
+      mkdirSync(wt);
+      writeFileSync(join(wt, '.git'), `gitdir: ${meta}\n`);
+      expect(hookWith({ cwd: wt })).toBeNull();
+      // The main tree itself is the main session.
+      expect(context(hookWith({ cwd: main }))).toMatch(/^1 waiting on you: Q-1/);
+    });
+
+    it('kept short: at most 5 ids, then +k more', () => {
+      withQuestions(7);
+      const line = context(hookWith({}));
+      expect(line).toMatch(/^7 waiting on you: (Q-\d, ){4}Q-\d \+2 more, I recommend: Option A/);
+      expect(line.split('\n')).toHaveLength(1);
+    });
+
+    it('no recommendation: ids only', () => {
+      withQuestions(1, null);
+      expect(context(hookWith({}))).toBe('1 waiting on you: Q-1');
+    });
+
+    it('ownerQuestions.reminder off: no line', () => {
+      withQuestions(1);
+      const configFile = join(folder, 'queue.config.json');
+      writeFileSync(configFile, JSON.stringify({ ownerQuestions: { reminder: 'off' } }));
+      extraEnv = { QUEUE_ROOT: folder, QUEUE_CONFIG: configFile };
+      expect(hookWith({})).toBeNull();
+    });
   });
 });
