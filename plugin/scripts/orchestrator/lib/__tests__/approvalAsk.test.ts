@@ -379,3 +379,14 @@ describe('pushBatch ownerQuestion (push.ownerAsk)', () => {
     expect(PB.setupProblems({ ownerAsk: false })).toEqual([]);
   });
 });
+
+// PLF-29 (GUARD-ARGV): an alias that wraps a queue call with an override flag is the guarded call (fail closed).
+describe('an alias around a guarded queue call (PLF-29)', () => {
+  it('asks for an alias that names the queue CLI in a line with an override token; leaves other aliases alone', () => {
+    for (const c of ["alias m='ravenseat merge'; m A-1 --allow-guard", "alias m='ravenseat merge --allow-guard'; m A-1", 'Set-Alias m ravenseat; m merge A-1 --force'])
+      expect(AA.overrideFinding(c, {}), c).toMatchObject({ decision: 'ask', rule: 'override-unread' });
+    for (const c of ["alias ll='ls -la'; ll", "alias m='ravenseat show'; m", 'ravenseat merge A-1']) expect(AA.overrideFinding(c, {}), c).toBe(null);
+    // approvals.ask off: only GitHub posts and grants still ask, so an alias line does not.
+    expect(AA.overrideFinding("alias m='ravenseat merge'; m A-1 --allow-guard", { ask: false })).toBe(null);
+  });
+});
