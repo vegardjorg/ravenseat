@@ -502,6 +502,11 @@ function stuckSweep(queue, { scratch = null, found = null, silentAll = [], gate 
  * stuck.everyMin, for the commands that touch the queue and the main-session hooks. Prints at most two lines on stderr,
  * so no command's own output (or --json) changes. Never throws, never sets the exit code.
  */
+/** JAM-9d: the piggyback for show and merge --plan: report only, never a receive or a queue edit. */
+export function stuckPiggybackReport() {
+  return stuckPiggyback({ readOnly: true });
+}
+
 export function stuckPiggyback({ readOnly = false } = {}) {
   try {
     const scratch = scratchText(null);

@@ -127,6 +127,8 @@ describe('choices: answer by choice (resolve) and the printed lines', () => {
       resolved: ['Q1'],
       error: [],
       answer: 'Vendor B (note: from March)',
+      // REVIEW-PILE: the review tasks whose question block this answer closed (none here).
+      unblocked: [],
     });
     expect(queue.resolutions?.Q1).toEqual({
       time: T1,

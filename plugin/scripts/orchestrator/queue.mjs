@@ -42,10 +42,11 @@ if (MODULE_COMMANDS[command] && !CLOUD_WHILE_OFF && !KK.featureOn(MODULE_COMMAND
 }
 
 // The stuck sweep's throttled run (JAM-9, lib/stuckPiggyback.js) rides on the commands that touch the queue.
-if (['show', 'fill', 'receive', 'merge', 'add', 'edit', 'wait'].includes(command)) {
-  // JAM-9d: show and a merge plan only report; they never start a receive or edit the queue.
-  const readOnly = command === 'show' || (command === 'merge' && process.argv.includes('--plan'));
-  (await import('./cli/pulseCheck.mjs')).stuckPiggyback({ readOnly });
+// JAM-9d: show and a merge plan only report; they never start a receive or edit the queue.
+if (command === 'show' || (command === 'merge' && process.argv.includes('--plan'))) {
+  (await import('./cli/pulseCheck.mjs')).stuckPiggybackReport();
+} else if (['fill', 'receive', 'merge', 'add', 'edit', 'wait'].includes(command)) {
+  (await import('./cli/pulseCheck.mjs')).stuckPiggyback();
 }
 
 // ---- Commands ----------------------------------------------------------------------------------------------

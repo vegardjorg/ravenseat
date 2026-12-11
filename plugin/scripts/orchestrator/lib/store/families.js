@@ -157,7 +157,7 @@ const LIST = [
       'statusline.json', 'queue-session.json', 'session-cost.json', 'rate-limits.json', 'tool-trouble.json', 'usage-limit.json',
       'demo-offer.json', 'demo.json', 'update-check.json', 'version-drift.json', 'checks-report.json',
       'branch-protection.json', 'deps-audit.json', 'instruction-size.json', 'repo-visibility.json', 'conflict-predict.json',
-      'cloud-check.json', 'compact-count.json', 'push-seen.json', 'wait-heartbeat.json', 'wait-tracks-seen.json',
+      'cloud-check.json', 'compact-count.json', 'push-seen.json', 'wait-heartbeat.json', 'wait-tracks-seen.json', 'wait-pulse-seen.json',
       'pulse-check-said.json', 'setup-tips.json', 'mascot-phrases.json', 'ownership-files.json', 'queue-fill.json', 'ravenseat-version.json',
       'recipes.json', 'categories.json', 'holder.json', 'queue-statusline-count.json',
     ],

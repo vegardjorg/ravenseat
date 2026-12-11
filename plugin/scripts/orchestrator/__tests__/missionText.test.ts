@@ -128,8 +128,9 @@ describe('shared protocol per class', () => {
     }
   });
 
-  it('K and U are substantially shorter than the whole protocol', () => {
-    expect(prompt('K').length).toBeLessThan(prompt(null).length * 0.9);
+  // TPL-1 gave every class the same delivery text, so the class sections are smaller than before; K stays shorter.
+  it('K and U are shorter than the whole protocol', () => {
+    expect(prompt('K').length).toBeLessThan(prompt(null).length * 0.95);
     expect(prompt('U').length).toBeLessThan(prompt('K').length);
   });
 

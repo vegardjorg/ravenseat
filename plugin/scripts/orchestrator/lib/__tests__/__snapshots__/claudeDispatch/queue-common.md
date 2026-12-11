@@ -62,7 +62,9 @@ names the file, so the owner can add it to the task.
 - Ask by registering the question: `ravenseat question <id> --text "<question>" --category <key> --context "<why,
   at most 600 characters>" --if-yes "<what follows your recommendation>" --if-no "<what follows another choice>"
   --recommendation "<your pick>" --choice "<first>" --choice "<second>"` (2 to 4 choices, the recommendation among
-  them; if-yes and if-no differ, at most 300 characters each). A missing field or unknown category is refused with
+  them; if-yes and if-no differ, at most 300 characters each). For a question that asks to add files to a task's
+  owned_files, add --action "1=<task>:a,b" (the option that adds them): the owner's answer then applies it, with no
+  second command. A missing field or unknown category is refused with
   what to fix. Then list its id in the "Owner questions" section of `track-result.md` and count it in
   `ownerQuestions=<n>` on the RESULT line; SendMessage to the orchestrator only when
   the question blocks the whole track. A question only in free text reaches the owner

@@ -49,6 +49,8 @@ const DEFAULTS = Object.freeze({
   everyMin: 5,
   pulseEveryMin: 30,
   onceDays: 7,
+  // REVIEW-PILE: read by pulse-check (lib/reviewIdle.js); 0 = off.
+  reviewIdleMin: 60,
 });
 
 /** The memory file in the data folder. */
