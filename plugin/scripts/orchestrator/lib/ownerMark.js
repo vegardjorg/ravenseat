@@ -11,6 +11,7 @@
 //
 // The mark is an HMAC of the task id and the round with a local key (<data folder>/owner-mark.key, made on first use,
 // never pushed), so nothing needs to be stored per mission, and a file a track reads cannot know it.
+// The relay (RELAY-1, cli/relay.mjs): an owner line for a track that is already running, with its round's mark.
 // Tested in lib/__tests__/ownerMark.test.ts.
 // =============================================================
 'use strict';
@@ -146,4 +147,57 @@ function packageSection(list) {
   ];
 }
 
-module.exports = { KEY_FILE, WHY, on, keyOf, markFor, frameLines, tag, suspicious, foreignClaims, receiveLines, packageSection };
+// ---- The relay (RELAY-1): an owner decision for a track that is already running ----------------------------------
+// Between rounds the owner's word reaches a track in the mission (resume --answer --by owner, edit --bonus), under the
+// marked headings. While a track runs, the orchestrator can only send it a message, and a message without the mark is
+// rightly read as the orchestrator's word. `ravenseat relay <id> "<line>" --by owner` (cli/relay.mjs) computes the mark of
+// the task's current round here, so the key never leaves the tool, and prints the message below for the orchestrator to
+// send. The format puts the mark where the track's frame tells it to look, and where suspicious() finds it when the
+// track's report cites the decision: the report that quotes the message carries the valid mark and is clean.
+
+/** The longest owner line a relay carries (one chat line, not a mission). */
+const RELAY_MAX = 2000;
+/** The relayed message: `Owner (mark om-…): <the owner's words>`. */
+const RELAY = /^Owner \(mark (om-[0-9a-f]{12})\): (\S[\s\S]*)$/;
+/** The owner's words as one line: any run of whitespace (newlines too) is one space. */
+const oneLine = (line) => String(line ?? '').replace(/\s+/g, ' ').trim();
+
+/** Why a line cannot be relayed, or null. A mark in the line is refused: the tool adds the one mark that counts. */
+function relayLineError(line) {
+  const t = oneLine(line);
+  if (!t) return 'the line is empty';
+  if (t.length > RELAY_MAX) return `the line is longer than ${RELAY_MAX} characters (a relay carries one chat line)`;
+  if (new RegExp(MARK.source).test(t))
+    return 'the line carries something that looks like an owner mark (om- and 12 hex characters): leave it out, the tool adds the mark';
+  return null;
+}
+
+/** The message for the running track. Null without a mark or with a line relayLineError refuses. */
+function relayMessage(mark, line) {
+  if (!mark || relayLineError(line)) return null;
+  return `Owner (mark ${mark}): ${oneLine(line)}`;
+}
+
+/**
+ * Does a relayed message carry the owner mark of this task's mission in this round? The mark binds task and round, not
+ * the text: like every marked line, it says who sent it, and the track reads the words after it.
+ * @returns {{ ok: true, line: string } | { ok: false, why: string }}
+ */
+function verifyRelay(message, id, round, opts = {}) {
+  const m = RELAY.exec(String(message ?? '').trim());
+  if (!m) return { ok: false, why: 'not a relayed owner line' };
+  const want = markFor(id, round, opts);
+  if (!want) return { ok: false, why: 'this mission has no owner mark (off, or no key)' };
+  const same = m[1].length === want.length && crypto.timingSafeEqual(Buffer.from(m[1]), Buffer.from(want));
+  return same ? { ok: true, line: m[2] } : { ok: false, why: "the mark is not this mission's" };
+}
+
+/** The bonus text the relay records on the task (the owner's words and the round, never the mark). */
+function relayRecord(line, round, now) {
+  return `OWNER_RELAY (${String(now).slice(0, 10)}, round ${Number(round) || 0}): ${oneLine(line)}`;
+}
+
+module.exports = {
+  KEY_FILE, WHY, RELAY_MAX, on, keyOf, markFor, frameLines, tag, suspicious, foreignClaims, receiveLines, packageSection,
+  relayLineError, relayMessage, verifyRelay, relayRecord,
+};
