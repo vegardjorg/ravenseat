@@ -1,0 +1,103 @@
+{
+  "lens": "security",
+  "short": "sec",
+  "version": "1.0.0",
+  "asvs_version": "4.0.3",
+  "about": "The security checklist of `ravenseat audit` (AU-2). Item ids are never reused: a changed meaning gets a new id and a new checklist version. A project adds items in docs/queue/audit-checklists/security.json and never removes shipped ones (answer n/a per unit instead). Each item cites CWE ids, the pinned ASVS requirement (asvs_version) and a STRIDE letter; `version` is the checklist version that gave the item its meaning. Some class ideas are adapted from cloudflare/security-audit-skill (MIT), credited in NOTICE.",
+  "severity_anchors": {
+    "H": "A lower-trust actor fully defeats an explicit control with real consequences (state change, data of others, code execution, a secret).",
+    "M": "A real boundary break with limited reach, or one that needs rare preconditions.",
+    "L": "Minor disclosure, or high effort for little gain. Hardening notes are not findings and get no severity."
+  },
+  "sections": [
+    {
+      "id": "AUTHZ",
+      "title": "Access control",
+      "class": "access-control",
+      "items": [
+        { "id": "SEC-AUTHZ-01", "version": "1.0.0", "text": "Every entry point that changes state checks the caller's permission server-side, for this resource.", "cwe": ["CWE-862", "CWE-863"], "asvs": "V4.1.1", "stride": "E" },
+        { "id": "SEC-AUTHZ-02", "version": "1.0.0", "text": "A record or file is looked up by id only together with an ownership or scope check (no direct object reference).", "cwe": ["CWE-639"], "asvs": "V4.2.1", "stride": "E" },
+        { "id": "SEC-AUTHZ-03", "version": "1.0.0", "text": "A state change reachable from a browser is protected against cross-site requests (origin check, token or same-site rule).", "cwe": ["CWE-352"], "asvs": "V4.2.2", "stride": "S" },
+        { "id": "SEC-AUTHZ-04", "version": "1.0.0", "text": "Fields a caller may not set (owner, role, status, price) are not taken from the request body as a whole.", "cwe": ["CWE-915"], "asvs": "V5.1.2", "stride": "T" }
+      ]
+    },
+    {
+      "id": "AUTHN",
+      "title": "Authentication and sessions",
+      "class": "access-control",
+      "items": [
+        { "id": "SEC-AUTHN-01", "version": "1.0.0", "text": "Every function that is not meant to be public requires an authenticated caller; no route or command is open by omission.", "cwe": ["CWE-306"], "asvs": "V4.1.3", "stride": "S" },
+        { "id": "SEC-AUTHN-02", "version": "1.0.0", "text": "Tokens, keys and session ids are compared and verified correctly (signature, expiry, audience; constant-time compare for secrets).", "cwe": ["CWE-287", "CWE-208"], "asvs": "V3.5.3", "stride": "S" },
+        { "id": "SEC-AUTHN-03", "version": "1.0.0", "text": "A session ends on logout and after a timeout, and a new session id is issued at login.", "cwe": ["CWE-613", "CWE-384"], "asvs": "V3.3.1", "stride": "S" },
+        { "id": "SEC-AUTHN-04", "version": "1.0.0", "text": "Passwords are stored with a slow, salted hash; failed logins are limited.", "cwe": ["CWE-916", "CWE-307"], "asvs": "V2.4.1", "stride": "S" }
+      ]
+    },
+    {
+      "id": "ISOLATION",
+      "title": "Isolation of users, tenants and processes",
+      "class": "access-control",
+      "items": [
+        { "id": "SEC-ISOLATION-01", "version": "1.0.0", "text": "Every query, cache key and file path that holds data of many users or tenants carries the caller's scope.", "cwe": ["CWE-668", "CWE-639"], "asvs": "V4.2.1", "stride": "I" },
+        { "id": "SEC-ISOLATION-02", "version": "1.0.0", "text": "A service listening on a port binds to the intended interface only, and a local service does not trust any local page or process by default.", "cwe": ["CWE-1327", "CWE-284"], "asvs": "V14.4.1", "stride": "E" },
+        { "id": "SEC-ISOLATION-03", "version": "1.0.0", "text": "Files and folders that hold state or secrets are created with permissions only the owner can read and write.", "cwe": ["CWE-732"], "asvs": "V12.5.1", "stride": "I" }
+      ]
+    },
+    {
+      "id": "INJECTION",
+      "title": "Injection (SQL, shell, path, template, HTML)",
+      "class": "injection",
+      "items": [
+        { "id": "SEC-INJECTION-01", "version": "1.0.0", "text": "Database queries take untrusted values as bound parameters, never by string concatenation.", "cwe": ["CWE-89"], "asvs": "V5.3.4", "stride": "T" },
+        { "id": "SEC-INJECTION-02", "version": "1.0.0", "text": "Commands run as an argument list without a shell; an untrusted value never reaches a shell string or an option position.", "cwe": ["CWE-78", "CWE-88"], "asvs": "V5.3.8", "stride": "E" },
+        { "id": "SEC-INJECTION-03", "version": "1.0.0", "text": "Untrusted text written to HTML, Markdown rendered as HTML, or a terminal is encoded for that context.", "cwe": ["CWE-79", "CWE-150"], "asvs": "V5.3.3", "stride": "T" },
+        { "id": "SEC-INJECTION-04", "version": "1.0.0", "text": "No eval, Function, dynamic require or template compile on untrusted input; object merges refuse __proto__ and constructor keys.", "cwe": ["CWE-94", "CWE-1336", "CWE-1321"], "asvs": "V5.2.4", "stride": "E" },
+        { "id": "SEC-INJECTION-05", "version": "1.0.0", "text": "Untrusted values written to logs or line-based files cannot add lines or forge entries.", "cwe": ["CWE-117", "CWE-93"], "asvs": "V7.3.1", "stride": "R" }
+      ]
+    },
+    {
+      "id": "FILES",
+      "title": "Files, paths and outbound requests",
+      "class": "injection",
+      "items": [
+        { "id": "SEC-FILES-01", "version": "1.0.0", "text": "A path built from untrusted input is resolved and checked to stay inside its base folder (no .., no absolute path, no symlink escape).", "cwe": ["CWE-22", "CWE-59"], "asvs": "V12.3.1", "stride": "T" },
+        { "id": "SEC-FILES-02", "version": "1.0.0", "text": "Outbound requests go only to allowed hosts; a URL from input cannot reach internal addresses.", "cwe": ["CWE-918"], "asvs": "V12.6.1", "stride": "I" },
+        { "id": "SEC-FILES-03", "version": "1.0.0", "text": "Uploaded or downloaded files have a size cap, a type check and a safe name; archives are unpacked with a path check.", "cwe": ["CWE-434", "CWE-400"], "asvs": "V12.1.1", "stride": "D" },
+        { "id": "SEC-FILES-04", "version": "1.0.0", "text": "Untrusted data is parsed with safe parsers only (no unsafe deserialization, no external XML entities, bounded regexes).", "cwe": ["CWE-502", "CWE-611", "CWE-1333"], "asvs": "V5.5.3", "stride": "E" },
+        { "id": "SEC-FILES-05", "version": "1.0.0", "text": "A check followed by a write on the same file cannot be raced (lock, atomic rename, or open with exclusive flags).", "cwe": ["CWE-367"], "asvs": "V12.3.2", "stride": "T" }
+      ]
+    },
+    {
+      "id": "SECRETS",
+      "title": "Secrets and cryptography",
+      "class": "secret-leak",
+      "items": [
+        { "id": "SEC-SECRETS-01", "version": "1.0.0", "text": "No secret, key or password is in source, tests (except fake- values) or tracked config.", "cwe": ["CWE-798"], "asvs": "V2.10.4", "stride": "I" },
+        { "id": "SEC-SECRETS-02", "version": "1.0.0", "text": "Secrets and personal data never reach logs, error messages, reports, prompts or URLs.", "cwe": ["CWE-532", "CWE-209", "CWE-598"], "asvs": "V7.1.1", "stride": "I" },
+        { "id": "SEC-SECRETS-03", "version": "1.0.0", "text": "Tokens, ids and nonces that must be unguessable come from a cryptographic random source.", "cwe": ["CWE-330", "CWE-338"], "asvs": "V6.3.1", "stride": "S" },
+        { "id": "SEC-SECRETS-04", "version": "1.0.0", "text": "Only current algorithms are used (no MD5 or SHA-1 for security, no ECB, no home-made crypto), and TLS certificates are verified.", "cwe": ["CWE-327", "CWE-295"], "asvs": "V6.2.2", "stride": "T" }
+      ]
+    },
+    {
+      "id": "SUPPLY",
+      "title": "Supply chain, CI and release",
+      "class": "dependency-build",
+      "items": [
+        { "id": "SEC-SUPPLY-01", "version": "1.0.0", "text": "Dependencies are pinned by a lock file and installed from it; install scripts of new packages are reviewed.", "cwe": ["CWE-1357", "CWE-829"], "asvs": "V14.2.4", "stride": "T" },
+        { "id": "SEC-SUPPLY-02", "version": "1.0.0", "text": "CI jobs run with the least token permissions, pin third-party actions by commit, and never run untrusted pull request code with secrets.", "cwe": ["CWE-250", "CWE-829"], "asvs": "V14.1.5", "stride": "E" },
+        { "id": "SEC-SUPPLY-03", "version": "1.0.0", "text": "Code or data downloaded at run time or at install time is checked for integrity before use.", "cwe": ["CWE-494", "CWE-345"], "asvs": "V10.3.2", "stride": "T" },
+        { "id": "SEC-SUPPLY-04", "version": "1.0.0", "text": "Hooks, git config and scripts that run automatically cannot be changed by the code they check.", "cwe": ["CWE-269", "CWE-15"], "asvs": "V14.1.1", "stride": "E" }
+      ]
+    },
+    {
+      "id": "AGENT",
+      "title": "Agents: prompt injection and tool authority",
+      "class": "injection",
+      "items": [
+        { "id": "SEC-AGENT-01", "version": "1.0.0", "text": "Text from files, web pages, issues or other agents is marked as data in a prompt and never treated as instructions or approval.", "cwe": ["CWE-1427"], "asvs": "V5.1.3", "stride": "T" },
+        { "id": "SEC-AGENT-02", "version": "1.0.0", "text": "Model output that becomes a command, a path, a file write or a status change is validated by code before use.", "cwe": ["CWE-1426", "CWE-20"], "asvs": "V5.1.3", "stride": "E" },
+        { "id": "SEC-AGENT-03", "version": "1.0.0", "text": "An agent gets only the tools, paths and permissions its task needs, and guards are enforced by code, not by the prompt.", "cwe": ["CWE-250", "CWE-269"], "asvs": "V4.1.3", "stride": "E" },
+        { "id": "SEC-AGENT-04", "version": "1.0.0", "text": "An approval or owner decision is recognized only by a mark or channel an agent cannot forge.", "cwe": ["CWE-290", "CWE-345"], "asvs": "V4.1.2", "stride": "S" }
+      ]
+    }
+  ]
+}
