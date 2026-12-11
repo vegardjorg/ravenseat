@@ -60,6 +60,7 @@ const FLAKY = 'node flaky.js';
  */
 function spawnAsync(cmd: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
   return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+    // hermetic-env: options.env is the project's own env (project().env), passed in by every caller
     const child = spawn(cmd, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
@@ -856,8 +857,22 @@ describe('BASE-SLOT: the base check runs in a gate queue slot', { concurrent: tr
     p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
     hold();
     const merging = p.run('merge', 'A', '--without-fill');
-    // The other run holds the slot for 4 s; the base check must not run its command before it gives the slot back.
-    await new Promise((resolve) => setTimeout(resolve, 4000));
+    // The other run holds the slot until the base check waits in line for it (its ticket, class base, in gq/waiting) and
+    // has had a poll to say so; the base check must not run its command before the slot is given back.
+    const waiting = path.join(gq, 'waiting');
+    const inLine = () =>
+      fs.existsSync(waiting) &&
+      fs.readdirSync(waiting).some((f) => {
+        try {
+          return JSON.parse(fs.readFileSync(path.join(waiting, f), 'utf8')).class === 'base';
+        } catch {
+          return false;
+        }
+      });
+    const until = Date.now() + 120_000;
+    while (!inLine() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(inLine()).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
     expect(seen()).toEqual([]);
     const freed = Date.now();
     fs.rmSync(path.join(gq, 'slot-0'), { recursive: true, force: true });
