@@ -597,7 +597,7 @@ describe('the config table in queue.md follows the registry (step 11)', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const path = require('node:path');
   const docs = path.resolve(__dirname, '..', '..', '..', '..', 'docs');
-  const queueMd = fs.readFileSync(path.join(docs, 'queue.md'), 'utf8').replace(/\r\n/g, '\n');
+  const queueMd = fs.readFileSync(path.join(docs, 'queue', 'configuration.md'), 'utf8').replace(/\r\n/g, '\n');
   const section = queueMd.slice(queueMd.indexOf('\n## Configuration\n'));
   // One `### <category title>` table per registry category, in the registry's order.
   const parts = section.split('\n### ').slice(1).map((p: string) => ({ title: p.split('\n')[0].trim(), body: p }));

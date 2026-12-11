@@ -20,7 +20,7 @@
 //   --root .ravenseat (IN-5, opt-in): steps 1 to 3 write into .ravenseat/ instead (.ravenseat/queue.config.json with
 //      dataFolder .ravenseat/data, .ravenseat/CLAUDE.queue.md, .ravenseat/queue/ for the docs), and step 5 writes
 //      @.ravenseat/CLAUDE.queue.md. lib/projectRoot.js configHome decides; an existing root config wins (setupHome).
-//   2. <plugin>/docs/*.md -> docs/queue/ (the mission template there is the project's own copy and may be edited).
+//   2. <plugin>/docs/*.md -> docs/queue/, and <plugin>/docs/queue/*.md (queue.md's topic files) -> docs/queue/queue/ (the mission template there is the project's own copy and may be edited).
 //   3. CLAUDE.queue.md (the queue's rules for Claude), when missing.
 //   2-3: an existing copy that still equals its base (nobody edited it) gets the plugin's new text, one line per file;
 //   an edited copy, or one with no base, is kept and named with --update (refreshCopy, IN-21). --record does the same.
@@ -235,9 +235,10 @@ export function gitPrechecks(target) {
  * answer; `home` overrides it for a first --root run, when the folder's config is not written yet.
  */
 export function copyPairs(target, home = require('./lib/projectRoot.js').configHome(target)) {
-  const docs = fs.readdirSync(path.join(PLUGIN_ROOT, 'docs')).filter((f) => f.endsWith('.md')).sort();
+  // docs/*.md and one folder down (docs/queue/*.md, queue.md's topic files), as lib/projectFiles.js compares them.
+  const docs = require('./lib/projectFiles.js').pluginDocFiles(PLUGIN_ROOT);
   return [
-    ...docs.map((f) => [path.join(PLUGIN_ROOT, 'docs', f), path.join(home.docsDir, f)]),
+    ...docs.map((f) => [path.join(PLUGIN_ROOT, 'docs', ...f.split('/')), path.join(home.docsDir, ...f.split('/'))]),
     [path.join(PLUGIN_ROOT, 'CLAUDE.queue.md'), home.rulesFile],
   ];
 }

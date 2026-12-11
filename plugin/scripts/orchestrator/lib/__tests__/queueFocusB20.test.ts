@@ -292,7 +292,7 @@ describe('queue.mjs focus add / focus remove (against a copy)', () => {
     const usage = readFileSync(QUEUE_MJS, 'utf8');
     expect(usage).toMatch(/queue\.mjs focus add <step\|id> \[--at <n>\]/);
     expect(usage).toMatch(/queue\.mjs focus remove <step\|id>/);
-    const docs = readFileSync(join(DOCS, 'queue.md'), 'utf8');
+    const docs = readFileSync(join(DOCS, 'queue', 'commands.md'), 'utf8');
     expect(docs).toMatch(/focus add <step\\?\|id> \[--at <n>\]/);
     expect(docs).toMatch(/task:<id>/);
   });

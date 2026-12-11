@@ -15,7 +15,7 @@ const F = require('../taskFields.js');
 
 describe('lib/taskFields.js', () => {
   it('knows every field of the task table and the example in docs/queue.md', () => {
-    const doc = fs.readFileSync(path.join(__dirname, '..', '..', '..', '..', 'docs', 'queue.md'), 'utf8');
+    const doc = fs.readFileSync(path.join(__dirname, '..', '..', '..', '..', 'docs', 'queue', 'tasks.md'), 'utf8');
     const section = doc.slice(doc.indexOf('## A task'), doc.indexOf('Status flow:'));
     const fromTable = [...section.matchAll(/^\| ((?:`[a-z_]+`(?:, )?)+) \|/gm)].flatMap((m) =>
       [...m[1].matchAll(/`([a-z_]+)`/g)].map((x) => x[1]),
