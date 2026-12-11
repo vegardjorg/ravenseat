@@ -48,9 +48,11 @@ reset in most setups, but not in Remote Control or background sessions; then sta
 runs while the machine is off or asleep. Cloud sessions (off by default) run ordinary code tasks with the machine closed,
 and their work is checked on your machine when you collect it.
 To keep a laptop awake for a night run, keep the lid open (a closed lid still sleeps). Claude Code may hold the machine
-awake on some platforms and versions, so check `/config` in yours; otherwise use the system's tool: PowerToys Awake or
-`powercfg /change standby-timeout-ac 0` on Windows (set it back to your old value afterwards, for example 30),
-`caffeinate -i` on macOS, `systemd-inhibit` on Linux.
+awake on some platforms and versions, so check `/config` in yours (the Claude desktop app has its own toggle, "Keep
+computer awake while Claude works"); otherwise use the system's tool: PowerToys Awake or
+`powercfg /change standby-timeout-ac 0` on Windows (mains power only; on battery also `standby-timeout-dc 0`; set each
+back to your old value afterwards, for example 30), `caffeinate -i` on macOS, and
+`systemd-inhibit --what=idle:sleep sleep infinity` on Linux (stop it with Ctrl+C).
 To run ticks from a scheduler or on your own server, see [Headless and server use](headless.md).
 
 **Verified by:** [`queueUsageLimit`](../scripts/orchestrator/__tests__/queueUsageLimit.test.ts),
