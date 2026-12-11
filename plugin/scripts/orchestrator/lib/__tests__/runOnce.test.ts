@@ -2,14 +2,19 @@
 // runOnce.test.ts: stateless ravenseat run --once supervisor rules, exit codes and lock (HL-0 & SEAM-5), and the
 // tracks.autoMerge on/off for --auto-merge with tracks.launch (AM-1).
 // =============================================================
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const SUP = require('../supervisor.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
+
+const QUEUE_MJS = path.resolve(__dirname, '..', '..', 'queue.mjs');
+const GIT_ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', '-c', 'core.autocrlf=false'];
 
 const temps: string[] = [];
 afterAll(() => {
@@ -106,5 +111,69 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
       ],
     };
     expect(SUP.findReadyToMerge(queue)).toEqual(['LAUNCHED-DPLUS', 'IN-CHAT-K']);
+  });
+});
+
+/**
+ * AM-1b: the CLI itself, not only autoMergeRefusal: `run --once --auto-merge --dry-run` against a temporary queue and repo
+ * with tracks.launch set. Proves the die(refusal, 1) wiring in cmdRunOnce (cli/runOnce.mjs, `if (refusal) die(...)`).
+ * Not covered (AM-1 review L2): the `launcher.command` setting and `supervise --auto-merge` on the parked
+ * feat/extension-seams branch; autoMergeRefusal reads only tracks.launch, so that branch needs its own refusal.
+ */
+function tick(tracks: object) {
+  const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-runonce-am-')));
+  temps.push(folder);
+  const repo = path.join(folder, 'repo');
+  fs.mkdirSync(repo);
+  const gitEnv = cleanEnv({}, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+  const git = (args: string[]) => execFileSync('git', ['-C', repo, ...GIT_ID, ...args], { env: gitEnv, stdio: 'ignore', timeout: 30_000 });
+  git(['init', '-q', '-b', 'main']);
+  fs.writeFileSync(path.join(repo, 'README.md'), 'init\n');
+  git(['add', 'README.md']);
+  git(['commit', '-q', '-m', 'init']);
+  const queue = {
+    tasks: [{ id: 'LAUNCHED-K', title: 'Launched', domain: 'core', class: 'K', status: 'review', branch: 'queue/LAUNCHED-K', waiting_on: [], attempts: [{ id: 'a1', launched: { mode: 'local' } }] }],
+    question: {},
+    resolved: [],
+    resolutions: {},
+    limits: { maxConcurrent: 5, maxDPlus: 1, maxPerDomain: 7, maxDb: 6 },
+  };
+  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify(queue, null, 2));
+  const configFile = path.join(folder, 'queue.config.json');
+  fs.writeFileSync(configFile, JSON.stringify({ gateEvidence: { mode: 'off' }, baseGate: { enabled: false }, gitSurface: 'off', tracks }));
+  const env = cleanEnv(
+    { QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_GIT: repo, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'), QUEUE_WAIT: 'off', TZ: 'UTC' },
+    gitEnv,
+  );
+  const args = [QUEUE_MJS, 'run', '--once', '--auto-merge', '--dry-run', '--json', '--scratchpad', path.join(folder, 'scratch')];
+  return new Promise<{ code: number | null; out: string; folder: string }>((resolve) => {
+    execFile(process.execPath, args, { cwd: repo, env, timeout: 90_000, encoding: 'utf8' }, (error, stdout, stderr) => {
+      const code = error ? (typeof error.code === 'number' ? error.code : null) : 0;
+      resolve({ code, out: `${stdout ?? ''}\n${stderr ?? ''}`, folder });
+    });
+  });
+}
+
+describe('run --once --auto-merge --dry-run through the CLI (AM-1b)', { concurrent: true, timeout: 120_000 }, () => {
+  const launch = { launch: [process.execPath, '-e', '0'], launchRoles: ['track'] };
+
+  it('tracks.autoMerge off (default, false or not exactly true): exit 1 with the STOP line, and no tick ran', async () => {
+    for (const tracks of [launch, { ...launch, autoMerge: false }]) {
+      const r = await tick(tracks);
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toMatch(/STOP: .* run --once --auto-merge is refused while tracks\.launch is on/);
+      expect(r.out).not.toContain('"schema": "ravenseat.runOnce.v1"');
+      expect(fs.existsSync(path.join(r.folder, SUP.LOCK_FILE))).toBe(false);
+    }
+  });
+
+  it('tracks.autoMerge on: no STOP; the dry-run tick lists the launched review task as a merge and exits with a tick code', async () => {
+    const r = await tick({ ...launch, autoMerge: true });
+    expect(r.out).not.toContain('STOP:');
+    expect([0, 3, 14], r.out).toContain(r.code);
+    const summary = JSON.parse(r.out.slice(r.out.indexOf('{'), r.out.lastIndexOf('}') + 1));
+    expect(summary.schema).toBe('ravenseat.runOnce.v1');
+    expect(summary.merged).toEqual([{ id: 'LAUNCHED-K', dryRun: true }]);
+    expect(fs.existsSync(path.join(r.folder, SUP.LOCK_FILE))).toBe(false);
   });
 });
