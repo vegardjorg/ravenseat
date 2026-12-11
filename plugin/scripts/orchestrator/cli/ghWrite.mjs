@@ -148,9 +148,9 @@ async function confirmed(label, summary) {
 // GH-POST-SPLIT-1: the push guard (hook-push-guard.mjs, lib/approvalAsk.js rule outbound-github) asks for a post only
 // when the shell line holds a literal --post, so `a=--po; ravenseat pr ${a}st` reached here with no dialog. Without a
 // TTY, ghWrite reads the line Claude Code ran (the command line of the shell that Claude Code started, from the process
-// tree) and refuses a --post it does not hold. Fail closed under Claude Code (CLAUDECODE=1): a tree that cannot be read,
-// no Claude Code process in it, or a line that is not visible (the PowerShell tool hands its script over in an env
-// value) all refuse. Outside Claude Code (a script, CI) there is no dialog to match and the check does not apply.
+// tree) and refuses a --post it does not hold. Fail closed: a tree that cannot be read, no Claude Code process in it, or
+// a line that is not visible (the PowerShell tool hands its script over in an env value) all refuse. A script or CI that
+// posts with no terminal and no Claude Code needs approvals.postOutsideClaude true (review r1 M1).
 // QUEUE_POST_PROCESSES: a JSON list of { pid, ppid, name, cmd } instead of the machine's (tests); honoured only with
 // QUEUE_GH, so it never judges a real gh. With QUEUE_GH alone (the gh test module) the check is skipped: that module,
 // not gh, does the post.
@@ -200,12 +200,18 @@ function processTree() {
   }
 }
 
-/** Why a --post without a TTY is refused (the line Claude Code ran does not hold it literally), or null. */
+/**
+ * Why a --post without a TTY is refused (the line Claude Code ran does not hold it literally), or null.
+ * Review r1 M1: CLAUDECODE and the process chain are both in the caller's hands (`(CLAUDECODE= ravenseat pr ${a}st) &`
+ * orphans the call from Claude Code), so no Claude Code process above this command refuses too, unless the owner opted
+ * in with approvals.postOutsideClaude true in queue.config.json (a control file the push guard protects; for scripts
+ * and CI that post with no terminal and no Claude Code).
+ */
 function postLineRefusal() {
   if (process.env.QUEUE_GH && !process.env.QUEUE_POST_PROCESSES) return null;
-  const claudeCode = process.env.CLAUDECODE === '1';
+  const optIn = CONFIG?.approvals?.postOutsideClaude === true;
   const list = processTree();
-  if (!Array.isArray(list)) return claudeCode ? 'the process tree could not be read to see the command line Claude Code ran' : null;
+  if (!Array.isArray(list)) return optIn ? null : 'the process tree could not be read to see the command line Claude Code ran';
   const byPid = new Map(list.filter((p) => p && Number.isFinite(Number(p.pid))).map((p) => [Number(p.pid), p]));
   const isClaude = (p) => CLAUDE_PROCESS.test(path.basename(String(p.name ?? '').replace(/\\/g, '/'))) || CLAUDE_CLI.test(String(p.cmd ?? ''));
   // The chain from the parent up to the root. The OUTERMOST Claude Code process counts: a line can start a copy of a
@@ -220,7 +226,10 @@ function postLineRefusal() {
   chain.forEach((p, i) => {
     if (isClaude(p)) top = i;
   });
-  if (top < 0) return claudeCode ? 'no Claude Code process was found above this command, so the line it ran cannot be read' : null;
+  if (top < 0)
+    return optIn
+      ? null
+      : 'no Claude Code process was found above this command (and approvals.postOutsideClaude is not on), so the line it ran cannot be read';
   const child = top > 0 ? chain[top - 1] : null;
   if (!child) return 'the command line Claude Code ran could not be read';
   if (/CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT/.test(String(child.cmd ?? ''))) return 'the PowerShell tool hands its line over out of sight, so the line cannot be read';

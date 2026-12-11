@@ -236,7 +236,7 @@ describe('GH-POST-SPLIT-1: --post must be literal in the command line Claude Cod
   const CLAUDE = { pid: 4242, ppid: 1, name: 'claude.exe', cmd: 'claude --continue' };
   /** setup() with the process list (the CLI's parent is this process) and CLAUDECODE as given. */
   type Proc = { pid: number; ppid: number; name: string; cmd: string };
-  const withTree = (shell: { name: string; cmd: string } | Proc[] | null, { claudeCode = '1' as string | null } = {}) => {
+  const withTree = (shell: { name: string; cmd: string } | Proc[] | null, { claudeCode = '1' as string | null, config = {} as Record<string, unknown> } = {}) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-post-split-'));
     const file = path.join(dir, 'processes.json');
     const list = Array.isArray(shell)
@@ -250,7 +250,7 @@ describe('GH-POST-SPLIT-1: --post must be literal in the command line Claude Cod
     if (claudeCode == null) delete process.env.CLAUDECODE;
     else process.env.CLAUDECODE = claudeCode;
     try {
-      const p = setup({ issues: { onPush: 'comment' } });
+      const p = setup({ issues: { onPush: 'comment' }, ...config });
       const sha = p.merge('A-1');
       p.pushed();
       p.writeQueue([done('A-1', sha, { issue: { repo: 'acme/tool', number: 12 } })]);
@@ -310,11 +310,27 @@ describe('GH-POST-SPLIT-1: --post must be literal in the command line Claude Cod
     expect(p.writes()).toEqual([]);
   });
 
-  it('outside Claude Code (no CLAUDECODE, no Claude Code process: a script or CI) the post is not judged here', () => {
-    const p = withTree(null, { claudeCode: null });
+  // Review r1 M1: `a=--po; (sleep 1; CLAUDECODE= ravenseat pr ${a}st) >/dev/null 2>&1 &` orphans the call: no TTY, no
+  // Claude Code process above it, CLAUDECODE empty. Both are the caller's to set, so that is no proof of "not Claude".
+  it('an orphaned call (no TTY, no Claude Code process, CLAUDECODE empty) is refused', () => {
+    for (const claudeCode of [null, '']) {
+      const p = withTree(null, { claudeCode });
+      const r = p.rs(['issues', 'report', P]);
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toMatch(/no Claude Code process was found/);
+      expect(r.out).toMatch(/Nothing posted/);
+      expect(p.writes()).toEqual([]);
+    }
+  });
+
+  it('a script or CI posts with no terminal and no Claude Code only with approvals.postOutsideClaude true', () => {
+    const p = withTree(null, { claudeCode: null, config: { approvals: { postOutsideClaude: true } } });
     const r = p.rs(['issues', 'report', P]);
     expect(r.code, r.out).toBe(0);
     expect(p.writes().length).toBe(1);
+    const off = withTree(null, { claudeCode: null, config: { approvals: { postOutsideClaude: 'yes' } } });
+    expect(off.rs(['issues', 'report', P]).code).toBe(1);
+    expect(off.writes()).toEqual([]);
   });
 });
 
