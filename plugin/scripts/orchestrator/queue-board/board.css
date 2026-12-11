@@ -8088,3 +8088,29 @@ body.stale .summary.stuck::before {
 .board.flat:has(> .onboarding) {
   grid-template-columns: minmax(0, 1fr);
 }
+
+/* Card motion (queue-board/motion.js, BANIM-A): a card moving to another column flies above its neighbours with the
+   overlay shadow, and lands with a short ring in the ok tone. motion.js adds and removes the classes; it never runs
+   with "Board animations" off or with reduced motion, and data-motion="off" stops the ring here too. */
+.summary.motion-flying {
+  z-index: 2;
+  box-shadow: var(--elevation-overlay);
+}
+
+.summary.motion-landed {
+  animation: motion-landed 900ms ease-out 1;
+}
+
+@keyframes motion-landed {
+  from {
+    box-shadow: 0 0 0 2px var(--color-on-tone-ok);
+  }
+
+  to {
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
+
+html[data-motion='off'] .summary.motion-landed {
+  animation: none;
+}
