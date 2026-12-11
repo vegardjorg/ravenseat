@@ -134,6 +134,30 @@
   const OTHER_DECISION = 'Other decision';
   /** In the text field: start from the recommendation's text and change it. */
   const START_FROM_RECOMMENDATION = 'Start from the recommendation';
+  // ---- The card words (owner 10.12, DEC-UI) -------------------------------------------------------------------
+  // A card reads top to bottom: a bold "Context" (the background and the question), a bold "Recommended" with the
+  // recommendation, what follows, then ONE filled "As recommended" and ONE outline "Answer with a comment". The comment
+  // is always optional: it goes along with the recommended choice (or another choice); only "Own answer" needs text.
+  const CONTEXT_LABEL = 'Context';
+  const RECOMMENDED_LABEL = 'Recommended';
+  const ANSWER_WITH_COMMENT = 'Answer with a comment';
+  const COMMENT_FIELD = 'Comment (optional)';
+  const AS_RECOMMENDED_WITH_COMMENT = 'As recommended, with this comment';
+  const WITH_COMMENT = ', with this comment';
+  const OWN_ANSWER = 'Own answer';
+  /** The text option of a track-question stop: the owner's own words, never "(recommended)". */
+  const TRACK_ANSWER_LABEL = 'Write your answer to the track';
+  /**
+   * What a choice sends with an optional comment. A numbered choice keeps its text and the comment is its note
+   * (resolve --choice n --answer <comment>), so the text is the comment or null. "As recommended" on a question without
+   * choices sends the recommendation's text: the comment goes after it, so the recommendation is never replaced.
+   */
+  function withComment(option, comment) {
+    const c = String(comment ?? '').trim();
+    const a = option?.action ?? {};
+    if (a.type === 'resolve' && a.choice == null && a.answer) return c ? `${a.answer} (owner comment: ${c})` : a.answer;
+    return c || null;
+  }
   /** The words for a question type (an unknown type reads as a plain question). */
   const questionWords = (type) => QUESTION_WORDS[type] ?? QUESTION_WORDS.question;
 
@@ -315,9 +339,12 @@
       recommended: !!c.recommended,
       action: { type: 'resolve', sp: s.sp, choice: i + 1 },
     }));
-    // Without choices, a recommendation is still a one-click answer: "As recommended" sends its text.
-    if (!options.length && s.recommendation)
+    // Without choices, a recommendation is still a one-click answer: "As recommended" sends its text. The same for an
+    // old post whose recommendation is not one of its choices word for word (L4): "As recommended" after the choices,
+    // so option n stays choice n.
+    if (s.recommendation && !options.some((o) => o.recommended))
       options = [
+        ...options,
         {
           label: AS_RECOMMENDED,
           recommended: true,
@@ -364,10 +391,11 @@
         pausesQueue: String(s.sp).startsWith('focus-done-'),
       },
       options,
-      // The text answer: "Other decision" on a plain question with something to differ from, otherwise the type's verb
-      // ("Answer", "Mark fulfilled", "Mark done"). `field` labels the text field; `optional` lets it stay empty.
+      // The text answer: "Answer with a comment" when there are options (the optional comment goes with a choice, and
+      // "Own answer" is the one that needs text), otherwise the type's verb ("Answer", "Mark fulfilled", "Mark done").
+      // `field` labels the text field; `optional` lets it stay empty.
       free: {
-        label: options.length && kind === QUESTION_WORDS.question ? OTHER_DECISION : kind.answer,
+        label: options.length ? ANSWER_WITH_COMMENT : kind.answer,
         field: kind.field,
         save: kind.answer,
         optional: kind.optional,
@@ -516,13 +544,17 @@
     ];
     const options = [
       ...(asks
-        ? [{ label: 'Answer, and prepare a new round', recommended: !unfilled, needsText: 'Your answer to the track', action: { type: 'track-answer', id: h.id, text: null } }]
+        ? [{ label: TRACK_ANSWER_LABEL, recommended: false, needsText: 'Your answer to the track', action: { type: 'track-answer', id: h.id, text: null } }]
         : []),
       { label: 'Seen', recommended: !asks, action: { type: 'keep', id: h.id } },
     ];
-    // Audit gap 1: a free-text question has no advice from the track, and "Answer, and prepare a new round" is an
-    // action, not a recommendation. The card says so with oq1's reason line instead.
-    const noAdvice = unfilled ? 'the track did not register this question' : null;
+    // Audit gap 1 and M4 (DEC-UI): answering the track is the owner's own words, so it is never the recommended option
+    // (Enter would open a field that needs text). The card says there is no recommendation, with the reason.
+    const noAdvice = !asks
+      ? null
+      : unfilled
+        ? 'the track did not register this question'
+        : 'the track asks for your own answer';
     return {
       key: `unstick:${h.id}`,
       verb: 'unstick',
@@ -962,7 +994,8 @@
   /** A short past-tense line for the summary and the undo toast: "Q-7: Vendor B", "A-3 approved". */
   function doneText(item, option, text) {
     const a = option?.action ?? {};
-    if (a.type === 'resolve') return `${item.id}: ${a.choice != null ? option.label : text ?? a.answer ?? ''}`;
+    if (a.type === 'resolve')
+      return `${item.id}: ${a.choice != null ? `${option.label}${text ? ', with a comment' : ''}` : (text ?? a.answer ?? '')}`;
     if (a.type === 'qa-ok') return `${item.id}: QA ok`;
     if (a.type === 'qa-deviation') return `${item.id}: QA deviation`;
     if (a.type === 'approve') return `${item.id} approved`;
@@ -1144,6 +1177,15 @@
     QUESTION_WORDS,
     OTHER_DECISION,
     START_FROM_RECOMMENDATION,
+    CONTEXT_LABEL,
+    RECOMMENDED_LABEL,
+    ANSWER_WITH_COMMENT,
+    COMMENT_FIELD,
+    AS_RECOMMENDED_WITH_COMMENT,
+    WITH_COMMENT,
+    OWN_ANSWER,
+    TRACK_ANSWER_LABEL,
+    withComment,
     questionWords,
     freeAnswer,
     questionItem,

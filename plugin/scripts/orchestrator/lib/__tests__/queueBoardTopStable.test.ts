@@ -245,8 +245,8 @@ describe('B6: the top and the accent', () => {
     expect(base('.inbox-button.active')['border-color'] ?? '').not.toMatch(/primary/);
   });
 
-  it('Decisions has one filled button: the recommendation on the current card; the others look secondary', () => {
-    const r = base('.decide-card:not(.current) .button-filled');
+  it('Decisions: the recommendation is filled on every card (owner 10.12); any other filled button looks secondary off focus', () => {
+    const r = base('.decide-card:not(.current) .button-filled:not(.decide-recommended)');
     expect(r.background).toBe('var(--color-surface-container-lowest)');
     expect(r['border-color']).toBe('var(--color-outline)');
     expect(r.color).toBe('var(--color-on-surface)');

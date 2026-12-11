@@ -370,7 +370,12 @@ describe('Decisions: "Set a new focus" opens the Focus tab', () => {
     await show(q, 'v-decide');
     $('show-decisions').click();
     await flush();
-    const button = document.querySelector(`button[aria-label="Answer ${id}: Set a new focus"]`) as HTMLButtonElement;
+    // DEC-UI (owner 10.12): a choice other than the recommended one is under "Answer with a comment" (comment optional).
+    (document.querySelector(`button[aria-label="Answer with a comment: ${id}"]`) as HTMLButtonElement).click();
+    await flush();
+    const button = document.querySelector(
+      `button[aria-label="Answer ${id}: Set a new focus, with this comment"]`,
+    ) as HTMLButtonElement;
     expect(button).toBeTruthy();
     button.click();
     await flush();

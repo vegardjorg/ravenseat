@@ -126,7 +126,7 @@ describe('Decisions: Keep as design choice', () => {
     expect(document.getElementById('undo-message')!.textContent).toMatch(/kept as a proposed design choice/);
     await undoWindow!();
     await flush();
-    expect(posts.filter((p) => p.path === '/api/action').at(-1)?.body).toEqual({ type: 'resolve', sp: 'PICK', choice: 1, keep: true });
+    expect(posts.filter((p) => p.path === '/api/action').at(-1)?.body).toEqual({ type: 'resolve', sp: 'PICK', choice: 2, keep: true }); // the first answer is "As recommended" (DEC-UI)
 
     await showState('explicit');
     let second: (() => unknown) | null = null;
@@ -136,7 +136,7 @@ describe('Decisions: Keep as design choice', () => {
     w.setTimeout = realTimeout;
     await second!();
     await flush();
-    expect(posts.filter((p) => p.path === '/api/action').at(-1)?.body).toEqual({ type: 'resolve', sp: 'PICK', choice: 1 });
+    expect(posts.filter((p) => p.path === '/api/action').at(-1)?.body).toEqual({ type: 'resolve', sp: 'PICK', choice: 2 });
   });
 
   it('suggest: a lasting-looking question gets the hint, and the button is still not pressed', async () => {

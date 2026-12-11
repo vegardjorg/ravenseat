@@ -146,7 +146,7 @@ describe('a new-format question card', () => {
     expect(badge?.textContent).toBe('New libraries');
   });
 
-  it('reads: the question, the recommendation, both consequence lines with their labels, why, then the answers', () => {
+  it('reads (owner 10.12): Context (why, then the question), the recommendation, both consequence lines, then the answers', () => {
     const c = card('decide:Q-DATE');
     const rec = c.querySelector('.sp-recommendation');
     const list = c.querySelector('dl.sp-if');
@@ -158,17 +158,17 @@ describe('a new-format question card', () => {
     ]);
     expect([...(list?.querySelectorAll('dd') ?? [])].map((x) => x.textContent)).toEqual([IF_YES, IF_NO]);
     expect(why?.textContent).toBe(WHY);
+    expect(before(why, c.querySelector('.sp-ask'))).toBe(true);
     expect(before(c.querySelector('.sp-ask'), rec)).toBe(true);
     expect(before(rec, list)).toBe(true);
-    expect(before(list, why)).toBe(true);
-    expect(before(why, answers)).toBe(true);
+    expect(before(list, answers)).toBe(true);
   });
 
   it('a question without a recommendation shows "No recommendation" and the reason (audit gap 5)', () => {
     const c = card('decide:NOREC');
     expect(c.querySelector('.sp-no-recommendation .sp-recommendation-label')?.textContent).toBe('No recommendation');
     expect(c.querySelector('.sp-no-recommendation .sp-recommendation-text')?.textContent).toBe(
-      (window as any).QueueDecisions.NO_RECOMMENDATION_DEFAULT,
+      `No recommendation: ${(window as any).QueueDecisions.NO_RECOMMENDATION_DEFAULT}`,
     );
     // The reason the question gives is shown as it is.
     const item = (window as any).QueueDecisions.questionItem({
@@ -179,7 +179,7 @@ describe('a new-format question card', () => {
     });
     const host = document.createElement('div');
     for (const n of (window as any).QueueQuestion.body(item)) if (n) host.append(n);
-    expect(host.querySelector('.sp-no-recommendation .sp-recommendation-text')?.textContent).toBe('Only you know the budget.');
+    expect(host.querySelector('.sp-no-recommendation .sp-recommendation-text')?.textContent).toBe('No recommendation: Only you know the budget.');
     // A card with a recommendation has no such block.
     expect(card('decide:Q-DATE').querySelector('.sp-no-recommendation')).toBeNull();
   });
