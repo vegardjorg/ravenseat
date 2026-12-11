@@ -17,6 +17,8 @@
 // on landing (motion-landed, a --color-tone-ok ring); a shift inside a column only slides; a new card fades in. More
 // than `max` cards to animate (a bulk edit, the first state after a sleep) animates nothing: too much at once is noise.
 // prefers-reduced-motion always wins (the CSS reset in board.css does not stop Element.animate, so it is checked here).
+// The event effects (snapshot, events, mark; BANIM-B) are one-shot CSS classes on the cards and on "Waiting on you",
+// found by a state diff between two polls; board/draw.js only applies them when motion is allowed.
 // =============================================================
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -97,6 +99,91 @@
     return [{ transform: from }, { transform: 'none' }];
   }
 
+  // ---- Event effects (BANIM-B): what changed between two polls, shown once ----
+  // A small state diff between polls finds the few events that tell the owner something: a card changed status (a
+  // tone-info wash), a merge landed in Built (a tone-ok ring), a gate turned red (a tone-danger flash and an error edge
+  // that stays until the card is seen), a card went back from Review to In progress (a fix round: a tone-warn wash), and
+  // "Waiting on you" rose (two calm pulses). Metadata (age, cost, review count) is never compared, so it never colours.
+
+  /** The column keys in the order a card is looked up (an id seen in two columns keeps the first). */
+  const COLUMNS = ['queue', 'proposed', 'batch', 'blocked', 'inProgress', 'review', 'built'];
+  /** The class each event puts on the card (board.css) and how long it stays (ms, the CSS duration plus any delay). */
+  const EVENT_CLASS = {
+    changed: 'motion-changed',
+    merged: 'motion-merged',
+    failed: 'motion-failed-flash',
+    fixround: 'motion-fixround',
+    waiting: 'motion-waiting',
+  };
+  const EVENT_MS = { changed: 1200, merged: DURATION.move + 900, failed: 600, fixround: 1200, waiting: 1400 };
+  /** The persistent edge of a failed gate (a state class, removed when the card is seen or the gate is green again). */
+  const FAILED_EDGE = 'motion-failed';
+  /** What a screen reader hears on a card with the edge (appended to the card button's name). */
+  const FAILED_NOTE = ', gate failed, not yet seen';
+
+  /**
+   * Map id → { col, gateRed } from the server's columns ({ queue: [card], ... }). Pure. Only the column and the gate
+   * colour are kept: everything else on a card is metadata and must not trigger an effect.
+   */
+  function snapshot(columns) {
+    const out = new Map();
+    if (!columns) return out;
+    for (const col of COLUMNS)
+      for (const k of columns[col] ?? []) {
+        if (!k || k.id == null || out.has(String(k.id))) continue;
+        out.set(String(k.id), { col, gateRed: k.gate_red === true });
+      }
+    return out;
+  }
+
+  /** The event for one card that is in both snapshots, or null (one per card: a red gate before a fix round, a merge). */
+  function eventFor(was, now) {
+    if (now.gateRed && !was.gateRed) return 'failed';
+    if (was.col === now.col) return null;
+    if (was.col === 'review' && now.col === 'inProgress') return 'fixround';
+    if (now.col === 'built' && (was.col === 'review' || was.col === 'inProgress')) return 'merged';
+    return 'changed';
+  }
+
+  /**
+   * The events between two polls. `before` and `after` are snapshot() maps; no before (the first poll) gives nothing.
+   * Gives { items: [{ id, kind }], skipped }: kind is 'failed', 'fixround', 'merged' or 'changed' (one per card, the
+   * stronger wins); a new or gone id gives nothing (the enter fade is enough). More than `max` status events (a bulk
+   * edit, the first poll after a sleep) drop the status events (skipped 'cap'); a failed gate is always kept.
+   */
+  function events(before, after, opts) {
+    const max = (opts || {}).max ?? MAX;
+    const items = [];
+    if (!before || !after || before.size === 0) return { items, skipped: null };
+    for (const [id, now] of after) {
+      const was = before.get(id);
+      if (!was || !now) continue;
+      const kind = eventFor(was, now);
+      if (kind) items.push({ id, kind });
+    }
+    const status = items.filter((x) => x.kind !== 'failed');
+    if (status.length > max) return { items: items.filter((x) => x.kind === 'failed'), skipped: 'cap' };
+    return { items, skipped: null };
+  }
+
+  /** Whether "Waiting on you" rose since the last poll (the first poll and a fall never pulse). */
+  function waitingRose(before, after) {
+    return typeof before === 'number' && typeof after === 'number' && after > before;
+  }
+
+  /**
+   * The failed gates still not seen: the earlier set, plus the new failures, minus cards whose gate is green again or
+   * that are gone. `first` (the first poll after a load, when there is no diff): every red gate counts as unseen, so a
+   * reload does not lose the edges. Pure; the board removes an id itself when the owner opens or presses the card.
+   */
+  function unseenFailed(previous, evts, after, first) {
+    const out = new Set();
+    if (first) for (const [id, now] of after ?? []) if (now?.gateRed) out.add(id);
+    for (const id of previous ?? []) if (after?.get(id)?.gateRed) out.add(id);
+    for (const x of evts?.items ?? []) if (x.kind === 'failed') out.add(x.id);
+    return out;
+  }
+
   // ---- The DOM part (browser only) ----
 
   function viewport() {
@@ -174,5 +261,79 @@
     return result;
   }
 
-  return { STORAGE_KEY, DURATION, EASING, MAX, savedOn, allowed, plan, frames, capture, play };
+  /** The removal timer of each element's running event class. */
+  const timers = new WeakMap();
+  /**
+   * One event effect on one element: the class from EVENT_CLASS, restarted when it is already there, and removed after
+   * EVENT_MS (the CSS animation runs once; nothing loops). An unknown kind does nothing.
+   */
+  function mark(e, kind) {
+    const cls = EVENT_CLASS[kind];
+    if (!e || !cls || !e.classList) return;
+    clearTimeout(timers.get(e));
+    e.classList.remove(...Object.values(EVENT_CLASS));
+    void e.offsetWidth; // restart the CSS animation when the same class comes back
+    e.classList.add(cls);
+    timers.set(e, setTimeout(() => e.classList.remove(cls), EVENT_MS[kind]));
+  }
+
+  /** The event effects on the cards under root (every node with that data-id: a card can show in two places). */
+  function markAll(root, selector, items) {
+    if (!root || !items?.length) return 0;
+    const kinds = new Map(items.map((x) => [x.id, x.kind]));
+    let n = 0;
+    for (const e of root.querySelectorAll(selector)) {
+      const kind = kinds.get(e.dataset?.id);
+      if (!kind) continue;
+      mark(e, kind);
+      n++;
+    }
+    return n;
+  }
+
+  /**
+   * The persistent failed-gate edge: on exactly the cards in `ids` (a Set), off on the rest. The edge is state, not
+   * motion, so it is drawn with animations off too; a screen reader gets the same news as hidden text in the card's
+   * button (FAILED_NOTE, class hidden-for-eye in board.css).
+   */
+  function edges(root, selector, ids) {
+    if (!root) return;
+    for (const e of root.querySelectorAll(selector)) {
+      const on = !!ids?.has(e.dataset?.id);
+      e.classList?.toggle(FAILED_EDGE, on);
+      const host = e.querySelector?.('.summary-button') ?? e;
+      const note = host.querySelector?.(`.${FAILED_EDGE}-note`);
+      if (on && !note && typeof document !== 'undefined') {
+        const s = document.createElement('span');
+        s.className = `hidden-for-eye ${FAILED_EDGE}-note`;
+        s.textContent = FAILED_NOTE;
+        host.append(s);
+      } else if (!on && note) note.remove();
+    }
+  }
+
+  return {
+    STORAGE_KEY,
+    DURATION,
+    EASING,
+    MAX,
+    COLUMNS,
+    EVENT_CLASS,
+    EVENT_MS,
+    FAILED_EDGE,
+    FAILED_NOTE,
+    savedOn,
+    allowed,
+    plan,
+    frames,
+    capture,
+    play,
+    snapshot,
+    events,
+    waitingRose,
+    unseenFailed,
+    mark,
+    markAll,
+    edges,
+  };
 });

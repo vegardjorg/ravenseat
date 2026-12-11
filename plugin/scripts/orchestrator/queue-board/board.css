@@ -8090,8 +8090,9 @@ body.stale .summary.stuck::before {
 }
 
 /* Card motion (queue-board/motion.js, BANIM-A): a card moving to another column flies above its neighbours with the
-   overlay shadow, and lands with a short ring in the ok tone. motion.js adds and removes the classes; it never runs
-   with "Board animations" off or with reduced motion, and data-motion="off" stops the ring here too. */
+   overlay shadow, and lands with a short neutral ring (the ok tone is kept for a merge, BANIM-B below). motion.js adds
+   and removes the classes; it never runs with "Board animations" off or with reduced motion, and data-motion="off"
+   stops the ring here too. */
 .summary.motion-flying {
   z-index: 2;
   box-shadow: var(--elevation-overlay);
@@ -8103,7 +8104,7 @@ body.stale .summary.stuck::before {
 
 @keyframes motion-landed {
   from {
-    box-shadow: 0 0 0 2px var(--color-on-tone-ok);
+    box-shadow: 0 0 0 2px var(--color-outline);
   }
 
   to {
@@ -8113,4 +8114,109 @@ body.stale .summary.stuck::before {
 
 html[data-motion='off'] .summary.motion-landed {
   animation: none;
+}
+
+/* Event effects (queue-board/motion.js, BANIM-B): a state diff between two polls marks the events that tell the owner
+   something, each once (no loops). A status change: a tone-info wash; a fix round (Review back to In progress): a
+   tone-warn wash; a red gate: a short tone-danger wash and an error edge that stays until the card is seen; a merge:
+   a tone-ok ring after the flight. "Waiting on you" pulses twice when it rises. The wash fades to the card's own
+   surface (no to-frame), so a muted or dimmed card keeps its look. */
+.summary.motion-changed {
+  --motion-wash: var(--color-tone-info);
+  --motion-wash-ms: 1200ms;
+}
+
+.summary.motion-fixround {
+  --motion-wash: var(--color-tone-warn);
+  --motion-wash-ms: 1200ms;
+}
+
+.summary.motion-failed-flash {
+  --motion-wash: var(--color-tone-danger);
+  --motion-wash-ms: 600ms;
+}
+
+.summary:is(.motion-changed, .motion-fixround, .motion-failed-flash) {
+  animation: motion-wash var(--motion-wash-ms) ease-out 1;
+}
+
+/* The landing ring of a move comes after the wash has started: both run (the wash keeps going, matched by name). */
+.summary:is(.motion-changed, .motion-fixround, .motion-failed-flash).motion-landed {
+  animation:
+    motion-wash var(--motion-wash-ms) ease-out 1,
+    motion-landed 900ms ease-out 1;
+}
+
+@keyframes motion-wash {
+  from {
+    background-color: var(--motion-wash);
+  }
+}
+
+/* A merge: the ok ring waits for the flight to end (380 ms, DURATION.move), and replaces the neutral landing ring. */
+.summary.motion-merged,
+.summary.motion-merged.motion-landed {
+  animation: motion-merged 900ms ease-out 380ms 1;
+}
+
+@keyframes motion-merged {
+  from {
+    box-shadow: 0 0 0 2px var(--color-on-tone-ok);
+  }
+
+  to {
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
+
+/* A failed gate: the error edge on the left is state, not motion, so it shows with "Board animations" off and with
+   reduced motion too, and stays until the card is opened or pressed. A screen reader hears "gate failed, not yet seen"
+   (hidden text in the card button, motion.js edges()). A card in the Blocked column already has a 3 px left stripe
+   (.stuck::before), so there the edge runs along the top instead. */
+.summary.motion-failed::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--color-error);
+}
+
+.summary.stuck.motion-failed::after {
+  inset: 0 0 auto;
+  width: auto;
+  height: 3px;
+}
+
+/* "Waiting on you" rose: two calm pulses, then still. */
+#inbox.motion-waiting {
+  animation: motion-waiting 700ms ease-in-out 2;
+}
+
+@keyframes motion-waiting {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+
+  50% {
+    box-shadow: 0 0 0 var(--distance-xs) var(--color-primary-container);
+  }
+}
+
+html[data-motion='off'] .summary:is(.motion-changed, .motion-fixround, .motion-failed-flash, .motion-merged),
+html[data-motion='off'] #inbox.motion-waiting {
+  animation: none;
+}
+
+/* Forced colors drop the edge's surface: the failed card gets a system outline instead, whatever the motion setting
+   (washes and rings are skipped, the system draws no surfaces or shadows there). */
+@media (forced-colors: active) {
+  .summary.motion-failed::after {
+    content: none;
+  }
+
+  .summary.motion-failed {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
