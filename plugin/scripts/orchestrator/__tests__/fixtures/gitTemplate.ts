@@ -49,6 +49,20 @@ export function cleanGitEnv(extra: Record<string, string | undefined> = {}): Nod
   }
   env.GIT_CONFIG_NOSYSTEM = '1';
   env.GIT_TERMINAL_PROMPT = '0';
+  // The scrub above also dropped scripts/test-env.mjs's GIT_CONFIG_* settings (no gc or maintenance after the many small
+  // commits), and NOSYSTEM drops the Windows system core.fscache=true. Set again here, through the environment only
+  // (test audit 11.12). NOSYSTEM itself stays: the template must not take core.autocrlf from the machine.
+  const settings: [string, string][] = [
+    ['gc.auto', '0'],
+    ['maintenance.auto', 'false'],
+    ['commit.gpgsign', 'false'],
+    ...(process.platform === 'win32' ? ([['core.fscache', 'true']] as [string, string][]) : []),
+  ];
+  env.GIT_CONFIG_COUNT = String(settings.length);
+  settings.forEach(([k, v], i) => {
+    env[`GIT_CONFIG_KEY_${i}`] = k;
+    env[`GIT_CONFIG_VALUE_${i}`] = v;
+  });
   for (const [k, v] of Object.entries(extra)) {
     if (v === undefined) delete env[k];
     else env[k] = v;

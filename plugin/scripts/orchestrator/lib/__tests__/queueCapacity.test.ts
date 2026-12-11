@@ -7,12 +7,18 @@
 // the constant from the percentage Claude shows; and the quota cap in fill is soft (notice changes nothing, cap limits, off turns
 // it off). Plus the calibrated wall time and cost model in queueLogic.
 // =============================================================
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterAll } from 'vitest';
 import os from 'node:os';
 import path from 'node:path';
 
-// No config file: the default values apply, whatever is in the project root.
+// No config file: the default values apply, whatever is in the project root. Given back after the file (test audit
+// 11.12: it leaked into later files once they share a worker).
+const PREV_QUEUE_CONFIG = process.env.QUEUE_CONFIG;
 process.env.QUEUE_CONFIG = path.join(os.tmpdir(), 'queue-capacity-test-does-not-exist.json');
+afterAll(() => {
+  if (PREV_QUEUE_CONFIG === undefined) delete process.env.QUEUE_CONFIG;
+  else process.env.QUEUE_CONFIG = PREV_QUEUE_CONFIG;
+});
 
 type Reset = { weekday: number; time: number; minute: number; tz: string; planName: string | null };
 

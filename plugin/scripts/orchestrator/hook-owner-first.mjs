@@ -56,24 +56,43 @@ function main(raw) {
   else if (p.tool.name === 'Bash' || p.tool.name === 'PowerShell') step = isQueueStep(input.command);
   const ack = process.env.RAVENSEAT_OWNER_ACK !== 'off';
   if (!step && !ack) return;
-  let state = ownerPending(readTail(p.transcript));
+  const state = ownerPending(readTail(p.transcript));
   if (!state.pending) return;
-  // The receipt is often written in the same assistant message as this tool call, and Claude Code may not have flushed
-  // that text line to the transcript yet when the hook runs (seen 11.12: text 17:36:54.5, hook denied, next call
-  // passed). One 600 ms wait was not enough (11.12 17:54: text 10.8, tool 11.8, still denied at 12.6): read again every
-  // 250 ms for up to 2 s before denying. Only the first call after an owner message pays it.
-  if (!state.waiting) {
-    const nap = new Int32Array(new SharedArrayBuffer(4));
-    for (let waited = 0; waited < 2000 && state.pending; waited += 250) {
-      Atomics.wait(nap, 0, 0, 250);
-      state = ownerPending(readTail(p.transcript));
-    }
-    if (!state.pending) return;
-  }
   // A queue step waits for the answer (OWNER-FIRST). Any other tool call waits only for a receipt (OWNER-ACK), and only
   // for a message that has come in: one still waiting in the input queue arrives after this tool call.
-  if (step) process.stdout.write(JSON.stringify(H.deny('PreToolUse', denyReason(state, step))));
-  else if (!state.waiting) process.stdout.write(JSON.stringify(H.deny('PreToolUse', ackReason(state, p.tool.name))));
+  if (step) return void process.stdout.write(JSON.stringify(H.deny('PreToolUse', denyReason(state, step))));
+  if (state.waiting) return;
+  // The receipt is written in the same assistant message as this tool call, and Claude Code flushes that text line to
+  // the transcript only after PreToolUse (11.12: a 600 ms wait and a 2 s poll both still denied, FR-86). So the
+  // transcript cannot show the receipt yet, and waiting cannot fix it: OWNER-ACK denies once per owner message (the
+  // reminder), and the next call for the same message passes. The mark is per transcript, in the temp folder.
+  const mark = ackMark(p.transcript);
+  if (readMark(mark) === String(state.at)) return;
+  writeMark(mark, String(state.at));
+  process.stdout.write(JSON.stringify(H.deny('PreToolUse', ackReason(state, p.tool.name))));
+}
+
+/** The mark file of one transcript: which owner message OWNER-ACK has denied once already. */
+function ackMark(transcript) {
+  const id = require('node:crypto').createHash('sha1').update(path.resolve(transcript).toLowerCase()).digest('hex').slice(0, 16);
+  return path.join(require('node:os').tmpdir(), `ravenseat-owner-ack-${id}`);
+}
+
+function readMark(file) {
+  try {
+    return fs.readFileSync(file, 'utf8').trim();
+  } catch {
+    // error-ignored: no mark yet
+    return null;
+  }
+}
+
+function writeMark(file, value) {
+  try {
+    fs.writeFileSync(file, value);
+  } catch {
+    // error-ignored: without a mark the next call is denied once more, as before
+  }
 }
 
 let raw = '';

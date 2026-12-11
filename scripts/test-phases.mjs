@@ -135,7 +135,13 @@ export function phaseOutput({ label = null } = {}) {
         held = [raw];
         return [];
       }
-      if (label && /^\s*[×✗] /.test(raw) && !raw.includes(`|${label}|`)) return [raw.replace(/^(\s*[×✗] )/, `$1|${label}| `)];
+      // Tested without the colour codes (FORCE_COLOR is on below), so a coloured failure line keeps its phase label
+      // (test audit 11.12). A coloured line gets the label after its leading codes.
+      if (label && /^\s*[×✗] /.test(raw.replace(ANSI, '')) && !raw.includes(`|${label}|`)) {
+        const plain = /^(\s*[×✗] )/;
+        if (plain.test(raw)) return [raw.replace(plain, `$1|${label}| `)];
+        return [raw.replace(/([×✗] )/, `$1|${label}| `)];
+      }
       return [raw];
     },
     end(verdict, { summary = true } = {}) {
@@ -242,7 +248,11 @@ async function phase(name, extra = []) {
           return 0;
         }
       };
-      return longestFirst(files, (s) => time.get(s), size);
+      // Failed last time first, as vitest's own BaseSequencer does (lost when this sort replaced it; test audit 11.12),
+      // then longest first within each part.
+      const failedBefore = (s) => this.ctx.cache.getFileTestResults(`${s.project.name}:${key(s)}`)?.failed === true;
+      const order = longestFirst(files, (s) => time.get(s), size);
+      return [...order.filter(failedBefore), ...order.filter((s) => !failedBefore(s))];
     }
   }
   const options =

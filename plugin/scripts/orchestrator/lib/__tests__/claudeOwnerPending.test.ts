@@ -94,11 +94,13 @@ describe('hook-owner-first.mjs', () => {
   });
 
   it('OWNER-ACK: any tool waits for one line of receipt after an owner message; a message still queued does not hold it', () => {
-    fs.writeFileSync(tr, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:01:00Z', 'Ser du dette?')].join('\n') + '\n');
+    fs.writeFileSync(tr, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:01:10Z', 'Ser du dette?')].join('\n') + '\n');
     const read = { cwd: dir, transcript_path: tr, tool_name: 'Read', tool_input: { file_path: 'x' } };
     const out = JSON.parse(run(read).stdout).hookSpecificOutput;
     expect(out.permissionDecision).toBe('deny');
     expect(out.permissionDecisionReason).toMatch(/OWNER ACK.*Ser du dette\?.*received/);
+    // FR-86: the receipt reaches the transcript only after PreToolUse, so the next call for the same message passes.
+    expect(run({ ...read, tool_name: 'Grep' }).stdout).toBe('');
     fs.appendFileSync(tr, said('2026-12-11T10:01:30Z', 'Mottatt, ser på det nå.') + '\n');
     expect(run(read).stdout).toBe('');
     const queued = JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: new Date().toISOString(), content: 'ny melding' });

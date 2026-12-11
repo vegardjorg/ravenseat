@@ -7,7 +7,7 @@
 // The check reads the gate scripts' source: the ROOT they run vitest from (and test-phases.mjs's own path, which its
 // phase child is started with) must go through upperDrive. Static on purpose: the bug shows only on Windows from a
 // lower-case cwd, which a CI runner never has, and a real vitest run would take tens of seconds.
-// Not covered yet (a finding, not owned here): scripts/redteam-report.mjs starts vitest from a plain ROOT too.
+// Not checked here: scripts/redteam-report.mjs, which upper-cases its ROOT inline since the test audit of 11.12.
 //
 // Run: node --test tests/guards/vitestUpperDrive.test.mjs
 import { test } from 'node:test';

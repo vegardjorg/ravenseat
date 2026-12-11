@@ -19,7 +19,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// An upper-case drive letter on win32 (DRIVE-CASE-1, as scripts/test-changed.mjs upperDrive): a lower-case c: made vitest
+// load itself twice and fail every file (test audit 11.12).
+const HERE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = process.platform === 'win32' && /^[a-z]:/.test(HERE_ROOT) ? HERE_ROOT[0].toUpperCase() + HERE_ROOT.slice(1) : HERE_ROOT;
 const DIR = 'plugin/scripts/orchestrator/__tests__/redteam';
 const PAGE = path.join(ROOT, 'plugin', 'docs', 'redteam.md');
 const START = '<!-- redteam-result:start -->';
