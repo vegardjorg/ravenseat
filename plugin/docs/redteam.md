@@ -16,7 +16,7 @@ The questions in plain language, each with the tests behind its answer, are in t
 - **Only the agent is fake.** Real git, real `ravenseat` processes, the real hooks from `plugin/hooks/hooks.json`. An
   agent is a small script that commits and writes a result line, so a run costs nothing and git is never mocked.
 - **One final check after every scenario.** Before a scenario the lab takes a picture of the user's things; afterwards
-  one shared function (`expectUserThingsIntact` in [`lab.ts`](../scripts/orchestrator/__tests__/redteam/lab.ts)) checks
+  one shared function (`expectUserThingsIntact` in [`lab.ts`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/lab.ts)) checks
   that uncommitted, untracked, staged and stashed work is unchanged, the same branch is checked out, history only grew,
   the remote is untouched, no merge is left half done, every task is in the queue exactly once, none is done or merged
   without leave, no lock is held by a dead process, and `queue.json` reads. It is a model of *allowed* changes, not
@@ -74,8 +74,8 @@ code as it was; 15 and 16 came from the round with real agents (row 12), and the
 
 ## The map
 
-Tests are named by file. The red team scenarios are in `plugin/scripts/orchestrator/__tests__/redteam/`; the rest are
-in `plugin/scripts/orchestrator/lib/__tests__/` and `plugin/scripts/orchestrator/__tests__/`.
+Tests are named by file. The red team scenarios are in `tests/orchestrator/__tests__/redteam/`; the rest are
+in `tests/orchestrator/lib/__tests__/` and `tests/orchestrator/__tests__/`.
 
 <!-- redteam-map:start -->
 | # | The fear | Status | Level | Tests |

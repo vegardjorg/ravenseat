@@ -1,4 +1,5 @@
-// Test setup for Ravenseat (locally and in .github/workflows/ci.yml). The tests live in plugin/scripts/orchestrator/**/__tests__.
+// Test setup for Ravenseat (locally and in .github/workflows/ci.yml). The orchestrator's tests live in tests/orchestrator/**/__tests__,
+// outside plugin/, so the plugin install does not carry them (owner 11.12).
 // One hermetic environment for the whole run (TSTL-3): the forks inherit this process's environment, and product code reads
 // many RAVENSEAT_*, QUEUE_* and CLAUDE_* names. A run started inside a gate, a track or a Claude session would otherwise
 // pass that run's own variables (RAVENSEAT_TRACK, QUEUE_SCRATCHPAD, QUEUE_ROOT, CLAUDE_PROJECT_DIR ...) to every child a
@@ -72,8 +73,8 @@ function ciMaxWorkers(env) {
 //     RAVENSEAT_REDTEAM=1 (npm run redteam, the CI redteam job, and test:changed when it picks one), not in a local
 //     npm test (variant A). docs.test.ts and the light red-team files stay in every run.
 const ROOT_DIR = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-const LIB_TESTS = 'plugin/scripts/orchestrator/lib/__tests__';
-const RED_TESTS = 'plugin/scripts/orchestrator/__tests__/redteam';
+const LIB_TESTS = 'tests/orchestrator/lib/__tests__';
+const RED_TESTS = 'tests/orchestrator/__tests__/redteam';
 const UNIT_SIGNS =
   /child_process|spawn|execFile|jsdom|JSDOM|runNode|helpers\/|fixtures\/|redteam|cliRun|runCli|startServer|\bhttp\b|\bnet\b|Worker\(|useFakeTimers|process\.chdir|vi\.spyOn|vi\.mock|vi\.doMock|vi\.stubGlobal|vi\.stubEnv|globalThis\.|process\.on\(/;
 const RED_HEAVY_SIGNS = /from '\.\/(project|merge|lab)'/;
@@ -112,7 +113,7 @@ export default defineConfig({
         test: {
           name: 'e2e',
           sequence: { groupOrder: 1 },
-          include: ['plugin/scripts/orchestrator/**/__tests__/**/*.test.{ts,mjs}', 'bench/**/__tests__/**/*.test.{ts,mjs}', 'scripts/__tests__/**/*.test.{ts,mjs}'],
+          include: ['tests/orchestrator/**/__tests__/**/*.test.{ts,mjs}','bench/**/__tests__/**/*.test.{ts,mjs}', 'scripts/__tests__/**/*.test.{ts,mjs}'],
           exclude: [...UNIT_FILES, ...(WITH_REDTEAM ? [] : RED_HEAVY), '**/node_modules/**'],
         },
       },
@@ -125,8 +126,8 @@ export default defineConfig({
     pool: 'forks',
     sequence: { sequencer: sequencerClass(BaseSequencer) },
     // Keeps a file of blocking spawnSync tests from timing out vitest's own progress calls (see the file).
-    setupFiles: ['plugin/scripts/orchestrator/__tests__/yieldBetweenTests.setup.mjs'],
-    globalSetup: ['plugin/scripts/orchestrator/__tests__/redteam/project.ts'],
+    setupFiles: ['tests/orchestrator/__tests__/yieldBetweenTests.setup.mjs'],
+    globalSetup: ['tests/orchestrator/__tests__/redteam/project.ts'],
     maxWorkers: ciMaxWorkers(process.env) ?? LOCAL_MAX_WORKERS,
     // The default output, plus a reporter that only counts the tests for the local test run log (scripts/test-runs.mjs,
     // testRuns.log). It prints nothing and never fails a run; without the file (a partial checkout) only the default.

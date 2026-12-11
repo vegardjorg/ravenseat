@@ -1,0 +1,720 @@
+// =============================================================
+// gateEvidence.test.ts: the trusted gate evidence (lib/gateEvidence.js).
+//
+// Locks: (1) an entry needs a quick or full run, a real sha and a known cleanliness; (2) evidence for a commit is the
+// NEWEST clean entry for exactly that sha that ran every needed command (a later red beats an earlier green, a dirty
+// run, another sha, another kind or a missing command is no evidence); (3) the store survives a missing or broken file
+// and keeps at most MAX_ENTRIES; (4) the full-gate verdict is "off" without full gates; (5) the push guard's tamper rule
+// hits the store file and --evidence/--cwd on the gate runner, not other commands that mention gates; (6) a new entry has
+// an id, writer "orchestrator" and the setup hash, the setup hash is stable and changes with any gate change, a changed
+// setup is no evidence for the same sha (history kept), legacy entries read and count only where legacy is allowed, an
+// entry with another writer never counts; (7) recordRun drops a change made to the store during the run and records red.
+// =============================================================
+import { afterAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import * as GE from '../../../../plugin/scripts/orchestrator/lib/gateEvidence';
+
+const A = 'a'.repeat(40);
+const B = 'b'.repeat(40);
+const temporary: string[] = [];
+afterAll(() => {
+  for (const d of temporary) fs.rmSync(d, { recursive: true, force: true });
+});
+
+const e = (x: Record<string, unknown> = {}) =>
+  GE.entry({ kind: 'quick', sha: A, clean: true, exit: 0, gates: ['npm test'], time: 't1', ...x } as never);
+
+describe('entry', () => {
+  it('only quick or full runs with a sha and a known cleanliness', () => {
+    expect(e()).toMatchObject({ by: 'gates.mjs', sha: A, kind: 'quick', ok: true, clean: true, gates: ['npm test'], main_tree: false });
+    expect(e({ exit: 1, failed: ['npm test'], timedOut: true })).toMatchObject({ ok: false, failed: ['npm test'], timed_out: true });
+    expect(e({ kind: 'precheck' })).toBeNull();
+    expect(e({ sha: null })).toBeNull();
+    expect(e({ sha: 'HEAD' })).toBeNull();
+    expect(e({ clean: undefined })).toBeNull();
+  });
+  it('LR-1: tests_seen only on a green entry, only as a whole number', () => {
+    expect(e({ testsSeen: 12 })).toMatchObject({ ok: true, tests_seen: 12 });
+    expect(e({ testsSeen: 0 })).toMatchObject({ tests_seen: 0 });
+    expect(e({ testsSeen: null })).not.toHaveProperty('tests_seen');
+    expect(e({ testsSeen: '12' })).not.toHaveProperty('tests_seen');
+    expect(e({ testsSeen: 12, exit: 1 })).not.toHaveProperty('tests_seen');
+  });
+});
+
+describe('latest and verdict', () => {
+  const cmds = ['npm test'];
+  it('the newest clean entry for exactly the sha that ran every command', () => {
+    const list = [e({ time: '1' }), e({ time: '2', exit: 1 })];
+    expect(GE.latest(list, { sha: A, commands: cmds })?.time).toBe('2');
+    expect(GE.verdict(list, { sha: A, commands: cmds })).toBe('red');
+    expect(GE.verdict([...list, e({ time: '3' })], { sha: A, commands: cmds })).toBe('green');
+    expect(GE.verdict([e({ clean: false })], { sha: A, commands: cmds })).toBe('missing');
+    expect(GE.verdict([e()], { sha: B, commands: cmds })).toBe('missing');
+    expect(GE.verdict([e()], { sha: A, kinds: ['full'], commands: cmds })).toBe('missing');
+    expect(GE.verdict([e()], { sha: A, commands: ['npm test', 'npm run lint'] })).toBe('missing');
+    expect(GE.verdict([e({ gates: ['npm test', 'npm run lint'] })], { sha: A, commands: cmds })).toBe('green');
+    expect(GE.verdict([e()], { sha: A, commands: [] })).toBe('off');
+    expect(GE.latest([e()], { sha: null, commands: cmds })).toBeNull();
+  });
+});
+
+describe('the store', () => {
+  it('reads missing and broken files as empty, appends atomically and keeps the newest MAX_ENTRIES', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-evidence-'));
+    temporary.push(dir);
+    const file = GE.storeFile(dir);
+    expect(path.basename(file)).toBe('gate-evidence.json');
+    expect(GE.readStore(file).entries).toEqual([]);
+    fs.writeFileSync(file, '{broken');
+    expect(GE.readStore(file).entries).toEqual([]);
+    expect(GE.append(file, e())).toBe(true);
+    expect(GE.append(file, null)).toBe(false);
+    expect(GE.readStore(file).entries).toHaveLength(1);
+    let store = GE.readStore(file);
+    for (let i = 0; i < GE.MAX_ENTRIES + 5; i++) store = GE.add(store, e({ time: String(i) }));
+    expect(store.entries).toHaveLength(GE.MAX_ENTRIES);
+    expect(store.entries.at(-1)?.time).toBe(String(GE.MAX_ENTRIES + 4));
+  });
+  it('fullGateVerdict: off without full gates, missing without a store, green with a clean full run', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-evidence-'));
+    temporary.push(dir);
+    const cfg = { gates: { full: ['npm run all'] } };
+    expect(GE.fullGateVerdict({ folder: dir, sha: A, cfg: { gates: { full: [] } } })).toBe('off');
+    expect(GE.fullGateVerdict({ folder: dir, sha: A, cfg })).toBe('missing');
+    GE.append(GE.storeFile(dir), e({ kind: 'full', gates: ['npm run all'] }));
+    expect(GE.fullGateVerdict({ folder: dir, sha: A, cfg })).toBe('green');
+    expect(GE.fullGateVerdict({ folder: dir, sha: B, cfg })).toBe('missing');
+  });
+});
+
+describe('the evidence lock a parent gate run holds (GN-1)', () => {
+  it('counts only for the same store: another store, the old plain "held", nothing or no store take the lock', () => {
+    const mine = path.join(os.tmpdir(), 'rs-gn1', 'one', GE.FILE_NAME);
+    const other = path.join(os.tmpdir(), 'rs-gn1', 'two', GE.FILE_NAME);
+    const token = GE.lockToken(mine);
+    expect(token).toMatch(/^held:[0-9a-f]{16}$/);
+    expect(token).not.toContain('rs-gn1'); // the scrubbed gate environment does not name the store
+    expect(GE.lockHeldByParent({ QUEUE_EVIDENCE_LOCK: token }, mine)).toBe(true);
+    expect(GE.lockHeldByParent({ QUEUE_EVIDENCE_LOCK: token }, other)).toBe(false);
+    expect(GE.lockHeldByParent({ QUEUE_EVIDENCE_LOCK: 'held' }, mine)).toBe(false);
+    expect(GE.lockHeldByParent({}, mine)).toBe(false);
+    expect(GE.lockHeldByParent({ QUEUE_EVIDENCE_LOCK: token }, null)).toBe(false);
+  });
+
+  it('CI-9d0df67: a store folder made after the parent took its token is still the same token (8.3 or junction spelling)', () => {
+    // CI on Windows: the parent spelled the store through the short temp path (RUNNER~1) before data/ existed, the
+    // nested run after; one fell back to the unresolved spelling, the other got the long one, and the nested run waited
+    // on its parent's lock until its time-out. A junction gives the same two spellings here.
+    const real = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-ci9d-real-'));
+    const link = `${real}-link`;
+    try {
+      fs.symlinkSync(real, link, 'junction');
+      const store = path.join(link, 'data', GE.FILE_NAME);
+      const before = GE.lockToken(store); // data/ is not made yet
+      fs.mkdirSync(path.join(real, 'data'));
+      expect(GE.lockToken(store)).toBe(before);
+      expect(GE.lockToken(path.join(real, 'data', GE.FILE_NAME))).toBe(before);
+    } finally {
+      try {
+        fs.unlinkSync(link);
+      } catch {
+        fs.rmdirSync(link);
+      }
+      fs.rmSync(real, { recursive: true, force: true });
+    }
+  });
+
+  it('one store spelled through a junction or link is the same token (the nested run must not wait for its parent)', () => {
+    const real = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-gn1-real-'));
+    const link = `${real}-link`;
+    try {
+      fs.symlinkSync(real, link, 'junction'); // a junction on Windows (no admin needed), a directory link elsewhere
+      const viaReal = GE.lockToken(path.join(real, GE.FILE_NAME));
+      expect(GE.lockToken(path.join(link, GE.FILE_NAME))).toBe(viaReal);
+      expect(GE.lockHeldByParent({ QUEUE_EVIDENCE_LOCK: viaReal }, path.join(link, GE.FILE_NAME))).toBe(true);
+    } finally {
+      // The link itself only, never through it.
+      try {
+        fs.unlinkSync(link);
+      } catch {
+        fs.rmdirSync(link);
+      }
+      fs.rmSync(real, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('tamperReason', () => {
+  it('hits the store and --evidence/--cwd on the gate runner only', () => {
+    expect(GE.tamperReason('cat scripts/.queue/gate-evidence.json')).toMatch(/only by the orchestrator/);
+    expect(GE.tamperReason('node scripts/orchestrator/gates.mjs --quick --evidence')).toMatch(/without --evidence, --cwd and --in/);
+    expect(GE.tamperReason('node "C:/p/ravenseat.mjs" gates --full --cwd ..')).toMatch(/without --evidence/);
+    expect(GE.tamperReason('ravenseat gates --quick --evidence')).toMatch(/without --evidence/);
+    expect(GE.tamperReason('node scripts/orchestrator/gates.mjs --quick --log x')).toBeNull();
+    expect(GE.tamperReason('git commit -m "gates --cwd docs"')).toBeNull();
+    expect(GE.tamperReason('node tool.mjs --cwd x')).toBeNull();
+    expect(GE.tamperReason(undefined as never)).toBeNull();
+  });
+});
+
+describe('setup hash, writer and legacy entries', () => {
+  const cmds = ['npm test'];
+  const S1 = GE.setupHash({ quick: ['npm test'], full: ['npm run all'] });
+  it('setupHash is stable for the same commands and changes with any change', () => {
+    expect(S1).toMatch(/^[0-9a-f]{64}$/);
+    expect(GE.setupHash({ quick: [' npm test '], full: ['npm run all', ''] })).toBe(S1);
+    expect(GE.setupHash({ quick: ['npm test', 'npm run lint'], full: ['npm run all'] })).not.toBe(S1);
+    expect(GE.setupHash({ quick: ['npm test'], full: [] })).not.toBe(S1);
+    expect(GE.setupHash({ quick: ['a', 'b'] })).not.toBe(GE.setupHash({ quick: ['b', 'a'] }));
+    expect(GE.setupHash(undefined)).toBe(GE.setupHash({}));
+  });
+
+  it('a new entry has an id, writer "orchestrator" and the setup hash', () => {
+    const x = e({ setupHash: S1 });
+    expect(x).toMatchObject({ writer: 'orchestrator', setup_hash: S1, by: 'gates.mjs' });
+    expect(x?.id).toMatch(/^ge-/);
+    expect(e()?.id).not.toBe(e()?.id);
+    expect(e({ tampered: true })).toMatchObject({ ok: false, tampered: true });
+  });
+
+  it('the same sha with a changed setup is no evidence; the old entry stays as history', () => {
+    const S2 = GE.setupHash({ quick: ['npm test', 'npm run lint'], full: ['npm run all'] });
+    const list = [e({ setupHash: S1, time: '1' })];
+    expect(GE.verdict(list, { sha: A, commands: cmds, setupHash: S1, legacy: false })).toBe('green');
+    expect(GE.verdict(list, { sha: A, commands: cmds, setupHash: S2, legacy: false })).toBe('missing');
+    expect(GE.verdict(list, { sha: A, commands: cmds, setupHash: S2 })).toBe('missing');
+    // A run on the new setup is appended; both stay.
+    const store = GE.add({ version: 1, entries: list }, e({ setupHash: S2, time: '2', exit: 1 }));
+    expect(store.entries).toHaveLength(2);
+    expect(GE.verdict(store.entries, { sha: A, commands: cmds, setupHash: S2 })).toBe('red');
+    expect(GE.verdict(store.entries, { sha: A, commands: cmds, setupHash: S1 })).toBe('green');
+  });
+
+  it('legacy entries read and count only where legacy is allowed; another writer never counts', () => {
+    const legacy = { time: 't', by: 'gates.mjs', sha: A, kind: 'quick', ok: true, exit: 0, clean: true, gates: cmds, failed: [] };
+    expect(GE.isLegacy(legacy)).toBe(true);
+    expect(GE.isLegacy(e())).toBe(false);
+    expect(GE.verdict([legacy], { sha: A, commands: cmds })).toBe('green');
+    expect(GE.verdict([legacy], { sha: A, commands: cmds, setupHash: S1 })).toBe('green');
+    expect(GE.verdict([legacy], { sha: A, commands: cmds, setupHash: S1, legacy: false })).toBe('missing');
+    expect(GE.verdict([legacy], { sha: A, commands: cmds, legacy: false })).toBe('missing');
+    const track = { ...legacy, writer: 'track' };
+    expect(GE.verdict([track], { sha: A, commands: cmds })).toBe('missing');
+    expect(GE.verdict([{ ...track, setup_hash: S1 }], { sha: A, commands: cmds, setupHash: S1 })).toBe('missing');
+    // A legacy file on disk is read as it was written, and the push check still accepts a legacy full run.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-evidence-'));
+    temporary.push(dir);
+    fs.writeFileSync(GE.storeFile(dir), JSON.stringify({ version: 1, entries: [{ ...legacy, kind: 'full', gates: ['npm run all'] }] }));
+    expect(GE.readStore(GE.storeFile(dir)).entries[0]).toMatchObject({ sha: A, kind: 'full' });
+    expect(GE.fullGateVerdict({ folder: dir, sha: A, cfg: { gates: { full: ['npm run all'] } } })).toBe('green');
+    // An orchestrator full run for an older setup does not count for the push check.
+    GE.append(GE.storeFile(dir), e({ kind: 'full', gates: ['npm run all'], setupHash: GE.setupHash({ full: ['old'] }) }));
+    expect(GE.fullGateVerdict({ folder: dir, sha: A, cfg: { gates: { full: ['npm run all'] } } })).toBe('green');
+    GE.append(GE.storeFile(dir), e({ kind: 'full', gates: ['npm run all'], exit: 1, setupHash: GE.setupHash({ full: ['npm run all'] }) }));
+    expect(GE.fullGateVerdict({ folder: dir, sha: A, cfg: { gates: { full: ['npm run all'] } } })).toBe('red');
+  });
+
+  it('recordRun appends when the store did not change, and drops a change made during the run', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-evidence-'));
+    temporary.push(dir);
+    const file = GE.storeFile(dir);
+    GE.append(file, e({ time: 'old', setupHash: S1 }));
+    const before = GE.readStoreText(file);
+    expect(GE.recordRun({ file, before, entry: e({ time: 'run1', setupHash: S1 }) })).toEqual({ recorded: true, tampered: false });
+    expect(GE.readStore(file).entries.map((x) => x.time)).toEqual(['old', 'run1']);
+
+    // A "gate" writes a forged green entry during the next run: dropped, and the run is red (tampered).
+    const before2 = GE.readStoreText(file);
+    GE.append(file, { ...e({ time: 'forged', setupHash: S1 }), sha: B } as never);
+    expect(GE.recordRun({ file, before: before2, entry: e({ time: 'run2', setupHash: S1 }) })).toEqual({ recorded: true, tampered: true });
+    const after = GE.readStore(file).entries;
+    expect(after.map((x) => x.time)).toEqual(['old', 'run1', 'run2']);
+    expect(after.at(-1)).toMatchObject({ ok: false, tampered: true });
+    expect(GE.verdict(after, { sha: B, commands: cmds })).toBe('missing');
+
+    // A store that did not exist before and was created during the run is dropped too.
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-evidence-'));
+    temporary.push(dir2);
+    const file2 = GE.storeFile(dir2);
+    GE.append(file2, e({ time: 'forged' }));
+    expect(GE.recordRun({ file: file2, before: null, entry: e({ time: 'run' }) }).tampered).toBe(true);
+    expect(GE.readStore(file2).entries.map((x) => x.time)).toEqual(['run']);
+    expect(GE.recordRun({ file: file2, before: null, entry: null })).toEqual({ recorded: false, tampered: false });
+  });
+});
+
+describe('DP-2: the newest proven ancestor (newestGreenFull)', () => {
+  const C = 'c'.repeat(40);
+  const D = 'd'.repeat(40);
+  const cfg = { gates: { quick: ['npm run lint'], full: ['npm test'] } };
+  const S = GE.setupHash(cfg.gates);
+  const full = (x: Record<string, unknown> = {}) => e({ kind: 'full', gates: ['npm test'], setupHash: S, ...x });
+
+  it('the first ancestor (newest first) whose newest full entry is green, trusted and of the current setup', () => {
+    const entries = [full({ sha: C }), full({ sha: B })];
+    expect(GE.newestGreenFull(entries, { ancestors: [A, B, C], cfg })).toEqual({ sha: B, back: 1 });
+    expect(GE.newestGreenFull(entries, { ancestors: [A, C], cfg })).toEqual({ sha: C, back: 1 });
+    expect(GE.newestGreenFull(entries, { ancestors: [A, D], cfg })).toBeNull();
+  });
+
+  it('a later red run, another setup, a legacy entry, a dirty run or a quick run never makes a base', () => {
+    expect(GE.newestGreenFull([full({ sha: B }), full({ sha: B, exit: 1 })], { ancestors: [A, B], cfg })).toBeNull();
+    expect(GE.newestGreenFull([full({ sha: B, setupHash: GE.setupHash({ full: ['old'] }) })], { ancestors: [B], cfg })).toBeNull();
+    const legacy = { time: 't', by: 'gates.mjs', sha: B, kind: 'full', ok: true, exit: 0, clean: true, gates: ['npm test'], failed: [] };
+    expect(GE.newestGreenFull([legacy], { ancestors: [B], cfg })).toBeNull();
+    expect(GE.newestGreenFull([full({ sha: B, clean: false })], { ancestors: [B], cfg })).toBeNull();
+    expect(GE.newestGreenFull([e({ sha: B, gates: ['npm test'], setupHash: S })], { ancestors: [B], cfg })).toBeNull();
+    expect(GE.newestGreenFull([full({ sha: B })], { ancestors: [B], cfg: { gates: { full: [] } } })).toBeNull();
+  });
+
+  it('stops at the newest full run among the ancestors: a red one in between is no gap to step over (dp1 r1 #11)', () => {
+    // C green, then B (newer, between C and the tip A) red: no green base, not C.
+    const entries = [full({ sha: C }), full({ sha: B, exit: 1 })];
+    expect(GE.newestGreenFull(entries, { ancestors: [A, B, C], cfg })).toBeNull();
+    expect(GE.newestFullBase(entries, { ancestors: [A, B, C], cfg })).toMatchObject({ sha: B, back: 1, verdict: 'red' });
+    // An untrusted entry (another setup) on B is not a stop.
+    const other = [full({ sha: C }), full({ sha: B, exit: 1, setupHash: GE.setupHash({ full: ['old'] }) })];
+    expect(GE.newestGreenFull(other, { ancestors: [A, B, C], cfg })).toEqual({ sha: C, back: 2 });
+  });
+});
+
+describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
+  const cfg = { gates: { quick: ['npm run lint', 'node t.mjs --gate'], full: ['npm test'] } };
+  const S = GE.setupHash(cfg.gates);
+  const T = 'plugin/x/__tests__/a.test.ts';
+  const full = (x: Record<string, unknown> = {}) => e({ kind: 'full', sha: A, gates: ['npm test'], setupHash: S, ...x });
+  const delta = (x: Record<string, unknown> = {}) =>
+    e({ kind: 'delta', sha: B, base: A, gates: cfg.gates.quick, setupHash: S, testsSeen: 3, cleanAfter: true, ranFiles: [T], ...x });
+  /** git with an A..B change of `rows` (name-status lines), A an ancestor of B unless `ancestor` is false. */
+  const head = `diff --git a/${T} b/${T}\n--- a/${T}\n+++ b/${T}\n`;
+  const M = 'c'.repeat(40);
+  const gitWith = (rows: string[], { ancestor = true, diff = `${head}+ok();\n`, line = null as string[] | null } = {}) => (args: string[]) => {
+    if (args[0] === 'merge-base') return ancestor ? '' : null;
+    // The first-parent line from the tip B, newest first (A on it unless `ancestor` is false).
+    if (args[0] === 'rev-list') return (line ?? (ancestor ? [B, A] : [B])).join('\n') + '\n';
+    // --raw rows with regular file modes (r1 L4), made from the name-status form.
+    if (args.includes('--raw')) return rows.map((r) => `:100644 100644 1111111 2222222 ${r}`).join('\n') + '\n';
+    if (args.includes('diff')) return diff;
+    return null;
+  };
+  const proof = (entries: unknown[], git: ((a: string[]) => string | null) | null, c: object = cfg) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-evidence-'));
+    temporary.push(dir);
+    fs.writeFileSync(GE.storeFile(dir), JSON.stringify({ version: 1, entries }));
+    return GE.pushProof({ folder: dir, sha: B, cfg: c, git });
+  };
+
+  it('a delta entry is only made against a full sha and carries base, clean_after and changed', () => {
+    expect(delta({ changed: [T] })).toMatchObject({ kind: 'delta', base: A, clean_after: true, changed: [T], tests_seen: 3 });
+    expect(delta({ base: 'HEAD~1' })).toBeNull();
+    expect(delta({ base: undefined })).toBeNull();
+    // Never read as a quick or full gate.
+    expect(GE.verdict([delta()], { sha: B, commands: cfg.gates.quick })).toBe('missing');
+  });
+
+  it('green with the words when A is fully green, an ancestor, and only tests and docs changed', () => {
+    const r = proof([full(), delta()], gitWith([`M\t${T}`, 'M\tREADME.md']));
+    expect(r).toMatchObject({ verdict: 'green', proof: 'delta', base: A, tests: 3 });
+    expect(r.text).toBe(`full GREEN at ${A.slice(0, 7)}, only tests/docs since (delta GREEN at ${B.slice(0, 7)}, 3 tests)`);
+    // A full run on the tip itself is said as before.
+    expect(proof([full({ sha: B })], gitWith([]))).toMatchObject({ verdict: 'green', proof: 'full', text: null });
+  });
+
+  it('missing, with the reason, for each hole', () => {
+    const git = gitWith([`M\t${T}`]);
+    const why = (entries: unknown[], g = git, c: object = cfg) => {
+      const r = proof(entries, g, c);
+      expect(r.verdict).toBe('missing');
+      return r.why;
+    };
+    expect(why([full()])).toMatch(/no delta run/);
+    expect(why([full(), delta({ exit: 1 })])).toMatch(/red/);
+    expect(why([full(), delta(), delta({ exit: 1 })])).toMatch(/red/);
+    expect(why([full(), delta({ cleanAfter: false })])).toMatch(/changed the working tree/);
+    expect(why([full(), delta({ testsSeen: 0 })])).toMatch(/no tests/);
+    expect(why([full(), delta({ testsSeen: null })])).toMatch(/no tests/);
+    expect(why([full(), delta({ clean: false })])).toMatch(/no delta run/);
+    expect(why([full(), delta({ gates: ['npm run lint'] })])).toMatch(/no delta run/);
+    expect(why([full(), delta({ setupHash: GE.setupHash({ quick: ['old'] }) })])).toMatch(/no delta run/);
+    expect(why([full(), { ...delta(), writer: 'track' }])).toMatch(/no delta run/);
+    expect(why([delta()])).toMatch(/no full gate run on an ancestor/);
+    expect(why([full({ exit: 1 }), delta()])).toMatch(/is red/);
+    expect(why([full(), delta()], gitWith([`M\t${T}`], { ancestor: false }))).toMatch(/no full gate run on an ancestor/);
+    // dp1 r1 #11: a red full run on M, between A and the tip, is the newest full run: the delta on A does not count.
+    const between = gitWith([`M\t${T}`], { line: [B, M, A] });
+    expect(why([full(), full({ sha: M, exit: 1 }), delta()], between)).toMatch(new RegExp(`${M.slice(0, 7)}.*red`));
+    // A newer green full run on M: the delta run against A is stale (it must run against M).
+    expect(why([full(), full({ sha: M }), delta()], between)).toMatch(/run ravenseat gates --delta again/);
+    expect(why([full(), delta()], gitWith([`M\t${T}`, 'M\tsrc/app.js']))).toMatch(/more than tests and docs.*src\/app\.js/);
+    // The faked class: a fixture named like a test, recorded green by a delta run, still does not count.
+    expect(why([full(), delta()], gitWith(['M\tplugin/x/__tests__/fixtures/f.test.ts']))).toMatch(/fixture/);
+    expect(why([full(), delta()], gitWith([`M\t${T}`], { diff: `${head}+it${'.'}only('x', () => {});\n` }))).toMatch(/only/);
+    // No quick gates: nothing to run.
+    expect(why([full(), delta()], git, { gates: { quick: [], full: ['npm test'] } })).toMatch(/no quick gates/);
+  });
+
+  it('a red full entry records its failing test files; green, quick and delta entries never do (dp1 r1 #8)', () => {
+    expect(full({ exit: 1, failingFiles: [T, 'x/b.test.ts'] })).toMatchObject({ ok: false, failing_files: [T, 'x/b.test.ts'] });
+    expect(full({ failingFiles: [T] })).not.toHaveProperty('failing_files');
+    expect(e({ kind: 'quick', exit: 1, failingFiles: [T] })).not.toHaveProperty('failing_files');
+    expect(delta({ exit: 1, failingFiles: [T] })).not.toHaveProperty('failing_files');
+    expect(full({ exit: 1, failingFiles: [] })).not.toHaveProperty('failing_files');
+    // dp1 r2 #1: at the cap of 200 all are kept; one over keeps none (a cut list would let deltaPlan miss a file).
+    const files = (n: number) => Array.from({ length: n }, (_, i) => `x/f${i}.test.ts`);
+    expect(full({ exit: 1, failingFiles: files(200) }).failing_files).toHaveLength(200);
+    expect(full({ exit: 1, failingFiles: files(201) })).not.toHaveProperty('failing_files');
+  });
+
+  it('rf1 fix round 1: flaky_files apart from flaky (REV-L2), on a red full entry too, and a delta proof names them (SEC-M2)', () => {
+    const F = 'x/flaky.test.ts';
+    // A green full entry: flaky = the commands, flaky_files = the files; pushProof reads the files.
+    const green = full({ sha: B, flaky: ['npm test'], flakyFiles: [F] });
+    expect(green).toMatchObject({ ok: true, flaky: ['npm test'], flaky_files: [F] });
+    expect(proof([green], gitWith([]))).toMatchObject({ verdict: 'green', proof: 'full', flaky: [F] });
+    // A green entry with only command flakiness (the track's command rerun) names no files.
+    expect(proof([full({ sha: B, flaky: ['npm test'] })], gitWith([]))).not.toHaveProperty('flaky');
+    // A red full entry keeps its flaky files beside its failing ones; quick and delta entries never get any.
+    const red = full({ sha: B, exit: 1, failingFiles: [T], flakyFiles: [F] });
+    expect(red).toMatchObject({ ok: false, failing_files: [T], flaky_files: [F] });
+    expect(red).not.toHaveProperty('flaky');
+    expect(proof([red], gitWith([]))).toMatchObject({ verdict: 'red', failing: [T], flaky: [F] });
+    expect(e({ kind: 'quick', flakyFiles: [F] })).not.toHaveProperty('flaky_files');
+    expect(delta({ flakyFiles: [F] })).not.toHaveProperty('flaky_files');
+    // SEC-M2: a delta proof on a red base whose rerun found F flaky names F.
+    const d = proof([full({ exit: 1, failingFiles: [T], flakyFiles: [F] }), delta()], gitWith([`M\t${T}`]));
+    expect(d).toMatchObject({ verdict: 'green', proof: 'delta', flaky: [F] });
+    expect(proof([full({ exit: 1, failingFiles: [T] }), delta()], gitWith([`M\t${T}`]))).not.toHaveProperty('flaky');
+  });
+
+  it('rf1 SEC-L1: in mode external the flaky files come from the entry the verdict decided on, never an older local one', () => {
+    const F = 'x/flaky.test.ts';
+    const ext = { ...cfg, gateEvidence: { mode: 'external', external: ['CI'] } };
+    const local = full({ sha: B, flaky: ['npm test'], flakyFiles: [F] });
+    const ci = GE.externalEntry({ sha: B, setupHash: S, gates: ['npm test'], checks: [{ name: 'CI', id: 7 }] });
+    const r = proof([local, ci], gitWith([]), ext);
+    expect(r).toMatchObject({ verdict: 'green', proof: 'full' });
+    expect(r).not.toHaveProperty('flaky');
+  });
+
+  it('a red base counts when every failing test file of it changed since and the delta run is green (dp1 r1 #8)', () => {
+    const git = gitWith([`M\t${T}`, 'M\tREADME.md']);
+    const r = proof([full({ exit: 1, failingFiles: [T] }), delta()], git);
+    expect(r).toMatchObject({ verdict: 'green', proof: 'delta', base: A, tests: 3 });
+    expect(r.text).toBe(
+      `full RED at ${A.slice(0, 7)} only in 1 test file(s) changed since, only tests/docs since (delta GREEN at ${B.slice(0, 7)}, 3 tests)`,
+    );
+    // A failing file that did not change, or a red run that recorded none: not proven.
+    const other = proof([full({ exit: 1, failingFiles: [T, 'x/b.test.ts'] }), delta()], git);
+    expect(other).toMatchObject({ verdict: 'missing' });
+    expect(other.why).toMatch(/not every failing test file changed since \(x\/b\.test\.ts\)/);
+    expect(proof([full({ exit: 1 }), delta()], git).why).toMatch(/recorded no failing test files/);
+  });
+
+  it('RP-1 (FR-52): a red full run fixed by a tests-only commit is a repair proof with a green delta run on the tip', () => {
+    const DC = require('../../../../plugin/scripts/orchestrator/lib/deltaClass.js');
+    // The red full run on A as this repo's npm test prints it (25c799f): a passed file and a slow test NAMED with
+    // "interrupted" and "aborted", one failing test file. Red first: before RP-1 those words anywhere made the failing
+    // files unknown, so the entry recorded none and only a second full run could prove the fixed tip.
+    const output = [
+      ' ✓ tests/orchestrator/__tests__/redteam/rt07-interrupted.test.ts (2 tests) 65110ms',
+      '   ✓ ravenseat undo <id>: a conflicting revert is aborted > a later task changed the same lines  5515ms',
+      ` ❯ ${T} (5 tests | 1 failed) 4415ms`,
+      '   × blocker reasons (pure) > the fixed table has exactly the agreed codes 8ms',
+      '',
+      '⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯',
+      '',
+      ` FAIL  ${T} > blocker reasons (pure) > the fixed table has exactly the agreed codes`,
+      'AssertionError: expected [ …(12) ] to deeply equal [ …(13) ]',
+      '',
+      ' Test Files  1 failed | 2 passed (3)',
+      '      Tests  1 failed | 15 passed (16)',
+    ].join('\n');
+    const failingFiles = DC.failingTestFiles(output);
+    expect(failingFiles).toEqual([T]);
+    const red = full({ exit: 1, failingFiles });
+    expect(red).toMatchObject({ ok: false, failing_files: [T] });
+    // A tests-only fix commit A..B touching the failing file: before the delta run BLOCKED-able, with the repair named
+    // and `gates --delta` as the hint (deltaBase); after it, green as a repair proof.
+    const fix = gitWith([`M\t${T}`]);
+    const before = proof([red], fix);
+    expect(before).toMatchObject({ verdict: 'missing', deltaBase: A, repairable: { base: A, files: [T] } });
+    expect(GE.repairableText(before.repairable)).toBe(
+      `the full gate at ${A.slice(0, 7)} was red in 1 test file(s) (${T}), and only tests and docs changed since, touching all of them: a green delta run on the tip repairs it, no second full run`,
+    );
+    const after = proof([red, delta()], fix);
+    expect(after).toMatchObject({ verdict: 'green', proof: 'delta', base: A, repaired: { base: A, files: [T] } });
+    expect(after.repaired.line).toBe(`full RED at ${A.slice(0, 7)} repaired: delta GREEN at ${B.slice(0, 7)}, files ${T}`);
+    // The same run as before RP-1 recorded it (no failing files): still blocked, with no repair offered.
+    const unknown = proof([full({ exit: 1 }), delta()], fix);
+    expect(unknown).toMatchObject({ verdict: 'missing' });
+    expect(unknown.why).toMatch(/recorded no failing test files/);
+    expect(unknown).not.toHaveProperty('repairable');
+    // A code change since the red run still blocks, with or without the delta run.
+    const code = gitWith([`M\t${T}`, 'M\tplugin/scripts/orchestrator/lib/queueBlockers.js']);
+    for (const entries of [[red], [red, delta()]]) {
+      const r = proof(entries, code);
+      expect(r).toMatchObject({ verdict: 'missing', deltaBase: null });
+      expect(r).not.toHaveProperty('repairable');
+      expect(r).not.toHaveProperty('repaired');
+    }
+    expect(proof([red, delta()], code).why).toMatch(/more than tests and docs changed/);
+    // A failing file the fix did not touch: blocked, no repair offered; a red delta run: blocked.
+    const elsewhere = proof([full({ exit: 1, failingFiles: [T, 'x/b.test.ts'] }), delta()], fix);
+    expect(elsewhere.verdict).toBe('missing');
+    expect(elsewhere).not.toHaveProperty('repairable');
+    expect(proof([red, delta({ exit: 1 })], fix).verdict).toBe('missing');
+    // A green base never says repaired; a long list is cut at 10 with "+N more".
+    expect(proof([full(), delta()], fix)).not.toHaveProperty('repaired');
+    const many = Array.from({ length: 12 }, (_, i) => `x/f${i}.test.ts`);
+    expect(GE.repairText({ base: A, sha: B, files: many })).toMatch(/x\/f9\.test\.ts \+2 more$/);
+  });
+
+  it('dp1 item 15: a docs-only change reuses the green full run at A, without a delta run; a red base stays not proven', () => {
+    const docs = gitWith(['M\tREADME.md', 'M\tCHANGELOG.md']);
+    const words = `full GREEN at ${A.slice(0, 7)}, only docs since (no tests to run)`;
+    expect(proof([full()], docs)).toMatchObject({ verdict: 'green', proof: 'delta', base: A, tests: 0, text: words });
+    // A green delta run on it (the quick gates, lint) says the same; a red one stands.
+    expect(proof([full(), delta({ testsSeen: 0, ranFiles: [] })], docs)).toMatchObject({ verdict: 'green', text: words });
+    expect(proof([full(), delta({ exit: 1, testsSeen: 0 })], docs).why).toMatch(/is red/);
+    // A red full base: nothing was fixed.
+    const red = proof([full({ exit: 1, failingFiles: [T] })], docs);
+    expect(red.verdict).toBe('missing');
+    // Not docs-only: a doc outside the allow list, or a test with it, still needs its delta run.
+    expect(proof([full()], gitWith(['M\tdocs/guide.md'])).verdict).toBe('missing');
+    expect(proof([full()], gitWith(['M\tREADME.md', `M\t${T}`])).verdict).toBe('missing');
+  });
+
+  it('dp1 r2 #3: the delta run must show it ran every changed test (and so every failing file of a red base)', () => {
+    expect(delta({ ranFiles: [T, 'x/b.test.ts'] })).toMatchObject({ ran_files: [T, 'x/b.test.ts'] });
+    const git = gitWith([`M\t${T}`, 'M\tREADME.md']);
+    for (const base of [full(), full({ exit: 1, failingFiles: [T] })]) {
+      expect(proof([base, delta()], git)).toMatchObject({ verdict: 'green', proof: 'delta' });
+      for (const ranFiles of [[], ['x/other.test.ts'], null]) {
+        const r = proof([base, delta({ ranFiles })], git);
+        expect(r.verdict, JSON.stringify(ranFiles)).toBe('missing');
+        expect(r.why).toMatch(new RegExp(`did not show that it ran .*${T.replace(/[./]/g, '.')}`));
+      }
+    }
+  });
+
+  it('off (gates.deltaProof false), without git, a red full run on the tip, and gates off: as before', () => {
+    const git = gitWith([`M\t${T}`]);
+    expect(proof([full(), delta()], git, { gates: { ...cfg.gates, deltaProof: false } })).toMatchObject({ verdict: 'missing', why: null });
+    expect(proof([full(), delta()], null)).toMatchObject({ verdict: 'missing', why: null });
+    expect(proof([full(), delta(), full({ sha: B, exit: 1 })], git)).toMatchObject({ verdict: 'red', proof: null });
+    expect(proof([full(), delta()], git, { gates: { quick: cfg.gates.quick, full: [] } })).toMatchObject({ verdict: 'off' });
+    expect(GE.deltaProofOn({})).toBe(true);
+  });
+});
+
+describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, push.ciProof)', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
+  const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js');
+  const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js');
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  const cfg = { gates: { quick: ['npm run lint'], full: ['npm test'] }, push: { ciProof: true, ciProofWorkflows: ['CI'] } };
+  const S = GE.setupHash(cfg.gates);
+  const run = (x: Record<string, unknown> = {}) =>
+    ({ databaseId: 7, name: 'CI', workflowName: 'CI', workflowDatabaseId: 100, event: 'push', status: 'completed', conclusion: 'success', headSha: B, ...x });
+  const lint = (x: Record<string, unknown> = {}) => run({ databaseId: 8, workflowName: 'Lint', name: 'Lint', workflowDatabaseId: 200, ...x });
+  let calls: string[][] = [];
+  const ghWith = (runs: unknown, r: Record<string, unknown> = {}) => (args: string[]) => {
+    calls.push(args);
+    return { code: 0, out: typeof runs === 'string' ? runs : JSON.stringify(runs), missing: false, timedOut: false, ...r };
+  };
+  /** git that only knows the push remote's URL (fix round 1 L1: gh is pointed at that repo). */
+  const remoteGit = (url: string | null = 'https://github.com/acme/app.git') => (args: string[]) =>
+    args[0] === 'remote' && args[1] === 'get-url' && args[2] === '--push' && args[3] === 'origin' ? url : null;
+  const proof = (entries: unknown[], gh: unknown, c: object = cfg, git: unknown = remoteGit()) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-evidence-'));
+    temporary.push(dir);
+    fs.writeFileSync(GE.storeFile(dir), JSON.stringify({ version: 1, entries }));
+    calls = [];
+    return GE.pushProof({ folder: dir, sha: B, cfg: c, git, gh } as never);
+  };
+
+  it('green with the words when every configured workflow finished green on exactly the tip, read with the watch\'s gh call', () => {
+    const r = proof([], ghWith([run(), lint()]));
+    expect(r).toMatchObject({ verdict: 'green', proof: 'ci', ciWhy: null });
+    expect(r.text).toBe(`CI GREEN at ${B.slice(0, 7)} (CI), a run that already finished on exactly this commit`);
+    // The CI watch's call (lib/ciWatch.js RUN_FIELDS) with headSha, the workflow id and the head branch added, on the
+    // push remote's repo, once, and never a wait.
+    expect(calls).toEqual([
+      ['run', 'list', '--commit', B, '--json', 'databaseId,name,workflowName,status,conclusion,url,attempt,event,headSha,workflowDatabaseId,headBranch', '--limit', '200', '--repo', 'github.com/acme/app'],
+    ]);
+    // Two workflows: both must be green.
+    const two = { ...cfg, push: { ciProof: true, ciProofWorkflows: ['CI', 'Lint'] } };
+    expect(proof([], ghWith([run(), lint()]), two)).toMatchObject({ verdict: 'green', proof: 'ci' });
+    expect(proof([], ghWith([run()]), two)).toMatchObject({ verdict: 'missing', ciWhy: expect.stringMatching(/no push run of Lint/) });
+  });
+
+  it('off by default, and without a gh runner: gh is never asked and nothing is said', () => {
+    expect(QC.STANDARD.push).toMatchObject({ ciProof: false, ciProofWorkflows: [] });
+    const off = { ...cfg, push: {} };
+    expect(proof([], ghWith([run()]), off)).toMatchObject({ verdict: 'missing', proof: null, ciWhy: null });
+    expect(calls).toEqual([]);
+    expect(proof([], ghWith([run()]), { ...cfg, push: { ciProof: 'yes', ciProofWorkflows: ['CI'] } })).toMatchObject({ verdict: 'missing', ciWhy: null });
+    expect(proof([], null)).toMatchObject({ verdict: 'missing', proof: null, ciWhy: null });
+  });
+
+  it('missing, with one reason, for no CI data, gh trouble, a pending run, another sha and anything but success', () => {
+    const why = (gh: unknown, c: object = cfg) => {
+      const r = proof([], gh, c);
+      expect(r.verdict).toBe('missing');
+      expect(r.proof).toBeNull();
+      return r.ciWhy;
+    };
+    expect(why(ghWith([]))).toMatch(/no push run of CI on bbbbbbbbbbbb/);
+    expect(why(ghWith([run({ status: 'in_progress', conclusion: '' })]))).toMatch(/not done \(in_progress\)/);
+    expect(why(ghWith([run({ headSha: A })]))).toMatch(/no push run of CI/);
+    for (const c of ['skipped', 'neutral', 'failure', 'cancelled', ''])
+      expect(why(ghWith([run({ conclusion: c })])), c).toMatch(new RegExp(`CI on bbbbbbbbbbbb is ${c || 'without a result'}`));
+    // The newest run decides: a red rerun after a green one is red.
+    expect(why(ghWith([run(), run({ databaseId: 9, conclusion: 'failure' })]))).toMatch(/is failure/);
+    // A run of another workflow whose run name (a run-name can hold a commit title) equals the configured name: not it.
+    expect(why(ghWith([run({ workflowName: 'Deploy', name: 'CI' })]))).toMatch(/no push run of CI/);
+    expect(why(ghWith('not json'))).toMatch(/no push run of CI/);
+    expect(why(ghWith([], { missing: true, code: null }))).toMatch(/gh \(the GitHub CLI\) was not found/);
+    expect(why(ghWith([], { code: 4 }))).toMatch(/gh is not logged in/);
+    expect(why(ghWith([], { code: 1 }))).toMatch(/gh run list failed \(exit 1\)/);
+    expect(why(ghWith([], { timedOut: true, code: null }))).toMatch(/did not answer/);
+    expect(why(() => { throw new Error('boom'); })).toMatch(/gh run list failed/);
+    expect(why(ghWith([run()]), { ...cfg, push: { ciProof: true, ciProofWorkflows: [] } })).toMatch(/push\.ciProofWorkflows is empty/);
+    expect(calls).toEqual([]);
+  });
+
+  it('fix round 1 M3 and L2: each workflow file and event decides on its own; only push and pull_request runs count', () => {
+    const why = (runs: unknown[]) => {
+      const r = proof([], ghWith(runs));
+      expect(r.verdict).toBe('missing');
+      return r.ciWhy;
+    };
+    // A second workflow file also named CI (another workflow id) with a red run: not hidden by a green one.
+    expect(why([run(), run({ databaseId: 3, workflowDatabaseId: 101, conclusion: 'failure' })])).toMatch(/CI on bbbbbbbbbbbb is failure/);
+    // A newer green pull_request run does not hide a red push run of the same workflow.
+    expect(why([run({ conclusion: 'failure' }), run({ databaseId: 9, event: 'pull_request' })])).toMatch(/is failure/);
+    // Only push and pull_request: a green run started by hand is no proof, and a red one there is not counted either.
+    expect(why([run({ event: 'workflow_dispatch' })])).toMatch(/no push run of CI/);
+    expect(proof([], ghWith([run(), run({ databaseId: 9, event: 'schedule', conclusion: 'failure' })]))).toMatchObject({ verdict: 'green', proof: 'ci' });
+    // Both files green, both events green: proof, and every push run counted is named (dp5b L3: a pull_request run is
+    // never counted, so it is not named).
+    const both = proof([], ghWith([run(), run({ databaseId: 3, workflowDatabaseId: 101 }), run({ databaseId: 9, event: 'pull_request' })]));
+    expect(both).toMatchObject({ verdict: 'green', proof: 'ci' });
+    expect(both.checks.map((c: { id: number }) => c.id).sort()).toEqual([3, 7]);
+    // A run without a workflow id cannot be grouped: no proof.
+    expect(why([run({ workflowDatabaseId: undefined })])).toMatch(/no workflow id/);
+  });
+
+  it('dp5b L3: a pull_request run never proves the tip (gh cannot tell its target branch); a red or pending one still stops it', () => {
+    const why = (runs: unknown[]) => {
+      const r = proof([], ghWith(runs));
+      expect(r).toMatchObject({ verdict: 'missing', proof: null });
+      return r.ciWhy;
+    };
+    const pr = (x: Record<string, unknown> = {}) => run({ databaseId: 9, event: 'pull_request', headBranch: 'feature', ...x });
+    // Only a green pull_request run: it tested the tip merged into a branch gh does not name, so no proof, and the line
+    // says why (with the PR's head branch).
+    expect(why([pr()])).toBe(
+      'no push run of CI on bbbbbbbbbbbb: a pull_request run (from feature) never counts, since gh does not say which branch it targets',
+    );
+    expect(why([pr({ headBranch: undefined })])).toMatch(/^no push run of CI on bbbbbbbbbbbb: a pull_request run never counts/);
+    // A green push run proves it; a green pull_request run beside it changes nothing.
+    expect(proof([], ghWith([run({ headBranch: 'feature' }), pr()]))).toMatchObject({ verdict: 'green', proof: 'ci' });
+    // A red or pending pull_request run beside a green push run still stops the proof (it may target the base).
+    expect(why([run(), pr({ conclusion: 'failure' })])).toMatch(/CI on bbbbbbbbbbbb is failure/);
+    expect(why([run(), pr({ status: 'queued', conclusion: '' })])).toMatch(/not done \(queued\)/);
+  });
+
+  it('dp5b L1: gh may return at most the run limit; exactly the limit back is no proof (an older red run may be cut off)', () => {
+    /* eslint-disable-next-line @typescript-eslint/no-require-imports */
+    const CW = require('../../../../plugin/scripts/orchestrator/lib/ciWatch.js');
+    expect(CW.RUN_LIMIT).toBe(200);
+    const many = (n: number) => Array.from({ length: n }, (_, i) => run({ databaseId: 1000 + i }));
+    // One under the limit: every run was seen, the newest is green.
+    expect(proof([], ghWith(many(CW.RUN_LIMIT - 1)))).toMatchObject({ verdict: 'green', proof: 'ci' });
+    // Exactly the limit (or more): gh may have left out an older run, so nothing counts.
+    for (const n of [CW.RUN_LIMIT, CW.RUN_LIMIT + 1]) {
+      const r = proof([], ghWith(many(n)));
+      expect(r).toMatchObject({ verdict: 'missing', proof: null });
+      expect(r.ciWhy).toBe(`gh returned ${n} runs for bbbbbbb, the limit (200), so an older red run may be missing`);
+    }
+  });
+
+  it('fix round 1 L1: gh asks the push remote\'s GitHub repo; a remote it cannot read is no proof', () => {
+    const repo = (url: string | null) => {
+      const r = proof([], ghWith([run()]), cfg, remoteGit(url));
+      return r.proof === 'ci' ? calls[0][calls[0].indexOf('--repo') + 1] : r.ciWhy;
+    };
+    expect(repo('https://github.com/acme/app.git')).toBe('github.com/acme/app');
+    expect(repo('https://github.com/acme/app')).toBe('github.com/acme/app');
+    expect(repo('git@github.com:acme/app.git')).toBe('github.com/acme/app');
+    expect(repo('ssh://git@github.com/acme/app.git')).toBe('github.com/acme/app');
+    expect(repo('https://user@ghe.example.com/team/app.git')).toBe('ghe.example.com/team/app');
+    for (const bad of [null, '', '/srv/git/app.git', 'https://github.com/acme', `https://github.com/${'-'}x/app`, 'https://github.com/acme/app/extra'])
+      expect(repo(bad), String(bad)).toMatch(/cannot tell the GitHub repo of origin/);
+    expect(calls).toEqual([]);
+    // Another remote name in the config is the one read.
+    const r = proof([], ghWith([run()]), { ...cfg, remote: 'up' }, (a: string[]) => (a[2] === '--push' && a[3] === 'up' ? 'git@github.com:o/n.git' : null));
+    expect(r.proof).toBe('ci');
+    expect(calls[0].slice(-2)).toEqual(['--repo', 'github.com/o/n']);
+    // No git runner at all: no repo, no proof.
+    expect(proof([], ghWith([run()]), cfg, null).ciWhy).toMatch(/cannot tell the GitHub repo/);
+  });
+
+  it('fix round 1 M2: a red local run on the tip (delta, or full under another setup) stops the CI proof before gh is asked', () => {
+    const delta = (x: Record<string, unknown> = {}) =>
+      e({ kind: 'delta', sha: B, base: A, gates: cfg.gates.quick, setupHash: S, testsSeen: 3, cleanAfter: true, ...x });
+    let r = proof([delta({ exit: 1 })], ghWith([run()]));
+    expect(r).toMatchObject({ verdict: 'missing', proof: null });
+    expect(r.ciWhy).toMatch(/a local delta run on bbbbbbb is red/);
+    expect(calls).toEqual([]);
+    r = proof([e({ kind: 'full', sha: B, gates: ['npm test'], setupHash: GE.setupHash({ full: ['old'] }), exit: 1 })], ghWith([run()]));
+    expect(r.ciWhy).toMatch(/a local full run on bbbbbbb is red/);
+    expect(calls).toEqual([]);
+    // A red run on another commit, a red quick run, or a red entry another writer made: CI is asked as before.
+    expect(proof([delta({ sha: A, exit: 1 })], ghWith([run()]))).toMatchObject({ proof: 'ci' });
+    expect(proof([e({ sha: B, exit: 1 })], ghWith([run()]))).toMatchObject({ proof: 'ci' });
+    expect(proof([{ ...delta({ exit: 1 }), writer: 'track' }], ghWith([run()]))).toMatchObject({ proof: 'ci' });
+  });
+
+  it('the local evidence decides first: a full run on the tip (green or red) wins and gh is not asked; gates off stays off', () => {
+    const full = (x: Record<string, unknown> = {}) => e({ kind: 'full', sha: B, gates: ['npm test'], setupHash: S, ...x });
+    expect(proof([full({ exit: 1 })], ghWith([run()]))).toMatchObject({ verdict: 'red', proof: null });
+    expect(calls).toEqual([]);
+    expect(proof([full()], ghWith([run()]))).toMatchObject({ verdict: 'green', proof: 'full' });
+    expect(calls).toEqual([]);
+    expect(proof([], ghWith([run()]), { ...cfg, gates: { quick: [], full: [] } })).toMatchObject({ verdict: 'off' });
+    expect(proof([], ghWith([run()]), { ...cfg, gateEvidence: { mode: 'off' } })).toMatchObject({ verdict: 'off' });
+  });
+
+  it('the settings rows: off by default, turning it on weakens the push check and needs the confirmation', () => {
+    const on = R.rowFor('push.ciProof');
+    const names = R.rowFor('push.ciProofWorkflows');
+    expect(on).toMatchObject({ category: 'push', type: 'onoff', level: 'advanced' });
+    expect(names).toMatchObject({ category: 'push', type: 'list' });
+    expect(on.weakens(true, false)).toBe(true);
+    expect(on.weakens(false, false)).toBe(false);
+    expect(SV.needsConfirm(on, true, { now: false, standard: false })).toBe(true);
+    expect(on.protects && on.whyNot && on.changes).toBeTruthy();
+    expect(R.REQUIRES['push.ciProofWorkflows']).toEqual(['push.ciProof']);
+  });
+
+  it('fix round 1 M1: any change to a non-empty workflow list needs the confirmation; emptying it does not', () => {
+    const names = R.rowFor('push.ciProofWorkflows');
+    expect(typeof names.weakens).toBe('function');
+    const confirm = (value: unknown, now: unknown) => SV.needsConfirm(names, value, { now, standard: [] });
+    expect(confirm(['CI'], [])).toBe(true);
+    expect(confirm(['Lint'], ['CI'])).toBe(true);
+    expect(confirm(['CI'], ['CI', 'Lint'])).toBe(true);
+    expect(confirm(['CI', 'Lint'], ['CI'])).toBe(true);
+    expect(confirm([], ['CI'])).toBe(false);
+    expect(confirm(['CI'], ['CI'])).toBe(false);
+    expect(confirm([' CI '], ['CI'])).toBe(false);
+    expect(names.protects && names.whyNot && names.changes).toBeTruthy();
+  });
+});

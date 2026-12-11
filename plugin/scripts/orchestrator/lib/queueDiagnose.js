@@ -16,7 +16,7 @@
 //   "complex"  several possible replacements, unknown id without an unambiguous candidate, bottleneck, waiting on the owner: options
 //              with a recommendation that are put before the owner.
 //
-// Pure logic: reads the queue, never writes (tested in scripts/orchestrator/lib/__tests__/queueDiagnose.test.ts). The logic for
+// Pure logic: reads the queue, never writes (tested in tests/orchestrator/lib/__tests__/queueDiagnose.test.ts). The logic for
 // what can be started, the priority and the limits lives in queueLogic.js and is only read here.
 // =============================================================
 

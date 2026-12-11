@@ -14,7 +14,7 @@
 // The batch queue is counted separately in the key figures (`batchQueue`).
 // The main cost figure is USD per merged change (`costPerMerged`, lib/costEstimate.js): all measured cost in the window
 // divided by the tasks that reached done in it.
-// Tested in scripts/orchestrator/lib/__tests__/queueStatistics.test.ts.
+// Tested in tests/orchestrator/lib/__tests__/queueStatistics.test.ts.
 // =============================================================
 
 const L = require('./queueLogic.js');

@@ -16,7 +16,7 @@
 // percentage from the status line instead (statusline.mjs saves the last rate_limits reading; lib/rateLimits.js).
 //
 // No I/O here (beyond reading the config): queue.mjs reads the queue and the time log and calls these functions. Tested in
-// scripts/orchestrator/lib/__tests__/queueCapacity.test.ts.
+// tests/orchestrator/lib/__tests__/queueCapacity.test.ts.
 // =============================================================
 'use strict';
 

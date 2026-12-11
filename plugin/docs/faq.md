@@ -1,7 +1,7 @@
 # FAQ
 
 Each answer names the tests that back it, so you can read them or run them (`npm run redteam`). How the tests are
-built, their status and the full map are on the [red team page](redteam.md). If you work on Ravenseat itself,
+built, their status and the full map are on the [red team page](https://github.com/vegardjorg/ravenseat/blob/main/plugin/docs/redteam.md). If you work on Ravenseat itself,
 `npm run test:changed` runs only the tests your change can reach, and the whole suite runs before a push (see the
 README).
 
@@ -15,10 +15,10 @@ findings: `git merge` itself had rewritten the user's files with CRLF on Windows
 A queue agent cannot reinstall or delete your dependencies either (`npm ci`, `npm install`, the pnpm, yarn and bun forms,
 or removing `node_modules`, which in a worktree is a link into your own tree), and in full mode every common lockfile is protected (lite mode warns on dependency files instead, `dependencyFiles`).
 
-**Verified by:** [`rt01-uncommitted-work`](../scripts/orchestrator/__tests__/redteam/rt01-uncommitted-work.test.ts),
-[`flows`](../scripts/orchestrator/__tests__/redteam/flows.test.ts) (flow 3),
-[`lab`](../scripts/orchestrator/__tests__/redteam/lab.test.ts) (the final check, one red case per rule),
-[`agentGuardGaps`](../scripts/orchestrator/__tests__/redteam/agentGuardGaps.test.ts).
+**Verified by:** [`rt01-uncommitted-work`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt01-uncommitted-work.test.ts),
+[`flows`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/flows.test.ts) (flow 3),
+[`lab`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/lab.test.ts) (the final check, one red case per rule),
+[`agentGuardGaps`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/agentGuardGaps.test.ts).
 
 ### What happens if it crashes, or I close the laptop, in the middle of a merge?
 
@@ -32,10 +32,10 @@ continued with `resume` (which names any work it left uncommitted), and locks of
 Ravenseat does not restart itself, and nothing runs while the machine is off or asleep: the work continues when you
 start a Claude Code session again and it picks up the queue.
 
-**Verified by:** [`rt24-cold-restart`](../scripts/orchestrator/__tests__/redteam/rt24-cold-restart.test.ts),
-[`queueFaultInjection`](../scripts/orchestrator/__tests__/queueFaultInjection.test.ts),
-[`queueMergeResume`](../scripts/orchestrator/__tests__/queueMergeResume.test.ts),
-[`rt07-interrupted`](../scripts/orchestrator/__tests__/redteam/rt07-interrupted.test.ts).
+**Verified by:** [`rt24-cold-restart`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt24-cold-restart.test.ts),
+[`queueFaultInjection`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/queueFaultInjection.test.ts),
+[`queueMergeResume`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/queueMergeResume.test.ts),
+[`rt07-interrupted`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt07-interrupted.test.ts).
 
 ### Does it keep working overnight, or while I am away?
 
@@ -57,9 +57,9 @@ back to your old values afterwards (`powercfg /query` shows them before you chan
 `systemd-inhibit --what=idle:sleep sleep infinity` on Linux (stop it with Ctrl+C).
 To run ticks from a scheduler or on your own server, see [Headless and server use](headless.md).
 
-**Verified by:** [`queueUsageLimit`](../scripts/orchestrator/__tests__/queueUsageLimit.test.ts),
-[`rt24-cold-restart`](../scripts/orchestrator/__tests__/redteam/rt24-cold-restart.test.ts) (pickup after a cold death),
-[`queueCloudTracks`](../scripts/orchestrator/lib/__tests__/queueCloudTracks.test.ts).
+**Verified by:** [`queueUsageLimit`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/queueUsageLimit.test.ts),
+[`rt24-cold-restart`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt24-cold-restart.test.ts) (pickup after a cold death),
+[`queueCloudTracks`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueCloudTracks.test.ts).
 
 ### What happens when the orchestrator itself misses a step?
 
@@ -73,10 +73,10 @@ Claude "what is stuck?" runs the same checks. A step a track could not take itse
 file, say) is written as a wiring item, and the task is not done until each item is carried out or rejected
 (`ravenseat wiring`).
 
-**Verified by:** [`queueNoAgent`](../scripts/orchestrator/lib/__tests__/queueNoAgent.test.ts),
-[`queueSilent`](../scripts/orchestrator/lib/__tests__/queueSilent.test.ts),
-[`boardUiDecisions`](../scripts/orchestrator/lib/__tests__/boardUiDecisions.test.ts) (queueBoardSilent),
-[`explain`](../scripts/orchestrator/lib/__tests__/explain.test.ts).
+**Verified by:** [`queueNoAgent`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueNoAgent.test.ts),
+[`queueSilent`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueSilent.test.ts),
+[`boardUiDecisions`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/boardUiDecisions.test.ts) (queueBoardSilent),
+[`explain`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/explain.test.ts).
 
 ### Can an agent fake a green result?
 
@@ -84,9 +84,9 @@ An agent's own "gates=TARGETED" is not believed. The orchestrator runs the gates
 the result bound to that commit; a gate that writes to the evidence store is red as tampered. Two gate runs at the same
 moment once read each other's evidence as tampering; they now take turns.
 
-**Verified by:** [`queueGateEvidence`](../scripts/orchestrator/__tests__/queueGateEvidence.test.ts),
-[`flows`](../scripts/orchestrator/__tests__/redteam/flows.test.ts) (flow 2, red gates),
-[`rt03-two-sessions`](../scripts/orchestrator/__tests__/redteam/rt03-two-sessions.test.ts).
+**Verified by:** [`queueGateEvidence`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/queueGateEvidence.test.ts),
+[`flows`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/flows.test.ts) (flow 2, red gates),
+[`rt03-two-sessions`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt03-two-sessions.test.ts).
 
 ### Can an agent cheat by weakening the tests?
 
@@ -101,12 +101,12 @@ gets a `FIX WITHOUT TEST` warning; with `gates.redOnBaseStrict` on, the merge st
 ([a fix needs a red test first](queue.md#a-fix-needs-a-red-test-first)). Removing some assertions while one remains is
 not named, because it looks like ordinary tidying.
 
-**Verified by:** [`rt08-weakened-test`](../scripts/orchestrator/__tests__/redteam/rt08-weakened-test.test.ts),
-[`testWeakening`](../scripts/orchestrator/lib/__tests__/testWeakening.test.ts),
-[`focusStop-cli`](../scripts/orchestrator/__tests__/redteam/focusStop-cli.test.ts),
-[`redOnBase-cli`](../scripts/orchestrator/__tests__/redteam/redOnBase-cli.test.ts),
-[`mergeGuard`](../scripts/orchestrator/lib/__tests__/mergeGuard.test.ts),
-[`fixTest-cli`](../scripts/orchestrator/__tests__/redteam/fixTest-cli.test.ts).
+**Verified by:** [`rt08-weakened-test`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt08-weakened-test.test.ts),
+[`testWeakening`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/testWeakening.test.ts),
+[`focusStop-cli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/focusStop-cli.test.ts),
+[`redOnBase-cli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/redOnBase-cli.test.ts),
+[`mergeGuard`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/mergeGuard.test.ts),
+[`fixTest-cli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/fixTest-cli.test.ts).
 
 ### Does a risky change get a security review, even in a small task?
 
@@ -122,10 +122,10 @@ The merge waits for a report from each reviewer chosen and stops on a HIGH, and 
 that is fixed, moved to another task or rejected with a reason before the task is done (`ravenseat review-item`; lite
 mode keeps that done stop off). See [the review findings](orchestration.md#the-review-findings-stop-the-merge-and-done).
 
-**Verified by:** [`reviewSignals`](../scripts/orchestrator/lib/__tests__/reviewSignals.test.ts),
-[`reviewPacks`](../scripts/orchestrator/lib/__tests__/reviewPacks.test.ts) (every pack's examples),
-[`findingLine`](../scripts/orchestrator/lib/__tests__/findingLine.test.ts),
-[`reviewItemsFlow`](../scripts/orchestrator/__tests__/reviewItemsFlow.test.ts).
+**Verified by:** [`reviewSignals`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/reviewSignals.test.ts),
+[`reviewPacks`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/reviewPacks.test.ts) (every pack's examples),
+[`findingLine`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/findingLine.test.ts),
+[`reviewItemsFlow`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/reviewItemsFlow.test.ts).
 
 ### Does it merge or push without asking me?
 
@@ -140,11 +140,11 @@ is a hook-level guard, not a limit set by the operating system (see the last que
 push and a push of any other branch than the base are refused, in 17 written forms of a forced push, for both the Bash
 and the PowerShell tool, through the hooks as Claude Code runs them.
 
-**Verified by:** [`rt18-push-hook`](../scripts/orchestrator/__tests__/redteam/rt18-push-hook.test.ts),
-[`pushGuard`](../scripts/orchestrator/lib/__tests__/pushGuard.test.ts),
-[`pushBatch`](../scripts/orchestrator/lib/__tests__/pushBatch.test.ts),
-[`queueProposals`](../scripts/orchestrator/lib/__tests__/queueProposals.test.ts),
-[`queueBaseGate`](../scripts/orchestrator/__tests__/queueBaseGate.test.ts).
+**Verified by:** [`rt18-push-hook`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt18-push-hook.test.ts),
+[`pushGuard`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/pushGuard.test.ts),
+[`pushBatch`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/pushBatch.test.ts),
+[`queueProposals`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueProposals.test.ts),
+[`queueBaseGate`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/queueBaseGate.test.ts).
 
 ### Why do I get permission prompts?
 
@@ -161,9 +161,9 @@ command per call and uses the Read, Write and Edit tools for files ("Shell shape
   writes the shared `.claude/settings.json`, so review what it added before you commit, and `ravenseat doctor` flags a
   rule there that is broader than it should be.
 
-**Verified by:** [`shellShapeRules`](../scripts/orchestrator/lib/__tests__/shellShapeRules.test.ts),
-[`broadPermissions`](../scripts/orchestrator/lib/__tests__/broadPermissions.test.ts),
-[`pushGuard`](../scripts/orchestrator/lib/__tests__/pushGuard.test.ts).
+**Verified by:** [`shellShapeRules`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/shellShapeRules.test.ts),
+[`broadPermissions`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/broadPermissions.test.ts),
+[`pushGuard`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/pushGuard.test.ts).
 
 ### Can .mcp.json leak a key?
 
@@ -175,8 +175,8 @@ It can. `.mcp.json` is meant to be shared, so it is usually in git, and a token 
 `.mcp.json: mcpServers.github.env.GITHUB_PERSONAL_ACCESS_TOKEN`, never the key: FAIL when git tracks the file, WARN when
 it is only on disk. A key already pushed must be changed.
 
-**Verified by:** [`rt34-mcp-key`](../scripts/orchestrator/__tests__/redteam/rt34-mcp-key.test.ts),
-[`mcpSecrets`](../scripts/orchestrator/lib/__tests__/mcpSecrets.test.ts).
+**Verified by:** [`rt34-mcp-key`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt34-mcp-key.test.ts),
+[`mcpSecrets`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/mcpSecrets.test.ts).
 
 ### Can an approved command leak a key?
 
@@ -197,11 +197,11 @@ like). All four are off until you turn them on.
 names them), but the key itself must still be changed. Pass keys as environment variables instead of typing them in
 commands.
 
-**Verified by:** [`allowlistSecret-cli`](../scripts/orchestrator/__tests__/redteam/allowlistSecret-cli.test.ts),
-[`projectGitignore-cli`](../scripts/orchestrator/__tests__/redteam/projectGitignore-cli.test.ts),
-[`secretAtReceive-cli`](../scripts/orchestrator/__tests__/redteam/secretAtReceive-cli.test.ts),
-[`allowlistSecrets`](../scripts/orchestrator/lib/__tests__/allowlistSecrets.test.ts),
-[`secretsCleanCli`](../scripts/orchestrator/__tests__/secretsCleanCli.test.ts).
+**Verified by:** [`allowlistSecret-cli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/allowlistSecret-cli.test.ts),
+[`projectGitignore-cli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/projectGitignore-cli.test.ts),
+[`secretAtReceive-cli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/secretAtReceive-cli.test.ts),
+[`allowlistSecrets`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/allowlistSecrets.test.ts),
+[`secretsCleanCli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/secretsCleanCli.test.ts).
 
 ### Can I keep the queue's files in git as a backup?
 
@@ -215,11 +215,11 @@ turns public (the visibility is cached for a day; the push guard never asks the 
 go in `privatePaths` (`ravenseat private add docs/internal/`): the same guard keeps them out of git, and `--no-read`
 keeps the queue's agents from reading them. In a private repo, setup and the Checks tab offer sharing once.
 
-**Verified by:** [`rt30-share-guard`](../scripts/orchestrator/__tests__/redteam/rt30-share-guard.test.ts),
-[`rt31-private-paths`](../scripts/orchestrator/__tests__/redteam/rt31-private-paths.test.ts),
-[`rt32-private-read`](../scripts/orchestrator/__tests__/redteam/rt32-private-read.test.ts),
-[`rt33-public-turn`](../scripts/orchestrator/__tests__/redteam/rt33-public-turn.test.ts),
-[`shareCli`](../scripts/orchestrator/__tests__/shareCli.test.ts).
+**Verified by:** [`rt30-share-guard`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt30-share-guard.test.ts),
+[`rt31-private-paths`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt31-private-paths.test.ts),
+[`rt32-private-read`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt32-private-read.test.ts),
+[`rt33-public-turn`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt33-public-turn.test.ts),
+[`shareCli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/shareCli.test.ts).
 
 ### Can two sessions, or two agents, trip over each other?
 
@@ -228,10 +228,10 @@ it done once. One merge runs at a time. Two tasks that own the same file (or fol
 run at once: the second waits. A task may still change a file it does not own: the merge guard names it, `ravenseat
 conflicts` predicts the overlap from the running worktrees, and a real merge conflict goes to a fix round with its context.
 
-**Verified by:** [`rt03-two-sessions`](../scripts/orchestrator/__tests__/redteam/rt03-two-sessions.test.ts),
-[`mergeLock`](../scripts/orchestrator/lib/__tests__/mergeLock.test.ts),
-[`queueLock`](../scripts/orchestrator/lib/__tests__/queueLock.test.ts),
-[`conflictPredict`](../scripts/orchestrator/lib/__tests__/conflictPredict.test.ts).
+**Verified by:** [`rt03-two-sessions`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt03-two-sessions.test.ts),
+[`mergeLock`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/mergeLock.test.ts),
+[`queueLock`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueLock.test.ts),
+[`conflictPredict`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/conflictPredict.test.ts).
 
 ### Will one stuck task block everything, or retry forever and burn tokens?
 
@@ -241,10 +241,10 @@ merge. A track that costs far more than its class usually does, or than its own 
 yet, is reported to the orchestrator. These limits stop endless retries; they do not cap your token bill. The daily
 budget (`ravenseat limit dailyBudget <usd>`) is off by default.
 
-**Verified by:** [`rt06-rt22-permanent-failure`](../scripts/orchestrator/__tests__/redteam/rt06-rt22-permanent-failure.test.ts),
-[`rt15-hanging-gate`](../scripts/orchestrator/__tests__/redteam/rt15-hanging-gate.test.ts),
-[`doneCheck`](../scripts/orchestrator/lib/__tests__/doneCheck.test.ts),
-[`costGuard`](../scripts/orchestrator/lib/__tests__/costGuard.test.ts).
+**Verified by:** [`rt06-rt22-permanent-failure`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt06-rt22-permanent-failure.test.ts),
+[`rt15-hanging-gate`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt15-hanging-gate.test.ts),
+[`doneCheck`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/doneCheck.test.ts),
+[`costGuard`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/costGuard.test.ts).
 
 ### Does the same failure keep coming back?
 
@@ -257,10 +257,10 @@ guard for it, never built without your yes, and the Checks tab lists the guards 
 has caught something ([repeated failures](orchestration.md#repeated-failures-and-the-guard-registry)). The log stays on
 your machine and holds short masked excerpts, never a secret's value.
 
-**Verified by:** [`findingLog`](../scripts/orchestrator/lib/__tests__/findingLog.test.ts),
-[`findingSourcesFlow`](../scripts/orchestrator/__tests__/findingSourcesFlow.test.ts),
-[`inspectionFlow`](../scripts/orchestrator/__tests__/inspectionFlow.test.ts),
-[`guardRegistry`](../scripts/orchestrator/lib/__tests__/guardRegistry.test.ts).
+**Verified by:** [`findingLog`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/findingLog.test.ts),
+[`findingSourcesFlow`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/findingSourcesFlow.test.ts),
+[`inspectionFlow`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/inspectionFlow.test.ts),
+[`guardRegistry`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/guardRegistry.test.ts).
 
 ### What does a task cost, and can I cap it?
 
@@ -280,10 +280,10 @@ reached, new tracks and fix rounds pause until the reset. The minute estimates o
 relative size); the `~$x` estimates come from measured cost, and `ravenseat calibrate` shows how far both are off in
 your project.
 
-**Verified by:** [`costGuard`](../scripts/orchestrator/lib/__tests__/costGuard.test.ts),
-[`fixPlateau-cli`](../scripts/orchestrator/__tests__/redteam/fixPlateau-cli.test.ts),
-[`queueSaverMode`](../scripts/orchestrator/lib/__tests__/queueSaverMode.test.ts) (the daily budget),
-[`costEstimate`](../scripts/orchestrator/lib/__tests__/costEstimate.test.ts). The cost figures are measurements from one
+**Verified by:** [`costGuard`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/costGuard.test.ts),
+[`fixPlateau-cli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/fixPlateau-cli.test.ts),
+[`queueSaverMode`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueSaverMode.test.ts) (the daily budget),
+[`costEstimate`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/costEstimate.test.ts). The cost figures are measurements from one
 project ([costs](costs.md)), not tests.
 
 ### Will several agents at once choke my machine?
@@ -298,10 +298,10 @@ project about 2-4 on 16 GB and 8 on 32 GB with 8 cores); heavy checks fit fewer,
 the figure for your project. The default is 5, so `/ravenseat:setup` shows the
 suggestion and asks before it sets `maxConcurrent`.
 
-**Verified by:** [`loadSlots`](../scripts/orchestrator/lib/__tests__/loadSlots.test.ts),
-[`queueLoadLimit`](../scripts/orchestrator/lib/__tests__/queueLoadLimit.test.ts),
-[`gateQueue`](../scripts/orchestrator/lib/__tests__/gateQueue.test.ts),
-[`machineAdvice`](../scripts/orchestrator/lib/__tests__/machineAdvice.test.ts).
+**Verified by:** [`loadSlots`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/loadSlots.test.ts),
+[`queueLoadLimit`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueLoadLimit.test.ts),
+[`gateQueue`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/gateQueue.test.ts),
+[`machineAdvice`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/machineAdvice.test.ts).
 
 ### Can a task disappear, or be marked done without being done?
 
@@ -310,17 +310,17 @@ injected in the middle of a write, every task stays in the queue exactly once, a
 still set a task done by hand (you may have merged it yourself), but if its branch has unmerged commits or it never
 started, you get a warning with the tasks it frees and the way back.
 
-**Verified by:** [`rt21-no-task-lost`](../scripts/orchestrator/__tests__/redteam/rt21-no-task-lost.test.ts),
-[`queueCycles`](../scripts/orchestrator/lib/__tests__/queueCycles.test.ts),
-[`queueStateSafety`](../scripts/orchestrator/lib/__tests__/queueStateSafety.test.ts).
+**Verified by:** [`rt21-no-task-lost`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt21-no-task-lost.test.ts),
+[`queueCycles`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueCycles.test.ts),
+[`queueStateSafety`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueStateSafety.test.ts).
 
 ### Does it work in a folder with spaces or non-English letters?
 
 Yes, as far as the tests go: a local and a cloud track go all the way to done with spaces and æøå in the repo, its
 origin, the queue folder and the gate script's folder.
 
-**Verified by:** [`rt20-odd-paths`](../scripts/orchestrator/__tests__/redteam/rt20-odd-paths.test.ts),
-[`shellCommands`](../scripts/orchestrator/lib/__tests__/shellCommands.test.ts).
+**Verified by:** [`rt20-odd-paths`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt20-odd-paths.test.ts),
+[`shellCommands`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/shellCommands.test.ts).
 
 ### Does it work on macOS and Linux?
 
@@ -342,8 +342,8 @@ hooks run node directly, without a shell, so Windows does not start Git Bash for
 before: a plugin's start hook runs once per agent session, so four tracks and an orchestrator run it five times.
 Each git call is a process too (about 35 ms on Windows), so a command asks git where the repository is only once.
 
-**Verified by:** [`projectRoot`](../scripts/orchestrator/lib/__tests__/projectRoot.test.ts),
-[`writeGuard`](../scripts/orchestrator/lib/__tests__/writeGuard.test.ts) (inert outside a queue project).
+**Verified by:** [`projectRoot`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/projectRoot.test.ts),
+[`writeGuard`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/writeGuard.test.ts) (inert outside a queue project).
 
 ### Can my gates be green without checking anything?
 
@@ -356,7 +356,7 @@ worktree. Git-ignored fixtures (models, large data, local binaries) are missing 
 skips when its fixture is missing passes quietly: make such a test fail instead, or say in the project how the
 fixture is made.
 
-**Verified by:** [`rt17-empty-gate`](../scripts/orchestrator/__tests__/redteam/rt17-empty-gate.test.ts).
+**Verified by:** [`rt17-empty-gate`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt17-empty-gate.test.ts).
 
 ### My project has few or no tests. Is it still worth it?
 
@@ -369,11 +369,11 @@ next step, and only read your files. In a project with a database the tab also s
 rules, migrations from an empty database in CI, and `dbGuard.localOnly`, which refuses a probe gate aimed at a database
 that is not local.
 
-**Verified by:** [`controlsFlow`](../scripts/orchestrator/__tests__/controlsFlow.test.ts),
-[`kickstart`](../scripts/orchestrator/lib/__tests__/kickstart.test.ts),
-[`checksCatalog`](../scripts/orchestrator/lib/__tests__/checksCatalog.test.ts),
-[`rt17-empty-gate`](../scripts/orchestrator/__tests__/redteam/rt17-empty-gate.test.ts),
-[`dbGuard`](../scripts/orchestrator/lib/__tests__/dbGuard.test.ts).
+**Verified by:** [`controlsFlow`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/controlsFlow.test.ts),
+[`kickstart`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/kickstart.test.ts),
+[`checksCatalog`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/checksCatalog.test.ts),
+[`rt17-empty-gate`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt17-empty-gate.test.ts),
+[`dbGuard`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/dbGuard.test.ts).
 
 ### Can a web page I visit control my board?
 
@@ -383,8 +383,8 @@ page that points its own domain at 127.0.0.1 (DNS rebinding). A write must come 
 so a form or script on another site cannot send one. What it does not stop: a program running under your own account
 can read the key in your terminal, or the queue files directly.
 
-**Verified by:** [`rt23-board-guard`](../scripts/orchestrator/__tests__/redteam/rt23-board-guard.test.ts),
-[`queueBoardServe`](../scripts/orchestrator/lib/__tests__/queueBoardServe.test.ts).
+**Verified by:** [`rt23-board-guard`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt23-board-guard.test.ts),
+[`queueBoardServe`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueBoardServe.test.ts).
 
 ### Can I try it on an existing, large project?
 
@@ -395,10 +395,10 @@ before you allow more. Agents work in worktrees of their own, so your checkout c
 and the merge stops if it would touch your uncommitted work. What the tests do not show is how well an agent
 understands a large codebase: the gates you set decide what a green result is worth.
 
-**Verified by:** [`liteMode`](../scripts/orchestrator/lib/__tests__/liteMode.test.ts),
-[`kickstart`](../scripts/orchestrator/lib/__tests__/kickstart.test.ts),
-[`queueDoctor`](../scripts/orchestrator/lib/__tests__/queueDoctor.test.ts),
-[`rt01-uncommitted-work`](../scripts/orchestrator/__tests__/redteam/rt01-uncommitted-work.test.ts).
+**Verified by:** [`liteMode`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/liteMode.test.ts),
+[`kickstart`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/kickstart.test.ts),
+[`queueDoctor`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueDoctor.test.ts),
+[`rt01-uncommitted-work`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt01-uncommitted-work.test.ts).
 
 ### How mature is it?
 
@@ -419,7 +419,7 @@ auto mode can refuse. Your own work moves from coding to deciding: answering age
 they propose, visual checks, and the Assumptions section of each delivery before it merges. `/ravenseat:decide` gives
 all of it as one list, most impact first. Tasks that wait on you wait; independent tasks go on.
 
-**Verified by:** [`queueDecide`](../scripts/orchestrator/lib/__tests__/queueDecide.test.ts) (the list and the commands
+**Verified by:** [`queueDecide`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueDecide.test.ts) (the list and the commands
 `/ravenseat:decide` runs).
 
 ### Do I need git, and what if my project is not under git yet?
@@ -429,8 +429,8 @@ Without git, `init` and `setup` stop and say so. In a repo with no commit yet, `
 anything is marked. `ravenseat checks` and the Checks tab show a card with the text to give Claude: `git init`, a
 `.gitignore` that keeps secrets out, and a first commit after you say yes. If you know git, set the card aside.
 
-**Verified by:** [`rt25-no-first-commit`](../scripts/orchestrator/__tests__/redteam/rt25-no-first-commit.test.ts),
-[`checksCatalog`](../scripts/orchestrator/lib/__tests__/checksCatalog.test.ts).
+**Verified by:** [`rt25-no-first-commit`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt25-no-first-commit.test.ts),
+[`checksCatalog`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/checksCatalog.test.ts).
 
 ### Will an update break my setup?
 
@@ -441,9 +441,9 @@ merge for you. `queue.config.json` and your queue data are not touched. The exce
 which needed an uninstall and a new install, and the hooks were off until that was done; the [CHANGELOG](https://github.com/vegardjorg/ravenseat/blob/main/CHANGELOG.md)
 says so at the top of that release.
 
-**Verified by:** [`setupMerge`](../scripts/orchestrator/lib/__tests__/setupMerge.test.ts),
-[`queueUpdate`](../scripts/orchestrator/lib/__tests__/queueUpdate.test.ts),
-[`boardUiSettings`](../scripts/orchestrator/lib/__tests__/boardUiSettings.test.ts) (queueBoardUpdate).
+**Verified by:** [`setupMerge`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/setupMerge.test.ts),
+[`queueUpdate`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueUpdate.test.ts),
+[`boardUiSettings`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/boardUiSettings.test.ts) (queueBoardUpdate).
 
 ### Are cloud sessions safe to turn on?
 
@@ -453,9 +453,9 @@ protect your base branch on GitHub: a session is told never to push to it, but n
 ordinary code tasks without database changes go to the cloud. What comes home is checked by the gates on your machine
 before any merge, whatever the session says it ran. A session's use is on your plan and not in `ravenseat cost`.
 
-**Verified by:** [`flows`](../scripts/orchestrator/__tests__/redteam/flows.test.ts) (flows 1 and 2),
-[`queueCloud`](../scripts/orchestrator/lib/__tests__/queueCloud.test.ts),
-[`queueCloudTracks`](../scripts/orchestrator/lib/__tests__/queueCloudTracks.test.ts).
+**Verified by:** [`flows`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/flows.test.ts) (flows 1 and 2),
+[`queueCloud`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueCloud.test.ts),
+[`queueCloudTracks`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueCloudTracks.test.ts).
 
 ### What can Ravenseat not protect me against?
 
@@ -470,4 +470,4 @@ before any merge, whatever the session says it ran. A session's use is on your p
 - **Your remote's own rules.** Branch protection and required checks on GitHub are what keep `main` safe from
   everyone, including you.
 
-**Verified by:** nothing; these are the limits. The [red team page](redteam.md#limitations) has the reproductions.
+**Verified by:** nothing; these are the limits. The [red team page](https://github.com/vegardjorg/ravenseat/blob/main/plugin/docs/redteam.md#limitations) has the reproductions.

@@ -1,0 +1,710 @@
+// =============================================================
+// ownerWait.test.ts: `ravenseat wait` exits when the owner acts, and only then.
+//
+// The orchestrator only runs when an agent finishes or the owner types in the session, so a board answer could sit
+// unseen. `ravenseat wait` (cli/wait.mjs, rules in lib/ownerWait.js) runs in the background and exits on an owner action. Proven
+// where it is enforced: the pure rules in ownerWait.js, and queue.mjs wait spawned as a child process against a queue in
+// a temporary folder (never the real one), with short debounce and timeout values:
+//   - an owner resolve fires it (exit 0, one OWNER ACTED line, never the answer text),
+//   - agent and orchestrator writes and actions from before the start do not; --since moves the start point,
+//   - the debounce window batches several actions into one line,
+//   - TIMEOUT exits 0 with "TIMEOUT, nothing changed" (FB-1 #69: exit 10 woke the session as if it failed),
+//   - one waiter at a time (ALREADY WAITING), a stale lock is taken over, the lock and the heartbeat are removed on exit,
+//   - the heartbeat file is written, and the board's heartbeatState reads it.
+// And the reminder line (IN-9 #61): waitingOnYouLine gives "N waiting on you: <ids>" for the open owner questions, and
+// `orchestrator pulse` prints it, so the orchestrator can repeat it in the chat instead of a blocking dialog.
+// OQ-QUIET: with `quiet` the line comes only when the set of open ids changed since the last print in the session
+// (again after compaction through forgetQuiet, or when asked with force), from a small state file.
+// =============================================================
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+type Change = { id?: string; pid?: string; field: string; before: unknown; after: unknown };
+type Entry = { nr: number; at: string; by: string; action: string; changes: Change[]; undone?: { at: string; by: string } };
+type Task = Record<string, unknown> & { id: string };
+type Queue = {
+  tasks: Task[];
+  changelog?: Entry[];
+  resolutions?: Record<string, { time: string; answer: string | null; by: string | null }>;
+  auto_accepted?: { id: string; at: string }[];
+  [k: string]: unknown;
+};
+type Act = { action: string; id: string };
+type Quiet = { folder?: string; file?: string; session?: string | null; kind?: string; force?: boolean; now?: number };
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const W = require('../../../../plugin/scripts/orchestrator/lib/ownerWait.js') as {
+  OWNER_BY: Set<string>;
+  HEARTBEAT_FILE: string;
+  LISTENING_MAX_AGE_MS: number;
+  lastLogNr: (q: Queue) => number;
+  snapshot: (q: Queue, o?: { since?: number | null }) => unknown;
+  ownerActions: (q: Queue, base: unknown) => Act[];
+  actedLine: (acts: Act[]) => string;
+  trackKeys: (noAgent: unknown[], silent: unknown[]) => string[];
+  tracksLine: (keys: string[]) => string;
+  pidAlive: (pid: unknown) => boolean;
+  heartbeatState: (folder: string, now?: number) => { listening: boolean; beatAt: string | null };
+  waitingOnYouLine: (q: Queue, o?: { max?: number; reminder?: string; quiet?: Quiet | null }) => string | null;
+  QUIET_KEEP: number;
+  quietFile: (folder: string | null | undefined) => string | null;
+  quietStep: (
+    state: unknown,
+    o: { key: string; ids: string[]; force?: boolean; now?: number },
+  ) => { print: boolean; write: boolean; state: { lines: Record<string, { ids: string[]; at: string }> } };
+  quietSays: (ids: string[], o?: Quiet) => boolean;
+  forgetQuiet: (folder: string | null, o?: { file?: string | null }) => boolean;
+  decideLine: (q: Queue | null, o?: { reminder?: string; now?: number }) => string | null;
+  inTrackSession: (input: { agent?: { id?: string }; cwd?: string }) => boolean;
+};
+
+const T0 = '2026-10-01T00:00:00.000Z';
+const T1 = '2026-11-01T10:00:00.000Z';
+const SECRET = 'the-secret-answer-text';
+
+function task(id: string, x: Record<string, unknown> = {}): Task {
+  return {
+    id,
+    title: `Task ${id}`,
+    domain: 'client',
+    class: 'K',
+    status: 'waiting',
+    mission: 'Do it.',
+    project: 'tasks',
+    feature: 'f',
+    value: 5,
+    content_min: 30,
+    migr_tens: 0,
+    depends_on: [],
+    waiting_on: [],
+    owned_files: [],
+    owner_db: [],
+    shared_patch: [],
+    added_at: T0,
+    ...x,
+  };
+}
+
+/** A queue with: T-1 plain, T-2 waiting on Q1/Q2, T-3 proposed by an agent, T-4 done and waiting on QA. */
+function baseQueue(): Queue {
+  return {
+    created: T0,
+    limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7 },
+    resolved: [],
+    projects: { tasks: { title: 'Tasks', prefixes: ['T-'] } },
+    tasks: [
+      task('T-1'),
+      task('T-2', { waiting_on: ['Q1', 'Q2'] }),
+      task('T-3', { status: 'proposed', added_by: 'T-1' }),
+      task('T-4', { status: 'done', qa_status: 'waiting', done: T0 }),
+    ],
+    question: {
+      Q1: { type: 'question', text: 'Which one?', added_at: T0 },
+      Q2: { type: 'question', text: 'And this?', added_at: T0 },
+    },
+    changed: T0,
+  };
+}
+
+const entry = (nr: number, by: string, id = 'T-1', action = 'edit'): Entry => ({
+  nr,
+  at: T1,
+  by,
+  action,
+  changes: [{ id, field: 'value', before: 5, after: 6 }],
+});
+
+// ---- The pure rules ----
+describe('ownerWait.js: what counts as an owner action', () => {
+  it('a changelog entry by owner or theBoard after the start point counts; agents, ravenseat and older entries do not', () => {
+    const q = baseQueue();
+    q.changelog = [entry(1, 'theBoard')];
+    const base = W.snapshot(q);
+    q.changelog.push(entry(2, 'T-2'), entry(3, 'ravenseat'), entry(4, 'theBoard', 'T-2', 'cancel'));
+    expect(W.ownerActions(q, base)).toEqual([{ action: 'cancel', id: 'T-2' }]);
+    // --since 0: the first entry counts too.
+    expect(W.ownerActions(q, W.snapshot(baseQueue(), { since: 0 }))).toEqual([
+      { action: 'edit', id: 'T-1' },
+      { action: 'cancel', id: 'T-2' },
+    ]);
+  });
+
+  it('resolve, approve, qa ok, qa fail, add and undo by the owner are found; auto and agent ones are not', () => {
+    const q = baseQueue();
+    q.changelog = [entry(1, 'T-2')];
+    const base = W.snapshot(q);
+    q.resolutions = {
+      Q1: { time: T1, answer: SECRET, by: 'owner' },
+      Q2: { time: T1, answer: 'x', by: null },
+    };
+    q.tasks[2].approved = T1;
+    q.tasks[3].qa_ok = T1;
+    q.tasks[0].qa_status = 'deviation';
+    q.tasks[0].qa_note = SECRET;
+    q.tasks.push(task('T-5', { added_by: 'owner' }), task('T-6', { added_by: 'T-1' }));
+    q.tasks.push(task('T-1-QA1', { added_by: 'owner', qa_original: 'T-1' }));
+    q.changelog[0].undone = { at: T1, by: 'theBoard' };
+    const acts = W.ownerActions(q, base);
+    expect(acts).toEqual([
+      { action: 'undo', id: 'T-1' },
+      { action: 'resolve', id: 'Q1' },
+      { action: 'qa fail', id: 'T-1' },
+      { action: 'approve', id: 'T-3' },
+      { action: 'qa ok', id: 'T-4' },
+      { action: 'add', id: 'T-5' },
+    ]);
+    expect(W.actedLine(acts)).toBe('OWNER ACTED: undo T-1; resolve Q1; qa fail T-1; approve T-3; qa ok T-4; add T-5');
+    expect(W.actedLine(acts)).not.toContain(SECRET);
+  });
+
+  it('an auto-accepted proposal and an auto QA close are not owner actions', () => {
+    const q = baseQueue();
+    const base = W.snapshot(q);
+    q.tasks[2].approved = T1;
+    q.auto_accepted = [{ id: 'T-3', at: T1 }];
+    q.tasks[3].qa_ok = T1;
+    q.tasks[3].qa_ok_by = 'auto';
+    expect(W.ownerActions(q, base)).toEqual([]);
+  });
+
+  it('an owner answer through ravenseat resume is an action, a new answer again, and an orchestrator answer is not', () => {
+    const q = baseQueue();
+    const base = W.snapshot(q);
+    q.tasks[0].resumed = [{ round: 1, reason: 'context', answer: SECRET, answered_at: T1 }];
+    expect(W.ownerActions(q, base)).toEqual([]);
+    q.tasks[0].resumed = [{ round: 1, reason: 'context', answer: SECRET, answered_at: T1, by: 'owner' }];
+    const acts = W.ownerActions(q, base);
+    expect(acts).toEqual([{ action: 'answer', id: 'T-1' }]);
+    expect(W.actedLine(acts)).toBe('OWNER ACTED: answer T-1');
+    expect(W.ownerActions(q, W.snapshot(q))).toEqual([]);
+  });
+
+  it('trackKeys and tracksLine: a new round is a new key, and only ids are printed', () => {
+    const keys = W.trackKeys(
+      [{ id: 'G1' }, { id: 'G7', prepared: true, round: 2 }],
+      [{ id: 'G3' }],
+    );
+    expect(keys).toEqual(['no-agent G1', 'no-agent G7 r2', 'silent G3']);
+    expect(W.tracksLine(keys)).toBe('TRACKS NEED A LOOK: no-agent G1, G7 r2; silent G3');
+  });
+
+  it('heartbeatState: fresh is listening, old or missing or broken is not', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-wait-hb-'));
+    try {
+      expect(W.heartbeatState(dir).listening).toBe(false);
+      const file = path.join(dir, W.HEARTBEAT_FILE);
+      const now = Date.parse(T1);
+      fs.writeFileSync(file, JSON.stringify({ pid: 1, startedAt: T1, beatAt: T1 }));
+      expect(W.heartbeatState(dir, now + 30_000).listening).toBe(true);
+      expect(W.heartbeatState(dir, now + W.LISTENING_MAX_AGE_MS + 1).listening).toBe(false);
+      fs.writeFileSync(file, '{ not json');
+      expect(W.heartbeatState(dir).listening).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---- queue.mjs wait as a child process ----
+describe('queue.mjs wait', () => {
+  const QUEUE_MJS = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
+  let root = '';
+  let folder = '';
+  let env: NodeJS.ProcessEnv = {};
+  const children: ChildProcess[] = [];
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-wait-'));
+    folder = path.join(root, 'q');
+    fs.mkdirSync(folder);
+    env = {
+      ...process.env,
+      QUEUE_ROOT: root,
+      QUEUE_FOLDER: folder,
+      QUEUE_CONFIG: path.join(root, 'no-config.json'),
+      QUEUE_TIME_LOG: path.join(root, 'times.jsonl'),
+      QUEUE_GIT: root,
+      DISABLE_UPDATES: '1',
+    };
+  });
+  afterEach(async () => {
+    // A waiter still running holds the folder open (its cwd) on Windows: stop it and wait for it to close first.
+    for (const c of children.splice(0))
+      if (c.exitCode == null && c.signalCode == null) {
+        const closed = new Promise((r) => c.on('close', r));
+        c.kill();
+        await closed;
+      }
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  const writeQueue = (q: Queue) => fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify(q, null, 2));
+  // The waiter lock: a lib/queueLock.js folder; wait.lock is the file of older versions (still honoured).
+  const lockFile = () => path.join(folder, '.waitLock');
+  const legacyLock = () => path.join(folder, 'wait.lock');
+  /** The token of the waiter that holds the lock. */
+  const lockOwner = () => {
+    const names = fs.readdirSync(lockFile()).filter((n) => /^owner-\d+\.json$/.test(n));
+    return JSON.parse(fs.readFileSync(path.join(lockFile(), names[0]), 'utf8'));
+  };
+  const beatFile = () => path.join(folder, W.HEARTBEAT_FILE);
+
+  /** Starts queue.mjs with the arguments; `done` resolves with the exit code and the output. */
+  function start(...args: string[]) {
+    const p = spawn(process.execPath, [QUEUE_MJS, ...args], { cwd: root, env });
+    children.push(p);
+    let out = '';
+    p.stdout!.on('data', (d) => (out += String(d)));
+    p.stderr!.on('data', (d) => (out += String(d)));
+    const done = new Promise<{ code: number | null; out: string }>((resolve, reject) => {
+      p.on('error', reject);
+      p.on('close', (code) => resolve({ code, out }));
+    });
+    return { p, done, out: () => out };
+  }
+  const ravenseat = async (...args: string[]) => {
+    const r = await start(...args).done;
+    expect(r.code, r.out).toBe(0);
+    return r.out;
+  };
+  /** Polls until the waiter has written its start line (it then holds the lock and has taken its snapshot). */
+  async function started(w: { out: () => string }) {
+    const deadline = Date.now() + 30_000;
+    while (!/Waiting for the owner/.test(w.out())) {
+      if (Date.now() > deadline) throw new Error(`the waiter did not start: ${w.out()}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+
+  it('fires on an owner resolve: one OWNER ACTED line with the id, never the answer text; lock and heartbeat removed', async () => {
+    writeQueue(baseQueue());
+    const w = start('wait', '--debounce', '0.5', '--timeout', '0.05');
+    await started(w);
+    expect(fs.existsSync(lockFile())).toBe(true);
+    const beat = JSON.parse(fs.readFileSync(beatFile(), 'utf8'));
+    expect(beat.pid).toBe(w.p.pid);
+    expect(Number.isFinite(Date.parse(beat.startedAt))).toBe(true);
+    expect(Number.isFinite(Date.parse(beat.beatAt))).toBe(true);
+    expect(W.heartbeatState(folder).listening).toBe(true);
+    await ravenseat('resolve', 'Q1', '--answer', SECRET, '--by', 'owner');
+    const r = await w.done;
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('OWNER ACTED: resolve Q1\n');
+    expect(r.out).toContain('run: ravenseat resolutions --unlogged');
+    expect(r.out).not.toContain(SECRET);
+    expect(r.out.match(/OWNER ACTED/g)).toHaveLength(1);
+    expect(fs.existsSync(lockFile())).toBe(false);
+    expect(fs.existsSync(beatFile())).toBe(false);
+  });
+
+  it('ignores agent and orchestrator writes and what was there before it started; TIMEOUT exits 0, nothing changed', async () => {
+    const q = baseQueue();
+    q.changelog = [entry(1, 'theBoard')];
+    q.resolutions = { Q2: { time: T0, answer: 'old', by: 'owner' } };
+    writeQueue(q);
+    const w = start('wait', '--debounce', '0', '--timeout', String(4 / 3600));
+    await started(w);
+    await ravenseat('edit', 'T-1', '--json', '{"value":7}', '--by', 'T-2');
+    await ravenseat('resolve', 'Q1', '--answer', 'from the orchestrator');
+    const r = await w.done;
+    expect(r.out).not.toContain('OWNER ACTED');
+    expect(r.out).toContain('TIMEOUT, nothing changed\n');
+    expect(r.code).toBe(0);
+    expect(fs.existsSync(lockFile())).toBe(false);
+  });
+
+  it('--since moves the start point: an owner entry already in the changelog fires at once', async () => {
+    const q = baseQueue();
+    q.changelog = [entry(1, 'theBoard', 'T-1'), entry(2, 'theBoard', 'T-2', 'cancel')];
+    writeQueue(q);
+    const r = await start('wait', '--since', '1', '--debounce', '0', '--timeout', '0.01').done;
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('OWNER ACTED: cancel T-2\n');
+  });
+
+  it('the debounce window batches several owner actions into one line', async () => {
+    writeQueue(baseQueue());
+    const w = start('wait', '--debounce', '6', '--timeout', '0.05');
+    await started(w);
+    await ravenseat('resolve', 'Q1', '--answer', SECRET, '--by', 'owner');
+    await ravenseat('resolve', 'Q2', '--answer', 'b', '--by', 'theBoard');
+    await ravenseat('approve', 'T-3');
+    await ravenseat('qa', 'ok', 'T-4');
+    await ravenseat('edit', 'T-1', '--json', '{"value":8}', '--by', 'theBoard');
+    const r = await w.done;
+    expect(r.code, r.out).toBe(0);
+    const lines = r.out.split('\n').filter((l) => l.startsWith('OWNER ACTED'));
+    expect(lines).toHaveLength(1);
+    // The logged edits come first, then resolutions, then the task fields.
+    expect(lines[0]).toBe('OWNER ACTED: edit T-1; resolve Q1, Q2; approve T-3; qa ok T-4');
+    expect(r.out).not.toContain(SECRET);
+  }, 90_000);
+
+  it('an owner answer through ravenseat resume wakes it, and it says the round still needs its agent', async () => {
+    const q = baseQueue();
+    q.tasks[0] = { ...q.tasks[0], status: 'review', branch: 'queue/T-1', started: T0 };
+    writeQueue(q);
+    const w = start('wait', '--debounce', '0', '--timeout', '0.05');
+    await started(w);
+    // Written as the board's answer is: the fields ravenseat resume --answer --by owner stores (it needs a whole track to run).
+    const now = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as Queue;
+    now.tasks[0].resumed = [{ round: 1, reason: 'context', answer: SECRET, answered_at: T1, by: 'owner' }];
+    writeQueue(now);
+    const r = await w.done;
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('OWNER ACTED: answer T-1\n');
+    expect(r.out).toContain('resume T-1 --reason context');
+    expect(r.out).not.toContain(SECRET);
+  });
+
+  it('a track without an agent wakes it with exit 11, and the same finding never wakes it twice', async () => {
+    execFileSync('git', ['init', '-q', '-b', 'main', root]);
+    const q = baseQueue();
+    q.tasks = [task('G1', { status: 'running', branch: 'queue/G1', started: T0 })];
+    writeQueue(q);
+    const first = await start('wait', '--check-min', '0.01', '--timeout', String(30 / 3600)).done;
+    expect(first.code, first.out).toBe(11);
+    expect(first.out).toContain('TRACKS NEED A LOOK: no-agent G1\n');
+    expect(first.out).toContain('run: ravenseat show');
+    expect(fs.existsSync(lockFile())).toBe(false);
+    // Started again with the same finding: it waits.
+    const again = await start('wait', '--check-min', '0.01', '--timeout', String(3 / 3600)).done;
+    expect(again.code, again.out).toBe(0);
+    expect(again.out).toContain('TIMEOUT, nothing changed');
+    expect(again.out).not.toContain('TRACKS NEED A LOOK');
+    // --check-min 0 turns the check off.
+    fs.rmSync(path.join(folder, 'wait-tracks-seen.json'));
+    const off = await start('wait', '--check-min', '0', '--timeout', String(2 / 3600)).done;
+    expect(off.code, off.out).toBe(0);
+  }, 90_000);
+
+  it('one waiter at a time: a second one prints ALREADY WAITING (pid n) and exits 0', async () => {
+    writeQueue(baseQueue());
+    const w = start('wait', '--timeout', '0.05');
+    await started(w);
+    const second = await start('wait').done;
+    expect(second.code).toBe(0);
+    expect(second.out.trim()).toBe(`ALREADY WAITING (pid ${w.p.pid})`);
+    // The second one must not have touched the first one's lock.
+    expect(lockOwner().pid).toBe(w.p.pid);
+  });
+
+  it('a stale lock (dead pid) is taken over', async () => {
+    const q = baseQueue();
+    q.changelog = [entry(1, 'theBoard')];
+    writeQueue(q);
+    // A pid that existed and is gone: a node process that has exited.
+    const gone = spawn(process.execPath, ['-e', '0']);
+    await new Promise((r) => gone.on('close', r));
+    const deadPid = gone.pid!;
+    expect(W.pidAlive(deadPid)).toBe(false);
+    // Both kinds of leftover: an old wait.lock file and a lock folder whose token's pid is gone.
+    fs.writeFileSync(legacyLock(), JSON.stringify({ pid: deadPid, startedAt: T0 }));
+    fs.mkdirSync(lockFile());
+    fs.writeFileSync(path.join(lockFile(), 'owner-1.json'), JSON.stringify({ generation: 1, pid: deadPid, nonce: 'n', hostname: os.hostname(), started: T0 }));
+    const r = await start('wait', '--since', '0', '--debounce', '0', '--timeout', '0.01').done;
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).not.toContain('ALREADY WAITING');
+    expect(r.out).toContain('OWNER ACTED: edit T-1');
+    expect(fs.existsSync(lockFile())).toBe(false);
+    expect(fs.existsSync(legacyLock())).toBe(false);
+  });
+});
+
+describe('waitingOnYouLine: the reminder the orchestrator repeats in the chat', () => {
+  const q = (x: Partial<Queue> = {}): Queue => ({
+    tasks: [task('T-1', { waiting_on: ['Q-1'], added_at: T0 })],
+    question: {
+      'Q-1': { type: 'question', text: 'One?', added_at: T0 },
+      'Q-2': { type: 'question', text: 'Two?', added_at: T1 },
+    },
+    ...x,
+  });
+
+  it('names the open owner questions, oldest first', () => {
+    expect(W.waitingOnYouLine(q())).toBe('2 waiting on you: Q-1, Q-2');
+  });
+
+  it('leaves out answered ones, and says nothing when none is open', () => {
+    expect(W.waitingOnYouLine(q({ resolved: ['Q-1'] }))).toBe('1 waiting on you: Q-2');
+    expect(W.waitingOnYouLine(q({ resolved: ['Q-1', 'Q-2'] }))).toBeNull();
+    expect(W.waitingOnYouLine({ tasks: [] })).toBeNull();
+  });
+
+  it('keeps the line short: past max, the rest is a count', () => {
+    expect(W.waitingOnYouLine(q(), { max: 1 })).toBe('2 waiting on you: Q-1 (+1 more)');
+  });
+
+  // IN-20 FL-1: the reminder ladder. The question comes in full once; later rounds give this one line, with the answer
+  // the owner can type when every open question has a recommendation.
+  describe('the reminder ladder (IN-20 FL-1)', () => {
+    const rec = (a: string | null, b: string | null): Queue =>
+      q({
+        question: {
+          'Q-1': { type: 'question', text: 'One?', added_at: T0, ...(a ? { recommendation: a } : {}) },
+          'Q-2': { type: 'question', text: 'Two?', added_at: T1, ...(b ? { recommendation: b } : {}) },
+        },
+      });
+
+    it('one question with a recommendation: the line names it', () => {
+      expect(W.waitingOnYouLine(rec('Vendor B', 'yes'), {}) ?? '').toContain('waiting on you');
+      expect(W.waitingOnYouLine({ ...rec('Vendor B', null), resolved: ['Q-2'] })).toBe(
+        '1 waiting on you: Q-1, I recommend "Vendor B"',
+      );
+    });
+
+    it('several, each with a recommendation: "as recommended"; one without: ids only', () => {
+      expect(W.waitingOnYouLine(rec('Vendor B', 'yes'))).toBe('2 waiting on you: Q-1, Q-2, I recommend "as recommended"');
+      expect(W.waitingOnYouLine(rec('Vendor B', null))).toBe('2 waiting on you: Q-1, Q-2');
+    });
+
+    it('a long recommendation is cut so the line stays one line', () => {
+      const line = W.waitingOnYouLine({ ...rec('x'.repeat(200), null), resolved: ['Q-2'] }) ?? '';
+      expect(line.length).toBeLessThan(100);
+      expect(line).toMatch(/I recommend "x+…"$/);
+    });
+
+    it('ownerQuestions.reminder: ladder and full give the line, off gives none', () => {
+      expect(W.waitingOnYouLine(rec('a', 'b'), { reminder: 'ladder' })).toContain('I recommend');
+      expect(W.waitingOnYouLine(rec('a', 'b'), { reminder: 'full' })).toContain('I recommend');
+      expect(W.waitingOnYouLine(rec('a', 'b'), { reminder: 'off' })).toBeNull();
+      // An unknown value is the default (ladder).
+      expect(W.waitingOnYouLine(rec('a', 'b'), { reminder: 'shout' })).toContain('2 waiting on you');
+    });
+
+    it('the rule block in CLAUDE.queue.md names the ladder and the setting', () => {
+      const md = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'CLAUDE.queue.md'), 'utf8');
+      const block = /^## Orchestrator rules\r?\n([\s\S]*?)(?=^## )/m.exec(md)?.[1].replace(/\s+/g, ' ') ?? '';
+      expect(block).toContain('`ownerQuestions.reminder`');
+      expect(block).toMatch(/in full once/);
+      expect(block).toMatch(/after compaction/);
+    });
+  });
+
+  it('queue.mjs orchestrator pulse prints the line, and none without open questions', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-waiting-'));
+    try {
+      const env = {
+        ...process.env,
+        QUEUE_ROOT: root,
+        QUEUE_FOLDER: root,
+        QUEUE_CONFIG: path.join(root, 'no-config.json'),
+        QUEUE_TIME_LOG: path.join(root, 'times.jsonl'),
+        QUEUE_GIT: root,
+        DISABLE_UPDATES: '1',
+      };
+      const pulse = () =>
+        execFileSync(process.execPath, [path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs'), 'orchestrator', 'pulse', '--session', 't'], {
+          cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      fs.writeFileSync(path.join(root, 'queue.json'), JSON.stringify(q()));
+      expect(pulse()).toContain('2 waiting on you: Q-1, Q-2');
+      fs.writeFileSync(path.join(root, 'queue.json'), JSON.stringify(q({ resolved: ['Q-1', 'Q-2'] })));
+      expect(pulse()).not.toContain('waiting on you');
+      // IN-20 FL-1: ownerQuestions.reminder off takes the line away.
+      fs.writeFileSync(path.join(root, 'queue.json'), JSON.stringify(q()));
+      fs.writeFileSync(path.join(root, 'no-config.json'), JSON.stringify({ ownerQuestions: { reminder: 'off' } }));
+      expect(pulse()).not.toContain('waiting on you');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+});
+
+// OQ-QUIET: the same 7 ids came on 13 pulses in a row. With quiet, the line comes only when the open set changed since
+// the last print in the session, again after compaction (forgetQuiet) or when asked (force).
+describe('the quiet reminder (OQ-QUIET): the line only when the set of open ids changes', () => {
+  const NOW = Date.parse(T1);
+  const open = (...ids: string[]): Queue => ({
+    tasks: [],
+    question: Object.fromEntries(
+      ids.map((id, i) => [id, { type: 'question', text: `${id}?`, added_at: new Date(Date.parse(T0) + i * 60_000).toISOString() }]),
+    ),
+  });
+  let dir = '';
+  let file = '';
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-quiet-'));
+    file = path.join(dir, 'quiet-state.json');
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+
+  describe('quietStep (pure)', () => {
+    it('prints the first time, stays quiet on the same set in any order, prints when the set grows or shrinks', () => {
+      const a = W.quietStep(null, { key: 'waiting s', ids: ['Q-2', 'Q-1'], now: NOW });
+      expect(a).toMatchObject({ print: true, write: true });
+      expect(a.state.lines['waiting s']).toEqual({ ids: ['Q-1', 'Q-2'], at: T1 });
+      const b = W.quietStep(a.state, { key: 'waiting s', ids: ['Q-1', 'Q-2', 'Q-2'], now: NOW + 1 });
+      expect(b).toMatchObject({ print: false, write: false });
+      expect(b.state).toEqual(a.state);
+      expect(W.quietStep(a.state, { key: 'waiting s', ids: ['Q-1', 'Q-2', 'Q-3'] }).print).toBe(true);
+      expect(W.quietStep(a.state, { key: 'waiting s', ids: ['Q-2'] }).print).toBe(true);
+      // The same count with another id is a change too.
+      expect(W.quietStep(a.state, { key: 'waiting s', ids: ['Q-1', 'Q-9'] }).print).toBe(true);
+    });
+
+    it('nothing open never prints; the empty set is remembered, so the same ids opening again print again', () => {
+      expect(W.quietStep(null, { key: 'k', ids: [] })).toMatchObject({ print: false, write: false });
+      const a = W.quietStep(null, { key: 'k', ids: ['Q-1'], now: NOW });
+      const none = W.quietStep(a.state, { key: 'k', ids: [], now: NOW + 1 });
+      expect(none).toMatchObject({ print: false, write: true });
+      expect(W.quietStep(none.state, { key: 'k', ids: ['Q-1'] }).print).toBe(true);
+    });
+
+    it('force prints an unchanged set (when asked); another key (session or kind) has its own record', () => {
+      const a = W.quietStep(null, { key: 'waiting s1', ids: ['Q-1'], now: NOW });
+      expect(W.quietStep(a.state, { key: 'waiting s1', ids: ['Q-1'], force: true })).toMatchObject({ print: true, write: false });
+      expect(W.quietStep(a.state, { key: 'waiting s2', ids: ['Q-1'] }).print).toBe(true);
+    });
+
+    it('keeps the newest QUIET_KEEP records, and a broken state counts as nothing printed', () => {
+      let state: unknown = null;
+      for (let i = 0; i < W.QUIET_KEEP + 5; i++) state = W.quietStep(state, { key: `k${i}`, ids: ['Q-1'], now: NOW + i * 1000 }).state;
+      const keys = Object.keys((state as { lines: object }).lines);
+      expect(keys).toHaveLength(W.QUIET_KEEP);
+      expect(keys).toContain(`k${W.QUIET_KEEP + 4}`);
+      expect(keys).not.toContain('k0');
+      for (const broken of ['text', [], { lines: [] }, { lines: 'x' }, { lines: { k: { ids: 'Q-1' } } }])
+        expect(W.quietStep(broken, { key: 'k', ids: ['Q-1'] }).print).toBe(true);
+    });
+  });
+
+  describe('waitingOnYouLine with quiet (the state file)', () => {
+    it('the first round prints, an unchanged round is quiet, a resolved question prints the new set', () => {
+      const quiet = { file, session: 's1' };
+      expect(W.waitingOnYouLine(open('Q-1', 'Q-2'), { quiet })).toBe('2 waiting on you: Q-1, Q-2');
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')).lines['waiting s1'].ids).toEqual(['Q-1', 'Q-2']);
+      for (let i = 0; i < 12; i++) expect(W.waitingOnYouLine(open('Q-1', 'Q-2'), { quiet })).toBeNull();
+      expect(W.waitingOnYouLine({ ...open('Q-1', 'Q-2'), resolved: ['Q-1'] }, { quiet })).toBe('1 waiting on you: Q-2');
+      expect(W.waitingOnYouLine({ ...open('Q-1', 'Q-2'), resolved: ['Q-1'] }, { quiet })).toBeNull();
+      // All answered: no line; the same question opening again (an undo) prints again.
+      expect(W.waitingOnYouLine({ ...open('Q-2'), resolved: ['Q-2'] }, { quiet })).toBeNull();
+      expect(W.waitingOnYouLine(open('Q-2'), { quiet })).toBe('1 waiting on you: Q-2');
+    });
+
+    it('when asked (force) and after compaction (forgetQuiet) it prints again', () => {
+      const quiet = { file, session: 's1' };
+      W.waitingOnYouLine(open('Q-1'), { quiet });
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBeNull();
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet: { ...quiet, force: true } })).toBe('1 waiting on you: Q-1');
+      expect(W.forgetQuiet(null, { file })).toBe(true);
+      expect(fs.existsSync(file)).toBe(false);
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBe('1 waiting on you: Q-1');
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBeNull();
+    });
+
+    it('the session comes from the orchestrator cursor: a new pulse name or a newly bound session prints again', () => {
+      const cursor = (x: Record<string, unknown>) => fs.writeFileSync(path.join(dir, 'orchestrator.json'), JSON.stringify(x));
+      const quiet = { file, folder: dir };
+      cursor({ session: 'main', session_id: 'abc' });
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBe('1 waiting on you: Q-1');
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBeNull();
+      cursor({ session: 'main', session_id: 'def' });
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBe('1 waiting on you: Q-1');
+      cursor({ session: 'rotated', session_id: 'def' });
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBe('1 waiting on you: Q-1');
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBeNull();
+    });
+
+    it('reminder full prints every round, off never; without quiet the line comes every time', () => {
+      const quiet = { file, session: 's1' };
+      for (let i = 0; i < 3; i++) expect(W.waitingOnYouLine(open('Q-1'), { quiet, reminder: 'full' })).toBe('1 waiting on you: Q-1');
+      expect(fs.existsSync(file)).toBe(false);
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet, reminder: 'off' })).toBeNull();
+      for (let i = 0; i < 3; i++) expect(W.waitingOnYouLine(open('Q-1'))).toBe('1 waiting on you: Q-1');
+    });
+
+    it('fails open: a broken state file, an unwritable place or no family row prints the line', () => {
+      fs.writeFileSync(file, '{ not json');
+      expect(W.waitingOnYouLine(open('Q-1'), { quiet: { file, session: 's1' } })).toBe('1 waiting on you: Q-1');
+      // A state "file" that is a folder: it can be neither read nor replaced, so every round prints.
+      const folderFile = path.join(dir, 'a-folder');
+      fs.mkdirSync(folderFile);
+      for (let i = 0; i < 2; i++) expect(W.quietSays(['Q-1'], { file: folderFile, session: 's1' })).toBe(true);
+      // No folder: no state file, so the line comes.
+      expect(W.quietSays(['Q-1'], {})).toBe(true);
+      expect(W.quietFile(null)).toBeNull();
+      expect(W.forgetQuiet(null)).toBe(false);
+    });
+
+    it('quietFile: the waiting-line family file in the data folder (null until lib/store/families.js has the row)', () => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const FAM = require('../../../../plugin/scripts/orchestrator/lib/store/families.js') as { all: () => { name: string; file?: string }[] };
+      const row = FAM.all().find((f) => f.name === 'waiting-line');
+      expect(W.quietFile(dir)).toBe(row?.file ? path.join(dir, row.file) : null);
+    });
+  });
+});
+
+// REMIND-LIB: the decide-list reminder both hooks give (hook-context.mjs every main-session turn, hook-after-compact.mjs
+// after a compaction) is one function here, so the two lines cannot drift. The hook side is in contextGuard.test.ts.
+describe('decideLine and inTrackSession: the decide-list reminder both hooks share', () => {
+  const NOW = Date.parse('2026-12-01T12:00:00.000Z');
+  /** n open owner questions, each with a waiting task; added in order, so Q-1 is the oldest. */
+  const withQuestions = (n: number, recommendation: string | null = 'Option A, because it is simpler'): Queue => {
+    const question: Record<string, unknown> = {};
+    const tasks: Task[] = [];
+    for (let i = 1; i <= n; i++) {
+      question[`Q-${i}`] = {
+        text: `Pick ${i}?`,
+        ...(recommendation ? { recommendation } : {}),
+        added_at: new Date(NOW - (n - i + 1) * 60_000).toISOString(),
+      };
+      tasks.push(task(`T${i}`, { waiting_on: [`Q-${i}`] }));
+    }
+    return { tasks, question };
+  };
+
+  it('an open owner question: the id and the first recommendation', () => {
+    expect(W.decideLine(withQuestions(1), { now: NOW })).toBe('1 waiting on you: Q-1, I recommend: Option A, because it is simpler');
+  });
+
+  it('nothing waits, no queue, or the reminder off: null', () => {
+    expect(W.decideLine({ tasks: [] }, { now: NOW })).toBeNull();
+    expect(W.decideLine(null, { now: NOW })).toBeNull();
+    expect(W.decideLine(withQuestions(1), { reminder: 'off', now: NOW })).toBeNull();
+    // ladder, full and an unset value all give the line
+    expect(W.decideLine(withQuestions(1), { reminder: 'full', now: NOW })).toMatch(/^1 waiting on you: Q-1/);
+    expect(W.decideLine(withQuestions(1))).toMatch(/^1 waiting on you: Q-1/);
+  });
+
+  it('kept to one line: at most 5 ids, then +k more', () => {
+    const line = W.decideLine(withQuestions(7), { now: NOW }) ?? '';
+    expect(line).toMatch(/^7 waiting on you: (Q-\d, ){4}Q-\d \+2 more, I recommend: Option A/);
+    expect(line.split('\n')).toHaveLength(1);
+  });
+
+  it('no recommendation: ids only; a long one is cut to 60 characters with an ellipsis', () => {
+    expect(W.decideLine(withQuestions(1, null), { now: NOW })).toBe('1 waiting on you: Q-1');
+    const line = W.decideLine(withQuestions(1, `x${' y'.repeat(100)}\n`), { now: NOW }) ?? '';
+    const rec = line.split('I recommend: ')[1] ?? '';
+    expect(rec).toHaveLength(60);
+    expect(rec.endsWith('…')).toBe(true);
+    expect(line).not.toMatch(/\n|  /);
+  });
+
+  it('a broken queue never throws: null (the hooks fail open)', () => {
+    expect(W.decideLine({ tasks: 'not a list' } as unknown as Queue, { now: NOW })).toBeNull();
+  });
+
+  it('inTrackSession: a subagent or a linked git worktree is a track; the main tree and a plain folder are not', () => {
+    expect(W.inTrackSession({ agent: { id: 'a1' } })).toBe(true);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-intrack-'));
+    try {
+      const main = path.join(root, 'main');
+      const meta = path.join(main, '.git', 'worktrees', 'wt');
+      fs.mkdirSync(meta, { recursive: true });
+      fs.writeFileSync(path.join(meta, 'commondir'), '../..\n');
+      const wt = path.join(root, 'wt');
+      fs.mkdirSync(wt);
+      fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${meta}\n`);
+      expect(W.inTrackSession({ cwd: wt })).toBe(true);
+      expect(W.inTrackSession({ cwd: main })).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+});

@@ -10,7 +10,7 @@
 //                      often the largest read source, and the read guard only sees Read. The hint is tailored to the
 //                      command and given at most BASH_HINT_MAX times per agent, so it never fills the context itself.
 // Pure logic; the state (which files have been read whole, what has been said) is owned by the hooks. Test:
-// scripts/orchestrator/__tests__/readHint.test.ts.
+// tests/orchestrator/__tests__/readHint.test.ts.
 // =============================================================
 
 const HINT_LINES = 300;

@@ -1356,6 +1356,7 @@ function releaseEvidenceLock() {
 process.on('exit', releaseEvidenceLock);
 if (evidenceWanted().wanted && evidenceFile()) {
   const branchNow = (git('rev-parse', '--abbrev-ref', 'HEAD') || '').trim() || null;
+  const GE = require('./lib/gateEvidence.js');
   const lockRoot = GE.lockRoot(evidenceFile()); // RACE-1b: the one lock root lib/gateEvidence.js uses
   const who = {
     project: K.projectName ?? path.basename(K.root),

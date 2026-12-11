@@ -1,0 +1,299 @@
+// =============================================================
+// waitModeFlow.test.ts: the wait mode for long calls (lib/waitMode.js) through the real CLI in a temporary project.
+//
+// Why: Claude Code's Bash tool stops a call after 120 s by default (600 s at most), so a long gate run was moved to the
+// background, and every completion notification cost one more turn with the full context (and a wait over 300 s misses
+// the prompt cache). `ravenseat gates`, `receive` and `merge` now block for at most wait.blockSec and otherwise print one
+// RUNNING line with the exact next command and Bash timeout; that command waits for the SAME run.
+//
+// Locks: (1) a run that finishes within the budget prints what gates.mjs prints and keeps its exit code; (2) a slow run
+// prints RUNNING (exit 75) and keeps running after the call ended, and the printed next command shows the rest of the
+// output once and ends with the run's exit code; (3) the same gates on the same commit are never started twice while one
+// runs: a second call waits for the first run; (4) a run over the hard cap is ended and reported red as timed out;
+// (5) wait.blockSec 0 (or QUEUE_WAIT=off) keeps the old blocking behaviour; (6) an unknown run id is a usage error.
+// Small budgets come from QUEUE_WAIT_BLOCK_SEC and QUEUE_WAIT_HARD_SEC so the tests stay fast.
+// =============================================================
+import { afterAll, describe, expect, it } from 'vitest';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const RAVENSEAT = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'ravenseat.mjs');
+const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
+
+const temporary: string[] = [];
+afterAll(() => {
+  for (const m of temporary) {
+    try {
+      fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    } catch {
+      /* left for the OS */
+    }
+  }
+});
+
+/** A gate command that appends one line to `file` (relative to the repo), sleeps `ms` and exits with `code`. */
+const fakeGate = (file: string, ms: number, code = 0) =>
+  `node -e "require('fs').appendFileSync('${file}','start ');setTimeout(()=>{require('fs').appendFileSync('${file}','end ');process.exit(${code})},${ms})"`;
+
+function project(gates: string[], extra: object = {}) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-wait-'));
+  temporary.push(folder);
+  const repo = path.join(folder, 'repo');
+  fs.mkdirSync(repo);
+  const globalConfig = path.join(folder, 'global-gitconfig');
+  fs.writeFileSync(globalConfig, '');
+  const configFile = path.join(folder, 'queue.config.json');
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', mode: 'lite', gates: { quick: gates, full: gates }, ...extra }));
+  const env = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: globalConfig,
+    GIT_CONFIG_NOSYSTEM: '1',
+    QUEUE_FOLDER: folder,
+    QUEUE_CONFIG: configFile,
+    QUEUE_ROOT: repo,
+    QUEUE_GIT: repo,
+    QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+    QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+  } as NodeJS.ProcessEnv;
+  delete env.QUEUE_WAIT;
+  delete env.QUEUE_WAIT_BLOCK_SEC;
+  delete env.QUEUE_WAIT_HARD_SEC;
+  execFileSync('git', ['-C', repo, ...ID, 'init', '-q', '-b', 'main'], { env, stdio: 'ignore' });
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+  fs.writeFileSync(path.join(repo, '.gitignore'), '*.log\nran*.txt\n');
+  execFileSync('git', ['-C', repo, 'add', '-A'], { env, stdio: 'ignore' });
+  execFileSync('git', ['-C', repo, ...ID, 'commit', '-q', '-m', 'init'], { env, stdio: 'ignore' });
+  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ limits: {}, resolved: [], projects: {}, tasks: [] }));
+  const run = (args: string[], more: Record<string, string> = {}) => {
+    const t0 = Date.now();
+    const r = spawnSync(process.execPath, [RAVENSEAT, ...args], { encoding: 'utf8', env: { ...env, ...more }, cwd: repo });
+    return { code: r.status, out: r.stdout ?? '', err: r.stderr ?? '', sec: (Date.now() - t0) / 1000 };
+  };
+  // The same call without blocking, so two calls in their own projects can wait side by side (SLEEPS-1).
+  const runAsync = (args: string[], more: Record<string, string> = {}) =>
+    new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+      const child = spawn(process.execPath, [RAVENSEAT, ...args], { env: { ...env, ...more }, cwd: repo });
+      let out = '';
+      let err = '';
+      child.stdout.on('data', (d) => (out += String(d)));
+      child.stderr.on('data', (d) => (err += String(d)));
+      child.on('error', (e) => (err += `\n${e.message}`));
+      child.on('close', (code) => resolve({ code, out, err }));
+    });
+  const ran =(file: string) => {
+    try {
+      return fs.readFileSync(path.join(repo, file), 'utf8');
+    } catch {
+      return '';
+    }
+  };
+  return { run, runAsync, ran, folder, repo, env };
+}
+
+/** The RUNNING line's parts: the run id, the next command's arguments (after the CLI name) and the Bash timeout. */
+function runningLine(out: string) {
+  const line = out.trim().split(/\r?\n/).pop() ?? '';
+  const m = /^RUNNING: .+, started .+\. Next: (?:ravenseat|node \S*ravenseat\.mjs) (.+) \(Bash timeout (\d+)\)$/.exec(line);
+  expect(m, `no RUNNING line in:\n${out}`).not.toBeNull();
+  const next = m![1].split(' ');
+  return { next, timeoutMs: Number(m![2]), id: next[next.indexOf('--wait') + 1] };
+}
+
+describe('wait mode for long calls', () => {
+  it('a run within the budget prints what the gate prints and keeps its exit code', () => {
+    const green = project([fakeGate('ran.txt', 50)]);
+    const g = green.run(['gates', '--quick']);
+    expect(g.code).toBe(0);
+    expect(g.out).toMatch(/ALL GREEN: 1 gate\(s\) --quick/);
+    expect(g.out).not.toMatch(/RUNNING/);
+    const red = project([fakeGate('ran.txt', 50, 3)]);
+    const r = red.run(['gates', '--quick']);
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/RED: 1 of 1 gate\(s\) --quick failed/);
+  }, 60_000);
+
+  it('a slow run prints RUNNING; the next command waits for the same run and ends with its result', () => {
+    const p = project([fakeGate('ran.txt', 5000)]);
+    const first = p.run(['gates', '--quick'], { QUEUE_WAIT_BLOCK_SEC: '1' });
+    expect(first.code).toBe(75);
+    expect(first.sec).toBeLessThan(4.5);
+    const line = runningLine(first.out);
+    expect(line.next.slice(0, 2)).toEqual(['gates', '--wait']);
+    expect(line.timeoutMs).toBeGreaterThan(1000);
+    expect(line.timeoutMs).toBeLessThanOrEqual(600_000);
+    // The run goes on after the call ended (the detached runner holds it): the gate is not done yet, and ends below.
+    expect(p.ran('ran.txt')).not.toContain('end');
+    const second = p.run(line.next, { QUEUE_WAIT_BLOCK_SEC: '30' });
+    expect(second.code).toBe(0);
+    expect(second.out).toMatch(/ALL GREEN: 1 gate\(s\) --quick/);
+    expect(second.out).not.toMatch(/RUNNING/);
+    // One gate line in all: what the first call showed is not shown again.
+    const both = `${first.out}${second.out}`;
+    expect(both.match(/ALL GREEN/g)).toHaveLength(1);
+    expect(p.ran('ran.txt')).toBe('start end ');
+  }, 60_000);
+
+  it('the same gates on the same commit are not started twice while one runs', () => {
+    const p = project([fakeGate('ran.txt', 4000)]);
+    const first = p.run(['gates', '--quick'], { QUEUE_WAIT_BLOCK_SEC: '1' });
+    const { id } = runningLine(first.out);
+    const again = p.run(['gates', '--quick'], { QUEUE_WAIT_BLOCK_SEC: '30' });
+    expect(again.out).toContain(id);
+    expect(again.out).toMatch(/already running/i);
+    expect(again.code).toBe(0);
+    expect(p.ran('ran.txt')).toBe('start end ');
+  }, 60_000);
+
+  it('a run over the hard cap is ended and reported red as timed out', () => {
+    const p = project([fakeGate('ran.txt', 30_000)]);
+    const first = p.run(['gates', '--quick'], { QUEUE_WAIT_BLOCK_SEC: '1', QUEUE_WAIT_HARD_SEC: '3' });
+    const { next } = runningLine(first.out);
+    const second = p.run(next, { QUEUE_WAIT_BLOCK_SEC: '20' });
+    expect(second.code).toBe(1);
+    // The gate sleeps 30 s and the cap is 3 s: anything well under 30 s proves the run was stopped (room for a loaded machine).
+    expect(second.sec).toBeLessThan(25);
+    expect(`${second.out}${second.err}`).toMatch(/RED: .*stopped after the time budget of 3 s/);
+    expect(p.ran('ran.txt')).toBe('start ');
+  }, 60_000);
+
+  it('wait.blockSec 0 and QUEUE_WAIT=off keep the old blocking call', async () => {
+    const off = project([fakeGate('ran.txt', 2500)], { wait: { blockSec: 0 } });
+    const env = project([fakeGate('ran.txt', 2500)]);
+    // Side by side: each 2.5 s gate is waited once for both (SLEEPS-1).
+    const [a, b] = await Promise.all([off.runAsync(['gates', '--quick']), env.runAsync(['gates', '--quick'], { QUEUE_WAIT: 'off', QUEUE_WAIT_BLOCK_SEC: '1' })]);
+    expect(a.code).toBe(0);
+    expect(a.out).toMatch(/ALL GREEN/);
+    expect(b.code).toBe(0);
+    expect(b.out).toMatch(/ALL GREEN/);
+    expect(b.out).not.toMatch(/RUNNING/);
+  }, 60_000);
+
+  it('an unknown run id is a usage error', () => {
+    const p = project([fakeGate('ran.txt', 50)]);
+    const r = p.run(['gates', '--wait', 'gates-nosuchrun']);
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/no run gates-nosuchrun/);
+  }, 30_000);
+});
+
+// WAIT-PULSE: `ravenseat wait --pulse` replaces the timed pulse prompt. Every --check-min minutes it looks (read only)
+// for what the orchestrator must handle and exits only then, naming it; wait-only states keep it waiting.
+// Locks: (1) a SILENT pulse, a gate run still going and an owner question open at the start keep it waiting until the
+// timeout, and the pulses did run (wait-pulse-seen.json); (2) a delivery exits it (exit 0, not 13 or 11) with the
+// RECEIVE line and `run: ravenseat pulse-check`, and a restarted waiter does not wake again on the same delivery.
+describe('wait --pulse: the event pulse', () => {
+  const RES = 'RESULT status=DONE branch=queue/A commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-';
+  const CLI_NAME = '(?:ravenseat|node \\S*ravenseat\\.mjs)';
+  const task = (id: string, extra: object = {}) => ({
+    id,
+    title: `Task ${id}`,
+    domain: `dom-${id}`,
+    class: 'K',
+    status: 'waiting',
+    mission: `The mission for ${id}.`,
+    value: 5,
+    content_min: 60,
+    migr_tens: 0,
+    depends_on: [],
+    waiting_on: [],
+    owned_files: [`lib/${id}.ts`],
+    added_by: 'owner',
+    added_at: new Date().toISOString(),
+    ...extra,
+  });
+  const pulseProject = (tasks: object[], queueExtra: object = {}) => {
+    const p = project([]);
+    const scratch = path.join(p.folder, 'scratch');
+    fs.mkdirSync(scratch);
+    fs.writeFileSync(path.join(p.folder, 'queue.json'), JSON.stringify({ limits: {}, resolved: [], projects: {}, tasks, ...queueExtra }));
+    return { ...p, scratch };
+  };
+  /** Starts the waiter in the background; `onLine` sees each stdout chunk (to act once it waits). */
+  const startWait = (env: NodeJS.ProcessEnv, cwd: string, args: string[], onOut: (all: string) => void = () => {}) =>
+    new Promise<{ code: number | null; out: string; err: string; sec: number }>((resolve) => {
+      const t0 = Date.now();
+      const child = spawn(process.execPath, [RAVENSEAT, 'wait', ...args], { env, cwd });
+      let out = '';
+      let err = '';
+      child.stdout.on('data', (d) => {
+        out += String(d);
+        onOut(out);
+      });
+      child.stderr.on('data', (d) => (err += String(d)));
+      child.on('close', (code) => resolve({ code, out, err, sec: (Date.now() - t0) / 1000 }));
+    });
+
+  it('a SILENT pulse keeps waiting: a gate run still going and an owner question open at the start never wake it', () => {
+    const p = pulseProject([], { question: { Q1: { text: 'Open before the waiter started?', added_at: new Date().toISOString() } } });
+    // A wait-mode run still going (a live pid: this test's own process, with its own start time; lib/pidIdentity.js).
+    const runs = path.join(p.folder, 'runs');
+    fs.mkdirSync(runs);
+    fs.writeFileSync(
+      path.join(runs, 'gates-run111.json'),
+      JSON.stringify({ id: 'gates-run111', command: 'gates', args: ['--quick'], what: 'ravenseat gates --quick', startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString() }),
+    );
+    fs.writeFileSync(path.join(runs, 'gates-run111.pid'), String(process.pid));
+    // Pulse every 0.6 s, timeout after 1.8 s (SLEEPS-1: was 3.6 s): several silent pulses, then the normal TIMEOUT end.
+    const r = p.run(['wait', '--pulse', '--check-min', '0.01', '--timeout', '0.0005']);
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/pulse every 0\.01 min/);
+    expect(r.out).toContain('TIMEOUT, nothing changed');
+    expect(r.out).not.toMatch(/PULSE ACTION|RUN gates-run111|QUESTION Q1|TRACKS NEED A LOOK/);
+    const seen = JSON.parse(fs.readFileSync(path.join(p.folder, 'wait-pulse-seen.json'), 'utf8'));
+    expect(seen.keys).toEqual([]);
+    expect(Date.parse(seen.at)).toBeGreaterThan(Date.now() - 60_000);
+  }, 60_000);
+
+  it('a delivery exits it, naming the item and pulse-check; a restarted waiter does not wake again on it', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    const p = pulseProject([task('A', { status: 'running', branch: 'queue/A', started })]);
+    const report = path.join(p.scratch, 'A', 'track-result.md');
+    let wrote = false;
+    const r = await startWait(p.env, p.repo, ['--pulse', '--check-min', '0.01', '--timeout', '0.01', '--scratchpad', p.scratch], (all) => {
+      if (wrote || !/Waiting for the owner/.test(all)) return;
+      wrote = true;
+      fs.mkdirSync(path.dirname(report), { recursive: true });
+      fs.writeFileSync(report, `${RES}\n\nThe report.\n`);
+    });
+    expect(wrote).toBe(true);
+    expect(r.code).toBe(0);
+    // The timeout is 36 s: an end well before it is the pulse, not the timeout.
+    expect(r.sec).toBeLessThan(25);
+    expect(r.out).not.toContain('TIMEOUT');
+    const lines = r.out.trimEnd().split(/\r?\n/);
+    const at = lines.findIndex((l) => l.startsWith('PULSE ACTION'));
+    expect(lines[at]).toBe('PULSE ACTION: 1');
+    expect(lines[at + 1]).toMatch(/^RECEIVE A: track-result\.md DONE, written .+ ago\. Next: /);
+    expect(lines[at + 1]).toContain(`receive A --scratchpad ${path.resolve(p.scratch)}`);
+    expect(lines[at + 2]).toMatch(new RegExp(`^run: ${CLI_NAME} pulse-check$`));
+    // Read only: the waiter left the orchestrator cursor and the said-runs memory alone (the woken pulse-check writes them).
+    expect(fs.existsSync(path.join(p.folder, 'orchestrator.json'))).toBe(false);
+    expect(fs.existsSync(path.join(p.folder, 'pulse-check-said.json'))).toBe(false);
+    // The same delivery, still not received: a restarted waiter keeps waiting (no loop on an item the session left).
+    // Pulse every 0.6 s, timeout after 1.8 s: the delivery is seen by several pulses and wakes none.
+    const again = p.run(['wait', '--pulse', '--check-min', '0.01', '--timeout', '0.0005', '--scratchpad', p.scratch]);
+    expect(again.code).toBe(0);
+    expect(again.out).toContain('TIMEOUT, nothing changed');
+    expect(again.out).not.toContain('PULSE ACTION');
+  }, 90_000);
+
+  it('an owner question opened after the start wakes it; the one open before does not', async () => {
+    const queueFile = (p: { folder: string }) => path.join(p.folder, 'queue.json');
+    const p = pulseProject([], { question: { Q1: { text: 'Old?', added_at: new Date().toISOString() } } });
+    let wrote = false;
+    const r = await startWait(p.env, p.repo, ['--pulse', '--check-min', '0.01', '--timeout', '0.01'], (all) => {
+      if (wrote || !/Waiting for the owner/.test(all)) return;
+      wrote = true;
+      const q = JSON.parse(fs.readFileSync(queueFile(p), 'utf8'));
+      q.question.Q2 = { text: 'New?', added_at: new Date().toISOString() };
+      fs.writeFileSync(queueFile(p), JSON.stringify(q));
+    });
+    expect(r.code).toBe(0);
+    expect(r.sec).toBeLessThan(25);
+    expect(r.out).toMatch(/^PULSE ACTION: 1$/m);
+    expect(r.out).toMatch(/^QUESTION Q2: a new owner question\./m);
+    expect(r.out).not.toContain('QUESTION Q1');
+  }, 60_000);
+});

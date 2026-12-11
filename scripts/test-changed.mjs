@@ -180,14 +180,14 @@ export function slowSkips({ slow, changed, files }) {
  */
 export const CONSISTENCY_TESTS = {
   'scripts/__tests__/checksDocTable.test.mjs': 'the checks doc table',
-  'plugin/scripts/orchestrator/__tests__/redteam/docs.test.ts': 'the red-team map',
-  'plugin/scripts/orchestrator/__tests__/redteam/hermeticEnv.test.ts': 'the hermetic env baseline',
-  'plugin/scripts/orchestrator/__tests__/waitBounds.test.ts': 'the wait-bounds allowlist',
-  'plugin/scripts/orchestrator/lib/__tests__/claudeFolderGate.test.ts': 'the Claude folder gate',
-  'plugin/scripts/orchestrator/lib/__tests__/clientCouplingGate.test.ts': 'the client coupling allowlist',
-  'plugin/scripts/orchestrator/lib/__tests__/ownInstructionBudget.test.ts': 'the instruction budget',
-  'plugin/scripts/orchestrator/lib/__tests__/settingsRegistry.test.ts': 'the settings registry',
-  'plugin/scripts/orchestrator/lib/__tests__/sinkRegister.test.ts': 'the register of agent text write sites',
+  'tests/orchestrator/__tests__/redteam/docs.test.ts': 'the red-team map',
+  'tests/orchestrator/__tests__/redteam/hermeticEnv.test.ts': 'the hermetic env baseline',
+  'tests/orchestrator/__tests__/waitBounds.test.ts': 'the wait-bounds allowlist',
+  'tests/orchestrator/lib/__tests__/claudeFolderGate.test.ts': 'the Claude folder gate',
+  'tests/orchestrator/lib/__tests__/clientCouplingGate.test.ts': 'the client coupling allowlist',
+  'tests/orchestrator/lib/__tests__/ownInstructionBudget.test.ts': 'the instruction budget',
+  'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts': 'the settings registry',
+  'tests/orchestrator/lib/__tests__/sinkRegister.test.ts': 'the register of agent text write sites',
 };
 
 /**
@@ -261,7 +261,7 @@ const unknownKind = (p) =>
 // (built, so this file names no index.js: a bare name would make it depend on every index.js in the repo)
 const RESOLVE_EXT = ['', '.ts', '.tsx', '.mjs', '.js', '.cjs', '.json', ...['ts', 'mjs', 'js'].map((x) => `/index.${x}`)];
 /** Folder names too general to say "this test reads that folder". */
-const GENERIC_DIRS = new Set(['plugin', 'bench', 'scripts', 'orchestrator', '__tests__', '.', '..', '']);
+const GENERIC_DIRS = new Set(['plugin', 'bench', 'scripts', 'tests', 'orchestrator', '__tests__', '.', '..', '']);
 /** A test or helper that lists files, or loads a computed path. */
 const LISTS_FILES = /\breaddirSync\s*\(|\breaddir\s*\(|\bglobSync\s*\(|\bopendirSync\s*\(|\bls-files\b/;
 // `git ls-files --others` lists the untracked files of a worktree (a dirty check) and `--error-unmatch` asks about one

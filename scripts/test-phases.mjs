@@ -227,7 +227,17 @@ export function verdictLine(name, r, { last = name === 'main' } = {}) {
  * run row (`runPhase(name, { last })`: last when no phase follows it); `say(line)` prints; `consistencyOnly` stops after phase 1 whatever its result. Gives the exit code. Pure
  * apart from what the callbacks do.
  */
-export async function runPhases({ runPhase, log = () => {}, say = console.log, now = () => new Date(), consistencyOnly = false }) {
+export async function runPhases({ runPhase, runGuards = null, log = () => {}, say = console.log, now = () => new Date(), consistencyOnly = false }) {
+  // The guard tests (npm run test:guards, node --test, under a second) go first, locally as in CI's lint job: a red one
+  // stops the run before the consistency phase (audit 11.12).
+  if (runGuards) {
+    const g = runGuards();
+    if (g !== 0) {
+      say('test-phases: RED in the guard tests (npm run test:guards); the consistency phase and the main suite were not started');
+      return g || 1;
+    }
+    say('test-phases: guard tests green');
+  }
   const row = (phase, r) => ({
     time: now().toISOString(),
     via: 'test-phases',
@@ -316,11 +326,17 @@ function plainVitest(args) {
 
 async function main(argv) {
   if (argv[0] === '--phase' && (argv[1] === 'consistency' || argv[1] === 'main')) return phase(argv[1], argv.slice(2));
-  if (argv.length === 1 && argv[0] === '--consistency-only') return runPhases({ runPhase: spawnPhase, log: logRow, consistencyOnly: true });
+  if (argv.length === 1 && argv[0] === '--consistency-only') return runPhases({ runPhase: spawnPhase, runGuards, log: logRow, consistencyOnly: true });
   // --files a b: the gate's file rerun (gate-file-rerun above), one plain vitest run of exactly these files.
   if (argv[0] === '--files') return argv.length > 1 ? plainVitest(argv.slice(1)) : 2;
   if (argv.length) return plainVitest(argv);
-  return runPhases({ runPhase: spawnPhase, log: logRow });
+  return runPhases({ runPhase: spawnPhase, runGuards, log: logRow });
+}
+
+/** npm run test:guards (node --test on tests/guards/*.test.mjs), in the foreground. Gives its exit code. A folder as
+ * the argument fails on Windows (read as a module path), so a glob, which node --test expands itself. */
+function runGuards() {
+  return spawnSync(process.execPath, ['--test', 'tests/guards/*.test.mjs'], { cwd: ROOT, stdio: 'inherit' }).status ?? 1;
 }
 
 /** A phase's row in the test run log (none in CI, as the counting reporter). */

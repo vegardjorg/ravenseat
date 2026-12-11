@@ -163,15 +163,17 @@ function applyMode(pluginRoot, target, mode, o = {}) {
 /**
  * The plugin's doc files setup copies, relative to <plugin>/docs in / form and sorted: docs/*.md, and *.md one folder
  * down (QUEUE-MD-SPLIT: queue.md is an index, its topics are docs/queue/*.md, copied to <docs folder>/queue/).
- * Throws when docs/ is unreadable; an unreadable subfolder is left out.
+ * Throws when docs/ is unreadable; an unreadable subfolder is left out. Ravenseat's own development records
+ * (DEV_DOCS: the red-team results) stay in the plugin and are not copied into a user's project (owner 11.12).
  * @param {string} pluginRoot
  * @returns {string[]}
  */
+const DEV_DOCS = new Set(['redteam.md']);
 function pluginDocFiles(pluginRoot) {
   const dir = path.join(pluginRoot, 'docs');
   const out = [];
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (e.isFile() && e.name.endsWith('.md')) out.push(e.name);
+    if (e.isFile() && e.name.endsWith('.md') && !DEV_DOCS.has(e.name)) out.push(e.name);
     else if (e.isDirectory()) {
       try {
         for (const f of fs.readdirSync(path.join(dir, e.name), { withFileTypes: true }))

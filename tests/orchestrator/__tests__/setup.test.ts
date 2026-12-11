@@ -1,0 +1,912 @@
+// =============================================================
+// setup.test.ts: setup.mjs merges settings.queue.json into a project's .claude/settings.json.
+//
+// The hooks in settings.queue.json are the vendored install's copy of plugin/hooks/hooks.json. The test proves that a
+// project set up before a hook was added gets the new hook next to the old ones (never twice), and that the two hook
+// files list the same scripts.
+// =============================================================
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync } from 'fs';
+import { tmpdir } from 'os';
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { basename, dirname, join } from 'path';
+// @ts-expect-error: plain ESM script without types
+import { fillConfigFromProject, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, refreshCopies, setupProject, setupRecordFile } from '../../../plugin/scripts/orchestrator/setup.mjs';
+import * as PB from '../../../plugin/scripts/orchestrator/lib/pushBatch';
+
+type Hook = { type?: string; command: string; args?: string[]; timeout?: number };
+type Settings = { hooks: Record<string, { matcher?: string; hooks: Hook[] }[]> } & Record<string, unknown>;
+
+/** The command line of a hook: shell form has it all in `command`, exec form has the script in `args`. */
+const line = (h: Hook) => [h.command, ...(h.args ?? [])].join(' ');
+
+/** The hook scripts per event in a settings or hooks.json file. */
+function scriptsPerEvent(s: Settings) {
+  const out: Record<string, string[]> = {};
+  for (const [event, groups] of Object.entries(s.hooks ?? {}))
+    out[event] = groups.flatMap((g) => g.hooks.map((h) => /(hook-[\w-]+\.mjs)/.exec(line(h))?.[1] ?? line(h))).sort();
+  return out;
+}
+
+describe('setup.mjs mergeSettings', () => {
+  let target: string;
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-'));
+  });
+  afterEach(() => rmSync(target, { recursive: true, force: true }));
+
+  it('hooks.json and settings.queue.json list the same hook scripts per event', () => {
+    const plugin = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'hooks', 'hooks.json'), 'utf8'));
+    const vendored = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'settings.queue.json'), 'utf8'));
+    expect(scriptsPerEvent(vendored)).toEqual(scriptsPerEvent(plugin));
+    expect(scriptsPerEvent(plugin).SubagentStop).toEqual(['hook-time.mjs', 'hook-track-end.mjs']);
+  });
+
+  it('every node hook in both files is exec form (command node, the script in args, no shell)', () => {
+    const files: [string, string][] = [
+      [join(PLUGIN_ROOT, 'hooks', 'hooks.json'), '${CLAUDE_PLUGIN_ROOT}/scripts/orchestrator/'],
+      [join(PLUGIN_ROOT, 'settings.queue.json'), '${CLAUDE_PROJECT_DIR}/scripts/orchestrator/'],
+    ];
+    for (const [file, prefix] of files) {
+      const s: Settings = JSON.parse(readFileSync(file, 'utf8'));
+      const hooks = Object.values(s.hooks).flatMap((groups) => groups.flatMap((g) => g.hooks));
+      expect(hooks.length).toBeGreaterThan(0);
+      for (const h of hooks) {
+        expect(h.command).toBe('node');
+        expect(h.args).toHaveLength(1);
+        const arg = h.args?.[0] ?? '';
+        expect(arg.startsWith(prefix)).toBe(true);
+        expect(arg.slice(prefix.length)).toMatch(/^hook-[\w-]+\.mjs$/);
+        expect(typeof h.timeout).toBe('number');
+      }
+    }
+  });
+
+  // C2 (guards.onHookFailure, lib/hookFailure.js): the vendored install writes the push and write guard's onFailure from
+  // the project's setting, on a new install and on an older one whose guard hooks have none. Never the read guard.
+  it.each([
+    [undefined, 'block'],
+    ['block', 'block'],
+    ['allow', 'continue'],
+  ])('guards.onHookFailure %s writes onFailure "%s" on the two guards', (setting, want) => {
+    if (setting) writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ guards: { onHookFailure: setting } }));
+    mkdirSync(join(target, '.claude'));
+    const file = join(target, '.claude', 'settings.json');
+    // An older install: the push guard is there without onFailure.
+    writeFileSync(
+      file,
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            { matcher: 'Bash|PowerShell|Monitor', hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-push-guard.mjs'], timeout: 10 }] },
+          ],
+        },
+      }),
+    );
+    const notes = mergeSettings(target, { hooks: true }).join('\n');
+    expect(notes).toContain(`onFailure ${want}: hook-push-guard.mjs`);
+    const after: Settings = JSON.parse(readFileSync(file, 'utf8'));
+    const by: Record<string, unknown> = {};
+    for (const g of after.hooks.PreToolUse)
+      for (const h of g.hooks) by[/(hook-[\w-]+\.mjs)/.exec(line(h))?.[1] ?? line(h)] = (h as Hook & { onFailure?: string }).onFailure;
+    expect(by['hook-push-guard.mjs']).toBe(want);
+    expect(by['hook-write-guard.mjs']).toBe(want);
+    expect(by['hook-read-guard.mjs']).toBeUndefined();
+    // A second run changes nothing.
+    const before = readFileSync(file, 'utf8');
+    expect(mergeSettings(target, { hooks: true }).join('\n')).not.toContain('onFailure');
+    expect(readFileSync(file, 'utf8')).toBe(before);
+  });
+
+  it('shell-form queue hooks of an older install are rewritten to exec form, never added twice', () => {
+    mkdirSync(join(target, '.claude'));
+    const file = join(target, '.claude', 'settings.json');
+    const own = { type: 'command', command: 'node tools/my-hook.mjs', timeout: 5 };
+    writeFileSync(
+      file,
+      JSON.stringify({
+        hooks: {
+          PostToolUse: [
+            {
+              matcher: '*',
+              hooks: [
+                {
+                  type: 'command',
+                  command: 'node "$CLAUDE_PROJECT_DIR/scripts/orchestrator/hook-track-context.mjs"',
+                  timeout: 10,
+                },
+                own,
+              ],
+            },
+          ],
+          SubagentStop: [
+            {
+              matcher: '*',
+              hooks: [{ type: 'command', command: 'node scripts/orchestrator/hook-time.mjs', timeout: 30 }],
+            },
+          ],
+        },
+      }),
+    );
+    const notes = mergeSettings(target, { hooks: true }).join('\n');
+    expect(notes).toContain('hook made exec form: hook-track-context.mjs');
+    expect(notes).toContain('hook made exec form: hook-time.mjs');
+    const after: Settings = JSON.parse(readFileSync(file, 'utf8'));
+    expect(after.hooks.PostToolUse[0].hooks[0]).toEqual({
+      type: 'command',
+      command: 'node',
+      args: ['${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-track-context.mjs'],
+      timeout: 10,
+    });
+    // The project's own hook is left as it is, and hook-track-context.mjs is not added a second time.
+    expect(after.hooks.PostToolUse[0].hooks[1]).toEqual(own);
+    expect(after.hooks.PostToolUse).toHaveLength(1);
+    expect(scriptsPerEvent(after).SubagentStop).toEqual(['hook-time.mjs', 'hook-track-end.mjs']);
+    // A second run changes nothing.
+    const before = readFileSync(file, 'utf8');
+    expect(mergeSettings(target, { hooks: true }).join('\n')).not.toMatch(/hook (made|\w+:)/);
+    expect(readFileSync(file, 'utf8')).toBe(before);
+  });
+
+  it('an older install gets hook-track-end.mjs on SubagentStop, once', () => {
+    mkdirSync(join(target, '.claude'));
+    const file = join(target, '.claude', 'settings.json');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        hooks: {
+          SubagentStop: [
+            { matcher: '*', hooks: [{ type: 'command', command: 'node scripts/orchestrator/hook-time.mjs' }] },
+          ],
+        },
+      }),
+    );
+    const notes = mergeSettings(target, { hooks: true }).join('\n');
+    expect(notes).toContain('hook SubagentStop: hook-track-end.mjs');
+    const after = JSON.parse(readFileSync(file, 'utf8'));
+    expect(scriptsPerEvent(after).SubagentStop).toEqual(['hook-time.mjs', 'hook-track-end.mjs']);
+    // A second run adds nothing.
+    mergeSettings(target, { hooks: true });
+    expect(scriptsPerEvent(JSON.parse(readFileSync(file, 'utf8'))).SubagentStop).toEqual([
+      'hook-time.mjs',
+      'hook-track-end.mjs',
+    ]);
+  });
+
+  const settingsFile = () => join(target, '.claude', 'settings.json');
+  const read = () => JSON.parse(readFileSync(settingsFile(), 'utf8'));
+  const localFile = () => join(target, '.claude', 'settings.local.json');
+  const readLocal = () => JSON.parse(readFileSync(localFile(), 'utf8'));
+  const pluginCommand = `node "${join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'statusline.mjs').split('\\').join('/')}"`;
+
+  it('statusLine: a plugin install writes the absolute path to the personal settings, a vendored one the $CLAUDE_PROJECT_DIR form', () => {
+    mergeSettings(target, { keys: true });
+    expect(readLocal().statusLine).toMatchObject({ type: 'command', command: pluginCommand, padding: 0 });
+    // Never in the committed file: the path holds the user name and the version.
+    expect(read().statusLine).toBeUndefined();
+    expect(readFileSync(settingsFile(), 'utf8')).not.toContain('statusline.mjs');
+    rmSync(settingsFile());
+    mergeSettings(target, { keys: true, hooks: true });
+    expect(read().statusLine.command).toBe('node "$CLAUDE_PROJECT_DIR/scripts/orchestrator/statusline.mjs"');
+  });
+
+  it('statusLine: without --settings it is only recommended', () => {
+    const notes = mergeSettings(target, {}).join('\n');
+    expect(notes).toContain('recommended, not set');
+    expect(notes).toContain('statusLine=');
+  });
+
+  it('statusLine: an old plugin path moves to the personal settings, someone else`s status line is kept', () => {
+    mkdirSync(join(target, '.claude'));
+    writeFileSync(
+      settingsFile(),
+      JSON.stringify({
+        statusLine: { type: 'command', command: 'node "/old/ravenseat/1.0.0/scripts/orchestrator/statusline.mjs"', padding: 1 },
+      }),
+    );
+    writeFileSync(localFile(), JSON.stringify({ permissions: { allow: ['Bash(ls)'] } }));
+    mergeSettings(target, { keys: true });
+    expect(read().statusLine).toBeUndefined();
+    // The personal file's other settings stay.
+    expect(readLocal()).toMatchObject({
+      permissions: { allow: ['Bash(ls)'] },
+      statusLine: { type: 'command', command: pluginCommand, padding: 1 },
+    });
+    // A second run changes nothing and reports nothing about it.
+    expect(mergeSettings(target, { keys: true }).join('\n')).not.toContain('statusLine=');
+
+    rmSync(localFile());
+    writeFileSync(settingsFile(), JSON.stringify({ statusLine: { type: 'command', command: 'my-line.sh' } }));
+    const notes = mergeSettings(target, { keys: true }).join('\n');
+    expect(notes).toContain('statusLine: kept your own');
+    expect(read().statusLine).toEqual({ type: 'command', command: 'my-line.sh' });
+    expect(existsSync(localFile())).toBe(false);
+  });
+});
+
+describe('setup.mjs records the plugin version it set up (for the setup notice on the board)', () => {
+  let target: string;
+  const before = process.env.QUEUE_FOLDER;
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-rec-'));
+    delete process.env.QUEUE_FOLDER;
+  });
+  afterEach(() => {
+    rmSync(target, { recursive: true, force: true });
+    if (before === undefined) delete process.env.QUEUE_FOLDER;
+    else process.env.QUEUE_FOLDER = before;
+  });
+  const version = () => JSON.parse(readFileSync(join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version;
+  const recordFile = () => join(target, 'scripts', '.queue', 'setup.json');
+
+  it('--settings in a plugin install writes <dataFolder>/setup.json with the plugin version', () => {
+    const log = setupProject({ target, settings: true });
+    expect(JSON.parse(readFileSync(recordFile(), 'utf8')).pluginVersion).toBe(version());
+    expect(log.notes.join(' | ')).toContain(`setup record: plugin ${version()} (scripts/.queue/setup.json)`);
+  });
+
+  // IN-13 #1: a setup done in the chat (/ravenseat:setup) records itself with `ravenseat setup --record`, which writes
+  // setup.json and nothing else: no settings file, no config, no .gitignore, no copies.
+  it('--record writes only setup.json with the running version and touches no settings file', () => {
+    mkdirSync(join(target, '.claude'));
+    const settings = join(target, '.claude', 'settings.json');
+    writeFileSync(settings, '{ "own": 1 }\n');
+    const out = execFileSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'setup.mjs'), '--record', '--target', target], {
+      encoding: 'utf8',
+    });
+    const rec = JSON.parse(readFileSync(recordFile(), 'utf8'));
+    expect(rec.pluginVersion).toBe(version());
+    expect(typeof rec.at).toBe('string');
+    expect(out).toContain(`setup record: plugin ${version()} (scripts/.queue/setup.json)`);
+    expect(readFileSync(settings, 'utf8')).toBe('{ "own": 1 }\n');
+    expect(existsSync(join(target, '.claude', 'settings.local.json'))).toBe(false);
+    for (const f of ['queue.config.json', '.gitignore', 'CLAUDE.queue.md', 'docs']) expect(existsSync(join(target, f))).toBe(false);
+  });
+
+  it('--record with another write flag is refused (it records, nothing else)', () => {
+    const r = (() => {
+      try {
+        execFileSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'setup.mjs'), '--record', '--settings', '--target', target], { stdio: 'pipe' });
+        return 0;
+      } catch (e) {
+        return (e as { status: number }).status;
+      }
+    })();
+    expect(r).toBe(2);
+    expect(existsSync(recordFile())).toBe(false);
+  });
+
+  it('.gitignore: git really ignores local secret files but not the example, and a second run adds nothing', () => {
+    execFileSync('git', ['init', '-q'], { cwd: target });
+    setupProject({ target });
+    const first = readFileSync(join(target, '.gitignore'), 'utf8');
+    const ignored = (file: string) => {
+      try {
+        execFileSync('git', ['check-ignore', '-q', file], { cwd: target, stdio: 'ignore' });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    expect(ignored('.env')).toBe(true);
+    expect(ignored('.env.local')).toBe(true);
+    expect(ignored('.env.example')).toBe(false);
+    setupProject({ target });
+    expect(readFileSync(join(target, '.gitignore'), 'utf8')).toBe(first);
+  });
+
+  it('.gitignore: a configured dataFolder, and a timeLog outside it, are added too (not only scripts/.queue/)', () => {
+    execFileSync('git', ['init', '-q'], { cwd: target });
+    writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ dataFolder: 'queue-data', timeLog: 'logs/times.jsonl' }));
+    const log = setupProject({ target });
+    const lines = readFileSync(join(target, '.gitignore'), 'utf8').split(/\r?\n/);
+    expect(lines).toContain('queue-data/');
+    expect(lines).toContain('logs/times.jsonl');
+    expect(lines).toContain('scripts/.queue/');
+    expect(log.notes.join(' | ')).toMatch(/\.gitignore: added .*queue-data\//);
+    // A timeLog inside the data folder needs no line of its own, and a second run adds nothing.
+    writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ dataFolder: 'queue-data', timeLog: 'queue-data/t.jsonl' }));
+    const before = readFileSync(join(target, '.gitignore'), 'utf8');
+    setupProject({ target });
+    expect(readFileSync(join(target, '.gitignore'), 'utf8')).toBe(before);
+  });
+
+  it('tips about each opt-in check that is off, once: a second setup gives none, and one turned on is never tipped', () => {
+    execFileSync('git', ['init', '-q'], { cwd: target });
+    writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ gitignoreCheck: { enabled: true } }));
+    // Five: the two secret scans, the finding-log guard proposals (step 7) and the two scope drift guards (V6, V7, a
+    // full mode project), each off by default. One question for all five: one TIP line, then one line per check.
+    expect(setupProject({ target, dry: true }).tips).toHaveLength(6);
+    const first = setupProject({ target });
+    expect(first.tips).toHaveLength(6);
+    expect(first.tips.filter((t: string) => t.startsWith('TIP:'))).toEqual([expect.stringMatching(/^TIP: 5 checks are off/)]);
+    expect(first.tips.join('\n')).toMatch(/settings set scopeNotes\.driftGap on/);
+    expect(first.tips.join('\n')).toMatch(/settings set scopeNotes\.driftWarn on/);
+    expect(first.tips.join('\n')).toMatch(/settings set learning\.proposals on/);
+    expect(first.tips.join('\n')).toMatch(/settings set secretScan\.allowlist on/);
+    expect(first.tips.join('\n')).toMatch(/settings set secretScan\.atReceive on/);
+    expect(first.tips.join('\n')).not.toMatch(/gitignoreCheck/);
+    expect(setupProject({ target }).tips).toEqual([]);
+  });
+
+  it('a tip names how to say no: the same "set aside" as the Checks tab, so the card does not come back', () => {
+    execFileSync('git', ['init', '-q'], { cwd: target });
+    const tips = setupProject({ target }).tips.join('\n');
+    expect(tips).toMatch(/No: ravenseat checks dismiss allowlist-scan/);
+    expect(tips).toMatch(/No: ravenseat checks dismiss secret-scan-receive/);
+  });
+
+  it('share: offered once and only in a repo known to be private (the cached visibility); never on its own', () => {
+    execFileSync('git', ['init', '-q'], { cwd: target });
+    const folder = join(target, 'scripts', '.queue');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'repo-visibility.json'), JSON.stringify({ visibility: 'public', remote: null, checkedAt: new Date().toISOString() }));
+    expect(setupProject({ target, dry: true }).tips.join('\n')).not.toMatch(/share on/);
+    writeFileSync(join(folder, 'repo-visibility.json'), JSON.stringify({ visibility: 'private', remote: null, checkedAt: new Date().toISOString() }));
+    const first = setupProject({ target }).tips.join('\n');
+    expect(first).toMatch(/On: ravenseat share on --yes/);
+    expect(first).toMatch(/No: ravenseat checks dismiss share-backup/);
+    expect(setupProject({ target }).tips).toEqual([]);
+    // The tip never turns it on: the config setup writes (from the example) keeps share off.
+    expect(JSON.parse(readFileSync(join(target, 'queue.config.json'), 'utf8')).share?.queueData ?? false).toBe(false);
+  });
+
+  it('.gitignore with share on: <dataFolder>/* and an exception per file instead of the folder line; off takes the exceptions out', () => {
+    execFileSync('git', ['init', '-q'], { cwd: target });
+    setupProject({ target });
+    expect(readFileSync(join(target, '.gitignore'), 'utf8').split(/\r?\n/)).toContain('scripts/.queue/');
+    writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ share: { queueData: true, include: ['queue.json'] } }));
+    const log = setupProject({ target });
+    let lines = readFileSync(join(target, '.gitignore'), 'utf8').split(/\r?\n/);
+    expect(lines).toContain('scripts/.queue/*');
+    expect(lines).toContain('!scripts/.queue/queue.json');
+    expect(lines).not.toContain('scripts/.queue/');
+    expect(log.notes.join(' | ')).toMatch(/removed scripts\/\.queue\//);
+    const ignored = (file: string) => {
+      try {
+        execFileSync('git', ['-c', 'core.excludesFile=', 'check-ignore', '-q', '--no-index', file], { cwd: target, stdio: 'ignore' });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    expect(ignored('scripts/.queue/queue.json')).toBe(false);
+    expect(ignored('scripts/.queue/times.jsonl')).toBe(true);
+    writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ share: { queueData: false } }));
+    setupProject({ target });
+    lines = readFileSync(join(target, '.gitignore'), 'utf8').split(/\r?\n/);
+    expect(lines.some((l) => l.startsWith('!scripts/.queue/'))).toBe(false);
+    expect(ignored('scripts/.queue/queue.json')).toBe(true);
+  });
+
+  it('.gitignore: every private path is added, in its own form', () => {
+    execFileSync('git', ['init', '-q'], { cwd: target });
+    writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ privatePaths: ['docs/notes/', { path: 'ops/keys', read: false }] }));
+    setupProject({ target });
+    const lines = readFileSync(join(target, '.gitignore'), 'utf8').split(/\r?\n/);
+    expect(lines).toContain('docs/notes/');
+    expect(lines).toContain('ops/keys');
+  });
+
+  it('nothing without --settings, with --dry, or in a vendored install (hooks)', () => {
+    setupProject({ target });
+    setupProject({ target, settings: true, dry: true });
+    setupProject({ target, settings: true, hooks: true });
+    expect(existsSync(recordFile())).toBe(false);
+  });
+});
+
+describe('setup.mjs --ci: the GitHub Actions template (opt-in, never over an existing workflow)', () => {
+  let target: string;
+  const before = process.env.QUEUE_CONFIG;
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-ci-'));
+    delete process.env.QUEUE_CONFIG;
+  });
+  afterEach(() => {
+    rmSync(target, { recursive: true, force: true });
+    if (before === undefined) delete process.env.QUEUE_CONFIG;
+    else process.env.QUEUE_CONFIG = before;
+  });
+  const workflow = () => join(target, '.github', 'workflows', 'ravenseat-gates.yml');
+
+  it('writes nothing without --ci or with --dry', () => {
+    setupProject({ target });
+    setupProject({ target, ci: true, dry: true });
+    expect(existsSync(workflow())).toBe(false);
+  });
+
+  it('writes the template with baseBranch filled in; it runs gates.quick, cancels old runs and has a path filter', () => {
+    writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', gates: { quick: ['npm test'] } }));
+    const log = setupProject({ target, ci: true });
+    const text = readFileSync(workflow(), 'utf8');
+    expect(log.notes.join(' | ')).toMatch(/\.github\/workflows\/ravenseat-gates\.yml: written \(runs gates\.quick on push to develop/);
+    expect(text).toMatch(/branches: \[develop\]/);
+    expect(text).not.toContain('__BASE_BRANCH__');
+    expect(text).toMatch(/jq -r '\(\.gates\.quick \/\/ \[\]\)\[\]' queue\.config\.json/);
+    // Every action is pinned to a full commit SHA, with the version as a comment.
+    expect(text).toMatch(/# - uses: actions\/setup-node@[0-9a-f]{40} # v4/);
+    expect(text).toMatch(/# - uses: gitleaks\/gitleaks-action@[0-9a-f]{40} # v2/);
+    for (const m of text.matchAll(/uses: ([^\s#]+)/g)) expect(m[1]).toMatch(/@[0-9a-f]{40}$/);
+    expect(PB.workflowCost(text)).toEqual({ push: true, concurrency: true, pathFilter: true });
+  });
+
+  it('--overwrite tells a file with new content from one that is already the same, also with other line endings', () => {
+    setupProject({ target });
+    const guide = join(target, 'docs', 'queue', 'guide.md');
+    const mission = join(target, 'docs', 'queue', 'mission-template.md');
+    writeFileSync(guide, 'my own edit\n');
+    writeFileSync(mission, readFileSync(mission, 'utf8').replace(/\r?\n/g, '\r\n'));
+    const crlf = readFileSync(mission, 'utf8');
+    const dry = setupProject({ target, overwrite: true, dry: true });
+    expect(dry.replaced).toEqual(['docs/queue/guide.md']);
+    expect(dry.same).toContain('docs/queue/mission-template.md');
+    expect(readFileSync(guide, 'utf8')).toBe('my own edit\n');
+    setupProject({ target, overwrite: true });
+    expect(readFileSync(guide, 'utf8')).not.toBe('my own edit\n');
+    expect(readFileSync(mission, 'utf8')).toBe(crlf);
+  });
+
+  it('never replaces an existing workflow, also not with --overwrite, and names other workflows', () => {
+    mkdirSync(join(target, '.github', 'workflows'), { recursive: true });
+    writeFileSync(workflow(), 'mine\n');
+    const log = setupProject({ target, ci: true, overwrite: true });
+    expect(readFileSync(workflow(), 'utf8')).toBe('mine\n');
+    expect(log.notes.join(' | ')).toMatch(/ravenseat-gates\.yml: kept \(already there; setup never overwrites a workflow\)/);
+    rmSync(workflow());
+    writeFileSync(join(target, '.github', 'workflows', 'build.yml'), 'on: push\n');
+    const again = setupProject({ target, ci: true });
+    expect(readFileSync(join(target, '.github', 'workflows', 'build.yml'), 'utf8')).toBe('on: push\n');
+    expect(again.notes.join(' | ')).toMatch(/you already have build\.yml: check that they do not run the same checks twice/);
+  });
+});
+
+describe('setup.mjs fillConfigFromProject', () => {
+  const example = readFileSync(join(PLUGIN_ROOT, 'queue.config.example.json'), 'utf8');
+  const fresh = (branch: string, pkg?: object) => {
+    const dir = mkdtempSync(join(tmpdir(), 'ravenseat-setup-fill-'));
+    execFileSync('git', ['-C', dir, 'init', '-q', '-b', branch]);
+    if (pkg) writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg));
+    return dir;
+  };
+
+  it('takes the current branch and the checks the project has, and keeps the comments', () => {
+    const dir = fresh('master', { scripts: { test: 'node --test' } });
+    const { text, notes } = fillConfigFromProject(example, dir);
+    const c = JSON.parse(text);
+    expect(c.baseBranch).toBe('master');
+    expect(c.gates.quick).toEqual(['npm test']);
+    expect(c.gates.full).toEqual(['npm test']);
+    expect(c._baseGate).toBeTruthy();
+    expect(notes.join('\n')).toContain('baseBranch master');
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('no checks found: empty gates and a note, never a command the project does not have', () => {
+    const dir = fresh('trunk');
+    const { text, notes } = fillConfigFromProject(example, dir);
+    const c = JSON.parse(text);
+    expect(c.gates.quick).toEqual([]);
+    expect(c.gates.full).toEqual([]);
+    expect(notes.join('\n')).toContain('no check commands found');
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('kickstart missingScripts', () => {
+  const K = createRequire(import.meta.url)(join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'lib', 'kickstart.js'));
+  it('names scripts package.json does not have, and leaves other commands alone', () => {
+    const pkg = JSON.stringify({ scripts: { test: 'x', lint: 'y' } });
+    expect(K.missingScripts(['npm test', 'npm run lint', 'npm run build', 'npx tsc', 'pytest', 'yarn lint'], pkg)).toEqual(['npm run build']);
+    expect(K.missingScripts(['npm test'], null)).toEqual(['npm test']);
+  });
+});
+
+// IN-2b #12: setup names a missing git repo, first commit or identity before anything else, in one ask, and runs none
+// of the git steps itself. The global and system git config are switched off for these tests (env only, never written).
+describe('setup.mjs prechecks: git repo, first commit and identity', () => {
+  let target: string;
+  let globalFile: string;
+  const saved: Record<string, string | undefined> = {};
+  const KEYS = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'QUEUE_FOLDER'];
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-pre-'));
+    globalFile = join(mkdtempSync(join(tmpdir(), 'queue-setup-gc-')), 'gitconfig');
+    writeFileSync(globalFile, '');
+    for (const k of KEYS) saved[k] = process.env[k];
+    process.env.GIT_CONFIG_GLOBAL = globalFile;
+    process.env.GIT_CONFIG_NOSYSTEM = '1';
+    delete process.env.QUEUE_FOLDER;
+  });
+  afterEach(() => {
+    rmSync(target, { recursive: true, force: true });
+    for (const k of KEYS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  });
+  const git = (...a: string[]) => execFileSync('git', ['-C', target, ...a], { stdio: 'ignore' });
+  const identity = () => {
+    git('config', 'user.name', 'Test Person');
+    git('config', 'user.email', 'test@example.invalid');
+  };
+
+  it('no repo: names the repo, the first commit and the identity in one line, and runs no git step', () => {
+    const r = gitPrechecks(target);
+    expect(r.missing).toEqual(['repo', 'commit', 'identity']);
+    expect(r.line).toMatch(/^PRECHECK: /);
+    expect(r.line).toContain('git init');
+    expect(r.line).toContain('first commit');
+    expect(r.line).toMatch(/never --global/);
+    const log = setupProject({ target, dry: true });
+    expect(log.precheck.missing).toEqual(['repo', 'commit', 'identity']);
+    expect(existsSync(join(target, '.git'))).toBe(false);
+  });
+
+  it('a repo without a commit: names the first commit only when the identity resolves', () => {
+    git('init', '-q');
+    identity();
+    const r = gitPrechecks(target);
+    expect(r.missing).toEqual(['commit']);
+    expect(r.line).not.toContain('git init');
+    expect(r.line).not.toContain('user.name');
+  });
+
+  it('no identity: names user.name and user.email (local only); a full setup has nothing to say', () => {
+    git('init', '-q');
+    const r = gitPrechecks(target);
+    expect(r.missing).toEqual(['commit', 'identity']);
+    expect(r.line).toContain('git config user.name');
+    expect(r.line).toContain('git config user.email');
+    identity();
+    git('commit', '-q', '--allow-empty', '-m', 'first');
+    expect(gitPrechecks(target)).toEqual({ missing: [], line: null });
+    expect(setupProject({ target, dry: true }).precheck.missing).toEqual([]);
+  });
+});
+
+// IN-2b #14: --data-folder puts the queue's data where the owner wants it from the first run, and a queue.config.json
+// copied by hand from the example gets the project's own values for the fields still on the example's.
+describe('setup.mjs --data-folder and a config still on the example values', () => {
+  let target: string;
+  const before = process.env.QUEUE_FOLDER;
+  const example = readFileSync(join(PLUGIN_ROOT, 'queue.config.example.json'), 'utf8');
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-df-'));
+    execFileSync('git', ['init', '-q'], { cwd: target });
+    delete process.env.QUEUE_FOLDER;
+  });
+  afterEach(() => {
+    rmSync(target, { recursive: true, force: true });
+    if (before === undefined) delete process.env.QUEUE_FOLDER;
+    else process.env.QUEUE_FOLDER = before;
+  });
+  const config = () => JSON.parse(readFileSync(join(target, 'queue.config.json'), 'utf8'));
+  const ignoreLines = () => readFileSync(join(target, '.gitignore'), 'utf8').split(/\r?\n/);
+
+  it('a new config gets the data folder, and .gitignore and setup-base use it', () => {
+    const log = setupProject({ target, dataFolder: '.ravenseat/data' });
+    expect(config().dataFolder).toBe('.ravenseat/data');
+    // IN-5 item 4: no timeLog key; an unset timeLog follows dataFolder (lib/queueConfig.js resolveOwn).
+    expect(config()).not.toHaveProperty('timeLog');
+    expect(ignoreLines()).toContain('.ravenseat/data/');
+    expect(existsSync(join(target, '.ravenseat', 'data', 'setup-base'))).toBe(true);
+    expect(existsSync(join(target, 'scripts', '.queue'))).toBe(false);
+    expect(log.notes.join(' | ')).toContain('queue.config.json: dataFolder .ravenseat/data');
+  });
+
+  it('--dry names the data folder in the .gitignore note and writes nothing', () => {
+    const log = setupProject({ target, dataFolder: '.ravenseat/data', dry: true });
+    expect(log.notes.join(' | ')).toMatch(/\.gitignore: added .*\.ravenseat\/data\//);
+    expect(existsSync(join(target, 'queue.config.json'))).toBe(false);
+    expect(existsSync(join(target, '.ravenseat'))).toBe(false);
+  });
+
+  it('refuses a data folder outside the project, and keeps the one of an existing config', () => {
+    expect(() => setupProject({ target, dataFolder: '../elsewhere' })).toThrow(/inside the project/);
+    writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ dataFolder: 'own-data' }));
+    const log = setupProject({ target, dataFolder: '.ravenseat/data' });
+    expect(config().dataFolder).toBe('own-data');
+    expect(log.notes.join(' | ')).toMatch(/--data-folder not used: queue\.config\.json already has dataFolder own-data/);
+  });
+
+  it('an existing config on the example values: gates, name and areas get project values, the rest is kept', () => {
+    writeFileSync(join(target, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
+    writeFileSync(join(target, 'queue.config.json'), example.replace('"dataFolder": "scripts/.queue"', '"dataFolder": ".ravenseat/data"'));
+    const log = setupProject({ target });
+    const c = config();
+    expect(c.gates.quick).toEqual(['npm test']);
+    expect(c.gates.full).toEqual(['npm test']);
+    expect(c.projectName).toBe(basename(target));
+    // IN-8: no example area is left, and no without-module area (projects with no area are the without-area group).
+    expect(c.areas).toEqual([]);
+    expect(c.projectAreaSuggestion).toEqual({});
+    expect(c.dataFolder).toBe('.ravenseat/data');
+    expect(c._baseGate).toBeTruthy();
+    const notes = log.notes.join(' | ');
+    expect(notes).toMatch(/queue\.config\.json: still on the example values, filled in: projectName, gates, areas/);
+    // A second run finds nothing left on the example values.
+    expect(setupProject({ target }).notes.join(' | ')).not.toContain('still on the example values');
+  });
+
+  it('an existing config with its own gates, name and areas is not touched', () => {
+    const own = { projectName: 'mine', gates: { quick: ['make check'], full: ['make all'] }, modules: [{ oid: 'api', title: 'API' }] };
+    writeFileSync(join(target, 'queue.config.json'), JSON.stringify(own));
+    const before = readFileSync(join(target, 'queue.config.json'), 'utf8');
+    setupProject({ target });
+    expect(readFileSync(join(target, 'queue.config.json'), 'utf8')).toBe(before);
+  });
+});
+
+// IN-2b #15: someone who keeps Ravenseat local gets the settings in .claude/settings.local.json and the import line in
+// CLAUDE.local.md. The default (true) stays the shared files.
+describe('setup.mjs --settings local and --claude-md local', () => {
+  let target: string;
+  const before = process.env.QUEUE_FOLDER;
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-local-'));
+    delete process.env.QUEUE_FOLDER;
+  });
+  afterEach(() => {
+    rmSync(target, { recursive: true, force: true });
+    if (before === undefined) delete process.env.QUEUE_FOLDER;
+    else process.env.QUEUE_FOLDER = before;
+  });
+  const shared = () => join(target, '.claude', 'settings.json');
+  const local = () => join(target, '.claude', 'settings.local.json');
+
+  it('--settings local writes the keys and the status line to settings.local.json, and no settings.json', () => {
+    mkdirSync(join(target, '.claude'));
+    writeFileSync(local(), JSON.stringify({ permissions: { allow: ['Bash(ls)'] } }));
+    const notes = setupProject({ target, settings: 'local' }).notes.join(' | ');
+    expect(existsSync(shared())).toBe(false);
+    const l = JSON.parse(readFileSync(local(), 'utf8'));
+    expect(l.permissions.allow[0]).toBe('Bash(ls)'); // PERM-5: the managed rules are appended after the owner's own
+    expect(l.statusLine.command).toContain('statusline.mjs');
+    expect(l.autoCompactWindow).toBeDefined();
+    expect(notes).toContain('.claude/settings.local.json: added');
+    // A second run has nothing to add.
+    expect(setupProject({ target, settings: 'local' }).notes.join(' | ')).toContain('.claude/settings.local.json: nothing to add');
+  });
+
+  it('--settings local leaves a key the shared settings.json already sets', () => {
+    mkdirSync(join(target, '.claude'));
+    writeFileSync(shared(), JSON.stringify({ autoCompactWindow: 123 }));
+    const before = readFileSync(shared(), 'utf8');
+    setupProject({ target, settings: 'local' });
+    expect(readFileSync(shared(), 'utf8')).toBe(before);
+    expect(JSON.parse(readFileSync(local(), 'utf8')).autoCompactWindow).toBeUndefined();
+  });
+
+  it('--settings (default) still writes settings.json', () => {
+    setupProject({ target, settings: true });
+    expect(JSON.parse(readFileSync(shared(), 'utf8')).autoCompactWindow).toBeDefined();
+  });
+
+  // IN-13 #2: plain --settings respects a local choice: the values already in settings.local.json, or local chosen in an
+  // earlier setup (the record), keep it out of the committed settings.json, and the output names the file used.
+  const record = () => join(target, 'scripts', '.queue', 'setup.json');
+
+  it('--settings with the recommended values already in settings.local.json writes no settings.json and says so', () => {
+    mkdirSync(join(target, '.claude'));
+    writeFileSync(local(), JSON.stringify({ worktree: { baseRef: 'head' }, subagentPromptCacheTtl: '1h', autoCompactWindow: 300000, env: { CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '1' } }));
+    const notes = setupProject({ target, settings: true }).notes.join(' | ');
+    expect(existsSync(shared())).toBe(false);
+    expect(notes).toContain('settings: .claude/settings.local.json (the recommended settings are already there)');
+    expect(notes).not.toContain('.claude/settings.json:');
+  });
+
+  it('--settings after local was chosen in an earlier setup writes to settings.local.json, also with nothing set yet', () => {
+    mkdirSync(join(target, 'scripts', '.queue'), { recursive: true });
+    writeFileSync(record(), JSON.stringify({ pluginVersion: '0.1.0', at: '2026-01-01T00:00:00.000Z', settings: 'local' }));
+    const notes = setupProject({ target, settings: true }).notes.join(' | ');
+    expect(existsSync(shared())).toBe(false);
+    expect(JSON.parse(readFileSync(local(), 'utf8')).autoCompactWindow).toBeDefined();
+    expect(notes).toContain('settings: .claude/settings.local.json (local was chosen in an earlier setup)');
+    expect(JSON.parse(readFileSync(record(), 'utf8')).settings).toBe('local');
+  });
+
+  it('--settings local is remembered in the record, and the default path stays the shared file and says so', () => {
+    setupProject({ target, settings: 'local' });
+    expect(JSON.parse(readFileSync(record(), 'utf8')).settings).toBe('local');
+    rmSync(join(target, 'scripts'), { recursive: true, force: true });
+    rmSync(join(target, '.claude'), { recursive: true, force: true });
+    const notes = setupProject({ target, settings: true }).notes.join(' | ');
+    expect(JSON.parse(readFileSync(shared(), 'utf8')).autoCompactWindow).toBeDefined();
+    expect(notes).toContain('.claude/settings.json: added');
+    expect(JSON.parse(readFileSync(record(), 'utf8')).settings).toBe('shared');
+  });
+
+  it('--claude-md local writes CLAUDE.local.md and leaves CLAUDE.md alone; either file counts as importing', () => {
+    writeFileSync(join(target, 'CLAUDE.md'), '# Project\n');
+    const notes = setupProject({ target, claudeMd: 'local' }).notes.join(' | ');
+    expect(readFileSync(join(target, 'CLAUDE.md'), 'utf8')).toBe('# Project\n');
+    expect(readFileSync(join(target, 'CLAUDE.local.md'), 'utf8')).toBe('@CLAUDE.queue.md\n');
+    expect(notes).toContain('CLAUDE.local.md: added @CLAUDE.queue.md');
+    expect(setupProject({ target, claudeMd: true }).notes.join(' | ')).toContain('CLAUDE.local.md: already imports CLAUDE.queue.md');
+    expect(readFileSync(join(target, 'CLAUDE.md'), 'utf8')).toBe('# Project\n');
+  });
+});
+
+// IN-2b #19: a line is added to .gitignore only when the project's own rules do not ignore the path yet (git
+// check-ignore, not the text). A path only the global gitignore ignores still gets its line: a clone has no global file.
+describe('setup.mjs .gitignore: paths git already ignores are skipped', () => {
+  let target: string;
+  let home: string;
+  const saved: Record<string, string | undefined> = {};
+  const KEYS = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'QUEUE_FOLDER'];
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-ci-'));
+    home = mkdtempSync(join(tmpdir(), 'queue-setup-ci-home-'));
+    for (const k of KEYS) saved[k] = process.env[k];
+    writeFileSync(join(home, 'gitconfig'), '');
+    process.env.GIT_CONFIG_GLOBAL = join(home, 'gitconfig');
+    process.env.GIT_CONFIG_NOSYSTEM = '1';
+    delete process.env.QUEUE_FOLDER;
+    execFileSync('git', ['init', '-q'], { cwd: target });
+  });
+  afterEach(() => {
+    rmSync(target, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+    for (const k of KEYS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  });
+  const lines = () => readFileSync(join(target, '.gitignore'), 'utf8').split(/\r?\n/);
+
+  it('a parent folder already ignored: the data folder line is not added', () => {
+    writeFileSync(join(target, '.gitignore'), '.ravenseat/\n');
+    writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ dataFolder: '.ravenseat/data' }));
+    const log = setupProject({ target });
+    expect(lines()).not.toContain('.ravenseat/data/');
+    expect(log.notes.join(' | ')).not.toMatch(/\.gitignore: added [^|]*\.ravenseat\/data\//);
+    // The negation is never skipped, and the rest is added as before.
+    expect(lines()).toContain('!.env.example');
+    expect(lines()).toContain('scripts/.queue/');
+  });
+
+  it('a path only the global gitignore ignores still gets its line', () => {
+    writeFileSync(join(home, 'ignore'), 'scripts/.queue/\n');
+    writeFileSync(join(home, 'gitconfig'), `[core]\n\texcludesFile = ${join(home, 'ignore').split('\\').join('/')}\n`);
+    setupProject({ target });
+    expect(lines()).toContain('scripts/.queue/');
+  });
+
+  it('gitWouldCommit: a file the project ignores is not committed, a tracked or plain one is (finding #20)', () => {
+    writeFileSync(join(target, 'queue.config.json'), '{}');
+    expect(gitWouldCommit(target, 'queue.config.json')).toBe(true);
+    writeFileSync(join(target, '.gitignore'), 'queue.config.json\n');
+    expect(gitWouldCommit(target, 'queue.config.json')).toBe(false);
+    // Tracked although ignored: a change still needs a commit.
+    execFileSync('git', ['add', '-f', 'queue.config.json'], { cwd: target });
+    expect(gitWouldCommit(target, 'queue.config.json')).toBe(true);
+    // Not a git repo: no commit to remember.
+    const plain = mkdtempSync(join(tmpdir(), 'queue-setup-plain-'));
+    try {
+      expect(gitWouldCommit(plain, 'queue.config.json')).toBe(false);
+    } finally {
+      rmSync(plain, { recursive: true, force: true });
+    }
+  });
+});
+
+// IN-5 item 6: --root .ravenseat writes the one-folder layout (lib/projectRoot.js configHome decides where it lives).
+describe('setup.mjs --root .ravenseat (the one-folder layout)', () => {
+  let target: string;
+  const before = process.env.QUEUE_FOLDER;
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-root-'));
+    execFileSync('git', ['init', '-q'], { cwd: target });
+    delete process.env.QUEUE_FOLDER;
+  });
+  afterEach(() => {
+    rmSync(target, { recursive: true, force: true });
+    if (before === undefined) delete process.env.QUEUE_FOLDER;
+    else process.env.QUEUE_FOLDER = before;
+  });
+  const folder = (...p: string[]) => join(target, '.ravenseat', ...p);
+
+  it('writes config, rules and docs under .ravenseat/, the data folder in it, and the import line to it', () => {
+    const log = setupProject({ target, root: '.ravenseat', claudeMd: true });
+    expect(existsSync(join(target, 'queue.config.json'))).toBe(false);
+    expect(existsSync(join(target, 'CLAUDE.queue.md'))).toBe(false);
+    expect(existsSync(join(target, 'docs', 'queue'))).toBe(false);
+    expect(JSON.parse(readFileSync(folder('queue.config.json'), 'utf8')).dataFolder).toBe('.ravenseat/data');
+    expect(existsSync(folder('CLAUDE.queue.md'))).toBe(true);
+    expect(existsSync(folder('queue', 'mission-template.md'))).toBe(true);
+    expect(existsSync(folder('data', 'setup-base'))).toBe(true);
+    expect(readFileSync(join(target, '.gitignore'), 'utf8').split(/\r?\n/)).toContain('.ravenseat/data/');
+    expect(readFileSync(join(target, 'CLAUDE.md'), 'utf8')).toContain('@.ravenseat/CLAUDE.queue.md');
+    expect(log.copied).toContain('.ravenseat/CLAUDE.queue.md');
+  });
+
+  it('a second run without --root keeps the folder layout, and counts the folder import line', () => {
+    setupProject({ target, root: '.ravenseat', claudeMd: true });
+    const log = setupProject({ target, claudeMd: true });
+    expect(existsSync(join(target, 'queue.config.json'))).toBe(false);
+    expect(log.notes.join(' | ')).toContain('CLAUDE.md: already imports CLAUDE.queue.md');
+    expect(readFileSync(join(target, 'CLAUDE.md'), 'utf8').match(/@/g)).toHaveLength(1);
+  });
+
+  it('--dry on a new project names the folder import line, before any config exists (delta review L1)', () => {
+    const log = setupProject({ target, root: '.ravenseat', claudeMd: true, dry: true });
+    expect(log.notes.join(' | ')).toContain('CLAUDE.md: added @.ravenseat/CLAUDE.queue.md');
+    expect(existsSync(join(target, 'CLAUDE.md'))).toBe(false);
+  });
+
+  it("the root layout's import line does not count in the folder layout: setup adds the folder line (review L1)", () => {
+    setupProject({ target, root: '.ravenseat' });
+    writeFileSync(join(target, 'CLAUDE.md'), '@CLAUDE.queue.md\n');
+    const log = setupProject({ target, claudeMd: true });
+    expect(log.notes.join(' | ')).not.toContain('already imports');
+    expect(readFileSync(join(target, 'CLAUDE.md'), 'utf8')).toContain('@.ravenseat/CLAUDE.queue.md');
+  });
+
+  it('an existing root config wins: --root is named as not used and nothing is written under .ravenseat/', () => {
+    writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ projectName: 'mine' }));
+    const log = setupProject({ target, root: '.ravenseat' });
+    expect(existsSync(folder('queue.config.json'))).toBe(false);
+    expect(existsSync(join(target, 'CLAUDE.queue.md'))).toBe(true);
+    expect(log.notes.join(' | ')).toMatch(/--root not used: queue\.config\.json already lies at the project root/);
+  });
+
+  it('refuses another folder name', () => {
+    expect(() => setupProject({ target, root: 'elsewhere' })).toThrow(/--root .*\.ravenseat/);
+  });
+});
+
+// SETUP-SRC (FR-44, FEEDBACK #22): `setup` in the plugin's own source repo wrote CLAUDE.queue.md and 17 doc copies next
+// to their originals, where they went stale and agents read them. There steps 2 and 3 copy nothing and say so in one
+// line; an existing copy is left as it is. A normal project still gets the owned copies, and --update still merges.
+describe('setup.mjs in the plugin source repo (SETUP-SRC)', () => {
+  let target: string;
+  const SM = createRequire(import.meta.url)(join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'lib', 'setupMerge.js'));
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-src-'));
+  });
+  afterEach(() => rmSync(target, { recursive: true, force: true }));
+
+  it('red first: the source repo gets no CLAUDE.queue.md and no doc copies, and one line says why', () => {
+    mkdirSync(join(target, 'plugin', '.claude-plugin'), { recursive: true });
+    writeFileSync(join(target, 'plugin', '.claude-plugin', 'plugin.json'), '{"name":"ravenseat","version":"0.0.0"}');
+    mkdirSync(join(target, 'docs', 'queue'), { recursive: true });
+    writeFileSync(join(target, 'docs', 'queue', 'guide.md'), 'an old copy\n');
+    const log = setupProject({ target, settings: true });
+    expect(existsSync(join(target, 'CLAUDE.queue.md'))).toBe(false);
+    expect(existsSync(join(target, 'docs', 'queue', 'mission-template.md'))).toBe(false);
+    expect(log.copied.filter((f: string) => f.startsWith('docs/') || f === 'CLAUDE.queue.md')).toEqual([]);
+    expect(log.notes.filter((n: string) => n === PLUGIN_SOURCE_NOTE)).toHaveLength(1);
+    // An existing copy is never deleted or changed.
+    expect(readFileSync(join(target, 'docs', 'queue', 'guide.md'), 'utf8')).toBe('an old copy\n');
+    expect(refreshCopies(target)).toEqual({ refreshed: [], edited: [] });
+    expect(existsSync(join(target, 'queue.config.json'))).toBe(true);
+  });
+
+  it('a normal project gets the mission template and CLAUDE.queue.md', () => {
+    const log = setupProject({ target });
+    expect(existsSync(join(target, 'CLAUDE.queue.md'))).toBe(true);
+    expect(existsSync(join(target, 'docs', 'queue', 'mission-template.md'))).toBe(true);
+    expect(log.copied).toEqual(expect.arrayContaining(['CLAUDE.queue.md', 'docs/queue/mission-template.md']));
+    expect(log.notes).not.toContain(PLUGIN_SOURCE_NOTE);
+  });
+
+  it('--update still merges an edited copy with the plugin change', () => {
+    setupProject({ target });
+    const name = 'docs/queue/mission-template.md';
+    const file = join(target, 'docs', 'queue', 'mission-template.md');
+    const plugin = readFileSync(join(PLUGIN_ROOT, 'docs', 'mission-template.md'), 'utf8').replace(/\r\n/g, '\n');
+    // The base setup wrote earlier lacked the plugin's last line; the owner added a line at the top since.
+    const lines = plugin.trimEnd().split('\n');
+    const older = `${lines.slice(0, -1).join('\n')}\n`;
+    const data = dirname(setupRecordFile(target));
+    SM.writeBase(data, name, older);
+    writeFileSync(file, `OWNER LINE\n${older}`);
+    const log = setupProject({ target, update: true });
+    expect(log.merged).toContain(name);
+    const after = readFileSync(file, 'utf8');
+    expect(after.startsWith('OWNER LINE\n')).toBe(true);
+    expect(after).toContain(lines[lines.length - 1]);
+  });
+});

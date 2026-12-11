@@ -31,7 +31,7 @@
 //   node scripts/orchestrator/cleanup-worktree.mjs <branch> [--execute] [--against <ref>]     (one branch, default against baseBranch)
 //       --abandon: also when the branch is not merged (a cancelled task). The branch and its commits stay.
 //   import { cleanupWorktree } from './cleanup-worktree.mjs'                            (merge-track.mjs, against HEAD)
-// Test: npx vitest run scripts/orchestrator/__tests__/cleanup-worktree.test.mjs
+// Test: npx vitest run tests/orchestrator/__tests__/cleanup-worktree.test.mjs
 // =============================================================
 
 import { spawnSync } from 'node:child_process';

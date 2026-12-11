@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
-import { cleanEnv, runNode } from '../../plugin/scripts/orchestrator/__tests__/helpers/runNode.ts';
+import { cleanEnv, runNode } from '../../tests/orchestrator/__tests__/helpers/runNode.ts';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CONFIG = path.join(REPO, 'vitest.config.mjs');

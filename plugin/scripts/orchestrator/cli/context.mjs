@@ -13,7 +13,7 @@
 // dispatch on the command word) plus the modules in cli/. The code was moved as it was: same output, exit codes and files.
 //
 // Used by: queue.mjs and every module in cli/.
-// Tested in: every test that spawns queue.mjs (plugin/scripts/orchestrator/lib/__tests__/ and __tests__/).
+// Tested in: every test that spawns queue.mjs (tests/orchestrator/lib/__tests__/ and __tests__/).
 // =============================================================
 
 import fs from 'node:fs';
