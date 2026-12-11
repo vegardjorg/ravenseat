@@ -22,6 +22,11 @@
 //   - posts to GitHub: `issues report --post`, `pr --post`, `release-notes --github --post`
 //     (cli/ghWrite.mjs; the reason is the saved preview's summary, lib/ghOutbound.js)    rule outbound-github
 //   - pushes the base branch while push.mode is "owner" (push.ownerAsk; lib/pushBatch.js) rule push-questions
+//   - turns a Permission prompts switch on: `settings set permissions.<key> on|true|yes`  rule permission-grant
+//     (PERM-6, plans/orchestrator-permissions-2026-12-07.md M6: the model granting itself fewer prompts; the set
+//     writes the rules at once, cli/settings.mjs). Asks whatever approvals.ask says, like outbound-github; any off
+//     never asks; a key or value known only at run time asks. In dontAsk and bypassPermissions the deny says to run it
+//     in the owner's own terminal or on the board. Queue agents are denied `settings set` itself (lib/pushGuard.js).
 // The dialog's reason (permissionDecisionReason) names the command, the task ids, the flags and, for merge, the track
 // branch's tip: never a flag's value (an --answer text, a --remark), so nothing secret or long rides along.
 //
@@ -87,12 +92,14 @@ function forMode(finding, mode, { away = null } = {}) {
   if (away && finding?.decision === 'ask') return awayDeny(finding, away);
   if (!finding || finding.decision !== 'ask' || !finding.approval) return finding;
   if (!DENY_MODES.includes(String(mode))) return finding;
+  // PERM-6: a Permission prompts switch also has the board (it runs the CLI outside Claude Code).
+  const wayOut = finding.rule === 'permission-grant' ? 'run it in your own terminal or on the board.' : 'run the command yourself in your own terminal.';
   return {
     ...finding,
     decision: 'deny',
     reason:
       `${finding.reason} This session runs in permission mode ${mode}, where no one sees the question, so it is ` +
-      'denied instead. If you want it, run the command yourself in your own terminal.',
+      `denied instead. If you want it, ${wayOut}`,
   };
 }
 
@@ -183,6 +190,10 @@ function callAt(t, i0) {
 function overrideOf(call) {
   const args = (call.args ?? []).map(String);
   const name = String(call.name ?? '');
+  // PERM-6 first: a grant with --by owner or --i-understand on it is still a grant, and only this rule asks with
+  // approvals.ask off.
+  const grant = grantOf(name, args);
+  if (grant) return grant;
   if (MERGE.has(name)) {
     const flags = [...new Set(args.filter((x) => /^--(allow-|force)/.test(x)).map(flagName))];
     if (flags.length) return { rule: 'override-flag', flags };
@@ -204,6 +215,31 @@ function overrideOf(call) {
   if (kind) return { rule: 'outbound-github', flags: ['--post'], kind };
   return null;
 }
+
+/** The words that turn an on/off setting off (lib/settingsView.js parseValue, any case). */
+const OFF_WORDS = new Set(['off', 'false', 'no']);
+/** A Permission prompts key (lib/settings/permissions.js), any case (fail closed: the CLI refuses other cases). */
+const PERMISSION_KEY = /^permissions\./i;
+
+/**
+ * PERM-6: `settings set permissions.<key> <value>` that may turn a switch on, or null. The positions are the CLI's own
+ * (cli/settings.mjs setSetting: set, key, value). A value that is literally off never asks; a key or value known only
+ * at run time asks (fail closed); a set with no value writes nothing and does not ask.
+ */
+function grantOf(name, args) {
+  if (name !== 'settings' || args[0] !== 'set' || args[1] == null || args[2] == null) return null;
+  const [, key, value] = args;
+  if (!SC.isBuiltWord(value) && OFF_WORDS.has(value.trim().toLowerCase())) return null;
+  const keyBuilt = SC.isBuiltWord(key);
+  if (!keyBuilt && !PERMISSION_KEY.test(key)) return null;
+  return { rule: 'permission-grant', flags: [], key: keyBuilt ? null : key };
+}
+
+/** A line the reading cannot see into that may turn a Permission prompts switch on (the unread rule, PERM-6). */
+const GRANT_TOKEN = /\bsettings\s+set\s+\S*permissions\./i;
+
+/** The rules that ask whatever approvals.ask says (ASK-OFF keeps them): a GitHub write and a permission grant. */
+const ALWAYS_RULES = new Set(['outbound-github', 'permission-grant']);
 
 /** The preview kinds (lib/ghOutbound.js) of the commands that post to GitHub with --post, or null. */
 function outboundKind(name, sub, args) {
@@ -238,6 +274,12 @@ function callText(call, o, tip) {
   const shown = [NAMES.CLI_NAME, call.name === 'merge-track' ? 'merge' : call.name, ...ids].filter(Boolean).join(' ');
   const flags = o.flags.length ? ` with ${o.flags.join(', ')}` : '';
   const at = tip ? ` (track tip ${String(tip).slice(0, 7)})` : '';
+  if (o.rule === 'permission-grant')
+    return (
+      `\`${shown}\`${flags}: turns on the Permission prompts switch ${o.key ?? '(a key known only at run time)'}, from the ` +
+      'main session. It writes rules to .claude/settings.local.json at once, so later steps can run without asking you. ' +
+      'Turning a switch off never asks.'
+    );
   const what = {
     'override-flag': 'an override of a merge stop',
     'override-weaken': 'a confirmed weakening of a guard',
@@ -249,7 +291,7 @@ function callText(call, o, tip) {
 }
 
 /** A line that names the queue CLI and an override token, for the parts the reading cannot see into. */
-const OVERRIDE_TOKEN = /--allow-|--force|--i-understand|--key-file|--post\b|--apply-recommended\b|--(?:set-)?by[\s=]+["']?(?:owner|theboard)\b|\b(?:surface|owner-log)\s+accept\b|\bhelpers\s+approve\b/i;
+const OVERRIDE_TOKEN = /--allow-|--force|--i-understand|--key-file|--post\b|--apply-recommended\b|--(?:set-)?by[\s=]+["']?(?:owner|theboard)\b|\b(?:surface|owner-log)\s+accept\b|\bhelpers\s+approve\b|\bsettings\s+set\s+\S*permissions\./i;
 // pg2 R3: the CLI word ends there (?![-\w]), so a file name such as `ravenseat-flow.html` or a folder `cq-wt` is no call.
 const QUEUE_SHAPED = new RegExp(`(^|[\\s"'\`(;&|\\\\/])((?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs|queue-board\\.mjs|merge-track\\.mjs)\\b(?![-\\w])`, 'i');
 /**
@@ -642,9 +684,9 @@ function dataWordsLine(command, platform = process.platform) {
  *   track's branch; platform: process.platform by default (darwin reads heredoc notes the bash 3.2 way)
  */
 function overrideFinding(command, o = {}) {
-  // ASK-OFF: with approvals.ask off (o.ask exactly false) only a GitHub write's --post still asks (also when the reading
-  // cannot see the --post), like a gh write (lib/pushGuard.js ghWriteFinding, gh1 round 5): a post to GitHub stays the
-  // owner's click. A caller that does not pass ask gets every rule.
+  // ASK-OFF: with approvals.ask off (o.ask exactly false) only a GitHub write's --post and a permission grant (PERM-6)
+  // still ask (also when the reading cannot see them), like a gh write (lib/pushGuard.js ghWriteFinding, gh1 round 5):
+  // a post to GitHub and fewer prompts stay the owner's click. A caller that does not pass ask gets every rule.
   if (o.ask === false) o = { ...o, outboundOnly: true };
   const plain = dataWordsLine(command, o.platform ?? process.platform);
   if (plain != null) {
@@ -665,7 +707,7 @@ function findingOf(command, { boardPort = 2000, tipOf, outboundPreview, outbound
   for (const c of read.commands) {
     const call = callAt(c.t, c.i0);
     const o = call ? overrideOf(call) : null;
-    if (!o || (outboundOnly && o.rule !== 'outbound-github')) continue;
+    if (!o || (outboundOnly && !ALWAYS_RULES.has(o.rule))) continue;
     rule = rule ?? o.rule;
     const id = MERGE.has(call.name) ? idsOf(call.args ?? [])[0] : null;
     let tip = null;
@@ -696,7 +738,7 @@ function findingOf(command, { boardPort = 2000, tipOf, outboundPreview, outbound
   // A rewritten line (GUARD-ARGV) counts only when nothing in it is unread, and, when it still names an override token,
   // only when the reading saw all of it (an alias, a function, `start` …): else the line is judged as written.
   if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
-  if (!texts.length && unread.length && overrideUnreadShaped(command, read) && (!outboundOnly || /--post\b/i.test(text))) {
+  if (!texts.length && unread.length && overrideUnreadShaped(command, read) && (!outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text))) {
     rule = 'override-unread';
     texts.push(`A queue command with an override flag that the guard cannot read (${[...new Set(unread)].join('; ')}), from the main session.`);
   }

@@ -65,6 +65,63 @@ describe('ASK-OFF: overrideFinding with approvals.ask off keeps only a GitHub wr
   });
 });
 
+// PERM-6 (plans/orchestrator-permissions-2026-12-07.md M6): turning a Permission prompts switch on from the session is
+// the model granting itself fewer prompts, so it asks whatever approvals.ask says; any off never asks.
+describe('PERM-6: permission-grant', () => {
+  const R = 'raven' + 'seat';
+  const OFF = { ask: false, boardPort: 2000 };
+  const ON = { ask: true, boardPort: 2000 };
+  it.each([
+    `${R} settings set permissions.queueWork on`,
+    `${R} settings set permissions.queueRead true`,
+    `${R} settings set permissions.gitLocal YES`,
+    `${R} settings set permissions.tests on`,
+    `${R} settings set permissions.enabled on`,
+    `${R} settings set permissions.folders "on"`,
+    `npx ${R} settings set permissions.queueWork on`,
+    `node plugin/scripts/orchestrator/queue.mjs settings set permissions.enabled true`,
+  ])('on asks with the key in the reason, approvals.ask on or off: %s', (command) => {
+    for (const o of [OFF, ON, { boardPort: 2000 }]) {
+      const f = AA.overrideFinding(command, o);
+      expect(f?.decision, command).toBe('ask');
+      expect(f?.rule).toBe('permission-grant');
+      expect(f?.approval).toBe(true);
+      expect(f?.reason).toContain(String(/permissions\.\w+/.exec(command)?.[0]));
+    }
+  });
+  it.each([
+    `${R} settings set permissions.queueWork off`,
+    `${R} settings set permissions.enabled false`,
+    `${R} settings set permissions.gitLocal no`,
+    `${R} settings set permissions.checkpoints off --i-understand --by owner`,
+  ])('off never asks as permission-grant: %s', (command) => {
+    expect(AA.overrideFinding(command, OFF)).toBeNull();
+    expect(AA.overrideFinding(command, ON)?.rule ?? null).not.toBe('permission-grant');
+  });
+  it('a key or value known only at run time asks (fail closed); a read or another setting does not', () => {
+    expect(AA.overrideFinding(`k=permissions.queueWork; ${R} settings set $k on`, OFF)?.rule).toBe('permission-grant');
+    expect(AA.overrideFinding(`v=on; ${R} settings set permissions.queueWork $v`, OFF)?.rule).toBe('permission-grant');
+    expect(AA.overrideFinding(`eval "${R} settings set permissions.queueWork on"`, OFF)?.decision).toBe('ask');
+    expect(AA.overrideFinding(`${R} settings permissions.queueWork`, OFF)).toBeNull();
+    expect(AA.overrideFinding(`${R} settings --json`, OFF)).toBeNull();
+    expect(AA.overrideFinding(`${R} settings set push.minTasks 5`, OFF)).toBeNull();
+    expect(AA.overrideFinding(`${R} settings set approvals.ask on`, OFF)).toBeNull();
+    expect(AA.overrideFinding(`${R} settings set push.minTasks 5`, ON)).toBeNull();
+  });
+  it('a --by owner on a grant does not hide it: still permission-grant', () => {
+    expect(AA.overrideFinding(`${R} settings set permissions.queueWork on --by owner`, OFF)?.rule).toBe('permission-grant');
+  });
+  it('dontAsk and bypassPermissions give deny with the way out (own terminal or the board); the ask modes keep the ask', () => {
+    const f = AA.overrideFinding(`${R} settings set permissions.queueWork on`, OFF);
+    for (const mode of ['dontAsk', 'bypassPermissions']) {
+      const d = AA.forMode(f, mode);
+      expect(d.decision).toBe('deny');
+      expect(d.reason).toContain('run it in your own terminal or on the board');
+    }
+    for (const mode of AA.ASK_MODES) expect(AA.forMode(f, mode).decision).toBe('ask');
+  });
+});
+
 describe('controlWriteFinding (the main session)', () => {
   const at = (file: string, scriptsDir: string | null = path.resolve('/plugins/cache/ravenseat/scripts/orchestrator')) =>
     AA.controlWriteFinding({ filePath: file, mainTree: ROOT, scriptsDir, configFile: path.join(ROOT, 'queue.config.json') });
