@@ -210,15 +210,26 @@ function budgetStop(id, gateCheck) {
     const entry = GE.readStore(GE.storeFile(FOLDER)).entries.find((e) => e.id === rec.evidence_id) ?? null;
     const t = entry ? BH.timeoutOnly({ entry, log }) : null;
     if (t?.only) why = `${t.reason}${t.budgetSec ? ` (the time budget of ${t.budgetSec} s)` : ''}`;
-  } else if (rec.exit === 3 && /^NOT COMPLETED:/m.test(log) && !BH.failedTestSeen(log.split(/\r?\n/))) {
-    why = 'the run did not complete (its wait for a gate queue slot or the evidence lock ran out, or it lost its hold)';
-  }
+  } else why = waitGaveUp(gateCheck);
   if (!why) return null;
   console.log(
     `GATE TIMEOUT: ${id}'s quick gates stopped at the time budget with no failing test: ${why}. That is neither green ` +
       'nor red, so no fix round is written; the review package and the reviewers go on.',
   );
   return { ...gateCheck, status: 'timeout', record: { ...rec, ok: null, timed_out: true, state: 'timeout', reason: why } };
+}
+
+/**
+ * A gate run that never ran a gate command: gates.mjs gave up its wait for a gate queue slot or the evidence lock, or
+ * lost its hold (NOT COMPLETED, exit 3, no evidence, no failing test in the log). Returns the reason, or null for any
+ * other run. Shared by receive (budgetStop) and merge (GQ-PRIO: NOT RUN there, never a fix round).
+ */
+export function waitGaveUp(gateCheck) {
+  const rec = gateCheck?.record ?? {};
+  const log = String(gateCheck?.log ?? '');
+  if (rec.evidence_id || rec.exit !== 3 || !/^NOT COMPLETED:/m.test(log)) return null;
+  if (require('./lib/baseHealth.js').failedTestSeen(log.split(/\r?\n/))) return null;
+  return 'the run did not complete (its wait for a gate queue slot or the evidence lock ran out, or it lost its hold)';
 }
 
 /** The line a wide probe prints: `FULL` first, after an optional `name:` prefix (scripts/test-changed.mjs: `test:changed: FULL: <why>`). */
@@ -323,6 +334,8 @@ const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
  * 09.12 five receive gates ran at once. Receive now takes the one slot of the receive lane before its gate runs (and
  * not when ravenseat's own green run on the tip is reused), waits in line while another receive holds it, and gives it
  * back when the gate is done (or the process ends). The wait counts against no gate budget: the gate starts after it.
+ * FR-81: the lane has gateQueue.slots places (1 by default), read again on every try, so raising it lets receives run
+ * side by side.
  * Every wait ends (gateQueue.maxWaitMin, default 30): then nothing ran and no status changed. gateQueue.enabled false
  * (or QUEUE_GATE_QUEUE=off): no lane. A lane folder that cannot be used: one NOTE, and the gate runs without it.
  */
@@ -338,8 +351,16 @@ function takeReceiveLane(id) {
   const t0 = Date.now();
   const end = t0 + waitMin * 60_000;
   let said = -Infinity;
+  // FR-81 (GQ-PRIO): the lane has gateQueue.slots places, read again on every try (slotsReader, as gates.mjs), so
+  // receives run side by side once the owner raises the count, also for a receive that already waits.
+  let slotsNow = () => setup.slots;
+  try {
+    slotsNow = GQ.slotsReader(require('./lib/queueConfig.js').configFile(), setup.slots);
+  } catch {
+    // error-ignored: no config file to read again; the count at the start stays
+  }
   for (;;) {
-    const r = GQ.tryAcquire({ root, slots: 1, who });
+    const r = GQ.tryAcquire({ root, slots: slotsNow(), who });
     if (r.ok) {
       process.on('exit', () => GQ.release(r.slot));
       if (Date.now() - t0 >= 1000) console.log(`RECEIVE GATE QUEUE: ${id} has the lane after ${Math.round((Date.now() - t0) / 1000)} s; its gates start now.`);

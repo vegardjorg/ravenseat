@@ -186,6 +186,20 @@ function budgetAfterWait(setup) {
   return setup?.priority === 'merge-first';
 }
 
+/** GQ-PRIO: one line for gateQueue.priority and whether a slot wait counts against a run's time budget (ravenseat doctor). */
+function priorityText(setup) {
+  const words = {
+    classes: 'base runs, then receives, then track runs; a run that waited gateQueue.agingMin counts as base',
+    'merge-first': 'merges, base gates and receives always before track runs',
+    fifo: 'first come, first served',
+  };
+  const p = PRIORITIES.includes(setup?.priority) ? setup.priority : PRIORITIES[0];
+  const budget = budgetAfterWait(setup)
+    ? 'a slot wait is reported apart and does not count against the time budget'
+    : "a slot wait counts against the run's time budget";
+  return `gateQueue.priority ${p}: ${words[p]}; ${budget} (a wait ends at gateQueue.maxWaitMin, NOT COMPLETED, never red). A running gate is never stopped.`;
+}
+
 /**
  * GQ-PRIO: when a wait that starts at `now` gives up, and why. The run's budget (from runT0, which counts the wait) or
  * maxWaitMin from now, the earlier. With afterWait the budget does not count the wait, so only maxWaitMin ends it; with
@@ -1196,6 +1210,7 @@ module.exports = {
   PRIORITIES,
   budgetAfterWait,
   waitEnd,
+  priorityText,
   staleReason,
   readSlot,
   takeOver,

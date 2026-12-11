@@ -424,3 +424,53 @@ describe('the order among waiters', () => {
     expect(fs.readdirSync(waiting).filter((n) => !n.startsWith(`${process.pid}-`))).toEqual([]);
   }, 60_000);
 });
+
+// GQ-PRIO (FR-78: a base check after a merge waited 13+ min behind three track heavy runs). Real waiters on a real
+// queue folder, one slot: the order they get the slot in is pinned per gateQueue.priority.
+describe('GQ-PRIO: the order in which real waiters get the slot', () => {
+  const GQ = require('../lib/gateQueue.js');
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  async function served(prio: string) {
+    const top = fs.mkdtempSync(path.join(os.tmpdir(), 'gq-prio-flow-'));
+    temporary.push(top);
+    const root = path.join(top, 'q');
+    const slot0 = path.join(root, 'slot-0');
+    fs.mkdirSync(slot0, { recursive: true });
+    fs.writeFileSync(path.join(slot0, 'holder.json'), JSON.stringify({ pid: 990001, kind: 'full', project: 'other', started: new Date().toISOString() }));
+    const got: string[] = [];
+    const waiter = (name: string, cls: string, pid: number) =>
+      GQ.acquireWait({
+        root,
+        slots: 1,
+        who: { project: 'demo', kind: 'quick', track: name },
+        order: { cls, agingMs: 10 * 60_000, prio },
+        pid,
+        alive: () => true,
+        pollMs: 15,
+      }).then(async (r: { slot: unknown }) => {
+        got.push(name);
+        await pause(20);
+        GQ.release(r.slot);
+      });
+    // Three track runs first, then a receive, then the base gate after a merge.
+    const runs: Promise<void>[] = [];
+    for (const [name, cls, pid] of [['T1', 'track', 990101], ['T2', 'track', 990102], ['T3', 'track', 990103], ['RCV', 'receive', 990201], ['MERGE', 'base', 990301]] as const) {
+      runs.push(waiter(name, cls, pid));
+      await pause(10);
+    }
+    await until('every waiter is in line', () => fs.readdirSync(path.join(root, 'waiting')).length === 5);
+    fs.rmSync(slot0, { recursive: true, force: true }); // the holder is done
+    await Promise.all(runs);
+    return got;
+  }
+
+  it('merge-first (and classes): the merge, then the receive, then the track runs first come, first served', async () => {
+    expect(await served('merge-first')).toEqual(['MERGE', 'RCV', 'T1', 'T2', 'T3']);
+    expect(await served('classes')).toEqual(['MERGE', 'RCV', 'T1', 'T2', 'T3']);
+  }, 30_000);
+
+  it('fifo: in the order they came', async () => {
+    expect(await served('fifo')).toEqual(['T1', 'T2', 'T3', 'RCV', 'MERGE']);
+  }, 30_000);
+});

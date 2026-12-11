@@ -1010,6 +1010,12 @@ describe('GQ-PRIO: the slot wait and the time budget', () => {
     expect(GQ.waitEnd({ runT0: NOW, budgetSec: 0, maxWaitMin: 0, now: NOW, afterWait: true })).toEqual({ end: null, by: null });
   });
 
+  it('doctor says the mode and whether the wait counts against the budget', () => {
+    expect(GQ.priorityText(GQ.setupFrom({}, {}))).toMatch(/^gateQueue\.priority classes: .*counts against the run's time budget/);
+    expect(GQ.priorityText(GQ.setupFrom({ gateQueue: { priority: 'merge-first' } }, {}))).toMatch(/^gateQueue\.priority merge-first: .*does not count against the time budget/);
+    expect(GQ.priorityText(GQ.setupFrom({ gateQueue: { priority: 'fifo' } }, {}))).toContain('first come, first served');
+  });
+
   it('the wait line says the wait is apart from the budget', () => {
     expect(GQ.waitLine([], { now: NOW, slots: 1, afterWait: true })).toContain('does not count against the time budget');
     expect(GQ.waitLine([], { now: NOW, slots: 1 })).toContain('The wait counts against the time budget');

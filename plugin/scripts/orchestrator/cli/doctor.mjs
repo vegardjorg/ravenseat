@@ -831,7 +831,10 @@ function checkGateQueue() {
   const setup = require('./lib/gateQueue.js').setupFrom(CONFIG);
   const V = require('./lib/gateQueueView.js');
   const snap = setup.enabled ? V.snapshot({ root: setup.root, slots: setup.slots, agingMin: setup.agingMin }) : null;
-  return V.doctorRows(snap, { enabled: setup.enabled, slots: setup.slots }).map((r) => info(r.name, r.message, r.fix));
+  const rows = V.doctorRows(snap, { enabled: setup.enabled, slots: setup.slots }).map((r) => info(r.name, r.message, r.fix));
+  // GQ-PRIO: the order in line (gateQueue.priority) is always shown while the queue is on.
+  if (setup.enabled) rows.push(info('gate queue order', require('./lib/gateQueue.js').priorityText(setup)));
+  return rows;
 }
 
 /**
