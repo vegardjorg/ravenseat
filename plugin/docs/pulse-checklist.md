@@ -41,7 +41,7 @@ left for the orchestrator to check itself.
 | 8 | **Started without an agent; branch held by a finished worktree** | `NO AGENT <id>` | `pickedLong` (picked for `stuck.pickedHours`) | a finished worktree that still holds a branch: `git -C <worktree> switch --detach` |
 | 9 | **Machine memory** | | | free memory low, or a shell killed: do not start wide gates in parallel |
 | 10 | **Dialog risk** | | | no flag-like words inside a text argument; no owner-only command without the owner's yes |
-| 11 | **Owner items** | `FOR THE OWNER:` (with `--include-owner`) | | end the answer with `N waiting on you: <ids>` from `ravenseat decide` |
+| 11 | **Owner items** | `FOR THE OWNER:` (with `--include-owner`) | | end the answer with `N waiting on you: <ids>` when pulse or receive printed it (a changed set); unchanged: leave it out |
 | 12 | **Handover note** | | | updated after every merge or decision |
 | 13 | **Hook trouble** | | | a hook error or timeout in the last round (a PreToolUse hook that times out blocks the call); two in a row: tell the owner |
 | 14 | **Old code running** | | | a merged fix to the tooling only acts after the install is updated and Claude Code restarts: say so to the owner |
@@ -56,5 +56,5 @@ left for the orchestrator to check itself.
 ## The answer
 
 - All OK: one line, `Pulse HH:MM: OK`.
-- Otherwise only the FOUND items, one line each with what was done, then `N waiting on you: <ids>`.
+- Otherwise only the FOUND items, one line each with what was done, then `N waiting on you: <ids>` when pulse printed it (only when the set of open ids changed).
 - On `LOOP END`: stop the loop (CronDelete, or end the `/loop`) and say so in one line.

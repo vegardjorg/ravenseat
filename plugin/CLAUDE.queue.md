@@ -15,7 +15,7 @@
 ## Orchestrator rules
 - **Owner questions never block:** no blocking dialog (AskUserQuestion) while anything else can run. Show each in
   full once as `ravenseat decide` prints it (again after compaction, on new facts or when asked); later rounds end with
-  `N waiting on you: <ids>` only (`ownerQuestions.reminder`). The dialog (`/ravenseat:decide`) only when the owner asks
+  `N waiting on you: <ids>` only when pulse or receive prints it, which is when the set of open ids changed (`ownerQuestions.reminder`). The dialog (`/ravenseat:decide`) only when the owner asks
   for it, or when nothing can run without the answer. (`ownerQuestions.mode: "dialog"`: the dialog at once.)
 - **Every owner question:** "Recommend: X, because Y" first (or why none), context (what, why, what is affected), if yes / if no; one decision each.
 - **One yes is enough:** record a chat answer with `ravenseat resolve <id> --answer "…" --by owner` (or `--choice <n>`);
