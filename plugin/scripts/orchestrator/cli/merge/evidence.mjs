@@ -282,6 +282,8 @@ export function runDoneCommand(o, { branch, scratch, step }) {
       timedOut: run.timedOut,
       tampered: !!tamperReason,
     }),
+    // RACE-1b: a stuck gate run holding the lock no longer blocks merge and receive a fixed 30 min.
+    { waitMs: GE.lockWaitMs(CONFIG) },
   );
   console.log(`Done command ${run.ok ? 'GREEN' : 'RED'} (${run.timedOut ? 'time budget' : `exit ${run.exit ?? '?'}`}, ${run.durationSec} s).`);
   if (tamperReason) console.log(`TAMPERED: ${tamperReason}. ${GX.INSPECT}.`);

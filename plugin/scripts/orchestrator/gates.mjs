@@ -1113,7 +1113,7 @@ if (mode === 'full' && require('./lib/gateEvidence.js').modeOf(K) === 'external'
           checks: c.checks,
           branch: (git('rev-parse', '--abbrev-ref', 'HEAD') || '').trim() || null,
         });
-        if (file && GE.append(file, entry)) {
+        if (file && GE.append(file, entry, { waitMs: GE.lockWaitMs(K) })) {
           console.log(`EXTERNAL CI GREEN: ${c.reason}; recorded as the full gate for that commit (gateEvidence.mode external). Nothing ran here.`);
           process.exit(0);
         }
@@ -1349,7 +1349,7 @@ function releaseEvidenceLock() {
 process.on('exit', releaseEvidenceLock);
 if (evidenceWanted().wanted && evidenceFile()) {
   const branchNow = (git('rev-parse', '--abbrev-ref', 'HEAD') || '').trim() || null;
-  const lockRoot = `${evidenceFile()}.lock`;
+  const lockRoot = GE.lockRoot(evidenceFile()); // RACE-1b: the one lock root lib/gateEvidence.js uses
   const who = {
     project: K.projectName ?? path.basename(K.root),
     kind: mode,

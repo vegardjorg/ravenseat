@@ -12,7 +12,7 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { expandList, expandOwnedGlobs, MAX_MATCHES, NO_MATCH, trackedFiles } from '../../cli/add.mjs';
+import { expandList, expandOwnedGlobs, MAX_MATCHES, newPathsThatExist, NO_MATCH, trackedFiles } from '../../cli/add.mjs';
 
 const TRACKED = [
   'plugin/scripts/orchestrator/lib/clientCodex.js',
@@ -79,6 +79,18 @@ describe('expandOwnedGlobs', () => {
     const field = { owned_files: 'x/*.js' };
     expect(expandOwnedGlobs([field, { id: 'Y' }], { tracked: TRACKED })).toEqual({ errors: [], notes: [] });
     expect(field.owned_files).toBe('x/*.js');
+  });
+});
+
+describe('newPathsThatExist (NEW-EXISTS-1)', () => {
+  const tracked = ['lib/timeLogArchive.js', 'lib/x.js'];
+  it('refuses a path marked (new) that is tracked, in owned_files, title or mission', () => {
+    expect(newPathsThatExist([{ id: 'T1', owned_files: ['lib/timeLogArchive.js (new)'] }], { tracked })[0]).toMatch(/T1: lib\/timeLogArchive.js is marked \(new\) but already exists/);
+    expect(newPathsThatExist([{ id: 'T2', mission: 'Add lib/x.js (new) with the rotation.' }], { tracked })).toHaveLength(1);
+  });
+  it('passes a really new path, an unmarked existing one, and refuses nothing when git cannot list', () => {
+    expect(newPathsThatExist([{ id: 'T3', owned_files: ['lib/fresh.js (new)', 'lib/x.js'] }], { tracked })).toEqual([]);
+    expect(newPathsThatExist([{ id: 'T4', owned_files: ['lib/x.js (new)'] }], { tracked: null })).toEqual([]);
   });
 });
 

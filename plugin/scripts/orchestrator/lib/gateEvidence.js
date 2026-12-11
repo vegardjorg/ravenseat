@@ -337,6 +337,11 @@ function lockRoot(file) {
 }
 /** How long append waits for the evidence lock by default: the gate queue's own ceiling (gateQueue.maxWaitMin). */
 const LOCK_WAIT_MS = 30 * 60_000;
+/** RACE-1b: the evidence-lock wait for a project, from gateQueue.maxWaitMin (minutes, default 30). */
+function lockWaitMs(config) {
+  const m = Number(config?.gateQueue?.maxWaitMin);
+  return Number.isFinite(m) && m > 0 ? m * 60_000 : LOCK_WAIT_MS;
+}
 /** How often append looks at the lock again while it waits. */
 const LOCK_POLL_MS = 200;
 /** A waiter goes on without the lock (fail open, as the gate queue) after this many rounds of only file errors. */
@@ -1248,6 +1253,7 @@ module.exports = {
   append,
   withStoreLock,
   lockRoot,
+  lockWaitMs,
   recordRun,
   isLegacy,
   trusted,

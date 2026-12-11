@@ -27,7 +27,7 @@ import { configSavedLine, guardWeakening, logWeakened } from './settings.mjs';
 import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
 import { notBuildingLines } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
-import { expandOwnedGlobs } from './add.mjs';
+import { expandOwnedGlobs, newPathsThatExist } from './add.mjs';
 
 // Loaded on first use (SPD-6): only `add` needs these, so init, mode and classify skip them. The paths stay static
 // strings, so scripts/test-changed.mjs still follows them; require caches, so a second call costs a lookup.
@@ -319,6 +319,8 @@ export function cmdAdd() {
   // OWN-3: a glob in owned_files becomes the exact tracked paths; a glob that matches nothing refuses the whole add.
   const ownedGlobs = expandOwnedGlobs(newOnes);
   if (ownedGlobs.errors.length) die(`Nothing added:\n  ${ownedGlobs.errors.join('\n  ')}`);
+  const newExists = newPathsThatExist(newOnes);
+  if (newExists.length) die(`Nothing added:\n  ${newExists.join('\n  ')}`);
   const liteNotes = [];
   // The missions moved out of queue.json in this add (moveLongMission), for the NOTE lines and --answer-json.
   const missionMoved = [];
