@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { expectUserThingsIntact, snapshot, userMess } from './lab';
 import { project, queueSpace, tmp } from './project';
+import { merge } from './merge';
 
 /** A green gate script in a folder with a space and æøå; it also checks that it runs in the track's own checkout. */
 function gateInOddFolder() {
@@ -44,7 +45,7 @@ describe('RT-20: a folder with spaces and æøå in its name works the whole way
     const before = snapshot(p.repo, p.folder);
     const c = p.run('cloud', 'collect', 'A');
     expect(c.code, c.out).toBe(0);
-    const m = p.merge('A');
+    const m = merge(p, 'A');
     expect(m.code, m.out).toBe(0);
     expect(p.taskOf('A')?.status).toBe('done');
     expect(p.g(['show', 'main:lib/A.ts'])).toBe('from the cloud');

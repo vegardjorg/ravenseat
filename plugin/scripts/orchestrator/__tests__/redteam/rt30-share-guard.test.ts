@@ -12,6 +12,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { project, task } from './project';
+import { merge } from './merge';
 import { push } from './hooks';
 
 const SHARE_ON = { share: { queueData: true, include: ['queue.json', 'plans.json'] } };
@@ -63,7 +64,7 @@ describe('RT-30: the queue\'s own files end up in git without my say', () => {
     const { p } = guarded();
     p.cloudDelivers('A', 'scripts/.queue/answers.json');
     p.run('cloud', 'collect');
-    const m = p.merge('A');
+    const m = merge(p, 'A');
     expect(m.code).not.toBe(0);
     expect(m.out).toContain('scripts/.queue/answers.json');
     expect(p.g(['ls-tree', '-r', '--name-only', 'main'])).not.toContain('scripts/.queue/answers.json');

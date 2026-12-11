@@ -10,6 +10,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { project, task } from './project';
+import { merge } from './merge';
 
 function delivered(testBody: string, config: Record<string, unknown> = {}) {
   const p = project({ config, tasks: [task('A')] });
@@ -30,7 +31,7 @@ const SKIP = "import { it } from 'vitest';\nit.skip('adds', () => {});\n";
 describe('a focus marker stops the merge', () => {
   it('it.only on an added line: STOP, nothing merged', () => {
     const p = delivered(ONLY);
-    const m = p.merge('A');
+    const m = merge(p, 'A');
     expect(m.code).not.toBe(0);
     expect(m.out).toMatch(/STOP: A is not merged\. .*focus marker/);
     expect(m.out).toContain('lib/__tests__/a.test.ts');
@@ -50,8 +51,8 @@ describe('a focus marker stops the merge', () => {
   }, 240_000);
 
   it('a skip is only a warning, focusStop false turns the stop off, and findingLog false writes no row', () => {
-    expect(delivered(SKIP).merge('A').out).not.toMatch(/focus marker/);
-    expect(delivered(ONLY, { testWeakening: { focusStop: false } }).merge('A').out).not.toMatch(/STOP: A is not merged\. .*focus marker/);
+    expect(merge(delivered(SKIP), 'A').out).not.toMatch(/focus marker/);
+    expect(merge(delivered(ONLY, { testWeakening: { focusStop: false } }), 'A').out).not.toMatch(/STOP: A is not merged\. .*focus marker/);
     // testWeakening.findingLog false: the warning and the stop stay, but no finding log row is written.
     const q = delivered(ONLY, { testWeakening: { findingLog: false } });
     expect(fs.existsSync(path.join(q.folder, 'findings.jsonl'))).toBe(false);

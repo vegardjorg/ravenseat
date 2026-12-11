@@ -41,7 +41,7 @@ export const UPDATE_FILE = path.join(FOLDER, 'update-check.json');
 /** The running install: { mode: 'plugin'|'vendored', version } (version null when it cannot be read). */
 export function installInfo() {
   try {
-    const src = require('./lib/queueBoard.js').setupSources(HERE, MAIN_TREE, (f) => fs.existsSync(f));
+    const src = require('./lib/setupSources.js').setupSources(HERE, MAIN_TREE, (f) => fs.existsSync(f));
     const file = src.manifest ?? path.join(HERE, 'ravenseat-version.json');
     return { mode: src.mode, version: JSON.parse(fs.readFileSync(file, 'utf8')).version ?? null, pluginRoot: src.pluginRoot };
   } catch {
@@ -56,7 +56,7 @@ export function installInfo() {
  */
 export function installHow() {
   try {
-    const src = require('./lib/queueBoard.js').setupSources(HERE, MAIN_TREE, (f) => fs.existsSync(f));
+    const src = require('./lib/setupSources.js').setupSources(HERE, MAIN_TREE, (f) => fs.existsSync(f));
     const PI = require('./lib/pluginInstall.js');
     return PI.pinnedUpdate(PI.readFacts({ env: process.env, projectDir: MAIN_TREE, codeRoot: src.pluginRoot ?? HERE })) ?? undefined;
   } catch {
