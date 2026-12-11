@@ -97,9 +97,18 @@ describe('readWorkspaces', () => {
     expect(W.readWorkspaces({ ...fsLike(files), max: 5 }).packages).toHaveLength(5);
   });
 
+  it('lockfiles notes a workspace root from the tracked layout files and package.json workspaces', () => {
+    /* eslint-disable-next-line @typescript-eslint/no-require-imports */
+    const LF = require('../lockfiles.js');
+    expect(LF.workspaceRoot(['package.json', 'pnpm-workspace.yaml', 'turbo.json'])).toEqual(['pnpm-workspace.yaml', 'turbo.json']);
+    expect(LF.workspaceRoot(new Set(['package.json']), JSON.stringify({ workspaces: { packages: ['a/*'] } }))).toEqual(['package.json']);
+    expect(LF.workspaceRoot(['package.json'], '{ broken')).toEqual([]);
+    expect(LF.workspaceRoot(['package.json'], JSON.stringify({ name: 'one' }))).toEqual([]);
+  });
+
   it('survives broken files and a missing list function', () => {
     expect(W.readWorkspaces(fsLike({ 'package.json': '{ not json', 'pnpm-workspace.yaml': 'packages:\n  - ok/*\n' }))).toMatchObject({ tools: ['pnpm'] });
-    const noList = { exists: (f: string) => f === 'package.json' || f === 'tools/a/package.json', read: (f: string) => (f === 'package.json' ? JSON.stringify({ workspaces: ['tools/a', 'packages/*'] }) : pkg('a')) };
+    const noList = { exists: (f: string) => f === 'package.json' || f === 'tools/a/package.json', read: (f: string) => (f === 'package.json' ? JSON.stringify({ workspaces: ['tools/a', 'packages/*'] }) : f === 'tools/a/package.json' ? pkg('a') : null) };
     expect(dirs(W.readWorkspaces(noList))).toEqual(['tools/a']);
   });
 });

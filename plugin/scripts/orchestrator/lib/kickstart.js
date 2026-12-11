@@ -7,7 +7,8 @@
 // a step the owner cancelled stays declined. Ravenseat holds no stack-specific setup code: the track agent writes it in
 // the user's own repo, from the mission below.
 //
-//   detectChecks({ exists, read })     the project's own check commands (Node/TypeScript and Python), each with its source
+//   detectChecks({ exists, read, list? })  the project's own check commands (Node/TypeScript and Python), each with its
+//                                      source; in a monorepo also the packages' (TTM-4, lib/workspaces.js) and `workspace`
 //   gateLists(checks, targeted)        those commands as gates.quick and gates.full
 //   targetedTest({ exists, read })     the targeted vitest quick test gate (`--changed {base}`), or null (base1)
 //   fastProof({ exists, read, quick })  whether the delta proof before push (DP-1) works with that quick list (DP-3)
@@ -41,19 +42,69 @@ function nodeRunner(exists) {
   return { name: 'npm', test: 'npm test', run: (s) => `npm run ${s}` };
 }
 
-function nodeChecks(exists, read) {
+const TYPE_SCRIPTS = ['typecheck', 'type-check', 'check-types', 'tsc'];
+/** The package.json script each kind of check runs, or null. */
+const SCRIPT_FOR = {
+  types: (scripts) => TYPE_SCRIPTS.find((s) => scripts[s]) ?? null,
+  lint: (scripts) => (scripts.lint ? 'lint' : null),
+  test: (scripts) => (scripts.test && !isPlaceholderTest(scripts.test) ? 'test' : null),
+  build: (scripts) => (scripts.build ? 'build' : null),
+};
+const CHECK_SCRIPTS = [...TYPE_SCRIPTS, 'lint', 'test', 'build'];
+
+/** A word for the shell: kept as is when it is plain, else in double quotes. */
+const shellWord = (s) => (/^[\w@./:+=-]+$/.test(s) ? s : `"${String(s).replace(/"/g, '\\"')}"`);
+
+/**
+ * TTM-4: the command that runs one workspace package's script from the root, the way its package manager selects a
+ * workspace: pnpm --filter, yarn workspace (by name), npm --workspace=<folder>, bun --cwd.
+ */
+function workspaceRun(manager, p, script) {
+  const dir = shellWord(p.dir);
+  if (manager === 'pnpm') return `pnpm --filter ${shellWord(p.name ?? `./${p.dir}`)} run ${script}`;
+  if (manager === 'yarn') return p.name ? `yarn workspace ${shellWord(p.name)} run ${script}` : `yarn --cwd ${dir} run ${script}`;
+  if (manager === 'bun') return `bun --cwd ${dir} run ${script}`;
+  return script === 'test' ? `npm test --workspace=${dir}` : `npm run ${script} --workspace=${dir}`;
+}
+
+/**
+ * The root's checks, kind by kind. TTM-4: in a workspace, a kind the root has no check for is filled from the packages
+ * that have that script (one check per package), so a monorepo with its linter in packages/a is not "no linter". A root
+ * check of a kind wins: a root `lint: turbo run lint` already runs every package's lint.
+ */
+function nodeChecks(exists, read, ws) {
   const pkg = parseJson(read('package.json') ?? '');
   const scripts = pkg && typeof pkg.scripts === 'object' && pkg.scripts ? pkg.scripts : {};
   const run = nodeRunner(exists);
   const out = [];
   const source = 'package.json';
-  const types = ['typecheck', 'type-check', 'check-types', 'tsc'].find((s) => scripts[s]);
-  if (types) out.push({ kind: 'types', command: run.run(types), source });
-  else if (exists('tsconfig.json')) out.push({ kind: 'types', command: 'npx tsc --noEmit', source: 'tsconfig.json' });
-  if (scripts.lint) out.push({ kind: 'lint', command: run.run('lint'), source });
-  if (scripts.test && !isPlaceholderTest(scripts.test)) out.push({ kind: 'test', command: run.test, source });
-  if (scripts.build) out.push({ kind: 'build', command: run.run('build'), source });
+  for (const kind of ['types', 'lint', 'test', 'build']) {
+    const script = SCRIPT_FOR[kind](scripts);
+    if (script) {
+      out.push({ kind, command: script === 'test' ? run.test : run.run(script), source });
+      continue;
+    }
+    if (kind === 'types' && exists('tsconfig.json')) {
+      out.push({ kind, command: 'npx tsc --noEmit', source: 'tsconfig.json' });
+      continue;
+    }
+    for (const p of ws?.packages ?? []) {
+      const own = SCRIPT_FOR[kind](p.scripts ?? {});
+      if (own) out.push({ kind, command: workspaceRun(run.name, p, own), source: `${p.dir}/package.json` });
+    }
+  }
   return out;
+}
+
+/** The workspace as kickstart lists it: each package with its check scripts (types, lint, test, build). */
+function workspaceFacts(ws) {
+  const pick = (scripts) => Object.fromEntries(CHECK_SCRIPTS.filter((s) => typeof scripts?.[s] === 'string').map((s) => [s, scripts[s]]));
+  return {
+    tools: ws.tools,
+    packages: ws.packages.map((p) => ({ dir: p.dir, name: p.name, scripts: pick(p.scripts) })),
+    total: ws.total,
+    more: ws.more,
+  };
 }
 
 function pythonChecks(exists, read) {
@@ -72,21 +123,25 @@ function pythonChecks(exists, read) {
 /**
  * The project's own check commands, read from its files. Only what the files show; an unknown stack gives no checks, and
  * the /ravenseat:kickstart skill can then read the project itself.
- * @param {{ exists: (file: string) => boolean, read: (file: string) => string|null }} fsLike
- * @returns {{ stacks: string[], checks: { kind: string, command: string, source: string }[] }}
+ * TTM-4: with a workspace layout (lib/workspaces.js: pnpm, npm, yarn, Nx, Turborepo), `workspace` lists the packages
+ * with their check scripts, and a kind the root lacks is filled from the packages (nodeChecks). `list` (the names in a
+ * folder) expands the package globs; without it only plain folder names in the layout are found.
+ * @param {{ exists: (file: string) => boolean, read: (file: string) => string|null, list?: (dir: string) => string[] }} fsLike
+ * @returns {{ stacks: string[], checks: { kind: string, command: string, source: string }[], workspace?: object }}
  */
-function detectChecks({ exists, read }) {
+function detectChecks({ exists, read, list }) {
   const stacks = [];
   const checks = [];
+  const ws = require('./workspaces.js').readWorkspaces({ exists, read, list });
   if (exists('package.json')) {
     stacks.push(exists('tsconfig.json') ? 'Node/TypeScript' : 'Node');
-    checks.push(...nodeChecks(exists, read));
+    checks.push(...nodeChecks(exists, read, ws));
   }
   if (exists('pyproject.toml') || exists('requirements.txt') || exists('setup.py')) {
     stacks.push('Python');
     checks.push(...pythonChecks(exists, read));
   }
-  return { stacks, checks };
+  return { stacks, checks, ...(ws ? { workspace: workspaceFacts(ws) } : {}) };
 }
 
 /**
@@ -194,6 +249,8 @@ function missingScripts(commands, packageJson) {
   return commands.filter((c) => {
     const m = /^(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([^\s-]\S*)/.exec(String(c).trim());
     if (!m) return false;
+    // TTM-4: a script run in a workspace package (--workspace, -w, --filter, --cwd, --prefix) is not the root's script.
+    if (/\s(?:--workspace|--workspaces|-w|--filter|-F|--cwd|--prefix|-C)(?:[\s=]|$)/.test(String(c))) return false;
     const named = /^\S+\s+run\s/.test(String(c).trim()) || m[1] === 'test';
     return named && !scripts[m[1]];
   });
