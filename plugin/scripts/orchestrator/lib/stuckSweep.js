@@ -15,7 +15,8 @@
 //   ciGreen       base red set by the CI watch: run the watch again for that commit; a green rerun clears it (CIW-1)
 //   fixFirst      base red, its fix task waiting without the unblock rule: label it `unblock` (JAM-3: jumps the slots)
 //   silent        silent past limits.silentMin with no gate run of its own: `resume --reason context` once, then ask
-//   partialGates  PARTIAL whose only gap is gates that never ran: the line with the receive command (receive runs them)
+//   partialGates  PARTIAL whose only gap is gates that never ran (partialGatesCandidate): start `receive` once (JAM-9b:
+//                 receive runs the quick gate on the tip and counts it DONE when green; otherwise it stays PARTIAL)
 //   staleReview   in review for stuck.reviewDays: a line for the board and the morning decide list (JAM-6)
 //   lostWaiter    the background `ravenseat wait` died without ending (its heartbeat stopped): one line
 //   stuckRun      a running wait-mode run with no output for stuck.runQuietMin (STUCK-RUN, owner 08.12)
@@ -23,6 +24,9 @@
 //   cancelledDep  depends_on a cancelled task with ONE known replacement (LH-11, lib/queueDiagnose.js replacers): moved
 //   pulseStale    the heartbeat of the last full sweep is older than 2 x stuck.pulseEveryMin (piggyback and board only)
 // A track waiting in the gate queue with a live ticket is not silent (1e): waitingForGate gives its place instead.
+// JAM-9b: partialGatesCandidate and partialUpgrade are receive's rule for such a PARTIAL (run the quick gate, DONE when
+// green; never with WIRE lines, owner questions or unfinished work); partialGatesReceive is the one call receive makes
+// (cli/merge/receiveChecks.mjs receiveEvidence). Tested in __tests__/receivePartialGates.test.ts.
 //
 // Pure apart from readMemory/writeMemory (the sweep's own small file <dataFolder>/stuck-sweep.json: the heartbeat, the
 // piggyback throttle and the once-keys). The caller gathers the facts and passes the deps that act (cli/pulseCheck.mjs
@@ -60,7 +64,7 @@ const STATES = Object.freeze([
   { state: 'ciGreen', title: 'Base red from the CI watch', safe: true, heavy: false, item: true },
   { state: 'fixFirst', title: 'Base fix task waiting behind the slots', safe: true, heavy: false, item: true },
   { state: 'silent', title: 'Silent track with no process', safe: true, heavy: true, item: true },
-  { state: 'partialGates', title: 'PARTIAL only because the gates never ran', safe: false, heavy: false, item: true },
+  { state: 'partialGates', title: 'PARTIAL only because the gates never ran', safe: true, heavy: false, item: true },
   { state: 'staleReview', title: 'Review older than the limit', safe: false, heavy: false, item: false },
   { state: 'lostWaiter', title: 'Background wait killed', safe: false, heavy: false, item: true },
   { state: 'stuckRun', title: 'Wait-mode run without output', safe: false, heavy: false, item: true },
@@ -80,6 +84,12 @@ const ageText = (ms) => {
   return h < 48 ? `${h} h` : `${Math.round(h / 24)} days`;
 };
 const short = (sha) => String(sha ?? '').slice(0, 7);
+/** The same commit: one full or abbreviated sha is a prefix of the other (at least 7 characters). */
+const sameCommit = (a, b) => {
+  const x = String(a ?? '').toLowerCase();
+  const y = String(b ?? '').toLowerCase();
+  return x.length >= 7 && y.length >= 7 && (x.startsWith(y) || y.startsWith(x));
+};
 
 /** The sweep's settings: the numbers with their defaults, and the switch per state (on unless false). */
 function setupFrom(cfg = {}) {
@@ -105,6 +115,85 @@ function partialOnlyGates(text) {
   if (/\bgates=RED\b/i.test(m[0])) return false;
   if (/\bgates=(-|NONE|NOTRUN|SKIPPED)(\s|$)/i.test(m[0])) return true;
   return /\bgates? (never ran|never run|did not run|could not run)\b|\bgate queue (was )?full\b/i.test(t);
+}
+
+/** Signs in a report that more than the gates is missing (JAM-9b): each one keeps the delivery PARTIAL. */
+const UNFINISHED_SIGNS = Object.freeze([
+  [/^\s*WIRE\s+\S+\s*\|/m, 'open WIRE lines'],
+  [/^#+\s*(remaining|not done|left to do|todo|unfinished)\b/im, 'a section with work that remains'],
+  [/\b(NOT MET|UNCLEAR)\b/, 'an acceptance criterion not met'],
+  [/\b(unfinished|not finished|not implemented|still to do|context cap)\b/i, 'the report says the work is unfinished'],
+]);
+
+/**
+ * JAM-9b, step 1 (before receive runs anything): may this PARTIAL delivery have its gates run by receive, so that a
+ * green run counts it as DONE? Only when the sole gap is gates that never ran (partialOnlyGates): no owner question
+ * (asked, or ownerQuestions=<n> above 0), no handover, at least one commit, and no sign of unfinished work in the report
+ * or the reply (UNFINISHED_SIGNS). Pure.
+ * @param {{ result?: object, reportText?: string, reply?: string, asked?: unknown, handover?: boolean, commits?: number }} o
+ * @returns {{ ok: boolean, why: string }}
+ */
+function partialGatesCandidate({ result = null, reportText = '', reply = '', asked = null, handover = false, commits = null } = {}) {
+  const no = (why) => ({ ok: false, why });
+  if (result?.status !== 'PARTIAL') return no('not a PARTIAL delivery');
+  const text = [reportText, reply].filter((t) => typeof t === 'string' && t).join('\n');
+  if (!partialOnlyGates(reportText) && !partialOnlyGates(reply)) return no('the report does not say the gates are the only gap');
+  if (asked) return no('unanswered owner questions');
+  const m = /^RESULT\s.*$/m.exec(text);
+  const q = m ? /\bownerQuestions=(\d+)/.exec(m[0]) : null;
+  if (q && Number(q[1]) > 0) return no('unanswered owner questions');
+  if (handover) return no('a handover (unfinished work)');
+  if (commits != null && Number(commits) < 1) return no('no commits');
+  for (const [re, why] of UNFINISHED_SIGNS) if (re.test(text)) return no(why);
+  return { ok: true, why: 'the only gap is gates that never ran' };
+}
+
+/**
+ * JAM-9b, step 2 (after receive's own quick gate on the delivered tip): does the PARTIAL count as DONE? Only for a
+ * candidate (partialGatesCandidate) whose gate check is green from ravenseat's own run (fresh or its stored evidence for
+ * the same tip), never from the track's word (source "track") and never off, deferred or timed out. Pure.
+ * @param {object} o  the partialGatesCandidate fields, and `gate` (receiveGates' { status, record })
+ * @returns {{ upgrade: boolean, why: string }}
+ */
+function partialUpgrade({ gate = null, tip = null, ...o } = {}) {
+  const c = partialGatesCandidate(o);
+  if (!c.ok) return { upgrade: false, why: c.why };
+  if (gate?.status !== 'green' || gate?.record?.ok !== true) return { upgrade: false, why: `receive's gates are not green (${gate?.status ?? 'not run'})` };
+  if (gate.record.source === 'track') return { upgrade: false, why: "the gates are only the track's word" };
+  // The green run must be for the delivered tip (when the caller knows it): a green gate on another commit says nothing.
+  if (tip && (!gate.record.tip || !sameCommit(gate.record.tip, tip)))
+    return { upgrade: false, why: `the green gate is not for the delivered tip ${short(tip)} (it ran on ${short(gate.record.tip) || 'an unknown commit'})` };
+  return { upgrade: true, why: "the only gap was gates that never ran, and receive's own gates are green" };
+}
+
+/**
+ * JAM-9b, the one call receive makes (cli/merge/receiveChecks.mjs receiveEvidence, with receive's intake fields): `run`
+ * says whether receive runs its quick gate on this PARTIAL (a candidate), and `after(gate)` gives the verdict on the gate
+ * check, with the result receive goes on with: DONE (upgraded_from PARTIAL) on an upgrade, else the result unchanged.
+ * Pure.
+ * `tip` (the delivered branch tip, when known): the green gate must be for that commit.
+ * @param {{ result?: object, reportText?: string|null, trackReply?: string|null, asked?: unknown, trackFound?: object, gi?: object, tip?: string|null }} intake
+ * @returns {{ run: boolean, why: string, after: (gate: object) => { upgrade: boolean, why: string, result: object } }}
+ */
+function partialGatesReceive({ result = null, reportText = '', trackReply = '', asked = null, trackFound = null, gi = null, tip = null } = {}) {
+  const facts = {
+    result,
+    reportText: reportText ?? '',
+    reply: trackReply ?? '',
+    asked,
+    handover: !!trackFound?.handover,
+    commits: gi?.commits ?? null,
+  };
+  const c = partialGatesCandidate(facts);
+  return {
+    run: c.ok,
+    why: c.why,
+    after(gate) {
+      const u = partialUpgrade({ ...facts, gate, tip });
+      if (!u.upgrade) return { ...u, result };
+      return { ...u, result: { ...result, status: 'DONE', upgraded_from: 'PARTIAL', upgrade_why: u.why } };
+    },
+  };
 }
 
 /** The place in the gate queue of a track that waits there with a live ticket, or holds a slot (1e), else null. */
@@ -163,14 +252,16 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
   for (const d of facts.deliveries ?? []) {
     const age = now - Number(d.mtimeMs ?? now);
     if (age < setup.receiveAfterMin * 60_000) continue;
-    if (d.status === 'PARTIAL' && partialOnlyGates(facts.reports?.[d.id])) {
+    // JAM-9b: only a real candidate (no WIRE lines, owner questions or unfinished work) gets this row; any other
+    // PARTIAL is a plain delivered row below (receive records it as PARTIAL, as before).
+    if (d.status === 'PARTIAL' && partialGatesCandidate({ result: { status: 'PARTIAL' }, reportText: facts.reports?.[d.id] ?? '' }).ok) {
       out.push({
         state: 'partialGates',
         task: d.id,
         key: `partialGates:${d.id}:${d.mtimeMs}`,
         text: `PARTIAL only because the gates never ran (written ${ageText(age)} ago)`,
-        next: `${cli} receive ${d.id}${scratch ? ` --scratchpad ${scratch}` : ''} (receive runs the quick gate on the delivered tip)`,
-        action: null,
+        next: `${cli} receive ${d.id}${scratch ? ` --scratchpad ${scratch}` : ''} (receive runs the quick gate on the delivered tip; green counts it DONE)`,
+        action: { kind: 'run', command: 'receive', args: [d.id, ...withScratch] },
       });
       continue;
     }
@@ -525,6 +616,9 @@ module.exports = {
   STATES,
   setupFrom,
   partialOnlyGates,
+  partialGatesCandidate,
+  partialUpgrade,
+  partialGatesReceive,
   waitingForGate,
   gateWaitText,
   swapDependency,
