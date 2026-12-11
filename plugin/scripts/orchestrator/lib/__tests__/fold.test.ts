@@ -15,6 +15,13 @@ import { pathToFileURL } from 'node:url';
 
 const F = require('../logic/fold.js');
 
+/** The child's env: the parent's without GIT_*, HOME and RAVENSEAT_* (hermeticEnv.test.ts), plus `extra`. */
+const childEnv = (extra: Record<string, string>): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const k of Object.keys(env)) if (/^(GIT_|RAVENSEAT_)/i.test(k) || k.toUpperCase() === 'HOME') delete env[k];
+  return { ...env, ...extra };
+};
+
 type Task = Record<string, unknown> & { id: string; status: string };
 const task = (id: string, extra: Record<string, unknown> = {}): Task => ({
   id,
@@ -196,7 +203,7 @@ describe('fold --suggest (cli/fold.mjs against a copy of the queue)', () => {
       process.execPath,
       ['--input-type=module', '-e', `await (await import(${JSON.stringify(CLI)})).cmdFold();`, 'queue.mjs', 'fold', ...args],
       {
-        env: { ...process.env, QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl'), ...env },
+        env: childEnv({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl'), ...env }),
         encoding: 'utf8',
       },
     );
@@ -245,7 +252,7 @@ describe('fold --suggest (cli/fold.mjs against a copy of the queue)', () => {
       `console.log(JSON.stringify({ why: here.why, mode: p.mode, has: p.tests.includes('plugin/scripts/orchestrator/lib/__tests__/fold.test.ts'), off: none.why }));`;
     const repo = join(__dirname, '..', '..', '..', '..', '..');
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', code, repo, folder], {
-      env: { ...process.env, QUEUE_FOLDER: folder, QUEUE_GIT: folder },
+      env: childEnv({ QUEUE_FOLDER: folder, QUEUE_GIT: folder }),
       encoding: 'utf8',
     });
     expect(r.stderr).toBe('');
