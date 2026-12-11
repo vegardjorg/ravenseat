@@ -46,6 +46,8 @@ const PRECEDENCE = Object.freeze({ pass: 0, ask: 1, force_ask: 2, deny: 3 });
 const GEMINI_APP_DATA = Object.freeze(['antigravity/brain', 'antigravity/playground']);
 /** The folder names in a shell line, as a whole path part (so `my.agents` or `.agentsx` is not one). */
 const HOOK_FOLDER_IN_SHELL = /(?:^|[\s"'`=\\/(;,|&<>])\.(?:agents|gemini)(?=$|[\s"'`\\/);,|&<>])/i;
+/** AG-INT-1c: AGENTS.md or GEMINI.md named in a shell line, as a whole file name. */
+const INSTRUCTION_FILE_IN_SHELL = /(?:^|[\s"'`=\\/(;,|&<>])(?:agents|gemini)\.md(?=$|[\s"'`\\/);,|&<>:])/i;
 
 /** A path part as Windows reads it: no `:stream` suffix, no trailing dots or spaces (`.agents.` is `.agents`). */
 const asWindowsReads = (part) => part.replace(/:.*$/, '').replace(/[. ]+$/, '');
@@ -56,6 +58,10 @@ function hookFileOf(filePath) {
   for (const k of PK.keys(filePath)) {
     const parts = k.toLowerCase().split('/').map(asWindowsReads);
     if (parts.includes('.agents')) return '.agents/';
+    // AG-INT-1c: AGENTS.md and GEMINI.md are instructions Antigravity loads by itself, at any folder level; a track
+    // that rewrites them steers every later run (protected at the merge too since TTM-3).
+    const last = parts[parts.length - 1];
+    if (last === 'agents.md' || last === 'gemini.md') return `${last === 'agents.md' ? 'AGENTS.md' : 'GEMINI.md'} (instructions Antigravity loads by itself)`;
     const appData = (i) => GEMINI_APP_DATA.includes(parts.slice(i + 1, i + 3).join('/'));
     if (parts.some((p, i) => p === '.gemini' && !appData(i))) return '.gemini/';
   }
@@ -63,7 +69,9 @@ function hookFileOf(filePath) {
 }
 
 const hookGuard = (what, role) => {
-  const reason = `Hook guard: ${what} holds the Antigravity hook setup (hooks.json, the bridge, the policy).`;
+  const reason = /^(AGENTS|GEMINI)\.md/.test(what)
+    ? `Hook guard: ${what}.`
+    : `Hook guard: ${what} holds the Antigravity hook setup (hooks.json, the bridge, the policy).`;
   return role === 'orchestrator'
     ? { kind: 'force_ask', reason: `${reason} Owner approval needed.` }
     : { kind: 'deny', reason: `${reason} Role "${role}" may not change it.` };
@@ -94,7 +102,8 @@ function shellHookGuard(text, input, context) {
     const what = hookFileOf(dir);
     if (what) return hookGuard(`${what} (the command's working folder)`, context.role);
   }
-  return HOOK_FOLDER_IN_SHELL.test(text) ? hookGuard('.agents/ or .gemini/', context.role) : null;
+  if (HOOK_FOLDER_IN_SHELL.test(text)) return hookGuard('.agents/ or .gemini/', context.role);
+  return INSTRUCTION_FILE_IN_SHELL.test(text) ? hookGuard('AGENTS.md or GEMINI.md', context.role) : null;
 }
 
 /** A guard deny wins at once; otherwise the stricter of the guard and the queue's own rule (a rule deny still wins). */

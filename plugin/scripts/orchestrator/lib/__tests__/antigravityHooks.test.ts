@@ -289,6 +289,21 @@ describe('antigravity policy binding', () => {
     expect(await run({ CommandLine: 'echo {} > .agents/hooks.json' })).toEqual({ decision: 'deny', reason: 'rule' });
   });
 
+  it('AGENTS.md and GEMINI.md at any level are denied for a track, by path and in a shell line (AG-INT-1c)', async () => {
+    const mod = createPolicy({ lookupRun: () => trackContext, assessWrite: pass, assessShell: pass, assessOtherTool: pass });
+    const repo = path.resolve('/home/fake-user/repo');
+    const write = (p: string) => hooks.evaluate(preTool('conv-worker-1', 'write_to_file', { TargetFile: p, CodeContent: 'x' }), { policy: mod.decide, runContext: trackContext });
+    for (const p of [path.join(repo, 'AGENTS.md'), path.join(repo, 'sub', 'GEMINI.md'), path.join(repo, 'agents.md')]) {
+      const denied = await write(p);
+      expect(denied.decision, p).toBe('deny');
+      expect(denied.reason, p).toMatch(/Hook guard: (AGENTS|GEMINI)\.md/);
+    }
+    for (const p of [path.join(repo, 'docs', 'my-agents.md'), path.join(repo, 'AGENTS.md.bak')]) expect(await write(p), p).toEqual({});
+    const shell = (line: string) => hooks.evaluate(preTool('conv-worker-1', 'run_command', { CommandLine: line }), { policy: mod.decide, runContext: trackContext });
+    for (const line of ['echo x >> AGENTS.md', 'Set-Content -Path "C:\\repo\\GEMINI.md" x']) expect((await shell(line)).decision, line).toBe('deny');
+    for (const line of ['cat docs/my-agents.md', 'git status']) expect(await shell(line), line).toEqual({});
+  });
+
   it('Antigravity app data under .gemini (brain artifacts, playground workspaces) is not a hook file; its config is (fix round 1, reviewer M1)', async () => {
     const mod = createPolicy({ lookupRun: () => trackContext, assessWrite: pass, assessShell: pass, assessOtherTool: pass });
     const home = path.resolve('/home/fake-user');
