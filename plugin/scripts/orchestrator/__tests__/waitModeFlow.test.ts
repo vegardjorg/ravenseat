@@ -71,14 +71,25 @@ function project(gates: string[], extra: object = {}) {
     const r = spawnSync(process.execPath, [RAVENSEAT, ...args], { encoding: 'utf8', env: { ...env, ...more }, cwd: repo });
     return { code: r.status, out: r.stdout ?? '', err: r.stderr ?? '', sec: (Date.now() - t0) / 1000 };
   };
-  const ran = (file: string) => {
+  // The same call without blocking, so two calls in their own projects can wait side by side (SLEEPS-1).
+  const runAsync = (args: string[], more: Record<string, string> = {}) =>
+    new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+      const child = spawn(process.execPath, [RAVENSEAT, ...args], { env: { ...env, ...more }, cwd: repo });
+      let out = '';
+      let err = '';
+      child.stdout.on('data', (d) => (out += String(d)));
+      child.stderr.on('data', (d) => (err += String(d)));
+      child.on('error', (e) => (err += `\n${e.message}`));
+      child.on('close', (code) => resolve({ code, out, err }));
+    });
+  const ran =(file: string) => {
     try {
       return fs.readFileSync(path.join(repo, file), 'utf8');
     } catch {
       return '';
     }
   };
-  return { run, ran, folder, repo, env };
+  return { run, runAsync, ran, folder, repo, env };
 }
 
 /** The RUNNING line's parts: the run id, the next command's arguments (after the CLI name) and the Bash timeout. */
@@ -147,13 +158,13 @@ describe('wait mode for long calls', () => {
     expect(p.ran('ran.txt')).toBe('start ');
   }, 60_000);
 
-  it('wait.blockSec 0 and QUEUE_WAIT=off keep the old blocking call', () => {
+  it('wait.blockSec 0 and QUEUE_WAIT=off keep the old blocking call', async () => {
     const off = project([fakeGate('ran.txt', 2500)], { wait: { blockSec: 0 } });
-    const a = off.run(['gates', '--quick']);
+    const env = project([fakeGate('ran.txt', 2500)]);
+    // Side by side: each 2.5 s gate is waited once for both (SLEEPS-1).
+    const [a, b] = await Promise.all([off.runAsync(['gates', '--quick']), env.runAsync(['gates', '--quick'], { QUEUE_WAIT: 'off', QUEUE_WAIT_BLOCK_SEC: '1' })]);
     expect(a.code).toBe(0);
     expect(a.out).toMatch(/ALL GREEN/);
-    const env = project([fakeGate('ran.txt', 2500)]);
-    const b = env.run(['gates', '--quick'], { QUEUE_WAIT: 'off', QUEUE_WAIT_BLOCK_SEC: '1' });
     expect(b.code).toBe(0);
     expect(b.out).toMatch(/ALL GREEN/);
     expect(b.out).not.toMatch(/RUNNING/);
@@ -224,8 +235,8 @@ describe('wait --pulse: the event pulse', () => {
       JSON.stringify({ id: 'gates-run111', command: 'gates', args: ['--quick'], what: 'ravenseat gates --quick', startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString() }),
     );
     fs.writeFileSync(path.join(runs, 'gates-run111.pid'), String(process.pid));
-    // Pulse every 0.6 s, timeout after 3.6 s: several silent pulses, then the normal TIMEOUT end.
-    const r = p.run(['wait', '--pulse', '--check-min', '0.01', '--timeout', '0.001']);
+    // Pulse every 0.6 s, timeout after 1.8 s (SLEEPS-1: was 3.6 s): several silent pulses, then the normal TIMEOUT end.
+    const r = p.run(['wait', '--pulse', '--check-min', '0.01', '--timeout', '0.0005']);
     expect(r.code).toBe(0);
     expect(r.out).toMatch(/pulse every 0\.01 min/);
     expect(r.out).toContain('TIMEOUT, nothing changed');
@@ -261,7 +272,8 @@ describe('wait --pulse: the event pulse', () => {
     expect(fs.existsSync(path.join(p.folder, 'orchestrator.json'))).toBe(false);
     expect(fs.existsSync(path.join(p.folder, 'pulse-check-said.json'))).toBe(false);
     // The same delivery, still not received: a restarted waiter keeps waiting (no loop on an item the session left).
-    const again = p.run(['wait', '--pulse', '--check-min', '0.01', '--timeout', '0.001', '--scratchpad', p.scratch]);
+    // Pulse every 0.6 s, timeout after 1.8 s: the delivery is seen by several pulses and wakes none.
+    const again = p.run(['wait', '--pulse', '--check-min', '0.01', '--timeout', '0.0005', '--scratchpad', p.scratch]);
     expect(again.code).toBe(0);
     expect(again.out).toContain('TIMEOUT, nothing changed');
     expect(again.out).not.toContain('PULSE ACTION');
