@@ -391,3 +391,46 @@ describe('ravenseat tidy: listing, demo folders and the doctor text', () => {
     expect(list[2]).toMatchObject({ detached: true, prunable: true });
   });
 });
+
+// TIDY-FAST-1: one target inspects one worktree; a track's own track-result.md never keeps a merged worktree; no
+// sizes unless asked.
+describe('ravenseat tidy: fast paths (TIDY-FAST-1)', () => {
+  it('scan with only: the main checkout and the target, nothing else, and no branch or demo walk', () => {
+    const p = project();
+    const a = p.worktree('merged-a');
+    p.worktree('merged-b');
+    p.worktree('merged-c');
+    const picture = T.scan(p.opts({ only: a, sizes: false }));
+    expect(picture.worktrees).toHaveLength(2);
+    expect(picture.worktrees[1].path.toLowerCase()).toBe(a.toLowerCase());
+    expect(picture.branches).toEqual([]);
+    expect(T.tidyWorktree(a, p.opts()).status).toBe('would-remove');
+  });
+
+  it('an untracked track-result.md does not keep a merged worktree; any other untracked or a tracked change does; an unmerged one stays', () => {
+    const p = project();
+    const report = p.worktree('merged-r');
+    fs.writeFileSync(path.join(report, 'track-result.md'), 'RESULT status=DONE\n');
+    const other = p.worktree('merged-o');
+    fs.writeFileSync(path.join(other, 'track-result.md'), 'x\n');
+    fs.writeFileSync(path.join(other, 'notes.txt'), 'x\n');
+    const tracked = p.worktree('merged-t');
+    fs.appendFileSync(path.join(tracked, 'merged-t.txt'), 'changed\n');
+    const open = p.worktree('open-u', { merged: false });
+    fs.writeFileSync(path.join(open, 'track-result.md'), 'x\n');
+    const picture = T.scan(p.opts({ sizes: false }));
+    const by = (wt: string) => picture.worktrees.find((w: { path: string }) => w.path.toLowerCase() === wt.toLowerCase());
+    expect(by(report).removable).toBe(true);
+    expect(by(other).dirty).toBe(1);
+    expect(by(tracked).dirty).toBe(1);
+    expect(by(open).removable).toBe(false);
+    expect(T.scan(p.opts({ sizes: false, ignoreUntracked: [] })).worktrees.find((w: { path: string }) => w.path.toLowerCase() === report.toLowerCase()).dirty).toBe(1);
+  });
+
+  it('the command lists without sizes by default and measures them with --sizes', () => {
+    const p = project();
+    p.worktree('merged-s');
+    expect(p.cli().out).toMatch(/size not measured, --sizes/);
+    expect(p.cli('--sizes').out).not.toMatch(/size not measured/);
+  });
+});

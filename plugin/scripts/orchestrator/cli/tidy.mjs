@@ -15,6 +15,7 @@
 //                                      ONE named worktree now (FR-18): the same rules without the age rule; read only
 //                                      without --execute; with it, no question, and the merged branch goes too
 //   --json                             the read-only picture as JSON
+//   --sizes                            also the folder sizes (off by default: it walks every file of every worktree)
 //
 // Never touches the main checkout or the worktree it runs in, never `git worktree remove`, never `git branch -D`.
 // The push guard denies the command to queue agents (it is not in lib/pushGuard.js AGENT_QUEUE_COMMANDS): deleting is
@@ -65,25 +66,27 @@ function facts(w) {
   return out.join(', ');
 }
 
-function printPicture(p, { demo }) {
+function printPicture(p, { demo, sizes = true }) {
   const others = p.worktrees.filter((w) => !w.isMain);
+  // TIDY-FAST-1: without --sizes nothing was measured, so no "0 B" is printed.
+  const st = (bytes, capped) => (sizes ? T.sizeText(bytes, capped) : 'size not measured, --sizes');
   console.log(`Worktrees git knows about (besides the main checkout): ${others.length}`);
   for (const w of others) {
     const what = w.removable ? 'can go' : 'stays ';
-    const size = w.missing ? '' : `, ${T.sizeText(w.bytes, w.capped)}`;
+    const size = w.missing || !sizes ? '' : `, ${T.sizeText(w.bytes, w.capped)}`;
     console.log(`  ${what}  ${w.path}${w.branch ? ` (${w.branch})` : ' (detached)'}`);
     console.log(`          ${w.missing ? 'folder gone' : facts(w)}${size}${w.removable ? '' : `; stays because: ${w.reason}`}`);
   }
   const t = p.totals;
-  console.log(`\nWorktrees that can be removed: ${t.worktrees} (${T.sizeText(t.worktreeBytes, t.capped)})`);
+  console.log(`\nWorktrees that can be removed: ${t.worktrees} (${st(t.worktreeBytes, t.capped)})`);
   console.log(`Merged branches with no worktree (${PREFIX}*): ${t.branches}`);
   for (const b of p.branches) console.log(`  ${b.name}`);
-  console.log(`Demo folders: ${t.demos} (${T.sizeText(t.demoBytes)}), not worktrees; removed only with --demo --execute`);
-  if (demo) for (const d of p.demos) console.log(`  ${d.path} (${T.sizeText(d.bytes, d.capped)})`);
+  console.log(`Demo folders: ${t.demos} (${st(t.demoBytes)}), not worktrees; removed only with --demo --execute`);
+  if (demo) for (const d of p.demos) console.log(`  ${d.path} (${st(d.bytes, d.capped)})`);
   const c = p.cleanCopies;
   console.log(
     c.count
-      ? `Clean-gate copies: ${c.count} in ${c.folder} (${T.sizeText(c.bytes)}). Clean gates (GOS-1) are not built yet, so tidy leaves them alone.`
+      ? `Clean-gate copies: ${c.count} in ${c.folder} (${st(c.bytes)}). Clean gates (GOS-1) are not built yet, so tidy leaves them alone.`
       : 'Clean-gate copies: none (clean gates, GOS-1, are not built yet).',
   );
 }
@@ -129,12 +132,13 @@ export async function cmdTidy() {
   if (a.includes('--worktree')) return tidyOne(a[a.indexOf('--worktree') + 1], execute);
   const demo = a.includes('--demo');
   const yes = a.includes('--yes');
-  const picture = T.scan(tidyOptions());
+  // TIDY-FAST-1: no folder sizes by default (a walk of up to 400k files per worktree); --sizes asks for them.
+  const picture = T.scan(tidyOptions({ sizes: a.includes('--sizes') }));
   if (a.includes('--json')) {
     console.log(JSON.stringify(picture, null, 2));
     return;
   }
-  printPicture(picture, { demo });
+  printPicture(picture, { demo, sizes: a.includes('--sizes') });
   if (!execute) {
     console.log(`\nNothing was changed. To remove what can go: ${CLI} tidy --execute${picture.totals.demos ? ` (demo folders: ${CLI} tidy --demo --execute)` : ''}`);
     return;

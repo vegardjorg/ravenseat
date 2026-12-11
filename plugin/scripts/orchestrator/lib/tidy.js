@@ -46,6 +46,8 @@ const ACTIVE = new Set(['running', 'review', 'picked', 'external']);
 const DEMO_NAME = /-(demo|shots)$/i;
 /** A size walk stops after this many entries and says "at least". */
 const SIZE_CAP = 400_000;
+/** TIDY-FAST-1: untracked files at a worktree's root that never keep a merged worktree (scan's ignoreUntracked). */
+const IGNORE_UNTRACKED = Object.freeze(['track-result.md']);
 
 /** git, read only (GIT_OPTIONAL_LOCKS=0: git status does not rewrite the index). */
 function gitIn(cwd) {
@@ -269,7 +271,12 @@ function scan(o) {
   const git = gitIn(main);
   const list = gitIn(main)(['worktree', 'list', '--porcelain']);
   if (!list.ok) throw new Error(`git worktree list failed: ${list.error}`);
-  const all = parseWorktrees(list.out).filter((w) => !w.bare);
+  const listed = parseWorktrees(list.out).filter((w) => !w.bare);
+  // TIDY-FAST-1: `only` (one target path) inspects the main checkout and that worktree, not every worktree in the
+  // repo (git status and merge-base per worktree made tidy --execute O(N^2) over 100+ worktrees).
+  const all = o.only ? listed.filter((w, i) => i === 0 || same(w.path, o.only)) : listed;
+  // TIDY-FAST-1: untracked files that never block removal of a merged worktree (a track's own report).
+  const ignoreUntracked = new Set((o.ignoreUntracked ?? IGNORE_UNTRACKED).map((x) => String(x).replace(/\\/g, '/')));
   const mainPath = all[0]?.path ?? main;
   const mainBranch = all[0]?.branch ?? null;
   const keep = protectedBranches({ base, production: o.production, exclude: o.exclude, mainBranch });
@@ -296,7 +303,10 @@ function scan(o) {
     };
     if (!isMain && !missing) {
       const s = gitIn(w.path)(['status', '--porcelain']);
-      f.dirty = s.ok ? s.out.split('\n').filter(Boolean).length : -1;
+      // Only an untracked line (`?? <path>`) on the allowlist is left out, and only on a merged worktree; a tracked
+      // change or any other untracked file still counts.
+      const harmless = (l) => f.merged && l.startsWith('?? ') && ignoreUntracked.has(l.slice(3).trim().replace(/^"|"$/g, ''));
+      f.dirty = s.ok ? s.out.split('\n').filter(Boolean).filter((l) => !harmless(l)).length : -1;
       f.recent = minAgeHours > 0 && now - lastChangedMs(w.path) < minAgeHours * 3600e3;
     }
     f.reason = keepReason(f);
@@ -305,6 +315,11 @@ function scan(o) {
     if (sizes && !isMain && !missing && (sizes !== 'removable' || f.removable)) Object.assign(f, folderSize(w.path));
     return f;
   });
+
+  if (o.only) {
+    const removable = worktrees.filter((w) => w.removable);
+    return { worktrees, branches: [], demos: [], cleanCopies: null, totals: { worktrees: removable.length, worktreeBytes: 0, capped: false, branches: 0, demos: 0, demoBytes: 0 } };
+  }
 
   // Branches with the prefix, merged, with no worktree, of no active task.
   const checkedOut = new Set(all.map((w) => w.branch).filter(Boolean));
@@ -536,7 +551,7 @@ function tidyBranch(branch, o) {
  * 'error', reason, path, branch: null | 'deleted' | 'kept: <why>' }.
  */
 function tidyWorktree(target, o) {
-  const picture = scan({ ...o, minAgeHours: 0, sizes: false });
+  const picture = scan({ ...o, minAgeHours: 0, sizes: false, only: target });
   const w = picture.worktrees.find((x) => same(x.path, target));
   if (!w) return { status: 'unknown', reason: 'not a worktree git knows (git worktree list)', path: path.resolve(target), branch: null };
   const out = { path: w.path, branchName: w.branch, branch: null };
@@ -566,6 +581,7 @@ function doctorText(t, cli = 'ravenseat') {
 module.exports = {
   ACTIVE,
   DEMO_NAME,
+  IGNORE_UNTRACKED,
   parseWorktrees,
   linksInside,
   folderSize,
