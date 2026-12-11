@@ -1,0 +1,2 @@
+node scripts/orchestrator/queue.mjs mode [lite|full] [--i-understand --by owner]   (show the mode, or write it into
+     queue.config.json; full to lite weakens a guard, so it needs the owner flags, cli/settings.mjs guardWeakening)

@@ -1,0 +1,6 @@
+node scripts/orchestrator/queue.mjs classify [--file <in.json>] [--without-project] [--disagree] [--execute] [--json]
+     (project proposals: longest prefix, the plan in source/mission, fileRoot (`project <pid> --file-root <path ...>`).
+      Without --file: tasks in the queue, "move" (confident proposals for tasks without a project; --execute sets them) and
+      "Sort" (uncertain ones, or disagreeing with the project they have; never changed automatically). --file: proposals for an add file.)
+`add` warns when the project is missing (with the proposal and the signal) or conflicts with strong signals, and about a feature
+that is not in the project's `features`. `project` warns about one-char prefixes and overlapping prefixes.

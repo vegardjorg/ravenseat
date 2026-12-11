@@ -18,6 +18,9 @@
 //             can answer the guards' approval questions (approvals.ask, push.ownerAsk) without you. Only named, never
 //             changed: the hook may be yours on purpose (lib/approvalAsk.js permissionHookFindings).
 //   away-mode INFO with approvals.mode, whether the owner is away now, and the open queued asks (lib/awayMode.js).
+//   node-modules  WARN when package.json lists dependencies and the main checkout's node_modules is missing, empty, or has
+//             no .bin and none of the packages (FR-51: a worktree removal through a junction emptied it); INFO when the
+//             folder cannot be read. Tested in lib/__tests__/doctorMainModules.test.ts.
 // Git runs read-only (rev-parse, diff --name-only, merge-base --is-ancestor). Nothing is written.
 //
 // Kept apart from cli/doctor.mjs so other doctor changes merge cleanly. Used by: cli/doctor.mjs (REPO_CHECKS).
@@ -192,5 +195,57 @@ export function checkAwayMode({ cfg = CONFIG, folder = FOLDER } = {}) {
   return [info('away-mode', `${s.text}${note}`, fix)];
 }
 
+/**
+ * node-modules (DOCTOR-NM, FR-18 and FR-51): the main checkout's node_modules is missing or emptied. Twice a worktree
+ * removal on Windows went through a node_modules junction and emptied the main tree's folder; tidy --worktree and
+ * WT-FREE-B made that rarer, but nothing told the user afterwards, and every gate then fails in a confusing way.
+ * Only when package.json lists dependencies. WARN when node_modules is missing or empty, or has no .bin and none of the
+ * listed packages; fix: npm ci (npm install without a lockfile). Fails open: a folder that cannot be read is INFO, and a
+ * missing or unreadable package.json gives no row. Read only.
+ */
+export function checkMainNodeModules({ root = MAIN_TREE } = {}) {
+  let pkg;
+  try {
+    pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  } catch {
+    return []; // no package.json (or a broken one): not a node project, or another check's business
+  }
+  const names = [
+    ...new Set(
+      ['dependencies', 'devDependencies', 'optionalDependencies'].flatMap((k) =>
+        pkg?.[k] && typeof pkg[k] === 'object' && !Array.isArray(pkg[k]) ? Object.keys(pkg[k]) : [],
+      ),
+    ),
+  ];
+  if (!names.length) return [];
+  const folder = path.join(root, 'node_modules');
+  const lock = ['package-lock.json', 'npm-shrinkwrap.json'].some((f) => fs.existsSync(path.join(root, f)));
+  const fix = `in the main checkout: cd ${quote(root)} && ${lock ? 'npm ci' : 'npm install'} (a worktree removal through a node_modules link can empty it, FR-51)`;
+  let entries;
+  try {
+    entries = fs.readdirSync(folder);
+  } catch (e) {
+    if (e?.code === 'ENOENT') return [warn('node-modules', `the main checkout's node_modules is missing (${names.length} dependencies in package.json)`, fix)];
+    return [info('node-modules', `could not read the main checkout's node_modules (${e?.code ?? 'error'}); not checked`, null)];
+  }
+  if (!entries.length) return [warn('node-modules', `the main checkout's node_modules is empty (${names.length} dependencies in package.json)`, fix)];
+  if (entries.includes('.bin')) return [ok('node-modules', `the main checkout's node_modules has ${entries.length} entries and .bin`)];
+  // No .bin: fine when the packages are there (a project whose dependencies have no commands has no .bin).
+  const present = names.filter((n) => fs.existsSync(path.join(folder, ...n.split('/'), 'package.json'))).length;
+  if (present) return [ok('node-modules', `the main checkout's node_modules has ${present} of ${names.length} listed packages (no .bin)`)];
+  return [warn('node-modules', `the main checkout's node_modules has no .bin and none of the ${names.length} packages in package.json`, fix)];
+}
+
+/**
+ * cost-guard (COST-OPT, owner 10.12): INFO with costGuard.mode and costGuard.factor (lib/costGuard.js settings), so the
+ * owner sees whether the orchestrator gets cost notices and at what multiple. Read only.
+ */
+export function checkCostGuard({ cfg = CONFIG } = {}) {
+  const s = require('./lib/costGuard.js').settings(cfg);
+  return s.mode === 'off'
+    ? [info('cost-guard', 'costGuard.mode off: no cost measurement, no notice and no log row', `${CLI} settings set costGuard.mode notify turns it on`)]
+    : [info('cost-guard', `costGuard.mode notify: a running track that passes ${s.factor}x its baseline (class average or own estimate) gives the orchestrator one notice`, null)];
+}
+
 /** The checks in the order cmdDoctor prints them. */
-export const REPO_CHECKS = [checkMergeHead, checkDisableAllHooks, checkPermissionHooks, checkDoneInBase, checkAwayMode];
+export const REPO_CHECKS = [checkMergeHead, checkDisableAllHooks, checkPermissionHooks, checkDoneInBase, checkAwayMode, checkMainNodeModules, checkCostGuard];

@@ -4,6 +4,7 @@
 // Why: `ravenseat help` was a 200-line wall filtered out of the comment in queue.mjs (descriptions stopped mid-sentence and
 // internal scripts were listed as if users run them), and a typo printed every command on one line. The texts and the
 // suggestion are pure (lib/cliHelp.js) and tested here; ravenseat.mjs and queue.mjs are run once each to see they use them.
+// Since USAGE-PER-CMD the usage text is one file per command in usage/ (usage/index.js), no longer the comment in queue.mjs.
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -28,15 +29,29 @@ const H = require('../cliHelp') as {
   knownCommands: (scripts?: string[]) => string[];
 };
 
+const U = require('../../usage/index.js') as {
+  USAGE_DIR: string;
+  renderCommand: (text: string, ravenseat?: string) => string[];
+  toSource: (texts: string[]) => string;
+  commands: (dir?: string) => string[];
+  topics: (dir?: string) => string[];
+  commandLines: (command: string, ravenseat?: string, dir?: string) => string[] | null;
+  topicLines: (topic: string, ravenseat?: string, dir?: string) => string[] | null;
+  usageSource: (dir?: string) => string;
+  useText: (ravenseat?: string, dir?: string) => string;
+};
+
 const DIR = path.resolve(__dirname, '..', '..');
 const CLI = path.join(DIR, 'ravenseat.mjs');
-const SOURCE = fs.readFileSync(path.join(DIR, 'queue.mjs'), 'utf8');
+const QUEUE_SOURCE = fs.readFileSync(path.join(DIR, 'queue.mjs'), 'utf8');
+/** The usage text, one file per command (usage/<command>.txt), in the comment form lib/cliHelp.js reads. */
+const SOURCE = U.usageSource();
 const SCRIPTS = fs
   .readdirSync(DIR)
   .filter((f) => f.endsWith('.mjs') && !f.startsWith('hook-') && f !== 'ravenseat.mjs')
   .map((f) => f.slice(0, -'.mjs'.length));
 /** The command words queue.mjs really dispatches on. */
-const DISPATCHED = new Set([...SOURCE.matchAll(/command === '([A-Za-z-]+)'/g)].map((m) => m[1]));
+const DISPATCHED = new Set([...QUEUE_SOURCE.matchAll(/command === '([A-Za-z-]+)'/g)].map((m) => m[1]));
 
 describe('the command lists', () => {
   it('QUEUE_COMMANDS is exactly what queue.mjs dispatches on', () => {
@@ -59,6 +74,51 @@ describe('the command lists', () => {
 
   it('the internal scripts exist', () => {
     for (const s of H.INTERNAL_SCRIPTS) expect(SCRIPTS, s).toContain(s);
+  });
+});
+
+// USAGE-PER-CMD (review 2026-12-10, section 2.2): the 988-line usage comment in queue.mjs is one file per command.
+describe('the usage files (usage/<command>.txt)', () => {
+  it('every dispatched command has exactly one usage file, and every file is a dispatched command', () => {
+    expect([...U.commands()].sort()).toEqual([...DISPATCHED].sort());
+  });
+
+  it('each file holds only its own command: every usage line names the file\'s command word', () => {
+    for (const c of U.commands()) {
+      const text = fs.readFileSync(path.join(U.USAGE_DIR, `${c}.txt`), 'utf8');
+      const words = [...text.matchAll(/^node scripts\/orchestrator\/queue\.mjs (\S+)/gm)].map((m) => m[1]);
+      expect(words.length, c).toBeGreaterThan(0);
+      for (const w of words) expect(w, c).toBe(c);
+    }
+  });
+
+  it('queue.mjs no longer carries the usage: no usage line, and the header is short', () => {
+    expect(QUEUE_SOURCE).not.toMatch(/^\/\/\s+node scripts\/orchestrator\/queue\.mjs \S/m);
+    const header = QUEUE_SOURCE.split('\n').findIndex((l, i) => i > 1 && /^\/\/ =+/.test(l));
+    expect(header).toBeGreaterThan(0);
+    expect(header).toBeLessThan(40);
+  });
+
+  it('the topics (notes for no single command) are there and never shadow a command', () => {
+    expect(U.topics()).toEqual(expect.arrayContaining(['exit-codes', 'task-fields', 'load-guard']));
+    for (const t of U.topics()) expect(DISPATCHED.has(t), t).toBe(false);
+    expect(U.topicLines('exit-codes')![0]).toMatch(/^Exit codes: 0 ok/);
+  });
+
+  it('renderCommand indents, names ravenseat, keeps notes; toSource gives the comment form back', () => {
+    const text = 'node scripts/orchestrator/queue.mjs x [--a]   (one\n     two)\nA note.\n\nnode scripts/orchestrator/queue.mjs x b\n';
+    expect(U.renderCommand(text)).toEqual(['  ravenseat x [--a]   (one', '       two)', '  A note.', '', '  ravenseat x b']);
+    expect(H.usageBlocks(U.toSource([text]))).toEqual([
+      { command: 'x', lines: ['  ravenseat x [--a]   (one', '       two)'] },
+      { command: 'x', lines: ['  ravenseat x b'] },
+    ]);
+  });
+
+  it('a name that is not a plain word reads nothing (no path out of the folder)', () => {
+    expect(U.commandLines('../queue')).toBeNull();
+    expect(U.commandLines('nope')).toBeNull();
+    expect(U.topicLines('../index')).toBeNull();
+    expect(U.commands(path.join(os.tmpdir(), 'ravenseat-no-such-usage-dir'))).toEqual([]);
   });
 });
 
@@ -187,6 +247,36 @@ describe('ravenseat.mjs (spawned)', () => {
     expect(r.stdout).toContain('Orchestrator:');
     expect(r.stdout.split('\n').length).toBeLessThan(30);
     expect(run('help', 'merge').stdout).toContain('--allow-guard');
+  });
+
+  it('help <command> prints that command\'s usage file in full, notes included; help <topic> a topic', () => {
+    const r = run('help', 'resolve');
+    expect(r.status).toBe(0);
+    expect(r.stdout).toMatch(/^ {2}ravenseat resolve <question>/);
+    expect(r.stdout).toContain('waiting_on` takes ONLY registered question ids');
+    expect(r.stdout).not.toContain('ravenseat fill');
+    expect(run('resolve', '--help').stdout).toBe(r.stdout);
+    const t = run('help', 'exit-codes');
+    expect(t.status).toBe(0);
+    expect(t.stdout).toMatch(/^Exit codes: 0 ok/);
+  });
+
+  it('help all lists every command and the topics', () => {
+    const r = run('help', 'all');
+    expect(r.status).toBe(0);
+    for (const c of ['fill', 'away', 'explain', 'run']) expect(r.stdout, c).toMatch(new RegExp(`^ {2}ravenseat ${c}\\b`, 'm'));
+    expect(r.stdout).toMatch(/^Topics \(ravenseat help <topic>\): .*exit-codes/m);
+  });
+
+  it('queue.mjs without a command lists every command word, exit 0', () => {
+    const r = spawnSync(process.execPath, [path.join(DIR, 'queue.mjs')], {
+      encoding: 'utf8',
+      env: { ...process.env, QUEUE_FOLDER: path.join(os.tmpdir(), 'ravenseat-help-test-unused') },
+    });
+    expect(r.status).toBe(0);
+    const out = r.stdout + r.stderr;
+    expect(out).toMatch(/one of: activeOnes, add, /);
+    for (const c of DISPATCHED) expect(out, c).toContain(c);
   });
 
   it('an unknown command goes through queue.mjs: one line with the suggestion, exit 1', () => {

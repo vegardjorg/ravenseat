@@ -237,3 +237,53 @@ describe('gatePrograms and programFound (doctor: a gate whose program is not ins
     expect(K.programFound({ program: 'pytest', path: false }, win)).toBe(false);
   });
 });
+
+describe('detectChecks in a monorepo (TTM-4: workspace layouts)', () => {
+  const ws = (extra: Record<string, string> = {}) => {
+    const files: Record<string, string> = {
+      'package.json': JSON.stringify({ name: 'root', private: true, workspaces: ['packages/*'], scripts: { build: 'turbo run build' } }),
+      'packages/a/package.json': JSON.stringify({ name: '@x/a', scripts: { lint: 'eslint .', test: 'vitest run' }, devDependencies: { eslint: '9' } }),
+      'packages/b/package.json': JSON.stringify({ name: '@x/b', scripts: { build: 'tsc' } }),
+      ...extra,
+    };
+    return {
+      exists: (f: string) => f in files || Object.keys(files).some((k) => k.startsWith(`${f}/`)),
+      read: (f: string) => files[f] ?? null,
+      list: (dir: string) => Object.keys(files).filter((f) => f.startsWith(`${dir}/`)).map((f) => f.slice(dir.length + 1)),
+    };
+  };
+  it('a fixture monorepo with eslint only in packages/a: the lint and test checks of that package are seen', () => {
+    const found = K.detectChecks(ws());
+    expect(found.checks).toEqual([
+      { kind: 'lint', command: 'npm run lint --workspace=packages/a', source: 'packages/a/package.json' },
+      { kind: 'test', command: 'npm test --workspace=packages/a', source: 'packages/a/package.json' },
+      { kind: 'build', command: 'npm run build', source: 'package.json' },
+    ]);
+    // the packages are listed with their check scripts
+    expect(found.workspace).toMatchObject({
+      tools: ['npm'],
+      packages: [
+        { dir: 'packages/a', name: '@x/a', scripts: { lint: 'eslint .', test: 'vitest run' } },
+        { dir: 'packages/b', name: '@x/b', scripts: { build: 'tsc' } },
+      ],
+      more: 0,
+    });
+  });
+  it('runs a package script the way the package manager selects a workspace', () => {
+    const lint = (extra: Record<string, string>) => K.detectChecks(ws(extra)).checks.find((c: { kind: string }) => c.kind === 'lint').command;
+    expect(lint({ 'pnpm-lock.yaml': '', 'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n" })).toBe('pnpm --filter @x/a run lint');
+    expect(lint({ 'yarn.lock': '' })).toBe('yarn workspace @x/a run lint');
+  });
+  it('a root check of the same kind wins: package checks only fill a kind the root lacks', () => {
+    const files = ws({ 'package.json': JSON.stringify({ workspaces: ['packages/*'], scripts: { lint: 'turbo run lint' } }) });
+    expect(K.detectChecks(files).checks.map((c: { command: string }) => c.command)).toEqual([
+      'npm run lint',
+      'npm test --workspace=packages/a',
+      'npm run build --workspace=packages/b',
+    ]);
+  });
+  it('a workspace gate is not taken for a missing root script', () => {
+    const root = JSON.stringify({ workspaces: ['packages/*'], scripts: {} });
+    expect(K.missingScripts(['npm run lint --workspace=packages/a', 'npm test -w packages/a', 'npm run lint'], root)).toEqual(['npm run lint']);
+  });
+});

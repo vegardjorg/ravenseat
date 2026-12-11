@@ -1,12 +1,13 @@
 ---
 name: review
-description: Review an area of the project (a path, feature or project) through a lens (security, logic, ux, architecture or free text) with read-only Opus review agents, then turn the findings into work - one-off bugs into fix tasks, repeatable mistakes into gate proposals (a new check in the project's own CI, red first), and design questions into owner questions or plan entries - after ONE question to the owner. Records the review in the plan register. Use when the user types "/review …", "/ravenseat:review …", "review <area> for <lens>", or wants a full review whose findings grow the project's gates.
+description: Review an area of the project (a path, feature or project) through a lens (security, logic, ux, architecture or free text) with read-only Opus review agents, then turn the findings into work - one-off bugs into fix tasks, repeatable mistakes into gate proposals (a new check in the project's own CI, red first), and design questions into owner questions or plan entries - after ONE question to the owner. Records the review in the plan register. With "audit <area|all>": a periodic, resumable audit that records a verdict for every checklist item per unit and diffs runs (ravenseat audit). Use when the user types "/review …", "/ravenseat:review …", "review <area> for <lens>", "audit <area>", or wants a full review whose findings grow the project's gates.
 ---
 
 # /ravenseat:review: review an area and grow the gates
 
 Argument: **$ARGUMENTS**. The form is `<area> [<lens>]`: the area is a path, a feature or a project name; the lens is
 `security`, `logic`, `ux`, `architecture` or free text (e.g. "offline behaviour"). No lens: ask.
+`audit <area|all> [<lens>]` is the periodic, resumable audit: follow **Audit mode** at the end instead of steps 1 to 3.
 
 **You review and register; you never fix.** Do not change code or tests, do not start tracks, do not run `ravenseat start`,
 `set` or `fill`. Nothing is added to the queue or the plan register before the owner has answered the question in
@@ -128,3 +129,67 @@ Findings the owner did not add stay in the summary as "not added: <n>", so a lat
 
 One short closing line: the record id, the task ids by class, the question ids, and the next step (the orchestrator
 approves the proposals, or `ravenseat approve <ids>`).
+
+## Audit mode (`/ravenseat:review audit <area|all> [<lens>]`)
+
+A review remembers what it found; an audit also records what it checked. Every unit (a part of the area x one
+checklist section) ends with a verdict per checklist item, so a later run can say what changed, what is fixed and
+what was not looked at again. `ravenseat audit` owns the files (0 tokens); you and the review agents do the reading.
+- **Not for pending changes:** a branch's pending changes go to Claude Code's built-in `/security-review`; bring its
+  findings in with `ravenseat finding log --source external:security-review` if wanted. The audit is the periodic
+  sweep over an area or the repo. Recurrence is the owner starting a run or Claude Code's own scheduling, never ours.
+- **Guidance first:** `/ravenseat:review audit` with no area explains the mode and asks ONE question for the scope.
+  A run starts only on an explicit area (or `all`).
+- **Lens:** default `security` (checklist `audit-checklists/security.json`, versioned; a project adds items in
+  `docs/queue/audit-checklists/security.json`). Another lens needs its checklist file first.
+
+**A1. Scope.** `ravenseat audit resume` first when a run of this lens is open (a session that ended leaves units
+handed out); otherwise `ravenseat audit init <lens> <path>...` (`all`: no path). It prints the parts, the units, the
+carried units (unchanged since the prior run, listed, never hidden) and the parts over the size cap. Keep the scope
+to code that can hold a control: pass the source folders, not style sheets or generated files. More than about 30
+planned units or an oversized part: tell the owner and suggest a narrower scope or the riskiest parts first. A
+scoped run is partial and says so; one run never claims the repo is clean.
+
+**A2. Threat model first.** One short step per run (you, or one `reviewer-area` agent with the prompt "audit recon"
+and the scope): the actors (who can reach the code, with what authority), the trust boundaries, the entry points
+(routes, CLI commands, hooks, files read, webhooks, agent prompts) and per boundary the STRIDE letters that apply.
+At most about 300 words; it goes into every agent prompt. A flow that crosses folders (auth, webhooks, the
+plugin and agent boundary) is its own unit of work: one agent gets the files at both ends, and its answer is recorded
+on the unit that holds the sink (name the flow in the record).
+
+**A3. Hand out.** `ravenseat audit next --n <k> --json` (default 3 units and about 150,000 tokens; `--unit <id>` for
+one). It marks the units in progress and prints their files and items; `stop` and `left` say why it stopped. Units of
+the same part go to ONE agent, so the files are read once.
+
+**A4. Agents (read only, in parallel, in the same turn).** `subagent_type: ravenseat:reviewer-area` (vendored:
+`reviewer-area`), Opus. The prompt per agent: "audit", the run id, the lens, its units exactly as `audit next`
+printed them, the threat model lines for its part, and "Answer in your audit format: the AUDIT line first, one json
+block." Note the token count the Agent tool reports for each agent: it is the run's cost.
+
+**A5. Challenge, then record.** Before you record, every confirmed H and M finding goes to a fresh `reviewer-area`
+agent that did not find it, with the prompt "challenge" and the finding record. Its `CHALLENGE` line decides:
+confirmed stays; needs_validation becomes that verdict in the answer (blockers and validation plan, no severity);
+rejected becomes a rejected record with the reason. Then save the agent's json block (with those changes) as
+`<dataFolder>/mission/audit-<run id>-<n>.json` and run `ravenseat audit record <file>`. A refused file wrote
+nothing: give the reason to the same agent once, or record the unit `blocked` with the reason. An answer that is all
+ok on thin evidence is kept as `shallow` (deferred); `ravenseat audit resume --shallow` plans it again.
+Repeat A3 to A5 until `audit next` has none left or the budget for this session is spent.
+
+**A6. Report and ONE question.** `ravenseat audit report` (writes `report.md` in the run folder) and, from the
+second run on, `ravenseat audit diff`: new, still open, fixed (only when its unit was reviewed again), not re-checked,
+dismissed. The short report of step 4, plus: scope and "partial" when it was scoped, the checklist version, units
+covered / carried / finding / blocked / deferred / shallow, the cost (tokens and agents), and the diff counts. Then
+the same ONE question as step 4, and steps 5 and 6, with these rules:
+- **confirmed, one-off:** a fix task. Its mission starts with a red test on the unchanged code (red first), then the
+  fix. No attack code is run outside the project's own test commands.
+- **the same checklist item failing in two or more units, or a class that repeats in the finding log:** a gate
+  proposal (`ravenseat gate`), red first.
+- **needs_validation:** a registered owner question (often a deployment fact only the owner can check), never a fix
+  task.
+- **hardening notes:** the batch queue or a plan entry, low. **rejected:** nothing; the record keeps the next run
+  from raising it again.
+- **The record** (step 6) is `PL-AUDIT-<LENS>-<YYYYMMDD>`, title `Audit: <area> (<lens>)`, summary with the run id,
+  the scope, units by state, H/M/L, needs_validation, the cost and the diff counts.
+Findings stay in the gitignored run folder until fixed: a task mission names the place and the fix, and commit
+messages stay plain until the fix is merged. SARIF is an export on request (`ravenseat audit sarif`), never uploaded
+by default.

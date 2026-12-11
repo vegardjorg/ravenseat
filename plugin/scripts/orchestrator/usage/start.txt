@@ -1,0 +1,6 @@
+node scripts/orchestrator/queue.mjs start <id> [--agent <name>] [--force]   (marks running, assigns branch and, if any,
+                                                               migration block; --force = the owner wants it first,
+                                                               also overrides the daily budget, the night pause and
+                                                               the load guard; with --scratchpad it also writes
+                                                               prompt-<id>.md and the SAME turn agent line, as
+                                                               fill --ids does)

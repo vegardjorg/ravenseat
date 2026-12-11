@@ -172,7 +172,7 @@ function fullHelp(source, scripts, ravenseat = 'ravenseat') {
     `Scripts: ${ravenseat} <script> [args], one of: ${visible.join(', ')}`,
     `  (${ravenseat} board = queue-board, ${ravenseat} takeover = queue-takeover; ${ravenseat} help <script> shows its header)`,
     '',
-    'Queue commands (from the top of queue.mjs):',
+    'Queue commands (one file each in usage/<command>.txt):',
     ...usageBlocks(source, ravenseat).flatMap((b) => b.lines),
     '',
     `Internal (started by the other scripts or by Claude Code, not by hand): ${internal.join(', ')}`,

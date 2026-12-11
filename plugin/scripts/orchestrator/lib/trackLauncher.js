@@ -18,7 +18,9 @@
 //     optional stdout JSON { sessionId?, sessionUrl?, pid?, external_id?, note?, account? }).
 //   - Exit 0 = started. Non-zero / timeout / spawn error => ok: false so the caller rolls back the task to waiting
 //     and closes the attempt as launch-failed (never leaves an orphaned running task).
-//   - Liveness: launchedLiveness checks PID via lib/pidIdentity.js holderAlive plus optional heartbeat/report mtime.
+//   - Liveness: not judged here. markLaunched (lib/logic/attempt.js) records pid and heartbeat_file on the attempt;
+//     launchedLiveness was removed (LIVE-WIRE, PL-FINDING-8) because nothing called it. A dead launched process as a
+//     GONE sign belongs in lib/trackActivity.js goneAttempts and lib/logic/attempt.js goneAgent.
 //
 // Safety boundary: receive + gates + merge stay the binding safety boundary for every producer.
 // Tested in lib/__tests__/trackLauncher.test.ts.
@@ -29,7 +31,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { outsideEnv, parseArgvCommand } = require('./outsideEnv.js');
-const PI = require('./pidIdentity.js');
 
 const DEFAULT_TIMEOUT_SEC = 60;
 const MAX_TIMEOUT_SEC = 300;
@@ -264,35 +265,6 @@ function launchedRow({ time, track, mode = 'local', role = 'track', pid = null, 
   return row;
 }
 
-/**
- * Checks whether an externally launched attempt is still alive (PID via pidIdentity.holderAlive + optional heartbeat file).
- * Returns { state: 'alive' | 'dead' | 'stale' | 'unknown', reason: string|null }.
- */
-function launchedLiveness(attempt, { now = Date.now(), staleMs = 30 * 60_000, isAlive } = {}) {
-  const info = attempt?.launched;
-  if (!info || typeof info !== 'object') return { state: 'unknown', reason: null };
-  if (Number.isInteger(info.pid) && info.pid > 0) {
-    const alive = PI.holderAlive({ pid: info.pid, started: info.at ?? attempt.started }, isAlive ? { isAlive } : undefined);
-    if (!alive) return { state: 'dead', reason: `launched process pid ${info.pid} is no longer running` };
-    return { state: 'alive', reason: null };
-  }
-  if (typeof info.heartbeat_file === 'string' && info.heartbeat_file) {
-    try {
-      const mtime = fs.statSync(info.heartbeat_file).mtimeMs;
-      if (now - mtime > staleMs) {
-        return { state: 'stale', reason: `heartbeat ${info.heartbeat_file} has not updated for over ${Math.round(staleMs / 60_000)} min` };
-      }
-      return { state: 'alive', reason: null };
-    } catch {
-      const age = now - Date.parse(info.at ?? attempt.started ?? '');
-      if (Number.isFinite(age) && age > staleMs) {
-        return { state: 'stale', reason: `heartbeat file ${info.heartbeat_file} missing after ${Math.round(staleMs / 60_000)} min` };
-      }
-    }
-  }
-  return { state: 'unknown', reason: null };
-}
-
 module.exports = {
   DEFAULT_TIMEOUT_SEC,
   MAX_TIMEOUT_SEC,
@@ -309,5 +281,4 @@ module.exports = {
   launchTrack,
   launchedLine,
   launchedRow,
-  launchedLiveness,
 };

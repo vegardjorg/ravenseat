@@ -1,0 +1,4 @@
+node scripts/orchestrator/queue.mjs cloud-package <id> [<id> ...] [--out <file>] [--force]   (self-contained message; stdout without
+                                                               --out; refuses with the reasons when a task is not suitable.
+                                                               More ids = a bundle in one cloud session: at most 4, total estimate
+                                                               <= 120 min, own branch/commit/push/report line per id)

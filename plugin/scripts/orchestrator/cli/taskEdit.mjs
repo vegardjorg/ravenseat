@@ -298,6 +298,8 @@ export function cmdEdit() {
   const [, id] = a;
   // --add-files a,b (OF-1): adds to owned_files, never removes; the one ownership change a track may make after start.
   if (a.includes('--add-files')) return addFilesEdit(id);
+  // CMD-HINTS-1: there is no --remove-files (removing is replacing the list); say the exact --files command instead.
+  if (a.includes('--remove-files')) die(removeFilesHint(id, read().tasks.find((x) => x.id === id), val('--remove-files')));
   const field = JSON.parse(val('--json') ?? '{}');
   // --accept "<criterion>" (repeatable) replaces the acceptance criteria (null in --json removes them).
   const accepts = values('--accept');
@@ -505,6 +507,31 @@ export function cmdEdit() {
       );
     if (undoHint()) console.log(undoHint());
   }
+}
+
+/**
+ * The refusal for `edit <id> --remove-files a,b` (CMD-HINTS-1): the flag does not exist, because --files replaces the
+ * whole list (and is locked after the start like --json). Names the exact --files command that keeps the rest, and
+ * the files given that the task does not own. Changes nothing.
+ * @param {string} id
+ * @param {{ owned_files?: string[], status?: string } | undefined} task
+ * @param {string | undefined} list the --remove-files value, comma separated
+ * @returns {string}
+ */
+export function removeFilesHint(id, task, list) {
+  if (!task) return `Unknown task ${id}`;
+  const norm = (s) => String(s).trim().replace(/\\/g, '/');
+  const drop = String(list ?? '').split(',').map(norm).filter(Boolean);
+  const owned = (task.owned_files ?? []).map(norm);
+  if (!drop.length) return `Nothing changed: --remove-files needs a list. ${id} owns: ${owned.join(',') || '(none)'}.`;
+  const gone = new Set(drop.map((f) => f.toLowerCase()));
+  const keep = owned.filter((f) => !gone.has(f.toLowerCase()));
+  const notOwned = drop.filter((f) => !owned.some((o) => o.toLowerCase() === f.toLowerCase()));
+  return [
+    `Nothing changed: edit has no --remove-files; --files replaces the whole list. Run:`,
+    `  ${CLI} edit ${id} --files "${keep.join(',')}"`,
+    ...(notOwned.length ? [`(${id} does not own ${notOwned.join(', ')}.)`] : []),
+  ].join('\n');
 }
 
 /**

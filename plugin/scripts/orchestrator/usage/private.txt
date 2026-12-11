@@ -1,0 +1,7 @@
+node scripts/orchestrator/queue.mjs private list [--json]       (the project's private paths, privatePaths in
+                                                               queue.config.json. cli/private.mjs, lib/privatePaths.js)
+node scripts/orchestrator/queue.mjs private add <path> [--no-read]   (a folder (trailing /) or file: added to the
+                                                               .gitignore, and the push and merge guard refuse a commit
+                                                               that tracks it; --no-read: the queue's agents may not
+                                                               read it either (never the main session))
+node scripts/orchestrator/queue.mjs private remove <path>       (takes it out of the list; the .gitignore line stays)

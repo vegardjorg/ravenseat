@@ -11,7 +11,8 @@ are in `queue.config.json` in the project root.
 `<dataFolder>` is the `dataFolder` in `queue.config.json`, default `scripts/.queue`.
 
 This file is the core: the fixed rules and the loop. Rare cases stand in `references/` next to this file; read one
-only when its case comes up: `lite-mode.md`, `fixed-rules-detail.md` (long form and reasons of every fixed rule, known
+when its case comes up (always `push-and-external.md` before a push and `review-and-fix-rounds.md` before the first
+review of a session: skipping them loses rules the core only names): `lite-mode.md`, `fixed-rules-detail.md` (long form and reasons of every fixed rule, known
 pitfalls), `loop-details.md`, `review-and-fix-rounds.md`, `gate-from-incident.md`, `compaction-and-rotation.md`
 (compaction, emergency rotation), `push-and-external.md`, `queue-model.md` (commands, task fields, classes, limits,
 projects, picking, visual QA, board), `cloud.md` (cloud sessions, owner leaving).
@@ -28,7 +29,8 @@ When `ravenseat mode` says lite, follow `references/lite-mode.md` instead of the
   a question go to a `researcher` on Sonnet; keep only its conclusion, not the reading.
 - **The orchestrator runs at medium effort;** otherwise ask the owner before the loop starts.
 - **Push in batches only:** commit locally; push only on the owner's "push" (or push mode `threshold` READY/LARGE),
-  always after `ravenseat push-check` (`references/push-and-external.md`).
+  always after `ravenseat push-check`, on a clean tip with a green `ravenseat gates --full` (or `--delta` when only
+  tests and docs changed since it). Read `references/push-and-external.md` before every push.
 - **Shared tree:** `git commit -- <files>`, never `git add -A`; never touch another session's uncommitted files; own
   commits on the base branch get `--trailer "Queue: orchestrator"`.
 - **No dev servers or previews from tracks;** visual QA is the owner's.
@@ -68,7 +70,7 @@ The queue is `<dataFolder>/queue.json` in the MAIN tree; read it with `ravenseat
 2. **Delivery:** `ravenseat receive <id>` BEFORE merging; read the long report only on PARTIAL, RED or
    ownerQuestions>0; start the reviewers it prints in the SAME turn. Findings: `ravenseat resume <id> --reason fix
    --from <reviewers>`. Green: `ravenseat merge <id>` in the foreground. PARTIAL = continuation, not a merge.
-   (`references/review-and-fix-rounds.md`)
+   Read `references/review-and-fix-rounds.md` before the first review or fix round of a session.
 3. **New work:** `ravenseat add` (agents' tasks wait for `ravenseat approve`); ideas become plan entries. A repeatable
    post-merge defect, red base or owner bug also gets a gate proposal ("Gate from incident" below).
 4. **Board answers:** `ravenseat resolutions --unlogged`, log them, then `--mark-logged <id…>`.

@@ -77,15 +77,20 @@ describe('lib/trackLauncher.js (SEAM-5)', () => {
     expect(res.code).toBe(124);
   }, 15_000);
 
-  it('markLaunched & markLaunchFailed manage attempt state and launchedLiveness detects dead processes', () => {
+  it('markLaunched & markLaunchFailed manage attempt state', () => {
     const reserved = [{ id: 'a1', state: 'reserved', round: 0, reserved: '2026-12-08T10:00:00.000Z' }];
-    // A launch time of now: a fixed past time is before a fresh CI runner's boot, which holderAlive reads as a reused pid.
     const running = AT.markLaunched(reserved, { attemptId: 'a1', now: new Date().toISOString(), pid: 999999, sessionId: 'ext-1', mode: 'local', role: 'track' });
     expect(running[0]).toMatchObject({ state: 'running', session_id: 'ext-1', launched: { pid: 999999, mode: 'local', role: 'track' } });
-    expect(TL.launchedLiveness(running[0], { isAlive: () => false }).state).toBe('dead');
-    expect(TL.launchedLiveness(running[0], { isAlive: () => true }).state).toBe('alive');
 
     const failed = AT.markLaunchFailed(reserved, { attemptId: 'a1', now: '2026-12-08T10:01:00.000Z' });
     expect(failed[0]).toMatchObject({ state: 'ended', outcome: 'launch-failed' });
+  });
+
+  // LIVE-WIRE (PL-FINDING-8): launchedLiveness had no caller outside this test, so nothing ever judged a launched
+  // track by it. The GONE check (lib/trackActivity.js goneAttempts, lib/logic/attempt.js goneAgent) is where it would
+  // belong, and that is a design change of its own (a third gone sign, its line and resume text), so it was removed.
+  // The launch still records pid and heartbeat_file on the attempt (markLaunched) for that later check.
+  it('has no launchedLiveness export (removed: no caller)', () => {
+    expect('launchedLiveness' in TL).toBe(false);
   });
 });

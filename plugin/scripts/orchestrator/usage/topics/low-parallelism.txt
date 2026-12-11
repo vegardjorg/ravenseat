@@ -1,0 +1,6 @@
+Low parallelism (the logic is in lib/queueDiagnose.js): when the queue runs on fewer agents than limits.parallelThreshold (default
+0.7) of maxConcurrent, `fill` (after the lines about what is started; the newly started count), `receive` and
+`orchestrator pulse` print a short paragraph "LOW PARALLELISM: ...", and `state` has the field `parallel`. Above the threshold
+nothing is printed. The finding types: depends-on-cancelled, depends-on-unknown, dragged-with-paused, lose-waiting,
+waiting-on-resolved (cleanup, only in diagnose) and bottleneck. The diagnosis never fixes anything itself; each finding is "simple"
+(mechanical and unambiguous: a finished command the orchestrator runs) or "complex" (an option with a recommendation to the owner).

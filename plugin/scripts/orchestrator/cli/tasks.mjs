@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  a, autoAcceptContext, autoAcceptIn, byName, CONFIG, CLI, die, edit, editLogged, FILE, FOLDER, FX, KK, L, lastEntry, LM, MIGR, P,
+  a, autoAcceptContext, autoAcceptIn, byName, checkExpect, CONFIG, CLI, die, edit, editLogged, FILE, FOLDER, FX, KK, L, lastEntry, LM, MIGR, P,
   missionMovedJson, missionMovedLine, moveLongMission, namedIds, positional, PR, queueBranchId, read, readPlans, restoreArchived, undoHint, val, values, withLock, write,
   require, startCheckLines, readMission,
 } from './context.mjs';
@@ -202,7 +202,7 @@ export function cmdAdd() {
   // Lite: `add "<title>" [--mission ...] [--priority N] [--files a,b] [--depends a,b] [--id X] [--by ...]` builds the task from the flags.
   const quickTitle = val('--title') ?? positional(1, [
     '--file', '--json', '--title', '--mission', '--priority', '--files', '--depends', '--id', '--by', '--plan', '--accept',
-    '--description', '--issue', '--risk-first', '--no-criteria-reason',
+    '--description', '--issue', '--risk-first', '--no-criteria-reason', '--expect-changed',
   ])[0];
   let source = val('--file') ? fs.readFileSync(val('--file'), 'utf8') : val('--json');
   if (!source && quickTitle != null) {
@@ -304,6 +304,13 @@ export function cmdAdd() {
   // From a track's own branch it is always a proposal from that track (the agents' rule is in lib/pushGuard.js agentAddReason).
   const track = queueBranchId();
   if (track && approved) die(`Nothing added: a track's task is a proposal, so --approved does not apply on ${track}'s branch.`);
+  // --proposed (PC-3): the tasks are added as proposals from the main tree too, so they wait for an approve like a
+  // track's proposal. The board's "Add to queue" on a plan entry sends it (POST /api/plan-to-task, api/planEdits.mjs).
+  const asProposal = a.includes('--proposed');
+  if (asProposal && approved) die('Nothing added: --proposed and --approved say opposite things; use one.');
+  // --dry (PC-3): every check runs under the lock as in a real add, and nothing is written (no task, no mission file, no
+  // finding log). With --answer-json the answer is the preview the board shows before the owner confirms.
+  const dry = a.includes('--dry');
   // --plan <id> links tasks (that do not have their own `plan`) to a plan entry. Set in the file or with --plan:
   // the plan entry must exist in the plan register (an unknown or merged entry is refused), and the entry becomes in-queue automatically.
   const planArg = a.includes('--plan') ? val('--plan') : null;
@@ -317,7 +324,14 @@ export function cmdAdd() {
   const missionMoved = [];
   // OWN-ADDQ: the ownership questions registered in this add ({ id, question, files } or { id, error }).
   let filesQuestions = [];
-  const added = edit((queue) => {
+  // The tasks as they would be stored, for the dry answer.
+  const storedOnes = [];
+  // --dry reads under the same lock and never writes; otherwise edit (read, change, write).
+  const change = dry ? (fn) => withLock(() => fn(read())) : edit;
+  const added = change((queue) => {
+    // --expect-changed <iso> (the queue's `changed` from a dry preview): exit 6 when the queue has changed since.
+    checkExpect(queue);
+    const changedBefore = queue.changed ?? null;
     const error = [];
     let planWarnings = [];
     // Lite: fill id, class, domain, mission, project, feature, value and content_min when missing (under the lock, so
@@ -404,7 +418,7 @@ export function cmdAdd() {
     for (const n of newOnes) {
       // An agent (track, reviewer, fold/investigation agent) adds proposals, not work that starts by itself.
       // The status is computed against the queue BEFORE the new ones are added (a new task cannot make another one an agent source).
-      const status = track ? 'proposed' : L.statusAtAdd(n, queue.tasks, { approved });
+      const status = track || asProposal ? 'proposed' : L.statusAtAdd(n, queue.tasks, { approved });
       result.push({ id: n.id, status });
       // `fixes` is stored as a list (one id is accepted); an empty one is left out.
       const fixes = FX.fixesList(n.fixes);
@@ -435,9 +449,10 @@ export function cmdAdd() {
       // passed (cli/context.mjs moveLongMission), so queue.json stays small; the agent reads the file as before. Only
       // the stored copy gets the path: `n` keeps the text, so the warnings after the write (a protected path the
       // mission names, the project proposal) read the mission as they always did.
-      const moved = moveLongMission(stored);
+      const moved = dry ? null : moveLongMission(stored);
       if (moved) missionMoved.push(moved);
       queue.tasks.push(stored);
+      storedOnes.push(stored);
     }
     // TOL-1 (lib/planTolerance.js): a task added to a plan past its tolerance registers or waits on TOL-<plan>.
     if (newOnes.some((n) => n?.plan)) for (const l of require('./lib/planTolerance.js').applyForTasks(queue, newOnes.map((n) => n.id), { cfg: CONFIG, entries: readPlans().entries ?? [] }).lines) liteNotes.push(l);
@@ -479,8 +494,13 @@ export function cmdAdd() {
       projectWarnings,
       planWarnings,
       phaseEnded,
+      changedBefore,
     };
   });
+  if (dry) {
+    dryAddAnswer(added, storedOnes, newOnes, { track, json: a.includes('--answer-json') });
+    return;
+  }
   // The finding log (lib/findingSources.js), after the write: a new task that fixes another is a defect after merge,
   // one row per fixed task (the ids only). At most a warning.
   fsrc().record(() => newOnes.flatMap((n) => fsrc().fixLinks({ id: n.id, fixes: FX.fixesList(n.fixes) ?? [] })));
@@ -619,6 +639,54 @@ export function cmdAdd() {
       `WARNING: question without text (shown without text in "Waiting on you"): ${added.withoutText.join(', ')}. ` +
         'Add them in "question" in the add file, or: ravenseat question <id> --text "..." --type <type>.',
     );
+}
+
+/**
+ * The answer of `add --dry` (PC-3): what would be added, with the status each task would get, and the warnings; nothing
+ * is written. With --answer-json one JSON line { ok, dry, changed, added, tasks, warnings, linkProblems }: the board's
+ * "Add to queue" shows it as the preview and sends `changed` (the queue's version it was built on) back as
+ * --expect-changed when the owner confirms.
+ */
+function dryAddAnswer(added, stored, newOnes, { track, json }) {
+  const links = linkProblems(newOnes);
+  const warnings = [
+    ...(track ? [] : added.projectWarnings),
+    ...added.planWarnings,
+    ...newOnes.map((n) => desc().descriptionWarning(n.id, n.description)).filter(Boolean),
+  ];
+  const { withoutProject, withoutFeature } = added.missing;
+  if (withoutProject.length && !track)
+    warnings.push(`without project (ends up in ${L.WITHOUT_PROJECT}): ${withoutProject.join(', ')}`);
+  for (const x of added.autoAccepted) warnings.push(`${x.id} would be auto-accepted by the owner's rules (${x.reason})`);
+  const tasks = stored.map((o) => ({
+    id: o.id,
+    title: o.title,
+    class: o.class,
+    domain: o.domain,
+    project: o.project ?? null,
+    feature: o.feature ?? null,
+    plan: o.plan ?? null,
+    status: o.status,
+    owned_files: o.owned_files ?? [],
+  }));
+  if (json) {
+    console.log(
+      JSON.stringify({
+        ok: true,
+        dry: true,
+        changed: added.changedBefore,
+        added: added.result,
+        tasks,
+        warnings,
+        ...(withoutFeature.length ? { withoutFeature } : {}),
+        linkProblems: linkProblemsJson(links),
+      }),
+    );
+    return;
+  }
+  console.log(`Dry run, nothing added. Would add: ${added.result.map((r) => `${r.id} (${r.status})`).join(', ')}`);
+  for (const w of warnings) console.log(w.startsWith('WARNING') ? w : `WARNING: ${w}`);
+  printLinkWarning(links, 'checked');
 }
 
 /**

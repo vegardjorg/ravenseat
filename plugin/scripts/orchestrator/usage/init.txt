@@ -1,0 +1,7 @@
+node scripts/orchestrator/queue.mjs init [--next-migr <n>] [--max-concurrent 5] [--max-dplus 2] [--max-per-domain 7]
+     (creates the data folder and an empty queue with defaultLimits and the example project "example"; never touches an
+      existing queue. --next-migr only when the migration flow is enabled)
+node scripts/orchestrator/queue.mjs init --lite|--full
+     (also writes "mode" into queue.config.json, for an existing queue too. A fresh init without a flag writes
+      "lite" when the config has no mode of its own; lite gets the project "tasks" (prefix T-). lib/liteMode.js.
+      --lite on an existing project that runs in full is the switch below and needs --i-understand --by owner)

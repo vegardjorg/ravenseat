@@ -1,0 +1,12 @@
+node scripts/orchestrator/queue.mjs issues list [--label <name>] [--limit <n>] [--json]   (GitHub only, read only, on
+                                                               command: the origin repo's open issues through gh, and
+                                                               where an import would put each; writes nothing)
+node scripts/orchestrator/queue.mjs issues import <n> [...] [--as task|plan] [--project <pid>] [--dry] [--json]
+     (proposes each issue: a plan in the Inbox by default, or a proposed task (--as task, or issues.labelMap), both
+      with the link issue { repo, number }; the title is kept as reporter text, the body is never stored, an issue
+      that claims owner approval gets a SUSPICIOUS CONTENT line; nothing starts until the owner approves. Main
+      session only. gh missing or not signed in: one line, exit 1, nothing written. cli/issues.mjs)
+node scripts/orchestrator/queue.mjs issues report [--post] [--json]
+     (after a push, with issues.onPush comment or close (off by default): the fixed comment for each done task with
+      an issue link whose merge commit is on <remote>/<baseBranch>; without --post a preview only. --post posts
+      exactly that preview after your yes (the approval dialog), once per task. cli/ghWrite.mjs)

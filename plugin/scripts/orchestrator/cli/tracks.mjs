@@ -371,6 +371,39 @@ export function scratchpadFor(reserve = null) {
   const s = val('--scratchpad') ?? process.env.QUEUE_SCRATCHPAD ?? reserve;
   return s ? path.resolve(s) : null;
 }
+/**
+ * The hint after "Needs --scratchpad <folder>" (CMD-HINTS-1, for resume in cli/run.mjs): the exact command again with
+ * the scratchpad root the queue saw last (the newest started task that saved one), so a slip is one copy, not a round
+ * trip. Empty when no task saved one. `args` are the command and its words as typed (`a` in cli/context.mjs).
+ * @param {{ tasks?: { scratchpad?: string|null, started?: string|null }[] }} queue
+ * @param {string[]} args
+ * @returns {string}
+ */
+export function scratchpadHint(queue, args) {
+  const last = (queue?.tasks ?? [])
+    .filter((o) => typeof o?.scratchpad === 'string' && o.scratchpad)
+    .sort((x, y) => String(y.started ?? '').localeCompare(String(x.started ?? '')))[0];
+  if (!last) return '';
+  const words = (args ?? []).map((w) => (/^[\w.,:/\\=-]+$/.test(w) ? w : `"${String(w).replace(/"/g, '\\"')}"`));
+  return `\nThe last scratchpad the queue saw: ${CLI} ${words.join(' ')} --scratchpad "${last.scratchpad}"`;
+}
+/**
+ * A question id typed with a suffix (CMD-HINTS-1, for resolve in cli/owner.mjs): `resolve QUICK-FAIL-2.q1` when the
+ * question is QUICK-FAIL-2. Returns the refusal with the exact command for the first such id, else null. Only an id that
+ * is no question while the id without `.q<n>` (or `#<n>`, `/q<n>`) is one counts; a real question id always resolves.
+ * @param {{ question?: Record<string, unknown> }} queue
+ * @param {string[]} ids the question ids given
+ * @param {string[]} args the command and its words as typed (`a`), repeated with the id fixed
+ * @returns {string | null}
+ */
+export function questionIdSlip(queue, ids, args) {
+  const q = queue?.question ?? {};
+  const base = (id) => String(id).replace(/(?:\.|#|\/)q?\d+$/i, '');
+  const slip = (ids ?? []).find((id) => !Object.hasOwn(q, id) && base(id) !== id && Object.hasOwn(q, base(id)));
+  if (!slip) return null;
+  const words = (args ?? []).map((w) => (w === slip ? base(slip) : /^[\w.,:/\\=-]+$/.test(w) ? w : `"${String(w).replace(/"/g, '\\"')}"`));
+  return `Nothing resolved: ${slip} is not a question; the question is ${base(slip)}. Run:\n  ${CLI} ${words.join(' ')}`;
+}
 // ---- Adoption: deliveries without <task-notification> (a new session has adopted the tracks) ----
 /** The scratchpad roots where the track folder can lie: the orchestrator's (--scratchpad/env) and the one saved on the task. */
 export const trackRoots = (o) => [scratchpadFor(), o?.scratchpad ?? null].filter(Boolean);

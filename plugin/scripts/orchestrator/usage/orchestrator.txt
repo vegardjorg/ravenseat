@@ -1,0 +1,9 @@
+node scripts/orchestrator/queue.mjs orchestrator                    (is an orchestrator active?)
+node scripts/orchestrator/queue.mjs orchestrator pulse [--session "<name>"]   (orchestrator, every loop round; start and set
+                                                               do it themselves for the queue's own tasks; a NEW
+                                                               --session name = new session (emergency rotation), resets
+                                                               the wind-down; the usual path is compaction; also
+                                                               prints NEW DELIVERY for track-result.md files that came since
+                                                               the last pulse, see `deliveries`)
+node scripts/orchestrator/queue.mjs orchestrator stop            (the loop is stopped or handed over; also removes
+                                                               the wind-down flag)

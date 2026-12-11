@@ -280,7 +280,9 @@ async function inFolder() {
 }
 const IN_FOLDER = await inFolder();
 // --cwd <folder>: run there (ravenseat receive runs the quick gate in the track's worktree, which need not be under the root).
-const cwd = IN_FOLDER ?? (option('--cwd') ? path.resolve(option('--cwd')) : inProject(process.cwd()) ? process.cwd() : K.root);
+// DRIVE-CASE-1: vitest on Windows fails every file ("failed to find the runner") from a lower-case drive letter.
+const upperDriveLetter = (p) => (process.platform === 'win32' && /^[a-z]:/.test(p) ? p[0].toUpperCase() + p.slice(1) : p);
+const cwd = upperDriveLetter(IN_FOLDER ?? (option('--cwd') ? path.resolve(option('--cwd')) : inProject(process.cwd()) ? process.cwd() : K.root));
 // Where the gate commands run: `cwd`, or the clean copy of the commit (lib/gateClean.js). git questions still go to `cwd`.
 let runCwd = cwd;
 // The clean copy while it exists ({ base, name, folder }), for the removal at the end, on exit and on a signal.

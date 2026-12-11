@@ -281,7 +281,7 @@ describe('RCV-1: a receive gate that is not a real red', () => {
     const src = fs.readFileSync(testChanged, 'utf8');
     expect(src).toContain('console.log(`test:changed: ${pick.tests.length} of ${pick.total} test files (');
     expect(src).toContain('console.log(`test:changed: FULL: ${pick.reason}');
-    expect(src).toMatch(/selectTests\(\{ changed, files, maxShare: gate \? 1 : FULL_SHARE \}\)/);
+    expect(src).toMatch(/selectTests\(\{ changed, files, maxShare: gate \? 1 : FULL_SHARE(, cache)? \}\)/);
   });
 
   // Fix round 1 (M2): with gateEvidence.mode off, merge reads only gate_check and runs no gate of its own, so a record

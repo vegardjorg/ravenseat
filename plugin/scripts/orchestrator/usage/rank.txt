@@ -1,0 +1,3 @@
+node scripts/orchestrator/queue.mjs rank <id> ... --top|--bottom|--over <id>|--under <id> [--dry] [--expect-changed <iso>]
+     [--json]   (moves tasks as a block within the focus stage and keeps their mutual order; new
+                 priority_bonus. --json: the answer as JSON for the board)

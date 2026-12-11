@@ -1,0 +1,10 @@
+node scripts/orchestrator/queue.mjs handover archive [--dry]   (moves dated log entries older than 24 h from
+                                                               <dataFolder>/handover-ongoing.md to
+                                                               handover-archive/<year-month>.md and warns when "Now"
+                                                               has over 40 lines; --dry writes nothing. Run at every
+                                                               compaction and at takeover; lib/queueHandover.js)
+node scripts/orchestrator/queue.mjs handover now               (prints only the "Now" part of the note; the archive is
+                                                               read with grep when needed)
+node scripts/orchestrator/queue.mjs handover write --from <file> [--append]
+                                                               (writes the note, or adds the file to its end, in a store
+                                                               transaction; an empty file without --append is refused)

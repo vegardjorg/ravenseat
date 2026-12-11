@@ -1,0 +1,3 @@
+Cloud: K/U tasks without migrations and DB can run in a cloud session on claude.ai, on a normal subscription; a session counts against
+the plan's usage limits like other use. The cloud only sees what is pushed; suitability is decided in queueLogic.cloudSuitable.
+Off by default: with features.cloud false in queue.config.json the cloud commands answer "Cloud is off" (exit 0), except setup and on.

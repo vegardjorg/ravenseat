@@ -1,0 +1,4 @@
+"Follow up" entries (observations with a start, an end, goals, a log and a fixed report template; <dataFolder>/follow.json,
+the same lock as the queue; the rules in lib/queueFollow.js). `show` and `orchestrator pulse` show the active ones and
+TO REPORT (the day is the local calendar day). Off by default: with features.follow false in queue.config.json the
+follow commands answer "Follow is off" (exit 0) and show and pulse print no follow-up lines:

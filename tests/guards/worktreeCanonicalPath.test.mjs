@@ -18,7 +18,16 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 // GATE1_MODULE points the check at another copy of gateClean.js, only for the red-first run on the code before the fix.
-const gateClean = require(process.env.GATE1_MODULE || '../../plugin/scripts/orchestrator/lib/gateClean.js');
+// The seam takes only a file named gateClean.js and says so on stderr, so a stray variable cannot quietly swap the code
+// under test for something else (review GATE-1 L3).
+function moduleUnderTest(env = process.env) {
+  const own = '../../plugin/scripts/orchestrator/lib/gateClean.js';
+  if (!env.GATE1_MODULE) return own;
+  if (path.basename(env.GATE1_MODULE) !== 'gateClean.js') throw new Error(`GATE1_MODULE must name a gateClean.js copy, got ${env.GATE1_MODULE}`);
+  console.error(`worktreeCanonicalPath: GATE1_MODULE is set, checking ${env.GATE1_MODULE} instead of this tree's gateClean.js`);
+  return path.resolve(env.GATE1_MODULE);
+}
+const gateClean = require(moduleUnderTest());
 
 const NAME = '4242-0123abcd-abc123'; // the shape gateClean.parseName accepts
 const norm = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
@@ -85,6 +94,8 @@ test('removeCopy drops git\'s record by its long path when the folder is already
   );
 });
 
+// Not red coverage on purpose (it passes on the code before the fix too, review GATE-1 L3): it guards the other side, so
+// a fix that canonicalizes too eagerly (removing every record under the base) goes red here.
 test('removeCopy never removes a record that is not this copy', (t) => {
   const { real, alias } = aliasedBase(t);
   const other = path.join(real, '4242-0123abcd-zzz999');
@@ -95,11 +106,18 @@ test('removeCopy never removes a record that is not this copy', (t) => {
 
 // The same class one step further on: sweep's pass over git's list compares the listed (long) path with `base` (maybe
 // short) through isUnder, so a stale record under an aliased base is never pruned (gateClean.js sweep, the isUnder
-// call). Reported as a finding, not fixed here (the track does not own gateClean.js); todo until that fix lands, then
-// drop the todo flag so it guards that site too.
-test('sweep prunes a stale record by its long path when base is a short alias', { todo: 'finding: sweep compares git paths with a non-canonical base' }, (t) => {
+// call). Reported as a finding (F-216), not fixed here (gateClean.js is a protected orchestrator file); todo until
+// that fix lands. A todo never fails the run, so the case says out loud which way it went (review GATE-1 L2): while the
+// gap is open, a diagnostic names the finding; once sweep prunes the record, a diagnostic asks to drop the todo flag.
+test('sweep prunes a stale record by its long path when base is a short alias', { todo: 'F-216: sweep compares git paths with a non-canonical base' }, (t) => {
   const { real, alias } = aliasedBase(t);
   const git = fakeGit([path.join(real, NAME)]);
   gateClean.sweep({ base: alias, gitCwd: real, runGit: git.runGit, alive: () => false });
-  assert.ok(git.removed.some((p) => norm(p) === norm(path.join(real, NAME))), `removals: ${JSON.stringify(git.removed)}`);
+  const pruned = git.removed.some((p) => norm(p) === norm(path.join(real, NAME)));
+  const say = pruned
+    ? 'sweep now prunes the record: drop the todo flag on this test, so it guards the sweep site too'
+    : 'open gap (F-216): sweep left the record of a gone copy under an aliased base';
+  t.diagnostic(say);
+  console.error(`worktreeCanonicalPath: ${say}`);
+  assert.ok(pruned, `removals: ${JSON.stringify(git.removed)}`);
 });

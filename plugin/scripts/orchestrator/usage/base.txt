@@ -1,0 +1,5 @@
+node scripts/orchestrator/queue.mjs base --recheck
+     (JAM-5: the base check on the current base tip now, as before a merge, and its verdict recorded: settles a red or
+      unverified verdict at an unchanged tip without a forced merge. The main checkout on the base tip and clean, the
+      merge lock held. The check diffs from the newest green ancestor in base-health.json (QUEUE_GATE_BASE), or runs
+      the delta proof when only tests and docs changed since. Exit 0 green or unverified, 9 red. cli/baseHealth.mjs)

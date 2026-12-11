@@ -1,0 +1,23 @@
+node scripts/orchestrator/queue.mjs cloud setup                      (what cloud tracks need, what is in place, the next step; changes nothing)
+node scripts/orchestrator/queue.mjs cloud on|off                     (features.cloud in queue.config.json)
+node scripts/orchestrator/cloud-start.mjs <id> [<id> ...] [--force] [--allow-upload]   (in a terminal: claude --cloud with the package)
+ravenseat cloud settings | cloud set <setting> <value>   (all the cloud settings; cloud on|off hides or shows all of it;
+     cloud set collect auto weakens a guard and needs --i-understand --by owner, cli/settings.mjs guardWeakening)
+ravenseat cloud collect [<id> ...] [--dry-run]   (finished sessions home: cloud done, worktree, prepare-track, receive; then merge)
+node scripts/orchestrator/cloud-go.mjs [<sessions>] [--single] [--dry-run] [--force] [--allow-upload]   (several sessions in one go, by priority)
+node scripts/orchestrator/queue.mjs cloud send <id> [<id> ...] [--force]   (without a terminal, only with cloud.start routine: fires the
+                                                               scheduled task once, never retries; lib/cloudFire.js)
+node scripts/orchestrator/queue.mjs cloud check [--json]             (one read of the remote: which cloud tasks have pushed, and the finish
+                                                               marker on the branch; changes nothing in the queue. The pulse does the
+                                                               same at most every 5 minutes)
+node scripts/orchestrator/queue.mjs cloud                            (the cloud sessions running, and the pending ones that are suitable)
+
+node scripts/orchestrator/queue.mjs cloud start <id> [<id> ...] [--run <session-id|url>] [--force]   (picked by "cloud";
+                                                               at most cloud.maxSessions at once, a bundle counts as one; exit 12
+                                                               during the usage limit pause; again with --run only sets the run)
+node scripts/orchestrator/queue.mjs cloud done <id> [--branch <branch>] [--sha <sha>]   (git fetch of the branch (default
+                                                               the queue branch), at least one commit above <remote>/<baseBranch>,
+                                                               the local queue branch is set to it, then review; the orchestrator
+                                                               runs receive and merge, so the gates and the evidence are local)
+node scripts/orchestrator/queue.mjs cloud cancel <id>                (= release)
+The time log gets cloud-start, cloud-done and cloud-aborted.

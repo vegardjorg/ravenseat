@@ -96,6 +96,7 @@ const SW = require('./lib/stuckSweep.js');
 import { triageState } from './triage.mjs';
 
 const AT = require('./lib/logic/attempt.js');
+const PR = require('./lib/pulseRuns.js');
 
 /** The exit code when something needs the orchestrator (0-7, 10-12 and 75 are taken; see the usage in queue.mjs). */
 export const EXIT_ACTION = 13;
@@ -238,83 +239,13 @@ function drainedItems(queue) {
  * old runs nobody waited on no longer fill every ACTION list. Kept out of the runs folder, whose housekeeping
  * (waitMode.sweep) reads every `<word>-<id>.json` there as a run.
  */
-const SAID_FILE = 'pulse-check-said.json';
-
-function readSaid() {
-  try {
-    const s = JSON.parse(fs.readFileSync(path.join(FOLDER, SAID_FILE), 'utf8'));
-    return s && typeof s.runs === 'object' && s.runs ? { ...s.runs } : {};
-  } catch {
-    return {}; // no memory yet (or unreadable): every finished run is new
-  }
-}
-
-/** Writes the said-runs memory (only when it changed). Never throws: a lost write means one line said twice. */
-function writeSaid(runs) {
-  try {
-    const file = path.join(FOLDER, SAID_FILE);
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify({ runs }, null, 2)}\n`);
-    require('./lib/stateFile.js').renameWithRetry(tmp, file);
-  } catch {
-    // error-ignored: the next tick says the run once more
-  }
-}
-
 /**
  * Finished wait-mode runs whose output nobody has collected (lib/waitMode.js): the next command is `--wait <id>`. Each
- * is said on one tick only (FR-57, readSaid); the memory forgets runs whose files are gone.
+ * is said on one tick only (FR-57); the memory forgets runs whose files are gone. Shared with `wait --pulse`
+ * (lib/pulseRuns.js, WAIT-PULSE).
  */
 function runItems() {
-  const W = require('./lib/waitMode.js');
-  const folder = W.runsFolder(FOLDER);
-  let names = [];
-  try {
-    names = fs.readdirSync(folder);
-  } catch {
-    return [];
-  }
-  const size = (p) => {
-    try {
-      return fs.statSync(p).size;
-    } catch {
-      return 0;
-    }
-  };
-  const readJson = (p) => {
-    try {
-      return JSON.parse(fs.readFileSync(p, 'utf8'));
-    } catch {
-      return null;
-    }
-  };
-  const out = [];
-  const said = readSaid();
-  const before = JSON.stringify(said);
-  const present = new Set();
-  for (const n of names.sort()) {
-    const m = /^([a-z]+-[a-z0-9]+)\.json$/.exec(n);
-    if (!m) continue;
-    const id = m[1];
-    present.add(id);
-    if (said[id]) continue; // said on an earlier tick: never again
-    const s = W.runState(folder, id);
-    if (!s.done && !s.lost) continue; // still running (or not a run): nothing to do yet
-    const shown = readJson(path.join(folder, `${id}.shown.json`));
-    const unread =
-      !shown ||
-      Number(shown.out) < size(path.join(folder, `${id}.out`)) ||
-      Number(shown.err) < size(path.join(folder, `${id}.err`));
-    if (!unread) continue;
-    const command = s.meta?.command ?? id.split('-')[0];
-    const what = s.meta?.what ?? `${CLI} ${command}`;
-    const how = s.lost ? 'ended without a result' : `finished (exit ${s.exit}${s.timedOut ? ', timed out' : ''})`;
-    out.push(`RUN ${id} ${how}: ${what}. Next: ${CLI} ${command} --wait ${id}`);
-    said[id] = new Date().toISOString();
-  }
-  for (const id of Object.keys(said)) if (!present.has(id)) delete said[id];
-  if (JSON.stringify(said) !== before) writeSaid(said);
-  return out;
+  return PR.runItems(FOLDER, { cli: CLI });
 }
 
 /**
@@ -411,14 +342,7 @@ function gateQueueLine() {
 
 /** The gate queue's holders and waiters ({} when it is off or cannot be read). */
 function gateSnapshot() {
-  try {
-    const { config } = require('./lib/queueConfig.js');
-    const setup = require('./lib/gateQueue.js').setupFrom(config());
-    if (!setup.enabled) return {};
-    return require('./lib/gateQueueView.js').snapshot({ root: setup.root, slots: setup.slots, agingMin: setup.agingMin });
-  } catch {
-    return {}; // error-ignored: no gate queue facts, so no track counts as waiting there
-  }
+  return PR.gateSnapshot();
 }
 
 /**
@@ -442,34 +366,7 @@ function gateWaiting(ids, gate) {
 
 /** The running wait-mode runs, with how long each has been quiet (no new output; the newest of its files). */
 function runFacts(now) {
-  const W = require('./lib/waitMode.js');
-  const folder = W.runsFolder(FOLDER);
-  let names = [];
-  try {
-    names = fs.readdirSync(folder);
-  } catch {
-    return [];
-  }
-  const mtime = (p) => {
-    try {
-      return fs.statSync(p).mtimeMs;
-    } catch {
-      return 0;
-    }
-  };
-  const out = [];
-  for (const n of names) {
-    const m = /^([a-z]+-[a-z0-9]+)\.json$/.exec(n);
-    if (!m) continue;
-    const id = m[1];
-    const s = W.runState(folder, id, { now });
-    if (!s.running) continue;
-    const last = Math.max(mtime(path.join(folder, n)), mtime(path.join(folder, `${id}.out`)), mtime(path.join(folder, `${id}.err`)));
-    const started = Date.parse(s.meta?.startedAt ?? '');
-    const track = (s.meta?.args ?? []).find((x) => /^[A-Z][A-Z0-9]*-[A-Za-z0-9-]+$/.test(String(x))) ?? null;
-    out.push({ id, running: true, quietMs: now - last, ageMs: Number.isFinite(started) ? now - started : null, command: s.meta?.command, what: s.meta?.what, track });
-  }
-  return out;
+  return PR.runFacts(FOLDER, now);
 }
 
 /** The background waiter's heartbeat (cli/wait.mjs; removed on a clean exit): alive false = killed. Null when none. */

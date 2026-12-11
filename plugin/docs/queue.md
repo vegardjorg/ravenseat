@@ -7,7 +7,7 @@ Owner, Orchestrator), `ravenseat help all` the full usage list (the comment at t
 scripts under their own heading), and `ravenseat help <command>` one command in full (or a script's header). A mistyped
 command gets one line with the closest match: `Unknown command "shwo". Did you mean "show"? See ravenseat help.` (exit 1).
 The texts and the suggestion live in `lib/cliHelp.js`. The command table is in
-[Everyday commands](queue/commands.md#everyday-commands). In the code, `scripts/orchestrator/queue.mjs` holds the usage comment and the dispatch on the command word, and each command's
+[Everyday commands](queue/commands.md#everyday-commands). In the code, `scripts/orchestrator/queue.mjs` holds the dispatch on the command word (the usage text is one file per command in `scripts/orchestrator/usage/`), and each command's
 code is in `scripts/orchestrator/cli/` (one module per area, the shared state in `cli/context.mjs`).
 
 Writes happen under a file lock (atomic `mkdir`) and via temp file plus rename, so two writers (the orchestrator and
@@ -23,7 +23,7 @@ only the part it needs.
 | [Tasks](queue/tasks.md) | The task fields, task links, the description, tasks for another client and GitHub issues. |
 | [The done command](queue/done-command.md) | The done command, the fix-round cap and the locked finish line. |
 | [Plan quality](queue/plan-quality.md) | Plan review, riskiest assumption first, start checks, decided for you, door and blast radius. |
-| [Everyday commands](queue/commands.md) | The command table, forecast, schedule, cost estimates, auto-accept and follow-up entries. |
+| [Everyday commands](queue/commands.md) | The command table, forecast, schedule, cost estimates, auto-accept and follow-up entries. `wait --pulse` replaces a timed pulse prompt. |
 | [Checks and gates](queue/checks-and-gates.md) | No checks yet, the Checks tab, kickstart, known bugs as gates, red on base, repeats, hand reviews, flaky and empty gates, scope notes. |
 | [Limits and safety](queue/limits-and-safety.md) | Limits, the heavy-gate queue, the wait mode, temp folder, processes, the clean copy, git hooks, control files, overrides, your Claude setup. |
 | [Configuration](queue/configuration.md) | Every setting with its default, one table per category. |

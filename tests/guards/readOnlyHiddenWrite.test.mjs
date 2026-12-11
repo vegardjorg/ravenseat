@@ -8,9 +8,12 @@
 //
 // Two static checks over the source text (no network, no git, well under a second):
 //   1. usage parity: a cli module whose usage names a read-only command declares no flag (WITH_VALUE / FLAGS table)
-//      that its usage string leaves out;
-//   2. self-spawn: no argument list starts ravenseat.mjs or queue.mjs with a read-only command word and a flag that the
-//      command's usage (the cli USE string, else its queue.mjs header line) leaves out.
+//      and tests for none in code (`args.includes('--x')`, `a === '--x'`, `case '--x':` ...) that its usage leaves out;
+//   2. self-spawn: no argument list starts ravenseat.mjs or queue.mjs (a literal path or a name such as QUEUE_PATH) with
+//      a read-only command word and a flag that the command's usage (the cli USE string, else its queue.mjs header
+//      line) leaves out.
+// Still out of reach of a text check: a flag built at run time (`'--' + name`) or a spawn whose arguments come from a
+// variable; the reviewers check those.
 // A minimal reproduction of both shapes is kept below as fixtures, so the check is shown red on every run.
 // Exceptions only in EXCEPTIONS, one reason each.
 //
@@ -31,9 +34,12 @@ const ORCH = path.join(ROOT, 'plugin', 'scripts', 'orchestrator');
 // The read-only list always comes from this tree: it is the policy the check enforces.
 const QUEUE_READ = new Set(require(path.join(REPO, 'plugin/scripts/orchestrator/lib/permissionRules.js')).GROUPS.queueRead);
 
-/** `<command> <flag>` pairs that may stay hidden, each with a reason. Empty today. */
+/** `<command> <flag>` pairs that may stay hidden, each with a reason (`(read in code)`: a flag tested in code only). */
 const EXCEPTIONS = new Map([
-  // ['show --example', 'why this hidden flag on a read-only command writes nothing'],
+  [
+    'pulse-check --auto-batch-run (read in code)',
+    'cli/pulseCheck.mjs hosts cmdAutoBatchRun, which runs under the queueWork command merge (cli/merge.mjs hands the flag over); pulse-check\'s own parser never reads it',
+  ],
 ]);
 
 const FLAG = /--[a-z][\w-]*/g;
@@ -55,20 +61,41 @@ function usageOf(source) {
   return m ? { command: m[1], text } : null;
 }
 
-/** Check 1: the flags a read-only command's module declares but its usage leaves out. Pure. */
+/**
+ * The flags a module tests for in code, outside its tables: `args.includes('--x')`, `argv.indexOf('--x')`,
+ * `seen.has('--x')`, `a === '--x'`, `'--x' === a` and `case '--x':`. A hidden flag read that way is the same hole as
+ * one in WITH_VALUE (review GATE-2 L2). Pure.
+ */
+export function flagsTested(source) {
+  const out = new Set();
+  const shapes = [
+    /\.(?:includes|indexOf|has|startsWith)\(\s*['"`](--[a-z][\w-]*)/g,
+    /[!=]==\s*['"`](--[a-z][\w-]*)['"`]/g,
+    /['"`](--[a-z][\w-]*)['"`]\s*[!=]==/g,
+    /\bcase\s+['"`](--[a-z][\w-]*)['"`]\s*:/g,
+  ];
+  for (const re of shapes) for (const m of source.matchAll(re)) out.add(m[1]);
+  return [...out];
+}
+
+/** Check 1: the flags a read-only command's module declares or tests for but its usage leaves out. Pure. */
 export function hiddenFlags(source) {
   const use = usageOf(source);
   if (!use || !QUEUE_READ.has(use.command)) return [];
-  const tables = ['WITH_VALUE', 'FLAGS'].map((n) => declaration(source, n) ?? '').join(' ');
-  return flagsIn(tables)
-    .filter((f) => !names(use.text, f) && !EXCEPTIONS.has(`${use.command} ${f}`))
-    .map((f) => `${use.command} ${f}`);
+  const tables = flagsIn(['WITH_VALUE', 'FLAGS'].map((n) => declaration(source, n) ?? '').join(' '));
+  // A flag read only in code is named with ` (read in code)`, so an exception for it never hides the same flag in a table.
+  const inCode = flagsTested(source).filter((f) => !tables.includes(f));
+  return [...tables.map((f) => [f, `${use.command} ${f}`]), ...inCode.map((f) => [f, `${use.command} ${f} (read in code)`])]
+    .filter(([f, key]) => !names(use.text, f) && !EXCEPTIONS.has(key))
+    .map(([, key]) => key);
 }
 
 /** Check 2: self-spawns of a read-only command with a flag `documented(command)` leaves out. Pure but for the callback. */
 export function hiddenSelfSpawns(source, documented) {
   const out = [];
-  const re = /(?:ravenseat|queue)\.mjs['"]\)?\s*,\s*['"]([a-z][a-z-]*)['"]([^\]]*)\]/g;
+  // The script as a literal path (`'ravenseat.mjs'`, `path.join(HERE, 'queue.mjs')`) or as a name for it (`QUEUE_PATH`,
+  // `RAVENSEAT_CLI`, `queueScript`): a spawn built from a constant is the same shape (review GATE-2 L2).
+  const re = /(?:(?:ravenseat|queue)\.mjs['"]\)?|\b\w*(?:QUEUE|RAVENSEAT|[Qq]ueue|[Rr]avenseat)\w*)\s*,\s*['"]([a-z][a-z-]*)['"]([^\]]*)\]/g;
   for (let m = re.exec(source); m; m = re.exec(source)) {
     const command = m[1];
     if (!QUEUE_READ.has(command)) continue;
@@ -119,12 +146,33 @@ const FIXED_MODULE = BUGGY_MODULE.replace(", '--auto-batch-run': 'autoRun'", '')
 const BUGGY_SPAWN = "spawn(process.execPath, [path.join(HERE, 'ravenseat.mjs'), 'pulse-check', '--auto-batch-run', ids.join(',')], {});";
 const FIXED_SPAWN = BUGGY_SPAWN.replace("'pulse-check'", "'merge'");
 const fixtureDoc = (c) => (c === 'pulse-check' ? '[--session "<name>"] [--include-owner]' : null);
+// The same hole in the shapes the tables miss (review GATE-2 L2): a flag read in code, and a spawn through a constant.
+const FIXED_TABLES = FIXED_MODULE + "const auto = args.includes('--include-owner');\n";
+// (`--write-now` stands for any hidden write flag; `--auto-batch-run` read in code has its own exception, see EXCEPTIONS.)
+const BUGGY_IN_CODE = [
+  "const auto = args.includes('--write-now');",
+  "const at = argv.indexOf('--write-now');",
+  "if (a === '--write-now') run();",
+  "if ('--write-now' === a) run();",
+  "switch (a) { case '--write-now': run(); }",
+].map((line) => FIXED_MODULE + line);
+const BUGGY_SPAWN_NAME = "spawnSync(process.execPath, [QUEUE_PATH, 'pulse-check', '--auto-batch-run', ids], {});";
+const FIXED_SPAWN_NAME = BUGGY_SPAWN_NAME.replace("'pulse-check'", "'merge'");
 
 test('the reproduction: a hidden write flag on a read-only command is caught, the fixed shape passes', () => {
   assert.deepEqual(hiddenFlags(BUGGY_MODULE), ['pulse-check --auto-batch-run']);
   assert.deepEqual(hiddenFlags(FIXED_MODULE), []);
   assert.deepEqual(hiddenSelfSpawns(BUGGY_SPAWN, fixtureDoc), ['pulse-check --auto-batch-run']);
   assert.deepEqual(hiddenSelfSpawns(FIXED_SPAWN, fixtureDoc), []);
+});
+
+test('the reproduction, other shapes: a flag read in code and a spawn through a named path are caught too', () => {
+  for (const source of BUGGY_IN_CODE) assert.deepEqual(hiddenFlags(source), ['pulse-check --write-now (read in code)'], source);
+  // The exception for the flag read in code never hides the same flag in a table (the AUTO-BATCH shape itself).
+  assert.deepEqual(hiddenFlags(`${BUGGY_MODULE}const i = a.indexOf('--auto-batch-run');`), ['pulse-check --auto-batch-run']);
+  assert.deepEqual(hiddenFlags(FIXED_TABLES), [], 'a documented flag read in code is fine');
+  assert.deepEqual(hiddenSelfSpawns(BUGGY_SPAWN_NAME, fixtureDoc), ['pulse-check --auto-batch-run']);
+  assert.deepEqual(hiddenSelfSpawns(FIXED_SPAWN_NAME, fixtureDoc), []);
 });
 
 test('no read-only queue command declares a flag its usage leaves out', () => {

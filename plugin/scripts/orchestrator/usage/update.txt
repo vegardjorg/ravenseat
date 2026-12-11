@@ -1,0 +1,8 @@
+node scripts/orchestrator/queue.mjs update [check | dismiss [<version>]]   (the update notice, cli/update.mjs: without a word
+                                                               what is known (installed, the newest seen, dismissed);
+                                                               dismiss hides the "ravenseat X is out" line in show and
+                                                               doctor and the board's banner for that version (default:
+                                                               the newest known) until a newer one is out. show and
+                                                               doctor print the line; updates.check false turns it off;
+                                                               check asks GitHub now, past the 24-hour cache, and prints
+                                                               the update steps for this install)

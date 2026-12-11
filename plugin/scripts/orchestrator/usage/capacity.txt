@@ -1,0 +1,15 @@
+node scripts/orchestrator/queue.mjs capacity [--json]            (weeklyQuota: used since the last reset in
+                                                               USD equivalent and tokens, estimated %, pace per day,
+                                                               when the quota runs out, and how many concurrent tracks
+                                                               last until the next reset; reset day,
+                                                               clockTime and planName live in config().capacity)
+node scripts/orchestrator/queue.mjs capacity --calibrate <percent> [--time <ISO>]   (the percentage Claude shows now, or
+                                                               at --time: corrects the constant usd_per_100 in queue.json)
+node scripts/orchestrator/queue.mjs capacity --mode notice|cap|off   (fill: only a notice (default), a cap on new tracks
+                                                               that is overridden with fill --over-quota, or off)
+node scripts/orchestrator/queue.mjs capacity --set <usd_per_100>   (set the constant directly)
+node scripts/orchestrator/queue.mjs capacity --calibrate auto   (the 7-day percentage the status line saw last,
+                                                               <dataFolder>/rate-limits.json; refused when it is
+                                                               older than 1 h or from another quota week)
+node scripts/orchestrator/queue.mjs capacity --cloud-credit <left_usd> [--total <usd>] [--expires <ISO>]
+                                                               (a separate pot for cloud sessions, set by hand)

@@ -1,0 +1,3 @@
+node scripts/orchestrator/queue.mjs pause --drain [--reason "..."]   (IN-18: the queue-wide drain, stored in the
+     queue file: fill, next and start start nothing new (exit 15; start --force on the owner's word passes it);
+     receive, review, merge, fix rounds and continuations go on; pulse-check says "drained: nothing running" once)
