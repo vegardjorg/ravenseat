@@ -1351,8 +1351,10 @@ if (evidenceWanted().wanted && evidenceFile()) {
     track: option('--track') ?? TL.trackFromBranch(branchNow, K.branchPrefix),
     // LH-T2c (review L2): a ceiling from the budget, so a holder that beats but hangs is taken over once this run must
     // have ended: the first run and the two reruns (command and file), each with a fresh budget, plus 10 minutes.
-    // Only a run without a budget keeps ceilingSec 0 (never taken by age while it lives and beats).
-    ...GQ.beatFields(QUEUE_SETUP, { liveKept: true, ceilingSec: budgetSec > 0 ? 3 * MAX_BUDGET_SEC + 600 : 0 }),
+    // Only a run without a budget keeps ceilingSec 0 (never taken by age while it lives and beats). GT-1b (review L3):
+    // from the budget granted now, not the ceiling a pick could reach; a pick that raises the budget raises it
+    // (raiseLease, from dynamicBudgetFor).
+    ...GQ.beatFields(QUEUE_SETUP, { liveKept: true, ceilingSec: GBUD.leaseCeilingSec(budgetSec) }),
   };
   // One try while the slot is held (never taking a holder that only looks silent: that needs a waiter's second look).
   const first = slot ? GQ.tryAcquire({ root: lockRoot, slots: 1, who, confirm: GQ.takesGoneOnly }) : null;
@@ -1782,8 +1784,31 @@ function dynamicBudgetFor(t0) {
     deadline = end;
     budgetSec = b.sec;
     budgetSource = 'gates.dynamicBudget';
+    raiseLease(budgetSec);
     return Math.max(1000, deadline - Date.now());
   };
+}
+
+/**
+ * GT-1b (review L3): the evidence lock holder's age ceiling follows the granted budget, so a pick that raises the
+ * budget raises the ceiling in holder.json (lib/gateBudget.js raisedHolderText: only this holder's own file, only up).
+ * Written to a temp file in the slot folder and renamed over, so a waiter never reads half a file; a waiter that judged
+ * the old text sees a changed text and does not take the slot. Any error leaves the ceiling as it was.
+ */
+function raiseLease(grantedSec) {
+  const s = evidenceSlot;
+  if (!s?.dir || !s.holder) return;
+  try {
+    const file = path.join(s.dir, 'holder.json');
+    const text = GBUD.raisedHolderText(fs.readFileSync(file, 'utf8'), s.holder, GBUD.leaseCeilingSec(grantedSec));
+    if (!text) return;
+    const tmp = path.join(s.dir, `holder.json.${process.pid}.tmp`);
+    fs.writeFileSync(tmp, text);
+    fs.renameSync(tmp, file);
+    s.holder.ceilingSec = JSON.parse(text).ceilingSec;
+  } catch {
+    // error-ignored: the lease keeps its first ceiling; the run itself is not affected
+  }
 }
 
 for (const command of gates) {
