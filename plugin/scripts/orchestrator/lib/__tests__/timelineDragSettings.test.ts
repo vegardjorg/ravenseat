@@ -44,7 +44,7 @@ describe('board.timelineDrag and board.timelineDragPreview', () => {
   });
 
   it('both are in the settings table of queue.md and in board.md', () => {
-    const queueMd = readFileSync(join(DOCS, 'queue.md'), 'utf8');
+    const queueMd = readFileSync(join(DOCS, 'queue', 'configuration.md'), 'utf8');
     const boardMd = readFileSync(join(DOCS, 'board.md'), 'utf8');
     for (const k of ['board.timelineDrag', 'board.timelineDragPreview']) {
       expect(queueMd).toMatch(new RegExp(`\\| \`${k.replace('.', '\\.')}\``));

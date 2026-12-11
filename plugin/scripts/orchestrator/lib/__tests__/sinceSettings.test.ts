@@ -42,7 +42,7 @@ describe('the Since you left settings', () => {
   });
 
   it('are in the settings table of queue.md', () => {
-    const doc = readFileSync(join(__dirname, '..', '..', '..', '..', 'docs', 'queue.md'), 'utf8');
+    const doc = readFileSync(join(__dirname, '..', '..', '..', '..', 'docs', 'queue', 'configuration.md'), 'utf8');
     expect(doc).toMatch(/\| `board\.sinceLast` \| `true` \|/);
     expect(doc).toMatch(/\| `board\.sinceLastWindow` \| `last-seen` \|/);
   });

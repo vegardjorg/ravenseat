@@ -905,7 +905,7 @@ describe('the held-push line (IN-20 FL-4)', { concurrent: true, timeout: 240_000
     expect(QC.STANDARD.push.heldLine).toBe(true);
     expect(R.rowFor('ownerQuestions.reminder')?.choices).toEqual(['ladder', 'full', 'off']);
     expect(R.rowFor('push.heldLine')?.type).toBe('onoff');
-    const doc = fs.readFileSync(path.resolve(ORCH, '..', '..', 'docs', 'queue.md'), 'utf8');
+    const doc = fs.readFileSync(path.resolve(ORCH, '..', '..', 'docs', 'queue', 'configuration.md'), 'utf8');
     expect(doc).toMatch(/^\| `ownerQuestions\.reminder` \| `ladder` \|/m);
     expect(doc).toMatch(/^\| `push\.heldLine` \| `true` \|/m);
   });
