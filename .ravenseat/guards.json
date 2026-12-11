@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "guards": [
+    {
+      "id": "G-1",
+      "title": "Canonical path for git worktree records",
+      "explain": "A worktree path under an 8.3 or linked temp base must be matched to git's worktree list by its realpath.native form, or git's record is left behind.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "A path from os.tmpdir() compared with git's worktree list misses on 8.3 short names; compare canonical paths"
+      },
+      "command": "node --test tests/guards/worktreeCanonicalPath.test.mjs",
+      "fixture": "tests/guards/worktreeCanonicalPath.test.mjs",
+      "task": "GATE-1",
+      "built": "2026-12-11",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    }
+  ]
+}
