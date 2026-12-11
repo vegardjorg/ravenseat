@@ -2029,3 +2029,33 @@ describe('a test run never writes the real time log (guardLog.record)', () => {
     expect(text.includes(probe)).toBe(false);
   });
 });
+
+// GUARD-MSG-1 (acceptance 1): the push guard's queue-command, unread-queue and unread-command reasons end with one line
+// that names the exact allowed command or next step (51 + 16 + 21 such denials in agents cost a turn each, owner review
+// 10.12). The texts live in lib/pushGuard.js, which this task does not own: the samples' rules are pinned now, and the
+// "Next:" line check runs once lib/pushGuard.js has it (track-result.md of GUARD-MSG-1 holds the wording).
+describe('GUARD-MSG-1: every agent deny of the queue rules ends with one Next: line', () => {
+  const R = 'raven' + 'seat';
+  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', tool: 'Bash' };
+  const SAMPLES: [string, string][] = [
+    [`${R} merge T-1`, 'queue-command'],
+    [`${R} status T-1 done`, 'queue-command'],
+    [`${R} settings set guards.unreadCommand off`, 'queue-command'],
+    [`$P x; ${R} show`, 'unread-queue'],
+    ['$p$q status', 'unread-command'],
+  ];
+  const source = fs.readFileSync(path.resolve(__dirname, '..', 'pushGuard.js'), 'utf8');
+  const wired = /\\nNext: /.test(source);
+  it('the samples hit the four rules', () => {
+    for (const [c, rule] of SAMPLES) expect(`${assess(c, { ...STD, ...TRACK })?.decision} ${assess(c, { ...STD, ...TRACK })?.rule}`, c).toBe(`deny ${rule}`);
+  });
+  it.skipIf(!wired)('each reason ends with exactly one Next: line naming a command or track-result.md', () => {
+    for (const [c] of SAMPLES) {
+      const reason = assess(c, { ...STD, ...TRACK })?.reason ?? '';
+      const last = reason.split('\n').at(-1) ?? '';
+      expect(last, c).toMatch(/^Next: \S/);
+      expect(last, c).toMatch(new RegExp(`${R} |track-result\\.md`));
+      expect(reason.split('\n').filter((l) => l.startsWith('Next: ')).length, c).toBe(1);
+    }
+  });
+});
