@@ -137,6 +137,17 @@ export function cmdDeliveries() {
 // only. After a green gate a merge state (merge-state---batch.json) is written before the fast-forward and updated per
 // step (ff, verdict, done, tidy); `merge --batch --resume` finishes a cut-off batch, and a new batch waits for it. Done is
 // the solo merge's: `set <id> done` plus afterMerge's record (doneBatchTask). The tests inject the gate and the file runs (QUEUE_MERGE_RUNNING, steps batch-gate and batch-files), as for merge.
+// RV-BM2: every child has a time bound (BATCH_TIMEOUT_MS); the gate's verdict is read from its exit code and its own
+// stdout (lib/batchMerge.js gateVerdict: cut off, exit 3, 4 or 7, a stall or a budget stop is no verdict, never a
+// culprit search); the red-files runs go through `ravenseat heavy` (a gate queue slot, no shell here); a task whose
+// receive gate was deferred or stopped at its budget joins the batch (receiveWaived), as receive's line says.
+
+/**
+ * The bounds of the batch's child processes (BM-2c, the wait-bounds guard): a git call, the full gate (gates.mjs has its
+ * own budget; this is the backstop, and a cut-off gate is "no verdict", never red), one red-files run (its wait for a
+ * gate queue slot included), one `set done`.
+ */
+const BATCH_TIMEOUT_MS = Object.freeze({ git: 10 * 60_000, gate: 3 * 60 * 60_000, files: 60 * 60_000, done: 5 * 60_000 });
 
 /** git in the main repo with an exit code, stdin and extra env (the packing needs all three). */
 function gitRun(args, { input = null, env = null } = {}) {
@@ -146,6 +157,7 @@ function gitRun(args, { input = null, env = null } = {}) {
     input: input ?? undefined,
     env: env ? { ...process.env, ...env } : process.env,
     maxBuffer: 256 * 1024 * 1024,
+    timeout: BATCH_TIMEOUT_MS.git,
     windowsHide: true,
   });
   return { code: r.status ?? 1, out: r.stdout ?? '', err: r.stderr ?? String(r.error?.message ?? '') };
@@ -256,7 +268,9 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
     const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, {
       sha: tip, kinds: ['quick', 'full'], commands, setupHash: GE.setupHash(CONFIG.gates), legacy: false,
     });
-    f.gate = !known ? 'missing' : known.ok === true ? 'green' : 'red';
+    // RV-BM2: a receive gate deferred (wide) or stopped at its budget with nothing red, on this tip: the batch gate decides,
+    // as receive's BATCH GATE DECIDES line says (lib/batchMerge.js receiveWaived).
+    f.gate = known?.ok === true ? 'green' : (BM.receiveWaived(o, tip, known) ?? (known ? 'red' : 'missing'));
   }
   const doneWhen = typeof o.done_when === 'string' ? o.done_when.trim() : '';
   if (!doneWhen) f.done = 'off';
@@ -519,6 +533,26 @@ function messageWriter() {
 }
 
 /**
+ * RV-BM2: does ravenseat's own trusted evidence hold a green full gate run on the base head, under the gate setup in
+ * use (lib/gateEvidence.js latest, kind full, the configured full commands)? Then the full-gate culprit search skips
+ * its base run. false when evidence is off, no full gate is set up, or anything cannot be read (the search runs it).
+ */
+function baseFullGreen(sha) {
+  if (GE_MODE === 'off') return false;
+  try {
+    const GE = require('./lib/gateEvidence.js');
+    const commands = require('./lib/controls.js').commandsOf(CONFIG.gates?.full);
+    if (!commands.length) return false;
+    const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, {
+      sha, kinds: ['full'], commands, setupHash: GE.setupHash(CONFIG.gates), legacy: false,
+    });
+    return known?.ok === true;
+  } catch {
+    return false; // error-ignored: unknown is not green, so the search checks the base itself
+  }
+}
+
+/**
  * The batch through lib/batchMerge.js runBatch with the real gate: the full gate in the staging copy, recording ravenseat's
  * own evidence on the tip (QUEUE_GATE_BASE = the base head), and the red files' own command for the search. The tests
  * inject both (QUEUE_MERGE_RUNNING: steps batch-gate and batch-files).
@@ -529,9 +563,16 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message }) {
     : null;
   const copy = stagingCopy();
   let gateNo = 0;
+  // RV-BM2: the gate's verdict comes from its exit code and its OWN output (lib/batchMerge.js gateVerdict): gates.mjs's
+  // stdout goes to a file of this run (the commands' output is in the log, never on gates.mjs's stdout), so a test that
+  // prints a "Red test files" or "STALLED" line is never read as the gate's. Both files are removed before each run:
+  // the numbers start at 1 in every batch, and a run that ends before gates.mjs writes its log (exit 7, a usage stop)
+  // must not leave the last batch's log to be read as this one's.
   const gate = (sha) => {
     gateNo++;
     const logFile = path.join(folder, `merge-batch-gates-${gateNo}.log`);
+    const outFile = path.join(folder, `merge-batch-gates-${gateNo}.stdout.log`);
+    for (const f of [logFile, outFile]) fs.rmSync(f, { force: true });
     const args = [path.join(HERE, 'gates.mjs'), '--full', '--evidence', '--log', logFile, '--track-base', mainHead, '--track-tip', sha];
     const env = { ...process.env, QUEUE_GATE_BASE: mainHead };
     let code;
@@ -539,38 +580,50 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message }) {
     if (injected) ({ code, out } = injected({ step: 'batch-gate', cmd: process.execPath, args, tip: sha, base: mainHead, env }));
     else {
       const cwd = copy.at(sha);
-      const r = spawnSync(process.execPath, [...args, '--cwd', cwd], { cwd, env, stdio: 'inherit', windowsHide: true });
+      console.log(`Batch gate ${gateNo} on ${short(sha)}: its lines in ${outFile}, the commands' output in ${logFile}.`);
+      const fd = fs.openSync(outFile, 'w');
+      let r;
+      try {
+        r = spawnSync(process.execPath, [...args, '--cwd', cwd], {
+          cwd, env, stdio: ['ignore', fd, 'inherit'], windowsHide: true, timeout: BATCH_TIMEOUT_MS.gate,
+        });
+      } finally {
+        fs.closeSync(fd);
+      }
       code = r.status;
       try {
-        out = fs.readFileSync(logFile, 'utf8');
+        out = fs.readFileSync(outFile, 'utf8');
       } catch {
         out = '';
       }
+      if (out) process.stdout.write(out.endsWith('\n') ? out : `${out}\n`);
     }
-    if (code === 0) return { ok: true };
-    if (code === 3 || code === 4) return { ok: false, notRun: `gates.mjs exit ${code} (no verdict)` };
-    return { ok: false, ...BM.parseRed(out) };
+    return BM.gateVerdict({ code, out });
   };
-  // Three-way (lib/batchMerge.js findCulprit): true red, false green, null no verdict (the run was cut off or could not
-  // start; an injected 3 or 4 is the same "no verdict" as gates.mjs).
+  // Three-way (lib/batchMerge.js findCulprit, filesVerdict): true red, false green, null no verdict (cut off by its
+  // bound, not started, or an exit code that is no verdict). Each command runs through `ravenseat heavy` (cli/heavy.mjs)
+  // as one argv word: no shell here, a slot of the gate queue as every heavy run (the same queue folder as gates.mjs),
+  // and the time bound BATCH_TIMEOUT_MS.files around the wait and the run.
   const filesRun = (sha, commands) => {
-    if (injected) {
-      const code = injected({ step: 'batch-files', cmd: commands.join(' ; '), args: [], tip: sha, base: mainHead }).code;
-      return code === 0 ? false : code === 3 || code === 4 || code == null ? null : true;
-    }
+    if (injected) return BM.filesVerdict(injected({ step: 'batch-files', cmd: commands.join(' ; '), args: [], tip: sha, base: mainHead }).code);
     const cwd = copy.at(sha);
     const { env } = require('./lib/gateEnv.js').gateEnv(process.env);
+    for (const k of ['QUEUE_GATE_QUEUE_DIR', 'QUEUE_GATE_QUEUE']) if (process.env[k] != null) env[k] = process.env[k];
     let red = false;
     for (const c of commands) {
-      const r = spawnSync(c, { cwd, env, shell: true, stdio: 'inherit', windowsHide: true });
-      if (r.error || r.status == null) return null;
-      if (r.status !== 0) red = true;
+      const heavyArgs = [path.join(HERE, 'queue.mjs'), 'heavy', '--', c];
+      const r = spawnSync(process.execPath, heavyArgs, { cwd, env, stdio: 'inherit', windowsHide: true, timeout: BATCH_TIMEOUT_MS.files });
+      const v = r.error ? null : BM.filesVerdict(r.status);
+      if (v == null) return null;
+      if (v) red = true;
     }
     return red;
   };
+  // The base's own full gate, when trusted evidence holds it green: the full-gate culprit search need not run it again.
+  const baseGreen = baseFullGreen(mainHead);
   try {
     return BM.runBatch({
-      git: gitRun, base: mainHead, into: BASE, candidates, setup, gate, filesRun, filesOf: (c) => c.files, log: (l) => console.log(l), message,
+      git: gitRun, base: mainHead, into: BASE, candidates, setup, gate, filesRun, filesOf: (c) => c.files, log: (l) => console.log(l), message, baseGreen,
     });
   } finally {
     copy.remove();
@@ -762,7 +815,7 @@ function doneBatchTask(c, state) {
     const setRun = spawnSync(
       process.execPath,
       [path.join(HERE, 'queue.mjs'), 'set', c.id, 'done', '--remark', remark, ...reviewerFindingsLines(o).flatMap((l) => ['--findings', l])],
-      { encoding: 'utf8', env: process.env, windowsHide: true },
+      { encoding: 'utf8', env: process.env, windowsHide: true, timeout: BATCH_TIMEOUT_MS.done },
     );
     const out = `${setRun.stdout ?? ''}${setRun.stderr ?? ''}`.trim();
     if (out) console.log(out);
