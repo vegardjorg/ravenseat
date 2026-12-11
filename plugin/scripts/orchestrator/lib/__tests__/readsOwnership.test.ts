@@ -14,11 +14,25 @@ import os from 'node:os';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const L = require('../queueLogic.js');
+const RC = require('../logic/conflicts.js');
+const SEL = require('../logic/select.js');
+const GU = require('../logic/guards.js');
+const MON = require('../logic/monitor.js');
+const EXT = require('../logic/external.js');
+const BAT = require('../logic/batch.js');
 const B = require('../logic/base.js');
 const EX = require('../logic/explain.js');
 const V = require('../logic/validate.js');
 const C = require('../queueConfig.js');
+// The members explainTask reads on its L, from their own lib/logic modules.
+const LM = {
+  hasMigr: B.hasMigr,
+  openBlockOf: B.openBlockOf,
+  selectNext: SEL.selectNext,
+  silentMinFor: MON.silentMinFor,
+  spaceUse: GU.spaceUse,
+  startGuard: GU.startGuard,
+};
 
 const NOW = Date.parse('2026-11-11T12:00:00.000Z');
 const base = { domain: 'dom', class: 'K', value: 5, content_min: 30, depends_on: [], waiting_on: [], mission: 'x' };
@@ -47,42 +61,42 @@ afterEach(() => {
 describe('reads: a task that reads a file an active task changes waits (the default)', () => {
   it('B reads a file A owns and is changing: B is blocked, named after A and the file', () => {
     const tasks = [running('A', { owned_files: ['src/api.ts'] }), task('B', { reads: ['src/api.ts'] })];
-    const h = L.blockers(tasks[1], tasks, []);
+    const h = RC.blockers(tasks[1], tasks, []);
     expect(h).toHaveLength(1);
     expect(h[0]).toMatch(/reads src\/api\.ts, which A is changing/);
-    const part = L.blockerParts(tasks[1], tasks, []).find((x: { type: string }) => x.type === 'conflict');
+    const part = RC.blockerParts(tasks[1], tasks, []).find((x: { type: string }) => x.type === 'conflict');
     expect(part.conflict).toMatchObject({ type: 'reads', name: 'src/api.ts', with: 'A' });
   });
 
   it('folders count both ways, and backslashes are the same path', () => {
     const a = [running('A', { owned_files: ['src/'] }), task('B', { reads: ['src\\api.ts'] })];
-    expect(L.blockers(a[1], a, [])).toHaveLength(1);
+    expect(RC.blockers(a[1], a, [])).toHaveLength(1);
     const b = [running('A', { owned_files: ['src/api.ts'] }), task('B', { reads: ['src/'] })];
-    expect(L.blockers(b[1], b, [])).toHaveLength(1);
+    expect(RC.blockers(b[1], b, [])).toHaveLength(1);
   });
 
   it('the other way: a task that would change a file an active task reads waits too', () => {
     const tasks = [running('A', { reads: ['src/api.ts'] }), task('B', { owned_files: ['src/api.ts'] })];
-    const h = L.blockers(tasks[1], tasks, []);
+    const h = RC.blockers(tasks[1], tasks, []);
     expect(h).toHaveLength(1);
     expect(h[0]).toMatch(/A reads src\/api\.ts, which this task would change/);
   });
 
   it('two readers never block each other, and a done owner does not count', () => {
     const readers = [running('A', { reads: ['src/api.ts'] }), task('B', { reads: ['src/api.ts'] })];
-    expect(L.blockers(readers[1], readers, [])).toEqual([]);
+    expect(RC.blockers(readers[1], readers, [])).toEqual([]);
     const done = [task('A', { status: 'done', owned_files: ['src/api.ts'] }), task('B', { reads: ['src/api.ts'] })];
-    expect(L.blockers(done[1], done, [])).toEqual([]);
+    expect(RC.blockers(done[1], done, [])).toEqual([]);
   });
 
   it('selectNext never starts a reader and the owner of the same file in one round', () => {
     const q = queueOf([task('A', { owned_files: ['src/api.ts'], value: 9 }), task('B', { reads: ['src/api.ts'], value: 8 })]);
-    expect(L.selectNext(q, NOW).map((x: { id: string }) => x.id)).toEqual(['A']);
+    expect(SEL.selectNext(q, NOW).map((x: { id: string }) => x.id)).toEqual(['A']);
   });
 
   it('explain says why', () => {
     const q = queueOf([running('A', { owned_files: ['src/api.ts'] }), task('B', { reads: ['src/api.ts'] })]);
-    const r = EX.explainTask(q, 'B', { L, now: NOW });
+    const r = EX.explainTask(q, 'B', { L: LM, now: NOW });
     expect(r.verdict).toBe('blocked');
     expect(r.lines.join('\n')).toMatch(/reads src\/api\.ts, which A is changing/);
   });
@@ -92,16 +106,16 @@ describe('reads.mode "warn": the reader starts, with the overlap named', () => {
   it('no blocker, but readsOverlaps names the file and the owner, and explain says it', () => {
     withConfig({ reads: { mode: 'warn' } });
     const tasks = [running('A', { owned_files: ['src/api.ts'] }), task('B', { reads: ['src/api.ts'] })];
-    expect(L.blockers(tasks[1], tasks, [])).toEqual([]);
-    expect(L.readsOverlaps(tasks[1], tasks)).toEqual([expect.objectContaining({ type: 'reads', name: 'src/api.ts', with: 'A' })]);
-    const r = EX.explainTask(queueOf(tasks), 'B', { L, now: NOW });
+    expect(RC.blockers(tasks[1], tasks, [])).toEqual([]);
+    expect(RC.readsOverlaps(tasks[1], tasks)).toEqual([expect.objectContaining({ type: 'reads', name: 'src/api.ts', with: 'A' })]);
+    const r = EX.explainTask(queueOf(tasks), 'B', { L: LM, now: NOW });
     expect(r.lines.join('\n')).toMatch(/Reads: .*src\/api\.ts.*A.*reads\.mode warn/);
   });
 
   it('the mission says which read file is being changed, and lists the reads', () => {
     withConfig({ reads: { mode: 'warn' } });
     const tasks = [running('A', { owned_files: ['src/api.ts'] }), task('B', { reads: ['src/api.ts', 'lib/'] })];
-    const block = L.trackBlock(tasks[1], queueOf(tasks), { text: 'the mission' });
+    const block = EXT.trackBlock(tasks[1], queueOf(tasks), { text: 'the mission' });
     expect(block).toMatch(/\*\*Reads \(not owned\):\*\* src\/api\.ts, lib\//);
     expect(block).toMatch(/src\/api\.ts is being changed by A/);
   });
@@ -115,7 +129,7 @@ describe('the field', () => {
 
   it('a task without reads gets no Reads line in its mission', () => {
     const tasks = [task('B')];
-    expect(L.trackBlock(tasks[0], queueOf(tasks), { text: 'm' })).not.toMatch(/Reads/);
+    expect(EXT.trackBlock(tasks[0], queueOf(tasks), { text: 'm' })).not.toMatch(/Reads/);
   });
 });
 
@@ -128,10 +142,10 @@ describe('config and batch', () => {
 
   it('a packed batch track reads what its parts read, and a batch without reads gets no field', () => {
     const q = { ...queueOf([task('P1', { reads: ['a.ts'] }), task('P2', { reads: ['a.ts', 'b/'] }), task('P3'), task('P4')]), projects: {} };
-    const r = L.batchPack(q, ['P1', 'P2'], { newId: 'PB', mission: 'x.md' });
+    const r = BAT.batchPack(q, ['P1', 'P2'], { newId: 'PB', mission: 'x.md' });
     expect(r.error).toEqual([]);
     expect(r.new.reads).toEqual(['a.ts', 'b/']);
-    const n = L.batchPack(q, ['P3', 'P4'], { newId: 'PC', mission: 'x.md' });
+    const n = BAT.batchPack(q, ['P3', 'P4'], { newId: 'PC', mission: 'x.md' });
     expect(n.new).not.toHaveProperty('reads');
   });
 });

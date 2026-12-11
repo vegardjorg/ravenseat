@@ -12,7 +12,9 @@ import { describe, expect, it } from 'vitest';
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const R = require('../reviewItems.js');
 const RES = require('../logic/results.js');
-const QL = require('../queueLogic.js');
+const AG = require('../logic/agents.js');
+// The members reportsOf reads on its logic, from their own lib/logic modules.
+const LM = { REVIEWER_TYPES: AG.reviewerTypes(), reportFindings: RES.reportFindings, lastAnswer: RES.lastAnswer };
 const T = require('../queueBoard.js') as { board: (queue: unknown, option?: unknown) => any };
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 
@@ -54,7 +56,7 @@ describe('reportsOf', () => {
       { type: 'reviewer-security', row: { time: '2026-11-18T09:12:00.000Z' }, text: null },
       { type: 'my-helper', row: { time: '2026-11-18T09:13:00.000Z' }, text: answer('FINDINGS H=0 M=0 L=0') },
     ];
-    const out = R.reportsOf(agents, ['reviewer', 'my-helper'], QL);
+    const out = R.reportsOf(agents, ['reviewer', 'my-helper'], LM);
     expect(out.map((x: { type: string }) => x.type)).toEqual(['reviewer', 'my-helper']);
     expect(out[0].time).toBe('2026-11-18T09:10:00.000Z');
     expect(out[0].report.counts.M).toBe(1);
