@@ -11,8 +11,10 @@ Part of the `parallel-wave` skill. The core states each step in one or two lines
    - **On a repeated pulse tick** (a scheduled or looped prompt) run ONLY
      `ravenseat pulse-check --session "<session>" --scratchpad <scratch>`: on `SILENT` answer one line and stop, no
      status text; on `ACTION: <n>` do the listed items, each with the command on its line.
-   - **No status text between tool calls:** the orchestrator writes nothing between tool calls or after a background
-     notification unless something needs the owner; it goes straight on with the next call.
+   - **The owner first:** a message from the owner is answered before the next queue step, and a queue the owner
+     stopped stays stopped. Otherwise little status text: one plain line after each merge or fix, nothing after a
+     background notification that changes nothing for the owner. Keep turns short; a hand-back does not start a
+     full round before the owner's message is answered (REVIEW-PILE 11.12).
    - **Batch queue:** check `ravenseat batch` when filling: a group marked "READY FOR PACKING" is packed with
      `ravenseat batch pack --auto` (proposal) and `--auto --execute`.
    - **Intake triage:** when `fill` prints `TRIAGE <n> task(s) first`, the block also has a `triage` agent per task

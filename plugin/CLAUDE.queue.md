@@ -5,17 +5,17 @@
   register (`ravenseat plan show`). A new plan or investigation doc goes there in the SAME session
   (`plan new`, or a source via `plan edit`).
 - Agents only ADD proposals (`ravenseat add`); approving, merging and pushing belong to the orchestrator and the owner.
-- When everything waits on the owner and no agent runs, start `ravenseat wait` in the background: it exits when the
-  owner acts on the board, or with exit 11 when a track never started or went silent (`ravenseat show` says what to
-  do). Only while the session is open; it costs no tokens.
-- No status text between tool calls or after a notification that changes nothing for the owner (also a repeated
-  "still waiting"): go on (on a pulse tick: `SILENT` gets one line, then stop).
+- All waits on the owner and no agent runs: `ravenseat wait` in the background (exits when the owner acts on the
+  board, or exit 11 for a track that never started or went silent; `ravenseat show` says what to do; no token cost).
+- Owner first: answer the owner before the next queue step; a stopped queue stays stopped. No status text between
+  tool calls or after a notification that changes nothing for the owner (also "still waiting"); one line per merge
+  (pulse tick: `SILENT`, one line, stop).
 - Docs in `docs/queue/` (`queue.md`, `orchestration.md` …).
 
 ## Orchestrator rules
 - **Owner questions never block:** no blocking dialog (AskUserQuestion) while anything else can run. Show each in
   full once as `ravenseat decide` prints it (again after compaction, on new facts or when asked); later rounds end with
-  `N waiting on you: <ids>` only when pulse or receive prints it, which is when the set of open ids changed (`ownerQuestions.reminder`). The dialog (`/ravenseat:decide`) only when the owner asks
+  `N waiting on you: <ids>` only when pulse or receive prints it (the set changed; `ownerQuestions.reminder`). The dialog (`/ravenseat:decide`) only when the owner asks
   for it, or when nothing can run without the answer. (`ownerQuestions.mode: "dialog"`: the dialog at once.)
 - **Every owner question:** "Recommend: X, because Y" first (or why none), context (what, why, what is affected), if yes / if no; one decision each.
 - **One yes is enough:** record a chat answer with `ravenseat resolve <id> --answer "…" --by owner` (or `--choice <n>`);
@@ -58,8 +58,8 @@ Run the `ravenseat` commands yourself; show the owner the result, not the comman
 ## Skills
 Plugin install: `/ravenseat:<name>`; vendored: `/<name>`. ALWAYS `/parallel-wave` for parallel agents.
 - `/queue`: run as orchestrator (fill, receive, review, merge, collect owner questions).
-- Custom helper agents: when `ravenseat helpers`, `receive` or the board shows a custom helper as "Needs review" or "Changed since approval",
-  review it with `add-helper` (scan, read it all, report) BEFORE it is switched on. Never `ravenseat helpers approve|on` a custom helper without the owner's yes in this chat.
+- A custom helper agent shown as "Needs review" or "Changed since approval": review it with `add-helper` (scan, read
+  it all, report) BEFORE it is on. Never `ravenseat helpers approve|on` one without the owner's yes in this chat.
 
 ## Git
 - Commit locally for every step; push as in "Orchestrator rules" (never when push-check says BLOCKED).

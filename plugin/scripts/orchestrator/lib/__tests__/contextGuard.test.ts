@@ -446,7 +446,9 @@ describe('COMPACT: /compact with focus before wind-down', () => {
     expect(t).toContain('ravenseat orchestrator pulse');
     expect(t).toContain('ravenseat receive');
     expect(t).toContain('ravenseat fill');
-    expect(t).toMatch(/without waiting for the owner/);
+    // REVIEW-PILE 11.12: the owner's unanswered message comes first, and a stopped queue stays stopped.
+    expect(t).toMatch(/first answer any owner message/);
+    expect(t).toMatch(/stopped stays stopped/);
     const lang = KV.afterCompactText({
       show: 'x'.repeat(50_000),
       question: [],
