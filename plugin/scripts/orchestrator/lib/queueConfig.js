@@ -147,6 +147,7 @@ const STANDARD = Object.freeze({
   // for the fix brief (only the tail, so a secret printed early in a long run is not copied around).
   // enabled false = the done command runs nowhere (a weakened guard); receive and merge say so in one line.
   doneCheck: { enabled: true, timeoutSec: 600, tailLines: 40 },
+  tests: { runFiles: null }, // PERM-2: the shell line ravenseat test runs on named test files ({files}), e.g. "npx vitest run {files}"; null = not set
   // The base gate (lib/baseHealth.js): after `ravenseat merge` the base branch's new tip is checked in the main checkout and the
   // verdict recorded per tip; a red base stops further merges until a fix task makes it green. enabled: "auto" (on when
   // there are commands), true or false. commands: null = the quick gates (then the merge step's own gates run is the
