@@ -49,9 +49,12 @@ const TR = require('./lib/treeRun.js');
 const HC = require('./lib/heavyCommand.js');
 const GT = require('./lib/gateTemp.js');
 const GB = require('./lib/gateBroken.js');
+const OT = require('./lib/outputTrim.js');
 const { hiddenWindowsEnv } = require('./lib/hideWindows.cjs');
 
-const USE = 'Use: ravenseat heavy -- <command>   (for example: ravenseat heavy -- npm test)';
+const USE = 'Use: ravenseat heavy [--verbose] -- <command>   (for example: ravenseat heavy -- npm test; default output is short, the full log is named on the last line)';
+/** The running command's output sink, so a signal can still print the short form (W8). */
+let activeSink = null;
 /** How much of the command the slot records. */
 const SHOWN_CHARS = 120;
 
@@ -163,21 +166,25 @@ function runCommand(guardArgs, onChild, tempDir = null) {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     onChild(child);
+    const sink = OT.sink({ verbose: OT.verboseFlag(a.slice(1)) });
+    activeSink = sink;
     let outStart = '';
     child.stdout.on('data', (d) => {
       if (outStart.length < 400) outStart += String(d);
-      process.stdout.write(d);
+      sink.out(d);
     });
     let errStart = '';
     child.stderr.on('data', (d) => {
       if (errStart.length < 400) errStart += String(d);
-      process.stderr.write(d);
+      sink.err(d);
     });
     child.on('error', (e) => {
+      sink.end(1);
       process.stderr.write(`ravenseat heavy: ${e.message}\n`);
       resolve(1);
     });
     child.on('close', (code) => {
+      sink.end(code ?? 1);
       const failed = notStarted({ errHead: errStart, outHead: outStart });
       const exit = code ?? 1;
       if (!failed) return resolve(exit);
@@ -243,6 +250,7 @@ export async function cmdHeavy() {
   process.on('exit', release);
   const onSignal = (sig) => {
     if (child) TR.killTree(child.pid);
+    activeSink?.end(130);
     release();
     if (process.platform === 'win32') process.exit(130);
     process.removeAllListeners(sig);

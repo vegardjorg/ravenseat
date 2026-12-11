@@ -39,11 +39,13 @@ const VITEST = path.join(path.dirname(require.resolve('vitest/package.json')), '
 function realVitest(files: Record<string, string>) {
   const dir = tempDir('out-trim-');
   for (const [name, body] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), body);
+  // NO_COLOR wins over FORCE_COLOR even when empty, so it is removed, not blanked.
+  const { NO_COLOR: _noColor, ...base } = process.env;
   const r = spawnSync(process.execPath, [VITEST, 'run', '--globals', '--root', dir], {
     cwd: dir,
     encoding: 'utf8',
     timeout: 60_000,
-    env: { ...process.env, FORCE_COLOR: '1', CI: '', VITEST: '', VITEST_MODE: '', VITEST_POOL_ID: '', VITEST_WORKER_ID: '', NODE_OPTIONS: '' },
+    env: { ...base, FORCE_COLOR: '1', CI: '', VITEST: '', VITEST_MODE: '', VITEST_POOL_ID: '', VITEST_WORKER_ID: '', NODE_OPTIONS: '' },
   });
   return { out: (r.stdout ?? '') + (r.stderr ?? ''), code: r.status };
 }
