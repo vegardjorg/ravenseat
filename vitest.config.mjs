@@ -47,6 +47,10 @@ if (!process.env.QUEUE_ROOT) {
 import { testEnv } from './scripts/test-env.mjs';
 Object.assign(process.env, testEnv(process.env));
 import { defineConfig } from 'vitest/config';
+// One order for every run (scripts/test-phases.mjs sequencerClass, SHARD-BAL): consistency files first, then last run's
+// failures, then longest first; a --shard run (CI) packs its shards by time instead of vitest's hash split.
+import { BaseSequencer } from 'vitest/node';
+import { sequencerClass } from './scripts/test-phases.mjs';
 // Workers per run. Locally half the cores: with one worker per core the tests that spawn git and node starve the machine.
 // In CI only (CI set, as on GitHub runners), RAVENSEAT_CI_MAX_WORKERS can raise it (.github/workflows/ci.yml): a runner
 // does nothing else. Only a percentage (1-100%) or a whole number (1-99) counts; anything else keeps the local value.
@@ -66,6 +70,7 @@ export default defineConfig({
     // under load (fs.rmSync retries on EPERM), and then the file fails though every test in it passed.
     hookTimeout: 60000,
     pool: 'forks',
+    sequence: { sequencer: sequencerClass(BaseSequencer) },
     // Keeps a file of blocking spawnSync tests from timing out vitest's own progress calls (see the file).
     setupFiles: ['plugin/scripts/orchestrator/__tests__/yieldBetweenTests.setup.mjs'],
     globalSetup: ['plugin/scripts/orchestrator/__tests__/redteam/project.ts'],

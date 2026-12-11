@@ -109,6 +109,67 @@ function readSlowTimes(root = ROOT) {
   }
 }
 
+/**
+ * SHARD-BAL (test audit 11.12): the files of shard `index` (1-based) of `count`, packed by estimated time instead of
+ * vitest's hash split (38 % apart on Windows CI). Longest first onto the least-loaded shard; ties by path, then the
+ * lowest shard. `timeOf(file)` must give the same ms in every shard job (no per-machine cache), or a file can run in
+ * two shards or none (shards-complete). Pure.
+ */
+export function balancedShard(files, { index, count, timeOf, keyOf = (f) => String(f) }) {
+  const rows = files.map((f) => ({ f, t: timeOf(f), k: keyOf(f) }));
+  rows.sort((a, b) => b.t - a.t || (a.k < b.k ? -1 : a.k > b.k ? 1 : 0));
+  const load = Array.from({ length: count }, () => 0);
+  const mine = [];
+  for (const r of rows) {
+    let at = 0;
+    for (let i = 1; i < count; i++) if (load[i] < load[at]) at = i;
+    load[at] += r.t;
+    if (at === index - 1) mine.push(r.f);
+  }
+  return mine;
+}
+
+/** The estimate a shard split uses: slow-e2e.json's median, else from the file size (about 1 s per 10 KB, at least 1 s). */
+export function shardEstimate(relPath, sizeBytes, slow) {
+  const s = slow.get(relPath);
+  if (Number.isFinite(s)) return s * 1000;
+  return Math.max(1000, Math.round((sizeBytes || 0) / 10));
+}
+
+/**
+ * The sequencer for every vitest run (vitest.config.mjs and the phases here): the consistency files first, then the
+ * files that failed last time, then longest first (LongestFirst); with --shard, shards packed by time (balancedShard).
+ * Before, a sharded or filtered run (plainVitest) used vitest's own order and hash split.
+ */
+export function sequencerClass(BaseSequencer, { root = ROOT } = {}) {
+  const slow = readSlowTimes(root);
+  const first = new Set(Object.keys(CONSISTENCY_TESTS));
+  const size = (s) => {
+    try {
+      return fs.statSync(s.moduleId).size;
+    } catch {
+      // error-ignored: an unreadable file sorts as empty
+      return 0;
+    }
+  };
+  return class LongestFirst extends BaseSequencer {
+    async shard(files) {
+      const { index, count } = this.ctx.config.shard;
+      const key = (s) => rel(this.ctx.config.root, s.moduleId);
+      return balancedShard(files, { index, count, keyOf: key, timeOf: (s) => shardEstimate(key(s), size(s), slow) });
+    }
+    async sort(files) {
+      const key = (s) => rel(this.ctx.config.root, s.moduleId);
+      const cached = (s) => this.ctx.cache.getFileTestResults(`${s.project.name}:${key(s)}`);
+      const time = new Map(files.map((s) => [s, measuredTime(key(s), { cached: cached(s), slow })]));
+      const order = longestFirst(files, (s) => time.get(s), size);
+      // Failed last time first, as vitest's own BaseSequencer does (lost when LongestFirst replaced it; test audit 11.12).
+      const rank = (s) => (first.has(key(s)) ? 0 : cached(s)?.failed === true ? 1 : 2);
+      return [0, 1, 2].flatMap((r) => order.filter((s) => rank(s) === r));
+    }
+  };
+}
+
 const ANSI = /\u001b\[[0-9;]*m/g;
 
 /**
@@ -234,27 +295,7 @@ async function spawnPhase(name, { last = true } = {}) {
 async function phase(name, extra = []) {
   const { startVitest, BaseSequencer } = await import('vitest/node');
   const consistency = consistencyFiles();
-  const slow = readSlowTimes();
-  class LongestFirst extends BaseSequencer {
-    async sort(files) {
-      const root = this.ctx.config.root;
-      const key = (s) => rel(root, s.moduleId);
-      const time = new Map(files.map((s) => [s, measuredTime(key(s), { cached: this.ctx.cache.getFileTestResults(`${s.project.name}:${key(s)}`), slow })]));
-      const size = (s) => {
-        try {
-          return fs.statSync(s.moduleId).size;
-        } catch {
-          // error-ignored: an unreadable file sorts as empty
-          return 0;
-        }
-      };
-      // Failed last time first, as vitest's own BaseSequencer does (lost when this sort replaced it; test audit 11.12),
-      // then longest first within each part.
-      const failedBefore = (s) => this.ctx.cache.getFileTestResults(`${s.project.name}:${key(s)}`)?.failed === true;
-      const order = longestFirst(files, (s) => time.get(s), size);
-      return [...order.filter(failedBefore), ...order.filter((s) => !failedBefore(s))];
-    }
-  }
+  const LongestFirst = sequencerClass(BaseSequencer);
   const options =
     name === 'consistency'
       ? { root: ROOT, run: true, watch: false, name: CONSISTENCY_LABEL }
