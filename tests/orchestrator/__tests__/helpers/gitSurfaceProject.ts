@@ -4,7 +4,7 @@
 // system git config are switched off (a temporary GIT_CONFIG_GLOBAL), never the developer's own.
 // =============================================================
 import { afterAll, expect } from 'vitest';
-import { copyRepo } from '../fixtures/gitTemplate';
+import { copyRepoWithWorktree } from '../fixtures/gitTemplate';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -60,13 +60,12 @@ export function project(config: Record<string, unknown> = { gates: { quick: [OK_
   delete env.QUEUE_MERGE_RUNNING;
   const g = (args: string[], cwd = repo) =>
     execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  copyRepo(repo, {
+  copyRepoWithWorktree(repo, worktree, {
     branch: 'develop',
     files: { 'README.md': 'start\n' },
     message: 'start',
     extraBranch: { name: 'queue/A', files: { 'lib/A.ts': 'export const a = 1;\n', ...files }, message: 'feat: A' },
   });
-  g(['worktree', 'add', '-q', worktree, 'queue/A']);
   const task: Task = {
     id: 'A', title: 'Task A', domain: 'dom-A', class: 'K', status: 'running', mission: 'The mission for A.', value: 5,
     content_min: 60, depends_on: [], waiting_on: [], owned_files: ['lib/A.ts'], started: '2026-01-01T00:00:00.000Z',

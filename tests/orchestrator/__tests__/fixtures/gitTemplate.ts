@@ -171,6 +171,41 @@ export function copyRepo(dest: string, spec: RepoSpec = {}): void {
   fs.cpSync(tpl, dest, { recursive: true });
 }
 
+const withWorktreeCache = new Map<string, { repo: string; worktree: string }>();
+
+/**
+ * Copies a pre-built repository matching `spec` into `repoDest`, with a linked worktree of `spec.extraBranch.name`
+ * checked out at `worktreeDest` (E2E-TEMPLATE-1, 12.12): instead of `git worktree add` per test, the template's repo
+ * and worktree are copied and their two path links rewritten (0 spawns):
+ *   - <repo>/.git/worktrees/<name>/gitdir: the worktree's .git file, absolute;
+ *   - <worktree>/.git: `gitdir: <repo>/.git/worktrees/<name>`.
+ * <name> is the worktree folder's base name, as `git worktree add` names it. The index keeps the template's stat data;
+ * git refreshes it on the next status, by content.
+ */
+export function copyRepoWithWorktree(repoDest: string, worktreeDest: string, spec: RepoSpec): void {
+  if (!spec.extraBranch) throw new Error('copyRepoWithWorktree needs spec.extraBranch (the branch the worktree checks out)');
+  const name = path.basename(worktreeDest);
+  const key = `${specKey(spec)}|${name}`;
+  let pair = withWorktreeCache.get(key);
+  if (!pair) {
+    const base = makeTempDir('git-tpl-wt-');
+    const repo = path.join(base, 'repo');
+    const worktree = path.join(base, name);
+    copyRepo(repo, spec);
+    runGit(repo, ['worktree', 'add', '-q', worktree, spec.extraBranch.name]);
+    pair = { repo, worktree };
+    withWorktreeCache.set(key, pair);
+  }
+  fs.mkdirSync(repoDest, { recursive: true });
+  fs.mkdirSync(worktreeDest, { recursive: true });
+  fs.cpSync(pair.repo, repoDest, { recursive: true });
+  fs.cpSync(pair.worktree, worktreeDest, { recursive: true });
+  const slash = (p: string) => p.replace(/\\/g, '/');
+  const admin = path.join(repoDest, '.git', 'worktrees', name);
+  fs.writeFileSync(path.join(admin, 'gitdir'), `${slash(path.join(worktreeDest, '.git'))}\n`);
+  fs.writeFileSync(path.join(worktreeDest, '.git'), `gitdir: ${slash(admin)}\n`);
+}
+
 /**
  * Copies a pre-built (repo, bare origin) pair matching `spec` into `repoDest` and `originDest`,
  * rewiring `remote.origin.url` to `originDest`.

@@ -4,7 +4,7 @@
 // a queue with task A running. Never the main repo or the real queue.
 // =============================================================
 import { afterAll } from 'vitest';
-import { copyRepo } from '../fixtures/gitTemplate';
+import { copyRepoWithWorktree } from '../fixtures/gitTemplate';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -42,13 +42,12 @@ export function project(config: Record<string, unknown>) {
   fs.mkdirSync(scratch);
   const g = (args: string[], cwd = repo) =>
     execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  copyRepo(repo, {
+  copyRepoWithWorktree(repo, worktree, {
     branch: 'develop',
     files: { 'README.md': 'start\n' },
     message: 'start',
     extraBranch: { name: 'queue/A', files: { 'lib/A.ts': 'export const a = 1;\n' }, message: 'feat: A' },
   });
-  g(['worktree', 'add', '-q', worktree, 'queue/A']);
   const task: Task = {
     id: 'A',
     title: 'Task A',

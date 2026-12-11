@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanEnv, runNode } from './runNode';
-import { copyRepo } from '../fixtures/gitTemplate';
+import { copyRepoWithWorktree } from '../fixtures/gitTemplate';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 export type Queue = Record<string, unknown> & { tasks: Task[]; changelog?: Record<string, unknown>[] };
@@ -45,13 +45,12 @@ export function project(config: Record<string, unknown>) {
   const g = (args: string[], cwd = repo) =>
     execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   // SPD-4: a copy of a per-worker template (develop with README.md, queue/A with lib/A.ts) instead of init + 5 git calls.
-  copyRepo(repo, {
+  copyRepoWithWorktree(repo, worktree, {
     branch: 'develop',
     files: { 'README.md': 'start\n' },
     message: 'start',
     extraBranch: { name: 'queue/A', files: { 'lib/A.ts': 'export const a = 1;\n' }, message: 'feat: A' },
   });
-  g(['worktree', 'add', '-q', worktree, 'queue/A']);
   const task: Task = {
     id: 'A',
     title: 'Task A',
