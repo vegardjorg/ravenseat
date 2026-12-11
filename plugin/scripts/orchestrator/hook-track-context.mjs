@@ -51,7 +51,7 @@ import { createRequire } from 'node:module';
 // Fast exit: this hook runs on EVERY tool call in every session, and only queue tracks need it. The input is read
 // first and the hook stops before the queue's own modules (and before queueActive, which looks for the project root) unless
 // agent_type is a track (track/track-d, or ravenseat:track/ravenseat:track-d in a plugin install; trackGuard.CONTEXT_TYPES). A main
-// session then pays only for the Node start (and the client registry with its hook payload reader, about 2 ms).
+// session then pays only for the Node start and reading stdin: the plain prefilter below exits before any require.
 let rawInput = '';
 for await (const chunk of process.stdin) rawInput += chunk;
 let firstInput;
@@ -60,6 +60,12 @@ try {
 } catch {
   process.exit(0); // unreadable input: fail open
 }
+// Plain prefilter, before any require: every client's payload names the subagent type `agent_type` (claude, codex;
+// antigravity has none), and a track is `track`/`track-d`, bare or behind one plugin prefix (`ravenseat:track`). Wider
+// than the exact check below (any prefix), so it never drops a real track; everything else exits here with no module
+// loaded. Measured in the HOOK-FAST-1 report.
+const rawType = firstInput && typeof firstInput === 'object' ? firstInput.agent_type : undefined;
+if (typeof rawType !== 'string' || !/^(?:[^:]+:)?track(?:-d)?$/.test(rawType)) process.exit(0);
 const require = createRequire(import.meta.url);
 // The payload in the core's names and the hook answers (lib/clients/claude/hookInput.js; the registry and the adapter
 // load nothing else for it, so the fast exit stays cheap).
