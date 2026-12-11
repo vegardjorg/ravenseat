@@ -69,7 +69,8 @@
 // Writes, apart from the sweep's fixes: the orchestrator marker (the same update `orchestrator pulse` makes, so the
 // session counts as active), the drain's idle_said mark (once, when DRAINED is said) and, on SILENT with no running track,
 // one queue-idle time log row when a queue session is open (AW-5, cli/events.mjs logQueueSession), and the said-runs
-// memory pulse-check-said.json when a RUN line is said or a said run's files are gone (FR-57). Outside the sweep and the auto batch it
+// memory pulse-check-said.json when a RUN line is said or a said run's files are gone (FR-57), and the time log's
+// offset sidecar <time log>.pulse.idx when an active task made the pulse read the log (PULSE-PARSE, pulseLog). Outside the sweep and the auto batch it
 // never starts, receives, merges, accepts, collects, deletes or marks anything, and writes no cache the pulse keeps.
 // Runs in-process through ravenseat.mjs like every queue command.
 // Exit codes: 0 SILENT, 13 ACTION, 2 usage error (nothing is written then).
@@ -78,16 +79,17 @@
 // =============================================================
 
 import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
 import { cloudPulseItems } from './cloud.mjs';
 import { logEvent, logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
-import { a, autoAcceptIn, BASE, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, PREFIX, pulseCursor, read, readCursor, require, uncommittedPaths } from './context.mjs';
+import { a, autoAcceptIn, BASE, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, PREFIX, pulseCursor, read, readCursor, require, TIME_LOG, TK, uncommittedPaths } from './context.mjs';
 import { inspectionDue } from './inspection.mjs';
 import { batchPulseItem } from './merge.mjs';
-import { dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findWithoutAgent, measureLoad, trackReport } from './tracks.mjs';
+import { activeFrom, dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findTranscript, findWithoutAgent, measureLoad, readTimeLog, trackReport } from './tracks.mjs';
 
 const SW = require('./lib/stuckSweep.js');
 import { triageState } from './triage.mjs';
@@ -161,7 +163,7 @@ function deliveryItems(queue, scratch, found = findDeliveries(queue)) {
 }
 
 /** Tracks no agent took and silent tracks, with the next command each. */
-function hungItems(queue, scratch, { silentAll = findSilent(queue), goneList = findGone(queue), drop = new Set(), waiting = new Set() } = {}) {
+function hungItems(queue, scratch, { silentAll = findSilent(queue), goneList = findGone(queue), drop = new Set(), waiting = new Set(), rows = null } = {}) {
   const none = findWithoutAgent(queue).map((x) =>
     x.prepared
       ? `NO AGENT ${x.id}: round ${x.round} prepared ${L.ageText(x.age_ms)} ago, no agent started it. ` +
@@ -186,7 +188,7 @@ function hungItems(queue, scratch, { silentAll = findSilent(queue), goneList = f
       (x.snapshot ? `. Evidence: ${x.snapshot}` : ''),
   );
   // SPINNING (lib/trackSpin.js): busy without real work for limits.spinMin minutes. A line to look at, never a stop.
-  const spinning = findSpinning(queue, { silent: silentList }).filter((x) => !goneIds.has(x.id) && !waiting.has(x.id)).map(
+  const spinning = findSpinning(queue, { silent: silentList, rows }).filter((x) => !goneIds.has(x.id) && !waiting.has(x.id)).map(
     (x) =>
       `SPINNING ${x.id}: no real work for ${L.ageText(x.spinning_ms)} (${x.empty_calls} calls of bookkeeping, waiting or repeated reads). ` +
       `Next: ${CLI} explain ${x.id}; if it is stuck, ${CLI} resume ${x.id} --reason context`,
@@ -782,6 +784,171 @@ function autoBatchStep(queue, { found = [], now = Date.now() } = {}) {
   }
 }
 
+// ---- The time log, parsed once per pulse (PULSE-PARSE; plans/token-and-load-review-2026-12-10.md section 6.1) ----
+// findSilent, findSpinning and findGone (through attemptRows) each read and parsed the time log on every pulse (2.1 MB,
+// about 1,100 rows a day), and attemptRows' label lookup read whole transcripts. pulseLog reads the log once, lazily,
+// from the earliest window any of them needs, and hands the same rows to each (`rows` is a function, so a pulse with
+// no active task reads nothing). The current file is read from a saved byte offset: the sidecar <time log>.pulse.idx
+// (family 'log-index', lib/store/families.js) holds { version, headLen, head, offset, before }: every row in bytes
+// [0, offset) is older than `before` (ms). It is trusted only while the log still starts with the hashed head (no
+// rotation or rewrite), is at least `offset` long and the window starts at or after `before`; anything else reads the
+// whole current file, as before. A window that reaches into a monthly archive (the 7-day margin of
+// lib/timeLogArchive.js readText) reads through readTimeLog, as before. The sidecar is written only when it moves.
+// Friction: rows older than the window are no longer handed out; every caller windows by time already. A row without a
+// time before the offset is skipped (only a torn or foreign line has none).
+
+const PULSE_IDX_VERSION = 1;
+/** How much of the log's start the sidecar's head hash covers. */
+const PULSE_IDX_HEAD = 512;
+/** How far before the window the next offset is put, so rows written a little out of order stay on the safe side. */
+const PULSE_IDX_SLACK_MS = 15 * 60_000;
+/** lib/timeLogArchive.js MARGIN_MS: an archive that ended less than this before the window is still read. */
+const ARCHIVE_MARGIN_MS = 7 * 86_400_000;
+/** How much of a transcript the label lookup reads: the label is in the first user message, the mission. */
+export const LABEL_HEAD_BYTES = 64 * 1024;
+
+const hashHead = (buf) => crypto.createHash('sha256').update(buf).digest('hex').slice(0, 32);
+
+/** Bytes [from, to) of a file (fewer when it is shorter). Throws as openSync does. */
+function readBytes(file, from, to) {
+  const len = Math.max(0, to - from);
+  if (!len) return Buffer.alloc(0);
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(len);
+    return buf.subarray(0, fs.readSync(fd, buf, 0, len, from));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** The rows of a buffer of JSON lines with the byte where each line starts; bad lines skipped (as TK.readRows). */
+function rowsWithStarts(buf) {
+  const out = [];
+  let pos = 0;
+  while (pos < buf.length) {
+    const nl = buf.indexOf(0x0a, pos);
+    const end = nl < 0 ? buf.length : nl;
+    const line = buf.toString('utf8', pos, end).trim();
+    if (line) {
+      try {
+        out.push({ row: JSON.parse(line), start: pos });
+      } catch {
+        /* half line from a concurrent writer */
+      }
+    }
+    if (nl < 0) break;
+    pos = nl + 1;
+  }
+  return out;
+}
+
+/**
+ * The time log rows a window starting at `fromMs` needs, read from the saved offset (see above). `fallback(from)` is the
+ * old full read (readTimeLog), used for no window, a window that reaches into an archive, and any read error.
+ * @returns {object[]}
+ */
+export function timeLogRowsFrom(log, fromMs, { fallback = (from) => readTimeLog({ from }), archives = (f) => require('./lib/timeLogArchive.js').archives(f) } = {}) {
+  if (!Number.isFinite(fromMs)) return fallback(null);
+  try {
+    if (archives(log).some((x) => x.endMs + ARCHIVE_MARGIN_MS >= fromMs)) return fallback(fromMs);
+    const size = fs.statSync(log).size;
+    const idx = `${log}.pulse.idx`;
+    let saved = null;
+    try {
+      saved = JSON.parse(fs.readFileSync(idx, 'utf8'));
+    } catch {
+      saved = null; // no sidecar yet, or a broken one: read the whole file
+    }
+    const trusted =
+      saved?.version === PULSE_IDX_VERSION &&
+      Number.isInteger(saved.offset) &&
+      Number.isInteger(saved.headLen) &&
+      Number.isFinite(saved.before) &&
+      saved.offset >= 0 &&
+      saved.offset <= size &&
+      // The head hash covers the log's first bytes as the writer saw them; an empty head proves nothing about a file
+      // the offset points into (review L1).
+      saved.headLen === Math.min(PULSE_IDX_HEAD, size) &&
+      (saved.offset === 0 || saved.headLen > 0) &&
+      fromMs >= saved.before &&
+      hashHead(readBytes(log, 0, saved.headLen)) === saved.head;
+    const start = trusted ? saved.offset : 0;
+    const list = rowsWithStarts(readBytes(log, start, size));
+    // The next offset: the first row at or after the window (less the slack); every row before it is older than `before`.
+    let before = trusted ? saved.before : 0;
+    let offset = start;
+    const cut = fromMs - PULSE_IDX_SLACK_MS;
+    for (const x of list) {
+      const t = Date.parse(x.row?.time ?? '');
+      if (Number.isFinite(t) && t >= cut) {
+        offset = start + x.start;
+        break;
+      }
+      if (Number.isFinite(t)) before = Math.max(before, t + 1);
+    }
+    if (!trusted || offset !== start) {
+      const headLen = Math.min(PULSE_IDX_HEAD, size);
+      try {
+        const text = `${JSON.stringify({ version: PULSE_IDX_VERSION, headLen, head: hashHead(readBytes(log, 0, headLen)), offset, before })}\n`;
+        require('./lib/store/fileBackend.js').writeText(idx, text, { json: true });
+      } catch {
+        // error-ignored: the sidecar is a shortcut; the next pulse reads the whole file
+      }
+    }
+    return list.map((x) => x.row);
+  } catch {
+    return fallback(fromMs);
+  }
+}
+
+/**
+ * The track label an agent's mission gives it, from the first LABEL_HEAD_BYTES of its transcript (the mission is the
+ * first user message; a whole transcript can be tens of MB). null when there is no transcript, no mission in the head,
+ * or no label in it, as attemptRows' lookup gives.
+ */
+export function labelFromHead(file, bytes = LABEL_HEAD_BYTES) {
+  if (!file) return null;
+  let buf;
+  try {
+    buf = readBytes(file, 0, bytes);
+  } catch {
+    return null;
+  }
+  // Only complete lines, unless the whole file fit: a cut JSON line would not parse.
+  const text = (buf.length < bytes ? buf : buf.subarray(0, buf.lastIndexOf(0x0a) + 1)).toString('utf8');
+  const first = text ? L.firstUserMessage(text) : null;
+  return first ? TK.trackFromText(first) : null;
+}
+
+/**
+ * The pulse's time log: `rows()` reads it once (timeLogRowsFrom, from the earliest window of the active tasks and the
+ * open attempts) and keeps the rows; `goneRows()` gives findGone what attemptRows would (labels from the transcript
+ * heads), or null when no attempt is open or the GONE check is off, so findGone reads nothing either.
+ * Exported for __tests__/fixtures/pulseParseMeasure.mjs (the before/after timing).
+ */
+export function pulseLog(queue) {
+  const tasks = queue?.tasks ?? [];
+  // As findGone and attemptRows: running or reviewed tasks with an open attempt, from the oldest open reservation.
+  const open = tasks.filter((o) => ['running', 'review'].includes(o?.status) && AT.hasOpen(o.attempts));
+  const attemptFrom = open.length
+    ? Math.min(...open.flatMap((o) => o.attempts.filter((x) => x.state !== 'ended').map((x) => Date.parse(x.reserved))))
+    : null;
+  // activeFrom is null both for no active task and for one without a start time (then: read everything).
+  const anyActive = tasks.some((o) => ['running', 'review', 'picked'].includes(o?.status));
+  const active = anyActive ? (activeFrom(tasks) ?? Number.NaN) : null;
+  const windows = [active, attemptFrom].filter((x) => x != null);
+  const from = windows.length && windows.every((x) => Number.isFinite(x)) ? Math.min(...windows) : Number.NaN;
+  let cache = null;
+  const rows = () => (cache ??= timeLogRowsFrom(TIME_LOG, from));
+  const goneRows = () => {
+    if (!open.length || !(L.silentMinFor(queue) > 0)) return null;
+    const label = (agentId) => labelFromHead(findTranscript(agentId));
+    return AT.relabelRows(rows(), label, { from: attemptFrom });
+  };
+  return { rows, goneRows };
+}
+
 /** `ravenseat pulse-check` (the usage is at the top of queue.mjs and of this file). */
 export function cmdPulseCheck() {
   const args = parseArgs(a.slice(1));
@@ -802,8 +969,10 @@ export function cmdPulseCheck() {
   const scratch = scratchText(args.scratchpad);
   const cloud = cloudPulseItems(queue);
   const found = findDeliveries(queue);
-  const silentAll = findSilent(queue);
-  const goneList = findGone(queue);
+  // PULSE-PARSE: the time log is read once (from its saved offset) and handed to the silence, spin and gone checks.
+  const log = pulseLog(queue);
+  const silentAll = findSilent(queue, { rows: log.rows });
+  const goneList = findGone(queue, queue.tasks ?? [], log.goneRows());
   // FR-58: one gate queue read for the sweep and for GONE/SILENT; a track waiting there gets WAITING instead.
   const gate = gateSnapshot();
   const waiting = gateWaiting([...silentAll, ...goneList].map((x) => x.id), gate);
@@ -811,7 +980,7 @@ export function cmdPulseCheck() {
   const auto = autoBatchStep(queue, { found });
   const items = [
     ...deliveryItems(queue, scratch, found),
-    ...hungItems(queue, scratch, { silentAll, goneList, drop: sweep.drop, waiting: waiting.ids }),
+    ...hungItems(queue, scratch, { silentAll, goneList, drop: sweep.drop, waiting: waiting.ids, rows: log.rows }),
     ...sweep.items,
     ...cloud.action,
     ...runItems(),
