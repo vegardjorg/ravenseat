@@ -1,0 +1,31 @@
+# Work outside the queue and the push check
+
+Part of the `parallel-wave` skill. Read it when reprioritising, before a push, and when the owner says "push".
+
+## Work outside the queue
+
+- `ravenseat external` (read only): commits on the base branch that are not queue merges and lack the trailer,
+  branches and worktrees outside `queue/*`, uncommitted files in the main tree, and collisions with owned files. Run
+  it when reprioritising and before push. A match (an external commit mentions a waiting task) is a proposal:
+  `ravenseat external accept <id> <sha>`, never automatic. Register outside work with
+  `ravenseat external add --name "<session>" --files <…>`.
+- `next`/`start` skip tasks that own an uncommitted file in the main tree.
+
+## Push check
+
+- **Push check** before every push: `ravenseat push-check`. Exit 0: push (when the owner has said "push", or in push
+  mode `threshold` when the verdict line says READY or LARGE; BLOCKED = never push, NOT YET = keep collecting). Exit 2
+  (mode threshold): external commits: ask the owner (take everything / push only the queue's part when a safe cut
+  point is printed / wait). History is never rewritten.
+- A push needs a green `ravenseat gates --full` run in the main checkout on the tip with no uncommitted changes, or,
+  when only tests and docs changed since the last full run, a green `ravenseat gates --delta` there (BLOCKED
+  otherwise; the BLOCKED line names the one to run). A red full run has already rerun its failing test files once on
+  the same commit (green then is green, with a FLAKY line naming them); when it stays red, fix the files it names and
+  prove the fix with `gates --delta` (tests or docs only) or `--full` (any other change). Never start a new full run
+  just to see whether a red test was flaky.
+- With `push.ciWatch` on (push-check prints the line), start `ravenseat push-check --watch-ci <sha>` with
+  `run_in_background` right after the push and go on with the loop: exit 9 = a check failed (the fix task
+  `CI-<sha7>` is in the queue and the base is red), 0 = green or an owner question (`ci-<sha7>-infra`, nothing
+  frozen), 10 = timeout (start it again later). Local gates stay the rule; the watch is a safety net.
+- When push-check prints an `Issues` or `PR` line (issues.onPush, push.pr; both off by default), run the preview
+  (`ravenseat issues report`, `ravenseat pr`) after the owner's push and show it; `--post` only on the owner's word.
