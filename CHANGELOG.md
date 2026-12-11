@@ -10,9 +10,16 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Changed
 - A quick gate run through a wrapper script that declares its file flag (`// gate-file-rerun: --files`, as scripts/test-changed.mjs) reruns only its red test files through the wrapper, and `test-changed --gate --files a b` runs only those files (QUICK-FAIL-2).
+- approvals.ask is off by default: the main session's overrides and control file writes no longer open a dialog unless you turn it on (settings set approvals.ask on); queue agents stay denied, and GitHub writes and owner-mode pushes still ask.
+- Every track class, D and D+ included, delivers after its precheck, done command and targeted tests; receive runs the quick gate (TPL-1).
+- `ravenseat heavy` prints a short form of the output (failing tests, errors and one summary line with the log path); `--verbose` prints it all (OUT-TRIM-1).
+- The pulse reads the time log once, from a saved offset, and reads only the head of a transcript for its label (PULSE-PARSE).
+- `npm test` runs the consistency tests first and stops on red, then the rest with no bail, longest files first (CONSIST-PHASE-1).
 - The push guard lets a track on a batch branch add files for the started tasks of that batch, never for a proposed or waiting task (RV-OF1).
 
 ### Added
+- `ravenseat fold --suggest` shows which waiting tasks would fold into another waiting task, with band and reason; it changes nothing (FOLD-1).
+- Flaky-test quarantine (`gates.quarantine`, off by default): a gate red only in owner-listed test files, each with reason and expiry, ends green with a note (FLAKY-Q).
 - `merge --batch --plan` weighs the batch against solo quick gates (picks from receive's gate log, run times from test-runs.jsonl) and prints one BATCH or SOLO verdict; a pick under 20 % merges solo, and the pulse names a batch that pays (MB-1).
 - The pulse can merge waiting tasks itself when more than merge.autoBatch are ready (off by default for now): one locked run plans, merges the batch, then the cost-solo tasks in order; a PARTIAL that a later round replaced now says receive first (AUTO-BATCH).
 - `ravenseat setup --settings` writes the permission rules of the Permission prompts switches into .claude/settings.local.json, removes only what it recorded, and offers old hand rules for adoption (`--adopt-permissions`) (PERM-5).
