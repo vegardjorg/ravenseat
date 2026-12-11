@@ -25,7 +25,8 @@
 //   - turns a Permission prompts switch on: `settings set permissions.<key> on|true|yes`  rule permission-grant
 //     (PERM-6, plans/orchestrator-permissions-2026-12-07.md M6: the model granting itself fewer prompts; the set
 //     writes the rules at once, cli/settings.mjs). Asks whatever approvals.ask says, like outbound-github; off asks
-//     only for a row whose off weakens a guard (permissions.checkpoints: its ask rules go at once), any other off
+//     only for a row whose off weakens a guard (permissions.checkpoints: its ask rules go at once) and for the master
+//     permissions.enabled (it removes those ask rules too), any other off
 //     never asks; a key or value known only at run time asks. In dontAsk and bypassPermissions the deny says to run it
 //     in the owner's own terminal or on the board. Queue agents are denied `settings set` itself (lib/pushGuard.js).
 // The dialog's reason (permissionDecisionReason) names the command, the task ids, the flags and, for merge, the track
@@ -248,7 +249,10 @@ function grantOf(name, args) {
   if (!SC.isBuiltWord(value) && OFF_WORDS.has(value.trim().toLowerCase())) {
     if (keyBuilt) return { rule: 'permission-grant', flags: [], key: null, turn: 'off' };
     const row = permissionRow(key);
-    const weakens = !row || (typeof row.weakens === 'function' && row.weakens(false, undefined) === true);
+    // Review r2 H1: the master off removes every managed rule, the checkpoint ask rules with them (permissionRules.js
+    // rulesFor returns nothing), so it weakens like checkpoints off. Always: the guard does not read the switches.
+    const weakens =
+      !row || /^permissions\.enabled$/i.test(key) || (typeof row.weakens === 'function' && row.weakens(false, undefined) === true);
     return weakens ? { rule: 'permission-grant', flags: [], key: shown, turn: 'off' } : null;
   }
   return { rule: 'permission-grant', flags: [], key: shown, turn: 'on' };
@@ -257,6 +261,12 @@ function grantOf(name, args) {
 /** The dialog text for a permission grant: what the switch does to .claude/settings.local.json. */
 function grantText(o) {
   const key = o.key ?? '(a key the guard does not show: built at run time or not a plain key)';
+  if (o.turn === 'off' && o.key === 'permissions.enabled')
+    return (
+      'turns off the Permission prompts master switch permissions.enabled, from the main session. It removes every rule ' +
+      'Ravenseat wrote to .claude/settings.local.json at once, the ask rules for the must-confirm steps included. ' +
+      'Turning off an allowance never asks.'
+    );
   if (o.turn === 'off')
     return (
       `turns off the Permission prompts switch ${key}, from the main session. A switch whose off weakens a guard ` +

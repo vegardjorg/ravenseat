@@ -91,7 +91,6 @@ describe('PERM-6: permission-grant', () => {
   });
   it.each([
     `${R} settings set permissions.queueWork off`,
-    `${R} settings set permissions.enabled false`,
     `${R} settings set permissions.gitLocal no`,
   ])('off of an allowance never asks as permission-grant: %s', (command) => {
     expect(AA.overrideFinding(command, OFF)).toBeNull();
@@ -103,6 +102,9 @@ describe('PERM-6: permission-grant', () => {
     `${R} settings set permissions.checkpoints off`,
     `${R} settings set permissions.checkpoints false --i-understand --by owner`,
     `k=permissions.checkpoints; ${R} settings set $k off --i-understand --by owner`,
+    // Review r2 H1: the master off removes the checkpoint ask rules with every other managed rule.
+    `${R} settings set permissions.enabled false`,
+    `${R} settings set permissions.enabled off`,
   ])('off of a row whose off weakens a guard asks as permission-grant, approvals.ask on or off: %s', (command) => {
     for (const o of [OFF, ON]) {
       const f = AA.overrideFinding(command, o);
@@ -117,6 +119,7 @@ describe('PERM-6: permission-grant', () => {
     expect(cp?.reason).toContain('ask rules for the must-confirm steps');
     expect(cp?.reason).not.toContain('without asking you');
     expect(AA.overrideFinding(`${R} settings set permissions.queueWork on`, OFF)?.reason).toContain('without asking you');
+    expect(AA.overrideFinding(`${R} settings set permissions.enabled off`, OFF)?.reason).toContain('the ask rules for the must-confirm steps included');
   });
   it('a key or value known only at run time asks (fail closed); a read or another setting does not', () => {
     expect(AA.overrideFinding(`k=permissions.queueWork; ${R} settings set $k on`, OFF)?.rule).toBe('permission-grant');
