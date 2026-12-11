@@ -43,6 +43,13 @@ function git(args) {
 /** What the steps are decided from. Reads files and local git only. */
 export function readFacts() {
   const exists = (f) => fs.existsSync(path.join(PROJECT, f));
+  const list = (d) => {
+    try {
+      return fs.readdirSync(path.join(PROJECT, d));
+    } catch {
+      return [];
+    }
+  };
   const readFile = (f) => {
     try {
       return fs.readFileSync(path.join(PROJECT, f), 'utf8');
@@ -52,7 +59,7 @@ export function readFacts() {
   };
   const inGit = !NO_PROJECT_ROOT && git(['rev-parse', '--is-inside-work-tree']) === 'true';
   const url = inGit ? git(['remote', 'get-url', CONFIG.remote ?? 'origin']) : null;
-  const found = K.detectChecks({ exists, read: readFile });
+  const found = K.detectChecks({ exists, read: readFile, list });
   const hasGates = !NO_PROJECT_ROOT && CONTROLS.hasGates(CONFIG);
   // DP-3: the fast push proof judged on the gates that are set, or else on the ones kickstart would propose.
   // base1: for vitest the proposed quick test gate is the targeted form (`--changed {base}`); --apply writes it on the
@@ -90,6 +97,12 @@ function overview() {
   if (require('./lib/guidance.js').readQuiet(KK.dataFolder())) console.log(`Guidance is quiet (${CLI} guidance guided). Showing this because you asked.\n`);
   console.log(`Project: ${facts.stacks.length ? facts.stacks.join(', ') : 'no known stack found'}`);
   if (facts.checks.length) console.log(`Checks found: ${facts.checks.map((c) => `${c.command} (${c.source})`).join(', ')}`);
+  if (facts.workspace)
+    console.log(
+      `Workspace (${facts.workspace.tools.join(', ')}): ${facts.workspace.packages
+        .map((p) => `${p.dir}${Object.keys(p.scripts).length ? ` [${Object.keys(p.scripts).join(', ')}]` : ''}`)
+        .join(', ')}${facts.workspace.more ? `, and ${facts.workspace.more} more` : ''}`,
+    );
   console.log('');
   for (const s of list) console.log(`${LABEL[s.state].padEnd(9)}${s.title}`);
   console.log('');
