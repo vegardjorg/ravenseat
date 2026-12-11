@@ -69,7 +69,7 @@ const {
   hasMigr, ageText, isExternalRow, BATCHED_BLOCKER, isBatched, inBatchQueue, openQuestion, addToBonus, bonusBlock,
 } = require('./logic/base.js');
 const {
-  projectFor, longestPrefix, projectPaused, hasLabel, counterAsAgent, groups, projectOverview, newRegister, withIndex,
+  projectFor, longestPrefix, projectPaused, hasLabel, counterAsAgent, reviewHolder, groups, projectOverview, newRegister, withIndex,
   renameProject, deleteProject,
 } = require('./logic/projects.js');
 const {
@@ -252,6 +252,7 @@ module.exports = {
   blockersWithPause,
   hasLabel,
   counterAsAgent,
+  reviewHolder,
   groups,
   projectOverview,
   newRegister,

@@ -267,12 +267,13 @@ describe('wip', () => {
       ],
     };
     expect(T.wip(queue)).toEqual({
-      agents: 2, // JAM-3: C in review holds no run slot; only A and B count
+      agents: 3, // REVIEW-PILE 11.12: C in review holds its slot until merged (as HMS); D is picked
       max: 5,
       dPlus: 1,
       maxDPlus: 2,
       picked: 1,
       external: 1,
+      reviewHeld: [],
     });
   });
 

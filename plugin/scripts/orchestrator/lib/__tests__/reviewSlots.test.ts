@@ -102,9 +102,15 @@ const night = (limits: Record<string, unknown> = {}, waiting: Task[] = [task('NE
 const darwin = process.platform === 'darwin'; // the memory ramp is off there by default
 
 describe('run slots: only a running agent holds one', () => {
-  it('3 in review + 1 running with maxConcurrent 2: one new task can start', () => {
+  it('3 in review + 1 running with maxConcurrent 2: review holds its slots, nothing new starts (REVIEW-PILE 11.12)', () => {
     const q = night();
     expect(L.spaceUse(q).agents).toBe(1);
+    expect(L.spaceUse(q).available).toBeLessThanOrEqual(0);
+    expect(L.selectNext(q)).toEqual([]);
+  });
+
+  it('limits.reviewTakesSlot false gives the JAM-3 split back: one new task can start', () => {
+    const q = night({ reviewTakesSlot: false });
     expect(L.selectNext(q).map((v) => v.id)).toEqual(['NEW']);
   });
 

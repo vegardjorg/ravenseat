@@ -54,7 +54,7 @@ const EXPORTS = [
   'promptTask', 'pushPlan', 'qaAutoOutcome', 'qaConfig', 'qaDeviation', 'qaList', 'qaOk', 'qaSplit',
   'questionHidden', 'questionOverview', 'questionPending', 'questionRegistered', 'questionWithoutText', 'queueBranch', 'queueIdFromMerge', 'rankBlock',
   'ranking', 'rankingContext', 'readsMode', 'readsOverlaps', 'registeredQuestionNote', 'registeredQuestions', 'release', 'removeFocus', 'reportCapWarning', 'reportFindings', 'resetConfig', 'resolve', 'resolveWaits',
-  'resolveWaitsLines', 'restText', 'resumeBlock', 'resumePromptAdjust', 'reviewPackageIndex', 'reviewerPrompt',
+  'resolveWaitsLines', 'restText', 'resumeBlock', 'resumePromptAdjust', 'reviewHolder', 'reviewPackageIndex', 'reviewerPrompt',
   'reviewerTypes', 'reviewersFor', 'reviewersForTask', 'saveFocusPlan', 'score', 'scoreParts', 'selectNext',
   'setArea', 'setFocus', 'setQuestion', 'setStatus', 'silentCandidates', 'silentWatched', 'roundOpen', 'fixRoundLine', 'fixWorkLines', 'silentLines', 'silentMinFor',
   'silentTracks', 'smallTaskError', 'spaceUse', 'startGuard', 'reportSinceStart', 'reservedWithoutAgent', 'noAgentTracks', 'waitingOnCancelled', 'waitingOnCancelledLines', 'SILENT_CARD_MIN', 'startedWithoutAgent', 'state', 'stateLine',

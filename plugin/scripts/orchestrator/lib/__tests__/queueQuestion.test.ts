@@ -153,6 +153,7 @@ describe('resolve: resolved as before, and resolutions with timestamps', () => {
       resolved: ['Q8'],
       error: [],
       answer: 'Ledgerly',
+      unblocked: [],
     });
     expect(queue.resolved).toEqual(['OLD', 'Q8']);
     expect(queue.resolutions?.Q8).toEqual({ time: T1, answer: 'Ledgerly', by: 'owner', logged: false });

@@ -97,7 +97,8 @@ function columnFor(o) {
 function wip(queue) {
   const tasks = queue.tasks ?? [];
   const g = { ...L.DEFAULT_LIMITS, ...(queue.limits ?? {}) };
-  const agents = tasks.filter(L.counterAsAgent);
+  // REVIEW-PILE (11.12): review holds its slot until merged, as in spaceUse (limits.reviewTakesSlot false: JAM-3 split).
+  const agents = tasks.filter((o) => L.counterAsAgent(o) || (g.reviewTakesSlot !== false && L.reviewHolder(o)));
   return {
     agents: agents.length,
     max: g.maxConcurrent,
