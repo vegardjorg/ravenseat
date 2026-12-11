@@ -116,6 +116,7 @@ const STANDARD = Object.freeze({
     // its worktree, without --timeout-sec): a gate over it is red. null = baseGate.timeoutSec (900), 0 = no budget.
     // receive and merge pass baseGate.timeoutSec themselves; the main checkout has no budget unless one is passed.
     timeoutSec: null,
+    dynamicBudget: true, budgetCeilingSec: 5400, // GT-1 (lib/gateBudget.js): a --quick command's budget from its pick, between its own budget and this ceiling; false = the fixed budget.
     noProgressMin: 10, // GATE-WD: a gate step with no output for this many minutes is stopped as STALLED (not completed, not red) and the slot freed; 0 = off.
     // Where the full gate runs (lib/gateClean.js, GOS-1): 'worktree' = in place, as always; 'clean' = the runs in
     // clean.kinds run in a fresh copy of the exact commit under <dataFolder>/clean-gate. Off by default: clean can stop

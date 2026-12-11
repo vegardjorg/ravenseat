@@ -410,7 +410,7 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
     );
   console.log(`GATES (${step}) for ${o.id} in ${cwd}: ${commands.join(' ; ')}  (the quick gates, ravenseat's own run)`);
   const t0 = Date.now();
-  const capMs = gateChildTimeoutMs(BASE_SETUP.timeoutSec);
+  const capMs = gateChildTimeoutMs(require('./lib/gateBudget.js').capSec(CONFIG, BASE_SETUP.timeoutSec));
   const r = spawnCapped(
     process.execPath,
     [
@@ -425,6 +425,7 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
       logFile,
       '--timeout-sec',
       String(BASE_SETUP.timeoutSec),
+      '--dynamic-budget',
     ],
     { cwd, encoding: 'utf8', env: process.env, maxBuffer: 1 << 26 },
     capMs,

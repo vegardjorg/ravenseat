@@ -165,6 +165,7 @@ export async function mergeSteps({
           // base gate is off or has its own commands (red team RT-15, __tests__/redteam/rt15-hanging-gate.test.ts).
           '--timeout-sec',
           String(BASE_SETUP.timeoutSec),
+          '--dynamic-budget',
         ],
       ];
     if (step === 'done')
@@ -190,7 +191,7 @@ export async function mergeSteps({
    * STEP_CAP_SEC.
    */
   const stepCapMs = (step) =>
-    step === 'gates' ? gateChildTimeoutMs(BASE_SETUP.timeoutSec) : step === 'migr-push' ? pushTimeoutSec(MIGR) * 1000 : STEP_CAP_SEC * 1000;
+    step === 'gates' ? gateChildTimeoutMs(require('./lib/gateBudget.js').capSec(CONFIG, BASE_SETUP.timeoutSec)) : step === 'migr-push' ? pushTimeoutSec(MIGR) * 1000 : STEP_CAP_SEC * 1000;
   // The tests inject the runner (QUEUE_MERGE_RUNNING = a module with default export run({ step, cmd, args }) ->
   // { code, out }), so there is never a real migrationPush, merge or gate run in a test.
   const injected = process.env.QUEUE_MERGE_RUNNING
