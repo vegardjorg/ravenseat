@@ -22,7 +22,7 @@
 // the board holds its redraws (tlHeld, read by board/api.js and board/timeline.js) and catches up afterwards.
 //
 // One of the board's classic scripts in queue-board/board/ (see docs/board.md): top-level names are shared with the
-// other scripts. Called from board/timeline.js. Tested in lib/__tests__/queueBoardTimelineDragClient.test.ts.
+// other scripts. Called from board/timeline.js. Tested in lib/__tests__/boardUiStats.test.ts.
 // =============================================================
 'use strict';
 

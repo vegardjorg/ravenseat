@@ -18,7 +18,7 @@
 //     text and docs name them,
 //   - the board accepts `task:<id>` in POST /api/focus (the STEP regex) and in focusPreview, and the Focus tab draws a
 //     task step with its id and title, and its fold shows that one task.
-// The board runs in jsdom with a small synthetic queue (no network), as in queueFocusB19.test.ts.
+// The board runs in jsdom with a small synthetic queue (no network), as in boardUiFocus.test.ts.
 // =============================================================
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';

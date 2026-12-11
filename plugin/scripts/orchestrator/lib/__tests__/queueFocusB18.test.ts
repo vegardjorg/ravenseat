@@ -17,7 +17,7 @@
 //     text about the focus any more, and its buttons open the card in Decisions or open the Focus tab,
 //   - `ravenseat qa ok` also cleans the focus, so the owner question about a finished focus comes right away,
 //   - in Decisions, the answer "Set a new focus" opens the Focus tab.
-// The board runs in jsdom with small synthetic queues (no network), as in queueFocusB17.test.ts.
+// The board runs in jsdom with small synthetic queues (no network), as in boardUiFocus.test.ts.
 // =============================================================
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';

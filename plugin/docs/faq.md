@@ -75,7 +75,7 @@ file, say) is written as a wiring item, and the task is not done until each item
 
 **Verified by:** [`queueNoAgent`](../scripts/orchestrator/lib/__tests__/queueNoAgent.test.ts),
 [`queueSilent`](../scripts/orchestrator/lib/__tests__/queueSilent.test.ts),
-[`queueBoardSilent`](../scripts/orchestrator/lib/__tests__/queueBoardSilent.test.ts),
+[`boardUiDecisions`](../scripts/orchestrator/lib/__tests__/boardUiDecisions.test.ts) (queueBoardSilent),
 [`explain`](../scripts/orchestrator/lib/__tests__/explain.test.ts).
 
 ### Can an agent fake a green result?
@@ -443,7 +443,7 @@ says so at the top of that release.
 
 **Verified by:** [`setupMerge`](../scripts/orchestrator/lib/__tests__/setupMerge.test.ts),
 [`queueUpdate`](../scripts/orchestrator/lib/__tests__/queueUpdate.test.ts),
-[`queueBoardUpdate`](../scripts/orchestrator/lib/__tests__/queueBoardUpdate.test.ts).
+[`boardUiSettings`](../scripts/orchestrator/lib/__tests__/boardUiSettings.test.ts) (queueBoardUpdate).
 
 ### Are cloud sessions safe to turn on?
 

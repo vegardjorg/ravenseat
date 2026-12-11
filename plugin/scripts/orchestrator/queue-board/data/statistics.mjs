@@ -12,7 +12,7 @@
 //
 // Used by: queue-board.mjs (builds ctx), queue-board/api/ (views.mjs, tasks.mjs, settings.mjs) and queue-board/data/
 // (state.mjs: usage, statistics, boardForecast; plans.mjs: archiveMtime).
-// Tested in: lib/__tests__/queueBoardMetrics.test.ts, queueBoardState.test.ts, queueBoardTimelineDrag.test.ts and the
+// Tested in: lib/__tests__/boardUiStats.test.ts, queueBoardState.test.ts, queueBoardTimelineDrag.test.ts and the
 // other tests that start the board server.
 // =============================================================
 import fs from 'node:fs';

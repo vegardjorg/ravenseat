@@ -21,7 +21,7 @@
 //
 // One of the board's classic scripts in queue-board/board/ (see docs/board.md): top-level names are shared with the
 // other scripts. Called from draw() (board/draw.js) and the polling (api.js, start.js). Tested in
-// lib/__tests__/queueBoardTimeline.test.ts.
+// lib/__tests__/boardUiStats.test.ts.
 // =============================================================
 'use strict';
 
