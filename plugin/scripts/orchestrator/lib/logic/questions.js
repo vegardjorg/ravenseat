@@ -322,7 +322,12 @@ function setQuestion(queue, input, now = new Date().toISOString(), { strict = fa
     const previous = queue.question?.[id] ?? {};
     const type = s.type ?? previous.type ?? 'question';
     if (!QUESTION_TYPES.includes(type)) f.push(`type must be ${QUESTION_TYPES.join(', ')}`);
-    const text = s.text ?? previous.text;
+    // Q-FREEZE (PL-FINDING-17): a resolved question keeps the text the owner answered, so the answer never stands under
+    // a question the owner did not see. The same text (case and whitespace aside) keeps the stored one.
+    const answered = typeof previous.text === 'string' && ((queue.resolved ?? []).includes(id) || Object.hasOwn(queue.resolutions ?? {}, id));
+    if (answered && s.text != null && !sameText(s.text, previous.text))
+      f.push('is resolved: its text cannot change (the owner answered that text); register a new question with its own id instead');
+    const text = answered ? previous.text : (s.text ?? previous.text);
     if (typeof text !== 'string' || !text.trim()) f.push('text missing');
     for (const k of ['text', 'recommendation', 'context', 'source']) {
       const v = s[k];
