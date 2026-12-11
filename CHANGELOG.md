@@ -17,6 +17,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The FAQ says how to keep the machine awake during a night run: lid open, Claude Code's `/config` where it has a keep-awake option, or the system's own tool (KW-1).
 - `npm test` runs the consistency tests first and stops on red, then the rest with no bail, longest files first (CONSIST-PHASE-1).
 - The push guard lets a track on a batch branch add files for the started tasks of that batch, never for a proposed or waiting task (RV-OF1).
+- The parallel-wave skill is a core with references read on need; the core names the full-gate push rule and says to read the push reference before every push and the review reference before the first review of a session (SKILL-SLIM-1, SKILL-SLIM-1-RV1).
 
 ### Added
 - Board: cards slide to their new place when the queue changes, with a Board animations switch in Chat and board (reduced motion always wins).
