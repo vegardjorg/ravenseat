@@ -346,6 +346,43 @@ describe('hook-push-guard.mjs: queue agents', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   }, 60_000);
+
+  // ASK-OFF review r1 M1: once cli/ghWrite.mjs takes the dialog as the yes (setupOf().post), the push guard is the only
+  // thing between the main session and a GitHub post, so the spawned hook must ask on --post with approvals.ask off,
+  // also when the reading cannot see the --post. Config {} holds before and after the WIRE (the old default asked
+  // everything; the new one keeps only outbound-github). An explicit false needs the hook WIRE (hook-push-guard.mjs
+  // passes approvals with ask false, pushGuard.js reads it): skipped until the STANDARD default is false (the WIRE
+  // marker), like OUT-TRIM-1.
+  const KK = require('../queueConfig.js');
+  const wired = KK.STANDARD?.approvals?.ask === false;
+  const postAsks = (config: object) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-askoff-post-'));
+    try {
+      const folder = path.join(root, 'q');
+      fs.mkdirSync(folder);
+      fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+      const file = path.join(root, 'queue.config.json');
+      fs.writeFileSync(file, JSON.stringify(config));
+      const env: NodeJS.ProcessEnv = { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: file };
+      delete env.CLAUDE_AGENT_TYPE;
+      const run = (command: string) => {
+        const payload = { tool_name: 'Bash', tool_input: { command }, cwd: root, permission_mode: 'default' };
+        const r = spawnSync(process.execPath, [hook], { input: JSON.stringify(payload), encoding: 'utf8', env });
+        const out = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
+        return out ? out.permissionDecision : null;
+      };
+      const R = 'raven' + 'seat';
+      expect(run(`${R} issues report --post`)).toBe('ask');
+      expect(run(`x=--post; ${R} pr $x`)).toBe('ask');
+      // A preview stays free.
+      expect(run(`${R} issues report`)).toBeNull();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  };
+  it('ASK-OFF: the hook asks on a GitHub --post from the main session with config {} (seen and unread)', () => postAsks({}), 60_000);
+  it.skipIf(!wired)('ASK-OFF: the hook asks on --post with approvals.ask false (needs the hook WIRE)', () =>
+    postAsks({ approvals: { ask: false } }), 60_000);
   it('with an unreadable queue.config.json: git push asks (main) and is denied (queue agent); a track still runs only allowed commands', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-agentguard-bad-'));
     try {

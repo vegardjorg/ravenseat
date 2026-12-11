@@ -1950,11 +1950,11 @@ describe('ASK-OFF: approvals.ask default off for the main session, agents unchan
     expect(a?.decision).toBe('ask');
     expect(a?.rule).toBe(rule);
   });
-  it('a queue agent is denied the merge override and --by owner whatever approvals.ask says', () => {
+  // Review r1 L3: every override form, not two.
+  it('a queue agent is denied every override form whatever approvals.ask says', () => {
     for (const config of [{}, { approvals: { ask: false } }, { approvals: { ask: true } }]) {
       const ctx = { ...main(config), mainSession: false, agentType: 'track' };
-      expect(assess(`${R} merge Q-1 --allow-guard`, ctx)?.decision).toBe('deny');
-      expect(assess(`${R} resolve Q-1 --answer "yes" --by owner`, ctx)?.decision).toBe('deny');
+      for (const [command] of RULES) expect(assess(command, ctx)?.decision, `${command} ${JSON.stringify(config)}`).toBe('deny');
     }
   });
   it('a main session gh write still asks with approvals.ask off (its own rule, not this setting)', () => {
