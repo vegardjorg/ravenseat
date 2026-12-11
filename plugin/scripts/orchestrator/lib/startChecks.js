@@ -416,6 +416,72 @@ function missionPathLine(task, paths, { ravenseat = 'ravenseat' } = {}) {
   );
 }
 
+/** OWN-ADDQ: the id of a task's ownership question (the same id receive's OWNER line and lib/questionActions.js use). */
+const filesQuestionId = (id) => `Q-${id}-FILES`;
+/** OWN-ADDQ: the two options; the first carries the action that adds the files. */
+const FILES_CHOICES = Object.freeze(['Add the files', 'Leave them out']);
+
+/**
+ * OWN-ADDQ: the protected paths the title, mission or done_when names that the task does not own, share, patch or read,
+ * in canonical repo-relative form (at most questionActions.ACTION_MAX_FILES). The same reading as PS-1 (missionPaths:
+ * "Read also" / "Do NOT touch" / "Source" text left out), except that a bare protected name (package.json, CLAUDE.md)
+ * counts as a path. Pure: `exists` / `ignored` as for missionPaths.
+ * @returns {string[]}
+ */
+function protectedNamedPaths(task, protectedPaths, { exists = () => false, ignored = () => false, skip = [] } = {}) {
+  const OFA = require('./ownedFilesAdd.js');
+  const { ACTION_MAX_FILES } = require('./questionActions.js');
+  const list = Array.isArray(protectedPaths) ? protectedPaths : [];
+  const prot = (p) => OFA.isProtected(norm(p), list);
+  const doneWhen = typeof task?.done_when === 'string' ? task.done_when : '';
+  // done_when first: a "Do NOT touch" section at the end of the mission would otherwise swallow it.
+  const mission = [doneWhen, task?.mission ?? ''].filter(Boolean).join('\n\n');
+  const paths = missionPaths({ ...task, mission }, { exists: (p) => prot(p) || exists(p), ignored, skip });
+  const out = [];
+  for (const p of paths) {
+    const s = OFA.splitFiles(p)[0];
+    if (s && !OFA.pathError(s) && prot(s) && !out.some((x) => x.toLowerCase() === s.toLowerCase())) out.push(s);
+  }
+  return out.slice(0, ACTION_MAX_FILES);
+}
+
+/**
+ * OWN-ADDQ: the owner question for the protected paths a task names without owning them, ready for setQuestion
+ * (the card: text, category, context, if_yes, if_no, recommendation, choices) plus the `actions` cli/owner.mjs writes
+ * (option 1 adds the files, so resolve --choice 1 --by owner applies it). Null when `files` is empty. Pure.
+ * @returns {{ id: string, question: object, actions: object } | null}
+ */
+function filesQuestion(task, files) {
+  if (!task?.id || !files?.length) return null;
+  const id = task.id;
+  const list = files.join(', ');
+  return {
+    id: filesQuestionId(id),
+    question: {
+      type: 'question',
+      text: `Add ${files.length} protected path(s) to ${id}'s owned_files: ${list}?`,
+      category: 'technical',
+      context: `${id}'s title or mission names them and it does not own them, so the track would refuse them or the merge would stop on them. ${id} waits for this answer.`,
+      if_yes: `${id} owns them and can start; the answer adds them, no second command.`,
+      if_no: `They stay unowned and ${id} starts without them; the merge stops on any change there.`,
+      recommendation: FILES_CHOICES[0],
+      choices: [...FILES_CHOICES],
+    },
+    actions: { [FILES_CHOICES[0]]: { task: id, addFiles: [...files] } },
+  };
+}
+
+/**
+ * OWN-ADDQ: the line for a task about to start that names protected paths it does not own and has no ownership
+ * question yet (none on waiting_on): the ready `question` command with the action, or null.
+ */
+function filesQuestionLine(task, files, { ravenseat = 'ravenseat' } = {}) {
+  if (!task?.id || !files?.length) return null;
+  if ((task.waiting_on ?? []).includes(filesQuestionId(task.id))) return null;
+  const cmd = require('./questionActions.js').filesQuestionCommand(task.id, files, { cli: ravenseat });
+  return `OWNER QUESTION (one answer applies it): ${task.id} names protected path(s) it does not own: ${files.join(', ')}. ${cmd}`;
+}
+
 /** PS-2: the line for a K, D or D+ task with no owned_files, or null. */
 function emptyOwnershipLine(task, { ravenseat = 'ravenseat' } = {}) {
   if (!OWNERSHIP_CLASSES.has(task?.class) || (task?.owned_files ?? []).length) return null;
@@ -487,6 +553,10 @@ function warningLines(
     lines.push(
       missionPathLine(task, missionPaths(task, { exists, ignored, skip, withoutOwnership: prose }), { ravenseat }),
     );
+  // OWN-ADDQ: at start and fill, the ready ownership question for named protected paths (add registers it itself).
+  // Only with a protected list in the config (the loaded config always has one).
+  if (on.missionPaths && !lite && Array.isArray(config?.protectedPaths))
+    lines.push(filesQuestionLine(task, protectedNamedPaths(task, config.protectedPaths, { exists, ignored, skip }), { ravenseat }));
   if (on.emptyOwnership && !lite) lines.push(emptyOwnershipLine(task, { ravenseat }));
   if (on.sizeNotSet) lines.push(sizeNotSetLine(task, { ravenseat }));
   if (!lite) lines.push(tooBigLine(task, { ravenseat, max: on.maxTaskMin }));
@@ -538,6 +608,11 @@ module.exports = {
   ownershipProseLine,
   ownershipProseErrors,
   missionPathLine,
+  filesQuestionId,
+  FILES_CHOICES,
+  protectedNamedPaths,
+  filesQuestion,
+  filesQuestionLine,
   emptyOwnershipLine,
   sizeNotSet,
   sizeNotSetLine,
