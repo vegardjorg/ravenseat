@@ -247,6 +247,7 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
     protectedPaths: MG.withPaths(Array.isArray(CONFIG.protectedPaths) ? CONFIG.protectedPaths : undefined, shared.helperPaths),
     dependencyFiles: CONFIG.dependencyFiles,
     mode: CONFIG.mergeGuard?.mode === 'warn' ? 'warn' : 'stop',
+    ...(Array.isArray(CONFIG.mergeGuard?.warnOnly) ? { warnOnly: CONFIG.mergeGuard.warnOnly } : {}),
   });
   if (nameStatus.code !== 0) f.guardStop = 'its diff could not be read';
   else if (shared.helperError) f.guardStop = shared.helperError;

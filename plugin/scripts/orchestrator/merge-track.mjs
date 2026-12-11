@@ -249,11 +249,12 @@ function writeWithNewAttempt(file, text) {
     dependencyFiles: K.dependencyFiles,
     // mergeGuard.mode "warn" (off switch, default "stop"): a protected path outside the floor is a warning (lib/mergeGuard.js).
     mode: K.mergeGuard?.mode === 'warn' ? 'warn' : 'stop',
+    ...(Array.isArray(K.mergeGuard?.warnOnly) ? { warnOnly: K.mergeGuard.warnOnly } : {}),
   });
   if (guard.guardWarned.length > 0) {
     console.log(
       `WARNING protected path (${taskName ?? branch}): ${guard.guardWarned.length} file(s) the task does not own, merged ` +
-        `because mergeGuard.mode is "warn". Read the diff (git diff HEAD...${branch} -- <path>):`,
+        `because mergeGuard.mode is "warn" or the path is a test folder (mergeGuard.warnOnly). Read the diff (git diff HEAD...${branch} -- <path>):`,
     );
     for (const b of guard.guardWarned.slice(0, 30)) console.log(`  ${b.path}  (${b.reason})`);
     if (guard.guardWarned.length > 30) console.log(`  … and ${guard.guardWarned.length - 30} more`);
