@@ -58,6 +58,7 @@ the fix-round rules still apply. Keep only the "Now" part of the handover note. 
   The dialog (`/ravenseat:decide`) only when the owner asks for it, or when nothing can run without the answer.
   Each one gets context, pros and cons, and a clear recommendation. `orchestrator pulse` and `receive` end with the
   line `N waiting on you: <ids>` while questions are open: repeat it as the reminder.
+- **Reminder ladder:** every round end, also after a background notification: `N waiting on you: <ids>` (the hook-context line, read from the queue; one list only, `ravenseat decide`, never a hand-made owner list in the handover note).
 - **Away mode (`approvals.mode` queue or night, or `ravenseat away on`):** no guard asks. A guard deny that says
   `Queued for the owner as ask-<n>` is final for that line: work on with everything else, name the ask-<n> in the
   round's summary, and never retry the denied line another way (another flag, a script, a heredoc, a split line). For
