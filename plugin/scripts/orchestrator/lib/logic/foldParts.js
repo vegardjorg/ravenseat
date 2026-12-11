@@ -14,7 +14,7 @@
 //                never start on its own or hold files)
 //   folded_into  the host id
 //   fold         { part: "HOST.n", origin, source, at, by, from_status, content_min, cost_share, band, score,
-//                  redirected: [{ id, added }], added: { <field>: [values the fold put on the host] },
+//                  redirected: [{ id, added }], added: { <field>: [values the fold put on the host] }, host_waited,
 //                  unfolded?: { at, reason, into_status }, cost_usd? }
 // and the host gets the item in `merged_from` (as batch pack does), its minutes, owned files and predecessors. Part
 // numbers start at 2: the host's own mission is HOST.1 (the design's example "HOST.2"), and a number is never reused,
@@ -172,16 +172,21 @@ function foldPart(queue, itemId, hostId, opts = {}) {
   // the file count the `files` blocker checked.
   host.owned_files = foldedFiles(item, host);
   // What this fold adds to each list field is kept on the part (fold.added), so an unfold can take exactly that back.
+  // The host's own wait on the item ends with the fold (the item is inside it now); host_waited lets an unfold restore
+  // it. Waits on the host's other folded parts are left out the same way (they are inside the host too).
+  const hostWaited = list(host.depends_on).includes(itemId);
+  const inside = new Set(partsOf(queue, hostId).map((p) => p.id));
   const addedFields = {};
   for (const f of TAKEN_FIELDS) {
     const before = list(host[f]);
     let u = union(host[f], item[f]);
-    if (f === 'depends_on') u = u.filter((d) => d !== hostId && d !== itemId);
+    if (f === 'depends_on') u = u.filter((d) => d !== hostId && d !== itemId && !inside.has(d));
     const fresh = u.filter((v) => !before.includes(v));
     if (fresh.length) addedFields[f] = fresh;
     if (u.length || (f === 'depends_on' && host.depends_on)) host[f] = u;
   }
   item.fold.added = addedFields;
+  item.fold.host_waited = hostWaited;
   host.merged_from = union(host.merged_from, [itemId]);
   remark(host, now, `part ${part} folded in: ${itemId} (${minutes} min)`);
   const shares = refreshShares(queue, host);
@@ -207,7 +212,9 @@ function unfoldPart(queue, ref, { now = new Date().toISOString(), reason = 'unfo
   const others = partsOf(queue, hostId).filter((p) => p.id !== o.id && p.status === 'cancelled');
   for (const r of o.fold?.redirected ?? []) {
     const x = tasks.find((t) => t?.id === r?.id);
-    if (!x || x.status === 'done' || x.status === 'cancelled') continue;
+    // A dependent that has since been folded in itself (cancelled with folded_into) gets its wait back too: its row is
+    // what its own unfold, and the host-wait check below, read.
+    if (!x || x.status === 'done' || (x.status === 'cancelled' && !x[FOLDED_INTO])) continue;
     let deps = list(x.depends_on);
     if (r.added) {
       // X also waited on another part still folded in: X keeps waiting on the host, and that part takes over the
@@ -243,6 +250,16 @@ function unfoldPart(queue, ref, { now = new Date().toISOString(), reason = 'unfo
       const left = list(host[f]).filter((v) => !drop.has(v));
       if (left.length || f === 'depends_on') host[f] = left;
       else delete host[f];
+    }
+    // The host waits on the unfolded item again when it did before the fold, or when a part still folded in waits on
+    // it (that part takes the wait over in its fold.added, so its own unfold takes it back).
+    const waiter = others.find((p) => list(p.depends_on).includes(o.id));
+    if (o.fold.host_waited || waiter) {
+      host.depends_on = union(host.depends_on, [o.id]);
+      if (waiter && !o.fold.host_waited) {
+        waiter.fold.added = waiter.fold.added ?? {};
+        waiter.fold.added.depends_on = union(waiter.fold.added.depends_on, [o.id]);
+      }
     }
     remark(host, now, `part ${o.fold.part} unfolded into ${o.id} (${back}): ${reason}`);
     refreshShares(queue, host);
@@ -329,7 +346,8 @@ function hostClosed(queue, host, { now = new Date().toISOString() } = {}) {
   const usd = Number(host.cost?.usd);
   const { setStatus } = require('./pick.js');
   for (const p of parts) {
-    // A refused status change (an external row, say) leaves the part as it was: no share, no remark, not counted done.
+    // setStatus refuses no 'done' today (pick.js); should it refuse one later, the part stays as it was: no share, no
+    // remark, not counted done.
     if (setStatus(p, 'done', now)?.error) continue;
     p.fold.cost_share = shares.parts[p.id];
     if (Number.isFinite(usd)) p.fold.cost_usd = round2(usd * shares.parts[p.id]);

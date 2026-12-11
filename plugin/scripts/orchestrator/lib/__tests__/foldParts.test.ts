@@ -133,6 +133,27 @@ describe('criterion 1: a part keeps id (HOST.n), origin, acceptance and cost sha
     P.unfoldPart(queue, 'B', { now: NOW, reason: 'test' });
     expect(H.labels).toBeUndefined();
   });
+
+  it('the host waits on an unfolded item again when it did before the fold', () => {
+    const queue = { tasks: [task('H', { depends_on: ['A'] }), task('A')], resolved: [] };
+    expect(P.foldPart(queue, 'A', 'H', { now: NOW }).error).toEqual([]);
+    expect(queue.tasks[0].depends_on).toEqual([]);
+    expect(queue.tasks[1].fold.host_waited).toBe(true);
+    P.unfoldPart(queue, 'A', { now: NOW, reason: 'test' });
+    expect(queue.tasks[0].depends_on).toEqual(['A']);
+  });
+
+  it('a part still folded in that waits on the unfolded item makes the host wait on it, until that part unfolds too', () => {
+    const { queue, get } = folded({ b: { depends_on: ['A'] } });
+    const H = get('H');
+    // A is inside the host when B folds, so the host does not wait on it.
+    expect(H.depends_on ?? []).not.toContain('A');
+    P.unfoldPart(queue, 'A', { now: NOW, reason: 'test' });
+    expect(H.depends_on).toEqual(['A']);
+    expect(get('B').fold.added.depends_on).toEqual(['A']);
+    P.unfoldPart(queue, 'B', { now: NOW, reason: 'test' });
+    expect(H.depends_on).toEqual([]);
+  });
 });
 
 describe('criterion 2: the mission is generated from the parts', () => {
