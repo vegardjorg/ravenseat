@@ -58,7 +58,8 @@ const SELF_CHECK = 'the generated result covers every red team test file';
  */
 function vitest(args, report, quiet) {
   const out = path.join(os.tmpdir(), `ravenseat-redteam-${process.pid}-${Date.now()}.json`);
-  const env = { ...process.env };
+  // RAVENSEAT_REDTEAM=1: the heavy red-team files are left out of a plain run (vitest.config.mjs, variant A).
+  const env = { ...process.env, RAVENSEAT_REDTEAM: '1' };
   if (report) env.RAVENSEAT_REDTEAM_REPORT = '1';
   else delete env.RAVENSEAT_REDTEAM_REPORT;
   const run = spawnSync('npx', ['vitest', 'run', ...args, '--reporter=json', `--outputFile=${out}`], {

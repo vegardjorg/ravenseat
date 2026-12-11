@@ -1210,6 +1210,7 @@ function findRoot() {
 }
 
 let buffer = null;
+let bufferKey = null;
 
 /** The path to queue.config.json (QUEUE_CONFIG overrides, as in config()). */
 function configFile(root = findRoot()) {
@@ -1363,14 +1364,17 @@ function resolveOwn(k, own = {}) {
  * @param {{ root?: string, fresh?: boolean }} [o]
  */
 function config(o = {}) {
-  if (buffer && !o.fresh && !o.root) return buffer;
+  // The cache is kept per QUEUE_CONFIG, QUEUE_ROOT and cwd: in one process they do not change, but test files that
+  // share a worker (isolate: false) set their own (test audit 11.12, P1).
+  const key = `${process.env.QUEUE_CONFIG ?? ''}\0${process.env.QUEUE_ROOT ?? ''}\0${process.cwd()}`;
+  if (buffer && bufferKey === key && !o.fresh && !o.root) return buffer;
   const root = o.root ?? findRoot();
   const file = configFile(root);
   const { own, error } = readConfigFile(file);
   const k = resolveOwn(merge(STANDARD, own), own);
   k.root = root;
   if (error) Object.defineProperty(k, 'configError', { value: error, enumerable: false });
-  if (!o.root) buffer = k;
+  if (!o.root) (buffer = k), (bufferKey = key);
   return k;
 }
 

@@ -158,10 +158,15 @@ function noProjectFolder(r = roots(), o = {}) {
 }
 
 let buffer = null;
+let bufferKey = null;
 
-/** resolveRoots() for this process, computed once (cwd and the environment do not change while a script runs). */
+/**
+ * resolveRoots() for this process, computed once (cwd and the environment do not change while a script runs). Kept
+ * per QUEUE_ROOT, CLAUDE_PROJECT_DIR and cwd: test files that share a worker (isolate: false) set their own (P1).
+ */
 function roots() {
-  if (!buffer) buffer = resolveRoots();
+  const key = `${process.env.QUEUE_ROOT ?? ''}\0${process.env.CLAUDE_PROJECT_DIR ?? ''}\0${process.cwd()}`;
+  if (!buffer || bufferKey !== key) (buffer = resolveRoots()), (bufferKey = key);
   return buffer;
 }
 

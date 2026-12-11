@@ -13,6 +13,7 @@ const KEEP_ENV = new Set([
   'RAVENSEAT_TEST_RUNS', // the local test run log (scripts/test-runs.mjs)
   'RAVENSEAT_TEST_RUNS_LOG',
   'RAVENSEAT_REDTEAM_REPORT',
+  'RAVENSEAT_REDTEAM', // 1: the heavy red-team files run too (npm run redteam, CI, test:changed)
 ]);
 for (const name of Object.keys(process.env)) {
   const up = name.toUpperCase();
@@ -62,9 +63,54 @@ function ciMaxWorkers(env) {
   if (pct) return Number(pct[1]) >= 1 && Number(pct[1]) <= 100 ? v : null;
   return /^\d{1,2}$/.test(v) && Number(v) >= 1 ? Number(v) : null;
 }
+// P2 (test audit 11.12): the suite as projects.
+//   - unit: files in lib/__tests__ that start no process, mount no DOM, use no shared helper, fake timer, spy or mock
+//     (found by reading the files, UNIT_SIGNS): run in threads without isolation (no fork and no fresh module graph
+//     per file). The module caches they meet are kept per environment (queueConfig, projectRoot: P1).
+//   - e2e: everything else, in forks with isolation, as before.
+//   - the heavy red-team files (they build a whole project: ./project, ./merge or ./lab) run only with
+//     RAVENSEAT_REDTEAM=1 (npm run redteam, the CI redteam job, and test:changed when it picks one), not in a local
+//     npm test (variant A). docs.test.ts and the light red-team files stay in every run.
+const ROOT_DIR = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const LIB_TESTS = 'plugin/scripts/orchestrator/lib/__tests__';
+const RED_TESTS = 'plugin/scripts/orchestrator/__tests__/redteam';
+const UNIT_SIGNS =
+  /child_process|spawn|execFile|jsdom|JSDOM|runNode|helpers\/|fixtures\/|redteam|cliRun|runCli|startServer|\bhttp\b|\bnet\b|Worker\(|useFakeTimers|process\.chdir|vi\.spyOn|vi\.mock|vi\.doMock|vi\.stubGlobal|vi\.stubEnv|globalThis\.|process\.on\(/;
+const RED_HEAVY_SIGNS = /from '\.\/(project|merge|lab)'/;
+const RED_ALWAYS = new Set(['docs.test.ts']);
+function testFilesIn(dir, test = () => true) {
+  try {
+    return fs
+      .readdirSync(path.join(ROOT_DIR, dir))
+      .filter((f) => /\.test\.(ts|mjs)$/.test(f))
+      .filter((f) => test(f, fs.readFileSync(path.join(ROOT_DIR, dir, f), 'utf8')))
+      .map((f) => `${dir}/${f}`);
+  } catch {
+    // error-ignored: a partial checkout without the folder has no such files
+    return [];
+  }
+}
+const UNIT_FILES = testFilesIn(LIB_TESTS, (f, text) => !UNIT_SIGNS.test(text));
+const RED_HEAVY = testFilesIn(RED_TESTS, (f, text) => !RED_ALWAYS.has(f) && RED_HEAVY_SIGNS.test(text));
+// Also when the command line names the red-team folder or one of its files (npm run redteam, test:changed picking an
+// edited red-team file, a targeted run by hand): a named file is never dropped without a word.
+const WITH_REDTEAM = process.env.RAVENSEAT_REDTEAM === '1' || process.argv.some((a) => /__tests__[\\/]redteam/.test(a));
+
 export default defineConfig({
   test: {
-    include: ['plugin/scripts/orchestrator/**/__tests__/**/*.test.{ts,mjs}', 'bench/**/__tests__/**/*.test.{ts,mjs}', 'scripts/__tests__/**/*.test.{ts,mjs}'],
+    // No include here: a project that extends the root adds to the root's list, so each project names its own. The e2e
+    // include below is the whole suite's (scripts/test-changed.mjs readConfig reads this first literal include list).
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'e2e',
+          include: ['plugin/scripts/orchestrator/**/__tests__/**/*.test.{ts,mjs}', 'bench/**/__tests__/**/*.test.{ts,mjs}', 'scripts/__tests__/**/*.test.{ts,mjs}'],
+          exclude: [...UNIT_FILES, ...(WITH_REDTEAM ? [] : RED_HEAVY), '**/node_modules/**'],
+        },
+      },
+      { extends: true, test: { name: 'unit', include: UNIT_FILES, pool: 'threads', isolate: false } },
+    ],
     testTimeout: 60000,
     // The same limit for hooks: an afterAll that removes many temporary git repos can take over the default 10 s on Windows
     // under load (fs.rmSync retries on EPERM), and then the file fails though every test in it passed.
