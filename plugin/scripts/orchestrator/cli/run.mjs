@@ -937,17 +937,30 @@ function saveUncommitted(where, id) {
   return { files: list.length, sha: String(run(['rev-parse', 'HEAD']).stdout).trim() };
 }
 
+/** RES-CAUSE-1: the round's recorded cause, and a note when a context continuation had another cause. */
+function causeLine(cause, why, reason) {
+  const note =
+    reason === 'context' && cause !== 'context'
+      ? ' Not a context stop: no compaction or turn limit ended the track (the cause field says why; set it with --cause if this is wrong).'
+      : '';
+  return `Round cause: ${cause} (${why}).${note}`;
+}
+
 /** `ravenseat resume` (the usage is at the top of queue.mjs). */
 export function cmdResume() {
   // ---- Adoption: the mission for a NEW agent that continues a track on the same branch (fix round or continuation) ----
   // The same template as fill (make-queue-common + make-mission), with the track block from queueLogic.resumeBlock and
   // --continue in the setup. The track id is <id>-r<N>, so the agent's report lands in <scratchpad>/<id>-r<N>/ (receive
   // finds it).
-  const id = positional(1, ['--reason', '--round', '--scratchpad', '--findings-file', '--from', '--answer', '--by'])[0];
+  const id = positional(1, ['--reason', '--round', '--scratchpad', '--findings-file', '--from', '--answer', '--by', '--cause'])[0];
   const reason = val('--reason') ?? 'fix';
+  const RC = require('./lib/roundCause.js');
   const use =
-    'resume <id> [--reason fix|context] [--round N] [--findings-file <file>] [--from <reviewer,...>] [--answer "<text>" [--by owner]] [--new-agent] [--scratchpad <folder>]';
+    'resume <id> [--reason fix|context] [--cause <cause>] [--round N] [--findings-file <file>] [--from <reviewer,...>] [--answer "<text>" [--by owner]] [--new-agent] [--scratchpad <folder>]';
   if (!id || !L.RESUME_REASONS.includes(reason)) die(use);
+  // RES-CAUSE-1: --cause names why this round is needed (lib/roundCause.js); without it the cause is read from the round.
+  const causeFlag = a.includes('--cause') ? String(val('--cause') ?? '').trim() : null;
+  if (causeFlag != null && !RC.CAUSES.includes(causeFlag)) die(`${use}\n--cause takes one of: ${RC.CAUSES.join(', ')}.`);
   // --answer: the owner's answer to what the track asked. First in the brief, and saved as an addition to the mission.
   const answer = a.includes('--answer') ? String(val('--answer') ?? '').trim() : null;
   if (answer === '') die(`${use}\n--answer is empty.`);
@@ -1075,14 +1088,14 @@ export function cmdResume() {
   // The tip and the signature are saved on the new `resumed` entry below, so the next round can compare.
   const FP = require('./lib/fixPlateau.js');
   let plateauFields = {};
+  let findingsText = null;
+  try {
+    if (findingsFile) findingsText = fs.readFileSync(findingsFile, 'utf8');
+  } catch {
+    /* unreadable findings: no signature and no severity counts from them */
+  }
   if (reason === 'fix' && !again) {
     const tip = git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) || null;
-    let findingsText = null;
-    try {
-      if (findingsFile) findingsText = fs.readFileSync(findingsFile, 'utf8');
-    } catch {
-      /* unreadable findings: no signature from them */
-    }
     const signature = FP.failureSignature({ doneCheck, gateCheck, findingsText });
     plateauFields = { ...(tip ? { tip } : {}), ...(signature ? { signature } : {}) };
     const p = FP.plateauOn(CONFIG) && !DC.fixCap(o, queue, CONFIG).byOwner ? FP.plateauOf(o, { tip, signature, attempts: AT.deriveRunning(o.attempts, resumeRows, { taskId: id }).attempts }) : null;
@@ -1105,6 +1118,39 @@ export function cmdResume() {
       process.exit(8);
     }
   }
+  // RES-CAUSE-1 (lib/roundCause.js): the new round's cause and the findings' severity counts, and the agent and cost of
+  // the round before it (back-filled below when the new entry is written). Fail open: a read error gives no field.
+  const severity = RC.severityCounts(findingsText);
+  const readText = (p) => {
+    try {
+      return p ? fs.readFileSync(p, 'utf8') : null;
+    } catch {
+      return null;
+    }
+  };
+  const inferred = RC.inferCause({
+    reason,
+    severity,
+    doneCheck,
+    gateCheck: gateCheck ? { ...gateCheck, timed_out: !!o.gate_check?.timed_out } : null,
+    reportText: reason === 'context' ? readText(found.report?.path) : null,
+    handoverText: reason === 'context' ? readText(found.handover?.path) : null,
+    answer: briefAnswer,
+  });
+  const cause = causeFlag ?? inferred.cause;
+  const causeFields = { cause, ...(severity ? { severity } : {}) };
+  const roundRows = readTimeLog({ from: Date.parse(o.started ?? '') || null });
+  // The round before this one gets its agent and cost, once (an entry that has a usd keeps it).
+  const backfill = (x) => {
+    const prev = again ? null : (x.resumed ?? []).at(-1);
+    if (!prev || prev.usd != null) return;
+    try {
+      const c = RC.roundCost({ entry: prev, taskId: id, rows: roundRows, now: new Date().toISOString() });
+      if (c) Object.assign(prev, { ...(prev.agent ? {} : { agent: c.agent }), usd: c.usd });
+    } catch {
+      /* no cost: the field stays out */
+    }
+  };
   // The review package: the saved one (receive), otherwise rev-<id> in one of the roots. Files beyond the package's own are
   // the reviewers'.
   const reviewFolder =
@@ -1145,7 +1191,7 @@ export function cmdResume() {
   // addressable and its cache is warm. Otherwise a new agent below, with a short mission.
   const FR = require('./lib/fixRound.js');
   const adapter = adapterFor(o);
-  const deliverer = reason === 'fix' ? FR.lastTrackAgent(readTimeLog({ from: Date.parse(o.started ?? '') || null }), id) : null;
+  const deliverer = reason === 'fix' ? FR.lastTrackAgent(roundRows, id) : null;
   const transcriptPath = deliverer ? findTranscript(deliverer.agent) : null;
   let transcriptMtime = null;
   try {
@@ -1195,18 +1241,21 @@ export function cmdResume() {
         const t = L.addToBonus(x, `The owner's answer: ${answer}`, new Date().toISOString());
         if (t) die(`Invalid answer: ${t}`);
       }
+      backfill(x);
       (x.resumed ??= []).push({
         round,
         reason,
         mode: 'continue',
         agent: mode.agent,
         time: new Date().toISOString(),
+        ...causeFields,
         ...(fromList.length ? { from: fromList } : {}),
         ...(roundFindings ? { findings: roundFindings } : {}),
         ...plateauFields,
         ...answerFields,
       });
     });
+    console.log(causeLine(cause, causeFlag ? 'set with --cause' : inferred.why, reason));
     logEvent(ER.fixRoundRow({ task: id, reason, round, from: fromList }));
     const unknown = fromList.filter((x) => x !== 'done_when' && !L.REVIEWER_TYPES.includes(x));
     if (unknown.length)
@@ -1314,12 +1363,14 @@ export function cmdResume() {
       const t = L.addToBonus(x, `The owner's answer: ${answer}`, new Date().toISOString());
       if (t) die(`Invalid answer: ${t}`);
     }
+    if (!again) backfill(x);
     if (!again)
       (x.resumed ??= []).push({
         round,
         reason,
         ...(reason === 'fix' ? { mode: 'new' } : {}),
         time: new Date().toISOString(),
+        ...causeFields,
         ...(fromList.length ? { from: fromList } : {}),
         ...(reason === 'fix' && roundFindings ? { findings: roundFindings } : {}),
         ...plateauFields,
@@ -1336,6 +1387,7 @@ export function cmdResume() {
   // The fixRound row (lib/eventRows.js): the same round as `resumed`, countable per week (fail open).
   if (!again) logEvent(ER.fixRoundRow({ task: id, reason, round, from: fromList }));
   else console.log(`Round ${round} was made but never started, so this is the same round (it counts once).`);
+  if (!again) console.log(causeLine(cause, causeFlag ? 'set with --cause' : inferred.why, reason));
   // done_when is what ravenseat receive and ravenseat merge pass for a red done command (not a reviewer, but a known cause).
   const unknownFrom = fromList.filter((x) => x !== 'done_when' && !L.REVIEWER_TYPES.includes(x));
   if (unknownFrom.length)
