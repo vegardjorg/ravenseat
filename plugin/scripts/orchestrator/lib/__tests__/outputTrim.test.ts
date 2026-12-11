@@ -120,7 +120,7 @@ describe('real vitest output, a red run (acceptance 1 and 3)', () => {
     expect(short).toMatch(/Errors \(2 unique of 3\):\n {2}2x AssertionError: expected 4 to be 5/);
     const lines = short.trimEnd().split('\n');
     const last = lines[lines.length - 1];
-    expect(last).toMatch(/^ravenseat heavy: exit 1; Test Files 2 failed \(2\); Tests 3 failed \| 4 passed \(7\); Duration \S+;/);
+    expect(last).toMatch(/^ravenseat heavy: command exit 1; Test Files 2 failed \(2\); Tests 3 failed \| 4 passed \(7\); Duration \S+;/);
     expect(last).toContain('full log: /logs/heavy-1.log');
     expect(lines.filter((l) => l.startsWith('ravenseat heavy:'))).toHaveLength(1);
     // The summary block itself is folded into that line.
@@ -140,7 +140,7 @@ describe('real vitest output, a green run', () => {
     expect(code, out).toBe(0);
     const short = T.trim(out, { exitCode: 0, logPath: 'L.log' }).text;
     expect(short.trimEnd().split('\n'), short).toHaveLength(1);
-    expect(short).toMatch(/^ravenseat heavy: exit 0; Test Files 1 passed \(1\); Tests 2 passed \(2\);.*full log: L\.log/);
+    expect(short).toMatch(/^ravenseat heavy: command exit 0; Test Files 1 passed \(1\); Tests 2 passed \(2\);.*full log: L\.log/);
   }, 90_000);
 });
 
@@ -156,7 +156,7 @@ describe('when unsure, the line stays', () => {
   it("another command's output is kept as it is (only ANSI and blank runs go)", () => {
     const text = '\u001b[4mC:\\x\\a.js\u001b[24m\n  3:7  \u001b[31merror\u001b[39m  x is unused  no-unused-vars\n\n\n\n1 problem\n';
     const short = T.trim(text, { exitCode: 1, logPath: 'L' }).text;
-    expect(short).toBe('C:\\x\\a.js\n  3:7  error  x is unused  no-unused-vars\n\n1 problem\n\nravenseat heavy: exit 1; full log: L (--verbose prints it all)\n');
+    expect(short).toBe('C:\\x\\a.js\n  3:7  error  x is unused  no-unused-vars\n\n1 problem\n\nravenseat heavy: command exit 1; full log: L (--verbose prints it all)\n');
   });
 
   it('a summary-like line outside the summary block stays', () => {

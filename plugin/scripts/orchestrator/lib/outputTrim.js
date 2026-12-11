@@ -200,7 +200,7 @@ function trim(text, { exitCode = null, logPath = null, blockMax = BLOCK_MAX } = 
   const errors = [...counts].map(([line, count]) => ({ line, count }));
 
   const parts = [];
-  if (exitCode !== null && exitCode !== undefined) parts.push(`exit ${exitCode}`);
+  if (exitCode !== null && exitCode !== undefined) parts.push(`command exit ${exitCode}`);
   parts.push(...summary);
   if (failNames.length) parts.push(`${failNames.length} FAIL block${failNames.length === 1 ? '' : 's'} above`);
   if (dropped) parts.push(`${dropped} passing or noise lines left out`);

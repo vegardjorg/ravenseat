@@ -304,6 +304,30 @@ describe('HEAVY-EXIT: a command that never ran never ends green (real processes)
     expect(notStarted({})).toBe(null);
   });
 
+  // OUT-TRIM-1: on once cli/heavy.mjs has the outputTrim wiring (WIRE lines of the track), so it never runs red before.
+  const trimWired = fs.readFileSync(path.resolve(__dirname, '..', '..', 'cli', 'heavy.mjs'), 'utf8').includes('outputTrim.js');
+  it.skipIf(!trimWired)('OUT-TRIM-1: the default output is short (log by path); --verbose passes it all through', () => {
+    const p = project();
+    const script =
+      "process.stdout.write('\\u001b[32m \\u2713\\u001b[39m a.test.ts (2 tests) 3ms\\n\\n FAIL  b.test.ts > x > y\\nAssertionError: expected 1 to be 2\\n\\n Test Files  1 failed (1)\\n      Tests  1 failed | 2 passed (3)\\n');process.exit(1)";
+    const r = p.heavy('--', 'node', '-e', script);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).not.toContain('\u001b');
+    expect(r.out).not.toContain('a.test.ts (2 tests)');
+    expect(r.out).toContain(' FAIL  b.test.ts > x > y\nAssertionError: expected 1 to be 2');
+    const log = /full log: (.+?) \(--verbose/.exec(r.out)?.[1] ?? '';
+    expect(log, r.out).not.toBe('');
+    try {
+      expect(fs.readFileSync(log, 'utf8')).toContain('a.test.ts (2 tests)');
+    } finally {
+      fs.rmSync(log, { force: true });
+    }
+    const v = p.heavy('--verbose', '--', 'node', '-e', script);
+    expect(v.code).toBe(1);
+    expect(v.out).toContain('\u001b[32m ✓\u001b[39m a.test.ts (2 tests) 3ms');
+    expect(v.out).not.toContain('full log:');
+  });
+
   it('a command that ran and failed keeps its own exit code and gets no such line', () => {
     const p = project();
     const r = p.heavy('--', 'node', '-e', "process.stderr.write('boom\\n');process.exit(9)");
