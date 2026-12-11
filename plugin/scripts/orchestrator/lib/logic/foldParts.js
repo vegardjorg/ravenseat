@@ -14,7 +14,8 @@
 //                never start on its own or hold files)
 //   folded_into  the host id
 //   fold         { part: "HOST.n", origin, source, at, by, from_status, content_min, cost_share, band, score,
-//                  redirected: [{ id, added }], unfolded?: { at, reason, into_status }, cost_usd? }
+//                  redirected: [{ id, added }], added: { <field>: [values the fold put on the host] },
+//                  unfolded?: { at, reason, into_status }, cost_usd? }
 // and the host gets the item in `merged_from` (as batch pack does), its minutes, owned files and predecessors. Part
 // numbers start at 2: the host's own mission is HOST.1 (the design's example "HOST.2"), and a number is never reused,
 // also not after an unfold. Tasks that waited on the item wait on the host instead (`fold.redirected` keeps who, so an
@@ -40,6 +41,8 @@ const FOLDED_INTO = 'folded_into';
 const FIRST_PART = 2;
 /** The statuses a part goes back to on unfold; anything else goes back to waiting. */
 const BACK_STATUSES = new Set(['waiting', 'proposed']);
+/** The list fields the host takes over from a part (besides owned files); `fold.added` records what each fold added. */
+const TAKEN_FIELDS = ['owner_db', 'shared_patch', 'reads', 'labels', 'requires', 'depends_on'];
 
 const contentMin = (o) => Number(o?.content_min ?? 30) || 0;
 const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x) : []);
@@ -168,12 +171,17 @@ function foldPart(queue, itemId, hostId, opts = {}) {
   // FOLD-1's foldedFiles: the item's files a host folder entry already covers are not added, so the host gets exactly
   // the file count the `files` blocker checked.
   host.owned_files = foldedFiles(item, host);
-  for (const f of ['owner_db', 'shared_patch', 'reads', 'labels', 'requires']) {
-    const u = union(host[f], item[f]);
-    if (u.length) host[f] = u;
+  // What this fold adds to each list field is kept on the part (fold.added), so an unfold can take exactly that back.
+  const addedFields = {};
+  for (const f of TAKEN_FIELDS) {
+    const before = list(host[f]);
+    let u = union(host[f], item[f]);
+    if (f === 'depends_on') u = u.filter((d) => d !== hostId && d !== itemId);
+    const fresh = u.filter((v) => !before.includes(v));
+    if (fresh.length) addedFields[f] = fresh;
+    if (u.length || (f === 'depends_on' && host.depends_on)) host[f] = u;
   }
-  const deps = union(host.depends_on, item.depends_on).filter((d) => d !== hostId && d !== itemId);
-  if (deps.length || host.depends_on) host.depends_on = deps;
+  item.fold.added = addedFields;
   host.merged_from = union(host.merged_from, [itemId]);
   remark(host, now, `part ${part} folded in: ${itemId} (${minutes} min)`);
   const shares = refreshShares(queue, host);
@@ -182,8 +190,9 @@ function foldPart(queue, itemId, hostId, opts = {}) {
 
 /**
  * Unfolds a part (`ref`: its part id or its own id) back into a task of its own: the status before the fold (waiting,
- * or proposed for an item that was never approved), out of the host's merged_from and minutes, its dependents back on
- * it. The fold record stays with `unfolded`, so the part number is never given again and the statistics see it.
+ * or proposed for an item that was never approved), out of the host's merged_from and minutes, the list fields it added
+ * taken back from the host (fold.added; a value another folded part also brings stays), its dependents back on it
+ * (a dependent that also waits on another folded part keeps waiting on the host). The fold record stays with `unfolded`, so the part number is never given again and the statistics see it.
  * @returns {{ error: string[] } | { error: [], id: string, part: string, host: string, status: string }}
  */
 function unfoldPart(queue, ref, { now = new Date().toISOString(), reason = 'unfolded' } = {}) {
@@ -194,11 +203,19 @@ function unfoldPart(queue, ref, { now = new Date().toISOString(), reason = 'unfo
   const hostId = o[FOLDED_INTO];
   const host = tasks.find((x) => x?.id === hostId) ?? null;
   const back = BACK_STATUSES.has(o.fold?.from_status) ? o.fold.from_status : 'waiting';
+  // The host's other parts that are still folded in: they still hold the dependents and fields they share with this one.
+  const others = partsOf(queue, hostId).filter((p) => p.id !== o.id && p.status === 'cancelled');
   for (const r of o.fold?.redirected ?? []) {
     const x = tasks.find((t) => t?.id === r?.id);
     if (!x || x.status === 'done' || x.status === 'cancelled') continue;
     let deps = list(x.depends_on);
-    if (r.added) deps = deps.filter((d) => d !== hostId);
+    if (r.added) {
+      // X also waited on another part still folded in: X keeps waiting on the host, and that part takes over the
+      // `added` flag, so its own unfold later removes the host from X.
+      const holder = others.map((p) => (p.fold?.redirected ?? []).find((q) => q?.id === x.id)).find(Boolean);
+      if (holder) holder.added = true;
+      else deps = deps.filter((d) => d !== hostId);
+    }
     x.depends_on = union(deps, [o.id]);
   }
   o.status = back;
@@ -209,6 +226,24 @@ function unfoldPart(queue, ref, { now = new Date().toISOString(), reason = 'unfo
     host.merged_from = list(host.merged_from).filter((x) => x !== o.id);
     if (!host.merged_from.length) delete host.merged_from;
     host.content_min = Math.max(0, contentMin(host) - Number(o.fold.content_min ?? 0));
+    // Take back what this fold added, except a value another part still folded in brings too: that part takes it over
+    // in its own fold.added, so its unfold later takes it back.
+    for (const [f, values] of Object.entries(o.fold.added ?? {})) {
+      if (!TAKEN_FIELDS.includes(f)) continue;
+      const drop = new Set();
+      for (const v of list(values)) {
+        const holder = others.find((p) => list(p[f]).includes(v));
+        if (!holder) {
+          drop.add(v);
+          continue;
+        }
+        holder.fold.added = holder.fold.added ?? {};
+        holder.fold.added[f] = union(holder.fold.added[f], [v]);
+      }
+      const left = list(host[f]).filter((v) => !drop.has(v));
+      if (left.length || f === 'depends_on') host[f] = left;
+      else delete host[f];
+    }
     remark(host, now, `part ${o.fold.part} unfolded into ${o.id} (${back}): ${reason}`);
     refreshShares(queue, host);
   }

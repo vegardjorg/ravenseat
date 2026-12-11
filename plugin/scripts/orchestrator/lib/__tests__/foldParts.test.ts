@@ -103,6 +103,36 @@ describe('criterion 1: a part keeps id (HOST.n), origin, acceptance and cost sha
     // D2 waited on the host already before the fold, so it keeps it.
     expect(get('D2').depends_on.sort()).toEqual(['A', 'H']);
   });
+
+  it('a dependent of two parts keeps waiting on the host until both are unfolded, in either order', () => {
+    for (const order of [['A', 'B'], ['B', 'A']]) {
+      const { queue, get } = folded({ more: [task('X', { depends_on: ['A', 'B'] })] });
+      expect(get('X').depends_on).toEqual(['H']);
+      P.unfoldPart(queue, order[0], { now: NOW, reason: 'test' });
+      expect(get('X').depends_on.sort()).toEqual([order[0], 'H'].sort());
+      P.unfoldPart(queue, order[1], { now: NOW, reason: 'test' });
+      expect(get('X').depends_on.sort()).toEqual(['A', 'B']);
+    }
+  });
+
+  it('an unfold takes back the list fields its fold added; a value another folded part brings stays', () => {
+    const { queue, get } = folded({
+      a: { labels: ['ux'], reads: ['docs/a.md'] },
+      b: { labels: ['ux', 'api'] },
+      more: [],
+    });
+    const H = get('H');
+    expect(get('A').fold.added).toMatchObject({ labels: ['ux'], reads: ['docs/a.md'] });
+    expect(get('B').fold.added).toMatchObject({ labels: ['api'] });
+    expect(H.labels).toEqual(['ux', 'api']);
+    P.unfoldPart(queue, 'A', { now: NOW, reason: 'test' });
+    expect(H.labels).toEqual(['ux', 'api']);
+    expect(H.reads).toBeUndefined();
+    // B took 'ux' over, so its unfold takes it back.
+    expect(get('B').fold.added.labels).toEqual(['api', 'ux']);
+    P.unfoldPart(queue, 'B', { now: NOW, reason: 'test' });
+    expect(H.labels).toBeUndefined();
+  });
 });
 
 describe('criterion 2: the mission is generated from the parts', () => {
