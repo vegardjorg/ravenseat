@@ -68,6 +68,34 @@ describe('first error line', () => {
     );
     expect(firstErrorLine('other', 'line 1\nlast line\n\n', root)).toBe('last line');
   });
+
+  // SIG-PASSLINE (INSP-15): a passing vitest line with the word "failed" in its title was picked as the
+  // failure signature of test-changed.mjs gates, so unrelated red gates were lumped together.
+  const passThenFail = [
+    ' RUN  v3.2.4 C:/repo',
+    '',
+    ' ✓ lib/a.test.ts > JAM-3: a failed test before the budget stops the merge 4ms',
+    ' ✔ lib/c.test.ts > retries a failed fetch 2ms',
+    ' × lib/b.test.ts > parses the date 3ms',
+    '   → expected 1 to be 2',
+    '',
+    ' Test Files  1 failed | 1 passed (2)',
+  ].join('\n');
+
+  it('test-changed.mjs and test-phases.mjs gates: the failing test, not a passing line with "failed"', () => {
+    for (const cmd of ['node scripts/test-changed.mjs --gate', 'node scripts/test-phases.mjs']) {
+      expect(gateType(cmd)).toBe('test');
+      expect(firstErrorLine(gateType(cmd), passThenFail, root)).toBe(
+        '× lib/b.test.ts > parses the date 3ms',
+      );
+    }
+  });
+
+  it('generic: skips lines that start with a pass mark', () => {
+    expect(firstErrorLine('other', passThenFail, root)).toBe(
+      '× lib/b.test.ts > parses the date 3ms',
+    );
+  });
 });
 
 describe('resultLine', () => {

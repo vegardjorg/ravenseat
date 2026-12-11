@@ -34,14 +34,20 @@ function relative(line, root) {
 
 /**
  * Which kind of tool a gate command is, so firstErrorLine knows what to look for.
- * 'tsc', 'eslint', 'prettier', 'test' (vitest/jest/mocha/node --test) or 'other'.
+ * 'tsc', 'eslint', 'prettier', 'test' (vitest/jest/mocha/node --test,
+ * scripts/test-changed.mjs, scripts/test-phases.mjs) or 'other'.
  */
 function gateType(command) {
   const k = String(command || '');
   if (/\btsc\b/.test(k)) return 'tsc';
   if (/\beslint\b/.test(k)) return 'eslint';
   if (/\bprettier\b/.test(k)) return 'prettier';
-  if (/\b(vitest|jest|mocha)\b|--test\b|\bnpm (run )?test\b/.test(k)) return 'test';
+  // SIG-PASSLINE: the repo's own vitest runners count as test gates too.
+  if (
+    /\b(vitest|jest|mocha)\b|--test\b|\bnpm (run )?test\b|\btest-(changed|phases)\.mjs\b/.test(k)
+  ) {
+    return 'test';
+  }
   return 'other';
 }
 
@@ -86,8 +92,14 @@ function firstErrorLine(type, text, root) {
     const l = lines.find((x) => /^\s*(●|×|✗|FAIL) /.test(x) && !/● Console/.test(x));
     if (l) return summary(l);
   }
-  const generic = find(
-    /(✗|✖|❌|\bERROR\b|\berror:|\bRED\b|\bError\b|\bERROR\b|\bviolations?\b|\bmissing\b|\bfailed\b)/,
+  // A passing test line (✓ ✔) can hold words like "failed" in its title: never a failure signature.
+  const passMark = /^\s*(✓|✔)/;
+  const generic = lines.find(
+    (l) =>
+      !passMark.test(l) &&
+      /(^\s*×\s|✗|✖|❌|\bERROR\b|\berror:|\bRED\b|\bError\b|\bviolations?\b|\bmissing\b|\bfailed\b)/.test(
+        l,
+      ),
   );
   if (generic) return summary(generic);
   return summary(notEmpty[notEmpty.length - 1] || '(no output)');
