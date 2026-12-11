@@ -7,7 +7,8 @@
 // decides whether an item may fold (foldBlockers); this module carries the fold out. FOLD-3 calls foldPart at add and
 // at fill.
 //
-// The shape (owner question FOLD-2-SHAPE): a part is the item's OWN row, not prose in the host's mission and not a
+// The shape (owner question FOLD-2-SHAPE, answered 11.12 [owner mark om-187f0567b78c]: "a folded part is the item's own
+// row, status cancelled with folded_into"): a part is the item's OWN row, not prose in the host's mission and not a
 // list nested in the host. The row keeps its id, title, source, acceptance, done_when and mission, and gets
 //   status       cancelled (select, conflicts, counts and the migration block already skip it, so a folded item can
 //                never start on its own or hold files)
@@ -31,7 +32,7 @@
 // =============================================================
 'use strict';
 
-const { foldBlockers } = require('./fold.js');
+const { foldBlockers, foldedFiles } = require('./fold.js');
 
 /** The field on a part row that names its host. */
 const FOLDED_INTO = 'folded_into';
@@ -164,7 +165,9 @@ function foldPart(queue, itemId, hostId, opts = {}) {
   remark(item, now, `folded into ${hostId} as part ${part}`);
 
   host.content_min = contentMin(host) + minutes;
-  host.owned_files = union(host.owned_files, item.owned_files);
+  // FOLD-1's foldedFiles: the item's files a host folder entry already covers are not added, so the host gets exactly
+  // the file count the `files` blocker checked.
+  host.owned_files = foldedFiles(item, host);
   for (const f of ['owner_db', 'shared_patch', 'reads', 'labels', 'requires']) {
     const u = union(host[f], item[f]);
     if (u.length) host[f] = u;

@@ -70,6 +70,15 @@ describe('criterion 1: a part keeps id (HOST.n), origin, acceptance and cost sha
     expect(P.foldPart(queue, 'C', 'H', { now: NOW }).part).toBe('H.4');
   });
 
+  it('an item file under a host folder entry is not added again (the count the files blocker checked)', () => {
+    const queue = {
+      tasks: [task('H', { owned_files: ['src/lib/'] }), task('A', { owned_files: ['src/lib/a.js', 'src/y.js'] })],
+      resolved: [],
+    };
+    expect(P.foldPart(queue, 'A', 'H', { now: NOW }).error).toEqual([]);
+    expect(queue.tasks[0].owned_files).toEqual(['src/lib/', 'src/y.js']);
+  });
+
   it('refuses with the FOLD-1 blockers and leaves the queue untouched', () => {
     const queue = { tasks: [task('H', { status: 'running' }), task('A')], resolved: [] };
     const before = JSON.stringify(queue);
