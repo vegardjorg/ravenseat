@@ -564,8 +564,11 @@ body.room-plans #optionLine {
   cursor: pointer;
 }
 
+/* CHK-UI-C: the chosen tab gets the same tone-info tint as the board's tab lists (board.css, tablist), so the chosen
+   tab is as easy to see in Plans as in Queue. background-color, so a hover layer (background-image) still shows. */
 .plans-tab[aria-selected='true'] {
   border-bottom-color: var(--color-primary);
+  background-color: var(--color-tone-info);
   color: var(--color-on-surface);
   font-weight: 600;
 }
@@ -781,8 +784,10 @@ body.room-plans #optionLine {
   cursor: pointer;
 }
 
+/* CHK-UI-C: the same tone-info tint as .plans-tab and the board's tab lists. */
 .plans-surface[aria-selected='true'] {
   border-bottom-color: var(--color-tertiary);
+  background-color: var(--color-tone-info);
   color: var(--color-on-surface);
   font-weight: 600;
 }
