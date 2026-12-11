@@ -42,10 +42,15 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CONSISTENCY_TESTS, SLOW_LIST } from './test-changed.mjs';
+import { upperDrive } from './test-changed.mjs';
 import { appendRun } from './test-runs.mjs';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SELF = fileURLToPath(import.meta.url);
+// INSP-18 (as DRIVE-CASE-1, FR-82, in test-changed.mjs): a lower-case drive letter (c:\prosjekter\... after a worktree
+// switch) made vitest load itself twice under two spellings of one path and fail with "Vitest failed to find the
+// runner". So the root, the phase child's script path and vitest's root all get an upper-case drive letter on win32.
+// Pinned in tests/guards/vitestUpperDrive.test.mjs.
+const ROOT = upperDrive(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
+const SELF = upperDrive(fileURLToPath(import.meta.url));
 
 /** The project label of the consistency phase in vitest's output (|consistency-phase| without colours). */
 export const CONSISTENCY_LABEL = 'consistency-phase';
@@ -242,8 +247,8 @@ async function phase(name, extra = []) {
   }
   const options =
     name === 'consistency'
-      ? { run: true, watch: false, name: CONSISTENCY_LABEL }
-      : { run: true, watch: false, bail: 0, cliExclude: consistency, sequence: { sequencer: LongestFirst } };
+      ? { root: ROOT, run: true, watch: false, name: CONSISTENCY_LABEL }
+      : { root: ROOT, run: true, watch: false, bail: 0, cliExclude: consistency, sequence: { sequencer: LongestFirst } };
   const filters = name === 'consistency' ? consistency : extra;
   if (name === 'consistency' && !filters.length) return 0;
   const ctx = await startVitest('test', filters, options);
