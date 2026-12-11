@@ -96,10 +96,17 @@ function coreFiles(dir: string): string[] {
   return out;
 }
 
-/** file (relative, with /) -> the first hit "line: kind" per file. */
+/** coreFiles(ORCH), walked once per file run (the tests below asked for it three times; test audit 11.12). */
+let orchFiles: string[] | null = null;
+const orchCore = () => (orchFiles ??= coreFiles(ORCH));
+
+/** file (relative, with /) -> the first hit "line: kind" per file; read once per file run. */
+let hitsMemo: Map<string, string> | null = null;
 function hitsByFile(): Map<string, string> {
+  if (hitsMemo) return hitsMemo;
   const out = new Map<string, string>();
-  for (const f of coreFiles(ORCH)) {
+  hitsMemo = out;
+  for (const f of orchCore()) {
     const rel = path.relative(ORCH, f).split(path.sep).join('/');
     const lines = fs.readFileSync(f, 'utf8').split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
@@ -150,7 +157,7 @@ describe('client coupling gate', () => {
   it('no file outside lib/clients/ reads a Claude Code format unless it is on the allowlist', () => {
     const hits = hitsByFile();
     // The scan sees the files at all (counted on the files, since the hits shrink to 0 as W2 moves them).
-    expect(coreFiles(ORCH).length).toBeGreaterThan(20);
+    expect(orchCore().length).toBeGreaterThan(20);
     const fresh = [...hits.keys()].filter((f) => !ALLOWED.includes(f)).map((f) => hits.get(f));
     expect(
       fresh,
