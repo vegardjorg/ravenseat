@@ -1836,10 +1836,18 @@ function raiseLease(grantedSec) {
       fs.rmSync(tmp, { force: true });
       return;
     }
-    fs.renameSync(tmp, file);
+    // GT-LEASE-1: on Windows a rename over holder.json fails while a waiter has it open; retried a few times
+    // (stateFile.js), and a failure that remains is one line on stderr instead of silence.
+    try {
+      require('./lib/stateFile.js').renameWithRetry(tmp, file);
+    } catch (e) {
+      fs.rmSync(tmp, { force: true });
+      throw e;
+    }
     s.holder.ceilingSec = JSON.parse(text).ceilingSec;
-  } catch {
-    // error-ignored: the lease keeps its first ceiling; the run itself is not affected
+  } catch (e) {
+    // The lease keeps its first ceiling; the run itself is not affected.
+    process.stderr.write(`(gate slot: could not raise the lease ceiling: ${String(e?.message ?? e).split('\n')[0]})\n`);
   }
 }
 
