@@ -17,6 +17,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue } from './helpers/seedQueue';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const PG = require('../lib/pushGuard.js');
@@ -61,7 +62,9 @@ beforeEach(async () => {
   };
   delete env.QUEUE_SESSION;
   fs.writeFileSync(configFile(), '{\n  "mode": "full"\n}\n');
-  expect((await ravenseat(['init'])).code).toBe(0);
+  // The queue `ravenseat init` writes, by file (SEED-QUEUE-1; seedQueue.test.ts holds it to init's own output). The
+  // first-run test below still runs init itself.
+  seedQueue(path.join(root, 'q'), { mode: 'full' });
 });
 afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
