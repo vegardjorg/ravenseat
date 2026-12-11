@@ -3,7 +3,8 @@
 // (prepare-track.mjs) and worktree cleanup (cleanup-worktree.mjs).
 //
 // Everything here is pure functions without fs, git or processes, so the decisions can be unit tested
-// (lib/__tests__/orchestratorHelp.test.ts). The scripts do the I/O and call here to decide.
+// (lib/__tests__/orchestratorHelp.test.ts). The scripts do the I/O and call here to decide. The one exception: trackLinks
+// lists folders in the main tree for a `*` path in sharedLinks (TTM-6), unless the caller gives its own listDirs.
 // See docs/orchestration.md for how tracks are prepared and cleaned up.
 // =============================================================
 'use strict';
@@ -206,19 +207,123 @@ function worktreeWithBranch(porcelain, branch) {
  * can be followed by a recursive delete and empty the folder in mainTree.
  *
  * The source is config().sharedLinks (default ['node_modules']). Invalid paths (absolute, with "..", empty) are dropped.
+ *
+ * TTM-6: a path with `*` (such as `packages/*\/node_modules`, for monorepos) is expanded against the MAIN TREE's folders:
+ * one folder level per `*` segment (`*` may stand inside a segment, `pkg-*`), never `**` (dropped), never a hidden folder,
+ * and only paths that exist there. At most MAX_LINKS links in all. The expansion is the only part that reads the disk,
+ * through `listDirs` (tests give their own); a folder that cannot be read gives no links. A cleanup run after the main
+ * tree lost a package misses that one link, which then points at nothing, so a recursive delete cannot follow it.
  * @param {string[]} [sharedLinks]
+ * @param {{ root?: string, listDirs?: (relDir: string) => string[] }} [opts] root: the main tree (default config().root);
+ *   listDirs: the sub folder names of a folder relative to root ("" is root)
  * @returns {string[]}
  */
-function trackLinks(sharedLinks) {
+function trackLinks(sharedLinks, opts = {}) {
   const list = sharedLinks ?? require('./queueConfig.js').config().sharedLinks ?? [];
   const out = [];
+  let listDirs = opts.listDirs ?? null;
+  const dirs = (rel) => {
+    if (!listDirs) listDirs = diskDirs(opts.root ?? require('./queueConfig.js').config().root);
+    try {
+      return listDirs(rel) ?? [];
+    } catch {
+      return []; // error-ignored: a folder that cannot be read gives no links
+    }
+  };
   for (const raw of Array.isArray(list) ? list : []) {
+    if (out.length >= MAX_LINKS) break;
     const rel = normalizePath(raw).replace(/^\.\//, '').replace(/\/+$/, '');
     if (!rel || rel.startsWith('/') || /^[A-Za-z]:/.test(rel) || rel.split('/').includes('..'))
       continue;
-    if (!out.includes(rel)) out.push(rel);
+    if (!rel.includes('*')) {
+      if (!out.includes(rel)) out.push(rel);
+      continue;
+    }
+    if (rel.includes('**') || rel.split('/').some((s) => !s || s === '.')) continue;
+    for (const hit of expandGlob(rel.split('/'), dirs)) {
+      if (out.length >= MAX_LINKS) break;
+      if (!out.includes(hit)) out.push(hit);
+    }
   }
   return out;
+}
+
+/** The most links trackLinks gives (TTM-6): a wide `*` must never make thousands of junctions. */
+const MAX_LINKS = 500;
+
+/** A `*` segment as a whole-name pattern; `*` never matches a name that starts with "." (as a shell). */
+function segmentMatcher(segment) {
+  const re = new RegExp(`^${segment.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`);
+  return (name) => !name.startsWith('.') && re.test(name);
+}
+
+/** Expands the segments level by level against `dirs` (sorted per level, so the order is stable). */
+function expandGlob(segments, dirs) {
+  let paths = [''];
+  for (const segment of segments) {
+    const next = [];
+    for (const base of paths) {
+      const names = dirs(base);
+      if (segment.includes('*')) {
+        const match = segmentMatcher(segment);
+        for (const n of [...names].sort()) if (match(n)) next.push(base ? `${base}/${n}` : n);
+      } else if (names.includes(segment)) next.push(base ? `${base}/${segment}` : segment);
+      if (next.length > MAX_LINKS) break;
+    }
+    paths = next;
+    if (!paths.length) break;
+  }
+  return paths;
+}
+
+/** listDirs on the disk: the folders (and links to folders) in root/rel. */
+function diskDirs(root) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  return (rel) => {
+    const dir = path.join(root, ...rel.split('/').filter(Boolean));
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => {
+        if (e.isDirectory()) return true;
+        if (!e.isSymbolicLink()) return false;
+        try {
+          return fs.statSync(path.join(dir, e.name)).isDirectory();
+        } catch {
+          return false; // error-ignored: a broken link is no folder
+        }
+      })
+      .map((e) => e.name);
+  };
+}
+
+/**
+ * The doctor's pnpm rows (TTM-6, cli/doctor.mjs). Nothing without pnpm-lock.yaml. With it: one INFO with the worktree tip
+ * (pnpm.io/git-worktrees: `virtualStoreType: global` lets every worktree share one store), and a WARN when the worktree
+ * folder and the pnpm store are on different drives (pnpm then copies instead of hard-linking). `sameDisk` null: unknown,
+ * no WARN.
+ * @param {{ lockFile: boolean, worktreeDir: string, storeDir: string|null, sameDisk: boolean|null }} f
+ * @returns {{ status: 'INFO'|'WARN', name: string, message: string, fix: string }[]}
+ */
+function pnpmRows({ lockFile, worktreeDir, storeDir, sameDisk }) {
+  if (!lockFile) return [];
+  const rows = [
+    {
+      status: 'INFO',
+      name: 'pnpm',
+      message:
+        'pnpm-lock.yaml found. For worktrees, pnpm suggests virtualStoreType: global in pnpm-workspace.yaml, so every worktree shares one store (pnpm.io/git-worktrees)',
+      fix: 'optional: add virtualStoreType: global to pnpm-workspace.yaml; in a monorepo, also list packages/*/node_modules in sharedLinks (queue.config.json)',
+    },
+  ];
+  if (sameDisk === false)
+    rows.push({
+      status: 'WARN',
+      name: 'pnpm store',
+      message: `the worktree folder ${normalizePath(worktreeDir)} and the pnpm store ${normalizePath(storeDir)} are on different drives, so pnpm copies packages instead of linking them`,
+      fix: 'set store-dir in .npmrc to a folder on the worktree drive, or move the worktrees to the store drive',
+    });
+  return rows;
 }
 
 module.exports = {
@@ -227,6 +332,7 @@ module.exports = {
   gateType,
   branchDecision,
   normalizePath,
+  pnpmRows,
   resultLine,
   trackLinks,
   withoutColors,
