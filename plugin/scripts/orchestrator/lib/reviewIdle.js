@@ -35,6 +35,8 @@ function openBlock(o) {
  * @returns {string[]} one ACTION line per idle review task
  */
 function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravenseat' } = {}) {
+  // stuck.reviewIdleMin 0 (or less) turns the lines off.
+  if (!(Number(idleMin) > 0)) return [];
   const resolved = new Set(queue?.resolved ?? []);
   const out = [];
   for (const o of queue?.tasks ?? []) {

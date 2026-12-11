@@ -882,7 +882,7 @@ export function cmdPulseCheck() {
   const waiting = gateWaiting([...silentAll, ...goneList].map((x) => x.id), gate);
   const sweep = stuckSweep(queue, { scratch: scratch === '<scratchpad>' ? null : scratch, found, silentAll, gate, args });
   const auto = autoBatchStep(queue, { found });
-  const items = [
+  const head = [
     ...deliveryItems(queue, scratch, found),
     ...hungItems(queue, scratch, { silentAll, goneList, drop: sweep.drop, waiting: waiting.ids, rows: log.rows }),
     ...sweep.items,
@@ -890,7 +890,15 @@ export function cmdPulseCheck() {
     ...runItems(),
     ...processItems(),
     ...wiringItems(queue),
-    ...require('./lib/reviewIdle.js').reviewIdleItems(queue, { idleMin: CONFIG.stuck?.reviewIdleMin ?? 60, cli: CLI }),
+  ];
+  // REVIEW-PILE: a review task with no other line gets RESUME/STUCK/IDLE (lib/reviewIdle.js); one already named above
+  // (open wiring, a delivery) is not listed twice.
+  const named = (id) => head.some((l) => new RegExp(`(^|\\s)${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[:\\s]`).test(l));
+  const items = [
+    ...head,
+    ...require('./lib/reviewIdle.js')
+      .reviewIdleItems(queue, { idleMin: CONFIG.stuck?.reviewIdleMin ?? 60, cli: CLI })
+      .filter((l) => !named(l.split(' ')[1].replace(/:$/, ''))),
     ...(auto.active ? [] : batchItems(queue)),
     ...conflictPulseItems(),
     ...autoAcceptItems(queue),

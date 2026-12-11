@@ -92,7 +92,9 @@ function project(tasks: Task[] = [], queueExtra: object = {}, config: object = {
     JSON.stringify({ created: OLD_ISO, limits: {}, next_migr: 3600, resolved: [], tasks, ...queueExtra }, null, 2),
   );
   const configFile = path.join(folder, 'queue.config.json');
-  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', ...config }));
+  // The fixtures keep old review tasks as background; the REVIEW-PILE idle lines (stuck.reviewIdleMin) have their own
+  // tests (lib/__tests__/reviewIdle.test.ts and the case below), so they are off here unless a test turns them on.
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', ...config, stuck: { reviewIdleMin: 0, ...((config as { stuck?: object }).stuck ?? {}) } }));
   const env = {
     ...process.env,
     QUEUE_FOLDER: folder,
@@ -263,6 +265,27 @@ describe('ravenseat pulse-check', () => {
     expect(lines[1]).toContain('Next: ravenseat wiring B W1 --commit <sha>');
     expect(lines[1]).toContain('ravenseat merge B --resume');
     expect(changed(before, snapshot(p.folder))).toEqual(['orchestrator.json']);
+  });
+
+  it('REVIEW-PILE: an untouched review task gets IDLE; one already named by another line is not listed twice', () => {
+    const wiring = [{ id: 'W1', file: 'src/routes.ts', text: 'add the route', status: 'open' }];
+    const p = project(
+      [
+        task('B', { status: 'review', branch: 'queue/B', started: OLD_ISO, delivered: OLD_ISO, wiring }),
+        task('C', { status: 'review', branch: 'queue/C', started: OLD_ISO, delivered: OLD_ISO }),
+      ],
+      {},
+      { stuck: { reviewIdleMin: 60 } },
+    );
+    fs.writeFileSync(
+      path.join(p.folder, 'merge-state-B.json'),
+      JSON.stringify({ task: 'B', steps_done: ['merge', 'gates'], stopped: { step: 'done', message: 'NOT DONE' } }),
+    );
+    const r = p.run('pulse-check');
+    expect(r.code).toBe(EXIT_ACTION);
+    expect(r.out).toMatch(/^IDLE C \(untouched/m);
+    expect(r.out).toMatch(/^WIRING B:/m);
+    expect(r.out).not.toMatch(/^IDLE B/m);
   });
 
   it('several kinds at once: one line each, counted in the header', () => {

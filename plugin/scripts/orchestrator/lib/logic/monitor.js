@@ -257,14 +257,29 @@ function reservedWithoutAgent(
 }
 
 /** Everything no agent works on: startedWithoutAgent and reservedWithoutAgent, each task once. */
-function noAgentTracks(queue, { worktreeBranches, reportOf = () => null, rows = [], lastCommitMs, now = Date.now() } = {}) {
+function noAgentTracks(queue, { worktreeBranches, reportOf = () => null, rows = [], lastCommitMs, activityMs = null, now = Date.now() } = {}) {
   const first = startedWithoutAgent(queue, {
     worktreeBranches,
     hasReport: (o) => reportSinceStart(o, reportOf(o)),
     now,
   });
   const seen = new Set(first.map((x) => x.id));
-  return [...first, ...reservedWithoutAgent(queue, { rows, reportOf, lastCommitMs, now }).filter((x) => !seen.has(x.id))];
+  const all = [...first, ...reservedWithoutAgent(queue, { rows, reportOf, lastCommitMs, now }).filter((x) => !seen.has(x.id))];
+  // PULSE-AGENT-1 (FR-76): before a track is called dead, its last sign of life (a commit, the worktree that holds
+  // the branch, the track folder, the time log, the transcript; lib/trackActivity.js) must be older than the start or
+  // round. TEST-POOL-1 and PICK-FACADE-1 were working 16 min after start when the line said "set waiting".
+  if (typeof activityMs !== 'function' || !all.length) return all;
+  const byId = new Map((queue?.tasks ?? []).map((o) => [o.id, o]));
+  return all.filter((x) => {
+    const o = byId.get(x.id);
+    let ms = null;
+    try {
+      ms = o ? Number(activityMs(o)) : null;
+    } catch {
+      ms = null; // unknown: the line stays
+    }
+    return !(Number.isFinite(ms) && ms > now - x.age_ms);
+  });
 }
 
 /** The warning lines for `noAgentTracks` (show, orchestrator pulse). Empty list when all is well. */

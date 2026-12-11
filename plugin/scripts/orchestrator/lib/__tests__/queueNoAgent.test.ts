@@ -213,6 +213,24 @@ describe('a report from before the start (test report R2)', () => {
   });
 });
 
+// PULSE-AGENT-1 (FR-76): a sign of life after the start or round keeps a live track off the NO AGENT list.
+describe('activity after the start (PULSE-AGENT-1)', () => {
+  it('a fresh sign of life drops the line; an old one, none or an error keeps it', () => {
+    const q = { tasks: [running('A')] };
+    const base = { worktreeBranches: new Set<string>(), now: NOW };
+    expect(L.noAgentTracks(q, base)).toHaveLength(1);
+    expect(L.noAgentTracks(q, { ...base, activityMs: () => Date.parse(ago(2)) })).toEqual([]);
+    expect(L.noAgentTracks(q, { ...base, activityMs: () => Date.parse(ago(600)) })).toHaveLength(1);
+    expect(L.noAgentTracks(q, { ...base, activityMs: () => null })).toHaveLength(1);
+    expect(L.noAgentTracks(q, { ...base, activityMs: () => { throw new Error('x'); } })).toHaveLength(1);
+    // A round prepared with no agent: activity before the round does not count, after it does.
+    const o = running('G1', { attempts: [{ id: 'a1', round: 0, state: 'reserved', reserved: ago(30), guard: HOOKS }] });
+    const r = { worktreeBranches: new Set(['queue/G1']), rows: HOOK_WORKS, now: NOW };
+    expect(L.noAgentTracks({ tasks: [o] }, { ...r, activityMs: () => Date.parse(ago(40)) })).toHaveLength(1);
+    expect(L.noAgentTracks({ tasks: [o] }, { ...r, activityMs: () => Date.parse(ago(3)) })).toEqual([]);
+  });
+});
+
 describe('waiting on a cancelled task (test report R7)', () => {
   it('names the waiting task and what it waits on', () => {
     const tasks = [

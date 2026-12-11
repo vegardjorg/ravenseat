@@ -455,6 +455,8 @@ export function findWithoutAgent(queue) {
       reportOf: (o) => trackReport(o).report,
       rows: () => readTimeLog({ from: activeFrom(queue.tasks) }),
       lastCommitMs,
+      // PULSE-AGENT-1: only asked for a task that would get the NO AGENT line.
+      activityMs: (o) => activityFor(queue, o).ms,
     });
   } catch (e) {
     console.error(`(The agent check failed: ${e?.message ?? e})`);
