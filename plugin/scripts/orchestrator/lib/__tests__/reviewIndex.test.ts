@@ -98,9 +98,11 @@ describe('riskHints and diffFileName', () => {
   });
 
   it('numbers the diff files and keeps the names safe on Windows', () => {
-    expect(RI.diffFileName(0, 'src/a b:c*.js')).toBe('001-src__a_b_c_.js.patch');
-    expect(RI.diffFileName(11, 'x\\y.md')).toBe('012-x__y.md.patch');
-    expect(RI.diffFileName(0, 'p/'.repeat(80) + 'end.js').length).toBeLessThanOrEqual(4 + 90 + 6);
+    expect(RI.diffFileName(0, 'src/a b:c*.js')).toBe('001-a_b_c_.js.patch');
+    expect(RI.diffFileName(11, 'x\\y.md')).toBe('012-y.md.patch');
+    expect(RI.diffFileName(1, 'other/y.md')).toBe('002-y.md.patch');
+    expect(RI.diffFileName(0, 'p/'.repeat(80) + 'e'.repeat(200) + '.js').length).toBeLessThanOrEqual(4 + 80 + 6);
+    expect(RI.diffFileName(2, '')).toBe('003-file.patch');
   });
 });
 
@@ -125,7 +127,7 @@ describe('writeReviewIndex', () => {
       expect(path.basename(indexFile)).toBe(RI.INDEX_FILE);
       expect(index).toContain('5 file(s), +4 -3');
       expect(index).toContain('Read this index first');
-      expect(index).toContain('| src/app.js | +2 | -2 | access-rule | diffs/001-src__app.js.patch |');
+      expect(index).toContain('| src/app.js | +2 | -2 | access-rule | diffs/001-app.js.patch |');
       expect(index).toContain('| a/x.js -> b/y.js | +0 | -0 | renamed |');
     } finally {
       fs.rmSync(folder, { recursive: true, force: true });

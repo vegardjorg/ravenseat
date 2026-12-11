@@ -94,12 +94,17 @@ function splitDiff(text) {
   return out.map(({ inHunk, ...e }) => e);
 }
 
-/** The file name under diffs/: a three-digit number (diff order) and the path with / as __, safe on Windows. */
+/**
+ * The file name under diffs/: a three-digit number (diff order, so names never collide) and the file's base name,
+ * safe on Windows. The index row carries the full path, so the name stays short and the index small.
+ */
 function diffFileName(i, file) {
   const safe = String(file)
-    .replace(/[\\/]/g, '__')
-    .replace(/[^A-Za-z0-9._-]/g, '_')
-    .slice(-90);
+    .split(/[\\/]/)
+    .filter(Boolean)
+    .pop()
+    ?.replace(/[^A-Za-z0-9._-]/g, '_')
+    .slice(-80);
   return `${String(i + 1).padStart(3, '0')}-${safe || 'file'}.patch`;
 }
 
