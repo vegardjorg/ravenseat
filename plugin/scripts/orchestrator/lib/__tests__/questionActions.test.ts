@@ -18,6 +18,7 @@ const QA = require('../questionActions.js') as {
   actionsError: (a: unknown, choices: string[], o?: { taskIds?: string[] | null }) => string[];
   actionFor: (q: unknown, choice: string) => { task: string; addFiles: string[] } | null;
   actionText: (a: unknown) => string;
+  filesQuestionCommand: (id: string, files: string[], o?: { cli?: string }) => string;
   applyAction: (queue: Queue, act: { task: string; addFiles: string[] }, o?: Record<string, unknown>) => {
     error: string | null;
     add: string[];
@@ -149,6 +150,19 @@ describe('queue.mjs: resolve applies the picked option\'s action', () => {
     expect(again.code).toBe(0);
     expect(owned()).toEqual(['src/a.js']);
     expect(again.out).toMatch(/answered before/);
+  });
+
+  it('filesQuestionCommand is a valid question whose first option adds the files', () => {
+    const q = baseQueue();
+    delete q.question;
+    writeQueue(q);
+    const cmd = QA.filesQuestionCommand('OF-1', ['src/b.js', 'src/d.js'], { cli: 'ravenseat' });
+    const args = [...cmd.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => m[1] ?? m[2]).slice(1);
+    const r = run(args);
+    expect(r.error).toBe('');
+    expect(readQueue().question?.['Q-OF-1-FILES'].actions).toEqual({ 'Add the files': ACTIONS['Add both files'] });
+    run(['resolve', 'Q-OF-1-FILES', '--choice', '1', '--by', 'owner']);
+    expect(owned()).toEqual(['src/a.js', 'src/b.js', 'src/d.js']);
   });
 
   it('question --action writes the action; it is refused on an answered question', () => {

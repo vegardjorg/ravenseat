@@ -187,7 +187,24 @@ function resultLine(sp, r) {
   return `ACTION ${sp}: ${parts.join('; ') || 'nothing to add'}.`;
 }
 
+/**
+ * The ready `question` command for an ownership question whose first option adds `files` to task `id` (receive's
+ * OWNER line, and add/fill for protected paths a mission names): the full card, and `--action` on option 1, so the
+ * owner's one answer applies the change. Paths are joined as given (normalised by the caller, no quotes or spaces).
+ */
+function filesQuestionCommand(id, files, { cli = 'ravenseat' } = {}) {
+  const list = (files ?? []).join(',');
+  const n = (files ?? []).length;
+  return (
+    `${cli} question Q-${id}-FILES --text "Add ${n} protected path(s) to ${id}'s owned_files: ${list}?" --category technical ` +
+    `--context "${id} changes or needs them and does not own them; the merge stops on them." ` +
+    `--if-yes "${id} owns them; the answer adds them, no second command." --if-no "They stay unowned; the merge stops until they are reverted." ` +
+    `--recommendation "Add the files" --choice "Add the files" --choice "Leave them out" --action "1=${id}:${list}"`
+  );
+}
+
 module.exports = {
+  filesQuestionCommand,
   ACTION_MAX_FILES,
   parseActionArg,
   choiceOf,
