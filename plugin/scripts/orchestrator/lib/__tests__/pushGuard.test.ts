@@ -367,6 +367,17 @@ describe('network guard (agent_type track/track-d)', () => {
     expect(reason).toMatch(/guards\.agentPackages/);
     expect(assess('npx cowsay', { ...STD, ...track })?.rule).toBe('npx-unknown');
   });
+  it('removing only the node_modules link (rmdir without /s or -r) is allowed; anything that reaches through it is not (owner 11.12)', () => {
+    for (const ok of ['rmdir node_modules', 'cmd //c rmdir node_modules', 'cmd /c rd node_modules', 'rmdir /q node_modules', 'rmdir ./node_modules/'])
+      expect(decision(ok, track), ok).toBeNull();
+    for (const bad of ['rm -rf node_modules', 'rmdir /s /q node_modules', 'rd /S node_modules', 'rmdir -p node_modules', 'rmdir node_modules/vitest', 'Remove-Item node_modules -Recurse', 'rmdir node_modules src'])
+      expect(decision(bad, track), bad).toBe('deny');
+  });
+  it('node --check and -c only parse a script: an orchestrator script name is no queue call there (owner 11.12)', () => {
+    expect(decision('node --check plugin/scripts/orchestrator/queue-board.mjs', track)).toBeNull();
+    expect(decision('node -c plugin/scripts/orchestrator/merge-track.mjs', track)).toBeNull();
+    expect(decision('node plugin/scripts/orchestrator/queue-board.mjs', track)).toBe('deny');
+  });
   it('the orchestrator and the owner (no agent_type, or another type with the agent guard off or excepted) are not affected', () => {
     const off = { enabled: false };
     const except = { except: ['general-purpose', 'Explore'] };

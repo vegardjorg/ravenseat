@@ -739,8 +739,25 @@ function writesNodeModules(t, i0) {
     if (p.sub == null) return word === 'yarn';
     return NODE_MODULES_WRITERS.has(String(p.sub).toLowerCase());
   }
-  if (REMOVERS.has(word)) return t.slice(i0 + 1).some((x) => !x.startsWith('-') && inNodeModules(x));
+  if (REMOVERS.has(word)) {
+    const args = t.slice(i0 + 1);
+    if (unlinksOnly(word, args)) return false;
+    return args.some((x) => !x.startsWith('-') && inNodeModules(x));
+  }
   return false;
+}
+
+/**
+ * `rmdir node_modules` / `rd node_modules` without /s, -r or -p removes only the link itself, never what it points to:
+ * the one safe way to drop the worktree's link before `git worktree remove` (owner 11.12, DUP-1 and SLEEPS-1 were
+ * stopped here). Every target must be the link (a path ending in node_modules), not something under it.
+ */
+function unlinksOnly(word, args) {
+  if (word !== 'rmdir' && word !== 'rd') return false;
+  const plain = (x) => String(x).replace(/^['"]|['"]$/g, '');
+  if (args.some((x) => /^(\/s|-r|-p|--parents|--recursive)$/i.test(plain(x)) || /^-[a-z]*[rp]/i.test(plain(x)))) return false;
+  const targets = args.filter((x) => !/^(-|\/[a-z]$)/i.test(plain(x)));
+  return targets.length > 0 && targets.every((x) => /(^|[\\/])node_modules[\\/]?$/i.test(plain(x)));
 }
 
 /** Words that suggest a network call, for a line the reading could not see all of. */
