@@ -39,7 +39,9 @@
 // is compared with; a pass adds no row and removes none from the log, so nothing that moved can make receive or merge
 // stop later. A restored task brings its rows back, and they are recorded by the write that restores it.
 //
-// Tested in lib/__tests__/queueArchive.test.ts and __tests__/historyFlow.test.ts.
+// NEXT PASS: nextPass(queue, { days }) says when the next pass moves something (doctor, `ravenseat archive`).
+//
+// Tested in lib/__tests__/queueArchive.test.ts, __tests__/historyFlow.test.ts and __tests__/archiveCommand.test.ts.
 // =============================================================
 'use strict';
 
@@ -98,6 +100,19 @@ function lastTouchedByLog(queue) {
  */
 function candidates(queue, { days, now = Date.now() }) {
   if (!Number.isInteger(days) || days < 0) return [];
+  return dueTimes(queue, { days, now })
+    .filter((d) => d.due < now)
+    .map((d) => d.task);
+}
+
+/**
+ * Every task that can move once its time has come, with that time in ms (`due`: the later of when the archive first saw
+ * it finished, `seen`, and when it was last touched, plus N days; it moves on a write after `due`), in queue order.
+ * A finished task not stamped yet counts as seen `now` (the next write stamps it so). Pure.
+ * @returns {{ task: object, due: number }[]}
+ */
+function dueTimes(queue, { days, now = Date.now() }) {
+  if (!Number.isInteger(days) || days < 0) return [];
   const tasks = Array.isArray(queue?.tasks) ? queue.tasks : [];
   const held = new Set();
   for (const o of tasks) {
@@ -105,22 +120,51 @@ function candidates(queue, { days, now = Date.now() }) {
     for (const id of [...listOf(o.depends_on), ...listOf(o.fixes), ...listOf(o.qa_original)]) held.add(id);
   }
   const byLog = lastTouchedByLog(queue);
-  const limit = now - days * DAY_MS;
-  return tasks.filter((o) => {
-    if (!isObject(o) || o.id == null || !TERMINAL.has(o.status)) return false;
+  const since = isObject(queue?.terminal_since) ? queue.terminal_since : {};
+  const out = [];
+  for (const o of tasks) {
+    if (!isObject(o) || o.id == null || !TERMINAL.has(o.status)) continue;
     const id = String(o.id);
-    if (held.has(id)) return false;
-    if (o.qa_status === 'waiting' || o.qa_status === 'deviation') return false;
-    if (Array.isArray(o.labels) && o.labels.some((l) => KEEP_LABELS.includes(l))) return false;
-    const seen = Date.parse(isObject(queue.terminal_since) ? (queue.terminal_since[id] ?? '') : '');
-    if (!Number.isFinite(seen) || seen >= limit) return false;
+    if (held.has(id)) continue;
+    if (o.qa_status === 'waiting' || o.qa_status === 'deviation') continue;
+    if (Array.isArray(o.labels) && o.labels.some((l) => KEEP_LABELS.includes(l))) continue;
+    const stamped = Date.parse(since[id] ?? '');
+    const seen = Number.isFinite(stamped) ? stamped : now;
     const times = TIME_FIELDS.map((f) => Date.parse(o[f] ?? '')).filter(Number.isFinite);
     for (const v of Object.values(o)) if (typeof v === 'string' && ISO.test(v)) times.push(Date.parse(v));
     if (byLog.has(id)) times.push(byLog.get(id));
     const known = times.filter(Number.isFinite);
-    if (!known.length) return false;
-    return Math.max(...known) < limit;
-  });
+    if (!known.length) continue;
+    out.push({ task: o, due: Math.max(seen, ...known) + days * DAY_MS });
+  }
+  return out;
+}
+
+/**
+ * When the next archive pass moves something, for doctor and `ravenseat archive` (QUEUE-ARCHIVE-2). Pure.
+ *   { off: true }                    the setting is null (or invalid): nothing is ever archived
+ *   { now: n, ids }                  n tasks are due already: the next queue write (or `ravenseat archive`) moves them
+ *   { at: <ISO>, count: n, ids }     nothing is due yet; on that UTC day the first n tasks become due
+ *   { count: 0 }                     no finished task can move (none, or all held)
+ */
+function nextPass(queue, { days, now = Date.now() }) {
+  if (!Number.isInteger(days) || days < 0) return { off: true };
+  const list = dueTimes(queue, { days, now });
+  const ready = list.filter((d) => d.due < now);
+  if (ready.length) return { now: ready.length, ids: ready.map((d) => String(d.task.id)) };
+  if (!list.length) return { count: 0 };
+  const first = Math.min(...list.map((d) => d.due));
+  const endOfDay = Date.UTC(new Date(first).getUTCFullYear(), new Date(first).getUTCMonth(), new Date(first).getUTCDate() + 1);
+  const that = list.filter((d) => d.due < endOfDay);
+  return { at: new Date(first).toISOString(), count: that.length, ids: that.map((d) => String(d.task.id)) };
+}
+
+/** One line for nextPass (doctor's history row and `ravenseat archive`). */
+function nextPassText(np, cli = 'ravenseat') {
+  if (np.off) return 'archiving is off (history.archiveDoneAfterDays: none)';
+  if (np.now) return `${np.now} finished task(s) are due now: the next queue write or \`${cli} archive\` moves them`;
+  if (!np.count) return 'no finished task can be archived yet (none, or each is still named by an open task, in QA, or a gate)';
+  return `next archive pass moves ${np.count} task(s) on ${np.at.slice(0, 10)}`;
 }
 
 /**
@@ -271,6 +315,9 @@ module.exports = {
   daysOf,
   archivedIds,
   candidates,
+  dueTimes,
+  nextPass,
+  nextPassText,
   stamp,
   load,
   archiveDone,
