@@ -884,6 +884,10 @@
 //   node scripts/orchestrator/queue.mjs finding log --source external:<name> --stage <s> --severity H|M|L --class <c>
 //        [--file <f>] [--line <n>] [--commit <sha>] [--task <id>] "<summary>"  |  finding log --from <file.jsonl>
 //        (findings from a review run outside Ravenseat, XR-2; a half row refuses the call, nothing written)
+//   node scripts/orchestrator/queue.mjs audit <init|next|record|resume|diff|report|sarif> ...   (the periodic,
+//        reproducible audit, AU-2: a unit map of parts x checklist sections, units handed out within a cap and a token
+//        budget, whole answers only, shallow answers never covered, confirmed findings also in the finding log with
+//        stage audit, diff by fingerprint, report.md and SARIF; cli/audit.mjs, lib/auditLedger.js)
 //   node scripts/orchestrator/queue.mjs xreview pack <id> [--out <dir>] [--max-bytes <n>]   (a neutral change package
 //        bound to the branch tip for a review run by hand: diff without privatePaths, masked and capped, the locked
 //        criteria, a report excerpt and the fixed answer format; XR-1, cli/xreview.mjs)
@@ -1271,6 +1275,9 @@ if (command === 'init') {
 } else if (command === 'release-notes') {
   // ---- GH-5: a release notes draft from the merged tasks; --github --post makes a draft release (lib/releaseNotes.js) ----
   await (await import('./cli/ghWrite.mjs')).cmdReleaseNotes();
+} else if (command === 'audit') {
+  // ---- AU-2: the periodic audit (cli/audit.mjs; the format rules in lib/auditLedger.js) ----
+  await (await import('./cli/audit.mjs')).cmdAudit();
 } else if (command === 'run') {
   // ---- SEAM-5: stateless headless tick (ravenseat run --once [--auto-merge] [--json]) ----
   (await import('./cli/runOnce.mjs')).cmdRunOnce();
@@ -1289,7 +1296,7 @@ if (command === 'init') {
     'Use: ravenseat <init|add|approve|ask|show|next|start|set|edit|resolve|resolutions|question|limit|state|trackFile|' +
       'projects|project|edit-many|pickable|pick|deliver|release|qa|external|orchestrator|cloud|cloud-package|batch|' +
       'area|areas|focus|park|continue|pause|rank|undo|base|classify|plan|fill|receive|merge|info|explain|activeOnes|next-migr|migr|' +
-      'capacity|stats|schedule|compact|diagnose|doctor|instructions|machine|heavy|test|finding|cost|handover|deliveries|resume|attempt|follow|triage|wait|decide|unlock|surface|catalog|owner-log|settings|wiring|review-item|issues|pr|release-notes|pulse-check|since|run> ...  (see the top of the file)',
+      'capacity|stats|schedule|compact|diagnose|doctor|instructions|machine|heavy|test|finding|cost|handover|deliveries|resume|attempt|follow|triage|wait|decide|unlock|surface|catalog|owner-log|settings|wiring|review-item|issues|pr|release-notes|pulse-check|since|run|audit> ...  (see the top of the file)',
     command ? 1 : 0,
   );
 }
