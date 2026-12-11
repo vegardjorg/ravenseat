@@ -211,7 +211,7 @@ describe('Q2: Checks severity is visible', () => {
   });
 
   // CHK-UI: the tally pills moved into the status strip's Suggestions row, above the sub-tabs and the cards.
-  it('the strip names the open suggestions per level, before the sub-tabs and the first card', () => {
+  it('the strip names the open suggestions per level, before the sub-tabs and the first suggestion row', () => {
     const view = document.querySelector('.checks-view') as HTMLElement;
     const row = view.querySelector('.checks-strip tr[data-group="suggestions"]') as HTMLElement;
     expect(row).not.toBeNull();
@@ -229,7 +229,7 @@ describe('Q2: Checks severity is visible', () => {
     expect(pill.classList.contains('checks-pill-high')).toBe(true);
   });
 
-  it('the level word on each card is a pill with its level class', () => {
+  it('the level word on each suggestion row (CHK-UI-B: rows, not cards) is a pill with its level class', () => {
     for (const [key, level, word] of [
       ['h1', 'high', 'High'],
       ['m1', 'medium', 'Medium'],

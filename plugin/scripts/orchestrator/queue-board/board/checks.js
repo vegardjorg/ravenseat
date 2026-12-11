@@ -2,6 +2,8 @@
 // checks.js: the Checks tab: what the project has for checking its code, and prioritized suggestions, each with a button
 // that adds its investigation and planning to the queue. CHK-UI: a header with "Read N min ago", a status strip (one row
 // per group, worst first), then sub-tabs (Suggestions, In place, Guards and failures, Secret reads) with one panel each.
+// CHK-UI-B: every panel is rows in a table (status, name, state, action), not cards; task ids are links to the task and
+// every command shown has a copy button.
 // The sub-tab stands in the address (#view=checks&sub=guards, board/route.js). The menu item's count is checksAttention.
 //
 // The data is `ravenseat checks --json` (GET /api/checks, lib/checksCatalog.js buildReport); every write is POST /api/checks, which
@@ -18,7 +20,8 @@
 
 const checksTab = $('show-checks');
 /**
- * The view's own state. `open` keeps a card's details open across redraws. `sub` is the chosen sub-tab (CHK-UI; null
+ * The view's own state. `open` holds what the owner expanded (a row's details as `detail:<key>`, the row groups
+ * `more`, `aside` and `precision`), so it stays open across redraws. `sub` is the chosen sub-tab (CHK-UI; null
  * until the first report picks the default), `focus` what had focus in the view ({ key, row }, restored after a redraw),
  * `tried` when the last read started (the background read for the menu marker waits two minutes after it).
  */
@@ -29,8 +32,6 @@ t.checks = {
   time: 0,
   tried: 0,
   open: new Set(),
-  asideOpen: false,
-  moreOpen: false,
   busy: null,
   sub: null,
   focus: null,
@@ -127,61 +128,93 @@ async function checksWrite(body, done) {
   }
 }
 
-function checksFoundCard(k) {
-  const places = k.places.map((p) => {
-    // A gate that cannot run (doctor's runnable check, finding #16) says so, with the reason, instead of looking in place.
-    const where = `${CHECKS_WHERE[p.where] ?? p.where}${p.notRunnable ? ` (configured, but not runnable: ${p.notRunnable})` : ''}`;
-    const from = [p.file, p.job ? `job ${p.job}` : null].filter(Boolean).join(', ');
-    return el(
-      'li',
-      null,
-      el('span', { class: 'checks-where', text: where }),
-      ' ',
-      p.command ? el('code', { text: p.command }) : null,
-      el('span', { class: 'checks-source', text: ` ${from}` }),
-    );
+// ---- CHK-UI-B: every panel is rows in a table (checks-table, the strip's rule), not cards in a grid ----
+
+/** A table in the strip's rhythm: a caption for a screen reader, the column heads, then the row groups (tbody). */
+function checksTable(caption, heads, bodies, extra = '') {
+  return el(
+    'div',
+    { class: 'checks-table-wrap' },
+    el(
+      'table',
+      { class: `checks-table${extra ? ` ${extra}` : ''}` },
+      el('caption', { class: 'hidden-for-eye', text: caption }),
+      el('thead', null, el('tr', null, ...heads.map((h) => (typeof h === 'string' ? el('th', { scope: 'col', text: h }) : h)))),
+      ...bodies,
+    ),
+  );
+}
+
+/**
+ * A link to a task (CHK-UI-B, review M2): a real link to #view=flat&task=<id> (board/route.js), so it can be opened in
+ * a new tab or copied. A plain click on a task the board knows opens its panel on top of Checks (openPanel); a task
+ * the board does not have (done and archived) follows the link.
+ */
+function checksTaskLink(id) {
+  const href = typeof routeHash === 'function' ? routeHash({ view: 'flat', task: id }) : `#view=flat&task=${encodeURIComponent(id)}`;
+  return el('a', {
+    class: 'checks-task-link',
+    href,
+    text: id,
+    'data-focus': `checks:task:${id}`,
+    onclick: (e) => {
+      if (e.ctrlKey || e.metaKey || e.shiftKey || !t.perId?.has(id)) return;
+      e.preventDefault();
+      openPanel(id);
+    },
   });
-  const inCi = k.places.some((p) => p.where === 'ci');
-  return el(
-    'li',
-    { class: 'checks-card' },
-    el(
-      'div',
-      { class: 'checks-card-head' },
-      el('h4', { class: 'checks-card-title', text: k.title }),
-      el('span', { class: 'badge', text: inCi ? 'In CI' : 'Not in CI' }),
-    ),
-    el('ul', { class: 'checks-places' }, ...places),
-  );
 }
 
-function checksCiCard(c) {
-  return el(
-    'li',
-    { class: 'checks-card' },
-    el(
-      'div',
-      { class: 'checks-card-head' },
-      el('h4', { class: 'checks-card-title', text: c.host }),
-      el('span', { class: 'badge', text: 'CI config' }),
-    ),
-    el('p', { class: 'checks-text' }, el('code', { text: c.file })),
-    c.triggers.length ? el('p', { class: 'checks-source', text: `Runs on: ${c.triggers.join(', ')}` }) : null,
-    c.jobs.length ? el('p', { class: 'checks-source', text: `Jobs: ${c.jobs.join(', ')}` }) : null,
-  );
+/** A command as code with its copy button beside it (the button says only "Copy"; its name says what). */
+function checksCommand(command) {
+  return el('span', { class: 'checks-command' }, el('code', { text: command }), ' ', checksCopy(command, true));
 }
 
-/** Copies the text of an `ask` card. Where the clipboard is refused, the text is on the card to select by hand. */
+/**
+ * A button that shows or hides the rows or the box it controls (aria-expanded, aria-controls). The state lives in
+ * t.checks.open under `key`, so a redraw (a write, Read again) keeps it.
+ */
+function checksExpand(key, text, controls, name = null) {
+  const open = t.checks.open.has(key);
+  const b = el('button', {
+    type: 'button',
+    class: 'link-button checks-expand',
+    text,
+    'aria-label': name,
+    'aria-expanded': open ? 'true' : 'false',
+    'aria-controls': controls,
+    'data-focus': `checks:expand:${key}`,
+  });
+  b.addEventListener('click', () => {
+    const now = b.getAttribute('aria-expanded') !== 'true';
+    b.setAttribute('aria-expanded', now ? 'true' : 'false');
+    for (const id of controls.split(' ')) {
+      const n = document.getElementById(id);
+      if (n) n.hidden = !now;
+    }
+    if (now) t.checks.open.add(key);
+    else t.checks.open.delete(key);
+  });
+  return b;
+}
+
+/** A row's name with its long help (checksHelp: title plus aria-describedby); without help just the name. */
+function checksName(text, help, id) {
+  const name = el('span', { class: 'checks-name', text });
+  return help ? checksHelp(name, id, help) : [name];
+}
+
+/** Copies the text of an `ask` suggestion. Where the clipboard is refused, the text is in the row's details. */
 async function copyChecksAsk(s) {
   try {
     await navigator.clipboard.writeText(s.ask);
     message('Copied. Paste it to Claude in your own session.');
   } catch {
-    message('Could not copy automatically: select the text on the card and copy it yourself.', true);
+    message('Could not copy automatically: open the row\'s details, select the text and copy it yourself.', true);
   }
 }
 
-/** The card's one action button; data-focus keeps the keyboard on it across the redraws of a write (CHK-UI). */
+/** The row's one primary action; data-focus keeps the keyboard on it across the redraws of a write (CHK-UI). */
 function checksButton(s) {
   const b = checksButtonOf(s);
   b?.setAttribute('data-focus', `checks:act:${s.key}`);
@@ -190,7 +223,7 @@ function checksButton(s) {
 
 function checksButtonOf(s) {
   const busy = t.checks.busy === s.key;
-  // The card quick-gate-add has one button per guard, on its list (checksQuickGateList), not one for the card.
+  // The suggestion quick-gate-add has one button per guard, in its details (checksQuickGateList), not one for the row.
   if (s.action === 'quick-gate') return null;
   if (s.action === 'ask')
     return el('button', {
@@ -218,7 +251,7 @@ function checksButtonOf(s) {
       title: `Sets ${s.setting} on in queue.config.json. Off again in Settings.`,
       onclick: () => checksWrite({ action: 'setting', key: s.key }, 'Turned on'),
     });
-  // The dependency audit's card (roadmap 0å KD-4): one update task, always proposed (cli/checks.mjs planDepFix).
+  // The dependency audit (roadmap 0å KD-4): one update task, always proposed (cli/checks.mjs planDepFix).
   if (s.action === 'dep-fix')
     return el('button', {
       type: 'button',
@@ -269,10 +302,6 @@ function checksBuildGate(i) {
   });
 }
 
-/**
- * The due classes on the card ledger-recipes (lib/checksCatalog.js ledgerItems), one line each: where, how often, the
- * places (paths only), the stack and the recipe. Text only, never HTML from the report.
- */
 /** One finding of the dependency audit as text (the same words as lib/osv.js findingText). */
 function checksFindingText(f) {
   const to = f.fixed ? ` to ${f.fixed} or later` : ' (no fixed version published yet)';
@@ -280,7 +309,7 @@ function checksFindingText(f) {
 }
 
 /**
- * The dependency audit's card body (roadmap 0å KD-4, lib/checksCatalog.js depAudit): when it ran and the counts, then
+ * The dependency audit's details (roadmap 0å KD-4, lib/checksCatalog.js depAudit): when it ran and the counts, then
  * the worst three as a list. The severity is a word, never only a color.
  */
 function checksDepAuditList(d) {
@@ -297,7 +326,7 @@ function checksDepAuditList(d) {
       el('span', { text: `${checksFindingText(f)} (${f.id})` }),
     ),
   );
-  const more = d.open > worst.length ? [el('li', { text: `And ${d.open - worst.length} more: ravenseat catalog deps --audit lists them all.` })] : [];
+  const more = d.open > worst.length ? [el('li', {}, `And ${d.open - worst.length} more, all listed by `, checksCommand('ravenseat catalog deps --audit'))] : [];
   return el(
     'div',
     {},
@@ -306,10 +335,15 @@ function checksDepAuditList(d) {
   );
 }
 
+/**
+ * The due classes of the suggestion ledger-recipes (lib/checksCatalog.js ledgerItems), one line each: where, how often,
+ * the places (paths only), the stack and the recipe; a class already proposed links its task. Text only, never HTML
+ * from the report.
+ */
 function checksLedgerList(ledger) {
   const items = (ledger?.items ?? []).map((i) => {
     const where = i.scope === 'project' ? 'across the project' : `in ${i.area}`;
-    const proposed = i.proposal?.state === 'extend' && i.proposal.task ? ` Proposed as ${i.proposal.task}.` : '';
+    const proposed = i.proposal?.state === 'extend' && i.proposal.task ? [' Proposed as ', checksTaskLink(i.proposal.task), '.'] : [];
     const places = i.files?.length ? ` At ${i.files.join(', ')}.` : '';
     const stack = ` Stack: ${i.stacks?.length ? i.stacks.join(', ') : 'not known'}.`;
     const cards = i.recipe?.cards?.length ? ` See: ${i.recipe.cards.map((c) => c.title).join(', ')}.` : '';
@@ -322,13 +356,14 @@ function checksLedgerList(ledger) {
         : damped
           ? ''
           : ' No recipe yet for this class in this stack.';
-    // A recipe damped by its precision is named, never offered (lib/recipePrecision.js); the list below has its numbers.
+    // A recipe damped by its precision is named, never offered (lib/recipePrecision.js); Recipe precision has its numbers.
     const note = damped ? ` Damped recipe, listed under Recipe precision and not offered here: ${damped}.` : '';
     return el(
       'li',
       {},
       el('span', { class: 'checks-where', text: `${i.title} ${where}: ${i.incidents} incident(s).` }),
-      el('span', { text: `${proposed}${places}${stack}${recipe}${note}` }),
+      ...proposed,
+      el('span', { text: `${places}${stack}${recipe}${note}` }),
       checksBuildGate(i),
     );
   });
@@ -339,9 +374,10 @@ function checksLedgerList(ledger) {
 }
 
 /**
- * The gate guards whose command is not in gates.quick, on the card quick-gate-add (lib/quickGate.js items, 0i step 9b):
- * one line each with the exact command, and a button that posts { action: 'quick-add', item: <guard id> }. Only the id
- * is sent; `ravenseat checks quick-add` reads the command from the registry, can only add it, and never runs it.
+ * The gate guards whose command is not in gates.quick, in the details of quick-gate-add (lib/quickGate.js items, 0i
+ * step 9b): one line each with the exact command (and its copy button), and a button that posts { action:
+ * 'quick-add', item: <guard id> }. Only the id is sent; `ravenseat checks quick-add` reads the command from the
+ * registry, can only add it, and never runs it.
  */
 function checksQuickGateList(items) {
   const busy = t.checks.busy === 'quick-add';
@@ -349,8 +385,8 @@ function checksQuickGateList(items) {
     el(
       'li',
       {},
-      el('span', { class: 'checks-where', text: `${i.guard} ${i.title}:` }),
-      el('code', { text: i.command }),
+      el('span', { class: 'checks-where', text: `${i.guard} ${i.title}: ` }),
+      checksCommand(i.command),
       el('span', { text: i.inFull ? ' (in gates.full only)' : '' }),
       el('button', {
         type: 'button',
@@ -366,144 +402,145 @@ function checksQuickGateList(items) {
   return el('ul', { class: 'checks-places' }, ...lines);
 }
 
-/**
- * One suggestion card. In a category group (B10) the card says nothing about its category (the group heading does) and
- * its headings sit one level under the group's h4: the title h5, its inner headings h6. In the "More ideas" fold, which
- * is not grouped, the card names its category and its title is h4 as before. The card has an id and tabindex -1, so the
- * Important box can scroll to it and put focus on it (checksGoTo).
- */
-function checksSuggestionCard(s, categories, { grouped = false } = {}) {
-  const title = grouped ? 'h5' : 'h4';
-  const inner = grouped ? 'h6' : 'h5';
-  const details = el(
-    'details',
-    { class: 'checks-details' },
-    el('summary', { text: 'What this involves' }),
-    el(inner, { text: 'Investigate' }),
-    el('p', { class: 'checks-template', text: s.investigate }),
-    el(inner, { text: 'Plan and build' }),
-    el('p', { class: 'checks-template', text: s.plan }),
-  );
-  details.open = t.checks.open.has(s.key);
-  details.addEventListener('toggle', () => {
-    if (details.open) t.checks.open.add(s.key);
-    else t.checks.open.delete(s.key);
-  });
-  const category = categories.find((c) => c.key === s.category)?.title ?? s.category;
-  const under = s.state === 'queued' ? `In the queue: ${s.taskId}` : s.state === 'planned' ? `Plan delivered: ${s.taskId}` : null;
-  return el(
-    'li',
-    {
-      class: `checks-card checks-suggestion checks-${s.priority}`,
-      id: checksCardId(s.key),
-      tabindex: '-1',
-      'data-focus': `checks:card:${s.key}`,
-      'data-focus-row': `checks:row:${s.key}`,
-    },
-    el(
-      'div',
-      { class: 'checks-card-head' },
-      // The level word is a pill in its level's color (QA-1a); the word still carries the meaning without color.
-      el('span', { class: `checks-priority ${checksPillClass(s.priority)}`, text: CHECKS_PRIORITY[s.priority] ?? s.priority }),
-      grouped ? null : el('span', { class: 'checks-source', text: category }),
-    ),
-    el(title, { class: 'checks-card-title', text: s.title }),
-    el('p', { class: 'checks-text', text: s.why }),
+/** What a suggestion's details row holds (the lists and the text for Claude), or null when it has none. */
+function checksSuggestionDetail(s) {
+  const parts = [
     s.quickGate?.length
       ? checksQuickGateList(s.quickGate)
       : s.ledger?.items?.length
         ? checksLedgerList(s.ledger)
         : s.depAudit
           ? checksDepAuditList(s.depAudit)
-          : s.detail ? el('p', { class: 'checks-source', text: s.detail }) : null,
+          : s.detail
+            ? el('p', { class: 'checks-source', text: s.detail })
+            : null,
     s.action === 'ask'
-      ? el(
-          'div',
-          { class: 'checks-ask' },
-          el(inner, { text: 'Ask Claude in your session' }),
-          el('p', { class: 'checks-template', text: s.ask }),
-        )
-      : s.action
-        ? null
-        : details,
-    el(
-      'div',
-      { class: 'checks-actions' },
-      under ? el('span', { class: 'checks-state', text: under }) : checksButton(s),
-      under
-        ? null
-        : el('button', {
-            type: 'button',
-            class: 'button button-outline',
-            text: 'Set aside',
-            'data-focus': `checks:aside:${s.key}`,
-            onclick: () => checksWrite({ action: 'dismiss', key: s.key }, 'Set aside'),
-          }),
-      // "Not building" (roadmap 0f): set aside and also write a proposed entry in the project catalog, which the owner
-      // accepts later. Only while catalog.captureAnswers is not off (the state's captureAnswers).
-      under || !['explicit', 'suggest'].includes(t.data?.captureAnswers)
-        ? null
-        : el('button', {
-            type: 'button',
-            class: 'button button-outline',
-            text: 'Set aside, keep as not building',
-            'data-focus': `checks:keep:${s.key}`,
-            title: 'Sets the card aside and writes a proposed "not building" entry in the project catalog. You accept it yourself later.',
-            onclick: () => checksWrite({ action: 'dismiss', key: s.key, keep: true }, 'Set aside, kept as a proposed "not building" entry'),
-          }),
-      s.action || under ? null : el('span', { class: 'checks-source', text: `About ${s.contentMin} min of agent work` }),
-    ),
-  );
+      ? el('div', { class: 'checks-ask' }, el('p', { class: 'checks-where', text: 'Ask Claude in your session' }), el('p', { class: 'checks-template', text: s.ask }))
+      : null,
+  ].filter(Boolean);
+  return parts.length ? parts : null;
 }
 
-/** A safe id part from a key (a catalog key is a slug; anything else from an own catalog is made safe). */
-const checksIdPart = (key) => String(key).replace(/[^A-Za-z0-9_-]/g, '-');
-/** A suggestion card's id, the target of the Important box's buttons. */
-const checksCardId = (key) => `checks-card-${checksIdPart(key)}`;
+/** The long help on a suggestion's name: why, and for an investigation what it involves. */
+function checksSuggestionHelp(s) {
+  const steps = s.action ? '' : `\n\nInvestigate: ${s.investigate ?? ''}\n\nPlan and build: ${s.plan ?? ''}`;
+  return `${s.why ?? ''}${steps}`.trim();
+}
+
+const CHECKS_SUGGESTION_HEADS = ['Level', 'Suggestion', 'Category', 'State', 'Effort', 'Action'];
 
 /**
- * The suggestions grouped by category (B10): one section per category that has a card, in the order of
- * checks-catalog/categories.json (report.categories keeps it), with a real h4 heading and the category's one line.
- * A category a card names that the list does not have (an own catalog) comes last, under its key. Inside a group the
- * cards keep the report's order, so the most important come first there too. Empty groups are not drawn.
+ * One suggestion as a row group (a tbody: the row, and its details row when it has lists). The row has the old card's
+ * id and tabindex -1, so checksGoTo (the strip and the Next step bar) can scroll to it and put focus on it. The
+ * Action cell holds the one primary button; "Set aside" (and "keep as not building") are link-style buttons beside it.
  */
-function checksGroups(list, categories) {
-  const known = categories.map((c) => c.key);
-  const extra = [...new Set(list.map((s) => s.category))].filter((k) => !known.includes(k));
-  return [...known, ...extra]
-    .map((key) => {
-      const cards = list.filter((s) => s.category === key);
-      if (!cards.length) return null;
-      const c = categories.find((x) => x.key === key);
-      const id = `checks-group-${checksIdPart(key)}`;
-      return el(
-        'section',
-        // a group with more than one card takes the whole row (board.css .checks-group-wide); one card takes a column
-        { class: cards.length > 1 ? 'checks-group checks-group-wide' : 'checks-group', 'aria-labelledby': id },
-        el('h4', { id, class: 'checks-group-title', text: c?.title ?? key }),
-        c?.text ? el('p', { class: 'checks-source', text: c.text }) : null,
-        el('ul', { class: 'checks-grid' }, ...cards.map((s) => checksSuggestionCard(s, categories, { grouped: true }))),
+function checksSuggestionRows(s, categories) {
+  const id = checksIdPart(s.key);
+  const category = categories.find((c) => c.key === s.category)?.title ?? s.category;
+  const under = s.state === 'queued' ? 'In the queue: ' : s.state === 'planned' ? 'Plan delivered: ' : null;
+  const detail = checksSuggestionDetail(s);
+  const detailId = `checks-detail-${id}`;
+  const open = t.checks.open.has(`detail:${s.key}`);
+  const state = under ? [under, s.taskId ? checksTaskLink(s.taskId) : '-'] : [s.applies === false ? 'Does not apply now' : 'Open'];
+  const action = under
+    ? null
+    : el(
+        'div',
+        { class: 'checks-actions' },
+        checksButton(s),
+        el('button', {
+          type: 'button',
+          class: 'link-button',
+          text: 'Set aside',
+          'data-focus': `checks:aside:${s.key}`,
+          onclick: () => checksWrite({ action: 'dismiss', key: s.key }, 'Set aside'),
+        }),
+        // "Not building" (roadmap 0f): set aside and also write a proposed entry in the project catalog, which the owner
+        // accepts later. Only while catalog.captureAnswers is not off (the state's captureAnswers).
+        ['explicit', 'suggest'].includes(t.data?.captureAnswers)
+          ? el('button', {
+              type: 'button',
+              class: 'link-button',
+              text: 'Set aside, keep as not building',
+              'data-focus': `checks:keep:${s.key}`,
+              title: 'Sets the suggestion aside and writes a proposed "not building" entry in the project catalog. You accept it yourself later.',
+              onclick: () => checksWrite({ action: 'dismiss', key: s.key, keep: true }, 'Set aside, kept as a proposed "not building" entry'),
+            })
+          : null,
       );
-    })
-    .filter(Boolean);
+  const row = el(
+    'tr',
+    {
+      id: checksCardId(s.key),
+      tabindex: '-1',
+      'data-focus': `checks:card:${s.key}`,
+      'data-focus-row': `checks:row:${s.key}`,
+    },
+    // The level word is a pill in its level's color (QA-1a); the word still carries the meaning without color.
+    el('td', null, el('span', { class: `checks-priority ${checksPillClass(s.priority)}`, text: CHECKS_PRIORITY[s.priority] ?? s.priority })),
+    el(
+      'th',
+      { scope: 'row' },
+      ...checksName(s.title, checksSuggestionHelp(s), `checks-help-${id}`),
+      detail ? checksExpand(`detail:${s.key}`, 'Details', detailId, `Details: ${s.title}`) : null,
+    ),
+    el('td', { text: category }),
+    el('td', null, ...state),
+    el('td', { class: 'checks-nowrap', text: s.action || under ? '-' : `About ${s.contentMin} min` }),
+    el('td', null, action),
+  );
+  const rows = [row];
+  if (detail)
+    rows.push(
+      el(
+        'tr',
+        { id: detailId, class: 'checks-detail', hidden: !open, 'data-focus-row': `checks:row:${s.key}` },
+        el('td', { colspan: String(CHECKS_SUGGESTION_HEADS.length) }, ...detail),
+      ),
+    );
+  return el('tbody', { class: `checks-suggestion checks-${s.priority}` }, ...rows);
+}
+
+const CHECKS_LEVEL_RANK = (level) => {
+  const i = CHECKS_LEVELS.indexOf(level);
+  return i < 0 ? CHECKS_LEVELS.length : i;
+};
+
+/** Suggestions as one table, sorted by level and then the report's order (a stable sort). */
+function checksSuggestionTable(list, categories, caption) {
+  const sorted = [...list].sort((a, b) => CHECKS_LEVEL_RANK(a.priority) - CHECKS_LEVEL_RANK(b.priority));
+  const heads = CHECKS_SUGGESTION_HEADS.map((h) => {
+    if (h !== 'Action') return h;
+    // How a suggestion becomes work (once the "How it works" box), as help on the Action column.
+    const th = el('th', { scope: 'col' });
+    th.append(
+      ...checksName(
+        h,
+        'A button adds an investigation to the queue (or turns a setting on). It waits for your approval, then delivers a plan and recommended steps, no code. You approve the plan, and only then is anything built.',
+        `checks-help-action-${checksIdPart(caption)}`,
+      ),
+    );
+    return th;
+  });
+  return checksTable(caption, heads, sorted.map((s) => checksSuggestionRows(s, categories)));
 }
 
 /**
- * Scrolls to a suggestion's card (or, with no key, to the Suggestions panel) and puts focus there (B34, UX review C1).
- * The Suggestions sub-tab is chosen first when another one is open (CHK-UI), so the card is on the page.
+ * Goes to one suggestion's row (or, with no key, to the Suggestions panel) and puts focus there (B34, UX review C1).
+ * The Suggestions sub-tab is chosen first when another one is open (CHK-UI), and a row in the closed "More ideas"
+ * group opens the group first, so the focus lands on something visible.
  */
 function checksGoTo(key) {
-  if (t.checks.sub !== 'suggestions') {
+  const quiet = key && (t.checks.report?.suggestions ?? []).some((s) => s.key === key && s.quiet === true && s.state === 'open');
+  if (t.checks.sub !== 'suggestions' || (quiet && !t.checks.open.has('more'))) {
     t.checks.sub = 'suggestions';
+    if (quiet) t.checks.open.add('more');
     checksSyncSub();
     draw();
   }
   const id = key ? checksCardId(key) : 'checks-panel-suggestions';
   const target = document.getElementById(id);
   if (!target) return;
-  // A card in a closed fold ("More ideas") is opened first, so the focus lands on something visible.
-  const fold = target.closest('details');
-  if (fold && !fold.open) fold.open = true;
   // The ring shows where the focus went also after a mouse click (where :focus-visible would not), until it leaves.
   // The class comes first, so its scroll margin keeps the target clear of the top edge.
   target.classList.add('checks-target');
@@ -511,6 +548,11 @@ function checksGoTo(key) {
   target.scrollIntoView({ block: 'start' });
   target.focus({ preventScroll: true });
 }
+
+/** A safe id part from a key (a catalog key is a slug; anything else from an own catalog is made safe). */
+const checksIdPart = (key) => String(key).replace(/[^A-Za-z0-9_-]/g, '-');
+/** A suggestion row's id, the target of checksGoTo (the id kept its old card name, so links and tests still hold). */
+const checksCardId = (key) => `checks-card-${checksIdPart(key)}`;
 
 /**
  * The placeholders while the first read runs (B34, UX review C3; rows since CHK-UI): four strip rows and five table
@@ -540,33 +582,38 @@ const INSPECTION_STATUS = {
 };
 const checksPlural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-/** One guard from the registry (report.guards, cli/inspection.mjs guardsBoard). */
-function checksGuardCard(g) {
+/** A date part of an ISO time ("2026-11-10"), or '-'. */
+const checksDay = (iso) => (iso ? String(iso).slice(0, 10) : '-');
+
+/** One guard from the registry (report.guards, cli/inspection.mjs guardsBoard) as a row. */
+function checksGuardRow(g) {
   const m = g.measures ?? {};
   const against = [g.against?.lesson, g.against?.signature ? `signature ${g.against.signature}` : null].filter(Boolean).join('; ');
-  return el(
-    'li',
-    { class: 'checks-card' },
-    el(
-      'div',
-      { class: 'checks-card-head' },
-      el('h4', { class: 'checks-card-title', text: g.title }),
-      el('span', { class: 'badge', text: GUARD_KIND[g.kind] ?? g.kind }),
-      g.status === 'retired' ? el('span', { class: 'badge', text: 'Retired' }) : null,
-    ),
-    el('p', { class: 'checks-text', text: g.explain }),
-    against ? el('p', { class: 'checks-source', text: `Against: ${against}` }) : null,
-    g.command ? el('p', { class: 'checks-text' }, el('code', { text: g.command })) : null,
+  const caught =
     m.runs != null
-      ? el('p', {
-          class: 'checks-source',
-          text:
-            `Caught ${checksPlural(m.caughtSince ?? 0, 'time')} since built (${checksPlural(m.runs, 'run')})` +
-            `${m.lastRed ? `, last red ${String(m.lastRed).slice(0, 10)}` : ''}.`,
-        })
-      : null,
-    el('p', { class: 'checks-source', text: `${g.id}, built ${g.built}${g.task ? ` by ${g.task}` : ''}` }),
+      ? `Caught ${checksPlural(m.caughtSince ?? 0, 'time')} since built (${checksPlural(m.runs, 'run')})${m.lastRed ? `, last red ${checksDay(m.lastRed)}` : ''}.`
+      : '-';
+  return el(
+    'tr',
+    { 'data-focus-row': `checks:guard:${g.id}` },
+    el(
+      'td',
+      null,
+      el('span', { text: GUARD_KIND[g.kind] ?? g.kind }),
+      g.status === 'retired' ? el('span', { class: 'badge checks-badge', text: 'Retired' }) : null,
+    ),
+    el('th', { scope: 'row' }, ...checksName(g.title, g.explain, `checks-help-guard-${checksIdPart(g.id)}`)),
+    el('td', { text: against || '-' }),
+    el('td', null, g.command ? checksCommand(g.command) : '-'),
+    el('td', { text: caught }),
+    el('td', { class: 'checks-nowrap' }, `${g.id}, built ${g.built}`, g.task ? [' by ', checksTaskLink(g.task)] : null),
   );
+}
+
+/** A section heading in a panel, with the section's explanation as its help (no paragraph that pushes the rows down). */
+function checksSectionTitle(text, help, id) {
+  const h = el('h3', { class: 'decide-group-title', text });
+  return help ? checksHelp(h, id, help) : [h];
 }
 
 /** The Guards section: the tracked guard registry. */
@@ -574,11 +621,10 @@ function checksGuardsSection(guards) {
   if (!guards) return [];
   const list = guards.guards ?? [];
   return [
-    el('h3', { class: 'decide-group-title', text: 'Guards' }),
-    el('p', { class: 'decide-hint', text: `The guards this project has built and what each one guards against (${guards.file}, tracked in git).` }),
+    ...checksSectionTitle('Guards', `The guards this project has built and what each one guards against (${guards.file}, tracked in git).`, 'checks-help-guards'),
     guards.error ? el('p', { class: 'setting-error', text: `The guard registry has a mistake: ${guards.error}` }) : null,
     list.length
-      ? el('ul', { class: 'checks-grid' }, ...list.map(checksGuardCard))
+      ? checksTable('Guards', ['Kind', 'Guard', 'Against', 'Command', 'Caught', 'Built'], [el('tbody', null, ...list.map(checksGuardRow))])
       : el('p', { class: 'checks-text', text: 'No guards in the registry yet. A built inspection proposal adds one.' }),
   ].filter(Boolean);
 }
@@ -589,7 +635,7 @@ const SECRET_READ_RULES = { 'env-file-read': 'printed a .env file', 'key-file-re
 /**
  * Secret reads by agents (report.secretReads, cli/checks.mjs secretReadFacts, guards.secretReads): per track, how often
  * a guarded agent printed a .env or key file or the whole environment in the last days. Text only; the rows carry the
- * rule, never the command or a path. Not shown when the setting is off.
+ * rule, never the command or a path. Not shown when the setting is off. The track is a link to its task.
  */
 function checksSecretReadsSection(s) {
   if (!s) return [];
@@ -600,26 +646,27 @@ function checksSecretReadsSection(s) {
     '(guards.secretReads). Ask the track to reference the variable instead, for example psql "$DATABASE_URL", and rotate a key that was printed.';
   const row = (x) =>
     el(
-      'li',
-      {},
-      el('span', { class: 'checks-where', text: `${x.track}: ` }),
-      el('span', {
+      'tr',
+      null,
+      // The hidden ": " keeps the row one sentence when it is copied or read as text ("EX-1: 2 reads ...").
+      el('th', { scope: 'row' }, checksTaskLink(x.track), el('span', { class: 'hidden-for-eye', text: ': ' })),
+      el('td', {
         text: `${checksPlural(x.count, 'read')}${x.blocked ? `, ${x.blocked} blocked` : ''} (${x.rules.map((r) => SECRET_READ_RULES[r] ?? r).join(', ')}).`,
       }),
     );
   return [
-    el('h3', { class: 'decide-group-title', text: `Secret reads by agents (last ${s.days} days)` }),
-    el('p', { class: 'decide-hint', text: hint }),
+    ...checksSectionTitle(`Secret reads by agents (last ${s.days} days)`, hint, 'checks-help-secrets'),
     list.length
-      ? el('ul', { class: 'checks-places' }, ...list.map(row))
-      : el('p', { class: 'checks-text', text: 'No agent printed a secret file or the environment in this window.' }),
+      ? checksTable('Secret reads per track', ['Track', 'Reads'], [el('tbody', null, ...list.map(row))])
+      : el('p', { class: 'checks-text', text: `No agent printed a secret in the last ${s.days} days.` }),
   ];
 }
 
 /**
  * Recipe precision (report.recipePrecision, lib/recipePrecision.js): per recipe its gate proposals, how many were
  * accepted out of the decided ones, and whether it is damped. Text only. Shown only once a recipe has a proposal or an
- * owner's choice; the choice itself is `ravenseat checks recipe <id> show|damp|auto`.
+ * owner's choice, as a closed row group; each row copies the command that flips it (`ravenseat checks recipe <id>
+ * show|damp`; `auto` gives the choice back).
  */
 function checksPrecisionSection(precision) {
   const list = precision?.recipes ?? [];
@@ -629,67 +676,70 @@ function checksPrecisionSection(precision) {
     const state = r.damped ? (r.by === 'owner' ? 'damped by you' : 'damped') : r.by === 'owner' ? 'shown by you' : 'shown';
     const pending = r.pending ? `, ${r.pending} waiting` : '';
     return el(
-      'li',
-      {},
-      el('span', { class: 'checks-where', text: `${r.title}${r.db ? ' (database)' : ''}: ` }),
-      el('span', { text: `${r.proposals} proposals, ${rate}${pending}, ${state}.` }),
-      el('span', { class: 'checks-source', text: ` ${r.id}` }),
+      'tr',
+      null,
+      el('th', { scope: 'row', text: `${r.title}${r.db ? ' (database)' : ''}: ${r.proposals} proposals, ${rate}${pending}, ${state}.` }),
+      el('td', { class: 'checks-source', text: r.id }),
+      el('td', null, checksCommand(`ravenseat checks recipe ${r.id} ${r.damped ? 'show' : 'damp'}`)),
     );
   };
   const rule = precision.on
-    ? `A recipe below ${precision.floor}% accepted after ${precision.min} decided proposals (${precision.minDb} for a database recipe) is damped: listed here, not offered on the card.`
+    ? `A recipe below ${precision.floor}% accepted after ${precision.min} decided proposals (${precision.minDb} for a database recipe) is damped: listed here, not offered with the suggestion.`
     : 'Damping is off (learning.recipeDamping): every recipe is offered whatever its numbers.';
+  const box = el(
+    'div',
+    { id: 'checks-precision-rows', class: 'checks-fold', hidden: !t.checks.open.has('precision') },
+    checksTable('Recipe precision', ['Recipe', 'Id', 'Change it'], [el('tbody', null, ...list.map(row))], 'checks-precision'),
+  );
   return [
-    el('h3', { class: 'decide-group-title', text: 'Recipe precision' }),
-    el('p', { class: 'decide-hint', text: `Gate proposals from the finding log per recipe. ${rule} ravenseat checks recipe <id> show|damp|auto changes one.` }),
-    el('ul', { class: 'checks-places checks-precision' }, ...list.map(row)),
+    el(
+      'p',
+      { class: 'checks-fold-head' },
+      ...checksHelp(
+        checksExpand('precision', `Recipe precision (${list.length})`, 'checks-precision-rows'),
+        'checks-help-precision',
+        `Gate proposals from the finding log per recipe. ${rule} ravenseat checks recipe <id> auto gives the choice back.`,
+      ),
+    ),
+    box,
   ];
 }
 
-/** One repeated failure (report.inspection.entries, lib/inspection.js boardData). */
-function checksInspectionCard(e) {
+const INSPECTION_PILL = { due: 'high', proposed: 'low', approved: 'ok', built: 'ok', watching: 'off', rejected: 'off', snoozed: 'off' };
+
+/** One repeated failure (report.inspection.entries, lib/inspection.js boardData) as a row; its proposal is a task link. */
+function checksInspectionRow(e) {
   const status = INSPECTION_STATUS[e.status] ?? e.status;
-  const label = e.proposal && ['proposed', 'approved', 'built'].includes(e.status) ? `${status}: ${e.proposal}` : status;
+  const linked = e.proposal && ['proposed', 'approved', 'built'].includes(e.status);
   const where = (e.sources ?? []).map((x) => (x === 'ci' ? 'CI' : 'gates')).join(', ');
+  const command = `ravenseat guards add --from-task ${e.proposal} --kind ...`;
   return el(
-    'li',
-    { class: 'checks-card' },
+    'tr',
+    { 'data-focus-row': `checks:failure:${e.id ?? e.key ?? e.name}` },
     el(
-      'div',
-      { class: 'checks-card-head' },
-      el('h4', { class: 'checks-card-title', text: e.name }),
-      el('span', { class: 'badge', text: label }),
+      'td',
+      { class: 'checks-nowrap' },
+      el('span', { class: `checks-pill checks-pill-${INSPECTION_PILL[e.status] ?? 'off'}`, text: status }),
+      linked ? [el('span', { class: 'hidden-for-eye', text: ':' }), ' ', checksTaskLink(e.proposal)] : null,
     ),
-    e.excerpt ? el('p', { class: 'checks-text' }, el('code', { text: e.excerpt })) : null,
-    el('p', {
-      class: 'checks-source',
-      text:
-        `${checksPlural(e.count, 'red run')}, ${checksPlural(e.incidents, 'incident')} (${where}), ` +
-        `last ${String(e.lastSeen ?? '?').slice(0, 10)}${e.snoozedUntil ? `, snoozed until ${String(e.snoozedUntil).slice(0, 10)}` : ''}.`,
-    }),
-    e.unregistered
-      ? el('p', { class: 'checks-source' }, 'Not in the guard registry yet: ', el('code', { text: `ravenseat guards add --from-task ${e.proposal} --kind ...` }))
-      : null,
+    el('th', { scope: 'row' }, ...checksName(e.name, e.excerpt ? `Excerpt: ${e.excerpt}` : null, `checks-help-failure-${checksIdPart(e.id ?? e.key ?? e.name)}`)),
+    el('td', { text: `${checksPlural(e.count, 'red run')}, ${checksPlural(e.incidents, 'incident')} (${where})` }),
+    el('td', { class: 'checks-nowrap', text: `${checksDay(e.lastSeen)}${e.snoozedUntil ? `, snoozed until ${checksDay(e.snoozedUntil)}` : ''}` }),
+    el('td', null, e.unregistered ? ['Not in the guard registry yet: ', checksCommand(command)] : null),
   );
 }
 
 /** The Repeated failures section: the inspection queue's entries from the last scan (ravenseat inspection, the pulse). */
 function checksInspectionSection(insp) {
   if (!insp) return [];
-  const title = el('h3', { class: 'decide-group-title', text: 'Repeated failures' });
-  if (insp.mode === 'off')
-    return [title, el('p', { class: 'checks-text', text: 'The inspection queue is off (inspection.mode). Settings turns it on.' })];
+  const help = `A failure that goes red the same way ${insp.minRepeats} or more times (separate tasks or commits) within ${insp.windowDays} days becomes one proposal: add a guard, or nothing. You decide.`;
+  const title = checksSectionTitle('Repeated failures', insp.mode === 'off' ? null : help, 'checks-help-failures');
+  if (insp.mode === 'off') return [...title, el('p', { class: 'checks-text', text: 'The inspection queue is off (inspection.mode). Settings turns it on.' })];
   const list = (insp.entries ?? []).filter((e) => e.status !== 'watching');
   return [
-    title,
-    el('p', {
-      class: 'decide-hint',
-      text:
-        `A failure that goes red the same way ${insp.minRepeats} or more times (separate tasks or commits) within ` +
-        `${insp.windowDays} days becomes one proposal: add a guard, or nothing. You decide.`,
-    }),
+    ...title,
     list.length
-      ? el('ul', { class: 'checks-grid' }, ...list.map(checksInspectionCard))
+      ? checksTable('Repeated failures', ['Status', 'Failure', 'Red runs', 'Last seen', 'Action'], [el('tbody', null, ...list.map(checksInspectionRow))])
       : el('p', { class: 'checks-text', text: 'Nothing has gone red the same way more than once.' }),
   ];
 }
@@ -742,12 +792,15 @@ function checksHelp(node, id, text) {
   return [node, el('span', { id, class: 'hidden-for-eye', text })];
 }
 
-/** A copy button for a command (accessible name "Copy <command>"); a refused clipboard says how to copy by hand. */
-function checksCopy(command) {
+/**
+ * A copy button for a command (accessible name "Copy <command>"); a refused clipboard says how to copy by hand. `short`
+ * shows only "Copy" (the command stands next to it as code, checksCommand); the name still says which command.
+ */
+function checksCopy(command, short = false) {
   return el('button', {
     type: 'button',
-    class: 'link-button',
-    text: `Copy ${command}`,
+    class: 'link-button checks-copy',
+    text: short ? 'Copy' : `Copy ${command}`,
     'aria-label': `Copy ${command}`,
     'data-focus': `checks:copy:${command}`,
     onclick: async () => {
@@ -969,93 +1022,136 @@ function checksTabs(rows, sub) {
   );
 }
 
-/** The Suggestions panel: the groups (cards until CHK-UI-B), then "More ideas" and "Set aside" folds. */
+/**
+ * The Suggestions panel (CHK-UI-B): one table, level first, then two closed row groups: "More ideas" (quiet low ones)
+ * and "Set aside" (with Bring back). Category is a column, so there are no category groups and no filter.
+ */
 function checksSuggestionsPanel(r) {
   const open = r.suggestions.filter((s) => s.state !== 'dismissed');
   const aside = r.suggestions.filter((s) => s.state === 'dismissed');
-  // A low idea with no signal in the project (quiet, lib/checksCatalog.js CONTEXT) is folded under "More ideas", so the
-  // list starts with what the scan found. A card in the queue or planned stays up. Nothing is removed or lowered.
+  // A low idea with no signal in the project (quiet, lib/checksCatalog.js CONTEXT) waits under "More ideas", so the
+  // list starts with what the scan found. One in the queue or planned stays up. Nothing is removed or lowered.
   const quiet = open.filter((s) => s.quiet === true && s.state === 'open');
   const shown = open.filter((s) => !quiet.includes(s));
   const out = [
-    el('p', {
-      class: 'decide-hint',
-      text: 'Optional, the most important first in each group. Nothing is built before you approve it; the "?" at the top explains each button.',
-    }),
     shown.length
-      ? el('div', { class: 'checks-groups' }, ...checksGroups(shown, r.categories))
+      ? checksSuggestionTable(shown, r.categories, 'Suggestions')
       : el('p', {
           class: 'checks-text',
-          text: quiet.length ? `Nothing needs you. ${checksPlural(quiet.length, 'general idea')} under More ideas.` : 'No suggestions right now.',
+          text: quiet.length ? `Nothing needs you. ${checksPlural(quiet.length, 'general idea')} under More ideas.` : 'Nothing needs you.',
         }),
   ];
-  if (quiet.length) {
-    const more = el(
-      'details',
-      { class: 'checks-details checks-more' },
-      // A native details and summary: a keyboard and a screen reader get the button and its open or closed state as
-      // is. The hint describes the fold also while it is closed (a description may point at hidden text).
-      el('summary', { text: `More ideas (${quiet.length})`, 'aria-describedby': 'checks-more-hint' }),
-      el('p', { id: 'checks-more-hint', class: 'decide-hint', text: 'Low ideas that fit most projects with this setup. The scan found no gap behind them, so they wait here. They come up by themselves once something is found.' }),
-      el('ul', { class: 'checks-grid' }, ...quiet.map((s) => checksSuggestionCard(s, r.categories))),
-    );
-    // Closed by default; a fold the owner opened stays open across redraws.
-    more.open = t.checks.moreOpen;
-    more.addEventListener('toggle', () => {
-      t.checks.moreOpen = more.open;
-    });
-    out.push(more);
-  }
-  if (aside.length) {
-    const box = el(
-      'details',
-      { class: 'checks-details' },
-      el('summary', { text: `Set aside (${aside.length})` }),
+  if (quiet.length)
+    out.push(
       el(
-        'ul',
-        { class: 'checks-aside' },
-        ...aside.map((s) =>
-          el(
-            'li',
-            { 'data-focus-row': `checks:row:${s.key}` },
-            `${s.title}${s.priority === 'high' ? ' (high)' : ''} `,
-            // Its condition no longer holds: brought back, it shows again once it applies.
-            s.applies === false
-              ? el('span', { class: 'checks-source', text: '(does not apply now) ', title: 'Brought back, it shows among the suggestions again once it applies to the project.' })
-              : null,
-            el('button', {
-              type: 'button',
-              class: 'link-button',
-              text: 'Bring back',
-              'data-focus': `checks:back:${s.key}`,
-              onclick: () => checksWrite({ action: 'restore', key: s.key }, 'Brought back'),
-            }),
-          ),
+        'p',
+        { class: 'checks-fold-head' },
+        ...checksHelp(
+          checksExpand('more', `More ideas (${quiet.length})`, 'checks-more-rows'),
+          'checks-more-hint',
+          'Low ideas that fit most projects with this setup. The scan found no gap behind them, so they wait here. They come up by themselves once something is found.',
         ),
       ),
+      el(
+        'div',
+        { id: 'checks-more-rows', class: 'checks-fold checks-more', hidden: !t.checks.open.has('more') },
+        checksSuggestionTable(quiet, r.categories, 'More ideas'),
+      ),
     );
-    box.open = t.checks.asideOpen;
-    box.addEventListener('toggle', () => {
-      t.checks.asideOpen = box.open;
-    });
-    out.push(box);
+  if (aside.length) {
+    const row = (s) =>
+      el(
+        'tr',
+        { 'data-focus-row': `checks:row:${s.key}` },
+        el('td', null, el('span', { class: `checks-priority ${checksPillClass(s.priority)}`, text: CHECKS_PRIORITY[s.priority] ?? s.priority })),
+        el('th', { scope: 'row', text: s.title }),
+        // Its condition no longer holds: brought back, it shows among the suggestions again once it applies.
+        el('td', { class: 'checks-source', text: s.applies === false ? 'Does not apply now; brought back, it shows again once it applies.' : '-' }),
+        el(
+          'td',
+          null,
+          el('button', {
+            type: 'button',
+            class: 'link-button',
+            text: 'Bring back',
+            'data-focus': `checks:back:${s.key}`,
+            onclick: () => checksWrite({ action: 'restore', key: s.key }, 'Brought back'),
+          }),
+        ),
+      );
+    out.push(
+      el('p', { class: 'checks-fold-head' }, checksExpand('aside', `Set aside (${aside.length})`, 'checks-aside-rows')),
+      el(
+        'div',
+        { id: 'checks-aside-rows', class: 'checks-fold checks-aside', hidden: !t.checks.open.has('aside') },
+        checksTable('Set aside', ['Level', 'Suggestion', 'Note', 'Action'], [el('tbody', null, ...aside.map(row))]),
+      ),
+    );
   }
   return out;
 }
 
-/** The In place panel: CI configs and the checks found, then the known-bug gates line. */
+/**
+ * The In place panel (CHK-UI-B): one row per place a check runs, gates that cannot run first (with `ravenseat doctor`
+ * to copy), then the CI configs, then the known-bug gates as the last row ("N waiting" opens Decisions).
+ */
 function checksInPlacePanel(r) {
   const kinds = r.found?.kinds ?? [];
   const ci = r.found?.ci ?? [];
-  const out = [
-    kinds.length || ci.length
-      ? el('ul', { class: 'checks-grid' }, ...ci.map(checksCiCard), ...kinds.map(checksFoundCard))
-      : el('p', { class: 'checks-text', text: 'No checks and no CI found yet. That is a normal place to start.' }),
-  ];
   const known = r.knownBugs ?? {};
-  if (known.open || known.done)
-    out.push(el('p', { class: 'checks-source', text: `Gates from known bugs: ${known.proposed} waiting for your yes, ${known.open - known.proposed} approved, ${known.done} done.` }));
-  return out;
+  if (!kinds.length && !ci.length && !known.open && !known.done)
+    return [el('p', { class: 'checks-text', text: 'No checks and no CI found yet. That is a normal place to start.' })];
+  const places = kinds.flatMap((k) => {
+    const inCi = (k.places ?? []).some((p) => p.where === 'ci');
+    return (k.places ?? []).map((p) => ({ k, p, inCi }));
+  });
+  // A gate that cannot run (doctor's runnable check, finding #16) comes first; the rest keep the report's order.
+  places.sort((a, b) => (b.p.notRunnable ? 1 : 0) - (a.p.notRunnable ? 1 : 0));
+  const placeRow = ({ k, p, inCi }) =>
+    el(
+      'tr',
+      { 'data-status': p.notRunnable ? 'broken' : inCi ? 'ok' : 'off' },
+      el('td', null, p.notRunnable ? checksStatusPill('broken') : el('span', { class: `checks-pill checks-pill-${inCi ? 'ok' : 'off'}`, text: inCi ? 'In CI' : 'Not in CI' })),
+      el('th', { scope: 'row', text: k.title }),
+      el('td', { text: `${CHECKS_WHERE[p.where] ?? p.where}${p.notRunnable ? ` (configured, but not runnable: ${p.notRunnable})` : ''}` }),
+      el('td', null, p.command ? checksCommand(p.command) : '-'),
+      el('td', { class: 'checks-source', text: [p.file, p.job ? `job ${p.job}` : null].filter(Boolean).join(', ') || '-' }),
+      el('td', null, p.notRunnable ? checksCommand('ravenseat doctor') : null),
+    );
+  const ciRow = (c) =>
+    el(
+      'tr',
+      { 'data-status': 'ci' },
+      el('td', null, el('span', { class: 'checks-pill checks-pill-off', text: 'CI config' })),
+      el('th', { scope: 'row', text: c.host }),
+      el('td', { text: 'CI' }),
+      el('td', { class: 'checks-source', text: [c.triggers?.length ? `Runs on: ${c.triggers.join(', ')}.` : '', c.jobs?.length ? `Jobs: ${c.jobs.join(', ')}.` : ''].filter(Boolean).join(' ') || '-' }),
+      el('td', { class: 'checks-source' }, el('code', { text: c.file })),
+      el('td'),
+    );
+  const rows = [...places.filter((x) => x.p.notRunnable).map(placeRow), ...ci.map(ciRow), ...places.filter((x) => !x.p.notRunnable).map(placeRow)];
+  if (known.open || known.done) {
+    const waiting = known.proposed ?? 0;
+    rows.push(
+      el(
+        'tr',
+        { 'data-status': waiting ? 'due' : 'ok' },
+        el('td', null, checksStatusPill(waiting ? 'due' : 'ok')),
+        el('th', { scope: 'row', text: 'Gates from known bugs' }),
+        el('td', { text: 'Gate' }),
+        el('td', { text: `${waiting} waiting for your yes, ${(known.open ?? 0) - waiting} approved, ${known.done ?? 0} done.` }),
+        el('td', { text: '-' }),
+        el(
+          'td',
+          null,
+          waiting
+            ? el('button', { type: 'button', class: 'link-button', text: `${waiting} waiting`, 'data-focus': 'checks:known', onclick: () => openDecisions() })
+            : null,
+        ),
+      ),
+    );
+  }
+  return [checksTable('Checks in place', ['Status', 'Check', 'Where', 'Command', 'File or job', 'Action'], [el('tbody', null, ...rows)])];
 }
 
 /** The panel of one sub-tab. */
