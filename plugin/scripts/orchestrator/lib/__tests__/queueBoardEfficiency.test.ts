@@ -46,7 +46,7 @@ const stat = S.statistics(queue, rows);
 const sx = SX.sections({ queue, rows, statistics: stat });
 
 const flush = async () => {
-  for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
 };
 
 beforeAll(async () => {

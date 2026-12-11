@@ -67,6 +67,7 @@ export default defineConfig({
     pool: 'forks',
     // Keeps a file of blocking spawnSync tests from timing out vitest's own progress calls (see the file).
     setupFiles: ['plugin/scripts/orchestrator/__tests__/yieldBetweenTests.setup.mjs'],
+    globalSetup: ['plugin/scripts/orchestrator/__tests__/redteam/project.ts'],
     maxWorkers: ciMaxWorkers(process.env) ?? LOCAL_MAX_WORKERS,
     // The default output, plus a reporter that only counts the tests for the local test run log (scripts/test-runs.mjs,
     // testRuns.log). It prints nothing and never fails a run; without the file (a partial checkout) only the default.

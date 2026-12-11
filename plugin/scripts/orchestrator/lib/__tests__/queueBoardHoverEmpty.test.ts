@@ -272,7 +272,7 @@ function makeQueue() {
 }
 const state = { version: 'v1', data: { ...T.board(makeQueue()), gitError: null, logo: false } };
 const flush = async () => {
-  for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
 };
 const $ = (id: string) => document.getElementById(id) as HTMLElement;
 /** Types into the search and waits out its 150 ms debounce. */

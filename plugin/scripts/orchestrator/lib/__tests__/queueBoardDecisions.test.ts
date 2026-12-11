@@ -78,7 +78,7 @@ const state = {
 
 const posts: { path: string; body: any }[] = [];
 const flush = async () => {
-  for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
 };
 const $ = (id: string) => document.getElementById(id) as HTMLElement;
 const cards = () => [...document.querySelectorAll('.decide-card')] as HTMLElement[];

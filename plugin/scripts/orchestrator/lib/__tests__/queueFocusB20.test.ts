@@ -331,7 +331,7 @@ describe('the Focus tab draws a task step', () => {
   const queue = makeQueue(['task:MISC-1', 'project:billing']);
   const state = { version: 'v1', data: { ...T.board(queue), gitError: null, logo: false } };
   const flush = async () => {
-    for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
+    for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
   };
   const row = (key: string) =>
     document.querySelector(`.plan-list > .plan-element[data-key="${key}"]`) as HTMLElement;

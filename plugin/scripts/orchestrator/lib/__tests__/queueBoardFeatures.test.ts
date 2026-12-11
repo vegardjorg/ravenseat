@@ -80,7 +80,7 @@ const stateFor = (version: string, statuses: string[], own: object = {}) => ({
 let state = stateFor('v1', ['waiting', 'waiting']);
 
 const flush = async () => {
-  for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
 };
 /** A new state from the "server": the board fetches again on the window's focus event. */
 async function serve(next: typeof state) {

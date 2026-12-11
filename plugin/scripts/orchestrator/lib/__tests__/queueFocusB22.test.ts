@@ -287,7 +287,7 @@ describe('"What happens now" with rest wait always says how many tasks outside t
 
 // ---- The board in jsdom: a new focus preselects the setting ----
 const flush = async () => {
-  for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
 };
 const $ = (id: string) => document.getElementById(id) as HTMLElement;
 

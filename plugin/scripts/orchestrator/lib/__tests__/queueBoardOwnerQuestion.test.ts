@@ -89,7 +89,7 @@ function makeQueue() {
 
 const posts: { path: string; body: any }[] = [];
 const flush = async () => {
-  for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
 };
 const card = (sp: string) => document.querySelector(`.decide-card[data-key="decide:${sp}"]`) as HTMLElement;
 /** a comes before b in the document. */

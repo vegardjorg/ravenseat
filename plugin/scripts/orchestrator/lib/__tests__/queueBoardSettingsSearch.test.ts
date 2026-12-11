@@ -38,7 +38,7 @@ function makeQueue() {
   return { created: iso, limits: {}, tasks: [], projects: {}, areas: {}, question: [], resolutions: [], changelog: [] };
 }
 const flush = async () => {
-  for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
 };
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

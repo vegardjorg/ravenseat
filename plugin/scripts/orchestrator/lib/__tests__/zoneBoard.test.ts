@@ -66,7 +66,7 @@ const queue = {
 };
 
 const flush = async () => {
-  for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
 };
 const summaryOf = (data: any, id: string) =>
   Object.values(data.columns as Record<string, any[]>)

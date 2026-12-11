@@ -90,7 +90,7 @@ const stateFor = (version: string, blocked: number, proposed = 0) => ({
 let state = stateFor('v1', 3, 2);
 
 const flush = async () => {
-  for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
 };
 /**
  * Types into the board search and waits until the board has applied it. The board debounces the search input by

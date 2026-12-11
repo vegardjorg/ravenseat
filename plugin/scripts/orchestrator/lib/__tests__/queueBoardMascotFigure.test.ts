@@ -14,7 +14,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { clientSource } from './boardClient';
 
 const flush = async () => {
-  for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
 };
 
 /** A state with one open owner question more each time (`questions` of them), which gives the event new-question. */
