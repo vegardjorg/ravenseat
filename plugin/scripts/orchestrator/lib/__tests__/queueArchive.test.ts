@@ -204,3 +204,100 @@ describe('daysOf', () => {
     expect(QA.daysOf({})).toBeNull();
   });
 });
+
+// QUEUE-ARCHIVE-1: why B5 history never moved anything.
+// The time log: the rotation ran only on a write that found the mtime in an earlier month. When that first write of a
+// month could not rotate (lock busy, rename refused), it still appended, the mtime moved into the new month, and no later
+// write ever saw the log as due: times.jsonl kept every row from 31 Oct on. lib/timeLogArchive.js CATCH-UP fixes it.
+// (These tests live here because the time log's own test file is not this task's; they are about the same B5 history.)
+describe('the time log catch-up: a rotation missed on the first write of a month is not lost (QUEUE-ARCHIVE-1)', () => {
+  /* eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  const TA = require('../timeLogArchive.js') as any;
+  const NOV_30 = new Date('2026-11-30T10:00:00.000Z');
+  const DEC_1 = Date.parse('2026-12-01T22:12:37.000Z');
+  const row = (time: string, i = 0) => `${JSON.stringify({ time, event: 'gate', n: i, pad: 'x'.repeat(200) })}\n`;
+  const novemberLog = (log: string, rows: number) => {
+    let text = '';
+    for (let i = 0; i < rows; i++) text += row(new Date(Date.parse('2026-10-31T22:41:53.000Z') + i * 60_000).toISOString(), i);
+    fs.writeFileSync(log, text);
+    fs.utimesSync(log, NOV_30, NOV_30);
+  };
+  const busyLock = (log: string) => {
+    // Another live writer on this machine holds the rotate lock (this process's pid, a nonce it never made).
+    const lock = TA.lockDir(log);
+    fs.mkdirSync(lock);
+    const token = { generation: 1, pid: process.pid, nonce: 'other-writer', hostname: os.hostname(), started: new Date().toISOString() };
+    fs.writeFileSync(path.join(lock, 'owner-1.json'), JSON.stringify(token));
+    return lock;
+  };
+  const rowsIn = (text: string) => text.split('\n').filter((l) => l.trim()).length;
+
+  it('the first December write finds the lock busy and appends; the next write still moves the November log', () => {
+    const log = path.join(folder, 'times.jsonl');
+    novemberLog(log, 400); // about 90 KB, like any month of use
+    const lock = busyLock(log);
+    const first = TA.rotateIfDue(log, { now: DEC_1, mode: 'monthly', waitMs: 0 });
+    expect(first).toEqual({ rotated: false, reason: 'lock' });
+    TA.appendText(log, row('2026-12-01T22:12:37.000Z', 400), { now: DEC_1, mode: 'monthly', waitMs: 0 });
+    // The append moved the mtime into December (fixed here, so the test does not depend on the machine's clock).
+    fs.utimesSync(log, new Date(DEC_1), new Date(DEC_1));
+    fs.rmSync(lock, { recursive: true, force: true });
+
+    TA.appendText(log, row('2026-12-01T22:15:40.000Z', 401), { now: DEC_1 + 183_000, mode: 'monthly' });
+
+    const list = TA.archives(log);
+    expect(list.map((a: any) => a.month)).toEqual(['2026-12']); // named after its last write, so a window never skips a row in it
+    expect(rowsIn(fs.readFileSync(list[0].file, 'utf8'))).toBe(401);
+    expect(rowsIn(fs.readFileSync(log, 'utf8'))).toBe(1);
+    expect(rowsIn(TA.readText(log))).toBe(402); // nothing lost, nothing doubled
+  });
+
+  it('a log whose mtime is this month but whose first row is from an earlier month moves on the next write', () => {
+    const log = path.join(folder, 'times.jsonl');
+    novemberLog(log, 400);
+    fs.utimesSync(log, new Date(DEC_1), new Date(DEC_1));
+    expect(TA.rotateIfDue(log, { now: DEC_1 + 1000, mode: 'monthly' }).rotated).toBe(true);
+    // Once moved, the new file starts with a December row and stays until January.
+    TA.appendText(log, row('2026-12-01T22:13:00.000Z'), { now: DEC_1 + 2000, mode: 'monthly' });
+    fs.utimesSync(log, new Date(DEC_1 + 2000), new Date(DEC_1 + 2000));
+    expect(TA.rotateIfDue(log, { now: DEC_1 + 3000, mode: 'monthly' }).rotated).toBe(false);
+  });
+
+  it('a small new file that starts with a late row from last month (a backfilled push) does not move at once', () => {
+    const log = path.join(folder, 'times.jsonl');
+    fs.writeFileSync(log, row('2026-11-25T14:48:07.000Z') + row('2026-12-02T08:00:00.000Z'));
+    fs.utimesSync(log, new Date(DEC_1 + 36e5), new Date(DEC_1 + 36e5));
+    expect(fs.statSync(log).size).toBeLessThan(TA.CATCH_UP_BYTES);
+    expect(TA.rotateIfDue(log, { now: DEC_1 + 2 * 36e5, mode: 'monthly' }).rotated).toBe(false);
+  });
+
+  it('rotation off: the catch-up never moves anything either', () => {
+    const log = path.join(folder, 'times.jsonl');
+    novemberLog(log, 400);
+    fs.utimesSync(log, new Date(DEC_1), new Date(DEC_1));
+    expect(TA.rotateIfDue(log, { now: DEC_1 + 1000, mode: 'off' })).toEqual({ rotated: false, reason: 'off' });
+    expect(TA.archives(log)).toEqual([]);
+  });
+});
+
+// The queue archive itself was never broken: it counts from queue.terminal_since, and the live queue's first finished
+// task was stamped 2026-12-05, so with 30 days nothing is due before 2027-01-04. These lock that the clock is the only
+// thing between the live queue and the move, and that a pass moves exactly the right tasks once it has run.
+describe('the queue archive moves on time once the clock has run (QUEUE-ARCHIVE-1)', () => {
+  it('stamped on the day it was done: not due a day before N days, due a day after, and every task is still readable', () => {
+    const DONE = Date.parse('2026-12-05T19:36:13.552Z');
+    const q: any = {
+      tasks: [
+        { id: 'A', title: 'A', status: 'done', added_at: '2026-12-05T10:00:00.000Z', done: new Date(DONE).toISOString() },
+        { id: 'B', title: 'B', status: 'waiting', added_at: '2026-12-05T10:00:00.000Z' },
+      ],
+      changelog: [],
+    };
+    expect(QA.archiveDone(q, { folder, days: 30, now: DONE }).moved).toEqual([]); // stamps A
+    expect(q.terminal_since).toEqual({ A: new Date(DONE).toISOString() });
+    expect(QA.archiveDone(q, { folder, days: 30, now: DONE + 29 * DAY }).moved).toEqual([]);
+    expect(QA.archiveDone(q, { folder, days: 30, now: DONE + 31 * DAY }).moved).toEqual(['A']);
+    expect(ids(q)).toEqual(['B']);
+    expect(QA.withArchive(q, folder).tasks.map((t: any) => t.id)).toEqual(['B', 'A']);
+  });
+});
