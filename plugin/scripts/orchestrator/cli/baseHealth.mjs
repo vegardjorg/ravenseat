@@ -346,7 +346,25 @@ function dbGuard() {
 }
 
 /** The resolved setup (config().baseGate with the defaults; off without commands or with enabled: false). */
-export const BASE_SETUP = BH.baseGateSetup(CONFIG);
+// Resolved on first use too (example-RV20): computed at import it went through BH and loaded lib/baseHealth.js with every
+// importer, so the lazy BH saved nothing. A read-only view of the setup, worked out once when a field is first read.
+let setup = null;
+const resolvedSetup = () => (setup ??= Object.freeze(BH.baseGateSetup(CONFIG)));
+export const BASE_SETUP = new Proxy(
+  {},
+  {
+    get: (_, key) => resolvedSetup()[key],
+    has: (_, key) => key in resolvedSetup(),
+    ownKeys: () => Reflect.ownKeys(resolvedSetup()),
+    getOwnPropertyDescriptor: (_, key) => {
+      const d = Reflect.getOwnPropertyDescriptor(resolvedSetup(), key);
+      return d && { ...d, configurable: true };
+    },
+    set: () => false,
+    deleteProperty: () => false,
+    defineProperty: () => false,
+  },
+);
 /** The state file: the verdict per base tip (lib/baseHealth.js, "The state file"). */
 export const HEALTH_FILE = path.join(FOLDER, 'base-health.json');
 
