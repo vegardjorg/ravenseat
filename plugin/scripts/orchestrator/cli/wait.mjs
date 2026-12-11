@@ -261,7 +261,8 @@ function pulseFacts(queue, base, now = Date.now()) {
   const SW = require('./lib/stuckSweep.js');
   return {
     now,
-    deliveries: findDeliveries(queue).map((d) => ({ id: d.id, status: d.status, mtimeMs: d.mtimeMs })),
+    // The report's own file name (d.path), so the line reads as pulse-check's; the waiter never reads its text.
+    deliveries: findDeliveries(queue).map((d) => ({ id: d.id, status: d.status, mtimeMs: d.mtimeMs, file: path.basename(String(d.path ?? 'report')) })),
     runs: runFacts(now),
     reviews: reviewFacts(queue),
     questions: SS.openQuestions(queue).map((q) => q.id).filter((id) => !base.questions.has(id)),
@@ -282,7 +283,7 @@ export function pulseWake(facts, { seen = [], cli = 'ravenseat', scratch = null,
   for (const d of facts.deliveries ?? [])
     items.push({
       key: `receive ${d.id} ${Math.round(Number(d.mtimeMs) || 0)}`,
-      line: `RECEIVE ${d.id}: track-result.md ${d.status}, written ${age(now - Number(d.mtimeMs ?? now))} ago. Next: ${cli} receive ${d.id}${scratch ? ` --scratchpad ${scratch}` : ''}`,
+      line: `RECEIVE ${d.id}: ${d.file} ${d.status}, written ${age(now - Number(d.mtimeMs ?? now))} ago. Next: ${cli} receive ${d.id}${scratch ? ` --scratchpad ${scratch}` : ''}`,
     });
   for (const r of facts.runs ?? []) {
     if (r.running || r.said || !r.unread || !(r.done || r.lost)) continue; // still going, or said or read already
