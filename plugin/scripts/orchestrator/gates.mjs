@@ -1399,7 +1399,15 @@ if (evidenceWanted().wanted && evidenceFile()) {
     if (got.gaveUp) notCompleted('the evidence lock of this project', got, end);
     holdLock(got.slot);
     if (got.waitSec >= 1) START = startState();
-    if (gaveBack) await takeSlot();
+    if (gaveBack) {
+      // The lease ceiling counts from the lock, so a long wait for the slot again could pass it and end the run as
+      // NOT COMPLETED (audit 11.12): the ceiling is raised by that wait (leaseCeilingSec is 3 x budget + 10 min, so a
+      // third of the wait on the budget adds the whole wait).
+      const t = Date.now();
+      await takeSlot();
+      const waitedSec = Math.round((Date.now() - t) / 1000);
+      if (waitedSec > 0 && budgetSec > 0) raiseLease(budgetSec + waitedSec / 3);
+    }
   }
 }
 
