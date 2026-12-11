@@ -13,7 +13,9 @@ const OWNER_CODES = new Set(['track-question', 'owner-question']);
 function lastTouch(o) {
   const times = [o.review_at, o.report_received, o.started];
   for (const b of Array.isArray(o.blocks) ? o.blocks : []) times.push(b.from, b.to);
-  for (const r of Array.isArray(o.remarks) ? o.remarks.slice(-3) : []) times.push(r?.time);
+  // A remark is a string that starts with its ISO time ("2026-12-11T12:52:52.935Z merged ..."); an object keeps .time.
+  for (const r of Array.isArray(o.remarks) ? o.remarks.slice(-3) : [])
+    times.push(typeof r === 'string' ? r.split(' ', 1)[0] : r?.time);
   for (const x of Array.isArray(o.attempts) ? o.attempts.slice(-1) : []) times.push(x?.started, x?.ended);
   let best = 0;
   for (const t of times) {
@@ -45,9 +47,12 @@ function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravense
     const reg = Array.isArray(block?.registered) ? block.registered : [];
     const answered = block && OWNER_CODES.has(block.code) && reg.length > 0 && reg.every((id) => resolved.has(id));
     if (block && OWNER_CODES.has(block.code) && !answered) continue;
+    // A question registered on the task without a block (waiting_on) waits on the owner as well.
+    if (!answered && (Array.isArray(o.waiting_on) ? o.waiting_on : []).some((q) => !resolved.has(q))) continue;
     const touched = lastTouch(o);
     const idle = touched ? Math.round((now - touched) / 60_000) : null;
-    if (idle != null && idle < idleMin) continue;
+    // An answered question is reported at once: the round is ready and waits on nobody but the orchestrator.
+    if (!answered && idle != null && idle < idleMin) continue;
     const since = idle == null ? '' : ` (untouched ${idle >= 120 ? `${Math.round(idle / 60)} h` : `${idle} min`})`;
     if (answered)
       out.push(`RESUME ${o.id}${since}: every question it asked is answered (${reg.join(', ')}). Next: ${cli} resume ${o.id} --reason context, and start the agent line it prints.`);

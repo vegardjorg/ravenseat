@@ -214,10 +214,9 @@ function gateWaitText(id, g) {
 }
 
 /** The replacements for a cancelled dependency (lib/queueDiagnose.js replacers, the same rule diagnose uses). */
-function replacementsFor(dep, tasks, ownId) {
+function replacementsFor(dep, tasks, ownId, perId = new Map(tasks.map((o) => [o.id, o]))) {
   try {
     const D = require('./queueDiagnose.js');
-    const perId = new Map(tasks.map((o) => [o.id, o]));
     return D.replacers(dep, perId, tasks).filter((x) => x !== ownId);
   } catch {
     return [];
@@ -381,13 +380,14 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
     });
   }
 
-  // a dependency on a cancelled task with ONE known replacement (LH-11)
+  // a dependency on a cancelled task with ONE known replacement (LH-11); one id map for the whole pass (PERF 11.12)
+  const byId = new Map(tasks.map((x) => [x.id, x]));
   for (const o of tasks) {
     if (!['waiting', 'proposed'].includes(o.status)) continue;
     for (const dep of o.depends_on ?? []) {
-      const d = tasks.find((x) => x.id === dep);
+      const d = byId.get(dep);
       if (!d || d.status !== 'cancelled') continue;
-      const cand = replacementsFor(dep, tasks, o.id);
+      const cand = replacementsFor(dep, tasks, o.id, byId);
       if (cand.length !== 1) continue;
       const to = cand[0];
       out.push({

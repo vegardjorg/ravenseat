@@ -43,8 +43,16 @@ describe('ownerPending', () => {
 
   it('a queued prompt not yet dequeued is pending (waiting), and clears on dequeue', () => {
     const t = [said('2026-12-11T10:00:00Z', 'ok'), J({ type: 'queue-operation', operation: 'enqueue', timestamp: '2026-12-11T10:01:00Z', content: 'Stoppet køen.' })];
-    expect(ownerPending(t.join('\n'))).toMatchObject({ pending: true, waiting: true });
-    expect(ownerPending([...t, J({ type: 'queue-operation', operation: 'dequeue', timestamp: '2026-12-11T10:02:00Z' })].join('\n')).pending).toBe(false);
+    const now = Date.parse('2026-12-11T10:05:00Z');
+    expect(ownerPending(t.join('\n'), { now })).toMatchObject({ pending: true, waiting: true });
+    expect(ownerPending([...t, J({ type: 'queue-operation', operation: 'dequeue', timestamp: '2026-12-11T10:02:00Z' })].join('\n'), { now }).pending).toBe(false);
+  });
+
+  it('a queued prompt never dequeued stops holding after 60 min, and a later owner turn takes it', () => {
+    const t = [said('2026-12-11T10:00:00Z', 'ok'), J({ type: 'queue-operation', operation: 'enqueue', timestamp: '2026-12-11T10:01:00Z', content: 'pulse' })];
+    expect(ownerPending(t.join('\n'), { now: Date.parse('2026-12-11T11:02:00Z') }).pending).toBe(false);
+    const turned = [...t, owner('2026-12-11T10:03:00Z', 'go on'), said('2026-12-11T10:04:00Z', 'On it.')];
+    expect(ownerPending(turned.join('\n'), { now: Date.parse('2026-12-11T10:05:00Z') }).pending).toBe(false);
   });
 
   it('a cut first line and a compact summary are ignored', () => {

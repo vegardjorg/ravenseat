@@ -44,7 +44,7 @@ function main(raw) {
   if (process.env.RAVENSEAT_OWNER_FIRST === 'off') return;
   // The payload and the transcript through the Claude Code adapter (lib/clients/claude: hookInput.js, ownerPending.js).
   const H = require('./lib/clients/claude/hookInput.js');
-  const p = H.read(JSON.parse(raw || '{}'));
+  const p = H.read(JSON.parse(String(raw || '{}').replace(/^\uFEFF/, '')));
   if (!p || p.agent.id || p.agent.type) return; // a subagent: the owner talks to the main session
   if (!p.transcript || !projectHasQueue(p.cwd)) return;
   const { ownerPending, isQueueStep, isQueueAgent, denyReason } = require('./lib/clients/claude/ownerPending.js');

@@ -18,6 +18,23 @@ describe('reviewIdleItems', () => {
     expect(reviewIdleItems(q, { now: NOW })).toEqual([expect.stringMatching(/^RESUME A \(untouched 5 h\).*resume A --reason context/)]);
   });
 
+  it('RESUME at once after the answer, also inside idleMin', () => {
+    const q = { resolved: ['A-1'], tasks: [task('A', { review_at: '2026-12-11T14:55:00Z', blocks: [qBlock(['A-1'])] })] };
+    expect(reviewIdleItems(q, { now: NOW, idleMin: 60 })).toEqual([expect.stringMatching(/^RESUME A /)]);
+  });
+
+  it('nothing while a question on waiting_on is open, even without a block', () => {
+    const q = { resolved: [], tasks: [task('A', { waiting_on: ['A-9'] })] };
+    expect(reviewIdleItems(q, { now: NOW })).toEqual([]);
+    q.resolved = ['A-9'];
+    expect(reviewIdleItems(q, { now: NOW })).toEqual([expect.stringMatching(/^IDLE A /)]);
+  });
+
+  it('a string remark counts as a touch by its leading ISO time', () => {
+    const q = { tasks: [task('A', { remarks: ['2026-12-11T14:50:00.000Z merged with conflicts resolved'] })] };
+    expect(reviewIdleItems(q, { now: NOW, idleMin: 60 })).toEqual([]);
+  });
+
   it('nothing while a registered question is still open (the owner\'s, never ACTION)', () => {
     const q = { resolved: ['A-1'], tasks: [task('A', { blocks: [qBlock(['A-1', 'A-2'])] })] };
     expect(reviewIdleItems(q, { now: NOW })).toEqual([]);

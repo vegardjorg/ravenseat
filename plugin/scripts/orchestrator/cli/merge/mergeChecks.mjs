@@ -189,8 +189,10 @@ export async function mergeChecks() {
   const resume = a.includes('--resume');
   // The merge guard's override (see lib/mergeGuard.js): passed on to merge-track.mjs, which logs it.
   const allowGuard = a.includes('--allow-guard');
-  if (!read().tasks.some((x) => x.id === id)) die(`Unknown task ${id}`);
-  const reviewHeld = resume ? null : RH.mergeRefusal(read().tasks.find((x) => x.id === id), { cli: CLI });
+  // One read: each parse of queue.json costs about 50 ms.
+  const known = read().tasks.find((x) => x.id === id);
+  if (!known) die(`Unknown task ${id}`);
+  const reviewHeld = resume ? null : RH.mergeRefusal(known, { cli: CLI });
   if (reviewHeld) die(reviewHeld);
   // Before any git merge step, and also for --resume: the merge itself is what would run a planted hook. A merge cut off
   // part-way is still named, so whoever settles this knows what is left.

@@ -20,7 +20,10 @@ function textOf(content) {
     .join(' ');
 }
 
-function ownerPending(jsonlText) {
+// A queued message older than this, never taken (a restart or a compact can drop the dequeue), no longer holds steps.
+const QUEUED_MAX_MS = 60 * 60 * 1000;
+
+function ownerPending(jsonlText, { now = Date.now() } = {}) {
   let lastOwner = null; // { at, text }
   let lastAnswerAt = '';
   const queued = [];
@@ -41,6 +44,8 @@ function ownerPending(jsonlText) {
     if (e.isSidechain) continue;
     if (e.type === 'user' && e.origin && e.origin.kind === 'human' && !e.isCompactSummary) {
       lastOwner = { at, text: textOf(e.message && e.message.content) };
+      // A new owner turn has taken everything queued before it.
+      while (queued.length && queued[0].at <= at) queued.shift();
     } else if (
       e.type === 'attachment' &&
       e.attachment &&
@@ -52,7 +57,8 @@ function ownerPending(jsonlText) {
       if (e.message.content.some((c) => c && c.type === 'text' && String(c.text || '').trim())) lastAnswerAt = at;
     }
   }
-  if (queued.length) return { pending: true, waiting: true, at: queued[0].at, text: queued.map((q) => q.text).join(' / ') };
+  const live = queued.filter((q) => !(now - Date.parse(q.at) > QUEUED_MAX_MS));
+  if (live.length) return { pending: true, waiting: true, at: live[0].at, text: live.map((q) => q.text).join(' / ') };
   if (lastOwner && lastOwner.at > lastAnswerAt) return { pending: true, waiting: false, at: lastOwner.at, text: lastOwner.text };
   return { pending: false };
 }

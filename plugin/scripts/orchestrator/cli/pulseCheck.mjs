@@ -285,6 +285,8 @@ function wiringItems(queue) {
 
 /** Proposals the pulse's auto-accept would take now, tried on a copy so nothing is accepted here. */
 function autoAcceptItems(queue) {
+  // PERF (11.12): the copy of a 5 MB queue took about 57 ms on every pulse; without a proposal there is nothing to try.
+  if (!(queue.tasks ?? []).some((t) => t.status === 'proposed')) return [];
   try {
     const took = autoAcceptIn(structuredClone(queue));
     return took.length
