@@ -442,12 +442,61 @@ function columnHeader(col, summary) {
   return header;
 }
 
+// ---- Card motion (queue-board/motion.js) ----
+// Cards slide to their new place when the queue changed since the last drawing (a poll brought a new version). A view
+// switch, a filter or search, the first drawing, a drag or a keyboard lift never animate. "Board animations" in the
+// gear (Chat and board) turns it off in this browser (store key QueueMotion.STORAGE_KEY), and the system's reduced
+// motion always wins. <html data-motion="on|off"> follows, so CSS can key off it too.
+const MOTION_SELECTOR = '.summary[data-id]';
+const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+let motionVersion = null; // the queue version and view of the last drawing
+let motionView = null;
+/** The saved "Board animations" choice (on unless turned off). */
+function motionSaved() {
+  return window.QueueMotion ? window.QueueMotion.savedOn(store.getItem(window.QueueMotion.STORAGE_KEY)) : false;
+}
+/** Whether cards move now: the setting, reduced motion and a visible page. */
+function motionAllowed() {
+  return !!window.QueueMotion?.allowed({
+    saved: motionSaved(),
+    reduced: !!reducedMotion?.matches,
+    hidden: document.hidden,
+  });
+}
+function applyMotionMark() {
+  document.documentElement.dataset.motion = motionAllowed() ? 'on' : 'off';
+}
+/** The switch in the gear: saves the choice in this browser. */
+function setMotion(on) {
+  if (!window.QueueMotion) return;
+  if (on) store.removeItem(window.QueueMotion.STORAGE_KEY);
+  else store.setItem(window.QueueMotion.STORAGE_KEY, 'off');
+  applyMotionMark();
+}
+applyMotionMark();
+reducedMotion?.addEventListener?.('change', () => {
+  applyMotionMark();
+  // The switch in the gear follows when the panel is open (board/settings.js).
+  if (typeof motionSwitchSync === 'function') motionSwitchSync();
+});
+
 // ---- Drawing ----
 function draw() {
   t.pending = false;
   // The selection menu and "Select all matches" follow the state and the filter in all views.
   drawOptionLine();
   drawMarkMatch();
+  // Motion only when the version changed in the same view, outside a drag or keyboard lift, and not on the first drawing.
+  const animate =
+    motionVersion !== null &&
+    motionVersion !== t.version &&
+    motionView === t.view &&
+    !drag &&
+    !boosted &&
+    motionAllowed();
+  const motionBefore = animate ? window.QueueMotion.capture(main, MOTION_SELECTOR) : null;
+  motionVersion = t.version ?? null;
+  motionView = t.view;
   const focus = document.activeElement?.closest?.('[data-id], [data-pid]');
   const focusKey = focus ? (focus.dataset.id ?? `lane:${focus.dataset.pid}`) : null;
   const scrolling = new Map(
@@ -676,6 +725,8 @@ function draw() {
           ?.querySelector('.summary-button');
     e?.focus({ preventScroll: true });
   }
+  // After focus and scroll are back: the cards slide from where they were (t.lastMotion: what moved and the cost in ms).
+  if (motionBefore) t.lastMotion = window.QueueMotion.play(main, motionBefore, { selector: MOTION_SELECTOR });
   markChain();
   drawStripe();
   // The selection menu was drawn before the board was rebuilt: place it next to its box on the new board.
