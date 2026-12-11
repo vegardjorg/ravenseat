@@ -29,7 +29,7 @@
 //
 // The file: <dataFolder>/owner-log.json, { version: 1, since, entries: [{ key, task, kind, at, accepted_by? }] }
 // (the newest last, at most MAX_ENTRIES). Pure except the file functions (one small file, written atomically).
-// Tested in lib/__tests__/ownerLog.test.ts and __tests__/gateEvidenceFlow.test.ts.
+// Tested in lib/__tests__/ownerLog.test.ts and __tests__/gateEvidenceFlow-done.test.ts.
 // =============================================================
 'use strict';
 

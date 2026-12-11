@@ -8,7 +8,7 @@
 // whatever --by says, and the push guard denies the whole command to queue agents (it is not in lib/pushGuard.js
 // AGENT_QUEUE_COMMANDS, and --by owner is denied by itself). Labels only: never an answer's text.
 //
-// Used by: queue.mjs. Tested in: __tests__/gateEvidenceFlow.test.ts.
+// Used by: queue.mjs. Tested in: __tests__/gateEvidenceFlow-done.test.ts.
 // =============================================================
 
 import { a, CLI, CONFIG, die, FOLDER, queueBranchId, read, require, saveOwnerLog, val, withLock } from './context.mjs';
