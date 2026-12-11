@@ -70,6 +70,8 @@ export const DEFAULTS = Object.freeze({
 const LENS_NAME_RE = /^[a-z][a-z0-9-]{1,30}$/;
 const ITEM_ID_RE = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$/;
 const CWE_RE = /^CWE-[1-9][0-9]*$/;
+// A leading byte order mark (Windows editors write one; JSON.parse refuses it). Built from its code, so the source stays ASCII.
+const BOM_RE = new RegExp(`^${String.fromCharCode(0xfeff)}`);
 const ANSWER_KEYS = new Set(['unit', 'status', 'reviewed', 'items', 'fingerprints', 'reason', 'agent', 'steps', 'findings']);
 const RECORD_STATES = ['covered', 'finding', 'blocked', 'not_applicable', 'deferred'];
 // Set by the CLI from the run, never taken from the agent's answer.
@@ -91,7 +93,7 @@ function oneLine(s, max = 300) {
 const iso = (now) => new Date(now).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
 function readJson(file) {
-  return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
+  return JSON.parse(fs.readFileSync(file, 'utf8').replace(BOM_RE, ''));
 }
 
 /** Write via a temporary file and a rename, so a reader never sees half a file. */
@@ -488,7 +490,7 @@ export function auditNext({ root, dataDir, runId, lens, n, tokens, only, now = D
 
 /** The answers from a file's text: one object, a list, { answers: [...] }, or JSON lines. */
 export function parseAnswers(text) {
-  const s = String(text ?? '').replace(/^﻿/, '').trim();
+  const s = String(text ?? '').replace(BOM_RE, '').trim();
   if (!s) throw fail('the answer file is empty');
   let v;
   try {
