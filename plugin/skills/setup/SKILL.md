@@ -121,13 +121,17 @@ and gives a URL with an access key; never stop it by killing node by name).
 ### Parallel tracks and spending (one question)
 
 Ask this also when the user chose "my own setup": limits are not advice. Run `ravenseat machine` (it reads cores and
-memory and changes nothing). Tell the user in two lines: the queue starts up to 5 tracks at once by default, this
+memory and changes nothing). Tell the user in two lines: a new queue starts up to 3 tracks at once by default, this
 machine probably fits N (the suggestion, an estimate for a project with light checks), and the daily budget is
-off. Then ASK one question with two parts:
-- "How many tracks at once?" Recommend the suggestion. On a number, run `ravenseat limit maxConcurrent <n>`. On "keep 5",
-  change nothing; `ravenseat doctor` then warns while 5 is above the suggestion. Say that `ravenseat machine --measure`,
-  run later while the queue is idle, times one quick and one full check of this project and gives a better figure (heavy
-  checks or a local database fit fewer tracks).
+off. Say why 3: the number is bounded by the gate slot, not by the cores. One gate slot runs one quick gate at a time
+and a quick gate takes minutes to an hour, so one slot keeps about 3 tracks moving (the `Gate line:` row of
+`ravenseat machine`); more tracks mostly wait for the slot. Then ASK one question with two parts:
+- "How many tracks at once?" Recommend the lower of the suggestion and the gate line's figure. On a number, run
+  `ravenseat limit maxConcurrent <n>` (any number is allowed: neither figure is a cap). On "keep 3", change nothing;
+  `ravenseat doctor` warns only when the number is above the suggestion, and shows the same suggestion as
+  `ravenseat machine`. Say that `ravenseat machine --measure`, run later while the queue is idle, times one quick and
+  one full check of this project and gives a better figure (heavy checks or a local database fit fewer tracks); doctor
+  and machine then both use that measured figure.
 - "Do you pay per use (an API key), and want a daily limit?" On a sum, run `ravenseat limit dailyBudget <usd>`: no new
   tasks start once the day's measured spend reaches it (running ones finish). On a subscription the plan's own limits
   apply and the user may skip this; the figure is measured as API-equivalent, so a number still works as a brake.

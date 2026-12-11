@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-import { a, CONFIG, CLI, die, FILE, HERE, MAIN_TREE, read, require, TIME_LOG } from './context.mjs';
+import { a, CONFIG, CLI, die, FILE, FOLDER, HERE, MAIN_TREE, read, require, TIME_LOG } from './context.mjs';
 import { cappedLine, gateChildTimeoutMs } from './merge/evidence.mjs';
 
 const M = require('./lib/machineAdvice.js');
@@ -55,6 +55,9 @@ function runningTracks() {
   if (!fs.existsSync(FILE)) return [];
   return read().tasks.filter((o) => o.status === 'running').map((o) => o.id);
 }
+
+/** The gate queue's slot count (gateQueue.slots, default 1). */
+const gateSlots = () => GQ.setupFrom(CONFIG).slots;
 
 /** The gate commands of one kind in queue.config.json. */
 const gatesOf = (kind) => (Array.isArray(CONFIG.gates?.[kind]) ? CONFIG.gates[kind].filter((g) => typeof g === 'string' && g.trim()) : []);
@@ -133,6 +136,8 @@ function measureRun(machine, gateQueue) {
     quickMinFreePct: q?.row?.min_free_memory_pct ?? null,
   });
   if (advice) {
+    // Kept for doctor and the plain `machine`, so both show this figure (WIP-DEFAULT, FEEDBACK.md:126).
+    M.writeMeasured(FOLDER, { suggested: advice.suggested, memGb: machine.memGb, cores: machine.cores });
     console.log(`Suggested maxConcurrent for this project on this machine: ${advice.suggested}`);
     console.log(
       `Estimate: ${advice.freeBeforeGb} GB was free, the full check took about ${advice.usedGb} GB and counts once (one heavy check at a time), ` +
@@ -156,11 +161,20 @@ export function cmdMachine() {
   if (a.includes('--measure')) return measureRun(machine, gateQueue);
   // Two words, the same as setup, show, next and doctor (finding #17): capacity is the fixed estimate from RAM and CPU,
   // now is what free memory allows at this moment (the queue's own load rule, so `machine` and `next` agree).
-  const capacity = M.capacityTracks({ ...machine, gateQueue });
+  // WIP-DEFAULT: the one suggestion doctor shows too (lib/machineAdvice.js suggestMaxConcurrent): the measured figure
+  // from the last `machine --measure` on this machine, else the capacity; with the gate line it keeps moving.
+  const s = M.suggestMaxConcurrent({ ...machine, gateQueue, gateSlots: gateSlots(), measured: M.readMeasured(FOLDER) });
+  const capacity = s.capacity;
   console.log(`Capacity:    ${capacity} parallel track(s) (${M.CAPACITY_WORDS}). ${M.WHY}`);
   const now = nowLine(free, capacity);
   if (now) console.log(`Now:         ${now}`);
-  console.log(`Suggested maxConcurrent: ${capacity} (the capacity).`);
+  console.log(
+    s.source === 'measured'
+      ? `Suggested maxConcurrent: ${s.suggested} (measured for this project${s.measuredAt ? ` on ${s.measuredAt.slice(0, 10)}` : ''}; doctor uses the same figure).`
+      : `Suggested maxConcurrent: ${s.suggested} (the capacity).`,
+  );
+  if (s.gateCap != null)
+    console.log(`Gate line:   ${s.gateCap / M.TRACKS_PER_GATE_SLOT} gate slot(s) keep about ${s.gateCap} track(s) moving; more tracks wait for a slot (a note, not a cap).`);
   console.log(`Nothing was changed. ${CLI} limit maxConcurrent <n> sets it; ${CLI} machine --measure times one quick and one full check of this project.`);
 }
 

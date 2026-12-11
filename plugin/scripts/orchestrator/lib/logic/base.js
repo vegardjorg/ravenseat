@@ -92,6 +92,13 @@ const DEFAULT_LIMITS = {
   nightWindow: '23-06',
   autocompact: true,
 };
+/**
+ * WIP-DEFAULT: the limits `ravenseat init` writes into a new queue. maxConcurrent is 3, what one gate slot keeps moving
+ * (lib/machineAdvice.js TRACKS_PER_GATE_SLOT): a quick gate takes minutes to an hour and one runs per slot, so with 5
+ * agents two or more waited in the slot (stalls 08.12 and 09.12). DEFAULT_LIMITS stays the fallback for a queue
+ * without the field, so existing queues keep their limits. Never a cap: `ravenseat limit maxConcurrent <n>` sets any number.
+ */
+const NEW_QUEUE_LIMITS = Object.freeze({ ...DEFAULT_LIMITS, maxConcurrent: 3 });
 /** The time zone the night window and the daily budget's day apply in: the machine's own (the TZ environment variable
  * overrides it). */
 const NIGHT_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -328,6 +335,7 @@ module.exports = {
   WEIGHT,
   CALIBRATED,
   DEFAULT_LIMITS,
+  NEW_QUEUE_LIMITS,
   NIGHT_TZ,
   ACTIVE,
   STATUSES,
