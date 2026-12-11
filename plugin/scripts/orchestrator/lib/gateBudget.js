@@ -11,8 +11,9 @@
 // `test:changed: <n> of <total> test files (...)` or `test:changed: FULL: <why> (...)`. gates.mjs reads the first such
 // line (pickFromLine) and sets the command's budget (budgetFor):
 //   - a pick of n files: n x the p90 seconds per picked file of the targeted runs in the last 14 days of
-//     <dataFolder>/test-runs.jsonl (default 77 s with fewer than 10 rows) x a load factor (1.5 on a busy machine, else 1);
-//     GT-1b prepares gates.mjs's own rows instead (BUDGET_LOG, ownRow, ownRows); gates.mjs reads them once wired;
+//     <dataFolder>/gate-budget-runs.jsonl, the rows gates.mjs measured itself (BUDGET_LOG, ownRow, ownRows; never
+//     test-runs.jsonl, which the gated command writes) (default 77 s with fewer than 10 rows) x a load factor (1.5 on a
+//     busy machine, else 1);
 //   - the full suite: the p90 of the full runs x 1.25 (default 75 min with fewer than 5 rows), said before it starts;
 // both clamped between the run's own budget (the floor: baseGate.timeoutSec, --timeout-sec or gates.timeoutSec) and
 // gates.budgetCeilingSec (default 5400). One line says the budget and why. A budget only grows: never under the floor.
@@ -152,7 +153,7 @@ function budgetFor({ pick, hist, floorSec, ceilingSec = DEFAULTS.ceilingSec, fac
     raw = h.full.sec;
     basis = h.full.measured
       ? `the full-suite budget: p90 ${minutes(Math.round(h.full.p90))} of ${h.full.n} full runs x ${DEFAULTS.fullFactor}`
-      : `the full-suite budget: default ${minutes(DEFAULTS.fullSec)} (${h.full.n} full runs in test-runs.jsonl, fewer than ${DEFAULTS.minFullRows})`;
+      : `the full-suite budget: default ${minutes(DEFAULTS.fullSec)} (${h.full.n} full runs measured, fewer than ${DEFAULTS.minFullRows})`;
   } else {
     raw = Math.round(pick.picked * h.perFile.sec * factor);
     const per = h.perFile.measured

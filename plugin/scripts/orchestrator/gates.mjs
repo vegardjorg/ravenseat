@@ -1746,18 +1746,34 @@ if (PROGRESS_ON && mode === 'full') {
   }
 }
 
-/** GT-1: the test run log rows (RAVENSEAT_TEST_RUNS_LOG, else <dataFolder>/test-runs.jsonl), read once; [] when none. */
+/**
+ * GT-1b (review L2): the budget history is gates.mjs's own rows, <dataFolder>/gate-budget-runs.jsonl (lib/gateBudget.js
+ * BUDGET_LOG), never test-runs.jsonl: the gated command writes that one itself (scripts/test-runs.mjs, and the note in
+ * RAVENSEAT_GATE_ROW_OUT), so its rows could raise its own budget to the ceiling. A row here is written by this process
+ * after a command that announced its pick ran to its end, with the time measured here (appendBudgetRow); only rows
+ * that say so count (ownRows). Read once; [] when none (the defaults: 77 s per file, 75 min for the full suite).
+ */
 let budgetRows = null;
+let commandPick = null;
+function budgetLogFile() {
+  return path.join(require('./lib/queueConfig.js').dataFolder(), GBUD.BUDGET_LOG);
+}
 function testRunRows() {
   if (budgetRows) return budgetRows;
-  let file = process.env.RAVENSEAT_TEST_RUNS_LOG;
   try {
-    if (!file) file = path.join(require('./lib/queueConfig.js').dataFolder(), 'test-runs.jsonl');
-    budgetRows = GBUD.parseRuns(fs.readFileSync(file, 'utf8'));
+    budgetRows = GBUD.ownRows(GBUD.parseRuns(fs.readFileSync(budgetLogFile(), 'utf8')));
   } catch {
-    budgetRows = []; // error-ignored: no log yet: the defaults (77 s per file, 75 min for the full suite)
+    budgetRows = []; // error-ignored: no own rows yet: the defaults
   }
   return budgetRows;
+}
+/** Appends this run's row for a command that ran its pick to the end. Fail open: never a changed result. */
+function appendBudgetRow(pick, sec) {
+  try {
+    fs.appendFileSync(budgetLogFile(), `${JSON.stringify(GBUD.ownRow({ pick, runSec: sec }))}\n`);
+  } catch {
+    // error-ignored: one row less in the history
+  }
 }
 
 /**
@@ -1769,6 +1785,7 @@ function dynamicBudgetFor(t0) {
   if (!DYNAMIC_BUDGET) return null;
   const floorSec = BUDGET_FLOOR_SEC;
   return (pick) => {
+    commandPick = pick;
     let factor = 1;
     try {
       factor = GBUD.loadFactor(LS.measure({ diskDir: cwd }));
@@ -1823,6 +1840,7 @@ for (const command of gates) {
   const refused = dbRefusal(command);
   const vitestCacheBefore = (mode === 'full' || mode === 'quick') && !refused ? require('./lib/deltaClass.js').readVitestResults(runCwd) : null;
   const rowOut = mode === 'quick' && !refused ? newRowOut() : null;
+  commandPick = null;
   const r = refused
     ? { status: 1, out: refused, timedOut: false }
     : await runShell(command, { timeoutMs: deadline ? Math.max(1000, deadline - t0) : null, progressMs: PROGRESS_MS, stallMs: STALL_MS, rowOut, onPick: dynamicBudgetFor(t0) });
@@ -1855,6 +1873,9 @@ for (const command of gates) {
   const green = r.status === 0 && !timedOut;
   const notRun = !green && !timedOut && OWN_RUN && r.status === NOT_RUN_EXIT;
   if (notRun) notRunGates.push(command);
+  // GT-1b (review L2): a command that announced its pick and ran to its end (green or red, not stopped) is one row of
+  // the budget history, measured here.
+  if (commandPick && !timedOut && !notRun && !refused) appendBudgetRow(commandPick, sec);
   if (!green && !notRun) {
     failedCount++;
     failedGates.push(command);
