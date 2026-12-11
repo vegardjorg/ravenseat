@@ -620,8 +620,8 @@ A new rule gets both cells, so a rule that no longer prevents anything can be fo
 | Hotspots only with `hotspot_patch`; otherwise `WIRE` lines | `merge-track.mjs` stops an unagreed hotspot change; `done` waits for each `WIRE` line (`lib/wiringItems.js`) | merge conflicts in shared registries, navigation and layouts | tracks no longer run in parallel |
 | Never write the gate evidence or the queue files | write guard (`hook-write-guard.mjs`, `lib/writeGuard.js`) denies | a forged "gates green" that push-check and receive would trust | never: safety floor |
 | Agent and CI setup, hooks, settings: not without ownership | write guard denies the main tree's control files (`lib/controlFiles.js`); merge guard on protected paths | a track (running as the owner) changing the files that steer every session | never: safety floor |
-| Precheck and targeted tests (K and U, gates=TARGETED), then the class gate only for D and D+; never your own check script | text only; `ravenseat receive` runs the quick gates on the delivered tip, the single gate-line run per delivery (`gate_check`) | a second gate run per delivery in the machine's gate line | gate runs cost no machine time |
-| D and D+: `--full` green before delivery | text only; receive reruns the quick gates | a database track red on the full gate only after the merge | origin unknown |
+| Precheck, done command and targeted tests for every class (gates=TARGETED); no track runs `--quick` or `--full`; never your own check script | text only; `ravenseat receive` runs the quick gates on the delivered tip, the single gate-line run per delivery (`gate_check`) | a second gate run per delivery in the machine's gate line | gate runs cost no machine time |
+| D and D+: no `--full` before delivery; the full gate runs after the merge and before a push | text only; receive reruns the quick gates, the orchestrator runs `--full` after merging | a full suite per track in the machine's gate line | origin unknown |
 | Read the log of a red gate instead of rerunning it | text only; `loopHint` adds one line after three repeats (never a stop) | rerun loops of the same red gate | the `loopHint` rows show no repeats |
 | Own test runs through `ravenseat heavy` | text only | parallel test runs that overload the machine | the machine gate slots cover every test run |
 | Done command and acceptance criteria are fixed | `ravenseat edit` refuses from a track worktree (`lib/doneCheck.js` `doneLockError`); the orchestrator runs the done command | a track loosening its own done check to pass | never: safety floor |
@@ -637,8 +637,9 @@ A new rule gets both cells, so a rule that no longer prevents anything can be fo
 ## Gates and the precheck
 
 `ravenseat gates` (`gates.mjs`) runs the project's checks from `gates` in `queue.config.json`, in the track's own worktree:
-`--quick` (tracks of class K and U, and `ravenseat merge` after merging) and `--full` (D and D+, and the orchestrator before a
-batch push). One line per gate with GREEN/RED and the time; `--log <file>` keeps the full output.
+`--quick` (`ravenseat receive` on a delivered tip, and `ravenseat merge` after merging) and `--full` (the orchestrator after
+merging and before a batch push). No track runs `--quick` or `--full`, D and D+ included: every class delivers after the
+precheck, its done command and its targeted tests. One line per gate with GREEN/RED and the time; `--log <file>` keeps the full output.
 
 **Waiting for a long run.** `ravenseat gates`, `receive` and `merge` block for at most `wait.blockSec` (default 280 s, under
 the 5 minute prompt cache). A run not done by then goes on detached, and the call ends (exit 75) with one line:
@@ -679,7 +680,7 @@ default). Red runs are left out, and a command needs 3 green timed runs before i
 low calm one gives a `LOAD:` line: the machine was busy, not the gate. A calm factor of 1.5 or more gives a `HINT:`: the
 gate itself became slower. `--json` has `best`, `latest`, `loadNow` and `loadCalm` per command.
 
-**Precheck (fail fast).** Before delivery a K or U track runs `ravenseat gates --precheck` and its targeted tests (receive runs the quick gate); a D or D+ track runs it before `--full`. It runs the cheapest checks
+**Precheck (fail fast).** Before delivery every track, K, U, D and D+ alike, runs `ravenseat gates --precheck`, its done command and its targeted tests (receive runs the quick gate, the orchestrator the full gate after merging). It runs the cheapest checks
 first, in a fixed order, only on the files changed against `baseBranch` (committed since the fork point, staged,
 unstaged and untracked; deleted files are left out), and stops at the first red one, so a red error shows up in a few
 minutes instead of after a long full run. Only a green precheck goes on to the full gate, which is unchanged.
@@ -717,7 +718,7 @@ The base gate (`baseGate` in `queue.config.json`, `lib/baseHealth.js`) records t
   `gates.mjs --timeout-sec`). Other commands (for example the full gate) run as a `base-gate` step after the quick
   gates, with one budget for the whole list. The merge step's quick gates get the budget `baseGate.timeoutSec` in any
   case, also when the base gate is off or has its own commands, as in `ravenseat receive`: a test that hangs is red at
-  the budget and never holds the merge. A track's own gate run (`ravenseat gates --quick` or `--full` in its worktree,
+  the budget and never holds the merge. A gate run in a track worktree (`ravenseat gates --quick` or `--full` there, which no mission asks for,
   without `--timeout-sec`) gets `gates.timeoutSec`, default `null` = `baseGate.timeoutSec`, so a hanging test is red
   there too instead of holding the track until its agent is stopped (`0` = no budget). Only the output tail (`baseGate.tailLines`, default `doneCheck.tailLines`)
   is kept, in `base-health-<sha>.md` next to the merge log, never the full output (it can hold secrets).
@@ -753,7 +754,7 @@ The base gate (`baseGate` in `queue.config.json`, `lib/baseHealth.js`) records t
 
 ## The gate evidence (what a push and a merge trust)
 
-A track's own gate runs are informational: its `RESULT gates=TARGETED` (K, U) or `gates=OK` (D, D+) is a claim, and K and U tracks no longer run the quick gate at all. What the queue trusts is the gate
+A track's own gate runs are informational: its `RESULT gates=TARGETED` (every class) is a claim, and no track runs the quick or full gate at all. What the queue trusts is the gate
 evidence store, `<dataFolder>/gate-evidence.json` (`lib/gateEvidence.js`), which only `gates.mjs` writes, in the main
 checkout or with ravenseat's own `--evidence` run:
 
