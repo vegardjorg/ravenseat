@@ -20,13 +20,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
 const ORCH = path.resolve(__dirname, '..');
-const PG = require('../lib/pushGuard.js');
-const AG = require('../lib/agentGuard.js');
-const CF = require('../lib/controlFiles.js');
-const GE = require('../lib/gateEvidence.js');
-const SC = require('../lib/shellCommands.js');
 const TG = require('../lib/trackGuard.js');
-const WG = require('../lib/writeGuard.js');
 const GUARDED_TYPES = TG.queueAgentTypes();
 
 // One queue project in a temp folder: the main tree, its config and data folder.
@@ -56,64 +50,51 @@ const payload = (who: Who) =>
 /** Current guards.unreadCommand value for the in-process guard calls (updated by withUnreadCommand). */
 let unreadCommandSetting: unknown = undefined;
 
-/** Same decision path as hook-push-guard.mjs, called in process (TSP-3). Real process smoke tests live at the bottom. */
+// GT-M1: the hooks' own decision functions (hook-push-guard.mjs decideShell, hook-write-guard.mjs decideWrite), imported
+// as a library (the flag keeps the import from reading stdin or exiting), so a change to a hook's order or rules is what
+// these cases see. In process (TSP-3, fast); the real process smoke tests live at the bottom.
+(globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
+const { decideShell } = await import('../hook-push-guard.mjs');
+const { decideWrite } = await import('../hook-write-guard.mjs');
+const HK = require('../lib/clients/index.js').clientFor().hooks;
+
+/** The test project's config, as the hooks' config() would give it here. */
+const projectConfig = () => ({
+  baseBranch: 'main',
+  branchPrefix: 'queue/',
+  root,
+  controlFiles: { guard: true },
+  guards: unreadCommandSetting === undefined ? {} : { unreadCommand: unreadCommandSetting },
+});
+
+/** hook-push-guard.mjs's decision for one line (decideShell): no git repo here (branch unknown), no guard log rows. */
 function shellHook(command: string, who: Who, tool = 'Bash'): string | null {
-  const agentType = who === 'agent' ? 'ravenseat:track' : null;
-  const k = {
-    baseBranch: 'main',
-    branchPrefix: 'queue/',
-    root,
-    controlFiles: { guard: true },
-    guards: unreadCommandSetting === undefined ? {} : { unreadCommand: unreadCommandSetting },
-  };
-  const agentGuard = { ...AG.policyOf(k), queueRules: AG.queueRulesOn(k), subagent: who === 'agent' };
-  const guarded = PG.isGuardedAgent(agentType, GUARDED_TYPES, agentGuard);
-  const mainSession = !agentGuard.subagent;
-  if (guarded && agentGuard.queueRules && GE.tamperReason(command)) return 'deny';
-  if (guarded && k.controlFiles.guard !== false) {
-    const control = CF.controlShellReason(command, {
-      cwd: root,
-      mainTree: root,
-      scriptsDir: ORCH,
-      configFile,
-      env: ENV,
-    });
-    if (control) return 'deny';
-  }
-  const answer = PG.assess(command, {
-    branch: null,
-    environment: null,
-    baseBranch: k.baseBranch,
-    branchPrefix: k.branchPrefix,
-    unreadCommand: SC.unreadMode(k.guards.unreadCommand),
-    agentType,
-    guardedTypes: GUARDED_TYPES,
-    agentGuard,
-    knownPackage: guarded ? PG.knownPackageIn(PG.npxDir(command, root)) : undefined,
-    mainSession,
-    tool,
+  const p = HK.read({ ...payload(who), tool_name: tool, tool_input: { command }, cwd: root });
+  const r = decideShell(p, {
+    k: projectConfig(),
+    guardedTypes: () => GUARDED_TYPES,
+    git: () => null,
+    dataFolder: () => data,
+    configFile: () => configFile,
+    env: ENV,
+    readEnvironment: () => null,
+    logSecretRead: () => undefined,
   });
-  return answer?.decision ?? null;
+  return r.decision ?? null;
 }
 
-/** Same decision path as hook-write-guard.mjs, called in process (TSP-3). */
+/** hook-write-guard.mjs's decision for one Write (decideWrite); the main session's ask is not part of these cases. */
 function writeHook(filePath: string, who: Who): string | null {
-  const agentType = who === 'agent' ? 'ravenseat:track' : null;
-  const abs = path.isAbsolute(filePath) ? filePath : path.resolve(root, filePath);
-  const agentGuard = { ...AG.policyOf({}), subagent: who === 'agent' };
-  const answer =
-    WG.assessWrite({ agentType, filePath: abs, folder: data, guardedTypes: GUARDED_TYPES, agentGuard, enabled: true }) ??
-    CF.assessControlWrite({
-      agentType,
-      filePath: abs,
-      mainTree: root,
-      scriptsDir: ORCH,
-      configFile,
-      guardedTypes: GUARDED_TYPES,
-      agentGuard,
-      enabled: true,
-    });
-  return answer ? 'deny' : null;
+  const input = HK.read({ ...payload(who), tool_name: 'Write', tool_input: { file_path: filePath, content: 'x' }, cwd: root });
+  const r = decideWrite(input, {
+    dataFolder: () => data,
+    config: projectConfig,
+    configFile: () => configFile,
+    scriptsDir: ORCH,
+    guardedTypes: () => GUARDED_TYPES,
+    mainAsk: () => false,
+  });
+  return r?.decision ?? null;
 }
 
 /** Real hook-push-guard.mjs child process (stdin -> stdout/exit). Kept for end-to-end smoke checks. */

@@ -54,14 +54,23 @@ function loadFailed(error) {
   process.exit(1);
 }
 
+/**
+ * GT-M1: imported as a library (the tests set globalThis.RAVENSEAT_HOOK_LIBRARY before the import), the hook only
+ * exports its decision function (decideWrite): no stdin, no exit, no time-out timer. A real hook process never has the
+ * flag (only code in the same process can set it), so the default is always the full hook.
+ */
+const AS_LIBRARY = globalThis.RAVENSEAT_HOOK_LIBRARY === true;
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
 // Not a queue project: do nothing. A plugin's hooks run in every project the user opens.
 let PR;
 try {
   PR = require('./lib/projectRoot.js');
 } catch (e) {
+  if (AS_LIBRARY) throw e;
   loadFailed(e);
 }
-if (!PR.queueActive()) process.exit(0);
+if (!AS_LIBRARY && !PR.queueActive()) process.exit(0);
 
 // The slow path fails CLOSED (ARK-1 T1, architecture review B): hooks.json marks this hook `"onFailure": "block"` with a
 // 30 s limit, so a guard that is too slow to decide must not let the write through. After BUDGET_MS (25 s, inside the
@@ -114,7 +123,7 @@ function logTimeout() {
   }
 }
 
-const guard = setTimeout(() => {
+const guard = AS_LIBRARY ? null : setTimeout(() => {
   if (answered) return;
   answered = true;
   // The time-out row (logTimeout) is this run's row: main's end writes no guard-slow row as well.
@@ -149,7 +158,7 @@ const guard = setTimeout(() => {
     process.exit(0);
   });
 }, BUDGET_MS);
-guard.unref();
+guard?.unref();
 
 /** Every answer of main() goes through here, so the budget timer and main never both write. */
 function reply(obj) {
@@ -170,30 +179,81 @@ async function main() {
   const HK = require('./lib/clients/index.js').clientFor().hooks;
   const input = HK.read(await readIn());
   seenInput = input;
-  const agentType = PR.bareAgentType(input.agent.type);
-  // Away mode's own record (AUTO-2 r3, SEC-H1): closed to the file tools of every session, the main one too.
-  if (awayFileDeny(HK, input)) return;
+  const r = decideWrite(input, { mainAsk: (i) => mainSessionAsk(HK, i) });
+  if (!r || r.answered) return;
+  if (r.decision === 'deny') {
+    reply(HK.deny('PreToolUse', r.reason));
+    // One row in the time log (lib/guardLog.js): the guard and the rule, never the path or the content.
+    logDecision(r.rule, 'deny', input);
+    return;
+  }
+  // Not denied: a track (only track and track-d, not the reviewers) gets a soft warning for a write the merge guard or
+  // receive would flag later (lib/writeWarn.js). Never a denial.
+  if (!r.warnFor) return;
+  const warnings = trackWarnings(input, r.warnFor.abs, r.warnFor.folder);
+  if (!warnings.length) return;
+  reply(HK.context('PreToolUse', warnings.join('\n')));
+}
+
+/** The real context of decideWrite: the project's config, data folder and agent types, read when asked. */
+function writeContext() {
+  const KK = () => require('./lib/queueConfig.js');
+  return {
+    dataFolder: () => KK().dataFolder(),
+    config: () => KK().config(),
+    configFile: (root) => KK().configFile(root),
+    scriptsDir: HERE,
+    guardedTypes: () => require('./lib/trackGuard.js').queueAgentTypes(),
+    // The main session's ask (mainSessionAsk, which answers itself); none unless the hook passes it.
+    mainAsk: () => false,
+  };
+}
+
+/**
+ * GT-M1: the write guard's whole decision path, in the hook's order, with no output: what main() answers, and what the
+ * tests call (guardsUnparsedFlow.test.ts), so a change to the order or the rules here is what the tests see.
+ *   1. away.json or queued-asks.json in the data folder (lib/awayMode.js guardsFile): deny for every session;
+ *   2. the main session (no agent_id): ctx.mainAsk (a direct write to a main tree control file asks; it answers itself);
+ *   3. a queue agent: the queue's state files (lib/writeGuard.js), then the main tree's control files (lib/controlFiles.js);
+ *   4. not denied, a track (track, track-d): the soft warnings follow (warnFor).
+ * `ctx` overrides the real context (writeContext). Returns { decision: 'deny', reason, rule }, { answered: true } (the
+ * main session's ask answered), { decision: null, warnFor: { abs, folder } }, or null (nothing to say).
+ */
+export function decideWrite(input, ctx = {}) {
+  const c = { ...writeContext(), ...ctx };
+  const WG = require('./lib/writeGuard.js');
+  const file = WG.targetPath(input.tool.input);
+  const absOf = (f) => (path.isAbsolute(f) ? f : path.resolve(input.cwd || process.cwd(), f));
+  // Away mode's own record (AUTO-2 r3, SEC-H1): closed to the file tools of every session, the main one too. They bind
+  // the owner's answers to the exact queued lines; only `ravenseat away` and the guards write them. Any error: the rules
+  // below still run.
+  try {
+    const AW = require('./lib/awayMode.js');
+    const name = file ? AW.guardsFile(absOf(file), c.dataFolder()) : null;
+    if (name) return { decision: 'deny', reason: `Write guard: ${AW.guardedReason(name)}`, rule: 'away-file' };
+  } catch {
+    // error-ignored: no away file decision; the rules below still run
+  }
   // The main session (no agent_id): never denied by the agent rules below, but a direct write to a main tree control
   // file asks (lib/approvalAsk.js, approvals.ask).
   // A main session started with --agent has an agent_type and no agent_id: after the ask it goes on as before.
-  if (!(typeof input.agent.id === 'string' && input.agent.id !== '') && mainSessionAsk(HK, input)) return;
-  if (!agentType) return;
-  const WG = require('./lib/writeGuard.js');
-  const file = WG.targetPath(input.tool.input);
-  if (!file) return;
-  const abs = path.isAbsolute(file) ? file : path.resolve(input.cwd || process.cwd(), file);
+  const subagent = typeof input.agent.id === 'string' && input.agent.id !== '';
+  if (!subagent && c.mainAsk(input)) return { answered: true };
+  const agentType = PR.bareAgentType(input.agent.type);
+  if (!agentType || !file) return null;
+  const abs = absOf(file);
   let folder = null;
   try {
-    folder = require('./lib/queueConfig.js').dataFolder();
+    folder = c.dataFolder();
   } catch {
     folder = null; // the store is still guarded anywhere
   }
-  const guardedTypes = require('./lib/trackGuard.js').queueAgentTypes();
+  const guardedTypes = c.guardedTypes();
   // Every subagent is guarded unless agentGuard excepts its type (owner decision B3, lib/agentGuard.js); agent_id is only
   // sent inside a subagent, so a main session started with --agent is not.
   let policy = {};
   try {
-    policy = require('./lib/agentGuard.js').policyOf(require('./lib/queueConfig.js').config());
+    policy = require('./lib/agentGuard.js').policyOf(c.config());
   } catch {
     policy = {}; // an unreadable config: the default, every subagent guarded
   }
@@ -201,48 +261,18 @@ async function main() {
   // keeps it on. The control file rule below is separate (controlFiles.guard) and keeps queue.config.json closed.
   let stateFiles = true;
   try {
-    stateFiles = require('./lib/queueConfig.js').config().guards?.stateFiles !== false;
+    stateFiles = c.config().guards?.stateFiles !== false;
   } catch {
     stateFiles = true;
   }
-  const agentGuard = { ...policy, subagent: typeof input.agent.id === 'string' && input.agent.id !== '' };
+  const agentGuard = { ...policy, subagent };
   // The queue's state files first, then the main tree's control files (lib/controlFiles.js, controlFiles.guard).
   const answer =
     WG.assessWrite({ agentType: input.agent.type, filePath: abs, folder, guardedTypes, agentGuard, enabled: stateFiles }) ??
-    controlAnswer(input.agent.type, abs, guardedTypes, agentGuard);
-  if (answer) {
-    reply(HK.deny('PreToolUse', answer.reason));
-    // One row in the time log (lib/guardLog.js): the guard and the rule, never the path or the content.
-    logDecision(answer.rule ?? 'state-file', 'deny', input);
-    return;
-  }
-  // Not denied: a track (only track and track-d, not the reviewers) gets a soft warning for a write the merge guard or
-  // receive would flag later (lib/writeWarn.js). Never a denial.
-  if (agentType !== 'track' && agentType !== 'track-d') return;
-  const warnings = trackWarnings(input, abs, folder);
-  if (!warnings.length) return;
-  reply(HK.context('PreToolUse', warnings.join('\n')));
-}
-
-/**
- * A Write, Edit or NotebookEdit of away.json or queued-asks.json in the data folder (lib/awayMode.js guardsFile): deny,
- * for every session. They bind the owner's answers to the exact queued lines; only `ravenseat away` and the guards write
- * them. Returns true when it answered. Any error: false (the rules below still run).
- */
-function awayFileDeny(HK, input) {
-  try {
-    const file = require('./lib/writeGuard.js').targetPath(input.tool.input);
-    if (!file) return false;
-    const abs = path.isAbsolute(file) ? file : path.resolve(input.cwd || process.cwd(), file);
-    const AW = require('./lib/awayMode.js');
-    const name = AW.guardsFile(abs, require('./lib/queueConfig.js').dataFolder());
-    if (!name) return false;
-    reply(HK.deny('PreToolUse', `Write guard: ${AW.guardedReason(name)}`));
-    logDecision('away-file', 'deny', input);
-    return true;
-  } catch {
-    return false;
-  }
+    controlAnswer(input.agent.type, abs, guardedTypes, agentGuard, c);
+  if (answer) return { decision: 'deny', reason: answer.reason, rule: answer.rule ?? 'state-file' };
+  if (agentType !== 'track' && agentType !== 'track-d') return null;
+  return { decision: null, warnFor: { abs, folder } };
 }
 
 /**
@@ -305,16 +335,15 @@ function mainSessionAsk(HK, input) {
  * The denial for a write to one of the main tree's control files (lib/controlFiles.js), or null. The plugin's own
  * scripts are the folder this hook lives in. Any error: null (the guard fails open).
  */
-function controlAnswer(agentType, abs, guardedTypes, agentGuard) {
+function controlAnswer(agentType, abs, guardedTypes, agentGuard, c = writeContext()) {
   try {
-    const KK = require('./lib/queueConfig.js');
-    const k = KK.config();
+    const k = c.config();
     return require('./lib/controlFiles.js').assessControlWrite({
       agentType,
       filePath: abs,
       mainTree: k.root,
-      scriptsDir: path.dirname(fileURLToPath(import.meta.url)),
-      configFile: KK.configFile(k.root),
+      scriptsDir: c.scriptsDir,
+      configFile: c.configFile(k.root),
       guardedTypes,
       agentGuard,
       enabled: k.controlFiles?.guard !== false,
@@ -394,7 +423,7 @@ function trackWarnings(input, abs, folder) {
   return fresh.map((w) => w.text);
 }
 
-main()
+if (!AS_LIBRARY) main()
   // No process.exit here: stdout must be flushed before the process exits (the guard timer is unref'd).
   .catch(() => undefined) // error-ignored: an internal error fails open and must never stop an agent
   // Decided (an answer or none): the budget timer may no longer answer.

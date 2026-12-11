@@ -120,10 +120,14 @@ const spent = (step) => {
 
 // Not a queue project (no queue.config.json): do nothing. A plugin's hooks run in every project the user opens.
 // A module that does not load is an internal error too: it is kept and handled by failSafe below, not thrown.
+// GT-M1: imported as a library (the tests set globalThis.RAVENSEAT_HOOK_LIBRARY before the import), the hook only
+// exports its decision function (decideShell): no stdin, no exit, no gh. A real hook process never has the flag (only
+// code in the same process can set it), so the default is always the full hook.
+const AS_LIBRARY = globalThis.RAVENSEAT_HOOK_LIBRARY === true;
 let loadError = null;
 let assess, readEnvironment, isGuardedAgent, isTrackAgent, config, dataFolder, HK;
 try {
-  if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
+  if (!AS_LIBRARY && !require('./lib/projectRoot.js').queueActive()) process.exit(0);
   ({ assess, readEnvironment, isGuardedAgent, isTrackAgent } = require('./lib/pushGuard.js'));
   ({ config, dataFolder } = require('./lib/queueConfig.js'));
   // The hook payload in the core's names and the hook answers (lib/clients/claude/hookInput.js).
@@ -183,7 +187,7 @@ function read(stdin) {
  */
 let ciGh = null;
 try {
-  const k = loadError ? null : config();
+  const k = loadError || AS_LIBRARY ? null : config();
   // The same test as lib/ciWatch.js ciProofSetup (on only when exactly true), without loading that module on every
   // hook run; pushProof reads the full setup again before it asks gh.
   if (k?.push?.ciProof === true) {
@@ -524,266 +528,315 @@ function knownPackage(command, cwd) {
   return PG.knownPackageIn(PG.npxDir(command, cwd));
 }
 
-let input = '';
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', (d) => (input += d));
-process.stdin.on('end', () => {
-  if (loadError) failSafe(input, loadError);
-  try {
-    const p = HK.read(read(input));
-    const command = p?.tool.input?.command;
-    if (!p || typeof command !== 'string') process.exit(0);
-    const k = config();
-    // HOOK-TIMEOUT: a run that decides nothing (no row of its own, `logged`) but was slow writes one guard-slow row with
-    // its run time (lib/guardLog.js recordSlow), on whichever exit it takes. Synchronous, as an exit listener must be.
-    let logged = false;
-    process.on('exit', () => {
-      if (logged) return;
-      try {
-        const GL = require('./lib/guardLog.js');
-        GL.recordSlow({ guard: 'push', ms: GL.elapsedMs(), input: p }, { cfg: k });
-      } catch {
-        // error-ignored: the row is measurement only
-      }
-    });
-    // agent_type exists only when the hook fires in a subagent (tracks, reviewers and helpers get the network guard).
-    const agentType = typeof p.agent.type === 'string' ? p.agent.type : null;
-    // The guarded types are read once (config + queue.json), and only in a subagent.
-    const guardedTypes = agentType ? require('./lib/trackGuard.js').queueAgentTypes() : new Set();
-    // Every subagent is guarded unless agentGuard excepts its type (owner decision B3, lib/agentGuard.js). agent_id is
-    // only sent inside a subagent: a main session started with --agent has an agent_type and no agent_id.
-    // queueRules: agentGuard.queueRules (lib/agentGuard.js queueRulesOn), read by lib/pushGuard.js assess.
-    const agentGuard = {
-      ...require('./lib/agentGuard.js').policyOf(k),
-      queueRules: require('./lib/agentGuard.js').queueRulesOn(k),
-      subagent: typeof p.agent.id === 'string' && p.agent.id !== '',
-    };
-    const guarded = isGuardedAgent(agentType, guardedTypes, agentGuard);
-    // queue.config.json exists but does not parse (lib/configGuard.js, review H3): the project's base branch,
-    // migration guard and deploy commands are unknown, so a push, migration or deploy shaped command gets ask (main
-    // session) or deny (queue agent). The main session stops here: the other rules would run on defaults that are not
-    // the project's. A queue agent goes on through the rules below, which do not depend on the config (it never
-    // pushes, runs only the allowed queue commands, has no network).
-    // The answer, and its row in the time log (lib/guardLog.js, guardLog.enabled): the guard and the rule, never the
-    // command. The append is synchronous, so it is done before the exit.
-    // A track's heavy test run outside the machine queue (lib/heavyCommand.js, processGuard.heavyQueue warn): one line of
-    // context for the agent, sent with whatever else the hook answers, or alone when nothing else is said.
-    let heavyNote = null;
-    // HOLE-1: what the answer says when the time budget ran out (budgetOut): the checks after that step were cut off,
-    // so "nothing found" is not known.
-    const budgetText = () =>
-      `The push guard ran out of its ${budgetMs >= 1000 ? `${Math.round(budgetMs / 100) / 10} s` : `${budgetMs} ms`} time budget ` +
-      `in ${budgetOut}, so it could not ` +
-      'finish its checks of this command (Claude Code stops the hook at 30 s, and a stopped guard refuses the call with ' +
-      'no reason). Nothing has run. Try again; if it keeps happening, git, gh or the secret scan is slow in this checkout.';
-    const quietExit = () => {
-      // Cut off with no finding: an explicit question (the main session) or a deny (a queue agent), never a silent pass.
-      if (budgetOut) answerWith(guarded ? 'deny' : 'ask', `push-guard: ${budgetText()}`, 'time-budget');
-      if (heavyNote) process.stdout.write(JSON.stringify(HK.context('PreToolUse', heavyNote)));
-      process.exit(0);
-    };
-    // pkg: the npm name of an npx-unknown decision (tc1 item 5), for the guard log row; never command text.
-    const answerWith = (decision, reason, rule, guard = 'push', pkg = null) => {
-      // FL-9 (lib/guardLog.js askHint, guards.askRepeatHint): the Nth ask of the same pattern in this session gets one
-      // more line with the smallest fix. It only adds text; the answer stays an ask.
-      if (decision === 'ask') {
-        const shape = require('./lib/guardLog.js').askShape(command);
-        const hint = require('./lib/guardLog.js').askHint({
-          guard,
-          rule,
-          shape,
-          session: p.session,
-          cfg: k,
-        });
-        if (hint) reason = `${reason}\n${hint}`;
-      }
-      // HOLE-1: a finding made while some check was cut off says so too.
-      if (budgetOut && rule !== 'time-budget') reason = `${reason}\n${budgetText()}`;
-      const out = HK.decision('PreToolUse', decision, reason);
-      if (heavyNote) out.hookSpecificOutput.additionalContext = heavyNote;
-      process.stdout.write(JSON.stringify(out));
-      logged = true;
-      try {
-        // ms (HOOK-TIMEOUT): the hook's run time up to this answer, so a slow guard shows next to its decision.
-        const GL = require('./lib/guardLog.js');
-        GL.recordHook({ guard, rule, decision, input: p, pkg, ms: GL.elapsedMs() }, { cfg: k });
-      } catch {
-        // error-ignored: the decision is written; the row is measurement only
-      }
-      process.exit(0);
-    };
-    // Away mode's own record (AUTO-2 r3, lib/awayMode.js shellWritesFile): away.json and queued-asks.json bind the owner's
-    // answers to the exact lines, so no session (main or agent) writes them from the shell; `ravenseat away` does.
-    const awayFile = require('./lib/awayMode.js').shellWritesFile(command);
-    if (awayFile) answerWith('deny', `push-guard: ${require('./lib/awayMode.js').guardedReason(awayFile)}`, 'away-file');
-    const orchShell = !agentGuard.subagent && !guarded ? require('./lib/orchShellRule.js').finding(command, { powershell: p.tool?.name === 'PowerShell' }) : null;
-    if (orchShell) answerWith('deny', `push-guard: ${orchShell.reason}`, orchShell.rule);
-    if (k.configError) {
-      const answer = require('./lib/configGuard.js').answerForHook(command, k.configError, guarded);
-      // REV-L1: the main session's config-error ask goes through away mode like every other ask.
-      const awayCfg =
-        answer?.decision === 'ask' && !guarded && !agentGuard.subagent
-          ? require('./lib/awayMode.js').hookAway({
-              cfg: k,
-              folder: (() => {
-                try {
-                  return dataFolder();
-                } catch {
-                  return null; // no folder: the ask stays
-                }
-              })(),
-              finding: { ...answer, rule: 'config-error' },
-              command,
-              tool: typeof p.tool?.name === 'string' ? p.tool.name : 'Bash',
-              cwd: typeof p.cwd === 'string' && p.cwd ? p.cwd : process.cwd(),
-            })
-          : null;
-      const shown = answer ? require('./lib/approvalAsk.js').forMode({ ...answer, rule: 'config-error' }, p.permissionMode, { away: awayCfg }) : null;
-      if (shown) answerWith(shown.decision, `push-guard: ${shown.reason}`, 'config-error');
-      if (!guarded) process.exit(0);
-    }
-    // A guarded agent printing secrets (lib/secretReads.js, guards.secretReads): "log" (default) records one row and
-    // lets the command go on through the rules below; "block" denies it with the hint to reference the variable.
-    if (guarded) {
-      const SR = require('./lib/secretReads.js');
-      const mode = SR.modeOf(k);
-      const rule = mode === 'off' ? null : SR.readRule(command);
-      if (rule && mode === 'block') answerWith('deny', `push-guard: ${SR.blockReason(rule)}`, rule, 'secrets');
-      if (rule) {
-        try {
-          const GL = require('./lib/guardLog.js');
-          GL.recordHook({ guard: 'secrets', rule, decision: 'log', input: p, ms: GL.elapsedMs() }, { cfg: k });
-        } catch {
-          // error-ignored: the row is measurement only; the command is allowed either way
-        }
-      }
-    }
-    // A track's heavy test run outside the machine queue (lib/heavyCommand.js, roadmap 0s V10): warn (default) adds a
-    // line of context and the command runs; deny refuses it with the wrapped command to run instead. Only while the gate
-    // queue is on (the wrapper would not queue otherwise). Never waits: the hook has 30 s (hooks.json).
-    if (guarded && isTrackAgent(agentType)) {
-      try {
-        const HC = require('./lib/heavyCommand.js');
-        const mode = HC.modeOf(k);
-        const match = mode === 'off' || !require('./lib/gateQueue.js').setupFrom(k).enabled ? null : HC.heavyMatch(command);
-        const a = match ? HC.answer({ command, match, mode, cli: require('./lib/projectRoot.js').cliCommand({ fromWorktree: true }) }) : null;
-        if (a?.decision === 'deny') answerWith('deny', `push-guard: ${a.text}`, 'heavy-unqueued', 'heavy');
-        if (a) heavyNote = a.text;
-      } catch {
-        // error-ignored: a hint only; the other guards below still judge the command
-      }
-    }
-    const gitContext = canHit(command, k);
-    // The main session's overrides ask (lib/approvalAsk.js, approvals.ask): only a line that can hold one is read on.
-    const mainSession = !agentGuard.subagent;
-    const approvalsOn = !guarded && mainSession && require('./lib/approvalAsk.js').setupOf(k).ask;
-    // gh1 round 5 (owner decision): a main-session gh line is read on whatever approvals.ask says.
-    const maybeOverride = !guarded && mainSession && ((approvalsOn && OVERRIDE_SHAPED.test(command)) || GH_SHAPED.test(command) || /--post\b/i.test(command));
-    if (!gitContext && !guarded && !maybeOverride) quietExit();
-    // Gate evidence (lib/gateEvidence.js): a queue agent may not record or touch it (deny; the orchestrator is free).
-    // agentGuard.queueRules false lifts it with the other queue agent rules.
-    const tamper = guarded && agentGuard.queueRules ? require('./lib/gateEvidence.js').tamperReason(command) : null;
-    // FR-6 (wired by gh1 item 4): the way out for a file of the agent's own whose text names a state file.
-    if (tamper) answerWith('deny', `push-guard: ${tamper}. ${require('./lib/controlFiles.js').SHELL_WAY_OUT}`, 'state-file');
-    // The main tree's control files (lib/controlFiles.js, controlFiles.guard): a queue agent's shell line that writes
-    // one, or writes the git config, is denied. The plugin's own scripts are the folder this hook lives in.
-    if (guarded && k.controlFiles?.guard !== false) {
-      const control = require('./lib/controlFiles.js').controlShellReason(command, {
-        cwd: typeof p.cwd === 'string' && p.cwd ? p.cwd : process.cwd(),
-        mainTree: k.root,
-        scriptsDir: path.dirname(fileURLToPath(import.meta.url)),
-        configFile: require('./lib/queueConfig.js').configFile(k.root),
-        env: process.env,
-      });
-      if (control) answerWith('deny', control.reason, control.rule);
-    }
+/**
+ * The real context of decideShell: the project's config, git through this run's budget, the data folder, the plugin's
+ * own scripts and the push questions above. decideShell's `ctx` overrides any of it (the tests pass a config of their
+ * own, no git and no guard log).
+ */
+function shellContext() {
+  return {
+    k: null, // config() when not given
+    guardedTypes: () => require('./lib/trackGuard.js').queueAgentTypes(),
+    git,
+    dataFolder: () => dataFolder(),
+    scriptsDir: path.dirname(fileURLToPath(import.meta.url)),
+    configFile: (root) => require('./lib/queueConfig.js').configFile(root),
+    env: process.env,
+    readEnvironment: (...a) => readEnvironment(...a),
+    questions: { batchQuestion, pushVerdict, tagOnBase, secretQuestion, controlsQuestion, trackingDeny, ownerPushQuestion },
+    knownPackage,
+    // A guarded agent's secret read in mode log: one guard-log row, never an answer.
+    logSecretRead: (p, k, rule) => {
+      const GL = require('./lib/guardLog.js');
+      GL.recordHook({ guard: 'secrets', rule, decision: 'log', input: p, ms: GL.elapsedMs() }, { cfg: k });
+    },
+  };
+}
 
-    const cwd = typeof p.cwd === 'string' && p.cwd ? p.cwd : process.cwd();
-    // The git calls only when the command can be a push or a migration push.
-    // Also for a queue agent's `ravenseat add`, which only a track's own branch may run (lib/pushGuard.js agentAddReason).
-    const branch = gitContext || (guarded && /\badd\b/.test(command)) ? git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']) : null;
-    const top = gitContext ? git(cwd, ['rev-parse', '--show-toplevel']) : null;
-    const environment = gitContext
-      ? readEnvironment([top, top && mainTree(top), k.root], k.migrations?.environmentFile)
-      : null;
-    const answer = assess(command, {
-      branch: branch === 'HEAD' ? null : branch,
-      environment,
-      baseBranch: k.baseBranch,
-      branchPrefix: k.branchPrefix,
-      allowBranches: k.push?.allowBranches,
-      allowedBranchQuestion: (name) => secretQuestion(cwd, k, name),
-      migrations: k.migrations,
-      deployCommands: k.deployCommands,
-      unreadCommand: require('./lib/shellCommands.js').unreadMode(k.guards?.unreadCommand),
-      agentType,
-      guardedTypes,
-      agentGuard,
-      knownPackage: guarded ? knownPackage(command, cwd) : undefined,
-      // guards.agentPackages (tc1): the owner's extra npx names; lib/pushGuard.js checks each name.
-      agentPackages: guarded ? k.guards?.agentPackages : undefined,
-      batchQuestion: () => batchQuestion(cwd, k),
-      pushVerdict: (info) => pushVerdict(cwd, k, info, mainSession),
-      // FR-19 (push.tagAsk, off unless exactly true): a tag whose commit the remote base already has asks instead of
-      // the branch deny.
-      tagOnBase: mainSession ? (name) => tagOnBase(cwd, k, name) : undefined,
-      tagAsk: k.push?.tagAsk === true,
-      secretQuestion: () => secretQuestion(cwd, k),
-      controlsQuestion: () => controlsQuestion(cwd, k),
-      trackingDeny: (name) => trackingDeny(cwd, k, name),
-      mainSession,
-      // pg2 R2: the PowerShell tool's expression statements are no call (main session only, lib/pushGuard.js).
-      tool: typeof p.tool?.name === 'string' ? p.tool.name : null,
-      // The track branch's tip in the reason: one git call, only when an override of a merge is found.
-      approvals: !guarded && mainSession
+/**
+ * GT-M1: the push guard's whole decision path, in the hook's order, with no output and no exit: what the stdin handler
+ * below answers, and what the tests call (guardsUnparsedFlow.test.ts), so a change to the order or the rules here is
+ * what the tests see. `p` is the payload in the core's names (HK.read). The order:
+ *   away-mode files -> the orchestrator's shell rule (main session) -> a broken config -> secret reads (guarded) ->
+ *   a track's heavy run outside the machine queue -> the cheap no-hit exit -> gate evidence tamper (guarded) ->
+ *   the main tree's control files (guarded) -> lib/pushGuard.js assess -> approvals and away mode (lib/approvalAsk.js).
+ * Returns { decision, reason, rule, guard, pkg, note, guarded }: decision null is no answer (the hook's quiet exit, or a
+ * plain exit when `plain`); note is the heavy-run line of context to send with whatever is answered.
+ */
+export function decideShell(p, ctx = {}) {
+  const c = { ...shellContext(), ...ctx, questions: { ...shellContext().questions, ...(ctx.questions ?? {}) } };
+  const command = p.tool.input.command;
+  const k = c.k ?? config();
+  // agent_type exists only when the hook fires in a subagent (tracks, reviewers and helpers get the network guard).
+  const agentType = typeof p.agent.type === 'string' ? p.agent.type : null;
+  // The guarded types are read once (config + queue.json), and only in a subagent.
+  const guardedTypes = agentType ? c.guardedTypes() : new Set();
+  // Every subagent is guarded unless agentGuard excepts its type (owner decision B3, lib/agentGuard.js). agent_id is
+  // only sent inside a subagent: a main session started with --agent has an agent_type and no agent_id.
+  // queueRules: agentGuard.queueRules (lib/agentGuard.js queueRulesOn), read by lib/pushGuard.js assess.
+  const agentGuard = {
+    ...require('./lib/agentGuard.js').policyOf(k),
+    queueRules: require('./lib/agentGuard.js').queueRulesOn(k),
+    subagent: typeof p.agent.id === 'string' && p.agent.id !== '',
+  };
+  const guarded = isGuardedAgent(agentType, guardedTypes, agentGuard);
+  // A track's heavy test run outside the machine queue (lib/heavyCommand.js, processGuard.heavyQueue warn): one line of
+  // context for the agent, sent with whatever else the hook answers, or alone when nothing else is said.
+  let note = null;
+  const out = (decision, reason, rule, guard = 'push', pkg = null) => ({ decision, reason, rule, guard, pkg, note, guarded });
+  const quiet = (extra = {}) => ({ decision: null, note, guarded, ...extra });
+  const tool = typeof p.tool?.name === 'string' ? p.tool.name : null;
+  const cwd = typeof p.cwd === 'string' && p.cwd ? p.cwd : process.cwd();
+  // Away mode's own record (AUTO-2 r3, lib/awayMode.js shellWritesFile): away.json and queued-asks.json bind the owner's
+  // answers to the exact lines, so no session (main or agent) writes them from the shell; `ravenseat away` does.
+  const awayFile = require('./lib/awayMode.js').shellWritesFile(command);
+  if (awayFile) return out('deny', `push-guard: ${require('./lib/awayMode.js').guardedReason(awayFile)}`, 'away-file');
+  const orchShell = !agentGuard.subagent && !guarded ? require('./lib/orchShellRule.js').finding(command, { powershell: tool === 'PowerShell' }) : null;
+  if (orchShell) return out('deny', `push-guard: ${orchShell.reason}`, orchShell.rule);
+  // queue.config.json exists but does not parse (lib/configGuard.js, review H3): the project's base branch,
+  // migration guard and deploy commands are unknown, so a push, migration or deploy shaped command gets ask (main
+  // session) or deny (queue agent). The main session stops here: the other rules would run on defaults that are not
+  // the project's. A queue agent goes on through the rules below, which do not depend on the config (it never
+  // pushes, runs only the allowed queue commands, has no network).
+  if (k.configError) {
+    const answer = require('./lib/configGuard.js').answerForHook(command, k.configError, guarded);
+    // REV-L1: the main session's config-error ask goes through away mode like every other ask.
+    const awayCfg =
+      answer?.decision === 'ask' && !guarded && !agentGuard.subagent
+        ? require('./lib/awayMode.js').hookAway({
+            cfg: k,
+            folder: (() => {
+              try {
+                return c.dataFolder();
+              } catch {
+                return null; // no folder: the ask stays
+              }
+            })(),
+            finding: { ...answer, rule: 'config-error' },
+            command,
+            tool: tool ?? 'Bash',
+            cwd,
+          })
+        : null;
+    const shown = answer ? require('./lib/approvalAsk.js').forMode({ ...answer, rule: 'config-error' }, p.permissionMode, { away: awayCfg }) : null;
+    if (shown) return out(shown.decision, `push-guard: ${shown.reason}`, 'config-error');
+    if (!guarded) return quiet({ plain: true });
+  }
+  // A guarded agent printing secrets (lib/secretReads.js, guards.secretReads): "log" (default) records one row and
+  // lets the command go on through the rules below; "block" denies it with the hint to reference the variable.
+  if (guarded) {
+    const SR = require('./lib/secretReads.js');
+    const mode = SR.modeOf(k);
+    const rule = mode === 'off' ? null : SR.readRule(command);
+    if (rule && mode === 'block') return out('deny', `push-guard: ${SR.blockReason(rule)}`, rule, 'secrets');
+    if (rule) {
+      try {
+        c.logSecretRead(p, k, rule);
+      } catch {
+        // error-ignored: the row is measurement only; the command is allowed either way
+      }
+    }
+  }
+  // A track's heavy test run outside the machine queue (lib/heavyCommand.js, roadmap 0s V10): warn (default) adds a
+  // line of context and the command runs; deny refuses it with the wrapped command to run instead. Only while the gate
+  // queue is on (the wrapper would not queue otherwise). Never waits: the hook has 30 s (hooks.json).
+  if (guarded && isTrackAgent(agentType)) {
+    try {
+      const HC = require('./lib/heavyCommand.js');
+      const mode = HC.modeOf(k);
+      const match = mode === 'off' || !require('./lib/gateQueue.js').setupFrom(k).enabled ? null : HC.heavyMatch(command);
+      const a = match ? HC.answer({ command, match, mode, cli: require('./lib/projectRoot.js').cliCommand({ fromWorktree: true }) }) : null;
+      if (a?.decision === 'deny') return out('deny', `push-guard: ${a.text}`, 'heavy-unqueued', 'heavy');
+      if (a) note = a.text;
+    } catch {
+      // error-ignored: a hint only; the other guards below still judge the command
+    }
+  }
+  const gitContext = canHit(command, k);
+  // The main session's overrides ask (lib/approvalAsk.js, approvals.ask): only a line that can hold one is read on.
+  const mainSession = !agentGuard.subagent;
+  const approvalsOn = !guarded && mainSession && require('./lib/approvalAsk.js').setupOf(k).ask;
+  // gh1 round 5 (owner decision): a main-session gh line is read on whatever approvals.ask says.
+  const maybeOverride = !guarded && mainSession && ((approvalsOn && OVERRIDE_SHAPED.test(command)) || GH_SHAPED.test(command) || /--post\b/i.test(command));
+  if (!gitContext && !guarded && !maybeOverride) return quiet();
+  // Gate evidence (lib/gateEvidence.js): a queue agent may not record or touch it (deny; the orchestrator is free).
+  // agentGuard.queueRules false lifts it with the other queue agent rules.
+  const tamper = guarded && agentGuard.queueRules ? require('./lib/gateEvidence.js').tamperReason(command) : null;
+  // FR-6 (wired by gh1 item 4): the way out for a file of the agent's own whose text names a state file.
+  if (tamper) return out('deny', `push-guard: ${tamper}. ${require('./lib/controlFiles.js').SHELL_WAY_OUT}`, 'state-file');
+  // The main tree's control files (lib/controlFiles.js, controlFiles.guard): a queue agent's shell line that writes
+  // one, or writes the git config, is denied. The plugin's own scripts are the folder this hook lives in.
+  if (guarded && k.controlFiles?.guard !== false) {
+    const control = require('./lib/controlFiles.js').controlShellReason(command, {
+      cwd,
+      mainTree: k.root,
+      scriptsDir: c.scriptsDir,
+      configFile: c.configFile(k.root),
+      env: c.env,
+    });
+    if (control) return out('deny', control.reason, control.rule);
+  }
+
+  // The git calls only when the command can be a push or a migration push.
+  // Also for a queue agent's `ravenseat add`, which only a track's own branch may run (lib/pushGuard.js agentAddReason).
+  const branch = gitContext || (guarded && /\badd\b/.test(command)) ? c.git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']) : null;
+  const top = gitContext ? c.git(cwd, ['rev-parse', '--show-toplevel']) : null;
+  const environment = gitContext ? c.readEnvironment([top, top && mainTree(top), k.root], k.migrations?.environmentFile) : null;
+  const Q = c.questions;
+  const answer = assess(command, {
+    branch: branch === 'HEAD' ? null : branch,
+    environment,
+    baseBranch: k.baseBranch,
+    branchPrefix: k.branchPrefix,
+    allowBranches: k.push?.allowBranches,
+    allowedBranchQuestion: (name) => Q.secretQuestion(cwd, k, name),
+    migrations: k.migrations,
+    deployCommands: k.deployCommands,
+    unreadCommand: require('./lib/shellCommands.js').unreadMode(k.guards?.unreadCommand),
+    agentType,
+    guardedTypes,
+    agentGuard,
+    knownPackage: guarded ? c.knownPackage(command, cwd) : undefined,
+    // guards.agentPackages (tc1): the owner's extra npx names; lib/pushGuard.js checks each name.
+    agentPackages: guarded ? k.guards?.agentPackages : undefined,
+    batchQuestion: () => Q.batchQuestion(cwd, k),
+    pushVerdict: (info) => Q.pushVerdict(cwd, k, info, mainSession),
+    // FR-19 (push.tagAsk, off unless exactly true): a tag whose commit the remote base already has asks instead of
+    // the branch deny.
+    tagOnBase: mainSession ? (name) => Q.tagOnBase(cwd, k, name) : undefined,
+    tagAsk: k.push?.tagAsk === true,
+    secretQuestion: () => Q.secretQuestion(cwd, k),
+    controlsQuestion: () => Q.controlsQuestion(cwd, k),
+    trackingDeny: (name) => Q.trackingDeny(cwd, k, name),
+    mainSession,
+    // pg2 R2: the PowerShell tool's expression statements are no call (main session only, lib/pushGuard.js).
+    tool,
+    // The track branch's tip in the reason: one git call, only when an override of a merge is found.
+    approvals:
+      !guarded && mainSession
         ? {
             ask: approvalsOn,
             boardPort: Number(k.board?.port ?? 2000),
-            tipOf: (id) => git(cwd, ['rev-parse', '-q', '--verify', '--short=7', `refs/heads/${k.branchPrefix}${id}`]),
+            tipOf: (id) => c.git(cwd, ['rev-parse', '-q', '--verify', '--short=7', `refs/heads/${k.branchPrefix}${id}`]),
             // A GitHub write's --post (cli/ghWrite.mjs): the saved preview's targets and visibility for the question.
             outboundPreview: () => {
               try {
-                return require('./lib/ghOutbound.js').readPreview(dataFolder());
+                return require('./lib/ghOutbound.js').readPreview(c.dataFolder());
               } catch {
                 return null;
               }
             },
           }
         : null,
-      ownerPushQuestion: mainSession ? () => ownerPushQuestion(cwd, k) : undefined,
-      // Off switches (owner request 02.12): lib/pushGuard.js reads each value and falls back to the default when malformed.
-      irreversible: k.push?.irreversible,
-      unreadPush: k.push?.unreadAsk,
-      // share.trackingGuard warn: the tracking reason goes back as context (with the heavy run line, if any) and the
-      // push runs; stop (the default) denies it.
-      trackingGuard: k.share?.trackingGuard,
-      agentNetwork: k.guards?.agentNetwork,
-      warn: (text) => {
-        heavyNote = heavyNote ? `${heavyNote} ${text}` : text;
-      },
-    });
-    if (!answer) quietExit();
-    // An approval ask (lib/approvalAsk.js) is a deny in dontAsk and bypassPermissions, where no one sees the dialog.
-    // Away mode (AUTO-2, lib/awayMode.js): while the owner is away a main-session ask of any kind is a deny, and the
-    // exact line is queued as owner question ask-<n>, so no dialog ever waits on an empty chair.
-    const away =
-      answer.decision === 'ask' && mainSession && !guarded
-        ? require('./lib/awayMode.js').hookAway({
-            cfg: k,
-            folder: dataFolder(),
-            finding: answer,
-            command,
-            tool: typeof p.tool?.name === 'string' ? p.tool.name : 'Bash',
-            cwd,
-            description: typeof p.tool.input?.description === 'string' ? p.tool.input.description : undefined,
-            // REV-H1: each named track branch's tip, so apply refuses the line when one moved since.
-            tipOf: (id) => git(cwd, ['rev-parse', '-q', '--verify', `refs/heads/${k.branchPrefix}${id}`]),
-          })
-        : null;
-    const final = require('./lib/approvalAsk.js').forMode(answer, p.permissionMode, { away });
+    ownerPushQuestion: mainSession ? () => Q.ownerPushQuestion(cwd, k) : undefined,
+    // Off switches (owner request 02.12): lib/pushGuard.js reads each value and falls back to the default when malformed.
+    irreversible: k.push?.irreversible,
+    unreadPush: k.push?.unreadAsk,
+    // share.trackingGuard warn: the tracking reason goes back as context (with the heavy run line, if any) and the
+    // push runs; stop (the default) denies it.
+    trackingGuard: k.share?.trackingGuard,
+    agentNetwork: k.guards?.agentNetwork,
+    warn: (text) => {
+      note = note ? `${note} ${text}` : text;
+    },
+  });
+  if (!answer) return quiet();
+  // An approval ask (lib/approvalAsk.js) is a deny in dontAsk and bypassPermissions, where no one sees the dialog.
+  // Away mode (AUTO-2, lib/awayMode.js): while the owner is away a main-session ask of any kind is a deny, and the
+  // exact line is queued as owner question ask-<n>, so no dialog ever waits on an empty chair.
+  const away =
+    answer.decision === 'ask' && mainSession && !guarded
+      ? require('./lib/awayMode.js').hookAway({
+          cfg: k,
+          folder: c.dataFolder(),
+          finding: answer,
+          command,
+          tool: tool ?? 'Bash',
+          cwd,
+          description: typeof p.tool.input?.description === 'string' ? p.tool.input.description : undefined,
+          // REV-H1: each named track branch's tip, so apply refuses the line when one moved since.
+          tipOf: (id) => c.git(cwd, ['rev-parse', '-q', '--verify', `refs/heads/${k.branchPrefix}${id}`]),
+        })
+      : null;
+  const final = require('./lib/approvalAsk.js').forMode(answer, p.permissionMode, { away });
+  return out(final.decision, `push-guard: ${final.reason}`, final.rule ?? 'other', 'push', final.package ?? null);
+}
 
-    answerWith(final.decision, `push-guard: ${final.reason}`, final.rule ?? 'other', 'push', final.package ?? null);
-  } catch (e) {
-    failSafe(input, e);
-  }
-});
+let input = '';
+if (!AS_LIBRARY) {
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (d) => (input += d));
+  process.stdin.on('end', () => {
+    if (loadError) failSafe(input, loadError);
+    try {
+      const p = HK.read(read(input));
+      const command = p?.tool.input?.command;
+      if (!p || typeof command !== 'string') process.exit(0);
+      const k = config();
+      // HOOK-TIMEOUT: a run that decides nothing (no row of its own, `logged`) but was slow writes one guard-slow row with
+      // its run time (lib/guardLog.js recordSlow), on whichever exit it takes. Synchronous, as an exit listener must be.
+      let logged = false;
+      process.on('exit', () => {
+        if (logged) return;
+        try {
+          const GL = require('./lib/guardLog.js');
+          GL.recordSlow({ guard: 'push', ms: GL.elapsedMs(), input: p }, { cfg: k });
+        } catch {
+          // error-ignored: the row is measurement only
+        }
+      });
+      // The decision (GT-M1: decideShell above, the same function the tests call); the answer and its row below.
+      const r = decideShell(p, { k });
+      // The heavy-run line of context (lib/heavyCommand.js), sent with whatever is answered.
+      const heavyNote = r.note ?? null;
+      // HOLE-1: what the answer says when the time budget ran out (budgetOut): the checks after that step were cut off,
+      // so "nothing found" is not known.
+      const budgetText = () =>
+        `The push guard ran out of its ${budgetMs >= 1000 ? `${Math.round(budgetMs / 100) / 10} s` : `${budgetMs} ms`} time budget ` +
+        `in ${budgetOut}, so it could not ` +
+        'finish its checks of this command (Claude Code stops the hook at 30 s, and a stopped guard refuses the call with ' +
+        'no reason). Nothing has run. Try again; if it keeps happening, git, gh or the secret scan is slow in this checkout.';
+      // The answer, and its row in the time log (lib/guardLog.js, guardLog.enabled): the guard and the rule, never the
+      // command. The append is synchronous, so it is done before the exit.
+      // pkg: the npm name of an npx-unknown decision (tc1 item 5), for the guard log row; never command text.
+      const answerWith = (decision, reason, rule, guard = 'push', pkg = null) => {
+        // FL-9 (lib/guardLog.js askHint, guards.askRepeatHint): the Nth ask of the same pattern in this session gets one
+        // more line with the smallest fix. It only adds text; the answer stays an ask.
+        if (decision === 'ask') {
+          const shape = require('./lib/guardLog.js').askShape(command);
+          const hint = require('./lib/guardLog.js').askHint({
+            guard,
+            rule,
+            shape,
+            session: p.session,
+            cfg: k,
+          });
+          if (hint) reason = `${reason}\n${hint}`;
+        }
+        // HOLE-1: a finding made while some check was cut off says so too.
+        if (budgetOut && rule !== 'time-budget') reason = `${reason}\n${budgetText()}`;
+        const out = HK.decision('PreToolUse', decision, reason);
+        if (heavyNote) out.hookSpecificOutput.additionalContext = heavyNote;
+        process.stdout.write(JSON.stringify(out));
+        logged = true;
+        try {
+          // ms (HOOK-TIMEOUT): the hook's run time up to this answer, so a slow guard shows next to its decision.
+          const GL = require('./lib/guardLog.js');
+          GL.recordHook({ guard, rule, decision, input: p, pkg, ms: GL.elapsedMs() }, { cfg: k });
+        } catch {
+          // error-ignored: the decision is written; the row is measurement only
+        }
+        process.exit(0);
+      };
+      if (r.decision) answerWith(r.decision, r.reason, r.rule, r.guard, r.pkg);
+      // A broken config and the main session: the plain exit, no other rule ran.
+      if (r.plain) process.exit(0);
+      // Cut off with no finding: an explicit question (the main session) or a deny (a queue agent), never a silent pass.
+      if (budgetOut) answerWith(r.guarded ? 'deny' : 'ask', `push-guard: ${budgetText()}`, 'time-budget');
+      if (heavyNote) process.stdout.write(JSON.stringify(HK.context('PreToolUse', heavyNote)));
+      process.exit(0);
+    } catch (e) {
+      failSafe(input, e);
+    }
+  });
+}
