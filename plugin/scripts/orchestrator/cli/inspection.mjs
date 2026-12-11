@@ -37,15 +37,15 @@ import path from 'node:path';
 import { a, CLI, CONFIG, die, FILE, FOLDER, HERE, LM, MAIN_TREE, read, require, ROOT, TIME_LOG, val } from './context.mjs';
 import { addTask, ensureProject } from './kickstart.mjs';
 
-const I = require('./lib/inspection.js');
+const I = () => require('./lib/inspection.js');
 /** The cap of the queue.mjs cancel child (LH-T6). */
 const CHILD_TIMEOUT_MS = 120_000;
-const GR = require('./lib/guardRegistry.js');
-const FS = require('./lib/failureSignature.js');
-const QA = require('./lib/queueArchive.js');
-const FR = require('./lib/findingRepeats.js');
-const KBG = require('./lib/knownBugGate.js');
-const QG = require('./lib/quickGate.js');
+const GR = () => require('./lib/guardRegistry.js');
+const FS = () => require('./lib/failureSignature.js');
+const QA = () => require('./lib/queueArchive.js');
+const FR = () => require('./lib/findingRepeats.js');
+const KBG = () => require('./lib/knownBugGate.js');
+const QG = () => require('./lib/quickGate.js');
 
 const STATE_FILE = path.join(FOLDER, 'inspection.json');
 const QUEUE_PATH = path.join(HERE, 'queue.mjs');
@@ -53,9 +53,9 @@ const DAY_MS = 86_400_000;
 /** The pulse scans at most this often. */
 const PULSE_EVERY_MS = 60 * 60_000;
 
-const setup = () => I.setupOf(CONFIG);
+const setup = () => I().setupOf(CONFIG);
 // The register resolves the setting (lib/store/families.js treeFileOf, family 'guards'); its default is GR.DEFAULT_FILE.
-const registryRel = () => String(require('./lib/store/families.js').treeFileOf('guards', CONFIG) || GR.DEFAULT_FILE);
+const registryRel = () => String(require('./lib/store/families.js').treeFileOf('guards', CONFIG) || GR().DEFAULT_FILE);
 /**
  * How a gate task ends with `guards add` (lib/knownBugGate.js gateTask record): the command and the registry file the
  * track writes in its worktree, so every gate task is recorded in the registry (0i section 3.7 point 5).
@@ -93,7 +93,7 @@ function readRegistry(tree) {
   } catch {
     raw = null;
   }
-  return { file, ...GR.parse(raw) };
+  return { file, ...GR().parse(raw) };
 }
 
 /** The gate and ciWatch rows of the time log from `fromMs` (null = the whole history). */
@@ -101,7 +101,7 @@ function timeRows(fromMs) {
   try {
     // GP-1: the proof rows (measures.proof, lib/guardProve.js) beside the gate rows, from the same text
     const raw = require('./lib/timeLogArchive.js').readText(TIME_LOG, { from: fromMs });
-    return [...FS.rowsFromText(raw), ...require('./lib/guardProve.js').rowsFromText(raw)];
+    return [...FS().rowsFromText(raw), ...require('./lib/guardProve.js').rowsFromText(raw)];
   } catch {
     return []; // no log yet
   }
@@ -111,7 +111,7 @@ function timeRows(fromMs) {
 function allTasks() {
   const queue = fs.existsSync(FILE) ? read() : { tasks: [] };
   const archived = {};
-  for (const o of QA.load(FOLDER).tasks) archived[o.id] = o;
+  for (const o of QA().load(FOLDER).tasks) archived[o.id] = o;
   return { tasks: queue.tasks ?? [], archived };
 }
 
@@ -122,8 +122,8 @@ function allTasks() {
 function scanAndPropose({ now = Date.now() } = {}) {
   const s = setup();
   const { tasks, archived } = allTasks();
-  const occurrences = FS.occurrences(timeRows(now - s.windowDays * DAY_MS));
-  const { state, due } = I.scan(readState(), { occurrences, tasks, archived, now, setup: s });
+  const occurrences = FS().occurrences(timeRows(now - s.windowDays * DAY_MS));
+  const { state, due } = I().scan(readState(), { occurrences, tasks, archived, now, setup: s });
   const added = [];
   const errors = [];
   if (due.length && fs.existsSync(FILE)) {
@@ -131,15 +131,15 @@ function scanAndPropose({ now = Date.now() } = {}) {
     if (!lite) ensureProject();
     const known = [...tasks, ...Object.values(archived)];
     for (const entry of due) {
-      const id = I.nextId(known);
-      const task = { ...I.proposalTask({ id, entry, cli: CLI, lite, registryFile: registryRel() }), ...(lite ? {} : { project: 'cicd' }) };
+      const id = I().nextId(known);
+      const task = { ...I().proposalTask({ id, entry, cli: CLI, lite, registryFile: registryRel() }), ...(lite ? {} : { project: 'cicd' }) };
       const r = addTask(task);
       if (!r.ok) {
         errors.push(`${entry.id}: ${r.output}`);
         continue;
       }
       known.push({ id });
-      I.recordProposal(state, entry.id, id, new Date(now).toISOString());
+      I().recordProposal(state, entry.id, id, new Date(now).toISOString());
       added.push({ id, entry });
     }
   }
@@ -159,7 +159,7 @@ const LEDGER_HISTORY_DAYS = 180;
  * @returns {{ setup: object, rows: object[], result: { entries: object[], due: object[], guardFailed: object[] }, classes: object[], tasks: object[] }}
  */
 export function ledgerScan({ now = Date.now() } = {}) {
-  const s = FR.setupOf(CONFIG);
+  const s = FR().setupOf(CONFIG);
   const classes = require('./lib/failureClasses.js').classesFor(MAIN_TREE).classes;
   const empty = { entries: [], due: [], guardFailed: [] };
   if (!s.repeats) return { setup: s, rows: [], result: empty, classes, tasks: [] };
@@ -167,8 +167,8 @@ export function ledgerScan({ now = Date.now() } = {}) {
   const { rows } = require('./lib/findingLog.js').read(undefined, { since, includeArchive: true });
   const { tasks, archived } = allTasks();
   const known = [...tasks, ...Object.values(archived)];
-  const guards = FR.guardsFrom({ registry: readRegistry(MAIN_TREE).registry, tasks: known });
-  return { setup: s, rows, result: FR.scan(rows, { now, setup: s, guards }), classes, tasks: known };
+  const guards = FR().guardsFrom({ registry: readRegistry(MAIN_TREE).registry, tasks: known });
+  return { setup: s, rows, result: FR().scan(rows, { now, setup: s, guards }), classes, tasks: known };
 }
 
 /**
@@ -181,25 +181,25 @@ export function ledgerScan({ now = Date.now() } = {}) {
 function ledgerPropose({ now = Date.now() } = {}) {
   const out = { added: [], errors: [] };
   try {
-    if (!FR.setupOf(CONFIG).proposals || !fs.existsSync(FILE)) return out;
+    if (!FR().setupOf(CONFIG).proposals || !fs.existsSync(FILE)) return out;
     const { result, classes, rows, setup } = ledgerScan({ now });
     // XR-3: the H/M findings a review judged catchable (gate, probe, test, instruction) ride on the same switch and the
     // same cap, after the repeats. The gate kind has the same title per class and area, so a repeat proposed above
     // is extended, not doubled, and one decline holds for both.
-    const entries = [...result.due, ...FR.catchableEntries(rows, { now, setup })];
+    const entries = [...result.due, ...FR().catchableEntries(rows, { now, setup })];
     if (!entries.length) return out;
     if (!LM.isLite(CONFIG)) ensureProject();
     for (const entry of entries) {
       const queue = read();
       const known = [...(queue.tasks ?? []), ...Object.values(allTasks().archived)];
       const line = entry.kind === 'instruction';
-      const title = line ? FR.instructionTitle(entry, classes) : FR.gateTitle(entry, classes);
-      const d = KBG.decide({ title, tasks: known, mode: 'propose', ...(line ? { kind: FR.isInstruction } : {}) });
+      const title = line ? FR().instructionTitle(entry, classes) : FR().gateTitle(entry, classes);
+      const d = KBG().decide({ title, tasks: known, mode: 'propose', ...(line ? { kind: FR().isInstruction } : {}) });
       // full: wait for a free slot (the next scan tries again); extend, exists, declined: nothing new to add.
       if (d.action !== 'add') continue;
-      const id = KBG.nextId(known);
+      const id = KBG().nextId(known);
       const recipe = line ? null : lastRecipeFor(entry.key);
-      const made = line ? FR.instructionTask(entry, { id, classes }) : FR.proposalTask(entry, { id, classes, record: guardRecord(), recipe });
+      const made = line ? FR().instructionTask(entry, { id, classes }) : FR().proposalTask(entry, { id, classes, record: guardRecord(), recipe });
       const task = { ...made, ...(queue.projects?.cicd ? { project: 'cicd' } : {}) };
       const r = addTask(task);
       if (!r.ok) {
@@ -265,8 +265,8 @@ export function inspectionDue() {
     const now = Date.now();
     if (Number.isFinite(last) && now - last < PULSE_EVERY_MS) return [];
     const { tasks, archived } = allTasks();
-    const occurrences = FS.occurrences(timeRows(now - s.windowDays * DAY_MS));
-    return I.scan(state, { occurrences, tasks, archived, now, setup: s }).due;
+    const occurrences = FS().occurrences(timeRows(now - s.windowDays * DAY_MS));
+    return I().scan(state, { occurrences, tasks, archived, now, setup: s }).due;
   } catch {
     return [];
   }
@@ -281,8 +281,8 @@ export function guardsBoard() {
   const { file, registry, error } = readRegistry(MAIN_TREE);
   const needsRows = registry.guards.some((g) => g?.kind === 'gate' && g?.command);
   return {
-    guards: { file: path.relative(MAIN_TREE, file).replace(/\\/g, '/'), error, ...GR.boardData(registry, needsRows ? timeRows(null) : []) },
-    inspection: { mode: s.mode, minRepeats: s.minRepeats, windowDays: s.windowDays, ...I.boardData(readState(), { registry }) },
+    guards: { file: path.relative(MAIN_TREE, file).replace(/\\/g, '/'), error, ...GR().boardData(registry, needsRows ? timeRows(null) : []) },
+    inspection: { mode: s.mode, minRepeats: s.minRepeats, windowDays: s.windowDays, ...I().boardData(readState(), { registry }) },
   };
 }
 
@@ -295,12 +295,12 @@ export function guardsBoard() {
  * @param {{ scripts?: Record<string, string> }} [opts] the project's package.json scripts (`npm run check` -> what it runs)
  */
 export function ciParityFacts({ scripts = {} } = {}) {
-  const s = FR.setupOf(CONFIG);
+  const s = FR().setupOf(CONFIG);
   const { registry, error } = readRegistry(MAIN_TREE);
   if (error) return {};
   return {
-    ...(s.quickGateCard ? { quickGate: { items: QG.items({ registry, gates: CONFIG.gates ?? {}, deployCommands: CONFIG.deployCommands ?? [] }) } } : {}),
-    ...(s.ciParityLift ? { guardKinds: QG.guardKinds(registry, { scripts }) } : {}),
+    ...(s.quickGateCard ? { quickGate: { items: QG().items({ registry, gates: CONFIG.gates ?? {}, deployCommands: CONFIG.deployCommands ?? [] }) } } : {}),
+    ...(s.ciParityLift ? { guardKinds: QG().guardKinds(registry, { scripts }) } : {}),
   };
 }
 
@@ -318,19 +318,19 @@ export function guardById(id) {
  * @param {{ tree?: string, rows?: object[], now?: number }} [opts]
  */
 export function idleGuardLines({ tree = ROOT, rows = null, now = Date.now() } = {}) {
-  const s = FR.setupOf(CONFIG);
+  const s = FR().setupOf(CONFIG);
   if (!s.idleGuardInfo) return [];
   const { registry, error } = readRegistry(tree);
   if (error || !registry.guards.some((g) => g?.kind === 'gate' && g?.command)) return [];
-  const list = QG.idle(registry, rows ?? timeRows(null), { now, days: s.idleGuardDays });
-  return QG.idleLines(list, { cli: CLI, quick: CONFIG.gates?.quick ?? [] });
+  const list = QG().idle(registry, rows ?? timeRows(null), { now, days: s.idleGuardDays });
+  return QG().idleLines(list, { cli: CLI, quick: CONFIG.gates?.quick ?? [] });
 }
 
 function cmdSnooze() {
   const ref = a[2];
-  if (!ref || ref.startsWith('--')) die(`inspection snooze <id> [--days ${I.SNOOZE_DAYS}]   (the proposal task or the signature id)`);
+  if (!ref || ref.startsWith('--')) die(`inspection snooze <id> [--days ${I().SNOOZE_DAYS}]   (the proposal task or the signature id)`);
   const state = readState() ?? { version: 1, entries: {} };
-  const r = I.snooze(state, ref, { days: val('--days') ?? I.SNOOZE_DAYS });
+  const r = I().snooze(state, ref, { days: val('--days') ?? I().SNOOZE_DAYS });
   if (r.error) die(r.error);
   saveState(state);
   if (r.proposal && fs.existsSync(FILE)) {
@@ -355,19 +355,19 @@ export function cmdInspection() {
   const json = a.includes('--json');
   if (!s.enabled) {
     if (json) console.log(JSON.stringify({ setup: s, entries: [] }, null, 2));
-    else for (const l of I.lines(null, { setup: s, cli: CLI })) console.log(l);
+    else for (const l of I().lines(null, { setup: s, cli: CLI })) console.log(l);
     return;
   }
   const r = scanAndPropose();
   const registry = readRegistry(MAIN_TREE).registry;
   if (json) {
-    console.log(JSON.stringify({ setup: s, proposed: [...r.added, ...r.ledger].map((x) => x.id), errors: r.errors, ...I.boardData(r.state, { registry }) }, null, 2));
+    console.log(JSON.stringify({ setup: s, proposed: [...r.added, ...r.ledger].map((x) => x.id), errors: r.errors, ...I().boardData(r.state, { registry }) }, null, 2));
     return;
   }
   for (const x of r.added) console.log(proposedLine(x));
   for (const x of r.ledger) console.log(ledgerLine(x));
   for (const e of r.errors) console.log(`A proposal could not be added: ${e}`);
-  for (const l of I.lines(r.state, { setup: s, registry, cli: CLI })) console.log(l);
+  for (const l of I().lines(r.state, { setup: s, registry, cli: CLI })) console.log(l);
 }
 
 function cmdGuardsAdd() {
@@ -381,7 +381,7 @@ function cmdGuardsAdd() {
     const task = tasks.find((o) => o.id === fromTask) ?? archived[fromTask];
     if (!task) die(`No task ${fromTask} in the queue or its archive.`);
     const entry = Object.values(readState()?.entries ?? {}).find((e) => e?.proposal === fromTask) ?? null;
-    input = GR.fromTask({ task, entry });
+    input = GR().fromTask({ task, entry });
   }
   const lesson = val('--against');
   const signature = val('--signature');
@@ -413,10 +413,10 @@ function cmdGuardsAdd() {
     if (error) die(`${file}: ${error}. Fix the file first; nothing was written.`);
     // The id: above this tree's highest G-<n> and above every G-id handed out from this data folder (any branch). Only
     // reserved when the entry is valid; an id the registry already has is refused by addGuard.
-    const floor = Number(GR.nextId(registry).slice(2));
-    const r = GR.addGuard(registry, input, { classes, id: () => st.nextId('G', { atLeast: floor }) });
+    const floor = Number(GR().nextId(registry).slice(2));
+    const r = GR().addGuard(registry, input, { classes, id: () => st.nextId('G', { atLeast: floor }) });
     if (r.error.length) die(`Not added:\n${r.error.map((e) => `  - ${e}`).join('\n')}`);
-    writeAtomic(file, GR.serialize(registry));
+    writeAtomic(file, GR().serialize(registry));
     console.log(`Added ${r.guard.id} [${r.guard.kind}] ${r.guard.title} to ${path.relative(ROOT, file).replace(/\\/g, '/')}. Commit the file with the change.`);
   });
 }
@@ -427,9 +427,9 @@ function cmdGuardsRetire() {
   store().withLock(() => {
     const { file, registry, error } = readRegistry(ROOT);
     if (error) die(`${file}: ${error}. Fix the file first; nothing was written.`);
-    const problem = GR.retire(registry, id);
+    const problem = GR().retire(registry, id);
     if (problem) die(problem);
-    writeAtomic(file, GR.serialize(registry));
+    writeAtomic(file, GR().serialize(registry));
   });
   console.log(`${id}: retired (the entry stays in the registry). Commit the file.`);
 }
@@ -441,9 +441,9 @@ function cmdGuardsFixture() {
   store().withLock(() => {
     const { file, registry, error } = readRegistry(ROOT);
     if (error) die(`${file}: ${error}. Fix the file first; nothing was written.`);
-    const problem = GR.setFixture(registry, id, fixture);
+    const problem = GR().setFixture(registry, id, fixture);
     if (problem) die(problem);
-    writeAtomic(file, GR.serialize(registry));
+    writeAtomic(file, GR().serialize(registry));
   });
   const there = fs.existsSync(path.join(ROOT, fixture));
   console.log(`${id}: red fixture ${fixture}${there ? '' : ' (no such file in this tree yet)'}. Commit the file with the fixture.`);
@@ -456,15 +456,15 @@ function cmdGuardsFixture() {
  * @returns {{ message: string, fix: string }|null}
  */
 export function fixtureDoctorLine({ tree = ROOT } = {}) {
-  if (!FR.setupOf(CONFIG).fixtureCheck) return null;
+  if (!FR().setupOf(CONFIG).fixtureCheck) return null;
   const { registry, error } = readRegistry(tree);
   if (error) return null;
-  return GR.fixtureLine(GR.withoutFixture(registry, { exists: (p) => fs.existsSync(path.join(tree, p)) }), { cli: CLI });
+  return GR().fixtureLine(GR().withoutFixture(registry, { exists: (p) => fs.existsSync(path.join(tree, p)) }), { cli: CLI });
 }
 
 /** WARN lines for ids that appear more than once (a merge or a hand edit before ids were reserved). */
 function duplicateLines(registry, rel) {
-  return GR.duplicateIds(registry).map(
+  return GR().duplicateIds(registry).map(
     (d) => `WARN: ${d.id} appears ${d.count} times in ${rel}. Give all but one a new id by hand (the next free one is reserved by ${CLI} guards add), then commit.`,
   );
 }
@@ -478,11 +478,11 @@ export function cmdGuards() {
   const rows = timeRows(null);
   const rel = path.relative(ROOT, file).replace(/\\/g, '/');
   if (a.includes('--json')) {
-    console.log(JSON.stringify({ file: rel, error, ...GR.boardData(registry, rows) }, null, 2));
+    console.log(JSON.stringify({ file: rel, error, ...GR().boardData(registry, rows) }, null, 2));
     return;
   }
   if (error) console.log(`${rel}: ${error}`);
-  for (const l of GR.lines(registry, rows, { cli: CLI, file: rel })) console.log(l);
+  for (const l of GR().lines(registry, rows, { cli: CLI, file: rel })) console.log(l);
   for (const l of duplicateLines(registry, rel)) console.log(l);
   // A gate guard that no gate has run since it was built (learning.idleGuardDays): INFO, never a stop.
   for (const l of idleGuardLines({ tree: ROOT, rows })) console.log(l);

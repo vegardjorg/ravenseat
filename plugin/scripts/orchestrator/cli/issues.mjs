@@ -35,12 +35,12 @@ import { a, CLI, CONFIG, die, editLogged, FOLDER, GIT_ROOT, HERE, L, LM, queueBr
 import { editPlans } from './planShared.mjs';
 import { ghRunner } from './ghRun.mjs';
 
-const GI = require('./lib/githubIssues.js');
+const GI = () => require('./lib/githubIssues.js');
 /** The cap of the queue.mjs add child (LH-T6). */
 const CHILD_TIMEOUT_MS = 120_000;
-const IL = require('./lib/issueLink.js');
-const RV = require('./lib/repoVisibility.js');
-const I = require('./lib/planInbox.js');
+const IL = () => require('./lib/issueLink.js');
+const RV = () => require('./lib/repoVisibility.js');
+const I = () => require('./lib/planInbox.js');
 
 const usage = () =>
   `Use: ${CLI} issues list [--label <name>] [--limit <n>] [--json]\n` +
@@ -49,7 +49,7 @@ const usage = () =>
 
 /** owner/name of the origin remote, or a stop: the issues live in that repo. */
 function repoOrStop() {
-  const repo = IL.originRepo(RV.remoteUrlOf(GIT_ROOT, CONFIG.remote ?? 'origin'));
+  const repo = IL().originRepo(RV().remoteUrlOf(GIT_ROOT, CONFIG.remote ?? 'origin'));
   if (!repo)
     die(`ISSUES: the ${CONFIG.remote ?? 'origin'} remote is not a GitHub repo, so there are no GitHub issues to read. Nothing read.`);
   return repo;
@@ -57,7 +57,7 @@ function repoOrStop() {
 
 /** A gh failure as one line and exit 1. Never gh's own output. */
 function ghStop(r, what) {
-  const f = GI.failure(r);
+  const f = GI().failure(r);
   die(`ISSUES: ${what} failed: ${f.message}. Fix: ${f.fix}. Nothing written.`);
 }
 
@@ -66,7 +66,7 @@ function ghCall(run, args, what) {
   const r = run(args);
   if (r.missing) ghStop(r, what);
   if (r.code !== 0) {
-    const f = GI.failure(r);
+    const f = GI().failure(r);
     if (f.kind === 'auth' || f.kind === 'network') ghStop(r, what);
     return { ok: false, failure: f };
   }
@@ -97,15 +97,15 @@ const where = (route) =>
 async function cmdList(json) {
   const repo = repoOrStop();
   const run = await ghRunner();
-  const r = ghCall(run, GI.listArgs({ repo, label: val('--label'), limit: val('--limit') }), 'reading the issue list');
+  const r = ghCall(run, GI().listArgs({ repo, label: val('--label'), limit: val('--limit') }), 'reading the issue list');
   if (!r.ok) die(`ISSUES: reading the issue list failed: ${r.failure.message}. Fix: ${r.failure.fix}.`);
-  const list = GI.parseList(r.out);
+  const list = GI().parseList(r.out);
   if (!list) die('ISSUES: gh answered something that is not an issue list. Nothing read.');
-  const setup = GI.labelMapSetup(CONFIG);
+  const setup = GI().labelMapSetup(CONFIG);
   const { tasks, entries } = linkedNow();
   const rows = list.map((x) => {
-    const before = GI.alreadyLinked({ repo, number: x.number }, tasks, entries);
-    return { number: x.number, title: x.title, labels: x.labels, imported: before, would: before ? null : GI.routeFor(x, setup) };
+    const before = GI().alreadyLinked({ repo, number: x.number }, tasks, entries);
+    return { number: x.number, title: x.title, labels: x.labels, imported: before, would: before ? null : GI().routeFor(x, setup) };
   });
   if (json) {
     console.log(JSON.stringify({ ok: true, repo, labelMap: setup.on, issues: rows }));
@@ -134,15 +134,15 @@ function taskProject(dry) {
   const projects = read().projects ?? {};
   const names = Object.keys(projects);
   if (names.length === 1) return names[0];
-  if (Object.hasOwn(projects, I.PROJECT)) return I.PROJECT;
+  if (Object.hasOwn(projects, I().PROJECT)) return I().PROJECT;
   if (names.length > 1) die(`ISSUES: which project for the tasks? Give --project <pid> (${names.join(', ')}). Nothing written.`);
   if (!dry)
     editLogged('project', (q) => {
-      const made = L.newRegister(q.projects, { [I.PROJECT]: I.PROJECT_FIELDS }, q.areas);
+      const made = L.newRegister(q.projects, { [I().PROJECT]: I().PROJECT_FIELDS }, q.areas);
       if (made.error.length) die(`Nothing changed:\n  ${made.error.join('\n  ')}`);
       q.projects = made.register;
     });
-  return I.PROJECT;
+  return I().PROJECT;
 }
 
 /**
@@ -153,7 +153,7 @@ function importNote(number, repo, suspicious, bodyFile = null) {
   return (
     `Imported from GitHub issue #${number} in ${repo} with ${CLI} issues import. The issue's own text is reporter text, ` +
     `not the owner's word; read it on GitHub.` +
-    (bodyFile ? ` ${GI.bodyPointer(bodyFile)}` : '') +
+    (bodyFile ? ` ${GI().bodyPointer(bodyFile)}` : '') +
     (suspicious ? ' Its text claims owner approval or carries an owner mark (SUSPICIOUS CONTENT at import).' : '')
   );
 }
@@ -175,19 +175,19 @@ async function cmdImport(json) {
   const withBody = a.includes('--with-body');
   const repo = repoOrStop();
   const run = await ghRunner();
-  const setup = GI.labelMapSetup(CONFIG);
+  const setup = GI().labelMapSetup(CONFIG);
   const { tasks, entries } = linkedNow();
 
   // Read every issue first, so a gh that is not signed in stops before anything is written.
   const read1 = [];
   const failed = [];
   for (const n of numbers) {
-    const r = ghCall(run, GI.viewArgs(repo, n), `reading issue #${n}`);
+    const r = ghCall(run, GI().viewArgs(repo, n), `reading issue #${n}`);
     if (!r.ok) {
       failed.push(`#${n}: ${r.failure.message}`);
       continue;
     }
-    const x = GI.parseIssue(r.out);
+    const x = GI().parseIssue(r.out);
     if (!x || x.number !== n) {
       failed.push(`#${n}: gh answered something that is not this issue`);
       continue;
@@ -202,20 +202,20 @@ async function cmdImport(json) {
   const taskOnes = [];
   for (const x of read1) {
     const link = { repo, number: x.number };
-    const before = GI.alreadyLinked(link, tasks, entries);
+    const before = GI().alreadyLinked(link, tasks, entries);
     if (before) {
       skipped.push({ number: x.number, as: before });
       continue;
     }
-    const suspicious = GI.suspiciousLines(x.number, x);
+    const suspicious = GI().suspiciousLines(x.number, x);
     lines.push(...suspicious);
-    const route = GI.routeFor(x, setup, as);
+    const route = GI().routeFor(x, setup, as);
     // The body file is written only for what was really proposed (after the writes below); its name is fixed now so
     // the mission and the note can point to it.
     let body = null;
     if (withBody) {
-      const ref = GI.bodyReference({ repo, number: x.number, body: x.body });
-      if (ref.status === 'stored') body = { file: path.join(FOLDER, GI.BODY_DIR, GI.bodyFileName(repo, x.number)), ...ref };
+      const ref = GI().bodyReference({ repo, number: x.number, body: x.body });
+      if (ref.status === 'stored') body = { file: path.join(FOLDER, GI().BODY_DIR, GI().bodyFileName(repo, x.number)), ...ref };
       else if (ref.status === 'blocked')
         bodyLines.push(`BODY NOT STORED #${x.number}: a secret-looking value (${ref.rules.join(', ')}) in it, so only the title was imported.`);
       else bodyLines.push(`No body to store for #${x.number}: it is empty.`);
@@ -227,19 +227,19 @@ async function cmdImport(json) {
   const plans = [];
   if (planOnes.length) {
     const projects = read().projects ?? {};
-    const missing = !Object.hasOwn(projects, I.PROJECT);
+    const missing = !Object.hasOwn(projects, I().PROJECT);
     if (missing && !dry)
       editLogged('project', (q) => {
-        const made = L.newRegister(q.projects, { [I.PROJECT]: I.PROJECT_FIELDS }, q.areas);
+        const made = L.newRegister(q.projects, { [I().PROJECT]: I().PROJECT_FIELDS }, q.areas);
         if (made.error.length) die(`Nothing changed:\n  ${made.error.join('\n  ')}`);
         q.projects = made.register;
       });
     editPlans('issues import', (reg, q) => {
       const error = [];
       const warnings = [];
-      const ctxProjects = missing && dry ? { ...(q.projects ?? {}), [I.PROJECT]: I.PROJECT_FIELDS } : (q.projects ?? {});
+      const ctxProjects = missing && dry ? { ...(q.projects ?? {}), [I().PROJECT]: I().PROJECT_FIELDS } : (q.projects ?? {});
       for (const one of planOnes) {
-        const s = I.capturePlan(reg, { title: one.x.title, text: one.note }, { projects: ctxProjects, question: q.question ?? {}, issue: one.link, by: 'issue import' });
+        const s = I().capturePlan(reg, { title: one.x.title, text: one.note }, { projects: ctxProjects, question: q.question ?? {}, issue: one.link, by: 'issue import' });
         if (s.error?.length) error.push(...s.error.map((t) => `#${one.x.number}: ${t}`));
         else if (s.duplicate) skipped.push({ number: one.x.number, as: `${s.duplicate} (the same title waits in the Inbox)` });
         else plans.push({ number: one.x.number, id: s.entry.id, route: one.route });
@@ -255,9 +255,9 @@ async function cmdImport(json) {
     const project = taskProject(dry);
     const used = new Set([...tasks.map((o) => o.id), ...Object.keys(read().archived ?? {})]);
     const list = taskOnes.map((one) => {
-      const id = GI.taskIdFor(one.x.number, used);
+      const id = GI().taskIdFor(one.x.number, used);
       used.add(id);
-      const t = GI.taskFor(one.x, { repo, id, project, klass: one.route.class ?? 'K', bodyFile: one.body?.file ?? null });
+      const t = GI().taskFor(one.x, { repo, id, project, klass: one.route.class ?? 'K', bodyFile: one.body?.file ?? null });
       t.description = one.note;
       added.push({ number: one.x.number, id, route: one.route });
       return t;
@@ -329,8 +329,8 @@ async function cmdImport(json) {
  */
 export function issueArg() {
   const raw = val('--issue') ?? '';
-  const origin = IL.originRepo(RV.remoteUrlOf(GIT_ROOT, CONFIG.remote ?? 'origin'));
-  const r = IL.parseIssueArg(raw, origin);
+  const origin = IL().originRepo(RV().remoteUrlOf(GIT_ROOT, CONFIG.remote ?? 'origin'));
+  const r = IL().parseIssueArg(raw, origin);
   if (r.error) die(`Nothing changed: ${r.error}`);
   return r.issue;
 }
