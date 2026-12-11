@@ -303,6 +303,115 @@ describe('merge --batch: one gate run for N merges (red first)', { concurrent: t
   });
 });
 
+// ---- BM-2b L5: the resume on the other bases and a half-done done step (the test above covers only base_before) ------
+// A describe of its own: its temp repos run after the one above, not on top of it (each test merges a batch first).
+describe('BM-2b L5: merge --batch --resume on a moved base, a base at or past the tip, a half-done done step', { concurrent: true, timeout: 240_000 }, () => {
+
+  /** A batch of `ids` merged for real, then the merge state a cut-off run leaves (`cutOff`), the queue as `p.tasks`. */
+  async function landedBatch(ids: string[]) {
+    const p = project();
+    for (const id of ids) p.track(id, { [`${id.toLowerCase()}.txt`]: `${id}\n` });
+    expect((await p.run('merge', '--batch', '--without-fill')).code).toBe(0);
+    const tip = p.g(['rev-parse', 'develop']);
+    const landed = ids.map((id) => {
+      const t = p.find(id);
+      return { id, branch: `queue/${id}`, tip: (t.gate_check as { tip: string }).tip, commit: t.merge_commit, head_start: null, diff_lines: 1, name: `${id.toLowerCase()}.txt` };
+    });
+    const stateFile = path.join(p.folder, 'merge-state---batch.json');
+    const cutOff = (extra: Record<string, unknown>) =>
+      fs.writeFileSync(
+        stateFile,
+        JSON.stringify({
+          task: '--batch', kind: 'batch', base: 'develop', base_before: p.start, tip, gate_runs: 1,
+          plan: ['ff', 'verdict', 'done', 'tidy'], steps_done: [], done_ids: [], landed, ...extra,
+        }),
+      );
+    const commitOn = (file: string) => {
+      fs.writeFileSync(path.join(p.repo, file), `${file}\n`);
+      p.g(['add', '--', file]);
+      p.g(['commit', '-q', '-m', `other work: ${file}`]);
+      return p.g(['rev-parse', 'develop']);
+    };
+    return { p, tip, landed, cutOff, stateFile, commitOn };
+  }
+
+  it('BM-2b L5: a resume on a base that moved away (the batch not in it) lands nothing, clears the state, the tasks stay in review', async () => {
+    const { p, cutOff, stateFile, commitOn } = await landedBatch(['A', 'B']);
+    p.g(['reset', '-q', '--hard', p.start]);
+    const moved = commitOn('other.txt');
+    p.writeQueue();
+    cutOff({});
+    const r = await p.run('merge', '--batch', '--resume', '--without-fill');
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('NOT MERGED: develop is at');
+    expect(r.out).toContain('A, B stay in review');
+    expect(p.g(['rev-parse', 'develop'])).toBe(moved);
+    expect(p.find('A').status).toBe('review');
+    expect(p.find('B').status).toBe('review');
+    expect(fs.existsSync(stateFile)).toBe(false);
+  });
+
+  it('BM-2b L5: a resume on a base already at the tip skips the fast-forward and finishes', async () => {
+    // At the tip: the crash came after the fast-forward, before it was recorded.
+    const at = await landedBatch(['A', 'B']);
+    at.p.writeQueue();
+    at.cutOff({});
+    const r = await at.p.run('merge', '--batch', '--resume', '--without-fill');
+    expect(r.out).toContain('BATCH DONE: 2 task(s)');
+    expect(r.code).toBe(0);
+    expect(at.p.g(['rev-parse', 'develop'])).toBe(at.tip);
+    expect(at.p.firstParent()).toEqual(["Merge branch 'queue/A' into develop", "Merge branch 'queue/B' into develop"]);
+    for (const [i, id] of ['A', 'B'].entries()) {
+      expect(at.p.find(id).status).toBe('done');
+      expect(at.p.find(id).merge_commit).toBe(at.landed[i].commit);
+    }
+    expect(fs.existsSync(at.stateFile)).toBe(false);
+  });
+
+  it('BM-2b L5: a resume on a base past the tip (the tip in it) never moves the base back and finishes', async () => {
+    // Past it: someone merged on top meanwhile; the base holds the tip, so it is never moved back.
+    const past = await landedBatch(['A', 'B']);
+    const later = past.commitOn('later.txt');
+    past.p.writeQueue();
+    past.cutOff({});
+    const r2 = await past.p.run('merge', '--batch', '--resume', '--without-fill');
+    expect(r2.out).toContain('BATCH DONE: 2 task(s)');
+    expect(r2.code).toBe(0);
+    expect(past.p.g(['rev-parse', 'develop'])).toBe(later);
+    expect(past.p.find('A').status).toBe('done');
+    expect(past.p.find('B').status).toBe('done');
+    expect(fs.existsSync(past.stateFile)).toBe(false);
+  });
+
+  it('BM-2b L5: a half-done done step: a task in done_ids is left alone, one set done without its record gets only the record', async () => {
+    const { p, landed, cutOff, stateFile } = await landedBatch(['A', 'B', 'C']);
+    // A: its done step ran to the end (in done_ids). B: set done ran, the crash came before the record. C: not reached.
+    const a0 = p.find('A');
+    const b0 = { ...p.find('B') };
+    for (const k of ['merge_commit', 'verification', 'merge_batch', 't_merge', 'changed_files', 'diff_lines']) delete b0[k];
+    p.tasks[0] = a0;
+    p.tasks[1] = b0 as Task;
+    p.writeQueue();
+    cutOff({ steps_done: ['ff', 'verdict'], done_ids: ['A'] });
+    const r = await p.run('merge', '--batch', '--resume', '--without-fill');
+    expect(r.out).toContain('BATCH DONE: 3 task(s)');
+    expect(r.code).toBe(0);
+    expect(r.out).not.toContain('MERGED A:');
+    expect(r.out).toContain('MERGED B:');
+    expect(r.out).toContain('MERGED C:');
+    expect(p.find('A')).toEqual(a0);
+    const b = p.find('B');
+    expect(b.merge_commit).toBe(landed[1].commit);
+    expect((b.verification as { sha: string }).sha).toBe(landed[1].commit);
+    expect(b.changed_files).toEqual(['b.txt']);
+    // set done ran once for B (its remark once), not again on the resume.
+    expect(JSON.stringify(b.remarks).split('merged with ravenseat merge --batch')).toHaveLength(2);
+    expect(p.find('C').status).toBe('done');
+    expect(p.find('C').merge_commit).toBe(landed[2].commit);
+    expect(fs.existsSync(stateFile)).toBe(false);
+  });
+});
+
 describe('merge --batch: a red batch', { concurrent: true, timeout: 240_000 }, () => {
   it('leaves develop untouched while it searches, isolates the culprit with only the red files, and lands the rest', async () => {
     const p = project();
@@ -785,6 +894,96 @@ describe('RV-BM2: the pure verdict rules', { concurrent: true, timeout: 240_000 
     // Known green (trusted evidence): no base run, the search as before.
     const known = BM.findCulprit({ base: 'base', chain, gateRed: (s: string) => s !== 'base' && s >= 'c2', baseGreen: true });
     expect(known).toMatchObject({ id: 'T2', fullRuns: 2 }); // prefixes 1 and 2, no base run
+  });
+
+  it('BM-2b L3: a lone red tip with every prefix green is gated again before the last task is blamed', async () => {
+    const chain = ['T1', 'T2', 'T3'].map((id, i) => ({ id, commit: `c${i + 1}` }));
+    const asked: string[] = [];
+    const gateRed = (redTip: boolean | null) => (s: string) => {
+      asked.push(s);
+      return s === 'c3' ? redTip : false;
+    };
+    // The batch gate's one red on the tip was a flake: green when the tip is gated again, so T3 is not blamed.
+    const flake = BM.findCulprit({ base: 'base', chain, gateRed: gateRed(false) });
+    expect(flake).toMatchObject({ id: null, index: -1, fullRuns: 4 });
+    expect(flake.how).toMatch(/flake/);
+    expect(asked).toEqual(['base', 'c1', 'c2', 'c3']);
+    // Red again: T3 is the culprit, with the extra run counted.
+    asked.length = 0;
+    const red = BM.findCulprit({ base: 'base', chain, gateRed: gateRed(true) });
+    expect(red).toMatchObject({ id: 'T3', index: 2, fullRuns: 4, baseChecked: true });
+    expect(red.how).toMatch(/red again on the batch tip/);
+    expect(asked).toEqual(['base', 'c1', 'c2', 'c3']);
+    // No verdict on the second tip run: nobody is blamed.
+    expect(BM.findCulprit({ base: 'base', chain, gateRed: gateRed(null) })).toMatchObject({ id: null, notRun: true, fullRuns: 4 });
+    // Base known green: the prefixes and the tip, no base run.
+    asked.length = 0;
+    expect(BM.findCulprit({ base: 'base', chain, gateRed: gateRed(true), baseGreen: true })).toMatchObject({ id: 'T3', fullRuns: 3 });
+    expect(asked).toEqual(['c1', 'c2', 'c3']);
+    // A batch of one: its only red is the batch gate's too, so the tip is gated again as well.
+    asked.length = 0;
+    const one = BM.findCulprit({ base: 'base', chain: chain.slice(0, 1), gateRed: (s: string) => (asked.push(s), false) });
+    expect(one).toMatchObject({ id: null, fullRuns: 2 });
+    expect(asked).toEqual(['base', 'c1']);
+    expect(BM.findCulprit({ base: 'base', chain: chain.slice(0, 1), gateRed: (s: string) => s === 'c1' })).toMatchObject({ id: 'T1', fullRuns: 2 });
+    // A culprit before the last task keeps the search as it was: no extra run.
+    expect(BM.findCulprit({ base: 'base', chain, gateRed: (s: string) => s !== 'base' && s >= 'c2' })).toMatchObject({ id: 'T2', fullRuns: 3 });
+  });
+
+  it('BM-2b L2: writeDoneRecord is the one done record a solo merge and a batch merge write', async () => {
+    const verified = { status: 'verified', checks: ['quick gates'] };
+    const now = Date.parse('2026-12-11T10:00:00.000Z');
+    const at = '2026-12-11T10:00:00.000Z';
+    // A solo merge, first run: t_merge fresh (an earlier one is replaced), the block closed, the conflict gone.
+    const solo: Record<string, unknown> = {
+      id: 'A', t_merge: '2026-01-01T00:00:00.000Z', blocks: [{ code: 'gate-red', from: '2026-01-01T00:00:00.000Z' }],
+      merge_conflict: { files: ['x'] },
+    };
+    BM.writeDoneRecord(solo, { verified, commit: 'c1', now, diffLines: 3, name: 'a.txt\nb.txt\na.txt\n', reviewStart: () => '2026-01-01T01:00:00.000Z' });
+    expect(solo).toMatchObject({
+      verification: { ...verified, sha: 'c1' }, t_merge: at, merge_commit: 'c1', diff_lines: 3, changed_files: ['a.txt', 'b.txt'],
+      t_review: '2026-01-01T01:00:00.000Z',
+    });
+    expect(solo.merge_conflict).toBeUndefined();
+    expect(solo.merge_batch).toBeUndefined();
+    expect((solo.blocks as { to?: string }[])[0].to).toBe(at);
+    // A batch on a resume: the first run's t_merge and t_review stay, merge_batch carries that t_merge.
+    const batch: Record<string, unknown> = { id: 'B', t_merge: '2026-12-11T09:00:00.000Z', t_review: 'kept' };
+    BM.writeDoneRecord(batch, {
+      verified, commit: 'c2', now, resume: true, reviewStart: () => 'later', batch: { tip: 'tip', base: 'base', tasks: ['A', 'B'] },
+    });
+    expect(batch).toMatchObject({
+      t_merge: '2026-12-11T09:00:00.000Z', t_review: 'kept', merge_commit: 'c2',
+      merge_batch: { tip: 'tip', base: 'base', tasks: ['A', 'B'], at: '2026-12-11T09:00:00.000Z' },
+    });
+    expect(batch.diff_lines).toBeUndefined();
+    expect(batch.changed_files).toBeUndefined();
+    // A resume with no t_merge yet sets it; no commit: sha null and merge_commit left as it was.
+    const none: Record<string, unknown> = { id: 'C', merge_commit: 'old' };
+    BM.writeDoneRecord(none, { verified, now, resume: true });
+    expect(none).toMatchObject({ verification: { ...verified, sha: null }, merge_commit: 'old', t_merge: at });
+  });
+
+  it('BM-2b L4: a stuck done step names the way out, and skipDone lets the resume pass that task', async () => {
+    const tip = 'a'.repeat(40);
+    const lines = BM.doneStopLines({ id: 'B', err: 'the task is no longer in the queue', base: 'develop', tip, cli: 'ravenseat' });
+    expect(lines[0]).toBe(`STOP in the step done for B: the task is no longer in the queue. develop holds the batch at ${tip.slice(0, 12)}.`);
+    expect(lines.join('\n')).toContain('ravenseat merge --batch --resume runs the steps that are left');
+    expect(lines.join('\n')).toContain('ravenseat merge --batch --resume --skip B');
+    const now = Date.parse('2026-12-11T10:00:00.000Z');
+    const state = { base: 'develop', tip, landed: [{ id: 'A' }, { id: 'B' }], steps_done: ['ff', 'verdict'], done_ids: ['A'] } as Record<string, unknown>;
+    expect(BM.skipDone(state, 'X', { now })).toMatchObject({ ok: false });
+    expect(BM.skipDone(state, null, { now })).toMatchObject({ ok: false });
+    expect(state.done_ids).toEqual(['A']);
+    const s = BM.skipDone(state, 'B', { now });
+    expect(s.ok).toBe(true);
+    expect(s.lines.join('\n')).toMatch(/SKIP B: .*develop/);
+    expect(state.done_ids).toEqual(['A', 'B']);
+    expect(state.skipped).toEqual([{ id: 'B', at: '2026-12-11T10:00:00.000Z' }]);
+    // A task whose done step already ran: nothing to skip, nothing added twice.
+    expect(BM.skipDone(state, 'A', { now })).toMatchObject({ ok: true });
+    expect(state.done_ids).toEqual(['A', 'B']);
+    expect(state.skipped).toHaveLength(1);
   });
 
   it('receiveWaived: deferred or timeout on exactly this tip, unless another run on the tip decides', async () => {

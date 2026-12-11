@@ -31,7 +31,10 @@
 //     diff holds a failing file when exactly one does (checked: red on its prefix, green on the one before), else a binary
 //     search over the prefixes (base+T1, base+T1+T2, ...) with only the failing files. Unknown files: the same search
 //     with full gate runs (bors). The culprit is dropped, the rest is packed again from the base head and gated once more
-//     (K-1). A culprit that cannot be isolated leaves the base untouched.
+//     (K-1). A culprit that cannot be isolated leaves the base untouched. BM-2b: a full-gate search that lands on the
+//     last task gates the tip again first (its red was one run): green there is a flake, no task is blamed.
+//   * Done (BM-2b): the done record of a merge, solo or batch, is written by one function (writeDoneRecord); a resume
+//     whose done step stops on a task names the way out (doneStopLines) and `--resume --skip <id>` passes it (skipDone).
 //
 //   * Cost (MB-1, BM-1 section 2): a task whose quick-gate pick is under MIN_SHARE of the test files merges solo, and
 //     the plan's verdict weighs sum(share) x Q (quick gate, full pick) against COST_FACTOR x F (full run) from
@@ -507,9 +510,25 @@ function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, file
       return { id: null, index: -1, how: `the full gate is red on the base ${short(base)} too: the base, not a task`, runs: 0, fullRuns };
     baseChecked = true;
   }
-  if (n === 1) return { id: chain[0].id, index: 0, how: 'the only task in the batch (red on it, green on the base)', runs: 0, fullRuns, baseChecked };
+  // BM-2b L3: the red on the batch tip is one run (the batch gate), and firstRed never runs the tip itself. When the
+  // search lands on the last task (every prefix before it green, or a batch of one), that single red is all the blame
+  // would rest on, so the tip is gated again first: green there is a flake (no task is blamed), null is no verdict.
+  const lastTask = (how, runsSoFar) => {
+    const tip = prefixAt(base, chain, n);
+    const runs = runsSoFar + 1;
+    const again = gateRed(tip);
+    if (again == null) return { ...noVerdict(`the batch tip ${short(tip)} (full gate, run again)`, 0, runs), baseChecked };
+    if (!again)
+      return {
+        id: null, index: -1, runs: 0, fullRuns: runs, baseChecked,
+        how: `the full gate is green on the batch tip ${short(tip)} when run again, with every prefix before it green: a flake, no task is blamed`,
+      };
+    return { id: chain[n - 1].id, index: n - 1, how: `${how}, red again on the batch tip`, runs: 0, fullRuns: runs, baseChecked };
+  };
+  if (n === 1) return lastTask('the only task in the batch (red on it, green on the base)', fullRuns);
   const s = firstRed(0, n, (k) => gateRed(prefixAt(base, chain, k)));
   if (s.notRun) return { ...noVerdict('a prefix of the batch (full gate)', 0, fullRuns + s.runs), baseChecked };
+  if (s.k === n) return lastTask('the first prefix on which the full gate is red', fullRuns + s.runs);
   return { id: chain[s.k - 1].id, index: s.k - 1, how: 'the first prefix on which the full gate is red', runs: 0, fullRuns: fullRuns + s.runs, baseChecked };
 }
 
@@ -583,6 +602,79 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
     landed: [], tip: null, culprits, gateRuns, fileRuns,
     waiting: [...pool.map((x) => ({ id: x.id, reason: 'the batch was still red' })), ...waiting],
     stop: `still red after ${setup.maxRounds} gate round(s)`,
+  };
+}
+
+// ---- The done record and the done step of a resume (BM-2b) -------------------------------------------------------------
+
+/**
+ * BM-2b L2 (PL-FINDING-25): the done record a merge writes on the task, the ONE writer for the solo merge
+ * (cli/merge/afterMerge.mjs) and the batch (cli/merge.mjs doneBatchTask), so the two cannot drift apart. Mutates `ox`
+ * (the task inside the queue edit) and returns it: verification (with the merge commit as its sha), t_merge (fresh on a
+ * first run, kept on a resume so a second run does not move the merge time), merge_commit (when known), merge_batch (a
+ * batch only, at that t_merge), diff_lines and changed_files (when measured), t_review (the first reviewer start, never
+ * replaced), the open block closed and merge_conflict gone. Pure apart from `reviewStart(ox)` (the caller's time log
+ * read; a value works too).
+ * @param {object} ox the task
+ * @param {{ verified: object, commit?: string|null, resume?: boolean, now?: number, diffLines?: number|null,
+ *   name?: string|null, reviewStart?: Function|string|null, batch?: { tip: string, base: string, tasks: string[] }|null }} x
+ */
+function writeDoneRecord(ox, { verified, commit = null, resume = false, now = Date.now(), diffLines = null, name = null, reviewStart = null, batch = null }) {
+  const at = new Date(now).toISOString();
+  ox.verification = { ...verified, sha: commit ?? null };
+  if (resume) ox.t_merge ??= at;
+  else ox.t_merge = at;
+  if (commit) ox.merge_commit = commit;
+  if (batch) ox.merge_batch = { tip: batch.tip, base: batch.base, tasks: [...(batch.tasks ?? [])], at: ox.t_merge };
+  if (diffLines != null) ox.diff_lines = diffLines;
+  // The files the task actually changed (lib/ownershipHints.js): `add` uses them to suggest owned_files for new tasks.
+  if (name != null) ox.changed_files = require('./ownershipHints.js').changedFilesOf(String(name).split(/\r?\n/));
+  const tReview = typeof reviewStart === 'function' ? reviewStart(ox) : reviewStart;
+  if (tReview && !ox.t_review) ox.t_review = tReview;
+  // The merge went through: an open blocker (merge-conflict, gate-red or one set by hand) is closed.
+  require('./queueLogic.js').closeBlock(ox, { now });
+  delete ox.merge_conflict;
+  return ox;
+}
+
+/**
+ * BM-2b L4: the lines of a batch whose done step stopped on a task (doneBatchTask's error: the task removed from the
+ * queue, or `set <id> done` refusing). A plain resume runs into the same stop every time and the merge state keeps new
+ * batches waiting, so besides the resume the lines name the way out: `--resume --skip <id>` (skipDone). Pure.
+ * @returns {string[]}
+ */
+function doneStopLines({ id, err, base, tip, cli }) {
+  return [
+    `STOP in the step done for ${id}: ${err}. ${base} holds the batch at ${short(tip)}.`,
+    `RESUME: when the cause is fixed, ${cli} merge --batch --resume runs the steps that are left.`,
+    `WAY OUT: when ${id} cannot be set done (it was removed from the queue, or set done keeps refusing it), ` +
+      `${cli} merge --batch --resume --skip ${id} finishes the batch without ${id}'s done record. ${id} stays merged on ${base}; ` +
+      'new batches wait until this one is finished.',
+  ];
+}
+
+/**
+ * BM-2b L4: `merge --batch --resume --skip <id>`: the done step passes over a landed task whose done record cannot be
+ * written. The task counts as through the done step (done_ids) and is named in `skipped` with the time; its merge on the
+ * base stands. Refused (ok false, the state untouched) for a missing id or one that is not in this batch; a task whose
+ * done step already ran is a no-op. Mutates `state`. Pure.
+ * @returns {{ ok: boolean, lines: string[] }}
+ */
+function skipDone(state, id, { now = Date.now() } = {}) {
+  const ids = (state?.landed ?? []).map((c) => c.id);
+  if (typeof id !== 'string' || !id.trim())
+    return { ok: false, lines: [`NOT SKIPPED: --skip takes the id of a task in the batch (${ids.join(', ')}). Nothing was done.`] };
+  if (!ids.includes(id)) return { ok: false, lines: [`NOT SKIPPED: ${id} is not in this batch (${ids.join(', ')}). Nothing was done.`] };
+  if ((state.steps_done ?? []).includes('done') || (state.done_ids ?? []).includes(id))
+    return { ok: true, lines: [`SKIP ${id}: its done step already ran, nothing to skip.`] };
+  state.done_ids = [...(state.done_ids ?? []), id];
+  state.skipped = [...(state.skipped ?? []), { id, at: new Date(now).toISOString() }];
+  return {
+    ok: true,
+    lines: [
+      `SKIP ${id}: no done record is written for it; it stays merged on ${state.base ?? 'the base'} at ${short(state.tip)}. ` +
+        `If ${id} is still in the queue, set it done by hand.`,
+    ],
   };
 }
 
@@ -1026,6 +1118,10 @@ module.exports = {
   receiveWaived,
   findCulprit,
   runBatch,
+  // BM-2b: the one done record writer (solo and batch), the done step's way out on a resume
+  writeDoneRecord,
+  doneStopLines,
+  skipDone,
   // AUTO-BATCH: the auto batch of the pulse
   AUTO_DEFAULT,
   AUTO_STALE_MS,
