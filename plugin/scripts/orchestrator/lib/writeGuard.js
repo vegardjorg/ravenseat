@@ -30,6 +30,7 @@ const PROTECTED = Object.freeze([
   { re: /^gate-evidence\.json(?:\..*)?$/i, anywhere: true, what: 'the gate evidence store', how: 'only gates.mjs writes it (ravenseat gates)' },
   { re: /^queue\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the queue', how: 'change it with the ravenseat commands (ravenseat report, ravenseat status ...)' },
   { re: /^base-health\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the base health', how: 'only ravenseat merge and the base gate write it' },
+  { re: /^ci-health\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the CI verdict', how: 'only the CI watch writes it (ravenseat push-check --watch-ci and --ci-recheck)' },
   { re: /^git-surface\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the accepted git baseline', how: 'only the owner changes it (ravenseat surface accept --by owner)' },
   { re: /^owner-log\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the owner log', how: 'only the queue commands record in it (ravenseat owner-log accept --by owner)' },
   { re: /^catalog-accepted\.json(?:\..*\.tmp)?$/i, anywhere: false, what: "the owner's record of the accepted design choices", how: 'only the owner accepts one (ravenseat catalog accept <id> --by owner)' },

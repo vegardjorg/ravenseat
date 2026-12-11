@@ -237,7 +237,7 @@ function tipState(cwd, k) {
       if (!batch) return { error: `git could not read ${k.remote}/${k.baseBranch}..${k.baseBranch}` };
       if (batch.firstParent === 0) return { batch, setup, verdict: { verdict: 'NOTHING', reason: 'nothing to push' } };
       const BH = require('./lib/baseHealth.js');
-      const health = BH.verdict(BH.readState(path.join(dataFolder(), 'base-health.json')), batch.tip);
+      const health = BH.ciPushBlockIn(dataFolder()) ? 'red' : BH.verdict(BH.readState(path.join(dataFolder(), 'base-health.json')), batch.tip);
       // The full gate on exactly the tip being pushed, from the trusted gate evidence (lib/gateEvidence.js), or DP-1's
       // delta proof (pushProof, the same verdict push-check reads; git only when the tip has no full entry), or DP-5's
       // CI proof (push.ciProof; gh only when neither holds).
