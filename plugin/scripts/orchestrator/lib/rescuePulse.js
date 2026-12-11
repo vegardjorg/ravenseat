@@ -231,10 +231,10 @@ function markOff(folder, { now = Date.now() } = {}) {
   const state = OW.readAwayLoop(folder);
   const ended = { at: new Date(now).toISOString(), why: 'rescue off' };
   // No tick yet: the state the first tick would continue (same until, no max ticks), already ended.
-  // A live away loop with another end is left alone.
+  // A live away loop with another end is left alone: only the loop with this marker's end is ended (RV-SMALL).
   if (!state || (state.until !== loop.until && !OW.awayLoopRunning(state)))
     OW.writeAwayLoop(folder, { started: loop.on_at, until: loop.until, max_ticks: null, ticks: 0, ended });
-  else if (!state.ended) OW.writeAwayLoop(folder, { ...state, ended });
+  else if (state.until === loop.until && !state.ended) OW.writeAwayLoop(folder, { ...state, ended });
   return writeMemory(folder, { ...memory, loop: { ...loop, off_at: new Date(now).toISOString() } }, { now });
 }
 

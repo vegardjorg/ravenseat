@@ -94,7 +94,7 @@ const GROUP_ASKS = Object.freeze({
  * the settings, or reaches the network. Checked on the rule body, case-insensitively, as a whole first word or words.
  */
 const FORBIDDEN = Object.freeze([
-  '*', 'node', 'npx', 'bash', 'sh', 'pwsh', 'powershell', 'cmd', 'eval', 'sudo', 'rm', 'del', 'Remove-Item',
+  '*', 'node', 'npx', 'env', 'bash', 'sh', 'pwsh', 'powershell', 'cmd', 'eval', 'sudo', 'rm', 'del', 'Remove-Item',
   'Invoke-Expression', 'iex', 'git fetch-pack', 'git upload-pack', 'git push', 'git checkout', 'git reset', 'git clean', 'git restore', 'git stash',
   'git rebase', 'git filter-branch', 'git filter-repo', 'git branch -D', 'git branch -d', 'git branch --delete',
   'git worktree remove', 'gh', 'npm install', 'npm i', 'npm add', 'npm update', 'npm ci', 'npm exec', 'npm x',
@@ -121,11 +121,34 @@ const startsWithWord = (body, word) => {
   return b === w || b.startsWith(`${w} `) || b.startsWith(`${w}*`) || b.startsWith(`${w}:`) || (w === '*' && b.startsWith('*'));
 };
 
+/** A body that starts with an environment assignment (`NODE_OPTIONS=... cmd`): refused, the assignment can make any
+ *  command run other code, and it hides the command word from FORBIDDEN (RV-SMALL, review C4). */
+const ENV_PREFIX = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+/**
+ * The body with its first word reduced to the command name: a path to the program (/usr/bin/node, C:/tools/node.exe,
+ * ./node) becomes `node`, so FORBIDDEN cannot be passed by naming the interpreter by its path (RV-SMALL, review C4).
+ */
+const commandForm = (body) => {
+  // A quoted first word (a path with spaces), also after PowerShell's call operator `& "C:/Program Files/..."`.
+  const m = /^(?:&\s*)?(?:"([^"]*)"|'([^']*)'|(\S+))(.*)$/s.exec(body);
+  if (!m) return body;
+  const first = m[1] ?? m[2] ?? m[3];
+  if (!/[\\/]/.test(first) && first === m[3]) return body;
+  const word = first
+    .split(/[\\/]/)
+    .pop()
+    .replace(/\.(?:exe|cmd|bat|com|ps1)$/i, '');
+  return word ? `${word}${m[4]}` : body;
+};
+
 /** True when an allow rule clears FORBIDDEN and findBroad. A rule that is not a shell rule never passes here. */
 function safeAllow(rule) {
   const body = bodyOf(rule);
   if (body == null || body === '') return false;
-  if (FORBIDDEN.some((w) => startsWithWord(body, w))) return false;
+  if (ENV_PREFIX.test(body)) return false;
+  const cmd = commandForm(body);
+  if (FORBIDDEN.some((w) => startsWithWord(body, w) || startsWithWord(cmd, w))) return false;
   // findBroad reads Bash(...) rules; the PowerShell form is checked through its Bash twin.
   const asBash = `Bash(${body})`;
   return findBroad(JSON.stringify({ permissions: { allow: [asBash, rule] } })).length === 0;
@@ -140,7 +163,8 @@ function gateBody(command) {
   const c = command.trim().replace(/\s+/g, ' ');
   if (!c || c.length > 200) return null;
   if (!/^[A-Za-z0-9 ._/:=@+,-]+$/.test(c)) return null; // no * ; & | $ ` ( ) < > quotes, backslash or newline
-  if (/^npx(?: |$)/i.test(c)) return null;
+  if (ENV_PREFIX.test(c)) return null; // VAR=val before the command (RV-SMALL)
+  if (/^npx(?: |$)/i.test(commandForm(c))) return null; // also /usr/local/bin/npx
   return c;
 }
 

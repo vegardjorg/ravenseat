@@ -10,9 +10,9 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync
 import { tmpdir } from 'os';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { basename, join } from 'path';
+import { basename, dirname, join } from 'path';
 // @ts-expect-error: plain ESM script without types
-import { fillConfigFromProject, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, setupProject } from '../setup.mjs';
+import { fillConfigFromProject, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, refreshCopies, setupProject, setupRecordFile } from '../setup.mjs';
 import * as PB from '../lib/pushBatch';
 
 type Hook = { type?: string; command: string; args?: string[]; timeout?: number };
@@ -854,5 +854,59 @@ describe('setup.mjs --root .ravenseat (the one-folder layout)', () => {
 
   it('refuses another folder name', () => {
     expect(() => setupProject({ target, root: 'elsewhere' })).toThrow(/--root .*\.ravenseat/);
+  });
+});
+
+// SETUP-SRC (FR-44, FEEDBACK #22): `setup` in the plugin's own source repo wrote CLAUDE.queue.md and 17 doc copies next
+// to their originals, where they went stale and agents read them. There steps 2 and 3 copy nothing and say so in one
+// line; an existing copy is left as it is. A normal project still gets the owned copies, and --update still merges.
+describe('setup.mjs in the plugin source repo (SETUP-SRC)', () => {
+  let target: string;
+  const SM = createRequire(import.meta.url)(join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'lib', 'setupMerge.js'));
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-src-'));
+  });
+  afterEach(() => rmSync(target, { recursive: true, force: true }));
+
+  it('red first: the source repo gets no CLAUDE.queue.md and no doc copies, and one line says why', () => {
+    mkdirSync(join(target, 'plugin', '.claude-plugin'), { recursive: true });
+    writeFileSync(join(target, 'plugin', '.claude-plugin', 'plugin.json'), '{"name":"ravenseat","version":"0.0.0"}');
+    mkdirSync(join(target, 'docs', 'queue'), { recursive: true });
+    writeFileSync(join(target, 'docs', 'queue', 'guide.md'), 'an old copy\n');
+    const log = setupProject({ target, settings: true });
+    expect(existsSync(join(target, 'CLAUDE.queue.md'))).toBe(false);
+    expect(existsSync(join(target, 'docs', 'queue', 'mission-template.md'))).toBe(false);
+    expect(log.copied.filter((f: string) => f.startsWith('docs/') || f === 'CLAUDE.queue.md')).toEqual([]);
+    expect(log.notes.filter((n: string) => n === PLUGIN_SOURCE_NOTE)).toHaveLength(1);
+    // An existing copy is never deleted or changed.
+    expect(readFileSync(join(target, 'docs', 'queue', 'guide.md'), 'utf8')).toBe('an old copy\n');
+    expect(refreshCopies(target)).toEqual({ refreshed: [], edited: [] });
+    expect(existsSync(join(target, 'queue.config.json'))).toBe(true);
+  });
+
+  it('a normal project gets the mission template and CLAUDE.queue.md', () => {
+    const log = setupProject({ target });
+    expect(existsSync(join(target, 'CLAUDE.queue.md'))).toBe(true);
+    expect(existsSync(join(target, 'docs', 'queue', 'mission-template.md'))).toBe(true);
+    expect(log.copied).toEqual(expect.arrayContaining(['CLAUDE.queue.md', 'docs/queue/mission-template.md']));
+    expect(log.notes).not.toContain(PLUGIN_SOURCE_NOTE);
+  });
+
+  it('--update still merges an edited copy with the plugin change', () => {
+    setupProject({ target });
+    const name = 'docs/queue/mission-template.md';
+    const file = join(target, 'docs', 'queue', 'mission-template.md');
+    const plugin = readFileSync(join(PLUGIN_ROOT, 'docs', 'mission-template.md'), 'utf8').replace(/\r\n/g, '\n');
+    // The base setup wrote earlier lacked the plugin's last line; the owner added a line at the top since.
+    const lines = plugin.trimEnd().split('\n');
+    const older = `${lines.slice(0, -1).join('\n')}\n`;
+    const data = dirname(setupRecordFile(target));
+    SM.writeBase(data, name, older);
+    writeFileSync(file, `OWNER LINE\n${older}`);
+    const log = setupProject({ target, update: true });
+    expect(log.merged).toContain(name);
+    const after = readFileSync(file, 'utf8');
+    expect(after.startsWith('OWNER LINE\n')).toBe(true);
+    expect(after).toContain(lines[lines.length - 1]);
   });
 });
