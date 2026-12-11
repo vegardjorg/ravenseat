@@ -41,7 +41,9 @@
 //     the record is refused;
 //   - apply re-assesses the line with the push guard right before it runs (reassess) and refuses it when the guard now
 //     denies it or asks something else (a moved merge tip changes the question), and refuses when a track branch the
-//     line names moved since it was queued (tips).
+//     line names moved since it was queued (tips);
+//   - an asks file that exists but does not parse is never overwritten (readAsksForWrite throws), and summary (status,
+//     doctor) and applyPlan (apply) name it with the way back from its .prev copy, never "0 queued" (AUTO-2b).
 // `resolve --by owner` and `away apply --by owner` from the main session are themselves overrides (lib/approvalAsk.js),
 // so the model cannot answer for the owner; while away they are denied like the rest.
 //
@@ -246,12 +248,38 @@ const guardedReason = (name) =>
 
 // ---- The record ----------------------------------------------------------------------------------------------------
 
-/** The saved asks ({} when the file is missing or unreadable). For reading only: a write goes through readAsksForWrite. */
+/**
+ * Set (not enumerable) on the {} readAsks gives for a file that exists but cannot be read: why, in asksTrouble's words.
+ * AUTO-2b (L2): away status, summary and apply said 0 queued for such a file; applyPlan and summary name it now.
+ */
+const ASKS_BROKEN = Symbol('queued-asks.json broken');
+
+/** What to tell the owner about an asks file that exists but cannot be read (the error readAsksForWrite threw). */
+function troubleText(e) {
+  const what = e?.asksTrouble ?? `cannot be read (${e?.code ?? 'error'})`;
+  return `${ASKS_FILE} ${what}; restore it from ${ASKS_FILE}.prev (or fix it by hand)`;
+}
+
+/**
+ * The saved asks ({} when the file is missing or unreadable). For reading only: a write goes through readAsksForWrite.
+ * The {} for a file that exists but cannot be read carries the reason under ASKS_BROKEN (not enumerable, so every caller
+ * that lists the records sees none, as before).
+ */
 function readAsks(folder) {
   try {
     return readAsksForWrite(folder);
-  } catch {
-    return {};
+  } catch (e) {
+    return Object.defineProperty({}, ASKS_BROKEN, { value: troubleText(e), enumerable: false });
+  }
+}
+
+/** Null when the asks file is missing or reads, else why it cannot be read and what to do (AUTO-2b, L2). */
+function asksTrouble(folder) {
+  try {
+    readAsksForWrite(folder);
+    return null;
+  } catch (e) {
+    return troubleText(e);
   }
 }
 
@@ -271,9 +299,12 @@ function readAsksForWrite(folder) {
   try {
     j = JSON.parse(text);
   } catch {
-    throw new Error(`${ASKS_FILE} does not parse; not overwritten (restore it from ${ASKS_FILE}.prev or fix it by hand)`);
+    throw Object.assign(new Error(`${ASKS_FILE} does not parse; not overwritten (restore it from ${ASKS_FILE}.prev or fix it by hand)`), {
+      asksTrouble: 'does not parse',
+    });
   }
-  if (!j || typeof j !== 'object' || Array.isArray(j)) throw new Error(`${ASKS_FILE} is not an object; not overwritten`);
+  if (!j || typeof j !== 'object' || Array.isArray(j))
+    throw Object.assign(new Error(`${ASKS_FILE} is not an object; not overwritten`), { asksTrouble: 'is not an object' });
   return j;
 }
 
@@ -687,6 +718,9 @@ function queueAsk({ folder, command, tool, rule, tasks = [], cwd, why, descripti
  */
 function applyPlan(asks, queue, only = [], { key } = {}) {
   const out = { run: [], skip: [], wait: [], refuse: [] };
+  // AUTO-2b (L2): a file that cannot be read is named (cli/away.mjs prints each refusal), never "No queued asks".
+  const broken = asks?.[ASKS_BROKEN];
+  if (broken) out.refuse.push({ id: ASKS_FILE, why: `${broken.slice(ASKS_FILE.length + 1)}, then run apply again` });
   for (const [id, r] of Object.entries(asks ?? {})) {
     if (!ID_RE.test(id)) continue; // only this module's ids (SEC-M2)
     if (only.length && !only.includes(id)) continue;
@@ -914,15 +948,21 @@ function hookAway({ cfg, folder, finding, command, tool, cwd, description, tipOf
   }
 }
 
-/** One line for status and doctor: the mode, the switch and the open asks. */
+/**
+ * One line for status and doctor: the mode, the switch and the open asks. broken: why the asks file cannot be read
+ * (asksTrouble), else null; then the text names the file instead of a count (AUTO-2b, L2).
+ */
 function summary(cfg, folder, now = Date.now()) {
   const a = awayFor(cfg, folder, now);
-  const queued = Object.values(readAsks(folder)).filter((r) => r?.status === 'queued');
+  const asks = readAsks(folder);
+  const broken = asks[ASKS_BROKEN] ?? null;
+  const queued = Object.values(asks).filter((r) => r?.status === 'queued');
   const open = queued.length;
   const loose = queued.filter((r) => r?.question !== true).length;
   const state = a.on ? `away (${{ switch: 'ravenseat away on', mode: 'approvals.mode queue', night: 'night window' }[a.why]})` : 'at home';
   const extra = loose ? `, ${loose} without an owner question yet` : '';
-  return { ...a, open, loose, text: `approvals.mode ${a.mode}, ${state}, ${open} queued ask(s) open${extra}` };
+  const asksText = broken ? `${broken}: the queued asks cannot be counted` : `${open} queued ask(s) open${extra}`;
+  return { ...a, open, loose, broken, text: `approvals.mode ${a.mode}, ${state}, ${asksText}` };
 }
 
 module.exports = {
@@ -944,8 +984,10 @@ module.exports = {
   guardsFile,
   shellWritesFile,
   guardedReason,
+  ASKS_BROKEN,
   readAsks,
   readAsksForWrite,
+  asksTrouble,
   holdsSecret,
   keepFinal,
   writeAsks,
