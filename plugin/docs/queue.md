@@ -7,7 +7,7 @@ Owner, Orchestrator), `ravenseat help all` the full usage list (the comment at t
 scripts under their own heading), and `ravenseat help <command>` one command in full (or a script's header). A mistyped
 command gets one line with the closest match: `Unknown command "shwo". Did you mean "show"? See ravenseat help.` (exit 1).
 The texts and the suggestion live in `lib/cliHelp.js`. The command table is in
-[Everyday commands](queue/commands.md#everyday-commands). In the code, `scripts/orchestrator/queue.mjs` holds the usage comment and the dispatch on the command word, and each command's
+[Everyday commands](queue/commands.md#everyday-commands). In the code, `scripts/orchestrator/queue.mjs` holds the dispatch on the command word (the usage text is one file per command in `scripts/orchestrator/usage/`), and each command's
 code is in `scripts/orchestrator/cli/` (one module per area, the shared state in `cli/context.mjs`).
 
 Writes happen under a file lock (atomic `mkdir`) and via temp file plus rename, so two writers (the orchestrator and
