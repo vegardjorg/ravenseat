@@ -41,6 +41,12 @@
 //                 gate command ran, no evidence, never red), naming who held it.
 //                 Without it, a run in a track's worktree gets gates.timeoutSec (null = baseGate.timeoutSec, 0 = none);
 //                 the main checkout has no budget unless one is passed.
+//   --dynamic-budget  (GT-1, --quick) the budget above is the floor: a command that prints its pick (scripts/test-changed.mjs
+//                 --gate: `<n> of <total> test files` or `FULL: <why>`) gets the pick x the p90 seconds per file of the
+//                 test run log, or the full-suite budget for FULL, up to gates.budgetCeilingSec (lib/gateBudget.js); one
+//                 GATE BUDGET line says it before the tests start. Without --timeout-sec it applies anyway; never with the
+//                 owner's gates.timeoutSec, and gates.dynamicBudget false turns it off. A caller passing it sizes its own cap
+//                 on the child with lib/gateBudget.js capSec.
 //
 // The gate queue (lib/gateQueue.js, config().gateQueue): a --quick/--full run whose last run of the same kind took at least
 // heavyAfterSec waits for a slot shared by the whole machine. One line says who it waits for; the wait goes into the gate
@@ -128,7 +134,7 @@
 // receive asks the owner through the "gate cannot run" path (lib/gateBroken.js). The evidence line says which runner ran;
 // a worktree run that saw ignored files or a shared folder from another lockfile gets one hint about gates.runner clean.
 //
-// Use: node scripts/orchestrator/gates.mjs --quick|--full [--track <id>] [--log <file>] [--timeout-sec <n>] [--evidence] [--cwd <folder>] [--clean]
+// Use: node scripts/orchestrator/gates.mjs --quick|--full [--track <id>] [--log <file>] [--timeout-sec <n> [--dynamic-budget]] [--evidence] [--cwd <folder>] [--clean]
 //      node scripts/orchestrator/gates.mjs --precheck [--json] [--base <ref>] [--track <id>] [--log <file>]
 //      node scripts/orchestrator/gates.mjs --health [--json]
 //
@@ -210,7 +216,7 @@ if (args.includes('--health')) {
 }
 if ([quick, full, precheck, delta].filter(Boolean).length !== 1) {
   console.error(
-    'use: gates.mjs --quick|--full [--track <id>] [--log <file>] [--timeout-sec <n>] [--evidence] [--cwd <folder>] [--clean]\n' +
+    'use: gates.mjs --quick|--full [--track <id>] [--log <file>] [--timeout-sec <n> [--dynamic-budget]] [--evidence] [--cwd <folder>] [--clean]\n' +
       '     gates.mjs --delta [--log <file>] [--timeout-sec <n>] [--evidence] [--cwd <folder>]   (tests/docs only since a green full run)\n' +
       '     gates.mjs --precheck [--json] [--base <ref>] [--track-base <sha> --track-tip <sha>] [--track <id>] [--log <file>]\n' +
       '     gates.mjs --health [--json]',
@@ -739,11 +745,14 @@ function baseCommand(command) {
   return r;
 }
 
+/** GT-1: how much of a command's first output is read for its pick line (a pick line comes before any test runs). */
+const PICK_SCAN_CHARS = 64 * 1024;
 /**
  * Runs one shell command, with a time limit when `timeoutMs` is given. Resolves to { status, out, timedOut }.
- * Async, so the event loop stays free for the memory sampling and the signal handlers.
+ * Async, so the event loop stays free for the memory sampling and the signal handlers. GT-1: `onPick(pick)` is called
+ * once, at the command's first pick line, and gives the new time left in ms (or null to keep the limit).
  */
-function runShell(command, { timeoutMs = null, progressMs = null, stallMs = null, rowOut = null } = {}) {
+function runShell(command, { timeoutMs = null, progressMs = null, stallMs = null, rowOut = null, onPick = null } = {}) {
   const filled = baseCommand(command);
   if (filled.command == null) return Promise.resolve({ status: 1, out: `GATE SETUP: ${filled.error}.`, timedOut: false, stalled: false, lastTestFile: null });
   const shellCommand = filled.command;
@@ -777,7 +786,7 @@ function runShell(command, { timeoutMs = null, progressMs = null, stallMs = null
       // Hidden windows passed on to the gate command and its children (lib/hideWindows.cjs: windowsHide here does not reach what the run starts).
       // The process guard's meta (lib/processGuard.js): the guard registers itself, lowers its priority and tags the track.
       // QUICK-FAIL (FR-26): rowOut, where scripts/test-runs.mjs notes the test run log row a --quick command wrote.
-      env: hiddenWindowsEnv(guardEnv(rowOut ? { ...gateCommandEnv(), RAVENSEAT_GATE_ROW_OUT: rowOut } : gateCommandEnv(), command, timeoutMs)), // scrubbed (lib/gateEnv.js): the check runs the track's code. With its own temp folder (lib/gateTemp.js)
+      env: hiddenWindowsEnv(guardEnv(rowOut ? { ...gateCommandEnv(), RAVENSEAT_GATE_ROW_OUT: rowOut } : gateCommandEnv(), command, onPick ? Math.max(timeoutMs ?? 0, MAX_BUDGET_SEC * 1000) : timeoutMs)), // scrubbed (lib/gateEnv.js): the check runs the track's code. With its own temp folder (lib/gateTemp.js)
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'], // no stdin: a command that reads it gets end of file instead of hanging
     });
@@ -812,9 +821,31 @@ function runShell(command, { timeoutMs = null, progressMs = null, stallMs = null
         stop();
       }, Math.max(1, stallMs));
     };
+    // GT-1: the first pick line of the command's output (lib/gateBudget.js pickFromLine), read only in its first
+    // PICK_SCAN_CHARS; onPick gives the new time left (ms) or null, and the time-out timer is set again to it.
+    let pickText = onPick ? '' : null;
+    const scanPick = (d) => {
+      pickText += d;
+      const lines = pickText.split(/\r?\n/);
+      const whole = pickText.length > PICK_SCAN_CHARS ? lines : lines.slice(0, -1);
+      for (const line of whole) {
+        const pick = GBUD.pickFromLine(line);
+        if (!pick) continue;
+        pickText = null;
+        const left = onPick(pick);
+        if (left != null && timer && !timedOut && !stalled && !settled) {
+          clearTimeout(timer);
+          timer = setTimeout(onTime, Math.max(1, left));
+        }
+        return;
+      }
+      if (pickText.length > PICK_SCAN_CHARS) pickText = null;
+      else pickText = lines[lines.length - 1];
+    };
     const add = (d) => {
       slotProgress?.output();
       arm();
+      if (pickText != null) scanPick(d);
       const seen = lastTestFileIn(d);
       if (seen) lastTestFile = seen;
       if (full) return;
@@ -828,13 +859,13 @@ function runShell(command, { timeoutMs = null, progressMs = null, stallMs = null
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', add);
     child.stderr.on('data', add);
-    if (timeoutMs != null)
-      timer = setTimeout(() => {
-        if (stalled) return;
-        timedOut = true;
-        clearTimeout(watchdog);
-        stop();
-      }, Math.max(1, timeoutMs));
+    function onTime() {
+      if (stalled) return;
+      timedOut = true;
+      clearTimeout(watchdog);
+      stop();
+    }
+    if (timeoutMs != null) timer = setTimeout(onTime, Math.max(1, timeoutMs));
     arm();
     child.on('error', (e) => add(`\n${e.message}`));
     child.on('close', (status) => finish(status));
@@ -1067,8 +1098,22 @@ function loadLimit() {
 // main checkout gets baseGate.timeoutSec x 2 unless one is passed (its waits still end at gateQueue.maxWaitMin).
 const budgetOption = option('--timeout-sec');
 const ownBudget = K.gates?.timeoutSec ?? K.baseGate?.timeoutSec ?? 0;
-const budgetSec = budgetOption != null ? Number(budgetOption) : evidenceWanted().mainTree === true ? (Number(K.baseGate?.timeoutSec) || 900) * 2 : Number(ownBudget) || 0;
-const budgetSource = budgetOption != null ? '--timeout-sec' : K.gates?.timeoutSec != null ? 'gates.timeoutSec' : 'baseGate.timeoutSec';
+// GT-1: `let`, as a --quick command's dynamic budget (below) can raise both once its pick is known.
+let budgetSec = budgetOption != null ? Number(budgetOption) : evidenceWanted().mainTree === true ? (Number(K.baseGate?.timeoutSec) || 900) * 2 : Number(ownBudget) || 0;
+let budgetSource = budgetOption != null ? '--timeout-sec' : K.gates?.timeoutSec != null ? 'gates.timeoutSec' : 'baseGate.timeoutSec';
+// GT-1: the dynamic budget (lib/gateBudget.js) of a --quick command that prints its pick (scripts/test-changed.mjs
+// --gate): the pick x the p90 seconds per file, or the full-suite budget for a FULL pick, clamped between budgetSec (the
+// floor) and gates.budgetCeilingSec. Only where the caller's own cap allows it: no --timeout-sec, or --dynamic-budget
+// beside it (receive and merge size their cap with lib/gateBudget.js capSec). The owner's gates.timeoutSec stays fixed.
+const GBUD = require('./lib/gateBudget.js');
+const BUDGET_SETUP = GBUD.setupFrom(K);
+const DYNAMIC_BUDGET =
+  mode === 'quick' &&
+  GBUD.applies({ setup: BUDGET_SETUP, floorSec: budgetSec, source: budgetSource, timeoutOption: budgetOption, dynamicFlag: args.includes('--dynamic-budget') });
+// The longest budget this run can get: what a holder's age ceiling must allow.
+const MAX_BUDGET_SEC = DYNAMIC_BUDGET ? GBUD.capSec(K, budgetSec) : budgetSec;
+// The floor of every command's dynamic budget: the run's own budget, before any pick raised budgetSec.
+const BUDGET_FLOOR_SEC = budgetSec;
 
 // Waiting comes first: everything below binds this run to the state when its commands start, not when it was asked for.
 const QUEUE_SETUP = GQ.setupFrom(K);
@@ -1198,7 +1243,7 @@ if (evidenceWanted().wanted && evidenceFile()) {
     // LH-T2c (review L2): a ceiling from the budget, so a holder that beats but hangs is taken over once this run must
     // have ended: the first run and the two reruns (command and file), each with a fresh budget, plus 10 minutes.
     // Only a run without a budget keeps ceilingSec 0 (never taken by age while it lives and beats).
-    ...GQ.beatFields(QUEUE_SETUP, { liveKept: true, ceilingSec: budgetSec > 0 ? 3 * budgetSec + 600 : 0 }),
+    ...GQ.beatFields(QUEUE_SETUP, { liveKept: true, ceilingSec: budgetSec > 0 ? 3 * MAX_BUDGET_SEC + 600 : 0 }),
   };
   // One try while the slot is held (never taking a holder that only looks silent: that needs a waiter's second look).
   const first = slot ? GQ.tryAcquire({ root: lockRoot, slots: 1, who, confirm: GQ.takesGoneOnly }) : null;
@@ -1403,7 +1448,8 @@ const OWN_RUN = require('./lib/trackDiff.js').gateRunKind(WANT) === 'own';
 const notRunGates = [];
 
 // The time budget (budgetSec, above the waits): its deadline counts from RUN_T0, so the waits came out of it (GQ-1).
-const deadline = GQ.budgetDeadline(GQ.budgetAfterWait(QUEUE_SETUP) ? Date.now() : RUN_T0, budgetSec);
+// `let`: a --quick command's dynamic budget (GT-1, dynamicBudgetFor) can move it later, never earlier.
+let deadline = GQ.budgetDeadline(GQ.budgetAfterWait(QUEUE_SETUP) ? Date.now() : RUN_T0, budgetSec);
 let timedOutAny = false;
 
 // The lowest free memory during the run, with the load guard's own measure and macOS exception (lib/gateLoad.js).
@@ -1581,6 +1627,48 @@ if (PROGRESS_ON && mode === 'full') {
   }
 }
 
+/** GT-1: the test run log rows (RAVENSEAT_TEST_RUNS_LOG, else <dataFolder>/test-runs.jsonl), read once; [] when none. */
+let budgetRows = null;
+function testRunRows() {
+  if (budgetRows) return budgetRows;
+  let file = process.env.RAVENSEAT_TEST_RUNS_LOG;
+  try {
+    if (!file) file = path.join(require('./lib/queueConfig.js').dataFolder(), 'test-runs.jsonl');
+    budgetRows = GBUD.parseRuns(fs.readFileSync(file, 'utf8'));
+  } catch {
+    budgetRows = []; // error-ignored: no log yet: the defaults (77 s per file, 75 min for the full suite)
+  }
+  return budgetRows;
+}
+
+/**
+ * GT-1: the onPick of a --quick command started at `t0` when the dynamic budget applies (DYNAMIC_BUDGET), else null.
+ * At the pick line it prints the budget and why (before the tests start), moves the run's deadline to t0 + the budget
+ * when that is later, and gives runShell the time left. budgetSec and budgetSource follow, so a TIMEOUT line names it.
+ */
+function dynamicBudgetFor(t0) {
+  if (!DYNAMIC_BUDGET) return null;
+  const floorSec = BUDGET_FLOOR_SEC;
+  return (pick) => {
+    let factor = 1;
+    try {
+      factor = GBUD.loadFactor(LS.measure({ diskDir: cwd }));
+    } catch {
+      // error-ignored: no load reading: factor 1
+    }
+    const b = GBUD.budgetFor({ pick, hist: GBUD.history(testRunRows()), floorSec, ceilingSec: BUDGET_SETUP.ceilingSec, factor });
+    const line = GBUD.budgetLine(b, pick);
+    console.log(line);
+    if (logFile) fs.appendFileSync(logFile, `${line}\n`);
+    const end = t0 + b.sec * 1000;
+    if (end <= deadline) return null;
+    deadline = end;
+    budgetSec = b.sec;
+    budgetSource = 'gates.dynamicBudget';
+    return Math.max(1000, deadline - Date.now());
+  };
+}
+
 for (const command of gates) {
   if (stalledGates.size) {
     // After a stall the rest is not started, so the slot is not held by more hung commands.
@@ -1595,7 +1683,7 @@ for (const command of gates) {
   const rowOut = mode === 'quick' && !refused ? newRowOut() : null;
   const r = refused
     ? { status: 1, out: refused, timedOut: false }
-    : await runShell(command, { timeoutMs: deadline ? Math.max(1000, deadline - t0) : null, progressMs: PROGRESS_MS, stallMs: STALL_MS, rowOut });
+    : await runShell(command, { timeoutMs: deadline ? Math.max(1000, deadline - t0) : null, progressMs: PROGRESS_MS, stallMs: STALL_MS, rowOut, onPick: dynamicBudgetFor(t0) });
   const sec = (Date.now() - t0) / 1000;
   if (r.stalled) {
     if (rowOut) addFilesToRunRow(rowOut, null, t0);
