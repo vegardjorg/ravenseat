@@ -18,6 +18,10 @@
 //        "setting-weakened" row goes to the time log (key, old and new value, who). A stronger value needs no flag.
 //        --via <word> (advise, from /ravenseat:tune) adds a "setting-changed" row with via to the time log when the
 //        value changed.
+//        A permissions.* key (PERM-6) also syncs the managed rules in .claude/settings.local.json in the same call
+//        (setup.mjs syncPermissions); a sync error puts the switch back and exits 1. Before `setup --settings` ever
+//        ran, the switch is saved and no file is written. Turning one on from the main session asks (lib/approvalAsk.js
+//        rule permission-grant).
 //   ravenseat settings advise [--json]
 //        Read only (ST-1). The rows whose value differs from their advice for this machine and project
 //        (lib/settingsAdvise.js), each with "Recommend: X, because Y" and the exact command. Writes no file.
@@ -34,8 +38,8 @@
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { a, CLI, CONFIG, die, edit, FILE, GIT_ROOT, KK, PREFIX, read, require, TIME_LOG } from './context.mjs';
-import { applyCommunicationMode, gitWouldCommit } from '../setup.mjs';
+import { a, CLI, CONFIG, die, edit, FILE, FOLDER, GIT_ROOT, KK, PREFIX, read, require, TIME_LOG } from './context.mjs';
+import { applyCommunicationMode, gitWouldCommit, syncPermissions } from '../setup.mjs';
 
 /**
  * The line after queue.config.json was written: "remember to commit" only when git tracks or would track the file
@@ -188,6 +192,74 @@ function styleLines(mode) {
   else if (r.result === 'error') console.log(`${r.file}: could not update the writing-style lines; see ${CLI} doctor.`);
 }
 
+// ---- PERM-6: a permissions.* switch syncs the managed rules at once ---------------------------------------------
+//
+// Why (plans/orchestrator-permissions-2026-12-07.md section 8): a switch that says off while its rule is still in
+// .claude/settings.local.json is a lie in the CLI and on the board. So after a successful set of a permissions.* key
+// the rules are written in the same call (setup.mjs syncPermissions, lib/permissionSync.js sync). A sync error puts the
+// switch back as queue.json had it (set, or not set at all), exits 1 and names the reason. Before the owner ever ran
+// `setup --settings` (no record of managed rules in the data folder) no file is written: the switch is saved and the
+// line says to run setup once, which applies it (no hook or command writes Claude Code's settings by itself first).
+
+/** The field of a Permission prompts key (`permissions.queueWork` gives `queueWork`), or null for any other key. */
+function permissionField(key) {
+  return /^permissions\.[A-Za-z]\w*$/.test(key) ? key.slice('permissions.'.length) : null;
+}
+
+/** What queue.json itself holds for the switch: { had, value }, so a failed sync can put exactly that back. */
+function ownSwitch(queue, field) {
+  const own = isObject(queue.permissions) ? queue.permissions : null;
+  return own && Object.hasOwn(own, field) ? { had: true, value: own[field] } : { had: false, value: undefined };
+}
+
+/**
+ * Puts the switch back as it was in queue.json (under the queue lock); a permissions object left empty goes. Only when
+ * queue.json still holds the value this call set: a change made in between (another session, the board) is kept.
+ * Returns true when it put the switch back.
+ */
+function putBack(field, before, set) {
+  return edit((queue) => {
+    const cur = ownSwitch(queue, field);
+    if (!cur.had || JSON.stringify(cur.value) !== JSON.stringify(set)) return false;
+    const own = isObject(queue.permissions) ? { ...queue.permissions } : {};
+    if (before?.had) own[field] = before.value;
+    else delete own[field];
+    if (Object.keys(own).length) queue.permissions = own;
+    else delete queue.permissions;
+    return true;
+  });
+}
+
+/** The sync after a permissions.* set; see the section comment. */
+function syncPermissionRules(row, field, before, set) {
+  const PS = require('./lib/permissionSync.js');
+  const head = `permissions (${PS.FILE_REL})`;
+  if (!fs.existsSync(PS.recordFile(FOLDER))) {
+    console.log(`${head}: not written; Ravenseat writes its permission rules only after you ran ${CLI} setup --settings once, which then applies this switch.`);
+    return;
+  }
+  let out;
+  try {
+    out = syncPermissions(GIT_ROOT, { dataDir: FOLDER, config: CONFIG });
+  } catch (e) {
+    out = { ok: false, wrote: false, error: e?.message ?? String(e) };
+  }
+  if (out.ok) {
+    for (const line of out.lines ?? []) console.log(line);
+    return;
+  }
+  let back = 'the switch was put back';
+  try {
+    if (!putBack(field, before, set)) back = 'the switch was changed again in the meantime, so it was left as it is now';
+    // A rules file already written (only the record write failed): bring it in line with the switch again.
+    else if (out.wrote && !syncPermissions(GIT_ROOT, { dataDir: FOLDER, config: CONFIG }).ok)
+      back += `, but the rules still follow the new value; run ${CLI} setup --settings`;
+  } catch (e) {
+    back = `the switch could not be put back (${e?.message ?? e}); set it again`;
+  }
+  die(`${row.key}: the permission rules could not be synced (${out.error}); ${back}.`);
+}
+
 function setSetting() {
   const [, , key, raw] = a;
   if (key == null || raw == null || key.startsWith('--') || raw.startsWith('--')) die(`Use: ${CLI} settings set <key> <value>`);
@@ -201,16 +273,22 @@ function setSetting() {
   const via = viaOf();
 
   if (row.store === 'queue') {
+    const field = permissionField(row.key);
+    let before = null;
     const done = edit((queue) => {
       const p = SV.parseValue(row, raw, { limits: queue.limits });
       if ('error' in p) die(p.error);
       const now = SV.valueOf(row, { config: CONFIG, queue });
       if (guardWeakening(row.key, p.value, { now, raw }).weak) logWeakened(row, now, p.value, by);
+      if (field) before = ownSwitch(queue, field);
       setQueueValue(queue, row, p.value);
       if (via && JSON.stringify(now) !== JSON.stringify(p.value)) logChanged(row, now, p.value, by, via);
       return p.value;
     });
     console.log(`${key} = ${SV.valueText(row, done)} (${SV.STORE_TEXT.queue}).`);
+    // PERM-6: a Permission prompts switch changes the rules in the same call (the board's POST /api/setting runs this
+    // command too). Every permissions.* row is stored in queue.json (lib/settings/permissions.js), so only this branch.
+    if (field) syncPermissionRules(row, field, before, done);
     return;
   }
 
