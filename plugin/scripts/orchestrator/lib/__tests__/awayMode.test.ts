@@ -688,7 +688,7 @@ describe('red first AUTO-2d: a spent record outside the asks file, so a rolled-b
     // The claim's write kept the version before it: the record as it was, queued.
     const prev = fs.readFileSync(`${asksFile(p)}.prev`, 'utf8');
     expect(JSON.parse(prev)['ask-1'].status).toBe('queued');
-    spawnSync(process.execPath, ['w.mjs'], { cwd: p.folder, timeout: 30_000 });
+    spawnSync(process.execPath, ['w.mjs'], { cwd: p.folder, env: p.env, timeout: 30_000 });
     AW.finish(p.folder, 'ask-1', 'applied', 'owner');
     expect(ran()).toBe('1');
     fs.writeFileSync(asksFile(p), prev); // the restore
