@@ -21,11 +21,15 @@ const REAL = 'plugin/scripts/orchestrator/lib/__tests__/real.test.ts';
 const entry = (over: Record<string, unknown> = {}) => ({ test: FLAKY, reason: 'wall-clock under load (FR-54)', added_by: 'owner', expires: '2026-12-31', ...over });
 const CMD = 'npx vitest run';
 
+// A plain vitest red: failing tests only, nothing else in the output.
+const TESTS_RED = [' FAIL  slow.test.ts > waits', ' Test Files  1 failed | 11 passed (12)', '      Tests  1 failed | 299 passed (300)'].join('\n');
+
 function run(files: Record<string, string[] | null>, opts: Record<string, unknown> = {}) {
   return Q.decide({
     mode: 'report',
     failed: Object.keys(files),
     filesOf: (c: string) => files[c],
+    outputOf: () => TESTS_RED,
     entries: [entry()],
     day: DAY,
     ...opts,
@@ -83,6 +87,19 @@ describe('decide (report)', () => {
     expect(run({ [CMD]: [FLAKY], 'npm run lint': null }).green).toBe(false);
   });
 
+  it('review M2: a command red for a non-test reason is never cleared, even when all its red files are quarantined', () => {
+    const coverage = `${TESTS_RED}\nERROR: Coverage for lines (80%) does not meet global threshold (90%)`;
+    const unhandled = `${TESTS_RED.replace(' Test Files', 'TypeError: x is not a function\n Test Files')}\n     Errors  1 error`;
+    const lintAfter = `${TESTS_RED}\nError: 3 problems (3 errors, 0 warnings)`;
+    for (const out of [coverage, unhandled, lintAfter, 'eslint: 3 errors', null]) {
+      const r = run({ [CMD]: [FLAKY] }, { outputOf: () => out });
+      expect(r.green, String(out)).toBe(false);
+      expect(r.lines.join('\n')).toMatch(/is red for more than its failing test files/);
+    }
+    expect(Q.testsOnlyRed(TESTS_RED)).toBe(true);
+    expect(Q.otherFailure(TESTS_RED)).toBe(false);
+  });
+
   it('an expired entry counts as not quarantined: red, and named', () => {
     const r = run({ [CMD]: [FLAKY] }, { entries: [entry({ expires: '2026-12-10' })] });
     expect(r.green).toBe(false);
@@ -130,6 +147,17 @@ describe('the load note (vitest worker RPC timeouts, no failing test)', () => {
     expect(r.lines.join('\n')).toMatch(/LOAD NOTE: .*RPC timeouts/);
   });
 
+  it('review M1: a real unhandled error or a coverage failure beside an RPC timeout is not a load note', () => {
+    const extra = RPC_OUT.replace('Errors  1 error', 'Errors  2 errors').replace(
+      'Error: [vitest-worker]',
+      'TypeError: Cannot read properties of undefined\nError: [vitest-worker]',
+    );
+    expect(Q.rpcTimeoutOnly(extra)).toBe(false);
+    expect(Q.rpcTimeoutOnly(RPC_OUT.replace('Errors  1 error', 'Errors  2 errors'))).toBe(false);
+    expect(Q.rpcTimeoutOnly(`${RPC_OUT}\nERROR: Coverage for lines (80%) does not meet global threshold (90%)`)).toBe(false);
+    expect(run({ [CMD]: [] }, { outputOf: () => extra }).green).toBe(false);
+  });
+
   it('off: an RPC timeout stays red', () => {
     expect(Q.decide({ mode: 'off', failed: [CMD], filesOf: () => [], outputOf: () => RPC_OUT }).green).toBe(false);
   });
@@ -150,7 +178,7 @@ describe('the list file and pulse', () => {
 
   it('applyToRun reads <folder>/quarantine.json (plain array too) and goes green only on its entries', () => {
     const folder = folderWith(JSON.stringify([entry()]));
-    const r = Q.applyToRun({ config: { gates: { quarantine: 'report' } }, folder, now: NOW, failed: [CMD], filesOf: () => [FLAKY] });
+    const r = Q.applyToRun({ config: { gates: { quarantine: 'report' } }, folder, now: NOW, failed: [CMD], filesOf: () => [FLAKY], outputOf: () => TESTS_RED });
     expect(r.green).toBe(true);
   });
 

@@ -17,7 +17,8 @@
 //
 // The rule (decide), only with gates.quarantine 'report':
 //   - The run turns green-with-note only when EVERY command still red after the reruns is explained: its known failing
-//     test files are all under a live entry, or (the load note) it was red only on vitest worker RPC timeouts with no
+//     test files are all under a live entry AND its output shows nothing red but failing tests (testsOnlyRed: a vitest
+//     summary with failed files, no coverage threshold missed, no error that is not an RPC timeout), or (the load note) it was red only on vitest worker RPC timeouts with no
 //     failing test. One command red for any other reason (a real failing test, unknown files, a linter, a time-out, a
 //     stall, a database refusal) keeps the whole run red, and the quarantine lines still say which red files were
 //     quarantined. All or nothing: a partial clearing would hide which command was really red.
@@ -122,13 +123,52 @@ function expired(entry, day) {
 
 const ANSI = /\u001b\[[0-9;]*m/g;
 const RPC = /\[vitest-(?:worker|pool)\]:\s*Timeout calling "|Timeout calling "on[A-Za-z]+"/;
+const RPC_LINE = new RegExp(RPC.source, 'g');
+// An error headline (`Error: ...`, `TypeError: ...`, `AssertionError ...` at the start of a line) or a vitest error
+// heading. Stack frames (`at ...`, `❯ ...`) are not headlines.
+const ERROR_HEAD = /^\s*(?:[A-Za-z]*Error\b[:\s]|Unhandled Rejection\b|Unhandled Error\b)/;
+// Coverage below its threshold (vitest: `ERROR: Coverage for lines (80%) does not meet global threshold (90%)`).
+const COVERAGE = /coverage\b.*\bdoes not meet\b|\bthreshold\b.*\bnot met\b/i;
+
+const plain = (output) => String(output ?? '').replace(ANSI, '');
+
+/** vitest's `Errors  N error(s)` summary count, 0 when the line is absent. */
+function errorCount(out) {
+  const m = out.match(/^\s*Errors\s+(\d+)\s+errors?\b/m);
+  return m ? Number(m[1]) : 0;
+}
+
+/**
+ * A reason other than failing tests in a vitest output (review M1, M2): a coverage threshold missed, vitest's Errors
+ * count above the number of worker RPC timeout lines, or an error headline that is not an RPC timeout. Such a red is
+ * never cleared by the quarantine, even when every failing test file is quarantined.
+ */
+function otherFailure(output) {
+  const out = plain(output);
+  if (COVERAGE.test(out)) return true;
+  if (errorCount(out) > (out.match(RPC_LINE) ?? []).length) return true;
+  return out.split(/\r?\n/).some((l) => ERROR_HEAD.test(l) && !RPC.test(l));
+}
+
+/**
+ * A red that its failing test files alone explain (review M2): a vitest summary with failed test files and no other
+ * failure in the output. An unknown output (null) explains nothing.
+ */
+function testsOnlyRed(output) {
+  if (output == null) return false;
+  const out = plain(output);
+  const files = out.match(/^\s*Test Files\s+(.+)$/m);
+  if (!files || !/\b\d+\s+failed\b/.test(files[1])) return false;
+  return !otherFailure(out);
+}
 
 /**
  * A vitest run whose only error is a worker RPC timeout (`[vitest-worker]: Timeout calling "onTaskUpdate"`): the summary
- * shows test files and tests, none failed, and no FAIL line. Load on the machine, not a failing test.
+ * shows test files and tests, none failed, no FAIL line, and no other failure (otherFailure: Errors count at most the RPC
+ * lines, every error headline an RPC timeout, no coverage threshold missed). Load on the machine, not a failing test.
  */
 function rpcTimeoutOnly(output) {
-  const out = String(output ?? '').replace(ANSI, '');
+  const out = plain(output);
   if (!RPC.test(out)) return false;
   const files = out.match(/^\s*Test Files\s+(.+)$/m);
   const tests = out.match(/^\s*Tests\s+(.+)$/m);
@@ -137,7 +177,7 @@ function rpcTimeoutOnly(output) {
   if (!/\bpassed\b/.test(tests[1])) return false;
   // A reporter FAIL line (` FAIL  file > test` or `× test`) means a test failed after all.
   if (/^\s*(?:FAIL|×|✗)\s/m.test(out)) return false;
-  return true;
+  return !otherFailure(out);
 }
 
 const plural = (n, one, many) => (n === 1 ? one : many);
@@ -171,6 +211,7 @@ function decide({ mode = 'off', failed = [], filesOf = () => null, outputOf = ()
   const loadNotes = [];
   const expiredHit = [];
   const realRed = [];
+  const otherRed = [];
   let cleared = 0;
   for (const command of failed) {
     if (notEligible(command)) continue;
@@ -182,7 +223,11 @@ function decide({ mode = 'off', failed = [], filesOf = () => null, outputOf = ()
       continue;
     }
     if (!list || !list.length) continue;
-    let all = true;
+    // Review M2: the files clear a command only when they are its whole red (a vitest summary with failed files and no
+    // other failure: no lint, coverage or unhandled error beside them). Otherwise it stays red, named below.
+    const testsOnly = testsOnlyRed(outputOf(command));
+    if (!testsOnly) otherRed.push(command);
+    let all = testsOnly;
     for (const f of list) {
       const e = live.get(f);
       if (e) {
@@ -209,6 +254,8 @@ function decide({ mode = 'off', failed = [], filesOf = () => null, outputOf = ()
       `LOAD NOTE: \`${c}\` was red only on vitest worker RPC timeouts, with no failing test: machine load, not a test ` +
         `failure${green ? '; counted as green' : ''}.`,
     );
+  for (const c of otherRed)
+    lines.push(`QUARANTINE: \`${c}\` is red for more than its failing test files (or its output is not known); it is never cleared.`);
   if (files.length) {
     const named = used.map((e) => `${e.test} (owner ${e.added_by}, expires ${e.expires}: ${e.reason})`).join('; ');
     lines.push(
@@ -253,4 +300,4 @@ function pulseItems({ config, folder, now = Date.now() } = {}) {
   }
 }
 
-module.exports = { FILE_NAME, MODES, setup, listFile, parse, read, today, expired, normaliseTest, rpcTimeoutOnly, decide, applyToRun, pulseItems };
+module.exports = { FILE_NAME, MODES, setup, listFile, parse, read, today, expired, normaliseTest, rpcTimeoutOnly, otherFailure, testsOnlyRed, decide, applyToRun, pulseItems };
