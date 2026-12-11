@@ -61,23 +61,6 @@ function definitionLine(lines, name) {
   return null;
 }
 
-/** Splits the text inside a `{ ... }` at commas on depth 0. */
-function topLevelParts(inner) {
-  const parts = [];
-  let depth = 0;
-  let cur = '';
-  for (const ch of inner) {
-    if ('{[('.includes(ch)) depth++;
-    else if ('}])'.includes(ch)) depth--;
-    if (ch === ',' && depth === 0) {
-      parts.push(cur);
-      cur = '';
-    } else cur += ch;
-  }
-  if (cur.trim()) parts.push(cur);
-  return parts;
-}
-
 /**
  * The exported names of a code file with their line: [{ name, line }] in file order, each name once.
  * @param {string} text
