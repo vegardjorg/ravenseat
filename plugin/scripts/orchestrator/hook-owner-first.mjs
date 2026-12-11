@@ -60,10 +60,14 @@ function main(raw) {
   if (!state.pending) return;
   // The receipt is often written in the same assistant message as this tool call, and Claude Code may not have flushed
   // that text line to the transcript yet when the hook runs (seen 11.12: text 17:36:54.5, hook denied, next call
-  // passed). Wait once, briefly, and read again before denying.
+  // passed). One 600 ms wait was not enough (11.12 17:54: text 10.8, tool 11.8, still denied at 12.6): read again every
+  // 250 ms for up to 2 s before denying. Only the first call after an owner message pays it.
   if (!state.waiting) {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
-    state = ownerPending(readTail(p.transcript));
+    const nap = new Int32Array(new SharedArrayBuffer(4));
+    for (let waited = 0; waited < 2000 && state.pending; waited += 250) {
+      Atomics.wait(nap, 0, 0, 250);
+      state = ownerPending(readTail(p.transcript));
+    }
     if (!state.pending) return;
   }
   // A queue step waits for the answer (OWNER-FIRST). Any other tool call waits only for a receipt (OWNER-ACK), and only
