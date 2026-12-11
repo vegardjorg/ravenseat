@@ -541,6 +541,7 @@ function reviewPackageIndex({
   // review, and deltaSection (packageSection) says so. null = the whole package, as before.
   delta = null,
   deltaSection = null,
+  preReview = null,
 }) {
   const range = delta ? `${String(delta.from).slice(0, 12)}..${String(delta.to).slice(0, 12)}` : null;
   const lines = [
@@ -582,6 +583,7 @@ function reviewPackageIndex({
   if (Array.isArray(claims)) lines.push(...claims);
   if (Array.isArray(scopeNotes)) lines.push(...scopeNotes);
   if (Array.isArray(catalog)) lines.push(...catalog);
+  if (Array.isArray(preReview)) lines.push(...preReview);
   if (assumptions)
     lines.push(
       '',

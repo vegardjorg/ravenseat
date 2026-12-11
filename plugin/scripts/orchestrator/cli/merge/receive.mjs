@@ -619,6 +619,7 @@ export function receivePackage({
       mergeDanger: dangerValues ? MDG.packageSection(dangerValues) : null,
       delta,
       deltaSection: delta ? DR.packageSection(delta, { previousFindings: !!files.previousFindings }) : null,
+      preReview: require('./lib/reviewSignals.js').preReviewPackage({ diff, git, base: reviewBase, tip: reviewTip }),
     }),
   );
   // The wiring spec (lib/wiringItems.js): the WIRE lines in track-result.md, the answer when the report has none. Untrusted
