@@ -1,11 +1,12 @@
 // =============================================================
 // lib/setupSources.js: where the queue system's hooks and skills live, and whether its hooks are set up.
 //
-// WHY its own file (PICK-GATEWAY-4): cli/update.mjs and cli/doctor.mjs need only setupSources, hooksCoverage and
-// QUEUE_HOOKS. They loaded the 3000-line lib/queueBoard.js for them, so every board change reached every test of
-// orchestrator.mjs and view.mjs through update.mjs. queueBoard.js re-exports all three, so its users keep working.
+// WHY its own file (PICK-GATEWAY-4): the update and doctor commands need only setupSources, hooksCoverage and
+// QUEUE_HOOKS. They loaded the 3000-line board logic for them, so the test picker sent every board change to every
+// test that reaches the update command. The board logic re-exports all three, so its users keep working. File names
+// are left out of these comments on purpose: the test picker reads text, and a named file is an edge.
 //
-// No I/O here: the callers pass in the file check and the parsed settings. Tested in lib/__tests__/queueBoard.test.ts.
+// No I/O here: the callers pass in the file check and the parsed settings. Tested through the board's re-export.
 // =============================================================
 
 const path = require('path');
@@ -79,7 +80,7 @@ function hooksCoverage(settings, expected = QUEUE_HOOKS) {
  *   - vendored: the scripts are copied into the project, the hooks are in .claude/settings.json and the skills in
  *     .claude/skills/.
  * `exists(filePath)` is the file check from the server, so the function does no I/O itself.
- * @param {string} here the folder of queue-board.mjs (scripts/orchestrator/)
+ * @param {string} here the scripts/orchestrator/ folder the caller runs from
  * @param {string} gitRoot the project's main tree
  * @returns {{ mode: 'plugin'|'vendored', pluginRoot: string|null, manifest: string|null, hooksFile: string, skillsFolder: string }}
  */
