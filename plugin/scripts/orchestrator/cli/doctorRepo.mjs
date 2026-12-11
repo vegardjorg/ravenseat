@@ -189,6 +189,7 @@ export function checkDoneInBase() {
  */
 export function checkAwayMode({ cfg = CONFIG, folder = FOLDER } = {}) {
   const s = require('./lib/awayMode.js').summary(cfg, folder);
+  if (s.broken) return [warn('away-mode', s.text, `the owner restores queued-asks.json from queued-asks.json.prev in the data folder (or fixes it by hand), then ${CLI} away status`)];
   const fix = s.open ? `answer them (${CLI} decide or the board), then ${CLI} away apply --by owner` : `${CLI} away on|off switches it by hand`;
   // REV-L2: the main-session prompt rows (PL-FINDING-9, hook-approval-wait.mjs) read the guard log's guard-ask rows.
   const note = require('./lib/guardLog.js').enabled(cfg) ? '' : '; guardLog.enabled is false, so a main-session guard prompt is not told apart from an agent wait (PL-FINDING-9)';
