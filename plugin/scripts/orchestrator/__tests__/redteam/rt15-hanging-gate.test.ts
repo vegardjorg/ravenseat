@@ -25,6 +25,7 @@ import path from 'node:path';
 import { cleanEnv } from '../helpers/runNode';
 import { expectUserThingsIntact, snapshot, userMess } from './lab';
 import { FIXTURE_CAP_MS, killTree, leftovers, ownTree, project, queueSpace, SCRIPTS, stillAlive, tmp } from './project';
+import { merge } from './merge';
 
 /**
  * A gate script outside the repo: hangs unless it runs in a queue worktree, or hangs everywhere. A hanging one still
@@ -65,7 +66,7 @@ describe('RT-15: a test that hangs never holds my merge forever', () => {
     const p = project({ config: { baseGate: { timeoutSec: 5, commands: [gate] } } });
     p.cloudDelivers('A');
     expect(p.run('cloud', 'collect').out).toMatch(/Gates GREEN/);
-    const m = p.merge('A');
+    const m = merge(p, 'A');
     expect(m.ms, 'the merge must end within the budget, not hang').toBeLessThan(60_000);
     // JAM-1: a check stopped only by its time budget, with no failed test, is unverified, not red: the merge goes on to
     // done and says BASE UNVERIFIED. RT-15's promise (the time and no process left behind) is unchanged.
@@ -87,7 +88,7 @@ describe('RT-15: a test that hangs never holds my merge forever', () => {
     userMess(p.repo);
     const before = snapshot(p.repo, p.folder);
 
-    const m = p.merge('A');
+    const m = merge(p, 'A');
     expect(m.ms, 'the merge must end within the budget, not hang').toBeLessThan(60_000);
     expect(m.code).toBe(0);
     expect(m.out).toMatch(/UNVERIFIED: the quick gates after the merge stopped at the time budget \(5 s\)/);

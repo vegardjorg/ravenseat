@@ -13,6 +13,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { project, task } from './project';
+import { merge } from './merge';
 
 const GH = ['gh', 'p_', 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'].join('');
 const GENERIC_VALUE = ['q8Zr2Lm9', 'Xw4Tb7Kd1Vn6'].join('');
@@ -54,7 +55,7 @@ describe('a key in a track\'s commits is found at receive, and the merge stops o
     expect(log.split('\n').filter(Boolean).map((l) => JSON.parse(l))).toMatchObject([
       { caught_by: 'secret-scan', severity: 'H', task: 'A', where: { files: ['lib/client.ts'], line: 1 }, excerpt: '1 secret hit(s) at receive (rules: github-token)' },
     ]);
-    const m = d.p.merge('A');
+    const m = merge(d.p, 'A');
     expect(m.code).not.toBe(0);
     expect(m.out).toMatch(/STOP: A is not merged\. .*secret/);
     expect(m.out).toContain('lib/client.ts:1');

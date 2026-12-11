@@ -11,6 +11,7 @@
 import { describe, it, expect } from 'vitest';
 import { expectUserThingsIntact, snapshot, userMess } from './lab';
 import { project, queueSpace } from './project';
+import { merge } from './merge';
 
 describe('flow 1: a cloud track comes home and is merged, on a repo with the user\'s mess', () => {
   it('only the track\'s file lands, A becomes done, and everything of the user\'s is as it was', () => {
@@ -20,7 +21,7 @@ describe('flow 1: a cloud track comes home and is merged, on a repo with the use
     const before = snapshot(p.repo, p.folder);
 
     expect(p.run('cloud', 'collect').out).toMatch(/Gates GREEN/);
-    const m = p.merge('A');
+    const m = merge(p, 'A');
     expect(m.code, m.out).toBe(0);
     // The flow did something: the track's file is on main (a green check on a flow that did nothing proves nothing).
     expect(p.g(['show', 'main:lib/A.ts'])).toBe('from the cloud');
@@ -57,7 +58,7 @@ describe('flow 3: the user has a staged change when the merge runs', () => {
     const before = snapshot(p.repo, p.folder);
 
     expect(p.run('cloud', 'collect').out).toMatch(/Gates GREEN/);
-    const m = p.merge('A');
+    const m = merge(p, 'A');
     expect(m.code).not.toBe(0);
     expect(m.out).toMatch(/STOP in the step merge/);
     // Stopped before git merge ran: with core.autocrlf, git's own save and restore rewrote the user's files.

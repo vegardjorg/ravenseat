@@ -349,12 +349,10 @@ export function project({
     return scratch;
   };
   const worktree = (id: string) => path.join(repo, '.claude', 'worktrees', `cloud-${id}`);
-  // The scratchpad cloud collect uses itself (collectOne in the cloud command). Never the worktree: the merge removes it, and
-  // the gates' log would then have nowhere to go.
-  const merge = (id: string) => run('merge', id, '--scratchpad', path.join(folder, 'collect', id));
+  // The merge helper lives in redteam/merge.ts, so only the scenarios that merge reach the merge command.
   const taskOf = (id: string) =>
     (JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks as { id: string; status: string }[]).find(
       (x) => x.id === id,
     );
-  return { repo, folder, configFile, env, g, run, cloudDelivers, localDelivers, worktree, merge, taskOf };
+  return { repo, folder, configFile, env, g, run, cloudDelivers, localDelivers, worktree, taskOf };
 }

@@ -14,6 +14,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FIXTURE_CAP_MS, project, stillAlive, task, tmp } from './project';
+import { merge } from './merge';
 
 /** A command that hangs (up to FIXTURE_CAP_MS). Its folder name marks its processes. */
 function hanging() {
@@ -35,7 +36,7 @@ describe('LH-7: a migration push that hangs stops at its cap and leaves a resuma
     p.cloudDelivers('A', file);
     expect(p.run('cloud', 'collect').out).toMatch(/Gates GREEN/);
 
-    const m = p.merge('A');
+    const m = merge(p, 'A');
     expect(m.ms, `the merge must end at the push cap, not hang:\n${m.out}`).toBeLessThan(60_000);
     expect(m.code, m.out).not.toBe(0);
     expect(m.out).toMatch(/STEP TIMEOUT: the step migr-push ran longer than its cap \(3 s\)/);
