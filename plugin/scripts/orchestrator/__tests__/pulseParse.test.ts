@@ -5,6 +5,7 @@
 // temporary folder; the functions take their paths as arguments, so nothing outside the temporary folder is read.
 // =============================================================
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -75,6 +76,24 @@ describe('timeLogRowsFrom: the time log read from a saved offset', () => {
     expect(PC.timeLogRowsFrom(log, T0 + 30 * H, opts)).toHaveLength(40);
     fs.writeFileSync(`${log}.pulse.idx`, '{ broken');
     expect(PC.timeLogRowsFrom(log, T0 + 30 * H, opts)).toHaveLength(40);
+  });
+
+  it('a sidecar with a negative offset, an empty head or a head of the wrong length is not trusted (review L1)', () => {
+    const log = logWith('d.jsonl', 40);
+    const opts = { fallback: () => [], archives: noArchives };
+    PC.timeLogRowsFrom(log, T0 + 30 * H, opts);
+    const good = JSON.parse(fs.readFileSync(`${log}.pulse.idx`, 'utf8'));
+    expect(good.headLen).toBe(512);
+    const tryWith = (patch: object) => {
+      fs.writeFileSync(`${log}.pulse.idx`, JSON.stringify({ ...good, ...patch }));
+      return PC.timeLogRowsFrom(log, T0 + 30 * H, opts).length;
+    };
+    expect(tryWith({})).toBe(10);
+    expect(tryWith({ offset: -5 })).toBe(40);
+    // An empty head hashes to the same value for every file: never trusted with an offset into the file.
+    expect(tryWith({ headLen: 0, head: createHash('sha256').update('').digest('hex').slice(0, 32) })).toBe(40);
+    expect(tryWith({ headLen: -1 })).toBe(40);
+    expect(tryWith({ headLen: 10 })).toBe(40);
   });
 
   it('no window, a window that reaches into an archive, or a missing log: the old full read', () => {

@@ -865,8 +865,12 @@ export function timeLogRowsFrom(log, fromMs, { fallback = (from) => readTimeLog(
       Number.isInteger(saved.offset) &&
       Number.isInteger(saved.headLen) &&
       Number.isFinite(saved.before) &&
+      saved.offset >= 0 &&
       saved.offset <= size &&
-      saved.headLen <= size &&
+      // The head hash covers the log's first bytes as the writer saw them; an empty head proves nothing about a file
+      // the offset points into (review L1).
+      saved.headLen === Math.min(PULSE_IDX_HEAD, size) &&
+      (saved.offset === 0 || saved.headLen > 0) &&
       fromMs >= saved.before &&
       hashHead(readBytes(log, 0, saved.headLen)) === saved.head;
     const start = trusted ? saved.offset : 0;
@@ -921,8 +925,9 @@ export function labelFromHead(file, bytes = LABEL_HEAD_BYTES) {
  * The pulse's time log: `rows()` reads it once (timeLogRowsFrom, from the earliest window of the active tasks and the
  * open attempts) and keeps the rows; `goneRows()` gives findGone what attemptRows would (labels from the transcript
  * heads), or null when no attempt is open or the GONE check is off, so findGone reads nothing either.
+ * Exported for __tests__/fixtures/pulseParseMeasure.mjs (the before/after timing).
  */
-function pulseLog(queue) {
+export function pulseLog(queue) {
   const tasks = queue?.tasks ?? [];
   // As findGone and attemptRows: running or reviewed tasks with an open attempt, from the oldest open reservation.
   const open = tasks.filter((o) => ['running', 'review'].includes(o?.status) && AT.hasOpen(o.attempts));
