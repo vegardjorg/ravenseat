@@ -1,0 +1,270 @@
+// =============================================================
+// outputTrim.test.ts: the short output `ravenseat heavy` prints for agents (lib/outputTrim.js, OUT-TRIM-1).
+//
+// Locks, with real vitest output (the installed vitest runs fixture tests in a temp folder, colours forced on):
+// ANSI is stripped; no passing-test line and no console block of a passing test is left; every FAIL block stays with
+// its test name and first error lines; the error list is deduplicated; the last line is the one summary line with the
+// full log path; a green run is that one line. When unsure the line stays: output with no FAIL header keeps every
+// console block, an unknown command's output is kept as it is, a long FAIL block keeps its head. --verbose (before
+// `--`) passes the output through byte for byte; otherwise the log file holds all of it.
+// =============================================================
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const T = require('../outputTrim.js');
+
+const made: string[] = [];
+afterAll(() => {
+  for (const m of made) {
+    try {
+      fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+    } catch {
+      /* left for the OS */
+    }
+  }
+});
+const tempDir = (prefix: string) => {
+  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  made.push(d);
+  return d;
+};
+
+const VITEST = path.join(path.dirname(require.resolve('vitest/package.json')), 'vitest.mjs');
+
+/** Runs the installed vitest on the given test files in a temp folder: its real output (ANSI on) and exit code. */
+function realVitest(files: Record<string, string>) {
+  const dir = tempDir('out-trim-');
+  for (const [name, body] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), body);
+  const r = spawnSync(process.execPath, [VITEST, 'run', '--globals', '--root', dir], {
+    cwd: dir,
+    encoding: 'utf8',
+    timeout: 60_000,
+    env: { ...process.env, FORCE_COLOR: '1', CI: '', VITEST: '', VITEST_MODE: '', VITEST_POOL_ID: '', VITEST_WORKER_ID: '', NODE_OPTIONS: '' },
+  });
+  return { out: (r.stdout ?? '') + (r.stderr ?? ''), code: r.status };
+}
+
+const RED = {
+  'a.test.js': [
+    "describe('math', () => {",
+    "  it('adds', () => { expect(1 + 1).toBe(2); });",
+    "  it('subtracts', () => { console.log('noise from a passing test'); expect(2 - 1).toBe(1); });",
+    "  it('multiplies wrong', () => { console.log('debug before failing'); expect(2 * 2).toBe(5); });",
+    "  it('throws', () => { throw new TypeError('boom is not a function'); });",
+    '});',
+    '',
+  ].join('\n'),
+  'b.test.js': [
+    "describe('other', () => {",
+    "  it('ok one', () => { expect(true).toBe(true); });",
+    "  it('also wrong', () => { expect(2 * 2).toBe(5); });",
+    '});',
+    "it('fine', () => { expect(1).toBe(1); });",
+    '',
+  ].join('\n'),
+};
+
+describe('real vitest output, a red run (acceptance 1 and 3)', () => {
+  let raw = '';
+  let code: number | null = null;
+  let short = '';
+  let r: ReturnType<typeof T.trim>;
+  beforeAll(() => {
+    ({ out: raw, code } = realVitest(RED));
+    r = T.trim(raw, { exitCode: code, logPath: '/logs/heavy-1.log' });
+    short = r.text;
+  }, 90_000);
+
+  it('the fixture is a real red vitest run with colours', () => {
+    expect(code, raw).toBe(1);
+    expect(raw).toContain('\u001b[');
+    expect(raw).toMatch(/\u2713/); // vitest printed pass lines
+  });
+
+  it('ANSI is stripped and no passing-test line is left', () => {
+    expect(short).not.toContain('\u001b');
+    expect(short).not.toMatch(/^\s*[\u2713\u221a]/m);
+    expect(short).not.toMatch(/(math > adds|other > ok one|^\s*fine) \d+ms/m);
+    // The console block of a passing test goes (the source line in a failure's code frame may still show the text).
+    expect(raw).toContain('stdout');
+    expect(short).not.toContain('stdout | a.test.js > math > subtracts');
+    expect(short).not.toMatch(/^noise from a passing test$/m);
+  });
+
+  it('every FAIL block stays, with its test name and first error lines right after it', () => {
+    expect(r.failNames).toEqual(['a.test.js > math > multiplies wrong', 'a.test.js > math > throws', 'b.test.js > other > also wrong']);
+    const lines = short.split('\n');
+    const after = (name: string) => {
+      const i = lines.findIndex((l) => /^\s*FAIL\s/.test(l) && l.includes(name));
+      expect(i, `FAIL header for ${name}`).toBeGreaterThanOrEqual(0);
+      return lines.slice(i + 1, i + 4).join('\n');
+    };
+    expect(after('math > multiplies wrong')).toMatch(/^AssertionError: expected 4 to be 5/);
+    expect(after('math > throws')).toMatch(/^TypeError: boom is not a function/);
+    expect(after('other > also wrong')).toMatch(/^AssertionError: expected 4 to be 5/);
+    // The code frame of the failure stays too.
+    expect(short).toMatch(/a\.test\.js:4:\d+/);
+    // The console output of the failing test stays.
+    expect(short).toContain('debug before failing');
+  });
+
+  it('a deduplicated error list and one summary line with the full log path, last', () => {
+    expect(r.errors).toEqual([
+      { line: 'AssertionError: expected 4 to be 5 // Object.is equality', count: 2 },
+      { line: 'TypeError: boom is not a function', count: 1 },
+    ]);
+    expect(short).toMatch(/Errors \(2 unique of 3\):\n {2}2x AssertionError: expected 4 to be 5/);
+    const lines = short.trimEnd().split('\n');
+    const last = lines[lines.length - 1];
+    expect(last).toMatch(/^ravenseat heavy: command exit 1; Test Files 2 failed \(2\); Tests 3 failed \| 4 passed \(7\); Duration \S+;/);
+    expect(last).toContain('full log: /logs/heavy-1.log');
+    expect(lines.filter((l) => l.startsWith('ravenseat heavy:'))).toHaveLength(1);
+    // The summary block itself is folded into that line.
+    expect(short).not.toMatch(/^\s*(Test Files|Start at)\s/m);
+  });
+
+  it('is shorter than the raw output', () => {
+    expect(short.length).toBeLessThan(T.stripAnsi(raw).length);
+  });
+});
+
+describe('real vitest output, a green run', () => {
+  it('is one summary line', () => {
+    const { out, code } = realVitest({
+      'g.test.js': "it('one', () => { console.log('chatty'); expect(1).toBe(1); });\nit('two', () => expect(2).toBe(2));\n",
+    });
+    expect(code, out).toBe(0);
+    const short = T.trim(out, { exitCode: 0, logPath: 'L.log' }).text;
+    expect(short.trimEnd().split('\n'), short).toHaveLength(1);
+    expect(short).toMatch(/^ravenseat heavy: command exit 0; Test Files 1 passed \(1\); Tests 2 passed \(2\);.*full log: L\.log/);
+  }, 90_000);
+});
+
+describe('when unsure, the line stays', () => {
+  it('no FAIL header: every console block is kept (a crash before the report)', () => {
+    const text = 'stdout | x.test.ts > a\nhello\n\nError: Cannot find module "y"\n    at load (z.js:1:1)\n';
+    const short = T.trim(text, { exitCode: 1 }).text;
+    expect(short).toContain('stdout | x.test.ts > a\nhello');
+    expect(short).toContain('Error: Cannot find module "y"\n    at load (z.js:1:1)');
+    expect(short).toMatch(/Errors \(1 unique of 1\):/);
+  });
+
+  it("another command's output is kept as it is (only ANSI and blank runs go)", () => {
+    const text = '\u001b[4mC:\\x\\a.js\u001b[24m\n  3:7  \u001b[31merror\u001b[39m  x is unused  no-unused-vars\n\n\n\n1 problem\n';
+    const short = T.trim(text, { exitCode: 1, logPath: 'L' }).text;
+    expect(short).toBe('C:\\x\\a.js\n  3:7  error  x is unused  no-unused-vars\n\n1 problem\n\nravenseat heavy: command exit 1; full log: L (--verbose prints it all)\n');
+  });
+
+  it('a summary-like line outside the summary block stays', () => {
+    const short = T.trim('Tests  were skipped by the user\nDuration 5 days\n', { exitCode: 0 }).text;
+    expect(short).toContain('Tests  were skipped by the user\nDuration 5 days');
+  });
+
+  it('a long FAIL block keeps its header and first lines, and says how much is in the log', () => {
+    const frame = Array.from({ length: 100 }, (_, i) => `    at f${i} (x.js:${i}:1)`);
+    const text = [' FAIL  x.test.ts > big', 'RangeError: too deep', ...frame, '\u23af\u23af\u23af\u23af[1/1]\u23af', ''].join('\n');
+    const r = T.trim(text, { exitCode: 1, blockMax: 10 });
+    expect(r.text).toContain(' FAIL  x.test.ts > big\nRangeError: too deep\n    at f0 (x.js:0:1)');
+    expect(r.text).not.toContain('at f50 ');
+    expect(r.text).toContain('... 92 more lines of this block in the full log');
+    expect(r.text).toContain('\u23af\u23af\u23af[1/1]');
+  });
+
+  it('a console block of a failed suite or file stays; of a passing test it goes', () => {
+    const text = [
+      'stdout | f.test.ts > s',
+      'suite log',
+      '',
+      'stdout | f.test.ts',
+      'file log',
+      '',
+      'stdout | g.test.ts > ok',
+      'passing log',
+      '',
+      ' FAIL  f.test.ts > s > t',
+      'Error: no',
+      '',
+    ].join('\n');
+    const short = T.trim(text, { exitCode: 1 }).text;
+    expect(short).toContain('suite log');
+    expect(short).toContain('file log');
+    expect(short).not.toContain('passing log');
+  });
+});
+
+describe('stripAnsi', () => {
+  it('removes colour and OSC codes, and keeps the last state of a line rewritten by carriage returns', () => {
+    expect(T.stripAnsi('\u001b[1m\u001b[31mred\u001b[39m\u001b[22m')).toBe('red');
+    expect(T.stripAnsi('\u001b]8;;http://x\u0007link\u001b]8;;\u0007')).toBe('link');
+    expect(T.stripAnsi('10%\r50%\r100%\r\nnext')).toBe('100%\nnext');
+  });
+});
+
+describe('--verbose (acceptance 2)', () => {
+  it('is read only before `--`', () => {
+    expect(T.verboseFlag(['--verbose', '--', 'npm', 'test'])).toBe(true);
+    expect(T.verboseFlag(['-v', '--', 'npm', 'test'])).toBe(true);
+    expect(T.verboseFlag(['--', 'npx', 'vitest', 'run', '--verbose'])).toBe(false);
+    expect(T.verboseFlag(['--', 'npm', 'test'])).toBe(false);
+  });
+
+  it('verbose: the output passes through byte for byte and no log file is made', () => {
+    const dir = tempDir('out-trim-log-');
+    const got: string[] = [];
+    const s = T.sink({ verbose: true, dir, stdout: { write: (d: unknown) => got.push(`O:${d}`) }, stderr: { write: (d: unknown) => got.push(`E:${d}`) } });
+    s.out('\u001b[32m\u2713\u001b[39m a\n');
+    s.err('warn\n');
+    expect(s.end(0)).toBe(null);
+    expect(got).toEqual(['O:\u001b[32m\u2713\u001b[39m a\n', 'E:warn\n']);
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it('default: the log file holds all of it in arrival order, and the short form is printed once at the end', () => {
+    const dir = tempDir('out-trim-log-');
+    const got: string[] = [];
+    const s = T.sink({ dir, stdout: { write: (d: unknown) => got.push(String(d)) }, stderr: { write: (d: unknown) => got.push(String(d)) } });
+    s.out(' \u2713 a.test.ts (2 tests) 3ms\n');
+    s.err(Buffer.from('Error: on stderr\n'));
+    s.out('\n Test Files  1 passed (1)\n      Tests  2 passed (2)\n');
+    expect(got).toEqual([]);
+    const log = s.end(1);
+    expect(log).toBe(s.logPath);
+    expect(fs.readFileSync(log, 'utf8')).toBe(' \u2713 a.test.ts (2 tests) 3ms\nError: on stderr\n\n Test Files  1 passed (1)\n      Tests  2 passed (2)\n');
+    expect(got).toHaveLength(1);
+    expect(got[0]).toContain('Error: on stderr');
+    expect(got[0]).not.toContain('\u2713');
+    expect(got[0]).toContain(`full log: ${log}`);
+    expect(s.end(1)).toBe(log); // a second end prints nothing more
+    expect(got).toHaveLength(1);
+  });
+
+  it('a log folder that cannot be made: the output passes through, with one line saying so', () => {
+    const dir = tempDir('out-trim-log-');
+    const file = path.join(dir, 'a-file');
+    fs.writeFileSync(file, 'x');
+    const got: string[] = [];
+    const s = T.sink({ dir: path.join(file, 'sub'), stdout: { write: (d: unknown) => got.push(`O:${d}`) }, stderr: { write: (d: unknown) => got.push(`E:${d}`) } });
+    s.out('all of it\n');
+    expect(got[0]).toMatch(/^E:ravenseat heavy: no log file/);
+    expect(got[1]).toBe('O:all of it\n');
+  });
+
+  it('logs older than a week are pruned when a new one is made, others stay', () => {
+    const dir = tempDir('out-trim-log-');
+    const old = path.join(dir, 'heavy-old.log');
+    const fresh = path.join(dir, 'heavy-fresh.log');
+    const other = path.join(dir, 'keep.txt');
+    for (const f of [old, fresh, other]) fs.writeFileSync(f, 'x');
+    const longAgo = (Date.now() - 8 * 24 * 3600 * 1000) / 1000;
+    fs.utimesSync(old, longAgo, longAgo);
+    fs.utimesSync(other, longAgo, longAgo);
+    expect(T.prune(dir)).toBe(1);
+    expect(fs.existsSync(old)).toBe(false);
+    expect(fs.existsSync(fresh)).toBe(true);
+    expect(fs.existsSync(other)).toBe(true);
+  });
+});
