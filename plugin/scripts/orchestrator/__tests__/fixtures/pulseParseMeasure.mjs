@@ -78,6 +78,13 @@ async function child(side, root, runs) {
   console.log(`new (track): cold ${cold} ms, warm ${warm} ms per pulse (${active.length} active task(s))`);
 }
 
+/** The child's env (HE-1): none of the caller's GIT_*, QUEUE_* or RAVENSEAT_* settings, plus `extra`. */
+function cleanEnv(extra) {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) if (!/^(GIT_|QUEUE_|RAVENSEAT_)/.test(k)) env[k] = v;
+  return { ...env, ...extra };
+}
+
 async function main() {
   const side = arg('--child');
   const runs = Number(arg('--runs', '5')) || 5;
@@ -96,7 +103,7 @@ async function main() {
     fs.writeFileSync(path.join(copy, 'queue.config.json'), JSON.stringify({ baseBranch: 'main' }));
     const log = path.join(copy, 'times.jsonl');
     console.log(`copy of ${data}: times.jsonl ${fs.existsSync(log) ? fs.statSync(log).size : 0} bytes`);
-    const env = { ...process.env, QUEUE_FOLDER: copy, QUEUE_CONFIG: path.join(copy, 'queue.config.json'), QUEUE_TIME_LOG: log };
+    const env = cleanEnv({ QUEUE_FOLDER: copy, QUEUE_CONFIG: path.join(copy, 'queue.config.json'), QUEUE_TIME_LOG: log });
     const transcripts = arg('--transcripts');
     if (transcripts) env.QUEUE_TRANSCRIPTS = transcripts;
     for (const [s, root] of [['old', oldRoot], ['new', newRoot]]) {
