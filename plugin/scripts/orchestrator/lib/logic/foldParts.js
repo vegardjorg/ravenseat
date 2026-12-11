@@ -294,9 +294,10 @@ function hostClosed(queue, host, { now = new Date().toISOString() } = {}) {
   const usd = Number(host.cost?.usd);
   const { setStatus } = require('./pick.js');
   for (const p of parts) {
+    // A refused status change (an external row, say) leaves the part as it was: no share, no remark, not counted done.
+    if (setStatus(p, 'done', now)?.error) continue;
     p.fold.cost_share = shares.parts[p.id];
     if (Number.isFinite(usd)) p.fold.cost_usd = round2(usd * shares.parts[p.id]);
-    setStatus(p, 'done', now);
     remark(p, now, `done with its host ${host.id} (part ${p.fold.part})`);
     out.done.push(p.id);
   }
