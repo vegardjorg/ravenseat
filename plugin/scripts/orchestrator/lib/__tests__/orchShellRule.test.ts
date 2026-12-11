@@ -90,9 +90,24 @@ describe('orchShellRule: the addendum shapes', () => {
     expect(R.finding('ravenseat settings set approvals.ask off --i-understand --by owner')).toBeNull();
   });
 
-  it('7. FR-32: cd chains, cat >> and tee', () => {
-    expect(R.finding('cd /c/prosjekter/x && git status')?.rule).toBe('cd-chain');
-    expect(R.finding('cd C:/x; ravenseat add --file a.json')?.rule).toBe('cd-chain');
+  it('5b. an owner override with a file write says split too', () => {
+    const f = R.finding('ravenseat resolve Q-1 --choice 1 --by owner; echo "- Q-1 answered" >> scripts/.queue/handover-ongoing.md');
+    expect(f?.reason).toContain('Split:');
+    expect(R.finding('ravenseat edit OF-1 --files a.js,b.js --by owner')).toBeNull();
+  });
+
+  it('6b. a queue file list built with $(...) (the 10.12 prompts around FR-59)', () => {
+    const line =
+      "F=$(ravenseat info LH-T6 --field owned_files 2>&1 | tr -d ' []\"' | tr '\\n' ','); ravenseat edit LH-T6 --files \"$F,plugin/x.js\"";
+    expect(R.finding(line)?.rule).toBe('files-subst');
+    expect(R.finding('ravenseat edit X --add-files $(git diff --name-only)')?.rule).toBe('files-subst');
+    expect(R.finding('O=plugin/scripts; ravenseat edit MB-1 --files "$O/a.js,$O/b.js"')).toBeNull();
+  });
+
+  it('7. FR-32: cd chains (only with cdChain), cat >> and tee', () => {
+    expect(R.finding('cd /c/prosjekter/x && git status', { cdChain: true })?.rule).toBe('cd-chain');
+    expect(R.finding('cd C:/x; ravenseat add --file a.json', { cdChain: true })?.rule).toBe('cd-chain');
+    expect(R.finding('cd /c/prosjekter/x && git status')).toBeNull();
     expect(R.finding('ravenseat show | tee C:/s/show.txt')?.rule).toBe('file-write');
     expect(R.finding('ravenseat show | tee -a C:/s/show.txt')?.rule).toBe('file-write');
   });

@@ -14,9 +14,12 @@
 //   pathspec-subst  `git commit` / `git add` with a pathspec from `$( )`, a backtick, or a variable the same line set
 //                   from one (`files=$(git diff …); git commit -- $files`)
 //   message-var     `git commit -m` whose message uses a variable the same line set (`T=…; git commit -m "…$T"`)
-//   cd-chain        `cd <dir>` followed by more commands on the line
-// A settings or limit change on a line with a file write gets "split" in the reason: the settings change still asks on
-// its own (the owner's word), the file goes through Write.
+//   files-subst     `ravenseat edit --files|--add-files` with a list from `$( )` or a variable set from one
+//   cd-chain        only with { cdChain: true }: `cd <dir>` followed by more commands on the line. Off by default:
+//                   measured 11.12, 319 such main-session lines in 3 days and 1 ask, so a deny would cost far more
+//                   retries than the dialogs it saves.
+// A settings or limit change or an owner override (`--by owner`, `--allow-guard`) on a line with a finding gets "split"
+// in the reason: that call still asks on its own (the owner's word), the file goes through Write.
 // Kept on purpose: reads, pipes into grep/head/tail, `2>/dev/null`, `>&2`, `2>&1`, `> /dev/null`, `cmd > file` for any
 // other command, a heredoc into `git commit -F -` or `$(cat <<'EOF' …)` as a commit message, `node -p` that reads.
 // A line the scanner cannot read (an unclosed quote or substitution) gets null: the other guards decide, as before.
@@ -326,8 +329,12 @@ function finding(command, o = {}) {
       if (a.subst) substAssigned.add(a.name);
     }
   }
+  // A settings or limit change, or an owner override, on the line: the deny says to split it off (it still asks alone).
   const settings = parts.some(
-    (c) => (c.name === 'ravenseat' || c.name === 'queue') && c.args[0] && ['settings', 'limit', 'limits'].includes(plain(c.args[0].raw)),
+    (c) =>
+      isQueueCli(c) &&
+      ((c.args[0] && ['settings', 'limit', 'limits'].includes(plain(c.args[0].raw))) ||
+        c.args.some((x, i) => (plain(x.raw) === '--by' && c.args[i + 1] && plain(c.args[i + 1].raw) === 'owner') || plain(x.raw) === '--allow-guard')),
   );
   let found = null;
   for (const c of parts) {
@@ -359,15 +366,41 @@ function finding(command, o = {}) {
       }
     }
   }
-  if (!found && parts.length > 1 && ['cd', 'pushd', 'set-location'].includes(parts[0].name)) {
+  if (!found) {
+    const list = parts.find((c) => isQueueCli(c) && listFromSubst(c, substAssigned));
+    if (list) {
+      found = {
+        rule: 'files-subst',
+        what: 'a queue file list built with $(...) or a variable set from one; write the list out in one plain command',
+      };
+    }
+  }
+  if (!found && o.cdChain === true && parts.length > 1 && ['cd', 'pushd', 'set-location'].includes(parts[0].name)) {
     found = { rule: 'cd-chain', what: 'cd followed by more commands; use absolute paths and run each command alone' };
   }
   if (!found) return null;
   let reason = `Shell shape (${found.what}). ${POINTER}`;
   if (settings && found.rule !== 'cd-chain') {
-    reason += ' Split: the settings change alone (it still asks for the owner), the file via Write.';
+    reason += ' Split: the settings change alone (it, or an owner override, still asks for the owner), the file via Write.';
   }
   return { rule: found.rule, reason };
+}
+
+/** A call of the queue CLI (ravenseat, queue). */
+function isQueueCli(c) {
+  return c.name === 'ravenseat' || c.name === 'queue';
+}
+
+/** A --files / --add-files value (separate or `=`) from `$( )`, a backtick, or a variable set from one on the line. */
+function listFromSubst(c, substAssigned) {
+  for (let i = 0; i < c.args.length; i++) {
+    const a = plain(c.args[i].raw);
+    let value = null;
+    if (a === '--files' || a === '--add-files') value = c.args[i + 1] ?? null;
+    else if (/^--(?:add-)?files=/.test(a)) value = c.args[i];
+    if (value && (value.subst || value.vars.some((v) => substAssigned.has(v)))) return true;
+  }
+  return false;
 }
 
 module.exports = { finding, scan, POINTER };
