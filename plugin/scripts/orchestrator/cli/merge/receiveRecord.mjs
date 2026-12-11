@@ -216,7 +216,11 @@ export function receiveRecord({
     console.log(
       `BATCH GATE DECIDES: ${id}'s quick gate ${gateCheck.status === 'timeout' ? 'stopped at its time budget with no failing test' : 'was deferred (wide)'} ` +
         `at receive, so it is neither green nor red here. The batch gate decides: ${CLI} merge runs the quick gates once on the ` +
-        'tip (merge --batch once for the whole batch), and that run is the verdict.',
+        'tip (merge --batch once for the whole batch), and that run is the verdict.' +
+        // REVIEW-PILE 11.12: with merge.autoBatch 0 no batch comes by itself, and AUTO-3b waited 19 h for one.
+        (Number(CONFIG.merge?.autoBatch ?? 0) > 0
+          ? ''
+          : ` merge.autoBatch is off, so no batch starts by itself: run ${CLI} merge ${id} when the review is done (pulse-check lists it as IDLE until then).`),
     );
   // The reviewers (D+: two, plus the helpers that hit) are started in the SAME turn.
   for (const x of reviewerList.filter((y) => !y.fixed))
