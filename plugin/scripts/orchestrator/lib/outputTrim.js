@@ -34,7 +34,6 @@ const ERROR_MAX = 300;
 const LOG_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 
 // CSI sequences (colour, cursor) and OSC sequences (hyperlinks, titles), and lone escapes.
-// eslint-disable-next-line no-control-regex
 const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]/g;
 /** A passing-test line: a pass mark first (vitest's check mark, its Windows fallback, or a plain check). */
 const PASS = /^\s*(?:✓|√|✔)\s/;
