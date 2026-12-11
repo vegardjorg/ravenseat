@@ -809,3 +809,162 @@ describe('JAM-5: the base check diffs from the last green base', { concurrent: t
     expect(p.health().current).toMatchObject({ tip: readme, status: 'green', gate_base: green, gate_mode: 'delta' });
   });
 });
+
+// BASE-SLOT (load review 10.12): the base check ran its commands outside the machine's gate queue, so near-full runs went
+// beside receive gates. It now holds a slot of the machine queue (lib/gateQueue.js) for its commands: it waits in line,
+// beats, and is named on the GATE QUEUE line; a wait that runs out is NOT COMPLETED (unverified, never a fix task: FR-73).
+describe('BASE-SLOT: the base check runs in a gate queue slot', { concurrent: true, timeout: 240_000 }, () => {
+  /** A project whose base gate command records when it ran and who held slot 0 of the machine queue then. */
+  const slotted = (gateQueue: Record<string, unknown>) => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const gq = path.join(p.folder, 'gq');
+    const stamps = path.join(p.folder, 'stamps.jsonl');
+    const script = path.join(p.folder, 'stamp.cjs');
+    fs.writeFileSync(
+      script,
+      "const fs = require('fs'); const path = require('path');\n" +
+        `const dir = path.join(${JSON.stringify(gq)}, 'slot-0');\n` +
+        "let holder = null; let mtimeMs = null;\n" +
+        "try { holder = JSON.parse(fs.readFileSync(path.join(dir, 'holder.json'), 'utf8')); mtimeMs = fs.statSync(path.join(dir, 'holder.json')).mtimeMs; } catch {}\n" +
+        `fs.appendFileSync(${JSON.stringify(stamps)}, JSON.stringify({ at: Date.now(), holder, mtimeMs, mark: process.env.RAVENSEAT_GATE_PARENT || null }) + '\\n');\n`,
+    );
+    const command = `node "${script.split(path.sep).join('/')}"`;
+    fs.writeFileSync(
+      path.join(p.folder, 'queue.config.json'),
+      JSON.stringify({ baseBranch: 'develop', gateEvidence: { mode: 'off' }, gates: { quick: [CHECK] }, baseGate: { commands: [command] }, gateQueue }),
+    );
+    p.env.QUEUE_GATE_QUEUE = 'on';
+    p.env.QUEUE_GATE_QUEUE_DIR = gq;
+    delete p.env.RAVENSEAT_GATE_PARENT;
+    /** Slot 0 held by a live process (this test's own pid) that is not the base check. */
+    const hold = () => {
+      fs.mkdirSync(path.join(gq, 'slot-0'), { recursive: true });
+      fs.writeFileSync(
+        path.join(gq, 'slot-0', 'holder.json'),
+        `${JSON.stringify({ project: 'other', kind: 'quick', track: 'X', pid: process.pid, started: new Date().toISOString() })}\n`,
+      );
+    };
+    const seen = () =>
+      fs.existsSync(stamps)
+        ? fs.readFileSync(stamps, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+        : [];
+    return { p, gq, hold, seen };
+  };
+
+  it('waits for the held slot, then runs its commands in a slot of its own with a heartbeat (never beside another gate run)', async () => {
+    const { p, gq, hold, seen } = slotted({ maxWaitMin: 3 });
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    hold();
+    const merging = p.run('merge', 'A', '--without-fill');
+    // The other run holds the slot for 4 s; the base check must not run its command before it gives the slot back.
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+    expect(seen()).toEqual([]);
+    const freed = Date.now();
+    fs.rmSync(path.join(gq, 'slot-0'), { recursive: true, force: true });
+    const m = await merging;
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(m.out).toContain('GATE QUEUE: waiting for a free slot');
+    expect(m.out).toContain('quick gates of other (X)');
+    const runs = seen();
+    // Once before the merge (the base was unknown) and once as the base gate step after it, each in its own slot.
+    expect(runs.length).toBeGreaterThanOrEqual(2);
+    for (const r of runs) {
+      expect(r.at).toBeGreaterThanOrEqual(freed);
+      expect(r.holder).toMatchObject({ kind: 'base', project: expect.any(String) });
+      expect(r.holder.pid).not.toBe(process.pid);
+      // The heartbeat: declared in the holder, and the holder file touched after it was taken.
+      expect(r.holder.staleSec).toBeGreaterThan(0);
+      expect(r.mtimeMs).toBeGreaterThan(Date.parse(r.holder.started));
+      // The commands are marked as inside a gate run, so a nested gates.mjs never waits for this slot.
+      expect(JSON.parse(r.mark).pids).toContain(r.holder.pid);
+    }
+    // The slot is given back after the check.
+    expect(fs.existsSync(path.join(gq, 'slot-0'))).toBe(false);
+    expect(p.health().current).toMatchObject({ tip: p.tip(), status: 'green' });
+  });
+
+  it('FR-73: a wait for the slot that runs out is NOT COMPLETED: unverified, nothing ran, no fix task, merges go on', async () => {
+    const { p, hold, seen } = slotted({ maxWaitMin: 0.05 });
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    hold();
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(m.out).toContain('NOT COMPLETED');
+    expect(m.out).not.toContain('BASE RED');
+    expect(seen()).toEqual([]);
+    expect(p.health().current).toMatchObject({ status: 'unverified' });
+    expect(p.queue().tasks.map((t) => t.id)).toEqual(['A']);
+    expect(p.find('A')?.status).toBe('done');
+  });
+
+  it('a merge commit with no green tip in the history: the check diffs from the merge\'s first parent, not the whole suite', async () => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const seenFile = path.join(p.folder, 'base-seen.jsonl');
+    const script = path.join(p.folder, 'seen.cjs');
+    fs.writeFileSync(
+      script,
+      "const { execFileSync } = require('child_process');\n" +
+        'const base = process.env.QUEUE_GATE_BASE || null;\n' +
+        "const changed = base ? execFileSync('git', ['diff', '--name-only', base, 'HEAD'], { encoding: 'utf8' }).trim().split('\\n').filter(Boolean) : null;\n" +
+        `require('fs').appendFileSync(${JSON.stringify(seenFile)}, JSON.stringify({ base, changed }) + '\\n');\n`,
+    );
+    fs.writeFileSync(
+      path.join(p.folder, 'queue.config.json'),
+      JSON.stringify({ baseBranch: 'develop', gateEvidence: { mode: 'off' }, gates: { quick: [CHECK] }, baseGate: { commands: [`node "${script.split(path.sep).join('/')}"`] } }),
+    );
+    // The base tip is known but not green (unverified): no green ancestor for the merge commit.
+    const before = p.tip();
+    fs.writeFileSync(
+      path.join(p.folder, 'base-health.json'),
+      JSON.stringify({ current: { tip: before, branch: 'develop', status: 'unverified', at: new Date().toISOString(), commands: [] }, history: [] }),
+    );
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    const runs = fs.readFileSync(seenFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(runs.at(-1)).toEqual({ base: before, changed: ['lib/b.js'] });
+    expect(m.out).toContain(`first parent ${before.slice(0, 12)}`);
+    expect(p.health().current).toMatchObject({ tip: p.tip(), status: 'green', gate_base: before, gate_mode: 'merge-parent' });
+  });
+
+  it('a red declared vitest wrapper is rerun for its red files only, not the whole command', async () => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const calls = path.join(p.folder, 'calls.txt');
+    const marker = path.join(p.folder, 'b.marker');
+    // A wrapper around one vitest run (QUICK-FAIL-2): b.test.ts is red once, then green; a.test.ts is green.
+    const wrapper = [
+      '// gate-file-rerun: --files',
+      "const fs = require('fs');",
+      'const args = process.argv.slice(2);',
+      `fs.appendFileSync(${JSON.stringify(calls)}, args.join(' ') + '\\n');`,
+      "const at = args.indexOf('--files');",
+      "const files = at >= 0 ? args.slice(at + 1) : ['a.test.ts', 'b.test.ts'];",
+      'const red = [];',
+      'for (const f of files) {',
+      `  if (f === 'b.test.ts' && !fs.existsSync(${JSON.stringify(marker)})) { fs.writeFileSync(${JSON.stringify(marker)}, '1'); red.push(f); }`,
+      "  console.log(red.includes(f) ? ` ❯ ${f} (1 test | 1 failed) 3ms` : ` ✓ ${f} (1 test) 2ms`);",
+      '}',
+      "for (const f of red) console.log(` FAIL  ${f} > it works\\nAssertionError: expected 1 to be 2`);",
+      'const ok = files.length - red.length;',
+      "const parts = [red.length ? `${red.length} failed` : null, ok ? `${ok} passed` : null].filter(Boolean).join(' | ');",
+      "console.log(`\\n Test Files  ${parts} (${files.length})\\n      Tests  ${parts} (${files.length})\\n   Start at  10:00:00\\n   Duration  1.00s`);",
+      'process.exit(red.length ? 1 : 0);',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(p.repo, 'wrap.js'), wrapper);
+    p.g(['add', '--', 'wrap.js']);
+    p.g(['commit', '-q', '-m', 'the wrapper']);
+    fs.writeFileSync(
+      path.join(p.folder, 'queue.config.json'),
+      JSON.stringify({ baseBranch: 'develop', gateEvidence: { mode: 'off' }, gates: { quick: [CHECK] }, baseGate: { commands: ['node wrap.js'] } }),
+    );
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(m.out).toContain('FLAKY: `node wrap.js`');
+    const lines = fs.readFileSync(calls, 'utf8').split('\n');
+    // The check before the merge: the whole run, then only its red file.
+    expect(lines[0]).toBe('');
+    expect(lines[1]).toBe('--files b.test.ts');
+    expect(p.health().current).toMatchObject({ status: 'green' });
+  });
+});
