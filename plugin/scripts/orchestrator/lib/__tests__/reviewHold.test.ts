@@ -6,8 +6,10 @@
 // The selectNext and batchMerge checks run once the wiring (guards.js spaceUse, batchMerge.js eligibility and
 // mergeReady) is applied; before that the same rule is checked on the pure functions the wiring calls.
 // =============================================================
-import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'fs';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { execFileSync } from 'child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
@@ -192,5 +194,55 @@ describe('merge refusal, the suggested order and the lines for show and state', 
       '2 held in review, not counted against maxReview: A-1 (later), B-1 (later) (ravenseat continue <id>)',
     );
     expect(RH.reviewHeldLine([])).toBeNull();
+  });
+});
+
+describe('queue.mjs park and continue on a task in review (against a copy)', () => {
+  const QUEUE_MJS = join(__dirname, '..', '..', 'queue.mjs');
+  let folder: string;
+  function run(args: string[]): { code: number; out: string; error: string } {
+    try {
+      const out = execFileSync(process.execPath, [QUEUE_MJS, ...args], {
+        env: { ...process.env, QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') },
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      return { code: 0, out, error: '' };
+    } catch (e) {
+      const x = e as { status: number; stdout: string; stderr: string };
+      return { code: x.status, out: x.stdout ?? '', error: x.stderr ?? '' };
+    }
+  }
+  const readQueue = () => JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8'));
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'queue-review-hold-'));
+    const queue = queueWith([reviewTask('R-1'), reviewTask('R-2'), task('W-1')]);
+    writeFileSync(join(folder, 'queue.json'), JSON.stringify({ ...queue, next_migr: 1000 }, null, 2));
+  });
+  afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+  it('park holds it (status review), an agent cannot continue it, the owner can', () => {
+    const p = run(['park', 'R-1', '--reason', 'low value', '--by', 'owner']);
+    expect(p.code).toBe(0);
+    expect(p.out).toMatch(/Held in review \(stays until ravenseat continue; not counted against maxReview/);
+    expect(p.out).toMatch(/: R-1$/m);
+    const held = readQueue().tasks.find((o: { id: string }) => o.id === 'R-1');
+    expect(held.status).toBe('review');
+    expect(held.parked).toMatchObject({ by: 'owner', reason: 'low value' });
+    const agent = run(['continue', 'R-1', '--by', 'R-2']);
+    expect(agent.code).not.toBe(0);
+    expect(agent.error).toMatch(/R-2 is an agent: only the owner or the orchestrator/);
+    expect(readQueue().tasks.find((o: { id: string }) => o.id === 'R-1').parked).toBeDefined();
+    const owner = run(['continue', 'R-1', '--by', 'owner']);
+    expect(owner.code).toBe(0);
+    expect(owner.out).toMatch(/Off hold: R-1/);
+    expect(readQueue().tasks.find((o: { id: string }) => o.id === 'R-1').parked).toBeUndefined();
+  });
+
+  it('an agent --by cannot hold a review task; nothing changes', () => {
+    const r = run(['park', 'R-1', 'W-1', '--by', 'rev-security']);
+    expect(r.code).not.toBe(0);
+    expect(r.error).toMatch(/Nothing parked/);
+    expect(readQueue().tasks.every((o: { parked?: unknown }) => o.parked === undefined)).toBe(true);
   });
 });
