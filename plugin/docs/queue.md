@@ -23,7 +23,7 @@ only the part it needs.
 | [Tasks](queue/tasks.md) | The task fields, task links, the description, tasks for another client and GitHub issues. |
 | [The done command](queue/done-command.md) | The done command, the fix-round cap and the locked finish line. |
 | [Plan quality](queue/plan-quality.md) | Plan review, riskiest assumption first, start checks, decided for you, door and blast radius. |
-| [Everyday commands](queue/commands.md) | The command table, forecast, schedule, cost estimates, auto-accept and follow-up entries. |
+| [Everyday commands](queue/commands.md) | The command table, forecast, schedule, cost estimates, auto-accept and follow-up entries. `wait --pulse` replaces a timed pulse prompt. |
 | [Checks and gates](queue/checks-and-gates.md) | No checks yet, the Checks tab, kickstart, known bugs as gates, red on base, repeats, hand reviews, flaky and empty gates, scope notes. |
 | [Limits and safety](queue/limits-and-safety.md) | Limits, the heavy-gate queue, the wait mode, temp folder, processes, the clean copy, git hooks, control files, overrides, your Claude setup. |
 | [Configuration](queue/configuration.md) | Every setting with its default, one table per category. |

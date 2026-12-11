@@ -158,6 +158,7 @@
 //                                                                  only), exit 0. TIMEOUT, nothing changed after --timeout (8 h), exit 0. Every --check-min (5) min it runs the track checks: TRACKS NEED A LOOK, exit 11. One
 //                                                                  at a time (ALREADY WAITING, exit 0); started with
 //                                                                  run_in_background by the orchestrator loop; cli/wait.mjs)
+//   node scripts/orchestrator/queue.mjs wait --pulse [--check-min <n>] [--scratchpad <dir>]   (the event pulse: every --check-min (5) min a read-only pulse; exits 0 only on RECEIVE, RUN, REVIEWERS, QUESTION, STUCK, NO AGENT or SILENT, printing PULSE ACTION: <n>, the items and run: ravenseat pulse-check; cli/wait.mjs)
 //   node scripts/orchestrator/queue.mjs question <id> --text "..." [--type question|condition|lawyer|owner-task]
 //        [--recommendation "..."] [--context "..."] [--source "..."]      (sets one; fields not given are kept; --context
 //                                                                  is the background: why it is asked, shown under the
