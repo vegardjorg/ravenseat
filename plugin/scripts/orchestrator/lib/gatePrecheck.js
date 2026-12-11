@@ -226,7 +226,7 @@ function precheckLines(r, { changedCount, base, totalSec }) {
     }
   }
   const total = Math.round(totalSec);
-  if (r.ok) out.push(`PRECHECK GREEN in ${total} s: K and U go on to targeted tests and deliver (receive runs the quick gate); D and D+ go on to --full.`);
+  if (r.ok) out.push(`PRECHECK GREEN in ${total} s: go on to targeted tests and deliver (receive runs the quick gate).`);
   else
     out.push(
       `PRECHECK ${r.status} at "${r.stoppedAt}" (${total} s): fix it before the full gate${r.status === 'TIMEOUT' ? ', or run the full gate if the check is only slow' : ''}.`,

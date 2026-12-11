@@ -85,9 +85,9 @@ const REQUIREMENT: [string, string[]][] = [
   // IN-11: the one pattern receive lets through as a fake secret
   ['Fake secrets in tests start with `fake-`', CODE],
   // K and U
-  ['Before delivery, K and U', ['K', 'U']],
+  ['Before delivery (every class)', ALL],
   // D and D+
-  ['Before delivery, D and D+', DB],
+  ['Diff touches guard, permission, hook or approval files', DB],
   ['Only your own migration block (__BLOCK__)', DB],
   ['capabilities or permissions, never role names', DB],
   ['FULL from the live definition', DB],
@@ -100,7 +100,7 @@ const REQUIREMENT: [string, string[]][] = [
 const ONLY_DB = [
   'Only your own migration block',
   'Self-review (D and D+)',
-  'Before delivery, D and D+',
+  'Diff touches guard, permission, hook or approval files',
   'For D and D+ also',
 ];
 
@@ -117,7 +117,7 @@ describe('shared protocol per class', () => {
     }
     expect(prompt('U').includes('Client code')).toBe(false);
     expect(prompt('U').includes('Append-only shared files')).toBe(false);
-    expect(prompt('D').includes('Before delivery, K and U')).toBe(false);
+    expect(prompt('D').includes('gates --full --log')).toBe(false);
   });
 
   it('no markers or unfilled placeholders in the prompt', () => {
