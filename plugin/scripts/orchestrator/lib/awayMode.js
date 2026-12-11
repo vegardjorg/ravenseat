@@ -22,11 +22,15 @@
 // denied without a new entry, so the queue never asks about its own answers.
 //
 // Trust (review round 1, SEC-H1/H2, REV-H1): the owner's "Run it" binds one record and nothing else.
-//   - bind is a hash of tool, folder and command, set at queue time and printed in the question; apply runs a record only
-//     when its bind still matches it and the question text is EXACTLY questionText(record) (a changed record or a
-//     changed question is refused);
-//   - both files are closed to Write/Edit and to shell writes for every session (guardsFile, shellWritesFile, used by the
-//     write guard and the push guard); `ravenseat away` is the only writer;
+//   - bind is a keyed MAC (HMAC-SHA256, AUTO-2c) of tool, folder, command, the guard's reason and the track tips, set at
+//     queue time and printed in the question; apply runs a record only when its bind still verifies and the question
+//     text is EXACTLY questionText(record) (a changed record or a changed question is refused). The key is its own file
+//     in the data folder (<dataFolder>/away-bind.key, bindKey: 32 random bytes, made once, owner-only file mode), never
+//     in the asks file, so whoever can write queued-asks.json cannot recompute the bind of a swapped line. A record
+//     bound before AUTO-2c (a plain sha256) does not verify: apply refuses it and the same line is queued again;
+//   - the three files are closed to Write/Edit and to shell writes for every session (guardsFile, shellWritesFile, used
+//     by the write guard and the push guard); `ravenseat away` is the only writer; a shell line that names the key file
+//     is denied even when it only reads it;
 //   - a record that left "queued" never returns to it (writeAsks keeps the final status), and apply claims each record
 //     (status running) under the lock before it runs, so no line runs twice;
 //   - ids are never reused: nextId skips every id the queue holds a question or an answer for, and an answer older than
@@ -54,6 +58,9 @@ const path = require('node:path');
 const MODES = Object.freeze(['ask', 'queue', 'night']);
 const STATE_FILE = 'away.json';
 const ASKS_FILE = 'queued-asks.json';
+/** The key of the bind (AUTO-2c): 64 hex characters, in the data folder, never in the asks file. */
+const KEY_FILE = 'away-bind.key';
+const KEY_RE = /^[0-9a-f]{64}$/;
 const RUN = 'Run it';
 const LEAVE = 'Leave it';
 /** The default night window (lib/logic/base.js DEFAULT_LIMITS.nightWindow). */
@@ -152,8 +159,8 @@ function answersAsks(command) {
 
 // ---- The two files are the queue's: closed to the file tools and to shell writes (SEC-H1) -------------------------
 
-/** The file names (and their atomic-write temp files) only `ravenseat away` and the guards write. */
-const GUARDED_NAME = /^(?:away|queued-asks)\.json(?:\..*\.tmp)?$/i;
+/** The file names (and their atomic-write temp files) only `ravenseat away` and the guards write, and the bind key. */
+const GUARDED_NAME = /^(?:(?:away|queued-asks)\.json|away-bind\.key)(?:\..*\.tmp)?$/i;
 
 /**
  * The guarded file a Write, Edit or NotebookEdit targets in the data folder, or null. Paths compared the way the
@@ -171,9 +178,17 @@ function guardsFile(filePath, folder, { platform = process.platform } = {}) {
 }
 
 /** The name as a word of its own (not my-away.json or away-loop.json). */
-const FILE_WORD = /(?:^|[\s/=:(,;|&<>])(away|queued-asks)\.json/;
-/** A redirection (> or >>, also &>) whose target is one of them; 2> and => are not. */
-const FILE_REDIRECT = /(?:^|[^0-9=>-])>>?\s*(?:\S*[/=:(])?(away|queued-asks)\.json/;
+const FILE_WORD = /(?:^|[\s/=:(,;|&<>])((?:away|queued-asks)\.json)/;
+/**
+ * A redirection (>, >>, >|, also &> and one with a file descriptor: 1>, 1>>, 2>) whose target is one of them; => and
+ * -> are not. External review B3: a digit before > used to pass, so `1> queued-asks.json` was let through.
+ */
+const FILE_REDIRECT = /(?:^|[^=>-])>>?\|?\s*(?:\S*[/=:(])?((?:away|queued-asks)\.json)/;
+/**
+ * The key file by name, or its name as a glob (away-bind*, away-bind.?ey): any line that names it, read or write. Text
+ * only, like the rest: a wider glob (*.key) is not seen, so the key also relies on the file mode (bindKey).
+ */
+const KEY_WORD = /(?:^|[^a-z0-9_.-])away-bind(?:\.key\b|[*?[]|\.[*?[])/;
 /** Commands and calls that write, move, copy over or remove a file (the list of lib/gateEvidence.js stateWrite). */
 const WRITE_WORDS = [
   'tee', 'cp', 'mv', 'rm', 'ln', 'dd', 'truncate', 'install', 'sponge', 'del', 'erase', 'copy', 'move', 'ren', 'rename',
@@ -187,24 +202,31 @@ const WRITES = new RegExp(
 
 /**
  * The guarded file a shell line writes, or null: the name in a redirection target, or the name next to a writing
- * command or call. Text only, like lib/gateEvidence.js stateWrite: reading the files (cat, Get-Content) goes through.
+ * command or call. Text only, like lib/gateEvidence.js stateWrite: reading away.json or queued-asks.json (cat,
+ * Get-Content) goes through. The key file is different: a line that names it at all gives its name (AUTO-2c), since
+ * reading the key is what recomputing a bind needs.
  */
 function shellWritesFile(command) {
   const t = String(command ?? '').toLowerCase().replace(/["'`]/g, '');
   for (const f of [t.replace(/\\/g, ''), t.replace(/\\/g, '/')]) {
+    if (KEY_WORD.test(f)) return KEY_FILE;
     const r = FILE_REDIRECT.exec(f);
-    if (r) return `${r[1]}.json`;
+    if (r) return r[1];
     const w = FILE_WORD.exec(f);
-    if (w && WRITES.test(f)) return `${w[1]}.json`;
+    if (w && WRITES.test(f)) return w[1];
   }
   return null;
 }
 
-/** The deny text for a write of either file. */
+/** The deny text for a write of either file, or for any line that names the key file. */
 const guardedReason = (name) =>
-  `${name} is away mode's own record (the switch, or the lines queued for the owner and their answers); only ravenseat away ` +
-  'and the guards write it, so a changed record can never run a line the owner did not approve. Read it with ravenseat away ' +
-  'status; switch with ravenseat away on|off.';
+  String(name ?? '').toLowerCase() === KEY_FILE
+    ? `${KEY_FILE} is the key of away mode's keyed check (it binds the owner's "Run it" to the exact line queued); no ` +
+      'session reads, copies or writes it. ravenseat away makes it once in the data folder; read the queued lines with ' +
+      'ravenseat away status.'
+    : `${name} is away mode's own record (the switch, or the lines queued for the owner and their answers); only ravenseat away ` +
+      'and the guards write it, so a changed record can never run a line the owner did not approve. Read it with ravenseat away ' +
+      'status; switch with ravenseat away on|off.';
 
 // ---- The record ----------------------------------------------------------------------------------------------------
 
@@ -297,22 +319,93 @@ const tipsText = (tips) =>
     : '';
 
 /**
- * The check that binds a record: tool, folder, the exact line, the guard's reason (apply re-assesses against it) and
- * the sorted track tips (apply compares them), so a change to any of them breaks the bind (SEC-M1).
+ * Owner-only access to the key file, as far as the platform allows. POSIX: the file is made with mode 0600 (open's
+ * mode, the umask can only narrow it). Windows ignores that mode and the file inherits the folder's ACL (often
+ * "Authenticated Users: Modify"), so the inherited entries are removed and only the current user keeps full control
+ * (icacls; it changes nothing when the account does not resolve). Best effort: the key still works when it fails.
  */
-function bindOf(rec) {
+function restrictKeyFile(file, platform = process.platform) {
+  if (platform !== 'win32') return;
+  const user = os.userInfo().username;
+  const account = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\${user}` : user;
+  require('node:child_process').spawnSync('icacls', [file, '/inheritance:r', '/grant:r', `${account}:F`], { timeout: 10_000, windowsHide: true, stdio: 'ignore' });
+}
+
+/**
+ * The key of the bind (AUTO-2c): <folder>/away-bind.key, 32 random bytes as hex, made once (exclusive create, under
+ * the asks lock when queueAsk makes it) with owner-only access (restrictKeyFile). It lives outside the asks file and
+ * outside the worktrees (the queue data folder), and the guards close it to the file tools and to shell lines
+ * (guardsFile, shellWritesFile). A file that is there but is not a key is never replaced: null, so nothing is bound or
+ * run until the owner removes it (fail closed).
+ * @param {string} folder the data folder
+ * @param {{ create?: boolean, platform?: string, restrict?: Function }} [o] create: false for the apply side (a check
+ *   never makes a key; a missing key refuses every record)
+ * @returns {Buffer|null}
+ */
+function bindKey(folder, { create = true, platform = process.platform, restrict = restrictKeyFile } = {}) {
+  if (!folder) return null;
+  const file = path.join(folder, KEY_FILE);
+  const read = () => {
+    const t = fs.readFileSync(file, 'utf8').trim();
+    return KEY_RE.test(t) ? Buffer.from(t, 'hex') : null;
+  };
+  try {
+    return read();
+  } catch (e) {
+    if (e?.code !== 'ENOENT' || !create) return null;
+  }
+  try {
+    fs.mkdirSync(folder, { recursive: true });
+    const fd = fs.openSync(file, 'wx', 0o600);
+    try {
+      fs.writeSync(fd, `${crypto.randomBytes(32).toString('hex')}\n`);
+    } finally {
+      fs.closeSync(fd);
+    }
+    try {
+      restrict(file, platform);
+    } catch {
+      // error-ignored: the key works with the folder's access; the doc comment of restrictKeyFile says best effort
+    }
+  } catch (e) {
+    if (e?.code !== 'EEXIST') return null;
+  }
+  try {
+    return read();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The check that binds a record: a keyed MAC (HMAC-SHA256 with bindKey, AUTO-2c) of tool, folder, the exact line, the
+ * guard's reason (apply re-assesses against it) and the sorted track tips (apply compares them), so a change to any
+ * of them breaks the bind (SEC-M1), and nobody without the key can make a bind for a changed record. 16 hex characters,
+ * as before: the owner sees the same check in the question. Throws without a key.
+ * @param {object} rec @param {Buffer} key
+ */
+function bindOf(rec, key) {
+  if (!Buffer.isBuffer(key) || key.length < 32) throw new Error(`away mode: no bind key (${KEY_FILE})`);
   const parts = [rec?.tool, rec?.cwd, rec?.command, rec?.reason].map((x) => String(x ?? ''));
   return crypto
-    .createHash('sha256')
+    .createHmac('sha256', key)
     .update(`${parts.join('\0')}\0${tipsText(rec?.tips)}`)
     .digest('hex')
     .slice(0, 16);
 }
 
-/** The open entry for this exact line (same command, tool and folder, record still bound), or null. */
-function openFor(asks, command, tool = 'Bash', cwd = '') {
+/** Does the record's bind verify with this key? false without a key or a bind. Compared in constant time. */
+function bindHolds(rec, key) {
+  if (!Buffer.isBuffer(key) || typeof rec?.bind !== 'string') return false;
+  const want = Buffer.from(bindOf(rec, key));
+  const got = Buffer.from(rec.bind);
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+}
+
+/** The open entry for this exact line (same command, tool and folder, record still bound with this key), or null. */
+function openFor(asks, command, tool = 'Bash', cwd = '', key = null) {
   const same = (r) => r.command === command && String(r.tool ?? '') === String(tool ?? 'Bash') && String(r.cwd ?? '') === String(cwd ?? '');
-  for (const [id, r] of Object.entries(asks ?? {})) if (r?.status === 'queued' && same(r) && r.bind === bindOf(r)) return id;
+  for (const [id, r] of Object.entries(asks ?? {})) if (r?.status === 'queued' && same(r) && bindHolds(r, key)) return id;
   return null;
 }
 
@@ -322,7 +415,9 @@ const BOARD_KEY = /x-queue-key|[#&?]key=[A-Za-z0-9_-]{16,}/i;
 /**
  * True when a text holds the board's key (an X-Queue-Key header or the key link) or one of the project's secret values
  * (lib/secretLiterals.js, the main tree's .env values). Such a line is never queued: queue.json and the board would
- * show it (SEC-M3). The key patterns always run; an error reading the values counts as no literal.
+ * show it (SEC-M3). The key patterns always run; an error reading the values counts as no literal. External review
+ * B3: the project's secret patterns run too (lib/askBundle.js redact: provider tokens such as ghp_, sk-..., a Bearer
+ * value, private keys and the generic password/token rule), so a token typed into a line is never stored either.
  * @param {string} text @param {{ literals?: string[] }} [o] literals: the values (tests); default the process's own
  */
 function holdsSecret(text, { literals } = {}) {
@@ -330,7 +425,12 @@ function holdsSecret(text, { literals } = {}) {
   if (!s) return false;
   if (BOARD_KEY.test(s)) return true;
   try {
-    return require('./secretLiterals.js').redactLiterals(s, literals).count > 0;
+    if (require('./secretLiterals.js').redactLiterals(s, literals).count > 0) return true;
+  } catch {
+    // error-ignored: an error reading the values counts as no literal; the patterns below still run
+  }
+  try {
+    return require('./askBundle.js').redact(s).count > 0;
   } catch {
     return false;
   }
@@ -458,7 +558,10 @@ function queueAsk({ folder, command, tool, rule, tasks = [], cwd, why, descripti
   try {
     let out = null;
     updateAsks(folder, (asks) => {
-      const open = openFor(asks, command, tool ?? 'Bash', cwd ?? '');
+      // Made here, under the asks lock, the first time (bindKey); no key means nothing is queued (the hook still denies).
+      const key = bindKey(folder);
+      if (!key) throw new Error(`away mode: ${KEY_FILE} is not a key`);
+      const open = openFor(asks, command, tool ?? 'Bash', cwd ?? '', key);
       if (open) {
         out = { id: open, reused: true, registered: asks[open].question === true };
         return asks;
@@ -469,7 +572,7 @@ function queueAsk({ folder, command, tool, rule, tasks = [], cwd, why, descripti
       if (description) rec.description = cut(description, 160);
       if (reason) rec.reason = String(reason);
       if (tips && Object.keys(tips).length) rec.tips = tips;
-      rec.bind = bindOf(rec);
+      rec.bind = bindOf(rec, key);
       asks[id] = { ...rec, status: 'queued', question: false };
       out = { id, reused: false, registered: false };
       return asks;
@@ -490,9 +593,12 @@ function queueAsk({ folder, command, tool, rule, tasks = [], cwd, why, descripti
  * What one apply round does with the queued asks. Pure.
  * @param {Record<string, object>} asks @param {object} queue (question, resolved, resolutions)
  * @param {string[]} [only] the ids asked for (empty: all)
+ * @param {{ key?: Buffer|null }} [o] key: the bind key to verify each record with (bindKey(folder, { create: false })).
+ *   Left out, the plan does not verify binds: claim always does, under the lock, right before a record runs, and marks
+ *   a record that does not verify refused (cli/away.mjs runs nothing that claim did not return).
  * @returns {{ run: string[], skip: string[], wait: string[], refuse: { id: string, why: string }[] }}
  */
-function applyPlan(asks, queue, only = []) {
+function applyPlan(asks, queue, only = [], { key } = {}) {
   const out = { run: [], skip: [], wait: [], refuse: [] };
   for (const [id, r] of Object.entries(asks ?? {})) {
     if (!ID_RE.test(id)) continue; // only this module's ids (SEC-M2)
@@ -508,18 +614,23 @@ function applyPlan(asks, queue, only = []) {
       out.skip.push(id);
       continue;
     }
-    const why = refusal(r, res, queue?.question?.[id], answer);
+    const why = refusal(r, res, queue?.question?.[id], answer, key);
     if (why) out.refuse.push({ id, why });
     else out.run.push(id);
   }
   return out;
 }
 
-/** Why a "Run it" may not run this record, or null. */
-function refusal(r, res, question, answer) {
+/**
+ * Why a "Run it" may not run this record, or null. key: the bind key (null: missing, refuses); undefined skips the
+ * bind check (applyPlan without a key only; claim always passes one).
+ */
+function refusal(r, res, question, answer, key) {
   if (!answer.startsWith(RUN)) return 'the answer is not "Run it" or "Leave it"';
   if (!isOwnerBy(res.by)) return 'not answered by the owner (--by owner or the board)';
-  if (!r.bind || r.bind !== bindOf(r)) return 'the record no longer matches the line it was queued with';
+  if (key === null) return `the bind key (${KEY_FILE} in the data folder) is missing or not a key, so no record can be checked; queue the line again`;
+  if (key !== undefined && !bindHolds(r, key))
+    return 'the record no longer matches the line it was queued with (its keyed check does not verify; a line queued before the keyed check is queued again when it comes back)';
   if (String(question?.text ?? '') !== questionText(r).trim()) return 'the question is not the one registered for this line';
   const at = Date.parse(String(r.at ?? ''));
   const time = Date.parse(String(res.time ?? ''));
@@ -551,7 +662,8 @@ function claim(folder, id, by, { queue, now = new Date() } = {}) {
         why = 'not answered (any more)'; // stays queued
         return asks;
       }
-      why = refusal(r, res, q?.question?.[id], String(res.answer ?? ''));
+      // The key as it is now; apply never makes one (a missing key refuses every record).
+      why = refusal(r, res, q?.question?.[id], String(res.answer ?? ''), bindKey(folder, { create: false }));
       if (why) {
         asks[id] = { ...r, status: 'refused', ...done, note: cut(why, 300) };
         return asks;
@@ -715,6 +827,7 @@ module.exports = {
   MODES,
   STATE_FILE,
   ASKS_FILE,
+  KEY_FILE,
   RUN,
   LEAVE,
   REASSESS_ENV,
@@ -736,7 +849,9 @@ module.exports = {
   updateAsks,
   queueIds,
   nextId,
+  bindKey,
   bindOf,
+  bindHolds,
   openFor,
   questionFor,
   questionText,
