@@ -459,10 +459,11 @@ async function cmdMergeBatch() {
   if (max != null && !(Number.isInteger(max) && max >= 2 && max <= BM.MAX_SIZE_CAP))
     die(`merge --batch --max takes a whole number from 2 to ${BM.MAX_SIZE_CAP}.`);
   if (max != null) setup.maxSize = max;
-  const ids = positional(1, ['--max', '--scratchpad']);
+  const ids = positional(1, ['--max', '--scratchpad', '--skip']);
   stopOnDrift(`${CLI} merge --batch`);
   // The lock and the state are keyed '--batch' (never a task id), so the lock's own hints read `merge --batch --resume`.
   const resume = !plan && a.includes('--resume');
+  if (a.includes('--skip') && !resume) die(`merge --batch --skip <id> goes with --resume: it passes a task's done step in a cut-off batch.`);
   const lockCtl = plan ? null : takeMergeLock(BATCH_KEY, { resume });
   if (resume) return resumeBatch(lockCtl);
   if (!plan && ML.readState(FOLDER, BATCH_KEY))
@@ -705,6 +706,7 @@ function resumeBatch(lockCtl) {
     return;
   }
   state.resumed = (state.resumed ?? 0) + 1;
+  if (a.includes('--skip')) { const s = BM.skipDone(state, val('--skip')); for (const l of s.lines) console.log(l); if (!s.ok) { process.exitCode = 1; lockCtl.release(); return; } }
   console.log(
     `RESUME batch ${state.landed.map((c) => c.id).join(' ')} (tip ${short(state.tip)}): steps done: ${state.steps_done.join(', ') || 'none'}.`,
   );
@@ -729,7 +731,6 @@ function finishBatch(state, lockCtl) {
     console.error(`\nINTERRUPTED (${sig}) in the batch merge. Continue with ${CLI} merge --batch --resume.`);
   };
   const ids = state.landed.map((c) => c.id);
-  const resumeLine = `RESUME: when the cause is fixed, ${CLI} merge --batch --resume runs the steps that are left.`;
   if (!state.steps_done.includes('ff')) {
     state.current = 'ff';
     save();
@@ -771,8 +772,7 @@ function finishBatch(state, lockCtl) {
       if (state.done_ids.includes(c.id)) continue;
       const err = doneBatchTask(c, state);
       if (err) {
-        console.log(`STOP in the step done for ${c.id}: ${err}. ${BASE} holds the batch at ${short(state.tip)}.`);
-        console.log(resumeLine);
+        for (const l of BM.doneStopLines({ id: c.id, err, base: BASE, tip: state.tip, cli: CLI })) console.log(l);
         process.exitCode = 1;
         return;
       }
@@ -827,23 +827,10 @@ function doneBatchTask(c, state) {
     doneCommand: !!o.done_when,
     reviewed: reviewerFindingsLines(o).length > 0,
   });
-  const at = new Date().toISOString();
   edit((queue) => {
     const ox = queue.tasks.find((x) => x.id === c.id);
     if (!ox) return null;
-    ox.verification = { ...verified, sha: c.commit };
-    ox.t_merge ??= at;
-    ox.merge_commit = c.commit;
-    ox.merge_batch = { tip: state.tip, base: state.base_before, tasks: state.landed.map((x) => x.id), at: ox.t_merge };
-    if (c.diff_lines != null) ox.diff_lines = c.diff_lines;
-    if (c.name != null) ox.changed_files = require('./lib/ownershipHints.js').changedFilesOf(c.name.split(/\r?\n/));
-    const tReview = TK.firstReviewStart(readTimeLog({ from: ox.t_receive ?? null }), c.id, {
-      types: L.REVIEWER_TYPES,
-      from: ox.t_receive ?? null,
-    });
-    if (tReview && !ox.t_review) ox.t_review = tReview;
-    L.closeBlock(ox);
-    delete ox.merge_conflict;
+    BM.writeDoneRecord(ox, { verified, commit: c.commit, resume: Boolean(state.resumed), diffLines: c.diff_lines ?? null, name: c.name ?? null, reviewStart: (x) => TK.firstReviewStart(readTimeLog({ from: x.t_receive ?? null }), c.id, { types: L.REVIEWER_TYPES, from: x.t_receive ?? null }), batch: { tip: state.tip, base: state.base_before, tasks: state.landed.map((x) => x.id) } });
     return null;
   });
   return null;

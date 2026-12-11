@@ -198,21 +198,7 @@ export function afterMerge({
   edit((queue) => {
     const ox = queue.tasks.find((x) => x.id === id);
     if (!ox) return null;
-    ox.verification = { ...verified, sha: mstate.merge_commit ?? null };
-    if (resume) ox.t_merge ??= new Date().toISOString();
-    else ox.t_merge = new Date().toISOString();
-    if (mstate.merge_commit) ox.merge_commit = mstate.merge_commit;
-    if (diffLines != null) ox.diff_lines = diffLines;
-    // The files the task actually changed (lib/ownershipHints.js): `add` uses them to suggest owned_files for new tasks.
-    if (name != null) ox.changed_files = require('./lib/ownershipHints.js').changedFilesOf(name.split(/\r?\n/));
-    const tReview = TK.firstReviewStart(readTimeLog({ from: ox.t_receive ?? null }), id, {
-      types: L.REVIEWER_TYPES,
-      from: ox.t_receive ?? null,
-    });
-    if (tReview && !ox.t_review) ox.t_review = tReview;
-    // The merge went through: an open blocker (merge-conflict, gate-red or one set by hand) is closed.
-    L.closeBlock(ox);
-    delete ox.merge_conflict;
+    require('./lib/batchMerge.js').writeDoneRecord(ox, { verified, commit: mstate.merge_commit ?? null, resume, diffLines, name, reviewStart: (x) => TK.firstReviewStart(readTimeLog({ from: x.t_receive ?? null }), id, { types: L.REVIEWER_TYPES, from: x.t_receive ?? null }) });
     // A partial merge: the task stays in review, and the remark says why (delivered_partial is left as it is).
     if (keepReview)
       ox.remarks = [
