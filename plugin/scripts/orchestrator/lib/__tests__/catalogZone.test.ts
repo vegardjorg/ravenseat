@@ -8,7 +8,7 @@
 // after the owner's accept); (3) zonesFor returns only accepted zones, each with why it matched: files (owned_files or
 // shared_patch meet its paths), category (its applies) or keyword (a whole word of the title or the mission, any case);
 // (4) a zone never reaches the mission excerpt; on the board it is only in its own catalog group (PG-5,
-// zoneBoard.test.ts); (5) an empty catalog gives no zones.
+// zoneBoard in boardUiChecks.test.ts); (5) an empty catalog gives no zones.
 // Pure.
 // =============================================================
 import { describe, expect, it } from 'vitest';

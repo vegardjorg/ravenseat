@@ -481,7 +481,7 @@ describe('the board: focus on the cards', () => {
     await flush();
     const kind = dialog().querySelector('select[aria-label="Kind"]') as HTMLSelectElement;
     // QA-1b: What is a searchable combobox over a listbox, and Position is First / After a step / Last
-    // (queueBoardQa1b.test.ts covers both in depth).
+    // (queueBoardQa1b in boardUiQa.test.ts covers both in depth).
     const what = () => dialog().querySelector('#plan-pick-what[role="combobox"]') as HTMLInputElement;
     const first = dialog().querySelector('input[name="plan-pick-where"][value="first"]') as HTMLInputElement;
     expect(kind && what() && first).toBeTruthy();

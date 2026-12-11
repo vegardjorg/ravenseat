@@ -1,7 +1,7 @@
 // =============================================================
 // motion.js: card motion when the queue changes (FLIP: First, Last, Invert, Play).
 //
-// The file is both a CommonJS module (vitest, lib/__tests__/queueBoardMotion.test.ts) and a browser script
+// The file is both a CommonJS module (vitest, lib/__tests__/boardUiStats.test.ts) and a browser script
 // (queue-board.mjs serves it as /motion.js, and it sets window.QueueMotion), like performance.js, so the board uses
 // exactly the code the tests check.
 //

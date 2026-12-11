@@ -229,7 +229,7 @@ describe('the top: grid and phone', () => {
   it('the top is a grid with the logo in row 1 only and row 2 from the left edge (hdr)', () => {
     const top = rules.find((r) => r.media === null && r.selectors.includes('.top'));
     expect(top?.decl.display).toBe('grid');
-    // Two fixed rows (B16, see queueBoardTopStable.test.ts): the same height in every room.
+    // Two fixed rows (B16, see queueBoardTopStable in boardUiFocus.test.ts): the same height in every room.
     expect(top?.decl['grid-template']).toMatch(
       /'mascot row1' 40px\s+'row2 row2' 40px \/ auto minmax\(0, 1fr\)/,
     );

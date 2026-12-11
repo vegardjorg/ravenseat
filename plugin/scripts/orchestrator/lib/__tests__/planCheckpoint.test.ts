@@ -125,7 +125,7 @@ describe('PG-4 the checkpoint question', () => {
     expect(cp.id).toBe('CP-PL-EX-1');
     expect(cp.question.type).toBe('condition');
     expect(cp.question.text).toMatch(/^The first part is done\. Success measure: exports open in a spreadsheet\. Continue, adjust or stop\?$/);
-    // The board says step for a focus step and never stage (queueFocusB17.test.ts), so the question's texts say neither.
+    // The board says step for a focus step and never stage (boardUiFocus.test.ts), so the question's texts say neither.
     expect(` `).not.toMatch(/\bstages?\b/i);
     expect(cp.question.recommendation).toBe('Continue');
     expect(cp.question.choices).toEqual(['Continue', 'Adjust', 'Stop']);

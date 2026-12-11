@@ -12,7 +12,7 @@
 //
 // Used by: queue-board.mjs (builds ctx; write() and demo mode clear the cache), queue-board/api/ (views.mjs, tasks.mjs,
 // settings.mjs, actions.mjs) and queue-board/data/statistics.mjs (sinceData counts the inbox).
-// Tested in: lib/__tests__/queueBoardState.test.ts, queueBoardFeatures.test.ts, queueBoardDemo.test.ts and
+// Tested in: lib/__tests__/queueBoardState.test.ts, boardUiInteract.test.ts, queueBoardDemo.test.ts and
 // __tests__/redteam/rt23-board-guard.test.ts (the mission path guard).
 // =============================================================
 import fs from 'node:fs';

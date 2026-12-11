@@ -24,7 +24,7 @@
 //
 // Pure, no I/O. Used by lib/logic/validate.js, lib/logic/monitor.js, lib/queueTaskEdit.js, cli/tasks.mjs (add),
 // cli/taskEdit.mjs (edit) and queue-board.mjs (/api/task). Tested in lib/__tests__/taskDescription.test.ts,
-// __tests__/taskDescriptionFlow.test.ts and lib/__tests__/queueBoardPanelDescription.test.ts.
+// __tests__/taskDescriptionFlow.test.ts and lib/__tests__/boardUiPanel.test.ts.
 // =============================================================
 'use strict';
 

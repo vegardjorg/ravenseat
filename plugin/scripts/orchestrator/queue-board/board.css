@@ -32,7 +32,7 @@
   /* Hover and press (B7): ONE tone each for buttons, tabs, fold headers and cards, a thin layer of the text color over
      whatever surface the control has (background-image: linear-gradient(var(--state-hover), var(--state-hover))). It
      darkens a light surface and lightens a dark one, so it shows in both modes (computed in
-     queueBoardHoverEmpty.test.ts: at least 1.15:1 against every surface, text on it at least 4.5:1). Forced colors
+     boardUiInteract.test.ts: at least 1.15:1 against every surface, text on it at least 4.5:1). Forced colors
      turn both off. */
   --state-hover: color-mix(in srgb, var(--color-on-surface) 8%, transparent);
   --state-press: color-mix(in srgb, var(--color-on-surface) 14%, transparent);
@@ -3126,7 +3126,7 @@ body.with-option-line .toaster {
    The question first and largest, then the recommendation as its own block on the tone-info pair (the most important
    thing on the card: at least the size of the question, a clear label), then why it is asked and one muted line
    (unlocks, waiting, source), then the answers. Colors only from tokens; the pairs are checked in both modes in
-   queueBoardOwnerQuestion.test.ts. */
+   boardUiDecisions.test.ts. */
 .sp-ask {
   font-size: var(--text-md);
   font-weight: 600;
@@ -6063,7 +6063,7 @@ fieldset.setting legend {
 }
 
 /* The cards are dimmed while the data is stale, with the surface and the text color, not opacity, so the text keeps
-   4.5:1 (computed from the palette in queueBoardStale.test.ts), and a dashed edge says it without color. */
+   4.5:1 (computed from the palette in boardUiStats.test.ts), and a dashed edge says it without color. */
 body.stale .summary {
   background: var(--color-surface-container-high);
   border-style: dashed;
