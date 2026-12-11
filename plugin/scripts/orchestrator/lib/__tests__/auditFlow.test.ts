@@ -148,6 +148,63 @@ describe('the shipped security checklist', () => {
   });
 });
 
+describe('queue.mjs audit (spawned in a fixture repo): flags, and the bridge lands in the project log', () => {
+  const QUEUE = path.join(__dirname, '..', '..', 'queue.mjs');
+  let repo = '';
+  let answerDir = '';
+  const env = () => {
+    const e: Record<string, string | undefined> = { ...process.env };
+    for (const k of Object.keys(e)) if (k.startsWith('QUEUE_')) delete e[k];
+    return e;
+  };
+  const cli = (...args: string[]) => {
+    const r = execFileSync(process.execPath, [QUEUE, 'audit', ...args, '--json'], { cwd: repo, env: env(), encoding: 'utf8' });
+    return JSON.parse(r);
+  };
+
+  beforeAll(() => {
+    repo = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-cli-'));
+    answerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-answer-'));
+    const g = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'ignore' });
+    g('init', '-q');
+    g('config', 'user.email', 'audit@example.invalid');
+    g('config', 'user.name', 'Audit Test');
+    g('config', 'core.autocrlf', 'false');
+    fs.mkdirSync(path.join(repo, 'src'));
+    fs.writeFileSync(path.join(repo, 'src', 'server.js'), 'const auth = 1;\nfunction handleApprove(req) {\n  return approve(req.id);\n}\n');
+    g('add', '-A');
+    g('commit', '-q', '-m', 'fixture');
+  });
+
+  afterAll(() => {
+    for (const d of [repo, answerDir]) if (d) fs.rmSync(d, { recursive: true, force: true });
+  });
+
+  it('init, next --n/--tokens/--unit and record <file> parse their flags; the confirmed finding is in the repo\'s finding log', () => {
+    const init = cli('init');
+    expect(init.run).toMatch(/^AU-SEC-\d{8}$/);
+    expect(init.units).toBe(8);
+
+    const capped = cli('next', '--n', '2', '--tokens', '999999');
+    expect(capped.units.map((u: { id: string }) => u.id)).toEqual(['sec:.:AUTHZ', 'sec:.:AUTHN']);
+    expect(capped.stop).toBe('cap');
+    const budget = cli('next', '--n', '5', '--tokens', '10');
+    expect(budget.units).toHaveLength(1);
+    expect(budget.overBudget).toBe(true);
+    expect(cli('resume').reset).toHaveLength(3);
+    expect(cli('next', '--unit', 'sec:.:AUTHZ').units.map((u: { id: string }) => u.id)).toEqual(['sec:.:AUTHZ']);
+
+    const answer = { ...srcFinding(), unit: 'sec:.:AUTHZ', reviewed: ['src/server.js'], items: { ...srcFinding().items, 'SEC-AUTHZ-02': 'ok@src/server.js:2' } };
+    const file = path.join(answerDir, 'answer.json');
+    fs.writeFileSync(file, JSON.stringify(answer));
+    const rec = cli('record', file);
+    expect(rec.recorded).toEqual([{ unit: 'sec:.:AUTHZ', state: 'finding', shallow: false }]);
+    expect(rec.bridged).toHaveLength(1);
+    const rows = FL.read(repo).rows.filter((x: { caught_by: string }) => x.caught_by === 'review:audit');
+    expect(rows.map((x: { id: string; stage: string }) => [x.id, x.stage])).toEqual([[rec.bridged[0], 'audit']]);
+  });
+});
+
 describe('ravenseat audit, end to end on a fixture repo (acceptance 1 and 3)', () => {
   let run1 = '';
 

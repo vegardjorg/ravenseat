@@ -673,7 +673,7 @@ export function auditRecord({ root, dataDir, runId, lens, answers, now = Date.no
       const last = rec.trace[rec.trace.length - 1];
       const fpPath = A.parseFingerprint(rec.fingerprint).path;
       try {
-        const row = FL.append(flogRoot, {
+        const row = FL.append(flogRoot ?? root, {
           caught_by: 'review:audit',
           stage: 'audit',
           severity: rec.severity,
@@ -880,7 +880,7 @@ export async function cmdAudit() {
     } else if (sub === 'record') {
       const file = positional(2, withValue)[0];
       if (!file) die(`Use: ${C.CLI} audit record <file>`, 1);
-      const r = auditRecord({ ...base, answers: parseAnswers(fs.readFileSync(file, 'utf8')), flogRoot: undefined });
+      const r = auditRecord({ ...base, answers: parseAnswers(fs.readFileSync(file, 'utf8')), flogRoot: C.MAIN_TREE });
       print(
         r,
         [
