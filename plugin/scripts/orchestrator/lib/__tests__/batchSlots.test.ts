@@ -4,8 +4,8 @@
 // Locks: (1) the flow: with maxTracks 2, pulse by pulse, the first green track waits with one slot left, the second
 // closes batch 1 (the run takes exactly those two), and the third green track starts a new batch (batch 2 while batch 1
 // is still open, batch 1 on the new base head after the merge), never joining the closed one; (2) with 0 nothing
-// changes: the decision is batchMerge.js autoBatchDecision on every ready task, no line, no git read; (3) a class K
-// track green on a branch that contains the base head counts alone; another class or a branch behind the base waits;
+// changes: the decision is batchMerge.js autoBatchDecision on every ready task, no line, no git read; (3) at maxTracks 1
+// a class K track green on a branch that contains the base head counts alone; above 1 it fills a slot like any other;
 // (4) the setting's range and receive's and the pulse's lines. A fake git reader, no repo.
 // =============================================================
 import { describe, expect, it } from 'vitest';
@@ -39,12 +39,14 @@ const cfg = (maxTracks: unknown, extra: Record<string, unknown> = {}) => ({ merg
 describe('merge.maxTracks: the flow, pulse by pulse', () => {
   it('maxTracks 2: one green waits, two close batch 1, the third green track starts a new batch', () => {
     const base1 = sha('1');
-    const tasks: Task[] = [green('A', sha('a'), '2026-12-11T08:00:00Z')];
+    // A is class K and green on a branch that contains the base head: at maxTracks 2 it still takes a normal slot.
+    const tasks: Task[] = [green('A', sha('a'), '2026-12-11T08:00:00Z', 'K')];
     const tips: Record<string, string> = { 'queue/A': sha('a') };
     let memory: { key?: string } | null = null;
 
     // Pulse 1: A alone is not a full batch.
-    let s = BS.slotsOf({ tasks, cfg: cfg(2), git: fakeGit(tips), base: base1 });
+    let s = BS.slotsOf({ tasks, cfg: cfg(2), git: fakeGit(tips, { [sha('a')]: [base1] }), base: base1 });
+    expect(s.alone).toEqual([]);
     let d = BS.decide({ maxTracks: s.maxTracks, ready: s.ready, alone: s.alone, memory, base: base1 });
     expect(d).toMatchObject({ start: false, state: 'below', ids: [] });
     expect(d.why).toContain('1 slot(s) left');
@@ -116,24 +118,43 @@ describe('merge.maxTracks: the flow, pulse by pulse', () => {
 });
 
 describe('merge.maxTracks: who counts alone', () => {
-  it('a class K track green on a branch that contains the base head is a batch of one; a U track or a K behind the base waits', () => {
-    const base = sha('1');
-    const tasks = [
-      green('U1', sha('a'), '2026-12-11T08:00:00Z', 'U'),
-      green('K1', sha('b'), '2026-12-11T08:10:00Z', 'K'),
-      green('K2', sha('c'), '2026-12-11T08:20:00Z', 'K'),
-    ];
-    const tips = { 'queue/U1': sha('a'), 'queue/K1': sha('b'), 'queue/K2': sha('c') };
-    // U1 and K1 contain the base head; K2 is behind it.
-    const git = fakeGit(tips, { [sha('a')]: [base], [sha('b')]: [base] });
-    const s = BS.slotsOf({ tasks, cfg: cfg(3), git, base });
+  const base = sha('1');
+  const tasks = [
+    green('U1', sha('a'), '2026-12-11T08:00:00Z', 'U'),
+    green('K1', sha('b'), '2026-12-11T08:10:00Z', 'K'),
+    green('K2', sha('c'), '2026-12-11T08:20:00Z', 'K'),
+  ];
+  const tips = { 'queue/U1': sha('a'), 'queue/K1': sha('b'), 'queue/K2': sha('c') };
+  // U1 and K1 contain the base head; K2 is behind it.
+  const contains = { [sha('a')]: [base], [sha('b')]: [base] };
+
+  it('maxTracks 1: a class K track green on a branch that contains the base head counts alone; a U track or a K behind the base does not', () => {
+    const s = BS.slotsOf({ tasks, cfg: cfg(1), git: fakeGit(tips, contains), base });
     expect(s.ready).toEqual(['U1', 'K1', 'K2']);
     expect(s.alone).toEqual(['K1']);
-    const d = BS.decide({ maxTracks: 3, ready: s.ready, alone: s.alone, base });
-    expect(d).toMatchObject({ start: true, ids: ['K1'] });
-    expect(d.why).toContain('K1 counts alone');
-    expect(BS.batchOf(d.plan, 'U1')).toMatchObject({ n: 1, ids: ['U1', 'K2'], slotsLeft: 1 });
+    expect(s.plan.batches.map((b: { ids: string[]; alone: boolean }) => [b.ids, b.alone])).toEqual([
+      [['U1'], false],
+      [['K1'], true],
+      [['K2'], false],
+    ]);
+    expect(BS.decide({ maxTracks: 1, ready: s.ready, alone: s.alone, base })).toMatchObject({ start: true, ids: ['U1'] });
     expect(BS.receiveLine(s.plan, 'K1', { base })).toContain('counts alone');
+    expect(BS.receiveLine(s.plan, 'K2', { base })).toContain('1 of 1');
+  });
+
+  it('maxTracks above 1: class K tracks fill batch slots like any other track (no alone list, no git ancestry read)', () => {
+    const calls: string[][] = [];
+    const s = BS.slotsOf({ tasks, cfg: cfg(3), git: fakeGit(tips, contains, calls), base });
+    expect(s.ready).toEqual(['U1', 'K1', 'K2']);
+    expect(s.alone).toEqual([]);
+    expect(calls.some((a) => a[0] === 'merge-base')).toBe(false);
+    const d = BS.decide({ maxTracks: 3, ready: s.ready, alone: s.alone, base });
+    expect(d).toMatchObject({ start: true, ids: ['U1', 'K1', 'K2'] });
+    expect(d.why).toContain('batch 1 is full');
+    // An alone list handed in anyway is ignored above 1.
+    const p = BS.slotPlan({ maxTracks: 3, ready: s.ready, alone: ['K1'] });
+    expect(p.batches).toEqual([{ n: 1, ids: ['U1', 'K1', 'K2'], size: 3, alone: false, full: true, slotsLeft: 0 }]);
+    expect(BS.receiveLine(s.plan, 'K1', { base })).not.toContain('counts alone');
   });
 
   it('a task that is not ready to merge is in no batch, with the reason', () => {

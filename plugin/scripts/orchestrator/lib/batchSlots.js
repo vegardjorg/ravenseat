@@ -8,9 +8,9 @@
 // 13, p50 start to merge 366 min, against 73 min merging one at a time). maxTracks keeps batches small and steady:
 //   * The ready tasks (batchMerge.js mergeReady: received, the quick gate green on the tip, no open block), oldest
 //     delivery first, fill batch 1, then batch 2, ... each up to N. Batch 1 closes once it is full.
-//   * A class K task whose green receive gate ran on a branch that already contains the base head counts alone: it is a
-//     batch of one (as maxTracks 1), since the gate already ran on what the merge will be. Other classes, or a branch
-//     behind the base, wait for their batch.
+//   * maxTracks 1: every ready task is a batch of one; a class K task whose green receive gate ran on a branch that
+//     already contains the base head is marked as counting alone (the gate already ran on what the merge will be).
+//     Above 1, class K tasks fill batch slots like any other task (the mission: "may count alone (batch.maxTracks 1)").
 //   * 0 (the default) is off: the decision is batchMerge.js autoBatchDecision unchanged, so nothing changes.
 //   * Above mergeBatch.maxSize it is cut to it (merge --batch would move the rest to NEXT BATCH anyway).
 // Extends the auto batch (owner 10.12: no second batch flow): the run, its lock and its once-memory are the auto
@@ -35,18 +35,18 @@ function maxTracksOf(cfg = {}) {
 
 /**
  * The batches the ready tasks fall into. Pure.
- * @param {{ maxTracks: number, ready?: string[], alone?: string[] }} x ready in delivery order; alone: the ids that may
- *   count alone (class K, green on a branch that contains the base head)
+ * @param {{ maxTracks: number, ready?: string[], alone?: string[] }} x ready in delivery order; alone: the ids that
+ *   count alone (class K, green on a branch that contains the base head); used only at maxTracks 1, ignored above
  * @returns {{ on: boolean, maxTracks: number, batches: { n: number, ids: string[], size: number, alone: boolean,
  *   full: boolean, slotsLeft: number }[], close: object|null }} close: the first full batch, the one a run merges
  */
 function slotPlan({ maxTracks, ready = [], alone = [] }) {
   if (!(maxTracks > 0)) return { on: false, maxTracks: 0, batches: [], close: null };
-  const solo = new Set(alone);
+  const solo = new Set(maxTracks === 1 ? alone : []);
   const raw = [];
   let open = null;
   for (const id of ready) {
-    if (solo.has(id) && maxTracks > 1) {
+    if (solo.has(id)) {
       raw.push({ ids: [id], size: 1, alone: true });
       continue;
     }
@@ -131,7 +131,8 @@ function receiveLine(plan, id, { reason = null, base = null } = {}) {
 
 /**
  * The ready tasks, the ones that count alone, and the plan, read from the queue and git. ready: in review and
- * mergeReady (oldest delivery first); alone: class K whose green gate tip contains the base head.
+ * mergeReady (oldest delivery first); alone (maxTracks 1 only, else empty, no git read): class K whose green gate tip
+ * contains the base head.
  * @param {{ tasks: object[], cfg: object, git: (args: string[]) => string|null, base: string|null, prefix?: string,
  *   unreceived?: Map<string, string> }} x
  * @returns {{ maxTracks: number, ready: string[], alone: string[], plan: object, reasons: Map<string, string> }}
@@ -154,7 +155,7 @@ function slotsOf({ tasks = [], cfg = {}, git, base = null, prefix = 'queue/', un
         continue;
       }
       ready.push(o.id);
-      if (o.class === 'K' && base && tip && git(['merge-base', '--is-ancestor', base, tip]) != null) alone.push(o.id);
+      if (maxTracks === 1 && o.class === 'K' && base && tip && git(['merge-base', '--is-ancestor', base, tip]) != null) alone.push(o.id);
     }
   }
   return { maxTracks, ready, alone, plan: slotPlan({ maxTracks, ready, alone }), reasons };
