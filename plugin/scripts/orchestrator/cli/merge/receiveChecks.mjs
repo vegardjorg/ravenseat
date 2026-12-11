@@ -8,7 +8,8 @@
 // files. receiveEvidence is the part of cmdReceive between the intake and the package, cut at that seam with no change.
 // RCV-1 (plans/reports/stops-2026-12-09.md, R2 and R3): a gate stopped only by its time budget with no failing test is
 // the state `timeout`, not red (no fix round; the package and reviewers go on); a quick gate the wide probe calls wide
-// is deferred to the batch gate; and receive gates run one at a time through the receive lane of the gate queue.
+// is deferred to the batch gate; and receive gates run through the receive lane of the gate queue,
+// gateQueue.slots at a time (RCV-LOCK; a lane wait that runs out exits 1 with NOT RECEIVED).
 //
 // Used by: cli/merge.mjs (cmdReceive), cli/merge/receive.mjs, cli/merge/receiveRecord.mjs, cli/merge/mergeChecks.mjs.
 // Tested in: __tests__/redteam/redOnBase-cli.test.ts, __tests__/redteam/secretAtReceive-cli.test.ts,
@@ -50,7 +51,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
   if (result?.gates != null && result.status !== 'PARTIAL' && !trackSaidGreen)
     console.log(`The track's RESULT gates=${result.gates} is self-reported (informational only; receive checks the tip itself).`);
   // RCV-1 (plans/reports/stops-2026-12-09.md, R3): a quick gate that would be wide (receiveChecks.wideProbe) is not run
-  // here; the batch gate decides. Otherwise the gate runs in the receive lane: one receive gate at a time on the machine.
+  // here; the batch gate decides. Otherwise the gate runs in the receive lane: gateQueue.slots receive gates at a time.
   const partialGates = require('./lib/stuckSweep.js').partialGatesReceive({ result, reportText, trackReply, asked, trackFound, gi, tip: git(['rev-parse', '--verify', `refs/heads/${branch}`]) });
   let gateCheck =
     result?.status === 'PARTIAL' && !partialGates.run
@@ -173,7 +174,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
   return { gateCheck, recordAttempt, doneCheck, ...(upgrade?.upgrade ? { result } : {}) };
 }
 
-// ---- RCV-1: a gate stop that is not red, a wide gate deferred, one receive gate at a time -----------------------------
+// ---- RCV-1: a gate stop that is not red, a wide gate deferred, receive gates in a lane ---------------------------------
 // plans/reports/stops-2026-12-09.md, R2 and R3: on 09.12 five receive gates escalated to almost the whole suite, ran in
 // parallel next to the tracks' own tests, and stopped on the 1800 s budget with no failing test. Receive called each one
 // red: no review package, no reviewers, and a fix round at once (which never ran, and the plateau then counted).
@@ -332,15 +333,18 @@ const RECEIVE_LANE = 'receive';
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1, ms));
 
 /**
- * R3 (and R7): one receive gate at a time on the machine. A heavy gate waits for a gate queue slot inside gates.mjs only
- * when the LAST run of its kind was slow (lib/gateQueue.js needsSlot), and the tracks' own quick runs are fast, so on
- * 09.12 five receive gates ran at once. Receive now takes the one slot of the receive lane before its gate runs (and
- * not when ravenseat's own green run on the tip is reused), waits in line while another receive holds it, and gives it
- * back when the gate is done (or the process ends). The wait counts against no gate budget: the gate starts after it.
- * FR-81: the lane has gateQueue.slots places (1 by default), read again on every try, so raising it lets receives run
- * side by side.
- * Every wait ends (gateQueue.maxWaitMin, default 30): then nothing ran and no status changed. gateQueue.enabled false
- * (or QUEUE_GATE_QUEUE=off): no lane. A lane folder that cannot be used: one NOTE, and the gate runs without it.
+ * R3 (and R7): gateQueue.slots receive gates at a time on the machine (1 by default). A heavy gate waits for a gate
+ * queue slot inside gates.mjs only when the LAST run of its kind was slow (lib/gateQueue.js needsSlot), and the tracks'
+ * own quick runs are fast, so on 09.12 five receive gates ran at once. Receive now takes a place in the receive lane
+ * before its gate runs (and not when ravenseat's own green run on the tip is reused), waits in line while every place
+ * is held, and gives it back when the gate is done (or the process ends). The wait counts against no gate budget: the
+ * gate starts after it.
+ * FR-81 / FR-66 (RCV-LOCK): the lane has gateQueue.slots places (1 by default), read again on every try, so raising it
+ * lets receives run side by side; the gate queue itself still decides who runs a heavy gate.
+ * Every wait ends (gateQueue.maxWaitMin, default 30): then nothing ran, no status changed, and receive exits 1 with one
+ * NOT RECEIVED line (FR-66: it once ended with exit 0, which read as success), so the delivery stays unreceived and the
+ * pulse lists it again. gateQueue.enabled false (or QUEUE_GATE_QUEUE=off): no lane. A lane folder that cannot be used:
+ * one NOTE, and the gate runs without it.
  */
 function takeReceiveLane(id) {
   const GQ = require('./lib/gateQueue.js');
@@ -377,13 +381,17 @@ function takeReceiveLane(id) {
     const now = Date.now();
     if (now >= end)
       die(
-        `RECEIVE GATE QUEUE: ${id} waited ${Math.round((now - t0) / 60_000)} min for the receive lane (held by ${held}); its ` +
-          `gates did not run. No status changed; run ${CLI} receive ${id} again when that receive is done.`,
+        `NOT RECEIVED: ${id} waited ${Math.round((now - t0) / 60_000)} min for the receive lane (held by ${held}); its ` +
+          `gates did not run and nothing was received. No status changed; run ${CLI} receive ${id} again when a ` +
+          'receive is done.',
+        1,
       );
     if (now - said >= 60_000) {
+      const n = slotsNow();
       console.log(
-        `RECEIVE GATE QUEUE: ${id} waits; another receive runs its gates now (${held}). One receive gate at a time on this ` +
-          `machine; the wait ends after ${waitMin} min (gateQueue.maxWaitMin).`,
+        `RECEIVE GATE QUEUE: ${id} waits; another receive runs its gates now (${held}). ` +
+          `${n === 1 ? 'One receive gate' : `${n} receive gates`} at a time on this machine (gateQueue.slots); ` +
+          `the wait ends after ${waitMin} min (gateQueue.maxWaitMin).`,
       );
       said = now;
     }
