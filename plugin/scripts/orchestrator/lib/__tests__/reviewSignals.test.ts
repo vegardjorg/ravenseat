@@ -421,3 +421,134 @@ describe('the setting', () => {
     expect(row.weakens({ mine: { enabled: false } }, {})).toBeFalsy();
   });
 });
+
+// REVIEW-PRE-1: pre-review facts. Reviewers spent turns finding callers and mechanical issues that code can list. The
+// package gets a short facts section from code: exports added, removed or changed, their callers outside the diff, new
+// spawn/exec calls without a timeout, new exports without a test, new eslint-disable lines. Facts, not findings.
+describe('the pre-review facts (REVIEW-PRE-1)', () => {
+  /** A whole-file diff: old text to new text (null = the file is new or deleted). */
+  function fileDiff(file: string, before: string | null, after: string | null) {
+    const o = before == null ? [] : before.split('\n');
+    const n = after == null ? [] : after.split('\n');
+    return [
+      `diff --git a/${file} b/${file}`,
+      `--- ${before == null ? '/dev/null' : `a/${file}`}`,
+      `+++ ${after == null ? '/dev/null' : `b/${file}`}`,
+      `@@ -1,${o.length} +1,${n.length} @@`,
+      ...o.map((l) => `-${l}`),
+      ...n.map((l) => `+${l}`),
+      '',
+    ].join('\n');
+  }
+  const oldA = "'use strict';\nfunction keep(a) { return a; }\nfunction gone() {}\nfunction shape(a) { return a; }\nmodule.exports = { keep, gone, shape };";
+  const newA = "'use strict';\nfunction keep(a) { return a; }\nfunction shape(a, b) { return a + b; }\nfunction fresh() {}\nmodule.exports = { keep, shape, fresh };";
+  const grepOut: Record<string, string> = {
+    shape: ['TIP:lib/a.js:3:function shape(a, b) { return a + b; }', 'TIP:src/use.js:7:  shape(1);', 'TIP:src/other.ts:2:import { shape } from "../lib/a";'].join('\n'),
+    gone: 'TIP:src/old.js:4:  gone();',
+    fresh: 'TIP:lib/a.js:4:function fresh() {}',
+    keep: 'TIP:lib/__tests__/a.test.ts:1:keep(1)',
+  };
+  const git = (args: string[]) => {
+    if (args[0] === 'show') {
+      const [rev, file] = args[1].split(/:(.*)/s);
+      if (file !== 'lib/a.js') return null;
+      return rev === 'BASE' ? oldA : newA;
+    }
+    if (args[0] === 'grep') return grepOut[args[args.indexOf('-e') + 1]] ?? null;
+    return null;
+  };
+
+  it('lists exports added, removed and changed (signature line), from code', () => {
+    const f = RS.preReviewFacts({ diff: fileDiff('lib/a.js', oldA, newA), git, base: 'BASE', tip: 'TIP' });
+    expect(f.exports).toEqual([
+      { file: 'lib/a.js', name: 'gone', kind: 'removed', line: null },
+      { file: 'lib/a.js', name: 'shape', kind: 'changed', line: 3 },
+      { file: 'lib/a.js', name: 'fresh', kind: 'added', line: 4 },
+    ]);
+  });
+
+  it('names the callers outside the diff, never in the changed files', () => {
+    const f = RS.preReviewFacts({ diff: fileDiff('lib/a.js', oldA, newA), git, base: 'BASE', tip: 'TIP' });
+    expect(f.callers.shape).toEqual(['src/use.js:7', 'src/other.ts:2']);
+    expect(f.callers.gone).toEqual(['src/old.js:4']);
+    expect(f.callers.fresh).toEqual([]);
+  });
+
+  it('a new export no test file names is listed; one a test names is not', () => {
+    const f = RS.preReviewFacts({ diff: fileDiff('lib/a.js', oldA, newA), git, base: 'BASE', tip: 'TIP' });
+    expect(f.untested).toEqual([{ file: 'lib/a.js', name: 'fresh', line: 4 }]);
+    const tested = (args: string[]) => (args[0] === 'grep' && args.includes('fresh') ? 'TIP:lib/__tests__/a.test.ts:9:fresh()' : git(args));
+    expect(RS.preReviewFacts({ diff: fileDiff('lib/a.js', oldA, newA), git: tested, base: 'BASE', tip: 'TIP' }).untested).toEqual([]);
+  });
+
+  it('lists a new spawn or exec call without a timeout, not one with a timeout', () => {
+    const d = diffAdding('lib/run.js', [
+      "const r = spawnSync('git', ['status'], { encoding: 'utf8' });",
+      "execFileSync('npm', ['test'], {",
+      '  timeout: 60_000,',
+      '});',
+      "subprocess.run(['ls'])",
+      "// spawnSync('x') in a comment",
+    ]);
+    const f = RS.preReviewFacts({ diff: d });
+    expect(f.spawnNoTimeout).toEqual([
+      { file: 'lib/run.js', line: 1, call: 'spawnSync' },
+      { file: 'lib/run.js', line: 5, call: 'subprocess.run' },
+    ]);
+  });
+
+  it('lists new eslint-disable lines (comments included), never in a removed line', () => {
+    const d = diffAdding('src/x.ts', ['// eslint-disable-next-line no-console', 'console.log(1);', '/* eslint-disable */'], { removed: ['// eslint-disable-line'] });
+    expect(RS.preReviewFacts({ diff: d }).eslintDisable).toEqual([
+      { file: 'src/x.ts', line: 1, text: '// eslint-disable-next-line no-console' },
+      { file: 'src/x.ts', line: 3, text: '/* eslint-disable */' },
+    ]);
+  });
+
+  it('test files and docs give no facts', () => {
+    const d = diffAdding('lib/__tests__/x.test.ts', ["spawnSync('a')", '// eslint-disable-next-line']) + diffAdding('docs/a.md', ["spawnSync('a')"]);
+    const f = RS.preReviewFacts({ diff: d });
+    expect(f.spawnNoTimeout).toEqual([]);
+    expect(f.eslintDisable).toEqual([]);
+  });
+
+  it('a new file: every export is added; a deleted file: every export is removed', () => {
+    const add = RS.preReviewFacts({ diff: fileDiff('lib/a.js', null, newA), git: (a: string[]) => (a[0] === 'show' && a[1].startsWith('TIP') ? newA : null), base: 'BASE', tip: 'TIP' });
+    expect(add.exports.map((e: { name: string; kind: string }) => `${e.kind} ${e.name}`)).toEqual(['added keep', 'added shape', 'added fresh']);
+    const del = RS.preReviewFacts({ diff: fileDiff('lib/a.js', oldA, null), git: (a: string[]) => (a[0] === 'show' && a[1].startsWith('BASE') ? oldA : null), base: 'BASE', tip: 'TIP' });
+    expect(del.exports.map((e: { name: string; kind: string }) => `${e.kind} ${e.name}`)).toEqual(['removed keep', 'removed gone', 'removed shape']);
+  });
+
+  it('without git, the export part is empty and the diff facts still come', () => {
+    const f = RS.preReviewFacts({ diff: diffAdding('lib/run.js', ["exec('x')"]) });
+    expect(f.exports).toEqual([]);
+    expect(f.spawnNoTimeout).toHaveLength(1);
+  });
+
+  it('the package section is marked as facts from code, not findings, and the reviewers still judge', () => {
+    const f = RS.preReviewFacts({ diff: fileDiff('lib/a.js', oldA, newA) + diffAdding('lib/run.js', ["spawnSync('git', ['x']);", '// eslint-disable-next-line']), git, base: 'BASE', tip: 'TIP' });
+    const text = RS.preReviewSection(f).join('\n');
+    expect(text).toMatch(/^\n?## Pre-review facts \(from code, not findings\)/);
+    expect(text).toMatch(/not findings/i);
+    expect(text).toMatch(/you judge/i);
+    expect(text).toContain('`shape` (lib/a.js:3) changed; callers outside the diff: src/use.js:7, src/other.ts:2');
+    expect(text).toContain('`gone` (lib/a.js) removed; callers outside the diff: src/old.js:4');
+    expect(text).toContain('`fresh` (lib/a.js:4) added; callers outside the diff: none');
+    expect(text).toContain('lib/run.js:1 `spawnSync`');
+    expect(text).toContain('lib/a.js:4 `fresh`');
+    expect(text).toContain('lib/run.js:2');
+  });
+
+  it('nothing to say: no section at all (the package stays as before)', () => {
+    expect(RS.preReviewSection(RS.preReviewFacts({ diff: diffAdding('src/x.ts', ['const a = 1;']) }))).toEqual([]);
+    expect(RS.preReviewSection(null)).toEqual([]);
+  });
+
+  it('preReviewPackage reads the diff and git once, and never throws on a git failure', () => {
+    const boom = () => {
+      throw new Error('git broke');
+    };
+    expect(RS.preReviewPackage({ diff: fileDiff('lib/a.js', oldA, newA), git: boom, base: 'BASE', tip: 'TIP' })).toEqual([]);
+    expect(RS.preReviewPackage({ diff: fileDiff('lib/a.js', oldA, newA), git, base: 'BASE', tip: 'TIP' }).join('\n')).toMatch(/Pre-review facts/);
+  });
+});

@@ -572,7 +572,219 @@ function weakens(value) {
   return Object.entries(value).some(([n, s]) => BUILTIN[n] && isObject(s) && s.enabled === false);
 }
 
+// ---- The pre-review facts (REVIEW-PRE-1) ----
+//
+// Reviewers spent turns finding callers and mechanical issues that code can list. So the review package gets a short
+// facts section from code: exports added, removed or changed (the signature line), their callers outside the diff,
+// new exports no test file names, new spawn/exec calls without a timeout and new eslint-disable lines. These are FACTS,
+// not findings: the section says so, and the reviewers still judge whether one matters.
+// Git is injected (`git(args)` returns stdout or null), so the logic stays testable; a git failure only empties the
+// export part, never the package.
+
+/** The files whose exports are read (the export scan of lib/contextPack.js exportNames reads JS and TS). */
+const EXPORT_EXT = /\.(?:js|jsx|mjs|cjs|ts|tsx|mts|cts)$/i;
+/** At most this many exports get a caller search (one git grep each), and this many lines per group in the section. */
+const FACT_NAMES = 20;
+const FACT_LINES = 15;
+const FACT_CALLERS = 5;
+// A process call: Node child_process (not `re.exec(`: a call after "." counts only on child_process/cp) and Python
+// subprocess. The call's own arguments are read up to its closing parenthesis for a `timeout`.
+const SPAWN_CALL =
+  /(?:^|[^.\w$])(spawnSync|spawn|execFileSync|execFile|execSync|exec|fork)\s*\(|\b(?:child_process|childProcess|cp)\.(spawnSync|spawn|execFileSync|execFile|execSync|exec|fork)\s*\(|\b(subprocess\.(?:run|call|check_call|check_output|Popen))\s*\(/;
+
+/** The files of a diff with their old and new path (null for /dev/null) and the added rows with their new line. */
+function factFiles(diff) {
+  const out = [];
+  let cur = null;
+  let oldPath = null;
+  let inHunk = false;
+  let line = 0;
+  for (const raw of String(diff ?? '').split(/\r?\n/)) {
+    if (raw.startsWith('diff --git ')) {
+      cur = null;
+      inHunk = false;
+      continue;
+    }
+    if (!inHunk && raw.startsWith('--- ')) {
+      const p = raw.slice(4).trim();
+      oldPath = p === '/dev/null' ? null : norm(p.replace(/^a\//, ''));
+      continue;
+    }
+    if (!inHunk && raw.startsWith('+++ ')) {
+      const p = raw.slice(4).trim();
+      cur = { old: oldPath, new: p === '/dev/null' ? null : norm(p.replace(/^b\//, '')), added: [] };
+      out.push(cur);
+      continue;
+    }
+    const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
+    if (h) {
+      inHunk = true;
+      line = Number(h[1]);
+      continue;
+    }
+    if (!inHunk || !cur) continue;
+    if (raw[0] === '+') cur.added.push({ text: raw.slice(1), line: line++ });
+    else if (raw[0] === ' ') line++;
+  }
+  return out;
+}
+
+/** The new spawn/exec calls in a file's added rows that name no timeout in their own arguments: [{ line, call }]. */
+function spawnsWithoutTimeout(added) {
+  const out = [];
+  for (let i = 0; i < added.length; i++) {
+    const r = added[i];
+    if (isCommentLine(r.text)) continue;
+    const t = code(r.text);
+    const m = SPAWN_CALL.exec(t);
+    if (!m) continue;
+    // The call's arguments: from its "(" to the matching ")", over at most 8 following added lines in a row.
+    let text = t.slice(m.index + m[0].length - 1);
+    let depth = 0;
+    let closed = false;
+    for (let j = i; j < added.length && j < i + 9; j++) {
+      if (j > i) {
+        if (added[j].line !== added[j - 1].line + 1) break;
+        text = code(added[j].text);
+      }
+      for (const ch of text) {
+        if (ch === '(') depth++;
+        else if (ch === ')' && --depth === 0) {
+          closed = true;
+          break;
+        }
+      }
+      if (/\btimeout\b/i.test(text)) {
+        closed = 'timeout';
+        break;
+      }
+      if (closed) break;
+    }
+    if (closed !== 'timeout') out.push({ line: r.line, call: m[1] ?? m[2] ?? m[3] });
+  }
+  return out;
+}
+
+/** The `git grep` lines as { file, line }, without the `<rev>:` prefix. */
+function grepHits(outText, rev) {
+  const pre = rev ? `${rev}:` : '';
+  const out = [];
+  for (const l of String(outText ?? '').split(/\r?\n/)) {
+    const s = pre && l.startsWith(pre) ? l.slice(pre.length) : l;
+    const m = /^(.*?):(\d+):/.exec(s);
+    if (m) out.push({ file: norm(m[1]), line: Number(m[2]) });
+  }
+  return out;
+}
+
+/**
+ * The pre-review facts of a diff, from code. `git(args)` (stdout or null) reads the files at `base` and `tip` and searches
+ * callers at `tip`; without it (or without base and tip) the export part is empty and the diff facts still come.
+ * @returns {{ exports: {file,name,kind,line}[], callers: Record<string,string[]>, untested: {file,name,line}[],
+ *   spawnNoTimeout: {file,line,call}[], eslintDisable: {file,line,text}[] }}
+ */
+function preReviewFacts({ diff = '', git = null, base = null, tip = null } = {}) {
+  const run = (args) => {
+    if (typeof git !== 'function') return null;
+    try {
+      const r = git(args);
+      return typeof r === 'string' ? r : null;
+    } catch {
+      return null;
+    }
+  };
+  const files = factFiles(diff);
+  const product = (p) => !!p && isCodePath(p) && !isTestPath(p);
+  const facts = { exports: [], callers: {}, untested: [], spawnNoTimeout: [], eslintDisable: [] };
+  for (const f of files) {
+    if (!product(f.new)) continue;
+    for (const s of spawnsWithoutTimeout(f.added)) facts.spawnNoTimeout.push({ file: f.new, ...s });
+    for (const r of f.added)
+      if (/\beslint-disable/.test(r.text)) facts.eslintDisable.push({ file: f.new, line: r.line, text: r.text.trim().slice(0, 120) });
+  }
+  // The exports: the export scan on the file at base and at tip.
+  if (typeof git === 'function' && base && tip) {
+    const { exportNames } = require('./contextPack.js');
+    for (const f of files) {
+      const p = f.new ?? f.old;
+      if (!product(p) || !EXPORT_EXT.test(p)) continue;
+      const oldText = f.old ? run(['show', `${base}:${f.old}`]) : '';
+      const newText = f.new ? run(['show', `${tip}:${f.new}`]) : '';
+      // A file git could not read is skipped: reading it as empty would list every export as removed or added.
+      if (oldText == null || newText == null) continue;
+      const before = exportNames(oldText);
+      const after = exportNames(newText);
+      const oldLines = oldText.split(/\r?\n/);
+      const newLines = newText.split(/\r?\n/);
+      const flat = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+      for (const o of before) {
+        const n = after.find((x) => x.name === o.name);
+        if (!n) facts.exports.push({ file: p, name: o.name, kind: 'removed', line: null });
+        else if (flat(oldLines[o.line - 1]) !== flat(newLines[n.line - 1])) facts.exports.push({ file: p, name: o.name, kind: 'changed', line: n.line });
+      }
+      for (const n of after)
+        if (!before.some((o) => o.name === n.name)) facts.exports.push({ file: p, name: n.name, kind: 'added', line: n.line });
+    }
+    // The callers outside the diff and the tests, one git grep per name at the tip.
+    const changed = new Set(files.flatMap((f) => [f.old, f.new]).filter(Boolean));
+    for (const e of facts.exports.slice(0, FACT_NAMES)) {
+      if (e.name === 'default' || e.name in facts.callers) continue;
+      const hits = grepHits(run(['grep', '-n', '-w', '-F', '-e', e.name, tip, '--']), tip);
+      facts.callers[e.name] = hits.filter((h) => !changed.has(h.file) && !isTestPath(h.file)).map((h) => `${h.file}:${h.line}`);
+      if (e.kind === 'added' && !hits.some((h) => isTestPath(h.file))) facts.untested.push({ file: e.file, name: e.name, line: e.line });
+    }
+  }
+  return facts;
+}
+
+/** The facts as a section of the review package (00-package.md); [] when there is nothing to say. */
+function preReviewSection(facts) {
+  if (!facts) return [];
+  const groups = [];
+  const cap = (rows) => (rows.length > FACT_LINES ? [...rows.slice(0, FACT_LINES), `- ... and ${rows.length - FACT_LINES} more`] : rows);
+  if (facts.exports?.length) {
+    const rows = facts.exports.map((e) => {
+      const where = e.line ? `${e.file}:${e.line}` : e.file;
+      const c = facts.callers?.[e.name];
+      const callers = !c
+        ? 'not searched'
+        : c.length
+          ? c.slice(0, FACT_CALLERS).join(', ') + (c.length > FACT_CALLERS ? ` and ${c.length - FACT_CALLERS} more` : '')
+          : 'none';
+      return `- \`${e.name}\` (${where}) ${e.kind}; callers outside the diff: ${callers}`;
+    });
+    groups.push('**Exports added, removed or changed** (JS and TS; changed = the definition line differs):', ...cap(rows));
+  }
+  if (facts.untested?.length)
+    groups.push('**New exports no test file names:**', ...cap(facts.untested.map((u) => `- ${u.file}:${u.line} \`${u.name}\``)));
+  if (facts.spawnNoTimeout?.length)
+    groups.push('**New spawn/exec calls without a timeout in their arguments:**', ...cap(facts.spawnNoTimeout.map((s) => `- ${s.file}:${s.line} \`${s.call}\``)));
+  if (facts.eslintDisable?.length)
+    groups.push('**New eslint-disable lines:**', ...cap(facts.eslintDisable.map((d) => `- ${d.file}:${d.line} \`${d.text.replace(/`/g, "'")}\``)));
+  if (!groups.length) return [];
+  return [
+    '',
+    '## Pre-review facts (from code, not findings)',
+    '',
+    'Listed by code (lib/reviewSignals.js preReviewFacts), not judged: each line is a place to look, not a finding. You judge whether it matters; a fact that is fine needs no word in your report. The callers are a word search at the branch tip, so a name can also hit unrelated code.',
+    '',
+    ...groups,
+  ];
+}
+
+/** The section for receive in one call; never throws (a failure leaves the package as before). */
+function preReviewPackage({ diff = '', git = null, base = null, tip = null } = {}) {
+  try {
+    return preReviewSection(preReviewFacts({ diff, git, base, tip }));
+  } catch {
+    return [];
+  }
+}
+
 module.exports = {
+  preReviewFacts,
+  preReviewSection,
+  preReviewPackage,
   BUILTIN,
   BUILTIN_NAMES,
   BROAD_PCT,
