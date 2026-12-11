@@ -290,7 +290,32 @@ function stuckBlockOf(o) {
   return b && STUCK_BLOCK_CODES.includes(b.code) && Number.isFinite(Date.parse(b.from ?? '')) ? b : null;
 }
 
+// ---- Owner hold (`hold: { reason, from }`, PULSE-HOLD-1) ----
+
+/**
+ * The hold on an open task, or null: the owner said to leave the task alone (`ravenseat pulse-check --hold <id>
+ * --reason "..."`). A held task gets no RECEIVE, STUCK, SILENT, GONE, SPINNING or NO AGENT item in pulse-check, only
+ * the one HELD line; the stuck sweep does not act on it. A done or cancelled task holds nothing.
+ */
+function holdOf(o) {
+  if (!o || o.status === 'done' || o.status === 'cancelled') return null;
+  const h = o.hold;
+  if (!h || typeof h !== 'object' || Array.isArray(h)) return null;
+  const reason = typeof h.reason === 'string' ? h.reason.trim() : '';
+  return reason ? { reason, from: typeof h.from === 'string' ? h.from : null } : null;
+}
+
+/** The held open tasks of a queue, as [{ id, reason, from }] in queue order. */
+function heldTasks(queue) {
+  return (queue?.tasks ?? []).flatMap((o) => {
+    const h = holdOf(o);
+    return h ? [{ id: o.id, ...h }] : [];
+  });
+}
+
 module.exports = {
+  holdOf,
+  heldTasks,
   openBlockOf,
   STUCK_BLOCK_CODES,
   stuckBlockOf,
