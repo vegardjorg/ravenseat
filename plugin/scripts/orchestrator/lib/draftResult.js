@@ -29,7 +29,6 @@
 
 const TODO = 'TODO';
 
-// eslint-disable-next-line no-control-regex
 const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g;
 
 /** The `gate` rows of a time log text (JSON lines); broken lines and other events are skipped. */
