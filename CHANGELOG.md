@@ -33,6 +33,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - add and start check a mission's "Owned files:" statement against owned_files (planChecks.ownershipProse: warn, refuse or off), and the mission-path warning skips paths owned by suffix, gitignored paths, Source paragraphs and inline "Do NOT touch" sentences, naming at most 3 (OWN-1).
 
 ### Fixed
+- A stalled gate step is now unverified in receive, merge and merge --batch (exit 3, named in timed_out_gates), and a silent step that keeps using CPU is no longer stopped as STALLED (RV-GWD).
 - A red quick gate names every failing test file (or "not known"), reruns only those files, and logs them in test-runs.jsonl (QUICK-FAIL, FR-26).
 - `ravenseat heavy` refuses a program path that does not exist (exit 127, no slot taken), and a command the shell could not start never ends green (HEAVY-EXIT).
 
