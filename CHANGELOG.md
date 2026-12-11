@@ -17,8 +17,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The FAQ says how to keep the machine awake during a night run: lid open, Claude Code's `/config` where it has a keep-awake option, or the system's own tool (KW-1).
 - `npm test` runs the consistency tests first and stops on red, then the rest with no bail, longest files first (CONSIST-PHASE-1).
 - The push guard lets a track on a batch branch add files for the started tasks of that batch, never for a proposed or waiting task (RV-OF1).
+- The parallel-wave skill is a core with references read on need; the core names the full-gate push rule and says to read the push reference before every push and the review reference before the first review of a session (SKILL-SLIM-1, SKILL-SLIM-1-RV1).
 
 ### Added
+- kickstart and the checks scan read workspace layouts (pnpm, npm, yarn, Nx, Turborepo) and list packages with their scripts (TTM-4).
+- `ravenseat wait --pulse`: a background wait that wakes the orchestrator only when the pulse finds work (a delivery, a finished run, a package without reviewers, a new owner question, a stuck run), so a timed pulse prompt is no longer needed (WAIT-PULSE).
 - Board: cards slide to their new place when the queue changes, with a Board animations switch in Chat and board (reduced motion always wins).
 - sharedLinks accepts `*` paths such as `packages/*/node_modules`, and `ravenseat doctor` gives a pnpm worktree tip (TTM-6).
 - `ravenseat audit init|next|record|resume|diff|report|sarif`: a periodic, resumable audit over the whole repo with the versioned security checklist (8 sections, CWE and ASVS per item); confirmed findings also land in the finding log as stage audit (AU-2).

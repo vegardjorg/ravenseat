@@ -15,6 +15,30 @@
 //        so starting it again does not loop on a track the owner has chosen to leave. An owner answer through ravenseat resume
 //        (the board) counts as an action; the waiter then says the round still needs its agent.
 //
+//   ravenseat wait --pulse [--check-min <n>] [--scratchpad <dir>] ...
+//        The event pulse (WAIT-PULSE, owner 10.12: 78 of 165 timed pulse turns only answered OK, about $0.21 each). Every
+//        --check-min minutes the periodic check is a read-only pulse instead of the track check, and the waiter exits
+//        only when it finds an item the orchestrator must handle, one line each with the next command:
+//          RECEIVE <id>    a track delivered (cli/tracks.mjs findDeliveries, the check pulse-check's RECEIVE uses)
+//          RUN <id>        a wait-mode run (receive, gates, merge) finished or lost and its output unread, not said by
+//                          pulse-check already (lib/pulseRuns.js finishedRuns, pulse-check's own reading;
+//                          pulse-check-said.json read, never written)
+//          REVIEWERS <id>  a review package made REVIEWERS_GRACE_MIN ago with chosen reviewers and none started
+//                          (lib/timeCost.js firstReviewStart on the time log, the check merge uses for t_review)
+//          QUESTION <id>   an owner question opened after the waiter started (lib/statisticsSections.js openQuestions)
+//          STUCK <id>      a running wait-mode run with no output for stuck.runQuietMin (lib/stuckSweep.js detect, stuckRun;
+//                          none while the switch stuck.stuckRun is off)
+//          NO AGENT / SILENT <id>  the track check above (findWithoutAgent, findSilent)
+//        then `run: ravenseat pulse-check` and exit 0 (EXIT_PULSE: not 13, pulse-check's ACTION, nor 11; a wake is a
+//        normal end, FB-1 #69). Wait-only states never wake it: no item (SILENT), a run still going (a gate run, or a
+//        receive waiting on the lock), a silent track that waits in the gate queue or holds a slot there
+//        (stuckSweep.waitingForGate), an open question that was open when it started.
+//        Read-only on purpose: the waiter never moves the orchestrator cursor, never marks a run said and never runs the
+//        stuck sweep or the auto batch, so the pulse-check the woken session runs next does each step once. Each item
+//        wakes once (<dataFolder>/wait-pulse-seen.json { at, keys }, rewritten every pulse), so a restarted waiter does not
+//        loop on an item the orchestrator chose to leave; an item that went away and comes back wakes it again.
+//        The pure check is lib/pulseWake.js; the runs and the gate queue are read by lib/pulseRuns.js (shared with pulse-check).
+//
 // Why: the orchestrator only runs when an agent finishes or the owner types in the session, so an answer given on the
 // board sits unseen while everything waits on the owner. Claude Code starts a new turn when a run_in_background Bash
 // command exits; this command is that exit. It only works while the Claude Code session is open (also via Remote
@@ -32,14 +56,14 @@
 // plus a stat every 2 s, because fs.watch is unreliable on Windows and network drives.
 //
 // Used by: queue.mjs (dispatch).
-// Tested in: lib/__tests__/ownerWait.test.ts.
+// Tested in: lib/__tests__/ownerWait.test.ts, __tests__/waitModeFlow.test.ts (the event pulse).
 // =============================================================
 
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, CLI, die, FILE, FOLDER, require, val } from './context.mjs';
-import { findSilent, findWithoutAgent } from './tracks.mjs';
+import { a, CLI, CONFIG, die, FILE, FOLDER, L, require, TK, val } from './context.mjs';
+import { findDeliveries, findSilent, findWithoutAgent, readTimeLog } from './tracks.mjs';
 
 const W = require('./lib/ownerWait.js');
 const PI = require('./lib/pidIdentity.js');
@@ -121,6 +145,67 @@ function takeLock(startedAt) {
   die(`Could not take ${LOCK_DIR} (try again, or look with ${CLI} unlock).`);
 }
 
+// ---- The event pulse (--pulse) ------------------------------------------------------------------------------------
+
+/** The exit code when the pulse found work: 0, a normal end (not pulse-check's 13 nor the track check's 11). */
+export const EXIT_PULSE = 0;
+const PULSE_SEEN = path.join(FOLDER, 'wait-pulse-seen.json');
+const PR = require('./lib/pulseRuns.js');
+const PW = require('./lib/pulseWake.js');
+/** The pure check (lib/pulseWake.js), exported here as before. */
+export const { pulseWake, REVIEWERS_GRACE_MIN } = PW;
+
+/** The pulse items seen already ({ at, keys }); missing or broken: none. */
+function readPulseSeen() {
+  try {
+    const s = JSON.parse(fs.readFileSync(PULSE_SEEN, 'utf8'));
+    return Array.isArray(s?.keys) ? s.keys : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Review packages with chosen reviewers: when receive made it, and when the first reviewer started (null: none yet). */
+function reviewFacts(queue) {
+  const out = [];
+  for (const o of queue.tasks ?? []) {
+    if (o?.status !== 'review' || !o.review_package) continue;
+    const chosen = Array.isArray(o.review_reviewers) ? o.review_reviewers : [];
+    const from = o.review_at ?? o.t_receive ?? null;
+    if (!chosen.length || !from) continue;
+    const types = [...new Set([...L.REVIEWER_TYPES, ...chosen])];
+    out.push({ id: o.id, at: from, started: TK.firstReviewStart(readTimeLog({ from }), o.id, { types, from }) });
+  }
+  return out;
+}
+
+/**
+ * Everything the pulse looks at, read only (no cursor, no said mark, no sweep). `base` is the waiter's start facts.
+ * The runs and the gate queue are read by lib/pulseRuns.js, the same code pulse-check uses.
+ */
+function pulseFacts(queue, base, now = Date.now()) {
+  const SS = require('./lib/statisticsSections.js');
+  const silent = findSilent(queue);
+  // A gate queue that cannot be read is said on stderr (then no silent track counts as waiting there).
+  const gate = silent.length
+    ? PR.gateSnapshot({ onError: (e) => console.error(`(pulse: the gate queue could not be read: ${e?.message ?? e}; silent tracks count as silent)`) })
+    : {};
+  const SW = require('./lib/stuckSweep.js');
+  return {
+    now,
+    // The report's own file name (d.path), so the line reads as pulse-check's; the waiter never reads its text.
+    deliveries: findDeliveries(queue).map((d) => ({ id: d.id, status: d.status, mtimeMs: d.mtimeMs, file: path.basename(String(d.path ?? 'report')) })),
+    // Read only: the said memory is read, never written (the woken pulse-check marks the runs it says).
+    finished: PR.finishedRuns(FOLDER, { said: PR.readSaid(FOLDER), cli: CLI }).items,
+    runs: PR.runFacts(FOLDER, now),
+    reviews: reviewFacts(queue),
+    questions: SS.openQuestions(queue).map((q) => q.id).filter((id) => !base.questions.has(id)),
+    noAgent: findWithoutAgent(queue),
+    // A track that waits in the gate queue (a live ticket, or a slot it holds) is alive: wait-only, never a wake.
+    silent: silent.filter((x) => !SW.waitingForGate(x.id, gate)),
+  };
+}
+
 /** Removes a file only when it is ours (a waiter that took over a stale lock must not lose it to the old one). */
 function removeOwn(file) {
   try {
@@ -136,6 +221,8 @@ export function cmdWait() {
   const timeoutMs = number('--timeout', 8) * 3_600_000;
   const since = a.includes('--since') ? number('--since', 0) : null;
   const checkMs = number('--check-min', 5) * 60_000;
+  const pulse = a.includes('--pulse');
+  if (pulse && checkMs <= 0) die('--pulse checks every --check-min minutes: give a number above 0');
   if (timeoutMs <= 0) die('--timeout needs a number of hours above 0');
   // setTimeout takes at most about 24 days.
   if (timeoutMs > 2_000_000_000) die('--timeout is at most 500 hours');
@@ -172,8 +259,17 @@ export function cmdWait() {
   setInterval(beat, BEAT_MS);
   console.log(
     `Waiting for the owner (pid ${process.pid}, after changelog no. ${base.nr}, ` +
-      `debounce ${debounceMs / 1000} s, timeout ${timeoutMs / 3_600_000} h).`,
+      `debounce ${debounceMs / 1000} s, timeout ${timeoutMs / 3_600_000} h${pulse ? `, pulse every ${checkMs / 60_000} min` : ''}).`,
   );
+  // The questions open now are known to the session already: only one opened later is a QUESTION item.
+  const pulseBase = { questions: new Set() };
+  if (pulse) {
+    try {
+      for (const q of require('./lib/statisticsSections.js').openQuestions(queue)) pulseBase.questions.add(q.id);
+    } catch {
+      /* none known: each open question may wake it once */
+    }
+  }
 
   let acting = false;
   let first = [];
@@ -252,7 +348,36 @@ export function cmdWait() {
     console.log(`run: ${CLI} show`);
     process.exit(EXIT_TRACKS);
   };
-  if (checkMs > 0) setInterval(checkTracks, checkMs);
+  // The event pulse: one read-only look every --check-min minutes; it exits only on an item that is new (wait-pulse-seen.json).
+  const checkPulse = () => {
+    if (acting) return;
+    const now = readQueue();
+    if (!now) return;
+    let found;
+    try {
+      const scratch = val('--scratchpad') ?? process.env.QUEUE_SCRATCHPAD ?? null;
+      const setup = require('./lib/stuckSweep.js').setupFrom(CONFIG);
+      found = pulseWake(pulseFacts(now, pulseBase), { seen: readPulseSeen(), cli: CLI, scratch: scratch ? path.resolve(scratch) : null, setup });
+    } catch (e) {
+      // A pulse that cannot read its facts wakes nobody; the next one tries again.
+      console.error(`(pulse check failed: ${e?.message ?? e}; waiting goes on)`);
+      return;
+    }
+    try {
+      // Every pulse: the current keys (an item that went away may wake it again) and the time, which shows the pulse runs.
+      const tmp = `${PULSE_SEEN}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, `${JSON.stringify({ at: new Date().toISOString(), keys: found.keys })}\n`);
+      require('./lib/stateFile.js').renameWithRetry(tmp, PULSE_SEEN);
+    } catch {
+      /* then it may wake once more; waiting goes on */
+    }
+    if (!found.fresh.length) return;
+    console.log(`PULSE ACTION: ${found.fresh.length}`);
+    for (const x of found.fresh) console.log(x.line);
+    console.log(`run: ${CLI} pulse-check`);
+    process.exit(EXIT_PULSE);
+  };
+  if (checkMs > 0) setInterval(pulse ? checkPulse : checkTracks, checkMs);
   setTimeout(() => {
     if (acting) return;
     console.log('TIMEOUT, nothing changed');

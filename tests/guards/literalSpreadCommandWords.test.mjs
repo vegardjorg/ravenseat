@@ -63,11 +63,15 @@ test('a spread that cannot be read, in the command place, still falls back to "a
   }
 });
 
-test('live: kickstart.mjs (the file from the finding) has its words read, not every one-word string', () => {
+test('live: kickstart.mjs (the file from the finding) has its words read, not every one-word string', (t) => {
   const file = path.join(REPO, 'plugin', 'scripts', 'orchestrator', 'cli', 'kickstart.mjs');
   const text = fs.readFileSync(file, 'utf8');
-  // the shape is still there; if kickstart.mjs drops it, the reproduction above keeps the gate meaningful
-  if (!/\.\.\.\(\s*approved\s*\?\s*\[\s*'--approved'\s*\]\s*:\s*\[\s*\]\s*\)/.test(text)) return;
+  // the shape is still there; if kickstart.mjs drops it, the reproduction above keeps the gate meaningful. The case is
+  // then skipped out loud (a skip in the summary), never passed with no assertion (review GATE-3 L1).
+  if (!/\.\.\.\(\s*approved\s*\?\s*\[\s*'--approved'\s*\]\s*:\s*\[\s*\]\s*\)/.test(text)) {
+    t.skip('kickstart.mjs no longer has the `...(approved ? [\'--approved\'] : [])` spread; the reproduction above still guards');
+    return;
+  }
   const words = runWords(text);
   assert.ok(words instanceof Set, 'runWords gave up (null) on kickstart.mjs: every one-word string in it counts as a command word');
   assert.ok(!words.has('next'), "kickstart.mjs: 'next' (a state check, not a command it runs) is a command word");
