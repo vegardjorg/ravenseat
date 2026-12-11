@@ -214,7 +214,8 @@ function save(folder, tasks) {
 }
 
 /** The archive file's text for these tasks (cli/context.mjs write stages it in its store transaction). */
-const archiveText = (tasks) => `${JSON.stringify({ version: 1, tasks }, null, 2)}\n`;
+// PERF (11.12): compact, like queue.json (indentation was about a third of the bytes).
+const archiveText = (tasks) => `${JSON.stringify({ version: 1, tasks })}\n`;
 
 /**
  * Moves the candidates from `queue` (changed in place) to the archive (see THE ORDER in the header). Never throws.
@@ -236,7 +237,9 @@ function archiveDone(queue, { folder, days, now = Date.now(), save: saveTo = nul
     const ids = new Set(list.map((o) => String(o.id)));
     // By id: a task already there (a crash between the two writes, or an id restored and archived again) is replaced.
     const kept = cur.tasks.filter((o) => !ids.has(String(o.id)));
-    const next = [...kept, ...list.map((o) => ({ ...o, archived_at: at }))];
+    // PERF (11.12): the start fingerprints are hashes for receive only, no use in the archive.
+    const lean = ({ claude_fp, control_fp, ...rest }) => rest;
+    const next = [...kept, ...list.map((o) => ({ ...lean(o), archived_at: at }))];
     if (typeof saveTo === 'function') saveTo(next);
     else save(folder, next);
     // Only now does the queue let go of them.

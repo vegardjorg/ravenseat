@@ -529,7 +529,25 @@ export function write(queue) {
   // they count as on disk, so a row put into the archive file by hand is still missing at a check.
   if (before) for (const id of restoredNow) for (const r of OL.rowsOf(queue, id)) before.add(r.key);
   restoredNow.clear();
-  const text = JSON.stringify(queue, null, 2) + '\n';
+  // PERF (11.12): an ended task no longer carries its start fingerprints (read only by receive; about 450 KB).
+  for (const o of queue.tasks ?? []) {
+    if (o && (o.status === 'done' || o.status === 'cancelled')) {
+      delete o.claude_fp;
+      delete o.control_fp;
+    }
+  }
+  // PERF (11.12): compact JSON; the indentation was about 1.2 MB of a 5 MB queue.json that every command parses.
+  const text = JSON.stringify(queue) + '\n';
+  // The changelog entries that fell out of the last CHANGELOG_MAX (lib/logic/edit.js) go to an append-only file.
+  if (Array.isArray(queue.__changelogDropped) && queue.__changelogDropped.length) {
+    try {
+      fs.mkdirSync(FOLDER, { recursive: true });
+      fs.appendFileSync(path.join(FOLDER, 'changelog-archive.jsonl'), queue.__changelogDropped.map((e) => JSON.stringify(e)).join('\n') + '\n');
+      queue.__changelogDropped = [];
+    } catch {
+      /* the entry is lost from the archive file, never the write */
+    }
+  }
   if (before) OL.recordWrite(FOLDER, { before, after: queue, inTrack: queueBranchId() !== null, save: (log) => (staged.ownerLog = OL.logText(log)) });
   // Pure: it only stages what was computed above (a database backend may run it again).
   const stage = (tx) => {

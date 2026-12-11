@@ -226,8 +226,9 @@ function editMany(queue, input, { by = null, now = new Date().toISOString(), dry
 //   projects.<pid>.fileRoot: [path]       folders/files that characterize the project (signal for classify).
 //   projects.<pid>.features: [name]  known feature names (add warns about new ones).
 
-/** At most this many entries in the changelog (the oldest fall out). */
-const CHANGELOG_MAX = 50;
+/** At most this many entries in the changelog (the oldest go to changelog-archive.jsonl). PERF 11.12: 50 -> 20 (the
+ * entries carry before and after values; 50 of them were 625 KB of queue.json). */
+const CHANGELOG_MAX = 20;
 /** How far past the neighbor a block lands at the top or bottom (in priority points; like queueBoard.STEP). */
 const RANK_STEP = 10;
 /** Fields that are owned by their own commands (set, start, pick …) and are never rolled back by undo. */
@@ -350,6 +351,13 @@ function logChange(queue, { by = null, action, changes, now = new Date().toISOSt
   };
   log.push(entry);
   queue.changelog = log.slice(-CHANGELOG_MAX);
+  // PERF (11.12): the entries that fall out are kept for later measurement: cli/context.mjs write appends them to
+  // changelog-archive.jsonl. Not enumerable, so never written into queue.json.
+  const dropped = log.slice(0, Math.max(0, log.length - CHANGELOG_MAX));
+  if (dropped.length) {
+    const prev = Array.isArray(queue.__changelogDropped) ? queue.__changelogDropped : [];
+    Object.defineProperty(queue, '__changelogDropped', { value: [...prev, ...dropped], enumerable: false, configurable: true, writable: true });
+  }
   return entry;
 }
 
