@@ -42,22 +42,20 @@ function readTail(file) {
 
 function main(raw) {
   if (process.env.RAVENSEAT_OWNER_FIRST === 'off') return;
-  const p = JSON.parse(raw || '{}');
-  if (p.agent_id || p.agent_type) return; // a subagent: the owner talks to the main session
-  if (!p.transcript_path || !projectHasQueue(p.cwd)) return;
-  const { ownerPending, isQueueStep, isQueueAgent, denyReason } = require('./lib/ownerPending.js');
-  const input = p.tool_input || {};
+  // The payload and the transcript through the Claude Code adapter (lib/clients/claude: hookInput.js, ownerPending.js).
+  const H = require('./lib/clients/claude/hookInput.js');
+  const p = H.read(JSON.parse(raw || '{}'));
+  if (!p || p.agent.id || p.agent.type) return; // a subagent: the owner talks to the main session
+  if (!p.transcript || !projectHasQueue(p.cwd)) return;
+  const { ownerPending, isQueueStep, isQueueAgent, denyReason } = require('./lib/clients/claude/ownerPending.js');
+  const input = p.tool.input || {};
   let step = null;
-  if (p.tool_name === 'Agent' || p.tool_name === 'Task') step = isQueueAgent(input.subagent_type) ? `Starting ${input.subagent_type}` : null;
+  if (p.tool.name === 'Agent' || p.tool.name === 'Task') step = isQueueAgent(input.subagent_type) ? `Starting ${input.subagent_type}` : null;
   else step = isQueueStep(input.command);
   if (!step) return;
-  const state = ownerPending(readTail(p.transcript_path));
+  const state = ownerPending(readTail(p.transcript));
   if (!state.pending) return;
-  process.stdout.write(
-    JSON.stringify({
-      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: denyReason(state, step) },
-    }),
-  );
+  process.stdout.write(JSON.stringify(H.deny('PreToolUse', denyReason(state, step))));
 }
 
 let raw = '';

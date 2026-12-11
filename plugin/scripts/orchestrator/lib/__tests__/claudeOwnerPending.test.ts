@@ -1,4 +1,4 @@
-// OWNER-FIRST (owner 11.12): a queue step waits while an owner message has no answer. Locks lib/ownerPending.js and
+// OWNER-FIRST (owner 11.12): a queue step waits while an owner message has no answer. Locks lib/clients/claude/ownerPending.js and
 // the hook's deny on a real payload.
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
@@ -7,8 +7,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { cleanEnv } from '../../__tests__/helpers/runNode';
+
 const require = createRequire(import.meta.url);
-const { ownerPending, isQueueStep, isQueueAgent } = require('../ownerPending.js');
+/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
+function childEnv(): NodeJS.ProcessEnv {
+  return cleanEnv({}, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+}
+const { ownerPending, isQueueStep, isQueueAgent } = require('../clients/claude/ownerPending.js');
 const HOOK = path.resolve(__dirname, '../../hook-owner-first.mjs');
 
 const J = (o: object) => JSON.stringify(o);
@@ -61,7 +67,7 @@ describe('hook-owner-first.mjs', () => {
   fs.writeFileSync(path.join(dir, 'queue.config.json'), '{}');
   const tr = path.join(dir, 't.jsonl');
   const run = (payload: object) =>
-    spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), encoding: 'utf8', env: { ...process.env, RAVENSEAT_OWNER_FIRST: '' } });
+    spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), encoding: 'utf8', env: childEnv(), timeout: 30_000 });
 
   it('denies fill while the owner waits, allows it after an answer, ignores subagents and other commands', () => {
     fs.writeFileSync(tr, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:01:00Z', 'Hvorfor svarer du ikke?')].join('\n') + '\n');

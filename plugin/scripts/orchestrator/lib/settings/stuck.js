@@ -77,6 +77,9 @@ const ROWS = Object.freeze([
     'The interval of the recurring pulse; twice this without a full sweep and the pulse counts as stopped (30 by default).'),
   row('stuck.onceDays', 'load', 'integer', 'Stuck sweep: remember a fix for (days)',
     'How long the sweep remembers that it fixed an instance, so it never fixes the same one twice (7 by default).'),
+  // REVIEW-PILE (11.12): pulse-check was blind to the review column; tasks sat there for a day.
+  row('stuck.reviewIdleMin', 'load', 'integer', 'Pulse: review task untouched after (minutes)',
+    'Minutes a task may sit in review untouched before pulse-check lists it as RESUME, STUCK or IDLE (60 by default; 0 = off).'),
 ]);
 
 module.exports = { ROWS };
